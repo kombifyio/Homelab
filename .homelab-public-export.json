@@ -1,8 +1,8 @@
 {
   "schema_version": 1,
   "public_repository": "kombifyio/Homelab",
-  "source_commit": "99a85235992e50f769bb53a78258cd8d708adab2",
-  "candidate_digest": "b296906eff4b76bbcc89d8527a8e011b5845efe2b9265b052bc52766edc6b73c",
+  "source_commit": "810433272462029fe61728cf117871483bc2f800",
+  "candidate_digest": "4bd71b1c79be1baa35b965c640e2218140bcd777b6296f314991a004a7a687e7",
   "candidate_file_count": 2931,
   "digest_scope": "sha256 over every exported file except this receipt, in code-unit path order, as path NUL content NUL",
   "projected_go_sources": [
@@ -65,10 +65,10 @@
     },
     {
       "name": "@kombiverselabs/design",
-      "version": "0.12.14",
-      "integrity": "sha512-6vY2wILypO2QOK0WwMS+CKFpWyXCQy0MVSQDr9RMnhm9gEyPEEW7StgYN/hwF88avk+vRvSccDudjTlnqJDjLg==",
+      "version": "0.13.0",
+      "integrity": "sha512-yWdhScNZmNbFR6aa/k+9OuD0phpRMu1ThJVd41sm/pyB80LdjaBaXhw2KtIc0LOfMzRxQAzAKlhhHX2glOLOxA==",
       "license": null,
-      "path": "app/third_party/npm/design-0.12.14.tgz"
+      "path": "app/third_party/npm/design-0.13.0.tgz"
     },
     {
       "name": "@kombiverselabs/embed",
@@ -93,10 +93,10 @@
     },
     {
       "name": "@kombiverselabs/onboarding-core",
-      "version": "0.12.14",
-      "integrity": "sha512-U47FERD9U5KK/holSP/TbXUaTHl0sDi+JBG6LE3MxSMQQoE1Vd3eVRAgCa5moVtn9w9TQbZI+eTcyZ5EONvPvA==",
+      "version": "0.13.0",
+      "integrity": "sha512-2QLig8C9R4Udyrgwyeq005+rGLZpBi+Qy7v8RanNgCqPcFwBOaIThmmYFyyzgOgWYZBayd7xrmkuu38xEO2cEw==",
       "license": "MIT",
-      "path": "app/third_party/npm/onboarding-core-0.12.14.tgz"
+      "path": "app/third_party/npm/onboarding-core-0.13.0.tgz"
     },
     {
       "name": "@kombiverselabs/speechkit-voice-ui-kit",
@@ -121,10 +121,10 @@
     },
     {
       "name": "@kombiverselabs/ui",
-      "version": "0.12.14",
-      "integrity": "sha512-2ctJNyWt5kLy2EIZPZ90PRUTDwunZt1f5ZNe0VkRmWT/lM0CruNZ3BAKES8I8xSoBB5zRzk55hdG/OZDiZ2ITw==",
+      "version": "0.13.0",
+      "integrity": "sha512-zy0RqtRWMnbuEUvfMwPI257+VjVI2S9wZ32KHBAXDB5rBPnBofI93UtX2x1JgmIaexnqtOIrhjr/l0RbDfy/+g==",
       "license": "MIT",
-      "path": "app/third_party/npm/ui-0.12.14.tgz"
+      "path": "app/third_party/npm/ui-0.13.0.tgz"
     }
   ]
 }
