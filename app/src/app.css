@@ -29,6 +29,12 @@
    ============================================================ */
 
 @import "tailwindcss";
+/* Self-hosted brand faces (no third-party font origin): Inter for text and
+   UI, Nunito Sans for display, as kombify Cloud. The design tokens already
+   name them (--kx-font-sans, --kx-font-display); without these files every
+   page fell back to the system face. */
+@import "@fontsource-variable/inter";
+@import "@fontsource-variable/nunito-sans";
 
 /* Brand owns the shared server- and service-card source; Tailwind scans the
    published package so Homelab Runtime renders the exact UI-Lab standard. */
