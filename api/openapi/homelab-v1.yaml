@@ -2945,8 +2945,9 @@ paths:
       description: >-
         The 50 most recent repairs of the server, newest first, each as the
         repair request answered it: an operator repair, an automatic one under the
-        owner's approval or one the Guard ran under a local policy (`mode`). A
-        repair is followed by its `id` here until `status` is terminal: `queued`
+        owner's approval or one the Guard ran under a local policy (`mode`).
+        An operator repair records the acting agent when Gateway attested one.
+        A repair is followed by its `id` here until `status` is terminal: `queued`
         and `dispatched` are not; `succeeded`, `manual_required`, `blocked`
         (StackKits refused at least one step before changing anything for it:
         one that would cut the management path or lock the owner out, with the
@@ -4169,7 +4170,9 @@ paths:
       summary: Run a governed StackKits service action
       description: >-
         Derives stack, server, agent, kit and service authority from fresh
-        canonical inventory. Every agent-executed mutation (`start`, `stop`,
+        canonical inventory. For a server-bound lease, Gateway also verifies the
+        service's placement and pins the origin request to that server; a changed
+        placement refuses the action. Every agent-executed mutation (`start`, `stop`,
         `restart`, `update`, `backup`, adopted applications included) runs as
         one governed RIL action card, its only write path: the card is derived
         from the service, its server and worker (an adopted application by its
@@ -7963,6 +7966,34 @@ paths:
   # ============================================================
   # INTERNAL APIs (SaaS mode only, legacy trust-header compatibility)
   # ============================================================
+  /api/v1/mcp/server-bound-service-action:
+    post:
+      operationId: dispatchServerBoundServiceAction
+      x-kombify-internal: true
+      x-kombify-mcp: false
+      tags: [Internal]
+      summary: Execute a Gateway-verified server-bound service action
+      description: Accepts a single run_managed_service_action JSON-RPC call. Homelab rechecks service placement before sending any action to the server.
+      security:
+        - edgeTrustHeader: []
+      parameters:
+        - name: expected_server_id
+          in: query
+          required: true
+          description: Canonical server ID resolved by Gateway from authorized inventory and bound to the edge signature.
+          schema: { type: string, minLength: 1 }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { type: object }
+      responses:
+        "200":
+          description: JSON-RPC tool result or error
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+
   /api/internal/sso/exchange:
     post:
       operationId: internalSSOExchange
@@ -11037,6 +11068,7 @@ paths:
         title: Move workloads to another server
         toolName: start_workload_relocation
         requiredCapability: homelab.inventory.write
+        actionClass: reversible_write
         annotations: { readOnlyHint: false, idempotentHint: true, destructiveHint: false, openWorldHint: true }
       tags: [Stacks, Jobs]
       summary: Move installed applications or Coolify resources from one owned stack's server to another
@@ -11047,7 +11079,9 @@ paths:
         health and data back before the source is retired; the source stays stopped with its data until then and
         runs again when the move stops. With the Coolify engine (default) select either whole `projects` or individual
         `resource_uuids`; the transfer secret stays in Wallet custody (`wallet_item_id`) and domain switches go only to
-        test domains. Needs exactly one Idempotency-Key; a replay returns the same job. Refused with 409 when a target
+        reserved test domains (`.test`, `.example`, `.invalid`, `.localhost`). The caller needs authority spanning
+        both servers, not a separate approval for the move.
+        Needs exactly one Idempotency-Key; a replay returns the same job. Refused with 409 when a target
         holds locked services or server maintenance runs.
       parameters:
         - $ref: "#/components/parameters/stackId"
@@ -11062,7 +11096,7 @@ paths:
             schema:
               type: object
               additionalProperties: false
-              required: [source_agent_id, destination_stack_id, destination_agent_id, owner_approved]
+              required: [source_agent_id, destination_stack_id, destination_agent_id]
               properties:
                 engine: { type: string, enum: [coolify, native], description: "native moves installed applications; coolify (default) moves Coolify projects or resources." }
                 use_case:
@@ -11096,8 +11130,7 @@ paths:
                 domain_switches:
                   type: array
                   maxItems: 64
-                  items: { type: string, description: "OLD=NEW host names; NEW must be a test domain." }
-                owner_approved: { type: boolean, enum: [true] }
+                  items: { type: string, description: "OLD=NEW host names; NEW must use a reserved test domain." }
       responses:
         "202":
           description: Relocation accepted or exact replay returned
@@ -11176,29 +11209,20 @@ paths:
         title: Abort workload relocation
         toolName: abort_workload_relocation
         requiredCapability: homelab.inventory.write
+        actionClass: reversible_write
         annotations: { readOnlyHint: false, idempotentHint: true, destructiveHint: false, openWorldHint: true }
       tags: [Stacks, Jobs]
       summary: Abort a workload relocation and resume the source
       description: >-
         Stops a relocation that has not finished and resumes the workloads on the source server, whose data was kept.
-        The body must carry `owner_approved: true`. A relocation that already moved cannot be aborted (409), and an
-        abort stays fenced until the nodes verify the state.
+        The request has no body and needs authority spanning both servers, not a separate approval for the abort.
+        A relocation that already moved cannot be aborted (409), and an abort stays fenced until the nodes verify the state.
       parameters:
         - $ref: "#/components/parameters/stackId"
         - name: jobId
           in: path
           required: true
           schema: { type: string, maxLength: 128 }
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema:
-              type: object
-              additionalProperties: false
-              required: [owner_approved]
-              properties:
-                owner_approved: { type: boolean, enum: [true] }
       responses:
         "200":
           description: Relocation aborted and verified
@@ -13965,6 +13989,7 @@ components:
         server_id: { type: string }
         mode: { type: string, enum: [operator, auto, local], description: "local is a repair the Guard ran on its own under a local policy version and reported as evidence." }
         requested_by: { type: string, description: "The authenticated operator, the owner who approved automatic repair, or `guard-local-policy:<policy_id>@v<version>`." }
+        acting_agent_id: { type: string, description: "The Gateway-attested agent that requested the operator repair on the person's behalf, when present." }
         controls: { type: array, items: { type: string } }
         status:
           type: string

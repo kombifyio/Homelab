@@ -5480,7 +5480,6 @@ test.describe.serial("Runtime E2E scenarios", () => {
           destination_stack_id: destinationStackId,
           destination_agent_id: destinationAgentId,
           use_case: useCase,
-          owner_approved: true,
         };
         const key = `e2e-move-${runId}-${randomUUID()}`;
         const relocationsPath = `/api/v1/stacks/${encodeURIComponent(stackId)}/relocations`;

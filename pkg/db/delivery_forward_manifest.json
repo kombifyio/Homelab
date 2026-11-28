@@ -200,6 +200,14 @@
     {
       "version": "210_stack_applied_states.additive.sql",
       "sha256": "28014c17c2777da0fd088ef35492f1e8108f8892bfc5cb40eb2c78b8ec1353a4"
+    },
+    {
+      "version": "211_guard_repair_acting_agent.additive.sql",
+      "sha256": "19c196ad026b18464b5298b9f57aa648f38b55ea9d8b346399bddd3403b9cd92"
+    },
+    {
+      "version": "212_revoke_runtime_system_disk_archive_select.sql",
+      "sha256": "e993b60939d1903cf323565aa9aeb5910d12be84266feb5dfa824c99a24324c1"
     }
   ],
   "database_target": "core",

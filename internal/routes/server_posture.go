@@ -319,7 +319,7 @@ func (h serverRuntimeHandlers) postureRequestRepair(e *httpx.Event) error {
 	}
 	ownerID, _, _ := authenticatedUser(e)
 	repair, repairErr := h.posture.RequestRepair(e.Request.Context(), guardposture.RepairRequest{
-		Identity: identity, DisplayName: name, Controls: request.Controls, Mode: guardposture.RepairOperator, Actor: ownerID,
+		Identity: identity, DisplayName: name, Controls: request.Controls, Mode: guardposture.RepairOperator, Actor: ownerID, ActingAgentID: agentID,
 	})
 	if repairErr != nil {
 		return writePostureRepairError(e, repairErr, h.now().UTC())

@@ -96,7 +96,7 @@ type serviceRuntimeHandlers struct {
 	stackKitRelease func() string
 	// releaseCatalog resolves the stack's pinned release catalog; nil reads
 	// the cached target release (jobs.CachedTargetStackKitReleaseForStack).
-	releaseCatalog  func(ctx context.Context, tenantID, stackID string) (stackkitrelease.AdvancedOperationsCatalog, error)
+	releaseCatalog      func(ctx context.Context, tenantID, stackID string) (stackkitrelease.AdvancedOperationsCatalog, error)
 	actionCards         *ServiceActionCards
 	hostEligibility     *HostOperationEligibility
 	managedPoolEnabled  func() bool
@@ -104,6 +104,7 @@ type serviceRuntimeHandlers struct {
 }
 
 type serviceActionRequest struct {
+	expectedServerID          string
 	Action                    string `json:"action"`
 	ExpectedInventoryRevision int64  `json:"expected_inventory_revision"`
 	Limit                     int32  `json:"limit,omitempty"`
@@ -576,17 +577,25 @@ func (h *serviceRuntimeHandlers) serviceRequest(
 	if err != nil {
 		return httpx.Error(e, http.StatusInternalServerError, ksapi.ErrCodeInternal, "Failed to authorize service", nil)
 	}
+	if scope == "homelab.services.actions" {
+		request.expectedServerID = e.Request.URL.Query().Get("expected_server_id")
+	}
+	if expected := request.expectedServerID; expected != "" {
+		placement := serviceregistry.NormalizePlacement(service.ServerID, service.Placement)
+		if placement.TargetKind != serviceregistry.TargetKindServer || service.ServerID != expected {
+			return httpx.Reject(e, http.StatusConflict, ksapi.ErrCodeConflict, "Service placement changed", map[string]any{"reason_code": "service_server_changed"})
+		}
+	}
 	if lockAction {
-		return h.applyMutationLock(e, tenantID, ownerID, service, request.Action)
+		return h.applyMutationLock(e, tenantID, ownerID, service, request.Action, request.expectedServerID)
 	}
 	if request.Action == serviceActionUpdate && request.Version != "" {
 		return h.applicationUpdate(e, tenantID, ownerID, idempotencyKey, service, stack, request)
 	}
-	digestBytes := sha256.Sum256([]byte(strings.Join([]string{
+	digest := serviceActionDigest(request.expectedServerID, []string{
 		tenantID, serviceID, request.Action, strconv.FormatInt(request.ExpectedInventoryRevision, 10),
 		strconv.FormatInt(int64(request.Limit), 10), request.Cursor,
-	}, "\x00")))
-	digest := hex.EncodeToString(digestBytes[:])
+	})
 	// Every agent-executed mutation is one governed action card; `logs` is
 	// the only action that stays a (read) job.
 	useCard := serviceActionUsesCard(request.Action)
@@ -873,6 +882,14 @@ func (h *serviceRuntimeHandlers) enqueueServiceAction(
 	})
 }
 
+func serviceActionDigest(expectedServerID string, parts []string) string {
+	if expectedServerID != "" {
+		parts = append(parts, expectedServerID)
+	}
+	digest := sha256.Sum256([]byte(strings.Join(parts, "\x00")))
+	return hex.EncodeToString(digest[:])
+}
+
 // applyMutationLock asserts or clears the owner guardrail. It is executed
 // entirely in the control plane: no job is enqueued and no agent is contacted,
 // because the lock does not change what runs on the node - it changes what this
@@ -889,7 +906,7 @@ func (h *serviceRuntimeHandlers) applyMutationLock(
 	e *httpx.Event,
 	tenantID, ownerID string,
 	service *controlplane.ServiceRuntime,
-	action string,
+	action, expectedServerID string,
 ) error {
 	writer, ok := h.store.(controlplane.ServiceMutationLockStore)
 	if !ok {
@@ -901,7 +918,7 @@ func (h *serviceRuntimeHandlers) applyMutationLock(
 	if action == serviceActionUnfreeze {
 		state, reasonCode, actor = serviceregistry.MutationUnlocked, "owner_unlocked", ""
 	}
-	if _, err := writer.SetServiceMutationLock(e.Request.Context(), tenantID, service.ID,
+	if _, err := writer.SetServiceMutationLock(e.Request.Context(), tenantID, service.ID, expectedServerID,
 		controlplane.ServiceMutationLock{State: state, ReasonCode: reasonCode, Actor: actor},
 		reasonCode,
 	); err != nil {

@@ -2,8 +2,6 @@ package routes
 
 import (
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"fmt"
 	"net/http"
 	"strconv"
@@ -236,14 +234,14 @@ func (h *serviceRuntimeHandlers) applicationUpdate(e *httpx.Event, tenantID, own
 	if request.AcknowledgeUntested {
 		acknowledged = "1"
 	}
-	digestBytes := sha256.Sum256([]byte(strings.Join([]string{
+	digest := serviceActionDigest(request.expectedServerID, []string{
 		tenantID, service.ID, request.Action, strconv.FormatInt(request.ExpectedInventoryRevision, 10),
 		request.Version, request.Digest, acknowledged, request.AdvisoryID,
-	}, "\x00")))
+	})
 	lifecycleRequest := jobs.StackKitLifecycleRequest{
 		StackID: stack.ID, StackKitInstanceID: stack.StackKitInstanceID, TenantID: tenantID, OwnerID: ownerID,
 		Operation: jobs.StackKitLifecycleApplicationUpdate, OwnerApproved: true, ServiceKey: serviceActionControlKey(service), ServiceID: service.ID,
-		DurableJobID: jobs.StackKitServiceActionJobID(tenantID, ownerID, idempotencyKey), ServiceActionDigest: hex.EncodeToString(digestBytes[:]),
+		DurableJobID: jobs.StackKitServiceActionJobID(tenantID, ownerID, idempotencyKey), ServiceActionDigest: digest,
 	}
 	if replayed, replayErr := h.replayServiceAction(e, tenantID, service, request.Action, lifecycleRequest); replayed || replayErr != nil {
 		return replayErr

@@ -1357,7 +1357,6 @@
       destination_stack_id: destination.kit_deployment_id,
       destination_agent_id: destination.agent_id,
       workloads: [move.workload_ref],
-      owner_approved: true,
     };
     const keyScope = `move:${stackId}:workload:${move.workload_ref}`;
     const idempotencyKey = mintExtendWizardIdempotencyKey(

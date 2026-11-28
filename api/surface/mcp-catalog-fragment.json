@@ -4,7 +4,7 @@
   "source": {
     "product": "homelab",
     "path": "api/openapi/homelab-v1.yaml",
-    "sha256": "68ee412d43adaea9f9d8f4a95275651542ff9efaed2ea5d1eebee04a593aaddb"
+    "sha256": "7cba1f2f346354e99b28d71a044fcfe81a5fb2e945a0384b774e07d4d1dc7f60"
   },
   "tools": [
     {
@@ -73,19 +73,13 @@
       "toolName": "abort_workload_relocation",
       "alias": "homelab.abort_workload_relocation",
       "title": "Abort workload relocation",
-      "description": "Stops a relocation that has not finished and resumes the workloads on the source server, whose data was kept. The body must carry `owner_approved: true`. A relocation that already moved cannot be aborted (409), and an abort stays fenced until the nodes verify the state.",
+      "description": "Stops a relocation that has not finished and resumes the workloads on the source server, whose data was kept. The request has no body and needs authority spanning both servers, not a separate approval for the abort. A relocation that already moved cannot be aborted (409), and an abort stays fenced until the nodes verify the state.",
       "inputSchema": {
         "additionalProperties": false,
         "properties": {
           "job_id": {
             "maxLength": 128,
             "type": "string"
-          },
-          "owner_approved": {
-            "enum": [
-              true
-            ],
-            "type": "boolean"
           },
           "stack_id": {
             "description": "Stack ID",
@@ -94,8 +88,7 @@
         },
         "required": [
           "stack_id",
-          "job_id",
-          "owner_approved"
+          "job_id"
         ],
         "type": "object"
       },
@@ -112,9 +105,9 @@
       "operationIds": [
         "homelab.abortWorkloadRelocation"
       ],
-      "risk": "high",
+      "risk": "medium",
       "approvalPolicy": "none",
-      "actionClass": "external_write",
+      "actionClass": "reversible_write",
       "quotaKey": "mcp.usage.homelab.inventory.write",
       "upstream": {
         "kind": "product-native",
@@ -8709,7 +8702,7 @@
       "toolName": "list_server_security_repairs",
       "alias": "homelab.list_server_security_repairs",
       "title": "List the recent security repairs of one server",
-      "description": "The 50 most recent repairs of the server, newest first, each as the repair request answered it: an operator repair, an automatic one under the owner's approval or one the Guard ran under a local policy (`mode`). A repair is followed by its `id` here until `status` is terminal: `queued` and `dispatched` are not; `succeeded`, `manual_required`, `blocked` (StackKits refused at least one step before changing anything for it: one that would cut the management path or lock the owner out, with the step's `reason_code` such as `no_authorized_key`; a host prerequisite the repair does not install, such as no apt or no sshd; a control this site's repair does not restore or that was not observed; other steps may have applied), `failed`, `expired` and `outcome_unknown` (no result arrived) are. `steps` gives the outcome per control and is what to report. Only a later observation proves a repair: read the control again with list_server_security_findings and compare its `security.observed_at` with the repair's `finished_at`. Responses are private and must not be cached.",
+      "description": "The 50 most recent repairs of the server, newest first, each as the repair request answered it: an operator repair, an automatic one under the owner's approval or one the Guard ran under a local policy (`mode`). An operator repair records the acting agent when Gateway attested one. A repair is followed by its `id` here until `status` is terminal: `queued` and `dispatched` are not; `succeeded`, `manual_required`, `blocked` (StackKits refused at least one step before changing anything for it: one that would cut the management path or lock the owner out, with the step's `reason_code` such as `no_authorized_key`; a host prerequisite the repair does not install, such as no apt or no sshd; a control this site's repair does not restore or that was not observed; other steps may have applied), `failed`, `expired` and `outcome_unknown` (no result arrived) are. `steps` gives the outcome per control and is what to report. Only a later observation proves a repair: read the control again with list_server_security_findings and compare its `security.observed_at` with the repair's `finished_at`. Responses are private and must not be cached.",
       "inputSchema": {
         "additionalProperties": false,
         "properties": {
@@ -12716,7 +12709,7 @@
       "toolName": "run_managed_service_action",
       "alias": "homelab.run_managed_service_action",
       "title": "Change a managed service",
-      "description": "Derives stack, server, agent, kit and service authority from fresh canonical inventory. Every agent-executed mutation (`start`, `stop`, `restart`, `update`, `backup`, adopted applications included) runs as one governed RIL action card, its only write path: the card is derived from the service, its server and worker (an adopted application by its exact container, `update` with the pinned release, `backup` with the stack's backup contract), its one Gateway Decision is answered by the acting agent's equipment (no per-call approval flag), and the executor-bound primitive (`start-service`, `stop-service`, `restart-service`, `update-service` or `run-backup`) runs through the same lease, one-use claim, node proof, dispatcher and evidence as `/v1/ril/action-cards`. The response names the card in `action_card_id` and its execution in `job_id`; read it back with `get_action_card` for its status and evidence. The one exception is the versioned update of one managed application (`update` with `version` and `digest`): it runs as one owner-approved lifecycle job; the response carries `job_id` and no `action_card_id`, read with `get_job`; a lost answer is found with `list_jobs` and `service_id`, whose receipt names the release. `freeze` and `unfreeze` set the owner guardrail in the control plane without reaching the node. This operation only changes a service: a log page is requested with `POST /api/v1/registry/services/{serviceId}/logs` and read with `GET` on the same path. Exact replays under the same Idempotency-Key converge on the same receipt and a different body under the same key is 409; the raw Idempotency-Key is never persisted. A kombify agent does not choose the key: its host derives it from the run and the tool call, so a retry of that one tool call converges, and a new call is a new request. A new request that meets an active action of the service is refused with 409 naming that `job_id` or `action_card_id`; once that action ended, it is a new action, so read the outcome back instead of repeating a call. A start or restart is followed by StackKits verify before measured state changes. Agent-executed actions refuse with 409 `maintenance_active` while the server is being rebooted or updated, a kit whose backups are managed refuses `backup` with 403 `managed_backup_custody`, and a locked service, application group or (for `update`) stack refuses on both entries.",
+      "description": "Derives stack, server, agent, kit and service authority from fresh canonical inventory. For a server-bound lease, Gateway also verifies the service's placement and pins the origin request to that server; a changed placement refuses the action. Every agent-executed mutation (`start`, `stop`, `restart`, `update`, `backup`, adopted applications included) runs as one governed RIL action card, its only write path: the card is derived from the service, its server and worker (an adopted application by its exact container, `update` with the pinned release, `backup` with the stack's backup contract), its one Gateway Decision is answered by the acting agent's equipment (no per-call approval flag), and the executor-bound primitive (`start-service`, `stop-service`, `restart-service`, `update-service` or `run-backup`) runs through the same lease, one-use claim, node proof, dispatcher and evidence as `/v1/ril/action-cards`. The response names the card in `action_card_id` and its execution in `job_id`; read it back with `get_action_card` for its status and evidence. The one exception is the versioned update of one managed application (`update` with `version` and `digest`): it runs as one owner-approved lifecycle job; the response carries `job_id` and no `action_card_id`, read with `get_job`; a lost answer is found with `list_jobs` and `service_id`, whose receipt names the release. `freeze` and `unfreeze` set the owner guardrail in the control plane without reaching the node. This operation only changes a service: a log page is requested with `POST /api/v1/registry/services/{serviceId}/logs` and read with `GET` on the same path. Exact replays under the same Idempotency-Key converge on the same receipt and a different body under the same key is 409; the raw Idempotency-Key is never persisted. A kombify agent does not choose the key: its host derives it from the run and the tool call, so a retry of that one tool call converges, and a new call is a new request. A new request that meets an active action of the service is refused with 409 naming that `job_id` or `action_card_id`; once that action ended, it is a new action, so read the outcome back instead of repeating a call. A start or restart is followed by StackKits verify before measured state changes. Agent-executed actions refuse with 409 `maintenance_active` while the server is being rebooted or updated, a kit whose backups are managed refuses `backup` with 403 `managed_backup_custody`, and a locked service, application group or (for `update`) stack refuses on both entries.",
       "inputSchema": {
         "additionalProperties": false,
         "properties": {
@@ -14516,7 +14509,7 @@
       "toolName": "start_workload_relocation",
       "alias": "homelab.start_workload_relocation",
       "title": "Move workloads to another server",
-      "description": "Starts a verified move from the source server (this stack, `source_agent_id`) to a destination server of another owned stack. With `engine: native` it moves one installed `use_case` or one application (`workloads`): the destination adds it, receives the encrypted data straight from the source and reads its health and data back before the source is retired; the source stays stopped with its data until then and runs again when the move stops. With the Coolify engine (default) select either whole `projects` or individual `resource_uuids`; the transfer secret stays in Wallet custody (`wallet_item_id`) and domain switches go only to test domains. Needs exactly one Idempotency-Key; a replay returns the same job. Refused with 409 when a target holds locked services or server maintenance runs.",
+      "description": "Starts a verified move from the source server (this stack, `source_agent_id`) to a destination server of another owned stack. With `engine: native` it moves one installed `use_case` or one application (`workloads`): the destination adds it, receives the encrypted data straight from the source and reads its health and data back before the source is retired; the source stays stopped with its data until then and runs again when the move stops. With the Coolify engine (default) select either whole `projects` or individual `resource_uuids`; the transfer secret stays in Wallet custody (`wallet_item_id`) and domain switches go only to reserved test domains (`.test`, `.example`, `.invalid`, `.localhost`). The caller needs authority spanning both servers, not a separate approval for the move. Needs exactly one Idempotency-Key; a replay returns the same job. Refused with 409 when a target holds locked services or server maintenance runs.",
       "inputSchema": {
         "additionalProperties": false,
         "properties": {
@@ -14529,7 +14522,7 @@
           },
           "domain_switches": {
             "items": {
-              "description": "OLD=NEW host names; NEW must be a test domain.",
+              "description": "OLD=NEW host names; NEW must use a reserved test domain.",
               "type": "string"
             },
             "maxItems": 64,
@@ -14542,12 +14535,6 @@
               "native"
             ],
             "type": "string"
-          },
-          "owner_approved": {
-            "enum": [
-              true
-            ],
-            "type": "boolean"
           },
           "projects": {
             "description": "Whole Coolify projects to move. Mutually exclusive with resource_uuids.",
@@ -14603,7 +14590,6 @@
           "stack_id",
           "destination_agent_id",
           "destination_stack_id",
-          "owner_approved",
           "source_agent_id"
         ],
         "type": "object"
@@ -14621,9 +14607,9 @@
       "operationIds": [
         "homelab.startWorkloadRelocation"
       ],
-      "risk": "high",
+      "risk": "medium",
       "approvalPolicy": "none",
-      "actionClass": "external_write",
+      "actionClass": "reversible_write",
       "quotaKey": "mcp.usage.homelab.inventory.write",
       "upstream": {
         "kind": "product-native",

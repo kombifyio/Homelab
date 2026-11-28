@@ -124,6 +124,13 @@ func inventoryMCPRouteRequest(ctx context.Context, op *apisurface.Operation, pat
 			bodyProperties[wire(argument)] = value
 		}
 	}
+	if source != nil && source.Request != nil && source.Request.URL.Path == inventoryMCPServerBoundServicePath {
+		expected := source.Request.URL.Query().Get("expected_server_id")
+		if op.OperationID != "runManagedServiceAction" || expected == "" {
+			return nil, fmt.Errorf("managed service action placement pin is required")
+		}
+		query.Set("expected_server_id", expected)
+	}
 
 	var body io.Reader = http.NoBody
 	if op.Body != nil {

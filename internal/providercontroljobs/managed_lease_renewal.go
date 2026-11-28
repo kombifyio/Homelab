@@ -72,6 +72,7 @@ type ManagedLeaseRenewalEvent struct {
 	Candidate          ManagedLeaseRenewalCandidate
 	Outcome            string
 	Missing            []string
+	EntitlementError   error
 	PreviousValidUntil time.Time
 	ValidUntil         time.Time
 	// Lapsed is true when the window had already ended before this renewal:
@@ -276,6 +277,7 @@ func (r *ManagedLeaseRenewal) renewCandidate(
 	event := ManagedLeaseRenewalEvent{Candidate: candidate, PreviousValidUntil: candidate.ValidUntil, ValidUntil: candidate.ValidUntil}
 	if answer.err != nil {
 		event.Outcome = ManagedLeaseRenewalEntitlementUnknown
+		event.EntitlementError = answer.err
 		r.emit(event)
 		return
 	}

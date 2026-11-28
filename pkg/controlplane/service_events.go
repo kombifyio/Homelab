@@ -59,6 +59,7 @@ type ServiceEvent struct {
 	// cannot know the revision it is racing and is already serialized by that
 	// lock.
 	ExpectedRevision *int64
+	ExpectedServerID string
 	Authority        string
 	Source           string
 	ObservedAt       time.Time
@@ -208,6 +209,11 @@ func validateServiceEventEnvelope(event ServiceEvent) error {
 func validateCurrentServiceEvent(current *serviceAggregateHead, event ServiceEvent) error {
 	if err := validateServiceEventRevision(current, event); err != nil {
 		return err
+	}
+	if expected := event.ExpectedServerID; expected != "" &&
+		(current == nil || !current.Exists || current.Runtime.ServerID != expected ||
+			serviceregistry.NormalizePlacement(current.Runtime.ServerID, current.Runtime.Placement).TargetKind != serviceregistry.TargetKindServer) {
+		return fmt.Errorf("%w: service placement changed", ErrConflict)
 	}
 	if current != nil && current.Exists {
 		if current.Runtime.TenantID != event.TenantID || current.Runtime.ID != event.ServiceID {

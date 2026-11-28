@@ -561,12 +561,11 @@ func (s *Service) loadAuthorizedActionLease(ctx context.Context, req ActionReque
 	} else if !canAccessLease(*lease, strings.TrimSpace(req.UserID), tenantID) {
 		return "", nil, "", ErrForbidden
 	}
-	if !record.NativeActive() &&
-		!nativeInactiveDecommissionContinuation(*record, req) &&
-		!ownerProviderControlDecommission(*record, req) {
+	nativeStop := vmleases.IsHomelabProviderControlExecutionAuthority(record.ExecutionAuthority) && s.ownerNativeStop(req, *lease)
+	if !record.NativeActive() && !nativeStop && !ownerProviderControlDecommission(*record, req) {
 		return "", nil, "", ErrExecutionAuthorityInactive
 	}
-	requireEnrollment := true
+	requireEnrollment := !(nativeStop && !record.NativeActive())
 	if authority, ok := s.Runtime.(canonicalRuntimeActionAuthority); ok && authority.enrollmentAuthoritative() && record.NativeActive() {
 		requireEnrollment = false
 	}
@@ -586,13 +585,10 @@ func (s *Service) loadAuthorizedActionLease(ctx context.Context, req ActionReque
 	return tenantID, lease, offeringID, nil
 }
 
-func nativeInactiveDecommissionContinuation(record vmleases.LeaseInventoryRecord, req ActionRequest) bool {
-	return vmleases.IsHomelabProviderControlExecutionAuthority(record.ExecutionAuthority) &&
-		record.AuthorityState == vmleases.LeaseAuthorityStateNativeInactive &&
-		req.Action == serverruntime.RuntimeActionDecommission &&
-		req.Internal &&
-		req.ReconcileClaimedDecommission &&
-		strings.TrimSpace(req.ExpectedResourceGenerationDigest) != ""
+func (s *Service) ownerNativeStop(req ActionRequest, lease vmlease.Lease) bool {
+	return s.Power != nil && req.Action == serverruntime.RuntimeActionStop &&
+		lease.CancelledAt == nil && lease.DesiredState == vmlease.DesiredStateRunning &&
+		strings.TrimSpace(lease.Subject.ID) == strings.TrimSpace(req.UserID)
 }
 
 func ownerProviderControlDecommission(record vmleases.LeaseInventoryRecord, req ActionRequest) bool {
@@ -613,7 +609,7 @@ func (s *Service) validateForceReconciliation(req ActionRequest) error {
 }
 
 func (s *Service) ensureActionFeatures(ctx context.Context, req ActionRequest, lease vmlease.Lease) error {
-	if req.Action == serverruntime.RuntimeActionDecommission || req.Internal {
+	if req.Action == serverruntime.RuntimeActionDecommission || req.Internal || s.ownerNativeStop(req, lease) {
 		return nil
 	}
 	return s.ensureFeatures(ctx, strings.TrimSpace(req.UserID), lease)

@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/kombifyio/homelab/internal/gocommon/apisurface"
 	commonedgeauth "github.com/kombifyio/homelab/internal/gocommon/edgeauth"
 	"github.com/kombifyio/homelab/internal/gocommon/identity"
 	"github.com/kombifyio/homelab/internal/gocommon/servicecall"
@@ -17,7 +18,44 @@ import (
 
 	"github.com/kombifyio/homelab/pkg/controlplane"
 	"github.com/kombifyio/homelab/pkg/middleware"
+	"github.com/kombifyio/homelab/pkg/serviceregistry"
 )
+
+func TestManagedServiceActionPlacementPinSurvivesProjectionAndGuardsTheLock(t *testing.T) {
+	operation := &apisurface.Operation{
+		OperationID: "runManagedServiceAction", Method: http.MethodPost, Path: "/api/v1/registry/services/{serviceId}/actions",
+		Arguments: []apisurface.Argument{{Name: "service_id", WireName: "serviceId", In: apisurface.InPath}},
+	}
+	args := map[string]any{"service_id": "service-1", "expected_server_id": "server-2"}
+	request, err := inventoryMCPRouteRequest(t.Context(), operation, operation.Path, args, &httpx.Event{
+		Request: httptest.NewRequest(http.MethodPost, inventoryMCPServerBoundServicePath+"?expected_server_id=server-1", nil),
+	})
+	if err != nil || request.URL.Query().Get("expected_server_id") != "server-1" {
+		t.Fatalf("origin placement pin was not preserved: %v %v", request, err)
+	}
+	request, err = inventoryMCPRouteRequest(t.Context(), operation, operation.Path, args, nil)
+	if err != nil || request.URL.Query().Has("expected_server_id") {
+		t.Fatalf("caller argument supplied a placement pin: %v %v", request, err)
+	}
+	if _, err := inventoryMCPRouteRequest(t.Context(), operation, operation.Path, args, &httpx.Event{
+		Request: httptest.NewRequest(http.MethodPost, inventoryMCPServerBoundServicePath, nil),
+	}); err == nil {
+		t.Fatal("server-bound route accepted an unpinned action")
+	}
+	store := controlplane.NewMemoryStore()
+	if _, err := store.UpsertServiceRuntime(t.Context(), controlplane.ServiceRuntime{
+		TenantID: "tenant-1", ID: "service-1", StackID: "stack-1", ServerID: "server-2", ServiceKey: "service",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	lock := controlplane.ServiceMutationLock{State: serviceregistry.MutationLocked, ReasonCode: "owner_locked", Actor: "owner-1"}
+	if _, err := store.SetServiceMutationLock(t.Context(), "tenant-1", "service-1", "server-1", lock, "owner_locked"); !errors.Is(err, controlplane.ErrConflict) {
+		t.Fatalf("moved service lock was not refused: %v", err)
+	}
+	if service, err := store.SetServiceMutationLock(t.Context(), "tenant-1", "service-1", "server-2", lock, "owner_locked"); err != nil || !service.MutationLock.Locked() {
+		t.Fatalf("same-server service lock was not applied: %v %v", service, err)
+	}
+}
 
 type fakeInventoryRelationshipChecker struct {
 	allowed  bool

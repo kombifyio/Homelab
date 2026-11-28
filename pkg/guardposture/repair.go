@@ -41,21 +41,22 @@ type RepairStep struct {
 
 // Repair is one admitted request to restore named drifted controls.
 type Repair struct {
-	ID           string       `json:"id"`
-	TenantID     string       `json:"-"`
-	WorkerID     string       `json:"-"`
-	ServerID     string       `json:"server_id"`
-	Mode         string       `json:"mode"`
-	RequestedBy  string       `json:"requested_by"`
-	Controls     []string     `json:"controls"`
-	Status       string       `json:"status"`
-	ReasonCode   string       `json:"reason_code,omitempty"`
-	CommandID    string       `json:"command_id"`
-	Steps        []RepairStep `json:"steps,omitempty"`
-	RequestedAt  time.Time    `json:"requested_at"`
-	ExpiresAt    time.Time    `json:"expires_at"`
-	DispatchedAt *time.Time   `json:"dispatched_at,omitempty"`
-	FinishedAt   *time.Time   `json:"finished_at,omitempty"`
+	ID            string       `json:"id"`
+	TenantID      string       `json:"-"`
+	WorkerID      string       `json:"-"`
+	ServerID      string       `json:"server_id"`
+	Mode          string       `json:"mode"`
+	RequestedBy   string       `json:"requested_by"`
+	ActingAgentID string       `json:"acting_agent_id,omitempty"`
+	Controls      []string     `json:"controls"`
+	Status        string       `json:"status"`
+	ReasonCode    string       `json:"reason_code,omitempty"`
+	CommandID     string       `json:"command_id"`
+	Steps         []RepairStep `json:"steps,omitempty"`
+	RequestedAt   time.Time    `json:"requested_at"`
+	ExpiresAt     time.Time    `json:"expires_at"`
+	DispatchedAt  *time.Time   `json:"dispatched_at,omitempty"`
+	FinishedAt    *time.Time   `json:"finished_at,omitempty"`
 	// Local, set only for mode local: the Guard-generated operation and the
 	// registered policy version and credential generation it ran under.
 	Local *LocalBinding `json:"local,omitempty"`
