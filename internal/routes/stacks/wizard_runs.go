@@ -468,10 +468,7 @@ func (h wizardRunHandlers) createWizardRun(e *httpx.Event) error {
 			details["requested_intent"] = run.request.Intent
 			return httpx.Error(e, http.StatusForbidden, ksapi.ErrCodeForbidden, decision.Message, details)
 		}
-		if decision := monthlyruntime.EvaluateManagedRuntimeEntitlement(e.Request.Context(), h.crud.runtimeFeatures, run.ownerID, providerID); decision.Denied {
-			return denyManagedEntitlement(decision)
-		}
-		if decision := monthlyruntime.EvaluateManagedRuntimeOfferingEntitlement(e.Request.Context(), lane, providerID, offeringID); decision.Denied {
+		if decision := monthlyruntime.EvaluateManagedRuntimeCreateEntitlement(e.Request.Context(), h.crud.runtimeFeatures, run.ownerID, lane, providerID, offeringID); decision.Denied {
 			return denyManagedEntitlement(decision)
 		}
 	}
@@ -480,9 +477,14 @@ func (h wizardRunHandlers) createWizardRun(e *httpx.Event) error {
 		run.ionosMemoryEnabled = flagErr == nil && enabled
 	}
 	// Recompute at admission without relying on client-supplied capacity or a preview.
-	if managed := run.request.Managed; managed != nil && run.request.Intent.KitAssignment.Mode == wizardRunKindFound && managed.ProviderID != "" && managed.RuntimeOfferingID != "" && h.crud.runtimeFeatures != nil {
-		enabled, flagErr := h.crud.runtimeFeatures.IsEnabled(e.Request.Context(), "server_hardware_fit", ownerID)
-		if (flagErr == nil && enabled) || run.ionosMemoryEnabled {
+	if managed := run.request.Managed; managed != nil && run.request.Intent.KitAssignment.Mode == wizardRunKindFound && managed.ProviderID != "" {
+		lane := monthlyruntime.DeploymentLaneFromMode(h.crud.deploymentMode)
+		checkHardwareFit := run.ionosMemoryEnabled
+		if h.crud.runtimeFeatures != nil {
+			enabled, flagErr := h.crud.runtimeFeatures.IsEnabled(e.Request.Context(), "server_hardware_fit", ownerID)
+			checkHardwareFit = checkHardwareFit || (flagErr == nil && enabled)
+		}
+		if checkHardwareFit || lane == monthlyruntime.DeploymentLaneSaaS {
 			ionosMemoryForFit := run.ionosMemoryEnabled
 			if run.resumeStack != nil {
 				admittedPkg := firstNonEmpty(
@@ -495,14 +497,14 @@ func (h wizardRunHandlers) createWizardRun(e *httpx.Event) error {
 				}
 			}
 			intent := run.request.Intent
-			lane := monthlyruntime.DeploymentLaneFromMode(h.crud.deploymentMode)
+			offeringID := firstNonEmpty(strings.TrimSpace(managed.RuntimeOfferingID), string(monthlyruntime.DefaultOfferingID()))
 			allowedOfferings := monthlyruntime.AllowedOfferingsForRequest(e.Request.Context(), lane, managed.ProviderID)
 			fit := unifier.EvaluateServerFit(core.WizardRecommendationRequest{
 				KitSlug:                    intent.KitAssignment.KitSlug,
 				DeploymentLane:             string(lane),
 				ProviderID:                 managed.ProviderID,
-				RuntimeOfferingID:          managed.RuntimeOfferingID,
-				ServerFit:                  &core.WizardServerFitRequest{ProviderID: managed.ProviderID, OfferingID: managed.RuntimeOfferingID, Source: "managed"},
+				RuntimeOfferingID:          offeringID,
+				ServerFit:                  &core.WizardServerFitRequest{ProviderID: managed.ProviderID, OfferingID: offeringID, Source: "managed"},
 				IONOSMemoryEnabled:         ionosMemoryForFit,
 				AllowedOfferings:           allowedOfferings,
 				OfferingEntitlementChecked: true,
@@ -512,18 +514,37 @@ func (h wizardRunHandlers) createWizardRun(e *httpx.Event) error {
 				UseCaseCapabilities:        intent.UseCaseCapabilities,
 			}, unifier.WizardRecommendationInventory{})
 			if fit != nil && fit.Status == unifier.FitStatusDoesNotFit {
-				refusalClass := fit.RefusalClass
-				if refusalClass == "" {
-					refusalClass = unifier.RefusalClassHardwareFit
+				if fit.RefusalClass == unifier.RefusalClassEntitlement {
+					for _, deficit := range fit.Deficits {
+						if deficit.Code != "entitlement_required" {
+							continue
+						}
+						decision := monthlyruntime.EvaluateManagedRuntimeOfferingEntitlement(e.Request.Context(), lane, managed.ProviderID, deficit.Module)
+						if decision.ReasonCode == monthlyruntime.EntitlementReasonOfferingTierRequired {
+							details := decision.Details()
+							details["runtime_offering_id"] = deficit.Module
+							details["deployment_lane"] = lane
+							details["choices_retained"] = true
+							details["requested_intent"] = intent
+							details["server_fit"] = fit
+							return httpx.Error(e, http.StatusForbidden, ksapi.ErrCodeForbidden, decision.Message, details)
+						}
+					}
 				}
-				return httpx.Error(e, http.StatusConflict, ksapi.ErrCodeValidation, "Selected workloads exceed the selected server package", map[string]any{
-					"reason_code":      "server_hardware_incompatible",
-					"refusal_class":    refusalClass,
-					"choices_retained": true,
-					"requested_intent": intent,
-					"retryable":        false,
-					"server_fit":       fit,
-				})
+				if checkHardwareFit {
+					refusalClass := fit.RefusalClass
+					if refusalClass == "" {
+						refusalClass = unifier.RefusalClassHardwareFit
+					}
+					return httpx.Error(e, http.StatusConflict, ksapi.ErrCodeValidation, "Selected workloads exceed the selected server package", map[string]any{
+						"reason_code":      "server_hardware_incompatible",
+						"refusal_class":    refusalClass,
+						"choices_retained": true,
+						"requested_intent": intent,
+						"retryable":        false,
+						"server_fit":       fit,
+					})
+				}
 			}
 		}
 	}

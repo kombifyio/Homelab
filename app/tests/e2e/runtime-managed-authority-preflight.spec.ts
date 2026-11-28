@@ -215,8 +215,12 @@ for (const providerID of selectedManagedProviders()) {
       contentType: "application/json",
     });
 
+    const query = new URLSearchParams({ provider_id: providerID });
+    if (providerID === "centron") {
+      query.set("runtime_offering_id", "monthly-runtime-premium");
+    }
     const response = await fetch(
-      `${gateway.apiBase}/managed-runtimes/authority?provider_id=${encodeURIComponent(providerID)}`,
+      `${gateway.apiBase}/managed-runtimes/authority?${query}`,
       { headers: { Authorization: `Bearer ${gateway.token}` } },
     );
     if (!response.ok) {

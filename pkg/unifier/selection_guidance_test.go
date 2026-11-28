@@ -59,7 +59,7 @@ func TestGuideWizardSelectionUsesServerFitProviderPriority(t *testing.T) {
 		OfferingEntitlementChecked: true,
 		AllowedOfferings:           []string{"monthly-runtime-standard"},
 		ServerFit: &core.WizardServerFitRequest{
-			ProviderID: "centron",
+			ProviderID: "ionos",
 			OfferingID: "monthly-runtime-standard",
 			Source:     "managed",
 		},

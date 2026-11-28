@@ -213,6 +213,16 @@ export async function getV2WhoAmI(): Promise<V2WhoAmIResponse> {
   return (await response.json()) as V2WhoAmIResponse;
 }
 
+/**
+ * True when the runtime serves no hosted sign-in at all: it mounts
+ * /api/v2/auth/providers only with a configured provider (pkg/v2 Routes), so
+ * its 404 is the server's own answer, not a fault worth repeating.
+ */
+export function isV2AuthProvidersNotServed(err: unknown): boolean {
+  if (typeof err !== "object" || err === null) return false;
+  return (err as { status?: unknown }).status === 404;
+}
+
 /** True only for the server's definite "no session" answer. */
 export function isV2WhoAmINoSession(err: unknown): boolean {
   if (typeof err !== "object" || err === null) return false;
@@ -227,7 +237,13 @@ export async function getV2AuthProviders(): Promise<V2AuthProviderInfo[]> {
     signal: AbortSignal.timeout(V2_SESSION_READ_TIMEOUT_MS),
   });
   if (!response.ok) {
-    throw new Error(`V2 auth providers failed: ${response.status}`);
+    throw new ApiRequestError(`V2 auth providers failed: ${response.status}`, {
+      status: response.status,
+      url: response.url,
+      method: "GET",
+      retryable:
+        response.status === 429 || [502, 503, 504].includes(response.status),
+    });
   }
   const data = (await response.json()) as {
     providers?: V2AuthProviderInfo[];

@@ -45,6 +45,11 @@ type runtimeSummary struct {
 	ScopeState string               `json:"scope_state"`
 	Servers    inventoryServerList  `json:"servers"`
 	Services   inventoryServiceList `json:"services"`
+	// ServiceProjectionPendingServerIDs names the listed servers whose
+	// services are withheld because their projection is incomplete (always
+	// present, empty when none). Their apps are unknown, not absent; the
+	// services freshness then carries service_projection_pending.
+	ServiceProjectionPendingServerIDs []string `json:"service_projection_pending_server_ids"`
 	// Nil means the desired configuration could not be read, not that it is empty.
 	ConfiguredUseCases []configuredUseCase `json:"configured_use_cases"`
 }
@@ -585,20 +590,22 @@ func (h inventoryHandlers) serveRuntimeSummary(e *httpx.Event, ctx context.Conte
 		h.writeRuntimeSummaryError(e, err)
 		return
 	}
-	services, err := app.listServices(ctx, scope, "", page)
+	services, withheld, err := app.listServicesWithheld(ctx, scope, "", page)
 	if err != nil {
 		h.writeRuntimeSummaryError(e, err)
 		return
 	}
 
-	_ = e.JSON(http.StatusOK, runtimeSummary{
+	summary := runtimeSummary{
 		Version:            "1",
 		GeneratedAt:        now.Format(time.RFC3339Nano),
 		ScopeState:         "ok",
 		Servers:            servers,
 		Services:           services,
 		ConfiguredUseCases: h.configuredUseCases(e, ctx, scope),
-	})
+	}
+	summary.ServiceProjectionPendingServerIDs = withheld
+	_ = e.JSON(http.StatusOK, summary)
 }
 
 // ownerInventoryReadPolicy admits only collection reads, scoped to the

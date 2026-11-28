@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"net/http"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -34,6 +35,10 @@ type inventoryCursorPayload struct {
 	WatermarkID string `json:"watermark_id,omitempty"`
 	AfterAt     string `json:"after_at,omitempty"`
 	AfterID     string `json:"after_id,omitempty"`
+	// Withheld fingerprints the servers whose services the first page of a
+	// service traversal withheld (inventoryWithheldFingerprint); empty when
+	// none or for a server traversal.
+	Withheld string `json:"withheld,omitempty"`
 }
 
 func inventoryPageFromQuery(values map[string][]string) (inventoryPageOptions, error) {
@@ -81,6 +86,7 @@ type decodedInventoryCursor struct {
 	Watermark   controlplane.InventoryPageKey
 	After       controlplane.InventoryPageKey
 	FrozenEmpty bool
+	Withheld    string
 }
 
 func decodeInventoryCursor(kind, scopeKey, encoded string) (decodedInventoryCursor, error) {
@@ -104,7 +110,7 @@ func decodeInventoryCursor(kind, scopeKey, encoded string) (decodedInventoryCurs
 	if err != nil || !validInventoryCursorPosition(payload.FrozenEmpty, watermark, after) {
 		return decodedInventoryCursor{}, inventoryValidationError("invalid_cursor", "Inventory cursor is invalid")
 	}
-	return decodedInventoryCursor{Watermark: watermark, After: after, FrozenEmpty: payload.FrozenEmpty}, nil
+	return decodedInventoryCursor{Watermark: watermark, After: after, FrozenEmpty: payload.FrozenEmpty, Withheld: payload.Withheld}, nil
 }
 
 func validInventoryCursorPosition(frozenEmpty bool, watermark, after controlplane.InventoryPageKey) bool {
@@ -132,8 +138,8 @@ func inventoryCursorKey(at, id string) (controlplane.InventoryPageKey, error) {
 	return controlplane.InventoryPageKey{CreatedAt: parsed.UTC(), ID: id}, nil
 }
 
-func encodeInventoryCursor(kind, scopeKey string, watermark controlplane.InventoryPageKey, after *controlplane.InventoryPageKey) string {
-	payload := inventoryCursorPayload{Version: inventoryCursorV1, Kind: kind, Binding: inventoryCursorBinding(kind, scopeKey)}
+func encodeInventoryCursor(kind, scopeKey string, watermark controlplane.InventoryPageKey, after *controlplane.InventoryPageKey, withheld string) string {
+	payload := inventoryCursorPayload{Version: inventoryCursorV1, Kind: kind, Binding: inventoryCursorBinding(kind, scopeKey), Withheld: withheld}
 	if watermark.IsZero() {
 		payload.FrozenEmpty = true
 	}
@@ -152,11 +158,25 @@ func encodeInventoryCursor(kind, scopeKey string, watermark controlplane.Invento
 	return base64.RawURLEncoding.EncodeToString(raw)
 }
 
-func encodeInventoryNextCursor(kind, scopeKey string, watermark controlplane.InventoryPageKey, after *controlplane.InventoryPageKey) string {
+func encodeInventoryNextCursor(kind, scopeKey string, watermark controlplane.InventoryPageKey, after *controlplane.InventoryPageKey, withheld string) string {
 	if after == nil || after.IsZero() {
 		return ""
 	}
-	return encodeInventoryCursor(kind, scopeKey, watermark, after)
+	return encodeInventoryCursor(kind, scopeKey, watermark, after, withheld)
+}
+
+// inventoryWithheldFingerprint names a set of withheld servers in a cursor
+// without listing them: empty for none, else the SHA-256 of the sorted IDs.
+// A service traversal whose withheld set changes between pages could skip
+// or split a server's services, so a continuation must carry the same one.
+func inventoryWithheldFingerprint(serverIDs []string) string {
+	if len(serverIDs) == 0 {
+		return ""
+	}
+	sorted := append([]string{}, serverIDs...)
+	sort.Strings(sorted)
+	digest := sha256.Sum256([]byte(strings.Join(sorted, "\x00")))
+	return hex.EncodeToString(digest[:])
 }
 
 func inventoryCursorBinding(kind, scopeKey string) string {

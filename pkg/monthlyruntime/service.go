@@ -302,14 +302,10 @@ func (s *Service) Offerings() []Offering {
 	for i := range offerings {
 		offering := &offerings[i]
 		offering.ProviderPackages = map[string]OfferingPackage{}
-		for _, provider := range []string{ProviderIONOS, ProviderCentron} {
+		for provider := range providerPackages {
 			pkg, err := PackageForProvider(provider, string(offering.ID))
 			if err != nil {
 				continue // An unqualified provider/offering pair is not advertised.
-			}
-			region := pkg.Location
-			if region == "" {
-				region = offering.Region
 			}
 			offering.ProviderPackages[provider] = OfferingPackage{
 				Template: pkg.Template,
@@ -317,7 +313,7 @@ func (s *Service) Offerings() []Offering {
 				VCPUs:    pkg.VCPUs,
 				MemoryMB: pkg.MemoryMB,
 				DiskGB:   pkg.DiskGB,
-				Region:   region,
+				Region:   pkg.Location,
 			}
 		}
 	}

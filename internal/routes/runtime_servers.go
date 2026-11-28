@@ -435,7 +435,7 @@ func (h serverRuntimeHandlers) list(e *httpx.Event) error {
 	capabilities := h.capabilitiesByWorker(e.Request.Context(), tenantID)
 	items := make([]serverRuntimeResponse, 0, len(rows))
 	for _, row := range rows {
-		if !serverRuntimeOwnedBy(row, ownerID) || serverRuntimeHiddenFromCurrentInventory(row) {
+		if !serverRuntimeOwnedBy(row, ownerID) || controlplane.ServerHiddenFromCurrentInventory(row) {
 			continue
 		}
 		item := h.response(row)
@@ -512,16 +512,6 @@ func serverRuntimeOwnedBy(server controlplane.ServerRuntime, ownerID string) boo
 		return false
 	}
 	return strings.TrimSpace(server.OwnerSubjectID) == ownerID
-}
-
-func serverRuntimeIsTerminalTombstone(server controlplane.ServerRuntime) bool {
-	return strings.EqualFold(strings.TrimSpace(server.LifecycleState), string(serverregistry.LifecycleDecommissioned)) &&
-		strings.EqualFold(strings.TrimSpace(server.DesiredState), "absent")
-}
-
-func serverRuntimeHiddenFromCurrentInventory(server controlplane.ServerRuntime) bool {
-	return serverRuntimeIsTerminalTombstone(server) ||
-		strings.EqualFold(strings.TrimSpace(server.LifecycleState), string(serverregistry.LifecycleDecommissioned))
 }
 
 func (h serverRuntimeHandlers) get(e *httpx.Event) error {

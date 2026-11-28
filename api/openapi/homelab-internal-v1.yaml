@@ -224,6 +224,9 @@ paths:
         payload is a projection of the public inventory read model
         (`InventoryServerList` and `InventoryServiceList` in homelab-v1.yaml)
         under the same inventory authorization policy, capped at 50 items each.
+        A server whose service projection is incomplete never fails the
+        summary: its services are withheld and `services.freshness.reason_code`
+        is `service_projection_pending`.
       responses:
         "200":
           description: Owner-scoped runtime summary
@@ -931,6 +934,14 @@ components:
         services:
           type: object
           description: InventoryServiceList projection with management_state (see homelab-v1.yaml).
+        service_projection_pending_server_ids:
+          type: array
+          items: { type: string }
+          description: >-
+            Every server of the signed owner's authorized scope whose services are withheld because its projection is
+            incomplete, sorted; empty when none. It covers the whole owner scope, so it can name a server beyond the
+            50-server cap of `servers`. Their apps are unknown, not absent, and `services.freshness.reason_code` is
+            then `service_projection_pending`. A decommissioned server is never named here.
         configured_use_cases:
           type: array
           nullable: true
@@ -1120,8 +1131,14 @@ components:
                       last_unattended_run: { type: string, format: date-time }
                   services:
                     type: object
-                    required: [compared, not_compared, available]
+                    required: [state, compared, not_compared, available]
+                    description: >-
+                      `state` is `unknown` with `reason_code` `service_projection_pending` when the server's
+                      services are withheld because its projection is incomplete (on any page of the read); the
+                      counts and lists are then empty, which says nothing about its apps. `os` stays reported.
                     properties:
+                      state: { type: string, enum: ["reported", "unknown"] }
+                      reason_code: { type: string }
                       compared: { type: integer, minimum: 0 }
                       not_compared: { type: integer, minimum: 0 }
                       not_verified: { type: integer, minimum: 0 }

@@ -322,7 +322,7 @@ func (v *CLIValidator) AuthorGoals(ctx context.Context, kitSlug, name, domainBas
 	if !IsKnownKitSlug(kitSlug) {
 		return GoalAuthoring{}, fmt.Errorf("StackKits release goal author rejected kit %q", kitSlug)
 	}
-	if !isCanonicalAPIVersion(apiVersion) {
+	if !IsCanonicalAPIVersion(apiVersion) {
 		return GoalAuthoring{}, fmt.Errorf("unsupported StackKits authoring API version %q", apiVersion)
 	}
 	mappedGoals, unmapped, workloadIDs := selectGoalWorkloads(selection.Goals, v.goalWorkloads)

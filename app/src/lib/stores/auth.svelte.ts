@@ -20,6 +20,7 @@ import {
   getAuthMode,
   getV2AuthProviders,
   getV2WhoAmI,
+  isV2AuthProvidersNotServed,
   isV2WhoAmINoSession,
   loginWithLocalSession,
   logoutLocalSession,
@@ -140,6 +141,11 @@ class AuthStore {
    * so no session is ended on it.
    */
   private hostedProviderIDsLoaded = false;
+  /**
+   * True only when the server itself answered the auth-mode read. The
+   * fallback values after a failed read say nothing about the deployment.
+   */
+  private authModeConfirmed = false;
   /** One re-check on the next visible/focus event, never a timer. */
   private returnRecheckBound = false;
 
@@ -317,6 +323,7 @@ class AuthStore {
       this.allowLocalLogin = authModeResponse.allow_local_login;
       this.walletSource =
         authModeResponse.wallet_source === "kombify" ? "kombify" : "legacy";
+      this.authModeConfirmed = true;
       this.modeDetected = true;
     } catch {
       // Default to local mode if backend is unreachable
@@ -327,6 +334,7 @@ class AuthStore {
       this.deploymentMode = "self-hosted";
       this.isFirstRun = false;
       this.walletSource = "legacy";
+      this.authModeConfirmed = false;
       this.modeDetected = true;
     }
   }
@@ -362,12 +370,26 @@ class AuthStore {
         }
         return;
       } catch (err) {
-        const backoffMs = V2_SESSION_CHECK_BACKOFF_MS[attempt];
+        // A runtime without hosted sign-in (a self-hosted first run) answers
+        // 404 at once: repeating it only held every guarded page on the
+        // splash for the whole ladder. That holds only where the server
+        // itself said it is a local, self-hosted runtime. On a hosted or
+        // unknown deployment a 404 can be a proxy or a deploy in progress,
+        // so the read repeats and the doubt is counted as before. The list
+        // stays unloaded either way, so no session is ended on it.
+        const notServed =
+          isV2AuthProvidersNotServed(err) &&
+          this.authModeConfirmed &&
+          this.mode === "local" &&
+          this.deploymentMode === "self-hosted";
+        const backoffMs = notServed
+          ? undefined
+          : V2_SESSION_CHECK_BACKOFF_MS[attempt];
         if (backoffMs === undefined) {
           this.hostedProviderIDs.clear();
           this.hostedProviderIDsLoaded = false;
           this.v2LoginUrl = null;
-          captureSessionCheckInDoubt(err, "providers");
+          if (!notServed) captureSessionCheckInDoubt(err, "providers");
           return;
         }
         await wait(backoffMs);
@@ -689,6 +711,7 @@ class AuthStore {
   reset(): void {
     this.initialized = false;
     this.mode = "local";
+    this.authModeConfirmed = false;
     this.modeDetected = false;
     this.cloudAuthUrl = null;
     this.v2LoginUrl = null;

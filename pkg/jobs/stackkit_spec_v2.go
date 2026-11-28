@@ -18,9 +18,6 @@ const (
 	// image authored at build time, one directory per kit.
 	stackKitSpecTemplateEnv = "HOMELAB_STACKKIT_SPEC_TEMPLATES"
 
-	// canonicalStackSpecAPIVersion identifies the legacy canonical contract.
-	canonicalStackSpecAPIVersion = "stackkit/v2alpha1"
-
 	// canonicalStackSpecFilename is derived state. It is written next to the
 	// persisted handoff rather than over it: the routing overlay, the
 	// managed-runtime hydration, and the v1 repair all own stack-spec.yaml and
@@ -107,8 +104,7 @@ func canonicalStackSpecFor(stackSpecPath, stackKit, stackName string) (canonical
 	} else if ok {
 		return canonical, nil
 	}
-	apiVersion := strings.TrimSpace(stringFromInterface(handoff["apiVersion"]))
-	if apiVersion == canonicalStackSpecAPIVersion || apiVersion == specv2.NativeSpecAPIVersion {
+	if specv2.IsCanonicalAPIVersion(stringFromInterface(handoff["apiVersion"])) {
 		return canonicalStackSpec{}, fmt.Errorf("canonical StackSpec %s is not executable Architecture v2: %w", stackSpecPath, specv2.RequireCanonicalV2(handoff))
 	}
 

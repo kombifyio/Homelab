@@ -42,7 +42,7 @@ func TestDocumentsMediaFitsIncludedProStandardVPSWithoutSurcharge(t *testing.T) 
 		t.Fatalf("InitialCapacitySelection must keep all 3 workloads on Memory Cube S: kept=%v failures=%v err=%v", kept, failures, err)
 	}
 
-	// 2. Centron Standard (4 vCPU / 8 GiB / 80 GB, included, no surcharge):
+	// 2. A Centron Standard selection is not an available package.
 	centronReq := core.WizardRecommendationRequest{
 		KitSlug:           "cloud-kit",
 		DeploymentLane:    "saas",
@@ -57,12 +57,13 @@ func TestDocumentsMediaFitsIncludedProStandardVPSWithoutSurcharge(t *testing.T) 
 		},
 	}
 	centronFit := EvaluateServerFit(centronReq, WizardRecommendationInventory{})
-	if centronFit == nil || centronFit.Status != FitStatusFits || centronFit.Specs.MemoryMB != 8192 {
-		t.Fatalf("Centron Standard must fit full Documents & Media: %+v", centronFit)
+	if centronFit == nil || centronFit.Status != FitStatusDoesNotFit || centronFit.Specs.MemoryMB != 0 {
+		t.Fatalf("Centron Standard must not resolve a package: %+v", centronFit)
 	}
 	centronCap := AssessWizardCapacity(centronReq)
-	if centronCap.Status != "fits" || centronCap.AvailableRAMMB != 8192 || centronCap.SuggestedOfferingID != "" {
-		t.Fatalf("Centron Standard capacity advice must fit with no surcharge: %+v", centronCap)
+	if centronCap.Status != "unknown" || centronCap.AvailableRAMMB != 0 || centronCap.SuggestedOfferingID != "" ||
+		len(centronCap.Reasons) != 1 || centronCap.Reasons[0].Code != monthlyruntime.EntitlementReasonCentronRequiresPremium {
+		t.Fatalf("Centron Standard capacity advice must explain the refusal without substituting another package: %+v", centronCap)
 	}
 
 	// 3. EvaluateProStarter preserves full Immich (never downgrades to immich-lite)
@@ -292,9 +293,7 @@ func TestWizardRecommendationAuthorityEvaluatesProStartersEndToEnd(t *testing.T)
 }
 
 func TestProStartersDocumentsMediaConfirmationAlternativesAndExcludeServerID(t *testing.T) {
-	// 1. Basic Cube S (4 GiB) with Centron admitted: documents-media sets
-	// RequiresConfirmation=true, ConfirmationReasons=["documents_media_host_insufficient"],
-	// and surfaces switch_provider (Centron Standard) alongside lighter photo alternatives.
+	// 1. Centron admission does not create a no-surcharge Standard alternative.
 	centronReq := core.WizardRecommendationRequest{
 		KitSlug:                  "cloud-kit",
 		DeploymentLane:           "saas",
@@ -316,14 +315,10 @@ func TestProStartersDocumentsMediaConfirmationAlternativesAndExcludeServerID(t *
 	if !slices.Contains(dmCentron.ConfirmationReasons, "documents_media_host_insufficient") {
 		t.Fatalf("expected documents_media_host_insufficient reason, got %v", dmCentron.ConfirmationReasons)
 	}
-	hasSwitchProvider := false
 	for _, alt := range dmCentron.Alternatives {
 		if alt.Kind == "switch_provider" && alt.ProviderID == monthlyruntime.ProviderCentron && alt.OfferingID == "monthly-runtime-standard" {
-			hasSwitchProvider = true
+			t.Fatalf("Centron Standard is not a valid alternative: %+v", alt)
 		}
-	}
-	if !hasSwitchProvider {
-		t.Fatalf("expected switch_provider alternative to Centron Standard, got %+v", dmCentron.Alternatives)
 	}
 
 	// 2. Basic Cube S (4 GiB) without Centron, with a capable 16 GiB owned server:
@@ -401,6 +396,9 @@ func TestProStartersDocumentsMediaConfirmationAlternativesAndExcludeServerID(t *
 	// 4. evaluateFamilyStarter must not offer a non-LAN-reachable owned worker as
 	// a Smart Home use_owned_server alternative, and evaluateDocumentsMediaStarter
 	// must set RequiresConfirmation whenever fit != fits even with no alternatives.
+	// The same worker may still be offered for capacity (no goal): with Centron
+	// Standard gone, the starter's cloud goals no longer fit Basic Cube S, and
+	// Smart Home stays deferred there.
 	nonLANWorker := core.Worker{
 		ID: "wrk-noip", ServerID: "srv-noip", Name: "noip-16g", Status: "online", UsageObserved: true,
 		Capabilities: core.WorkerCapabilities{CPU: 4, RAM: 16384, Disk: 200, Arch: "amd64", AMD64MicroarchitectureLevel: 2},
@@ -410,7 +408,7 @@ func TestProStartersDocumentsMediaConfirmationAlternativesAndExcludeServerID(t *
 		Workers: []core.Worker{nonLANWorker},
 	}, false)
 	for _, alt := range familyNoLAN.Alternatives {
-		if alt.Kind == "use_owned_server" && alt.ServerID == "srv-noip" {
+		if alt.Kind == "use_owned_server" && alt.Goal == "smart-home" && alt.ServerID == "srv-noip" {
 			t.Fatalf("evaluateFamilyStarter must require LAN reachability for smart-home use_owned_server, got %+v", familyNoLAN.Alternatives)
 		}
 	}

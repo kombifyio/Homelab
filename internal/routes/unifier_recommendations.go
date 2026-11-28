@@ -76,6 +76,8 @@ func (api *UnifierAPI) handleRecommendations(e *httpx.Event) error {
 	if existingServerID == "" && request.ServerFit != nil {
 		existingServerID = strings.TrimSpace(request.ServerFit.ServerID)
 	}
+	serverLane := monthlyruntime.DeploymentLaneFromMode(api.deploymentMode)
+	showHardwareFit := request.IONOSMemoryEnabled
 	if request.ServerFit != nil {
 		fitEnabled := false
 		if api.features != nil {
@@ -85,14 +87,14 @@ func (api *UnifierAPI) handleRecommendations(e *httpx.Event) error {
 				fitEnabled = false
 			}
 		}
-		if !fitEnabled && !request.IONOSMemoryEnabled {
+		showHardwareFit = showHardwareFit || fitEnabled
+		if !showHardwareFit && (serverLane != monthlyruntime.DeploymentLaneSaaS || strings.TrimSpace(request.ServerFit.ProviderID) == "") {
 			request.ServerFit = nil
 		}
 	}
 	if validationErr := validateWizardRecommendationRequest(request); validationErr != "" {
 		return httpx.BadRequest(e, validationErr)
 	}
-	serverLane := monthlyruntime.DeploymentLaneFromMode(api.deploymentMode)
 	if serverLane != "" {
 		request.DeploymentLane = string(serverLane)
 	} else {
@@ -155,6 +157,9 @@ func (api *UnifierAPI) handleRecommendations(e *httpx.Event) error {
 		SelfDisclosure:          disclosure,
 		SelfDisclosureUpdatedAt: disclosureUpdatedAt,
 	})
+	if !showHardwareFit && response.ServerFit != nil && response.ServerFit.RefusalClass != unifier.RefusalClassEntitlement {
+		response.ServerFit = nil
+	}
 	if len(unoffered) > 0 {
 		for id, starter := range response.ProStarters {
 			starter.StartsWith = slices.DeleteFunc(slices.Clone(starter.StartsWith), func(goal string) bool {

@@ -246,11 +246,8 @@ func managedRuntimeInventoryItemFromLease(record vmleases.LeaseInventoryRecord) 
 	lease := record.Lease
 	metadata := lease.Metadata
 	offeringID := monthlyruntime.OfferingIDFromMetadata(metadata)
-	offering, _ := monthlyruntime.OfferingByID(offeringID)
-	size, sizeErr := monthlyruntime.PackageForRecordedSKU(lease.Resource.ProviderID, string(offeringID), metadata[monthlyruntime.MetadataKeyProviderPackage])
-	if sizeErr != nil && metadata[monthlyruntime.MetadataKeyProviderPackage] == "" {
-		size = monthlyruntime.ProviderPackage{VCPUs: offering.VCPUs, MemoryMB: offering.MemoryMB, DiskGB: offering.DiskGB}
-	}
+	providerID := lease.Resource.ProviderID
+	size, _ := monthlyruntime.PackageForRecordedSKU(providerID, string(offeringID), metadata[monthlyruntime.MetadataKeyProviderPackage])
 	enrollmentStatus := strings.TrimSpace(metadata["runtime_enrollment_status"])
 	if enrollmentStatus == "" {
 		enrollmentStatus = monthlyRuntimeEnrollmentStatusPending
@@ -285,7 +282,7 @@ func managedRuntimeInventoryItemFromLease(record vmleases.LeaseInventoryRecord) 
 		PublicIP:           publicIP,
 		PrivateIP:          privateIP,
 		IP:                 firstNonEmptyString(publicIP, privateIP),
-		Region:             firstNonEmptyString(lease.Resource.Region, offering.Region),
+		Region:             firstNonEmptyString(lease.Resource.Region, size.Location),
 		VCPUs:              managedRuntimeKnownInt(size.VCPUs, targetReady),
 		MemoryMB:           managedRuntimeKnownInt(size.MemoryMB, targetReady),
 		DiskGB:             managedRuntimeKnownInt(size.DiskGB, targetReady),

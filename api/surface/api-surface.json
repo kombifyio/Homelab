@@ -3,7 +3,7 @@
   "product": "homelab",
   "source": {
     "path": "api/openapi/homelab-v1.yaml",
-    "sha256": "7cba1f2f346354e99b28d71a044fcfe81a5fb2e945a0384b774e07d4d1dc7f60"
+    "sha256": "726a6bd8546bde0200d84f0c3e084041210e52489a2427206ffa294081b0c7a8"
   },
   "envelope": "data",
   "cli": {
@@ -8802,7 +8802,7 @@
       "method": "GET",
       "path": "/api/v1/managed-runtimes/authority",
       "summary": "Verify request-bound managed-runtime authority without creating a resource",
-      "description": "Read-only preflight for the Gateway-to-native-admission authority chain.\nHosted requests must carry the Gateway's v2-signed managed-runtime,\nCloud Kit, provider entitlement, and `cloud.runtime.credits`\n`managed_servers` decision bound to this exact request. A successful\nresponse never reserves capacity or creates a StackKit deployment, queue\njob, lease, Node projection, or provider operation; the real Add-Server request\nrepeats every mutable admission check atomically.",
+      "description": "Read-only preflight for the Gateway-to-native-admission authority chain.\nHosted requests must carry the Gateway's v2-signed managed-runtime,\nCloud Kit, provider entitlement, and `cloud.runtime.credits`\n`managed_servers` decision bound to this exact request. The requested\noffering must also be supported and entitled. A successful response\nnever reserves capacity or creates a StackKit deployment, queue\njob, lease, Node projection, or provider operation; the real Add-Server request\nrepeats every mutable admission check atomically.",
       "tags": [
         "Stacks",
         "Jobs"
@@ -8818,6 +8818,20 @@
             "enum": [
               "centron",
               "ionos"
+            ],
+            "type": "string"
+          }
+        },
+        {
+          "name": "runtime_offering_id",
+          "in": "query",
+          "wireName": "runtime_offering_id",
+          "description": "Exact offering to preflight. Defaults to Standard, which is not sold on Centron; Centron requires Premium and All You Need.",
+          "schema": {
+            "enum": [
+              "monthly-runtime-standard",
+              "monthly-runtime-premium",
+              "monthly-runtime-large"
             ],
             "type": "string"
           }
@@ -11361,7 +11375,7 @@
       "method": "GET",
       "path": "/api/v1/monthly-runtimes/offerings",
       "summary": "List monthly runtime offerings",
-      "description": "Returns subscription offerings with actual provider package sizes. Generic sizing fields are custom-provider defaults; plans must use provider_packages for the selected provider.",
+      "description": "Returns subscription offerings with the package each provider provisions. Premium and Large require All You Need. Centron offers only Premium.",
       "tags": [
         "Monthly Runtime"
       ],
@@ -11374,17 +11388,11 @@
               "billing_cadence": {
                 "type": "string"
               },
-              "disk_gb": {
-                "type": "integer"
-              },
               "id": {
                 "type": "string"
               },
               "image": {
                 "type": "string"
-              },
-              "memory_mb": {
-                "type": "integer"
               },
               "name": {
                 "type": "string"
@@ -11401,6 +11409,12 @@
                     "region": {
                       "type": "string"
                     },
+                    "sku": {
+                      "type": "string"
+                    },
+                    "template": {
+                      "type": "string"
+                    },
                     "vcpus": {
                       "type": "integer"
                     }
@@ -11413,20 +11427,15 @@
                   ],
                   "type": "object"
                 },
-                "description": "Actual provisioned sizes keyed by provider ID; an absent pair is unsupported. Plans use these fields instead of generic sizing.",
+                "description": "Provisioned packages keyed by provider ID. An absent pair is unsupported.",
                 "type": "object"
-              },
-              "region": {
-                "type": "string"
-              },
-              "vcpus": {
-                "type": "integer"
               }
             },
             "required": [
               "id",
               "name",
-              "billing_cadence"
+              "billing_cadence",
+              "provider_packages"
             ],
             "type": "object"
           },
@@ -12616,7 +12625,7 @@
       "method": "POST",
       "path": "/api/v1/monthly-runtimes/{lease_id}/recreate",
       "summary": "Recreate one fully released managed server generation",
-      "description": "Explicitly provisions generation N+1 for the same provider-neutral runtime slot after generation N has terminal lease and canonical server state, terminal provider operation state, opaque provider-native absence evidence, and exact capacity release. The immutable provider, region, offering, role, StackKit, and service intent is recovered from the old owner-scoped lease; clients cannot replace it. The endpoint delegates to the same managed-runtime expansion authority as Add Node, so enrollment, Guard evidence, endpoints, and StackKit rollout proceed through the full Creation flow. A standard Idempotency-Key is mandatory and safely replays the accepted generation.",
+      "description": "Explicitly provisions generation N+1 for the same provider-neutral runtime slot after generation N has terminal lease and canonical server state, terminal provider operation state, opaque provider-native absence evidence, and exact capacity release. The immutable provider, region, offering, role, StackKit, and service intent is recovered from the old owner-scoped lease; clients cannot replace it. The endpoint delegates to the same managed-runtime expansion authority as Add Node, so enrollment, Guard evidence, endpoints, and StackKit rollout proceed through the full Creation flow. A standard Idempotency-Key is mandatory and safely replays the accepted generation. Existing Centron Standard leases cannot be recreated: new Centron servers require Premium and All You Need.",
       "tags": [
         "Monthly Runtime",
         "Stacks",

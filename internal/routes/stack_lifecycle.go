@@ -209,6 +209,10 @@ func (h stackLifecycleRouteHandlers) managedRuntimeAuthorityPreflight(e *httpx.E
 	if err != nil {
 		return httpx.BadRequest(e, "provider_id must be exactly one of "+strings.Join(providercatalog.ManagedProviderIDs(), ", "), nil)
 	}
+	offeringID := firstNonEmptyString(e.Request.URL.Query().Get("runtime_offering_id"), string(monthlyruntime.DefaultOfferingID()))
+	if decision := h.evaluateManagedRuntimeServerEntitlement(e.Request.Context(), ownerID, managedRuntimeServerRequest{ProviderID: providerID, RuntimeOfferingID: offeringID}); decision.Denied {
+		return httpx.Error(e, http.StatusForbidden, ksapi.ErrCodeForbidden, decision.Message, decision.Details())
+	}
 
 	effective := managedRuntimeEffectiveIntent{
 		Version:               managedRuntimeEffectiveIntentVersion,
@@ -220,7 +224,7 @@ func (h stackLifecycleRouteHandlers) managedRuntimeAuthorityPreflight(e *httpx.E
 		RuntimeSlotGeneration: 1,
 		ProviderID:            providerID,
 		NodeRole:              "worker",
-		RuntimeOfferingID:     string(monthlyruntime.DefaultOfferingID()),
+		RuntimeOfferingID:     offeringID,
 		StackKit:              registryCloudKit,
 		Services:              []string{},
 	}
@@ -652,15 +656,12 @@ func normalizeLifecycleStackKit(value, defaultKit string) string {
 }
 
 func (h stackLifecycleRouteHandlers) evaluateManagedRuntimeServerEntitlement(ctx context.Context, ownerID string, req managedRuntimeServerRequest) monthlyruntime.ManagedRuntimeEntitlementDecision {
-	if decision := monthlyruntime.EvaluateManagedRuntimeEntitlement(ctx, h.features, ownerID, req.ProviderID); decision.Denied {
-		return decision
-	}
 	offeringID := strings.TrimSpace(req.RuntimeOfferingID)
 	if offeringID == "" {
 		offeringID = string(monthlyruntime.DefaultOfferingID())
 	}
 	lane := monthlyruntime.DeploymentLaneFromMode(h.deploymentMode)
-	return monthlyruntime.EvaluateManagedRuntimeOfferingEntitlement(ctx, lane, req.ProviderID, offeringID)
+	return monthlyruntime.EvaluateManagedRuntimeCreateEntitlement(ctx, h.features, ownerID, lane, req.ProviderID, offeringID)
 }
 
 func stackUsesManagedRuntime(stack managedRuntimeStackRef) bool {

@@ -530,8 +530,8 @@ func (a *inventoryApplication) listServersAs(ctx context.Context, scope inventor
 	freshness, revision := aggregateServerFreshness(servers)
 	return inventoryServerList{
 		ObservedAt: now, Freshness: freshness, InventoryRevision: revision,
-		CollectionCursor: encodeInventoryCursor("servers", cursorScope, page.Watermark, nil),
-		NextCursor:       encodeInventoryNextCursor("servers", cursorScope, page.Watermark, page.Next), PageSize: len(servers), Servers: servers,
+		CollectionCursor: encodeInventoryCursor("servers", cursorScope, page.Watermark, nil, ""),
+		NextCursor:       encodeInventoryNextCursor("servers", cursorScope, page.Watermark, page.Next, ""), PageSize: len(servers), Servers: servers,
 	}, nil
 }
 
@@ -590,6 +590,14 @@ func (a *inventoryApplication) serverPorts(ctx context.Context, scope inventoryS
 }
 
 func (a *inventoryApplication) listServices(ctx context.Context, scope inventoryScope, serverID string, options inventoryPageOptions) (inventoryServiceList, error) {
+	list, _, err := a.listServicesWithheld(ctx, scope, serverID, options)
+	return list, err
+}
+
+// listServicesWithheld is listServices plus the servers whose services the
+// collection withheld because their projection is incomplete (sorted, empty
+// when none): their apps are unknown, not absent.
+func (a *inventoryApplication) listServicesWithheld(ctx context.Context, scope inventoryScope, serverID string, options inventoryPageOptions) (inventoryServiceList, []string, error) {
 	serverID = strings.TrimSpace(serverID)
 	resourceType, resourceID := controlplane.InventoryReadTargetServiceCollection, ""
 	if serverID != "" {
@@ -597,44 +605,55 @@ func (a *inventoryApplication) listServices(ctx context.Context, scope inventory
 	}
 	readScope, err := a.authorize(ctx, scope, InventoryActionRead, resourceType, resourceID)
 	if err != nil {
-		return inventoryServiceList{}, err
+		return inventoryServiceList{}, nil, err
 	}
 	if serverID != "" {
 		if _, serverErr := a.authorizedServer(ctx, readScope, serverID); serverErr != nil {
-			return inventoryServiceList{}, serverErr
+			return inventoryServiceList{}, nil, serverErr
 		}
 	}
 	cursorScope := inventoryCursorScopeKey(readScope, serverID)
 	request, err := inventoryPageRequest("services", cursorScope, options)
 	if err != nil {
-		return inventoryServiceList{}, err
+		return inventoryServiceList{}, nil, err
 	}
 	page, err := a.read.ListInventoryServices(ctx, readScope, serverID, request)
 	if err != nil {
-		return inventoryServiceList{}, inventoryStoreError(err)
+		return inventoryServiceList{}, nil, inventoryStoreError(err)
+	}
+	// A continuation is only consistent while the withheld servers are the
+	// ones its traversal started with: a server that recovered or became
+	// pending in between would come back skipped or split. The client then
+	// starts again without a cursor.
+	withheld := inventoryWithheldFingerprint(page.ProjectionPendingServerIDs)
+	if strings.TrimSpace(options.Cursor) != "" {
+		if started, decodeErr := decodeInventoryCursor("services", cursorScope, options.Cursor); decodeErr != nil || started.Withheld != withheld {
+			return inventoryServiceList{}, nil, inventoryValidationError("inventory_changed_restart", "Inventory changed while paging; start again without a cursor")
+		}
 	}
 	now := a.now().UTC()
 	services := make([]inventoryService, 0, len(page.Services))
 	for _, row := range page.Services {
 		rowScope, scopeErr := readScope.RestrictToServer(row.ServerID)
 		if scopeErr != nil {
-			return inventoryServiceList{}, inventoryStoreError(scopeErr)
+			return inventoryServiceList{}, nil, inventoryStoreError(scopeErr)
 		}
 		server, serverErr := a.read.GetInventoryServer(ctx, rowScope, row.ServerID)
 		if errors.Is(serverErr, controlplane.ErrNotFound) {
 			continue
 		}
 		if serverErr != nil {
-			return inventoryServiceList{}, inventoryStoreError(serverErr)
+			return inventoryServiceList{}, nil, inventoryStoreError(serverErr)
 		}
 		services = append(services, a.projectService(row, server, now))
 	}
 	freshness, revision := aggregateServiceFreshness(services)
+	freshness = withheldServiceFreshness(freshness, page.ProjectionPendingServerIDs)
 	return inventoryServiceList{
 		ObservedAt: now, Freshness: freshness, InventoryRevision: revision,
-		CollectionCursor: encodeInventoryCursor("services", cursorScope, page.Watermark, nil),
-		NextCursor:       encodeInventoryNextCursor("services", cursorScope, page.Watermark, page.Next), PageSize: len(services), Services: services,
-	}, nil
+		CollectionCursor: encodeInventoryCursor("services", cursorScope, page.Watermark, nil, withheld),
+		NextCursor:       encodeInventoryNextCursor("services", cursorScope, page.Watermark, page.Next, withheld), PageSize: len(services), Services: services,
+	}, append([]string{}, page.ProjectionPendingServerIDs...), nil
 }
 
 // verifyServerOwner marks the scope as the server's owner when an owner-scoped
@@ -1022,6 +1041,22 @@ func aggregateServiceFreshness(items []inventoryService) (inventoryFreshness, in
 		revision = maxInt64(revision, item.InventoryRevision)
 	}
 	return aggregateFreshness(states), revision
+}
+
+// withheldServiceFreshness marks a service collection from which the services
+// of a server with an incomplete projection were withheld: the list is never
+// reported fresh, and service_projection_pending names the cause. The other
+// servers' services stay readable; a read filtered to that server answers
+// 503 inventory_projection_pending.
+func withheldServiceFreshness(freshness inventoryFreshness, withheld []string) inventoryFreshness {
+	if len(withheld) == 0 {
+		return freshness
+	}
+	if freshness.State == inventoryFresh {
+		freshness.State = inventoryStale
+	}
+	freshness.ReasonCode = "service_projection_pending"
+	return freshness
 }
 
 func aggregateFreshness(states []inventoryFreshness) inventoryFreshness {

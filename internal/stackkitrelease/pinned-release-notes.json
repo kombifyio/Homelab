@@ -1,8 +1,306 @@
 {
   "schemaVersion": "stackkits.release-notes/v1",
-  "version": "v0.61.11",
+  "version": "v0.61.19",
   "changelogUrl": "https://stackkit.cc/changelog",
   "releases": [
+    {
+      "version": "v0.61.19",
+      "date": "2026-11-28",
+      "entries": [
+        {
+          "kind": "fixed",
+          "scope": "",
+          "text": "diagnose,kvm: reconcile created coolify-proxy drift and align circuit-breaker target"
+        }
+      ]
+    },
+    {
+      "version": "v0.61.18",
+      "date": "2026-11-28",
+      "entries": [
+        {
+          "kind": "fixed",
+          "scope": "",
+          "text": "oss,kvm: drop internal/auth import from coolify proxy_guard and align fault-injection useCases"
+        }
+      ]
+    },
+    {
+      "version": "v0.61.17",
+      "date": "2026-11-28",
+      "entries": [
+        {
+          "kind": "fixed",
+          "scope": "stackkits",
+          "text": "split diagnose statDisk for windows cross-compile"
+        }
+      ]
+    },
+    {
+      "version": "v0.61.16",
+      "date": "2026-11-28",
+      "entries": [
+        {
+          "kind": "added",
+          "scope": "automation",
+          "text": "declare the private Automation pack with its hosted skill"
+        },
+        {
+          "kind": "added",
+          "scope": "blueprint",
+          "text": "wire Phase 1E/2D CLI contracts and real-VM harness alignments"
+        },
+        {
+          "kind": "added",
+          "scope": "coolify",
+          "text": "wire zero-custody coolify-cookie-scrubber sidecar into Marketplace runtime"
+        },
+        {
+          "kind": "added",
+          "scope": "diagnose",
+          "text": "wire live ADR-0051 watchdog probes and command-result envelopes (Phase 3D)"
+        },
+        {
+          "kind": "added",
+          "scope": "hostsecurity",
+          "text": "add inventory-bound observe SSH"
+        },
+        {
+          "kind": "added",
+          "scope": "photos",
+          "text": "declare the first use-case pack for Immich with its hosted albums skill and knowledge"
+        },
+        {
+          "kind": "fixed",
+          "scope": "apply",
+          "text": "allow checkpoint resume to retry abandoned non-completed ScopeOwner steps"
+        },
+        {
+          "kind": "fixed",
+          "scope": "coolify",
+          "text": "start coolify-cookie-scrubber sidecar during Marketplace apply"
+        },
+        {
+          "kind": "fixed",
+          "scope": "",
+          "text": "cue,oss: batch ReadAllModules for publish-oss and clean up public StackKits standard"
+        },
+        {
+          "kind": "fixed",
+          "scope": "public-export",
+          "text": "keep hosted pack skills and pack knowledge out of every public projection"
+        }
+      ]
+    },
+    {
+      "version": "v0.61.15",
+      "date": "2026-11-28",
+      "entries": [
+        {
+          "kind": "added",
+          "scope": "engine",
+          "text": "add #AppModuleV3 contract, internal/engine, core boundary and 3 golden-parity pilots"
+        },
+        {
+          "kind": "added",
+          "scope": "",
+          "text": "modules,engine: migrate all 41 remaining curated apps to #AppModuleV3 with 44/44 golden Compose parity"
+        },
+        {
+          "kind": "added",
+          "scope": "stackkits",
+          "text": "cut over the use-case agent surface to V2"
+        },
+        {
+          "kind": "fixed",
+          "scope": "oss-export",
+          "text": "include ADR-0051, ADR-0054 and ADR-0055 in public export manifest"
+        },
+        {
+          "kind": "fixed",
+          "scope": "",
+          "text": "setup,os-compat: admit manual policy in Clean Rollout Tier-2 discovery and fix real-VM KVM tier1/tier2 checks"
+        }
+      ]
+    },
+    {
+      "version": "v0.61.14",
+      "date": "2026-11-28",
+      "entries": [
+        {
+          "kind": "added",
+          "scope": "",
+          "text": "apply,retry-appsetup: emit stackkit.lifecycle-tiers/v1 and command-result/v1 for ADR-0055 KVM verification"
+        },
+        {
+          "kind": "added",
+          "scope": "",
+          "text": "coolify,auth: add Coolify 4.7.5+ isolation, zero-custody cookie-scrubber sidecar and scoped Agent facade"
+        },
+        {
+          "kind": "added",
+          "scope": "diagnose",
+          "text": "implement ADR-0051 redacted snapshot, playbooks, open-default repair and watchdog"
+        },
+        {
+          "kind": "added",
+          "scope": "installer",
+          "text": "add Go stackkit install, 69-line binary fetcher and SHA-256 digest-bound release gate"
+        },
+        {
+          "kind": "added",
+          "scope": "lifecycle",
+          "text": "add Clean/Bootstrapped two-tier rollout, retry-appsetup and 3-zone address contract"
+        },
+        {
+          "kind": "added",
+          "scope": "opentofu",
+          "text": "add live drift pair, unified node lease, --no-recreate adoption and sequential multi-root"
+        },
+        {
+          "kind": "added",
+          "scope": "os-compat",
+          "text": "Blueprint v5.1 real-VM rack-kvm scenarios & VM220 smoke harness (Phases 1E/2D/3D)"
+        },
+        {
+          "kind": "added",
+          "scope": "stackkits",
+          "text": "generalize First-Class in-place adoption profiles to Home Assistant, Vaultwarden, and Cloudreve"
+        },
+        {
+          "kind": "fixed",
+          "scope": "guards",
+          "text": "sign Guard G survival receipt headers and wire restore-drill joiner"
+        },
+        {
+          "kind": "fixed",
+          "scope": "guards",
+          "text": "wire Guard C image-trust CLI, tighten Komodo/Coolify servicecontrol and Guard F probe order"
+        },
+        {
+          "kind": "fixed",
+          "scope": "",
+          "text": "stackkits,homelab: resolve P0 and P1 tech-debt audit findings across transfer relay, Compose adoption, and enrichment"
+        },
+        {
+          "kind": "fixed",
+          "scope": "",
+          "text": "stackkits,homelab: resolve pre-existing init panic, company-secrets test sorting, and application-facts parity"
+        },
+        {
+          "kind": "fixed",
+          "scope": "stackkits",
+          "text": "isolate Guard J vantages, stop Guard H denial journal lock, enforce Dokploy plan-binding, sync STATUS"
+        }
+      ]
+    },
+    {
+      "version": "v0.61.13",
+      "date": "2026-11-27",
+      "entries": [
+        {
+          "kind": "added",
+          "scope": "guard",
+          "text": "add Guard C producer Sigstore image admission and unhealthy rollback"
+        },
+        {
+          "kind": "added",
+          "scope": "guard",
+          "text": "run bounded cached recovery offline"
+        },
+        {
+          "kind": "added",
+          "scope": "",
+          "text": "stackkits,homelab: NAT-capable age-encrypted HTTPS ciphertext relay transport for native app transfers"
+        },
+        {
+          "kind": "added",
+          "scope": "stackkits",
+          "text": "pragmatic Home Assistant in-place adoption (host net, USB devices, TZ env, HACS, official image drift)"
+        },
+        {
+          "kind": "added",
+          "scope": "stackkits",
+          "text": "support single-service and multi-service Docker Compose project adoption in stackkit app own"
+        },
+        {
+          "kind": "fixed",
+          "scope": "offlinerecovery",
+          "text": "admit local ownerRef format and valid offline authority age"
+        },
+        {
+          "kind": "fixed",
+          "scope": "owner",
+          "text": "return typed not-bound status before Apply in owner status ( / 42)"
+        }
+      ]
+    },
+    {
+      "version": "v0.61.12",
+      "date": "2026-11-27",
+      "entries": [
+        {
+          "kind": "added",
+          "scope": "catalog",
+          "text": "module-level application presentation for one shared app-details source"
+        },
+        {
+          "kind": "added",
+          "scope": "coolify",
+          "text": "service logs and database-component control for Coolify-managed workloads"
+        },
+        {
+          "kind": "added",
+          "scope": "dokploy",
+          "text": "service controls for Dokploy-managed workloads"
+        },
+        {
+          "kind": "added",
+          "scope": "guard",
+          "text": "add fenced multi-site recovery and failback admission state machine"
+        },
+        {
+          "kind": "added",
+          "scope": "guard",
+          "text": "add Guard D short-lived workload identity qualification"
+        },
+        {
+          "kind": "added",
+          "scope": "guard",
+          "text": "add two-tenant live tenant-isolation suite and native receipt"
+        },
+        {
+          "kind": "added",
+          "scope": "guard",
+          "text": "backup survival proof under source-node compromise"
+        },
+        {
+          "kind": "added",
+          "scope": "guard",
+          "text": "explain attack paths and verify their repair"
+        },
+        {
+          "kind": "added",
+          "scope": "guard",
+          "text": "prove IPv6 and origin-bypass exposure of owned endpoints (Guard J source slice)"
+        },
+        {
+          "kind": "added",
+          "scope": "restore-drill",
+          "text": "add isolated PostgreSQL app recovery drill"
+        },
+        {
+          "kind": "fixed",
+          "scope": "contracts",
+          "text": "preserve runtimeinventory export digests and rename StackKits test ref"
+        },
+        {
+          "kind": "fixed",
+          "scope": "marketplace",
+          "text": "retry the remaining post-bootstrap Coolify readiness steps"
+        }
+      ]
+    },
     {
       "version": "v0.61.11",
       "date": "2026-11-27",
@@ -1222,262 +1520,6 @@
           "kind": "fixed",
           "scope": "techstack",
           "text": "read the company App session instead of the personal PAT custody"
-        }
-      ]
-    },
-    {
-      "version": "v0.57.5",
-      "date": "2026-11-09",
-      "entries": [
-        {
-          "kind": "fixed",
-          "scope": "techstack",
-          "text": "adopt the job-scoped schema-expand producer bcf9b868"
-        }
-      ]
-    },
-    {
-      "version": "v0.57.4",
-      "date": "2026-11-09",
-      "entries": []
-    },
-    {
-      "version": "v0.57.3",
-      "date": "2026-11-09",
-      "entries": []
-    },
-    {
-      "version": "v0.57.2",
-      "date": "2026-11-08",
-      "entries": [
-        {
-          "kind": "fixed",
-          "scope": "security",
-          "text": "build OSV with the supported repository Go compiler"
-        }
-      ]
-    },
-    {
-      "version": "v0.57.1",
-      "date": "2026-11-08",
-      "entries": [
-        {
-          "kind": "added",
-          "scope": "installer",
-          "text": "serve install.ps1 from private R2"
-        },
-        {
-          "kind": "added",
-          "scope": "techstack",
-          "text": "server-side creation draft that continues across Cloud and Techstack"
-        },
-        {
-          "kind": "fixed",
-          "scope": "integration",
-          "text": "remove the integration-lane hold model"
-        },
-        {
-          "kind": "fixed",
-          "scope": "techstack",
-          "text": "lab lanes run their Core on the self-hosted embedded storage, not Stage"
-        },
-        {
-          "kind": "fixed",
-          "scope": "techstack",
-          "text": "record the reserved-guest absence of a failed Proxmox substrate provision"
-        },
-        {
-          "kind": "fixed",
-          "scope": "techstack",
-          "text": "terminalize a failed Proxmox substrate provision on definitive reserved-guest absence"
-        },
-        {
-          "kind": "fixed",
-          "scope": "techstack",
-          "text": "terminalize resource-free Proxmox substrate teardown without a capacity release"
-        }
-      ]
-    },
-    {
-      "version": "v0.57.0",
-      "date": "2026-11-07",
-      "entries": [
-        {
-          "kind": "added",
-          "scope": "household",
-          "text": "member removal ends homelab access on every server"
-        },
-        {
-          "kind": "added",
-          "scope": "identity",
-          "text": "one Authority across servers: Owner-approved join, constrained intermediate CA and the joined verification state"
-        },
-        {
-          "kind": "added",
-          "scope": "identity",
-          "text": "public-name certificates for public identity origins and recovery re-evaluation after a domain move"
-        },
-        {
-          "kind": "added",
-          "scope": "identity",
-          "text": "signer-held Owner-device pin for recovery and DBSC browser-native device-bound sessions"
-        },
-        {
-          "kind": "added",
-          "scope": "identity",
-          "text": "strip edge headers at the remote listener, idempotent household removal, kombify app callback, owner setup order (igti.7)"
-        },
-        {
-          "kind": "added",
-          "scope": "identity",
-          "text": "the bootstrap carries the LAN listener and root in an Owner-signed enrollment statement"
-        },
-        {
-          "kind": "added",
-          "scope": "identity",
-          "text": "the LAN enrollment certificate names the site address and the bootstrap carries the root PEM"
-        },
-        {
-          "kind": "added",
-          "scope": "lab",
-          "text": "two-guest native application transfer mode for proxmox-lab"
-        },
-        {
-          "kind": "added",
-          "scope": "reach",
-          "text": "kombify.me tunnel mode, own Cloudflare Tunnels and LAN-name certificates on home servers"
-        },
-        {
-          "kind": "added",
-          "scope": "reach",
-          "text": "the private-remote-access runtime owner for standalone Home cores (igti.9, igti.10)"
-        },
-        {
-          "kind": "added",
-          "scope": "techstack",
-          "text": "a connected bare server joins an existing deployment as a node"
-        },
-        {
-          "kind": "added",
-          "scope": "techstack",
-          "text": "choose another server per use case, re-solved and re-verified"
-        },
-        {
-          "kind": "added",
-          "scope": "techstack",
-          "text": "Guard window lane techstack-connected-free for Journey C"
-        },
-        {
-          "kind": "added",
-          "scope": "techstack",
-          "text": "review Builder plans in creation"
-        },
-        {
-          "kind": "added",
-          "scope": "test-window",
-          "text": "cleanup proof for a failed managed Cloud Advanced window run"
-        },
-        {
-          "kind": "added",
-          "scope": "upgrade",
-          "text": "Cloud Kit public upgrade preview with owner approval, snapshot and rollback anchors"
-        },
-        {
-          "kind": "fixed",
-          "scope": "",
-          "text": "issue tracker: project bounded authenticated context reads"
-        },
-        {
-          "kind": "fixed",
-          "scope": "company",
-          "text": "preserve structural diagnostics in Techstack custody receipts"
-        },
-        {
-          "kind": "fixed",
-          "scope": "hub",
-          "text": "a confirmed away device receives its first credential (igti.10)"
-        },
-        {
-          "kind": "fixed",
-          "scope": "identity",
-          "text": "address the igti.12 review"
-        },
-        {
-          "kind": "fixed",
-          "scope": "security",
-          "text": "build Go scanners with each scanned module toolchain"
-        },
-        {
-          "kind": "fixed",
-          "scope": "techstack",
-          "text": "consume the canonical delivery authority"
-        },
-        {
-          "kind": "fixed",
-          "scope": "test-window",
-          "text": "retain recheck causes and migrated authority"
-        },
-        {
-          "kind": "fixed",
-          "scope": "test-window",
-          "text": "route the managed Cloud Advanced Core's Stage database through the fixed egress"
-        }
-      ]
-    },
-    {
-      "version": "v0.56.4",
-      "date": "2026-11-07",
-      "entries": [
-        {
-          "kind": "added",
-          "scope": "household",
-          "text": "member removal ends homelab access on every server"
-        },
-        {
-          "kind": "added",
-          "scope": "identity",
-          "text": "one Authority across servers: Owner-approved join, constrained intermediate CA and the joined verification state"
-        },
-        {
-          "kind": "added",
-          "scope": "identity",
-          "text": "signer-held Owner-device pin for recovery and DBSC browser-native device-bound sessions"
-        },
-        {
-          "kind": "added",
-          "scope": "identity",
-          "text": "strip edge headers at the remote listener, idempotent household removal, kombify app callback, owner setup order (igti.7)"
-        },
-        {
-          "kind": "added",
-          "scope": "identity",
-          "text": "the LAN enrollment certificate names the site address and the bootstrap carries the root PEM"
-        },
-        {
-          "kind": "added",
-          "scope": "reach",
-          "text": "kombify.me tunnel mode, own Cloudflare Tunnels and LAN-name certificates on home servers"
-        },
-        {
-          "kind": "fixed",
-          "scope": "company",
-          "text": "preserve structural diagnostics in Techstack custody receipts"
-        }
-      ]
-    },
-    {
-      "version": "v0.56.3",
-      "date": "2026-11-07",
-      "entries": [
-        {
-          "kind": "added",
-          "scope": "techstack",
-          "text": "a connected bare server joins an existing deployment as a node"
-        },
-        {
-          "kind": "added",
-          "scope": "upgrade",
-          "text": "Cloud Kit public upgrade preview with owner approval, snapshot and rollback anchors"
         }
       ]
     }

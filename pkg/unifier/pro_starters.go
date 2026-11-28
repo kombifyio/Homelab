@@ -47,7 +47,7 @@ type ProStarterEvaluation = core.WizardProStarter
 // resolveManagedPackageForRequest is the single source of truth for resolving
 // the admitted managed provider package (e.g. IONOS Memory Cube S for full
 // Immich when IONOSMemoryEnabled is active, Basic Cube S for Immich Lite / Ente
-// Photos / non-Immich selections, Centron Standard 8 GiB, etc.).
+// Photos / non-Immich selections, Premium only on Centron).
 // Both EvaluateServerFit and AssessWizardCapacity / InitialCapacitySelection
 // share this helper so preview, capacity advice, and rollout never disagree.
 func resolveManagedPackageForRequest(

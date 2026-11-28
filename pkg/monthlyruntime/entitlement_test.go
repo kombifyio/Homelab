@@ -277,6 +277,12 @@ func TestEvaluateManagedRuntimeOfferingEntitlement(t *testing.T) {
 	if d := EvaluateManagedRuntimeOfferingEntitlement(aynCtx, "saas", ProviderCentron, "monthly-runtime-large"); !d.Denied || d.ReasonCode != EntitlementReasonOfferingUnsupported || d.RefusalClass != EntitlementRefusalClassProvider {
 		t.Fatalf("centron large must fail closed as unsupported: %+v", d)
 	}
+	if d := EvaluateManagedRuntimeOfferingEntitlement(proCtx, "saas", ProviderCentron, "monthly-runtime-standard"); !d.Denied || d.ReasonCode != EntitlementReasonCentronRequiresPremium || d.RefusalClass != EntitlementRefusalClassEntitlement || !slices.Contains(d.MissingFeatures, EntitlementKeyAllYouNeedCredits) {
+		t.Fatalf("centron standard must name Premium and the missing plan: %+v", d)
+	}
+	if d := EvaluateManagedRuntimeOfferingEntitlement(aynCtx, "saas", ProviderCentron, "monthly-runtime-standard"); !d.Denied || d.ReasonCode != EntitlementReasonCentronRequiresPremium || len(d.MissingFeatures) != 0 {
+		t.Fatalf("centron standard must still be refused on AYN without claiming the plan is missing: %+v", d)
+	}
 
 	// 3. AllowedOfferingsForRequest filters to standard for Pro and all provider-supported offerings for AYN.
 	if got := AllowedOfferingsForRequest(proCtx, "saas", ProviderIONOS); !slices.Equal(got, []string{"monthly-runtime-standard"}) {
@@ -285,7 +291,7 @@ func TestEvaluateManagedRuntimeOfferingEntitlement(t *testing.T) {
 	if got := AllowedOfferingsForRequest(aynCtx, "saas", ProviderIONOS); !slices.Equal(got, []string{"monthly-runtime-standard", "monthly-runtime-premium", "monthly-runtime-large"}) {
 		t.Fatalf("ayn allowed ionos offerings = %v", got)
 	}
-	if got := AllowedOfferingsForRequest(aynCtx, "saas", ProviderCentron); !slices.Equal(got, []string{"monthly-runtime-standard", "monthly-runtime-premium"}) {
+	if got := AllowedOfferingsForRequest(aynCtx, "saas", ProviderCentron); !slices.Equal(got, []string{"monthly-runtime-premium"}) {
 		t.Fatalf("ayn allowed centron offerings = %v", got)
 	}
 
@@ -359,7 +365,7 @@ func TestIONOSStandardPhotoMemoryFlagRemainsClosedByDefault(t *testing.T) {
 	if err != nil {
 		t.Fatalf("PackageForProvider(ionos, standard): %v", err)
 	}
-	if pkg.SKU != "Basic Cube S" {
-		t.Fatalf("unexpected standard SKU %q, want Basic Cube S", pkg.SKU)
+	if pkg.DisplaySKU() != "Basic Cube S" {
+		t.Fatalf("unexpected standard SKU %q, want Basic Cube S", pkg.DisplaySKU())
 	}
 }

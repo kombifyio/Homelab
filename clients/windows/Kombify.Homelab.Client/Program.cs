@@ -1431,7 +1431,8 @@ pre{max-height:220px;overflow:auto;text-align:start;background:var(--card);borde
         }
 
         if (tail.Contains("DATABASE_URL", StringComparison.OrdinalIgnoreCase)
-            || tail.Contains("control-plane database is required", StringComparison.OrdinalIgnoreCase))
+            || tail.Contains("control-plane database is required", StringComparison.OrdinalIgnoreCase)
+            || tail.Contains("control-plane database refused", StringComparison.OrdinalIgnoreCase))
         {
             return "The local runtime could not use its control-plane database. A DATABASE_URL override points at "
                 + "an unreachable Postgres or the embedded database was disabled; remove the override to use the "

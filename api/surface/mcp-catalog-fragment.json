@@ -4,7 +4,7 @@
   "source": {
     "product": "homelab",
     "path": "api/openapi/homelab-v1.yaml",
-    "sha256": "7cba1f2f346354e99b28d71a044fcfe81a5fb2e945a0384b774e07d4d1dc7f60"
+    "sha256": "726a6bd8546bde0200d84f0c3e084041210e52489a2427206ffa294081b0c7a8"
   },
   "tools": [
     {
@@ -8213,7 +8213,7 @@
       "toolName": "list_monthly_runtime_offerings",
       "alias": "homelab.list_monthly_runtime_offerings",
       "title": "List monthly runtime offerings",
-      "description": "Returns subscription offerings with actual provider package sizes. Generic sizing fields are custom-provider defaults; plans must use provider_packages for the selected provider.",
+      "description": "Returns subscription offerings with the package each provider provisions. Premium and Large require All You Need. Centron offers only Premium.",
       "inputSchema": {
         "additionalProperties": false,
         "properties": {},
@@ -9393,7 +9393,7 @@
       "toolName": "preflight_managed_runtime_authority",
       "alias": "homelab.preflight_managed_runtime_authority",
       "title": "Verify request-bound managed-runtime authority without creating a resource",
-      "description": "Read-only preflight for the Gateway-to-native-admission authority chain. Hosted requests must carry the Gateway's v2-signed managed-runtime, Cloud Kit, provider entitlement, and `cloud.runtime.credits` `managed_servers` decision bound to this exact request. A successful response never reserves capacity or creates a StackKit deployment, queue job, lease, Node projection, or provider operation; the real Add-Server request repeats every mutable admission check atomically.",
+      "description": "Read-only preflight for the Gateway-to-native-admission authority chain. Hosted requests must carry the Gateway's v2-signed managed-runtime, Cloud Kit, provider entitlement, and `cloud.runtime.credits` `managed_servers` decision bound to this exact request. The requested offering must also be supported and entitled. A successful response never reserves capacity or creates a StackKit deployment, queue job, lease, Node projection, or provider operation; the real Add-Server request repeats every mutable admission check atomically.",
       "inputSchema": {
         "additionalProperties": false,
         "properties": {
@@ -9402,6 +9402,15 @@
             "enum": [
               "centron",
               "ionos"
+            ],
+            "type": "string"
+          },
+          "runtime_offering_id": {
+            "description": "Exact offering to preflight. Defaults to Standard, which is not sold on Centron; Centron requires Premium and All You Need.",
+            "enum": [
+              "monthly-runtime-standard",
+              "monthly-runtime-premium",
+              "monthly-runtime-large"
             ],
             "type": "string"
           }
@@ -11093,7 +11102,7 @@
       "toolName": "recreate_monthly_runtime",
       "alias": "homelab.recreate_monthly_runtime",
       "title": "Recreate one fully released managed server generation",
-      "description": "Explicitly provisions generation N+1 for the same provider-neutral runtime slot after generation N has terminal lease and canonical server state, terminal provider operation state, opaque provider-native absence evidence, and exact capacity release. The immutable provider, region, offering, role, StackKit, and service intent is recovered from the old owner-scoped lease; clients cannot replace it. The endpoint delegates to the same managed-runtime expansion authority as Add Node, so enrollment, Guard evidence, endpoints, and StackKit rollout proceed through the full Creation flow. A standard Idempotency-Key is mandatory and safely replays the accepted generation.",
+      "description": "Explicitly provisions generation N+1 for the same provider-neutral runtime slot after generation N has terminal lease and canonical server state, terminal provider operation state, opaque provider-native absence evidence, and exact capacity release. The immutable provider, region, offering, role, StackKit, and service intent is recovered from the old owner-scoped lease; clients cannot replace it. The endpoint delegates to the same managed-runtime expansion authority as Add Node, so enrollment, Guard evidence, endpoints, and StackKit rollout proceed through the full Creation flow. A standard Idempotency-Key is mandatory and safely replays the accepted generation. Existing Centron Standard leases cannot be recreated: new Centron servers require Premium and All You Need.",
       "inputSchema": {
         "additionalProperties": false,
         "properties": {

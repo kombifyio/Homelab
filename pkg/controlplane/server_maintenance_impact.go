@@ -166,7 +166,7 @@ func (s *MemoryStore) serverMaintenanceImpactLocked(tenantID, serverID, action s
 	if err != nil {
 		return nil, err
 	}
-	services, err := s.inventoryServicesLocked(scope, serverID)
+	services, _, err := s.inventoryServicesLocked(scope, serverID)
 	complete := err == nil
 	if err != nil && !errors.Is(err, ErrInventoryProjectionPending) {
 		return nil, err

@@ -69,20 +69,12 @@ func evaluateManagedRuntimeEntitlement(ctx context.Context, req normalizedCreate
 		return monthlyruntime.ManagedRuntimeEntitlementDecision{}
 	}
 	providerID := fieldString(fields, providercatalog.ProviderIDField)
-	if decision := monthlyruntime.EvaluateManagedRuntimeEntitlement(
-		ctx,
-		checker,
-		userID,
-		providerID,
-	); decision.Denied {
-		return decision
-	}
 	offeringID := fieldString(fields, "runtime_offering_id")
 	if offeringID == "" {
 		offeringID = string(monthlyruntime.DefaultOfferingID())
 	}
 	lane := monthlyruntime.DeploymentLaneFromMode(mode)
-	return monthlyruntime.EvaluateManagedRuntimeOfferingEntitlement(ctx, lane, providerID, offeringID)
+	return monthlyruntime.EvaluateManagedRuntimeCreateEntitlement(ctx, checker, userID, lane, providerID, offeringID)
 }
 
 func hasManagedRuntimeFields(policyConfig map[string]interface{}, fields map[string]any) bool {

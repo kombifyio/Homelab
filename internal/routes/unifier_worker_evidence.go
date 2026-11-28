@@ -207,7 +207,7 @@ func (api *UnifierAPI) serverEvidence(ctx context.Context, tenantID string, now 
 	evidence.byWorker = make(map[string]controlplane.ServerRuntime, len(servers))
 	evidence.byID = make(map[string]controlplane.ServerRuntime, len(servers))
 	for _, server := range servers {
-		if serverRuntimeHiddenFromCurrentInventory(server) {
+		if controlplane.ServerHiddenFromCurrentInventory(server) {
 			continue
 		}
 		evidence.byID[server.ID] = server

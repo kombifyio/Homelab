@@ -78,8 +78,7 @@ func TestEvaluateServerFitWholeStackManagedSKUsIONOSAndCentron(t *testing.T) {
 		t.Fatalf("expected Memory Cube S to fit Documents & Media: %+v", ionosMemory)
 	}
 
-	// Same multi-template selection on Centron Standard (4 vCPU / 8 GiB / 80 GB)
-	// must report exact Centron SKU & region and fit whole-stack.
+	// Centron Standard must refuse instead of substituting Premium compute.
 	centronStandard := EvaluateServerFit(core.WizardRecommendationRequest{
 		KitSlug:           "cloud-kit",
 		DeploymentLane:    "saas",
@@ -93,11 +92,10 @@ func TestEvaluateServerFitWholeStackManagedSKUsIONOSAndCentron(t *testing.T) {
 		},
 	}, WizardRecommendationInventory{})
 
-	if centronStandard.Status != FitStatusFits || centronStandard.CapacityOrigin != CapacityOriginCatalogSKU {
-		t.Fatalf("expected Centron Standard to fit: %+v", centronStandard)
-	}
-	if centronStandard.SKU == "" || centronStandard.Location != "de-fra" || centronStandard.Specs.MemoryMB != 8192 {
-		t.Fatalf("expected exact Centron SKU and region: %+v", centronStandard)
+	if centronStandard.Status != FitStatusDoesNotFit || centronStandard.RefusalClass != RefusalClassEntitlement ||
+		centronStandard.SKU != "" || centronStandard.Specs.MemoryMB != 0 || centronStandard.Recovery == nil ||
+		centronStandard.Recovery.ReasonCode != monthlyruntime.EntitlementReasonCentronRequiresPremium {
+		t.Fatalf("expected Centron Standard to refuse with Premium guidance and no machine: %+v", centronStandard)
 	}
 
 	// Unavailable provider/offering pair (Centron Large) must classify as unavailable_provider.
@@ -322,9 +320,7 @@ func TestInfinityFitRecoveryOwnServerSameTierAndEntitlementGating(t *testing.T) 
 		t.Fatalf("Pro user without AYN must NEVER be offered unentitled switch_offering upgrade: %+v", proNoAYN.Recovery)
 	}
 
-	// 2. When Centron Standard (8 GiB) IS admitted and fits the workload on the
-	// same tier (Standard), same-tier switch_provider is ranked BEFORE any
-	// paid tier upgrade even if AYN is entitled.
+	// 2. The Centron provider grant does not make a Standard package available.
 	sameTierSelection := []string{"files", "photos", "media"}
 	sameTier := EvaluateServerFit(core.WizardRecommendationRequest{
 		KitSlug:                    "cloud-kit",
@@ -343,8 +339,8 @@ func TestInfinityFitRecoveryOwnServerSameTierAndEntitlementGating(t *testing.T) 
 			Source:     "managed",
 		},
 	}, WizardRecommendationInventory{})
-	if sameTier.Recovery == nil || sameTier.Recovery.Action != "switch_provider" || sameTier.Recovery.ProviderID != monthlyruntime.ProviderCentron || sameTier.Recovery.OfferingID != "monthly-runtime-standard" {
-		t.Fatalf("expected same-tier switch_provider to Centron Standard ahead of paid upgrade: %+v", sameTier.Recovery)
+	if sameTier.Recovery == nil || sameTier.Recovery.Action != "switch_offering" || sameTier.Recovery.OfferingID != "monthly-runtime-premium" {
+		t.Fatalf("expected an explicit Premium choice instead of a switch to Centron Standard: %+v", sameTier.Recovery)
 	}
 
 	// 3. When a capable own server exists in inventory, Infinity deficit
