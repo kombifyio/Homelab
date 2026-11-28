@@ -9,7 +9,6 @@ export type ApplicationMoveRequest = {
   source_agent_id: string;
   destination_stack_id: string;
   destination_agent_id: string;
-  owner_approved: true;
 };
 export interface ApplicationMoveAccepted {
   job_id: string;

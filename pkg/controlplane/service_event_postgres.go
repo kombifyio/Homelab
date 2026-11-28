@@ -62,17 +62,18 @@ func (s *PostgresStore) ApplyServiceEvent(ctx context.Context, event ServiceEven
 // lock as every other dimension and produces a mutation_lock transition row.
 func (s *PostgresStore) SetServiceMutationLock(
 	ctx context.Context,
-	tenantID, serviceID string,
+	tenantID, serviceID, expectedServerID string,
 	lock ServiceMutationLock,
 	reasonCode string,
 ) (*ServiceRuntime, error) {
 	result, err := s.ApplyServiceEvent(ctx, ServiceEvent{
-		TenantID:   tenantID,
-		ServiceID:  serviceID,
-		Authority:  ServiceEventAuthorityControlPlane,
-		Source:     ServiceEventAuthorityControlPlane,
-		ReasonCode: reasonCode,
-		Runtime:    ServiceRuntime{MutationLock: lock},
+		TenantID:         tenantID,
+		ServiceID:        serviceID,
+		ExpectedServerID: expectedServerID,
+		Authority:        ServiceEventAuthorityControlPlane,
+		Source:           ServiceEventAuthorityControlPlane,
+		ReasonCode:       reasonCode,
+		Runtime:          ServiceRuntime{MutationLock: lock},
 	})
 	if err != nil {
 		return nil, err

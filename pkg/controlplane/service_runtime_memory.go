@@ -69,11 +69,11 @@ func (s *MemoryStore) UpsertServiceRuntime(_ context.Context, service ServiceRun
 // timestamp together, and the timestamp only moves when the state changed.
 func (s *MemoryStore) SetServiceMutationLock(
 	ctx context.Context,
-	tenantID, serviceID string,
+	tenantID, serviceID, expectedServerID string,
 	lock ServiceMutationLock,
 	reasonCode string,
 ) (*ServiceRuntime, error) {
-	result, err := s.ApplyServiceEvent(ctx, ServiceEvent{TenantID: tenantID, ServiceID: serviceID,
+	result, err := s.ApplyServiceEvent(ctx, ServiceEvent{TenantID: tenantID, ServiceID: serviceID, ExpectedServerID: expectedServerID,
 		Authority: ServiceEventAuthorityControlPlane, Source: ServiceEventAuthorityControlPlane,
 		ReasonCode: reasonCode, Runtime: ServiceRuntime{MutationLock: lock}})
 	if err != nil {

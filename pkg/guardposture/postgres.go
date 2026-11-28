@@ -440,19 +440,20 @@ const repairColumns = `id, tenant_id, worker_id, server_id, mode, requested_by, 
 
 // repairSelectColumns adds the local-policy binding (migration 159) to what a
 // read returns; an online repair leaves it NULL.
-const repairSelectColumns = repairColumns + `, operation_id, policy_id, policy_version, worker_generation, evidence_revision, evidence_digest`
+const repairSelectColumns = repairColumns + `, operation_id, policy_id, policy_version, worker_generation, evidence_revision, evidence_digest, acting_agent_id`
 
 func scanRepair(row scanner) (Repair, error) {
 	var r Repair
 	var controls, steps []byte
 	var dispatched, finished sql.NullTime
-	var operationID, policyID, digest sql.NullString
+	var operationID, policyID, digest, actingAgentID sql.NullString
 	var policyVersion, generation, revision sql.NullInt64
 	if err := row.Scan(&r.ID, &r.TenantID, &r.WorkerID, &r.ServerID, &r.Mode, &r.RequestedBy, &controls, &r.Status, &r.ReasonCode,
 		&r.CommandID, &steps, &r.RequestedAt, &r.ExpiresAt, &dispatched, &finished,
-		&operationID, &policyID, &policyVersion, &generation, &revision, &digest); err != nil {
+		&operationID, &policyID, &policyVersion, &generation, &revision, &digest, &actingAgentID); err != nil {
 		return r, err
 	}
+	r.ActingAgentID = actingAgentID.String
 	if operationID.Valid {
 		r.Local = &LocalBinding{OperationID: operationID.String, PolicyID: policyID.String, PolicyVersion: policyVersion.Int64,
 			Generation: generation.Int64, Revision: revision.Int64, Digest: digest.String}
@@ -517,10 +518,10 @@ func (s *PostgresStore) AdmitRepair(ctx context.Context, tenantID, workerID stri
 		controls, _ := json.Marshal(repair.Controls)
 		steps, _ := json.Marshal(nonNilSteps(repair.Steps))
 		if _, err := tx.ExecContext(ctx, `
-			INSERT INTO guard_posture_repairs (`+repairColumns+`)
-			VALUES ($1,$2,$3,$4,$5,$6,$7::jsonb,$8,$9,$10,$11::jsonb,$12,$13,$14,$15)
+			INSERT INTO guard_posture_repairs (`+repairColumns+`, acting_agent_id)
+			VALUES ($1,$2,$3,$4,$5,$6,$7::jsonb,$8,$9,$10,$11::jsonb,$12,$13,$14,$15,NULLIF($16, ''))
 		`, repair.ID, tenantID, workerID, repair.ServerID, repair.Mode, repair.RequestedBy, string(controls), repair.Status,
-			repair.ReasonCode, repair.CommandID, string(steps), repair.RequestedAt, repair.ExpiresAt, repair.DispatchedAt, repair.FinishedAt); err != nil {
+			repair.ReasonCode, repair.CommandID, string(steps), repair.RequestedAt, repair.ExpiresAt, repair.DispatchedAt, repair.FinishedAt, repair.ActingAgentID); err != nil {
 			return err
 		}
 		copied := *repair

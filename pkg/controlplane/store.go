@@ -534,7 +534,7 @@ type ServiceEventWriter interface {
 type ServiceMutationLockStore interface {
 	SetServiceMutationLock(
 		ctx context.Context,
-		tenantID, serviceID string,
+		tenantID, serviceID, expectedServerID string,
 		lock ServiceMutationLock,
 		reasonCode string,
 	) (*ServiceRuntime, error)

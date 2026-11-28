@@ -101,10 +101,14 @@ func (s *Service) executePowerAction(ctx context.Context, req ActionRequest, pre
 	}
 	s.recordDay2Operation(ctx, prepared.tenantID, lease.ID, actor, status, detail)
 	logRuntimeAction(prepared.tenantID, lease.ID, actor, req.Action, nil, nil)
+	leaseState := "valid"
+	if !time.Now().Before(lease.ValidUntil) {
+		leaseState = "expired"
+	}
 	return &RuntimeResponse{
 		TenantID: prepared.tenantID, LeaseID: string(lease.ID), Action: req.Action,
 		RuntimeOfferingID: prepared.offeringID, DesiredState: string(state),
-		ObservedState: powerObservedState(operation), LeaseState: "valid",
+		ObservedState: powerObservedState(operation), LeaseState: leaseState,
 		EnrollmentStatus: s.day2EnrollmentStatus(*lease),
 		Power:            &operation,
 	}, nil

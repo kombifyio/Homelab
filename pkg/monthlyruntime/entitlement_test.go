@@ -5,13 +5,117 @@ import (
 	"errors"
 	"slices"
 	"testing"
+	"time"
 
 	"github.com/kombifyio/homelab/internal/gocommon/identity"
 	"github.com/kombifyio/homelab/internal/runtimeproduct/serverruntime"
+	"github.com/kombifyio/homelab/internal/runtimeproduct/vmlease"
 	"github.com/kombifyio/homelab/pkg/config"
 	"github.com/kombifyio/homelab/pkg/features"
 	"github.com/kombifyio/homelab/pkg/middleware"
+	"github.com/kombifyio/homelab/pkg/vmleases"
 )
+
+type monthlyRuntimeActionEntitlementLease struct {
+	LeaseAuthority
+	record vmleases.LeaseInventoryRecord
+}
+
+func (lease monthlyRuntimeActionEntitlementLease) GetInventory(context.Context, string, vmlease.LeaseID) (*vmleases.LeaseInventoryRecord, error) {
+	return &lease.record, nil
+}
+
+type monthlyRuntimeActionEntitlementPower struct {
+	PowerController
+	request PowerRequest
+}
+
+func (power *monthlyRuntimeActionEntitlementPower) RequestPower(_ context.Context, request PowerRequest) (PowerOperation, error) {
+	power.request = request
+	return PowerOperation{Status: "succeeded", DesiredPowerState: request.State}, nil
+}
+
+func TestManagedRuntimeLeaseExitDoesNotDependOnEntitlement(t *testing.T) {
+	t.Setenv("HOMELAB_ENV", "production")
+	t.Setenv("HOMELAB_ALLOW_LOCAL_MANAGED_RUNTIME_E2E", "")
+	checkError := errors.New("entitlement authority unavailable")
+	for _, testcase := range []struct {
+		name        string
+		action      serverruntime.RuntimeAction
+		active      bool
+		legacy      bool
+		otherUser   bool
+		entitlement error
+		wantError   error
+		wantStop    bool
+	}{
+		{name: "lapsed lease and unreadable entitlement", action: serverruntime.RuntimeActionStop, entitlement: checkError, wantStop: true},
+		{name: "active lease and denied entitlement", action: serverruntime.RuntimeActionStop, active: true, wantStop: true},
+		{name: "start still needs entitlement", action: serverruntime.RuntimeActionStart, active: true, entitlement: checkError, wantError: checkError},
+		{name: "start still needs active lease", action: serverruntime.RuntimeActionStart, wantError: ErrExecutionAuthorityInactive},
+		{name: "other user cannot stop", action: serverruntime.RuntimeActionStop, otherUser: true, wantError: ErrForbidden},
+		{name: "non-native lease cannot stop", action: serverruntime.RuntimeActionStop, legacy: true, wantError: ErrExecutionAuthorityInactive},
+		{name: "lapsed lease can enter decommission", action: serverruntime.RuntimeActionDecommission, entitlement: checkError},
+	} {
+		t.Run(testcase.name, func(t *testing.T) {
+			now := time.Now()
+			lease := monthlyRuntimeActionEntitlementLease{record: vmleases.LeaseInventoryRecord{
+				AuthorityState: vmleases.LeaseAuthorityStateNativeInactive, ExecutionAuthority: vmleases.LeaseExecutionAuthorityHomelabProviderControl,
+				Lease: vmlease.Lease{
+					ID: "lease-exit-test", Subject: vmlease.Subject{ID: "owner", Kind: vmlease.SubjectUser, OrgID: "tenant"},
+					Resource: vmlease.ResourceRef{ProviderID: ProviderCentron}, DesiredState: vmlease.DesiredStateRunning,
+					ValidUntil: now.Add(-time.Hour),
+					Metadata: map[string]string{
+						MetadataKeyRuntimeLane: serverruntime.RuntimeLaneMonthly, MetadataKeyRuntimeOfferingID: string(serverruntime.RuntimeOfferingStandard),
+						"runtime_enrollment_status": enrollmentStatusEnrolled,
+					},
+				},
+			}}
+			if testcase.active {
+				lease.record.AuthorityState = vmleases.LeaseAuthorityStateNativeActive
+				lease.record.Lease.ValidUntil = now.Add(time.Hour)
+			} else {
+				delete(lease.record.Lease.Metadata, "runtime_enrollment_status")
+			}
+			if testcase.legacy {
+				lease.record.ExecutionAuthority = vmleases.LeaseExecutionAuthorityLegacySimulate
+				lease.record.AuthorityState = vmleases.LeaseAuthorityStateLegacyQuarantined
+			}
+			userID := "owner"
+			if testcase.otherUser {
+				userID = "other"
+			}
+			checker := &managedRuntimeEntitlementChecker{err: testcase.entitlement}
+			power := &monthlyRuntimeActionEntitlementPower{}
+			service := &Service{Leases: lease, Runtime: &NativeRuntimeClient{}, Features: checker, Power: power}
+			request := ActionRequest{Action: testcase.action, TenantID: "tenant", UserID: userID, LeaseID: lease.record.Lease.ID}
+			if testcase.action == serverruntime.RuntimeActionDecommission {
+				_, authorized, _, err := service.loadAuthorizedActionLease(context.Background(), request)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if err := service.ensureActionFeatures(context.Background(), request, *authorized); err != nil || checker.calls != 0 {
+					t.Fatalf("decommission: err=%v entitlement calls=%d", err, checker.calls)
+				}
+				return
+			}
+			prepared, err := service.prepareAction(context.Background(), request)
+			if !errors.Is(err, testcase.wantError) {
+				t.Fatalf("prepareAction error = %v, want %v", err, testcase.wantError)
+			}
+			if !testcase.wantStop {
+				return
+			}
+			response, handled, err := service.day2Action(context.Background(), request, prepared)
+			if err != nil || !handled || power.request.State != PowerStateStopped || power.request.OwnerID != "owner" || checker.calls != 0 {
+				t.Fatalf("stop: response=%+v handled=%t err=%v power=%+v entitlement calls=%d", response, handled, err, power.request, checker.calls)
+			}
+			if !testcase.active && response.LeaseState != "expired" {
+				t.Fatalf("lapsed lease state = %q, want expired", response.LeaseState)
+			}
+		})
+	}
+}
 
 type managedRuntimeEntitlementChecker struct {
 	enabled bool

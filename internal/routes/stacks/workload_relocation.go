@@ -2,6 +2,7 @@ package stacks
 
 import (
 	"errors"
+	"io"
 	"net/http"
 	"strings"
 
@@ -45,11 +46,8 @@ func (h crudRouteHandlers) readbackWorkloadRelocation(e *httpx.Event, resolve bo
 	}
 	var result map[string]any
 	if strings.HasSuffix(e.Request.URL.Path, "/abort") {
-		var body struct {
-			OwnerApproved bool `json:"owner_approved"`
-		}
-		if decodeStrictJSONBody(e.Request.Body, &body) != nil || !body.OwnerApproved {
-			return httpx.BadRequest(e, "Explicit Owner approval is required to resume the source")
+		if body, err := io.ReadAll(io.LimitReader(e.Request.Body, 1)); err != nil || len(body) != 0 {
+			return httpx.BadRequest(e, "Relocation abort takes no request body")
 		}
 		result, err = h.orch.AbortWorkloadRelocation(e.Request.Context(), tenant, owner, e.Request.PathValue("id"), e.Request.PathValue("jobId"))
 	} else {
@@ -87,7 +85,6 @@ func (h crudRouteHandlers) startWorkloadRelocation(e *httpx.Event) error {
 		ResourceUUIDs      []string `json:"resource_uuids,omitempty"`
 		WalletItemID       string   `json:"wallet_item_id"`
 		DomainSwitches     []string `json:"domain_switches,omitempty"`
-		OwnerApproved      bool     `json:"owner_approved"`
 	}
 	if err := decodeStrictJSONBody(e.Request.Body, &body); err != nil {
 		return httpx.BadRequest(e, "Invalid relocation request")
@@ -95,9 +92,9 @@ func (h crudRouteHandlers) startWorkloadRelocation(e *httpx.Event) error {
 	if len(e.Request.Header.Values("Idempotency-Key")) != 1 {
 		return httpx.BadRequest(e, "Exactly one Idempotency-Key is required")
 	}
-	input := orchestrator.WorkloadRelocationInput{Engine: strings.TrimSpace(body.Engine), UseCase: strings.TrimSpace(body.UseCase), Workloads: body.Workloads, SourceStackID: strings.TrimSpace(e.Request.PathValue("id")), SourceAgentID: body.SourceAgentID, DestinationStackID: body.DestinationStackID, DestinationAgentID: body.DestinationAgentID, Projects: body.Projects, ResourceUUIDs: body.ResourceUUIDs, WalletItemID: body.WalletItemID, DomainSwitches: body.DomainSwitches, OwnerApproved: body.OwnerApproved}
-	if !input.OwnerApproved || input.SourceStackID == "" || input.DestinationStackID == "" {
-		return httpx.BadRequest(e, "Source, destination and explicit Owner approval are required")
+	input := orchestrator.WorkloadRelocationInput{Engine: strings.TrimSpace(body.Engine), UseCase: strings.TrimSpace(body.UseCase), Workloads: body.Workloads, SourceStackID: strings.TrimSpace(e.Request.PathValue("id")), SourceAgentID: body.SourceAgentID, DestinationStackID: body.DestinationStackID, DestinationAgentID: body.DestinationAgentID, Projects: body.Projects, ResourceUUIDs: body.ResourceUUIDs, WalletItemID: body.WalletItemID, DomainSwitches: body.DomainSwitches}
+	if input.SourceStackID == "" || input.DestinationStackID == "" {
+		return httpx.BadRequest(e, "Source and destination are required")
 	}
 	switch input.Engine {
 	case jobs.RelocationEngineNative:

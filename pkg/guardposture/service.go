@@ -331,7 +331,8 @@ type RepairRequest struct {
 	Mode        string
 	// Actor is the authenticated operator, or the owner who approved automatic
 	// repair.
-	Actor string
+	Actor         string
+	ActingAgentID string
 }
 
 // RequestRepair admits one repair and starts it. The decision and the insert
@@ -349,7 +350,7 @@ func (s *Service) RequestRepair(ctx context.Context, request RepairRequest) (*Re
 		}
 		id := uuid.NewString()
 		return &Repair{
-			ID: id, ServerID: request.Identity.ServerID, Mode: request.Mode, RequestedBy: request.Actor, Controls: controls,
+			ID: id, ServerID: request.Identity.ServerID, Mode: request.Mode, RequestedBy: request.Actor, ActingAgentID: request.ActingAgentID, Controls: controls,
 			Status: RepairQueued, CommandID: RepairCommandID(id), RequestedAt: now, ExpiresAt: now.Add(s.policy.Repair.Expiry),
 		}, nil
 	})

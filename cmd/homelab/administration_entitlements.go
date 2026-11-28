@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"os"
 	"regexp"
 	"strings"
@@ -96,11 +97,15 @@ func (a *administrationEntitlements) Current(ctx context.Context, subject, tenan
 	defer cancel()
 	response, err := a.client.Get(ctx, a.url, obo)
 	if err != nil {
+		var requestErr *url.Error
+		if errors.As(err, &requestErr) {
+			err = requestErr.Err
+		}
 		return nil, fmt.Errorf("administration current entitlements: %w", err)
 	}
 	defer func() { _ = response.Body.Close() }()
 	if response.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("administration current entitlements: status %d", response.StatusCode)
+		return nil, administrationCurrentRefusal(response)
 	}
 	var body struct {
 		Schema       string   `json:"schema"`
@@ -119,4 +124,18 @@ func (a *administrationEntitlements) Current(ctx context.Context, subject, tenan
 		}
 	}
 	return body.Entitlements, nil
+}
+
+func administrationCurrentRefusal(response *http.Response) error {
+	var body struct {
+		ReasonCode string `json:"reason_code"`
+	}
+	if json.NewDecoder(io.LimitReader(response.Body, 4096)).Decode(&body) == nil {
+		switch body.ReasonCode {
+		case "request_selection_not_allowed", "service_identity_invalid", "service_identity_required",
+			"service_authority_denied", "delegated_user_required", "entitlement_projection_unconfirmed":
+			return fmt.Errorf("administration current entitlements: status %d (%s)", response.StatusCode, body.ReasonCode)
+		}
+	}
+	return fmt.Errorf("administration current entitlements: status %d", response.StatusCode)
 }

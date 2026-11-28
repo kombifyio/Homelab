@@ -30,7 +30,6 @@ type WorkloadRelocationInput struct {
 	ResourceUUIDs      []string `json:"resource_uuids,omitempty"`
 	WalletItemID       string   `json:"wallet_item_id"`
 	DomainSwitches     []string `json:"domain_switches,omitempty"`
-	OwnerApproved      bool     `json:"owner_approved"`
 }
 
 func (o *Orchestrator) transferRelayAvailable() bool {
@@ -122,7 +121,10 @@ func (o *Orchestrator) EnqueueWorkloadRelocation(ctx context.Context, tenant, ow
 	if len(key) < 8 || len(key) > 128 || strings.TrimSpace(key) != key || strings.ContainsAny(key, "\r\n\x00") {
 		return "", fmt.Errorf("one bounded Idempotency-Key is required")
 	}
-	intent, err := json.Marshal(input)
+	intent, err := json.Marshal(struct {
+		WorkloadRelocationInput
+		OwnerApproved bool `json:"owner_approved"`
+	}{WorkloadRelocationInput: input, OwnerApproved: true})
 	if err != nil {
 		return "", err
 	}
@@ -152,7 +154,7 @@ func (o *Orchestrator) EnqueueWorkloadRelocation(ctx context.Context, tenant, ow
 		return "", fmt.Errorf("%w: native relocation requires directly routable public IPs on both nodes or an active transfer relay", ErrStackKitLifecycleUnavailable)
 	}
 	req, err := jobs.NormalizeWorkloadRelocationRequest(jobs.WorkloadRelocationRequest{TenantID: tenant, OwnerID: owner, Engine: input.Engine, UseCase: input.UseCase, Workloads: input.Workloads, DestinationAddress: destinationAddress,
-		Source: source, Destination: destination, Projects: input.Projects, ResourceUUIDs: input.ResourceUUIDs, SourceAddress: address, WalletItemID: input.WalletItemID, DomainSwitches: input.DomainSwitches, OwnerApproved: input.OwnerApproved}, nil)
+		Source: source, Destination: destination, Projects: input.Projects, ResourceUUIDs: input.ResourceUUIDs, SourceAddress: address, WalletItemID: input.WalletItemID, DomainSwitches: input.DomainSwitches, OwnerApproved: true}, nil)
 	if err != nil {
 		return "", err
 	}

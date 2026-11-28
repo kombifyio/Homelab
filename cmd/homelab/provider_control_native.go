@@ -385,8 +385,8 @@ func registerManagedLeaseRenewal(runtime *providercontrol.Runtime, database *sql
 	return nil
 }
 
-// logManagedLeaseRenewal is the renewal receipt: identifiers and times only,
-// never the person's entitlement list or a credential.
+// logManagedLeaseRenewal records the renewal decision, never the authority's
+// response body, the person's full entitlement list or a credential.
 func logManagedLeaseRenewal(log *logger.Logger, event providercontroljobs.ManagedLeaseRenewalEvent) {
 	if log == nil {
 		return
@@ -402,7 +402,7 @@ func logManagedLeaseRenewal(log *logger.Logger, event providercontroljobs.Manage
 	case providercontroljobs.ManagedLeaseRenewalRenewed:
 		log.Info("managed_lease_renewed", append(attributes, "repaired_lapse", event.Lapsed)...)
 	case providercontroljobs.ManagedLeaseRenewalEntitlementUnknown:
-		log.Warn("managed_lease_renewal_entitlement_unknown", attributes...)
+		log.Warn("managed_lease_renewal_entitlement_unknown", append(attributes, "error", event.EntitlementError)...)
 	case providercontroljobs.ManagedLeaseRenewalNotEntitled:
 		log.Info("managed_lease_renewal_not_entitled", append(attributes, "missing", strings.Join(event.Missing, ","))...)
 	case providercontroljobs.ManagedLeaseRenewalLeaseChanged:

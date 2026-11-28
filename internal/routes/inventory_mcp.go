@@ -20,6 +20,7 @@ import (
 	"github.com/kombifyio/homelab/internal/preenrollment"
 	"github.com/kombifyio/homelab/pkg/controlplane"
 	"github.com/kombifyio/homelab/pkg/httpx"
+	"github.com/kombifyio/homelab/pkg/middleware"
 )
 
 const (
@@ -46,6 +47,7 @@ const (
 // inventoryMCPStackOperationsPath is the canonical Operations route the
 // get_stack_operations tool invokes directly.
 const inventoryMCPStackOperationsPath = "/api/v1/stacks/{id}/operations"
+const inventoryMCPServerBoundServicePath = "/api/v1/mcp/server-bound-service-action"
 
 // inventoryMCPRouteLookup resolves the leaf handler registered for an
 // operation's method and path template (httpx.Router.LeafHandler). It is
@@ -65,6 +67,13 @@ func registerInventoryMCPRoutes(r *httpx.Router, h inventoryHandlers) {
 		return e.NoContent(http.StatusMethodNotAllowed)
 	}
 	r.POST("/api/v1/mcp", handler)
+	r.POST("/api/v1/mcp/server-bound-service-action", func(e *httpx.Event) error {
+		ctx := e.Request.Context()
+		if !middleware.IsEdgeAuthenticated(ctx) || middleware.VerifiedEdgeEnvelopeFromContext(ctx) == nil {
+			return httpx.Forbidden(e, "Signed Gateway authority is required")
+		}
+		return handler(e)
+	})
 	r.GET("/api/v1/mcp", methodNotAllowed)
 	r.POST("/v1/mcp/public/homelab", handler)
 	r.GET("/v1/mcp/public/homelab", methodNotAllowed)
@@ -287,12 +296,16 @@ func inventoryMCPApplicationHandler(call inventoryMCPApplicationCall) mcpbind.Ha
 // capability names on the tenant tool surface before its route handler runs.
 func (h inventoryHandlers) authorizeInventoryMCPTool(applicationBound map[string]bool) func(context.Context, *apisurface.Operation) error {
 	return func(ctx context.Context, op *apisurface.Operation) error {
-		if applicationBound[op.OperationID] {
-			return nil
-		}
 		caller, ok := inventoryMCPCallerFromContext(ctx)
 		if !ok {
 			return inventoryMCPFailure(inventoryMCPAuthenticationRequired())
+		}
+		if caller.event != nil && caller.event.Request != nil && caller.event.Request.URL.Path == inventoryMCPServerBoundServicePath &&
+			op.OperationID != "runManagedServiceAction" {
+			return inventoryMCPFailure(&inventoryError{status: http.StatusForbidden, reasonCode: "inventory_access_denied", message: "Only the managed service action is available on this route"})
+		}
+		if applicationBound[op.OperationID] {
+			return nil
 		}
 		if op.OperationID == maintenanceOperationID {
 			if caller.event == nil || caller.event.Request == nil || maintenanceOriginMarkedWithoutVerification(ctx, caller.event.Request.Header) {
