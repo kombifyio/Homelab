@@ -1,0 +1,184 @@
+<script lang="ts">
+  /**
+   * Installed use cases, one shared use-case row each, with their changes
+   * (configure, remove) in the row's action menu. Services shows them as its
+   * "Installed use cases" view (`/services?tab=use-cases`); the configure and
+   * remove flows link back there. A deployment whose configuration cannot be
+   * read is left out; the others stay listed.
+   */
+  import { onMount } from "svelte";
+  import { EntityActionMenu } from "@kombiverselabs/ui/entity";
+  import { UseCaseCardCompact } from "@kombiverselabs/ui/usecase";
+  import { SlidersHorizontal, Trash2 } from "@lucide/svelte";
+  import { theme } from "#lib/stores/theme.js";
+  import { listKitDeployments } from "#lib/api/stacks.js";
+  import {
+    getUseCaseConfiguration,
+    type InstalledUseCaseConfiguration,
+  } from "#lib/api/useCaseConfiguration.js";
+  import {
+    configureUseCasesHref,
+    removeUseCasesHref,
+  } from "#lib/server-links.js";
+  import ErrorCallout from "#lib/components/ui/ErrorCallout.svelte";
+  import LoadingNote from "#lib/components/ui/LoadingNote.svelte";
+  import { tr } from "#lib/i18n.svelte.js";
+
+  type InstalledUseCase = {
+    stackId: string;
+    stackName: string;
+    useCase: InstalledUseCaseConfiguration;
+  };
+
+  let useCases = $state<InstalledUseCase[]>([]);
+  let stackCount = $state(0);
+  let status = $state<"loading" | "ready" | "error">("loading");
+  let retrying = $state(false);
+  const multipleStacks = $derived(stackCount > 1);
+  const resolvedAppearance = theme.resolved;
+  let controller: AbortController | null = null;
+
+  async function load() {
+    controller?.abort();
+    const current = new AbortController();
+    controller = current;
+    try {
+      const stacks = await listKitDeployments();
+      const results = await Promise.allSettled(
+        stacks.map(async (stack) => ({
+          stack,
+          view: await getUseCaseConfiguration(stack.id, current.signal),
+        })),
+      );
+      if (current.signal.aborted) return;
+      stackCount = stacks.length;
+      useCases = results.flatMap((result) =>
+        result.status === "fulfilled"
+          ? result.value.view.use_cases.map((useCase) => ({
+              stackId: result.value.stack.id,
+              stackName: result.value.stack.name,
+              useCase,
+            }))
+          : [],
+      );
+      status = "ready";
+    } catch {
+      if (!current.signal.aborted) status = "error";
+    } finally {
+      if (!current.signal.aborted) retrying = false;
+    }
+  }
+
+  function retry() {
+    retrying = true;
+    void load();
+  }
+
+  function useCaseHref(entry: InstalledUseCase, base: string): string {
+    const separator = base.includes("?") ? "&" : "?";
+    return `${base}${separator}use-case=${encodeURIComponent(entry.useCase.id)}`;
+  }
+
+  /** Configure opens on this use case's first configurable workload, if any. */
+  function configureHref(entry: InstalledUseCase): string | undefined {
+    const workload = entry.useCase.workloads.find((member) => member.eligible);
+    return workload
+      ? `${configureUseCasesHref(entry.stackId)}?workload=${encodeURIComponent(workload.workload_ref)}`
+      : undefined;
+  }
+
+  function useCaseActions(entry: InstalledUseCase) {
+    const configure = configureHref(entry);
+    const removable = entry.useCase.workloads.some(
+      (member) => member.removal_eligible,
+    );
+    return [
+      {
+        id: "configure",
+        label: tr("ui.apps.useCaseConfigure"),
+        icon: SlidersHorizontal,
+        href: configure,
+        state: configure ? ("ready" as const) : ("disabled" as const),
+      },
+      {
+        id: "remove",
+        label: tr("ui.apps.useCaseRemove"),
+        icon: Trash2,
+        href: useCaseHref(entry, removeUseCasesHref(entry.stackId)),
+        state: removable ? ("ready" as const) : ("disabled" as const),
+      },
+    ];
+  }
+
+  function useCaseVariant(entry: InstalledUseCase): string {
+    const tools = [
+      ...new Set(
+        entry.useCase.workloads
+          .map((member) => member.alternative)
+          .filter(Boolean),
+      ),
+    ].join(" · ");
+    return multipleStacks
+      ? [entry.stackName, tools].filter(Boolean).join(" · ")
+      : tools;
+  }
+
+  onMount(() => {
+    void load();
+    return () => controller?.abort();
+  });
+</script>
+
+<section
+  aria-labelledby="installed-use-cases-title"
+  data-testid="installed-use-cases"
+>
+  <h2 id="installed-use-cases-title" class="sr-only">
+    {tr("ui.homelab.installedUseCases")}
+  </h2>
+  {#if status === "loading"}
+    <LoadingNote label={tr("common.loadingShort")} />
+  {:else if status === "error"}
+    <ErrorCallout
+      testId="installed-use-cases-error"
+      message={tr("ui.installedUseCases.unavailable")}
+      onRetry={retry}
+      {retrying}
+    />
+  {:else if useCases.length === 0}
+    <p
+      class="text-sm text-muted-foreground"
+      data-testid="installed-use-cases-empty"
+    >
+      {tr("ui.installedUseCases.empty")}
+    </p>
+  {:else}
+    <div
+      class="grid grid-cols-1 gap-2 sm:grid-cols-[repeat(auto-fill,minmax(19rem,1fr))]"
+    >
+      {#each useCases as entry (`${entry.stackId}:${entry.useCase.id}`)}
+        <UseCaseCardCompact
+          data-testid="installed-use-case-row"
+          data-stack-id={entry.stackId}
+          data-use-case-id={entry.useCase.id}
+          name={entry.useCase.name}
+          layout="row"
+          art={entry.useCase.id}
+          dark={$resolvedAppearance === "dark"}
+          planState="included"
+          selectable={false}
+          selected={false}
+          description={useCaseVariant(entry)}
+          detailsHref={configureHref(entry)}
+        >
+          {#snippet controls()}
+            <EntityActionMenu
+              actions={useCaseActions(entry)}
+              label={tr("ui.nodeRow.moreActions", { app: entry.useCase.name })}
+            />
+          {/snippet}
+        </UseCaseCardCompact>
+      {/each}
+    </div>
+  {/if}
+</section>

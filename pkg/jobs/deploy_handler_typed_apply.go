@@ -181,6 +181,11 @@ func (r *deployRollout) runTypedStackKitApply(ctx context.Context) (map[string]i
 	// StackSpec and kit this rollout applied, not the CLI default path.
 	r.job.mutateResult(func(jobResult map[string]interface{}) {
 		jobResult[StackKitRolloutBindingResultField] = stackKitRolloutBindingFor(baseRequest).Map()
+		// The applied-state record names the release whose Apply it took.
+		receipt := release.Receipt()
+		jobResult[AppliedReleaseResultField] = map[string]interface{}{
+			"version": receipt.Version, "archive_sha256": receipt.ArchiveSHA256, "release_index_sha256": receipt.IndexSHA256,
+		}
 	})
 	return result, nil
 }

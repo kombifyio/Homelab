@@ -464,6 +464,7 @@ func runHomelab(ctx context.Context) error {
 	}
 	if store := controlPlanePostgresStore(v2Boot); store != nil {
 		orch.AddTerminalJobObserver(guardHeartbeatTimeoutProjector{store: store})
+		orch.AddTerminalJobObserver(appliedStateProjector{store: store})
 	}
 	rilSignalOutbox, rilSignalWorker := bootRILSignalRuntime(v2Boot, startup.cfg.Edition, buildRevision, log)
 	guardReach := bootGuardReach(v2Boot, startup.cfg.Edition, orch, log)

@@ -50,12 +50,8 @@
     instanceId?: string;
     portalUrl?: string;
     docsUrl?: string;
-    /**
-     * Keep the footer clear of the Companion launcher: it floats at a screen
-     * corner (and can be dragged anywhere), so the last links of the page
-     * get room below them instead of sitting under it.
-     */
-    reserveLauncher?: boolean;
+    /** Reveal above the bottom edge without taking space from app content. */
+    revealOnEdge?: boolean;
     class?: string;
   }
 
@@ -70,7 +66,7 @@
     instanceId = "",
     portalUrl = "https://kombify.io",
     docsUrl = "https://docs.kombify.io",
-    reserveLauncher = false,
+    revealOnEdge = false,
     class: className = "",
   }: Props = $props();
 
@@ -138,24 +134,30 @@
   }
 </script>
 
+<div class:footer-reveal={revealOnEdge}>
+  {#if revealOnEdge}
+    <button
+      type="button"
+      class="footer-sensor"
+      aria-label={tr("shell.footerLinks")}
+    ></button>
+  {/if}
 {#if variant === "compact"}
   <!-- Compact Footer — footer plate role supplies the material
        (KOMBIFY-DESIGN-SYSTEM-STANDARD §7: nav chrome carries no color
        utilities of its own), so it follows finish and product accent. -->
   <footer data-kx="footer plate" class="kx-footer-edge w-full {className}">
     <div
-      class="max-w-6xl mx-auto px-4 sm:px-6 py-4 {reserveLauncher
-        ? "pb-20 sm:pb-16"
-        : ""}"
+      class="max-w-6xl mx-auto px-4 sm:px-6 py-2"
       data-testid="footer-compact"
     >
       <div
-        class="flex flex-col sm:flex-row sm:flex-wrap items-center justify-between gap-x-6 gap-y-3"
+        class="flex flex-col sm:flex-row sm:flex-wrap items-center justify-between gap-x-4 gap-y-1.5"
       >
         <!-- Logo Icon + Copyright. Wraps instead of running off a narrow
              screen: version and instance id drop to the next line. -->
-        <div class="flex min-w-0 flex-wrap items-center justify-center gap-x-3 gap-y-1 sm:justify-start">
-          <a href={portalUrl} class="h-8 w-auto overflow-hidden shrink-0">
+        <div class="flex min-w-0 flex-wrap items-center justify-center gap-x-2.5 gap-y-1 sm:justify-start">
+          <a href={portalUrl} class="h-5 w-auto overflow-hidden shrink-0">
             {#if !logoImageFailed}
               <img
                 src={getLogoSrc()}
@@ -165,24 +167,24 @@
               />
             {:else}
               <div
-                class="flex h-full w-full items-center justify-center rounded-lg bg-primary text-sm font-bold text-primary-foreground"
+                class="flex h-full w-full items-center justify-center rounded-md bg-primary px-1 text-xs font-bold text-primary-foreground"
               >
                 K
               </div>
             {/if}
           </a>
-          <span class="text-sm text-muted-foreground">
+          <span class="text-xs text-muted-foreground">
             {tr("ui.footer.copyright", { year: currentYear })}
           </span>
           {#if apiVersion}
             <span
               data-testid="product-version-identity"
-              class="text-xs text-muted-foreground/60 break-words">{apiVersion}</span
+              class="text-[11px] text-muted-foreground/60 break-words">{apiVersion}</span
             >
           {/if}
           {#if instanceId}
             <span
-              class="text-xs text-muted-foreground/60 font-mono break-all"
+              class="text-[11px] text-muted-foreground/60 font-mono break-all"
               title={tr("ui.footer.instanceTitle", { id: instanceId })}
               >{tr("ui.footer.instanceShort", { id: instanceId.slice(0, 8) })}</span
             >
@@ -190,34 +192,36 @@
         </div>
 
         <!-- Links + Socials -->
-        <div class="flex min-w-0 flex-wrap items-center justify-center gap-x-6 gap-y-2">
-          <nav
-            class="flex flex-wrap items-center justify-center gap-x-4 gap-y-1 text-sm"
-            aria-label={tr("shell.footerLinks")}
-          >
-            {#each legalLinks as link}
-              <a
-                href={link.href}
-                target={isExternal(link) ? "_blank" : undefined}
-                rel={isExternal(link) ? "noopener noreferrer" : undefined}
-                class="text-muted-foreground hover:text-foreground transition-colors"
-              >
-                {link.label}
-              </a>
-            {/each}
-          </nav>
-          <div class="h-4 w-px bg-border hidden sm:block"></div>
-          <div class="flex items-center gap-3">
+        <div class="flex min-w-0 flex-wrap items-center justify-center gap-x-4 gap-y-1.5">
+          {#if showLegal}
+            <nav
+              class="flex flex-wrap items-center justify-center gap-x-3 gap-y-1 text-xs"
+              aria-label={tr("shell.footerLinks")}
+            >
+              {#each legalLinks as link}
+                <a
+                  href={link.href}
+                  target={isExternal(link) ? "_blank" : undefined}
+                  rel={isExternal(link) ? "noopener noreferrer" : undefined}
+                  class="text-muted-foreground hover:text-foreground transition-colors"
+                >
+                  {link.label}
+                </a>
+              {/each}
+            </nav>
+            <div class="h-3.5 w-px bg-border hidden sm:block"></div>
+          {/if}
+          <div class="flex items-center gap-1.5">
             {#each socialLinks as social}
               {@const Icon = social.icon}
               <a
                 href={social.href}
                 target="_blank"
                 rel="noopener noreferrer"
-                class="p-1.5 rounded-md text-muted-foreground hover:text-foreground hover:bg-muted transition-all"
+                class="p-1 rounded-md text-muted-foreground hover:text-foreground hover:bg-muted transition-all"
                 aria-label={social.label}
               >
-                <Icon class="w-4 h-4" />
+                <Icon class="w-3.5 h-3.5" />
               </a>
             {/each}
           </div>
@@ -378,7 +382,48 @@
   </footer>
 {/if}
 
+</div>
+
 <style>
+  .footer-reveal {
+    position: absolute;
+    inset-inline: 0;
+    bottom: 0;
+    height: 0;
+    z-index: 30;
+    pointer-events: none;
+  }
+  .footer-sensor {
+    position: absolute;
+    inset-inline: 0;
+    bottom: 0;
+    height: 12px;
+    padding: 0;
+    border: 0;
+    background: transparent;
+    pointer-events: auto;
+  }
+  .footer-reveal footer {
+    position: absolute;
+    bottom: 0;
+    visibility: hidden;
+    opacity: 0;
+    transform: translateY(0.5rem);
+    box-shadow: 0 -6px 20px -6px rgb(0 0 0 / 0.12);
+    transition: opacity 150ms ease, transform 150ms ease, visibility 150ms;
+  }
+  .footer-reveal:hover footer,
+  .footer-reveal:focus-within footer {
+    visibility: visible;
+    opacity: 1;
+    transform: translateY(0);
+    pointer-events: auto;
+  }
+  @media (prefers-reduced-motion: reduce) {
+    .footer-reveal footer {
+      transition: none;
+    }
+  }
   /* Geometry only: the footer squares off and keeps the top hairline of the
    * plate rim (same treatment as the package FooterCompact). */
   footer.kx-footer-edge {

@@ -467,6 +467,14 @@
           {tr("ui.clientOnboarding.start")}
         </Button>
       </SettingsRow>
+      <SettingsRow label={tr("ui.settings.creditsTrademarks")}>
+        <a
+          href="/credits"
+          class="text-sm text-primary underline-offset-4 hover:underline focus-visible:underline"
+          aria-label={tr("ui.settings.creditsTrademarks")}
+          data-testid="settings-credits-link"
+        >{tr("ui.services.open")}</a>
+      </SettingsRow>
     </SettingsSection>
 
     <SettingsSection id="keyboard" title={tr("shortcuts.settingsTitle")}>

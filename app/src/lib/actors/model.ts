@@ -31,6 +31,8 @@ export interface AgentActor {
   factory?: string;
   tier?: string;
   group?: string;
+  /** The catalogue's default agent of its group. */
+  defaultForGroup: boolean;
   presence: "online" | "offline" | "unknown";
   status?: ActorAgent["status"];
 }
@@ -94,10 +96,26 @@ export function agentActors(agents: readonly ActorAgent[]): AgentActor[] {
       factory: agent.factoryName ?? agent.factoryId,
       tier: agent.tier,
       group: agent.group,
+      defaultForGroup: agent.isDefaultForGroup === true,
       presence: agentPresence(agent.status),
       status: agent.status,
     }))
     .sort((left, right) => left.name.localeCompare(right.name));
+}
+
+/**
+ * The homelab's own agents, the ones the Team lists: every agent of the
+ * `server` group, and of the `ai` group only its default agent (the
+ * assistant). Other products' agents (support, productivity, factory, the
+ * further `ai` agents) work elsewhere and stay out of the Team; their
+ * Factories still appear under Offices and Factories.
+ */
+export function teamAgents(agents: readonly AgentActor[]): AgentActor[] {
+  return agents.filter(
+    (agent) =>
+      agent.group === "server" ||
+      (agent.group === "ai" && agent.defaultForGroup),
+  );
 }
 
 /** Factories first, each followed by its Offices, both by name. */

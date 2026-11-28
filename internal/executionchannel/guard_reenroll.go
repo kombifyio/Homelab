@@ -548,8 +548,10 @@ const guardProbeScript = "set -u\n" + guardProbeFields +
 // Guard and its retired executor units (disabled, so a reboot does not start
 // them from an archived binary) and move the enrollment, identity state and
 // old binaries into a root-only archive (kept for diagnosis, never read
-// again). install.sh installs the current Guard and its layout and redeems the
-// capability; the redemption replaces the worker's credential, so the
+// again). The installed StackKits tree stays in place for the current Guard's
+// runtime convergence, including its installed pin migration. install.sh
+// installs that Guard and its layout and redeems the capability; the
+// redemption replaces the worker's credential, so the
 // archived enrollment copies are deleted once it succeeded. The installer log
 // stays in the archive because the control plane relays no installer output.
 // It reports state=installed with the probe fields; whether the Guard works is

@@ -109,7 +109,8 @@ func (h *Host) Capabilities(ctx context.Context) []string {
 	return capabilities
 }
 
-// RuntimeDescribe reports the installed StackKits runtime.
+// RuntimeDescribe reports the installed StackKits runtime, migrating its
+// pre-rename public pin in place once if the installed artifact is valid.
 func (h *Host) RuntimeDescribe(context.Context) (RuntimeDescription, error) {
 	description := RuntimeDescription{Available: h.cfg.StackKit.Available()}
 	if !description.Available {
@@ -129,7 +130,8 @@ func (h *Host) RuntimeDescribe(context.Context) (RuntimeDescription, error) {
 }
 
 // RuntimePreflight checks only configured root-owned policy and runtime paths.
-// It never executes a downloaded candidate or bypasses the install boundary.
+// RuntimeDescribe may migrate the installed public pin. Preflight never runs
+// a downloaded candidate or bypasses the install boundary.
 func (h *Host) RuntimePreflight(ctx context.Context, params RuntimeInstallParams) (RuntimeAdmission, error) {
 	manifest, err := h.runtimeManifest(params)
 	if err != nil {

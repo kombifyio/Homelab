@@ -32,7 +32,6 @@
   import Button from "#lib/components/ui/Button.svelte";
   import ErrorCallout from "#lib/components/ui/ErrorCallout.svelte";
   import { toast } from "#lib/stores/toast.js";
-  import { SERVERS_HREF } from "#lib/navigation.js";
   import { serverDetailHref } from "#lib/server-links.js";
   import StateRibbon from "#lib/components/monitoring/StateRibbon.svelte";
   import StorageForecast from "#lib/components/monitoring/StorageForecast.svelte";
@@ -395,13 +394,6 @@
             {tr("ui.monitoring.lifecycleConnectionAndHealthAre")}
           </span>
         {/if}
-        <a
-          href={SERVERS_HREF}
-          class="text-[12px] font-medium text-primary hover:underline"
-          data-testid="monitoring-all-servers"
-        >
-          {tr("monitoring.allServers")}
-        </a>
       </div>
     </div>
 

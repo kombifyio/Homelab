@@ -196,6 +196,10 @@
     {
       "version": "209_revoke_control_plane_disk_archive_select.sql",
       "sha256": "d657209cd343d37e1a8d0dc620296b46d47fecf62a3b7015acac8111b237d06e"
+    },
+    {
+      "version": "210_stack_applied_states.additive.sql",
+      "sha256": "28014c17c2777da0fd088ef35492f1e8108f8892bfc5cb40eb2c78b8ec1353a4"
     }
   ],
   "database_target": "core",

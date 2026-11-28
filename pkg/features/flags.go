@@ -141,16 +141,6 @@ var betaFeatures = map[string]FeatureDefinition{
 		Description:     "Show the three placement classes on the Services placement board.",
 		Category:        CategoryBeta,
 	},
-	"navigation_simple": {
-		Key:             edgeFlagCloudNavigationSimple,
-		Name:            "Simplified embedded navigation",
-		DefaultValue:    false,
-		RequiresConsent: false,
-		RequiresAdmin:   false,
-		RiskLevel:       RiskLevelLow,
-		Description:     "Hide Dashboard, Monitoring, and Settings tabs when Homelab is embedded in Cloud.",
-		Category:        CategoryUX,
-	},
 	"server_hardware_fit": {
 		Key: "server_hardware_fit", Name: "Server hardware fit", DefaultValue: false,
 		RiskLevel: RiskLevelLow, Category: CategoryBeta,
@@ -327,7 +317,6 @@ const (
 	edgeFlagHomelabUseCaseAccess          = "homelab.use-case-access"
 	edgeFlagHomelabDecisionReceipt        = "homelab.stackkit-decision-receipt"
 	edgeFlagPlacementBoardClasses         = "placement.board.classes"
-	edgeFlagCloudNavigationSimple         = "cloud.navigation.simple"
 )
 
 var featureDefinitionAliases = map[string]string{
@@ -408,7 +397,7 @@ func (s *Service) flagDecision(ctx context.Context, def FeatureDefinition) (bool
 		return false, true
 	}
 	switch def.Key {
-	case "ionos_standard_photo_memory", edgeFlagPlacementBoardClasses, edgeFlagCloudNavigationSimple:
+	case "ionos_standard_photo_memory", edgeFlagPlacementBoardClasses:
 		return false, false
 	}
 	if s.edition == config.EditionSelfHostOSS {

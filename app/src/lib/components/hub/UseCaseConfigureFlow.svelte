@@ -47,7 +47,7 @@
   const workload = $derived(
     useCase?.workloads.find((entry) => entry.workload_ref === workloadRef),
   );
-  const backHref = "/apps";
+  const backHref = "/services?tab=use-cases";
   const request = $derived.by((): ConfigureInstalledWorkloadRequest | null => {
     if (!view?.expected_spec_hash || !workload) return null;
     const changed: ConfigureInstalledWorkloadRequest = {

@@ -236,8 +236,7 @@ func (executor *StackKitExecutor) InstalledRuntimeBundleDigest() (string, error)
 	return readInstalledStackKitBundleDigest(filepath.Dir(filepath.Clean(executor.pinPath)))
 }
 
-// ConfirmInstalledRuntime revalidates the installed runtime after the control
-// plane reported it current.
+// ConfirmInstalledRuntime revalidates the installed runtime for convergence.
 func (executor *StackKitExecutor) ConfirmInstalledRuntime() (StackKitRuntimeConvergenceResult, error) {
 	if executor == nil {
 		return StackKitRuntimeConvergenceResult{}, fmt.Errorf("StackKits executor is required")
@@ -250,11 +249,30 @@ func (executor *StackKitExecutor) ConfirmInstalledRuntime() (StackKitRuntimeConv
 	if err != nil {
 		return StackKitRuntimeConvergenceResult{}, err
 	}
+	result, err := executor.currentStackKitRuntimeEvidence()
+	unlock()
+	if !errors.Is(err, stackkitrelease.ErrPreRenamePublicPin) {
+		return result, err
+	}
+	unlock, err = executor.lockRuntime(ctx, true)
+	if err != nil {
+		return StackKitRuntimeConvergenceResult{}, err
+	}
 	defer unlock()
-	if err := executor.validate(); err != nil {
-		return StackKitRuntimeConvergenceResult{}, fmt.Errorf("control plane reports current StackKits bundle but local runtime is invalid: %w", err)
+	if err := executor.migrateInstalledRuntimePin(); err != nil {
+		return StackKitRuntimeConvergenceResult{}, err
 	}
 	return executor.currentStackKitRuntimeEvidence()
+}
+
+func (executor *StackKitExecutor) migrateInstalledRuntimePin() error {
+	if err := stackKitTrustedDirectoryPath(filepath.Join(executor.RuntimeRoot(), "bin")); err != nil {
+		return err
+	}
+	if err := stackkitrelease.MigrateInstalledPublicPin(executor.pinPath); err != nil {
+		return fmt.Errorf("migrate installed StackKits pin: %w", err)
+	}
+	return nil
 }
 
 // InstallRuntimeBundle installs a downloaded bundle whose sha256 the caller
@@ -306,6 +324,12 @@ func (executor *StackKitExecutor) InstallRuntimeBundleCheckedContext(ctx context
 
 func (executor *StackKitExecutor) retainInstalledRelease(ctx context.Context, stage string, authenticated bool) error {
 	installed, err := stackkitrelease.LoadPin(executor.pinPath)
+	if errors.Is(err, stackkitrelease.ErrPreRenamePublicPin) {
+		if err := executor.migrateInstalledRuntimePin(); err != nil {
+			return err
+		}
+		installed, err = stackkitrelease.LoadPin(executor.pinPath)
+	}
 	if errors.Is(err, os.ErrNotExist) {
 		entries, rootErr := os.ReadDir(executor.RuntimeRoot())
 		if errors.Is(rootErr, os.ErrNotExist) || (rootErr == nil && len(entries) == 0) {

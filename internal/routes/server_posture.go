@@ -73,8 +73,41 @@ func (h serverRuntimeHandlers) applyPosture(item *serverRuntimeResponse, workerI
 	if !ok {
 		view = h.posture.View(nil)
 	}
-	item.Security, item.Recovery, item.Updates = &view.Security, &view.Recovery, &view.Updates
+	item.Security, item.Recovery, item.Updates = serverSecurityFrom(view.Security), &view.Recovery, &view.Updates
 	item.Power = view.Power
+}
+
+// serverSecurity is the judged posture of the server read model
+// (list_server_runtimes and the server detail). Like the findings read
+// (postureSecuritySummary), an owner-approved exception keeps only its expiry:
+// its owner and reason are free text the evidence only clips. The shallower
+// Findings and Exception fields replace the embedded ones in the JSON.
+type serverSecurity struct {
+	guardposture.Security
+	Findings []serverSecurityFinding `json:"findings"`
+}
+
+type serverSecurityFinding struct {
+	guardposture.Finding
+	Exception *serverSecurityException `json:"exception,omitempty"`
+}
+
+type serverSecurityException struct {
+	ExpiresAt time.Time `json:"expires_at"`
+}
+
+func serverSecurityFrom(security guardposture.Security) *serverSecurity {
+	out := &serverSecurity{Security: security, Findings: make([]serverSecurityFinding, 0, len(security.Findings))}
+	out.Security.Findings = nil
+	for _, finding := range security.Findings {
+		item := serverSecurityFinding{Finding: finding}
+		item.Finding.Exception = nil
+		if finding.Exception != nil {
+			item.Exception = &serverSecurityException{ExpiresAt: finding.Exception.ExpiresAt.UTC()}
+		}
+		out.Findings = append(out.Findings, item)
+	}
+	return out
 }
 
 // postureServer authenticates the owner, proves the server is theirs and

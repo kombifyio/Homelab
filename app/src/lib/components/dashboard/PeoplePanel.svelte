@@ -1,6 +1,7 @@
 <script lang="ts">
   import { tr } from "#lib/i18n.svelte.js";
   import { Laptop, Smartphone, Monitor, Box, Watch } from "@lucide/svelte";
+  import SignInStatusNotice from "#lib/components/ui/SignInStatusNotice.svelte";
   import EdgeDeviceSettings from "./EdgeDeviceSettings.svelte";
   import { edgeLoadErrorMessage, loadDevices } from "#lib/dashboard/people.js";
   import { SegmentedControl } from "@kombiverselabs/ui/primitives";
@@ -239,15 +240,15 @@
 {/snippet}
 
 <section
-  class="flex min-w-0 flex-col gap-2.5"
+  class="flex min-h-0 min-w-0 w-full flex-col gap-2.5"
   aria-labelledby="dashboard-people-title"
   data-testid="dashboard-people"
 >
   {#if showHeading}
-    <div class="flex items-baseline justify-between gap-2">
+    <div class="flex shrink-0 items-baseline justify-between gap-2">
       <h2
         id="dashboard-people-title"
-        class="text-lg font-semibold text-foreground"
+        class="text-base font-semibold text-foreground"
       >
         {tr("ui.dashboard.devicesPeople")}
       </h2>
@@ -264,14 +265,20 @@
       {tr("ui.dashboard.devicesPeople")}
     </h2>
   {/if}
-  <SegmentedControl
-    items={filterItems}
-    value={filter}
-    label={tr("ui.dashboard.filterDevicesPeople")}
-    onchange={(value) => (filter = value as Filter)}
-  />
+  <div class="shrink-0">
+    <SegmentedControl
+      items={filterItems}
+      value={filter}
+      label={tr("ui.dashboard.filterDevicesPeople")}
+      onchange={(value) => (filter = value as Filter)}
+    />
+  </div>
 
-  <div data-kx="plate" class="overflow-hidden">
+  <div
+    data-kx="plate"
+    class="min-h-0 lg:flex-1 lg:overflow-y-auto"
+    data-testid="dashboard-people-list"
+  >
     <p
       class="border-b border-border/60 px-4 pt-3 pb-1 text-[11px] font-semibold tracking-wider text-muted-foreground uppercase"
     >
@@ -279,13 +286,7 @@
     </p>
     {@render sectionNote(people, "people-state")}
     {#if people.state === "ready"}
-      {#each people.notices ?? [] as notice (notice)}<p
-          role="status"
-          class="px-4 py-3 text-sm text-muted-foreground"
-          data-testid="people-notice"
-        >
-          {notice}
-        </p>{/each}
+      <SignInStatusNotice notices={people.notices ?? []} />
       {#if shownPeople.length > 0}
         <ul class="flex flex-col gap-2 p-2">
           {#each shownPeople as entry (entry.id)}
@@ -295,7 +296,7 @@
       {:else}
         <p class="px-4 py-3 text-sm text-muted-foreground">
           {filter === "household"
-            ? tr("ui.peoplePanel.noHouseholdMembersYetInvite")
+            ? tr("ui.peoplePanel.noHousehold")
             : tr("ui.peoplePanel.nobodyInThisFilter")}
         </p>
       {/if}
@@ -324,7 +325,7 @@
         <p class="px-4 py-3 text-sm text-muted-foreground">
           {filter === "household"
             ? tr("ui.peoplePanel.householdDevicesAreNotTracked")
-            : tr("ui.peoplePanel.noKombifyClientIsLinked")}
+            : tr("ui.peoplePanel.noClients")}
         </p>
       {/if}
 
@@ -350,15 +351,11 @@
         <p class="px-4 py-3 text-sm text-muted-foreground">
           {filter === "household"
             ? tr("ui.peoplePanel.householdDevicesAreNotTracked")
-            : tr("box.noEdgeDevice")}
+            : tr("ui.peoplePanel.noEdges")}
         </p>
       {/if}
     {/if}
   </div>
-  <p class="text-xs leading-relaxed text-muted-foreground">
-    {tr("ui.peoplePanel.ownerDevicesCanManageThe")}
-    {tr("box.deviceHint")}
-  </p>
 </section>
 
 {#if selected}

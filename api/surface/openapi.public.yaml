@@ -1942,6 +1942,32 @@ paths:
         "403": {$ref: "#/components/responses/Forbidden"}
         "404": {$ref: "#/components/responses/NotFound"}
         "503": {$ref: "#/components/responses/ServiceUnavailable"}
+  /api/v1/servers/{serverId}/applied-state:
+    get:
+      operationId: getServerAppliedState
+      tags: [Servers]
+      summary: Read what the last verified apply installed on one server
+      description: >-
+        The applied state of one owned server: the StackKits release, the apply generation and, per workload, its use case, the selected alternative and its state, as the last verified Apply of this server's node recorded them (a completed rollout or typed Apply whose pinned StackKits result carries the verified Apply summary, or an online Verify by the release recorded for the node), bound to the server that held the node then. It never reads the saved spec: what was asked for is the configuration view, not this read. Only `status` `current` may be relied on. `changing` means a lifecycle job of the deployment is running; `stale` means the newest evidence (`evidence_at`, a verified Apply or a clean drift check after it) is older than 24 hours (`expires_at`); `unverified` means a lifecycle change (upgrade, rollback, use-case configuration or removal, drift reconciliation, application update, service start or stop, restore activation, a relocation into the deployment, a failed or degraded rollout) or a detected drift ran after the last verified Apply, or such a job ended without its outcome being recorded (`lifecycle_change_unrecorded`, for example a job abandoned after its process stopped), and `workloads` is empty until an Apply or online Verify of that node verifies again; `unavailable` means no verified Apply was ever recorded for this server's node, the record was taken while another server held the node, the server is in no kit deployment, or its node cannot be told apart. `apply_generation` advances with every change of the record and never repeats for one node: a value held under an older generation is stale. A workload names `use_case` and `alternative` only when the use-case catalog of the same release resolves its applied modules (`resolution` `catalog`); otherwise `resolution` says why. `edition` is null with `edition_status` `not_recorded`: no release record names it today, and it is never inferred. The response holds no address, credential, token or other server's data and is private and uncached.
+      parameters:
+        - $ref: "#/components/parameters/serverId"
+      responses:
+        "200":
+          description: The applied state of the server, or why there is none
+          headers:
+            Cache-Control:
+              schema: {type: string, example: "private, no-store"}
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data: {$ref: "#/components/schemas/ServerAppliedState"}
+                  meta: {$ref: "#/components/schemas/ResponseMeta"}
+        "401": {$ref: "#/components/responses/Unauthorized"}
+        "403": {$ref: "#/components/responses/Forbidden"}
+        "404": {$ref: "#/components/responses/NotFound"}
+        "503": {$ref: "#/components/responses/ServiceUnavailable"}
   /api/v1/inventory/services:
     get:
       operationId: listInventoryServices
@@ -2001,7 +2027,7 @@ paths:
       tags: [Inventory]
       summary: Read available operating-system and service updates of the authenticated owner's servers
       description: >-
-        Per visible server: the operating-system update facts the Guard reports and every service with a newer version. A service whose `update_mode` is `stackkit_upgrade` is updated with the service `update` action (`run_managed_service_action`): the governed upgrade of its stack's StackKits release, which keeps a restore point, verifies the target live and automatically returns to the previous release when that verification fails. All managed services of one server share that release, so one `update` of any of them updates them all; get_job reads its `update_outcome`. `adopt_required` services must be adopted first. A service whose version was not compared is counted in `not_compared`, never reported as up to date. A StackKits-managed application also carries the verified application release feed facts: `application_update` (a security fix in every setting, else the newest checked version; the `update` action with `version` and `digest` moves only that application and get_job reads its `application_update_outcome`), `bundled` (arrives with a StackKits release), `advisories`, `security_fix`, `latest_digest` and `newer_versions` (every newer in-track release, newest first, each with its exact `version`, `digest` and `tested`; the versioned `update` names one of them unchanged), and `not_verified` / `vulnerable` per server. `installed` lists the measured installed version of every service, also when no update is pending; a service without a measured version is absent there, never assumed current.
+        Per visible server: the operating-system update facts the Guard reports and every service with a newer version. A service whose `update_mode` is `stackkit_upgrade` is updated with the service `update` action (`run_managed_service_action`): the governed upgrade of its stack's StackKits release, which keeps a restore point, verifies the target live and automatically returns to the previous release when that verification fails. All managed services of one server share that release, so one `update` of any of them updates them all; get_job reads its `update_outcome`. `adopt_required` services must be adopted first. A service whose version was not compared is counted in `not_compared`, never reported as up to date. A StackKits-managed application also carries the verified application release feed facts: `application_update` (a security fix in every setting, else the newest checked version; the `update` action with `version` and `digest` moves only that application and get_job reads its `application_update_outcome`), `bundled` (arrives with a StackKits release), `advisories`, `security_fix`, `latest_digest` and `newer_versions` (every newer in-track release, newest first, each with its exact `version`, `digest` and `tested`; the versioned `update` names one of them unchanged), and `not_verified` / `vulnerable` per server. `installed` lists the measured installed version of every service, also when no update is pending, and an application's own version also while a StackKits upgrade is pending (its `available` entry then names the StackKits releases); a service without a measured version is absent there, never assumed current.
       responses:
         "200":
           description: Owner-scoped update facts
@@ -2280,7 +2306,7 @@ paths:
       tags: [Servers]
       summary: List the recent security repairs of one server
       description: >-
-        The 50 most recent repairs of the server, newest first, each as the repair request answered it: an operator repair, an automatic one under the owner's approval or one the Guard ran under a local policy (`mode`). A repair is followed by its `id` here until `status` is terminal: `queued` and `dispatched` are not; `succeeded`, `manual_required`, `blocked` (StackKits refused at least one step that would cut the management path or lock the owner out; other steps may have applied), `failed`, `expired` and `outcome_unknown` (no result arrived) are. `steps` gives the outcome per control and is what to report. Only a later observation proves a repair: read the control again with list_server_security_findings and compare its `security.observed_at` with the repair's `finished_at`. Responses are private and must not be cached.
+        The 50 most recent repairs of the server, newest first, each as the repair request answered it: an operator repair, an automatic one under the owner's approval or one the Guard ran under a local policy (`mode`). A repair is followed by its `id` here until `status` is terminal: `queued` and `dispatched` are not; `succeeded`, `manual_required`, `blocked` (StackKits refused at least one step before changing anything for it: one that would cut the management path or lock the owner out, with the step's `reason_code` such as `no_authorized_key`; a host prerequisite the repair does not install, such as no apt or no sshd; a control this site's repair does not restore or that was not observed; other steps may have applied), `failed`, `expired` and `outcome_unknown` (no result arrived) are. `steps` gives the outcome per control and is what to report. Only a later observation proves a repair: read the control again with list_server_security_findings and compare its `security.observed_at` with the repair's `finished_at`. Responses are private and must not be cached.
       parameters:
         - $ref: "#/components/parameters/serverId"
       responses:
@@ -3100,7 +3126,7 @@ paths:
       tags: [Services, Jobs]
       summary: Run a governed StackKits service action
       description: >-
-        Derives stack, server, agent, kit and service authority from fresh canonical inventory. Every agent-executed mutation (`start`, `stop`, `restart`, `update`, `backup`, adopted applications included) runs as one governed RIL action card, its only write path: the card is derived from the service, its server and worker (an adopted application by its exact container, `update` with the pinned release, `backup` with the stack's backup contract), its one Gateway Decision is answered by the acting agent's equipment (no per-call approval flag), and the executor-bound primitive (`start-service`, `stop-service`, `restart-service`, `update-service` or `run-backup`) runs through the same lease, one-use claim, node proof, dispatcher and evidence as `/v1/ril/action-cards`. The response names the card in `action_card_id` and its execution in `job_id`; read it back with `get_action_card` for its status and evidence. The one exception is the versioned update of one managed application (`update` with `version` and `digest`): it runs as one owner-approved lifecycle job; the response carries `job_id` and no `action_card_id`, read with `get_job` (lost answer: the same call with the same Idempotency-Key, else `list_jobs` with `service_id`). `freeze` and `unfreeze` set the owner guardrail in the control plane without reaching the node. This operation only changes a service: a log page is requested with `POST /api/v1/registry/services/{serviceId}/logs` and read with `GET` on the same path. Exact replays converge on the same card receipt and a different body under the same key is 409; the raw Idempotency-Key is never persisted. A start or restart is followed by StackKits verify before measured state changes. Agent-executed actions refuse with 409 `maintenance_active` while the server is being rebooted or updated, a kit whose backups are managed refuses `backup` with 403 `managed_backup_custody`, and a locked service, application group or (for `update`) stack refuses on both entries.
+        Derives stack, server, agent, kit and service authority from fresh canonical inventory. Every agent-executed mutation (`start`, `stop`, `restart`, `update`, `backup`, adopted applications included) runs as one governed RIL action card, its only write path: the card is derived from the service, its server and worker (an adopted application by its exact container, `update` with the pinned release, `backup` with the stack's backup contract), its one Gateway Decision is answered by the acting agent's equipment (no per-call approval flag), and the executor-bound primitive (`start-service`, `stop-service`, `restart-service`, `update-service` or `run-backup`) runs through the same lease, one-use claim, node proof, dispatcher and evidence as `/v1/ril/action-cards`. The response names the card in `action_card_id` and its execution in `job_id`; read it back with `get_action_card` for its status and evidence. The one exception is the versioned update of one managed application (`update` with `version` and `digest`): it runs as one owner-approved lifecycle job; the response carries `job_id` and no `action_card_id`, read with `get_job`; a lost answer is found with `list_jobs` and `service_id`, whose receipt names the release. `freeze` and `unfreeze` set the owner guardrail in the control plane without reaching the node. This operation only changes a service: a log page is requested with `POST /api/v1/registry/services/{serviceId}/logs` and read with `GET` on the same path. Exact replays under the same Idempotency-Key converge on the same receipt and a different body under the same key is 409; the raw Idempotency-Key is never persisted. A kombify agent does not choose the key: its host derives it from the run and the tool call, so a retry of that one tool call converges, and a new call is a new request. A new request that meets an active action of the service is refused with 409 naming that `job_id` or `action_card_id`; once that action ended, it is a new action, so read the outcome back instead of repeating a call. A start or restart is followed by StackKits verify before measured state changes. Agent-executed actions refuse with 409 `maintenance_active` while the server is being rebooted or updated, a kit whose backups are managed refuses `backup` with 403 `managed_backup_custody`, and a locked service, application group or (for `update`) stack refuses on both entries.
       parameters:
         - $ref: "#/components/parameters/serviceId"
         - name: Idempotency-Key
@@ -4132,17 +4158,20 @@ paths:
         process schedules its next check; it is not a failed provider action.
         If that schedule becomes stale after a process restart, use the
         exact-target `resumeStackEnrollment` operation. When the answer of a
-        versioned application update was lost, repeating the exact call with
-        the same Idempotency-Key returns the same `job_id`. Without the key,
-        pass `service_id` (and `type` `stackkit_lifecycle`): a job of that
-        update carries `result.service_action_receipt` with the `service_id`
-        and `action` `application_update`; one service runs at most one
-        service action at a time, so a non-terminal match is the running one,
-        and a finished job names its release in
-        `result.application_update_outcome.target`. Several finished matches
-        are distinct updates, not one call. `search` matches only the redacted
-        text a job shows. Maintenance jobs of a server are not listed here
-        (`get_server_maintenance_job`).
+        versioned application update was lost, find its job here: pass
+        `service_id` (and `type` `stackkit_lifecycle`). A job of that update
+        carries `result.service_action_receipt` with the `service_id`,
+        `action` `application_update` and the release it installs (`version`,
+        `digest`); one service runs at most one service action at a time, so a
+        non-terminal match is the running one, and a finished job also names
+        its release in `result.application_update_outcome.target`. Several
+        finished matches are distinct updates, not one call. Only a caller
+        that sets the Idempotency-Key itself gets the same `job_id` back by
+        repeating the exact call with that key. A kombify agent does not
+        choose the key: its host derives it from the run and the tool call,
+        so its own new call carries a new key and is a new request. `search`
+        matches only the redacted text a job shows. Maintenance jobs of a
+        server are not listed here (`get_server_maintenance_job`).
       parameters:
         - $ref: "#/components/parameters/page"
         - name: per_page
@@ -10344,6 +10373,65 @@ components:
         exposed_state: {type: string, enum: [unknown, present, missing, stale]}
         drift_state: {type: string, enum: [consistent, missing, unexpected, unknown]}
         desired: {type: boolean}
+    ServerAppliedState:
+      type: object
+      description: >-
+        What the last verified Apply installed on one server's node (homelab.server-applied-state/v1). Only status `current` may be relied on.
+      required: [schema_version, server_id, status, edition, edition_status, workloads, read_at]
+      properties:
+        schema_version: {type: string, enum: [homelab.server-applied-state/v1]}
+        server_id: {type: string}
+        kit_deployment_id: {type: string}
+        node_ref: {type: string, description: The StackSpec node of the server in its kit deployment.}
+        status: {type: string, enum: [current, changing, stale, unverified, unavailable]}
+        reason_code:
+          type: string
+          description: >-
+            Why the status is not `current`: server_not_in_kit_deployment, server_node_unbound, no_verified_apply, lifecycle_change_running, evidence_expired, lifecycle_change_unrecorded, applied_state_of_other_server, server_unbound_at_apply, applied_state_not_provisioned, or the record's own reason (lifecycle_change_unverified, rollout_not_verified, rollout_degraded, kit_deployment_removed, drift_detected, workloads_relocated_into, not_in_verified_rollout).
+        apply_generation:
+          type: integer
+          format: int64
+          minimum: 1
+          description: Advances with every change of this node's record; absent when no record exists.
+        recorded_at: {type: string, format: date-time, description: When the record of this node was last written.}
+        release:
+          type: object
+          description: The StackKits release that produced the verified result, as reported for it.
+          required: [version]
+          properties:
+            version: {type: string}
+            archive_sha256: {type: string}
+            release_index_sha256: {type: string}
+        edition: {type: [string, "null"], enum: [public, private, null], description: Null until a release record names the edition; never inferred.}
+        edition_status: {type: string, enum: [not_recorded, recorded]}
+        plan_hash: {type: string}
+        apply_result_hash: {type: string}
+        applied_at: {type: string, format: date-time}
+        verified_at: {type: string, format: date-time}
+        checked_at: {type: string, format: date-time, description: The last clean drift check after verified_at.}
+        evidence_at: {type: string, format: date-time}
+        expires_at: {type: string, format: date-time}
+        changing_job_id: {type: string, description: "The lifecycle job that is running (changing) or ended unrecorded, readable with get_job."}
+        source:
+          type: object
+          required: [job_id, operation]
+          properties:
+            job_id: {type: string}
+            operation: {type: string}
+        workloads:
+          type: array
+          description: The applied workloads of a verified record (current, changing or stale); empty otherwise.
+          items:
+            type: object
+            required: [workload_ref, module_refs, state, resolution]
+            properties:
+              workload_ref: {type: string}
+              use_case: {type: string, description: The use-case slug.}
+              alternative: {type: string, description: The selected alternative the applied modules belong to.}
+              module_refs: {type: array, items: {type: string}}
+              state: {type: string, enum: [applied]}
+              resolution: {type: string, enum: [catalog, release_catalog_unavailable, not_a_use_case_workload, alternative_not_resolved]}
+        read_at: {type: string, format: date-time}
     ServerPortInventory:
       type: object
       required: [server_id, server_generation, inventory_revision, listeners_complete, exposures_complete, allocations]
@@ -11004,11 +11092,10 @@ components:
             action: {type: string}
         exception:
           type: object
-          description: Present when an owner-approved exception covers the control.
-          required: [owner, reason, expires_at]
+          description: >-
+            Present when an owner-approved exception covers the control. Only its expiry is returned, as in the findings read (`exception_expires_at`): the exception's owner and reason are free text that this read does not return.
+          required: [expires_at]
           properties:
-            owner: {type: string}
-            reason: {type: string}
             expires_at: {type: string, format: date-time}
     ServerRecovery:
       type: object
@@ -11284,7 +11371,7 @@ components:
           type: string
           enum: [queued, dispatched, succeeded, manual_required, blocked, failed, expired, outcome_unknown]
           description: >-
-            blocked means StackKits refused at least one step that would cut the management path or lock the owner out; other steps may have applied, and `steps` says which. outcome_unknown means no result arrived; the next observation says what the host looks like. A repair that reports a result requests the next observation, whatever its outcome.
+            blocked means StackKits refused at least one step before changing anything for it: one that would cut the management path or lock the owner out, a host prerequisite the repair does not install (such as no apt or no sshd), or a control this site's repair does not restore or that was not observed; other steps may have applied, and `steps` says which. outcome_unknown means no result arrived; the next observation says what the host looks like. A repair that reports a result requests the next observation, whatever its outcome.
         reason_code: {type: string}
         command_id: {type: string}
         steps:
@@ -12584,7 +12671,7 @@ components:
         action:
           type: string
           description: >-
-            `update` runs the StackKit upgrade of the owning stack to the pinned release; it is accepted only while `allowed_actions` advertises it, which a managed service does while its server's Guard runs an older StackKits release than the published one. The upgrade keeps a restore point, verifies the target live and automatically returns to the previous release when that verification fails; the card's evidence states which (`service-update-succeeded`, `service-update-returned-to-previous-release` with recovery `recovered`, or a failure code). For a StackKits-managed application whose version fact is `application_update`, `update` with `version` and `digest` moves only that application to that release: the node checkpoints its data, updates it and rolls it back automatically when generate, apply or verify fails. The job result's `application_update_outcome.result` is `updated`, `rolled_back`, `rollback_failed` or `refused` (with `reason_code`). The server re-checks a fresh fact: the version must be one of `newer_versions` with its exact digest and the same major version; an unchecked version needs `acknowledge_untested`; under `with_stackkits_releases` only a security fix (`advisory_id` of the fact's `security_fix`) is admitted. A refusal is 409 with `reason_code`. `backup` takes one out-of-band snapshot of the owning stack (Basement kits; managed kits keep their schedule).
+            `update` runs the StackKit upgrade of the owning stack to the pinned release; it is accepted only while `allowed_actions` advertises it, which a managed service does while its server's Guard runs an older StackKits release than the published one. The upgrade keeps a restore point, verifies the target live and automatically returns to the previous release when that verification fails; the card's evidence states which (`service-update-succeeded`, `service-update-returned-to-previous-release` with recovery `recovered`, or a failure code). For a StackKits-managed application whose version fact is `application_update`, `update` with `version` and `digest` moves only that application to that release: the node checkpoints its data, updates it and rolls it back automatically when generate, apply or verify fails. The job result's `application_update_outcome.result` is `updated`, `rolled_back`, `rollback_failed` or `refused` (with `reason_code`). The server re-checks a fresh fact: the version must be one of `newer_versions` with its exact digest and the major version of the application's installed version (also while a StackKits upgrade is pending); an unchecked version needs `acknowledge_untested`; under `with_stackkits_releases` only a security fix (`advisory_id` of the fact's `security_fix`) is admitted. A refusal is 409 with `reason_code`. `backup` takes one out-of-band snapshot of the owning stack (Basement kits; managed kits keep their schedule).
           enum: [start, stop, restart, update, backup]
         version:
           type: string

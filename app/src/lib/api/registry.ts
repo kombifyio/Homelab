@@ -149,7 +149,8 @@ export interface CanonicalSecurityFinding {
     capability: "automatic" | "manual" | "none";
     action?: string;
   };
-  exception?: { owner: string; reason: string; expires_at: string };
+  /** Only the expiry: the exception's owner and reason are not returned. */
+  exception?: { expires_at: string };
 }
 
 /**

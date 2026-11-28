@@ -1,21 +1,22 @@
 <script lang="ts">
   /**
-   * People & agents (route `/actors`): everyone who acts in the homelab,
-   * people and agents, and the Offices and Factories the agents work in
-   * (entity-cards concept §5: Offices and Factories belong to Actors). It is a working list, not the
-   * card-size showcase of UI Lab: one row per actor with what it does, and
-   * every Factory with the Offices inside it. Three sources, each with its own
-   * honest state; one outage never empties the others. A card opens the one
-   * detail sheet of the card family, deep-linked as `?actor=` or
-   * `?workplace=` so a WorkplaceCard elsewhere can link straight here.
+   * Team (route `/actors`): everyone who acts in the homelab, people and the
+   * homelab's own agents, and the Offices and Factories agents work in
+   * (entity-cards concept §5: Offices and Factories belong to Actors). One
+   * compact toolbar switches between the two views (`?tab=team|workplaces`);
+   * the Team view fits one desktop viewport: people on the left, one flat
+   * list of agents on the right. Three sources, each with its own honest
+   * state; one outage never empties the others. A row opens the one detail
+   * sheet of the card family, deep-linked as `?actor=` or `?workplace=` so a
+   * WorkplaceCard elsewhere can link straight here.
    */
   import { onMount } from "svelte";
+  import { MediaQuery } from "svelte/reactivity";
   import { goto } from "$app/navigation";
   import { page } from "$app/state";
-  import { PageHeader } from "@kombiverselabs/ui/shell";
+  import { SegmentedControl } from "@kombiverselabs/ui/primitives";
   import {
     ActorCard,
-    EntityCollection,
     EntityDetailSheet,
     WorkplaceCard,
     DEFAULT_ENTITY_LABELS,
@@ -27,6 +28,11 @@
   import { isMessageKey, tr, type MessageKey } from "#lib/i18n.svelte.js";
   import ErrorCallout from "#lib/components/ui/ErrorCallout.svelte";
   import LoadingNote from "#lib/components/ui/LoadingNote.svelte";
+  import SignInStatusNotice from "#lib/components/ui/SignInStatusNotice.svelte";
+  import {
+    pageBanner,
+    usePageBanner,
+  } from "#lib/stores/pageBanner.svelte.js";
   import { authStore } from "#lib/stores/auth.svelte.js";
   import { getHomelab } from "#lib/api/homelab.js";
   import { listAgents, listOffices } from "#lib/api/actors.js";
@@ -36,6 +42,7 @@
     agentsAt,
     factoryGroups,
     personActors,
+    teamAgents,
     workplaceHref,
     workplaces,
     type Actor,
@@ -44,13 +51,25 @@
   } from "#lib/actors/model.js";
 
   type Section<T> = SectionState<T>;
-  /** Catalogue groups in reading order; anything else lands in "other". */
-  const AGENT_GROUPS = ["ai", "server", "support"] as const;
+  type Tab = "team" | "workplaces";
+  const TABS: readonly Tab[] = ["team", "workplaces"];
 
   let people = $state<Section<Actor>>({ state: "loading" });
+  // Every agent the catalogue lists: the Team shows the homelab's own
+  // (`teamAgents`), a Factory's sheet shows whoever works in it.
   let agents = $state<Section<AgentActor>>({ state: "loading" });
   let places = $state<Section<Workplace>>({ state: "loading" });
-  const view: EntityCardSize = "row";
+
+  // Below the shell's phone breakpoint (48rem) the title moves to the top
+  // bar; the view switch stays on the page.
+  const wide = new MediaQuery("min-width: 48rem");
+  const bannerHosted = $derived(pageBanner.hosted && !wide.current);
+  usePageBanner(() => ({ title: tr("nav.actors") }));
+
+  const tab = $derived.by<Tab>(() => {
+    const value = page.url.searchParams.get("tab");
+    return TABS.includes(value as Tab) ? (value as Tab) : "team";
+  });
 
   const D = DEFAULT_ENTITY_LABELS;
   const labels = $derived<Partial<EntityLabels>>({
@@ -90,34 +109,38 @@
     detail: { ...D.detail, facts: tr("actors.detail.facts") },
   });
 
-  const agentGroups = $derived.by(() => {
-    if (agents.state !== "ready") return [];
-    const list = agents.items;
-    const known = new Set<string>(AGENT_GROUPS);
-    return [...AGENT_GROUPS, "other"]
-      .map((group) => ({
-        group,
-        items: list.filter((agent) =>
-          group === "other"
-            ? !agent.group || !known.has(agent.group)
-            : agent.group === group,
-        ),
-      }))
-      .filter((entry) => entry.items.length > 0);
-  });
+  // The Team's agents section shares the agent read's state; its list is
+  // only the homelab's own agents.
+  const team = $derived<Section<AgentActor>>(
+    agents.state === "ready"
+      ? { state: "ready", items: teamAgents(agents.items) }
+      : agents,
+  );
   const placeGroups = $derived(
     places.state === "ready" ? factoryGroups(places.items) : [],
+  );
+  const counts = $derived({
+    team:
+      (people.state === "ready" ? people.items.length : 0) +
+      (team.state === "ready" ? team.items.length : 0),
+    workplaces: placeGroups.length,
+  });
+  const tabItems = $derived(
+    TABS.map((value) => ({
+      value,
+      label: `${tr(value === "team" ? "nav.actors" : "actors.workplaces")} · ${counts[value]}`,
+    })),
   );
 
   const AGENT_GROUP_KEYS: Record<string, MessageKey> = {
     ai: "actors.group.ai",
     server: "actors.group.server",
-    support: "actors.group.support",
-    other: "actors.group.other",
   };
 
-  function agentGroupLabel(group: string | undefined): string {
-    return tr((group && AGENT_GROUP_KEYS[group]) || "actors.group.other");
+  /** The group tag of an agent; groups outside the Team carry none. */
+  function agentGroupLabel(group: string | undefined): string | undefined {
+    const key = group ? AGENT_GROUP_KEYS[group] : undefined;
+    return key ? tr(key) : undefined;
   }
 
   function tierLabel(tier: string | undefined): string | undefined {
@@ -156,6 +179,16 @@
           ?.offices ?? [])
       : [],
   );
+
+  function setTab(value: string) {
+    const url = new URL(page.url.href);
+    if (value === "team") url.searchParams.delete("tab");
+    else url.searchParams.set("tab", value);
+    void goto(`${url.pathname}${url.search}`, {
+      replaceState: true,
+      reset: false,
+    });
+  }
 
   function select(param: "actor" | "workplace", key: string | null) {
     const url = new URL(page.url.href);
@@ -273,14 +306,23 @@
   onRetry: () => void,
 )}
   {#if state.state === "loading"}
-    <LoadingNote label={tr("actors.loading")} />
+    <div class="px-4 py-3"><LoadingNote label={tr("actors.loading")} /></div>
   {:else if state.state === "unavailable"}
-    <p class="text-sm text-muted-foreground">{state.message}</p>
+    <p class="px-4 py-3 text-sm text-muted-foreground">{state.message}</p>
   {:else if state.state === "error"}
-    <ErrorCallout message={state.message} {onRetry} />
+    <div class="p-2"><ErrorCallout message={state.message} {onRetry} /></div>
   {:else if state.items.length === 0}
-    <p class="text-sm text-muted-foreground">{empty}</p>
+    <p class="px-4 py-3 text-sm text-muted-foreground">{empty}</p>
   {/if}
+{/snippet}
+
+{#snippet sectionLabel(id: string, label: string)}
+  <h2
+    {id}
+    class="border-b border-border/60 px-4 pt-3 pb-1 text-[11px] font-semibold tracking-wider text-muted-foreground uppercase"
+  >
+    {label}
+  </h2>
 {/snippet}
 
 {#snippet actorCard(actor: Actor, size: EntityCardSize)}
@@ -313,100 +355,102 @@
   {/if}
 {/snippet}
 
-<div class="space-y-8 p-4 md:p-6" data-testid="actors-page">
-  <PageHeader title={tr("nav.actors")} description={tr("actors.description")} />
-
-  <section class="space-y-3" aria-labelledby="actors-people">
-    <h2 id="actors-people" class="text-base font-semibold">
-      {tr("actors.people")}
-    </h2>
-    {@render sectionState(people, tr("actors.peopleEmpty"), loadPeopleSection)}
-    {#if people.state === "ready"}
-      {#each people.notices ?? [] as notice (notice)}
-        <p class="text-sm text-muted-foreground" role="status">{notice}</p>
-      {/each}
+<div class="flex flex-col gap-4 p-4 md:p-6" data-testid="actors-page">
+  <!-- One compact toolbar: the title (in the top bar on a phone) and the
+       view switch. -->
+  <div
+    class="flex min-h-9 flex-wrap items-center gap-x-4 gap-y-2 {bannerHosted
+      ? 'justify-end'
+      : 'justify-between'}"
+    data-testid="actors-toolbar"
+  >
+    {#if bannerHosted}
+      <h1 class="sr-only">{tr("nav.actors")}</h1>
+    {:else}
+      <h1 class="text-base font-semibold text-foreground">
+        {tr("nav.actors")}
+      </h1>
     {/if}
-    {#if people.state === "ready" && people.items.length}
-      <EntityCollection
-        items={people.items}
-        key={(actor) => actor.key}
-        label={tr("actors.people")}
-        {view}
-        views={[view]}
-        item={actorCard}
-        {labels}
-      />
-    {/if}
-  </section>
+    <SegmentedControl
+      items={tabItems}
+      value={tab}
+      label={tr("nav.actors")}
+      onchange={setTab}
+    />
+  </div>
 
-  <section class="space-y-3" aria-labelledby="actors-agents">
-    <h2 id="actors-agents" class="text-base font-semibold">
-      {tr("actors.agents")}
-    </h2>
-    {@render sectionState(agents, tr("actors.agentsEmpty"), loadAgentSections)}
-    {#each agentGroups as entry (entry.group)}
-      <div class="space-y-2">
-        <h3 class="text-sm font-medium text-muted-foreground">
-          {agentGroupLabel(entry.group)}
-        </h3>
-        <EntityCollection
-          items={entry.items as Actor[]}
-          key={(actor) => actor.key}
-          label={agentGroupLabel(entry.group)}
-          {view}
-          views={[view]}
-          item={actorCard}
-          {labels}
-        />
-      </div>
-    {/each}
-  </section>
+  {#if tab === "team"}
+    <div
+      class="grid items-start gap-4 lg:grid-cols-[minmax(0,1fr)_minmax(0,1.6fr)]"
+      data-testid="actors-team"
+    >
+      <section
+        data-kx="plate"
+        class="min-w-0 lg:max-h-[calc(100dvh-11rem)] lg:overflow-y-auto"
+        aria-labelledby="actors-people"
+        data-testid="actors-people"
+      >
+        {@render sectionLabel("actors-people", tr("actors.people"))}
+        {@render sectionState(people, tr("actors.peopleEmpty"), loadPeopleSection)}
+        {#if people.state === "ready"}
+          <SignInStatusNotice notices={people.notices ?? []} />
+          {#if people.items.length}
+            <ul class="flex flex-col gap-2 p-2">
+              {#each people.items as actor (actor.key)}
+                <li>{@render actorCard(actor, "row")}</li>
+              {/each}
+            </ul>
+          {/if}
+        {/if}
+      </section>
 
-  <section class="space-y-3" aria-labelledby="actors-workplaces">
-    <h2 id="actors-workplaces" class="text-base font-semibold">
-      {tr("actors.workplaces")}
-    </h2>
-    {@render sectionState(places, tr("actors.workplacesEmpty"), loadAgentSections)}
-    {#if placeGroups.length}
-      <div class="grid gap-4 lg:grid-cols-2 2xl:grid-cols-3">
-        {#each placeGroups as group (group.factory.key)}
-          <div class="space-y-2" data-testid="actors-factory">
-            <WorkplaceCard
-              kind="factory"
-              size="row"
-              name={group.factory.name}
-              meta={tr("actors.officeCount", { count: group.factory.officeCount })}
-              agentCount={group.factory.agentCount || undefined}
-              members={group.factory.members}
-              onselect={() => select("workplace", group.factory.key)}
-              selected={group.factory.key === selectedPlaceKey}
-              {labels}
-            />
-            {#if group.offices.length}
-              <ul
-                class="space-y-2 border-l border-border pl-4 ml-6"
-                aria-label={tr("actors.officesIn", { factory: group.factory.name })}
-              >
-                {#each group.offices as office (office.key)}
-                  <li>
-                    <WorkplaceCard
-                      kind="office"
-                      size="row"
-                      name={office.name}
-                      meta={office.resource}
-                      onselect={() => select("workplace", office.key)}
-                      selected={office.key === selectedPlaceKey}
-                      {labels}
-                    />
-                  </li>
-                {/each}
-              </ul>
-            {/if}
-          </div>
-        {/each}
-      </div>
-    {/if}
-  </section>
+      <section
+        data-kx="plate"
+        class="min-w-0 lg:max-h-[calc(100dvh-11rem)] lg:overflow-y-auto"
+        aria-labelledby="actors-agents"
+        data-testid="actors-agents"
+      >
+        {@render sectionLabel("actors-agents", tr("actors.agents"))}
+        {@render sectionState(team, tr("actors.agentsEmpty"), loadAgentSections)}
+        {#if team.state === "ready" && team.items.length}
+          <ul class="grid gap-2 p-2 xl:grid-cols-2">
+            {#each team.items as agent (agent.key)}
+              <li class="min-w-0">{@render actorCard(agent, "row")}</li>
+            {/each}
+          </ul>
+        {/if}
+      </section>
+    </div>
+  {:else}
+    <section
+      data-kx="plate"
+      class="min-w-0"
+      aria-labelledby="actors-workplaces"
+      data-testid="actors-workplaces"
+    >
+      {@render sectionLabel("actors-workplaces", tr("actors.workplaces"))}
+      {@render sectionState(places, tr("actors.workplacesEmpty"), loadAgentSections)}
+      {#if placeGroups.length}
+        <ul class="grid gap-2 p-2 lg:grid-cols-2 2xl:grid-cols-3">
+          {#each placeGroups as group (group.factory.key)}
+            <li class="min-w-0" data-testid="actors-factory">
+              <WorkplaceCard
+                kind="factory"
+                size="row"
+                name={group.factory.name}
+                meta={tr("actors.officeCount", { count: group.factory.officeCount })}
+                agentCount={group.factory.agentCount || undefined}
+                members={group.factory.members}
+                onselect={() => select("workplace", group.factory.key)}
+                selected={group.factory.key === selectedPlaceKey}
+                {labels}
+              />
+            </li>
+          {/each}
+        </ul>
+      {/if}
+    </section>
+  {/if}
 </div>
 
 {#if selectedActor}
@@ -428,7 +472,7 @@
       : [
           selectedActor.agentType &&
             tr(`actors.agentType.${selectedActor.agentType}`),
-          selectedActor.group && agentGroupLabel(selectedActor.group),
+          agentGroupLabel(selectedActor.group),
         ].filter((tag): tag is string => Boolean(tag))}
     facts={actorFacts(selectedActor)}
     {labels}

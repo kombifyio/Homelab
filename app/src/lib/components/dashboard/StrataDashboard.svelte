@@ -7,7 +7,6 @@
   import HomelabTitle from "#lib/components/dashboard/HomelabTitle.svelte";
   import NodeMessageLine from "#lib/components/dashboard/NodeMessageLine.svelte";
   import ServiceLogo from "#lib/components/dashboard/ServiceLogo.svelte";
-  import TrademarkNotice from "#lib/components/TrademarkNotice.svelte";
   import type { NodeMessage } from "#lib/dashboard/node-messages.js";
   import {
     groupNodesByDeployment,
@@ -618,7 +617,6 @@
       {/each}
     </div>
 
-    <TrademarkNotice class="-mt-2 shrink-0" />
 
     <section
       id="strata-devices"

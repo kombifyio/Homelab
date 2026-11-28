@@ -195,10 +195,12 @@ func (h inventoryHandlers) runtimeUpdatesFor(ctx context.Context, app *inventory
 				Current: safeLabel(version.Current, 128), Advisories: version.Advisories,
 			})
 		}
-		if version != nil && version.Current != "" {
+		// The service's own version, also while a StackKits upgrade is pending
+		// (its `available` entry then names the StackKits release).
+		if current, source := version.installedApplication(); current != "" {
 			summary.Installed = append(summary.Installed, runtimeServiceInstalled{
 				ServiceID: safeLabel(service.ID, 256), Name: safeLabel(service.Name, 256),
-				Current: safeLabel(version.Current, 128), Source: version.Source,
+				Current: safeLabel(current, 128), Source: source,
 			})
 		}
 		if version == nil || version.Latest == "" {

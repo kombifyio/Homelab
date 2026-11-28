@@ -168,7 +168,7 @@
   data-stack-id={stackId}
 >
   <a
-    href="/apps"
+    href="/services?tab=use-cases"
     class="inline-flex items-center gap-2 text-sm text-primary hover:underline"
     ><ArrowLeft size={16} aria-hidden="true" />{tr("removeUseCase.back")}</a
   >

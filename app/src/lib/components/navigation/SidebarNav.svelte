@@ -48,6 +48,8 @@
     maxWidth?: number;
     apiVersion?: string;
     onOpenLocalAdmin?: () => void;
+    /** Phone-width viewport: the rail also lists the phone-only entries. */
+    phone?: boolean;
     class?: string;
   }
 
@@ -61,6 +63,7 @@
     maxWidth,
     apiVersion = "",
     onOpenLocalAdmin,
+    phone = false,
     class: className = "",
   }: Props = $props();
 
@@ -70,8 +73,10 @@
   // flags load, and the embedded tab bar filters through the same function.
   const packageGroups = $derived.by<NavGroup[]>(() => {
     void $features;
-    return toPackageNavGroups(sidebarNavGroups, (feature) =>
-      features.isEnabled(feature),
+    return toPackageNavGroups(
+      sidebarNavGroups,
+      (feature) => features.isEnabled(feature),
+      phone,
     );
   });
 

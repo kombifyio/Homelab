@@ -90,7 +90,11 @@ func applicationUpdateAllowed(service controlplane.ServiceRuntime, version *serv
 // admitApplicationUpdate is the server-side policy over a fresh fact. It
 // returns the admitted target or the refusal reason code.
 func admitApplicationUpdate(version *serviceVersion, request serviceActionRequest, image string, dispatchable bool) (applicationUpdateTarget, string) {
-	if version == nil || version.EvidenceStatus != appreleases.EvidenceVerified || version.Current == "" {
+	// The application's own version: while a StackKits upgrade is pending,
+	// Current is the StackKits release, whose major says nothing about the
+	// application's.
+	installed, _ := version.installedApplication()
+	if version == nil || version.EvidenceStatus != appreleases.EvidenceVerified || installed == "" {
 		return applicationUpdateTarget{}, reasonApplicationUpdateUnverified
 	}
 	if !dispatchable {
@@ -109,7 +113,7 @@ func admitApplicationUpdate(version *serviceVersion, request serviceActionReques
 	if offer.Digest == "" || offer.Digest != request.Digest {
 		return applicationUpdateTarget{}, reasonApplicationDigestMismatch
 	}
-	if !sameMajorVersion(version.Current, offer.Version) {
+	if !sameMajorVersion(installed, offer.Version) {
 		return applicationUpdateTarget{}, reasonApplicationMajorUpdate
 	}
 	if request.AdvisoryID != "" {

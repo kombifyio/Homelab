@@ -1,11 +1,19 @@
 package executionchannel
 
 import (
+	"archive/tar"
+	"bytes"
+	"compress/gzip"
 	"context"
 	"crypto/ed25519"
 	"crypto/rand"
+	"crypto/sha256"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"os"
+	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -14,7 +22,10 @@ import (
 
 	"golang.org/x/crypto/ssh"
 
+	"github.com/kombifyio/homelab/internal/stackkitrelease"
+	"github.com/kombifyio/homelab/pkg/agent"
 	"github.com/kombifyio/homelab/pkg/controlplane"
+	"github.com/kombifyio/homelab/pkg/guardexec"
 	"github.com/kombifyio/homelab/pkg/jobs"
 	"github.com/kombifyio/homelab/pkg/monthlyruntime"
 	"github.com/kombifyio/homelab/pkg/runtimeidentity"
@@ -197,6 +208,210 @@ func (f *reenrollFixture) installWithRedemption(version string) func(string) (st
 		f.heartbeat(at, version)
 		return installedCurrent, nil
 	}
+}
+
+func TestGuardReenrollRecoversInstalledStackKitPin(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("managed Guard re-enrollment runs on Linux")
+	}
+	for _, test := range []struct {
+		name     string
+		edit     func(*stackkitrelease.Pin)
+		alter    func(string) error
+		refusal  string
+		activate bool
+	}{
+		{name: "valid old public runtime"},
+		{name: "checked bundle activation before describe", activate: true},
+		{
+			name: "wrong binary digest", refusal: "binary differs from the immutable artifact pin",
+			edit: func(pin *stackkitrelease.Pin) { pin.BinarySHA256 = strings.Repeat("0", 64) },
+		},
+		{
+			name: "binary outside runtime", refusal: "pin points outside the runtime root",
+			edit: func(pin *stackkitrelease.Pin) { pin.BinaryPath = filepath.Join(filepath.Dir(pin.BinaryPath), "other") },
+		},
+		{
+			name: "old candidate is not public", refusal: "unsupported StackKits release pin schema",
+			edit: func(pin *stackkitrelease.Pin) { pin.SchemaVersion = "techstack.stackkit-preview-candidate-pin/v1" },
+		},
+		{
+			name: "symlinked pin", refusal: "symlink",
+			alter: func(pinPath string) error {
+				if err := os.Rename(pinPath, pinPath+".original"); err != nil {
+					return err
+				}
+				return os.Symlink(pinPath+".original", pinPath)
+			},
+		},
+		{
+			name: "hard-linked pin", refusal: "protected regular file",
+			alter: func(pinPath string) error { return os.Link(pinPath, pinPath+".original") },
+		},
+		{
+			name: "group-writable pin", refusal: "protected regular file",
+			alter: func(pinPath string) error { return os.Chmod(pinPath, 0o664) },
+		},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			hostRoot := t.TempDir()
+			if err := os.Chmod(hostRoot, 0o700); err != nil {
+				t.Fatal(err)
+			}
+			runtimeRoot := filepath.Join(hostRoot, "app", ".stackkit")
+			binaryPath := filepath.Join(runtimeRoot, "bin", "stackkit")
+			pinPath := filepath.Join(runtimeRoot, "stackkits-release-pin.json")
+			marker := filepath.Join(runtimeRoot, ".techstack-bundle-sha256")
+			binary := []byte("pre-rename StackKits CLI fixture")
+			pin := stackkitrelease.Pin{
+				SchemaVersion: "techstack.stackkit-release-pin/v2", Kit: "basement-kit", Version: "v0.49.19",
+				Platform:      stackkitrelease.Platform{OS: runtime.GOOS, Arch: runtime.GOARCH},
+				ArchiveSHA256: strings.Repeat("a", 64), IndexSHA256: strings.Repeat("b", 64),
+				BinarySHA256: fmt.Sprintf("%x", sha256.Sum256(binary)), BinaryPath: binaryPath,
+			}
+			if test.edit != nil {
+				test.edit(&pin)
+			}
+			original, err := json.MarshalIndent(pin, "", "  ")
+			if err != nil {
+				t.Fatal(err)
+			}
+			original = append(original, '\n')
+			if err := os.MkdirAll(filepath.Dir(binaryPath), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			for _, file := range []struct {
+				path string
+				data []byte
+				mode os.FileMode
+			}{
+				{pinPath, original, 0o644},
+				{binaryPath, binary, 0o755},
+				{marker, []byte(strings.Repeat("c", 64) + "\n"), 0o600},
+			} {
+				if err := os.WriteFile(file.path, file.data, file.mode); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if _, err := stackkitrelease.LoadPin(pinPath); err == nil {
+				t.Fatal("strict release admission accepted an unmigrated pin")
+			}
+			if test.alter != nil {
+				if err := test.alter(pinPath); err != nil {
+					t.Fatal(err)
+				}
+			}
+			fixture := newReenrollFixture(t)
+			fixture.install = fixture.installWithRedemption(reenrollTarget)
+			record, err := fixture.channel.ReenrollGuard(context.Background(), fixture.request())
+			if err != nil || record.State != GuardReenrollStateEnrolled {
+				t.Fatalf("re-enrollment = %+v, %v", record, err)
+			}
+			executor := agent.NewStackKitExecutorFromConfig(pinPath, filepath.Join(hostRoot, "release-cache"))
+			host, err := guardexec.NewHost(guardexec.HostConfig{
+				StackKit: executor, Updater: &guardexec.Updater{},
+				StateDir: filepath.Join(hostRoot, "state"), HandoffDir: filepath.Join(hostRoot, "handoff"),
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			var bundleDigest string
+			if test.activate {
+				current := pin
+				current.SchemaVersion = stackkitrelease.PinSchemaVersion
+				bundlePath, digest := writeReenrollRuntimeBundle(t, hostRoot, current, binary)
+				bundleDigest = digest
+				if _, err := executor.InstallRuntimeBundleChecked(bundlePath, digest, func(stage string) error {
+					staged, err := stackkitrelease.LoadPin(filepath.Join(stage, filepath.Base(pinPath)))
+					if err != nil {
+						return err
+					}
+					if staged != current {
+						return fmt.Errorf("staged pin differs from the checked release")
+					}
+					return nil
+				}); err != nil {
+					t.Fatalf("activate checked runtime over pre-rename pin: %v", err)
+				}
+			}
+			description, err := host.RuntimeDescribe(context.Background())
+			if err != nil || !description.Available || description.Valid != (test.refusal == "") {
+				t.Fatalf("runtime description = %+v, %v", description, err)
+			}
+			if test.refusal != "" {
+				evidence, err := executor.ConfirmInstalledRuntime()
+				if err == nil || !strings.Contains(err.Error(), test.refusal) {
+					t.Fatalf("untrusted installed pin = %+v, %v; want %s", evidence, err, test.refusal)
+				}
+				if data, err := os.ReadFile(pinPath); err != nil || !bytes.Equal(data, original) {
+					t.Fatalf("refused pin was modified: %v", err)
+				}
+				return
+			}
+			if description.Version != pin.Version || description.ArchiveSHA256 != pin.ArchiveSHA256 || description.IndexSHA256 != pin.IndexSHA256 || description.PlatformOS != pin.Platform.OS || description.PlatformArch != pin.Platform.Arch || description.InstalledDigest != bundleDigest {
+				t.Fatalf("post-re-enrollment runtime = %+v", description)
+			}
+			pin.SchemaVersion = stackkitrelease.PinSchemaVersion
+			if stored, err := stackkitrelease.LoadPin(pinPath); err != nil || stored != pin {
+				t.Fatalf("migrated pin = %+v, %v; want %+v", stored, err, pin)
+			}
+			if data, err := os.ReadFile(binaryPath); err != nil || !bytes.Equal(data, binary) {
+				t.Fatalf("installed executable was modified: %v", err)
+			}
+			if !test.activate {
+				if _, err := os.Stat(marker); err != nil {
+					t.Fatalf("old bundle marker removed by migration: %v", err)
+				}
+			}
+			before, err := os.Stat(pinPath)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := executor.ConfirmInstalledRuntime(); err != nil {
+				t.Fatal(err)
+			}
+			if after, err := os.Stat(pinPath); err != nil || !os.SameFile(before, after) {
+				t.Fatalf("current pin was rewritten: %v", err)
+			}
+		})
+	}
+}
+
+func writeReenrollRuntimeBundle(t *testing.T, dir string, pin stackkitrelease.Pin, binary []byte) (string, string) {
+	t.Helper()
+	pinData, err := json.Marshal(pin)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var bundle bytes.Buffer
+	compressed := gzip.NewWriter(&bundle)
+	archive := tar.NewWriter(compressed)
+	for _, entry := range []struct {
+		name string
+		data []byte
+		mode int64
+	}{
+		{".stackkit/stackkits-release-pin.json", pinData, 0o644},
+		{".stackkit/bin/stackkit", binary, 0o755},
+	} {
+		if err := archive.WriteHeader(&tar.Header{Name: entry.name, Mode: entry.mode, Size: int64(len(entry.data))}); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := archive.Write(entry.data); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := archive.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := compressed.Close(); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(dir, "runtime.tar.gz")
+	if err := os.WriteFile(path, bundle.Bytes(), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return path, fmt.Sprintf("%x", sha256.Sum256(bundle.Bytes()))
 }
 
 func TestGuardReenrollOverlappingRunsClaimTheNodeOnce(t *testing.T) {

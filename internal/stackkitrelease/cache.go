@@ -23,6 +23,7 @@ import (
 const (
 	CandidatePinSchemaVersion          = "homelab.stackkit-preview-candidate-pin/v1"
 	PinSchemaVersion                   = "homelab.stackkit-release-pin/v2"
+	preRenamePublicPinSchema           = "techstack.stackkit-release-pin/v2"
 	legacyPinSchemaVersion             = "homelab.stackkit-release-pin/v1"
 	ReceiptSchemaVersion               = "stackkit.release-receipt/v1"
 	IndexSchemaVersion                 = "stackkits-release-index/v1"
@@ -45,9 +46,10 @@ const (
 )
 
 var (
-	exactReleasePattern = regexp.MustCompile(`^v[0-9]+\.[0-9]+\.[0-9]+(-(beta|edge)\.[0-9]+)?$`)
-	safeKitPattern      = regexp.MustCompile(`^[a-z0-9][a-z0-9-]*$`)
-	sha256Pattern       = regexp.MustCompile(`^[0-9a-f]{64}$`)
+	ErrPreRenamePublicPin = errors.New(`unsupported StackKits release pin schema "` + preRenamePublicPinSchema + `"`)
+	exactReleasePattern   = regexp.MustCompile(`^v[0-9]+\.[0-9]+\.[0-9]+(-(beta|edge)\.[0-9]+)?$`)
+	safeKitPattern        = regexp.MustCompile(`^[a-z0-9][a-z0-9-]*$`)
+	sha256Pattern         = regexp.MustCompile(`^[0-9a-f]{64}$`)
 )
 
 // Pin is Homelab's immutable deployment input.
@@ -359,6 +361,9 @@ func (pin Pin) validate() error {
 }
 
 func (pin Pin) validateForPlatform(expected Platform) error {
+	if pin.SchemaVersion == preRenamePublicPinSchema {
+		return ErrPreRenamePublicPin
+	}
 	if pin.SchemaVersion != PinSchemaVersion && pin.SchemaVersion != legacyPinSchemaVersion && pin.SchemaVersion != CandidatePinSchemaVersion {
 		return fmt.Errorf("unsupported StackKits release pin schema %q", pin.SchemaVersion)
 	}
