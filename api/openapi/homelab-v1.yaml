@@ -1050,8 +1050,9 @@ paths:
         Read-only preflight for the Gateway-to-native-admission authority chain.
         Hosted requests must carry the Gateway's v2-signed managed-runtime,
         Cloud Kit, provider entitlement, and `cloud.runtime.credits`
-        `managed_servers` decision bound to this exact request. A successful
-        response never reserves capacity or creates a StackKit deployment, queue
+        `managed_servers` decision bound to this exact request. The requested
+        offering must also be supported and entitled. A successful response
+        never reserves capacity or creates a StackKit deployment, queue
         job, lease, Node projection, or provider operation; the real Add-Server request
         repeats every mutable admission check atomically.
       parameters:
@@ -1062,6 +1063,12 @@ paths:
           schema:
             type: string
             enum: [centron, ionos]
+        - name: runtime_offering_id
+          in: query
+          description: Exact offering to preflight. Defaults to Standard, which is not sold on Centron; Centron requires Premium and All You Need.
+          schema:
+            type: string
+            enum: [monthly-runtime-standard, monthly-runtime-premium, monthly-runtime-large]
       responses:
         "200":
           description: Gateway-signed budget and native read-only admission preflight verified.
@@ -7461,7 +7468,7 @@ paths:
       x-kombify-cli: { command: "monthly-runtimes offerings" }
       tags: [Monthly Runtime]
       summary: List monthly runtime offerings
-      description: Returns subscription offerings with actual provider package sizes. Generic sizing fields are custom-provider defaults; plans must use provider_packages for the selected provider.
+      description: Returns subscription offerings with the package each provider provisions. Premium and Large require All You Need. Centron offers only Premium.
       responses:
         "200":
           description: Monthly runtime offerings
@@ -7924,7 +7931,8 @@ paths:
         the same managed-runtime expansion authority as Add Node, so enrollment,
         Guard evidence, endpoints, and StackKit rollout proceed through the full
         Creation flow. A standard Idempotency-Key is mandatory and safely
-        replays the accepted generation.
+        replays the accepted generation. Existing Centron Standard leases
+        cannot be recreated: new Centron servers require Premium and All You Need.
       parameters:
         - $ref: "#/components/parameters/monthlyRuntimeLeaseId"
         - name: Idempotency-Key
@@ -16286,11 +16294,11 @@ components:
 
     MonthlyRuntimeOffering:
       type: object
-      required: [id, name, billing_cadence]
+      required: [id, name, billing_cadence, provider_packages]
       properties:
         id:
           type: string
-          example: standard
+          example: monthly-runtime-standard
         name:
           type: string
           example: Monthly Runtime Standard
@@ -16299,30 +16307,20 @@ components:
           example: monthly
         image:
           type: string
-          example: ubuntu-24.04
-        vcpus:
-          type: integer
-          example: 4
-        memory_mb:
-          type: integer
-          example: 8192
-        disk_gb:
-          type: integer
-          example: 160
+          example: ubuntu-26.04
         provider_packages:
           type: object
-          description: Actual provisioned sizes keyed by provider ID; an absent pair is unsupported. Plans use these fields instead of generic sizing.
+          description: Provisioned packages keyed by provider ID. An absent pair is unsupported.
           additionalProperties:
             type: object
             required: [vcpus, memory_mb, disk_gb, region]
             properties:
+              template: { type: string }
+              sku: { type: string }
               vcpus: { type: integer }
               memory_mb: { type: integer }
               disk_gb: { type: integer }
               region: { type: string }
-        region:
-          type: string
-          example: de-fra
 
     MonthlyRuntimeEnvelope:
       type: object

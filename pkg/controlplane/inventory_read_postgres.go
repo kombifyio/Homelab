@@ -170,8 +170,72 @@ var inventoryServiceReadCTE = `
 				COALESCE((measured.metadata_json::jsonb)->>'inventory_revision', '') ~ '^[0-9]+$'
 				AND ((measured.metadata_json::jsonb)->>'inventory_revision')::bigint = owned_server.inventory_revision
 			))
+			AND ` + serverInCurrentInventorySQL("owned_server") + `
+			AND NOT (` + inventoryServerProjectionPendingSQL + `)
 	)
 `
+
+// inventoryServerProjectionPendingSQL holds for a current servers row aliased
+// owned_server whose recorded Guard projection is not complete: the services
+// projected at its inventory revision do not match the count the projection
+// promised. Its parameters are the read's $2 (owner predicate).
+var inventoryServerProjectionPendingSQL = `
+	owned_server.inventory_revision > 0
+	AND ` + serverInCurrentInventorySQL("owned_server") + `
+	AND (
+		COALESCE(owned_server.metadata_json->>'service_projection_expected', '') !~ '^[0-9]+$'
+		OR (owned_server.metadata_json->>'service_projection_expected')::bigint <> (
+			SELECT count(*) FROM services projected
+			WHERE projected.tenant_id = owned_server.tenant_id
+				AND projected.server_id = owned_server.id
+				AND (NULLIF(btrim(owned_server.stack_id), '') IS NULL OR projected.stack_id = owned_server.stack_id)
+				AND EXISTS (
+					SELECT 1 FROM stacks projected_stack
+					WHERE projected_stack.tenant_id = projected.tenant_id
+						AND projected_stack.id = projected.stack_id
+						AND projected_stack.owner_subject_id = owned_server.owner_subject_id
+						AND ($2 = '' OR projected_stack.owner_subject_id = $2)
+						AND projected_stack.deleted_at IS NULL
+				)
+				AND COALESCE(projected.metadata_json->>'inventory_revision', '') ~ '^[0-9]+$'
+				AND (projected.metadata_json->>'inventory_revision')::bigint = owned_server.inventory_revision
+		)
+	)`
+
+// inventoryProjectionPendingServerIDs lists the visible servers of the read
+// whose current projection is pending, on the read's snapshot.
+func inventoryProjectionPendingServerIDs(ctx context.Context, tx *sql.Tx, baseArgs []any) ([]string, error) {
+	rows, err := tx.QueryContext(ctx, `
+		SELECT owned_server.id
+		FROM servers owned_server
+		WHERE owned_server.tenant_id = $1 AND ($2 = '' OR owned_server.owner_subject_id = $2)
+			AND ($3 = '' OR owned_server.id = $3)
+			AND ($4 = '' OR owned_server.id = $4)
+			AND (NULLIF(btrim(owned_server.stack_id), '') IS NULL OR EXISTS (
+				SELECT 1 FROM stacks owned_stack
+				WHERE owned_stack.tenant_id = owned_server.tenant_id
+					AND owned_stack.id = owned_server.stack_id
+					AND owned_stack.owner_subject_id = owned_server.owner_subject_id
+					AND ($2 = '' OR owned_stack.owner_subject_id = $2)
+					AND owned_stack.deleted_at IS NULL
+			))
+			AND `+inventoryServerProjectionPendingSQL+`
+		ORDER BY owned_server.id
+	`, baseArgs...)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = rows.Close() }()
+	var pending []string
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		pending = append(pending, id)
+	}
+	return pending, rows.Err()
+}
 
 func (s *PostgresStore) ListInventoryServices(ctx context.Context, scope InventoryReadScope, serverID string, page InventoryPageRequest) (InventoryServicePage, error) {
 	if s == nil || s.db == nil {
@@ -182,60 +246,39 @@ func (s *PostgresStore) ListInventoryServices(ctx context.Context, scope Invento
 		return InventoryServicePage{}, ErrInvalidInventoryReadScope
 	}
 	page = normalizeInventoryPageRequest(page)
-	if page.FrozenEmpty {
-		return InventoryServicePage{}, nil
-	}
 	result := InventoryServicePage{Watermark: page.Watermark}
 	err := s.withTenantInventorySnapshot(ctx, scope.tenantID, func(tx *sql.Tx) error {
+		if page.FrozenEmpty {
+			// A frozen empty collection stays empty, but still names the
+			// servers it withholds, so a replay keeps the pending reason.
+			return inventoryServicesPendingSnapshot(ctx, tx, scope, serverID, &result)
+		}
 		return listInventoryServicesSnapshot(ctx, tx, scope, serverID, page, &result)
 	})
 	return result, err
 }
 
-func listInventoryServicesSnapshot(ctx context.Context, tx *sql.Tx, scope InventoryReadScope, serverID string, page InventoryPageRequest, result *InventoryServicePage) error {
-	baseArgs := []any{scope.tenantID, scope.ownerSubjectID, serverID, inventoryScopeBoundServerID(scope)}
-	var projectionPending bool
-	if err := tx.QueryRowContext(ctx, `
-			SELECT EXISTS (
-				SELECT 1
-				FROM servers owned_server
-				WHERE owned_server.tenant_id = $1 AND ($2 = '' OR owned_server.owner_subject_id = $2)
-					AND ($3 = '' OR owned_server.id = $3)
-					AND ($4 = '' OR owned_server.id = $4)
-					AND owned_server.inventory_revision > 0
-					AND (NULLIF(btrim(owned_server.stack_id), '') IS NULL OR EXISTS (
-						SELECT 1 FROM stacks owned_stack
-						WHERE owned_stack.tenant_id = owned_server.tenant_id
-							AND owned_stack.id = owned_server.stack_id
-							AND owned_stack.owner_subject_id = owned_server.owner_subject_id
-							AND ($2 = '' OR owned_stack.owner_subject_id = $2)
-							AND owned_stack.deleted_at IS NULL
-					))
-					AND (
-						COALESCE(owned_server.metadata_json->>'service_projection_expected', '') !~ '^[0-9]+$'
-						OR (owned_server.metadata_json->>'service_projection_expected')::bigint <> (
-							SELECT count(*) FROM services projected
-							WHERE projected.tenant_id = owned_server.tenant_id
-								AND projected.server_id = owned_server.id
-								AND (NULLIF(btrim(owned_server.stack_id), '') IS NULL OR projected.stack_id = owned_server.stack_id)
-								AND EXISTS (
-									SELECT 1 FROM stacks projected_stack
-									WHERE projected_stack.tenant_id = projected.tenant_id
-										AND projected_stack.id = projected.stack_id
-										AND projected_stack.owner_subject_id = owned_server.owner_subject_id
-										AND ($2 = '' OR projected_stack.owner_subject_id = $2)
-										AND projected_stack.deleted_at IS NULL
-								)
-								AND COALESCE(projected.metadata_json->>'inventory_revision', '') ~ '^[0-9]+$'
-								AND (projected.metadata_json->>'inventory_revision')::bigint = owned_server.inventory_revision
-						)
-					)
-			)
-	`, baseArgs...).Scan(&projectionPending); err != nil {
+// inventoryServicesPendingSnapshot records the read's pending servers. An
+// exact server read of a pending server fails; a collection read withholds
+// only the pending servers' services (the CTE excludes them) and names those
+// servers, so one server whose projection never completes cannot take every
+// other server's services away from the owner.
+func inventoryServicesPendingSnapshot(ctx context.Context, tx *sql.Tx, scope InventoryReadScope, serverID string, result *InventoryServicePage) error {
+	pending, err := inventoryProjectionPendingServerIDs(ctx, tx, []any{scope.tenantID, scope.ownerSubjectID, serverID, inventoryScopeBoundServerID(scope)})
+	if err != nil {
 		return err
 	}
-	if projectionPending {
+	if len(pending) > 0 && (serverID != "" || inventoryScopeBoundServerID(scope) != "") {
 		return ErrInventoryProjectionPending
+	}
+	result.ProjectionPendingServerIDs = pending
+	return nil
+}
+
+func listInventoryServicesSnapshot(ctx context.Context, tx *sql.Tx, scope InventoryReadScope, serverID string, page InventoryPageRequest, result *InventoryServicePage) error {
+	baseArgs := []any{scope.tenantID, scope.ownerSubjectID, serverID, inventoryScopeBoundServerID(scope)}
+	if err := inventoryServicesPendingSnapshot(ctx, tx, scope, serverID, result); err != nil {
+		return err
 	}
 	if result.Watermark.IsZero() {
 		var key InventoryPageKey

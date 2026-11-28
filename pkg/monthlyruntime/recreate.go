@@ -81,6 +81,13 @@ func (s *Service) PrepareRecreate(ctx context.Context, req RecreateRequest) (*Re
 	if lease.RecreatePolicy != vmlease.RecreatePolicyManual {
 		return nil, ErrRecreateIntentInvalid
 	}
+	providerID, err := providercatalog.CanonicalProviderID(strings.TrimSpace(lease.Resource.ProviderID))
+	if err != nil {
+		return nil, ErrRecreateIntentInvalid
+	}
+	if providerID == ProviderCentron && OfferingIDFromMetadata(lease.Metadata) == serverruntime.RuntimeOfferingStandard {
+		return nil, ErrCentronRequiresPremium
+	}
 
 	cleanup, err := s.cleanupStatusForRecord(ctx, tenantID, lease)
 	if err != nil {
@@ -97,10 +104,6 @@ func (s *Service) PrepareRecreate(ctx context.Context, req RecreateRequest) (*Re
 
 	generation, err := strconv.ParseUint(strings.TrimSpace(lease.Metadata["runtime_slot_generation"]), 10, 64)
 	if err != nil || generation == 0 {
-		return nil, ErrRecreateIntentInvalid
-	}
-	providerID, err := providercatalog.CanonicalProviderID(strings.TrimSpace(lease.Resource.ProviderID))
-	if err != nil {
 		return nil, ErrRecreateIntentInvalid
 	}
 	region := strings.TrimSpace(lease.Metadata["provider_region"])

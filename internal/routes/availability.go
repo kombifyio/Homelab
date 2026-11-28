@@ -111,7 +111,7 @@ func (h availabilityHandlers) report(e *httpx.Event) error {
 		if serverFilter != "" && server.ID != serverFilter {
 			continue
 		}
-		if serverFilter == "" && serverRuntimeHiddenFromCurrentInventory(server) {
+		if serverFilter == "" && controlplane.ServerHiddenFromCurrentInventory(server) {
 			continue
 		}
 		target := serverregistry.NormalizeRuntimeTarget(server.RuntimeTarget)

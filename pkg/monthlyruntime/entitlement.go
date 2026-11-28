@@ -2,6 +2,7 @@ package monthlyruntime
 
 import (
 	"context"
+	"errors"
 	"os"
 	"slices"
 	"strings"
@@ -20,12 +21,13 @@ const (
 )
 
 const (
-	EntitlementKeyAllYouNeedCredits        = "cloud.runtime.credits.ayn"
-	EntitlementReasonOfferingTierRequired  = "offering_tier_entitlement_required"
-	EntitlementReasonOfferingUnsupported   = "managed_offering_unsupported"
-	EntitlementReasonDeploymentModeUnknown = "deployment_mode_unknown"
-	EntitlementRefusalClassEntitlement     = "entitlement"
-	EntitlementRefusalClassProvider        = "unavailable_provider"
+	EntitlementKeyAllYouNeedCredits         = "cloud.runtime.credits.ayn"
+	EntitlementReasonOfferingTierRequired   = "offering_tier_entitlement_required"
+	EntitlementReasonOfferingUnsupported    = "managed_offering_unsupported"
+	EntitlementReasonCentronRequiresPremium = "centron_requires_premium"
+	EntitlementReasonDeploymentModeUnknown  = "deployment_mode_unknown"
+	EntitlementRefusalClassEntitlement      = "entitlement"
+	EntitlementRefusalClassProvider         = "unavailable_provider"
 )
 
 // DeploymentLaneFromMode resolves a DeploymentMode to its typed offering lane.
@@ -137,6 +139,17 @@ func deniedManagedRuntimeEntitlement(providerID, reasonCode string, requiredFeat
 	}
 }
 
+func EvaluateManagedRuntimeCreateEntitlement(ctx context.Context, checker FeatureChecker, userID string, lane DeploymentLane, providerID, offeringID string) ManagedRuntimeEntitlementDecision {
+	tier := EvaluateManagedRuntimeOfferingEntitlement(ctx, lane, providerID, offeringID)
+	if tier.ReasonCode == EntitlementReasonCentronRequiresPremium {
+		return tier
+	}
+	if decision := EvaluateManagedRuntimeEntitlement(ctx, checker, userID, providerID); decision.Denied {
+		return decision
+	}
+	return tier
+}
+
 // EvaluateManagedRuntimeOfferingEntitlement checks offering-tier entitlement
 // for managed-runtime offerings. Standard relies on base/provider entitlement
 // (EvaluateManagedRuntimeEntitlement); Premium and Large additionally require a
@@ -159,12 +172,26 @@ func EvaluateManagedRuntimeOfferingEntitlement(
 		decision.RefusalClass = EntitlementRefusalClassProvider
 		return decision
 	}
+	normalizedLane := DeploymentLane(strings.ToLower(strings.TrimSpace(string(lane))))
 	if _, pkgErr := PackageForProvider(canonicalProviderID, string(offering.ID)); pkgErr != nil {
+		if errors.Is(pkgErr, ErrCentronRequiresPremium) {
+			var missing []string
+			if normalizedLane == DeploymentLaneSaaS && !LocalManagedRuntimeE2EAllowed() {
+				if grants, ok := middleware.SignedEntitlementsFromContext(ctx); !ok || !grants.Has(EntitlementKeyAllYouNeedCredits) {
+					missing = []string{EntitlementKeyAllYouNeedCredits}
+				}
+			}
+			return ManagedRuntimeEntitlementDecision{
+				Denied: true, ProviderID: canonicalProviderID, Message: pkgErr.Error(),
+				ReasonCode: EntitlementReasonCentronRequiresPremium, RefusalClass: EntitlementRefusalClassEntitlement,
+				RequiredFeatures: append(RequiredFeatureKeysForProvider(canonicalProviderID), EntitlementKeyAllYouNeedCredits),
+				MissingFeatures:  missing,
+			}
+		}
 		decision := deniedManagedRuntimeEntitlement(canonicalProviderID, EntitlementReasonOfferingUnsupported, nil, nil)
 		decision.RefusalClass = EntitlementRefusalClassProvider
 		return decision
 	}
-	normalizedLane := DeploymentLane(strings.ToLower(strings.TrimSpace(string(lane))))
 	if normalizedLane != DeploymentLaneSaaS && normalizedLane != DeploymentLaneSelfHosted {
 		return ManagedRuntimeEntitlementDecision{
 			Denied:           true,

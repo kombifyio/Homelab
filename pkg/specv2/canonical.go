@@ -51,11 +51,11 @@ func RequireCanonicalV2(spec map[string]any) error {
 	}
 	apiVersion, _ := spec["apiVersion"].(string)
 	kind, _ := spec["kind"].(string)
-	if !isCanonicalAPIVersion(apiVersion) {
+	if !IsCanonicalAPIVersion(apiVersion) {
 		if mixed := MixedVersionFields(spec); len(mixed) > 0 {
 			return fmt.Errorf("specv2: v1 StackSpec cannot carry Architecture v2 fields %s", strings.Join(mixed, ", "))
 		}
-		return fmt.Errorf("specv2: StackSpec apiVersion %q is not Architecture v2 (%s)", strings.TrimSpace(apiVersion), SpecAPIVersion)
+		return fmt.Errorf("specv2: StackSpec apiVersion %q is not Architecture v2 (%s or %s)", strings.TrimSpace(apiVersion), NativeSpecAPIVersion, SpecAPIVersion)
 	}
 	if strings.TrimSpace(kind) != specKind {
 		return fmt.Errorf("specv2: StackSpec kind %q is not %s", strings.TrimSpace(kind), specKind)
@@ -91,7 +91,7 @@ func MixedVersionFields(spec map[string]any) []string {
 	if spec == nil {
 		return nil
 	}
-	if apiVersion, _ := spec["apiVersion"].(string); isCanonicalAPIVersion(apiVersion) {
+	if apiVersion, _ := spec["apiVersion"].(string); IsCanonicalAPIVersion(apiVersion) {
 		return nil
 	}
 	mixed := make([]string, 0, 4)
@@ -109,7 +109,7 @@ func MixedVersionFields(spec map[string]any) []string {
 	return mixed
 }
 
-func isCanonicalAPIVersion(version string) bool {
+func IsCanonicalAPIVersion(version string) bool {
 	switch strings.TrimSpace(version) {
 	case SpecAPIVersion, NativeSpecAPIVersion:
 		return true

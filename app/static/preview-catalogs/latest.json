@@ -1,8 +1,64 @@
 {
   "applications": [
     {
+      "id": "anythingllm",
+      "guide_url": "https://docs.kombify.io/guides/stackkits/use-cases/personal-ai",
+      "clients": [
+        {
+          "platform": "android",
+          "kind": "store",
+          "url": "https://play.google.com/store/apps/details?id=com.anythingllm"
+        },
+        {
+          "platform": "windows",
+          "kind": "download",
+          "url": "https://anythingllm.com/download"
+        },
+        {
+          "platform": "macos",
+          "kind": "download",
+          "url": "https://anythingllm.com/download"
+        },
+        {
+          "platform": "linux",
+          "kind": "download",
+          "url": "https://anythingllm.com/download"
+        }
+      ],
+      "vendor": {
+        "name": "AnythingLLM",
+        "website": "https://anythingllm.com",
+        "docs": "https://docs.anythingllm.com",
+        "license": "MIT"
+      }
+    },
+    {
+      "id": "audiobookshelf",
+      "guide_url": "https://docs.kombify.io/guides/stackkits/use-cases/media",
+      "clients": [
+        {
+          "platform": "android",
+          "kind": "store",
+          "url": "https://play.google.com/store/apps/details?id=com.audiobookshelf.app"
+        }
+      ],
+      "vendor": {
+        "name": "Audiobookshelf",
+        "website": "https://www.audiobookshelf.org",
+        "docs": "https://www.audiobookshelf.org/docs/documentation/introduction",
+        "license": "GPL-3.0"
+      }
+    },
+    {
       "id": "cloudreve",
       "guide_url": "https://docs.kombify.io/guides/stackkits/use-cases/files",
+      "clients": [
+        {
+          "platform": "windows",
+          "kind": "store",
+          "url": "https://apps.microsoft.com/store/detail/9p3gh5rnnzfd"
+        }
+      ],
       "vendor": {
         "name": "Cloudreve",
         "website": "https://cloudreve.org",
@@ -17,8 +73,41 @@
       }
     },
     {
+      "id": "comfyui",
+      "guide_url": "https://docs.kombify.io/guides/stackkits/use-cases/personal-ai",
+      "clients": [
+        {
+          "platform": "windows",
+          "kind": "download",
+          "url": "https://www.comfy.org/download"
+        },
+        {
+          "platform": "macos",
+          "kind": "download",
+          "url": "https://www.comfy.org/download"
+        },
+        {
+          "platform": "linux",
+          "kind": "download",
+          "url": "https://www.comfy.org/download"
+        }
+      ],
+      "vendor": {
+        "name": "ComfyUI",
+        "website": "https://www.comfy.org",
+        "docs": "https://docs.comfy.org",
+        "license": "GPL-3.0"
+      }
+    },
+    {
       "id": "coolify",
-      "guide_url": "https://docs.kombify.io/stackkits/apps/coolify"
+      "guide_url": "https://docs.kombify.io/stackkits/apps/marketplace",
+      "vendor": {
+        "name": "Coolify",
+        "website": "https://coolify.io",
+        "docs": "https://coolify.io/docs",
+        "license": "Apache-2.0"
+      }
     },
     {
       "id": "dashboard",
@@ -31,6 +120,102 @@
     {
       "id": "dokploy",
       "guide_url": "https://docs.kombify.io/stackkits/apps/overview"
+    },
+    {
+      "id": "emby",
+      "guide_url": "https://docs.kombify.io/guides/stackkits/use-cases/media",
+      "clients": [
+        {
+          "platform": "android",
+          "kind": "store",
+          "url": "https://play.google.com/store/apps/details?id=com.mb.android"
+        },
+        {
+          "platform": "ios",
+          "kind": "store",
+          "url": "https://apps.apple.com/us/app/emby/id992180193"
+        }
+      ],
+      "vendor": {
+        "name": "Emby",
+        "website": "https://emby.media"
+      }
+    },
+    {
+      "id": "ente-photos",
+      "guide_url": "https://docs.kombify.io/guides/stackkits/use-cases/photos",
+      "clients": [
+        {
+          "platform": "android",
+          "kind": "store",
+          "url": "https://play.google.com/store/apps/details?id=io.ente.photos"
+        },
+        {
+          "platform": "ios",
+          "kind": "store",
+          "url": "https://apps.apple.com/app/id1542026904"
+        },
+        {
+          "platform": "windows",
+          "kind": "download",
+          "url": "https://ente.com/download/desktop"
+        },
+        {
+          "platform": "macos",
+          "kind": "download",
+          "url": "https://ente.com/download/desktop"
+        },
+        {
+          "platform": "linux",
+          "kind": "download",
+          "url": "https://ente.com/download/desktop"
+        }
+      ],
+      "vendor": {
+        "name": "Ente",
+        "website": "https://ente.com",
+        "docs": "https://ente.com/help",
+        "license": "AGPL-3.0"
+      }
+    },
+    {
+      "id": "euro-office",
+      "guide_url": "https://docs.kombify.io/guides/stackkits/use-cases/documents-and-files",
+      "vendor": {
+        "name": "Euro-Office",
+        "docs": "https://euro-office.github.io/documentation/",
+        "license": "AGPL-3.0"
+      }
+    },
+    {
+      "id": "forgejo",
+      "guide_url": "https://docs.kombify.io/guides/stackkits/use-cases/development",
+      "vendor": {
+        "name": "Forgejo",
+        "website": "https://forgejo.org",
+        "docs": "https://forgejo.org/docs/latest/",
+        "license": "GPL-3.0"
+      }
+    },
+    {
+      "id": "gitea",
+      "guide_url": "https://docs.kombify.io/stackkits/apps/gitea",
+      "vendor": {
+        "name": "Gitea",
+        "website": "https://gitea.com",
+        "docs": "https://docs.gitea.com",
+        "license": "MIT"
+      }
+    },
+    {
+      "id": "guacamole",
+      "guide_url": "https://docs.kombify.io/guides/stackkits/use-cases/development",
+      "vendor": {
+        "name": "Apache Guacamole",
+        "website": "https://guacamole.apache.org",
+        "docs": "https://guacamole.apache.org/doc/gug/",
+        "license": "Apache-2.0"
+      }
     },
     {
       "id": "home-assistant",
@@ -133,6 +318,16 @@
       "guide_url": "https://docs.kombify.io/stackkits/apps/komodo"
     },
     {
+      "id": "navidrome",
+      "guide_url": "https://docs.kombify.io/guides/stackkits/use-cases/media",
+      "vendor": {
+        "name": "Navidrome",
+        "website": "https://www.navidrome.org",
+        "docs": "https://www.navidrome.org/docs",
+        "license": "GPL-3.0"
+      }
+    },
+    {
       "id": "nextcloud",
       "guide_url": "https://docs.kombify.io/guides/stackkits/use-cases/files",
       "clients": [
@@ -175,8 +370,49 @@
       }
     },
     {
+      "id": "open-webui",
+      "guide_url": "https://docs.kombify.io/guides/stackkits/use-cases/personal-ai",
+      "vendor": {
+        "name": "Open WebUI",
+        "website": "https://openwebui.com",
+        "docs": "https://docs.openwebui.com"
+      }
+    },
+    {
       "id": "opencloud",
       "guide_url": "https://docs.kombify.io/guides/stackkits/use-cases/files",
+      "clients": [
+        {
+          "platform": "android",
+          "kind": "store",
+          "url": "https://play.google.com/store/apps/details?id=eu.opencloud.android"
+        },
+        {
+          "platform": "android",
+          "kind": "store",
+          "url": "https://f-droid.org/packages/eu.opencloud.android/"
+        },
+        {
+          "platform": "ios",
+          "kind": "store",
+          "url": "https://apps.apple.com/app/id6743121005"
+        },
+        {
+          "platform": "windows",
+          "kind": "store",
+          "url": "https://apps.microsoft.com/detail/9pbx43hcmldq"
+        },
+        {
+          "platform": "macos",
+          "kind": "download",
+          "url": "https://github.com/opencloud-eu/desktop/releases/latest"
+        },
+        {
+          "platform": "linux",
+          "kind": "download",
+          "url": "https://github.com/opencloud-eu/desktop/releases/latest"
+        }
+      ],
       "vendor": {
         "name": "OpenCloud",
         "website": "https://opencloud.eu",
@@ -185,8 +421,71 @@
       }
     },
     {
+      "id": "paperless-ngx",
+      "guide_url": "https://docs.kombify.io/guides/stackkits/use-cases/documents-and-files",
+      "vendor": {
+        "name": "Paperless-ngx",
+        "docs": "https://docs.paperless-ngx.com",
+        "license": "GPL-3.0"
+      }
+    },
+    {
+      "id": "passbolt",
+      "guide_url": "https://docs.kombify.io/guides/stackkits/use-cases/vault",
+      "clients": [
+        {
+          "platform": "android",
+          "kind": "store",
+          "url": "https://play.google.com/store/apps/details?id=com.passbolt.mobile.android"
+        },
+        {
+          "platform": "ios",
+          "kind": "store",
+          "url": "https://apps.apple.com/app/id1569629432"
+        },
+        {
+          "platform": "windows",
+          "kind": "store",
+          "url": "https://apps.microsoft.com/detail/9pfxs2wvkvpb"
+        }
+      ],
+      "vendor": {
+        "name": "Passbolt",
+        "website": "https://www.passbolt.com",
+        "docs": "https://help.passbolt.com",
+        "license": "AGPL-3.0"
+      }
+    },
+    {
+      "id": "pelican",
+      "guide_url": "https://docs.kombify.io/guides/stackkits/use-cases/game",
+      "vendor": {
+        "name": "Pelican",
+        "website": "https://pelican.dev",
+        "license": "AGPL-3.0"
+      }
+    },
+    {
       "id": "pocketid",
       "guide_url": "https://docs.kombify.io/stackkits/apps/pocketid"
+    },
+    {
+      "id": "pterodactyl",
+      "guide_url": "https://docs.kombify.io/guides/stackkits/use-cases/game",
+      "vendor": {
+        "name": "Pterodactyl",
+        "website": "https://pterodactyl.io",
+        "license": "MIT"
+      }
+    },
+    {
+      "id": "roundcube",
+      "guide_url": "https://docs.kombify.io/guides/stackkits/use-cases/mail",
+      "vendor": {
+        "name": "Roundcube",
+        "website": "https://roundcube.net",
+        "license": "GPL-3.0"
+      }
     },
     {
       "id": "tinyauth",
@@ -256,11 +555,11 @@
   "configured": true,
   "deliverability_known": true,
   "release": {
-    "tag": "v0.61.11",
-    "version": "0.61.11",
-    "sourceSha": "ed8142a8844886d710120e25b5ec1d0ec641837d",
-    "publicSourceSha": "d4899fe6bd19eb32c5fedd38a940a39f9a4777aa",
-    "releaseUrl": "https://github.com/kombifyio/StackKits/releases/tag/v0.61.11"
+    "tag": "v0.61.19",
+    "version": "0.61.19",
+    "sourceSha": "6a275e460c3a7ffb8feaf5e627fe3f6dac89b39f",
+    "publicSourceSha": "6028090fab446bdc79e120b57c10ed4b2b45259a",
+    "releaseUrl": "https://github.com/kombifyio/StackKits/releases/tag/v0.61.19"
   },
   "use_cases": [
     {

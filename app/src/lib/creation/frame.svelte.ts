@@ -902,7 +902,7 @@ export class CreationFrame {
           allowManagedOffering,
           selectedServerRamMb,
         }),
-        ...(fitEnabled
+        ...(fitEnabled || (server.mode === "kombify-cloud" && this.context.auth.lane === "saas" && !selectedServer)
           ? selectedServer
             ? {
                 server_fit: {

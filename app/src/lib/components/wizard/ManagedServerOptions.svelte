@@ -63,18 +63,25 @@
   const offering = $derived(
     offerings.find((item) => item.id === config.runtimeOfferingId),
   );
-  // The server this provider provisions for the offering. The generic row of
-  // the offering can say more (or less) than the provider sells, so it is never
-  // shown as the size: without the package no size is shown.
+  const unsupportedSelection = $derived(
+    Boolean(config.providerId && !availableOfferings.some((item) => item.id === config.runtimeOfferingId)),
+  );
+  const selectedFit = $derived(
+    serverFit?.provider_id === config.providerId &&
+      serverFit?.offering_id === config.runtimeOfferingId
+      ? serverFit
+      : undefined,
+  );
+  const needsAllYouNeed = $derived(selectedFit?.refusal_class === "entitlement");
+  const centronNeedsPremium = $derived(
+    config.providerId === "centron" && config.runtimeOfferingId === "monthly-runtime-standard",
+  );
   const providerPackage = $derived(
     config.providerId ? offering?.provider_packages?.[config.providerId] : undefined,
   );
   const matchingFit = $derived(
-    serverFit &&
-      serverFit.provider_id === config.providerId &&
-      serverFit.offering_id === config.runtimeOfferingId &&
-      serverFit.specs?.memory_mb > 0
-      ? serverFit
+    selectedFit && selectedFit.specs?.memory_mb > 0
+      ? selectedFit
       : undefined,
   );
   const exactSpecs = $derived({
@@ -133,13 +140,13 @@
       onrefresh={() => managedCreationPauses.refresh(pauseScope)}
     />
   {/if}
-  {#if fitEnabled && !loading && !loadFailed}
+  {#if (fitEnabled || config.providerId === "centron") && !loading && !loadFailed}
     <label class="block space-y-1 text-sm">
       <span>{tr("layout.expansion.size")}</span>
-      <select class="w-full rounded-md border border-border bg-background p-2" value={config.runtimeOfferingId}
+      <select class="w-full rounded-md border border-border bg-background p-2" value={unsupportedSelection ? "" : config.runtimeOfferingId}
         onchange={(event) => { config.runtimeOfferingId = readRuntimeOfferingID(event.currentTarget.value); }}>
-        {#if !availableOfferings.some((item) => item.id === config.runtimeOfferingId)}
-          <option value={config.runtimeOfferingId}>{config.runtimeOfferingId}</option>
+        {#if unsupportedSelection}
+          <option value="" disabled>{tr("layout.expansion.size")}</option>
         {/if}
         {#each availableOfferings as item (item.id)}
           {@const pkg = config.providerId ? item.provider_packages?.[config.providerId] : undefined}
@@ -149,12 +156,15 @@
         {/each}
       </select>
       <span class="block text-muted-foreground">{tr("layout.expansion.entitlement")}</span>
-      {#if serverFit?.refusal_class === "entitlement" || serverFit?.advisories?.some((item) => item.code === "entitlement_required")}
-        <span class="block text-destructive" data-testid="managed-offering-entitlement-required">
-          {tr("wizard.server.managed.entitlementRequiredNote")}
-        </span>
-      {/if}
     </label>
+  {/if}
+  {#if needsAllYouNeed || (centronNeedsPremium && !loading && !loadFailed)}
+    <span class="block text-destructive" data-testid="managed-offering-entitlement-required">
+      {#if centronNeedsPremium}
+        {offerings.find((item) => item.id === "monthly-runtime-premium")?.name} ·
+      {/if}
+      {tr("wizard.server.fit.reason.entitlement")}
+    </span>
   {/if}
   <section class="server-summary">
     <header class="server-identity">
@@ -183,7 +193,7 @@
             {provider.label}<ArrowUpRight size={13} aria-hidden="true" /></a
           >{/if}
       </div>
-      {#if !fitEnabled}
+      {#if !fitEnabled && !unsupportedSelection && !needsAllYouNeed}
         <span class="included"><Check size={13} aria-hidden="true" />{tr("wizard.server.managed.available")}</span>
       {/if}
     </header>

@@ -97,6 +97,12 @@ type runtimeServiceAdvisories struct {
 }
 
 type runtimeServiceUpdates struct {
+	// State is "reported" when the server's services were read, or
+	// "unknown" with reason_code service_projection_pending when they were
+	// withheld because the server's projection is incomplete: the counts and
+	// lists are then empty, which says nothing about the server's apps.
+	State      string `json:"state"`
+	ReasonCode string `json:"reason_code,omitempty"`
 	// Compared counts services whose version was compared with a published
 	// release; NotCompared counts the rest (no measured version, unsupported
 	// registry, check pending or disabled, or application facts not
@@ -153,7 +159,7 @@ func (h inventoryHandlers) runtimeUpdatesFor(ctx context.Context, app *inventory
 	if err != nil {
 		return runtimeUpdates{}, inventoryStoreError(err)
 	}
-	services, err := allInventoryServiceRows(ctx, app.read, serviceScope)
+	services, withheld, err := allInventoryServiceRows(ctx, app.read, serviceScope)
 	if err != nil {
 		return runtimeUpdates{}, inventoryStoreError(err)
 	}
@@ -173,10 +179,16 @@ func (h inventoryHandlers) runtimeUpdatesFor(ctx context.Context, app *inventory
 	for i := range servers {
 		server := servers[i]
 		index[server.ID] = len(response.Servers)
+		serviceFacts := runtimeServiceUpdates{State: runtimeUpdatesOSReported, Available: []runtimeServiceUpdate{}, Vulnerable: []runtimeServiceAdvisories{}, Installed: []runtimeServiceInstalled{}}
+		if withheld[server.ID] {
+			// Its services are withheld (projection incomplete): zero counts
+			// here mean unknown, not a server without apps.
+			serviceFacts.State, serviceFacts.ReasonCode = runtimeUpdatesOSUnknown, "service_projection_pending"
+		}
 		response.Servers = append(response.Servers, runtimeUpdatesServer{
 			ServerID: safeLabel(server.ID, 256),
 			OS:       h.runtimeUpdatesOSFrom(server.WorkerID, views, postureReadable),
-			Services: runtimeServiceUpdates{Available: []runtimeServiceUpdate{}, Vulnerable: []runtimeServiceAdvisories{}, Installed: []runtimeServiceInstalled{}},
+			Services: serviceFacts,
 		})
 	}
 	for _, service := range services {
@@ -260,19 +272,34 @@ func allInventoryServerRows(ctx context.Context, read controlplane.InventoryRead
 	}
 }
 
-// allInventoryServiceRows pages through the scoped service collection.
-func allInventoryServiceRows(ctx context.Context, read controlplane.InventoryReadStore, scope controlplane.InventoryReadScope) ([]controlplane.ServiceRuntime, error) {
+// allInventoryServiceRows pages through the scoped service collection and
+// returns the servers whose services were withheld. A server withheld on any
+// page is withheld for the whole traversal: its rows from other pages are
+// dropped, so a server that recovers or turns pending between pages is never
+// reported with part of its services.
+func allInventoryServiceRows(ctx context.Context, read controlplane.InventoryReadStore, scope controlplane.InventoryReadScope) ([]controlplane.ServiceRuntime, map[string]bool, error) {
 	request := controlplane.InventoryPageRequest{Limit: controlplane.MaxInventoryPageSize}
-	result := make([]controlplane.ServiceRuntime, 0)
+	rows := make([]controlplane.ServiceRuntime, 0)
+	withheld := map[string]bool{}
 	for {
 		page, err := read.ListInventoryServices(ctx, scope, "", request)
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
-		result = append(result, page.Services...)
+		rows = append(rows, page.Services...)
+		for _, id := range page.ProjectionPendingServerIDs {
+			withheld[id] = true
+		}
 		if page.Next == nil {
-			return result, nil
+			break
 		}
 		request.Watermark, request.After = page.Watermark, *page.Next
 	}
+	result := rows[:0]
+	for _, row := range rows {
+		if !withheld[row.ServerID] {
+			result = append(result, row)
+		}
+	}
+	return result, withheld, nil
 }

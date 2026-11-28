@@ -184,6 +184,11 @@ type InventoryServicePage struct {
 	Services  []ServiceRuntime
 	Watermark InventoryPageKey
 	Next      *InventoryPageKey
+	// ProjectionPendingServerIDs names the visible servers of a collection
+	// read whose current projection is incomplete. Their services are
+	// withheld from the page, never served partially; an exact server read
+	// of such a server fails with ErrInventoryProjectionPending instead.
+	ProjectionPendingServerIDs []string
 }
 
 // InventoryReadStore is the canonical secret-free read seam. Implementations
@@ -327,12 +332,14 @@ func (s *MemoryStore) ListInventoryServices(_ context.Context, scope InventoryRe
 	if !inventoryScopeAllowsServiceCollection(scope, serverID) {
 		return InventoryServicePage{}, ErrInvalidInventoryReadScope
 	}
-	if page.FrozenEmpty {
-		return InventoryServicePage{}, nil
-	}
-	rows, err := s.inventoryServicesLocked(scope, serverID)
+	rows, pending, err := s.inventoryServicesLocked(scope, serverID)
 	if err != nil {
 		return InventoryServicePage{}, err
+	}
+	if page.FrozenEmpty {
+		// A frozen empty collection stays empty, but still names the servers
+		// it withholds, so a replay keeps the pending reason.
+		return InventoryServicePage{ProjectionPendingServerIDs: pending}, nil
 	}
 	sort.Slice(rows, func(i, j int) bool {
 		return compareInventoryPageKeys(inventoryPageKey(rows[i].CreatedAt, rows[i].ID), inventoryPageKey(rows[j].CreatedAt, rows[j].ID)) < 0
@@ -349,7 +356,7 @@ func (s *MemoryStore) ListInventoryServices(_ context.Context, scope InventoryRe
 		}
 		visible = append(visible, row)
 	}
-	result := InventoryServicePage{Watermark: watermark}
+	result := InventoryServicePage{Watermark: watermark, ProjectionPendingServerIDs: pending}
 	if len(visible) > page.Limit {
 		visible = visible[:page.Limit]
 		next := inventoryPageKey(visible[len(visible)-1].CreatedAt, visible[len(visible)-1].ID)
@@ -393,7 +400,11 @@ func (s *MemoryStore) inventoryStackVisibleLocked(stack Stack, scope InventoryRe
 	}
 }
 
-func (s *MemoryStore) inventoryServicesLocked(scope InventoryReadScope, serverID string) ([]ServiceRuntime, error) {
+// inventoryServicesLocked returns the current services of the read and the
+// visible servers whose projection is pending. A collection read withholds
+// the pending servers' services; an exact server read of a pending server
+// fails with ErrInventoryProjectionPending.
+func (s *MemoryStore) inventoryServicesLocked(scope InventoryReadScope, serverID string) ([]ServiceRuntime, []string, error) {
 	rows := make([]ServiceRuntime, 0)
 	projectedCounts := make(map[string]int)
 	for _, service := range s.serviceRuntime {
@@ -407,15 +418,30 @@ func (s *MemoryStore) inventoryServicesLocked(scope InventoryReadScope, serverID
 		rows = append(rows, *visible)
 		projectedCounts[service.ServerID]++
 	}
-	if s.inventoryServiceProjectionPendingLocked(scope, serverID, projectedCounts) {
-		return nil, ErrInventoryProjectionPending
+	pending := s.inventoryServiceProjectionPendingLocked(scope, serverID, projectedCounts)
+	if len(pending) == 0 {
+		return rows, nil, nil
 	}
-	return rows, nil
+	if serverID != "" || inventoryScopeBoundServerID(scope) != "" {
+		return nil, nil, ErrInventoryProjectionPending
+	}
+	withheld := make(map[string]bool, len(pending))
+	for _, id := range pending {
+		withheld[id] = true
+	}
+	current := rows[:0]
+	for _, row := range rows {
+		if !withheld[row.ServerID] {
+			current = append(current, row)
+		}
+	}
+	return current, pending, nil
 }
 
 func (s *MemoryStore) visibleInventoryServiceLocked(scope InventoryReadScope, filterServerID string, service ServiceRuntime) (*ServiceRuntime, bool) {
 	server, ok := s.servers[service.ServerID]
-	if !ok || !s.inventoryServerVisibleLocked(server, scope) || (filterServerID != "" && service.ServerID != filterServerID) {
+	if !ok || !s.inventoryServerVisibleLocked(server, scope) || ServerHiddenFromCurrentInventory(server) ||
+		(filterServerID != "" && service.ServerID != filterServerID) {
 		return nil, false
 	}
 	stack, ok := s.stacks[service.StackID]
@@ -432,17 +458,20 @@ func (s *MemoryStore) visibleInventoryServiceLocked(scope InventoryReadScope, fi
 	return cloneServiceRuntime(service), true
 }
 
-func (s *MemoryStore) inventoryServiceProjectionPendingLocked(scope InventoryReadScope, serverID string, projectedCounts map[string]int) bool {
+func (s *MemoryStore) inventoryServiceProjectionPendingLocked(scope InventoryReadScope, serverID string, projectedCounts map[string]int) []string {
+	var pending []string
 	for _, server := range s.servers {
-		if !s.inventoryServerVisibleLocked(server, scope) || (serverID != "" && server.ID != serverID) || server.InventoryRevision <= 0 {
+		if !s.inventoryServerVisibleLocked(server, scope) || (serverID != "" && server.ID != serverID) ||
+			server.InventoryRevision <= 0 || ServerHiddenFromCurrentInventory(server) {
 			continue
 		}
 		expected, ok := inventoryMetadataInt64(server.Metadata, "service_projection_expected")
 		if !ok || expected < 0 || int64(projectedCounts[server.ID]) != expected {
-			return true
+			pending = append(pending, server.ID)
 		}
 	}
-	return false
+	sort.Strings(pending)
+	return pending
 }
 
 func inventoryScopeAllowsServerID(scope InventoryReadScope, serverID string) bool {

@@ -185,6 +185,15 @@ func evaluateServerFit(request core.WizardRecommendationRequest, inventory Wizar
 		pkg, err := resolveManagedPackageForRequest(catalog, catalogErr, request, fit.ProviderID, fit.OfferingID)
 		if err != nil {
 			fit.Status = FitStatusDoesNotFit
+			if errors.Is(err, monthlyruntime.ErrCentronRequiresPremium) {
+				fit.RefusalClass = RefusalClassEntitlement
+				addAdvisory(monthlyruntime.EntitlementReasonCentronRequiresPremium, "", "monthly-runtime-premium")
+				fit.Recovery = &core.WizardServerFitRecovery{
+					Action: "review_selection", ReasonCode: monthlyruntime.EntitlementReasonCentronRequiresPremium,
+					OfferingID: "monthly-runtime-premium",
+				}
+				return fit
+			}
 			fit.RefusalClass = RefusalClassUnavailableProvider
 			addUnknown("provider_package_unavailable", "", "")
 			fit.Recovery = &core.WizardServerFitRecovery{Action: "review_selection", ReasonCode: "provider_package_unavailable"}
@@ -439,6 +448,19 @@ func evaluateServerFit(request core.WizardRecommendationRequest, inventory Wizar
 	if len(fit.Deficits) > 0 {
 		fit.Status = FitStatusDoesNotFit
 		fit.RefusalClass = classifyFitRefusal(fit.Deficits)
+		cpuDeficit := slices.ContainsFunc(fit.Deficits, func(fact core.WizardServerFitFact) bool {
+			return fact.Code == "cpu" || fact.Code == "selection_cpu"
+		})
+		if isManagedTarget && fit.RefusalClass == RefusalClassHardwareFit &&
+			cpuDeficit && request.DeploymentLane == wizardRecommendationDeploymentSaaS && fit.OfferingID == string(monthlyruntime.DefaultOfferingID()) {
+			_, _, sameTierFits := sameTierFittingManagedPackage(catalog, fit.ProviderID, fit.OfferingID, request, basePolicy, footprints)
+			if !sameTierFits {
+				if needed, _, deniedTierFits := smallestFittingManagedPackage(catalog, fit.ProviderID, fit.OfferingID, request, basePolicy, footprints, false); deniedTierFits {
+					fit.RefusalClass = RefusalClassEntitlement
+					fit.Deficits = append(fit.Deficits, core.WizardServerFitFact{Code: "entitlement_required", Module: string(needed.ID)})
+				}
+			}
+		}
 		if allowRecovery {
 			fit.Recovery = buildFitRecovery(catalog, request, fit, basePolicy, footprints, inventory)
 		}
@@ -701,7 +723,7 @@ func buildFitRecovery(
 	// package from the same provider that fits.
 	if fit.CapacityOrigin == CapacityOriginCatalogSKU && fit.ProviderID != "" && canResolveCapacityOrTier {
 		if !request.ProviderAdmissionChecked || slices.Contains(request.AdmittedProviders, fit.ProviderID) {
-			if offering, pkg, ok := smallestFittingManagedPackage(catalog, fit.ProviderID, fit.OfferingID, request, basePolicy, footprints); ok {
+			if offering, pkg, ok := smallestFittingManagedPackage(catalog, fit.ProviderID, fit.OfferingID, request, basePolicy, footprints, true); ok {
 				return &core.WizardServerFitRecovery{
 					Action:           "switch_offering",
 					ReasonCode:       primaryReason,
@@ -961,6 +983,7 @@ func smallestFittingManagedPackage(
 	request core.WizardRecommendationRequest,
 	basePolicy wholeStackBasePolicy,
 	footprints []stackkitrelease.WorkloadFootprint,
+	allowed bool,
 ) (monthlyruntime.Offering, monthlyruntime.ProviderPackage, bool) {
 	var (
 		bestOffering monthlyruntime.Offering
@@ -971,7 +994,7 @@ func smallestFittingManagedPackage(
 		if string(offering.ID) == currentOfferingID {
 			continue
 		}
-		if !offeringAllowedInRequest(request, string(offering.ID)) {
+		if offeringAllowedInRequest(request, string(offering.ID)) != allowed {
 			continue
 		}
 		pkg, err := resolveManagedPackageForRequest(catalog, nil, request, providerID, string(offering.ID))

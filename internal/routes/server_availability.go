@@ -99,7 +99,7 @@ func (h serverRuntimeHandlers) availabilityConfirm(e *httpx.Event) error {
 	if err != nil || server == nil {
 		return err
 	}
-	if serverRuntimeHiddenFromCurrentInventory(*server) {
+	if controlplane.ServerHiddenFromCurrentInventory(*server) {
 		return httpx.NotFound(e, "Server not found")
 	}
 	ownerID, _, _ := authenticatedUser(e)

@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/kombifyio/homelab/internal/runtimeproduct/serverruntime"
+	"github.com/kombifyio/homelab/pkg/monthlyruntime"
 	"github.com/kombifyio/stackkits/contracts/providerexecutor/v1beta1"
 )
 
@@ -89,7 +90,11 @@ func (r *Runtime) ReadCreateProtection(ctx context.Context, tenant, provider, re
 	if !configured {
 		return CreateProtection{}, ErrProfileUnavailable
 	}
-	region, err = r.registry.CanonicalCreateRegion(provider, string(serverruntime.RuntimeOfferingStandard), region)
+	offering := serverruntime.RuntimeOfferingStandard
+	if provider == monthlyruntime.ProviderCentron {
+		offering = serverruntime.RuntimeOfferingPremium
+	}
+	region, err = r.registry.CanonicalCreateRegion(provider, string(offering), region)
 	if err != nil {
 		return CreateProtection{}, err
 	}

@@ -11,6 +11,7 @@ import (
 
 	"github.com/kombifyio/homelab/internal/gocommon/edgeauth"
 	"github.com/kombifyio/homelab/internal/gocommon/edgeauth/edgeauthtest"
+	"github.com/kombifyio/homelab/internal/runtimeproduct/serverruntime"
 )
 
 func TestManagedRuntimeCapacityPolicyRejectsInvalidConstruction(t *testing.T) {
@@ -276,14 +277,27 @@ func TestManagedRuntimeOfferingsAdvertiseActualProviderPackages(t *testing.T) {
 		}
 		if string(offering.ID) == "monthly-runtime-standard" {
 			ionos := offering.ProviderPackages[ProviderIONOS]
-			if offering.MemoryMB != 8192 || ionos.MemoryMB != 4096 || ionos.VCPUs != 2 || ionos.DiskGB != 120 {
-				t.Fatalf("Standard must distinguish generic from IONOS Basic Cube S: %+v", offering)
+			if ionos.MemoryMB != 4096 || ionos.VCPUs != 2 || ionos.DiskGB != 120 {
+				t.Fatalf("Standard must advertise IONOS Basic Cube S: %+v", offering)
 			}
 		}
-		if string(offering.ID) == "monthly-runtime-large" {
-			if _, exists := offering.ProviderPackages[ProviderCentron]; exists {
-				t.Fatal("unsupported Centron Large package was advertised")
-			}
+		centron, exists := offering.ProviderPackages[ProviderCentron]
+		if exists != (offering.ID == serverruntime.RuntimeOfferingPremium) || (exists && (centron.VCPUs != 4 || centron.MemoryMB != 8192 || centron.DiskGB != 320)) {
+			t.Fatalf("Centron must advertise only its exact Premium package: %+v", offering)
+		}
+	}
+}
+
+func TestProviderCatalogRejectsStandardAtPremiumCompute(t *testing.T) {
+	if err := ValidateProviderCatalog(); err != nil {
+		t.Fatal(err)
+	}
+	for _, pkg := range []ProviderPackage{{VCPUs: 4, MemoryMB: 8192}, {VCPUs: 2, MemoryMB: 16384}} {
+		catalog := map[string]map[serverruntime.RuntimeOfferingID][]ProviderPackage{
+			"new-provider": {serverruntime.RuntimeOfferingStandard: {{VCPUs: 2, MemoryMB: 4096}, pkg}},
+		}
+		if err := validateProviderPackages(catalog); err == nil {
+			t.Fatalf("validator accepted Standard package %+v", pkg)
 		}
 	}
 }

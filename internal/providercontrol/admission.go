@@ -184,6 +184,9 @@ func (a *NativeAdmission) PreflightProvision(
 	if normalized.ReplayOnly {
 		return unavailableProfile("new managed runtime admission is disabled", nil)
 	}
+	if err := requireManagedProviderPackage(normalized.Lease); err != nil {
+		return err
+	}
 	if createErr := a.providerCreates.RequireProviderCreate(ctx, normalized.Lease.Resource.ProviderID); createErr != nil {
 		return createErr
 	}
@@ -307,6 +310,9 @@ func (a *NativeAdmission) requireNativeAdmissionCreateTx(
 		_, err := requireSubstrateBindingTx(ctx, tx, request.TenantID, request.OwnerSubjectID, request.Lease)
 		return normalizedCapacityGrant{}, err
 	}
+	if err := requireManagedProviderPackage(request.Lease); err != nil {
+		return normalizedCapacityGrant{}, err
+	}
 	if err := a.providerCreates.RequireProviderCreate(ctx, request.Lease.Resource.ProviderID); err != nil {
 		return normalizedCapacityGrant{}, err
 	}
@@ -337,6 +343,11 @@ func (a *NativeAdmission) requireNativeAdmissionCreateTx(
 		return normalizedCapacityGrant{}, err
 	}
 	return capacity, nil
+}
+
+func requireManagedProviderPackage(lease vmlease.Lease) error {
+	_, err := monthlyruntime.PackageForRecordedSKU(lease.Resource.ProviderID, lease.Metadata[runtimeOfferingMetadataKey], lease.Metadata[monthlyruntime.MetadataKeyProviderPackage])
+	return err
 }
 
 // IONOSStandardMemoryAvailable checks only execution support. Account, region

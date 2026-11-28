@@ -83,6 +83,9 @@ type startupContext struct {
 
 type v2Boot struct {
 	db *db.DB
+	// dbRefusal is why db stayed nil; boot reports it instead of a generic
+	// "database required", which hid the real refusal behind stdout logs.
+	dbRefusal error
 	// systemDB is the hosted techstack_runtime_system pool. Work without an
 	// Edge-signed context reaches it only through systemContext; native Local
 	// and Guard have none and keep their single product-native login.
@@ -218,6 +221,9 @@ var runProviderImageMode func(context.Context, []string) error
 
 func runHomelab(ctx context.Context) error {
 	const defaultHTTPAddr = ":5260"
+	if err := monthlyruntime.ValidateProviderCatalog(); err != nil {
+		return err
+	}
 	// The data protection profile is read before any mode, client or telemetry
 	// exporter exists: under Full Local nothing may be sent before the egress
 	// guard is in place, and an unreadable profile refuses the start.
@@ -346,6 +352,9 @@ func runHomelab(ctx context.Context) error {
 	// serve the control-plane API.
 	v2Boot := bootCanonicalV2(ctx, startup.cfg, log)
 	if v2Boot.db == nil || v2Boot.db.DB == nil {
+		if v2Boot.dbRefusal != nil {
+			return fmt.Errorf("control-plane database refused: %w", v2Boot.dbRefusal)
+		}
 		return fmt.Errorf("control-plane database is required: set %s with a Postgres DSN (PocketBase control-plane fallback removed)", db.EnvDatabaseURL)
 	}
 	if err := bootRuntimeSystemDatabase(ctx, startup.cfg, v2Boot); err != nil {
@@ -783,7 +792,7 @@ func bootCanonicalV2(ctx context.Context, cfg *config.Config, log *logger.Logger
 	boot.saasMode = cfg.DeploymentMode.IsSaaS()
 
 	options := []v2.Option{}
-	boot.db = openV2DB(ctx, cfg, log)
+	boot.db, boot.dbRefusal = openV2DB(ctx, cfg, log)
 	if boot.db != nil {
 		options = append(options, v2.WithDB(boot.db))
 		boot.authStore = controlplane.NewPostgresStore(boot.db.DB)
@@ -796,20 +805,20 @@ func bootCanonicalV2(ctx context.Context, cfg *config.Config, log *logger.Logger
 	return boot
 }
 
-func openV2DB(ctx context.Context, cfg *config.Config, log *logger.Logger) *db.DB {
+func openV2DB(ctx context.Context, cfg *config.Config, log *logger.Logger) (*db.DB, error) {
 	if !hostedRuntime(cfg) {
 		if err := checkNativeServingCustody(); err != nil {
 			log.Error("v2_db_runtime_role_refused", "error", err)
-			return nil
+			return nil, err
 		}
 	}
 	dbCfg, err := db.ConfigFromEnv()
 	if err != nil {
 		log.Error("v2_db_config_invalid", "error", err)
-		return nil
+		return nil, err
 	}
 	if dbCfg.Backend != db.StoreBackendPostgres {
-		return nil
+		return nil, nil
 	}
 	// Hosted runtimes never run DDL and serve only through a bounded
 	// application login (D-2026-10-22-02), in production and in the
@@ -817,7 +826,7 @@ func openV2DB(ctx context.Context, cfg *config.Config, log *logger.Logger) *db.D
 	posture := db.RuntimeRoleLocalOwner
 	if err := db.VerifyHostedRuntimeMigrationMode(); err != nil {
 		log.Error("v2_db_runtime_role_refused", "error", err)
-		return nil
+		return nil, err
 	}
 	if hostedRuntime(cfg) {
 		posture = db.RuntimeRoleHosted
@@ -825,20 +834,20 @@ func openV2DB(ctx context.Context, cfg *config.Config, log *logger.Logger) *db.D
 	opened, err := db.Open(dbCfg)
 	if err != nil {
 		log.Error("v2_db_open_failed", "error", err)
-		return nil
+		return nil, err
 	}
 	if err := db.VerifyRuntimeRolePosture(ctx, opened.DB, posture); err != nil {
 		log.Error("v2_db_runtime_role_refused", "error", err)
 		_ = opened.Close()
-		return nil
+		return nil, err
 	}
 	if err := opened.Migrate(ctx); err != nil {
 		log.Error("v2_db_migrate_failed", "error", err)
 		_ = opened.Close()
-		return nil
+		return nil, err
 	}
 	log.Info("v2_db_ready", "backend", string(opened.Backend()))
-	return opened
+	return opened, nil
 }
 
 // hostedRuntime is every hosted Homelab: the SaaS deployment, its Preview
