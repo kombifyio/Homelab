@@ -102,9 +102,9 @@
     type ServiceListItem,
   } from "#lib/components/inventory/ServiceList.svelte";
   import ServiceMoveDialog from "#lib/components/inventory/ServiceMoveDialog.svelte";
-  import TrademarkNotice from "#lib/components/TrademarkNotice.svelte";
   import PlacementBoard from "#lib/components/inventory/PlacementBoard.svelte";
   import PlacementClassBoard from "#lib/components/inventory/PlacementClassBoard.svelte";
+  import InstalledUseCases from "#lib/components/hub/InstalledUseCases.svelte";
   import {
     columnsWithoutLifted,
     partitionPlacementBoard,
@@ -171,8 +171,32 @@
   let selectedKitDeploymentId = $state("");
   let selectedServerId = $state("");
 
-  // Sub-tabs
-  let activeTab = $state<"services" | "servers">("services");
+  // Views, deep-linked as `?tab=`: all services (default), the placement
+  // board (`servers`) and the installed use cases (`use-cases`).
+  type ServicesTab = "services" | "servers" | "use-cases";
+  const SERVICES_TABS: readonly ServicesTab[] = [
+    "services",
+    "servers",
+    "use-cases",
+  ];
+  function servicesTabFrom(value: string | null): ServicesTab {
+    return SERVICES_TABS.includes(value as ServicesTab)
+      ? (value as ServicesTab)
+      : "services";
+  }
+  // A navigation (the Services flyout, a back link) selects its view; the
+  // switch below overrides it and updates the address without a navigation.
+  let activeTab = $derived<ServicesTab>(
+    servicesTabFrom(page.url.searchParams.get("tab")),
+  );
+
+  function setActiveTab(next: string) {
+    activeTab = servicesTabFrom(next);
+    const url = new URL(location.href);
+    if (activeTab === "services") url.searchParams.delete("tab");
+    else url.searchParams.set("tab", activeTab);
+    replaceState(url, {});
+  }
 
   // Only the page head differs below the shell's phone breakpoint (48rem):
   // the view switch is one row under the title. Everything below the head is
@@ -361,9 +385,7 @@
     tracker.start();
     const params = new URLSearchParams(window.location.search);
     const kitDeploymentId = params.get("kit_deployment_id");
-    const tab = params.get("tab");
     if (kitDeploymentId) selectedKitDeploymentId = kitDeploymentId;
-    if (tab === "servers") activeTab = "servers";
     syncServiceSheetFromLocation();
     window.addEventListener("popstate", syncServiceSheetFromLocation);
     void loadServicesPage().then(openAdoptionFromLocation);
@@ -1497,12 +1519,13 @@
     <div data-testid="services-mode-switch">
       <SegmentedControl
         items={[
-          { value: "services", label: tr("ui.services.applications") },
-          { value: "servers", label: tr("ui.services.placementBoard") },
+          { value: "services", label: tr("nav.allServices") },
+          { value: "servers", label: tr("nav.servicesPlacement") },
+          { value: "use-cases", label: tr("ui.homelab.installedUseCases") },
         ]}
         value={activeTab}
         label={tr("ui.services.servicesMode")}
-        onchange={(next) => (activeTab = next as "services" | "servers")}
+        onchange={setActiveTab}
       />
     </div>
   {/snippet}
@@ -1668,7 +1691,6 @@
         </div>
       {/if}
 
-      <TrademarkNotice class="mt-6" />
     {/if}
 
     {#if registryError}
@@ -1699,6 +1721,8 @@
         </div>
       </div>
     {/if}
+  {:else if activeTab === "use-cases"}
+    <InstalledUseCases />
   {:else if placementClassView}
     <PlacementClassBoard
       native={placementClassView.native}

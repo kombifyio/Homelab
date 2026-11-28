@@ -6,7 +6,6 @@
   import NodeMessageLine from "#lib/components/dashboard/NodeMessageLine.svelte";
   import NodeRow from "#lib/components/dashboard/NodeRow.svelte";
   import PeoplePanel from "#lib/components/dashboard/PeoplePanel.svelte";
-  import TrademarkNotice from "#lib/components/TrademarkNotice.svelte";
   import {
     groupNodesByDeployment,
     type NodeView,
@@ -59,6 +58,9 @@
   // the same as on the desktop, in one column.
   const wide = new MediaQuery("min-width: 48rem");
   const groups = $derived(groupNodesByDeployment(nodes, deploymentName));
+  // With a single server the Dashboard is the desktop app launcher: its card
+  // lists every app instead of folding the rest into an overflow overlay.
+  const tileRows = $derived(nodes.length === 1 ? Infinity : undefined);
   const allListMessages = $derived<NodeMessage[]>([
     ...(canonicalInventoryUnavailable
       ? [
@@ -84,15 +86,13 @@
   {/if}
 {/snippet}
 
-<!-- From 48rem up viewport-bound: the host gives this a bounded height; the
-     Node list and the devices column scroll on their own, the page never
-     grows. On a phone the Node list flows with the page and takes the screen. -->
+<!-- The desktop host bounds both lists; narrow screens flow with the page. -->
 <div
-  class="flex flex-1 flex-col gap-3"
+  class="flex flex-1 flex-col gap-3 lg:min-h-0"
   data-testid="dashboard-complete"
 >
   <div
-    class="grid gap-4 md:min-h-[18rem] md:flex-1 md:basis-0 md:grid-rows-[minmax(0,1fr)] xl:grid-cols-[minmax(0,2fr)_minmax(0,1fr)]"
+    class="grid gap-4 lg:min-h-0 lg:flex-1 lg:basis-0 lg:grid-rows-[minmax(0,1fr)] lg:grid-cols-[minmax(0,2fr)_minmax(0,1fr)]"
   >
     <section
       class="flex min-h-0 min-w-0 flex-col gap-2"
@@ -122,7 +122,7 @@
            so a federation bundle can sit there without pushing any card. -->
       <div class="relative flex min-h-0 flex-1 flex-col">
       <div
-        class="dashboard-scroll -ml-3.5 flex min-h-0 flex-1 flex-col gap-2.5 pr-1 md:overflow-y-auto pl-3.5 md:-ml-[22px] md:pl-[22px]"
+        class="dashboard-scroll -ml-3.5 flex min-h-0 flex-1 flex-col gap-2.5 pr-1 lg:overflow-y-auto pl-3.5 md:-ml-[22px] md:pl-[22px]"
         style:padding-bottom={allListMessages.length > 0 ? "2.75rem" : undefined}
         data-testid="dashboard-node-list"
       >
@@ -156,6 +156,7 @@
                 detailsHref={nodeHref(node)}
                 {onOpenService}
                 messages={nodeMessages?.(node) ?? []}
+                {tileRows}
               >
                 {#snippet messageDetails(message)}
                   {@render nodeMessageDetails?.(node, message)}
@@ -189,11 +190,10 @@
           data-testid="dashboard-all-services">{tr("ui.completeDashboard.allServices")}</a
         >
       {/if}
-      <TrademarkNotice class="shrink-0" />
     </section>
 
     <div
-      class="dashboard-scroll block min-h-0 min-w-0 pr-1 md:hidden md:overflow-y-auto xl:block"
+      class="flex min-h-0 min-w-0"
       data-testid="dashboard-device-list"
     >
       <PeoplePanel {people} {devices} />

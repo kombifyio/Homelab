@@ -767,13 +767,14 @@ async function verifyConnectClientList(page: import("@playwright/test").Page) {
     page.waitForResponse((response) => isUIAPIURL(response.url(), "servers"), {
       timeout: 20_000,
     }),
-    page.goto("/servers", { waitUntil: "domcontentloaded" }),
+    page.goto("/dashboard", { waitUntil: "domcontentloaded" }),
   ]);
   if (!clients.ok()) return;
   const body = await clients.json();
   const devices = body.devices as { device_id: string; display_name: string }[];
   expect(Array.isArray(devices)).toBe(true);
-  const section = page.locator("section[aria-labelledby='nodes-devices']");
+  // The Dashboard's devices panel is the one list of the homelab's clients.
+  const section = page.getByTestId("dashboard-people");
   for (const device of devices) {
     await expect(
       section.getByText(device.display_name, { exact: true }).first(),
@@ -786,12 +787,11 @@ async function verifyConnectClientList(page: import("@playwright/test").Page) {
     await expect(
       section.getByText("Could not refresh Box devices", { exact: false }),
     ).toHaveCount(0);
-    if (devices.length === 0) {
-      await expect(page.getByTestId("nodes-devices-state")).toBeVisible();
-    }
-    // When the server source answered too, its summary remains visible.
+    // The devices source answered, so its section shows no error state.
+    await expect(section.getByTestId("devices-state")).toHaveCount(0);
+    // When the server source answered too, the server list remains visible.
     if (servers.ok()) {
-      await expect(page.getByTestId("nodes-summary")).toBeVisible();
+      await expect(page.getByTestId("server-inventory-panel")).toBeVisible();
     }
   }
 }

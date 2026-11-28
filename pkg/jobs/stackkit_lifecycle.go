@@ -981,11 +981,16 @@ func MatchesRestoreActivationRequestReceipt(result map[string]interface{}, req S
 	return true
 }
 
+// StackKitServiceActionReceipt is the durable receipt of one service action,
+// written when the job is reserved. An application update also names its
+// admitted release (`version`, `digest`), so a job that is still running says
+// what it installs; request_digest already binds both, so replay matching
+// does not compare them.
 func StackKitServiceActionReceipt(req StackKitLifecycleRequest) map[string]interface{} {
 	if strings.TrimSpace(req.ServiceActionDigest) == "" || strings.TrimSpace(req.ServiceID) == "" {
 		return nil
 	}
-	return map[string]interface{}{
+	receipt := map[string]interface{}{
 		"schema_version":       "homelab.service-action-receipt/v1",
 		"kit_deployment_id":    req.StackID,
 		"stackkit_instance_id": req.StackKitInstanceID,
@@ -996,6 +1001,10 @@ func StackKitServiceActionReceipt(req StackKitLifecycleRequest) map[string]inter
 		"log_tail":             req.LogTail,
 		"log_cursor":           req.LogCursor,
 	}
+	if req.Operation == StackKitLifecycleApplicationUpdate {
+		receipt["version"], receipt["digest"] = req.ApplicationVersion, req.ApplicationDigest
+	}
+	return receipt
 }
 
 func MatchesStackKitServiceActionReceipt(result map[string]any, req StackKitLifecycleRequest) bool {

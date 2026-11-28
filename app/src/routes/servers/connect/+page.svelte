@@ -77,7 +77,7 @@
       onRenew={prepare}
     />
     <a
-      href="/servers"
+      href="/dashboard"
       data-kx="control"
       class="mt-5 inline-flex rounded-lg px-3 py-2 text-sm"
       >{tr("connect.servers")}</a

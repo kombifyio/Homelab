@@ -71,7 +71,8 @@ func applicationReleases() appreleases.Status {
 
 // applyApplicationReleases adds the feed facts to a managed service's version.
 // A pending StackKits release stays the update (`stackkit_upgrade`); the
-// application facts then only add advisories and the security fix.
+// application facts then only add advisories, the security fix and, when no
+// image tag or label measured it, the application's installed version.
 func applyApplicationReleases(ctx context.Context, version *serviceVersion, service controlplane.ServiceRuntime, server *controlplane.ServerRuntime, image, label string) {
 	if version == nil || strings.TrimSpace(image) == "" {
 		return
@@ -91,6 +92,9 @@ func applyApplicationReleases(ctx context.Context, version *serviceVersion, serv
 	facts.UpdateSetting = nodeUpdateSetting(ctx, service.TenantID, server)
 	facts.NewerVersions, facts.Advisories, facts.SecurityFix = evaluation.Newer, evaluation.Advisories, evaluation.SecurityFix
 	if version.UpdateMode == updateModeStackKitUpgrade {
+		if version.applicationCurrent == "" {
+			version.applicationCurrent, version.applicationSource = evaluation.Installed, versionSourceImageDigest
+		}
 		return
 	}
 	if version.Current == "" {

@@ -100,7 +100,6 @@
   import { EmptyState } from "@kombiverselabs/ui/states";
   import Button from "#lib/components/ui/Button.svelte";
   import ErrorCallout from "#lib/components/ui/ErrorCallout.svelte";
-  import { SERVERS_HREF } from "#lib/navigation.js";
   import {
     addServerHref as addServerRoute,
     serverDetailHref,
@@ -1771,8 +1770,8 @@
 
   /**
    * Each tile links to the surface that actually reports its number: the
-   * server list for server counts, the alerts section of Monitoring for
-   * alerts, the services page for services.
+   * server list above for server counts, Monitoring's live section for
+   * health, its alerts section for alerts, the services page for services.
    */
   function tileHref(tile: "servers" | "health" | "services" | "alerts"): string {
     switch (tile) {
@@ -1780,8 +1779,10 @@
         return servicesHref("services");
       case "alerts":
         return "/monitoring#alerts";
+      case "health":
+        return "/monitoring#now";
       default:
-        return SERVERS_HREF;
+        return "#dashboard-nodes-title";
     }
   }
 
@@ -2164,15 +2165,11 @@
   }
 </script>
 
-<!-- From 48rem up, with a Node inventory, the dashboard is bound to the
-     viewport: header, KPI strip and footer stay put and only the Node and
-     device lists scroll. On a phone the page scrolls as one, servers first.
-     `contain: size` keeps the content from stretching the shell's content
-     slot, so `h-full` resolves to the height left beside the footer; on a
-     screen too short for even the bounded lists the page area scrolls itself. -->
+<!-- Desktop keeps the header and KPI strip in view; each inventory list
+     owns its overflow. Narrow screens keep one normal page scroll. -->
 <div
   class="mx-auto max-w-[90rem] p-4 md:p-6 {hasServerInventory && operations
-    ? 'flex flex-col md:h-full md:min-h-0 md:overflow-y-auto md:py-4 md:[contain:size]'
+    ? `flex flex-col lg:h-full lg:min-h-0 lg:py-4 ${showStrata ? 'lg:overflow-y-auto' : 'lg:overflow-hidden'}`
     : ''}"
   data-testid="stacks-dashboard"
 >
@@ -2463,7 +2460,7 @@
 
   {#if !showStrata && !bannerHosted}
     <div
-      class={hasServerInventory ? "mb-3" : "mb-6"}
+      class={hasServerInventory ? "mb-3 shrink-0" : "mb-6"}
       data-testid="homelab-header"
     >
       <!-- The Stack Identity is the title; no second badge beside the actions. -->
@@ -2581,7 +2578,7 @@
   {#if deployments.length > 0 && operations}
     <section
       class={hasServerInventory
-        ? "flex flex-1 flex-col gap-3"
+        ? "flex flex-1 flex-col gap-3 lg:min-h-0"
         : "mb-8 space-y-6"}
       data-testid="stack-operations-dashboard"
       aria-label={tr("ui.homelab.operations")}

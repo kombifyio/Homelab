@@ -37,6 +37,7 @@
   import { theme } from "#lib/stores/theme.js";
   import {
     deploymentMode,
+    isSaaSEmbedded,
     isHostNavigationOwned,
     showSidebar,
     showInlineTabs,
@@ -278,6 +279,14 @@
   // SvelteKit 3: `$app/state` replaces the `$app/stores` page store, so the
   // former `derived(page, …)` store becomes a plain `$derived` rune.
   const isAuthPage = $derived(page.url.pathname === "/login");
+  const footerInFlow = $derived(
+    page.url.pathname === "/settings" ||
+      page.url.pathname.startsWith("/settings/") ||
+      page.url.pathname === "/credits",
+  );
+  const isDashboard = $derived(
+    page.url.pathname === "/dashboard" || page.url.pathname === "/dashboard/",
+  );
 
   let menuButton = $state<HTMLButtonElement | null>(null);
 
@@ -473,30 +482,44 @@
           }}
           apiVersion={productIdentity}
           onOpenLocalAdmin={undefined}
+          phone={isMobileViewport}
         />
       </div>
 
       <!-- Main content -->
-      <main
-        id={CONTENT_PANE_ID}
-        tabindex="-1"
-        inert={isMobileViewport && sidebarOpen}
-        class="flex-1 min-h-0 min-w-0 overflow-auto overflow-x-hidden flex flex-col outline-none"
-      >
-        <SessionRenewalPrompt />
-        <IntroductionHost />
-        <div class="flex-1 min-w-0">
-          {@render children()}
-        </div>
-        <FooterModern
-          class="shrink-0"
-          variant="compact"
-          apiVersion={productIdentity}
-          {instanceId}
-          showLegal={authStore.deploymentMode === "saas"}
-          reserveLauncher={$deploymentMode.mode !== "saas-embedded"}
-        />
-      </main>
+      <div class="relative flex flex-1 min-h-0 min-w-0 flex-col">
+        <main
+          id={CONTENT_PANE_ID}
+          tabindex="-1"
+          inert={isMobileViewport && sidebarOpen}
+          class="flex-1 min-h-0 min-w-0 overflow-auto overflow-x-hidden flex flex-col outline-none {isDashboard ? 'lg:overflow-hidden' : ''}"
+        >
+          <SessionRenewalPrompt />
+          <IntroductionHost />
+          <div class="flex-1 min-w-0 {isDashboard ? 'lg:min-h-0 lg:overflow-y-auto' : ''}">
+            {@render children()}
+          </div>
+          {#if !$isSaaSEmbedded && footerInFlow}
+            <FooterModern
+              class="shrink-0"
+              variant="compact"
+              apiVersion={productIdentity}
+              {instanceId}
+              showLegal={authStore.deploymentMode === "saas"}
+            />
+          {/if}
+        </main>
+        {#if !$isSaaSEmbedded && !footerInFlow}
+          <FooterModern
+            class="shrink-0"
+            variant="compact"
+            apiVersion={productIdentity}
+            {instanceId}
+            showLegal={authStore.deploymentMode === "saas"}
+            revealOnEdge={true}
+          />
+        {/if}
+      </div>
     </div>
   {:else if $isHostNavigationOwned}
     <!-- Cloud-owned embedded mode: the parent owns site navigation, account,
@@ -513,10 +536,10 @@
       <main
         id={CONTENT_PANE_ID}
         tabindex="-1"
-        class="flex min-h-0 min-w-0 flex-1 flex-col overflow-auto overflow-x-hidden outline-none"
+        class="flex min-h-0 min-w-0 flex-1 flex-col overflow-auto overflow-x-hidden outline-none {isDashboard ? 'lg:overflow-hidden' : ''}"
       >
         <SessionRenewalPrompt />
-        <div class="min-w-0 flex-1">
+        <div class="min-w-0 flex-1 {isDashboard ? 'lg:min-h-0 lg:overflow-y-auto' : ''}">
           {@render children()}
         </div>
       </main>
@@ -535,11 +558,11 @@
       <main
         id={CONTENT_PANE_ID}
         tabindex="-1"
-        class="flex min-h-0 min-w-0 flex-1 flex-col overflow-auto overflow-x-hidden outline-none"
+        class="flex min-h-0 min-w-0 flex-1 flex-col overflow-auto overflow-x-hidden outline-none {isDashboard ? 'lg:overflow-hidden' : ''}"
       >
         <SessionRenewalPrompt />
         <IntroductionHost />
-        <div class="flex-1 min-w-0">
+        <div class="flex-1 min-w-0 {isDashboard ? 'lg:min-h-0 lg:overflow-y-auto' : ''}">
           {@render children()}
         </div>
       </main>

@@ -42,7 +42,7 @@
   class="mx-auto flex w-full max-w-7xl flex-col gap-6 p-4 md:p-6"
   data-testid="kombify-wallet-page"
 >
-  <PageHeader title={tr("kwallet.title")} description={tr("kwallet.lead")}>
+  <PageHeader title={tr("kwallet.title")}>
     {#snippet actions()}
       <SegmentedControl
         items={VIEWS.map((value) => ({

@@ -52,6 +52,25 @@ type serviceVersion struct {
 	// (D-2026-11-12-06), from the verified StackKits application release
 	// feed; see applyApplicationReleases.
 	applicationReleaseFacts
+	// applicationCurrent and applicationSource keep the application's own
+	// measured version while Current and Source name the StackKits release
+	// (update_mode stackkit_upgrade); see installedApplication.
+	applicationCurrent string
+	applicationSource  string
+}
+
+// installedApplication is the service's own measured version and its source.
+// It is Current, except while a StackKits upgrade is pending: Current is then
+// the server's StackKits release, and the application keeps its own version,
+// which an application update and the installed list compare and show.
+func (v *serviceVersion) installedApplication() (string, string) {
+	if v == nil {
+		return "", ""
+	}
+	if v.UpdateMode == updateModeStackKitUpgrade {
+		return v.applicationCurrent, v.applicationSource
+	}
+	return v.Current, v.Source
 }
 
 // serviceVersionFor derives the version fact of one service row.
@@ -138,7 +157,7 @@ func managedVersion(ctx context.Context, service controlplane.ServiceRuntime, se
 		return measured
 	}
 	return &serviceVersion{Current: installed, Source: versionSourceStackKit, Image: image, Latest: available,
-		UpdateAvailable: true, UpdateMode: updateModeStackKitUpgrade}
+		UpdateAvailable: true, UpdateMode: updateModeStackKitUpgrade, applicationCurrent: current, applicationSource: source}
 }
 
 // nodeStackKitsUpdateTTL bounds how long read projections reuse one node's

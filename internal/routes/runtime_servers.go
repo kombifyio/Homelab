@@ -136,6 +136,10 @@ type serverRuntimeHandlers struct {
 	// bindingRepair mints the one-time install command that pairs this server
 	// again. Nil leaves the route unregistered and re_pair unadvertised.
 	bindingRepair BindingRepairMinter
+	// appliedStates backs GET /api/v1/servers/{serverId}/applied-state. It is
+	// the canonical server store itself; a store without the applied-state
+	// record leaves the route unregistered.
+	appliedStates controlplane.AppliedStateReader
 }
 
 type serverRuntimeResponse struct {
@@ -186,7 +190,7 @@ type serverRuntimeResponse struct {
 	// Nothing in them is derived from the heartbeat: a connected, healthy server
 	// without fresh evidence is unknown, and a snapshot's age never says that a
 	// restore works.
-	Security *guardposture.Security `json:"security,omitempty"`
+	Security *serverSecurity        `json:"security,omitempty"`
 	Recovery *guardposture.Recovery `json:"recovery,omitempty"`
 	Updates  *guardposture.Updates  `json:"updates,omitempty"`
 	// Power is the persisted UPS-aware power protection of this Guard. A Guard
@@ -272,6 +276,10 @@ func RegisterServerRuntimeRoutes(r *httpx.Router, cfg ServerRuntimeRouteConfig) 
 	r.GET("/api/v1/servers/{serverId}/ports", h.portInventory)
 	r.GET("/api/v1/servers/{serverId}/transitions", h.transitions)
 	h.availabilityReader, _ = cfg.Store.(serverTransitionWindowReader)
+	h.appliedStates, _ = cfg.Store.(controlplane.AppliedStateReader)
+	if h.appliedStates != nil {
+		r.GET("/api/v1/servers/{serverId}/applied-state", h.appliedState)
+	}
 	h.availabilityConfirmer, _ = cfg.Store.(controlplane.ServerAvailabilityConfirmer)
 	if h.availabilityReader != nil {
 		r.GET("/api/v1/servers/{serverId}/availability", h.availabilityRead)

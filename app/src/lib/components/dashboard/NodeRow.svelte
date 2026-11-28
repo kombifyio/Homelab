@@ -1,3 +1,8 @@
+<script lang="ts" module>
+  /** Default rows of app tiles per server card. */
+  const TILE_ROWS = 3;
+</script>
+
 <script lang="ts">
   import { tr } from "#lib/i18n.svelte.js";
   import type { Snippet } from "svelte";
@@ -26,6 +31,12 @@
     messageDetails?: Snippet<[NodeMessage]>;
     /** Node-scoped controls (assign, managed-runtime actions); opened from the menu. */
     actions?: Snippet;
+    /**
+     * Rows of app tiles before the rest moves into the overflow overlay.
+     * `Infinity` lists every app (a single-server homelab, where the
+     * Dashboard is the app launcher).
+     */
+    tileRows?: number;
   }
 
   let {
@@ -35,13 +46,13 @@
     messages = [],
     messageDetails,
     actions,
+    tileRows = TILE_ROWS,
   }: Props = $props();
 
-  // A card is only as tall as its content: the app tiles grow to at most three
-  // rows beside the server facts, so many servers fit on one page. When the
-  // apps do not fit, the last cell opens the rest as an overlay. Platform
-  // services stay on the server's own service list.
-  const TILE_ROWS = 3;
+  // A card is only as tall as its content: the app tiles grow to at most
+  // `tileRows` rows (three by default) beside the server facts, so many
+  // servers fit on one page. When the apps do not fit, the last cell opens the
+  // rest as an overlay. Platform services stay on the server's own service list.
   const TILE_MIN_REM = 13;
   const TILE_GAP_PX = 6;
   let tileAreaWidth = $state(0);
@@ -60,7 +71,7 @@
       Math.floor((tileAreaWidth + TILE_GAP_PX) / (tile + TILE_GAP_PX)),
     );
   });
-  const capacity = $derived(columns * TILE_ROWS);
+  const capacity = $derived(columns * Math.max(1, tileRows));
   const shown = $derived(
     node.apps.length > capacity ? capacity - 1 : node.apps.length,
   );

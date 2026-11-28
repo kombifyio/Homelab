@@ -18,7 +18,6 @@ import {
   Home,
   LayoutGrid,
   Plus,
-  Server,
   Settings,
   Users,
 } from "@lucide/svelte";
@@ -31,7 +30,11 @@ export interface NavItem {
   icon: Component;
   feature?: string; // Feature flag name (optional): hidden while the flag is off
   alwaysShow?: boolean; // Show even if the feature is off (see visibleNavItems)
-  hideWhenSimpleNav?: boolean;
+  /**
+   * Listed only on a phone-width viewport. The route still renders at every
+   * width; on desktop the Dashboard already launches every app.
+   */
+  phoneOnly?: boolean;
   badge?: number | null; // Optional badge count
   children?: NavItem[]; // Sub-navigation items
   external?: boolean; // External URL — render with target="_blank" rel="noopener"
@@ -52,8 +55,8 @@ export interface NavGroup {
  * Monitoring is one long page, so its children are in-page anchors, and every
  * anchor has a section on the page.
  *
- * Servers have ONE place, the Servers entry (`SERVERS_HREF`): neither the
- * Services nor the Monitoring flyout lists a second "Servers" entry.
+ * Servers have ONE place, the Dashboard's server rows: no rail entry or
+ * flyout lists a separate "Servers" overview.
  */
 const servicesChildren: NavItem[] = [
   {
@@ -68,6 +71,13 @@ const servicesChildren: NavItem[] = [
     href: "/services?tab=servers",
     labelKey: "nav.servicesPlacement",
     labelFallback: "Placement",
+    icon: Boxes,
+  },
+  {
+    id: "services-use-cases",
+    href: "/services?tab=use-cases",
+    labelKey: "ui.homelab.installedUseCases",
+    labelFallback: "Installed use cases",
     icon: Boxes,
   },
 ];
@@ -100,9 +110,6 @@ const monitoringChildren: NavItem[] = [
  * brand in the rail links here.
  */
 export const START_PAGE_HREF = "/dashboard";
-
-/** The one list of the homelab's servers. */
-export const SERVERS_HREF = "/servers";
 
 /**
  * Where a new homelab is created (the creation wizard). An owner who already
@@ -138,20 +145,14 @@ export const mainNavItems: NavItem[] = [
     labelKey: "nav.apps",
     labelFallback: "Apps",
     icon: LayoutGrid,
+    phoneOnly: true,
   },
   {
     id: "actors",
     href: "/actors",
     labelKey: "nav.actors",
-    labelFallback: "People & agents",
+    labelFallback: "Team",
     icon: Users,
-  },
-  {
-    id: "servers",
-    href: SERVERS_HREF,
-    labelKey: "nav.servers",
-    labelFallback: "Servers",
-    icon: Server,
   },
   {
     id: "services",
@@ -226,7 +227,6 @@ export const sidebarNavGroups: NavGroup[] = [
 export const embeddedNavItems: NavItem[] = [
   {
     id: "embedded-dashboard",
-    hideWhenSimpleNav: true,
     href: START_PAGE_HREF,
     labelKey: "nav.dashboard",
     labelFallback: "Dashboard",
@@ -238,20 +238,14 @@ export const embeddedNavItems: NavItem[] = [
     labelKey: "nav.apps",
     labelFallback: "Apps",
     icon: LayoutGrid,
+    phoneOnly: true,
   },
   {
     id: "embedded-actors",
     href: "/actors",
     labelKey: "nav.actors",
-    labelFallback: "People & agents",
+    labelFallback: "Team",
     icon: Users,
-  },
-  {
-    id: "embedded-servers",
-    href: SERVERS_HREF,
-    labelKey: "nav.servers",
-    labelFallback: "Servers",
-    icon: Server,
   },
   {
     id: "embedded-services",
@@ -264,7 +258,6 @@ export const embeddedNavItems: NavItem[] = [
   },
   {
     id: "embedded-monitoring",
-    hideWhenSimpleNav: true,
     href: "/monitoring",
     labelKey: "nav.monitoring",
     labelFallback: "Monitoring",
@@ -289,7 +282,6 @@ export const embeddedNavItems: NavItem[] = [
   },
   {
     id: "embedded-settings",
-    hideWhenSimpleNav: true,
     href: SETTINGS_HREF,
     labelKey: "nav.settings",
     labelFallback: "Settings",
@@ -299,15 +291,18 @@ export const embeddedNavItems: NavItem[] = [
 
 /**
  * The entries a shell shows. An item that names a `feature` is hidden while
- * that flag is off; `alwaysShow` keeps it listed regardless. Both shells
- * filter through this one function, so a gated entry can never appear in one
- * rail and not in the other.
+ * that flag is off; `alwaysShow` keeps it listed regardless. A `phoneOnly`
+ * item is listed only when `phone` is true. Both shells filter through this
+ * one function, so a gated entry can never appear in one rail and not in the
+ * other.
  */
 export function visibleNavItems(
   items: readonly NavItem[],
   isFeatureEnabled: (feature: string) => boolean = () => true,
+  phone = false,
 ): NavItem[] {
   return items.filter((item) => {
+    if (item.phoneOnly && !phone) return false;
     if (!item.feature) return true;
     if (item.alwaysShow) return true;
     return isFeatureEnabled(item.feature);

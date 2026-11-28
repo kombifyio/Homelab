@@ -80,19 +80,23 @@ function previewFor(section: string): NavPreview | undefined {
 
 /**
  * Named rail sections, with each group's feature-gated entries filtered by
- * the same `visibleNavItems` the embedded tab bar uses. A group left without
- * entries is dropped, so a title never heads an empty list.
+ * the same `visibleNavItems` the embedded tab bar uses. `phone` lists the
+ * phone-only entries. A group left without entries is dropped, so a title
+ * never heads an empty list.
  */
 export function toPackageNavGroups(
   groups: readonly ProductNavGroup[],
   isFeatureEnabled?: (feature: string) => boolean,
+  phone = false,
 ): PackageNavGroup[] {
   return groups
     .map((group) => ({
       title: group.titleKey
         ? text(group.titleKey, group.titleFallback ?? "")
         : undefined,
-      items: toPackageNavItems(visibleNavItems(group.items, isFeatureEnabled)),
+      items: toPackageNavItems(
+        visibleNavItems(group.items, isFeatureEnabled, phone),
+      ),
     }))
     .filter((group) => group.items.length > 0);
 }

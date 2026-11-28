@@ -30,7 +30,7 @@
   import Button from "#lib/components/ui/Button.svelte";
   import ErrorCallout from "#lib/components/ui/ErrorCallout.svelte";
   import { toast } from "#lib/stores/toast.js";
-  import { SERVERS_HREF } from "#lib/navigation.js";
+  import { START_PAGE_HREF } from "#lib/navigation.js";
   import { serverDetailHref } from "#lib/server-links.js";
   import MetricSparkline from "#lib/components/monitoring/MetricSparkline.svelte";
   import StateRibbon from "#lib/components/monitoring/StateRibbon.svelte";
@@ -84,7 +84,7 @@
       await detachSelfOwnedServer(current.id);
       showDetachConfirmation = false;
       toast.success(tr("monitoring.serverRemoved", { name: current.name }));
-      await goto(SERVERS_HREF);
+      await goto(START_PAGE_HREF);
     } catch (err) {
       const message =
         parseApiError(err).message ||

@@ -29,6 +29,8 @@ export interface ActorAgent {
   tier?: string;
   /** Catalogue group, e.g. "ai", "server" or "support". */
   group?: string;
+  /** The catalogue's default agent of its group (e.g. kombify AI for "ai"). */
+  isDefaultForGroup?: boolean;
 }
 
 export interface ActorOffice {
@@ -87,6 +89,8 @@ export function parseAgents(body: unknown): ActorAgent[] | null {
             : undefined,
         tier: asString(raw.agentTier ?? raw.agent_tier) || undefined,
         group: asString(raw.group) || undefined,
+        isDefaultForGroup:
+          (raw.isDefaultForGroup ?? raw.is_default_for_group) === true,
       },
     ];
   });
