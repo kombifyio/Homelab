@@ -208,6 +208,14 @@
     {
       "version": "212_revoke_runtime_system_disk_archive_select.sql",
       "sha256": "e993b60939d1903cf323565aa9aeb5910d12be84266feb5dfa824c99a24324c1"
+    },
+    {
+      "version": "213_stack_applied_release_edition.additive.sql",
+      "sha256": "1447c127c9a30e0e36d5d72fa91195a6a9894791d8d721538a7135610b8e4f53"
+    },
+    {
+      "version": "214_failure_telemetry_preferences.additive.sql",
+      "sha256": "6adc24692b6c43ac832a61cb55015198a8eadb5533593e2aec451b385c3886e5"
     }
   ],
   "database_target": "core",

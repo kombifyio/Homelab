@@ -15,6 +15,10 @@ import {
   createErrorAiHandoverContext,
   type ErrorAiHandoverContext,
 } from "#lib/support/error-handover.js";
+import {
+  readIncidentEnvelope,
+  type IncidentEnvelope,
+} from "#lib/support/incident-envelope.js";
 import { getTroubleshootingForError } from "#lib/wizard/provider-errors.js";
 import type { StackLatestFailure } from "#lib/api/stacks.js";
 
@@ -60,6 +64,7 @@ export interface ServerOutcome {
   supportContext?: Record<string, unknown>;
   occurredAt?: string;
   requestId?: string;
+  incidentEnvelope?: IncidentEnvelope;
 }
 
 const OUTCOME_STATUSES: readonly ServerOutcomeStatus[] = [
@@ -168,18 +173,21 @@ export function normalizeServerOutcome(raw: unknown): ServerOutcome | null {
   const status = readStatus(record["status"]);
   const reasonCode = readString(record, "reason_code", "reasonCode");
   const errorCode = readString(record, "error_code", "errorCode");
+  const incidentEnvelope = readIncidentEnvelope(record);
   const guidance = readGuidance(
     record["user_guidance"] ?? record["userGuidance"],
   );
 
   // Not an outcome envelope, just some other details object.
-  if (!status && !reasonCode && !errorCode && !guidance) return null;
+  if (!status && !reasonCode && !errorCode && !guidance && !incidentEnvelope)
+    return null;
 
   const retryableRaw = record["retryable"];
 
   return {
     status: status ?? "failed",
     errorCode,
+    incidentEnvelope,
     reasonCode,
     capability: readString(record, "capability"),
     providerId: readString(record, "provider_id", "providerId"),
@@ -263,6 +271,7 @@ export function toAiHandoverContext(
     requiredFeatures: outcome.requiredFeatures,
     missingFeatures: outcome.missingFeatures,
     requestId: outcome.requestId,
+    incidentEnvelope: outcome.incidentEnvelope,
     occurredAt: outcome.occurredAt,
   });
 }
@@ -378,6 +387,7 @@ export function outcomeFromLatestFailure(
 
   return {
     status: "failed",
+    incidentEnvelope: readIncidentEnvelope(failure),
     reasonCode: failure.reason,
     capability: "homelab.managed.runtime",
     retryable,

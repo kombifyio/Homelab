@@ -55,6 +55,22 @@ func (p appliedStateProjector) record(ctx context.Context, change jobs.AppliedSt
 		}
 		if scope := strings.TrimSpace(verification.ScopeNodeRef); scope != "" {
 			verification.ServerIDs[scope] = jobs.AppliedStateServerForNode(servers, verification.StackID, scope)
+			if verification.SourceAgentID != "" {
+				workerMatches := false
+				for _, server := range servers {
+					if server.ID == verification.ServerIDs[scope] && server.WorkerID == verification.SourceAgentID {
+						workerMatches = true
+						break
+					}
+				}
+				if !workerMatches {
+					return p.store.RecordAppliedStateInvalidation(ctx, controlplane.AppliedStateInvalidation{
+						TenantID: verification.TenantID, StackID: verification.StackID, NodeRef: scope, Release: verification.Release,
+						ReasonCode: jobs.AppliedStateReasonChangeSetVerify, SourceJobID: verification.SourceJobID,
+						SourceOperation: verification.SourceOperation, ObservedAt: verification.ObservedAt,
+					})
+				}
+			}
 		}
 		return p.store.RecordAppliedStateVerification(ctx, *verification)
 	}
@@ -70,13 +86,9 @@ func (p appliedStateProjector) record(ctx context.Context, change jobs.AppliedSt
 }
 
 // appliedStateCatalog is the use-case catalog Homelab runs with and the
-// archive digest of the pinned release of the job's deployment. Without both
+// exact pinned release of the job's deployment. Without both
 // the record keeps workloads unresolved.
 func appliedStateCatalog(ctx context.Context, job jobs.JobSnapshot) jobs.AppliedStateCatalog {
-	catalog, err := stackkitrelease.ResolveUseCaseCatalog()
-	if err != nil {
-		return jobs.AppliedStateCatalog{}
-	}
 	tenantID, _ := job.Payload["tenant_id"].(string)
 	if tenantID == "" {
 		tenantID, _ = job.Result["tenant_id"].(string)
@@ -85,5 +97,13 @@ func appliedStateCatalog(ctx context.Context, job jobs.JobSnapshot) jobs.Applied
 	if err != nil || release == nil {
 		return jobs.AppliedStateCatalog{}
 	}
-	return jobs.AppliedStateCatalog{Catalog: &catalog, ArchiveSHA256: release.Receipt().ArchiveSHA256}
+	receipt := release.Receipt()
+	facts := jobs.AppliedStateCatalog{Release: controlplane.AppliedRelease{
+		Version: receipt.Version, ArchiveSHA256: receipt.ArchiveSHA256, IndexSHA256: receipt.IndexSHA256,
+		Edition: stackkitrelease.PinnedRuntimeEdition(receipt.Version, receipt.IndexSHA256),
+	}}
+	if catalog, err := stackkitrelease.ResolveUseCaseCatalog(); err == nil {
+		facts.Catalog = &catalog
+	}
+	return facts
 }

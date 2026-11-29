@@ -229,6 +229,9 @@ func registerCoreRoutes(router *httpx.Router, deps routeDeps, managedLeases jobs
 	if store := controlPlanePostgresStore(deps.v2); store != nil {
 		routes.RegisterFailureSignatureRoutes(router, store)
 		routes.RegisterFailureOutcomeRoutes(router, store)
+		if cfg.DeploymentMode.IsSaaS() && cfg.Edition.IsSaaS() {
+			routes.RegisterFailureTelemetryPreferenceRoutes(router, store)
+		}
 	}
 	discoveryHandler := deps.discovery
 	if discoveryHandler == nil {
@@ -425,10 +428,8 @@ func controlPlanePostgresStore(boot *v2Boot) *controlplane.PostgresStore {
 	if boot == nil || boot.db == nil || boot.db.DB == nil {
 		return nil
 	}
-	if boot.serverEventProjector != nil {
-		return controlplane.NewPostgresStore(boot.db.DB, controlplane.WithServerEventProjector(boot.serverEventProjector))
-	}
-	return controlplane.NewPostgresStore(boot.db.DB)
+	return controlplane.NewPostgresStore(boot.db.DB, controlplane.WithServerEventProjector(boot.serverEventProjector),
+		controlplane.WithFailureTelemetry(boot.failureTelemetry))
 }
 
 // walletSecretReferences resolves the Wallet item a request names in place of
@@ -960,7 +961,7 @@ func registerRILRoutes(router *httpx.Router, deps routeDeps, inventoryPolicy rou
 	if ledger := bootMaintenanceOriginGateway(deps.log); ledger != nil {
 		jobs.SetStackKitDecisionLedger(ledger)
 	}
-	ledger := controlplane.NewPostgresStore(deps.v2.db.DB)
+	ledger := controlPlanePostgresStore(deps.v2)
 	if deps.grpc.server != nil {
 		deps.grpc.server.SetRILHealStore(ledger)
 	}

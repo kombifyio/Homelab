@@ -957,6 +957,8 @@ export interface StackLatestFailure {
   reason?: string;
   /** The one server the failed job ran on. */
   server_id?: string;
+  signature_id?: string;
+  playbook_ref?: string;
   /** The agent on that server the job dispatched to. */
   agent_id?: string;
   lease_id?: string;

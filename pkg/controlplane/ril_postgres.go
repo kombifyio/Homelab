@@ -5,6 +5,8 @@ import (
 	"database/sql"
 	"fmt"
 	"strings"
+
+	"github.com/kombifyio/homelab/pkg/failureknowledge"
 )
 
 func (s *PostgresStore) UpsertRILServer(ctx context.Context, server RILServer) (*RILServer, error) {
@@ -255,6 +257,14 @@ func (s *PostgresStore) RecordHealEvent(ctx context.Context, event RILHealEvent)
 	})
 	if err != nil {
 		return nil, err
+	}
+	if s.failureTelemetry != nil && out.Details["auto_executed"] == true {
+		playbook, _ := out.Details["recipe_name"].(string)
+		if failureknowledge.PlaybookAction(playbook) != "" {
+			if server, err := s.GetRILServer(ctx, tenantID, out.ServerID); err == nil && server.ID == out.ServerID {
+				s.emitFailureTelemetry(ctx, tenantID, server.StackID, "", "", playbook, out.Status == "succeeded", 0)
+			}
+		}
 	}
 	return out, nil
 }

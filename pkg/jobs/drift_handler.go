@@ -156,7 +156,7 @@ func detectManagedStackKitDrift(ctx context.Context, cfg *DriftCheckConfig, job 
 		return stackkitcommand.DriftReport{}, fmt.Errorf("typed StackKits drift detect dispatch failed: %w", err)
 	}
 	if result == nil || !result.Success {
-		if failure := typedStackKitFailureFromResult(result); storedPlanNeedsRollout(failure.ReasonCode) {
+		if failure := typedStackKitFailureFromResult(result); storedPlanNeedsRollout(failure.ReasonCode) || failure.ReasonCode == stackKitReasonPrivilegedRouteOwnerDecision {
 			return stackkitcommand.DriftReport{}, &StackKitLifecycleFailedError{Operation: StackKitLifecycleDriftDetect, Failure: failure}
 		}
 		return stackkitcommand.DriftReport{}, fmt.Errorf("StackKits drift detect failed: %s", strings.TrimSpace(result.GetStderr()))

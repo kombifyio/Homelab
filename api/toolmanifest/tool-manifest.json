@@ -10537,7 +10537,7 @@
     {
       "name": "get_server_applied_state",
       "title": "Read what the last verified apply installed on a server",
-      "description": "The applied state of one owned server: the StackKits release, the apply generation and, per workload, its use case, the selected alternative and its state, as the last verified Apply of this server's node recorded them (a completed rollout or typed Apply whose pinned StackKits result carries the verified Apply summary, or an online Verify by the release recorded for the node), bound to the server that held the node then. It never reads the saved spec: what was asked for is the configuration view, not this read. Only `status` `current` may be relied on. `changing` means a lifecycle job of the deployment is running; `stale` means the newest evidence (`evidence_at`, a verified Apply or a clean drift check after it) is older than 24 hours (`expires_at`); `unverified` means a lifecycle change (upgrade, rollback, use-case configuration or removal, drift reconciliation, application update, service start or stop, restore activation, a relocation into the deployment, a failed or degraded rollout) or a detected drift ran after the last verified Apply, or such a job ended without its outcome being recorded (`lifecycle_change_unrecorded`, for example a job abandoned after its process stopped), and `workloads` is empty until an Apply or online Verify of that node verifies again; `unavailable` means no verified Apply was ever recorded for this server's node, the record was taken while another server held the node, the server is in no kit deployment, or its node cannot be told apart. `apply_generation` advances with every change of the record and never repeats for one node: a value held under an older generation is stale. A workload names `use_case` and `alternative` only when the use-case catalog of the same release resolves its applied modules (`resolution` `catalog`); otherwise `resolution` says why. `edition` is null with `edition_status` `not_recorded`: no release record names it today, and it is never inferred. The response holds no address, credential, token or other server's data and is private and uncached.",
+      "description": "The applied state of one owned server: the StackKits release, the apply generation and, per workload, its use case, the selected alternative and its state, as the last verified Apply of this server's node recorded them (a completed rollout or typed Apply whose pinned StackKits result carries the verified Apply summary, or an online Verify by the release recorded for the node, including the Verify dispatched after use-case configuration or removal), bound to the server that held the node then. It never reads the saved spec: what was asked for is the configuration view, not this read. Only `status` `current` may be relied on. `changing` means a lifecycle job of the deployment is running; `stale` means the newest evidence (`evidence_at`, a verified Apply or a clean drift check after it) is older than 24 hours (`expires_at`); `unverified` means a lifecycle change (upgrade, rollback, use-case configuration or removal, drift reconciliation, application update, service start or stop, restore activation, a relocation into the deployment, a failed or degraded rollout) or a detected drift ran after the last verified Apply, or such a job ended without its outcome being recorded (`lifecycle_change_unrecorded`, for example a job abandoned after its process stopped), and `workloads` is empty until an Apply or online Verify of that node verifies again; `unavailable` means no verified Apply was ever recorded for this server's node, the record was taken while another server held the node, the server is in no kit deployment, or its node cannot be told apart. `apply_generation` advances with every change of the record and never repeats for one node: a value held under an older generation is stale. A workload names `use_case` and `alternative` only when the use-case catalog of the same release resolves its applied modules (`resolution` `catalog`); otherwise `resolution` says why. `edition` is `public` or `private` with `edition_status` `recorded` only when the exact applied release records its edition. Otherwise `edition` is null with `edition_status` `not_recorded`; it is never inferred. The response holds no address, credential, token or other server's data and is private and uncached.",
       "requiredCapability": "homelab.inventory.read",
       "operationId": "getServerAppliedState",
       "http": {
@@ -10624,7 +10624,7 @@
             "type": "string"
           },
           "reason_code": {
-            "description": "Why the status is not `current`: server_not_in_kit_deployment, server_node_unbound, no_verified_apply, lifecycle_change_running, evidence_expired, lifecycle_change_unrecorded, applied_state_of_other_server, server_unbound_at_apply, applied_state_not_provisioned, or the record's own reason (lifecycle_change_unverified, rollout_not_verified, rollout_degraded, kit_deployment_removed, drift_detected, workloads_relocated_into, not_in_verified_rollout).",
+            "description": "Why the status is not `current`: server_not_in_kit_deployment, server_node_unbound, no_verified_apply, lifecycle_change_running, evidence_expired, lifecycle_change_unrecorded, applied_state_of_other_server, server_unbound_at_apply, applied_state_not_provisioned, or the record's own reason (lifecycle_change_unverified, lifecycle_change_verification_unavailable, rollout_not_verified, rollout_degraded, kit_deployment_removed, drift_detected, workloads_relocated_into, not_in_verified_rollout).",
             "type": "string"
           },
           "recorded_at": {
@@ -14956,6 +14956,249 @@
       "inputSchema": {
         "additionalProperties": false,
         "properties": {},
+        "type": "object"
+      },
+      "annotations": {
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false
+      }
+    },
+    {
+      "name": "get_use_case_configuration",
+      "title": "Get installed use-case configuration",
+      "description": "Read this view before configuring or removing an installed use case. Pass the owned stack's `kit_deployment_id` as `stack_id`. Returns the pinned release, installed workloads, their options and eligibility, and the native `expected_spec_hash` required by both writes when the baseline can be inspected. If the hash is absent, do not write. Only public settings and opaque secret references are shown, never secret values. This call does not change configuration or start a rollout.",
+      "requiredCapability": "homelab.inventory.read",
+      "operationId": "getUseCaseConfiguration",
+      "http": {
+        "method": "GET",
+        "path": "/api/v1/stacks/{id}/use-cases/configuration"
+      },
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "stack_id": {
+            "description": "Stack ID",
+            "type": "string"
+          }
+        },
+        "required": [
+          "stack_id"
+        ],
+        "type": "object"
+      },
+      "outputSchema": {
+        "properties": {
+          "expected_spec_hash": {
+            "pattern": "^sha256:[0-9a-f]{64}$",
+            "type": "string"
+          },
+          "kit_deployment_id": {
+            "type": "string"
+          },
+          "release_version": {
+            "type": "string"
+          },
+          "retained_removal_available": {
+            "type": "boolean"
+          },
+          "use_cases": {
+            "items": {
+              "properties": {
+                "id": {
+                  "type": "string"
+                },
+                "name": {
+                  "type": "string"
+                },
+                "workloads": {
+                  "items": {
+                    "properties": {
+                      "alternative": {
+                        "type": "string"
+                      },
+                      "eligible": {
+                        "type": "boolean"
+                      },
+                      "module_ref": {
+                        "type": "string"
+                      },
+                      "profiles": {
+                        "properties": {
+                          "accelerator": {
+                            "properties": {
+                              "current": {
+                                "type": "string"
+                              },
+                              "options": {
+                                "items": {
+                                  "type": "string"
+                                },
+                                "type": "array"
+                              }
+                            },
+                            "required": [
+                              "options"
+                            ],
+                            "type": "object"
+                          },
+                          "compute": {
+                            "properties": {
+                              "current": {
+                                "type": "string"
+                              },
+                              "options": {
+                                "items": {
+                                  "type": "string"
+                                },
+                                "type": "array"
+                              }
+                            },
+                            "required": [
+                              "options"
+                            ],
+                            "type": "object"
+                          },
+                          "storage": {
+                            "properties": {
+                              "current": {
+                                "type": "string"
+                              },
+                              "options": {
+                                "items": {
+                                  "type": "string"
+                                },
+                                "type": "array"
+                              }
+                            },
+                            "required": [
+                              "options"
+                            ],
+                            "type": "object"
+                          }
+                        },
+                        "required": [
+                          "compute",
+                          "storage",
+                          "accelerator"
+                        ],
+                        "type": "object"
+                      },
+                      "reason_code": {
+                        "type": "string"
+                      },
+                      "removal_eligible": {
+                        "type": "boolean"
+                      },
+                      "secret_refs": {
+                        "description": "Existing opaque reference options, never secret values.",
+                        "items": {
+                          "properties": {
+                            "current": {
+                              "maxLength": 512,
+                              "pattern": "^secret://\\S+$",
+                              "type": "string"
+                            },
+                            "key": {
+                              "type": "string"
+                            },
+                            "options": {
+                              "items": {
+                                "maxLength": 512,
+                                "pattern": "^secret://\\S+$",
+                                "type": "string"
+                              },
+                              "type": "array"
+                            }
+                          },
+                          "required": [
+                            "key",
+                            "options"
+                          ],
+                          "type": "object"
+                        },
+                        "type": "array"
+                      },
+                      "settings": {
+                        "items": {
+                          "properties": {
+                            "current": {
+                              "type": [
+                                "string",
+                                "boolean",
+                                "number"
+                              ]
+                            },
+                            "key": {
+                              "type": "string"
+                            },
+                            "label": {
+                              "type": "string"
+                            },
+                            "options": {
+                              "items": {
+                                "type": [
+                                  "string",
+                                  "boolean",
+                                  "number"
+                                ]
+                              },
+                              "type": "array"
+                            },
+                            "type": {
+                              "enum": [
+                                "string",
+                                "boolean",
+                                "number"
+                              ],
+                              "type": "string"
+                            }
+                          },
+                          "required": [
+                            "key",
+                            "type",
+                            "label"
+                          ],
+                          "type": "object"
+                        },
+                        "type": "array"
+                      },
+                      "workload_ref": {
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "workload_ref",
+                      "alternative",
+                      "module_ref",
+                      "profiles",
+                      "settings",
+                      "secret_refs",
+                      "eligible",
+                      "removal_eligible"
+                    ],
+                    "type": "object"
+                  },
+                  "type": "array"
+                }
+              },
+              "required": [
+                "id",
+                "name",
+                "workloads"
+              ],
+              "type": "object"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "kit_deployment_id",
+          "release_version",
+          "retained_removal_available",
+          "use_cases"
+        ],
         "type": "object"
       },
       "annotations": {

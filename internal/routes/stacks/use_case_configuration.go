@@ -39,6 +39,7 @@ func (h wizardRunHandlers) getUseCaseConfiguration(e *httpx.Event) error {
 	if err != nil {
 		return err
 	}
+	e.Response.Header().Set("Cache-Control", "private, no-store")
 	spec, ok := stack.Config[stackConfigKeySpecV2].(map[string]any)
 	if !ok || specv2.RequireCanonicalV2(spec) != nil {
 		return configurationError(e, http.StatusConflict, "configuration_requires_native_spec", "This stack has no canonical native configuration")
@@ -72,7 +73,7 @@ func (h wizardRunHandlers) getUseCaseConfiguration(e *httpx.Event) error {
 	if h.crud.orch == nil {
 		return configurationError(e, http.StatusServiceUnavailable, "configuration_native_inspection_unavailable", "The native configuration author is unavailable")
 	}
-	evidence, err := h.crud.orch.AuthorUseCaseConfiguration(e.Request.Context(), stack.TenantID, stack.OwnerSubjectID, stack.ID, stackkitcommand.UseCaseConfiguration{WorkloadSlug: selected, ModuleRef: selectedModule})
+	evidence, err := h.crud.orch.InspectUseCaseConfiguration(e.Request.Context(), stack.TenantID, stack.OwnerSubjectID, stack.ID, selected, selectedModule)
 	if err != nil {
 		return nativeConfigurationFailure(e, stack.ID, selected, "inspect", err, "configuration_native_inspection_unavailable", "The installed native configuration could not be inspected")
 	}

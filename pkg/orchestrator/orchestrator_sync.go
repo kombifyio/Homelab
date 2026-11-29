@@ -306,6 +306,21 @@ func (o *Orchestrator) persistControlPlaneJobSnapshotContext(ctx context.Context
 	if message == "" && len(job.Logs) > 0 {
 		message = job.Logs[len(job.Logs)-1].Message
 	}
+	var repairPlaybook string
+	if job.Type == jobs.JobTypeStackKitLifecycle && job.Payload["operation"] == jobs.StackKitLifecyclePublicTLSRepair {
+		repairPlaybook = "tls-cert-expiring"
+	}
+	occurrence := failureOccurrenceForJob(job)
+	result := projectedLegacyJobResult(job)
+	if occurrence != nil {
+		if result == nil {
+			result = make(map[string]any)
+		}
+		result["signature_id"] = occurrence.Signature
+		if repairPlaybook != "" {
+			result["playbook_ref"] = "playbooks.cue#" + repairPlaybook
+		}
+	}
 	_, err := o.jobStore.SyncJobSnapshot(ctx, controlplane.SyncJobSnapshotRequest{
 		Job: controlplane.UpsertJobRequest{
 			ID:           job.ID,
@@ -319,13 +334,15 @@ func (o *Orchestrator) persistControlPlaneJobSnapshotContext(ctx context.Context
 			Error:        job.Error,
 			ErrorDetails: job.ErrorDetails,
 			Logs:         controlPlaneJobLogs(job.Logs),
-			Result:       projectedLegacyJobResult(job),
+			Result:       result,
 			ScheduledFor: projectedLegacyJobSchedule(job),
 		},
 		ObservedState:     string(job.State),
 		AttemptStartedAt:  job.StartedAt,
 		CompletedAt:       job.CompletedAt,
-		FailureOccurrence: failureOccurrenceForJob(job),
+		FailureOccurrence: occurrence,
+		RepairPlaybook:    repairPlaybook,
+		StackKitVersion:   firstNonEmptyJobString(job, "stackkit_version"),
 	})
 	if err != nil {
 		if !errors.Is(err, controlplane.ErrConflict) {

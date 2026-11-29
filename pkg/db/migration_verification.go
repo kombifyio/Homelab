@@ -16,10 +16,8 @@ const EnvDatabaseMigrationMode = "HOMELAB_DATABASE_MIGRATION_MODE"
 // SchemaFloor is the highest migration number this binary's serving code needs.
 // Bump it in the same pull request that adds a migration the code depends on;
 // an expand migration the code does not read yet may stay above it.
-// 201: provider control lists the managed leases to renew through the
-// directory of migration 201 (platform-2xnsxf); its runtime posture requires
-// the function, so a ledger without it is refused.
-const SchemaFloor = 205
+// Migration 213 adds the applied-state release edition the reader selects.
+const SchemaFloor = 213
 
 // PlatformProjectionSchemaFloor is what the private platform projection process
 // of the same binary needs: the role, grants and policies of migration 173. The

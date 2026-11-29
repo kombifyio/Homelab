@@ -46,6 +46,7 @@ import (
 	"github.com/kombifyio/homelab/pkg/demoguard"
 	"github.com/kombifyio/homelab/pkg/diskcustody"
 	"github.com/kombifyio/homelab/pkg/enrollment"
+	"github.com/kombifyio/homelab/pkg/failureknowledge"
 	"github.com/kombifyio/homelab/pkg/features"
 	"github.com/kombifyio/homelab/pkg/fulllocal"
 	"github.com/kombifyio/homelab/pkg/grpcserver"
@@ -97,6 +98,7 @@ type v2Boot struct {
 	registry              *providers.Registry
 	authStore             controlplane.AuthStore
 	serverEventProjector  controlplane.ServerEventProjector
+	failureTelemetry      *failureknowledge.Telemetry
 	cookieName            string
 	defaultTenant         string
 	saasMode              bool
@@ -790,6 +792,14 @@ func bootCanonicalV2(ctx context.Context, cfg *config.Config, log *logger.Logger
 	}
 	boot.defaultTenant = v2DefaultTenantIDFromEnv()
 	boot.saasMode = cfg.DeploymentMode.IsSaaS()
+	if endpoint, _, err := fulllocal.OTLPTraceEndpoint(os.Getenv, fulllocal.Active()); err == nil && endpoint != "" &&
+		boot.saasMode && cfg.Edition.IsSaaS() && !fulllocal.Active() {
+		origin := strings.TrimSpace(os.Getenv("HOMELAB_FAILURE_TELEMETRY_CLOUD_ORIGIN"))
+		if origin == "" && cfg.Edition != config.EditionPreview && !config.SecondaryChannel() {
+			origin = "https://kombify.io"
+		}
+		boot.failureTelemetry = failureknowledge.NewTelemetry(origin, strings.TrimSpace(os.Getenv("SERVICE_AUTH_SECRET")))
+	}
 
 	options := []v2.Option{}
 	boot.db, boot.dbRefusal = openV2DB(ctx, cfg, log)

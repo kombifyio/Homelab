@@ -17,6 +17,7 @@ const AppliedReleaseResultField = "applied_stackkit_release"
 // Applied-state reason codes (stack_applied_states.reason_code).
 const (
 	AppliedStateReasonLifecycleChange = "lifecycle_change_unverified"
+	AppliedStateReasonChangeSetVerify = "lifecycle_change_verification_unavailable"
 	AppliedStateReasonRolloutFailed   = "rollout_not_verified"
 	AppliedStateReasonRolloutDegraded = "rollout_degraded"
 	AppliedStateReasonDestroyed       = "kit_deployment_removed"
@@ -40,8 +41,14 @@ const (
 // archive digest of the pinned release it belongs to. It resolves workloads
 // only of a result produced by exactly that release.
 type AppliedStateCatalog struct {
-	Catalog       *stackkitrelease.UseCaseCatalog
-	ArchiveSHA256 string
+	Catalog *stackkitrelease.UseCaseCatalog
+	Release controlplane.AppliedRelease
+}
+
+func (catalog AppliedStateCatalog) matchesRelease(release controlplane.AppliedRelease) bool {
+	return release.Version != "" && release.ArchiveSHA256 != "" && release.IndexSHA256 != "" &&
+		release.Version == catalog.Release.Version && release.ArchiveSHA256 == catalog.Release.ArchiveSHA256 &&
+		release.IndexSHA256 == catalog.Release.IndexSHA256
 }
 
 // AppliedStateChange is what one terminal job means for the applied-state
@@ -109,8 +116,8 @@ func AppliedStateChangeForJob(job JobSnapshot, catalog AppliedStateCatalog) (App
 			invalidation(stackID, nodeRef, operation, reason, release),
 		}}, true
 	}
-	verify := func(nodeRef, operation string, release controlplane.AppliedRelease, fromVerify bool) (AppliedStateChange, bool) {
-		verification, ok := appliedStateVerification(job, nodeRef, operation, release, catalog)
+	verify := func(result map[string]interface{}, nodeRef, operation string, release controlplane.AppliedRelease, fromVerify bool) (AppliedStateChange, bool) {
+		verification, ok := appliedStateVerification(job.ID, result, nodeRef, operation, release, catalog)
 		if !ok {
 			return AppliedStateChange{}, false
 		}
@@ -164,16 +171,17 @@ func AppliedStateChangeForJob(job JobSnapshot, catalog AppliedStateCatalog) (App
 		// the verified summary does not say which workload failed.
 		return invalidate("", string(job.Type), AppliedStateReasonRolloutDegraded, controlplane.AppliedRelease{})
 	}
-	if change, ok := verify("", string(job.Type), appliedStateRelease(job.Result[AppliedReleaseResultField]), false); ok {
+	if change, ok := verify(job.Result, "", string(job.Type), appliedStateRelease(job.Result[AppliedReleaseResultField]), false); ok {
 		return change, true
 	}
 	return invalidate("", string(job.Type), AppliedStateReasonRolloutFailed, controlplane.AppliedRelease{})
 }
 
 func appliedStateLifecycleChange(
-	job JobSnapshot, tenantID, stackID string,
+	job JobSnapshot,
+	tenantID, stackID string,
 	invalidate func(nodeRef, operation, reason string, release controlplane.AppliedRelease) (AppliedStateChange, bool),
-	verify func(nodeRef, operation string, release controlplane.AppliedRelease, fromVerify bool) (AppliedStateChange, bool),
+	verify func(result map[string]interface{}, nodeRef, operation string, release controlplane.AppliedRelease, fromVerify bool) (AppliedStateChange, bool),
 ) (AppliedStateChange, bool) {
 	operation := strings.ToLower(stringFromInterface(job.Payload["operation"]))
 	nodeRef := stringFromInterface(job.Payload["node_ref"])
@@ -191,7 +199,7 @@ func appliedStateLifecycleChange(
 		if !completed || nodeRef == "" || boolFromInterface(job.Payload["offline"]) || appliedStateVerifyOffline(job.Result) {
 			return AppliedStateChange{}, false
 		}
-		return verify(nodeRef, operation, release, true)
+		return verify(job.Result, nodeRef, operation, release, true)
 	case StackKitLifecycleDriftDetect:
 		if !completed {
 			return AppliedStateChange{}, false
@@ -220,9 +228,21 @@ func appliedStateLifecycleChange(
 		return AppliedStateChange{}, false
 	}
 	if operation == StackKitLifecycleApply && completed {
-		if change, ok := verify(nodeRef, operation, release, false); ok {
+		if change, ok := verify(job.Result, nodeRef, operation, release, false); ok {
 			return change, true
 		}
+	}
+	if operation == StackKitLifecycleAdvancedChangeSet && completed {
+		evidence := mapFromInterface(job.Result[advancedChangeSetVerificationField])
+		verifiedNode := stringFromInterface(evidence["node_ref"])
+		agentID := stringFromInterface(job.Payload["agent_id"])
+		if verifiedNode != "" && (nodeRef == "" || nodeRef == verifiedNode) && agentID != "" {
+			if change, ok := verify(evidence, verifiedNode, operation, release, false); ok {
+				change.Verification.SourceAgentID = agentID
+				return change, true
+			}
+		}
+		return invalidate(nodeRef, operation, AppliedStateReasonChangeSetVerify, release)
 	}
 	if operation == StackKitLifecycleUpgrade || operation == StackKitLifecycleRollback {
 		// The node runs another release afterwards, or it is not known which.
@@ -262,8 +282,8 @@ func appliedStateVerifyOffline(result map[string]interface{}) bool {
 // (stackkit.apply-result appliedWorkloads, the secret-free hash-bound
 // projection the pinned CLI emits) into the record. A summary without its
 // result hash is not a verified Apply.
-func appliedStateVerification(job JobSnapshot, scopeNodeRef, operation string, release controlplane.AppliedRelease, catalog AppliedStateCatalog) (controlplane.AppliedStateVerification, bool) {
-	apply := sanitizedStackKitApplySummary(job.Result)
+func appliedStateVerification(jobID string, result map[string]interface{}, scopeNodeRef, operation string, release controlplane.AppliedRelease, catalog AppliedStateCatalog) (controlplane.AppliedStateVerification, bool) {
+	apply := sanitizedStackKitApplySummary(result)
 	resultHash := stringFromInterface(apply["resultHash"])
 	// The evidence sanitizer drops a list it cannot keep whole (more than 128
 	// entries), so a missing list is never read as "no workloads".
@@ -271,10 +291,13 @@ func appliedStateVerification(job JobSnapshot, scopeNodeRef, operation string, r
 	if resultHash == "" || !listed {
 		return controlplane.AppliedStateVerification{}, false
 	}
+	if catalog.matchesRelease(release) {
+		release.Edition = catalog.Release.Edition
+	}
 	verification := controlplane.AppliedStateVerification{
 		ScopeNodeRef: scopeNodeRef, NodeWorkloads: map[string][]controlplane.AppliedWorkload{},
 		Release: release, PlanHash: stringFromInterface(apply["planHash"]), ApplyResultHash: resultHash,
-		SourceJobID: job.ID, SourceOperation: operation,
+		SourceJobID: jobID, SourceOperation: operation,
 	}
 	if at, err := time.Parse(time.RFC3339Nano, stringFromInterface(apply["appliedAt"])); err == nil {
 		at = at.UTC()
@@ -334,8 +357,7 @@ func appliedStateVerification(job JobSnapshot, scopeNodeRef, operation string, r
 // only when it belongs to the pinned release whose version and archive digest
 // the result names; another release's catalog is never used.
 func appliedWorkloadResolver(catalog AppliedStateCatalog, release controlplane.AppliedRelease) func(string, []string) (string, string, string) {
-	same := catalog.Catalog != nil && release.Version != "" && release.ArchiveSHA256 != "" &&
-		release.ArchiveSHA256 == strings.TrimSpace(catalog.ArchiveSHA256) &&
+	same := catalog.Catalog != nil && catalog.matchesRelease(release) &&
 		strings.TrimPrefix(strings.TrimSpace(catalog.Catalog.Release.Version), "v") == strings.TrimPrefix(strings.TrimSpace(release.Version), "v")
 	return func(workloadRef string, moduleRefs []string) (string, string, string) {
 		if !same {

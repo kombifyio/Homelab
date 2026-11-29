@@ -49,6 +49,7 @@ type AppliedRelease struct {
 	Version       string `json:"version"`
 	ArchiveSHA256 string `json:"archive_sha256,omitempty"`
 	IndexSHA256   string `json:"release_index_sha256,omitempty"`
+	Edition       string `json:"-"`
 }
 
 // StackAppliedState is one row of stack_applied_states: what the last
@@ -87,6 +88,7 @@ type AppliedStateVerification struct {
 	TenantID        string
 	StackID         string
 	ScopeNodeRef    string
+	SourceAgentID   string
 	NodeWorkloads   map[string][]AppliedWorkload
 	ServerIDs       map[string]string
 	Release         AppliedRelease
@@ -150,6 +152,9 @@ type AppliedStateReader interface {
 
 const appliedStateColumns = `tenant_id, stack_id, node_ref, COALESCE(server_id, ''), generation, status, COALESCE(reason_code, ''),
 	COALESCE(release_version, ''), COALESCE(release_archive_sha256, ''), COALESCE(release_index_sha256, ''),
+	COALESCE(CASE WHEN (release_version, release_archive_sha256, release_index_sha256) =
+		(release_edition_binding->>0, release_edition_binding->>1, release_edition_binding->>2)
+		THEN release_edition_binding->>3 END, ''),
 	COALESCE(plan_hash, ''), COALESCE(apply_result_hash, ''), applied_at, verified_at, checked_at,
 	workloads::text, source_job_id, source_operation, observed_at`
 
@@ -182,6 +187,14 @@ func (s *PostgresStore) RecordAppliedStateVerification(ctx context.Context, v Ap
 	if v.FromVerify && (scope == "" || strings.TrimSpace(v.Release.Version) == "") {
 		return fmt.Errorf("controlplane: a Verify re-verifies one node under its release")
 	}
+	editionBinding := ""
+	if (v.Release.Edition == "public" || v.Release.Edition == "private") && v.Release.Version != "" && v.Release.ArchiveSHA256 != "" && v.Release.IndexSHA256 != "" {
+		raw, err := json.Marshal([4]string{v.Release.Version, v.Release.ArchiveSHA256, v.Release.IndexSHA256, v.Release.Edition})
+		if err != nil {
+			return err
+		}
+		editionBinding = string(raw)
+	}
 	now := v.ObservedAt.UTC()
 	return appliedStateError(s.withTenant(ctx, tenantID, func(tx *sql.Tx) error {
 		refs := make([]string, 0, len(nodes))
@@ -195,19 +208,23 @@ func (s *PostgresStore) RecordAppliedStateVerification(ctx context.Context, v Ap
 			}
 			refs = append(refs, nodeRef)
 			args := []any{tenantID, stackID, nodeRef, strings.TrimSpace(v.ServerIDs[nodeRef]), v.Release.Version, v.Release.ArchiveSHA256,
-				v.Release.IndexSHA256, v.PlanHash, v.ApplyResultHash, nullableTime(v.AppliedAt), now, string(raw), jobID, v.SourceOperation}
+				v.Release.IndexSHA256, v.PlanHash, v.ApplyResultHash, nullableTime(v.AppliedAt), now, string(raw), jobID, v.SourceOperation, editionBinding}
 			if v.FromVerify {
 				// Only the release recorded for the node may verify it again.
 				if _, err := tx.ExecContext(ctx, `
 					UPDATE stack_applied_states SET
 						server_id = NULLIF($4, ''), generation = generation + 1, status = 'verified', reason_code = NULL,
-						release_index_sha256 = COALESCE(NULLIF($7, ''), release_index_sha256), plan_hash = NULLIF($8, ''),
+						release_index_sha256 = COALESCE(NULLIF($7, ''), release_index_sha256),
+						release_edition_binding = COALESCE(NULLIF($15, '')::jsonb, release_edition_binding), plan_hash = NULLIF($8, ''),
 						apply_result_hash = $9, applied_at = $10, verified_at = $11, checked_at = NULL, workloads = $12::jsonb,
 						source_job_id = $13, source_operation = $14, observed_at = $11, updated_at = now()
 					WHERE tenant_id = $1 AND stack_id = $2 AND node_ref = $3
 						AND release_version = $5 AND COALESCE(release_archive_sha256, '') = $6
+						AND (release_index_sha256 IS NULL OR release_index_sha256 = NULLIF($7, ''))
 						AND source_job_id IS DISTINCT FROM $13 AND observed_at <= $11
-						AND (status = 'unverified' OR apply_result_hash IS DISTINCT FROM $9 OR server_id IS DISTINCT FROM NULLIF($4, ''))`,
+						AND (status = 'unverified' OR apply_result_hash IS DISTINCT FROM $9 OR server_id IS DISTINCT FROM NULLIF($4, '')
+							OR (release_index_sha256 IS NULL AND $7 <> '')
+							OR ($15 <> '' AND release_edition_binding IS DISTINCT FROM NULLIF($15, '')::jsonb))`,
 					args...); err != nil {
 					return err
 				}
@@ -217,22 +234,27 @@ func (s *PostgresStore) RecordAppliedStateVerification(ctx context.Context, v Ap
 					UPDATE stack_applied_states SET checked_at = $3, updated_at = now()
 					WHERE tenant_id = $1 AND stack_id = $2 AND node_ref = $4 AND status = 'verified'
 						AND apply_result_hash = $5 AND server_id IS NOT DISTINCT FROM NULLIF($6, '')
-						AND release_version = $7 AND verified_at <= $3 AND (checked_at IS NULL OR checked_at < $3)`,
-					tenantID, stackID, now, nodeRef, v.ApplyResultHash, strings.TrimSpace(v.ServerIDs[nodeRef]), v.Release.Version); err != nil {
+						AND release_version = $7 AND COALESCE(release_archive_sha256, '') = $8 AND COALESCE(release_index_sha256, '') = $9
+						AND verified_at <= $3 AND (checked_at IS NULL OR checked_at < $3)`,
+					tenantID, stackID, now, nodeRef, v.ApplyResultHash, strings.TrimSpace(v.ServerIDs[nodeRef]), v.Release.Version, v.Release.ArchiveSHA256, v.Release.IndexSHA256); err != nil {
 					return err
 				}
 				continue
 			}
 			if _, err := tx.ExecContext(ctx, `
 				INSERT INTO stack_applied_states (tenant_id, stack_id, node_ref, server_id, generation, status, reason_code,
-					release_version, release_archive_sha256, release_index_sha256, plan_hash, apply_result_hash,
+					release_version, release_archive_sha256, release_index_sha256, release_edition_binding, plan_hash, apply_result_hash,
 					applied_at, verified_at, checked_at, workloads, source_job_id, source_operation, observed_at)
-				VALUES ($1, $2, $3, NULLIF($4, ''), 1, 'verified', NULL, NULLIF($5, ''), NULLIF($6, ''), NULLIF($7, ''), NULLIF($8, ''), $9,
+				VALUES ($1, $2, $3, NULLIF($4, ''), 1, 'verified', NULL, NULLIF($5, ''), NULLIF($6, ''), NULLIF($7, ''), NULLIF($15, '')::jsonb, NULLIF($8, ''), $9,
 					$10, $11, NULL, $12::jsonb, $13, $14, $11)
 				ON CONFLICT (tenant_id, stack_id, node_ref) DO UPDATE SET
 					server_id = EXCLUDED.server_id, generation = stack_applied_states.generation + 1, status = 'verified', reason_code = NULL,
 					release_version = EXCLUDED.release_version, release_archive_sha256 = EXCLUDED.release_archive_sha256,
 					release_index_sha256 = EXCLUDED.release_index_sha256, plan_hash = EXCLUDED.plan_hash,
+					release_edition_binding = COALESCE(EXCLUDED.release_edition_binding, CASE WHEN
+						(stack_applied_states.release_version, stack_applied_states.release_archive_sha256, stack_applied_states.release_index_sha256)
+						= (EXCLUDED.release_version, EXCLUDED.release_archive_sha256, EXCLUDED.release_index_sha256)
+						THEN stack_applied_states.release_edition_binding END),
 					apply_result_hash = EXCLUDED.apply_result_hash, applied_at = EXCLUDED.applied_at,
 					verified_at = EXCLUDED.verified_at, checked_at = NULL, workloads = EXCLUDED.workloads,
 					source_job_id = EXCLUDED.source_job_id, source_operation = EXCLUDED.source_operation,
@@ -274,6 +296,10 @@ func (s *PostgresStore) RecordAppliedStateInvalidation(ctx context.Context, v Ap
 				generation = stack_applied_states.generation + 1, status = 'unverified', reason_code = EXCLUDED.reason_code,
 				release_version = EXCLUDED.release_version, release_archive_sha256 = EXCLUDED.release_archive_sha256,
 				release_index_sha256 = EXCLUDED.release_index_sha256, plan_hash = NULL,
+				release_edition_binding = CASE WHEN
+					(stack_applied_states.release_version, stack_applied_states.release_archive_sha256, stack_applied_states.release_index_sha256)
+					= (EXCLUDED.release_version, EXCLUDED.release_archive_sha256, EXCLUDED.release_index_sha256)
+					THEN stack_applied_states.release_edition_binding END,
 				apply_result_hash = NULL, applied_at = NULL, verified_at = NULL, checked_at = NULL, workloads = '[]'::jsonb,
 				source_job_id = EXCLUDED.source_job_id, source_operation = EXCLUDED.source_operation,
 				observed_at = EXCLUDED.observed_at, updated_at = now()
@@ -290,7 +316,7 @@ func invalidateAppliedStates(ctx context.Context, tx *sql.Tx, tenantID, stackID,
 	_, err := tx.ExecContext(ctx, `
 		UPDATE stack_applied_states SET
 			generation = generation + 1, status = 'unverified', reason_code = $4,
-			release_version = NULL, release_archive_sha256 = NULL, release_index_sha256 = NULL, plan_hash = NULL,
+			release_version = NULL, release_archive_sha256 = NULL, release_index_sha256 = NULL, release_edition_binding = NULL, plan_hash = NULL,
 			apply_result_hash = NULL, applied_at = NULL, verified_at = NULL, checked_at = NULL, workloads = '[]'::jsonb,
 			source_job_id = $5, source_operation = $6, observed_at = $7, updated_at = now()
 		WHERE tenant_id = $1 AND stack_id = $2
@@ -339,7 +365,7 @@ func (s *PostgresStore) ListStackAppliedStates(ctx context.Context, tenantID, st
 			var appliedAt, verifiedAt, checkedAt sql.NullTime
 			var workloads string
 			if err := rows.Scan(&row.TenantID, &row.StackID, &row.NodeRef, &row.ServerID, &row.Generation, &row.Status, &row.ReasonCode,
-				&row.Release.Version, &row.Release.ArchiveSHA256, &row.Release.IndexSHA256, &row.PlanHash, &row.ApplyResultHash,
+				&row.Release.Version, &row.Release.ArchiveSHA256, &row.Release.IndexSHA256, &row.Release.Edition, &row.PlanHash, &row.ApplyResultHash,
 				&appliedAt, &verifiedAt, &checkedAt, &workloads, &row.SourceJobID, &row.SourceOperation, &row.ObservedAt); err != nil {
 				return err
 			}

@@ -232,6 +232,8 @@ func (p Policy) projectRecovery(posture *Posture, now time.Time) Recovery {
 	}
 	out.Backup.State, out.Backup.ReasonCode, out.Backup.LastSnapshotAt = receiptState(record.SnapshotState, record.LastSnapshotAt, now, p.BackupMaxAge, BackupFresh, BackupStale)
 	out.RestoreDrill.State, out.RestoreDrill.ReasonCode, out.RestoreDrill.VerifiedAt = receiptState(record.RestoreState, record.LastRestoreAt, now, p.RestoreDrillMaxAge, DrillVerified, DrillStale)
+	out.Backup.ReasonCode = firstNonEmpty(out.Backup.ReasonCode, record.ReasonCode)
+	out.RestoreDrill.ReasonCode = firstNonEmpty(out.RestoreDrill.ReasonCode, record.ReasonCode)
 	return out
 }
 

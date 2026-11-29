@@ -6,8 +6,7 @@
   import {
     AI_HANDOVER_SCHEMA,
     SUPPORT_AGENT_ID,
-    buildErrorAiHandoverPrompt,
-    normalizeErrorAiHandoverContext,
+    errorHandoverForTransport,
     type ErrorAiHandoverContext,
   } from "#lib/support/error-handover.js";
   import {
@@ -47,13 +46,18 @@
 
     const attempt = ++handoverAttempt;
     handoverFailure = "";
-    const errorContext = normalizeErrorAiHandoverContext(context);
+    const prompt = tr("ui.aiHandover.diagnosePrompt");
+    const errorContext = errorHandoverForTransport(
+      context,
+      tr("ui.homelabBrandLogo.kombifyHomelab"),
+      prompt,
+    );
     const request: AiErrorHandoverRequest = {
       schema: AI_HANDOVER_SCHEMA,
       targetPanelMode: "support",
       agentId: SUPPORT_AGENT_ID,
-      prompt: buildErrorAiHandoverPrompt(errorContext),
-      errorContext: errorContext as unknown as Record<string, unknown>,
+      prompt,
+      errorContext: { ...errorContext },
     };
     const handleUpdate = (update: AiErrorHandoverUpdate) => {
       if (attempt !== handoverAttempt) return;

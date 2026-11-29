@@ -1,6 +1,10 @@
 import type { CreationOperation } from "#lib/creation/core/index.js";
 import type { ServerProvisioningMode, Task } from "#lib/wizard/index.js";
 import { sanitizeSensitiveText } from "#lib/security/sensitive-data.js";
+import {
+  readIncidentEnvelope,
+  type IncidentEnvelope,
+} from "#lib/support/incident-envelope.js";
 
 import { tr, formatDateTime, formatNumber } from "#lib/i18n.svelte.js";
 import { useCaseTitle } from "#lib/wizard/creationGoalText.js";
@@ -506,6 +510,7 @@ export type OperationReferences = {
   serverId?: string;
   agentId?: string;
   reasonCodes: string[];
+  incidentEnvelope?: IncidentEnvelope;
 };
 
 /**
@@ -545,5 +550,6 @@ export function extractOperationReferences(
       getString(payload, agentKeys) ||
       undefined,
     reasonCodes,
+    incidentEnvelope: readIncidentEnvelope(result),
   };
 }

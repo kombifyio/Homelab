@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/kombifyio/homelab/pkg/api/agentpb"
+	"github.com/kombifyio/homelab/pkg/stackkitcommand"
 )
 
 // StackKitReasonACMERateLimited is the StackKits outcome class for a public
@@ -20,6 +21,11 @@ const StackKitReasonACMERateLimited = "acme_rate_limited"
 // upgrade for a kit whose CUE upgrade policy declares support "unsupported".
 // StackKits refuses before it resolves a release or changes the node.
 const StackKitReasonUpgradeKitUnsupported = "upgrade_kit_unsupported"
+
+const (
+	stackKitReasonPlanAdmissionFailed       = "stackkit_plan_admission_failed"
+	stackKitReasonRuntimeConvergencePending = "stackkit_runtime_convergence_pending"
+)
 
 // StackKits refusals of a saved Plan that another release compiled. A CLI that
 // orders the two releases and is newer than the Plan's compiler reports
@@ -36,6 +42,8 @@ const (
 	StackKitReasonStoredPlanUpgradeRequired    = "stored_plan_upgrade_required"
 	StackKitReasonStoredPlanInvalid            = "stored_plan_invalid"
 )
+
+const stackKitReasonPrivilegedRouteOwnerDecision = stackkitcommand.PrivilegedRouteOwnerDecision
 
 // storedPlanNeedsRollout reports a saved Plan the node's CLI refuses. A new
 // rollout compiles it with the node's release and works for every StackKit;
@@ -62,15 +70,18 @@ func storedPlanRolloutHint(reasonCode string) string {
 	return "the node's StackKits release did not compile the saved plan; roll the stack out again (deploy) so it compiles the plan, or approve the node's StackKits update where the StackKit supports an in-place upgrade"
 }
 
-// StackKitLifecycleFailedError is a lifecycle command that the pinned
-// StackKits ended with its typed actionable error. The job keeps that reason
-// instead of the generic error category.
+// StackKitLifecycleFailedError carries a public reason for a lifecycle command
+// or its plan admission, without passing through raw command output.
 type StackKitLifecycleFailedError struct {
-	Operation string
-	Failure   typedStackKitFailure
+	Operation     string
+	Failure       typedStackKitFailure
+	PlanAdmission bool
 }
 
 func (e *StackKitLifecycleFailedError) Error() string {
+	if e.Failure.ReasonCode == stackKitReasonPrivilegedRouteOwnerDecision && len(e.Failure.AccessPolicyRefs) > 0 {
+		return fmt.Sprintf("StackKits %s stopped: %s (%s)", e.Operation, e.Failure.ReasonCode, strings.Join(e.Failure.AccessPolicyRefs, ", "))
+	}
 	if e.Failure.ReasonCode == StackKitReasonUpgradeKitUnsupported {
 		return "StackKits refused the upgrade: the StackKit's upgrade policy does not support an in-place upgrade (" +
 			StackKitReasonUpgradeKitUnsupported + ")"
@@ -78,18 +89,23 @@ func (e *StackKitLifecycleFailedError) Error() string {
 	if storedPlanNeedsRollout(e.Failure.ReasonCode) {
 		return fmt.Sprintf("StackKits %s stopped: %s (%s)", e.Operation, storedPlanRolloutHint(e.Failure.ReasonCode), e.Failure.ReasonCode)
 	}
+	if e.PlanAdmission {
+		return fmt.Sprintf("StackKits %s stopped at plan admission: %s", e.Operation, e.Failure.ReasonCode)
+	}
 	return fmt.Sprintf("StackKits %s stopped: %s", e.Operation, e.Failure.ReasonCode)
 }
 
 // typedStackKitFailure is the closed recovery fact a pinned StackKits command
 // reported in its actionable-error envelope. It never carries message text.
 type typedStackKitFailure struct {
-	ReasonCode string
-	Retryable  bool
-	RetryAfter time.Time
+	ReasonCode       string
+	Retryable        bool
+	RetryAfter       time.Time
+	AccessPolicyRefs []string
 }
 
 var stackKitReasonCodePattern = regexp.MustCompile(`^[a-z0-9][a-z0-9_]{0,63}$`)
+var stackKitAccessPolicyRefPattern = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}$`)
 
 // typedStackKitFailureFromResult reads the stackkit.actionable-error/v1 detail
 // of a failed command result. An absent, foreign, or malformed detail yields
@@ -101,10 +117,11 @@ func typedStackKitFailureFromResult(result *agentpb.StackKitResult) typedStackKi
 	var envelope struct {
 		Status string `json:"status"`
 		Data   struct {
-			SchemaVersion string `json:"schemaVersion"`
-			ReasonCode    string `json:"reasonCode"`
-			Retryable     bool   `json:"retryable"`
-			RetryAfter    string `json:"retryAfter"`
+			SchemaVersion    string   `json:"schemaVersion"`
+			ReasonCode       string   `json:"reasonCode"`
+			Retryable        bool     `json:"retryable"`
+			RetryAfter       string   `json:"retryAfter"`
+			AccessPolicyRefs []string `json:"accessPolicyRefs"`
 		} `json:"data"`
 	}
 	if json.Unmarshal(result.CommandResultJson, &envelope) != nil || envelope.Status != "failed" ||
@@ -113,6 +130,14 @@ func typedStackKitFailureFromResult(result *agentpb.StackKitResult) typedStackKi
 		return typedStackKitFailure{}
 	}
 	failure := typedStackKitFailure{ReasonCode: envelope.Data.ReasonCode, Retryable: envelope.Data.Retryable}
+	if failure.ReasonCode == stackKitReasonPrivilegedRouteOwnerDecision {
+		failure.Retryable = false
+		for _, ref := range envelope.Data.AccessPolicyRefs[:min(8, len(envelope.Data.AccessPolicyRefs))] {
+			if stackKitAccessPolicyRefPattern.MatchString(ref) {
+				failure.AccessPolicyRefs = append(failure.AccessPolicyRefs, ref)
+			}
+		}
+	}
 	if raw := strings.TrimSpace(envelope.Data.RetryAfter); raw != "" && failure.Retryable {
 		if parsed, err := time.Parse(time.RFC3339, raw); err == nil {
 			failure.RetryAfter = parsed.UTC()

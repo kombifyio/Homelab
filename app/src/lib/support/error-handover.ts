@@ -1,3 +1,12 @@
+import { appVersion } from "#lib/config.js";
+import {
+  incidentResourceId,
+  readIncidentEnvelope,
+  type IncidentEnvelope,
+} from "#lib/support/incident-envelope.js";
+import { ERROR_TROUBLESHOOTING } from "#lib/wizard/provider-errors.js";
+import { DEFAULT_TASKS, RUNTIME_TASKS } from "#lib/wizard/task-status.js";
+
 export const ERROR_AI_HANDOVER_SCHEMA = "kombify.error-handover.v1";
 export const AI_HANDOVER_SCHEMA = "kombify.ai-handover.v1";
 export const SUPPORT_AGENT_ID = "kombify-support";
@@ -32,6 +41,7 @@ export interface ErrorAiHandoverContext {
   requiredFeatures?: string[];
   /** Structured operation context; optional so v1 consumers stay compatible. */
   operation?: ErrorAiOperationContext;
+  incidentEnvelope?: IncidentEnvelope;
 }
 
 /**
@@ -143,10 +153,7 @@ function cleanOperationContext(
   if (!value || typeof value !== "object") return undefined;
   const input = value as Record<string, unknown>;
   const operation: ErrorAiOperationContext = {
-    outcome:
-      input.outcome === "failed" || input.outcome === "completed_degraded"
-        ? input.outcome
-        : undefined,
+    outcome: knownOperationOutcome(input.outcome),
     jobId: cleanOptionalText(input.jobId),
     stackId: cleanOptionalText(input.stackId),
     leaseId: cleanOptionalText(input.leaseId),
@@ -158,6 +165,14 @@ function cleanOperationContext(
   };
   return Object.values(operation).some((field) => field !== undefined)
     ? operation
+    : undefined;
+}
+
+function knownOperationOutcome(
+  value: unknown,
+): ErrorAiOperationContext["outcome"] {
+  return value === "failed" || value === "completed_degraded"
+    ? value
     : undefined;
 }
 
@@ -205,9 +220,12 @@ export function normalizeErrorAiHandoverContext(
     missingFeatures: cleanStringArray(input.missingFeatures),
     requiredFeatures: cleanStringArray(input.requiredFeatures),
     operation: cleanOperationContext(input.operation),
+    incidentEnvelope: readIncidentEnvelope({
+      incidentEnvelope: input.incidentEnvelope,
+      serverId: input.operation?.serverId ?? input.incidentEnvelope?.serverId,
+    }),
   };
 }
-
 /** Fact lines for the operation context, shared by every handover prompt. */
 export function buildOperationContextLines(
   operation: ErrorAiOperationContext | undefined,
@@ -242,50 +260,127 @@ export function buildOperationContextLines(
   return lines;
 }
 
-export function buildErrorAiHandoverPrompt(
+const diagnosticCodes = new Set([
+  "bad_request",
+  "cloud_link_email_unverified",
+  "cloud_link_missing",
+  "cloud_profile_email_missing",
+  "conflict",
+  "demo_account",
+  "demo_account_restricted",
+  "entitlement_required",
+  "feature_check_failed",
+  "feature_checker_unavailable",
+  "forbidden",
+  "internal_error",
+  "managed_provider_unsupported",
+  "managed_runtime_budget_exhausted",
+  "managed_runtime_capacity_exceeded",
+  "managed_runtime_feature_disabled",
+  "method_not_allowed",
+  "missing_entitlement",
+  "native_admission_conflict",
+  "native_admission_outcome_unconfirmed",
+  "not_found",
+  "operation_failed",
+  "owner_bootstrap_denied",
+  "owner_bootstrap_mode_invalid",
+  "owner_email_missing",
+  "owner_source_invalid",
+  "provider_control_not_activated",
+  "provider_custody_reconciliation_required",
+  "provider_unavailable",
+  "rate_limited",
+  "recovery_material_unavailable",
+  "required_feature_disabled",
+  "service_unavailable",
+  "timeout",
+  "unauthorized",
+  "validation_error",
+  "vdc-5-1051",
+  "vdc-5-1091",
+  "wizard_desired_projection_blocked",
+]);
+const diagnosticCapabilities = new Set([
+  "homelab.managed.runtime",
+  "homelab.managed.runtime.centron",
+  "homelab.managed.runtime.cloudkit",
+  "homelab.managed.runtime.ionos",
+  "homelab.servers.reach.paperwork-sign-in",
+  "use-case-access",
+]);
+const diagnosticProviders = new Set([
+  "centron",
+  "centron-managed",
+  "ionos",
+  "ionos-managed",
+]);
+const diagnosticPhases = new Set([
+  ...DEFAULT_TASKS.map((task) => task.id),
+  ...RUNTIME_TASKS.map((task) => task.id),
+  "demo_account_guard",
+  "owner_bootstrap",
+]);
+
+function fixedDiagnosticValue(values: ReadonlySet<string>, value: unknown) {
+  return typeof value === "string" && values.has(value) ? value : undefined;
+}
+
+function fixedDiagnosticCode(value: unknown) {
+  if (typeof value !== "string" || !/^[a-zA-Z0-9_-]+$/u.test(value)) return;
+  const code = value.toLowerCase();
+  if (diagnosticCodes.has(code) || Object.hasOwn(ERROR_TROUBLESHOOTING, code)) {
+    return value;
+  }
+}
+
+export function errorHandoverForTransport(
   input: ErrorAiHandoverContext,
-): string {
-  const context = normalizeErrorAiHandoverContext(input);
-  const lines = [
-    "Please help diagnose this kombify Homelab Runtime error.",
-    "Use only tenant-scoped data for my current authenticated kombify account. If backend or Sentry context is needed, look it up through the tenant-filtered error-context backend by request ID; do not use or reveal errors from other users.",
-    "",
-    `Surface: ${context.surface}`,
-    `Visible error: ${context.title}`,
-    `Message: ${context.userMessage}`,
-  ];
-
-  const facts: Array<[string, string | number | boolean | undefined]> = [
-    ["HTTP status", context.status],
-    ["API code", context.code],
-    ["Error code", context.errorCode],
-    ["Action", context.action],
-    ["Phase", context.phase],
-    ["Phase label", context.phaseLabel],
-    ["Request ID", context.requestId],
-    ["Resource ID", context.resourceId],
-    ["Resource name", context.resourceName],
-    ["Route", context.route],
-    ["App version", context.appVersion],
-    ["App commit", context.appCommit],
-    ["Retryable", context.retryable],
-    ["Reason code", context.reasonCode],
-    ["Provider", context.providerId],
-    ["Capability", context.capability],
-    ["Occurred at", context.occurredAt],
-  ];
-
-  for (const [label, value] of facts) {
-    if (value === undefined || value === "") continue;
-    lines.push(`${label}: ${value}`);
-  }
-  if (context.missingFeatures?.length) {
-    lines.push(`Missing features: ${context.missingFeatures.join(", ")}`);
-  }
-  if (context.requiredFeatures?.length) {
-    lines.push(`Required features: ${context.requiredFeatures.join(", ")}`);
-  }
-  lines.push(...buildOperationContextLines(context.operation));
-
-  return lines.join("\n");
+  localizedTitle: string,
+  localizedPrompt: string,
+): ErrorAiHandoverContext {
+  const operation = {
+    outcome: knownOperationOutcome(input.operation?.outcome),
+    jobId: incidentResourceId(input.operation?.jobId),
+    stackId: incidentResourceId(input.operation?.stackId),
+    leaseId: incidentResourceId(input.operation?.leaseId),
+  };
+  const surface = [
+    "stacks.create",
+    "stacks.creating",
+    "guard-reach-paperwork-sign-in",
+  ].includes(input.surface)
+    ? input.surface
+    : "homelab";
+  const status = cleanStatus(input.status);
+  return {
+    schema: ERROR_AI_HANDOVER_SCHEMA,
+    source: "kombify-homelab",
+    surface,
+    title: localizedTitle,
+    userMessage: localizedPrompt,
+    occurredAt: new Date().toISOString(),
+    status:
+      status !== undefined && status >= 400 && status <= 599
+        ? status
+        : undefined,
+    reasonCode: fixedDiagnosticCode(input.reasonCode),
+    errorCode: fixedDiagnosticCode(input.errorCode),
+    code: fixedDiagnosticCode(input.code),
+    capability: fixedDiagnosticValue(diagnosticCapabilities, input.capability),
+    providerId: fixedDiagnosticValue(diagnosticProviders, input.providerId),
+    phase: fixedDiagnosticValue(diagnosticPhases, input.phase),
+    appVersion: input.appVersion === appVersion ? appVersion : undefined,
+    requestId: incidentResourceId(input.requestId),
+    resourceId: incidentResourceId(input.resourceId),
+    retryable:
+      typeof input.retryable === "boolean" ? input.retryable : undefined,
+    operation: Object.values(operation).some((value) => value !== undefined)
+      ? operation
+      : undefined,
+    incidentEnvelope: readIncidentEnvelope({
+      incidentEnvelope: input.incidentEnvelope,
+      serverId: input.operation?.serverId ?? input.incidentEnvelope?.serverId,
+    }),
+  };
 }

@@ -10,6 +10,7 @@ import (
 
 	"github.com/kombifyio/homelab/pkg/guardbinding"
 	"github.com/kombifyio/homelab/pkg/guardpower"
+	"github.com/kombifyio/homelab/pkg/stackkitcommand"
 )
 
 // ReportSchema is the Guard-to-control-plane posture report.
@@ -129,7 +130,11 @@ func (r *Report) Validate(now time.Time) error {
 		}
 	}
 	if r.Backup != nil {
-		if err := validateObservation(r.Backup.Status, r.Backup.ReasonCode, false); err != nil {
+		reason := r.Backup.ReasonCode
+		if r.Backup.Status == ObservationObserved && reason == stackkitcommand.PrivilegedRouteOwnerDecision {
+			reason = ""
+		}
+		if err := validateObservation(r.Backup.Status, reason, false); err != nil {
 			return err
 		}
 		for _, state := range []string{r.Backup.SnapshotState, r.Backup.RestoreState} {

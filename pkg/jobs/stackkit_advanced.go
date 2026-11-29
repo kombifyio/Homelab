@@ -238,6 +238,9 @@ func (d *advancedDispatcher) dispatch(ctx context.Context, commandID, step strin
 	}
 	normalized["capability_id"] = capability.ID
 	if !result.Success {
+		if failure := typedStackKitFailureFromResult(result); failure.ReasonCode == stackKitReasonPrivilegedRouteOwnerDecision {
+			return stackkitcommand.AdvancedOperationResult{}, normalized, &StackKitLifecycleFailedError{Operation: catalogOperation, Failure: failure}
+		}
 		if denial, denied := stackkitcommand.ParseOperationDenial(result); denied {
 			normalized[advancedDenialField] = map[string]interface{}{
 				advancedReasonCodeField: denial.ReasonCode, advancedOperationField: firstNonEmpty(denial.Operation, catalogOperation), advancedDenialDetailKey: denial.Message,
@@ -615,7 +618,54 @@ func runAdvancedStackKitLifecycle(ctx context.Context, cfg StackKitLifecycleConf
 		}
 	}
 	summary["success"] = true
+	if request.Operation == StackKitLifecycleAdvancedChangeSet && !request.DryRun {
+		if evidence := verifyAdvancedChangeSet(ctx, dispatcher, jobID, summary); evidence != nil {
+			summary[advancedChangeSetVerificationField] = evidence
+		}
+	}
 	return summary, nil
+}
+
+const advancedChangeSetVerificationField = "applied_state_verification"
+
+func verifyAdvancedChangeSet(ctx context.Context, dispatcher *advancedDispatcher, jobID string, mutation map[string]interface{}) map[string]interface{} {
+	data := mapFromInterface(mapFromInterface(mutation["command_result"])["data"])
+	target := mapFromInterface(mapFromInterface(data["transaction"])["target"])
+	planHash := stringFromInterface(data["candidatePlanHash"])
+	resultHash := stringFromInterface(target["applyResultHash"])
+	evidenceHash := stringFromInterface(target["evidenceBundleHash"])
+	release := appliedStateRelease(mutation["release"])
+	if !boolFromInterface(target["verified"]) || planHash == "" || planHash != stringFromInterface(target["planHash"]) || resultHash == "" || evidenceHash == "" || release.IndexSHA256 == "" || release.ArchiveSHA256 == "" {
+		return nil
+	}
+	request := dispatcher.request
+	verify := StackKitLifecycleRequest{
+		Operation: StackKitLifecycleVerify, StackKit: request.StackKit, StackID: request.StackID,
+		TenantID: request.TenantID, AgentID: request.AgentID, NodeRef: request.NodeRef,
+		StackKitInstanceID: request.StackKitInstanceID, WorkingDirectory: request.WorkingDirectory,
+		SpecPath: request.SpecPath, WizardExtend: request.WizardExtend,
+	}
+	command, err := stackKitLifecycleCommand(jobID+"-applied-state-verify", verify, dispatcher.release)
+	if err != nil || command.LocalNodeRef == "" {
+		return nil
+	}
+	result, err := sendStackKitCommandBoundedForTenant(ctx, dispatcher.sender, request.TenantID, request.AgentID, command)
+	if err != nil || stackkitcommand.ValidateResult(result, command) != nil || !result.Success || result.ExitCode != 0 {
+		return nil
+	}
+	normalized, err := normalizeStackKitLifecycleResult(verify, result)
+	if err != nil || appliedStateRelease(normalized["release"]) != release || appliedStateVerifyOffline(normalized) {
+		return nil
+	}
+	verifyData := mapFromInterface(mapFromInterface(normalized["command_result"])["data"])
+	apply := sanitizedStackKitApplySummary(normalized)
+	_, workloadsPresent := apply["appliedWorkloads"].([]interface{})
+	if stringFromInterface(verifyData["schemaVersion"]) != "stackkit.verify-result/v1" ||
+		stringFromInterface(verifyData["planHash"]) != planHash || stringFromInterface(apply["planHash"]) != planHash ||
+		stringFromInterface(apply["resultHash"]) != resultHash || stringFromInterface(apply["evidenceBundleHash"]) != evidenceHash || !workloadsPresent {
+		return nil
+	}
+	return map[string]interface{}{"node_ref": command.LocalNodeRef, "apply": apply}
 }
 
 // advancedGenerationCandidate sets generation.target terramate on the
@@ -696,6 +746,10 @@ func runAdvancedStackKitLifecycleJob(ctx context.Context, cfg StackKitLifecycleC
 	if err != nil {
 		if errors.Is(err, advancedissuer.ErrUnavailable) {
 			return NewConfigError(err)
+		}
+		var refused *StackKitLifecycleFailedError
+		if errors.As(err, &refused) && refused.Failure.ReasonCode == stackKitReasonPrivilegedRouteOwnerDecision {
+			return NewPermanentError(err)
 		}
 		var unavailable *AdvancedOperationUnavailableError
 		if req.Operation == StackKitLifecyclePublicTLSRepair && !errors.As(err, &unavailable) {

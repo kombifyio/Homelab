@@ -251,6 +251,7 @@ func reissueOriginCertificateForRoutes(ctx context.Context, service *originca.Se
 func repairPublicTLS(ctx context.Context, cfg StackKitLifecycleConfig, d *advancedDispatcher, jobID string, request StackKitLifecycleRequest, release stackkitrelease.Release) (map[string]interface{}, error) {
 	summary := map[string]interface{}{
 		"schema_version": "homelab.stackkit-lifecycle-result/v1", "kit_deployment_id": request.StackID,
+		"stackkit_version":     release.Receipt().Version,
 		advancedOperationField: request.Operation, "agent_id": request.AgentID, StackKitModeField: StackKitModeAdvanced,
 	}
 	certificate, err := rotateManagedOriginCertificate(ctx, d, cfg.OriginCertificates, jobID, request.OriginHosts, true)

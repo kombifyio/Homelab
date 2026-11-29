@@ -396,6 +396,9 @@ func backupStatusOutcome(sent dispatch, ok, observed bool, reason string) outcom
 		return closedOutcome(false, true, "backup-status", "backup-check", "", none)
 	}
 	codes := []string{"backup-snapshot-" + status.Snapshot, "backup-restore-" + status.StagedRestore}
+	if status.WarningReason == stackkitcommand.PrivilegedRouteOwnerDecision {
+		codes = append(codes, "backup-retained-privileged-route-owner-decision-required")
+	}
 	if !status.RepositoryReady {
 		return withCodes(outcome{observed: true, recovery: none, checks: []rilaction.VerificationCheck{{ID: "backup-status", Status: "failed"}}},
 			append(codes, "backup-check-failed", "backup-repository-not-ready"))

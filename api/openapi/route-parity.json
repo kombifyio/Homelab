@@ -138,7 +138,6 @@
     "GET /api/v1/stacks/{id}/identity",
     "GET /api/v1/stacks/{id}/relocations/{jobId}",
     "GET /api/v1/stacks/{id}/servers/{serverId}",
-    "GET /api/v1/stacks/{id}/use-cases/configuration",
     "GET /api/v1/substrates",
     "GET /api/v1/substrates/profiles",
     "GET /api/v1/substrates/{id}/appliances/{lease}",

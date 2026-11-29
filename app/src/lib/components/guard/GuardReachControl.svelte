@@ -4,6 +4,7 @@
   import Button from "#lib/components/ui/Button.svelte";
   import ErrorCallout from "#lib/components/ui/ErrorCallout.svelte";
   import { parseApiError } from "#lib/api/errors.js";
+  import { readIncidentEnvelope } from "#lib/support/incident-envelope.js";
   import {
     denialReason,
     readGuardPaperworkSignIn,
@@ -141,6 +142,7 @@
         code: parsed.code,
         reasonCode: parsed.outcome?.reasonCode,
         resourceId: targetServerId,
+        incidentEnvelope: readIncidentEnvelope({ incidentEnvelope: parsed.outcome?.incidentEnvelope, serverId: targetServerId }),
         action,
       });
     } finally {

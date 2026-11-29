@@ -8,6 +8,12 @@ import (
 	"github.com/kombifyio/homelab/pkg/api/agentpb"
 )
 
+const PrivilegedRouteOwnerDecision = "privileged_route_owner_decision_required"
+
+func IsRetainedBackupStatus(reasonCode, planHash string) bool {
+	return reasonCode == PrivilegedRouteOwnerDecision && specHashPattern.MatchString(planHash)
+}
+
 // BackupStatusEvidence is the closed reading of a successful `stackkit backup
 // status`: whether the node's repository is ready and the state of the newest
 // snapshot and staged-restore receipts. It carries no path, credential or
@@ -19,8 +25,10 @@ type BackupStatusEvidence struct {
 	// "clock-skew": "recorded" is an authenticated receipt, "unverified" none
 	// (or one that could not be authenticated), "clock-skew" a receipt dated
 	// after the node's clock.
-	Snapshot      string
-	StagedRestore string
+	Snapshot        string
+	StagedRestore   string
+	WarningReason   string
+	AppliedPlanHash string
 }
 
 // ParseBackupStatusEvidence admits the node's successful backup status result
@@ -36,6 +44,10 @@ func ParseBackupStatusEvidence(command *agentpb.StackKitCommand, result *agentpb
 		Command       string `json:"command"`
 		Status        string `json:"status"`
 		Data          struct {
+			AppliedPlanHash string `json:"appliedPlanHash"`
+			Warning         *struct {
+				ReasonCode string `json:"reasonCode"`
+			} `json:"warning"`
 			Ready   *bool `json:"ready"`
 			History *struct {
 				Snapshot struct {
@@ -54,11 +66,20 @@ func ParseBackupStatusEvidence(command *agentpb.StackKitCommand, result *agentpb
 		envelope.Data.Ready == nil || envelope.Data.History == nil {
 		return BackupStatusEvidence{}, fmt.Errorf("StackKit backup status evidence identity is invalid")
 	}
-	return BackupStatusEvidence{
+	evidence := BackupStatusEvidence{
 		RepositoryReady: *envelope.Data.Ready,
 		Snapshot:        closedReceiptState(envelope.Data.History.Snapshot.State),
 		StagedRestore:   closedReceiptState(envelope.Data.History.StagedRestore.State),
-	}, nil
+	}
+	if envelope.Data.Warning != nil || envelope.Data.AppliedPlanHash != "" {
+		if envelope.Data.Warning == nil || !IsRetainedBackupStatus(envelope.Data.Warning.ReasonCode, envelope.Data.AppliedPlanHash) ||
+			(command.ExpectedPlanHash != "" && command.ExpectedPlanHash != envelope.Data.AppliedPlanHash) {
+			return BackupStatusEvidence{}, fmt.Errorf("retained backup status differs from the admitted Apply")
+		}
+		evidence.WarningReason = envelope.Data.Warning.ReasonCode
+		evidence.AppliedPlanHash = envelope.Data.AppliedPlanHash
+	}
+	return evidence, nil
 }
 
 func closedReceiptState(value string) string {

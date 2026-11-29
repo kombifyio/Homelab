@@ -1,7 +1,10 @@
 package routes
 
 import (
+	"database/sql"
+	"encoding/json"
 	"errors"
+	"io"
 	"net/http"
 	"strconv"
 	"strings"
@@ -12,6 +15,49 @@ import (
 	"github.com/kombifyio/homelab/pkg/failureknowledge"
 	"github.com/kombifyio/homelab/pkg/httpx"
 )
+
+func RegisterFailureTelemetryPreferenceRoutes(router *httpx.Router, store *controlplane.PostgresStore) {
+	const path = "/api/v1/failures/telemetry-preference"
+	handle := func(e *httpx.Event) error {
+		owner, err := requireAuth(e)
+		if err != nil {
+			return err
+		}
+		if !strings.HasPrefix(owner, "auth0|") {
+			return httpx.Error(e, http.StatusForbidden, ksapi.ErrCodeForbidden, "A connected kombify account is required", nil)
+		}
+		tenant, err := requireJobRouteTenant(e, owner, "homelab.failures.telemetry")
+		if err != nil {
+			return err
+		}
+		ctx := e.Request.Context()
+		e.Response.Header().Set("Cache-Control", "no-store")
+		var enabled bool
+		if e.Request.Method == http.MethodPut {
+			var body struct {
+				Enabled *bool `json:"enabled"`
+			}
+			decoder := json.NewDecoder(http.MaxBytesReader(e.Response, e.Request.Body, 128))
+			decoder.DisallowUnknownFields()
+			if decoder.Decode(&body) != nil || body.Enabled == nil || decoder.Decode(new(any)) != io.EOF {
+				return httpx.BadRequest(e, "Expected an enabled boolean", nil)
+			}
+			enabled = *body.Enabled
+			err = store.SetFailureTelemetryEnabled(ctx, tenant, owner, enabled)
+		} else {
+			enabled, err = store.FailureTelemetryEnabled(ctx, tenant, owner)
+		}
+		if errors.Is(err, sql.ErrNoRows) {
+			return httpx.Error(e, http.StatusForbidden, ksapi.ErrCodeForbidden, "A connected kombify account is required", nil)
+		}
+		if err != nil {
+			return httpx.Error(e, http.StatusServiceUnavailable, ksapi.ErrCodeUnavailable, "Telemetry preference unavailable", nil)
+		}
+		return httpx.Success(e, http.StatusOK, map[string]bool{"enabled": enabled})
+	}
+	router.GET(path, handle)
+	router.PUT(path, handle)
+}
 
 // RegisterFailureSignatureRoutes exposes the tenant's own class A failure
 // occurrences grouped by signature (knowledge-search plan section 5.8). Every

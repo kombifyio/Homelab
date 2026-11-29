@@ -9,6 +9,7 @@ import (
 
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/kombifyio/homelab/pkg/db/tenantcontext"
+	"github.com/kombifyio/homelab/pkg/failureknowledge"
 )
 
 type PostgresStore struct {
@@ -16,6 +17,7 @@ type PostgresStore struct {
 	backupWorker         bool
 	serverEventProjector ServerEventProjector
 	serverEventCommitted ServerEventCommitObserver
+	failureTelemetry     *failureknowledge.Telemetry
 }
 
 // ServerEventProjector records product-local projections inside the same SQL
