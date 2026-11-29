@@ -110,6 +110,7 @@ type Orchestrator struct {
 	offlineServers           OfflineServerAuthority
 	offlineDisconnect        func(agentID string) error
 	applicationAuthorize     func(context.Context, string, string, string) error
+	useCaseInspectAuthorize  func(context.Context, string, string, string) error
 	connectorReadAuthorize   func(context.Context, string, string, string) error
 	managedStackKitInventory jobs.ManagedStackKitInventoryBuilder
 	terminalJobObservers     []TerminalJobObserver

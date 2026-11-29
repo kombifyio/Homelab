@@ -1165,6 +1165,7 @@ func StackKitLifecycleHandler(cfg StackKitLifecycleConfig) JobHandler {
 			job.mutateResult(func(result map[string]interface{}) { result[managedInventoryRefreshResultField] = inventoryRefresh })
 		}
 		expectedPlanHash := req.RestorePlanHash
+		var retainedBackupPlan bool
 		var checkpoint map[string]interface{}
 		var originalRecoveryRelease *agentpb.StackKitReleasePin
 		resumeActivation := false
@@ -1198,7 +1199,13 @@ func StackKitLifecycleHandler(cfg StackKitLifecycleConfig) JobHandler {
 			job.setStep("stackkit_plan_admission")
 			q.UpdateProgress(job.ID, 10, "Planning the exact StackKits generation before "+req.Operation)
 			var revision string
-			expectedPlanHash, revision, err = planStackKitLifecycleWithRevision(ctx, cfg.Sender, job.ID, req, *release)
+			expectedPlanHash, revision, err = planStackKitLifecycleWithRevision(ctx, cfg.Sender, job.ID, req, *release, true)
+			var refusal *StackKitLifecycleFailedError
+			if req.Operation == StackKitLifecycleBackupStatus && errors.As(err, &refusal) && refusal.Failure.ReasonCode == stackKitReasonPrivilegedRouteOwnerDecision {
+				if hash, observed := observeRetainedBackupPlan(ctx, cfg.Sender, job.ID, req, *release); observed {
+					expectedPlanHash, retainedBackupPlan, err = hash, true, nil
+				}
+			}
 			if err != nil {
 				return NewPermanentError(err)
 			}
@@ -1350,7 +1357,20 @@ func StackKitLifecycleHandler(cfg StackKitLifecycleConfig) JobHandler {
 			}
 			normalized["advanced_trust"] = binding
 		}
-		if evidence, evidenceErr := stackKitBackupEvidence(command, result); evidenceErr != nil {
+		evidence, evidenceErr := stackKitBackupEvidence(command, result)
+		if req.Operation == StackKitLifecycleBackupStatus {
+			commandResult, _ := normalized["command_result"].(map[string]interface{})
+			data, _ := commandResult["data"].(map[string]interface{})
+			_, hasWarning := data["warning"]
+			_, hasAppliedPlan := data["appliedPlanHash"]
+			if retainedBackupPlan || hasWarning || hasAppliedPlan {
+				evidence, evidenceErr = retainedStackKitBackupEvidence(command, result, expectedPlanHash)
+			}
+		}
+		if evidenceErr != nil {
+			if req.Operation == StackKitLifecycleBackupStatus {
+				normalized["success"] = false
+			}
 			if stackkitcommand.IsRestoreActivationOperation(command.Operation) {
 				normalized["success"] = false
 				normalized["backup"] = unresolvedRestoreActivation(req, expectedPlanHash, checkpoint)["backup"]
@@ -1518,28 +1538,49 @@ func sendStackKitLifecycleCommand(ctx context.Context, sender StackKitCommandSen
 }
 
 func planStackKitLifecycleApply(ctx context.Context, sender StackKitCommandSender, jobID string, req StackKitLifecycleRequest, release stackkitrelease.Release) (string, error) {
-	planHash, _, err := planStackKitLifecycleWithRevision(ctx, sender, jobID, req, release)
+	planHash, _, err := planStackKitLifecycleWithRevision(ctx, sender, jobID, req, release, false)
 	return planHash, err
+}
+
+func observeRetainedBackupPlan(ctx context.Context, sender StackKitCommandSender, jobID string, req StackKitLifecycleRequest, release stackkitrelease.Release) (string, bool) {
+	request := req
+	request.Operation, request.OwnerApproved = StackKitLifecyclePlan, false
+	request.sourceGenerationInspection = true
+	command, result, err := sendStackKitLifecycleCommand(ctx, sender, jobID+"-retained-backup-plan", request, release, "")
+	if err != nil || result == nil || !result.Success || result.CommandId != command.CommandId || !proto.Equal(result.Release, command.Release) {
+		return "", false
+	}
+	_, hash, err := stackkitcommand.ManagedSourceGenerationBackupPlan(result, req.StackKitInstanceID)
+	return hash, err == nil
 }
 
 // planStackKitLifecycleWithRevision plans like planStackKitLifecycleApply and
 // also returns the Agent's digest of the workspace StackSpec the plan ran
 // against: the revision a decision receipt for the following operation binds.
-func planStackKitLifecycleWithRevision(ctx context.Context, sender StackKitCommandSender, jobID string, req StackKitLifecycleRequest, release stackkitrelease.Release) (string, string, error) {
+// Only initial admission should report that the job has not run its operation.
+func planStackKitLifecycleWithRevision(ctx context.Context, sender StackKitCommandSender, jobID string, req StackKitLifecycleRequest, release stackkitrelease.Release, initialAdmission bool) (string, string, error) {
 	planRequest := req
 	planRequest.Operation = StackKitLifecyclePlan
 	planRequest.OwnerApproved = false
 	_, result, err := sendStackKitLifecycleCommand(ctx, sender, jobID+"-plan", planRequest, release, "")
+	if failure := typedStackKitFailureFromResult(result); err == nil && failure.ReasonCode == stackKitReasonPrivilegedRouteOwnerDecision {
+		return "", "", &StackKitLifecycleFailedError{Operation: req.Operation, Failure: failure}
+	}
 	if err != nil {
 		return "", "", fmt.Errorf("typed StackKits plan admission dispatch failed: %w", err)
 	}
 	if result == nil || !result.Success {
-		if failure := typedStackKitFailureFromResult(result); storedPlanNeedsRollout(failure.ReasonCode) {
-			// Typed, so the job records the reason, its rollout guidance and
-			// that nothing changed.
-			return "", "", &StackKitLifecycleFailedError{Operation: req.Operation, Failure: failure}
+		failure := typedStackKitFailureFromResult(result)
+		if !initialAdmission && !storedPlanNeedsRollout(failure.ReasonCode) {
+			return "", "", fmt.Errorf("typed StackKits plan admission failed")
 		}
-		return "", "", fmt.Errorf("typed StackKits plan admission failed")
+		if failure.ReasonCode == "" {
+			failure.ReasonCode = stackKitReasonPlanAdmissionFailed
+			if stackKitRuntimeConvergencePending(result) {
+				failure.ReasonCode = stackKitReasonRuntimeConvergencePending
+			}
+		}
+		return "", "", &StackKitLifecycleFailedError{Operation: req.Operation, Failure: failure, PlanAdmission: initialAdmission}
 	}
 	planHash, err := typedStackKitPlanHash(result)
 	if err != nil {
@@ -2144,6 +2185,20 @@ var stackKitSnapshotAnchorPattern = regexp.MustCompile(`^sha256:[a-f0-9]{64}$`)
 // stackKitBackupEvidence admits the snapshot or staged-restore identity of a
 // successful backup operation, so the caller can name the snapshot a later
 // staged restore reads. Other operations carry no backup evidence.
+func retainedStackKitBackupEvidence(command *agentpb.StackKitCommand, result *agentpb.StackKitResult, expectedPlanHash string) (map[string]interface{}, error) {
+	status, err := stackkitcommand.ParseBackupStatusEvidence(command, result)
+	if err != nil {
+		return nil, fmt.Errorf("admit StackKits backup status evidence: %w", err)
+	}
+	if expectedPlanHash == "" || status.AppliedPlanHash != expectedPlanHash {
+		return nil, errors.New("backup status did not observe the admitted retained Apply")
+	}
+	return map[string]interface{}{
+		"repository_ready": status.RepositoryReady, "snapshot": status.Snapshot, "staged_restore": status.StagedRestore,
+		"warning_reason_code": status.WarningReason, "applied_plan_hash": status.AppliedPlanHash,
+	}, nil
+}
+
 func stackKitBackupEvidence(command *agentpb.StackKitCommand, result *agentpb.StackKitResult) (map[string]interface{}, error) {
 	if command == nil || result == nil || !result.Success {
 		return nil, nil

@@ -323,6 +323,17 @@ func (s *PostgresStore) SyncJobSnapshot(ctx context.Context, syncReq SyncJobSnap
 	if err != nil {
 		return nil, err
 	}
+	if out.State == jobStateFailed || (out.State == jobStateCompleted && syncReq.RepairPlaybook != "") {
+		var code string
+		if syncReq.FailureOccurrence != nil {
+			code = syncReq.FailureOccurrence.ErrorCode
+		}
+		var duration time.Duration
+		if out.StartedAt != nil && out.CompletedAt != nil {
+			duration = out.CompletedAt.Sub(*out.StartedAt)
+		}
+		s.emitFailureTelemetry(ctx, tenantID, out.StackID, code, syncReq.StackKitVersion, syncReq.RepairPlaybook, out.State == jobStateCompleted, duration)
+	}
 	return out, nil
 }
 

@@ -10,17 +10,48 @@ type UserGuidance struct {
 	NextSteps []string `json:"next_steps"`
 }
 
-// GuidanceForCard returns the guidance of a failed backup check, or nil. The
-// check is the same for every kit, so the guidance names what is missing and
-// how to set it up per kit instead of assuming one.
+// GuidanceForCard explains a refusal, backup check failure or warning on a
+// retained backup observation. Otherwise it returns nil.
 func GuidanceForCard(card *GovernedCard) *UserGuidance {
-	if card == nil || card.Evidence == nil || card.Evidence.PrimitiveID != "check-backup" || card.Evidence.Status == "succeeded" {
+	if card == nil || card.Evidence == nil {
 		return nil
 	}
 	has := map[string]bool{}
 	for _, code := range card.Evidence.SummaryCodes {
 		has[code] = true
 	}
+	if has["backup-retained-privileged-route-owner-decision-required"] {
+		const warning = "These results describe the last verified Apply. The saved privileged access policy still needs the owner's decision; no route was changed."
+		if guidance := backupCheckGuidance(has); guidance != nil && card.Evidence.Status != "succeeded" {
+			guidance.Body += " " + warning
+			return guidance
+		}
+		return &UserGuidance{
+			Title:     "Backup status from the last verified Apply",
+			Body:      warning,
+			NextSteps: []string{"Do not treat this backup check as approval of remote administration."},
+		}
+	}
+	if card.Evidence.Status == "succeeded" {
+		return nil
+	}
+	if has["stackkit-privileged-route-owner-decision-required"] {
+		return &UserGuidance{
+			Title: "The owner needs to decide how to reach administration",
+			Body:  "The saved stack has a non-local privileged access policy without an explicit owner opt-in. StackKits cannot admit that specification.",
+			NextSteps: []string{
+				"The owner can choose local-only administration without opting in to remote access.",
+				"Keeping public administration requires explicit owner approval, enrolled-device authentication and owner step-up.",
+			},
+		}
+	}
+	if card.Evidence.PrimitiveID != "check-backup" {
+		return nil
+	}
+	return backupCheckGuidance(has)
+}
+
+func backupCheckGuidance(has map[string]bool) *UserGuidance {
 	switch {
 	case has["stackkit-backup-not-configured"]:
 		return &UserGuidance{

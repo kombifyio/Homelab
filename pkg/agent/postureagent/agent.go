@@ -34,6 +34,7 @@ import (
 	"github.com/kombifyio/homelab/pkg/guardbinding"
 	"github.com/kombifyio/homelab/pkg/guardexec"
 	"github.com/kombifyio/homelab/pkg/guardposture"
+	"github.com/kombifyio/homelab/pkg/stackkitcommand"
 )
 
 const (
@@ -365,6 +366,10 @@ func BackupReport(observation guardexec.Observation) *guardposture.BackupReport 
 	if observation.ExitCode == 0 {
 		if data, ok := unwrap(observation.Stdout, backupStatusCommand); ok {
 			var status struct {
+				AppliedPlanHash string `json:"appliedPlanHash"`
+				Warning         *struct {
+					ReasonCode string `json:"reasonCode"`
+				} `json:"warning"`
 				Ready   bool `json:"ready"`
 				History *struct {
 					Snapshot      receipt `json:"snapshot"`
@@ -372,8 +377,15 @@ func BackupReport(observation guardexec.Observation) *guardposture.BackupReport 
 				} `json:"history"`
 			}
 			if json.Unmarshal(data, &status) == nil && status.History != nil {
+				var reason string
+				if status.Warning != nil || status.AppliedPlanHash != "" {
+					if status.Warning == nil || !stackkitcommand.IsRetainedBackupStatus(status.Warning.ReasonCode, status.AppliedPlanHash) {
+						return &guardposture.BackupReport{Status: guardposture.ObservationFailed, ReasonCode: guardposture.ReasonObservationFailed}
+					}
+					reason = status.Warning.ReasonCode
+				}
 				return &guardposture.BackupReport{
-					Status: guardposture.ObservationObserved, Ready: status.Ready,
+					Status: guardposture.ObservationObserved, Ready: status.Ready, ReasonCode: reason,
 					SnapshotState: status.History.Snapshot.State, LastSnapshotAt: status.History.Snapshot.RecordedAt,
 					RestoreState: status.History.StagedRestore.State, LastRestoreAt: status.History.StagedRestore.RecordedAt,
 				}

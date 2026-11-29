@@ -4,11 +4,14 @@ import (
 	"encoding/json"
 	"fmt"
 	"reflect"
+	"regexp"
 	"sort"
 
 	"github.com/kombifyio/homelab/internal/stackkitrelease"
 	"github.com/kombifyio/homelab/pkg/stackkitcommand"
 )
+
+var configurationSecretReference = regexp.MustCompile(`^secret://[^[:space:]]+$`)
 
 type configurationProfileView struct {
 	Current string   `json:"current,omitempty"`
@@ -21,6 +24,23 @@ type configurationSettingView struct {
 	Current any    `json:"current,omitempty"`
 	Options []any  `json:"options,omitempty"`
 }
+
+func configurationSettingMatchesType(settingType string, value any) bool {
+	switch settingType {
+	case "string":
+		_, valid := value.(string)
+		return valid
+	case "boolean":
+		_, valid := value.(bool)
+		return valid
+	case "number":
+		_, valid := value.(float64)
+		return valid
+	default:
+		return false
+	}
+}
+
 type configurationSecretView struct {
 	Key     string   `json:"key"`
 	Current string   `json:"current,omitempty"`
@@ -135,13 +155,19 @@ func configurationView(catalog stackkitrelease.UseCaseCatalog, stackID string, s
 				if setting.Type != "string" && setting.Type != "number" && setting.Type != "boolean" {
 					continue
 				}
-				item.Settings = append(item.Settings, configurationSettingView{Key: setting.Key, Type: setting.Type, Label: setting.Label, Current: settings[setting.Key], Options: setting.Options})
+				value := settings[setting.Key]
+				if !configurationSettingMatchesType(setting.Type, value) {
+					value = nil
+				}
+				item.Settings = append(item.Settings, configurationSettingView{Key: setting.Key, Type: setting.Type, Label: setting.Label, Current: value, Options: setting.Options})
 			}
 			for _, key := range descriptor.SecretRefs {
 				current, _ := refs[key].(string)
 				options := []string{}
-				if current != "" {
+				if len(current) <= 512 && configurationSecretReference.MatchString(current) {
 					options = append(options, current)
+				} else {
+					current = ""
 				}
 				item.SecretRefs = append(item.SecretRefs, configurationSecretView{Key: key, Current: current, Options: options})
 			}
@@ -199,16 +225,7 @@ func validateCatalogConfiguration(configuration stackkitcommand.UseCaseConfigura
 				continue
 			}
 			found = true
-			valid := false
-			switch field.Type {
-			case "string":
-				_, valid = value.(string)
-			case "boolean":
-				_, valid = value.(bool)
-			case "number":
-				_, valid = value.(float64)
-			}
-			if !valid {
+			if !configurationSettingMatchesType(field.Type, value) {
 				return fmt.Errorf("public setting differs from the native catalog type")
 			}
 			if len(field.Options) > 0 {

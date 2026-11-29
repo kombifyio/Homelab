@@ -275,6 +275,15 @@ func RegisterServiceRuntimeRoutes(r *httpx.Router, cfg ServiceRuntimeRouteConfig
 			return authorizeOwnerServerOperate(ctx, cfg.Policy, cfg.Servers, inventoryScope{tenantID: tenantID, ownerID: ownerID}, serverID)
 		})
 	}
+	if configurable, ok := cfg.Orchestrator.(interface {
+		ConfigureUseCaseInspectionAuthorization(func(context.Context, string, string, string) error)
+	}); ok && cfg.Policy != nil {
+		inventory := &inventoryApplication{policy: cfg.Policy}
+		configurable.ConfigureUseCaseInspectionAuthorization(func(ctx context.Context, tenantID, ownerID, serverID string) error {
+			_, err := inventory.authorize(ctx, inventoryScope{tenantID: tenantID, ownerID: ownerID}, InventoryActionRead, controlplane.InventoryReadTargetServer, serverID)
+			return err
+		})
+	}
 	h.applicationAdmission = cfg.ApplicationAdmission
 	if h.applicationAdmission == nil {
 		h.applicationAdmission = jobs.ApplicationAdoptionRelease

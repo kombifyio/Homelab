@@ -184,6 +184,15 @@ func stackKitLifecycleFailureOutcome(job *Job, failed *StackKitLifecycleFailedEr
 	extra["stackkit_operation"] = failed.Operation
 	extra["stackkit_reason_code"] = failed.Failure.ReasonCode
 	decision := jobFailedOutcome(job, failed.Failure.ReasonCode, false, extra)
+	if failed.PlanAdmission {
+		decision.UserGuidance.Title = "StackKits could not admit the plan"
+		decision.UserGuidance.Body = "StackKits stopped during plan admission and did not run the requested operation. Use the reason code and job ID when contacting support."
+		if failed.Failure.ReasonCode == stackKitReasonRuntimeConvergencePending {
+			decision.UserGuidance.Title = "The Guard is still preparing StackKits"
+			decision.UserGuidance.Body = "The Guard reported that its StackKits runtime was not ready. Wait for the server's StackKits runtime to become ready. The requested operation did not start."
+			decision.UserGuidance.NextSteps = append([]outcome.Step{{ID: "wait-for-stackkits", Label: "Wait for the StackKits runtime to become ready", Kind: "note"}}, decision.UserGuidance.NextSteps...)
+		}
+	}
 	if failed.Failure.ReasonCode == StackKitReasonUpgradeKitUnsupported {
 		decision.UserGuidance = &outcome.Guidance{
 			Title: "This StackKit cannot be upgraded in place yet",
@@ -206,16 +215,44 @@ func stackKitLifecycleFailureOutcome(job *Job, failed *StackKitLifecycleFailedEr
 			},
 		}
 	}
+	if failed.Failure.ReasonCode == stackKitReasonPrivilegedRouteOwnerDecision {
+		body := "A privileged access policy is not local-only and has no explicit owner opt-in. StackKits cannot admit this specification."
+		if refs := failed.Failure.AccessPolicyRefs; len(refs) > 0 {
+			body += " Affected access policies: " + strings.Join(refs, ", ") + "."
+		}
+		decision.UserGuidance = &outcome.Guidance{
+			Title: "The owner needs to decide how to reach administration",
+			Body:  body,
+			NextSteps: []outcome.Step{
+				{ID: "choose-local-administration", Label: "Choose local-only administration", Kind: "note"},
+				{ID: "choose-public-administration", Label: "Keep public administration only with explicit owner approval, enrolled-device authentication and owner step-up", Kind: "note"},
+				{ID: "open-support", Label: "Contact support if there is no available way to change the access policy", Kind: "handoff"},
+			},
+		}
+	}
 	return decision
 }
 
 func jobAvailableOutcome(job *Job) outcome.Decision {
 	identity := jobOutcomeIdentityOf(job)
-	return outcome.Decision{
+	decision := outcome.Decision{
 		Status: outcome.StatusAvailable, Capability: jobOutcomeCapability(identity.Type),
 		ProviderID: identity.ProviderID, Retryable: false, RequestID: identity.RequestID,
 		SupportContext: identity.supportContext(nil),
 	}
+	job.mu.RLock()
+	operation, _ := job.Result["operation"].(string)
+	backup, _ := job.Result["backup"].(map[string]interface{})
+	warning, _ := backup["warning_reason_code"].(string)
+	job.mu.RUnlock()
+	if operation == StackKitLifecycleBackupStatus && warning == stackKitReasonPrivilegedRouteOwnerDecision {
+		decision.UserGuidance = &outcome.Guidance{
+			Title:     "Backup status from the last verified Apply",
+			Body:      "The saved privileged access policy still needs the owner's decision. No route was changed.",
+			NextSteps: []outcome.Step{{ID: "review-backup-status", Label: "Review the snapshot and staged-restore receipt states in this result", Kind: "note"}},
+		}
+	}
+	return decision
 }
 
 func pendingJobGuidance(reasonCode string) (string, string, outcome.Step) {

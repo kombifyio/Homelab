@@ -9,9 +9,9 @@ import (
 	"github.com/kombifyio/homelab/pkg/stackkitcommand"
 )
 
-// AuthorUseCaseConfiguration resolves an installed workload to its already
+// useCaseAuthoringRequest resolves an installed workload to its already
 // approved physical Guard. The compiler cannot select or provision a target.
-func (o *Orchestrator) useCaseAuthoringRequest(ctx context.Context, tenantID, ownerID, stackID, workloadRef string) (jobs.StackKitLifecycleRequest, error) {
+func (o *Orchestrator) useCaseAuthoringRequest(ctx context.Context, tenantID, ownerID, stackID, workloadRef string, authorize func(context.Context, string, string, string) error) (jobs.StackKitLifecycleRequest, error) {
 	var empty jobs.StackKitLifecycleRequest
 	if o == nil || o.StackKitCommander() == nil {
 		return empty, ErrStackKitLifecycleUnavailable
@@ -90,15 +90,39 @@ func (o *Orchestrator) useCaseAuthoringRequest(ctx context.Context, tenantID, ow
 	if selected == nil {
 		return empty, ErrStackKitLifecycleUnavailable
 	}
-	if err := o.authorizeApplicationOperation(ctx, tenantID, ownerID, serverID); err != nil {
+	if err := authorize(ctx, tenantID, ownerID, serverID); err != nil {
 		return empty, err
 	}
 	request := jobs.ApplyStackKitRolloutDefaults(jobs.StackKitLifecycleRequest{TenantID: tenantID, OwnerID: ownerID, StackID: stackID, StackKitInstanceID: stack.stackKitInstanceID, AgentID: selected.AgentID, NodeID: selected.NodeID, NodeRef: targetRefs[0]}, stackKitRolloutBinding(stack), stackKitCatalogRef(stack))
 	return request, nil
 }
 
+func (o *Orchestrator) ConfigureUseCaseInspectionAuthorization(authorize func(context.Context, string, string, string) error) {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	o.useCaseInspectAuthorize = authorize
+}
+
+func (o *Orchestrator) InspectUseCaseConfiguration(ctx context.Context, tenantID, ownerID, stackID, workloadRef, moduleRef string) (stackkitcommand.UseCaseConfigurationEvidence, error) {
+	if o == nil {
+		return stackkitcommand.UseCaseConfigurationEvidence{}, ErrStackKitLifecycleUnavailable
+	}
+	o.mu.RLock()
+	authorize := o.useCaseInspectAuthorize
+	o.mu.RUnlock()
+	if authorize == nil {
+		return stackkitcommand.UseCaseConfigurationEvidence{}, ErrStackKitLifecycleUnavailable
+	}
+	request, err := o.useCaseAuthoringRequest(ctx, tenantID, ownerID, stackID, workloadRef, authorize)
+	if err != nil {
+		return stackkitcommand.UseCaseConfigurationEvidence{}, err
+	}
+	inspection := stackkitcommand.UseCaseConfiguration{WorkloadSlug: workloadRef, ModuleRef: moduleRef}
+	return jobs.AuthorUseCaseConfiguration(ctx, o.StackKitCommander(), request, inspection)
+}
+
 func (o *Orchestrator) AuthorUseCaseConfiguration(ctx context.Context, tenantID, ownerID, stackID string, configuration stackkitcommand.UseCaseConfiguration) (stackkitcommand.UseCaseConfigurationEvidence, error) {
-	request, err := o.useCaseAuthoringRequest(ctx, tenantID, ownerID, stackID, configuration.WorkloadSlug)
+	request, err := o.useCaseAuthoringRequest(ctx, tenantID, ownerID, stackID, configuration.WorkloadSlug, o.authorizeApplicationOperation)
 	if err != nil {
 		return stackkitcommand.UseCaseConfigurationEvidence{}, err
 	}
@@ -109,7 +133,7 @@ func (o *Orchestrator) AuthorUseCaseRemoval(ctx context.Context, tenantID, owner
 	if err := removal.Validate(); err != nil {
 		return stackkitcommand.UseCaseRemovalEvidence{}, err
 	}
-	request, err := o.useCaseAuthoringRequest(ctx, tenantID, ownerID, stackID, removal.WorkloadRefs()[0])
+	request, err := o.useCaseAuthoringRequest(ctx, tenantID, ownerID, stackID, removal.WorkloadRefs()[0], o.authorizeApplicationOperation)
 	if err != nil {
 		return stackkitcommand.UseCaseRemovalEvidence{}, err
 	}

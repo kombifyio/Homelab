@@ -139,6 +139,9 @@ func (h serverRuntimeHandlers) appliedState(e *httpx.Event) error {
 	}
 	release := row.Release
 	response.Release = &release
+	if release.Edition == "public" || release.Edition == "private" {
+		response.Edition, response.EditionStatus = &release.Edition, "recorded"
+	}
 	response.PlanHash, response.ApplyResultHash = row.PlanHash, row.ApplyResultHash
 	response.AppliedAt, response.VerifiedAt, response.CheckedAt = row.AppliedAt, row.VerifiedAt, row.CheckedAt
 	evidence := row.VerifiedAt
@@ -166,7 +169,7 @@ func (h serverRuntimeHandlers) appliedState(e *httpx.Event) error {
 		response = serverAppliedStateResponse{
 			SchemaVersion: response.SchemaVersion, ServerID: response.ServerID, KitDeploymentID: response.KitDeploymentID,
 			NodeRef: response.NodeRef, Status: appliedStateUnverified, ReasonCode: "lifecycle_change_unrecorded",
-			ApplyGeneration: response.ApplyGeneration, RecordedAt: response.RecordedAt, Edition: response.Edition, EditionStatus: response.EditionStatus,
+			ApplyGeneration: response.ApplyGeneration, RecordedAt: response.RecordedAt, EditionStatus: "not_recorded",
 			ChangingJobID: changeID, Source: response.Source, Workloads: []controlplane.AppliedWorkload{}, ReadAt: response.ReadAt,
 		}
 	case response.ExpiresAt == nil || !now.Before(*response.ExpiresAt):

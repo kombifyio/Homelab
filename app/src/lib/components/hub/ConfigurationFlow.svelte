@@ -612,6 +612,7 @@
       appCommit,
       retryable: details.retryable,
       reasonCode: details.reasonCode ?? undefined,
+      incidentEnvelope: parsed.outcome?.incidentEnvelope,
       providerId: details.providerId ?? undefined,
       capability: details.capability ?? undefined,
       missingFeatures: details.missingFeatures,

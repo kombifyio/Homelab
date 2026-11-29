@@ -306,6 +306,8 @@ type SyncJobSnapshotRequest struct {
 	// FailureOccurrence is recorded once, when this snapshot moves the job
 	// to failed (migration 171). Stores without that table ignore it.
 	FailureOccurrence *failureknowledge.Occurrence
+	RepairPlaybook    string
+	StackKitVersion   string
 }
 
 // RestoreActivationAdmissionResultKey binds the original node, plan, staged

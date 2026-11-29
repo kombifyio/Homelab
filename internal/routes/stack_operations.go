@@ -215,6 +215,8 @@ type stackLatestFailure struct {
 	Error                string         `json:"error,omitempty"`
 	Reason               string         `json:"reason,omitempty"`
 	ServerID             string         `json:"server_id,omitempty"`
+	SignatureID          string         `json:"signature_id,omitempty"`
+	PlaybookRef          string         `json:"playbook_ref,omitempty"`
 	AgentID              string         `json:"agent_id,omitempty"`
 	LeaseID              string         `json:"lease_id,omitempty"`
 	RuntimeIP            string         `json:"runtime_ip,omitempty"`
@@ -1324,6 +1326,8 @@ func stackLatestFailureFromJob(job controlplane.Job) *stackLatestFailure {
 		Message:              job.Message,
 		Error:                job.Error,
 		ServerID:             target.serverID,
+		SignatureID:          stringFromAnyMap(result, "signature_id"),
+		PlaybookRef:          stringFromAnyMap(result, "playbook_ref"),
 		AgentID:              target.agentID,
 		LeaseID:              firstNonEmptyString(stringFromAnyMap(result, "lease_id"), stringFromAnyMap(result, "runtime_lease_id")),
 		RuntimeIP:            firstNonEmptyString(stringFromAnyMap(result, "runtime_public_ip"), stringFromAnyMap(result, "public_ip")),

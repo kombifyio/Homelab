@@ -21,6 +21,7 @@
   import { NotificationPreferences } from "#lib/components/open-core/index.js";
   import CompanionSettingsPanel from "#lib/components/settings/CompanionSettingsPanel.svelte";
   import AiProviderSettingsPanel from "#lib/components/settings/AiProviderSettingsPanel.svelte";
+  import FailureTelemetrySettingsRow from "#lib/components/settings/FailureTelemetrySettingsRow.svelte";
   import { hasLocalAiBridge } from "#lib/client/local-ai-bridge.js";
   import { features } from "#lib/stores/features.js";
   import {
@@ -475,6 +476,11 @@
           data-testid="settings-credits-link"
         >{tr("ui.services.open")}</a>
       </SettingsRow>
+      {#if authStore.deploymentMode === "saas" && authStore.isAuthenticated && authStore.currentUser?.sub.startsWith("auth0|")}
+        {#key JSON.stringify([authStore.currentUser.sub, authStore.currentUser.tenantId, authStore.currentUser.orgId])}
+          <FailureTelemetrySettingsRow />
+        {/key}
+      {/if}
     </SettingsSection>
 
     <SettingsSection id="keyboard" title={tr("shortcuts.settingsTitle")}>

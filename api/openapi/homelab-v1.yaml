@@ -2421,7 +2421,8 @@ paths:
         and its state, as the last verified Apply of this server's node
         recorded them (a completed rollout or typed Apply whose pinned
         StackKits result carries the verified Apply summary, or an online
-        Verify by the release recorded for the node), bound to the server that
+        Verify by the release recorded for the node, including the Verify
+        dispatched after use-case configuration or removal), bound to the server that
         held the node then. It
         never reads the saved spec: what was asked for is the configuration
         view, not this read. Only `status` `current` may be relied on.
@@ -2444,8 +2445,9 @@ paths:
         stale. A workload names `use_case` and `alternative` only when the
         use-case catalog of the same release resolves its applied modules
         (`resolution` `catalog`); otherwise `resolution` says why. `edition`
-        is null with `edition_status` `not_recorded`: no release record names
-        it today, and it is never inferred. The response holds no address,
+        is `public` or `private` with `edition_status` `recorded` only when the
+        exact applied release records its edition. Otherwise `edition` is null
+        with `edition_status` `not_recorded`; it is never inferred. The response holds no address,
         credential, token or other server's data and is private and
         uncached.
       parameters:
@@ -8309,6 +8311,64 @@ paths:
         "409": { $ref: "#/components/responses/Conflict" }
         "503": { $ref: "#/components/responses/ServiceUnavailable" }
 
+  /api/v1/stacks/{id}/use-cases/configuration:
+    get:
+      operationId: getUseCaseConfiguration
+      tags: [Stacks]
+      summary: Get the installed use-case configuration of one owned StackKit deployment
+      description: >-
+        Read this view before configuring or removing an installed use case. Pass
+        the owned stack's `kit_deployment_id` as `stack_id`. Returns the pinned
+        release, installed workloads, their options and eligibility, and the
+        native `expected_spec_hash` required by both writes when the baseline can
+        be inspected. If the hash is absent, do not write. Only public settings
+        and opaque secret references are shown, never secret values. This call
+        does not change configuration or start a rollout.
+      x-kombify-cli: { command: "stacks use-cases configuration", args: [stack_id] }
+      x-kombify-mcp:
+        title: Get installed use-case configuration
+        toolName: get_use_case_configuration
+        requiredCapability: homelab.inventory.read
+        annotations: { readOnlyHint: true, idempotentHint: true, destructiveHint: false, openWorldHint: false }
+      parameters:
+        - $ref: "#/components/parameters/stackId"
+      responses:
+        "200":
+          description: Catalog-bound configuration and, when inspected, its native baseline hash
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data:
+                    type: object
+                    required: [kit_deployment_id, release_version, retained_removal_available, use_cases]
+                    properties:
+                      kit_deployment_id: { type: string }
+                      release_version: { type: string }
+                      retained_removal_available: { type: boolean }
+                      expected_spec_hash: { type: string, pattern: "^sha256:[0-9a-f]{64}$" }
+                      use_cases:
+                        type: array
+                        items:
+                          type: object
+                          required: [id, name, workloads]
+                          properties:
+                            id: { type: string }
+                            name: { type: string }
+                            workloads:
+                              type: array
+                              items:
+                                $ref: "#/components/schemas/InstalledUseCaseWorkloadConfiguration"
+                  meta: { $ref: "#/components/schemas/ResponseMeta" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "409": { $ref: "#/components/responses/Conflict" }
+        "503": { $ref: "#/components/responses/ServiceUnavailable" }
+
   /api/v1/stacks/{id}/use-cases/{workload}/configure:
     post:
       operationId: configureUseCase
@@ -12948,7 +13008,8 @@ components:
             evidence_expired, lifecycle_change_unrecorded,
             applied_state_of_other_server, server_unbound_at_apply,
             applied_state_not_provisioned, or the record's own reason
-            (lifecycle_change_unverified, rollout_not_verified,
+            (lifecycle_change_unverified, lifecycle_change_verification_unavailable,
+            rollout_not_verified,
             rollout_degraded, kit_deployment_removed, drift_detected,
             workloads_relocated_into, not_in_verified_rollout).
         apply_generation:
@@ -13447,6 +13508,57 @@ components:
         currentJob: { type: object, additionalProperties: true }
         runtimeLifecycle: { type: object, additionalProperties: true }
         latestFailure: { type: object, additionalProperties: true }
+
+    InstalledUseCaseConfigurationProfile:
+      type: object
+      required: [options]
+      properties:
+        current: { type: string }
+        options: { type: array, items: { type: string } }
+
+    InstalledUseCasePublicSettingValue:
+      type: [string, boolean, number]
+
+    InstalledUseCaseWorkloadConfiguration:
+      type: object
+      required: [workload_ref, alternative, module_ref, profiles, settings, secret_refs, eligible, removal_eligible]
+      properties:
+        workload_ref: { type: string }
+        alternative: { type: string }
+        module_ref: { type: string }
+        profiles:
+          type: object
+          required: [compute, storage, accelerator]
+          properties:
+            compute: { $ref: "#/components/schemas/InstalledUseCaseConfigurationProfile" }
+            storage: { $ref: "#/components/schemas/InstalledUseCaseConfigurationProfile" }
+            accelerator: { $ref: "#/components/schemas/InstalledUseCaseConfigurationProfile" }
+        settings:
+          type: array
+          items:
+            type: object
+            required: [key, type, label]
+            properties:
+              key: { type: string }
+              type: { type: string, enum: [string, boolean, number] }
+              label: { type: string }
+              current: { $ref: "#/components/schemas/InstalledUseCasePublicSettingValue" }
+              options:
+                type: array
+                items: { $ref: "#/components/schemas/InstalledUseCasePublicSettingValue" }
+        secret_refs:
+          type: array
+          description: Existing opaque reference options, never secret values.
+          items:
+            type: object
+            required: [key, options]
+            properties:
+              key: { type: string }
+              current: { type: string, pattern: '^secret://\S+$', maxLength: 512 }
+              options: { type: array, items: { type: string, pattern: '^secret://\S+$', maxLength: 512 } }
+        eligible: { type: boolean }
+        removal_eligible: { type: boolean }
+        reason_code: { type: string }
 
     StackOperationsEnvelope:
       type: object

@@ -29,10 +29,12 @@ const (
 
 // ReleaseNotes are the StackKits release notes up to the pinned release.
 type ReleaseNotes struct {
-	SchemaVersion string        `json:"schemaVersion"`
-	Version       string        `json:"version"`
-	ChangelogURL  string        `json:"changelogUrl"`
-	Releases      []ReleaseNote `json:"releases"`
+	SchemaVersion      string        `json:"schemaVersion"`
+	Version            string        `json:"version"`
+	ChangelogURL       string        `json:"changelogUrl"`
+	Releases           []ReleaseNote `json:"releases"`
+	Edition            string        `json:"edition,omitempty"`
+	ReleaseIndexSHA256 string        `json:"releaseIndexSha256,omitempty"`
 }
 
 // ReleaseNote is one released `## <version>` section of CHANGELOG.md.
@@ -62,6 +64,14 @@ func PinnedReleaseNotes() (ReleaseNotes, error) {
 		releaseNotes, releaseNotesErr = parseReleaseNotes(pinnedReleaseNotes)
 	})
 	return releaseNotes, releaseNotesErr
+}
+
+func PinnedRuntimeEdition(version, indexSHA256 string) string {
+	notes, err := PinnedReleaseNotes()
+	if err != nil || notes.Edition != "public" || notes.Version != version || indexSHA256 == "" || notes.ReleaseIndexSHA256 != indexSHA256 {
+		return ""
+	}
+	return notes.Edition
 }
 
 func parseReleaseNotes(raw []byte) (ReleaseNotes, error) {

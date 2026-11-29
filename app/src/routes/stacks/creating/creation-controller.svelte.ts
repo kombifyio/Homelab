@@ -1805,15 +1805,7 @@ function failureErrorText(task: Task): string {
 // The failure as the user sees it, handed to the Companion: a failure that
 // never reached the backend has no job its tools could read.
 function askCompanionAboutFailure() {
-  const task = failedTask;
-  if (!task) return;
-  askCompanionWith(
-    tr("ui.stacksCreatingCreationFailure.askCompanionPrompt", {
-      operation: creationHeaderLabel,
-      step: task.label,
-      error: failureErrorText(task),
-    }),
-  );
+  if (failedTask) askCompanionWith(tr("ui.aiHandover.diagnosePrompt"));
 }
 
 // The same failure for the host's Companion when this page is embedded in
@@ -1837,6 +1829,7 @@ let failureHandoverContext = $derived.by<ErrorAiHandoverContext | null>(() => {
     retryable: jobRetryable,
     reasonCode: operation.reasonCodes?.[0],
     operation,
+    incidentEnvelope: operationRefs.incidentEnvelope,
   });
 });
 
