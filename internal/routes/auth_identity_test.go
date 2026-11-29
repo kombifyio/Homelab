@@ -10,11 +10,14 @@ import (
 	"testing"
 	"time"
 
+	"github.com/kombifyio/homelab/internal/gocommon/edgeauth"
+	"github.com/kombifyio/homelab/internal/gocommon/edgeauth/edgeauthtest"
 	"github.com/kombifyio/homelab/internal/gocommon/identity"
 	"github.com/kombifyio/homelab/internal/gocommon/servicecall"
 	"github.com/kombifyio/homelab/internal/gocommon/tenantdb"
 	"github.com/kombifyio/homelab/internal/providercontrol"
 	"github.com/kombifyio/homelab/internal/routes/tenantguard"
+	"github.com/kombifyio/homelab/pkg/features"
 	"github.com/kombifyio/homelab/pkg/httpx"
 )
 
@@ -297,5 +300,130 @@ func TestSupportReplacementRoutesEnforceEd25519StaffAuthAndTargetPinning(t *test
 	runBody := []byte(`{"tenantId":"tenant-1","replacementId":"sr-1","idempotencyKey":"run-1"}`)
 	if got := callSigned(SupportReplacementStaffCaller, opsPriv, SupportReplacementOperateScope, http.MethodPost, SupportReplacementRunPath, runBody).Code; got != http.StatusAccepted {
 		t.Fatalf("valid staff run = %d, want 202", got)
+	}
+}
+
+func TestPilotLogRouteRequiresSignedFeatureFlag(t *testing.T) {
+	h := &serviceRuntimeHandlers{}
+	now := time.Now().UTC()
+	const (
+		edgeSecret  = "test-edge-secret-for-pilot-log-auth"
+		flagsSecret = "test-flags-secret-for-pilot-log-auth"
+	)
+
+	makeVerifiedFlags := func(subjectID, tenantID string, granted bool) edgeauth.FlagSet {
+		t.Helper()
+		signedPath := "/api/v1/registry/services/svc-1/pilot-log"
+		r := httptest.NewRequest(http.MethodPost, "https://homelab.internal"+signedPath, nil)
+		ts := fmt.Sprintf("%d", now.Truncate(time.Second).Unix())
+		r.Header.Set(edgeauth.HeaderEdgeAuth, edgeauth.EdgeAuthValueJWT)
+		r.Header.Set(edgeauth.HeaderEdgeService, "homelab")
+		r.Header.Set(edgeauth.HeaderPublicPrefix, "/v1/homelab")
+		r.Header.Set(edgeauth.HeaderUserID, subjectID)
+		r.Header.Set(edgeauth.HeaderOrgID, tenantID)
+		r.Header.Set(edgeauth.HeaderRequestID, "req-pilot-1")
+		r.Header.Set(edgeauth.HeaderEdgeKeyID, "edge-primary")
+		r.Header.Set(edgeauth.HeaderEdgeTimestamp, ts)
+		r.Header.Set(edgeauth.HeaderEdgeNonce, "nonce-pilot-1")
+		r.Header.Set(edgeauth.HeaderEdgeSignedPath, signedPath)
+		edgeauthtest.Sign(t, r, edgeauthtest.Config{Version: "v2", Secret: edgeSecret, KeyID: "edge-primary", At: now.Truncate(time.Second), Nonce: "nonce-pilot-1"})
+		edgeSig := r.Header.Get(edgeauth.HeaderEdgeSignature)
+		headers, err := edgeauth.SignDecisionHeaders(edgeauth.DecisionSignInput{
+			Secret:        flagsSecret,
+			KeyID:         "flags-primary",
+			Method:        r.Method,
+			SignedPath:    signedPath,
+			Audience:      "homelab",
+			PublicPrefix:  "/v1/homelab",
+			SubjectID:     subjectID,
+			TenantID:      tenantID,
+			RequestID:     "req-pilot-1",
+			EdgeKeyID:     "edge-primary",
+			EdgeTimestamp: ts,
+			EdgeNonce:     "nonce-pilot-1",
+			EdgeSignature: edgeSig,
+			Flags:         map[string]bool{features.PilotLogSeed: granted},
+		})
+		if err != nil {
+			t.Fatalf("sign decision headers: %v", err)
+		}
+		for header, values := range headers {
+			for _, value := range values {
+				r.Header.Set(header, value)
+			}
+		}
+		decisions, err := edgeauth.VerifyDecisionHeaders(r, edgeauth.DecisionVerifyConfig{
+			PrimarySecret:        flagsSecret,
+			PrimaryKeyID:         "flags-primary",
+			ExpectedAudience:     "homelab",
+			ExpectedPublicPrefix: "/v1/homelab",
+			SignatureWindow:      5 * time.Minute,
+			Now:                  func() time.Time { return now.Truncate(time.Second) },
+			IdentityConfig: edgeauth.Config{
+				EdgeAuthSecret:  edgeSecret,
+				EdgeAuthKeyID:   "edge-primary",
+				SignatureWindow: 5 * time.Minute,
+			},
+		})
+		if err != nil {
+			t.Fatalf("verify decision headers: %v", err)
+		}
+		return decisions
+	}
+
+	call := func(ctx context.Context) *httptest.ResponseRecorder {
+		rec := httptest.NewRecorder()
+		req := httptest.NewRequest(http.MethodPost, "/api/v1/registry/services/svc-1/pilot-log", bytes.NewReader([]byte(`{"action":"clear","expected_inventory_revision":1}`)))
+		req.SetPathValue("serviceId", "svc-1")
+		req.Header.Set("Idempotency-Key", "pilot-auth-test-1")
+		req = req.WithContext(ctx)
+		_ = h.pilotLog(&httpx.Event{Request: req, Response: rec})
+		return rec
+	}
+
+	if got := call(context.Background()).Code; got != http.StatusUnauthorized {
+		t.Fatalf("unauthenticated status = %d, want 401", got)
+	}
+
+	// Staff/admin roles without the targeted flag must still be refused.
+	adminCtx := identity.NewContext(context.Background(), &identity.Identity{
+		UserID: "user-admin", OrgID: "tenant-1", Roles: []string{"super_admin", "admin"},
+	})
+	if got := call(adminCtx).Code; got != http.StatusForbidden {
+		t.Fatalf("staff/admin without flag status = %d, want 403", got)
+	}
+
+	// Unsigned flag set in context must fail closed.
+	unsignedCtx := edgeauth.FlagsToContext(adminCtx, edgeauth.FlagSet{Flags: map[string]bool{features.PilotLogSeed: true}})
+	if got := call(unsignedCtx).Code; got != http.StatusForbidden {
+		t.Fatalf("unsigned flag status = %d, want 403", got)
+	}
+
+	// Signed decision bound to a different subject must fail closed.
+	wrongSubCtx := edgeauth.FlagsToContext(adminCtx, makeVerifiedFlags("other-user", "tenant-1", true))
+	if got := call(wrongSubCtx).Code; got != http.StatusForbidden {
+		t.Fatalf("wrong subject flag status = %d, want 403", got)
+	}
+
+	// Signed decision bound to a different tenant must fail closed.
+	wrongTenantCtx := edgeauth.FlagsToContext(adminCtx, makeVerifiedFlags("user-admin", "other-tenant", true))
+	if got := call(wrongTenantCtx).Code; got != http.StatusForbidden {
+		t.Fatalf("wrong tenant flag status = %d, want 403", got)
+	}
+
+	// Signed decision with flag=false must fail closed.
+	falseCtx := edgeauth.FlagsToContext(adminCtx, makeVerifiedFlags("user-admin", "tenant-1", false))
+	if got := call(falseCtx).Code; got != http.StatusForbidden {
+		t.Fatalf("flag=false status = %d, want 403", got)
+	}
+
+	// Signed decision with flag=true for a non-staff test identity passes the
+	// feature gate (reaches service-control availability check -> 503 on nil orch).
+	testUserCtx := identity.NewContext(context.Background(), &identity.Identity{
+		UserID: "test-ril-pro-user", OrgID: "tenant-test", Roles: []string{"user"},
+	})
+	grantedCtx := edgeauth.FlagsToContext(testUserCtx, makeVerifiedFlags("test-ril-pro-user", "tenant-test", true))
+	if got := call(grantedCtx).Code; got != http.StatusServiceUnavailable {
+		t.Fatalf("granted non-staff test identity status = %d, want 503 (past feature gate)", got)
 	}
 }

@@ -38,7 +38,10 @@ func (h crudRouteHandlers) retryStackRollout(e *httpx.Event) error {
 	}
 	req.SourceJobID = strings.TrimSpace(req.SourceJobID)
 	req.LeaseID = strings.TrimSpace(req.LeaseID)
-	if req.SourceJobID == "" || req.LeaseID == "" {
+	// Without a failed deploy job only the owner's exact privileged route
+	// settlement may start a rollout; the orchestrator refuses any other
+	// candidate without source_job_id.
+	if (req.SourceJobID == "" && len(req.CandidateSpec) == 0) || req.LeaseID == "" {
 		return httpx.Error(e, http.StatusBadRequest, ksapi.ErrCodeBadRequest, "source_job_id and lease_id are required", map[string]any{
 			detailsKeyReasonCode: "rollout_retry_target_required",
 		})
@@ -50,6 +53,21 @@ func (h crudRouteHandlers) retryStackRollout(e *httpx.Event) error {
 			return httpx.Error(e, http.StatusBadRequest, ksapi.ErrCodeBadRequest, "current_spec_hash must be a normalized SHA-256 binding", map[string]any{
 				detailsKeyReasonCode: "invalid_rollout_retry_current_spec_hash",
 			})
+		}
+	}
+	committed, _ := stackSpecMapFromValue(stack.Config[stackConfigKeySpecV2])
+	switch {
+	case orchestrator.ApprovedPrivilegedRouteSettlement(stack.Config, req.CandidateSpec):
+		settled := req.CandidateSpec
+		if len(settled) == 0 {
+			settled = committed
+		}
+		if decisionErr := h.admitApprovedPrivilegedRouteSettlementReplay(e, settled); decisionErr != nil {
+			return decisionErr
+		}
+	case len(req.CandidateSpec) > 0:
+		if decisionErr := h.admitPrivilegedRouteDecision(e, committed, req.CandidateSpec); decisionErr != nil {
+			return decisionErr
 		}
 	}
 	var ownerSpecAccess ownerSpecBootstrapAccess

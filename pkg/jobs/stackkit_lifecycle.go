@@ -31,20 +31,22 @@ const (
 	StackKitLifecyclePlan          = "plan"
 	// Internal to admitted managed Generate. It is not an operator lifecycle
 	// input: it may only acquire the retained generation's attested cache.
-	stackKitStepPrepareSourceGeneration = "prepare_source_generation"
-	StackKitLifecycleGenerate           = "generate"
-	StackKitLifecycleApply              = "apply"
-	StackKitLifecycleVerify             = "verify"
-	StackKitLifecycleUpgrade            = "upgrade"
-	StackKitLifecycleDriftDetect        = "drift_detect"
-	StackKitLifecycleDriftReconcile     = "drift_reconcile"
-	StackKitLifecycleInit               = "init"
-	StackKitLifecycleServiceStart       = "service_start"
-	StackKitLifecycleServiceStop        = "service_stop"
-	StackKitLifecycleServiceRestart     = "service_restart"
-	StackKitLifecycleServiceLogs        = "service_logs"
-	StackKitLifecycleRemove             = "remove"
-	StackKitLifecycleAddressBind        = "address_bind"
+	stackKitStepPrepareSourceGeneration   = "prepare_source_generation"
+	StackKitLifecycleGenerate             = "generate"
+	StackKitLifecycleApply                = "apply"
+	StackKitLifecycleVerify               = "verify"
+	StackKitLifecycleUpgrade              = "upgrade"
+	StackKitLifecycleDriftDetect          = "drift_detect"
+	StackKitLifecycleDriftReconcile       = "drift_reconcile"
+	StackKitLifecycleInit                 = "init"
+	StackKitLifecycleServiceStart         = "service_start"
+	StackKitLifecycleServiceStop          = "service_stop"
+	StackKitLifecycleServiceRestart       = "service_restart"
+	StackKitLifecycleServiceLogs          = "service_logs"
+	StackKitLifecycleServicePilotLogSeed  = "service_pilot_log_seed"
+	StackKitLifecycleServicePilotLogClear = "service_pilot_log_clear"
+	StackKitLifecycleRemove               = "remove"
+	StackKitLifecycleAddressBind          = "address_bind"
 	// Home network move: network_rebind re-detects the node's LAN address,
 	// re-issues the signed LAN DNS custody record and re-applies the workspace
 	// (`stackkit network rebind`); network_status reads the node's network facts.
@@ -285,6 +287,11 @@ type StackKitLifecycleRequest struct {
 	// It is not an operator input or a wire field: PLAN obtains the existing
 	// document's CUE-normalized hash before INIT attempts a replacement.
 	inspectCurrentIntent bool
+	// privilegedRouteSettlement is set only by an admitted exact rollout retry
+	// whose candidate is the owner's settlement of a stack saved before the
+	// owner opt-in rule. Its current-intent PLAN must stop for exactly that
+	// decision; a node intent that plans is never replaced by it.
+	privilegedRouteSettlement bool
 	// sourceGenerationInspection is set only by managed Generate preparation;
 	// operator inputs and persisted lifecycle payloads cannot set it.
 	sourceGenerationInspection bool
@@ -303,6 +310,7 @@ type StackKitLifecycleRequest struct {
 	ServiceKey    string
 	LogTail       int32
 	LogCursor     string
+	PilotSeedID   string
 	ServiceID     string
 	// DurableJobID and ServiceActionDigest contain only derived, non-secret
 	// idempotency material. The raw HTTP key is never persisted.
@@ -381,6 +389,17 @@ type StackKitLifecycleRequest struct {
 	ApplicationVersion string
 	ApplicationDigest  string
 	AcceptUntested     bool
+	// ApplicationTestFault (verify | rollback) is set only for a named test
+	// identity in its test tenant: the issued capability names it and the
+	// node fails the update (verify) or also its rollback (rollback) on
+	// purpose. Empty for every real update.
+	ApplicationTestFault string
+	// ApplicationReleaseStep (rollback | finalize) and ApplicationOperationID
+	// close the release operation an earlier application_update returned: the
+	// node rolls it back to a finalized end or removes its retained data.
+	// Empty for the update itself.
+	ApplicationReleaseStep string
+	ApplicationOperationID string
 	// applicationReleaseCapability is the application-release.update
 	// capability issued for this one update at dispatch; never persisted.
 	applicationReleaseCapability []byte
@@ -619,6 +638,7 @@ func normalizeStackKitLifecycleFields(req StackKitLifecycleRequest) StackKitLife
 	req.ExpectedSpecHash = strings.TrimSpace(req.ExpectedSpecHash)
 	req.ServiceKey = strings.TrimSpace(req.ServiceKey)
 	req.LogCursor = strings.TrimSpace(req.LogCursor)
+	req.PilotSeedID = strings.TrimSpace(req.PilotSeedID)
 	req.ServiceID = strings.TrimSpace(req.ServiceID)
 	req.DurableJobID = strings.TrimSpace(req.DurableJobID)
 	req.ServiceActionDigest = strings.TrimSpace(req.ServiceActionDigest)
@@ -639,10 +659,16 @@ func normalizeStackKitLifecycleFields(req StackKitLifecycleRequest) StackKitLife
 	req.UseCase = strings.TrimSpace(req.UseCase)
 	req.ApplicationVersion = strings.TrimSpace(req.ApplicationVersion)
 	req.ApplicationDigest = strings.TrimSpace(req.ApplicationDigest)
+	req.ApplicationTestFault = strings.TrimSpace(req.ApplicationTestFault)
+	req.ApplicationReleaseStep = strings.TrimSpace(req.ApplicationReleaseStep)
+	req.ApplicationOperationID = strings.TrimSpace(req.ApplicationOperationID)
 	return req
 }
 
 func validateStackKitLifecycleOperation(req *StackKitLifecycleRequest) error {
+	if req.Operation != StackKitLifecycleServicePilotLogSeed && req.PilotSeedID != "" {
+		return fmt.Errorf("pilot_seed_id is only valid for service_pilot_log_seed")
+	}
 	if req.Operation != StackKitLifecycleBackupRestoreActivate && req.Operation != StackKitLifecycleBackupRestoreRecover &&
 		(req.RestoreResultID != "" || req.ActivationOperationID != "" || req.RestorePlanHash != "") {
 		return fmt.Errorf("restore activation identity requires activation or recovery")
@@ -763,6 +789,26 @@ func validateStackKitLifecycleOperation(req *StackKitLifecycleRequest) error {
 		if req.LogTail < 1 || req.LogTail > 200 {
 			return fmt.Errorf("service_logs tail must be between 1 and 200")
 		}
+	case StackKitLifecycleServicePilotLogSeed:
+		if !req.OwnerApproved {
+			return fmt.Errorf("service_pilot_log_seed requires explicit Owner approval")
+		}
+		if req.ServiceKey == "" {
+			return fmt.Errorf("service_pilot_log_seed requires service key")
+		}
+		if !stackkitcommand.ValidPilotSeedID(req.PilotSeedID) {
+			return fmt.Errorf("service_pilot_log_seed requires a valid pilot_seed_id")
+		}
+	case StackKitLifecycleServicePilotLogClear:
+		if !req.OwnerApproved {
+			return fmt.Errorf("service_pilot_log_clear requires explicit Owner approval")
+		}
+		if req.ServiceKey == "" {
+			return fmt.Errorf("service_pilot_log_clear requires service key")
+		}
+		if req.PilotSeedID != "" {
+			return fmt.Errorf("service_pilot_log_clear does not accept pilot_seed_id")
+		}
 	case StackKitLifecycleBackupStatus, StackKitLifecycleNetworkStatus:
 	case StackKitLifecycleNetworkRebind:
 		if !req.OwnerApproved {
@@ -866,6 +912,7 @@ func StackKitLifecyclePayload(req StackKitLifecycleRequest) map[string]interface
 		"service_key":                    req.ServiceKey,
 		"log_tail":                       req.LogTail,
 		"log_cursor":                     req.LogCursor,
+		"pilot_seed_id":                  req.PilotSeedID,
 		"service_id":                     req.ServiceID,
 		"durable_job_id":                 req.DurableJobID,
 		"service_action_digest":          req.ServiceActionDigest,
@@ -895,6 +942,14 @@ func StackKitLifecyclePayload(req StackKitLifecycleRequest) map[string]interface
 		// Only an own-application step carries it, so every other payload
 		// is exactly as before.
 		payload["own_application"] = req.OwnApplication
+	}
+	if req.ApplicationTestFault != "" {
+		// Only a fixture update carries it, so every other payload is exactly
+		// as before.
+		payload["application_test_fault"] = req.ApplicationTestFault
+	}
+	if req.ApplicationReleaseStep != "" {
+		payload["application_release_step"], payload["application_operation_id"] = req.ApplicationReleaseStep, req.ApplicationOperationID
 	}
 	if req.DecisionPrincipal != "" {
 		// Only a request on the decision receipt path carries it, so a
@@ -1003,6 +1058,15 @@ func StackKitServiceActionReceipt(req StackKitLifecycleRequest) map[string]inter
 	}
 	if req.Operation == StackKitLifecycleApplicationUpdate {
 		receipt["version"], receipt["digest"] = req.ApplicationVersion, req.ApplicationDigest
+		if req.ApplicationTestFault != "" {
+			receipt["test_fault"] = req.ApplicationTestFault
+		}
+		if req.ApplicationReleaseStep != "" {
+			receipt["release_step"], receipt["release_operation_id"] = req.ApplicationReleaseStep, req.ApplicationOperationID
+		}
+	}
+	if req.PilotSeedID != "" {
+		receipt["pilot_seed_id"] = req.PilotSeedID
 	}
 	return receipt
 }
@@ -1023,7 +1087,10 @@ func MatchesStackKitServiceActionReceipt(result map[string]any, req StackKitLife
 		stringFromInterface(receipt["request_digest"]) == req.ServiceActionDigest &&
 		stringFromInterface(receipt["service_id"]) == req.ServiceID &&
 		stringFromInterface(receipt["service_key"]) == req.ServiceKey &&
-		stringFromInterface(receipt["action"]) == strings.TrimPrefix(req.Operation, "service_")
+		stringFromInterface(receipt["action"]) == strings.TrimPrefix(req.Operation, "service_") &&
+		// A forced failure is compared on its own, not only through the
+		// digest: a replay never adds, drops or changes it.
+		stringFromInterface(receipt["test_fault"]) == req.ApplicationTestFault
 }
 
 func RegisterStackKitLifecycleHandler(q *Queue, cfg StackKitLifecycleConfig) {
@@ -1120,7 +1187,7 @@ func StackKitLifecycleHandler(cfg StackKitLifecycleConfig) JobHandler {
 			}
 		}
 		if req.Operation == StackKitLifecycleApplicationUpdate {
-			if err := requireApplicationUpdateRelease(*release); err != nil {
+			if err := requireApplicationUpdateRelease(*release, req.ApplicationReleaseStep); err != nil {
 				job.replaceResult(map[string]interface{}{
 					"schema_version": "homelab.stackkit-lifecycle-result/v1", "kit_deployment_id": req.StackID, "operation": req.Operation,
 					"agent_id": req.AgentID, "success": false, "service_action_receipt": StackKitServiceActionReceipt(req),
@@ -1138,7 +1205,9 @@ func StackKitLifecycleHandler(cfg StackKitLifecycleConfig) JobHandler {
 				return NewConfigError(fmt.Errorf("issue the application-release.update capability: %w", err))
 			}
 			req.applicationReleaseCapability = capability.Raw
-			job.mutateResult(func(result map[string]interface{}) { result["capability_id"] = capability.ID })
+			if capability.ID != "" {
+				job.mutateResult(func(result map[string]interface{}) { result["capability_id"] = capability.ID })
+			}
 		}
 		job.setStep("stackkit_dispatch")
 		q.UpdateProgress(job.ID, 10, "Dispatching typed StackKits "+req.Operation+" operation")
@@ -1322,7 +1391,7 @@ func StackKitLifecycleHandler(cfg StackKitLifecycleConfig) JobHandler {
 			// Only the CLI's own outcome document says what happened; a
 			// success without "updated" is not an update.
 			if outcome, _ := normalized[ApplicationUpdateResultField].(map[string]interface{}); outcome == nil ||
-				(result.Success && outcome["result"] != ApplicationUpdateUpdated) {
+				(result.Success && outcome["result"] != applicationReleaseStepSucceeded(req.ApplicationReleaseStep)) {
 				if outcome == nil {
 					normalized[ApplicationUpdateResultField] = applicationUpdateUnresolvedResult(req)[ApplicationUpdateResultField]
 				}
@@ -1627,6 +1696,7 @@ func stackKitLifecycleRequestFromJob(job *Job) (StackKitLifecycleRequest, error)
 		ServiceKey:                  stringFromInterface(job.Payload["service_key"]),
 		LogTail:                     int32FromInterface(job.Payload["log_tail"]),
 		LogCursor:                   stringFromInterface(job.Payload["log_cursor"]),
+		PilotSeedID:                 stringFromInterface(job.Payload["pilot_seed_id"]),
 		ServiceID:                   stringFromInterface(job.Payload["service_id"]),
 		DurableJobID:                stringFromInterface(job.Payload["durable_job_id"]),
 		ServiceActionDigest:         stringFromInterface(job.Payload["service_action_digest"]),
@@ -1652,6 +1722,9 @@ func stackKitLifecycleRequestFromJob(job *Job) (StackKitLifecycleRequest, error)
 		ApplicationVersion:          stringFromInterface(job.Payload["application_version"]),
 		ApplicationDigest:           stringFromInterface(job.Payload["application_digest"]),
 		AcceptUntested:              boolFromInterface(job.Payload["accept_untested"]),
+		ApplicationTestFault:        stringFromInterface(job.Payload["application_test_fault"]),
+		ApplicationReleaseStep:      stringFromInterface(job.Payload["application_release_step"]),
+		ApplicationOperationID:      stringFromInterface(job.Payload["application_operation_id"]),
 		StackKit: firstNonEmpty(
 			stringFromInterface(job.Payload["stackkit"]),
 			stringFromInterface(job.Payload["stackkit_catalog_ref"]),
@@ -1761,6 +1834,9 @@ func stackKitLifecycleCommand(commandID string, req StackKitLifecycleRequest, re
 		BoundSpecPath:              req.BoundSpecPath,
 		SourceGenerationInspection: req.sourceGenerationInspection && (operation == agentpb.StackKitOperation_STACKKIT_OPERATION_PLAN || operation == agentpb.StackKitOperation_STACKKIT_OPERATION_BACKUP_TARGET_RECIPIENT),
 	}
+	if operation == agentpb.StackKitOperation_STACKKIT_OPERATION_SERVICE_PILOT_LOG_SEED {
+		command.PilotSeedId = req.PilotSeedID
+	}
 	if operation == agentpb.StackKitOperation_STACKKIT_OPERATION_BACKUP_RESTORE {
 		command.SnapshotAnchorId = req.SnapshotAnchorID
 	}
@@ -1864,6 +1940,7 @@ func stackKitLifecycleCommand(commandID string, req StackKitLifecycleRequest, re
 		command.ServiceKey = ""
 		command.UseCase, command.ApplicationVersion, command.ApplicationDigest = req.UseCase, req.ApplicationVersion, req.ApplicationDigest
 		command.AcceptUntested = req.AcceptUntested
+		command.ApplicationReleaseStep, command.ApplicationReleaseOperationId = req.ApplicationReleaseStep, req.ApplicationOperationID
 		command.AdvancedCapability = append([]byte(nil), req.applicationReleaseCapability...)
 	case agentpb.StackKitOperation_STACKKIT_OPERATION_ADVANCED_TRUST_IMPORT:
 		// Trust import reads only the bundle; it needs no Inventory.
@@ -1942,6 +2019,10 @@ func stackKitLifecycleAgentOperation(operation string) (agentpb.StackKitOperatio
 		return agentpb.StackKitOperation_STACKKIT_OPERATION_SERVICE_RESTART, nil
 	case StackKitLifecycleServiceLogs:
 		return agentpb.StackKitOperation_STACKKIT_OPERATION_SERVICE_LOGS, nil
+	case StackKitLifecycleServicePilotLogSeed:
+		return agentpb.StackKitOperation_STACKKIT_OPERATION_SERVICE_PILOT_LOG_SEED, nil
+	case StackKitLifecycleServicePilotLogClear:
+		return agentpb.StackKitOperation_STACKKIT_OPERATION_SERVICE_PILOT_LOG_CLEAR, nil
 	case StackKitLifecycleRemove:
 		return agentpb.StackKitOperation_STACKKIT_OPERATION_REMOVE, nil
 	case StackKitLifecycleAddressBind:
@@ -2116,7 +2197,7 @@ func normalizeStackKitLifecycleResult(req StackKitLifecycleRequest, result *agen
 		}
 	}
 	if req.Operation == StackKitLifecycleApplicationUpdate {
-		if outcome := applicationUpdateOutcome(commandResult); outcome != nil {
+		if outcome := applicationUpdateOutcome(req.ApplicationReleaseStep, commandResult, result.Success); outcome != nil {
 			normalized[ApplicationUpdateResultField] = outcome
 		}
 	}
@@ -2135,6 +2216,16 @@ func normalizeStackKitLifecycleResult(req StackKitLifecycleRequest, result *agen
 				return nil, fmt.Errorf("decode StackKits service log page: %w", err)
 			}
 			normalized["service_logs"] = page
+		}
+	}
+	if req.Operation == StackKitLifecycleServicePilotLogSeed || req.Operation == StackKitLifecycleServicePilotLogClear {
+		data, _ := commandResult["data"].(map[string]interface{})
+		if output := strings.TrimSpace(stringFromInterface(data["output"])); output != "" {
+			var pilotLog map[string]interface{}
+			if err := json.Unmarshal([]byte(output), &pilotLog); err != nil {
+				return nil, fmt.Errorf("decode StackKits pilot log result: %w", err)
+			}
+			normalized["pilot_log"] = pilotLog
 		}
 	}
 	if req.Operation == StackKitLifecycleRemove && result.Success {
@@ -2257,7 +2348,8 @@ func stackKitBackupEvidence(command *agentpb.StackKitCommand, result *agentpb.St
 func IsStackKitServiceLifecycleOperation(operation string) bool {
 	switch strings.ToLower(strings.TrimSpace(operation)) {
 	case StackKitLifecycleServiceStart, StackKitLifecycleServiceStop,
-		StackKitLifecycleServiceRestart, StackKitLifecycleServiceLogs:
+		StackKitLifecycleServiceRestart, StackKitLifecycleServiceLogs,
+		StackKitLifecycleServicePilotLogSeed, StackKitLifecycleServicePilotLogClear:
 		return true
 	default:
 		return false

@@ -6124,7 +6124,7 @@
     {
       "name": "get_backup_status",
       "title": "Read backup health and failures",
-      "description": "Answers \"why is my backup failing\". Per visible server: the Guard-observed freshness of the newest snapshot (`state`, `reason_code`, `last_snapshot_at`), the restore drill, the stack's backup schedule and off-site store, the outcome per day, and the newest finished and the newest failed backup job with the step it stopped in and the error it recorded (`last_failure`). A fresh snapshot never proves a restore works; the restore drill says that. Nothing runs on the node to answer this read.",
+      "description": "Answers \"why is my backup failing\". Per visible server: the Guard-observed freshness of the newest snapshot (`state`, `reason_code`, `last_snapshot_at`), the restore drill, the stack's backup schedule and off-site store, the outcome per day, and the newest finished and the newest failed backup job with the step it stopped in and the error it recorded (`last_failure`). A fresh snapshot never proves a restore works; the restore drill says that. Each server names the last verified Apply its observation belongs to (`verified_apply`: the Apply's job, generation, plan hash and verification time, read like the server's applied state); only `status` `current` may be relied on, and `snapshot_after_apply` says whether the newest snapshot was taken after that Apply. With `server_id` the read answers for that one server. Nothing runs on the node to answer this read.",
       "requiredCapability": "homelab.inventory.read",
       "operationId": "getInventoryBackups",
       "http": {
@@ -6133,7 +6133,13 @@
       },
       "inputSchema": {
         "additionalProperties": false,
-        "properties": {},
+        "properties": {
+          "server_id": {
+            "description": "Optional exact owned server; a foreign server is returned as not found.",
+            "minLength": 1,
+            "type": "string"
+          }
+        },
         "type": "object"
       },
       "outputSchema": {
@@ -6285,13 +6291,59 @@
                 "state": {
                   "description": "Guard-observed freshness of the newest snapshot (fresh, stale or unknown).",
                   "type": "string"
+                },
+                "verified_apply": {
+                  "description": "The last verified Apply of the server, with the status rules of getServerAppliedState. Only `current` may be relied on. The identity fields are present only when a verified Apply of this server is on record and the reader owns the server, the audience of getServerAppliedState; any other reader gets `unavailable` with reason_code `owner_only`.",
+                  "properties": {
+                    "apply_generation": {
+                      "format": "int64",
+                      "type": "integer"
+                    },
+                    "job_id": {
+                      "description": "The Apply's job whose verified result is on record (source.job_id of the applied state).",
+                      "type": "string"
+                    },
+                    "operation": {
+                      "type": "string"
+                    },
+                    "plan_hash": {
+                      "type": "string"
+                    },
+                    "reason_code": {
+                      "type": "string"
+                    },
+                    "snapshot_after_apply": {
+                      "description": "True when the newest observed snapshot (last_snapshot_at) was taken at or after verified_at.",
+                      "type": "boolean"
+                    },
+                    "status": {
+                      "enum": [
+                        "current",
+                        "changing",
+                        "stale",
+                        "unverified",
+                        "unavailable"
+                      ],
+                      "type": "string"
+                    },
+                    "verified_at": {
+                      "format": "date-time",
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "status",
+                    "snapshot_after_apply"
+                  ],
+                  "type": "object"
                 }
               },
               "required": [
                 "server_id",
                 "state",
                 "offsite_configured",
-                "recent"
+                "recent",
+                "verified_apply"
               ],
               "type": "object"
             },
@@ -21761,6 +21813,128 @@
       }
     },
     {
+      "name": "put_creation_draft",
+      "title": "Save creation draft",
+      "description": "Replaces the owner's draft of one creation process and renews its expiry (seven days after the last write). Read the existing draft first when resuming an in-progress setup. Saving only records progress; it does not start a rollout. The body is decoded strictly. Answers that carry a password, passphrase, token, key or other secret in a field named for it are refused with `creation_draft_secret_field`, never stored or stripped; the answer names the field, never its value. The owner's expired drafts are removed with the write.",
+      "requiredCapability": "homelab.inventory.write",
+      "operationId": "putCreationDraft",
+      "http": {
+        "method": "PUT",
+        "path": "/api/v1/creation/drafts/{key}"
+      },
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "answers": {
+            "additionalProperties": true,
+            "description": "The wizard's answers without secrets, at most 48 KiB.",
+            "type": "object"
+          },
+          "furthest": {
+            "enum": [
+              "goals",
+              "server",
+              "access",
+              "users",
+              "login"
+            ],
+            "type": "string"
+          },
+          "key": {
+            "description": "The creation process and its target, as the wizard names it (stack-create, stack-install-<server>, add-use-case-<stack>, add-server-<stack>).",
+            "pattern": "^[a-z][A-Za-z0-9_.:-]{0,191}$",
+            "type": "string"
+          },
+          "process": {
+            "enum": [
+              "stack",
+              "place-on-server",
+              "add-server",
+              "add-server-found",
+              "join-on-server",
+              "add-use-case",
+              "homelab-settings"
+            ],
+            "type": "string"
+          },
+          "step": {
+            "enum": [
+              "goals",
+              "server",
+              "access",
+              "users",
+              "login"
+            ],
+            "type": "string"
+          }
+        },
+        "required": [
+          "key",
+          "answers",
+          "furthest",
+          "process",
+          "step"
+        ],
+        "type": "object"
+      },
+      "outputSchema": {
+        "properties": {
+          "draft": {
+            "description": "The draft, or null when there is none.",
+            "nullable": true,
+            "properties": {
+              "answers": {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              "expires_at": {
+                "format": "date-time",
+                "type": "string"
+              },
+              "furthest": {
+                "enum": [
+                  "goals",
+                  "server",
+                  "access",
+                  "users",
+                  "login"
+                ],
+                "type": "string"
+              },
+              "key": {
+                "type": "string"
+              },
+              "process": {
+                "type": "string"
+              },
+              "step": {
+                "enum": [
+                  "goals",
+                  "server",
+                  "access",
+                  "users",
+                  "login"
+                ],
+                "type": "string"
+              },
+              "updated_at": {
+                "format": "date-time",
+                "type": "string"
+              }
+            },
+            "type": "object"
+          }
+        },
+        "type": "object"
+      },
+      "annotations": {
+        "readOnlyHint": false,
+        "destructiveHint": false,
+        "idempotentHint": false,
+        "openWorldHint": false
+      }
+    },
+    {
       "name": "range_monitor_query",
       "title": "Run a PromQL range query",
       "description": "Run a PromQL range query",
@@ -21994,6 +22168,87 @@
           "dispatchable",
           "reason_code"
         ],
+        "type": "object"
+      },
+      "annotations": {
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false
+      }
+    },
+    {
+      "name": "read_creation_draft",
+      "title": "Read creation draft",
+      "description": "Returns the owner's draft of one creation process: the current and furthest step and the non-secret answers, so a creation started in one frame (the kombify Cloud popup, a sheet, one step) continues in another one or on another device. An expired draft is gone; without a draft the answer is `draft: null`.",
+      "requiredCapability": "homelab.inventory.read",
+      "operationId": "getCreationDraft",
+      "http": {
+        "method": "GET",
+        "path": "/api/v1/creation/drafts/{key}"
+      },
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "key": {
+            "description": "The creation process and its target, as the wizard names it (stack-create, stack-install-<server>, add-use-case-<stack>, add-server-<stack>).",
+            "pattern": "^[a-z][A-Za-z0-9_.:-]{0,191}$",
+            "type": "string"
+          }
+        },
+        "required": [
+          "key"
+        ],
+        "type": "object"
+      },
+      "outputSchema": {
+        "properties": {
+          "draft": {
+            "description": "The draft, or null when there is none.",
+            "nullable": true,
+            "properties": {
+              "answers": {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              "expires_at": {
+                "format": "date-time",
+                "type": "string"
+              },
+              "furthest": {
+                "enum": [
+                  "goals",
+                  "server",
+                  "access",
+                  "users",
+                  "login"
+                ],
+                "type": "string"
+              },
+              "key": {
+                "type": "string"
+              },
+              "process": {
+                "type": "string"
+              },
+              "step": {
+                "enum": [
+                  "goals",
+                  "server",
+                  "access",
+                  "users",
+                  "login"
+                ],
+                "type": "string"
+              },
+              "updated_at": {
+                "format": "date-time",
+                "type": "string"
+              }
+            },
+            "type": "object"
+          }
+        },
         "type": "object"
       },
       "annotations": {
@@ -25632,7 +25887,7 @@
     {
       "name": "retry_stack_rollout",
       "title": "Retry one failed StackKit deployment rollout on its exact existing managed VM",
-      "description": "Validates the owned failed deploy, its exact active foundation lease, and canonical Node in one server-side operation. The deterministic durable replacement bypasses provider VM creation, wins a durable `tenant/stack` compatibility execution claim before handler entry, and is replayed on repeated calls to this operation. The claim serializes different jobs for the same StackKit deployment across replicas and remains fail-closed as `running` after a process crash until operator reconciliation.",
+      "description": "Validates the owned failed deploy, its exact active foundation lease, and canonical Node in one server-side operation. The deterministic durable replacement bypasses provider VM creation, wins a durable `tenant/stack` compatibility execution claim before handler entry, and is replayed on repeated calls to this operation. The claim serializes different jobs for the same StackKit deployment across replicas and remains fail-closed as `running` after a process crash until operator reconciliation. A stack saved before the owner opt-in rule for privileged routes may have no failed deploy job. For it, the request leaves `source_job_id` out and carries the owner's exact settlement as `candidate_spec` (one prepared option of the server details `privileged_route_decision`). The rollout then binds to the stack's applied node StackSpec, also on a running stack, and the node replaces only a stored intent refused for this decision. Without `source_job_id` nothing but that settlement is accepted. Submitting the settlement, or replaying one already approved, is the owner's decision as a signed-in person (`privileged_route_owner_decision_person_only`); keeping administration reachable from outside also needs a multi-factor sign-in from the last five minutes (`privileged_route_owner_step_up_required`).",
       "requiredCapability": "homelab.inventory.operate",
       "operationId": "retryStackRollout",
       "http": {
@@ -25644,7 +25899,7 @@
         "properties": {
           "candidate_spec": {
             "additionalProperties": true,
-            "description": "Optional canonical StackSpec repairing missing route, access and data dependencies of already admitted modules. The pinned CLI validates it; revision CAS and candidate digest bind retries. Applied installations must use their existing change-set authority.",
+            "description": "Optional canonical StackSpec repairing missing route, access and data dependencies of already admitted modules. The pinned CLI validates it; revision CAS and candidate digest bind retries. Applied installations must use their existing change-set authority, except for the owner's exact privileged route settlement. A candidate that decides how a privileged route is reached is accepted only from the owner as a signed-in person (`privileged_route_owner_decision_person_only` otherwise); keeping it reachable from outside also needs a multi-factor sign-in from the last five minutes (`privileged_route_owner_step_up_required`).",
             "type": "object"
           },
           "current_spec_hash": {
@@ -25662,7 +25917,7 @@
             "type": "boolean"
           },
           "source_job_id": {
-            "description": "Exact failed deploy job used as immutable retry evidence.",
+            "description": "Exact failed deploy job used as immutable retry evidence. Required unless candidate_spec is the owner's exact privileged route settlement of the committed StackSpec (the prepared candidate of the server details `privileged_route_decision`); such a settlement runs without a failed deploy job, also on a running stack, and the node replaces its stored intent only with exactly that settlement.",
             "minLength": 1,
             "type": "string"
           },
@@ -25673,8 +25928,7 @@
         },
         "required": [
           "stack_id",
-          "lease_id",
-          "source_job_id"
+          "lease_id"
         ],
         "type": "object"
       },
@@ -25717,6 +25971,7 @@
             "type": "string"
           },
           "source_job_id": {
+            "description": "The failed deploy job the request named; empty for a privileged route settlement sent without one.",
             "type": "string"
           },
           "stack_id": {
@@ -25948,12 +26203,14 @@
                     "type": "boolean"
                   },
                   "action": {
-                    "description": "`update` runs the StackKit upgrade of the owning stack to the pinned release; it is accepted only while `allowed_actions` advertises it, which a managed service does while its server's Guard runs an older StackKits release than the published one. The upgrade keeps a restore point, verifies the target live and automatically returns to the previous release when that verification fails; the card's evidence states which (`service-update-succeeded`, `service-update-returned-to-previous-release` with recovery `recovered`, or a failure code). For a StackKits-managed application whose version fact is `application_update`, `update` with `version` and `digest` moves only that application to that release: the node checkpoints its data, updates it and rolls it back automatically when generate, apply or verify fails. The job result's `application_update_outcome.result` is `updated`, `rolled_back`, `rollback_failed` or `refused` (with `reason_code`). The server re-checks a fresh fact: the version must be one of `newer_versions` with its exact digest and the major version of the application's installed version (also while a StackKits upgrade is pending); an unchecked version needs `acknowledge_untested`; under `with_stackkits_releases` only a security fix (`advisory_id` of the fact's `security_fix`) is admitted. A refusal is 409 with `reason_code`. `backup` takes one out-of-band snapshot of the owning stack (Basement kits; managed kits keep their schedule).",
+                    "description": "`update` runs the StackKit upgrade of the owning stack to the pinned release; it is accepted only while `allowed_actions` advertises it, which a managed service does while its server's Guard runs an older StackKits release than the published one. The upgrade keeps a restore point, verifies the target live and automatically returns to the previous release when that verification fails; the card's evidence states which (`service-update-succeeded`, `service-update-returned-to-previous-release` with recovery `recovered`, or a failure code). For a StackKits-managed application whose version fact is `application_update`, `update` with `version` and `digest` moves only that application to that release: the node checkpoints its data, updates it and rolls it back automatically when generate, apply or verify fails. The job result's `application_update_outcome.result` is `updated`, `rolled_back`, `rollback_failed` or `refused` (with `reason_code`). The server re-checks a fresh fact: the version must be one of `newer_versions` with its exact digest and the major version of the application's installed version (also while a StackKits upgrade is pending); an unchecked version needs `acknowledge_untested`; under `with_stackkits_releases` only a security fix (`advisory_id` of the fact's `security_fix`) is admitted. A refusal is 409 with `reason_code`. An `updated` application keeps the data its checkpoint retained until its release operation (`application_update_outcome.operation_id`) is closed: `accept_update` with that `operation_id` removes the retained data (result `finalized`), `rollback_update` with it returns the application to the prior release and its checkpoint data, applies, verifies and finalizes that (result `rolled_back`, or `rollback_failed`; data written since the checkpoint is discarded), and the next application update accepts it by itself. `application_update_outcome.next_actions` names which of the two apply; a refused update whose `reason_code` is `release_operation_open` names the open operation in `open_operation_id`. Both are owner-approved, need no approval card and are refused while the stack's pinned StackKits release does not dispatch them. `backup` takes one out-of-band snapshot of the owning stack (Basement kits; managed kits keep their schedule).",
                     "enum": [
                       "start",
                       "stop",
                       "restart",
                       "update",
+                      "rollback_update",
+                      "accept_update",
                       "backup"
                     ],
                     "type": "string"
@@ -25972,6 +26229,11 @@
                     "format": "int64",
                     "minimum": 1,
                     "type": "integer"
+                  },
+                  "operation_id": {
+                    "description": "rollback_update and accept_update only, and required there; the release operation an application update of this service returned.",
+                    "pattern": "^release\\.[a-z0-9][a-z0-9-]{0,62}\\.[0-9]{8}T[0-9]{6}Z$",
+                    "type": "string"
                   },
                   "version": {
                     "description": "Application update only; the release (image tag) from the fact's `newer_versions`.",
@@ -28720,7 +28982,7 @@
     {
       "name": "start_workload_relocation",
       "title": "Move workloads to another server",
-      "description": "Starts a verified move from the source server (this stack, `source_agent_id`) to a destination server of another owned stack. With `engine: native` it moves one installed `use_case` or one application (`workloads`): the destination adds it, receives the encrypted data straight from the source and reads its health and data back before the source is retired; the source stays stopped with its data until then and runs again when the move stops. With the Coolify engine (default) select either whole `projects` or individual `resource_uuids`; the transfer secret stays in Wallet custody (`wallet_item_id`) and domain switches go only to reserved test domains (`.test`, `.example`, `.invalid`, `.localhost`). The caller needs authority spanning both servers, not a separate approval for the move. Needs exactly one Idempotency-Key; a replay returns the same job. Refused with 409 when a target holds locked services or server maintenance runs.",
+      "description": "Starts a verified move from the source server (this stack, `source_agent_id`) to a destination server of another owned stack. With `engine: native` it moves one installed `use_case` or one application (`workloads`): the destination adds it, receives the encrypted data straight from the source and reads its health and data back before the source is retired; the source stays stopped with its data until then and runs again when the move stops. With the Coolify engine (default) select either whole `projects` or individual `resource_uuids`; the transfer secret stays in Wallet custody (`wallet_item_id`) and domain switches go only to reserved test domains (`.test`, `.example`, `.invalid`, `.localhost`) or wildcard-IP names (`.sslip.io`, `.nip.io`). The caller needs authority spanning both servers. For agent calls, Gateway asks for publication approval only when a switch resolves to the destination's verified public address. A private-only destination does not publish publicly. Needs exactly one Idempotency-Key; a replay returns the same job. Refused with 409 when a target holds locked services or server maintenance runs.",
       "requiredCapability": "homelab.inventory.write",
       "operationId": "startWorkloadRelocation",
       "http": {

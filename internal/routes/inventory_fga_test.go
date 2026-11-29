@@ -17,6 +17,7 @@ import (
 	"github.com/kombifyio/homelab/pkg/httpx"
 
 	"github.com/kombifyio/homelab/pkg/controlplane"
+	"github.com/kombifyio/homelab/pkg/jobs"
 	"github.com/kombifyio/homelab/pkg/middleware"
 	"github.com/kombifyio/homelab/pkg/serviceregistry"
 )
@@ -42,6 +43,30 @@ func TestManagedServiceActionPlacementPinSurvivesProjectionAndGuardsTheLock(t *t
 	}); err == nil {
 		t.Fatal("server-bound route accepted an unpinned action")
 	}
+	// The two log reads carry the same pin; no other operation reaches the
+	// server-bound route.
+	for _, logs := range []*apisurface.Operation{
+		{OperationID: "requestManagedServiceLogs", Method: http.MethodPost, Path: "/api/v1/registry/services/{serviceId}/logs",
+			Arguments: []apisurface.Argument{{Name: "service_id", WireName: "serviceId", In: apisurface.InPath}}},
+		{OperationID: "getManagedServiceLogs", Method: http.MethodGet, Path: "/api/v1/registry/services/{serviceId}/logs",
+			Arguments: []apisurface.Argument{{Name: "service_id", WireName: "serviceId", In: apisurface.InPath}}},
+	} {
+		request, err := inventoryMCPRouteRequest(t.Context(), logs, logs.Path, args, &httpx.Event{
+			Request: httptest.NewRequest(http.MethodPost, inventoryMCPServerBoundServicePath+"?expected_server_id=server-1", nil),
+		})
+		if err != nil || request.URL.Query().Get("expected_server_id") != "server-1" {
+			t.Fatalf("%s lost the placement pin: %v %v", logs.OperationID, request, err)
+		}
+	}
+	health := &apisurface.Operation{
+		OperationID: "getInventoryServerHealth", Method: http.MethodGet, Path: "/api/v1/inventory/servers/{serverId}/health",
+		Arguments: []apisurface.Argument{{Name: "server_id", WireName: "serverId", In: apisurface.InPath}},
+	}
+	if _, err := inventoryMCPRouteRequest(t.Context(), health, health.Path, map[string]any{"server_id": "server-1"}, &httpx.Event{
+		Request: httptest.NewRequest(http.MethodPost, inventoryMCPServerBoundServicePath+"?expected_server_id=server-1", nil),
+	}); err == nil {
+		t.Fatal("server-bound route accepted an operation other than the service action and the log reads")
+	}
 	store := controlplane.NewMemoryStore()
 	if _, err := store.UpsertServiceRuntime(t.Context(), controlplane.ServiceRuntime{
 		TenantID: "tenant-1", ID: "service-1", StackID: "stack-1", ServerID: "server-2", ServiceKey: "service",
@@ -54,6 +79,63 @@ func TestManagedServiceActionPlacementPinSurvivesProjectionAndGuardsTheLock(t *t
 	}
 	if service, err := store.SetServiceMutationLock(t.Context(), "tenant-1", "service-1", "server-2", lock, "owner_locked"); err != nil || !service.MutationLock.Locked() {
 		t.Fatalf("same-server service lock was not applied: %v %v", service, err)
+	}
+}
+
+func TestPinnedServiceLogReadReturnsOnlyThePinnedServersPage(t *testing.T) {
+	ctx := t.Context()
+	store := controlplane.NewMemoryStore()
+	for _, server := range []controlplane.ServerRuntime{
+		{ID: "server-a", TenantID: "tenant-1", OwnerSubjectID: "owner-1", WorkerID: "agent-a", StackID: "stack-1"},
+		{ID: "server-b", TenantID: "tenant-1", OwnerSubjectID: "owner-1", WorkerID: "agent-b", StackID: "stack-1"},
+	} {
+		if _, err := store.UpsertServerRuntime(ctx, server); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := store.CreateStack(ctx, controlplane.CreateStackRequest{ID: "stack-1", TenantID: "tenant-1", OwnerSubjectID: "owner-1", Name: "stack"}); err != nil {
+		t.Fatal(err)
+	}
+	// The service moved from server-a to server-b; its last page was collected on server-a.
+	if _, err := store.UpsertServiceRuntime(ctx, controlplane.ServiceRuntime{
+		TenantID: "tenant-1", ID: "service-1", StackID: "stack-1", ServerID: "server-b", ServiceKey: "service",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	page := func(id, agent, message string) {
+		t.Helper()
+		if _, err := store.UpsertJob(ctx, controlplane.UpsertJobRequest{ID: id, TenantID: "tenant-1", StackID: "stack-1",
+			Type: "stackkit_lifecycle", State: "completed", Result: map[string]any{
+				"agent_id":               agent,
+				"service_action_receipt": map[string]any{"service_id": "service-1", "action": "logs", "log_cursor": ""},
+				"service_logs":           map[string]any{"entries": []any{map[string]any{"timestamp": "2026-11-29T10:00:00Z", "message": message}}},
+			}}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	page("job-old", "agent-a", "collected-on-server-a")
+	h := &serviceRuntimeHandlers{store: store, stacks: store, servers: store, jobs: store, now: time.Now}
+	read := func(target string) *httptest.ResponseRecorder {
+		t.Helper()
+		event, recorder := registryRouteStoreTestEvent(http.MethodGet, target, "owner-1", "tenant-1", nil)
+		event.Request.SetPathValue("serviceId", "service-1")
+		if err := h.logs(event); err != nil && !errors.Is(err, httpx.ErrResponseWritten) {
+			t.Fatal(err)
+		}
+		return recorder
+	}
+	if pinned := read("/api/v1/registry/services/service-1/logs?expected_server_id=server-b"); pinned.Code != http.StatusOK ||
+		strings.Contains(pinned.Body.String(), "collected-on-server-a") || !strings.Contains(pinned.Body.String(), `"status":"empty"`) {
+		t.Fatalf("a page collected on the previous server reached a read pinned to the new one: %d %s", pinned.Code, pinned.Body.String())
+	}
+	if moved := read("/api/v1/registry/services/service-1/logs?expected_server_id=server-a"); moved.Code != http.StatusConflict ||
+		!strings.Contains(moved.Body.String(), "service_server_changed") {
+		t.Fatalf("a read pinned to a server the service left was not refused: %d %s", moved.Code, moved.Body.String())
+	}
+	page("job-new", "agent-b", "collected-on-server-b")
+	if pinned := read("/api/v1/registry/services/service-1/logs?expected_server_id=server-b"); pinned.Code != http.StatusOK ||
+		!strings.Contains(pinned.Body.String(), "collected-on-server-b") || strings.Contains(pinned.Body.String(), "collected-on-server-a") {
+		t.Fatalf("the pinned server's own page was not returned: %d %s", pinned.Code, pinned.Body.String())
 	}
 }
 
@@ -312,6 +394,45 @@ func TestInventoryAdminMembershipDoesNotImplicitlyWidenRESTOrMCPScope(t *testing
 	}
 }
 
+func TestInventoryBackupReadNarrowsToOneOwnedServer(t *testing.T) {
+	store := controlplane.NewMemoryStore()
+	for _, server := range []controlplane.ServerRuntime{
+		{ID: "server-a", TenantID: "tenant-1", OwnerSubjectID: "owner-1"},
+		{ID: "server-b", TenantID: "tenant-1", OwnerSubjectID: "owner-1"},
+		{ID: "server-other-owner", TenantID: "tenant-1", OwnerSubjectID: "owner-2"},
+	} {
+		if _, err := store.UpsertServerRuntime(t.Context(), server); err != nil {
+			t.Fatal(err)
+		}
+	}
+	h := inventoryHandlers{app: &inventoryApplication{read: store, policy: NewInventoryFGAPolicy(&fakeInventoryRelationshipChecker{allowed: true}), now: time.Now}, version: "test"}
+	read := func(target string) *httptest.ResponseRecorder {
+		event, recorder := registryRouteStoreTestEvent(http.MethodGet, target, "owner-1", "tenant-1", nil)
+		event.Request = event.Request.WithContext(middleware.WithSignedEntitlements(event.Request.Context(), InventoryEntitlementRead))
+		if err := h.httpInventoryBackups(event); err != nil {
+			t.Fatal(err)
+		}
+		return recorder
+	}
+	own := read("/api/v1/inventory/backups?server_id=server-b")
+	body := own.Body.String()
+	if own.Code != http.StatusOK || !strings.Contains(body, `"server_id":"server-b"`) || strings.Contains(body, `"server-a"`) || strings.Contains(body, `"server-other-owner"`) {
+		t.Fatalf("server-scoped backup read = %d %s", own.Code, body)
+	}
+	// The memory store keeps no applied-state record: the Apply is named as
+	// unavailable, never as verified.
+	if !strings.Contains(body, `"verified_apply":{"status":"unavailable","reason_code":"applied_state_not_provisioned","snapshot_after_apply":false}`) {
+		t.Fatalf("server-scoped backup read named an Apply it cannot know: %s", body)
+	}
+	if foreign := read("/api/v1/inventory/backups?server_id=server-other-owner"); foreign.Code != http.StatusNotFound || strings.Contains(foreign.Body.String(), `"servers"`) {
+		t.Fatalf("another owner's server was readable through the backup read: %d %s", foreign.Code, foreign.Body.String())
+	}
+	if all := read("/api/v1/inventory/backups"); all.Code != http.StatusOK || !strings.Contains(all.Body.String(), `"server-a"`) || !strings.Contains(all.Body.String(), `"server-b"`) ||
+		strings.Contains(all.Body.String(), `"server-other-owner"`) {
+		t.Fatalf("owner-wide backup read = %d %s", all.Code, all.Body.String())
+	}
+}
+
 func TestInventoryApplicationRegularCollectionKeepsOwnerPredicateAfterFGAAllow(t *testing.T) {
 	store := controlplane.NewMemoryStore()
 	for _, server := range []controlplane.ServerRuntime{
@@ -455,6 +576,99 @@ func TestInventoryFGAPolicyMapsMCPToolCatalogToTenantSurface(t *testing.T) {
 	}
 }
 
+type creationDraftScopeProbe struct {
+	controlplane.CreationDraftStore
+	read  controlplane.CreationDraft
+	write controlplane.CreationDraft
+}
+
+func (probe *creationDraftScopeProbe) GetCreationDraft(_ context.Context, tenantID, ownerID, key string) (*controlplane.CreationDraft, error) {
+	probe.read = controlplane.CreationDraft{TenantID: tenantID, OwnerSubjectID: ownerID, Key: key}
+	return nil, controlplane.ErrNotFound
+}
+
+func (probe *creationDraftScopeProbe) PutCreationDraft(_ context.Context, draft controlplane.CreationDraft) (*controlplane.CreationDraft, error) {
+	probe.write = draft
+	return &draft, nil
+}
+
+func TestCreationDraftMCPUsesAuthenticatedOwnerAndTenantAfterInventoryAuthorization(t *testing.T) {
+	const key = "stack-create"
+	const tenant = "tenant-1"
+	const owner = "owner-1"
+
+	for _, test := range []struct {
+		name, tool, grant, wantResult string
+		allowed, wantRead, wantWrite  bool
+		arguments                     map[string]any
+	}{
+		{
+			name: "read", tool: "read_creation_draft", grant: InventoryEntitlementRead, allowed: true,
+			arguments: map[string]any{"key": key}, wantRead: true, wantResult: `"draft":null`,
+		},
+		{
+			name: "write", tool: "put_creation_draft", grant: InventoryEntitlementWrite, allowed: true,
+			wantWrite: true, wantResult: `"process":"stack"`,
+		},
+		{
+			name: "read grant cannot write", tool: "put_creation_draft", grant: InventoryEntitlementRead, allowed: true,
+			wantResult: `"reason_code":"inventory_access_denied"`,
+		},
+		{
+			name: "FGA denial cannot write", tool: "put_creation_draft", grant: InventoryEntitlementWrite,
+			wantResult: `"reason_code":"inventory_access_denied"`,
+		},
+		{
+			name: "reject supplied tenant", tool: "read_creation_draft", grant: InventoryEntitlementRead, allowed: true,
+			arguments: map[string]any{"key": key, "tenant_id": "tenant-2"}, wantResult: `"isError":true`,
+		},
+		{
+			name: "reject invalid key", tool: "read_creation_draft", grant: InventoryEntitlementRead, allowed: true,
+			arguments: map[string]any{"key": "bad/key"}, wantResult: `"isError":true`,
+		},
+		{
+			name: "reject invalid answers", tool: "put_creation_draft", grant: InventoryEntitlementWrite, allowed: true,
+			arguments:  map[string]any{"key": key, "process": "stack", "step": "goals", "furthest": "goals", "answers": []any{}},
+			wantResult: `"isError":true`,
+		},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			checker := &fakeInventoryRelationshipChecker{allowed: test.allowed}
+			handlers := inventoryHandlers{app: &inventoryApplication{policy: NewInventoryFGAPolicy(checker)}, version: "test"}
+			store := &creationDraftScopeProbe{}
+			router := httpx.NewRouter()
+			registerCreationDraftRoutes(router, store)
+			arguments := test.arguments
+			if arguments == nil {
+				arguments = map[string]any{
+					"key": key, "process": "stack", "step": "goals", "furthest": "goals", "answers": map[string]any{"goal": "files"},
+				}
+			}
+			event, recorder := registryRouteStoreTestEvent(http.MethodPost, "/api/v1/mcp", owner, tenant, map[string]any{
+				"jsonrpc": "2.0", "id": 1, "method": "tools/call",
+				"params": map[string]any{"name": test.tool, "arguments": arguments},
+			})
+			setMCPTestHeaders(event.Request)
+			event.Request = event.Request.WithContext(middleware.WithSignedEntitlements(event.Request.Context(), test.grant))
+			if err := newInventoryMCPHandler(handlers, router.LeafHandler)(event); err != nil {
+				t.Fatal(err)
+			}
+			if recorder.Code != http.StatusOK || !strings.Contains(recorder.Body.String(), test.wantResult) {
+				t.Fatalf("MCP response = %d %s, want %s", recorder.Code, recorder.Body.String(), test.wantResult)
+			}
+			if (store.read.Key != "") != test.wantRead || (store.write.Key != "") != test.wantWrite {
+				t.Fatalf("unexpected draft store calls: read=%t write=%t", store.read.Key != "", store.write.Key != "")
+			}
+			if test.wantRead && (store.read.TenantID != tenant || store.read.OwnerSubjectID != owner || store.read.Key != key) {
+				t.Fatal("read is not scoped to the authenticated tenant, subject and requested key")
+			}
+			if test.wantWrite && (store.write.TenantID != tenant || store.write.OwnerSubjectID != owner || store.write.Key != key || string(store.write.Answers) != `{"goal":"files"}`) {
+				t.Fatal("write is not scoped to the authenticated tenant, subject and requested key, or dropped the answers")
+			}
+		})
+	}
+}
+
 func TestInventoryFGAPolicyUnavailableUsesSameFailClosedRESTAndMCPApplication(t *testing.T) {
 	checker := &fakeInventoryRelationshipChecker{err: errors.New("FGA backend unavailable")}
 	h := inventoryHandlers{
@@ -589,5 +803,89 @@ func TestRuntimeSummaryProjectsSavedPlanAfterFailedJob(t *testing.T) {
 	}
 	if len(items["documents"].PlannedApps) != 0 || strings.Contains(rec.Body.String(), "never-return") {
 		t.Errorf("unexpected app or private params: %s", rec.Body.String())
+	}
+}
+
+type recordingServiceActionOrchestrator struct {
+	enqueued []jobs.StackKitLifecycleRequest
+}
+
+func (o *recordingServiceActionOrchestrator) EnqueueStackKitLifecycle(_ context.Context, req jobs.StackKitLifecycleRequest) (string, error) {
+	o.enqueued = append(o.enqueued, req)
+	return req.DurableJobID, nil
+}
+
+func (o *recordingServiceActionOrchestrator) StackKitLifecycleJobQueued(string) bool { return false }
+
+// One Idempotency-Key names one service action (platform-po08g7), and closing
+// an application update stays inside the owner's own service
+// (platform-bw2gnw).
+func TestServiceActionKeyNamesOneOperationAndCloseStaysOwnerScoped(t *testing.T) {
+	ctx := t.Context()
+	store := controlplane.NewMemoryStore()
+	if _, err := store.UpsertServerRuntime(ctx, controlplane.ServerRuntime{ID: "server-a", TenantID: "tenant-1", OwnerSubjectID: "owner-1", WorkerID: "agent-a", StackID: "stack-1"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.CreateStack(ctx, controlplane.CreateStackRequest{ID: "stack-1", TenantID: "tenant-1", OwnerSubjectID: "owner-1", Name: "stack"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.UpsertServiceRuntime(ctx, controlplane.ServiceRuntime{
+		TenantID: "tenant-1", ID: "service-1", StackID: "stack-1", ServerID: "server-a", ServiceKey: "service",
+		ManagementState: string(serviceregistry.ManagementManaged),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	// A finished application update reserved its lifecycle job under the key.
+	if _, err := store.UpsertJob(ctx, controlplane.UpsertJobRequest{
+		ID: jobs.StackKitServiceActionJobID("tenant-1", "owner-1", "key-app-update"), TenantID: "tenant-1", StackID: "stack-1",
+		Type: "stackkit_lifecycle", State: "completed", Result: map[string]any{
+			"service_action_receipt":          map[string]any{"service_id": "service-1", "action": "application_update"},
+			jobs.ApplicationUpdateResultField: map[string]any{"result": "updated", "operation_id": "release.vault.20261129T120000Z"},
+		},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	orch := &recordingServiceActionOrchestrator{}
+	h := &serviceRuntimeHandlers{store: store, stacks: store, servers: store, jobs: store, orch: orch, now: time.Now}
+	act := func(ownerID, key string, body map[string]any) *httptest.ResponseRecorder {
+		t.Helper()
+		event, recorder := registryRouteStoreTestEvent(http.MethodPost, "/api/v1/registry/services/service-1/actions", ownerID, "tenant-1", body)
+		event.Request.SetPathValue("serviceId", "service-1")
+		event.Request.Header.Set("Idempotency-Key", key)
+		if err := h.action(event); err != nil && !errors.Is(err, httpx.ErrResponseWritten) {
+			t.Fatal(err)
+		}
+		return recorder
+	}
+	// The same key cannot start the unversioned stack update afterwards.
+	if reused := act("owner-1", "key-app-update", map[string]any{"action": "update", "expected_inventory_revision": 1}); reused.Code != http.StatusConflict ||
+		!strings.Contains(reused.Body.String(), "Idempotency-Key was already used") {
+		t.Fatalf("a key held by an application update job started a governed stack update: %d %s", reused.Code, reused.Body.String())
+	}
+	closeBody := map[string]any{"action": "rollback_update", "expected_inventory_revision": 1, "operation_id": "release.vault.20261129T120000Z"}
+	// Another person of the tenant never reaches the owner's service.
+	if other := act("owner-2", "key-close", closeBody); other.Code != http.StatusNotFound {
+		t.Fatalf("another owner reached the rollback of the owner's application update: %d %s", other.Code, other.Body.String())
+	}
+	// The closing actions name exactly one release operation.
+	for _, body := range []map[string]any{
+		{"action": "accept_update", "expected_inventory_revision": 1},
+		{"action": "rollback_update", "expected_inventory_revision": 1, "operation_id": "release.vault.20261129T120000Z", "version": "1.2.3", "digest": "sha256:" + strings.Repeat("a", 64)},
+		{"action": "start", "expected_inventory_revision": 1, "operation_id": "release.vault.20261129T120000Z"},
+	} {
+		if bad := act("owner-1", "key-bad", body); bad.Code != http.StatusBadRequest {
+			t.Fatalf("malformed closing action %v was not refused: %d %s", body, bad.Code, bad.Body.String())
+		}
+	}
+	if invalid := act("owner-1", "key-invalid", map[string]any{"action": "accept_update", "expected_inventory_revision": 1, "operation_id": "release.vault.x"}); invalid.Code != http.StatusConflict ||
+		!strings.Contains(invalid.Body.String(), reasonApplicationReleaseOperationInvalid) {
+		t.Fatalf("an invalid release operation was not refused: %d %s", invalid.Code, invalid.Body.String())
+	}
+	// A key the update's job holds is a different request for the rollback.
+	if reused := act("owner-1", "key-app-update", closeBody); reused.Code != http.StatusConflict {
+		t.Fatalf("a rollback reused the application update's key: %d %s", reused.Code, reused.Body.String())
+	}
+	if len(orch.enqueued) != 0 {
+		t.Fatalf("a refused request enqueued a job: %+v", orch.enqueued)
 	}
 }

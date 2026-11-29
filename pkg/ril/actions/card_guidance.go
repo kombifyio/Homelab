@@ -40,8 +40,9 @@ func GuidanceForCard(card *GovernedCard) *UserGuidance {
 			Title: "The owner needs to decide how to reach administration",
 			Body:  "The saved stack has a non-local privileged access policy without an explicit owner opt-in. StackKits cannot admit that specification.",
 			NextSteps: []string{
-				"The owner can choose local-only administration without opting in to remote access.",
-				"Keeping public administration requires explicit owner approval, enrolled-device authentication and owner step-up.",
+				"The owner can choose local-only administration: it stops answering from outside the server's own network, and nothing else changes.",
+				"Or the owner keeps it reachable from outside after a fresh second factor; every sign-in there then asks for an enrolled device and owner step-up.",
+				"Until the owner decides, every other change to this stack is refused. An agent can prepare the choice from the stack's server details; only the owner confirms it, on the stack's server page in Homelab.",
 			},
 		}
 	}

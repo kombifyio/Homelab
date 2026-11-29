@@ -429,6 +429,13 @@ const (
 	StackKitOperation_STACKKIT_OPERATION_OWN_APPLICATION_BACKUP StackKitOperation = 85
 	// Confirmed home graph adoption or read-only inventory, on the connector node.
 	StackKitOperation_STACKKIT_OPERATION_APPLICATION_HOME_GRAPH_ADOPT StackKitOperation = 86
+	// Fixture-only read-only pilot log seed and clear (platform-txr5og). Seed
+	// writes one source-defined fixed log line (with validated pilot-seed=<id>
+	// suffix) to the service's first declared Compose component stdout; clear
+	// recreates that component (`docker compose up -d --no-deps --force-recreate`).
+	// Reachable only behind the homelab.pilot.log.seed feature flag.
+	StackKitOperation_STACKKIT_OPERATION_SERVICE_PILOT_LOG_SEED  StackKitOperation = 87
+	StackKitOperation_STACKKIT_OPERATION_SERVICE_PILOT_LOG_CLEAR StackKitOperation = 88
 )
 
 // Enum value maps for StackKitOperation.
@@ -521,6 +528,8 @@ var (
 		84: "STACKKIT_OPERATION_OWN_APPLICATION",
 		85: "STACKKIT_OPERATION_OWN_APPLICATION_BACKUP",
 		86: "STACKKIT_OPERATION_APPLICATION_HOME_GRAPH_ADOPT",
+		87: "STACKKIT_OPERATION_SERVICE_PILOT_LOG_SEED",
+		88: "STACKKIT_OPERATION_SERVICE_PILOT_LOG_CLEAR",
 	}
 	StackKitOperation_value = map[string]int32{
 		"STACKKIT_OPERATION_UNSPECIFIED":                          0,
@@ -610,6 +619,8 @@ var (
 		"STACKKIT_OPERATION_OWN_APPLICATION":                      84,
 		"STACKKIT_OPERATION_OWN_APPLICATION_BACKUP":               85,
 		"STACKKIT_OPERATION_APPLICATION_HOME_GRAPH_ADOPT":         86,
+		"STACKKIT_OPERATION_SERVICE_PILOT_LOG_SEED":               87,
+		"STACKKIT_OPERATION_SERVICE_PILOT_LOG_CLEAR":              88,
 	}
 )
 
@@ -3258,8 +3269,20 @@ type StackKitCommand struct {
 	StackItCpus                string `protobuf:"bytes,104,opt,name=stack_it_cpus,json=stackItCpus,proto3" json:"stack_it_cpus,omitempty"`
 	StackItAdoptComposeProject bool   `protobuf:"varint,105,opt,name=stack_it_adopt_compose_project,json=stackItAdoptComposeProject,proto3" json:"stack_it_adopt_compose_project,omitempty"`
 	StackItHttpService         string `protobuf:"bytes,106,opt,name=stack_it_http_service,json=stackItHttpService,proto3" json:"stack_it_http_service,omitempty"`
-	unknownFields              protoimpl.UnknownFields
-	sizeCache                  protoimpl.SizeCache
+	// SERVICE_PILOT_LOG_SEED only: short token (8..64 of A-Z, a-z, 0-9, _, -)
+	// appended as pilot-seed=<id> to the source-defined fixed log line.
+	PilotSeedId string `protobuf:"bytes,107,opt,name=pilot_seed_id,json=pilotSeedId,proto3" json:"pilot_seed_id,omitempty"`
+	// USE_CASE_UPGRADE only: the application release step. Empty is the update
+	// (catalog application-release.update, with its capability). "rollback"
+	// (application-release.rollback) returns the application of use_case to the
+	// release and data of the release operation application_release_operation_id
+	// and runs that to a finalized end; "finalize"
+	// (application-release.finalize) removes the data that operation retained.
+	// Both take use_case and Owner approval, no capability, version or digest.
+	ApplicationReleaseStep        string `protobuf:"bytes,108,opt,name=application_release_step,json=applicationReleaseStep,proto3" json:"application_release_step,omitempty"`
+	ApplicationReleaseOperationId string `protobuf:"bytes,109,opt,name=application_release_operation_id,json=applicationReleaseOperationId,proto3" json:"application_release_operation_id,omitempty"`
+	unknownFields                 protoimpl.UnknownFields
+	sizeCache                     protoimpl.SizeCache
 }
 
 func (x *StackKitCommand) Reset() {
@@ -4030,6 +4053,27 @@ func (x *StackKitCommand) GetStackItAdoptComposeProject() bool {
 func (x *StackKitCommand) GetStackItHttpService() string {
 	if x != nil {
 		return x.StackItHttpService
+	}
+	return ""
+}
+
+func (x *StackKitCommand) GetPilotSeedId() string {
+	if x != nil {
+		return x.PilotSeedId
+	}
+	return ""
+}
+
+func (x *StackKitCommand) GetApplicationReleaseStep() string {
+	if x != nil {
+		return x.ApplicationReleaseStep
+	}
+	return ""
+}
+
+func (x *StackKitCommand) GetApplicationReleaseOperationId() string {
+	if x != nil {
+		return x.ApplicationReleaseOperationId
 	}
 	return ""
 }
@@ -6235,7 +6279,7 @@ const file_api_proto_agent_proto_rawDesc = "" +
 	"platformOs\x12#\n" +
 	"\rplatform_arch\x18\x03 \x01(\tR\fplatformArch\x12%\n" +
 	"\x0earchive_sha256\x18\x04 \x01(\tR\rarchiveSha256\x120\n" +
-	"\x14release_index_sha256\x18\x05 \x01(\tR\x12releaseIndexSha256\"\x8c(\n" +
+	"\x14release_index_sha256\x18\x05 \x01(\tR\x12releaseIndexSha256\"\xb3)\n" +
 	"\x0fStackKitCommand\x12\x1d\n" +
 	"\n" +
 	"command_id\x18\x01 \x01(\tR\tcommandId\x12A\n" +
@@ -6352,7 +6396,10 @@ const file_api_proto_agent_proto_rawDesc = "" +
 	"\x13stack_it_memory_mib\x18g \x01(\x05R\x10stackItMemoryMib\x12\"\n" +
 	"\rstack_it_cpus\x18h \x01(\tR\vstackItCpus\x12B\n" +
 	"\x1estack_it_adopt_compose_project\x18i \x01(\bR\x1astackItAdoptComposeProject\x121\n" +
-	"\x15stack_it_http_service\x18j \x01(\tR\x12stackItHttpService\"\xb4\x01\n" +
+	"\x15stack_it_http_service\x18j \x01(\tR\x12stackItHttpService\x12\"\n" +
+	"\rpilot_seed_id\x18k \x01(\tR\vpilotSeedId\x128\n" +
+	"\x18application_release_step\x18l \x01(\tR\x16applicationReleaseStep\x12G\n" +
+	" application_release_operation_id\x18m \x01(\tR\x1dapplicationReleaseOperationId\"\xb4\x01\n" +
 	"\x11RILExecutionProof\x12\x1b\n" +
 	"\tlease_jws\x18\x01 \x01(\tR\bleaseJws\x12\x1b\n" +
 	"\tclaim_jws\x18\x02 \x01(\tR\bclaimJws\x12!\n" +
@@ -6555,7 +6602,7 @@ const file_api_proto_agent_proto_rawDesc = "" +
 	"\x1fTERRAMATE_OPERATION_UNSPECIFIED\x10\x00\x12\x1b\n" +
 	"\x17TERRAMATE_OPERATION_RUN\x10\x01\x12\"\n" +
 	"\x1eTERRAMATE_OPERATION_SYNC_DRIFT\x10\x02\x12$\n" +
-	" TERRAMATE_OPERATION_LIST_CHANGED\x10\x03*\xa0\x1d\n" +
+	" TERRAMATE_OPERATION_LIST_CHANGED\x10\x03*\xff\x1d\n" +
 	"\x11StackKitOperation\x12\"\n" +
 	"\x1eSTACKKIT_OPERATION_UNSPECIFIED\x10\x00\x12\x1f\n" +
 	"\x1bSTACKKIT_OPERATION_VALIDATE\x10\x01\x12\x1f\n" +
@@ -6644,7 +6691,9 @@ const file_api_proto_agent_proto_rawDesc = "" +
 	"7STACKKIT_OPERATION_APPLICATION_HOME_GRAPH_LOXONE_IMPORT\x10S\x12&\n" +
 	"\"STACKKIT_OPERATION_OWN_APPLICATION\x10T\x12-\n" +
 	")STACKKIT_OPERATION_OWN_APPLICATION_BACKUP\x10U\x123\n" +
-	"/STACKKIT_OPERATION_APPLICATION_HOME_GRAPH_ADOPT\x10V*|\n" +
+	"/STACKKIT_OPERATION_APPLICATION_HOME_GRAPH_ADOPT\x10V\x12-\n" +
+	")STACKKIT_OPERATION_SERVICE_PILOT_LOG_SEED\x10W\x12.\n" +
+	"*STACKKIT_OPERATION_SERVICE_PILOT_LOG_CLEAR\x10X*|\n" +
 	"\x11StackKitDriftMode\x12#\n" +
 	"\x1fSTACKKIT_DRIFT_MODE_UNSPECIFIED\x10\x00\x12 \n" +
 	"\x1cSTACKKIT_DRIFT_MODE_STANDARD\x10\x01\x12 \n" +

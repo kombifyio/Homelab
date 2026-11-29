@@ -74,6 +74,7 @@ type ServerState struct {
 	Network  *Network  `json:"network,omitempty"`
 	Services []Service `json:"services"`
 	Backup   *Backup   `json:"backup,omitempty"`
+	Security *Security `json:"security,omitempty"`
 	Failures []Failure `json:"failures,omitempty"`
 }
 
@@ -117,6 +118,19 @@ type Backup struct {
 	RestoreDrill string `json:"restoreDrill,omitempty"`
 }
 
+type Security struct {
+	State      string            `json:"state"`
+	ObservedAt string            `json:"observedAt,omitempty"`
+	Findings   []SecurityFinding `json:"findings"`
+}
+
+type SecurityFinding struct {
+	Control    string `json:"control"`
+	State      string `json:"state"`
+	Severity   string `json:"severity"`
+	ObservedAt string `json:"observedAt"`
+}
+
 // Failure is one tenant-owned failure occurrence summary. It never leaves the
 // owner's own Wiki.
 type Failure struct {
@@ -152,6 +166,7 @@ type Input struct {
 	Servers        []Server
 	Services       []Service
 	Backups        []BackupState
+	Security       map[string]Security
 	Receipts       []Receipt
 	Failures       []Failure
 }
@@ -162,9 +177,8 @@ type BackupState struct {
 	Backup   Backup
 }
 
-// Build projects the input into one document. It is deterministic: the same
-// input yields the same bytes, order and addresses, so an unchanged runtime
-// is an unchanged document and costs no refresh.
+// Build projects the input into one document, keeping source addresses and
+// content stable across reads of unchanged facts.
 func Build(input Input) Document {
 	now := input.GeneratedAt.UTC()
 	if now.IsZero() {
@@ -225,6 +239,9 @@ func Build(input Input) Document {
 		if backup, ok := backupByServer[server.ID]; ok {
 			copied := backup
 			state.Backup = &copied
+		}
+		if security, ok := input.Security[server.ID]; ok {
+			state.Security = &security
 		}
 		document.Sources = append(document.Sources, Source{
 			Address: AddressPrefix + "state/servers/" + escape(server.ID),

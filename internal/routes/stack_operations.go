@@ -25,6 +25,7 @@ import (
 	"github.com/kombifyio/homelab/pkg/runtimehealth"
 	"github.com/kombifyio/homelab/pkg/runtimeidentity"
 	"github.com/kombifyio/homelab/pkg/serverregistry"
+	"github.com/kombifyio/homelab/pkg/specv2"
 	"github.com/kombifyio/homelab/pkg/vmleases"
 	"github.com/prometheus/prometheus/promql"
 )
@@ -319,6 +320,9 @@ type stackServerDetailsPayload struct {
 	Logs       []map[string]any         `json:"logs"`
 	Health     stackServerHealth        `json:"health"`
 	Monitoring stackOperationMonitoring `json:"monitoring"`
+	// PrivilegedRouteDecision is the prepared settlement of a StackSpec saved
+	// before the owner opt-in rule for privileged routes; absent otherwise.
+	PrivilegedRouteDecision *specv2.PrivilegedRouteDecision `json:"privileged_route_decision,omitempty"`
 }
 
 func (h stackOperationsRouteHandlers) operations(e *httpx.Event) error {
@@ -650,7 +654,20 @@ func (h stackOperationsRouteHandlers) serverDetailsFromStore(e *httpx.Event) err
 		Logs:       logs,
 		Health:     server.Health,
 		Monitoring: h.monitoringSummary(ctx),
+
+		PrivilegedRouteDecision: privilegedRouteDecisionForStack(stack),
 	})
+}
+
+// privilegedRouteDecisionForStack prepares the owner's decision for a stack
+// whose committed StackSpec keeps a privileged route reachable without the
+// owner opt-in.
+func privilegedRouteDecisionForStack(stack *controlplane.Stack) *specv2.PrivilegedRouteDecision {
+	if stack == nil {
+		return nil
+	}
+	committed, _ := stack.Config["stack_spec_v2"].(map[string]any)
+	return specv2.PreparePrivilegedRouteDecision(committed)
 }
 
 func (h stackOperationsRouteHandlers) assignWorker(e *httpx.Event) error {

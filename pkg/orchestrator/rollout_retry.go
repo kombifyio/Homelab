@@ -90,13 +90,13 @@ func (o *Orchestrator) RetryRollout(req RolloutRetryRequest) (*RolloutRetryResul
 	defer unlockStack()
 	o.mu.RLock()
 	defer o.mu.RUnlock()
-	stack, source, opts, serverID, prepareErr := o.prepareRolloutRetry(ctx, req)
+	stack, opts, serverID, prepareErr := o.prepareRolloutRetry(ctx, req)
 	if prepareErr != nil {
 		return nil, prepareErr
 	}
 	receipt := rolloutRetryDispatchResult(opts)
 
-	replayID, found, rehydrate, replayErr := o.findRolloutRetryReplay(ctx, *source, opts, receipt)
+	replayID, found, rehydrate, replayErr := o.findRolloutRetryReplay(ctx, req.TenantID, req.StackID, opts, receipt)
 	if replayErr != nil {
 		return nil, replayErr
 	}
@@ -149,6 +149,15 @@ func rolloutRetryAuthoritiesReady(o *Orchestrator) bool {
 }
 
 func normalizeRolloutRetryRequest(req *RolloutRetryRequest) error {
+	if strings.TrimSpace(req.SourceJobID) == "" && len(req.CandidateSpec) > 0 {
+		// Without a failed deploy job the only admissible source is the
+		// owner's privileged route settlement itself (prepareRolloutRetry).
+		digest, err := rolloutCandidateDigest(req.CandidateSpec)
+		if err != nil {
+			return err
+		}
+		req.SourceJobID = privilegedRouteSettlementSourceRef(digest)
+	}
 	if !normalizeExactRecoveryIdentity(&req.StackID, &req.TenantID, &req.OwnerID, &req.SourceJobID, &req.LeaseID) {
 		return fmt.Errorf("%w: stack, tenant, owner, source job, and lease are required", ErrRolloutRetryInvalid)
 	}
@@ -164,36 +173,41 @@ func normalizeRolloutRetryRequest(req *RolloutRetryRequest) error {
 func (o *Orchestrator) prepareRolloutRetry(
 	ctx context.Context,
 	req RolloutRetryRequest,
-) (*orchestratorStack, *controlplane.Job, ProvisionStackOptions, string, error) {
+) (*orchestratorStack, ProvisionStackOptions, string, error) {
 	opts := ProvisionStackOptions{
 		RequestContext: ctx, TenantID: req.TenantID, OwnerID: req.OwnerID, StackName: req.StackName,
 	}
 	stack, stackErr := o.findStackForJob(ctx, req.StackID, opts)
 	if stackErr != nil {
-		return nil, nil, opts, "", fmt.Errorf("%w: stack not found", ErrRolloutRetryInvalid)
+		return nil, opts, "", fmt.Errorf("%w: stack not found", ErrRolloutRetryInvalid)
 	}
 	if strings.TrimSpace(stack.tenantID) != req.TenantID || strings.TrimSpace(stack.ownerID) != req.OwnerID {
-		return nil, nil, opts, "", fmt.Errorf("%w: stack ownership does not match request identity", ErrRolloutRetryInvalid)
-	}
-	source, sourceErr := o.jobStore.GetJob(ctx, req.TenantID, req.SourceJobID)
-	if sourceErr != nil {
-		return nil, nil, opts, "", fmt.Errorf("%w: source job is not available", ErrRolloutRetryInvalid)
+		return nil, opts, "", fmt.Errorf("%w: stack ownership does not match request identity", ErrRolloutRetryInvalid)
 	}
 	serverID := runtimeidentity.LeaseServerID(req.LeaseID)
 	if serverID == "" {
-		return nil, nil, opts, "", fmt.Errorf("%w: lease has no canonical server identity", ErrRolloutRetryInvalid)
+		return nil, opts, "", fmt.Errorf("%w: lease has no canonical server identity", ErrRolloutRetryInvalid)
 	}
-	if validationErr := validateRolloutRetrySource(*source, req.StackID, req.LeaseID, serverID); validationErr != nil {
-		return nil, nil, opts, "", validationErr
-	}
-	// A rollout the certificate authority rate-limited fails again until the
-	// authority's retry-after; refusing it here spends no rollout or CA order.
-	now := time.Now().UTC()
-	if o.now != nil {
-		now = o.now()
-	}
-	if retryAfter, limited := jobs.JobResultRetryAfter(source.Result); limited && now.Before(retryAfter) {
-		return nil, nil, opts, "", &RolloutRetryNotYetError{RetryAfter: retryAfter}
+	settlementSource := isPrivilegedRouteSettlementSourceRef(req.SourceJobID)
+	var source *controlplane.Job
+	if !settlementSource {
+		var sourceErr error
+		source, sourceErr = o.jobStore.GetJob(ctx, req.TenantID, req.SourceJobID)
+		if sourceErr != nil {
+			return nil, opts, "", fmt.Errorf("%w: source job is not available", ErrRolloutRetryInvalid)
+		}
+		if validationErr := validateRolloutRetrySource(*source, req.StackID, req.LeaseID, serverID); validationErr != nil {
+			return nil, opts, "", validationErr
+		}
+		// A rollout the certificate authority rate-limited fails again until the
+		// authority's retry-after; refusing it here spends no rollout or CA order.
+		now := time.Now().UTC()
+		if o.now != nil {
+			now = o.now()
+		}
+		if retryAfter, limited := jobs.JobResultRetryAfter(source.Result); limited && now.Before(retryAfter) {
+			return nil, opts, "", &RolloutRetryNotYetError{RetryAfter: retryAfter}
+		}
 	}
 	opts.RequiredLeaseID = req.LeaseID
 	opts.RequiredServerID = serverID
@@ -201,27 +215,54 @@ func (o *Orchestrator) prepareRolloutRetry(
 	opts.rolloutRetryKey = exactRolloutRetryKey(req.StackID, req.SourceJobID, req.LeaseID)
 	opts.rolloutRetryNewID = exactRolloutRetryJobID(opts.rolloutRetryKey)
 	candidate := req.CandidateSpec
-	if len(candidate) == 0 && strings.TrimSpace(stringFromAny(stack.config[rolloutRetryCandidateField])) == "" {
+	if len(candidate) == 0 {
 		// Even an unchanged native retry snapshots its current durable intent.
-		// A cached preparation handoff is not that dispatch's authority.
-		candidate, _ = providerIdentityMap(stack.config["stack_spec_v2"])
+		// A cached preparation handoff is not that dispatch's authority. A bound
+		// repair candidate is the committed spec itself after its admitted CAS
+		// write, so a retry of it needs no copy of the same document.
+		committed, _ := providerIdentityMap(stack.config["stack_spec_v2"])
+		bound := strings.TrimSpace(stringFromAny(stack.config[rolloutRetryCandidateField]))
+		if committedSHA, _ := rolloutCandidateDigest(committed); bound == "" || committedSHA == bound {
+			candidate = committed
+		}
 	}
 	var digestErr error
 	opts.rolloutRetryCandidateSHA, digestErr = rolloutCandidateDigest(candidate)
 	if digestErr != nil {
-		return nil, nil, opts, "", digestErr
+		return nil, opts, "", digestErr
 	}
 	opts.rolloutRetryCandidate = cloneProvisionSpec(candidate)
+	opts.rolloutRetrySettlement = privilegedRouteSettlementRetry(stack.config, candidate, opts.rolloutRetryCandidateSHA)
 	if bound := strings.TrimSpace(stringFromAny(stack.config[rolloutRetryCandidateField])); bound != "" && bound != opts.rolloutRetryCandidateSHA {
-		return nil, nil, opts, "", fmt.Errorf("%w: canonical repair candidate is already bound", ErrRolloutRetryInvalid)
+		return nil, opts, "", fmt.Errorf("%w: canonical repair candidate is already bound", ErrRolloutRetryInvalid)
+	}
+	if settlementSource {
+		// A stack whose saved intent predates the owner opt-in rule may have no
+		// failed deploy job at all: its plans fail before any rollout starts.
+		// The owner's exact settlement is then its own source. There is no node
+		// intent lineage to bind, so INIT runs without a CAS hash and StackKits
+		// replaces the stored intent only with exactly this settlement; a node
+		// intent that plans is never replaced without its hash.
+		if !opts.rolloutRetrySettlement || req.SourceJobID != privilegedRouteSettlementSourceRef(opts.rolloutRetryCandidateSHA) {
+			return nil, opts, "", fmt.Errorf("%w: a rollout without a failed deploy job carries only the owner's privileged route settlement", ErrRolloutRetryInvalid)
+		}
+		if req.CurrentSpecHash != "" {
+			return nil, opts, "", fmt.Errorf("%w: a privileged route settlement takes no current spec hash", ErrRolloutRetryInvalid)
+		}
+		intent, intentErr := privilegedRouteSettlementIntent(stack.config, req, serverID)
+		if intentErr != nil {
+			return nil, opts, "", intentErr
+		}
+		opts.rolloutRetryIntent = intent
+		return stack, opts, serverID, nil
 	}
 	currentIntent, intentErr := o.rolloutRetryIntentForRequest(ctx, req, *source, serverID, opts.rolloutRetryCandidateSHA)
 	if intentErr != nil {
-		return nil, nil, opts, "", intentErr
+		return nil, opts, "", intentErr
 	}
 	opts.rolloutRetryIntent = currentIntent
 	opts.rolloutRetryCurrentHash = req.CurrentSpecHash
-	return stack, source, opts, serverID, nil
+	return stack, opts, serverID, nil
 }
 
 func (o *Orchestrator) dispatchRolloutRetry(
@@ -232,7 +273,7 @@ func (o *Orchestrator) dispatchRolloutRetry(
 	serverID string,
 	idempotentReplay bool,
 ) (*RolloutRetryResult, error) {
-	if targetErr := o.validateExactRetryTarget(ctx, stack, req.LeaseID); targetErr != nil {
+	if targetErr := o.validateExactRetryTarget(ctx, stack, req.LeaseID, isPrivilegedRouteSettlementSourceRef(req.SourceJobID)); targetErr != nil {
 		return nil, targetErr
 	}
 	if runtimeErr := o.requireExactManagedRuntimeDeploy(ctx, stack, req.LeaseID, serverID); runtimeErr != nil {
@@ -260,7 +301,8 @@ func (o *Orchestrator) dispatchRolloutRetry(
 // intact and the next idempotent request records it again.
 func (o *Orchestrator) recordRolloutRetrySupersession(ctx context.Context, tenantID, sourceJobID, replacementJobID string) {
 	recorder, ok := o.jobStore.(controlplane.JobSupersessionRecorder)
-	if !ok || strings.TrimSpace(replacementJobID) == "" {
+	// A settlement without a failed deploy job has no source job to point.
+	if !ok || strings.TrimSpace(replacementJobID) == "" || isPrivilegedRouteSettlementSourceRef(sourceJobID) {
 		return
 	}
 	if err := recorder.RecordJobSupersededBy(ctx, tenantID, sourceJobID, replacementJobID); err != nil {
@@ -281,9 +323,13 @@ func issueRolloutRetryOwnerSpecBootstrap(req RolloutRetryRequest, opts *Provisio
 	return nil
 }
 
-func (o *Orchestrator) validateExactRetryTarget(ctx context.Context, stack *orchestratorStack, leaseID string) error {
+// validateExactRetryTarget admits a retry on the stack's exact active lease.
+// A failed rollout leaves the stack in error or provisioning; a privileged
+// route settlement may also start on a running stack, whose earlier rollout
+// applied before the owner opt-in rule.
+func (o *Orchestrator) validateExactRetryTarget(ctx context.Context, stack *orchestratorStack, leaseID string, settlement bool) error {
 	status := strings.ToLower(strings.TrimSpace(stack.status))
-	if status != persistentStateError && status != persistentStateProvisioning {
+	if status != persistentStateError && status != persistentStateProvisioning && (!settlement || status != persistentStateRunning) {
 		return fmt.Errorf("%w: stack is %q, not a failed rollout", ErrRolloutRetryInvalid, stack.status)
 	}
 	lease, err := o.exactManagedRuntimeLeaseForStack(ctx, stack, leaseID)
@@ -353,6 +399,9 @@ func rolloutRetryDispatchResult(opts ProvisionStackOptions) map[string]any {
 	}
 	if opts.rolloutRetryCurrentHash != "" {
 		result[jobs.RolloutRetryCurrentSpecHashField] = opts.rolloutRetryCurrentHash
+	}
+	if opts.rolloutRetrySettlement {
+		result[jobs.RolloutRetryPrivilegedRouteSettlementField] = true
 	}
 	return result
 }
@@ -584,11 +633,11 @@ func exactRolloutRetryReceipt(candidate, expected map[string]any) (bool, error) 
 
 func (o *Orchestrator) findRolloutRetryReplay(
 	ctx context.Context,
-	source controlplane.Job,
+	tenantID, stackID string,
 	opts ProvisionStackOptions,
 	receipt map[string]any,
 ) (jobID string, found, rehydrate bool, err error) {
-	replacement, getErr := o.jobStore.GetJob(ctx, source.TenantID, opts.rolloutRetryNewID)
+	replacement, getErr := o.jobStore.GetJob(ctx, tenantID, opts.rolloutRetryNewID)
 	if errors.Is(getErr, controlplane.ErrNotFound) {
 		return "", false, false, nil
 	}
@@ -596,7 +645,7 @@ func (o *Orchestrator) findRolloutRetryReplay(
 		return "", false, false, fmt.Errorf("%w: load deterministic retry: %v", ErrRolloutRetryUnavailable, getErr)
 	}
 	exact, exactErr := exactRolloutRetryReceipt(replacement.Result, receipt)
-	if exactErr != nil || !exact || replacement.StackID != source.StackID ||
+	if exactErr != nil || !exact || replacement.StackID != stackID ||
 		strings.ToLower(strings.TrimSpace(replacement.Type)) != string(jobs.JobTypeDeploy) {
 		return "", false, false, fmt.Errorf("%w: deterministic rollout job belongs to another dispatch", stackrouting.ErrIdempotencyConflict)
 	}

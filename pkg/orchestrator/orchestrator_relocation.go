@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net"
 	"net/netip"
 	"strings"
 	"time"
@@ -32,6 +33,14 @@ type WorkloadRelocationInput struct {
 	DomainSwitches     []string `json:"domain_switches,omitempty"`
 }
 
+var ErrRelocationPublicApprovalRequired = errors.New("relocation_public_approval_required")
+
+type relocationMCPApprovalKey struct{}
+
+func WithRelocationMCPApproval(ctx context.Context) context.Context {
+	return context.WithValue(ctx, relocationMCPApprovalKey{}, true)
+}
+
 func (o *Orchestrator) transferRelayAvailable() bool {
 	if o == nil {
 		return false
@@ -43,70 +52,20 @@ func (o *Orchestrator) transferRelayAvailable() bool {
 }
 
 func (o *Orchestrator) relocationNode(ctx context.Context, tenant, owner, stackID, agentID string, resolveAddress, allowRelayFallback bool) (jobs.WorkloadRelocationNode, string, error) {
-	var node jobs.WorkloadRelocationNode
-	stack, err := o.findStackForJob(ctx, stackID, ProvisionStackOptions{RequestContext: ctx, TenantID: tenant, OwnerID: owner})
-	if err != nil {
+	node, stack, runtime, err := o.relocationNodeAuthority(ctx, tenant, owner, stackID, agentID)
+	if err != nil || !resolveAddress {
 		return node, "", err
-	}
-	if stack.tenantID != tenant || stack.ownerID != owner {
-		return node, "", controlplane.ErrNotFound
-	}
-	if stackStringValue(stack, jobs.StackKitModeField) != jobs.StackKitModeAdvanced || stack.stackKitInstanceID == "" {
-		return node, "", fmt.Errorf("%w: relocation requires an enrolled Advanced deployment", ErrStackKitLifecycleUnavailable)
-	}
-	if o.cfg.AdvancedIssuer == nil {
-		return node, "", ErrStackKitLifecycleUnavailable
-	}
-	trust, err := o.cfg.AdvancedIssuer.TrustBindingFor(ctx, tenant, stackID)
-	if err != nil || trust.StackID != stack.stackKitInstanceID || trust.OwnerRef == "" {
-		return node, "", ErrStackKitLifecycleUnavailable
-	}
-	binding, err := o.admitStackKitLifecycleAgent(ctx, stack, agentID)
-	if err != nil {
-		return node, "", err
-	}
-	rollout := stackKitRolloutBinding(stack)
-	if rollout.StackKit == "" || rollout.SpecPath == "" || binding.ServerID == "" {
-		return node, "", ErrStackKitLifecycleUnavailable
-	}
-	store := o.canonicalServerRuntimeStore()
-	if store == nil {
-		return node, "", ErrStackKitLifecycleUnavailable
-	}
-	runtime, err := store.GetServerRuntime(ctx, tenant, binding.ServerID)
-	if err != nil || runtime == nil || runtime.OwnerSubjectID != owner || runtime.StackID != stackID || runtime.WorkerID != binding.WorkerID || !serverRuntimeAllowsStackDeploy(stack, *runtime, time.Now().UTC()) {
-		return node, "", ErrStackKitLifecycleUnavailable
-	}
-	if err := o.authorizeApplicationOperation(ctx, tenant, owner, runtime.ID); err != nil {
-		return node, "", err
-	}
-	normalized := jobs.ApplyStackKitRolloutDefaults(jobs.StackKitLifecycleRequest{StackID: stackID, TenantID: tenant, OwnerID: owner, AgentID: binding.AgentID}, rollout, stackKitCatalogRef(stack))
-	node = jobs.WorkloadRelocationNode{OwnerRef: trust.OwnerRef, StackID: stackID, StackKitInstanceID: stack.stackKitInstanceID, AgentID: binding.AgentID, NodeID: binding.NodeID, NodeRef: binding.NodeRef, StackKit: normalized.StackKit, StackName: normalized.StackName, WorkingDirectory: normalized.WorkingDirectory, SpecPath: normalized.SpecPath}
-	if err := jobs.RequireStackKitNode(node.StackKit, node.NodeRef); err != nil {
-		return node, "", err
-	}
-	if !resolveAddress {
-		return node, "", nil
 	}
 	host, _ := runtime.Metadata["host"].(map[string]any)
-	rawPublicIP := strings.TrimSpace(stringFromAny(host["public_ip"]))
-	ip, ipErr := netip.ParseAddr(rawPublicIP)
-	validIP := ipErr == nil && ip.IsValid() && !ip.IsUnspecified() && !ip.IsLoopback() && !ip.IsMulticast()
-	if !validIP {
+	ip, err := o.relocationObservedAddress(ctx, stack, runtime, host)
+	if err != nil {
+		return node, "", err
+	}
+	if !ip.IsValid() {
 		if allowRelayFallback && o.transferRelayAvailable() {
 			return node, "", nil
 		}
 		return node, "", fmt.Errorf("%w: current Guard source address is unavailable", ErrStackKitLifecycleUnavailable)
-	}
-	if runtime.LeaseID != "" {
-		lease, err := o.exactManagedRuntimeLeaseForStack(ctx, stack, runtime.LeaseID)
-		if err != nil || lease == nil {
-			return node, "", ErrManagedRuntimeLeaseNotNativeActive
-		}
-		providerIP, err := netip.ParseAddr(lease.Metadata["runtime_public_ip"])
-		if err != nil || providerIP != ip {
-			return node, "", fmt.Errorf("source address differs from current provider lease")
-		}
 	}
 	if allowRelayFallback && !jobs.IsDirectlyRoutablePublicIP(ip.String()) && o.transferRelayAvailable() {
 		return node, "", nil
@@ -114,7 +73,142 @@ func (o *Orchestrator) relocationNode(ctx context.Context, tenant, owner, stackI
 	return node, ip.String(), nil
 }
 
-func (o *Orchestrator) EnqueueWorkloadRelocation(ctx context.Context, tenant, owner, key string, input WorkloadRelocationInput) (string, error) {
+func (o *Orchestrator) relocationNodeAuthority(ctx context.Context, tenant, owner, stackID, agentID string) (jobs.WorkloadRelocationNode, *orchestratorStack, *controlplane.ServerRuntime, error) {
+	var node jobs.WorkloadRelocationNode
+	stack, err := o.findStackForJob(ctx, stackID, ProvisionStackOptions{RequestContext: ctx, TenantID: tenant, OwnerID: owner})
+	if err != nil {
+		return node, nil, nil, err
+	}
+	if stack.tenantID != tenant || stack.ownerID != owner {
+		return node, nil, nil, controlplane.ErrNotFound
+	}
+	if stackStringValue(stack, jobs.StackKitModeField) != jobs.StackKitModeAdvanced || stack.stackKitInstanceID == "" {
+		return node, nil, nil, fmt.Errorf("%w: relocation requires an enrolled Advanced deployment", ErrStackKitLifecycleUnavailable)
+	}
+	if o.cfg.AdvancedIssuer == nil {
+		return node, nil, nil, ErrStackKitLifecycleUnavailable
+	}
+	trust, err := o.cfg.AdvancedIssuer.TrustBindingFor(ctx, tenant, stackID)
+	if err != nil || trust.StackID != stack.stackKitInstanceID || trust.OwnerRef == "" {
+		return node, nil, nil, ErrStackKitLifecycleUnavailable
+	}
+	binding, err := o.admitStackKitLifecycleAgent(ctx, stack, agentID)
+	if err != nil {
+		return node, nil, nil, err
+	}
+	rollout := stackKitRolloutBinding(stack)
+	if rollout.StackKit == "" || rollout.SpecPath == "" || binding.ServerID == "" {
+		return node, nil, nil, ErrStackKitLifecycleUnavailable
+	}
+	store := o.canonicalServerRuntimeStore()
+	if store == nil {
+		return node, nil, nil, ErrStackKitLifecycleUnavailable
+	}
+	runtime, err := store.GetServerRuntime(ctx, tenant, binding.ServerID)
+	if err != nil || runtime == nil || runtime.OwnerSubjectID != owner || runtime.StackID != stackID || runtime.WorkerID != binding.WorkerID || !serverRuntimeAllowsStackDeploy(stack, *runtime, time.Now().UTC()) {
+		return node, nil, nil, ErrStackKitLifecycleUnavailable
+	}
+	if err := o.authorizeApplicationOperation(ctx, tenant, owner, runtime.ID); err != nil {
+		return node, nil, nil, err
+	}
+	normalized := jobs.ApplyStackKitRolloutDefaults(jobs.StackKitLifecycleRequest{StackID: stackID, TenantID: tenant, OwnerID: owner, AgentID: binding.AgentID}, rollout, stackKitCatalogRef(stack))
+	node = jobs.WorkloadRelocationNode{OwnerRef: trust.OwnerRef, StackID: stackID, StackKitInstanceID: stack.stackKitInstanceID, AgentID: binding.AgentID, NodeID: binding.NodeID, NodeRef: binding.NodeRef, StackKit: normalized.StackKit, StackName: normalized.StackName, WorkingDirectory: normalized.WorkingDirectory, SpecPath: normalized.SpecPath}
+	if err := jobs.RequireStackKitNode(node.StackKit, node.NodeRef); err != nil {
+		return node, nil, nil, err
+	}
+	return node, stack, runtime, nil
+}
+
+func (o *Orchestrator) relocationObservedAddress(ctx context.Context, stack *orchestratorStack, runtime *controlplane.ServerRuntime, host map[string]any) (netip.Addr, error) {
+	ip, _ := netip.ParseAddr(strings.TrimSpace(stringFromAny(host["public_ip"])))
+	if !ip.IsValid() || ip.IsUnspecified() || ip.IsLoopback() || ip.IsMulticast() {
+		return netip.Addr{}, nil
+	}
+	if runtime.LeaseID != "" {
+		lease, err := o.exactManagedRuntimeLeaseForStack(ctx, stack, runtime.LeaseID)
+		if err != nil || lease == nil {
+			return netip.Addr{}, ErrManagedRuntimeLeaseNotNativeActive
+		}
+		providerIP, err := netip.ParseAddr(lease.Metadata["runtime_public_ip"])
+		if err != nil || providerIP != ip {
+			return netip.Addr{}, fmt.Errorf("Guard address differs from current provider lease")
+		}
+	}
+	return ip, nil
+}
+
+func (o *Orchestrator) WorkloadRelocationPublishes(ctx context.Context, tenant, owner string, input WorkloadRelocationInput) (bool, error) {
+	hosts, err := jobs.RelocationWildcardHosts(input.DomainSwitches)
+	if err != nil || len(hosts) == 0 {
+		return false, err
+	}
+	if _, _, err := o.relocationNode(ctx, tenant, owner, input.SourceStackID, input.SourceAgentID, false, false); err != nil {
+		return false, err
+	}
+	_, stack, runtime, err := o.relocationNodeAuthority(ctx, tenant, owner, input.DestinationStackID, input.DestinationAgentID)
+	if err != nil {
+		return false, err
+	}
+	return o.relocationDestinationPublishes(ctx, stack, runtime, hosts)
+}
+
+func (o *Orchestrator) relocationDestinationPublishes(ctx context.Context, stack *orchestratorStack, runtime *controlplane.ServerRuntime, hosts []string) (bool, error) {
+	host, _ := runtime.Metadata["host"].(map[string]any)
+	ip, err := o.relocationObservedAddress(ctx, stack, runtime, host)
+	if err != nil {
+		return false, err
+	}
+	if runtime.LeaseID != "" && !ip.IsValid() {
+		return false, fmt.Errorf("%w: destination provider address is unverified", ErrStackKitLifecycleUnavailable)
+	}
+	publicAddresses := map[netip.Addr]struct{}{}
+	addAddress := func(address netip.Addr) {
+		address = address.Unmap()
+		if jobs.IsDirectlyRoutablePublicIP(address.String()) {
+			publicAddresses[address] = struct{}{}
+		}
+	}
+	addAddress(ip)
+	switch observed := host["public_ips"].(type) {
+	case []any:
+		for _, raw := range observed {
+			address, _ := netip.ParseAddr(stringFromAny(raw))
+			addAddress(address)
+		}
+	case []string:
+		for _, raw := range observed {
+			address, _ := netip.ParseAddr(raw)
+			addAddress(address)
+		}
+	}
+	if len(publicAddresses) == 0 {
+		privateIP, _ := netip.ParseAddr(strings.TrimSpace(stringFromAny(host["private_ip"])))
+		if ip.IsValid() || (privateIP.IsGlobalUnicast() && !jobs.IsDirectlyRoutablePublicIP(privateIP.Unmap().String())) {
+			return false, nil
+		}
+		return false, fmt.Errorf("%w: destination address is unverified", ErrStackKitLifecycleUnavailable)
+	}
+	dnsContext, cancel := context.WithTimeout(ctx, 3*time.Second)
+	defer cancel()
+	for _, name := range hosts {
+		addresses, err := net.DefaultResolver.LookupNetIP(dnsContext, "ip", name+".")
+		if err != nil {
+			var dnsErr *net.DNSError
+			if errors.As(err, &dnsErr) && dnsErr.IsNotFound {
+				continue
+			}
+			return false, fmt.Errorf("%w: wildcard resolution unavailable", ErrStackKitLifecycleUnavailable)
+		}
+		for _, address := range addresses {
+			if _, matches := publicAddresses[address.Unmap()]; matches {
+				return true, nil
+			}
+		}
+	}
+	return false, nil
+}
+
+func (o *Orchestrator) EnqueueWorkloadRelocation(ctx context.Context, tenant, owner, key string, input WorkloadRelocationInput, gatewayApprovalRequired bool) (string, error) {
 	if o == nil || o.jobStore == nil || o.StackKitCommander() == nil {
 		return "", ErrStackKitLifecycleUnavailable
 	}
@@ -157,6 +251,16 @@ func (o *Orchestrator) EnqueueWorkloadRelocation(ctx context.Context, tenant, ow
 		Source: source, Destination: destination, Projects: input.Projects, ResourceUUIDs: input.ResourceUUIDs, SourceAddress: address, WalletItemID: input.WalletItemID, DomainSwitches: input.DomainSwitches, OwnerApproved: true}, nil)
 	if err != nil {
 		return "", err
+	}
+	if gatewayApprovalRequired {
+		approved, _ := ctx.Value(relocationMCPApprovalKey{}).(bool)
+		publishes, err := o.WorkloadRelocationPublishes(ctx, tenant, owner, input)
+		if err != nil {
+			return "", err
+		}
+		if publishes && !approved {
+			return "", ErrRelocationPublicApprovalRequired
+		}
 	}
 	payload, err := jobs.WorkloadRelocationPayload(req)
 	if err != nil {

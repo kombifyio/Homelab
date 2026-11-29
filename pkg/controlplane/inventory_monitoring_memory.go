@@ -134,14 +134,25 @@ func (s *MemoryStore) ListInventoryTransitions(_ context.Context, scope Inventor
 // ListInventoryBackupFacts implements InventoryMonitoringReader. The in-memory
 // store holds no backup custody, schedule or job history, so it reports only
 // the identity of each visible server.
-func (s *MemoryStore) ListInventoryBackupFacts(_ context.Context, scope InventoryReadScope, _ time.Time) ([]InventoryBackupFacts, error) {
+func (s *MemoryStore) ListInventoryBackupFacts(_ context.Context, scope InventoryReadScope, serverID string, _ time.Time) ([]InventoryBackupFacts, error) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	if !inventoryScopeAllowsServerCollection(scope) {
 		return nil, ErrInvalidInventoryReadScope
 	}
+	serverID = strings.TrimSpace(serverID)
 	facts := make([]InventoryBackupFacts, 0)
-	for _, server := range s.visibleServersOrderedLocked(scope) {
+	visible := s.visibleServersOrderedLocked(scope)
+	if serverID != "" {
+		// Narrow before the collection cap, as the Postgres query does.
+		visible = nil
+		for _, server := range s.servers {
+			if server.ID == serverID && s.inventoryServerVisibleLocked(server, scope) {
+				visible = append(visible, server)
+			}
+		}
+	}
+	for _, server := range visible {
 		facts = append(facts, InventoryBackupFacts{ServerID: server.ID, StackID: server.StackID, WorkerID: server.WorkerID})
 	}
 	return facts, nil

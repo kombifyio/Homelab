@@ -235,6 +235,20 @@ func (h crudRouteHandlers) startStackKitLifecycle(e *httpx.Event) error {
 		}
 		input.CandidateSpecJSON = candidate
 	}
+	if len(input.CandidateSpecJSON) > 0 && h.stackStore != nil {
+		stack, stackErr := h.findOwnedStoreStack(e, stackID)
+		if stackErr != nil {
+			return stackErr
+		}
+		var proposed map[string]any
+		if err := json.Unmarshal(input.CandidateSpecJSON, &proposed); err != nil {
+			return httpx.BadRequest(e, "candidate_spec must be a StackSpec object")
+		}
+		committed, _ := stackSpecMapFromValue(stack.Config[stackConfigKeySpecV2])
+		if decisionErr := h.admitPrivilegedRouteDecision(e, committed, proposed); decisionErr != nil {
+			return decisionErr
+		}
+	}
 	// With the stackkit_decision_receipt flag on, a first-slice operation runs
 	// on the platform's signed decision receipt, not on the body's
 	// owner_approved; with the flag off nothing here changes.

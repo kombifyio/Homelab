@@ -118,6 +118,16 @@ type serviceActionRequest struct {
 	Digest              string `json:"digest,omitempty"`
 	AcknowledgeUntested bool   `json:"acknowledge_untested,omitempty"`
 	AdvisoryID          string `json:"advisory_id,omitempty"`
+	// TestFault (verify | rollback) forces the failure of an application
+	// update after it started, for a fixture journey: only a named test
+	// identity in its test tenant may set it (applicationUpdate), and the
+	// issued capability carries it signed. It is deliberately not part of the
+	// published contract or any tool schema.
+	TestFault string `json:"test_fault,omitempty"`
+	// OperationID names the release operation an application update
+	// returned (application_update_outcome.operation_id) that
+	// rollback_update returns from or accept_update finalizes.
+	OperationID string `json:"operation_id,omitempty"`
 }
 
 type serviceActionResponse struct {
@@ -318,6 +328,7 @@ func RegisterServiceRuntimeRoutes(r *httpx.Router, cfg ServiceRuntimeRouteConfig
 	r.POST("/api/v1/registry/services/{serviceId}/actions", h.action)
 	r.POST("/api/v1/registry/services/{serviceId}/logs", h.requestLogs)
 	r.GET("/api/v1/registry/services/{serviceId}/logs", h.logs)
+	r.POST("/api/v1/registry/services/{serviceId}/pilot-log", h.pilotLog)
 	r.GET("/api/v1/services/{serviceId}/connector", h.readConnector)
 	r.POST("/api/v1/services/{serviceId}/connector", h.setupConnector)
 	r.POST("/api/v1/services/{serviceId}/connector/verify", h.verifyConnector)
@@ -572,6 +583,9 @@ func (h *serviceRuntimeHandlers) serviceRequest(
 	if requestErr != nil {
 		return requestErr
 	}
+	if faultErr := refuseApplicationTestFault(e, request, ownerID, tenantID); faultErr != nil {
+		return faultErr
+	}
 	service, err := h.loadServiceRuntime(e.Request.Context(), tenantID, serviceID)
 	if errors.Is(err, controlplane.ErrNotFound) {
 		return httpx.NotFound(e, "Service not found")
@@ -586,20 +600,22 @@ func (h *serviceRuntimeHandlers) serviceRequest(
 	if err != nil {
 		return httpx.Error(e, http.StatusInternalServerError, ksapi.ErrCodeInternal, "Failed to authorize service", nil)
 	}
-	if scope == "homelab.services.actions" {
-		request.expectedServerID = e.Request.URL.Query().Get("expected_server_id")
-	}
-	if expected := request.expectedServerID; expected != "" {
-		placement := serviceregistry.NormalizePlacement(service.ServerID, service.Placement)
-		if placement.TargetKind != serviceregistry.TargetKindServer || service.ServerID != expected {
-			return httpx.Reject(e, http.StatusConflict, ksapi.ErrCodeConflict, "Service placement changed", map[string]any{"reason_code": "service_server_changed"})
-		}
+	// The Gateway pins an action and a log request of a server-bound caller to
+	// the server it verified (`expected_server_id`, see
+	// inventoryMCPServerBoundOperations); a service placed elsewhere is refused
+	// before anything is queued.
+	request.expectedServerID = e.Request.URL.Query().Get("expected_server_id")
+	if err := rejectServiceOffPinnedServer(e, service, request.expectedServerID); err != nil {
+		return err
 	}
 	if lockAction {
 		return h.applyMutationLock(e, tenantID, ownerID, service, request.Action, request.expectedServerID)
 	}
 	if request.Action == serviceActionUpdate && request.Version != "" {
 		return h.applicationUpdate(e, tenantID, ownerID, idempotencyKey, service, stack, request)
+	}
+	if applicationReleaseCloseStep(request.Action) != "" {
+		return h.applicationReleaseClose(e, tenantID, ownerID, idempotencyKey, service, stack, request)
 	}
 	digest := serviceActionDigest(request.expectedServerID, []string{
 		tenantID, serviceID, request.Action, strconv.FormatInt(request.ExpectedInventoryRevision, 10),
@@ -615,6 +631,9 @@ func (h *serviceRuntimeHandlers) serviceRequest(
 			if err := authorizeOwnerServerOperate(e.Request.Context(), h.policy, h.servers, inventoryScope{tenantID: tenantID, ownerID: ownerID}, service.ServerID); err != nil {
 				return writeInventoryHTTPError(e, err)
 			}
+		}
+		if keyErr := h.refuseKeyHeldByServiceActionJob(e, tenantID, ownerID, idempotencyKey); keyErr != nil {
+			return keyErr
 		}
 		// Replay before validating the target: a lost-response retry must
 		// return the existing card even though the first attempt already
@@ -729,7 +748,7 @@ func decodeServiceActionRequest(e *httpx.Event) (string, string, serviceActionRe
 		return "", "", serviceActionRequest{}, false, httpx.Reject(e, http.StatusBadRequest, ksapi.ErrCodeBadRequest, "Logs are a read: request them with POST /api/v1/registry/services/{serviceId}/logs", nil)
 	}
 	if !serviceActionVocabulary[request.Action] {
-		return "", "", serviceActionRequest{}, false, httpx.Reject(e, http.StatusBadRequest, ksapi.ErrCodeBadRequest, "Action must be start, stop, restart, update, backup, freeze, or unfreeze", nil)
+		return "", "", serviceActionRequest{}, false, httpx.Reject(e, http.StatusBadRequest, ksapi.ErrCodeBadRequest, "Action must be start, stop, restart, update, rollback_update, accept_update, backup, freeze, or unfreeze", nil)
 	}
 	lockAction := request.Action == serviceActionFreeze || request.Action == serviceActionUnfreeze
 	// The guardrail is a control-plane fact, not an observation of the runtime.
@@ -743,8 +762,22 @@ func decodeServiceActionRequest(e *httpx.Event) (string, string, serviceActionRe
 		return "", "", serviceActionRequest{}, false, httpx.Reject(e, http.StatusBadRequest, ksapi.ErrCodeBadRequest, "limit and cursor belong to the logs request", nil)
 	}
 	request.Version, request.Digest, request.AdvisoryID = strings.TrimSpace(request.Version), strings.TrimSpace(request.Digest), strings.TrimSpace(request.AdvisoryID)
+	request.TestFault = strings.TrimSpace(request.TestFault)
+	request.OperationID = strings.TrimSpace(request.OperationID)
+	// The request digest joins its parts with NUL, so no part may carry one.
+	for _, part := range []string{request.Version, request.Digest, request.AdvisoryID, request.TestFault, request.OperationID} {
+		if strings.ContainsRune(part, 0) {
+			return "", "", serviceActionRequest{}, false, httpx.Reject(e, http.StatusBadRequest, ksapi.ErrCodeBadRequest, "Invalid request body", nil)
+		}
+	}
+	if request.TestFault != "" && (request.Action != serviceActionUpdate || request.Version == "" || !jobs.ValidApplicationTestFault(request.TestFault)) {
+		return "", "", serviceActionRequest{}, false, httpx.Reject(e, http.StatusBadRequest, ksapi.ErrCodeBadRequest, "test_fault is verify or rollback and only valid for an application update", nil)
+	}
 	if request.Action != serviceActionUpdate && (request.Version != "" || request.Digest != "" || request.AcknowledgeUntested || request.AdvisoryID != "") {
 		return "", "", serviceActionRequest{}, false, httpx.Reject(e, http.StatusBadRequest, ksapi.ErrCodeBadRequest, "version, digest, acknowledge_untested and advisory_id are only valid for update", nil)
+	}
+	if (applicationReleaseCloseStep(request.Action) != "") != (request.OperationID != "") || len(request.OperationID) > 128 {
+		return "", "", serviceActionRequest{}, false, httpx.Reject(e, http.StatusBadRequest, ksapi.ErrCodeBadRequest, "rollback_update and accept_update name exactly the operation_id the application update returned", nil)
 	}
 	if (request.Version == "") != (request.Digest == "") || (request.Version == "" && (request.AcknowledgeUntested || request.AdvisoryID != "")) ||
 		len(request.Version) > 128 || len(request.Digest) > 80 || len(request.AdvisoryID) > 128 {
@@ -821,6 +854,9 @@ func (h *serviceRuntimeHandlers) validateServiceActionTarget(
 	if request.Action == serviceActionUpdate && request.Version != "" {
 		// An application update: its policy runs on a fresh fact in
 		// applicationUpdate (admitApplicationUpdate).
+	} else if applicationReleaseCloseStep(request.Action) != "" {
+		// Closing an update's release operation admits itself
+		// (applicationReleaseClose); the node binds it to the use case.
 	} else if request.Action == serviceActionUpdate {
 		if !updateAllowed(*service, h.serviceVersionFor(e.Request.Context(), *service, server, true), server) {
 			return serviceActionTarget{}, httpx.Reject(e, http.StatusConflict, ksapi.ErrCodeConflict, "Service action is not allowed", map[string]any{"reason_code": "service_update_unavailable"})
@@ -889,6 +925,20 @@ func (h *serviceRuntimeHandlers) enqueueServiceAction(
 	return httpx.Success(e, http.StatusAccepted, serviceActionResponse{
 		JobID: jobID, ServiceID: service.ID, Action: action, Status: "queued",
 	})
+}
+
+// rejectServiceOffPinnedServer refuses a request pinned to expectedServerID
+// when the service is not placed on exactly that server. An empty pin admits
+// the owner-wide request unchanged.
+func rejectServiceOffPinnedServer(e *httpx.Event, service *controlplane.ServiceRuntime, expectedServerID string) error {
+	if expectedServerID == "" {
+		return nil
+	}
+	placement := serviceregistry.NormalizePlacement(service.ServerID, service.Placement)
+	if placement.TargetKind != serviceregistry.TargetKindServer || service.ServerID != expectedServerID {
+		return httpx.Reject(e, http.StatusConflict, ksapi.ErrCodeConflict, "Service placement changed", map[string]any{"reason_code": "service_server_changed"})
+	}
+	return nil
 }
 
 func serviceActionDigest(expectedServerID string, parts []string) string {
@@ -1005,6 +1055,28 @@ func (h *serviceRuntimeHandlers) logs(e *httpx.Event) error {
 	if err != nil {
 		return httpx.Error(e, http.StatusInternalServerError, ksapi.ErrCodeInternal, "Failed to authorize service", nil)
 	}
+	// A server-bound read answers only while the service is on the pinned
+	// server, and only with a page that server's agent collected: a page
+	// collected before a relocation (another agent, or none recorded) is
+	// skipped, so it never crosses to a lease of the new server.
+	pinnedServerID := e.Request.URL.Query().Get("expected_server_id")
+	if err := rejectServiceOffPinnedServer(e, service, pinnedServerID); err != nil {
+		return err
+	}
+	pinnedAgentID := ""
+	if pinnedServerID != "" {
+		if h.servers == nil {
+			return httpx.Error(e, http.StatusServiceUnavailable, ksapi.ErrCodeUnavailable, "Service logs are unavailable", nil)
+		}
+		server, serverErr := h.servers.GetServerRuntime(e.Request.Context(), tenantID, pinnedServerID)
+		if errors.Is(serverErr, controlplane.ErrNotFound) || (serverErr == nil && strings.TrimSpace(server.WorkerID) == "") {
+			return httpx.Reject(e, http.StatusConflict, ksapi.ErrCodeConflict, "Service placement changed", map[string]any{"reason_code": "service_server_changed"})
+		}
+		if serverErr != nil {
+			return httpx.Error(e, http.StatusServiceUnavailable, ksapi.ErrCodeUnavailable, "Failed to load service logs", nil)
+		}
+		pinnedAgentID = strings.TrimSpace(server.WorkerID)
+	}
 	rows, err := h.jobs.ListJobsByStack(e.Request.Context(), tenantID, service.StackID, 100)
 	if err != nil {
 		return httpx.Error(e, http.StatusServiceUnavailable, ksapi.ErrCodeUnavailable, "Failed to load service logs", nil)
@@ -1021,6 +1093,9 @@ func (h *serviceRuntimeHandlers) logs(e *httpx.Event) error {
 			})
 		}
 		if !strings.EqualFold(row.State, "completed") {
+			continue
+		}
+		if pinnedAgentID != "" && strings.TrimSpace(stringFromAnyMap(row.Result, "agent_id")) != pinnedAgentID {
 			continue
 		}
 		page, _ := row.Result["service_logs"].(map[string]any)

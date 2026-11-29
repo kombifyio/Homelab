@@ -72,6 +72,7 @@ var appliedStateUnchangedOperations = []string{
 	StackKitLifecyclePlan, StackKitLifecycleGenerate, StackKitLifecycleVerify, StackKitLifecycleDriftDetect,
 	StackKitLifecycleServiceLogs, StackKitLifecycleNetworkStatus, StackKitLifecycleBackupStatus,
 	StackKitLifecycleServiceRestart,
+	StackKitLifecycleServicePilotLogSeed, StackKitLifecycleServicePilotLogClear,
 	StackKitLifecycleBackupRun, StackKitLifecycleBackupConfigure, StackKitLifecycleBackupRestore,
 	StackKitLifecycleBackupTargetRecipient, StackKitLifecycleBackupTargetImport, StackKitLifecycleBackupTargetRebind,
 	StackKitLifecycleRestoreDrill, StackKitLifecycleAdvancedTrustImport,

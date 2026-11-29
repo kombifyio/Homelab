@@ -76,7 +76,8 @@ type InventoryRouteConfig struct {
 	MaintenanceImpact httpx.HandlerFunc
 	// Wiki configures the source document's report route (platform-m09kf.5.11);
 	// an empty origin or space keeps POST /api/v1/wiki/report fail-closed.
-	Wiki WikiSourceConfig
+	Wiki      WikiSourceConfig
+	WikiCards WikiCardReader
 }
 
 type inventoryHandlers struct {
@@ -95,7 +96,7 @@ type inventoryHandlers struct {
 	wizardRuns            controlplane.WizardRunStore
 	jobs                  controlplane.JobStore
 	ownerStackSpecs       controlplane.OwnerStackSpecReader
-	wiki                  WikiSourceConfig
+	wiki                  WikiReporter
 }
 
 type inventoryApplication struct {
@@ -185,7 +186,7 @@ type inventoryAvailability = runtimeinventory.Availability
 
 type inventoryServerAccessContext = runtimeinventory.ServerAccessContext
 
-func RegisterInventoryRoutes(r *httpx.Router, cfg InventoryRouteConfig) {
+func RegisterInventoryRoutes(r *httpx.Router, cfg InventoryRouteConfig) WikiReporter {
 	if cfg.ReadStore == nil {
 		panic("RegisterInventoryRoutes: authorization-scoped inventory read store required")
 	}
@@ -220,8 +221,8 @@ func RegisterInventoryRoutes(r *httpx.Router, cfg InventoryRouteConfig) {
 		wizardRuns:            cfg.WizardRuns,
 		jobs:                  cfg.Jobs,
 		ownerStackSpecs:       cfg.OwnerStackSpecs,
-		wiki:                  cfg.Wiki,
 	}
+	h.wiki = newWikiReporter(cfg.Wiki, h.app, cfg.Posture, cfg.WikiCards)
 	r.GET("/api/v1/inventory/servers", h.httpListServers)
 	// Public RIL is a compatibility view over the canonical inventory read
 	// model. It must never enrich observations from live transport state.
@@ -257,6 +258,7 @@ func RegisterInventoryRoutes(r *httpx.Router, cfg InventoryRouteConfig) {
 	// held by the on_behalf_of owner); see inventory_internal_usage.go.
 	r.GET("/api/v1/internal/usage/budgets", h.httpInternalUsageBudgets)
 	registerInventoryMCPRoutes(r, h)
+	return h.wiki
 }
 
 func (h inventoryHandlers) httpServerSummary(e *httpx.Event) error {

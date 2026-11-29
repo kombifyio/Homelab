@@ -102,3 +102,20 @@ func OwnerTenant(subject string) string {
 	}
 	return ownerTenantPrefix + subject
 }
+
+// IsFixtureCaller reports whether subject is a test identity the deployment
+// named (EnvSubjects or EnvFixtureSubject) acting in its own owner tenant or
+// in a server test tenant. It is the boundary of fixture-only levers, such as
+// a forced application update failure: unlike IsTestSubject it excludes the
+// public demo identities and their shared tenant, which anyone can reach, and
+// the local development subject, which no deployment names.
+func IsFixtureCaller(subject, tenantID string) bool {
+	subject, tenantID = strings.TrimSpace(subject), strings.TrimSpace(tenantID)
+	if subject == "" || tenantID == "" || demoguard.IsDemoUser(subject) || demoguard.IsDemoTenant(tenantID) {
+		return false
+	}
+	if _, named := Subjects()[subject]; !named {
+		return false
+	}
+	return tenantID == OwnerTenant(subject) || strings.HasPrefix(tenantID, TenantPrefix)
+}

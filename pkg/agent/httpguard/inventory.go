@@ -124,6 +124,7 @@ type Host struct {
 	OSVersion        string   `json:"os_version,omitempty"`
 	Arch             string   `json:"arch"`
 	PublicIP         string   `json:"public_ip,omitempty"`
+	PublicIPs        []string `json:"public_ips,omitempty"`
 	PrivateIP        string   `json:"private_ip,omitempty"`
 	LocalIP          string   `json:"local_ip,omitempty"`
 	CPUCores         int      `json:"cpu_cores"`
@@ -665,7 +666,7 @@ func collectHost(ctx context.Context, configuredPublicIP string) (Host, error) {
 	if values, percentErr := cpu.PercentWithContext(ctx, 200*time.Millisecond, false); percentErr == nil && len(values) > 0 {
 		cpuPercent = values[0]
 	}
-	publicIP, privateIP, localIP := observedHostIPs()
+	publicIP, privateIP, localIP, publicIPs := observedHostIPs()
 	if configured := net.ParseIP(strings.TrimSpace(configuredPublicIP)); configured != nil && configured.IsGlobalUnicast() && !configured.IsPrivate() {
 		publicIP = configured.String()
 	}
@@ -675,6 +676,7 @@ func collectHost(ctx context.Context, configuredPublicIP string) (Host, error) {
 		OSVersion:        strings.TrimSpace(info.PlatformVersion),
 		Arch:             runtime.GOARCH,
 		PublicIP:         publicIP,
+		PublicIPs:        publicIPs,
 		PrivateIP:        privateIP,
 		LocalIP:          localIP,
 		CPUCores:         cores,
@@ -715,13 +717,14 @@ func observedSSHHostKeys() []string {
 	return result
 }
 
-func observedHostIPs() (publicIP, privateIP, localIP string) {
+func observedHostIPs() (publicIP, privateIP, localIP string, publicIPs []string) {
 	publicIP, privateIP, localIP = classifyPrimaryIP(routeSelectedIP())
 	public, private := observedInterfaceIPs()
 	publicIP = firstCandidate(publicIP, public)
 	privateIP = firstCandidate(privateIP, private)
 	localIP = firstNonEmpty(localIP, privateIP, publicIP)
-	return publicIP, privateIP, localIP
+	publicIPs = public
+	return publicIP, privateIP, localIP, publicIPs
 }
 
 func classifyPrimaryIP(primary net.IP) (publicIP, privateIP, localIP string) {

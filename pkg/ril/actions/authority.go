@@ -124,9 +124,14 @@ type Authority interface {
 }
 
 type PostgresAuthority struct {
-	db              *sql.DB
-	executorBound   ExecutorBoundAdmission
-	decisionGateway RILDecisionGateway
+	db               *sql.DB
+	executorBound    ExecutorBoundAdmission
+	decisionGateway  RILDecisionGateway
+	terminalObserver func(tenantID, ownerID string)
+}
+
+func (s *PostgresAuthority) ConfigureTerminalObserver(observer func(tenantID, ownerID string)) {
+	s.terminalObserver = observer
 }
 
 // ExecutorBoundTarget is one executor-bound card's binding as created: its
@@ -678,6 +683,7 @@ func (s *PostgresAuthority) Complete(ctx context.Context, tenantID, cardID strin
 	}
 	errorCode = strings.TrimSpace(errorCode)
 	var out *GovernedCard
+	changed := false
 	err = s.withTenant(ctx, tenantID, func(tx *sql.Tx) error {
 		var from, ownerID string
 		if err := tx.QueryRowContext(ctx, `SELECT status, owner_subject_id FROM ril_action_cards WHERE tenant_id=$1 AND id=$2 FOR UPDATE`, tenantID, cardID).Scan(&from, &ownerID); errors.Is(err, sql.ErrNoRows) {
@@ -712,8 +718,12 @@ func (s *PostgresAuthority) Complete(ctx context.Context, tenantID, cardID strin
 			return err
 		}
 		out = card
+		changed = true
 		return nil
 	})
+	if err == nil && changed && s.terminalObserver != nil {
+		s.terminalObserver(out.TenantID, out.OwnerSubjectID)
+	}
 	return out, err
 }
 
@@ -730,6 +740,7 @@ func (s *PostgresAuthority) Fail(ctx context.Context, tenantID, cardID, executio
 		errorCode = "execution_unavailable"
 	}
 	var out *GovernedCard
+	changed := false
 	err := s.withTenant(ctx, tenantID, func(tx *sql.Tx) error {
 		var from, ownerID, persistedExecutionID, persistedErrorCode string
 		if err := tx.QueryRowContext(ctx, `SELECT status, owner_subject_id, COALESCE(execution_id,''), COALESCE(error_code,'') FROM ril_action_cards WHERE tenant_id=$1 AND id=$2 FOR UPDATE`, tenantID, cardID).Scan(&from, &ownerID, &persistedExecutionID, &persistedErrorCode); errors.Is(err, sql.ErrNoRows) {
@@ -763,8 +774,12 @@ func (s *PostgresAuthority) Fail(ctx context.Context, tenantID, cardID, executio
 			return err
 		}
 		out = card
+		changed = true
 		return nil
 	})
+	if err == nil && changed && s.terminalObserver != nil {
+		s.terminalObserver(out.TenantID, out.OwnerSubjectID)
+	}
 	return out, err
 }
 

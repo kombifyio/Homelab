@@ -43,7 +43,25 @@ const _ = uint64(15*time.Minute - stackKitRelocationTransferTimeout - managedSta
 // restored resources to until real-host acceptance admits production domains:
 // reserved test names and the wildcard-IP lab services. A switch changes the
 // destination's Coolify configuration only; no DNS record is touched.
-var defaultRelocationTestDomainSuffixes = []string{".test", ".example", ".invalid", ".localhost", ".sslip.io", ".nip.io"}
+var relocationWildcardDomainSuffixes = []string{".sslip.io", ".nip.io"}
+var defaultRelocationTestDomainSuffixes = append([]string{".test", ".example", ".invalid", ".localhost"}, relocationWildcardDomainSuffixes...)
+
+func RelocationWildcardHosts(switches []string) ([]string, error) {
+	if len(switches) > 64 {
+		return nil, fmt.Errorf("too many relocation domain switches")
+	}
+	hosts := make([]string, 0, len(switches))
+	for _, value := range switches {
+		_, target, err := stackkitcommand.ParseRelocationDomainSwitch(value)
+		if err != nil {
+			return nil, err
+		}
+		if hasRelocationTestDomainSuffix(target, relocationWildcardDomainSuffixes) {
+			hosts = append(hosts, target)
+		}
+	}
+	return hosts, nil
+}
 
 // WorkloadRelocationNode is one side of a move, bound at enqueue from the
 // stack's managed rollout and its admitted agent.

@@ -37,7 +37,9 @@ func writeCommandCapability(workDir string, command *agentpb.StackKitCommand) (s
 
 // stackKitApplicationUpdateArgs renders the single-application update from
 // the pinned release's application-release.update catalog entry, with the
-// application-release.update capability in a private file.
+// application-release.update capability in a private file, or the rollback or
+// finalize of its release operation from application-release.rollback or
+// application-release.finalize, which take no capability.
 func stackKitApplicationUpdateArgs(release stackkitrelease.Release, workDir string, command *agentpb.StackKitCommand) ([]string, []string, error) {
 	if err := stackkitcommand.ValidateCommand(command); err != nil {
 		return nil, nil, err
@@ -46,8 +48,17 @@ func stackKitApplicationUpdateArgs(release stackkitrelease.Release, workDir stri
 	if err != nil {
 		return nil, nil, err
 	}
-	if err := catalog.Dispatchable(stackkitcommand.ApplicationUpdateOperation); err != nil {
+	operation := stackkitcommand.ApplicationReleaseCatalogOperation(command.ApplicationReleaseStep)
+	if err := catalog.Dispatchable(operation); err != nil {
 		return nil, nil, err
+	}
+	if command.ApplicationReleaseStep != "" {
+		values, err := stackkitcommand.ApplicationUpdateArgValues(command, "")
+		if err != nil {
+			return nil, nil, err
+		}
+		args, err := catalog.RenderRequiredArgv(operation, values)
+		return args, nil, err
 	}
 	capability, files, err := writeCommandCapability(workDir, command)
 	if err != nil {
@@ -56,7 +67,7 @@ func stackKitApplicationUpdateArgs(release stackkitrelease.Release, workDir stri
 	values, err := stackkitcommand.ApplicationUpdateArgValues(command, capability)
 	if err == nil {
 		var args []string
-		if args, err = catalog.RenderRequiredArgv(stackkitcommand.ApplicationUpdateOperation, values); err == nil {
+		if args, err = catalog.RenderRequiredArgv(operation, values); err == nil {
 			// The catalog requires the flag whenever the capability names an
 			// untested release; it is the Owner's acknowledgement.
 			if command.AcceptUntested {

@@ -60,6 +60,39 @@ type runtimeBackupServer struct {
 	// the step it stopped in and the error it recorded: the cause an owner
 	// asks for when a backup fails. Absent when no run failed in the window.
 	LastFailure *runtimeBackupRun `json:"last_failure,omitempty"`
+	// VerifiedApply names the last verified Apply of the server the backup
+	// observation belongs to.
+	VerifiedApply runtimeBackupApply `json:"verified_apply"`
+}
+
+// runtimeBackupApply names the last verified Apply of a server: the same
+// record and status rules as GET /api/v1/servers/{serverId}/applied-state
+// (resolveServerAppliedState), so a reader can bind a backup observation to
+// that Apply with an independent read. Only `status=current` may be relied
+// on; every other status says why not, and the Apply's identity is present
+// only when a verified Apply of this server is on record.
+type runtimeBackupApply struct {
+	Status     string `json:"status"`
+	ReasonCode string `json:"reason_code,omitempty"`
+	// JobID identifies the Apply: the job whose verified result is on record
+	// (the applied-state read's `source.job_id`), with its operation.
+	JobID      string     `json:"job_id,omitempty"`
+	Operation  string     `json:"operation,omitempty"`
+	Generation *int64     `json:"apply_generation,omitempty"`
+	PlanHash   string     `json:"plan_hash,omitempty"`
+	VerifiedAt *time.Time `json:"verified_at,omitempty"`
+	// SnapshotAfterApply is true when the newest snapshot the Guard observed
+	// (`last_snapshot_at`) was taken at or after the Apply was verified, so it
+	// belongs to this Apply and not to an earlier one.
+	SnapshotAfterApply bool `json:"snapshot_after_apply"`
+}
+
+// backupApplyStore is the canonical server store's applied-state side the
+// backup read names the Apply from.
+type backupApplyStore interface {
+	controlplane.AppliedStateReader
+	appliedStateServers
+	GetServerRuntime(ctx context.Context, tenantID, serverID string) (*controlplane.ServerRuntime, error)
 }
 
 // runtimeBackupRun names one finished backup job. Error is the bounded,
@@ -87,7 +120,7 @@ func (h inventoryHandlers) serveRuntimeBackups(e *httpx.Event, ctx context.Conte
 	if !ok {
 		return
 	}
-	response, err := h.runtimeBackupsFor(ctx, app, reader, readScope, scope)
+	response, err := h.runtimeBackupsFor(ctx, app, reader, readScope, scope, "")
 	if err != nil {
 		h.writeCloudReadError(e, runtimeBackupsSurface, err)
 		return
@@ -96,10 +129,11 @@ func (h inventoryHandlers) serveRuntimeBackups(e *httpx.Event, ctx context.Conte
 }
 
 // runtimeBackupsFor is the one backup projection the private Cloud read and the
-// owner/agent read (GET /api/v1/inventory/backups) serve.
-func (h inventoryHandlers) runtimeBackupsFor(ctx context.Context, app *inventoryApplication, reader controlplane.InventoryMonitoringReader, readScope controlplane.InventoryReadScope, scope inventoryScope) (runtimeBackups, error) {
+// owner/agent read (GET /api/v1/inventory/backups) serve. A non-empty serverID
+// (already authorized by the caller) narrows it to that server.
+func (h inventoryHandlers) runtimeBackupsFor(ctx context.Context, app *inventoryApplication, reader controlplane.InventoryMonitoringReader, readScope controlplane.InventoryReadScope, scope inventoryScope, serverID string) (runtimeBackups, error) {
 	now := app.now().UTC()
-	facts, err := reader.ListInventoryBackupFacts(ctx, readScope, now)
+	facts, err := reader.ListInventoryBackupFacts(ctx, readScope, serverID, now)
 	if err != nil {
 		return runtimeBackups{}, inventoryStoreError(err)
 	}
@@ -111,10 +145,56 @@ func (h inventoryHandlers) runtimeBackupsFor(ctx context.Context, app *inventory
 		}
 	}
 	response := runtimeBackups{runtimeMonitoringEnvelope: newRuntimeMonitoringEnvelope(now), Servers: make([]runtimeBackupServer, 0, len(facts))}
+	applyStore, _ := app.read.(backupApplyStore)
 	for _, fact := range facts {
-		response.Servers = append(response.Servers, h.runtimeBackupServerFrom(fact, views, postureReadable))
+		server := h.runtimeBackupServerFrom(fact, views, postureReadable)
+		server.VerifiedApply = runtimeBackupApplyFor(ctx, applyStore, readScope.TenantID(), scope.ownerID, fact.ServerID, server.LastSnapshotAt, now)
+		response.Servers = append(response.Servers, server)
 	}
 	return response, nil
+}
+
+// runtimeBackupApplyFor reads the server's last verified Apply. It names the
+// Apply only to the server's owner, the same audience as the applied-state
+// read (GET /api/v1/servers/{serverId}/applied-state); a household member or
+// another delegated reader of the backup facts gets `owner_only`. A failed
+// read leaves the Apply unavailable for that server and never fails the
+// backup read, so the backup facts stay readable on their own.
+func runtimeBackupApplyFor(ctx context.Context, store backupApplyStore, tenantID, readerID, serverID string, lastSnapshotAt *time.Time, now time.Time) runtimeBackupApply {
+	unavailable := runtimeBackupApply{Status: appliedStateUnavailable}
+	if store == nil {
+		unavailable.ReasonCode = "applied_state_not_provisioned"
+		return unavailable
+	}
+	server, err := store.GetServerRuntime(ctx, tenantID, serverID)
+	if err != nil || server == nil {
+		unavailable.ReasonCode = "applied_state_read_failed"
+		return unavailable
+	}
+	if !serverRuntimeOwnedBy(*server, readerID) {
+		unavailable.ReasonCode = "owner_only"
+		return unavailable
+	}
+	state, err := resolveServerAppliedState(ctx, store, store, *server, now)
+	if err != nil {
+		unavailable.ReasonCode = "applied_state_read_failed"
+		return unavailable
+	}
+	return runtimeBackupApplyFrom(state, lastSnapshotAt)
+}
+
+func runtimeBackupApplyFrom(state serverAppliedStateResponse, lastSnapshotAt *time.Time) runtimeBackupApply {
+	apply := runtimeBackupApply{Status: state.Status, ReasonCode: state.ReasonCode}
+	if state.VerifiedAt == nil {
+		return apply
+	}
+	verifiedAt := state.VerifiedAt.UTC()
+	apply.Generation, apply.PlanHash, apply.VerifiedAt = state.ApplyGeneration, state.PlanHash, &verifiedAt
+	if state.Source != nil {
+		apply.JobID, apply.Operation = safeLabel(state.Source.JobID, 256), safeLabel(state.Source.Operation, 128)
+	}
+	apply.SnapshotAfterApply = lastSnapshotAt != nil && !lastSnapshotAt.Before(verifiedAt)
+	return apply
 }
 
 func (h inventoryHandlers) runtimeBackupServerFrom(fact controlplane.InventoryBackupFacts, views map[string]guardposture.View, postureReadable bool) runtimeBackupServer {

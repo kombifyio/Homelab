@@ -167,6 +167,7 @@ type routeDeps struct {
 	transferRelay        *routes.TransferRelayStore
 	// discovery is the one LAN discovery record, set by buildRouter.
 	discovery *routes.DiscoveryHandler
+	wiki      *wikiReporting
 }
 
 func providerControlSQL(database *db.DB) *sql.DB {
@@ -558,6 +559,7 @@ func runHomelab(ctx context.Context) error {
 		transferRelay:           transferRelay,
 	}
 
+	deps.wiki = newWikiReporting(deps)
 	// One feature service serves the routes and the backup admission below.
 	deps.sharedFeatureService()
 	router, err := buildRouter(deps)
@@ -596,6 +598,7 @@ func runHomelab(ctx context.Context) error {
 	driftScheduler := bootDriftScheduler(v2Boot, startup.cfg, orch, log)
 	handles := startRuntimeLifecycle(ctx, startup.cfg, orch, grpcState, monitorState, workflowEngine, rilSignalWorker, guardReach, providerState.runner, registrySweeper, jobReclaimer, backupScanner, backupRetention, serverMaintenance, driftScheduler, log, secondaryExecution)
 	handles.transferRelay = transferRelay
+	deps.wiki.start(handles.background, orch)
 	if config.RunsSharedWork() && v2Boot.db != nil && v2Boot.db.DB != nil {
 		handles.background.run(func(ctx context.Context) {
 			actions.RunIssuedLeaseReaper(ctx, v2Boot.db.DB, v2Boot.backgroundLock)

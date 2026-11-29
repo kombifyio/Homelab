@@ -335,7 +335,9 @@ type InventoryMonitoringReader interface {
 	// servers and their services, newest first.
 	ListInventoryTransitions(ctx context.Context, scope InventoryReadScope, since time.Time, limit int) ([]InventoryTransitionEvent, error)
 	// ListInventoryBackupFacts returns the backup facts of the visible servers.
-	ListInventoryBackupFacts(ctx context.Context, scope InventoryReadScope, now time.Time) ([]InventoryBackupFacts, error)
+	// A non-empty serverID narrows the read to that one visible server in the
+	// query itself; a server outside the scope yields no facts.
+	ListInventoryBackupFacts(ctx context.Context, scope InventoryReadScope, serverID string, now time.Time) ([]InventoryBackupFacts, error)
 }
 
 // ServerMetricRecorder persists one host report. It is best-effort by contract:

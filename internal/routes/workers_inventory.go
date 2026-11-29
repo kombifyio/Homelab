@@ -93,6 +93,7 @@ type workerInventoryHost struct {
 	OSVersion        string   `json:"os_version"`
 	Arch             string   `json:"arch"`
 	PublicIP         string   `json:"public_ip"`
+	PublicIPs        []string `json:"public_ips,omitempty"`
 	PrivateIP        string   `json:"private_ip"`
 	LocalIP          string   `json:"local_ip"`
 	CPUCores         int      `json:"cpu_cores"`
@@ -1204,6 +1205,9 @@ func inventoryHostMap(host workerInventoryHost) map[string]any {
 	}
 	if network := networkMap(host.Network); network != nil {
 		out[workerNetworkKey] = network
+	}
+	if len(host.PublicIPs) > 0 {
+		out["public_ips"] = host.PublicIPs
 	}
 	if hardware := inventoryHardwareMap(host.Hardware); hardware != nil {
 		out[workerHardwareKey] = hardware

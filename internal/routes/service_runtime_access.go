@@ -49,6 +49,7 @@ var serviceActionVocabulary = map[string]bool{
 	serviceActionStart: true, serviceActionStop: true, serviceActionRestart: true,
 	serviceActionFreeze: true, serviceActionUnfreeze: true,
 	serviceActionUpdate: true, serviceActionBackup: true,
+	serviceActionRollbackUpdate: true, serviceActionAcceptUpdate: true,
 }
 
 // serviceMutatingActions is the closed set of agent-executed operations the
@@ -56,7 +57,7 @@ var serviceActionVocabulary = map[string]bool{
 // service is not a mutation.
 var serviceMutatingActions = map[string]bool{
 	serviceActionStart: true, serviceActionStop: true, serviceActionRestart: true,
-	serviceActionUpdate: true,
+	serviceActionUpdate: true, serviceActionRollbackUpdate: true, serviceActionAcceptUpdate: true,
 }
 
 // serviceRuntimeAllowedActions is exactly what the action endpoint accepts for

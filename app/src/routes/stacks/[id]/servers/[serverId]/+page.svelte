@@ -78,6 +78,7 @@
   import ServerNetworkCard from "#lib/components/server-network/ServerNetworkCard.svelte";
   import ServerAvailabilityCard from "#lib/components/server-availability/ServerAvailabilityCard.svelte";
   import StackKitOperatorPanel from "#lib/components/stackkit/StackKitOperatorPanel.svelte";
+  import PrivilegedRouteDecision from "#lib/components/stackkit/PrivilegedRouteDecision.svelte";
   import ServerMaintenanceCard from "#lib/components/server-maintenance/ServerMaintenanceCard.svelte";
   import DriveHealth from "#lib/components/monitoring/DriveHealth.svelte";
   import {
@@ -987,6 +988,10 @@
                   </div>
                 </dl>
               </div>
+
+              {#if details.privileged_route_decision && managedLeaseId()}
+                <PrivilegedRouteDecision stackId={stackId || ""} leaseId={managedLeaseId()} decision={details.privileged_route_decision} onChanged={() => load()} />
+              {/if}
 
               <StackKitOperatorPanel server={canonicalServer} stackId={stackId || ""} agentId={details.server.agent_id || ""} disabled={actionLoading !== null} onBusy={(busy) => lifecycleBusy = busy} onChanged={() => load()} />
 

@@ -477,14 +477,27 @@ func runTypedStackKitPreApplySequence(ctx context.Context, lifecycle StackKitLif
 			return "", err
 		}
 		result, commandID, err := dispatchTypedStackKitOperation(ctx, sender, jobID+"-current-intent", request, release, nil)
-		if err != nil {
+		switch {
+		case err != nil && baseRequest.privilegedRouteSettlement && currentIntentAwaitsPrivilegedRouteSettlement(err, baseRequest.CandidateSpecJSON):
+			// The stored intent predates the owner opt-in rule and plans no
+			// more. It has no normalized hash to compare; INIT runs without
+			// one and StackKits replaces it only with the exact settlement of
+			// the refused policies, which the owner approved at the route.
+			baseRequest.ExpectedSpecHash = ""
+		case err != nil:
 			return "", err
+		case baseRequest.privilegedRouteSettlement:
+			// The node's intent plans: it is no longer the legacy intent the
+			// owner settled, so the settlement replaces nothing.
+			return "", &typedStackKitOperationError{Operation: StackKitLifecyclePlan, CommandID: commandID,
+				Err: errors.New("the node's StackSpec is no longer the saved intent this privileged route settlement was approved for")}
+		default:
+			_, specHash, err := typedStackKitPlanBinding(result, true)
+			if err != nil {
+				return "", &typedStackKitOperationError{Operation: StackKitLifecyclePlan, CommandID: commandID, Err: err}
+			}
+			baseRequest.ExpectedSpecHash = specHash
 		}
-		_, specHash, err := typedStackKitPlanBinding(result, true)
-		if err != nil {
-			return "", &typedStackKitOperationError{Operation: StackKitLifecyclePlan, CommandID: commandID, Err: err}
-		}
-		baseRequest.ExpectedSpecHash = specHash
 	} else if baseRequest.ExpectedSpecHash == "" {
 		// A rollout without a current node intent: let a node whose stack never
 		// applied anything run the INIT on the release that authored the candidate.
@@ -883,4 +896,27 @@ func stackKitInitFacts(specPath string) (string, string, []byte, error) {
 		return "", "", nil, fmt.Errorf("canonical StackSpec metadata.name is required for init")
 	}
 	return name, domain, canonical, nil
+}
+
+// currentIntentAwaitsPrivilegedRouteSettlement reports a current-intent plan
+// that stopped only because the stored intent keeps a privileged access
+// policy reachable without the owner opt-in, while the rollout carries a
+// candidate that settles every policy the node named.
+func currentIntentAwaitsPrivilegedRouteSettlement(err error, candidateJSON []byte) bool {
+	var failed *typedStackKitOperationError
+	if !errors.As(err, &failed) || failed.Failure.ReasonCode != stackKitReasonPrivilegedRouteOwnerDecision || len(failed.Failure.AccessPolicyRefs) == 0 || len(candidateJSON) == 0 {
+		return false
+	}
+	var candidate map[string]any
+	if json.Unmarshal(candidateJSON, &candidate) != nil {
+		return false
+	}
+	access, _ := candidate["access"].(map[string]any)
+	for _, ref := range failed.Failure.AccessPolicyRefs {
+		policy, _ := access[ref].(map[string]any)
+		if policy == nil || (policy["exposure"] != "local-only" && policy["ownerRemoteOptIn"] != true) {
+			return false
+		}
+	}
+	return true
 }

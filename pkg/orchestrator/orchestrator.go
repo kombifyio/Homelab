@@ -280,6 +280,9 @@ type ProvisionStackOptions struct {
 	rolloutRetryCandidate    map[string]any
 	rolloutRetryIntent       map[string]any
 	rolloutRetryCurrentHash  string
+	// rolloutRetrySettlement marks the owner's settlement of a legacy
+	// privileged route (rollout_retry_candidate.go).
+	rolloutRetrySettlement bool
 }
 
 type orchestratorStack struct {
@@ -1128,7 +1131,7 @@ func (o *Orchestrator) deployRequestContext(opts ProvisionStackOptions) context.
 
 func validateDeployStackStatus(status string, opts ProvisionStackOptions) error {
 	if (status == persistentStateProvisioning && !isEnrollmentResume(opts) && !isRolloutRetry(opts)) ||
-		(status == persistentStateRunning && !isExactRoutingReconciliation(opts)) {
+		(status == persistentStateRunning && !isExactRoutingReconciliation(opts) && !isPrivilegedRouteSettlementWithoutSource(opts)) {
 		return fmt.Errorf("stack is already %s", status)
 	}
 	return nil
