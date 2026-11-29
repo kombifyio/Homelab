@@ -555,11 +555,11 @@
   "configured": true,
   "deliverability_known": true,
   "release": {
-    "tag": "v0.61.19",
-    "version": "0.61.19",
-    "sourceSha": "6a275e460c3a7ffb8feaf5e627fe3f6dac89b39f",
-    "publicSourceSha": "6028090fab446bdc79e120b57c10ed4b2b45259a",
-    "releaseUrl": "https://github.com/kombifyio/StackKits/releases/tag/v0.61.19"
+    "tag": "v0.62.0",
+    "version": "0.62.0",
+    "sourceSha": "ae656fcad80f20743d20f6c6dc84f1c827876c19",
+    "publicSourceSha": "affc3b199f3b91e105fc0d5a218883c5feeeca7c",
+    "releaseUrl": "https://github.com/kombifyio/StackKits/releases/tag/v0.62.0"
   },
   "use_cases": [
     {
