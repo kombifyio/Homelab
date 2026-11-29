@@ -1,8 +1,39 @@
 {
   "schemaVersion": "stackkits.release-notes/v1",
-  "version": "v0.62.1",
+  "version": "v0.62.2",
   "changelogUrl": "https://stackkit.cc/changelog",
   "releases": [
+    {
+      "version": "v0.62.2",
+      "date": "2026-11-29",
+      "entries": [
+        {
+          "kind": "added",
+          "scope": "stackkits",
+          "text": "add Homarr as an opt-in startpage"
+        },
+        {
+          "kind": "added",
+          "scope": "stackkits",
+          "text": "add the Business StackKit audience boundary and the business-studio-kit preview scaffold"
+        },
+        {
+          "kind": "fixed",
+          "scope": "stackkits",
+          "text": "close the Homepage overlay review findings from"
+        },
+        {
+          "kind": "fixed",
+          "scope": "stackkits",
+          "text": "drop the dead HS256 service-token signer and make the Guard qualification Ed25519-aware"
+        },
+        {
+          "kind": "fixed",
+          "scope": "stackkits",
+          "text": "the owner settles a legacy public admin route through one admitted transition"
+        }
+      ]
+    },
     {
       "version": "v0.62.1",
       "date": "2026-11-29",
@@ -1716,144 +1747,8 @@
           "text": "Services and stack page show the same content on a phone as on the desktop"
         }
       ]
-    },
-    {
-      "version": "v0.57.8",
-      "date": "2026-11-11",
-      "entries": [
-        {
-          "kind": "added",
-          "scope": "",
-          "text": "add reviewed own application lifecycle on Direct Compose"
-        },
-        {
-          "kind": "added",
-          "scope": "cli",
-          "text": "stackkit connect binds a server that runs the public package to a kombify account"
-        },
-        {
-          "kind": "added",
-          "scope": "connect",
-          "text": "pair an own server through a hidden terminal prompt"
-        },
-        {
-          "kind": "added",
-          "scope": "dev",
-          "text": "add optional pinned headless Workbench host"
-        },
-        {
-          "kind": "added",
-          "scope": "installer",
-          "text": "take defaults and localize the questions that remain"
-        },
-        {
-          "kind": "added",
-          "scope": "mcp",
-          "text": "local operation descriptions say when to use the tool (AP16.3)"
-        },
-        {
-          "kind": "added",
-          "scope": "mcp",
-          "text": "stackkit-mcp tool descriptions say when to use the tool; registry listing file (AP16.3)"
-        },
-        {
-          "kind": "added",
-          "scope": "privacy",
-          "text": "report qualified Techstack processor effects"
-        },
-        {
-          "kind": "added",
-          "scope": "security",
-          "text": "cut over StackKits authority producers and consumers"
-        },
-        {
-          "kind": "added",
-          "scope": "techstack",
-          "text": "host container and service-unit actions run as governed RIL primitives; run_stackkit_operation leaves the agent surface (AP16.1)"
-        },
-        {
-          "kind": "added",
-          "scope": "techstack",
-          "text": "restart, update and backup run as governed RIL actions on one equipment-answered write path (AP16.1)"
-        },
-        {
-          "kind": "added",
-          "scope": "techstack",
-          "text": "schema publication passes the read-only ClickHouse key and pins the producer with the restore point"
-        },
-        {
-          "kind": "added",
-          "scope": "techstack",
-          "text": "the backup check runs for every kit and refuses with an actionable reason where there is no backup (AP16.1)"
-        },
-        {
-          "kind": "fixed",
-          "scope": "core",
-          "text": "confine Home router diagnostics to container loopback"
-        },
-        {
-          "kind": "fixed",
-          "scope": "",
-          "text": "derive public kit support from version-bound package proof"
-        },
-        {
-          "kind": "fixed",
-          "scope": "dev",
-          "text": "repair the Techstack and StackKits website local loops"
-        },
-        {
-          "kind": "fixed",
-          "scope": "",
-          "text": "guide second-device access and default public connect origin"
-        },
-        {
-          "kind": "fixed",
-          "scope": "install",
-          "text": "one public path source; init, Apply hint and proof agree; compat rows need current-release evidence"
-        },
-        {
-          "kind": "fixed",
-          "scope": "stackkits",
-          "text": "green the three red repository gates on main"
-        },
-        {
-          "kind": "fixed",
-          "scope": "stackkits",
-          "text": "validate append-only slot package ledger imports"
-        },
-        {
-          "kind": "fixed",
-          "scope": "techstack",
-          "text": "end the schema publication waits with the run they follow"
-        },
-        {
-          "kind": "fixed",
-          "scope": "techstack",
-          "text": "gate company bundle extension on protected credentials"
-        },
-        {
-          "kind": "fixed",
-          "scope": "techstack",
-          "text": "keep database readiness independent of image publication"
-        },
-        {
-          "kind": "fixed",
-          "scope": "techstack",
-          "text": "require the dedicated bundle operator App ID"
-        },
-        {
-          "kind": "fixed",
-          "scope": "techstack",
-          "text": "the schema blocker reports its cause and the schema-expand producer logs the child failure"
-        },
-        {
-          "kind": "fixed",
-          "scope": "workbench",
-          "text": "align host renderer contract identity"
-        }
-      ]
     }
   ],
   "edition": "public",
-  "releaseIndexSha256": "14c76f3d7b0d8072bc9612775c967e3fb231f4cb15aa7d33cb468710cecdd2cd"
+  "releaseIndexSha256": "819879e9a06d2b69cca53af5b1b4ee0e4563d3f3861ef521c8c679f57cb7a681"
 }
