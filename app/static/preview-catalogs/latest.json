@@ -218,6 +218,15 @@
       }
     },
     {
+      "id": "homarr",
+      "vendor": {
+        "name": "Homarr",
+        "website": "https://homarr.dev/",
+        "docs": "https://homarr.dev/docs/",
+        "license": "Apache-2.0"
+      }
+    },
+    {
       "id": "home-assistant",
       "guide_url": "https://docs.kombify.io/guides/stackkits/use-cases/smart-home",
       "clients": [
@@ -555,11 +564,11 @@
   "configured": true,
   "deliverability_known": true,
   "release": {
-    "tag": "v0.62.1",
-    "version": "0.62.1",
-    "sourceSha": "acea60e24d7c002a41c452bc4f5c68058d414317",
-    "publicSourceSha": "0c22c15fdc942d3eefeb47eb6eb6efd621ec6080",
-    "releaseUrl": "https://github.com/kombifyio/StackKits/releases/tag/v0.62.1"
+    "tag": "v0.62.2",
+    "version": "0.62.2",
+    "sourceSha": "12c8fadf672a4c88ada01a29b304b035c8732038",
+    "publicSourceSha": "6c9a8e957d054fb077003714ef08eb4ac6bb0437",
+    "releaseUrl": "https://github.com/kombifyio/StackKits/releases/tag/v0.62.2"
   },
   "use_cases": [
     {
