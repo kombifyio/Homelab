@@ -27,6 +27,10 @@ const RolloutRetryCurrentIntentField = "rollout_retry_current_intent"
 // authorization. StackKits compares it with the actual node intent at INIT.
 const RolloutRetryCurrentSpecHashField = "rollout_retry_current_spec_hash"
 
+// RolloutRetryPrivilegedRouteSettlementField marks a retry whose candidate the
+// owner approved as the settlement of a legacy privileged route.
+const RolloutRetryPrivilegedRouteSettlementField = "rollout_retry_privileged_route_settlement"
+
 func ValidRolloutRetryCurrentSpecHash(value string) bool {
 	return stackKitSnapshotAnchorPattern.MatchString(value)
 }
@@ -44,6 +48,7 @@ var rolloutRetryNodeInitSpecFiles = map[string]bool{"stack-spec.yaml": true, "st
 // document that is applied is the stack's current admitted candidate (the
 // owner-approved repair, verified by its digest), not the failed document. A refusal names every binding that failed.
 func bindRolloutRetryCurrentIntent(job *Job, request *StackKitLifecycleRequest, leaseID, serverID string) error {
+	request.privilegedRouteSettlement = job.Payload[RolloutRetryPrivilegedRouteSettlementField] == true
 	value, present := job.Payload[RolloutRetryCurrentIntentField]
 	if !present {
 		if _, hasHash := job.Payload[RolloutRetryCurrentSpecHashField]; hasHash {

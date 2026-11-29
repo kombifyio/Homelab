@@ -28,6 +28,7 @@ const (
 type Category string
 
 const ManagedWikiInstall = "homelab.wiki.install"
+const PilotLogSeed = "homelab.pilot.log.seed"
 
 const (
 	CategorySecurity Category = "security"
@@ -110,6 +111,11 @@ var betaFeatures = map[string]FeatureDefinition{
 		Key: ManagedWikiInstall, Name: "Managed Wiki installation", DefaultValue: false,
 		RiskLevel: RiskLevelLow, Category: CategoryBeta,
 		Description: "Install Wiki on a connected server managed by Homelab.",
+	},
+	PilotLogSeed: {
+		Key: PilotLogSeed, Name: "Pilot fixture log seeding", DefaultValue: false,
+		RiskLevel: RiskLevelHigh, Category: CategoryBeta,
+		Description: "Seed and clear the source-defined pilot test log line on a managed service of a test fixture.",
 	},
 	"paperwork_move": {
 		Key: "paperwork_move", Name: "Paperwork move", DefaultValue: false,
@@ -390,6 +396,10 @@ func (s *Service) flagDecision(ctx context.Context, def FeatureDefinition) (bool
 		id := identity.FromContext(ctx)
 		return id != nil && ManagedWikiInstallEnabled(ctx, id.UserID, id.OrgID), true
 	}
+	if def.Key == PilotLogSeed {
+		id := identity.FromContext(ctx)
+		return id != nil && PilotLogSeedEnabled(ctx, id.UserID, id.OrgID), true
+	}
 	if flags, present := edgeauth.FlagsFromContext(ctx); present {
 		return flags.Flags[signedFlagKey(def.Key)], true
 	}
@@ -414,6 +424,19 @@ func ManagedWikiInstallEnabled(ctx context.Context, ownerID, tenantID string) bo
 	binding, verified := flags.VerifiedDecisionBinding()
 	return verified && binding.SubjectID == ownerID && binding.TenantID == tenantID &&
 		binding.Audience == "homelab" && binding.PublicPrefix == "/v1/homelab" && flags.Decision(ManagedWikiInstall) == edgeauth.FlagGranted
+}
+
+// PilotLogSeedEnabled reports whether the caller holds a request-bound,
+// Gateway-signed positive decision for homelab.pilot.log.seed (platform-txr5og).
+// No staff or admin role grants this; only a targeted flag decision does.
+func PilotLogSeedEnabled(ctx context.Context, ownerID, tenantID string) bool {
+	flags, present := edgeauth.FlagsFromContext(ctx)
+	if !present || ownerID == "" || tenantID == "" {
+		return false
+	}
+	binding, verified := flags.VerifiedDecisionBinding()
+	return verified && binding.SubjectID == ownerID && binding.TenantID == tenantID &&
+		binding.Audience == "homelab" && binding.PublicPrefix == "/v1/homelab" && flags.Decision(PilotLogSeed) == edgeauth.FlagGranted
 }
 
 // Gateway normalizes underscores to dots and signs monthly-runtime aliases

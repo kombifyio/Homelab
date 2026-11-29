@@ -1,10 +1,13 @@
 package routes
 
 import (
+	"bytes"
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -21,6 +24,7 @@ import (
 	"github.com/kombifyio/homelab/pkg/controlplane"
 	"github.com/kombifyio/homelab/pkg/httpx"
 	"github.com/kombifyio/homelab/pkg/middleware"
+	"github.com/kombifyio/homelab/pkg/orchestrator"
 )
 
 const (
@@ -48,6 +52,18 @@ const (
 // get_stack_operations tool invokes directly.
 const inventoryMCPStackOperationsPath = "/api/v1/stacks/{id}/operations"
 const inventoryMCPServerBoundServicePath = "/api/v1/mcp/server-bound-service-action"
+const inventoryMCPApprovedRelocationPath = "/internal/mcp/workload-relocation/approved"
+
+// inventoryMCPServerBoundOperations are the service operations the Gateway may
+// send on the server-bound route: the managed service action and the two log
+// reads. Each is pinned to the server the Gateway verified against the
+// caller's lease (`expected_server_id`, bound to the edge signature), and the
+// route handler refuses a service that is no longer placed on that server.
+var inventoryMCPServerBoundOperations = map[string]bool{
+	"runManagedServiceAction":   true,
+	"requestManagedServiceLogs": true,
+	"getManagedServiceLogs":     true,
+}
 
 // inventoryMCPRouteLookup resolves the leaf handler registered for an
 // operation's method and path template (httpx.Router.LeafHandler). It is
@@ -67,6 +83,7 @@ func registerInventoryMCPRoutes(r *httpx.Router, h inventoryHandlers) {
 		return e.NoContent(http.StatusMethodNotAllowed)
 	}
 	r.POST("/api/v1/mcp", handler)
+	r.POST(inventoryMCPApprovedRelocationPath, approvedRelocationMCPHandler(handler))
 	r.POST("/api/v1/mcp/server-bound-service-action", func(e *httpx.Event) error {
 		ctx := e.Request.Context()
 		if !middleware.IsEdgeAuthenticated(ctx) || middleware.VerifiedEdgeEnvelopeFromContext(ctx) == nil {
@@ -77,6 +94,29 @@ func registerInventoryMCPRoutes(r *httpx.Router, h inventoryHandlers) {
 	r.GET("/api/v1/mcp", methodNotAllowed)
 	r.POST("/v1/mcp/public/homelab", handler)
 	r.GET("/v1/mcp/public/homelab", methodNotAllowed)
+}
+
+func approvedRelocationMCPHandler(handler httpx.HandlerFunc) httpx.HandlerFunc {
+	return func(e *httpx.Event) error {
+		ctx := e.Request.Context()
+		envelope := middleware.VerifiedEdgeEnvelopeFromContext(ctx)
+		keys := e.Request.Header.Values("Idempotency-Key")
+		if envelope == nil || len(keys) != 1 || len(keys[0]) < 8 || !validMaintenanceIdempotency(keys[0]) {
+			return httpx.Forbidden(e, "Signed Gateway relocation approval is required")
+		}
+		const maxBody = 64 << 10
+		body, err := io.ReadAll(io.LimitReader(e.Request.Body, maxBody+1))
+		if err != nil || len(body) > maxBody {
+			return httpx.BadRequest(e, "Invalid relocation request")
+		}
+		digest := sha256.Sum256(append([]byte(keys[0]+"\n"), body...))
+		if envelope.Method != http.MethodPost || envelope.RequestURI != fmt.Sprintf("%s?call_sha256=%x", inventoryMCPApprovedRelocationPath, digest) {
+			return httpx.Forbidden(e, "Signed Gateway relocation approval is required")
+		}
+		e.Request = e.Request.WithContext(orchestrator.WithRelocationMCPApproval(ctx))
+		e.Request.Body = io.NopCloser(bytes.NewReader(body))
+		return handler(e)
+	}
 }
 
 // inventoryMCPCaller is the authenticated request context every MCP method
@@ -301,8 +341,12 @@ func (h inventoryHandlers) authorizeInventoryMCPTool(applicationBound map[string
 			return inventoryMCPFailure(inventoryMCPAuthenticationRequired())
 		}
 		if caller.event != nil && caller.event.Request != nil && caller.event.Request.URL.Path == inventoryMCPServerBoundServicePath &&
-			op.OperationID != "runManagedServiceAction" {
-			return inventoryMCPFailure(&inventoryError{status: http.StatusForbidden, reasonCode: "inventory_access_denied", message: "Only the managed service action is available on this route"})
+			!inventoryMCPServerBoundOperations[op.OperationID] {
+			return inventoryMCPFailure(&inventoryError{status: http.StatusForbidden, reasonCode: "inventory_access_denied", message: "Only the managed service action and the service log reads are available on this route"})
+		}
+		if caller.event != nil && caller.event.Request != nil && caller.event.Request.URL.Path == inventoryMCPApprovedRelocationPath &&
+			op.OperationID != "startWorkloadRelocation" {
+			return inventoryMCPFailure(&inventoryError{status: http.StatusForbidden, reasonCode: "inventory_access_denied", message: "Only workload relocation is available on this route"})
 		}
 		if applicationBound[op.OperationID] {
 			return nil

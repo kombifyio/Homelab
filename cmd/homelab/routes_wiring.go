@@ -727,7 +727,13 @@ func registerRuntimeInventoryRoutes(router *httpx.Router, deps routeDeps, state 
 		panic("registerRuntimeInventoryRoutes: canonical server store lacks authorization-scoped inventory reads")
 	}
 	ownerStackSpecs, _ := stackStores.Stacks.(controlplane.OwnerStackSpecReader)
-	routes.RegisterInventoryRoutes(router, routes.InventoryRouteConfig{
+	var wikiCards routes.WikiCardReader
+	if actionCards != nil {
+		if authority, ok := actionCards.Authority.(*actions.PostgresAuthority); ok && authority != nil {
+			wikiCards = authority
+		}
+	}
+	reporter := routes.RegisterInventoryRoutes(router, routes.InventoryRouteConfig{
 		ReadStore:             inventoryReadStore,
 		PortInventory:         deps.portInventory,
 		Policy:                inventoryPolicy,
@@ -753,11 +759,15 @@ func registerRuntimeInventoryRoutes(router *httpx.Router, deps routeDeps, state 
 		MaintenanceOrigin: routes.MaintenanceOriginConfig{Keys: maintenanceKeys, Authority: maintenanceAuthority, Entitlements: maintenanceEntitlements},
 		MaintenanceAction: maintenanceRoutes.Action,
 		MaintenanceImpact: maintenanceRoutes.Impact,
+		WikiCards:         wikiCards,
 		Wiki: routes.WikiSourceConfig{
 			Origin: os.Getenv("HOMELAB_WIKI_AGENT_ORIGIN"),
 			Space:  os.Getenv("HOMELAB_WIKI_SPACE"),
 		},
 	})
+	if deps.wiki != nil {
+		deps.wiki.reporter = reporter
+	}
 	var stackKitOperations routes.WorkerStackKitOperations
 	if deps.v2 == nil || deps.v2.db == nil || deps.v2.db.DB == nil {
 		deps.log.Warn("managed_stackkit_operations_unavailable", "reason", "database_not_configured")
@@ -955,6 +965,9 @@ func registerRILRoutes(router *httpx.Router, deps routeDeps, inventoryPolicy rou
 		panic("registerRILRoutes: workflow engine required")
 	}
 	authority := actions.NewPostgresAuthority(deps.v2.db.DB)
+	if deps.wiki != nil {
+		authority.ConfigureTerminalObserver(deps.wiki.enqueueOwner)
+	}
 	authority.ConfigureRILDecisionGateway(bootMaintenanceOriginGateway(deps.log))
 	// The StackKits decision receipt path files with the same Gateway client,
 	// service identity and key; without that custody it stays refused.

@@ -3,12 +3,14 @@ package routes
 import (
 	"context"
 	"net/http"
+	"sort"
 	"strings"
 	"time"
 
 	"github.com/kombifyio/homelab/internal/wikipush"
 	"github.com/kombifyio/homelab/internal/wikisource"
 	"github.com/kombifyio/homelab/pkg/controlplane"
+	"github.com/kombifyio/homelab/pkg/guardposture"
 	"github.com/kombifyio/homelab/pkg/httpx"
 )
 
@@ -25,7 +27,6 @@ import (
 const (
 	wikiSourcesPath = "/api/v1/wiki/sources"
 	wikiReportPath  = "/api/v1/wiki/report"
-	wikiJobPageSize = 200
 	wikiTokenTTL    = 2 * time.Minute
 )
 
@@ -43,6 +44,63 @@ func (c WikiSourceConfig) enabled() bool {
 	return strings.TrimSpace(c.Origin) != "" && strings.TrimSpace(c.Space) != ""
 }
 
+type WikiReporter struct {
+	app     *inventoryApplication
+	posture wikiPostureReader
+	cards   WikiCardReader
+	client  *wikipush.Client
+	state   string
+}
+
+type wikiPostureReader interface {
+	Posture(context.Context, string, string) (*guardposture.Posture, error)
+	View(*guardposture.Posture) guardposture.View
+}
+
+func newWikiReporter(cfg WikiSourceConfig, app *inventoryApplication, posture ServerPosture, cards WikiCardReader) WikiReporter {
+	postureReader, _ := posture.(wikiPostureReader)
+	reporter := WikiReporter{app: app, posture: postureReader, cards: cards, state: "wiki_report_unconfigured"}
+	if cfg.enabled() {
+		client, err := wikipush.New(cfg.Origin, cfg.Space, "", wikiTokenTTL)
+		if err != nil {
+			reporter.state = "wiki_report_unavailable"
+		} else {
+			reporter.client, reporter.state = client, "ready"
+		}
+	}
+	return reporter
+}
+
+func (w WikiReporter) State() string { return w.state }
+
+func (w WikiReporter) Report(ctx context.Context, scope controlplane.InventoryReadScope) (wikipush.Delivery, wikisource.Document, error) {
+	if w.client == nil {
+		return wikipush.Delivery{}, wikisource.Document{}, &inventoryError{status: http.StatusServiceUnavailable,
+			reasonCode: w.state, message: "Wiki reporting is unavailable"}
+	}
+	document, err := w.document(ctx, scope)
+	if err != nil {
+		return wikipush.Delivery{}, document, err
+	}
+	delivery, err := w.client.Report(ctx, scope.OwnerSubjectID(), scope.TenantID(), document)
+	return delivery, document, err
+}
+
+func (w WikiReporter) ownerScope(ctx context.Context, scope inventoryScope) (controlplane.InventoryReadScope, error) {
+	if scope.householdOwnerID != "" {
+		return controlplane.InventoryReadScope{}, &inventoryError{status: http.StatusForbidden,
+			reasonCode: "wiki_owner_required", message: "A Wiki report is only available for the owner's inventory"}
+	}
+	decision, err := w.app.authorize(ctx, scope, InventoryActionRead, controlplane.InventoryReadTargetServerCollection, "")
+	if err != nil {
+		return controlplane.InventoryReadScope{}, err
+	}
+	if decision.IsOwnerScoped() {
+		return decision, nil
+	}
+	return controlplane.NewOwnerInventoryReadScope(scope.tenantID, scope.ownerID)
+}
+
 func (h inventoryHandlers) httpWikiSources(e *httpx.Event) error {
 	if err := rejectInventoryScopeOverrides(e, nil); err != nil {
 		return writeInventoryHTTPError(e, err)
@@ -51,7 +109,12 @@ func (h inventoryHandlers) httpWikiSources(e *httpx.Event) error {
 	if err != nil {
 		return writeInventoryHTTPError(e, err)
 	}
-	document, err := h.app.wikiDocument(e.Request.Context(), scope, h.jobs)
+	ctx := e.Request.Context()
+	owner, err := h.wiki.ownerScope(ctx, scope)
+	if err != nil {
+		return writeInventoryHTTPError(e, err)
+	}
+	document, err := h.wiki.document(ctx, owner)
 	if err != nil {
 		return writeInventoryHTTPError(e, err)
 	}
@@ -67,21 +130,16 @@ func (h inventoryHandlers) httpWikiReport(e *httpx.Event) error {
 	if err != nil {
 		return writeInventoryHTTPError(e, err)
 	}
-	if !h.wiki.enabled() {
-		return httpx.Error(e, http.StatusServiceUnavailable, "wiki_report_unconfigured", "Wiki reporting is not configured",
-			map[string]any{"reason_code": "wiki_report_unconfigured"})
-	}
-	document, err := h.app.wikiDocument(e.Request.Context(), scope, h.jobs)
+	ctx := e.Request.Context()
+	owner, err := h.wiki.ownerScope(ctx, scope)
 	if err != nil {
 		return writeInventoryHTTPError(e, err)
 	}
-	client, err := wikipush.New(h.wiki.Origin, h.wiki.Space, "", wikiTokenTTL)
+	delivery, document, err := h.wiki.Report(ctx, owner)
 	if err != nil {
-		return httpx.Error(e, http.StatusServiceUnavailable, "wiki_report_unavailable", "Wiki reporting is unavailable",
-			map[string]any{"reason_code": "wiki_report_unavailable"})
-	}
-	delivery, err := client.Report(e.Request.Context(), scope.ownerID, scope.tenantID, document)
-	if err != nil {
+		if _, ok := err.(*inventoryError); ok {
+			return writeInventoryHTTPError(e, err)
+		}
 		httpx.RecordDependencyFailure(e, "wiki.report", err)
 		return httpx.Error(e, http.StatusBadGateway, "wiki_report_refused", "The Wiki refused this source document",
 			map[string]any{"reason_code": "wiki_report_refused", "delivery": delivery})
@@ -95,38 +153,67 @@ func (h inventoryHandlers) httpWikiReport(e *httpx.Event) error {
 // wikiDocument reads the owner's servers, their apps, backups and completed
 // change receipts, all under the policy-issued owner scope, and projects them
 // into one neutral document.
-func (a *inventoryApplication) wikiDocument(ctx context.Context, scope inventoryScope, jobs controlplane.JobStore) (wikisource.Document, error) {
-	readScope, err := a.authorize(ctx, scope, InventoryActionRead, controlplane.InventoryReadTargetServerCollection, "")
-	if err != nil {
-		return wikisource.Document{}, err
+func (w WikiReporter) document(ctx context.Context, scope controlplane.InventoryReadScope) (wikisource.Document, error) {
+	if !scope.IsOwnerScoped() || !scope.AuthorizesTarget(controlplane.InventoryReadTargetServerCollection, "") {
+		return wikisource.Document{}, inventoryStoreError(controlplane.ErrInvalidInventoryReadScope)
 	}
+	a := w.app
 	now := a.now().UTC()
-	servers, stackIDs, err := a.wikiServers(ctx, readScope)
+	servers, inventory, err := a.wikiServers(ctx, scope)
 	if err != nil {
 		return wikisource.Document{}, err
 	}
-	services, err := a.wikiServices(ctx, readScope, servers)
+	services, err := a.wikiServices(ctx, scope, servers)
 	if err != nil {
 		return wikisource.Document{}, err
 	}
-	backups, failures, err := a.wikiBackups(ctx, readScope, now)
+	views, err := w.postureViews(ctx, scope, inventory)
+	if err != nil {
+		return wikisource.Document{}, inventoryStoreError(err)
+	}
+	backups, failures, err := a.wikiBackups(ctx, scope, views, now)
 	if err != nil {
 		return wikisource.Document{}, err
+	}
+	receipts, err := w.receipts(ctx, scope, inventory, services)
+	if err != nil {
+		return wikisource.Document{}, inventoryStoreError(err)
 	}
 	return wikisource.Build(wikisource.Input{
-		OwnerSubjectID: scope.ownerID,
+		OwnerSubjectID: scope.OwnerSubjectID(),
 		GeneratedAt:    now,
 		Servers:        servers,
 		Services:       services,
 		Backups:        backups,
-		Receipts:       wikiReceipts(ctx, scope.tenantID, stackIDs, jobs),
+		Security:       wikiSecurity(inventory, views),
+		Receipts:       receipts,
 		Failures:       failures,
 	}), nil
 }
 
-func (a *inventoryApplication) wikiServers(ctx context.Context, readScope controlplane.InventoryReadScope) ([]wikisource.Server, map[string]struct{}, error) {
+func (w WikiReporter) postureViews(ctx context.Context, scope controlplane.InventoryReadScope, inventory []controlplane.ServerRuntime) (map[string]guardposture.View, error) {
+	views := make(map[string]guardposture.View, len(inventory))
+	if w.posture == nil {
+		return views, nil
+	}
+	for _, server := range inventory {
+		if server.WorkerID == "" {
+			continue
+		}
+		posture, err := w.posture.Posture(ctx, scope.TenantID(), server.WorkerID)
+		if err != nil {
+			return nil, err
+		}
+		if posture != nil && posture.OwnerSubjectID == scope.OwnerSubjectID() && posture.ServerID == server.ID {
+			views[server.ID] = w.posture.View(posture)
+		}
+	}
+	return views, nil
+}
+
+func (a *inventoryApplication) wikiServers(ctx context.Context, readScope controlplane.InventoryReadScope) ([]wikisource.Server, []controlplane.ServerRuntime, error) {
 	document := make([]wikisource.Server, 0, 16)
-	stackIDs := map[string]struct{}{}
+	inventory := make([]controlplane.ServerRuntime, 0, 16)
 	page := controlplane.InventoryPageRequest{Limit: controlplane.MaxInventoryPageSize}
 	for len(document) < wikisource.MaxServers {
 		result, err := a.read.ListInventoryServers(ctx, readScope, page)
@@ -137,9 +224,7 @@ func (a *inventoryApplication) wikiServers(ctx context.Context, readScope contro
 			if len(document) >= wikisource.MaxServers {
 				break
 			}
-			if stackID := strings.TrimSpace(server.StackID); stackID != "" {
-				stackIDs[stackID] = struct{}{}
-			}
+			inventory = append(inventory, server)
 			projected := wikisource.Server{
 				ID:              safeLabel(server.ID, 256),
 				Name:            safeLabel(firstNonEmptyString(server.DisplayName, server.Name, server.ID), 256),
@@ -161,7 +246,7 @@ func (a *inventoryApplication) wikiServers(ctx context.Context, readScope contro
 		page.After = *result.Next
 		page.Watermark = result.Watermark
 	}
-	return document, stackIDs, nil
+	return document, inventory, nil
 }
 
 func (a *inventoryApplication) wikiServices(ctx context.Context, readScope controlplane.InventoryReadScope, servers []wikisource.Server) ([]wikisource.Service, error) {
@@ -206,117 +291,61 @@ func (a *inventoryApplication) wikiServices(ctx context.Context, readScope contr
 	return document, nil
 }
 
-func (a *inventoryApplication) wikiBackups(ctx context.Context, readScope controlplane.InventoryReadScope, now time.Time) ([]wikisource.BackupState, []wikisource.Failure, error) {
+func (a *inventoryApplication) wikiBackups(ctx context.Context, readScope controlplane.InventoryReadScope, views map[string]guardposture.View, now time.Time) ([]wikisource.BackupState, []wikisource.Failure, error) {
 	reader, ok := a.read.(controlplane.InventoryMonitoringReader)
 	if !ok {
 		return nil, nil, nil
 	}
-	facts, err := reader.ListInventoryBackupFacts(ctx, readScope, now)
+	facts, err := reader.ListInventoryBackupFacts(ctx, readScope, "", now)
 	if err != nil {
 		return nil, nil, inventoryStoreError(err)
 	}
 	backups := make([]wikisource.BackupState, 0, len(facts))
 	failures := make([]wikisource.Failure, 0, 4)
 	for _, fact := range facts {
-		projected := wikisource.Backup{}
+		projected := wikisource.Backup{State: guardposture.RecoveryUnknown, RestoreDrill: guardposture.RecoveryUnknown}
+		if view, ok := views[fact.ServerID]; ok {
+			projected.State, projected.RestoreDrill = view.Recovery.Backup.State, view.Recovery.RestoreDrill.State
+		}
 		if fact.OffsiteConfigured {
 			projected.Target = "the managed off-site store"
 		}
 		if fact.Schedule != nil && fact.Schedule.LastRunAt != nil {
 			projected.LastRunAt = fact.Schedule.LastRunAt.UTC().Format(time.RFC3339)
 		}
-		for _, run := range fact.Runs {
-			at := run.At.UTC().Format(time.RFC3339)
-			if projected.LastRunAt == "" || at > projected.LastRunAt {
-				projected.LastRunAt = at
-			}
-			if run.State == "failed" {
-				projected.State = "failed"
-				projected.LastResult = "failed"
-				if reason := strings.TrimSpace(firstNonEmptyString(run.Error, run.Step)); reason != "" {
-					failures = append(failures, wikisource.Failure{
-						ServerID: strings.TrimSpace(fact.ServerID), Step: safeLabel(run.Step, 128), Reason: safeLabel(reason, 200), Count: 1, LastAt: at,
-					})
-				}
-				continue
-			}
-			if run.State == "completed" && projected.State != "failed" {
-				projected.State = "completed"
-				projected.LastResult = "completed"
-			}
+		latest, failure := lastBackupRuns(fact.Runs)
+		if latest != nil {
+			projected.LastRunAt, projected.LastResult = latest.FinishedAt.Format(time.RFC3339), latest.State
+		}
+		if failure != nil {
+			failures = append(failures, wikisource.Failure{ServerID: strings.TrimSpace(fact.ServerID),
+				Reason: "backup_run_failed", Count: 1, LastAt: failure.FinishedAt.Format(time.RFC3339)})
 		}
 		backups = append(backups, wikisource.BackupState{ServerID: strings.TrimSpace(fact.ServerID), Backup: projected})
 	}
 	return backups, failures, nil
 }
 
-// wikiReceipts reads the completed typed StackKits jobs of the owner's stacks
-// and projects the application update outcome of each. Who asked is the job's
-// recorded actor, never an inference from the current session.
-func wikiReceipts(ctx context.Context, tenantID string, stackIDs map[string]struct{}, jobs controlplane.JobStore) []wikisource.Receipt {
-	if jobs == nil || len(stackIDs) == 0 {
-		return nil
-	}
-	rows, err := jobs.ListJobsByTenant(ctx, tenantID, wikiJobPageSize)
-	if err != nil {
-		return nil
-	}
-	receipts := make([]wikisource.Receipt, 0, 8)
-	for _, job := range rows {
-		if strings.TrimSpace(job.Type) != "stackkit_lifecycle" || job.CompletedAt == nil {
-			continue
+func wikiSecurity(inventory []controlplane.ServerRuntime, views map[string]guardposture.View) map[string]wikisource.Security {
+	security := make(map[string]wikisource.Security, len(inventory))
+	for _, server := range inventory {
+		projected := wikisource.Security{State: guardposture.SecurityUnknown, Findings: []wikisource.SecurityFinding{}}
+		if view, ok := views[server.ID]; ok {
+			projected.State = view.Security.State
+			if view.Security.ObservedAt != nil {
+				projected.ObservedAt = view.Security.ObservedAt.UTC().Format(time.RFC3339)
+				for _, finding := range view.Security.Findings {
+					projected.Findings = append(projected.Findings, wikisource.SecurityFinding{Control: finding.Control,
+						State: finding.State, Severity: finding.Severity, ObservedAt: projected.ObservedAt})
+				}
+				sort.Slice(projected.Findings, func(left, right int) bool {
+					return projected.Findings[left].Control < projected.Findings[right].Control
+				})
+			}
 		}
-		if _, owned := stackIDs[strings.TrimSpace(job.StackID)]; !owned {
-			continue
-		}
-		receipt := wikiReceiptOf(job)
-		if receipt.ID == "" {
-			continue
-		}
-		receipts = append(receipts, receipt)
+		security[server.ID] = projected
 	}
-	return receipts
-}
-
-func wikiReceiptOf(job controlplane.Job) wikisource.Receipt {
-	target := wikisource.Receipt{
-		ID:    safeLabel(job.ID, 128),
-		At:    job.CompletedAt.UTC().Format(time.RFC3339),
-		Actor: wikiJobActor(job.Payload),
-	}
-	service := safeAnyMap(job.Result["service_action_receipt"])
-	target.ServiceID = safeLabel(stringFromAnyMap(service, "service_id"), 256)
-	target.ServiceKey = safeLabel(stringFromAnyMap(service, "service_key"), 128)
-	if action := stringFromAnyMap(service, "action"); action != "" {
-		target.Action = safeLabel(action, 64)
-	}
-	if outcome := safeAnyMap(job.Result["application_update_outcome"]); len(outcome) > 0 {
-		target.Action = "application_update"
-		target.Result = safeLabel(stringFromAnyMap(outcome, "result"), 32)
-		target.PriorVersion = safeLabel(stringFromAnyMap(safeAnyMap(outcome["prior"]), "version"), 96)
-		target.TargetVersion = safeLabel(stringFromAnyMap(safeAnyMap(outcome["target"]), "version"), 96)
-		if receiptReason := stringFromAnyMap(outcome, "reason_code"); receiptReason != "" {
-			target.Summary = "the node reported " + safeReasonToken(receiptReason)
-		}
-	}
-	if target.Action == "" {
-		return wikisource.Receipt{}
-	}
-	if target.Result == "" {
-		target.Result = "completed"
-	}
-	if target.Summary == "" && target.TargetVersion != "" {
-		target.Summary = target.Action + " to " + target.TargetVersion
-	}
-	return target
-}
-
-func wikiJobActor(payload map[string]any) string {
-	actor := safeAnyMap(payload["actor"])
-	if email := stringFromAnyMap(actor, "email"); email != "" {
-		return safeLabel(email, 128)
-	}
-	return safeLabel(stringFromAnyMap(actor, "user_id"), 128)
+	return security
 }
 
 func wikiServiceVersion(service controlplane.ServiceRuntime) string {

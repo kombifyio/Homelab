@@ -996,6 +996,18 @@ paths:
         replayed on repeated calls to this operation. The claim serializes different
         jobs for the same StackKit deployment across replicas and remains
         fail-closed as `running` after a process crash until operator reconciliation.
+
+        A stack saved before the owner opt-in rule for privileged routes may have
+        no failed deploy job. For it, the request leaves `source_job_id` out and
+        carries the owner's exact settlement as `candidate_spec` (one prepared
+        option of the server details `privileged_route_decision`). The rollout then
+        binds to the stack's applied node StackSpec, also on a running stack, and
+        the node replaces only a stored intent refused for this decision. Without
+        `source_job_id` nothing but that settlement is accepted. Submitting the
+        settlement, or replaying one already approved, is the owner's decision as
+        a signed-in person (`privileged_route_owner_decision_person_only`);
+        keeping administration reachable from outside also needs a multi-factor
+        sign-in from the last five minutes (`privileged_route_owner_step_up_required`).
       parameters:
         - $ref: "#/components/parameters/stackId"
       requestBody:
@@ -2013,7 +2025,12 @@ paths:
       tags: [Inventory]
       summary: Read backup health of the authenticated owner's servers, with the cause of the last failed backup
       description: >-
-        Answers "why is my backup failing". Per visible server: the Guard-observed freshness of the newest snapshot (`state`, `reason_code`, `last_snapshot_at`), the restore drill, the stack's backup schedule and off-site store, the outcome per day, and the newest finished and the newest failed backup job with the step it stopped in and the error it recorded (`last_failure`). A fresh snapshot never proves a restore works; the restore drill says that. Nothing runs on the node to answer this read.
+        Answers "why is my backup failing". Per visible server: the Guard-observed freshness of the newest snapshot (`state`, `reason_code`, `last_snapshot_at`), the restore drill, the stack's backup schedule and off-site store, the outcome per day, and the newest finished and the newest failed backup job with the step it stopped in and the error it recorded (`last_failure`). A fresh snapshot never proves a restore works; the restore drill says that. Each server names the last verified Apply its observation belongs to (`verified_apply`: the Apply's job, generation, plan hash and verification time, read like the server's applied state); only `status` `current` may be relied on, and `snapshot_after_apply` says whether the newest snapshot was taken after that Apply. With `server_id` the read answers for that one server. Nothing runs on the node to answer this read.
+      parameters:
+        - name: server_id
+          in: query
+          description: Optional exact owned server; a foreign server is returned as not found.
+          schema: {type: string, minLength: 1}
       responses:
         "200":
           description: Owner-scoped backup health
@@ -2027,6 +2044,7 @@ paths:
         "400": {$ref: "#/components/responses/BadRequest"}
         "401": {$ref: "#/components/responses/Unauthorized"}
         "403": {$ref: "#/components/responses/Forbidden"}
+        "404": {$ref: "#/components/responses/NotFound"}
         "503": {$ref: "#/components/responses/ServiceUnavailable"}
   /api/v1/inventory/updates:
     get:
@@ -8474,7 +8492,7 @@ paths:
       tags: [Unifier]
       summary: Keep where the signed-in owner stands in one creation process
       description: >-
-        Replaces the owner's draft of one creation process and renews its expiry (seven days after the last write). The body is decoded strictly. Answers that carry a password, passphrase, token, key or other secret in a field named for it are refused with `creation_draft_secret_field`, never stored or stripped; the answer names the field, never its value. The owner's expired drafts are removed with the write.
+        Replaces the owner's draft of one creation process and renews its expiry (seven days after the last write). Read the existing draft first when resuming an in-progress setup. Saving only records progress; it does not start a rollout. The body is decoded strictly. Answers that carry a password, passphrase, token, key or other secret in a field named for it are refused with `creation_draft_secret_field`, never stored or stripped; the answer names the field, never its value. The owner's expired drafts are removed with the write.
       parameters:
         - name: key
           in: path
@@ -8780,7 +8798,7 @@ paths:
       tags: [Stacks, Jobs]
       summary: Move installed applications or Coolify resources from one owned stack's server to another
       description: >-
-        Starts a verified move from the source server (this stack, `source_agent_id`) to a destination server of another owned stack. With `engine: native` it moves one installed `use_case` or one application (`workloads`): the destination adds it, receives the encrypted data straight from the source and reads its health and data back before the source is retired; the source stays stopped with its data until then and runs again when the move stops. With the Coolify engine (default) select either whole `projects` or individual `resource_uuids`; the transfer secret stays in Wallet custody (`wallet_item_id`) and domain switches go only to reserved test domains (`.test`, `.example`, `.invalid`, `.localhost`). The caller needs authority spanning both servers, not a separate approval for the move. Needs exactly one Idempotency-Key; a replay returns the same job. Refused with 409 when a target holds locked services or server maintenance runs.
+        Starts a verified move from the source server (this stack, `source_agent_id`) to a destination server of another owned stack. With `engine: native` it moves one installed `use_case` or one application (`workloads`): the destination adds it, receives the encrypted data straight from the source and reads its health and data back before the source is retired; the source stays stopped with its data until then and runs again when the move stops. With the Coolify engine (default) select either whole `projects` or individual `resource_uuids`; the transfer secret stays in Wallet custody (`wallet_item_id`) and domain switches go only to reserved test domains (`.test`, `.example`, `.invalid`, `.localhost`) or wildcard-IP names (`.sslip.io`, `.nip.io`). The caller needs authority spanning both servers. For agent calls, Gateway asks for publication approval only when a switch resolves to the destination's verified public address. A private-only destination does not publish publicly. Needs exactly one Idempotency-Key; a replay returns the same job. Refused with 409 when a target holds locked services or server maintenance runs.
       parameters:
         - $ref: "#/components/parameters/stackId"
         - name: Idempotency-Key
@@ -10541,7 +10559,7 @@ components:
           description: The bounded, single-line error a failed run recorded; never secret material.
     RuntimeBackupServer:
       type: object
-      required: [server_id, state, offsite_configured, recent]
+      required: [server_id, state, offsite_configured, recent, verified_apply]
       properties:
         server_id: {type: string}
         state:
@@ -10574,6 +10592,25 @@ components:
               state: {type: string}
         last_run: {$ref: "#/components/schemas/RuntimeBackupRun"}
         last_failure: {$ref: "#/components/schemas/RuntimeBackupRun"}
+        verified_apply: {$ref: "#/components/schemas/RuntimeBackupApply"}
+    RuntimeBackupApply:
+      type: object
+      description: >-
+        The last verified Apply of the server, with the status rules of getServerAppliedState. Only `current` may be relied on. The identity fields are present only when a verified Apply of this server is on record and the reader owns the server, the audience of getServerAppliedState; any other reader gets `unavailable` with reason_code `owner_only`.
+      required: [status, snapshot_after_apply]
+      properties:
+        status: {type: string, enum: [current, changing, stale, unverified, unavailable]}
+        reason_code: {type: string}
+        job_id:
+          type: string
+          description: The Apply's job whose verified result is on record (source.job_id of the applied state).
+        operation: {type: string}
+        apply_generation: {type: integer, format: int64}
+        plan_hash: {type: string}
+        verified_at: {type: string, format: date-time}
+        snapshot_after_apply:
+          type: boolean
+          description: True when the newest observed snapshot (last_snapshot_at) was taken at or after verified_at.
     RuntimeBackups:
       type: object
       required: [version, generated_at, servers]
@@ -12761,8 +12798,8 @@ components:
         action:
           type: string
           description: >-
-            `update` runs the StackKit upgrade of the owning stack to the pinned release; it is accepted only while `allowed_actions` advertises it, which a managed service does while its server's Guard runs an older StackKits release than the published one. The upgrade keeps a restore point, verifies the target live and automatically returns to the previous release when that verification fails; the card's evidence states which (`service-update-succeeded`, `service-update-returned-to-previous-release` with recovery `recovered`, or a failure code). For a StackKits-managed application whose version fact is `application_update`, `update` with `version` and `digest` moves only that application to that release: the node checkpoints its data, updates it and rolls it back automatically when generate, apply or verify fails. The job result's `application_update_outcome.result` is `updated`, `rolled_back`, `rollback_failed` or `refused` (with `reason_code`). The server re-checks a fresh fact: the version must be one of `newer_versions` with its exact digest and the major version of the application's installed version (also while a StackKits upgrade is pending); an unchecked version needs `acknowledge_untested`; under `with_stackkits_releases` only a security fix (`advisory_id` of the fact's `security_fix`) is admitted. A refusal is 409 with `reason_code`. `backup` takes one out-of-band snapshot of the owning stack (Basement kits; managed kits keep their schedule).
-          enum: [start, stop, restart, update, backup]
+            `update` runs the StackKit upgrade of the owning stack to the pinned release; it is accepted only while `allowed_actions` advertises it, which a managed service does while its server's Guard runs an older StackKits release than the published one. The upgrade keeps a restore point, verifies the target live and automatically returns to the previous release when that verification fails; the card's evidence states which (`service-update-succeeded`, `service-update-returned-to-previous-release` with recovery `recovered`, or a failure code). For a StackKits-managed application whose version fact is `application_update`, `update` with `version` and `digest` moves only that application to that release: the node checkpoints its data, updates it and rolls it back automatically when generate, apply or verify fails. The job result's `application_update_outcome.result` is `updated`, `rolled_back`, `rollback_failed` or `refused` (with `reason_code`). The server re-checks a fresh fact: the version must be one of `newer_versions` with its exact digest and the major version of the application's installed version (also while a StackKits upgrade is pending); an unchecked version needs `acknowledge_untested`; under `with_stackkits_releases` only a security fix (`advisory_id` of the fact's `security_fix`) is admitted. A refusal is 409 with `reason_code`. An `updated` application keeps the data its checkpoint retained until its release operation (`application_update_outcome.operation_id`) is closed: `accept_update` with that `operation_id` removes the retained data (result `finalized`), `rollback_update` with it returns the application to the prior release and its checkpoint data, applies, verifies and finalizes that (result `rolled_back`, or `rollback_failed`; data written since the checkpoint is discarded), and the next application update accepts it by itself. `application_update_outcome.next_actions` names which of the two apply; a refused update whose `reason_code` is `release_operation_open` names the open operation in `open_operation_id`. Both are owner-approved, need no approval card and are refused while the stack's pinned StackKits release does not dispatch them. `backup` takes one out-of-band snapshot of the owning stack (Basement kits; managed kits keep their schedule).
+          enum: [start, stop, restart, update, rollback_update, accept_update, backup]
         version:
           type: string
           maxLength: 128
@@ -12778,6 +12815,10 @@ components:
           type: string
           maxLength: 128
           description: Application update only; the high advisory the fact's `security_fix` closes.
+        operation_id:
+          type: string
+          pattern: "^release\\.[a-z0-9][a-z0-9-]{0,62}\\.[0-9]{8}T[0-9]{6}Z$"
+          description: rollback_update and accept_update only, and required there; the release operation an application update of this service returned.
         expected_inventory_revision:
           type: integer
           format: int64
@@ -12800,6 +12841,22 @@ components:
           type: string
           maxLength: 2048
           description: Opaque StackKits cursor from the prior page.
+    ServicePilotLogRequest:
+      type: object
+      additionalProperties: false
+      required: [action, expected_inventory_revision]
+      properties:
+        action:
+          type: string
+          enum: [seed, clear]
+        expected_inventory_revision:
+          type: integer
+          format: int64
+          minimum: 1
+        seed_id:
+          type: string
+          pattern: "^[A-Za-z0-9_-]{8,64}$"
+          description: Required for seed; omitted for clear.
     ServiceLockActionRequest:
       type: object
       additionalProperties: false
@@ -14883,12 +14940,12 @@ components:
     ExactRolloutRetryRequest:
       type: object
       additionalProperties: false
-      required: [source_job_id, lease_id]
+      required: [lease_id]
       properties:
         source_job_id:
           type: string
           minLength: 1
-          description: Exact failed deploy job used as immutable retry evidence.
+          description: Exact failed deploy job used as immutable retry evidence. Required unless candidate_spec is the owner's exact privileged route settlement of the committed StackSpec (the prepared candidate of the server details `privileged_route_decision`); such a settlement runs without a failed deploy job, also on a running stack, and the node replaces its stored intent only with exactly that settlement.
         lease_id:
           type: string
           minLength: 1
@@ -14899,7 +14956,7 @@ components:
         candidate_spec:
           type: object
           additionalProperties: true
-          description: Optional canonical StackSpec repairing missing route, access and data dependencies of already admitted modules. The pinned CLI validates it; revision CAS and candidate digest bind retries. Applied installations must use their existing change-set authority.
+          description: Optional canonical StackSpec repairing missing route, access and data dependencies of already admitted modules. The pinned CLI validates it; revision CAS and candidate digest bind retries. Applied installations must use their existing change-set authority, except for the owner's exact privileged route settlement. A candidate that decides how a privileged route is reached is accepted only from the owner as a signed-in person (`privileged_route_owner_decision_person_only` otherwise); keeping it reachable from outside also needs a multi-factor sign-in from the last five minutes (`privileged_route_owner_step_up_required`).
         current_spec_hash:
           type: string
           pattern: '^sha256:[a-f0-9]{64}$'
@@ -14929,6 +14986,7 @@ components:
           type: string
         source_job_id:
           type: string
+          description: The failed deploy job the request named; empty for a privileged route settlement sent without one.
         lease_id:
           type: string
         server_id:

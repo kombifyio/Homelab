@@ -932,6 +932,10 @@ func stackKitOperationArgs(command *agentpb.StackKitCommand) ([]string, error) {
 		return stackKitServiceMutationArgs(command)
 	case agentpb.StackKitOperation_STACKKIT_OPERATION_SERVICE_LOGS:
 		return stackKitServiceLogsArgs(command)
+	case agentpb.StackKitOperation_STACKKIT_OPERATION_SERVICE_PILOT_LOG_SEED:
+		return stackKitServicePilotLogSeedArgs(command)
+	case agentpb.StackKitOperation_STACKKIT_OPERATION_SERVICE_PILOT_LOG_CLEAR:
+		return stackKitServicePilotLogClearArgs(command)
 	case agentpb.StackKitOperation_STACKKIT_OPERATION_REMOVE:
 		return stackKitRemoveArgs(command)
 	case agentpb.StackKitOperation_STACKKIT_OPERATION_BACKUP_RUN:
@@ -1312,6 +1316,31 @@ func stackKitServiceLogsArgs(command *agentpb.StackKitCommand) ([]string, error)
 		args = append(args, "--cursor", cursor)
 	}
 	return args, nil
+}
+
+func stackKitServicePilotLogSeedArgs(command *agentpb.StackKitCommand) ([]string, error) {
+	if !command.OwnerApproved {
+		return nil, fmt.Errorf("StackKit service pilot log seed requires explicit Owner approval")
+	}
+	serviceKey := strings.TrimSpace(command.ServiceKey)
+	if !stackKitServiceKeyPattern.MatchString(serviceKey) {
+		return nil, fmt.Errorf("StackKit service_key is invalid")
+	}
+	if !stackkitcommand.ValidPilotSeedID(command.PilotSeedId) {
+		return nil, fmt.Errorf("StackKit pilot_seed_id is invalid")
+	}
+	return []string{"service", "pilot-log-seed", serviceKey, "--seed-id", command.PilotSeedId, "--owner-approve", "--json"}, nil
+}
+
+func stackKitServicePilotLogClearArgs(command *agentpb.StackKitCommand) ([]string, error) {
+	if !command.OwnerApproved {
+		return nil, fmt.Errorf("StackKit service pilot log clear requires explicit Owner approval")
+	}
+	serviceKey := strings.TrimSpace(command.ServiceKey)
+	if !stackKitServiceKeyPattern.MatchString(serviceKey) {
+		return nil, fmt.Errorf("StackKit service_key is invalid")
+	}
+	return []string{"service", "pilot-log-clear", serviceKey, "--owner-approve", "--json"}, nil
 }
 
 func stackKitRemoveArgs(command *agentpb.StackKitCommand) ([]string, error) {

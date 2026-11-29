@@ -583,6 +583,7 @@ func jobLeftStackUnchanged(job jobs.JobSnapshot) bool {
 	case jobs.JobTypeStackKitLifecycle:
 		return jobs.IsStackKitObservationOperation(stringResult(job.Payload["operation"])) ||
 			strings.EqualFold(stringResult(job.Payload["operation"]), jobs.StackKitLifecyclePaperworkMove) ||
+			strings.EqualFold(stringResult(job.Payload["operation"]), jobs.StackKitLifecycleServicePilotLogSeed) ||
 			boolResult(job.Payload["dry_run"]) ||
 			jobs.StackKitRefusedBeforeChange(stringResult(job.Result["reason_code"]))
 	default:

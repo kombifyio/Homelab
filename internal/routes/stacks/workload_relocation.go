@@ -1,26 +1,74 @@
 package stacks
 
 import (
+	"bytes"
+	"crypto/sha256"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"strings"
 
+	"github.com/kombifyio/homelab/internal/preenrollment"
 	"github.com/kombifyio/homelab/internal/routes/tenantguard"
 	ksapi "github.com/kombifyio/homelab/pkg/api"
 	"github.com/kombifyio/homelab/pkg/controlplane"
 	"github.com/kombifyio/homelab/pkg/httpx"
 	"github.com/kombifyio/homelab/pkg/jobs"
+	"github.com/kombifyio/homelab/pkg/middleware"
 	"github.com/kombifyio/homelab/pkg/orchestrator"
 	"github.com/kombifyio/homelab/pkg/stackkitcommand"
 )
 
+const workloadRelocationExposurePath = "/internal/mcp/workload-relocation/exposure"
+
 // Called from the existing CRUD route composition with its configured stores.
 func (h crudRouteHandlers) registerWorkloadRelocationRoutes(r *httpx.Router) {
+	r.POST(workloadRelocationExposurePath, h.workloadRelocationExposure)
 	r.POST("/api/v1/stacks/{id}/relocations", h.startWorkloadRelocation)
 	r.GET("/api/v1/stacks/{id}/relocations/{jobId}", h.inspectWorkloadRelocation)
 	r.POST("/api/v1/stacks/{id}/relocations/{jobId}/resolve", h.resolveWorkloadRelocation)
 	r.POST("/api/v1/stacks/{id}/relocations/{jobId}/abort", h.abortWorkloadRelocation)
+}
+
+func (h crudRouteHandlers) workloadRelocationExposure(e *httpx.Event) error {
+	ctx := e.Request.Context()
+	envelope := middleware.VerifiedEdgeEnvelopeFromContext(ctx)
+	grants, signed := middleware.SignedEntitlementsFromContext(ctx)
+	if envelope == nil || envelope.Method != http.MethodPost || !signed || !grants.Has("homelab.inventory.write") {
+		return httpx.Forbidden(e, "Signed Gateway relocation authority is required")
+	}
+	owner, err := requireStackAuth(e)
+	if err != nil {
+		return err
+	}
+	tenant, err := tenantguard.TenantScope(tenantIDFromRequest(e), owner, "homelab.workload.relocation")
+	if err != nil {
+		return err
+	}
+	if h.orch == nil {
+		return httpx.Error(e, http.StatusServiceUnavailable, ksapi.ErrCodeUnavailable, "Workload relocation is unavailable", nil)
+	}
+	const maxBody = 32 << 10
+	body, err := io.ReadAll(io.LimitReader(e.Request.Body, maxBody+1))
+	if err != nil || len(body) > maxBody {
+		return httpx.BadRequest(e, "Invalid relocation exposure request")
+	}
+	if envelope.RequestURI != fmt.Sprintf("%s?body_sha256=%x", workloadRelocationExposurePath, sha256.Sum256(body)) {
+		return httpx.Forbidden(e, "Signed Gateway relocation authority is required")
+	}
+	var input orchestrator.WorkloadRelocationInput
+	if err := decodeStrictJSONBody(bytes.NewReader(body), &input); err != nil || input.SourceStackID == "" || input.SourceAgentID == "" || input.DestinationStackID == "" || input.DestinationAgentID == "" {
+		return httpx.BadRequest(e, "Invalid relocation exposure request")
+	}
+	publishes, err := h.orch.WorkloadRelocationPublishes(ctx, tenant, owner, input)
+	if errors.Is(err, controlplane.ErrNotFound) {
+		return httpx.NotFound(e, "Relocation target not found")
+	}
+	if err != nil {
+		return httpx.Error(e, http.StatusServiceUnavailable, ksapi.ErrCodeUnavailable, "Relocation exposure is unavailable", nil)
+	}
+	return httpx.Success(e, http.StatusOK, map[string]bool{"publishes_publicly": publishes})
 }
 
 func (h crudRouteHandlers) inspectWorkloadRelocation(e *httpx.Event) error {
@@ -131,12 +179,16 @@ func (h crudRouteHandlers) startWorkloadRelocation(e *httpx.Event) error {
 			return err
 		}
 	}
-	id, err := h.orch.EnqueueWorkloadRelocation(e.Request.Context(), tenant, owner, e.Request.Header.Get("Idempotency-Key"), input)
+	ctx := e.Request.Context()
+	id, err := h.orch.EnqueueWorkloadRelocation(ctx, tenant, owner, e.Request.Header.Get("Idempotency-Key"), input, preenrollment.AgentCall(ctx))
 	if errors.Is(err, controlplane.ErrNotFound) {
 		return httpx.NotFound(e, "Relocation target not found")
 	}
 	if errors.Is(err, controlplane.ErrConflict) {
 		return httpx.Error(e, http.StatusConflict, ksapi.ErrCodeConflict, "Relocation identity conflicts with an existing operation", nil)
+	}
+	if errors.Is(err, orchestrator.ErrRelocationPublicApprovalRequired) {
+		return httpx.Error(e, http.StatusConflict, ksapi.ErrCodeConflict, "Public relocation requires Gateway approval; no move was queued. Make a new request to ask for approval", map[string]any{"reason_code": err.Error()})
 	}
 	if err != nil {
 		return httpx.Error(e, http.StatusServiceUnavailable, ksapi.ErrCodeUnavailable, "Relocation prerequisites are unavailable", map[string]any{"reason": err.Error()})

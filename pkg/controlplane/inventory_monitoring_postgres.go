@@ -240,7 +240,7 @@ func (s *PostgresStore) ListInventoryTransitions(ctx context.Context, scope Inve
 }
 
 // ListInventoryBackupFacts implements InventoryMonitoringReader.
-func (s *PostgresStore) ListInventoryBackupFacts(ctx context.Context, scope InventoryReadScope, now time.Time) ([]InventoryBackupFacts, error) {
+func (s *PostgresStore) ListInventoryBackupFacts(ctx context.Context, scope InventoryReadScope, serverID string, now time.Time) ([]InventoryBackupFacts, error) {
 	if s == nil || s.db == nil {
 		return nil, fmt.Errorf("controlplane: database not configured")
 	}
@@ -248,6 +248,7 @@ func (s *PostgresStore) ListInventoryBackupFacts(ctx context.Context, scope Inve
 	if err != nil {
 		return nil, err
 	}
+	serverID = strings.TrimSpace(serverID)
 	var facts []InventoryBackupFacts
 	err = s.withTenantInventorySnapshot(ctx, tenantID, func(tx *sql.Tx) error {
 		rows, queryErr := tx.QueryContext(ctx, `
@@ -259,11 +260,12 @@ func (s *PostgresStore) ListInventoryBackupFacts(ctx context.Context, scope Inve
 				),
 				u.stored_bytes, u.measured_at,
 				sch.cadence, sch.enabled, sch.last_run_at
-			FROM (`+monitoringVisibleServers+` ORDER BY servers.created_at, servers.id LIMIT $3) v
+			FROM (`+monitoringVisibleServers+` AND ($4 = '' OR servers.id = $4)
+				ORDER BY servers.created_at, servers.id LIMIT $3) v
 			LEFT JOIN stack_backup_usage u ON u.tenant_id = $1 AND u.stack_id = v.stack_id
 			LEFT JOIN stack_backup_schedules sch ON sch.tenant_id = $1 AND sch.stack_id = v.stack_id
 			ORDER BY v.created_at, v.id
-		`, tenantID, ownerID, InventoryMonitoringServerLimit)
+		`, tenantID, ownerID, InventoryMonitoringServerLimit, serverID)
 		if queryErr != nil {
 			return queryErr
 		}
@@ -300,7 +302,7 @@ func (s *PostgresStore) ListInventoryBackupFacts(ctx context.Context, scope Inve
 			return rowsErr
 		}
 		_ = rows.Close()
-		runs, runsErr := backupRunsByStackTx(ctx, tx, tenantID, ownerID, now)
+		runs, runsErr := backupRunsByStackTx(ctx, tx, tenantID, ownerID, serverID, now)
 		if runsErr != nil {
 			return runsErr
 		}
@@ -318,7 +320,7 @@ func (s *PostgresStore) ListInventoryBackupFacts(ctx context.Context, scope Inve
 // lifecycle `backup_run` job). The stack set is the same
 // scope-bound derived table as the facts query, so no stack outside the policy
 // scope can contribute a run.
-func backupRunsByStackTx(ctx context.Context, tx *sql.Tx, tenantID, ownerID string, now time.Time) (map[string][]BackupRunFact, error) {
+func backupRunsByStackTx(ctx context.Context, tx *sql.Tx, tenantID, ownerID, serverID string, now time.Time) (map[string][]BackupRunFact, error) {
 	runs := map[string][]BackupRunFact{}
 	rows, err := tx.QueryContext(ctx, `
 		SELECT j.stack_id, j.state, j.completed_at, j.id, COALESCE(j.step, ''), COALESCE(j.error, '')
@@ -328,12 +330,13 @@ func backupRunsByStackTx(ctx context.Context, tx *sql.Tx, tenantID, ownerID stri
 			AND j.state IN ('completed', 'failed')
 			AND j.completed_at IS NOT NULL AND j.completed_at >= $4
 			AND j.stack_id IN (
-				SELECT v.stack_id FROM (`+monitoringVisibleServers+` ORDER BY servers.created_at, servers.id LIMIT $3) v
+				SELECT v.stack_id FROM (`+monitoringVisibleServers+` AND ($5 = '' OR servers.id = $5)
+					ORDER BY servers.created_at, servers.id LIMIT $3) v
 				WHERE v.stack_id IS NOT NULL
 			)
 		ORDER BY j.completed_at DESC
 		LIMIT 2000
-	`, tenantID, ownerID, InventoryMonitoringServerLimit, now.UTC().AddDate(0, 0, -(BackupRunWindow+1)))
+	`, tenantID, ownerID, InventoryMonitoringServerLimit, now.UTC().AddDate(0, 0, -(BackupRunWindow+1)), serverID)
 	if err != nil {
 		return nil, err
 	}

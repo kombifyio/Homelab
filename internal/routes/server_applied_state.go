@@ -1,6 +1,7 @@
 package routes
 
 import (
+	"context"
 	"errors"
 	"net/http"
 	"strings"
@@ -65,36 +66,69 @@ func (h serverRuntimeHandlers) appliedState(e *httpx.Event) error {
 		return err
 	}
 	e.Response.Header().Set("Cache-Control", "private, no-store")
-	now := h.now().UTC()
+	response, err := resolveServerAppliedState(e.Request.Context(), h.appliedStates, h.store, *server, h.now().UTC())
+	var readErr *appliedStateReadError
+	if errors.As(err, &readErr) {
+		httpx.RecordDependencyFailure(e, readErr.stage, readErr.err)
+		return httpx.Error(e, http.StatusServiceUnavailable, ksapi.ErrCodeUnavailable, "The applied state is unavailable", map[string]any{"reason": "applied_state_read_failed"})
+	}
+	if err != nil {
+		return err
+	}
+	return httpx.Success(e, http.StatusOK, response)
+}
+
+// appliedStateServers is the part of the canonical server store the
+// applied-state resolution reads: the servers of one deployment.
+type appliedStateServers interface {
+	ListServerRuntimesByTenant(ctx context.Context, tenantID, stackID string) ([]controlplane.ServerRuntime, error)
+}
+
+// appliedStateReadError is a failed store read of the applied-state
+// resolution; stage names the read for the dependency record.
+type appliedStateReadError struct {
+	stage string
+	err   error
+}
+
+func (e *appliedStateReadError) Error() string { return e.stage + ": " + e.err.Error() }
+func (e *appliedStateReadError) Unwrap() error { return e.err }
+
+// resolveServerAppliedState is the one reading of what the last verified
+// Apply installed on server. The applied-state read serves it, and the backup
+// read names the Apply it carries (runtimeBackupApplyFrom), so both answer
+// from the same row with the same status rules.
+func resolveServerAppliedState(ctx context.Context, appliedStates controlplane.AppliedStateReader, servers appliedStateServers, server controlplane.ServerRuntime, now time.Time) (serverAppliedStateResponse, error) {
 	response := serverAppliedStateResponse{
 		SchemaVersion: serverAppliedStateSchema, ServerID: server.ID, KitDeploymentID: strings.TrimSpace(server.StackID),
 		Status: appliedStateUnavailable, EditionStatus: "not_recorded", Workloads: []controlplane.AppliedWorkload{}, ReadAt: now,
 	}
 	if response.KitDeploymentID == "" {
 		response.ReasonCode = "server_not_in_kit_deployment"
-		return httpx.Success(e, http.StatusOK, response)
+		return response, nil
 	}
-	ctx := e.Request.Context()
-	rows, err := h.appliedStates.ListStackAppliedStates(ctx, server.TenantID, response.KitDeploymentID)
+	if appliedStates == nil {
+		response.ReasonCode = "applied_state_not_provisioned"
+		return response, nil
+	}
+	rows, err := appliedStates.ListStackAppliedStates(ctx, server.TenantID, response.KitDeploymentID)
 	if errors.Is(err, controlplane.ErrAppliedStateNotProvisioned) {
 		response.ReasonCode = "applied_state_not_provisioned"
-		return httpx.Success(e, http.StatusOK, response)
+		return response, nil
 	}
 	if err != nil {
-		httpx.RecordDependencyFailure(e, "servers.applied_state.read", err)
-		return httpx.Error(e, http.StatusServiceUnavailable, ksapi.ErrCodeUnavailable, "The applied state is unavailable", map[string]any{"reason": "applied_state_read_failed"})
+		return serverAppliedStateResponse{}, &appliedStateReadError{stage: "servers.applied_state.read", err: err}
 	}
 	nodeRef := strings.TrimSpace(stringFromAnyMap(server.Metadata, "spec_node_id"))
-	if nodeRef == "" && len(rows) == 1 {
+	if nodeRef == "" && len(rows) == 1 && servers != nil {
 		// A server without a recorded StackSpec node is that node only when
 		// it is the deployment's one server.
-		servers, listErr := h.store.ListServerRuntimesByTenant(ctx, server.TenantID, response.KitDeploymentID)
+		deploymentServers, listErr := servers.ListServerRuntimesByTenant(ctx, server.TenantID, response.KitDeploymentID)
 		if listErr != nil {
-			httpx.RecordDependencyFailure(e, "servers.applied_state.servers", listErr)
-			return httpx.Error(e, http.StatusServiceUnavailable, ksapi.ErrCodeUnavailable, "The applied state is unavailable", map[string]any{"reason": "applied_state_read_failed"})
+			return serverAppliedStateResponse{}, &appliedStateReadError{stage: "servers.applied_state.servers", err: listErr}
 		}
 		active := 0
-		for _, candidate := range servers {
+		for _, candidate := range deploymentServers {
 			if strings.TrimSpace(candidate.StackID) == response.KitDeploymentID && candidate.DecommissionedAt == nil {
 				active++
 			}
@@ -108,7 +142,7 @@ func (h serverRuntimeHandlers) appliedState(e *httpx.Event) error {
 		if len(rows) == 0 {
 			response.ReasonCode = "no_verified_apply"
 		}
-		return httpx.Success(e, http.StatusOK, response)
+		return response, nil
 	}
 	response.NodeRef = nodeRef
 	var row *controlplane.StackAppliedState
@@ -119,14 +153,14 @@ func (h serverRuntimeHandlers) appliedState(e *httpx.Event) error {
 	}
 	if row == nil {
 		response.ReasonCode = "no_verified_apply"
-		return httpx.Success(e, http.StatusOK, response)
+		return response, nil
 	}
 	generation, recordedAt := row.Generation, row.ObservedAt
 	response.ApplyGeneration, response.RecordedAt = &generation, &recordedAt
 	response.Source = &serverAppliedStateSource{JobID: row.SourceJobID, Operation: row.SourceOperation}
 	if row.Status != controlplane.AppliedStateStatusVerified {
 		response.Status, response.ReasonCode = appliedStateUnverified, row.ReasonCode
-		return httpx.Success(e, http.StatusOK, response)
+		return response, nil
 	}
 	if row.ServerID != server.ID {
 		// The evidence was taken while another server, or no identifiable
@@ -135,7 +169,7 @@ func (h serverRuntimeHandlers) appliedState(e *httpx.Event) error {
 		if row.ServerID == "" {
 			response.ReasonCode = "server_unbound_at_apply"
 		}
-		return httpx.Success(e, http.StatusOK, response)
+		return response, nil
 	}
 	release := row.Release
 	response.Release = &release
@@ -155,11 +189,10 @@ func (h serverRuntimeHandlers) appliedState(e *httpx.Event) error {
 	if row.Workloads != nil {
 		response.Workloads = row.Workloads
 	}
-	changeID, changeState, err := h.appliedStates.StackChangeSince(ctx, server.TenantID, response.KitDeploymentID, nodeRef, row.ObservedAt, jobs.AppliedStateUnchangedOperations())
+	changeID, changeState, err := appliedStates.StackChangeSince(ctx, server.TenantID, response.KitDeploymentID, nodeRef, row.ObservedAt, jobs.AppliedStateUnchangedOperations())
 	switch {
 	case err != nil:
-		httpx.RecordDependencyFailure(e, "servers.applied_state.jobs", err)
-		return httpx.Error(e, http.StatusServiceUnavailable, ksapi.ErrCodeUnavailable, "The applied state is unavailable", map[string]any{"reason": "applied_state_read_failed"})
+		return serverAppliedStateResponse{}, &appliedStateReadError{stage: "servers.applied_state.jobs", err: err}
 	case changeID != "" && (changeState == "pending" || changeState == "running"):
 		response.Status, response.ReasonCode, response.ChangingJobID = appliedStateChanging, "lifecycle_change_running", changeID
 	case changeID != "":
@@ -177,5 +210,5 @@ func (h serverRuntimeHandlers) appliedState(e *httpx.Event) error {
 	default:
 		response.Status = appliedStateCurrent
 	}
-	return httpx.Success(e, http.StatusOK, response)
+	return response, nil
 }

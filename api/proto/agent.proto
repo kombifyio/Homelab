@@ -365,6 +365,13 @@ enum StackKitOperation {
   STACKKIT_OPERATION_OWN_APPLICATION_BACKUP = 85;
   // Confirmed home graph adoption or read-only inventory, on the connector node.
   STACKKIT_OPERATION_APPLICATION_HOME_GRAPH_ADOPT = 86;
+  // Fixture-only read-only pilot log seed and clear (platform-txr5og). Seed
+  // writes one source-defined fixed log line (with validated pilot-seed=<id>
+  // suffix) to the service's first declared Compose component stdout; clear
+  // recreates that component (`docker compose up -d --no-deps --force-recreate`).
+  // Reachable only behind the homelab.pilot.log.seed feature flag.
+  STACKKIT_OPERATION_SERVICE_PILOT_LOG_SEED = 87;
+  STACKKIT_OPERATION_SERVICE_PILOT_LOG_CLEAR = 88;
 }
 
 enum StackKitDriftMode {
@@ -861,6 +868,18 @@ message StackKitCommand {
   string stack_it_cpus = 104;
   bool stack_it_adopt_compose_project = 105;
   string stack_it_http_service = 106;
+  // SERVICE_PILOT_LOG_SEED only: short token (8..64 of A-Z, a-z, 0-9, _, -)
+  // appended as pilot-seed=<id> to the source-defined fixed log line.
+  string pilot_seed_id = 107;
+  // USE_CASE_UPGRADE only: the application release step. Empty is the update
+  // (catalog application-release.update, with its capability). "rollback"
+  // (application-release.rollback) returns the application of use_case to the
+  // release and data of the release operation application_release_operation_id
+  // and runs that to a finalized end; "finalize"
+  // (application-release.finalize) removes the data that operation retained.
+  // Both take use_case and Owner approval, no capability, version or digest.
+  string application_release_step = 108;
+  string application_release_operation_id = 109;
 }
 
 // Public, bounded Gateway proofs. No key material or authority URLs travel here.

@@ -153,7 +153,7 @@ func (o *Orchestrator) validatePendingPartialInitRetry(ctx context.Context, row 
 	if err := normalizeRolloutRetryRequest(&req); err != nil {
 		return err
 	}
-	stack, _, opts, serverID, err := o.prepareRolloutRetry(ctx, req)
+	stack, opts, serverID, err := o.prepareRolloutRetry(ctx, req)
 	if err != nil {
 		return err
 	}
@@ -161,7 +161,7 @@ func (o *Orchestrator) validatePendingPartialInitRetry(ctx context.Context, row 
 	if err != nil || !exact || serverID != stringFromAny(row.Result[rolloutRetryServerField]) {
 		return fmt.Errorf("%w: pending native retry lineage changed", ErrRolloutRetryInvalid)
 	}
-	if err := o.validateExactRetryTarget(ctx, stack, req.LeaseID); err != nil {
+	if err := o.validateExactRetryTarget(ctx, stack, req.LeaseID, false); err != nil {
 		return err
 	}
 	return o.requireExactManagedRuntimeDeploy(ctx, stack, req.LeaseID, serverID)

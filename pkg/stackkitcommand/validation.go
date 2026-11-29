@@ -100,6 +100,7 @@ var (
 	specHashPattern      = regexp.MustCompile(`^sha256:[0-9a-f]{64}$`)
 	targetPattern        = regexp.MustCompile(`^(latest|v[0-9]+\.[0-9]+\.[0-9]+(?:-(?:beta|edge)\.[0-9]+)?|channel:(?:stable|beta|edge))$`)
 	serviceKeyPattern    = regexp.MustCompile(`^[a-z0-9][a-z0-9._-]{0,63}$`)
+	pilotSeedIDPattern   = regexp.MustCompile(`^[A-Za-z0-9_-]{8,64}$`)
 	addressPrefixPattern = regexp.MustCompile(`^[a-z][a-z0-9-]*$`)
 	householdUserPattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$`)
 )
@@ -123,6 +124,9 @@ func ValidateCommand(command *agentpb.StackKitCommand) error {
 	}
 	if command.Operation != agentpb.StackKitOperation_STACKKIT_OPERATION_HOST_SECURITY_REPAIR && len(command.HostSecurityControls) != 0 {
 		return fmt.Errorf("StackKit host_security_controls are only valid for host security repair")
+	}
+	if command.Operation != agentpb.StackKitOperation_STACKKIT_OPERATION_SERVICE_PILOT_LOG_SEED && command.PilotSeedId != "" {
+		return fmt.Errorf("StackKit pilot_seed_id is only valid for service pilot log seed")
 	}
 	if command.TimeoutSeconds < 0 || command.TimeoutSeconds > int32((2*time.Hour)/time.Second) {
 		return fmt.Errorf("StackKit timeout_seconds must be between 0 and 7200")
@@ -305,6 +309,10 @@ func ValidateCommand(command *agentpb.StackKitCommand) error {
 		return validateServiceMutationCommand(command)
 	case agentpb.StackKitOperation_STACKKIT_OPERATION_SERVICE_LOGS:
 		return validateServiceLogsCommand(command)
+	case agentpb.StackKitOperation_STACKKIT_OPERATION_SERVICE_PILOT_LOG_SEED:
+		return validateServicePilotLogSeedCommand(command)
+	case agentpb.StackKitOperation_STACKKIT_OPERATION_SERVICE_PILOT_LOG_CLEAR:
+		return validateServicePilotLogClearCommand(command)
 	case agentpb.StackKitOperation_STACKKIT_OPERATION_REMOVE:
 		return validateRemoveCommand(command)
 	case agentpb.StackKitOperation_STACKKIT_OPERATION_BACKUP_RUN,
@@ -723,6 +731,35 @@ func validateServiceLogsCommand(command *agentpb.StackKitCommand) error {
 	return validateServiceInstance(command)
 }
 
+func validateServicePilotLogSeedCommand(command *agentpb.StackKitCommand) error {
+	if !command.OwnerApproved {
+		return fmt.Errorf("StackKit service pilot log seed requires Owner approval")
+	}
+	if err := validateServiceKey(command); err != nil {
+		return err
+	}
+	if !ValidPilotSeedID(command.PilotSeedId) {
+		return fmt.Errorf("StackKit service pilot_seed_id must be 8..64 characters of A-Z, a-z, 0-9, _ or -")
+	}
+	return validateServiceInstance(command)
+}
+
+func validateServicePilotLogClearCommand(command *agentpb.StackKitCommand) error {
+	if !command.OwnerApproved {
+		return fmt.Errorf("StackKit service pilot log clear requires Owner approval")
+	}
+	if err := validateServiceKey(command); err != nil {
+		return err
+	}
+	return validateServiceInstance(command)
+}
+
+// ValidPilotSeedID reports whether value is a canonical short token admitted
+// for the pilot-seed=<id> suffix.
+func ValidPilotSeedID(value string) bool {
+	return value != "" && strings.TrimSpace(value) == value && pilotSeedIDPattern.MatchString(value)
+}
+
 func validateServiceKey(command *agentpb.StackKitCommand) error {
 	if !serviceKeyPattern.MatchString(strings.TrimSpace(command.ServiceKey)) {
 		return fmt.Errorf("StackKit service_key is invalid")
@@ -875,6 +912,8 @@ func RequiresWorkspaceInstanceBinding(command *agentpb.StackKitCommand) bool {
 		agentpb.StackKitOperation_STACKKIT_OPERATION_SERVICE_STOP,
 		agentpb.StackKitOperation_STACKKIT_OPERATION_SERVICE_RESTART,
 		agentpb.StackKitOperation_STACKKIT_OPERATION_SERVICE_LOGS,
+		agentpb.StackKitOperation_STACKKIT_OPERATION_SERVICE_PILOT_LOG_SEED,
+		agentpb.StackKitOperation_STACKKIT_OPERATION_SERVICE_PILOT_LOG_CLEAR,
 		agentpb.StackKitOperation_STACKKIT_OPERATION_REMOVE,
 		agentpb.StackKitOperation_STACKKIT_OPERATION_BACKUP_RESTORE,
 		agentpb.StackKitOperation_STACKKIT_OPERATION_BACKUP_RESTORE_ACTIVATE,
@@ -1297,7 +1336,9 @@ func ResultCommandName(operation agentpb.StackKitOperation) string {
 	case agentpb.StackKitOperation_STACKKIT_OPERATION_SERVICE_START,
 		agentpb.StackKitOperation_STACKKIT_OPERATION_SERVICE_STOP,
 		agentpb.StackKitOperation_STACKKIT_OPERATION_SERVICE_RESTART,
-		agentpb.StackKitOperation_STACKKIT_OPERATION_SERVICE_LOGS:
+		agentpb.StackKitOperation_STACKKIT_OPERATION_SERVICE_LOGS,
+		agentpb.StackKitOperation_STACKKIT_OPERATION_SERVICE_PILOT_LOG_SEED,
+		agentpb.StackKitOperation_STACKKIT_OPERATION_SERVICE_PILOT_LOG_CLEAR:
 		return serviceResultCommandName(operation)
 	case agentpb.StackKitOperation_STACKKIT_OPERATION_REMOVE:
 		return "stackkit remove"
@@ -1654,6 +1695,10 @@ func serviceResultCommandName(operation agentpb.StackKitOperation) string {
 		return "service_restart"
 	case agentpb.StackKitOperation_STACKKIT_OPERATION_SERVICE_LOGS:
 		return "service_logs"
+	case agentpb.StackKitOperation_STACKKIT_OPERATION_SERVICE_PILOT_LOG_SEED:
+		return "service_pilot_log_seed"
+	case agentpb.StackKitOperation_STACKKIT_OPERATION_SERVICE_PILOT_LOG_CLEAR:
+		return "service_pilot_log_clear"
 	default:
 		return ""
 	}

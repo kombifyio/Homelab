@@ -614,8 +614,37 @@ export interface StackRolloutContinuationResponse extends StackJobAcceptedRespon
 }
 
 export interface RetryStackRolloutRequest {
-  source_job_id: string;
+  /** The failed deploy job; omitted only for a privileged route settlement. */
+  source_job_id?: string;
   lease_id: string;
+  candidate_spec?: Record<string, unknown>;
+  owner_approved?: boolean;
+}
+
+/** What one privileged route settlement changes for one access policy. */
+export interface PrivilegedRouteNotice {
+  access_policy_ref: string;
+  choice: "local-only" | "keep-remote" | string;
+  routes: Array<{ route_ref: string; host?: string }> | null;
+  ends_outside_reach: boolean;
+  summary: string;
+}
+
+export interface PrivilegedRouteOption {
+  choice: "local-only" | "keep-remote" | string;
+  /** The exact settled StackSpec the owner submits through retry-rollout. */
+  candidate_spec: Record<string, unknown>;
+  notices: PrivilegedRouteNotice[];
+  fresh_second_factor: boolean;
+}
+
+/**
+ * The owner decision a stack saved before the owner opt-in rule for privileged
+ * routes still needs; until it is taken every other change is refused.
+ */
+export interface PrivilegedRouteDecision {
+  access_policy_refs: string[];
+  options: PrivilegedRouteOption[];
 }
 
 export interface RepairStackComponentRequest {
@@ -1051,6 +1080,7 @@ export interface StackServerDetailsPayload {
   logs: Array<Record<string, unknown>>;
   health: StackServerHealth;
   monitoring: StackOperationMonitoring;
+  privileged_route_decision?: PrivilegedRouteDecision;
 }
 
 export interface StackServerCheck {

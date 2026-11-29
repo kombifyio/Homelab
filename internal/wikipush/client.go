@@ -14,6 +14,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"regexp"
 	"strings"
 	"time"
 
@@ -53,9 +54,6 @@ type reportRequest struct {
 type reportAnswer struct {
 	Accepted bool   `json:"accepted"`
 	Space    string `json:"space,omitempty"`
-	Code     string `json:"code,omitempty"`
-	Message  string `json:"message,omitempty"`
-	Sources  int    `json:"sources,omitempty"`
 }
 
 // Client pushes documents to one configured origin and Space.
@@ -63,8 +61,9 @@ type Client struct {
 	origin string
 	space  string
 	call   servicecall.Client
-	http   *http.Client
 }
+
+var spaceSlug = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,62}$`)
 
 // New builds the client from the deployment configuration. origin must be an
 // https origin without path, query, fragment or user info; space is the Wiki
@@ -72,11 +71,11 @@ type Client struct {
 func New(origin, space, serviceName string, tokenTTL time.Duration) (*Client, error) {
 	parsed, err := url.Parse(strings.TrimSpace(origin))
 	if err != nil || parsed.Scheme != "https" || parsed.Host == "" || parsed.User != nil ||
-		(parsed.Path != "" && parsed.Path != "/") || parsed.RawQuery != "" || parsed.Fragment != "" {
+		(parsed.Path != "" && parsed.Path != "/") || parsed.ForceQuery || parsed.RawQuery != "" || parsed.Fragment != "" {
 		return nil, errors.New("wikipush: a fixed https origin is required")
 	}
 	space = strings.TrimSpace(space)
-	if space == "" {
+	if !spaceSlug.MatchString(space) {
 		return nil, errors.New("wikipush: a Wiki Space slug is required")
 	}
 	caller := strings.TrimSpace(serviceName)
@@ -92,15 +91,17 @@ func New(origin, space, serviceName string, tokenTTL time.Duration) (*Client, er
 	if err != nil {
 		return nil, err
 	}
+	if len(config.SigningKey) == 0 {
+		return nil, errors.New("wikipush: an Ed25519 signing key is required")
+	}
 	call, err := servicecall.NewClient(config)
 	if err != nil {
 		return nil, err
 	}
 	return &Client{
-		origin: strings.TrimRight(strings.TrimSpace(origin), "/"),
+		origin: parsed.Scheme + "://" + parsed.Host,
 		space:  space,
 		call:   *call,
-		http:   &http.Client{Timeout: 30 * time.Second},
 	}, nil
 }
 
@@ -136,15 +137,11 @@ func (c *Client) Report(ctx context.Context, owner, org string, document wikisou
 	raw, _ := io.ReadAll(io.LimitReader(response.Body, 64<<10))
 	var answer reportAnswer
 	_ = json.Unmarshal(raw, &answer)
-	delivery := Delivery{Status: response.StatusCode, Space: answer.Space, Accepted: answer.Accepted, Reason: answer.Code}
-	if response.StatusCode < 200 || response.StatusCode >= 300 || !answer.Accepted {
-		if delivery.Reason == "" {
-			delivery.Reason = strings.TrimSpace(answer.Message)
-		}
-		if delivery.Reason == "" {
-			delivery.Reason = fmt.Sprintf("status_%d", response.StatusCode)
-		}
+	delivery := Delivery{Status: response.StatusCode}
+	if response.StatusCode < 200 || response.StatusCode >= 300 || !answer.Accepted || answer.Space != c.space {
+		delivery.Reason = fmt.Sprintf("status_%d", response.StatusCode)
 		return delivery, fmt.Errorf("%w: %s", ErrRefused, delivery.Reason)
 	}
+	delivery.Space, delivery.Accepted = c.space, true
 	return delivery, nil
 }

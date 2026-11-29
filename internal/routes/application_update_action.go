@@ -11,6 +11,7 @@ import (
 	"github.com/kombifyio/homelab/internal/stackkitrelease"
 	ksapi "github.com/kombifyio/homelab/pkg/api"
 	"github.com/kombifyio/homelab/pkg/appreleases"
+	"github.com/kombifyio/homelab/pkg/auth/testidentity"
 	"github.com/kombifyio/homelab/pkg/controlplane"
 	"github.com/kombifyio/homelab/pkg/httpx"
 	"github.com/kombifyio/homelab/pkg/jobs"
@@ -51,6 +52,7 @@ const (
 	reasonApplicationStackKitUpdatePending = "stackkit_update_pending"
 	reasonApplicationUseCaseUnresolved     = "application_use_case_unresolved"
 	reasonApplicationUpdateReleaseTooOld   = "stackkits_release_too_old"
+	reasonApplicationTestFaultNotPermitted = "test_fault_not_permitted"
 
 	// The pinned release catalog's operation the update dispatches.
 	applicationUpdateCatalogOperation = stackkitcommand.ApplicationUpdateOperation
@@ -218,6 +220,17 @@ func (h *serviceRuntimeHandlers) catalogDispatches(ctx context.Context, tenantID
 	return true
 }
 
+// refuseApplicationTestFault keeps a forced failure a fixture-only lever:
+// only a test identity the deployment named, acting in its test tenant, may
+// ask for one; everyone else is refused before a service is read, replayed or
+// enqueued.
+func refuseApplicationTestFault(e *httpx.Event, request serviceActionRequest, ownerID, tenantID string) error {
+	if request.TestFault == "" || testidentity.IsFixtureCaller(ownerID, tenantID) {
+		return nil
+	}
+	return httpx.Error(e, http.StatusForbidden, ksapi.ErrCodeForbidden, "A forced update failure is only available to a test identity in a test tenant", map[string]any{"reason_code": reasonApplicationTestFaultNotPermitted})
+}
+
 func applicationUpdateRefusal(e *httpx.Event, reason string) error {
 	return httpx.Error(e, http.StatusConflict, ksapi.ErrCodeConflict, "Application update is not allowed", map[string]any{"reason_code": reason})
 }
@@ -234,14 +247,24 @@ func (h *serviceRuntimeHandlers) applicationUpdate(e *httpx.Event, tenantID, own
 	if request.AcknowledgeUntested {
 		acknowledged = "1"
 	}
-	digest := serviceActionDigest(request.expectedServerID, []string{
+	parts := []string{
 		tenantID, service.ID, request.Action, strconv.FormatInt(request.ExpectedInventoryRevision, 10),
 		request.Version, request.Digest, acknowledged, request.AdvisoryID,
-	})
+	}
+	if request.TestFault != "" {
+		// Appended only when set, so every other update keeps its digest; a
+		// replay that adds, drops or changes the fault is a different body.
+		parts = append(parts, "test_fault="+request.TestFault)
+	}
+	digest := serviceActionDigest(request.expectedServerID, parts)
 	lifecycleRequest := jobs.StackKitLifecycleRequest{
 		StackID: stack.ID, StackKitInstanceID: stack.StackKitInstanceID, TenantID: tenantID, OwnerID: ownerID,
 		Operation: jobs.StackKitLifecycleApplicationUpdate, OwnerApproved: true, ServiceKey: serviceActionControlKey(service), ServiceID: service.ID,
 		DurableJobID: jobs.StackKitServiceActionJobID(tenantID, ownerID, idempotencyKey), ServiceActionDigest: digest,
+		ApplicationTestFault: request.TestFault,
+	}
+	if err := h.refuseKeyHeldByServiceActionCard(e, tenantID, ownerID, idempotencyKey); err != nil {
+		return err
 	}
 	if replayed, replayErr := h.replayServiceAction(e, tenantID, service, request.Action, lifecycleRequest); replayed || replayErr != nil {
 		return replayErr

@@ -2,9 +2,14 @@ package stacks
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
+	"time"
 
 	"github.com/kombifyio/homelab/internal/gocommon/identity"
 	"github.com/kombifyio/homelab/pkg/config"
@@ -12,6 +17,7 @@ import (
 	"github.com/kombifyio/homelab/pkg/httpx"
 	"github.com/kombifyio/homelab/pkg/middleware"
 	"github.com/kombifyio/homelab/pkg/monthlyruntime"
+	"github.com/kombifyio/homelab/pkg/orchestrator"
 	"github.com/kombifyio/homelab/pkg/specv2"
 )
 
@@ -326,4 +332,229 @@ func TestWizardRunResumeEnforcesPersistedManagedEntitlement(t *testing.T) {
 			t.Fatalf("entitled resume was unexpectedly refused: status=%d body=%s", rec.Code, rec.Body.String())
 		}
 	})
+}
+
+// A legacy stack keeps public administration without the owner opt-in. How it
+// is reached from now on is the owner's decision alone: an agent is refused
+// with the notice it can show, narrowing needs the owner's own request and
+// keeping remote reach needs a fresh second factor.
+func TestPrivilegedRouteDecisionIsTheOwnersAlone(t *testing.T) {
+	committed := map[string]any{
+		"name": "legacy",
+		"access": map[string]any{
+			"cloud-public-admin": map[string]any{
+				"exposure": "public", "privilege": "admin", "authentication": "human+device",
+				"enrolledDeviceRequired": true, "ownerStepUpRequired": true,
+			},
+			"cloud-public-identity": map[string]any{"exposure": "public", "privilege": "sign-in", "authentication": "human", "ownerRemoteOptIn": true},
+		},
+		"routes": map[string]any{
+			"cloud-hub-public": map[string]any{"accessPolicyRef": "cloud-public-admin", "host": "base.example.test"},
+		},
+	}
+	if refs := specv2.LegacyPrivilegedPolicies(committed); len(refs) != 1 || refs[0] != "cloud-public-admin" {
+		t.Fatalf("legacy policies = %v", refs)
+	}
+	settle := func(choice string) map[string]any {
+		t.Helper()
+		candidate, notices, err := specv2.SettlePrivilegedRoutes(committed, map[string]string{"cloud-public-admin": choice})
+		if err != nil || len(notices) != 1 || notices[0].Routes[0].Host != "base.example.test" ||
+			notices[0].EndsOutsideReach != (choice == specv2.PrivilegedRouteLocalOnly) {
+			t.Fatalf("settle %s: notices=%+v err=%v", choice, notices, err)
+		}
+		return candidate
+	}
+	localOnly, keepRemote := settle(specv2.PrivilegedRouteLocalOnly), settle(specv2.PrivilegedRouteKeepRemote)
+	cloud := map[string]any{"kit": map[string]any{"slug": "cloud-kit"}, "access": committed["access"], "routes": committed["routes"]}
+	if _, _, err := specv2.SettlePrivilegedRoutes(cloud, map[string]string{"cloud-public-admin": specv2.PrivilegedRouteLocalOnly}); err == nil {
+		t.Fatal("a Cloud Kit was offered local-only administration it cannot run")
+	}
+	renamed := map[string]any{"name": "renamed", "access": committed["access"], "routes": committed["routes"]}
+	if choices, ok := specv2.IsPrivilegedRouteSettlement(committed, keepRemote); !ok || choices["cloud-public-admin"] != specv2.PrivilegedRouteKeepRemote {
+		t.Fatalf("exact settlement not recognised: %v", choices)
+	}
+	settledAndRenamed := map[string]any{"name": "renamed", "access": keepRemote["access"], "routes": keepRemote["routes"]}
+	if _, ok := specv2.IsPrivilegedRouteSettlement(committed, settledAndRenamed); ok {
+		t.Fatal("a settlement with another change passed as a settlement")
+	}
+	// A settled stack whose identity policy loses and regains its opt-in, and
+	// a new public route on an opted-in policy, both publish privileged reach.
+	identityBase := map[string]any{"access": map[string]any{"identity": map[string]any{"exposure": "public", "privilege": "sign-in", "authentication": "human"}}}
+	identityOptIn := map[string]any{"access": map[string]any{"identity": map[string]any{"exposure": "public", "privilege": "sign-in", "authentication": "human", "ownerRemoteOptIn": true}}}
+	if choices := specv2.ClassifyPrivilegedRouteSettlement(identityBase, identityOptIn); choices["identity"] != specv2.PrivilegedRouteKeepRemote {
+		t.Fatalf("identity administration opt-in not classified: %v", choices)
+	}
+	newPublicRoute := map[string]any{"access": keepRemote["access"], "routes": map[string]any{
+		"cloud-hub-public":   map[string]any{"accessPolicyRef": "cloud-public-admin", "host": "base.example.test"},
+		"cloud-admin-second": map[string]any{"accessPolicyRef": "cloud-public-admin", "host": "admin2.example.test", "exposure": "public"},
+	}}
+	if choices := specv2.ClassifyPrivilegedRouteSettlement(keepRemote, newPublicRoute); choices["cloud-public-admin"] != specv2.PrivilegedRouteKeepRemote {
+		t.Fatalf("new public route on an opted-in policy not classified: %v", choices)
+	}
+	normalizedLocalOnly := cloneTestSpec(localOnly)
+	normalizedLocalOnly["access"].(map[string]any)["cloud-public-admin"].(map[string]any)["ownerRemoteOptIn"] = false
+	if _, ok := specv2.IsPrivilegedRouteSettlement(committed, normalizedLocalOnly); !ok {
+		t.Fatal("a local-only settlement with the normalized opt-in false was not recognised")
+	}
+	person := middleware.StepUpClaims{PrincipalType: middleware.PrincipalTypeUser}
+	freshPerson := middleware.StepUpClaims{PrincipalType: middleware.PrincipalTypeUser, ACR: middleware.ACRMultiFactor, AuthTime: time.Now().UTC()}
+	agent := middleware.StepUpClaims{PrincipalType: middleware.PrincipalTypeAgent, AgentID: "ainst-1"}
+	for _, test := range []struct {
+		name      string
+		mode      config.DeploymentMode
+		claims    *middleware.StepUpClaims
+		candidate map[string]any
+		reason    string
+	}{
+		{"unverified caller", config.ModeSaaS, nil, localOnly, reasonPrivilegedRoutePersonOnly},
+		{"agent narrows", config.ModeSaaS, &agent, localOnly, reasonPrivilegedRoutePersonOnly},
+		{"agent keeps remote", config.ModeSaaS, &agent, keepRemote, reasonPrivilegedRoutePersonOnly},
+		{"owner narrows", config.ModeSaaS, &person, localOnly, ""},
+		{"owner keeps remote without second factor", config.ModeSaaS, &person, keepRemote, reasonPrivilegedRouteStepUp},
+		{"owner keeps remote with fresh second factor", config.ModeSaaS, &freshPerson, keepRemote, ""},
+		{"agent changes nothing about access", config.ModeSaaS, &agent, renamed, ""},
+		{"self-hosted owner narrows", config.ModeSelfHosted, nil, localOnly, ""},
+		{"self-hosted cannot verify keeping remote", config.ModeSelfHosted, nil, keepRemote, reasonPrivilegedRouteStepUpUnavailable},
+		{"agent opts identity administration in", config.ModeSaaS, &agent, identityOptIn, reasonPrivilegedRoutePersonOnly},
+		{"agent publishes an opted-in policy on a new route", config.ModeSaaS, &agent, newPublicRoute, reasonPrivilegedRoutePersonOnly},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			ctx := context.Background()
+			if test.claims != nil {
+				ctx = middleware.WithVerifiedStepUp(ctx, *test.claims)
+			}
+			rec := httptest.NewRecorder()
+			e := &httpx.Event{Request: httptest.NewRequest(http.MethodPost, "/api/v1/stacks/s/stackkit/lifecycle", nil).WithContext(ctx), Response: rec}
+			err := (crudRouteHandlers{deploymentMode: test.mode}).admitPrivilegedRouteDecision(e, committed, test.candidate)
+			if test.reason == "" {
+				if err != nil {
+					t.Fatalf("admitted decision refused: %v (%s)", err, rec.Body.String())
+				}
+				return
+			}
+			if err == nil || rec.Code != http.StatusForbidden || !strings.Contains(rec.Body.String(), test.reason) {
+				t.Fatalf("refusal = %v status=%d body=%s, want %s", err, rec.Code, rec.Body.String(), test.reason)
+			}
+		})
+	}
+}
+
+func cloneTestSpec(value map[string]any) map[string]any {
+	raw, err := json.Marshal(value)
+	if err != nil {
+		panic(err)
+	}
+	var out map[string]any
+	if err := json.Unmarshal(raw, &out); err != nil {
+		panic(err)
+	}
+	return out
+}
+
+// The prepared decision is what the owner's server page submits through
+// retry-rollout: every option, after the JSON round trip to the client and
+// back, is still the exact settlement of the committed StackSpec; a Cloud Kit
+// offers only keep-remote, which asks for a fresh second factor; an agent that
+// submits a prepared option is refused with the notice; and a settled stack
+// needs no decision any more.
+func TestPreparedPrivilegedRouteDecisionIsTheExactSettlement(t *testing.T) {
+	access := map[string]any{"cloud-public-admin": map[string]any{"exposure": "public", "privilege": "admin", "authentication": "human"}}
+	routes := map[string]any{"cloud-hub-public": map[string]any{"accessPolicyRef": "cloud-public-admin", "host": "base.example.test"}}
+	agent := middleware.StepUpClaims{PrincipalType: middleware.PrincipalTypeAgent, AgentID: "ainst-1"}
+	for _, test := range []struct {
+		kit     string
+		choices []string
+	}{
+		{"cloud-kit", []string{specv2.PrivilegedRouteKeepRemote}},
+		{"basement-kit", []string{specv2.PrivilegedRouteLocalOnly, specv2.PrivilegedRouteKeepRemote}},
+	} {
+		t.Run(test.kit, func(t *testing.T) {
+			committed := cloneTestSpec(map[string]any{"kit": map[string]any{"slug": test.kit}, "access": access, "routes": routes})
+			decision := specv2.PreparePrivilegedRouteDecision(committed)
+			if decision == nil || len(decision.AccessPolicyRefs) != 1 || decision.AccessPolicyRefs[0] != "cloud-public-admin" || len(decision.Options) != len(test.choices) {
+				t.Fatalf("decision = %+v, want choices %v", decision, test.choices)
+			}
+			for index, option := range decision.Options {
+				if option.Choice != test.choices[index] || option.FreshSecondFactor != (option.Choice == specv2.PrivilegedRouteKeepRemote) ||
+					len(option.Notices) != 1 || option.Notices[0].Routes[0].Host != "base.example.test" {
+					t.Fatalf("option %d = %+v", index, option)
+				}
+				submitted := cloneTestSpec(option.CandidateSpec)
+				choices, exact := specv2.IsPrivilegedRouteSettlement(committed, submitted)
+				if !exact || choices["cloud-public-admin"] != option.Choice {
+					t.Fatalf("submitted %s is not the exact settlement: %v", option.Choice, choices)
+				}
+				rec := httptest.NewRecorder()
+				ctx := middleware.WithVerifiedStepUp(context.Background(), agent)
+				e := &httpx.Event{Request: httptest.NewRequest(http.MethodPost, "/api/v1/stacks/s/retry-rollout", nil).WithContext(ctx), Response: rec}
+				err := (crudRouteHandlers{deploymentMode: config.ModeSaaS}).admitPrivilegedRouteDecision(e, committed, submitted)
+				if err == nil || rec.Code != http.StatusForbidden || !strings.Contains(rec.Body.String(), reasonPrivilegedRoutePersonOnly) ||
+					!strings.Contains(rec.Body.String(), "base.example.test") {
+					t.Fatalf("agent submission = %v status=%d body=%s", err, rec.Code, rec.Body.String())
+				}
+				if again := specv2.PreparePrivilegedRouteDecision(submitted); again != nil {
+					t.Fatalf("a settled stack still asks for a decision: %+v", again)
+				}
+			}
+		})
+	}
+}
+
+// After the owner approved a settlement, the committed spec is that
+// settlement. A retry that replays it (no candidate, or the same one) is still
+// the owner's decision: an agent is refused, and keeping remote reach needs
+// the fresh second factor again.
+func TestApprovedPrivilegedRouteSettlementReplayIsTheOwnersAlone(t *testing.T) {
+	committed := cloneTestSpec(map[string]any{
+		"kit":    map[string]any{"slug": "cloud-kit"},
+		"access": map[string]any{"cloud-public-admin": map[string]any{"exposure": "public", "privilege": "admin", "authentication": "human"}},
+		"routes": map[string]any{"cloud-hub-public": map[string]any{"accessPolicyRef": "cloud-public-admin", "host": "base.example.test"}},
+	})
+	decision := specv2.PreparePrivilegedRouteDecision(committed)
+	if decision == nil || len(decision.Options) != 1 {
+		t.Fatalf("decision = %+v", decision)
+	}
+	settled := cloneTestSpec(decision.Options[0].CandidateSpec)
+	raw, err := json.Marshal(settled)
+	if err != nil {
+		t.Fatal(err)
+	}
+	stackConfig := map[string]any{
+		"stack_spec_v2":                      settled,
+		"privileged_route_settlement_sha256": fmt.Sprintf("sha256:%x", sha256.Sum256(raw)),
+	}
+	if !orchestrator.ApprovedPrivilegedRouteSettlement(stackConfig, nil) || !orchestrator.ApprovedPrivilegedRouteSettlement(stackConfig, settled) {
+		t.Fatal("a replay of the recorded settlement was not recognised")
+	}
+	if orchestrator.ApprovedPrivilegedRouteSettlement(map[string]any{"stack_spec_v2": settled}, nil) {
+		t.Fatal("a stack without a recorded settlement counted as a replay")
+	}
+	person := middleware.StepUpClaims{PrincipalType: middleware.PrincipalTypeUser}
+	freshPerson := middleware.StepUpClaims{PrincipalType: middleware.PrincipalTypeUser, ACR: middleware.ACRMultiFactor, AuthTime: time.Now().UTC()}
+	agent := middleware.StepUpClaims{PrincipalType: middleware.PrincipalTypeAgent, AgentID: "ainst-1"}
+	for _, test := range []struct {
+		name   string
+		claims middleware.StepUpClaims
+		reason string
+	}{
+		{"agent replays", agent, reasonPrivilegedRoutePersonOnly},
+		{"owner replays without second factor", person, reasonPrivilegedRouteStepUp},
+		{"owner replays with fresh second factor", freshPerson, ""},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			rec := httptest.NewRecorder()
+			ctx := middleware.WithVerifiedStepUp(context.Background(), test.claims)
+			e := &httpx.Event{Request: httptest.NewRequest(http.MethodPost, "/api/v1/stacks/s/retry-rollout", nil).WithContext(ctx), Response: rec}
+			err := (crudRouteHandlers{deploymentMode: config.ModeSaaS}).admitApprovedPrivilegedRouteSettlementReplay(e, settled)
+			if test.reason == "" {
+				if err != nil {
+					t.Fatalf("owner replay refused: %v (%s)", err, rec.Body.String())
+				}
+				return
+			}
+			if err == nil || rec.Code != http.StatusForbidden || !strings.Contains(rec.Body.String(), test.reason) {
+				t.Fatalf("refusal = %v status=%d body=%s, want %s", err, rec.Code, rec.Body.String(), test.reason)
+			}
+		})
+	}
 }
