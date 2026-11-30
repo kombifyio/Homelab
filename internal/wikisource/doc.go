@@ -2,7 +2,7 @@
 // receipts into the neutral document a Space Wiki refresh reads
 // (platform-m09kf.5.11, D-2026-11-22-04).
 //
-// The document is state, not Wiki semantics: it names servers, apps and their
+// The source entries are state, not Wiki semantics: they name servers, apps and their
 // versions, addresses, storage, backups, the network a server belongs to and
 // the completed change receipts of the tenant. The AI Platform maps it to
 // claims, so the evidence class is not the runtime's to choose: a document
@@ -18,10 +18,13 @@ package wikisource
 
 import (
 	"net/url"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/kombifyio/homelab/internal/wikibaseline"
 )
 
 const (
@@ -51,11 +54,11 @@ type Document struct {
 	Schema         string `json:"schema"`
 	OwnerSubjectID string `json:"ownerSubjectId"`
 	// Area is the Wiki area the sources are written to ("space").
-	Area        string   `json:"area"`
-	GeneratedAt string   `json:"generatedAt"`
-	Sources     []Source `json:"sources"`
-	// Skipped names the bounds that cut the document, so a reader does not
-	// mistake a truncated report for a complete one.
+	Area        string               `json:"area"`
+	GeneratedAt string               `json:"generatedAt"`
+	Sources     []Source             `json:"sources"`
+	Baseline    *wikibaseline.Bundle `json:"baseline,omitempty"`
+	// Skipped names truncated or unavailable portions of the report.
 	Skipped []string `json:"skipped,omitempty"`
 }
 
@@ -101,6 +104,10 @@ type Service struct {
 	Hostnames  []string `json:"hostnames,omitempty"`
 	Ports      []int    `json:"ports,omitempty"`
 	Observed   string   `json:"observedState,omitempty"`
+
+	BaselineUseCase   string `json:"-"`
+	BaselineSelection string `json:"-"`
+	BaselineOrigin    string `json:"-"`
 }
 
 // Network is the private network a server is addressed on.
@@ -169,6 +176,7 @@ type Input struct {
 	Security       map[string]Security
 	Receipts       []Receipt
 	Failures       []Failure
+	Baseline       *wikibaseline.Bundle `json:"baseline,omitempty"`
 }
 
 // BackupState binds one backup projection to its server.
@@ -191,6 +199,12 @@ func Build(input Input) Document {
 		Area:           AreaSpace,
 		GeneratedAt:    readAt,
 		Sources:        []Source{},
+	}
+	if input.Baseline != nil {
+		bundle := *input.Baseline
+		bundle.Packs = slices.Clone(bundle.Packs)
+		bundle.Pages = slices.Clone(bundle.Pages)
+		document.Baseline = &bundle
 	}
 
 	servers := append([]Server(nil), input.Servers...)

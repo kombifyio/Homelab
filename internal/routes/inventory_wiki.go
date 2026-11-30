@@ -179,7 +179,8 @@ func (w WikiReporter) document(ctx context.Context, scope controlplane.Inventory
 	if err != nil {
 		return wikisource.Document{}, inventoryStoreError(err)
 	}
-	return wikisource.Build(wikisource.Input{
+	baseline, baselineErr := composeWikiBaseline(inventory, services)
+	document := wikisource.Build(wikisource.Input{
 		OwnerSubjectID: scope.OwnerSubjectID(),
 		GeneratedAt:    now,
 		Servers:        servers,
@@ -188,7 +189,12 @@ func (w WikiReporter) document(ctx context.Context, scope controlplane.Inventory
 		Security:       wikiSecurity(inventory, views),
 		Receipts:       receipts,
 		Failures:       failures,
-	}), nil
+		Baseline:       baseline,
+	})
+	if baselineErr != nil {
+		document.Skipped = append(document.Skipped, "baseline")
+	}
+	return document, nil
 }
 
 func (w WikiReporter) postureViews(ctx context.Context, scope controlplane.InventoryReadScope, inventory []controlplane.ServerRuntime) (map[string]guardposture.View, error) {
@@ -279,12 +285,14 @@ func (a *inventoryApplication) wikiServices(ctx context.Context, readScope contr
 			if service.ObservedAt != nil {
 				projected.ObservedAt = service.ObservedAt.UTC().Format(time.RFC3339)
 			}
-			if hostname, port := wikisource.LinkShape(wikiServiceURL(service)); hostname != "" {
+			accessURL := wikiServiceURL(service)
+			if hostname, port := wikisource.LinkShape(accessURL); hostname != "" {
 				projected.Hostnames = append(projected.Hostnames, hostname)
 				if port > 0 {
 					projected.Ports = append(projected.Ports, port)
 				}
 			}
+			projectWikiBaselineService(&projected, service, accessURL)
 			document = append(document, projected)
 		}
 	}
