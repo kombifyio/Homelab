@@ -1,8 +1,19 @@
 {
   "schemaVersion": "stackkits.release-notes/v1",
-  "version": "v0.62.2",
+  "version": "v0.62.3",
   "changelogUrl": "https://stackkit.cc/changelog",
   "releases": [
+    {
+      "version": "v0.62.3",
+      "date": "2026-11-30",
+      "entries": [
+        {
+          "kind": "added",
+          "scope": "wiki-baseline",
+          "text": "add curated Homelab Wiki baseline packs, schema, composer and validator"
+        }
+      ]
+    },
     {
       "version": "v0.62.2",
       "date": "2026-11-29",
@@ -1696,59 +1707,8 @@
           "text": "the public package slot reads the newest published release without gh"
         }
       ]
-    },
-    {
-      "version": "v0.57.9",
-      "date": "2026-11-12",
-      "entries": [
-        {
-          "kind": "added",
-          "scope": "homegraph",
-          "text": "complete existing Home Assistant adoption and CLI reference"
-        },
-        {
-          "kind": "added",
-          "scope": "homegraph",
-          "text": "node command to import the Loxone structure file read-only"
-        },
-        {
-          "kind": "added",
-          "scope": "os-compat",
-          "text": "the KVM matrix runs once per published release and records every cell"
-        },
-        {
-          "kind": "added",
-          "scope": "stackkits",
-          "text": "optional outbound Internet for own applications, only behind a managed host rule set"
-        },
-        {
-          "kind": "added",
-          "scope": "techstack",
-          "text": "make the managed-server path provider-neutral (ox5v)"
-        },
-        {
-          "kind": "added",
-          "scope": "techstack",
-          "text": "name the installer editions Standalone and Connected"
-        },
-        {
-          "kind": "fixed",
-          "scope": "installer-smoke",
-          "text": "assert the current guided non-TTY contract"
-        },
-        {
-          "kind": "fixed",
-          "scope": "runtime",
-          "text": "preserve rollout bootstrap and pair Debian 12 Engine with Compose"
-        },
-        {
-          "kind": "fixed",
-          "scope": "techstack",
-          "text": "Services and stack page show the same content on a phone as on the desktop"
-        }
-      ]
     }
   ],
   "edition": "public",
-  "releaseIndexSha256": "819879e9a06d2b69cca53af5b1b4ee0e4563d3f3861ef521c8c679f57cb7a681"
+  "releaseIndexSha256": "358bc7c3103d3049de62c081051368daddc4594ad79282d0af3d136f2d5f0acd"
 }

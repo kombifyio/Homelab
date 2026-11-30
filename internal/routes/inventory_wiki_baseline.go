@@ -12,6 +12,33 @@ import (
 	"github.com/kombifyio/homelab/pkg/serviceregistry"
 )
 
+// composeWikiBaselines composes one curated baseline per server, from that
+// server's own kit, name, domain and services, so a Server Office Space never
+// receives another server's guidance. A server without a supported kit gets
+// none; a failed composition leaves that server out and reports the error.
+func composeWikiBaselines(inventory []controlplane.ServerRuntime, services []wikisource.Service) (map[string]*wikibaseline.Bundle, error) {
+	byServer := make(map[string][]wikisource.Service, len(inventory))
+	for _, service := range services {
+		byServer[service.ServerID] = append(byServer[service.ServerID], service)
+	}
+	baselines := make(map[string]*wikibaseline.Bundle, len(inventory))
+	var failed error
+	for _, server := range inventory {
+		if server.ID == "" {
+			continue
+		}
+		bundle, err := composeWikiBaseline([]controlplane.ServerRuntime{server}, byServer[server.ID])
+		if err != nil {
+			failed = err
+			continue
+		}
+		if bundle != nil {
+			baselines[server.ID] = bundle
+		}
+	}
+	return baselines, failed
+}
+
 func composeWikiBaseline(inventory []controlplane.ServerRuntime, services []wikisource.Service) (*wikibaseline.Bundle, error) {
 	config := wikibaseline.Config{UseCases: map[string]string{}, Vars: map[string]string{}}
 	active := make(map[string]bool, len(inventory))

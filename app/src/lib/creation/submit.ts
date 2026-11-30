@@ -27,6 +27,7 @@ import {
   buildJoinRunRequest,
 } from "#lib/wizard/wizardRunRequest.js";
 import { parseWizardConflictRecovery } from "#lib/wizard/wizard-conflict-recovery.js";
+import { clearSetupAccess } from "#lib/onboarding/setup-access.js";
 import { parseApiError } from "#lib/api/errors.js";
 import type { StackConfig } from "#lib/wizard/types.js";
 import type { CreationProcess } from "./core/index";
@@ -135,9 +136,15 @@ export async function submitCreationRun(
   const key = attemptKey(process, request, target);
   const run = await createWizardRun(request, key);
   forgetCreationAttempt(process, target, key);
+  // An accepted founding run ends the setup's kept access answer, whichever
+  // flow sent it, so no later run takes it over.
+  if (process.run === "found") void clearSetupAccess();
   emitCreationEvent({ event: "submitted", runId: run.run_id });
   return { run, request };
 }
+
+/** Names on the Creation Screen who owns the new deployment (`profile`). */
+export const CREATION_OWNER_PARAM = "owner";
 
 /** The Creation Screen for an accepted run; its ledger is the authority from here. */
 export function creationScreenHref(
@@ -149,6 +156,14 @@ export function creationScreenHref(
     pairing_job_id?: string;
   },
   name: string,
+  options: {
+    /**
+     * The owner was bootstrapped from the signed-in kombify profile, so the
+     * result shows that profile and its passkey setup once the deployment is
+     * ready (nothing about it was asked in the wizard).
+     */
+    ownerFromProfile?: boolean;
+  } = {},
 ): string {
   const params = new URLSearchParams();
   if (process.operation) params.set("operation", process.operation);
@@ -159,6 +174,7 @@ export function creationScreenHref(
   params.set("name", name);
   if (run.pairing_job_id) params.set("pairing_job_id", run.pairing_job_id);
   if (run.run_id) params.set("run_id", run.run_id);
+  if (options.ownerFromProfile) params.set(CREATION_OWNER_PARAM, "profile");
   return `/stacks/creating?${params.toString()}`;
 }
 

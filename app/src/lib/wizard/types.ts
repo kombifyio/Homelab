@@ -471,8 +471,10 @@ export function applyServerProvisioningMode(
     config.kit || USER_OWNED_STACKKIT_REF;
   config.serverProvisioning.nodeRole ||= "foundation";
   config.serverProvisioning.mode = mode;
+  // Every server starts at the standard, "At home and on the go"; only the
+  // person's own choice moves it to "At home, on my own Wi-Fi".
   if (!config.network.accessModeSelected && !options.preserveOwnerChoice) {
-    config.network.accessMode = mode === "kombify-cloud" ? "anywhere" : "home";
+    config.network.accessMode = "anywhere";
   }
   switch (mode) {
     case "hypervisor":

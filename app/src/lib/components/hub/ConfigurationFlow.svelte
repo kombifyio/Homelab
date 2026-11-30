@@ -37,6 +37,10 @@
     useCaseAccessBlockedGoals,
   } from "#lib/creation/use-case-access.js";
   import { clearWizardDraft } from "#lib/wizard/draft-storage.js";
+  import {
+    loadSetupAccess,
+    type SetupAccessAnswer,
+  } from "#lib/onboarding/setup-access.js";
   import type {
     LayoutRecommendationAcceptance,
     LayoutRunTarget,
@@ -324,17 +328,30 @@
   let savedDecisionsLoading = $state(true);
   let savedDecisionsError = $state(false);
   let savedDecisionsRequested = $state(false);
+  // The access answer of the first-run setup, for the first founding run. It
+  // is read before the wizard mounts, so the Access step never shows and then
+  // disappears; an unreadable answer only means the step is asked.
+  let setupAccess = $state<SetupAccessAnswer | null>(null);
   $effect(() => {
     if (authStore.loading || !authStore.modeDetected || savedDecisionsRequested)
       return;
     savedDecisionsRequested = true;
-    if (initialConfig || handedOver || !authStore.isAuthenticated) {
+    if (!authStore.isAuthenticated) {
       savedDecisionsLoading = false;
       return;
     }
-    void getHomelab()
-      .then((view) => {
+    const setupAnswer = loadSetupAccess();
+    if (initialConfig || handedOver) {
+      void setupAnswer.then((answer) => {
+        setupAccess = answer;
+        savedDecisionsLoading = false;
+      });
+      return;
+    }
+    void Promise.all([getHomelab(), setupAnswer])
+      .then(([view, answer]) => {
         savedConfig = storedBlockedWizardConfig(view?.homelab);
+        setupAccess = answer;
         savedDecisionsLoading = false;
       })
       .catch(() => {
@@ -783,7 +800,12 @@
     );
 
     await navigate(
-      creationScreenHref(process, run, run.name || request.intent.name),
+      creationScreenHref(process, run, run.name || request.intent.name, {
+        // The signed-in profile became the owner: the result shows it.
+        ownerFromProfile:
+          process.key === "stack" &&
+          request.owner?.owner_bootstrap_mode === "auto",
+      }),
     );
   }
 
@@ -1191,6 +1213,7 @@
       initialConfig={wizardPrefill}
       {draftKey}
       {homelab}
+      {setupAccess}
       layoutStackId={chosenDeployment}
       layoutReplacement={chosenDeployment ? addRun.replacement : undefined}
       layoutRefresh={addRun.refresh}

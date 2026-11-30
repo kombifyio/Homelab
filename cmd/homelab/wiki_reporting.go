@@ -136,7 +136,8 @@ func (w *wikiReporting) reportNext(ctx context.Context) {
 	}
 	delivery, _, err := w.reporter.Report(requestCtx, scope)
 	if err != nil && ctx.Err() == nil {
-		w.log.Warn("wiki_report_failed", "status", delivery.Status)
+		w.log.Warn("wiki_report_failed", "status", delivery.Status, "reason", delivery.Reason,
+			"spaces", len(delivery.Spaces), "failed", delivery.Failed)
 	}
 }
 

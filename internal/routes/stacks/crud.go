@@ -76,6 +76,10 @@ func RegisterCRUDRuntimeRoutes(r *httpx.Router, runtime auth.RuntimeStore, orch 
 	r.POST("/api/v1/stacks/{id}/stackkit/operations", h.startStackKitLifecycle)
 	h.registerWorkloadRelocationRoutes(r)
 
+	// POST /internal/mcp/server-destination-evidence - The Gateway's read of
+	// which SSH destinations the person entered themselves (platform-pjs4av).
+	r.POST(serverDestinationEvidencePath, h.serverDestinationEvidence)
+
 	// POST /api/v1/stacks/{id}/resume-enrollment - Resume one overdue
 	// provider, Guard, or enrollment wait on its already-created exact managed VM.
 	r.POST("/api/v1/stacks/{id}/resume-enrollment", h.resumeStackEnrollment)

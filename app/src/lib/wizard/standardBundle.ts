@@ -276,7 +276,9 @@ export const ACTIVE_STANDARD_BUNDLE: StandardBundleDefinition = {
       files: false,
     },
     network: {
-      accessMode: "home",
+      // "At home and on the go" is the standard (owner decision 2026-11-30);
+      // "At home, on my own Wi-Fi" is the local-only alternative.
+      accessMode: "anywhere",
       vpn: "none",
       enableCloudflare: false,
       publicAccess: false,
@@ -484,15 +486,8 @@ export const ACTIVE_STANDARD_BUNDLE: StandardBundleDefinition = {
         testId: "easy-feature-marketplace",
       },
     ],
+    // The standard first, the local-only alternative second.
     access: [
-      {
-        value: "home",
-        titleKey: "wizard.access.home.title",
-        descriptionKey: "wizard.access.home.description",
-        helpKey: "wizard.access.home.help",
-        tipKey: "wizard.access.home.tip",
-        testId: "easy-access-home",
-      },
       {
         value: "anywhere",
         titleKey: "wizard.access.anywhere.title",
@@ -500,6 +495,14 @@ export const ACTIVE_STANDARD_BUNDLE: StandardBundleDefinition = {
         helpKey: "wizard.access.anywhere.help",
         tipKey: "wizard.access.anywhere.tip",
         testId: "easy-access-anywhere",
+      },
+      {
+        value: "home",
+        titleKey: "wizard.access.home.title",
+        descriptionKey: "wizard.access.home.description",
+        helpKey: "wizard.access.home.help",
+        tipKey: "wizard.access.home.tip",
+        testId: "easy-access-home",
       },
     ],
     audience: [

@@ -52,7 +52,8 @@
     {
       label: tr("introduction.restart"),
       icon: Compass,
-      onSelect: requestIntroductionStart,
+      // The setup runs once, on the first visit; a replay is the tour.
+      onSelect: () => requestIntroductionStart({ tourOnly: true }),
     },
   ]);
 

@@ -23,25 +23,24 @@ import (
 //
 // GET /api/v1/wiki/sources answers the owner-scoped document. POST
 // /api/v1/wiki/report builds the same document and delivers it to the
-// configured Space with a short-lived Ed25519 service-call token.
+// owner's Server Office Spaces with a short-lived Ed25519 service-call token.
 const (
 	wikiSourcesPath = "/api/v1/wiki/sources"
 	wikiReportPath  = "/api/v1/wiki/report"
 	wikiTokenTTL    = 2 * time.Minute
 )
 
-// WikiSourceConfig configures the report delivery. An empty origin or space
-// keeps the report route fail-closed (503) and leaves the read route
-// available, so a deployment that reports nowhere still exposes its state.
+// WikiSourceConfig configures the report delivery. An empty origin keeps the
+// report route fail-closed (503) and leaves the read route available, so a
+// deployment that reports nowhere still exposes its state. The agent host, not
+// the runtime, picks the Spaces: each server's Server Office Space.
 type WikiSourceConfig struct {
-	// Origin is the agent host origin, for example https://agents.kombify.io.
+	// Origin is the agent host's own origin (not the Gateway).
 	Origin string
-	// Space is the Wiki Space the person's Homelab reports into.
-	Space string
 }
 
 func (c WikiSourceConfig) enabled() bool {
-	return strings.TrimSpace(c.Origin) != "" && strings.TrimSpace(c.Space) != ""
+	return strings.TrimSpace(c.Origin) != ""
 }
 
 type WikiReporter struct {
@@ -61,7 +60,7 @@ func newWikiReporter(cfg WikiSourceConfig, app *inventoryApplication, posture Se
 	postureReader, _ := posture.(wikiPostureReader)
 	reporter := WikiReporter{app: app, posture: postureReader, cards: cards, state: "wiki_report_unconfigured"}
 	if cfg.enabled() {
-		client, err := wikipush.New(cfg.Origin, cfg.Space, "", wikiTokenTTL)
+		client, err := wikipush.New(cfg.Origin, "", wikiTokenTTL)
 		if err != nil {
 			reporter.state = "wiki_report_unavailable"
 		} else {
@@ -146,7 +145,7 @@ func (h inventoryHandlers) httpWikiReport(e *httpx.Event) error {
 	}
 	e.Response.Header().Set("Cache-Control", "private, no-store")
 	return httpx.Success(e, http.StatusAccepted, map[string]any{
-		"accepted": true, "space": delivery.Space, "sources": len(document.Sources), "skipped": document.Skipped,
+		"accepted": true, "spaces": delivery.Spaces, "unrouted": delivery.Unrouted, "sources": len(document.Sources), "skipped": document.Skipped,
 	})
 }
 
@@ -179,7 +178,7 @@ func (w WikiReporter) document(ctx context.Context, scope controlplane.Inventory
 	if err != nil {
 		return wikisource.Document{}, inventoryStoreError(err)
 	}
-	baseline, baselineErr := composeWikiBaseline(inventory, services)
+	baselines, baselineErr := composeWikiBaselines(inventory, services)
 	document := wikisource.Build(wikisource.Input{
 		OwnerSubjectID: scope.OwnerSubjectID(),
 		GeneratedAt:    now,
@@ -189,7 +188,7 @@ func (w WikiReporter) document(ctx context.Context, scope controlplane.Inventory
 		Security:       wikiSecurity(inventory, views),
 		Receipts:       receipts,
 		Failures:       failures,
-		Baseline:       baseline,
+		Baselines:      baselines,
 	})
 	if baselineErr != nil {
 		document.Skipped = append(document.Skipped, "baseline")

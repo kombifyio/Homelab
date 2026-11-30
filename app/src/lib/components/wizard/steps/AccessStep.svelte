@@ -26,7 +26,9 @@
   let activeTab = $state<"address" | "connection" | "publication">("address");
   let detailsElement = $state<HTMLElement>();
   const tabs = ["address", "connection", "publication"] as const;
-  const choices = ["home", "anywhere"] as const;
+  // The standard ("At home and on the go") first, the local-only
+  // alternative second.
+  const choices = ["anywhere", "home"] as const;
   const managedCloud = $derived(
     config.serverProvisioning.mode === "kombify-cloud",
   );
