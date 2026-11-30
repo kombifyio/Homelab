@@ -1,8 +1,9 @@
-// Package wikipush delivers one Wiki source document to the person's Space,
+// Package wikipush delivers one Wiki source document to the person's Wiki,
 // signed as the Homelab Runtime with a short-lived Ed25519 service-call token
 // (AUTHENTICATION.md §8, the `homelab` caller). The target route is the agent
-// host's `POST /v1/discussion/spaces/{space}/wiki/homelab`, which derives the
-// tenant from the token's on-behalf-of owner and never from the body.
+// host's `POST /v1/discussion/wiki/homelab`, which derives the tenant from the
+// token's on-behalf-of owner and never from the body, and writes each server's
+// facts into that server's Server Office Space. The runtime names no Space.
 package wikipush
 
 import (
@@ -14,7 +15,6 @@ import (
 	"io"
 	"net/http"
 	"net/url"
-	"regexp"
 	"strings"
 	"time"
 
@@ -39,44 +39,54 @@ const (
 // document; the message names its reason code and never the token.
 var ErrRefused = errors.New("wikipush: the Wiki refused this source document")
 
-// Delivery is the agent host's answer.
+// Delivery is the agent host's answer: the Spaces that took the document, the
+// Spaces that refused their share (with the reason code), and how many servers
+// and receipts had no Server Office Space to land in.
 type Delivery struct {
-	Status   int    `json:"status"`
-	Space    string `json:"space,omitempty"`
-	Accepted bool   `json:"accepted"`
-	Reason   string `json:"reason,omitempty"`
+	Status   int      `json:"status"`
+	Spaces   []string `json:"spaces,omitempty"`
+	Failed   []string `json:"failed,omitempty"`
+	Unrouted int      `json:"unrouted,omitempty"`
+	Accepted bool     `json:"accepted"`
+	Reason   string   `json:"reason,omitempty"`
 }
 
 type reportRequest struct {
 	Document wikisource.Document `json:"document"`
 }
 
-type reportAnswer struct {
-	Accepted bool   `json:"accepted"`
-	Space    string `json:"space,omitempty"`
+type reportSpace struct {
+	Space string `json:"space"`
+	Code  string `json:"code,omitempty"`
 }
 
-// Client pushes documents to one configured origin and Space.
+type reportAnswer struct {
+	Accepted bool          `json:"accepted"`
+	Spaces   []reportSpace `json:"spaces"`
+	Failed   []reportSpace `json:"failed"`
+	Unrouted struct {
+		Servers  int `json:"servers"`
+		Receipts int `json:"receipts"`
+	} `json:"unrouted"`
+}
+
+// answerLimit bounds the answer read; the agent host answers counts per Space,
+// about 150 bytes each, so 200 Spaces stay far below it.
+const answerLimit = 256 << 10
+
+// Client pushes documents to one configured agent host origin.
 type Client struct {
 	origin string
-	space  string
 	call   servicecall.Client
 }
 
-var spaceSlug = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,62}$`)
-
 // New builds the client from the deployment configuration. origin must be an
-// https origin without path, query, fragment or user info; space is the Wiki
-// Space the person's Homelab reports into.
-func New(origin, space, serviceName string, tokenTTL time.Duration) (*Client, error) {
+// https origin without path, query, fragment or user info.
+func New(origin, serviceName string, tokenTTL time.Duration) (*Client, error) {
 	parsed, err := url.Parse(strings.TrimSpace(origin))
 	if err != nil || parsed.Scheme != "https" || parsed.Host == "" || parsed.User != nil ||
 		(parsed.Path != "" && parsed.Path != "/") || parsed.ForceQuery || parsed.RawQuery != "" || parsed.Fragment != "" {
 		return nil, errors.New("wikipush: a fixed https origin is required")
-	}
-	space = strings.TrimSpace(space)
-	if !spaceSlug.MatchString(space) {
-		return nil, errors.New("wikipush: a Wiki Space slug is required")
 	}
 	caller := strings.TrimSpace(serviceName)
 	if caller == "" {
@@ -100,7 +110,6 @@ func New(origin, space, serviceName string, tokenTTL time.Duration) (*Client, er
 	}
 	return &Client{
 		origin: parsed.Scheme + "://" + parsed.Host,
-		space:  space,
 		call:   *call,
 	}, nil
 }
@@ -123,7 +132,7 @@ func (c *Client) Report(ctx context.Context, owner, org string, document wikisou
 	if len(body) > BodyLimit {
 		return Delivery{}, fmt.Errorf("wikipush: document exceeds %d bytes", BodyLimit)
 	}
-	endpoint := fmt.Sprintf("%s/v1/discussion/spaces/%s/wiki/homelab", c.origin, url.PathEscape(c.space))
+	endpoint := c.origin + "/v1/discussion/wiki/homelab"
 	request, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(body))
 	if err != nil {
 		return Delivery{}, err
@@ -134,14 +143,34 @@ func (c *Client) Report(ctx context.Context, owner, org string, document wikisou
 		return Delivery{}, err
 	}
 	defer response.Body.Close()
-	raw, _ := io.ReadAll(io.LimitReader(response.Body, 64<<10))
-	var answer reportAnswer
-	_ = json.Unmarshal(raw, &answer)
+	raw, err := io.ReadAll(io.LimitReader(response.Body, answerLimit+1))
 	delivery := Delivery{Status: response.StatusCode}
-	if response.StatusCode < 200 || response.StatusCode >= 300 || !answer.Accepted || answer.Space != c.space {
+	var answer reportAnswer
+	switch {
+	case err != nil:
+		delivery.Reason = "answer_unreadable"
+	case len(raw) > answerLimit:
+		delivery.Reason = "answer_too_large"
+	case json.Unmarshal(raw, &answer) != nil:
+		delivery.Reason = fmt.Sprintf("status_%d_answer_undecodable", response.StatusCode)
+	}
+	for _, space := range answer.Spaces {
+		if space.Space != "" {
+			delivery.Spaces = append(delivery.Spaces, space.Space)
+		}
+	}
+	for _, space := range answer.Failed {
+		if space.Space != "" {
+			delivery.Failed = append(delivery.Failed, space.Space+":"+space.Code)
+		}
+	}
+	delivery.Unrouted = answer.Unrouted.Servers + answer.Unrouted.Receipts
+	if delivery.Reason == "" && (response.StatusCode < 200 || response.StatusCode >= 300 || !answer.Accepted) {
 		delivery.Reason = fmt.Sprintf("status_%d", response.StatusCode)
+	}
+	if delivery.Reason != "" {
 		return delivery, fmt.Errorf("%w: %s", ErrRefused, delivery.Reason)
 	}
-	delivery.Space, delivery.Accepted = c.space, true
+	delivery.Accepted = true
 	return delivery, nil
 }

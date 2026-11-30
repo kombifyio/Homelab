@@ -762,7 +762,6 @@ func registerRuntimeInventoryRoutes(router *httpx.Router, deps routeDeps, state 
 		WikiCards:         wikiCards,
 		Wiki: routes.WikiSourceConfig{
 			Origin: os.Getenv("HOMELAB_WIKI_AGENT_ORIGIN"),
-			Space:  os.Getenv("HOMELAB_WIKI_SPACE"),
 		},
 	})
 	if deps.wiki != nil {

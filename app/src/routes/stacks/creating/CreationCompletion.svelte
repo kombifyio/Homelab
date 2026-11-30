@@ -6,6 +6,15 @@
   import { formatDateTime, tr } from "#lib/i18n.svelte.js";
   import { TriangleAlert } from "@lucide/svelte";
   import CreationDegraded from "./CreationDegraded.svelte";
+  import CreationProfileOwner from "./CreationProfileOwner.svelte";
+  import { page } from "$app/state";
+  import { CREATION_OWNER_PARAM } from "#lib/creation/submit.js";
+
+  // The founding run bootstrapped the owner from the signed-in profile.
+  const profileOwner = $derived(
+    creation.creationOperation === "stack" &&
+      page.url.searchParams.get(CREATION_OWNER_PARAM) === "profile",
+  );
 </script>
 
 <div class="mb-6">
@@ -100,6 +109,9 @@
 
 {#if creation.stackId && (creation.ownerSeedExpected || creation.stackKitHandoff)}
   <IdentitySetup deploymentId={creation.stackId} />
+{/if}
+{#if profileOwner && !creation.degradedCompletion}
+  <CreationProfileOwner />
 {/if}
 {#if creation.stackKitHandoff}
   <section

@@ -61,6 +61,8 @@
     type CreationStepKey,
   } from "#lib/creation/core/index.js";
   import { CreationFrame } from "#lib/creation/frame.svelte.js";
+  import type { SetupAccessAnswer } from "#lib/onboarding/setup-access.js";
+  import RemoteAddressPrompt from "./RemoteAddressPrompt.svelte";
   import { CREATION_MODULES } from "#lib/creation/modules.js";
   import LoadingNote from "#lib/components/ui/LoadingNote.svelte";
   import WizardHintZone from "./WizardHintZone.svelte";
@@ -122,6 +124,11 @@
     nodeAlternative?: Snippet;
     /** The person's existing servers, offered on the Server step. */
     homelab?: HomelabServerSelection;
+    /**
+     * The access answer of the first-run setup; the first founding run uses
+     * it instead of asking the Access step.
+     */
+    setupAccess?: SetupAccessAnswer | null;
   }
 
   let {
@@ -140,6 +147,7 @@
     nodeOptions,
     nodeAlternative,
     homelab,
+    setupAccess = null,
   }: Props = $props();
 
   // Inside the embedded module the host owns the page around this frame: its
@@ -153,7 +161,7 @@
       ? entry.step
       : undefined,
   );
-  const process = $derived(
+  const frameProcess = $derived(
     singleStep
       ? creationStepOnly(requestedProcess, singleStep, "wizard.step.inherited")
       : requestedProcess,
@@ -163,7 +171,7 @@
   provideCreationContext(creation);
   const frame = new CreationFrame(creation, {
     get process() {
-      return process;
+      return frameProcess;
     },
     get initialConfig() {
       return initialConfig;
@@ -196,8 +204,13 @@
     get homelab() {
       return homelab;
     },
+    get setupAccess() {
+      return setupAccess;
+    },
   });
   const session = frame.session;
+  // The frame leaves out what the first founding run already knows.
+  const process = $derived(frame.process);
   const standardBundle = ACTIVE_STANDARD_BUNDLE;
   // The steps in the process's order, numbered by their place in it. A
   // process for one use case calls its Goals step by that use case.
@@ -486,6 +499,23 @@
     frame.attempted = false;
   }
 
+  // The address question at Create, shown until it is answered.
+  let addressAsked = $state(false);
+  let addressPrompt = $state<HTMLDivElement>();
+  const showsAddressPrompt = $derived(
+    addressAsked && frame.remoteAccessNeedsAddress,
+  );
+  async function revealAddressPrompt() {
+    await tick();
+    addressPrompt?.focus({ preventScroll: true });
+    addressPrompt?.scrollIntoView({
+      block: "center",
+      behavior: window.matchMedia("(prefers-reduced-motion: reduce)").matches
+        ? "instant"
+        : "smooth",
+    });
+  }
+
   // Handle create
   async function handleCreate() {
     frame.attempted = true;
@@ -500,6 +530,13 @@
     }
     if (!frame.canDeploy) {
       if (frame.stepIssues.length > 0) await revealIssues();
+      return;
+    }
+    // Access from home and on the go needs an address on any server but a
+    // kombify VPS: ask here, before the run is refused for it.
+    if (frame.remoteAccessNeedsAddress) {
+      addressAsked = true;
+      await revealAddressPrompt();
       return;
     }
 
@@ -657,6 +694,33 @@
       </div>
     {/if}
   </div>
+  {#if showsAddressPrompt}
+    <div
+      bind:this={addressPrompt}
+      tabindex="-1"
+      class="mx-auto w-full min-w-0 scroll-mt-6 outline-none {hosted
+        ? 'mt-3 shrink-0'
+        : 'mt-8'} {frame.current === 'goals' || frame.current === 'server'
+        ? ''
+        : 'max-w-4xl'}"
+    >
+      <RemoteAddressPrompt
+        domain={frame.config.network.domainBase ?? ""}
+        disabled={isDeploying}
+        homeOnly={frame.homeAccessOnlyAvailable}
+        onDomain={(domain) => {
+          frame.useRemoteAddress(domain);
+          addressAsked = false;
+          void handleCreate();
+        }}
+        onHomeOnly={() => {
+          frame.useHomeAccessOnly();
+          addressAsked = false;
+          void handleCreate();
+        }}
+      />
+    </div>
+  {/if}
   {#if footerNotice}
     <!-- Takes no room while the notice has nothing to show; as wide as the
          step above it. -->

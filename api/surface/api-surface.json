@@ -3,7 +3,7 @@
   "product": "homelab",
   "source": {
     "path": "api/openapi/homelab-v1.yaml",
-    "sha256": "2bace9ffc39743f58e8d8ea7239cbb8b224b6a9007375fc7421b5efdfe9b7235"
+    "sha256": "dd394e60d07c800fd607e0b5df2f48784fb0953848c2b03dfe05fad562868bdd"
   },
   "envelope": "data",
   "cli": {
@@ -2226,7 +2226,7 @@
       "method": "POST",
       "path": "/api/v1/device-readiness/prepare",
       "summary": "Apply catalog fixes to a not-yet-enrolled device over SSH",
-      "description": "Connects to the named machine over SSH, runs the named catalog resolutions in order (only catalog ids are accepted), optionally opens a temporary egress path while they run, and probes again to report the result. Requires the signed homelab.device.prepare entitlement, and homelab.device.egress when egress is true. Registered only on a local (non-SaaS) control plane. The login comes from the Wallet item connection.wallet_item_id, resolved inside Homelab for this request only. A failing resolution stops the run with 409 and the receipts collected so far.",
+      "description": "Connects to the named machine over SSH, runs the named catalog resolutions in order (only catalog ids are accepted), optionally opens a temporary egress path while they run, and probes again to report the result. Requires the signed homelab.device.prepare entitlement, and homelab.device.egress when egress is true. Registered only on a local (non-SaaS) control plane. The login comes from the kombify Vault item connection.wallet_item_id, resolved inside Homelab for this request only. A failing resolution stops the run with 409 and the receipts collected so far.",
       "tags": [
         "Discovery"
       ],
@@ -2254,7 +2254,7 @@
                 "type": "string"
               },
               "wallet_item_id": {
-                "description": "Wallet item holding the SSH key or password; this contract accepts no key, passphrase or password.",
+                "description": "kombify Vault item holding the SSH key or password; this contract accepts no key, passphrase or password.",
                 "type": "string"
               }
             },
@@ -2355,7 +2355,7 @@
       "method": "POST",
       "path": "/api/v1/device-readiness/probe",
       "summary": "Look at a not-yet-enrolled device over SSH and report whether it is ready",
-      "description": "Opens one SSH session to the named machine, reads its facts (network, proxy, virtualization, enrollment reachability) and answers a readiness report; nothing on the device changes. The login comes from the Wallet item connection.wallet_item_id, resolved inside Homelab for this request only and never answered or stored. Registered only on a local (non-SaaS) control plane and requires the signed homelab.device.prepare entitlement. Unknown body fields are refused. The first request may omit host_key_fingerprint; the answer then carries the key the device presented so it can be pinned on the next call.",
+      "description": "Opens one SSH session to the named machine, reads its facts (network, proxy, virtualization, enrollment reachability) and answers a readiness report; nothing on the device changes. The login comes from the kombify Vault item connection.wallet_item_id, resolved inside Homelab for this request only and never answered or stored. Registered only on a local (non-SaaS) control plane and requires the signed homelab.device.prepare entitlement. Unknown body fields are refused. The first request may omit host_key_fingerprint; the answer then carries the key the device presented so it can be pinned on the next call.",
       "tags": [
         "Discovery"
       ],
@@ -2383,7 +2383,7 @@
                 "type": "string"
               },
               "wallet_item_id": {
-                "description": "Wallet item holding the SSH key or password; this contract accepts no key, passphrase or password.",
+                "description": "kombify Vault item holding the SSH key or password; this contract accepts no key, passphrase or password.",
                 "type": "string"
               }
             },
@@ -2625,7 +2625,7 @@
       "method": "POST",
       "path": "/api/v1/discovery/probe",
       "summary": "Deep probe a caller-owned device",
-      "description": "Logs in to the device over SSH with the login held in the Wallet item `ssh_wallet_item_id` (a kombify Wallet node access item assigned to Homelab and bound to this IP or to no host, or an SSH key or password item of the built-in wallet whose URL names this IP) and reads its system facts. The login is resolved inside Homelab for this probe only and never answered. This contract accepts no password or private key. Callers other than the owner of a self-hosted installation may only probe IPs from their own discovery results; the owner may probe arbitrary IPs. Local control planes only (409 `lan_executor_required` on a hosted one).",
+      "description": "Logs in to the device over SSH with the login held in the kombify Vault item `ssh_wallet_item_id` (a kombify Vault node access item assigned to Homelab and bound to this IP or to no host, or an SSH key or password item of the built-in kombify Vault whose URL names this IP) and reads its system facts. The login is resolved inside Homelab for this probe only and never answered. This contract accepts no password or private key. Callers other than the owner of a self-hosted installation may only probe IPs from their own discovery results; the owner may probe arbitrary IPs. Local control planes only (409 `lan_executor_required` on a hosted one).",
       "tags": [
         "Discovery"
       ],
@@ -2665,9 +2665,9 @@
           "in": "body",
           "wireName": "ssh_wallet_item_id",
           "required": true,
-          "description": "Wallet item holding the SSH key or password.",
+          "description": "kombify Vault item holding the SSH key or password.",
           "schema": {
-            "description": "Wallet item holding the SSH key or password.",
+            "description": "kombify Vault item holding the SSH key or password.",
             "type": "string"
           }
         },
@@ -3159,7 +3159,7 @@
       "method": "POST",
       "path": "/api/v1/discovery/test-ssh",
       "summary": "Test SSH connectivity to a device",
-      "description": "Opens one SSH connection with the login held in the Wallet item `ssh_wallet_item_id` (its key when it holds one, otherwise its password; a built-in wallet item must name this IP as its URL), resolved inside Homelab and never answered; nothing is stored. This contract accepts no password. A failed connection answers 200 with `success: false`. Callers other than the owner of a self-hosted installation may only test IPs from their own discovery results; the owner may test arbitrary IPs. Local control planes only.",
+      "description": "Opens one SSH connection with the login held in the kombify Vault item `ssh_wallet_item_id` (its key when it holds one, otherwise its password; a built-in kombify Vault item must name this IP as its URL), resolved inside Homelab and never answered; nothing is stored. This contract accepts no password. A failed connection answers 200 with `success: false`. Callers other than the owner of a self-hosted installation may only test IPs from their own discovery results; the owner may test arbitrary IPs. Local control planes only.",
       "tags": [
         "Discovery"
       ],
@@ -3190,9 +3190,9 @@
           "in": "body",
           "wireName": "ssh_wallet_item_id",
           "required": true,
-          "description": "Wallet item holding the SSH key or password.",
+          "description": "kombify Vault item holding the SSH key or password.",
           "schema": {
-            "description": "Wallet item holding the SSH key or password.",
+            "description": "kombify Vault item holding the SSH key or password.",
             "type": "string"
           }
         },
@@ -4771,7 +4771,7 @@
       "method": "POST",
       "path": "/api/v1/home-assistant/owners/attach",
       "summary": "Attach an owned Home Assistant instance to a pending owner enrollment",
-      "description": "Binds the instance's endpoint and the long-lived access token held in the Wallet item `token_wallet_item_id` (a kombify Wallet item assigned to Homelab, or a built-in wallet API key or OAuth token item whose URL names this instance; resolved inside Homelab, never answered; this contract accepts no token) to a pending owner enrollment of an owned stack, with the lifecycle grants and baseline settings the owner chooses. The token is stored encrypted and an existing attachment is never overwritten (409 `attachment_rejected`). Self-hosted installs only (503 otherwise).",
+      "description": "Binds the instance's endpoint and the long-lived access token held in the kombify Vault item `token_wallet_item_id` (a kombify Vault item assigned to Homelab, or a built-in kombify Vault API key or OAuth token item whose URL names this instance; resolved inside Homelab, never answered; this contract accepts no token) to a pending owner enrollment of an owned stack, with the lifecycle grants and baseline settings the owner chooses. The token is stored encrypted and an existing attachment is never overwritten (409 `attachment_rejected`). Self-hosted installs only (503 otherwise).",
       "tags": [
         "Services"
       ],
@@ -4885,9 +4885,9 @@
           "in": "body",
           "wireName": "token_wallet_item_id",
           "required": true,
-          "description": "Wallet item holding the Home Assistant long-lived access token.",
+          "description": "kombify Vault item holding the Home Assistant long-lived access token.",
           "schema": {
-            "description": "Wallet item holding the Home Assistant long-lived access token.",
+            "description": "kombify Vault item holding the Home Assistant long-lived access token.",
             "minLength": 1,
             "type": "string"
           }
@@ -5297,7 +5297,7 @@
       "method": "POST",
       "path": "/api/v1/homelab/kit-deployments/{id}/identity-join",
       "summary": "Join one kit deployment of the homelab to the homelab's identity Authority",
-      "description": "Joins this kit deployment's server to the server that runs the homelab's Pocket ID (the homelab's authority pointer, never a client choice). The job runs the pinned StackKits CLI on each server: the join request pinned to `authority_root` (the root fingerprint the Owner reads at the Authority's console or Hub), the Owner's passkey approval in the Authority's Hub (the job waits up to five minutes), the install of the Authority-signed trust bundle, the joined server's sign-in client registered at the Authority (a second passkey approval) with its secret delivered only through the homelab's Wallet, and the homelab DNS zone on every server. The server joins after its StackKit init and before its first apply; its own domain is always one of the hostnames. Homelab carries the documents and signs none of them. Needs exactly one Idempotency-Key; a replay returns the same job and never asks for approval again.",
+      "description": "Joins this kit deployment's server to the server that runs the homelab's Pocket ID (the homelab's authority pointer, never a client choice). The job runs the pinned StackKits CLI on each server: the join request pinned to `authority_root` (the root fingerprint the Owner reads at the Authority's console or Hub), the Owner's passkey approval in the Authority's Hub (the job waits up to five minutes), the install of the Authority-signed trust bundle, the joined server's sign-in client registered at the Authority (a second passkey approval) with its secret delivered only through the homelab's kombify Vault, and the homelab DNS zone on every server. The server joins after its StackKit init and before its first apply; its own domain is always one of the hostnames. Homelab carries the documents and signs none of them. Needs exactly one Idempotency-Key; a replay returns the same job and never asks for approval again.",
       "tags": [
         "Stacks",
         "Jobs"
@@ -15212,7 +15212,7 @@
       "method": "POST",
       "path": "/api/v1/registry/services/home-assistant/import",
       "summary": "Link an existing Home Assistant instance read-only",
-      "description": "Probes a Home Assistant instance from a local executor with the long-lived access token held in the Wallet item `token_wallet_item_id` (a kombify Wallet item assigned to Homelab, or a built-in wallet API key or OAuth token item whose URL names this instance; resolved inside Homelab, never answered) and records a read-only observed service. This contract accepts no token. The token is used for this probe only and is never stored in the registry row. Self-hosted installs only (503 `lan_executor_unavailable` otherwise). The call is idempotent: an already linked instance returns `existing: true` without a new probe.",
+      "description": "Probes a Home Assistant instance from a local executor with the long-lived access token held in the kombify Vault item `token_wallet_item_id` (a kombify Vault item assigned to Homelab, or a built-in kombify Vault API key or OAuth token item whose URL names this instance; resolved inside Homelab, never answered) and records a read-only observed service. This contract accepts no token. The token is used for this probe only and is never stored in the registry row. Self-hosted installs only (503 `lan_executor_unavailable` otherwise). The call is idempotent: an already linked instance returns `existing: true` without a new probe.",
       "tags": [
         "Services"
       ],
@@ -15256,9 +15256,9 @@
           "in": "body",
           "wireName": "token_wallet_item_id",
           "required": true,
-          "description": "Wallet item holding the Home Assistant long-lived access token.",
+          "description": "kombify Vault item holding the Home Assistant long-lived access token.",
           "schema": {
-            "description": "Wallet item holding the Home Assistant long-lived access token.",
+            "description": "kombify Vault item holding the Home Assistant long-lived access token.",
             "minLength": 1,
             "type": "string"
           }
@@ -19904,8 +19904,8 @@
       "operationId": "authorizeServerAccessKey",
       "method": "POST",
       "path": "/api/v1/servers/{serverId}/access/authorized-key",
-      "summary": "Install one Wallet SSH public key on a managed server for direct owner SSH",
-      "description": "Installs the public key of a Wallet SSH item on a connected managed server and records the owner SSH grant. The body names the Wallet item (`wallet_item_id`, never key material) and must carry `confirm: true`. A fresh server-access re-authentication is required, supplied by the signed-in session or as `reauth_timestamp` and `reauth_signature`; without it the answer is 403 `server_access_step_up_required`. Refused on the demo account, when owner SSH access is disabled for the server (409) and when the Wallet is unavailable (503).",
+      "summary": "Install one kombify Vault SSH public key on a managed server for direct owner SSH",
+      "description": "Installs the public key of a kombify Vault SSH item on a connected managed server and records the owner SSH grant. The body names the kombify Vault item (`wallet_item_id`, never key material) and must carry `confirm: true`. A fresh server-access re-authentication is required, supplied by the signed-in session or as `reauth_timestamp` and `reauth_signature`; without it the answer is 403 `server_access_step_up_required`. Refused on the demo account, when owner SSH access is disabled for the server (409) and when the kombify Vault is unavailable (503).",
       "tags": [
         "Servers"
       ],
@@ -19954,9 +19954,9 @@
           "in": "body",
           "wireName": "wallet_item_id",
           "required": true,
-          "description": "Wallet item that holds the SSH key.",
+          "description": "kombify Vault item that holds the SSH key.",
           "schema": {
-            "description": "Wallet item that holds the SSH key.",
+            "description": "kombify Vault item that holds the SSH key.",
             "type": "string"
           }
         }
@@ -21410,7 +21410,7 @@
               "type": "string"
             },
             "wallet_withdrawal": {
-              "description": "Present when a kombify Wallet is configured. For the items Homelab delivered to the server, the Wallet drops its node from their host targets and marks those it holds as needing rotation. A failure never undoes the detach; detaching again retries it.",
+              "description": "Present when a kombify Vault is configured. For the items Homelab delivered to the server, the kombify Vault drops its node from their host targets and marks those it holds as needing rotation. A failure never undoes the detach; detaching again retries it.",
               "properties": {
                 "items_need_rotation": {
                   "minimum": 0,
@@ -30444,7 +30444,7 @@
       "method": "POST",
       "path": "/api/v1/stacks/{id}/relocations",
       "summary": "Move installed applications or Coolify resources from one owned stack's server to another",
-      "description": "Starts a verified move from the source server (this stack, `source_agent_id`) to a destination server of another owned stack. With `engine: native` it moves one installed `use_case` or one application (`workloads`): the destination adds it, receives the encrypted data straight from the source and reads its health and data back before the source is retired; the source stays stopped with its data until then and runs again when the move stops. With the Coolify engine (default) select either whole `projects` or individual `resource_uuids`; the transfer secret stays in Wallet custody (`wallet_item_id`) and domain switches go only to reserved test domains (`.test`, `.example`, `.invalid`, `.localhost`) or wildcard-IP names (`.sslip.io`, `.nip.io`). The caller needs authority spanning both servers. For agent calls, Gateway asks for publication approval only when a switch resolves to the destination's verified public address. A private-only destination does not publish publicly. Needs exactly one Idempotency-Key; a replay returns the same job. Refused with 409 when a target holds locked services or server maintenance runs.",
+      "description": "Starts a verified move from the source server (this stack, `source_agent_id`) to a destination server of another owned stack. With `engine: native` it moves one installed `use_case` or one application (`workloads`): the destination adds it, receives the encrypted data straight from the source and reads its health and data back before the source is retired; the source stays stopped with its data until then and runs again when the move stops. With the Coolify engine (default) select either whole `projects` or individual `resource_uuids`; the transfer secret stays in kombify Vault custody (`wallet_item_id`) and domain switches go only to reserved test domains (`.test`, `.example`, `.invalid`, `.localhost`) or wildcard-IP names (`.sslip.io`, `.nip.io`). The caller needs authority spanning both servers. For agent calls, Gateway asks for publication approval only when a switch resolves to the destination's verified public address. A private-only destination does not publish publicly. Needs exactly one Idempotency-Key; a replay returns the same job. Refused with 409 when a target holds locked services or server maintenance runs.",
       "tags": [
         "Stacks",
         "Jobs"
@@ -30568,9 +30568,9 @@
           "name": "wallet_item_id",
           "in": "body",
           "wireName": "wallet_item_id",
-          "description": "Coolify engine only: Wallet item id (itm_...) of the transfer secret; never the secret itself.",
+          "description": "Coolify engine only: kombify Vault item id (itm_...) of the transfer secret; never the secret itself.",
           "schema": {
-            "description": "Coolify engine only: Wallet item id (itm_...) of the transfer secret; never the secret itself.",
+            "description": "Coolify engine only: kombify Vault item id (itm_...) of the transfer secret; never the secret itself.",
             "type": "string"
           }
         },
@@ -31124,7 +31124,7 @@
       "method": "POST",
       "path": "/api/v1/stacks/{id}/resume-remote-enrollment",
       "summary": "Retry SSH enrollment of a connect-remote StackKit deployment",
-      "description": "Re-runs the Guard enrollment over the SSH connection persisted for a connect-remote deployment without rerunning the StackKit rollout. The deployment must belong to the authenticated owner and use the connect-remote transport; the credential comes from the Wallet node access item already bound to it, or from `ssh_wallet_item_id` when the connection should be rebound first. A plaintext password is never accepted by this contract.",
+      "description": "Re-runs the Guard enrollment over the SSH connection persisted for a connect-remote deployment without rerunning the StackKit rollout. The deployment must belong to the authenticated owner and use the connect-remote transport; the credential comes from the kombify Vault node access item already bound to it, or from `ssh_wallet_item_id` when the connection should be rebound first. A plaintext password is never accepted by this contract.",
       "tags": [
         "Stacks",
         "Jobs"
@@ -31145,9 +31145,9 @@
           "name": "ssh_wallet_item_id",
           "in": "body",
           "wireName": "ssh_wallet_item_id",
-          "description": "Wallet node access item to rebind the stack's persisted SSH connection to before the retry.",
+          "description": "kombify Vault node access item to rebind the stack's persisted SSH connection to before the retry.",
           "schema": {
-            "description": "Wallet node access item to rebind the stack's persisted SSH connection to before the retry.",
+            "description": "kombify Vault node access item to rebind the stack's persisted SSH connection to before the retry.",
             "pattern": "^itm_[a-z2-7]{26}$",
             "type": "string"
           }
@@ -32220,7 +32220,7 @@
       "method": "POST",
       "path": "/api/v1/stacks/{id}/stackkit/operations",
       "summary": "Queue an owned node's typed Advanced or backup operation",
-      "description": "Uses the same tenant- and owner-scoped dispatcher as the operator UI. The node executes through its authenticated channel, current release pin, native Advanced catalog and issued operation capability. Homelab never executes Terramate, apply, rollback, backup or restore itself. A mutation requires owner_approved; service locks and active server maintenance are checked before enqueue. This is the owner's console route (operator panel, Guard update approval, acceptance journeys) with the owner's own confirmation in `owner_approved`; it has no MCP tool. The agent entry for an update and a backup run is the governed action card of `run_managed_service_action` (`update`, `backup`), whose Decision the agent's equipment answers. Direct backup_run and backup_configure remain Basement-only; managed kits keep their schedule and sealed target-renewal authority. backup_configure derives the node's target and plan from existing custody and accepts no credential fields. advanced_change_set requires candidate_spec; rollback requires an exact rollback_target_ref; restore_drill may reuse a snapshot_anchor_id. ai_provider lets Private AI offer an external OpenAI-compatible provider: the kombify Wallet seals the item wallet_item_id (the provider's API key) to the node, which must be listed as a host target of that item, the node binds it to ai_provider_base_url, and a drift reconcile applies the setting. ai_provider_disable removes it. ssh_trust_recipient and ssh_trust_apply let the server trust the owner's kombify Wallet SSH CA: ssh_trust_recipient has the node answer the owner's recipient_challenge with its owner-signed recipient statement and returns it with the host target the owner lists on the CA item; the owner then asks the Wallet for the ssh-ca-trust delivery and ssh_trust_apply hands its sealed_delivery to the node, which installs TrustedUserCAKeys and the principals of each local user. Restore activation requires exactly one Idempotency-Key header, while other operations have no replay guarantee. Acceptance is not execution success; read the returned job and its scoped result to observe effects.",
+      "description": "Uses the same tenant- and owner-scoped dispatcher as the operator UI. The node executes through its authenticated channel, current release pin, native Advanced catalog and issued operation capability. Homelab never executes Terramate, apply, rollback, backup or restore itself. A mutation requires owner_approved; service locks and active server maintenance are checked before enqueue. This is the owner's console route (operator panel, Guard update approval, acceptance journeys) with the owner's own confirmation in `owner_approved`; it has no MCP tool. The agent entry for an update and a backup run is the governed action card of `run_managed_service_action` (`update`, `backup`), whose Decision the agent's equipment answers. Direct backup_run and backup_configure remain Basement-only; managed kits keep their schedule and sealed target-renewal authority. backup_configure derives the node's target and plan from existing custody and accepts no credential fields. advanced_change_set requires candidate_spec; rollback requires an exact rollback_target_ref; restore_drill may reuse a snapshot_anchor_id. ai_provider lets Private AI offer an external OpenAI-compatible provider: the kombify Vault seals the item wallet_item_id (the provider's API key) to the node, which must be listed as a host target of that item, the node binds it to ai_provider_base_url, and a drift reconcile applies the setting. ai_provider_disable removes it. ssh_trust_recipient and ssh_trust_apply let the server trust the owner's kombify Vault SSH CA: ssh_trust_recipient has the node answer the owner's recipient_challenge with its owner-signed recipient statement and returns it with the host target the owner lists on the CA item; the owner then asks the kombify Vault for the ssh-ca-trust delivery and ssh_trust_apply hands its sealed_delivery to the node, which installs TrustedUserCAKeys and the principals of each local user. Restore activation requires exactly one Idempotency-Key header, while other operations have no replay guarantee. Acceptance is not execution success; read the returned job and its scoped result to observe effects.",
       "tags": [
         "Stacks",
         "Jobs"
@@ -32385,9 +32385,9 @@
           "name": "sealed_delivery",
           "in": "body",
           "wireName": "sealed_delivery",
-          "description": "The kombify Wallet's sealed ssh-ca-trust, ssh-ca-revoke or ssh-host-certificate envelope (JSON text, public material only); ssh_trust_apply only.",
+          "description": "The kombify Vault's sealed ssh-ca-trust, ssh-ca-revoke or ssh-host-certificate envelope (JSON text, public material only); ssh_trust_apply only.",
           "schema": {
-            "description": "The kombify Wallet's sealed ssh-ca-trust, ssh-ca-revoke or ssh-host-certificate envelope (JSON text, public material only); ssh_trust_apply only.",
+            "description": "The kombify Vault's sealed ssh-ca-trust, ssh-ca-revoke or ssh-host-certificate envelope (JSON text, public material only); ssh_trust_apply only.",
             "maxLength": 65536,
             "type": "string"
           }
@@ -32423,9 +32423,9 @@
           "name": "wallet_item_id",
           "in": "body",
           "wireName": "wallet_item_id",
-          "description": "kombify Wallet item holding the provider's API key for ai_provider.",
+          "description": "kombify Vault item holding the provider's API key for ai_provider.",
           "schema": {
-            "description": "kombify Wallet item holding the provider's API key for ai_provider.",
+            "description": "kombify Vault item holding the provider's API key for ai_provider.",
             "pattern": "^itm_[a-z2-7]{26}$",
             "type": "string"
           }
@@ -35893,8 +35893,8 @@
       "operationId": "listWalletItems",
       "method": "GET",
       "path": "/api/v1/wallet",
-      "summary": "List redacted wallet recovery items",
-      "description": "Lists the caller's wallet recovery items for the resolved tenant. The\n`secret` and `totp` values are always stripped from this response; only\npresence flags (`has_secret`, `has_totp`) are exposed.",
+      "summary": "List redacted kombify Vault recovery items",
+      "description": "Lists the caller's kombify Vault recovery items for the resolved tenant. The\n`secret` and `totp` values are always stripped from this response; only\npresence flags (`has_secret`, `has_totp`) are exposed.",
       "tags": [
         "Wallet"
       ],
@@ -35916,7 +35916,7 @@
             "items": {
               "items": {
                 "additionalProperties": true,
-                "description": "Redacted wallet recovery item. `secret` and `totp` are never present in\nlist responses; only the `has_secret`/`has_totp` presence flags are\nexposed. Additional metadata keys may be present.\n",
+                "description": "Redacted kombify Vault recovery item. `secret` and `totp` are never present in\nlist responses; only the `has_secret`/`has_totp` presence flags are\nexposed. Additional metadata keys may be present.\n",
                 "properties": {
                   "created": {
                     "format": "date-time",
@@ -35971,7 +35971,7 @@
       },
       "mcp": {
         "toolName": "list_wallet_items",
-        "title": "List redacted wallet recovery items",
+        "title": "List redacted kombify Vault recovery items",
         "requiredCapability": "homelab.inventory.read",
         "annotations": {
           "readOnlyHint": true,
@@ -35986,8 +35986,8 @@
       "operationId": "createWalletItem",
       "method": "POST",
       "path": "/api/v1/wallet",
-      "summary": "Create a wallet item without secret values",
-      "description": "Creates a wallet item owned by the caller in the resolved tenant and returns it redacted. The server assigns the id. `secret` and `totp` values are entered by the person in the Wallet and are not part of this contract; an item created here has no secret until the person adds one, and a secret can never be read back through this API without the person's fresh re-authentication. Only deployments that keep credentials in Homelab's own Wallet serve this route; elsewhere it answers 409 `self_hosted_only`.",
+      "summary": "Create a kombify Vault item without secret values",
+      "description": "Creates a kombify Vault item owned by the caller in the resolved tenant and returns it redacted. The server assigns the id. `secret` and `totp` values are entered by the person in the kombify Vault and are not part of this contract; an item created here has no secret until the person adds one, and a secret can never be read back through this API without the person's fresh re-authentication. Only deployments that keep credentials in Homelab's own kombify Vault serve this route; elsewhere it answers 409 `self_hosted_only`.",
       "tags": [
         "Wallet"
       ],
@@ -36131,7 +36131,7 @@
         "envelope": "data",
         "schema": {
           "additionalProperties": true,
-          "description": "Redacted wallet recovery item. `secret` and `totp` are never present in\nlist responses; only the `has_secret`/`has_totp` presence flags are\nexposed. Additional metadata keys may be present.\n",
+          "description": "Redacted kombify Vault recovery item. `secret` and `totp` are never present in\nlist responses; only the `has_secret`/`has_totp` presence flags are\nexposed. Additional metadata keys may be present.\n",
           "properties": {
             "created": {
               "format": "date-time",
@@ -36181,7 +36181,7 @@
       },
       "mcp": {
         "toolName": "create_wallet_item",
-        "title": "Add wallet item",
+        "title": "Add kombify Vault item",
         "requiredCapability": "homelab.inventory.write",
         "annotations": {
           "readOnlyHint": false,
@@ -36195,12 +36195,12 @@
       "operationId": "deleteWalletItem",
       "method": "DELETE",
       "path": "/api/v1/wallet/{id}",
-      "summary": "Delete a wallet item",
-      "description": "Deletes an item the caller owns, including its encrypted secret and TOTP. An item owned by someone else answers 404. Only deployments that keep credentials in Homelab's own Wallet serve this route; elsewhere it answers 409 `self_hosted_only`.",
+      "summary": "Delete a kombify Vault item",
+      "description": "Deletes an item the caller owns, including its encrypted secret and TOTP. An item owned by someone else answers 404. Only deployments that keep credentials in Homelab's own kombify Vault serve this route; elsewhere it answers 409 `self_hosted_only`.",
       "tags": [
         "Wallet"
       ],
-      "confirmation": "This operation permanently deletes the wallet item with any secret and TOTP stored in it; if the person has no other copy of those credentials they are lost.",
+      "confirmation": "This operation permanently deletes the kombify Vault item with any secret and TOTP stored in it; if the person has no other copy of those credentials they are lost.",
       "mutating": true,
       "arguments": [
         {
@@ -36240,7 +36240,7 @@
       },
       "mcp": {
         "toolName": "delete_wallet_item",
-        "title": "Delete wallet item",
+        "title": "Delete kombify Vault item",
         "requiredCapability": "homelab.inventory.operate",
         "annotations": {
           "readOnlyHint": false,
@@ -36254,8 +36254,8 @@
       "operationId": "updateWalletItem",
       "method": "PATCH",
       "path": "/api/v1/wallet/{id}",
-      "summary": "Update the metadata of a wallet item",
-      "description": "Merges the supplied fields into an item the caller owns and returns it redacted. Fields that are not supplied keep their value, including the stored secret and TOTP, which this contract can neither read nor change: the person sets those in the Wallet. The item kind and owner are immutable. An item owned by someone else answers 404. Only deployments that keep credentials in Homelab's own Wallet serve this route; elsewhere it answers 409 `self_hosted_only`.",
+      "summary": "Update the metadata of a kombify Vault item",
+      "description": "Merges the supplied fields into an item the caller owns and returns it redacted. Fields that are not supplied keep their value, including the stored secret and TOTP, which this contract can neither read nor change: the person sets those in the kombify Vault. The item kind and owner are immutable. An item owned by someone else answers 404. Only deployments that keep credentials in Homelab's own kombify Vault serve this route; elsewhere it answers 409 `self_hosted_only`.",
       "tags": [
         "Wallet"
       ],
@@ -36388,7 +36388,7 @@
         "envelope": "data",
         "schema": {
           "additionalProperties": true,
-          "description": "Redacted wallet recovery item. `secret` and `totp` are never present in\nlist responses; only the `has_secret`/`has_totp` presence flags are\nexposed. Additional metadata keys may be present.\n",
+          "description": "Redacted kombify Vault recovery item. `secret` and `totp` are never present in\nlist responses; only the `has_secret`/`has_totp` presence flags are\nexposed. Additional metadata keys may be present.\n",
           "properties": {
             "created": {
               "format": "date-time",
@@ -36441,7 +36441,7 @@
       },
       "mcp": {
         "toolName": "update_wallet_item",
-        "title": "Update wallet item",
+        "title": "Update kombify Vault item",
         "requiredCapability": "homelab.inventory.write",
         "annotations": {
           "readOnlyHint": false,
@@ -36565,7 +36565,7 @@
       "operationId": "revealWalletItem",
       "method": "POST",
       "path": "/api/v1/wallet/{id}/reveal",
-      "summary": "Reveal a wallet recovery secret/TOTP, gated by a fresh reauth proof",
+      "summary": "Reveal a kombify Vault recovery secret/TOTP, gated by a fresh reauth proof",
       "description": "Biometric-gated. Requires a fresh trusted-reauth HMAC proof (timestamp +\nsignature, 5-minute window) supplied in the body or the\n`X-Kombify-Reauth-*` / `X-Homelab-Reauth-*` headers. Returns the\nplaintext recovery values once; the reveal is audited server-side.",
       "tags": [
         "Wallet"
@@ -37237,7 +37237,7 @@
       "method": "POST",
       "path": "/api/v1/wizard/remote/test-ssh",
       "summary": "Test an SSH connection to a machine before connecting it",
-      "description": "Opens one SSH connection to the given host with a credential held in the Wallet and reports whether it succeeded; nothing is stored. The credential is a Wallet node access item (`ssh_wallet_item_id`, bound to the host) or, on deployments that read the built-in wallet, the label of a stored SSH key. This contract accepts no password or private key. A failed connection answers 200 with `success: false` and the error.",
+      "description": "Opens one SSH connection to the given host with a credential held in the kombify Vault and reports whether it succeeded; nothing is stored. The credential is a kombify Vault node access item (`ssh_wallet_item_id`, bound to the host) or, on deployments that read the built-in kombify Vault, the label of a stored SSH key. This contract accepts no password or private key. A failed connection answers 200 with `success: false` and the error.",
       "tags": [
         "Stacks"
       ],
@@ -37281,9 +37281,9 @@
           "name": "ssh_key_label",
           "in": "body",
           "wireName": "ssh_key_label",
-          "description": "Label of a stored SSH key; only on deployments that read the built-in wallet.",
+          "description": "Label of a stored SSH key; only on deployments that read the built-in kombify Vault.",
           "schema": {
-            "description": "Label of a stored SSH key; only on deployments that read the built-in wallet.",
+            "description": "Label of a stored SSH key; only on deployments that read the built-in kombify Vault.",
             "type": "string"
           }
         },
@@ -37291,9 +37291,9 @@
           "name": "ssh_wallet_item_id",
           "in": "body",
           "wireName": "ssh_wallet_item_id",
-          "description": "Wallet node access item holding the SSH key or password.",
+          "description": "kombify Vault node access item holding the SSH key or password.",
           "schema": {
-            "description": "Wallet node access item holding the SSH key or password.",
+            "description": "kombify Vault node access item holding the SSH key or password.",
             "pattern": "^itm_[a-z2-7]{26}$",
             "type": "string"
           }
@@ -37784,10 +37784,10 @@
           "name": "remote",
           "in": "body",
           "wireName": "remote",
-          "description": "SSH target for the connect-remote transport. The credential is a Wallet node access item; this contract accepts no plaintext password.",
+          "description": "SSH target for the connect-remote transport. The credential is a kombify Vault node access item; this contract accepts no plaintext password.",
           "schema": {
             "additionalProperties": false,
-            "description": "SSH target for the connect-remote transport. The credential is a Wallet node access item; this contract accepts no plaintext password.",
+            "description": "SSH target for the connect-remote transport. The credential is a kombify Vault node access item; this contract accepts no plaintext password.",
             "properties": {
               "auth_method": {
                 "enum": [
@@ -37805,7 +37805,7 @@
                 "type": "integer"
               },
               "ssh_key_label": {
-                "description": "Label of a stored SSH key; only on deployments that read the built-in wallet.",
+                "description": "Label of a stored SSH key; only on deployments that read the built-in kombify Vault.",
                 "type": "string"
               },
               "ssh_wallet_item_id": {

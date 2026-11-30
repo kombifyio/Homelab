@@ -167,6 +167,17 @@ function runUseCaseSetupAnswers(
 }
 
 /** Normalize the client kit reference onto an installable v2 kit slug. */
+/**
+ * A Cloud Kit on a kombify VPS always gets its kombify.me address; the backend
+ * refuses any other domain for it (pkg/specv2 `projectFoundDomain`).
+ */
+export function managedCloudAddress(config: StackConfig): boolean {
+  return (
+    config.serverProvisioning.mode === "kombify-cloud" &&
+    normalizeRunKitSlug(config) === "cloud-kit"
+  );
+}
+
 export function normalizeRunKitSlug(config: StackConfig): string {
   return normalizeInstallableKitSlug(
     config.serverProvisioning.stackkitFoundation || config.kit || "",
@@ -368,7 +379,7 @@ export function buildFoundRunRequest(
     schema: WIZARD_INTENT_SCHEMA,
     run_kind: "first-run",
     name: (config.name || "").trim() || DEFAULT_RUN_NAME,
-    ...(config.network.domainBase?.trim()
+    ...(config.network.domainBase?.trim() && !managedCloudAddress(config)
       ? { domain_base: config.network.domainBase.trim().toLowerCase() }
       : {}),
     access: {

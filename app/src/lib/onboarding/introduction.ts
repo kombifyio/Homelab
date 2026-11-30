@@ -39,9 +39,9 @@ export interface IntroductionRecord {
  */
 export const HOMELAB_INTRODUCTION: IntroductionStop[] = [
   {
-    // The welcome is NOT a stop. It asks for the homelab's name, which is a
-    // product decision written to stack identity, not a hint about chrome —
-    // so `WelcomeDialog` owns it and the spotlight tour starts after it.
+    // The first-run setup is NOT a stop. It asks for answers (the homelab's
+    // name, access, experience), which are product decisions, not hints about
+    // chrome — so `FirstRunSetup` owns them and the spotlight tour is separate.
     id: "navigation",
     // The whole nav, not one item in it. The stop is about the map, and a
     // single-item anchor puts the card in the strip beside the rail — exactly

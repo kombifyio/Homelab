@@ -54,21 +54,22 @@ type Document struct {
 	Schema         string `json:"schema"`
 	OwnerSubjectID string `json:"ownerSubjectId"`
 	// Area is the Wiki area the sources are written to ("space").
-	Area        string               `json:"area"`
-	GeneratedAt string               `json:"generatedAt"`
-	Sources     []Source             `json:"sources"`
-	Baseline    *wikibaseline.Bundle `json:"baseline,omitempty"`
+	Area        string   `json:"area"`
+	GeneratedAt string   `json:"generatedAt"`
+	Sources     []Source `json:"sources"`
 	// Skipped names truncated or unavailable portions of the report.
 	Skipped []string `json:"skipped,omitempty"`
 }
 
 // Source is one stable address the Wiki refresh stores and cites. Exactly one
-// of Server and Receipt is set.
+// of Server and Receipt is set. A server source may carry that server's own
+// curated baseline; the Wiki reconciles it only in that server's Space.
 type Source struct {
-	Address string       `json:"address"`
-	ReadAt  string       `json:"readAt"`
-	Server  *ServerState `json:"server,omitempty"`
-	Receipt *Receipt     `json:"receipt,omitempty"`
+	Address  string               `json:"address"`
+	ReadAt   string               `json:"readAt"`
+	Server   *ServerState         `json:"server,omitempty"`
+	Baseline *wikibaseline.Bundle `json:"baseline,omitempty"`
+	Receipt  *Receipt             `json:"receipt,omitempty"`
 }
 
 // ServerState is the state of one server and what runs on it.
@@ -176,7 +177,8 @@ type Input struct {
 	Security       map[string]Security
 	Receipts       []Receipt
 	Failures       []Failure
-	Baseline       *wikibaseline.Bundle `json:"baseline,omitempty"`
+	// Baselines holds each server's curated baseline by server ID.
+	Baselines map[string]*wikibaseline.Bundle
 }
 
 // BackupState binds one backup projection to its server.
@@ -200,13 +202,6 @@ func Build(input Input) Document {
 		GeneratedAt:    readAt,
 		Sources:        []Source{},
 	}
-	if input.Baseline != nil {
-		bundle := *input.Baseline
-		bundle.Packs = slices.Clone(bundle.Packs)
-		bundle.Pages = slices.Clone(bundle.Pages)
-		document.Baseline = &bundle
-	}
-
 	servers := append([]Server(nil), input.Servers...)
 	sort.SliceStable(servers, func(i, j int) bool { return servers[i].ID < servers[j].ID })
 	if len(servers) > MaxServers {
@@ -257,11 +252,18 @@ func Build(input Input) Document {
 		if security, ok := input.Security[server.ID]; ok {
 			state.Security = &security
 		}
-		document.Sources = append(document.Sources, Source{
+		source := Source{
 			Address: AddressPrefix + "state/servers/" + escape(server.ID),
 			ReadAt:  readAt,
 			Server:  &state,
-		})
+		}
+		if baseline := input.Baselines[server.ID]; baseline != nil {
+			bundle := *baseline
+			bundle.Packs = slices.Clone(bundle.Packs)
+			bundle.Pages = slices.Clone(bundle.Pages)
+			source.Baseline = &bundle
+		}
+		document.Sources = append(document.Sources, source)
 	}
 
 	receipts := append([]Receipt(nil), input.Receipts...)

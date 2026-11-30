@@ -79,7 +79,7 @@
       onNavigate={navigate}
       onDismiss={() => void onboardingStore.dismiss()}
       onResume={() => void onboardingStore.resume()}
-      onReplayIntroduction={requestIntroductionStart}
+      onReplayIntroduction={() => requestIntroductionStart({ tourOnly: true })}
       {minimized}
       onMinimizedChange={(value) => {
         minimized = value;
