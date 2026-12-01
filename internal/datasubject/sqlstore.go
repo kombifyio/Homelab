@@ -35,6 +35,22 @@ var evidenceTables = map[string]bool{
 	"homelab_identity_mutation_receipts":          true,
 }
 
+// accountBindingTables bind the person to Homelab and carry the account-side
+// audit trail. A reset keeps them (the person starts again from fresh
+// onboarding on the same account) and reports them as kept; an erase deletes
+// them like any other owner-scoped table.
+var accountBindingTables = map[string]bool{
+	"techstack_tenants":      true,
+	"techstack_users":        true,
+	"techstack_memberships":  true,
+	"identity_subject_links": true,
+	"local_auth_identities":  true,
+	"auth_config":            true,
+	"audit_events":           true,
+	"activity_log":           true,
+	"feature_audit":          true,
+}
+
 // SQLStore is the Postgres Store over the kombify_runtime database. Every
 // statement runs in a transaction scoped to the principal's tenant, so row
 // level security applies.
@@ -173,7 +189,7 @@ func (s *SQLStore) Inventory(ctx context.Context, p Principal) (Inventory, error
 		}
 		onRead()
 		if n > 0 {
-			inv.Tables = append(inv.Tables, TableRows{Table: tc.table, Rows: n, Evidence: evidenceTables[tc.table]})
+			inv.Tables = append(inv.Tables, TableRows{Table: tc.table, Rows: n, Evidence: evidenceTables[tc.table], Binding: accountBindingTables[tc.table]})
 		}
 	}
 	if inv.LiveResources, err = liveResources(ctx, tx, tables, p.Subject, onRead); err != nil {
@@ -187,6 +203,17 @@ func (s *SQLStore) Inventory(ctx context.Context, p Principal) (Inventory, error
 // again inside the deleting transaction, so a server provisioned between the
 // inventory and the delete still blocks.
 func (s *SQLStore) Erase(ctx context.Context, p Principal) (map[string]int64, error) {
+	return s.deleteOwnedRows(ctx, p, false)
+}
+
+// Reset deletes the principal's content except evidence and account binding
+// rows, with the same transaction discipline as Erase. The subject directory
+// entry stays, so the person resolves again and starts from fresh onboarding.
+func (s *SQLStore) Reset(ctx context.Context, p Principal) (map[string]int64, error) {
+	return s.deleteOwnedRows(ctx, p, true)
+}
+
+func (s *SQLStore) deleteOwnedRows(ctx context.Context, p Principal, reset bool) (map[string]int64, error) {
 	route, err := sqlProcessorRoute(ctx, s.DB)
 	if err != nil {
 		return nil, err
@@ -211,7 +238,7 @@ func (s *SQLStore) Erase(ctx context.Context, p Principal) (map[string]int64, er
 	}
 	var pending []tableColumn
 	for _, tc := range tables {
-		if !evidenceTables[tc.table] {
+		if !evidenceTables[tc.table] && !(reset && accountBindingTables[tc.table]) {
 			pending = append(pending, tc)
 		}
 	}
@@ -240,7 +267,7 @@ func (s *SQLStore) Erase(ctx context.Context, p Principal) (map[string]int64, er
 	if err != nil {
 		return nil, err
 	}
-	if remaining == 0 {
+	if remaining == 0 && !reset {
 		if _, err := tx.ExecContext(ctx, `SELECT techstack_forget_subject_directory($1, $2)`, p.TenantID, p.Subject); err != nil {
 			return nil, err
 		}

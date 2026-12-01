@@ -73,6 +73,8 @@ type TableRows struct {
 	Rows  int64
 	// Evidence marks provider execution evidence that is retained, not erased.
 	Evidence bool
+	// Binding marks account binding and audit rows that a reset keeps.
+	Binding bool
 }
 
 // Inventory is what the store holds for one principal.
@@ -89,6 +91,9 @@ type Store interface {
 	// transaction and returns the deleted rows per table. It returns
 	// BlockedError{ReasonEraseIncomplete} and deletes nothing when rows remain.
 	Erase(ctx context.Context, p Principal) (map[string]int64, error)
+	// Reset deletes every row of the principal except evidence and account
+	// binding rows and keeps the subject directory entry.
+	Reset(ctx context.Context, p Principal) (map[string]int64, error)
 }
 
 // SubjectDecommissioner admits the governed decommission of the managed leases
@@ -275,4 +280,95 @@ func (e *StoreExecutor) decommissionLive(ctx context.Context, live []Principal, 
 		slog.Info("datasubject_erase_decommission_admitted",
 			"request_id", requestID, "tenant_id", p.TenantID, "admitted", len(admitted))
 	}
+}
+
+// Reset deletes the subject's Homelab content and keeps the account: the
+// binding, ownership and audit rows (accountBindingTables) and the provider
+// evidence an erase keeps too. Live provider resources block it exactly as
+// they block an erase, including the governed decommission admission. Kept
+// binding rows are reported as datasets with action "kept"; evidence and
+// backup/log copies are reported as retained. Redelivery is safe: a finished
+// reset leaves nothing deletable and resolves to nothing held.
+func (e *StoreExecutor) Reset(ctx context.Context, subjectRef, requestID string) (Outcome, error) {
+	if e.EvidenceRetention <= 0 {
+		return Outcome{}, BlockedError{Reason: ReasonEvidenceRetention}
+	}
+	principals, err := e.resolve(ctx, subjectRef)
+	if err != nil {
+		return Outcome{}, err
+	}
+	type held struct {
+		p   Principal
+		inv Inventory
+	}
+	var all []held
+	var live []Principal
+	for _, p := range principals {
+		inv, err := e.Store.Inventory(ctx, p)
+		if err != nil {
+			return Outcome{}, err
+		}
+		if inv.LiveResources > 0 {
+			live = append(live, p)
+			continue
+		}
+		all = append(all, held{p, inv})
+	}
+	if len(live) > 0 {
+		e.decommissionLive(ctx, live, requestID)
+		return Outcome{}, BlockedError{Reason: ReasonLiveResources}
+	}
+	if len(all) == 0 {
+		return Outcome{}, ErrNothingHeld
+	}
+
+	var out Outcome
+	now := e.now().UTC()
+	evidence := map[string]bool{}
+	kept := map[string]int64{}
+	deletable := false
+	for _, h := range all {
+		for _, t := range h.inv.Tables {
+			switch {
+			case t.Evidence:
+				evidence[t.Table] = true
+			case t.Binding:
+				kept[t.Table] += t.Rows
+			default:
+				deletable = true
+			}
+		}
+	}
+	if deletable {
+		for _, h := range all {
+			deleted, err := e.Store.Reset(ctx, h.p)
+			if err != nil {
+				return Outcome{}, err
+			}
+			for _, t := range h.inv.Tables {
+				if n := deleted[t.Table]; n > 0 {
+					out.Datasets = append(out.Datasets, contract.Dataset{ID: t.Table, Action: "deleted", Rows: n, Store: "postgres:kombify_runtime"})
+				}
+			}
+		}
+	}
+	didDelete := len(out.Datasets) > 0
+	for table, rows := range kept {
+		out.Datasets = append(out.Datasets, contract.Dataset{ID: table, Action: contract.DatasetKept, Rows: rows, Store: "postgres:kombify_runtime"})
+	}
+	sort.Slice(out.Datasets, func(i, j int) bool { return out.Datasets[i].ID < out.Datasets[j].ID })
+	for table := range evidence {
+		out.Retained = append(out.Retained, contract.Retained{
+			ID: table, Reason: "provider_execution_evidence", RetainedUntil: now.Add(e.EvidenceRetention),
+		})
+	}
+	sort.Slice(out.Retained, func(i, j int) bool { return out.Retained[i].ID < out.Retained[j].ID })
+	if !didDelete {
+		return out, ErrNothingHeld
+	}
+	out.Retained = append(out.Retained,
+		contract.Retained{ID: "postgres_backups", Reason: "backup_aging", RetainedUntil: now.Add(backupRetention)},
+		contract.Retained{ID: "logs_and_error_telemetry", Reason: "log_retention", RetainedUntil: now.Add(logRetention)},
+	)
+	return out, nil
 }
