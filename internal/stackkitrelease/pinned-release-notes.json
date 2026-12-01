@@ -1,8 +1,29 @@
 {
   "schemaVersion": "stackkits.release-notes/v1",
-  "version": "v0.62.6",
+  "version": "v0.62.7",
   "changelogUrl": "https://stackkit.cc/changelog",
   "releases": [
+    {
+      "version": "v0.62.7",
+      "date": "2026-12-01",
+      "entries": [
+        {
+          "kind": "added",
+          "scope": "vault",
+          "text": "add Hub-issued Pocket ID app OIDC sessions for native clients"
+        },
+        {
+          "kind": "fixed",
+          "scope": "stackkits",
+          "text": "restore Pages delivery and verify the install zone before Init"
+        },
+        {
+          "kind": "fixed",
+          "scope": "test-window",
+          "text": "opt test-window-homelab.yml into ancestor main heads and repin test-window.yml to .github"
+        }
+      ]
+    },
     {
       "version": "v0.62.6",
       "date": "2026-12-01",
@@ -1585,29 +1606,8 @@
       "version": "v0.57.14",
       "date": "2026-11-14",
       "entries": []
-    },
-    {
-      "version": "v0.57.13",
-      "date": "2026-11-14",
-      "entries": [
-        {
-          "kind": "added",
-          "scope": "catalog",
-          "text": "export application pins and verified upstream release sources"
-        },
-        {
-          "kind": "added",
-          "scope": "home-graph",
-          "text": "carry confirmed HA adoption onto current main"
-        },
-        {
-          "kind": "fixed",
-          "scope": "guard-release",
-          "text": "scheduled refresh without signed binaries exits 0 with a notice"
-        }
-      ]
     }
   ],
   "edition": "public",
-  "releaseIndexSha256": "3c19a7db40164960b3d25b43c9c93603599c5470f4b3e5a4f34cf363fb51f19c"
+  "releaseIndexSha256": "f557f67861e75114aa29e24c8766fe956c434e2117220486657748ee20bec263"
 }
