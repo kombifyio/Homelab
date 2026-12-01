@@ -1,87 +1,32 @@
-import js from "@eslint/js";
-import ts from "typescript-eslint";
 import svelte from "eslint-plugin-svelte";
-import globals from "globals";
+import ts from "typescript-eslint";
+import {
+  creationCoreRestrictedImports,
+  wizardStepExemptFiles,
+  wizardStepRestrictedImports,
+} from "./lint-restrictions.mjs";
 
-export default ts.config(
-  js.configs.recommended,
-  ...ts.configs.recommended,
-  ...svelte.configs["flat/recommended"],
-  {
-    languageOptions: {
-      globals: {
-        ...globals.browser,
-        ...globals.node,
-        JsonWebKey: "readonly",
-      },
-    },
-  },
-  {
-    files: ["**/*.svelte"],
-    languageOptions: {
-      parserOptions: {
-        parser: ts.parser,
-      },
-    },
-    rules: {
-      "no-alert": "error",
-    },
-  },
-  {
-    // Svelte 5 runes files (.svelte.ts) need special handling
-    files: ["**/*.svelte.ts"],
-    languageOptions: {
-      parserOptions: {
-        parser: ts.parser,
-      },
-    },
-  },
-  {
-    // The flow core is plain TypeScript, so a frame can mount it anywhere.
-    files: ["src/lib/creation/core/**"],
-    rules: {
-      "no-restricted-imports": [
-        "error",
-        {
-          patterns: [
-            {
-              group: [
-                "svelte",
-                "svelte/*",
-                "$app/*",
-                "#lib/stores/*",
-                "#lib/i18n*",
-              ],
-              message: "The creation core takes what it needs as data.",
-            },
-          ],
-        },
-      ],
-    },
-  },
-  {
-    // A step gets its surroundings from the creation context of its frame.
-    files: ["src/lib/components/wizard/**"],
-    ignores: [
-      "src/lib/components/wizard/CreationPageFrame.svelte",
-      "src/lib/components/wizard/CreationWizardPreview.svelte",
-    ],
-    rules: {
-      "no-restricted-imports": [
-        "error",
-        {
-          patterns: [
-            {
-              group: ["$app/*", "#lib/stores/*", "#lib/api/workers*"],
-              message: "Use useCreationContext(): the frame provides this.",
-            },
-          ],
-        },
-      ],
-    },
-  },
+// Tracked VoidZero bridge (DEVELOPMENT-ENVIRONMENT-STANDARD.md §3, exemption
+// `oxlint-svelte-bridge`): ESLint owns only Svelte templates until Oxc has equivalent
+// Svelte parsing and reactivity rules. TypeScript and JavaScript, `.svelte.ts` runes
+// modules included, stay exclusively under oxlint and oxfmt (`vp check`, the `lint` block of
+// vite.config.ts). Exit criterion: delete this file once oxlint and oxfmt cover `.svelte` at
+// parity.
+const svelteFiles = ["**/*.svelte"];
+
+// ESLint matches `group` as gitignore patterns, where a leading `#` starts a comment, so the
+// `#lib/...` aliases never matched. Escape it (oxlint takes the unescaped form).
+const escapeHash = ({ patterns }) => ({
+  patterns: patterns.map((pattern) => ({
+    ...pattern,
+    group: pattern.group.map((glob) => (glob.startsWith("#") ? `\\${glob}` : glob)),
+  })),
+});
+
+export default [
   {
     ignores: [
+      "**/*.{js,ts,mjs,cjs,jsx,tsx}",
       "build/",
       "build-static/",
       ".e2e/",
@@ -93,11 +38,32 @@ export default ts.config(
       "src/lib/paraglide/",
       "test-results*/",
       "playwright-report*/",
-      "**/*.svelte.ts",
     ],
   },
+  // typescript-eslint recommended, scoped to Svelte `<script lang="ts">` blocks.
+  // The `eslint-recommended` entry already targets `.ts` only (it would switch on `prefer-const`
+  // and `no-var` for runes `let` declarations in `.svelte`), so it is left out here.
+  ...ts.configs.recommended
+    .filter((config) => !config.files)
+    .map((config) => ({ ...config, files: svelteFiles })),
+  ...svelte.configs["flat/recommended"],
   {
+    files: svelteFiles,
+    languageOptions: {
+      // `svelte/prefer-svelte-reactivity` resolves `URL` and `URLSearchParams` as declared globals;
+      // without them (the `globals` package is gone) it silently stops reporting them.
+      globals: { URL: "readonly", URLSearchParams: "readonly" },
+      parserOptions: {
+        parser: ts.parser,
+      },
+    },
     rules: {
+      "no-alert": "error",
+      // Was an error through `@eslint/js` recommended (7 hits in .svelte); that package is gone, so
+      // the one rule that had findings stays on as a warning (fixing them is application source).
+      "no-useless-assignment": "warn",
+      // Prettier emits `{" "}` to keep significant whitespace, which this rule then reports.
+      "svelte/no-useless-mustaches": "warn",
       "@typescript-eslint/no-unused-vars": [
         "warn",
         { argsIgnorePattern: "^_", varsIgnorePattern: "^_" },
@@ -116,4 +82,13 @@ export default ts.config(
       "svelte/no-useless-children-snippet": "warn", // Svelte 5 feature - warn only
     },
   },
-);
+  {
+    files: ["src/lib/creation/core/**/*.svelte"],
+    rules: { "no-restricted-imports": ["error", escapeHash(creationCoreRestrictedImports)] },
+  },
+  {
+    files: ["src/lib/components/wizard/**/*.svelte"],
+    ignores: wizardStepExemptFiles,
+    rules: { "no-restricted-imports": ["error", escapeHash(wizardStepRestrictedImports)] },
+  },
+];

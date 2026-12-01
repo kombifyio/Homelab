@@ -7,7 +7,11 @@ import tailwindcss from "@tailwindcss/vite";
 import { mdsvex } from "mdsvex";
 import { readFileSync } from "node:fs";
 import path from "node:path";
-import { defineConfig } from "vite-plus";
+import { defineConfig, type ViteUserConfig } from "vite-plus";
+import {
+  creationCoreRestrictedImports,
+  wizardStepRestrictedImports,
+} from "./lint-restrictions.mjs";
 
 const appVersion = readFileSync(
   new URL("../VERSION", import.meta.url),
@@ -95,8 +99,10 @@ function publicRuntimeConfigDefine(): Record<string, string> {
 
 // Vite+ (D-2026-10-30-06): `vp check` reads the `lint` and `fmt` blocks, `vp test` the test
 // branch at the end (Vitest runs in mode "test"), `vp dev` and `vp build` the app branch. Only
-// .ts/.js sources are in scope; .svelte files stay on the ESLint and Prettier bridge and
-// svelte-check until Oxc reaches Svelte parity, and Prettier keeps owning formatting.
+// .ts/.js sources are in scope (`.svelte.ts` runes modules included); .svelte files stay on the
+// ESLint and Prettier bridge (eslint.config.js) and svelte-check until Oxc reaches Svelte
+// parity (`oxlint-svelte-bridge`). The import boundaries below live in lint-restrictions.mjs so
+// both lanes share them.
 const checkIgnorePatterns = [
   "build/**",
   "build-static/**",
@@ -114,12 +120,87 @@ const checkIgnorePatterns = [
   "**/*.{md,json,jsonc,yml,yaml,toml,css,html,svelte}",
 ];
 
-const toolchain = {
-  fmt: { ignorePatterns: checkIgnorePatterns },
-  lint: {
-    ignorePatterns: checkIgnorePatterns,
+// typescript-eslint "recommended" rules the previous ESLint run applied to .ts files.
+const typescriptRecommended: Record<string, "error"> = Object.fromEntries(
+  [
+    "ban-ts-comment",
+    "no-array-constructor",
+    "no-duplicate-enum-values",
+    "no-empty-object-type",
+    "no-extra-non-null-assertion",
+    "no-misused-new",
+    "no-namespace",
+    "no-non-null-asserted-optional-chain",
+    "no-require-imports",
+    "no-this-alias",
+    "no-unnecessary-type-constraint",
+    "no-unsafe-declaration-merging",
+    "no-unsafe-function-type",
+    "no-wrapper-object-types",
+    "prefer-as-const",
+    "prefer-namespace-keyword",
+    "triple-slash-reference",
+  ].map((rule) => [`typescript/${rule}`, "error" as const]),
+);
+
+const lint: NonNullable<ViteUserConfig["lint"]> = {
+    // The ESLint bridge and its shared boundaries are plain config, outside the TypeScript project.
+    ignorePatterns: [...checkIgnorePatterns, "eslint.config.js", "lint-restrictions.mjs"],
     options: { typeAware: true, typeCheck: true },
-  },
+    rules: {
+      ...typescriptRecommended,
+      "typescript/no-explicit-any": "warn",
+      "typescript/no-unused-expressions": "warn",
+      // ESLint `eslint-recommended` rules for .ts that oxlint does not enable by default (no hits).
+      "no-var": "error",
+      "prefer-rest-params": "error",
+      "prefer-spread": "error",
+      // ESLint `js.configs.recommended` rules oxlint ships but leaves off by default. They were
+      // errors in ESLint; they stay warnings here because fixing the hits is application source.
+      "no-useless-assignment": "warn",
+      "preserve-caught-error": "warn",
+    },
+    overrides: [
+      {
+        files: ["src/lib/creation/core/**"],
+        rules: { "no-restricted-imports": ["error", creationCoreRestrictedImports] },
+      },
+      {
+        files: ["src/lib/components/wizard/**"],
+        rules: { "no-restricted-imports": ["error", wizardStepRestrictedImports] },
+      },
+      {
+        // `.svelte.ts` runes modules were ESLint-ignored before; this one finding was a warning
+        // under oxlint's defaults and is not raised to an error for them.
+        files: ["**/*.svelte.ts"],
+        rules: { "typescript/no-this-alias": "warn" },
+      },
+      {
+        // Type-only `#lib/i18n.js` imports. The old ESLint patterns never matched `#lib/...`
+        // (gitignore comment syntax), so these were never enforced; oxlint matches them. Kept as
+        // warnings until the core stops importing MessageKey (application source, not this package).
+        files: [
+          "src/lib/creation/core/processes.ts",
+          "src/lib/creation/core/validation.ts",
+          "src/lib/creation/core/embed-contract.ts",
+        ],
+        rules: { "no-restricted-imports": ["warn", creationCoreRestrictedImports] },
+      },
+    ],
+};
+
+// Prettier defaults the TypeScript lane used before (oxfmt defaults to printWidth 100).
+const fmt: NonNullable<ViteUserConfig["fmt"]> = {
+  ignorePatterns: checkIgnorePatterns,
+  printWidth: 80,
+  singleQuote: false,
+  trailingComma: "all",
+  semi: true,
+};
+
+const toolchain = {
+  fmt,
+  lint,
 };
 
 const appConfig = async ({ command }: { command: string }) =>

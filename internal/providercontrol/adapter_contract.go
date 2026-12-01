@@ -44,7 +44,7 @@ var knownAdapterCapabilities = map[AdapterCapability]struct{}{
 type ImageStrategy string
 
 const (
-	// ImageStrategyCatalogueFirstBoot is the standard path for every provider:
+	// ImageStrategyCatalogueFirstBoot is the path when no private image is named:
 	// a catalogue OS image of the provider plus first-boot convergence
 	// (guardbootstrap cloud-init and the served installer) to the same Guard
 	// and host state the pre-baked image carries.
@@ -207,18 +207,18 @@ func RegisteredAdapterDescriptors() []AdapterDescriptor {
 	return out
 }
 
-// SelectImageStrategy is the one image decision for every adapter: the
-// standard path unless the adapter declares private image import and an
-// admitted pre-baked image is named for this create.
-func SelectImageStrategy(descriptor AdapterDescriptor, admittedImageNamed bool) ImageStrategy {
-	if admittedImageNamed && descriptor.Has(CapabilityPrivateImageImport) {
-		return ImageStrategyPrebaked
+// SelectImageStrategy chooses the catalogue only when no private image is named.
+func SelectImageStrategy(descriptor AdapterDescriptor, privateImageNamed bool) (ImageStrategy, error) {
+	if !privateImageNamed {
+		return ImageStrategyCatalogueFirstBoot, nil
 	}
-	return ImageStrategyCatalogueFirstBoot
+	if err := RequireCapability(descriptor, CapabilityPrivateImageImport); err != nil {
+		return "", err
+	}
+	return ImageStrategyPrebaked, nil
 }
 
 // ErrCapabilityUnavailable is the root of every missing optional capability.
-// It never means the provider is unusable: the standard path still applies.
 var ErrCapabilityUnavailable = errors.New("provider capability unavailable")
 
 // CapabilityUnavailableError names the provider and the missing capability.
@@ -228,8 +228,7 @@ type CapabilityUnavailableError struct {
 }
 
 func (e *CapabilityUnavailableError) Error() string {
-	return fmt.Sprintf("provider %s: optional capability %s is unavailable; managed servers use the standard path (%s)",
-		e.ProviderID, e.Capability, ImageStrategyCatalogueFirstBoot)
+	return fmt.Sprintf("provider %s: optional capability %s is unavailable", e.ProviderID, e.Capability)
 }
 
 func (e *CapabilityUnavailableError) Unwrap() error { return ErrCapabilityUnavailable }

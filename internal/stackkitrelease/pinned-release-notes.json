@@ -1,8 +1,13 @@
 {
   "schemaVersion": "stackkits.release-notes/v1",
-  "version": "v0.62.5",
+  "version": "v0.62.6",
   "changelogUrl": "https://stackkit.cc/changelog",
   "releases": [
+    {
+      "version": "v0.62.6",
+      "date": "2026-12-01",
+      "entries": []
+    },
     {
       "version": "v0.62.5",
       "date": "2026-12-01",
@@ -1601,39 +1606,8 @@
           "text": "scheduled refresh without signed binaries exits 0 with a notice"
         }
       ]
-    },
-    {
-      "version": "v0.57.12",
-      "date": "2026-11-13",
-      "entries": [
-        {
-          "kind": "added",
-          "scope": "appliance",
-          "text": "assemble a mini-PC installer with first-boot pairing"
-        },
-        {
-          "kind": "added",
-          "scope": "home-graph",
-          "text": "publish a private voice routing snapshot on the node"
-        },
-        {
-          "kind": "added",
-          "scope": "install",
-          "text": "install the recommended release, computed from the slot's recorded lanes"
-        },
-        {
-          "kind": "added",
-          "scope": "techstack",
-          "text": "dispatch the Loxone import on the node and return the merged home graph to Cloud"
-        },
-        {
-          "kind": "fixed",
-          "scope": "golden-image",
-          "text": "the bake takes Guard releases, which are published as prereleases"
-        }
-      ]
     }
   ],
   "edition": "public",
-  "releaseIndexSha256": "f70c314fb7ec455b355dd3e6b87e22701fc74b750fc16b9320a85e43867d8a58"
+  "releaseIndexSha256": "3c19a7db40164960b3d25b43c9c93603599c5470f4b3e5a4f34cf363fb51f19c"
 }

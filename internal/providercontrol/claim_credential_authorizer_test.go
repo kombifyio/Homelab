@@ -150,7 +150,8 @@ func TestAdapterImageCapabilityAdmission(t *testing.T) {
 	}{
 		{"import and named image", true, true, ImageStrategyPrebaked},
 		{"import without image", true, false, ImageStrategyCatalogueFirstBoot},
-		{"no import with named image", false, true, ImageStrategyCatalogueFirstBoot},
+		{"no import without image", false, false, ImageStrategyCatalogueFirstBoot},
+		{"no import with named image", false, true, ""},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -158,8 +159,18 @@ func TestAdapterImageCapabilityAdmission(t *testing.T) {
 			if tt.imports {
 				descriptor.Capabilities = []AdapterCapability{CapabilityPrivateImageImport}
 			}
-			if got := SelectImageStrategy(descriptor, tt.named); got != tt.want {
+			got, strategyErr := SelectImageStrategy(descriptor, tt.named)
+			if got != tt.want {
 				t.Fatalf("SelectImageStrategy = %q, want %q", got, tt.want)
+			}
+			if tt.named && !tt.imports {
+				var unavailable *CapabilityUnavailableError
+				if !errors.As(strategyErr, &unavailable) || unavailable.ProviderID != descriptor.ProviderID ||
+					unavailable.Capability != CapabilityPrivateImageImport {
+					t.Fatalf("named image did not return the provider-bound denial: %v", strategyErr)
+				}
+			} else if strategyErr != nil {
+				t.Fatalf("strategy unexpectedly denied: %v", strategyErr)
 			}
 			err := RequireCapability(descriptor, CapabilityPrivateImageImport)
 			if tt.imports {
