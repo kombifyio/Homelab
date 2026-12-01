@@ -35,10 +35,14 @@ const (
 	// ReasonExecutorNotWired is reported until an Executor exists.
 	ReasonExecutorNotWired = "homelab_executor_not_wired"
 	reasonExecutionFailed  = "homelab_execution_failed"
+	// ReasonResetWrongParticipant answers a reset whose scope names another product.
+	ReasonResetWrongParticipant = "datasubject.reset_wrong_participant"
 )
 
 // ErrNothingHeld is returned by an Executor that holds no data for the subject.
 var ErrNothingHeld = errors.New("datasubject: nothing held")
+
+var errWrongParticipant = errors.New("datasubject: reset names another product")
 
 // BlockedError makes the receipt blocked with a stable reason code.
 type BlockedError struct{ Reason string }
@@ -59,6 +63,8 @@ type Outcome struct {
 type Executor interface {
 	Export(ctx context.Context, subjectRef string) (Outcome, error)
 	Erase(ctx context.Context, subjectRef, requestID string) (Outcome, error)
+	// Reset deletes the subject's Homelab content and keeps the account.
+	Reset(ctx context.Context, subjectRef, requestID string) (Outcome, error)
 }
 
 // Config configures the handler.
@@ -114,6 +120,9 @@ func (unwired) Export(context.Context, string) (Outcome, error) {
 func (unwired) Erase(context.Context, string, string) (Outcome, error) {
 	return Outcome{}, BlockedError{Reason: ReasonExecutorNotWired}
 }
+func (unwired) Reset(context.Context, string, string) (Outcome, error) {
+	return Outcome{}, BlockedError{Reason: ReasonExecutorNotWired}
+}
 
 type handler struct{ cfg Config }
 
@@ -145,9 +154,15 @@ func (h *handler) serve(w http.ResponseWriter, r *http.Request) {
 	}
 	ctx, effects := withProcessorEffects(r.Context(), req.RequestID)
 	var out Outcome
-	if req.Kind == contract.KindExport {
+	switch {
+	case req.Kind == contract.KindExport:
 		out, err = h.cfg.Executor.Export(ctx, req.SubjectRef)
-	} else {
+	case req.Kind == contract.KindReset && req.Scope.Product != contract.ProductHomelab:
+		// A reset is delivered only to the product it names; nothing is touched.
+		err = errWrongParticipant
+	case req.Kind == contract.KindReset:
+		out, err = h.cfg.Executor.Reset(ctx, req.SubjectRef, req.RequestID)
+	default:
 		out, err = h.cfg.Executor.Erase(ctx, req.SubjectRef, req.RequestID)
 	}
 	var blocked BlockedError
@@ -161,6 +176,9 @@ func (h *handler) serve(w http.ResponseWriter, r *http.Request) {
 		receipt.State = contract.ReceiptNothingHeld
 	case errors.As(err, &blocked):
 		receipt.State, receipt.ReasonCode = contract.ReceiptBlocked, &blocked.Reason
+	case errors.Is(err, errWrongParticipant):
+		reason := ReasonResetWrongParticipant
+		receipt.State, receipt.ReasonCode = contract.ReceiptFailed, &reason
 	default:
 		reason := reasonExecutionFailed
 		receipt.State, receipt.ReasonCode = contract.ReceiptFailed, &reason
