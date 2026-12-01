@@ -564,11 +564,11 @@
   "configured": true,
   "deliverability_known": true,
   "release": {
-    "tag": "v0.62.6",
-    "version": "0.62.6",
-    "sourceSha": "5f925c89da3f4a49a268687d0cd488005e5476ae",
-    "publicSourceSha": "cb138d5b447bfbf1de5c3040171881c112022e67",
-    "releaseUrl": "https://github.com/kombifyio/StackKits/releases/tag/v0.62.6"
+    "tag": "v0.62.7",
+    "version": "0.62.7",
+    "sourceSha": "07d421ecdbf1b884f8679132be6ad993cc78cd91",
+    "publicSourceSha": "0284174a1c16cd4284ccf43577aaf71f34325b2f",
+    "releaseUrl": "https://github.com/kombifyio/StackKits/releases/tag/v0.62.7"
   },
   "use_cases": [
     {
@@ -2278,130 +2278,26 @@
           ]
         }
       ],
-      "alternatives": [
-        {
-          "configuration": {
-            "settings": [],
-            "secretRefs": [
-              "database-password",
-              "owner-token"
-            ]
-          },
-          "id": "workpaths",
-          "modules": [
-            {
-              "id": "stackkits-workpaths-runtime",
-              "computeProfiles": [
-                "high",
-                "low",
-                "standard"
-              ],
-              "computeProfileFacts": {
-                "high": {
-                  "maturity": "beta",
-                  "executable": true,
-                  "realization": "apply-ready",
-                  "hostFloor": {
-                    "minCpuCores": 2,
-                    "minRamGB": 4,
-                    "minStorageGB": 20
-                  },
-                  "reservation": {
-                    "ramGB": 0.25
-                  },
-                  "provenance": {
-                    "hostFloor": {
-                      "source": "policy",
-                      "ref": "Kombify host floor support policy"
-                    },
-                    "reservation": {
-                      "source": "policy",
-                      "ref": "Kombify reservation policy; declared, not a sum of component limits"
-                    }
-                  }
-                },
-                "low": {
-                  "maturity": "beta",
-                  "executable": true,
-                  "realization": "apply-ready",
-                  "hostFloor": {
-                    "minCpuCores": 2,
-                    "minRamGB": 2,
-                    "minStorageGB": 10
-                  },
-                  "reservation": {
-                    "ramGB": 0.25
-                  },
-                  "provenance": {
-                    "hostFloor": {
-                      "source": "policy",
-                      "ref": "Kombify host floor support policy"
-                    },
-                    "reservation": {
-                      "source": "policy",
-                      "ref": "Kombify reservation policy; declared, not a sum of component limits"
-                    }
-                  }
-                },
-                "standard": {
-                  "maturity": "beta",
-                  "executable": true,
-                  "realization": "apply-ready",
-                  "hostFloor": {
-                    "minCpuCores": 2,
-                    "minRamGB": 4,
-                    "minStorageGB": 20
-                  },
-                  "reservation": {
-                    "ramGB": 0.25
-                  },
-                  "provenance": {
-                    "hostFloor": {
-                      "source": "policy",
-                      "ref": "Kombify host floor support policy"
-                    },
-                    "reservation": {
-                      "source": "policy",
-                      "ref": "Kombify reservation policy; declared, not a sum of component limits"
-                    }
-                  }
-                }
-              }
-            }
-          ]
-        }
-      ],
       "components": [
         {
-          "id": "workpaths",
-          "name": "kombify Autopilot",
+          "id": "ntfy-live",
+          "name": "ntfy live relay",
           "role": "primary",
-          "kind": "application",
-          "maturity": "beta"
+          "kind": "application"
         }
       ],
       "compute_tiers": {
         "high": {
-          "included": true,
-          "moduleSlug": "workpaths",
-          "load": {
-            "residency": "always-on",
-            "baseline": "idle-resident",
-            "burst": "interactive"
-          }
+          "included": false,
+          "reason": "No named measured high capability; standard is not copied as high."
         },
         "low": {
-          "included": true,
-          "moduleSlug": "workpaths",
-          "load": {
-            "residency": "always-on",
-            "baseline": "idle-resident",
-            "burst": "interactive"
-          }
+          "included": false,
+          "reason": "No independently measured low variant."
         },
         "standard": {
           "included": true,
-          "moduleSlug": "workpaths",
+          "moduleSlug": "ntfy-live",
           "load": {
             "residency": "always-on",
             "baseline": "idle-resident",
@@ -2409,13 +2305,10 @@
           }
         }
       },
-      "default_alternative": "workpaths",
-      "deliverable": true,
-      "delivery_status": "beta",
-      "description": "Scheduled and event-driven automations on your own node through kombify Autopilot, a headless engine with a private owner-token API. Runs without a kombify plan.",
+      "deliverable": false,
+      "description": "Explicit live notifications for connected clients on your own node through a private ntfy relay. Runs without a kombify plan.",
       "docs": "/guides/stackkits/use-cases/automation",
       "id": "automation",
-      "maturity": "beta",
       "settings": [
         {
           "id": "backend",
@@ -2426,12 +2319,12 @@
           "help": "Preferred service from this StackKits release.",
           "options": [
             {
-              "id": "workpaths",
-              "name": "kombify Autopilot",
+              "id": "ntfy-live",
+              "name": "ntfy live relay",
               "realization": "install"
             }
           ],
-          "default": "workpaths",
+          "default": "ntfy-live",
           "realization": "recorded"
         },
         {
@@ -2443,16 +2336,8 @@
           "help": "Preferred compute tier included by this StackKits release.",
           "options": [
             {
-              "id": "low",
-              "name": "Low"
-            },
-            {
               "id": "standard",
               "name": "Standard"
-            },
-            {
-              "id": "high",
-              "name": "High"
             }
           ],
           "default": "standard",
