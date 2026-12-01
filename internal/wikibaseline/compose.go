@@ -3,6 +3,7 @@ package wikibaseline
 import (
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"maps"
 	"net/url"
@@ -42,6 +43,8 @@ type Bundle struct {
 }
 
 var (
+	ErrCatalogUnavailable = errors.New("wiki baseline: catalog unavailable")
+
 	placeholder = regexp.MustCompile(`\{\{([a-z][a-z0-9_]*)\}\}`)
 	labelValue  = regexp.MustCompile(`^[\p{L}\p{M}\p{N} ._-]+$`)
 	httpValue   = regexp.MustCompile(`^https?://[a-zA-Z0-9.\[\]:-]+(/[a-zA-Z0-9._~/+-]*)?$`)
@@ -53,14 +56,14 @@ func Compose(config Config) (Bundle, error) {
 		return Bundle{}, fmt.Errorf("wiki baseline catalog: %w", err)
 	}
 	if catalog == nil {
-		return Bundle{}, fmt.Errorf("wiki baseline: catalog unavailable")
+		return Bundle{}, ErrCatalogUnavailable
 	}
 	return catalog.compose(config)
 }
 
 func (catalog *catalog) compose(config Config) (Bundle, error) {
 	kitName, known := catalog.policy.Kits[config.KitID]
-	if !known {
+	if config.KitID != "" && !known {
 		return Bundle{}, fmt.Errorf("wiki baseline: unknown kit")
 	}
 	useCases := make(map[string]string, len(config.UseCases))
@@ -152,9 +155,8 @@ func (catalog *catalog) render(template pageTemplate, packID string, vars map[st
 	page := Page{
 		Slug: template.Slug, Kind: template.Kind, PackID: packID,
 		Title: strings.TrimSpace(replace(template.Title)), Summary: strings.TrimSpace(replace(template.Summary)),
-		BodyMarkdown: strings.NewReplacer("\r\n", "\n", "\r", "\n").Replace(replace(*template.BodyMarkdown)),
+		BodyMarkdown: renderBody(*template.BodyMarkdown, template.OptionalVars, vars, replace),
 	}
-	page.BodyMarkdown = strings.TrimRight(page.BodyMarkdown, "\n") + "\n"
 	for _, value := range []string{page.Title, page.Summary, page.BodyMarkdown} {
 		if strings.TrimSpace(value) == "" || !catalog.safeText(value) || hasDelimiters(value) {
 			return Page{}, fmt.Errorf("wiki baseline: page %s rendered empty or unsafe content", template.Slug)
@@ -162,6 +164,17 @@ func (catalog *catalog) render(template pageTemplate, packID string, vars map[st
 	}
 	page.ContentSHA = digest(page.Slug, page.Kind, page.Title, page.Summary, page.BodyMarkdown)
 	return page, nil
+}
+
+func renderBody(body string, optionalVars []string, vars map[string]string, replace func(string) string) string {
+	body = strings.NewReplacer("\r\n", "\n", "\r", "\n").Replace(body)
+	paragraphs := strings.Split(body, "\n\n")
+	paragraphs = slices.DeleteFunc(paragraphs, func(paragraph string) bool {
+		return slices.ContainsFunc(optionalVars, func(name string) bool {
+			return vars[name] == "" && strings.Contains(paragraph, "{{"+name+"}}")
+		})
+	})
+	return strings.TrimRight(replace(strings.Join(paragraphs, "\n\n")), "\n") + "\n"
 }
 
 func (catalog *catalog) safeValue(name, value string) bool {

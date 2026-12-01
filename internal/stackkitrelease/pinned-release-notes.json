@@ -1,8 +1,40 @@
 {
   "schemaVersion": "stackkits.release-notes/v1",
-  "version": "v0.62.3",
+  "version": "v0.62.5",
   "changelogUrl": "https://stackkit.cc/changelog",
   "releases": [
+    {
+      "version": "v0.62.5",
+      "date": "2026-12-01",
+      "entries": [
+        {
+          "kind": "fixed",
+          "scope": "vault",
+          "text": "open Web Vault through enrolled Hub devices"
+        }
+      ]
+    },
+    {
+      "version": "v0.62.4",
+      "date": "2026-11-30",
+      "entries": [
+        {
+          "kind": "added",
+          "scope": "contracts",
+          "text": "datasubject reset kind scoped to one product"
+        },
+        {
+          "kind": "fixed",
+          "scope": "apply",
+          "text": "increase standaloneComposeApplyBudget to 20m for cold Photos/Trio image pulls"
+        },
+        {
+          "kind": "fixed",
+          "scope": "evidence",
+          "text": "prove the Basement Hub and retain rack journey receipts"
+        }
+      ]
+    },
     {
       "version": "v0.62.3",
       "date": "2026-11-30",
@@ -1600,115 +1632,8 @@
           "text": "the bake takes Guard releases, which are published as prereleases"
         }
       ]
-    },
-    {
-      "version": "v0.57.11",
-      "date": "2026-11-13",
-      "entries": [
-        {
-          "kind": "added",
-          "scope": "golden-image",
-          "text": "bake per kit release on rack-kvm and ship a Proxmox template"
-        },
-        {
-          "kind": "added",
-          "scope": "marketplace",
-          "text": "update Coolify as one application with database and custody rollback ( P4)"
-        }
-      ]
-    },
-    {
-      "version": "v0.57.10",
-      "date": "2026-11-12",
-      "entries": [
-        {
-          "kind": "added",
-          "scope": "decision-receipt",
-          "text": "verify and spend the platform's signed decision receipt against node custody"
-        },
-        {
-          "kind": "added",
-          "scope": "marketplace",
-          "text": "Coolify 4.7.5, least-privilege rolled API token, owner-only Pocket ID sign-in"
-        },
-        {
-          "kind": "added",
-          "scope": "own-application",
-          "text": "a person's own Compose project under sign-in, routing and backup"
-        },
-        {
-          "kind": "added",
-          "scope": "own-app",
-          "text": "published ports without outbound through an ingress-only firewall; restore unit review nits"
-        },
-        {
-          "kind": "added",
-          "scope": "own-app",
-          "text": "Stack it adopts any existing single container as an own application"
-        },
-        {
-          "kind": "added",
-          "scope": "own-app",
-          "text": "start, restart, tag update with rollback and catalog operations for own applications; Stack it row codes"
-        },
-        {
-          "kind": "added",
-          "scope": "techstack",
-          "text": "hand the node the platform's signed decision receipt for destructive operations"
-        },
-        {
-          "kind": "added",
-          "scope": "use-cases",
-          "text": "admit the application release update on a Techstack-managed node under an exact application-release.update capability"
-        },
-        {
-          "kind": "added",
-          "scope": "use-cases",
-          "text": "release override of the entry image for every catalog application"
-        },
-        {
-          "kind": "added",
-          "scope": "use-cases",
-          "text": "update one application to an untested in-track release with --apply and automatic rollback"
-        },
-        {
-          "kind": "added",
-          "scope": "watch",
-          "text": "daily application releases and advisories feed"
-        },
-        {
-          "kind": "added",
-          "scope": "watch",
-          "text": "release notes, paired affected ranges, Docker Hub reuse and repair path"
-        },
-        {
-          "kind": "fixed",
-          "scope": "access",
-          "text": "repair the local application audience round after review"
-        },
-        {
-          "kind": "fixed",
-          "scope": "host-security",
-          "text": "the fail2ban sshd jail loads on Debian 12"
-        },
-        {
-          "kind": "fixed",
-          "scope": "own-app",
-          "text": "outbound own applications come back after a host reboot, fail closed"
-        },
-        {
-          "kind": "fixed",
-          "scope": "slot",
-          "text": "the package-run importer downloads the dash-keyed artifact"
-        },
-        {
-          "kind": "fixed",
-          "scope": "slot",
-          "text": "the public package slot reads the newest published release without gh"
-        }
-      ]
     }
   ],
   "edition": "public",
-  "releaseIndexSha256": "358bc7c3103d3049de62c081051368daddc4594ad79282d0af3d136f2d5f0acd"
+  "releaseIndexSha256": "f70c314fb7ec455b355dd3e6b87e22701fc74b750fc16b9320a85e43867d8a58"
 }

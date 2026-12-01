@@ -17,6 +17,7 @@
 package wikisource
 
 import (
+	"cmp"
 	"net/url"
 	"slices"
 	"sort"
@@ -38,8 +39,8 @@ const (
 	// MaxServers bounds one document; a larger installation reports the
 	// first servers in stable id order and says so in Skipped.
 	MaxServers = 200
-	// MaxServicesPerServer bounds the apps of one server source.
-	MaxServicesPerServer = 24
+	// MaxServicesPerServer bounds the service inventory of one server source.
+	MaxServicesPerServer = 48
 	// MaxReceipts bounds the change receipts of one document, newest first.
 	MaxReceipts = 100
 	// MaxAddresses bounds the addresses listed for one server.
@@ -96,15 +97,20 @@ type Server struct {
 // Service is one app or service projection. Version is the application
 // version when the runtime verified one, else the StackKits release.
 type Service struct {
-	ID         string   `json:"id"`
-	Key        string   `json:"key"`
-	Name       string   `json:"name"`
-	ServerID   string   `json:"serverId"`
-	Version    string   `json:"version,omitempty"`
-	ObservedAt string   `json:"observedAt,omitempty"`
-	Hostnames  []string `json:"hostnames,omitempty"`
-	Ports      []int    `json:"ports,omitempty"`
-	Observed   string   `json:"observedState,omitempty"`
+	ID                string   `json:"id"`
+	Key               string   `json:"key"`
+	Name              string   `json:"name"`
+	ServerID          string   `json:"serverId"`
+	Version           string   `json:"version,omitempty"`
+	ObservedAt        string   `json:"observedAt,omitempty"`
+	Hostnames         []string `json:"hostnames,omitempty"`
+	Ports             []int    `json:"ports,omitempty"`
+	Observed          string   `json:"observedState,omitempty"`
+	WorkloadClass     string   `json:"workloadClass,omitempty"`
+	ServiceRole       string   `json:"serviceRole,omitempty"`
+	ManagementState   string   `json:"managementState,omitempty"`
+	ParentServiceName string   `json:"parentServiceName,omitempty"`
+	DependsOn         []string `json:"dependsOn,omitempty"`
 
 	BaselineUseCase   string `json:"-"`
 	BaselineSelection string `json:"-"`
@@ -358,19 +364,8 @@ func privateNetwork(address string) (string, bool) {
 }
 
 func projectServices(services []Service, serverID string) []Service {
-	sorted := append([]Service(nil), services...)
-	sort.SliceStable(sorted, func(i, j int) bool {
-		left, right := sorted[i], sorted[j]
-		if left.Name != right.Name {
-			return left.Name < right.Name
-		}
-		return left.ID < right.ID
-	})
-	out := make([]Service, 0, len(sorted))
-	for _, service := range sorted {
-		if len(out) >= MaxServicesPerServer {
-			break
-		}
+	out := make([]Service, 0, len(services))
+	for _, service := range services {
 		service.ID = strings.TrimSpace(service.ID)
 		service.Key = strings.TrimSpace(service.Key)
 		service.Name = strings.TrimSpace(service.Name)
@@ -384,6 +379,15 @@ func projectServices(services []Service, serverID string) []Service {
 			continue
 		}
 		out = append(out, service)
+	}
+	slices.SortStableFunc(out, func(left, right Service) int {
+		return cmp.Or(cmp.Compare(workloadPriority(left.WorkloadClass), workloadPriority(right.WorkloadClass)),
+			cmp.Compare(left.Name, right.Name), cmp.Compare(left.ID, right.ID))
+	})
+	out = out[:min(len(out), MaxServicesPerServer)]
+	for index := range out {
+		service := &out[index]
+		service.DependsOn = projectServiceDependencies(service.Name, service.DependsOn)
 	}
 	return out
 }
