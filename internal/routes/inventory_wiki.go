@@ -9,6 +9,7 @@ import (
 
 	"github.com/kombifyio/homelab/internal/wikipush"
 	"github.com/kombifyio/homelab/internal/wikisource"
+	"github.com/kombifyio/homelab/pkg/appcatalog"
 	"github.com/kombifyio/homelab/pkg/controlplane"
 	"github.com/kombifyio/homelab/pkg/guardposture"
 	"github.com/kombifyio/homelab/pkg/httpx"
@@ -261,41 +262,123 @@ func (a *inventoryApplication) wikiServices(ctx context.Context, readScope contr
 		if err != nil {
 			continue
 		}
-		result, err := a.read.ListInventoryServices(ctx, serverScope, server.ID,
-			controlplane.InventoryPageRequest{Limit: wikisource.MaxServicesPerServer})
-		if err != nil {
-			return nil, inventoryStoreError(err)
-		}
-		for _, service := range result.Services {
-			if strings.TrimSpace(service.ServerID) != server.ID {
-				continue
+		var topology []wikiServiceTopology
+		page := controlplane.InventoryPageRequest{Limit: controlplane.MaxInventoryPageSize}
+		for {
+			result, err := a.read.ListInventoryServices(ctx, serverScope, server.ID, page)
+			if err != nil {
+				return nil, inventoryStoreError(err)
 			}
-			projected := wikisource.Service{
-				ID:       safeLabel(service.ID, 256),
-				Key:      safeLabel(service.ServiceKey, 128),
-				Name:     safeLabel(firstNonEmptyString(service.Name, service.ServiceKey, service.ID), 256),
-				ServerID: server.ID,
-				Version:  safeLabel(wikiServiceVersion(service), 96),
-				Observed: safeState(service.ObservedState, monitoringStatusUnknown),
-			}
-			if projected.Name == "" {
-				continue
-			}
-			if service.ObservedAt != nil {
-				projected.ObservedAt = service.ObservedAt.UTC().Format(time.RFC3339)
-			}
-			accessURL := wikiServiceURL(service)
-			if hostname, port := wikisource.LinkShape(accessURL); hostname != "" {
-				projected.Hostnames = append(projected.Hostnames, hostname)
-				if port > 0 {
-					projected.Ports = append(projected.Ports, port)
+			for _, service := range result.Services {
+				if strings.TrimSpace(service.ServerID) != server.ID {
+					continue
+				}
+				if projected := projectWikiService(service, server.ID); projected.service.Name != "" {
+					topology = append(topology, projected)
 				}
 			}
-			projectWikiBaselineService(&projected, service, accessURL)
-			document = append(document, projected)
+			if result.Next == nil || result.Next.IsZero() {
+				break
+			}
+			page.After, page.Watermark = *result.Next, result.Watermark
 		}
+		document = appendWikiServiceTopology(document, topology)
 	}
 	return document, nil
+}
+
+type wikiServiceTopology struct {
+	service      wikisource.Service
+	group        string
+	component    bool
+	dockerBacked bool
+	dockerUnit   string
+}
+
+func projectWikiService(service controlplane.ServiceRuntime, serverID string) wikiServiceTopology {
+	projected := wikisource.Service{
+		ID:              safeLabel(service.ID, 256),
+		Key:             safeLabel(service.ServiceKey, 128),
+		Name:            safeLabel(firstNonEmptyString(service.Name, service.ServiceKey, service.ID), 256),
+		ServerID:        serverID,
+		Version:         safeLabel(wikiServiceVersion(service), 96),
+		Observed:        safeState(service.ObservedState, monitoringStatusUnknown),
+		ManagementState: service.ManagementState,
+	}
+	if service.ObservedAt != nil {
+		projected.ObservedAt = service.ObservedAt.UTC().Format(time.RFC3339)
+	}
+	accessURL := wikiServiceURL(service)
+	if hostname, port := wikisource.LinkShape(accessURL); hostname != "" {
+		projected.Hostnames = []string{hostname}
+		if port > 0 {
+			projected.Ports = []int{port}
+		}
+	}
+	projectWikiBaselineService(&projected, service, accessURL)
+	subject := serviceSubject(service)
+	entry := appcatalog.Match(subject)
+	platform := strings.ToLower(strings.TrimSpace(subject.Platform))
+	key := strings.ToLower(projected.Key)
+	runtimeName := strings.ToLower(firstNonEmptyString(subject.ComposeService, subject.Name, projected.Name))
+	if strings.HasPrefix(key, "systemd/") {
+		runtimeName = strings.TrimPrefix(key, "systemd/")
+	}
+	wikisource.ClassifyService(&projected, wikisource.ServiceEvidence{
+		RuntimeName: runtimeName, SystemdUnit: platform == "systemd" || strings.HasPrefix(key, "systemd/"),
+		HTTPAccess: len(projected.Hostnames) > 0, KnownApplication: entry != nil && !entry.Infra && entry.Category != "database",
+	})
+
+	topology := wikiServiceTopology{service: projected}
+	topology.dockerBacked = platform == "docker" || strings.HasPrefix(key, "docker/") || subject.ComposeProject != "" ||
+		stringFromAnyMap(service.Metadata, "container_id") != ""
+	if !topology.dockerBacked && (runtimeName == "docker.service" || runtimeName == "docker") {
+		topology.dockerUnit = runtimeName
+	}
+	if project := strings.ToLower(strings.TrimSpace(subject.ComposeProject)); project != "" && !appcatalog.IsPlatformProject(project) {
+		topology.group = "compose:" + project
+	} else if app := strings.ToLower(strings.TrimSpace(stringFromAnyMap(service.Metadata, "application_key"))); app != "" && app != appcatalog.SystemKey && !appcatalog.IsPlatformProject(app) {
+		topology.group = "application:" + app
+	}
+	switch stringFromAnyMap(service.Metadata, "role") {
+	case "database", "database-init", "cache", "machine-learning", "worker", "bootstrap":
+		topology.component = true
+	}
+	return topology
+}
+
+func appendWikiServiceTopology(document []wikisource.Service, topology []wikiServiceTopology) []wikisource.Service {
+	parents := make(map[string]string)
+	var docker wikiServiceTopology
+	for _, item := range topology {
+		if item.group != "" && !item.component && item.service.WorkloadClass == wikisource.WorkloadApp {
+			if _, exists := parents[item.group]; exists {
+				parents[item.group] = ""
+			} else {
+				parents[item.group] = item.service.Name
+			}
+		}
+		if item.dockerUnit != "" && (docker.dockerUnit == "" || item.dockerUnit > docker.dockerUnit ||
+			(item.dockerUnit == docker.dockerUnit && item.service.ID < docker.service.ID)) {
+			docker = item
+		}
+	}
+	for _, item := range topology {
+		service := item.service
+		if item.component || service.WorkloadClass != wikisource.WorkloadApp {
+			if parent := parents[item.group]; parent != "" && parent != service.Name {
+				service.ParentServiceName = parent
+				if item.component || service.ServiceRole == wikisource.RoleSystemService {
+					service.ServiceRole = wikisource.RoleAppComponent
+				}
+			}
+		}
+		if item.dockerBacked && docker.service.Name != "" {
+			service.DependsOn = []string{docker.service.Name}
+		}
+		document = append(document, service)
+	}
+	return document
 }
 
 func (a *inventoryApplication) wikiBackups(ctx context.Context, readScope controlplane.InventoryReadScope, views map[string]guardposture.View, now time.Time) ([]wikisource.BackupState, []wikisource.Failure, error) {

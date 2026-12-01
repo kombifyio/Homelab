@@ -2,6 +2,7 @@ package routes
 
 import (
 	"cmp"
+	"errors"
 	"slices"
 	"strings"
 
@@ -15,7 +16,7 @@ import (
 // composeWikiBaselines composes one curated baseline per server, from that
 // server's own kit, name, domain and services, so a Server Office Space never
 // receives another server's guidance. A server without a supported kit gets
-// none; a failed composition leaves that server out and reports the error.
+// core guidance; a failed composition leaves that server out and reports the error.
 func composeWikiBaselines(inventory []controlplane.ServerRuntime, services []wikisource.Service) (map[string]*wikibaseline.Bundle, error) {
 	byServer := make(map[string][]wikisource.Service, len(inventory))
 	for _, service := range services {
@@ -27,7 +28,7 @@ func composeWikiBaselines(inventory []controlplane.ServerRuntime, services []wik
 		if server.ID == "" {
 			continue
 		}
-		bundle, err := composeWikiBaseline([]controlplane.ServerRuntime{server}, byServer[server.ID])
+		bundle, err := composeWikiBaseline(server, byServer[server.ID])
 		if err != nil {
 			failed = err
 			continue
@@ -39,55 +40,46 @@ func composeWikiBaselines(inventory []controlplane.ServerRuntime, services []wik
 	return baselines, failed
 }
 
-func composeWikiBaseline(inventory []controlplane.ServerRuntime, services []wikisource.Service) (*wikibaseline.Bundle, error) {
+func composeWikiBaseline(server controlplane.ServerRuntime, services []wikisource.Service) (*wikibaseline.Bundle, error) {
+	if server.ID == "" || serverregistry.HasDecommissionIntent(serverregistry.LifecycleState(server.LifecycleState)) {
+		return nil, nil
+	}
 	config := wikibaseline.Config{UseCases: map[string]string{}, Vars: map[string]string{}}
-	active := make(map[string]bool, len(inventory))
-	var selected controlplane.ServerRuntime
-	for _, server := range inventory {
-		if server.ID == "" || serverregistry.HasDecommissionIntent(serverregistry.LifecycleState(server.LifecycleState)) {
-			continue
-		}
-		active[server.ID] = true
-		if selected.ID != "" && server.ID >= selected.ID {
-			continue
-		}
-		deployment := safeAnyMap(server.Metadata["deployment"])
-		kitID := strings.ToLower(firstNonEmptyString(stringFromAnyMap(server.Metadata, "stackkit"), stringFromAnyMap(deployment, "stackkit")))
-		if kitID == "" {
-			continue
-		}
+	deployment := safeAnyMap(server.Metadata["deployment"])
+	if kitID := strings.ToLower(firstNonEmptyString(stringFromAnyMap(server.Metadata, "stackkit"), stringFromAnyMap(deployment, "stackkit"))); kitID != "" {
 		supported, err := wikibaseline.SupportedKitID(kitID)
 		if err != nil {
 			return nil, err
 		}
 		if supported {
-			selected, config.KitID = server, kitID
+			config.KitID = kitID
 		}
 	}
-	if config.KitID == "" {
-		return nil, nil
-	}
-	deployment := safeAnyMap(selected.Metadata["deployment"])
-	setWikiBaselineVar(config.Vars, "server_name", firstNonEmptyString(selected.DisplayName, selected.Name))
-	setWikiBaselineVar(config.Vars, "domain", firstNonEmptyString(stringFromAnyMap(selected.Metadata, "domain"), stringFromAnyMap(deployment, "domain")))
+	setWikiBaselineVar(config.Vars, "server_name", firstNonEmptyString(server.DisplayName, server.Name))
+	setWikiBaselineVar(config.Vars, "domain", firstNonEmptyString(stringFromAnyMap(server.Metadata, "domain"), stringFromAnyMap(deployment, "domain")))
 
-	sorted := slices.Clone(services)
-	slices.SortFunc(sorted, func(left, right wikisource.Service) int {
-		return cmp.Or(cmp.Compare(left.ServerID, right.ServerID), cmp.Compare(left.ID, right.ID),
-			cmp.Compare(left.BaselineSelection, right.BaselineSelection), cmp.Compare(left.BaselineOrigin, right.BaselineOrigin))
-	})
-	for _, service := range sorted {
-		if !active[service.ServerID] || service.BaselineUseCase == "" {
-			continue
-		}
-		if prior, exists := config.UseCases[service.BaselineUseCase]; !exists || prior == "" {
-			config.UseCases[service.BaselineUseCase] = service.BaselineSelection
-		}
-		if service.ServerID == selected.ID && config.Vars["service_url"] == "" {
-			setWikiBaselineVar(config.Vars, "service_url", service.BaselineOrigin)
+	if config.KitID != "" {
+		sorted := slices.Clone(services)
+		slices.SortFunc(sorted, func(left, right wikisource.Service) int {
+			return cmp.Or(cmp.Compare(left.ID, right.ID), cmp.Compare(left.BaselineSelection, right.BaselineSelection),
+				cmp.Compare(left.BaselineOrigin, right.BaselineOrigin))
+		})
+		for _, service := range sorted {
+			if service.ServerID != server.ID || service.ManagementState != string(serviceregistry.ManagementManaged) || service.BaselineUseCase == "" {
+				continue
+			}
+			if prior, exists := config.UseCases[service.BaselineUseCase]; !exists || prior == "" {
+				config.UseCases[service.BaselineUseCase] = service.BaselineSelection
+			}
+			if config.Vars["service_url"] == "" {
+				setWikiBaselineVar(config.Vars, "service_url", service.BaselineOrigin)
+			}
 		}
 	}
 	bundle, err := wikibaseline.Compose(config)
+	if errors.Is(err, wikibaseline.ErrCatalogUnavailable) {
+		return nil, nil
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -95,9 +87,6 @@ func composeWikiBaseline(inventory []controlplane.ServerRuntime, services []wiki
 }
 
 func projectWikiBaselineService(projected *wikisource.Service, service controlplane.ServiceRuntime, accessURL string) {
-	if serviceregistry.CanonicalManagementState(service.ManagementState) != serviceregistry.ManagementManaged {
-		return
-	}
 	runtimeIdentity := stringMapFromAny(service.Metadata["runtime_identity"])
 	projected.BaselineUseCase, projected.BaselineSelection = wikibaseline.MatchUseCaseSelection(
 		runtimeIdentity["runtime_ref"], service.ServiceKey, stringFromAnyMap(service.Metadata, "application_key"),
