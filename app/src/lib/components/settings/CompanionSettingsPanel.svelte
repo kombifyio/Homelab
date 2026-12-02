@@ -12,24 +12,14 @@
   import Button from "#lib/components/ui/Button.svelte";
   import Switch from "#lib/components/ui/Switch.svelte";
   import CompanionChordButton from "#lib/components/settings/CompanionChordButton.svelte";
-  import {
-    createCompanionSettingsController,
-    type CompanionSettingsState,
-  } from "#lib/settings/companion/controller.js";
-  import type { CompanionSettingsAdapter } from "#lib/settings/companion/contract.js";
+  import type { CompanionSettingsState } from "#lib/settings/companion/controller.js";
   import { companionSettingsLabels } from "#lib/settings/companion/labels.js";
   import { companionSettingsView } from "#lib/settings/companion/model.js";
+  import { companionSettingsController } from "#lib/settings/companion/shared.svelte.js";
 
-  interface Props {
-    adapter: CompanionSettingsAdapter;
-  }
-
-  let { adapter }: Props = $props();
-
-  // One controller for the tab: it reads and watches while the tab is mounted.
-  // The adapter is fixed for the tab's life (the page creates it once).
-  // svelte-ignore state_referenced_locally
-  const controller = createCompanionSettingsController(adapter);
+  // The document's one controller, shared with the Companion control in the
+  // rail head: it reads and watches while either is mounted.
+  const controller = companionSettingsController();
   let state = $state<CompanionSettingsState | null>(null);
   const current = $derived(state ?? controller.getState());
 

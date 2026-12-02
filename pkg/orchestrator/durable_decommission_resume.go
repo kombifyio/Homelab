@@ -164,8 +164,10 @@ func (o *Orchestrator) RunDueProviderDecommissionRecovery(
 		ctx = o.ctx
 	}
 	cursor := ""
+	const maxIdlePoll = 15 * time.Second
+	delay := durableDecommissionResumePoll
 	run := func() {
-		next, err := o.resumeDueProviderDecommissionTenantPage(ctx, source, cursor)
+		next, found, err := o.resumeDueProviderDecommissionTenantPage(ctx, source, cursor)
 		// Keep keyset progress even when one tenant's durable record is
 		// malformed or temporarily unavailable. A later full sweep will retry
 		// it; pinning the cursor here would starve unrelated tenants forever.
@@ -173,16 +175,22 @@ func (o *Orchestrator) RunDueProviderDecommissionRecovery(
 		if err != nil {
 			o.log.Warn("provider_decommission_wait_recovery_failed", "error", err)
 		}
+		if found || cursor != "" {
+			delay = durableDecommissionResumePoll
+		} else if delay < maxIdlePoll {
+			delay = min(delay*2, maxIdlePoll)
+		}
 	}
 	run()
-	ticker := time.NewTicker(durableDecommissionResumePoll)
-	defer ticker.Stop()
+	timer := time.NewTimer(delay)
+	defer timer.Stop()
 	for {
 		select {
 		case <-ctx.Done():
 			return
-		case <-ticker.C:
+		case <-timer.C:
 			run()
+			timer.Reset(delay)
 		}
 	}
 }
@@ -191,16 +199,16 @@ func (o *Orchestrator) resumeDueProviderDecommissionTenantPage(
 	ctx context.Context,
 	source providercontrol.DueProviderDecommissionTenantSource,
 	cursor string,
-) (string, error) {
+) (string, bool, error) {
 	if o == nil || source == nil {
-		return "", nil
+		return "", false, nil
 	}
 	if ctx == nil {
 		ctx = o.ctx
 	}
 	page, err := source.ListDueProviderDecommissionTenants(ctx, cursor, durableDecommissionTenantBatch)
 	if err != nil {
-		return cursor, fmt.Errorf("list due provider-decommission tenants: %w", err)
+		return cursor, false, fmt.Errorf("list due provider-decommission tenants: %w", err)
 	}
 	seen := make(map[string]struct{}, len(page.TenantIDs))
 	var recoveryErrors []error
@@ -223,7 +231,7 @@ func (o *Orchestrator) resumeDueProviderDecommissionTenantPage(
 			recoveryErrors = append(recoveryErrors, fmt.Errorf("resume tenant %s: %w", tenantID, err))
 		}
 	}
-	return strings.TrimSpace(page.NextCursor), errors.Join(recoveryErrors...)
+	return strings.TrimSpace(page.NextCursor), len(page.TenantIDs) > 0, errors.Join(recoveryErrors...)
 }
 
 func (o *Orchestrator) rehydrateDueProviderDecommissionJob(

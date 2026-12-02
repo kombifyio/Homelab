@@ -16,10 +16,14 @@
    * A small surface on purpose, an agent design (2026-11-23): launcher, conversation, composer.
    * Screens hand it a question through `companion.ask` exactly as they do the kombify Companion.
    */
-  import { onMount, tick } from "svelte";
+  import { tick, untrack } from "svelte";
   import { Cpu, Plus, Send, Square, X } from "@lucide/svelte";
   import { tr } from "#lib/i18n.svelte.js";
-  import { registerCompanion } from "#lib/companion/ask.svelte.js";
+  import {
+    registerCompanion,
+    reportCompanionOpen,
+    type CompanionAsker,
+  } from "#lib/companion/ask.svelte.js";
   import { localAnswer } from "#lib/ai/local-answer.svelte.js";
   import { localAiReasonText, runtimeName } from "#lib/ai/local-ai-names.js";
   import { refreshAiSetup } from "#lib/ai/ai-setup-state.js";
@@ -44,6 +48,13 @@
   // The history a turn carries: the newest turns, within what the shell takes in one message.
   const HISTORY_TURNS = 24;
   const HISTORY_CHARS = 60_000;
+
+  /*
+   * The person's switch for this panel (the Companion control). Off, the panel stays mounted
+   * so its conversation, draft and a turn still running are there when it comes back, but it
+   * is minimised, hidden and inert and takes no question from a screen.
+   */
+  let { enabled = true }: { enabled?: boolean } = $props();
 
   let open = $state(false);
   let turns = $state<Turn[]>([]);
@@ -154,17 +165,33 @@
     }
   }
 
-  onMount(() =>
-    registerCompanion({
-      submit: ({ prompt, freshSession }) => {
-        show(true);
-        void send(prompt, freshSession === true);
-      },
-    }),
-  );
+  const asker: CompanionAsker = {
+    submit: ({ prompt, freshSession }) => {
+      show(true);
+      void send(prompt, freshSession === true);
+    },
+    open: () => show(true),
+    close: () => show(false),
+  };
+
+  // Screens reach the panel only while it is switched on.
+  $effect(() => {
+    if (!enabled) {
+      open = false;
+      return;
+    }
+    return untrack(() => registerCompanion(asker));
+  });
+  // The Companion control in the rail head shows whether the panel is expanded.
+  $effect(() => reportCompanionOpen(asker, open));
 </script>
 
-<div class="local-companion" data-testid="local-companion">
+<div
+  class="local-companion"
+  data-testid="local-companion"
+  hidden={!enabled}
+  inert={!enabled}
+>
   {#if open}
     <section
       class="flex h-[min(36rem,calc(100vh-7rem))] w-[min(24rem,calc(100vw-2rem))] flex-col overflow-hidden rounded-2xl border border-border bg-card text-foreground shadow-2xl"
@@ -335,5 +362,9 @@
     flex-direction: column;
     align-items: flex-end;
     gap: 0.75rem;
+  }
+
+  .local-companion[hidden] {
+    display: none;
   }
 </style>

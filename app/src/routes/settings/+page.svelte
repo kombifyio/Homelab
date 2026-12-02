@@ -25,7 +25,6 @@
   import { hasLocalAiBridge } from "#lib/client/local-ai-bridge.js";
   import { features } from "#lib/stores/features.js";
   import {
-    createCompanionAdapter,
     hasCompanionBridge,
     probeCompanion,
   } from "#lib/client/companion-bridge.js";
@@ -101,7 +100,6 @@
       ((companionProbe === "probing" || companionProbe === "idle") &&
         companionRequested),
   );
-  const companionAdapter = createCompanionAdapter();
   // AI providers: the Windows client only (its shell holds the shared local AI runtimes), behind
   // the flag `local_ai_providers` (off by default).
   const allFeatures = features.allFeatures;
@@ -609,7 +607,7 @@
 
       {:else if activeTab === "companion"}
     {#if companionTab}
-      <CompanionSettingsPanel adapter={companionAdapter} />
+      <CompanionSettingsPanel />
     {/if}
 
       {:else if activeTab === "notifications"}

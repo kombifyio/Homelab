@@ -16,6 +16,7 @@
   import { stackIdentity } from "#lib/stores/stackIdentity.js";
   import HomelabBrandLogo from "#lib/components/HomelabBrandLogo.svelte";
   import GettingStartedPanel from "#lib/components/onboarding/GettingStartedPanel.svelte";
+  import CompanionHeaderControl from "#lib/components/companion/CompanionHeaderControl.svelte";
   import {
     NotificationBell,
     StackIdentityBadge,
@@ -118,25 +119,36 @@
   class={className}
 >
   {#snippet header(rail)}
-    <a
-      href={START_PAGE_HREF}
-      class="flex h-11 w-full items-center {rail.collapsed
-        ? 'justify-center'
-        : 'gap-3'}"
-      onclick={(event) => expandFromBrand(event, rail)}
+    <!-- The Companion control sits beside the brand, or under it in a folded
+         rail. A phone has it in the top bar instead. -->
+    <div
+      class="flex {rail.collapsed
+        ? 'flex-col items-center gap-2'
+        : 'items-center gap-2'}"
     >
-      {#if rail.collapsed}
-        <HomelabBrandLogo
-          collapsed
-          class="h-10 w-10 shrink-0 object-contain"
-        />
-      {:else}
-        <HomelabBrandLogo
-          sizes="214px"
-          class="h-10 w-auto max-w-full object-contain object-left"
-        />
+      <a
+        href={START_PAGE_HREF}
+        class="flex h-11 min-w-0 items-center {rail.collapsed
+          ? 'w-full justify-center'
+          : 'flex-1 gap-3'}"
+        onclick={(event) => expandFromBrand(event, rail)}
+      >
+        {#if rail.collapsed}
+          <HomelabBrandLogo
+            collapsed
+            class="h-10 w-10 shrink-0 object-contain"
+          />
+        {:else}
+          <HomelabBrandLogo
+            sizes="214px"
+            class="h-10 w-auto max-w-full object-contain object-left"
+          />
+        {/if}
+      </a>
+      {#if !phone}
+        <CompanionHeaderControl align="start" />
       {/if}
-    </a>
+    </div>
     {#if $stackIdentity && !rail.collapsed}
       <div class="mt-3">
         <StackIdentityBadge identity={$stackIdentity} />

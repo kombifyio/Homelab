@@ -512,6 +512,8 @@ func (w Worker) Run(ctx context.Context) {
 	if poll <= 0 {
 		poll = 2 * time.Second
 	}
+	maxIdlePoll := max(poll, 15*time.Second)
+	delay := poll
 	timer := time.NewTimer(0)
 	defer timer.Stop()
 	for {
@@ -525,9 +527,13 @@ func (w Worker) Run(ctx context.Context) {
 			w.OnError(err)
 		}
 		if err == nil {
+			delay = poll
 			timer.Reset(0)
 		} else {
-			timer.Reset(poll)
+			timer.Reset(delay)
+			if delay < maxIdlePoll {
+				delay = min(delay*2, maxIdlePoll)
+			}
 		}
 	}
 }

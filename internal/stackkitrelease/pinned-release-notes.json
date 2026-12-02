@@ -1,8 +1,19 @@
 {
   "schemaVersion": "stackkits.release-notes/v1",
-  "version": "v0.62.8",
+  "version": "v0.62.9",
   "changelogUrl": "https://stackkit.cc/changelog",
   "releases": [
+    {
+      "version": "v0.62.9",
+      "date": "2026-12-02",
+      "entries": [
+        {
+          "kind": "added",
+          "scope": "releases",
+          "text": "verifiable signed feed generations, Homelab Sigstore/CAS & enrichment containment"
+        }
+      ]
+    },
     {
       "version": "v0.62.8",
       "date": "2026-12-02",
@@ -1586,34 +1597,8 @@
       "version": "v0.57.16",
       "date": "2026-11-16",
       "entries": []
-    },
-    {
-      "version": "v0.57.15",
-      "date": "2026-11-16",
-      "entries": [
-        {
-          "kind": "added",
-          "scope": "techstack",
-          "text": "Companion AppLink v1 client in Kombify.Client.Shell 0.1.0-alpha.5"
-        },
-        {
-          "kind": "fixed",
-          "scope": "techstack",
-          "text": "enforce Gateway decisions and persist bounded job authority"
-        },
-        {
-          "kind": "fixed",
-          "scope": "techstack",
-          "text": "only a refused grant ends the Connect session; 429, 5xx and network faults keep the refresh token and retry"
-        },
-        {
-          "kind": "fixed",
-          "scope": "techstack",
-          "text": "pin the installers to main's bytes and fail a stale pin before merge"
-        }
-      ]
     }
   ],
   "edition": "public",
-  "releaseIndexSha256": "ec47b7f0a9a4d9cc12639378ff25b07d6a29c02f3a3552719d70c516cd398bb6"
+  "releaseIndexSha256": "d424bb734e303521b6128f36613468d593b9679a949572db8c827429e1d86736"
 }

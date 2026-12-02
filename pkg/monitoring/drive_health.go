@@ -467,7 +467,12 @@ func (s *DriveHealthService) Read(ctx context.Context, tenantID, serverID string
 	if err != nil {
 		return DriveHealthResponse{}, err
 	}
+	updated := false
 	for _, state := range states {
+		if !driveStateNeedsStaleCheck(state, now, s.staleAfter()) {
+			continue
+		}
+		updated = true
 		id := guardtelemetry.Identity{TenantID: tenantID, ServerID: state.ServerID, WorkerID: state.WorkerID}
 		err = s.Store.Update(ctx, id, func(latest *DriveServerState) ([]DriveAlert, error) {
 			var events []DriveAlert
@@ -491,14 +496,32 @@ func (s *DriveHealthService) Read(ctx context.Context, tenantID, serverID string
 			return DriveHealthResponse{}, err
 		}
 	}
-	states, err = s.Store.List(ctx, tenantID, serverID)
+	if updated {
+		states, err = s.Store.List(ctx, tenantID, serverID)
+		if err != nil {
+			return DriveHealthResponse{}, err
+		}
+	}
 	if states == nil {
 		states = []DriveServerState{}
 	}
 	if serverID != "" && len(states) == 0 {
 		states = append(states, DriveServerState{ServerID: serverID, CollectionStatus: "missing", CollectionReason: "no_observation", Drives: []DriveState{}, Alerts: []DriveAlert{}})
 	}
-	return DriveHealthResponse{GeneratedAt: now, Servers: states}, err
+	return DriveHealthResponse{GeneratedAt: now, Servers: states}, nil
+}
+
+func driveStateNeedsStaleCheck(state DriveServerState, now time.Time, staleAfter time.Duration) bool {
+	if now.Sub(state.LastAttemptAt) > staleAfter {
+		return true
+	}
+	for i := range state.Drives {
+		d := &state.Drives[i]
+		if !d.LastAttemptAt.IsZero() && now.Sub(d.LastAttemptAt) > staleAfter && d.ObservationStatus != "disconnected" {
+			return true
+		}
+	}
+	return false
 }
 
 // Run ages evidence and retries durable notification events in tenant scopes.

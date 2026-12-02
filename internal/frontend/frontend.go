@@ -2,12 +2,15 @@ package frontend
 
 import (
 	"bytes"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"io/fs"
 	"net/http"
 	"os"
 	"path"
 	"strings"
+	"sync"
 )
 
 // PublicRuntimeConfigNames are the public browser settings that differ between
@@ -57,18 +60,21 @@ func Handler() (http.Handler, bool) {
 	if !ok {
 		return nil, false
 	}
-	return spaHandler{
+	return &spaHandler{
 		content: content,
 		files:   http.FileServer(http.FS(content)),
+		etags:   make(map[string]string),
 	}, true
 }
 
 type spaHandler struct {
 	content fs.FS
 	files   http.Handler
+	mu      sync.RWMutex
+	etags   map[string]string
 }
 
-func (h spaHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+func (h *spaHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodGet && r.Method != http.MethodHead {
 		http.NotFound(w, r)
 		return
@@ -81,6 +87,18 @@ func (h spaHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if fileExists(h.content, cleanPath) {
+		if strings.HasPrefix(cleanPath, "_app/immutable/") {
+			w.Header().Set("Cache-Control", "public, max-age=31536000, immutable")
+		} else {
+			w.Header().Set("Cache-Control", "no-cache")
+		}
+		if etag := h.etagFor(cleanPath); etag != "" {
+			w.Header().Set("ETag", etag)
+			if ifNoneMatchMatches(r.Header.Get("If-None-Match"), etag) {
+				w.WriteHeader(http.StatusNotModified)
+				return
+			}
+		}
 		h.files.ServeHTTP(w, r)
 		return
 	}
@@ -93,14 +111,62 @@ func (h spaHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	http.NotFound(w, r)
 }
 
-func (h spaHandler) serveIndex(w http.ResponseWriter, r *http.Request) {
+func (h *spaHandler) etagFor(cleanPath string) string {
+	h.mu.RLock()
+	tag, ok := h.etags[cleanPath]
+	h.mu.RUnlock()
+	if ok {
+		return tag
+	}
+	data, err := fs.ReadFile(h.content, cleanPath)
+	if err != nil {
+		return ""
+	}
+	tag = weakETag(data)
+	h.mu.Lock()
+	h.etags[cleanPath] = tag
+	h.mu.Unlock()
+	return tag
+}
+
+func weakETag(data []byte) string {
+	sum := sha256.Sum256(data)
+	return `W/"` + hex.EncodeToString(sum[:16]) + `"`
+}
+
+func ifNoneMatchMatches(header, etag string) bool {
+	header = strings.TrimSpace(header)
+	if header == "" {
+		return false
+	}
+	if header == "*" {
+		return true
+	}
+	want := strings.TrimPrefix(etag, "W/")
+	for _, part := range strings.Split(header, ",") {
+		candidate := strings.TrimPrefix(strings.TrimSpace(part), "W/")
+		if candidate == want {
+			return true
+		}
+	}
+	return false
+}
+
+func (h *spaHandler) serveIndex(w http.ResponseWriter, r *http.Request) {
 	body, err := fs.ReadFile(h.content, "index.html")
 	if err != nil {
 		http.NotFound(w, r)
 		return
 	}
 	body = withPublicRuntimeConfig(body)
+	etag := weakETag(body)
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	w.Header().Set("Cache-Control", "no-cache")
+	w.Header().Set("ETag", etag)
+	if ifNoneMatchMatches(r.Header.Get("If-None-Match"), etag) {
+		w.WriteHeader(http.StatusNotModified)
+		return
+	}
 	if r.Method == http.MethodHead {
 		return
 	}

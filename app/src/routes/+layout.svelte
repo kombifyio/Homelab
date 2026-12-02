@@ -27,10 +27,11 @@
   import CompanionHost from "#lib/components/CompanionHost.svelte";
   import LocalCompanionHost from "#lib/components/LocalCompanionHost.svelte";
   import { localAnswer } from "#lib/ai/local-answer.svelte.js";
+  import CompanionHeaderControl from "#lib/components/companion/CompanionHeaderControl.svelte";
   import {
     companionPanel,
-    startCompanionPanel,
-  } from "#lib/client/companion-panel.svelte.js";
+    companionPanelPlace,
+  } from "#lib/stores/companionPanel.svelte.js";
   import { features, loadFeatures } from "#lib/stores/features.js";
   import { refreshAiSetup, startAiSetup } from "#lib/ai/ai-setup-state.js";
   import { authStore } from "#lib/stores/auth.svelte.js";
@@ -102,6 +103,41 @@
   let authInitialized = $state(false);
   let framed = $state(true);
   let authSyncVersion = 0;
+
+  // The Companion panel belongs to the signed-in owner: another owner gets a fresh mount.
+  const panelOwner = $derived(authStore.cloudUser?.sub ?? null);
+  const panelHere = $derived(
+    authInitialized &&
+      companionPanelPlace({ framed, mode: $deploymentMode.mode }) === "here",
+  );
+  // Mounted from the first time the person's switch is on, then kept while it is
+  // switched off, so the conversation survives; one switched off from the start loads nothing.
+  // That holds per owner and per panel: the local Companion or the kombify one (hosted). A
+  // switch between them while off drops the started one and loads the other only when on.
+  type PanelKind = "local" | "hosted";
+  const panelKind = $derived<PanelKind>(
+    localAnswer.active ? "local" : "hosted",
+  );
+  let panelStarted = $state.raw<{
+    owner: string | null;
+    kind: PanelKind;
+  } | null>(null);
+  $effect(() => {
+    if (!panelHere) panelStarted = null;
+    else if (companionPanel.enabled)
+      panelStarted = { owner: panelOwner, kind: panelKind };
+    else if (
+      panelStarted &&
+      (panelStarted.owner !== panelOwner || panelStarted.kind !== panelKind)
+    )
+      panelStarted = null;
+  });
+  const panelMounted = $derived(
+    panelHere &&
+      (companionPanel.enabled ||
+        (panelStarted?.owner === panelOwner &&
+          panelStarted.kind === panelKind)),
+  );
 
   // The account's AI use needs the signed-in session: read it again at every sign-in and sign-out.
   $effect(() => {
@@ -185,9 +221,6 @@
       initBridge();
     }
     const stopViewContext = initViewContext();
-    // The Windows client hides the in-app Companion while Kubi runs on the desktop and the
-    // person chose one Companion (apps.showCompanion off, AppLink v2 "In-app Companion").
-    const stopCompanionPanel = startCompanionPanel();
     const stopClientUpdate = watchClientUpdate((update) => {
       updateReady = update.state === "ready";
       if (update.state === "updated")
@@ -231,7 +264,6 @@
     window.addEventListener("resize", syncViewport);
     return () => {
       stopViewContext();
-      stopCompanionPanel();
       stopClientUpdate();
       stopAiSetup();
       destroyBridge();
@@ -447,6 +479,12 @@
             </Button>
           </span>
         {/if}
+        <!-- The Companion control; on a wider window it sits in the rail head. -->
+        {#if isMobileViewport}
+          <CompanionHeaderControl
+            class={banner?.title || bannerAction ? "" : "ms-auto"}
+          />
+        {/if}
       </header>
 
       <!-- Sidebar overlay for mobile -->
@@ -606,16 +644,23 @@
   Standalone owns Companion. Inside Cloud the portal already mounts one;
   a second in-iframe launcher is the duplicate the Workbench embed already
   retired (owner report 2026-08-26). `ready.chrome.companion: host`.
-  In the Windows client it also gives way to Kubi on the desktop when the
-  person chose one Companion (`companionPanel.hidden`). When the person chose a local answer
+  The person's own switch for this panel (the Companion control in the rail
+  head) decides whether it shows; the PC Companion's switch does not affect it,
+  so both may run together. It mounts the first time the switch is on; switched
+  off afterwards it stays mounted but minimised, hidden and inert, and takes no
+  question from a screen, so switching it on again finds the conversation and
+  the draft as they were. A sign-out unmounts it; another owner gets a fresh
+  mount. When the person chose a local answer
   (local-ai-runtimes.v1 rule 9, flag `local_ai_providers`), the local Companion answers instead.
 -->
-{#if authInitialized && !framed && authStore.isAuthenticated && $deploymentMode.mode !== "saas-embedded" && !companionPanel.hidden}
-  {#if localAnswer.active}
-    <LocalCompanionHost />
-  {:else}
-    <CompanionHost />
-  {/if}
+{#if panelMounted}
+  {#key panelOwner}
+    {#if localAnswer.active}
+      <LocalCompanionHost enabled={companionPanel.enabled} />
+    {:else}
+      <CompanionHost enabled={companionPanel.enabled} />
+    {/if}
+  {/key}
 {/if}
 
 <!-- Product analytics: no replay, no persistent anonymous identity -->

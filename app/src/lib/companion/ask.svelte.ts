@@ -12,24 +12,57 @@
 /** What a screen needs of a Companion: `CompanionController` of the embed SDK, or the local one. */
 export interface CompanionAsker {
   submit(input: { prompt: string; freshSession?: boolean }): void;
+  /** Expands the panel; the conversation stays. */
+  open?(): void;
+  /** Minimises the panel; the conversation stays. */
+  close?(): void;
 }
 
 // Raw, not a deep proxy: the unregister below compares against the controller
 // it was handed, and a proxy would never equal it. A Companion mounted for a
 // moment before the embedded mode was known then stayed "available" for good.
 let active = $state.raw<CompanionAsker | null>(null);
+let expanded = $state(false);
 
 /** Registers the mounted controller; the returned function unregisters it. */
 export function registerCompanion(controller: CompanionAsker): () => void {
   active = controller;
+  expanded = false;
   return () => {
-    if (active === controller) active = null;
+    if (active === controller) {
+      active = null;
+      expanded = false;
+    }
   };
+}
+
+/** The mounted Companion reports whether its panel is expanded. */
+export function reportCompanionOpen(
+  controller: CompanionAsker,
+  open: boolean,
+): void {
+  if (active === controller) expanded = open;
 }
 
 export const companion = {
   get available() {
     return active !== null;
+  },
+  /** Whether the mounted panel is expanded rather than minimised. */
+  get isOpen() {
+    return active !== null && expanded;
+  },
+  /** Expands or minimises the mounted panel; never switches it on or off. */
+  setOpen(open: boolean): boolean {
+    if (open && active?.open) {
+      active.open();
+      return true;
+    }
+    if (!open && active?.close) {
+      active.close();
+      return true;
+    }
+    return false;
   },
   /** Opens the panel and sends `prompt` as the user's message in a new conversation. */
   ask(prompt: string): boolean {

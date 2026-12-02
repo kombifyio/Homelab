@@ -108,6 +108,7 @@ func (h workerRouteHandlers) nextTypedCommand(e *httpx.Event) error {
 	if h.typedControl == nil {
 		return httpx.Error(e, http.StatusServiceUnavailable, "UNAVAILABLE", "Typed HTTPS agent control is unavailable", nil)
 	}
+	started := time.Now()
 	id := strings.TrimSpace(e.Request.PathValue("id"))
 	var request workerControlRequest
 	if id == "" || json.NewDecoder(e.Request.Body).Decode(&request) != nil {
@@ -120,6 +121,14 @@ func (h workerRouteHandlers) nextTypedCommand(e *httpx.Event) error {
 	if authCtx.Worker != nil && authCtx.Worker.Type == "substrate" {
 		// This endpoint dispatches StackKit commands only. Hypervisors never
 		// become StackKit execution targets, even with a forged capability list.
+		// Hold the poll open up to guardCommandPollTimeout so an idle substrate
+		// Guard does not busy-poll this route every second.
+		timer := time.NewTimer(guardCommandPollTimeout)
+		defer timer.Stop()
+		select {
+		case <-e.Request.Context().Done():
+		case <-timer.C:
+		}
 		e.Response.WriteHeader(http.StatusNoContent)
 		return nil
 	}
@@ -141,8 +150,16 @@ func (h workerRouteHandlers) nextTypedCommand(e *httpx.Event) error {
 		return httpx.Success(e, http.StatusOK, map[string]any{"predecessor_recovery": recovery})
 	}
 	refreshID := h.pendingInventoryRefresh(e.Request.Context(), authCtx)
-	pollCtx, cancel := context.WithTimeout(e.Request.Context(), guardCommandPollTimeout)
-	defer cancel()
+	pollCtx := e.Request.Context()
+	var cancel context.CancelFunc
+	// When an inventory refresh is already pending, poll once immediately
+	// instead of holding open so the Guard receives the refresh without a 10 s delay.
+	if refreshID == "" {
+		if remaining := guardCommandPollTimeout - time.Since(started); remaining > time.Second {
+			pollCtx, cancel = context.WithTimeout(e.Request.Context(), remaining)
+			defer cancel()
+		}
+	}
 	var command *agentpb.StackKitCommand
 	var binding *guardbinding.Binding
 	var found bool

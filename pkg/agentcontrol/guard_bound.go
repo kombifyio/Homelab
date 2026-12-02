@@ -23,7 +23,18 @@ const (
 	reofferAfter = guardcompat.ReofferAfter
 	// maxPollCandidates bounds the queued commands examined in one poll.
 	maxPollCandidates = 16
+	// durableCommandRecheck is how often a waiting durable poll reads the
+	// database again for a command another replica queued; a command queued on
+	// this process wakes it at once.
+	durableCommandRecheck = 5 * time.Second
+	// durablePollCommitHeadroom stops starting another poll pass when too little
+	// time remains before the poll deadline to safely commit a dispatch.
+	durablePollCommitHeadroom = time.Second
 )
+
+func stackKitWakeKey(tenantID, agentID string) string {
+	return "stackkit\x00" + tenantID + "\x00" + agentID
+}
 
 // PollOptions describes one Guard poll.
 type PollOptions struct {
@@ -114,13 +125,56 @@ func (h *Hub) PollBoundForTenant(ctx context.Context, opts PollOptions) (*Offer,
 		opts.KnownCommands = opts.KnownCommands[:guardbinding.MaxKnownCommands]
 	}
 	bound := containsCapability(opts.Capabilities, guardbinding.Capability)
+	key := stackKitWakeKey(opts.TenantID, opts.AgentID)
+	deadline, hasDeadline := ctx.Deadline()
+	first := true
+	for {
+		if !first && hasDeadline && time.Until(deadline) < durablePollCommitHeadroom {
+			return nil, false, nil
+		}
+		first = false
+		h.mu.Lock()
+		wake := h.notifyChannelLocked(key)
+		h.mu.Unlock()
+		offer, err := h.pollBoundWithRetries(ctx, opts, bound)
+		if err != nil {
+			if ctx.Err() != nil && offer == nil {
+				return nil, false, nil
+			}
+			return nil, false, err
+		}
+		if offer != nil {
+			return offer, true, nil
+		}
+		if !hasDeadline {
+			return nil, false, nil
+		}
+		wait := durableCommandRecheck
+		if untilStop := time.Until(deadline) - durablePollCommitHeadroom; untilStop <= 100*time.Millisecond {
+			return nil, false, nil
+		} else if untilStop < wait {
+			wait = untilStop
+		}
+		recheck := time.NewTimer(wait)
+		select {
+		case <-ctx.Done():
+			recheck.Stop()
+			return nil, false, nil
+		case <-wake:
+			recheck.Stop()
+		case <-recheck.C:
+		}
+	}
+}
+
+func (h *Hub) pollBoundWithRetries(ctx context.Context, opts PollOptions, bound bool) (*Offer, error) {
 	for attempt := 0; attempt < 8; attempt++ {
 		offer, retry, err := h.pollBoundOnce(ctx, opts, bound)
 		if err != nil || offer != nil || !retry {
-			return offer, offer != nil, err
+			return offer, err
 		}
 	}
-	return nil, false, nil
+	return nil, nil
 }
 
 func (h *Hub) pollBoundOnce(ctx context.Context, opts PollOptions, bound bool) (*Offer, bool, error) {
