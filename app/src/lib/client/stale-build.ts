@@ -4,11 +4,25 @@
  * "Unable to preload CSS for <url>" (KOMBIFY-HOMELAB-2J) or a module fetch
  * error. Vite announces that failure as `vite:preloadError` before the route
  * throws. The cure is loading the new build, so the app reloads once instead of
- * surfacing the failure; a second failure within a minute is a real outage and
- * stays visible.
+ * surfacing the failure; a failure on the next page load within a minute is a
+ * real outage and stays visible.
+ *
+ * One stale route fires several events in the same page: one per missing CSS
+ * file, then one for the JS import itself. Once this page has scheduled the
+ * reload, every further event is part of the same stale build and is
+ * cancelled too. A cancelled preload resolves the route import to `undefined`,
+ * so the router then fails reading the module; that error and anything else
+ * the page reports while it is being replaced is dropped (`isReloadingForNewBuild`).
  */
 const RELOAD_KEY = "homelab.staleBuildReloadAt";
 const RELOAD_WINDOW_MS = 60_000;
+
+let reloadScheduled = false;
+
+/** Whether this page is being replaced by the new build. */
+export function isReloadingForNewBuild(): boolean {
+  return reloadScheduled;
+}
 
 /** Reloads the page once per minute; returns whether it did. */
 export function reloadForNewBuild(
@@ -16,6 +30,7 @@ export function reloadForNewBuild(
   reload: () => void = () => globalThis.location.reload(),
   now = Date.now(),
 ): boolean {
+  if (reloadScheduled) return true;
   try {
     const last = Number(storage?.getItem(RELOAD_KEY) ?? 0);
     if (Number.isFinite(last) && now - last < RELOAD_WINDOW_MS) return false;
@@ -23,6 +38,7 @@ export function reloadForNewBuild(
   } catch {
     // Storage can be unavailable (private mode); reload once regardless.
   }
+  reloadScheduled = true;
   reload();
   return true;
 }

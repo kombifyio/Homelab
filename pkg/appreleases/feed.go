@@ -5,22 +5,16 @@
 // track, whether the catalog admitted (tested) each one, and the known
 // advisories of the upstream project.
 //
-// The feed is an observation, not a release. Homelab uses it only after
-// the published digest receipt names exactly the bytes it read and only while
-// the feed is younger than MaxFeedAge. Anything else is "not verified", never
-// "up to date" or "no known vulnerabilities".
+// The feed is an observation, not a release. Homelab admits it only with a
+// signed, fresh qualification index and a durable replay watermark.
 package appreleases
 
 import (
 	"bytes"
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
 	"fmt"
-	"io"
 	"net/http"
-	"strings"
 	"sync"
 	"time"
 
@@ -29,14 +23,10 @@ import (
 )
 
 const (
-	// FeedURL is the newest published feed; ReceiptURL names its digest.
-	FeedURL    = "https://assets.kombify.io/stackkits/applications/latest.json"
-	ReceiptURL = "https://assets.kombify.io/stackkits/applications/latest.receipt.json"
+	PointerURL = "https://assets.kombify.io/stackkits/applications/latest-pointer-v1.json"
 
 	// SchemaVersion is the only feed version this reader admits.
 	SchemaVersion = "stackkit.application-releases/v1"
-	// ReceiptSchemaVersion is the only receipt version this reader admits.
-	ReceiptSchemaVersion = "stackkit.application-releases-receipt/v1"
 
 	// MaxFeedAge is how old a feed may be and still count as verified.
 	MaxFeedAge = 48 * time.Hour
@@ -127,56 +117,53 @@ type CVSS struct {
 	Vector string   `json:"vector,omitempty"`
 }
 
-type receipt struct {
-	SchemaVersion string `json:"schemaVersion"`
-	Feed          struct {
-		SHA256 string `json:"sha256"`
-		Size   int    `json:"size"`
-	} `json:"feed"`
-}
-
 // Status is what the reader holds now. A Status that is not Verified carries
 // no applications.
 type Status struct {
-	Verified    bool
-	Reason      string
-	GeneratedAt time.Time
-	FetchedAt   time.Time
-	feed        *Feed
-	index       map[string]int
+	Verified      bool
+	Reason        string
+	GeneratedAt   time.Time
+	FetchedAt     time.Time
+	feed          *Feed
+	index         map[string]int
+	qualification *QualificationIndex
 }
 
 // Reader keeps the feed fresh in the background. It never blocks a caller on
 // the network: the first read starts a fetch and reports feed_pending.
 type Reader struct {
-	client     *http.Client
-	now        func() time.Time
-	feedURL    string
-	receiptURL string
+	client          *http.Client
+	now             func() time.Time
+	feedURL         string
+	watermarks      FeedWatermarkStore
+	verifySignature func(raw, bundle []byte, subjectName string) error
 
-	mu       sync.Mutex
-	loading  bool
-	next     time.Time
-	etag     string
-	body     []byte
-	fetched  time.Time
-	feed     *Feed
-	index    map[string]int
-	failure  string
-	verified bool
+	mu            sync.Mutex
+	loading       bool
+	next          time.Time
+	fetched       time.Time
+	feed          *Feed
+	index         map[string]int
+	qualification *QualificationIndex
+	failure       string
+	verified      bool
 }
 
 // NewReader returns the reader of the published feed. In Full Local it
 // returns nil: the edition sends nothing to the public asset host, so every
 // fact reports feed_disabled.
-func NewReader() *Reader {
+func NewReader(stores ...FeedWatermarkStore) *Reader {
 	if fulllocal.Active() {
 		return nil
 	}
-	return &Reader{
+	reader := &Reader{
 		client: &http.Client{Timeout: requestTimeout, CheckRedirect: sameHostRedirect}, now: func() time.Time { return time.Now().UTC() },
-		feedURL: FeedURL, receiptURL: ReceiptURL, failure: ReasonFeedPending,
+		feedURL: PointerURL, failure: ReasonFeedPending,
 	}
+	if len(stores) > 0 {
+		reader.watermarks = stores[0]
+	}
+	return reader
 }
 
 // Status returns the current feed state and starts a refresh when one is due.
@@ -193,10 +180,10 @@ func (r *Reader) Status() Status {
 	status := Status{Reason: r.failure, FetchedAt: r.fetched}
 	if r.verified && r.feed != nil {
 		status.GeneratedAt = r.feed.GeneratedAt
-		if now.Sub(r.feed.GeneratedAt) > MaxFeedAge {
+		if now.Sub(r.feed.GeneratedAt) > MaxFeedAge || r.qualification == nil || now.Sub(r.qualification.GeneratedAt) > MaxFeedAge {
 			status.Reason = ReasonFeedStale
 		} else {
-			status.Verified, status.Reason, status.feed, status.index = true, "", r.feed, r.index
+			status.Verified, status.Reason, status.feed, status.index, status.qualification = true, "", r.feed, r.index, r.qualification
 		}
 	}
 	r.mu.Unlock()
@@ -212,107 +199,21 @@ func sameHostRedirect(request *http.Request, via []*http.Request) error {
 }
 
 func (r *Reader) refresh() {
-	ctx, cancel := context.WithTimeout(context.Background(), 2*requestTimeout)
+	ctx, cancel := context.WithTimeout(context.Background(), 5*requestTimeout)
 	defer cancel()
-	r.mu.Lock()
-	etag, previous := r.etag, r.body
-	r.mu.Unlock()
-
-	body, nextETag, err := r.fetchFeed(ctx, etag, previous)
-	var (
-		feed   *Feed
-		index  map[string]int
-		reason string
-	)
-	if err != nil {
-		reason = ReasonFeedUnreachable
-	} else if want, receiptErr := r.fetchReceipt(ctx); receiptErr != nil {
-		reason = ReasonFeedUnreachable
-	} else if sum := sha256.Sum256(body); want != "sha256:"+hex.EncodeToString(sum[:]) {
-		// latest.json is replaced before its receipt: a mismatch is either
-		// that short window or a tampered copy, and both stay unverified.
-		reason = ReasonReceiptMismatch
-	} else if feed, index, err = decodeFeed(body); err != nil {
-		reason = ReasonFeedInvalid
-	}
+	feed, index, qualification, err := r.readSignedGeneration(ctx)
 
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.loading = false
 	r.fetched = r.now()
-	if reason != "" {
-		r.failure, r.verified, r.feed, r.index = reason, false, nil, nil
+	if err != nil {
+		r.failure, r.verified, r.feed, r.index, r.qualification = ReasonFeedInvalid, false, nil, nil, nil
 		r.next = r.fetched.Add(failureInterval)
-		if body != nil {
-			r.etag, r.body = nextETag, body
-		}
 		return
 	}
-	r.failure, r.verified, r.feed, r.index = "", true, feed, index
-	r.etag, r.body = nextETag, body
+	r.failure, r.verified, r.feed, r.index, r.qualification = "", true, feed, index, qualification
 	r.next = r.fetched.Add(refreshInterval)
-}
-
-// fetchFeed is a conditional GET: an unchanged feed answers 304 and the held
-// bytes are verified again against the current receipt.
-func (r *Reader) fetchFeed(ctx context.Context, etag string, previous []byte) ([]byte, string, error) {
-	request, err := http.NewRequestWithContext(ctx, http.MethodGet, r.feedURL, nil)
-	if err != nil {
-		return nil, "", err
-	}
-	request.Header.Set("Accept", "application/json")
-	if etag != "" && previous != nil {
-		request.Header.Set("If-None-Match", etag)
-	}
-	response, err := r.client.Do(request)
-	if err != nil {
-		return nil, "", err
-	}
-	defer response.Body.Close()
-	switch response.StatusCode {
-	case http.StatusNotModified:
-		if previous == nil {
-			return nil, "", fmt.Errorf("appreleases: 304 without a held feed")
-		}
-		return previous, etag, nil
-	case http.StatusOK:
-	default:
-		return nil, "", fmt.Errorf("appreleases: feed status %d", response.StatusCode)
-	}
-	body, err := io.ReadAll(io.LimitReader(response.Body, maxFeedBytes+1))
-	if err != nil {
-		return nil, "", err
-	}
-	if len(body) > maxFeedBytes {
-		return nil, "", fmt.Errorf("appreleases: feed exceeds %d bytes", maxFeedBytes)
-	}
-	return body, response.Header.Get("ETag"), nil
-}
-
-func (r *Reader) fetchReceipt(ctx context.Context) (string, error) {
-	request, err := http.NewRequestWithContext(ctx, http.MethodGet, r.receiptURL, nil)
-	if err != nil {
-		return "", err
-	}
-	request.Header.Set("Accept", "application/json")
-	response, err := r.client.Do(request)
-	if err != nil {
-		return "", err
-	}
-	defer response.Body.Close()
-	if response.StatusCode != http.StatusOK {
-		return "", fmt.Errorf("appreleases: receipt status %d", response.StatusCode)
-	}
-	body, err := io.ReadAll(io.LimitReader(response.Body, maxReceiptBytes+1))
-	if err != nil || len(body) > maxReceiptBytes {
-		return "", fmt.Errorf("appreleases: receipt unreadable")
-	}
-	var decoded receipt
-	if err := json.Unmarshal(body, &decoded); err != nil || decoded.SchemaVersion != ReceiptSchemaVersion ||
-		!strings.HasPrefix(decoded.Feed.SHA256, "sha256:") {
-		return "", fmt.Errorf("appreleases: receipt invalid")
-	}
-	return decoded.Feed.SHA256, nil
 }
 
 func decodeFeed(body []byte) (*Feed, map[string]int, error) {

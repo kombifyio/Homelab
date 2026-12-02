@@ -2,6 +2,7 @@ package routes
 
 import (
 	"context"
+	"database/sql"
 	"strings"
 	"sync"
 	"time"
@@ -58,15 +59,34 @@ type applicationReleaseFacts struct {
 }
 
 var (
-	applicationReleasesOnce   sync.Once
+	applicationReleasesMu     sync.RWMutex
 	applicationReleasesReader *appreleases.Reader
 )
+
+func ConfigureApplicationReleases(database *sql.DB) {
+	if database == nil {
+		return
+	}
+	applicationReleasesMu.Lock()
+	defer applicationReleasesMu.Unlock()
+	applicationReleasesReader = appreleases.NewReader(appreleases.PostgresFeedWatermarkStore{DB: database})
+}
 
 // applicationReleases is the process-wide feed reader, created on first use
 // so the edition (Full Local reads no public feed) is already resolved.
 func applicationReleases() appreleases.Status {
-	applicationReleasesOnce.Do(func() { applicationReleasesReader = appreleases.NewReader() })
-	return applicationReleasesReader.Status()
+	applicationReleasesMu.RLock()
+	reader := applicationReleasesReader
+	applicationReleasesMu.RUnlock()
+	if reader == nil {
+		applicationReleasesMu.Lock()
+		if applicationReleasesReader == nil {
+			applicationReleasesReader = appreleases.NewReader()
+		}
+		reader = applicationReleasesReader
+		applicationReleasesMu.Unlock()
+	}
+	return reader.Status()
 }
 
 // applyApplicationReleases adds the feed facts to a managed service's version.
@@ -77,7 +97,18 @@ func applyApplicationReleases(ctx context.Context, version *serviceVersion, serv
 	if version == nil || strings.TrimSpace(image) == "" {
 		return
 	}
-	evaluation := applicationReleases().Evaluate(image, label)
+	qualification := appreleases.QualificationContext{}
+	if server != nil {
+		qualification.Arch = stringFromAnyMap(server.Metadata, "arch")
+		qualification.Kit = stringFromAnyMap(server.Metadata, "kit")
+		qualification.OSPin = stringFromAnyMap(server.Metadata, "os_pin")
+		qualification.GuardVersion = stringFromAnyMap(server.Metadata, "guard_version")
+		qualification.Mode = stringFromAnyMap(server.Metadata, "qualification_mode")
+		if host, ok := server.Metadata["host"].(map[string]any); ok {
+			qualification.Arch = firstNonEmptyString(stringFromAnyMap(host, "arch"), qualification.Arch)
+		}
+	}
+	evaluation := applicationReleases().EvaluateWithQualification(image, label, qualification)
 	if !evaluation.Matched {
 		return
 	}

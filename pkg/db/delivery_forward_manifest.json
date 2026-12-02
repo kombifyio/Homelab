@@ -216,6 +216,10 @@
     {
       "version": "214_failure_telemetry_preferences.additive.sql",
       "sha256": "6adc24692b6c43ac832a61cb55015198a8eadb5533593e2aec451b385c3886e5"
+    },
+    {
+      "version": "215_app_releases_feed_watermarks.additive.sql",
+      "sha256": "1fe94d2c90a255fe24b6935bf14b9858716ef0ba2d9e31f63651674f9b7a0203"
     }
   ],
   "database_target": "core",

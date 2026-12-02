@@ -203,16 +203,19 @@ func verifyEd25519Token(parts []string, kid string, keys map[string]CallerPublic
 	if err != nil {
 		return nil, ErrBadToken
 	}
-	var c Claims
-	if json.Unmarshal(payload, &c) != nil {
-		return nil, ErrBadToken
-	}
-	if err = validateClaims(&c, timeNow()); err != nil {
+	c, roles, err := decodeClaims(payload)
+	if err != nil {
 		return nil, err
+	}
+	if err = validateClaims(c, timeNow()); err != nil {
+		return nil, err
+	}
+	if verifiedRoleAssertion(roles) {
+		return nil, ErrRoleAssertion
 	}
 	// The key, not the claim, names the caller.
 	if !strings.EqualFold(c.Svc, caller.Service) {
 		return nil, ErrKeyServiceMismatch
 	}
-	return &c, nil
+	return c, nil
 }

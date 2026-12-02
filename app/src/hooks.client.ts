@@ -2,7 +2,7 @@ import * as Sentry from "@sentry/sveltekit";
 import { errorBudget } from "@kombiverselabs/observability/error-budget";
 import { loadClientBootstrap } from "#lib/client/bootstrap.js";
 import { installLegacyBrowserSupport } from "#lib/client/legacy-browser.js";
-import { installStaleBuildReload } from "#lib/client/stale-build.js";
+import { installStaleBuildReload, isReloadingForNewBuild } from "#lib/client/stale-build.js";
 import { scrubSentryEvent } from "#lib/observability/sentry-scrub.js";
 
 declare const __SENTRY_RELEASE__: string | undefined;
@@ -38,10 +38,16 @@ export const init = async () => {
     replaysOnErrorSampleRate: 0,
     // OBSERVABILITY-STANDARD §4.1: one event per subject and failure per hour;
     // repeats are counted on the next allowed event. The scrubber runs first.
-    beforeSend: errorBudget({}, (event: any) => scrubSentryEvent(event)),
+    // A page being replaced by the new build reports nothing (stale-build.ts).
+    beforeSend: errorBudget({}, (event: any) =>
+      isReloadingForNewBuild() ? null : scrubSentryEvent(event),
+    ),
   });
 
   Sentry.setTag("service", "kombify-homelab-frontend");
 };
 
-export const handleError = Sentry.handleErrorWithSentry();
+const reportError = Sentry.handleErrorWithSentry();
+
+export const handleError: typeof reportError = (input) =>
+  isReloadingForNewBuild() ? { message: "Loading the new version" } : reportError(input);

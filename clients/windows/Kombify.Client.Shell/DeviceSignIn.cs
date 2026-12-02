@@ -339,6 +339,8 @@ public sealed record DeviceSignInSilentRequest(string RedirectUri, string State)
 public static class DeviceSignInSilentRoute
 {
     public const string CallbackPath = "/oauth/callback";
+    /// <summary>Exclusive request-target length bound; listeners must also allow room for HTTP headers.</summary>
+    public const int MaximumCallbackTargetLength = 32 * 1024;
     public const string HomelabWindows = "homelab-windows";
     public const string PaperworkWindows = "paperwork-windows";
 
@@ -390,13 +392,15 @@ public static class DeviceSignInSilentRoute
     /// <summary>
     /// Reads one request on the loopback listener of <paramref name="port"/>: <c>GET /oauth/callback?...</c>
     /// with the exact <c>Host</c> and <paramref name="expectedState"/>, carrying a ticket, a code or an
-    /// error. Null for anything else.
+    /// error. Request targets must be smaller than 32 KiB: native handoff tickets contain a
+    /// sealed product session and can exceed ordinary authorization-code URL lengths.
+    /// Null for anything else.
     /// </summary>
     public static DeviceSignInCallback? ReadCallback(string requestLine, string? host, int port, string expectedState)
     {
         var expectedHost = "127.0.0.1:" + port.ToString(CultureInfo.InvariantCulture);
         var parts = requestLine.Split(' ', 3);
-        if (parts.Length != 3 || parts[0] != "GET" || host != expectedHost || parts[1].Length >= 2048
+        if (parts.Length != 3 || parts[0] != "GET" || host != expectedHost || parts[1].Length >= MaximumCallbackTargetLength
             || !Uri.TryCreate("http://" + expectedHost + parts[1], UriKind.Absolute, out var callback)
             || callback.AbsolutePath != CallbackPath)
             return null;

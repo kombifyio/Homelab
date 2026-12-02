@@ -1,8 +1,19 @@
 {
   "schemaVersion": "stackkits.release-notes/v1",
-  "version": "v0.62.7",
+  "version": "v0.62.8",
   "changelogUrl": "https://stackkit.cc/changelog",
   "releases": [
+    {
+      "version": "v0.62.8",
+      "date": "2026-12-02",
+      "entries": [
+        {
+          "kind": "fixed",
+          "scope": "os-compat",
+          "text": "dismiss Bitwarden VaultWelcomeDialog and align retention to v0.62.7/v0.62.6"
+        }
+      ]
+    },
     {
       "version": "v0.62.7",
       "date": "2026-12-01",
@@ -1601,13 +1612,8 @@
           "text": "pin the installers to main's bytes and fail a stale pin before merge"
         }
       ]
-    },
-    {
-      "version": "v0.57.14",
-      "date": "2026-11-14",
-      "entries": []
     }
   ],
   "edition": "public",
-  "releaseIndexSha256": "f557f67861e75114aa29e24c8766fe956c434e2117220486657748ee20bec263"
+  "releaseIndexSha256": "ec47b7f0a9a4d9cc12639378ff25b07d6a29c02f3a3552719d70c516cd398bb6"
 }
