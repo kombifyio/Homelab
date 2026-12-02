@@ -78,7 +78,6 @@ func Middleware(cfg Config) func(next http.Handler) http.Handler {
 					OrgID:         obo.OrgID,
 					Email:         obo.Email,
 					EmailVerified: obo.EmailVerified,
-					Roles:         obo.Roles,
 				})
 			}
 

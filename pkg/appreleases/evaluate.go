@@ -91,6 +91,18 @@ type Evaluation struct {
 // against that installed version, not against the catalog pin the feed
 // observed from.
 func (s Status) Evaluate(image, label string) Evaluation {
+	return s.EvaluateWithQualification(image, label, QualificationContext{})
+}
+
+type QualificationContext struct {
+	Arch         string
+	Kit          string
+	OSPin        string
+	GuardVersion string
+	Mode         string
+}
+
+func (s Status) EvaluateWithQualification(image, label string, context QualificationContext) Evaluation {
 	if !s.Verified {
 		return Evaluation{Matched: true, EvidenceStatus: EvidenceNotVerified, ReasonCode: ReasonAdvisoryFeedUnverified}
 	}
@@ -112,7 +124,9 @@ func (s Status) Evaluate(image, label string) Evaluation {
 	out.Installed = installed
 	for _, candidate := range application.Candidates {
 		if order, comparable := appcatalog.CompareVersions(candidate.Version, installed); comparable && order > 0 {
-			out.Newer = append(out.Newer, offerOf(candidate))
+			offer := offerOf(candidate)
+			offer.Tested = s.qualified(application, candidate, image, context)
+			out.Newer = append(out.Newer, offer)
 		}
 	}
 	sort.SliceStable(out.Newer, func(i, j int) bool {
@@ -150,6 +164,51 @@ func (s Status) Evaluate(image, label string) Evaluation {
 	}
 	out.SecurityFix = securityFix(high, out.Newer)
 	return out
+}
+
+func (s Status) qualified(application *Application, candidate Candidate, image string, context QualificationContext) bool {
+	if s.qualification == nil || context.Arch == "" || context.Kit == "" || context.OSPin == "" {
+		return false
+	}
+	oldDigest := appcatalog.ParseImage(image).Digest
+	newDigest := candidate.Platforms["linux/"+context.Arch]
+	if newDigest == "" {
+		newDigest = candidate.Platforms[context.Arch]
+	}
+	if oldDigest == "" || newDigest == "" || candidate.Digest == "" {
+		return false
+	}
+	now := time.Now().UTC()
+	for _, entry := range s.qualification.Entries {
+		if entry.Module != application.Module ||
+			(entry.PlatformArch != context.Arch && entry.PlatformArch != "linux/"+context.Arch) ||
+			entry.Kit != context.Kit || entry.OSPin != context.OSPin ||
+			entry.TargetIndexDigest != candidate.Digest ||
+			entry.OldPlatformManifestDigest != oldDigest ||
+			entry.NewPlatformManifestDigest != newDigest ||
+			!now.Before(entry.ExpiresAt) {
+			continue
+		}
+		switch context.Mode {
+		case "":
+			// Phase 1a Ask me: accept fresh node-arch standard receipt, or an exact guard-matched advanced_guard receipt.
+			if entry.Mode == "standard" {
+				return true
+			}
+			if entry.Mode == "advanced_guard" && context.GuardVersion != "" && entry.GuardVersion == context.GuardVersion {
+				return true
+			}
+		case "standard":
+			if entry.Mode == "standard" {
+				return true
+			}
+		case "advanced_guard":
+			if entry.Mode == "advanced_guard" && context.GuardVersion != "" && entry.GuardVersion == context.GuardVersion {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 func offerOf(candidate Candidate) Offer {

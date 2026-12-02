@@ -2,15 +2,14 @@ package guardrelease
 
 import (
 	"crypto/sha256"
-	_ "embed"
 	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
 	"os"
-	"regexp"
 	"time"
 
+	"github.com/kombifyio/homelab/pkg/sigstoreverify"
 	"github.com/sigstore/sigstore-go/pkg/bundle"
 	"github.com/sigstore/sigstore-go/pkg/fulcio/certificate"
 	"github.com/sigstore/sigstore-go/pkg/root"
@@ -23,13 +22,6 @@ const GitHubOIDCIssuer = "https://token.actions.githubusercontent.com"
 
 // CodeDowngrade is reported for a candidate older than the installed version.
 const CodeDowngrade = "downgrade_refused"
-
-// pinnedTrustedRoot is the Sigstore public-good trusted root the Guard verifies
-// against. It is pinned in the binary so verification needs no network and no
-// trust-on-first-use; a new root ships with a new signed Guard release.
-//
-//go:embed sigstore-trusted-root.json
-var pinnedTrustedRoot []byte
 
 // Identity is the signer a release must come from.
 type Identity struct {
@@ -93,9 +85,7 @@ type Options struct {
 
 // Verifier authenticates manifests and artifacts.
 type Verifier struct {
-	verifier *verify.Verifier
-	identity verify.CertificateIdentity
-	triggers []string
+	verifier *sigstoreverify.Verifier
 	now      func() time.Time
 }
 
@@ -110,33 +100,7 @@ func NewVerifier(opts Options) (*Verifier, error) {
 		}
 		identity = pinned
 	}
-	if identity.Issuer == "" || identity.SANRegexp == "" {
-		return nil, errors.New("a release signer needs an issuer and a subject pattern")
-	}
-	if _, err := regexp.Compile(identity.SANRegexp); err != nil {
-		return nil, fmt.Errorf("release signer subject pattern: %w", err)
-	}
-	material := opts.material
-	if material == nil {
-		rootJSON := opts.TrustedRootJSON
-		if len(rootJSON) == 0 {
-			rootJSON = pinnedTrustedRoot
-		}
-		trusted, err := root.NewTrustedRootFromJSON(rootJSON)
-		if err != nil {
-			return nil, fmt.Errorf("load the pinned Sigstore trusted root: %w", err)
-		}
-		material = trusted
-	}
-	certificateIdentity, err := newCertificateIdentity(identity)
-	if err != nil {
-		return nil, fmt.Errorf("release signer identity: %w", err)
-	}
-	verifierOptions := []verify.VerifierOption{verify.WithTransparencyLog(1), verify.WithObserverTimestamps(1)}
-	if opts.material == nil {
-		verifierOptions = append(verifierOptions, verify.WithSignedCertificateTimestamps(1))
-	}
-	inner, err := verify.NewVerifier(material, verifierOptions...)
+	inner, err := sigstoreverify.New(sigstoreverify.Options{Identity: sigstoreverify.Identity{Issuer: identity.Issuer, SANRegexp: identity.SANRegexp, Extensions: identity.Extensions, BuildTriggers: identity.BuildTriggers}, TrustedRootJSON: opts.TrustedRootJSON, Material: opts.material})
 	if err != nil {
 		return nil, fmt.Errorf("configure the release verifier: %w", err)
 	}
@@ -144,7 +108,7 @@ func NewVerifier(opts Options) (*Verifier, error) {
 	if now == nil {
 		now = func() time.Time { return time.Now().UTC() }
 	}
-	return &Verifier{verifier: inner, identity: certificateIdentity, triggers: append([]string(nil), identity.BuildTriggers...), now: now}, nil
+	return &Verifier{verifier: inner, now: now}, nil
 }
 
 // VerifyManifest authenticates a manifest and checks that it is fresh. The
@@ -267,12 +231,7 @@ func newCertificateIdentity(identity Identity) (verify.CertificateIdentity, erro
 }
 
 func (v *Verifier) verifyEntity(entity verify.SignedEntity, digest []byte) error {
-	policy := verify.NewPolicy(verify.WithArtifactDigest("sha256", digest), verify.WithCertificateIdentity(v.identity))
-	result, err := v.verifier.Verify(entity, policy)
-	if err != nil {
-		return &Denial{CodeSignatureInvalid, "the signature is not valid for this artifact from the pinned release signer"}
-	}
-	if err := v.checkTrigger(result); err != nil {
+	if err := v.verifier.VerifyDigest(entity, digest); err != nil {
 		return &Denial{CodeSignatureInvalid, "the signature is not valid for this artifact from the pinned release signer"}
 	}
 	return nil
@@ -282,16 +241,6 @@ func (v *Verifier) verifyEntity(entity verify.SignedEntity, digest []byte) error
 // the pinned identity permits. The certificate library matches an extension
 // against one exact value, so a set of triggers is checked here, on the
 // certificate the verified signature was made with.
-func (v *Verifier) checkTrigger(result *verify.VerificationResult) error {
-	if len(v.triggers) == 0 {
-		return nil
-	}
-	if result == nil || result.Signature == nil || result.Signature.Certificate == nil {
-		return errors.New("the signature carries no certificate to check the build trigger of")
-	}
-	return checkBuildTrigger(v.triggers, result.Signature.Certificate.BuildTrigger)
-}
-
 func checkBuildTrigger(allowed []string, trigger string) error {
 	for _, candidate := range allowed {
 		if trigger == candidate {

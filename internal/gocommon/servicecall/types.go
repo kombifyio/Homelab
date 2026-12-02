@@ -52,6 +52,7 @@ const clockSkewTolerance = 30 * time.Second
 
 // OnBehalfOf carries end-user context when a service call is made on a
 // user's behalf. Promoted into identity.Identity at the receiving side.
+// Roles are deliberately excluded; service tokens cannot assert user roles.
 type OnBehalfOf struct {
 	Sub   string `json:"sub,omitempty"`
 	OrgID string `json:"org_id,omitempty"`
@@ -59,9 +60,6 @@ type OnBehalfOf struct {
 	// EmailVerified carries the issuer's email_verified assertion; absent means false.
 	EmailVerified bool   `json:"email_verified,omitempty"`
 	Tier          string `json:"tier,omitempty"`
-	// Roles stays so a historical token still decodes. IssueToken refuses a
-	// non-empty list. Verifiers still accept one until the verifier wave.
-	Roles []string `json:"roles,omitempty"`
 }
 
 // Claims are the JWT claims carried in a service-call token.

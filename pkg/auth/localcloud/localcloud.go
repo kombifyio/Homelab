@@ -47,11 +47,16 @@ func Key() ed25519.PublicKey {
 	return ed25519.PublicKey(b)
 }
 
+type ownerClaims struct {
+	servicecall.OnBehalfOf
+	Roles []string `json:"roles,omitempty"`
+}
+
 type Claims struct {
 	jwt.RegisteredClaims
 	Service        string                      `json:"svc"`
 	Scope          string                      `json:"scope"`
-	Owner          *servicecall.OnBehalfOf     `json:"on_behalf_of"`
+	Owner          *ownerClaims                `json:"on_behalf_of"`
 	RequestBinding *servicecall.RequestBinding `json:"request_binding,omitempty"`
 }
 

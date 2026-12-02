@@ -26,8 +26,8 @@ var (
 	ErrLifetimeExceeded      = errors.New("servicecall: token lifetime exceeds maximum")
 	ErrIssuerMismatch        = errors.New("servicecall: iss does not match svc")
 	ErrInvalidRequestBinding = errors.New("servicecall: invalid request binding")
-	// ErrRoleAssertion is returned by IssueToken when on_behalf_of carries any
-	// role list, and by VerifyToken when it carries a non-blank role.
+	// ErrRoleAssertion is returned by token verification when the raw
+	// on_behalf_of.roles claim carries a non-blank role.
 	ErrRoleAssertion = errors.New("servicecall: on_behalf_of role assertion")
 )
 
@@ -70,9 +70,6 @@ func issueToken(cfg Config, target string, obo *OnBehalfOf, requestID string, bi
 	if cfg.SigningKey == nil && cfg.Secret == "" {
 		return "", ErrEmptySecret
 	}
-	if assertedRoles(obo) {
-		return "", ErrRoleAssertion
-	}
 	ttl := cfg.TokenTTL
 	if ttl <= 0 {
 		ttl = DefaultTokenTTL
@@ -108,41 +105,67 @@ func issueToken(cfg Config, target string, obo *OnBehalfOf, requestID string, bi
 // future beyond the clock skew, and iss must be "kombify-" + svc.
 // Does NOT enforce audience or caller policy — that is the middleware's job.
 func VerifyToken(token, primary, next string) (*Claims, error) {
-	c, err := ParseAndVerifySignature(token, primary, next)
+	c, roles, err := parseAndVerifySignature(token, primary, next)
 	if err != nil {
 		return nil, err
 	}
 	if err := validateClaims(c, time.Now()); err != nil {
 		return nil, err
 	}
+	if verifiedRoleAssertion(roles) {
+		return nil, ErrRoleAssertion
+	}
 	return c, nil
 }
 
 // ParseAndVerifySignature validates the JWT signature and decodes the claims
-// without applying the time or issuer policy. It exists for cross-language
+// without applying claim policy. Historical role lists are checked for shape
+// but are not exposed in the decoded identity. It exists for cross-language
 // wire-format checks; authentication paths must use VerifyToken.
 func ParseAndVerifySignature(token, primary, next string) (*Claims, error) {
+	c, _, err := parseAndVerifySignature(token, primary, next)
+	return c, err
+}
+
+func parseAndVerifySignature(token, primary, next string) (*Claims, []string, error) {
 	parts := strings.Split(token, ".")
 	if len(parts) != 3 {
-		return nil, ErrBadToken
+		return nil, nil, ErrBadToken
 	}
 	signingInput := parts[0] + "." + parts[1]
 	sig, err := base64.RawURLEncoding.DecodeString(parts[2])
 	if err != nil {
-		return nil, ErrBadToken
+		return nil, nil, ErrBadToken
 	}
 	if !verifyHMAC(signingInput, sig, primary) && !verifyHMAC(signingInput, sig, next) {
-		return nil, ErrBadSignature
+		return nil, nil, ErrBadSignature
 	}
 	payload, err := base64.RawURLEncoding.DecodeString(parts[1])
 	if err != nil {
-		return nil, ErrBadToken
+		return nil, nil, ErrBadToken
 	}
+	return decodeClaims(payload)
+}
+
+// decodeClaims retains the rejected wire claim outside the public identity
+// type. Both signature algorithms must decode it before applying claim policy.
+func decodeClaims(payload []byte) (*Claims, []string, error) {
 	var c Claims
 	if err := json.Unmarshal(payload, &c); err != nil {
-		return nil, ErrBadToken
+		return nil, nil, ErrBadToken
 	}
-	return &c, nil
+	var wire struct {
+		OBO *struct {
+			Roles []string `json:"roles"`
+		} `json:"on_behalf_of"`
+	}
+	if err := json.Unmarshal(payload, &wire); err != nil {
+		return nil, nil, ErrBadToken
+	}
+	if wire.OBO == nil {
+		return &c, nil, nil
+	}
+	return &c, wire.OBO.Roles, nil
 }
 
 func validateClaims(c *Claims, now time.Time) error {
@@ -164,25 +187,13 @@ func validateClaims(c *Claims, now time.Time) error {
 	if c.Svc == "" || c.Iss != "kombify-"+c.Svc {
 		return ErrIssuerMismatch
 	}
-	if verifiedRoleAssertion(c.OnBehalfOf) {
-		return ErrRoleAssertion
-	}
 	return nil
-}
-
-// assertedRoles reports any role list on the issuer side. Even blank entries
-// would serialize as on_behalf_of.roles, so only an omitted or empty list passes.
-func assertedRoles(obo *OnBehalfOf) bool {
-	return obo != nil && len(obo.Roles) > 0
 }
 
 // verifiedRoleAssertion reports a non-blank role on the verifier side. Blank
 // entries do not count; an omitted or empty list carries no role assertion.
-func verifiedRoleAssertion(obo *OnBehalfOf) bool {
-	if obo == nil {
-		return false
-	}
-	for _, role := range obo.Roles {
+func verifiedRoleAssertion(roles []string) bool {
+	for _, role := range roles {
 		if strings.TrimSpace(role) != "" {
 			return true
 		}

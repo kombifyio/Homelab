@@ -1,16 +1,16 @@
 {
   "schema_version": 1,
   "public_repository": "kombifyio/Homelab",
-  "source_commit": "e14d2803d132d598f15e8deaabbd4161991bbb14",
-  "candidate_digest": "1b91e1b3c2b3f3c94a7c995b026024dced3968d32085407706670d964519067c",
-  "candidate_file_count": 2970,
+  "source_commit": "0f47cb1ca426e225f6df444773100bc3fecf0806",
+  "candidate_digest": "11f72e2647da6103b0fde2a77ea45aba1d9d319d97e26839a489e5a696dffd20",
+  "candidate_file_count": 2979,
   "digest_scope": "sha256 over every exported file except this receipt, in code-unit path order, as path NUL content NUL",
   "projected_go_sources": [
     {
       "destination": "internal/gocommon",
-      "version": "v0.12.0",
-      "sum": "h1:fVEQNpfAZUBRpcUAVQ6e/tsr+52gg8Rb9I4xTafTQ/4=",
-      "commit": "c93b4524b2a1137fbba7a98cb13468c7d07701f0",
+      "version": "v0.12.7",
+      "sum": "h1:ponf48AeWp7PT8OAoRCGHD1QqM8dvdwtIiozrSMKudw=",
+      "commit": "91d6551966f369da8b8e49b852a59270d1b22aaf",
       "packages": [
         "apisurface",
         "apisurface/cli",

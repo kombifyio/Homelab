@@ -260,6 +260,7 @@ var EntitlementKeys = []EntitlementKeyDefinition{
 	{Key: "mcp.customer.connect", Owner: "kombify-Gateway", RiskClass: "none", GrantSource: "account_baseline", Description: "Account baseline for authenticated customer MCP transport admission only; grants no tool, inventory, runtime or spending rights"},
 	{Key: "mcp.github.read", Owner: "kombify-Gateway", RiskClass: "none", GrantSource: "plan", Description: "User-delegated GitHub repository read"},
 	{Key: "mcp.owner.full_access", Owner: "kombify-Gateway", RiskClass: "destructive", GrantSource: "policy", Description: "Owner-only MCP tool subset (feature flag, not a staff role)"},
+	{Key: "mcp.staff.core", Owner: "kombify-Gateway", RiskClass: "none", GrantSource: "staff_baseline", Description: "Staff-only MCP dev-connector bundles for global_admin, admin and developer"},
 	{Key: "paperwork.agent.identity.provision", Owner: "kombify-Paperwork", RiskClass: "external_write", GrantSource: "plan", Description: "Provision an agent mail identity (signed approval per call)"},
 	{Key: "paperwork.agent.identity.read", Owner: "kombify-Paperwork", RiskClass: "none", GrantSource: "plan", Description: "List and inspect the agent mail identities of the account"},
 	{Key: "paperwork.ai.hosted", Owner: "kombify-Paperwork", RiskClass: "cost_bearing", GrantSource: "plan", Description: "Paperwork hosted AI assistance"},
@@ -340,7 +341,6 @@ var RouteRequirements = []RouteRequirement{
 	{Route: "/mcp tool agent-browser.sign_in", Surface: "mcp", RequiresAll: []string{"web.browser.login"}, EnforcedBy: "kombify-Gateway"},
 	{Route: "/mcp tool agent-browser.fill_secret", Surface: "mcp", RequiresAll: []string{"web.browser.login"}, EnforcedBy: "kombify-Gateway"},
 	{Route: "/mcp tool agent-browser.submit", Surface: "mcp", RequiresAll: []string{"web.browser.submit"}, EnforcedBy: "kombify-Gateway"},
-	{Route: "/v1/mcp/opt (owner MCP subset)", Surface: "mcp", RequiresAll: []string{"mcp.owner.full_access"}, EnforcedBy: "kombify-Gateway"},
 }
 
 // ReasonCodeDefinition describes one denial reason code or code family.
@@ -363,6 +363,7 @@ var ReasonCodes = []ReasonCodeDefinition{
 	{Code: "issuer_mismatch", Category: "authentication", Retryable: false, Owner: "kombify-Gateway"},
 	{Code: "audience_mismatch", Category: "authentication", Retryable: false, Owner: "kombify-Gateway"},
 	{Code: "invalid_token", Category: "authentication", Retryable: false, Owner: "kombify-Gateway"},
+	{Code: "session_renewal_required", Category: "authentication", Retryable: true, Owner: "kombify-Gateway"},
 	{Code: "invalid_api_key", Category: "authentication", Retryable: false, Owner: "kombify-Gateway"},
 	{Code: "missing_auth0_configuration", Category: "availability", Retryable: true, Owner: "kombify-Gateway"},
 	{Code: "missing_edge_auth_secret", Category: "availability", Retryable: true, Owner: "kombify-Gateway"},

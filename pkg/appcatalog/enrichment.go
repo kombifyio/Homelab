@@ -1,27 +1,20 @@
 package appcatalog
 
 import (
-	"bytes"
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"net"
-	"net/http"
 	"net/url"
-	"os"
 	"strings"
 	"sync"
 	"time"
 )
 
 const (
-	defaultEnrichCacheTTL    = 24 * time.Hour
-	defaultEnrichCacheMax    = 512
-	defaultEnrichHTTPTimeout = 5 * time.Second
-	maxEnrichResponseBytes   = 256 << 10
-	maxEnrichURLLength       = 512
+	defaultEnrichCacheTTL = 24 * time.Hour
+	defaultEnrichCacheMax = 512
+	maxEnrichURLLength    = 512
 
 	EnrichSourceCatalog  = "catalog"
 	EnrichSourceTinyFish = "tinyfish"
@@ -30,9 +23,6 @@ const (
 	EnrichSourceFallback = "fallback"
 
 	contextDevLogoEndpoint = "https://logos.context.dev/"
-	defaultTinyFishURL     = "https://api.tinyfish.io/v1/search"
-	defaultExaURL          = "https://api.exa.ai/search"
-	defaultParallelURL     = "https://api.parallel.ai/v1beta/search"
 )
 
 // EnrichRequest identifies an application to resolve metadata for.
@@ -134,59 +124,10 @@ func NewEnricher(cfg EnricherConfig) *Enricher {
 	}
 }
 
-func newEnrichHTTPClient() *http.Client {
-	return &http.Client{
-		Timeout: defaultEnrichHTTPTimeout,
-		CheckRedirect: func(*http.Request, []*http.Request) error {
-			return http.ErrUseLastResponse
-		},
-	}
-}
-
-// NewDefaultEnricher builds an Enricher wired from environment variables.
-// When HOMELAB_LOCAL_ONLY or HOMELAB_OFFLINE is truthy (or
-// HOMELAB_ENRICH_CONNECTED is explicitly false), Connected lookups are disabled.
+// NewDefaultEnricher uses the offline catalog until connected enrichment has
+// an admitted egress boundary.
 func NewDefaultEnricher() *Enricher {
-	localOnly := envBool("HOMELAB_LOCAL_ONLY") || envBool("HOMELAB_OFFLINE")
-	if raw := strings.TrimSpace(os.Getenv("HOMELAB_ENRICH_CONNECTED")); raw != "" && !parseTruthy(raw) {
-		localOnly = true
-	}
-	var providers []SearchProvider
-	if !localOnly {
-		httpClient := newEnrichHTTPClient()
-		if key := firstNonEmpty(os.Getenv("HOMELAB_ENRICH_TINYFISH_API_KEY"), os.Getenv("TINYFISH_API_KEY")); key != "" {
-			tinyFishURL := defaultTinyFishURL
-			if rawURL := strings.TrimSpace(os.Getenv("HOMELAB_ENRICH_TINYFISH_URL")); rawURL != "" {
-				if safeURL, err := ValidatePublicHTTPSURL(rawURL); err == nil {
-					tinyFishURL = safeURL
-				}
-			}
-			providers = append(providers, &TinyFishProvider{
-				APIKey:  key,
-				BaseURL: tinyFishURL,
-				Client:  httpClient,
-			})
-		}
-		if key := strings.TrimSpace(os.Getenv("HOMELAB_ENRICH_EXA_API_KEY")); key != "" {
-			providers = append(providers, &ExaProvider{
-				APIKey:  key,
-				BaseURL: defaultExaURL,
-				Client:  httpClient,
-			})
-		}
-		if key := strings.TrimSpace(os.Getenv("HOMELAB_ENRICH_PARALLEL_API_KEY")); key != "" {
-			providers = append(providers, &ParallelProvider{
-				APIKey:  key,
-				BaseURL: defaultParallelURL,
-				Client:  httpClient,
-			})
-		}
-	}
-	return NewEnricher(EnricherConfig{
-		Providers:        providers,
-		LogoLinkClientID: strings.TrimSpace(os.Getenv("HOMELAB_LOGO_LINK_CLIENT_ID")),
-		LocalOnly:        localOnly,
-	})
+	return NewEnricher(EnricherConfig{LocalOnly: true})
 }
 
 // ConnectedEnabled reports whether Connected-mode Tier-1 enrichment is allowed.
@@ -564,195 +505,4 @@ func cloneLogo(l *Logo) *Logo {
 	}
 	copied := *l
 	return &copied
-}
-
-func envBool(name string) bool {
-	return parseTruthy(os.Getenv(name))
-}
-
-func parseTruthy(raw string) bool {
-	switch strings.ToLower(strings.TrimSpace(raw)) {
-	case "1", "true", "yes", "on":
-		return true
-	}
-	return false
-}
-
-// --- Tier-1 SearchProvider adapters ---
-
-// TinyFishProvider queries Kombify's first-party TinyFish search lane.
-type TinyFishProvider struct {
-	APIKey  string
-	BaseURL string
-	Client  *http.Client
-}
-
-func (p *TinyFishProvider) Name() string { return EnrichSourceTinyFish }
-
-func (p *TinyFishProvider) Search(ctx context.Context, query string) ([]SearchResult, error) {
-	if strings.TrimSpace(p.APIKey) == "" {
-		return nil, errors.New("tinyfish api key is not configured")
-	}
-	endpoint := firstNonEmpty(p.BaseURL, defaultTinyFishURL)
-	body, err := json.Marshal(map[string]any{
-		"query":       query,
-		"max_results": 5,
-	})
-	if err != nil {
-		return nil, err
-	}
-	raw, err := doEnrichPOST(ctx, p.Client, endpoint, body, map[string]string{
-		"Authorization": "Bearer " + p.APIKey,
-		"X-API-Key":     p.APIKey,
-	})
-	if err != nil {
-		return nil, err
-	}
-	var payload struct {
-		Results []struct {
-			Title   string `json:"title"`
-			URL     string `json:"url"`
-			Snippet string `json:"snippet"`
-			Text    string `json:"text"`
-		} `json:"results"`
-	}
-	if err := json.Unmarshal(raw, &payload); err != nil {
-		return nil, err
-	}
-	out := make([]SearchResult, 0, len(payload.Results))
-	for _, r := range payload.Results {
-		out = append(out, SearchResult{
-			Title:   r.Title,
-			URL:     r.URL,
-			Snippet: firstNonEmpty(r.Snippet, r.Text),
-		})
-	}
-	return out, nil
-}
-
-// ExaProvider queries the Exa search API (https://api.exa.ai/search).
-type ExaProvider struct {
-	APIKey  string
-	BaseURL string
-	Client  *http.Client
-}
-
-func (p *ExaProvider) Name() string { return EnrichSourceExa }
-
-func (p *ExaProvider) Search(ctx context.Context, query string) ([]SearchResult, error) {
-	if strings.TrimSpace(p.APIKey) == "" {
-		return nil, errors.New("exa api key is not configured")
-	}
-	endpoint := firstNonEmpty(p.BaseURL, defaultExaURL)
-	body, err := json.Marshal(map[string]any{
-		"query":      query,
-		"numResults": 5,
-		"type":       "auto",
-	})
-	if err != nil {
-		return nil, err
-	}
-	raw, err := doEnrichPOST(ctx, p.Client, endpoint, body, map[string]string{
-		"x-api-key": p.APIKey,
-	})
-	if err != nil {
-		return nil, err
-	}
-	var payload struct {
-		Results []struct {
-			Title string `json:"title"`
-			URL   string `json:"url"`
-			Text  string `json:"text"`
-		} `json:"results"`
-	}
-	if err := json.Unmarshal(raw, &payload); err != nil {
-		return nil, err
-	}
-	out := make([]SearchResult, 0, len(payload.Results))
-	for _, r := range payload.Results {
-		out = append(out, SearchResult{
-			Title:   r.Title,
-			URL:     r.URL,
-			Snippet: r.Text,
-		})
-	}
-	return out, nil
-}
-
-// ParallelProvider queries the Parallel search API (https://api.parallel.ai/v1beta/search).
-type ParallelProvider struct {
-	APIKey  string
-	BaseURL string
-	Client  *http.Client
-}
-
-func (p *ParallelProvider) Name() string { return EnrichSourceParallel }
-
-func (p *ParallelProvider) Search(ctx context.Context, query string) ([]SearchResult, error) {
-	if strings.TrimSpace(p.APIKey) == "" {
-		return nil, errors.New("parallel api key is not configured")
-	}
-	endpoint := firstNonEmpty(p.BaseURL, defaultParallelURL)
-	body, err := json.Marshal(map[string]any{
-		"objective":   query,
-		"max_results": 5,
-	})
-	if err != nil {
-		return nil, err
-	}
-	raw, err := doEnrichPOST(ctx, p.Client, endpoint, body, map[string]string{
-		"x-api-key": p.APIKey,
-	})
-	if err != nil {
-		return nil, err
-	}
-	var payload struct {
-		Results []struct {
-			Title    string   `json:"title"`
-			URL      string   `json:"url"`
-			Excerpts []string `json:"excerpts"`
-		} `json:"results"`
-	}
-	if err := json.Unmarshal(raw, &payload); err != nil {
-		return nil, err
-	}
-	out := make([]SearchResult, 0, len(payload.Results))
-	for _, r := range payload.Results {
-		snippet := ""
-		if len(r.Excerpts) > 0 {
-			snippet = r.Excerpts[0]
-		}
-		out = append(out, SearchResult{
-			Title:   r.Title,
-			URL:     r.URL,
-			Snippet: snippet,
-		})
-	}
-	return out, nil
-}
-
-func doEnrichPOST(ctx context.Context, client *http.Client, endpoint string, body []byte, headers map[string]string) ([]byte, error) {
-	if client == nil {
-		client = newEnrichHTTPClient()
-	}
-	reqCtx, cancel := context.WithTimeout(ctx, defaultEnrichHTTPTimeout)
-	defer cancel()
-	req, err := http.NewRequestWithContext(reqCtx, http.MethodPost, endpoint, bytes.NewReader(body))
-	if err != nil {
-		return nil, err
-	}
-	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("Accept", "application/json")
-	for k, v := range headers {
-		req.Header.Set(k, v)
-	}
-	resp, err := client.Do(req)
-	if err != nil {
-		return nil, err
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return nil, fmt.Errorf("enrichment provider returned HTTP %d", resp.StatusCode)
-	}
-	return io.ReadAll(io.LimitReader(resp.Body, maxEnrichResponseBytes))
 }

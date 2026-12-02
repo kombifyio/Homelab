@@ -180,6 +180,9 @@ func registerCoreRoutes(router *httpx.Router, deps routeDeps, managedLeases jobs
 	if deps.v2 != nil {
 		database = deps.v2.db
 	}
+	if database != nil {
+		routes.ConfigureApplicationReleases(database.DB)
+	}
 	healthDeps := coreHealthDependencies(cfg, grpcSrv, database)
 	healthDeps.IONOSSharedPool = registerIONOSSharedPool(router, deps)
 	healthDeps.FlyMachines = registerFlyMachines(router, deps)
