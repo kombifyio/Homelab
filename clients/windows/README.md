@@ -286,16 +286,30 @@ installer carries one.
   the native dialog, and a folder is written only when it is the one just picked
   or one the Companion itself reported. Only a link of the latest snapshot opens
   in the system browser.
-- **In-app Companion** (workspace AppLink v2 "In-app Companion"). The tab shows
-  "Also show the Companion in the app while Kubi runs on the desktop"
-  (`apps.showCompanion`, default on, one value in the Companion for every kombify
-  app on this PC). The window runs one `CompanionSettingsWatcher` from its start
-  to its close; `panel.v1` tells the current document whether to hide its
-  Companion panel, at once and again under the same request id at every change.
-  It is hidden only while the Companion runs switched on, Kubi is shown and that
-  value is off; the layout (`companion-panel.svelte.ts`) then leaves
-  `CompanionHost` out and brings it back when Kubi stops or the value goes on,
-  without a restart. The browser and the hosted web app never hide it.
+- **In-app Companion** (workspace AppLink v2 "In-app Companion"). The Homelab
+  panel has its own switch in the Companion control of the rail head (top bar on
+  a phone): a preference kept on this device for this app's origin and browser
+  profile, per signed-in owner (`app/src/lib/stores/companionPanel.svelte.ts`,
+  default on), in the client, the browser and the hosted web app alike. The
+  switch does not change where the panel may render: framed in the Cloud portal
+  or in embedded mode the host shows its own Companion and Homelab mounts none,
+  whatever the switch says. Switched off, a panel that has started stays
+  mounted but minimised, hidden and inert, and takes no question from a screen;
+  switched on again it shows the same conversation and unsent draft, local or
+  kombify, because the page and the kombify Companion's frame were never
+  replaced. Nothing of it is written to storage; a reload, a sign-out or a
+  change between local and kombify answers ends it, and a panel that never
+  started loads nothing until it is switched on. The same
+  control's second switch is the Companion's `enabled` value, written through
+  this bridge like the tab's row, and only when the person switches it; both
+  can be on at once. The control reads and watches through the same controller
+  as the tab, so its read is one of the reads the carried-installer upgrade
+  below can answer; it starts no install of its own. The tab shows no
+  `apps.showCompanion` row: no current kombify app's in-app panel follows it
+  (Homelab and Paperwork have their own switch, the Workbench has no panel).
+  The Companion still holds and reports the value, and the window still runs
+  one `CompanionSettingsWatcher` from its start to its close and answers
+  `panel.v1`, which the page no longer asks.
 - **Carried installer.** No Companion version is typed and no digest is written in
   source: the client follows the Companion's releases. A new release reaches the
   next release slot by itself: kombify-AI-Platform's `companion-desktop-msi.yml`

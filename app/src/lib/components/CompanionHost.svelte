@@ -22,7 +22,7 @@
    * entitles against the real user. Probing production returned 401 on every
    * Companion route.
    */
-  import { onMount } from "svelte";
+  import { onMount, untrack } from "svelte";
   import {
     mountCompanion,
     type CompanionController,
@@ -36,7 +36,10 @@
     resolveCompanionFinish,
   } from "#lib/companion/options.js";
   import { companionStackIdentityFromAccount } from "#lib/companion/stack-identity.js";
-  import { registerCompanion } from "#lib/companion/ask.svelte.js";
+  import {
+    registerCompanion,
+    reportCompanionOpen,
+  } from "#lib/companion/ask.svelte.js";
   import { getGatewayToken } from "#lib/auth/gateway-auth.js";
   import {
     stackIdentity,
@@ -56,14 +59,40 @@
   } from "#lib/stores/viewContext.svelte.js";
 
   let {
+    enabled = true,
     onOpenChange,
     onLayoutChange,
   }: {
+    /**
+     * The person's switch for this panel (the Companion control). Off, the SDK's
+     * launcher and frame stay mounted inside the hidden, inert anchor below, so the
+     * conversation and an unsent draft are there when it comes back; the panel is
+     * minimised, takes no question from a screen and claims no room beside the page.
+     */
+    enabled?: boolean;
     onOpenChange?: (open: boolean) => void;
     onLayoutChange?: (layout: Exclude<CompanionLayout, "inline">) => void;
   } = $props();
 
   let mount = $state<HTMLDivElement | null>(null);
+  let controller = $state.raw<CompanionController | null>(null);
+  // The last open state the SDK reported, for the Companion control.
+  let lastOpen = false;
+
+  // Screens and the Companion control reach the panel only while it is switched on.
+  $effect(() => {
+    const current = controller;
+    if (!current || !enabled) return;
+    return untrack(() => {
+      const unregister = registerCompanion(current);
+      reportCompanionOpen(current, lastOpen);
+      return unregister;
+    });
+  });
+  $effect(() => {
+    const current = controller;
+    if (current && !enabled) untrack(() => current.close());
+  });
 
   /* Read the appearance the theme store already resolved onto the document
    * rather than resolving it a second time: two resolutions can disagree, and
@@ -85,7 +114,7 @@
     // Initial context covers a synchronous open notification during mount.
     let syncContext = (_view = currentViewContext()) => {};
 
-    const controller: CompanionController = mountCompanion(mount, {
+    const mounted: CompanionController = mountCompanion(mount, {
       ...companionMountOptions({
         getToken: getGatewayToken,
         appearance: currentAppearance(),
@@ -103,17 +132,26 @@
       initialContext: pageContext(),
       onOpenChange: (open) => {
         if (open) {
+          // Switched off, the panel stays minimised whatever asks it to open.
+          if (!enabled) {
+            queueMicrotask(() => mounted.close());
+            return;
+          }
           syncContext();
           // The AI setup may have changed since the last read; the panel gets it before the next turn.
           void refreshAiSetup();
         }
+        // Reported to the Companion control once registered (`reportCompanionOpen` ignores
+        // a controller that is not); a notification during mount is kept for then.
+        lastOpen = open;
+        if (controller) reportCompanionOpen(controller, open);
         onOpenChange?.(open);
       },
       onLayoutChange: (layout) => onLayoutChange?.(layout),
     });
     syncContext = (view = currentViewContext()) => {
       const context = pageContext(view);
-      controller.setContext(context, context.page?.title);
+      mounted.setContext(context, context.page?.title);
     };
     const unsubscribeContext = subscribeViewContext(syncContext);
     const unsubscribeAiSetup = subscribeAiSetup(() => syncContext());
@@ -121,10 +159,10 @@
     const syncStackIdentity = (identity: StackIdentity | null) => {
       const launcherIdentity = companionStackIdentityFromAccount(identity);
       if (
-        "setStackIdentity" in controller &&
-        typeof controller.setStackIdentity === "function"
+        "setStackIdentity" in mounted &&
+        typeof mounted.setStackIdentity === "function"
       ) {
-        controller.setStackIdentity(launcherIdentity);
+        mounted.setStackIdentity(launcherIdentity);
       }
     };
 
@@ -132,18 +170,19 @@
      * the panel without replacing the iframe, because replacing it would
      * discard the conversation in progress. */
     const unsubscribeTheme = theme.subscribe(() => {
-      controller.setTheme(currentAppearance());
+      mounted.setTheme(currentAppearance());
     });
     const unsubscribeFinish = theme.finish.subscribe(() => {
-      controller.setDesign({ finish: currentFinish() });
+      mounted.setDesign({ finish: currentFinish() });
     });
     const unsubscribeIdentity = stackIdentity.subscribe(syncStackIdentity);
-    const unregisterCompanion = registerCompanion(controller);
+    // Registered with screens by the effect above while the switch is on.
+    controller = mounted;
 
     /* The app's own "close transient panels" signal — the same one the nav
      * flyouts and the notification bell answer. A floating Companion is a
      * transient panel like any other. */
-    const closeOnDismiss = () => controller.close();
+    const closeOnDismiss = () => mounted.close();
     window.addEventListener(TRANSIENT_PANEL_DISMISS_EVENT, closeOnDismiss);
 
     return () => {
@@ -152,9 +191,9 @@
       unsubscribeIdentity();
       unsubscribeContext();
       unsubscribeAiSetup();
-      unregisterCompanion();
+      controller = null;
       window.removeEventListener(TRANSIENT_PANEL_DISMISS_EVENT, closeOnDismiss);
-      controller.destroy();
+      mounted.destroy();
     };
   });
 </script>
@@ -170,6 +209,8 @@
   bind:this={mount}
   class="companion-mount"
   data-testid="companion-mount"
+  hidden={!enabled}
+  inert={!enabled}
 ></div>
 
 <style>
@@ -180,6 +221,12 @@
     height: 0;
     overflow: visible;
     z-index: 60;
+  }
+
+  /* Switched off: the SDK's launcher and frame live inside this anchor, so they
+   * are hidden with it while the frame keeps its document. */
+  .companion-mount[hidden] {
+    display: none;
   }
 
   /*
@@ -199,6 +246,11 @@
   :global(main) {
     padding-inline-end: var(--kombify-companion-dock-inline-size, 0px);
     transition: padding-inline-end 180ms ease;
+  }
+
+  /* A switched-off panel claims no room, even a docked rail the SDK still counts. */
+  :global(:root:has(.companion-mount[hidden]) main) {
+    padding-inline-end: 0px;
   }
 
   @media (prefers-reduced-motion: reduce) {

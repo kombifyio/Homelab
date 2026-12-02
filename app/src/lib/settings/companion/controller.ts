@@ -65,6 +65,8 @@ function valueOf(
   snapshot: CompanionSettingsSnapshot | null,
   key: string,
 ): CompanionSettingWrite | undefined {
+  // `enabled` is a top-level fact of the snapshot, not one of its values.
+  if (key === "enabled") return snapshot?.enabled;
   return snapshot?.values.find((entry) => entry.key === key)?.value;
 }
 

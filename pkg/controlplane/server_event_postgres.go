@@ -319,32 +319,40 @@ func insertServerTransitionTx(ctx context.Context, tx *sql.Tx, transition Server
 }
 
 // insertServerInventoryTx stores the snapshot of a new inventory revision, or
-// with replace refreshes the snapshot of the unchanged revision.
+// with replace refreshes the snapshot of the unchanged revision without
+// pulling the full inventory JSON back over the wire.
 func insertServerInventoryTx(ctx context.Context, tx *sql.Tx, snapshot ServerInventorySnapshot, replace bool) (*ServerInventorySnapshot, error) {
 	inventoryJSON, err := marshalObject(snapshot.Inventory)
 	if err != nil {
 		return nil, err
 	}
+	stored := snapshot
+	stored.Inventory = cloneMap(snapshot.Inventory)
 	if replace {
-		refreshed, refreshErr := scanServerInventory(tx.QueryRowContext(ctx, `
+		refreshErr := tx.QueryRowContext(ctx, `
 			UPDATE server_inventory_snapshots
-			SET source = $4, observed_at = $5, inventory_json = $6::jsonb
+			SET source = $4, observed_at = $5,
+			    inventory_json = CASE WHEN inventory_json = $6::jsonb THEN inventory_json ELSE $6::jsonb END
 			WHERE tenant_id = $1 AND server_id = $2 AND revision = $3
-			RETURNING id, tenant_id, server_id, revision, source, observed_at,
-				inventory_json::text, created_at
+			RETURNING id, created_at
 		`, snapshot.TenantID, snapshot.ServerID, snapshot.Revision, snapshot.Source,
-			snapshot.ObservedAt, inventoryJSON))
+			snapshot.ObservedAt, inventoryJSON).Scan(&stored.ID, &stored.CreatedAt)
 		// A revision without a stored snapshot gets one.
 		if !errors.Is(refreshErr, sql.ErrNoRows) {
-			return refreshed, refreshErr
+			if refreshErr != nil {
+				return nil, refreshErr
+			}
+			return &stored, nil
 		}
 	}
-	return scanServerInventory(tx.QueryRowContext(ctx, `
+	if err := tx.QueryRowContext(ctx, `
 		INSERT INTO server_inventory_snapshots (
 			tenant_id, server_id, revision, source, observed_at, inventory_json
 		) VALUES ($1, $2, $3, $4, $5, $6::jsonb)
-		RETURNING id, tenant_id, server_id, revision, source, observed_at,
-			inventory_json::text, created_at
+		RETURNING id, created_at
 	`, snapshot.TenantID, snapshot.ServerID, snapshot.Revision, snapshot.Source,
-		snapshot.ObservedAt, inventoryJSON))
+		snapshot.ObservedAt, inventoryJSON).Scan(&stored.ID, &stored.CreatedAt); err != nil {
+		return nil, err
+	}
+	return &stored, nil
 }

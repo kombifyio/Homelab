@@ -16,6 +16,9 @@
  *   drawn until a label names it; the same holds for an enum value it has
  *   not named, and for a row whose own value has no name.
  * - Unavailable: dimmed, with the reason for assistive technology only.
+ * - `apps.showCompanion` is left out on purpose: no current kombify app's
+ *   in-app panel follows it (Homelab and Paperwork have their own switch,
+ *   the Workbench has no panel). The Companion keeps the value.
  */
 import type {
   CompanionSettingsRefusal,
@@ -97,12 +100,7 @@ const CHORD_GROUP: Readonly<Record<string, CompanionGroupId>> = {
 
 function groupOf(key: string): CompanionGroupId | null {
   if (key === "startWithWindows") return "companion";
-  if (
-    key === "showKubi" ||
-    key === "apps.showCompanion" ||
-    key === "voiceAnimation"
-  )
-    return "kubi";
+  if (key === "showKubi" || key === "voiceAnimation") return "kubi";
   if (
     key === "dictation.shortcut" ||
     key === "dictation.behavior" ||
@@ -128,8 +126,6 @@ function labelOf(key: string, l: CompanionSettingsLabels): string | undefined {
       return l.rows.startWithWindows;
     case "showKubi":
       return l.rows.showKubi;
-    case "apps.showCompanion":
-      return l.rows.appsShowCompanion;
     case "voiceAnimation":
       return l.rows.voiceAnimation;
     case "dictation.shortcut":

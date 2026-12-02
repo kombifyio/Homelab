@@ -14,9 +14,10 @@ import (
 )
 
 const (
-	durableProviderProvisionResumeBatch   = 50
-	durableProviderProvisionRecoveryBatch = 32
-	durableProviderProvisionRecoveryPoll  = time.Second
+	durableProviderProvisionResumeBatch      = 50
+	durableProviderProvisionRecoveryBatch    = 32
+	durableProviderProvisionRecoveryPoll     = time.Second
+	durableProviderProvisionRecoveryIdlePoll = 15 * time.Second
 
 	// durableGuardWaitRecoveryPoll paces the orphaned Guard-wait pass. The
 	// provider-operation index only carries provider waits, so a Guard wait is
@@ -96,11 +97,17 @@ func (o *Orchestrator) RunProviderProvisionRecovery(
 		ctx = o.ctx
 	}
 	cursor := ""
+	delay := durableProviderProvisionRecoveryPoll
 	run := func() {
-		next, err := o.resumeProviderProvisionWaitPage(ctx, source, cursor)
+		next, found, err := o.resumeProviderProvisionWaitPage(ctx, source, cursor)
 		cursor = next
 		if err != nil {
 			o.log.Warn("provider_provision_wait_recovery_failed", "error", err)
+		}
+		if found || cursor != "" {
+			delay = durableProviderProvisionRecoveryPoll
+		} else if delay < durableProviderProvisionRecoveryIdlePoll {
+			delay = min(delay*2, durableProviderProvisionRecoveryIdlePoll)
 		}
 	}
 	runGuard := func() {
@@ -110,16 +117,17 @@ func (o *Orchestrator) RunProviderProvisionRecovery(
 	}
 	run()
 	runGuard()
-	ticker := time.NewTicker(durableProviderProvisionRecoveryPoll)
-	defer ticker.Stop()
+	timer := time.NewTimer(delay)
+	defer timer.Stop()
 	guardTicker := time.NewTicker(durableGuardWaitRecoveryPoll)
 	defer guardTicker.Stop()
 	for {
 		select {
 		case <-ctx.Done():
 			return
-		case <-ticker.C:
+		case <-timer.C:
 			run()
+			timer.Reset(delay)
 		case <-guardTicker.C:
 			runGuard()
 		}
@@ -191,16 +199,16 @@ func (o *Orchestrator) resumeProviderProvisionWaitPage(
 	ctx context.Context,
 	source providercontrol.ProviderProvisionWaitSource,
 	cursor string,
-) (string, error) {
+) (string, bool, error) {
 	if o == nil || source == nil {
-		return "", nil
+		return "", false, nil
 	}
 	if ctx == nil {
 		ctx = o.ctx
 	}
 	page, err := source.ListProviderProvisionWaits(ctx, cursor, durableProviderProvisionRecoveryBatch)
 	if err != nil {
-		return cursor, fmt.Errorf("list provider-provision wait references: %w", err)
+		return cursor, false, fmt.Errorf("list provider-provision wait references: %w", err)
 	}
 	seen := make(map[string]struct{}, len(page.Operations))
 	var recoveryErrors []error
@@ -225,7 +233,7 @@ func (o *Orchestrator) resumeProviderProvisionWaitPage(
 			recoveryErrors = append(recoveryErrors, fmt.Errorf("rehydrate provider-provision wait %s/%s: %w", operation.TenantID, operation.OperationID, err))
 		}
 	}
-	return strings.TrimSpace(page.NextCursor), errors.Join(recoveryErrors...)
+	return strings.TrimSpace(page.NextCursor), len(page.Operations) > 0, errors.Join(recoveryErrors...)
 }
 
 func isProviderProvisionWaitCandidate(job controlplane.Job, tenantID, operationID string) bool {

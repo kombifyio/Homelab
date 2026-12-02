@@ -289,6 +289,10 @@ export function createCompanionAdapter(): CompanionSettingsAdapter {
  * answers at once and again under the same request id at every change. `hidden` is true only while
  * Kubi runs on the desktop and the person switched `apps.showCompanion` off. A browser and the
  * hosted web app have no bridge and never hide the panel. Returns the stop function.
+ *
+ * No current renderer consumes this hint: the Homelab panel follows only its own switch in the
+ * Companion control (`companionPanel.svelte.ts`), so nothing calls this and the page no longer asks
+ * `panel`. The shell still answers it.
  */
 export function watchCompanionPanel(
   changed: (hidden: boolean) => void,

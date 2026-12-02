@@ -19,7 +19,7 @@ const (
 	revocationPageSize   = 100
 
 	defaultPassInterval   = 15 * time.Second
-	defaultRevocationPoll = 5 * time.Second
+	defaultRevocationPoll = 30 * time.Second
 	defaultLease          = 2 * time.Minute
 	settledRecheck        = 10 * time.Minute
 	waitingRecheck        = 30 * time.Second

@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"context"
 	cryptorand "crypto/rand"
+	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -38,8 +39,12 @@ const (
 	maxResponseBody       = 64 << 10
 	// A poll returns one typed command. Its candidate (or Inventory on later
 	// operations) is base64 JSON, plus bounded envelope/identity metadata.
-	maxCommandResponseBody = 4*((stackkitcommand.MaxInitCandidateBytes+2)/3) + maxResponseBody
-	emptyCommandPollDelay  = time.Second
+	maxCommandResponseBody       = 4*((stackkitcommand.MaxInitCandidateBytes+2)/3) + maxResponseBody
+	emptyCommandPollDelay = time.Second
+	// Keep full-inventory refreshes well inside the server's 90 s observation
+	// freshness window (runtimehealth.FreshHeartbeatWindow / portObservationTTL)
+	// while skipping every other unchanged 30 s upload.
+	inventoryFullRefreshInterval = 60 * time.Second
 )
 
 // Collector returns a fresh, observed inventory snapshot. Implementations must
@@ -147,9 +152,13 @@ type Client struct {
 	sourceEpoch          string
 	sequence             atomic.Int64
 	firstHeartbeat       sync.Once
-	inventoryWake        chan struct{}
-	inventoryRequestMu   sync.Mutex
-	lastInventoryRequest string
+	inventoryWake         chan struct{}
+	inventoryRequestMu    sync.Mutex
+	lastInventoryRequest  string
+	forceInventoryPublish atomic.Bool
+	lastInventoryDigest   [32]byte
+	hasInventoryDigest    bool
+	lastInventorySentAt   time.Time
 	// workerGate is held while a provider command runs (HoldWorker).
 	workerGate chan struct{}
 	// durable is set by EnableDurableOperations and selects the journaled typed
@@ -472,6 +481,7 @@ func (c *Client) requestInventoryRefresh(requestID string) {
 		return
 	}
 	c.lastInventoryRequest = requestID
+	c.forceInventoryPublish.Store(true)
 	select {
 	case c.inventoryWake <- struct{}{}:
 	default:
@@ -573,7 +583,7 @@ func (c *Client) sendCycle(ctx context.Context) error {
 			return fmt.Errorf("collect service inventory after heartbeat: %w", err)
 		}
 		c.prepareObservation(&snapshot)
-		if publishErr := c.postJSON(ctx, c.cfg.InventoryURL, snapshot); publishErr != nil {
+		if publishErr := c.publishInventoryIfChanged(ctx, snapshot); publishErr != nil {
 			return fmt.Errorf("publish inventory: %w", publishErr)
 		}
 		return nil
@@ -593,10 +603,52 @@ func (c *Client) sendCycle(ctx context.Context) error {
 		}
 	})
 	c.prepareObservation(&snapshot)
-	if publishErr := c.postJSON(ctx, c.cfg.InventoryURL, snapshot); publishErr != nil {
+	if publishErr := c.publishInventoryIfChanged(ctx, snapshot); publishErr != nil {
 		return fmt.Errorf("publish inventory: %w", publishErr)
 	}
 	return nil
+}
+
+func (c *Client) publishInventoryIfChanged(ctx context.Context, snapshot Snapshot) error {
+	forced := c.forceInventoryPublish.Swap(false)
+	digest, digestOK := inventoryMaterialDigest(snapshot)
+	if !forced && c.hasInventoryDigest && digestOK && digest == c.lastInventoryDigest && time.Since(c.lastInventorySentAt) < inventoryFullRefreshInterval {
+		c.log.Debug("guard_inventory_unchanged_skipped", "runtime_agent_id", c.cfg.RuntimeAgentID)
+		return nil
+	}
+	if err := c.postJSON(ctx, c.cfg.InventoryURL, snapshot); err != nil {
+		if forced {
+			c.forceInventoryPublish.Store(true)
+		}
+		return err
+	}
+	c.lastInventoryDigest = digest
+	c.hasInventoryDigest = digestOK
+	c.lastInventorySentAt = time.Now()
+	return nil
+}
+
+// inventoryMaterialDigest hashes the non-volatile inventory fields so an idle
+// Guard skips redundant 30 s full-inventory uploads while live metrics continue
+// on the lightweight heartbeat path.
+func inventoryMaterialDigest(snapshot Snapshot) ([32]byte, bool) {
+	normalized := snapshot
+	normalized.SourceSequence = 0
+	normalized.ObservedAt = time.Time{}
+	normalized.Host.CPUPercent = 0
+	normalized.Host.MemoryUsedBytes = 0
+	normalized.Host.DiskUsedBytes = 0
+	normalized.Host.UptimeSeconds = 0
+	if normalized.RuntimeConvergence != nil {
+		rc := *normalized.RuntimeConvergence
+		rc.ObservedAt = time.Time{}
+		normalized.RuntimeConvergence = &rc
+	}
+	encoded, err := json.Marshal(normalized)
+	if err != nil {
+		return [32]byte{}, false
+	}
+	return sha256.Sum256(encoded), true
 }
 
 func (c *Client) prepareObservation(snapshot *Snapshot) {

@@ -394,6 +394,9 @@ func (h *Hub) sendDurable(ctx context.Context, tenantID, agentID string, command
 	if err := tx.Commit(); err != nil {
 		return nil, err
 	}
+	h.mu.Lock()
+	h.signalLocked(stackKitWakeKey(tenantID, agentID))
+	h.mu.Unlock()
 	if proofExpires > 0 {
 		h.scheduleRILProofExpiry(tenantID, command.CommandId, proofExpires)
 	}

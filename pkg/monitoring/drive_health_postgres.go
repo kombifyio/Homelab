@@ -1,6 +1,7 @@
 package monitoring
 
 import (
+	"bytes"
 	"context"
 	"database/sql"
 	"encoding/json"
@@ -68,6 +69,10 @@ func (p *PostgresDriveHealthStore) Update(ctx context.Context, id guardtelemetry
 			return fmt.Errorf("decode drive state: %w", err)
 		}
 		hydrateDriveState(&state, id.TenantID, id.ServerID, worker, epoch, sequence)
+		beforeBody, err := json.Marshal(state)
+		if err != nil {
+			return err
+		}
 		events, err := fn(&state)
 		if err != nil {
 			return err
@@ -75,6 +80,9 @@ func (p *PostgresDriveHealthStore) Update(ctx context.Context, id guardtelemetry
 		body, err = json.Marshal(state)
 		if err != nil {
 			return err
+		}
+		if len(events) == 0 && state.WorkerID == worker && state.SourceEpoch == epoch && state.Sequence == sequence && bytes.Equal(beforeBody, body) {
+			return nil
 		}
 		if _, err = tx.ExecContext(ctx, `UPDATE guard_drive_health SET worker_id=$3,source_epoch=$4,source_sequence=$5,snapshot_json=$6,updated_at=now() WHERE tenant_id=$1 AND server_id=$2`, id.TenantID, id.ServerID, state.WorkerID, state.SourceEpoch, state.Sequence, body); err != nil {
 			return err

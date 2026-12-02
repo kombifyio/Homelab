@@ -1331,6 +1331,7 @@ func bindGlobalMiddleware(router *httpx.Router, deps routeDeps) {
 	})
 	router.BindFunc(middleware.SentryMiddleware)
 	router.BindFunc(middleware.OTelMiddleware)
+	router.BindFunc(middleware.GzipMiddleware)
 	router.BindFunc(func(e *httpx.Event) error {
 		middleware.ApplyRequestSecurityHeaders(e.Response.Header(), e.Request, cfg.DeploymentMode)
 		return e.Next()

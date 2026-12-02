@@ -263,25 +263,37 @@ func (o *Outbox) Run(ctx context.Context) {
 	if o == nil || o.db == nil || o.client == nil {
 		return
 	}
-	ticker := time.NewTicker(outboxPollInterval)
-	defer ticker.Stop()
+	const maxIdlePoll = 15 * time.Second
+	delay := outboxPollInterval
+	timer := time.NewTimer(0)
+	defer timer.Stop()
 	for {
-		if err := o.processOne(ctx); err != nil && !errors.Is(err, sql.ErrNoRows) && !errors.Is(err, context.Canceled) {
-			o.logger.Warn("notification_outbox_process_failed", "error", err)
-		}
 		select {
 		case <-ctx.Done():
 			return
-		case <-ticker.C:
+		case <-timer.C:
+		}
+		delivered, err := o.processOne(ctx)
+		if err == nil && delivered {
+			delay = outboxPollInterval
+			timer.Reset(0)
+			continue
+		}
+		if err != nil && !errors.Is(err, sql.ErrNoRows) && !errors.Is(err, context.Canceled) {
+			o.logger.Warn("notification_outbox_process_failed", "error", err)
+		}
+		timer.Reset(delay)
+		if delay < maxIdlePoll {
+			delay = min(delay*2, maxIdlePoll)
 		}
 	}
 }
 
-func (o *Outbox) processOne(ctx context.Context) error {
+func (o *Outbox) processOne(ctx context.Context) (bool, error) {
 	now := o.now()
 	item, err := o.claim(ctx, now)
 	if err != nil {
-		return err
+		return false, err
 	}
 	result, dispatchErr := o.client.DispatchProduct(ctx, item.ProductEvent)
 	if dispatchErr == nil {
@@ -291,7 +303,7 @@ func (o *Outbox) processOne(ctx context.Context) error {
 				delivered_at=$4, last_error=NULL, updated_at=$4
 			WHERE idempotency_key=$1
 		`, item.IdempotencyKey, result.DispatchID, result.FeedItemID, now)
-		return err
+		return err == nil, err
 	}
 
 	item.Attempts++
@@ -309,7 +321,7 @@ func (o *Outbox) processOne(ctx context.Context) error {
 		SET status=$2, attempts=$3, next_attempt_at=$4, last_error=$5, updated_at=$6
 		WHERE idempotency_key=$1
 	`, item.IdempotencyKey, status, item.Attempts, next, truncateError(dispatchErr), now)
-	return err
+	return false, err
 }
 
 func (o *Outbox) claim(ctx context.Context, now time.Time) (*outboxItem, error) {
