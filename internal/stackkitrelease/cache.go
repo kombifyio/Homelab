@@ -617,12 +617,20 @@ func readBoundedRegularFile(path string, limit int64) ([]byte, error) {
 		return nil, err
 	}
 	defer file.Close()
+	return readBoundedOpenedRegularFile(file, info, filepath.Base(path), limit)
+}
+
+func readBoundedOpenedRegularFile(file *os.File, info os.FileInfo, name string, limit int64) ([]byte, error) {
+	if !info.Mode().IsRegular() || info.Mode()&os.ModeSymlink != 0 ||
+		info.Size() <= 0 || info.Size() > limit {
+		return nil, fmt.Errorf("%s must be a bounded regular non-symlink file", name)
+	}
 	data, err := io.ReadAll(io.LimitReader(file, info.Size()+1))
 	if err != nil {
 		return nil, err
 	}
 	if int64(len(data)) != info.Size() {
-		return nil, fmt.Errorf("%s changed or was truncated while read", filepath.Base(path))
+		return nil, fmt.Errorf("%s changed or was truncated while read", name)
 	}
 	if err := ensureUnchanged(file, info); err != nil {
 		return nil, err

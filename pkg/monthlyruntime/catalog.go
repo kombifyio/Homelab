@@ -10,7 +10,7 @@ import (
 	"github.com/kombifyio/homelab/internal/runtimeproduct/serverruntime"
 )
 
-var ErrCentronRequiresPremium = errors.New("Centron managed servers require Premium and the All You Need plan")
+var ErrCentronRequiresPremium = errors.New("managed servers on Centron require Premium and the All You Need plan")
 
 const (
 	MetadataKeyRuntimeLane                 = "runtime_lane"

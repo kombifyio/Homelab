@@ -29,8 +29,6 @@ var selectionPriority = []string{
 	"ai", "automation", "dev", "game", "network",
 }
 
-var selectionAdvanced = map[string]bool{"dev": true, "network": true, "automation": true}
-
 // GuideWizardSelection derives the preselection for the full-homelab intent and
 // the single most useful tip for the current selection from the operator's
 // disclosed experience and the tenant's worker inventory.
@@ -91,7 +89,7 @@ func GuideWizardSelection(request core.WizardRecommendationRequest, input Wizard
 	}
 
 	if wantsPreselect {
-		guidance.Preselect, guidance.Withheld = preselectGoals(request, catalog, workers, experience)
+		guidance.Preselect, guidance.Withheld = preselectGoals(request, catalog, workers)
 		selected = guidance.Preselect
 	}
 	guidance.Tip = selectionTip(selected, request, catalog, workers)
@@ -112,7 +110,7 @@ func onlineWorkers(inventory WizardRecommendationInventory) []core.Worker {
 	return workers
 }
 
-func preselectGoals(request core.WizardRecommendationRequest, catalog stackkitrelease.UseCaseCatalog, workers []core.Worker, experience int) ([]string, []core.WizardSelectionWithheld) {
+func preselectGoals(request core.WizardRecommendationRequest, catalog stackkitrelease.UseCaseCatalog, workers []core.Worker) ([]string, []core.WizardSelectionWithheld) {
 	available := request.AvailableGoals
 	order := map[string]int{}
 	for index, goal := range selectionPriority {
@@ -134,10 +132,6 @@ func preselectGoals(request core.WizardRecommendationRequest, catalog stackkitre
 	withheld := []core.WizardSelectionWithheld{}
 	allocations := map[string]stackkitrelease.UseCaseResources{}
 	for _, goal := range ranked {
-		if experience >= 0 && experience <= 4 && selectionAdvanced[goal] {
-			withheld = append(withheld, core.WizardSelectionWithheld{Goal: goal, Code: SelectionWithheldAdvanced})
-			continue
-		}
 		// Without inventory retain the declared offered choices; sizing is
 		// guidance and cannot invent hardware evidence for the operator.
 		if len(workers) == 0 {

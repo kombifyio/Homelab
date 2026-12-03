@@ -16,13 +16,16 @@ import (
 // or none. Unknown answer values are rejected so the stored document stays a
 // closed vocabulary that later derivations can rely on.
 type OperatorSelfDisclosure struct {
-	Experience  string   `json:"experience,omitempty"`
-	Goals       []string `json:"goals,omitempty"`
-	Placement   string   `json:"placement,omitempty"`
-	Hardware    []string `json:"hardware,omitempty"`
-	Household   string   `json:"household,omitempty"`
-	Motivations []string `json:"motivations,omitempty"`
-	Notes       string   `json:"notes,omitempty"`
+	Experience    string   `json:"experience,omitempty"`
+	TechAffinity  string   `json:"tech_affinity,omitempty"`
+	SetupAutonomy string   `json:"setup_autonomy,omitempty"`
+	SchemaMode    string   `json:"schema_mode,omitempty"`
+	Goals         []string `json:"goals,omitempty"`
+	Placement     string   `json:"placement,omitempty"`
+	Hardware      []string `json:"hardware,omitempty"`
+	Household     string   `json:"household,omitempty"`
+	Motivations   []string `json:"motivations,omitempty"`
+	Notes         string   `json:"notes,omitempty"`
 }
 
 // OperatorSelfDisclosureRecord is the persisted self-disclosure of one
@@ -34,9 +37,8 @@ type OperatorSelfDisclosureRecord struct {
 	UpdatedAt  time.Time                  `json:"updated_at,omitempty"`
 }
 
-// Self-disclosure experience answers. There are five answers on purpose: the
-// operator picks the sentence that fits, and the Unifier places it on the
-// ten-level capability scale.
+// Legacy experience answers remain readable while old UI tabs drain.
+// Guided and curious both map to the canonical everyday affinity.
 const (
 	SelfDisclosureExperienceHandsOff = "hands-off"
 	SelfDisclosureExperienceGuided   = "guided"
@@ -72,6 +74,15 @@ func (d *OperatorSelfDisclosure) Normalize() error {
 	if d.Experience, err = normalizeSelfDisclosureChoice("experience", d.Experience, selfDisclosureExperiences); err != nil {
 		return err
 	}
+	if d.TechAffinity, err = normalizeSelfDisclosureChoice("tech_affinity", d.TechAffinity, []string{"starter", "everyday", "builder", "expert"}); err != nil {
+		return err
+	}
+	if d.SetupAutonomy, err = normalizeSelfDisclosureChoice("setup_autonomy", d.SetupAutonomy, []string{"manual", "assisted", "tailored"}); err != nil {
+		return err
+	}
+	if d.SchemaMode, err = normalizeSelfDisclosureChoice("schema_mode", d.SchemaMode, []string{"v1", "v2"}); err != nil {
+		return err
+	}
 	if d.Goals, err = normalizeSelfDisclosureChoices("goals", d.Goals, selfDisclosureGoals); err != nil {
 		return err
 	}
@@ -96,7 +107,7 @@ func (d *OperatorSelfDisclosure) Normalize() error {
 
 // IsEmpty reports whether the operator disclosed nothing at all.
 func (d OperatorSelfDisclosure) IsEmpty() bool {
-	return d.Experience == "" && len(d.Goals) == 0 && d.Placement == "" &&
+	return d.Experience == "" && d.TechAffinity == "" && d.SetupAutonomy == "" && len(d.Goals) == 0 && d.Placement == "" &&
 		len(d.Hardware) == 0 && d.Household == "" && len(d.Motivations) == 0 &&
 		strings.TrimSpace(d.Notes) == ""
 }
@@ -138,4 +149,45 @@ func normalizeSelfDisclosureChoices(field string, values []string, allowed []str
 		return nil, nil
 	}
 	return out, nil
+}
+
+// Canonical returns the semantic value shared by legacy and v2 documents.
+// Transport projections are excluded so migration alone never changes a CAS.
+func (d OperatorSelfDisclosure) Canonical() OperatorSelfDisclosure {
+	if d.TechAffinity == "" {
+		d.TechAffinity = SelfDisclosureTechAffinity(d.Experience)
+	}
+	d.Experience = ""
+	d.SchemaMode = ""
+	return d
+}
+
+func SelfDisclosureTechAffinity(experience string) string {
+	switch experience {
+	case SelfDisclosureExperienceHandsOff:
+		return "starter"
+	case SelfDisclosureExperienceGuided, SelfDisclosureExperienceCurious:
+		return "everyday"
+	case SelfDisclosureExperienceTechie:
+		return "builder"
+	case SelfDisclosureExperienceExpert:
+		return "expert"
+	default:
+		return ""
+	}
+}
+
+func SelfDisclosureLegacyExperience(affinity string) string {
+	switch affinity {
+	case "starter":
+		return SelfDisclosureExperienceHandsOff
+	case "everyday":
+		return SelfDisclosureExperienceGuided
+	case "builder":
+		return SelfDisclosureExperienceTechie
+	case "expert":
+		return SelfDisclosureExperienceExpert
+	default:
+		return ""
+	}
 }

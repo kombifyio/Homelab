@@ -1,0 +1,251 @@
+package monitoring
+
+import (
+	"context"
+	"database/sql"
+	"encoding/json"
+	"fmt"
+	"strings"
+	"time"
+
+	"github.com/kombifyio/homelab/pkg/db"
+)
+
+// PostgresAlertStateStore persists AlertEngine states in monitoring_alert_states
+// under forced tenant RLS. Every read and write executes inside
+// db.BeginTenantTransaction so no cross-tenant access is possible.
+type PostgresAlertStateStore struct {
+	pool *sql.DB
+}
+
+// NewPostgresAlertStateStore constructs a Postgres-backed AlertStateStore.
+// Passing a nil pool returns nil so callers can wire it optionally.
+func NewPostgresAlertStateStore(pool *sql.DB) *PostgresAlertStateStore {
+	if pool == nil {
+		return nil
+	}
+	return &PostgresAlertStateStore{pool: pool}
+}
+
+// ListKnownTenants returns known tenant IDs for initial startup hydration using
+// the governed SECURITY DEFINER stack tenant directory (migration 207) so
+// forced RLS on techstack_tenants never causes an empty startup load. Falls
+// back to the drift-schedule tenant directory if migration 207 is not present.
+func (s *PostgresAlertStateStore) ListKnownTenants(ctx context.Context) ([]string, error) {
+	if s == nil || s.pool == nil {
+		return nil, nil
+	}
+	tenants, err := s.pageTenantDirectory(ctx, `SELECT tenant_id FROM public.techstack_list_stack_tenant_ids($1, $2)`)
+	if err == nil {
+		return tenants, nil
+	}
+	fallback, fallbackErr := s.pageTenantDirectory(ctx, `SELECT tenant_id FROM public.techstack_list_drift_schedule_tenants($1, $2)`)
+	if fallbackErr == nil {
+		return fallback, nil
+	}
+	return nil, fmt.Errorf("list known tenants: %w (fallback: %v)", err, fallbackErr)
+}
+
+func (s *PostgresAlertStateStore) pageTenantDirectory(ctx context.Context, query string) ([]string, error) {
+	const pageSize = 100
+	var (
+		tenants []string
+		after   string
+	)
+	for {
+		rows, err := s.pool.QueryContext(ctx, query, after, pageSize)
+		if err != nil {
+			return nil, err
+		}
+		var page []string
+		for rows.Next() {
+			var id string
+			if scanErr := rows.Scan(&id); scanErr != nil {
+				_ = rows.Close()
+				return nil, scanErr
+			}
+			if trimmed := strings.TrimSpace(id); trimmed != "" {
+				page = append(page, trimmed)
+			}
+		}
+		rowsErr := rows.Err()
+		_ = rows.Close()
+		if rowsErr != nil {
+			return nil, rowsErr
+		}
+		if len(page) == 0 {
+			break
+		}
+		tenants = append(tenants, page...)
+		if len(page) < pageSize {
+			break
+		}
+		after = page[len(page)-1]
+	}
+	return tenants, nil
+}
+
+// LoadActiveStatesForTenant loads all active (pending or firing) alert states
+// belonging to tenantID inside an RLS-bound transaction.
+func (s *PostgresAlertStateStore) LoadActiveStatesForTenant(ctx context.Context, tenantID string) ([]AlertState, error) {
+	if s == nil || s.pool == nil {
+		return nil, nil
+	}
+	tenantID = strings.TrimSpace(tenantID)
+	if tenantID == "" {
+		return nil, nil
+	}
+
+	tx, err := db.BeginTenantTransaction(ctx, s.pool, tenantID)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	rows, err := tx.QueryContext(ctx, `
+		SELECT tenant_id, server_id, rule_name, severity, message,
+		       active, value, labels, active_since, fired_at, last_eval
+		FROM monitoring_alert_states
+		WHERE tenant_id = $1 AND active = true
+		ORDER BY server_id, rule_name
+	`, tenantID)
+	if err != nil {
+		return nil, fmt.Errorf("load monitoring alert states: %w", err)
+	}
+	defer rows.Close()
+
+	var states []AlertState
+	for rows.Next() {
+		var (
+			state       AlertState
+			ruleName    string
+			severity    string
+			message     string
+			rawLabels   []byte
+			activeSince sql.NullTime
+			firedAt     sql.NullTime
+		)
+		if err := rows.Scan(
+			&state.TenantID,
+			&state.ServerID,
+			&ruleName,
+			&severity,
+			&message,
+			&state.Active,
+			&state.Value,
+			&rawLabels,
+			&activeSince,
+			&firedAt,
+			&state.LastEval,
+		); err != nil {
+			return nil, fmt.Errorf("scan monitoring alert state: %w", err)
+		}
+		state.Rule = AlertRule{
+			Name:     ruleName,
+			Severity: severity,
+			Message:  message,
+		}
+		if len(rawLabels) > 0 {
+			var parsed map[string]string
+			if err := json.Unmarshal(rawLabels, &parsed); err != nil {
+				return nil, fmt.Errorf("unmarshal monitoring alert labels for %s/%s/%s: %w", state.TenantID, state.ServerID, ruleName, err)
+			}
+			if len(parsed) > 0 {
+				state.Labels = parsed
+			}
+		}
+		if activeSince.Valid {
+			t := activeSince.Time.UTC()
+			state.ActiveSince = &t
+		}
+		if firedAt.Valid {
+			t := firedAt.Time.UTC()
+			state.FiredAt = &t
+		}
+		states = append(states, state)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	if err := tx.Commit(); err != nil {
+		return nil, err
+	}
+	return states, nil
+}
+
+// UpsertState persists one (tenant_id, server_id, rule_name) alert evaluation
+// state inside an RLS-bound transaction. States without a tenant_id are skipped
+// because forced RLS requires a valid tenant scope.
+func (s *PostgresAlertStateStore) UpsertState(ctx context.Context, state AlertState) error {
+	if s == nil || s.pool == nil {
+		return nil
+	}
+	tenantID := strings.TrimSpace(state.TenantID)
+	ruleName := strings.TrimSpace(state.Rule.Name)
+	if tenantID == "" || ruleName == "" {
+		return nil
+	}
+	severity := strings.TrimSpace(state.Rule.Severity)
+	if severity == "" {
+		severity = "warning"
+	}
+	labels := state.EffectiveLabels()
+	if labels == nil {
+		labels = map[string]string{}
+	}
+	rawLabels, err := json.Marshal(labels)
+	if err != nil {
+		return fmt.Errorf("marshal alert labels: %w", err)
+	}
+
+	lastEval := state.LastEval.UTC()
+	if lastEval.IsZero() {
+		lastEval = time.Now().UTC()
+	}
+
+	tx, err := db.BeginTenantTransaction(ctx, s.pool, tenantID)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	_, err = tx.ExecContext(ctx, `
+		INSERT INTO monitoring_alert_states (
+			tenant_id, server_id, rule_name, severity, message,
+			active, value, labels, active_since, fired_at, last_eval, updated_at
+		) VALUES ($1, $2, $3, $4, $5, $6, $7, $8::jsonb, $9, $10, $11, now())
+		ON CONFLICT (tenant_id, server_id, rule_name) DO UPDATE SET
+			severity     = EXCLUDED.severity,
+			message      = EXCLUDED.message,
+			active       = EXCLUDED.active,
+			value        = EXCLUDED.value,
+			labels       = EXCLUDED.labels,
+			active_since = EXCLUDED.active_since,
+			fired_at     = EXCLUDED.fired_at,
+			last_eval    = EXCLUDED.last_eval,
+			updated_at   = now()
+	`,
+		tenantID,
+		strings.TrimSpace(state.ServerID),
+		ruleName,
+		severity,
+		state.Rule.Message,
+		state.Active,
+		state.Value,
+		string(rawLabels),
+		nullableTime(state.ActiveSince),
+		nullableTime(state.FiredAt),
+		lastEval,
+	)
+	if err != nil {
+		return fmt.Errorf("upsert monitoring alert state: %w", err)
+	}
+	return tx.Commit()
+}
+
+func nullableTime(ts *time.Time) sql.NullTime {
+	if ts == nil {
+		return sql.NullTime{}
+	}
+	return sql.NullTime{Time: ts.UTC(), Valid: true}
+}

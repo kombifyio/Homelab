@@ -2,18 +2,23 @@ package orchestrator
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strings"
+	"time"
 
 	"github.com/google/uuid"
 
 	"github.com/kombifyio/homelab/pkg/api/agentpb"
 	"github.com/kombifyio/homelab/pkg/controlplane"
 	"github.com/kombifyio/homelab/pkg/jobs"
+	"github.com/kombifyio/homelab/pkg/runtimehealth"
 	"github.com/kombifyio/homelab/pkg/stackkitcommand"
 )
 
 const stackKitIdentityWorkspace = "/opt/stackkit"
+
+var ErrIdentityServerOffline = errors.New("identity controller is offline")
 
 // StackKitIdentityCommandRequest is the closed synchronous identity operation
 // admitted for one exact Owner-owned StackKit runtime.
@@ -100,6 +105,9 @@ func (o *Orchestrator) RunStackKitIdentityCommand(ctx context.Context, request S
 	if err != nil {
 		return nil, err
 	}
+	if err := o.identityControllerConnection(ctx, stack, binding); err != nil {
+		return nil, err
+	}
 	// A caller that names the runtime (the household worker's legacy list and
 	// remove included) is held to it exactly like a projection.
 	expected := request.ExpectedAgentID != "" || request.ExpectedStackKitInstanceID != ""
@@ -148,7 +156,9 @@ func (o *Orchestrator) RunStackKitIdentityCommand(ctx context.Context, request S
 	if sender == nil {
 		return nil, ErrStackKitLifecycleUnavailable
 	}
-	jobs.AddressNodeStackKitRelease(ctx, request.TenantID, binding.AgentID, command)
+	if err := jobs.AddressNodeStackKitRelease(ctx, request.TenantID, binding.AgentID, command); err != nil {
+		return nil, err
+	}
 	var result *agentpb.StackKitResult
 	if scoped, ok := sender.(tenantIdentityCommandSender); ok {
 		result, err = scoped.SendStackKitCommandForTenant(ctx, request.TenantID, binding.AgentID, command)
@@ -192,4 +202,39 @@ func (o *Orchestrator) identityRuntimeAgentBinding(ctx context.Context, stack *o
 		return stackKitLifecycleAgentBinding{}, fmt.Errorf("%w: identity controller binding is unavailable", ErrStackKitLifecycleUnavailable)
 	}
 	return *selected, nil
+}
+
+// Connection comes from the accepted Guard projection when available; legacy
+// worker status is used only without a matching canonical server observation.
+func (o *Orchestrator) identityControllerConnection(ctx context.Context, stack *orchestratorStack, binding stackKitLifecycleAgentBinding) error {
+	if store := o.canonicalServerRuntimeStore(); store != nil {
+		runtimes, err := store.ListServerRuntimesByTenant(ctx, stack.tenantID, stack.id)
+		if err != nil {
+			return err
+		}
+		for _, runtime := range runtimes {
+			if runtime.WorkerID != binding.WorkerID || runtime.OwnerSubjectID != stack.ownerID {
+				continue
+			}
+			switch strings.ToLower(strings.TrimSpace(runtime.ConnectionState)) {
+			case "offline", "disconnected":
+				return ErrIdentityServerOffline
+			}
+			if runtime.LastHeartbeatAt != nil && time.Since(*runtime.LastHeartbeatAt) > runtimehealth.FreshHeartbeatWindow {
+				return ErrIdentityServerOffline
+			}
+			return nil
+		}
+	}
+	worker, err := o.workerStore.GetWorker(ctx, stack.tenantID, binding.WorkerID)
+	if err != nil {
+		return err
+	}
+	if worker != nil {
+		switch strings.ToLower(strings.TrimSpace(worker.Status)) {
+		case "offline", "disconnected":
+			return ErrIdentityServerOffline
+		}
+	}
+	return nil
 }

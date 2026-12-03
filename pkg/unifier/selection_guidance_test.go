@@ -68,3 +68,13 @@ func TestGuideWizardSelectionUsesServerFitProviderPriority(t *testing.T) {
 		t.Fatalf("expected planned worker inventory context from ServerFit.ProviderID, got %+v", guidance)
 	}
 }
+
+func TestSelectionDoesNotWithholdWorkloadsForTechAffinity(t *testing.T) {
+	request := core.WizardRecommendationRequest{SelectionIntent: "all", AvailableGoals: []string{"dev", "automation", "network"}}
+	for _, affinity := range []string{"starter", "everyday", "builder", "expert"} {
+		guidance := GuideWizardSelection(request, WizardRecommendationEvaluation{SelfDisclosure: &core.OperatorSelfDisclosure{TechAffinity: affinity}})
+		if guidance == nil || !reflect.DeepEqual(guidance.Preselect, request.AvailableGoals) || len(guidance.Withheld) > 0 {
+			t.Fatalf("affinity %s hid workloads without capacity evidence: %+v", affinity, guidance)
+		}
+	}
+}

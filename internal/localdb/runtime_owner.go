@@ -25,9 +25,8 @@ import (
 const embeddedRuntimeOwner = "techstack_owner"
 
 // ensureRuntimeOwner prepares the private NOSUPERUSER NOBYPASSRLS migration
-// login. Only an empty native database transfers its database/public ownership;
-// an existing installation must already have the expected owner. Unknown user
-// objects are never reassigned. Its random credential stays in the supervisor;
+// login. Fresh and exclusively bootstrap-owned stores transfer their user
+// objects to this role. Mixed or foreign ownership is refused. Its random credential stays in the supervisor;
 // SQL carries a SCRAM verifier, never the plaintext password.
 func ensureRuntimeOwner(ctx context.Context, adminDSN string, port uint32) (string, error) {
 	secret := make([]byte, 32)
@@ -46,6 +45,7 @@ func ensureRuntimeOwner(ctx context.Context, adminDSN string, port uint32) (stri
 		return "", fmt.Errorf("connect embedded postgres bootstrap role: %w", err)
 	}
 	defer conn.Close(context.Background())
+	bootstrapRole, database := conn.Config().User, conn.Config().Database
 
 	tx, err := conn.Begin(ctx)
 	if err != nil {
@@ -73,17 +73,24 @@ func ensureRuntimeOwner(ctx context.Context, adminDSN string, port uint32) (stri
 		return "", fmt.Errorf("grant local runtime owner the control-system identity read failed (SQLSTATE %s)", sqlState(err))
 	}
 	var databaseOwner, schemaOwner string
-	var objects int
-	if err := tx.QueryRow(ctx, `SELECT (SELECT pg_get_userbyid(datdba) FROM pg_database WHERE datname=current_database()),
-	 (SELECT pg_get_userbyid(nspowner) FROM pg_namespace WHERE nspname='public'),
-	 (SELECT count(*) FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace WHERE n.nspname='public')`).Scan(&databaseOwner, &schemaOwner, &objects); err != nil {
+	var notBootstrapOwned, unsupported int
+	if err := tx.QueryRow(ctx, storeOwnershipSQL, bootstrapRole).Scan(&databaseOwner, &schemaOwner, &notBootstrapOwned, &unsupported); err != nil {
 		return "", err
 	}
-	if databaseOwner == embeddedUsername && schemaOwner == "pg_database_owner" && objects == 0 {
-		if _, err := tx.Exec(ctx, "ALTER DATABASE "+pgx.Identifier{embeddedDatabase}.Sanitize()+" OWNER TO "+role+"; ALTER SCHEMA public OWNER TO "+role); err != nil {
+	switch {
+	case databaseOwner == embeddedRuntimeOwner && schemaOwner == embeddedRuntimeOwner:
+		// Prepared before; the posture check below refuses any other owner.
+	case databaseOwner == bootstrapRole && (schemaOwner == "pg_database_owner" || schemaOwner == bootstrapRole) && notBootstrapOwned == 0 && unsupported == 0:
+		// A fresh store, or one the bootstrap role migrated before the
+		// migration owner existed: every user object is the installation's
+		// own and moves to the owner. Foreign owners never reach this branch.
+		if _, err := tx.Exec(ctx, "ALTER DATABASE "+pgx.Identifier{database}.Sanitize()+" OWNER TO "+role+"; ALTER SCHEMA public OWNER TO "+role); err != nil {
 			return "", err
 		}
-	} else if databaseOwner != embeddedRuntimeOwner || schemaOwner != embeddedRuntimeOwner {
+		if _, err := tx.Exec(ctx, reownBootstrapObjectsSQL(bootstrapRole)); err != nil {
+			return "", fmt.Errorf("transfer bootstrap-owned local objects failed (SQLSTATE %s)", sqlState(err))
+		}
+	default:
 		return "", errors.New("native database ownership is not the recognized installation; foreign objects were not changed")
 	}
 	if err := verifyRuntimeOwnerPosture(ctx, tx); err != nil {
@@ -97,7 +104,7 @@ func ensureRuntimeOwner(ctx context.Context, adminDSN string, port uint32) (stri
 		Scheme:   "postgres",
 		User:     url.UserPassword(embeddedRuntimeOwner, password),
 		Host:     "127.0.0.1:" + strconv.FormatUint(uint64(port), 10),
-		Path:     "/" + embeddedDatabase,
+		Path:     "/" + database,
 		RawQuery: "sslmode=disable",
 	}).String()
 	if err := verifyRuntimeOwnerLogin(ctx, dsn); err != nil {

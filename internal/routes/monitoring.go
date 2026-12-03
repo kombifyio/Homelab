@@ -604,7 +604,7 @@ func RegisterAlertRoutes(r *httpx.Router, engine *monitoring.AlertEngine) {
 
 	// Active alerts
 	r.GET("/api/v1/monitor/alerts", func(e *httpx.Event) error {
-		states, err := alertStatesForCaller(e, engine.ActiveAlerts(), "homelab.monitor.alerts.read")
+		states, err := alertStatesForCaller(e, engine, true, "homelab.monitor.alerts.read")
 		if err != nil {
 			return err
 		}
@@ -613,7 +613,7 @@ func RegisterAlertRoutes(r *httpx.Router, engine *monitoring.AlertEngine) {
 
 	// All alert rule states
 	r.GET("/api/v1/monitor/alerts/rules", func(e *httpx.Event) error {
-		states, err := alertStatesForCaller(e, engine.AllStates(), "homelab.monitor.alerts.rules")
+		states, err := alertStatesForCaller(e, engine, false, "homelab.monitor.alerts.rules")
 		if err != nil {
 			return err
 		}
@@ -622,30 +622,29 @@ func RegisterAlertRoutes(r *httpx.Router, engine *monitoring.AlertEngine) {
 }
 
 // alertStatesForCaller narrows the alert engine's states to what the caller may
-// read. The engine evaluates one rule set over the whole fleet, so a state
-// carries a value measured on some tenant's host. Self-hosted serves everything
-// to the single tenant. Hosted shows every caller, whatever platform role they
-// hold, just the states whose rule is labelled with their own tenant, and none
-// when no rule is, never a fleet-wide value.
-func alertStatesForCaller(e *httpx.Event, states []monitoring.AlertState, capability string) ([]monitoring.AlertState, error) {
+// read. Self-hosted serves everything to the single tenant. Hosted shows every
+// caller, whatever platform role they hold, just the states scoped to their own
+// tenant (hydrating persisted alert states under forced RLS when configured),
+// never another tenant's or an unscoped fleet value.
+func alertStatesForCaller(e *httpx.Event, engine *monitoring.AlertEngine, activeOnly bool, capability string) ([]monitoring.AlertState, error) {
 	ownerID, err := requireAuth(e)
 	if err != nil {
 		return nil, err
 	}
 	if !tenantguard.Active() {
-		return states, nil
+		if activeOnly {
+			return engine.ActiveAlerts(), nil
+		}
+		return engine.AllStates(), nil
 	}
 	tenantID, err := tenantguard.TenantScope(requestExplicitTenantID(e), ownerID, capability)
 	if err != nil {
 		return nil, err
 	}
-	scoped := make([]monitoring.AlertState, 0, len(states))
-	for _, state := range states {
-		if state.Rule.Labels["tenant_id"] == tenantID {
-			scoped = append(scoped, state)
-		}
+	if activeOnly {
+		return engine.ActiveAlertsForTenant(e.Request.Context(), tenantID), nil
 	}
-	return scoped, nil
+	return engine.AllStatesForTenant(e.Request.Context(), tenantID), nil
 }
 
 // parseTimeParam parses a time parameter as RFC3339, Unix timestamp, or relative duration.

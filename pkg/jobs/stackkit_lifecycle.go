@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/kombifyio/homelab/internal/advancedissuer"
+	"github.com/kombifyio/homelab/internal/appupdateauthority"
 	"github.com/kombifyio/homelab/internal/stackkitrelease"
 	"github.com/kombifyio/homelab/pkg/agentcontrol"
 	"github.com/kombifyio/homelab/pkg/api/agentpb"
@@ -400,6 +401,20 @@ type StackKitLifecycleRequest struct {
 	// Empty for the update itself.
 	ApplicationReleaseStep string
 	ApplicationOperationID string
+	// AutomaticPolicyAuthorized marks an application_update the tenant's
+	// automatic update policy authorized instead of an Owner. It is never
+	// derived from, and never sets, OwnerApproved: exactly one of the two is
+	// true. AutomaticPolicyClaimID names the policy claim row that fences the
+	// update; ExpectedOldPlatformManifestDigest and AutomaticExecuteBefore
+	// (RFC 3339) are the claim's old-manifest and expiry fence, rechecked
+	// against the claim at dispatch and signed into the capability. Persisted.
+	AutomaticPolicyAuthorized         bool
+	AutomaticPolicyClaimID            string
+	ExpectedOldPlatformManifestDigest string
+	AutomaticExecuteBefore            string
+	// automaticClaim is the claim VerifyAndDispatchClaim returned for this
+	// dispatch; never persisted.
+	automaticClaim *appupdateauthority.PolicyClaim
 	// applicationReleaseCapability is the application-release.update
 	// capability issued for this one update at dispatch; never persisted.
 	applicationReleaseCapability []byte
@@ -565,6 +580,10 @@ type StackKitLifecycleConfig struct {
 	ManagedAddressAuthority  ManagedAddressAuthority
 	Sender                   StackKitCommandSender
 	AdvancedIssuer           AdvancedIssuer
+	// AppUpdateAuthority rechecks and consumes the policy claim of an
+	// automatic application_update at dispatch and records its outcome. Nil
+	// refuses every automatic update.
+	AppUpdateAuthority appupdateauthority.Store
 	// BackupSurvivalOwnerKey resolves the trusted Ed25519 Owner public key of
 	// the stack's node when verifying Guard G backup survival receipts. When
 	// nil, ManagedStackKitInventory's BackupDelivery is queried if it
@@ -583,10 +602,6 @@ type StackKitLifecycleConfig struct {
 	// IdentityJoinWallet stores a joined server's sign-in client secret in the
 	// homelab's Wallet for host delivery. Nil fails the join closed.
 	IdentityJoinWallet HomelabIdentityJoinWallet
-	// RelocationTestDomainSuffixes are the domains a workload relocation may
-	// switch restored resources to; empty keeps the reserved test and lab
-	// suffixes. Production domains wait for real-host acceptance.
-	RelocationTestDomainSuffixes []string
 	// TransferRelay mints single-use HTTPS ciphertext relay slots for native
 	// application relocations when either node lacks a directly routable IP.
 	TransferRelay TransferRelay
@@ -662,6 +677,9 @@ func normalizeStackKitLifecycleFields(req StackKitLifecycleRequest) StackKitLife
 	req.ApplicationTestFault = strings.TrimSpace(req.ApplicationTestFault)
 	req.ApplicationReleaseStep = strings.TrimSpace(req.ApplicationReleaseStep)
 	req.ApplicationOperationID = strings.TrimSpace(req.ApplicationOperationID)
+	req.AutomaticPolicyClaimID = strings.TrimSpace(req.AutomaticPolicyClaimID)
+	req.ExpectedOldPlatformManifestDigest = strings.TrimSpace(req.ExpectedOldPlatformManifestDigest)
+	req.AutomaticExecuteBefore = strings.TrimSpace(req.AutomaticExecuteBefore)
 	return req
 }
 
@@ -951,6 +969,14 @@ func StackKitLifecyclePayload(req StackKitLifecycleRequest) map[string]interface
 	if req.ApplicationReleaseStep != "" {
 		payload["application_release_step"], payload["application_operation_id"] = req.ApplicationReleaseStep, req.ApplicationOperationID
 	}
+	if req.AutomaticPolicyAuthorized {
+		// Only an automatic update carries it, so every other payload is
+		// exactly as before.
+		payload["automatic_policy_authorized"] = true
+		payload["automatic_policy_claim_id"] = req.AutomaticPolicyClaimID
+		payload["expected_old_platform_manifest_digest"] = req.ExpectedOldPlatformManifestDigest
+		payload["automatic_execute_before"] = req.AutomaticExecuteBefore
+	}
 	if req.DecisionPrincipal != "" {
 		// Only a request on the decision receipt path carries it, so a
 		// payload with the flag off is exactly as before.
@@ -1186,6 +1212,19 @@ func StackKitLifecycleHandler(cfg StackKitLifecycleConfig) JobHandler {
 				return NewPermanentError(err)
 			}
 		}
+		automaticClaimDispatched := false
+		automaticNodeContacted := false
+		automaticOutcomeRecorded := false
+		defer func() {
+			if !automaticClaimDispatched || automaticOutcomeRecorded {
+				return
+			}
+			if automaticNodeContacted {
+				recordAutomaticApplicationUpdateOutcome(ctx, cfg, req, ApplicationUpdateUnresolved, "node_outcome_unknown")
+				return
+			}
+			recordAutomaticApplicationUpdateOutcome(ctx, cfg, req, ApplicationUpdateRefused, "automatic_update_pre_dispatch_error")
+		}()
 		if req.Operation == StackKitLifecycleApplicationUpdate {
 			if err := requireApplicationUpdateRelease(*release, req.ApplicationReleaseStep); err != nil {
 				job.replaceResult(map[string]interface{}{
@@ -1195,8 +1234,25 @@ func StackKitLifecycleHandler(cfg StackKitLifecycleConfig) JobHandler {
 				})
 				return NewPermanentError(err)
 			}
+			if req.AutomaticPolicyAuthorized {
+				claim, err := dispatchAutomaticApplicationUpdateClaim(ctx, cfg, *release, req)
+				if err != nil {
+					job.replaceResult(map[string]interface{}{
+						"schema_version": "homelab.stackkit-lifecycle-result/v1", "kit_deployment_id": req.StackID, "operation": req.Operation,
+						"agent_id": req.AgentID, "success": false, "service_action_receipt": StackKitServiceActionReceipt(req),
+						ApplicationUpdateResultField: map[string]interface{}{"result": ApplicationUpdateRefused, "reason_code": automaticPolicyReasonCode(err)},
+					})
+					return NewPermanentError(err)
+				}
+				req.automaticClaim = &claim
+				automaticClaimDispatched = true
+			}
 			capability, err := issueApplicationUpdateCapability(ctx, cfg.AdvancedIssuer, req)
 			if err != nil {
+				// Nothing reached the node: the claim is closed as refused so
+				// it no longer fences the workload.
+				recordAutomaticApplicationUpdateOutcome(ctx, cfg, req, ApplicationUpdateRefused, "application_update_capability_unavailable")
+				automaticOutcomeRecorded = true
 				job.replaceResult(map[string]interface{}{
 					"schema_version": "homelab.stackkit-lifecycle-result/v1", "kit_deployment_id": req.StackID, "operation": req.Operation,
 					"agent_id": req.AgentID, "success": false, "service_action_receipt": StackKitServiceActionReceipt(req),
@@ -1320,6 +1376,9 @@ func StackKitLifecycleHandler(cfg StackKitLifecycleConfig) JobHandler {
 				return NewConfigError(err)
 			}
 		}
+		if req.Operation == StackKitLifecycleApplicationUpdate && req.AutomaticPolicyAuthorized {
+			automaticNodeContacted = true
+		}
 		command, result, err := sendStackKitLifecycleCommand(ctx, cfg.Sender, dispatchID, dispatchReq, *release, expectedPlanHash, originalRecoveryRelease)
 		var reconciliation map[string]interface{}
 		if req.Operation == StackKitLifecycleBackupRestoreActivate && !resumeActivation && (err != nil || result == nil || !result.Success) {
@@ -1361,6 +1420,8 @@ func StackKitLifecycleHandler(cfg StackKitLifecycleConfig) JobHandler {
 			if req.Operation == StackKitLifecycleApplicationUpdate {
 				// The node may have started, finished or rolled back the
 				// update: never retried, never inferred, the owner is told.
+				recordAutomaticApplicationUpdateOutcome(ctx, cfg, req, ApplicationUpdateUnresolved, "node_outcome_unknown")
+				automaticOutcomeRecorded = true
 				job.replaceResult(applicationUpdateUnresolvedResult(req))
 				return NewPermanentError(fmt.Errorf("the application update outcome on the node is unknown: %w", err))
 			}
@@ -1390,6 +1451,20 @@ func StackKitLifecycleHandler(cfg StackKitLifecycleConfig) JobHandler {
 		if req.Operation == StackKitLifecycleApplicationUpdate {
 			// Only the CLI's own outcome document says what happened; a
 			// success without "updated" is not an update.
+			if req.AutomaticPolicyAuthorized {
+				reported, _ := normalized[ApplicationUpdateResultField].(map[string]interface{})
+				reason, _ := reported["reason_code"].(string)
+				nodeResult := stringFromInterface(reported["result"])
+				if nodeResult == ApplicationUpdateUpdated && !result.Success {
+					// An "updated" document next to a failed command is no
+					// verified update.
+					nodeResult = ApplicationUpdateUnresolved
+				}
+				if !recordAutomaticApplicationUpdateOutcome(ctx, cfg, req, nodeResult, reason) {
+					normalized["automatic_policy_outcome_recorded"] = false
+				}
+				automaticOutcomeRecorded = true
+			}
 			if outcome, _ := normalized[ApplicationUpdateResultField].(map[string]interface{}); outcome == nil ||
 				(result.Success && outcome["result"] != applicationReleaseStepSucceeded(req.ApplicationReleaseStep)) {
 				if outcome == nil {
@@ -1672,59 +1747,63 @@ func stackKitLifecycleRequestFromJob(job *Job) (StackKitLifecycleRequest, error)
 		return StackKitLifecycleRequest{}, fmt.Errorf("StackKits lifecycle job is required")
 	}
 	req := StackKitLifecycleRequest{
-		StackID:                     job.TargetID,
-		StackKitInstanceID:          stringFromInterface(job.Payload["stackkit_instance_id"]),
-		TenantID:                    stringFromInterface(job.Payload["tenant_id"]),
-		OwnerID:                     stringFromInterface(job.Payload["owner_id"]),
-		AgentID:                     stringFromInterface(job.Payload["agent_id"]),
-		NodeID:                      stringFromInterface(job.Payload["node_id"]),
-		NodeRef:                     stringFromInterface(job.Payload["node_ref"]),
-		ManagedRuntimeLeaseID:       stringFromInterface(job.Payload["managed_runtime_lease_id"]),
-		ManagedRuntimeServerID:      stringFromInterface(job.Payload["managed_runtime_server_id"]),
-		Operation:                   stringFromInterface(job.Payload["operation"]),
-		TargetRelease:               stringFromInterface(job.Payload["target_release"]),
-		DryRun:                      boolFromInterface(job.Payload["dry_run"]),
-		Offline:                     boolFromInterface(job.Payload["offline"]),
-		OwnerApproved:               boolFromInterface(job.Payload["owner_approved"]),
-		WorkingDirectory:            stringFromInterface(job.Payload["working_directory"]),
-		SpecPath:                    stringFromInterface(job.Payload["spec_path"]),
-		StackName:                   stringFromInterface(job.Payload["stack_name"]),
-		Domain:                      stringFromInterface(job.Payload["domain"]),
-		ExpectedSpecHash:            stringFromInterface(job.Payload["expected_spec_hash"]),
-		CandidateSpecJSON:           []byte(stringFromInterface(job.Payload["candidate_spec_json"])),
-		WikiInstallAdmission:        stringFromInterface(job.Payload[ManagedWikiInstallAdmissionKey]),
-		ServiceKey:                  stringFromInterface(job.Payload["service_key"]),
-		LogTail:                     int32FromInterface(job.Payload["log_tail"]),
-		LogCursor:                   stringFromInterface(job.Payload["log_cursor"]),
-		PilotSeedID:                 stringFromInterface(job.Payload["pilot_seed_id"]),
-		ServiceID:                   stringFromInterface(job.Payload["service_id"]),
-		DurableJobID:                stringFromInterface(job.Payload["durable_job_id"]),
-		ServiceActionDigest:         stringFromInterface(job.Payload["service_action_digest"]),
-		WorkloadRef:                 stringFromInterface(job.Payload["workload_ref"]),
-		SnapshotAnchorID:            stringFromInterface(job.Payload["snapshot_anchor_id"]),
-		BackupSurvivalReceipt:       []byte(stringFromInterface(job.Payload["backup_survival_receipt"])),
-		RestoreResultID:             stringFromInterface(job.Payload["restore_result_id"]),
-		ActivationOperationID:       stringFromInterface(job.Payload["activation_operation_id"]),
-		RestorePlanHash:             stringFromInterface(job.Payload["restore_plan_hash"]),
-		RestoreIdempotencyKeySHA256: stringFromInterface(job.Payload["restore_idempotency_key_sha256"]),
-		RollbackTargetRef:           stringFromInterface(job.Payload["rollback_target_ref"]),
-		AIProviderBaseURL:           stringFromInterface(job.Payload["ai_provider_base_url"]),
-		WalletItemID:                stringFromInterface(job.Payload["wallet_item_id"]),
-		WalletItemRotate:            boolFromInterface(job.Payload["wallet_item_rotate"]),
-		AIProviderDisable:           boolFromInterface(job.Payload["ai_provider_disable"]),
-		DecisionPrincipal:           stringFromInterface(job.Payload["decision_principal"]),
-		OriginHosts:                 stringListFromInterface(job.Payload["origin_hosts"]),
-		RecipientChallenge:          stringFromInterface(job.Payload["recipient_challenge"]),
-		SealedDelivery:              []byte(stringFromInterface(job.Payload["sealed_delivery"])),
-		DeliveryTenantRef:           stringFromInterface(job.Payload["delivery_tenant_ref"]),
-		PaperworkMoveServerID:       stringFromInterface(job.Payload["paperwork_move_server_id"]),
-		UseCase:                     stringFromInterface(job.Payload["use_case"]),
-		ApplicationVersion:          stringFromInterface(job.Payload["application_version"]),
-		ApplicationDigest:           stringFromInterface(job.Payload["application_digest"]),
-		AcceptUntested:              boolFromInterface(job.Payload["accept_untested"]),
-		ApplicationTestFault:        stringFromInterface(job.Payload["application_test_fault"]),
-		ApplicationReleaseStep:      stringFromInterface(job.Payload["application_release_step"]),
-		ApplicationOperationID:      stringFromInterface(job.Payload["application_operation_id"]),
+		StackID:                           job.TargetID,
+		StackKitInstanceID:                stringFromInterface(job.Payload["stackkit_instance_id"]),
+		TenantID:                          stringFromInterface(job.Payload["tenant_id"]),
+		OwnerID:                           stringFromInterface(job.Payload["owner_id"]),
+		AgentID:                           stringFromInterface(job.Payload["agent_id"]),
+		NodeID:                            stringFromInterface(job.Payload["node_id"]),
+		NodeRef:                           stringFromInterface(job.Payload["node_ref"]),
+		ManagedRuntimeLeaseID:             stringFromInterface(job.Payload["managed_runtime_lease_id"]),
+		ManagedRuntimeServerID:            stringFromInterface(job.Payload["managed_runtime_server_id"]),
+		Operation:                         stringFromInterface(job.Payload["operation"]),
+		TargetRelease:                     stringFromInterface(job.Payload["target_release"]),
+		DryRun:                            boolFromInterface(job.Payload["dry_run"]),
+		Offline:                           boolFromInterface(job.Payload["offline"]),
+		OwnerApproved:                     boolFromInterface(job.Payload["owner_approved"]),
+		WorkingDirectory:                  stringFromInterface(job.Payload["working_directory"]),
+		SpecPath:                          stringFromInterface(job.Payload["spec_path"]),
+		StackName:                         stringFromInterface(job.Payload["stack_name"]),
+		Domain:                            stringFromInterface(job.Payload["domain"]),
+		ExpectedSpecHash:                  stringFromInterface(job.Payload["expected_spec_hash"]),
+		CandidateSpecJSON:                 []byte(stringFromInterface(job.Payload["candidate_spec_json"])),
+		WikiInstallAdmission:              stringFromInterface(job.Payload[ManagedWikiInstallAdmissionKey]),
+		ServiceKey:                        stringFromInterface(job.Payload["service_key"]),
+		LogTail:                           int32FromInterface(job.Payload["log_tail"]),
+		LogCursor:                         stringFromInterface(job.Payload["log_cursor"]),
+		PilotSeedID:                       stringFromInterface(job.Payload["pilot_seed_id"]),
+		ServiceID:                         stringFromInterface(job.Payload["service_id"]),
+		DurableJobID:                      stringFromInterface(job.Payload["durable_job_id"]),
+		ServiceActionDigest:               stringFromInterface(job.Payload["service_action_digest"]),
+		WorkloadRef:                       stringFromInterface(job.Payload["workload_ref"]),
+		SnapshotAnchorID:                  stringFromInterface(job.Payload["snapshot_anchor_id"]),
+		BackupSurvivalReceipt:             []byte(stringFromInterface(job.Payload["backup_survival_receipt"])),
+		RestoreResultID:                   stringFromInterface(job.Payload["restore_result_id"]),
+		ActivationOperationID:             stringFromInterface(job.Payload["activation_operation_id"]),
+		RestorePlanHash:                   stringFromInterface(job.Payload["restore_plan_hash"]),
+		RestoreIdempotencyKeySHA256:       stringFromInterface(job.Payload["restore_idempotency_key_sha256"]),
+		RollbackTargetRef:                 stringFromInterface(job.Payload["rollback_target_ref"]),
+		AIProviderBaseURL:                 stringFromInterface(job.Payload["ai_provider_base_url"]),
+		WalletItemID:                      stringFromInterface(job.Payload["wallet_item_id"]),
+		WalletItemRotate:                  boolFromInterface(job.Payload["wallet_item_rotate"]),
+		AIProviderDisable:                 boolFromInterface(job.Payload["ai_provider_disable"]),
+		DecisionPrincipal:                 stringFromInterface(job.Payload["decision_principal"]),
+		OriginHosts:                       stringListFromInterface(job.Payload["origin_hosts"]),
+		RecipientChallenge:                stringFromInterface(job.Payload["recipient_challenge"]),
+		SealedDelivery:                    []byte(stringFromInterface(job.Payload["sealed_delivery"])),
+		DeliveryTenantRef:                 stringFromInterface(job.Payload["delivery_tenant_ref"]),
+		PaperworkMoveServerID:             stringFromInterface(job.Payload["paperwork_move_server_id"]),
+		UseCase:                           stringFromInterface(job.Payload["use_case"]),
+		ApplicationVersion:                stringFromInterface(job.Payload["application_version"]),
+		ApplicationDigest:                 stringFromInterface(job.Payload["application_digest"]),
+		AcceptUntested:                    boolFromInterface(job.Payload["accept_untested"]),
+		ApplicationTestFault:              stringFromInterface(job.Payload["application_test_fault"]),
+		ApplicationReleaseStep:            stringFromInterface(job.Payload["application_release_step"]),
+		ApplicationOperationID:            stringFromInterface(job.Payload["application_operation_id"]),
+		AutomaticPolicyAuthorized:         boolFromInterface(job.Payload["automatic_policy_authorized"]),
+		AutomaticPolicyClaimID:            stringFromInterface(job.Payload["automatic_policy_claim_id"]),
+		AutomaticExecuteBefore:            stringFromInterface(job.Payload["automatic_execute_before"]),
+		ExpectedOldPlatformManifestDigest: stringFromInterface(job.Payload["expected_old_platform_manifest_digest"]),
 		StackKit: firstNonEmpty(
 			stringFromInterface(job.Payload["stackkit"]),
 			stringFromInterface(job.Payload["stackkit_catalog_ref"]),
@@ -2135,7 +2214,9 @@ func sendStackKitCommandBoundedWithGraceForTenant(ctx context.Context, sender St
 	}
 	commandCtx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
-	AddressNodeStackKitRelease(commandCtx, tenantID, agentID, command)
+	if err := AddressNodeStackKitRelease(commandCtx, tenantID, agentID, command); err != nil {
+		return nil, err
+	}
 	if scoped, ok := sender.(tenantStackKitCommandSender); ok {
 		return scoped.SendStackKitCommandForTenant(commandCtx, tenantID, agentID, command)
 	}

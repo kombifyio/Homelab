@@ -472,7 +472,7 @@ func monthlyRuntimeError(e *httpx.Event, err error) error {
 		return httpx.Error(e, http.StatusConflict, ksapi.ErrCodeConflict,
 			"Recreate becomes available after provider absence and capacity release are verified", nil)
 	case errors.Is(err, monthlyruntime.ErrCentronRequiresPremium):
-		return httpx.Error(e, http.StatusConflict, ksapi.ErrCodeConflict, monthlyruntime.ErrCentronRequiresPremium.Error(),
+		return httpx.Error(e, http.StatusConflict, ksapi.ErrCodeConflict, "Centron managed servers require Premium and the All You Need plan",
 			map[string]any{"reason_code": monthlyruntime.EntitlementReasonCentronRequiresPremium, "refusal_class": monthlyruntime.EntitlementRefusalClassEntitlement, "retryable": false})
 	case errors.Is(err, monthlyruntime.ErrRecreateIntentInvalid):
 		return httpx.Error(e, http.StatusConflict, ksapi.ErrCodeConflict,

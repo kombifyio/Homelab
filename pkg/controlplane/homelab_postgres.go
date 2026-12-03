@@ -442,6 +442,7 @@ func scanHomelab(row rowScanner) (*Homelab, error) {
 		if err := json.Unmarshal([]byte(identity.String), &presentation); err != nil {
 			return nil, err
 		}
+		presentation.withCurrentName(homelab.Name)
 		homelab.Identity.Presentation = &presentation
 	}
 	return &homelab, nil

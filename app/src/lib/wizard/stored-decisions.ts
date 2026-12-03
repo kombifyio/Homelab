@@ -2,8 +2,10 @@ import type { HomelabSummary } from "#lib/api/homelab.js";
 import { CANONICAL_USE_CASE_GOALS } from "./standardBundle.js";
 import {
   createDefaultConfig,
+  WORKLOAD_BOOTSTRAP_LEVELS,
   type StackConfig,
   type UseCaseAccessChoice,
+  type WorkloadBootstrapLevel,
 } from "./types.js";
 
 function record(value: unknown): Record<string, unknown> | undefined {
@@ -106,6 +108,21 @@ export function storedBlockedWizardConfig(
   );
   const access = storedUseCaseAccess(homelab);
   if (Object.keys(access).length > 0) config.useCaseAccess = access;
+  const rawLevels = record(wizard.workload_bootstrap_levels);
+  if (rawLevels) {
+    const levels: Record<string, WorkloadBootstrapLevel> = {};
+    for (const [slug, value] of Object.entries(rawLevels)) {
+      if (
+        typeof value === "string" &&
+        (WORKLOAD_BOOTSTRAP_LEVELS as readonly string[]).includes(value)
+      ) {
+        levels[slug] = value as WorkloadBootstrapLevel;
+      }
+    }
+    if (Object.keys(levels).length > 0) {
+      config.workloadBootstrapLevels = levels;
+    }
+  }
   const mode = record(wizard.access)?.mode;
   if (mode === "local" || mode === "remote-private") {
     config.network.accessMode = mode === "local" ? "home" : "anywhere";

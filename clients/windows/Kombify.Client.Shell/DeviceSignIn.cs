@@ -23,12 +23,17 @@ public enum DeviceSignInKind
     Absent,
     SignedIn,
     SignedOut,
-    /// <summary>A <c>Version</c> other than 1: neither acted on nor written.</summary>
+    /// <summary>A <c>Version</c> other than 1 or 2: neither acted on nor written.</summary>
     NotReadable,
 }
 
-/// <summary>One consistent read of the shared state (never two writes mixed).</summary>
-public sealed record DeviceSignInState(DeviceSignInKind Kind, string Subject, string Label, ulong Revision, string ChangedBy)
+/// <summary>
+/// One consistent read of the shared state (never two writes mixed). <see cref="DeviceId"/> is the
+/// device record of the signed-in account (desktop-device-sign-in.v2.md §3) or empty when the state
+/// names none for this account (never for another one).
+/// </summary>
+public sealed record DeviceSignInState(DeviceSignInKind Kind, string Subject, string Label, ulong Revision, string ChangedBy,
+    string DeviceId = "")
 {
     internal static DeviceSignInState AbsentState { get; } = new(DeviceSignInKind.Absent, "", "", 0, "");
     internal static DeviceSignInState Unreadable { get; } = new(DeviceSignInKind.NotReadable, "", "", 0, "");
@@ -213,7 +218,8 @@ public static class DeviceSignIn
     {
         if (key.GetValue("Version") is null || key.GetValueKind("Version") != RegistryValueKind.DWord)
             return DeviceSignInState.AbsentState;
-        if ((int)key.GetValue("Version")! != 1) return DeviceSignInState.Unreadable;
+        var version = (int)key.GetValue("Version")!;
+        if (version is not (1 or 2)) return DeviceSignInState.Unreadable;
         var state = String(key, "State");
         var subject = String(key, "Subject") ?? "";
         var label = String(key, "Label") ?? "";
@@ -222,10 +228,27 @@ public static class DeviceSignIn
         return state switch
         {
             SignedInValue when ValidSubject(subject) =>
-                new DeviceSignInState(DeviceSignInKind.SignedIn, subject, NormalizeLabel(label), revision, changedBy),
+                new DeviceSignInState(DeviceSignInKind.SignedIn, subject, NormalizeLabel(label), revision, changedBy,
+                    DeviceRecord(key, version, subject)),
             SignedOutValue => new DeviceSignInState(DeviceSignInKind.SignedOut, "", "", revision, changedBy),
             _ => DeviceSignInState.AbsentState with { Revision = revision },
         };
+    }
+
+    private static readonly System.Text.RegularExpressions.Regex DeviceIdPattern =
+        new("^dvr_[0-9A-HJKMNP-TV-Z]{26}$", System.Text.RegularExpressions.RegexOptions.CultureInvariant);
+
+    /// <summary>
+    /// The record id of a signed-in state, when it belongs to the state's account: a Version 2 state names
+    /// the account's record; a Version 1 state carries one only with the <c>DeviceSubject</c> of the account
+    /// that enrolled it (a v1 program that switched the account leaves the id behind, which then names no
+    /// record for the new account).
+    /// </summary>
+    private static string DeviceRecord(RegistryKey key, int version, string subject)
+    {
+        var id = String(key, "DeviceId");
+        if (id is null || !DeviceIdPattern.IsMatch(id)) return "";
+        return version == 2 || String(key, "DeviceSubject") == subject ? id : "";
     }
 
     private static ulong Revision(RegistryKey key) =>
@@ -309,7 +332,10 @@ public static class DeviceSignIn
         var subject = state == SignedInValue ? account!.Subject : "";
         var label = state == SignedInValue ? NormalizeLabel(account!.Label) : "";
         var revision = previous + 1;
-        key.SetValue("Version", 1, RegistryValueKind.DWord);
+        // A Version 2 state stays Version 2: only the last v1 program leaving moves it there (v2 §3).
+        if (key.GetValue("Version") is null || key.GetValueKind("Version") != RegistryValueKind.DWord
+            || (int)key.GetValue("Version")! is not (1 or 2))
+            key.SetValue("Version", 1, RegistryValueKind.DWord);
         key.SetValue("State", state, RegistryValueKind.String);
         key.SetValue("Subject", subject, RegistryValueKind.String);
         key.SetValue("Label", label, RegistryValueKind.String);
@@ -500,7 +526,8 @@ public interface IDeviceSignInSession
     Task EndSessionAsync(CancellationToken cancellationToken);
 
     /// <summary>
-    /// One silent sign-in (§4): its own request in the system browser with <c>prompt=none</c>.
+    /// One silent sign-in: the program's own way without a form (v1 §4 in the system browser with
+    /// <c>prompt=none</c>; with a device record, the device sign-in of v2 §6.2, which needs no browser).
     /// Returns the account it now holds, or null when refused (it then shows its ordinary
     /// signed-out state, no error). A program should not show a session whose subject is not
     /// <paramref name="expectedSubject"/>; the follower discards and revokes it either way.

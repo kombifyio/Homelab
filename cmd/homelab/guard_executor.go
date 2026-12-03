@@ -9,7 +9,9 @@ import (
 	"log/slog"
 	"os"
 	"runtime"
+	"time"
 
+	agentpkg "github.com/kombifyio/homelab/pkg/agent"
 	"github.com/kombifyio/homelab/pkg/guardexec"
 	"github.com/kombifyio/homelab/pkg/ril/nodeproof"
 )
@@ -29,12 +31,13 @@ func isGuardExecutorMode(args []string) bool { return len(args) > 1 && args[1] =
 //	status   print the executor's status as JSON
 //	admission-check  --manifest F --bundle F: print, as JSON, whether this host would
 //	         admit the release a signed manifest describes (root, read-only)
+//	migrate-stackkit-pin  forward-migrate a valid pre-rename public StackKits pin in place
 func runGuardExecutor(ctx context.Context, args []string) error {
 	if runtime.GOOS != "linux" {
 		return errors.New("the privileged executor is only available on Linux")
 	}
 	if len(args) == 0 {
-		return errors.New("usage: homelab guard-executor serve|trial|trial-recover|recover|status|admission-check")
+		return errors.New("usage: homelab guard-executor serve|trial|trial-recover|recover|status|admission-check|migrate-stackkit-pin")
 	}
 	flags := flag.NewFlagSet("homelab guard-executor "+args[0], flag.ContinueOnError)
 	opts := guardexec.Options{Version: version}
@@ -48,6 +51,7 @@ func runGuardExecutor(ctx context.Context, args []string) error {
 	resume := flags.Bool("resume", false, "trial: take over a trial whose supervisor is gone, without restarting the Guard")
 	manifestPath := flags.String("manifest", "", "admission-check: signed release manifest (release-manifest.json)")
 	bundlePath := flags.String("bundle", "", "admission-check: its Sigstore bundle (release-manifest.sigstore.json)")
+	stackKitPin := flags.String("stackkit-pin", envDefault("HOMELAB_STACKKIT_RELEASE_PIN", ""), "StackKits release pin path")
 	socket := flags.String("socket", envDefault("HOMELAB_GUARD_EXECUTOR_SOCKET", guardexec.DefaultSocket), "executor socket for status")
 	if err := flags.Parse(args[1:]); err != nil {
 		return err
@@ -104,6 +108,10 @@ func runGuardExecutor(ctx context.Context, args []string) error {
 			return fmt.Errorf("the privileged executor is not reachable: %w", err)
 		}
 		return json.NewEncoder(os.Stdout).Encode(status)
+	case "migrate-stackkit-pin":
+		migrateCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
+		defer cancel()
+		return agentpkg.NewStackKitExecutorFromConfig(*stackKitPin, envDefault("HOMELAB_STACKKIT_RELEASE_CACHE", "")).MigrateInstalledPublicPin(migrateCtx)
 	default:
 		return fmt.Errorf("unknown guard-executor command %q", args[0])
 	}

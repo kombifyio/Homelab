@@ -241,28 +241,55 @@ func (executor *StackKitExecutor) ConfirmInstalledRuntime() (StackKitRuntimeConv
 	if executor == nil {
 		return StackKitRuntimeConvergenceResult{}, fmt.Errorf("StackKits executor is required")
 	}
-	executor.mu.Lock()
-	defer executor.mu.Unlock()
 	ctx, cancel := context.WithTimeout(context.Background(), hostSecurityHelpTimeout)
 	defer cancel()
-	unlock, err := executor.lockRuntime(ctx, false)
+	release, err := executor.resolveInstalledRelease(ctx)
 	if err != nil {
 		return StackKitRuntimeConvergenceResult{}, err
 	}
-	result, err := executor.currentStackKitRuntimeEvidence()
-	unlock()
+	return convergenceResultFromRelease(release), nil
+}
+
+// MigrateInstalledPublicPin validates and atomically forward-rewrites a
+// pre-rename public StackKits pin under the runtime lock when present.
+func (executor *StackKitExecutor) MigrateInstalledPublicPin(ctx context.Context) error {
+	if executor == nil {
+		return fmt.Errorf("StackKits executor is required")
+	}
+	if !executor.Available() {
+		return fmt.Errorf("StackKits runtime paths are not configured")
+	}
+	if _, err := os.Lstat(executor.pinPath); errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	_, err := executor.resolveInstalledRelease(ctx)
+	return err
+}
+
+func (executor *StackKitExecutor) resolveInstalledRelease(ctx context.Context) (stackkitrelease.Release, error) {
+	if executor == nil || !executor.Available() {
+		return stackkitrelease.Release{}, fmt.Errorf("StackKits runtime paths are not configured")
+	}
+	release, err := executor.releaseCache().ResolvePin(executor.pinPath)
 	if !errors.Is(err, stackkitrelease.ErrPreRenamePublicPin) {
-		return result, err
+		return release, err
 	}
-	unlock, err = executor.lockRuntime(ctx, true)
-	if err != nil {
-		return StackKitRuntimeConvergenceResult{}, err
+	if ctx == nil {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(context.Background(), hostSecurityHelpTimeout)
+		defer cancel()
+	}
+	executor.mu.Lock()
+	defer executor.mu.Unlock()
+	unlock, lockErr := executor.lockRuntime(ctx, true)
+	if lockErr != nil {
+		return stackkitrelease.Release{}, lockErr
 	}
 	defer unlock()
-	if err := executor.migrateInstalledRuntimePin(); err != nil {
-		return StackKitRuntimeConvergenceResult{}, err
+	if migErr := executor.migrateInstalledRuntimePin(); migErr != nil {
+		return stackkitrelease.Release{}, migErr
 	}
-	return executor.currentStackKitRuntimeEvidence()
+	return executor.releaseCache().ResolvePin(executor.pinPath)
 }
 
 func (executor *StackKitExecutor) migrateInstalledRuntimePin() error {
@@ -611,11 +638,15 @@ func (executor *StackKitExecutor) currentStackKitRuntimeEvidence() (StackKitRunt
 	if err != nil {
 		return StackKitRuntimeConvergenceResult{}, err
 	}
+	return convergenceResultFromRelease(release), nil
+}
+
+func convergenceResultFromRelease(release stackkitrelease.Release) StackKitRuntimeConvergenceResult {
 	receipt := release.Receipt()
 	return StackKitRuntimeConvergenceResult{
 		Version: receipt.Version, SHA256: receipt.ArchiveSHA256,
 		IndexSHA256: receipt.IndexSHA256, OS: receipt.Platform.OS, Arch: receipt.Platform.Arch,
-	}, nil
+	}
 }
 
 func isLoopbackHost(host string) bool {

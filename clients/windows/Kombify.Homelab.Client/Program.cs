@@ -39,22 +39,19 @@ internal static class Program
         var activationRoute = activation && args.Length >= 2
             ? ClientActivation.RouteFromArguments([args[1]], DesktopEdition.ActivationScheme) : null;
         var mutexName = @"Local\kombify-techstack-client-" + DesktopEdition.ActivationScheme;
-        // A running client gets the route and this start exits. Without one (or while an elevated instance
-        // holds the name, which this process may not open) it starts normally and opens the route itself.
-        if (activation)
+        bool createdNew;
+        try { s_runningInstance = new Mutex(false, mutexName, out createdNew); }
+        catch (Exception error) when (error is UnauthorizedAccessException or IOException or WaitHandleCannotBeOpenedException)
         {
-            var running = false;
-            try
-            {
-                running = Mutex.TryOpenExisting(mutexName, out var existing);
-                existing?.Dispose();
-            }
-            catch (Exception error) when (error is UnauthorizedAccessException or IOException or WaitHandleCannotBeOpenedException) { }
-            if (running && ClientActivation.HandOffAsync(CompanionProduct.Homelab, DesktopEdition.ActivationScheme, activationRoute)
-                .GetAwaiter().GetResult()) return;
+            return;
         }
-        try { s_runningInstance = new Mutex(false, mutexName); }
-        catch (Exception error) when (error is UnauthorizedAccessException or IOException or WaitHandleCannotBeOpenedException) { }
+        // Only the first process starts a session, even if its activation listener is not ready yet.
+        if (!createdNew)
+        {
+            ClientActivation.HandOffAsync(CompanionProduct.Homelab, DesktopEdition.ActivationScheme, activationRoute)
+                .GetAwaiter().GetResult();
+            return;
+        }
         var config = ClientConfig.Load(activation ? [] : args);
         // A verified staged update is applied before anything else starts.
         if (ClientUpdater.TryApplyStagedUpdate(config, out var startupBlockReason))
@@ -708,25 +705,80 @@ internal sealed partial class ClientWindow : Form
                 RedirectStandardOutput = true,
                 RedirectStandardError = true,
             };
-            start.Environment["HOMELAB_LISTEN_ADDR"] = RuntimeListenAddr();
-            start.Environment["HOMELAB_GRPC_ADDR"] = RuntimeGrpcAddr();
-            start.Environment["HOMELAB_DATA_DIR"] = _config.RuntimeDataDir;
-            start.Environment["HOMELAB_RUNTIME_LOG_PATH"] = Path.Combine(_config.RuntimeDataDir, "runtime-logs.jsonl");
-            start.Environment["HOMELAB_PUBLIC_ORIGIN"] = _config.LocalOrigin();
-            start.Environment["HOMELAB_CORS_ORIGINS"] = _config.LocalOrigin();
-            start.Environment["HOMELAB_ENV"] = "local";
-            start.Environment["KOMBIFY_EDITION"] = "selfhost-oss";
-            start.Environment["HOMELAB_EMBEDDED_POSTGRES"] = "1";
-            start.Environment["HOMELAB_SHUTDOWN_ON_STDIN_CLOSE"] = "1";
-            start.Environment["HOMELAB_EMBEDDED_POSTGRES_BUNDLE_DIR"] =
-                Path.Combine(Path.GetDirectoryName(runtimeExe) ?? AppContext.BaseDirectory, "postgres");
-            start.Environment["HOMELAB_EMBEDDED_POSTGRES_START_TIMEOUT_SECONDS"] = "120";
-            start.Environment["HOMELAB_V2_SESSION_SECRET"] = EnsureRuntimeSessionSecret();
-            // Wallet, backup and StackKit custody fail closed without this key.
-            start.Environment["HOMELAB_ENCRYPTION_KEY"] = EnsureRuntimeEncryptionKey();
-            start.Environment["HOMELAB_V2_SESSION_AUDIENCE"] = "homelab-local";
-            start.Environment["HOMELAB_V2_DEFAULT_TENANT_ID"] = "default";
-            start.Environment["HOMELAB_ALLOW_UNSIGNED_WORKER_TOKEN"] = "1";
+            ConfigureRuntimeEnvironment(start, runtimeExe);
+            using var takeover = await LegacyStoreTakeover.PrepareAsync(_config.RuntimeDataDir,
+                () => {
+                    var adoption = new ProcessStartInfo(runtimeExe) {
+                        WorkingDirectory = Path.GetDirectoryName(runtimeExe) ?? AppContext.BaseDirectory,
+                        UseShellExecute = false, CreateNoWindow = true,
+                        RedirectStandardOutput = true, RedirectStandardError = true,
+                    };
+                    ConfigureRuntimeEnvironment(adoption, runtimeExe);
+                    adoption.Environment.Remove("HOMELAB_SHUTDOWN_ON_STDIN_CLOSE");
+                    return adoption;
+                }, line => AppendRuntimeLog(logPath, line), StopStartedLocalRuntime);
+
+            _runtimeProcess = new SupervisedProcess();
+            _runtimeProcess.Start(start, line => AppendRuntimeLog(logPath, line), shutdownOnInputClose: true);
+
+            var timeout = TimeSpan.FromSeconds(Math.Clamp(_config.RuntimeStartupTimeoutSeconds, 3, 120));
+            var deadline = DateTimeOffset.UtcNow.Add(timeout);
+
+            while (DateTimeOffset.UtcNow < deadline)
+            {
+                await Task.Delay(TimeSpan.FromMilliseconds(500));
+
+                if (_runtimeProcess is { HasExited: true })
+                {
+                    var exitCode = _runtimeProcess.ExitCode;
+                    StopStartedLocalRuntime();
+                    ShowLocalStartFailure(LocalRuntimeFailureDetail(logPath, exitCode), logPath);
+                    return false;
+                }
+
+                if (await LocalRuntimeReadyAsync(TimeSpan.FromSeconds(2)))
+                {
+                    takeover.Complete();
+                    AppendRuntimeLog(logPath, $"[{DateTimeOffset.Now:u}] local runtime ready at {_config.LocalOrigin()}");
+                    return true;
+                }
+            }
+
+            StopStartedLocalRuntime();
+            ShowLocalStartFailure(
+                $"The local runtime did not answer at {_config.LocalOrigin()} within {timeout.TotalSeconds:N0} seconds.",
+                logPath);
+            return false;
+        }
+        catch (Exception ex)
+        {
+            ShowLocalStartFailure($"homelab.exe could not be started: {ex.Message}", logPath);
+            return false;
+        }
+    }
+
+    private void ConfigureRuntimeEnvironment(ProcessStartInfo start, string runtimeExe)
+    {
+        start.Environment["HOMELAB_LISTEN_ADDR"] = RuntimeListenAddr();
+        start.Environment["HOMELAB_GRPC_ADDR"] = RuntimeGrpcAddr();
+        start.Environment["HOMELAB_DATA_DIR"] = _config.RuntimeDataDir;
+        start.Environment["HOMELAB_RUNTIME_LOG_PATH"] = Path.Combine(_config.RuntimeDataDir, "runtime-logs.jsonl");
+        start.Environment["HOMELAB_PUBLIC_ORIGIN"] = _config.LocalOrigin();
+        start.Environment["HOMELAB_CORS_ORIGINS"] = _config.LocalOrigin();
+        start.Environment["HOMELAB_ENV"] = "local";
+        start.Environment["KOMBIFY_EDITION"] = "selfhost-oss";
+        start.Environment["HOMELAB_EMBEDDED_POSTGRES"] = "1";
+        start.Environment["HOMELAB_EMBEDDED_POSTGRES_DIR"] = Path.Combine(_config.RuntimeDataDir, "postgres");
+        start.Environment["HOMELAB_SHUTDOWN_ON_STDIN_CLOSE"] = "1";
+        start.Environment["HOMELAB_EMBEDDED_POSTGRES_BUNDLE_DIR"] =
+            Path.Combine(Path.GetDirectoryName(runtimeExe) ?? AppContext.BaseDirectory, "postgres");
+        start.Environment["HOMELAB_EMBEDDED_POSTGRES_START_TIMEOUT_SECONDS"] = "120";
+        start.Environment["HOMELAB_V2_SESSION_SECRET"] = EnsureRuntimeSessionSecret();
+        // Wallet, backup and StackKit custody fail closed without this key.
+        start.Environment["HOMELAB_ENCRYPTION_KEY"] = EnsureRuntimeEncryptionKey();
+        start.Environment["HOMELAB_V2_SESSION_AUDIENCE"] = "homelab-local";
+        start.Environment["HOMELAB_V2_DEFAULT_TENANT_ID"] = "default";
+        start.Environment["HOMELAB_ALLOW_UNSIGNED_WORKER_TOKEN"] = "1";
 			start.Environment[LocalDeviceTokenEnv] = EnsureLocalDeviceToken();
 			var runtimeDirectory = Path.GetDirectoryName(runtimeExe) ?? AppContext.BaseDirectory;
 			var stackKitsDirectory = Path.Combine(runtimeDirectory, "stackkits");
@@ -759,43 +811,6 @@ internal sealed partial class ClientWindow : Form
 				start.Environment["HOMELAB_STACKKIT_RELEASE_BUNDLE"] = Path.Combine(guardReleaseDirectory, "stackkit-runtime-linux-amd64.tar.gz");
 				start.Environment["HOMELAB_AGENT_BINARY_LINUX_AMD64"] = Path.Combine(guardReleaseDirectory, "homelab-linux-amd64");
 			}
-
-            _runtimeProcess = new SupervisedProcess();
-            _runtimeProcess.Start(start, line => AppendRuntimeLog(logPath, line), shutdownOnInputClose: true);
-        }
-        catch (Exception ex)
-        {
-            ShowLocalStartFailure($"homelab.exe could not be started: {ex.Message}", logPath);
-            return false;
-        }
-
-        var timeout = TimeSpan.FromSeconds(Math.Clamp(_config.RuntimeStartupTimeoutSeconds, 3, 120));
-        var deadline = DateTimeOffset.UtcNow.Add(timeout);
-
-        while (DateTimeOffset.UtcNow < deadline)
-        {
-            await Task.Delay(TimeSpan.FromMilliseconds(500));
-
-            if (_runtimeProcess is { HasExited: true })
-            {
-                var exitCode = _runtimeProcess.ExitCode;
-                StopStartedLocalRuntime();
-                ShowLocalStartFailure(LocalRuntimeFailureDetail(logPath, exitCode), logPath);
-                return false;
-            }
-
-            if (await LocalRuntimeReadyAsync(TimeSpan.FromSeconds(2)))
-            {
-                AppendRuntimeLog(logPath, $"[{DateTimeOffset.Now:u}] local runtime ready at {_config.LocalOrigin()}");
-                return true;
-            }
-        }
-
-        StopStartedLocalRuntime();
-        ShowLocalStartFailure(
-            $"The local runtime did not answer at {_config.LocalOrigin()} within {timeout.TotalSeconds:N0} seconds.",
-            logPath);
-        return false;
     }
 
     private async Task<bool> LocalRuntimeReadyAsync(TimeSpan timeout)

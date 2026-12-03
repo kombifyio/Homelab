@@ -116,6 +116,10 @@ func attachDataProfile(e *httpx.Event, cfg EdgeIdentityConfig) bool {
 		e.Request = e.Request.WithContext(dataprofile.WithProfile(e.Request.Context(), profile.CloudScope()))
 		return true
 	}
+	if commonedgeauth.IsHopVerificationFault(err) {
+		writeEdgeHopFault(e, err)
+		return false
+	}
 	slog.Warn("data_profile_unverified", "mode", mode, "error", err, "path", e.Request.URL.Path)
 	if mode != dataProfileModeEnforce {
 		return true

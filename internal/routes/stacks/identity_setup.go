@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/kombifyio/homelab/internal/readcoalesce"
 	"github.com/kombifyio/homelab/internal/routes/tenantguard"
 	ksapi "github.com/kombifyio/homelab/pkg/api"
 	"github.com/kombifyio/homelab/pkg/api/agentpb"
@@ -20,7 +21,11 @@ import (
 
 const identityCapabilityPending = "identity_runtime_capability_pending"
 
-type orchestratorWizardIdentityRuntime struct{ orch *orchestrator.Orchestrator }
+type stackKitIdentityCommandRunner interface {
+	RunStackKitIdentityCommand(context.Context, orchestrator.StackKitIdentityCommandRequest) (*agentpb.StackKitResult, error)
+}
+
+type orchestratorWizardIdentityRuntime struct{ orch stackKitIdentityCommandRunner }
 
 type stackKitIdentityEnvelope struct {
 	Data json.RawMessage `json:"data"`
@@ -44,27 +49,44 @@ type stackKitHouseholdListData struct {
 
 func (runtime orchestratorWizardIdentityRuntime) Snapshot(ctx context.Context, request WizardIdentityRuntimeRequest) (WizardIdentitySnapshot, error) {
 	var snapshot WizardIdentitySnapshot
-	group, groupCtx := errgroup.WithContext(ctx)
+	var ownerErr, membersErr error
+	var group errgroup.Group
 	group.Go(func() error {
-		result, err := runtime.run(groupCtx, request, orchestrator.StackKitIdentityCommandRequest{Operation: agentpb.StackKitOperation_STACKKIT_OPERATION_OWNER_ACTIVATION_STATUS})
-		if err != nil {
-			return err
+		result, err := runtime.run(ctx, request, orchestrator.StackKitIdentityCommandRequest{Operation: agentpb.StackKitOperation_STACKKIT_OPERATION_OWNER_ACTIVATION_STATUS})
+		if err == nil {
+			snapshot.Owner, err = decodeOwnerActivation(result.CommandResultJson)
 		}
-		snapshot.Owner, err = decodeOwnerActivation(result.CommandResultJson)
-		return err
+		ownerErr = err
+		return nil
 	})
 	group.Go(func() error {
-		result, err := runtime.run(groupCtx, request, orchestrator.StackKitIdentityCommandRequest{Operation: agentpb.StackKitOperation_STACKKIT_OPERATION_HOUSEHOLD_LIST})
-		if err != nil {
-			return err
+		result, err := runtime.run(ctx, request, orchestrator.StackKitIdentityCommandRequest{Operation: agentpb.StackKitOperation_STACKKIT_OPERATION_HOUSEHOLD_LIST})
+		if err == nil {
+			snapshot.Members, err = decodeHouseholdMembers(result.CommandResultJson)
 		}
-		snapshot.Members, err = decodeHouseholdMembers(result.CommandResultJson)
-		return err
+		membersErr = err
+		return nil
 	})
-	if err := group.Wait(); err != nil {
-		return WizardIdentitySnapshot{}, err
+	_ = group.Wait()
+	if ownerErr != nil {
+		snapshot.Owner = identityReadFailure(ownerErr)
+	}
+	snapshot.MembersIncomplete = membersErr != nil
+	if ownerErr != nil && membersErr != nil {
+		return snapshot, ownerErr
 	}
 	return snapshot, nil
+}
+
+func identityReadFailure(err error) WizardOwnerActivation {
+	switch {
+	case errors.Is(err, readcoalesce.ErrPending):
+		return WizardOwnerActivation{Status: "unavailable", ReasonCode: "identity_status_pending"}
+	case errors.Is(err, orchestrator.ErrIdentityServerOffline):
+		return WizardOwnerActivation{Status: "failed", ReasonCode: "identity_server_offline"}
+	default:
+		return WizardOwnerActivation{Status: "failed", ReasonCode: "identity_status_failed"}
+	}
 }
 
 func (runtime orchestratorWizardIdentityRuntime) IssueOwnerActivation(ctx context.Context, request WizardIdentityRuntimeRequest) (WizardOwnerActivation, error) {
@@ -159,8 +181,9 @@ type WizardIdentityRuntimeRequest struct {
 }
 
 type WizardIdentitySnapshot struct {
-	Owner   WizardOwnerActivation
-	Members []WizardHouseholdMember
+	Owner             WizardOwnerActivation
+	Members           []WizardHouseholdMember
+	MembersIncomplete bool
 }
 
 type WizardOwnerActivation struct {
@@ -214,20 +237,69 @@ func (h wizardRunHandlers) getStackIdentity(e *httpx.Event) error {
 	if err != nil {
 		return err
 	}
-	response := h.identityResponse(e.Request.Context(), request, stack, WizardIdentitySnapshot{})
-	if h.cfg.IdentityRuntime != nil {
-		// A snapshot still running past the read's wait answers like a failed
-		// one: the dashboard shows the household as not reporting yet and its
-		// next poll gets the kept result.
-		snapshot, err := h.identitySnapshots.Snapshot(e.Request.Context(), h.cfg.IdentityRuntime, request)
-		if err == nil {
-			response = h.identityResponse(e.Request.Context(), request, stack, snapshot)
-		} else {
-			response["owner"] = ownerActivationWire(WizardOwnerActivation{Status: "failed", ReasonCode: "identity_status_failed"}, false)
+	ctx := e.Request.Context()
+	configured, err := h.stackIdentityConfigured(ctx, request, stack)
+	if err != nil {
+		return httpx.Error(e, http.StatusInternalServerError, ksapi.ErrCodeInternal, "Failed to resolve sign-in service", nil)
+	}
+	snapshot := WizardIdentitySnapshot{}
+	if !configured {
+		snapshot.Owner = WizardOwnerActivation{Status: "unavailable", ReasonCode: "identity_not_configured"}
+	} else if h.cfg.IdentityRuntime == nil {
+		snapshot.Owner = WizardOwnerActivation{Status: "unavailable", ReasonCode: identityCapabilityPending}
+	} else {
+		snapshot, err = h.identitySnapshots.Snapshot(ctx, h.cfg.IdentityRuntime, request)
+		if err != nil {
+			snapshot.Owner = identityReadFailure(err)
+			snapshot.MembersIncomplete = true
 		}
 	}
+	response := h.identityResponse(ctx, request, stack, snapshot)
 	e.Response.Header().Set("Cache-Control", "no-store")
 	return httpx.Success(e, http.StatusOK, response)
+}
+
+// A satellite without Pocket ID has no local household to query. The canonical
+// authority remains configured even while its service inventory is unavailable.
+func (h wizardRunHandlers) stackIdentityConfigured(ctx context.Context, request WizardIdentityRuntimeRequest, stack *controlplane.Stack) (bool, error) {
+	if h.crud.homelabStore != nil && stack.HomelabID != "" {
+		homelab, err := h.crud.homelabStore.GetHomelabByOwner(ctx, request.TenantID, request.OwnerID)
+		if err != nil && !errors.Is(err, controlplane.ErrNotFound) {
+			return false, err
+		}
+		if homelab != nil && homelab.ID == stack.HomelabID && homelab.IdentityAuthority != nil && homelab.IdentityAuthority.StackID == stack.ID {
+			return true, nil
+		}
+	}
+	if h.crud.serviceStore != nil {
+		services, err := h.crud.serviceStore.ListServiceRuntimes(ctx, request.TenantID, stack.ID, "")
+		if err != nil {
+			return false, err
+		}
+		for _, service := range services {
+			if service.ManagementState == "managed" && (controlplane.IsPocketIDServiceName(service.ServiceKey) || controlplane.IsPocketIDServiceName(service.Name)) {
+				return true, nil
+			}
+		}
+	}
+	for _, service := range stack.Services {
+		if controlplane.IsPocketIDServiceName(stringFromMaps("name", service)) || controlplane.IsPocketIDServiceName(stringFromMaps("service_key", service)) {
+			return true, nil
+		}
+	}
+	spec, _ := stackSpecMapFromValue(stack.Config[stackConfigKeySpecV2])
+	metadata, _ := stackSpecMapFromValue(spec["metadata"])
+	if provider, _ := metadata["identity_provider"].(string); strings.TrimSpace(provider) != "" && provider != "none" {
+		return true, nil
+	}
+	workloads, _ := stackSpecMapFromValue(spec["workloads"])
+	for key, value := range workloads {
+		workload, _ := stackSpecMapFromValue(value)
+		if enabled, _ := workload["enabled"].(bool); enabled && controlplane.IsPocketIDServiceName(key) {
+			return true, nil
+		}
+	}
+	return false, nil
 }
 
 func (h wizardRunHandlers) issueOwnerActivation(e *httpx.Event) error {
@@ -328,10 +400,13 @@ func (h wizardRunHandlers) authorizeIdentityStack(e *httpx.Event, action string)
 
 func (h wizardRunHandlers) identityResponse(ctx context.Context, request WizardIdentityRuntimeRequest, stack *controlplane.Stack, snapshot WizardIdentitySnapshot) map[string]any {
 	owner := snapshot.Owner
-	if h.cfg.IdentityRuntime == nil {
+	if h.cfg.IdentityRuntime == nil && owner.Status == "" {
 		owner = WizardOwnerActivation{Status: "unavailable", ReasonCode: identityCapabilityPending}
 	}
 	household := map[string]any{"profile": specv2.HouseholdProfileSolo, "planned_people": []any{}, "members": snapshot.Members}
+	if snapshot.MembersIncomplete {
+		household["members_incomplete"] = true
+	}
 	if h.crud.homelabStore != nil && stack != nil && stack.HomelabID != "" {
 		if homelab, err := h.crud.homelabStore.GetHomelabByOwner(ctx, request.TenantID, request.OwnerID); err == nil && homelab != nil && homelab.ID == stack.HomelabID {
 			if planned := householdIntentFromHomelab(homelab); planned.Profile != "" {

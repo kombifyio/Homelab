@@ -8,10 +8,17 @@
  * signed-out session) Cloud is "unavailable" and Homelab stays the only
  * authority (STACKKITS-PRODUCT-BOUNDARY-STANDARD.md §10.8).
  */
+import type { StackIdentityV2 } from "@kombiverselabs/design/stack-identity/v2";
 import { getGatewayToken } from "#lib/auth/gateway-auth.js";
 import { connectGatewayOrigin } from "./connectDevices";
 
-/** Cloud's StackIdentityV1 wire form (the fields Homelab syncs). */
+export type { StackIdentityV2 };
+
+/**
+ * Cloud's StackIdentityV1 wire form (the fields Homelab syncs). `v2` is the
+ * stack_identity.v2 record, or null while the identity has only the v1
+ * fields (the v1 fallback).
+ */
 export interface CloudStackIdentityV1 {
   revision: number;
   name: string;
@@ -20,12 +27,30 @@ export interface CloudStackIdentityV1 {
   animation_enabled: boolean;
   icon_style: string;
   glow_color_override: string | null;
+  v2: StackIdentityV2 | null;
   updated_at: string;
 }
 
+/**
+ * The body of Cloud's PUT. With `v2`, Cloud derives the name and every v1
+ * field from the record.
+ */
 export type CloudStackIdentityPatch = Partial<
-  Omit<CloudStackIdentityV1, "revision" | "updated_at">
-> & { name: string };
+  Omit<CloudStackIdentityV1, "revision" | "updated_at" | "v2">
+> & { name: string; v2?: StackIdentityV2 };
+
+/**
+ * A stack_identity.v2 record, passed through untouched: the Homelab backend
+ * validates it strictly against the closed design sets, and a record never
+ * loses a field this client's design version does not know (a later Cloud
+ * may add one). Anything else is no v2 record.
+ */
+export function readStackIdentityV2(value: unknown): StackIdentityV2 | null {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return null;
+  return (value as { version?: unknown }).version === "stack_identity.v2"
+    ? (value as StackIdentityV2)
+    : null;
+}
 
 export type CloudStackIdentityRead =
   | { state: "found"; identity: CloudStackIdentityV1 }
@@ -64,6 +89,12 @@ function parseIdentity(value: unknown): CloudStackIdentityV1 | null {
   ) {
     return null;
   }
+  let v2: StackIdentityV2 | null = null;
+  if (raw.v2 !== undefined && raw.v2 !== null) {
+    const parsedV2 = readStackIdentityV2(raw.v2);
+    if (!parsedV2) return null;
+    v2 = parsedV2;
+  }
   return {
     revision: raw.revision,
     name: raw.name,
@@ -76,6 +107,7 @@ function parseIdentity(value: unknown): CloudStackIdentityV1 | null {
       typeof raw.glow_color_override === "string"
         ? raw.glow_color_override
         : null,
+    v2,
     updated_at: raw.updated_at,
   };
 }

@@ -176,12 +176,18 @@ func StartEmbeddedPostgresWithAdoption(dataDir, adoptIdentity string) (*Embedded
 	// still uses only the new credential; HBA and password policy never widen.
 	var qualification <-chan error
 	cancelQualification := func() {}
-	if custody.record.State == "legacy-pending" {
+	if custody.record.State == "legacy-pending" || strings.HasPrefix(custody.record.PhysicalIdentity, legacyDatabase+"@") {
 		qualificationContext, cancel := context.WithTimeout(context.Background(), embeddedPostgresStartTimeout()+runtimeOwnerSetupTimeout)
 		cancelQualification = cancel
 		result := make(chan error, 1)
 		qualification = result
-		go func() { result <- custody.qualify(qualificationContext, started.adminDSN, legacyDSN) }()
+		go func() {
+			if strings.HasPrefix(custody.record.PhysicalIdentity, legacyDatabase+"@") {
+				result <- custody.migrateLegacyIdentity(qualificationContext, started.adminDSN, port)
+				return
+			}
+			result <- custody.qualify(qualificationContext, started.adminDSN, legacyDSN)
+		}()
 	}
 	startErr := pg.Start()
 	var qualificationErr error

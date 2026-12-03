@@ -485,6 +485,7 @@ func (h wizardRunHandlers) projectAndValidate(e *httpx.Event, seed map[string]an
 	if err := requireManagedWikiChange(e, run.tenantID, run.ownerID, stackID, committed, projection.Spec, false); err != nil {
 		return nil, true
 	}
+	h.applyStackBrandProjection(e.Request.Context(), run.tenantID, run.ownerID, projection.Spec)
 	if h.cfg.Validator == nil {
 		_ = httpx.Error(e, http.StatusServiceUnavailable, ksapi.ErrCodeUnavailable,
 			"StackKits validator is not configured", wizardRunDetails(
@@ -1450,12 +1451,25 @@ func (h wizardRunHandlers) persistWizardHomelabIntent(ctx context.Context, run *
 			}
 			wizard["use_case_access"] = stored
 		}
+		if len(decisions.WorkloadBootstrapLevels) > 0 {
+			stored, _ := wizard["workload_bootstrap_levels"].(map[string]any)
+			if stored == nil {
+				stored = map[string]any{}
+			}
+			for slug, level := range decisions.WorkloadBootstrapLevels {
+				stored[slug] = level
+			}
+			wizard["workload_bootstrap_levels"] = stored
+		}
 		mergeWizardSetupAnswers(wizard, decisions.UseCaseSetupAnswers)
 		if decisions.Access.Mode != "" || decisions.Access.Publications != nil {
 			wizard["access"] = decisions.Access
 		}
 		if decisions.Household.Profile != "" || decisions.Household.PlannedPeople != nil {
 			wizard["household"] = decisions.Household
+		}
+		if decisions.DashboardSurface != "" {
+			wizard["dashboard_surface"] = decisions.DashboardSurface
 		}
 		// Clear only backlog entries this projection actually reconsidered. A
 		// concurrent expansion's new goal was not evaluated by this run.
@@ -1741,4 +1755,21 @@ func mergeWizardSetupAnswers(wizard map[string]any, answers map[string]map[strin
 		stored[slug] = merged
 	}
 	wizard["use_case_setup_answers"] = stored
+}
+
+// applyStackBrandProjection compiles the derived StackSpec.brandProjection
+// from the owner's Stack Identity (the homelab row) into the projected spec,
+// so the pinned CLI validates it with the rest. The projection is a
+// non-authoritative render input: without a chosen name, a readable identity
+// or a pinned release that admits the field, the spec carries none.
+func (h wizardRunHandlers) applyStackBrandProjection(ctx context.Context, tenantID, ownerID string, spec map[string]any) {
+	var projection map[string]any
+	if h.crud.homelabStore != nil && tenantID != "" {
+		if homelab, err := h.crud.homelabStore.GetHomelabByOwner(ctx, tenantID, ownerID); err == nil {
+			// The row only holds identities that passed the strict ingest; a
+			// compile error leaves the derived field out instead of blocking.
+			projection, _ = specv2.CompileHomelabBrandProjection(homelab)
+		}
+	}
+	specv2.ApplyBrandProjection(spec, projection, h.cfg.ReleaseVersion)
 }

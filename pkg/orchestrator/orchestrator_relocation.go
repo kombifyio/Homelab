@@ -11,6 +11,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/kombifyio/homelab/pkg/auth/relocation"
 	"github.com/kombifyio/homelab/pkg/controlplane"
 	"github.com/kombifyio/homelab/pkg/jobs"
 )
@@ -31,14 +32,6 @@ type WorkloadRelocationInput struct {
 	ResourceUUIDs      []string `json:"resource_uuids,omitempty"`
 	WalletItemID       string   `json:"wallet_item_id"`
 	DomainSwitches     []string `json:"domain_switches,omitempty"`
-}
-
-var ErrRelocationPublicApprovalRequired = errors.New("relocation_public_approval_required")
-
-type relocationMCPApprovalKey struct{}
-
-func WithRelocationMCPApproval(ctx context.Context) context.Context {
-	return context.WithValue(ctx, relocationMCPApprovalKey{}, true)
 }
 
 func (o *Orchestrator) transferRelayAvailable() bool {
@@ -131,14 +124,14 @@ func (o *Orchestrator) relocationObservedAddress(ctx context.Context, stack *orc
 		}
 		providerIP, err := netip.ParseAddr(lease.Metadata["runtime_public_ip"])
 		if err != nil || providerIP != ip {
-			return netip.Addr{}, fmt.Errorf("Guard address differs from current provider lease")
+			return netip.Addr{}, fmt.Errorf("observed Guard address differs from current provider lease")
 		}
 	}
 	return ip, nil
 }
 
 func (o *Orchestrator) WorkloadRelocationPublishes(ctx context.Context, tenant, owner string, input WorkloadRelocationInput) (bool, error) {
-	hosts, err := jobs.RelocationWildcardHosts(input.DomainSwitches)
+	hosts, err := relocation.PublicHosts(input.DomainSwitches)
 	if err != nil || len(hosts) == 0 {
 		return false, err
 	}
@@ -188,24 +181,11 @@ func (o *Orchestrator) relocationDestinationPublishes(ctx context.Context, stack
 		}
 		return false, fmt.Errorf("%w: destination address is unverified", ErrStackKitLifecycleUnavailable)
 	}
-	dnsContext, cancel := context.WithTimeout(ctx, 3*time.Second)
-	defer cancel()
-	for _, name := range hosts {
-		addresses, err := net.DefaultResolver.LookupNetIP(dnsContext, "ip", name+".")
-		if err != nil {
-			var dnsErr *net.DNSError
-			if errors.As(err, &dnsErr) && dnsErr.IsNotFound {
-				continue
-			}
-			return false, fmt.Errorf("%w: wildcard resolution unavailable", ErrStackKitLifecycleUnavailable)
-		}
-		for _, address := range addresses {
-			if _, matches := publicAddresses[address.Unmap()]; matches {
-				return true, nil
-			}
-		}
+	publishes, err := relocation.Publishes(ctx, hosts, publicAddresses, net.DefaultResolver.LookupNetIP)
+	if err != nil {
+		return false, fmt.Errorf("%w: %w", ErrStackKitLifecycleUnavailable, err)
 	}
-	return false, nil
+	return publishes, nil
 }
 
 func (o *Orchestrator) EnqueueWorkloadRelocation(ctx context.Context, tenant, owner, key string, input WorkloadRelocationInput, gatewayApprovalRequired bool) (string, error) {
@@ -248,18 +228,17 @@ func (o *Orchestrator) EnqueueWorkloadRelocation(ctx context.Context, tenant, ow
 		return "", fmt.Errorf("%w: native relocation requires directly routable public IPs on both nodes or an active transfer relay", ErrStackKitLifecycleUnavailable)
 	}
 	req, err := jobs.NormalizeWorkloadRelocationRequest(jobs.WorkloadRelocationRequest{TenantID: tenant, OwnerID: owner, Engine: input.Engine, UseCase: input.UseCase, Workloads: input.Workloads, DestinationAddress: destinationAddress,
-		Source: source, Destination: destination, Projects: input.Projects, ResourceUUIDs: input.ResourceUUIDs, SourceAddress: address, WalletItemID: input.WalletItemID, DomainSwitches: input.DomainSwitches, OwnerApproved: true}, nil)
+		Source: source, Destination: destination, Projects: input.Projects, ResourceUUIDs: input.ResourceUUIDs, SourceAddress: address, WalletItemID: input.WalletItemID, DomainSwitches: input.DomainSwitches, OwnerApproved: true})
 	if err != nil {
 		return "", err
 	}
 	if gatewayApprovalRequired {
-		approved, _ := ctx.Value(relocationMCPApprovalKey{}).(bool)
 		publishes, err := o.WorkloadRelocationPublishes(ctx, tenant, owner, input)
 		if err != nil {
 			return "", err
 		}
-		if publishes && !approved {
-			return "", ErrRelocationPublicApprovalRequired
+		if err := relocation.RequireApproval(ctx, publishes); err != nil {
+			return "", err
 		}
 	}
 	payload, err := jobs.WorkloadRelocationPayload(req)

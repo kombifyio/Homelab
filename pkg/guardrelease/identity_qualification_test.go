@@ -3,6 +3,7 @@
 package guardrelease
 
 import (
+	"slices"
 	"testing"
 
 	"github.com/sigstore/sigstore-go/pkg/fulcio/certificate"
@@ -40,7 +41,7 @@ func TestQualificationIdentityAdmitsOnlyItsOwnRun(t *testing.T) {
 		return c
 	}
 	admitted := func(c certificate.Summary) bool {
-		return identity.Verify(c) == nil && checkBuildTrigger(pinned.BuildTriggers, c.BuildTrigger) == nil
+		return identity.Verify(c) == nil && slices.Contains(pinned.BuildTriggers, c.BuildTrigger)
 	}
 	cases := map[string]struct {
 		cert certificate.Summary

@@ -123,7 +123,9 @@ func (executor *StackKitExecutor) ReleasePin() (*agentpb.StackKitReleasePin, err
 	if !executor.Available() {
 		return nil, fmt.Errorf("the pinned StackKits release is unavailable")
 	}
-	release, err := executor.releaseCache().ResolvePin(executor.pinPath)
+	ctx, cancel := context.WithTimeout(context.Background(), hostSecurityHelpTimeout)
+	defer cancel()
+	release, err := executor.resolveInstalledRelease(ctx)
 	if err != nil {
 		return nil, fmt.Errorf("resolve pinned StackKits release: %w", err)
 	}
@@ -135,16 +137,13 @@ func (executor *StackKitExecutor) ReleasePin() (*agentpb.StackKitReleasePin, err
 }
 
 func (executor *StackKitExecutor) Validate() error {
-	executor.mu.RLock()
-	defer executor.mu.RUnlock()
+	if !executor.Available() {
+		return fmt.Errorf("StackKits runtime is not configured")
+	}
 	ctx, cancel := context.WithTimeout(context.Background(), hostSecurityHelpTimeout)
 	defer cancel()
-	unlock, err := executor.lockRuntime(ctx, false)
-	if err != nil {
-		return err
-	}
-	defer unlock()
-	return executor.validate()
+	_, err := executor.resolveInstalledRelease(ctx)
+	return err
 }
 
 func (executor *StackKitExecutor) validate() error {
@@ -179,7 +178,12 @@ func (executor *StackKitExecutor) ExecuteStreaming(ctx context.Context, command 
 
 func (executor *StackKitExecutor) execute(ctx context.Context, command *agentpb.StackKitCommand, sink func(*agentpb.LogEntry)) *agentpb.StackKitResult {
 	executor.mu.RLock()
-	defer executor.mu.RUnlock()
+	muReadLocked := true
+	defer func() {
+		if muReadLocked {
+			executor.mu.RUnlock()
+		}
+	}()
 	started := time.Now().UTC()
 	result := &agentpb.StackKitResult{
 		CommandResultSchemaVersion: stackKitCommandResultVersion,
@@ -225,9 +229,36 @@ func (executor *StackKitExecutor) execute(ctx context.Context, command *agentpb.
 	if lockErr != nil {
 		return finishStackKitResult(result, command, nil, nil, lockErr, started)
 	}
-	defer unlock()
+	defer func() {
+		if unlock != nil {
+			unlock()
+		}
+	}()
 
 	release, args, workDir, eventPath, tempFiles, err := executor.prepare(command)
+	if errors.Is(err, stackkitrelease.ErrPreRenamePublicPin) {
+		removeStackKitTempFiles(tempFiles)
+		if eventPath != "" {
+			_ = os.Remove(eventPath)
+		}
+		unlock()
+		unlock = nil
+		muReadLocked = false
+		executor.mu.RUnlock()
+		_, migErr := executor.resolveInstalledRelease(runCtx)
+		executor.mu.RLock()
+		muReadLocked = true
+		unlock, lockErr = executor.lockRuntime(runCtx, false)
+		if lockErr != nil {
+			return finishStackKitResult(result, command, nil, nil, lockErr, started)
+		}
+		if migErr != nil {
+			err = fmt.Errorf("resolve pinned StackKits release: %w", migErr)
+			eventPath, tempFiles = "", nil
+		} else {
+			release, args, workDir, eventPath, tempFiles, err = executor.prepare(command)
+		}
+	}
 	if eventPath != "" {
 		defer os.Remove(eventPath)
 	}

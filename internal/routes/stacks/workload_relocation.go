@@ -12,6 +12,7 @@ import (
 	"github.com/kombifyio/homelab/internal/preenrollment"
 	"github.com/kombifyio/homelab/internal/routes/tenantguard"
 	ksapi "github.com/kombifyio/homelab/pkg/api"
+	"github.com/kombifyio/homelab/pkg/auth/relocation"
 	"github.com/kombifyio/homelab/pkg/controlplane"
 	"github.com/kombifyio/homelab/pkg/httpx"
 	"github.com/kombifyio/homelab/pkg/jobs"
@@ -187,7 +188,7 @@ func (h crudRouteHandlers) startWorkloadRelocation(e *httpx.Event) error {
 	if errors.Is(err, controlplane.ErrConflict) {
 		return httpx.Error(e, http.StatusConflict, ksapi.ErrCodeConflict, "Relocation identity conflicts with an existing operation", nil)
 	}
-	if errors.Is(err, orchestrator.ErrRelocationPublicApprovalRequired) {
+	if errors.Is(err, relocation.ErrPublicApprovalRequired) {
 		return httpx.Error(e, http.StatusConflict, ksapi.ErrCodeConflict, "Public relocation requires Gateway approval; no move was queued. Make a new request to ask for approval", map[string]any{"reason_code": err.Error()})
 	}
 	if err != nil {

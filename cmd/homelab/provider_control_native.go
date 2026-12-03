@@ -63,16 +63,8 @@ type nativeProviderControl struct {
 	admission *providercontrol.NativeAdmission
 }
 
-// composeNativeProviderControl is shared by private and public selfhost builds.
+// composeNativeProviderControlParts is shared by private and public selfhost builds.
 // Commercial adapters and observers are injected only by the private wrapper.
-func composeNativeProviderControl(database *sql.DB, edition config.Edition, log *logger.Logger,
-	registrations []managedProviderRegistration, onParkedOperation func(providercontrol.OperationRef),
-	observer func(*providercontrol.AsyncRequestStore) func(providerexecutor.Command, providerexecutor.Receipt, providerexecutor.Receipt),
-) (*providercontrol.Runtime, jobs.RuntimeActions, error) {
-	composed, err := composeNativeProviderControlParts(database, edition, log, registrations, onParkedOperation, observer)
-	return composed.runtime, composed.actions, err
-}
-
 func composeNativeProviderControlParts(database *sql.DB, edition config.Edition, log *logger.Logger,
 	registrations []managedProviderRegistration, onParkedOperation func(providercontrol.OperationRef),
 	observer func(*providercontrol.AsyncRequestStore) func(providerexecutor.Command, providerexecutor.Receipt, providerexecutor.Receipt),

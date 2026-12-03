@@ -39,30 +39,6 @@ const (
 // window with the managed margin to spare.
 const _ = uint64(15*time.Minute - stackKitRelocationTransferTimeout - managedStackKitResultGrace - managedStackKitAuthorityMargin)
 
-// defaultRelocationTestDomainSuffixes are the only domains a move may switch
-// restored resources to until real-host acceptance admits production domains:
-// reserved test names and the wildcard-IP lab services. A switch changes the
-// destination's Coolify configuration only; no DNS record is touched.
-var relocationWildcardDomainSuffixes = []string{".sslip.io", ".nip.io"}
-var defaultRelocationTestDomainSuffixes = append([]string{".test", ".example", ".invalid", ".localhost"}, relocationWildcardDomainSuffixes...)
-
-func RelocationWildcardHosts(switches []string) ([]string, error) {
-	if len(switches) > 64 {
-		return nil, fmt.Errorf("too many relocation domain switches")
-	}
-	hosts := make([]string, 0, len(switches))
-	for _, value := range switches {
-		_, target, err := stackkitcommand.ParseRelocationDomainSwitch(value)
-		if err != nil {
-			return nil, err
-		}
-		if hasRelocationTestDomainSuffix(target, relocationWildcardDomainSuffixes) {
-			hosts = append(hosts, target)
-		}
-	}
-	return hosts, nil
-}
-
 // WorkloadRelocationNode is one side of a move, bound at enqueue from the
 // stack's managed rollout and its admitted agent.
 type WorkloadRelocationNode struct {
@@ -107,9 +83,9 @@ func ValidateWorkloadRelocationSelection(projects, uuids []string) error {
 }
 
 // NormalizeWorkloadRelocationRequest admits a move: two different agents of
-// one owner, the projects, the source address, the Wallet item and only
-// domain switches to test domains.
-func NormalizeWorkloadRelocationRequest(req WorkloadRelocationRequest, testDomainSuffixes []string) (WorkloadRelocationRequest, error) {
+// one owner, the projects, the source address, the Wallet item and domain switches.
+// Public exposure approval is checked from authorized state before enqueue.
+func NormalizeWorkloadRelocationRequest(req WorkloadRelocationRequest) (WorkloadRelocationRequest, error) {
 	req.TenantID, req.OwnerID = strings.TrimSpace(req.TenantID), strings.TrimSpace(req.OwnerID)
 	req.WalletItemID = strings.TrimSpace(req.WalletItemID)
 	if !req.OwnerApproved {
@@ -161,17 +137,14 @@ func NormalizeWorkloadRelocationRequest(req WorkloadRelocationRequest, testDomai
 	if !stackkitcommand.ValidWalletItemRef(req.WalletItemID) {
 		return req, fmt.Errorf("a move requires the Wallet item id (itm_...) of its transfer secret")
 	}
-	if len(testDomainSuffixes) == 0 {
-		testDomainSuffixes = defaultRelocationTestDomainSuffixes
+	if len(req.DomainSwitches) > 64 {
+		return req, fmt.Errorf("too many relocation domain switches")
 	}
 	switches := make([]string, 0, len(req.DomainSwitches))
 	for _, value := range req.DomainSwitches {
 		oldHost, newHost, err := stackkitcommand.ParseRelocationDomainSwitch(value)
 		if err != nil {
 			return req, err
-		}
-		if !hasRelocationTestDomainSuffix(newHost, testDomainSuffixes) {
-			return req, fmt.Errorf("domain switch to %s refused: a move switches only to test domains (%s) until real-host acceptance", newHost, strings.Join(testDomainSuffixes, ", "))
 		}
 		switches = append(switches, oldHost+"="+newHost)
 	}
@@ -217,16 +190,6 @@ func normalizeNativeWorkloadRelocationRequest(req WorkloadRelocationRequest) (Wo
 		return req, fmt.Errorf("source and destination must be different StackKit nodes")
 	}
 	return req, nil
-}
-
-func hasRelocationTestDomainSuffix(host string, suffixes []string) bool {
-	for _, suffix := range suffixes {
-		suffix = strings.ToLower(strings.TrimSpace(suffix))
-		if suffix != "" && strings.HasSuffix(host, "."+strings.TrimPrefix(suffix, ".")) {
-			return true
-		}
-	}
-	return false
 }
 
 func isRelocationStep(operation string) bool {
@@ -345,7 +308,7 @@ func WorkloadRelocationHandler(cfg StackKitLifecycleConfig) JobHandler {
 		}
 		req, err := workloadRelocationRequestFromJob(job)
 		if err == nil {
-			req, err = NormalizeWorkloadRelocationRequest(req, cfg.RelocationTestDomainSuffixes)
+			req, err = NormalizeWorkloadRelocationRequest(req)
 		}
 		if err != nil {
 			return NewPermanentError(err)

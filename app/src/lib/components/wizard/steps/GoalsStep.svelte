@@ -1,6 +1,7 @@
 <script lang="ts">
   import CreationGoals from "../CreationGoals.svelte";
   import LayoutRecommendationPanel from "../LayoutRecommendationPanel.svelte";
+  import WorkloadBootstrapLevels from "../WorkloadBootstrapLevels.svelte";
   import ErrorCallout from "#lib/components/ui/ErrorCallout.svelte";
   import LoadingNote from "#lib/components/ui/LoadingNote.svelte";
   import { tr } from "#lib/i18n.svelte.js";
@@ -9,7 +10,11 @@
   import { SegmentedControl, Toggle } from "@kombiverselabs/ui/primitives";
   import { useCaseTitle } from "#lib/wizard/creationGoalText.js";
   import type { HomelabAccessFacts } from "#lib/creation/use-case-access.js";
-  import type { UseCaseAccessChoice } from "#lib/wizard/types.js";
+  import {
+    selectedUseCasesFromGoals,
+    type UseCaseAccessChoice,
+    type WorkloadBootstrapLevel,
+  } from "#lib/wizard/types.js";
   import { useCreationContext } from "#lib/creation/context.js";
   import type { GoalsSlice } from "#lib/creation/core/index.js";
   import {
@@ -56,6 +61,8 @@
     asksUseCaseAccess = false,
     lanReachable = false,
     onFitRecovery,
+    stackBootstrapLevel,
+    bareMode = false,
   }: {
     config: GoalsSlice;
     primaryGoalQuestions: BundleQuestionDefinition<GoalConfigKey>[];
@@ -100,6 +107,8 @@
     asksUseCaseAccess?: boolean;
     lanReachable?: boolean;
     onFitRecovery?: (recovery: ServerFitRecovery) => void;
+    stackBootstrapLevel?: WorkloadBootstrapLevel;
+    bareMode?: boolean;
   } = $props();
 
   const questions = $derived([
@@ -210,6 +219,22 @@
         : {}),
     });
   }
+  // -- setup depth per use case ---------------------------------------------
+  // Folded away on the default path; only a deliberate override is stored.
+  const levelGoals = $derived(
+    goalsStage === "configure" || focusGoal
+      ? selectedUseCasesFromGoals(config.goals).filter(
+          (goal) => !focusGoal || goal === focusGoal,
+        )
+      : [],
+  );
+  function changeLevel(goal: string, level: WorkloadBootstrapLevel | undefined) {
+    const next = { ...config.workloadBootstrapLevels };
+    if (level) next[goal] = level;
+    else delete next[goal];
+    config.workloadBootstrapLevels = next;
+  }
+
   function togglePerson(ref: string, chosen: boolean) {
     const refs = (shownAccess.person_refs ?? []).filter(
       (entry) => entry !== ref,
@@ -403,6 +428,16 @@
         {/if}
       </section>
     {/if}
+  {/if}
+  {#if catalogState === "ready" && levelGoals.length > 0}
+    <WorkloadBootstrapLevels
+      goals={levelGoals}
+      levels={config.workloadBootstrapLevels}
+      defaultLevel={stackBootstrapLevel}
+      {bareMode}
+      onchange={changeLevel}
+      {ondisclose}
+    />
   {/if}
   {#if layoutState.phase !== "idle"}
     <LayoutRecommendationPanel

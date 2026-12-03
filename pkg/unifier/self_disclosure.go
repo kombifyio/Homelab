@@ -15,27 +15,21 @@ const (
 	selfDisclosureConfidence = 0.85
 )
 
-// selfDisclosureExperienceScores places the five experience answers on the
-// ten-level capability scale. Each answer lands on the upper anchor of its
-// band, so the band a user picked is the band the profile reports.
-var selfDisclosureExperienceScores = map[string]int{
-	core.SelfDisclosureExperienceHandsOff: 2,
-	core.SelfDisclosureExperienceGuided:   4,
-	core.SelfDisclosureExperienceCurious:  6,
-	core.SelfDisclosureExperienceTechie:   8,
-	core.SelfDisclosureExperienceExpert:   10,
+var selfDisclosureAffinityScores = map[string]int{
+	"starter": 2, "everyday": 4, "builder": 8, "expert": 10,
 }
 
 // OperatorCapabilityFromSelfDisclosure derives the capability profile from a
 // voluntary self-disclosure. It returns nil when the operator did not answer
-// the experience question: the other answers are context, not techiness, and
+// the tech-affinity question (or its legacy experience equivalent): the other
+// answers are context, not techiness, and
 // the observed channel baseline stays in charge.
 func OperatorCapabilityFromSelfDisclosure(disclosure *core.OperatorSelfDisclosure, updatedAt time.Time) *core.OperatorCapabilityProfile {
 	if disclosure == nil {
 		return nil
 	}
-	experience := strings.ToLower(strings.TrimSpace(disclosure.Experience))
-	score, ok := selfDisclosureExperienceScores[experience]
+	affinity := disclosure.Canonical().TechAffinity
+	score, ok := selfDisclosureAffinityScores[affinity]
 	if !ok {
 		return nil
 	}
@@ -44,7 +38,7 @@ func OperatorCapabilityFromSelfDisclosure(disclosure *core.OperatorSelfDisclosur
 		Confidence: selfDisclosureConfidence,
 		Source:     selfDisclosureSource,
 		Evidence: []core.OperatorCapabilityEvidence{{
-			Signal: "self-disclosure:experience:" + experience,
+			Signal: "self-disclosure:tech_affinity:" + affinity,
 			Weight: score,
 			Source: selfDisclosureSource,
 		}},
@@ -59,7 +53,7 @@ func OperatorCapabilityFromSelfDisclosure(disclosure *core.OperatorSelfDisclosur
 // override an explicit wizard choice, so none of them is required.
 func selfDisclosureConstraints(disclosure *core.OperatorSelfDisclosure) []core.DecisionConstraint {
 	if disclosure == nil {
-		return nil
+		disclosure = &core.OperatorSelfDisclosure{}
 	}
 	constraints := make([]core.DecisionConstraint, 0, 8)
 	add := func(key, value string) {
@@ -67,6 +61,10 @@ func selfDisclosureConstraints(disclosure *core.OperatorSelfDisclosure) []core.D
 			constraints = append(constraints, core.DecisionConstraint{Key: key, Value: value, Source: selfDisclosureSource})
 		}
 	}
+	level, source := BootstrapLevelFromSelfDisclosure(disclosure)
+	constraints = append(constraints,
+		core.DecisionConstraint{Key: "install.bootstrapLevel", Value: level, Source: source},
+		core.DecisionConstraint{Key: "install.bootstrapLevelSource", Value: source, Source: source})
 	add("self_disclosure.placement", disclosure.Placement)
 	add("self_disclosure.household", disclosure.Household)
 	for _, hardware := range disclosure.Hardware {
@@ -79,4 +77,20 @@ func selfDisclosureConstraints(disclosure *core.OperatorSelfDisclosure) []core.D
 		add("self_disclosure.goal", goal)
 	}
 	return constraints
+}
+
+// BootstrapLevelFromSelfDisclosure proposes only the creating principal's
+// future stack default. Existing stacks retain their persisted install values.
+func BootstrapLevelFromSelfDisclosure(disclosure *core.OperatorSelfDisclosure) (level, source string) {
+	if disclosure != nil {
+		switch disclosure.SetupAutonomy {
+		case "manual":
+			return "clean", "unifier_proposal"
+		case "assisted":
+			return "identity", "unifier_proposal"
+		case "tailored":
+			return "tailored", "unifier_proposal"
+		}
+	}
+	return "tailored", "system_default"
 }

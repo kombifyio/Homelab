@@ -92,9 +92,10 @@ func (n *productAlertNotifier) Name() string { return "kombify-notifications-out
 func (n *productAlertNotifier) Notify(ctx context.Context, alert monitoring.Alert) error {
 	recipient := firstNotificationLabel(alert.Labels, "auth0_user_id", "owner_subject_id", "owner_id")
 	organizationID := firstNotificationLabel(alert.Labels, "organization_id", "tenant_id")
+	serverID := firstNotificationLabel(alert.Labels, "server_id", "runtime_server_id", "agent_id", "worker_id", "node_id", "hostname", "host", "instance")
 	if recipient == "" {
 		var err error
-		recipient, err = n.outbox.ResolveWorkerRecipient(ctx, organizationID, firstNotificationLabel(alert.Labels, "agent_id"))
+		recipient, err = n.outbox.ResolveWorkerRecipient(ctx, organizationID, firstNotificationLabel(alert.Labels, "agent_id", "worker_id"))
 		if err != nil {
 			return err
 		}
@@ -107,24 +108,28 @@ func (n *productAlertNotifier) Notify(ctx context.Context, alert monitoring.Aler
 		transition = "resolved"
 		occurredAt = *alert.ResolvedAt
 	}
-	key := fmt.Sprintf("homelab-monitor:%s:%s:%s:%d", organizationID, recipient, alert.RuleName, occurredAt.UTC().UnixNano())
+	key := fmt.Sprintf("homelab-monitor:%s:%s:%s:%s:%s:%d", organizationID, recipient, serverID, alert.RuleName, transition, occurredAt.UTC().UnixNano())
 	if eventID := firstNotificationLabel(alert.Labels, "event_id"); eventID != "" {
 		key = "homelab-monitor:" + stableAlertIdentity(organizationID, recipient,
-			firstNotificationLabel(alert.Labels, "server_id"), firstNotificationLabel(alert.Labels, "drive_id"), eventID, transition)
+			serverID, firstNotificationLabel(alert.Labels, "drive_id"), eventID, transition)
+	}
+	payload := map[string]any{
+		"subject":     alert.RuleName,
+		"body":        alert.Message,
+		"severity":    alert.Severity,
+		"transition":  transition,
+		"value":       alert.Value,
+		"labels":      alert.Labels,
+		"occurred_at": occurredAt.UTC().Format(time.RFC3339Nano),
+		"source_app":  notificationSourceApp,
+		"link_url":    "/dashboard/monitoring",
+	}
+	if serverID != "" {
+		payload["server_id"] = serverID
 	}
 	return n.outbox.Enqueue(ctx, productnotifications.ProductEvent{
 		Topic: topic, Auth0UserID: recipient, TenantID: organizationID, IdempotencyKey: key,
-		Payload: map[string]any{
-			"subject":     alert.RuleName,
-			"body":        alert.Message,
-			"severity":    alert.Severity,
-			"transition":  transition,
-			"value":       alert.Value,
-			"labels":      alert.Labels,
-			"occurred_at": occurredAt.UTC().Format(time.RFC3339Nano),
-			"source_app":  notificationSourceApp,
-			"link_url":    "/monitoring",
-		},
+		Payload: payload,
 	})
 }
 

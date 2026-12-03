@@ -18,13 +18,21 @@ import {
   type ConnectDeviceListResult,
 } from "#lib/api/connectDevices.js";
 
+import type { HomelabIdentityAuthority } from "#lib/api/homelab.js";
+
 import { tr, trn } from "#lib/i18n.svelte.js";
 import { listEdgeDevices, type EdgeDevice } from "#lib/api/edgeDevices.js";
 export type Audience = "owner" | "household";
 
 export type SectionState<T> =
   | { state: "loading" }
-  | { state: "ready"; items: T[]; notices?: string[] }
+  | {
+      state: "ready";
+      items: T[];
+      notices?: string[];
+      noticeTone?: "neutral" | "warning";
+      refreshNeeded?: boolean;
+    }
   | { state: "unavailable"; message: string }
   | { state: "error"; message: string };
 
@@ -230,6 +238,12 @@ function hostOf(origin: string | undefined): string {
 }
 
 const OWNER_STATUS: Record<string, string> = {
+  get "not-bound"() {
+    return tr("ui.people.ownerNotBound");
+  },
+  get "reenrollment-required"() {
+    return tr("ui.people.ownerReenrollmentRequired");
+  },
   get active() {
     return tr("ui.people.signedInToTheHomelab");
   },
@@ -247,14 +261,7 @@ const OWNER_STATUS: Record<string, string> = {
   },
 };
 
-/**
- * Fold the per-deployment identity reads into owner + household. The owner
- * (the signed-in account) and the people planned in the Wizard are
- * Homelab's own records and always show; only live sign-in status and
- * invited members need the homelab. A read that failed, or a Guard snapshot
- * the backend marks `identity_status_failed`, adds a notice instead of
- * passing for an empty household.
- */
+/** Keep known people visible while the authority's live reads recover. */
 export function peopleFromIdentity(
   results: PromiseSettledResult<HomelabIdentityStatus>[],
   ownerName: string,
@@ -262,31 +269,40 @@ export function peopleFromIdentity(
   const answered = results.flatMap((result) =>
     result.status === "fulfilled" ? [result.value] : [],
   );
-  const reporting = answered.filter(
-    (status) =>
-      !(
-        status.owner.status === "failed" &&
-        status.owner.reason_code === "identity_status_failed"
-      ),
+  const configured = answered.filter(
+    (status) => status.owner.reason_code !== "identity_not_configured",
   );
-  const withProvider = reporting.filter(
-    (status) => status.owner.status !== "unavailable",
+  const offline = configured.some(
+    (status) => status.owner.reason_code === "identity_server_offline",
   );
-  // A stack that did not report hides its invited members, also when
-  // another stack reports.
-  const notices = [
-    ...(reporting.length < results.length
+  const failed =
+    results.some((result) => result.status === "rejected") ||
+    configured.some(
+      (status) =>
+        status.owner.reason_code !== "identity_status_pending" &&
+        (status.owner.status === "failed" ||
+          status.household.members_incomplete),
+    );
+  const pending = configured.some(
+    (status) => status.owner.reason_code === "identity_status_pending",
+  );
+  const notReady = configured.some(
+    (status) => status.owner.status === "unavailable",
+  );
+  const notices = offline
+    ? [tr("ui.people.signInServerOffline")]
+    : failed
       ? [householdUnavailableMessage()]
-      : []),
-    ...(reporting.length > 0 && withProvider.length === 0
-      ? [identityNotReadyMessage()]
-      : []),
-  ];
-  const owner: HomelabIdentityStatus["owner"] = withProvider.find(
+      : pending
+        ? [tr("ui.people.signInStatusPending")]
+        : notReady
+          ? [identityNotReadyMessage()]
+          : [];
+  const owner: HomelabIdentityStatus["owner"] = configured.find(
     (status) => status.owner.status === "active",
   )?.owner ??
-    withProvider[0]?.owner ??
-    reporting[0]?.owner ?? { status: "failed" };
+    configured[0]?.owner ??
+    answered[0]?.owner ?? { status: "failed" };
   const people: PersonEntry[] = [
     {
       id: "person:owner",
@@ -294,12 +310,15 @@ export function peopleFromIdentity(
       audience: "owner",
       name: ownerName || tr("ui.homelabDashboardPage.you"),
       detail: hostOf(owner.origin) || tr("ui.people.homelabOwner"),
-      status: OWNER_STATUS[owner.status] ?? owner.status,
+      status:
+        owner.reason_code === "identity_not_configured"
+          ? tr("ui.people.homelabOwner")
+          : (OWNER_STATUS[owner.status] ?? owner.status),
       online: null,
     },
   ];
   const members = new Map<string, PersonEntry>();
-  for (const status of withProvider) {
+  for (const status of configured) {
     for (const member of status.household.members ?? []) {
       const key = member.username.trim().toLowerCase();
       if (!key || members.has(key)) continue;
@@ -316,10 +335,14 @@ export function peopleFromIdentity(
   }
   // Without a live member list an invitation cannot be ruled out, so a
   // planned person is not called "not invited yet".
-  const plannedStatus =
-    withProvider.length > 0
-      ? tr("ui.people.notInvitedYet")
-      : tr("ui.people.plannedMember");
+  const plannedStatus = configured.some(
+    (status) =>
+      !status.household.members_incomplete &&
+      status.owner.reason_code !== "identity_status_pending" &&
+      status.owner.status !== "unavailable",
+  )
+    ? tr("ui.people.notInvitedYet")
+    : tr("ui.people.plannedMember");
   for (const status of answered) {
     for (const planned of status.household.planned_people ?? []) {
       const key = `planned:${planned.client_ref}`;
@@ -343,18 +366,28 @@ export function peopleFromIdentity(
       });
     }
   }
-  return { state: "ready", items: [...people, ...members.values()], notices };
+  return {
+    state: "ready",
+    items: [...people, ...members.values()],
+    notices,
+    noticeTone: offline || failed ? "warning" : "neutral",
+    refreshNeeded: notices.length > 0,
+  };
 }
 
 export async function loadPeople(
   deploymentIds: readonly string[],
   ownerName: string,
+  identityAuthority?: HomelabIdentityAuthority | null,
 ): Promise<SectionState<PersonEntry>> {
-  if (deploymentIds.length === 0) {
+  const ids = identityAuthority?.kit_deployment_id
+    ? [identityAuthority.kit_deployment_id]
+    : deploymentIds;
+  if (ids.length === 0) {
     return { state: "unavailable", message: noHomelabPeopleMessage() };
   }
   const results = await Promise.allSettled(
-    deploymentIds.map((id) => getHomelabIdentity(id)),
+    ids.map((id) => getHomelabIdentity(id)),
   );
   return peopleFromIdentity(results, ownerName);
 }

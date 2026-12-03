@@ -28,6 +28,7 @@ import (
 	"github.com/kombifyio/homelab/pkg/logger"
 	"github.com/kombifyio/homelab/pkg/monthlyruntime"
 	"github.com/kombifyio/homelab/pkg/orchestrator"
+	"github.com/kombifyio/homelab/pkg/specv2"
 	"github.com/kombifyio/homelab/pkg/stackrouting"
 	"github.com/kombifyio/homelab/pkg/unifier"
 )
@@ -63,6 +64,7 @@ type crudRouteHandlers struct {
 	runtimeFeatures    managedRuntimeFeatureChecker
 	managedLeases      jobs.ManagedLeaseManager
 	notificationOutbox productnotifications.ProductEventEnqueuer
+	specMigrator       specv2.SpecMigrator
 	// kombifyWallet is the central kombify Wallet client; nil keeps the
 	// built-in (legacy) wallet.
 	kombifyWallet *kombifywallet.Client

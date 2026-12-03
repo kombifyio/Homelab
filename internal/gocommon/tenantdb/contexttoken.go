@@ -59,16 +59,20 @@ type ContextClaims struct {
 	// Capabilities are separately admitted signed product entitlements. They are
 	// never OAuth scope aliases or caller-requested permissions.
 	Capabilities []string
+	// ActorClass classifies the verified caller ("human", "delegated",
+	// "machine", or "automation"). Empty preserves the legacy wire format.
+	ActorClass ActorClass
 }
 
 type contextPayload struct {
-	Sub string          `json:"sub"`
-	Org string          `json:"org"`
-	Aud []string        `json:"aud"`
-	Iat int64           `json:"iat"`
-	Exp int64           `json:"exp"`
-	Scp json.RawMessage `json:"scp,omitempty"`
-	Cap json.RawMessage `json:"cap,omitempty"`
+	Sub        string          `json:"sub"`
+	Org        string          `json:"org"`
+	Aud        []string        `json:"aud"`
+	Iat        int64           `json:"iat"`
+	Exp        int64           `json:"exp"`
+	Scp        json.RawMessage `json:"scp,omitempty"`
+	Cap        json.RawMessage `json:"cap,omitempty"`
+	ActorClass json.RawMessage `json:"actor_class,omitempty"`
 }
 
 // ContextSigner mints context tokens. Only the trusted issuer holds its key:
@@ -101,21 +105,25 @@ func (s *ContextSigner) Sign(claims ContextClaims) (string, error) {
 	if err := validateClaims(claims); err != nil {
 		return "", err
 	}
-	var scopes, capabilities json.RawMessage
+	var scopes, capabilities, actorClass json.RawMessage
 	if len(claims.Scopes) > 0 {
 		scopes, _ = json.Marshal(claims.Scopes)
 	}
 	if len(claims.Capabilities) > 0 {
 		capabilities, _ = json.Marshal(claims.Capabilities)
 	}
+	if claims.ActorClass != "" {
+		actorClass, _ = json.Marshal(string(claims.ActorClass))
+	}
 	payload, err := json.Marshal(contextPayload{
-		Sub: claims.Subject,
-		Org: claims.OrgID,
-		Aud: claims.Audience,
-		Iat: claims.IssuedAt.Unix(),
-		Exp: claims.ExpiresAt.Unix(),
-		Scp: scopes,
-		Cap: capabilities,
+		Sub:        claims.Subject,
+		Org:        claims.OrgID,
+		Aud:        claims.Audience,
+		Iat:        claims.IssuedAt.Unix(),
+		Exp:        claims.ExpiresAt.Unix(),
+		Scp:        scopes,
+		Cap:        capabilities,
+		ActorClass: actorClass,
 	})
 	if err != nil {
 		return "", fmt.Errorf("tenantdb: encode context claims: %w", err)
@@ -129,6 +137,9 @@ func (s *ContextSigner) Sign(claims ContextClaims) (string, error) {
 }
 
 func validateClaims(c ContextClaims) error {
+	if c.ActorClass != "" && !validActorClass(c.ActorClass) {
+		return fmt.Errorf("%w: invalid actor class", ErrInvalidClaims)
+	}
 	if !validContextCapabilities(c.Capabilities) {
 		return fmt.Errorf("%w: invalid capability list", ErrInvalidClaims)
 	}
@@ -166,7 +177,7 @@ func contextMAC(secret []byte, signed string) []byte {
 // Services do not call it (they hold no key); it pins the format the
 // database verifies.
 func verifyContextToken(token string, keys map[string][]byte, sessionUser string, now time.Time) (ContextClaims, bool) {
-	p, ok := verifiedPayload(token, keys)
+	p, raw, ok := verifiedPayload(token, keys)
 	if !ok || p.Sub == "" {
 		return ContextClaims{}, false
 	}
@@ -178,32 +189,41 @@ func verifyContextToken(token string, keys map[string][]byte, sessionUser string
 	if !audOK || !exp.After(now) || iat.After(now.Add(time.Minute)) || !exp.After(iat) || exp.Sub(iat) > MaxContextTokenTTL {
 		return ContextClaims{}, false
 	}
-	return ContextClaims{Subject: p.Sub, OrgID: p.Org, Audience: p.Aud, IssuedAt: iat, ExpiresAt: exp, Scopes: decodeContextScopes(p.Scp), Capabilities: decodeContextCapabilities(p.Cap)}, true
+	return ContextClaims{
+		Subject:      p.Sub,
+		OrgID:        p.Org,
+		Audience:     p.Aud,
+		IssuedAt:     iat,
+		ExpiresAt:    exp,
+		Scopes:       decodeContextScopes(p.Scp),
+		Capabilities: decodeContextCapabilities(p.Cap),
+		ActorClass:   decodeContextActorClass(raw),
+	}, true
 }
 
 // verifiedPayload checks the token's shape and MAC and decodes its payload.
-func verifiedPayload(token string, keys map[string][]byte) (contextPayload, bool) {
+func verifiedPayload(token string, keys map[string][]byte) (contextPayload, []byte, bool) {
 	var p contextPayload
 	if token == "" || len(token) > maxContextTokenLen {
-		return p, false
+		return p, nil, false
 	}
 	parts := strings.Split(token, ".")
 	if len(parts) != 4 || parts[0] != contextTokenVersion || !keyIDPattern.MatchString(parts[1]) {
-		return p, false
+		return p, nil, false
 	}
 	secret, ok := keys[parts[1]]
 	if !ok {
-		return p, false
+		return p, nil, false
 	}
 	sig, err := base64.RawURLEncoding.DecodeString(parts[3])
 	if err != nil || !hmac.Equal(sig, contextMAC(secret, parts[0]+"."+parts[1]+"."+parts[2])) {
-		return p, false
+		return p, nil, false
 	}
 	raw, err := base64.RawURLEncoding.DecodeString(parts[2])
 	if err != nil || json.Unmarshal(raw, &p) != nil {
-		return p, false
+		return p, nil, false
 	}
-	return p, true
+	return p, raw, true
 }
 
 type contextTokenKey struct{}

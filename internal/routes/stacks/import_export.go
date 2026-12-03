@@ -85,6 +85,10 @@ func (h importExportRouteHandlers) exportStack(e *httpx.Event) error {
 	if err != nil {
 		return err
 	}
+	stack, err = h.create.ensureStoredStackSpecBootstrapLevel(e.Request.Context(), stack)
+	if err != nil {
+		return httpx.Reject(e, http.StatusServiceUnavailable, ksapi.ErrCodeUnavailable, "Stored StackSpec migration failed", map[string]any{"cause": err.Error()})
+	}
 	return h.writeStackExport(e, stackExport{
 		ID: stack.ID, UpdatedAt: formatAPITime(stack.UpdatedAt),
 		Spec: buildStoreStackSpecExport(stack),

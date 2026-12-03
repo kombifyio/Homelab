@@ -88,6 +88,9 @@ func loadApplicationPolicy(ctx context.Context, q PrivilegeQuerier, requireFunct
 	// created after the migration still receives them here. Registry directory
 	// inserts stay on the SECURITY DEFINER triggers.
 	global := map[string]string{
+		"app_update_policy_claims":             "SELECT,INSERT,UPDATE",
+		"app_update_tenant_breakers":           "SELECT,INSERT,UPDATE",
+		"operator_self_disclosure_schema_mode": "SELECT",
 		"app_releases_feed_watermarks":         "SELECT,INSERT,UPDATE",
 		"managed_app_slot_reservations":        "SELECT,INSERT,UPDATE",
 		"managed_runtime_support_replacements": "SELECT",

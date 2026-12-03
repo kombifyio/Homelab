@@ -3,8 +3,9 @@
 // class (owner rule 2026-08-12: tools recover sessions themselves, users are
 // never asked to sign in again).
 //
+// Store faults preserve the cookie and return a retryable service fault.
 // When server-side re-projection (claims re-derivation, owner-tenant
-// fallback, owner/demo bootstrap) cannot recover the session, every surface
+// fallback, owner/demo bootstrap) definitively cannot recover the session, every surface
 // answers with the platform session renewal signal (workspace
 // platform/standards/AUTHENTICATION.md §6, "Session renewal, never a sign-in
 // error"): 401, header x-kombify-session-renewal: required, error_code
@@ -15,11 +16,13 @@
 package sessionreauth
 
 import (
+	"net/http"
 	"strings"
 	"sync"
 
 	"github.com/kombifyio/homelab/internal/gocommon/authsession"
 
+	ksapi "github.com/kombifyio/homelab/pkg/api"
 	"github.com/kombifyio/homelab/pkg/httpx"
 	"github.com/kombifyio/homelab/pkg/logger"
 )
@@ -49,8 +52,8 @@ func Configure(cookieName string, secure bool) {
 }
 
 // SetCounterHook installs the metrics sink (see routes.RegisterMetricsRoutes).
-// The hook receives the tenant label and the outcome ("recovered" or
-// "reauth_required") for homelab_auth_session_reprojections_total.
+// The hook receives the tenant label and the outcome ("recovered",
+// "store_unavailable" or "reauth_required") for homelab_auth_session_reprojections_total.
 func SetCounterHook(hook func(tenantID, outcome string)) {
 	state.mu.Lock()
 	defer state.mu.Unlock()
@@ -84,6 +87,23 @@ func RecordRecovered(e *httpx.Event, fromTenant, toTenant, rung string) {
 		"to_tenant_id":   tenantLabel(toTenant),
 		"recovery_rung":  rung,
 	})
+}
+
+// StoreUnavailable preserves the confirmed browser session while projection
+// authority is unavailable. The request remains retryable without granting
+// membership or asking the client to renew a valid credential.
+func StoreUnavailable(e *httpx.Event, tenantID string, cause error) *httpx.APIError {
+	_, _, counter := snapshot()
+	logger.Get().Warn("session_projection_store_unavailable",
+		"tenant_id", tenantID,
+		"path", requestPath(e),
+		"error", cause,
+	)
+	if counter != nil {
+		counter(tenantLabel(tenantID), "store_unavailable")
+	}
+	return httpx.NewAPIError(http.StatusServiceUnavailable, ksapi.ErrCodeUnavailable,
+		"Session projection is temporarily unavailable", map[string]any{"retryable": true})
 }
 
 // Denial is the terminal classifier response: the session is signature-valid

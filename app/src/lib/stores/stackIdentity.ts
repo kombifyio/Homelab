@@ -3,17 +3,16 @@ import {
   getStackIdentitySettings,
   syncStackIdentityStep,
   updateStackIdentitySettings,
+  type StackIdentity,
   type StackIdentitySettingsResponse,
 } from "#lib/api/auth.js";
 import {
   readCloudStackIdentity,
+  readStackIdentityV2,
   writeCloudStackIdentity,
 } from "#lib/api/cloudStackIdentity.js";
 import { writable } from "svelte/store";
-import {
-  normalizeStackIdentity,
-  type StackIdentity,
-} from "#lib/components/open-core/index.js";
+import { normalizeStackIdentity } from "#lib/components/open-core/index.js";
 export type { StackIdentity };
 
 const STORAGE_KEY = "homelab.stack-identity";
@@ -22,7 +21,8 @@ const { subscribe, set } = writable<StackIdentity | null>(null);
 
 // Only the name is required. The character and animation are presentation
 // defaults, so an identity kombify Cloud sends without them still names the
-// homelab.
+// homelab. The v2 record passes through untouched (null keeps the v1
+// fallback); the backend validated it.
 function normalizeIdentity(
   identity: Partial<StackIdentity> | null | undefined,
 ): StackIdentity | null {
@@ -40,6 +40,7 @@ function normalizeIdentity(
     animationEnabled: normalized.animationEnabled,
     iconStyle: normalized.iconStyle,
     glowColorOverride: normalized.glowColorOverride,
+    v2: readStackIdentityV2(identity?.v2),
   };
 }
 

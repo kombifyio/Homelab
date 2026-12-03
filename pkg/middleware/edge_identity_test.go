@@ -237,6 +237,8 @@ func TestEdgeIdentityMiddleware_BudgetRotationKeepsIdentityKeysSeparate(t *testi
 				wantStatus := http.StatusUnauthorized
 				if tc.valid {
 					wantStatus = http.StatusOK
+				} else if tc.name == "ambient-identity-next-denied" {
+					wantStatus = http.StatusServiceUnavailable
 				}
 				if status := e.Response.(*httptest.ResponseRecorder).Code; status != wantStatus {
 					t.Fatalf("status=%d want=%d", status, wantStatus)
@@ -378,13 +380,8 @@ func TestEdgeIdentityMiddleware_NamesTheDivergedSigningKey(t *testing.T) {
 	e.Request.Header.Set(commonedgeauth.HeaderUserID, "auth0|owner-1")
 	e.Request.Header.Set(commonedgeauth.HeaderOrgID, "tenant-1")
 	e.Request.Header.Set(commonedgeauth.HeaderRequestID, "request-diverged-key")
-	signEdgeRequestV2(t, e, testEdgeAuthSecret)
-	signed, err := commonedgeauth.SignFlagHeaders("a-key-this-origin-never-received",
-		"budget-20260912", map[string]bool{"homelab.managed.runtime": true}, nil, time.Now())
-	if err != nil {
-		t.Fatalf("SignFlagHeaders: %v", err)
-	}
-	copyHeaders(e.Request.Header, signed)
+	attachSignedHomelabDecision(t, e, testEdgeAuthSecret, "a-key-this-origin-never-received",
+		"budget-20260912", map[string]bool{"homelab.managed.runtime": true}, nil)
 
 	var logged bytes.Buffer
 	previous := slog.Default()
@@ -394,7 +391,7 @@ func TestEdgeIdentityMiddleware_NamesTheDivergedSigningKey(t *testing.T) {
 	if err := mw(e); err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
-	if code := e.Response.(*httptest.ResponseRecorder).Code; code != http.StatusUnauthorized {
+	if code := e.Response.(*httptest.ResponseRecorder).Code; code != http.StatusServiceUnavailable {
 		t.Fatalf("status=%d, want the request refused", code)
 	}
 	out := logged.String()
@@ -1885,6 +1882,148 @@ func TestHomelabFlagDecisionsPerKey(t *testing.T) {
 			got, err := svc.IsEnabled(e.Request.Context(), "network_discovery", "owner")
 			if err != nil || got != tc.want {
 				t.Fatalf("network_discovery=%v err=%v, want %v", got, err, tc.want)
+			}
+		})
+	}
+}
+
+// boundary:auth — origin verification faults must never trigger session renewal.
+func TestEdgeIdentityMiddleware_HopVerificationFaults(t *testing.T) {
+	for _, key := range []string{"EDGE_AUTH_SECRET", "EDGE_AUTH_SECRET_NEXT", "EDGE_AUTH_KEY_ID", "EDGE_AUTH_KEY_ID_NEXT", "EDGE_FLAGS_SECRET", "EDGE_FLAGS_SECRET_NEXT", "EDGE_FLAGS_KEY_ID", "EDGE_FLAGS_KEY_ID_NEXT"} {
+		t.Setenv(key, "")
+	}
+	for _, mode := range []config.DeploymentMode{config.ModeSaaS, config.ModeSelfHosted} {
+		for _, envelope := range []string{"identity", "flags", "decision"} {
+			for _, fault := range []string{"unknown-kid", "missing-secret", "rotation-conflict", "forged", "missing-signature", "expired"} {
+				if envelope == "identity" && fault == "rotation-conflict" {
+					continue
+				}
+				t.Run(string(mode)+"/"+envelope+"/"+fault, func(t *testing.T) {
+					cfg := EdgeIdentityConfig{Mode: mode, EdgeAuthSecret: testEdgeAuthSecret, EdgeFlagsSecret: testEdgeFlagsSecret}
+					e := newTestEvent(http.MethodGet, "/api/v1/servers")
+					e.Request.Header.Set(headerEdgeAuth, edgeAuthValueJWT)
+					e.Request.Header.Set(commonedgeauth.HeaderUserID, "fault-owner")
+					e.Request.Header.Set(commonedgeauth.HeaderOrgID, "fault-tenant")
+					e.Request.Header.Set(commonedgeauth.HeaderRequestID, "fault-request")
+					if envelope == "decision" {
+						e.Request.Header.Set(headerEdgeService, homelabDecisionAudience)
+						e.Request.Header.Set(headerPublicPrefix, homelabDecisionPublicPrefix)
+					} else {
+						e.Request.Header.Set(headerEdgeService, "capabilities")
+					}
+					secret, keyID, at := testEdgeFlagsSecret, defaultEdgeKeyID, time.Now()
+					switch fault {
+					case "unknown-kid":
+						keyID = "not-preloaded"
+					case "missing-secret":
+						// The next key ID is configured, but its secret has not arrived.
+						// The primary identity key remains available for flags/decisions.
+						keyID = defaultEdgeNextKeyID
+					case "rotation-conflict":
+						cfg.EdgeFlagsNextSecret = "next-flags-secret"
+						cfg.EdgeFlagsNextKeyID = defaultEdgeKeyID
+					case "forged":
+						secret = "forged-secret"
+					case "expired":
+						at = at.Add(-10 * time.Minute)
+					}
+					if envelope == "identity" {
+						secret = testEdgeAuthSecret
+						if fault == "forged" {
+							secret = "forged-secret"
+						}
+						if fault == "missing-secret" {
+							cfg.EdgeAuthSecret = ""
+						}
+						edgeauthtest.Sign(t, e.Request, edgeauthtest.Config{Version: "v2", Secret: secret, KeyID: keyID, At: at,
+							Nonce: "fault-" + strconv.FormatInt(testNonceSeq.Add(1), 10)})
+						if fault == "missing-signature" {
+							e.Request.Header.Del(headerEdgeSignature)
+						}
+					} else {
+						if envelope == "decision" {
+							attachSignedHomelabDecision(t, e, testEdgeAuthSecret, secret, keyID, map[string]bool{"homelab.inventory": true}, nil)
+						} else {
+							signEdgeRequestV2(t, e, testEdgeAuthSecret)
+							headers, err := commonedgeauth.SignFlagHeaders(secret, keyID, map[string]bool{"homelab.inventory": true}, nil, at)
+							if err != nil {
+								t.Fatal(err)
+							}
+							copyHeaders(e.Request.Header, headers)
+						}
+						if fault == "missing-signature" {
+							e.Request.Header.Del(commonedgeauth.HeaderFlagsSignature)
+						}
+						if fault == "expired" {
+							e.Request.Header.Set(commonedgeauth.HeaderFlagsTimestamp, strconv.FormatInt(at.Unix(), 10))
+						}
+					}
+					var logged bytes.Buffer
+					previous := slog.Default()
+					slog.SetDefault(slog.New(slog.NewJSONHandler(&logged, nil)))
+					t.Cleanup(func() { slog.SetDefault(previous) })
+					if err := EdgeIdentityMiddlewareWithConfig(cfg)(e); err != nil {
+						t.Fatal(err)
+					}
+					rec := e.Response.(*httptest.ResponseRecorder)
+					hopFault := fault == "unknown-kid" || fault == "missing-secret" || fault == "rotation-conflict"
+					wantStatus := http.StatusUnauthorized
+					if hopFault {
+						wantStatus = http.StatusServiceUnavailable
+					}
+					if rec.Code != wantStatus {
+						t.Fatalf("status=%d want=%d body=%s", rec.Code, wantStatus, rec.Body.String())
+					}
+					if hopFault {
+						if rec.Header().Get("Retry-After") != "2" || rec.Header().Get("X-Kombify-Error-Code") != "edge_hop_unverifiable" {
+							t.Fatalf("missing retryable hop fault headers: %v", rec.Header())
+						}
+						if !strings.Contains(rec.Body.String(), `"reason_code":"edge_hop_unverifiable"`) {
+							t.Fatalf("missing stable fault body: %s", rec.Body.String())
+						}
+						if !strings.Contains(logged.String(), `"level":"WARN"`) || !strings.Contains(logged.String(), `"reason_code":"edge_hop_unverifiable"`) {
+							t.Fatalf("missing structured warning: %s", logged.String())
+						}
+					} else if rec.Header().Get("Retry-After") != "" || rec.Header().Get("X-Kombify-Error-Code") == "edge_hop_unverifiable" {
+						t.Fatalf("invalid signature mislabeled as retryable: %v", rec.Header())
+					}
+					if e.Request.Header.Get(commonedgeauth.HeaderUserID) != "" || VerifiedEdgeEnvelopeFromContext(e.Request.Context()) != nil {
+						t.Fatal("rejected envelope retained raw identity or verified authority")
+					}
+				})
+			}
+		}
+	}
+}
+
+// boundary:auth — custody must retain a retryable fault when it replays the verifier.
+func TestReverifyEdgeEnvelope_PreservesHopFault(t *testing.T) {
+	for _, key := range []string{"EDGE_AUTH_SECRET", "EDGE_AUTH_SECRET_NEXT", "EDGE_FLAGS_SECRET", "EDGE_FLAGS_SECRET_NEXT"} {
+		t.Setenv(key, "")
+	}
+	for _, fault := range []string{"unknown-kid", "missing-secret", "forged"} {
+		t.Run(fault, func(t *testing.T) {
+			cfg := &config.Config{DeploymentMode: config.ModeSaaS, EdgeAuthSecret: testEdgeAuthSecret}
+			e := newTestEvent(http.MethodGet, "/api/v1/servers")
+			e.Request.Header.Set(headerEdgeAuth, edgeAuthValueJWT)
+			e.Request.Header.Set(headerEdgeService, "capabilities")
+			secret, keyID := testEdgeAuthSecret, defaultEdgeKeyID
+			switch fault {
+			case "unknown-kid":
+				keyID = "not-preloaded"
+			case "missing-secret":
+				cfg.EdgeAuthSecret = ""
+			case "forged":
+				secret = "forged-secret"
+			}
+			edgeauthtest.Sign(t, e.Request, edgeauthtest.Config{Version: "v2", Secret: secret, KeyID: keyID, At: time.Now(),
+				Nonce: "reverify-" + strconv.FormatInt(testNonceSeq.Add(1), 10)})
+			ctx, err := ReverifyEdgeEnvelope(cloneEdgeEnvelope(e.Request), cfg)
+			if err == nil || ctx != nil {
+				t.Fatalf("reverification admitted invalid envelope: ctx=%v err=%v", ctx, err)
+			}
+			if got := IsEdgeHopVerificationFault(err); got != (fault != "forged") {
+				t.Fatalf("hop fault=%v, error=%v", got, err)
 			}
 		})
 	}

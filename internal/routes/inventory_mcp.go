@@ -21,10 +21,10 @@ import (
 
 	"github.com/kombifyio/homelab/api/surface"
 	"github.com/kombifyio/homelab/internal/preenrollment"
+	"github.com/kombifyio/homelab/pkg/auth/relocation"
 	"github.com/kombifyio/homelab/pkg/controlplane"
 	"github.com/kombifyio/homelab/pkg/httpx"
 	"github.com/kombifyio/homelab/pkg/middleware"
-	"github.com/kombifyio/homelab/pkg/orchestrator"
 )
 
 const (
@@ -113,7 +113,7 @@ func approvedRelocationMCPHandler(handler httpx.HandlerFunc) httpx.HandlerFunc {
 		if envelope.Method != http.MethodPost || envelope.RequestURI != fmt.Sprintf("%s?call_sha256=%x", inventoryMCPApprovedRelocationPath, digest) {
 			return httpx.Forbidden(e, "Signed Gateway relocation approval is required")
 		}
-		e.Request = e.Request.WithContext(orchestrator.WithRelocationMCPApproval(ctx))
+		e.Request = e.Request.WithContext(relocation.WithGatewayApproval(ctx))
 		e.Request.Body = io.NopCloser(bytes.NewReader(body))
 		return handler(e)
 	}

@@ -154,6 +154,10 @@ func preferredMembershipFromStoreFiltered(ctx context.Context, store controlplan
 		logger.Default().Warn("v2_cloud_membership_lookup_failed", "error", err, "subject", userID)
 		return nil
 	}
+	return preferredMembership(memberships, userID, keep)
+}
+
+func preferredMembership(memberships []controlplane.Membership, userID string, keep func(controlplane.Membership) bool) *controlplane.Membership {
 	if keep != nil {
 		kept := memberships[:0:0]
 		for _, m := range memberships {
@@ -199,15 +203,19 @@ func preferredMembershipFromStoreFiltered(ctx context.Context, store controlplan
 // legacy v2 sessions whose claims carry no tenant. It only promotes org_*
 // memberships (the default-tenant chain already covers the rest) and never
 // consults the Management API.
-func preferredOrgMembershipForIdentity(ctx context.Context, store controlplane.AuthStore, id *identity.Identity) *controlplane.Membership {
-	if id == nil || !id.IsAuthenticated() {
-		return nil
+func preferredOrgMembershipForIdentity(ctx context.Context, store controlplane.AuthStore, id *identity.Identity) (*controlplane.Membership, error) {
+	if store == nil || id == nil || !id.IsAuthenticated() {
+		return nil, nil
 	}
-	membership := preferredMembershipFromStore(ctx, store, id.UserID)
+	memberships, err := store.ListMembershipsByUser(ctx, strings.TrimSpace(id.UserID))
+	if err != nil {
+		return nil, err
+	}
+	membership := preferredMembership(memberships, id.UserID, nil)
 	if membership == nil || !strings.HasPrefix(strings.TrimSpace(membership.TenantID), orgTenantPrefix) {
-		return nil
+		return nil, nil
 	}
-	return membership
+	return membership, nil
 }
 
 // rawClaimString reads the first non-empty string claim from the raw ID-token

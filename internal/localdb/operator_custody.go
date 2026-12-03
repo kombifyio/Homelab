@@ -10,7 +10,6 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
-	"syscall"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -30,10 +29,11 @@ type operatorCustody struct {
 }
 
 type operatorRecord struct {
-	Version          int    `json:"version"`
-	State            string `json:"state"`
-	Password         string `json:"password"`
-	PhysicalIdentity string `json:"physical_identity"`
+	Version           int    `json:"version"`
+	State             string `json:"state"`
+	Password          string `json:"password"`
+	PhysicalIdentity  string `json:"physical_identity"`
+	IdentityMigration bool   `json:"identity_migration,omitempty"`
 }
 
 func randomCredential() (string, error) {
@@ -119,7 +119,7 @@ func validNativeCredential(value string) bool {
 
 func validNativeIdentity(identity string) bool {
 	name, system, found := strings.Cut(identity, "@")
-	if !found || name != embeddedDatabase || len(system) < 10 || len(system) > 24 {
+	if !found || (name != embeddedDatabase && name != legacyDatabase) || len(system) < 10 || len(system) > 24 {
 		return false
 	}
 	for _, digit := range system {
@@ -164,10 +164,7 @@ func (c *operatorCustody) qualify(ctx context.Context, dsn string, legacyDSN str
 			return err
 		}
 		var safe bool
-		if err := conn.QueryRow(ctx, `SELECT current_user=$1 AND session_user=$1 AND r.rolsuper
-		 AND (SELECT pg_get_userbyid(datdba)=$2 FROM pg_database WHERE datname=current_database())
-		 AND (SELECT pg_get_userbyid(nspowner)=$2 FROM pg_namespace WHERE nspname='public')
-		 FROM pg_roles r WHERE rolname=current_user`, embeddedUsername, embeddedRuntimeOwner).Scan(&safe); err != nil || !safe {
+		if err := conn.QueryRow(ctx, recognizedLegacyInstallationSQL, embeddedUsername, embeddedRuntimeOwner).Scan(&safe); err != nil || !safe {
 			return errors.New("legacy database is not the recognized native owner installation; nothing was rotated")
 		}
 		verifier, err := scramVerifier(c.record.Password)
@@ -204,7 +201,7 @@ func (c *operatorCustody) qualify(ctx context.Context, dsn string, legacyDSN str
 func connectNativeOperator(ctx context.Context, dsn string) (*pgx.Conn, error) {
 	for {
 		conn, err := pgx.Connect(ctx, dsn)
-		if err == nil || (!errors.Is(err, syscall.ECONNREFUSED) && sqlState(err) != "57P03") {
+		if err == nil || (!connectionRefused(err) && sqlState(err) != "57P03") {
 			return conn, err
 		}
 		timer := time.NewTimer(100 * time.Millisecond)
@@ -217,18 +214,25 @@ func connectNativeOperator(ctx context.Context, dsn string) (*pgx.Conn, error) {
 	}
 }
 
-func (c *operatorCustody) verifyIdentity(ctx context.Context, conn *pgx.Conn) error {
+func (c *operatorCustody) clusterIdentity(ctx context.Context, conn *pgx.Conn) (string, error) {
 	var database, system, cluster, directory string
 	if err := conn.QueryRow(ctx, "SELECT current_database(),system_identifier::text,current_setting('cluster_name'),current_setting('data_directory') FROM pg_catalog.pg_control_system()").Scan(&database, &system, &cluster, &directory); err != nil {
-		return errors.New("native database physical identity read failed")
+		return "", errors.New("native database physical identity read failed")
 	}
 	actualDirectory, actualErr := os.Stat(directory)
 	expectedDirectory, expectedErr := os.Stat(c.dataDirectory)
 	sameDirectory := actualErr == nil && expectedErr == nil && actualDirectory.IsDir() && os.SameFile(actualDirectory, expectedDirectory)
 	if c.startupNonce == "" || cluster != c.startupNonce || actualErr != nil || expectedErr != nil || !sameDirectory {
-		return errors.New("native operator connection is not this supervisor's running database; no credential was changed")
+		return "", errors.New("native operator connection is not this supervisor's running database; no credential was changed")
 	}
-	identity := database + "@" + system
+	return database + "@" + system, nil
+}
+
+func (c *operatorCustody) verifyIdentity(ctx context.Context, conn *pgx.Conn) error {
+	identity, err := c.clusterIdentity(ctx, conn)
+	if err != nil {
+		return err
+	}
 	if !validNativeIdentity(identity) || (c.record.PhysicalIdentity != "" && c.record.PhysicalIdentity != identity) {
 		return fmt.Errorf("native database differs from the private physical identity pin")
 	}

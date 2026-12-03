@@ -76,6 +76,7 @@
   import Modal from "#lib/components/Modal.svelte";
   import Switch from "#lib/components/ui/Switch.svelte";
   import HomelabSettingsPanel from "#lib/components/settings/HomelabSettingsPanel.svelte";
+  import McpAgentsSection from "#lib/components/settings/McpAgentsSection.svelte";
   import StackImportExportModal from "#lib/components/StackImportExportModal.svelte";
   import { toast } from "#lib/stores/toast.js";
   import {
@@ -626,6 +627,8 @@
     <SettingsSection id="homelab-settings" title={tr("wizard.settings.title")}>
       <HomelabSettingsPanel />
     </SettingsSection>
+
+    <McpAgentsSection />
 
     <SettingsSection id="homelab-transfer" title={tr("ui.common.importExport")}>
       <div data-testid="stack-transfer-settings">

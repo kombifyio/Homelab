@@ -81,6 +81,7 @@ func (TPMQuoteVerifier) VerifyQuote(key any, quote, signature []byte) (QuoteClai
 	digest := sha256.Sum256(quote)
 	switch k := key.(type) {
 	case *ecdsa.PublicKey:
+		//lint:ignore SA1019 ECDH and Bytes panic on missing coordinates; retain the nil check before point validation.
 		if k == nil || k.Curve != elliptic.P256() || k.X == nil || k.Y == nil {
 			return QuoteClaims{}, ErrQuoteKey
 		}

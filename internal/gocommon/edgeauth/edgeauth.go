@@ -234,10 +234,11 @@ var (
 	ErrEdgeEd25519Missing = errors.New("edge_signature_ed25519_missing")
 )
 
-// IsHopVerificationFault reports whether err indicates an origin-side key
-// configuration or key-split fault rather than a missing, forged, or replayed
-// caller credential. Origins answer 503 with Retry-After and a stable code for
-// these faults, never 401 (platform-zatf1m, D-2026-11-18-10).
+// IsHopVerificationFault reports whether err indicates an origin-side identity
+// or flag/decision verifier configuration or key-split fault rather than a
+// missing, forged, or replayed caller credential. Origins answer 503 with
+// Retry-After and a stable code for these faults, never 401
+// (platform-zatf1m, D-2026-11-18-10).
 // Note: an unauthenticated caller can supply an unconfigured key id and elicit
 // 503 without being admitted; operational alerts should key on sustained
 // hop_fault rates rather than single 503 events.
@@ -245,7 +246,14 @@ func IsHopVerificationFault(err error) bool {
 	return errors.Is(err, ErrEdgeUnknownKeyID) ||
 		errors.Is(err, ErrEdgeSecretMissing) ||
 		errors.Is(err, ErrEdgePublicKeyMissing) ||
-		errors.Is(err, ErrEdgePublicKeyInvalid)
+		errors.Is(err, ErrEdgePublicKeyInvalid) ||
+		errors.Is(err, ErrDecisionSecretMissing) ||
+		errors.Is(err, ErrDecisionAudienceMissing) ||
+		errors.Is(err, ErrDecisionRotationKeyIDConflict) ||
+		errors.Is(err, ErrDecisionUnknownKeyID) ||
+		errors.Is(err, ErrFlagSecretMissing) ||
+		errors.Is(err, ErrFlagRotationKeyIDConflict) ||
+		errors.Is(err, ErrFlagUnknownKeyID)
 }
 
 func truncateLogField(value string, maxBytes int) string {

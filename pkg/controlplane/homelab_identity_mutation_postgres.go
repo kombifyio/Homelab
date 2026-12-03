@@ -139,10 +139,7 @@ func (s *PostgresStore) ApplyStackIdentityMutation(ctx context.Context, input St
 				return err
 			}
 		}
-		presentation := input.Write.Presentation
-		if presentation == nil {
-			presentation = homelab.Identity.Presentation
-		}
+		presentation := MergeStackIdentityPresentation(homelab.Identity.Presentation, input.Write.Presentation)
 		var presentationJSON any
 		if presentation != nil {
 			raw, err := json.Marshal(presentation)

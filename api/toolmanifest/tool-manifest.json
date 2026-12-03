@@ -2302,6 +2302,15 @@
                 },
                 "type": "object"
               },
+              "dashboard_surface": {
+                "description": "Where the owner manages the homelab day to day: each app's own UI, the self-hosted Homepage start page on the node, or kombify Cloud (Household, Media, Monitoring; requires a kombify Cloud connection). Native app URLs stay reachable in all three. Omitted keeps the recorded choice.",
+                "enum": [
+                  "tool-native",
+                  "self-hosted-homepage",
+                  "kombify-native"
+                ],
+                "type": "string"
+              },
               "domain_base": {
                 "type": "string"
               },
@@ -2572,6 +2581,19 @@
                   "type": "object"
                 },
                 "maxProperties": 128,
+                "type": "object"
+              },
+              "workload_bootstrap_levels": {
+                "additionalProperties": {
+                  "enum": [
+                    "clean",
+                    "identity",
+                    "tailored"
+                  ],
+                  "type": "string"
+                },
+                "description": "Per-use-case setup depth override, keyed by a selected goal: clean (safety only), identity (adds sign-in and owner setup) or tailored (adds branding and personalization). A goal without an entry inherits the stack's bootstrap level; a bare install clamps every override to clean. Lowering a level skips future setup and personalization and never deletes data already created inside the app.",
+                "maxProperties": 64,
                 "type": "object"
               }
             },
@@ -17324,8 +17346,10 @@
                   "type": "string"
                 },
                 "latest_exit_status": {
-                  "nullable": true,
-                  "type": "integer"
+                  "type": [
+                    "integer",
+                    "null"
+                  ]
                 },
                 "latest_stackkit_module": {
                   "description": "StackKit module of the most recent occurrence; empty when unknown.",
@@ -21174,6 +21198,15 @@
                 },
                 "type": "object"
               },
+              "dashboard_surface": {
+                "description": "Where the owner manages the homelab day to day: each app's own UI, the self-hosted Homepage start page on the node, or kombify Cloud (Household, Media, Monitoring; requires a kombify Cloud connection). Native app URLs stay reachable in all three. Omitted keeps the recorded choice.",
+                "enum": [
+                  "tool-native",
+                  "self-hosted-homepage",
+                  "kombify-native"
+                ],
+                "type": "string"
+              },
               "domain_base": {
                 "type": "string"
               },
@@ -21444,6 +21477,19 @@
                   "type": "object"
                 },
                 "maxProperties": 128,
+                "type": "object"
+              },
+              "workload_bootstrap_levels": {
+                "additionalProperties": {
+                  "enum": [
+                    "clean",
+                    "identity",
+                    "tailored"
+                  ],
+                  "type": "string"
+                },
+                "description": "Per-use-case setup depth override, keyed by a selected goal: clean (safety only), identity (adds sign-in and owner setup) or tailored (adds branding and personalization). A goal without an entry inherits the stack's bootstrap level; a bare install clamps every override to clean. Lowering a level skips future setup and personalization and never deletes data already created inside the app.",
+                "maxProperties": 64,
                 "type": "object"
               }
             },
@@ -21881,7 +21927,6 @@
         "properties": {
           "draft": {
             "description": "The draft, or null when there is none.",
-            "nullable": true,
             "properties": {
               "answers": {
                 "additionalProperties": true,
@@ -21922,7 +21967,10 @@
                 "type": "string"
               }
             },
-            "type": "object"
+            "type": [
+              "object",
+              "null"
+            ]
           }
         },
         "type": "object"
@@ -22146,8 +22194,10 @@
           "connector": {
             "additionalProperties": true,
             "description": "Secret-free projection of node verified receipt status; contains no token, secret reference or Owner key.",
-            "nullable": true,
-            "type": "object"
+            "type": [
+              "object",
+              "null"
+            ]
           },
           "dispatchable": {
             "type": "boolean"
@@ -22205,7 +22255,6 @@
         "properties": {
           "draft": {
             "description": "The draft, or null when there is none.",
-            "nullable": true,
             "properties": {
               "answers": {
                 "additionalProperties": true,
@@ -22246,7 +22295,10 @@
                 "type": "string"
               }
             },
-            "type": "object"
+            "type": [
+              "object",
+              "null"
+            ]
           }
         },
         "type": "object"
@@ -28982,7 +29034,7 @@
     {
       "name": "start_workload_relocation",
       "title": "Move workloads to another server",
-      "description": "Starts a verified move from the source server (this stack, `source_agent_id`) to a destination server of another owned stack. With `engine: native` it moves one installed `use_case` or one application (`workloads`): the destination adds it, receives the encrypted data straight from the source and reads its health and data back before the source is retired; the source stays stopped with its data until then and runs again when the move stops. With the Coolify engine (default) select either whole `projects` or individual `resource_uuids`; the transfer secret stays in kombify Vault custody (`wallet_item_id`) and domain switches go only to reserved test domains (`.test`, `.example`, `.invalid`, `.localhost`) or wildcard-IP names (`.sslip.io`, `.nip.io`). The caller needs authority spanning both servers. For agent calls, Gateway asks for publication approval only when a switch resolves to the destination's verified public address. A private-only destination does not publish publicly. Needs exactly one Idempotency-Key; a replay returns the same job. Refused with 409 when a target holds locked services or server maintenance runs.",
+      "description": "Starts a verified move from the source server (this stack, `source_agent_id`) to a destination server of another owned stack. With `engine: native` it moves one installed `use_case` or one application (`workloads`): the destination adds it, receives the encrypted data straight from the source and reads its health and data back before the source is retired; the source stays stopped with its data until then and runs again when the move stops. With the Coolify engine (default) select either whole `projects` or individual `resource_uuids`; the transfer secret stays in kombify Vault custody (`wallet_item_id`). Domain switches support custom domains, reserved test names and wildcard-IP names (`.sslip.io`, `.nip.io`). The caller needs authority spanning both servers. For agent calls, Gateway asks for publication approval only when a switch resolves to the destination's verified public address. A private-only destination does not publish publicly. Needs exactly one Idempotency-Key; a replay returns the same job. Refused with 409 when a target holds locked services or server maintenance runs.",
       "requiredCapability": "homelab.inventory.write",
       "operationId": "startWorkloadRelocation",
       "http": {
@@ -29001,7 +29053,7 @@
           },
           "domain_switches": {
             "items": {
-              "description": "OLD=NEW host names; NEW must use a reserved test domain.",
+              "description": "OLD=NEW host names; public destination exposure requires Gateway approval for agent calls.",
               "type": "string"
             },
             "maxItems": 64,

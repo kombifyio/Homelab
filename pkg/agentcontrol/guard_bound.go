@@ -129,7 +129,8 @@ func (h *Hub) PollBoundForTenant(ctx context.Context, opts PollOptions) (*Offer,
 	deadline, hasDeadline := ctx.Deadline()
 	first := true
 	for {
-		if !first && hasDeadline && time.Until(deadline) < durablePollCommitHeadroom {
+		if !first && hasDeadline && time.Until(deadline) <= durablePollCommitHeadroom {
+			<-ctx.Done()
 			return nil, false, nil
 		}
 		first = false
@@ -149,13 +150,7 @@ func (h *Hub) PollBoundForTenant(ctx context.Context, opts PollOptions) (*Offer,
 		if !hasDeadline {
 			return nil, false, nil
 		}
-		wait := durableCommandRecheck
-		if untilStop := time.Until(deadline) - durablePollCommitHeadroom; untilStop <= 100*time.Millisecond {
-			return nil, false, nil
-		} else if untilStop < wait {
-			wait = untilStop
-		}
-		recheck := time.NewTimer(wait)
+		recheck := time.NewTimer(durableCommandRecheck)
 		select {
 		case <-ctx.Done():
 			recheck.Stop()

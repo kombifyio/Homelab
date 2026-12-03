@@ -22,11 +22,13 @@ const (
 	maxMigrationDocumentBytes = 1 << 20
 )
 
-// SpecMigrator is the governed v1-to-v2 completion boundary. Implementations
-// must return a canonical spec only after the pinned StackKits authority has
-// completed and validated it.
+// SpecMigrator is the governed StackSpec migration boundary (v1-to-v2
+// completion and v2-to-v2 bootstrap-level cutover). Implementations must return
+// a canonical spec only after the pinned StackKits authority has completed and
+// validated it.
 type SpecMigrator interface {
 	CompleteMigration(ctx context.Context, legacy, candidate map[string]any, targetKit string) (*MigrationResult, error)
+	MigrateBootstrapLevel(ctx context.Context, stored map[string]any) (*BootstrapLevelMigrationResult, error)
 }
 
 type MigrationBlocker struct {

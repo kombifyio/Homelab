@@ -81,12 +81,13 @@ func (h *spaHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 
 	cleanPath := strings.TrimPrefix(path.Clean("/"+r.URL.Path), "/")
-	if cleanPath == "." || cleanPath == "" {
+	if cleanPath == "." || cleanPath == "" || cleanPath == "index.html" {
 		h.serveIndex(w, r)
 		return
 	}
 
 	if fileExists(h.content, cleanPath) {
+		w.Header().Add("Vary", "Accept-Encoding")
 		if strings.HasPrefix(cleanPath, "_app/immutable/") {
 			w.Header().Set("Cache-Control", "public, max-age=31536000, immutable")
 		} else {
@@ -94,10 +95,6 @@ func (h *spaHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		if etag := h.etagFor(cleanPath); etag != "" {
 			w.Header().Set("ETag", etag)
-			if ifNoneMatchMatches(r.Header.Get("If-None-Match"), etag) {
-				w.WriteHeader(http.StatusNotModified)
-				return
-			}
 		}
 		h.files.ServeHTTP(w, r)
 		return
@@ -134,24 +131,6 @@ func weakETag(data []byte) string {
 	return `W/"` + hex.EncodeToString(sum[:16]) + `"`
 }
 
-func ifNoneMatchMatches(header, etag string) bool {
-	header = strings.TrimSpace(header)
-	if header == "" {
-		return false
-	}
-	if header == "*" {
-		return true
-	}
-	want := strings.TrimPrefix(etag, "W/")
-	for _, part := range strings.Split(header, ",") {
-		candidate := strings.TrimPrefix(strings.TrimSpace(part), "W/")
-		if candidate == want {
-			return true
-		}
-	}
-	return false
-}
-
 func (h *spaHandler) serveIndex(w http.ResponseWriter, r *http.Request) {
 	body, err := fs.ReadFile(h.content, "index.html")
 	if err != nil {
@@ -159,18 +138,24 @@ func (h *spaHandler) serveIndex(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	body = withPublicRuntimeConfig(body)
-	etag := weakETag(body)
+	w.Header().Add("Vary", "Accept-Encoding")
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	w.Header().Set("Cache-Control", "no-cache")
+	etag := weakETag(body)
 	w.Header().Set("ETag", etag)
-	if ifNoneMatchMatches(r.Header.Get("If-None-Match"), etag) {
-		w.WriteHeader(http.StatusNotModified)
-		return
+	for _, header := range r.Header.Values("If-None-Match") {
+		for _, candidate := range strings.Split(header, ",") {
+			candidate = strings.TrimSpace(candidate)
+			if candidate == "*" || strings.TrimPrefix(candidate, "W/") == strings.TrimPrefix(etag, "W/") {
+				w.WriteHeader(http.StatusNotModified)
+				return
+			}
+		}
 	}
-	if r.Method == http.MethodHead {
-		return
+	w.WriteHeader(http.StatusOK)
+	if r.Method != http.MethodHead {
+		_, _ = w.Write(body)
 	}
-	_, _ = w.Write(body)
 }
 
 func fileExists(content fs.FS, name string) bool {

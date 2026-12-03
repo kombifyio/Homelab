@@ -433,10 +433,8 @@ func operatorCapabilityBand(score int) string {
 	switch {
 	case score <= 2:
 		return "oneclick"
-	case score <= 4:
-		return "guided"
 	case score <= 6:
-		return "curious-admin"
+		return "guided"
 	case score <= 8:
 		return "techie"
 	default:
@@ -530,13 +528,6 @@ func buildGuidance(ctx *core.DecisionContext) []core.DecisionGuidance {
 			Level:   "guided",
 			Message: "Show only decisions that materially change rollout safety or capability.",
 			Surface: "easy",
-		}}
-	case "curious-admin":
-		return []core.DecisionGuidance{{
-			Code:    "explain_alternatives",
-			Level:   "moderate",
-			Message: "Show recommended defaults with concise alternative explanations.",
-			Surface: "advanced-toggle",
 		}}
 	case "techie":
 		return []core.DecisionGuidance{{

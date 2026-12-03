@@ -220,6 +220,18 @@
     {
       "version": "215_app_releases_feed_watermarks.additive.sql",
       "sha256": "1fe94d2c90a255fe24b6935bf14b9858716ef0ba2d9e31f63651674f9b7a0203"
+    },
+    {
+      "version": "216_monitoring_alert_states.additive.sql",
+      "sha256": "fbe2a166d0dd890997d349f898a1e211ef2075e342a15891873d5b5ea8293f73"
+    },
+    {
+      "version": "218_operator_self_disclosure_schema_mode.sql",
+      "sha256": "c4851288669c5fe4ba569ceaa0ace01bab5a4d8edf3a577a58ac9a0f549c65e2"
+    },
+    {
+      "version": "219_app_update_automatic_authority.additive.sql",
+      "sha256": "1c6bcc7567ebe860ca6c079563d31547dd3cc6f12f5ddeb106314602e63ab8f9"
     }
   ],
   "database_target": "core",

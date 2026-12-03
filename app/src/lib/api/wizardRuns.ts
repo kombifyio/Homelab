@@ -59,6 +59,16 @@ export interface WizardIntent {
     planned_people?: { client_ref: string; name?: string; email?: string }[];
   };
   /**
+   * Where the owner manages the homelab day to day. Only kombify-native needs
+   * kombify Cloud; omitted keeps the recorded choice (older clients).
+   */
+  dashboard_surface?: "tool-native" | "self-hosted-homepage" | "kombify-native";
+  /**
+   * Setup depth per selected use case. A use case without an entry inherits
+   * the stack's level; a bare install clamps every override to clean.
+   */
+  workload_bootstrap_levels?: Record<string, "clean" | "identity" | "tailored">;
+  /**
    * The recommended distribution the owner was shown. The run revalidates it
    * against a fresh snapshot before it applies anything; sent only for a
    * recorded, verified recommendation.

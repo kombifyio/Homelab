@@ -43,6 +43,7 @@ type serviceVersion struct {
 	Current         string     `json:"current,omitempty"`
 	Source          string     `json:"source,omitempty"`
 	Image           string     `json:"image,omitempty"`
+	ImageDigest     string     `json:"image_digest,omitempty"`
 	Latest          string     `json:"latest,omitempty"`
 	UpdateAvailable bool       `json:"update_available"`
 	CheckedAt       *time.Time `json:"checked_at,omitempty"`
@@ -97,6 +98,7 @@ func (h *serviceRuntimeHandlers) serviceVersionFor(ctx context.Context, service 
 		}
 		pinned := release()
 		version := managedVersion(ctx, service, server, image, label, pinned, fresh)
+		version.ImageDigest = serviceImageDigest(service)
 		applyApplicationReleases(ctx, version, service, server, image, label)
 		return version
 	}
@@ -104,7 +106,7 @@ func (h *serviceRuntimeHandlers) serviceVersionFor(ctx context.Context, service 
 		return nil
 	}
 	current, source, reason := appcatalog.CurrentVersion(image, label)
-	version := &serviceVersion{Image: image, UpdateMode: updateModeAdoptRequired, ReasonCode: reason}
+	version := &serviceVersion{Image: image, ImageDigest: serviceImageDigest(service), UpdateMode: updateModeAdoptRequired, ReasonCode: reason}
 	if current == "" {
 		return version
 	}
@@ -123,6 +125,19 @@ func (h *serviceRuntimeHandlers) serviceVersionFor(ctx context.Context, service 
 		version.Latest, version.UpdateAvailable = result.Latest, result.Newer
 	}
 	return version
+}
+
+var serviceImageDigestPattern = regexp.MustCompile(`^sha256:[0-9a-f]{64}$`)
+
+func serviceImageDigest(service controlplane.ServiceRuntime) string {
+	digest := stringFromAnyMap(service.Metadata, "image_digest")
+	if digest == "" {
+		digest = jobs.ApplicationConnectorImageDigest(&service)
+	}
+	if !serviceImageDigestPattern.MatchString(digest) {
+		return ""
+	}
+	return digest
 }
 
 // managedVersion is the update fact of a StackKit-managed service. A managed

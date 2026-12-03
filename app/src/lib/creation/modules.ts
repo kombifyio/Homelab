@@ -93,6 +93,9 @@ export const CREATION_MODULES: Record<CreationStepKey, CreationStepModule> = {
           frame.process.focusGoal &&
           frame.process.inactive.access,
         ),
+        bareMode:
+          String(frame.config.kit) === "bare" ||
+          String(frame.config.serverProvisioning?.stackkitFoundation) === "bare",
         goalsStage: frame.goalsStage,
         onGoalsStage: (stage: CreationStage) => {
           frame.goalsStage = stage;
@@ -164,6 +167,11 @@ export const CREATION_MODULES: Record<CreationStepKey, CreationStepModule> = {
       onDomainBaseChange: (domain: string) => {
         frame.config.network.domainBase = domain;
       },
+      onDashboardSurfaceSelect: frame.setDashboardSurface,
+      lane: frame.context.auth.lane,
+      cloudConnected:
+        frame.context.auth.lane === "saas" ||
+        frame.config.owner.source === "cloud-linked",
     }),
   },
   users: {

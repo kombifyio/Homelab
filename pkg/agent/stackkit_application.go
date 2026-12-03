@@ -1,6 +1,7 @@
 package agent
 
 import (
+	"context"
 	"slices"
 	"strconv"
 
@@ -13,7 +14,9 @@ func (executor *StackKitExecutor) ApplicationCapabilities() []string {
 	if !executor.Available() {
 		return nil
 	}
-	release, err := executor.releaseCache().ResolvePin(executor.pinPath)
+	ctx, cancel := context.WithTimeout(context.Background(), hostSecurityHelpTimeout)
+	defer cancel()
+	release, err := executor.resolveInstalledRelease(ctx)
 	if err != nil {
 		return nil
 	}

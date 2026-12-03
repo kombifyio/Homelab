@@ -1,7 +1,14 @@
 import { fetchApi } from "./client";
 
 export interface HomelabOwnerActivation {
-  status: "pending" | "active" | "expired" | "failed" | "unavailable";
+  status:
+    | "pending"
+    | "active"
+    | "expired"
+    | "failed"
+    | "unavailable"
+    | "not-bound"
+    | "reenrollment-required";
   origin?: string;
   expires_at?: string;
   reason_code?: string;
@@ -14,6 +21,7 @@ export interface HouseholdPlannedPerson {
 export interface HomelabIdentityStatus {
   owner: HomelabOwnerActivation;
   household: {
+    members_incomplete?: boolean;
     planned_people?: HouseholdPlannedPerson[];
     members: {
       username: string;

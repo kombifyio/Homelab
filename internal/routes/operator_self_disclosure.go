@@ -86,6 +86,9 @@ func (api *UnifierAPI) handlePutSelfDisclosure(e *httpx.Event) error {
 	if decodeErr == nil {
 		decodeErr = request.Disclosure.Normalize()
 	}
+	if decodeErr == nil && request.IfUnchanged != nil {
+		decodeErr = request.IfUnchanged.Disclosure.Normalize()
+	}
 	source := strings.ToLower(strings.TrimSpace(request.Source))
 	if decodeErr == nil && source != controlplane.OperatorSelfDisclosureSourceLink && source != controlplane.OperatorSelfDisclosureSourceHomelab {
 		decodeErr = errors.New("source must be link or homelab")
@@ -105,6 +108,9 @@ func (api *UnifierAPI) handlePutSelfDisclosure(e *httpx.Event) error {
 		Source:         source,
 		Disclosure:     request.Disclosure,
 	}, request.IfUnchanged)
+	if errors.Is(err, controlplane.ErrSelfDisclosureV2Disabled) {
+		return httpx.BadRequest(e, err.Error())
+	}
 	if errors.Is(err, controlplane.ErrConflict) {
 		return httpx.Error(e, http.StatusPreconditionFailed, ksapi.ErrCodeConflict,
 			"Self-disclosure changed before this replacement", map[string]any{

@@ -229,8 +229,18 @@
     ];
   }
 
-  async function loadPeopleSection() {
-    people = { state: "loading" };
+  let peopleLoading = $state(false);
+  let peopleRetryTimer: ReturnType<typeof setTimeout> | undefined;
+  let peopleRetryCount = 0;
+  let mounted = false;
+  const maxPeopleRetries = 6;
+
+  async function loadPeopleSection(automatic = false) {
+    if (peopleLoading || !mounted) return;
+    if (peopleRetryTimer) clearTimeout(peopleRetryTimer);
+    if (!automatic) peopleRetryCount = 0;
+    peopleLoading = true;
+    if (people.state !== "ready") people = { state: "loading" };
     try {
       const homelab = await getHomelab();
       const ids = (homelab?.kit_deployments ?? []).map((item) => item.id);
@@ -238,17 +248,35 @@
         authStore.cloudUser?.name ||
         authStore.cloudUser?.email ||
         tr("ui.homelabDashboardPage.you");
-      const result = await loadPeople(ids, ownerName);
+      const result = await loadPeople(
+        ids,
+        ownerName,
+        homelab?.homelab?.identity_authority,
+      );
+      if (!mounted) return;
       people =
         result.state === "ready"
-          ? {
-              state: "ready",
-              items: personActors(result.items),
-              notices: result.notices,
-            }
+          ? { ...result, items: personActors(result.items) }
           : result;
+      if (
+        result.state === "ready" &&
+        result.refreshNeeded &&
+        peopleRetryCount < maxPeopleRetries
+      ) {
+        peopleRetryCount += 1;
+        peopleRetryTimer = setTimeout(
+          () => void loadPeopleSection(true),
+          5_000,
+        );
+      }
     } catch {
-      people = { state: "error", message: tr("ui.people.householdListUnavailableTheHomelab") };
+      if (mounted)
+        people = {
+          state: "error",
+          message: tr("ui.people.householdListUnavailableTheHomelab"),
+        };
+    } finally {
+      peopleLoading = false;
     }
   }
 
@@ -295,8 +323,13 @@
   }
 
   onMount(() => {
+    mounted = true;
     void loadPeopleSection();
     void loadAgentSections();
+    return () => {
+      mounted = false;
+      if (peopleRetryTimer) clearTimeout(peopleRetryTimer);
+    };
   });
 </script>
 
@@ -393,7 +426,12 @@
         {@render sectionLabel("actors-people", tr("actors.people"))}
         {@render sectionState(people, tr("actors.peopleEmpty"), loadPeopleSection)}
         {#if people.state === "ready"}
-          <SignInStatusNotice notices={people.notices ?? []} />
+          <SignInStatusNotice
+            notices={people.notices ?? []}
+            tone={people.noticeTone}
+            onRetry={() => void loadPeopleSection()}
+            retrying={peopleLoading}
+          />
           {#if people.items.length}
             <ul class="flex flex-col gap-2 p-2">
               {#each people.items as actor (actor.key)}

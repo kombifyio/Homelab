@@ -4,7 +4,7 @@
     {
       "id": "nuclei-templates",
       "repository": "https://github.com/projectdiscovery/nuclei-templates",
-      "commit": "0cdad4ce10370c2fb2138f5dcf2df23258eaf7bf",
+      "commit": "ea78bdd41af25ffad3caa89bf31c1915e3d845c3",
       "license": "MIT",
       "path": "http/technologies, http/exposed-panels"
     }
@@ -808,31 +808,6 @@
           "values": [
             "<title> BigFix </title>",
             "<div class=\"bigfix-logo\">"
-          ],
-          "condition": "or"
-        },
-        {
-          "type": "status",
-          "status": [
-            200
-          ]
-        }
-      ]
-    },
-    {
-      "app": "bitwarden",
-      "template": "bitwarden-vault-panel",
-      "paths": [
-        "/"
-      ],
-      "condition": "and",
-      "matchers": [
-        {
-          "type": "word",
-          "part": "body",
-          "values": [
-            "Bitwarden Web Vault</title>",
-            "alt=\"Bitwarden"
           ],
           "condition": "or"
         },
@@ -3131,32 +3106,6 @@
       ]
     },
     {
-      "app": "friendica",
-      "template": "friendica-panel",
-      "paths": [
-        "/"
-      ],
-      "condition": "and",
-      "matchers": [
-        {
-          "type": "word",
-          "part": "body",
-          "values": [
-            "title=\"Search in Friendica",
-            "Welcome to Friendica Social Network",
-            "content=\"Friendica"
-          ],
-          "condition": "or"
-        },
-        {
-          "type": "status",
-          "status": [
-            200
-          ]
-        }
-      ]
-    },
-    {
       "app": "froxlor",
       "template": "froxlor-detect",
       "paths": [
@@ -4040,32 +3989,6 @@
       ]
     },
     {
-      "app": "humhub",
-      "template": "humhub-detect",
-      "paths": [
-        "/"
-      ],
-      "condition": "and",
-      "matchers": [
-        {
-          "type": "word",
-          "part": "body",
-          "values": [
-            "/static/js/humhub-app.js",
-            "humhub.modules.ui.view.setState(",
-            "humhub.config.set("
-          ],
-          "condition": "and"
-        },
-        {
-          "type": "status",
-          "status": [
-            200
-          ]
-        }
-      ]
-    },
-    {
       "app": "hydra",
       "template": "hydra-dashboard",
       "paths": [
@@ -4895,39 +4818,6 @@
             "<title ng-bind=\"$root.title\">Keenetic Web</title>"
           ],
           "condition": "or"
-        },
-        {
-          "type": "status",
-          "status": [
-            200
-          ]
-        }
-      ]
-    },
-    {
-      "app": "keila",
-      "template": "keila-detect",
-      "paths": [
-        "/"
-      ],
-      "condition": "and",
-      "matchers": [
-        {
-          "type": "regex",
-          "part": "body",
-          "values": [
-            "(?is)<title>\\s*Sign in\\s*·\\s*Keila\\s*</title>"
-          ],
-          "condition": "or"
-        },
-        {
-          "type": "word",
-          "part": "body",
-          "values": [
-            "content=\"Open Source Newsletters\"",
-            "placeholder=\"you@keila.io\""
-          ],
-          "condition": "and"
         },
         {
           "type": "status",
@@ -5798,31 +5688,6 @@
       ]
     },
     {
-      "app": "medusa",
-      "template": "medusa-storefront-detect",
-      "paths": [
-        "/"
-      ],
-      "condition": "and",
-      "matchers": [
-        {
-          "type": "word",
-          "part": "body",
-          "values": [
-            "<title>Medusa Next.js Starter Template</title>",
-            "A performant frontend ecommerce starter template with Next.js"
-          ],
-          "condition": "and"
-        },
-        {
-          "type": "status",
-          "status": [
-            200
-          ]
-        }
-      ]
-    },
-    {
       "app": "memos",
       "template": "memos-panel",
       "paths": [
@@ -6021,32 +5886,6 @@
             "Thank you for using Misskey!",
             "github.com/misskey-dev/misskey",
             "name=\"application-name\" content=\"Misskey\""
-          ],
-          "condition": "and"
-        },
-        {
-          "type": "status",
-          "status": [
-            200
-          ]
-        }
-      ]
-    },
-    {
-      "app": "mobilizon",
-      "template": "mobilizon-detect",
-      "paths": [
-        "/"
-      ],
-      "condition": "and",
-      "matchers": [
-        {
-          "type": "word",
-          "part": "body",
-          "values": [
-            "Mobilizon doesn't work properly without JavaScript enabled",
-            "/feed/instance/atom",
-            "/feed/instance/ics"
           ],
           "condition": "and"
         },
@@ -7115,57 +6954,6 @@
       ]
     },
     {
-      "app": "openvpn",
-      "template": "openvpn-admin",
-      "paths": [
-        "/",
-        "/login",
-        "/index.php"
-      ],
-      "condition": "and",
-      "matchers": [
-        {
-          "type": "word",
-          "part": "body",
-          "values": [
-            "<title>OpenVPN-Admin",
-            "<title>OpenVPN Admin"
-          ],
-          "condition": "or"
-        },
-        {
-          "type": "status",
-          "status": [
-            200
-          ]
-        }
-      ]
-    },
-    {
-      "app": "openvpn",
-      "template": "openvpn-router-management",
-      "paths": [
-        "/"
-      ],
-      "condition": "and",
-      "matchers": [
-        {
-          "type": "word",
-          "part": "body",
-          "values": [
-            "Router Management - Server OpenVPN"
-          ],
-          "condition": "or"
-        },
-        {
-          "type": "status",
-          "status": [
-            200
-          ]
-        }
-      ]
-    },
-    {
       "app": "openwrt",
       "template": "openwrt-login",
       "paths": [
@@ -7630,7 +7418,7 @@
       ]
     },
     {
-      "app": "pingvinshare",
+      "app": "pingvin-share",
       "template": "pingvin-share-detect",
       "paths": [
         "/"
@@ -8622,32 +8410,6 @@
       ]
     },
     {
-      "app": "restreamer",
-      "template": "restreamer-detect",
-      "paths": [
-        "/"
-      ],
-      "condition": "and",
-      "matchers": [
-        {
-          "type": "word",
-          "part": "body",
-          "values": [
-            "<title>Restreamer</title>",
-            "datarhei Restreamer logo",
-            "Did you mean to go to the admin panel?"
-          ],
-          "condition": "and"
-        },
-        {
-          "type": "status",
-          "status": [
-            200
-          ]
-        }
-      ]
-    },
-    {
       "app": "rport",
       "template": "rport-detect",
       "paths": [
@@ -8733,31 +8495,6 @@
           "part": "body",
           "values": [
             "<title>Unleashed Login</title>"
-          ],
-          "condition": "or"
-        },
-        {
-          "type": "status",
-          "status": [
-            200
-          ]
-        }
-      ]
-    },
-    {
-      "app": "rundeck",
-      "template": "rundeck-login",
-      "paths": [
-        "/user/login"
-      ],
-      "condition": "and",
-      "matchers": [
-        {
-          "type": "word",
-          "part": "body",
-          "values": [
-            "alt=\"Rundeck\"",
-            "/assets/rundeck"
           ],
           "condition": "or"
         },
@@ -11130,10 +10867,6 @@
     {
       "app": "openstack",
       "hash": 1232596212
-    },
-    {
-      "app": "openvpn",
-      "hash": 396533629
     },
     {
       "app": "opnsense",

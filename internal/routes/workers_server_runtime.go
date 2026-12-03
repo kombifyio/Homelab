@@ -282,6 +282,9 @@ func (h workerRouteHandlers) projectServerInventory(ctx context.Context, worker 
 	if convergence := runtimeConvergenceMetadata(worker); convergence != nil {
 		runtimeMetadata["runtime_convergence"] = convergence
 	}
+	if controlplane.IsValidInventoryMaterialDigest(req.InventoryMaterialDigest) {
+		runtimeMetadata["guard_inventory_material_digest"] = req.InventoryMaterialDigest
+	}
 	for key, value := range req.metadata() {
 		runtimeMetadata[key] = value
 	}

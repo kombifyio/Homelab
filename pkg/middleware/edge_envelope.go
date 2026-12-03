@@ -7,6 +7,8 @@ import (
 	"net/http/httptest"
 	"strings"
 
+	commonedgeauth "github.com/kombifyio/homelab/internal/gocommon/edgeauth"
+
 	"github.com/kombifyio/homelab/pkg/config"
 	"github.com/kombifyio/homelab/pkg/httpx"
 )
@@ -61,9 +63,13 @@ func ReverifyEdgeEnvelope(envelope *VerifiedEdgeEnvelope, cfg *config.Config) (c
 	r.Header = envelope.Header.Clone()
 	// Reapply the same positive header projection even for an untrusted wire.
 	r.Header = cloneEdgeEnvelope(r).Header
-	e := &httpx.Event{Request: r, Response: httptest.NewRecorder()}
+	recorder := httptest.NewRecorder()
+	e := &httpx.Event{Request: r, Response: recorder}
 	if err := EdgeIdentityMiddlewareFromConfig(cfg)(e); err != nil {
 		return nil, err
+	}
+	if recorder.Code == http.StatusServiceUnavailable && recorder.Header().Get(commonedgeauth.HeaderErrorCode) == commonedgeauth.ErrorCodeEdgeHopUnverifiable {
+		return nil, &edgeSignatureRejection{status: recorder.Code, reason: commonedgeauth.ErrorCodeEdgeHopUnverifiable, hopFault: true}
 	}
 	if !IsEdgeAuthenticated(e.Request.Context()) || VerifiedEdgeEnvelopeFromContext(e.Request.Context()) == nil {
 		return nil, errors.New("gateway envelope rejected")

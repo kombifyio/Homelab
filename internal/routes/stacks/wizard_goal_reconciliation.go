@@ -65,11 +65,28 @@ func (h wizardRunHandlers) loadStoredWizardGoals(ctx context.Context, run *wizar
 		access[slug] = decision
 	}
 	intent.UseCaseAccess = access
+	if len(stored.WorkloadBootstrapLevels) > 0 || len(intent.WorkloadBootstrapLevels) > 0 {
+		levels := make(map[string]string)
+		for slug, level := range stored.WorkloadBootstrapLevels {
+			if slices.Contains(intent.Goals, slug) {
+				levels[slug] = level
+			}
+		}
+		for slug, level := range intent.WorkloadBootstrapLevels {
+			levels[slug] = level
+		}
+		if len(levels) > 0 {
+			intent.WorkloadBootstrapLevels = levels
+		}
+	}
 	if intent.Access.Mode == "" && intent.Access.Publications == nil {
 		intent.Access = stored.Access
 	}
 	if intent.Household.Profile == "" && intent.Household.PlannedPeople == nil {
 		intent.Household = stored.Household
+	}
+	if intent.DashboardSurface == "" {
+		intent.DashboardSurface = stored.DashboardSurface
 	}
 	return nil
 }

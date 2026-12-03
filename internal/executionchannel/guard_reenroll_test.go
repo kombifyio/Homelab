@@ -24,8 +24,10 @@ import (
 
 	"github.com/kombifyio/homelab/internal/stackkitrelease"
 	"github.com/kombifyio/homelab/pkg/agent"
+	"github.com/kombifyio/homelab/pkg/api/agentpb"
 	"github.com/kombifyio/homelab/pkg/controlplane"
 	"github.com/kombifyio/homelab/pkg/guardexec"
+	"github.com/kombifyio/homelab/pkg/guardrelease"
 	"github.com/kombifyio/homelab/pkg/jobs"
 	"github.com/kombifyio/homelab/pkg/monthlyruntime"
 	"github.com/kombifyio/homelab/pkg/runtimeidentity"
@@ -412,6 +414,197 @@ func writeReenrollRuntimeBundle(t *testing.T, dir string, pin stackkitrelease.Pi
 		t.Fatal(err)
 	}
 	return path, fmt.Sprintf("%x", sha256.Sum256(bundle.Bytes()))
+}
+
+func TestAlreadyReenrolledNodeSelfHealsOnReleaseAndPlanPaths(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("managed Guard runtime paths run on Linux")
+	}
+	setupPreRenameHost := func(t *testing.T, script []byte, buildPin func(pinPath string) []byte) (*agent.StackKitExecutor, string, string) {
+		t.Helper()
+		hostRoot := t.TempDir()
+		if err := os.Chmod(hostRoot, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		runtimeRoot := filepath.Join(hostRoot, "app", ".stackkit")
+		binaryPath := filepath.Join(runtimeRoot, "bin", "stackkit")
+		pinPath := filepath.Join(runtimeRoot, "stackkits-release-pin.json")
+		if err := os.MkdirAll(filepath.Dir(binaryPath), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(binaryPath, script, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(pinPath, buildPin(pinPath), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		executor := agent.NewStackKitExecutorFromConfig(pinPath, filepath.Join(hostRoot, "release-cache"))
+		return executor, pinPath, hostRoot
+	}
+	marshalLegacyPin := func(t *testing.T, pin stackkitrelease.Pin) []byte {
+		t.Helper()
+		raw, err := json.MarshalIndent(pin, "", "  ")
+		if err != nil {
+			t.Fatal(err)
+		}
+		return append(raw, '\n')
+	}
+
+	binary := []byte("#!/bin/sh\necho '{\"status\":\"ok\"}'\n")
+	basePin := func(pinPath string) stackkitrelease.Pin {
+		return stackkitrelease.Pin{
+			SchemaVersion: "techstack.stackkit-release-pin/v2",
+			Kit:           "basement-kit",
+			Version:       "v0.49.19",
+			Platform:      stackkitrelease.Platform{OS: runtime.GOOS, Arch: runtime.GOARCH},
+			ArchiveSHA256: strings.Repeat("a", 64),
+			IndexSHA256:   strings.Repeat("b", 64),
+			BinarySHA256:  fmt.Sprintf("%x", sha256.Sum256(binary)),
+			BinaryPath:    filepath.Join(filepath.Dir(pinPath), "bin", "stackkit"),
+		}
+	}
+
+	for _, entry := range []struct {
+		name string
+		run  func(t *testing.T, executor *agent.StackKitExecutor, pin stackkitrelease.Pin, hostRoot string)
+	}{
+		{
+			name: "ReleasePin",
+			run: func(t *testing.T, executor *agent.StackKitExecutor, pin stackkitrelease.Pin, _ string) {
+				got, err := executor.ReleasePin()
+				if err != nil || got.GetVersion() != pin.Version || got.GetArchiveSha256() != pin.ArchiveSHA256 {
+					t.Fatalf("ReleasePin() = %+v, %v; want version %s", got, err, pin.Version)
+				}
+			},
+		},
+		{
+			name: "Validate",
+			run: func(t *testing.T, executor *agent.StackKitExecutor, _ stackkitrelease.Pin, _ string) {
+				if err := executor.Validate(); err != nil {
+					t.Fatalf("Validate() = %v", err)
+				}
+			},
+		},
+		{
+			name: "HostMaintenanceCapabilities",
+			run: func(t *testing.T, executor *agent.StackKitExecutor, _ stackkitrelease.Pin, _ string) {
+				caps := executor.HostMaintenanceCapabilities()
+				if len(caps) == 0 {
+					t.Fatal("HostMaintenanceCapabilities() returned no capabilities")
+				}
+			},
+		},
+		{
+			name: "ApplicationCapabilities",
+			run: func(t *testing.T, executor *agent.StackKitExecutor, _ stackkitrelease.Pin, _ string) {
+				catalog := `{"schemaVersion":"stackkit.advanced-operations/v1","program":"stackkit","operations":[{"operation":"application.inspect","status":"available","command":"inspect","argv":["app","inspect"]},{"operation":"application.adopt","status":"available","command":"adopt","argv":["app","adopt"]},{"operation":"application.verify","status":"available","command":"verify","argv":["app","verify"]},{"operation":"application.release","status":"available","command":"release","argv":["app","release"]},{"operation":"application.control","status":"available","command":"control","argv":["app","control"]}]}`
+				if err := os.WriteFile(filepath.Join(executor.RuntimeRoot(), stackkitrelease.AdvancedOperationsFileName), []byte(catalog), 0o644); err != nil {
+					t.Fatal(err)
+				}
+				caps := executor.ApplicationCapabilities()
+				if len(caps) == 0 {
+					t.Fatal("ApplicationCapabilities() returned no capabilities")
+				}
+			},
+		},
+		{
+			name: "RunReadOnly",
+			run: func(t *testing.T, executor *agent.StackKitExecutor, pin stackkitrelease.Pin, _ string) {
+				res, err := executor.RunReadOnly(context.Background(), agent.ReadOnlyRun{Args: []string{"host", "--help"}})
+				if err != nil || res.ExitCode != 0 || res.ReleaseVersion != pin.Version {
+					t.Fatalf("RunReadOnly() = %+v, %v; want exit 0 and version %s", res, err, pin.Version)
+				}
+			},
+		},
+		{
+			name: "ExecutePlanPrepare",
+			run: func(t *testing.T, executor *agent.StackKitExecutor, pin stackkitrelease.Pin, hostRoot string) {
+				res := executor.Execute(context.Background(), &agentpb.StackKitCommand{
+					CommandId:        "cmd-plan-self-heal",
+					Operation:        agentpb.StackKitOperation_STACKKIT_OPERATION_PLAN,
+					WorkingDirectory: filepath.Join(hostRoot, "missing-workspace"),
+					Release: &agentpb.StackKitReleasePin{
+						Version: pin.Version, PlatformOs: pin.Platform.OS, PlatformArch: pin.Platform.Arch,
+						ArchiveSha256: pin.ArchiveSHA256, ReleaseIndexSha256: pin.IndexSHA256,
+					},
+				})
+				if strings.Contains(res.GetStderr(), "unsupported StackKits release pin schema") {
+					t.Fatalf("Execute() failed on unmigrated pin schema: %s", res.GetStderr())
+				}
+			},
+		},
+		{
+			name: "MigrateInstalledPublicPin",
+			run: func(t *testing.T, executor *agent.StackKitExecutor, _ stackkitrelease.Pin, _ string) {
+				if err := executor.MigrateInstalledPublicPin(context.Background()); err != nil {
+					t.Fatalf("MigrateInstalledPublicPin() = %v", err)
+				}
+			},
+		},
+	} {
+		t.Run(entry.name, func(t *testing.T) {
+			var pin stackkitrelease.Pin
+			executor, pinPath, _ := setupPreRenameHost(t, binary, func(pinPath string) []byte {
+				pin = basePin(pinPath)
+				return marshalLegacyPin(t, pin)
+			})
+			entry.run(t, executor, pin, executor.RuntimeRoot())
+			pin.SchemaVersion = stackkitrelease.PinSchemaVersion
+			stored, err := stackkitrelease.LoadPin(pinPath)
+			if err != nil || stored != pin {
+				t.Fatalf("migrated pin = %+v, %v; want %+v", stored, err, pin)
+			}
+		})
+	}
+
+	// Missing pin file on a fresh host is a no-op for MigrateInstalledPublicPin.
+	freshPin := filepath.Join(t.TempDir(), "app", ".stackkit", "stackkits-release-pin.json")
+	freshExec := agent.NewStackKitExecutorFromConfig(freshPin, filepath.Join(t.TempDir(), "cache"))
+	if err := freshExec.MigrateInstalledPublicPin(context.Background()); err != nil {
+		t.Fatalf("missing pin MigrateInstalledPublicPin() = %v", err)
+	}
+
+	// Malformed, corrupt, unknown, and candidate-carrying pins fail closed without modification.
+	for _, bad := range []struct {
+		name string
+		raw  []byte
+	}{
+		{name: "malformed json", raw: []byte(`{"schemaVersion":"techstack.stackkit-release-pin/v2"`)},
+		{name: "trailing json", raw: append(marshalLegacyPin(t, basePin("/app/.stackkit/stackkits-release-pin.json")), []byte("{}")...)},
+		{name: "unknown schema", raw: []byte(`{"schemaVersion":"unknown.stackkit-release-pin/v2","kit":"basement-kit","version":"v0.49.19","platform":{"os":"linux","arch":"amd64"},"archiveSha256":"` + strings.Repeat("a", 64) + `","indexSha256":"` + strings.Repeat("b", 64) + `","binarySha256":"` + fmt.Sprintf("%x", sha256.Sum256(binary)) + `","binaryPath":"/app/.stackkit/bin/stackkit"}`)},
+		{name: "legacy pin with candidate provenance", raw: marshalLegacyPin(t, func() stackkitrelease.Pin {
+			p := basePin("/app/.stackkit/stackkits-release-pin.json")
+			p.Candidate = &guardrelease.PreviewCandidateProvenance{SchemaVersion: "stackkits.preview-candidate-provenance/v1", IndexSHA256: p.IndexSHA256}
+			return p
+		}())},
+	} {
+		t.Run("fail_closed_"+bad.name, func(t *testing.T) {
+			executor, pinPath, hostRoot := setupPreRenameHost(t, binary, func(string) []byte { return bad.raw })
+			if err := executor.MigrateInstalledPublicPin(context.Background()); err == nil {
+				t.Fatal("MigrateInstalledPublicPin() admitted invalid pin")
+			}
+			if _, err := executor.ReleasePin(); err == nil {
+				t.Fatal("ReleasePin() admitted invalid pin")
+			}
+			if err := executor.Validate(); err == nil {
+				t.Fatal("Validate() admitted invalid pin")
+			}
+			bundlePin := basePin(pinPath)
+			bundlePin.SchemaVersion = stackkitrelease.PinSchemaVersion
+			bundlePath, digest := writeReenrollRuntimeBundle(t, hostRoot, bundlePin, binary)
+			if _, err := executor.InstallRuntimeBundle(bundlePath, digest); err == nil {
+				t.Fatal("InstallRuntimeBundle() succeeded over invalid pin")
+			}
+			if after, err := os.ReadFile(pinPath); err != nil || !bytes.Equal(after, bad.raw) {
+				t.Fatalf("refused pin was modified: %v", err)
+			}
+		})
+	}
+
+	script := guardReenrollScript("https://homelab.example.test")
+	if !strings.Contains(script, "/app/.stackkit/stackkits-release-pin.json") || !strings.Contains(script, guardBinaryPath+" guard-executor migrate-stackkit-pin") {
+		t.Fatalf("guardReenrollScript does not migrate pre-rename host pins:\n%s", script)
+	}
 }
 
 func TestGuardReenrollOverlappingRunsClaimTheNodeOnce(t *testing.T) {

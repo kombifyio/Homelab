@@ -33,6 +33,34 @@ export interface UseCaseAccessChoice {
 }
 
 /**
+ * Where the owner manages the homelab day to day (D-2026-12-02-03): each
+ * app's own UI, the self-hosted Homepage start page, or kombify Cloud.
+ */
+export type DashboardSurface = NonNullable<WizardIntent["dashboard_surface"]>;
+
+/** The surface a lane starts with: Cloud where it exists, else the node's own start page. */
+export function defaultDashboardSurface(
+  lane: WizardDeploymentLane,
+): DashboardSurface {
+  return lane === "saas" ? "kombify-native" : "self-hosted-homepage";
+}
+
+/** Setup depth of one workload (ADR-0055): clean, identity or tailored. */
+export type WorkloadBootstrapLevel = NonNullable<
+  WizardIntent["workload_bootstrap_levels"]
+>[string];
+
+/** The level a new stack starts with until the person overrides it. */
+export const STACK_DEFAULT_BOOTSTRAP_LEVEL: WorkloadBootstrapLevel = "tailored";
+
+/** Ordered shallow to deep, so a lower index is a downgrade. */
+export const WORKLOAD_BOOTSTRAP_LEVELS: readonly WorkloadBootstrapLevel[] = [
+  "clean",
+  "identity",
+  "tailored",
+];
+
+/**
  * Authentication method configuration
  */
 export interface AuthConfig {
@@ -368,10 +396,18 @@ export interface StackConfig {
    * node can enforce it.
    */
   useCaseAccess?: Record<string, UseCaseAccessChoice>;
+  /**
+   * Setup depth per use case, set only by a deliberate override. Absent: the
+   * use case inherits the stack default.
+   */
+  workloadBootstrapLevels?: Record<string, WorkloadBootstrapLevel>;
   services: ServicesConfig;
 
   // Access & Network
   network: NetworkConfig;
+  /** Where the homelab is managed; the lane default until the person chooses. */
+  dashboardSurface?: DashboardSurface;
+  dashboardSurfaceSelected?: boolean;
 
   // Users & Audience
   audience: AudienceConfig;
@@ -554,6 +590,10 @@ export function applyWizardDeploymentLane(
   config: StackConfig,
   lane: WizardDeploymentLane,
 ): StackConfig {
+  // Standalone stays cloud-independent: only the hosted lane starts on Cloud.
+  if (!config.dashboardSurfaceSelected) {
+    config.dashboardSurface = defaultDashboardSurface(lane);
+  }
   switch (lane) {
     case "saas":
       applyServerProvisioningMode(config, "kombify-cloud");

@@ -7,7 +7,7 @@ import (
 	"github.com/kombifyio/homelab/internal/readcoalesce"
 )
 
-// The dashboard reads GET /api/v1/stacks/{id}/identity for every stack every
+// The dashboard reads GET /api/v1/stacks/{id}/identity for its authority every
 // 5 to 15 s. Each read sends two StackKits commands to the stack's Guard and
 // polls their durable outcome until the Guard answers, which took 15 to 45 s
 // on 2026-10-20, so overlapping reads stacked up per stack and kept polling the

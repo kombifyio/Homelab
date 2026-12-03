@@ -215,6 +215,167 @@ func sessionReprojectionReason(err error) string {
 	return reason
 }
 
+type projectionFaultStore struct {
+	stubAuthStore
+	operation string
+	err       error
+}
+
+func (s *projectionFaultStore) UpsertTenant(ctx context.Context, tenant controlplane.Tenant) (*controlplane.Tenant, error) {
+	if s.operation == "tenant" {
+		return nil, s.err
+	}
+	return s.stubAuthStore.UpsertTenant(ctx, tenant)
+}
+
+func (s *projectionFaultStore) UpsertUser(ctx context.Context, user controlplane.User) (*controlplane.User, error) {
+	if s.operation == "user" {
+		return nil, s.err
+	}
+	return s.stubAuthStore.UpsertUser(ctx, user)
+}
+
+func (s *projectionFaultStore) UpsertMembership(ctx context.Context, membership controlplane.Membership) (*controlplane.Membership, error) {
+	if s.operation == "membership" {
+		return nil, s.err
+	}
+	return s.stubAuthStore.UpsertMembership(ctx, membership)
+}
+
+func (s *projectionFaultStore) ListMembershipsByUser(ctx context.Context, userID string) ([]controlplane.Membership, error) {
+	if s.operation == "list" {
+		return nil, s.err
+	}
+	return s.stubAuthStore.ListMembershipsByUser(ctx, userID)
+}
+
+func TestSessionProjectionStoreFaultKeepsSession(t *testing.T) {
+	sessionreauth.Configure("homelab_session", false)
+	mgr := mustSessionManager(t)
+	for _, tc := range []struct {
+		name       string
+		tenant     string
+		operation  string
+		edge       bool
+		membership *controlplane.Membership
+	}{
+		{name: "owner tenant write", tenant: "usr:auth0|user-1", operation: "tenant"},
+		{name: "owner user write", tenant: "usr:auth0|user-1", operation: "user"},
+		{name: "owner membership write", tenant: "usr:auth0|user-1", operation: "membership"},
+		{name: "recovery tenant write", tenant: "org_gone", operation: "tenant"},
+		{name: "recovery user write", tenant: "org_gone", operation: "user"},
+		{name: "recovery membership write", tenant: "org_gone", operation: "membership"},
+		{name: "recovery membership lookup", tenant: "org_gone", operation: "list"},
+		{name: "edge owner write", tenant: "usr:auth0|user-1", operation: "user", edge: true},
+		{name: "edge tenant write", tenant: "org_alive", operation: "tenant", edge: true,
+			membership: &controlplane.Membership{TenantID: "default", UserID: "auth0|user-1", Status: "active"}},
+		{name: "edge membership write", tenant: "org_alive", operation: "membership", edge: true,
+			membership: &controlplane.Membership{TenantID: "default", UserID: "auth0|user-1", Status: "active"}},
+		{name: "session tenant write", tenant: "org_alive", operation: "tenant",
+			membership: &controlplane.Membership{TenantID: "default", UserID: "auth0|user-1", Status: "active"}},
+		{name: "session membership write", tenant: "org_alive", operation: "membership",
+			membership: &controlplane.Membership{TenantID: "default", UserID: "auth0|user-1", Status: "active"}},
+	} {
+		for _, fault := range []error{context.Canceled, context.DeadlineExceeded, errors.New("database unavailable")} {
+			t.Run(tc.name+"/"+fault.Error(), func(t *testing.T) {
+				var observations []string
+				sessionreauth.SetCounterHook(func(tenantID, outcome string) {
+					wantTenant := tc.tenant
+					if wantTenant == "" {
+						wantTenant = "unknown"
+					}
+					if tenantID != wantTenant {
+						t.Errorf("counter tenant = %q, want %q", tenantID, wantTenant)
+					}
+					observations = append(observations, outcome)
+				})
+				t.Cleanup(func() { sessionreauth.SetCounterHook(nil) })
+				store := &projectionFaultStore{operation: tc.operation, err: fault}
+				store.membership = tc.membership
+				event, recorder := sessionReprojectionTestEvent(t, mgr, authsession.Claims{
+					Subject: "auth0|user-1", TenantID: tc.tenant,
+				})
+				if tc.edge {
+					event.Request = event.Request.WithContext(identity.NewContext(event.Request.Context(), &identity.Identity{
+						UserID: "auth0|user-1", OrgID: tc.tenant,
+					}))
+				}
+				err := v2SessionIdentityMiddleware(&v2Boot{
+					session: mgr, authStore: store, defaultTenant: "default", cookieName: "homelab_session", saasMode: true,
+				})(event)
+				var apiErr *httpx.APIError
+				if !errors.As(err, &apiErr) || apiErr.Status != http.StatusServiceUnavailable {
+					t.Errorf("middleware error = %v, want 503 service fault", err)
+				}
+				if reason := sessionReprojectionReason(err); reason != "" {
+					t.Errorf("renewal reason = %q, want none", reason)
+				}
+				if cookie := clearedSessionCookie(t, recorder); cookie != nil {
+					t.Errorf("session cookie mutated on store fault: %+v", cookie)
+				}
+				if len(observations) != 1 || observations[0] != "store_unavailable" {
+					t.Errorf("counter observations = %v, want one store_unavailable", observations)
+				}
+				id := identity.FromContext(event.Request.Context())
+				if tc.edge {
+					if id == nil || id.OrgID != tc.tenant {
+						t.Errorf("edge identity = %+v, want original tenant %q", id, tc.tenant)
+					}
+				} else if id != nil {
+					t.Errorf("identity = %+v, want no unconfirmed authorization", id)
+				}
+				if tc.operation == "list" && len(store.tenants) != 0 {
+					t.Errorf("lookup fault bootstrapped another tenant: %+v", store.tenants)
+				}
+			})
+		}
+	}
+}
+
+func TestLegacySessionMembershipFaultStopsRecovery(t *testing.T) {
+	store := &projectionFaultStore{operation: "list", err: context.DeadlineExceeded}
+	claims := &authsession.Claims{Subject: "auth0|user-1"}
+	id := identityFromV2SessionClaims(claims)
+	membership, err := enrichV2SessionIdentityFromMembership(context.Background(), store, "default", true, claims, id)
+	if membership != nil || !errors.Is(err, errSessionProjectionStore) || !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("membership = %+v, error = %v, want preserved store failure", membership, err)
+	}
+	if id.OrgID != "" || len(store.tenants) != 0 {
+		t.Fatalf("failed lookup changed tenant: identity=%+v tenants=%+v", id, store.tenants)
+	}
+}
+
+func TestSessionProjectionRetriesWithOriginalCookie(t *testing.T) {
+	sessionreauth.Configure("homelab_session", false)
+	mgr := mustSessionManager(t)
+	store := &projectionFaultStore{operation: "membership", err: context.DeadlineExceeded}
+	event, recorder := sessionReprojectionTestEvent(t, mgr, authsession.Claims{
+		Subject: "auth0|user-1", TenantID: "usr:auth0|user-1",
+	})
+	middleware := v2SessionIdentityMiddleware(&v2Boot{
+		session: mgr, authStore: store, defaultTenant: "default", cookieName: "homelab_session", saasMode: true,
+	})
+	err := middleware(event)
+	var apiErr *httpx.APIError
+	if !errors.As(err, &apiErr) || apiErr.Status != http.StatusServiceUnavailable {
+		t.Fatalf("failed write = %v, want service fault", err)
+	}
+	if cookie := clearedSessionCookie(t, recorder); cookie != nil {
+		t.Fatalf("session cookie mutated on store fault: %+v", cookie)
+	}
+	store.operation = ""
+	if err := middleware(event); err != nil {
+		t.Fatalf("retry with original cookie = %v, want recovery without login", err)
+	}
+	id := identity.FromContext(event.Request.Context())
+	if id == nil || id.OrgID != "usr:auth0|user-1" || id.UserID != "auth0|user-1" {
+		t.Fatalf("retry identity = %+v, want original owner and tenant", id)
+	}
+	if cookie := clearedSessionCookie(t, recorder); cookie != nil {
+		t.Fatalf("session cookie mutated on recovery: %+v", cookie)
+	}
+}
+
 // A membership read that did not answer — canceled, deadline-exceeded or a
 // store fault — is not proof the membership is gone. A signed-in person keeps
 // the session cookie, is never told to re-project, and the request names the

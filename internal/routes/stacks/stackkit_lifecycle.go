@@ -240,6 +240,11 @@ func (h crudRouteHandlers) startStackKitLifecycle(e *httpx.Event) error {
 		if stackErr != nil {
 			return stackErr
 		}
+		var migrateErr error
+		stack, migrateErr = h.ensureStoredStackSpecBootstrapLevel(e.Request.Context(), stack)
+		if migrateErr != nil {
+			return httpx.Reject(e, http.StatusServiceUnavailable, ksapi.ErrCodeUnavailable, "Stored StackSpec migration failed", map[string]any{"cause": migrateErr.Error()})
+		}
 		var proposed map[string]any
 		if err := json.Unmarshal(input.CandidateSpecJSON, &proposed); err != nil {
 			return httpx.BadRequest(e, "candidate_spec must be a StackSpec object")

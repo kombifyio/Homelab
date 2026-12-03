@@ -59,7 +59,7 @@ func committedWikiPresent(config map[string]any) (bool, error) {
 		Enabled *bool `json:"enabled"`
 	}
 	if bytes.Equal(bytes.TrimSpace(workload), []byte("null")) {
-		return false, errors.New("Wiki workload must be an object")
+		return false, errors.New("wiki workload must be an object")
 	}
 	if err := json.Unmarshal(workload, &selected); err != nil {
 		return false, err

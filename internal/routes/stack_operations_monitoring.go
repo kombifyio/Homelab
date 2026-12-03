@@ -64,14 +64,24 @@ func buildStackKPIs(servers []stackOperationServer, services []stackOperationSer
 	return kpis
 }
 
-func (h stackOperationsRouteHandlers) operationAlerts(stackID string, servers []stackOperationServer) ([]stackOperationAlertState, int) {
+func (h stackOperationsRouteHandlers) operationAlerts(ctx context.Context, tenantID, stackID string, servers []stackOperationServer) ([]stackOperationAlertState, int) {
 	if h.alerts == nil {
 		return nil, 0
 	}
-	alerts, unscoped := stackScopedAlertsFromStates(h.alerts.ActiveAlerts(), stackID, servers)
+	var active []monitoring.AlertState
 	if tenantguard.Active() {
-		// The unscoped tally counts fleet-wide firing alerts, which in hosted
-		// mode belong to other tenants' hosts.
+		// Scope strictly to the caller's tenant before matching server/host
+		// labels so shared hostnames (e.g., "pve", "homelab") can never leak
+		// another tenant's alerts into this stack's operations view.
+		if strings.TrimSpace(tenantID) == "" {
+			return nil, 0
+		}
+		active = h.alerts.ActiveAlertsForTenant(ctx, tenantID)
+	} else {
+		active = h.alerts.ActiveAlerts()
+	}
+	alerts, unscoped := stackScopedAlertsFromStates(active, stackID, servers)
+	if tenantguard.Active() {
 		unscoped = 0
 	}
 	return alerts, unscoped
@@ -82,7 +92,8 @@ func stackScopedAlertsFromStates(active []monitoring.AlertState, stackID string,
 	alerts := make([]stackOperationAlertState, 0, len(active))
 	unscoped := 0
 	for _, alert := range active {
-		belongs, scoped := alertBelongsToStack(alert.Rule.Labels, stackID, serverScope)
+		labels := alert.EffectiveLabels()
+		belongs, scoped := alertBelongsToStack(labels, stackID, serverScope)
 		if !belongs {
 			if !scoped {
 				unscoped++
@@ -95,7 +106,7 @@ func stackScopedAlertsFromStates(active []monitoring.AlertState, stackID string,
 			Message:  alert.Rule.Message,
 			Value:    alert.Value,
 			Status:   "firing",
-			Labels:   cloneStringMap(alert.Rule.Labels),
+			Labels:   cloneStringMap(labels),
 		})
 	}
 	return alerts, unscoped

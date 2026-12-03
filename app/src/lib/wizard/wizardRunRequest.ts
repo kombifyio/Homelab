@@ -111,6 +111,19 @@ function runUseCaseCapabilities(
   return Object.keys(out).length > 0 ? out : undefined;
 }
 
+/** Setup depth overrides for selected goals only; inherit sends nothing. */
+function runWorkloadBootstrapLevels(
+  config: StackConfig,
+  goals: string[],
+): WizardIntent["workload_bootstrap_levels"] {
+  const out: NonNullable<WizardIntent["workload_bootstrap_levels"]> = {};
+  for (const slug of goals) {
+    const level = config.workloadBootstrapLevels?.[slug];
+    if (level) out[slug] = level;
+  }
+  return Object.keys(out).length > 0 ? out : undefined;
+}
+
 /**
  * Access decisions for selected goals only, each whole: a mode with its
  * audience, or an explicit inherit that withdraws a saved decision. A goal
@@ -407,6 +420,9 @@ export function buildFoundRunRequest(
                 email: person.email.trim() || undefined,
               })),
     },
+    ...(config.dashboardSurface
+      ? { dashboard_surface: config.dashboardSurface }
+      : {}),
     goals: selectedCanonicalUseCasesFromGoals(config.goals),
     server: existingServerId
       ? { existing_server_id: existingServerId }
@@ -427,6 +443,8 @@ export function buildFoundRunRequest(
   if (foundCapabilities) intent.use_case_capabilities = foundCapabilities;
   const foundAccess = runUseCaseAccess(config, intent.goals ?? []);
   if (foundAccess) intent.use_case_access = foundAccess;
+  const foundLevels = runWorkloadBootstrapLevels(config, intent.goals ?? []);
+  if (foundLevels) intent.workload_bootstrap_levels = foundLevels;
   const request: WizardRunRequest = { intent };
   // An enrolled target already has a governed Guard identity. Installation
   // never provisions, reconnects, or bootstraps another server or owner.
@@ -493,6 +511,8 @@ export function buildJoinRunRequest(
   if (joinCapabilities) intent.use_case_capabilities = joinCapabilities;
   const joinAccess = runUseCaseAccess(config, intent.goals ?? []);
   if (joinAccess) intent.use_case_access = joinAccess;
+  const joinLevels = runWorkloadBootstrapLevels(config, intent.goals ?? []);
+  if (joinLevels) intent.workload_bootstrap_levels = joinLevels;
   applyLayoutAcceptance(intent, layoutRecommendation);
   const request: WizardRunRequest = { intent, services };
   if (existingServerId) return request;
@@ -537,6 +557,8 @@ export function buildExtendRunRequest(
   if (capabilities) intent.use_case_capabilities = capabilities;
   const access = runUseCaseAccess(config, goals);
   if (access) intent.use_case_access = access;
+  const levels = runWorkloadBootstrapLevels(config, goals);
+  if (levels) intent.workload_bootstrap_levels = levels;
   applyLayoutAcceptance(intent, layoutRecommendation);
   return { intent };
 }
