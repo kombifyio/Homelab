@@ -136,17 +136,12 @@
     ok: "var(--color-success)",
     warn: "var(--color-warning)",
     error: "var(--color-destructive)",
+    info: "var(--color-info)",
     off: "var(--color-muted-foreground)",
   };
-  const nodeTone = (node: NodeView) => {
-    if (node.axes.connection === "offline" || node.axes.health === "unhealthy") {
-      return toneVar.error;
-    }
-    if (node.axes.health === "degraded" || node.axes.connection !== "connected") {
-      return toneVar.warn;
-    }
-    return toneVar.ok;
-  };
+  /** The same tone the server cards show: the design system's axis table. */
+  const nodeTone = (node: NodeView) =>
+    toneVar[nodeStatusSummary(node.axes).tone];
   let gaugeTip = $state<{ node: NodeView; right: number; top: number } | null>(
     null,
   );

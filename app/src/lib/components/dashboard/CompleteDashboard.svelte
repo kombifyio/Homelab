@@ -2,14 +2,22 @@
   import { tr } from "#lib/i18n.svelte.js";
   import type { Snippet } from "svelte";
   import { MediaQuery } from "svelte/reactivity";
+  import { SegmentedControl } from "@kombiverselabs/ui/primitives";
 
+  import NodeAppTile from "#lib/components/dashboard/NodeAppTile.svelte";
   import NodeMessageLine from "#lib/components/dashboard/NodeMessageLine.svelte";
   import NodeRow from "#lib/components/dashboard/NodeRow.svelte";
   import PeoplePanel from "#lib/components/dashboard/PeoplePanel.svelte";
+  import ServerIdentity from "#lib/components/ui/ServerIdentity.svelte";
   import {
     groupNodesByDeployment,
+    serviceDisplayName,
     type NodeView,
   } from "#lib/dashboard/homelab-model.js";
+  import {
+    dashboardAppView,
+    type DashboardAppView,
+  } from "#lib/stores/dashboardPreset.svelte.js";
   import type { NodeMessage } from "#lib/dashboard/node-messages.js";
   import type {
     DeviceEntry,
@@ -61,6 +69,42 @@
   // With a single server the Dashboard is the desktop app launcher: its card
   // lists every app instead of folding the rest into an overflow overlay.
   const tileRows = $derived(nodes.length === 1 ? Infinity : undefined);
+  // Several servers on a wide screen may list every app at once instead of
+  // per server; a single-server homelab already lists every app.
+  const canSwitchView = $derived(wide.current && nodes.length > 1);
+  const view = $derived<DashboardAppView>(
+    canSwitchView ? dashboardAppView.current : "servers",
+  );
+  const viewItems = $derived([
+    { value: "servers", label: tr("ui.completeDashboard.viewServers") },
+    { value: "apps", label: tr("ui.completeDashboard.viewApps") },
+  ]);
+  const allApps = $derived(
+    view === "apps"
+      ? nodes
+          .flatMap((node) => node.apps.map((service) => ({ node, service })))
+          .sort((left, right) =>
+            serviceDisplayName(left.service).localeCompare(
+              serviceDisplayName(right.service),
+              undefined,
+              { sensitivity: "base" },
+            ),
+          )
+      : [],
+  );
+  // Without the server cards their status lines join the list's own line.
+  // Per-Node ids repeat across Nodes (`rollout`, `precheck`), so each is keyed
+  // by its Node and resolves back to that Node's details.
+  const nodeListMessages = $derived.by(() => {
+    const byId = new Map<string, { node: NodeView; message: NodeMessage }>();
+    if (view !== "apps" || !nodeMessages) return byId;
+    for (const node of nodes) {
+      for (const message of nodeMessages(node)) {
+        byId.set(`${node.key}:${message.id}`, { node, message });
+      }
+    }
+    return byId;
+  });
   const allListMessages = $derived<NodeMessage[]>([
     ...(canonicalInventoryUnavailable
       ? [
@@ -73,14 +117,22 @@
         ]
       : []),
     ...listMessages,
+    ...[...nodeListMessages].map(([id, { node, message }]) => ({
+      ...message,
+      id,
+      summary: `${node.name}: ${message.summary}`,
+    })),
   ]);
 </script>
 
 {#snippet listDetails(message: NodeMessage)}
+  {@const fromNode = nodeListMessages.get(message.id)}
   {#if message.kind === "inventory-unavailable"}
     <p class="text-sm text-foreground/90" data-testid="dashboard-inventory-unavailable">
       {tr("ui.dashboard.inventoryUnavailable")}
     </p>
+  {:else if fromNode}
+    {@render nodeMessageDetails?.(fromNode.node, fromNode.message)}
   {:else}
     {@render listMessageDetails?.(message)}
   {/if}
@@ -100,7 +152,7 @@
       data-testid="server-inventory-panel"
     >
       <div
-        class="flex shrink-0 items-baseline justify-between gap-2 {wide.current
+        class="flex shrink-0 items-center justify-between gap-2 {wide.current
           ? ''
           : 'sr-only'}"
       >
@@ -111,9 +163,22 @@
           {tr("ui.completeDashboard.nodesApps")}
         </h2>
         {#if wide.current}
-          <a class="text-sm text-primary hover:underline" href="/services"
-            >{tr("ui.completeDashboard.allServices")}</a
-          >
+          <div class="flex min-w-0 items-center gap-3">
+            {#if canSwitchView}
+              <div data-testid="dashboard-app-view">
+                <SegmentedControl
+                  items={viewItems}
+                  value={view}
+                  label={tr("ui.completeDashboard.viewLabel")}
+                  onchange={(next) =>
+                    dashboardAppView.set(next === "apps" ? "apps" : "servers")}
+                />
+              </div>
+            {/if}
+            <a class="text-sm text-primary hover:underline" href="/services"
+              >{tr("ui.completeDashboard.allServices")}</a
+            >
+          </div>
         {/if}
       </div>
 
@@ -132,6 +197,53 @@
           </p>
         {/if}
 
+        {#if view === "apps"}
+          <section
+            data-kx="plate"
+            class="flex shrink-0 flex-col overflow-hidden"
+            data-testid="dashboard-all-apps"
+          >
+            <ul
+              class="flex flex-wrap items-center gap-1.5 border-b border-border bg-muted/20 px-3.5 py-2"
+              aria-label={tr("ui.completeDashboard.nodesApps")}
+            >
+              {#each nodes as node (node.key)}
+                <li
+                  class="relative inline-flex max-w-full items-center rounded-full border border-border bg-card px-2.5 py-0.5 hover:border-primary/40"
+                  data-testid="dashboard-server-chip"
+                  data-node-id={node.nodeId}
+                >
+                  <ServerIdentity
+                    size="sm"
+                    status="lamp"
+                    stretch
+                    name={node.name}
+                    href={nodeHref(node)}
+                    axes={node.axes}
+                    testId="dashboard-server-chip"
+                  />
+                </li>
+              {/each}
+            </ul>
+            {#if allApps.length === 0}
+              <p class="px-3.5 py-3 text-sm text-muted-foreground">
+                {tr("ui.node.noApps")}
+              </p>
+            {:else}
+              <div
+                class="grid grid-cols-[repeat(auto-fill,minmax(13rem,1fr))] gap-1.5 p-2"
+              >
+                {#each allApps as entry (`${entry.node.key}:${entry.service.id}`)}
+                  <NodeAppTile
+                    node={entry.node}
+                    service={entry.service}
+                    {onOpenService}
+                  />
+                {/each}
+              </div>
+            {/if}
+          </section>
+        {:else}
         {#each groups as group (group.key)}
           <div class="relative flex shrink-0 flex-col gap-2.5" data-testid="node-group">
             {#if group.federated}
@@ -168,6 +280,7 @@
             {/each}
           </div>
         {/each}
+        {/if}
       </div>
 
       <!-- Messages about the list itself float as one line over the list's

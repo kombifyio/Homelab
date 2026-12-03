@@ -6,7 +6,10 @@
 import type { CanonicalServer } from "#lib/api/registry.js";
 import type { CanonicalService } from "#lib/api/services.js";
 import type { StackMetricValue } from "#lib/api/stacks.js";
-import type { ServerStatusAxes } from "@kombiverselabs/ui/server";
+import {
+  serverStatusAxes,
+  type ServerStatusAxes,
+} from "@kombiverselabs/ui/server";
 import {
   canonicalServerAxes,
   canonicalServerFor,
@@ -361,11 +364,14 @@ export function nodeRoleLabel(
   return label.charAt(0).toUpperCase() + label.slice(1);
 }
 
+/** A Node's summary tone: a service tone, or `info` while it is on its way. */
+export type NodeStatusTone = ServiceTone | "info";
+
 export interface NodeStatusSummary {
   /** One compact line, e.g. "Healthy · Connected" or "Provisioning · Pending". */
   label: string;
   /** The worst axis decides the dot. */
-  tone: ServiceTone;
+  tone: NodeStatusTone;
   /** All three axes spelled out for the tooltip and screen readers. */
   detail: string;
 }
@@ -375,11 +381,21 @@ const capitalize = (value: string) => {
   return label.charAt(0).toUpperCase() + label.slice(1);
 };
 
+/** The design system's axis tones, worst first, as Node summary tones. */
+const AXIS_TONE_RANK: readonly [string, NodeStatusTone][] = [
+  ["destructive", "error"],
+  ["warning", "warn"],
+  ["info", "info"],
+  ["muted", "off"],
+];
+
 /**
  * One status element for a Node that still carries all three axes
  * (STACKKITS-PRODUCT-BOUNDARY-STANDARD.md §14.5): health and connection are always named,
  * lifecycle only when it is not the steady `active`, and an unmeasured health
- * stays out of the short label. `detail` always lists every axis.
+ * stays out of the short label. `detail` always lists every axis. The tone is
+ * the worst non-nominal axis of the design system's one tone table
+ * (`serverStatusAxes`); an unmeasured health never colours it.
  */
 export function nodeStatusSummary(axes: ServerStatusAxes): NodeStatusSummary {
   const parts = [
@@ -387,20 +403,15 @@ export function nodeStatusSummary(axes: ServerStatusAxes): NodeStatusSummary {
     axes.health === "unknown" ? "" : capitalize(axes.health),
     capitalize(axes.connection),
   ].filter(Boolean);
-  let tone: ServiceTone = "ok";
-  if (
-    axes.lifecycle === "failed" ||
-    ["offline", "revoked"].includes(axes.connection) ||
-    axes.health === "unhealthy"
-  ) {
-    tone = "error";
-  } else if (
-    axes.lifecycle !== "active" ||
-    axes.connection !== "connected" ||
-    axes.health === "degraded"
-  ) {
-    tone = axes.lifecycle === "decommissioned" ? "off" : "warn";
-  }
+  const tones = new Set<string>(
+    serverStatusAxes({
+      ...axes,
+      health: axes.health === "unknown" ? "healthy" : axes.health,
+    })
+      .filter((axis) => !axis.nominal)
+      .map((axis) => axis.tone),
+  );
+  const tone = AXIS_TONE_RANK.find(([axisTone]) => tones.has(axisTone))?.[1] ?? "ok";
   return {
     label: parts.join(" · "),
     tone,
@@ -453,7 +464,8 @@ export function oldestFirst<T extends { addedAt: string }>(
   return [...nodes].sort((a, b) => time(a) - time(b));
 }
 
-function canonicalRole(canonical: CanonicalServer): string {
+/** The role label of a canonical server, e.g. "Worker" or "Proxmox hypervisor". */
+export function canonicalRole(canonical: CanonicalServer): string {
   const role = (canonical.node_role || "").trim();
   if (role === "substrate")
     return tr("ui.managedCreationFlow.proxmoxHypervisor");

@@ -116,10 +116,10 @@
       title={tr("ui.placementClasses.managed.supportedCasesNote")}
     >
       <span
-        class="inline-flex items-center gap-1.5 rounded-md border border-emerald-500/30 bg-emerald-500/10 px-2 py-0.5 text-[10px] font-medium text-foreground"
+        class="inline-flex items-center gap-1.5 rounded-md border border-success/30 bg-success/10 px-2 py-0.5 text-[10px] font-medium text-foreground"
       >
         <span
-          class="h-1.5 w-1.5 rounded-full bg-emerald-500"
+          class="h-1.5 w-1.5 rounded-full bg-success"
           aria-hidden="true"
         ></span>
         <span>{tr("ui.placementClasses.managed.title")}</span>
@@ -196,14 +196,14 @@
       {#each CURATED_MANAGED_APPS as app (app.appKey)}
         <span
           class={app.status === "supported"
-            ? "inline-flex items-center gap-1.5 rounded-md border border-emerald-500/30 bg-emerald-500/10 px-2 py-0.5 text-[11px] font-medium text-foreground"
+            ? "inline-flex items-center gap-1.5 rounded-md border border-success/30 bg-success/10 px-2 py-0.5 text-[11px] font-medium text-foreground"
             : "inline-flex items-center gap-1.5 rounded-md border border-dashed border-border bg-muted/50 px-2 py-0.5 text-[11px] font-medium text-muted-foreground"}
           data-testid={`placement-managed-curated-app-${app.appKey}`}
           data-curated-status={app.status}
         >
           <span
             class={app.status === "supported"
-              ? "h-1.5 w-1.5 rounded-full bg-emerald-500"
+              ? "h-1.5 w-1.5 rounded-full bg-success"
               : "h-1.5 w-1.5 rounded-full bg-muted-foreground/60"}
             aria-hidden="true"
           ></span>
