@@ -25,7 +25,6 @@
     canonicalServerAxes,
     canonicalServerMeta,
   } from "#lib/server-card-adapter.js";
-  import { serverStatusAxes } from "@kombiverselabs/ui/server";
   import { PageHeader } from "@kombiverselabs/ui/shell";
   import { Dialog, SegmentedControl } from "@kombiverselabs/ui/primitives";
   import { KfCardShell } from "@kombiverselabs/ui/card";
@@ -37,6 +36,7 @@
   import StorageForecast from "#lib/components/monitoring/StorageForecast.svelte";
   import DomainMonitoring from "#lib/components/monitoring/DomainMonitoring.svelte";
   import GuardBadge from "#lib/components/guard/GuardBadge.svelte";
+  import ServerIdentity from "#lib/components/ui/ServerIdentity.svelte";
 
   const REFRESH_INTERVAL_MS = 30_000;
 
@@ -64,19 +64,6 @@
   const AVAILABILITY_WINDOW_ITEMS = (
     ["7d", "30d", "90d"] satisfies AvailabilityWindow[]
   ).map((value) => ({ value, label: value }));
-
-  /**
-   * Status-axis dots reuse the design system's state hues rather than a
-   * categorical palette: these are states, not series.
-   */
-  const AXIS_TONE: Record<string, string> = {
-    success: "oklch(0.74 0.15 155)",
-    warning: "oklch(0.79 0.14 80)",
-    destructive: "oklch(0.67 0.2 25)",
-    info: "oklch(0.65 0.15 230)",
-    primary: "oklch(0.74 0.15 155)",
-    muted: "oklch(0.68 0.02 240)",
-  };
 
   const RIBBON_LEGEND = $derived([
     { label: stateLabel("connected"), fill: "oklch(0.74 0.15 155)" },
@@ -369,14 +356,12 @@
         </h2>
         {#if offlineCount > 0}
           <span
+            data-kx="status"
+            data-status="error"
             class="inline-flex h-[22px] items-center gap-1.5 rounded-full px-2.5 text-[11px] font-semibold"
-            style="border: 1px solid color-mix(in srgb, oklch(0.67 0.2 25) 42%, transparent); background: color-mix(in srgb, oklch(0.67 0.2 25) 13%, transparent); color: color-mix(in srgb, oklch(0.67 0.2 25) 84%, var(--foreground))"
             data-testid="monitoring-offline-badge"
           >
-            <span
-              class="h-1.5 w-1.5 rounded-full"
-              style="background: oklch(0.67 0.2 25)"
-            ></span>
+            <span class="h-1.5 w-1.5 rounded-full bg-destructive"></span>
             {tr("ui.monitoring.notReporting", { count: offlineCount })}
           </span>
         {/if}
@@ -420,48 +405,37 @@
             data-server-id={server.id}
             data-connection={server.connection?.state ?? "unknown"}
           >
-            <a
-              href={serverDetailHref({
-                serverId: server.id,
-                deploymentId: server.kit_deployment_id,
-              })}
-              class="flex flex-col gap-2.5 p-3.5"
-            >
-              <div class="flex items-center justify-between gap-2">
-                <span class="truncate text-[13px] font-semibold text-foreground"
-                  >{server.name}</span
-                >
-                <ArrowRight
-                  class="h-3.5 w-3.5 shrink-0 text-muted-foreground"
-                />
-              </div>
-              <span class="truncate text-[10.5px] text-muted-foreground">
-                {canonicalServerMeta(server)}
-              </span>
-              <div class="flex flex-wrap gap-x-3.5 gap-y-1.5">
-                {#each serverStatusAxes(canonicalServerAxes(server)) as axis (axis.key)}
-                  <span
-                    class="inline-flex items-center gap-1.5 text-[10.5px] text-muted-foreground"
-                    data-testid="monitoring-node-axis"
-                    data-axis={axis.key}
-                  >
-                    <span
-                      class="h-[7px] w-[7px] shrink-0 rounded-full"
-                      style={`background: ${AXIS_TONE[axis.tone] ?? AXIS_TONE.muted}`}
-                    ></span>{axis.label}
-                  </span>
-                {/each}
-              </div>
+            <div class="relative flex flex-col gap-2.5 p-3.5">
+              <ServerIdentity
+                size="sm"
+                status="axes"
+                stretch
+                name={server.name}
+                href={serverDetailHref({
+                  serverId: server.id,
+                  deploymentId: server.kit_deployment_id,
+                })}
+                axes={canonicalServerAxes(server)}
+                facts={[canonicalServerMeta(server)]}
+                testId="monitoring-node"
+              >
+                {#snippet trailing()}
+                  <ArrowRight
+                    class="h-3.5 w-3.5 shrink-0 text-muted-foreground"
+                    aria-hidden="true"
+                  />
+                {/snippet}
+              </ServerIdentity>
               <span
                 class="font-mono text-[10.5px] text-muted-foreground"
                 data-testid="monitoring-node-service-count"
               >
                 {serviceLabel(serviceCountByServer[server.id] ?? 0)}
               </span>
-              <span class="self-start">
+              <span class="relative z-10 self-start">
                 <GuardBadge {server} />
               </span>
-            </a>
+            </div>
             {#if serverAllowsDetach(server)}
               <div class="flex justify-end border-t border-border px-3 py-2">
                 <Button

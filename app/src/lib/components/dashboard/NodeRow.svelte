@@ -7,19 +7,13 @@
   import { tr } from "#lib/i18n.svelte.js";
   import type { Snippet } from "svelte";
   import { Ellipsis } from "@lucide/svelte";
-  import ApplicationCard from "#lib/components/dashboard/ApplicationCard.svelte";
-  import type { CanonicalService } from "#lib/api/services.js";
+  import NodeAppTile from "#lib/components/dashboard/NodeAppTile.svelte";
   import NodeMessageLine from "#lib/components/dashboard/NodeMessageLine.svelte";
   import OverlayPanel from "#lib/components/ui/OverlayPanel.svelte";
   import GuardBadge from "#lib/components/guard/GuardBadge.svelte";
-  import {
-    meterTone,
-    nodeStatusSummary,
-    offeringPlacement,
-    type NodeView,
-  } from "#lib/dashboard/homelab-model.js";
+  import ServerIdentity from "#lib/components/ui/ServerIdentity.svelte";
+  import { meterTone, type NodeView } from "#lib/dashboard/homelab-model.js";
   import type { NodeMessage } from "#lib/dashboard/node-messages.js";
-  import { appQuickActions } from "#lib/services/app-quick-actions.svelte.js";
 
   interface Props {
     node: NodeView;
@@ -32,7 +26,7 @@
     /** Node-scoped controls (assign, managed-runtime actions); opened from the menu. */
     actions?: Snippet;
     /**
-     * Rows of app tiles before the rest moves into the overflow overlay.
+     * Rows of app tiles before the rest folds behind "+ N more".
      * `Infinity` lists every app (a single-server homelab, where the
      * Dashboard is the app launcher).
      */
@@ -51,13 +45,13 @@
 
   // A card is only as tall as its content: the app tiles grow to at most
   // `tileRows` rows (three by default) beside the server facts, so many
-  // servers fit on one page. When the apps do not fit, the last cell opens the
-  // rest as an overlay. Platform services stay on the server's own service list.
+  // servers fit on one page. When the apps do not fit, the last cell expands
+  // the card in place to list the rest. Platform services stay on the
+  // server's own service list.
   const TILE_MIN_REM = 13;
   const TILE_GAP_PX = 6;
   let tileAreaWidth = $state(0);
-  let moreAnchor = $state<HTMLButtonElement | null>(null);
-  let showMore = $state(false);
+  let expanded = $state(false);
   let menuAnchor = $state<HTMLButtonElement | null>(null);
   let showMenu = $state(false);
 
@@ -71,13 +65,14 @@
       Math.floor((tileAreaWidth + TILE_GAP_PX) / (tile + TILE_GAP_PX)),
     );
   });
-  const capacity = $derived(columns * Math.max(1, tileRows));
+  const baseCapacity = $derived(columns * Math.max(1, tileRows));
+  const collapsible = $derived(node.apps.length > baseCapacity);
   const shown = $derived(
-    node.apps.length > capacity ? capacity - 1 : node.apps.length,
+    !collapsible || expanded ? node.apps.length : baseCapacity - 1,
   );
   const visibleApps = $derived(node.apps.slice(0, shown));
-  const overflowApps = $derived(node.apps.slice(shown));
-  const overflowCount = $derived(overflowApps.length);
+  const hiddenCount = $derived(node.apps.length - shown);
+  const tilesId = $derived(`node-row-apps-${node.key}`);
 
   const meters = $derived([
     { label: "CPU", value: node.cpu },
@@ -90,43 +85,25 @@
     error: "bg-destructive",
     off: "bg-muted-foreground/40",
   };
-
-  const quick = appQuickActions();
-
-  function membersOf(service: CanonicalService): CanonicalService[] {
-    return node.members[service.id] ?? [service];
-  }
-
-  const textTone: Record<string, string> = {
-    ok: "text-success",
-    warn: "text-warning",
-    error: "text-destructive",
-    off: "text-muted-foreground",
-  };
-  const status = $derived(nodeStatusSummary(node.axes));
-  const facts = $derived(
-    [node.role, node.kit, node.placement].filter(Boolean).join(" · "),
-  );
-  const address = $derived(
-    node.address && node.address !== "not reported" ? node.address : "",
-  );
 </script>
 
-{#snippet tile(service: (typeof node.apps)[number], afterOpen?: () => void)}
-  <ApplicationCard
-    {service}
-    members={membersOf(service)}
-    testId="node-app-tile"
-    placement={offeringPlacement(node.canonical?.offering)}
-    actions={quick?.actionsFor(membersOf(service)) ?? []}
-    onDetails={() => {
-      afterOpen?.();
-      onOpenService(service.id);
-    }}
-  />
-{/snippet}
-
 {#snippet noDetails()}{/snippet}
+
+{#snippet menuToggle()}
+  <button
+    bind:this={menuAnchor}
+    type="button"
+    class="-my-1 -mr-1.5 inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-muted hover:text-foreground focus-visible:outline-2 focus-visible:outline-primary"
+    aria-haspopup="true"
+    aria-expanded={showMenu}
+    aria-label={tr("ui.nodeActions.menu", { node: node.name })}
+    title={tr("ui.nodeActions.menu", { node: node.name })}
+    data-testid="node-actions-toggle"
+    onclick={() => (showMenu = !showMenu)}
+  >
+    <Ellipsis class="h-4 w-4" aria-hidden="true" />
+  </button>
+{/snippet}
 
 <article
   data-kx="plate"
@@ -137,50 +114,16 @@
   <div
     class="flex min-w-0 flex-col gap-1.5 border-b border-border bg-muted/20 px-3.5 py-2.5 md:border-r md:border-b-0"
   >
-    <div class="flex min-w-0 items-center gap-2.5">
-      <a
-        href={detailsHref}
-        class="min-w-0 truncate text-[17px] font-bold tracking-tight text-foreground hover:text-primary"
-        data-testid="node-row-name"
-      >
-        {node.name}
-      </a>
-      <span
-        class="ml-auto inline-flex shrink-0 items-center gap-1.5 text-[11px] font-medium {textTone[
-          status.tone
-        ]}"
-        title={status.detail}
-        data-testid="node-row-status"
-      >
-        <span class="h-2 w-2 rounded-full {toneClass[status.tone]}"></span>
-        {status.label}
-        <span class="sr-only">({status.detail})</span>
-      </span>
-      {#if actions}
-        <button
-          bind:this={menuAnchor}
-          type="button"
-          class="-my-1 -mr-1.5 inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-muted hover:text-foreground focus-visible:outline-2 focus-visible:outline-primary"
-          aria-haspopup="true"
-          aria-expanded={showMenu}
-          aria-label={tr("ui.nodeActions.menu", { node: node.name })}
-          title={tr("ui.nodeActions.menu", { node: node.name })}
-          data-testid="node-actions-toggle"
-          onclick={() => (showMenu = !showMenu)}
-        >
-          <Ellipsis class="h-4 w-4" aria-hidden="true" />
-        </button>
-      {/if}
-    </div>
-    <p
-      class="-mt-1 truncate text-[12px] text-muted-foreground"
-      title={[facts, address].filter(Boolean).join(" · ")}
-      data-testid="node-row-facts"
-    >
-      {facts}{#if address}<span class="font-mono text-[11px] text-muted-foreground/80"
-          >{facts ? " · " : ""}{address}</span
-        >{/if}
-    </p>
+    <ServerIdentity
+      size="md"
+      testId="node-row"
+      name={node.name}
+      href={detailsHref}
+      axes={node.axes}
+      facts={[node.role, node.kit, node.placement]}
+      address={node.address}
+      trailing={actions ? menuToggle : undefined}
+    />
     <div class="-mt-0.5 flex h-[22px] items-center">
       {#if node.canonical}
         <GuardBadge
@@ -211,24 +154,26 @@
 
   <div class="flex min-w-0 flex-col overflow-hidden p-2">
     <div
+      id={tilesId}
       class="grid content-start gap-1.5 {node.apps.length === 0 ? 'hidden' : ''}"
       style:grid-template-columns="repeat({columns}, minmax(0, 1fr))"
       bind:clientWidth={tileAreaWidth}
     >
       {#each visibleApps as service (service.id)}
-        {@render tile(service)}
+        <NodeAppTile {node} {service} {onOpenService} />
       {/each}
-      {#if overflowCount > 0}
+      {#if collapsible}
         <button
-          bind:this={moreAnchor}
           type="button"
-          class="flex h-[3.25rem] items-center justify-center rounded-lg border border-dashed border-border text-xs font-medium text-primary hover:border-primary/40 hover:bg-muted/40"
-          aria-haspopup="true"
-          aria-expanded={showMore}
+          class="flex h-[3.25rem] items-center justify-center rounded-lg border border-dashed border-border text-xs font-medium text-primary hover:border-primary/40 hover:bg-muted/40 focus-visible:outline-2 focus-visible:outline-primary"
+          aria-expanded={expanded}
+          aria-controls={tilesId}
           data-testid="node-row-more"
-          onclick={() => (showMore = !showMore)}
+          onclick={() => (expanded = !expanded)}
         >
-          {tr("ui.nodeRow.moreServices", { count: overflowCount })}
+          {expanded
+            ? tr("ui.nodeRow.showLess")
+            : tr("ui.nodeRow.moreServices", { count: hiddenCount })}
         </button>
       {/if}
     </div>
@@ -252,21 +197,6 @@
     />
   {/if}
 </article>
-
-{#if showMore}
-  <OverlayPanel
-    anchor={moreAnchor}
-    label={tr("ui.nodeRow.moreLabel", { node: node.name })}
-    testId="node-more-overlay"
-    onClose={() => (showMore = false)}
-  >
-    <div class="grid grid-cols-[repeat(auto-fill,minmax(13rem,1fr))] gap-1.5 p-3">
-      {#each overflowApps as service (service.id)}
-        {@render tile(service, () => (showMore = false))}
-      {/each}
-    </div>
-  </OverlayPanel>
-{/if}
 
 {#if showMenu && actions}
   <OverlayPanel

@@ -12,13 +12,18 @@
   import { goto, pushState, replaceState } from "$app/navigation";
   import { page } from "$app/state";
   import {
+    listCanonicalServers,
     listServiceRegistry,
     deleteRegistryService,
+    type CanonicalServer,
     type RegistryServer,
     type RegistryService,
     type ServiceRegistryPayload,
   } from "#lib/api/registry.js";
   import { getMonitoringCockpit } from "#lib/api/monitoring.js";
+  import { canonicalServerAxes } from "#lib/server-card-adapter.js";
+  import { serverDetailHref } from "#lib/server-links.js";
+  import { canonicalRole } from "#lib/dashboard/homelab-model.js";
   import {
     applyCockpitRefreshError,
     applyCockpitRefreshSuccess,
@@ -144,6 +149,8 @@
 
   let registry = $state<ServiceRegistryPayload>(emptyRegistry);
   let canonicalServices = $state<CanonicalService[]>([]);
+  /** The server registry; only adds status and links to the board's columns. */
+  let canonicalServers = $state<CanonicalServer[]>([]);
   let serviceApplications = $state<ServiceApplication[]>([]);
   let loading = $state(true);
   let inventoryLoading = $state(true);
@@ -1004,8 +1011,32 @@
     }
   }
 
+  /** Never fails the page: without it the columns keep their bare header. */
+  async function loadCanonicalServers() {
+    try {
+      canonicalServers = await listCanonicalServers();
+    } catch {
+      canonicalServers = [];
+    }
+  }
+
   async function loadServicesPage() {
-    await Promise.allSettled([loadRegistryManagement(), loadInventory()]);
+    await Promise.allSettled([
+      loadRegistryManagement(),
+      loadInventory(),
+      loadCanonicalServers(),
+    ]);
+  }
+
+  function canonicalFor(server: RegistryServer): CanonicalServer | undefined {
+    return (
+      canonicalServers.find((canonical) => canonical.id === server.id) ??
+      (server.worker_id
+        ? canonicalServers.find(
+            (canonical) => canonical.worker_id === server.worker_id,
+          )
+        : undefined)
+    );
   }
 
   async function refreshRegistryQuietly() {
@@ -1175,13 +1206,27 @@
       const deployment = registry.kit_deployments.find(
         (candidate) => candidate.id === server.kit_deployment_id,
       );
+      const canonical = canonicalFor(server);
+      const cloud = Boolean(
+        deployment?.server_mode === "cloud" ||
+          deployment?.provider_id ||
+          deployment?.lease_provider,
+      );
       return {
         server,
-        cloud: Boolean(
-          deployment?.server_mode === "cloud" ||
-            deployment?.provider_id ||
-            deployment?.lease_provider,
-        ),
+        cloud,
+        axes: canonical ? canonicalServerAxes(canonical) : undefined,
+        href: serverDetailHref({
+          serverId: canonical?.id ?? server.id,
+          deploymentId: server.kit_deployment_id,
+        }),
+        facts: [
+          canonical ? canonicalRole(canonical) : server.role_label,
+          canonical?.node_role === "substrate"
+            ? ""
+            : (deployment?.stackkit_foundation ?? ""),
+          cloud ? tr("ui.services.cloudVps") : tr("ui.services.localNode"),
+        ],
         capacity: getServerCapacity(server),
         cards: registry.services
           .filter(

@@ -7,6 +7,7 @@ import type {
   RegistryService,
 } from "#lib/api/registry.js";
 import type { StackOperationServer } from "#lib/api/stacks.js";
+import type { ServerStatusAxes } from "@kombiverselabs/ui/server";
 import type {
   ServiceCardAction,
   ServiceMigration,
@@ -215,6 +216,12 @@ export interface PlacementColumn {
   cards: PlacementCard[];
   /** Unmanaged containers observed on this Node. */
   unmanaged: UnmanagedCard[];
+  /** The canonical status axes, when the server registry knows the Node. */
+  axes?: ServerStatusAxes;
+  /** The Node's detail route. */
+  href?: string;
+  /** Role, StackKit and placement, in that order. */
+  facts?: string[];
 }
 
 /**

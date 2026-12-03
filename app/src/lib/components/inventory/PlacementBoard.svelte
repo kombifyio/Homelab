@@ -23,6 +23,7 @@
   } from "@lucide/svelte";
   import { ServiceCardCompact } from "@kombiverselabs/ui/service";
   import Button from "#lib/components/ui/Button.svelte";
+  import ServerIdentity from "#lib/components/ui/ServerIdentity.svelte";
   import { tr, formatDateTime } from "#lib/i18n.svelte.js";
   import { serviceCardLabels } from "#lib/service-card-adapter.js";
   import type {
@@ -293,34 +294,20 @@
         <div
           class="bg-muted/30 border border-border/75 rounded-lg p-3.5 mb-4 shadow-sm hover:border-primary/30 transition-colors duration-300"
         >
-          <div class="flex items-start justify-between gap-2">
-            <h3 class="font-bold text-sm text-foreground truncate">
-              {server.name}
-            </h3>
-            <span
-              class="text-[9px] px-1.5 py-0.5 rounded-md bg-muted border border-border font-medium text-muted-foreground shrink-0 uppercase tracking-wider"
-            >
-              {server.role_label}
-            </span>
-          </div>
-          <p
-            class="text-[10px] text-muted-foreground/80 truncate font-mono mt-1"
-          >
-            {server.hostname || tr("ui.services.noHostname")}
-          </p>
-
-          <div
-            class="mt-3 pt-2.5 border-t border-border/50 flex items-center justify-between text-xs"
-          >
-            <span class="text-muted-foreground font-medium"
-              >{tr("ui.services.type")}</span
-            >
-            <span class="font-semibold text-foreground capitalize">
-              {column.cloud
+          <ServerIdentity
+            size="sm"
+            name={server.name}
+            href={column.href}
+            axes={column.axes}
+            facts={column.facts ?? [
+              server.role_label,
+              column.cloud
                 ? tr("ui.services.cloudVps")
-                : tr("ui.services.localNode")}
-            </span>
-          </div>
+                : tr("ui.services.localNode"),
+            ]}
+            address={server.hostname || tr("ui.services.noHostname")}
+            testId="placement-server"
+          />
 
           <!-- Capacity Meters -->
           <div class="mt-4 space-y-3">
