@@ -74,8 +74,16 @@ export interface LocalSessionLoginResponse {
   provider: string;
 }
 
-import type { StackIdentity } from "#lib/components/open-core/index.js";
-export type { StackIdentity };
+import type { StackIdentity as OpenCoreStackIdentity } from "#lib/components/open-core/index.js";
+import type { StackIdentityV2 } from "./cloudStackIdentity";
+
+/**
+ * The local Stack Identity: the open-core v1 fields plus the optional
+ * stack_identity.v2 record (absent or null keeps the v1 fallback).
+ */
+export type StackIdentity = OpenCoreStackIdentity & {
+  v2?: StackIdentityV2 | null;
+};
 
 export interface PortalVerifyResponse {
   cloud_user: {

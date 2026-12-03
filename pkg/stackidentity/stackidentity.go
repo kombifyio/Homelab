@@ -7,6 +7,10 @@
 //   - Connected to Cloud, Cloud's StackIdentityV1 record is the account
 //     authority and Homelab keeps a revisioned copy. There is exactly one
 //     name: the homelab name is the Stack Identity name.
+//   - Cloud's record carries an optional stack_identity.v2 record (v2). Homelab
+//     stores, compares and syncs it alongside the v1 fields
+//     (StackIdentityPresentation.V2); without one on either side the v1
+//     fields alone are the identity (v1 fallback).
 package stackidentity
 
 import (
@@ -36,7 +40,8 @@ type Local struct {
 	Pending       bool
 }
 
-// Cloud is kombify Cloud's StackIdentityV1 record.
+// Cloud is kombify Cloud's StackIdentityV1 record. Presentation.V2 is its
+// v2 record, nil when Cloud has none.
 type Cloud struct {
 	Revision     int
 	Name         string
@@ -107,6 +112,13 @@ func Reconcile(local Local, cloud *Cloud) Decision {
 
 // sameIdentity compares what a user sees. Presentation fields the local copy
 // never set are not a difference: Cloud fills them with defaults.
+//
+// When a local v2 record exists, both v2 and the v1 presentation fields must
+// match Cloud: an edit made through a v1-only editor keeps stored v2 but
+// changes v1 fields, so comparing v1 too prevents treating a pending v1
+// presentation edit as in-sync and overwriting it. A local copy without v2
+// falls back to the v1 comparison - a Cloud v2 record it never had is not a
+// difference, and an in-sync step stores Cloud's record (including v2) locally.
 func sameIdentity(local Local, cloud Cloud) bool {
 	if !local.Named || strings.TrimSpace(local.Name) != strings.TrimSpace(cloud.Name) {
 		return false
@@ -116,6 +128,9 @@ func sameIdentity(local Local, cloud Cloud) bool {
 	}
 	p := local.Presentation
 	c := cloud.Presentation
+	if p.V2 != nil && !p.V2.EqualIgnoringName(c.V2) {
+		return false
+	}
 	if p.CharacterID != "" && p.CharacterID != c.CharacterID {
 		return false
 	}

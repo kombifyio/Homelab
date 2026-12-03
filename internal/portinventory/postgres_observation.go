@@ -92,6 +92,91 @@ func (a *PostgresAuthority) RecordGuardPorts(ctx context.Context, input GuardObs
 	return tx.Commit()
 }
 
+func normalizeGuardPortExpiryRefresh(input GuardPortExpiryRefresh) (GuardPortExpiryRefresh, error) {
+	input.TenantID = strings.TrimSpace(input.TenantID)
+	input.RuntimeAgentID = strings.TrimSpace(input.RuntimeAgentID)
+	input.SourceEpoch = strings.TrimSpace(input.SourceEpoch)
+	input.ObservedAt = input.ObservedAt.UTC()
+	if input.TenantID == "" || input.RuntimeAgentID == "" || input.SourceEpoch == "" ||
+		input.SourceSequence < 1 || input.InventoryRevision < 1 || input.ObservedAt.IsZero() {
+		return GuardPortExpiryRefresh{}, ErrInvalidRequest
+	}
+	return input, nil
+}
+
+// RefreshGuardPortsExpiry extends observed_at and expires_at on the latest
+// listener observation row for an unchanged inventory revision. It returns
+// false when no prior observation exists for that revision/epoch so the caller
+// can request a full inventory upload.
+func (a *PostgresAuthority) RefreshGuardPortsExpiry(ctx context.Context, input GuardPortExpiryRefresh) (bool, error) {
+	if a == nil || a.db == nil {
+		return false, ErrInvalidRequest
+	}
+	normalized, err := normalizeGuardPortExpiryRefresh(input)
+	if err != nil {
+		return false, err
+	}
+	tx, err := tenantcontext.Database(ctx, a.db).BeginTx(ctx, nil)
+	if err != nil {
+		return false, err
+	}
+	defer tx.Rollback()
+	if err = tenantcontext.ApplyTenant(ctx, tx, normalized.TenantID); err != nil {
+		return false, err
+	}
+	refreshed, err := refreshGuardPortsExpiryTx(ctx, tx, normalized)
+	if err != nil || !refreshed {
+		return refreshed, err
+	}
+	if err = tx.Commit(); err != nil {
+		return false, err
+	}
+	return true, nil
+}
+
+func refreshGuardPortsExpiryTx(ctx context.Context, tx *sql.Tx, input GuardPortExpiryRefresh) (bool, error) {
+	var ref ServerRef
+	if err := tx.QueryRowContext(ctx, `
+		SELECT id, generation
+		FROM servers
+		WHERE tenant_id = $1 AND worker_id = $2
+		FOR SHARE
+	`, input.TenantID, input.RuntimeAgentID).Scan(&ref.ServerID, &ref.ServerGeneration); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return false, nil
+		}
+		return false, err
+	}
+
+	var latestID, latestSequence int64
+	err := tx.QueryRowContext(ctx, `
+		SELECT id, source_sequence
+		FROM server_port_runtime_observations
+		WHERE tenant_id = $1 AND server_id = $2 AND server_generation = $3
+			AND source_epoch = $4 AND inventory_revision = $5
+		ORDER BY source_sequence DESC
+		LIMIT 1
+		FOR UPDATE
+	`, input.TenantID, ref.ServerID, ref.ServerGeneration, input.SourceEpoch, input.InventoryRevision).Scan(&latestID, &latestSequence)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	if input.SourceSequence <= latestSequence {
+		return true, nil
+	}
+	_, err = tx.ExecContext(ctx, `
+		UPDATE server_port_runtime_observations
+		SET source_sequence = $2,
+			observed_at = GREATEST(observed_at, $3),
+			expires_at = GREATEST(expires_at, $4)
+		WHERE id = $1
+	`, latestID, input.SourceSequence, input.ObservedAt, input.ObservedAt.Add(portObservationTTL))
+	return err == nil, err
+}
+
 func (a *PostgresAuthority) ReadCurrent(ctx context.Context, request InventoryRequest, now time.Time) (Inventory, error) {
 	request.TenantID = strings.TrimSpace(request.TenantID)
 	request.ServerID = strings.TrimSpace(request.ServerID)

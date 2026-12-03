@@ -3,6 +3,7 @@ package middleware
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"net/http"
@@ -158,12 +159,12 @@ func EdgeIdentityMiddlewareWithConfig(cfg EdgeIdentityConfig) func(*httpx.Event)
 				return nil
 			}
 			if _, _, _, err := verifyEdgeSignature(e.Request, cfg); err != nil {
-				writeEdgeTrustFault(e, edgeAuthenticationUnverifiableCode, "invalid edge authentication")
+				writeEdgeVerificationFailure(e, err)
 				return nil
 			}
 			if err := attachEdgeFlags(e, cfg); err != nil {
 				stripIdentityHeaders(e.Request)
-				writeEdgeDecisionUnverifiable(e)
+				writeEdgeDecisionUnverifiable(e, err)
 				return nil
 			}
 			if _, present := commonedgeauth.FlagsFromContext(e.Request.Context()); !present {
@@ -183,8 +184,7 @@ func EdgeIdentityMiddlewareWithConfig(cfg EdgeIdentityConfig) func(*httpx.Event)
 			envelope := cloneEdgeEnvelope(e.Request)
 			stepUp, stepUpBound, emailVerified, err := verifyEdgeSignature(e.Request, cfg)
 			if err != nil {
-				slog.Warn("edge identity: signature verification failed", "error", err)
-				writeEdgeTrustFault(e, edgeAuthenticationUnverifiableCode, "invalid edge authentication")
+				writeEdgeVerificationFailure(e, err)
 				return nil
 			}
 			if stepUpBound {
@@ -222,23 +222,8 @@ func EdgeIdentityMiddlewareWithConfig(cfg EdgeIdentityConfig) func(*httpx.Event)
 				e.Request = e.Request.WithContext(ctx)
 			}
 			if err := attachEdgeFlags(e, cfg); err != nil {
-				// Still a fail-closed 401: a transplanted or tampered decision
-				// envelope is an authorization failure and must stay one.
-				//
-				// But the body now names the class. The identity envelope has
-				// already verified at this point, so the overwhelmingly likely
-				// cause is that the edge and this origin hold different
-				// EDGE_FLAGS trust material — an operator fault no sign-in can
-				// repair. With a bare 401 and no reason code, every client
-				// read it as an expired session and looped through Universal
-				// Login forever (live 2026-09-12 to 2026-09-18: the edge
-				// signed with a dedicated EDGE_FLAGS_SECRET that no origin was
-				// ever given).
-				slog.Error("edge flags: decision envelope unverifiable",
-					"error", err, "reason_code", edgeDecisionUnverifiableReason,
-					"path", e.Request.URL.Path)
 				stripIdentityHeaders(e.Request)
-				writeEdgeDecisionUnverifiable(e)
+				writeEdgeDecisionUnverifiable(e, err)
 				return nil
 			}
 			// The profile signature binds the identity headers, so it is
@@ -360,18 +345,6 @@ func attachEdgeFlags(e *httpx.Event, cfg EdgeIdentityConfig) error {
 		return nil
 	}
 	keys := edgeFlagVerificationConfig(cfg)
-	// Name a signing key this origin does not hold. That is not a bad
-	// signature — it is the producer having been switched to trust material no
-	// consumer was given, the one failure the staged rollout in
-	// delivery-secret-registry.json exists to prevent ("preload into
-	// independent NEXT verifier slots ... before switching the Gateway
-	// signer"). It ran in the opposite order on 2026-09-12 and stayed
-	// undiagnosed for six days, because every request reported only a generic
-	// signature mismatch. Key IDs are identifiers, never key material, so
-	// naming both sides is safe and makes the cause readable at a glance.
-	if err := assertKnownEdgeFlagsKeyID(e.Request, keys); err != nil {
-		return err
-	}
 	if strings.TrimSpace(e.Request.Header.Get(headerEdgeService)) == homelabDecisionAudience && edgeIdentityHasSubjectAndTenant(e.Request) {
 		flags, err := commonedgeauth.VerifyDecisionHeadersWithKeys(e.Request, commonedgeauth.DecisionVerifyConfig{
 			PrimarySecret:        keys.PrimarySecret,
@@ -391,7 +364,7 @@ func attachEdgeFlags(e *httpx.Event, cfg EdgeIdentityConfig) error {
 			},
 		})
 		if err != nil {
-			return err
+			return describeEdgeFlagsError(e.Request, keys, err)
 		}
 		e.Request = e.Request.WithContext(commonedgeauth.FlagsToContext(e.Request.Context(), flags))
 		return nil
@@ -405,7 +378,7 @@ func attachEdgeFlags(e *httpx.Event, cfg EdgeIdentityConfig) error {
 	// cannot become cost-bearing commercial authority or job authority.
 	flags, err := commonedgeauth.VerifyFlagHeadersWithKeys(e.Request, keys)
 	if err != nil {
-		return err
+		return describeEdgeFlagsError(e.Request, keys, err)
 	}
 	e.Request = e.Request.WithContext(commonedgeauth.FlagsToContext(e.Request.Context(), flags))
 	return nil
@@ -512,7 +485,10 @@ func verifyEdgeSignature(r *http.Request, cfg EdgeIdentityConfig) (stepUp common
 		}
 	})).ServeHTTP(recorder, r.Clone(r.Context()))
 	if !verified {
-		return commonedgeauth.StepUpClaims{}, false, false, fmt.Errorf("edge signature rejected (status %d, reason %s)", recorder.Code, edgeRejectionReason(recorder.Body.Bytes()))
+		return commonedgeauth.StepUpClaims{}, false, false, &edgeSignatureRejection{
+			status: recorder.Code, reason: edgeRejectionReason(recorder.Body.Bytes()),
+			hopFault: recorder.Code == http.StatusServiceUnavailable && recorder.Header().Get(commonedgeauth.HeaderErrorCode) == commonedgeauth.ErrorCodeEdgeHopUnverifiable,
+		}
 	}
 	return stepUp, bound, emailVerified, nil
 }
@@ -551,13 +527,50 @@ func firstNonEmpty(values ...string) string {
 	return ""
 }
 
-// writeEdgeTrustFault refuses a request whose signed edge envelope this
-// origin cannot verify, in the envelope writeEdgeDecisionUnverifiable already
-// uses. It keeps the 401 the Gateway and the tests expect and the same
-// message, and names the class with a stable reason code so a client can tell
-// a hop trust fault from a session that ended. No session signal, no renew_url
-// and no user guidance: signing in again cannot change it. The identity
-// headers are stripped first, exactly as the plain-text refusal did.
+// The shared identity verifier exposes failures through HTTP, while flag and
+// decision verifiers return typed errors. Preserve its classification at this adapter.
+type edgeSignatureRejection struct {
+	status   int
+	reason   string
+	hopFault bool
+}
+
+func (e *edgeSignatureRejection) Error() string {
+	return fmt.Sprintf("edge signature rejected (status %d, reason %s)", e.status, e.reason)
+}
+
+func writeEdgeHopFault(e *httpx.Event, err error) {
+	slog.Warn("edge hop verification unavailable", "error", err,
+		"reason_code", commonedgeauth.ErrorCodeEdgeHopUnverifiable, "path", e.Request.URL.Path)
+	stripIdentityHeaders(e.Request)
+	e.Response.Header().Set("Retry-After", "2")
+	e.Response.Header().Set(commonedgeauth.HeaderErrorCode, commonedgeauth.ErrorCodeEdgeHopUnverifiable)
+	e.Response.Header().Set("Cache-Control", "no-store")
+	_ = httpx.Error(e, http.StatusServiceUnavailable, ksapi.ErrCodeUnavailable,
+		"Edge request could not be verified", map[string]any{
+			"error_code":  commonedgeauth.ErrorCodeEdgeHopUnverifiable,
+			"reason_code": commonedgeauth.ErrorCodeEdgeHopUnverifiable,
+			"retryable":   true,
+		})
+}
+
+// IsEdgeHopVerificationFault preserves both typed verifier failures and the
+// shared identity middleware's HTTP classification across internal adapters.
+func IsEdgeHopVerificationFault(err error) bool {
+	var rejection *edgeSignatureRejection
+	return commonedgeauth.IsHopVerificationFault(err) || (errors.As(err, &rejection) && rejection.hopFault)
+}
+
+func writeEdgeVerificationFailure(e *httpx.Event, err error) {
+	if IsEdgeHopVerificationFault(err) {
+		writeEdgeHopFault(e, err)
+		return
+	}
+	slog.Warn("edge identity: signature verification failed", "error", err)
+	writeEdgeTrustFault(e, edgeAuthenticationUnverifiableCode, "invalid edge authentication")
+}
+
+// writeEdgeTrustFault rejects invalid credentials with a stable denial code.
 func writeEdgeTrustFault(e *httpx.Event, reasonCode, message string) {
 	if e == nil || e.Request == nil {
 		return
@@ -570,12 +583,14 @@ func writeEdgeTrustFault(e *httpx.Event, reasonCode, message string) {
 	})
 }
 
-// writeEdgeDecisionUnverifiable renders the fail-closed denial for a decision
-// envelope this origin cannot verify, in the canonical error envelope clients
-// already parse. It stays 401 — the request carried credentials this origin
-// refuses — while naming a cause that signing in again cannot fix, so clients
-// stop offering re-login as the remedy.
-func writeEdgeDecisionUnverifiable(e *httpx.Event) {
+// writeEdgeDecisionUnverifiable separates verifier faults from invalid signatures.
+func writeEdgeDecisionUnverifiable(e *httpx.Event, err error) {
+	if commonedgeauth.IsHopVerificationFault(err) {
+		writeEdgeHopFault(e, err)
+		return
+	}
+	slog.Warn("edge flags: decision envelope unverifiable", "error", err,
+		"reason_code", edgeDecisionUnverifiableReason, "path", e.Request.URL.Path)
 	_ = httpx.Error(e, http.StatusUnauthorized, ksapi.ErrCodeUnauthorized,
 		"Edge decision could not be verified", map[string]any{
 			"error_code":  edgeDecisionUnverifiableReason,
@@ -592,13 +607,12 @@ func writeEdgeDecisionUnverifiable(e *httpx.Event) {
 		})
 }
 
-// assertKnownEdgeFlagsKeyID refuses a decision whose key ID matches nothing
-// this origin is configured with, and reports it in those terms.
-func assertKnownEdgeFlagsKeyID(r *http.Request, keys commonedgeauth.FlagVerifyConfig) error {
-	presented := strings.TrimSpace(r.Header.Get(commonedgeauth.HeaderFlagsKeyID))
-	if presented == "" {
-		return nil
+// Keep key-divergence diagnostics without replacing the shared verifier's error.
+func describeEdgeFlagsError(r *http.Request, keys commonedgeauth.FlagVerifyConfig, err error) error {
+	if !errors.Is(err, commonedgeauth.ErrFlagUnknownKeyID) && !errors.Is(err, commonedgeauth.ErrDecisionUnknownKeyID) {
+		return err
 	}
+	presented := strings.TrimSpace(r.Header.Get(commonedgeauth.HeaderFlagsKeyID))
 	configured := make([]string, 0, 2)
 	if strings.TrimSpace(keys.PrimarySecret) != "" {
 		configured = append(configured, strings.TrimSpace(keys.PrimaryKeyID))
@@ -606,15 +620,10 @@ func assertKnownEdgeFlagsKeyID(r *http.Request, keys commonedgeauth.FlagVerifyCo
 	if strings.TrimSpace(keys.NextSecret) != "" {
 		configured = append(configured, strings.TrimSpace(keys.NextKeyID))
 	}
-	for _, id := range configured {
-		if id == presented {
-			return nil
-		}
-	}
 	held := "none"
 	if len(configured) > 0 {
 		held = strings.Join(configured, ",")
 	}
-	return fmt.Errorf("%s: edge signed with key id %q, this origin holds [%s]",
-		edgeFlagsKeyDivergenceReason, presented, held)
+	return fmt.Errorf("%w: %s: edge signed with key id %q, this origin holds [%s]",
+		err, edgeFlagsKeyDivergenceReason, presented, held)
 }

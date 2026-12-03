@@ -78,6 +78,21 @@ const (
 	maxPlannedHouseholdPeople = 50
 )
 
+// Dashboard surfaces name where the owner manages the homelab day to day
+// (D-2026-12-02-03). Tool-native keeps each app's own UI, self-hosted-homepage
+// deploys the IaC-managed Homepage start page on the node, and kombify-native
+// manages Household, Media and Monitoring through kombify Cloud. Only
+// kombify-native needs kombify Cloud; native app URLs stay reachable in all
+// three. An empty value is the backwards-compatible default for older clients.
+//
+// The intent records the choice only: projecting dashboard_surface onto the
+// Homepage #AppModuleV3 StackSpec follows once kombify-StackKits#4298 lands.
+const (
+	DashboardSurfaceToolNative         = "tool-native"
+	DashboardSurfaceSelfHostedHomepage = "self-hosted-homepage"
+	DashboardSurfaceKombifyNative      = "kombify-native"
+)
+
 // knownKitSlugs are the installable Architecture v2 kits.
 var knownKitSlugs = map[string]bool{
 	KitSlugBasement: true,
@@ -130,6 +145,16 @@ type WizardIntent struct {
 	UseCaseAccess map[string]UseCaseAccessIntent `json:"use_case_access,omitempty"`
 	// Backup records the owner's explicit backup choices for a new deployment.
 	Backup BackupIntent `json:"backup,omitempty"`
+	// DashboardSurface records where the owner manages the homelab day to
+	// day: tool-native, self-hosted-homepage or kombify-native. Empty keeps
+	// the recorded choice (or none for older clients).
+	DashboardSurface string `json:"dashboard_surface,omitempty"`
+	// WorkloadBootstrapLevels overrides the stack's setup depth for the
+	// workload of a selected use case (ADR-0055 §2-§3): clean, identity or
+	// tailored. A use case without an entry inherits install.bootstrapLevel.
+	// The projection writes workloads.<id>.bootstrapLevel; a bare install
+	// clamps every override to clean.
+	WorkloadBootstrapLevels map[string]string `json:"workload_bootstrap_levels,omitempty"`
 	// LayoutRecommendation accepts the recommended distribution the owner
 	// was shown. The run revalidates it against a fresh snapshot before it
 	// writes any node binding (owner decision D2).
@@ -351,6 +376,12 @@ func (intent WizardIntent) Validate() error {
 		return err
 	}
 	if err := intent.Household.validate(); err != nil {
+		return err
+	}
+	if !slices.Contains([]string{"", DashboardSurfaceToolNative, DashboardSurfaceSelfHostedHomepage, DashboardSurfaceKombifyNative}, intent.DashboardSurface) {
+		return fmt.Errorf("specv2: dashboard_surface must be %q, %q or %q", DashboardSurfaceToolNative, DashboardSurfaceSelfHostedHomepage, DashboardSurfaceKombifyNative)
+	}
+	if err := validateWorkloadBootstrapLevels(intent.WorkloadBootstrapLevels, intent.Goals); err != nil {
 		return err
 	}
 	if intent.Backup.Offsite && (intent.KitAssignment.Mode != KitAssignmentFound || intent.KitAssignment.KitSlug != KitSlugCloud) {

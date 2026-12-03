@@ -65,6 +65,7 @@ import {
   type AccessModeValue,
   type AudienceConfigKey,
   type CanonicalUseCaseGoalKey,
+  type DashboardSurface,
   type GoalConfigKey,
   type ManagedProviderID,
   type StackConfig,
@@ -658,6 +659,12 @@ export class CreationFrame {
     if (this.interacted) this.userEdited = true;
     this.config.network.accessMode = value;
     this.config.network.accessModeSelected = true;
+  };
+
+  setDashboardSurface = (value: DashboardSurface) => {
+    if (this.interacted) this.userEdited = true;
+    this.config.dashboardSurface = value;
+    this.config.dashboardSurfaceSelected = true;
   };
 
   setAudience = (audience: AudienceConfigKey, value: boolean) => {

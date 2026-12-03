@@ -82,7 +82,7 @@ func (custody PaperworkSignInCustody) run(ctx context.Context, timeout time.Dura
 	if err != nil {
 		return nil, errors.New("paperwork workspace is unavailable")
 	}
-	release, err := custody.Executor.releaseCache().ResolvePin(custody.Executor.pinPath)
+	release, err := custody.Executor.resolveInstalledRelease(ctx)
 	if err != nil {
 		return nil, errors.New("pinned StackKits release is unavailable")
 	}

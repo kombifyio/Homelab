@@ -4,7 +4,9 @@ import (
 	"context"
 	"crypto/hmac"
 	"crypto/sha256"
+	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"os"
@@ -12,6 +14,25 @@ import (
 	"strconv"
 	"strings"
 	"time"
+)
+
+// Decision verifier configuration and key-handoff faults retain their identity
+// through wrapping so origins can return a retryable service fault.
+var (
+	// ErrDecisionSecretMissing: origin has no decision verification key configured.
+	ErrDecisionSecretMissing = errors.New("edge_decision_secret_missing")
+	// ErrDecisionAudienceMissing: origin has no expected decision audience configured.
+	ErrDecisionAudienceMissing = errors.New("edge_decision_audience_missing")
+	// ErrDecisionRotationKeyIDConflict: active decision keys share the same ID.
+	ErrDecisionRotationKeyIDConflict = errors.New("edge_decision_rotation_key_id_conflict")
+	// ErrDecisionUnknownKeyID: the envelope's key ID has no active decision key.
+	ErrDecisionUnknownKeyID = errors.New("edge_decision_unknown_key_id")
+	// ErrFlagSecretMissing: origin has no flag verification key configured.
+	ErrFlagSecretMissing = errors.New("edge_flags_secret_missing")
+	// ErrFlagRotationKeyIDConflict: explicit active flag keys share the same ID.
+	ErrFlagRotationKeyIDConflict = errors.New("edge_flags_rotation_key_id_conflict")
+	// ErrFlagUnknownKeyID: the envelope's key ID has no active flag key.
+	ErrFlagUnknownKeyID = errors.New("edge_flags_unknown_key_id")
 )
 
 // Signed feature-flag / token-budget delivery headers.
@@ -529,7 +550,7 @@ func VerifyDecisionHeadersWithKeys(r *http.Request, cfg DecisionVerifyConfig) (F
 		return FlagSet{}, fmt.Errorf("edge_decision_request_missing")
 	}
 	if strings.TrimSpace(cfg.ExpectedAudience) == "" {
-		return FlagSet{}, fmt.Errorf("edge_decision_audience_missing")
+		return FlagSet{}, ErrDecisionAudienceMissing
 	}
 	keys, err := resolveDecisionVerificationKeys(cfg)
 	if err != nil {
@@ -539,8 +560,8 @@ func VerifyDecisionHeadersWithKeys(r *http.Request, cfg DecisionVerifyConfig) (F
 	if err != nil {
 		return FlagSet{}, err
 	}
-	if !verifyDecisionEnvelopeSignature(r.Method, envelope, keys) {
-		return FlagSet{}, fmt.Errorf("edge_decision_signature_invalid")
+	if err := verifyDecisionEnvelopeSignature(r.Method, envelope, keys); err != nil {
+		return FlagSet{}, err
 	}
 	window := cfg.SignatureWindow
 	if window <= 0 {
@@ -568,10 +589,10 @@ func resolveDecisionVerificationKeys(cfg DecisionVerifyConfig) (decisionVerifica
 		nextKeyID:     strings.TrimSpace(firstNonEmpty(cfg.NextKeyID, defaultEdgeNextKeyID)),
 	}
 	if keys.primarySecret == "" && keys.nextSecret == "" {
-		return decisionVerificationKeys{}, fmt.Errorf("edge_decision_secret_missing")
+		return decisionVerificationKeys{}, ErrDecisionSecretMissing
 	}
 	if keys.primarySecret != "" && keys.nextSecret != "" && keys.primaryKeyID == keys.nextKeyID {
-		return decisionVerificationKeys{}, fmt.Errorf("edge_decision_rotation_key_id_conflict")
+		return decisionVerificationKeys{}, ErrDecisionRotationKeyIDConflict
 	}
 	return keys, nil
 }
@@ -658,23 +679,30 @@ func decisionEnvelopeMissing(envelope decisionEnvelope) bool {
 	return false
 }
 
-func verifyDecisionEnvelopeSignature(method string, envelope decisionEnvelope, keys decisionVerificationKeys) bool {
+func verifyDecisionEnvelopeSignature(method string, envelope decisionEnvelope, keys decisionVerificationKeys) error {
 	payload := BuildDecisionSignaturePayload(
 		envelope.keyID, method, envelope.signedPath, envelope.audience, envelope.publicPrefix,
 		envelope.subjectID, envelope.tenantID, envelope.requestID, envelope.edgeKeyID,
 		envelope.timestamp, envelope.nonce, envelope.edgeSignature, envelope.flagsJSON, envelope.budgetsJSON,
 	)
 	presented := strings.TrimPrefix(envelope.signature, decisionSignatureVersionV2+"=")
+	signature, err := base64.RawURLEncoding.DecodeString(presented)
+	if err != nil || len(signature) != sha256.Size {
+		return fmt.Errorf("edge_decision_signature_invalid")
+	}
 	for _, candidate := range []struct{ keyID, secret string }{
 		{keys.primaryKeyID, keys.primarySecret},
 		{keys.nextKeyID, keys.nextSecret},
 	} {
-		if candidate.secret != "" && envelope.keyID == candidate.keyID &&
-			hmac.Equal([]byte(presented), []byte(signPayload(candidate.secret, payload))) {
-			return true
+		if candidate.secret == "" || envelope.keyID != candidate.keyID {
+			continue
 		}
+		if hmac.Equal([]byte(presented), []byte(signPayload(candidate.secret, payload))) {
+			return nil
+		}
+		return fmt.Errorf("edge_decision_signature_invalid")
 	}
-	return false
+	return ErrDecisionUnknownKeyID
 }
 
 func decodeVerifiedDecision(method string, envelope decisionEnvelope, window time.Duration) (FlagSet, error) {
@@ -804,9 +832,8 @@ func verifyFlagHeaders(r *http.Request, cfg FlagVerifyConfig, rejectDuplicateIDs
 
 	presented := strings.TrimPrefix(signature, edgeSignatureVersion+"=")
 	payload := flagsPayload(keyID, timestamp, flagsJSON, budgetsJSON)
-	verified := verifyFlagSignature(presented, payload, keyID, keys)
-	if !verified {
-		return FlagSet{}, fmt.Errorf("edge_flags_signature_invalid")
+	if err := verifyFlagSignature(presented, payload, keyID, keys); err != nil {
+		return FlagSet{}, err
 	}
 
 	fs := FlagSet{Flags: map[string]bool{}, Budgets: map[string]json.RawMessage{}}
@@ -830,24 +857,31 @@ func flagVerificationKeys(cfg FlagVerifyConfig, rejectDuplicateIDs bool) ([]flag
 	primaryKeyID := strings.TrimSpace(firstNonEmpty(cfg.PrimaryKeyID, defaultEdgeKeyID))
 	nextKeyID := strings.TrimSpace(firstNonEmpty(cfg.NextKeyID, defaultEdgeNextKeyID))
 	if rejectDuplicateIDs && primary != "" && next != "" && primaryKeyID == nextKeyID {
-		return nil, fmt.Errorf("edge_flags_rotation_key_id_conflict")
+		return nil, ErrFlagRotationKeyIDConflict
 	}
 	if primary == "" && next == "" {
-		return nil, fmt.Errorf("edge_flags_secret_missing")
+		return nil, ErrFlagSecretMissing
 	}
 	return []flagSigningKey{{primaryKeyID, primary}, {nextKeyID, next}}, nil
 }
 
-func verifyFlagSignature(presented, payload, keyID string, keys []flagSigningKey) bool {
-	verified := false
+func verifyFlagSignature(presented, payload, keyID string, keys []flagSigningKey) error {
+	signature, err := base64.RawURLEncoding.DecodeString(presented)
+	if err != nil || len(signature) != sha256.Size {
+		return fmt.Errorf("edge_flags_signature_invalid")
+	}
+	matchedKey := false
 	for _, candidate := range keys {
 		if candidate.secret == "" || keyID != candidate.keyID {
 			continue
 		}
+		matchedKey = true
 		if hmac.Equal([]byte(presented), []byte(signPayload(candidate.secret, payload))) {
-			verified = true
-			break
+			return nil
 		}
 	}
-	return verified
+	if !matchedKey {
+		return ErrFlagUnknownKeyID
+	}
+	return fmt.Errorf("edge_flags_signature_invalid")
 }

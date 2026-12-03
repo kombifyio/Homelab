@@ -19,27 +19,30 @@ internal sealed partial class ClientWindow
     private const string SessionCookie = "homelab_session";
     private const string OriginCookie = "homelab_session_origin";
 
-    private Task BeginCloudProductLoginAsync() => RunProductLoginAsync(silent: false, CancellationToken.None);
+    private Task BeginCloudProductLoginAsync() => RunProductLoginAsync(CancellationToken.None);
 
     /// <summary>
-    /// One product login through the system browser. Interactive (the person asked) or silent
-    /// (device sign-in §4, <c>prompt=none</c>, at most 60 s, never replacing an attempt that
-    /// is already running). Returns the account of the session it imported, or null; on any
-    /// failure the window shows the ordinary signed-out page, never a sign-in error.
+    /// One product sign-in. Without <paramref name="expectedSubject"/> it is the person's own login through
+    /// the system browser. With it, it is the device sign-in of the account the shared state names
+    /// (desktop-device-sign-in.v2.md §6.2): the device key proves itself to this product's server, which
+    /// exchanges the proof and answers with the product session; no browser, port or prompt. It runs at most
+    /// 60 s and never replaces an attempt that is already running. Returns the account of the session it
+    /// imported, or null; on any failure the window shows the ordinary signed-out page, never a sign-in error.
     /// </summary>
-    private async Task<DeviceSignInAccount?> RunProductLoginAsync(bool silent, CancellationToken limit,
+    private async Task<DeviceSignInAccount?> RunProductLoginAsync(CancellationToken limit,
         string? expectedSubject = null)
     {
-        if (silent && _cloudProductLoginCancellation is not null) return null;
+        var deviceSignIn = expectedSubject is not null;
+        if (deviceSignIn && _cloudProductLoginCancellation is not null) return null;
         _cloudProductLoginCancellation?.Cancel();
         var attempt = CancellationTokenSource.CreateLinkedTokenSource(limit);
-        attempt.CancelAfter(silent ? DeviceSignInFollower.SilentAttemptLimit : TimeSpan.FromMinutes(5));
+        attempt.CancelAfter(deviceSignIn ? DeviceSignInFollower.SilentAttemptLimit : TimeSpan.FromMinutes(5));
         _cloudProductLoginCancellation = attempt;
         await _cloudProductLoginGate.WaitAsync();
         try
         {
             if (!ReferenceEquals(_cloudProductLoginCancellation, attempt)) return null;
-            return await RunCloudProductLoginAsync(attempt, silent, expectedSubject);
+            return await RunCloudProductLoginAsync(attempt, expectedSubject);
         }
         finally
         {
@@ -50,78 +53,31 @@ internal sealed partial class ClientWindow
         }
     }
 
-    private async Task<DeviceSignInAccount?> RunCloudProductLoginAsync(CancellationTokenSource attempt, bool silent,
+    /// <summary>The product session as a login hands it over: the cookie lines and the identity they carry.</summary>
+    private sealed record ProductTransfer(IReadOnlyList<string> SetCookies, string Subject, string Tenant);
+
+    private async Task<DeviceSignInAccount?> RunCloudProductLoginAsync(CancellationTokenSource attempt,
         string? expectedSubject)
     {
         var token = attempt.Token;
-        TcpListener? listener = null;
+        var deviceSignIn = expectedSubject is not null;
         var importing = false;
         try
         {
-            for (var port = 63690; port <= 63694; port++)
-            {
-                try
-                {
-                    listener = new TcpListener(IPAddress.Loopback, port);
-                    listener.Start(4);
-                    break;
-                }
-                catch (SocketException)
-                {
-                    listener?.Stop();
-                    listener = null;
-                }
-            }
-            if (listener is null)
-                throw new InvalidOperationException("No approved loopback login port is available.");
-
-            var verifier = Base64Url(RandomNumberGenerator.GetBytes(32));
-            var challenge = Base64Url(SHA256.HashData(Encoding.ASCII.GetBytes(verifier)));
-            // The program's own loopback address and attempt state (StackKits #3407): the server's
-            // handoff, a refusal included, returns there with exactly this state. No relay takes part.
-            var callbackPort = ((IPEndPoint)listener.LocalEndpoint).Port;
-            var state = DeviceSignInSilentRoute.State(DeviceSignInSilentRoute.HomelabWindows, callbackPort);
-            var startBody = new Dictionary<string, object>
-            {
-                ["verifier_challenge"] = challenge,
-                ["redirect_uri"] = DeviceSignInSilentRoute.LoopbackUri(callbackPort),
-                ["state"] = state,
-            };
-            if (silent) startBody["prompt"] = "none";
-            using var startContent = JsonContent(startBody);
-            using var start = await _cloudProductHttpClient.PostAsync(new Uri(ProductOrigin, "/api/v2/auth/native/start"), startContent, token);
-            if (!start.IsSuccessStatusCode)
-                throw new InvalidOperationException("Homelab Runtime could not start this browser login.");
-            using var startJSON = JsonDocument.Parse(await start.Content.ReadAsStringAsync(token));
-            var loginURL = startJSON.RootElement.GetProperty("login_url").GetString() ?? "";
-            if (!Uri.TryCreate(loginURL, UriKind.Absolute, out var loginUri)
-                || !ClientAuthority.SameOrigin(loginUri, ProductOrigin)
-                || loginUri.AbsolutePath != "/api/v2/auth/login")
-                throw new InvalidOperationException("Homelab Runtime returned an invalid browser login URL.");
-
-            if (!silent)
-                NavigateHtml(RenderProgress(CloudLoginText.Get("WaitingTitle"), BrowserAgainHtml(loginURL)));
-            OpenInBrowser(loginURL);
-            var ticket = await AwaitProductCallbackAsync(listener, state, silent, token)
-                ?? throw new InvalidOperationException("The silent login was refused.");
-            using var redeemContent = JsonContent(new { ticket, verifier, state });
-            using var redeem = await _cloudProductHttpClient.PostAsync(new Uri(ProductOrigin, "/api/v2/auth/native/redeem"), redeemContent, token);
-            if (!redeem.IsSuccessStatusCode)
-                throw new InvalidOperationException("The browser login could not be transferred to this client.");
-            using var identityJSON = JsonDocument.Parse(await redeem.Content.ReadAsStringAsync(token));
-            var subject = identityJSON.RootElement.GetProperty("subject").GetString() ?? "";
-            var tenant = identityJSON.RootElement.GetProperty("tenantId").GetString() ?? "";
-            if (subject.Length == 0 || tenant.Length == 0)
-                throw new InvalidOperationException("The transferred login has no product identity.");
-            var cookies = ParseProductCookies(redeem);
+            var transfer = deviceSignIn
+                ? await DeviceSignInTransferAsync(expectedSubject!, token)
+                : await BrowserLoginTransferAsync(token);
+            var subject = transfer.Subject;
+            var tenant = transfer.Tenant;
+            var cookies = ParseProductCookies(transfer.SetCookies);
             var email = await VerifyProductIdentityAsync(cookies, subject, tenant, token);
             var account = DeviceSignInAccount.FromIdToken(DeviceSignIn.KombifyIssuer, subject, email, null);
-            if (silent && expectedSubject is not null && account.Subject != expectedSubject)
+            if (deviceSignIn && account.Subject != expectedSubject)
             {
-                // Another account than the device's (§4): nothing of it is imported or shown.
+                // Another account than the device's (§6.2): nothing of it is imported or shown.
                 // The product session is a stateless cookie this client never stored, so there is
                 // no refresh token of its own to revoke.
-                throw new InvalidOperationException("The silent login returned another account.");
+                throw new InvalidOperationException("The device sign-in returned another account.");
             }
 
             // One WebView profile holds one account's product data. Another account first ends
@@ -147,7 +103,7 @@ internal sealed partial class ClientWindow
             token.ThrowIfCancellationRequested();
             SaveDeviceAccount(account);
             _webView.CoreWebView2.Navigate(new Uri(ProductOrigin, "/dashboard").ToString());
-            if (!silent && _deviceSignIn is { } follower)
+            if (!deviceSignIn && _deviceSignIn is { } follower)
                 _ = follower.SignedInInteractivelyAsync(account);
             return account;
         }
@@ -164,6 +120,93 @@ internal sealed partial class ClientWindow
             }
             return null;
         }
+    }
+
+    /// <summary>
+    /// The device sign-in (v2 §6.2): the device key of this OS user proves itself to this product's server,
+    /// which forwards the proof to the Gateway, exchanges the assertion at Auth0 and answers with the product
+    /// session. Needs the device record the shared state names for <paramref name="expectedSubject"/>; without
+    /// one (or a key) the device has nothing to prove and this refuses, so that the window shows its ordinary
+    /// signed-out page. A definite refusal never prompts here: the person's own sign-in control is the one ask.
+    /// </summary>
+    private async Task<ProductTransfer> DeviceSignInTransferAsync(string expectedSubject, CancellationToken token)
+    {
+        var state = await Task.Run(DeviceSignIn.Read, token);
+        if (state.Kind != DeviceSignInKind.SignedIn || state.Subject != expectedSubject || state.DeviceId.Length == 0)
+            throw new InvalidOperationException("This device has no sign-in record for the account.");
+        using var key = await Task.Run(DeviceKey.Open, token)
+            ?? throw new InvalidOperationException("This device has no device key.");
+        var transfer = await DeviceSignInExchange.ExchangeAsync(_cloudProductHttpClient,
+            new Uri(ProductOrigin, "/api/v2/auth/device/sign-in"), state.DeviceId, key, token);
+        using var identity = JsonDocument.Parse(transfer.Body);
+        var subject = identity.RootElement.GetProperty("subject").GetString() ?? "";
+        var tenant = identity.RootElement.GetProperty("tenantId").GetString() ?? "";
+        if (subject.Length == 0 || tenant.Length == 0)
+            throw new InvalidOperationException("The device sign-in has no product identity.");
+        return new ProductTransfer(transfer.SetCookies, subject, tenant);
+    }
+
+    /// <summary>The person's own login through the system browser and the product server's native handoff.</summary>
+    private async Task<ProductTransfer> BrowserLoginTransferAsync(CancellationToken token)
+    {
+        TcpListener? listener = null;
+        try
+        {
+            for (var port = 63690; port <= 63694; port++)
+            {
+                try
+                {
+                    listener = new TcpListener(IPAddress.Loopback, port);
+                    listener.Start(4);
+                    break;
+                }
+                catch (SocketException)
+                {
+                    listener?.Stop();
+                    listener = null;
+                }
+            }
+            if (listener is null)
+                throw new InvalidOperationException("No approved loopback login port is available.");
+
+            var verifier = Base64Url(RandomNumberGenerator.GetBytes(32));
+            var challenge = Base64Url(SHA256.HashData(Encoding.ASCII.GetBytes(verifier)));
+            // The program's own loopback address and attempt state (StackKits #3407): the server's
+            // handoff returns there with exactly this state. No relay takes part.
+            var callbackPort = ((IPEndPoint)listener.LocalEndpoint).Port;
+            var state = DeviceSignInSilentRoute.State(DeviceSignInSilentRoute.HomelabWindows, callbackPort);
+            using var startContent = JsonContent(new Dictionary<string, object>
+            {
+                ["verifier_challenge"] = challenge,
+                ["redirect_uri"] = DeviceSignInSilentRoute.LoopbackUri(callbackPort),
+                ["state"] = state,
+            });
+            using var start = await _cloudProductHttpClient.PostAsync(new Uri(ProductOrigin, "/api/v2/auth/native/start"), startContent, token);
+            if (!start.IsSuccessStatusCode)
+                throw new InvalidOperationException("Homelab Runtime could not start this browser login.");
+            using var startJSON = JsonDocument.Parse(await start.Content.ReadAsStringAsync(token));
+            var loginURL = startJSON.RootElement.GetProperty("login_url").GetString() ?? "";
+            if (!Uri.TryCreate(loginURL, UriKind.Absolute, out var loginUri)
+                || !ClientAuthority.SameOrigin(loginUri, ProductOrigin)
+                || loginUri.AbsolutePath != "/api/v2/auth/login")
+                throw new InvalidOperationException("Homelab Runtime returned an invalid browser login URL.");
+
+            NavigateHtml(RenderProgress(CloudLoginText.Get("WaitingTitle"), BrowserAgainHtml(loginURL)));
+            OpenInBrowser(loginURL);
+            var ticket = await AwaitProductCallbackAsync(listener, state, token)
+                ?? throw new InvalidOperationException("The browser login was refused.");
+            using var redeemContent = JsonContent(new { ticket, verifier, state });
+            using var redeem = await _cloudProductHttpClient.PostAsync(new Uri(ProductOrigin, "/api/v2/auth/native/redeem"), redeemContent, token);
+            if (!redeem.IsSuccessStatusCode)
+                throw new InvalidOperationException("The browser login could not be transferred to this client.");
+            using var identityJSON = JsonDocument.Parse(await redeem.Content.ReadAsStringAsync(token));
+            var subject = identityJSON.RootElement.GetProperty("subject").GetString() ?? "";
+            var tenant = identityJSON.RootElement.GetProperty("tenantId").GetString() ?? "";
+            if (subject.Length == 0 || tenant.Length == 0)
+                throw new InvalidOperationException("The transferred login has no product identity.");
+            var cookies = redeem.Headers.TryGetValues("Set-Cookie", out var lines) ? lines.ToArray() : [];
+            return new ProductTransfer(cookies, subject, tenant);
+        }
         finally
         {
             listener?.Stop();
@@ -175,12 +218,10 @@ internal sealed partial class ClientWindow
 
     /// <summary>
     /// Waits for the browser's return on the loopback port: the ticket, or null when the
-    /// product server reports a refused silent attempt (<c>error</c> with this attempt's state).
-    /// A silent attempt's landing page shows only the program's name and closes itself where
-    /// the browser allows.
+    /// product server reports a refused attempt (<c>error</c> with this attempt's state).
     /// </summary>
     private static async Task<string?> AwaitProductCallbackAsync(TcpListener listener, string expectedState,
-        bool silent, CancellationToken token)
+        CancellationToken token)
     {
         while (true)
         {
@@ -216,19 +257,8 @@ internal sealed partial class ClientWindow
             var ticket = callback?.Ticket;
             var refused = callback is { Ticket: null, Error: not null };
             var success = ticket is { Length: 43 };
-            string contentType, body;
-            if (silent && (success || refused))
-            {
-                contentType = "text/html; charset=utf-8";
-                body = "<!doctype html><meta charset=\"utf-8\"><title>Homelab Runtime</title>"
-                    + "<body style=\"font:16px system-ui;margin:48px;color:#1b1d21;background:#f7f9fc\">"
-                    + "<p>Homelab Runtime</p><script>setTimeout(() => window.close(), 300)</script></body>";
-            }
-            else
-            {
-                contentType = "text/plain; charset=utf-8";
-                body = CloudLoginText.Get(success ? "CallbackSuccess" : "CallbackFailure");
-            }
+            const string contentType = "text/plain; charset=utf-8";
+            var body = CloudLoginText.Get(success ? "CallbackSuccess" : "CallbackFailure");
             var status = success || refused ? "200 OK" : "400 Bad Request";
             var bytes = Encoding.UTF8.GetBytes($"HTTP/1.1 {status}\r\nContent-Type: {contentType}\r\nCache-Control: no-store\r\nReferrer-Policy: no-referrer\r\nContent-Length: {Encoding.UTF8.GetByteCount(body)}\r\nConnection: close\r\n\r\n{body}");
             await stream.WriteAsync(bytes, token);
@@ -239,9 +269,9 @@ internal sealed partial class ClientWindow
 
     private sealed record ProductCookie(string Name, string Value, int MaxAge);
 
-    private static IReadOnlyDictionary<string, ProductCookie> ParseProductCookies(HttpResponseMessage response)
+    private static IReadOnlyDictionary<string, ProductCookie> ParseProductCookies(IReadOnlyList<string> values)
     {
-        if (!response.Headers.TryGetValues("Set-Cookie", out var values))
+        if (values.Count == 0)
             throw new InvalidOperationException("The product session cookies are missing.");
         var cookies = new Dictionary<string, ProductCookie>(StringComparer.Ordinal);
         var headerCount = 0;

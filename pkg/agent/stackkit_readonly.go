@@ -10,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/kombifyio/homelab/internal/stackkitrelease"
 	"github.com/kombifyio/homelab/pkg/secrets"
 )
 
@@ -52,7 +53,12 @@ func (executor *StackKitExecutor) RunReadOnly(ctx context.Context, run ReadOnlyR
 		return ReadOnlyResult{}, ErrStackKitRuntimeUnavailable
 	}
 	executor.mu.RLock()
-	defer executor.mu.RUnlock()
+	muReadLocked := true
+	defer func() {
+		if muReadLocked {
+			executor.mu.RUnlock()
+		}
+	}()
 	timeout := run.Timeout
 	if timeout <= 0 {
 		timeout = time.Minute
@@ -63,8 +69,28 @@ func (executor *StackKitExecutor) RunReadOnly(ctx context.Context, run ReadOnlyR
 	if err != nil {
 		return ReadOnlyResult{}, err
 	}
-	defer unlock()
+	defer func() {
+		if unlock != nil {
+			unlock()
+		}
+	}()
 	release, err := executor.releaseCache().ResolvePin(executor.pinPath)
+	if errors.Is(err, stackkitrelease.ErrPreRenamePublicPin) {
+		unlock()
+		unlock = nil
+		muReadLocked = false
+		executor.mu.RUnlock()
+		if _, migErr := executor.resolveInstalledRelease(runCtx); migErr != nil {
+			return ReadOnlyResult{}, fmt.Errorf("%w: %v", ErrStackKitRuntimeUnavailable, migErr)
+		}
+		executor.mu.RLock()
+		muReadLocked = true
+		unlock, err = executor.lockRuntime(runCtx, false)
+		if err != nil {
+			return ReadOnlyResult{}, err
+		}
+		release, err = executor.releaseCache().ResolvePin(executor.pinPath)
+	}
 	if err != nil {
 		return ReadOnlyResult{}, fmt.Errorf("%w: %v", ErrStackKitRuntimeUnavailable, err)
 	}

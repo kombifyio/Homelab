@@ -687,7 +687,8 @@ func registrySweeperDemotionPatch(event ServerEvent, patch ServerRuntime) bool {
 func validateGuardObservationPayload(patch ServerRuntime, inventory *ServerInventoryEvent) error {
 	allowedMetadata := map[string]bool{
 		"agent_version": true, "authority": true, "domain": true, "endpoints": true,
-		serverEventHostKey: true, "inventory_observed_at": true, "inventory_source": true,
+		serverEventHostKey: true, "guard_inventory_material_digest": true,
+		"inventory_observed_at": true, "inventory_source": true,
 		"observed_host_state": true, "runtime_agent_id": true, "runtime_convergence": true,
 		// The two provenance halves of the service model. Both are measured by
 		// the Guard on the host, so they belong to observation authority: they

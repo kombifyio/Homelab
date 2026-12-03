@@ -2119,7 +2119,7 @@
       devicesState = { state: "loading" };
     }
     const [people, devices] = await Promise.all([
-      loadPeople(ids, ownerName),
+      loadPeople(ids, ownerName, homelab?.homelab?.identity_authority),
       loadDevices(),
     ]);
     peopleState = people;

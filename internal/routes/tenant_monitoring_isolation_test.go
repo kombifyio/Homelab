@@ -2,9 +2,11 @@ package routes
 
 import (
 	"context"
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -139,5 +141,305 @@ func TestHostedMonitoringSummaryDoesNotDisclosePlatformSeriesCount(t *testing.T)
 	t.Cleanup(func() { tenantguard.Configure(false) })
 	if got := handlers.monitoringSummary(context.Background()).SeriesCount; got != 0 {
 		t.Fatalf("hosted summary series count = %d, want it withheld", got)
+	}
+}
+
+type recordingAlertNotifier struct {
+	mu     sync.Mutex
+	alerts []monitoring.Alert
+}
+
+func (n *recordingAlertNotifier) Name() string { return "recording" }
+
+func (n *recordingAlertNotifier) Notify(_ context.Context, alert monitoring.Alert) error {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	n.alerts = append(n.alerts, alert)
+	return nil
+}
+
+func (n *recordingAlertNotifier) snapshot() []monitoring.Alert {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	out := make([]monitoring.Alert, len(n.alerts))
+	copy(out, n.alerts)
+	return out
+}
+
+type memoryAlertStateStore struct {
+	mu     sync.Mutex
+	states map[monitoring.AlertStateKey]monitoring.AlertState
+}
+
+func newMemoryAlertStateStore() *memoryAlertStateStore {
+	return &memoryAlertStateStore{states: make(map[monitoring.AlertStateKey]monitoring.AlertState)}
+}
+
+func (s *memoryAlertStateStore) ListKnownTenants(_ context.Context) ([]string, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	seen := make(map[string]bool)
+	var out []string
+	for key := range s.states {
+		if key.TenantID != "" && !seen[key.TenantID] {
+			seen[key.TenantID] = true
+			out = append(out, key.TenantID)
+		}
+	}
+	return out, nil
+}
+
+func (s *memoryAlertStateStore) LoadActiveStatesForTenant(_ context.Context, tenantID string) ([]monitoring.AlertState, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	var out []monitoring.AlertState
+	for key, state := range s.states {
+		if key.TenantID == tenantID && state.Active {
+			out = append(out, state)
+		}
+	}
+	return out, nil
+}
+
+func (s *memoryAlertStateStore) UpsertState(_ context.Context, state monitoring.AlertState) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	key := monitoring.AlertStateKey{
+		TenantID: state.TenantID,
+		ServerID: state.ServerID,
+		RuleName: state.Rule.Name,
+	}
+	s.states[key] = state
+	return nil
+}
+
+// Multi-tenant, multi-server alerts for one rule must track independently per
+// (tenant_id, server_id, rule_name), persist across restarts without re-firing,
+// propagate PromQL labels, and remain strictly tenant-isolated on HTTP reads.
+func TestHostedAlertsPersistPerTenantAndServerAcrossRestart(t *testing.T) {
+	tenantguard.Configure(true)
+	t.Cleanup(func() { tenantguard.Configure(false) })
+
+	tsdb, err := monitoring.NewMonitorTSDB(monitoring.TSDBConfig{DataDir: t.TempDir()})
+	if err != nil {
+		t.Fatalf("open monitoring TSDB: %v", err)
+	}
+	t.Cleanup(func() { _ = tsdb.Close() })
+
+	now := time.Now()
+	if err := tsdb.Write([]monitoring.MetricSample{
+		{
+			Name: "cpu_usage", Value: 95, Timestamp: now,
+			Labels: map[string]string{"tenant_id": "tenant-1", "server_id": "srv-1a", "hostname": "alpha"},
+		},
+		{
+			Name: "cpu_usage", Value: 98, Timestamp: now,
+			Labels: map[string]string{"tenant_id": "tenant-1", "server_id": "srv-1b", "hostname": "beta"},
+		},
+		{
+			Name: "cpu_usage", Value: 99, Timestamp: now,
+			Labels: map[string]string{"tenant_id": "tenant-2", "server_id": "srv-2a", "hostname": "secret-gamma"},
+		},
+	}); err != nil {
+		t.Fatalf("seed TSDB: %v", err)
+	}
+
+	rules := []monitoring.AlertRule{{
+		Name:     "HighCPU",
+		Expr:     `cpu_usage > 90`,
+		Severity: "critical",
+		Message:  "CPU above 90%",
+	}}
+	store := newMemoryAlertStateStore()
+	firstNotifier := &recordingAlertNotifier{}
+	firstEngine := monitoring.NewAlertEngine(tsdb, firstNotifier, rules, monitoring.AlertEngineConfig{
+		Interval: 5 * time.Millisecond,
+		Store:    store,
+	})
+
+	ctx1, stop1 := context.WithCancel(context.Background())
+	go firstEngine.Run(ctx1)
+	deadline := time.Now().Add(10 * time.Second)
+	for len(firstNotifier.snapshot()) < 3 {
+		if time.Now().After(deadline) {
+			stop1()
+			t.Fatalf("expected 3 scoped alert notifications, got %d", len(firstNotifier.snapshot()))
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	stop1()
+
+	// Verify PromQL labels propagated to every fired alert.
+	seenServers := map[string]string{}
+	for _, fired := range firstNotifier.snapshot() {
+		seenServers[fired.Labels["server_id"]] = fired.Labels["tenant_id"]
+	}
+	if seenServers["srv-1a"] != "tenant-1" || seenServers["srv-1b"] != "tenant-1" || seenServers["srv-2a"] != "tenant-2" {
+		t.Fatalf("unexpected fired alert scopes: %+v", seenServers)
+	}
+
+	// Simulate process restart with a fresh AlertEngine backed by the same store.
+	secondNotifier := &recordingAlertNotifier{}
+	restartedEngine := monitoring.NewAlertEngine(tsdb, secondNotifier, rules, monitoring.AlertEngineConfig{
+		Interval: 5 * time.Millisecond,
+		Store:    store,
+	})
+
+	// Even before the next tick runs, tenant-scoped route hydrates only its own persisted alerts.
+	router := httpx.NewRouter()
+	RegisterAlertRoutes(router, restartedEngine)
+	tenantOne := &identity.Identity{UserID: "auth0|owner-1", OrgID: "tenant-1"}
+	rec := hostedCall(router, http.MethodGet, "/api/v1/monitor/alerts", tenantOne)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("GET /api/v1/monitor/alerts = %d %s", rec.Code, rec.Body.String())
+	}
+	body := rec.Body.String()
+	if strings.Contains(body, "srv-2a") || strings.Contains(body, "secret-gamma") {
+		t.Fatalf("tenant-1 saw tenant-2 persisted alert: %s", body)
+	}
+	var envelope struct {
+		Data []monitoring.AlertState `json:"data"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &envelope); err != nil {
+		t.Fatalf("decode alert response: %v", err)
+	}
+	if len(envelope.Data) != 2 {
+		t.Fatalf("tenant-1 persisted alerts = %d, want 2 (%s)", len(envelope.Data), body)
+	}
+
+	// Running the restarted engine against the same still-firing TSDB must NOT re-fire.
+	ctx2, stop2 := context.WithCancel(context.Background())
+	go restartedEngine.Run(ctx2)
+	time.Sleep(30 * time.Millisecond)
+	stop2()
+	if got := len(secondNotifier.snapshot()); got != 0 {
+		t.Fatalf("restarted engine re-fired %d already-fired alerts, want 0", got)
+	}
+}
+
+// When an alert fired before a restart and the condition cleared while the
+// process was down, startup hydration must resolve it with its persisted
+// PromQL labels so it does not stay stuck active or silence a future fire.
+func TestHostedAlertsResolveAfterRestartWhenMetricCleared(t *testing.T) {
+	tenantguard.Configure(true)
+	t.Cleanup(func() { tenantguard.Configure(false) })
+
+	firedAt := time.Now().UTC().Add(-2 * time.Minute)
+	store := newMemoryAlertStateStore()
+	_ = store.UpsertState(context.Background(), monitoring.AlertState{
+		TenantID:    "tenant-1",
+		ServerID:    "srv-1a",
+		Rule:        monitoring.AlertRule{Name: "HighCPU", Severity: "critical", Message: "CPU above 90%"},
+		Labels:      map[string]string{"tenant_id": "tenant-1", "server_id": "srv-1a", "agent_id": "agent-1a"},
+		Active:      true,
+		Value:       96,
+		ActiveSince: &firedAt,
+		FiredAt:     &firedAt,
+		LastEval:    firedAt,
+	})
+
+	// Empty TSDB simulates the condition having cleared while the process was down.
+	emptyTSDB, err := monitoring.NewMonitorTSDB(monitoring.TSDBConfig{DataDir: t.TempDir()})
+	if err != nil {
+		t.Fatalf("open monitoring TSDB: %v", err)
+	}
+	t.Cleanup(func() { _ = emptyTSDB.Close() })
+
+	notifier := &recordingAlertNotifier{}
+	engine := monitoring.NewAlertEngine(emptyTSDB, notifier, []monitoring.AlertRule{{
+		Name:     "HighCPU",
+		Expr:     `cpu_usage > 90`,
+		Severity: "critical",
+		Message:  "CPU above 90%",
+	}}, monitoring.AlertEngineConfig{
+		Interval: 5 * time.Millisecond,
+		Store:    store,
+	})
+
+	ctx, stop := context.WithCancel(context.Background())
+	go engine.Run(ctx)
+	deadline := time.Now().Add(5 * time.Second)
+	for len(notifier.snapshot()) < 1 {
+		if time.Now().After(deadline) {
+			stop()
+			t.Fatal("restarted engine never resolved persisted alert after metric cleared")
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	stop()
+
+	resolved := notifier.snapshot()[0]
+	if resolved.ResolvedAt == nil || resolved.Severity != "resolved" {
+		t.Fatalf("expected resolved alert, got %+v", resolved)
+	}
+	if resolved.Labels["tenant_id"] != "tenant-1" || resolved.Labels["server_id"] != "srv-1a" || resolved.Labels["agent_id"] != "agent-1a" {
+		t.Fatalf("resolved alert lost persisted labels: %+v", resolved.Labels)
+	}
+	remaining, err := store.LoadActiveStatesForTenant(context.Background(), "tenant-1")
+	if err != nil {
+		t.Fatalf("load remaining active states: %v", err)
+	}
+	if len(remaining) != 0 {
+		t.Fatalf("persisted active states after resolve = %d, want 0", len(remaining))
+	}
+}
+
+// Two tenants can legitimately share a common hostname such as "pve". In hosted
+// mode, stack operations alert matching must scope by tenant first so a shared
+// hostname can never expose another tenant's firing alert.
+func TestHostedStackOperationsAlertsNeverLeakAcrossSharedHostname(t *testing.T) {
+	tenantguard.Configure(true)
+	t.Cleanup(func() { tenantguard.Configure(false) })
+
+	tsdb, err := monitoring.NewMonitorTSDB(monitoring.TSDBConfig{DataDir: t.TempDir()})
+	if err != nil {
+		t.Fatalf("open monitoring TSDB: %v", err)
+	}
+	t.Cleanup(func() { _ = tsdb.Close() })
+
+	if err := tsdb.Write([]monitoring.MetricSample{{
+		Name: "cpu_usage", Value: 97, Timestamp: time.Now(),
+		Labels: map[string]string{"tenant_id": "tenant-2", "hostname": "pve"},
+	}}); err != nil {
+		t.Fatalf("seed TSDB: %v", err)
+	}
+
+	engine := monitoring.NewAlertEngine(tsdb, nil, []monitoring.AlertRule{{
+		Name:     "HighCPU",
+		Expr:     `cpu_usage > 90`,
+		Severity: "critical",
+		Message:  "CPU above 90%",
+	}}, monitoring.AlertEngineConfig{Interval: 5 * time.Millisecond})
+
+	ctx, stop := context.WithCancel(context.Background())
+	t.Cleanup(stop)
+	go engine.Run(ctx)
+	deadline := time.Now().Add(5 * time.Second)
+	for len(engine.ActiveAlerts()) < 1 {
+		if time.Now().After(deadline) {
+			t.Fatal("alert engine never fired tenant-2 sample")
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+
+	handlers := stackOperationsRouteHandlers{alerts: engine}
+	tenantOneServers := []stackOperationServer{{
+		ID:         "srv-1",
+		Hostname:   "pve",
+		Assignment: "stack",
+	}}
+	alerts, unscoped := handlers.operationAlerts(context.Background(), "tenant-1", "stack-1", tenantOneServers)
+	if len(alerts) != 0 || unscoped != 0 {
+		t.Fatalf("tenant-1 operationAlerts leaked tenant-2 shared-hostname alert: alerts=%+v unscoped=%d", alerts, unscoped)
+	}
+
+	tenantTwoServers := []stackOperationServer{{
+		ID:         "srv-2",
+		Hostname:   "pve",
+		Assignment: "stack",
+	}}
+	ownAlerts, _ := handlers.operationAlerts(context.Background(), "tenant-2", "stack-2", tenantTwoServers)
+	if len(ownAlerts) != 1 || ownAlerts[0].Name != "HighCPU" {
+		t.Fatalf("tenant-2 operationAlerts = %+v, want 1 own HighCPU alert", ownAlerts)
 	}
 }

@@ -47,9 +47,12 @@ func (h crudRouteHandlers) updateStackIdentityConditional(e *httpx.Event) error 
 	}
 	var request stackIdentityView
 	if err := json.Unmarshal(raw, &request); err != nil {
+		if invalidStackIdentityV2(err) {
+			return stackIdentityV2Invalid(e, err)
+		}
 		return httpx.BadRequest(e, "Invalid Stack Identity JSON")
 	}
-	name, err := controlplane.NormalizeStackIdentityName(request.Name)
+	name, err := controlplane.NormalizeStackIdentityName(stackIdentityRequestName(request))
 	if err != nil {
 		return httpx.Error(e, http.StatusBadRequest, ksapi.ErrCodeValidation,
 			"Stack Identity name must be between 1 and 30 characters",

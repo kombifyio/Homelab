@@ -50,3 +50,25 @@ func TestUseCaseAccessSurvivesGoalCaseNormalization(t *testing.T) {
 		t.Fatalf("explicit withdrawal remained blocked: %v", err)
 	}
 }
+
+// The dashboard surface is a closed choice; an empty value stays valid so
+// older clients that never send it keep working.
+func TestIntentDashboardSurfaceIsClosed(t *testing.T) {
+	for _, surface := range []string{"", DashboardSurfaceToolNative, DashboardSurfaceSelfHostedHomepage, DashboardSurfaceKombifyNative} {
+		intent := foundIntent("ok", "photos")
+		intent.DashboardSurface = surface
+		if err := intent.Validate(); err != nil {
+			t.Fatalf("dashboard_surface %q must validate: %v", surface, err)
+		}
+	}
+	intent := foundIntent("ok", "photos")
+	intent.DashboardSurface = "grafana"
+	if err := intent.Validate(); err == nil {
+		t.Fatal("an unknown dashboard_surface must be rejected")
+	}
+	intent.DashboardSurface = " Kombify-Native "
+	normalized, _ := NormalizeCreationIntent(intent)
+	if normalized.DashboardSurface != DashboardSurfaceKombifyNative || normalized.Validate() != nil {
+		t.Fatalf("normalization must canonicalize the surface, got %q", normalized.DashboardSurface)
+	}
+}

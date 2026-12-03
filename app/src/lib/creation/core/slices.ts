@@ -13,11 +13,18 @@ export type GoalsSlice = Pick<
   | "useCaseCapabilities"
   | "useCaseSetupAnswers"
   | "useCaseAccess"
+  | "workloadBootstrapLevels"
   | "advanced"
 >;
 
-/** Access reads the server mode (a managed server has no home access) and the goals. */
-export type AccessView = Pick<StackConfig, "network" | "goals"> & {
+/**
+ * Access reads the server mode (a managed server has no home access) and the
+ * goals, and writes the reach and the dashboard surface.
+ */
+export type AccessView = Pick<
+  StackConfig,
+  "network" | "goals" | "dashboardSurface"
+> & {
   serverProvisioning: Pick<StackConfig["serverProvisioning"], "mode">;
 };
 

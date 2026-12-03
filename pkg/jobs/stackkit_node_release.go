@@ -3,6 +3,7 @@ package jobs
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"regexp"
 	"strings"
@@ -12,8 +13,20 @@ import (
 	"github.com/kombifyio/homelab/internal/stackkitrelease"
 	"github.com/kombifyio/homelab/pkg/api/agentpb"
 	"github.com/kombifyio/homelab/pkg/controlplane"
+	"golang.org/x/mod/semver"
 	"google.golang.org/protobuf/proto"
 )
+
+// BootstrapLevelCutoverStackKitsRelease is the first StackKits release whose
+// CLI reads the required install.bootstrapLevel (ADR-0055 §2-§3). Every
+// StackSpec Homelab stores after the cutover carries it, so an older CLI
+// cannot compile one. It must equal the release that ships the cutover.
+const BootstrapLevelCutoverStackKitsRelease = "v0.62.11"
+
+// ErrNodeStackKitPreBootstrapLevelCutover refuses to point a command at a
+// node CLI older than the bootstrap-level cutover. There is no down-projection
+// of install.bootstrapLevel (D-2026-11-02-01): the node fixes forward.
+var ErrNodeStackKitPreBootstrapLevelCutover = errors.New("node runs a StackKits CLI older than the bootstrap-level cutover")
 
 // NodeStackKitRelease is what a node's Guard reports about its StackKits
 // runtime: the release it runs and the published one Homelab has not served
@@ -59,23 +72,49 @@ func ReadNodeStackKitRelease(ctx context.Context, tenantID, agentID string) (Nod
 // and the upgrade itself runs on that CLI. A release the worker's recorded
 // target serves is not reported as withheld and keeps the command's pin. Any
 // other mismatch keeps the target pin, which the node refuses.
-func AddressNodeStackKitRelease(ctx context.Context, tenantID, agentID string, command *agentpb.StackKitCommand) {
+//
+// It fails closed ahead of that addressing when the node's own CLI predates
+// the bootstrap-level cutover while the command targets a cutover release:
+// that CLI cannot read the bootstrapLevel-bearing spec, and Homelab never
+// down-projects it to the retired setupPolicy.applicationDefault.
+func AddressNodeStackKitRelease(ctx context.Context, tenantID, agentID string, command *agentpb.StackKitCommand) error {
 	reader := nodeStackKitReleaseReader.Load()
 	if reader == nil || command == nil || command.Release == nil {
-		return
+		return nil
 	}
 	node, err := (*reader)(ctx, tenantID, agentID)
 	installed := node.Installed
-	if err != nil || installed == nil || node.UpdateAvailable == "" {
-		return
+	if err != nil || installed == nil {
+		return nil
 	}
 	target := command.Release
+	// Fail closed on any reported pre-cutover node CLI BEFORE release-addressing
+	// shortcuts so an outdated CLI cannot receive a bootstrapLevel spec even
+	// when UpdateAvailable is empty or the command carries a pre-cutover pin.
+	if err := requireBootstrapLevelCutoverCLI(installed.Version, target.Version); err != nil {
+		return err
+	}
+	if node.UpdateAvailable == "" {
+		return nil
+	}
 	if stackKitReleaseTag(node.UpdateAvailable) != stackKitReleaseTag(target.Version) ||
 		stackKitReleaseTag(installed.Version) == stackKitReleaseTag(target.Version) ||
 		installed.PlatformOs != target.PlatformOs || installed.PlatformArch != target.PlatformArch {
-		return
+		return nil
 	}
 	command.Release = proto.Clone(installed).(*agentpb.StackKitReleasePin)
+	return nil
+}
+
+// requireBootstrapLevelCutoverCLI refuses any reported installed node CLI older
+// than the bootstrap-level cutover (or unreadable), regardless of target pin.
+func requireBootstrapLevelCutoverCLI(installedVersion, targetVersion string) error {
+	installed, target := stackKitReleaseTag(installedVersion), stackKitReleaseTag(targetVersion)
+	if semver.IsValid(installed) && semver.Compare(installed, BootstrapLevelCutoverStackKitsRelease) >= 0 {
+		return nil
+	}
+	return fmt.Errorf("%w: the node runs %s and Homelab stores bootstrap-level specs for %s; fix forward by re-provisioning the node on %s or later (or admitting the cutover runtime release for it), then run `stackkit migrate --bootstrap-level` and generate, plan and apply",
+		ErrNodeStackKitPreBootstrapLevelCutover, installed, target, BootstrapLevelCutoverStackKitsRelease)
 }
 
 func stackKitReleaseTag(version string) string {

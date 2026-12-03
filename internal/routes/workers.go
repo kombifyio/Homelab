@@ -197,6 +197,7 @@ func RegisterWorkerRoutesWithStore(r *httpx.Router, cfg WorkerRouteConfig) {
 	// either is processed (Guard finding F-04).
 	r.POST("/api/v1/workers/{id}/heartbeat", h.heartbeat).BindFunc(h.workerAgentIngress(workerHeartbeatBodyLimit))
 	r.POST("/api/v1/workers/{id}/inventory", h.inventory).BindFunc(h.workerAgentIngress(workerInventoryBodyLimit))
+	r.POST("/api/v1/workers/{id}/inventory/unchanged", h.inventoryUnchanged).BindFunc(h.workerAgentIngress(workerHeartbeatBodyLimit))
 	r.POST("/api/v1/workers/{id}/commands/next", h.nextTypedCommand).BindFunc(h.workerAgentIngress(workerPollBodyLimit))
 	r.POST("/api/v1/workers/{id}/commands/result", h.submitTypedCommandResult).BindFunc(h.workerAgentIngress(maxTypedResultBytes))
 	r.GET("/api/v1/workers/{id}/outcomes", h.listUnresolvedOutcomes)

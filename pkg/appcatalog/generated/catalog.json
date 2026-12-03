@@ -4,14 +4,14 @@
     {
       "id": "coolify",
       "repository": "https://github.com/coollabsio/coolify",
-      "commit": "5c987814e5b04501e523a0a4951c22352798283e",
+      "commit": "fb49ccd5f7bed4b472419a0124ed35dafda298fb",
       "license": "Apache-2.0",
       "path": "templates/compose"
     },
     {
       "id": "dokploy",
       "repository": "https://github.com/Dokploy/templates",
-      "commit": "6313a2e2305b6f1b5e7da6811d3b0ee2fcb3f597",
+      "commit": "508eccf9ee1cca2067242bbd2133d8c92c13d152",
       "license": "MIT",
       "path": "blueprints"
     }
@@ -225,6 +225,7 @@
       ],
       "icon": "si:airbyte",
       "sources": [
+        "coolify",
         "dokploy"
       ]
     },
@@ -287,7 +288,7 @@
       "images": [
         "xhofe/alist"
       ],
-      "icon": "alist",
+      "icon": "si:alist",
       "sources": [
         "dokploy"
       ]
@@ -320,6 +321,22 @@
       "icon": "",
       "sources": [
         "dokploy"
+      ]
+    },
+    {
+      "id": "altcha",
+      "name": "Altcha",
+      "category": "security",
+      "homepage": "https://altcha.org/docs/sentinel/install/docker/",
+      "source_repo": "",
+      "web_port": 8080,
+      "web_scheme": "http",
+      "images": [
+        "altcha-org/sentinel"
+      ],
+      "icon": "altcha",
+      "sources": [
+        "coolify"
       ]
     },
     {
@@ -762,6 +779,7 @@
       ],
       "icon": "backrest",
       "sources": [
+        "coolify",
         "dokploy"
       ]
     },
@@ -825,6 +843,22 @@
         "linuxserver/bazarr"
       ],
       "icon": "bazarr",
+      "sources": [
+        "dokploy"
+      ]
+    },
+    {
+      "id": "bdr",
+      "name": "BDR Self-Hosted",
+      "category": "files",
+      "homepage": "https://juansoler.github.io/bdr/",
+      "source_repo": "juansoler/bdr",
+      "web_port": 8080,
+      "web_scheme": "http",
+      "images": [
+        "juansoler/bdr-control"
+      ],
+      "icon": "",
       "sources": [
         "dokploy"
       ]
@@ -1154,6 +1188,22 @@
       ]
     },
     {
+      "id": "budgero",
+      "name": "Budgero",
+      "category": "finance",
+      "homepage": "https://budgero.app",
+      "source_repo": "tombadilo-bombadilo/budgero",
+      "web_port": 3001,
+      "web_scheme": "http",
+      "images": [
+        "budgero/budgero"
+      ],
+      "icon": "",
+      "sources": [
+        "dokploy"
+      ]
+    },
+    {
       "id": "budget-board",
       "name": "Budget Board",
       "category": "finance",
@@ -1204,11 +1254,11 @@
       ]
     },
     {
-      "id": "bulwark",
-      "name": "Bulwark",
+      "id": "bulwarkmail",
+      "name": "Bulwark Webmail",
       "category": "communication",
-      "homepage": "https://bulwarkmail.org/docs",
-      "source_repo": "",
+      "homepage": "https://bulwarkmail.org",
+      "source_repo": "bulwarkmail/webmail",
       "web_port": 3000,
       "web_scheme": "http",
       "images": [
@@ -1216,7 +1266,7 @@
       ],
       "icon": "",
       "sources": [
-        "coolify"
+        "dokploy"
       ]
     },
     {
@@ -1310,7 +1360,7 @@
       "images": [
         "calcom/cal.com"
       ],
-      "icon": "cal-com",
+      "icon": "si:caldotcom",
       "sources": [
         "coolify",
         "dokploy"
@@ -1397,10 +1447,10 @@
     },
     {
       "id": "cap-captcha",
-      "name": "Cap Captcha",
+      "name": "Cap CAPTCHA",
       "category": "security",
-      "homepage": "https://capjs.js.org/guide/",
-      "source_repo": "",
+      "homepage": "https://trycap.dev",
+      "source_repo": "tiagozip/cap",
       "web_port": 3000,
       "web_scheme": "http",
       "images": [
@@ -1408,7 +1458,8 @@
       ],
       "icon": "",
       "sources": [
-        "coolify"
+        "coolify",
+        "dokploy"
       ]
     },
     {
@@ -1463,8 +1514,8 @@
       "id": "castopod",
       "name": "Castopod",
       "category": "media",
-      "homepage": "https://docs.castopod.org/main/en/",
-      "source_repo": "",
+      "homepage": "https://castopod.org",
+      "source_repo": "ad-aures/castopod",
       "web_port": 8080,
       "web_scheme": "http",
       "images": [
@@ -1472,7 +1523,8 @@
       ],
       "icon": "castopod",
       "sources": [
-        "coolify"
+        "coolify",
+        "dokploy"
       ]
     },
     {
@@ -1618,7 +1670,7 @@
       "images": [
         "chevereto/chevereto"
       ],
-      "icon": "chevereto",
+      "icon": "",
       "sources": [
         "dokploy"
       ]
@@ -1721,6 +1773,22 @@
       ]
     },
     {
+      "id": "classroomio",
+      "name": "Classroomio",
+      "category": "other",
+      "homepage": "https://classroomio.com/docs/self-hosted/coolify",
+      "source_repo": "",
+      "web_port": 3082,
+      "web_scheme": "http",
+      "images": [
+        "classroomio/dashboard"
+      ],
+      "icon": "",
+      "sources": [
+        "coolify"
+      ]
+    },
+    {
       "id": "clickhouse",
       "name": "ClickHouse",
       "category": "database",
@@ -1752,10 +1820,10 @@
     },
     {
       "id": "cloudbeaver",
-      "name": "Cloudbeaver",
+      "name": "CloudBeaver",
       "category": "dev",
-      "homepage": "https://dbeaver.com/docs/cloudbeaver/",
-      "source_repo": "",
+      "homepage": "https://cloudbeaver.io",
+      "source_repo": "dbeaver/cloudbeaver",
       "web_port": 8978,
       "web_scheme": "http",
       "images": [
@@ -1763,7 +1831,8 @@
       ],
       "icon": "cloudbeaver",
       "sources": [
-        "coolify"
+        "coolify",
+        "dokploy"
       ]
     },
     {
@@ -1844,7 +1913,7 @@
       "images": [
         "cockpithq/cockpit"
       ],
-      "icon": "cockpit",
+      "icon": "si:cockpit",
       "sources": [
         "coolify",
         "dokploy"
@@ -1915,6 +1984,22 @@
       "icon": "codimd",
       "sources": [
         "coolify"
+      ]
+    },
+    {
+      "id": "coinio",
+      "name": "Coinio",
+      "category": "finance",
+      "homepage": "https://getcoinio.me",
+      "source_repo": "yakupemreyerli/coinio",
+      "web_port": 8080,
+      "web_scheme": "http",
+      "images": [
+        "yakupemreyerli/coinio"
+      ],
+      "icon": "",
+      "sources": [
+        "dokploy"
       ]
     },
     {
@@ -2191,7 +2276,7 @@
       "id": "cryptgeon",
       "name": "Cryptgeon",
       "category": "security",
-      "homepage": "https://github.com/cupcakearmy/cryptgeon",
+      "homepage": "https://cryptgeon.org",
       "source_repo": "cupcakearmy/cryptgeon",
       "web_port": 8000,
       "web_scheme": "http",
@@ -2200,7 +2285,8 @@
       ],
       "icon": "",
       "sources": [
-        "coolify"
+        "coolify",
+        "dokploy"
       ]
     },
     {
@@ -2245,6 +2331,22 @@
       "web_scheme": "http",
       "images": [
         "mendylanda/cut"
+      ],
+      "icon": "",
+      "sources": [
+        "dokploy"
+      ]
+    },
+    {
+      "id": "cybedefend",
+      "name": "CybeDefend",
+      "category": "security",
+      "homepage": "https://www.cybedefend.com/open-source",
+      "source_repo": "cybedefend/cybedefend",
+      "web_port": 8080,
+      "web_scheme": "http",
+      "images": [
+        "cybedefend/cybedefend-dashboard"
       ],
       "icon": "",
       "sources": [
@@ -2362,6 +2464,54 @@
         "datalens-tech/datalens-ui"
       ],
       "icon": "",
+      "sources": [
+        "dokploy"
+      ]
+    },
+    {
+      "id": "dbgate",
+      "name": "DbGate",
+      "category": "database",
+      "homepage": "https://www.dbgate.io",
+      "source_repo": "dbgate/dbgate",
+      "web_port": 3000,
+      "web_scheme": "http",
+      "images": [
+        "dbgate/dbgate"
+      ],
+      "icon": "dbgate",
+      "sources": [
+        "dokploy"
+      ]
+    },
+    {
+      "id": "dbx",
+      "name": "Dbx",
+      "category": "database",
+      "homepage": "https://dbxio.com/en/docs/getting-started",
+      "source_repo": "",
+      "web_port": 4224,
+      "web_scheme": "http",
+      "images": [
+        "t8y2/dbx"
+      ],
+      "icon": "",
+      "sources": [
+        "coolify"
+      ]
+    },
+    {
+      "id": "deluge",
+      "name": "Deluge",
+      "category": "media",
+      "homepage": "https://deluge-torrent.org",
+      "source_repo": "deluge-torrent/deluge",
+      "web_port": 8112,
+      "web_scheme": "http",
+      "images": [
+        "linuxserver/deluge"
+      ],
+      "icon": "deluge",
       "sources": [
         "dokploy"
       ]
@@ -2489,7 +2639,7 @@
       "images": [
         "discourse/discourse"
       ],
-      "icon": "discourse",
+      "icon": "si:discourse",
       "sources": [
         "dokploy"
       ]
@@ -2642,6 +2792,22 @@
       ]
     },
     {
+      "id": "dograh",
+      "name": "Dograh",
+      "category": "ai",
+      "homepage": "https://docs.dograh.com",
+      "source_repo": "",
+      "web_port": 3010,
+      "web_scheme": "http",
+      "images": [
+        "dograhai/dograh-ui"
+      ],
+      "icon": "",
+      "sources": [
+        "coolify"
+      ]
+    },
+    {
       "id": "dokploy-actions-runner",
       "name": "GitHub Actions Runner",
       "category": "dev",
@@ -2675,10 +2841,10 @@
     },
     {
       "id": "dokuwiki",
-      "name": "Dokuwiki",
+      "name": "DokuWiki",
       "category": "productivity",
       "homepage": "https://www.dokuwiki.org/",
-      "source_repo": "",
+      "source_repo": "dokuwiki/dokuwiki",
       "web_port": 80,
       "web_scheme": "http",
       "images": [
@@ -2686,7 +2852,8 @@
       ],
       "icon": "dokuwiki",
       "sources": [
-        "coolify"
+        "coolify",
+        "dokploy"
       ]
     },
     {
@@ -2861,7 +3028,7 @@
       "images": [
         "dumbwareio/dumbassets"
       ],
-      "icon": "dumbassets",
+      "icon": "",
       "sources": [
         "dokploy"
       ]
@@ -3031,6 +3198,22 @@
       ]
     },
     {
+      "id": "embroidery-converter",
+      "name": "Embroidery File Converter",
+      "category": "media",
+      "homepage": "https://mavenwright.com/en/stitchkit/tools/embroidery-file-converter",
+      "source_repo": "mavenwright/embroidery-converter",
+      "web_port": 8080,
+      "web_scheme": "http",
+      "images": [
+        "mavenwright/embroidery-converter"
+      ],
+      "icon": "",
+      "sources": [
+        "dokploy"
+      ]
+    },
+    {
       "id": "emby",
       "name": "Emby",
       "category": "media",
@@ -3128,6 +3311,22 @@
       ]
     },
     {
+      "id": "ente",
+      "name": "Ente Photos",
+      "category": "media",
+      "homepage": "https://ente.io",
+      "source_repo": "ente-io/ente",
+      "web_port": 3000,
+      "web_scheme": "http",
+      "images": [
+        "ente/web"
+      ],
+      "icon": "ente-photos",
+      "sources": [
+        "dokploy"
+      ]
+    },
+    {
       "id": "ente-photos",
       "name": "Ente Photos",
       "category": "media",
@@ -3141,6 +3340,38 @@
       "icon": "ente-photos",
       "sources": [
         "coolify"
+      ]
+    },
+    {
+      "id": "enterplace",
+      "name": "Enterplace",
+      "category": "ai",
+      "homepage": "https://enterplace.dev",
+      "source_repo": "eliransu/enterplace",
+      "web_port": 8080,
+      "web_scheme": "http",
+      "images": [
+        "eliransu/enterplace"
+      ],
+      "icon": "",
+      "sources": [
+        "dokploy"
+      ]
+    },
+    {
+      "id": "erd-builder-pro",
+      "name": "ERD Builder Pro",
+      "category": "database",
+      "homepage": "https://www.erdbuilderpro.com/",
+      "source_repo": "hadziqmtqn/erd-builder-pro",
+      "web_port": 3000,
+      "web_scheme": "http",
+      "images": [
+        "bekenweb/erd-builder-pro"
+      ],
+      "icon": "",
+      "sources": [
+        "dokploy"
       ]
     },
     {
@@ -3163,8 +3394,8 @@
       "id": "esphome",
       "name": "ESPHome",
       "category": "automation",
-      "homepage": "https://esphome.io/guides/getting_started_command_line/",
-      "source_repo": "",
+      "homepage": "https://esphome.io/",
+      "source_repo": "esphome/esphome",
       "web_port": 6052,
       "web_scheme": "http",
       "images": [
@@ -3172,23 +3403,26 @@
       ],
       "icon": "esphome",
       "sources": [
-        "coolify"
+        "coolify",
+        "dokploy"
       ]
     },
     {
       "id": "espocrm",
-      "name": "Espocrm",
+      "name": "EspoCRM",
       "category": "productivity",
-      "homepage": "https://docs.espocrm.com",
-      "source_repo": "",
+      "homepage": "https://www.espocrm.com",
+      "source_repo": "espocrm/espocrm",
       "web_port": 80,
       "web_scheme": "http",
       "images": [
+        "espocrm",
         "espocrm/espocrm"
       ],
       "icon": "espocrm",
       "sources": [
-        "coolify"
+        "coolify",
+        "dokploy"
       ]
     },
     {
@@ -3297,7 +3531,7 @@
       "images": [
         "excalidraw/excalidraw"
       ],
-      "icon": "excalidraw",
+      "icon": "si:excalidraw",
       "sources": [
         "coolify",
         "dokploy"
@@ -3610,7 +3844,7 @@
       "id": "fizzy",
       "name": "Fizzy",
       "category": "productivity",
-      "homepage": "https://github.com/basecamp/fizzy",
+      "homepage": "https://fizzy.do/",
       "source_repo": "basecamp/fizzy",
       "web_port": 80,
       "web_scheme": "http",
@@ -3619,7 +3853,8 @@
       ],
       "icon": "",
       "sources": [
-        "coolify"
+        "coolify",
+        "dokploy"
       ]
     },
     {
@@ -3632,6 +3867,22 @@
       "web_scheme": "http",
       "images": [
         "flagsmith/flagsmith"
+      ],
+      "icon": "",
+      "sources": [
+        "dokploy"
+      ]
+    },
+    {
+      "id": "flarepanel",
+      "name": "FlarePanel",
+      "category": "monitoring",
+      "homepage": "https://flarepanel.dev/",
+      "source_repo": "flarepanel-dev/flarepanel",
+      "web_port": 3000,
+      "web_scheme": "http",
+      "images": [
+        "flarepanel-dev/flarepanel-dashboard"
       ],
       "icon": "",
       "sources": [
@@ -3690,16 +3941,18 @@
       "id": "flipt",
       "name": "Flipt",
       "category": "dev",
-      "homepage": "https://docs.flipt.io/cloud/overview",
-      "source_repo": "",
+      "homepage": "https://flipt.io",
+      "source_repo": "flipt-io/flipt",
       "web_port": 8080,
       "web_scheme": "http",
       "images": [
+        "flipt-io/flipt",
         "flipt/flipt"
       ],
       "icon": "",
       "sources": [
-        "coolify"
+        "coolify",
+        "dokploy"
       ]
     },
     {
@@ -3761,6 +4014,22 @@
         "mattermost/focalboard"
       ],
       "icon": "focalboard",
+      "sources": [
+        "dokploy"
+      ]
+    },
+    {
+      "id": "foliowiki",
+      "name": "Folio Wiki",
+      "category": "ai",
+      "homepage": "https://foliowiki.online",
+      "source_repo": "evergreen-it-dev/folio",
+      "web_port": 4870,
+      "web_scheme": "http",
+      "images": [
+        "evergreen-it-dev/folio"
+      ],
+      "icon": "",
       "sources": [
         "dokploy"
       ]
@@ -3947,6 +4216,22 @@
       ]
     },
     {
+      "id": "gami-fied",
+      "name": "Gami.Fied",
+      "category": "dev",
+      "homepage": "https://gami.fied.cc",
+      "source_repo": "gami-fied/gami.fied",
+      "web_port": 3000,
+      "web_scheme": "http",
+      "images": [
+        "gami-fied/gami-dashboard"
+      ],
+      "icon": "",
+      "sources": [
+        "dokploy"
+      ]
+    },
+    {
       "id": "garage",
       "name": "Garage S3",
       "category": "files",
@@ -3964,6 +4249,22 @@
       ]
     },
     {
+      "id": "gathergate",
+      "name": "GatherGate",
+      "category": "productivity",
+      "homepage": "https://gathergate.app",
+      "source_repo": "faas19/gathergate",
+      "web_port": 3080,
+      "web_scheme": "http",
+      "images": [
+        "faas19/gathergate"
+      ],
+      "icon": "",
+      "sources": [
+        "dokploy"
+      ]
+    },
+    {
       "id": "gatus",
       "name": "Gatus",
       "category": "monitoring",
@@ -3974,7 +4275,7 @@
       "images": [
         "twin/gatus"
       ],
-      "icon": "gatus",
+      "icon": "",
       "sources": [
         "dokploy"
       ]
@@ -4025,6 +4326,22 @@
       "icon": "ghost",
       "sources": [
         "coolify",
+        "dokploy"
+      ]
+    },
+    {
+      "id": "ghostfolio",
+      "name": "Ghostfolio",
+      "category": "finance",
+      "homepage": "https://ghostfol.io",
+      "source_repo": "ghostfolio/ghostfolio",
+      "web_port": 3333,
+      "web_scheme": "http",
+      "images": [
+        "ghostfolio/ghostfolio"
+      ],
+      "icon": "si:ghostfolio",
+      "sources": [
         "dokploy"
       ]
     },
@@ -4381,7 +4698,7 @@
       "id": "grocy",
       "name": "Grocy",
       "category": "productivity",
-      "homepage": "https://github.com/grocy/grocy",
+      "homepage": "https://grocy.info",
       "source_repo": "grocy/grocy",
       "web_port": 80,
       "web_scheme": "http",
@@ -4390,7 +4707,8 @@
       ],
       "icon": "grocy",
       "sources": [
-        "coolify"
+        "coolify",
+        "dokploy"
       ]
     },
     {
@@ -4443,16 +4761,18 @@
       "id": "hatchet",
       "name": "Hatchet",
       "category": "automation",
-      "homepage": "https://docs.hatchet.run/self-hosting/docker-compose",
-      "source_repo": "",
+      "homepage": "https://hatchet.run",
+      "source_repo": "hatchet-dev/hatchet",
       "web_port": 80,
       "web_scheme": "http",
       "images": [
-        "hatchet-dev/hatchet/hatchet-dashboard"
+        "hatchet-dev/hatchet/hatchet-dashboard",
+        "hatchet-dev/hatchet/hatchet-lite"
       ],
       "icon": "",
       "sources": [
-        "coolify"
+        "coolify",
+        "dokploy"
       ]
     },
     {
@@ -4492,7 +4812,7 @@
       "id": "heimdall",
       "name": "Heimdall",
       "category": "productivity",
-      "homepage": "https://github.com/linuxserver/heimdall",
+      "homepage": "https://heimdall.site",
       "source_repo": "linuxserver/heimdall",
       "web_port": 80,
       "web_scheme": "http",
@@ -4501,7 +4821,8 @@
       ],
       "icon": "heimdall",
       "sources": [
-        "coolify"
+        "coolify",
+        "dokploy"
       ]
     },
     {
@@ -4634,7 +4955,7 @@
       ]
     },
     {
-      "id": "home-assistant",
+      "id": "homeassistant",
       "name": "Home Assistant",
       "category": "automation",
       "homepage": "https://www.home-assistant.io/",
@@ -4644,7 +4965,7 @@
       "images": [
         "home-assistant/home-assistant"
       ],
-      "icon": "home-assistant",
+      "icon": "si:homeassistant",
       "sources": [
         "coolify",
         "dokploy"
@@ -4720,8 +5041,8 @@
       "id": "honcho",
       "name": "Honcho",
       "category": "ai",
-      "homepage": "https://honcho.dev/docs/v3/contributing/self-hosting",
-      "source_repo": "",
+      "homepage": "https://honcho.dev",
+      "source_repo": "plastic-labs/honcho",
       "web_port": 8000,
       "web_scheme": "http",
       "images": [
@@ -4729,7 +5050,8 @@
       ],
       "icon": "",
       "sources": [
-        "coolify"
+        "coolify",
+        "dokploy"
       ]
     },
     {
@@ -4885,7 +5207,7 @@
       "images": [
         "immich-app/immich-server"
       ],
-      "icon": "immich",
+      "icon": "immich-maintenance",
       "sources": [
         "coolify",
         "dokploy"
@@ -4994,8 +5316,8 @@
       "id": "invoice-ninja",
       "name": "Invoice Ninja",
       "category": "finance",
-      "homepage": "https://invoiceninja.github.io/selfhost.html",
-      "source_repo": "",
+      "homepage": "https://invoiceninja.com",
+      "source_repo": "invoiceninja/invoiceninja",
       "web_port": 9000,
       "web_scheme": "http",
       "images": [
@@ -5003,7 +5325,8 @@
       ],
       "icon": "invoice-ninja",
       "sources": [
-        "coolify"
+        "coolify",
+        "dokploy"
       ]
     },
     {
@@ -5052,6 +5375,22 @@
       "icon": "it-tools",
       "sources": [
         "coolify",
+        "dokploy"
+      ]
+    },
+    {
+      "id": "itemized",
+      "name": "Itemized",
+      "category": "other",
+      "homepage": "https://itemizedapp.com",
+      "source_repo": "itemizedapp/itemized",
+      "web_port": 8080,
+      "web_scheme": "http",
+      "images": [
+        "itemizedapp/itemized"
+      ],
+      "icon": "",
+      "sources": [
         "dokploy"
       ]
     },
@@ -5232,6 +5571,22 @@
         "kanbn/kan"
       ],
       "icon": "",
+      "sources": [
+        "dokploy"
+      ]
+    },
+    {
+      "id": "kanboard",
+      "name": "Kanboard",
+      "category": "productivity",
+      "homepage": "https://kanboard.org",
+      "source_repo": "kanboard/kanboard",
+      "web_port": 80,
+      "web_scheme": "http",
+      "images": [
+        "kanboard/kanboard"
+      ],
+      "icon": "kanboard",
       "sources": [
         "dokploy"
       ]
@@ -5476,6 +5831,22 @@
       ]
     },
     {
+      "id": "komga",
+      "name": "Komga",
+      "category": "media",
+      "homepage": "https://komga.org",
+      "source_repo": "gotson/komga",
+      "web_port": 25600,
+      "web_scheme": "http",
+      "images": [
+        "gotson/komga"
+      ],
+      "icon": "komga",
+      "sources": [
+        "dokploy"
+      ]
+    },
+    {
       "id": "kortix",
       "name": "Kortix",
       "category": "ai",
@@ -5557,10 +5928,10 @@
     },
     {
       "id": "labelstudio",
-      "name": "Labelstudio",
+      "name": "Label Studio",
       "category": "ai",
-      "homepage": "https://labelstud.io/guide/",
-      "source_repo": "",
+      "homepage": "https://labelstud.io",
+      "source_repo": "humansignal/label-studio",
       "web_port": 8080,
       "web_scheme": "http",
       "images": [
@@ -5568,7 +5939,8 @@
       ],
       "icon": "label-studio",
       "sources": [
-        "coolify"
+        "coolify",
+        "dokploy"
       ]
     },
     {
@@ -5957,7 +6329,7 @@
     {
       "id": "livekit",
       "name": "Livekit",
-      "category": "media",
+      "category": "communication",
       "homepage": "https://livekit.io/",
       "source_repo": "livekit/livekit",
       "web_port": 7880,
@@ -5967,6 +6339,7 @@
       ],
       "icon": "si:livekit",
       "sources": [
+        "coolify",
         "dokploy"
       ]
     },
@@ -6000,6 +6373,22 @@
         "lodestone-team/lodestone_dashboard"
       ],
       "icon": "lodestone",
+      "sources": [
+        "dokploy"
+      ]
+    },
+    {
+      "id": "logseq",
+      "name": "Logseq",
+      "category": "productivity",
+      "homepage": "https://logseq.com/",
+      "source_repo": "logseq/logseq",
+      "web_port": 80,
+      "web_scheme": "http",
+      "images": [
+        "logseq/logseq-webapp"
+      ],
+      "icon": "logseq",
       "sources": [
         "dokploy"
       ]
@@ -6188,8 +6577,8 @@
       "id": "marimo",
       "name": "Marimo",
       "category": "dev",
-      "homepage": "https://marimo.io/",
-      "source_repo": "",
+      "homepage": "https://marimo.io",
+      "source_repo": "marimo-team/marimo",
       "web_port": 8080,
       "web_scheme": "http",
       "images": [
@@ -6197,7 +6586,8 @@
       ],
       "icon": "marimo",
       "sources": [
-        "coolify"
+        "coolify",
+        "dokploy"
       ]
     },
     {
@@ -6292,7 +6682,7 @@
       "images": [
         "mautic/mautic"
       ],
-      "icon": "mautic",
+      "icon": "si:mautic",
       "sources": [
         "dokploy"
       ]
@@ -6360,6 +6750,22 @@
       "icon": "",
       "sources": [
         "dokploy"
+      ]
+    },
+    {
+      "id": "mcphub",
+      "name": "Mcphub",
+      "category": "ai",
+      "homepage": "https://docs.mcphub.app/",
+      "source_repo": "",
+      "web_port": 3000,
+      "web_scheme": "http",
+      "images": [
+        "samanhappy/mcphub"
+      ],
+      "icon": "",
+      "sources": [
+        "coolify"
       ]
     },
     {
@@ -6561,10 +6967,10 @@
     },
     {
       "id": "mindsdb",
-      "name": "Mindsdb",
+      "name": "MindsDB",
       "category": "ai",
-      "homepage": "https://docs.mindsdb.com/what-is-mindsdb",
-      "source_repo": "",
+      "homepage": "https://mindsdb.com",
+      "source_repo": "mindsdb/mindshub",
       "web_port": 47334,
       "web_scheme": "http",
       "images": [
@@ -6572,7 +6978,8 @@
       ],
       "icon": "",
       "sources": [
-        "coolify"
+        "coolify",
+        "dokploy"
       ]
     },
     {
@@ -6668,7 +7075,7 @@
       "images": [
         "inovector/mixpost"
       ],
-      "icon": "mixpost",
+      "icon": "",
       "sources": [
         "coolify",
         "dokploy"
@@ -6687,6 +7094,23 @@
       ],
       "icon": "openclaw",
       "sources": [
+        "dokploy"
+      ]
+    },
+    {
+      "id": "monica",
+      "name": "Monica",
+      "category": "productivity",
+      "homepage": "https://www.monicahq.com",
+      "source_repo": "monicahq/monica",
+      "web_port": 80,
+      "web_scheme": "http",
+      "images": [
+        "monica"
+      ],
+      "icon": "monica",
+      "sources": [
+        "coolify",
         "dokploy"
       ]
     },
@@ -6715,7 +7139,7 @@
       "web_port": 8080,
       "web_scheme": "http",
       "images": [
-        "montara-project/montara-pass/community"
+        "montara-project/montara-pass/community/api"
       ],
       "icon": "",
       "sources": [
@@ -6727,15 +7151,17 @@
       "name": "Moodle",
       "category": "productivity",
       "homepage": "https://moodle.org",
-      "source_repo": "",
+      "source_repo": "moodle/moodle",
       "web_port": 8080,
       "web_scheme": "http",
       "images": [
-        "bitnamilegacy/moodle"
+        "bitnamilegacy/moodle",
+        "erseco/alpine-moodle"
       ],
       "icon": "moodle",
       "sources": [
-        "coolify"
+        "coolify",
+        "dokploy"
       ]
     },
     {
@@ -6979,10 +7405,10 @@
     },
     {
       "id": "netbird",
-      "name": "Netbird",
+      "name": "NetBird",
       "category": "network",
-      "homepage": "https://docs.netbird.io/selfhosted/selfhosted-quickstart",
-      "source_repo": "",
+      "homepage": "https://netbird.io",
+      "source_repo": "netbirdio/netbird",
       "web_port": 80,
       "web_scheme": "http",
       "images": [
@@ -6990,15 +7416,16 @@
       ],
       "icon": "netbird",
       "sources": [
-        "coolify"
+        "coolify",
+        "dokploy"
       ]
     },
     {
       "id": "netbird-client",
-      "name": "Netbird Client",
+      "name": "NetBird Client",
       "category": "network",
-      "homepage": "https://docs.netbird.io/how-to/examples#net-bird-client-in-docker",
-      "source_repo": "",
+      "homepage": "https://netbird.io",
+      "source_repo": "netbirdio/netbird",
       "web_port": 0,
       "web_scheme": "",
       "images": [
@@ -7006,7 +7433,8 @@
       ],
       "icon": "netbird",
       "sources": [
-        "coolify"
+        "coolify",
+        "dokploy"
       ]
     },
     {
@@ -7061,8 +7489,8 @@
       "id": "newapi",
       "name": "New API",
       "category": "dev",
-      "homepage": "https://docs.newapi.pro/en/getting-started/",
-      "source_repo": "",
+      "homepage": "https://www.newapi.ai",
+      "source_repo": "quantumnous/new-api",
       "web_port": 3000,
       "web_scheme": "http",
       "images": [
@@ -7070,7 +7498,8 @@
       ],
       "icon": "new-api",
       "sources": [
-        "coolify"
+        "coolify",
+        "dokploy"
       ]
     },
     {
@@ -7201,10 +7630,10 @@
     },
     {
       "id": "nocobase",
-      "name": "Nocobase",
+      "name": "NocoBase",
       "category": "dev",
-      "homepage": "https://docs.nocobase.com/",
-      "source_repo": "",
+      "homepage": "https://www.nocobase.com",
+      "source_repo": "nocobase/nocobase",
       "web_port": 13000,
       "web_scheme": "http",
       "images": [
@@ -7212,7 +7641,8 @@
       ],
       "icon": "nocobase",
       "sources": [
-        "coolify"
+        "coolify",
+        "dokploy"
       ]
     },
     {
@@ -7233,11 +7663,27 @@
       ]
     },
     {
+      "id": "node-red",
+      "name": "Node-RED",
+      "category": "automation",
+      "homepage": "https://nodered.org",
+      "source_repo": "node-red/node-red",
+      "web_port": 1880,
+      "web_scheme": "http",
+      "images": [
+        "nodered/node-red"
+      ],
+      "icon": "node-red",
+      "sources": [
+        "dokploy"
+      ]
+    },
+    {
       "id": "nodebb",
       "name": "NodeBB",
       "category": "communication",
-      "homepage": "https://docs.nodebb.org/",
-      "source_repo": "",
+      "homepage": "https://nodebb.org",
+      "source_repo": "nodebb/nodebb",
       "web_port": 4567,
       "web_scheme": "http",
       "images": [
@@ -7245,7 +7691,8 @@
       ],
       "icon": "nodebb",
       "sources": [
-        "coolify"
+        "coolify",
+        "dokploy"
       ]
     },
     {
@@ -7277,6 +7724,7 @@
       ],
       "icon": "",
       "sources": [
+        "coolify",
         "dokploy"
       ]
     },
@@ -7323,6 +7771,22 @@
       "web_scheme": "http",
       "images": [
         "jurecki007/nyxiontech-tools"
+      ],
+      "icon": "",
+      "sources": [
+        "dokploy"
+      ]
+    },
+    {
+      "id": "obscreen",
+      "name": "Obscreen",
+      "category": "media",
+      "homepage": "https://obscreen.io/",
+      "source_repo": "obscreen/obscreen",
+      "web_port": 5000,
+      "web_scheme": "http",
+      "images": [
+        "obscreen/obscreen"
       ],
       "icon": "",
       "sources": [
@@ -7387,6 +7851,22 @@
       "icon": "obsidian",
       "sources": [
         "coolify",
+        "dokploy"
+      ]
+    },
+    {
+      "id": "octoprint",
+      "name": "OctoPrint",
+      "category": "monitoring",
+      "homepage": "https://octoprint.org",
+      "source_repo": "octoprint/octoprint",
+      "web_port": 5000,
+      "web_scheme": "http",
+      "images": [
+        "octoprint/octoprint"
+      ],
+      "icon": "si:octoprint",
+      "sources": [
         "dokploy"
       ]
     },
@@ -7725,6 +8205,22 @@
       ]
     },
     {
+      "id": "openfamily",
+      "name": "OpenFamily",
+      "category": "productivity",
+      "homepage": "https://openfamily.fr/",
+      "source_repo": "nexaflowfrance/openfamily",
+      "web_port": 3000,
+      "web_scheme": "http",
+      "images": [
+        "nexaflowfrance/openfamily"
+      ],
+      "icon": "",
+      "sources": [
+        "dokploy"
+      ]
+    },
+    {
       "id": "openfault",
       "name": "OpenFault",
       "category": "monitoring",
@@ -7885,6 +8381,22 @@
       ]
     },
     {
+      "id": "openpromoter",
+      "name": "OpenPromoter",
+      "category": "productivity",
+      "homepage": "https://openpromoter.com/",
+      "source_repo": "openpromoter/openpromoter",
+      "web_port": 3000,
+      "web_scheme": "http",
+      "images": [
+        "openpromoter/openpromoter"
+      ],
+      "icon": "",
+      "sources": [
+        "dokploy"
+      ]
+    },
+    {
       "id": "openresty-manager",
       "name": "OpenResty Manager",
       "category": "network",
@@ -7898,6 +8410,20 @@
       "icon": "",
       "sources": [
         "dokploy"
+      ]
+    },
+    {
+      "id": "opensearch",
+      "name": "OpenSearch",
+      "category": "other",
+      "homepage": "https://docs.opensearch.org/latest",
+      "source_repo": "",
+      "web_port": 9200,
+      "web_scheme": "http",
+      "images": [],
+      "icon": "opensearch",
+      "sources": [
+        "coolify"
       ]
     },
     {
@@ -8293,7 +8819,7 @@
       "images": [
         "parseable/parseable"
       ],
-      "icon": "parseable",
+      "icon": "",
       "sources": [
         "dokploy"
       ]
@@ -8368,8 +8894,8 @@
       "id": "peertube",
       "name": "PeerTube",
       "category": "media",
-      "homepage": "https://docs.joinpeertube.org/install/docker",
-      "source_repo": "",
+      "homepage": "https://joinpeertube.org",
+      "source_repo": "chocobozzz/peertube",
       "web_port": 9000,
       "web_scheme": "http",
       "images": [
@@ -8377,7 +8903,8 @@
       ],
       "icon": "peertube",
       "sources": [
-        "coolify"
+        "coolify",
+        "dokploy"
       ]
     },
     {
@@ -8415,6 +8942,22 @@
       ]
     },
     {
+      "id": "pg-pinecone",
+      "name": "pg_pinecone",
+      "category": "database",
+      "homepage": "https://www.pinecone.io/",
+      "source_repo": "pinecone-io/pg_pinecone",
+      "web_port": 0,
+      "web_scheme": "",
+      "images": [
+        "pineconeteam/pg_pinecone"
+      ],
+      "icon": "",
+      "sources": [
+        "dokploy"
+      ]
+    },
+    {
       "id": "pgadmin",
       "name": "pgAdmin",
       "category": "database",
@@ -8433,7 +8976,7 @@
     },
     {
       "id": "pgbackweb",
-      "name": "Pgbackweb",
+      "name": "PG Back Web",
       "category": "dev",
       "homepage": "https://github.com/eduardolat/pgbackweb",
       "source_repo": "eduardolat/pgbackweb",
@@ -8444,7 +8987,8 @@
       ],
       "icon": "pgbackweb",
       "sources": [
-        "coolify"
+        "coolify",
+        "dokploy"
       ]
     },
     {
@@ -8530,10 +9074,10 @@
       ]
     },
     {
-      "id": "pingvinshare",
-      "name": "Pingvinshare",
+      "id": "pingvin-share",
+      "name": "Pingvin Share",
       "category": "files",
-      "homepage": "https://github.com/stonith404/pingvin-share",
+      "homepage": "https://stonith404.github.io/pingvin-share/",
       "source_repo": "stonith404/pingvin-share",
       "web_port": 3000,
       "web_scheme": "http",
@@ -8542,7 +9086,8 @@
       ],
       "icon": "pingvin-share",
       "sources": [
-        "coolify"
+        "coolify",
+        "dokploy"
       ]
     },
     {
@@ -8559,6 +9104,22 @@
       "icon": "plane",
       "sources": [
         "coolify",
+        "dokploy"
+      ]
+    },
+    {
+      "id": "planka",
+      "name": "PLANKA",
+      "category": "productivity",
+      "homepage": "https://planka.app",
+      "source_repo": "plankanban/planka",
+      "web_port": 1337,
+      "web_scheme": "http",
+      "images": [
+        "plankanban/planka"
+      ],
+      "icon": "planka",
+      "sources": [
         "dokploy"
       ]
     },
@@ -8606,7 +9167,7 @@
       "images": [
         "linuxserver/plex"
       ],
-      "icon": "plex",
+      "icon": "si:plex",
       "sources": [
         "coolify"
       ]
@@ -8640,7 +9201,7 @@
         "pocket-id/pocket-id",
         "pocketid/pocket-id"
       ],
-      "icon": "pocket-id",
+      "icon": "",
       "sources": [
         "coolify",
         "dokploy"
@@ -8665,6 +9226,22 @@
       ]
     },
     {
+      "id": "pocketrun",
+      "name": "PocketRun",
+      "category": "dev",
+      "homepage": "https://github.com/odutradev/pocketrun",
+      "source_repo": "odutradev/pocketrun",
+      "web_port": 80,
+      "web_scheme": "http",
+      "images": [
+        "odutradev/pocketrun-ui"
+      ],
+      "icon": "",
+      "sources": [
+        "dokploy"
+      ]
+    },
+    {
       "id": "podfetch",
       "name": "PodFetch",
       "category": "media",
@@ -8675,7 +9252,7 @@
       "images": [
         "samuel19982/podfetch"
       ],
-      "icon": "podfetch",
+      "icon": "",
       "sources": [
         "dokploy"
       ]
@@ -8933,7 +9510,7 @@
       "images": [
         "prom/prometheus"
       ],
-      "icon": "prometheus",
+      "icon": "si:prometheus",
       "sources": [
         "dokploy"
       ]
@@ -9198,8 +9775,8 @@
       "id": "radarr",
       "name": "Radarr",
       "category": "media",
-      "homepage": "",
-      "source_repo": "",
+      "homepage": "https://radarr.video",
+      "source_repo": "radarr/radarr",
       "web_port": 7878,
       "web_scheme": "http",
       "images": [
@@ -9207,7 +9784,24 @@
       ],
       "icon": "radarr",
       "sources": [
-        "coolify"
+        "coolify",
+        "dokploy"
+      ]
+    },
+    {
+      "id": "rakazo",
+      "name": "Rakazo",
+      "category": "ai",
+      "homepage": "https://rakazo.com",
+      "source_repo": "elie222/rakazo",
+      "web_port": 5173,
+      "web_scheme": "http",
+      "images": [
+        "elie222/rakazo/app"
+      ],
+      "icon": "",
+      "sources": [
+        "dokploy"
       ]
     },
     {
@@ -9248,7 +9842,7 @@
       "id": "readeck",
       "name": "Readeck",
       "category": "productivity",
-      "homepage": "https://readeck.org/en/docs/",
+      "homepage": "https://readeck.org/",
       "source_repo": "",
       "web_port": 8000,
       "web_scheme": "http",
@@ -9257,7 +9851,8 @@
       ],
       "icon": "readeck",
       "sources": [
-        "coolify"
+        "coolify",
+        "dokploy"
       ]
     },
     {
@@ -9350,6 +9945,22 @@
       "web_scheme": "http",
       "images": [
         "registry"
+      ],
+      "icon": "",
+      "sources": [
+        "dokploy"
+      ]
+    },
+    {
+      "id": "relaticle",
+      "name": "Relaticle",
+      "category": "productivity",
+      "homepage": "https://relaticle.com",
+      "source_repo": "relaticle/relaticle",
+      "web_port": 8080,
+      "web_scheme": "http",
+      "images": [
+        "relaticle/relaticle"
       ],
       "icon": "",
       "sources": [
@@ -9959,10 +10570,24 @@
       ]
     },
     {
+      "id": "simstudio",
+      "name": "Simstudio",
+      "category": "ai",
+      "homepage": "https://docs.sim.ai",
+      "source_repo": "",
+      "web_port": 3000,
+      "web_scheme": "http",
+      "images": [],
+      "icon": "",
+      "sources": [
+        "coolify"
+      ]
+    },
+    {
       "id": "siyuan",
       "name": "SiYuan",
       "category": "productivity",
-      "homepage": "https://github.com/siyuan-note/siyuan",
+      "homepage": "https://siyuan.io",
       "source_repo": "siyuan-note/siyuan",
       "web_port": 6806,
       "web_scheme": "http",
@@ -9971,7 +10596,8 @@
       ],
       "icon": "siyuan",
       "sources": [
-        "coolify"
+        "coolify",
+        "dokploy"
       ]
     },
     {
@@ -10132,7 +10758,7 @@
       "images": [
         "sonarqube"
       ],
-      "icon": "sonarqube",
+      "icon": "",
       "sources": [
         "coolify"
       ]
@@ -10141,8 +10767,8 @@
       "id": "sonarr",
       "name": "Sonarr",
       "category": "media",
-      "homepage": "",
-      "source_repo": "",
+      "homepage": "https://sonarr.tv",
+      "source_repo": "sonarr/sonarr",
       "web_port": 8989,
       "web_scheme": "http",
       "images": [
@@ -10150,7 +10776,8 @@
       ],
       "icon": "sonarr",
       "sources": [
-        "coolify"
+        "coolify",
+        "dokploy"
       ]
     },
     {
@@ -10203,10 +10830,10 @@
     },
     {
       "id": "sparkyfitness",
-      "name": "Sparkyfitness",
+      "name": "SparkyFitness",
       "category": "other",
       "homepage": "https://codewithcj.github.io/SparkyFitness/",
-      "source_repo": "",
+      "source_repo": "codewithcj/sparkyfitness",
       "web_port": 80,
       "web_scheme": "http",
       "images": [
@@ -10214,7 +10841,8 @@
       ],
       "icon": "sparky-fitness",
       "sources": [
-        "coolify"
+        "coolify",
+        "dokploy"
       ]
     },
     {
@@ -10427,6 +11055,22 @@
       ]
     },
     {
+      "id": "superplane",
+      "name": "Superplane",
+      "category": "automation",
+      "homepage": "https://docs.superplane.com/",
+      "source_repo": "",
+      "web_port": 8000,
+      "web_scheme": "http",
+      "images": [
+        "superplanehq/superplane"
+      ],
+      "icon": "",
+      "sources": [
+        "coolify"
+      ]
+    },
+    {
       "id": "superset",
       "name": "Superset",
       "category": "monitoring",
@@ -10445,10 +11089,10 @@
     },
     {
       "id": "supertokens",
-      "name": "Supertokens",
+      "name": "SuperTokens",
       "category": "security",
-      "homepage": "https://supertokens.com/docs/guides",
-      "source_repo": "",
+      "homepage": "https://supertokens.com",
+      "source_repo": "supertokens/supertokens-core",
       "web_port": 3567,
       "web_scheme": "http",
       "images": [
@@ -10457,14 +11101,15 @@
       ],
       "icon": "",
       "sources": [
-        "coolify"
+        "coolify",
+        "dokploy"
       ]
     },
     {
       "id": "sure",
       "name": "Sure",
       "category": "finance",
-      "homepage": "https://github.com/we-promise/sure",
+      "homepage": "https://sure.am",
       "source_repo": "we-promise/sure",
       "web_port": 3000,
       "web_scheme": "http",
@@ -10473,7 +11118,8 @@
       ],
       "icon": "sure",
       "sources": [
-        "coolify"
+        "coolify",
+        "dokploy"
       ]
     },
     {
@@ -10496,14 +11142,15 @@
       "id": "swetrix",
       "name": "Swetrix",
       "category": "monitoring",
-      "homepage": "https://docs.swetrix.com/selfhosting/how-to",
-      "source_repo": "",
+      "homepage": "https://swetrix.com",
+      "source_repo": "swetrix/swetrix",
       "web_port": 80,
       "web_scheme": "http",
       "images": [],
       "icon": "",
       "sources": [
-        "coolify"
+        "coolify",
+        "dokploy"
       ]
     },
     {
@@ -10517,7 +11164,7 @@
       "images": [
         "matrixdotorg/synapse"
       ],
-      "icon": "synapse",
+      "icon": "",
       "sources": [
         "dokploy"
       ]
@@ -10602,6 +11249,22 @@
       ]
     },
     {
+      "id": "tautulli",
+      "name": "Tautulli",
+      "category": "media",
+      "homepage": "https://tautulli.com",
+      "source_repo": "tautulli/tautulli",
+      "web_port": 8181,
+      "web_scheme": "http",
+      "images": [
+        "tautulli/tautulli"
+      ],
+      "icon": "",
+      "sources": [
+        "dokploy"
+      ]
+    },
+    {
       "id": "teable",
       "name": "Teable",
       "category": "productivity",
@@ -10654,8 +11317,8 @@
       "id": "termix",
       "name": "Termix",
       "category": "dev",
-      "homepage": "https://docs.termix.site/install/server/docker",
-      "source_repo": "",
+      "homepage": "https://termix.site/",
+      "source_repo": "termix-ssh/termix",
       "web_port": 8080,
       "web_scheme": "http",
       "images": [
@@ -10663,7 +11326,8 @@
       ],
       "icon": "termix",
       "sources": [
-        "coolify"
+        "coolify",
+        "dokploy"
       ]
     },
     {
@@ -10783,8 +11447,8 @@
       "id": "traccar",
       "name": "Traccar",
       "category": "monitoring",
-      "homepage": "https://www.traccar.org/documentation/",
-      "source_repo": "",
+      "homepage": "https://www.traccar.org",
+      "source_repo": "traccar/traccar",
       "web_port": 8082,
       "web_scheme": "http",
       "images": [
@@ -10792,7 +11456,24 @@
       ],
       "icon": "traccar",
       "sources": [
-        "coolify"
+        "coolify",
+        "dokploy"
+      ]
+    },
+    {
+      "id": "trackhop",
+      "name": "Trackhop",
+      "category": "media",
+      "homepage": "https://trackhop.org",
+      "source_repo": "xlollx/trackhop",
+      "web_port": 8080,
+      "web_scheme": "http",
+      "images": [
+        "xlollx/trackhop"
+      ],
+      "icon": "",
+      "sources": [
+        "dokploy"
       ]
     },
     {
@@ -11057,8 +11738,8 @@
       "id": "unstructured",
       "name": "Unstructured",
       "category": "ai",
-      "homepage": "https://github.com/unstructured-io/unstructured-api",
-      "source_repo": "unstructured-io/unstructured-api",
+      "homepage": "https://unstructured.io",
+      "source_repo": "unstructured-io/unstructured",
       "web_port": 8000,
       "web_scheme": "http",
       "images": [
@@ -11066,7 +11747,8 @@
       ],
       "icon": "",
       "sources": [
-        "coolify"
+        "coolify",
+        "dokploy"
       ]
     },
     {
@@ -11176,7 +11858,7 @@
       "web_port": 0,
       "web_scheme": "",
       "images": [],
-      "icon": "valkey",
+      "icon": "",
       "sources": [
         "dokploy"
       ]
@@ -11290,7 +11972,7 @@
       "images": [
         "victoriametrics/victoria-metrics"
       ],
-      "icon": "victoriametrics",
+      "icon": "si:victoriametrics",
       "sources": [
         "dokploy"
       ]
@@ -11429,8 +12111,8 @@
       "id": "weaviate",
       "name": "Weaviate",
       "category": "ai",
-      "homepage": "https://weaviate.io/developers/weaviate",
-      "source_repo": "",
+      "homepage": "https://weaviate.io",
+      "source_repo": "weaviate/weaviate",
       "web_port": 8080,
       "web_scheme": "http",
       "images": [
@@ -11438,7 +12120,8 @@
       ],
       "icon": "",
       "sources": [
-        "coolify"
+        "coolify",
+        "dokploy"
       ]
     },
     {
@@ -11633,7 +12316,7 @@
       "images": [
         "wordpress"
       ],
-      "icon": "wordpress",
+      "icon": "si:wordpress",
       "sources": [
         "coolify",
         "dokploy"
@@ -11650,7 +12333,7 @@
       "images": [
         "litespeedtech/openlitespeed"
       ],
-      "icon": "wordpress",
+      "icon": "si:wordpress",
       "sources": [
         "coolify"
       ]
@@ -11793,9 +12476,25 @@
       "images": [
         "zabbix/zabbix-web-nginx-pgsql"
       ],
-      "icon": "zabbix",
+      "icon": "",
       "sources": [
         "dokploy"
+      ]
+    },
+    {
+      "id": "zammad",
+      "name": "Zammad",
+      "category": "communication",
+      "homepage": "https://docs.zammad.org/en/latest/install/docker-compose.html",
+      "source_repo": "",
+      "web_port": 8080,
+      "web_scheme": "http",
+      "images": [
+        "zammad/zammad"
+      ],
+      "icon": "zammad",
+      "sources": [
+        "coolify"
       ]
     },
     {

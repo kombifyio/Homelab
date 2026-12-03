@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -12,6 +13,8 @@ import (
 	"time"
 
 	"github.com/kombifyio/homelab/internal/gocommon/identity"
+	"github.com/kombifyio/homelab/internal/readcoalesce"
+	"github.com/kombifyio/homelab/pkg/api/agentpb"
 	"github.com/kombifyio/homelab/pkg/config"
 	"github.com/kombifyio/homelab/pkg/controlplane"
 	"github.com/kombifyio/homelab/pkg/httpx"
@@ -556,5 +559,160 @@ func TestApprovedPrivilegedRouteSettlementReplayIsTheOwnersAlone(t *testing.T) {
 				t.Fatalf("refusal = %v status=%d body=%s, want %s", err, rec.Code, rec.Body.String(), test.reason)
 			}
 		})
+	}
+}
+
+// Identity reads must authorize the exact owner/tenant before consulting runtime
+// state, including the normal no-provider response.
+func TestStackIdentityReadAuthorizationAndAvailability(t *testing.T) {
+	store := controlplane.NewMemoryStore()
+	_, err := store.CreateStack(t.Context(), controlplane.CreateStackRequest{
+		ID: "identity-stack", TenantID: "tenant-1", OwnerSubjectID: "auth0|user-1",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	h := newWizardRunTestHandlers(store, &wizardRunFakeValidator{})
+	for _, tc := range []struct {
+		owner, tenant string
+		code          int
+	}{
+		{"auth0|user-1", "tenant-1", http.StatusOK},
+		{"other-owner", "tenant-1", http.StatusNotFound},
+		{"auth0|user-1", "other-tenant", http.StatusNotFound},
+	} {
+		event, rec := stackStoreRequestEvent(tc.owner, tc.tenant)
+		event.Request.SetPathValue("id", "identity-stack")
+		err := h.getStackIdentity(event)
+		status := rec.Code
+		if err != nil {
+			status = httpx.StatusOf(err)
+		}
+		if status != tc.code {
+			t.Fatalf("%+v: status=%d error=%v body=%s", tc, status, err, rec.Body.String())
+		}
+		if tc.code == http.StatusOK {
+			var wire struct {
+				Data struct {
+					Owner struct {
+						Status string `json:"status"`
+						Reason string `json:"reason_code"`
+					} `json:"owner"`
+				} `json:"data"`
+			}
+			if err := json.Unmarshal(rec.Body.Bytes(), &wire); err != nil {
+				t.Fatal(err)
+			}
+			if wire.Data.Owner.Status != "unavailable" || wire.Data.Owner.Reason != "identity_not_configured" {
+				t.Fatalf("unconfigured identity: %s", rec.Body.String())
+			}
+		}
+	}
+}
+
+type identitySnapshotCommandRunner func(context.Context, orchestrator.StackKitIdentityCommandRequest) (*agentpb.StackKitResult, error)
+
+func (run identitySnapshotCommandRunner) RunStackKitIdentityCommand(ctx context.Context, request orchestrator.StackKitIdentityCommandRequest) (*agentpb.StackKitResult, error) {
+	return run(ctx, request)
+}
+
+func TestIdentitySnapshotPreservesSuccessfulRead(t *testing.T) {
+	for _, failedOperation := range []agentpb.StackKitOperation{
+		agentpb.StackKitOperation_STACKKIT_OPERATION_OWNER_ACTIVATION_STATUS,
+		agentpb.StackKitOperation_STACKKIT_OPERATION_HOUSEHOLD_LIST,
+	} {
+		t.Run(failedOperation.String(), func(t *testing.T) {
+			failed := make(chan struct{})
+			runtime := orchestratorWizardIdentityRuntime{orch: identitySnapshotCommandRunner(func(ctx context.Context, request orchestrator.StackKitIdentityCommandRequest) (*agentpb.StackKitResult, error) {
+				if request.Operation == failedOperation {
+					close(failed)
+					return nil, errors.New("sign-in read failed")
+				}
+				<-failed
+				// Give cancellation from a sibling failure a chance to propagate.
+				select {
+				case <-ctx.Done():
+					return nil, ctx.Err()
+				case <-time.After(10 * time.Millisecond):
+				}
+				raw := `{"data":{"status":"active","origin":"https://id.lab.home"}}`
+				if request.Operation == agentpb.StackKitOperation_STACKKIT_OPERATION_HOUSEHOLD_LIST {
+					raw = `{"data":{"users":[{"username":"member","status":"active"}]}}`
+				}
+				return &agentpb.StackKitResult{CommandResultJson: []byte(raw)}, nil
+			})}
+			snapshot, err := runtime.Snapshot(t.Context(), WizardIdentityRuntimeRequest{TenantID: "tenant", OwnerID: "owner", DeploymentID: "stack"})
+			if err != nil {
+				t.Fatalf("successful half discarded: %v", err)
+			}
+			if failedOperation == agentpb.StackKitOperation_STACKKIT_OPERATION_HOUSEHOLD_LIST {
+				if snapshot.Owner.Status != "active" || !snapshot.MembersIncomplete {
+					t.Fatalf("snapshot=%+v", snapshot)
+				}
+			} else if len(snapshot.Members) != 1 || snapshot.MembersIncomplete || snapshot.Owner.ReasonCode != "identity_status_failed" {
+				t.Fatalf("snapshot=%+v", snapshot)
+			}
+		})
+	}
+}
+
+func TestIdentityReadFailureClassifiesPendingAndOffline(t *testing.T) {
+	for _, tc := range []struct {
+		err            error
+		status, reason string
+	}{
+		{readcoalesce.ErrPending, "unavailable", "identity_status_pending"},
+		{orchestrator.ErrIdentityServerOffline, "failed", "identity_server_offline"},
+		{errors.New("read failed"), "failed", "identity_status_failed"},
+	} {
+		owner := identityReadFailure(tc.err)
+		if owner.Status != tc.status || owner.ReasonCode != tc.reason {
+			t.Fatalf("%v: %+v", tc.err, owner)
+		}
+	}
+}
+
+func TestStackIdentityPendingReadRemainsUnavailable(t *testing.T) {
+	store := controlplane.NewMemoryStore()
+	_, err := store.CreateStack(t.Context(), controlplane.CreateStackRequest{
+		ID: "identity-stack", TenantID: "tenant-1", OwnerSubjectID: "auth0|user-1",
+		Services: []map[string]any{{"name": "Pocket ID"}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	release := make(chan struct{})
+	t.Cleanup(func() { close(release) })
+	runtime := orchestratorWizardIdentityRuntime{orch: identitySnapshotCommandRunner(func(ctx context.Context, request orchestrator.StackKitIdentityCommandRequest) (*agentpb.StackKitResult, error) {
+		select {
+		case <-release:
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
+		return &agentpb.StackKitResult{CommandResultJson: []byte(`{"data":{"status":"active","users":[]}}`)}, nil
+	})}
+	h := newWizardRunTestHandlers(store, &wizardRunFakeValidator{})
+	h.cfg.IdentityRuntime = runtime
+	h.identitySnapshots = &identitySnapshotCoalescer{group: readcoalesce.New[WizardIdentitySnapshot](readcoalesce.Options{
+		Wait: time.Millisecond, Budget: time.Second,
+	})}
+	event, rec := stackStoreRequestEvent("auth0|user-1", "tenant-1")
+	event.Request.SetPathValue("id", "identity-stack")
+	if err := h.getStackIdentity(event); err != nil {
+		t.Fatal(err)
+	}
+	var wire struct {
+		Data struct {
+			Owner struct {
+				Status string `json:"status"`
+				Reason string `json:"reason_code"`
+			} `json:"owner"`
+		} `json:"data"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &wire); err != nil {
+		t.Fatal(err)
+	}
+	if wire.Data.Owner.Status != "unavailable" || wire.Data.Owner.Reason != "identity_status_pending" {
+		t.Fatalf("running snapshot became a failure: %s", rec.Body.String())
 	}
 }

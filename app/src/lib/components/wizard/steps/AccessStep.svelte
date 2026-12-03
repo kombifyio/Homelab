@@ -1,10 +1,21 @@
 <script lang="ts">
   import { tick } from "svelte";
-  import { ChevronDown, LockKeyhole, RadioTower } from "@lucide/svelte";
+  import {
+    AppWindow,
+    ChevronDown,
+    Cloud,
+    House,
+    LayoutDashboard,
+    LockKeyhole,
+    RadioTower,
+  } from "@lucide/svelte";
   import AccessRouteIllustration from "../AccessRouteIllustration.svelte";
-  import type {
-    AccessModeValue,
-    BundleChoiceDefinition,
+  import {
+    defaultDashboardSurface,
+    type AccessModeValue,
+    type BundleChoiceDefinition,
+    type DashboardSurface,
+    type WizardDeploymentLane,
   } from "#lib/wizard/index.js";
   import type { AccessView } from "#lib/creation/core/index.js";
   import { tr } from "#lib/i18n.svelte.js";
@@ -18,9 +29,34 @@
     vpnQuestions?: BundleChoiceDefinition[];
     onAccessModeSelect: (value: AccessModeValue) => void;
     onDomainBaseChange?: (value: string) => void;
+    /** Without it the step asks only for the reach (the first-visit setup). */
+    onDashboardSurfaceSelect?: (value: DashboardSurface) => void;
+    lane?: WizardDeploymentLane;
+    /** kombify Cloud is reachable: the hosted lane or a Cloud-linked owner. */
+    cloudConnected?: boolean;
   }
 
-  let { config, onAccessModeSelect, onDomainBaseChange }: Props = $props();
+  let {
+    config,
+    onAccessModeSelect,
+    onDomainBaseChange,
+    onDashboardSurfaceSelect,
+    lane = "self-hosted",
+    cloudConnected = false,
+  }: Props = $props();
+  const surfaces = [
+    { id: "tool-native", key: "toolNative", Icon: AppWindow },
+    { id: "self-hosted-homepage", key: "homepage", Icon: LayoutDashboard },
+    { id: "kombify-native", key: "kombifyNative", Icon: Cloud },
+  ] as const satisfies readonly {
+    id: DashboardSurface;
+    key: string;
+    Icon: unknown;
+  }[];
+  const recommendedSurface = $derived(defaultDashboardSurface(lane));
+  const selectedSurface = $derived(
+    config.dashboardSurface ?? recommendedSurface,
+  );
   const accessField = useWizardField("access-mode");
   let detailsOpen = $state(false);
   let activeTab = $state<"address" | "connection" | "publication">("address");
@@ -48,6 +84,21 @@
     ).domainBase ?? "",
   );
   let addressMode = $state<"automatic" | "custom">("automatic");
+  // Home Assistant keeps its own dashboards whichever surface is chosen. Its
+  // route is `smart-home.<domain>` (modules/home-assistant), for an own domain
+  // and the local `lab.home` alike. kombify.me names stay one DNS level deep:
+  // `<prefix>-smart-home.kombify.me` (ADR-0006 flat layout); a managed address
+  // or the bare shared parent has no name until kombify.me assigns one.
+  const homeAssistantAddress = $derived.by(() => {
+    const pending = tr("wizard.access.dashboard.homeAssistant.addressPending");
+    const base = domainBase.trim().toLowerCase().replace(/\.$/, "");
+    if (!base || managedCloud || base === "kombify.me") return pending;
+    if (base.endsWith(".kombify.me")) {
+      const prefix = base.slice(0, -".kombify.me".length);
+      return prefix.includes(".") ? pending : `${prefix}-smart-home.kombify.me`;
+    }
+    return `smart-home.${base}`;
+  });
 
   $effect(() => {
     if (domainBase.trim()) addressMode = "custom";
@@ -191,6 +242,78 @@
     </div>
   </section>
   </div>
+
+  {#if onDashboardSurfaceSelect}
+    <section
+      class="substep-group surface-group"
+      data-substep
+      aria-labelledby="dashboard-surface-title"
+      data-testid="easy-dashboard-surface"
+    >
+      <header class="surface-heading">
+        <h3 id="dashboard-surface-title">
+          {tr("wizard.access.dashboard.heading")}
+        </h3>
+        <p>{tr("wizard.access.dashboard.intro")}</p>
+      </header>
+      <fieldset class="surface-grid" role="radiogroup">
+        <legend class="sr-only">{tr("wizard.access.dashboard.heading")}</legend>
+        {#each surfaces as surface (surface.id)}
+          <label
+            class:selected={selectedSurface === surface.id}
+            class="choice surface"
+            data-testid={`easy-dashboard-${surface.id}`}
+          >
+            <input
+              class="sr-only"
+              type="radio"
+              name="dashboard-surface"
+              value={surface.id}
+              checked={selectedSurface === surface.id}
+              onchange={() => onDashboardSurfaceSelect(surface.id)}
+            />
+            <span class="surface-icon" aria-hidden="true"
+              ><surface.Icon size={18} /></span
+            >
+            <span class="choice-title"
+              >{tr(`wizard.access.dashboard.${surface.key}.label`)}</span
+            >
+            <span class="choice-body"
+              >{tr(`wizard.access.dashboard.${surface.key}.body`)}</span
+            >
+            {#if surface.id === "kombify-native" && !cloudConnected}
+              <span class="choice-reason"
+                >{tr("wizard.access.dashboard.kombifyNative.needsCloud")}</span
+              >
+            {/if}
+            {#if surface.id === recommendedSurface}
+              <span class="choice-badge">{tr("wizard.access.recommended")}</span>
+            {/if}
+            <span class="radio-dot" aria-hidden="true"><span></span></span>
+          </label>
+        {/each}
+      </fieldset>
+      {#if config.goals?.["smart-home"]}
+        <aside class="ha-handoff" data-testid="dashboard-home-assistant">
+          <span class="tool-icon"><House size={17} aria-hidden="true" /></span>
+          <span>
+            <strong
+              >{tr(
+                selectedSurface === "tool-native"
+                  ? "wizard.access.dashboard.homeAssistant.nativeTitle"
+                  : "wizard.access.dashboard.homeAssistant.title",
+              )}</strong
+            >
+            <small
+              >{tr("wizard.access.dashboard.homeAssistant.body", {
+                address: homeAssistantAddress,
+              })}</small
+            >
+          </span>
+        </aside>
+      {/if}
+    </section>
+  {/if}
 
   <section class="details" data-substep>
     <button
@@ -557,6 +680,68 @@
     font-size: 12px;
     font-weight: 600;
   }
+  .surface-heading h3 {
+    font-size: 15px;
+    font-weight: 620;
+  }
+  .surface-heading p {
+    max-width: 65ch;
+    margin-top: 6px;
+    color: var(--muted-foreground);
+    font-size: 13px;
+    line-height: 1.6;
+  }
+  .surface-grid {
+    display: grid;
+    gap: 12px;
+    padding: 0;
+    border: 0;
+  }
+  .surface {
+    display: block;
+    min-height: 0;
+    padding: 20px 48px 20px 20px;
+  }
+  .surface .choice-title {
+    margin-top: 12px;
+    font-size: 15px;
+  }
+  .surface .choice-body {
+    font-size: 12px;
+  }
+  .surface-icon {
+    display: grid;
+    width: 32px;
+    height: 32px;
+    place-items: center;
+    border-radius: 9px;
+    color: var(--muted-foreground);
+    background: color-mix(in oklch, var(--foreground) 5%, var(--card));
+  }
+  .surface.selected .surface-icon {
+    color: var(--primary);
+    background: color-mix(in oklch, var(--primary) 10%, var(--card));
+  }
+  .ha-handoff {
+    display: flex;
+    align-items: flex-start;
+    gap: 11px;
+    max-width: 76ch;
+  }
+  .ha-handoff strong,
+  .ha-handoff small {
+    display: block;
+  }
+  .ha-handoff strong {
+    font-size: 12px;
+    font-weight: 620;
+  }
+  .ha-handoff small {
+    margin-top: 3px;
+    color: var(--muted-foreground);
+    font-size: 12px;
+    line-height: 1.55;
+  }
   .details {
     --substep-top: 14px;
     border-top: 1px solid var(--border);
@@ -705,6 +890,9 @@
     .choice-grid {
       grid-template-columns: 1fr 1fr;
     }
+    .surface-grid {
+      grid-template-columns: repeat(3, minmax(0, 1fr));
+    }
     .choice {
       grid-template-columns: minmax(0, 1fr);
       grid-template-rows: auto 125px;
@@ -737,6 +925,7 @@
   }
   @media (prefers-reduced-motion: reduce) {
     .choice,
+    .surface,
     .details-trigger :global(svg:last-child) {
       transition: none;
     }

@@ -9191,6 +9191,17 @@ paths:
                       additionalProperties: false
                       properties:
                         offsite: { type: boolean, description: "Off-site object backup; available only when founding a cloud-kit deployment." }
+                    dashboard_surface:
+                      type: string
+                      enum: [tool-native, self-hosted-homepage, kombify-native]
+                      description: "Where the owner manages the homelab day to day: each app's own UI, the self-hosted Homepage start page on the node, or kombify Cloud (Household, Media, Monitoring; requires a kombify Cloud connection). Native app URLs stay reachable in all three. Omitted keeps the recorded choice."
+                    workload_bootstrap_levels:
+                      type: object
+                      description: "Per-use-case setup depth override, keyed by a selected goal: clean (safety only), identity (adds sign-in and owner setup) or tailored (adds branding and personalization). A goal without an entry inherits the stack's bootstrap level; a bare install clamps every override to clean. Lowering a level skips future setup and personalization and never deletes data already created inside the app."
+                      maxProperties: 64
+                      additionalProperties:
+                        type: string
+                        enum: [clean, identity, tailored]
                     layout_recommendation:
                       type: object
                       additionalProperties: false
@@ -9445,6 +9456,17 @@ paths:
                       additionalProperties: false
                       properties:
                         offsite: { type: boolean, description: "Off-site object backup; available only when founding a cloud-kit deployment." }
+                    dashboard_surface:
+                      type: string
+                      enum: [tool-native, self-hosted-homepage, kombify-native]
+                      description: "Where the owner manages the homelab day to day: each app's own UI, the self-hosted Homepage start page on the node, or kombify Cloud (Household, Media, Monitoring; requires a kombify Cloud connection). Native app URLs stay reachable in all three. Omitted keeps the recorded choice."
+                    workload_bootstrap_levels:
+                      type: object
+                      description: "Per-use-case setup depth override, keyed by a selected goal: clean (safety only), identity (adds sign-in and owner setup) or tailored (adds branding and personalization). A goal without an entry inherits the stack's bootstrap level; a bare install clamps every override to clean. Lowering a level skips future setup and personalization and never deletes data already created inside the app."
+                      maxProperties: 64
+                      additionalProperties:
+                        type: string
+                        enum: [clean, identity, tailored]
                     layout_recommendation:
                       type: object
                       additionalProperties: false
@@ -11226,8 +11248,8 @@ paths:
         (`workloads`): the destination adds it, receives the encrypted data straight from the source and reads its
         health and data back before the source is retired; the source stays stopped with its data until then and
         runs again when the move stops. With the Coolify engine (default) select either whole `projects` or individual
-        `resource_uuids`; the transfer secret stays in kombify Vault custody (`wallet_item_id`) and domain switches go only to
-        reserved test domains (`.test`, `.example`, `.invalid`, `.localhost`) or wildcard-IP names (`.sslip.io`, `.nip.io`).
+        `resource_uuids`; the transfer secret stays in kombify Vault custody (`wallet_item_id`). Domain switches support custom domains,
+        reserved test names and wildcard-IP names (`.sslip.io`, `.nip.io`).
         The caller needs authority spanning both servers. For agent calls, Gateway asks for publication approval only
         when a switch resolves to the destination's verified public address. A private-only destination does not publish publicly.
         Needs exactly one Idempotency-Key; a replay returns the same job. Refused with 409 when a target
@@ -11279,7 +11301,7 @@ paths:
                 domain_switches:
                   type: array
                   maxItems: 64
-                  items: { type: string, description: "OLD=NEW host names; NEW must use a reserved test domain." }
+                  items: { type: string, description: "OLD=NEW host names; public destination exposure requires Gateway approval for agent calls." }
       responses:
         "202":
           description: Relocation accepted or exact replay returned

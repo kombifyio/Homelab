@@ -105,15 +105,16 @@ type Snapshot struct {
 	DiscoveryComplete bool `json:"discovery_complete,omitempty"`
 	// DiscoveredServiceCount is the number of unmanaged services discovery
 	// enumerated, before any control-plane filtering.
-	DiscoveredServiceCount int                          `json:"discovered_service_count,omitempty"`
-	Host                   Host                         `json:"host"`
-	Services               []Service                    `json:"services"`
-	Channels               []Channel                    `json:"channels,omitempty"`
-	Endpoints              []Endpoint                   `json:"endpoints,omitempty"`
-	RuntimeConvergence     *runtimeconvergence.Snapshot `json:"runtime_convergence,omitempty"`
-	StackKitCapabilities   []string                     `json:"stackkit_capabilities,omitempty"`
-	OpenPorts              []string                     `json:"open_ports,omitempty"`
-	PortsObserved          bool                         `json:"ports_observed"`
+	DiscoveredServiceCount  int                          `json:"discovered_service_count,omitempty"`
+	Host                    Host                         `json:"host"`
+	Services                []Service                    `json:"services"`
+	Channels                []Channel                    `json:"channels,omitempty"`
+	Endpoints               []Endpoint                   `json:"endpoints,omitempty"`
+	RuntimeConvergence      *runtimeconvergence.Snapshot `json:"runtime_convergence,omitempty"`
+	StackKitCapabilities    []string                     `json:"stackkit_capabilities,omitempty"`
+	OpenPorts               []string                     `json:"open_ports,omitempty"`
+	PortsObserved           bool                         `json:"ports_observed"`
+	InventoryMaterialDigest string                       `json:"inventory_material_digest,omitempty"`
 	HostMaintenanceFacts
 	runtimeServices []accessManifestRuntimeService
 }

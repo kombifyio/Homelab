@@ -472,20 +472,21 @@ func (s *DriveHealthService) Read(ctx context.Context, tenantID, serverID string
 		if !driveStateNeedsStaleCheck(state, now, s.staleAfter()) {
 			continue
 		}
-		updated = true
 		id := guardtelemetry.Identity{TenantID: tenantID, ServerID: state.ServerID, WorkerID: state.WorkerID}
 		err = s.Store.Update(ctx, id, func(latest *DriveServerState) ([]DriveAlert, error) {
 			var events []DriveAlert
 			for i := range latest.Drives {
 				d := &latest.Drives[i]
-				if d.LastAttemptAt.IsZero() || now.Sub(d.LastAttemptAt) <= s.staleAfter() || d.ObservationStatus == "disconnected" {
+				if !driveNeedsStaleCheck(d, now, s.staleAfter()) {
 					continue
 				}
+				updated = true
 				d.ObservationStatus = "stale"
 				d.Health = "unknown"
 				events = append(events, reconcileDriveAlerts(latest, d.DriveID, map[string]DriveAlert{"stale": condition("collection", "stale", "warning", "Drive health observation is stale", map[string]string{"last_attempt_at": d.LastAttemptAt.Format(time.RFC3339)}, "Restore Guard connectivity and collect fresh drive health readings.")}, map[string]bool{"stale": true}, now)...)
 			}
-			if now.Sub(latest.LastAttemptAt) > s.staleAfter() {
+			if driveCollectionNeedsStaleCheck(latest, now, s.staleAfter()) {
+				updated = true
 				latest.CollectionStatus = "stale"
 				latest.CollectionReason = "collection_not_recent"
 				events = append(events, reconcileDriveAlerts(latest, "", map[string]DriveAlert{"stale": condition("collection", "stale", "warning", "Drive health observations are stale", map[string]string{"last_attempt_at": latest.LastAttemptAt.Format(time.RFC3339)}, "Restore Guard connectivity and collect fresh drive health readings.")}, map[string]bool{"stale": true}, now)...)
@@ -512,16 +513,24 @@ func (s *DriveHealthService) Read(ctx context.Context, tenantID, serverID string
 }
 
 func driveStateNeedsStaleCheck(state DriveServerState, now time.Time, staleAfter time.Duration) bool {
-	if now.Sub(state.LastAttemptAt) > staleAfter {
+	if driveCollectionNeedsStaleCheck(&state, now, staleAfter) {
 		return true
 	}
 	for i := range state.Drives {
-		d := &state.Drives[i]
-		if !d.LastAttemptAt.IsZero() && now.Sub(d.LastAttemptAt) > staleAfter && d.ObservationStatus != "disconnected" {
+		if driveNeedsStaleCheck(&state.Drives[i], now, staleAfter) {
 			return true
 		}
 	}
 	return false
+}
+
+func driveCollectionNeedsStaleCheck(state *DriveServerState, now time.Time, staleAfter time.Duration) bool {
+	return state.CollectionStatus != "stale" && now.Sub(state.LastAttemptAt) > staleAfter
+}
+
+func driveNeedsStaleCheck(drive *DriveState, now time.Time, staleAfter time.Duration) bool {
+	return drive.ObservationStatus != "stale" && drive.ObservationStatus != "disconnected" &&
+		!drive.LastAttemptAt.IsZero() && now.Sub(drive.LastAttemptAt) > staleAfter
 }
 
 // Run ages evidence and retries durable notification events in tenant scopes.

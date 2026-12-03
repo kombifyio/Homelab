@@ -286,7 +286,7 @@
     </p>
     {@render sectionNote(people, "people-state")}
     {#if people.state === "ready"}
-      <SignInStatusNotice notices={people.notices ?? []} />
+      <SignInStatusNotice notices={people.notices ?? []} tone={people.noticeTone} />
       {#if shownPeople.length > 0}
         <ul class="flex flex-col gap-2 p-2">
           {#each shownPeople as entry (entry.id)}

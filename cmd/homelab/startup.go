@@ -485,7 +485,11 @@ func runHomelab(ctx context.Context) error {
 		routes.StartGuardReleaseRefresher(ctx)
 	}
 	monitorState := stableBootComponent(func() *monitoringBoot {
-		return bootMonitoring(startup.cfg, grpcState.server, log, notificationOutbox, rilSignalOutbox)
+		var dbPool *sql.DB
+		if v2Boot != nil && v2Boot.db != nil {
+			dbPool = v2Boot.db.DB
+		}
+		return bootMonitoring(startup.cfg, grpcState.server, log, dbPool, notificationOutbox, rilSignalOutbox)
 	})
 	if monitorState == nil {
 		monitorState = &monitoringBoot{}
@@ -961,6 +965,7 @@ func configureV2Auth(ctx context.Context, cfg *config.Config, log *logger.Logger
 		}
 		tenantResolver = v2CloudTenantResolver(authStore, orgLister)
 	}
+	userUpsert := v2CloudUserUpsert(authStore, boot.saasMode, newAdministrationEntitlements())
 	authFlow, err := commonauthflow.NewService(commonauthflow.Config{
 		PublicBaseURL:       config.PublicOriginFromEnv(),
 		Providers:           sharedRegistry,
@@ -974,7 +979,7 @@ func configureV2Auth(ctx context.Context, cfg *config.Config, log *logger.Logger
 		SessionCookieName:   boot.cookieName,
 		SessionCookieSecure: cfg.IsProduction(),
 		TenantResolver:      tenantResolver,
-		UserUpsert:          v2CloudUserUpsert(authStore, boot.saasMode, newAdministrationEntitlements()),
+		UserUpsert:          userUpsert,
 		Exchanger:           newRotatingOIDCCodeExchanger(nil, v2FirstEnv(homelabAuthCloudClientSecretNext)),
 	})
 	if err != nil {
@@ -982,6 +987,11 @@ func configureV2Auth(ctx context.Context, cfg *config.Config, log *logger.Logger
 		return
 	}
 	nativeLogin, nativeAttempts := newNativeLoginHandlers(boot, config.PublicOriginFromEnv())
+	var deviceSignInHandler http.Handler
+	if provider, providerErr := sharedRegistry.Get(defaultProviderID); providerErr == nil {
+		deviceSignInHandler = newDeviceSignInHandler(boot, provider, tenantResolver, userUpsert,
+			config.PublicOriginFromEnv(), cfg.IsProduction())
+	}
 	var refuseSilent func(*http.Request, string) (string, bool)
 	if nativeAttempts != nil {
 		refuseSilent = nativeAttempts.refuse
@@ -1006,6 +1016,7 @@ func configureV2Auth(ctx context.Context, cfg *config.Config, log *logger.Logger
 		NativeStart:   nativeLogin.NativeStart,
 		NativeHandoff: nativeLogin.NativeHandoff,
 		NativeRedeem:  nativeLogin.NativeRedeem,
+		DeviceSignIn:  deviceSignInHandler,
 	}))
 	log.Info("v2_auth_enabled", "providers", registry.Len(), "source", source, "default_provider", defaultProviderID, "default_tenant", boot.defaultTenant)
 }
@@ -1380,7 +1391,7 @@ func v2SessionIdentityMiddleware(boot *v2Boot) func(*httpx.Event) error {
 			membership, projectionErr := resolveIdentityTenantProjection(e, boot, id, membership, false)
 			if projectionErr != nil {
 				logger.Default().Error("tenant_identity_projection_failed", "error", projectionErr, "tenant_id", id.OrgID)
-				return sessionreauth.Denial(e, id.OrgID, projectionErr)
+				return sessionProjectionFailure(e, id.OrgID, projectionErr)
 			}
 			ctx := identity.NewContext(e.Request.Context(), id)
 			ctx = contextWithMembershipAuthorization(ctx, membership)
@@ -1404,6 +1415,9 @@ func v2SessionIdentityMiddleware(boot *v2Boot) func(*httpx.Event) error {
 		}
 		id := identityFromV2SessionClaims(claims)
 		membership, lookupErr := enrichV2SessionIdentityFromMembership(e.Request.Context(), boot.authStore, boot.defaultTenant, boot.saasMode, claims, id)
+		if errors.Is(lookupErr, errSessionProjectionStore) {
+			return sessionProjectionFailure(e, id.OrgID, lookupErr)
+		}
 		if err := membershipLookupFault(id.OrgID, lookupErr); err != nil {
 			return err
 		}
@@ -1413,7 +1427,7 @@ func v2SessionIdentityMiddleware(boot *v2Boot) func(*httpx.Event) error {
 		membership, err = resolveIdentityTenantProjection(e, boot, id, membership, true)
 		if err != nil {
 			logger.Default().Error("tenant_identity_projection_failed", "error", err, "tenant_id", id.OrgID)
-			return sessionreauth.Denial(e, id.OrgID, err)
+			return sessionProjectionFailure(e, id.OrgID, err)
 		}
 		hydrateIdentityTenantFromMembership(id, membership)
 		boot.browserSessions.Renew(e.Response, e.Request)
@@ -1425,11 +1439,20 @@ func v2SessionIdentityMiddleware(boot *v2Boot) func(*httpx.Event) error {
 	}
 }
 
+var errSessionProjectionStore = errors.New("session projection store unavailable")
+
+func sessionProjectionFailure(e *httpx.Event, tenantID string, err error) error {
+	if errors.Is(err, errSessionProjectionStore) {
+		return sessionreauth.StoreUnavailable(e, tenantID, err)
+	}
+	return sessionreauth.Denial(e, tenantID, err)
+}
+
 // resolveIdentityTenantProjection is the shared middleware seam that turns a
 // signed identity into a projected control-plane tenant. It hydrates the
 // tenant, applies the owner fallback, projects it, and - when the initial
-// projection fails - attempts the server-side recovery ladder before the
-// request is answered with the session_renewal_required (`reason: session_reprojection`) signal.
+// projection has no eligible membership - attempts the server-side recovery
+// ladder. Store faults stop recovery and preserve the session for a retry.
 func resolveIdentityTenantProjection(
 	e *httpx.Event,
 	boot *v2Boot,
@@ -1444,13 +1467,13 @@ func resolveIdentityTenantProjection(
 		hydrateIdentityTenantFromMembership(id, projected)
 		return projected, nil
 	}
-	if !allowTenantRebind {
+	if !allowTenantRebind || errors.Is(err, errSessionProjectionStore) {
 		return nil, err
 	}
 	failedTenant := strings.TrimSpace(id.OrgID)
 	recovered, rung, recoveryErr := recoverIdentityTenantProjection(e.Request.Context(), boot, id)
 	if recoveryErr != nil {
-		return nil, err
+		return nil, recoveryErr
 	}
 	hydrateIdentityTenantFromMembership(id, recovered)
 	sessionreauth.RecordRecovered(e, failedTenant, id.OrgID, rung)
@@ -1470,22 +1493,31 @@ func recoverIdentityTenantProjection(ctx context.Context, boot *v2Boot, id *iden
 	failedTenant := strings.TrimSpace(id.OrgID)
 	// Rung 1: the user still holds an active org membership in the control
 	// plane; re-derive the tenant from it exactly like a fresh login would.
-	if membership := preferredOrgMembershipForIdentity(ctx, boot.authStore, id); membership != nil {
-		id.OrgID = strings.TrimSpace(membership.TenantID)
-		if projected, err := ensureIdentityTenantProjection(ctx, boot.authStore, id, membership); err == nil {
+	membership, err := preferredOrgMembershipForIdentity(ctx, boot.authStore, id)
+	if err != nil {
+		return nil, "", fmt.Errorf("%w: list recovery memberships: %w", errSessionProjectionStore, err)
+	}
+	candidate := *id
+	if membership != nil {
+		candidate.OrgID = strings.TrimSpace(membership.TenantID)
+		if projected, err := ensureIdentityTenantProjection(ctx, boot.authStore, &candidate, membership); err == nil {
+			id.OrgID = candidate.OrgID
 			return projected, "membership_rederivation", nil
+		} else if errors.Is(err, errSessionProjectionStore) {
+			return nil, "", err
 		}
-		id.OrgID = failedTenant
 	}
 	// Rung 2 (SaaS): owner-tenant fallback - bootstrap the user's personal
 	// tenant, mirroring applyOwnerTenantFallback for tenant-less identities.
 	if boot.saasMode {
 		if userID := strings.TrimSpace(id.UserID); userID != "" {
-			id.OrgID = canonicalOwnerTenantID(userID)
-			if projected, err := ensureIdentityTenantProjection(ctx, boot.authStore, id, nil); err == nil {
+			candidate.OrgID = canonicalOwnerTenantID(userID)
+			if projected, err := ensureIdentityTenantProjection(ctx, boot.authStore, &candidate, nil); err == nil {
+				id.OrgID = candidate.OrgID
 				return projected, "owner_tenant_bootstrap", nil
+			} else if errors.Is(err, errSessionProjectionStore) {
+				return nil, "", err
 			}
-			id.OrgID = failedTenant
 		}
 	}
 	return nil, "", fmt.Errorf("session tenant %q is not recoverable server-side", failedTenant)
@@ -1529,7 +1561,7 @@ func ensureIdentityTenantProjection(ctx context.Context, store controlplane.Auth
 	if _, err := store.UpsertTenant(ctx, controlplane.Tenant{
 		ID: tenantID, ExternalOrgID: tenantID, DisplayName: tenantID, Kind: "saas", Status: activeStatus,
 	}); err != nil {
-		return nil, fmt.Errorf("upsert signed edge tenant: %w", err)
+		return nil, fmt.Errorf("%w: upsert signed edge tenant: %w", errSessionProjectionStore, err)
 	}
 	projected := *membership
 	projected.ID = tenantID + ":" + strings.TrimSpace(id.UserID)
@@ -1538,7 +1570,7 @@ func ensureIdentityTenantProjection(ctx context.Context, store controlplane.Auth
 	projected.Status = activeStatus
 	created, err := store.UpsertMembership(ctx, projected)
 	if err != nil {
-		return nil, fmt.Errorf("project cloud membership into signed edge tenant: %w", err)
+		return nil, fmt.Errorf("%w: project cloud membership into signed edge tenant: %w", errSessionProjectionStore, err)
 	}
 	return created, nil
 }
@@ -1558,12 +1590,12 @@ func bootstrapIdentityTenantProjection(
 	if _, err := store.UpsertTenant(ctx, controlplane.Tenant{
 		ID: tenantID, ExternalOrgID: tenantID, DisplayName: tenantID, Kind: "saas", Status: activeStatus,
 	}); err != nil {
-		return nil, fmt.Errorf("bootstrap tenant: %w", err)
+		return nil, fmt.Errorf("%w: bootstrap tenant: %w", errSessionProjectionStore, err)
 	}
 	if _, err := store.UpsertUser(ctx, controlplane.User{
 		ID: subjectID, PrimaryEmail: strings.TrimSpace(id.Email), Status: activeStatus,
 	}); err != nil {
-		return nil, fmt.Errorf("bootstrap user: %w", err)
+		return nil, fmt.Errorf("%w: bootstrap user: %w", errSessionProjectionStore, err)
 	}
 	membership, err := store.UpsertMembership(ctx, controlplane.Membership{
 		ID:          tenantID + ":" + subjectID,
@@ -1575,7 +1607,7 @@ func bootstrapIdentityTenantProjection(
 		Status:      activeStatus,
 	})
 	if err != nil {
-		return nil, fmt.Errorf("bootstrap membership: %w", err)
+		return nil, fmt.Errorf("%w: bootstrap membership: %w", errSessionProjectionStore, err)
 	}
 	return membership, nil
 }
@@ -1640,7 +1672,11 @@ func enrichV2SessionIdentityFromMembership(ctx context.Context, store controlpla
 	// no tenant claim; prefer the user's org membership over the shared
 	// default tenant so standalone resolves the same data as embedded.
 	if saasMode && strings.TrimSpace(v2SessionTenantID(claims)) == "" {
-		if membership := preferredOrgMembershipForIdentity(ctx, store, id); membership != nil {
+		membership, err := preferredOrgMembershipForIdentity(ctx, store, id)
+		if err != nil {
+			return nil, fmt.Errorf("%w: list legacy session memberships: %w", errSessionProjectionStore, err)
+		}
+		if membership != nil {
 			appendMembershipRole(id, membership)
 			return membership, nil
 		}

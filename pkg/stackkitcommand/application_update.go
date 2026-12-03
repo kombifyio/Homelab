@@ -16,6 +16,13 @@ import (
 // approved use case, release, digest and tested or untested kind.
 const ApplicationUpdateOperation = "application-release.update"
 
+// ApplicationUpdateAutomaticOperation is the catalog operation the pinned
+// StackKits release must dispatch before Homelab dispatches an application
+// update its tenant's automatic update policy authorized: the node runs it on
+// the signed capability's fence (executeBefore, expectedOldPlatformManifestDigest)
+// instead of an Owner's --owner-approve.
+const ApplicationUpdateAutomaticOperation = "application-release.update.automatic"
+
 // ApplicationUpdateResultAPIVersion names the CLI's `--apply --json` result.
 const ApplicationUpdateResultAPIVersion = "stackkit.application-update-result/v1"
 

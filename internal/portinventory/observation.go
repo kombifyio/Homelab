@@ -51,6 +51,15 @@ type GuardObservation struct {
 	OpenPorts         []string
 }
 
+type GuardPortExpiryRefresh struct {
+	TenantID          string
+	RuntimeAgentID    string
+	SourceEpoch       string
+	SourceSequence    int64
+	InventoryRevision int64
+	ObservedAt        time.Time
+}
+
 type InventoryRequest struct {
 	TenantID       string `json:"tenant_id"`
 	ServerID       string `json:"server_id"`
@@ -112,6 +121,13 @@ type Inventory struct {
 // callers never supply a server or generation.
 type ObservationWriter interface {
 	RecordGuardPorts(context.Context, GuardObservation) error
+}
+
+// ObservationExpiryRefresher extends the TTL of the latest recorded Guard port
+// observation for an unchanged inventory revision without inserting duplicate
+// observation or port-fact rows.
+type ObservationExpiryRefresher interface {
+	RefreshGuardPortsExpiry(context.Context, GuardPortExpiryRefresh) (bool, error)
 }
 
 type ReadAuthority interface {

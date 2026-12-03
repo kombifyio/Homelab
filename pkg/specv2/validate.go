@@ -397,6 +397,12 @@ func (v *CLIValidator) AuthorGoals(ctx context.Context, kitSlug, name, domainBas
 		return GoalAuthoring{}, fmt.Errorf("read StackKits-authored spec: %w", err)
 	}
 	authored, err := goalAuthoringFromDocument(document, kitSlug, mappedGoals, unmapped, workloadIDs, bindings)
+	if err == nil {
+		authored.GoalWorkloads = make(map[string]string, len(mappedGoals))
+		for _, goal := range mappedGoals {
+			authored.GoalWorkloads[goal] = v.goalWorkloads[goal]
+		}
+	}
 	if err != nil || authorDomain == domainBase {
 		return authored, err
 	}

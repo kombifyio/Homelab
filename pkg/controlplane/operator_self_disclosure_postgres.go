@@ -7,6 +7,8 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+
+	"github.com/jackc/pgx/v5/pgconn"
 )
 
 const operatorSelfDisclosureColumns = `id, tenant_id, owner_subject_id, source,
@@ -35,6 +37,11 @@ func (s *PostgresStore) GetOperatorSelfDisclosure(ctx context.Context, tenantID,
 		if err != nil {
 			return err
 		}
+		writeV2, err := operatorSelfDisclosureWriteV2(ctx, tx)
+		if err != nil {
+			return err
+		}
+		projectOperatorSelfDisclosure(row, writeV2)
 		out = row
 		return nil
 	})
@@ -52,62 +59,86 @@ func (s *PostgresStore) UpsertOperatorSelfDisclosure(ctx context.Context, disclo
 	if err != nil {
 		return nil, err
 	}
-	answersJSON, err := json.Marshal(normalized.Disclosure)
-	if err != nil {
-		return nil, fmt.Errorf("controlplane: encode self-disclosure: %w", err)
-	}
-	tenantID := normalized.TenantID
-	var expectedJSON []byte
 	if ifUnchanged != nil {
-		expectedJSON, err = json.Marshal(ifUnchanged.Disclosure)
-		if err != nil {
-			return nil, fmt.Errorf("controlplane: encode expected self-disclosure: %w", err)
+		expected := *ifUnchanged
+		if err := expected.Disclosure.Normalize(); err != nil {
+			return nil, fmt.Errorf("controlplane: expected self-disclosure: %w", err)
 		}
+		ifUnchanged = &expected
 	}
-
 	var out *OperatorSelfDisclosure
-	err = s.withTenant(ctx, tenantID, func(tx *sql.Tx) error {
-		if ifUnchanged != nil {
-			// Compare inside the mutation, after any competing writer's lock is
-			// released. A prior GET cannot authorize overwriting a newer value.
-			row, err := scanOperatorSelfDisclosure(tx.QueryRowContext(ctx, `
-				UPDATE operator_self_disclosures
-				SET source = $3, disclosure_json = $4::jsonb
-				WHERE tenant_id = $1 AND owner_subject_id = $2
-				  AND source = $5 AND disclosure_json = $6::jsonb
-				RETURNING `+operatorSelfDisclosureColumns,
-				tenantID, normalized.OwnerSubjectID, normalized.Source, string(answersJSON),
-				ifUnchanged.Source, string(expectedJSON)))
-			if errors.Is(err, sql.ErrNoRows) {
-				return ErrConflict
+	// A check violation aborts PostgreSQL's transaction. Retry once in a new
+	// transaction, reacquiring the lock and re-reading the committed mode.
+	for attempt := 0; attempt < 2; attempt++ {
+		err = s.withTenant(ctx, normalized.TenantID, func(tx *sql.Tx) error {
+			// First statement in the tenant callback, before the schema-mode
+			// read or row locks. withTenant already installed app.tenant_id.
+			if _, err := tx.ExecContext(ctx, `SELECT pg_advisory_xact_lock_shared($1)`, OperatorSelfDisclosureSchemaLock); err != nil {
+				return err
 			}
+			writeV2, err := operatorSelfDisclosureWriteV2(ctx, tx)
 			if err != nil {
 				return err
 			}
+			stored, err := scanOperatorSelfDisclosure(tx.QueryRowContext(ctx, `
+                SELECT `+operatorSelfDisclosureColumns+`
+                FROM operator_self_disclosures
+                WHERE tenant_id = $1 AND owner_subject_id = $2 FOR UPDATE`, normalized.TenantID, normalized.OwnerSubjectID))
+			if err != nil && !errors.Is(err, sql.ErrNoRows) {
+				return err
+			}
+			if ifUnchanged != nil && !sameOperatorSelfDisclosure(stored, ifUnchanged) {
+				return ErrConflict
+			}
+			answers, err := selfDisclosureForWrite(normalized.Disclosure, stored, writeV2)
+			if err != nil {
+				return err
+			}
+			answersJSON, err := json.Marshal(answers)
+			if err != nil {
+				return fmt.Errorf("controlplane: encode self-disclosure: %w", err)
+			}
+			row, err := scanOperatorSelfDisclosure(tx.QueryRowContext(ctx, `
+                INSERT INTO operator_self_disclosures (
+                    id, tenant_id, owner_subject_id, schema_version, source, disclosure_json
+                ) VALUES ($1, $2, $3, 1, $4, $5::jsonb)
+                ON CONFLICT (tenant_id, owner_subject_id)
+                DO UPDATE SET source = EXCLUDED.source,
+                    disclosure_json = CASE
+                        WHEN $6 AND NOT (EXCLUDED.disclosure_json ? 'setup_autonomy')
+                            AND operator_self_disclosures.disclosure_json ? 'setup_autonomy'
+                        THEN EXCLUDED.disclosure_json || jsonb_build_object(
+                            'setup_autonomy', operator_self_disclosures.disclosure_json->'setup_autonomy')
+                        ELSE EXCLUDED.disclosure_json
+                    END
+                RETURNING `+operatorSelfDisclosureColumns,
+				normalized.ID, normalized.TenantID, normalized.OwnerSubjectID,
+				normalized.Source, string(answersJSON), writeV2))
+			if err != nil {
+				return err
+			}
+			projectOperatorSelfDisclosure(row, writeV2)
 			out = row
 			return nil
+		})
+		var pgErr *pgconn.PgError
+		if err == nil || !errors.As(err, &pgErr) || pgErr.Code != "23514" {
+			break
 		}
-		row, err := scanOperatorSelfDisclosure(tx.QueryRowContext(ctx, `
-			INSERT INTO operator_self_disclosures (
-				id, tenant_id, owner_subject_id, schema_version, source, disclosure_json
-			) VALUES ($1, $2, $3, 1, $4, $5::jsonb)
-			ON CONFLICT (tenant_id, owner_subject_id)
-			DO UPDATE SET
-				source = EXCLUDED.source,
-				disclosure_json = EXCLUDED.disclosure_json
-			RETURNING `+operatorSelfDisclosureColumns,
-			normalized.ID, tenantID, normalized.OwnerSubjectID,
-			normalized.Source, string(answersJSON)))
-		if err != nil {
-			return err
-		}
-		out = row
-		return nil
-	})
+	}
 	if err != nil {
 		return nil, err
 	}
 	return out, nil
+}
+
+func operatorSelfDisclosureWriteV2(ctx context.Context, tx *sql.Tx) (bool, error) {
+	var writeV2 bool
+	err := tx.QueryRowContext(ctx, `SELECT write_v2 FROM operator_self_disclosure_schema_mode WHERE id`).Scan(&writeV2)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, nil
+	}
+	return writeV2, err
 }
 
 func scanOperatorSelfDisclosure(row rowScanner) (*OperatorSelfDisclosure, error) {

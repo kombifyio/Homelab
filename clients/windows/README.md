@@ -48,6 +48,15 @@ source but has no Companion switch in its settings yet.
   to the installation directory. A missing bundle requires an installation
   repair. Data remains in the user runtime directory (`postgres\data`).
   There is no separate desktop data backend.
+- `mode=cloud` of the Connected edition signs in once per device
+  (`desktop-device-sign-in.v1.md`, `desktop-device-sign-in.v2.md`). When the shared state
+  names the account's device record and no session of its own is open, the client proves
+  the device key (`kombify-device-v1`) to Homelab Runtime's own server
+  (`POST /api/v2/auth/device/sign-in`), which forwards the proof to the Gateway, exchanges
+  the assertion at Auth0 and answers with the product session cookies; no browser, loopback
+  port or prompt, and no Auth0 refresh token is kept. Without a record the window opens its
+  ordinary signed-out page and the person's own sign-in (system browser) is the one login;
+  it never opens a browser by itself.
 - `mode=cloud` opens the Homelab Runtime Cloud web UI in WebView2; the separate
   device-code URL remains available for Cloud tool-token authorization.
 - `mode=server` first loads `/.well-known/kombify-client`, rejects unknown

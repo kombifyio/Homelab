@@ -6,11 +6,13 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"log/slog"
 	"net/http"
 	"net/url"
 	"strings"
 	"time"
 
+	"github.com/kombifyio/homelab/internal/gocommon/edgeauth"
 	"github.com/kombifyio/homelab/internal/executionchannel"
 	"github.com/kombifyio/homelab/internal/providercontrol"
 	"github.com/kombifyio/homelab/internal/runtimeproduct/vmlease"
@@ -144,6 +146,15 @@ func (p *Provider) serve(w http.ResponseWriter, r *http.Request, grant CallerGra
 		}
 		ctx, err = p.Envelopes.admit(ctx, grant, r.URL.Path, request)
 		if err != nil {
+			if middleware.IsEdgeHopVerificationFault(err) {
+				slog.Warn("execution custody: edge hop verification unavailable", "error", err,
+					"reason_code", edgeauth.ErrorCodeEdgeHopUnverifiable, "path", r.URL.Path)
+				w.Header().Set("Retry-After", "2")
+				w.Header().Set(edgeauth.HeaderErrorCode, edgeauth.ErrorCodeEdgeHopUnverifiable)
+				w.Header().Set("Cache-Control", "no-store")
+				http.Error(w, edgeauth.ErrorCodeEdgeHopUnverifiable, http.StatusServiceUnavailable)
+				return
+			}
 			deny()
 			return
 		}

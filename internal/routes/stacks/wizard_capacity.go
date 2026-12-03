@@ -45,6 +45,7 @@ func initialManagedCapacityIntent(run *wizardRunState) (specv2.WizardIntent, err
 	intent.UseCaseCapabilities = capacitySelectedValues(intent.UseCaseCapabilities, kept)
 	intent.UseCaseSetupAnswers = capacitySelectedValues(intent.UseCaseSetupAnswers, kept)
 	intent.UseCaseAccess = capacitySelectedValues(intent.UseCaseAccess, kept)
+	intent.WorkloadBootstrapLevels = capacitySelectedValues(intent.WorkloadBootstrapLevels, kept)
 	return intent, nil
 }
 

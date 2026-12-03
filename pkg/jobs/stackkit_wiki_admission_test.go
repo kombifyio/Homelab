@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"github.com/kombifyio/homelab/pkg/api/agentpb"
 	"strings"
 	"testing"
 
@@ -311,5 +312,55 @@ func TestManagedWikiIsOfferedOnlyWhenAdmitted(t *testing.T) {
 	}
 	if !SelectsManagedWiki([]string{"photos", " WIKI "}) || SelectsManagedWiki([]string{"photos", "wiki-graph"}) {
 		t.Fatal("Wiki goal spelling not read as goal authoring reads it")
+	}
+}
+
+func TestAddressNodeStackKitReleaseRefusesPreCutoverNodeCLI(t *testing.T) {
+	pin := func(version string) *agentpb.StackKitReleasePin {
+		return &agentpb.StackKitReleasePin{Version: version, PlatformOs: "linux", PlatformArch: "amd64"}
+	}
+	installNode := func(installed, available string) {
+		SetNodeStackKitReleaseReader(func(context.Context, string, string) (NodeStackKitRelease, error) {
+			return NodeStackKitRelease{Installed: pin(installed), UpdateAvailable: available}, nil
+		})
+	}
+	t.Cleanup(func() { SetNodeStackKitReleaseReader(nil) })
+
+	// A withheld cutover release would re-point the command at the node's
+	// pre-cutover CLI, which cannot read install.bootstrapLevel: fail closed.
+	installNode("v0.62.10", BootstrapLevelCutoverStackKitsRelease)
+	command := &agentpb.StackKitCommand{Release: pin(BootstrapLevelCutoverStackKitsRelease)}
+	if err := AddressNodeStackKitRelease(t.Context(), "tenant", "agent", command); !errors.Is(err, ErrNodeStackKitPreBootstrapLevelCutover) {
+		t.Fatalf("pre-cutover node: got %v, want ErrNodeStackKitPreBootstrapLevelCutover", err)
+	}
+	if command.Release.Version != BootstrapLevelCutoverStackKitsRelease {
+		t.Fatalf("a refused command must keep its target pin, got %s", command.Release.Version)
+	}
+
+	// A node already on the cutover CLI keeps the existing addressing.
+	installNode("v0.62.11", "v0.62.12")
+	command = &agentpb.StackKitCommand{Release: pin("v0.62.12")}
+	if err := AddressNodeStackKitRelease(t.Context(), "tenant", "agent", command); err != nil || command.Release.Version != "v0.62.11" {
+		t.Fatalf("post-cutover node: err=%v pin=%s, want re-pointed to v0.62.11", err, command.Release.Version)
+	}
+
+	// Pre-cutover installed CLI is refused even when the target pin is pre-cutover
+	// or UpdateAvailable is empty (no release-addressing shortcut bypass).
+	installNode("v0.62.9", "v0.62.10")
+	command = &agentpb.StackKitCommand{Release: pin("v0.62.10")}
+	if err := AddressNodeStackKitRelease(t.Context(), "tenant", "agent", command); !errors.Is(err, ErrNodeStackKitPreBootstrapLevelCutover) {
+		t.Fatalf("pre-cutover installed + pre-cutover target must fail closed: got %v", err)
+	}
+	installNode("v0.62.10", "")
+	command = &agentpb.StackKitCommand{Release: pin(BootstrapLevelCutoverStackKitsRelease)}
+	if err := AddressNodeStackKitRelease(t.Context(), "tenant", "agent", command); !errors.Is(err, ErrNodeStackKitPreBootstrapLevelCutover) {
+		t.Fatalf("pre-cutover installed + empty UpdateAvailable must fail closed: got %v", err)
+	}
+
+	// An unreadable installed version counts as pre-cutover.
+	installNode("unknown", BootstrapLevelCutoverStackKitsRelease)
+	command = &agentpb.StackKitCommand{Release: pin(BootstrapLevelCutoverStackKitsRelease)}
+	if err := AddressNodeStackKitRelease(t.Context(), "tenant", "agent", command); !errors.Is(err, ErrNodeStackKitPreBootstrapLevelCutover) {
+		t.Fatalf("unreadable installed version: got %v", err)
 	}
 }

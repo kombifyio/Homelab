@@ -1100,6 +1100,7 @@ func registerWizardRoutes(router *httpx.Router, deps routeDeps, featureSvc *feat
 		cfg.Projector = specv2.NewReleaseProjector(validator)
 		cfg.ReleaseVersion = validator.ReleaseVersion
 		migrator = validator
+		stackroutes.ConfigureSpecMigrator(migrator)
 	}
 	routes.RegisterWizardRoutes(router, cfg)
 	multiNodeJoin := newMultiNodeJoinGate()

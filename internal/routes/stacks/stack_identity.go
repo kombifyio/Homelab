@@ -22,15 +22,17 @@ import (
 // (pkg/stackidentity.Reconcile) to the local copy.
 
 // stackIdentityView is the local API shape (camelCase, as the open-core
-// StackIdentity type the UI renders).
+// StackIdentity type the UI renders). V2 is the stack_identity.v2 record in
+// the design package's own wire form; absent or null keeps the v1 fallback.
 type stackIdentityView struct {
-	Name              string  `json:"name"`
-	CharacterID       string  `json:"characterId"`
-	AnimationStyle    string  `json:"animationStyle"`
-	AnimationEnabled  *bool   `json:"animationEnabled,omitempty"`
-	IconStyle         string  `json:"iconStyle,omitempty"`
-	GlowColorOverride *string `json:"glowColorOverride,omitempty"`
-	SavedAt           string  `json:"savedAt,omitempty"`
+	Name              string                        `json:"name"`
+	CharacterID       string                        `json:"characterId"`
+	AnimationStyle    string                        `json:"animationStyle"`
+	AnimationEnabled  *bool                         `json:"animationEnabled,omitempty"`
+	IconStyle         string                        `json:"iconStyle,omitempty"`
+	GlowColorOverride *string                       `json:"glowColorOverride,omitempty"`
+	V2                *controlplane.StackIdentityV2 `json:"v2,omitempty"`
+	SavedAt           string                        `json:"savedAt,omitempty"`
 }
 
 type stackIdentitySyncState struct {
@@ -53,27 +55,31 @@ type stackIdentityMutationReceipt struct {
 	OwnerSubjectID string `json:"owner_subject_id"`
 }
 
-// cloudStackIdentityV1 is kombify Cloud's StackIdentityV1 wire form.
+// cloudStackIdentityV1 is kombify Cloud's StackIdentityV1 wire form. V2 is
+// Cloud's `v2: StackIdentityV2 | null`.
 type cloudStackIdentityV1 struct {
-	Revision          int     `json:"revision"`
-	Name              string  `json:"name"`
-	CharacterID       string  `json:"character_id"`
-	AnimationStyle    string  `json:"animation_style"`
-	AnimationEnabled  *bool   `json:"animation_enabled"`
-	IconStyle         string  `json:"icon_style"`
-	GlowColorOverride *string `json:"glow_color_override"`
-	UpdatedAt         string  `json:"updated_at"`
+	Revision          int                           `json:"revision"`
+	Name              string                        `json:"name"`
+	CharacterID       string                        `json:"character_id"`
+	AnimationStyle    string                        `json:"animation_style"`
+	AnimationEnabled  *bool                         `json:"animation_enabled"`
+	IconStyle         string                        `json:"icon_style"`
+	GlowColorOverride *string                       `json:"glow_color_override"`
+	V2                *controlplane.StackIdentityV2 `json:"v2"`
+	UpdatedAt         string                        `json:"updated_at"`
 }
 
 // cloudStackIdentityPatch is the body the browser sends to Cloud's
-// PUT /api/v1/stack-identity (through the Gateway's /v1/cloud route).
+// PUT /api/v1/stack-identity (through the Gateway's /v1/cloud route). With V2
+// set, Cloud derives the name and every v1 field from it.
 type cloudStackIdentityPatch struct {
-	Name              string  `json:"name"`
-	CharacterID       string  `json:"character_id,omitempty"`
-	AnimationStyle    string  `json:"animation_style,omitempty"`
-	AnimationEnabled  *bool   `json:"animation_enabled,omitempty"`
-	IconStyle         string  `json:"icon_style,omitempty"`
-	GlowColorOverride *string `json:"glow_color_override,omitempty"`
+	Name              string                        `json:"name"`
+	CharacterID       string                        `json:"character_id,omitempty"`
+	AnimationStyle    string                        `json:"animation_style,omitempty"`
+	AnimationEnabled  *bool                         `json:"animation_enabled,omitempty"`
+	IconStyle         string                        `json:"icon_style,omitempty"`
+	GlowColorOverride *string                       `json:"glow_color_override,omitempty"`
+	V2                *controlplane.StackIdentityV2 `json:"v2,omitempty"`
 }
 
 type stackIdentityPush struct {
@@ -151,9 +157,12 @@ func (h crudRouteHandlers) updateStackIdentity(e *httpx.Event) error {
 	var request stackIdentityView
 	decoder := json.NewDecoder(io.LimitReader(e.Request.Body, 4096))
 	if decodeErr := decoder.Decode(&request); decodeErr != nil {
+		if invalidStackIdentityV2(decodeErr) {
+			return stackIdentityV2Invalid(e, decodeErr)
+		}
 		return httpx.BadRequest(e, "Invalid JSON")
 	}
-	name, nameErr := controlplane.NormalizeStackIdentityName(request.Name)
+	name, nameErr := controlplane.NormalizeStackIdentityName(stackIdentityRequestName(request))
 	if nameErr != nil {
 		return httpx.Error(e, http.StatusBadRequest, ksapi.ErrCodeValidation,
 			"Stack Identity name must be between 1 and 30 characters", map[string]any{
@@ -179,9 +188,7 @@ func (h crudRouteHandlers) updateStackIdentity(e *httpx.Event) error {
 	if err != nil {
 		return httpx.Error(e, http.StatusInternalServerError, ksapi.ErrCodeInternal, "Failed to resolve homelab", nil)
 	}
-	if presentation == nil {
-		presentation = homelab.Identity.Presentation
-	}
+	presentation = controlplane.MergeStackIdentityPresentation(homelab.Identity.Presentation, presentation)
 	updated, err := h.homelabStore.UpdateHomelabStackIdentity(ctx, tenantID, homelab.ID, controlplane.HomelabStackIdentityWrite{
 		Name:          name,
 		Presentation:  presentation,
@@ -209,6 +216,12 @@ func (h crudRouteHandlers) syncStackIdentity(e *httpx.Event) error {
 	var request stackIdentitySyncRequest
 	decoder := json.NewDecoder(io.LimitReader(e.Request.Body, 8192))
 	if decodeErr := decoder.Decode(&request); decodeErr != nil {
+		if invalidStackIdentityV2(decodeErr) {
+			return httpx.Error(e, http.StatusBadRequest, ksapi.ErrCodeValidation, "cloud Stack Identity v2 is invalid: "+decodeErr.Error(), map[string]any{
+				detailsKeyReasonCode: "stack_identity_cloud_invalid",
+				detailsKeyRetryable:  false,
+			})
+		}
 		return httpx.BadRequest(e, "Invalid JSON")
 	}
 	cloud, cloudErr := cloudFromWire(request.Cloud)
@@ -295,6 +308,7 @@ func (h crudRouteHandlers) stackIdentityResponseFor(homelab *controlplane.Homela
 		view.AnimationEnabled = p.AnimationEnabled
 		view.IconStyle = p.IconStyle
 		view.GlowColorOverride = p.GlowColorOverride
+		view.V2 = p.V2.WithName(homelab.Name)
 	}
 	response.StackIdentity = view
 	return response
@@ -339,6 +353,9 @@ func cloudFromWire(wire *cloudStackIdentityV1) (*stackidentity.Cloud, error) {
 	if err := validatePresentation(presentation); err != nil {
 		return nil, err
 	}
+	// Cloud keeps its v2 record under the row's current name; Homelab does the
+	// same so one name never diverges between the two formats.
+	presentation.V2 = wire.V2.WithName(name)
 	return &stackidentity.Cloud{Revision: wire.Revision, Name: name, Presentation: presentation, UpdatedAt: updatedAt.UTC()}, nil
 }
 
@@ -350,11 +367,22 @@ func viewFromCloud(cloud stackidentity.Cloud) *stackIdentityView {
 		AnimationEnabled:  cloud.Presentation.AnimationEnabled,
 		IconStyle:         cloud.Presentation.IconStyle,
 		GlowColorOverride: cloud.Presentation.GlowColorOverride,
+		V2:                cloud.Presentation.V2.Clone(),
 		SavedAt:           formatAPITime(cloud.UpdatedAt),
 	}
 }
 
 func presentationFromView(view stackIdentityView) (*controlplane.StackIdentityPresentation, error) {
+	if view.V2 != nil {
+		// Like Cloud: a v2 record sets every v1 field to its projection; v1
+		// fields sent beside it are ignored. It is already strictly decoded.
+		name, err := controlplane.NormalizeStackIdentityName(stackIdentityRequestName(view))
+		if err != nil {
+			return nil, errors.New("stack Identity name must be between 1 and 30 characters")
+		}
+		projected := controlplane.ProjectStackIdentityV1(view.V2.WithName(name))
+		return &projected, nil
+	}
 	presentation := controlplane.StackIdentityPresentation{
 		CharacterID:       strings.TrimSpace(view.CharacterID),
 		AnimationStyle:    strings.TrimSpace(view.AnimationStyle),
@@ -421,7 +449,9 @@ func presentationPtr(p controlplane.StackIdentityPresentation) *controlplane.Sta
 
 // pushBody is the Cloud patch for the local copy. Cloud requires a character
 // to create a record, so a name-only identity gets the default character on
-// its first push.
+// its first push. Cloud regenerates all v1 fields from v2 whenever v2 is
+// present in a PUT body, so a local v1-only presentation edit that diverged
+// from v2's projection pushes v1 fields alone instead of overwriting them.
 func pushBody(homelab *controlplane.Homelab, ifMatch int) cloudStackIdentityPatch {
 	body := cloudStackIdentityPatch{Name: homelab.Name}
 	if p := homelab.Identity.Presentation; p != nil {
@@ -430,11 +460,62 @@ func pushBody(homelab *controlplane.Homelab, ifMatch int) cloudStackIdentityPatc
 		body.AnimationEnabled = p.AnimationEnabled
 		body.IconStyle = p.IconStyle
 		body.GlowColorOverride = p.GlowColorOverride
+		if p.V2 != nil && v1MatchesProjection(p) {
+			body.V2 = p.V2.WithName(homelab.Name)
+		}
 	}
 	if ifMatch == 0 && body.CharacterID == "" {
 		body.CharacterID = stackidentity.DefaultCharacterID
 	}
 	return body
+}
+
+func v1MatchesProjection(p *controlplane.StackIdentityPresentation) bool {
+	if p == nil || p.V2 == nil {
+		return false
+	}
+	proj := controlplane.ProjectStackIdentityV1(p.V2)
+	if p.CharacterID != "" && p.CharacterID != proj.CharacterID {
+		return false
+	}
+	if p.AnimationStyle != "" && p.AnimationStyle != proj.AnimationStyle {
+		return false
+	}
+	if p.IconStyle != "" && p.IconStyle != proj.IconStyle {
+		return false
+	}
+	if p.AnimationEnabled != nil && (proj.AnimationEnabled == nil || *p.AnimationEnabled != *proj.AnimationEnabled) {
+		return false
+	}
+	if p.GlowColorOverride != nil {
+		if proj.GlowColorOverride == nil || !strings.EqualFold(*p.GlowColorOverride, *proj.GlowColorOverride) {
+			return false
+		}
+	}
+	return true
+}
+
+// stackIdentityRequestName is the name a local edit sets. With a v2 record,
+// like Cloud, the record's name is the Stack Identity name.
+func stackIdentityRequestName(view stackIdentityView) string {
+	if view.V2 != nil {
+		return view.V2.Name
+	}
+	return view.Name
+}
+
+func invalidStackIdentityV2(err error) bool {
+	var invalid *controlplane.InvalidStackIdentityV2Error
+	return errors.As(err, &invalid)
+}
+
+// stackIdentityV2Invalid refuses a v2 record outside the closed design sets:
+// an unknown hue, mark or field (a logo URL, raw SVG or CSS has no field).
+func stackIdentityV2Invalid(e *httpx.Event, err error) error {
+	return httpx.Error(e, http.StatusBadRequest, ksapi.ErrCodeValidation, "Stack Identity v2 is invalid: "+err.Error(), map[string]any{
+		detailsKeyReasonCode: "stack_identity_v2_invalid",
+		detailsKeyRetryable:  false,
+	})
 }
 
 func stackIdentityUnavailable(e *httpx.Event) error {

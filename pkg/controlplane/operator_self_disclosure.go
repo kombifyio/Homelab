@@ -2,7 +2,9 @@ package controlplane
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"reflect"
 	"strings"
 	"time"
 
@@ -87,4 +89,52 @@ func cloneOperatorSelfDisclosure(disclosure OperatorSelfDisclosure) *OperatorSel
 	out.Disclosure.Hardware = append([]string(nil), disclosure.Disclosure.Hardware...)
 	out.Disclosure.Motivations = append([]string(nil), disclosure.Disclosure.Motivations...)
 	return &out
+}
+
+// OperatorSelfDisclosureSchemaLock is shared by Release 1a writers and the
+// Release 1b exclusive cutover migration. It must remain stable across releases.
+const OperatorSelfDisclosureSchemaLock int64 = 684022179318218
+
+var ErrSelfDisclosureV2Disabled = errors.New("setup_autonomy is unavailable until the self-disclosure schema cutover")
+
+func sameOperatorSelfDisclosure(stored *OperatorSelfDisclosure, expected *OperatorSelfDisclosureValue) bool {
+	return stored != nil && stored.Source == expected.Source &&
+		reflect.DeepEqual(stored.Disclosure.Canonical(), expected.Disclosure.Canonical())
+}
+
+func selfDisclosureForWrite(incoming core.OperatorSelfDisclosure, stored *OperatorSelfDisclosure, writeV2 bool) (core.OperatorSelfDisclosure, error) {
+	if !writeV2 {
+		if incoming.SetupAutonomy != "" {
+			return incoming, ErrSelfDisclosureV2Disabled
+		}
+		if incoming.Experience == "" {
+			incoming.Experience = core.SelfDisclosureLegacyExperience(incoming.TechAffinity)
+		}
+		incoming.TechAffinity, incoming.SchemaMode = "", ""
+		return incoming, nil
+	}
+	// Old UI tabs echo the GET projection before replacing experience. The
+	// explicitly supplied experience wins over that stale tech_affinity.
+	if incoming.Experience != "" {
+		incoming.TechAffinity = core.SelfDisclosureTechAffinity(incoming.Experience)
+	}
+	if incoming.SetupAutonomy == "" && stored != nil {
+		incoming.SetupAutonomy = stored.Disclosure.SetupAutonomy
+	}
+	return incoming.Canonical(), nil
+}
+
+func projectOperatorSelfDisclosure(row *OperatorSelfDisclosure, writeV2 bool) {
+	if !writeV2 {
+		if row.Disclosure.Experience == "" && row.Disclosure.TechAffinity != "" {
+			row.Disclosure.Experience = core.SelfDisclosureLegacyExperience(row.Disclosure.TechAffinity)
+		}
+		row.Disclosure.TechAffinity = ""
+		row.Disclosure.SchemaMode = ""
+		return
+	}
+	affinity := row.Disclosure.Canonical().TechAffinity
+	row.Disclosure.Experience = core.SelfDisclosureLegacyExperience(affinity)
+	row.Disclosure.TechAffinity = affinity
+	row.Disclosure.SchemaMode = "v2"
 }

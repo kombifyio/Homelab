@@ -37,6 +37,7 @@ export async function loadHomelabAccess(): Promise<HomelabAccessFacts> {
   const people = await loadPeople(
     (view?.kit_deployments ?? []).map((deployment) => deployment.id),
     "",
+    view?.homelab?.identity_authority,
   );
   return {
     ...storedHomelabAccess(view?.homelab),

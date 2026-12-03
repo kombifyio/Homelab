@@ -5,11 +5,16 @@ using Microsoft.Web.WebView2.Core;
 
 namespace Kombify.Homelab.Client;
 
-// One sign-in per device (workspace platform/standards/desktop-device-sign-in.v1.md): the
-// Connected edition follows the shared state of the kombify desktop programs and writes it
-// after its own sign-in and a person's sign-out. Its own session stays the product cookie in
-// its own WebView2 profile; nothing of it is shared. No screen here ever says that a sign-in
-// failed or that another program signed the person out: it shows its ordinary pages.
+// One sign-in per device (workspace platform/standards/desktop-device-sign-in.v1.md and
+// desktop-device-sign-in.v2.md): the Connected edition follows the shared state of the kombify
+// desktop programs and writes it after its own sign-in and a person's sign-out. When the state
+// names the device record of the account (v2 §3) and no session of its own is open, it signs in
+// by the device key (v2 §6.2: the key proves itself to this product's server, which exchanges
+// the proof and answers with the product session; no browser, loopback port or prompt, and no
+// refresh token kept). Without a record it opens the ordinary signed-out page; the person's own
+// sign-in is the one browser login. Its own session stays the product cookie in its own WebView2
+// profile; nothing of it is shared. No screen here ever says that a sign-in failed or that
+// another program signed the person out: it shows its ordinary pages.
 internal sealed partial class ClientWindow
 {
     private DeviceSignInFollower? _deviceSignIn;
@@ -214,7 +219,7 @@ internal sealed partial class ClientWindow
         public Task<DeviceSignInAccount?> SilentSignInAsync(string expectedSubject, CancellationToken cancellationToken) =>
             window.IsDisposed
                 ? Task.FromResult<DeviceSignInAccount?>(null)
-                : window.RunProductLoginAsync(silent: true, cancellationToken, expectedSubject);
+                : window.RunProductLoginAsync(cancellationToken, expectedSubject);
     }
 }
 #endif

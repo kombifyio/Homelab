@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
+	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -22,32 +23,79 @@ type AlertRule struct {
 	Message  string            `json:"message"` // Go-style message template (use %v for value)
 }
 
-// AlertState tracks the current state of an alert rule evaluation.
+// AlertStateKey uniquely identifies one evaluated alert state by tenant, server,
+// and rule name so multi-tenant and multi-server fleets never overwrite each
+// other's alert lifecycle.
+type AlertStateKey struct {
+	TenantID string
+	ServerID string
+	RuleName string
+}
+
+// AlertState tracks the current state of an alert rule evaluation for one
+// (tenant_id, server_id, rule_name) scope.
 type AlertState struct {
-	Rule        AlertRule  `json:"rule"`
-	Active      bool       `json:"active"`       // Currently firing
-	Value       float64    `json:"value"`        // Last evaluated value
-	ActiveSince *time.Time `json:"active_since"` // When condition first became true
-	FiredAt     *time.Time `json:"fired_at"`     // When alert was actually sent (after For duration)
-	LastEval    time.Time  `json:"last_eval"`
+	TenantID    string            `json:"tenant_id,omitempty"`
+	ServerID    string            `json:"server_id,omitempty"`
+	Rule        AlertRule         `json:"rule"`
+	Labels      map[string]string `json:"labels,omitempty"`
+	Active      bool              `json:"active"`       // Currently firing or pending
+	Value       float64           `json:"value"`        // Last evaluated value
+	ActiveSince *time.Time        `json:"active_since"` // When condition first became true
+	FiredAt     *time.Time        `json:"fired_at"`     // When alert was actually sent (after For duration)
+	LastEval    time.Time         `json:"last_eval"`
+}
+
+// EffectiveLabels returns the merged labels for this alert state, combining
+// static rule labels with propagated PromQL sample labels.
+func (s AlertState) EffectiveLabels() map[string]string {
+	if len(s.Labels) == 0 && len(s.Rule.Labels) == 0 && s.TenantID == "" && s.ServerID == "" {
+		return nil
+	}
+	merged := make(map[string]string, len(s.Rule.Labels)+len(s.Labels)+2)
+	for k, v := range s.Labels {
+		merged[k] = v
+	}
+	for k, v := range s.Rule.Labels {
+		merged[k] = v
+	}
+	if s.TenantID != "" {
+		if _, ok := merged["tenant_id"]; !ok {
+			merged["tenant_id"] = s.TenantID
+		}
+	}
+	return merged
+}
+
+// AlertStateStore persists AlertEngine states per (tenant_id, server_id, rule_name)
+// under forced tenant RLS.
+type AlertStateStore interface {
+	ListKnownTenants(ctx context.Context) ([]string, error)
+	LoadActiveStatesForTenant(ctx context.Context, tenantID string) ([]AlertState, error)
+	UpsertState(ctx context.Context, state AlertState) error
 }
 
 // AlertEngine evaluates PromQL alert rules against the active monitoring backend
 // on a schedule.
 type AlertEngine struct {
-	backend  MetricsQueryBackend
-	notifier Notifier
-	rules    []AlertRule
-	states   map[string]*AlertState // keyed by rule name
-	interval time.Duration
-	logger   *slog.Logger
-	mu       sync.RWMutex
+	backend         MetricsQueryBackend
+	notifier        Notifier
+	store           AlertStateStore
+	rules           []AlertRule
+	rulesByName     map[string]AlertRule
+	states          map[AlertStateKey]*AlertState
+	hydratedTenants map[string]bool
+	startupHydrated bool
+	interval        time.Duration
+	logger          *slog.Logger
+	mu              sync.RWMutex
 }
 
 // AlertEngineConfig configures the alert evaluation engine.
 type AlertEngineConfig struct {
 	Interval time.Duration // Evaluation interval (default: 30s)
 	Logger   *slog.Logger
+	Store    AlertStateStore
 }
 
 // NewAlertEngine creates an alert engine that evaluates rules against the
@@ -60,18 +108,23 @@ func NewAlertEngine(backend MetricsQueryBackend, notifier Notifier, rules []Aler
 		cfg.Logger = slog.Default()
 	}
 
-	states := make(map[string]*AlertState, len(rules))
-	for _, r := range rules {
-		states[r.Name] = &AlertState{Rule: r}
+	rulesCopy := make([]AlertRule, len(rules))
+	rulesByName := make(map[string]AlertRule, len(rules))
+	for i, r := range rules {
+		rulesCopy[i] = cloneAlertRule(r)
+		rulesByName[r.Name] = rulesCopy[i]
 	}
 
 	return &AlertEngine{
-		backend:  backend,
-		notifier: notifier,
-		rules:    rules,
-		states:   states,
-		interval: cfg.Interval,
-		logger:   cfg.Logger,
+		backend:         backend,
+		notifier:        notifier,
+		store:           cfg.Store,
+		rules:           rulesCopy,
+		rulesByName:     rulesByName,
+		states:          make(map[AlertStateKey]*AlertState, len(rules)),
+		hydratedTenants: make(map[string]bool),
+		interval:        cfg.Interval,
+		logger:          cfg.Logger,
 	}
 }
 
@@ -130,6 +183,8 @@ func DefaultAlertRules() []AlertRule {
 
 // Run starts the alert evaluation loop. Blocks until ctx is canceled.
 func (e *AlertEngine) Run(ctx context.Context) {
+	e.hydrateAllKnownTenants(ctx)
+
 	ticker := time.NewTicker(e.interval)
 	defer ticker.Stop()
 
@@ -143,7 +198,91 @@ func (e *AlertEngine) Run(ctx context.Context) {
 	}
 }
 
-// ActiveAlerts returns all currently firing alerts.
+// HydrateTenant loads any persisted active alert states for tenantID into the
+// engine cache under forced RLS if not already hydrated.
+func (e *AlertEngine) HydrateTenant(ctx context.Context, tenantID string) {
+	if e == nil || e.store == nil {
+		return
+	}
+	tenantID = strings.TrimSpace(tenantID)
+	if tenantID == "" {
+		return
+	}
+
+	e.mu.RLock()
+	alreadyHydrated := e.hydratedTenants[tenantID]
+	e.mu.RUnlock()
+	if alreadyHydrated {
+		return
+	}
+
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	e.hydrateTenantLocked(ctx, tenantID)
+}
+
+func (e *AlertEngine) hydrateAllKnownTenants(ctx context.Context) {
+	if e == nil || e.store == nil {
+		return
+	}
+	e.mu.Lock()
+	if e.startupHydrated {
+		e.mu.Unlock()
+		return
+	}
+	e.startupHydrated = true
+	e.mu.Unlock()
+
+	tenants, err := e.store.ListKnownTenants(ctx)
+	if err != nil {
+		e.logger.Warn("alert store startup tenant list failed", "error", err)
+		return
+	}
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	for _, tenantID := range tenants {
+		e.hydrateTenantLocked(ctx, tenantID)
+	}
+}
+
+func (e *AlertEngine) hydrateTenantLocked(ctx context.Context, tenantID string) {
+	if e.store == nil || tenantID == "" || e.hydratedTenants[tenantID] {
+		return
+	}
+	persisted, err := e.store.LoadActiveStatesForTenant(ctx, tenantID)
+	if err != nil {
+		e.logger.Warn("alert store hydrate failed", "tenant_id", tenantID, "error", err)
+		return
+	}
+	e.hydratedTenants[tenantID] = true
+	for _, state := range persisted {
+		key := AlertStateKey{
+			TenantID: strings.TrimSpace(state.TenantID),
+			ServerID: strings.TrimSpace(state.ServerID),
+			RuleName: strings.TrimSpace(state.Rule.Name),
+		}
+		if key.RuleName == "" {
+			continue
+		}
+		configured, ok := e.rulesByName[key.RuleName]
+		if !ok {
+			// Skip persisted rows for rules that are no longer configured so
+			// removed or renamed rules never remain stuck firing forever.
+			continue
+		}
+		if _, exists := e.states[key]; exists {
+			continue
+		}
+		state.Rule = cloneAlertRule(configured)
+		state.TenantID = key.TenantID
+		state.ServerID = key.ServerID
+		state.Labels = cloneLabels(state.Labels)
+		copyState := state
+		e.states[key] = &copyState
+	}
+}
+
+// ActiveAlerts returns all currently firing alerts across tracked scopes.
 func (e *AlertEngine) ActiveAlerts() []AlertState {
 	e.mu.RLock()
 	defer e.mu.RUnlock()
@@ -151,117 +290,327 @@ func (e *AlertEngine) ActiveAlerts() []AlertState {
 	var active []AlertState
 	for _, s := range e.states {
 		if s.Active && s.FiredAt != nil {
-			active = append(active, *s)
+			active = append(active, cloneAlertState(*s))
 		}
 	}
+	sortAlertStates(active)
 	return active
 }
 
-// AllStates returns the current state of all alert rules.
+// ActiveAlertsForTenant hydrates tenantID's persisted alerts if needed and
+// returns currently firing alerts belonging strictly to tenantID.
+func (e *AlertEngine) ActiveAlertsForTenant(ctx context.Context, tenantID string) []AlertState {
+	e.HydrateTenant(ctx, tenantID)
+	all := e.ActiveAlerts()
+	scoped := make([]AlertState, 0, len(all))
+	for _, state := range all {
+		if alertStateTenantID(state) == tenantID {
+			scoped = append(scoped, state)
+		}
+	}
+	return scoped
+}
+
+// AllStates returns the current state of all tracked alert scopes plus an
+// inactive baseline entry for any configured rule with no scoped state yet.
 func (e *AlertEngine) AllStates() []AlertState {
 	e.mu.RLock()
 	defer e.mu.RUnlock()
 
-	all := make([]AlertState, 0, len(e.states))
+	all := make([]AlertState, 0, len(e.states)+len(e.rules))
+	seenRules := make(map[string]bool, len(e.rules))
 	for _, s := range e.states {
-		all = append(all, *s)
+		all = append(all, cloneAlertState(*s))
+		seenRules[s.Rule.Name] = true
 	}
+	for _, rule := range e.rules {
+		if !seenRules[rule.Name] {
+			tenantID := firstLabelValue(rule.Labels, "tenant_id", "organization_id")
+			serverID := firstLabelValue(rule.Labels, "server_id", "runtime_server_id", "agent_id", "worker_id", "node_id", "hostname", "host", "instance")
+			all = append(all, AlertState{
+				TenantID: tenantID,
+				ServerID: serverID,
+				Rule:     cloneAlertRule(rule),
+				Labels:   cloneLabels(rule.Labels),
+			})
+		}
+	}
+	sortAlertStates(all)
 	return all
+}
+
+// AllStatesForTenant hydrates tenantID's persisted alerts if needed and returns
+// rule states belonging strictly to tenantID.
+func (e *AlertEngine) AllStatesForTenant(ctx context.Context, tenantID string) []AlertState {
+	e.HydrateTenant(ctx, tenantID)
+	all := e.AllStates()
+	scoped := make([]AlertState, 0, len(all))
+	for _, state := range all {
+		if alertStateTenantID(state) == tenantID {
+			scoped = append(scoped, state)
+		}
+	}
+	return scoped
+}
+
+type evaluatedSample struct {
+	tenantID string
+	serverID string
+	value    float64
+	labels   map[string]string
 }
 
 func (e *AlertEngine) evaluate(ctx context.Context) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 
-	now := time.Now()
+	now := time.Now().UTC()
 
 	for _, rule := range e.rules {
-		state := e.states[rule.Name]
-		state.LastEval = now
-
 		result, err := e.backend.InstantQuery(ctx, rule.Expr, now)
 		if err != nil {
 			e.logger.Debug("alert eval error", "rule", rule.Name, "error", err)
 			continue
 		}
 
-		firing := isResultFiring(result)
+		samples := extractFiringSamples(rule.Labels, result)
+		seenKeys := make(map[AlertStateKey]bool, len(samples))
 
-		if firing {
+		for _, sample := range samples {
+			if sample.tenantID != "" {
+				e.hydrateTenantLocked(ctx, sample.tenantID)
+			}
+			key := AlertStateKey{
+				TenantID: sample.tenantID,
+				ServerID: sample.serverID,
+				RuleName: rule.Name,
+			}
+			seenKeys[key] = true
+
+			state, exists := e.states[key]
+			if !exists {
+				state = &AlertState{
+					TenantID: key.TenantID,
+					ServerID: key.ServerID,
+					Rule:     cloneAlertRule(rule),
+				}
+				e.states[key] = state
+			}
+
+			state.Rule = cloneAlertRule(rule)
+			state.LastEval = now
+			state.Value = sample.value
+			state.Labels = cloneLabels(sample.labels)
+
+			changed := false
 			if !state.Active {
 				// Transition: inactive -> pending
 				state.Active = true
-				state.ActiveSince = &now
-				state.Value = extractValue(result)
-				e.logger.Debug("alert pending", "rule", rule.Name, "value", state.Value)
+				activeSince := now
+				state.ActiveSince = &activeSince
+				changed = true
+				e.logger.Debug("alert pending", "rule", rule.Name, "tenant_id", key.TenantID, "server_id", key.ServerID, "value", state.Value)
 			}
 
 			// Check if For duration has elapsed
-			if state.FiredAt == nil && state.ActiveSince != nil {
-				if now.Sub(*state.ActiveSince) >= rule.For {
-					state.FiredAt = &now
-					state.Value = extractValue(result)
-					e.logger.Info("alert fired", "rule", rule.Name, "severity", rule.Severity, "value", state.Value)
+			if state.FiredAt == nil && state.ActiveSince != nil && now.Sub(*state.ActiveSince) >= rule.For {
+				firedAt := now
+				state.FiredAt = &firedAt
+				changed = true
+				e.logger.Info("alert fired", "rule", rule.Name, "tenant_id", key.TenantID, "server_id", key.ServerID, "severity", rule.Severity, "value", state.Value)
 
-					// Send notification
-					if e.notifier != nil {
-						alert := Alert{
-							RuleName: rule.Name,
-							Severity: rule.Severity,
-							Message:  rule.Message,
-							Value:    state.Value,
-							Labels:   alertLabels(rule.Labels, result),
-							FiredAt:  now,
-						}
-						if err := e.notifier.Notify(ctx, alert); err != nil {
-							e.logger.Warn("alert notify failed", "rule", rule.Name, "notifier", e.notifier.Name(), "error", err)
-						}
+				if e.store != nil && key.TenantID != "" {
+					if err := e.store.UpsertState(ctx, cloneAlertState(*state)); err != nil {
+						e.logger.Warn("alert store persist failed", "rule", rule.Name, "tenant_id", key.TenantID, "server_id", key.ServerID, "error", err)
+					}
+					changed = false
+				}
+
+				// Send notification
+				if e.notifier != nil {
+					alert := Alert{
+						RuleName: rule.Name,
+						Severity: rule.Severity,
+						Message:  rule.Message,
+						Value:    state.Value,
+						Labels:   state.EffectiveLabels(),
+						FiredAt:  firedAt,
+					}
+					if err := e.notifier.Notify(ctx, alert); err != nil {
+						e.logger.Warn("alert notify failed", "rule", rule.Name, "tenant_id", key.TenantID, "server_id", key.ServerID, "notifier", e.notifier.Name(), "error", err)
 					}
 				}
 			}
-		} else if state.Active {
-			// Transition: active -> resolved
-			e.logger.Info("alert resolved", "rule", rule.Name)
 
-			if e.notifier != nil && state.FiredAt != nil {
-				resolved := Alert{
-					RuleName:   rule.Name,
-					Severity:   "resolved",
-					Message:    fmt.Sprintf("RESOLVED: %s", rule.Message),
-					Value:      0,
-					Labels:     rule.Labels,
-					FiredAt:    *state.FiredAt,
-					ResolvedAt: &now,
-				}
-				if err := e.notifier.Notify(ctx, resolved); err != nil {
-					e.logger.Warn("alert resolve notify failed", "rule", rule.Name, "error", err)
+			if changed && e.store != nil && key.TenantID != "" {
+				if err := e.store.UpsertState(ctx, cloneAlertState(*state)); err != nil {
+					e.logger.Warn("alert store persist failed", "rule", rule.Name, "tenant_id", key.TenantID, "server_id", key.ServerID, "error", err)
 				}
 			}
+		}
+
+		// Resolve any active states for this rule that did not fire in this cycle.
+		for key, state := range e.states {
+			if key.RuleName != rule.Name || seenKeys[key] {
+				continue
+			}
+			state.LastEval = now
+			if !state.Active {
+				continue
+			}
+
+			e.logger.Info("alert resolved", "rule", rule.Name, "tenant_id", key.TenantID, "server_id", key.ServerID)
+			resolvedLabels := state.EffectiveLabels()
+			wasFiredAt := state.FiredAt
 
 			state.Active = false
 			state.ActiveSince = nil
 			state.FiredAt = nil
 			state.Value = 0
+
+			if e.store != nil && key.TenantID != "" {
+				if err := e.store.UpsertState(ctx, cloneAlertState(*state)); err != nil {
+					e.logger.Warn("alert store resolve persist failed", "rule", rule.Name, "tenant_id", key.TenantID, "server_id", key.ServerID, "error", err)
+				}
+			}
+
+			if e.notifier != nil && wasFiredAt != nil {
+				resolved := Alert{
+					RuleName:   rule.Name,
+					Severity:   "resolved",
+					Message:    fmt.Sprintf("RESOLVED: %s", rule.Message),
+					Value:      0,
+					Labels:     resolvedLabels,
+					FiredAt:    *wasFiredAt,
+					ResolvedAt: &now,
+				}
+				if err := e.notifier.Notify(ctx, resolved); err != nil {
+					e.logger.Warn("alert resolve notify failed", "rule", rule.Name, "tenant_id", key.TenantID, "server_id", key.ServerID, "error", err)
+				}
+			}
 		}
 	}
 }
 
-func alertLabels(ruleLabels map[string]string, result *QueryResult) map[string]string {
+func extractFiringSamples(ruleLabels map[string]string, result *QueryResult) []evaluatedSample {
+	if result == nil || result.Value == nil {
+		return nil
+	}
+	if vec, ok := result.Value.(promql.Vector); ok {
+		if len(vec) == 0 {
+			return nil
+		}
+		byKey := make(map[string]evaluatedSample, len(vec))
+		order := make([]string, 0, len(vec))
+		for _, sample := range vec {
+			merged := mergeSampleLabels(ruleLabels, sample.Metric)
+			tenantID := firstLabelValue(merged, "tenant_id", "organization_id")
+			serverID := firstLabelValue(merged, "server_id", "runtime_server_id", "agent_id", "worker_id", "node_id", "hostname", "host", "instance")
+			dedupeKey := tenantID + "\x00" + serverID
+			if _, exists := byKey[dedupeKey]; !exists {
+				order = append(order, dedupeKey)
+			}
+			byKey[dedupeKey] = evaluatedSample{
+				tenantID: tenantID,
+				serverID: serverID,
+				value:    sample.F,
+				labels:   merged,
+			}
+		}
+		out := make([]evaluatedSample, 0, len(order))
+		for _, key := range order {
+			out = append(out, byKey[key])
+		}
+		return out
+	}
+
+	if !isResultFiring(result) {
+		return nil
+	}
+	merged := cloneLabels(ruleLabels)
+	return []evaluatedSample{{
+		tenantID: firstLabelValue(merged, "tenant_id", "organization_id"),
+		serverID: firstLabelValue(merged, "server_id", "runtime_server_id", "agent_id", "worker_id", "node_id", "hostname", "host", "instance"),
+		value:    extractValue(result),
+		labels:   merged,
+	}}
+}
+
+func mergeSampleLabels(ruleLabels map[string]string, metric labels.Labels) map[string]string {
 	merged := make(map[string]string, len(ruleLabels)+4)
 	for key, value := range ruleLabels {
 		merged[key] = value
 	}
-	if result == nil {
-		return merged
-	}
-	if vec, ok := result.Value.(promql.Vector); ok && len(vec) > 0 {
-		vec[0].Metric.Range(func(label labels.Label) {
-			if _, exists := merged[label.Name]; !exists {
-				merged[label.Name] = label.Value
-			}
-		})
-	}
+	metric.Range(func(label labels.Label) {
+		if label.Name == labels.MetricName {
+			return
+		}
+		if _, exists := merged[label.Name]; !exists {
+			merged[label.Name] = label.Value
+		}
+	})
 	return merged
+}
+
+func alertStateTenantID(state AlertState) string {
+	if tenantID := strings.TrimSpace(state.TenantID); tenantID != "" {
+		return tenantID
+	}
+	if tenantID := firstLabelValue(state.Rule.Labels, "tenant_id", "organization_id"); tenantID != "" {
+		return tenantID
+	}
+	return firstLabelValue(state.Labels, "tenant_id", "organization_id")
+}
+
+func firstLabelValue(m map[string]string, keys ...string) string {
+	for _, key := range keys {
+		if value := strings.TrimSpace(m[key]); value != "" {
+			return value
+		}
+	}
+	return ""
+}
+
+func cloneLabels(input map[string]string) map[string]string {
+	if len(input) == 0 {
+		return nil
+	}
+	out := make(map[string]string, len(input))
+	for k, v := range input {
+		out[k] = v
+	}
+	return out
+}
+
+func cloneAlertRule(rule AlertRule) AlertRule {
+	rule.Labels = cloneLabels(rule.Labels)
+	return rule
+}
+
+func cloneAlertState(state AlertState) AlertState {
+	state.Rule = cloneAlertRule(state.Rule)
+	state.Labels = cloneLabels(state.Labels)
+	if state.ActiveSince != nil {
+		t := *state.ActiveSince
+		state.ActiveSince = &t
+	}
+	if state.FiredAt != nil {
+		t := *state.FiredAt
+		state.FiredAt = &t
+	}
+	return state
+}
+
+func sortAlertStates(states []AlertState) {
+	sort.Slice(states, func(i, j int) bool {
+		if states[i].TenantID != states[j].TenantID {
+			return states[i].TenantID < states[j].TenantID
+		}
+		if states[i].ServerID != states[j].ServerID {
+			return states[i].ServerID < states[j].ServerID
+		}
+		return states[i].Rule.Name < states[j].Rule.Name
+	})
 }
 
 // isResultFiring checks if a PromQL result indicates an active condition.

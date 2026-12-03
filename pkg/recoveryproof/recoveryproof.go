@@ -847,10 +847,7 @@ func pinnedImage(value string) bool {
 		return false
 	}
 	lower := strings.ToLower(value)
-	if strings.HasSuffix(lower, ":latest") {
-		return false
-	}
-	return true
+	return !strings.HasSuffix(lower, ":latest")
 }
 
 func stringSet(values []string) map[string]bool {

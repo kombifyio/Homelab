@@ -237,19 +237,6 @@ func (v *Verifier) verifyEntity(entity verify.SignedEntity, digest []byte) error
 	return nil
 }
 
-// checkTrigger requires the build trigger of the signing certificate to be one
-// the pinned identity permits. The certificate library matches an extension
-// against one exact value, so a set of triggers is checked here, on the
-// certificate the verified signature was made with.
-func checkBuildTrigger(allowed []string, trigger string) error {
-	for _, candidate := range allowed {
-		if trigger == candidate {
-			return nil
-		}
-	}
-	return fmt.Errorf("build trigger %q is not permitted", trigger)
-}
-
 func digestFile(path string) ([]byte, int64, error) {
 	file, err := os.Open(path) // #nosec G304 -- the caller passes its own root-owned staging path.
 	if err != nil {

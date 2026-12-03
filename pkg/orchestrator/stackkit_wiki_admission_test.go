@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"testing"
+	"time"
 
 	"github.com/kombifyio/homelab/pkg/controlplane"
 	"github.com/kombifyio/homelab/pkg/jobs"
@@ -86,5 +87,36 @@ func TestManagedWikiMissingObservationLeavesTargetsOpaque(t *testing.T) {
 	}
 	if err := o.commitRollbackTarget(t.Context(), req, "target", []byte(`{"workloads":{}}`)); err != nil {
 		t.Fatalf("uncommitted legacy baseline blocked deploy: %v", err)
+	}
+}
+
+func TestIdentityControllerConnectionUsesExactWorkerAuthority(t *testing.T) {
+	for _, tc := range []struct {
+		state, workerOwner, workerID string
+		offline                      bool
+	}{
+		{"offline", "owner", "controller", true},
+		{"disconnected", "owner", "controller", true},
+		{"connected", "owner", "controller", false},
+		{"degraded", "owner", "controller", false},
+		{"offline", "other-owner", "controller", false},
+		{"offline", "owner", "satellite", false},
+	} {
+		t.Run(tc.state+"/"+tc.workerOwner+"/"+tc.workerID, func(t *testing.T) {
+			store := controlplane.NewMemoryStore()
+			now := time.Now().UTC()
+			_, err := store.UpsertServerRuntime(t.Context(), controlplane.ServerRuntime{
+				ID: "server", TenantID: "tenant", StackID: "stack", OwnerSubjectID: tc.workerOwner,
+				WorkerID: tc.workerID, ConnectionState: tc.state, LastHeartbeatAt: &now,
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			o := &Orchestrator{workerStore: store}
+			err = o.identityControllerConnection(t.Context(), &orchestratorStack{id: "stack", tenantID: "tenant", ownerID: "owner"}, stackKitLifecycleAgentBinding{WorkerID: "controller"})
+			if errors.Is(err, ErrIdentityServerOffline) != tc.offline {
+				t.Fatalf("error=%v, want offline=%v", err, tc.offline)
+			}
+		})
 	}
 }

@@ -59,13 +59,18 @@ type Homelab struct {
 }
 
 // StackIdentityPresentation is how the Stack Identity looks. The ids are
-// Brand catalog ids; they never grant anything.
+// Brand catalog ids; they never grant anything. It is stored as the
+// identity_presentation JSONB of the homelab row.
 type StackIdentityPresentation struct {
 	CharacterID       string  `json:"character_id,omitempty"`
 	AnimationStyle    string  `json:"animation_style,omitempty"`
 	AnimationEnabled  *bool   `json:"animation_enabled,omitempty"`
 	IconStyle         string  `json:"icon_style,omitempty"`
 	GlowColorOverride *string `json:"glow_color_override,omitempty"`
+	// V2 is the stack_identity.v2 record; nil while the identity has only
+	// the v1 fields above (the v1 fallback). When set, the v1 fields are its
+	// ProjectStackIdentityV1 projection and V2.Name follows the homelab name.
+	V2 *StackIdentityV2 `json:"v2,omitempty"`
 }
 
 // HomelabStackIdentity is the sync state of the local Stack Identity copy.

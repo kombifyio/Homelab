@@ -395,7 +395,7 @@ func (h stackOperationsRouteHandlers) stackOperationsFromStore(ctx context.Conte
 	latestFailure = resolveFailureTarget(latestFailure, servers, custodyLeases)
 	servers = annotateManagedRuntimeServersWithFailure(servers, latestFailure)
 	services := h.operationServicesFromStore(ctx, tenantID, stack, servers)
-	alerts, unscopedAlerts := h.operationAlerts(stack.ID, servers)
+	alerts, unscopedAlerts := h.operationAlerts(ctx, tenantID, stack.ID, servers)
 	readiness := buildStackReadinessFromStore(stack, servers, latestFailure)
 	readiness = reconcileResolvedDestroyReadiness(readiness, latestRecordedFailure, latestFailure, servers, custodyLeases)
 	monitoring := h.monitoringSummary(ctx)
@@ -463,7 +463,7 @@ func (h stackOperationsRouteHandlers) monitorCockpitFromStore(e *httpx.Event) er
 		return managedRuntimeInventoryUnavailable(e)
 	}
 	services := h.operationServicesFromStore(ctx, tenantID, selected, servers)
-	alerts, unscopedAlerts := h.operationAlerts(selected.ID, servers)
+	alerts, unscopedAlerts := h.operationAlerts(ctx, tenantID, selected.ID, servers)
 	// One read feeds both the jobs list and the readiness message. Two reads
 	// would not only double the query on a 10s poll, they could also observe
 	// different snapshots - readiness naming a failure the rendered jobs list
@@ -507,7 +507,7 @@ func (h stackOperationsRouteHandlers) monitorHomelabCockpitFromStore(e *httpx.Ev
 			return managedRuntimeInventoryUnavailable(e)
 		}
 		deploymentServices := h.operationServicesFromStore(ctx, tenantID, deployment, deploymentServers)
-		deploymentAlerts, deploymentUnscopedAlerts := h.operationAlerts(deployment.ID, deploymentServers)
+		deploymentAlerts, deploymentUnscopedAlerts := h.operationAlerts(ctx, tenantID, deployment.ID, deploymentServers)
 		deploymentJobs, latestFailure := h.stackJobsAndFailureFromStore(ctx, tenantID, deployment.ID)
 		latestFailure = resolveFailureTarget(latestFailure, deploymentServers, nil)
 		projections = append(projections, homelabCockpitDeployment{

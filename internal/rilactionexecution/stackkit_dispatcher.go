@@ -181,7 +181,9 @@ func (d *StackKitDispatcher) Execute(ctx context.Context, request rilaction.Requ
 		}
 		command := prepared.command
 		command.RilExecutionProof = proof
-		jobs.AddressNodeStackKitRelease(ctx, request.TenantID, worker, command)
+		if err := jobs.AddressNodeStackKitRelease(ctx, request.TenantID, worker, command); err != nil {
+			return err
+		}
 		if err := stackkitcommand.ValidateCommand(command); err != nil {
 			return err
 		}

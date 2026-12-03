@@ -11,7 +11,11 @@ import (
 )
 
 func MigrateInstalledPublicPin(path string) error {
-	runtimeRoot := filepath.Dir(path)
+	absPath, err := filepath.Abs(filepath.Clean(path))
+	if err != nil {
+		return err
+	}
+	runtimeRoot := filepath.Dir(absPath)
 	root, err := os.OpenRoot(runtimeRoot)
 	if err != nil {
 		return err
@@ -20,12 +24,12 @@ func MigrateInstalledPublicPin(path string) error {
 	if err := privatefs.CheckRoot(root); err != nil {
 		return err
 	}
-	name := filepath.Base(path)
+	name := filepath.Base(absPath)
 	info, err := installedPublicFile(root, name)
 	if err != nil {
 		return err
 	}
-	data, err := readBoundedRegularFile(path, maxPinBytes)
+	data, err := readBoundedRootRegularFile(root, info, name, maxPinBytes)
 	if err != nil {
 		return err
 	}
@@ -47,7 +51,7 @@ func MigrateInstalledPublicPin(path string) error {
 	if _, err := installedPublicFile(root, binary); err != nil {
 		return err
 	}
-	if _, err := resolveArtifactPin(pin, path); err != nil {
+	if _, err := resolveArtifactPin(pin, absPath); err != nil {
 		return err
 	}
 	updated, err := json.MarshalIndent(pin, "", "  ")
@@ -55,6 +59,19 @@ func MigrateInstalledPublicPin(path string) error {
 		return err
 	}
 	return privatefs.Replace(root, name, append(updated, '\n'), info.Mode().Perm())
+}
+
+func readBoundedRootRegularFile(root *os.Root, expected os.FileInfo, name string, limit int64) ([]byte, error) {
+	file, err := root.Open(name)
+	if err != nil {
+		return nil, err
+	}
+	defer file.Close()
+	opened, err := file.Stat()
+	if err != nil || !os.SameFile(expected, opened) || opened.Size() != expected.Size() {
+		return nil, fmt.Errorf("%s changed before it was read", name)
+	}
+	return readBoundedOpenedRegularFile(file, opened, name, limit)
 }
 
 func installedPublicFile(root *os.Root, name string) (os.FileInfo, error) {

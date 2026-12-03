@@ -39,12 +39,14 @@ const (
 	maxResponseBody       = 64 << 10
 	// A poll returns one typed command. Its candidate (or Inventory on later
 	// operations) is base64 JSON, plus bounded envelope/identity metadata.
-	maxCommandResponseBody       = 4*((stackkitcommand.MaxInitCandidateBytes+2)/3) + maxResponseBody
-	emptyCommandPollDelay = time.Second
-	// Keep full-inventory refreshes well inside the server's 90 s observation
-	// freshness window (runtimehealth.FreshHeartbeatWindow / portObservationTTL)
-	// while skipping every other unchanged 30 s upload.
-	inventoryFullRefreshInterval = 60 * time.Second
+	maxCommandResponseBody = 4*((stackkitcommand.MaxInitCandidateBytes+2)/3) + maxResponseBody
+	emptyCommandPollDelay  = time.Second
+	// Unchanged Guard inventories skip the 30 s tick, send a tiny freshness
+	// touch every ~60 s (inside the 90 s server FreshHeartbeatWindow /
+	// portObservationTTL), and send a full safety-net snapshot every 15 min.
+	inventoryUnchangedRefreshInterval = 45 * time.Second
+	inventoryFullRefreshInterval      = 15 * time.Minute
+	inventoryLegacyRefreshInterval    = 60 * time.Second
 )
 
 // Collector returns a fresh, observed inventory snapshot. Implementations must
@@ -146,12 +148,12 @@ var ErrTenantRebindReady = guardidentity.ErrTenantRebindReady
 // Client continuously publishes authenticated heartbeat and inventory
 // observations. It never logs the bearer token or request payload.
 type Client struct {
-	cfg                  Config
-	httpClient           *http.Client
-	log                  *slog.Logger
-	sourceEpoch          string
-	sequence             atomic.Int64
-	firstHeartbeat       sync.Once
+	cfg                   Config
+	httpClient            *http.Client
+	log                   *slog.Logger
+	sourceEpoch           string
+	sequence              atomic.Int64
+	firstHeartbeat        sync.Once
 	inventoryWake         chan struct{}
 	inventoryRequestMu    sync.Mutex
 	lastInventoryRequest  string
@@ -159,6 +161,8 @@ type Client struct {
 	lastInventoryDigest   [32]byte
 	hasInventoryDigest    bool
 	lastInventorySentAt   time.Time
+	lastInventoryFreshAt  time.Time
+	unchangedUnsupported  bool
 	// workerGate is held while a provider command runs (HoldWorker).
 	workerGate chan struct{}
 	// durable is set by EnableDurableOperations and selects the journaled typed
@@ -609,23 +613,116 @@ func (c *Client) sendCycle(ctx context.Context) error {
 	return nil
 }
 
+type inventoryUnchangedRequest struct {
+	SourceEpoch             string    `json:"source_epoch"`
+	SourceSequence          int64     `json:"source_sequence"`
+	ObservedAt              time.Time `json:"observed_at"`
+	TenantID                string    `json:"tenant_id,omitempty"`
+	OwnerID                 string    `json:"owner_id,omitempty"`
+	StackID                 string    `json:"stack_id,omitempty"`
+	LeaseID                 string    `json:"lease_id,omitempty"`
+	ServerID                string    `json:"server_id,omitempty"`
+	RuntimeAgentID          string    `json:"runtime_agent_id"`
+	InventoryMaterialDigest string    `json:"inventory_material_digest"`
+}
+
 func (c *Client) publishInventoryIfChanged(ctx context.Context, snapshot Snapshot) error {
 	forced := c.forceInventoryPublish.Swap(false)
 	digest, digestOK := inventoryMaterialDigest(snapshot)
-	if !forced && c.hasInventoryDigest && digestOK && digest == c.lastInventoryDigest && time.Since(c.lastInventorySentAt) < inventoryFullRefreshInterval {
-		c.log.Debug("guard_inventory_unchanged_skipped", "runtime_agent_id", c.cfg.RuntimeAgentID)
-		return nil
+	digestHex := ""
+	if digestOK {
+		digestHex = hex.EncodeToString(digest[:])
+		snapshot.InventoryMaterialDigest = digestHex
 	}
+
+	unchanged := !forced && c.hasInventoryDigest && digestOK && digest == c.lastInventoryDigest
+	if unchanged {
+		fullInterval := inventoryFullRefreshInterval
+		if c.unchangedUnsupported {
+			fullInterval = inventoryLegacyRefreshInterval
+		}
+		if time.Since(c.lastInventorySentAt) < fullInterval {
+			if time.Since(c.lastInventoryFreshAt) < inventoryUnchangedRefreshInterval {
+				c.log.Debug("guard_inventory_unchanged_skipped", "runtime_agent_id", c.cfg.RuntimeAgentID)
+				return nil
+			}
+			if !c.unchangedUnsupported {
+				outcome, touchErr := c.postInventoryUnchanged(ctx, snapshot, digestHex)
+				if touchErr == nil && outcome.applied && !outcome.fullRefreshRequired {
+					c.lastInventoryFreshAt = time.Now()
+					return nil
+				}
+				if touchErr == nil && !outcome.applied && !outcome.fullRefreshRequired && outcome.reasonCode == "inventory_projection_busy" {
+					// Control plane gate was busy; keep lastInventoryFreshAt unchanged so
+					// the next 30 s tick retries rather than amplifying gate pressure.
+					return nil
+				}
+				if outcome.unsupported {
+					c.unchangedUnsupported = true
+				}
+				// Bump SourceSequence before falling back to a full upload so the
+				// full snapshot is strictly newer than any accepted touch.
+				c.prepareObservation(&snapshot)
+			}
+		}
+	}
+
 	if err := c.postJSON(ctx, c.cfg.InventoryURL, snapshot); err != nil {
 		if forced {
 			c.forceInventoryPublish.Store(true)
 		}
 		return err
 	}
+	now := time.Now()
 	c.lastInventoryDigest = digest
 	c.hasInventoryDigest = digestOK
-	c.lastInventorySentAt = time.Now()
+	c.lastInventorySentAt = now
+	c.lastInventoryFreshAt = now
 	return nil
+}
+
+type inventoryUnchangedOutcome struct {
+	applied             bool
+	fullRefreshRequired bool
+	unsupported         bool
+	reasonCode          string
+}
+
+func (c *Client) postInventoryUnchanged(ctx context.Context, snapshot Snapshot, digestHex string) (inventoryUnchangedOutcome, error) {
+	endpoint := strings.TrimRight(c.cfg.InventoryURL, "/") + "/unchanged"
+	payload := inventoryUnchangedRequest{
+		SourceEpoch:             snapshot.SourceEpoch,
+		SourceSequence:          snapshot.SourceSequence,
+		ObservedAt:              snapshot.ObservedAt,
+		TenantID:                snapshot.TenantID,
+		OwnerID:                 snapshot.OwnerID,
+		StackID:                 snapshot.StackID,
+		LeaseID:                 snapshot.LeaseID,
+		ServerID:                snapshot.ServerID,
+		RuntimeAgentID:          snapshot.RuntimeAgentID,
+		InventoryMaterialDigest: digestHex,
+	}
+	var outcome inventoryUnchangedOutcome
+	err := c.postJSONWith(ctx, endpoint, payload, func(answer []byte) {
+		var envelope struct {
+			Data struct {
+				Applied             bool   `json:"applied"`
+				FullRefreshRequired bool   `json:"full_refresh_required"`
+				ReasonCode          string `json:"reason_code"`
+			} `json:"data"`
+		}
+		if json.Unmarshal(answer, &envelope) == nil {
+			outcome.applied = envelope.Data.Applied
+			outcome.fullRefreshRequired = envelope.Data.FullRefreshRequired
+			outcome.reasonCode = envelope.Data.ReasonCode
+		}
+	})
+	if err != nil && strings.Contains(err.Error(), "unexpected HTTP status 404") {
+		outcome.fullRefreshRequired = true
+		outcome.unsupported = true
+		return outcome, err
+	}
+	return outcome, err
 }
 
 // inventoryMaterialDigest hashes the non-volatile inventory fields so an idle
@@ -635,6 +732,7 @@ func inventoryMaterialDigest(snapshot Snapshot) ([32]byte, bool) {
 	normalized := snapshot
 	normalized.SourceSequence = 0
 	normalized.ObservedAt = time.Time{}
+	normalized.InventoryMaterialDigest = ""
 	normalized.Host.CPUPercent = 0
 	normalized.Host.MemoryUsedBytes = 0
 	normalized.Host.DiskUsedBytes = 0
@@ -642,6 +740,12 @@ func inventoryMaterialDigest(snapshot Snapshot) ([32]byte, bool) {
 	if normalized.RuntimeConvergence != nil {
 		rc := *normalized.RuntimeConvergence
 		rc.ObservedAt = time.Time{}
+		if len(rc.Components) > 0 {
+			rc.Components = append([]runtimeconvergence.Component(nil), rc.Components...)
+			for i := range rc.Components {
+				rc.Components[i].ObservedAt = time.Time{}
+			}
+		}
 		normalized.RuntimeConvergence = &rc
 	}
 	encoded, err := json.Marshal(normalized)

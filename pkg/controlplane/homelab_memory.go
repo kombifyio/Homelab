@@ -183,6 +183,7 @@ func clonePresentation(presentation *StackIdentityPresentation) *StackIdentityPr
 		glow := *presentation.GlowColorOverride
 		clone.GlowColorOverride = &glow
 	}
+	clone.V2 = presentation.V2.Clone()
 	return &clone
 }
 
@@ -237,6 +238,7 @@ func cloneHomelab(homelab Homelab) *Homelab {
 	clone.DeletedAt = cloneTime(homelab.DeletedAt)
 	clone.NamedAt = cloneTime(homelab.NamedAt)
 	clone.Identity.Presentation = clonePresentation(homelab.Identity.Presentation)
+	clone.Identity.Presentation.withCurrentName(clone.Name)
 	clone.IdentityAuthority = cloneHomelabIdentityAuthority(homelab.IdentityAuthority)
 	return &clone
 }

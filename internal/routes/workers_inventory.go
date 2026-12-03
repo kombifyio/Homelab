@@ -78,13 +78,14 @@ type workerInventoryRequest struct {
 	// enumerated before any control-plane filtering.
 	DiscoveredServiceCount int `json:"discovered_service_count"`
 	hostMaintenanceFacts
-	Host               workerInventoryHost          `json:"host"`
-	Services           []workerInventoryService     `json:"services"`
-	Channels           []workerInventoryChannel     `json:"channels"`
-	Endpoints          []workerInventoryEndpoint    `json:"endpoints"`
-	RuntimeConvergence *runtimeconvergence.Snapshot `json:"runtime_convergence,omitempty"`
-	OpenPorts          []string                     `json:"open_ports"`
-	PortsObserved      bool                         `json:"ports_observed"`
+	Host                    workerInventoryHost          `json:"host"`
+	Services                []workerInventoryService     `json:"services"`
+	Channels                []workerInventoryChannel     `json:"channels"`
+	Endpoints               []workerInventoryEndpoint    `json:"endpoints"`
+	RuntimeConvergence      *runtimeconvergence.Snapshot `json:"runtime_convergence,omitempty"`
+	OpenPorts               []string                     `json:"open_ports"`
+	PortsObserved           bool                         `json:"ports_observed"`
+	InventoryMaterialDigest string                       `json:"inventory_material_digest,omitempty"`
 }
 
 type workerInventoryHost struct {
@@ -263,6 +264,142 @@ func (h workerRouteHandlers) inventory(e *httpx.Event) error {
 	})
 }
 
+func (h workerRouteHandlers) inventoryUnchanged(e *httpx.Event) error {
+	id := strings.TrimSpace(e.Request.PathValue("id"))
+	if id == "" {
+		return httpx.BadRequest(e, "runtime agent id is required", nil)
+	}
+	var req workerInventoryRequest
+	if err := json.NewDecoder(e.Request.Body).Decode(&req); err != nil {
+		return httpx.BadRequest(e, "Invalid request body", nil)
+	}
+	req.SourceEpoch = strings.TrimSpace(req.SourceEpoch)
+	req.TenantID = strings.TrimSpace(req.TenantID)
+	req.OwnerID = strings.TrimSpace(req.OwnerID)
+	req.StackID = strings.TrimSpace(req.StackID)
+	req.LeaseID = strings.TrimSpace(req.LeaseID)
+	req.ServerID = strings.TrimSpace(req.ServerID)
+	req.RuntimeAgentID = firstNonEmpty(strings.TrimSpace(req.RuntimeAgentID), id)
+	req.InventoryMaterialDigest = strings.ToLower(strings.TrimSpace(req.InventoryMaterialDigest))
+
+	authCtx, authenticated := h.authenticateRuntimeAgent(e, id, req)
+	if !authenticated {
+		return nil
+	}
+	bindInventoryToRuntimeAuthority(&req, authCtx)
+	if !controlplane.IsValidInventoryMaterialDigest(req.InventoryMaterialDigest) {
+		return httpx.BadRequest(e, "Invalid inventory material digest", nil)
+	}
+	now := time.Now().UTC()
+	position, positionErr := validateGuardEventPosition(now, guardEventPosition{
+		Epoch: req.SourceEpoch, Sequence: req.SourceSequence, ObservedAt: req.ObservedAt,
+	})
+	if positionErr != nil {
+		return httpx.BadRequest(e, "Invalid Guard event position", nil)
+	}
+	nodeID := firstNonEmpty(runtimeidentity.LeaseServerID(authCtx.LeaseID), authCtx.ServerID, runtimeServerIDForWorker(id))
+	touchStore, ok := h.serverStore.(controlplane.GuardInventoryFreshnessStore)
+	if !ok {
+		return httpx.Success(e, http.StatusOK, map[string]any{
+			workerFieldServerID:     nodeID,
+			"applied":               false,
+			"full_refresh_required": true,
+		})
+	}
+	release, admitted := h.inventoryGate.acquire(e.Request.Context())
+	if !admitted {
+		slog.Warn("guard_inventory_unchanged_deferred", "runtime_agent_id", id, "reason_code", "inventory_projection_busy")
+		return httpx.Success(e, http.StatusAccepted, map[string]any{
+			workerFieldServerID: nodeID, "applied": false, "reason_code": "inventory_projection_busy",
+		})
+	}
+	defer release()
+
+	touchRes, touchErr := touchStore.TouchGuardInventoryFreshness(e.Request.Context(), controlplane.GuardInventoryFreshnessTouch{
+		TenantID:       authCtx.TenantID,
+		ServerID:       nodeID,
+		SourceID:       id,
+		SourceEpoch:    position.Epoch,
+		SourceSequence: position.Sequence,
+		ObservedAt:     position.ObservedAt,
+		ReceiptAt:      now,
+		MaterialDigest: req.InventoryMaterialDigest,
+	})
+	if touchErr != nil {
+		if errors.Is(touchErr, controlplane.ErrConflict) {
+			return httpx.Error(e, http.StatusConflict, ksapi.ErrCodeConflict, "Guard inventory conflicts with the accepted source position", map[string]any{
+				walletAuditReasonKey: guardInventoryConflictReason(touchErr),
+			})
+		}
+		httpx.RecordDependencyFailure(e, "workers.inventory.touch_freshness", touchErr)
+		return httpx.Error(e, http.StatusInternalServerError, ksapi.ErrCodeInternal, "Failed to refresh canonical server inventory", nil)
+	}
+	if touchRes == nil || touchRes.FullRefreshRequired {
+		return httpx.Success(e, http.StatusOK, map[string]any{
+			workerFieldServerID:     nodeID,
+			"applied":               false,
+			"full_refresh_required": true,
+		})
+	}
+	if !touchRes.Applied {
+		return httpx.Success(e, http.StatusAccepted, map[string]any{
+			workerFieldServerID: nodeID,
+			"applied":           false,
+		})
+	}
+	if refreshed, err := h.refreshUnchangedInventoryPorts(e, authCtx, id, position, touchRes, nodeID); err != nil || !refreshed {
+		return err
+	}
+	return httpx.Success(e, http.StatusOK, map[string]any{
+		workerFieldServerID:              nodeID,
+		workerInventoryRuntimeAgentIDKey: id,
+		"applied":                        true,
+		"unchanged":                      true,
+		workerInventoryLastSeenKey:       touchRes.ObservedAt.Format(time.RFC3339Nano),
+	})
+}
+
+func (h workerRouteHandlers) refreshUnchangedInventoryPorts(
+	e *httpx.Event,
+	authCtx runtimeAgentAuthContext,
+	runtimeAgentID string,
+	position guardEventPosition,
+	touchRes *controlplane.GuardInventoryFreshnessResult,
+	nodeID string,
+) (bool, error) {
+	if h.portObservations == nil || touchRes.InventoryRevision <= 0 {
+		return true, nil
+	}
+	refresher, canRefresh := h.portObservations.(portinventory.ObservationExpiryRefresher)
+	if !canRefresh {
+		return false, httpx.Success(e, http.StatusOK, map[string]any{
+			workerFieldServerID:     nodeID,
+			"applied":               false,
+			"full_refresh_required": true,
+		})
+	}
+	refreshed, portErr := refresher.RefreshGuardPortsExpiry(e.Request.Context(), portinventory.GuardPortExpiryRefresh{
+		TenantID:          authCtx.TenantID,
+		RuntimeAgentID:    runtimeAgentID,
+		SourceEpoch:       position.Epoch,
+		SourceSequence:    position.Sequence,
+		InventoryRevision: touchRes.InventoryRevision,
+		ObservedAt:        touchRes.ObservedAt,
+	})
+	if portErr != nil {
+		httpx.RecordDependencyFailure(e, "workers.inventory.refresh_ports", portErr)
+		return false, httpx.Error(e, http.StatusInternalServerError, ksapi.ErrCodeInternal, "Failed to refresh runtime listener evidence", nil)
+	}
+	if !refreshed {
+		return false, httpx.Success(e, http.StatusOK, map[string]any{
+			workerFieldServerID:     nodeID,
+			"applied":               false,
+			"full_refresh_required": true,
+		})
+	}
+	return true, nil
+}
+
 func (h workerRouteHandlers) commitWorkerInventory(
 	e *httpx.Event,
 	authCtx runtimeAgentAuthContext,
@@ -377,6 +514,10 @@ func (req *workerInventoryRequest) normalize(runtimeAgentID string) error {
 	req.StackKitVersion = strings.TrimSpace(req.StackKitVersion)
 	req.StackKitMode = strings.TrimSpace(req.StackKitMode)
 	req.Domain = strings.TrimSpace(req.Domain)
+	req.InventoryMaterialDigest = strings.ToLower(strings.TrimSpace(req.InventoryMaterialDigest))
+	if !controlplane.IsValidInventoryMaterialDigest(req.InventoryMaterialDigest) {
+		req.InventoryMaterialDigest = ""
+	}
 	if err := normalizeRuntimeConvergence(&req.RuntimeConvergence); err != nil {
 		return err
 	}

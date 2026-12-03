@@ -1,6 +1,7 @@
 package main
 
 import (
+	"database/sql"
 	"fmt"
 	"os"
 
@@ -13,7 +14,7 @@ import (
 	"github.com/kombifyio/homelab/pkg/ril/signals"
 )
 
-func bootMonitoring(cfg *config.Config, grpcSrv *grpcserver.Server, log *logger.Logger, notificationOutbox *productnotifications.Outbox, rilSignalOutbox *signals.PostgresOutbox) *monitoringBoot {
+func bootMonitoring(cfg *config.Config, grpcSrv *grpcserver.Server, log *logger.Logger, dbPool *sql.DB, notificationOutbox *productnotifications.Outbox, rilSignalOutbox *signals.PostgresOutbox) *monitoringBoot {
 	boot := &monitoringBoot{
 		dataDir: cfg.Monitoring.TSDBDir,
 		status: routes.MonitoringStatusMetadata{
@@ -36,9 +37,14 @@ func bootMonitoring(cfg *config.Config, grpcSrv *grpcserver.Server, log *logger.
 		boot.status.CompatibilityMode = "query-only"
 	}
 	if boot.queryBackend != nil {
+		var alertStore monitoring.AlertStateStore
+		if dbPool != nil {
+			alertStore = monitoring.NewPostgresAlertStateStore(dbPool)
+		}
 		boot.alertEngine = monitoring.NewAlertEngine(boot.queryBackend, boot.alertNotifier, monitoring.DefaultAlertRules(), monitoring.AlertEngineConfig{
 			Interval: cfg.Monitoring.AlertIntervalDuration(),
 			Logger:   log.Logger,
+			Store:    alertStore,
 		})
 	}
 	return boot

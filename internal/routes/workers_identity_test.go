@@ -745,3 +745,101 @@ func TestEphemeralSecretRestartTreatsPriorAccessTokenAsExpired(t *testing.T) {
 		t.Fatalf("heartbeat with pre-restart ephemeral token = %d %+v, want 401 %s", reply.Code, reply.Err, guardidentity.CodeTokenExpired)
 	}
 }
+
+func TestKeyBoundInventoryUnchangedTouch(t *testing.T) {
+	g := newGuardHarness(t)
+	key := newGuardKey(t)
+	id, credential, _ := g.register(g.pairing(), "attempt-0123456789cd", key)
+	token := g.exchange(id, credential, key, time.Now()).Data["access_token"].(string)
+
+	digest := strings.Repeat("a", 64)
+	t1 := time.Now().UTC().Add(-20 * time.Second).Truncate(time.Millisecond)
+	invPath := "/api/v1/workers/" + id + "/inventory"
+	invBody, err := json.Marshal(map[string]any{
+		"source_epoch":              "epoch-1",
+		"source_sequence":           1,
+		"observed_at":               t1.Format(time.RFC3339Nano),
+		"runtime_agent_id":          id,
+		"hostname":                  "node-1",
+		"inventory_material_digest": digest,
+		"manifest_observed":         true,
+		"discovery_observed":        true,
+		"ports_observed":            true,
+		"open_ports":                []string{"tcp:0.0.0.0:443"},
+		"host":                      map[string]any{"hostname": "node-1", "os": "linux", "arch": "amd64"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	invReply := g.call(g.handler.inventory, http.MethodPost, invPath, string(invBody), map[string]string{
+		"Authorization": guardidentity.TokenType + " " + token,
+		"DPoP":          guardProof(t, key, http.MethodPost, invPath, token, time.Now()),
+	})
+	if invReply.Code != http.StatusOK {
+		t.Fatalf("full inventory = %d %+v, want 200", invReply.Code, invReply.Err)
+	}
+	serverID, _ := invReply.Data["server_id"].(string)
+	before, err := g.store.GetServerRuntime(context.Background(), "tenant-1", serverID)
+	if err != nil {
+		t.Fatalf("load server after full inventory: %v", err)
+	}
+	if got, _ := before.Metadata["guard_inventory_material_digest"].(string); got != digest {
+		t.Fatalf("guard_inventory_material_digest = %q, want %q", got, digest)
+	}
+	if before.InventoryRevision <= 0 {
+		t.Fatalf("inventory_revision = %d, want > 0", before.InventoryRevision)
+	}
+
+	// Matching unchanged touch succeeds and advances inventory_observed_at without bumping inventory_revision.
+	t2 := time.Now().UTC().Truncate(time.Millisecond)
+	touchPath := "/api/v1/workers/" + id + "/inventory/unchanged"
+	touchBody, _ := json.Marshal(map[string]any{
+		"source_epoch":              "epoch-1",
+		"source_sequence":           2,
+		"observed_at":               t2.Format(time.RFC3339Nano),
+		"runtime_agent_id":          id,
+		"inventory_material_digest": digest,
+	})
+	touchReply := g.call(g.handler.inventoryUnchanged, http.MethodPost, touchPath, string(touchBody), map[string]string{
+		"Authorization": guardidentity.TokenType + " " + token,
+		"DPoP":          guardProof(t, key, http.MethodPost, touchPath, token, time.Now()),
+	})
+	if touchReply.Code != http.StatusOK || touchReply.Data["applied"] != true || touchReply.Data["unchanged"] != true {
+		t.Fatalf("unchanged touch = %d data=%+v err=%+v, want 200 applied=true", touchReply.Code, touchReply.Data, touchReply.Err)
+	}
+	after, err := g.store.GetServerRuntime(context.Background(), "tenant-1", serverID)
+	if err != nil {
+		t.Fatalf("load server after touch: %v", err)
+	}
+	if after.InventoryRevision != before.InventoryRevision {
+		t.Fatalf("inventory_revision changed %d -> %d on unchanged touch", before.InventoryRevision, after.InventoryRevision)
+	}
+	if got, _ := after.Metadata["inventory_observed_at"].(string); got != t2.Format(time.RFC3339Nano) {
+		t.Fatalf("inventory_observed_at = %q, want %q", got, t2.Format(time.RFC3339Nano))
+	}
+
+	// Mismatched digest asks the Guard for a full refresh.
+	mismatchBody, _ := json.Marshal(map[string]any{
+		"source_epoch":              "epoch-1",
+		"source_sequence":           3,
+		"observed_at":               t2.Add(time.Second).Format(time.RFC3339Nano),
+		"runtime_agent_id":          id,
+		"inventory_material_digest": strings.Repeat("b", 64),
+	})
+	mismatchReply := g.call(g.handler.inventoryUnchanged, http.MethodPost, touchPath, string(mismatchBody), map[string]string{
+		"Authorization": guardidentity.TokenType + " " + token,
+		"DPoP":          guardProof(t, key, http.MethodPost, touchPath, token, time.Now()),
+	})
+	if mismatchReply.Code != http.StatusOK || mismatchReply.Data["full_refresh_required"] != true || mismatchReply.Data["applied"] != false {
+		t.Fatalf("mismatched touch = %d data=%+v err=%+v, want 200 full_refresh_required=true", mismatchReply.Code, mismatchReply.Data, mismatchReply.Err)
+	}
+
+	// Missing/wrong proof is rejected with 401.
+	badProofReply := g.call(g.handler.inventoryUnchanged, http.MethodPost, touchPath, string(mismatchBody), map[string]string{
+		"Authorization": guardidentity.TokenType + " " + token,
+		"DPoP":          guardProof(t, key, http.MethodPost, invPath, token, time.Now()),
+	})
+	if badProofReply.Code != http.StatusUnauthorized {
+		t.Fatalf("wrong-path proof touch = %d, want 401", badProofReply.Code)
+	}
+}

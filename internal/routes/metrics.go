@@ -229,7 +229,7 @@ func NewMetrics(reg prometheus.Registerer) *Metrics {
 				Namespace: "homelab",
 				Subsystem: "auth",
 				Name:      "session_reprojections_total",
-				Help:      "Signature-valid sessions whose tenant projection failed, by tenant and outcome (recovered server-side vs. reauth_required signalled to the client).",
+				Help:      "Signature-valid sessions whose tenant projection failed, by tenant and outcome (recovered, store_unavailable, or reauth_required).",
 			},
 			[]string{"tenant", "outcome"},
 		),

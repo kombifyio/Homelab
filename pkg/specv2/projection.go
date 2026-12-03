@@ -28,6 +28,9 @@ type GoalAuthoring struct {
 	AccessPolicies map[string]map[string]any
 	DataBindings   map[string]map[string]any
 	UnmappedGoals  []string
+	// GoalWorkloads maps each mapped goal to the workload id the release
+	// installs for it (the compatibility manifest's goal binding).
+	GoalWorkloads map[string]string
 	// TLSMinVersion is the minimum emitted by the release init. It applies
 	// only to a new platform installation in a first-run projection.
 	TLSMinVersion string
@@ -333,6 +336,9 @@ func applyJoinOrFoundGoals(ctx context.Context, p *ReleaseProjector, spec map[st
 		proposePrivateAISettings(intent, *aiCatalog, &authored)
 	}
 	if err := applyAuthoredWorkloads(spec, authored); err != nil {
+		return err
+	}
+	if err := projectWorkloadBootstrapLevels(spec, intent, authored); err != nil {
 		return err
 	}
 	result.UnmappedGoals = appendUnmappedGoals(result.UnmappedGoals, authored.UnmappedGoals)

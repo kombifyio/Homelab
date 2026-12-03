@@ -5,6 +5,7 @@ import (
 	"io"
 	"mime"
 	"net/http"
+	"strconv"
 	"strings"
 	"sync"
 
@@ -33,7 +34,7 @@ func GzipMiddleware(e *httpx.Event) error {
 		return e.Next()
 	}
 	orig := e.Response
-	gw := &gzipResponseWriter{ResponseWriter: orig}
+	gw := &gzipResponseWriter{ResponseWriter: orig, head: e.Request.Method == http.MethodHead}
 	e.Response = gw
 	defer func() {
 		gw.close()
@@ -43,33 +44,34 @@ func GzipMiddleware(e *httpx.Event) error {
 }
 
 func requestAcceptsGzip(r *http.Request) bool {
-	if r.Method == http.MethodHead || r.Header.Get("Upgrade") != "" || r.Header.Get("Range") != "" {
+	if r.Header.Get("Upgrade") != "" || r.Header.Get("Range") != "" {
 		return false
 	}
-	for _, part := range strings.Split(r.Header.Get("Accept-Encoding"), ",") {
-		name, params, hasParams := strings.Cut(strings.TrimSpace(part), ";")
-		if !strings.EqualFold(strings.TrimSpace(name), "gzip") {
-			continue
-		}
-		if !hasParams || !qValueZero(params) {
-			return true
+	var wildcard bool
+	for _, header := range r.Header.Values("Accept-Encoding") {
+		for _, part := range strings.Split(header, ",") {
+			name, params, _ := strings.Cut(part, ";")
+			switch strings.ToLower(strings.TrimSpace(name)) {
+			case "gzip":
+				return encodingAllowed(params)
+			case "*":
+				wildcard = encodingAllowed(params)
+			}
 		}
 	}
-	return false
+	return wildcard
 }
 
-func qValueZero(params string) bool {
+func encodingAllowed(params string) bool {
 	for _, p := range strings.Split(params, ";") {
 		k, v, ok := strings.Cut(strings.TrimSpace(p), "=")
 		if !ok || !strings.EqualFold(strings.TrimSpace(k), "q") {
 			continue
 		}
-		switch strings.TrimSpace(v) {
-		case "0", "0.0", "0.00", "0.000":
-			return true
-		}
+		weight, err := strconv.ParseFloat(strings.TrimSpace(v), 64)
+		return err == nil && weight > 0 && weight <= 1
 	}
-	return false
+	return true
 }
 
 func isCompressibleContentType(contentType string) bool {
@@ -83,6 +85,7 @@ func isCompressibleContentType(contentType string) bool {
 	mediaType = strings.ToLower(mediaType)
 	switch mediaType {
 	case "application/json",
+		"application/wasm",
 		"text/html",
 		"text/css",
 		"text/javascript",
@@ -110,6 +113,7 @@ func appendVaryHeader(h http.Header, value string) {
 type gzipResponseWriter struct {
 	http.ResponseWriter
 	gz          *gzip.Writer
+	head        bool
 	decided     bool
 	compressing bool
 }
@@ -142,8 +146,12 @@ func (w *gzipResponseWriter) decide(status int, sniff []byte) {
 		h.Set("Content-Type", ct)
 	}
 	h.Del("Content-Length")
+	h.Del("Accept-Ranges")
 	h.Set("Content-Encoding", "gzip")
 	appendVaryHeader(h, "Accept-Encoding")
+	if w.head {
+		return
+	}
 	gz := gzipWriterPool.Get().(*gzip.Writer)
 	gz.Reset(w.ResponseWriter)
 	w.gz = gz

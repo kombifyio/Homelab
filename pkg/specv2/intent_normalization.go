@@ -95,6 +95,14 @@ func NormalizeCreationIntent(intent WizardIntent) (WizardIntent, []IntentAdjustm
 		normalized.Access.Publications[index].Exposure = strings.ToLower(strings.TrimSpace(normalized.Access.Publications[index].Exposure))
 	}
 	normalized.Household.Profile = strings.ToLower(strings.TrimSpace(normalized.Household.Profile))
+	normalized.DashboardSurface = strings.ToLower(strings.TrimSpace(normalized.DashboardSurface))
+	if len(normalized.WorkloadBootstrapLevels) > 0 {
+		levels := make(map[string]string, len(normalized.WorkloadBootstrapLevels))
+		for goal, level := range normalized.WorkloadBootstrapLevels {
+			levels[strings.ToLower(strings.TrimSpace(goal))] = strings.ToLower(strings.TrimSpace(level))
+		}
+		normalized.WorkloadBootstrapLevels = levels
+	}
 	for index := range normalized.Household.PlannedPeople {
 		normalized.Household.PlannedPeople[index].ClientRef = strings.TrimSpace(normalized.Household.PlannedPeople[index].ClientRef)
 		normalized.Household.PlannedPeople[index].Name = strings.TrimSpace(normalized.Household.PlannedPeople[index].Name)

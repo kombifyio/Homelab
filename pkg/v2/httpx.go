@@ -84,6 +84,9 @@ func (s *Server) routeTable() []v2Route {
 	if s.auth.NativeRedeem != nil {
 		routes = append(routes, v2Route{method: http.MethodPost, path: "/api/v2/auth/native/redeem"})
 	}
+	if s.auth.DeviceSignIn != nil {
+		routes = append(routes, v2Route{method: http.MethodPost, path: "/api/v2/auth/device/sign-in"})
+	}
 	if s.auth.Methods != nil {
 		routes = append(routes, v2Route{method: http.MethodGet, path: "/api/v1/auth/methods"})
 	}

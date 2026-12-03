@@ -2,6 +2,8 @@ package agent
 
 import (
 	"bufio"
+	"context"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -107,19 +109,27 @@ func (executor *StackKitExecutor) HostMaintenanceCapabilities() []string {
 		return capabilities
 	}
 	pin, err := stackkitrelease.LoadPin(executor.pinPath)
+	version := pin.Version
+	if errors.Is(err, stackkitrelease.ErrPreRenamePublicPin) {
+		ctx, cancel := context.WithTimeout(context.Background(), hostSecurityHelpTimeout)
+		release, resolveErr := executor.resolveInstalledRelease(ctx)
+		cancel()
+		err = resolveErr
+		version = release.Receipt().Version
+	}
 	if err != nil {
 		return capabilities
 	}
 	// The home network move commands act on the workspace and need no root.
-	if stackkitcommand.ReleaseAtLeast(pin.Version, stackkitcommand.MinNetworkRelease) {
+	if stackkitcommand.ReleaseAtLeast(version, stackkitcommand.MinNetworkRelease) {
 		capabilities = append(capabilities, stackkitcommand.NetworkCapability)
 	}
 	// The agent link pins a public key in the identity workspace; it needs the
 	// release that ships `stackkit identity agent-link`, not root.
-	if stackkitcommand.ReleaseAtLeast(pin.Version, stackkitcommand.MinAgentLinkRelease) {
+	if stackkitcommand.ReleaseAtLeast(version, stackkitcommand.MinAgentLinkRelease) {
 		capabilities = append(capabilities, stackkitcommand.AgentLinkCapability)
 	}
-	if hostMaintenancePrivileged() && stackkitcommand.ReleaseAtLeast(pin.Version, minHostMaintenanceStackKitsVersion) {
+	if hostMaintenancePrivileged() && stackkitcommand.ReleaseAtLeast(version, minHostMaintenanceStackKitsVersion) {
 		capabilities = append(capabilities, stackkitcommand.HostMaintenanceCapability)
 	}
 	return capabilities

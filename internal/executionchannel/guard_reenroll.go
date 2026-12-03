@@ -549,9 +549,12 @@ const guardProbeScript = "set -u\n" + guardProbeFields +
 // them from an archived binary) and move the enrollment, identity state and
 // old binaries into a root-only archive (kept for diagnosis, never read
 // again). The installed StackKits tree stays in place for the current Guard's
-// runtime convergence, including its installed pin migration. install.sh
-// installs that Guard and its layout and redeems the capability; the
-// redemption replaces the worker's credential, so the
+// runtime convergence, and after install.sh lays down the new Guard binary the
+// script runs `guard-executor migrate-stackkit-pin` to validate and atomically
+// forward-migrate a pre-rename `/app/.stackkit/stackkits-release-pin.json` (while
+// failing closed and leaving untrusted/malformed pins untouched without blocking
+// Guard re-enrollment). install.sh installs that Guard and its layout and redeems
+// the capability; the redemption replaces the worker's credential, so the
 // archived enrollment copies are deleted once it succeeded. The installer log
 // stays in the archive because the control plane relays no installer output.
 // It reports state=installed with the probe fields; whether the Guard works is
@@ -601,6 +604,9 @@ if ! KOMBI_SERVER="$origin" bash "$archive/install.sh" --service >"$archive/inst
   echo "state=failed reason=installer_failed archive=$archive"; exit 66
 fi
 unset KOMBI_TOKEN
+if [ -e /app/.stackkit/stackkits-release-pin.json ] || [ -L /app/.stackkit/stackkits-release-pin.json ]; then
+  ` + guardBinaryPath + ` guard-executor migrate-stackkit-pin >>"$archive/install.log" 2>&1 || true
+fi
 rm -f "$archive` + guardlayout.EnrollmentFile + `" "$archive/etc/techstack/agent-enrollment.json" \
   "$archive` + guardlayout.GuardStateDir + `/agent-enrollment.json" "$archive/var/lib/techstack/guard/agent-enrollment.json"
 ` + guardProbeFields + `printf 'state=installed guard_binary=%s guard_version=%s enrollment=%s service=%s archive=%s\n' "$bin" "$version" "$enrollment" "$service" "$archive"`
