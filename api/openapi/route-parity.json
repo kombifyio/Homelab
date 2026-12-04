@@ -17,6 +17,20 @@
       ]
     },
     {
+      "go": "internal/routes/monthly_runtime.go",
+      "struct": "monthlyRuntimeExportRequestInput",
+      "schemaPath": [
+        "MonthlyRuntimeExportRequest"
+      ]
+    },
+    {
+      "go": "pkg/monthlyruntime/billing_export.go",
+      "struct": "BackupDownload",
+      "schemaPath": [
+        "MonthlyRuntimeBackupDownload"
+      ]
+    },
+    {
       "go": "internal/routes/service_enrichment.go",
       "struct": "catalogEnrichRequest",
       "schemaPath": [

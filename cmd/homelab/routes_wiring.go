@@ -1305,6 +1305,8 @@ func registerFeatureRoutes(router *httpx.Router, deps routeDeps, state runtimeRo
 		// The billing hold lives on the canonical server and needs no node
 		// channel, so it is composed with remote execution custody as well.
 		monthlyRuntimeSvc.BillingHolds = managedChannel
+		bindBillingExport(monthlyRuntimeSvc, deps)
+		deps.billingHoldSweep.bind(monthlyRuntimeSvc)
 		routes.RegisterManagedRuntimeBillingRoutes(router, routes.ManagedRuntimeBillingRouteConfig{Controller: monthlyRuntimeSvc})
 	}
 	if deps.providerAdmission != nil {

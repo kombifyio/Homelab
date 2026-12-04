@@ -504,6 +504,7 @@ func (a *inventoryApplication) listServersAs(ctx context.Context, scope inventor
 	now := a.now().UTC()
 	servers := make([]inventoryServer, 0, len(page.Servers))
 	qualifiers := make([]string, 0, len(page.Servers))
+	reads := newInventoryRowReads(a.read)
 	for _, row := range page.Servers {
 		rowScope, scopeErr := readScope.RestrictToServer(row.ID)
 		if scopeErr != nil {
@@ -511,7 +512,7 @@ func (a *inventoryApplication) listServersAs(ctx context.Context, scope inventor
 		}
 		var stack *controlplane.Stack
 		if strings.TrimSpace(row.StackID) != "" {
-			stack, err = a.read.GetInventoryStack(ctx, rowScope, row.StackID)
+			stack, err = reads.stack(ctx, rowScope, row.StackID)
 			if err != nil && !errors.Is(err, controlplane.ErrNotFound) {
 				return inventoryServerList{}, inventoryStoreError(err)
 			}
@@ -635,12 +636,13 @@ func (a *inventoryApplication) listServicesWithheld(ctx context.Context, scope i
 	}
 	now := a.now().UTC()
 	services := make([]inventoryService, 0, len(page.Services))
+	reads := newInventoryRowReads(a.read)
 	for _, row := range page.Services {
 		rowScope, scopeErr := readScope.RestrictToServer(row.ServerID)
 		if scopeErr != nil {
 			return inventoryServiceList{}, nil, inventoryStoreError(scopeErr)
 		}
-		server, serverErr := a.read.GetInventoryServer(ctx, rowScope, row.ServerID)
+		server, serverErr := reads.server(ctx, rowScope, row.ServerID)
 		if errors.Is(serverErr, controlplane.ErrNotFound) {
 			continue
 		}
@@ -717,6 +719,7 @@ func (a *inventoryApplication) serverAccessContext(ctx context.Context, scope in
 func (a *inventoryApplication) allServicesForServer(ctx context.Context, readScope controlplane.InventoryReadScope, serverID string, now time.Time) ([]inventoryService, error) {
 	request := controlplane.InventoryPageRequest{Limit: controlplane.MaxInventoryPageSize}
 	result := make([]inventoryService, 0)
+	reads := newInventoryRowReads(a.read)
 	for {
 		page, err := a.read.ListInventoryServices(ctx, readScope, serverID, request)
 		if err != nil {
@@ -727,7 +730,7 @@ func (a *inventoryApplication) allServicesForServer(ctx context.Context, readSco
 			if scopeErr != nil {
 				return nil, inventoryStoreError(scopeErr)
 			}
-			server, serverErr := a.read.GetInventoryServer(ctx, rowScope, row.ServerID)
+			server, serverErr := reads.server(ctx, rowScope, row.ServerID)
 			if serverErr != nil {
 				return nil, inventoryStoreError(serverErr)
 			}
@@ -738,6 +741,55 @@ func (a *inventoryApplication) allServicesForServer(ctx context.Context, readSco
 		}
 		request.Watermark, request.After = page.Watermark, *page.Next
 	}
+}
+
+// inventoryRowReads memoizes the per-row server and stack reads of one
+// collection request. A page lists many services of the same server (and many
+// servers of the same stack); each used to repeat the identical read in its
+// own tenant snapshot transaction. The key is the exact scope and id of the
+// read, so a hit answers what an identical read answers, including
+// ErrNotFound. The projections only read the shared rows.
+type inventoryRowReads struct {
+	read    controlplane.InventoryReadStore
+	servers inventoryRowCache[controlplane.ServerRuntime]
+	stacks  inventoryRowCache[controlplane.Stack]
+}
+
+type inventoryRowCache[T any] map[inventoryRowReadKey]inventoryRowRead[T]
+
+type inventoryRowReadKey struct {
+	scope controlplane.InventoryReadScope
+	id    string
+}
+
+type inventoryRowRead[T any] struct {
+	row *T
+	err error
+}
+
+func newInventoryRowReads(read controlplane.InventoryReadStore) *inventoryRowReads {
+	return &inventoryRowReads{read: read, servers: inventoryRowCache[controlplane.ServerRuntime]{}, stacks: inventoryRowCache[controlplane.Stack]{}}
+}
+
+func (c inventoryRowCache[T]) get(key inventoryRowReadKey, load func() (*T, error)) (*T, error) {
+	if cached, ok := c[key]; ok {
+		return cached.row, cached.err
+	}
+	row, err := load()
+	c[key] = inventoryRowRead[T]{row: row, err: err}
+	return row, err
+}
+
+func (r *inventoryRowReads) server(ctx context.Context, scope controlplane.InventoryReadScope, serverID string) (*controlplane.ServerRuntime, error) {
+	return r.servers.get(inventoryRowReadKey{scope: scope, id: serverID}, func() (*controlplane.ServerRuntime, error) {
+		return r.read.GetInventoryServer(ctx, scope, serverID)
+	})
+}
+
+func (r *inventoryRowReads) stack(ctx context.Context, scope controlplane.InventoryReadScope, stackID string) (*controlplane.Stack, error) {
+	return r.stacks.get(inventoryRowReadKey{scope: scope, id: stackID}, func() (*controlplane.Stack, error) {
+		return r.read.GetInventoryStack(ctx, scope, stackID)
+	})
 }
 
 func (a *inventoryApplication) authorizedServer(ctx context.Context, readScope controlplane.InventoryReadScope, serverID string) (*controlplane.ServerRuntime, error) {

@@ -31,8 +31,9 @@ import (
 //     only from object storage, never through this control plane.
 //
 // A won dispute or a settled payment reinstates the server: the hold is
-// lifted and the owner may start it again. Deleting the server and its backups
-// after the window is not part of this file.
+// lifted and the owner may start it again. Deleting the server and retiring
+// its backups after the window is the day-30 sweep
+// (billing_export_sweep.go).
 
 const (
 	// BillingHoldMetadataKey holds the record on the canonical RuntimeServer.
@@ -69,6 +70,11 @@ const (
 	// bytes: object storage, never a response of this control plane (Render
 	// download prohibition, CI-CD-PLATFORM-STANDARD.md).
 	ExportDeliveryDirectObjectStorage = "direct_object_storage"
+
+	// BillingReinstateRefusedExportWindowExpired is the per-server outcome of
+	// a reinstatement that names a server the day-30 export cleanup already
+	// took over (billingExportTerminal): the hold is left untouched.
+	BillingReinstateRefusedExportWindowExpired = "export_window_expired"
 
 	billingReferenceMax = 128
 	// billingEndedAtSkew bounds how far in the future a supplied contract end
@@ -139,6 +145,18 @@ type BillingHoldRecord struct {
 
 // Held reports whether the record forbids an owner start.
 func (r BillingHoldRecord) Held() bool { return r.State == BillingHoldStateSuspended }
+
+// billingExportTerminal reports whether the day-30 export cleanup has taken
+// the lease over: the cleanup completed (its idempotency marker) or the
+// governed decommission of an ended export window was admitted. From then on
+// the export window is closed whatever the clock says, and a billing
+// reinstatement can no longer lift the hold: the server is with provider
+// teardown, and a cleanup still in flight must be able to finish retiring the
+// stack's backups on its next sweep.
+func billingExportTerminal(lease vmlease.Lease) bool {
+	return strings.TrimSpace(lease.Metadata[MetadataKeyBillingExportCleanedUpAt]) != "" ||
+		strings.TrimSpace(lease.Metadata[MetadataKeyGovernedReason]) == string(GovernedReasonBillingExportWindowExpired)
+}
 
 // windowEnd parses ExportWindowEndsAt; a held record without a readable end
 // is treated as closed-at-zero by callers that need a time.
@@ -380,7 +398,9 @@ func (s *Service) suspendLease(ctx context.Context, tenantID string, lease vmlea
 
 // ReinstateBilling lifts the billing hold after a won dispute or a settled
 // payment. It does not start the server; the owner does. Reinstating a server
-// without a hold is a no-op.
+// without a hold is a no-op. A server the day-30 export cleanup has taken over
+// (billingExportTerminal) is never reinstated: an account scope skips it and a
+// server scope reports export_window_expired without touching the hold.
 func (s *Service) ReinstateBilling(ctx context.Context, req BillingReinstateRequest) (BillingResult, error) {
 	if err := s.billingHoldReady(); err != nil {
 		return BillingResult{}, err
@@ -429,7 +449,9 @@ func (s *Service) reinstateTargets(ctx context.Context, tenantID, leaseID, owner
 	}
 	var targets []vmlease.Lease
 	for _, lease := range all {
-		if lease.Subject.ID != owner || lease.CustodyClass == vmlease.CustodyCustomerSubstrate {
+		if lease.Subject.ID != owner || lease.CustodyClass == vmlease.CustodyCustomerSubstrate ||
+			billingExportTerminal(lease) {
+			// A server the day-30 cleanup took over keeps its hold.
 			continue
 		}
 		if !LeaseActive(lease) {
@@ -451,6 +473,15 @@ func (s *Service) reinstateLease(ctx context.Context, tenantID string, lease vml
 	journal := s.billingJournal(ctx, tenantID, lease.ID, operator)
 	if err := journal(OperationStatusBillingReinstateRequested, reference); err != nil {
 		out.Error = "audit_unavailable"
+		return out
+	}
+	if billingExportTerminal(lease) {
+		// Terminal: the hold is never rewritten, so a cleanup in flight still
+		// finds it held and finishes; the server itself is already with
+		// provider teardown.
+		out.Error = BillingReinstateRefusedExportWindowExpired
+		_ = journal(OperationStatusBillingReinstateFailed, out.Error)
+		slog.Warn("managed_billing_reinstate_refused", "tenant_id", tenantID, "lease_id", lease.ID, "reason", out.Error)
 		return out
 	}
 	record, err := s.BillingHolds.ReadBillingHold(ctx, tenantID, string(lease.ID))
@@ -569,7 +600,7 @@ func (s *Service) ExportWindow(ctx context.Context, tenantID, userID string, lea
 	if err != nil {
 		return nil, ErrBillingHoldUnreadable
 	}
-	if !record.Held() {
+	if !record.Held() && !billingExportTerminal(*lease) {
 		return out, nil
 	}
 	s.fillExportWindow(ctx, strings.TrimSpace(tenantID), *lease, record, out)
@@ -580,7 +611,9 @@ func (s *Service) fillExportWindow(ctx context.Context, tenantID string, lease v
 	out.Reason, out.EndedAt = record.Reason, record.EndedAt
 	out.ExportWindowEndsAt, out.ExportRequestedAt = record.ExportWindowEndsAt, record.ExportRequestedAt
 	out.State = ExportWindowStateClosed
-	if end, ok := record.windowEnd(); ok && time.Now().Before(end) {
+	// A lease the day-30 cleanup took over is closed even when a skewed clock
+	// still reads inside the window: its server and backups are being retired.
+	if end, ok := record.windowEnd(); ok && time.Now().Before(end) && record.Held() && !billingExportTerminal(lease) {
 		out.State = ExportWindowStateOpen
 	}
 	if out.State != ExportWindowStateOpen {
@@ -616,10 +649,16 @@ func (s *Service) exportComponents(ctx context.Context, tenantID string, lease v
 }
 
 // RequestExport records the owner's export request inside an open window and
-// returns the bundle manifest. The request is journaled strictly before the
-// hold changes; repeating it keeps the first request time. It never returns
-// archive bytes: the bundle parts are delivered from object storage.
-func (s *Service) RequestExport(ctx context.Context, tenantID, userID string, leaseID vmlease.LeaseID) (*ExportWindowStatus, error) {
+// returns the bundle manifest with one page of direct object-storage download
+// links for the stack's backups (billing_export.go). The request is journaled
+// strictly before the hold changes; repeating it keeps the first request time.
+// It never returns archive bytes: the bundle parts are delivered from object
+// storage.
+func (s *Service) RequestExport(ctx context.Context, tenantID, userID string, leaseID vmlease.LeaseID, page ExportPageRequest) (*ExportRequestStatus, error) {
+	page, err := page.Normalize()
+	if err != nil {
+		return nil, err
+	}
 	lease, err := s.loadOwnerExportLease(ctx, tenantID, userID, leaseID)
 	if err != nil {
 		return nil, err
@@ -631,6 +670,11 @@ func (s *Service) RequestExport(ctx context.Context, tenantID, userID string, le
 	record, err := s.BillingHolds.ReadBillingHold(ctx, tenantID, string(lease.ID))
 	if err != nil {
 		return nil, ErrBillingHoldUnreadable
+	}
+	if billingExportTerminal(*lease) {
+		// The day-30 cleanup took the lease over: closed whatever the clock
+		// says, so no link is minted for a store being retired.
+		return nil, ErrExportWindowClosed
 	}
 	if !record.Held() {
 		return nil, ErrExportWindowNotOpen
@@ -649,8 +693,13 @@ func (s *Service) RequestExport(ctx context.Context, tenantID, userID string, le
 			return nil, fmt.Errorf("%w: export request not recorded", ErrBillingHoldUnavailable)
 		}
 	}
-	out := &ExportWindowStatus{LeaseID: string(lease.ID)}
-	s.fillExportWindow(ctx, tenantID, *lease, record, out)
+	out := &ExportRequestStatus{ExportWindowStatus: ExportWindowStatus{LeaseID: string(lease.ID)}}
+	s.fillExportWindow(ctx, tenantID, *lease, record, &out.ExportWindowStatus)
 	slog.Info("managed_export_requested", "tenant_id", tenantID, "lease_id", lease.ID)
+	// Links are minted only after every owner, hold and window check passed
+	// and the request is journaled.
+	if err := s.issueBackupDownloads(ctx, tenantID, userID, *lease, page, out); err != nil {
+		return nil, err
+	}
 	return out, nil
 }
