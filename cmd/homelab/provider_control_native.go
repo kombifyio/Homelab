@@ -76,6 +76,10 @@ func composeNativeProviderControlParts(database *sql.DB, edition config.Edition,
 	if err != nil {
 		return nativeProviderControl{}, err
 	}
+	abuseGuardrails, err := newProviderControlAbuseGuardrails(edition, os.Getenv)
+	if err != nil {
+		return nativeProviderControl{}, err
+	}
 	registry := providercontrol.NewRegistry()
 	substrateAdapter, err := substrateruntime.NewAdapter(database, agentcontrol.NewHub(database))
 	if err != nil {
@@ -227,7 +231,7 @@ func composeNativeProviderControlParts(database *sql.DB, edition config.Edition,
 	admission, err := providercontrol.NewNativeAdmission(providercontrol.NativeAdmissionConfig{
 		Database: database, Coordinator: runtime.Coordinator(), ActivationGate: gate,
 		ProviderCreates: createPolicy,
-		CapacityPolicy:  capacityPolicy, ManagedCredentialAuthorities: managedCredentialAuthorities,
+		CapacityPolicy:  capacityPolicy, AbuseGuardrails: abuseGuardrails, ManagedCredentialAuthorities: managedCredentialAuthorities,
 	})
 	if err != nil {
 		return nativeProviderControl{}, fmt.Errorf("compose native provider admission: %w", err)

@@ -155,28 +155,29 @@ func (e *StoreExecutor) resolve(ctx context.Context, ref string) ([]Principal, e
 	return out, nil
 }
 
-// Export reports the inventory Homelab holds for the subject: dataset ids and
-// row counts only, never row content, so no secret leaves in clear.
+// Export checks whether Homelab holds data for the subject.
 func (e *StoreExecutor) Export(ctx context.Context, subjectRef string) (Outcome, error) {
 	ctx = context.WithValue(ctx, processorInventoryKind{}, true)
 	principals, err := e.resolve(ctx, subjectRef)
 	if err != nil {
 		return Outcome{}, err
 	}
-	var out Outcome
+	var held bool
 	for _, p := range principals {
 		inv, err := e.Store.Inventory(ctx, p)
 		if err != nil {
 			return Outcome{}, err
 		}
 		for _, t := range inv.Tables {
-			out.Datasets = append(out.Datasets, contract.Dataset{ID: t.Table, Action: "exported", Rows: t.Rows, Store: "postgres:kombify_runtime"})
+			if t.Rows > 0 {
+				held = true
+			}
 		}
 	}
-	if len(out.Datasets) == 0 {
+	if !held {
 		return Outcome{}, ErrNothingHeld
 	}
-	return out, nil
+	return Outcome{}, BlockedError{Reason: "homelab_export_delivery_unavailable"}
 }
 
 // Erase deletes the subject's control-plane rows. Live provider resources block

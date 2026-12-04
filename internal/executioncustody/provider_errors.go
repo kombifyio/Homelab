@@ -42,6 +42,7 @@ func encodeProviderError(reply *providerReply, err error) {
 	var wait *jobs.JobWaitError
 	var denied *monthlyruntime.CapacityPolicyDenialError
 	var exceeded *providercontrol.ManagedRuntimeCapacityExceededError
+	var abuse *providercontrol.ManagedRuntimeAbuseGuardrailError
 	var protection providercontrol.CreateProtectionError
 	var blocked providercontrol.ProviderCreateBlockedError
 	switch {
@@ -61,6 +62,9 @@ func encodeProviderError(reply *providerReply, err error) {
 	case errors.As(err, &exceeded):
 		reply.Kind = "capacity-exceeded-details"
 		reply.Domain, _ = json.Marshal(exceeded)
+	case errors.As(err, &abuse) && abuse != nil:
+		reply.Kind = "abuse-guardrail"
+		reply.Domain, _ = json.Marshal(abuse)
 	case errors.As(err, &protection):
 		reply.Kind = "create-protection"
 		reply.Domain, _ = json.Marshal(protection)
@@ -100,6 +104,11 @@ func decodeProviderError(reply providerReply) error {
 		}
 	case "capacity-exceeded-details":
 		var value providercontrol.ManagedRuntimeCapacityExceededError
+		if json.Unmarshal(reply.Domain, &value) == nil {
+			return &value
+		}
+	case "abuse-guardrail":
+		var value providercontrol.ManagedRuntimeAbuseGuardrailError
 		if json.Unmarshal(reply.Domain, &value) == nil {
 			return &value
 		}

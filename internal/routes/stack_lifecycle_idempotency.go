@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"net/http"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 	"unicode"
@@ -507,6 +508,18 @@ func writeManagedRuntimeAdmissionError(
 	if errors.As(admissionErr, &capacityErr) {
 		return writeManagedRuntimeAdmissionCapacityRecheckDenial(e, effective, job, capacityErr)
 	}
+	var abuseErr *providercontrol.ManagedRuntimeAbuseGuardrailError
+	if errors.As(admissionErr, &abuseErr) && abuseErr != nil &&
+		strings.TrimSpace(abuseErr.TenantID) == effective.TenantID &&
+		strings.TrimSpace(abuseErr.OwnerSubjectID) == effective.OwnerSubjectID {
+		details := abuseErr.PublicDetails()
+		details["stack_id"] = effective.StackID
+		details[managedRuntimeDetailsJobIDKey] = job.ID
+		details["job_state"] = "running"
+		details["retry_scope"] = "exact_same_idempotency_key"
+		details["attempt_outcome"] = "rejected_before_native_write"
+		return writeManagedRuntimeAbuseGuardrailDenial(e, abuseErr, details)
+	}
 	if errors.Is(admissionErr, providercontrol.ErrNativeAdmissionConflict) {
 		return httpx.Error(e, http.StatusConflict, ksapi.ErrCodeConflict,
 			"Native managed runtime admission conflicts with the persisted operation", map[string]any{
@@ -628,6 +641,24 @@ func managedRuntimeCompletedJobResponse(
 		return nil, writeManagedRuntimeIdempotencyError(e, stackID, jobID, responseErr)
 	}
 	return &response, nil
+}
+
+// writeManagedRuntimeAbuseGuardrailDenial maps a section 6.1 abuse guardrail to
+// 429 (daily creation limit), 403 (new-account ramp) or 503 (operator kill
+// switch) with a Retry-After header when the end of the denial is known.
+func writeManagedRuntimeAbuseGuardrailDenial(e *httpx.Event, denial *providercontrol.ManagedRuntimeAbuseGuardrailError, details map[string]any) error {
+	status := denial.StatusCode()
+	code := ksapi.ErrCodeForbidden
+	switch status {
+	case http.StatusTooManyRequests:
+		code = ksapi.ErrCodeRateLimited
+	case http.StatusServiceUnavailable:
+		code = ksapi.ErrCodeUnavailable
+	}
+	if seconds := denial.RetryAfterSeconds(); seconds > 0 {
+		e.Response.Header().Set("Retry-After", strconv.FormatInt(seconds, 10))
+	}
+	return httpx.Error(e, status, code, denial.PublicMessage(), details)
 }
 
 func writeManagedRuntimeAdmissionCapacityRecheckDenial(
@@ -821,6 +852,15 @@ func (h stackLifecycleRouteHandlers) preflightManagedRuntimeServer(
 		appendManagedRuntimePreflightState(details, persistedJobID)
 		return true, httpx.Error(e, http.StatusForbidden, ksapi.ErrCodeForbidden,
 			"This account already holds the maximum number of managed server slots", details)
+	}
+	var abuseErr *providercontrol.ManagedRuntimeAbuseGuardrailError
+	if errors.As(err, &abuseErr) && abuseErr != nil &&
+		strings.TrimSpace(abuseErr.TenantID) == effective.TenantID &&
+		strings.TrimSpace(abuseErr.OwnerSubjectID) == effective.OwnerSubjectID {
+		details := abuseErr.PublicDetails()
+		details["stack_id"] = effective.StackID
+		appendManagedRuntimePreflightState(details, persistedJobID)
+		return true, writeManagedRuntimeAbuseGuardrailDenial(e, abuseErr, details)
 	}
 	if errors.Is(err, providercontrol.ErrManagedRuntimeCapacityPolicyUnavailable) ||
 		errors.Is(err, monthlyruntime.ErrCapacityPolicyAuthorityUnavailable) {

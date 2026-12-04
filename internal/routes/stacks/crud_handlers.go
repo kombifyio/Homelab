@@ -9,6 +9,7 @@ import (
 	"github.com/kombifyio/homelab/internal/routes/auth"
 	"io"
 	"net/http"
+	"strconv"
 	"strings"
 	"time"
 
@@ -392,6 +393,10 @@ func (h crudRouteHandlers) writeManagedCreateAdmissionError(e *httpx.Event, stac
 		details["refusal_class"] = unifier.RefusalClassUnavailableProvider
 		return writeManagedRuntimeCapacityDenial(e, request.Provider, capacity, details)
 	}
+	var abuse *providercontrol.ManagedRuntimeAbuseGuardrailError
+	if errors.As(err, &abuse) && abuse != nil {
+		return writeManagedRuntimeAbuseGuardrailDenial(e, abuse, details)
+	}
 	var protection providercontrol.CreateProtectionError
 	if errors.As(err, &protection) {
 		details["reason_code"] = protection.Protection.ReasonCode
@@ -428,6 +433,28 @@ func (h crudRouteHandlers) writeManagedCreateAdmissionError(e *httpx.Event, stac
 			"provider", request.Provider, "error", err)
 	}
 	return httpx.Error(e, http.StatusServiceUnavailable, ksapi.ErrCodeUnavailable, "Managed server admission was not accepted", details)
+}
+
+// writeManagedRuntimeAbuseGuardrailDenial maps a section 6.1 abuse guardrail to
+// 429 (daily creation limit), 403 (new-account ramp) or 503 (operator kill
+// switch) with a Retry-After header when the end of the denial is known.
+func writeManagedRuntimeAbuseGuardrailDenial(e *httpx.Event, abuse *providercontrol.ManagedRuntimeAbuseGuardrailError, details map[string]any) error {
+	for key, value := range abuse.PublicDetails() {
+		details[key] = value
+	}
+	details["refusal_class"] = unifier.RefusalClassUnavailableProvider
+	status := abuse.StatusCode()
+	code := ksapi.ErrCodeForbidden
+	switch status {
+	case http.StatusTooManyRequests:
+		code = ksapi.ErrCodeRateLimited
+	case http.StatusServiceUnavailable:
+		code = ksapi.ErrCodeUnavailable
+	}
+	if seconds := abuse.RetryAfterSeconds(); seconds > 0 {
+		e.Response.Header().Set("Retry-After", strconv.FormatInt(seconds, 10))
+	}
+	return httpx.Error(e, status, code, abuse.PublicMessage(), details)
 }
 
 func (h crudRouteHandlers) enqueueManagedRuntimeCapacityNotification(

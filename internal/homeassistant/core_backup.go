@@ -31,14 +31,9 @@ func (c *CoreBackup) ws(ctx context.Context, message map[string]any, out any) er
 func (c *Client) websocket(ctx context.Context, message map[string]any, out any) error {
 	transport := c.http.Transport.(*http.Transport)
 	dialer := websocket.Dialer{NetDialContext: transport.DialContext, TLSClientConfig: transport.TLSClientConfig, HandshakeTimeout: 10 * time.Second}
-	u := *c.endpoint
-	u.Path = "/api/websocket"
-	if u.Scheme == "https" {
-		u.Scheme = "wss"
-	} else {
-		u.Scheme = "ws"
-	}
-	conn, _, err := dialer.DialContext(ctx, u.String(), nil)
+	// The handshake addresses the pinned address and presents the owner-supplied
+	// authority as the Host, like every other request of this client.
+	conn, _, err := dialer.DialContext(ctx, c.wsOrigin+"/api/websocket", http.Header{"Host": {c.endpoint.Host}})
 	if err != nil {
 		return ErrUnavailable
 	}
@@ -192,7 +187,7 @@ func (c *CoreBackup) DownloadFullBackup(ctx context.Context, id string) (io.Read
 	if _, err := c.BackupInfo(ctx, id); err != nil {
 		return nil, err
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, c.Client.endpoint.String()+"/api/backup/download/"+url.PathEscape(id)+"?agent_id="+url.QueryEscape(c.AgentID), nil)
+	req, err := c.Client.newRequest(ctx, http.MethodGet, "/api/backup/download/"+url.PathEscape(id)+"?agent_id="+url.QueryEscape(c.AgentID), nil)
 	if err != nil {
 		return nil, err
 	}
