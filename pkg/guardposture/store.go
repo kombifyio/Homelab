@@ -69,6 +69,7 @@ type ReportWrite struct {
 	Security        *SecurityRecord
 	Backup          *BackupRecord
 	Power           *guardpower.PowerReport
+	Abuse           *AbuseReport
 	Reconciliations []Reconciliation
 	Now             time.Time
 }

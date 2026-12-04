@@ -321,6 +321,10 @@ func alertCopy(record FindingRecord) (eventKey, subject, body string) {
 		return "guard.recovery_needed", "kombify Guard on " + where + " needs recovery", detail
 	case keyOutcomeNeedsOpRaw:
 		return "guard.outcome_needs_operator", "An operation on " + where + " needs an operator", detail
+	case FindingKeyCryptoMining:
+		return "guard.abuse_crypto_mining", "Suspected crypto-mining activity detected on " + where, detail
+	case FindingKeyPortScan:
+		return "guard.abuse_port_scan", "Outbound port scanning or attack traffic detected on " + where, detail
 	}
 	control := strings.TrimPrefix(record.Key, "control:")
 	return "guard.security_drift", "The security baseline drifted on " + where + ": " + control, detail

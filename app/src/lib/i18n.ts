@@ -1,13 +1,14 @@
 /**
  * kombify-Homelab Internationalization (i18n)
  *
- * Thin runtime adapter over Paraglide JS compiled catalogs (`messages/*.json`).
+ * Thin runtime adapter over the message catalogs (`messages/*.json`, the same
+ * files Paraglide JS compiles and `scripts/check-i18n.mjs` verifies).
  * Locale resolution: explicit choice stored on this device, then the browser
  * language list, then English.
  */
 
-import { m } from "#lib/paraglide/messages.js";
 import { defineCustomClientStrategy } from "#lib/paraglide/runtime.js";
+import englishMessages from "../../messages/en.json";
 import type enMessages from "../../messages/en.json";
 
 export type Locale = "en" | "de" | "es" | "zh-Hans" | "hi" | "ar";
@@ -119,42 +120,72 @@ defineCustomClientStrategy("custom-homelab", {
 // Translation function (static, for use in non-reactive contexts)
 export type MessageParams = Record<string, string | number>;
 
-type MessageFn = (
-  inputs?: Record<string, string | number>,
-  options?: { locale?: Locale },
-) => string;
+type Catalog = Readonly<Record<string, string>>;
 
-const messageCatalog = m as unknown as Record<string, MessageFn | undefined>;
+// One catalog per locale. English is the base locale and the fallback, so it
+// ships in the app shell; every other locale is its own chunk, fetched when it
+// becomes the active one (`loadLocale`), so a page carries the strings of one
+// language instead of all of them. Until a locale's chunk has arrived its
+// messages render in English, as a missing translation does.
+const catalogs = new Map<Locale, Catalog>([["en", englishMessages as Catalog]]);
 
-// Preserve literal `{name}` tokens (including `{slot}` used by `trParts`) when
-// a caller omits a placeholder value.
-const EMPTY_PLACEHOLDER_INPUTS = new Proxy<Record<string, string | number>>(
-  {},
-  {
-    has: () => true,
-    get: (_target, prop) =>
-      typeof prop === "string" ? `{${prop}}` : undefined,
-  },
-);
+const catalogLoaders: Record<
+  Exclude<Locale, "en">,
+  () => Promise<{ default: Catalog }>
+> = {
+  de: () => import("../../messages/de.json"),
+  es: () => import("../../messages/es.json"),
+  "zh-Hans": () => import("../../messages/zh-Hans.json"),
+  hi: () => import("../../messages/hi.json"),
+  ar: () => import("../../messages/ar.json"),
+};
 
-function buildMessageInputs(
-  params?: MessageParams,
-): Record<string, string | number> {
-  if (!params) return EMPTY_PLACEHOLDER_INPUTS;
-  return new Proxy<Record<string, string | number>>(params, {
-    has: () => true,
-    get: (target, prop) => {
-      if (typeof prop !== "string") return undefined;
-      return Object.hasOwn(target, prop) ? target[prop] : `{${prop}}`;
-    },
-  });
+const catalogLoads = new Map<Locale, Promise<void>>();
+
+/** Whether the messages of `locale` are available for `t`. */
+export function isLocaleLoaded(locale: Locale): boolean {
+  return catalogs.has(locale);
+}
+
+/**
+ * Fetch the message catalog of `locale`. Concurrent calls share one request, a
+ * failed or malformed request can be retried (it is never kept), and a locale
+ * that is already loaded resolves at once.
+ */
+export function loadLocale(locale: Locale): Promise<void> {
+  if (isLocaleLoaded(locale) || !Object.hasOwn(catalogLoaders, locale)) {
+    return Promise.resolve();
+  }
+  const running = catalogLoads.get(locale);
+  if (running) return running;
+  const load = catalogLoaders[locale as Exclude<Locale, "en">]()
+    .then((module) => {
+      const loaded = (module as { default?: unknown } | undefined)?.default;
+      if (!loaded || typeof loaded !== "object") {
+        throw new Error(`Malformed message catalog for "${locale}"`);
+      }
+      catalogs.set(locale, loaded as Catalog);
+    })
+    .finally(() => {
+      catalogLoads.delete(locale);
+    });
+  catalogLoads.set(locale, load);
+  return load;
+}
+
+const PLACEHOLDER = /\{([A-Za-z_][A-Za-z0-9_]*)\}/g;
+
+// A placeholder the caller gave no value for stays literal (`{name}`), which
+// `trParts` relies on for its `{slot}` tokens.
+function fill(text: string, params?: MessageParams): string {
+  if (!params || !text.includes("{")) return text;
+  return text.replace(PLACEHOLDER, (token, name: string) =>
+    Object.hasOwn(params, name) ? String(params[name]) : token,
+  );
 }
 
 export function isMessageKey(key: string): key is MessageKey {
-  return (
-    Object.hasOwn(messageCatalog, key) &&
-    typeof messageCatalog[key] === "function"
-  );
+  return Object.hasOwn(englishMessages, key) && key !== "$schema";
 }
 
 export function t(
@@ -162,12 +193,16 @@ export function t(
   locale?: Locale,
   params?: MessageParams,
 ): string {
-  const currentLocale = locale || getStoredLocale();
-  const resolve = Object.hasOwn(messageCatalog, key)
-    ? messageCatalog[key]
-    : undefined;
-  if (typeof resolve !== "function") return key;
-  return String(resolve(buildMessageInputs(params), { locale: currentLocale }));
+  if ((key as string) === "$schema") return key;
+  const catalog =
+    catalogs.get(locale || getStoredLocale()) ?? (englishMessages as Catalog);
+  const text = Object.hasOwn(catalog, key)
+    ? catalog[key]
+    : Object.hasOwn(englishMessages, key)
+      ? (englishMessages as Catalog)[key]
+      : undefined;
+  if (typeof text !== "string") return key;
+  return fill(text, params);
 }
 
 // Get all available locales

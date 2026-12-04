@@ -1,6 +1,7 @@
 import * as Sentry from "@sentry/sveltekit";
 import { errorBudget } from "@kombiverselabs/observability/error-budget";
 import { loadClientBootstrap } from "#lib/client/bootstrap.js";
+import { preloadActiveLocale } from "#lib/i18n.svelte.js";
 import { installLegacyBrowserSupport } from "#lib/client/legacy-browser.js";
 import { installStaleBuildReload, isReloadingForNewBuild } from "#lib/client/stale-build.js";
 import { scrubSentryEvent } from "#lib/observability/sentry-scrub.js";
@@ -17,7 +18,12 @@ installStaleBuildReload();
 // bundle carries no baked-in DSN, and selfhost-oss/local deployments stay
 // telemetry-free unless the backend explicitly provides one.
 export const init = async () => {
-  const bootstrap = await loadClientBootstrap();
+  // The router waits for init, so the first page already renders in the
+  // person's language; the catalog loads while the boot config is read.
+  const [bootstrap] = await Promise.all([
+    loadClientBootstrap(),
+    preloadActiveLocale(),
+  ]);
   const dsn = bootstrap.telemetry.sentry.dsn;
   if (!dsn) {
     return;

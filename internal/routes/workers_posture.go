@@ -111,6 +111,7 @@ func guardPostureIdentity(authCtx runtimeAgentAuthContext) guardposture.Identity
 		TenantID: authCtx.TenantID, WorkerID: authCtx.RuntimeAgentID,
 		ServerID:       firstNonEmpty(authCtx.ServerID, runtimeServerIDForWorker(authCtx.RuntimeAgentID)),
 		OwnerSubjectID: authCtx.OwnerID,
+		ManagedVPS:     strings.TrimSpace(authCtx.LeaseID) != "",
 	}
 }
 

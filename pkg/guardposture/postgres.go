@@ -193,23 +193,33 @@ func (s *PostgresStore) ApplyReport(ctx context.Context, write ReportWrite) (boo
 		if err != nil {
 			return err
 		}
-		if write.Power != nil && write.Security == nil && write.Backup == nil {
-			// A power snapshot has its own epoch and sequence: it never rewrites
-			// the security/backup cursor, and a replayed snapshot is ignored.
-			if current.Power != nil && current.Power.SourceEpoch == write.Power.SourceEpoch && write.Power.Sequence <= current.Power.Sequence {
-				return nil
+		if (write.Power != nil || write.Abuse != nil) && write.Security == nil && write.Backup == nil {
+			// Power and abuse observations carry their own epoch/sequence and
+			// never rewrite the security/backup observation cursor.
+			if write.Power != nil {
+				if current.Power == nil || current.Power.SourceEpoch != write.Power.SourceEpoch || write.Power.Sequence > current.Power.Sequence {
+					raw, marshalErr := json.Marshal(write.Power)
+					if marshalErr != nil {
+						return marshalErr
+					}
+					if _, err := tx.ExecContext(ctx, `
+						UPDATE guard_posture_states SET power_state = $3::jsonb, power_reported_at = $4
+						WHERE tenant_id = $1 AND worker_id = $2
+					`, identity.TenantID, identity.WorkerID, string(raw), write.Now); err != nil {
+						return err
+					}
+					applied = true
+				}
 			}
-			raw, marshalErr := json.Marshal(write.Power)
-			if marshalErr != nil {
-				return marshalErr
+			if write.Abuse != nil {
+				name := firstNonEmpty(write.DisplayName, current.DisplayName)
+				for _, reconciliation := range write.Reconciliations {
+					if err := s.reconcileTx(ctx, tx, reconciliation, identity, name, write.Now); err != nil {
+						return err
+					}
+				}
+				applied = true
 			}
-			if _, err := tx.ExecContext(ctx, `
-				UPDATE guard_posture_states SET power_state = $3::jsonb, power_reported_at = $4
-				WHERE tenant_id = $1 AND worker_id = $2
-			`, identity.TenantID, identity.WorkerID, string(raw), write.Now); err != nil {
-				return err
-			}
-			applied = true
 			return nil
 		}
 		if current.SourceEpoch == write.Report.SourceEpoch && current.SourceSequence != 0 && write.Report.Sequence <= current.SourceSequence {

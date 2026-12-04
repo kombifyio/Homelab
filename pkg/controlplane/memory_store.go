@@ -43,6 +43,8 @@ type MemoryStore struct {
 	ownerSpecTokens    map[string]OwnerSpecToken
 	events             map[string]ActivityEvent
 	serverMaintenance  map[string]ServerMaintenanceJob
+	// securityPolicies backs SecurityUpdatePolicyStore; created on first use.
+	securityPolicies map[string]SecurityUpdatePolicy
 }
 
 func NewMemoryStore() *MemoryStore {

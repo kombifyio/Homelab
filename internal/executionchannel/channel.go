@@ -134,6 +134,9 @@ type Channel struct {
 	run func(ctx context.Context, target *jobs.ManagedRuntimeTarget, fingerprint, command, stdin string) (string, error)
 	// wait is replaceable for behavior tests; production sleeps.
 	wait func(ctx context.Context, d time.Duration) error
+	// ManagementHosts are the control-plane host names the egress quarantine
+	// keeps reachable on 443 so Guard's link survives (egress_quarantine.go).
+	ManagementHosts []string
 }
 
 func (c *Channel) now() time.Time {
@@ -354,6 +357,12 @@ func (c *Channel) RecordAuthorizedOwnerKey(ctx context.Context, server controlpl
 var ErrOwnerSSHAccessDisabled = errors.New("executionchannel: owner SSH access is disabled for this server")
 
 func (c *Channel) recordGrant(ctx context.Context, server controlplane.ServerRuntime, grant OwnerSSHAccess) error {
+	return c.recordMetadata(ctx, server, OwnerSSHAccessMetadataKey, ownerSSHAccessSource, grant)
+}
+
+// recordMetadata writes one control-plane-owned metadata key on the canonical
+// server through its revisioned event store, retrying once on a revision race.
+func (c *Channel) recordMetadata(ctx context.Context, server controlplane.ServerRuntime, key, source string, value any) error {
 	events, ok := c.Servers.(controlplane.ServerEventStore)
 	if !ok {
 		return errors.New("executionchannel: canonical server event store unavailable")
@@ -369,8 +378,8 @@ func (c *Channel) recordGrant(ctx context.Context, server controlplane.ServerRun
 		_, err = events.ApplyServerEvent(ctx, controlplane.ServerEvent{
 			TenantID: current.TenantID, ServerID: current.ID, ExpectedRevision: current.Revision,
 			Generation: current.Generation, Authority: controlplane.ServerEventAuthorityControlPlane,
-			Source: ownerSSHAccessSource, SourceID: ownerSSHAccessSource, ObservedAt: c.now(),
-			Runtime: controlplane.ServerRuntime{Metadata: map[string]any{OwnerSSHAccessMetadataKey: grant}},
+			Source: source, SourceID: source, ObservedAt: c.now(),
+			Runtime: controlplane.ServerRuntime{Metadata: map[string]any{key: value}},
 		})
 		if !errors.Is(err, controlplane.ErrConflict) {
 			return err
@@ -469,7 +478,8 @@ chmod 600 "$file"
 echo "installed=$installed present=$present removed=0"`
 
 var (
-	_ providercontrol.GuestPowerOffExecutor = (*Channel)(nil)
-	_ monthlyruntime.AgentReconnector       = (*Channel)(nil)
-	_ monthlyruntime.SSHAccessController    = (*Channel)(nil)
+	_ providercontrol.GuestPowerOffExecutor     = (*Channel)(nil)
+	_ monthlyruntime.AgentReconnector           = (*Channel)(nil)
+	_ monthlyruntime.SSHAccessController        = (*Channel)(nil)
+	_ monthlyruntime.EgressQuarantineController = (*Channel)(nil)
 )

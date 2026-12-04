@@ -78,6 +78,10 @@ func (s *Service) PrepareRecreate(ctx context.Context, req RecreateRequest) (*Re
 	if !vmleases.IsHomelabProviderControlExecutionAuthority(record.ExecutionAuthority) {
 		return nil, ErrExecutionAuthorityInactive
 	}
+	if holdErr := s.billingHoldRefusesStart(ctx, tenantID, string(lease.ID)); holdErr != nil {
+		// A new generation would run a suspended account's server again.
+		return nil, holdErr
+	}
 	if lease.RecreatePolicy != vmlease.RecreatePolicyManual {
 		return nil, ErrRecreateIntentInvalid
 	}

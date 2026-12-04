@@ -1276,11 +1276,15 @@ func registerFeatureRoutes(router *httpx.Router, deps routeDeps, state runtimeRo
 	serverStore := serverRuntimeControlPlaneStore(deps.v2)
 	managedChannel := &executionchannel.Channel{
 		Servers: serverStore, Targets: state.runtimeActions.RuntimeTargetResolver,
+		ManagementHosts: managementHostsFromOrigin(config.PublicOriginFromEnv()),
 	}
 	bindManagedDay2(monthlyRuntimeSvc, managedChannel)
 	if remote, ok := deps.providerResolution.(*executioncustody.Remote); ok {
 		monthlyRuntimeSvc.SSHAccess = remote
 		monthlyRuntimeSvc.Reconnector = remote
+		// Remote execution custody holds no node channel credential in this
+		// process, so the operator panic stop is not composed (fail closed).
+		monthlyRuntimeSvc.Quarantine = nil
 	} else if serverStore != nil {
 		// The managed Guard re-enrollment runs on the channel this process
 		// holds; a native installation with remote execution custody has no
@@ -1293,6 +1297,15 @@ func registerFeatureRoutes(router *httpx.Router, deps routeDeps, state runtimeRo
 			},
 			Version: version,
 		})
+	}
+	if monthlyRuntimeSvc.Quarantine != nil {
+		routes.RegisterManagedRuntimePanicRoutes(router, routes.ManagedRuntimePanicRouteConfig{Controller: monthlyRuntimeSvc})
+	}
+	if serverStore != nil {
+		// The billing hold lives on the canonical server and needs no node
+		// channel, so it is composed with remote execution custody as well.
+		monthlyRuntimeSvc.BillingHolds = managedChannel
+		routes.RegisterManagedRuntimeBillingRoutes(router, routes.ManagedRuntimeBillingRouteConfig{Controller: monthlyRuntimeSvc})
 	}
 	if deps.providerAdmission != nil {
 		inventory := managedStackKitInventoryBuilder(deps)

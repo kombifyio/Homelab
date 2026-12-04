@@ -30,6 +30,9 @@ type Category string
 const ManagedWikiInstall = "homelab.wiki.install"
 const PilotLogSeed = "homelab.pilot.log.seed"
 
+// SecurityAdvisories gates the customer security advisory page (default off).
+const SecurityAdvisories = "homelab.security.advisories"
+
 const (
 	CategorySecurity Category = "security"
 	CategoryBeta     Category = "beta"
@@ -146,6 +149,14 @@ var betaFeatures = map[string]FeatureDefinition{
 		RiskLevel:       RiskLevelLow,
 		Description:     "Show the three placement classes on the Services placement board.",
 		Category:        CategoryBeta,
+	},
+	// The customer security advisory page and the security-update policy
+	// control (platform-d298i3). Off until released; advisories themselves
+	// keep reaching the owner through notices and the service pages.
+	SecurityAdvisories: {
+		Key: SecurityAdvisories, Name: "Security advisories", DefaultValue: false,
+		RiskLevel: RiskLevelLow, Category: CategoryBeta,
+		Description: "Show the Security page: known advisories across the homelab's applications and the security-update authorization.",
 	},
 	"server_hardware_fit": {
 		Key: "server_hardware_fit", Name: "Server hardware fit", DefaultValue: false,
@@ -407,7 +418,7 @@ func (s *Service) flagDecision(ctx context.Context, def FeatureDefinition) (bool
 		return false, true
 	}
 	switch def.Key {
-	case "ionos_standard_photo_memory", edgeFlagPlacementBoardClasses:
+	case "ionos_standard_photo_memory", edgeFlagPlacementBoardClasses, SecurityAdvisories:
 		return false, false
 	}
 	if s.edition == config.EditionSelfHostOSS {

@@ -40,6 +40,8 @@ func RegisterMonthlyRuntimeRoutes(r *httpx.Router, svc *monthlyruntime.Service, 
 	r.GET("/api/v1/monthly-runtimes/{id}/ssh", monthlyRuntimeActionHandler(svc, serverruntime.RuntimeActionSSHInfo))
 	r.GET("/api/v1/monthly-runtimes/{id}/operations", monthlyRuntimeOperationsHandler(svc))
 	r.GET("/api/v1/monthly-runtimes/{id}/cleanup-readback", monthlyRuntimeCleanupReadbackHandler(svc))
+	r.GET("/api/v1/monthly-runtimes/{id}/export-window", monthlyRuntimeExportWindowHandler(svc, false))
+	r.POST("/api/v1/monthly-runtimes/{id}/export", monthlyRuntimeExportWindowHandler(svc, true))
 	var recreator managedRuntimeRecreator
 	if len(recreators) > 0 {
 		recreator = recreators[0]
@@ -124,6 +126,46 @@ func monthlyRuntimeCleanupReadbackHandler(svc *monthlyruntime.Service) func(*htt
 			return monthlyRuntimeError(e, err)
 		}
 		return httpx.Success(e, http.StatusOK, response)
+	}
+}
+
+// monthlyRuntimeExportWindowHandler serves the owner's terms 17.2 export
+// window (read) and export request (request true). Both are owner-scoped and
+// need no managed-runtime entitlement, which a suspended or ended account has
+// lost. Neither returns archive bytes: the bundle parts are delivered from
+// object storage or stay at the provider (Render download prohibition).
+func monthlyRuntimeExportWindowHandler(svc *monthlyruntime.Service, request bool) func(*httpx.Event) error {
+	return func(e *httpx.Event) error {
+		userID, ok := authenticatedUserID(e)
+		if !ok {
+			return httpx.Unauthorized(e, "Authentication required")
+		}
+		scope := "homelab.monthly-runtimes.export-window.read"
+		if request {
+			scope = "homelab.monthly-runtimes.export.request"
+		}
+		tenantID, tenantErr := tenantguard.TenantScope(requestExplicitTenantID(e), userID, scope)
+		if tenantErr != nil {
+			return tenantErr
+		}
+		leaseID := vmlease.LeaseID(strings.TrimSpace(e.Request.PathValue("id")))
+		var (
+			response *monthlyruntime.ExportWindowStatus
+			err      error
+		)
+		if request {
+			response, err = svc.RequestExport(e.Request.Context(), tenantID, userID, leaseID)
+		} else {
+			response, err = svc.ExportWindow(e.Request.Context(), tenantID, userID, leaseID)
+		}
+		if err != nil {
+			return monthlyRuntimeError(e, err)
+		}
+		status := http.StatusOK
+		if request {
+			status = http.StatusAccepted
+		}
+		return httpx.Success(e, status, response)
 	}
 }
 
@@ -443,6 +485,52 @@ func monthlyRuntimeError(e *httpx.Event, err error) error {
 				"The server is not reachable right now",
 				"Homelab Runtime could not open its management channel to the server, so no node change was made.",
 				"Check that the server is running, then retry. If it stays unreachable, use reconnect."))
+	case errors.Is(err, monthlyruntime.ErrBillingSuspended):
+		return httpx.Error(e, http.StatusConflict, ksapi.ErrCodeConflict,
+			"This managed server is suspended for billing and cannot be started", monthlyRuntimeDay2Details(
+				"managed_runtime_billing_suspended", false,
+				"This server is suspended",
+				"The subscription for this server ended or its payment is disputed, so the server was stopped. Its data is kept for the export window.",
+				"Settle the subscription to start it again, or request your export before the window ends."))
+	case errors.Is(err, monthlyruntime.ErrExportWindowNotOpen):
+		return httpx.Error(e, http.StatusConflict, ksapi.ErrCodeConflict,
+			"No export window is open for this server", monthlyRuntimeDay2Details(
+				"managed_runtime_export_window_not_open", false,
+				"No export window",
+				"An export window opens only when the subscription for this server ends.",
+				"Use backups to copy data from a running server."))
+	case errors.Is(err, monthlyruntime.ErrExportWindowClosed):
+		return httpx.Error(e, http.StatusGone, ksapi.ErrCodeNotFound,
+			"The export window for this server has ended", monthlyRuntimeDay2Details(
+				"managed_runtime_export_window_closed", false,
+				"The export window has ended",
+				"The 30-day export window after the end of the subscription is over.",
+				"Contact kombify support if you need help."))
+	case errors.Is(err, monthlyruntime.ErrBillingHoldUnavailable):
+		// A billing hold that cannot be read refuses the start and the
+		// export request; no store text crosses this boundary.
+		return httpx.Error(e, http.StatusServiceUnavailable, ksapi.ErrCodeUnavailable,
+			"The managed server's billing state could not be checked", monthlyRuntimeDay2Details(
+				"managed_runtime_billing_hold_unavailable", true,
+				"This action is not available right now",
+				"Homelab Runtime could not confirm the billing state of this server. Nothing was changed.",
+				"Retry in a moment. If it persists, contact kombify support."))
+	case errors.Is(err, monthlyruntime.ErrEgressQuarantineHeld):
+		return httpx.Error(e, http.StatusConflict, ksapi.ErrCodeConflict,
+			"This managed server was stopped by kombify and cannot be started yet", monthlyRuntimeDay2Details(
+				"managed_runtime_operator_hold", false,
+				"This server is on hold",
+				"kombify stopped this server while it reviews unusual activity. No provider action was dispatched.",
+				"Contact kombify support to have the hold reviewed."))
+	case errors.Is(err, monthlyruntime.ErrPanicStopUnavailable):
+		// An operator hold that cannot be read refuses the start; no store or
+		// node text crosses this boundary.
+		return httpx.Error(e, http.StatusServiceUnavailable, ksapi.ErrCodeUnavailable,
+			"The managed server's hold state could not be checked", monthlyRuntimeDay2Details(
+				"managed_runtime_hold_unavailable", true,
+				"The server cannot be started right now",
+				"Homelab Runtime could not confirm whether kombify holds this server. No provider action was dispatched.",
+				"Retry in a moment. If it persists, contact kombify support."))
 	case errors.Is(err, monthlyruntime.ErrRuntimeStopped):
 		return httpx.Error(e, http.StatusConflict, ksapi.ErrCodeConflict,
 			"The managed server is stopped", monthlyRuntimeDay2Details(

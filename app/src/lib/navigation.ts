@@ -19,6 +19,7 @@ import {
   LayoutGrid,
   Plus,
   Settings,
+  ShieldCheck,
   Users,
 } from "@lucide/svelte";
 
@@ -171,6 +172,15 @@ export const mainNavItems: NavItem[] = [
     icon: Activity,
     children: monitoringChildren,
   },
+  {
+    id: "security",
+    href: "/security",
+    labelKey: "nav.security",
+    labelFallback: "Security",
+    icon: ShieldCheck,
+    // SECURITY_ADVISORIES_FLAG in #lib/stores/features (default off).
+    feature: "homelab.security.advisories",
+  },
   // Simulation removed in cleanup plan 2026-04-27 phase 3.1.
   // Future simulation tooling lives in the kombify-Sim repository.
   {
@@ -263,6 +273,15 @@ export const embeddedNavItems: NavItem[] = [
     labelFallback: "Monitoring",
     icon: Activity,
     children: monitoringChildren,
+  },
+  {
+    id: "embedded-security",
+    href: "/security",
+    labelKey: "nav.security",
+    labelFallback: "Security",
+    icon: ShieldCheck,
+    // SECURITY_ADVISORIES_FLAG in #lib/stores/features (default off).
+    feature: "homelab.security.advisories",
   },
   {
     id: "embedded-wallet",

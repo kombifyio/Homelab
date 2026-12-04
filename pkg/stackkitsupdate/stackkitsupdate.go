@@ -85,7 +85,8 @@ type Security struct {
 	// AffectedApps are the apps the security notes name.
 	AffectedApps []string `json:"affected_apps"`
 	// AffectsNode is true when a security note names an app activated on this
-	// node or all nodes: Homelab then starts the update without approval.
+	// node or all nodes. The fix is offered; Homelab starts it without
+	// approval only when the remote-action guard admits it (see Decide).
 	AffectsNode bool     `json:"affects_node"`
 	Changes     []Change `json:"changes"`
 }
@@ -167,15 +168,20 @@ const (
 	StartNone Start = ""
 	// StartAutomatic follows the node's "install updates automatically".
 	StartAutomatic Start = controlplane.StackKitsUpdateTriggerAutomatic
-	// StartSecurity applies a security patch to an affected node, whatever
-	// the setting says.
+	// StartSecurity applies a security patch to an affected node on
+	// kombify's own initiative. It needs securityupdate.AuthorizeRemoteAction
+	// to admit the node's security-update tier, which refuses every tier
+	// until its Terms text has a recorded legal approval (platform-d298i3).
 	StartSecurity Start = controlplane.StackKitsUpdateTriggerSecurity
 )
 
 // Decide whether Homelab starts the pending update itself. A release is
 // started at most once this way and never after the owner already ran it:
-// a failed update waits for the owner's Approve.
-func Decide(behavior string, proposal Proposal, attempt *controlplane.WorkerStackKitsUpdateAttempt, target *controlplane.WorkerStackKitsTarget) Start {
+// a failed update waits for the owner's Approve. securityAdmitted is the
+// result of securityupdate.AuthorizeRemoteAction for the node; without it a
+// security release starts only under the owner's own "automatic" setting
+// (GUARD-RELIABILITY-SECURITY-TARGET.md §4.5) and otherwise is offered.
+func Decide(behavior string, proposal Proposal, attempt *controlplane.WorkerStackKitsUpdateAttempt, target *controlplane.WorkerStackKitsTarget, securityAdmitted bool) Start {
 	available := releaseTag(proposal.Available)
 	switch {
 	case !newerRelease(proposal.Installed, proposal.Available):
@@ -184,7 +190,7 @@ func Decide(behavior string, proposal Proposal, attempt *controlplane.WorkerStac
 		return StartNone
 	case target != nil && releaseTag(target.Version) == available:
 		return StartNone
-	case proposal.Security != nil && proposal.Security.AffectsNode:
+	case securityAdmitted && proposal.Security != nil && proposal.Security.AffectsNode:
 		return StartSecurity
 	case behavior == controlplane.StackKitsUpdateAutomatic:
 		return StartAutomatic

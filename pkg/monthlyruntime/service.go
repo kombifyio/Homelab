@@ -164,6 +164,14 @@ type Service struct {
 	// Reconnector restarts Guard over the execution channel when the
 	// aggregate cannot prove a connection. When nil, reconnect only probes.
 	Reconnector AgentReconnector
+	// Quarantine applies the operator panic stop's outbound quarantine and
+	// owns its durable hold (panic_stop.go). When nil, PanicStop and
+	// ReleaseQuarantine fail closed before any change.
+	Quarantine EgressQuarantineController
+	// BillingHolds owns the durable billing hold and the terms 17.2 export
+	// window (billing_suspension.go). When nil, billing suspension and export
+	// requests fail closed and no hold can refuse a start.
+	BillingHolds BillingHoldStore
 	// Addresses removes the managed kombify.me addresses that route to a
 	// runtime before its provider teardown is admitted. When nil (self-hosted
 	// without the platform identity) no managed addresses exist to remove.
@@ -468,6 +476,15 @@ func (s *Service) prepareAction(ctx context.Context, req ActionRequest) (*prepar
 	tenantID, lease, offeringID, err := s.loadAuthorizedActionLease(ctx, req)
 	if err != nil {
 		return nil, err
+	}
+	if req.Action == serverruntime.RuntimeActionStart {
+		// A billing hold refuses every start, internal ones included, until
+		// Cloud reinstates the account. It is checked before the entitlement
+		// so the owner learns the real cause.
+		if holdErr := s.billingHoldRefusesStart(ctx, tenantID, string(lease.ID)); holdErr != nil {
+			s.recordDay2Operation(ctx, tenantID, lease.ID, strings.TrimSpace(req.UserID), vmleases.OperationStatusFailed, holdErr.Error())
+			return nil, holdErr
+		}
 	}
 	if err = s.validateForceReconciliation(req); err != nil {
 		return nil, err

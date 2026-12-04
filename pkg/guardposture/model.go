@@ -88,4 +88,8 @@ type Identity struct {
 	WorkerID       string
 	ServerID       string
 	OwnerSubjectID string
+	// ManagedVPS reports whether the authenticated worker belongs to a
+	// Kombify-managed VPS (enrolled with a VM lease). Only Managed VPS hosts
+	// admit §6.1 abuse findings and alerts.
+	ManagedVPS bool
 }

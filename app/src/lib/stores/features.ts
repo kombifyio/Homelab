@@ -19,6 +19,9 @@ import { tr } from "#lib/i18n.svelte.js";
 /** Client feature key for the three-class placement board (D-2026-11-21-02). Default off. */
 export const PLACEMENT_BOARD_CLASSES_FLAG = "placement_board_classes";
 
+/** Client feature key for the Security page (platform-d298i3). Default off. */
+export const SECURITY_ADVISORIES_FLAG = "homelab.security.advisories";
+
 // Distinguishes a transient/auth verification failure (retryable, self-heals)
 // from a genuine not-entitled state. auth=401/403, network=no response, server=5xx.
 export type FeaturesErrorKind = "auth" | "network" | "server" | null;
@@ -84,6 +87,7 @@ const FEATURE_DEFAULTS: Record<string, boolean> = {
   server_hardware_fit: false,
   local_ai_providers: false,
   [PLACEMENT_BOARD_CLASSES_FLAG]: false,
+  [SECURITY_ADVISORIES_FLAG]: false,
 };
 
 /**

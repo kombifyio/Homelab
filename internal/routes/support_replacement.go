@@ -62,14 +62,33 @@ func supportReplacementAuthorizedHandler(
 	maxBody int64,
 	next func(http.ResponseWriter, *http.Request, SupportReplacementRouteConfig, *servicecall.Caller),
 ) func(*httpx.Event) error {
+	return staffServiceCallHandler(cfg.Controller != nil, cfg.AuthConfig, "support replacement", scope, callers, maxBody,
+		func(w http.ResponseWriter, request *http.Request, claims *servicecall.Caller) {
+			next(w, request, cfg, claims)
+		})
+}
+
+// staffServiceCallHandler is the Ed25519-bound, scope-bound, short-lived
+// service-call guard of the private operator routes. available false answers
+// 503 before any authentication; authOverride replaces serviceauth.Apply in
+// tests. label names the surface in the 503 text.
+func staffServiceCallHandler(
+	available bool,
+	authOverride *servicecall.Config,
+	label string,
+	scope string,
+	callers []string,
+	maxBody int64,
+	next func(http.ResponseWriter, *http.Request, *servicecall.Caller),
+) func(*httpx.Event) error {
 	return func(e *httpx.Event) error {
-		if cfg.Controller == nil {
-			http.Error(e.Response, "support replacement route unavailable", http.StatusServiceUnavailable)
+		if !available {
+			http.Error(e.Response, label+" route unavailable", http.StatusServiceUnavailable)
 			return nil
 		}
 		var auth servicecall.Config
-		if cfg.AuthConfig != nil {
-			auth = *cfg.AuthConfig
+		if authOverride != nil {
+			auth = *authOverride
 		} else {
 			applied, err := serviceauth.Apply(servicecall.Config{
 				ServiceName:    "homelab",
@@ -78,7 +97,7 @@ func supportReplacementAuthorizedHandler(
 				AllowedCallers: callers,
 			})
 			if err != nil {
-				http.Error(e.Response, "support replacement auth unavailable", http.StatusServiceUnavailable)
+				http.Error(e.Response, label+" auth unavailable", http.StatusServiceUnavailable)
 				return nil
 			}
 			auth = applied
@@ -99,7 +118,7 @@ func supportReplacementAuthorizedHandler(
 				http.Error(w, "identity denied", http.StatusForbidden)
 				return
 			}
-			next(w, request, cfg, claims)
+			next(w, request, claims)
 		})).ServeHTTP(e.Response, e.Request)
 		return nil
 	}

@@ -171,3 +171,98 @@ describe("getGatewayToken", () => {
     expect(logout).toHaveBeenCalledWith({ openUrl: false });
   });
 });
+
+// The SDK client is built lazily on first use. These tests load a fresh copy
+// of the module with the Auth0 config set and a controllable SDK, so the
+// construction path (not the injected test client) is what runs.
+describe("gateway client construction", () => {
+  async function loadModule() {
+    vi.resetModules();
+    vi.stubEnv("VITE_AUTH0_DOMAIN", "login.example.test");
+    vi.stubEnv("VITE_AUTH0_SPA_CLIENT_ID", "spa-client");
+    vi.stubEnv("VITE_AUTH0_AUDIENCE", "https://api.example.test");
+    const createAuth0Client = vi.fn();
+    vi.doMock("@auth0/auth0-spa-js", () => ({ createAuth0Client }));
+    const mod = await import("./gateway-auth");
+    return { mod, createAuth0Client };
+  }
+
+  function deferred<T>() {
+    let resolve!: (value: T) => void;
+    let reject!: (reason: unknown) => void;
+    const promise = new Promise<T>((res, rej) => {
+      resolve = res;
+      reject = rej;
+    });
+    return { promise, resolve, reject };
+  }
+
+  afterEach(() => {
+    vi.doUnmock("@auth0/auth0-spa-js");
+    vi.unstubAllEnvs();
+    vi.resetModules();
+  });
+
+  it("builds one client for concurrent callers", async () => {
+    const { mod, createAuth0Client } = await loadModule();
+    const building = deferred<Auth0Client>();
+    createAuth0Client.mockReturnValue(building.promise);
+    const loginWithRedirect = vi.fn().mockResolvedValue(undefined);
+    const getTokenSilently = vi.fn().mockResolvedValue("tok_one");
+
+    const token = mod.getGatewayToken();
+    const login = mod.startGatewayLogin({ returnTo: "/dashboard" });
+    const renew = mod.getGatewayToken({ fresh: true });
+    await vi.waitFor(() => expect(createAuth0Client).toHaveBeenCalled());
+    building.resolve(fakeClient({ getTokenSilently, loginWithRedirect }));
+
+    await expect(token).resolves.toBe("tok_one");
+    await expect(login).resolves.toBe(true);
+    await expect(renew).resolves.toBe("tok_one");
+    expect(createAuth0Client).toHaveBeenCalledTimes(1);
+  });
+
+  it("discards a client that finishes after the session was cleared", async () => {
+    const { mod, createAuth0Client } = await loadModule();
+    const building = deferred<Auth0Client>();
+    createAuth0Client.mockReturnValueOnce(building.promise);
+    const logout = vi.fn().mockResolvedValue(undefined);
+    const staleToken = vi.fn().mockResolvedValue("tok_stale");
+    const stale = fakeClient({ logout, getTokenSilently: staleToken });
+
+    const token = mod.getGatewayToken();
+    const settled = token.then(
+      () => "resolved",
+      (err: Error) => err.message,
+    );
+    await vi.waitFor(() => expect(createAuth0Client).toHaveBeenCalledTimes(1));
+    await mod.clearGatewayAuth();
+    building.resolve(stale);
+
+    // The late client is signed out locally and never serves a token.
+    await expect(settled).resolves.toBe("gateway_auth_cleared");
+    expect(logout).toHaveBeenCalledWith({ openUrl: false });
+    expect(staleToken).not.toHaveBeenCalled();
+
+    // The next caller builds a fresh client instead of reusing the stale one.
+    const fresh = fakeClient({
+      getTokenSilently: vi.fn().mockResolvedValue("tok_fresh"),
+    });
+    createAuth0Client.mockResolvedValueOnce(fresh);
+    await expect(mod.getGatewayToken()).resolves.toBe("tok_fresh");
+    expect(createAuth0Client).toHaveBeenCalledTimes(2);
+    await mod.clearGatewayAuth();
+  });
+
+  it("retries construction after a failed one", async () => {
+    const { mod, createAuth0Client } = await loadModule();
+    createAuth0Client.mockRejectedValueOnce(new Error("network"));
+    createAuth0Client.mockResolvedValueOnce(
+      fakeClient({ getTokenSilently: vi.fn().mockResolvedValue("tok_ok") }),
+    );
+
+    await expect(mod.getGatewayToken()).rejects.toThrow("network");
+    await expect(mod.getGatewayToken()).resolves.toBe("tok_ok");
+    expect(createAuth0Client).toHaveBeenCalledTimes(2);
+  });
+});

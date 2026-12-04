@@ -70,13 +70,24 @@ func (s *MemoryStore) ApplyReport(ctx context.Context, write ReportWrite) (bool,
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	posture := s.ensure(write.Identity, write.DisplayName, write.Now)
-	if write.Power != nil && write.Security == nil && write.Backup == nil {
-		if posture.Power != nil && posture.Power.SourceEpoch == write.Power.SourceEpoch && write.Power.Sequence <= posture.Power.Sequence {
-			return false, nil
+	if (write.Power != nil || write.Abuse != nil) && write.Security == nil && write.Backup == nil {
+		applied := false
+		if write.Power != nil {
+			if posture.Power == nil || posture.Power.SourceEpoch != write.Power.SourceEpoch || write.Power.Sequence > posture.Power.Sequence {
+				copied := *write.Power
+				posture.Power, posture.PowerReportedAt = &copied, write.Now
+				applied = true
+			}
 		}
-		copied := *write.Power
-		posture.Power, posture.PowerReportedAt = &copied, write.Now
-		return true, nil
+		if write.Abuse != nil {
+			for _, reconciliation := range write.Reconciliations {
+				if err := s.reconcile(ctx, reconciliation, write.Identity, posture.DisplayName, write.Now); err != nil {
+					return false, err
+				}
+			}
+			applied = true
+		}
+		return applied, nil
 	}
 	if posture.SourceEpoch == write.Report.SourceEpoch && write.Report.Sequence <= posture.SourceSequence && posture.SourceSequence != 0 {
 		return false, nil
