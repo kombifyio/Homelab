@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net/url"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -98,14 +99,19 @@ type overridesFile struct {
 
 // generatedTable is the loaded layer-2 data and its lookup indexes.
 type generatedTable struct {
-	apps      map[string]*generatedApp
-	byImage   map[string]string
-	bySource  map[string]string
-	nameIDs   []string
-	icons     map[string]iconAsset
-	iconBase  string
-	overrides map[string]appOverride
-	sources   []generatedSource
+	apps     map[string]*generatedApp
+	byImage  map[string]string
+	bySource map[string]string
+	nameIDs  []string
+	// nameIDTokens is tokenize(nameIDs[i]), computed once at load, and
+	// nameIDsByFirstToken lists the ascending indexes of the ids whose first
+	// token is the key: only those can start a match at a token.
+	nameIDTokens        [][]string
+	nameIDsByFirstToken map[string][]int
+	icons               map[string]iconAsset
+	iconBase            string
+	overrides           map[string]appOverride
+	sources             []generatedSource
 }
 
 // nameMatchStopwords are generated ids too generic to recognize a container by
@@ -177,6 +183,15 @@ func parseGeneratedTable() (*generatedTable, error) {
 		}
 	}
 	sort.Strings(table.nameIDs)
+	table.nameIDTokens = make([][]string, len(table.nameIDs))
+	table.nameIDsByFirstToken = map[string][]int{}
+	for index, id := range table.nameIDs {
+		tokens := tokenize(id)
+		table.nameIDTokens[index] = tokens
+		if len(tokens) > 0 {
+			table.nameIDsByFirstToken[tokens[0]] = append(table.nameIDsByFirstToken[tokens[0]], index)
+		}
+	}
 	return table, nil
 }
 
@@ -247,11 +262,23 @@ func generatedBySourceRepo(repo string) *Entry {
 // ids are excluded; see nameMatchStopwords.
 func generatedByName(tokens []string) *Entry {
 	table := loadGeneratedTable()
+	// A pattern occurs in tokens only if its first token does, so only those
+	// ids are candidates. They are visited in ascending id order, as a full
+	// scan would visit them, so the longest pattern still wins and the
+	// earlier id still wins a tie.
+	var candidates []int
+	for position, token := range tokens {
+		if slices.Contains(tokens[:position], token) {
+			continue
+		}
+		candidates = append(candidates, table.nameIDsByFirstToken[token]...)
+	}
+	slices.Sort(candidates)
 	best, bestScore := "", 0
-	for _, id := range table.nameIDs {
-		pattern := tokenize(id)
+	for _, index := range candidates {
+		pattern := table.nameIDTokens[index]
 		if containsTokens(tokens, pattern) && len(pattern) > bestScore {
-			best, bestScore = id, len(pattern)
+			best, bestScore = table.nameIDs[index], len(pattern)
 		}
 	}
 	return table.entry(best)

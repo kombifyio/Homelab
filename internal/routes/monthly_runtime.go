@@ -149,24 +149,67 @@ func monthlyRuntimeExportWindowHandler(svc *monthlyruntime.Service, request bool
 			return tenantErr
 		}
 		leaseID := vmlease.LeaseID(strings.TrimSpace(e.Request.PathValue("id")))
-		var (
-			response *monthlyruntime.ExportWindowStatus
-			err      error
-		)
-		if request {
-			response, err = svc.RequestExport(e.Request.Context(), tenantID, userID, leaseID)
-		} else {
-			response, err = svc.ExportWindow(e.Request.Context(), tenantID, userID, leaseID)
+		if !request {
+			response, err := svc.ExportWindow(e.Request.Context(), tenantID, userID, leaseID)
+			if err != nil {
+				return monthlyRuntimeError(e, err)
+			}
+			return httpx.Success(e, http.StatusOK, response)
 		}
+		page, err := decodeMonthlyRuntimeExportRequest(e)
 		if err != nil {
+			return httpx.BadRequest(e, "Invalid export request")
+		}
+		response, err := svc.RequestExport(e.Request.Context(), tenantID, userID, leaseID, page)
+		if err != nil {
+			if errors.Is(err, monthlyruntime.ErrExportPageInvalid) {
+				return httpx.BadRequest(e, "Invalid export request")
+			}
 			return monthlyRuntimeError(e, err)
 		}
-		status := http.StatusOK
-		if request {
-			status = http.StatusAccepted
-		}
-		return httpx.Success(e, status, response)
+		return httpx.Success(e, http.StatusAccepted, response)
 	}
+}
+
+// monthlyRuntimeExportRequestInput pages the backup download links of an
+// export request. The body is optional: no body or {} returns the first page.
+type monthlyRuntimeExportRequestInput struct {
+	ContinuationToken string `json:"continuation_token,omitempty"`
+	MaxKeys           int32  `json:"max_keys,omitempty"`
+}
+
+const monthlyRuntimeExportRequestMaxBytes = 16 << 10
+
+// decodeMonthlyRuntimeExportRequest reads the optional, bounded, strict JSON
+// body of an export request and validates its page fields.
+func decodeMonthlyRuntimeExportRequest(e *httpx.Event) (monthlyruntime.ExportPageRequest, error) {
+	if e.Request.Body == nil {
+		return monthlyruntime.ExportPageRequest{}, nil
+	}
+	raw, err := io.ReadAll(http.MaxBytesReader(e.Response, e.Request.Body, monthlyRuntimeExportRequestMaxBytes))
+	if err != nil {
+		return monthlyruntime.ExportPageRequest{}, err
+	}
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) == 0 {
+		return monthlyruntime.ExportPageRequest{}, nil
+	}
+	if trimmed[0] != '{' {
+		// Only a JSON object is a request; a literal null, array, string or
+		// number would otherwise decode silently into the default page.
+		return monthlyruntime.ExportPageRequest{}, errors.New("export request: body is not a JSON object")
+	}
+	var input monthlyRuntimeExportRequestInput
+	decoder := json.NewDecoder(bytes.NewReader(trimmed))
+	decoder.DisallowUnknownFields()
+	if err := decoder.Decode(&input); err != nil {
+		return monthlyruntime.ExportPageRequest{}, err
+	}
+	if err := decoder.Decode(&struct{}{}); !errors.Is(err, io.EOF) {
+		return monthlyruntime.ExportPageRequest{}, errors.New("export request: trailing data")
+	}
+	// max_keys 0 or absent is the default page size.
+	return monthlyruntime.ExportPageRequest{ContinuationToken: input.ContinuationToken, MaxKeys: input.MaxKeys}.Normalize()
 }
 
 type monthlyRuntimeResolveCustodyInput struct {

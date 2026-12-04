@@ -4,7 +4,7 @@
   "source": {
     "product": "homelab",
     "path": "api/openapi/homelab-v1.yaml",
-    "sha256": "b475fffad746939f957f5988a2bbb52e5b44108e67d54053acd21720b81fef71"
+    "sha256": "f6ed4682b82d85c3df83b4a8ce651d44ec51820e6b5b1fa690b7e65d1fd2fd7d"
   },
   "tools": [
     {
@@ -12216,60 +12216,6 @@
       "risk": "high",
       "approvalPolicy": "none",
       "actionClass": "external_write",
-      "quotaKey": "mcp.usage.homelab.inventory.operate",
-      "upstream": {
-        "kind": "product-native",
-        "ref": "homelab"
-      },
-      "portalVisibilityGroup": "customer-build-preview",
-      "requiredScopes": [
-        "mcp:connect"
-      ],
-      "capabilityBundle": "homelab.inventory.operate",
-      "requiredCapabilities": [
-        "homelab.inventory.operate"
-      ],
-      "costBearing": false,
-      "upstreamKind": "product-native",
-      "liveEnabled": true
-    },
-    {
-      "toolId": "homelab.request_monthly_runtime_export",
-      "connectorFamily": "homelab",
-      "serverKey": "homelab",
-      "toolName": "request_monthly_runtime_export",
-      "alias": "homelab.request_monthly_runtime_export",
-      "title": "Request the Managed-to-self-hosted export bundle inside the export window",
-      "description": "Owner-scoped, only while the export window is open. Journals the request and records its first time on the server's billing hold, then returns the bundle manifest: the stack specification (read through the stack export route), the stopped server's disk retained at the provider and the backup snapshots in the stack's managed object store, each retained until export_window_ends_at. Bundle bytes are delivered from object storage, never through this API. Repeating the request keeps the first request time.",
-      "inputSchema": {
-        "additionalProperties": false,
-        "properties": {
-          "lease_id": {
-            "description": "Monthly runtime lease ID",
-            "type": "string"
-          }
-        },
-        "required": [
-          "lease_id"
-        ],
-        "type": "object"
-      },
-      "annotations": {
-        "readOnlyHint": false,
-        "destructiveHint": false,
-        "idempotentHint": true,
-        "openWorldHint": false
-      },
-      "featureKey": "mcp.customer.homelab.inventory.operate",
-      "entitlementKey": "homelab.inventory.operate",
-      "fgaObject": "tool:homelab/request_monthly_runtime_export",
-      "auditEvent": "mcp.customer.homelab.inventory.request_monthly_runtime_export",
-      "operationIds": [
-        "homelab.requestMonthlyRuntimeExport"
-      ],
-      "risk": "medium",
-      "approvalPolicy": "none",
-      "actionClass": "reversible_write",
       "quotaKey": "mcp.usage.homelab.inventory.operate",
       "upstream": {
         "kind": "product-native",

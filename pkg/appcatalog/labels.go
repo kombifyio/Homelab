@@ -182,9 +182,10 @@ func LabelWebPort(labels map[string]string) (port int, scheme string, ok bool) {
 	return port, scheme, port != 0
 }
 
-var slugUnsafe = regexp.MustCompile(`[^a-z0-9]+`)
-
-// slugify turns a display name or file name into a catalog id candidate.
+// slugify turns a display name or file name into a catalog id candidate: its
+// lowercase [a-z0-9] runs joined by "-". That is exactly replacing every
+// `[^a-z0-9]+` run with "-" and trimming the dashes, without a regexp on the
+// recognition path.
 func slugify(value string) string {
-	return strings.Trim(slugUnsafe.ReplaceAllString(strings.ToLower(strings.TrimSpace(value)), "-"), "-")
+	return strings.Join(tokenize(value), "-")
 }

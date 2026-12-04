@@ -26,28 +26,74 @@ var pinnedApplications = sync.OnceValue(func() map[string]Entry {
 	return applicationsFromRelease(catalog)
 })
 
-// releasedPresentations returns the pinned snapshot's application presentation
-// keyed by catalog application id, or nil when this deployment's catalog is not
-// the snapshot's own release. The snapshot describes applications no use case
-// lists (the Node Hub, Dokploy, Komodo), so every consumer joins on this map
-// instead of only on use-case components.
-func releasedPresentations() map[string]stackkitrelease.ApplicationPresentation {
+// releasedPresentationSet is the pinned snapshot's application presentation
+// keyed by catalog application id, with the slug alias of every id for the
+// name join of presentationForEntry.
+type releasedPresentationSet struct {
+	byID    map[string]stackkitrelease.ApplicationPresentation
+	byAlias map[string][]string
+}
+
+// releasedPresentations returns the pinned snapshot's application
+// presentation, or nil when this deployment's catalog is not the snapshot's
+// own release. The snapshot describes applications no use case lists (the Node
+// Hub, Dokploy, Komodo), so every consumer joins on this set instead of only on
+// use-case components.
+//
+// Without the development catalog override every input is a pinned, process-
+// wide value, so that set is built once; callers only read it.
+func releasedPresentations() *releasedPresentationSet {
+	if strings.TrimSpace(os.Getenv(stackkitrelease.UseCaseCatalogEnv)) == "" {
+		return pinnedReleasedPresentations()
+	}
+	metadata, err := pinnedApplicationMetadata()
+	if err != nil {
+		return nil
+	}
+	catalog, _, err := stackkitrelease.UseCaseCatalogFromEnv()
+	if err != nil {
+		return nil
+	}
+	return releasedPresentationsFor(metadata, catalog)
+}
+
+var pinnedReleasedPresentations = sync.OnceValue(func() *releasedPresentationSet {
 	metadata, err := pinnedApplicationMetadata()
 	if err != nil {
 		return nil
 	}
 	catalog, err := pinnedApplicationCatalog()
-	if strings.TrimSpace(os.Getenv(stackkitrelease.UseCaseCatalogEnv)) != "" {
-		catalog, _, err = stackkitrelease.UseCaseCatalogFromEnv()
-	}
-	if err != nil || !metadata.Source.MatchesCatalog(catalog.Release) {
+	if err != nil {
 		return nil
 	}
-	presentations := make(map[string]stackkitrelease.ApplicationPresentation, len(metadata.Applications))
-	for _, presentation := range metadata.Applications {
-		presentations[presentation.ID] = presentation
+	return releasedPresentationsFor(metadata, catalog)
+})
+
+func releasedPresentationsFor(metadata stackkitrelease.ApplicationMetadataCatalog, catalog stackkitrelease.UseCaseCatalog) *releasedPresentationSet {
+	if !metadata.Source.MatchesCatalog(catalog.Release) {
+		return nil
 	}
-	return presentations
+	set := &releasedPresentationSet{
+		byID:    make(map[string]stackkitrelease.ApplicationPresentation, len(metadata.Applications)),
+		byAlias: map[string][]string{},
+	}
+	for _, presentation := range metadata.Applications {
+		set.byID[presentation.ID] = presentation
+	}
+	for id := range set.byID {
+		if alias := slugify(id); alias != "" {
+			set.byAlias[alias] = append(set.byAlias[alias], id)
+		}
+	}
+	return set
+}
+
+func (s *releasedPresentationSet) has(id string) bool {
+	if s == nil {
+		return false
+	}
+	_, ok := s.byID[id]
+	return ok
 }
 
 // Runtime recognition retains image/name hints for custom installations. The
@@ -90,7 +136,7 @@ func releasedCatalogEntry(id string) *Entry {
 // recognition by that name resolves the same guide, clients and vendor facts
 // as an application a use case brings; nothing grants installation support.
 func releasedSnapshotEntry(id string) (Entry, bool) {
-	if _, ok := releasedPresentations()[id]; !ok {
+	if !releasedPresentations().has(id) {
 		return Entry{}, false
 	}
 	displayName, category := titleFromSlug(id), defaultCategory
@@ -123,36 +169,28 @@ func attachReleasedApplicationPresentation(entry *Entry) {
 // presentationForEntry joins on the catalog application id. Homelab's hand
 // catalog still carries a few historical ids (pocket-id for pocketid); the
 // catalog id wins through the names the entry already declares, and an
-// ambiguous match attaches nothing.
-func presentationForEntry(entry *Entry, presentations map[string]stackkitrelease.ApplicationPresentation) (stackkitrelease.ApplicationPresentation, bool) {
-	if entry == nil || presentations == nil {
+// ambiguous match (two catalog ids whose slug equals a declared name's slug)
+// attaches nothing.
+func presentationForEntry(entry *Entry, presentations *releasedPresentationSet) (stackkitrelease.ApplicationPresentation, bool) {
+	if entry == nil || presentations == nil || presentations.byID == nil {
 		return stackkitrelease.ApplicationPresentation{}, false
 	}
-	if presentation, ok := presentations[entry.ID]; ok {
+	if presentation, ok := presentations.byID[entry.ID]; ok {
 		return presentation, true
 	}
-	if len(entry.names) == 0 {
-		return stackkitrelease.ApplicationPresentation{}, false
-	}
-	var matched stackkitrelease.ApplicationPresentation
 	matchedID := ""
-	for id, presentation := range presentations {
-		alias := slugify(id)
-		if alias == "" {
-			continue
-		}
-		for _, name := range entry.names {
-			if slugify(name) != alias {
-				continue
-			}
+	for _, name := range entry.names {
+		for _, id := range presentations.byAlias[slugify(name)] {
 			if matchedID != "" && matchedID != id {
 				return stackkitrelease.ApplicationPresentation{}, false
 			}
-			matched, matchedID = presentation, id
-			break
+			matchedID = id
 		}
 	}
-	return matched, matchedID != ""
+	if matchedID == "" {
+		return stackkitrelease.ApplicationPresentation{}, false
+	}
+	return presentations.byID[matchedID], true
 }
 
 func applicationsFromRelease(catalog stackkitrelease.UseCaseCatalog) map[string]Entry {

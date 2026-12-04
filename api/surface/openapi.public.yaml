@@ -6331,17 +6331,25 @@ paths:
       tags: [Monthly Runtime]
       summary: Request the Managed-to-self-hosted export bundle inside the export window
       description: >
-        Owner-scoped, only while the export window is open. Journals the request and records its first time on the server's billing hold, then returns the bundle manifest: the stack specification (read through the stack export route), the stopped server's disk retained at the provider and the backup snapshots in the stack's managed object store, each retained until export_window_ends_at. Bundle bytes are delivered from object storage, never through this API. Repeating the request keeps the first request time.
+        Owner-scoped, only while the export window is open. Journals the request and records its first time on the server's billing hold, then returns the bundle manifest: the stack specification (read through the stack export route), the stopped server's disk retained at the provider and the backup snapshots in the stack's managed object store, each retained until export_window_ends_at. Bundle bytes are delivered from object storage, never through this API: the response carries one bounded page of short-lived (15 minute) presigned object-storage GET links for the stack's backups, minted with the stack's own per-stack storage token. Page with continuation_token until backup_truncated is false. Repeating the request keeps the first request time and mints fresh links.
 
       parameters:
         - $ref: "#/components/parameters/monthlyRuntimeLeaseId"
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/MonthlyRuntimeExportRequest"
       responses:
         "202":
-          description: Export request recorded; the manifest names the bundle parts
+          description: Export request recorded; the manifest names the bundle parts and one page of backup download links
           content:
             application/json:
               schema:
-                $ref: "#/components/schemas/MonthlyRuntimeExportWindowEnvelope"
+                $ref: "#/components/schemas/MonthlyRuntimeExportResultEnvelope"
+        "400":
+          description: Invalid export request body (unknown field, page size outside 0..500, malformed continuation token)
         "401":
           $ref: "#/components/responses/Unauthorized"
         "403":
@@ -13939,25 +13947,118 @@ components:
           type: array
           description: Bundle parts; listed only while the window is open.
           items:
-            type: object
-            additionalProperties: false
-            required: [kind, available, delivery]
-            properties:
-              kind:
-                type: string
-                enum: [stack_spec, server_disk, backup_snapshots]
-              available:
-                type: boolean
-              delivery:
-                type: string
-                enum: [api_read, provider_retained, direct_object_storage]
-                description: Bytes never pass through this API; only the small stack specification is an API read.
-              location:
-                type: string
-                description: Owner-scoped route or opaque storage reference; never a credential or signed URL.
-              retained_until:
-                type: string
-                format: date-time
+            $ref: "#/components/schemas/MonthlyRuntimeExportComponent"
+    MonthlyRuntimeExportComponent:
+      type: object
+      additionalProperties: false
+      required: [kind, available, delivery]
+      properties:
+        kind:
+          type: string
+          enum: [stack_spec, server_disk, backup_snapshots]
+        available:
+          type: boolean
+        delivery:
+          type: string
+          enum: [api_read, provider_retained, direct_object_storage]
+          description: Bytes never pass through this API; only the small stack specification is an API read.
+        location:
+          type: string
+          description: Owner-scoped route or opaque storage reference; never a credential or signed URL.
+        retained_until:
+          type: string
+          format: date-time
+    MonthlyRuntimeExportRequest:
+      type: object
+      additionalProperties: false
+      description: Optional; an empty body or {} returns the first page of backup download links.
+      properties:
+        continuation_token:
+          type: string
+          maxLength: 2048
+          description: Opaque cursor from backup_next_continuation_token of the previous page.
+        max_keys:
+          type: integer
+          format: int32
+          minimum: 0
+          maximum: 500
+          description: Links per page; 0 or absent means 100.
+    MonthlyRuntimeExportResultEnvelope:
+      type: object
+      required: [data]
+      properties:
+        data:
+          $ref: "#/components/schemas/MonthlyRuntimeExportResult"
+        meta:
+          $ref: "#/components/schemas/ResponseMeta"
+    MonthlyRuntimeExportResult:
+      type: object
+      additionalProperties: false
+      required: [lease_id, state, backup_store_status, backup_downloads, backup_truncated]
+      properties:
+        lease_id:
+          type: string
+        state:
+          type: string
+          enum: [none, open, closed]
+        reason:
+          type: string
+          enum: [payment_failed, chargeback_dispute, contract_ended]
+        ended_at:
+          type: string
+          format: date-time
+        export_window_ends_at:
+          type: string
+          format: date-time
+        export_requested_at:
+          type: string
+          format: date-time
+        components:
+          type: array
+          items:
+            $ref: "#/components/schemas/MonthlyRuntimeExportComponent"
+        backup_store_status:
+          type: string
+          enum: [ready, not_configured, no_backup_store, bucket_missing, unavailable]
+          description: >-
+            ready when links were minted; no_backup_store when the stack never had a managed backup store or it was wiped; bucket_missing when the store is recorded but its bucket is gone; unavailable when the store exists but no link can be minted now; not_configured when this installation has no managed backup custody.
+        backup_downloads:
+          type: array
+          description: >-
+            One page of direct, presigned object-storage GET links. Each URL is a short-lived bearer link to one backup object; it carries no account credential or repository password. Empty unless backup_store_status is ready.
+          items:
+            $ref: "#/components/schemas/MonthlyRuntimeBackupDownload"
+        backup_next_continuation_token:
+          type: string
+          description: Cursor for the next page; present only when backup_truncated is true.
+        backup_truncated:
+          type: boolean
+          description: More backup objects follow; a page may hold no links while this is true.
+    MonthlyRuntimeBackupDownload:
+      type: object
+      additionalProperties: false
+      required: [key, method, url, expires_at, size_bytes]
+      properties:
+        key:
+          type: string
+        method:
+          type: string
+          enum: [GET]
+        url:
+          type: string
+          format: uri
+          description: Presigned HTTPS object-storage URL; download it directly, it is never served by this API.
+        expires_at:
+          type: string
+          format: date-time
+        size_bytes:
+          type: integer
+          format: int64
+        etag:
+          type: string
+        last_modified:
+          type: string
+          format: date-time
     MonthlyRuntimeRecreateRequest:
       type: object
       additionalProperties: false

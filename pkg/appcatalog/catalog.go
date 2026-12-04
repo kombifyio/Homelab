@@ -23,6 +23,7 @@ package appcatalog
 import (
 	"regexp"
 	"strings"
+	"sync"
 
 	"github.com/kombifyio/homelab/internal/stackkitrelease"
 )
@@ -426,7 +427,8 @@ func bestImageMatch(repo string) *Entry {
 	bestScore := 0
 	for i := range entries {
 		for _, pattern := range entries[i].images {
-			if repo != pattern && !strings.HasSuffix(repo, "/"+pattern) {
+			// The pattern is the whole repository or its suffix after a "/".
+			if repo != pattern && (!strings.HasSuffix(repo, pattern) || len(repo) <= len(pattern) || repo[len(repo)-len(pattern)-1] != '/') {
 				continue
 			}
 			if score := len(pattern); score > bestScore {
@@ -437,12 +439,26 @@ func bestImageMatch(repo string) *Entry {
 	return copyEntry(best)
 }
 
+// handNameTokens holds the tokenized name patterns of the hand catalog,
+// aligned with entries: the catalog is fixed at build time, so its patterns
+// are tokenized once instead of on every recognition.
+var handNameTokens = sync.OnceValue(func() [][][]string {
+	tokens := make([][][]string, len(entries))
+	for i := range entries {
+		tokens[i] = make([][]string, len(entries[i].names))
+		for j, pattern := range entries[i].names {
+			tokens[i][j] = tokenize(pattern)
+		}
+	}
+	return tokens
+})
+
 func bestNameMatch(name []string) *Entry {
 	var best *Entry
 	bestScore := 0
+	patterns := handNameTokens()
 	for i := range entries {
-		for _, pattern := range entries[i].names {
-			tokens := tokenize(pattern)
+		for _, tokens := range patterns[i] {
 			if !containsTokens(name, tokens) {
 				continue
 			}
@@ -477,15 +493,28 @@ func copyEntry(entry *Entry) *Entry {
 	return &cloned
 }
 
-var nameSplit = regexp.MustCompile(`[^a-z0-9]+`)
-
+// tokenize lowercases name and splits it into its runs of [a-z0-9]. Every
+// other byte separates tokens: after strings.ToLower a non-ASCII rune is
+// encoded only in bytes >= 0x80, so scanning bytes yields exactly the tokens a
+// `[^a-z0-9]+` split does, without running a regexp per catalog pattern.
 func tokenize(name string) []string {
-	parts := nameSplit.Split(strings.ToLower(name), -1)
-	tokens := parts[:0]
-	for _, part := range parts {
-		if part != "" {
-			tokens = append(tokens, part)
+	lowered := strings.ToLower(name)
+	tokens := []string{}
+	start := -1
+	for index := 0; index < len(lowered); index++ {
+		if char := lowered[index]; (char >= 'a' && char <= 'z') || (char >= '0' && char <= '9') {
+			if start < 0 {
+				start = index
+			}
+			continue
 		}
+		if start >= 0 {
+			tokens = append(tokens, lowered[start:index])
+			start = -1
+		}
+	}
+	if start >= 0 {
+		tokens = append(tokens, lowered[start:])
 	}
 	return tokens
 }

@@ -14,13 +14,18 @@ import (
 	"github.com/kombifyio/homelab/pkg/vmleases"
 )
 
-// A governed decommission tears down a managed lease on behalf of an owner who
-// can no longer do it because the owner's account is being erased: the Cloud
-// data-subject coordinator delivers the confirmed erasure, service
-// authenticated, as system work. It is the owner decommission with a
-// different admission: the same generation claim, kombify.me address
-// removal, native provider-control teardown and cleanup readback. No human
-// request reaches it; the account-erasure cascade is its only caller.
+// A governed decommission tears down a managed lease as system work, without
+// its owner. It is the owner decommission with a different admission: the
+// same generation claim, kombify.me address removal, native provider-control
+// teardown and cleanup readback. No human request reaches it. It has two
+// callers, each with its own reason:
+//
+//   - account_erasure: the Cloud data-subject coordinator delivers a confirmed
+//     account erasure, service authenticated; it reaches only leases owned by
+//     the erased user (subject kind user).
+//   - billing_export_window_expired: the day-30 sweep (billing_export_sweep.go)
+//     removes a billing-suspended server whose terms 17.2 export window ended;
+//     it reaches user- and organization-owned managed leases alike.
 
 // GovernedReason names why a lease is decommissioned without its owner.
 type GovernedReason string
@@ -29,6 +34,10 @@ const (
 	// GovernedReasonAccountErasure: the owner's confirmed account erasure
 	// reached Homelab, which removes provider resources before erasing.
 	GovernedReasonAccountErasure GovernedReason = "account_erasure"
+	// GovernedReasonBillingExportWindowExpired: the terms 17.2 export window
+	// of a billing-suspended server ended, so the day-30 cleanup sweep removes
+	// the stopped server (billing_export_sweep.go).
+	GovernedReasonBillingExportWindowExpired GovernedReason = "billing_export_window_expired"
 )
 
 const (
@@ -44,6 +53,7 @@ const (
 	OperationEventGovernedDecommission = "governed_decommission"
 
 	governedEvidenceErasurePrefix = "datasubject_erase_request:"
+	governedEvidenceBillingPrefix = "billing_export_window_ends_at:"
 )
 
 var (
@@ -71,12 +81,16 @@ type governedDecommissionRequest struct {
 	// Actor names who decommissions: "service:<name>".
 	Actor  string
 	Reason GovernedReason
-	// ErasureRequestID is the data-subject request id.
+	// ErasureRequestID is the data-subject request id (account erasure).
 	ErasureRequestID string
+	// ExportWindowEndsAt is the ended export window of the billing hold
+	// (billing export window expiry).
+	ExportWindowEndsAt time.Time
 }
 
 // governedAdmission travels inside ActionRequest. It is unexported, so only
-// the erasure cascade can replace the owner-visibility check with it.
+// the governed callers in this package (the account-erasure cascade and the
+// day-30 billing export sweep) can replace the owner-visibility check with it.
 type governedAdmission struct {
 	ownerSubjectID string
 	actor          string
@@ -101,15 +115,22 @@ func (g *governedAdmission) metadata(current map[string]string) map[string]strin
 }
 
 // authorize replaces canAccessLease for a governed request: the lease must be
-// the named user's lease in the named tenant, and the request must be a plain
-// decommission (no internal continuation, no force).
+// the named owner's lease in the named tenant, and the request must be a plain
+// decommission (no internal continuation, no force). An account_erasure
+// admission additionally requires a user-owned lease; a
+// billing_export_window_expired admission accepts a user- or organization-owned
+// lease.
 func (g *governedAdmission) authorize(lease vmlease.Lease, req ActionRequest, tenantID string) error {
 	if req.Action != serverruntime.RuntimeActionDecommission || req.Internal ||
 		req.ReconcileClaimedDecommission || req.Force {
 		return ErrForbidden
 	}
-	if strings.TrimSpace(lease.Subject.OrgID) != tenantID || lease.Subject.Kind != vmlease.SubjectUser ||
-		strings.TrimSpace(lease.Subject.ID) != g.ownerSubjectID {
+	if strings.TrimSpace(lease.Subject.OrgID) != tenantID || strings.TrimSpace(lease.Subject.ID) != g.ownerSubjectID {
+		return ErrGovernedOwnerMismatch
+	}
+	// An account erasure names a user; a billing hold may stand on any
+	// managed server of the account, including an organization's.
+	if g.reason == GovernedReasonAccountErasure && lease.Subject.Kind != vmlease.SubjectUser {
 		return ErrGovernedOwnerMismatch
 	}
 	return nil
@@ -120,8 +141,9 @@ var (
 	governedRequestIDPattern = regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$`)
 )
 
-// governedDecommission admits one lease of the erasure cascade and runs it
-// through the owner decommission path. Repeating it for the same generation
+// governedDecommission admits one lease of a governed caller (the erasure
+// cascade or the day-30 billing export sweep) and runs it through the owner
+// decommission path. Repeating it for the same generation
 // is idempotent: provider control keys its teardown on the exact resource
 // generation.
 func (s *Service) governedDecommission(ctx context.Context, req governedDecommissionRequest) error {
@@ -149,12 +171,25 @@ func (s *Service) admitGoverned(req governedDecommissionRequest) (*governedAdmis
 		reason:         req.Reason,
 		admittedAt:     time.Now().UTC(),
 	}
-	erasureRequestID := strings.ToLower(strings.TrimSpace(req.ErasureRequestID))
 	if strings.TrimSpace(req.TenantID) == "" || strings.TrimSpace(string(req.LeaseID)) == "" ||
 		admission.ownerSubjectID == "" || len(admission.ownerSubjectID) > 256 ||
-		req.Reason != GovernedReasonAccountErasure ||
-		!governedActorPattern.MatchString(admission.actor) ||
-		!governedRequestIDPattern.MatchString(erasureRequestID) {
+		!governedActorPattern.MatchString(admission.actor) {
+		return nil, ErrGovernedRequestInvalid
+	}
+	switch req.Reason {
+	case GovernedReasonAccountErasure:
+		erasureRequestID := strings.ToLower(strings.TrimSpace(req.ErasureRequestID))
+		if !governedRequestIDPattern.MatchString(erasureRequestID) {
+			return nil, ErrGovernedRequestInvalid
+		}
+		admission.evidence = governedEvidenceErasurePrefix + erasureRequestID
+	case GovernedReasonBillingExportWindowExpired:
+		// Only an export window that has already ended admits the teardown.
+		if req.ExportWindowEndsAt.IsZero() || admission.admittedAt.Before(req.ExportWindowEndsAt) {
+			return nil, ErrGovernedRequestInvalid
+		}
+		admission.evidence = governedEvidenceBillingPrefix + req.ExportWindowEndsAt.UTC().Format(time.RFC3339)
+	default:
 		return nil, ErrGovernedRequestInvalid
 	}
 	// Governed teardown is only ever the native, durable provider-control
@@ -162,7 +197,6 @@ func (s *Service) admitGoverned(req governedDecommissionRequest) (*governedAdmis
 	if !s.ForceDecommissionReady() {
 		return nil, ErrReconciliationUnavailable
 	}
-	admission.evidence = governedEvidenceErasurePrefix + erasureRequestID
 	return admission, nil
 }
 

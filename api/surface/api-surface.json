@@ -3,7 +3,7 @@
   "product": "homelab",
   "source": {
     "path": "api/openapi/homelab-v1.yaml",
-    "sha256": "b475fffad746939f957f5988a2bbb52e5b44108e67d54053acd21720b81fef71"
+    "sha256": "f6ed4682b82d85c3df83b4a8ce651d44ec51820e6b5b1fa690b7e65d1fd2fd7d"
   },
   "envelope": "data",
   "cli": {
@@ -12428,7 +12428,7 @@
       "method": "POST",
       "path": "/api/v1/monthly-runtimes/{lease_id}/export",
       "summary": "Request the Managed-to-self-hosted export bundle inside the export window",
-      "description": "Owner-scoped, only while the export window is open. Journals the request and records its first time on the server's billing hold, then returns the bundle manifest: the stack specification (read through the stack export route), the stopped server's disk retained at the provider and the backup snapshots in the stack's managed object store, each retained until export_window_ends_at. Bundle bytes are delivered from object storage, never through this API. Repeating the request keeps the first request time.",
+      "description": "Owner-scoped, only while the export window is open. Journals the request and records its first time on the server's billing hold, then returns the bundle manifest: the stack specification (read through the stack export route), the stopped server's disk retained at the provider and the backup snapshots in the stack's managed object store, each retained until export_window_ends_at. Bundle bytes are delivered from object storage, never through this API: the response carries one bounded page of short-lived (15 minute) presigned object-storage GET links for the stack's backups, minted with the stack's own per-stack storage token. Page with continuation_token until backup_truncated is false. Repeating the request keeps the first request time and mints fresh links.",
       "tags": [
         "Monthly Runtime"
       ],
@@ -12443,16 +12443,108 @@
           "schema": {
             "type": "string"
           }
+        },
+        {
+          "name": "continuation_token",
+          "in": "body",
+          "wireName": "continuation_token",
+          "description": "Opaque cursor from backup_next_continuation_token of the previous page.",
+          "schema": {
+            "description": "Opaque cursor from backup_next_continuation_token of the previous page.",
+            "maxLength": 2048,
+            "type": "string"
+          }
+        },
+        {
+          "name": "max_keys",
+          "in": "body",
+          "wireName": "max_keys",
+          "description": "Links per page; 0 or absent means 100.",
+          "schema": {
+            "description": "Links per page; 0 or absent means 100.",
+            "format": "int32",
+            "maximum": 500,
+            "minimum": 0,
+            "type": "integer"
+          }
         }
       ],
+      "body": {
+        "contentType": "application/json",
+        "mode": "properties"
+      },
       "output": {
         "contentType": "application/json",
         "envelope": "data",
         "schema": {
           "additionalProperties": false,
           "properties": {
+            "backup_downloads": {
+              "description": "One page of direct, presigned object-storage GET links. Each URL is a short-lived bearer link to one backup object; it carries no account credential or repository password. Empty unless backup_store_status is ready.",
+              "items": {
+                "additionalProperties": false,
+                "properties": {
+                  "etag": {
+                    "type": "string"
+                  },
+                  "expires_at": {
+                    "format": "date-time",
+                    "type": "string"
+                  },
+                  "key": {
+                    "type": "string"
+                  },
+                  "last_modified": {
+                    "format": "date-time",
+                    "type": "string"
+                  },
+                  "method": {
+                    "enum": [
+                      "GET"
+                    ],
+                    "type": "string"
+                  },
+                  "size_bytes": {
+                    "format": "int64",
+                    "type": "integer"
+                  },
+                  "url": {
+                    "description": "Presigned HTTPS object-storage URL; download it directly, it is never served by this API.",
+                    "format": "uri",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "key",
+                  "method",
+                  "url",
+                  "expires_at",
+                  "size_bytes"
+                ],
+                "type": "object"
+              },
+              "type": "array"
+            },
+            "backup_next_continuation_token": {
+              "description": "Cursor for the next page; present only when backup_truncated is true.",
+              "type": "string"
+            },
+            "backup_store_status": {
+              "description": "ready when links were minted; no_backup_store when the stack never had a managed backup store or it was wiped; bucket_missing when the store is recorded but its bucket is gone; unavailable when the store exists but no link can be minted now; not_configured when this installation has no managed backup custody.",
+              "enum": [
+                "ready",
+                "not_configured",
+                "no_backup_store",
+                "bucket_missing",
+                "unavailable"
+              ],
+              "type": "string"
+            },
+            "backup_truncated": {
+              "description": "More backup objects follow; a page may hold no links while this is true.",
+              "type": "boolean"
+            },
             "components": {
-              "description": "Bundle parts; listed only while the window is open.",
               "items": {
                 "additionalProperties": false,
                 "properties": {
@@ -12495,7 +12587,6 @@
               "type": "array"
             },
             "ended_at": {
-              "description": "Contract end (or dispute start) reported by Cloud.",
               "format": "date-time",
               "type": "string"
             },
@@ -12504,7 +12595,6 @@
               "type": "string"
             },
             "export_window_ends_at": {
-              "description": "ended_at plus 30 days (terms 17.2); a later contract end never shortens it.",
               "format": "date-time",
               "type": "string"
             },
@@ -12530,7 +12620,10 @@
           },
           "required": [
             "lease_id",
-            "state"
+            "state",
+            "backup_store_status",
+            "backup_downloads",
+            "backup_truncated"
           ],
           "type": "object"
         }
@@ -12544,16 +12637,7 @@
           "lease_id"
         ]
       },
-      "mcp": {
-        "toolName": "request_monthly_runtime_export",
-        "requiredCapability": "homelab.inventory.operate",
-        "annotations": {
-          "readOnlyHint": false,
-          "destructiveHint": false,
-          "idempotentHint": true,
-          "openWorldHint": false
-        }
-      }
+      "mcpExcluded": true
     },
     {
       "operationId": "getMonthlyRuntimeExportWindow",

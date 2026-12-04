@@ -164,7 +164,10 @@ type routeDeps struct {
 	// governedDecommission hands the monthly-runtime service to the
 	// data-subject participant, which is registered before the service exists.
 	governedDecommission *governedDecommissionBinding
-	transferRelay        *routes.TransferRelayStore
+	// billingHoldSweep schedules the day-30 billing export expiry once the
+	// monthly-runtime service is composed; nil outside the hosted edition.
+	billingHoldSweep *billingHoldExpirySweep
+	transferRelay    *routes.TransferRelayStore
 	// discovery is the one LAN discovery record, set by buildRouter.
 	discovery *routes.DiscoveryHandler
 	wiki      *wikiReporting
@@ -561,6 +564,7 @@ func runHomelab(ctx context.Context) error {
 		walletSource:            walletSource,
 		secondaryExecution:      secondaryExecution,
 		transferRelay:           transferRelay,
+		billingHoldSweep:        newBillingHoldExpirySweep(v2Boot, log),
 	}
 
 	deps.wiki = newWikiReporting(deps)
@@ -603,6 +607,9 @@ func runHomelab(ctx context.Context) error {
 	handles := startRuntimeLifecycle(ctx, startup.cfg, orch, grpcState, monitorState, workflowEngine, rilSignalWorker, guardReach, providerState.runner, registrySweeper, jobReclaimer, backupScanner, backupRetention, serverMaintenance, driftScheduler, log, secondaryExecution)
 	handles.transferRelay = transferRelay
 	deps.wiki.start(handles.background, orch)
+	if deps.billingHoldSweep != nil {
+		handles.background.run(deps.billingHoldSweep.Run)
+	}
 	if config.RunsSharedWork() && v2Boot.db != nil && v2Boot.db.DB != nil {
 		handles.background.run(func(ctx context.Context) {
 			actions.RunIssuedLeaseReaper(ctx, v2Boot.db.DB, v2Boot.backgroundLock)

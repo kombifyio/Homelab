@@ -172,6 +172,17 @@ type Service struct {
 	// window (billing_suspension.go). When nil, billing suspension and export
 	// requests fail closed and no hold can refuse a start.
 	BillingHolds BillingHoldStore
+	// BackupExports mints the short-lived direct object-storage download
+	// links of an export request (billing_export.go). When nil the export
+	// request reports backup_store_status not_configured and no links.
+	BackupExports BackupExportProvider
+	// BackupRetirer records the retention deadline of a stack's managed
+	// backup store when the day-30 sweep ends its export window. When nil the
+	// sweep never marks a server with a stack as cleaned up.
+	BackupRetirer BackupStoreRetirer
+	// BillingHoldTenants enumerates the tenants the day-30 sweep visits.
+	// When nil SweepExpiredBillingHolds fails closed before any change.
+	BillingHoldTenants BillingHoldTenantDirectory
 	// Addresses removes the managed kombify.me addresses that route to a
 	// runtime before its provider teardown is admitted. When nil (self-hosted
 	// without the platform identity) no managed addresses exist to remove.
@@ -265,8 +276,9 @@ type ActionRequest struct {
 	// provider resource out-of-band without contacting an unreachable runtime.
 	Force bool
 	// governed replaces the owner-visibility check for the decommission of an
-	// erased subject's lease. Only DecommissionErasedSubjectLeases sets it,
-	// after its admission.
+	// erased subject's lease or of a server whose billing export window
+	// ended. Only DecommissionErasedSubjectLeases and SweepExpiredBillingHolds
+	// set it, after their admission.
 	governed *governedAdmission
 }
 
