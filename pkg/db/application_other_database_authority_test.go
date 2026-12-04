@@ -11,7 +11,7 @@ import (
 
 // Managed Postgres keeps PUBLIC CONNECT/TEMPORARY on provider databases a
 // tenant role cannot revoke; only the role's own authority there is excess.
-func TestApplicationOtherDatabaseAuthorityIgnoresOnlyPublicInheritance(t *testing.T) {
+func TestApplicationOtherDatabaseAuthorityRejectsUnassignedGrants(t *testing.T) {
 	providerPublic := []otherDatabaseGrant{{PublicGrantee: true}, {PublicGrantee: true}}
 	if otherDatabaseAuthorityExcess(providerPublic) {
 		t.Fatal("PUBLIC-inherited CONNECT/TEMPORARY on a provider database was rejected")
@@ -23,6 +23,31 @@ func TestApplicationOtherDatabaseAuthorityIgnoresOnlyPublicInheritance(t *testin
 	} {
 		if !otherDatabaseAuthorityExcess(append(providerPublic, grant)) {
 			t.Fatalf("%s on another database was admitted", name)
+		}
+	}
+}
+
+func TestApplicationOtherDatabaseAuthorityAdmitsProviderConnectPreservation(t *testing.T) {
+	for _, database := range []string{"postgres", "template1", "ubi_admin"} {
+		grant := otherDatabaseGrant{Database: database, Privilege: "CONNECT", ProviderOwner: true, RoleGrantee: true}
+		if otherDatabaseAuthorityExcess([]otherDatabaseGrant{grant}) {
+			t.Fatalf("preserved provider CONNECT on %s was rejected", database)
+		}
+		for name, unsafe := range map[string]otherDatabaseGrant{
+			"TEMP":          {Database: database, Privilege: "TEMPORARY", ProviderOwner: true, RoleGrantee: true},
+			"grant option":  {Database: database, Privilege: "CONNECT", ProviderOwner: true, Grantable: true, RoleGrantee: true},
+			"CREATE":        {Database: database, Privilege: "CREATE", ProviderOwner: true, RoleGrantee: true},
+			"ownership":     {Database: database, Privilege: "CONNECT", ProviderOwner: true, OwnedByRole: true, RoleGrantee: true},
+			"product owner": {Database: database, Privilege: "CONNECT", RoleGrantee: true},
+		} {
+			if !otherDatabaseAuthorityExcess([]otherDatabaseGrant{unsafe}) {
+				t.Fatalf("%s on %s admitted", name, database)
+			}
+		}
+	}
+	for _, database := range []string{"kombify_cloud", "paperwork", "template0", "postgres_copy"} {
+		if !otherDatabaseAuthorityExcess([]otherDatabaseGrant{{Database: database, Privilege: "CONNECT", ProviderOwner: true, RoleGrantee: true}}) {
+			t.Fatalf("foreign CONNECT on %s admitted", database)
 		}
 	}
 }
