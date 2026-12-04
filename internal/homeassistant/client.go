@@ -4,6 +4,7 @@ package homeassistant
 
 import (
 	"context"
+	"crypto/tls"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -11,6 +12,7 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"strconv"
 	"strings"
 	"time"
 
@@ -26,7 +28,13 @@ type Observation struct {
 }
 
 type Client struct {
+	// endpoint is the owner-supplied origin. It identifies the instance and is
+	// shown in receipts; no request is addressed to it.
 	endpoint *url.URL
+	// origin and wsOrigin address the one DNS answer that passed the address
+	// policy. Requests target this pinned address, never the supplied string.
+	origin   string
+	wsOrigin string
 	token    string
 	http     *http.Client
 }
@@ -54,22 +62,41 @@ func NewLocalClient(ctx context.Context, endpoint, token string) (*Client, error
 			return nil, errors.New("home Assistant address is not permitted for local access")
 		}
 	}
-	port := u.Port()
-	if port == "" {
-		port = "443"
-		if u.Scheme == "http" {
-			port = "80"
+	scheme, wsScheme, port := "https", "wss", 443
+	if u.Scheme == "http" {
+		scheme, wsScheme, port = "http", "ws", 80
+	}
+	if rawPort := u.Port(); rawPort != "" {
+		parsed, parseErr := strconv.Atoi(rawPort)
+		if parseErr != nil || parsed < 1 || parsed > 65535 {
+			return nil, errors.New("home Assistant port is invalid")
 		}
+		port = parsed
 	}
 	// The pinned address is checked, not the name, so no second lookup can differ.
+	// Requests are addressed to that address; the supplied name only selects the
+	// TLS identity and the Host header.
+	address := net.JoinHostPort(ips[0].IP.String(), strconv.Itoa(port))
 	pinned := fulllocal.Dial((&net.Dialer{Timeout: 5 * time.Second}).DialContext)
 	transport := &http.Transport{Proxy: nil, TLSHandshakeTimeout: 5 * time.Second, ResponseHeaderTimeout: 10 * time.Second,
+		TLSClientConfig: &tls.Config{ServerName: u.Hostname(), MinVersion: tls.VersionTLS12},
 		DialContext: func(ctx context.Context, network, _ string) (net.Conn, error) {
-			return pinned(ctx, network, net.JoinHostPort(ips[0].IP.String(), port))
+			return pinned(ctx, network, address)
 		},
 	}
 	u.Path = ""
-	return &Client{endpoint: u, token: token, http: &http.Client{Transport: transport, Timeout: 15 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}}, nil
+	return &Client{endpoint: u, origin: scheme + "://" + address, wsOrigin: wsScheme + "://" + address, token: token, http: &http.Client{Transport: transport, Timeout: 15 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}}, nil
+}
+
+// newRequest addresses target (a path with an optional query) to the pinned
+// address and presents the owner-supplied authority as the Host.
+func (c *Client) newRequest(ctx context.Context, method, target string, body io.Reader) (*http.Request, error) {
+	req, err := http.NewRequestWithContext(ctx, method, c.origin+target, body)
+	if err != nil {
+		return nil, err
+	}
+	req.Host = c.endpoint.Host
+	return req, nil
 }
 
 func (c *Client) Close()           { c.http.CloseIdleConnections() }
@@ -118,7 +145,7 @@ func (c *Client) EntityIDs(ctx context.Context) ([]string, error) {
 }
 
 func (c *Client) json(ctx context.Context, method, path string, body io.Reader, result any) error {
-	req, err := http.NewRequestWithContext(ctx, method, c.endpoint.String()+path, body)
+	req, err := c.newRequest(ctx, method, path, body)
 	if err != nil {
 		return errors.New("invalid Home Assistant request")
 	}

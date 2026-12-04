@@ -107,6 +107,21 @@ Read-only preflight must record:
    absence is freshly proven; preflight never adopts a handle or writes a
    release fact.
 
+Commercial SaaS abuse guardrails (D-2026-12-03-04 section 6.1) run in the same
+admission transaction as the capacity check and only for the signed runtime
+budget decision source (never `selfhost-oss`, customer substrates, replays or
+support replacements): one native Managed VPS admission per owner per rolling
+24 hours (a reservation whose provision ended resource-free does not count), no
+further server while the owner's first reservation is younger than seven days,
+and an operator kill switch. Production composition (`cmd/homelab`) enables them
+with `HOMELAB_MANAGED_DAILY_CREATE_LIMIT` (default 1, `0` disables),
+`HOMELAB_MANAGED_NEW_ACCOUNT_RAMP_HOURS` (default 168, `0` disables) and
+`HOMELAB_MANAGED_CREATE_DISABLED=true` (restart, no code deploy); a malformed
+value fails boot. Denials map to HTTP 429, 403 and 503 with `reason_code`
+`managed_runtime_daily_create_limit`, `managed_runtime_new_account_ramp` and
+`managed_runtime_create_disabled`. Homelab has no Managed VPS resize endpoint
+yet; add the seven-day gate there when one exists.
+
 Mutation authorization points are deliberately separate:
 
 1. Deploy the reviewed full SHA and repeat the read-only preflight.

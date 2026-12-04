@@ -81,7 +81,7 @@ func (s *Supervisor) DownloadFullBackup(ctx context.Context, slug string) (io.Re
 	if s.viaCore {
 		prefix = "/api/hassio"
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, s.client.endpoint.String()+prefix+"/backups/"+slug+"/download", nil)
+	req, err := s.client.newRequest(ctx, http.MethodGet, prefix+"/backups/"+slug+"/download", nil)
 	if err != nil {
 		return nil, err
 	}
@@ -121,7 +121,7 @@ func (s *Supervisor) UploadBackup(ctx context.Context, archive io.Reader) (Submi
 	if s.viaCore {
 		prefix = "/api/hassio"
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, s.client.endpoint.String()+prefix+"/backups/new/upload", reader)
+	req, err := s.client.newRequest(ctx, http.MethodPost, prefix+"/backups/new/upload", reader)
 	if err != nil {
 		return Submission{}, err
 	}

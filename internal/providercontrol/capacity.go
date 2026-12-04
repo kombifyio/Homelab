@@ -166,21 +166,31 @@ func requireManagedRuntimeCapacityTx(
 	tx *sql.Tx,
 	tenantID string,
 	grant normalizedCapacityGrant,
+	guardrails AbuseGuardrails,
 ) error {
-	if grant.Mode == CapacityModeUnlimited {
+	commercial := guardrails.appliesTo(grant)
+	if commercial && guardrails.CreateDisabled {
+		return &ManagedRuntimeAbuseGuardrailError{
+			Guardrail: abuseGuardrailKillSwitch, TenantID: tenantID, OwnerSubjectID: grant.ScopeID,
+		}
+	}
+	if grant.Mode == CapacityModeUnlimited && !commercial {
 		return nil
 	}
 	held, err := countHeldManagedRuntimeCapacity(ctx, tx, tenantID, grant.ScopeID)
 	if err != nil {
 		return err
 	}
-	if held >= grant.Limit {
+	if grant.Mode == CapacityModeLimited && held >= grant.Limit {
 		return &ManagedRuntimeCapacityExceededError{
 			TenantID: tenantID, OwnerSubjectID: grant.ScopeID,
 			Limit: grant.Limit, Held: held,
 		}
 	}
-	return nil
+	if !commercial {
+		return nil
+	}
+	return requireManagedRuntimeAbuseGuardrailsTx(ctx, tx, tenantID, grant, guardrails, held)
 }
 
 // HeldManagedRuntimeCapacity reports how many managed-server slots the owner

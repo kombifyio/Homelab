@@ -84,12 +84,15 @@ type NativeProvisionAdmissionResult struct {
 
 // NativeAdmissionConfig supplies the single durable store, coordinator, and
 // mandatory mutation-activation decision used by native admission.
+// AbuseGuardrails is the commercial SaaS Managed VPS abuse policy; its zero
+// value disables it and production composition passes the section 6.1 policy.
 type NativeAdmissionConfig struct {
 	Database                     *sql.DB
 	Coordinator                  *Coordinator
 	ActivationGate               MutationActivationGate
 	ProviderCreates              ProviderCreateAuthorizer
 	CapacityPolicy               CapacityPolicyResolver
+	AbuseGuardrails              AbuseGuardrails
 	ManagedCredentialAuthorities ManagedCredentialAuthoritySet
 }
 
@@ -105,6 +108,7 @@ type NativeAdmission struct {
 	activation                   MutationActivationGate
 	providerCreates              ProviderCreateAuthorizer
 	capacity                     CapacityPolicyResolver
+	guardrails                   AbuseGuardrails
 	managedCredentialAuthorities ManagedCredentialAuthoritySet
 }
 
@@ -129,12 +133,16 @@ func NewNativeAdmission(cfg NativeAdmissionConfig) (*NativeAdmission, error) {
 	if !ok || nilProviderControlInterface(resolver) {
 		return nil, fmt.Errorf("%w: transaction-aware execution profile resolver is required", ErrProfileUnavailable)
 	}
+	guardrails, err := cfg.AbuseGuardrails.normalize()
+	if err != nil {
+		return nil, err
+	}
 	return &NativeAdmission{
 		db: cfg.Database, coordinator: cfg.Coordinator, ledger: ledger,
 		servers: controlplane.NewPostgresStore(cfg.Database), activation: cfg.ActivationGate,
 		leases:          vmleases.NewPostgresStore(cfg.Database),
 		providerCreates: cfg.ProviderCreates,
-		capacity:        cfg.CapacityPolicy, managedCredentialAuthorities: cfg.ManagedCredentialAuthorities,
+		capacity:        cfg.CapacityPolicy, guardrails: guardrails, managedCredentialAuthorities: cfg.ManagedCredentialAuthorities,
 	}, nil
 }
 
@@ -214,7 +222,7 @@ func (a *NativeAdmission) PreflightProvision(
 	if protection.State != "ready" {
 		return CreateProtectionError{protection}
 	}
-	if capacityErr := requireManagedRuntimeCapacityTx(ctx, tx, normalized.TenantID, capacity); capacityErr != nil {
+	if capacityErr := requireManagedRuntimeCapacityTx(ctx, tx, normalized.TenantID, capacity, a.guardrails); capacityErr != nil {
 		return capacityErr
 	}
 	if commitErr := tx.Commit(); commitErr != nil {
@@ -339,7 +347,7 @@ func (a *NativeAdmission) requireNativeAdmissionCreateTx(
 	if err := lockManagedRuntimeCapacityTx(ctx, tx, request.TenantID, capacity); err != nil {
 		return normalizedCapacityGrant{}, err
 	}
-	if err := requireManagedRuntimeCapacityTx(ctx, tx, request.TenantID, capacity); err != nil {
+	if err := requireManagedRuntimeCapacityTx(ctx, tx, request.TenantID, capacity, a.guardrails); err != nil {
 		return normalizedCapacityGrant{}, err
 	}
 	return capacity, nil
