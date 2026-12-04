@@ -532,33 +532,14 @@ func ApplicationAuthorityOwner(ctx context.Context, q PrivilegeQuerier) (string,
 	return owner, err
 }
 
-// otherDatabaseGrant is one CONNECT/TEMPORARY ACL entry of another connectable
-// database, resolved against the application role.
-type otherDatabaseGrant struct {
-	OwnedByRole   bool // the role is, or is a member of, the database owner
-	PublicGrantee bool // the entry is the PUBLIC pseudo-role
-	RoleGrantee   bool // the role is, or is a member of, the named grantee
-}
-
-// otherDatabaseAuthorityExcess judges the role's own authority on other
-// databases. Managed Postgres keeps PUBLIC CONNECT/TEMPORARY on its provider
-// databases (postgres, template1, ubi_admin), which no tenant role can revoke;
-// that inheritance is not the role's authority. Ownership and explicit grants,
-// directly or through a membership, remain excess.
-func otherDatabaseAuthorityExcess(grants []otherDatabaseGrant) bool {
-	for _, grant := range grants {
-		if grant.OwnedByRole || (!grant.PublicGrantee && grant.RoleGrantee) {
-			return true
-		}
-	}
-	return false
-}
-
 func applicationHasOtherDatabaseAuthority(ctx context.Context, q PrivilegeQuerier, role string) (bool, error) {
-	rows, err := q.QueryContext(ctx, `SELECT pg_has_role($1,d.datdba,'MEMBER'), COALESCE(a.grantee=0,false),
+	rows, err := q.QueryContext(ctx, `SELECT d.datname,COALESCE(a.privilege_type,''),owner.rolsuper,
+	 COALESCE(a.is_grantable,false) AND (a.grantee=0 OR pg_has_role($1,a.grantee,'MEMBER')),
+	 pg_has_role($1,d.datdba,'MEMBER'), COALESCE(a.grantee=0,false),
 	 COALESCE(a.grantee<>0 AND pg_has_role($1,a.grantee,'MEMBER'),false)
-	 FROM pg_database d LEFT JOIN LATERAL aclexplode(COALESCE(d.datacl,acldefault('d',d.datdba))) a
-	 ON a.privilege_type IN ('CONNECT','TEMPORARY')
+	 FROM pg_database d JOIN pg_roles owner ON owner.oid=d.datdba
+	 LEFT JOIN LATERAL aclexplode(COALESCE(d.datacl,acldefault('d',d.datdba))) a
+	 ON a.privilege_type IN ('CONNECT','TEMPORARY','CREATE')
 	 WHERE d.datallowconn AND d.datname<>current_database()`, role)
 	if err != nil {
 		return false, err
@@ -567,7 +548,8 @@ func applicationHasOtherDatabaseAuthority(ctx context.Context, q PrivilegeQuerie
 	var grants []otherDatabaseGrant
 	for rows.Next() {
 		var grant otherDatabaseGrant
-		if err := rows.Scan(&grant.OwnedByRole, &grant.PublicGrantee, &grant.RoleGrantee); err != nil {
+		if err := rows.Scan(&grant.Database, &grant.Privilege, &grant.ProviderOwner, &grant.Grantable,
+			&grant.OwnedByRole, &grant.PublicGrantee, &grant.RoleGrantee); err != nil {
 			return false, err
 		}
 		grants = append(grants, grant)
