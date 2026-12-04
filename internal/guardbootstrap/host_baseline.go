@@ -9,11 +9,113 @@ import (
 
 const ubuntuHostPackages = "ca-certificates curl docker.io docker-compose-v2 nftables fail2ban unattended-upgrades openssh-server ufw"
 
+// SMTPEgressBlockRule is the one outbound rule the managed host baseline adds
+// to its allow-outgoing default (D-2026-12-03-04 section 6.1, "Egress abuse"):
+// outbound SMTP on port 25 is denied by default on every Managed VPS. Mail
+// submission (465 and 587), HTTPS, DNS, NTP and the management channel keep the
+// default allow.
+//
+// The UFW rule alone only filters the host's OUTPUT path: container traffic
+// leaves through FORWARD/DOCKER-USER and bypasses it. The enforcing control is
+// therefore the dedicated nftables table SMTPEgressBlockTable, which drops
+// TCP/25 for IPv4 and IPv6 on both the output and the forward hook at priority
+// -10 (before UFW and Docker), persisted in smtpEgressBlockFile and reloaded at
+// boot by smtpEgressBlockUnit. The UFW rule stays as the visible baseline
+// posture. The table is separate from the operator egress quarantine
+// (kombify_egress_quarantine), so releasing a quarantine never lifts it.
+const SMTPEgressBlockRule = "25/tcp"
+
+const (
+	SMTPEgressBlockTable = "kombify_smtp_block"
+	smtpEgressBlockFile  = "/etc/kombify/smtp-block.nft"
+	smtpEgressBlockUnit  = "kombify-smtp-block.service"
+	// smtpEgressBlockCheck is the canonical readiness failure name.
+	smtpEgressBlockCheck = "smtp_egress_block"
+)
+
+// smtpEgressBlockFunction defines kombify_smtp_egress_block, a POSIX shell
+// function that converges the SMTP block idempotently: it writes and
+// validates the rule file, installs the boot unit (0644) only when it
+// changed, enables it, loads the table atomically and verifies both hooks.
+// Traffic to loopback and the local container bridges keeps port 25, so only
+// mail leaving the host is dropped. Every step returns non-zero on failure
+// even when the caller runs it in an || list, where set -e does not apply.
+func smtpEgressBlockFunction() string {
+	return `kombify_smtp_egress_block() {
+  command -v nft >/dev/null 2>&1 || return 1
+  install -d -m 0755 /etc/kombify || return 1
+  cat >` + smtpEgressBlockFile + `.tmp <<'KOMBIFY_SMTP_BLOCK' || return 1
+table inet ` + SMTPEgressBlockTable + `
+delete table inet ` + SMTPEgressBlockTable + `
+table inet ` + SMTPEgressBlockTable + ` {
+  chain output {
+    type filter hook output priority -10; policy accept;
+    oifname "lo" accept
+    oifname "docker0" accept
+    oifname "br-*" accept
+    tcp dport 25 counter drop
+  }
+  chain forward {
+    type filter hook forward priority -10; policy accept;
+    oifname "docker0" accept
+    oifname "br-*" accept
+    tcp dport 25 counter drop
+  }
+}
+KOMBIFY_SMTP_BLOCK
+  chmod 0644 ` + smtpEgressBlockFile + `.tmp || return 1
+  nft -c -f ` + smtpEgressBlockFile + `.tmp || return 1
+  mv -f ` + smtpEgressBlockFile + `.tmp ` + smtpEgressBlockFile + ` || return 1
+  cat >/etc/systemd/system/` + smtpEgressBlockUnit + `.tmp <<'KOMBIFY_SMTP_UNIT' || return 1
+[Unit]
+Description=kombify outbound SMTP block (TCP/25)
+DefaultDependencies=no
+ConditionPathExists=` + smtpEgressBlockFile + `
+Wants=network-pre.target
+Before=network-pre.target docker.service shutdown.target
+After=local-fs.target
+Conflicts=shutdown.target
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/sbin/nft -f ` + smtpEgressBlockFile + `
+
+[Install]
+WantedBy=multi-user.target
+KOMBIFY_SMTP_UNIT
+  chmod 0644 /etc/systemd/system/` + smtpEgressBlockUnit + `.tmp || return 1
+  if cmp -s /etc/systemd/system/` + smtpEgressBlockUnit + `.tmp /etc/systemd/system/` + smtpEgressBlockUnit + `; then
+    rm -f /etc/systemd/system/` + smtpEgressBlockUnit + `.tmp
+  else
+    mv -f /etc/systemd/system/` + smtpEgressBlockUnit + `.tmp /etc/systemd/system/` + smtpEgressBlockUnit + ` || return 1
+    systemctl daemon-reload || return 1
+  fi
+  systemctl is-enabled --quiet ` + smtpEgressBlockUnit + ` 2>/dev/null || systemctl enable ` + smtpEgressBlockUnit + ` >/dev/null 2>&1 || return 1
+  nft -f ` + smtpEgressBlockFile + ` || return 1
+  ` + smtpEgressBlockVerify() + `
+}
+`
+}
+
+// smtpEgressBlockVerify confirms the drop on both hooks. The table is inet,
+// so each rule covers IPv4 and IPv6. Output is drained into grep (no -q) so a
+// pipefail caller never fails on SIGPIPE.
+func smtpEgressBlockVerify() string {
+	return "nft list chain inet " + SMTPEgressBlockTable + " output 2>/dev/null | grep -E 'tcp dport 25 .*drop' >/dev/null &&\n" +
+		"  nft list chain inet " + SMTPEgressBlockTable + " forward 2>/dev/null | grep -E 'tcp dport 25 .*drop' >/dev/null"
+}
+
+func smtpEgressBlockCommand() []string {
+	return []string{"/usr/sbin/ufw", "deny", "out", SMTPEgressBlockRule}
+}
+
 func ubuntuSSHFirewallCommands() [][]string {
 	return [][]string{
 		{"/usr/sbin/ufw", "default", "deny", "incoming"},
 		{"/usr/sbin/ufw", "default", "allow", "outgoing"},
 		{"/usr/sbin/ufw", "allow", "22/tcp"},
+		smtpEgressBlockCommand(),
 		{"/usr/sbin/ufw", "--force", "enable"},
 	}
 }
@@ -108,12 +210,19 @@ func ubuntuHostReadyTest() string {
 }
 
 // RuntimeHostReadinessScript observes the same baseline first boot prepares.
-// It installs nothing and accepts no caller-supplied commands or configuration.
+// It installs no package and accepts no caller-supplied commands or
+// configuration. Its one change is the idempotent convergence of the fixed
+// outbound SMTP block, so hosts prepared before the block existed self-heal on
+// their next rollout instead of failing it; only a host that cannot hold the
+// block reports the smtp_egress_block check.
 func RuntimeHostReadinessScript() string {
 	return "set -euo pipefail\n" +
+		"export LC_ALL=C\n" +
 		"status_file=/var/lib/kombify/host-prep/v2.status\n" +
 		"if test -r \"$status_file\" && grep -qx 'status=failed' \"$status_file\"; then exit 78; fi\n" +
 		"if ! test -r \"$status_file\" || ! grep -qx 'status=ready' \"$status_file\"; then exit 75; fi\n" +
+		smtpEgressBlockFunction() +
+		"kombify_smtp_egress_block || { printf 'KOMBIFY_HOST_BASELINE_FAILURE_CHECK:" + smtpEgressBlockCheck + "\\n' >&2; exit 1; }\n" +
 		"stackkit_ready() {\n" + ubuntuHostReadyTest() + " &&\n{ " +
 		RenderExecutionChannelUserReadyTest("") + "; } || { printf 'KOMBIFY_HOST_BASELINE_FAILURE_CHECK:execution_channel\\n' >&2; return 1; }\n}\nstackkit_ready\n"
 }
@@ -126,7 +235,7 @@ func RuntimeHostReadinessFailureCheck(output string) string {
 		if name == line {
 			continue
 		}
-		if name == "execution_channel" {
+		if name == "execution_channel" || name == smtpEgressBlockCheck {
 			return name
 		}
 		for _, check := range ubuntuHostReadyChecks() {
@@ -153,10 +262,15 @@ systemctl enable --now docker
 # service flushes that ruleset and can make 22/443/ICMP silent.
 if command -v ufw >/dev/null 2>&1 && ufw status 2>/dev/null | grep -q '^Status: active'; then
   ufw allow 22/tcp || true
+  # Fail closed: a host that cannot hold the outbound SMTP block is not ready.
+  ufw deny out ` + SMTPEgressBlockRule + `
   # apt install nftables enables the unit even though we never start it.
   # That flushes the ufw SSH-only baseline and breaks Docker Compose Apply.
   systemctl disable --now nftables >/dev/null 2>&1 || true
 fi
+# Outbound SMTP block for host and container egress. Loaded after
+# nftables.service is stopped, whose stop flushes the whole ruleset.
+` + smtpEgressBlockFunction() + `kombify_smtp_egress_block
 systemctl enable --now fail2ban
 systemctl enable --now unattended-upgrades
 mkdir -p /etc/ssh/sshd_config.d /run/sshd

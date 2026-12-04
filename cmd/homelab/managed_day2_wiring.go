@@ -2,6 +2,8 @@ package main
 
 import (
 	"context"
+	"net/url"
+	"strings"
 	"sync"
 
 	"github.com/kombifyio/homelab/internal/executionchannel"
@@ -65,7 +67,20 @@ func bindManagedDay2(svc *monthlyruntime.Service, channel *executionchannel.Chan
 	if channel != nil {
 		svc.SSHAccess = channel
 		svc.Reconnector = channel
+		svc.Quarantine = channel
 	}
+}
+
+// managementHostsFromOrigin returns the control-plane host name the operator
+// egress quarantine keeps reachable on 443 so Guard's link survives. An origin
+// without a host yields none: the quarantine then keeps only the inbound
+// management channel and DNS, never a wider allowance.
+func managementHostsFromOrigin(origin string) []string {
+	parsed, err := url.Parse(strings.TrimSpace(origin))
+	if err != nil || parsed.Hostname() == "" {
+		return nil
+	}
+	return []string{parsed.Hostname()}
 }
 
 var _ providercontrol.GuestPowerOffExecutor = (*managedDay2Composition)(nil)

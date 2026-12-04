@@ -12,6 +12,7 @@ import (
 	"github.com/kombifyio/homelab/pkg/controlplane"
 	"github.com/kombifyio/homelab/pkg/jobs"
 	"github.com/kombifyio/homelab/pkg/runtimeconvergence"
+	"github.com/kombifyio/homelab/pkg/securityupdate"
 	"github.com/kombifyio/homelab/pkg/stackkitsupdate"
 )
 
@@ -180,7 +181,9 @@ func nodeStackKitsReleases(worker *controlplane.Worker) (installed, available st
 }
 
 // EvaluateStackKitsUpdate starts a node's pending update when its setting is
-// automatic or the release carries a security patch for the node. It is
+// automatic, or when the release carries a security patch for the node and
+// the remote-action guard admits the node's security-update tier (no tier is
+// admitted before the legal approval of its Terms text). It is
 // idempotent and bounded: a release is claimed once per node in the worker
 // row before the job is queued. A stack with another operation in flight, a
 // locked service or a server under maintenance is left for a later
@@ -216,7 +219,7 @@ func (o *Orchestrator) EvaluateStackKitsUpdate(ctx context.Context, tenantID, wo
 		target = &recorded
 	}
 	behavior := controlplane.WorkerStackKitsUpdateBehaviorOf(worker).Behavior
-	start := stackkitsupdate.Decide(behavior, proposal, started, target)
+	start := stackkitsupdate.Decide(behavior, proposal, started, target, o.securityRemoteActionAdmitted(ctx, tenantID, worker))
 	if start == stackkitsupdate.StartNone {
 		return "", nil
 	}
@@ -250,6 +253,24 @@ func (o *Orchestrator) EvaluateStackKitsUpdate(ctx context.Context, tenantID, wo
 	}
 	o.log.Info("stackkits_update_started", "worker_id", workerID, "stack_id", worker.StackID, "release", available, "trigger", string(start), "job_id", jobID)
 	return jobID, nil
+}
+
+// securityRemoteActionAdmitted asks the remote-action guard whether kombify may
+// start a security patch on this node without the owner's click. It reads
+// the node's effective security-update tier fail-closed and logs every
+// refusal reason; today every tier is refused.
+func (o *Orchestrator) securityRemoteActionAdmitted(ctx context.Context, tenantID string, worker *controlplane.Worker) bool {
+	if worker == nil {
+		return false
+	}
+	observed := controlplane.SecurityNodeObserved(worker, time.Now())
+	tier := controlplane.EffectiveSecurityUpdateTier(ctx, o.workerStore, tenantID, worker.ID)
+	err := securityupdate.AuthorizeRemoteAction(securityupdate.RemoteActionRequest{Tier: tier, NodeObserved: observed})
+	if err != nil {
+		o.log.Info("security_remote_action_refused", "worker_id", worker.ID, "tier", string(tier), "reason", securityupdate.RefusalReason(err))
+		return false
+	}
+	return true
 }
 
 // stackKitsUpdateBlocked reports what keeps an update from starting now: a

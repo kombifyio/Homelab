@@ -60,6 +60,10 @@ type Report struct {
 	// Power is the UPS-aware power protection snapshot. A power-only report
 	// changes no security or backup observation.
 	Power *guardpower.PowerReport `json:"power,omitempty"`
+	// Abuse is the §6.1 Guard-side abuse detection observation (crypto-mining
+	// and port-scan / outbound attack traffic). An abuse-only report reconciles
+	// abuse findings without rewriting the security or backup observation cursor.
+	Abuse *AbuseReport `json:"abuse,omitempty"`
 }
 
 // SecurityReport is one host security observation.
@@ -111,17 +115,22 @@ func (r *Report) Validate(now time.Time) error {
 		return invalidReport("the observation time is missing or in the future")
 	}
 	if r.CheckIn {
-		if r.Security != nil || r.Backup != nil || r.Power != nil {
+		if r.Security != nil || r.Backup != nil || r.Power != nil || r.Abuse != nil {
 			return invalidReport("a check-in carries no observation")
 		}
 		return nil
 	}
-	if r.Security == nil && r.Backup == nil && r.Power == nil {
+	if r.Security == nil && r.Backup == nil && r.Power == nil && r.Abuse == nil {
 		return invalidReport("the report observes nothing")
 	}
 	if r.Power != nil {
 		if err := r.Power.Validate(now); err != nil {
 			return invalidReport("power report: %v", err)
+		}
+	}
+	if r.Abuse != nil {
+		if err := r.Abuse.Validate(now); err != nil {
+			return invalidReport("abuse report: %v", err)
 		}
 	}
 	if r.Security != nil {

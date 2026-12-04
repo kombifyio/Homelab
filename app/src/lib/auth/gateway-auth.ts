@@ -11,7 +11,7 @@
  *
  * Fail-closed: this never returns an empty/anonymous token.
  */
-import { createAuth0Client, type Auth0Client } from "@auth0/auth0-spa-js";
+import type { Auth0Client } from "@auth0/auth0-spa-js";
 import {
   currentAuthReturnTo,
   sanitizeAuthReturnTo,
@@ -43,6 +43,8 @@ let stepUpRefusal: unknown = null;
 export function __setAuth0ClientForTest(c: Auth0Client | null): void {
   testClient = c;
   client = null;
+  clientInFlight = null;
+  clientEpoch++;
   loginRedirectStarted = false;
   tokenInFlight = null;
   stepUpRefusal = null;
@@ -53,35 +55,65 @@ export function isGatewayAuthConfigured(): boolean {
   return Boolean(DOMAIN && CLIENT_ID && AUDIENCE);
 }
 
+// Concurrent first callers share one client construction. The epoch moves on
+// every clear, so a construction that was already running when the session
+// was cleared can tell that its client must never become the active one.
+let clientInFlight: Promise<Auth0Client> | null = null;
+let clientEpoch = 0;
+
+async function createClient(epoch: number): Promise<Auth0Client> {
+  // The Auth0 SDK is its own chunk, fetched on first use: a deployment
+  // without gateway auth never loads it, and the app shell does not carry it.
+  const { createAuth0Client } = await import("@auth0/auth0-spa-js");
+  if (epoch !== clientEpoch) throw new Error("gateway_auth_cleared");
+  const created = await createAuth0Client({
+    domain: DOMAIN,
+    clientId: CLIENT_ID,
+    authorizationParams: {
+      audience: AUDIENCE,
+      scope: "openid profile email offline_access",
+      redirect_uri:
+        typeof window !== "undefined" ? window.location.origin : undefined,
+    },
+    useRefreshTokens: true,
+    useRefreshTokensFallback: true,
+    // Memory cache dropped the refresh token on every reload, so a later
+    // silent renew had nothing to use once the Auth0 SSO cookie aged out.
+    cacheLocation: "localstorage",
+  });
+  if (epoch !== clientEpoch) {
+    // Signed out while this client was initializing: it may have rehydrated
+    // tokens from storage, so it is logged out locally and never used.
+    await created.logout({ openUrl: false }).catch(() => {});
+    throw new Error("gateway_auth_cleared");
+  }
+  client = created;
+  return created;
+}
+
 async function getClient(): Promise<Auth0Client> {
   if (testClient) return testClient;
   if (!isGatewayAuthConfigured()) {
     throw new Error("gateway_auth_not_configured");
   }
-  if (!client) {
-    client = await createAuth0Client({
-      domain: DOMAIN,
-      clientId: CLIENT_ID,
-      authorizationParams: {
-        audience: AUDIENCE,
-        scope: "openid profile email offline_access",
-        redirect_uri:
-          typeof window !== "undefined" ? window.location.origin : undefined,
-      },
-      useRefreshTokens: true,
-      useRefreshTokensFallback: true,
-      // Memory cache dropped the refresh token on every reload, so a later
-      // silent renew had nothing to use once the Auth0 SSO cookie aged out.
-      cacheLocation: "localstorage",
-    });
-  }
-  return client;
+  if (client) return client;
+  if (clientInFlight) return clientInFlight;
+  const attempt: Promise<Auth0Client> = createClient(clientEpoch).finally(
+    () => {
+      // A rejected construction must not stay pinned for later callers.
+      if (clientInFlight === attempt) clientInFlight = null;
+    },
+  );
+  clientInFlight = attempt;
+  return attempt;
 }
 
 /** Drop cached gateway tokens without navigating to Auth0 logout. */
 export async function clearGatewayAuth(): Promise<void> {
   const active = testClient ?? client;
   client = null;
+  clientInFlight = null;
+  clientEpoch++;
   loginRedirectStarted = false;
   tokenInFlight = null;
   stepUpRefusal = null;

@@ -1,7 +1,7 @@
 <script lang="ts">
   import "../app.css";
   import { page } from "$app/state";
-  import { onMount } from "svelte";
+  import { onMount, tick, untrack } from "svelte";
   import { initI18n, tr } from "#lib/i18n.svelte.js";
   import { getInfo } from "#lib/api/health.js";
   import { getInstance } from "#lib/api/instance.js";
@@ -10,11 +10,11 @@
   import InAppDialogHost from "#lib/components/InAppDialogHost.svelte";
   import WalletPromptHost from "#lib/kombify-wallet/components/WalletPromptHost.svelte";
   import HomelabAnalytics from "#lib/components/HomelabAnalytics.svelte";
-  import {
-    Toast,
-    KeyboardShortcuts,
-    FooterModern,
-  } from "#lib/components/index.js";
+  // Direct imports: the `components` barrel re-exports the hub and the creation
+  // wizard, which would pull the whole wizard into the app shell.
+  import Toast from "#lib/components/Toast.svelte";
+  import KeyboardShortcuts from "#lib/components/KeyboardShortcuts.svelte";
+  import FooterModern from "#lib/components/FooterModern.svelte";
   import {
     SidebarNav,
     InlineTabNav,
@@ -23,9 +23,10 @@
   import { TRANSIENT_PANEL_DISMISS_EVENT } from "@kombiverselabs/ui/shell";
   import { navPreview } from "#lib/stores/navPreview.svelte.js";
   import { onboardingStore } from "#lib/onboarding/store.svelte.js";
-  import IntroductionHost from "#lib/components/onboarding/IntroductionHost.svelte";
-  import CompanionHost from "#lib/components/CompanionHost.svelte";
-  import LocalCompanionHost from "#lib/components/LocalCompanionHost.svelte";
+  import {
+    INTRODUCTION_START_EVENT,
+    requestIntroductionStart,
+  } from "#lib/onboarding/introduction.js";
   import { localAnswer } from "#lib/ai/local-answer.svelte.js";
   import CompanionHeaderControl from "#lib/components/companion/CompanionHeaderControl.svelte";
   import {
@@ -103,6 +104,75 @@
   let authInitialized = $state(false);
   let framed = $state(true);
   let authSyncVersion = 0;
+
+  // Lazy chunks (introduction, Companion panels): a fetch that worked is kept,
+  // one that failed is forgotten, so the next attempt asks the network again.
+  // An attempt is made again when the Companion switch is turned on, when the
+  // person asks for the introduction, and when the network comes back; none
+  // of them needs a page reload, and nothing else re-triggers a fetch.
+  // Plain bookkeeping read by event handlers, not state a template renders.
+  // eslint-disable-next-line svelte/prefer-svelte-reactivity
+  const chunkLoads = new Map<string, Promise<unknown>>();
+  // eslint-disable-next-line svelte/prefer-svelte-reactivity
+  const failedChunks = new Set<string>();
+  let chunkRetry = $state(0);
+
+  // `_retry` is read by the template so a retry re-evaluates the await block.
+  function loadChunk<T>(
+    name: string,
+    load: () => Promise<T>,
+    _retry: number,
+  ): Promise<T> {
+    const known = chunkLoads.get(name) as Promise<T> | undefined;
+    if (known) return known;
+    const next = load().catch((error: unknown) => {
+      chunkLoads.delete(name);
+      failedChunks.add(name);
+      throw error;
+    });
+    chunkLoads.set(name, next);
+    return next;
+  }
+
+  const loadIntroduction = () =>
+    import("#lib/components/onboarding/IntroductionHost.svelte");
+
+  /** Allows a fresh attempt for failed chunks; false when none had failed. */
+  function retryFailedChunks(only?: string): boolean {
+    if (only ? !failedChunks.has(only) : failedChunks.size === 0) return false;
+    if (only) failedChunks.delete(only);
+    else failedChunks.clear();
+    untrack(() => chunkRetry++);
+    return true;
+  }
+
+  $effect(() => {
+    if (companionPanel.enabled) retryFailedChunks();
+  });
+
+  $effect(() => {
+    function onIntroductionRequest(event: Event): void {
+      if (!retryFailedChunks("introduction")) return;
+      // The host that mounts after the retry missed this request: send it
+      // again once it listens.
+      const detail = (event as CustomEvent<{ tourOnly?: boolean } | undefined>)
+        .detail;
+      void loadChunk("introduction", loadIntroduction, chunkRetry)
+        .then(() => tick())
+        .then(() => setTimeout(() => requestIntroductionStart(detail), 0))
+        .catch(() => {});
+    }
+    const onOnline = () => void retryFailedChunks();
+    window.addEventListener(INTRODUCTION_START_EVENT, onIntroductionRequest);
+    window.addEventListener("online", onOnline);
+    return () => {
+      window.removeEventListener(
+        INTRODUCTION_START_EVENT,
+        onIntroductionRequest,
+      );
+      window.removeEventListener("online", onOnline);
+    };
+  });
 
   // The Companion panel belongs to the signed-in owner: another owner gets a fresh mount.
   const panelOwner = $derived(authStore.cloudUser?.sub ?? null);
@@ -400,6 +470,17 @@
 
 <svelte:window onkeydown={handleWindowKeydown} />
 
+<!-- The first-run setup and tour (and the AI SDK behind its notice) are their
+     own chunk, fetched when the signed-in shell mounts, not part of the app
+     shell every page loads. -->
+{#snippet introduction()}
+  {#await loadChunk("introduction", loadIntroduction, chunkRetry) then { default: IntroductionHost }}
+    <IntroductionHost />
+  {:catch}
+    <!-- Chunk unavailable (stale build handled by the client hooks): no introduction until a retry. -->
+  {/await}
+{/snippet}
+
 {#if authInitialized && isLoggedIn && !isAuthPage}
   <!-- Authenticated Layout -->
 
@@ -533,7 +614,7 @@
           class="flex-1 min-h-0 min-w-0 overflow-auto overflow-x-hidden flex flex-col outline-none {isDashboard ? 'lg:overflow-hidden' : ''}"
         >
           <SessionRenewalPrompt />
-          <IntroductionHost />
+          {@render introduction()}
           <div class="flex-1 min-w-0 {isDashboard ? 'lg:min-h-0 lg:overflow-y-auto' : ''}">
             {@render children()}
           </div>
@@ -599,7 +680,7 @@
         class="flex min-h-0 min-w-0 flex-1 flex-col overflow-auto overflow-x-hidden outline-none {isDashboard ? 'lg:overflow-hidden' : ''}"
       >
         <SessionRenewalPrompt />
-        <IntroductionHost />
+        {@render introduction()}
         <div class="flex-1 min-w-0 {isDashboard ? 'lg:min-h-0 lg:overflow-y-auto' : ''}">
           {@render children()}
         </div>
@@ -655,10 +736,20 @@
 -->
 {#if panelMounted}
   {#key panelOwner}
+    <!-- The panels carry the Companion embed and AI SDK: their own chunks,
+         fetched the first time a panel mounts, not part of the app shell. -->
     {#if localAnswer.active}
-      <LocalCompanionHost enabled={companionPanel.enabled} />
+      {#await loadChunk("localCompanion", () => import("#lib/components/LocalCompanionHost.svelte"), chunkRetry) then { default: LocalCompanionHost }}
+        <LocalCompanionHost enabled={companionPanel.enabled} />
+      {:catch}
+        <!-- Chunk unavailable (stale build handled by the client hooks): no panel until a retry. -->
+      {/await}
     {:else}
-      <CompanionHost enabled={companionPanel.enabled} />
+      {#await loadChunk("companion", () => import("#lib/components/CompanionHost.svelte"), chunkRetry) then { default: CompanionHost }}
+        <CompanionHost enabled={companionPanel.enabled} />
+      {:catch}
+        <!-- Chunk unavailable (stale build handled by the client hooks): no panel until a retry. -->
+      {/await}
     {/if}
   {/key}
 {/if}

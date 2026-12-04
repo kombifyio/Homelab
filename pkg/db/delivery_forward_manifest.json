@@ -232,6 +232,10 @@
     {
       "version": "219_app_update_automatic_authority.additive.sql",
       "sha256": "1c6bcc7567ebe860ca6c079563d31547dd3cc6f12f5ddeb106314602e63ab8f9"
+    },
+    {
+      "version": "221_security_update_policies.additive.sql",
+      "sha256": "51db9ac7ef535ae6f6298fd3c33a5be9805e37badd73c44601f2f8d0c32b4f15"
     }
   ],
   "database_target": "core",

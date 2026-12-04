@@ -762,7 +762,7 @@ export interface StackKitsUpdateProposal {
   other_changes_total: number;
   security?: {
     affected_apps: string[];
-    /** Homelab applies the update without approval on this server. */
+    /** The security notes name an application on this server. */
     affects_node: boolean;
     changes: StackKitsUpdateChange[];
   };

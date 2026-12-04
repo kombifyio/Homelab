@@ -495,6 +495,7 @@ func runEnrolledHTTPAgentMode(runCtx context.Context, stop context.CancelFunc, c
 	startGuardPaperworkMove(execCtx, enrollment, manager, log)
 	startGuardPosture(execCtx, custodyRoot, enrollment, identity, manager, execution, log)
 	startGuardPower(execCtx, custodyRoot, enrollment, identity, execution, log)
+	startGuardAbuse(execCtx, custodyRoot, enrollment, identity, execution, log)
 	log.Info("agent_mode_starting", "transport", httpsScheme, "agent_id", enrollment.RuntimeAgentID)
 	if err := client.Run(execCtx); err != nil {
 		return err

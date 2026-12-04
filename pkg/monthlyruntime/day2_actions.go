@@ -76,6 +76,13 @@ func (s *Service) executePowerAction(ctx context.Context, req ActionRequest, pre
 	}
 	actor := strings.TrimSpace(req.UserID)
 	lease := prepared.lease
+	if state == PowerStateRunning && !req.Internal {
+		// An operator panic stop stays in force until an operator releases it.
+		if holdErr := s.panicStopHoldsStart(ctx, prepared.tenantID, string(lease.ID)); holdErr != nil {
+			s.recordDay2Operation(ctx, prepared.tenantID, lease.ID, actor, vmleases.OperationStatusFailed, holdErr.Error())
+			return nil, holdErr
+		}
+	}
 	operation, err := s.Power.RequestPower(ctx, PowerRequest{
 		TenantID: prepared.tenantID, OwnerID: strings.TrimSpace(lease.Subject.ID),
 		LeaseID: string(lease.ID), State: state,

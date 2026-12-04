@@ -9283,6 +9283,122 @@
       }
     },
     {
+      "name": "get_monthly_runtime_export_window",
+      "title": "Read the export window of a suspended or ended managed runtime",
+      "description": "Owner-scoped. When the subscription behind a managed server ends or its payment is disputed, the server is stopped in place and the 30-day export window of terms 17.2 opens (state open, closed after export_window_ends_at). A server without such a hold reports state none. Needs no managed-runtime entitlement, which a suspended account has lost. Never returns archive bytes; components name where each part of the export bundle is kept.",
+      "requiredCapability": "homelab.inventory.read",
+      "operationId": "getMonthlyRuntimeExportWindow",
+      "http": {
+        "method": "GET",
+        "path": "/api/v1/monthly-runtimes/{lease_id}/export-window"
+      },
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "lease_id": {
+            "description": "Monthly runtime lease ID",
+            "type": "string"
+          }
+        },
+        "required": [
+          "lease_id"
+        ],
+        "type": "object"
+      },
+      "outputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "components": {
+            "description": "Bundle parts; listed only while the window is open.",
+            "items": {
+              "additionalProperties": false,
+              "properties": {
+                "available": {
+                  "type": "boolean"
+                },
+                "delivery": {
+                  "description": "Bytes never pass through this API; only the small stack specification is an API read.",
+                  "enum": [
+                    "api_read",
+                    "provider_retained",
+                    "direct_object_storage"
+                  ],
+                  "type": "string"
+                },
+                "kind": {
+                  "enum": [
+                    "stack_spec",
+                    "server_disk",
+                    "backup_snapshots"
+                  ],
+                  "type": "string"
+                },
+                "location": {
+                  "description": "Owner-scoped route or opaque storage reference; never a credential or signed URL.",
+                  "type": "string"
+                },
+                "retained_until": {
+                  "format": "date-time",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "kind",
+                "available",
+                "delivery"
+              ],
+              "type": "object"
+            },
+            "type": "array"
+          },
+          "ended_at": {
+            "description": "Contract end (or dispute start) reported by Cloud.",
+            "format": "date-time",
+            "type": "string"
+          },
+          "export_requested_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "export_window_ends_at": {
+            "description": "ended_at plus 30 days (terms 17.2); a later contract end never shortens it.",
+            "format": "date-time",
+            "type": "string"
+          },
+          "lease_id": {
+            "type": "string"
+          },
+          "reason": {
+            "enum": [
+              "payment_failed",
+              "chargeback_dispute",
+              "contract_ended"
+            ],
+            "type": "string"
+          },
+          "state": {
+            "enum": [
+              "none",
+              "open",
+              "closed"
+            ],
+            "type": "string"
+          }
+        },
+        "required": [
+          "lease_id",
+          "state"
+        ],
+        "type": "object"
+      },
+      "annotations": {
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false
+      }
+    },
+    {
       "name": "get_monthly_runtime_ssh_info",
       "title": "Get SSH connection information for a monthly runtime lease",
       "description": "Get SSH connection information for a monthly runtime lease",
@@ -10599,6 +10715,152 @@
             "type": "array"
           }
         },
+        "type": "object"
+      },
+      "annotations": {
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false
+      }
+    },
+    {
+      "name": "get_security_update_policy",
+      "title": "Read the organisation's security-update authorization",
+      "description": "The tenant default of which security updates kombify may apply on the customer's behalf (platform-d298i3), with the tier catalogue and the remote-action guard's verdict. The tiers: `off` (default; also what a missing or unreadable policy means: kombify takes no security-update action on the customer's behalf), `advisory_only` (the checked fix is offered with one click) and `automatic_checked_fixes` (checked fixes in the maintenance window, §4.5 Automatic). `opt_out_cvss7` and `break_glass` are modelled but not offered and cannot be stored. The policy is staged: storing a tier starts nothing, and the remote-action guard refuses every tier until its Terms text has a recorded legal approval (`remote_action`). Advisories are shown and notified in every tier.",
+      "requiredCapability": "homelab.inventory.read",
+      "operationId": "getSecurityUpdatePolicy",
+      "http": {
+        "method": "GET",
+        "path": "/api/v1/security-update-policy"
+      },
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {},
+        "type": "object"
+      },
+      "outputSchema": {
+        "description": "The customer's security-update authorization (platform-d298i3). Tiers that grant remote action stay refused until their Terms text has a recorded legal approval.",
+        "properties": {
+          "effective": {
+            "enum": [
+              "off",
+              "advisory_only",
+              "automatic_checked_fixes"
+            ],
+            "type": "string"
+          },
+          "override": {
+            "properties": {
+              "set_at": {
+                "format": "date-time",
+                "type": "string"
+              },
+              "set_by": {
+                "type": "string"
+              },
+              "tier": {
+                "enum": [
+                  "off",
+                  "advisory_only",
+                  "automatic_checked_fixes"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "tier"
+            ],
+            "type": "object"
+          },
+          "remote_action": {
+            "properties": {
+              "admitted": {
+                "type": "boolean"
+              },
+              "reason": {
+                "enum": [
+                  "tier_unknown",
+                  "tier_not_selectable",
+                  "tier_grants_no_remote_action",
+                  "tier_not_legally_approved",
+                  "node_unknown"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "admitted"
+            ],
+            "type": "object"
+          },
+          "server_id": {
+            "description": "Empty for the tenant default.",
+            "type": "string"
+          },
+          "tenant_default": {
+            "properties": {
+              "set_at": {
+                "format": "date-time",
+                "type": "string"
+              },
+              "set_by": {
+                "type": "string"
+              },
+              "tier": {
+                "enum": [
+                  "off",
+                  "advisory_only",
+                  "automatic_checked_fixes"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "tier"
+            ],
+            "type": "object"
+          },
+          "tiers": {
+            "items": {
+              "properties": {
+                "legal_approval": {
+                  "description": "The decision row that approved the Terms tier; absent while legal review is pending.",
+                  "type": "string"
+                },
+                "remote_action": {
+                  "type": "boolean"
+                },
+                "selectable": {
+                  "type": "boolean"
+                },
+                "tier": {
+                  "enum": [
+                    "off",
+                    "advisory_only",
+                    "automatic_checked_fixes",
+                    "opt_out_cvss7",
+                    "break_glass"
+                  ],
+                  "type": "string"
+                }
+              },
+              "required": [
+                "tier",
+                "selectable",
+                "remote_action"
+              ],
+              "type": "object"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "tenant_default",
+          "effective",
+          "remote_action",
+          "tiers"
+        ],
         "type": "object"
       },
       "annotations": {
@@ -12878,6 +13140,160 @@
           "active",
           "controls",
           "allowed_controls"
+        ],
+        "type": "object"
+      },
+      "annotations": {
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false
+      }
+    },
+    {
+      "name": "get_server_security_update_policy",
+      "title": "Read a server's security-update authorization",
+      "description": "For the owner of the worker: the tenant default, the server's override, the effective tier and the remote-action guard's verdict for this server (a server without fresh evidence is `unknown` and refused with `node_unknown`). The tiers: `off` (default; also what a missing or unreadable policy means: kombify takes no security-update action on the customer's behalf), `advisory_only` (the checked fix is offered with one click) and `automatic_checked_fixes` (checked fixes in the maintenance window, §4.5 Automatic). `opt_out_cvss7` and `break_glass` are modelled but not offered and cannot be stored. The policy is staged: storing a tier starts nothing, and the remote-action guard refuses every tier until its Terms text has a recorded legal approval (`remote_action`). Advisories are shown and notified in every tier.",
+      "requiredCapability": "homelab.inventory.read",
+      "operationId": "getServerSecurityUpdatePolicy",
+      "http": {
+        "method": "GET",
+        "path": "/api/v1/workers/{id}/security-update-policy"
+      },
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "description": "Resource ID",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id"
+        ],
+        "type": "object"
+      },
+      "outputSchema": {
+        "description": "The customer's security-update authorization (platform-d298i3). Tiers that grant remote action stay refused until their Terms text has a recorded legal approval.",
+        "properties": {
+          "effective": {
+            "enum": [
+              "off",
+              "advisory_only",
+              "automatic_checked_fixes"
+            ],
+            "type": "string"
+          },
+          "override": {
+            "properties": {
+              "set_at": {
+                "format": "date-time",
+                "type": "string"
+              },
+              "set_by": {
+                "type": "string"
+              },
+              "tier": {
+                "enum": [
+                  "off",
+                  "advisory_only",
+                  "automatic_checked_fixes"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "tier"
+            ],
+            "type": "object"
+          },
+          "remote_action": {
+            "properties": {
+              "admitted": {
+                "type": "boolean"
+              },
+              "reason": {
+                "enum": [
+                  "tier_unknown",
+                  "tier_not_selectable",
+                  "tier_grants_no_remote_action",
+                  "tier_not_legally_approved",
+                  "node_unknown"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "admitted"
+            ],
+            "type": "object"
+          },
+          "server_id": {
+            "description": "Empty for the tenant default.",
+            "type": "string"
+          },
+          "tenant_default": {
+            "properties": {
+              "set_at": {
+                "format": "date-time",
+                "type": "string"
+              },
+              "set_by": {
+                "type": "string"
+              },
+              "tier": {
+                "enum": [
+                  "off",
+                  "advisory_only",
+                  "automatic_checked_fixes"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "tier"
+            ],
+            "type": "object"
+          },
+          "tiers": {
+            "items": {
+              "properties": {
+                "legal_approval": {
+                  "description": "The decision row that approved the Terms tier; absent while legal review is pending.",
+                  "type": "string"
+                },
+                "remote_action": {
+                  "type": "boolean"
+                },
+                "selectable": {
+                  "type": "boolean"
+                },
+                "tier": {
+                  "enum": [
+                    "off",
+                    "advisory_only",
+                    "automatic_checked_fixes",
+                    "opt_out_cvss7",
+                    "break_glass"
+                  ],
+                  "type": "string"
+                }
+              },
+              "required": [
+                "tier",
+                "selectable",
+                "remote_action"
+              ],
+              "type": "object"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "tenant_default",
+          "effective",
+          "remote_action",
+          "tiers"
         ],
         "type": "object"
       },
@@ -25009,6 +25425,122 @@
       }
     },
     {
+      "name": "request_monthly_runtime_export",
+      "title": "Request the Managed-to-self-hosted export bundle inside the export window",
+      "description": "Owner-scoped, only while the export window is open. Journals the request and records its first time on the server's billing hold, then returns the bundle manifest: the stack specification (read through the stack export route), the stopped server's disk retained at the provider and the backup snapshots in the stack's managed object store, each retained until export_window_ends_at. Bundle bytes are delivered from object storage, never through this API. Repeating the request keeps the first request time.",
+      "requiredCapability": "homelab.inventory.operate",
+      "operationId": "requestMonthlyRuntimeExport",
+      "http": {
+        "method": "POST",
+        "path": "/api/v1/monthly-runtimes/{lease_id}/export"
+      },
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "lease_id": {
+            "description": "Monthly runtime lease ID",
+            "type": "string"
+          }
+        },
+        "required": [
+          "lease_id"
+        ],
+        "type": "object"
+      },
+      "outputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "components": {
+            "description": "Bundle parts; listed only while the window is open.",
+            "items": {
+              "additionalProperties": false,
+              "properties": {
+                "available": {
+                  "type": "boolean"
+                },
+                "delivery": {
+                  "description": "Bytes never pass through this API; only the small stack specification is an API read.",
+                  "enum": [
+                    "api_read",
+                    "provider_retained",
+                    "direct_object_storage"
+                  ],
+                  "type": "string"
+                },
+                "kind": {
+                  "enum": [
+                    "stack_spec",
+                    "server_disk",
+                    "backup_snapshots"
+                  ],
+                  "type": "string"
+                },
+                "location": {
+                  "description": "Owner-scoped route or opaque storage reference; never a credential or signed URL.",
+                  "type": "string"
+                },
+                "retained_until": {
+                  "format": "date-time",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "kind",
+                "available",
+                "delivery"
+              ],
+              "type": "object"
+            },
+            "type": "array"
+          },
+          "ended_at": {
+            "description": "Contract end (or dispute start) reported by Cloud.",
+            "format": "date-time",
+            "type": "string"
+          },
+          "export_requested_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "export_window_ends_at": {
+            "description": "ended_at plus 30 days (terms 17.2); a later contract end never shortens it.",
+            "format": "date-time",
+            "type": "string"
+          },
+          "lease_id": {
+            "type": "string"
+          },
+          "reason": {
+            "enum": [
+              "payment_failed",
+              "chargeback_dispute",
+              "contract_ended"
+            ],
+            "type": "string"
+          },
+          "state": {
+            "enum": [
+              "none",
+              "open",
+              "closed"
+            ],
+            "type": "string"
+          }
+        },
+        "required": [
+          "lease_id",
+          "state"
+        ],
+        "type": "object"
+      },
+      "annotations": {
+        "readOnlyHint": false,
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false
+      }
+    },
+    {
       "name": "request_service_logs",
       "title": "Request fresh service logs",
       "description": "Asks the service's agent for its latest log lines, bound to a fresh inventory revision of the service's server. The node collects one bounded page into a durable read job; read the page with `GET` on the same path (`get_service_logs`) or follow `job_id` with `get_job`. It changes nothing and stays open on a frozen service. The service must advertise `logs` in `allowed_actions`. Exact replays under the same Idempotency-Key converge on the same job and a different body under the same key is 409; the raw Idempotency-Key is never persisted.",
@@ -27729,6 +28261,165 @@
       }
     },
     {
+      "name": "set_security_update_policy",
+      "title": "Set the organisation's security-update authorization",
+      "description": "Stores the tenant default tier and records the change with its actor in the audit log; `inherit` resets it to `off`. Reversible. Storing a tier starts no action on any server. Only the instance owner (self-hosted) or a caller who owns every server of the organisation (hosted) may change it; others get 403 `security_update_policy_tenant_authority_required` and set per-server overrides.",
+      "requiredCapability": "homelab.inventory.write",
+      "operationId": "setSecurityUpdatePolicy",
+      "http": {
+        "method": "PUT",
+        "path": "/api/v1/security-update-policy"
+      },
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "tier": {
+            "enum": [
+              "off",
+              "advisory_only",
+              "automatic_checked_fixes",
+              "inherit"
+            ],
+            "type": "string"
+          }
+        },
+        "required": [
+          "tier"
+        ],
+        "type": "object"
+      },
+      "outputSchema": {
+        "description": "The customer's security-update authorization (platform-d298i3). Tiers that grant remote action stay refused until their Terms text has a recorded legal approval.",
+        "properties": {
+          "effective": {
+            "enum": [
+              "off",
+              "advisory_only",
+              "automatic_checked_fixes"
+            ],
+            "type": "string"
+          },
+          "override": {
+            "properties": {
+              "set_at": {
+                "format": "date-time",
+                "type": "string"
+              },
+              "set_by": {
+                "type": "string"
+              },
+              "tier": {
+                "enum": [
+                  "off",
+                  "advisory_only",
+                  "automatic_checked_fixes"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "tier"
+            ],
+            "type": "object"
+          },
+          "remote_action": {
+            "properties": {
+              "admitted": {
+                "type": "boolean"
+              },
+              "reason": {
+                "enum": [
+                  "tier_unknown",
+                  "tier_not_selectable",
+                  "tier_grants_no_remote_action",
+                  "tier_not_legally_approved",
+                  "node_unknown"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "admitted"
+            ],
+            "type": "object"
+          },
+          "server_id": {
+            "description": "Empty for the tenant default.",
+            "type": "string"
+          },
+          "tenant_default": {
+            "properties": {
+              "set_at": {
+                "format": "date-time",
+                "type": "string"
+              },
+              "set_by": {
+                "type": "string"
+              },
+              "tier": {
+                "enum": [
+                  "off",
+                  "advisory_only",
+                  "automatic_checked_fixes"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "tier"
+            ],
+            "type": "object"
+          },
+          "tiers": {
+            "items": {
+              "properties": {
+                "legal_approval": {
+                  "description": "The decision row that approved the Terms tier; absent while legal review is pending.",
+                  "type": "string"
+                },
+                "remote_action": {
+                  "type": "boolean"
+                },
+                "selectable": {
+                  "type": "boolean"
+                },
+                "tier": {
+                  "enum": [
+                    "off",
+                    "advisory_only",
+                    "automatic_checked_fixes",
+                    "opt_out_cvss7",
+                    "break_glass"
+                  ],
+                  "type": "string"
+                }
+              },
+              "required": [
+                "tier",
+                "selectable",
+                "remote_action"
+              ],
+              "type": "object"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "tenant_default",
+          "effective",
+          "remote_action",
+          "tiers"
+        ],
+        "type": "object"
+      },
+      "annotations": {
+        "readOnlyHint": false,
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false
+      }
+    },
+    {
       "name": "set_server_availability",
       "title": "Confirm server availability",
       "description": "The owner says whether the machine is on all the time (`always-on`) or switched off at times (`part-time`). The statement is stored next to what the Guard observed and replaces the observed class for planning. `unknown` or `null` withdraws it. Owner only; any other caller gets 404.",
@@ -28165,6 +28856,170 @@
           "active",
           "controls",
           "allowed_controls"
+        ],
+        "type": "object"
+      },
+      "annotations": {
+        "readOnlyHint": false,
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false
+      }
+    },
+    {
+      "name": "set_server_security_update_policy",
+      "title": "Set a server's security-update authorization",
+      "description": "Stores the server's override tier for the owner of the worker and records the change with its actor in the audit log; `inherit` removes the override so the server follows the tenant default. Reversible. Storing a tier starts no action on the server.",
+      "requiredCapability": "homelab.inventory.write",
+      "operationId": "setServerSecurityUpdatePolicy",
+      "http": {
+        "method": "PUT",
+        "path": "/api/v1/workers/{id}/security-update-policy"
+      },
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "description": "Resource ID",
+            "type": "string"
+          },
+          "tier": {
+            "enum": [
+              "off",
+              "advisory_only",
+              "automatic_checked_fixes",
+              "inherit"
+            ],
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "tier"
+        ],
+        "type": "object"
+      },
+      "outputSchema": {
+        "description": "The customer's security-update authorization (platform-d298i3). Tiers that grant remote action stay refused until their Terms text has a recorded legal approval.",
+        "properties": {
+          "effective": {
+            "enum": [
+              "off",
+              "advisory_only",
+              "automatic_checked_fixes"
+            ],
+            "type": "string"
+          },
+          "override": {
+            "properties": {
+              "set_at": {
+                "format": "date-time",
+                "type": "string"
+              },
+              "set_by": {
+                "type": "string"
+              },
+              "tier": {
+                "enum": [
+                  "off",
+                  "advisory_only",
+                  "automatic_checked_fixes"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "tier"
+            ],
+            "type": "object"
+          },
+          "remote_action": {
+            "properties": {
+              "admitted": {
+                "type": "boolean"
+              },
+              "reason": {
+                "enum": [
+                  "tier_unknown",
+                  "tier_not_selectable",
+                  "tier_grants_no_remote_action",
+                  "tier_not_legally_approved",
+                  "node_unknown"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "admitted"
+            ],
+            "type": "object"
+          },
+          "server_id": {
+            "description": "Empty for the tenant default.",
+            "type": "string"
+          },
+          "tenant_default": {
+            "properties": {
+              "set_at": {
+                "format": "date-time",
+                "type": "string"
+              },
+              "set_by": {
+                "type": "string"
+              },
+              "tier": {
+                "enum": [
+                  "off",
+                  "advisory_only",
+                  "automatic_checked_fixes"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "tier"
+            ],
+            "type": "object"
+          },
+          "tiers": {
+            "items": {
+              "properties": {
+                "legal_approval": {
+                  "description": "The decision row that approved the Terms tier; absent while legal review is pending.",
+                  "type": "string"
+                },
+                "remote_action": {
+                  "type": "boolean"
+                },
+                "selectable": {
+                  "type": "boolean"
+                },
+                "tier": {
+                  "enum": [
+                    "off",
+                    "advisory_only",
+                    "automatic_checked_fixes",
+                    "opt_out_cvss7",
+                    "break_glass"
+                  ],
+                  "type": "string"
+                }
+              },
+              "required": [
+                "tier",
+                "selectable",
+                "remote_action"
+              ],
+              "type": "object"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "tenant_default",
+          "effective",
+          "remote_action",
+          "tiers"
         ],
         "type": "object"
       },

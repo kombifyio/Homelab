@@ -106,11 +106,28 @@ type Service struct {
 
 	guardMu   sync.Mutex
 	guardSeen map[string]guardSeen
+
+	abuseStripes [abuseCursorStripes]sync.Mutex
+	abuseMu      sync.Mutex
+	abuseSeen    map[string]abuseCursor
 }
 
 type guardSeen struct {
 	digest string
 	at     time.Time
+}
+
+const (
+	abuseCursorStripes    = 64
+	maxAbusePriorEpochs   = 8
+	maxAbuseCursorEntries = 50_000
+)
+
+type abuseCursor struct {
+	epoch       string
+	sequence    int64
+	observedAt  time.Time
+	priorEpochs []string
 }
 
 // guardRewriteEvery is how often an unchanged Guard observation is rewritten;
@@ -137,7 +154,7 @@ func NewService(cfg ServiceConfig) (*Service, error) {
 	ctx, stop := context.WithCancel(base)
 	return &Service{
 		store: cfg.Store, policy: cfg.Policy.Normalize(), dispatcher: cfg.Dispatcher, localRelease: cfg.LocalRelease, log: logger.With("component", "guard-posture"),
-		now: cfg.Now, background: ctx, stop: stop, guardSeen: map[string]guardSeen{},
+		now: cfg.Now, background: ctx, stop: stop, guardSeen: map[string]guardSeen{}, abuseSeen: map[string]abuseCursor{},
 	}, nil
 }
 
@@ -178,9 +195,55 @@ func (s *Service) Ingest(ctx context.Context, identity Identity, displayName str
 		return s.directive(posture), nil
 	}
 
+	if report.Abuse != nil && !identity.ManagedVPS {
+		// §6.1 abuse guardrails apply strictly to Kombify-managed VPS hosts;
+		// ignore abuse payloads from self-hosted homelabs without alerting.
+		report.Abuse = nil
+		if report.Security == nil && report.Backup == nil && report.Power == nil {
+			posture, getErr := s.store.Get(ctx, identity.TenantID, identity.WorkerID)
+			if getErr != nil && !errors.Is(getErr, ErrNotFound) {
+				return Directive{}, getErr
+			}
+			return s.directive(posture), nil
+		}
+	}
+
+	var unlockAbuse func()
+	if report.Abuse != nil {
+		abuseKey := abuseCursorKey(identity)
+		stripe := &s.abuseStripes[abuseStripeIndex(abuseKey)]
+		stripe.Lock()
+		unlockAbuse = func() {
+			if stripe != nil {
+				stripe.Unlock()
+				stripe = nil
+			}
+		}
+		defer unlockAbuse()
+
+		s.abuseMu.Lock()
+		replayed := s.isAbuseReplayLocked(abuseKey, report.Abuse)
+		s.abuseMu.Unlock()
+		if replayed {
+			if report.Security == nil && report.Backup == nil && report.Power == nil {
+				unlockAbuse()
+				posture, getErr := s.store.Get(ctx, identity.TenantID, identity.WorkerID)
+				if getErr != nil && !errors.Is(getErr, ErrNotFound) {
+					return Directive{}, getErr
+				}
+				return s.directive(posture), nil
+			}
+			report.Abuse = nil
+		}
+	}
+
 	write := ReportWrite{Identity: identity, DisplayName: displayName, Report: report, Now: now}
 	if report.Power != nil {
 		write.Power = report.Power
+	}
+	if report.Abuse != nil {
+		write.Abuse = report.Abuse
+		write.Reconciliations = append(write.Reconciliations, AbuseReconciliation(report.Abuse))
 	}
 	if report.Security != nil {
 		record, evidence := s.securityRecord(report.Security, now)
@@ -206,6 +269,15 @@ func (s *Service) Ingest(ctx context.Context, identity Identity, displayName str
 	applied, err := s.store.ApplyReport(ctx, write)
 	if err != nil {
 		return Directive{}, err
+	}
+	if applied && write.Abuse != nil {
+		abuseKey := abuseCursorKey(identity)
+		s.abuseMu.Lock()
+		s.advanceAbuseCursorLocked(abuseKey, write.Abuse)
+		s.abuseMu.Unlock()
+	}
+	if unlockAbuse != nil {
+		unlockAbuse()
 	}
 	posture, getErr := s.store.Get(ctx, identity.TenantID, identity.WorkerID)
 	if getErr != nil && !errors.Is(getErr, ErrNotFound) {
@@ -309,6 +381,106 @@ func boolByte(v bool) string {
 		return "1"
 	}
 	return "0"
+}
+
+func abuseCursorKey(identity Identity) string {
+	return identity.TenantID + "\x00" + identity.WorkerID
+}
+
+func abuseStripeIndex(key string) int {
+	var h uint32 = 2166136261
+	for i := 0; i < len(key); i++ {
+		h ^= uint32(key[i])
+		h *= 16777619
+	}
+	return int(h % abuseCursorStripes)
+}
+
+func hasPriorEpoch(prior []string, epoch string) bool {
+	for _, existing := range prior {
+		if existing == epoch {
+			return true
+		}
+	}
+	return false
+}
+
+func appendPriorEpoch(prior []string, epoch string) []string {
+	if epoch == "" || hasPriorEpoch(prior, epoch) {
+		return prior
+	}
+	next := append(append([]string(nil), prior...), epoch)
+	if len(next) > maxAbusePriorEpochs {
+		next = next[len(next)-maxAbusePriorEpochs:]
+	}
+	return next
+}
+
+// isAbuseReplayLocked reports whether abuse is a duplicate, out-of-order
+// sequence within the current epoch, or belongs to a superseded/older epoch.
+// Caller must hold s.abuseMu.
+func (s *Service) isAbuseReplayLocked(key string, abuse *AbuseReport) bool {
+	if abuse == nil {
+		return false
+	}
+	seen, ok := s.abuseSeen[key]
+	if !ok {
+		return false
+	}
+	if seen.epoch == abuse.SourceEpoch {
+		return abuse.Sequence <= seen.sequence
+	}
+	if hasPriorEpoch(seen.priorEpochs, abuse.SourceEpoch) {
+		return true
+	}
+	if !seen.observedAt.IsZero() && abuse.ObservedAt.Before(seen.observedAt) {
+		return true
+	}
+	return false
+}
+
+// advanceAbuseCursorLocked monotonically advances the worker's abuse cursor.
+// Within the same epoch sequence strictly increases; a newer epoch replaces an
+// older epoch while remembering the superseded epoch so delayed messages from
+// it cannot move the cursor backwards. Caller must hold s.abuseMu.
+func (s *Service) advanceAbuseCursorLocked(key string, abuse *AbuseReport) {
+	if abuse == nil {
+		return
+	}
+	if seen, ok := s.abuseSeen[key]; ok {
+		if seen.epoch == abuse.SourceEpoch {
+			if abuse.Sequence <= seen.sequence {
+				return
+			}
+			seen.sequence = abuse.Sequence
+			if abuse.ObservedAt.After(seen.observedAt) {
+				seen.observedAt = abuse.ObservedAt
+			}
+			s.abuseSeen[key] = seen
+			return
+		}
+		if hasPriorEpoch(seen.priorEpochs, abuse.SourceEpoch) {
+			return
+		}
+		if !seen.observedAt.IsZero() && abuse.ObservedAt.Before(seen.observedAt) {
+			return
+		}
+		s.abuseSeen[key] = abuseCursor{
+			epoch:       abuse.SourceEpoch,
+			sequence:    abuse.Sequence,
+			observedAt:  abuse.ObservedAt,
+			priorEpochs: appendPriorEpoch(seen.priorEpochs, seen.epoch),
+		}
+		return
+	}
+	if len(s.abuseSeen) >= maxAbuseCursorEntries {
+		s.abuseSeen = map[string]abuseCursor{}
+	}
+	s.abuseSeen[key] = abuseCursor{
+		epoch:      abuse.SourceEpoch,
+		sequence:   abuse.Sequence,
+		observedAt: abuse.ObservedAt,
+	}
 }
 
 // RequestVerify asks the Guard for a fresh observation; the Guard learns of it

@@ -848,6 +848,96 @@ paths:
         "403": {description: Caller, scope, or ownerSubjectId denied}
         "404": {description: Support replacement record not found}
         "503": {description: Support replacement controller unavailable}
+
+  /api/v1/internal/managed-runtime/panic-stop:
+    post:
+      operationId: panicStopInternalManagedRuntime
+      tags: [ManagedRuntime]
+      summary: Operator panic stop of one managed server or of every managed server of one account
+      description: >-
+        Caller homelab-operations only, Ed25519 service token bound to this request,
+        scope homelab:managed-runtime-panic-stop. The body names tenantId, a reason and
+        exactly one of leaseId (server) or ownerSubjectId (account). For each server the
+        runtime first records a durable hold (the owner can no longer start it), then
+        quarantines the node's new outbound connections while keeping the management
+        channel, then stops the server in place. The call is idempotent: a repeat keeps
+        the first hold and its 30-day evidence retention and resumes unfinished steps.
+        Every step is journaled with the operator identity.
+      responses:
+        "200": {description: "ok true; every server is held, quarantined and its stop admitted"}
+        "207": {description: "ok false; at least one server is only partly handled (result.servers[].error names the first failed step: node_unreachable, quarantine_failed, record_update_failed, stop_not_admitted, stop_failed, hold_unreadable, hold_not_recorded, audit_unavailable); the hold stands wherever it was recorded and a repeat call resumes"}
+        "400": {description: Invalid request, unknown lease, or an account with no active managed server}
+        "401": {description: Missing or invalid service token}
+        "403": {description: Caller or scope not admitted}
+        "503": {description: "Panic stop is not composed on this installation (no execution channel custody in this process, no power controller or no operation journal); nothing changed. reason_code names the refusal"}
+
+  /api/v1/internal/managed-runtime/panic-stop/release:
+    post:
+      operationId: releaseInternalManagedRuntimePanicStop
+      tags: [ManagedRuntime]
+      summary: Release the operator hold of one managed server
+      description: >-
+        Caller homelab-operations only, scope homelab:managed-runtime-panic-release. Releases
+        the hold so the owner may start the server and removes the node's outbound quarantine
+        when the node is reachable. A stopped node keeps its rules (node_rules_removed false)
+        until the release is repeated after the start. Releasing a server without a hold is a no-op.
+        The release request is journaled before anything changes; a node that is reachable but fails
+        to remove its rules, or a hold that cannot be updated, leaves the hold in force (503) and a
+        repeated release converges.
+      responses:
+        "200": {description: Hold released; result.node_rules_removed tells whether the node rules are gone}
+        "400": {description: Invalid request or unknown lease}
+        "401": {description: Missing or invalid service token}
+        "403": {description: Caller or scope not admitted}
+        "503": {description: "Hold not released; reason_code is panic_stop_unavailable, audit_unavailable (journal refused the request, nothing changed), hold_unreadable, node_rules_not_removed (reachable node failed to remove its rules) or hold_not_updated (repeat the release)"}
+
+  /api/v1/internal/managed-runtime/billing-suspension:
+    post:
+      operationId: suspendInternalManagedRuntimeForBilling
+      tags: [ManagedRuntime]
+      summary: Suspend the managed servers of one account (or one server) for a billing reason
+      description: >-
+        Caller cloud (billing) or homelab-operations (staff), Ed25519 service token bound to
+        this request, scope homelab:managed-runtime-billing-suspend. The body names tenantId,
+        reason (payment_failed when dunning ended, chargeback_dispute for an open or lost
+        dispute, contract_ended for any other contract end), optional endedAt (RFC 3339; the
+        contract end from Stripe's own clock, default now, at most 10 minutes ahead), an optional
+        opaque reference (Stripe subscription or dispute id) and exactly one of leaseId (server)
+        or ownerSubjectId (account). For each active managed server the runtime journals the
+        request strictly, records a durable billing hold on the canonical server (the owner can
+        no longer start or recreate it) with export_window_ends_at = endedAt + 30 days (terms
+        17.2), then stops the server in place. Nothing is deleted: the server, its disk and its
+        backups stay for the window. A repeat keeps the first suspension and never shortens the
+        window; a repeat without endedAt keeps the recorded window, and only a later explicit
+        contract end extends it. An account without managed servers is handled (empty servers).
+      responses:
+        "200": {description: "ok true; every server is held and its stop admitted"}
+        "207": {description: "ok false; at least one server is only partly handled (result.servers[].error names the first failed step: audit_unavailable, hold_unreadable, hold_not_recorded, stop_not_admitted, stop_failed); the hold stands wherever it was recorded and a repeat call resumes"}
+        "400": {description: "Invalid request: unknown reason, endedAt unparseable, zero, before 2020-01-01 or in the future, missing or ambiguous scope, unknown or inactive lease"}
+        "401": {description: Missing or invalid service token}
+        "403": {description: Caller or scope not admitted}
+        "503": {description: "Billing suspension is not composed on this installation (no canonical server store, power controller or operation journal); nothing changed. reason_code names the refusal"}
+
+  /api/v1/internal/managed-runtime/billing-suspension/reinstate:
+    post:
+      operationId: reinstateInternalManagedRuntimeBilling
+      tags: [ManagedRuntime]
+      summary: Lift the billing hold of one server or one account
+      description: >-
+        Caller cloud or homelab-operations, scope homelab:managed-runtime-billing-reinstate.
+        Used when a dispute is won or a payment settles. The body names tenantId, an optional
+        reference and exactly one of leaseId or ownerSubjectId. Each request is journaled strictly
+        before the hold changes; the hold is lifted so the owner may start the server again. The
+        server is not started. Reinstating a server without a hold is a no-op. An account scope
+        also covers the account's archived servers that still hold; a customer-substrate lease
+        is never a target.
+      responses:
+        "200": {description: "ok true; every targeted hold is lifted (result.servers[].hold false)"}
+        "207": {description: "ok false; at least one hold stands (result.servers[].error: audit_unavailable, hold_unreadable, hold_not_updated); repeat the call"}
+        "400": {description: Invalid request or unknown lease}
+        "401": {description: Missing or invalid service token}
+        "403": {description: Caller or scope not admitted}
+        "503": {description: "Billing suspension is not composed on this installation; nothing changed"}
 components:
   securitySchemes:
     servicecallAuth:

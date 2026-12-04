@@ -3492,6 +3492,112 @@ paths:
         "401": {$ref: "#/components/responses/Unauthorized"}
         "404": {$ref: "#/components/responses/NotFound"}
         "503": {$ref: "#/components/responses/ServiceUnavailable"}
+  /api/v1/security-update-policy:
+    get:
+      operationId: getSecurityUpdatePolicy
+      tags: [Workers]
+      summary: Read the organisation's security-update authorization
+      description: >-
+        The tenant default of which security updates kombify may apply on the customer's behalf (platform-d298i3), with the tier catalogue and the remote-action guard's verdict. The tiers: `off` (default; also what a missing or unreadable policy means: kombify takes no security-update action on the customer's behalf), `advisory_only` (the checked fix is offered with one click) and `automatic_checked_fixes` (checked fixes in the maintenance window, §4.5 Automatic). `opt_out_cvss7` and `break_glass` are modelled but not offered and cannot be stored. The policy is staged: storing a tier starts nothing, and the remote-action guard refuses every tier until its Terms text has a recorded legal approval (`remote_action`). Advisories are shown and notified in every tier.
+      responses:
+        "200":
+          description: The tenant default and the tier catalogue
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data: {$ref: "#/components/schemas/SecurityUpdatePolicy"}
+                  meta: {$ref: "#/components/schemas/ResponseMeta"}
+        "401": {$ref: "#/components/responses/Unauthorized"}
+        "403": {$ref: "#/components/responses/Forbidden"}
+        "503": {$ref: "#/components/responses/ServiceUnavailable"}
+    put:
+      operationId: setSecurityUpdatePolicy
+      tags: [Workers]
+      summary: Set the organisation's security-update authorization
+      description: >-
+        Stores the tenant default tier and records the change with its actor in the audit log; `inherit` resets it to `off`. Reversible. Storing a tier starts no action on any server. Only the instance owner (self-hosted) or a caller who owns every server of the organisation (hosted) may change it; others get 403 `security_update_policy_tenant_authority_required` and set per-server overrides.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [tier]
+              properties:
+                tier: {type: string, enum: ["off", advisory_only, automatic_checked_fixes, inherit]}
+      responses:
+        "200":
+          description: The stored policy
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data: {$ref: "#/components/schemas/SecurityUpdatePolicy"}
+                  meta: {$ref: "#/components/schemas/ResponseMeta"}
+        "400": {$ref: "#/components/responses/BadRequest"}
+        "401": {$ref: "#/components/responses/Unauthorized"}
+        "403": {$ref: "#/components/responses/Forbidden"}
+        "503": {$ref: "#/components/responses/ServiceUnavailable"}
+  /api/v1/workers/{id}/security-update-policy:
+    get:
+      operationId: getServerSecurityUpdatePolicy
+      tags: [Workers]
+      summary: Read a server's security-update authorization
+      description: >-
+        For the owner of the worker: the tenant default, the server's override, the effective tier and the remote-action guard's verdict for this server (a server without fresh evidence is `unknown` and refused with `node_unknown`). The tiers: `off` (default; also what a missing or unreadable policy means: kombify takes no security-update action on the customer's behalf), `advisory_only` (the checked fix is offered with one click) and `automatic_checked_fixes` (checked fixes in the maintenance window, §4.5 Automatic). `opt_out_cvss7` and `break_glass` are modelled but not offered and cannot be stored. The policy is staged: storing a tier starts nothing, and the remote-action guard refuses every tier until its Terms text has a recorded legal approval (`remote_action`). Advisories are shown and notified in every tier.
+      parameters:
+        - $ref: "#/components/parameters/resourceId"
+      responses:
+        "200":
+          description: The server's effective policy
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data: {$ref: "#/components/schemas/SecurityUpdatePolicy"}
+                  meta: {$ref: "#/components/schemas/ResponseMeta"}
+        "401": {$ref: "#/components/responses/Unauthorized"}
+        "403": {$ref: "#/components/responses/Forbidden"}
+        "404": {$ref: "#/components/responses/NotFound"}
+        "503": {$ref: "#/components/responses/ServiceUnavailable"}
+    put:
+      operationId: setServerSecurityUpdatePolicy
+      tags: [Workers]
+      summary: Set a server's security-update authorization
+      description: >-
+        Stores the server's override tier for the owner of the worker and records the change with its actor in the audit log; `inherit` removes the override so the server follows the tenant default. Reversible. Storing a tier starts no action on the server.
+      parameters:
+        - $ref: "#/components/parameters/resourceId"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [tier]
+              properties:
+                tier: {type: string, enum: ["off", advisory_only, automatic_checked_fixes, inherit]}
+      responses:
+        "200":
+          description: The server's effective policy
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data: {$ref: "#/components/schemas/SecurityUpdatePolicy"}
+                  meta: {$ref: "#/components/schemas/ResponseMeta"}
+        "400": {$ref: "#/components/responses/BadRequest"}
+        "401": {$ref: "#/components/responses/Unauthorized"}
+        "403": {$ref: "#/components/responses/Forbidden"}
+        "404": {$ref: "#/components/responses/NotFound"}
+        "503": {$ref: "#/components/responses/ServiceUnavailable"}
   /api/v1/workers/{id}/stackkits-update:
     get:
       operationId: getServerUpdateSetting
@@ -6194,6 +6300,60 @@ paths:
           description: Lease is not under Homelab provider-control custody
         "503":
           description: Provider-control readback authority is unavailable
+  /api/v1/monthly-runtimes/{lease_id}/export-window:
+    get:
+      operationId: getMonthlyRuntimeExportWindow
+      tags: [Monthly Runtime]
+      summary: Read the export window of a suspended or ended managed runtime
+      description: >
+        Owner-scoped. When the subscription behind a managed server ends or its payment is disputed, the server is stopped in place and the 30-day export window of terms 17.2 opens (state open, closed after export_window_ends_at). A server without such a hold reports state none. Needs no managed-runtime entitlement, which a suspended account has lost. Never returns archive bytes; components name where each part of the export bundle is kept.
+
+      parameters:
+        - $ref: "#/components/parameters/monthlyRuntimeLeaseId"
+      responses:
+        "200":
+          description: Export window of the lease
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/MonthlyRuntimeExportWindowEnvelope"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "503":
+          description: The billing hold could not be read (managed_runtime_billing_hold_unavailable)
+  /api/v1/monthly-runtimes/{lease_id}/export:
+    post:
+      operationId: requestMonthlyRuntimeExport
+      tags: [Monthly Runtime]
+      summary: Request the Managed-to-self-hosted export bundle inside the export window
+      description: >
+        Owner-scoped, only while the export window is open. Journals the request and records its first time on the server's billing hold, then returns the bundle manifest: the stack specification (read through the stack export route), the stopped server's disk retained at the provider and the backup snapshots in the stack's managed object store, each retained until export_window_ends_at. Bundle bytes are delivered from object storage, never through this API. Repeating the request keeps the first request time.
+
+      parameters:
+        - $ref: "#/components/parameters/monthlyRuntimeLeaseId"
+      responses:
+        "202":
+          description: Export request recorded; the manifest names the bundle parts
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/MonthlyRuntimeExportWindowEnvelope"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          description: No export window is open for this server (managed_runtime_export_window_not_open)
+        "410":
+          description: The export window has ended (managed_runtime_export_window_closed)
+        "503":
+          description: The billing hold or the operation journal is unavailable; nothing was recorded
   /api/v1/monthly-runtimes/{lease_id}/recreate:
     post:
       operationId: recreateMonthlyRuntime
@@ -10735,6 +10895,41 @@ components:
         proposal: {type: object, description: The pending StackKits release with its highlights.}
         started: {type: object, description: The update Homelab started without a click.}
         last_upgrade: {type: object, description: The outcome of the last governed upgrade.}
+    SecurityUpdatePolicy:
+      type: object
+      description: >-
+        The customer's security-update authorization (platform-d298i3). Tiers that grant remote action stay refused until their Terms text has a recorded legal approval.
+      required: [tenant_default, effective, remote_action, tiers]
+      properties:
+        server_id: {type: string, description: Empty for the tenant default.}
+        tenant_default: {$ref: "#/components/schemas/SecurityUpdatePolicyScope"}
+        override: {$ref: "#/components/schemas/SecurityUpdatePolicyScope"}
+        effective: {type: string, enum: ["off", advisory_only, automatic_checked_fixes]}
+        remote_action:
+          type: object
+          required: [admitted]
+          properties:
+            admitted: {type: boolean}
+            reason:
+              type: string
+              enum: [tier_unknown, tier_not_selectable, tier_grants_no_remote_action, tier_not_legally_approved, node_unknown]
+        tiers:
+          type: array
+          items:
+            type: object
+            required: [tier, selectable, remote_action]
+            properties:
+              tier: {type: string, enum: ["off", advisory_only, automatic_checked_fixes, opt_out_cvss7, break_glass]}
+              selectable: {type: boolean}
+              remote_action: {type: boolean}
+              legal_approval: {type: string, description: The decision row that approved the Terms tier; absent while legal review is pending.}
+    SecurityUpdatePolicyScope:
+      type: object
+      required: [tier]
+      properties:
+        tier: {type: string, enum: ["off", advisory_only, automatic_checked_fixes]}
+        set_by: {type: string}
+        set_at: {type: string, format: date-time}
     ApplicationAdvisory:
       type: object
       description: >-
@@ -11930,7 +12125,7 @@ components:
           description: Linked Paperwork credential delivery for this Guard. Delivery does not prove a successful sign-in.
           required: [state, can_enable]
           properties:
-            state: {type: string, enum: [off, pending, pending_reconcile, delivered, revoking, revoked]}
+            state: {type: string, enum: ["off", pending, pending_reconcile, delivered, revoking, revoked]}
             can_enable: {type: boolean}
         kombify_me:
           $ref: "#/components/schemas/GuardReachTarget"
@@ -13708,6 +13903,61 @@ components:
               type: string
               description: >-
                 Provider-execution reason code of an operation that failed without proving absence, for example provider.conflict when the provider datacenter also holds resources kombify did not create.
+    MonthlyRuntimeExportWindowEnvelope:
+      type: object
+      required: [data]
+      properties:
+        data:
+          $ref: "#/components/schemas/MonthlyRuntimeExportWindow"
+        meta:
+          $ref: "#/components/schemas/ResponseMeta"
+    MonthlyRuntimeExportWindow:
+      type: object
+      additionalProperties: false
+      required: [lease_id, state]
+      properties:
+        lease_id:
+          type: string
+        state:
+          type: string
+          enum: [none, open, closed]
+        reason:
+          type: string
+          enum: [payment_failed, chargeback_dispute, contract_ended]
+        ended_at:
+          type: string
+          format: date-time
+          description: Contract end (or dispute start) reported by Cloud.
+        export_window_ends_at:
+          type: string
+          format: date-time
+          description: ended_at plus 30 days (terms 17.2); a later contract end never shortens it.
+        export_requested_at:
+          type: string
+          format: date-time
+        components:
+          type: array
+          description: Bundle parts; listed only while the window is open.
+          items:
+            type: object
+            additionalProperties: false
+            required: [kind, available, delivery]
+            properties:
+              kind:
+                type: string
+                enum: [stack_spec, server_disk, backup_snapshots]
+              available:
+                type: boolean
+              delivery:
+                type: string
+                enum: [api_read, provider_retained, direct_object_storage]
+                description: Bytes never pass through this API; only the small stack specification is an API read.
+              location:
+                type: string
+                description: Owner-scoped route or opaque storage reference; never a credential or signed URL.
+              retained_until:
+                type: string
+                format: date-time
     MonthlyRuntimeRecreateRequest:
       type: object
       additionalProperties: false

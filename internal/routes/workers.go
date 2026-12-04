@@ -218,6 +218,12 @@ func RegisterWorkerRoutesWithStore(r *httpx.Router, cfg WorkerRouteConfig) {
 	// The handler bounds its body itself, so the setting stays a leaf route the
 	// generated MCP tool set_server_update_setting can invoke.
 	r.PUT("/api/v1/workers/{id}/stackkits-update/behavior", h.setStackKitsUpdateBehavior)
+	// The customer's security-update authorization (platform-d298i3). Leaf
+	// routes that bound their bodies themselves, like the update setting.
+	r.GET("/api/v1/security-update-policy", h.getTenantSecurityUpdatePolicy)
+	r.PUT("/api/v1/security-update-policy", h.setTenantSecurityUpdatePolicy)
+	r.GET("/api/v1/workers/{id}/security-update-policy", h.getServerSecurityUpdatePolicy)
+	r.PUT("/api/v1/workers/{id}/security-update-policy", h.setServerSecurityUpdatePolicy)
 	r.POST("/api/v1/workers/{id}/tenant-handoff", h.confirmTenantHandoff).BindFunc(workerBodyBound(1 << 10))
 	r.POST("/api/v1/workers/tenant-handoffs/verify", h.verifyTenantHandoff).BindFunc(h.agentSystemWork).BindFunc(workerBodyBound(4 << 10))
 	r.POST("/api/v1/workers/{id}/reach", h.workerReach).BindFunc(h.workerAgentIngress(workerReachMaxBody))

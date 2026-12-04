@@ -12,7 +12,9 @@ import {
   type PluralMessageKey,
   defaultLocale,
   getStoredLocale,
+  isLocaleLoaded,
   isMessageKey,
+  loadLocale,
   localeDirection,
   setStoredLocale,
   t,
@@ -22,18 +24,82 @@ import {
 // The app is a client-side SPA, so the stored or browser language is resolved
 // at module load: components that read `tr()` once during initialisation
 // already see the right language.
-let currentLocale = $state<Locale>(
-  typeof window !== "undefined" ? getStoredLocale() : defaultLocale,
-);
+// It names the locale whose messages are on screen: a preferred language whose
+// catalog has not arrived yet is not "current" (the page is in English), so the
+// language switcher can still pick it and trigger the fetch again.
+let currentLocale = $state<Locale>(initialLocale());
+
+function initialLocale(): Locale {
+  if (typeof window === "undefined") return defaultLocale;
+  const preferred = getStoredLocale();
+  return isLocaleLoaded(preferred) ? preferred : defaultLocale;
+}
 
 // Track initialization
 let initialized = $state(false);
 
-/** Keep <html lang> and <html dir> in step with the active locale. */
+// Bumped when a locale's messages arrive, so a `tr()` that already ran in the
+// meantime (and rendered English) is read again.
+let catalogVersion = $state(0);
+
+// The locale the person asked for last: a slower earlier request must not
+// switch the page back after a later one was applied.
+let requestedLocale: Locale | null = null;
+
+function settleLocale(locale: Locale): void {
+  catalogVersion++;
+  if (requestedLocale !== null && requestedLocale !== locale) return;
+  if (currentLocale !== locale) currentLocale = locale;
+  applyDocumentLocale(locale);
+}
+
+// Locales whose fetch failed and wait for the network to come back.
+const waitingForNetwork = new Set<Locale>();
+
+function retryWhenOnline(locale: Locale): void {
+  if (typeof window === "undefined" || waitingForNetwork.has(locale)) return;
+  waitingForNetwork.add(locale);
+  window.addEventListener(
+    "online",
+    () => {
+      waitingForNetwork.delete(locale);
+      loadLocale(locale).then(
+        () => settleLocale(locale),
+        () => retryWhenOnline(locale),
+      );
+    },
+    { once: true },
+  );
+}
+
+/**
+ * Fetch the messages of the language this device uses, before the first page
+ * renders (`hooks.client.ts` awaits it). A failed fetch is not an error: the
+ * page renders in English and the locale is read again when it is switched.
+ */
+export async function preloadActiveLocale(): Promise<void> {
+  if (typeof window === "undefined") return;
+  const locale = getStoredLocale();
+  try {
+    await loadLocale(locale);
+  } catch {
+    // English stays on screen (and in <html lang>) until a later attempt works.
+    retryWhenOnline(locale);
+    return;
+  }
+  settleLocale(locale);
+}
+
+/**
+ * Keep <html lang> and <html dir> in step with the messages actually shown: a
+ * locale whose catalog is missing renders English, which must not sit inside
+ * `lang="ar" dir="rtl"`.
+ */
 function applyDocumentLocale(locale: Locale): void {
   if (typeof document === "undefined") return;
-  document.documentElement.lang = locale;
-  document.documentElement.dir = localeDirection(locale);
+  const shown = isLocaleLoaded(locale) ? locale : defaultLocale;
+  document.documentElement.lang = shown;
+  document.documentElement.dir = localeDirection(shown);
 }
 
 /**
@@ -41,7 +107,17 @@ function applyDocumentLocale(locale: Locale): void {
  */
 export function initI18n(): void {
   if (typeof window !== "undefined" && !initialized) {
-    currentLocale = getStoredLocale();
+    const preferred = getStoredLocale();
+    if (isLocaleLoaded(preferred)) {
+      currentLocale = preferred;
+    } else if (requestedLocale === null) {
+      // The boot preload did not deliver it: try again, and settle the page
+      // (messages, <html lang>, <html dir>) once it has.
+      loadLocale(preferred).then(
+        () => settleLocale(preferred),
+        () => retryWhenOnline(preferred),
+      );
+    }
     applyDocumentLocale(currentLocale);
     initialized = true;
   }
@@ -58,16 +134,91 @@ export function getLocale(): Locale {
  * Set the current locale and persist to localStorage
  */
 export function setLocale(locale: Locale): void {
-  currentLocale = locale;
   setStoredLocale(locale);
-  applyDocumentLocale(locale);
+  requestedLocale = locale;
+  if (isLocaleLoaded(locale)) {
+    currentLocale = locale;
+    applyDocumentLocale(locale);
+    return;
+  }
+  // The page switches once the language's messages have arrived; if they
+  // cannot be fetched it switches anyway and shows English, as it does for a
+  // missing translation.
+  const apply = () => settleLocale(locale);
+  loadLocale(locale).then(apply, () => {
+    apply();
+    retryWhenOnline(locale);
+  });
 }
 
 /**
  * Translate a key using the current locale (reactive)
  */
 export function tr(key: MessageKey, params?: MessageParams): string {
+  void catalogVersion;
   return t(key, currentLocale, params);
+}
+
+// Tables and lists format many values per render: building an Intl formatter
+// costs far more than using one, so formatters are kept per locale and options.
+// The cache is a bounded LRU (a Map's insertion order); an options object that
+// does not serialise to a short key is formatted without caching. `undefined`
+// options and an empty-string key can never collide: the key is prefixed by
+// which of the two it is.
+const FORMATTER_CACHE_LIMIT = 64;
+const FORMATTER_KEY_LIMIT = 256;
+const dateTimeFormats = new Map<string, Intl.DateTimeFormat>();
+const numberFormats = new Map<string, Intl.NumberFormat>();
+const pluralRulesByLocale = new Map<Locale, Intl.PluralRules>();
+
+// Intl options are flat: sorting their own keys makes `{ a, b }` and `{ b, a }`
+// one cache entry.
+function stableStringify(options: object): string | undefined {
+  const sorted: Record<string, unknown> = {};
+  for (const name of Object.keys(options).sort()) {
+    sorted[name] = (options as Record<string, unknown>)[name];
+  }
+  return JSON.stringify(sorted);
+}
+
+function cachedFormatter<T>(
+  cache: Map<string, T>,
+  locale: Locale,
+  options: object | undefined,
+  create: () => T,
+): T {
+  let optionsKey: string | undefined;
+  try {
+    optionsKey =
+      options === undefined ? "u" : `o${stableStringify(options) ?? ""}`;
+  } catch {
+    optionsKey = undefined;
+  }
+  if (optionsKey === undefined || optionsKey.length > FORMATTER_KEY_LIMIT)
+    return create();
+  const key = `${locale}|${optionsKey}`;
+  const hit = cache.get(key);
+  if (hit !== undefined) {
+    cache.delete(key);
+    cache.set(key, hit);
+    return hit;
+  }
+  const created = create();
+  cache.set(key, created);
+  if (cache.size > FORMATTER_CACHE_LIMIT) {
+    const oldest = cache.keys().next().value;
+    if (oldest !== undefined) cache.delete(oldest);
+  }
+  return created;
+}
+
+function pluralRules(locale: Locale): Intl.PluralRules {
+  let rules = pluralRulesByLocale.get(locale);
+  if (!rules) {
+    rules = new Intl.PluralRules(locale);
+    pluralRulesByLocale.set(locale, rules);
+  }
+  return rules;
 }
 
 /**
@@ -79,11 +230,12 @@ export function trn(
   count: number,
   params: MessageParams = {},
 ): string {
-  const category = new Intl.PluralRules(currentLocale).select(count);
+  const category = pluralRules(currentLocale).select(count);
   const specific = `${key}.${category}`;
   const resolved: MessageKey = isMessageKey(specific)
     ? specific
     : `${key}.other`;
+  void catalogVersion;
   return t(resolved, currentLocale, { count, ...params });
 }
 
@@ -93,6 +245,7 @@ export function trn(
  * them are returned so the caller can render the elements in between.
  */
 export function trParts(key: MessageKey, params?: MessageParams): string[] {
+  void catalogVersion;
   return t(key, currentLocale, params).split("{slot}");
 }
 
@@ -104,6 +257,7 @@ export function trParts(key: MessageKey, params?: MessageParams): string[] {
 export function stateLabel(value: string | null | undefined): string {
   const raw = value || "unknown";
   const key = `state.${raw}`;
+  void catalogVersion;
   return isMessageKey(key) ? t(key, currentLocale) : raw.replace(/[-_]/g, " ");
 }
 
@@ -117,7 +271,12 @@ export function formatDateTime(
 ): string {
   const date = value instanceof Date ? value : new Date(value);
   if (Number.isNaN(date.getTime())) return String(value);
-  return new Intl.DateTimeFormat(currentLocale, options).format(date);
+  return cachedFormatter(
+    dateTimeFormats,
+    currentLocale,
+    options,
+    () => new Intl.DateTimeFormat(currentLocale, options),
+  ).format(date);
 }
 
 /** Format a date in the active locale. */
@@ -130,7 +289,12 @@ export function formatNumber(
   value: number,
   options?: Intl.NumberFormatOptions,
 ): string {
-  return new Intl.NumberFormat(currentLocale, options).format(value);
+  return cachedFormatter(
+    numberFormats,
+    currentLocale,
+    options,
+    () => new Intl.NumberFormat(currentLocale, options),
+  ).format(value);
 }
 
 // Re-export types and utilities
