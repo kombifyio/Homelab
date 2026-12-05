@@ -8,7 +8,7 @@
  * app can silently repair the Auth0 SSO session without ever bouncing in a
  * loop.
  */
-import * as Sentry from "@sentry/sveltekit";
+import { withSentry } from "#lib/observability/sentry-lazy.js";
 
 export type AuthRecoveryOutcome =
   // Renewed in place; the caller's retry ran.
@@ -145,12 +145,14 @@ export function noteGatewayTokenSuccess(storage?: Storage): void {
   if (!store) return;
   if (!store.getItem(AUTO_RELOGIN_MARKER_KEY)) return;
   store.removeItem(AUTO_RELOGIN_MARKER_KEY);
-  Sentry.withScope((scope) => {
-    scope.setTag("component", "auth_handler");
-    scope.setTag("flow", "browser_reauth");
-    scope.setTag("failure_class", "gateway_token");
-    scope.setTag("recovery_rung", "auto_redirect");
-    scope.setLevel("info");
-    Sentry.captureMessage("homelab_session_auto_relogin_recovered");
+  withSentry((Sentry) => {
+    Sentry.withScope((scope) => {
+      scope.setTag("component", "auth_handler");
+      scope.setTag("flow", "browser_reauth");
+      scope.setTag("failure_class", "gateway_token");
+      scope.setTag("recovery_rung", "auto_redirect");
+      scope.setLevel("info");
+      Sentry.captureMessage("homelab_session_auto_relogin_recovered");
+    });
   });
 }

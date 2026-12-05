@@ -7,6 +7,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"io"
 	"net/http"
 	"strings"
 
@@ -173,7 +174,7 @@ func (e *Event) String(status int, data string) error {
 	e.setResponseHeaderIfEmpty(headerContentType, "text/plain; charset=utf-8")
 	e.Response.WriteHeader(status)
 	e.markResponseWritten()
-	_, err := e.Response.Write([]byte(data))
+	_, err := io.WriteString(e.Response, data)
 	return err
 }
 
@@ -182,7 +183,7 @@ func (e *Event) HTML(status int, data string) error {
 	e.setResponseHeaderIfEmpty(headerContentType, "text/html; charset=utf-8")
 	e.Response.WriteHeader(status)
 	e.markResponseWritten()
-	_, err := e.Response.Write([]byte(data))
+	_, err := io.WriteString(e.Response, data)
 	return err
 }
 
@@ -237,8 +238,8 @@ func (e *Event) SetCookie(cookie *http.Cookie) {
 // workers.go and system_accounts.go derive the IP manually today.
 func (e *Event) RealIP() string {
 	if xff := e.Request.Header.Get("X-Forwarded-For"); xff != "" {
-		parts := strings.Split(xff, ",")
-		if ip := strings.TrimSpace(parts[0]); ip != "" {
+		first, _, _ := strings.Cut(xff, ",")
+		if ip := strings.TrimSpace(first); ip != "" {
 			return ip
 		}
 	}

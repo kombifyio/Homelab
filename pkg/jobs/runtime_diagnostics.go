@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"net"
-	"os"
 	"strconv"
 	"strings"
 	"time"
@@ -273,17 +272,9 @@ func runtimeDiagnosticsSSHAuthMethods(target *RuntimeActionTarget) ([]ssh.AuthMe
 		}
 		methods = append(methods, ssh.PublicKeys(signer))
 	}
-	if len(methods) == 0 && strings.TrimSpace(target.Password) == "" && strings.TrimSpace(target.KeyPath) != "" {
-		keyBytes, err := os.ReadFile(target.KeyPath)
-		if err != nil {
-			return nil, fmt.Errorf("read SSH key for diagnostics: %w", err)
-		}
-		signer, err := ssh.ParsePrivateKey(keyBytes)
-		if err != nil {
-			return nil, fmt.Errorf("parse SSH key file for diagnostics: %w", err)
-		}
-		methods = append(methods, ssh.PublicKeys(signer))
-	}
+	// target.KeyPath is never dereferenced: a key path names a file local to
+	// the provider authority, and Homelab reading it would turn a caller-chosen
+	// path into a host file oracle (see managedRuntimeTargetHasRuntimeActionCredential).
 	if strings.TrimSpace(target.Password) != "" {
 		methods = append(methods, ssh.Password(target.Password))
 	}
@@ -327,7 +318,7 @@ func runtimeDiagnosticsTargetMap(target *RuntimeActionTarget) map[string]interfa
 		"user":         target.User,
 		"port":         target.Port,
 		"docker_host":  target.DockerHost,
-		"has_key":      firstNonEmpty(target.ClientPrivateKey, target.PrivateKey, target.KeyPath) != "",
+		"has_key":      firstNonEmpty(target.ClientPrivateKey, target.PrivateKey, target.ProviderPrivateKey) != "",
 		"has_password": target.Password != "",
 	}
 }

@@ -63,7 +63,11 @@ func scrubLogAttr(groups []string, a slog.Attr) slog.Attr {
 		return slog.String(a.Key, "[scrubbed]")
 	}
 	if a.Value.Kind() == slog.KindString {
-		return slog.String(a.Key, scrubURL(a.Value.String()))
+		s := a.Value.String()
+		if scrubbed := scrubURL(s); scrubbed != s {
+			return slog.String(a.Key, scrubbed)
+		}
+		return a
 	}
 	return a
 }

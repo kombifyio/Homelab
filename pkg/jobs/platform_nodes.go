@@ -201,13 +201,6 @@ func sshBootstrapFromMaps(primary, secondary, values map[string]interface{}, nod
 			intFromMap(values, "ssh_port"),
 			intFromMap(values, "server_remote_port"),
 		),
-		KeyPath: firstNonEmpty(
-			stringFromMap(primary, "key_path"),
-			stringFromMap(primary, "keyPath"),
-			stringFromMap(secondary, "key_path"),
-			stringFromMap(secondary, "keyPath"),
-			stringFromMap(values, "ssh_key_path"),
-		),
 		KeyPEM: firstNonEmpty(
 			stringFromMap(primary, "key_pem"),
 			stringFromMap(primary, "keyPem"),
@@ -236,12 +229,11 @@ func sshBootstrapFromMaps(primary, secondary, values map[string]interface{}, nod
 	}
 	ssh.Host = strings.TrimSpace(ssh.Host)
 	ssh.User = strings.TrimSpace(ssh.User)
-	ssh.KeyPath = strings.TrimSpace(ssh.KeyPath)
 	ssh.KeyPEM = strings.TrimSpace(ssh.KeyPEM)
 	ssh.PrivateKey = strings.TrimSpace(ssh.PrivateKey)
 	ssh.ClientPrivateKey = strings.TrimSpace(ssh.ClientPrivateKey)
 	ssh.ProxyJump = strings.TrimSpace(ssh.ProxyJump)
-	if ssh.Host == "" && firstNonEmpty(ssh.KeyPath, ssh.KeyPEM, ssh.PrivateKey, ssh.ClientPrivateKey, ssh.ProxyJump) == "" {
+	if ssh.Host == "" && firstNonEmpty(ssh.KeyPEM, ssh.PrivateKey, ssh.ClientPrivateKey, ssh.ProxyJump) == "" {
 		return nil
 	}
 	if ssh.User == "" {

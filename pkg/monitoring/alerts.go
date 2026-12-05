@@ -301,13 +301,15 @@ func (e *AlertEngine) ActiveAlerts() []AlertState {
 // returns currently firing alerts belonging strictly to tenantID.
 func (e *AlertEngine) ActiveAlertsForTenant(ctx context.Context, tenantID string) []AlertState {
 	e.HydrateTenant(ctx, tenantID)
-	all := e.ActiveAlerts()
-	scoped := make([]AlertState, 0, len(all))
-	for _, state := range all {
-		if alertStateTenantID(state) == tenantID {
-			scoped = append(scoped, state)
+	e.mu.RLock()
+	scoped := make([]AlertState, 0)
+	for _, s := range e.states {
+		if s.Active && s.FiredAt != nil && alertStateTenantID(*s) == tenantID {
+			scoped = append(scoped, cloneAlertState(*s))
 		}
 	}
+	e.mu.RUnlock()
+	sortAlertStates(scoped)
 	return scoped
 }
 
@@ -343,13 +345,32 @@ func (e *AlertEngine) AllStates() []AlertState {
 // rule states belonging strictly to tenantID.
 func (e *AlertEngine) AllStatesForTenant(ctx context.Context, tenantID string) []AlertState {
 	e.HydrateTenant(ctx, tenantID)
-	all := e.AllStates()
-	scoped := make([]AlertState, 0, len(all))
-	for _, state := range all {
-		if alertStateTenantID(state) == tenantID {
-			scoped = append(scoped, state)
+	e.mu.RLock()
+	scoped := make([]AlertState, 0, len(e.rules))
+	seenRules := make(map[string]bool, len(e.rules))
+	for _, s := range e.states {
+		seenRules[s.Rule.Name] = true
+		if alertStateTenantID(*s) == tenantID {
+			scoped = append(scoped, cloneAlertState(*s))
 		}
 	}
+	for _, rule := range e.rules {
+		if !seenRules[rule.Name] {
+			ruleTenant := firstLabelValue(rule.Labels, "tenant_id", "organization_id")
+			if ruleTenant != tenantID {
+				continue
+			}
+			serverID := firstLabelValue(rule.Labels, "server_id", "runtime_server_id", "agent_id", "worker_id", "node_id", "hostname", "host", "instance")
+			scoped = append(scoped, AlertState{
+				TenantID: ruleTenant,
+				ServerID: serverID,
+				Rule:     cloneAlertRule(rule),
+				Labels:   cloneLabels(rule.Labels),
+			})
+		}
+	}
+	e.mu.RUnlock()
+	sortAlertStates(scoped)
 	return scoped
 }
 

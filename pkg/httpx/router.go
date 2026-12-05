@@ -3,7 +3,13 @@ package httpx
 import (
 	"net/http"
 	"strings"
+	"sync"
 )
+
+type leafRouteKey struct {
+	method string
+	shape  string
+}
 
 // Route is a single registered route. BindFunc attaches route-scoped
 // middleware that runs after the inherited group/router middleware and before
@@ -12,8 +18,10 @@ import (
 type Route struct {
 	method      string
 	path        string
+	shape       string
 	handler     HandlerFunc
 	middlewares []MiddlewareFunc
+	router      *Router
 	// global is how many leading middlewares came from the router's root
 	// group (the process-wide chain bound with Router.BindFunc).
 	global int
@@ -22,6 +30,9 @@ type Route struct {
 // BindFunc attaches route-scoped middleware and returns the Route for chaining.
 func (r *Route) BindFunc(mw ...MiddlewareFunc) *Route {
 	r.middlewares = append(r.middlewares, mw...)
+	if r.router != nil {
+		r.router.invalidateMux()
+	}
 	return r
 }
 
@@ -69,20 +80,34 @@ func (g *RouterGroup) Group(prefix string) *RouterGroup {
 // chaining. Mirrors router.RouterGroup[T].BindFunc.
 func (g *RouterGroup) BindFunc(mw ...MiddlewareFunc) *RouterGroup {
 	g.middlewares = append(g.middlewares, mw...)
+	if g.router != nil {
+		g.router.invalidateMux()
+	}
 	return g
 }
 
 // Route registers a handler for an explicit method+path. Lower-level entry
 // point used by the GET/POST/... helpers. Mirrors router.RouterGroup[T].Route.
 func (g *RouterGroup) Route(method, path string, handler HandlerFunc) *Route {
+	fullPath := joinPath(g.prefix, path)
 	rt := &Route{
 		method:      strings.ToUpper(method),
-		path:        joinPath(g.prefix, path),
+		path:        fullPath,
+		shape:       pathShape(fullPath),
 		handler:     handler,
 		middlewares: append([]MiddlewareFunc(nil), g.middlewares...),
+		router:      g.router,
 		global:      g.globalCount(),
 	}
 	g.router.routes = append(g.router.routes, rt)
+	if g.router.leafByKey == nil {
+		g.router.leafByKey = make(map[leafRouteKey]*Route)
+	}
+	key := leafRouteKey{method: rt.method, shape: rt.shape}
+	if _, exists := g.router.leafByKey[key]; !exists {
+		g.router.leafByKey[key] = rt
+	}
+	g.router.invalidateMux()
 	return rt
 }
 
@@ -137,29 +162,50 @@ func (g *RouterGroup) Any(path string, handler HandlerFunc) *Route {
 type Router struct {
 	*RouterGroup
 
-	routes []*Route
+	routes    []*Route
+	leafByKey map[leafRouteKey]*Route
 	// notFound is invoked when no route matches. Defaults to a standardized
 	// 404 envelope.
 	notFound HandlerFunc
 	// methodNotAllowed is invoked when the path matches but the method does
 	// not. Defaults to a standardized 405 envelope.
 	methodNotAllowed HandlerFunc
+
+	muxMu         sync.RWMutex
+	muxVersion    uint64
+	cachedVersion uint64
+	cachedMux     *http.ServeMux
 }
 
 // NewRouter creates an empty Router with a root group.
 func NewRouter() *Router {
-	r := &Router{}
+	r := &Router{
+		leafByKey: make(map[leafRouteKey]*Route),
+	}
 	r.RouterGroup = &RouterGroup{router: r}
 	r.notFound = defaultNotFound
 	r.methodNotAllowed = defaultMethodNotAllowed
 	return r
 }
 
+func (r *Router) invalidateMux() {
+	r.muxMu.Lock()
+	r.muxVersion++
+	r.cachedMux = nil
+	r.muxMu.Unlock()
+}
+
 // SetNotFound overrides the no-route-matched handler.
-func (r *Router) SetNotFound(h HandlerFunc) { r.notFound = h }
+func (r *Router) SetNotFound(h HandlerFunc) {
+	r.notFound = h
+	r.invalidateMux()
+}
 
 // SetMethodNotAllowed overrides the wrong-method handler.
-func (r *Router) SetMethodNotAllowed(h HandlerFunc) { r.methodNotAllowed = h }
+func (r *Router) SetMethodNotAllowed(h HandlerFunc) {
+	r.methodNotAllowed = h
+	r.invalidateMux()
+}
 
 // BuildMux assembles a *http.ServeMux from the registered routes.
 //
@@ -252,7 +298,22 @@ func (r *Router) dispatch(w http.ResponseWriter, req *http.Request, chain []Midd
 
 // ServeHTTP lets a Router be used directly as an http.Handler.
 func (r *Router) ServeHTTP(w http.ResponseWriter, req *http.Request) {
-	r.BuildMux().ServeHTTP(w, req)
+	r.muxMu.RLock()
+	mux := r.cachedMux
+	version := r.muxVersion
+	cachedVer := r.cachedVersion
+	r.muxMu.RUnlock()
+	if mux == nil || cachedVer != version {
+		built := r.BuildMux()
+		r.muxMu.Lock()
+		if r.muxVersion == version {
+			r.cachedMux = built
+			r.cachedVersion = version
+		}
+		mux = built
+		r.muxMu.Unlock()
+	}
+	mux.ServeHTTP(w, req)
 }
 
 // joinPath concatenates URL path segments, collapsing duplicate slashes and
@@ -290,31 +351,47 @@ func ensureLeadingSlash(p string) string {
 func (r *Router) LeafHandler(method, template string) (HandlerFunc, string, bool) {
 	method = strings.ToUpper(strings.TrimSpace(method))
 	want := pathShape(template)
-	for _, rt := range r.routes {
-		if rt.method == method && pathShape(rt.path) == want {
-			// Route- or group-bound middleware may carry authorization that a
-			// bare handler call would skip, so such routes are never exposed
-			// as leaf handlers (fail closed). The root group's chain every
-			// route inherits is not one of them.
-			if len(rt.middlewares) > rt.global {
-				return nil, "", false
-			}
-			return rt.handler, rt.path, true
-		}
+	rt, ok := r.leafByKey[leafRouteKey{method: method, shape: want}]
+	if !ok {
+		return nil, "", false
 	}
-	return nil, "", false
+	// Route- or group-bound middleware may carry authorization that a
+	// bare handler call would skip, so such routes are never exposed
+	// as leaf handlers (fail closed). The root group's chain every
+	// route inherits is not one of them.
+	if len(rt.middlewares) > rt.global {
+		return nil, "", false
+	}
+	return rt.handler, rt.path, true
 }
 
 // pathShape replaces every wildcard segment with "{}" so templates compare by
 // structure rather than wildcard names.
 func pathShape(p string) string {
-	segments := strings.Split(p, "/")
-	for i, segment := range segments {
-		if strings.HasPrefix(segment, "{") && strings.HasSuffix(segment, "}") {
-			segments[i] = "{}"
-		}
+	if strings.IndexByte(p, '{') < 0 {
+		return p
 	}
-	return strings.Join(segments, "/")
+	var b strings.Builder
+	b.Grow(len(p))
+	rest := p
+	first := true
+	for {
+		segment, next, hasSlash := strings.Cut(rest, "/")
+		if !first {
+			b.WriteByte('/')
+		}
+		first = false
+		if len(segment) >= 2 && segment[0] == '{' && segment[len(segment)-1] == '}' {
+			b.WriteString("{}")
+		} else {
+			b.WriteString(segment)
+		}
+		if !hasSlash {
+			break
+		}
+		rest = next
+	}
+	return b.String()
 }
 
 // Invoke runs one leaf handler without any middleware and renders a returned

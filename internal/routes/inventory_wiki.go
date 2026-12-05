@@ -256,33 +256,53 @@ func (a *inventoryApplication) wikiServers(ctx context.Context, readScope contro
 }
 
 func (a *inventoryApplication) wikiServices(ctx context.Context, readScope controlplane.InventoryReadScope, servers []wikisource.Server) ([]wikisource.Service, error) {
-	document := make([]wikisource.Service, 0, len(servers)*2)
+	if len(servers) == 0 {
+		return make([]wikisource.Service, 0), nil
+	}
+	serverSet := make(map[string]struct{}, len(servers))
 	for _, server := range servers {
-		serverScope, err := readScope.RestrictToServer(server.ID)
-		if err != nil {
+		if _, err := readScope.RestrictToServer(server.ID); err != nil {
 			continue
 		}
-		var topology []wikiServiceTopology
-		page := controlplane.InventoryPageRequest{Limit: controlplane.MaxInventoryPageSize}
-		for {
-			result, err := a.read.ListInventoryServices(ctx, serverScope, server.ID, page)
-			if err != nil {
-				return nil, inventoryStoreError(err)
-			}
-			for _, service := range result.Services {
-				if strings.TrimSpace(service.ServerID) != server.ID {
-					continue
-				}
-				if projected := projectWikiService(service, server.ID); projected.service.Name != "" {
-					topology = append(topology, projected)
-				}
-			}
-			if result.Next == nil || result.Next.IsZero() {
-				break
-			}
-			page.After, page.Watermark = *result.Next, result.Watermark
+		serverSet[server.ID] = struct{}{}
+	}
+	if len(serverSet) == 0 {
+		return make([]wikisource.Service, 0), nil
+	}
+	byServer := make(map[string][]wikiServiceTopology, len(serverSet))
+	page := controlplane.InventoryPageRequest{Limit: controlplane.MaxInventoryPageSize}
+	// document() requires an owner read scope, which permits a single tenant-wide
+	// ListInventoryServices scan (serverID="") instead of N per-server queries.
+	for {
+		result, err := a.read.ListInventoryServices(ctx, readScope, "", page)
+		if err != nil {
+			return nil, inventoryStoreError(err)
 		}
-		document = appendWikiServiceTopology(document, topology)
+		for _, pendingID := range result.ProjectionPendingServerIDs {
+			if _, wanted := serverSet[strings.TrimSpace(pendingID)]; wanted {
+				return nil, inventoryStoreError(controlplane.ErrInventoryProjectionPending)
+			}
+		}
+		for _, service := range result.Services {
+			sid := strings.TrimSpace(service.ServerID)
+			if _, wanted := serverSet[sid]; !wanted {
+				continue
+			}
+			if projected := projectWikiService(service, sid); projected.service.Name != "" {
+				byServer[sid] = append(byServer[sid], projected)
+			}
+		}
+		if result.Next == nil || result.Next.IsZero() {
+			break
+		}
+		page.After, page.Watermark = *result.Next, result.Watermark
+	}
+	document := make([]wikisource.Service, 0, len(servers)*2)
+	for _, server := range servers {
+		if _, wanted := serverSet[server.ID]; !wanted {
+			continue
+		}
+		document = appendWikiServiceTopology(document, byServer[server.ID])
 	}
 	return document, nil
 }

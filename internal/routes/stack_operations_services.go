@@ -28,37 +28,52 @@ type stackOperationService struct {
 }
 
 func (h stackOperationsRouteHandlers) operationServicesFromStore(ctx context.Context, tenantID string, stack *controlplane.Stack, servers []stackOperationServer) []stackOperationService {
+	return h.operationServicesFromStoreWithReads(ctx, tenantID, stack, servers, nil)
+}
+
+func (h stackOperationsRouteHandlers) operationServicesFromStoreWithReads(ctx context.Context, tenantID string, stack *controlplane.Stack, servers []stackOperationServer, reads *stackOperationReads) []stackOperationService {
 	if stack == nil {
 		return []stackOperationService{}
 	}
-	services := h.operationServicesFromRuntimeRegistry(ctx, tenantID, stack.ID, servers)
+	services := h.operationServicesFromRuntimeRegistryWithReads(ctx, tenantID, stack.ID, servers, reads)
 	if len(services) == 0 {
-		services, _ = h.operationServicesFromRegistry(ctx, tenantID, stack.ID, servers)
+		services, _ = h.operationServicesFromRegistryWithReads(ctx, tenantID, stack.ID, servers, reads)
 	}
 	if len(services) == 0 {
 		services = operationServicesFromRuntimeSummary(stack, servers)
 	}
 	if len(services) == 0 {
-		outputs := stackKitOutputsFromLatestDeployJob(ctx, h.jobStore, tenantID, stack.ID)
+		var outputs map[string]any
+		if reads != nil && reads.tenantID == tenantID {
+			outputs = stackKitOutputsFromJobs(reads.jobs(ctx, h, stack.ID))
+		} else {
+			outputs = stackKitOutputsFromLatestDeployJob(ctx, h.jobStore, tenantID, stack.ID)
+		}
 		services = operationServicesFromStackKitOutputs(outputs, servers)
 	}
 	return dedupeServices(services)
 }
 
-func (h stackOperationsRouteHandlers) operationServicesFromRuntimeRegistry(ctx context.Context, tenantID, stackID string, servers []stackOperationServer) []stackOperationService {
+func (h stackOperationsRouteHandlers) operationServicesFromRuntimeRegistryWithReads(ctx context.Context, tenantID, stackID string, servers []stackOperationServer, reads *stackOperationReads) []stackOperationService {
 	if h.serviceStore == nil {
 		return nil
 	}
-	rows, err := h.serviceStore.ListServiceRuntimes(ctx, tenantID, stackID, "")
+	rows, err := reads.listServiceRuntimes(ctx, h, tenantID, stackID)
 	if err != nil || len(rows) == 0 {
 		return nil
 	}
 	serverRows := map[string]*controlplane.ServerRuntime{}
 	if h.serverStore != nil {
-		if runtimes, listErr := h.serverStore.ListServerRuntimesByTenant(ctx, tenantID, stackID); listErr == nil {
+		if runtimes, listErr := reads.listServerRuntimes(ctx, h, tenantID, stackID); listErr == nil {
 			for i := range runtimes {
 				serverRows[runtimes[i].ID] = &runtimes[i]
 			}
+		}
+	}
+	serverNames := make(map[string]string, len(servers))
+	for _, server := range servers {
+		if _, exists := serverNames[server.ID]; !exists {
+			serverNames[server.ID] = firstNonEmptyString(server.Hostname, server.ID)
 		}
 	}
 	projector := serviceRuntimeHandlers{now: func() time.Time { return time.Now().UTC() }}
@@ -66,11 +81,8 @@ func (h stackOperationsRouteHandlers) operationServicesFromRuntimeRegistry(ctx c
 	for _, row := range rows {
 		projected := projector.response(row, serverRows[row.ServerID])
 		targetName := row.ServerID
-		for _, server := range servers {
-			if server.ID == row.ServerID {
-				targetName = firstNonEmptyString(server.Hostname, server.ID)
-				break
-			}
+		if name, ok := serverNames[row.ServerID]; ok {
+			targetName = name
 		}
 		result = append(result, stackOperationService{
 			ID: row.ID, Name: normalizeServiceKey(row.ServiceKey), DisplayName: row.Name,
@@ -88,18 +100,22 @@ func (h stackOperationsRouteHandlers) operationServicesFromRuntimeRegistry(ctx c
 // legacy projections. Source precedence, sorting, deduplication and fallback
 // remain caller-specific because their public contracts intentionally differ.
 func (h stackOperationsRouteHandlers) operationServicesFromRegistry(ctx context.Context, tenantID, stackID string, servers []stackOperationServer) ([]stackOperationService, bool) {
+	return h.operationServicesFromRegistryWithReads(ctx, tenantID, stackID, servers, nil)
+}
+
+func (h stackOperationsRouteHandlers) operationServicesFromRegistryWithReads(ctx context.Context, tenantID, stackID string, servers []stackOperationServer, reads *stackOperationReads) ([]stackOperationService, bool) {
 	if h.registryStore == nil {
 		return nil, false
 	}
+	rows, err := reads.listRegistryServices(ctx, h, tenantID, stackID)
+	if err != nil || len(rows) == 0 {
+		return nil, false
+	}
 	nodesByID := map[string]controlplane.Node{}
-	if nodes, err := h.registryStore.ListNodesByStack(ctx, tenantID, stackID); err == nil {
+	if nodes, nodeErr := h.registryStore.ListNodesByStack(ctx, tenantID, stackID); nodeErr == nil {
 		for _, node := range nodes {
 			nodesByID[node.ID] = node
 		}
-	}
-	rows, err := h.registryStore.ListServicesByStack(ctx, tenantID, stackID)
-	if err != nil || len(rows) == 0 {
-		return nil, false
 	}
 	services := make([]stackOperationService, 0, len(rows))
 	for _, row := range rows {
@@ -442,6 +458,10 @@ func stackKitOutputsFromLatestDeployJob(ctx context.Context, store controlplane.
 	if err != nil {
 		return nil
 	}
+	return stackKitOutputsFromJobs(jobs)
+}
+
+func stackKitOutputsFromJobs(jobs []controlplane.Job) map[string]any {
 	for _, job := range jobs {
 		if job.Type != "deploy" || job.State != "completed" {
 			continue

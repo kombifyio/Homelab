@@ -24,14 +24,44 @@ type VerifiedEdgeEnvelope struct {
 type verifiedEdgeEnvelopeKey struct{}
 
 func cloneEdgeEnvelope(r *http.Request) *VerifiedEdgeEnvelope {
-	header := make(http.Header)
+	capHint := len(r.Header)
+	if capHint > 20 {
+		capHint = 20
+	}
+	header := make(http.Header, capHint)
 	for name, values := range r.Header {
-		lower := strings.ToLower(name)
-		if (strings.HasPrefix(lower, "x-kombify-") && lower != "x-kombify-service-auth") || strings.HasPrefix(lower, "x-user-") || lower == "x-org-id" || lower == "x-request-id" {
-			header[name] = append([]string{}, values...)
+		if isEdgeEnvelopeHeader(name) {
+			copied := make([]string, len(values))
+			copy(copied, values)
+			header[name] = copied
 		}
 	}
 	return &VerifiedEdgeEnvelope{Method: r.Method, RequestURI: r.URL.RequestURI(), Header: header}
+}
+
+func isEdgeEnvelopeHeader(name string) bool {
+	if hasASCIIFoldPrefix(name, "x-kombify-") {
+		return !strings.EqualFold(name, "x-kombify-service-auth")
+	}
+	return hasASCIIFoldPrefix(name, "x-user-") ||
+		strings.EqualFold(name, "x-org-id") ||
+		strings.EqualFold(name, "x-request-id")
+}
+
+func hasASCIIFoldPrefix(s, lowerPrefix string) bool {
+	if len(s) < len(lowerPrefix) {
+		return false
+	}
+	for i := 0; i < len(lowerPrefix); i++ {
+		c := s[i]
+		if c >= 'A' && c <= 'Z' {
+			c += 'a' - 'A'
+		}
+		if c != lowerPrefix[i] {
+			return false
+		}
+	}
+	return true
 }
 
 // VerifiedEdgeEnvelopeFromContext returns a detached copy only from the

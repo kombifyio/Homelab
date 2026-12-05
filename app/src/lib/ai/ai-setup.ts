@@ -16,7 +16,7 @@
  * `local-answer.svelte.ts`), on that local runtime: then it is "local" with
  * the runtime's kind as `provider` and the model that answers.
  */
-import type { AiUseChoice } from "#lib/ai/ai-use.js";
+import type { AiUseChoice } from "#lib/ai/ai-use-account.js";
 import type { LocalAiSnapshot } from "#lib/client/local-ai-bridge.js";
 import type { LocalAnswerView } from "#lib/ai/local-answer.svelte.js";
 

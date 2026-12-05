@@ -69,10 +69,13 @@ func candidateSourceInspectionVersion(raw []byte, current string) (string, bool,
 			return refuse()
 		}
 	}
-	commit := regexp.MustCompile(`^[0-9a-f]{40}$`)
-	positive := regexp.MustCompile(`^[1-9][0-9]{0,19}$`)
-	if proof.Source.Repository == "" || !commit.MatchString(proof.Source.Commit) || !commit.MatchString(proof.Source.Tree) || !commit.MatchString(proof.Source.ExportTree) || proof.Producer.Workflow != ".github/workflows/release.yml" || proof.Producer.WorkflowRef != proof.Source.Repository+"/"+proof.Producer.Workflow+"@refs/heads/main" || proof.Producer.WorkflowSHA != proof.Source.Commit || proof.Producer.Event != "workflow_dispatch" || !positive.MatchString(proof.Producer.RunID) || !positive.MatchString(proof.Producer.RunAttempt) {
+	if proof.Source.Repository == "" || !sourceCommitHex40Pattern.MatchString(proof.Source.Commit) || !sourceCommitHex40Pattern.MatchString(proof.Source.Tree) || !sourceCommitHex40Pattern.MatchString(proof.Source.ExportTree) || proof.Producer.Workflow != ".github/workflows/release.yml" || proof.Producer.WorkflowRef != proof.Source.Repository+"/"+proof.Producer.Workflow+"@refs/heads/main" || proof.Producer.WorkflowSHA != proof.Source.Commit || proof.Producer.Event != "workflow_dispatch" || !sourcePositiveIntPattern.MatchString(proof.Producer.RunID) || !sourcePositiveIntPattern.MatchString(proof.Producer.RunAttempt) {
 		return refuse()
 	}
 	return "v" + proof.Version, true, nil
 }
+
+var (
+	sourceCommitHex40Pattern = regexp.MustCompile(`^[0-9a-f]{40}$`)
+	sourcePositiveIntPattern = regexp.MustCompile(`^[1-9][0-9]{0,19}$`)
+)

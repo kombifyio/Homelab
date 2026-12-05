@@ -92,7 +92,19 @@ func applyServerEventTx(
 	} else if rowErr != nil {
 		return nil, rowErr
 	}
+	return applyServerEventWithCurrentTx(ctx, tx, current, event, now, projector)
+}
 
+// applyServerEventWithCurrentTx applies event against a server row that the
+// caller has already locked FOR UPDATE in the same transaction.
+func applyServerEventWithCurrentTx(
+	ctx context.Context,
+	tx *sql.Tx,
+	current *ServerRuntime,
+	event ServerEvent,
+	now time.Time,
+	projector ServerEventProjector,
+) (*ServerEventResult, error) {
 	sourceEpochSeen, epochErr := serverGuardEpochSeenTx(ctx, tx, current, event)
 	if epochErr != nil {
 		return nil, epochErr

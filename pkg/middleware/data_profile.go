@@ -55,17 +55,10 @@ func DataProfileVerificationActive() bool {
 }
 
 func hasAnyProfileHeader(r *http.Request) bool {
-	for _, header := range []string{
-		commonedgeauth.HeaderProfile,
-		commonedgeauth.HeaderProfileSignature,
-		commonedgeauth.HeaderProfileTimestamp,
-		commonedgeauth.HeaderProfileKeyID,
-	} {
-		if strings.TrimSpace(r.Header.Get(header)) != "" {
-			return true
-		}
-	}
-	return false
+	return strings.TrimSpace(r.Header.Get(commonedgeauth.HeaderProfile)) != "" ||
+		strings.TrimSpace(r.Header.Get(commonedgeauth.HeaderProfileSignature)) != "" ||
+		strings.TrimSpace(r.Header.Get(commonedgeauth.HeaderProfileTimestamp)) != "" ||
+		strings.TrimSpace(r.Header.Get(commonedgeauth.HeaderProfileKeyID)) != ""
 }
 
 func stripProfileHeaders(r *http.Request) {
@@ -75,20 +68,20 @@ func stripProfileHeaders(r *http.Request) {
 	r.Header.Del(commonedgeauth.HeaderProfileKeyID)
 }
 
-// attachDataProfile runs after the identity envelope verified. It returns
+// attachDataProfileContext runs after the identity envelope verified. It returns
 // false when it already answered the request with a denial.
-func attachDataProfile(e *httpx.Event, cfg EdgeIdentityConfig) bool {
+func attachDataProfileContext(ctx context.Context, e *httpx.Event, cfg EdgeIdentityConfig) (context.Context, bool) {
 	mode := dataProfileMode()
 	if mode == dataProfileModeOff {
 		stripProfileHeaders(e.Request)
-		return true
+		return ctx, true
 	}
 	service := strings.TrimSpace(e.Request.Header.Get(headerEdgeService))
 	if service != homelabDecisionAudience {
 		// Only the Homelab route is opted in at the Gateway; the other
 		// services sharing this origin carry no profile yet.
 		stripProfileHeaders(e.Request)
-		return true
+		return ctx, true
 	}
 	var err error
 	profile := dataprofile.Profile{}
@@ -97,14 +90,7 @@ func attachDataProfile(e *httpx.Event, cfg EdgeIdentityConfig) bool {
 			ExpectedAudience:     homelabDecisionAudience,
 			ExpectedPublicPrefix: homelabDecisionPublicPrefix,
 			SignatureWindow:      cfg.EdgeSignatureWindow,
-			IdentityConfig: commonedgeauth.Config{
-				EdgeAuthSecret:     firstNonEmpty(cfg.EdgeAuthSecret, os.Getenv("EDGE_AUTH_SECRET")),
-				EdgeAuthNextSecret: firstNonEmpty(cfg.EdgeAuthNextSecret, os.Getenv("EDGE_AUTH_SECRET_NEXT")),
-				EdgeAuthKeyID:      firstNonEmpty(cfg.EdgeAuthKeyID, os.Getenv("EDGE_AUTH_KEY_ID"), defaultEdgeKeyID),
-				EdgeAuthNextKeyID:  firstNonEmpty(cfg.EdgeAuthNextKeyID, os.Getenv("EDGE_AUTH_KEY_ID_NEXT"), defaultEdgeNextKeyID),
-				SignatureWindow:    cfg.EdgeSignatureWindow,
-				ExpectedServices:   edgeExpectedServices,
-			},
+			IdentityConfig:       edgeIdentityCommonConfig(cfg, false),
 		})
 	} else {
 		err = errDataProfileMissing
@@ -113,22 +99,21 @@ func attachDataProfile(e *httpx.Event, cfg EdgeIdentityConfig) bool {
 	if err == nil {
 		// Homelab stores its own data: it reads the scope "cloud" of the account profile
 		// (wire v2 carries the AI processing scope separately; D-2026-11-18-12).
-		e.Request = e.Request.WithContext(dataprofile.WithProfile(e.Request.Context(), profile.CloudScope()))
-		return true
+		return dataprofile.WithProfile(ctx, profile.CloudScope()), true
 	}
 	if commonedgeauth.IsHopVerificationFault(err) {
 		writeEdgeHopFault(e, err)
-		return false
+		return ctx, false
 	}
 	slog.Warn("data_profile_unverified", "mode", mode, "error", err, "path", e.Request.URL.Path)
 	if mode != dataProfileModeEnforce {
-		return true
+		return ctx, true
 	}
 	envelope := dataprofile.UnresolvableDenial(strings.TrimSpace(e.Request.Header.Get(commonedgeauth.HeaderRequestID)))
 	e.Response.Header().Set("Content-Type", "application/json")
 	e.Response.WriteHeader(http.StatusForbidden)
 	_ = json.NewEncoder(e.Response).Encode(envelope)
-	return false
+	return ctx, false
 }
 
 type dataProfileError string

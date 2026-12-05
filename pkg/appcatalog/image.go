@@ -1,7 +1,6 @@
 package appcatalog
 
 import (
-	"regexp"
 	"strconv"
 	"strings"
 )
@@ -29,13 +28,26 @@ type Image struct {
 	Digest string
 }
 
-var imageIDPattern = regexp.MustCompile(`^(sha256:)?[0-9a-f]{12,64}$`)
+// isImageID matches ^(sha256:)?[0-9a-f]{12,64}$ without regexp overhead.
+func isImageID(s string) bool {
+	s = strings.TrimPrefix(s, "sha256:")
+	if len(s) < 12 || len(s) > 64 {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if !((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f')) {
+			return false
+		}
+	}
+	return true
+}
 
 // ParseImage splits an image reference. A bare image ID (docker reports one
 // when an image lost its tag) yields an empty Repo: nothing is claimed.
 func ParseImage(reference string) Image {
 	reference = strings.TrimSpace(reference)
-	if reference == "" || imageIDPattern.MatchString(reference) {
+	if reference == "" || isImageID(reference) {
 		return Image{}
 	}
 	var image Image
@@ -68,39 +80,76 @@ var floatingTags = map[string]bool{
 	"beta": true, "alpha": true, "testing": true, "unstable": true, "canary": true, "current": true,
 }
 
-var versionPattern = regexp.MustCompile(`^v?(\d+(?:\.\d+){0,3})(.*)$`)
-
 // version is a tag split into its numeric core and a variant suffix such as
 // "-alpine". Only tags with the same suffix are comparable.
 type version struct {
-	core   []int
-	suffix string
+	core    [4]int
+	coreLen uint8
+	suffix  string
 }
 
 func parseVersion(tag string) (version, bool) {
-	match := versionPattern.FindStringSubmatch(strings.TrimSpace(tag))
-	if match == nil {
+	s := strings.TrimSpace(tag)
+	if s == "" {
 		return version{}, false
 	}
-	suffix := match[2]
-	if suffix != "" && !strings.ContainsAny(suffix[:1], "-_.+") {
-		// "1.2rc1" style: treat the remainder as a variant, never as the core.
-		suffix = "-" + suffix
+	if s[0] == 'v' {
+		s = s[1:]
+		if s == "" {
+			return version{}, false
+		}
 	}
-	var core []int
-	for _, part := range strings.Split(match[1], ".") {
-		number, err := strconv.Atoi(part)
+	if s[0] < '0' || s[0] > '9' {
+		return version{}, false
+	}
+	var out version
+	pos := 0
+	for comp := 0; comp < 4; comp++ {
+		start := pos
+		for pos < len(s) && s[pos] >= '0' && s[pos] <= '9' {
+			pos++
+		}
+		number, err := strconv.Atoi(s[start:pos])
 		if err != nil || number < 0 {
 			return version{}, false
 		}
-		core = append(core, number)
+		out.core[comp] = number
+		out.coreLen = uint8(comp + 1)
+		if comp == 3 || pos+1 >= len(s) || s[pos] != '.' || s[pos+1] < '0' || s[pos+1] > '9' {
+			break
+		}
+		pos++ // consume '.'
 	}
-	return version{core: core, suffix: strings.ToLower(suffix)}, true
+	suffix := s[pos:]
+	if suffix != "" {
+		if strings.IndexByte(suffix, '\n') >= 0 {
+			return version{}, false
+		}
+		if c := suffix[0]; c != '-' && c != '_' && c != '.' && c != '+' {
+			// "1.2rc1" style: treat the remainder as a variant, never as the core.
+			suffix = "-" + suffix
+		}
+		if needsLower(suffix) {
+			suffix = strings.ToLower(suffix)
+		}
+	}
+	out.suffix = suffix
+	return out, true
 }
 
-// compare returns the ordering of two versions of equal core length.
-func (v version) compare(other version) int {
-	for index := range v.core {
+func needsLower(s string) bool {
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if (c >= 'A' && c <= 'Z') || c >= 0x80 {
+			return true
+		}
+	}
+	return false
+}
+
+// compare returns the ordering of two versions across length n.
+func (v version) compareLen(other version, n uint8) int {
+	for index := uint8(0); index < n; index++ {
 		switch {
 		case v.core[index] < other.core[index]:
 			return -1
@@ -109,6 +158,11 @@ func (v version) compare(other version) int {
 		}
 	}
 	return 0
+}
+
+// compare returns the ordering of two versions of equal core length.
+func (v version) compare(other version) int {
+	return v.compareLen(other, v.coreLen)
 }
 
 // comparable reports whether a candidate is a fair update candidate for v:
@@ -123,10 +177,10 @@ func (v version) comparable(candidate version) bool {
 	if candidate.core[0] >= 1900 && v.core[0] < 1900 {
 		return false
 	}
-	if len(v.core) >= 3 {
-		return len(candidate.core) >= 3 && len(candidate.core) == len(v.core)
+	if v.coreLen >= 3 {
+		return candidate.coreLen >= 3 && candidate.coreLen == v.coreLen
 	}
-	return len(candidate.core) == len(v.core)
+	return candidate.coreLen == v.coreLen
 }
 
 // CurrentVersion derives the running version of an image without inventing
@@ -135,7 +189,7 @@ func (v version) comparable(candidate version) bool {
 // exactly when no version could be derived.
 func CurrentVersion(reference, label string) (current, source, reason string) {
 	image := ParseImage(reference)
-	if tagged, ok := parseVersion(image.Tag); image.Repo != "" && ok && len(tagged.core) >= 3 {
+	if tagged, ok := parseVersion(image.Tag); image.Repo != "" && ok && tagged.coreLen >= 3 {
 		return strings.TrimPrefix(image.Tag, "v"), "image_tag", ""
 	}
 	if label = strings.TrimSpace(label); label != "" {
@@ -194,11 +248,9 @@ func CompareVersions(a, b string) (result int, ok bool) {
 	if !leftOK || !rightOK {
 		return 0, false
 	}
-	for len(left.core) < len(right.core) {
-		left.core = append(left.core, 0)
+	n := left.coreLen
+	if right.coreLen > n {
+		n = right.coreLen
 	}
-	for len(right.core) < len(left.core) {
-		right.core = append(right.core, 0)
-	}
-	return left.compare(right), true
+	return left.compareLen(right, n), true
 }

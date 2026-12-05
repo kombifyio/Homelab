@@ -104,6 +104,8 @@ func stackKitBackupTargetRecipientArgs(command *agentpb.StackKitCommand) ([]stri
 	return args, nil
 }
 
+var stackKitArchiveSHA256Pattern = regexp.MustCompile(`^[a-f0-9]{64}$`)
+
 // stackKitBackupTargetImportArgs opens one sealed delivery into the node's own
 // custody. The envelope is ciphertext and travels on stdin, never in argv or
 // the environment; the release digest is the pinned archive the node issues its
@@ -115,7 +117,7 @@ func stackKitBackupTargetImportArgs(command *agentpb.StackKitCommand) ([]string,
 	if !stackKitDeliveryTokenPattern.MatchString(command.DeliveryTenantRef) {
 		return nil, fmt.Errorf("StackKit backup target import requires a bare tenant ref")
 	}
-	if command.Release == nil || !regexp.MustCompile(`^[a-f0-9]{64}$`).MatchString(command.Release.ArchiveSha256) {
+	if command.Release == nil || !stackKitArchiveSHA256Pattern.MatchString(command.Release.ArchiveSha256) {
 		return nil, fmt.Errorf("StackKit backup target import requires the pinned release archive digest")
 	}
 	args := []string{"backup", "target", "import", "--sealed", "--tenant-ref", command.DeliveryTenantRef, "--owner-approve", "--candidate-digest", "sha256:" + command.Release.ArchiveSha256}

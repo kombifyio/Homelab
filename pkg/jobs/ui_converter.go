@@ -336,9 +336,8 @@ func stackKitSSHToKombinationSSH(topLevelSSH, nodeMap map[string]interface{}) *c
 	if ssh.Port == 0 {
 		ssh.Port = 22
 	}
-	if keyPath := firstNonEmpty(stringFromMap(topLevelSSH, "key_path"), stringFromMap(topLevelSSH, "keyPath")); keyPath != "" {
-		ssh.KeyPath = keyPath
-	}
+	// key_path from the UI payload is never taken over: a request must not
+	// name a file on the Homelab or StackKits host (platform-3a34g.13).
 	return ssh
 }
 

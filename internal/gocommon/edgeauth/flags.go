@@ -2,7 +2,6 @@ package edgeauth
 
 import (
 	"context"
-	"crypto/hmac"
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
@@ -381,7 +380,18 @@ func flagSetDigest(set FlagSet) [sha256.Size]byte {
 }
 
 func flagsPayload(keyID, timestamp, flagsJSON, budgetsJSON string) string {
-	return strings.Join([]string{edgeSignatureVersion, keyID, timestamp, flagsJSON, budgetsJSON}, "\n")
+	var b strings.Builder
+	b.Grow(len(edgeSignatureVersion) + len(keyID) + len(timestamp) + len(flagsJSON) + len(budgetsJSON) + 4)
+	b.WriteString(edgeSignatureVersion)
+	b.WriteByte('\n')
+	b.WriteString(keyID)
+	b.WriteByte('\n')
+	b.WriteString(timestamp)
+	b.WriteByte('\n')
+	b.WriteString(flagsJSON)
+	b.WriteByte('\n')
+	b.WriteString(budgetsJSON)
+	return b.String()
 }
 
 // DecisionSignInput binds one flags/budgets decision to the already minted
@@ -431,23 +441,41 @@ func BuildDecisionSignaturePayload(
 	keyID, method, signedPath, audience, publicPrefix, subjectID, tenantID,
 	requestID, edgeKeyID, timestamp, nonce, edgeSignature, flagsJSON, budgetsJSON string,
 ) string {
-	return strings.Join([]string{
-		decisionSignatureVersionV2,
-		keyID,
-		strings.ToUpper(method),
-		signedPath,
-		audience,
-		publicPrefix,
-		subjectID,
-		tenantID,
-		requestID,
-		edgeKeyID,
-		timestamp,
-		nonce,
-		edgeSignature,
-		flagsJSON,
-		budgetsJSON,
-	}, "\n")
+	methodUpper := upperMethod(method)
+	var b strings.Builder
+	b.Grow(len(decisionSignatureVersionV2) + len(keyID) + len(methodUpper) + len(signedPath) +
+		len(audience) + len(publicPrefix) + len(subjectID) + len(tenantID) + len(requestID) +
+		len(edgeKeyID) + len(timestamp) + len(nonce) + len(edgeSignature) + len(flagsJSON) + len(budgetsJSON) + 14)
+	b.WriteString(decisionSignatureVersionV2)
+	b.WriteByte('\n')
+	b.WriteString(keyID)
+	b.WriteByte('\n')
+	b.WriteString(methodUpper)
+	b.WriteByte('\n')
+	b.WriteString(signedPath)
+	b.WriteByte('\n')
+	b.WriteString(audience)
+	b.WriteByte('\n')
+	b.WriteString(publicPrefix)
+	b.WriteByte('\n')
+	b.WriteString(subjectID)
+	b.WriteByte('\n')
+	b.WriteString(tenantID)
+	b.WriteByte('\n')
+	b.WriteString(requestID)
+	b.WriteByte('\n')
+	b.WriteString(edgeKeyID)
+	b.WriteByte('\n')
+	b.WriteString(timestamp)
+	b.WriteByte('\n')
+	b.WriteString(nonce)
+	b.WriteByte('\n')
+	b.WriteString(edgeSignature)
+	b.WriteByte('\n')
+	b.WriteString(flagsJSON)
+	b.WriteByte('\n')
+	b.WriteString(budgetsJSON)
+	return b.String()
 }
 
 // SignDecisionHeaders signs a request-bound v2 decision. It does not mint the
@@ -615,17 +643,18 @@ type decisionEnvelope struct {
 }
 
 func readDecisionEnvelope(r *http.Request, cfg DecisionVerifyConfig) (decisionEnvelope, error) {
+	h := r.Header
 	envelope := decisionEnvelope{
-		flagsJSON: r.Header.Get(HeaderFlags), budgetsJSON: r.Header.Get(HeaderBudgets),
-		timestamp:    strings.TrimSpace(r.Header.Get(HeaderFlagsTimestamp)),
-		keyID:        strings.TrimSpace(r.Header.Get(HeaderFlagsKeyID)),
-		signature:    strings.TrimSpace(r.Header.Get(HeaderFlagsSignature)),
-		audience:     strings.TrimSpace(r.Header.Get(HeaderEdgeService)),
-		publicPrefix: strings.TrimSpace(r.Header.Get(HeaderPublicPrefix)),
-		subjectID:    strings.TrimSpace(r.Header.Get(HeaderUserID)), tenantID: strings.TrimSpace(r.Header.Get(HeaderOrgID)),
-		requestID: strings.TrimSpace(r.Header.Get(HeaderRequestID)), edgeKeyID: strings.TrimSpace(r.Header.Get(HeaderEdgeKeyID)),
-		nonce: strings.TrimSpace(r.Header.Get(HeaderEdgeNonce)), edgeSignature: strings.TrimSpace(r.Header.Get(HeaderEdgeSignature)),
-		signedPath: strings.TrimSpace(r.Header.Get(HeaderEdgeSignedPath)),
+		flagsJSON: headerGet(h, canonHeaderFlags), budgetsJSON: headerGet(h, canonHeaderBudgets),
+		timestamp:    headerTrimmed(h, canonHeaderFlagsTimestamp),
+		keyID:        headerTrimmed(h, canonHeaderFlagsKeyID),
+		signature:    headerTrimmed(h, canonHeaderFlagsSignature),
+		audience:     headerTrimmed(h, canonHeaderEdgeService),
+		publicPrefix: headerTrimmed(h, canonHeaderPublicPrefix),
+		subjectID:    headerTrimmed(h, canonHeaderUserID), tenantID: headerTrimmed(h, canonHeaderOrgID),
+		requestID: headerTrimmed(h, canonHeaderRequestID), edgeKeyID: headerTrimmed(h, canonHeaderEdgeKeyID),
+		nonce: headerTrimmed(h, canonHeaderEdgeNonce), edgeSignature: headerTrimmed(h, canonHeaderEdgeSignature),
+		signedPath: headerTrimmed(h, canonHeaderEdgeSignedPath),
 	}
 	if decisionEnvelopeMissing(envelope) {
 		return decisionEnvelope{}, fmt.Errorf("edge_decision_binding_missing")
@@ -642,7 +671,7 @@ func readDecisionEnvelope(r *http.Request, cfg DecisionVerifyConfig) (decisionEn
 	if envelope.signedPath != requestSignedPath(r) {
 		return decisionEnvelope{}, fmt.Errorf("edge_decision_path_mismatch")
 	}
-	if envelope.timestamp != strings.TrimSpace(r.Header.Get(HeaderEdgeTimestamp)) {
+	if envelope.timestamp != headerTrimmed(h, canonHeaderEdgeTimestamp) {
 		return decisionEnvelope{}, fmt.Errorf("edge_decision_timestamp_mismatch")
 	}
 	if !supportsEntitlementIdentitySignature(envelope.edgeSignature) {
@@ -666,17 +695,11 @@ func readDecisionEnvelope(r *http.Request, cfg DecisionVerifyConfig) (decisionEn
 }
 
 func decisionEnvelopeMissing(envelope decisionEnvelope) bool {
-	for _, value := range []string{
-		envelope.flagsJSON, envelope.budgetsJSON, envelope.timestamp, envelope.keyID,
-		envelope.signature, envelope.audience, envelope.subjectID, envelope.tenantID,
-		envelope.requestID, envelope.edgeKeyID, envelope.nonce, envelope.edgeSignature,
-		envelope.signedPath,
-	} {
-		if value == "" {
-			return true
-		}
-	}
-	return false
+	return envelope.flagsJSON == "" || envelope.budgetsJSON == "" || envelope.timestamp == "" ||
+		envelope.keyID == "" || envelope.signature == "" || envelope.audience == "" ||
+		envelope.subjectID == "" || envelope.tenantID == "" || envelope.requestID == "" ||
+		envelope.edgeKeyID == "" || envelope.nonce == "" || envelope.edgeSignature == "" ||
+		envelope.signedPath == ""
 }
 
 func verifyDecisionEnvelopeSignature(method string, envelope decisionEnvelope, keys decisionVerificationKeys) error {
@@ -685,19 +708,25 @@ func verifyDecisionEnvelopeSignature(method string, envelope decisionEnvelope, k
 		envelope.subjectID, envelope.tenantID, envelope.requestID, envelope.edgeKeyID,
 		envelope.timestamp, envelope.nonce, envelope.edgeSignature, envelope.flagsJSON, envelope.budgetsJSON,
 	)
-	presented := strings.TrimPrefix(envelope.signature, decisionSignatureVersionV2+"=")
-	signature, err := base64.RawURLEncoding.DecodeString(presented)
-	if err != nil || len(signature) != sha256.Size {
+	presented := envelope.signature[len(decisionSignatureVersionV2)+1:]
+	if len(presented) != 43 {
 		return fmt.Errorf("edge_decision_signature_invalid")
 	}
-	for _, candidate := range []struct{ keyID, secret string }{
+	var decBuf [sha256.Size]byte
+	var encBuf [43]byte
+	copy(encBuf[:], presented)
+	if n, err := base64.RawURLEncoding.Decode(decBuf[:], encBuf[:]); err != nil || n != sha256.Size {
+		return fmt.Errorf("edge_decision_signature_invalid")
+	}
+	candidates := [2]struct{ keyID, secret string }{
 		{keys.primaryKeyID, keys.primarySecret},
 		{keys.nextKeyID, keys.nextSecret},
-	} {
+	}
+	for _, candidate := range candidates {
 		if candidate.secret == "" || envelope.keyID != candidate.keyID {
 			continue
 		}
-		if hmac.Equal([]byte(presented), []byte(signPayload(candidate.secret, payload))) {
+		if verifyHMACPayload(candidate.secret, payload, presented) {
 			return nil
 		}
 		return fmt.Errorf("edge_decision_signature_invalid")
@@ -777,10 +806,10 @@ func SignFlagHeaders(secret, keyID string, flags map[string]bool, budgets map[st
 // error and an empty FlagSet. Reuses the EDGE_AUTH secrets/window from Config.
 func VerifyFlagHeaders(r *http.Request, cfg Config) (FlagSet, error) {
 	return verifyFlagHeaders(r, FlagVerifyConfig{
-		PrimarySecret:   firstNonEmpty(cfg.EdgeAuthSecret, os.Getenv("EDGE_AUTH_SECRET")),
-		NextSecret:      firstNonEmpty(cfg.EdgeAuthNextSecret, os.Getenv("EDGE_AUTH_SECRET_NEXT")),
-		PrimaryKeyID:    firstNonEmpty(cfg.EdgeAuthKeyID, os.Getenv("EDGE_AUTH_KEY_ID"), defaultEdgeKeyID),
-		NextKeyID:       firstNonEmpty(cfg.EdgeAuthNextKeyID, os.Getenv("EDGE_AUTH_KEY_ID_NEXT"), defaultEdgeNextKeyID),
+		PrimarySecret:   resolveEnv(cfg.EdgeAuthSecret, "EDGE_AUTH_SECRET"),
+		NextSecret:      resolveEnv(cfg.EdgeAuthNextSecret, "EDGE_AUTH_SECRET_NEXT"),
+		PrimaryKeyID:    resolveEnvWithDefault(cfg.EdgeAuthKeyID, "EDGE_AUTH_KEY_ID", defaultEdgeKeyID),
+		NextKeyID:       resolveEnvWithDefault(cfg.EdgeAuthNextKeyID, "EDGE_AUTH_KEY_ID_NEXT", defaultEdgeNextKeyID),
 		SignatureWindow: cfg.SignatureWindow,
 	}, false)
 }
@@ -812,11 +841,12 @@ func verifyFlagHeaders(r *http.Request, cfg FlagVerifyConfig, rejectDuplicateIDs
 		return FlagSet{}, keyErr
 	}
 
-	flagsJSON := r.Header.Get(HeaderFlags)
-	budgetsJSON := r.Header.Get(HeaderBudgets)
-	timestamp := strings.TrimSpace(r.Header.Get(HeaderFlagsTimestamp))
-	keyID := strings.TrimSpace(r.Header.Get(HeaderFlagsKeyID))
-	signature := strings.TrimSpace(r.Header.Get(HeaderFlagsSignature))
+	h := r.Header
+	flagsJSON := headerGet(h, canonHeaderFlags)
+	budgetsJSON := headerGet(h, canonHeaderBudgets)
+	timestamp := headerTrimmed(h, canonHeaderFlagsTimestamp)
+	keyID := headerTrimmed(h, canonHeaderFlagsKeyID)
+	signature := headerTrimmed(h, canonHeaderFlagsSignature)
 	if flagsJSON == "" || timestamp == "" || keyID == "" || signature == "" {
 		return FlagSet{}, fmt.Errorf("edge_flags_missing")
 	}
@@ -866,8 +896,13 @@ func flagVerificationKeys(cfg FlagVerifyConfig, rejectDuplicateIDs bool) ([]flag
 }
 
 func verifyFlagSignature(presented, payload, keyID string, keys []flagSigningKey) error {
-	signature, err := base64.RawURLEncoding.DecodeString(presented)
-	if err != nil || len(signature) != sha256.Size {
+	if len(presented) != 43 {
+		return fmt.Errorf("edge_flags_signature_invalid")
+	}
+	var decBuf [sha256.Size]byte
+	var encBuf [43]byte
+	copy(encBuf[:], presented)
+	if n, err := base64.RawURLEncoding.Decode(decBuf[:], encBuf[:]); err != nil || n != sha256.Size {
 		return fmt.Errorf("edge_flags_signature_invalid")
 	}
 	matchedKey := false
@@ -876,7 +911,7 @@ func verifyFlagSignature(presented, payload, keyID string, keys []flagSigningKey
 			continue
 		}
 		matchedKey = true
-		if hmac.Equal([]byte(presented), []byte(signPayload(candidate.secret, payload))) {
+		if verifyHMACPayload(candidate.secret, payload, presented) {
 			return nil
 		}
 	}

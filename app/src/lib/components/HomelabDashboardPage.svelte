@@ -20,10 +20,12 @@
   import { listWorkers, type Worker } from "#lib/api/workers.js";
   import { goto, pushState } from "$app/navigation";
   import { page } from "$app/state";
+  // The module itself, not the `wizard` barrel: the barrel re-exports the
+  // standard bundle and the run request, which the dashboard never uses.
   import {
     type DeploymentRequirements,
     generatePinnedConnectCommand,
-  } from "#lib/wizard/index.js";
+  } from "#lib/wizard/requirements.js";
   import { authHandler } from "#lib/stores/authHandler.svelte.js";
   import { authStore } from "#lib/stores/auth.svelte.js";
   import SessionRenewalPanel from "#lib/components/SessionRenewalPanel.svelte";

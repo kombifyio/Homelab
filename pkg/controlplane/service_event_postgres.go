@@ -103,35 +103,89 @@ func applyServiceEventTx(
 	} else if rowErr != nil {
 		return nil, rowErr
 	}
+	res, _, err := applyServiceEventWithHeadTx(ctx, tx, current, event, now)
+	return res, err
+}
 
+// loadServiceAggregateHeadsForUpdateTx locks and reads a batch of service
+// aggregate heads in deterministic ID order in a single round-trip, avoiding
+// N+1 SELECT ... FOR UPDATE queries during Guard inventory projection.
+func loadServiceAggregateHeadsForUpdateTx(
+	ctx context.Context,
+	tx *sql.Tx,
+	tenantID string,
+	serviceIDs []string,
+) (map[string]*serviceAggregateHead, error) {
+	heads := make(map[string]*serviceAggregateHead, len(serviceIDs))
+	if len(serviceIDs) == 0 {
+		return heads, nil
+	}
+	idsJSON, err := json.Marshal(serviceIDs)
+	if err != nil {
+		return nil, err
+	}
+	rows, err := tx.QueryContext(ctx, `
+		SELECT `+serviceAggregateColumns+` FROM services
+		WHERE tenant_id = $1
+			AND id IN (SELECT jsonb_array_elements_text($2::jsonb))
+		ORDER BY id
+		FOR UPDATE
+	`, tenantID, idsJSON)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = rows.Close() }()
+	for rows.Next() {
+		head, scanErr := scanServiceAggregateHead(rows)
+		if scanErr != nil {
+			return nil, scanErr
+		}
+		heads[head.Runtime.ID] = head
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return heads, nil
+}
+
+// applyServiceEventWithHeadTx applies event against a prefetched (and FOR UPDATE
+// locked) service head, returning the updated persisted head when applied so
+// callers processing a batch can keep their prefetched map coherent.
+func applyServiceEventWithHeadTx(
+	ctx context.Context,
+	tx *sql.Tx,
+	current *serviceAggregateHead,
+	event ServiceEvent,
+	now time.Time,
+) (*ServiceEventResult, *serviceAggregateHead, error) {
 	prepared, prepareErr := prepareServiceEvent(current, event, now)
 	if prepareErr != nil {
-		return nil, prepareErr
+		return nil, current, prepareErr
 	}
 	if !prepared.applied {
 		head := prepared.head
 		return &ServiceEventResult{
 			Service:  cloneServiceRuntime(head.Runtime),
 			Revision: head.Revision, Status: head.Status, Applied: false,
-		}, nil
+		}, current, nil
 	}
 
 	persisted, persistErr := persistServiceEventHead(ctx, tx, current, prepared.head)
 	if persistErr != nil {
-		return nil, persistErr
+		return nil, current, persistErr
 	}
 	transitions := make([]ServiceStateTransition, 0, len(prepared.transitions))
 	for _, transition := range prepared.transitions {
 		stored, transitionErr := insertServiceTransitionTx(ctx, tx, transition)
 		if transitionErr != nil {
-			return nil, transitionErr
+			return nil, persisted, transitionErr
 		}
 		transitions = append(transitions, *stored)
 	}
 	return &ServiceEventResult{
 		Service: cloneServiceRuntime(persisted.Runtime), Revision: persisted.Revision,
 		Status: persisted.Status, Transitions: transitions, Applied: true,
-	}, nil
+	}, persisted, nil
 }
 
 //nolint:gocyclo // The head write enumerates every column of one physical row.

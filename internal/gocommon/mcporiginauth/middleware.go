@@ -104,27 +104,49 @@ func Middleware(cfg Config) func(http.Handler) http.Handler {
 }
 
 func hasOriginMarker(h http.Header) bool {
-	return h.Get(contextHeader) != "" || h.Get(signatureHeader) != ""
+	return headerGet(h, contextHeader) != "" || headerGet(h, signatureHeader) != ""
 }
 
+func headerGet(h http.Header, canonKey string) string {
+	if h == nil {
+		return ""
+	}
+	v := h[canonKey]
+	if len(v) == 0 {
+		return ""
+	}
+	return v[0]
+}
+
+const (
+	maxNonceCacheEntries = 100_000
+	nonceSweepInterval   = 30 * time.Second
+)
+
 type nonceCache struct {
-	mu   sync.Mutex
-	seen map[string]time.Time
+	mu       sync.Mutex
+	seen     map[string]time.Time
+	nextScan time.Time
 }
 
 func (c *nonceCache) consume(key string, expiry, now time.Time) bool {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	for seen, until := range c.seen {
-		if !until.After(now) {
-			delete(c.seen, seen)
-		}
-	}
 	if until, exists := c.seen[key]; exists && until.After(now) {
 		return false
 	}
-	if len(c.seen) >= 100_000 {
-		return false
+	if len(c.seen) >= maxNonceCacheEntries || (!c.nextScan.IsZero() && !now.Before(c.nextScan)) {
+		for seen, until := range c.seen {
+			if !until.After(now) {
+				delete(c.seen, seen)
+			}
+		}
+		c.nextScan = now.Add(nonceSweepInterval)
+		if len(c.seen) >= maxNonceCacheEntries {
+			return false
+		}
+	} else if c.nextScan.IsZero() {
+		c.nextScan = now.Add(nonceSweepInterval)
 	}
 	c.seen[key] = expiry
 	return true

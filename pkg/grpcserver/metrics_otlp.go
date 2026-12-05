@@ -41,7 +41,7 @@ func (s *Server) Export(ctx context.Context, req *collectormetricspb.ExportMetri
 		}, nil
 	}
 
-	samples := otlpMetricsToSamples(req)
+	samples := otlpMetricsToSamplesWithCap(req, int(rejected))
 	for _, sample := range samples {
 		bindMetricIdentity(sample.Labels, agentID, tenantID)
 	}
@@ -132,16 +132,29 @@ func countOTLPDataPoints(req *collectormetricspb.ExportMetricsServiceRequest) in
 }
 
 func otlpMetricsToSamples(req *collectormetricspb.ExportMetricsServiceRequest) []monitoring.MetricSample {
+	return otlpMetricsToSamplesWithCap(req, int(countOTLPDataPoints(req)))
+}
+
+func otlpMetricsToSamplesWithCap(req *collectormetricspb.ExportMetricsServiceRequest, capHint int) []monitoring.MetricSample {
 	if req == nil {
 		return nil
 	}
-
-	samples := make([]monitoring.MetricSample, 0)
+	if capHint < 0 {
+		capHint = 0
+	}
+	samples := make([]monitoring.MetricSample, 0, capHint)
 	for _, rm := range req.GetResourceMetrics() {
-		resourceLabels := extractOTLPLabels(map[string]string{"ingest_protocol": "otlp"}, rm.GetResource().GetAttributes())
+		resAttrs := rm.GetResource().GetAttributes()
+		resourceLabels := make(map[string]string, 1+len(resAttrs))
+		resourceLabels["ingest_protocol"] = "otlp"
+		appendOTLPLabels(resourceLabels, resAttrs)
 		for _, sm := range rm.GetScopeMetrics() {
-			scopeLabels := cloneLabels(resourceLabels)
-			if scope := sm.GetScope(); scope != nil {
+			scopeLabels := resourceLabels
+			if scope := sm.GetScope(); scope != nil && (scope.GetName() != "" || scope.GetVersion() != "") {
+				scopeLabels = make(map[string]string, len(resourceLabels)+2)
+				for key, value := range resourceLabels {
+					scopeLabels[key] = value
+				}
 				if scope.GetName() != "" {
 					scopeLabels["otel_scope_name"] = scope.GetName()
 				}
@@ -189,8 +202,8 @@ func appendHistogramDataPoints(samples []monitoring.MetricSample, metricName str
 		labels := extractOTLPLabels(baseLabels, point.GetAttributes())
 		ts := otlpTimestamp(point.GetTimeUnixNano())
 		samples = append(samples,
-			monitoring.MetricSample{Name: metricName + "_count", Value: float64(point.GetCount()), Labels: cloneLabels(labels), Timestamp: ts},
-			monitoring.MetricSample{Name: metricName + "_sum", Value: point.GetSum(), Labels: cloneLabels(labels), Timestamp: ts},
+			monitoring.MetricSample{Name: metricName + "_count", Value: float64(point.GetCount()), Labels: labels, Timestamp: ts},
+			monitoring.MetricSample{Name: metricName + "_sum", Value: point.GetSum(), Labels: cloneLabelsWithExtra(labels, 2), Timestamp: ts},
 		)
 	}
 	return samples
@@ -201,8 +214,8 @@ func appendExponentialHistogramDataPoints(samples []monitoring.MetricSample, met
 		labels := extractOTLPLabels(baseLabels, point.GetAttributes())
 		ts := otlpTimestamp(point.GetTimeUnixNano())
 		samples = append(samples,
-			monitoring.MetricSample{Name: metricName + "_count", Value: float64(point.GetCount()), Labels: cloneLabels(labels), Timestamp: ts},
-			monitoring.MetricSample{Name: metricName + "_sum", Value: point.GetSum(), Labels: cloneLabels(labels), Timestamp: ts},
+			monitoring.MetricSample{Name: metricName + "_count", Value: float64(point.GetCount()), Labels: labels, Timestamp: ts},
+			monitoring.MetricSample{Name: metricName + "_sum", Value: point.GetSum(), Labels: cloneLabelsWithExtra(labels, 2), Timestamp: ts},
 		)
 	}
 	return samples
@@ -213,11 +226,11 @@ func appendSummaryDataPoints(samples []monitoring.MetricSample, metricName strin
 		labels := extractOTLPLabels(baseLabels, point.GetAttributes())
 		ts := otlpTimestamp(point.GetTimeUnixNano())
 		samples = append(samples,
-			monitoring.MetricSample{Name: metricName + "_count", Value: float64(point.GetCount()), Labels: cloneLabels(labels), Timestamp: ts},
-			monitoring.MetricSample{Name: metricName + "_sum", Value: point.GetSum(), Labels: cloneLabels(labels), Timestamp: ts},
+			monitoring.MetricSample{Name: metricName + "_count", Value: float64(point.GetCount()), Labels: cloneLabelsWithExtra(labels, 2), Timestamp: ts},
+			monitoring.MetricSample{Name: metricName + "_sum", Value: point.GetSum(), Labels: cloneLabelsWithExtra(labels, 2), Timestamp: ts},
 		)
 		for _, quantile := range point.GetQuantileValues() {
-			quantileLabels := cloneLabels(labels)
+			quantileLabels := cloneLabelsWithExtra(labels, 3)
 			quantileLabels["quantile"] = strconv.FormatFloat(quantile.GetQuantile(), 'f', -1, 64)
 			samples = append(samples, monitoring.MetricSample{
 				Name:      metricName,
@@ -242,7 +255,13 @@ func numberDataPointValue(point *metricspb.NumberDataPoint) float64 {
 }
 
 func extractOTLPLabels(base map[string]string, attrs []*commonpb.KeyValue) map[string]string {
-	labels := cloneLabels(base)
+	// Reserve room for attrs plus agent_id/tenant_id added by bindMetricIdentity.
+	labels := cloneLabelsWithExtra(base, len(attrs)+2)
+	appendOTLPLabels(labels, attrs)
+	return labels
+}
+
+func appendOTLPLabels(labels map[string]string, attrs []*commonpb.KeyValue) {
 	for _, attr := range attrs {
 		if attr == nil {
 			continue
@@ -254,7 +273,6 @@ func extractOTLPLabels(base map[string]string, attrs []*commonpb.KeyValue) map[s
 		}
 		labels[key] = value
 	}
-	return labels
 }
 
 func otlpAnyValueString(value *commonpb.AnyValue) string {
@@ -303,7 +321,11 @@ func otlpTimestamp(unixNano uint64) time.Time {
 }
 
 func cloneLabels(values map[string]string) map[string]string {
-	cloned := make(map[string]string, len(values))
+	return cloneLabelsWithExtra(values, 0)
+}
+
+func cloneLabelsWithExtra(values map[string]string, extra int) map[string]string {
+	cloned := make(map[string]string, len(values)+extra)
 	for key, value := range values {
 		cloned[key] = value
 	}
@@ -324,7 +346,14 @@ func sanitizePromName(name, fallback string, allowColon bool) string {
 		return fallback
 	}
 
+	// Fast path: already a valid ASCII Prometheus name with no leading/trailing
+	// underscores (the common case for metric and label keys).
+	if isCleanASCIIPromName(name, allowColon) {
+		return name
+	}
+
 	var builder strings.Builder
+	builder.Grow(len(name))
 	for index, r := range name {
 		valid := unicode.IsLetter(r) || unicode.IsDigit(r) || r == '_'
 		if allowColon && r == ':' {
@@ -349,4 +378,22 @@ func sanitizePromName(name, fallback string, allowColon bool) string {
 		return fallback + "_" + result
 	}
 	return result
+}
+
+func isCleanASCIIPromName(name string, allowColon bool) bool {
+	if name[0] == '_' || name[len(name)-1] == '_' {
+		return false
+	}
+	first := name[0]
+	if !((first >= 'a' && first <= 'z') || (first >= 'A' && first <= 'Z') || (allowColon && first == ':')) {
+		return false
+	}
+	for i := 1; i < len(name); i++ {
+		c := name[i]
+		if (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_' || (allowColon && c == ':') {
+			continue
+		}
+		return false
+	}
+	return true
 }

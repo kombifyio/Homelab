@@ -3,6 +3,7 @@ package actions
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"fmt"
 	"log/slog"
 	"time"
@@ -48,11 +49,11 @@ func RunIssuedLeaseReaper(ctx context.Context, db *sql.DB, lock *backgroundlock.
 }
 func reapIssuedLeases(ctx context.Context, db *sql.DB) error {
 	return reapRILExpiry(ctx, db, `SELECT tenant_id,card_id FROM techstack_list_due_ril_leases()`,
-		`UPDATE ril_action_cards SET issued_lease_ciphertext=NULL,issued_lease_expires_at=NULL WHERE tenant_id=$1 AND id=$2 AND issued_lease_expires_at<=clock_timestamp()`)
+		`UPDATE ril_action_cards SET issued_lease_ciphertext=NULL,issued_lease_expires_at=NULL WHERE tenant_id=$1 AND id IN (SELECT jsonb_array_elements_text($2::jsonb)) AND issued_lease_expires_at<=clock_timestamp()`)
 }
 func reapQueuedProofs(ctx context.Context, db *sql.DB) error {
 	return reapRILExpiry(ctx, db, `SELECT tenant_id,command_id FROM techstack_list_due_ril_queue_proofs()`,
-		`UPDATE typed_agent_commands SET ril_proof_ciphertext=NULL,ril_proof_expires_at=NULL WHERE tenant_id=$1 AND command_id=$2 AND ril_proof_expires_at<=clock_timestamp()`)
+		`UPDATE typed_agent_commands SET ril_proof_ciphertext=NULL,ril_proof_expires_at=NULL WHERE tenant_id=$1 AND command_id IN (SELECT jsonb_array_elements_text($2::jsonb)) AND ril_proof_expires_at<=clock_timestamp()`)
 }
 
 // The fixed query pairs are internal source constants; neither is caller input.
@@ -61,31 +62,45 @@ func reapRILExpiry(ctx context.Context, db *sql.DB, listSQL, clearSQL string) er
 	if err != nil {
 		return fmt.Errorf("list due RIL authority: %w", err)
 	}
-	type item struct{ tenant, id string }
-	var due []item
+	var (
+		tenantOrder  []string
+		malformedErr error
+	)
+	byTenant := make(map[string][]string)
 	for rows.Next() {
-		var x item
-		if err = rows.Scan(&x.tenant, &x.id); err != nil {
+		var tenant, id string
+		if err = rows.Scan(&tenant, &id); err != nil {
 			rows.Close()
 			return err
 		}
-		due = append(due, x)
+		if tenant == "" || id == "" {
+			slog.Error("ril_expiry_invalid_index_identity", "tenant_present", tenant != "", "id_present", id != "")
+			if malformedErr == nil {
+				malformedErr = fmt.Errorf("invalid RIL expiry index identity")
+			}
+			continue
+		}
+		if _, seen := byTenant[tenant]; !seen {
+			tenantOrder = append(tenantOrder, tenant)
+		}
+		byTenant[tenant] = append(byTenant[tenant], id)
 	}
 	err = rows.Err()
 	rows.Close()
 	if err != nil {
 		return err
 	}
-	for _, x := range due {
-		if x.tenant == "" || x.id == "" {
-			return fmt.Errorf("invalid RIL expiry index identity")
+	for _, tenant := range tenantOrder {
+		idsJSON, e := json.Marshal(byTenant[tenant])
+		if e != nil {
+			return e
 		}
 		tx, e := tenantcontext.Database(ctx, db).BeginTx(ctx, nil)
 		if e != nil {
 			return e
 		}
-		if e = tenantcontext.ApplyTenant(ctx, tx, x.tenant); e == nil {
-			_, e = tx.ExecContext(ctx, clearSQL, x.tenant, x.id)
+		if e = tenantcontext.ApplyTenant(ctx, tx, tenant); e == nil {
+			_, e = tx.ExecContext(ctx, clearSQL, tenant, idsJSON)
 		}
 		if e != nil {
 			tx.Rollback()
@@ -95,5 +110,5 @@ func reapRILExpiry(ctx context.Context, db *sql.DB, listSQL, clearSQL string) er
 			return e
 		}
 	}
-	return nil
+	return malformedErr
 }

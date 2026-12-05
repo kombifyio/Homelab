@@ -5,9 +5,9 @@ import (
 	"crypto/hmac"
 	"crypto/sha256"
 	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"strings"
 	"time"
 )
@@ -36,6 +36,9 @@ var (
 // we don't need to parse the header on verify.
 var jwtHeader = []byte(`{"alg":"HS256","typ":"JWT"}`)
 
+// jwtHeaderB64 is base64.RawURLEncoding.EncodeToString(jwtHeader).
+const jwtHeaderB64 = "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9"
+
 // IssueToken builds a signed service-call token from cfg and the supplied
 // target/obo/requestID. cfg.ServiceName and cfg.Secret must be set.
 func IssueToken(cfg Config, target string, obo *OnBehalfOf, requestID string) (string, error) {
@@ -45,10 +48,11 @@ func IssueToken(cfg Config, target string, obo *OnBehalfOf, requestID string) (s
 // NewRequestBinding constructs the canonical binding for exact raw body bytes.
 // method and requestURI are preserved rather than normalized.
 func NewRequestBinding(method, requestURI string, body []byte) (RequestBinding, error) {
+	sum := sha256.Sum256(body)
 	binding := RequestBinding{
 		Method:     method,
 		RequestURI: requestURI,
-		BodySHA256: fmt.Sprintf("%x", sha256.Sum256(body)),
+		BodySHA256: hex.EncodeToString(sum[:]),
 	}
 	if !validRequestBinding(binding) {
 		return RequestBinding{}, ErrInvalidRequestBinding
@@ -127,45 +131,84 @@ func ParseAndVerifySignature(token, primary, next string) (*Claims, error) {
 	return c, err
 }
 
+func splitJWT3(token string) (headerPart, payloadPart, sigPart, signingInput string, ok bool) {
+	dot1 := strings.IndexByte(token, '.')
+	if dot1 < 0 {
+		return "", "", "", "", false
+	}
+	rest := token[dot1+1:]
+	dot2Rel := strings.IndexByte(rest, '.')
+	if dot2Rel < 0 {
+		return "", "", "", "", false
+	}
+	dot2 := dot1 + 1 + dot2Rel
+	sigPart = token[dot2+1:]
+	if strings.IndexByte(sigPart, '.') >= 0 {
+		return "", "", "", "", false
+	}
+	return token[:dot1], token[dot1+1 : dot2], sigPart, token[:dot2], true
+}
+
 func parseAndVerifySignature(token, primary, next string) (*Claims, []string, error) {
-	parts := strings.Split(token, ".")
-	if len(parts) != 3 {
+	_, payloadPart, sigPart, signingInput, ok := splitJWT3(token)
+	if !ok {
 		return nil, nil, ErrBadToken
 	}
-	signingInput := parts[0] + "." + parts[1]
-	sig, err := base64.RawURLEncoding.DecodeString(parts[2])
-	if err != nil {
-		return nil, nil, ErrBadToken
+	return parseAndVerifySignatureParts(payloadPart, sigPart, signingInput, primary, next)
+}
+
+func parseAndVerifySignatureParts(payloadPart, sigPart, signingInput, primary, next string) (*Claims, []string, error) {
+	var sig []byte
+	if len(sigPart) == 43 { // base64.RawURLEncoding.EncodedLen(sha256.Size)
+		var sigBuf [sha256.Size]byte
+		var encBuf [43]byte
+		copy(encBuf[:], sigPart)
+		n, err := base64.RawURLEncoding.Decode(sigBuf[:], encBuf[:])
+		if err != nil {
+			return nil, nil, ErrBadToken
+		}
+		sig = sigBuf[:n]
+	} else {
+		var err error
+		sig, err = base64.RawURLEncoding.DecodeString(sigPart)
+		if err != nil {
+			return nil, nil, ErrBadToken
+		}
 	}
 	if !verifyHMAC(signingInput, sig, primary) && !verifyHMAC(signingInput, sig, next) {
 		return nil, nil, ErrBadSignature
 	}
-	payload, err := base64.RawURLEncoding.DecodeString(parts[1])
+	payload, err := base64.RawURLEncoding.DecodeString(payloadPart)
 	if err != nil {
 		return nil, nil, ErrBadToken
 	}
 	return decodeClaims(payload)
 }
 
+type oboWire struct {
+	OnBehalfOf
+	Roles []string `json:"roles"`
+}
+
+type claimsWire struct {
+	Claims
+	OnBehalfOf *oboWire `json:"on_behalf_of"`
+}
+
 // decodeClaims retains the rejected wire claim outside the public identity
 // type. Both signature algorithms must decode it before applying claim policy.
 func decodeClaims(payload []byte) (*Claims, []string, error) {
-	var c Claims
-	if err := json.Unmarshal(payload, &c); err != nil {
-		return nil, nil, ErrBadToken
-	}
-	var wire struct {
-		OBO *struct {
-			Roles []string `json:"roles"`
-		} `json:"on_behalf_of"`
-	}
+	var wire claimsWire
 	if err := json.Unmarshal(payload, &wire); err != nil {
 		return nil, nil, ErrBadToken
 	}
-	if wire.OBO == nil {
+	c := wire.Claims
+	if wire.OnBehalfOf == nil {
 		return &c, nil, nil
 	}
-	return &c, wire.OBO.Roles, nil
+	obo := wire.OnBehalfOf.OnBehalfOf
+	c.OnBehalfOf = &obo
+	return &c, wire.OnBehalfOf.Roles, nil
 }
 
 func validateClaims(c *Claims, now time.Time) error {
@@ -206,19 +249,30 @@ func signClaims(claims Claims, secret string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	signingInput := base64.RawURLEncoding.EncodeToString(jwtHeader) +
-		"." + base64.RawURLEncoding.EncodeToString(payload)
+	payloadB64Len := base64.RawURLEncoding.EncodedLen(len(payload))
+	const sigB64Len = 43 // base64.RawURLEncoding.EncodedLen(sha256.Size)
+	signingInputLen := len(jwtHeaderB64) + 1 + payloadB64Len
+	buf := make([]byte, signingInputLen+1+sigB64Len)
+	copy(buf, jwtHeaderB64)
+	buf[len(jwtHeaderB64)] = '.'
+	base64.RawURLEncoding.Encode(buf[len(jwtHeaderB64)+1:signingInputLen], payload)
+
+	var sumBuf [sha256.Size]byte
 	mac := hmac.New(sha256.New, []byte(secret))
-	mac.Write([]byte(signingInput))
-	sig := mac.Sum(nil)
-	return signingInput + "." + base64.RawURLEncoding.EncodeToString(sig), nil
+	mac.Write(buf[:signingInputLen])
+	sig := mac.Sum(sumBuf[:0])
+
+	buf[signingInputLen] = '.'
+	base64.RawURLEncoding.Encode(buf[signingInputLen+1:], sig)
+	return string(buf), nil
 }
 
 func verifyHMAC(signingInput string, sig []byte, secret string) bool {
 	if secret == "" {
 		return false
 	}
+	var sumBuf [sha256.Size]byte
 	mac := hmac.New(sha256.New, []byte(secret))
 	mac.Write([]byte(signingInput))
-	return hmac.Equal(mac.Sum(nil), sig)
+	return hmac.Equal(mac.Sum(sumBuf[:0]), sig)
 }

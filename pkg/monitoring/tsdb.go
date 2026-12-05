@@ -93,15 +93,24 @@ func (m *MonitorTSDB) Write(samples []MetricSample) error {
 	defer m.mu.RUnlock()
 
 	app := m.db.Appender(context.Background())
+	var builder labels.ScratchBuilder
 
 	for _, s := range samples {
-		lblMap := make(map[string]string, len(s.Labels)+1)
-		lblMap[model.MetricNameLabel] = s.Name
+		builder.Reset()
+		hasName := false
 		for k, v := range s.Labels {
-			lblMap[k] = v
+			if k == model.MetricNameLabel {
+				hasName = true
+				builder.Add(k, v)
+			} else {
+				builder.Add(k, v)
+			}
 		}
-
-		ls := labels.FromMap(lblMap)
+		if !hasName {
+			builder.Add(model.MetricNameLabel, s.Name)
+		}
+		builder.Sort()
+		ls := builder.Labels()
 		ts := s.Timestamp.UnixMilli()
 
 		if _, err := app.Append(0, ls, ts, s.Value); err != nil {

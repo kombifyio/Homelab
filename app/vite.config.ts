@@ -214,6 +214,11 @@ const appConfig = async ({ command }: { command: string }) =>
       ...(await sentrySvelteKit({
         // adapter-static build (ADR-033 OQ2): no Node SSR runtime to instrument.
         adapter: "other",
+        // The load wrappers import the Sentry SDK into every route node, which
+        // would put it back on the entry path (the SDK loads lazily, see
+        // src/lib/observability/sentry-lazy.ts). A load error still reaches
+        // Sentry through handleError (src/hooks.client.ts).
+        autoInstrument: false,
         autoUploadSourceMaps: shouldUploadSourceMaps,
         org: process.env.SENTRY_ORG,
         project: process.env.SENTRY_PROJECT || "kombify-homelab",

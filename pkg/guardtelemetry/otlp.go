@@ -147,7 +147,8 @@ func (s *OTLPSink) serveHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	request := &collectormetrics.ExportMetricsServiceRequest{}
-	contentType := strings.ToLower(strings.TrimSpace(strings.Split(r.Header.Get("Content-Type"), ";")[0]))
+	rawCT, _, _ := strings.Cut(r.Header.Get("Content-Type"), ";")
+	contentType := strings.ToLower(strings.TrimSpace(rawCT))
 	switch contentType {
 	case "application/x-protobuf":
 		err = proto.Unmarshal(body, request)
@@ -173,16 +174,18 @@ func (s *OTLPSink) serveHTTP(w http.ResponseWriter, r *http.Request) {
 	_, _ = w.Write(raw)
 }
 
-func attrs(values []*commonpb.KeyValue) map[string]string {
-	out := make(map[string]string, len(values))
+// otlpStringAttr returns the last string attribute matching key (matching map
+// overwrite semantics) without allocating a map per datapoint.
+func otlpStringAttr(values []*commonpb.KeyValue, key string) string {
+	val := ""
 	for _, kv := range values {
-		if kv != nil && kv.Value != nil {
+		if kv != nil && kv.Key == key && kv.Value != nil {
 			if s, ok := kv.Value.Value.(*commonpb.AnyValue_StringValue); ok {
-				out[kv.Key] = s.StringValue
+				val = s.StringValue
 			}
 		}
 	}
-	return out
+	return val
 }
 
 func numberValue(point *metricspb.NumberDataPoint) float64 {
@@ -201,9 +204,9 @@ func numberValue(point *metricspb.NumberDataPoint) float64 {
 // and counted. Nothing is forwarded as it came: a sample is built by name from
 // the mapping, so an attribute that is not part of the contract cannot travel.
 func ConvertOTLP(request *collectormetrics.ExportMetricsServiceRequest) (samples []Sample, dropped int) {
-	idle := map[string]float64{}
+	var idle map[string]float64
 	for _, resourceMetrics := range request.GetResourceMetrics() {
-		resource := attrs(resourceMetrics.GetResource().GetAttributes())
+		containerName := otlpStringAttr(resourceMetrics.GetResource().GetAttributes(), "container.name")
 		for _, scope := range resourceMetrics.GetScopeMetrics() {
 			for _, metric := range scope.GetMetrics() {
 				var points []*metricspb.NumberDataPoint
@@ -216,16 +219,24 @@ func ConvertOTLP(request *collectormetrics.ExportMetricsServiceRequest) (samples
 					dropped++
 					continue
 				}
-				for _, point := range points {
-					attributes := attrs(point.GetAttributes())
-					value := numberValue(point)
-					if metric.Name == "system.cpu.utilization" {
-						if attributes["state"] == "idle" {
-							idle[attributes["cpu"]] = value
+				if metric.Name == "system.cpu.utilization" {
+					for _, point := range points {
+						kvs := point.GetAttributes()
+						if otlpStringAttr(kvs, "state") == "idle" {
+							if idle == nil {
+								idle = map[string]float64{}
+							}
+							idle[otlpStringAttr(kvs, "cpu")] = numberValue(point)
 						}
-						continue
 					}
-					if sample, ok := mapOTLP(metric.Name, attributes, resource, value); ok {
+					continue
+				}
+				if !isContractOTLPMetric(metric.Name) {
+					dropped += len(points)
+					continue
+				}
+				for _, point := range points {
+					if sample, ok := mapOTLPDirect(metric.Name, point.GetAttributes(), containerName, numberValue(point)); ok {
 						samples = append(samples, sample)
 					} else {
 						dropped++
@@ -239,7 +250,7 @@ func ConvertOTLP(request *collectormetrics.ExportMetricsServiceRequest) (samples
 		for cpuName, fraction := range idle {
 			busy := (1 - fraction) * 100
 			total += busy
-			if core := strings.TrimPrefix(cpuName, "cpu"); coreValue.MatchString(core) && core != "" {
+			if core := strings.TrimPrefix(cpuName, "cpu"); isCoreValue(core) && core != "" {
 				samples = append(samples, labelled("node_cpu_usage_percent", busy, OriginOTLP, labelCore, core))
 			}
 		}
@@ -248,8 +259,22 @@ func ConvertOTLP(request *collectormetrics.ExportMetricsServiceRequest) (samples
 	return samples, dropped
 }
 
-// mapOTLP maps one data point. ok is false for anything off the mapping.
-func mapOTLP(name string, attributes, resource map[string]string, value float64) (Sample, bool) {
+func isContractOTLPMetric(name string) bool {
+	switch name {
+	case "system.cpu.load_average.1m", "system.cpu.load_average.5m", "system.cpu.load_average.15m",
+		"system.uptime", "system.memory.utilization", "system.memory.usage",
+		"system.paging.utilization", "system.paging.usage",
+		"system.filesystem.utilization", "system.filesystem.usage",
+		"container.cpu.utilization", "container.memory.percent",
+		"container.memory.usage.total", "container.memory.usage.limit":
+		return true
+	}
+	return false
+}
+
+// mapOTLPDirect maps one data point without allocating an attribute map.
+// ok is false for anything off the mapping.
+func mapOTLPDirect(name string, kvs []*commonpb.KeyValue, containerName string, value float64) (Sample, bool) {
 	switch name {
 	case "system.cpu.load_average.1m":
 		return labelled("node_load_1", value, OriginOTLP), true
@@ -260,11 +285,11 @@ func mapOTLP(name string, attributes, resource map[string]string, value float64)
 	case "system.uptime":
 		return labelled("node_uptime_seconds", value, OriginOTLP), true
 	case "system.memory.utilization":
-		if attributes["state"] == "used" {
+		if otlpStringAttr(kvs, "state") == "used" {
 			return labelled("node_memory_usage_percent", value*100, OriginOTLP), true
 		}
 	case "system.memory.usage":
-		switch attributes["state"] {
+		switch otlpStringAttr(kvs, "state") {
 		case "used":
 			return labelled("node_memory_used_bytes", value, OriginOTLP), true
 		case "cached":
@@ -273,20 +298,20 @@ func mapOTLP(name string, attributes, resource map[string]string, value float64)
 			return labelled("node_memory_buffers_bytes", value, OriginOTLP), true
 		}
 	case "system.paging.utilization":
-		if attributes["state"] == "used" {
+		if otlpStringAttr(kvs, "state") == "used" {
 			return labelled("node_swap_usage_percent", value*100, OriginOTLP), true
 		}
 	case "system.paging.usage":
-		if attributes["state"] == "used" {
+		if otlpStringAttr(kvs, "state") == "used" {
 			return labelled("node_swap_used_bytes", value, OriginOTLP), true
 		}
 	case "system.filesystem.utilization":
-		if mount, ok := hostMount(attributes["mountpoint"]); ok {
+		if mount, ok := hostMount(otlpStringAttr(kvs, "mountpoint")); ok {
 			return labelled("node_disk_usage_percent", value*100, OriginOTLP, labelMount, mount), true
 		}
 	case "system.filesystem.usage":
-		if mount, ok := hostMount(attributes["mountpoint"]); ok {
-			switch attributes["state"] {
+		if mount, ok := hostMount(otlpStringAttr(kvs, "mountpoint")); ok {
+			switch otlpStringAttr(kvs, "state") {
 			case "used":
 				return labelled("node_disk_used_bytes", value, OriginOTLP, labelMount, mount), true
 			case "free":
@@ -294,13 +319,13 @@ func mapOTLP(name string, attributes, resource map[string]string, value float64)
 			}
 		}
 	case "container.cpu.utilization":
-		return containerSample("container_cpu_usage_percent", resource, value)
+		return containerSampleName("container_cpu_usage_percent", containerName, value)
 	case "container.memory.percent":
-		return containerSample("container_memory_usage_percent", resource, value)
+		return containerSampleName("container_memory_usage_percent", containerName, value)
 	case "container.memory.usage.total":
-		return containerSample("container_memory_usage_bytes", resource, value)
+		return containerSampleName("container_memory_usage_bytes", containerName, value)
 	case "container.memory.usage.limit":
-		return containerSample("container_memory_limit_bytes", resource, value)
+		return containerSampleName("container_memory_limit_bytes", containerName, value)
 	}
 	return Sample{}, false
 }
@@ -314,8 +339,8 @@ func hostMount(mountpoint string) (string, bool) {
 	return mountpoint, validLabel(labelMount, mountpoint)
 }
 
-func containerSample(name string, resource map[string]string, value float64) (Sample, bool) {
-	container := strings.TrimPrefix(resource["container.name"], "/")
+func containerSampleName(name, containerName string, value float64) (Sample, bool) {
+	container := strings.TrimPrefix(containerName, "/")
 	if !validLabel(labelContainerName, container) {
 		return Sample{}, false
 	}

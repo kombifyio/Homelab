@@ -103,12 +103,12 @@ type originHeaders struct {
 }
 
 func parseOriginHeaders(header http.Header, keys map[string]string) (originHeaders, error) {
-	encoded := strings.TrimSpace(header.Get(contextHeader))
-	signature := strings.TrimSpace(header.Get(signatureHeader))
-	keyID := strings.TrimSpace(header.Get(keyIDHeader))
-	timestampText := strings.TrimSpace(header.Get(timestampHeader))
-	nonce := strings.TrimSpace(header.Get(nonceHeader))
-	bodyHash := strings.TrimSpace(header.Get(bodyHashHeader))
+	encoded := strings.TrimSpace(headerGet(header, contextHeader))
+	signature := strings.TrimSpace(headerGet(header, signatureHeader))
+	keyID := strings.TrimSpace(headerGet(header, keyIDHeader))
+	timestampText := strings.TrimSpace(headerGet(header, timestampHeader))
+	nonce := strings.TrimSpace(headerGet(header, nonceHeader))
+	bodyHash := strings.TrimSpace(headerGet(header, bodyHashHeader))
 	secret := keys[keyID]
 	if encoded == "" || signature == "" || keyID == "" || timestampText == "" || nonce == "" || bodyHash == "" || secret == "" {
 		return originHeaders{}, errors.New("incomplete origin envelope")
@@ -129,8 +129,7 @@ func verifySignedTransport(r *http.Request, cfg Config, headers originHeaders) (
 		return nil, "", "", errors.New("body too large")
 	}
 	r.Body = io.NopCloser(bytes.NewReader(body))
-	actualBodyHash := digest(body)
-	if !constantEqual(headers.bodyHash, actualBodyHash) {
+	if !constantEqualDigest(headers.bodyHash, body) {
 		return nil, "", "", errors.New("body hash mismatch")
 	}
 	path := r.URL.EscapedPath()
@@ -141,9 +140,23 @@ func verifySignedTransport(r *http.Request, cfg Config, headers originHeaders) (
 	if strings.HasPrefix(headers.signature, "v2=") {
 		signingVersion = "v2"
 	}
-	signingInput := strings.Join([]string{signingVersion, strings.ToUpper(r.Method), path, headers.timestampText, headers.nonce, headers.bodyHash, headers.encoded}, "\n")
-	wantSignature := signingVersion + "=" + hmacDigest(headers.secret, signingInput)
-	if !constantEqual(headers.signature, wantSignature) {
+	methodUpper := strings.ToUpper(r.Method)
+	var b strings.Builder
+	b.Grow(len(signingVersion) + len(methodUpper) + len(path) + len(headers.timestampText) + len(headers.nonce) + len(headers.bodyHash) + len(headers.encoded) + 6)
+	b.WriteString(signingVersion)
+	b.WriteByte('\n')
+	b.WriteString(methodUpper)
+	b.WriteByte('\n')
+	b.WriteString(path)
+	b.WriteByte('\n')
+	b.WriteString(headers.timestampText)
+	b.WriteByte('\n')
+	b.WriteString(headers.nonce)
+	b.WriteByte('\n')
+	b.WriteString(headers.bodyHash)
+	b.WriteByte('\n')
+	b.WriteString(headers.encoded)
+	if !verifySignedHeader(headers.signature, signingVersion, headers.secret, b.String()) {
 		return nil, "", "", errors.New("signature mismatch")
 	}
 	return body, path, signingVersion, nil
@@ -186,7 +199,7 @@ func verifyToolArguments(body []byte, env envelope) ([]byte, error) {
 		return nil, errors.New("tool binding mismatch")
 	}
 	canonicalArgs, err := json.Marshal(call.Params.Arguments)
-	if err != nil || !constantEqual(env.ArgumentsSHA256, digest(canonicalArgs)) {
+	if err != nil || !constantEqualDigest(env.ArgumentsSHA256, canonicalArgs) {
 		return nil, errors.New("arguments binding mismatch")
 	}
 	return canonicalArgs, nil
@@ -206,17 +219,33 @@ func parseAgentInstanceID(value json.RawMessage) (string, error) {
 	return instanceID, nil
 }
 
-func digest(value []byte) string {
+func constantEqualDigest(expected string, value []byte) bool {
+	const encodedSHA256Len = 43 // base64.RawURLEncoding.EncodedLen(sha256.Size)
+	if len(expected) != encodedSHA256Len {
+		return false
+	}
 	sum := sha256.Sum256(value)
-	return base64.RawURLEncoding.EncodeToString(sum[:])
+	var actualBuf [encodedSHA256Len]byte
+	var expectedBuf [encodedSHA256Len]byte
+	base64.RawURLEncoding.Encode(actualBuf[:], sum[:])
+	copy(expectedBuf[:], expected)
+	return hmac.Equal(expectedBuf[:], actualBuf[:])
 }
 
-func hmacDigest(secret, value string) string {
+func verifySignedHeader(presented, signingVersion, secret, signingInput string) bool {
+	const encodedHMACLen = 43 // base64.RawURLEncoding.EncodedLen(sha256.Size)
+	wantLen := len(signingVersion) + 1 + encodedHMACLen
+	if len(presented) != wantLen {
+		return false
+	}
+	var sumBuf [sha256.Size]byte
 	mac := hmac.New(sha256.New, []byte(secret))
-	_, _ = mac.Write([]byte(value))
-	return base64.RawURLEncoding.EncodeToString(mac.Sum(nil))
-}
-
-func constantEqual(left, right string) bool {
-	return hmac.Equal([]byte(left), []byte(right))
+	_, _ = mac.Write([]byte(signingInput))
+	var wantBuf [46]byte // len("v1=") + 43 = 46
+	n := copy(wantBuf[:], signingVersion)
+	wantBuf[n] = '='
+	base64.RawURLEncoding.Encode(wantBuf[n+1:wantLen], mac.Sum(sumBuf[:0]))
+	var gotBuf [46]byte
+	copy(gotBuf[:wantLen], presented)
+	return hmac.Equal(gotBuf[:wantLen], wantBuf[:wantLen])
 }

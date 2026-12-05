@@ -128,6 +128,7 @@ func (i *Ingestor) Ingest(ctx context.Context, identity Identity, body []byte) (
 		}
 		return i.Cursors.Advance(ctx, identity.TenantID, identity.WorkerID, Cursor{Epoch: batch.SourceEpoch, LastSequence: ack.AckedSequence}, now)
 	}
+	baseLabels := commonLabels(identity)
 	for _, record := range batch.Records {
 		if record.Sequence <= last {
 			continue // a replay of what is already stored
@@ -149,7 +150,7 @@ func (i *Ingestor) Ingest(ctx context.Context, identity Identity, body []byte) (
 				return Ack{}, driveErr
 			}
 		}
-		stored, dropped := i.sinkSamples(identity, record)
+		stored, dropped := i.sinkSamplesWithBase(identity, baseLabels, record)
 		ack.Dropped += dropped
 		if len(stored) > 0 {
 			if err := i.Sink.WriteSamples(stored); err != nil && !errors.Is(err, ErrSampleRejected) {
@@ -182,20 +183,25 @@ func commonLabels(identity Identity) map[string]string {
 	return labels
 }
 
-// sinkSamples turns one record into stored samples, re-filtering against the
-// contract: the control plane never relies on the Guard having done it.
-func (i *Ingestor) sinkSamples(identity Identity, record Record) ([]SinkSample, int) {
+// sinkSamplesWithBase turns one record into stored samples, re-filtering
+// against the contract in one pass without an intermediate slice allocation.
+func (i *Ingestor) sinkSamplesWithBase(identity Identity, base map[string]string, record Record) ([]SinkSample, int) {
 	if record.Gap != nil {
-		labels := commonLabels(identity)
-		delete(labels, "hostname")
-		delete(labels, "provider")
-		labels["reason"] = record.Gap.Reason
+		labels := map[string]string{
+			"agent_id": identity.WorkerID, "worker_id": identity.WorkerID, "source": SourceLabel,
+			"tenant_id": identity.TenantID, "server_id": identity.ServerID, "node_id": identity.ServerID,
+			"reason": record.Gap.Reason,
+		}
 		return []SinkSample{{Name: GapMetricName, Value: record.Gap.To.Sub(record.Gap.From).Seconds(), Labels: labels, Timestamp: record.Gap.To.UTC()}}, 0
 	}
-	kept, dropped := Filter(record.Samples)
-	out := make([]SinkSample, 0, len(kept))
-	base := commonLabels(identity)
-	for _, sample := range kept {
+	out := make([]SinkSample, 0, len(record.Samples))
+	dropped := 0
+	ts := record.At.UTC()
+	for _, sample := range record.Samples {
+		if !Admit(sample) {
+			dropped++
+			continue
+		}
 		labels := make(map[string]string, len(base)+len(sample.Labels))
 		for key, value := range base {
 			labels[key] = value
@@ -203,7 +209,7 @@ func (i *Ingestor) sinkSamples(identity Identity, record Record) ([]SinkSample, 
 		for key, value := range sample.Labels {
 			labels[key] = value
 		}
-		out = append(out, SinkSample{Name: sample.Name, Value: sample.Value, Labels: labels, Timestamp: record.At.UTC()})
+		out = append(out, SinkSample{Name: sample.Name, Value: sample.Value, Labels: labels, Timestamp: ts})
 	}
 	return out, dropped
 }

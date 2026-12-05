@@ -8,7 +8,7 @@
   import { appDeployLabel, productIdentityLabel } from "#lib/config.js";
   import SessionRenewalPrompt from "#lib/components/SessionRenewalPrompt.svelte";
   import InAppDialogHost from "#lib/components/InAppDialogHost.svelte";
-  import WalletPromptHost from "#lib/kombify-wallet/components/WalletPromptHost.svelte";
+  import { walletPrompt } from "#lib/kombify-wallet/denials.svelte.js";
   import HomelabAnalytics from "#lib/components/HomelabAnalytics.svelte";
   // Direct imports: the `components` barrel re-exports the hub and the creation
   // wizard, which would pull the whole wizard into the app shell.
@@ -125,6 +125,7 @@
   ): Promise<T> {
     const known = chunkLoads.get(name) as Promise<T> | undefined;
     if (known) return known;
+    failedChunks.delete(name);
     const next = load().catch((error: unknown) => {
       chunkLoads.delete(name);
       failedChunks.add(name);
@@ -136,6 +137,27 @@
 
   const loadIntroduction = () =>
     import("#lib/components/onboarding/IntroductionHost.svelte");
+  const loadWalletPrompt = () =>
+    import("#lib/kombify-wallet/components/WalletPromptHost.svelte");
+
+  // The Wallet prompt is closed until an API refusal asks for it, so its code
+  // (the Wallet client behind "allow") is fetched the first time one does.
+  const walletPromptWanted = $derived(
+    authStore.walletSource === "kombify" && walletPrompt.request !== null,
+  );
+  $effect(() => {
+    if (!walletPromptWanted) return;
+    let cancelled = false;
+    // A chunk that cannot load drops the request: nothing is left half open,
+    // and the next refusal asks again (and fetches again). A request that has
+    // changed or gone meanwhile is not dismissed by an older failure.
+    loadChunk("walletPrompt", loadWalletPrompt, chunkRetry).catch(() => {
+      if (!cancelled) walletPrompt.dismiss();
+    });
+    return () => {
+      cancelled = true;
+    };
+  });
 
   /** Allows a fresh attempt for failed chunks; false when none had failed. */
   function retryFailedChunks(only?: string): boolean {
@@ -719,7 +741,13 @@
 {/if}
 
 <InAppDialogHost />
-<WalletPromptHost />
+{#if walletPromptWanted}
+  {#await loadChunk("walletPrompt", loadWalletPrompt, chunkRetry) then { default: WalletPromptHost }}
+    <WalletPromptHost />
+  {:catch}
+    <!-- Chunk unavailable: the request is dropped above, the next refusal asks again. -->
+  {/await}
+{/if}
 
 <!--
   Standalone owns Companion. Inside Cloud the portal already mounts one;

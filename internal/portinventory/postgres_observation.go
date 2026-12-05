@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 
@@ -78,18 +79,61 @@ func (a *PostgresAuthority) RecordGuardPorts(ctx context.Context, input GuardObs
 		input.InventoryRevision, listenersComplete, input.ObservedAt, input.ObservedAt.Add(portObservationTTL)).Scan(&observationID); err != nil {
 		return err
 	}
-	for _, fact := range facts {
-		if _, err = tx.ExecContext(ctx, `
-			INSERT INTO server_port_runtime_facts (
-				tenant_id, observation_id, server_id, server_generation, fact_kind,
-				transport, bind_address, port, exposure, evidence_json
-			) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, '{}'::jsonb)
-		`, input.TenantID, observationID, ref.ServerID, ref.ServerGeneration, fact.Kind,
-			fact.Transport, fact.BindAddress, fact.Port, fact.Exposure); err != nil {
+	if err = insertPortRuntimeFactsTx(ctx, tx, input.TenantID, observationID, ref.ServerID, ref.ServerGeneration, facts); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+const maxPortRuntimeFactsBatch = 500
+
+func insertPortRuntimeFactsTx(
+	ctx context.Context,
+	tx *sql.Tx,
+	tenantID string,
+	observationID int64,
+	serverID string,
+	serverGeneration int64,
+	facts []RuntimeFact,
+) error {
+	for start := 0; start < len(facts); start += maxPortRuntimeFactsBatch {
+		end := start + maxPortRuntimeFactsBatch
+		if end > len(facts) {
+			end = len(facts)
+		}
+		chunk := facts[start:end]
+		var query strings.Builder
+		query.Grow(192 + len(chunk)*48)
+		query.WriteString(`INSERT INTO server_port_runtime_facts (
+			tenant_id, observation_id, server_id, server_generation, fact_kind,
+			transport, bind_address, port, exposure, evidence_json
+		) VALUES `)
+		args := make([]any, 0, 4+len(chunk)*5)
+		args = append(args, tenantID, observationID, serverID, serverGeneration)
+		param := 5
+		for i, fact := range chunk {
+			if i > 0 {
+				query.WriteByte(',')
+			}
+			query.WriteString("($1,$2,$3,$4,$")
+			query.WriteString(strconv.Itoa(param))
+			query.WriteString(",$")
+			query.WriteString(strconv.Itoa(param + 1))
+			query.WriteString(",$")
+			query.WriteString(strconv.Itoa(param + 2))
+			query.WriteString(",$")
+			query.WriteString(strconv.Itoa(param + 3))
+			query.WriteString(",$")
+			query.WriteString(strconv.Itoa(param + 4))
+			query.WriteString(",'{}'::jsonb)")
+			args = append(args, fact.Kind, fact.Transport, fact.BindAddress, fact.Port, fact.Exposure)
+			param += 5
+		}
+		if _, err := tx.ExecContext(ctx, query.String(), args...); err != nil {
 			return err
 		}
 	}
-	return tx.Commit()
+	return nil
 }
 
 func normalizeGuardPortExpiryRefresh(input GuardPortExpiryRefresh) (GuardPortExpiryRefresh, error) {

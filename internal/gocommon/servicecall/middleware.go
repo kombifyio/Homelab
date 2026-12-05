@@ -92,16 +92,16 @@ func Middleware(cfg Config) func(next http.Handler) http.Handler {
 func RequireServiceAuth(cfg Config) func(next http.Handler) http.Handler {
 	inner := Middleware(cfg)
 	return func(next http.Handler) http.Handler {
+		wrapped := inner(next)
+		if !cfg.Enabled {
+			return wrapped
+		}
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			if !cfg.Enabled {
-				inner(next).ServeHTTP(w, r)
-				return
-			}
 			if strings.TrimSpace(r.Header.Get(HeaderServiceAuth)) == "" {
 				respondAuthError(w, http.StatusUnauthorized, "service_auth_required", "missing_service_auth_header")
 				return
 			}
-			inner(next).ServeHTTP(w, r)
+			wrapped.ServeHTTP(w, r)
 		})
 	}
 }
@@ -132,13 +132,24 @@ func hasScope(claim, required string) bool {
 	}
 
 	found := false
-	for _, scope := range strings.Split(claim, " ") {
+	for {
+		idx := strings.IndexByte(claim, ' ')
+		var scope string
+		if idx < 0 {
+			scope = claim
+		} else {
+			scope = claim[:idx]
+		}
 		if !validScopeToken(scope) {
 			return false
 		}
 		if scope == required {
 			found = true
 		}
+		if idx < 0 {
+			break
+		}
+		claim = claim[idx+1:]
 	}
 	return found
 }

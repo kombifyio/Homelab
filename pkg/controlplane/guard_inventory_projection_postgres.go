@@ -129,7 +129,7 @@ func applyGuardInventoryProjectionTx(
 	observation := guardInventoryServerObservationEventWithExpectedServices(
 		prepared.command.Event, int64(len(prepared.command.Services)+len(retainedServices.IDs)),
 	)
-	serverEvent, err := applyServerEventTx(ctx, tx, observation, databaseNow.UTC(), projector)
+	serverEvent, err := applyServerEventWithCurrentTx(ctx, tx, current, observation, databaseNow.UTC(), projector)
 	if err != nil {
 		return nil, err
 	}
@@ -154,14 +154,33 @@ func applyGuardInventoryProjectionTx(
 	if err := upsertGuardInventoryNodeTx(ctx, tx, projection.Node); err != nil {
 		return nil, err
 	}
-	for _, service := range projection.Services {
-		service.Runtime.Metadata[guardInventoryObservedKey] = true
-		// Provenance is per row: normalizeGuardInventoryServiceProjection has
-		// already resolved and validated it, defaulting to the batch source.
-		if err := upsertGuardInventoryServiceTx(
-			ctx, tx, service, service.Runtime.Source, databaseNow.UTC(),
-		); err != nil {
-			return nil, err
+	if len(projection.Services) > 0 {
+		serviceIDs := make([]string, 0, len(projection.Services))
+		seenIDs := make(map[string]struct{}, len(projection.Services))
+		for _, service := range projection.Services {
+			id := strings.TrimSpace(service.Legacy.ID)
+			if _, ok := seenIDs[id]; !ok {
+				seenIDs[id] = struct{}{}
+				serviceIDs = append(serviceIDs, id)
+			}
+		}
+		prefetchedHeads, loadErr := loadServiceAggregateHeadsForUpdateTx(ctx, tx, tenantID, serviceIDs)
+		if loadErr != nil {
+			return nil, loadErr
+		}
+		observedNow := databaseNow.UTC()
+		for _, service := range projection.Services {
+			service.Runtime.Metadata[guardInventoryObservedKey] = true
+			// Provenance is per row: normalizeGuardInventoryServiceProjection has
+			// already resolved and validated it, defaulting to the batch source.
+			event := guardInventoryServiceEvent(service, service.Runtime.Source)
+			event.FreshnessOnlyUnchanged = true
+			id := strings.TrimSpace(event.ServiceID)
+			_, nextHead, upsertErr := applyServiceEventWithHeadTx(ctx, tx, prefetchedHeads[id], event, observedNow)
+			if upsertErr != nil {
+				return nil, upsertErr
+			}
+			prefetchedHeads[id] = nextHead
 		}
 	}
 	managedServiceIDs := guardInventoryServiceIDsBySource(projection, projection.ServiceSource)
@@ -270,23 +289,6 @@ func upsertGuardInventoryNodeTx(ctx context.Context, tx *sql.Tx, node Node) erro
 		return err
 	}
 	return requireTenantBoundUpsert(result, "Guard inventory node")
-}
-
-// upsertGuardInventoryServiceTx routes one observed service through the service
-// aggregate boundary. The boundary owns the canonical state vocabulary, the
-// derived legacy status projection, the compare-and-swap revision, and the
-// change-only transition timeline; nothing here writes a state column directly.
-func upsertGuardInventoryServiceTx(
-	ctx context.Context,
-	tx *sql.Tx,
-	projection GuardInventoryServiceProjection,
-	serviceSource string,
-	now time.Time,
-) error {
-	event := guardInventoryServiceEvent(projection, serviceSource)
-	event.FreshnessOnlyUnchanged = true
-	_, err := applyServiceEventTx(ctx, tx, event, now)
-	return err
 }
 
 // guardInventoryServiceEvent binds the legacy compatibility row and the
@@ -411,12 +413,22 @@ func markGuardDiscoveredServicesAbsentTx(
 	inventoryRevision int64,
 	now time.Time,
 ) error {
+	if len(serviceIDs) == 0 {
+		return nil
+	}
+	prefetchedHeads, err := loadServiceAggregateHeadsForUpdateTx(ctx, tx, command.Event.TenantID, serviceIDs)
+	if err != nil {
+		return err
+	}
 	for _, serviceID := range serviceIDs {
 		event := guardDiscoveredServiceAbsentEvent(command, serviceID)
 		event.Evidence[guardInventoryRevisionKey] = inventoryRevision
-		if _, err := applyServiceEventTx(ctx, tx, event, now); err != nil {
-			return err
+		id := strings.TrimSpace(event.ServiceID)
+		_, nextHead, applyErr := applyServiceEventWithHeadTx(ctx, tx, prefetchedHeads[id], event, now)
+		if applyErr != nil {
+			return applyErr
 		}
+		prefetchedHeads[id] = nextHead
 	}
 	return nil
 }

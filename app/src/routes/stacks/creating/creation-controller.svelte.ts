@@ -1,7 +1,7 @@
 import { tr } from "#lib/i18n.svelte.js";
 import { goto } from "$app/navigation";
 import { getClientBootstrap } from "#lib/client/bootstrap.js";
-import * as Sentry from "@sentry/sveltekit";
+import { withSentry } from "#lib/observability/sentry-lazy.js";
 import { sanitizeSensitiveText } from "#lib/security/sensitive-data.js";
 import { companion } from "#lib/companion/ask.svelte.js";
 import { getJob, streamJobProgress } from "#lib/api/jobs.js";
@@ -1350,41 +1350,48 @@ function captureCreationFailure(
       identityHandoffPresent: Boolean(stackKitHandoff),
     }),
   );
-  Sentry.withScope((scope) => {
-    scope.setTag("component", "stack_creation_ui");
-    scope.setTag("flow", "wizard_creation");
-    scope.setTag("job_id", id);
-    scope.setTag("job_state", job.state || job.status || "");
-    if (stackId) scope.setTag("stack_id", stackId);
-    if (job.step) {
-      scope.setTag("failed_step", job.step);
-    }
-    if (providerInfo.provider) {
-      scope.setTag("provider_id", providerInfo.provider);
-    }
-    if (providerInfo.code) {
-      scope.setTag("provider_error_code", providerInfo.code);
-    }
-    if (providerInfo.category) {
-      scope.setTag("provider_error_category", providerInfo.category);
-    }
-    if (providerInfo.retryHint) {
-      scope.setTag("provider_retry_hint", providerInfo.retryHint);
-    }
-    scope.setContext("stack_creation", {
-      job_id: id,
-      stack_id: stackId,
-      mode: serverProvisioningMode,
-      failed_step: job.step,
-      provider_id: providerInfo.provider,
-      provider_error_code: providerInfo.code,
-      provider_error_category: providerInfo.category,
-      provider_retry_hint: providerInfo.retryHint,
-      provider_summary: sanitizeSentrySummary(providerInfo.summary),
-      error_summary: sanitizeSentrySummary(error),
+  // Read now: the call may run after the SDK has loaded, when this state moved on.
+  const failedStackId = stackId;
+  const failedMode = serverProvisioningMode;
+  const failedJobState = job.state || job.status || "";
+  const failedStep = job.step;
+  withSentry((Sentry) => {
+    Sentry.withScope((scope) => {
+      scope.setTag("component", "stack_creation_ui");
+      scope.setTag("flow", "wizard_creation");
+      scope.setTag("job_id", id);
+      scope.setTag("job_state", failedJobState);
+      if (failedStackId) scope.setTag("stack_id", failedStackId);
+      if (failedStep) {
+        scope.setTag("failed_step", failedStep);
+      }
+      if (providerInfo.provider) {
+        scope.setTag("provider_id", providerInfo.provider);
+      }
+      if (providerInfo.code) {
+        scope.setTag("provider_error_code", providerInfo.code);
+      }
+      if (providerInfo.category) {
+        scope.setTag("provider_error_category", providerInfo.category);
+      }
+      if (providerInfo.retryHint) {
+        scope.setTag("provider_retry_hint", providerInfo.retryHint);
+      }
+      scope.setContext("stack_creation", {
+        job_id: id,
+        stack_id: failedStackId,
+        mode: failedMode,
+        failed_step: failedStep,
+        provider_id: providerInfo.provider,
+        provider_error_code: providerInfo.code,
+        provider_error_category: providerInfo.category,
+        provider_retry_hint: providerInfo.retryHint,
+        provider_summary: sanitizeSentrySummary(providerInfo.summary),
+        error_summary: sanitizeSentrySummary(error),
+      });
+      scope.setLevel("error");
+      Sentry.captureMessage("stack_creation_failed");
     });
-    scope.setLevel("error");
-    Sentry.captureMessage("stack_creation_failed");
   });
 }
 

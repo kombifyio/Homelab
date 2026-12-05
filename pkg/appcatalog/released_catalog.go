@@ -96,6 +96,34 @@ func (s *releasedPresentationSet) has(id string) bool {
 	return ok
 }
 
+// releasedCatalogIdentity resolves only DisplayName, Category and BrandDomain
+// for a released application ID, avoiding redundant presentation/spectrum
+// attachment when copyEntry immediately attaches them on the hand entry.
+func releasedCatalogIdentity(id string) (displayName, category, brandDomain string, ok bool) {
+	if strings.TrimSpace(os.Getenv(stackkitrelease.UseCaseCatalogEnv)) != "" {
+		catalog, _, err := stackkitrelease.UseCaseCatalogFromEnv()
+		if err != nil {
+			return "", "", "", false
+		}
+		for _, useCase := range catalog.UseCases {
+			for _, component := range useCase.Components {
+				if component.Kind == "application" && component.ID == id {
+					return component.Name, useCase.ID, "", true
+				}
+			}
+		}
+		return "", "", "", false
+	}
+	entry, found := pinnedApplications()[id]
+	if !found {
+		entry, found = releasedSnapshotEntry(id)
+		if !found {
+			return "", "", "", false
+		}
+	}
+	return entry.DisplayName, entry.Category, entry.BrandDomain, true
+}
+
 // Runtime recognition retains image/name hints for custom installations. The
 // exact released application ID joins presentation facts from the same catalog
 // the wizard reads; recognition never grants installation availability.

@@ -358,6 +358,9 @@ func collectQuerySecrets(query string, secrets *[]string) {
 }
 
 func collectURLSecrets(value string, secrets *[]string) {
+	if !hasHTTPPrefix(value) {
+		return
+	}
 	parsed, err := url.Parse(value)
 	if err != nil || (parsed.Scheme != "http" && parsed.Scheme != "https") {
 		return

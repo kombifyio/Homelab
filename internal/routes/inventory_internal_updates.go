@@ -2,8 +2,12 @@ package routes
 
 import (
 	"context"
+	"fmt"
+	"log/slog"
 	"net/http"
+	"runtime/debug"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/kombifyio/homelab/pkg/appreleases"
@@ -155,21 +159,84 @@ func (h inventoryHandlers) runtimeUpdatesFor(ctx context.Context, app *inventory
 	if err != nil {
 		return runtimeUpdates{}, err
 	}
-	servers, err := allInventoryServerRows(ctx, app.read, serverScope)
-	if err != nil {
+	if err := ctx.Err(); err != nil {
 		return runtimeUpdates{}, inventoryStoreError(err)
 	}
-	services, withheld, err := allInventoryServiceRows(ctx, app.read, serviceScope)
-	if err != nil {
-		return runtimeUpdates{}, inventoryStoreError(err)
-	}
-
-	var views map[string]guardposture.View
-	postureReadable := false
-	if h.posture != nil {
-		if read, readErr := h.posture.Views(ctx, scope.tenantID); readErr == nil {
-			views, postureReadable = read, true
+	var (
+		servers         []controlplane.ServerRuntime
+		serverErr       error
+		services        []controlplane.ServiceRuntime
+		withheld        map[string]bool
+		serviceErr      error
+		views           map[string]guardposture.View
+		postureReadable bool
+		wg              sync.WaitGroup
+	)
+	wg.Add(2)
+	go func() {
+		defer wg.Done()
+		defer func() {
+			if r := recover(); r != nil {
+				slog.Error("inventory_server_rows_panic",
+					"tenant_id", scope.tenantID,
+					"panic", r,
+					"stack", string(debug.Stack()),
+				)
+				serverErr = fmt.Errorf("inventory server rows panic: %v", r)
+			}
+		}()
+		if err := ctx.Err(); err != nil {
+			serverErr = err
+			return
 		}
+		servers, serverErr = allInventoryServerRows(ctx, app.read, serverScope)
+	}()
+	go func() {
+		defer wg.Done()
+		defer func() {
+			if r := recover(); r != nil {
+				slog.Error("inventory_service_rows_panic",
+					"tenant_id", scope.tenantID,
+					"panic", r,
+					"stack", string(debug.Stack()),
+				)
+				serviceErr = fmt.Errorf("inventory service rows panic: %v", r)
+			}
+		}()
+		if err := ctx.Err(); err != nil {
+			serviceErr = err
+			return
+		}
+		services, withheld, serviceErr = allInventoryServiceRows(ctx, app.read, serviceScope)
+	}()
+	if h.posture != nil {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			defer func() {
+				if r := recover(); r != nil {
+					slog.Error("inventory_posture_views_panic",
+						"tenant_id", scope.tenantID,
+						"panic", r,
+						"stack", string(debug.Stack()),
+					)
+					postureReadable = false
+				}
+			}()
+			if ctx.Err() != nil {
+				return
+			}
+			if read, readErr := h.posture.Views(ctx, scope.tenantID); readErr == nil {
+				views, postureReadable = read, true
+			}
+		}()
+	}
+	wg.Wait()
+	if serverErr != nil {
+		return runtimeUpdates{}, inventoryStoreError(serverErr)
+	}
+	if serviceErr != nil {
+		return runtimeUpdates{}, inventoryStoreError(serviceErr)
 	}
 	versions := &serviceRuntimeHandlers{updates: h.updates, stackKitRelease: sharedPinnedStackKitRelease}
 

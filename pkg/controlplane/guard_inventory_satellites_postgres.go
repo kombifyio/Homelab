@@ -63,7 +63,7 @@ func (s *PostgresStore) ApplyGuardInventorySatellites(ctx context.Context, comma
 		if worker.LastSeenAt == nil {
 			lastSeen = time.Now().UTC()
 		}
-		if _, err := tx.ExecContext(ctx, `
+		saved, err := scanWorker(tx.QueryRowContext(ctx, `
 			INSERT INTO workers (
 				id, tenant_id, instance_id, stack_id, hostname, ip, os, arch, token_hash,
 				status, approved, approved_at, last_seen_at, cpu_cores, ram_mb, disk_gb,
@@ -110,11 +110,17 @@ func (s *PostgresStore) ApplyGuardInventorySatellites(ctx context.Context, comma
 					'guard_tenant_rebind', workers.resources_json->'guard_tenant_rebind'
 				)),
 				updated_at = now()
+			RETURNING id, tenant_id, instance_id, stack_id, hostname, ip, os, arch, token_hash,
+				status, approved, approved_at, last_seen_at, cpu_cores, ram_mb, disk_gb,
+				gpu, has_nvme, has_hw_transcode, docker_version, type, provider,
+				tags_json::text, owner_subject_id, capabilities_json::text, resources_json::text,
+				created_at, updated_at
 		`, worker.ID, prepared.TenantID, worker.InstanceID, worker.StackID, worker.Hostname, worker.IP,
 			worker.OS, worker.Arch, worker.TokenHash, firstNonEmpty(worker.Status, "pending"), worker.Approved,
 			nullableTime(worker.ApprovedAt), lastSeen, worker.CPUCores, worker.RAMMB, worker.DiskGB,
 			worker.GPU, worker.HasNVME, worker.HasHWTranscode, worker.DockerVersion, worker.Type,
-			worker.Provider, tagsJSON, worker.OwnerSubjectID, capabilitiesJSON, resourcesJSON); err != nil {
+			worker.Provider, tagsJSON, worker.OwnerSubjectID, capabilitiesJSON, resourcesJSON))
+		if err != nil {
 			return err
 		}
 
@@ -139,17 +145,6 @@ func (s *PostgresStore) ApplyGuardInventorySatellites(ctx context.Context, comma
 			}
 		}
 
-		saved, err := scanWorker(tx.QueryRowContext(ctx, `
-			SELECT id, tenant_id, instance_id, stack_id, hostname, ip, os, arch, token_hash,
-				status, approved, approved_at, last_seen_at, cpu_cores, ram_mb, disk_gb,
-				gpu, has_nvme, has_hw_transcode, docker_version, type, provider,
-				tags_json::text, owner_subject_id, capabilities_json::text, resources_json::text,
-				created_at, updated_at
-			FROM workers WHERE tenant_id = $1 AND id = $2
-		`, prepared.TenantID, worker.ID))
-		if err != nil {
-			return err
-		}
 		result.Worker = saved
 		result.Applied = true
 		return nil

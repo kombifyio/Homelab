@@ -18,7 +18,6 @@ import (
 	"errors"
 	"fmt"
 	"math"
-	"regexp"
 	"strings"
 	"time"
 
@@ -80,10 +79,53 @@ var contract = map[string][]string{
 	"container_memory_usage_percent": {labelContainerName, labelOrigin},
 }
 
-var (
-	coreValue          = regexp.MustCompile(`^(total|[0-9]{1,4})$`)
-	containerNameValue = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$`)
-)
+// isCoreValue matches ^(total|[0-9]{1,4})$ without regexp overhead.
+func isCoreValue(s string) bool {
+	if s == "total" {
+		return true
+	}
+	if len(s) < 1 || len(s) > 4 {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		if s[i] < '0' || s[i] > '9' {
+			return false
+		}
+	}
+	return true
+}
+
+// isContainerNameValue matches ^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$ without regexp overhead.
+func isContainerNameValue(s string) bool {
+	if len(s) < 1 || len(s) > 128 {
+		return false
+	}
+	c0 := s[0]
+	if !((c0 >= 'A' && c0 <= 'Z') || (c0 >= 'a' && c0 <= 'z') || (c0 >= '0' && c0 <= '9')) {
+		return false
+	}
+	for i := 1; i < len(s); i++ {
+		c := s[i]
+		if !((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '_' || c == '.' || c == '-') {
+			return false
+		}
+	}
+	return true
+}
+
+// isGapReasonValue matches ^[a-z0-9_]{1,32}$ without regexp overhead.
+func isGapReasonValue(s string) bool {
+	if len(s) < 1 || len(s) > 32 {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if !((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '_') {
+			return false
+		}
+	}
+	return true
+}
 
 // ContractMetrics lists the allowed metric names, for documentation and tests.
 func ContractMetrics() []string {
@@ -105,11 +147,11 @@ type Sample struct {
 func validLabel(key, value string) bool {
 	switch key {
 	case labelCore:
-		return coreValue.MatchString(value)
+		return isCoreValue(value)
 	case labelContainerName:
-		return containerNameValue.MatchString(value)
+		return isContainerNameValue(value)
 	case labelMount:
-		return value != "" && len(value) <= maxLabelValueBytes && strings.HasPrefix(value, "/") && !strings.ContainsAny(value, "\x00\n\r")
+		return value != "" && len(value) <= maxLabelValueBytes && value[0] == '/' && !strings.ContainsAny(value, "\x00\n\r")
 	case labelOrigin:
 		return value == OriginGuard || value == OriginOTLP
 	}
@@ -204,8 +246,6 @@ func invalid(format string, args ...any) error {
 	return fmt.Errorf("%w: %s", ErrBatchInvalid, fmt.Sprintf(format, args...))
 }
 
-var gapReasonValue = regexp.MustCompile(`^[a-z0-9_]{1,32}$`)
-
 // Validate checks the envelope and the bounds of a batch. Samples are not
 // checked here: the contract filter drops what is off it and reports the count.
 func (b *Batch) Validate(now time.Time) error {
@@ -239,7 +279,7 @@ func (b *Batch) Validate(now time.Time) error {
 		}
 		total += len(record.Samples)
 		if gap := record.Gap; gap != nil {
-			if len(record.Samples) != 0 || record.DriveHealth != nil || !gapReasonValue.MatchString(gap.Reason) || gap.From.IsZero() || gap.To.Before(gap.From) ||
+			if len(record.Samples) != 0 || record.DriveHealth != nil || !isGapReasonValue(gap.Reason) || gap.From.IsZero() || gap.To.Before(gap.From) ||
 				gap.ToSequence < gap.FromSequence || gap.To.Sub(gap.From) > maxRecordAge {
 				return invalid("record %d holds a malformed gap marker", record.Sequence)
 			}

@@ -8,7 +8,7 @@
  * `WalletPromptHost` (mounted once in the layout) shows the prompt.
  */
 import { tr, type MessageKey } from "#lib/i18n.svelte.js";
-import { WALLET_ITEM_ID } from "./item-types.js";
+import { WALLET_ITEM_ID } from "./item-id.js";
 
 export const WALLET_CREATE_RIGHT_MISSING = "wallet_create_right_missing";
 export const WALLET_RIGHT_MISSING = "wallet_right_missing";

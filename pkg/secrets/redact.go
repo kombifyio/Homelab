@@ -46,16 +46,30 @@ type Options struct {
 // Redactor is safe for concurrent use; the underlying compiled regexes are
 // immutable after construction.
 type Redactor struct {
-	patterns  []Pattern
+	patterns  []compiledPattern
 	allowList map[string]struct{}
+}
+
+type compiledPattern struct {
+	Pattern
+	hasBackref bool
+	fastCheck  func(string) bool
 }
 
 // NewRedactor returns a Redactor backed by the given options. Empty Patterns
 // or AllowList fields are populated from the package defaults.
 func NewRedactor(opts Options) *Redactor {
-	patterns := opts.Patterns
-	if len(patterns) == 0 {
-		patterns = defaultPatterns()
+	var patterns []compiledPattern
+	if len(opts.Patterns) == 0 {
+		patterns = defaultCompiledPatterns
+	} else {
+		patterns = make([]compiledPattern, len(opts.Patterns))
+		for i, p := range opts.Patterns {
+			patterns[i] = compiledPattern{
+				Pattern:    p,
+				hasBackref: strings.ContainsRune(p.Replacement, '$'),
+			}
+		}
 	}
 	rawAllow := opts.AllowList
 	if len(rawAllow) == 0 {
@@ -76,17 +90,41 @@ func (r *Redactor) Redact(s string) string {
 		return s
 	}
 	out := s
-	for _, p := range r.patterns {
-		out = p.Regex.ReplaceAllStringFunc(out, func(match string) string {
+	for i := range r.patterns {
+		p := &r.patterns[i]
+		if p.fastCheck != nil && !p.fastCheck(out) {
+			continue
+		}
+		if !p.hasBackref {
+			out = p.Regex.ReplaceAllStringFunc(out, func(match string) string {
+				if _, ok := r.allowList[match]; ok {
+					return match
+				}
+				return p.Replacement
+			})
+			continue
+		}
+		matches := p.Regex.FindAllStringSubmatchIndex(out, -1)
+		if len(matches) == 0 {
+			continue
+		}
+		var b strings.Builder
+		b.Grow(len(out))
+		last := 0
+		var expanded []byte
+		for _, m := range matches {
+			b.WriteString(out[last:m[0]])
+			match := out[m[0]:m[1]]
 			if _, ok := r.allowList[match]; ok {
-				return match
+				b.WriteString(match)
+			} else {
+				expanded = p.Regex.ExpandString(expanded[:0], p.Replacement, out, m)
+				b.Write(expanded)
 			}
-			idx := p.Regex.FindStringSubmatchIndex(match)
-			if idx == nil {
-				return match
-			}
-			return string(p.Regex.ExpandString(nil, p.Replacement, match, idx))
-		})
+			last = m[1]
+		}
+		b.WriteString(out[last:])
+		out = b.String()
 	}
 	return out
 }
@@ -118,7 +156,72 @@ var (
 	defaultOnce     sync.Once
 )
 
-// defaultPatterns returns the curated secret catalogue. Order matters: the
+// defaultCompiledPatterns holds the curated secret catalogue compiled once at
+// startup with fast literal/keyword pre-checks so clean log lines skip regex
+// evaluation with zero allocations.
+var defaultCompiledPatterns = compileDefaultPatterns()
+
+func compileDefaultPatterns() []compiledPattern {
+	raw := defaultPatterns()
+	out := make([]compiledPattern, len(raw))
+	for i, p := range raw {
+		out[i] = compiledPattern{
+			Pattern:    p,
+			hasBackref: strings.ContainsRune(p.Replacement, '$'),
+			fastCheck:  defaultFastCheck(p.Name),
+		}
+	}
+	return out
+}
+
+func defaultFastCheck(name string) func(string) bool {
+	switch name {
+	case "ssh-private-key-block":
+		return func(s string) bool { return strings.Contains(s, "PRIVATE KEY-----") }
+	case "provider-personal-token":
+		return func(s string) bool { return strings.Contains(s, "dp.pt.") }
+	case "provider-service-token":
+		return func(s string) bool { return strings.Contains(s, "dp.st.") }
+	case "aws-access-key":
+		return func(s string) bool { return strings.Contains(s, "AKIA") }
+	case "github-pat":
+		return func(s string) bool { return strings.Contains(s, "gh") && strings.IndexByte(s, '_') >= 0 }
+	case "openai-key":
+		return func(s string) bool { return strings.Contains(s, "sk-") }
+	case "render-api-token":
+		return func(s string) bool { return strings.Contains(s, "rnd_") }
+	case "slack-token":
+		return func(s string) bool { return strings.Contains(s, "xox") }
+	case "kombify-pairing-token":
+		return func(s string) bool { return strings.Contains(s, "kpt1.") }
+	case "kombify-runtime-agent-token":
+		return func(s string) bool { return strings.Contains(s, "tsra.") }
+	case "kombify-legacy-pairing-token":
+		return func(s string) bool { return strings.Contains(s, "ks_") }
+	case "bearer-token":
+		return func(s string) bool { return strings.Contains(s, "Bearer") }
+	case "client-secret":
+		return func(s string) bool {
+			return hasAssignSeparator(s) && (hasUnicodeFoldVariant(s) || containsASCIIFold(s, "secret"))
+		}
+	case "generic-password":
+		return func(s string) bool {
+			return hasAssignSeparator(s) && (hasUnicodeFoldVariant(s) || containsASCIIFold(s, "pass") || containsASCIIFold(s, "pwd"))
+		}
+	case "generic-api-key":
+		return func(s string) bool {
+			return hasAssignSeparator(s) && containsASCIIFold(s, "api") && (hasUnicodeFoldVariant(s) || containsASCIIFold(s, "key"))
+		}
+	case "generic-token-assignment":
+		return func(s string) bool {
+			return hasAssignSeparator(s) && (hasUnicodeFoldVariant(s) || containsASCIIFold(s, "token"))
+		}
+	default:
+		return nil
+	}
+}
+
+// defaultPatterns defines the curated secret catalogue. Order matters: the
 // largest / most specific patterns run first so that later, more permissive
 // patterns (generic password=, token=) do not match inside an already-redacted
 // region. SSH private-key blocks run first because they are multi-line and
@@ -211,6 +314,51 @@ func defaultPatterns() []Pattern {
 			Replacement: `${1}=[REDACTED]`,
 		},
 	}
+}
+
+func hasAssignSeparator(s string) bool {
+	return strings.IndexByte(s, '=') >= 0 || strings.IndexByte(s, ':') >= 0
+}
+
+// hasUnicodeFoldVariant reports whether s contains a non-ASCII rune that Go's
+// (?i) simple Unicode case folding maps onto ASCII letters used in the
+// identifier-suffix pre-checks ('ſ' U+017F -> 's', 'K' U+212A Kelvin -> 'k').
+func hasUnicodeFoldVariant(s string) bool {
+	return strings.Contains(s, "\u017f") || strings.Contains(s, "\u212a")
+}
+
+func containsASCIIFold(s, lowerSub string) bool {
+	n := len(lowerSub)
+	if n == 0 {
+		return true
+	}
+	if len(s) < n {
+		return false
+	}
+	first := lowerSub[0]
+	firstUpper := first - ('a' - 'A')
+	limit := len(s) - n
+	for i := 0; i <= limit; i++ {
+		c := s[i]
+		if c != first && c != firstUpper {
+			continue
+		}
+		matched := true
+		for j := 1; j < n; j++ {
+			b := s[i+j]
+			if b >= 'A' && b <= 'Z' {
+				b += 'a' - 'A'
+			}
+			if b != lowerSub[j] {
+				matched = false
+				break
+			}
+		}
+		if matched {
+			return true
+		}
+	}
+	return false
 }
 
 // defaultAllowList enumerates substrings that look like secrets but are

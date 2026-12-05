@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"crypto/hmac"
 	"crypto/sha256"
+	"encoding/hex"
 	"fmt"
 	"io"
 	"math"
@@ -68,8 +69,10 @@ func RequireBoundServiceAuth(cfg BoundRequestConfig) func(http.Handler) http.Han
 				return
 			}
 			r.Body = io.NopCloser(bytes.NewReader(body))
-			digest := fmt.Sprintf("%x", sha256.Sum256(body))
-			if !hmac.Equal([]byte(binding.BodySHA256), []byte(digest)) {
+			sum := sha256.Sum256(body)
+			var digestBuf [sha256.Size * 2]byte
+			hex.Encode(digestBuf[:], sum[:])
+			if !hmac.Equal([]byte(binding.BodySHA256), digestBuf[:]) {
 				respondAuthError(w, http.StatusUnauthorized, "service_auth_invalid", "request_binding_mismatch")
 				return
 			}
