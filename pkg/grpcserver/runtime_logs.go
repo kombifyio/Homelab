@@ -188,9 +188,7 @@ func (b *runtimeLogBuffer) Append(entry AgentLogEntry) AgentLogEntry {
 		entry.ID = "runtime-log-" + strconv.FormatUint(b.nextSeq, 10)
 	}
 	b.entries = append(b.entries, entry)
-	if len(b.entries) > b.maxEntries {
-		b.entries = b.entries[len(b.entries)-b.maxEntries:]
-	}
+	b.trimLocked()
 	if b.file != nil {
 		if data, err := json.Marshal(entry); err == nil {
 			_, _ = b.file.Write(append(data, '\n'))
@@ -210,6 +208,69 @@ func (b *runtimeLogBuffer) Append(entry AgentLogEntry) AgentLogEntry {
 	return entry
 }
 
+func (b *runtimeLogBuffer) AppendBatch(entries []AgentLogEntry) {
+	if len(entries) == 0 {
+		return
+	}
+	if b == nil {
+		now := time.Now().UTC()
+		for i := range entries {
+			_ = normalizeRuntimeLogEntry(entries[i], now)
+		}
+		return
+	}
+	now := time.Now().UTC()
+	normalized := make([]AgentLogEntry, len(entries))
+	for i := range entries {
+		normalized[i] = normalizeRuntimeLogEntry(entries[i], now)
+	}
+
+	b.mu.Lock()
+	var fileBuf []byte
+	for i := range normalized {
+		b.nextSeq++
+		if normalized[i].ID == "" {
+			normalized[i].ID = "runtime-log-" + strconv.FormatUint(b.nextSeq, 10)
+		}
+		b.entries = append(b.entries, normalized[i])
+		if b.file != nil {
+			if data, err := json.Marshal(normalized[i]); err == nil {
+				fileBuf = append(fileBuf, data...)
+				fileBuf = append(fileBuf, '\n')
+			}
+		}
+		for ch, query := range b.subscribers {
+			if runtimeLogMatchesQuery(normalized[i], query) {
+				select {
+				case ch <- normalized[i]:
+				default:
+				}
+			}
+		}
+	}
+	b.trimLocked()
+	if b.file != nil && len(fileBuf) > 0 {
+		_, _ = b.file.Write(fileBuf)
+	}
+	b.mu.Unlock()
+
+	for i := range normalized {
+		captureRuntimeLogIfError(normalized[i])
+	}
+}
+
+func (b *runtimeLogBuffer) trimLocked() {
+	excess := len(b.entries) - b.maxEntries
+	if excess <= 0 {
+		return
+	}
+	// Clear evicted slots before advancing the slice header so evicted entries
+	// and their field maps become immediately eligible for GC while preserving
+	// O(1)-amortized append cost.
+	clear(b.entries[:excess])
+	b.entries = b.entries[excess:]
+}
+
 func (b *runtimeLogBuffer) Query(query RuntimeLogQuery) []AgentLogEntry {
 	if b == nil {
 		return nil
@@ -219,6 +280,7 @@ func (b *runtimeLogBuffer) Query(query RuntimeLogQuery) []AgentLogEntry {
 	defer b.mu.RUnlock()
 
 	out := make([]AgentLogEntry, 0)
+	minRank := runtimeLogLevelRank(query.MinLevel)
 	cursorReached := query.Cursor == ""
 	for i := len(b.entries) - 1; i >= 0; i-- {
 		entry := b.entries[i]
@@ -228,7 +290,7 @@ func (b *runtimeLogBuffer) Query(query RuntimeLogQuery) []AgentLogEntry {
 			}
 			continue
 		}
-		if !runtimeLogMatchesQuery(entry, query) {
+		if !runtimeLogMatchesQueryRank(entry, query, minRank) {
 			continue
 		}
 		out = append(out, entry)
@@ -282,6 +344,13 @@ func (s *Server) appendRuntimeLog(entry AgentLogEntry) AgentLogEntry {
 	}
 	store := s.runtimeLogStore()
 	return store.Append(entry)
+}
+
+func (s *Server) appendRuntimeLogBatch(entries []AgentLogEntry) {
+	if s == nil || len(entries) == 0 {
+		return
+	}
+	s.runtimeLogStore().AppendBatch(entries)
 }
 
 // AppendRuntimeLog admits one already-authenticated runtime record into the
@@ -439,43 +508,69 @@ func normalizeRuntimeLogMinLevel(level string) string {
 }
 
 func runtimeLogMatchesQuery(entry AgentLogEntry, query RuntimeLogQuery) bool {
+	return runtimeLogMatchesQueryRank(entry, query, runtimeLogLevelRank(query.MinLevel))
+}
+
+func runtimeLogMatchesQueryRank(entry AgentLogEntry, query RuntimeLogQuery, minRank int) bool {
 	if !runtimeLogStringFiltersMatch(entry, query) {
 		return false
 	}
 	if !query.Since.IsZero() && entry.Timestamp.Before(query.Since) {
 		return false
 	}
-	if query.MinLevel != "" && runtimeLogLevelRank(entry.Level) < runtimeLogLevelRank(query.MinLevel) {
+	if query.MinLevel != "" && runtimeLogLevelRank(entry.Level) < minRank {
 		return false
 	}
 	return true
 }
 
 func runtimeLogStringFiltersMatch(entry AgentLogEntry, query RuntimeLogQuery) bool {
-	filters := []struct {
-		want string
-		got  string
-	}{
-		{query.TenantID, entry.TenantID},
-		{query.AgentID, entry.AgentID},
-		{query.StackID, entry.StackID},
-		{query.JobID, entry.JobID},
-		{query.LeaseID, entry.LeaseID},
-		{query.Provider, entry.Provider},
-		{query.ServiceName, entry.ServiceName},
-		{query.ServerID, entry.ServerID},
-		{query.ServiceID, entry.ServiceID},
-		{query.RuntimeTargetID, entry.RuntimeTargetID},
+	if query.TenantID != "" && entry.TenantID != query.TenantID {
+		return false
 	}
-	for _, filter := range filters {
-		if filter.want != "" && filter.got != filter.want {
-			return false
-		}
+	if query.AgentID != "" && entry.AgentID != query.AgentID {
+		return false
+	}
+	if query.StackID != "" && entry.StackID != query.StackID {
+		return false
+	}
+	if query.JobID != "" && entry.JobID != query.JobID {
+		return false
+	}
+	if query.LeaseID != "" && entry.LeaseID != query.LeaseID {
+		return false
+	}
+	if query.Provider != "" && entry.Provider != query.Provider {
+		return false
+	}
+	if query.ServiceName != "" && entry.ServiceName != query.ServiceName {
+		return false
+	}
+	if query.ServerID != "" && entry.ServerID != query.ServerID {
+		return false
+	}
+	if query.ServiceID != "" && entry.ServiceID != query.ServiceID {
+		return false
+	}
+	if query.RuntimeTargetID != "" && entry.RuntimeTargetID != query.RuntimeTargetID {
+		return false
 	}
 	return true
 }
 
 func runtimeLogLevelRank(level string) int {
+	switch level {
+	case "debug":
+		return 10
+	case runtimeLogLevelInfo, "":
+		return 20
+	case "warn", "warning":
+		return 30
+	case "error":
+		return 40
+	case "fatal", "panic":
+		return 50
+	}
 	switch normalizeRuntimeLogLevel(level) {
 	case "debug":
 		return 10

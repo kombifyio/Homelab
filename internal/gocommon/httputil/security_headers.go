@@ -5,7 +5,34 @@ import (
 	"net/url"
 	"os"
 	"strings"
+	"sync/atomic"
 )
+
+type frameOriginsCacheEntry struct {
+	raw string
+	csp string
+}
+
+var frameOriginsCache atomic.Pointer[frameOriginsCacheEntry]
+
+func cachedFrameAncestorsCSP(origins string) string {
+	if entry := frameOriginsCache.Load(); entry != nil && entry.raw == origins {
+		return entry.csp
+	}
+	var safe []string
+	// Accept both comma and space as separators (users mix them up).
+	for _, o := range splitOrigins(origins) {
+		if sanitized := sanitizeOrigin(o); sanitized != "" {
+			safe = append(safe, sanitized)
+		}
+	}
+	var csp string
+	if len(safe) > 0 {
+		csp = "frame-ancestors 'self' " + strings.Join(safe, " ")
+	}
+	frameOriginsCache.Store(&frameOriginsCacheEntry{raw: origins, csp: csp})
+	return csp
+}
 
 // ApplySecurityHeaders sets a minimal set of security headers.
 //
@@ -16,27 +43,20 @@ import (
 // frame-ancestors to allow embedding in the kombify Cloud portal.
 // Each origin is validated as a proper URL origin to prevent CSP injection.
 func ApplySecurityHeaders(h http.Header) {
-	h.Set("X-Content-Type-Options", "nosniff")
+	h["X-Content-Type-Options"] = []string{"nosniff"}
 	if origins := os.Getenv("ALLOWED_FRAME_ORIGINS"); origins != "" {
-		var safe []string
-		// Accept both comma and space as separators (users mix them up).
-		for _, o := range splitOrigins(origins) {
-			if sanitized := sanitizeOrigin(o); sanitized != "" {
-				safe = append(safe, sanitized)
-			}
-		}
-		if len(safe) > 0 {
-			h.Set("Content-Security-Policy", "frame-ancestors 'self' "+strings.Join(safe, " "))
+		if csp := cachedFrameAncestorsCSP(origins); csp != "" {
+			h["Content-Security-Policy"] = []string{csp}
 		} else {
-			h.Set("X-Frame-Options", "DENY")
+			h["X-Frame-Options"] = []string{"DENY"}
 		}
 	} else {
-		h.Set("X-Frame-Options", "DENY")
+		h["X-Frame-Options"] = []string{"DENY"}
 	}
-	h.Set("Referrer-Policy", "strict-origin-when-cross-origin")
-	h.Set("Permissions-Policy", "geolocation=(), microphone=(), camera=()")
-	h.Set("Strict-Transport-Security", "max-age=31536000; includeSubDomains")
-	h.Set("X-XSS-Protection", "1; mode=block")
+	h["Referrer-Policy"] = []string{"strict-origin-when-cross-origin"}
+	h["Permissions-Policy"] = []string{"geolocation=(), microphone=(), camera=()"}
+	h["Strict-Transport-Security"] = []string{"max-age=31536000; includeSubDomains"}
+	h["X-Xss-Protection"] = []string{"1; mode=block"}
 }
 
 // splitOrigins splits an origin string by both commas and whitespace,

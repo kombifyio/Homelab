@@ -312,6 +312,8 @@ func (g *Gateway) do(ctx context.Context, scope, method, path string, body []byt
 	return response.StatusCode, nil
 }
 
+var gatewayReasonTokenPattern = regexp.MustCompile("^[a-z0-9_-]{1,128}$")
+
 func parseGatewayDenial(status int, body []byte) *GatewayError {
 	denial := &GatewayError{Status: status, Retryable: status >= 500 || status == http.StatusTooManyRequests}
 	var envelope struct {
@@ -321,7 +323,7 @@ func parseGatewayDenial(status int, body []byte) *GatewayError {
 	}
 	if json.Unmarshal(body, &envelope) == nil {
 		reason := envelope.ReasonCode
-		if reason == "" && regexp.MustCompile("^[a-z0-9_-]{1,128}$").MatchString(envelope.Reason) {
+		if reason == "" && gatewayReasonTokenPattern.MatchString(envelope.Reason) {
 			reason = envelope.Reason
 		}
 		denial.ReasonCode = strings.TrimPrefix(reason, gatewayReasonPrefix)

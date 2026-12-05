@@ -970,13 +970,39 @@ func (h workerRouteHandlers) upsertInventoryRegistry(e *httpx.Event, worker cont
 	if _, err := h.registryStore.UpsertNode(e.Request.Context(), node); err != nil {
 		return httpx.Error(e, http.StatusInternalServerError, ksapi.ErrCodeInternal, "Failed to update runtime node inventory", nil)
 	}
+	// Prefetch existing services for the stack in one query instead of N
+	// per-service GetService transactions inside the loop, and reuse the list
+	// for post-upsert reconciliation.
+	var prefetchedStackServices []controlplane.Service
+	var existingByID map[string]controlplane.Service
+	hasPrefetch := false
+	if len(projectedServices) > 1 && strings.TrimSpace(worker.StackID) != "" {
+		listed, listErr := h.registryStore.ListServicesByStack(e.Request.Context(), worker.TenantID, worker.StackID)
+		if listErr != nil {
+			return httpx.Error(e, http.StatusInternalServerError, ksapi.ErrCodeInternal, "Failed to inspect service migration state", nil)
+		}
+		prefetchedStackServices = listed
+		existingByID = make(map[string]controlplane.Service, len(listed))
+		for _, svc := range listed {
+			existingByID[svc.ID] = svc
+		}
+		hasPrefetch = true
+	}
 	observedServiceIDs := make(map[string]bool, len(projectedServices))
 	for _, projected := range projectedServices {
 		serviceRecord := projected.Legacy
 		runtimeRecord := projected.Runtime
 		observedServiceIDs[serviceRecord.ID] = true
 		migrationState := ""
-		existing, getErr := h.registryStore.GetService(e.Request.Context(), worker.TenantID, serviceRecord.ID)
+		var existing *controlplane.Service
+		var getErr error
+		if hasPrefetch {
+			if found, ok := existingByID[serviceRecord.ID]; ok {
+				existing = &found
+			}
+		} else {
+			existing, getErr = h.registryStore.GetService(e.Request.Context(), worker.TenantID, serviceRecord.ID)
+		}
 		if getErr == nil && existing != nil {
 			migrationState = registryServiceActiveMigrationState(*existing)
 			if migrationState != "" {
@@ -1017,7 +1043,7 @@ func (h workerRouteHandlers) upsertInventoryRegistry(e *httpx.Event, worker cont
 	// exists but reports no services (e.g. after a failed or partial apply)
 	// must not reconcile observed history away.
 	if req.ManifestObserved && len(observedServiceIDs) > 0 {
-		if err := h.reconcileInventoryRegistryServices(e, worker, nodeID, observedServiceIDs); err != nil {
+		if err := h.reconcileInventoryRegistryServicesWithExisting(e, worker, nodeID, observedServiceIDs, prefetchedStackServices, hasPrefetch); err != nil {
 			return err
 		}
 	}
@@ -1222,13 +1248,23 @@ func inventoryServiceDesiredSeed(svc workerInventoryService, source string) stri
 	return firstNonEmpty(svc.DesiredState, registryStatusRunning)
 }
 
-func (h workerRouteHandlers) reconcileInventoryRegistryServices(e *httpx.Event, worker controlplane.Worker, nodeID string, observed map[string]bool) error {
+func (h workerRouteHandlers) reconcileInventoryRegistryServicesWithExisting(
+	e *httpx.Event,
+	worker controlplane.Worker,
+	nodeID string,
+	observed map[string]bool,
+	existing []controlplane.Service,
+	hasExisting bool,
+) error {
 	if h.registryStore == nil || strings.TrimSpace(worker.StackID) == "" || strings.TrimSpace(nodeID) == "" {
 		return nil
 	}
-	existing, err := h.registryStore.ListServicesByStack(e.Request.Context(), worker.TenantID, worker.StackID)
-	if err != nil {
-		return httpx.Error(e, http.StatusInternalServerError, ksapi.ErrCodeInternal, "Failed to reconcile service inventory", nil)
+	if !hasExisting {
+		var err error
+		existing, err = h.registryStore.ListServicesByStack(e.Request.Context(), worker.TenantID, worker.StackID)
+		if err != nil {
+			return httpx.Error(e, http.StatusInternalServerError, ksapi.ErrCodeInternal, "Failed to reconcile service inventory", nil)
+		}
 	}
 	for _, service := range existing {
 		if service.Source != stackKitsInventorySource || observed[service.ID] || registryServiceActiveMigrationState(service) != "" {

@@ -3,7 +3,6 @@ package middleware
 import (
 	"compress/gzip"
 	"io"
-	"mime"
 	"net/http"
 	"strconv"
 	"strings"
@@ -49,27 +48,40 @@ func requestAcceptsGzip(r *http.Request) bool {
 	}
 	var wildcard bool
 	for _, header := range r.Header.Values("Accept-Encoding") {
-		for _, part := range strings.Split(header, ",") {
+		for rest := header; ; {
+			part, after, hasComma := strings.Cut(rest, ",")
 			name, params, _ := strings.Cut(part, ";")
-			switch strings.ToLower(strings.TrimSpace(name)) {
-			case "gzip":
+			name = strings.TrimSpace(name)
+			if strings.EqualFold(name, "gzip") {
 				return encodingAllowed(params)
-			case "*":
+			}
+			if name == "*" {
 				wildcard = encodingAllowed(params)
 			}
+			if !hasComma {
+				break
+			}
+			rest = after
 		}
 	}
 	return wildcard
 }
 
 func encodingAllowed(params string) bool {
-	for _, p := range strings.Split(params, ";") {
+	if params == "" {
+		return true
+	}
+	for rest := params; ; {
+		p, after, hasSemi := strings.Cut(rest, ";")
 		k, v, ok := strings.Cut(strings.TrimSpace(p), "=")
-		if !ok || !strings.EqualFold(strings.TrimSpace(k), "q") {
-			continue
+		if ok && strings.EqualFold(strings.TrimSpace(k), "q") {
+			weight, err := strconv.ParseFloat(strings.TrimSpace(v), 64)
+			return err == nil && weight > 0 && weight <= 1
 		}
-		weight, err := strconv.ParseFloat(strings.TrimSpace(v), 64)
-		return err == nil && weight > 0 && weight <= 1
+		if !hasSemi {
+			break
+		}
+		rest = after
 	}
 	return true
 }
@@ -78,33 +90,95 @@ func isCompressibleContentType(contentType string) bool {
 	if contentType == "" {
 		return false
 	}
-	mediaType, _, err := mime.ParseMediaType(contentType)
-	if err != nil {
-		mediaType = strings.TrimSpace(strings.Split(contentType, ";")[0])
+	mediaType, _, _ := strings.Cut(contentType, ";")
+	mediaType = strings.TrimSpace(mediaType)
+	if mediaType == "" {
+		return false
 	}
-	mediaType = strings.ToLower(mediaType)
-	switch mediaType {
-	case "application/json",
-		"application/wasm",
-		"text/html",
-		"text/css",
-		"text/javascript",
-		"application/javascript",
-		"image/svg+xml",
-		"text/plain",
-		"application/xml",
-		"text/xml":
+	// Stack-lowercase short media types to avoid heap allocation on every response.
+	if len(mediaType) <= 64 {
+		var buf [64]byte
+		for i := 0; i < len(mediaType); i++ {
+			c := mediaType[i]
+			if c >= 'A' && c <= 'Z' {
+				c += 'a' - 'A'
+			}
+			buf[i] = c
+		}
+		lower := string(buf[:len(mediaType)])
+		switch lower {
+		case "application/json",
+			"application/wasm",
+			"text/html",
+			"text/css",
+			"text/javascript",
+			"application/javascript",
+			"image/svg+xml",
+			"text/plain",
+			"application/xml",
+			"text/xml":
+			return true
+		}
+		return strings.HasSuffix(lower, "+json") || strings.HasSuffix(lower, "+xml")
+	}
+	return hasASCIIFoldSuffix(mediaType, "+json") || hasASCIIFoldSuffix(mediaType, "+xml")
+}
+
+func hasASCIIFoldSuffix(s, lowerSuffix string) bool {
+	if len(s) < len(lowerSuffix) {
+		return false
+	}
+	off := len(s) - len(lowerSuffix)
+	for i := 0; i < len(lowerSuffix); i++ {
+		c := s[off+i]
+		if c >= 'A' && c <= 'Z' {
+			c += 'a' - 'A'
+		}
+		if c != lowerSuffix[i] {
+			return false
+		}
+	}
+	return true
+}
+
+func containsASCIIFold(s, lowerSub string) bool {
+	if len(lowerSub) == 0 {
 		return true
 	}
-	return strings.HasSuffix(mediaType, "+json") || strings.HasSuffix(mediaType, "+xml")
+	if len(s) < len(lowerSub) {
+		return false
+	}
+	limit := len(s) - len(lowerSub)
+	for i := 0; i <= limit; i++ {
+		matched := true
+		for j := 0; j < len(lowerSub); j++ {
+			c := s[i+j]
+			if c >= 'A' && c <= 'Z' {
+				c += 'a' - 'A'
+			}
+			if c != lowerSub[j] {
+				matched = false
+				break
+			}
+		}
+		if matched {
+			return true
+		}
+	}
+	return false
 }
 
 func appendVaryHeader(h http.Header, value string) {
 	for _, existing := range h.Values("Vary") {
-		for _, token := range strings.Split(existing, ",") {
+		for rest := existing; ; {
+			token, after, hasComma := strings.Cut(rest, ",")
 			if strings.EqualFold(strings.TrimSpace(token), value) {
 				return
 			}
+			if !hasComma {
+				break
+			}
+			rest = after
 		}
 	}
 	h.Add("Vary", value)
@@ -130,7 +204,7 @@ func (w *gzipResponseWriter) decide(status int, sniff []byte) {
 	if h.Get("Content-Encoding") != "" {
 		return
 	}
-	if strings.Contains(strings.ToLower(h.Get("Cache-Control")), "no-store") {
+	if cc := h.Get("Cache-Control"); cc != "" && containsASCIIFold(cc, "no-store") {
 		return
 	}
 	ct := h.Get("Content-Type")

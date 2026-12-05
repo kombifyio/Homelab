@@ -4,8 +4,12 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"fmt"
+	"log/slog"
 	"net/http"
+	"runtime/debug"
 	"strconv"
+	"sync"
 	"time"
 
 	"github.com/kombifyio/homelab/internal/portinventory"
@@ -282,21 +286,89 @@ func (h inventoryHandlers) serveRuntimePorts(e *httpx.Event, ctx context.Context
 		return
 	}
 	response := runtimePorts{runtimeMonitoringEnvelope: newRuntimeMonitoringEnvelope(now), Servers: make([]runtimePortsServer, 0, len(page.Servers))}
-	for _, row := range page.Servers {
-		// The server came out of the owner-scoped collection read above, so its
-		// owner is the signed owner; the authority still receives that owner as
-		// a predicate.
-		inventory, readErr := app.ports.ReadCurrent(ctx, portinventory.InventoryRequest{
-			TenantID: scope.tenantID, ServerID: row.ID, OwnerSubjectID: row.OwnerSubjectID,
-		}, now)
-		if errors.Is(readErr, sql.ErrNoRows) {
-			continue
+	if len(page.Servers) <= 1 {
+		for _, row := range page.Servers {
+			// The server came out of the owner-scoped collection read above, so its
+			// owner is the signed owner; the authority still receives that owner as
+			// a predicate.
+			inventory, readErr := app.ports.ReadCurrent(ctx, portinventory.InventoryRequest{
+				TenantID: scope.tenantID, ServerID: row.ID, OwnerSubjectID: row.OwnerSubjectID,
+			}, now)
+			if errors.Is(readErr, sql.ErrNoRows) {
+				continue
+			}
+			if readErr != nil {
+				h.writeCloudReadError(e, runtimePortsSurface, inventoryStoreError(readErr))
+				return
+			}
+			response.Servers = append(response.Servers, runtimePortsServerFrom(row.ID, inventory, now))
 		}
-		if readErr != nil {
-			h.writeCloudReadError(e, runtimePortsSurface, inventoryStoreError(readErr))
-			return
+	} else {
+		type portReadResult struct {
+			server  runtimePortsServer
+			present bool
+			err     error
 		}
-		response.Servers = append(response.Servers, runtimePortsServerFrom(row.ID, inventory, now))
+		results := make([]portReadResult, len(page.Servers))
+		const maxPortReadWorkers = 4
+		sem := make(chan struct{}, maxPortReadWorkers)
+		var wg sync.WaitGroup
+		for i := range page.Servers {
+			if ctx.Err() != nil {
+				results[i].err = ctx.Err()
+				break
+			}
+			wg.Add(1)
+			go func(idx int, row controlplane.ServerRuntime) {
+				defer wg.Done()
+				defer func() {
+					if r := recover(); r != nil {
+						slog.Error("port_inventory_read_panic",
+							"tenant_id", scope.tenantID,
+							"server_id", row.ID,
+							"panic", r,
+							"stack", string(debug.Stack()),
+						)
+						results[idx].err = fmt.Errorf("port inventory read panic: %v", r)
+					}
+				}()
+				select {
+				case sem <- struct{}{}:
+				case <-ctx.Done():
+					results[idx].err = ctx.Err()
+					return
+				}
+				defer func() { <-sem }()
+				if ctx.Err() != nil {
+					results[idx].err = ctx.Err()
+					return
+				}
+				inventory, readErr := app.ports.ReadCurrent(ctx, portinventory.InventoryRequest{
+					TenantID: scope.tenantID, ServerID: row.ID, OwnerSubjectID: row.OwnerSubjectID,
+				}, now)
+				if errors.Is(readErr, sql.ErrNoRows) {
+					return
+				}
+				if readErr != nil {
+					results[idx].err = readErr
+					return
+				}
+				results[idx] = portReadResult{
+					server:  runtimePortsServerFrom(row.ID, inventory, now),
+					present: true,
+				}
+			}(i, page.Servers[i])
+		}
+		wg.Wait()
+		for _, res := range results {
+			if res.err != nil {
+				h.writeCloudReadError(e, runtimePortsSurface, inventoryStoreError(res.err))
+				return
+			}
+			if res.present {
+				response.Servers = append(response.Servers, res.server)
+			}
+		}
 	}
 	_ = e.JSON(http.StatusOK, response)
 }

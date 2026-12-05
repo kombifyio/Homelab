@@ -443,7 +443,7 @@ func ParseAdvancedTrustImportEvidence(command *agentpb.StackKitCommand, result *
 }
 
 func validateHouseholdProjectionCommand(command *agentpb.StackKitCommand) error {
-	if !regexp.MustCompile(`^[a-f0-9]{64}$`).MatchString(command.HouseholdProjectionKey) || command.HouseholdProjectionRevision == 0 {
+	if !sha256Pattern.MatchString(command.HouseholdProjectionKey) || command.HouseholdProjectionRevision == 0 {
 		return fmt.Errorf("StackKit household projection requires the owner/person digest and a positive generation")
 	}
 	switch command.HouseholdProjectionAction {

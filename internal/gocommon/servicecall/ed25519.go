@@ -150,27 +150,46 @@ func validKeyID(kid string) bool {
 }
 
 func signEd25519(claims Claims, kid string, key ed25519.PrivateKey) (string, error) {
-	header, err := json.Marshal(jwtHeaderFields{Alg: "EdDSA", Kid: kid, Typ: "JWT"})
-	if err != nil {
-		return "", err
-	}
+	// validKeyID restricts kid to [a-zA-Z0-9._-] (max 64 bytes), which needs no JSON escaping.
+	var hdrBuf [128]byte
+	hdr := append(hdrBuf[:0], `{"alg":"EdDSA","kid":"`...)
+	hdr = append(hdr, kid...)
+	hdr = append(hdr, `","typ":"JWT"}`...)
+
 	payload, err := json.Marshal(claims)
 	if err != nil {
 		return "", err
 	}
-	signingInput := base64.RawURLEncoding.EncodeToString(header) + "." + base64.RawURLEncoding.EncodeToString(payload)
-	return signingInput + "." + base64.RawURLEncoding.EncodeToString(ed25519.Sign(key, []byte(signingInput))), nil
+	hdrB64Len := base64.RawURLEncoding.EncodedLen(len(hdr))
+	payloadB64Len := base64.RawURLEncoding.EncodedLen(len(payload))
+	const sigB64Len = 86 // base64.RawURLEncoding.EncodedLen(ed25519.SignatureSize)
+	signingInputLen := hdrB64Len + 1 + payloadB64Len
+
+	buf := make([]byte, signingInputLen+1+sigB64Len)
+	base64.RawURLEncoding.Encode(buf[:hdrB64Len], hdr)
+	buf[hdrB64Len] = '.'
+	base64.RawURLEncoding.Encode(buf[hdrB64Len+1:signingInputLen], payload)
+	sig := ed25519.Sign(key, buf[:signingInputLen])
+	buf[signingInputLen] = '.'
+	base64.RawURLEncoding.Encode(buf[signingInputLen+1:], sig)
+	return string(buf), nil
 }
 
 // verifyWithConfig authenticates token under cfg: EdDSA tokens against the
 // caller-bound public keys, HS256 tokens against the shared secrets unless
 // cfg.RequireEd25519 is set. Claim policy is applied afterwards.
 func verifyWithConfig(token string, cfg Config) (*Claims, error) {
-	parts := strings.Split(token, ".")
-	if len(parts) != 3 {
+	headerPart, payloadPart, sigPart, signingInput, ok := splitJWT3(token)
+	if !ok {
 		return nil, ErrBadToken
 	}
-	rawHeader, err := base64.RawURLEncoding.DecodeString(parts[0])
+	if headerPart == jwtHeaderB64 {
+		if cfg.RequireEd25519 {
+			return nil, ErrAlgorithmRejected
+		}
+		return verifyHS256Parts(payloadPart, sigPart, signingInput, cfg.Secret, cfg.SecretNext)
+	}
+	rawHeader, err := base64.RawURLEncoding.DecodeString(headerPart)
 	if err != nil {
 		return nil, ErrBadToken
 	}
@@ -179,27 +198,47 @@ func verifyWithConfig(token string, cfg Config) (*Claims, error) {
 		return nil, ErrBadToken
 	}
 	if header.Alg == "EdDSA" {
-		return verifyEd25519Token(parts, header.Kid, cfg.CallerPublicKeys)
+		return verifyEd25519Parts(payloadPart, sigPart, signingInput, header.Kid, cfg.CallerPublicKeys)
 	}
 	if header.Alg != "HS256" || cfg.RequireEd25519 {
 		return nil, ErrAlgorithmRejected
 	}
-	return VerifyToken(token, cfg.Secret, cfg.SecretNext)
+	return verifyHS256Parts(payloadPart, sigPart, signingInput, cfg.Secret, cfg.SecretNext)
 }
 
-func verifyEd25519Token(parts []string, kid string, keys map[string]CallerPublicKey) (*Claims, error) {
+func verifyHS256Parts(payloadPart, sigPart, signingInput, primary, next string) (*Claims, error) {
+	c, roles, err := parseAndVerifySignatureParts(payloadPart, sigPart, signingInput, primary, next)
+	if err != nil {
+		return nil, err
+	}
+	if err := validateClaims(c, time.Now()); err != nil {
+		return nil, err
+	}
+	if verifiedRoleAssertion(roles) {
+		return nil, ErrRoleAssertion
+	}
+	return c, nil
+}
+
+func verifyEd25519Parts(payloadPart, sigPart, signingInput, kid string, keys map[string]CallerPublicKey) (*Claims, error) {
 	caller, known := keys[kid]
 	if !known || len(caller.Key) != ed25519.PublicKeySize {
 		return nil, ErrUnknownKey
 	}
-	sig, err := base64.RawURLEncoding.DecodeString(parts[2])
-	if err != nil || len(sig) != ed25519.SignatureSize {
+	if len(sigPart) != 86 { // base64.RawURLEncoding.EncodedLen(ed25519.SignatureSize)
 		return nil, ErrBadToken
 	}
-	if !ed25519.Verify(caller.Key, []byte(parts[0]+"."+parts[1]), sig) {
+	var sigBuf [ed25519.SignatureSize]byte
+	var encBuf [86]byte
+	copy(encBuf[:], sigPart)
+	n, err := base64.RawURLEncoding.Decode(sigBuf[:], encBuf[:])
+	if err != nil || n != ed25519.SignatureSize {
+		return nil, ErrBadToken
+	}
+	if !ed25519.Verify(caller.Key, []byte(signingInput), sigBuf[:]) {
 		return nil, ErrBadSignature
 	}
-	payload, err := base64.RawURLEncoding.DecodeString(parts[1])
+	payload, err := base64.RawURLEncoding.DecodeString(payloadPart)
 	if err != nil {
 		return nil, ErrBadToken
 	}

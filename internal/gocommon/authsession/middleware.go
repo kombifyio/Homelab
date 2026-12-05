@@ -150,11 +150,11 @@ func bearerFromHeader(r *http.Request) (string, bool) {
 	if h == "" {
 		return "", false
 	}
-	parts := strings.SplitN(h, " ", 2)
-	if len(parts) != 2 || !strings.EqualFold(parts[0], "Bearer") {
+	scheme, rest, ok := strings.Cut(h, " ")
+	if !ok || !strings.EqualFold(scheme, "Bearer") {
 		return "", false
 	}
-	tok := strings.TrimSpace(parts[1])
+	tok := strings.TrimSpace(rest)
 	if tok == "" {
 		return "", false
 	}

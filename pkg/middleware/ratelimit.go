@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	commonedgeauth "github.com/kombifyio/homelab/internal/gocommon/edgeauth"
@@ -16,18 +17,18 @@ import (
 // RateLimiter implements per-IP rate limiting using token bucket algorithm.
 type RateLimiter struct {
 	visitors map[string]*visitorEntry
-	mu       sync.Mutex
+	mu       sync.RWMutex
 	rate     rate.Limit // requests per second
 	burst    int        // max burst size
-	lastGC   time.Time
+	lastGC   atomic.Int64
 }
 
 const rateLimitCleanupInterval = 5 * time.Minute
 
 // visitorEntry tracks a visitor's rate limiter and last seen time.
 type visitorEntry struct {
-	limiter  *rate.Limiter
-	lastSeen time.Time
+	limiter      *rate.Limiter
+	lastSeenNano atomic.Int64
 }
 
 // ReplicaBudget divides a configured aggregate rate budget across the number
@@ -61,38 +62,49 @@ func NewRateLimiter(rps float64, burst int) *RateLimiter {
 		visitors: make(map[string]*visitorEntry),
 		rate:     rate.Limit(rps),
 		burst:    burst,
-		lastGC:   time.Now(),
 	}
+	rl.lastGC.Store(time.Now().UnixNano())
 	return rl
 }
 
 // getLimiter returns the rate limiter for the given IP, creating one if needed.
 func (rl *RateLimiter) getLimiter(ip string) *rate.Limiter {
+	nowNano := time.Now().UnixNano()
+	needsGC := nowNano-rl.lastGC.Load() >= int64(rateLimitCleanupInterval)
+	if !needsGC {
+		rl.mu.RLock()
+		entry, exists := rl.visitors[ip]
+		rl.mu.RUnlock()
+		if exists {
+			entry.lastSeenNano.Store(nowNano)
+			return entry.limiter
+		}
+	}
+
 	rl.mu.Lock()
 	defer rl.mu.Unlock()
 
-	now := time.Now()
-	if now.Sub(rl.lastGC) >= rateLimitCleanupInterval {
-		threshold := now.Add(-3 * rateLimitCleanupInterval)
+	if nowNano-rl.lastGC.Load() >= int64(rateLimitCleanupInterval) {
+		thresholdNano := nowNano - int64(3*rateLimitCleanupInterval)
 		for key, entry := range rl.visitors {
-			if entry.lastSeen.Before(threshold) {
+			if entry.lastSeenNano.Load() < thresholdNano {
 				delete(rl.visitors, key)
 			}
 		}
-		rl.lastGC = now
+		rl.lastGC.Store(nowNano)
 	}
 
 	entry, exists := rl.visitors[ip]
 	if !exists {
-		limiter := rate.NewLimiter(rl.rate, rl.burst)
-		rl.visitors[ip] = &visitorEntry{
-			limiter:  limiter,
-			lastSeen: now,
+		entry = &visitorEntry{
+			limiter: rate.NewLimiter(rl.rate, rl.burst),
 		}
-		return limiter
+		entry.lastSeenNano.Store(nowNano)
+		rl.visitors[ip] = entry
+		return entry.limiter
 	}
 
-	entry.lastSeen = now
+	entry.lastSeenNano.Store(nowNano)
 	return entry.limiter
 }
 

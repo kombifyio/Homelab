@@ -69,6 +69,7 @@ type Claims struct {
 type Verifier struct {
 	cfg    VerifierConfig
 	client *http.Client
+	parser *jwt.Parser
 
 	mu             sync.RWMutex
 	keys           map[string]*rsa.PublicKey
@@ -107,7 +108,15 @@ func NewVerifier(cfg VerifierConfig) (*Verifier, error) {
 	if client == nil {
 		client = &http.Client{Timeout: DefaultHTTPTimeout}
 	}
-	return &Verifier{cfg: cfg, client: client, keys: map[string]*rsa.PublicKey{}}, nil
+	parserOptions := []jwt.ParserOption{
+		jwt.WithValidMethods([]string{jwt.SigningMethodRS256.Alg()}),
+		jwt.WithIssuedAt(),
+		jwt.WithExpirationRequired(),
+	}
+	if cfg.ClockSkew > 0 {
+		parserOptions = append(parserOptions, jwt.WithLeeway(cfg.ClockSkew))
+	}
+	return &Verifier{cfg: cfg, client: client, parser: jwt.NewParser(parserOptions...), keys: map[string]*rsa.PublicKey{}}, nil
 }
 
 // Verify parses and validates the given raw ID token. On success the returned
@@ -117,16 +126,7 @@ func (v *Verifier) Verify(ctx context.Context, rawToken string) (*Claims, error)
 	if strings.TrimSpace(rawToken) == "" {
 		return nil, ErrInvalidToken
 	}
-	parserOptions := []jwt.ParserOption{
-		jwt.WithValidMethods([]string{jwt.SigningMethodRS256.Alg()}),
-		jwt.WithIssuedAt(),
-		jwt.WithExpirationRequired(),
-	}
-	if v.cfg.ClockSkew > 0 {
-		parserOptions = append(parserOptions, jwt.WithLeeway(v.cfg.ClockSkew))
-	}
-	parser := jwt.NewParser(parserOptions...)
-	parsed, err := parser.ParseWithClaims(rawToken, jwt.MapClaims{}, func(t *jwt.Token) (interface{}, error) {
+	parsed, err := v.parser.ParseWithClaims(rawToken, jwt.MapClaims{}, func(t *jwt.Token) (interface{}, error) {
 		if t.Method.Alg() != jwt.SigningMethodRS256.Alg() {
 			return nil, ErrUnsupportedAlg
 		}
@@ -209,10 +209,17 @@ func (v *Verifier) keyFor(ctx context.Context, kid string) (*rsa.PublicKey, erro
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	v.mu.Lock()
+	v.mu.RLock()
 	key, ok := v.keys[kid]
-	age := time.Since(v.fetchedAt)
-	if ok && age < v.cfg.JWKSRefreshMax {
+	fresh := ok && time.Since(v.fetchedAt) < v.cfg.JWKSRefreshMax
+	v.mu.RUnlock()
+	if fresh {
+		return key, nil
+	}
+
+	v.mu.Lock()
+	key, ok = v.keys[kid]
+	if ok && time.Since(v.fetchedAt) < v.cfg.JWKSRefreshMax {
 		v.mu.Unlock()
 		return key, nil
 	}
@@ -287,6 +294,7 @@ func (v *Verifier) refresh(ctx context.Context) error {
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
 		return fmt.Errorf("%w: status %d", ErrJWKSFetchFailed, resp.StatusCode)
 	}
 	body, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))

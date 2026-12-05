@@ -878,6 +878,8 @@ func validateStackKitLifecycleOperation(req *StackKitLifecycleRequest) error {
 	return nil
 }
 
+var stackKitSHA256Hex64Pattern = regexp.MustCompile(`^[a-f0-9]{64}$`)
+
 func validateDurableStackKitServiceAction(req StackKitLifecycleRequest) error {
 	if req.WizardExtend != nil {
 		return validateWizardExtend(req)
@@ -886,7 +888,7 @@ func validateDurableStackKitServiceAction(req StackKitLifecycleRequest) error {
 		return ValidateRILStackKitBinding(req)
 	}
 	if req.Operation == StackKitLifecycleBackupRestoreActivate && req.RestoreIdempotencyKeySHA256 != "" {
-		if req.DurableJobID == "" || !regexp.MustCompile(`^[a-f0-9]{64}$`).MatchString(req.RestoreIdempotencyKeySHA256) || !regexp.MustCompile(`^[a-f0-9]{64}$`).MatchString(req.ServiceActionDigest) || req.ServiceID != "" {
+		if req.DurableJobID == "" || !stackKitSHA256Hex64Pattern.MatchString(req.RestoreIdempotencyKeySHA256) || !stackKitSHA256Hex64Pattern.MatchString(req.ServiceActionDigest) || req.ServiceID != "" {
 			return fmt.Errorf("restore activation requires its scoped idempotent identity and immutable request digest")
 		}
 		return nil

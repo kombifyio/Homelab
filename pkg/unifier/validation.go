@@ -4,7 +4,6 @@ package unifier
 import (
 	"encoding/json"
 	"fmt"
-	"regexp"
 	"strings"
 
 	"cuelang.org/go/cue"
@@ -487,12 +486,23 @@ func isValidDNSName(name string) bool {
 }
 
 // isValidHostOrIP checks if a string is a valid hostname or IP address.
+// Equivalent to ^(\d{1,3}\.){3}\d{1,3}$ || ^[a-zA-Z0-9][a-zA-Z0-9.-]*[a-zA-Z0-9]$|^[a-zA-Z0-9]$.
 func isValidHostOrIP(host string) bool {
-	if host == "" {
+	n := len(host)
+	if n == 0 {
 		return false
 	}
-	// Basic validation - allow IPs and hostnames
-	ipPattern := regexp.MustCompile(`^(\d{1,3}\.){3}\d{1,3}$`)
-	hostPattern := regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9.-]*[a-zA-Z0-9]$|^[a-zA-Z0-9]$`)
-	return ipPattern.MatchString(host) || hostPattern.MatchString(host)
+	isAlnum := func(c byte) bool {
+		return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9')
+	}
+	if !isAlnum(host[0]) || !isAlnum(host[n-1]) {
+		return false
+	}
+	for i := 1; i < n-1; i++ {
+		c := host[i]
+		if !isAlnum(c) && c != '.' && c != '-' {
+			return false
+		}
+	}
+	return true
 }

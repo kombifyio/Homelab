@@ -42,12 +42,22 @@ func CORS(config CORSConfig) MiddlewareFunc {
 		maxAge = strconv.Itoa(config.MaxAge)
 	}
 
+	allowAny := false
+	originsBeforeStar := make(map[string]struct{}, len(config.AllowOrigins))
+	for _, o := range config.AllowOrigins {
+		if o == "*" {
+			allowAny = true
+			break
+		}
+		originsBeforeStar[o] = struct{}{}
+	}
+
 	return func(e *Event) error {
 		req := e.Request
-		res := e.Response
+		header := e.Response.Header()
 		origin := req.Header.Get("Origin")
 
-		res.Header().Add("Vary", "Origin")
+		header.Add("Vary", "Origin")
 
 		preflight := req.Method == http.MethodOptions
 
@@ -59,11 +69,10 @@ func CORS(config CORSConfig) MiddlewareFunc {
 		}
 
 		allowOrigin := ""
-		for _, o := range config.AllowOrigins {
-			if o == "*" || o == origin {
-				allowOrigin = o
-				break
-			}
+		if _, ok := originsBeforeStar[origin]; ok {
+			allowOrigin = origin
+		} else if allowAny {
+			allowOrigin = "*"
 		}
 
 		if allowOrigin == "" {
@@ -73,29 +82,29 @@ func CORS(config CORSConfig) MiddlewareFunc {
 			return e.NoContent(http.StatusNoContent)
 		}
 
-		res.Header().Set("Access-Control-Allow-Origin", allowOrigin)
+		header.Set("Access-Control-Allow-Origin", allowOrigin)
 		if config.AllowCredentials {
-			res.Header().Set("Access-Control-Allow-Credentials", "true")
+			header.Set("Access-Control-Allow-Credentials", "true")
 		}
 
 		if !preflight {
 			if exposeHeaders != "" {
-				res.Header().Set("Access-Control-Expose-Headers", exposeHeaders)
+				header.Set("Access-Control-Expose-Headers", exposeHeaders)
 			}
 			return e.Next()
 		}
 
 		// Preflight request.
-		res.Header().Add("Vary", "Access-Control-Request-Method")
-		res.Header().Add("Vary", "Access-Control-Request-Headers")
-		res.Header().Set("Access-Control-Allow-Methods", allowMethods)
+		header.Add("Vary", "Access-Control-Request-Method")
+		header.Add("Vary", "Access-Control-Request-Headers")
+		header.Set("Access-Control-Allow-Methods", allowMethods)
 		if allowHeaders != "" {
-			res.Header().Set("Access-Control-Allow-Headers", allowHeaders)
+			header.Set("Access-Control-Allow-Headers", allowHeaders)
 		} else if h := req.Header.Get("Access-Control-Request-Headers"); h != "" {
-			res.Header().Set("Access-Control-Allow-Headers", h)
+			header.Set("Access-Control-Allow-Headers", h)
 		}
 		if config.MaxAge != 0 {
-			res.Header().Set("Access-Control-Max-Age", maxAge)
+			header.Set("Access-Control-Max-Age", maxAge)
 		}
 		return e.NoContent(http.StatusNoContent)
 	}

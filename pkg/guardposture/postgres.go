@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strconv"
 	"strings"
 	"time"
 
@@ -370,25 +371,11 @@ func (s *PostgresStore) reconcileTx(ctx context.Context, tx *sql.Tx, rec Reconci
 	}
 	_ = rows.Close()
 	change := planReconciliation(rec, open, identity, name, now, uuid.NewString)
-	for _, record := range change.open {
-		if _, err := tx.ExecContext(ctx, `
-			INSERT INTO guard_posture_findings (`+findingColumns+`)
-			VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19)
-		`, record.ID, record.TenantID, record.WorkerID, record.ServerID, record.OwnerSubjectID, record.DisplayName, record.Key, record.Scope,
-			record.Severity, record.State, record.Expected, record.Observed, record.ReasonCode, record.Capability,
-			record.OpenedAt, record.LastSeenAt, record.AlertDueAt, record.AlertedAt, record.ResolvedAt); err != nil {
-			return err
-		}
+	if err := insertFindingsBatchTx(ctx, tx, change.open); err != nil {
+		return err
 	}
-	for _, record := range append(append([]FindingRecord{}, change.update...), change.close...) {
-		if _, err := tx.ExecContext(ctx, `
-			UPDATE guard_posture_findings SET server_id = $3, owner_subject_id = $4, display_name = $5, severity = $6, state = $7,
-				expected = $8, observed = $9, reason_code = $10, capability = $11, last_seen_at = $12, alerted_at = $13, resolved_at = $14
-			WHERE tenant_id = $1 AND id = $2
-		`, record.TenantID, record.ID, record.ServerID, record.OwnerSubjectID, record.DisplayName, record.Severity, record.State,
-			record.Expected, record.Observed, record.ReasonCode, record.Capability, record.LastSeenAt, record.AlertedAt, record.ResolvedAt); err != nil {
-			return err
-		}
+	if err := updateFindingsBatchTx(ctx, tx, change.update, change.close); err != nil {
+		return err
 	}
 	if len(change.close) > 0 {
 		if _, err := tx.ExecContext(ctx, `DELETE FROM guard_posture_findings WHERE tenant_id = $1 AND worker_id = $2 AND resolved_at < $3`,
@@ -401,6 +388,131 @@ func (s *PostgresStore) reconcileTx(ctx context.Context, tx *sql.Tx, rec Reconci
 			if err := s.sink.EnqueueAlert(ctx, tx, event); err != nil {
 				return fmt.Errorf("enqueue %s: %w", event.EventKey, err)
 			}
+		}
+	}
+	return nil
+}
+
+const maxFindingsBatch = 200
+
+func insertFindingsBatchTx(ctx context.Context, tx *sql.Tx, records []FindingRecord) error {
+	for start := 0; start < len(records); start += maxFindingsBatch {
+		end := start + maxFindingsBatch
+		if end > len(records) {
+			end = len(records)
+		}
+		chunk := records[start:end]
+		var query strings.Builder
+		query.Grow(160 + len(chunk)*80)
+		query.WriteString("INSERT INTO guard_posture_findings (" + findingColumns + ") VALUES ")
+		args := make([]any, 0, len(chunk)*19)
+		param := 1
+		for i, record := range chunk {
+			if i > 0 {
+				query.WriteByte(',')
+			}
+			query.WriteByte('(')
+			for col := 0; col < 19; col++ {
+				if col > 0 {
+					query.WriteByte(',')
+				}
+				query.WriteByte('$')
+				query.WriteString(strconv.Itoa(param))
+				param++
+			}
+			query.WriteByte(')')
+			args = append(args,
+				record.ID, record.TenantID, record.WorkerID, record.ServerID, record.OwnerSubjectID,
+				record.DisplayName, record.Key, record.Scope, record.Severity, record.State,
+				record.Expected, record.Observed, record.ReasonCode, record.Capability,
+				record.OpenedAt, record.LastSeenAt, record.AlertDueAt, record.AlertedAt, record.ResolvedAt,
+			)
+		}
+		if _, err := tx.ExecContext(ctx, query.String(), args...); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func updateFindingsBatchTx(ctx context.Context, tx *sql.Tx, updated, closed []FindingRecord) error {
+	total := len(updated) + len(closed)
+	if total == 0 {
+		return nil
+	}
+	all := make([]FindingRecord, 0, total)
+	all = append(all, updated...)
+	all = append(all, closed...)
+	if len(all) == 1 {
+		record := all[0]
+		_, err := tx.ExecContext(ctx, `
+			UPDATE guard_posture_findings SET server_id = $3, owner_subject_id = $4, display_name = $5, severity = $6, state = $7,
+				expected = $8, observed = $9, reason_code = $10, capability = $11, last_seen_at = $12, alerted_at = $13, resolved_at = $14
+			WHERE tenant_id = $1 AND id = $2
+		`, record.TenantID, record.ID, record.ServerID, record.OwnerSubjectID, record.DisplayName, record.Severity, record.State,
+			record.Expected, record.Observed, record.ReasonCode, record.Capability, record.LastSeenAt, record.AlertedAt, record.ResolvedAt)
+		return err
+	}
+	for start := 0; start < len(all); start += maxFindingsBatch {
+		end := start + maxFindingsBatch
+		if end > len(all) {
+			end = len(all)
+		}
+		chunk := all[start:end]
+		var query strings.Builder
+		query.Grow(320 + len(chunk)*140)
+		query.WriteString(`UPDATE guard_posture_findings AS f SET
+			server_id = v.server_id, owner_subject_id = v.owner_subject_id, display_name = v.display_name,
+			severity = v.severity, state = v.state, expected = v.expected, observed = v.observed,
+			reason_code = v.reason_code, capability = v.capability, last_seen_at = v.last_seen_at,
+			alerted_at = v.alerted_at, resolved_at = v.resolved_at
+			FROM (VALUES `)
+		args := make([]any, 0, len(chunk)*14)
+		param := 1
+		for i, record := range chunk {
+			if i > 0 {
+				query.WriteByte(',')
+			}
+			query.WriteString("($")
+			query.WriteString(strconv.Itoa(param))
+			query.WriteString("::text,$")
+			query.WriteString(strconv.Itoa(param + 1))
+			query.WriteString("::text,$")
+			query.WriteString(strconv.Itoa(param + 2))
+			query.WriteString("::text,$")
+			query.WriteString(strconv.Itoa(param + 3))
+			query.WriteString("::text,$")
+			query.WriteString(strconv.Itoa(param + 4))
+			query.WriteString("::text,$")
+			query.WriteString(strconv.Itoa(param + 5))
+			query.WriteString("::text,$")
+			query.WriteString(strconv.Itoa(param + 6))
+			query.WriteString("::text,$")
+			query.WriteString(strconv.Itoa(param + 7))
+			query.WriteString("::text,$")
+			query.WriteString(strconv.Itoa(param + 8))
+			query.WriteString("::text,$")
+			query.WriteString(strconv.Itoa(param + 9))
+			query.WriteString("::text,$")
+			query.WriteString(strconv.Itoa(param + 10))
+			query.WriteString("::text,$")
+			query.WriteString(strconv.Itoa(param + 11))
+			query.WriteString("::timestamptz,$")
+			query.WriteString(strconv.Itoa(param + 12))
+			query.WriteString("::timestamptz,$")
+			query.WriteString(strconv.Itoa(param + 13))
+			query.WriteString("::timestamptz)")
+			args = append(args,
+				record.TenantID, record.ID, record.ServerID, record.OwnerSubjectID, record.DisplayName,
+				record.Severity, record.State, record.Expected, record.Observed, record.ReasonCode,
+				record.Capability, record.LastSeenAt, record.AlertedAt, record.ResolvedAt,
+			)
+			param += 14
+		}
+		query.WriteString(`) AS v(tenant_id,id,server_id,owner_subject_id,display_name,severity,state,expected,observed,reason_code,capability,last_seen_at,alerted_at,resolved_at)
+			WHERE f.tenant_id = v.tenant_id AND f.id = v.id`)
+		if _, err := tx.ExecContext(ctx, query.String(), args...); err != nil {
+			return err
 		}
 	}
 	return nil

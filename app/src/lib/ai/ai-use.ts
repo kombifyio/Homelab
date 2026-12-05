@@ -10,53 +10,18 @@
  * not be read. A failed read never disables anything.
  */
 import {
-  AI_USE_ACCOUNT_DOCUMENT_PATH,
   AI_USE_NOTICE_VERSION,
   aiUseNoticeCurrent,
   parseAiUseRecord,
   type AiUseRecord,
 } from "@kombiverselabs/ai-sdk";
+import {
+  AI_USE_ACCOUNT_DOCUMENT_PATH,
+  gatewayOrigin,
+  gatewayToken,
+} from "#lib/ai/ai-use-account.js";
 
 export type { AiUseRecord };
-export type AiUseChoice = "undecided" | "kombify" | "own" | "none";
-
-const GATEWAY_API_BASE =
-  (import.meta.env.VITE_GATEWAY_API_BASE as string | undefined)?.replace(
-    /\/+$/,
-    "",
-  ) || "";
-
-export async function fetchAiUse(): Promise<AiUseChoice | null> {
-  if (!GATEWAY_API_BASE || typeof window === "undefined") return null;
-  let origin: string;
-  try {
-    origin = new URL(GATEWAY_API_BASE).origin;
-  } catch {
-    return null;
-  }
-  let token: string;
-  try {
-    const { getGatewayToken } = await import("#lib/auth/gateway-auth.js");
-    token = await getGatewayToken();
-  } catch {
-    return null;
-  }
-  if (!token) return null;
-  try {
-    const response = await fetch(`${origin}${AI_USE_ACCOUNT_DOCUMENT_PATH}`, {
-      headers: { accept: "application/json", authorization: `Bearer ${token}` },
-    });
-    if (!response.ok) return null;
-    const choice = (
-      (await response.json()) as { aiUse?: { choice?: unknown } } | null
-    )?.aiUse?.choice;
-    return choice === "kombify" || choice === "own" || choice === "none"
-      ? choice
-      : "undecided";
-  } catch {
-    return null;
-  }
-}
 
 // -- the AI notice, as the first-run setup shows it ---------------------------
 //
@@ -75,25 +40,6 @@ const MENU_READINESS_FLAG = "menu_known_before_workbench";
 class AiUseRequestError extends Error {
   constructor(readonly status: number) {
     super(`ai_use_request_${status}`);
-  }
-}
-
-/** The Gateway origin, or null when this Homelab has no Gateway (self-hosted). */
-function gatewayOrigin(): string | null {
-  if (!GATEWAY_API_BASE || typeof window === "undefined") return null;
-  try {
-    return new URL(GATEWAY_API_BASE).origin;
-  } catch {
-    return null;
-  }
-}
-
-async function gatewayToken(): Promise<string | null> {
-  try {
-    const { getGatewayToken } = await import("#lib/auth/gateway-auth.js");
-    return (await getGatewayToken()) || null;
-  } catch {
-    return null;
   }
 }
 

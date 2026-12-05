@@ -30,7 +30,7 @@
  * {@link SESSION_RENEWAL_PENDING_CODE} and neutral wording, never a sign-in
  * error.
  */
-import * as Sentry from "@sentry/sveltekit";
+import { withSentry } from "#lib/observability/sentry-lazy.js";
 
 export const SESSION_RENEWAL_HEADER = "x-kombify-session-renewal";
 export const SESSION_RENEWAL_ERROR_CODE = "session_renewal_required";
@@ -217,18 +217,24 @@ function capture(
   outcome: string,
   rung: string,
 ): void {
-  Sentry.withScope((scope) => {
-    scope.setTag("component", "session_renewal");
-    scope.setTag("renewal_kind", signal.kind);
-    scope.setTag("renewal_reason", signal.reason);
-    scope.setTag("renewal_rung", rung);
-    scope.setTag("outcome", outcome);
-    scope.setTag("embedded", String(isEmbedded()));
-    if (typeof window !== "undefined") {
-      scope.setTag("route", window.location.pathname);
-    }
-    scope.setLevel(outcome === "renewed" ? "info" : "warning");
-    Sentry.captureMessage("homelab_session_renewal");
+  // Read now: the call may run after the SDK has loaded, on another page.
+  const embedded = String(isEmbedded());
+  const route =
+    typeof window !== "undefined" ? window.location.pathname : undefined;
+  withSentry((Sentry) => {
+    Sentry.withScope((scope) => {
+      scope.setTag("component", "session_renewal");
+      scope.setTag("renewal_kind", signal.kind);
+      scope.setTag("renewal_reason", signal.reason);
+      scope.setTag("renewal_rung", rung);
+      scope.setTag("outcome", outcome);
+      scope.setTag("embedded", embedded);
+      if (route !== undefined) {
+        scope.setTag("route", route);
+      }
+      scope.setLevel(outcome === "renewed" ? "info" : "warning");
+      Sentry.captureMessage("homelab_session_renewal");
+    });
   });
 }
 

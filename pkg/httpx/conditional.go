@@ -25,28 +25,46 @@ import (
 // successful read: an error response never carries a validator, and the
 // response is private because it depends on the caller's Authorization.
 func ConditionalSuccess(e *Event, payload, validator any) error {
-	body, err := json.Marshal(payload)
-	if err != nil {
-		return InternalError(e, "Failed to encode response")
-	}
-	validated := body
+	var (
+		body      []byte
+		validated []byte
+		err       error
+	)
 	if validator != nil {
 		if validated, err = json.Marshal(validator); err != nil {
 			return InternalError(e, "Failed to encode response")
 		}
+	} else {
+		if body, err = json.Marshal(payload); err != nil {
+			return InternalError(e, "Failed to encode response")
+		}
+		validated = body
 	}
 	sum := sha256.Sum256(validated)
-	etag := `"` + hex.EncodeToString(sum[:]) + `"`
+	var etagBuf [2 + sha256.Size*2]byte
+	etagBuf[0] = '"'
+	hex.Encode(etagBuf[1:1+sha256.Size*2], sum[:])
+	etagBuf[len(etagBuf)-1] = '"'
+	etag := string(etagBuf[:])
 
-	header := e.Response.Header()
-	header.Set("ETag", etag)
-	header.Set("Cache-Control", "private, no-cache")
-	header.Add("Vary", "Authorization")
 	if ifNoneMatchHits(e.Request.Header.Values("If-None-Match"), etag) {
+		header := e.Response.Header()
+		header.Set("ETag", etag)
+		header.Set("Cache-Control", "private, no-cache")
+		header.Add("Vary", "Authorization")
 		e.Response.WriteHeader(http.StatusNotModified)
 		e.MarkResponseStreamed()
 		return nil
 	}
+	if body == nil {
+		if body, err = json.Marshal(payload); err != nil {
+			return InternalError(e, "Failed to encode response")
+		}
+	}
+	header := e.Response.Header()
+	header.Set("ETag", etag)
+	header.Set("Cache-Control", "private, no-cache")
+	header.Add("Vary", "Authorization")
 	return Success(e, http.StatusOK, json.RawMessage(body))
 }
 
@@ -56,11 +74,17 @@ func ConditionalSuccess(e *Event, payload, validator any) error {
 func ifNoneMatchHits(headerValues []string, etag string) bool {
 	want := strings.TrimPrefix(strings.TrimSpace(etag), "W/")
 	for _, line := range headerValues {
-		for _, candidate := range strings.Split(line, ",") {
+		rest := line
+		for {
+			candidate, next, hasComma := strings.Cut(rest, ",")
 			candidate = strings.TrimSpace(candidate)
 			if candidate == "*" || (candidate != "" && strings.TrimPrefix(candidate, "W/") == want) {
 				return true
 			}
+			if !hasComma {
+				break
+			}
+			rest = next
 		}
 	}
 	return false

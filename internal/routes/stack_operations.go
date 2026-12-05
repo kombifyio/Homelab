@@ -6,12 +6,15 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"math"
 	"net"
 	"net/http"
+	"runtime/debug"
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/kombifyio/homelab/internal/readcoalesce"
@@ -382,19 +385,21 @@ func (h stackOperationsRouteHandlers) operationsFromStore(e *httpx.Event) error 
 // stackOperationsFromStore computes one stack's operations payload. Its
 // result is shared between readers and must not be changed after it returns.
 func (h stackOperationsRouteHandlers) stackOperationsFromStore(ctx context.Context, stack *controlplane.Stack, ownerID, tenantID string) (stackOperationsPayload, error) {
-	inventory, err := h.operationServerInventoryFromStore(ctx, ownerID, tenantID, stack.ID)
+	reads := newStackOperationReads(tenantID, ownerID, *stack)
+	inventory, err := h.operationServerInventoryFromStoreWithReads(ctx, ownerID, tenantID, stack.ID, reads)
 	if err != nil {
 		return stackOperationsPayload{}, fmt.Errorf("%w: %v", errOperationsInventoryUnavailable, err)
 	}
 	servers := inventory.Servers
 	custodyLeases := inventory.CustodyLeases
-	currentJob, runtimeLifecycle := h.latestStackRuntimeLifecycleFromStore(ctx, tenantID, stack.ID)
-	latestFailure := h.latestStackFailureFromStore(ctx, tenantID, stack.ID)
+	jobs := reads.jobs(ctx, h, stack.ID)
+	currentJob, runtimeLifecycle := latestStackRuntimeLifecycleFromJobs(jobs)
+	latestFailure := latestStackFailureFromJobs(jobs)
 	latestRecordedFailure := latestFailure
 	latestFailure = activeStackFailure(latestFailure, servers, custodyLeases)
 	latestFailure = resolveFailureTarget(latestFailure, servers, custodyLeases)
 	servers = annotateManagedRuntimeServersWithFailure(servers, latestFailure)
-	services := h.operationServicesFromStore(ctx, tenantID, stack, servers)
+	services := h.operationServicesFromStoreWithReads(ctx, tenantID, stack, servers, reads)
 	alerts, unscopedAlerts := h.operationAlerts(ctx, tenantID, stack.ID, servers)
 	readiness := buildStackReadinessFromStore(stack, servers, latestFailure)
 	readiness = reconcileResolvedDestroyReadiness(readiness, latestRecordedFailure, latestFailure, servers, custodyLeases)
@@ -458,17 +463,18 @@ func (h stackOperationsRouteHandlers) monitorCockpitFromStore(e *httpx.Event) er
 	}
 
 	ctx := e.Request.Context()
-	servers, _, err := h.operationServersFromStore(ctx, ownerID, tenantID, selected.ID)
+	reads := newStackOperationReads(tenantID, ownerID, *selected)
+	servers, _, err := h.operationServersFromStoreWithReads(ctx, ownerID, tenantID, selected.ID, reads)
 	if err != nil {
 		return managedRuntimeInventoryUnavailable(e)
 	}
-	services := h.operationServicesFromStore(ctx, tenantID, selected, servers)
+	services := h.operationServicesFromStoreWithReads(ctx, tenantID, selected, servers, reads)
 	alerts, unscopedAlerts := h.operationAlerts(ctx, tenantID, selected.ID, servers)
 	// One read feeds both the jobs list and the readiness message. Two reads
 	// would not only double the query on a 10s poll, they could also observe
 	// different snapshots - readiness naming a failure the rendered jobs list
 	// no longer contains.
-	jobs, latestFailure := h.stackJobsAndFailureFromStore(ctx, tenantID, selected.ID)
+	jobs, latestFailure := stackJobsAndFailureFromJobs(reads.jobs(ctx, h, selected.ID))
 	latestFailure = resolveFailureTarget(latestFailure, servers, nil)
 	readiness := buildStackReadinessFromStore(selected, servers, latestFailure)
 	monitoring := h.monitoringSummary(ctx)
@@ -499,29 +505,101 @@ func (h stackOperationsRouteHandlers) monitorCockpitFromStore(e *httpx.Event) er
 // deployments, never selectable Homelabs.
 func (h stackOperationsRouteHandlers) monitorHomelabCockpitFromStore(e *httpx.Event, ownerID, tenantID string, deployments []controlplane.Stack) error {
 	ctx := e.Request.Context()
-	projections := make([]homelabCockpitDeployment, 0, len(deployments))
-	for i := range deployments {
-		deployment := &deployments[i]
-		deploymentServers, _, err := h.operationServersFromStore(ctx, ownerID, tenantID, deployment.ID)
-		if err != nil {
+	reads := newStackOperationReads(tenantID, ownerID, deployments...)
+	if len(deployments) > 0 {
+		// Preload tenant-scoped managed runtime leases and workers once for all
+		// deployments instead of repeating identical tenant-wide queries per stack.
+		if _, err := reads.managedLeases(ctx, h); err != nil {
 			return managedRuntimeInventoryUnavailable(e)
 		}
-		deploymentServices := h.operationServicesFromStore(ctx, tenantID, deployment, deploymentServers)
-		deploymentAlerts, deploymentUnscopedAlerts := h.operationAlerts(ctx, tenantID, deployment.ID, deploymentServers)
-		deploymentJobs, latestFailure := h.stackJobsAndFailureFromStore(ctx, tenantID, deployment.ID)
-		latestFailure = resolveFailureTarget(latestFailure, deploymentServers, nil)
-		projections = append(projections, homelabCockpitDeployment{
-			HomelabID: strings.TrimSpace(deployment.HomelabID),
-			Readiness: buildStackReadinessFromStore(deployment, deploymentServers, latestFailure),
-			Servers:   deploymentServers, Services: deploymentServices, Alerts: deploymentAlerts,
-			Jobs: deploymentJobs, UnscopedAlerts: deploymentUnscopedAlerts,
-		})
+		_, _ = reads.workersList(ctx, h)
+	}
+	projections := make([]homelabCockpitDeployment, len(deployments))
+	if len(deployments) <= 1 {
+		for i := range deployments {
+			projection, err := h.projectHomelabCockpitDeployment(ctx, ownerID, tenantID, &deployments[i], reads)
+			if err != nil {
+				return managedRuntimeInventoryUnavailable(e)
+			}
+			projections[i] = projection
+		}
+	} else {
+		const maxCockpitWorkers = 4
+		sem := make(chan struct{}, maxCockpitWorkers)
+		errs := make([]error, len(deployments))
+		var wg sync.WaitGroup
+		for i := range deployments {
+			if ctx.Err() != nil {
+				errs[i] = ctx.Err()
+				break
+			}
+			wg.Add(1)
+			go func(idx int) {
+				defer wg.Done()
+				defer func() {
+					if r := recover(); r != nil {
+						slog.Error("cockpit_deployment_projection_panic",
+							"tenant_id", tenantID,
+							"deployment_id", deployments[idx].ID,
+							"panic", r,
+							"stack", string(debug.Stack()),
+						)
+						errs[idx] = fmt.Errorf("cockpit deployment projection panic: %v", r)
+					}
+				}()
+				select {
+				case sem <- struct{}{}:
+				case <-ctx.Done():
+					errs[idx] = ctx.Err()
+					return
+				}
+				defer func() { <-sem }()
+				if ctx.Err() != nil {
+					errs[idx] = ctx.Err()
+					return
+				}
+				projection, err := h.projectHomelabCockpitDeployment(ctx, ownerID, tenantID, &deployments[idx], reads)
+				if err != nil {
+					errs[idx] = err
+					return
+				}
+				projections[idx] = projection
+			}(i)
+		}
+		wg.Wait()
+		for _, err := range errs {
+			if err != nil {
+				return managedRuntimeInventoryUnavailable(e)
+			}
+		}
 	}
 	payload, err := h.buildHomelabCockpitPayload(ctx, projections)
 	if err != nil {
 		return httpx.NewInternalServerError(err.Error(), nil)
 	}
 	return httpx.Success(e, http.StatusOK, payload)
+}
+
+func (h stackOperationsRouteHandlers) projectHomelabCockpitDeployment(
+	ctx context.Context,
+	ownerID, tenantID string,
+	deployment *controlplane.Stack,
+	reads *stackOperationReads,
+) (homelabCockpitDeployment, error) {
+	deploymentServers, _, err := h.operationServersFromStoreWithReads(ctx, ownerID, tenantID, deployment.ID, reads)
+	if err != nil {
+		return homelabCockpitDeployment{}, err
+	}
+	deploymentServices := h.operationServicesFromStoreWithReads(ctx, tenantID, deployment, deploymentServers, reads)
+	deploymentAlerts, deploymentUnscopedAlerts := h.operationAlerts(ctx, tenantID, deployment.ID, deploymentServers)
+	deploymentJobs, latestFailure := stackJobsAndFailureFromJobs(reads.jobs(ctx, h, deployment.ID))
+	latestFailure = resolveFailureTarget(latestFailure, deploymentServers, nil)
+	return homelabCockpitDeployment{
+		HomelabID: strings.TrimSpace(deployment.HomelabID),
+		Readiness: buildStackReadinessFromStore(deployment, deploymentServers, latestFailure),
+		Servers:   deploymentServers, Services: deploymentServices, Alerts: deploymentAlerts,
+		Jobs: deploymentJobs, UnscopedAlerts: deploymentUnscopedAlerts,
+	}, nil
 }
 
 // homelabCockpitDeployment is the thin canonical storage-adapter output. All
@@ -614,7 +692,8 @@ func (h stackOperationsRouteHandlers) serverDetailsFromStore(e *httpx.Event) err
 	}
 
 	ctx := e.Request.Context()
-	inventory, err := h.operationServerInventoryFromStore(ctx, ownerID, tenantID, stack.ID)
+	reads := newStackOperationReads(tenantID, ownerID, *stack)
+	inventory, err := h.operationServerInventoryFromStoreWithReads(ctx, ownerID, tenantID, stack.ID, reads)
 	if err != nil {
 		return managedRuntimeInventoryUnavailable(e)
 	}
@@ -649,7 +728,7 @@ func (h stackOperationsRouteHandlers) serverDetailsFromStore(e *httpx.Event) err
 	return httpx.Success(e, http.StatusOK, stackServerDetailsPayload{
 		Stack:      stackListItemFromControlPlane(stack),
 		Server:     server,
-		Services:   servicesForServer(h.operationServicesFromStore(ctx, tenantID, stack, servers), server),
+		Services:   servicesForServer(h.operationServicesFromStoreWithReads(ctx, tenantID, stack, servers, reads), server),
 		Checks:     checks,
 		Logs:       logs,
 		Health:     server.Health,
@@ -1037,6 +1116,235 @@ func stackListItemFromControlPlane(stack *controlplane.Stack) map[string]any {
 	}
 }
 
+// stackJobsAndFailureFromJobs derives both projections from a single recent
+// jobs snapshot.
+func stackJobsAndFailureFromJobs(jobs []controlplane.Job) ([]monitorCockpitJob, *stackLatestFailure) {
+	result := make([]monitorCockpitJob, 0, len(jobs))
+	for _, job := range jobs {
+		result = append(result, monitorCockpitJobFromStore(job))
+	}
+	return result, latestStackFailureFromJobs(jobs)
+}
+
+func latestStackRuntimeLifecycleFromJobs(jobs []controlplane.Job) (*monitorCockpitJob, *stackRuntimeLifecycle) {
+	if len(jobs) == 0 {
+		return nil, nil
+	}
+	job := jobs[0]
+	current := monitorCockpitJobFromStore(job)
+	return &current, stackRuntimeLifecycleFromResult(job.Result)
+}
+
+// stackOperationReads memoizes identical read-only store queries within one
+// request computation (strictly scoped to one tenant and owner) so server
+// enrichment, service projection, and job/readiness views share a single
+// consistent snapshot instead of repeating tenant RLS transactions.
+type stackOperationReads struct {
+	mu       sync.Mutex
+	tenantID string
+	ownerID  string
+
+	stacks           map[string]*controlplane.Stack
+	serverRuntimes   map[string]cachedServerRuntimes
+	serviceRuntimes  map[string]cachedServiceRuntimes
+	registryServices map[string]cachedRegistryServices
+	jobsByStack      map[string]cachedStackJobs
+
+	workersLoaded bool
+	workers       []controlplane.Worker
+	workersErr    error
+
+	leasesLoaded bool
+	leases       []vmleases.LeaseInventoryRecord
+	leasesErr    error
+}
+
+type cachedServerRuntimes struct {
+	rows []controlplane.ServerRuntime
+	err  error
+}
+
+type cachedServiceRuntimes struct {
+	rows []controlplane.ServiceRuntime
+	err  error
+}
+
+type cachedRegistryServices struct {
+	rows []controlplane.Service
+	err  error
+}
+
+type cachedStackJobs struct {
+	rows []controlplane.Job
+}
+
+func newStackOperationReads(tenantID, ownerID string, stacks ...controlplane.Stack) *stackOperationReads {
+	r := &stackOperationReads{
+		tenantID:         tenantID,
+		ownerID:          ownerID,
+		stacks:           make(map[string]*controlplane.Stack, len(stacks)),
+		serverRuntimes:   make(map[string]cachedServerRuntimes, len(stacks)),
+		serviceRuntimes:  make(map[string]cachedServiceRuntimes, len(stacks)),
+		registryServices: make(map[string]cachedRegistryServices, len(stacks)),
+		jobsByStack:      make(map[string]cachedStackJobs, len(stacks)),
+	}
+	for i := range stacks {
+		copied := stacks[i]
+		r.stacks[copied.ID] = &copied
+	}
+	return r
+}
+
+func (r *stackOperationReads) stack(ctx context.Context, h stackOperationsRouteHandlers, stackID string) *controlplane.Stack {
+	if r == nil {
+		return nil
+	}
+	r.mu.Lock()
+	if s, ok := r.stacks[stackID]; ok {
+		r.mu.Unlock()
+		return s
+	}
+	r.mu.Unlock()
+	if h.stackStore == nil {
+		return nil
+	}
+	s, err := h.stackStore.GetStack(ctx, r.tenantID, stackID)
+	if err != nil {
+		s = nil
+	}
+	r.mu.Lock()
+	r.stacks[stackID] = s
+	r.mu.Unlock()
+	return s
+}
+
+func (r *stackOperationReads) managedLeases(ctx context.Context, h stackOperationsRouteHandlers) ([]vmleases.LeaseInventoryRecord, error) {
+	if r == nil {
+		return nil, vmleases.ErrLeaseInventoryUnavailable
+	}
+	r.mu.Lock()
+	if r.leasesLoaded {
+		rows, err := r.leases, r.leasesErr
+		r.mu.Unlock()
+		return rows, err
+	}
+	r.mu.Unlock()
+	rows, err := listManagedRuntimeLeasesChecked(ctx, h.managedRuntimeLeases, r.tenantID, r.ownerID)
+	r.mu.Lock()
+	if !r.leasesLoaded {
+		r.leases, r.leasesErr, r.leasesLoaded = rows, err, true
+	} else {
+		rows, err = r.leases, r.leasesErr
+	}
+	r.mu.Unlock()
+	return rows, err
+}
+
+func (r *stackOperationReads) workersList(ctx context.Context, h stackOperationsRouteHandlers) ([]controlplane.Worker, error) {
+	if r == nil || h.workerStore == nil {
+		return nil, nil
+	}
+	r.mu.Lock()
+	if r.workersLoaded {
+		rows, err := r.workers, r.workersErr
+		r.mu.Unlock()
+		return rows, err
+	}
+	r.mu.Unlock()
+	rows, err := h.workerStore.ListWorkersByTenant(ctx, r.tenantID)
+	r.mu.Lock()
+	if !r.workersLoaded {
+		r.workers, r.workersErr, r.workersLoaded = rows, err, true
+	} else {
+		rows, err = r.workers, r.workersErr
+	}
+	r.mu.Unlock()
+	return rows, err
+}
+
+func (r *stackOperationReads) listServerRuntimes(ctx context.Context, h stackOperationsRouteHandlers, tenantID, stackID string) ([]controlplane.ServerRuntime, error) {
+	if h.serverStore == nil {
+		return nil, nil
+	}
+	if r != nil && r.tenantID == tenantID {
+		r.mu.Lock()
+		if cached, ok := r.serverRuntimes[stackID]; ok {
+			r.mu.Unlock()
+			return cached.rows, cached.err
+		}
+		r.mu.Unlock()
+	}
+	rows, err := h.serverStore.ListServerRuntimesByTenant(ctx, tenantID, stackID)
+	if r != nil && r.tenantID == tenantID {
+		r.mu.Lock()
+		r.serverRuntimes[stackID] = cachedServerRuntimes{rows: rows, err: err}
+		r.mu.Unlock()
+	}
+	return rows, err
+}
+
+func (r *stackOperationReads) listServiceRuntimes(ctx context.Context, h stackOperationsRouteHandlers, tenantID, stackID string) ([]controlplane.ServiceRuntime, error) {
+	if h.serviceStore == nil {
+		return nil, nil
+	}
+	if r != nil && r.tenantID == tenantID {
+		r.mu.Lock()
+		if cached, ok := r.serviceRuntimes[stackID]; ok {
+			r.mu.Unlock()
+			return cached.rows, cached.err
+		}
+		r.mu.Unlock()
+	}
+	rows, err := h.serviceStore.ListServiceRuntimes(ctx, tenantID, stackID, "")
+	if r != nil && r.tenantID == tenantID {
+		r.mu.Lock()
+		r.serviceRuntimes[stackID] = cachedServiceRuntimes{rows: rows, err: err}
+		r.mu.Unlock()
+	}
+	return rows, err
+}
+
+func (r *stackOperationReads) listRegistryServices(ctx context.Context, h stackOperationsRouteHandlers, tenantID, stackID string) ([]controlplane.Service, error) {
+	if h.registryStore == nil {
+		return nil, nil
+	}
+	if r != nil && r.tenantID == tenantID {
+		r.mu.Lock()
+		if cached, ok := r.registryServices[stackID]; ok {
+			r.mu.Unlock()
+			return cached.rows, cached.err
+		}
+		r.mu.Unlock()
+	}
+	rows, err := h.registryStore.ListServicesByStack(ctx, tenantID, stackID)
+	if r != nil && r.tenantID == tenantID {
+		r.mu.Lock()
+		r.registryServices[stackID] = cachedRegistryServices{rows: rows, err: err}
+		r.mu.Unlock()
+	}
+	return rows, err
+}
+
+func (r *stackOperationReads) jobs(ctx context.Context, h stackOperationsRouteHandlers, stackID string) []controlplane.Job {
+	if r == nil || h.jobStore == nil {
+		return nil
+	}
+	r.mu.Lock()
+	if cached, ok := r.jobsByStack[stackID]; ok {
+		r.mu.Unlock()
+		return cached.rows
+	}
+	r.mu.Unlock()
+	jobs, err := h.jobStore.ListJobsByStack(ctx, r.tenantID, stackID, 20)
+	if err != nil {
+		jobs = nil
+	}
+	r.mu.Lock()
+	r.jobsByStack[stackID] = cachedStackJobs{rows: jobs}
+	r.mu.Unlock()
+	return jobs
+}
+
 // stackJobsAndFailureFromStore reads the stack's recent jobs once and derives
 // both projections callers need from that single snapshot.
 func (h stackOperationsRouteHandlers) stackJobsAndFailureFromStore(
@@ -1049,11 +1357,7 @@ func (h stackOperationsRouteHandlers) stackJobsAndFailureFromStore(
 	if err != nil {
 		return []monitorCockpitJob{}, nil
 	}
-	result := make([]monitorCockpitJob, 0, len(jobs))
-	for _, job := range jobs {
-		result = append(result, monitorCockpitJobFromStore(job))
-	}
-	return result, latestStackFailureFromJobs(jobs)
+	return stackJobsAndFailureFromJobs(jobs)
 }
 
 func (h stackOperationsRouteHandlers) latestStackFailureFromStore(ctx context.Context, tenantID, stackID string) *stackLatestFailure {
@@ -1461,7 +1765,11 @@ func appendUniqueString(values []string, value string) []string {
 }
 
 func (h stackOperationsRouteHandlers) operationServersFromStore(ctx context.Context, ownerID, tenantID, stackID string) ([]stackOperationServer, []stackCustodyLease, error) {
-	inventory, err := h.operationServerInventoryFromStore(ctx, ownerID, tenantID, stackID)
+	return h.operationServersFromStoreWithReads(ctx, ownerID, tenantID, stackID, nil)
+}
+
+func (h stackOperationsRouteHandlers) operationServersFromStoreWithReads(ctx context.Context, ownerID, tenantID, stackID string, reads *stackOperationReads) ([]stackOperationServer, []stackCustodyLease, error) {
+	inventory, err := h.operationServerInventoryFromStoreWithReads(ctx, ownerID, tenantID, stackID, reads)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -1469,11 +1777,27 @@ func (h stackOperationsRouteHandlers) operationServersFromStore(ctx context.Cont
 }
 
 func (h stackOperationsRouteHandlers) operationServerInventoryFromStore(ctx context.Context, ownerID, tenantID, stackID string) (operationServerInventory, error) {
-	allManagedItems, err := projectManagedRuntimeLeasesChecked(ctx, h.managedRuntimeLeases, tenantID, ownerID, stackID)
-	if err != nil {
-		return operationServerInventory{}, err
+	return h.operationServerInventoryFromStoreWithReads(ctx, ownerID, tenantID, stackID, nil)
+}
+
+func (h stackOperationsRouteHandlers) operationServerInventoryFromStoreWithReads(ctx context.Context, ownerID, tenantID, stackID string, reads *stackOperationReads) (operationServerInventory, error) {
+	var (
+		allManagedItems []managedRuntimeInventoryItem
+		err             error
+	)
+	if reads != nil && reads.tenantID == tenantID && reads.ownerID == ownerID {
+		records, leaseErr := reads.managedLeases(ctx, h)
+		if leaseErr != nil {
+			return operationServerInventory{}, leaseErr
+		}
+		allManagedItems = projectManagedRuntimeLeaseSnapshot(records, stackID)
+	} else {
+		allManagedItems, err = projectManagedRuntimeLeasesChecked(ctx, h.managedRuntimeLeases, tenantID, ownerID, stackID)
+		if err != nil {
+			return operationServerInventory{}, err
+		}
 	}
-	canonical, terminal, err := h.canonicalOperationServers(ctx, ownerID, tenantID, stackID)
+	canonical, terminal, err := h.canonicalOperationServersWithReads(ctx, ownerID, tenantID, stackID, reads)
 	if err != nil {
 		return operationServerInventory{}, err
 	}
@@ -1482,10 +1806,10 @@ func (h stackOperationsRouteHandlers) operationServerInventoryFromStore(ctx cont
 	// else is reported separately so a deleted VM cannot keep presenting as
 	// infrastructure.
 	managedRuntimeItems, custodyLeases := splitManagedRuntimeLeasesByMachineEvidence(allManagedItems, canonical)
-	servers := h.appendAssignableWorkers(ctx, nil, ownerID, tenantID, stackID)
+	servers := h.appendAssignableWorkersWithReads(ctx, nil, ownerID, tenantID, stackID, reads)
 	servers = h.appendManagedRuntimeLeaseProjections(ctx, servers, managedRuntimeItems, len(canonical) == 0)
 	return operationServerInventory{
-		Servers:        h.finalizeOperationServers(ctx, tenantID, stackID, canonical, terminal, servers, managedRuntimeItems),
+		Servers:        h.finalizeOperationServersWithReads(ctx, tenantID, stackID, canonical, terminal, servers, managedRuntimeItems, reads),
 		RetiredServers: terminal,
 		CustodyLeases:  custodyLeases,
 	}, nil
@@ -1509,10 +1833,19 @@ func retiredOperationServersWithoutActiveSlot(active, retired []stackOperationSe
 	return visible
 }
 
-// appendAssignableWorkers keeps unassigned Guard agents available to the stack
-// assignment action without treating assigned worker rows as server authority.
-func (h stackOperationsRouteHandlers) appendAssignableWorkers(ctx context.Context, servers []stackOperationServer, ownerID, tenantID, stackID string) []stackOperationServer {
-	workers, err := h.workerStore.ListWorkersByTenant(ctx, tenantID)
+// appendAssignableWorkersWithReads keeps unassigned Guard agents available to
+// the stack assignment action without treating assigned worker rows as server
+// authority.
+func (h stackOperationsRouteHandlers) appendAssignableWorkersWithReads(ctx context.Context, servers []stackOperationServer, ownerID, tenantID, stackID string, reads *stackOperationReads) []stackOperationServer {
+	var (
+		workers []controlplane.Worker
+		err     error
+	)
+	if reads != nil && reads.tenantID == tenantID {
+		workers, err = reads.workersList(ctx, h)
+	} else {
+		workers, err = h.workerStore.ListWorkersByTenant(ctx, tenantID)
+	}
 	if err != nil {
 		return servers
 	}
@@ -1647,14 +1980,14 @@ func reconcileResolvedDestroyReadiness(
 	return readiness
 }
 
-func (h stackOperationsRouteHandlers) finalizeOperationServers(ctx context.Context, tenantID, stackID string, canonical, terminal, projections []stackOperationServer, managedRuntimeItems []managedRuntimeInventoryItem) []stackOperationServer {
+func (h stackOperationsRouteHandlers) finalizeOperationServersWithReads(ctx context.Context, tenantID, stackID string, canonical, terminal, projections []stackOperationServer, managedRuntimeItems []managedRuntimeInventoryItem, reads *stackOperationReads) []stackOperationServer {
 	servers := mergeCanonicalOperationServers(canonical, terminal, projections)
 	markNonCanonicalOperationServerHealthUnverified(servers)
 	// Execution authority is an immutable lease boundary. Apply it after the
 	// canonical merge so a fresh Guard row cannot make a quarantined lease
 	// actionable again.
 	applyManagedRuntimeAuthorityToServers(servers, managedRuntimeItems)
-	servers = h.enrichOperationServers(ctx, tenantID, stackID, servers)
+	servers = h.enrichOperationServersWithReads(ctx, tenantID, stackID, servers, reads)
 	sort.SliceStable(servers, func(i, j int) bool {
 		if servers[i].Assignment != servers[j].Assignment {
 			return servers[i].Assignment < servers[j].Assignment
@@ -1699,11 +2032,11 @@ func canonicalServerPreCheckState(runtime controlplane.ServerRuntime) string {
 	}
 }
 
-func (h stackOperationsRouteHandlers) canonicalOperationServers(ctx context.Context, ownerID, tenantID, stackID string) ([]stackOperationServer, []stackOperationServer, error) {
+func (h stackOperationsRouteHandlers) canonicalOperationServersWithReads(ctx context.Context, ownerID, tenantID, stackID string, reads *stackOperationReads) ([]stackOperationServer, []stackOperationServer, error) {
 	if h.serverStore == nil {
 		return nil, nil, nil
 	}
-	runtimes, err := h.serverStore.ListServerRuntimesByTenant(ctx, tenantID, stackID)
+	runtimes, err := reads.listServerRuntimes(ctx, h, tenantID, stackID)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -2227,16 +2560,16 @@ func metricPercentFromInventory(primary, fallback map[string]any, directKeys []s
 	return metricUnknown("%")
 }
 
-func (h stackOperationsRouteHandlers) enrichOperationServers(ctx context.Context, tenantID, stackID string, servers []stackOperationServer) []stackOperationServer {
+func (h stackOperationsRouteHandlers) enrichOperationServersWithReads(ctx context.Context, tenantID, stackID string, servers []stackOperationServer, reads *stackOperationReads) []stackOperationServer {
 	if len(servers) == 0 {
 		return servers
 	}
-	configured := h.configuredStackKit(ctx, tenantID, stackID)
+	configured := h.configuredStackKitWithReads(ctx, tenantID, stackID, reads)
 	for index := range servers {
 		servers[index].StackKit = mergeServerStackKit(servers[index].StackKit, configured)
 	}
 	if h.serviceStore != nil {
-		services, err := h.serviceStore.ListServiceRuntimes(ctx, tenantID, stackID, "")
+		services, err := reads.listServiceRuntimes(ctx, h, tenantID, stackID)
 		if err == nil {
 			for _, service := range services {
 				index := operationServerIndex(servers, service.ServerID)
@@ -2263,7 +2596,7 @@ func (h stackOperationsRouteHandlers) enrichOperationServers(ctx context.Context
 		}
 	}
 	if h.registryStore != nil {
-		services, err := h.registryStore.ListServicesByStack(ctx, tenantID, stackID)
+		services, err := reads.listRegistryServices(ctx, h, tenantID, stackID)
 		if err == nil {
 			for _, service := range services {
 				index := operationServerIndex(servers, service.NodeID)
@@ -2315,12 +2648,21 @@ func applyServerEndpointFreshness(server *stackOperationServer, now time.Time) {
 	}
 }
 
-func (h stackOperationsRouteHandlers) configuredStackKit(ctx context.Context, tenantID, stackID string) *stackServerStackKit {
-	if h.stackStore == nil {
-		return nil
+func (h stackOperationsRouteHandlers) configuredStackKitWithReads(ctx context.Context, tenantID, stackID string, reads *stackOperationReads) *stackServerStackKit {
+	var stack *controlplane.Stack
+	if reads != nil && reads.tenantID == tenantID {
+		stack = reads.stack(ctx, h, stackID)
+	} else {
+		if h.stackStore == nil {
+			return nil
+		}
+		var err error
+		stack, err = h.stackStore.GetStack(ctx, tenantID, stackID)
+		if err != nil {
+			return nil
+		}
 	}
-	stack, err := h.stackStore.GetStack(ctx, tenantID, stackID)
-	if err != nil || stack == nil {
+	if stack == nil {
 		return nil
 	}
 	runtime, config := stack.RuntimeSummary, stack.Config

@@ -3,6 +3,7 @@ package controlplane
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"sort"
 	"strings"
@@ -100,19 +101,35 @@ func serverMaintenanceImpactTx(ctx context.Context, tx *sql.Tx, tenantID, server
 		ordered = append(ordered, id)
 	}
 	sort.Strings(ordered)
-	stacks := []Stack{}
-	for _, id := range ordered {
-		var stack Stack
-		err := tx.QueryRowContext(ctx, `SELECT id, name FROM stacks
-			WHERE tenant_id = $1 AND id = $2 AND owner_subject_id = $3 AND deleted_at IS NULL FOR SHARE`, tenantID, id, server.OwnerSubjectID).Scan(&stack.ID, &stack.Name)
-		if errors.Is(err, sql.ErrNoRows) {
+	stacks := make([]Stack, 0, len(ordered))
+	if len(ordered) > 0 {
+		idsJSON, marshalErr := json.Marshal(ordered)
+		if marshalErr != nil {
+			return nil, marshalErr
+		}
+		stackRows, queryErr := tx.QueryContext(ctx, `SELECT id, name FROM stacks
+			WHERE tenant_id = $1 AND id IN (SELECT jsonb_array_elements_text($2::jsonb))
+				AND owner_subject_id = $3 AND deleted_at IS NULL
+			ORDER BY id FOR SHARE`, tenantID, idsJSON, server.OwnerSubjectID)
+		if queryErr != nil {
+			return nil, queryErr
+		}
+		for stackRows.Next() {
+			var stack Stack
+			if scanErr := stackRows.Scan(&stack.ID, &stack.Name); scanErr != nil {
+				_ = stackRows.Close()
+				return nil, scanErr
+			}
+			stacks = append(stacks, stack)
+		}
+		rowsErr := stackRows.Err()
+		_ = stackRows.Close()
+		if rowsErr != nil {
+			return nil, rowsErr
+		}
+		if len(stacks) != len(ordered) {
 			complete = false
-			continue
 		}
-		if err != nil {
-			return nil, err
-		}
-		stacks = append(stacks, stack)
 	}
 	return buildServerMaintenanceImpact(*server, action, observedAt, page.Services, stacks, complete, at.UTC()), nil
 }

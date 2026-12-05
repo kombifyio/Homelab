@@ -99,11 +99,14 @@ type NodeBootstrap struct {
 	KomodoOnboardingKey string        `json:"komodo_onboarding_key,omitempty"`
 	SSH                 *SSHBootstrap `json:"ssh,omitempty"`
 }
+
+// SSHBootstrap has no key file path: platform node SSH uses inline key
+// material only, so payload or metadata can never name a host file
+// (platform-3a34g.13).
 type SSHBootstrap struct {
 	Host             string `json:"host,omitempty"`
 	User             string `json:"user,omitempty"`
 	Port             int    `json:"port,omitempty"`
-	KeyPath          string `json:"key_path,omitempty"`
 	KeyPEM           string `json:"key_pem,omitempty"`
 	PrivateKey       string `json:"private_key,omitempty"`
 	ClientPrivateKey string `json:"client_private_key,omitempty"`

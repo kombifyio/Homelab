@@ -9,10 +9,13 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"net/textproto"
 	"regexp"
 	"strings"
 	"time"
 )
+
+var canonContextTokenHeader = textproto.CanonicalMIMEHeaderKey(ContextTokenHeader)
 
 const (
 	// ContextTokenSetting is the transaction-local Postgres setting that
@@ -62,6 +65,10 @@ type ContextClaims struct {
 	// ActorClass classifies the verified caller ("human", "delegated",
 	// "machine", or "automation"). Empty preserves the legacy wire format.
 	ActorClass ActorClass
+	// ResAllow is an exact resource ceiling; nil omits the claim (unbounded),
+	// whereas a non-nil empty slice is rejected so an empty intersection never
+	// degrades to unbounded access.
+	ResAllow []string
 }
 
 type contextPayload struct {
@@ -73,6 +80,7 @@ type contextPayload struct {
 	Scp        json.RawMessage `json:"scp,omitempty"`
 	Cap        json.RawMessage `json:"cap,omitempty"`
 	ActorClass json.RawMessage `json:"actor_class,omitempty"`
+	ResAllow   json.RawMessage `json:"res_allow,omitempty"`
 }
 
 // ContextSigner mints context tokens. Only the trusted issuer holds its key:
@@ -96,6 +104,18 @@ func NewContextSigner(keyID string, secret []byte) (*ContextSigner, error) {
 	return &ContextSigner{keyID: keyID, secret: append([]byte(nil), secret...)}, nil
 }
 
+type contextSignPayload struct {
+	Sub        string     `json:"sub"`
+	Org        string     `json:"org"`
+	Aud        []string   `json:"aud"`
+	Iat        int64      `json:"iat"`
+	Exp        int64      `json:"exp"`
+	Scp        []string   `json:"scp,omitempty"`
+	Cap        []string   `json:"cap,omitempty"`
+	ActorClass ActorClass `json:"actor_class,omitempty"`
+	ResAllow   []string   `json:"res_allow,omitempty"`
+}
+
 // Sign returns a v1 context token for claims:
 //
 //	v1.<key id>.<base64url JSON payload>.<base64url HMAC-SHA256>
@@ -105,38 +125,51 @@ func (s *ContextSigner) Sign(claims ContextClaims) (string, error) {
 	if err := validateClaims(claims); err != nil {
 		return "", err
 	}
-	var scopes, capabilities, actorClass json.RawMessage
-	if len(claims.Scopes) > 0 {
-		scopes, _ = json.Marshal(claims.Scopes)
-	}
-	if len(claims.Capabilities) > 0 {
-		capabilities, _ = json.Marshal(claims.Capabilities)
-	}
-	if claims.ActorClass != "" {
-		actorClass, _ = json.Marshal(string(claims.ActorClass))
-	}
-	payload, err := json.Marshal(contextPayload{
+	payload, err := json.Marshal(contextSignPayload{
 		Sub:        claims.Subject,
 		Org:        claims.OrgID,
 		Aud:        claims.Audience,
 		Iat:        claims.IssuedAt.Unix(),
 		Exp:        claims.ExpiresAt.Unix(),
-		Scp:        scopes,
-		Cap:        capabilities,
-		ActorClass: actorClass,
+		Scp:        claims.Scopes,
+		Cap:        claims.Capabilities,
+		ActorClass: claims.ActorClass,
+		ResAllow:   claims.ResAllow,
 	})
 	if err != nil {
 		return "", fmt.Errorf("tenantdb: encode context claims: %w", err)
 	}
-	signed := contextTokenVersion + "." + s.keyID + "." + base64.RawURLEncoding.EncodeToString(payload)
-	token := signed + "." + base64.RawURLEncoding.EncodeToString(contextMAC(s.secret, signed))
-	if len(token) > maxContextTokenLen {
+	payloadB64Len := base64.RawURLEncoding.EncodedLen(len(payload))
+	const sigB64Len = 43 // base64.RawURLEncoding.EncodedLen(sha256.Size)
+	prefixLen := len(contextTokenVersion) + 1 + len(s.keyID) + 1
+	signedLen := prefixLen + payloadB64Len
+	totalLen := signedLen + 1 + sigB64Len
+	if totalLen > maxContextTokenLen {
 		return "", fmt.Errorf("%w: token longer than %d bytes", ErrInvalidClaims, maxContextTokenLen)
 	}
-	return token, nil
+	buf := make([]byte, totalLen)
+	pos := copy(buf, contextTokenVersion)
+	buf[pos] = '.'
+	pos++
+	pos += copy(buf[pos:], s.keyID)
+	buf[pos] = '.'
+	pos++
+	base64.RawURLEncoding.Encode(buf[pos:signedLen], payload)
+
+	var sumBuf [sha256.Size]byte
+	mac := hmac.New(sha256.New, s.secret)
+	mac.Write(buf[:signedLen])
+	sig := mac.Sum(sumBuf[:0])
+
+	buf[signedLen] = '.'
+	base64.RawURLEncoding.Encode(buf[signedLen+1:], sig)
+	return string(buf), nil
 }
 
 func validateClaims(c ContextClaims) error {
+	if c.ResAllow != nil && (len(c.ResAllow) == 0 || !validContextResAllow(c.ResAllow)) {
+		return fmt.Errorf("%w: invalid resource ceiling", ErrInvalidClaims)
+	}
 	if c.ActorClass != "" && !validActorClass(c.ActorClass) {
 		return fmt.Errorf("%w: invalid actor class", ErrInvalidClaims)
 	}
@@ -175,7 +208,10 @@ func contextMAC(secret []byte, signed string) []byte {
 
 // verifyContextToken is the Go reference of kombify_ctx.verified_context().
 // Services do not call it (they hold no key); it pins the format the
-// database verifies.
+// database verifies. When a signed payload carries a malformed res_allow claim,
+// verifyContextToken rejects the token as a whole (stricter than SQL
+// verified_context(), where identity still verifies and kombify_ctx.res_allow()
+// returns an empty deny-all array).
 func verifyContextToken(token string, keys map[string][]byte, sessionUser string, now time.Time) (ContextClaims, bool) {
 	p, raw, ok := verifiedPayload(token, keys)
 	if !ok || p.Sub == "" {
@@ -189,6 +225,10 @@ func verifyContextToken(token string, keys map[string][]byte, sessionUser string
 	if !audOK || !exp.After(now) || iat.After(now.Add(time.Minute)) || !exp.After(iat) || exp.Sub(iat) > MaxContextTokenTTL {
 		return ContextClaims{}, false
 	}
+	resAllow, _, valid := decodeContextResAllow(raw)
+	if !valid {
+		return ContextClaims{}, false
+	}
 	return ContextClaims{
 		Subject:      p.Sub,
 		OrgID:        p.Org,
@@ -198,6 +238,7 @@ func verifyContextToken(token string, keys map[string][]byte, sessionUser string
 		Scopes:       decodeContextScopes(p.Scp),
 		Capabilities: decodeContextCapabilities(p.Cap),
 		ActorClass:   decodeContextActorClass(raw),
+		ResAllow:     resAllow,
 	}, true
 }
 
@@ -247,7 +288,11 @@ func ContextTokenFromContext(ctx context.Context) string {
 // the database verifies the token, and a forged one matches zero rows.
 func ContextTokenMiddleware(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		token := strings.TrimSpace(r.Header.Get(ContextTokenHeader))
+		var raw string
+		if v := r.Header[canonContextTokenHeader]; len(v) > 0 {
+			raw = v[0]
+		}
+		token := strings.TrimSpace(raw)
 		if token != "" && len(token) <= maxContextTokenLen {
 			r = r.WithContext(NewContextWithToken(r.Context(), token))
 		}

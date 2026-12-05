@@ -206,6 +206,71 @@ func DownsampleMetricBuckets(buckets []MetricBucket, step time.Duration) []Metri
 	if step <= 0 {
 		return nil
 	}
+	if len(buckets) == 0 {
+		return []MetricPoint{}
+	}
+	// Fast path: Postgres reads return buckets in ascending bucket_start order.
+	// When input is already monotonically non-decreasing, stream-aggregate in a
+	// single pass with zero map allocations and no sorting.
+	sorted := true
+	for i := 1; i < len(buckets); i++ {
+		if buckets[i].Start.Before(buckets[i-1].Start) {
+			sorted = false
+			break
+		}
+	}
+	if sorted {
+		// Pre-aggregate into a temporary slice of non-empty buckets so we can
+		// allocate all float64 pointer targets in a single contiguous slab.
+		agg := make([]MetricBucket, 0, min(len(buckets), 300))
+		for i := range buckets {
+			b := &buckets[i]
+			at := b.Start.UTC().Truncate(step)
+			if len(agg) == 0 || !at.Equal(agg[len(agg)-1].Start) {
+				agg = append(agg, MetricBucket{
+					Start:       at,
+					CPUSum:      b.CPUSum,
+					CPUCount:    b.CPUCount,
+					MemorySum:   b.MemorySum,
+					MemoryCount: b.MemoryCount,
+					DiskSum:     b.DiskSum,
+					DiskCount:   b.DiskCount,
+				})
+			} else {
+				cur := &agg[len(agg)-1]
+				cur.CPUSum += b.CPUSum
+				cur.CPUCount += b.CPUCount
+				cur.MemorySum += b.MemorySum
+				cur.MemoryCount += b.MemoryCount
+				cur.DiskSum += b.DiskSum
+				cur.DiskCount += b.DiskCount
+			}
+		}
+		points := make([]MetricPoint, 0, len(agg))
+		slab := make([]float64, 0, len(agg)*3)
+		for i := range agg {
+			cur := &agg[i]
+			if cur.CPUCount <= 0 && cur.MemoryCount <= 0 && cur.DiskCount <= 0 {
+				continue
+			}
+			point := MetricPoint{At: cur.Start}
+			if cur.CPUCount > 0 {
+				slab = append(slab, math.Round(cur.CPUSum/float64(cur.CPUCount)*10)/10)
+				point.CPU = &slab[len(slab)-1]
+			}
+			if cur.MemoryCount > 0 {
+				slab = append(slab, math.Round(cur.MemorySum/float64(cur.MemoryCount)*10)/10)
+				point.Memory = &slab[len(slab)-1]
+			}
+			if cur.DiskCount > 0 {
+				slab = append(slab, math.Round(cur.DiskSum/float64(cur.DiskCount)*10)/10)
+				point.Disk = &slab[len(slab)-1]
+			}
+			points = append(points, point)
+		}
+		return points
+	}
+
 	merged := make(map[time.Time]*MetricBucket, len(buckets))
 	for _, bucket := range buckets {
 		at := bucket.Start.UTC().Truncate(step)

@@ -340,12 +340,8 @@ func lookupKnown(id string, iconOnly bool) *Entry {
 
 // exactHandName finds the hand entry one of whose name patterns is exactly id.
 func exactHandName(id string) *Entry {
-	for index := range entries {
-		for _, name := range entries[index].names {
-			if slugify(name) == id {
-				return copyEntry(&entries[index])
-			}
-		}
+	if entry, ok := loadHandCatalogIndex().byExactNameSlug[id]; ok {
+		return copyEntry(entry)
 	}
 	return nil
 }

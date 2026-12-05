@@ -164,6 +164,9 @@ func managedRuntimeTargetFromRuntimeMap(values map[string]interface{}, source st
 		return nil
 	}
 	nested := managedRuntimeTargetFromNestedMap(values["runtime_target"], source)
+	// key_path, ssh_key_path and runtime_ssh_key_path are deliberately not
+	// read from job payloads, results or nested runtime targets: a key path
+	// is provider-local and Homelab never dereferences one.
 	target := &ManagedRuntimeTarget{
 		Host: firstNonEmpty(
 			stringFromMap(values, metadataKeyRuntimeSSHHost),
@@ -180,7 +183,6 @@ func managedRuntimeTargetFromRuntimeMap(values map[string]interface{}, source st
 		PrivateIP:           firstNonEmpty(stringFromMap(values, metadataKeyRuntimePrivateIP), stringFromMap(values, "node_private_ip"), stringFromMap(values, "private_ip")),
 		SSHUser:             firstNonEmpty(stringFromMap(values, metadataKeyRuntimeSSHUser), stringFromMap(values, "ssh_user")),
 		SSHPort:             firstPositiveInt(intFromMap(values, metadataKeyRuntimeSSHPort), intFromMap(values, "ssh_port")),
-		SSHKeyPath:          firstNonEmpty(stringFromMap(values, "runtime_ssh_key_path"), stringFromMap(values, "ssh_key_path"), stringFromMap(values, "key_path")),
 		SSHPrivateKey:       firstNonEmpty(stringFromMap(values, "runtime_ssh_private_key"), stringFromMap(values, "ssh_private_key"), stringFromMap(values, "private_key")),
 		SSHClientPrivateKey: firstNonEmpty(stringFromMap(values, "runtime_client_private_key"), stringFromMap(values, "client_private_key")),
 		SSHPassword:         firstNonEmpty(stringFromMap(values, "runtime_ssh_password"), stringFromMap(values, "ssh_password"), stringFromMap(values, "password")),

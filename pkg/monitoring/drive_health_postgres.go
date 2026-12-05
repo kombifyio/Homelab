@@ -8,6 +8,8 @@ import (
 	"errors"
 	"fmt"
 	"sort"
+	"strconv"
+	"strings"
 	"time"
 
 	"github.com/google/uuid"
@@ -90,17 +92,51 @@ func (p *PostgresDriveHealthStore) Update(ctx context.Context, id guardtelemetry
 		if _, err = tx.ExecContext(ctx, `INSERT INTO guard_drive_health_tenants(tenant_id) VALUES($1) ON CONFLICT(tenant_id) DO UPDATE SET refreshed_at=now()`, id.TenantID); err != nil {
 			return err
 		}
-		for _, event := range events {
+		if err := insertDriveHealthOutboxBatchTx(ctx, tx, id.TenantID, id.ServerID, events); err != nil {
+			return err
+		}
+		return nil
+	})
+}
+
+const maxDriveHealthOutboxBatch = 500
+
+func insertDriveHealthOutboxBatchTx(ctx context.Context, tx *sql.Tx, tenantID, serverID string, events []DriveAlert) error {
+	for start := 0; start < len(events); start += maxDriveHealthOutboxBatch {
+		end := start + maxDriveHealthOutboxBatch
+		if end > len(events) {
+			end = len(events)
+		}
+		chunk := events[start:end]
+		var query strings.Builder
+		query.Grow(128 + len(chunk)*28)
+		query.WriteString(`INSERT INTO guard_drive_health_outbox(tenant_id,event_id,server_id,episode_id,event_json) VALUES `)
+		args := make([]any, 0, 2+len(chunk)*3)
+		args = append(args, tenantID, serverID)
+		param := 3
+		for i, event := range chunk {
 			payload, err := json.Marshal(event)
 			if err != nil {
 				return err
 			}
-			if _, err = tx.ExecContext(ctx, `INSERT INTO guard_drive_health_outbox(tenant_id,event_id,server_id,episode_id,event_json) VALUES($1,$2,$3,$4,$5)`, id.TenantID, uuid.NewString(), id.ServerID, event.ID, payload); err != nil {
-				return err
+			if i > 0 {
+				query.WriteByte(',')
 			}
+			query.WriteString("($1,$")
+			query.WriteString(strconv.Itoa(param))
+			query.WriteString(",$2,$")
+			query.WriteString(strconv.Itoa(param + 1))
+			query.WriteString(",$")
+			query.WriteString(strconv.Itoa(param + 2))
+			query.WriteByte(')')
+			args = append(args, uuid.NewString(), event.ID, payload)
+			param += 3
 		}
-		return nil
-	})
+		if _, err := tx.ExecContext(ctx, query.String(), args...); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 func (p *PostgresDriveHealthStore) List(ctx context.Context, tenant, server string) ([]DriveServerState, error) {
 	out := []DriveServerState{}

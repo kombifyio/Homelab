@@ -1,6 +1,6 @@
 <script lang="ts">
   import { afterNavigate } from "$app/navigation";
-  import * as Sentry from "@sentry/sveltekit";
+  import { withSentry } from "#lib/observability/sentry-lazy.js";
   import { getClientBootstrap } from "#lib/client/bootstrap.js";
   import { analyticsRelease } from "#lib/config.js";
   import {
@@ -34,8 +34,12 @@
 
     if (user?.authSubject && identityKey !== lastIdentityKey) {
       lastIdentityKey = identityKey;
-      Sentry.setUser({ id: user.authSubject });
-      Sentry.setTag("organization_id", user.organizationId ?? "unscoped");
+      const subject = user.authSubject;
+      const organization = user.organizationId ?? "unscoped";
+      withSentry((Sentry) => {
+        Sentry.setUser({ id: subject });
+        Sentry.setTag("organization_id", organization);
+      });
       identify(user);
       captureRoute(new URL(window.location.href));
       return;
@@ -45,8 +49,10 @@
       lastIdentityKey = "";
       lastRouteKey = "";
       identifiedSubject = "";
-      Sentry.setUser(null);
-      Sentry.setTag("organization_id", "unscoped");
+      withSentry((Sentry) => {
+        Sentry.setUser(null);
+        Sentry.setTag("organization_id", "unscoped");
+      });
     }
   });
 

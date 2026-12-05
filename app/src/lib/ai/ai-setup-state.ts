@@ -4,7 +4,8 @@
  * support text a person copies. A failed read changes nothing but the answer: the account choice
  * reads as `unknown`, the local runtimes are left out.
  */
-import * as Sentry from "@sentry/sveltekit";
+import { withSentry } from "#lib/observability/sentry-lazy.js";
+import { fetchAiUse } from "#lib/ai/ai-use-account.js";
 import {
   AI_SETUP_TAG_KEYS,
   aiSetupTags,
@@ -59,11 +60,15 @@ function publish(next: AiSetup): void {
 function applyTags(setup: AiSetup): void {
   const tags = aiSetupTags(setup);
   // A tag whose source became unknown is cleared, not left stale.
-  Sentry.setTags(
-    Object.fromEntries(AI_SETUP_TAG_KEYS.map((key) => [key, tags[key]])),
+  const tagValues = Object.fromEntries(
+    AI_SETUP_TAG_KEYS.map((key) => [key, tags[key]]),
   );
-  // The whole block beside the error envelope (FLOATING-PANEL-V2-CONTRACT §7).
-  Sentry.setContext("ai_setup", { ...setup });
+  const context = { ...setup };
+  withSentry((Sentry) => {
+    Sentry.setTags(tagValues);
+    // The whole block beside the error envelope (FLOATING-PANEL-V2-CONTRACT §7).
+    Sentry.setContext("ai_setup", context);
+  });
 }
 
 async function readLocal(): Promise<LocalAiSnapshot | null> {
@@ -76,16 +81,15 @@ async function readLocal(): Promise<LocalAiSnapshot | null> {
 }
 
 // Self-hosted builds carry no Gateway address and have no account record to
-// read, so the AI SDK chunk is not even fetched there.
+// read, so no request is made there.
 const HAS_GATEWAY = Boolean(
   (import.meta.env.VITE_GATEWAY_API_BASE as string | undefined)?.trim(),
 );
 
+// The read is one GET (`ai-use-account.ts`); the AI SDK is not part of it.
 function readAiUse() {
   if (!HAS_GATEWAY) return Promise.resolve(null);
-  return import("#lib/ai/ai-use.js")
-    .then((m) => m?.fetchAiUse?.() ?? null)
-    .catch(() => null);
+  return fetchAiUse().catch(() => null);
 }
 
 /** Reads the account choice and, in the Windows client, the local runtimes again. */
@@ -94,8 +98,6 @@ export async function refreshAiSetup(force = false): Promise<void> {
   if (!force && now - lastRefresh < REFRESH_MS) return;
   lastRefresh = now;
   const mine = ++generation;
-  // The AI SDK behind the account read is its own chunk, fetched here and not
-  // part of the app shell.
   const [aiUse, local] = await Promise.all([
     readAiUse(),
     readLocal(),

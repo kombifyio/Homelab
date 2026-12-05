@@ -1,11 +1,9 @@
 package edgeauth
 
 import (
-	"crypto/hmac"
 	"encoding/json"
 	"fmt"
 	"net/http"
-	"os"
 	"strconv"
 	"strings"
 	"time"
@@ -87,10 +85,39 @@ func BuildProfileSignaturePayload(
 	keyID, method, signedPath, audience, publicPrefix, subjectID, tenantID,
 	requestID, edgeKeyID, timestamp, nonce, edgeSignature, encodedProfile string,
 ) string {
-	return strings.Join([]string{
-		profileDomain, keyID, strings.ToUpper(method), signedPath, audience, publicPrefix,
-		subjectID, tenantID, requestID, edgeKeyID, timestamp, nonce, edgeSignature, encodedProfile,
-	}, "\n")
+	methodUpper := upperMethod(method)
+	var b strings.Builder
+	b.Grow(len(profileDomain) + len(keyID) + len(methodUpper) + len(signedPath) +
+		len(audience) + len(publicPrefix) + len(subjectID) + len(tenantID) + len(requestID) +
+		len(edgeKeyID) + len(timestamp) + len(nonce) + len(edgeSignature) + len(encodedProfile) + 13)
+	b.WriteString(profileDomain)
+	b.WriteByte('\n')
+	b.WriteString(keyID)
+	b.WriteByte('\n')
+	b.WriteString(methodUpper)
+	b.WriteByte('\n')
+	b.WriteString(signedPath)
+	b.WriteByte('\n')
+	b.WriteString(audience)
+	b.WriteByte('\n')
+	b.WriteString(publicPrefix)
+	b.WriteByte('\n')
+	b.WriteString(subjectID)
+	b.WriteByte('\n')
+	b.WriteString(tenantID)
+	b.WriteByte('\n')
+	b.WriteString(requestID)
+	b.WriteByte('\n')
+	b.WriteString(edgeKeyID)
+	b.WriteByte('\n')
+	b.WriteString(timestamp)
+	b.WriteByte('\n')
+	b.WriteString(nonce)
+	b.WriteByte('\n')
+	b.WriteString(edgeSignature)
+	b.WriteByte('\n')
+	b.WriteString(encodedProfile)
+	return b.String()
 }
 
 // supportsProfileIdentitySignature admits profile bindings, not identity trust.
@@ -145,10 +172,10 @@ func SignProfileHeaders(input ProfileSignInput) (http.Header, error) {
 // support v6. A v6-capable origin must verify identity first, then validate the
 // separate profile HMAC with BuildProfileSignaturePayload and the shared codec.
 func VerifyProfileHeaders(r *http.Request, cfg ProfileVerifyConfig) (dataprofile.Profile, ProfileBinding, error) {
-	cfg.PrimarySecret = firstNonEmpty(cfg.PrimarySecret, os.Getenv("EDGE_PROFILE_SECRET"))
-	cfg.NextSecret = firstNonEmpty(cfg.NextSecret, os.Getenv("EDGE_PROFILE_SECRET_NEXT"))
-	cfg.PrimaryKeyID = firstNonEmpty(cfg.PrimaryKeyID, os.Getenv("EDGE_PROFILE_KEY_ID"), defaultEdgeKeyID)
-	cfg.NextKeyID = firstNonEmpty(cfg.NextKeyID, os.Getenv("EDGE_PROFILE_KEY_ID_NEXT"), defaultEdgeNextKeyID)
+	cfg.PrimarySecret = resolveEnv(cfg.PrimarySecret, "EDGE_PROFILE_SECRET")
+	cfg.NextSecret = resolveEnv(cfg.NextSecret, "EDGE_PROFILE_SECRET_NEXT")
+	cfg.PrimaryKeyID = resolveEnvWithDefault(cfg.PrimaryKeyID, "EDGE_PROFILE_KEY_ID", defaultEdgeKeyID)
+	cfg.NextKeyID = resolveEnvWithDefault(cfg.NextKeyID, "EDGE_PROFILE_KEY_ID_NEXT", defaultEdgeNextKeyID)
 	return VerifyProfileHeadersWithKeys(r, cfg)
 }
 
@@ -205,16 +232,16 @@ func RequireProfile(cfg ProfileVerifyConfig) func(http.Handler) http.Handler {
 	}
 }
 
-func profileVerificationKeys(cfg ProfileVerifyConfig) ([]flagSigningKey, error) {
-	keys := []flagSigningKey{
+func profileVerificationKeys(cfg ProfileVerifyConfig) ([2]flagSigningKey, error) {
+	keys := [2]flagSigningKey{
 		{strings.TrimSpace(firstNonEmpty(cfg.PrimaryKeyID, defaultEdgeKeyID)), strings.TrimSpace(cfg.PrimarySecret)},
 		{strings.TrimSpace(firstNonEmpty(cfg.NextKeyID, defaultEdgeNextKeyID)), strings.TrimSpace(cfg.NextSecret)},
 	}
 	if keys[0].secret == "" && keys[1].secret == "" {
-		return nil, fmt.Errorf("edge_profile_secret_missing")
+		return [2]flagSigningKey{}, fmt.Errorf("edge_profile_secret_missing")
 	}
 	if keys[0].secret != "" && keys[1].secret != "" && keys[0].keyID == keys[1].keyID {
-		return nil, fmt.Errorf("edge_profile_rotation_key_id_conflict")
+		return [2]flagSigningKey{}, fmt.Errorf("edge_profile_rotation_key_id_conflict")
 	}
 	return keys, nil
 }
@@ -226,13 +253,13 @@ type profileEnvelope struct {
 }
 
 func readProfileEnvelope(r *http.Request, cfg ProfileVerifyConfig) (profileEnvelope, error) {
-	get := func(name string) string { return strings.TrimSpace(r.Header.Get(name)) }
+	h := r.Header
 	e := profileEnvelope{
-		encoded: get(HeaderProfile), signature: get(HeaderProfileSignature), keyID: get(HeaderProfileKeyID),
-		timestamp: get(HeaderProfileTimestamp), audience: get(HeaderEdgeService), publicPrefix: get(HeaderPublicPrefix),
-		subjectID: get(HeaderUserID), tenantID: get(HeaderOrgID), requestID: get(HeaderRequestID),
-		edgeKeyID: get(HeaderEdgeKeyID), nonce: get(HeaderEdgeNonce), edgeSignature: get(HeaderEdgeSignature),
-		signedPath: get(HeaderEdgeSignedPath), edgeTimestamp: get(HeaderEdgeTimestamp),
+		encoded: headerTrimmed(h, canonHeaderProfile), signature: headerTrimmed(h, canonHeaderProfileSignature), keyID: headerTrimmed(h, canonHeaderProfileKeyID),
+		timestamp: headerTrimmed(h, canonHeaderProfileTimestamp), audience: headerTrimmed(h, canonHeaderEdgeService), publicPrefix: headerTrimmed(h, canonHeaderPublicPrefix),
+		subjectID: headerTrimmed(h, canonHeaderUserID), tenantID: headerTrimmed(h, canonHeaderOrgID), requestID: headerTrimmed(h, canonHeaderRequestID),
+		edgeKeyID: headerTrimmed(h, canonHeaderEdgeKeyID), nonce: headerTrimmed(h, canonHeaderEdgeNonce), edgeSignature: headerTrimmed(h, canonHeaderEdgeSignature),
+		signedPath: headerTrimmed(h, canonHeaderEdgeSignedPath), edgeTimestamp: headerTrimmed(h, canonHeaderEdgeTimestamp),
 	}
 	if err := profileEnvelopeShape(r, e, cfg); err != nil {
 		return profileEnvelope{}, err
@@ -257,10 +284,10 @@ func readProfileEnvelope(r *http.Request, cfg ProfileVerifyConfig) (profileEnvel
 // profileEnvelopeShape checks presence and the request binding before any
 // cryptographic work.
 func profileEnvelopeShape(r *http.Request, e profileEnvelope, cfg ProfileVerifyConfig) error {
-	for _, value := range []string{e.encoded, e.signature, e.keyID, e.timestamp, e.audience, e.subjectID, e.requestID, e.edgeKeyID, e.nonce, e.edgeSignature, e.signedPath} {
-		if value == "" {
-			return fmt.Errorf("edge_profile_binding_missing")
-		}
+	if e.encoded == "" || e.signature == "" || e.keyID == "" || e.timestamp == "" ||
+		e.audience == "" || e.subjectID == "" || e.requestID == "" || e.edgeKeyID == "" ||
+		e.nonce == "" || e.edgeSignature == "" || e.signedPath == "" {
+		return fmt.Errorf("edge_profile_binding_missing")
 	}
 	switch {
 	case !strings.HasPrefix(e.signature, profileSignatureVersion+"="):
@@ -279,12 +306,12 @@ func profileEnvelopeShape(r *http.Request, e profileEnvelope, cfg ProfileVerifyC
 	return nil
 }
 
-func verifyProfileSignature(method string, e profileEnvelope, keys []flagSigningKey) bool {
+func verifyProfileSignature(method string, e profileEnvelope, keys [2]flagSigningKey) bool {
 	payload := BuildProfileSignaturePayload(e.keyID, method, e.signedPath, e.audience, e.publicPrefix,
 		e.subjectID, e.tenantID, e.requestID, e.edgeKeyID, e.timestamp, e.nonce, e.edgeSignature, e.encoded)
-	presented := strings.TrimPrefix(e.signature, profileSignatureVersion+"=")
+	presented := e.signature[len(profileSignatureVersion)+1:]
 	for _, candidate := range keys {
-		if candidate.secret != "" && candidate.keyID == e.keyID && hmac.Equal([]byte(presented), []byte(signPayload(candidate.secret, payload))) {
+		if candidate.secret != "" && candidate.keyID == e.keyID && verifyHMACPayload(candidate.secret, payload, presented) {
 			return true
 		}
 	}

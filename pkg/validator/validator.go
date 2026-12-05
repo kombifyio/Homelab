@@ -5,17 +5,69 @@ package validator
 import (
 	"fmt"
 	"path/filepath"
-	"regexp"
 	"sort"
 	"strings"
 )
 
-// DNS name validation regex - RFC 1123 compliant
-var dnsNameRegex = regexp.MustCompile(`^[a-z][a-z0-9-]{0,61}[a-z0-9]$|^[a-z]$`)
+// isValidDNSName matches ^[a-z][a-z0-9-]{0,61}[a-z0-9]$|^[a-z]$ without regexp overhead.
+func isValidDNSName(name string) bool {
+	n := len(name)
+	if n == 0 || n > 63 {
+		return false
+	}
+	c0 := name[0]
+	if c0 < 'a' || c0 > 'z' {
+		return false
+	}
+	if n == 1 {
+		return true
+	}
+	last := name[n-1]
+	if !((last >= 'a' && last <= 'z') || (last >= '0' && last <= '9')) {
+		return false
+	}
+	for i := 1; i < n-1; i++ {
+		c := name[i]
+		if !((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '-') {
+			return false
+		}
+	}
+	return true
+}
 
-// stackKitNameRegex validates stackkit names (lowercase, alphanumeric with hyphens).
-// Must start with a letter, may contain digits/hyphens, must not end with a hyphen.
-var stackKitNameRegex = regexp.MustCompile(`^[a-z](?:[a-z0-9-]*[a-z0-9])?$`)
+// isValidStackKitName matches ^[a-z](?:[a-z0-9-]*[a-z0-9])?$ without regexp overhead.
+func isValidStackKitName(name string) bool {
+	n := len(name)
+	if n == 0 {
+		return false
+	}
+	c0 := name[0]
+	if c0 < 'a' || c0 > 'z' {
+		return false
+	}
+	if n == 1 {
+		return true
+	}
+	last := name[n-1]
+	if !((last >= 'a' && last <= 'z') || (last >= '0' && last <= '9')) {
+		return false
+	}
+	for i := 1; i < n-1; i++ {
+		c := name[i]
+		if !((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '-') {
+			return false
+		}
+	}
+	return true
+}
+
+var suspiciousSSHKeyPaths = [...]string{
+	"/etc/passwd",
+	"/etc/shadow",
+	"/etc/sudoers",
+	"/root/",
+	"c:\\windows\\system32",
+}
 
 const (
 	providerHetzner      = "hetzner"
@@ -57,8 +109,14 @@ var knownNodeTypes = map[string]bool{
 	"edge":   true,
 }
 
-// SupportedProviders returns all supported provider names in stable order.
-func SupportedProviders() []string {
+var (
+	sortedProviders       = buildSortedProviders()
+	sortedProvidersString = strings.Join(sortedProviders, ", ")
+	sortedNodeTypes       = buildSortedNodeTypes()
+	sortedNodeTypesString = strings.Join(sortedNodeTypes, ", ")
+)
+
+func buildSortedProviders() []string {
 	providers := make([]string, 0, len(knownCloudProviders)+len(knownLocalProviders))
 	for p := range knownCloudProviders {
 		providers = append(providers, p)
@@ -70,13 +128,7 @@ func SupportedProviders() []string {
 	return providers
 }
 
-// SupportedProvidersString returns the supported providers as a comma-separated list.
-func SupportedProvidersString() string {
-	return strings.Join(SupportedProviders(), ", ")
-}
-
-// SupportedNodeTypes returns all supported node types in stable order.
-func SupportedNodeTypes() []string {
+func buildSortedNodeTypes() []string {
 	types := make([]string, 0, len(knownNodeTypes))
 	for t := range knownNodeTypes {
 		types = append(types, t)
@@ -85,9 +137,24 @@ func SupportedNodeTypes() []string {
 	return types
 }
 
+// SupportedProviders returns all supported provider names in stable order.
+func SupportedProviders() []string {
+	return append([]string(nil), sortedProviders...)
+}
+
+// SupportedProvidersString returns the supported providers as a comma-separated list.
+func SupportedProvidersString() string {
+	return sortedProvidersString
+}
+
+// SupportedNodeTypes returns all supported node types in stable order.
+func SupportedNodeTypes() []string {
+	return append([]string(nil), sortedNodeTypes...)
+}
+
 // SupportedNodeTypesString returns the supported node types as a comma-separated list.
 func SupportedNodeTypesString() string {
-	return strings.Join(SupportedNodeTypes(), ", ")
+	return sortedNodeTypesString
 }
 
 // ValidateDNSName checks if a name is a valid DNS name.
@@ -98,7 +165,7 @@ func ValidateDNSName(name string) error {
 	if len(name) > 63 {
 		return fmt.Errorf("DNS name %q exceeds 63 character limit", name)
 	}
-	if !dnsNameRegex.MatchString(name) {
+	if !isValidDNSName(name) {
 		return fmt.Errorf("invalid DNS name %q: must start with a letter, contain only lowercase letters, numbers, and hyphens, and end with a letter or number", name)
 	}
 	return nil
@@ -125,7 +192,7 @@ func ValidateStackKitName(name string) error {
 	}
 
 	// Check format
-	if !stackKitNameRegex.MatchString(name) {
+	if !isValidStackKitName(name) {
 		return fmt.Errorf("invalid stackkit name %q: must start with a letter, contain only lowercase letters, numbers, and hyphens", name)
 	}
 
@@ -159,17 +226,16 @@ func ValidateSSHKeyPath(keyPath string) error {
 		return fmt.Errorf("SSH key path %q contains path traversal", keyPath)
 	}
 
-	// Check for suspicious paths
-	suspiciousPaths := []string{
-		"/etc/passwd",
-		"/etc/shadow",
-		"/etc/sudoers",
-		"/root/",
-		"C:\\Windows\\System32",
+	// Check for suspicious paths without allocating when already lowercase ASCII.
+	lowerPath := keyPath
+	for i := 0; i < len(keyPath); i++ {
+		if c := keyPath[i]; (c >= 'A' && c <= 'Z') || c >= 0x80 {
+			lowerPath = strings.ToLower(keyPath)
+			break
+		}
 	}
-	lowerPath := strings.ToLower(keyPath)
-	for _, suspicious := range suspiciousPaths {
-		if strings.Contains(lowerPath, strings.ToLower(suspicious)) {
+	for _, suspicious := range suspiciousSSHKeyPaths {
+		if strings.Contains(lowerPath, suspicious) {
 			return fmt.Errorf("SSH key path %q is not allowed", keyPath)
 		}
 	}

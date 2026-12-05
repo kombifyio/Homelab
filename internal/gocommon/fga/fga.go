@@ -25,6 +25,8 @@ import (
 	"context"
 	"fmt"
 	"os"
+	"sync"
+	"sync/atomic"
 
 	openfga "github.com/openfga/go-sdk"
 	"github.com/openfga/go-sdk/client"
@@ -210,14 +212,66 @@ func (f *KombifyFga) Check(ctx context.Context, user, relation, object string) (
 	return allowed, nil
 }
 
+const (
+	batchCheckMaxConcurrency        = 8
+	batchCheckProcessMaxConcurrency = 16
+)
+
+var fgaBatchCheckSem = make(chan struct{}, batchCheckProcessMaxConcurrency)
+
 // BatchCheck checks one principal against many objects. Returns a map keyed by
-// object → allowed. Uses individual Check calls since ClientBatchCheck is
-// primarily correlation-id based. FAIL-CLOSED: any error → false for that object.
+// object → allowed. Uses bounded concurrent Check calls with object
+// deduplication and a process-wide concurrency cap. FAIL-CLOSED: any error →
+// false for that object.
 func (f *KombifyFga) BatchCheck(ctx context.Context, user, relation string, objects []string) (map[string]bool, error) {
 	result := make(map[string]bool, len(objects))
+	if len(objects) == 0 {
+		return result, nil
+	}
+	if len(objects) == 1 {
+		allowed, _ := f.Check(ctx, user, relation, objects[0])
+		result[objects[0]] = allowed
+		return result, nil
+	}
+	unique := make([]string, 0, len(objects))
 	for _, o := range objects {
-		allowed, _ := f.Check(ctx, user, relation, o)
-		result[o] = allowed
+		if _, exists := result[o]; !exists {
+			result[o] = false
+			unique = append(unique, o)
+		}
+	}
+	if len(unique) == 1 {
+		allowed, _ := f.Check(ctx, user, relation, unique[0])
+		result[unique[0]] = allowed
+		return result, nil
+	}
+	outcomes := make([]bool, len(unique))
+	workers := min(len(unique), batchCheckMaxConcurrency)
+	var nextIdx atomic.Int64
+	var wg sync.WaitGroup
+	wg.Add(workers)
+	for range workers {
+		go func() {
+			defer wg.Done()
+			for {
+				i := int(nextIdx.Add(1) - 1)
+				if i >= len(unique) {
+					return
+				}
+				select {
+				case fgaBatchCheckSem <- struct{}{}:
+				case <-ctx.Done():
+					return
+				}
+				allowed, _ := f.Check(ctx, user, relation, unique[i])
+				<-fgaBatchCheckSem
+				outcomes[i] = allowed
+			}
+		}()
+	}
+	wg.Wait()
+	for i, o := range unique {
+		result[o] = outcomes[i]
 	}
 	return result, nil
 }
@@ -238,10 +292,20 @@ func (f *KombifyFga) CheckObo(ctx context.Context, userSub, agentClass, relation
 // principals are allowed (intersection). FAIL-CLOSED on any error.
 func (f *KombifyFga) BatchCheckObo(ctx context.Context, userSub, agentClass, relation string, objects []string) (map[string]bool, error) {
 	userMap, _ := f.BatchCheck(ctx, UserPrincipal(userSub), relation, objects)
-	agentMap, _ := f.BatchCheck(ctx, AgentClassPrincipal(agentClass), relation, objects)
 	result := make(map[string]bool, len(objects))
-	for _, o := range objects {
-		result[o] = userMap[o] && agentMap[o]
+	allowedByUser := make([]string, 0, len(userMap))
+	for o, ok := range userMap {
+		result[o] = false
+		if ok {
+			allowedByUser = append(allowedByUser, o)
+		}
+	}
+	if len(allowedByUser) == 0 {
+		return result, nil
+	}
+	agentMap, _ := f.BatchCheck(ctx, AgentClassPrincipal(agentClass), relation, allowedByUser)
+	for _, o := range allowedByUser {
+		result[o] = agentMap[o]
 	}
 	return result, nil
 }

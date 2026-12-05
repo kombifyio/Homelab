@@ -91,9 +91,10 @@ type Client struct {
 	db     *pgxpool.Pool
 	log    *slog.Logger
 
-	mu         sync.RWMutex
-	context    EvaluationContext
-	tierCaches map[string]*tierCache
+	mu              sync.RWMutex
+	context         EvaluationContext
+	contextCacheKey string
+	tierCaches      map[string]*tierCache
 }
 
 // NewClient creates a new Admin API feature flag client.
@@ -132,13 +133,15 @@ func NewClient(cfg ClientConfig) *Client {
 			db = pool
 		}
 	}
+	initialCtx := evaluationContextFromConfig(cfg).normalized()
 	return &Client{
-		cfg:        cfg,
-		client:     httpClient,
-		db:         db,
-		log:        logger,
-		context:    evaluationContextFromConfig(cfg).normalized(),
-		tierCaches: make(map[string]*tierCache),
+		cfg:             cfg,
+		client:          httpClient,
+		db:              db,
+		log:             logger,
+		context:         initialCtx,
+		contextCacheKey: initialCtx.cacheKeyNormalized(),
+		tierCaches:      make(map[string]*tierCache),
 	}
 }
 
@@ -198,6 +201,7 @@ func (c *Client) SetTier(tier string) {
 	ctx := c.context
 	ctx.Tier = tier
 	c.context = ctx.normalized()
+	c.contextCacheKey = c.context.cacheKeyNormalized()
 }
 
 // ActiveTier returns the current tier under read lock.
@@ -214,6 +218,7 @@ func (c *Client) SetContext(ctx EvaluationContext) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.context = ctx.normalized()
+	c.contextCacheKey = c.context.cacheKeyNormalized()
 }
 
 // ActiveContext returns a defensive copy of the current evaluation context.
@@ -243,10 +248,9 @@ func (c *Client) Refresh() error {
 // Available reports whether the Admin API has been successfully reached
 // at least once for the active evaluation context.
 func (c *Client) Available() bool {
-	ctx := c.ActiveContext()
 	c.mu.RLock()
 	defer c.mu.RUnlock()
-	entry := c.tierCaches[ctx.cacheKey()]
+	entry := c.tierCaches[c.contextCacheKey]
 	return entry != nil && entry.available
 }
 
@@ -255,12 +259,25 @@ func (c *Client) Available() bool {
 // refreshes in the background so callers never block on the Admin API
 // (except for the very first request per context).
 func (c *Client) getFlags() (map[string]AdminFeatureFlag, bool) {
-	return c.getFlagsForContext(c.ActiveContext())
+	c.mu.RLock()
+	entry := c.tierCaches[c.contextCacheKey]
+	if entry != nil && entry.flags != nil && time.Since(entry.fetchedAt) < c.cfg.CacheTTL {
+		flags, available := entry.flags, entry.available
+		c.mu.RUnlock()
+		return flags, available
+	}
+	ctx := c.context.copy()
+	cacheKey := c.contextCacheKey
+	c.mu.RUnlock()
+	return c.getFlagsForNormalizedContext(ctx, cacheKey)
 }
 
 func (c *Client) getFlagsForContext(ctx EvaluationContext) (map[string]AdminFeatureFlag, bool) {
 	ctx = ctx.normalized()
-	cacheKey := ctx.cacheKey()
+	return c.getFlagsForNormalizedContext(ctx, ctx.cacheKeyNormalized())
+}
+
+func (c *Client) getFlagsForNormalizedContext(ctx EvaluationContext, cacheKey string) (map[string]AdminFeatureFlag, bool) {
 
 	c.mu.RLock()
 	entry := c.tierCaches[cacheKey]
@@ -573,21 +590,42 @@ func (ctx EvaluationContext) copy() EvaluationContext {
 }
 
 func (ctx EvaluationContext) cacheKey() string {
-	ctx = ctx.normalized()
-	return strings.Join([]string{
-		"tier=" + ctx.Tier,
-		"mode=" + ctx.Mode,
-		"roles=" + strings.Join(ctx.Roles, ","),
-		"user_id=" + ctx.UserID,
-		"targeting_key=" + ctx.TargetingKey,
-		"subject_id=" + ctx.SubjectID,
-		"agent_id=" + ctx.AgentID,
-		"client_id=" + ctx.ClientID,
-		"authorized_party=" + ctx.AuthorizedParty,
-		fmt.Sprintf("anonymous=%t", ctx.Anonymous),
-		fmt.Sprintf("preview_opt_in=%t", ctx.PreviewOptIn),
-		"deployment_channel=" + ctx.DeploymentChannel,
-	}, "|")
+	return ctx.normalized().cacheKeyNormalized()
+}
+
+func (ctx EvaluationContext) cacheKeyNormalized() string {
+	var b strings.Builder
+	b.Grow(192)
+	b.WriteString("tier=")
+	b.WriteString(ctx.Tier)
+	b.WriteString("|mode=")
+	b.WriteString(ctx.Mode)
+	b.WriteString("|roles=")
+	for i, r := range ctx.Roles {
+		if i > 0 {
+			b.WriteByte(',')
+		}
+		b.WriteString(r)
+	}
+	b.WriteString("|user_id=")
+	b.WriteString(ctx.UserID)
+	b.WriteString("|targeting_key=")
+	b.WriteString(ctx.TargetingKey)
+	b.WriteString("|subject_id=")
+	b.WriteString(ctx.SubjectID)
+	b.WriteString("|agent_id=")
+	b.WriteString(ctx.AgentID)
+	b.WriteString("|client_id=")
+	b.WriteString(ctx.ClientID)
+	b.WriteString("|authorized_party=")
+	b.WriteString(ctx.AuthorizedParty)
+	b.WriteString("|anonymous=")
+	b.WriteString(boolString(ctx.Anonymous))
+	b.WriteString("|preview_opt_in=")
+	b.WriteString(boolString(ctx.PreviewOptIn))
+	b.WriteString("|deployment_channel=")
+	b.WriteString(ctx.DeploymentChannel)
+	return b.String()
 }
 
 type dbSessionSetting struct {

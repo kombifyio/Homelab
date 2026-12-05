@@ -2,7 +2,7 @@
   import { tr } from "#lib/i18n.svelte.js";
   import { Laptop, Smartphone, Monitor, Box, Watch } from "@lucide/svelte";
   import SignInStatusNotice from "#lib/components/ui/SignInStatusNotice.svelte";
-  import EdgeDeviceSettings from "./EdgeDeviceSettings.svelte";
+  import LazyView from "#lib/components/ui/LazyView.svelte";
   import { edgeLoadErrorMessage, loadDevices } from "#lib/dashboard/people.js";
   import { SegmentedControl } from "@kombiverselabs/ui/primitives";
   import {
@@ -35,6 +35,9 @@
   }
 
   let { people, devices, showHeading = true }: Props = $props();
+
+  // The device settings only open inside the detail sheet: their own chunk.
+  const loadEdgeDeviceSettings = () => import("./EdgeDeviceSettings.svelte");
 
   type Filter = "all" | Audience;
   let filter = $state<Filter>("all");
@@ -381,11 +384,14 @@
   >
     {#if selected.kind === "device" && selected.edge}
       {#key selected.id}
-        <EdgeDeviceSettings
-          device={selected.edge}
-          onremoved={() => {
-            selected = null;
-            void loadDevices().then((result) => (devices = result));
+        <LazyView
+          load={loadEdgeDeviceSettings}
+          props={{
+            device: selected.edge,
+            onremoved: () => {
+              selected = null;
+              void loadDevices().then((result) => (devices = result));
+            },
           }}
         />
       {/key}

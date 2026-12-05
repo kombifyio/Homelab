@@ -1137,7 +1137,9 @@ func managedRuntimeTargetHasSSHCredential(target *ManagedRuntimeTarget) bool {
 
 func runtimeActionTargetHasSSHCredential(target *RuntimeActionTarget) bool {
 	target = normalizeRuntimeActionTarget(target)
-	return target != nil && firstNonEmpty(target.ClientPrivateKey, target.PrivateKey, target.ProviderPrivateKey, target.Password, target.KeyPath) != ""
+	// KeyPath is not a credential here: Homelab never dereferences a
+	// provider-local key path (see managedRuntimeTargetHasRuntimeActionCredential).
+	return target != nil && firstNonEmpty(target.ClientPrivateKey, target.PrivateKey, target.ProviderPrivateKey, target.Password) != ""
 }
 
 func managedRuntimeTargetCredentialUnavailableError(leaseID string, target *ManagedRuntimeTarget) error {

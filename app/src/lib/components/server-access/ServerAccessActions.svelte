@@ -11,7 +11,7 @@
   import { denialMessage, parseApiError } from "#lib/api/errors.js";
   import { confirmInApp } from "#lib/dialogs/in-app-dialog.js";
   import { authStore } from "#lib/stores/auth.svelte.js";
-  import WalletServerAccessPicker from "#lib/kombify-wallet/components/WalletServerAccessPicker.svelte";
+  import LazyView from "#lib/components/ui/LazyView.svelte";
   import { isEmbeddedWindow } from "#lib/auth/embedded-session.js";
   import {
     isStepUpRefusal,
@@ -19,8 +19,13 @@
     SERVER_ACCESS_STEP_UP_REASON,
     serverStepUp,
   } from "#lib/auth/step-up.js";
-  import ServerTerminalModal from "./ServerTerminalModal.svelte";
   import StepUpPrompt from "./StepUpPrompt.svelte";
+
+  // The Wallet picker (the Wallet client and its item editor) and the terminal
+  // are chunks of their own, fetched the first time they are shown.
+  const loadWalletPicker = () =>
+    import("#lib/kombify-wallet/components/WalletServerAccessPicker.svelte");
+  const loadTerminalModal = () => import("./ServerTerminalModal.svelte");
 
   interface Props {
     serverId: string;
@@ -218,14 +223,17 @@
       {:else if useWallet}
         <div class="flex flex-wrap items-end gap-2">
           <div class="min-w-52">
-            <WalletServerAccessPicker
-              id={`ssh-wallet-item-${serverId}`}
-              value={selectedWalletKey}
-              onchange={(itemId, name) => {
-                selectedWalletKey = itemId;
-                selectedWalletKeyName = name ?? "";
+            <LazyView
+              load={loadWalletPicker}
+              props={{
+                id: `ssh-wallet-item-${serverId}`,
+                value: selectedWalletKey,
+                onchange: (itemId: string, name?: string) => {
+                  selectedWalletKey = itemId;
+                  selectedWalletKeyName = name ?? "";
+                },
+                disabled: loading,
               }}
-              disabled={loading}
             />
           </div>
           <Button
@@ -273,9 +281,10 @@
 </div>
 
 {#if showTerminal}
-  <ServerTerminalModal
-    {serverId}
-    {serverName}
-    onClose={() => (showTerminal = false)}
+  <LazyView
+    quiet
+    load={loadTerminalModal}
+    props={{ serverId, serverName, onClose: () => (showTerminal = false) }}
+    onAbort={() => (showTerminal = false)}
   />
 {/if}

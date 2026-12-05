@@ -17,6 +17,8 @@ import (
 	"github.com/kombifyio/homelab/internal/stackkitrelease"
 )
 
+var ownApplicationDraftNamePattern = regexp.MustCompile(`^[a-z][a-z0-9]*(?:-[a-z0-9]+)*$`)
+
 type DraftRequest struct {
 	Document         string
 	Workspace        string
@@ -45,7 +47,7 @@ func Draft(ctx context.Context, cache stackkitrelease.Cache, pin string, req Dra
 	var identity struct {
 		Name string `json:"name"`
 	}
-	if json.Unmarshal(raw, &identity) != nil || !regexp.MustCompile(`^[a-z][a-z0-9]*(?:-[a-z0-9]+)*$`).MatchString(identity.Name) || len(identity.Name) > 40 {
+	if json.Unmarshal(raw, &identity) != nil || !ownApplicationDraftNamePattern.MatchString(identity.Name) || len(identity.Name) > 40 {
 		return result, errors.New("own application document needs a bounded name")
 	}
 	root, err := os.OpenRoot(req.Workspace)

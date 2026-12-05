@@ -14,7 +14,10 @@ const sentryState = vi.hoisted(() => {
   };
 });
 
-vi.mock("@sentry/sveltekit", () => sentryState);
+// The SDK loads lazily; a call made with the SDK present runs at once.
+vi.mock("#lib/observability/sentry-lazy.js", () => ({
+  withSentry: (call: (sentry: typeof sentryState) => void) => call(sentryState),
+}));
 
 import {
   AUTO_RELOGIN_MARKER_KEY,

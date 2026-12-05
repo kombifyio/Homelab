@@ -120,9 +120,10 @@ func verifyManagedDrillReceipt(raw []byte, renewal *wire.BackupRenewal, jobID, c
 		Activated    *bool               `json:"activated"`
 		Removed      bool                `json:"stagingRemoved"`
 	}
-	digest := regexp.MustCompile(`^sha256:[0-9a-f]{64}$`)
-	if json.Unmarshal(raw, &report) != nil || report.Renewal == nil || *report.Renewal != *renewal || report.DrillID != jobID || report.CapabilityID != capabilityID || report.Activated == nil || *report.Activated || !report.Removed || !digest.MatchString(report.AnchorID) || !digest.MatchString(report.RestoreID) {
+	if json.Unmarshal(raw, &report) != nil || report.Renewal == nil || *report.Renewal != *renewal || report.DrillID != jobID || report.CapabilityID != capabilityID || report.Activated == nil || *report.Activated || !report.Removed || !managedRestoreDigestPattern.MatchString(report.AnchorID) || !managedRestoreDigestPattern.MatchString(report.RestoreID) {
 		return fmt.Errorf("managed restore receipt differs from the approved staged drill")
 	}
 	return nil
 }
+
+var managedRestoreDigestPattern = regexp.MustCompile(`^sha256:[0-9a-f]{64}$`)

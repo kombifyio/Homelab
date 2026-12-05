@@ -34,10 +34,16 @@ const maxSafeInteger = 9007199254740991
 // same writer as the consumer's internal/crypto/decisionreceipt/canonical.go.
 func canonicalJSON(value any) (string, error) {
 	var out strings.Builder
+	out.Grow(256)
 	if err := writeCanonicalValue(&out, value); err != nil {
 		return "", err
 	}
 	return out.String(), nil
+}
+
+func writeCanonicalInt(out *strings.Builder, v int64) {
+	var buf [24]byte
+	out.Write(strconv.AppendInt(buf[:0], v, 10))
 }
 
 func writeCanonicalValue(out *strings.Builder, value any) error {
@@ -53,9 +59,9 @@ func writeCanonicalValue(out *strings.Builder, value any) error {
 	case string:
 		return writeCanonicalString(out, typed)
 	case int:
-		out.WriteString(strconv.FormatInt(int64(typed), 10))
+		writeCanonicalInt(out, int64(typed))
 	case int64:
-		out.WriteString(strconv.FormatInt(typed, 10))
+		writeCanonicalInt(out, typed)
 	case json.Number:
 		// A receipt read back from the ledger is decoded with UseNumber, so its
 		// integers keep their exact value.
@@ -63,12 +69,12 @@ func writeCanonicalValue(out *strings.Builder, value any) error {
 		if err != nil || parsed > maxSafeInteger || parsed < -maxSafeInteger {
 			return fmt.Errorf("canonical JSON accepts safe integers only")
 		}
-		out.WriteString(strconv.FormatInt(parsed, 10))
+		writeCanonicalInt(out, parsed)
 	case float64:
 		if math.IsNaN(typed) || math.IsInf(typed, 0) || typed != math.Trunc(typed) || math.Abs(typed) > maxSafeInteger {
 			return fmt.Errorf("canonical JSON accepts safe integers only")
 		}
-		out.WriteString(strconv.FormatInt(int64(typed), 10))
+		writeCanonicalInt(out, int64(typed))
 	case []any:
 		out.WriteByte('[')
 		for index, item := range typed {
@@ -106,6 +112,8 @@ func writeCanonicalValue(out *strings.Builder, value any) error {
 	return nil
 }
 
+const canonicalHexDigits = "0123456789abcdef"
+
 // writeCanonicalString escapes a string exactly as JSON.stringify does: the
 // short escapes for the control characters JSON.stringify names, \u00xx for
 // every other control character, and every other code unit verbatim. Go's
@@ -116,8 +124,16 @@ func writeCanonicalString(out *strings.Builder, value string) error {
 		return fmt.Errorf("canonical JSON rejects malformed UTF-8")
 	}
 	out.WriteByte('"')
-	for _, character := range value {
-		switch character {
+	start := 0
+	for i := 0; i < len(value); i++ {
+		c := value[i]
+		if c >= 0x20 && c != '"' && c != '\\' {
+			continue
+		}
+		if start < i {
+			out.WriteString(value[start:i])
+		}
+		switch c {
 		case '"':
 			out.WriteString(`\"`)
 		case '\\':
@@ -133,12 +149,16 @@ func writeCanonicalString(out *strings.Builder, value string) error {
 		case '\t':
 			out.WriteString(`\t`)
 		default:
-			if character < 0x20 {
-				out.WriteString(fmt.Sprintf(`\u%04x`, character))
-				continue
-			}
-			out.WriteRune(character)
+			var esc [6]byte
+			esc[0], esc[1], esc[2], esc[3] = '\\', 'u', '0', '0'
+			esc[4] = canonicalHexDigits[c>>4]
+			esc[5] = canonicalHexDigits[c&0x0f]
+			out.Write(esc[:])
 		}
+		start = i + 1
+	}
+	if start < len(value) {
+		out.WriteString(value[start:])
 	}
 	out.WriteByte('"')
 	return nil
@@ -146,17 +166,57 @@ func writeCanonicalString(out *strings.Builder, value string) error {
 
 // lessUTF16 compares two strings by UTF-16 code unit, the order the ledger's
 // Object.keys().sort() uses. It differs from Go's byte order for code points
-// above U+FFFF, so it is spelled out instead of using sort.Strings.
+// above U+FFFF, so it decodes code points into UTF-16 units without heap
+// allocations.
 func lessUTF16(left, right string) bool {
 	if left == right {
 		return false
 	}
-	leftUnits := utf16.Encode([]rune(left))
-	rightUnits := utf16.Encode([]rune(right))
-	for index := 0; index < len(leftUnits) && index < len(rightUnits); index++ {
-		if leftUnits[index] != rightUnits[index] {
-			return leftUnits[index] < rightUnits[index]
+	li, ri := 0, 0
+	for li < len(left) && ri < len(right) {
+		lb, rb := left[li], right[ri]
+		if lb < 0x80 && rb < 0x80 {
+			if lb != rb {
+				return lb < rb
+			}
+			li++
+			ri++
+			continue
 		}
+		return lessUTF16Slow(left[li:], right[ri:])
 	}
-	return len(leftUnits) < len(rightUnits)
+	return len(left) < len(right)
+}
+
+func nextUTF16Unit(s string, pos int, pending uint16) (unit uint16, nextPos int, nextPending uint16, ok bool) {
+	if pending != 0 {
+		return pending, pos, 0, true
+	}
+	if pos >= len(s) {
+		return 0, pos, 0, false
+	}
+	r, size := utf8.DecodeRuneInString(s[pos:])
+	pos += size
+	if r < 0x10000 {
+		return uint16(r), pos, 0, true
+	}
+	r1, r2 := utf16.EncodeRune(r)
+	return uint16(r1), pos, uint16(r2), true
+}
+
+func lessUTF16Slow(left, right string) bool {
+	var li, ri int
+	var lPend, rPend uint16
+	for {
+		lu, nli, nlp, lok := nextUTF16Unit(left, li, lPend)
+		ru, nri, nrp, rok := nextUTF16Unit(right, ri, rPend)
+		if !lok || !rok {
+			return !lok && rok
+		}
+		if lu != ru {
+			return lu < ru
+		}
+		li, lPend = nli, nlp
+		ri, rPend = nri, nrp
+	}
 }

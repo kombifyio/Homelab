@@ -29,7 +29,11 @@
   import { resolveOnboardingMessage } from "#lib/onboarding/journey.js";
   import { onboardingStore } from "#lib/onboarding/store.svelte.js";
   import { authStore } from "#lib/stores/auth.svelte.js";
-  import FirstRunSetup from "./FirstRunSetup.svelte";
+  import LazyView from "#lib/components/ui/LazyView.svelte";
+
+  // The setup (with the AI SDK behind its notice) is only needed by a person
+  // who has not been through it: its own chunk, fetched when one starts.
+  const loadFirstRunSetup = () => import("./FirstRunSetup.svelte");
 
   type Phase = "idle" | "setup" | "tour";
 
@@ -39,11 +43,14 @@
   const open = $derived(phase === "tour");
 
   function start(tourOnly = false): void {
-    markIntroductionStarted();
     if (tourOnly) {
+      markIntroductionStarted();
       phase = "tour";
       return;
     }
+    // The setup counts as started once its code has arrived (`onLoaded`): a
+    // chunk that could not load on the first visit must not use up the one-time
+    // automatic start.
     setupPrincipal = authStore.currentUser;
     phase = "setup";
   }
@@ -102,9 +109,15 @@
 </script>
 
 {#if phase === "setup"}
-  <FirstRunSetup
-    onFinish={beginCreation}
-    onNothingToAsk={() => (phase = "tour")}
+  <LazyView
+    quiet
+    load={loadFirstRunSetup}
+    props={{
+      onFinish: beginCreation,
+      onNothingToAsk: () => (phase = "tour"),
+    }}
+    onLoaded={markIntroductionStarted}
+    onAbort={() => (phase = "idle")}
   />
 {/if}
 

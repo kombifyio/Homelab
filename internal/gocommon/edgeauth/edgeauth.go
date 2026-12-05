@@ -27,8 +27,8 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"net/textproto"
 	"os"
-	"regexp"
 	"strconv"
 	"strings"
 	"sync"
@@ -36,6 +36,123 @@ import (
 
 	"github.com/kombifyio/homelab/internal/gocommon/identity"
 )
+
+// Pre-canonicalized MIME header keys avoid per-request textproto.CanonicalMIMEHeaderKey
+// allocations on non-canonical constants like X-User-ID, X-Org-ID, X-Kombify-Edge-Key-ID.
+var (
+	canonHeaderEdgeAuth          = textproto.CanonicalMIMEHeaderKey(HeaderEdgeAuth)
+	canonHeaderUserID            = textproto.CanonicalMIMEHeaderKey(HeaderUserID)
+	canonHeaderUserIssuer        = textproto.CanonicalMIMEHeaderKey(HeaderUserIssuer)
+	canonHeaderOrgID             = textproto.CanonicalMIMEHeaderKey(HeaderOrgID)
+	canonHeaderUserEmail         = textproto.CanonicalMIMEHeaderKey(HeaderUserEmail)
+	canonHeaderUserRoles         = textproto.CanonicalMIMEHeaderKey(HeaderUserRoles)
+	canonHeaderUserTier          = textproto.CanonicalMIMEHeaderKey(HeaderUserTier)
+	canonHeaderUserScope         = textproto.CanonicalMIMEHeaderKey(HeaderUserScope)
+	canonHeaderRequestID         = textproto.CanonicalMIMEHeaderKey(HeaderRequestID)
+	canonHeaderEdgeService       = textproto.CanonicalMIMEHeaderKey(HeaderEdgeService)
+	canonHeaderPublicPrefix      = textproto.CanonicalMIMEHeaderKey(HeaderPublicPrefix)
+	canonHeaderEdgeSignature     = textproto.CanonicalMIMEHeaderKey(HeaderEdgeSignature)
+	canonHeaderEdgeTimestamp     = textproto.CanonicalMIMEHeaderKey(HeaderEdgeTimestamp)
+	canonHeaderEdgeNonce         = textproto.CanonicalMIMEHeaderKey(HeaderEdgeNonce)
+	canonHeaderEdgeSignedPath    = textproto.CanonicalMIMEHeaderKey(HeaderEdgeSignedPath)
+	canonHeaderEdgeKeyID         = textproto.CanonicalMIMEHeaderKey(HeaderEdgeKeyID)
+	canonHeaderEdgeSigEd25519    = textproto.CanonicalMIMEHeaderKey(HeaderEdgeSignatureEd25519)
+	canonHeaderEntitlements      = textproto.CanonicalMIMEHeaderKey(HeaderEntitlements)
+	canonHeaderKnowledgeTier     = textproto.CanonicalMIMEHeaderKey(HeaderKnowledgeTier)
+	canonHeaderClientID          = textproto.CanonicalMIMEHeaderKey(HeaderClientID)
+	canonHeaderProductID         = textproto.CanonicalMIMEHeaderKey(HeaderProductID)
+	canonHeaderAIWorkload        = textproto.CanonicalMIMEHeaderKey(HeaderAIWorkload)
+	canonHeaderResourceScope     = textproto.CanonicalMIMEHeaderKey(HeaderResourceScope)
+	canonHeaderPrincipalType     = textproto.CanonicalMIMEHeaderKey(HeaderPrincipalType)
+	canonHeaderAgentID           = textproto.CanonicalMIMEHeaderKey(HeaderAgentID)
+	canonHeaderAgentClass        = textproto.CanonicalMIMEHeaderKey(HeaderAgentClass)
+	canonHeaderAgentPerimeter    = textproto.CanonicalMIMEHeaderKey(HeaderAgentPerimeter)
+	canonHeaderAgentPolicy       = textproto.CanonicalMIMEHeaderKey(HeaderAgentPolicy)
+	canonHeaderUserAMR           = textproto.CanonicalMIMEHeaderKey(HeaderUserAMR)
+	canonHeaderUserACR           = textproto.CanonicalMIMEHeaderKey(HeaderUserACR)
+	canonHeaderUserAuthTime      = textproto.CanonicalMIMEHeaderKey(HeaderUserAuthTime)
+	canonHeaderUserEmailVerified = textproto.CanonicalMIMEHeaderKey(HeaderUserEmailVerified)
+	canonHeaderFlags             = textproto.CanonicalMIMEHeaderKey(HeaderFlags)
+	canonHeaderBudgets           = textproto.CanonicalMIMEHeaderKey(HeaderBudgets)
+	canonHeaderFlagsSignature    = textproto.CanonicalMIMEHeaderKey(HeaderFlagsSignature)
+	canonHeaderFlagsTimestamp    = textproto.CanonicalMIMEHeaderKey(HeaderFlagsTimestamp)
+	canonHeaderFlagsKeyID        = textproto.CanonicalMIMEHeaderKey(HeaderFlagsKeyID)
+	canonHeaderProfile           = textproto.CanonicalMIMEHeaderKey(HeaderProfile)
+	canonHeaderProfileSignature  = textproto.CanonicalMIMEHeaderKey(HeaderProfileSignature)
+	canonHeaderProfileTimestamp  = textproto.CanonicalMIMEHeaderKey(HeaderProfileTimestamp)
+	canonHeaderProfileKeyID      = textproto.CanonicalMIMEHeaderKey(HeaderProfileKeyID)
+	unsignedIdentityCanonHeaders = [...]string{
+		canonHeaderUserID,
+		canonHeaderUserIssuer,
+		canonHeaderOrgID,
+		canonHeaderUserEmail,
+		canonHeaderUserRoles,
+		canonHeaderUserTier,
+		canonHeaderUserScope,
+		canonHeaderEntitlements,
+		canonHeaderKnowledgeTier,
+		canonHeaderClientID,
+		canonHeaderProductID,
+		canonHeaderAIWorkload,
+		canonHeaderResourceScope,
+		canonHeaderUserAMR,
+		canonHeaderUserACR,
+		canonHeaderUserAuthTime,
+		canonHeaderUserEmailVerified,
+		canonHeaderEdgeSignature,
+		canonHeaderEdgeSigEd25519,
+		canonHeaderEdgeTimestamp,
+		canonHeaderEdgeNonce,
+		canonHeaderEdgeSignedPath,
+		canonHeaderEdgeKeyID,
+	}
+)
+
+func headerGet(h http.Header, canonKey string) string {
+	if h == nil {
+		return ""
+	}
+	v := h[canonKey]
+	if len(v) == 0 {
+		return ""
+	}
+	return v[0]
+}
+
+func headerTrimmed(h http.Header, canonKey string) string {
+	return strings.TrimSpace(headerGet(h, canonKey))
+}
+
+func headerDel(h http.Header, canonKey string) {
+	delete(h, canonKey)
+}
+
+func resolveEnv(cfgVal, envName string) string {
+	if trimmed := strings.TrimSpace(cfgVal); trimmed != "" {
+		return trimmed
+	}
+	return strings.TrimSpace(os.Getenv(envName))
+}
+
+func resolveEnvWithDefault(cfgVal, envName, fallback string) string {
+	if trimmed := strings.TrimSpace(cfgVal); trimmed != "" {
+		return trimmed
+	}
+	if env := strings.TrimSpace(os.Getenv(envName)); env != "" {
+		return env
+	}
+	return fallback
+}
+
+func upperMethod(method string) string {
+	switch method {
+	case http.MethodGet, http.MethodPost, http.MethodPut, http.MethodDelete,
+		http.MethodPatch, http.MethodHead, http.MethodOptions:
+		return method
+	default:
+		return strings.ToUpper(method)
+	}
+}
 
 // HeaderEdgeAuth is the edge identity marker set by the CF Edge Router after
 // successful edge validation. Marker presence alone is not authorization proof;
@@ -339,7 +456,7 @@ func Middleware(cfg Config) func(next http.Handler) http.Handler {
 				return
 			}
 
-			edgeAuth := strings.TrimSpace(r.Header.Get(HeaderEdgeAuth))
+			edgeAuth := headerTrimmed(r.Header, canonHeaderEdgeAuth)
 			if edgeAuth == "" {
 				if hasUnsignedIdentityHeaders(r) {
 					writeEdgeUnauthorized(w, r, "edge_signature_missing")
@@ -359,7 +476,7 @@ func Middleware(cfg Config) func(next http.Handler) http.Handler {
 
 			err := verifyEdgeSignature(r, cfg)
 			if err == nil && cfg.ReplayGuard != nil &&
-				cfg.ReplayGuard.Seen(r.Context(), strings.TrimSpace(r.Header.Get(HeaderEdgeKeyID)), strings.TrimSpace(r.Header.Get(HeaderEdgeNonce))) {
+				cfg.ReplayGuard.Seen(r.Context(), headerTrimmed(r.Header, canonHeaderEdgeKeyID), headerTrimmed(r.Header, canonHeaderEdgeNonce)) {
 				err = ErrEdgeNonceReplayed
 			}
 			if err != nil {
@@ -377,7 +494,7 @@ func Middleware(cfg Config) func(next http.Handler) http.Handler {
 			} else {
 				// Below v9 the header is unsigned: drop it so no handler can
 				// read it as if it were verified.
-				r.Header.Del(HeaderUserEmailVerified)
+				headerDel(r.Header, canonHeaderUserEmailVerified)
 			}
 			ctx := identity.NewContext(r.Context(), id)
 			if claims, ok := stepUpClaimsFromVerifiedRequest(r); ok {
@@ -385,9 +502,9 @@ func Middleware(cfg Config) func(next http.Handler) http.Handler {
 			} else {
 				// Below v7 the step-up headers are unsigned: drop them so no
 				// handler can read them as if they were verified.
-				r.Header.Del(HeaderUserAMR)
-				r.Header.Del(HeaderUserACR)
-				r.Header.Del(HeaderUserAuthTime)
+				headerDel(r.Header, canonHeaderUserAMR)
+				headerDel(r.Header, canonHeaderUserACR)
+				headerDel(r.Header, canonHeaderUserAuthTime)
 			}
 			next.ServeHTTP(w, r.WithContext(ctx))
 		})
@@ -395,11 +512,15 @@ func Middleware(cfg Config) func(next http.Handler) http.Handler {
 }
 
 func verifyEdgeSignature(r *http.Request, cfg Config) error {
-	primary := strings.TrimSpace(firstNonEmpty(cfg.EdgeAuthSecret, os.Getenv("EDGE_AUTH_SECRET")))
-	next := strings.TrimSpace(firstNonEmpty(cfg.EdgeAuthNextSecret, os.Getenv("EDGE_AUTH_SECRET_NEXT")))
-	primaryKeyID := strings.TrimSpace(firstNonEmpty(cfg.EdgeAuthKeyID, os.Getenv("EDGE_AUTH_KEY_ID"), defaultEdgeKeyID))
-	nextKeyID := strings.TrimSpace(firstNonEmpty(cfg.EdgeAuthNextKeyID, os.Getenv("EDGE_AUTH_KEY_ID_NEXT"), defaultEdgeNextKeyID))
-	publicKeys, err := parseEdgePublicKeys(firstNonEmpty(cfg.EdgePublicKeys, os.Getenv("EDGE_AUTH_ED25519_PUBLIC_KEYS")))
+	primary := resolveEnv(cfg.EdgeAuthSecret, "EDGE_AUTH_SECRET")
+	next := resolveEnv(cfg.EdgeAuthNextSecret, "EDGE_AUTH_SECRET_NEXT")
+	primaryKeyID := resolveEnvWithDefault(cfg.EdgeAuthKeyID, "EDGE_AUTH_KEY_ID", defaultEdgeKeyID)
+	nextKeyID := resolveEnvWithDefault(cfg.EdgeAuthNextKeyID, "EDGE_AUTH_KEY_ID_NEXT", defaultEdgeNextKeyID)
+	rawPublicKeys := cfg.EdgePublicKeys
+	if strings.TrimSpace(rawPublicKeys) == "" {
+		rawPublicKeys = os.Getenv("EDGE_AUTH_ED25519_PUBLIC_KEYS")
+	}
+	publicKeys, err := parseEdgePublicKeysCached(rawPublicKeys)
 	if err != nil {
 		return err
 	}
@@ -412,16 +533,21 @@ func verifyEdgeSignature(r *http.Request, cfg Config) error {
 		return ErrEdgeSecretMissing
 	}
 
-	signature := strings.TrimSpace(r.Header.Get(HeaderEdgeSignature))
-	asymmetric := strings.TrimSpace(r.Header.Get(HeaderEdgeSignatureEd25519))
-	timestamp := strings.TrimSpace(r.Header.Get(HeaderEdgeTimestamp))
-	nonce := strings.TrimSpace(r.Header.Get(HeaderEdgeNonce))
-	signedPath := strings.TrimSpace(r.Header.Get(HeaderEdgeSignedPath))
-	keyID := strings.TrimSpace(r.Header.Get(HeaderEdgeKeyID))
+	h := r.Header
+	signature := headerTrimmed(h, canonHeaderEdgeSignature)
+	asymmetric := headerTrimmed(h, canonHeaderEdgeSigEd25519)
+	timestamp := headerTrimmed(h, canonHeaderEdgeTimestamp)
+	nonce := headerTrimmed(h, canonHeaderEdgeNonce)
+	signedPath := headerTrimmed(h, canonHeaderEdgeSignedPath)
+	keyID := headerTrimmed(h, canonHeaderEdgeKeyID)
 	if (signature == "" && asymmetric == "") || timestamp == "" || nonce == "" || signedPath == "" || keyID == "" {
 		return fmt.Errorf("edge_signature_missing")
 	}
-	version, err := edgeSignatureVersionFromHeader(firstNonEmpty(signature, asymmetric))
+	firstSig := signature
+	if firstSig == "" {
+		firstSig = asymmetric
+	}
+	version, err := edgeSignatureVersionFromHeader(firstSig)
 	if err != nil {
 		return err
 	}
@@ -440,9 +566,9 @@ func verifyEdgeSignature(r *http.Request, cfg Config) error {
 
 	payload := buildSignaturePayload(version, r.Method, signedPath, keyID, r, timestamp, nonce)
 	if asymmetric != "" && len(publicKeys) > 0 {
-		err := verifyEd25519Envelope(publicKeys, strings.TrimPrefix(asymmetric, version+"="), payload)
+		err := verifyEd25519Envelope(publicKeys, asymmetric[len(version)+1:], payload)
 		if err == nil {
-			if !expectedServiceAllowed(cfg.ExpectedServices, r.Header.Get(HeaderEdgeService)) {
+			if !expectedServiceAllowed(cfg.ExpectedServices, headerGet(h, canonHeaderEdgeService)) {
 				return ErrEdgeServiceMismatch
 			}
 			return nil
@@ -460,25 +586,22 @@ func verifyEdgeSignature(r *http.Request, cfg Config) error {
 	if signature == "" || !hasSecret {
 		return fmt.Errorf("edge_signature_missing")
 	}
-	presented := strings.TrimPrefix(signature, version+"=")
+	presented := signature[len(version)+1:]
 	matchedKey := false
-	for _, candidate := range []struct {
+	candidates := [2]struct {
 		keyID  string
 		secret string
 	}{
 		{keyID: primaryKeyID, secret: primary},
 		{keyID: nextKeyID, secret: next},
-	} {
-		if candidate.secret == "" {
-			continue
-		}
-		if keyID != candidate.keyID {
+	}
+	for _, candidate := range candidates {
+		if candidate.secret == "" || keyID != candidate.keyID {
 			continue
 		}
 		matchedKey = true
-		expected := signPayload(candidate.secret, payload)
-		if hmac.Equal([]byte(presented), []byte(expected)) {
-			if !expectedServiceAllowed(cfg.ExpectedServices, r.Header.Get(HeaderEdgeService)) {
+		if verifyHMACPayload(candidate.secret, payload, presented) {
+			if !expectedServiceAllowed(cfg.ExpectedServices, headerGet(h, canonHeaderEdgeService)) {
 				return ErrEdgeServiceMismatch
 			}
 			return nil
@@ -546,56 +669,87 @@ func edgeSignatureVersionFromHeader(signature string) (string, error) {
 // fields, immediately before timestamp and nonce. The field order must match the Cloudflare edge signer
 // (kombify-Gateway/cloudflare-edge/src/edge-signature.ts).
 func buildSignaturePayload(version, method, signedPath, keyID string, r *http.Request, timestamp, nonce string) string {
-	header := func(name string) string { return strings.TrimSpace(r.Header.Get(name)) }
+	h := r.Header
 	bindsStepUp := version == EdgeSignatureVersionV7 || version == EdgeSignatureVersionV9
 	bindsIssuer := version == EdgeSignatureVersionV4 || version == EdgeSignatureVersionV5 || bindsStepUp
 	bindsEntitlements := version == edgeSignatureVersionV2 || bindsIssuer
-	fields := []string{
-		version,
-		keyID,
-		strings.ToUpper(method),
-		signedPath,
-		header(HeaderEdgeAuth),
-		header(HeaderEdgeService),
-		header(HeaderPublicPrefix),
-	}
+
+	var b strings.Builder
+	b.Grow(384)
+	b.WriteString(version)
+	b.WriteByte('\n')
+	b.WriteString(keyID)
+	b.WriteByte('\n')
+	b.WriteString(upperMethod(method))
+	b.WriteByte('\n')
+	b.WriteString(signedPath)
+	b.WriteByte('\n')
+	b.WriteString(headerTrimmed(h, canonHeaderEdgeAuth))
+	b.WriteByte('\n')
+	b.WriteString(headerTrimmed(h, canonHeaderEdgeService))
+	b.WriteByte('\n')
+	b.WriteString(headerTrimmed(h, canonHeaderPublicPrefix))
 	if bindsIssuer {
-		fields = append(fields, header(HeaderUserIssuer))
+		b.WriteByte('\n')
+		b.WriteString(headerTrimmed(h, canonHeaderUserIssuer))
 	}
-	fields = append(fields,
-		header(HeaderUserID),
-		header(HeaderOrgID),
-		header(HeaderUserEmail),
-		header(HeaderUserTier),
-		header(HeaderUserRoles),
-		header(HeaderUserScope),
-	)
+	b.WriteByte('\n')
+	b.WriteString(headerTrimmed(h, canonHeaderUserID))
+	b.WriteByte('\n')
+	b.WriteString(headerTrimmed(h, canonHeaderOrgID))
+	b.WriteByte('\n')
+	b.WriteString(headerTrimmed(h, canonHeaderUserEmail))
+	b.WriteByte('\n')
+	b.WriteString(headerTrimmed(h, canonHeaderUserTier))
+	b.WriteByte('\n')
+	b.WriteString(headerTrimmed(h, canonHeaderUserRoles))
+	b.WriteByte('\n')
+	b.WriteString(headerTrimmed(h, canonHeaderUserScope))
 	if bindsEntitlements {
-		fields = append(fields, header(HeaderEntitlements), header(HeaderKnowledgeTier))
+		b.WriteByte('\n')
+		b.WriteString(headerTrimmed(h, canonHeaderEntitlements))
+		b.WriteByte('\n')
+		b.WriteString(headerTrimmed(h, canonHeaderKnowledgeTier))
 	}
 	if bindsIssuer {
-		fields = append(fields, header(HeaderClientID), header(HeaderProductID), header(HeaderAIWorkload))
+		b.WriteByte('\n')
+		b.WriteString(headerTrimmed(h, canonHeaderClientID))
+		b.WriteByte('\n')
+		b.WriteString(headerTrimmed(h, canonHeaderProductID))
+		b.WriteByte('\n')
+		b.WriteString(headerTrimmed(h, canonHeaderAIWorkload))
 	}
 	if version == EdgeSignatureVersionV5 || bindsStepUp {
-		fields = append(fields, header(HeaderResourceScope))
+		b.WriteByte('\n')
+		b.WriteString(headerTrimmed(h, canonHeaderResourceScope))
 	}
 	if bindsStepUp {
-		fields = append(fields,
-			header(HeaderPrincipalType),
-			header(HeaderAgentID),
-			header(HeaderAgentClass),
-			header(HeaderAgentPerimeter),
-			header(HeaderAgentPolicy),
-			header(HeaderUserAMR),
-			header(HeaderUserACR),
-			header(HeaderUserAuthTime),
-		)
+		b.WriteByte('\n')
+		b.WriteString(headerTrimmed(h, canonHeaderPrincipalType))
+		b.WriteByte('\n')
+		b.WriteString(headerTrimmed(h, canonHeaderAgentID))
+		b.WriteByte('\n')
+		b.WriteString(headerTrimmed(h, canonHeaderAgentClass))
+		b.WriteByte('\n')
+		b.WriteString(headerTrimmed(h, canonHeaderAgentPerimeter))
+		b.WriteByte('\n')
+		b.WriteString(headerTrimmed(h, canonHeaderAgentPolicy))
+		b.WriteByte('\n')
+		b.WriteString(headerTrimmed(h, canonHeaderUserAMR))
+		b.WriteByte('\n')
+		b.WriteString(headerTrimmed(h, canonHeaderUserACR))
+		b.WriteByte('\n')
+		b.WriteString(headerTrimmed(h, canonHeaderUserAuthTime))
 	}
 	if version == EdgeSignatureVersionV9 {
-		fields = append(fields, header(HeaderUserEmailVerified))
+		b.WriteByte('\n')
+		b.WriteString(headerTrimmed(h, canonHeaderUserEmailVerified))
 	}
-	fields = append(fields, timestamp, nonce)
-	return strings.Join(fields, "\n")
+	b.WriteByte('\n')
+	b.WriteString(timestamp)
+	b.WriteByte('\n')
+	b.WriteString(nonce)
+	return b.String()
 }
 
 // AIContextBoundBySignature reports whether the request's already-verified
@@ -603,7 +757,7 @@ func buildSignaturePayload(version, method, signedPath, keyID string, r *http.Re
 // a version capability check, not independent authentication proof, and must
 // only be used after Middleware has accepted the request.
 func AIContextBoundBySignature(r *http.Request) bool {
-	signature := strings.TrimSpace(r.Header.Get(HeaderEdgeSignature))
+	signature := headerTrimmed(r.Header, canonHeaderEdgeSignature)
 	return strings.HasPrefix(signature, EdgeSignatureVersionV4+"=") ||
 		strings.HasPrefix(signature, EdgeSignatureVersionV5+"=") ||
 		strings.HasPrefix(signature, EdgeSignatureVersionV7+"=") ||
@@ -614,16 +768,34 @@ func AIContextBoundBySignature(r *http.Request) bool {
 // envelope also covers the resource scope. Call it only after Middleware has
 // accepted the request.
 func AIResourceContextBoundBySignature(r *http.Request) bool {
-	signature := strings.TrimSpace(r.Header.Get(HeaderEdgeSignature))
+	signature := headerTrimmed(r.Header, canonHeaderEdgeSignature)
 	return strings.HasPrefix(signature, EdgeSignatureVersionV5+"=") ||
 		strings.HasPrefix(signature, EdgeSignatureVersionV7+"=") ||
 		strings.HasPrefix(signature, EdgeSignatureVersionV9+"=")
 }
 
 func signPayload(secret, payload string) string {
+	var sumBuf [sha256.Size]byte
 	mac := hmac.New(sha256.New, []byte(secret))
 	_, _ = mac.Write([]byte(payload))
-	return base64.RawURLEncoding.EncodeToString(mac.Sum(nil))
+	return base64.RawURLEncoding.EncodeToString(mac.Sum(sumBuf[:0]))
+}
+
+// verifyHMACPayload checks presented against base64url(HMAC-SHA256(secret, payload))
+// in constant time without heap-allocating the encoded signature strings.
+func verifyHMACPayload(secret, payload, presented string) bool {
+	const encodedHMACLen = 43 // base64.RawURLEncoding.EncodedLen(sha256.Size)
+	if len(presented) != encodedHMACLen {
+		return false
+	}
+	var sumBuf [sha256.Size]byte
+	var expectedBuf [encodedHMACLen]byte
+	var presentedBuf [encodedHMACLen]byte
+	mac := hmac.New(sha256.New, []byte(secret))
+	_, _ = mac.Write([]byte(payload))
+	base64.RawURLEncoding.Encode(expectedBuf[:], mac.Sum(sumBuf[:0]))
+	copy(presentedBuf[:], presented)
+	return hmac.Equal(presentedBuf[:], expectedBuf[:])
 }
 
 func requestSignedPath(r *http.Request) string {
@@ -671,32 +843,9 @@ func isSupportedEdgeAuthValue(value string) bool {
 }
 
 func hasUnsignedIdentityHeaders(r *http.Request) bool {
-	for _, header := range []string{
-		HeaderUserID,
-		HeaderUserIssuer,
-		HeaderOrgID,
-		HeaderUserEmail,
-		HeaderUserRoles,
-		HeaderUserTier,
-		HeaderUserScope,
-		HeaderEntitlements,
-		HeaderKnowledgeTier,
-		HeaderClientID,
-		HeaderProductID,
-		HeaderAIWorkload,
-		HeaderResourceScope,
-		HeaderUserAMR,
-		HeaderUserACR,
-		HeaderUserAuthTime,
-		HeaderUserEmailVerified,
-		HeaderEdgeSignature,
-		HeaderEdgeSignatureEd25519,
-		HeaderEdgeTimestamp,
-		HeaderEdgeNonce,
-		HeaderEdgeSignedPath,
-		HeaderEdgeKeyID,
-	} {
-		if strings.TrimSpace(r.Header.Get(header)) != "" {
+	h := r.Header
+	for _, header := range unsignedIdentityCanonHeaders {
+		if headerTrimmed(h, header) != "" {
 			return true
 		}
 	}
@@ -705,27 +854,40 @@ func hasUnsignedIdentityHeaders(r *http.Request) bool {
 
 // extractIdentity builds an Identity from the edge-injected request headers.
 func extractIdentity(r *http.Request) *identity.Identity {
+	h := r.Header
 	id := &identity.Identity{
-		UserID: strings.TrimSpace(r.Header.Get(HeaderUserID)),
-		OrgID:  strings.TrimSpace(r.Header.Get(HeaderOrgID)),
-		Email:  strings.TrimSpace(r.Header.Get(HeaderUserEmail)),
-		Tier:   strings.TrimSpace(r.Header.Get(HeaderUserTier)),
+		UserID: headerTrimmed(h, canonHeaderUserID),
+		OrgID:  headerTrimmed(h, canonHeaderOrgID),
+		Email:  headerTrimmed(h, canonHeaderUserEmail),
+		Tier:   headerTrimmed(h, canonHeaderUserTier),
 	}
-	if rolesHeader := strings.TrimSpace(r.Header.Get(HeaderUserRoles)); rolesHeader != "" {
-		for _, r := range strings.Split(rolesHeader, ",") {
-			if t := strings.TrimSpace(r); t != "" {
-				id.Roles = append(id.Roles, t)
-			}
-		}
+	if rolesHeader := headerTrimmed(h, canonHeaderUserRoles); rolesHeader != "" {
+		id.Roles = splitCommaTrimmed(rolesHeader)
 	}
 	return id
+}
+
+func splitCommaTrimmed(s string) []string {
+	n := strings.Count(s, ",") + 1
+	out := make([]string, 0, n)
+	for s != "" {
+		var part string
+		part, s, _ = strings.Cut(s, ",")
+		if t := strings.TrimSpace(part); t != "" {
+			out = append(out, t)
+		}
+	}
+	if len(out) == 0 {
+		return nil
+	}
+	return out
 }
 
 // IsEdgeAuthenticated reports whether the request carries a supported
 // Cloudflare Edge Router identity marker. It does not verify the signature and
 // must not be used as an authorization decision.
 func IsEdgeAuthenticated(r *http.Request) bool {
-	return isSupportedEdgeAuthValue(strings.TrimSpace(r.Header.Get(HeaderEdgeAuth)))
+	return isSupportedEdgeAuthValue(headerTrimmed(r.Header, canonHeaderEdgeAuth))
 }
 
 // StepUpClaims are the authentication facts a verified v7 envelope binds:
@@ -739,9 +901,20 @@ type StepUpClaims struct {
 
 type stepUpContextKey struct{}
 
-// authTimePattern is the strict auth_time form shared with the TypeScript
-// verifier: positive decimal Unix seconds, no sign, spaces or leading zero.
-var authTimePattern = regexp.MustCompile(`^[1-9][0-9]{0,15}$`)
+// validAuthTime checks the strict auth_time form shared with the TypeScript
+// verifier: positive decimal Unix seconds (^[1-9][0-9]{0,15}$), no sign,
+// spaces or leading zero.
+func validAuthTime(raw string) bool {
+	if len(raw) == 0 || len(raw) > 16 || raw[0] < '1' || raw[0] > '9' {
+		return false
+	}
+	for i := 1; i < len(raw); i++ {
+		if raw[i] < '0' || raw[i] > '9' {
+			return false
+		}
+	}
+	return true
+}
 
 // StepUpFromContext returns the step-up claims Middleware attached after
 // verifying a v7 envelope. Any other version, an unverified request or a
@@ -763,18 +936,17 @@ func StepUpFromContext(ctx context.Context) (StepUpClaims, bool) {
 // whose envelope already verified. Only v7 and v9 cover them; below v7 they
 // are unsigned and ignored.
 func stepUpClaimsFromVerifiedRequest(r *http.Request) (StepUpClaims, bool) {
-	signature := strings.TrimSpace(r.Header.Get(HeaderEdgeSignature))
+	h := r.Header
+	signature := headerTrimmed(h, canonHeaderEdgeSignature)
 	if !strings.HasPrefix(signature, EdgeSignatureVersionV7+"=") &&
 		!strings.HasPrefix(signature, EdgeSignatureVersionV9+"=") {
 		return StepUpClaims{}, false
 	}
-	claims := StepUpClaims{ACR: strings.TrimSpace(r.Header.Get(HeaderUserACR))}
-	for _, method := range strings.Split(r.Header.Get(HeaderUserAMR), ",") {
-		if method = strings.TrimSpace(method); method != "" {
-			claims.AMR = append(claims.AMR, method)
-		}
+	claims := StepUpClaims{ACR: headerTrimmed(h, canonHeaderUserACR)}
+	if amr := headerGet(h, canonHeaderUserAMR); amr != "" {
+		claims.AMR = splitCommaTrimmed(amr)
 	}
-	if raw := r.Header.Get(HeaderUserAuthTime); authTimePattern.MatchString(raw) {
+	if raw := headerGet(h, canonHeaderUserAuthTime); validAuthTime(raw) {
 		seconds, _ := strconv.ParseInt(raw, 10, 64)
 		claims.AuthTime = time.Unix(seconds, 0).UTC()
 	}
@@ -786,9 +958,10 @@ func stepUpClaimsFromVerifiedRequest(r *http.Request) (StepUpClaims, bool) {
 // signs exactly EmailVerifiedTrue together with a non-empty email; every other
 // version or value fails closed to false.
 func emailVerifiedFromVerifiedRequest(r *http.Request) bool {
-	if !strings.HasPrefix(strings.TrimSpace(r.Header.Get(HeaderEdgeSignature)), EdgeSignatureVersionV9+"=") {
+	h := r.Header
+	if !strings.HasPrefix(headerTrimmed(h, canonHeaderEdgeSignature), EdgeSignatureVersionV9+"=") {
 		return false
 	}
-	return strings.TrimSpace(r.Header.Get(HeaderUserEmailVerified)) == EmailVerifiedTrue &&
-		strings.TrimSpace(r.Header.Get(HeaderUserEmail)) != ""
+	return headerTrimmed(h, canonHeaderUserEmailVerified) == EmailVerifiedTrue &&
+		headerTrimmed(h, canonHeaderUserEmail) != ""
 }

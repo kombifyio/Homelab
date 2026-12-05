@@ -21,7 +21,6 @@
 package appcatalog
 
 import (
-	"regexp"
 	"strings"
 	"sync"
 
@@ -338,22 +337,105 @@ func isDocker(subject Subject) bool {
 	return strings.TrimSpace(subject.Image) != ""
 }
 
-var containerKeyUnsafe = regexp.MustCompile(`[^a-z0-9._-]+`)
-
 // ContainerKey normalizes a container name into a stable application key.
+// Equivalent to lowercasing, collapsing [^a-z0-9._-]+ runs to "-", and
+// trimming leading/trailing "-._".
 func ContainerKey(name string) string {
-	key := strings.ToLower(strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(name), "/")))
-	key = containerKeyUnsafe.ReplaceAllString(key, "-")
-	return strings.Trim(key, "-._")
+	s := strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(name), "/"))
+	if s == "" {
+		return ""
+	}
+	hasNonASCII := false
+	clean := true
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if c >= 0x80 {
+			hasNonASCII = true
+			clean = false
+			break
+		}
+		if !((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '.' || c == '_' || c == '-') {
+			clean = false
+		}
+	}
+	if clean {
+		return strings.Trim(s, "-._")
+	}
+	if hasNonASCII {
+		s = strings.ToLower(s)
+	}
+	var b strings.Builder
+	b.Grow(len(s))
+	inUnsafe := false
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if c >= 'A' && c <= 'Z' {
+			c += 'a' - 'A'
+		}
+		if (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '.' || c == '_' || c == '-' {
+			b.WriteByte(c)
+			inUnsafe = false
+		} else if !inUnsafe {
+			b.WriteByte('-')
+			inUnsafe = true
+		}
+	}
+	return strings.Trim(b.String(), "-._")
 }
+
+// handCatalogIndex holds O(1) lookup maps built once from the static entries
+// slice, preserving exact earlier-entry tie-breaking order.
+type handCatalogIndex struct {
+	byID            map[string]*Entry
+	byImage         map[string]*Entry
+	byExactNameSlug map[string]*Entry
+	byFirstToken    map[string][]handNamePattern
+}
+
+type handNamePattern struct {
+	entryIndex int
+	tokens     []string
+}
+
+var loadHandCatalogIndex = sync.OnceValue(func() *handCatalogIndex {
+	idx := &handCatalogIndex{
+		byID:            make(map[string]*Entry, len(entries)),
+		byImage:         make(map[string]*Entry, len(entries)*2),
+		byExactNameSlug: make(map[string]*Entry, len(entries)*2),
+		byFirstToken:    make(map[string][]handNamePattern, len(entries)*2),
+	}
+	for i := range entries {
+		entry := &entries[i]
+		if _, exists := idx.byID[entry.ID]; !exists {
+			idx.byID[entry.ID] = entry
+		}
+		for _, img := range entry.images {
+			if _, exists := idx.byImage[img]; !exists {
+				idx.byImage[img] = entry
+			}
+		}
+		for _, name := range entry.names {
+			if slug := slugify(name); slug != "" {
+				if _, exists := idx.byExactNameSlug[slug]; !exists {
+					idx.byExactNameSlug[slug] = entry
+				}
+			}
+			if tokens := tokenize(name); len(tokens) > 0 {
+				idx.byFirstToken[tokens[0]] = append(idx.byFirstToken[tokens[0]], handNamePattern{
+					entryIndex: i,
+					tokens:     tokens,
+				})
+			}
+		}
+	}
+	return idx
+})
 
 // Lookup returns a catalog entry by id.
 func Lookup(id string) *Entry {
 	id = strings.ToLower(strings.TrimSpace(id))
-	for i := range entries {
-		if entries[i].ID == id {
-			return copyEntry(&entries[i])
-		}
+	if entry, ok := loadHandCatalogIndex().byID[id]; ok {
+		return copyEntry(entry)
 	}
 	return releasedCatalogEntry(id)
 }
@@ -382,9 +464,10 @@ func Match(subject Subject) *Entry {
 			return withEvidence(entry, EvidenceImage)
 		}
 	}
-	candidates := []string{subject.Name, subject.ComposeService}
-	for _, candidate := range candidates {
-		candidate = strings.TrimSuffix(strings.ToLower(strings.TrimSpace(candidate)), ".service")
+	candidates := [2]string{subject.Name, subject.ComposeService}
+	var tokenized [2][]string
+	for idx, raw := range candidates {
+		candidate := strings.TrimSuffix(strings.ToLower(strings.TrimSpace(raw)), ".service")
 		if candidate == "" {
 			continue
 		}
@@ -394,12 +477,21 @@ func Match(subject Subject) *Entry {
 		if entry := synonymByName(candidate); entry != nil {
 			return withEvidence(entry, EvidenceName)
 		}
-		if entry := bestNameMatch(tokenize(candidate)); entry != nil {
+		tokens := tokenize(candidate)
+		tokenized[idx] = tokens
+		if entry := bestNameMatch(tokens); entry != nil {
 			return withEvidence(entry, EvidenceName)
 		}
 	}
-	for _, candidate := range candidates {
-		if entry := generatedByName(tokenize(strings.TrimSuffix(strings.ToLower(candidate), ".service"))); entry != nil {
+	for idx, raw := range candidates {
+		tokens := tokenized[idx]
+		if len(tokens) == 0 && raw != "" {
+			tokens = tokenize(strings.TrimSuffix(strings.ToLower(raw), ".service"))
+		}
+		if len(tokens) == 0 {
+			continue
+		}
+		if entry := generatedByName(tokens); entry != nil {
 			return withEvidence(entry, EvidenceName)
 		}
 	}
@@ -423,51 +515,59 @@ func withEvidence(entry *Entry, evidence string) *Entry {
 
 func bestImageMatch(repo string) *Entry {
 	repo = strings.TrimPrefix(repo, "library/")
-	var best *Entry
-	bestScore := 0
-	for i := range entries {
-		for _, pattern := range entries[i].images {
-			// The pattern is the whole repository or its suffix after a "/".
-			if repo != pattern && (!strings.HasSuffix(repo, pattern) || len(repo) <= len(pattern) || repo[len(repo)-len(pattern)-1] != '/') {
-				continue
-			}
-			if score := len(pattern); score > bestScore {
-				best, bestScore = &entries[i], score
-			}
-		}
+	if repo == "" {
+		return nil
 	}
-	return copyEntry(best)
+	byImage := loadHandCatalogIndex().byImage
+	// Check repo and every "/"-bounded suffix from longest to shortest;
+	// the first match has the maximum length and byImage preserves earliest
+	// entry order for equal patterns.
+	for candidate := repo; ; {
+		if entry, ok := byImage[candidate]; ok {
+			return copyEntry(entry)
+		}
+		slash := strings.IndexByte(candidate, '/')
+		if slash < 0 {
+			break
+		}
+		candidate = candidate[slash+1:]
+	}
+	return nil
 }
 
-// handNameTokens holds the tokenized name patterns of the hand catalog,
-// aligned with entries: the catalog is fixed at build time, so its patterns
-// are tokenized once instead of on every recognition.
-var handNameTokens = sync.OnceValue(func() [][][]string {
-	tokens := make([][][]string, len(entries))
-	for i := range entries {
-		tokens[i] = make([][]string, len(entries[i].names))
-		for j, pattern := range entries[i].names {
-			tokens[i][j] = tokenize(pattern)
-		}
-	}
-	return tokens
-})
-
 func bestNameMatch(name []string) *Entry {
-	var best *Entry
+	if len(name) == 0 {
+		return nil
+	}
+	byFirst := loadHandCatalogIndex().byFirstToken
+	bestIdx := -1
 	bestScore := 0
-	patterns := handNameTokens()
-	for i := range entries {
-		for _, tokens := range patterns[i] {
-			if !containsTokens(name, tokens) {
+	for pos, tok := range name {
+		// Skip duplicate tokens so each pattern list is scanned once.
+		dup := false
+		for prev := 0; prev < pos; prev++ {
+			if name[prev] == tok {
+				dup = true
+				break
+			}
+		}
+		if dup {
+			continue
+		}
+		patterns := byFirst[tok]
+		for _, p := range patterns {
+			if len(p.tokens) < bestScore || (len(p.tokens) == bestScore && bestIdx >= 0 && p.entryIndex >= bestIdx) {
 				continue
 			}
-			if score := len(tokens); score > bestScore {
-				best, bestScore = &entries[i], score
+			if containsTokens(name[pos:], p.tokens) {
+				bestIdx, bestScore = p.entryIndex, len(p.tokens)
 			}
 		}
 	}
-	return copyEntry(best)
+	if bestIdx < 0 {
+		return nil
+	}
+	return copyEntry(&entries[bestIdx])
 }
 
 func copyEntry(entry *Entry) *Entry {
@@ -475,10 +575,10 @@ func copyEntry(entry *Entry) *Entry {
 		return nil
 	}
 	cloned := *entry
-	if released := releasedCatalogEntry(entry.ID); released != nil {
-		cloned.DisplayName = released.DisplayName
-		cloned.Category = released.Category
-		cloned.BrandDomain = released.BrandDomain
+	if displayName, category, brandDomain, ok := releasedCatalogIdentity(entry.ID); ok {
+		cloned.DisplayName = displayName
+		cloned.Category = category
+		cloned.BrandDomain = brandDomain
 	} else if generated := loadGeneratedTable().apps[entry.ID]; cloned.DisplayName == "" && generated != nil {
 		cloned.DisplayName = firstNonEmpty(generated.Name, cloned.ID)
 		cloned.Category = firstNonEmpty(generated.Category, defaultCategory)

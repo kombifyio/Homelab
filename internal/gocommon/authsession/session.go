@@ -90,6 +90,43 @@ func NewManager(cfg Config) (*Manager, error) {
 	return &Manager{cfg: cfg}, nil
 }
 
+var hs256Parser = jwt.NewParser(jwt.WithValidMethods([]string{"HS256"}))
+
+type issueWireClaims struct {
+	Iss             string `json:"iss"`
+	Aud             string `json:"aud"`
+	Sub             string `json:"sub"`
+	Tid             string `json:"tid"`
+	Iat             int64  `json:"iat"`
+	Exp             int64  `json:"exp"`
+	Org             string `json:"org,omitempty"`
+	Email           string `json:"email,omitempty"`
+	Prv             string `json:"prv,omitempty"`
+	Role            string `json:"role,omitempty"`
+	ReauthPurpose   string `json:"reauth_purpose,omitempty"`
+	ReauthResource  string `json:"reauth_resource,omitempty"`
+	AuthenticatedAt int64  `json:"auth_time,omitempty"`
+}
+
+func (issueWireClaims) GetExpirationTime() (*jwt.NumericDate, error) { return nil, nil }
+func (issueWireClaims) GetIssuedAt() (*jwt.NumericDate, error)       { return nil, nil }
+func (issueWireClaims) GetNotBefore() (*jwt.NumericDate, error)      { return nil, nil }
+func (issueWireClaims) GetIssuer() (string, error)                   { return "", nil }
+func (issueWireClaims) GetSubject() (string, error)                  { return "", nil }
+func (issueWireClaims) GetAudience() (jwt.ClaimStrings, error)       { return nil, nil }
+
+type verifyWireClaims struct {
+	jwt.RegisteredClaims
+	TenantID        string  `json:"tid"`
+	OrgID           string  `json:"org"`
+	Email           string  `json:"email"`
+	Provider        string  `json:"prv"`
+	Role            string  `json:"role"`
+	ReauthPurpose   string  `json:"reauth_purpose"`
+	ReauthResource  string  `json:"reauth_resource"`
+	AuthenticatedAt float64 `json:"auth_time"`
+}
+
 // Issue mints a signed session token from the given claim payload. Subject
 // and TenantID are required.
 func (m *Manager) Issue(c Claims) (string, error) {
@@ -105,32 +142,24 @@ func (m *Manager) Issue(c Claims) (string, error) {
 		return "", fmt.Errorf("%w: incomplete reauthentication binding", ErrInvalidToken)
 	}
 	now := time.Now()
-	mc := jwt.MapClaims{
-		"iss": m.cfg.Issuer,
-		"aud": m.cfg.Audience,
-		"sub": c.Subject,
-		"tid": c.TenantID,
-		"iat": now.Unix(),
-		"exp": now.Add(m.cfg.Lifetime).Unix(),
-	}
-	if c.OrgID != "" {
-		mc["org"] = c.OrgID
-	}
-	if c.Email != "" {
-		mc["email"] = c.Email
-	}
-	if c.Provider != "" {
-		mc["prv"] = c.Provider
-	}
-	if c.Role != "" {
-		mc["role"] = c.Role
+	wc := issueWireClaims{
+		Iss:   m.cfg.Issuer,
+		Aud:   m.cfg.Audience,
+		Sub:   c.Subject,
+		Tid:   c.TenantID,
+		Iat:   now.Unix(),
+		Exp:   now.Add(m.cfg.Lifetime).Unix(),
+		Org:   c.OrgID,
+		Email: c.Email,
+		Prv:   c.Provider,
+		Role:  c.Role,
 	}
 	if c.ReauthPurpose != "" {
-		mc["reauth_purpose"] = c.ReauthPurpose
-		mc["reauth_resource"] = c.ReauthResource
-		mc["auth_time"] = c.AuthenticatedAt
+		wc.ReauthPurpose = c.ReauthPurpose
+		wc.ReauthResource = c.ReauthResource
+		wc.AuthenticatedAt = c.AuthenticatedAt
 	}
-	tok := jwt.NewWithClaims(jwt.SigningMethodHS256, mc)
+	tok := jwt.NewWithClaims(jwt.SigningMethodHS256, wc)
 	return tok.SignedString(m.cfg.Secret)
 }
 
@@ -140,40 +169,35 @@ func (m *Manager) Verify(raw string) (*Claims, error) {
 	if strings.TrimSpace(raw) == "" {
 		return nil, ErrInvalidToken
 	}
-	parser := jwt.NewParser(jwt.WithValidMethods([]string{"HS256"}))
-	parsed, err := parser.ParseWithClaims(raw, jwt.MapClaims{}, func(t *jwt.Token) (interface{}, error) {
+	var wc verifyWireClaims
+	parsed, err := hs256Parser.ParseWithClaims(raw, &wc, func(t *jwt.Token) (interface{}, error) {
 		return m.cfg.Secret, nil
 	})
 	if err != nil || !parsed.Valid {
 		return nil, fmt.Errorf("%w: %v", ErrInvalidToken, err)
 	}
-	mc, ok := parsed.Claims.(jwt.MapClaims)
-	if !ok {
-		return nil, ErrInvalidToken
-	}
-	if iss, _ := mc["iss"].(string); iss != m.cfg.Issuer {
+	if wc.Issuer != m.cfg.Issuer {
 		return nil, fmt.Errorf("%w: issuer mismatch", ErrInvalidToken)
 	}
-	if !audMatches(mc["aud"], m.cfg.Audience) {
+	if !claimStringsMatch(wc.Audience, m.cfg.Audience) {
 		return nil, fmt.Errorf("%w: audience mismatch", ErrInvalidToken)
 	}
-	out := &Claims{}
-	out.Subject, _ = mc["sub"].(string)
-	out.TenantID, _ = mc["tid"].(string)
-	out.OrgID, _ = mc["org"].(string)
-	out.Email, _ = mc["email"].(string)
-	out.Provider, _ = mc["prv"].(string)
-	out.Role, _ = mc["role"].(string)
-	out.ReauthPurpose, _ = mc["reauth_purpose"].(string)
-	out.ReauthResource, _ = mc["reauth_resource"].(string)
-	if v, ok := mc["auth_time"].(float64); ok {
-		out.AuthenticatedAt = int64(v)
+	out := &Claims{
+		Subject:         wc.Subject,
+		TenantID:        wc.TenantID,
+		OrgID:           wc.OrgID,
+		Email:           wc.Email,
+		Provider:        wc.Provider,
+		Role:            wc.Role,
+		ReauthPurpose:   wc.ReauthPurpose,
+		ReauthResource:  wc.ReauthResource,
+		AuthenticatedAt: int64(wc.AuthenticatedAt),
 	}
-	if v, ok := mc["iat"].(float64); ok {
-		out.IssuedAt = int64(v)
+	if wc.IssuedAt != nil {
+		out.IssuedAt = wc.IssuedAt.Unix()
 	}
-	if v, ok := mc["exp"].(float64); ok {
-		out.Expires = int64(v)
+	if wc.ExpiresAt != nil {
+		out.Expires = wc.ExpiresAt.Unix()
 	}
 	if out.Subject == "" || out.TenantID == "" {
 		return nil, fmt.Errorf("%w: missing required claims", ErrInvalidToken)
@@ -189,15 +213,10 @@ func validReauthBinding(purpose, resource string, authenticatedAt int64) bool {
 	return !bound || (purpose != "" && resource != "" && authenticatedAt > 0)
 }
 
-func audMatches(raw interface{}, expected string) bool {
-	switch a := raw.(type) {
-	case string:
-		return a == expected
-	case []interface{}:
-		for _, x := range a {
-			if s, ok := x.(string); ok && s == expected {
-				return true
-			}
+func claimStringsMatch(aud jwt.ClaimStrings, expected string) bool {
+	for _, a := range aud {
+		if a == expected {
+			return true
 		}
 	}
 	return false

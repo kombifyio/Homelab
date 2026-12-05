@@ -7,8 +7,7 @@
  */
 import { caValue, normalizeCaPrivateKey, SSH_CA } from "./ssh-ca.js";
 
-/** Wallet item ids (`itm_` plus 26 base32 characters). */
-export const WALLET_ITEM_ID = /^itm_[a-z2-7]{26}$/;
+export { WALLET_ITEM_ID } from "./item-id.js";
 
 export const EDITOR_ITEM_TYPES = [
   "generic_secret",

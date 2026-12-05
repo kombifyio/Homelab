@@ -8426,7 +8426,7 @@ paths:
         to the authenticated owner's progress in a journey and answers the resolved
         journey, state, step availability and revision. Steps that spend money
         complete only from server facts: a reported completion of such a step is
-        refused with 403 `onboarding_derived_only`. A repeated action is a no-op,
+        refused with 403 `completion.derived_only`. A repeated action is a no-op,
         and a stale `If-Match` revision answers 412.
       x-kombify-cli: { command: "onboarding apply", args: [journey_id] }
       x-kombify-mcp:

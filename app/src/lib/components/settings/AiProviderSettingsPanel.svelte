@@ -24,7 +24,7 @@
   import { theme } from "#lib/stores/theme.js";
   import Button from "#lib/components/ui/Button.svelte";
   import Switch from "#lib/components/ui/Switch.svelte";
-  import { fetchAiUse, type AiUseChoice } from "#lib/ai/ai-use.js";
+  import { fetchAiUse, type AiUseChoice } from "#lib/ai/ai-use-account.js";
   import { listCanonicalServices } from "#lib/api/services.js";
   import {
     addLocalAiRuntime,

@@ -1,13 +1,14 @@
 package middleware
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
 	"net/http"
-	"net/http/httptest"
+	"net/textproto"
 	"os"
 	"strings"
 	"time"
@@ -162,14 +163,16 @@ func EdgeIdentityMiddlewareWithConfig(cfg EdgeIdentityConfig) func(*httpx.Event)
 				writeEdgeVerificationFailure(e, err)
 				return nil
 			}
-			if err := attachEdgeFlags(e, cfg); err != nil {
+			ctx, err := attachEdgeFlagsContext(e.Request.Context(), e.Request, cfg)
+			if err != nil {
 				stripIdentityHeaders(e.Request)
 				writeEdgeDecisionUnverifiable(e, err)
 				return nil
 			}
-			if _, present := commonedgeauth.FlagsFromContext(e.Request.Context()); !present {
-				e.Request = e.Request.WithContext(commonedgeauth.FlagsToContext(e.Request.Context(), commonedgeauth.FlagSet{}))
+			if _, present := commonedgeauth.FlagsFromContext(ctx); !present {
+				ctx = commonedgeauth.FlagsToContext(ctx, commonedgeauth.FlagSet{})
 			}
+			e.Request = e.Request.WithContext(ctx)
 			stripIdentityHeaders(e.Request)
 			return e.Next()
 		}
@@ -187,30 +190,31 @@ func EdgeIdentityMiddlewareWithConfig(cfg EdgeIdentityConfig) func(*httpx.Event)
 				writeEdgeVerificationFailure(e, err)
 				return nil
 			}
+			ctx := e.Request.Context()
 			if stepUpBound {
 				// Only a verified v7 envelope binds amr/acr/auth_time. Any
 				// other version attaches nothing, so step-up checks fail closed.
 				// v7 also binds the principal type, which the step-up requires,
 				// and the attested agent of an agent principal.
-				e.Request = e.Request.WithContext(WithVerifiedStepUp(e.Request.Context(), StepUpClaims{
+				ctx = WithVerifiedStepUp(ctx, StepUpClaims{
 					AMR: stepUp.AMR, ACR: stepUp.ACR, AuthTime: stepUp.AuthTime,
 					PrincipalType: strings.TrimSpace(e.Request.Header.Get(commonedgeauth.HeaderPrincipalType)),
 					AgentID:       strings.TrimSpace(e.Request.Header.Get(commonedgeauth.HeaderAgentID)),
-				}))
+				})
 			}
-			if err := attachSignedEdgeEntitlements(e); err != nil {
+			ctx, err = attachSignedEdgeEntitlementsContext(ctx, e.Request)
+			if err != nil {
 				slog.Warn("edge identity: entitlement envelope invalid", "error", err, "reason_code", edgeEntitlementsUnverifiableCode)
 				writeEdgeTrustFault(e, edgeEntitlementsUnverifiableCode, "invalid edge entitlements")
 				return nil
 			}
-			e.Request = e.Request.WithContext(markEdgeAuthenticatedContext(e.Request.Context()))
+			ctx = markEdgeAuthenticatedContext(ctx)
 			id := identity.FromHeaders(e.Request.Header.Get)
 			// Only a verified v9 envelope signs email_verified together with
 			// the email; every other version leaves it false (fail closed).
 			id.EmailVerified = emailVerified && strings.TrimSpace(id.Email) != ""
 			if id.IsAuthenticated() {
-				ctx := identity.NewContext(e.Request.Context(), id)
-				e.Request = e.Request.WithContext(ctx)
+				ctx = identity.NewContext(ctx, id)
 			}
 			// X-User-Tier (CF) → plan context; fall back to X-User-Plan (Edge).
 			tier := strings.TrimSpace(e.Request.Header.Get("X-User-Tier"))
@@ -218,17 +222,19 @@ func EdgeIdentityMiddlewareWithConfig(cfg EdgeIdentityConfig) func(*httpx.Event)
 				tier = strings.TrimSpace(e.Request.Header.Get("X-User-Plan"))
 			}
 			if tier != "" {
-				ctx := context.WithValue(e.Request.Context(), userPlanContextKey{}, tier)
-				e.Request = e.Request.WithContext(ctx)
+				ctx = context.WithValue(ctx, userPlanContextKey{}, tier)
 			}
-			if err := attachEdgeFlags(e, cfg); err != nil {
+			ctx, err = attachEdgeFlagsContext(ctx, e.Request, cfg)
+			if err != nil {
 				stripIdentityHeaders(e.Request)
 				writeEdgeDecisionUnverifiable(e, err)
 				return nil
 			}
 			// The profile signature binds the identity headers, so it is
 			// verified before they are stripped (data_profile.go).
-			if !attachDataProfile(e, cfg) {
+			var profileOK bool
+			ctx, profileOK = attachDataProfileContext(ctx, e, cfg)
+			if !profileOK {
 				stripIdentityHeaders(e.Request)
 				return nil
 			}
@@ -236,11 +242,12 @@ func EdgeIdentityMiddlewareWithConfig(cfg EdgeIdentityConfig) func(*httpx.Event)
 			// database must verify it before use; it grants no HTTP identity,
 			// tenant selection or authorization here.
 			if id.IsAuthenticated() {
-				tenantdb.ContextTokenMiddleware(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
-					e.Request = r
-				})).ServeHTTP(e.Response, e.Request)
+				if token := strings.TrimSpace(e.Request.Header.Get(tenantdb.ContextTokenHeader)); token != "" && len(token) <= maxDBContextTokenLen {
+					ctx = tenantdb.NewContextWithToken(ctx, token)
+				}
 			}
-			e.Request = e.Request.WithContext(context.WithValue(e.Request.Context(), verifiedEdgeEnvelopeKey{}, envelope))
+			ctx = context.WithValue(ctx, verifiedEdgeEnvelopeKey{}, envelope)
+			e.Request = e.Request.WithContext(ctx)
 			stripIdentityHeaders(e.Request)
 			return e.Next()
 		}
@@ -281,34 +288,41 @@ func stripIdentityHeaders(r *http.Request) {
 	r.Header.Del(commonedgeauth.HeaderFlagsKeyID)
 }
 
-// attachSignedEdgeEntitlements copies only entitlements cryptographically
+// maxDBContextTokenLen matches tenantdb's wire bound for X-Kombify-DB-Context.
+const maxDBContextTokenLen = 4096
+
+// attachSignedEdgeEntitlementsContext copies only entitlements cryptographically
 // bound to a verified v2, v7 or v9 (both v2 supersets) Edge envelope into an immutable
 // request-context set. V1 requests deliberately receive no
 // authorization grants.
-func attachSignedEdgeEntitlements(e *httpx.Event) error {
-	if e == nil || e.Request == nil {
-		return nil
+func attachSignedEdgeEntitlementsContext(ctx context.Context, r *http.Request) (context.Context, error) {
+	if r == nil {
+		return ctx, nil
 	}
-	signature := strings.TrimSpace(e.Request.Header.Get(headerEdgeSignature))
+	signature := strings.TrimSpace(r.Header.Get(headerEdgeSignature))
 	if !strings.HasPrefix(signature, "v2=") &&
 		!strings.HasPrefix(signature, commonedgeauth.EdgeSignatureVersionV7+"=") &&
 		!strings.HasPrefix(signature, commonedgeauth.EdgeSignatureVersionV9+"=") {
-		return nil
+		return ctx, nil
 	}
-	raw := strings.TrimSpace(e.Request.Header.Get(commonedgeauth.HeaderEntitlements))
+	raw := strings.TrimSpace(r.Header.Get(commonedgeauth.HeaderEntitlements))
 	if raw == "" {
-		return nil
+		return ctx, nil
 	}
-	entitlements := make([]string, 0)
-	for _, entitlement := range strings.Split(raw, ",") {
+	entitlements := make([]string, 0, strings.Count(raw, ",")+1)
+	for rest := raw; ; {
+		entitlement, after, hasComma := strings.Cut(rest, ",")
 		entitlement = strings.TrimSpace(entitlement)
 		if !validEdgeEntitlement(entitlement) {
-			return fmt.Errorf("edge_entitlement_invalid")
+			return ctx, fmt.Errorf("edge_entitlement_invalid")
 		}
 		entitlements = append(entitlements, entitlement)
+		if !hasComma {
+			break
+		}
+		rest = after
 	}
-	e.Request = e.Request.WithContext(WithSignedEntitlements(e.Request.Context(), entitlements...))
-	return nil
+	return WithSignedEntitlements(ctx, entitlements...), nil
 }
 
 func validEdgeEntitlement(value string) bool {
@@ -321,17 +335,18 @@ func validEdgeEntitlement(value string) bool {
 	if value == "" || len(value) > 128 {
 		return false
 	}
-	for _, char := range value {
-		if (char < 'a' || char > 'z') && (char < 'A' || char > 'Z') && (char < '0' || char > '9') && !strings.ContainsRune("._:-", char) {
+	for i := 0; i < len(value); i++ {
+		c := value[i]
+		if (c < 'a' || c > 'z') && (c < 'A' || c > 'Z') && (c < '0' || c > '9') && c != '.' && c != '_' && c != ':' && c != '-' {
 			return false
 		}
 	}
 	return true
 }
 
-func attachEdgeFlags(e *httpx.Event, cfg EdgeIdentityConfig) error {
-	if e == nil || e.Request == nil {
-		return fmt.Errorf("edge flag request is missing")
+func attachEdgeFlagsContext(ctx context.Context, r *http.Request, cfg EdgeIdentityConfig) (context.Context, error) {
+	if r == nil {
+		return ctx, fmt.Errorf("edge flag request is missing")
 	}
 	// A flag envelope authorizes features, not the request (kombify-Gateway
 	// docs/API_REFERENCE.md "Signed flag envelope", platform-42ocp6.18). A hop
@@ -340,13 +355,12 @@ func attachEdgeFlags(e *httpx.Event, cfg EdgeIdentityConfig) error {
 	// or job authority is granted, whatever the edition's offline default. A
 	// partial, forged, expired or misbound envelope, or one in the wrong form
 	// for the identity, still refuses the request below.
-	if !hasAnyEdgeFlagHeader(e.Request) {
-		e.Request = e.Request.WithContext(commonedgeauth.FlagsToContext(e.Request.Context(), commonedgeauth.FlagSet{}))
-		return nil
+	if !hasAnyEdgeFlagHeader(r) {
+		return commonedgeauth.FlagsToContext(ctx, commonedgeauth.FlagSet{}), nil
 	}
 	keys := edgeFlagVerificationConfig(cfg)
-	if strings.TrimSpace(e.Request.Header.Get(headerEdgeService)) == homelabDecisionAudience && edgeIdentityHasSubjectAndTenant(e.Request) {
-		flags, err := commonedgeauth.VerifyDecisionHeadersWithKeys(e.Request, commonedgeauth.DecisionVerifyConfig{
+	if strings.TrimSpace(r.Header.Get(headerEdgeService)) == homelabDecisionAudience && edgeIdentityHasSubjectAndTenant(r) {
+		flags, err := commonedgeauth.VerifyDecisionHeadersWithKeys(r, commonedgeauth.DecisionVerifyConfig{
 			PrimarySecret:        keys.PrimarySecret,
 			NextSecret:           keys.NextSecret,
 			PrimaryKeyID:         keys.PrimaryKeyID,
@@ -354,20 +368,12 @@ func attachEdgeFlags(e *httpx.Event, cfg EdgeIdentityConfig) error {
 			ExpectedAudience:     homelabDecisionAudience,
 			ExpectedPublicPrefix: homelabDecisionPublicPrefix,
 			SignatureWindow:      cfg.EdgeSignatureWindow,
-			IdentityConfig: commonedgeauth.Config{
-				EdgeAuthSecret:     firstNonEmpty(cfg.EdgeAuthSecret, os.Getenv("EDGE_AUTH_SECRET")),
-				EdgeAuthNextSecret: firstNonEmpty(cfg.EdgeAuthNextSecret, os.Getenv("EDGE_AUTH_SECRET_NEXT")),
-				EdgeAuthKeyID:      firstNonEmpty(cfg.EdgeAuthKeyID, os.Getenv("EDGE_AUTH_KEY_ID"), defaultEdgeKeyID),
-				EdgeAuthNextKeyID:  firstNonEmpty(cfg.EdgeAuthNextKeyID, os.Getenv("EDGE_AUTH_KEY_ID_NEXT"), defaultEdgeNextKeyID),
-				SignatureWindow:    cfg.EdgeSignatureWindow,
-				ExpectedServices:   edgeExpectedServices,
-			},
+			IdentityConfig:       edgeIdentityCommonConfig(cfg, false),
 		})
 		if err != nil {
-			return describeEdgeFlagsError(e.Request, keys, err)
+			return ctx, describeEdgeFlagsError(r, keys, err)
 		}
-		e.Request = e.Request.WithContext(commonedgeauth.FlagsToContext(e.Request.Context(), flags))
-		return nil
+		return commonedgeauth.FlagsToContext(ctx, flags), nil
 	}
 
 	// Other services sharing the Homelab origin, and a homelab hop whose
@@ -376,12 +382,40 @@ func attachEdgeFlags(e *httpx.Event, cfg EdgeIdentityConfig) error {
 	// sign one there (kombify-Gateway docs/API_REFERENCE.md "Signed flag
 	// envelope"). Those flags have no VerifiedDecisionBinding and therefore
 	// cannot become cost-bearing commercial authority or job authority.
-	flags, err := commonedgeauth.VerifyFlagHeadersWithKeys(e.Request, keys)
+	flags, err := commonedgeauth.VerifyFlagHeadersWithKeys(r, keys)
 	if err != nil {
-		return describeEdgeFlagsError(e.Request, keys, err)
+		return ctx, describeEdgeFlagsError(r, keys, err)
 	}
-	e.Request = e.Request.WithContext(commonedgeauth.FlagsToContext(e.Request.Context(), flags))
-	return nil
+	return commonedgeauth.FlagsToContext(ctx, flags), nil
+}
+
+// edgeIdentityCommonConfig resolves the shared go-common edgeauth.Config
+// lazily so os.Getenv is never called when cfg already supplies the value.
+func edgeIdentityCommonConfig(cfg EdgeIdentityConfig, withMiddleware bool) commonedgeauth.Config {
+	out := commonedgeauth.Config{
+		EdgeAuthSecret:     resolveEnvDefault(cfg.EdgeAuthSecret, "EDGE_AUTH_SECRET", ""),
+		EdgeAuthNextSecret: resolveEnvDefault(cfg.EdgeAuthNextSecret, "EDGE_AUTH_SECRET_NEXT", ""),
+		EdgeAuthKeyID:      resolveEnvDefault(cfg.EdgeAuthKeyID, "EDGE_AUTH_KEY_ID", defaultEdgeKeyID),
+		EdgeAuthNextKeyID:  resolveEnvDefault(cfg.EdgeAuthNextKeyID, "EDGE_AUTH_KEY_ID_NEXT", defaultEdgeNextKeyID),
+		SignatureWindow:    cfg.EdgeSignatureWindow,
+		ExpectedServices:   edgeExpectedServices,
+	}
+	if withMiddleware {
+		out.Enabled = true
+		out.RequireEdgeAuth = true
+		out.ReplayGuard = edgeReplayGuard
+	}
+	return out
+}
+
+func resolveEnvDefault(configured, envKey, fallback string) string {
+	if strings.TrimSpace(configured) != "" {
+		return configured
+	}
+	if v := os.Getenv(envKey); strings.TrimSpace(v) != "" {
+		return v
+	}
+	return fallback
 }
 
 // edgeIdentityHasSubjectAndTenant reads the identity headers the verified
@@ -398,18 +432,18 @@ func edgeIdentityHasSubjectAndTenant(r *http.Request) bool {
 // dedicated primary is configured, absent budget NEXT stays disabled.
 func edgeFlagVerificationConfig(cfg EdgeIdentityConfig) commonedgeauth.FlagVerifyConfig {
 	keys := commonedgeauth.FlagVerifyConfig{
-		PrimarySecret:   firstNonEmpty(cfg.EdgeFlagsSecret, os.Getenv("EDGE_FLAGS_SECRET")),
-		NextSecret:      firstNonEmpty(cfg.EdgeFlagsNextSecret, os.Getenv("EDGE_FLAGS_SECRET_NEXT")),
-		PrimaryKeyID:    firstNonEmpty(cfg.EdgeFlagsKeyID, os.Getenv("EDGE_FLAGS_KEY_ID"), defaultEdgeKeyID),
-		NextKeyID:       firstNonEmpty(cfg.EdgeFlagsNextKeyID, os.Getenv("EDGE_FLAGS_KEY_ID_NEXT"), defaultEdgeNextKeyID),
+		PrimarySecret:   resolveEnvDefault(cfg.EdgeFlagsSecret, "EDGE_FLAGS_SECRET", ""),
+		NextSecret:      resolveEnvDefault(cfg.EdgeFlagsNextSecret, "EDGE_FLAGS_SECRET_NEXT", ""),
+		PrimaryKeyID:    resolveEnvDefault(cfg.EdgeFlagsKeyID, "EDGE_FLAGS_KEY_ID", defaultEdgeKeyID),
+		NextKeyID:       resolveEnvDefault(cfg.EdgeFlagsNextKeyID, "EDGE_FLAGS_KEY_ID_NEXT", defaultEdgeNextKeyID),
 		SignatureWindow: cfg.EdgeSignatureWindow,
 	}
 	if keys.PrimarySecret == "" {
-		keys.PrimarySecret = firstNonEmpty(cfg.EdgeAuthSecret, os.Getenv("EDGE_AUTH_SECRET"))
-		keys.PrimaryKeyID = firstNonEmpty(cfg.EdgeAuthKeyID, os.Getenv("EDGE_AUTH_KEY_ID"), defaultEdgeKeyID)
+		keys.PrimarySecret = resolveEnvDefault(cfg.EdgeAuthSecret, "EDGE_AUTH_SECRET", "")
+		keys.PrimaryKeyID = resolveEnvDefault(cfg.EdgeAuthKeyID, "EDGE_AUTH_KEY_ID", defaultEdgeKeyID)
 		if keys.NextSecret == "" {
-			keys.NextSecret = firstNonEmpty(cfg.EdgeAuthNextSecret, os.Getenv("EDGE_AUTH_SECRET_NEXT"))
-			keys.NextKeyID = firstNonEmpty(cfg.EdgeAuthNextKeyID, os.Getenv("EDGE_AUTH_KEY_ID_NEXT"), defaultEdgeNextKeyID)
+			keys.NextSecret = resolveEnvDefault(cfg.EdgeAuthNextSecret, "EDGE_AUTH_SECRET_NEXT", "")
+			keys.NextKeyID = resolveEnvDefault(cfg.EdgeAuthNextKeyID, "EDGE_AUTH_KEY_ID_NEXT", defaultEdgeNextKeyID)
 		}
 	}
 	return keys
@@ -419,18 +453,11 @@ func edgeFlagVerificationConfig(cfg EdgeIdentityConfig) commonedgeauth.FlagVerif
 // Only a request with none of them is "missing"; any part alone is a partial
 // envelope and fails verification.
 func hasAnyEdgeFlagHeader(r *http.Request) bool {
-	for _, header := range []string{
-		commonedgeauth.HeaderFlags,
-		commonedgeauth.HeaderBudgets,
-		commonedgeauth.HeaderFlagsSignature,
-		commonedgeauth.HeaderFlagsTimestamp,
-		commonedgeauth.HeaderFlagsKeyID,
-	} {
-		if strings.TrimSpace(r.Header.Get(header)) != "" {
-			return true
-		}
-	}
-	return false
+	return strings.TrimSpace(r.Header.Get(commonedgeauth.HeaderFlags)) != "" ||
+		strings.TrimSpace(r.Header.Get(commonedgeauth.HeaderBudgets)) != "" ||
+		strings.TrimSpace(r.Header.Get(commonedgeauth.HeaderFlagsSignature)) != "" ||
+		strings.TrimSpace(r.Header.Get(commonedgeauth.HeaderFlagsTimestamp)) != "" ||
+		strings.TrimSpace(r.Header.Get(commonedgeauth.HeaderFlagsKeyID)) != ""
 }
 
 // edgeExpectedServices lists the X-Kombify-Edge-Service values the Gateway
@@ -448,6 +475,45 @@ var edgeExpectedServices = []string{
 // not carry it.
 var edgeReplayGuard = commonedgeauth.NewMemoryReplayGuard(10*time.Minute, 0)
 
+// Canonical header keys that go-common edgeauth.Middleware may delete on
+// sub-v9/sub-v7 envelopes. Saving and restoring just these 4 keys avoids a
+// full http.Request.Clone (which deep-copies the URL and every header slice).
+var (
+	canonHeaderUserEmailVerified = textproto.CanonicalMIMEHeaderKey(commonedgeauth.HeaderUserEmailVerified)
+	canonHeaderUserAMR           = textproto.CanonicalMIMEHeaderKey(HeaderUserAMR)
+	canonHeaderUserACR           = textproto.CanonicalMIMEHeaderKey(HeaderUserACR)
+	canonHeaderUserAuthTime      = textproto.CanonicalMIMEHeaderKey(HeaderUserAuthTime)
+)
+
+// edgeVerifyResponseWriter captures rejection status/headers/body from
+// commonedgeauth.Middleware without allocating a header map or bytes.Buffer on
+// the common accepted path.
+type edgeVerifyResponseWriter struct {
+	header http.Header
+	code   int
+	body   bytes.Buffer
+}
+
+func (w *edgeVerifyResponseWriter) Header() http.Header {
+	if w.header == nil {
+		w.header = make(http.Header, 4)
+	}
+	return w.header
+}
+
+func (w *edgeVerifyResponseWriter) WriteHeader(code int) {
+	if w.code == 0 {
+		w.code = code
+	}
+}
+
+func (w *edgeVerifyResponseWriter) Write(p []byte) (int, error) {
+	if w.code == 0 {
+		w.code = http.StatusOK
+	}
+	return w.body.Write(p)
+}
+
 // verifyEdgeSignature delegates HMAC envelope verification to the shared
 // go-common edgeauth verifier, which accepts v1, v2, v7 and v9 signatures. The
 // v2 payload additionally binds X-Kombify-Entitlements + X-Kombify-Knowledge-Tier
@@ -463,31 +529,48 @@ var edgeReplayGuard = commonedgeauth.NewMemoryReplayGuard(10*time.Minute, 0)
 // and supported, so RequireEdgeAuth is set; go-common performs the version
 // negotiation, timestamp-window, signed-path and dual-key-rotation checks.
 func verifyEdgeSignature(r *http.Request, cfg EdgeIdentityConfig) (stepUp commonedgeauth.StepUpClaims, bound bool, emailVerified bool, err error) {
-	commonCfg := commonedgeauth.Config{
-		Enabled:            true,
-		RequireEdgeAuth:    true,
-		EdgeAuthSecret:     firstNonEmpty(cfg.EdgeAuthSecret, os.Getenv("EDGE_AUTH_SECRET")),
-		EdgeAuthNextSecret: firstNonEmpty(cfg.EdgeAuthNextSecret, os.Getenv("EDGE_AUTH_SECRET_NEXT")),
-		EdgeAuthKeyID:      firstNonEmpty(cfg.EdgeAuthKeyID, os.Getenv("EDGE_AUTH_KEY_ID"), defaultEdgeKeyID),
-		EdgeAuthNextKeyID:  firstNonEmpty(cfg.EdgeAuthNextKeyID, os.Getenv("EDGE_AUTH_KEY_ID_NEXT"), defaultEdgeNextKeyID),
-		SignatureWindow:    cfg.EdgeSignatureWindow,
-		ExpectedServices:   edgeExpectedServices,
-		ReplayGuard:        edgeReplayGuard,
-	}
+	commonCfg := edgeIdentityCommonConfig(cfg, true)
+
+	// commonedgeauth.Middleware may delete these four header keys on older
+	// envelope versions; preserve them so downstream decision/profile checks
+	// see the exact incoming headers without deep-cloning http.Request.
+	savedEmailVerified, hasEmailVerified := r.Header[canonHeaderUserEmailVerified]
+	savedAMR, hasAMR := r.Header[canonHeaderUserAMR]
+	savedACR, hasACR := r.Header[canonHeaderUserACR]
+	savedAuthTime, hasAuthTime := r.Header[canonHeaderUserAuthTime]
+	defer func() {
+		if hasEmailVerified {
+			r.Header[canonHeaderUserEmailVerified] = savedEmailVerified
+		}
+		if hasAMR {
+			r.Header[canonHeaderUserAMR] = savedAMR
+		}
+		if hasACR {
+			r.Header[canonHeaderUserACR] = savedACR
+		}
+		if hasAuthTime {
+			r.Header[canonHeaderUserAuthTime] = savedAuthTime
+		}
+	}()
 
 	verified := false
-	recorder := httptest.NewRecorder()
+	var capture edgeVerifyResponseWriter
+	reqCopy := *r
 	commonedgeauth.Middleware(commonCfg)(http.HandlerFunc(func(_ http.ResponseWriter, accepted *http.Request) {
 		verified = true
 		stepUp, bound = commonedgeauth.StepUpFromContext(accepted.Context())
 		if id := identity.FromContext(accepted.Context()); id != nil {
 			emailVerified = id.EmailVerified
 		}
-	})).ServeHTTP(recorder, r.Clone(r.Context()))
+	})).ServeHTTP(&capture, &reqCopy)
 	if !verified {
+		var errCode string
+		if capture.header != nil {
+			errCode = capture.header.Get(commonedgeauth.HeaderErrorCode)
+		}
 		return commonedgeauth.StepUpClaims{}, false, false, &edgeSignatureRejection{
-			status: recorder.Code, reason: edgeRejectionReason(recorder.Body.Bytes()),
-			hopFault: recorder.Code == http.StatusServiceUnavailable && recorder.Header().Get(commonedgeauth.HeaderErrorCode) == commonedgeauth.ErrorCodeEdgeHopUnverifiable,
+			status: capture.code, reason: edgeRejectionReason(capture.body.Bytes()),
+			hopFault: capture.code == http.StatusServiceUnavailable && errCode == commonedgeauth.ErrorCodeEdgeHopUnverifiable,
 		}
 	}
 	return stepUp, bound, emailVerified, nil
@@ -516,15 +599,6 @@ func isSupportedEdgeAuthValue(value string) bool {
 	normalized := strings.TrimSpace(value)
 	return strings.EqualFold(normalized, edgeAuthValueJWT) ||
 		strings.EqualFold(normalized, edgeAuthValueAPIKey)
-}
-
-func firstNonEmpty(values ...string) string {
-	for _, value := range values {
-		if strings.TrimSpace(value) != "" {
-			return value
-		}
-	}
-	return ""
 }
 
 // The shared identity verifier exposes failures through HTTP, while flag and

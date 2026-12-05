@@ -30,15 +30,17 @@ func (s *otlpLogsService) Export(ctx context.Context, req *collectorlogspb.Expor
 	if err != nil {
 		return nil, err
 	}
-	for _, entry := range otlpLogsToRuntimeLogs(req) {
-		entry.AgentID, entry.TenantID = agentID, tenantID
+	entries := otlpLogsToRuntimeLogs(req)
+	for i := range entries {
+		entries[i].AgentID, entries[i].TenantID = agentID, tenantID
 		// Identity comes from the enrolled peer. Remove aliases as well so
 		// normalization cannot restore exporter-chosen identities in standalone mode.
-		for _, key := range []string{"agent_id", "agent.id", "tenant_id", "tenant.id"} {
-			delete(entry.Fields, key)
-		}
-		s.server.appendRuntimeLog(entry)
+		delete(entries[i].Fields, "agent_id")
+		delete(entries[i].Fields, "agent.id")
+		delete(entries[i].Fields, "tenant_id")
+		delete(entries[i].Fields, "tenant.id")
 	}
+	s.server.appendRuntimeLogBatch(entries)
 	return &collectorlogspb.ExportLogsServiceResponse{}, nil
 }
 
@@ -46,32 +48,54 @@ func otlpLogsToRuntimeLogs(req *collectorlogspb.ExportLogsServiceRequest) []Agen
 	if req == nil {
 		return nil
 	}
-	entries := make([]AgentLogEntry, 0)
+	total := 0
+	for _, resourceLogs := range req.GetResourceLogs() {
+		for _, scopeLogs := range resourceLogs.GetScopeLogs() {
+			total += len(scopeLogs.GetLogRecords())
+		}
+	}
+	entries := make([]AgentLogEntry, 0, total)
 	now := time.Now().UTC()
 	for _, resourceLogs := range req.GetResourceLogs() {
 		resourceFields := otlpKeyValuesToFields(resourceLogs.GetResource().GetAttributes())
 		for _, scopeLogs := range resourceLogs.GetScopeLogs() {
-			scopeFields := cloneRuntimeLogFields(resourceFields)
-			if scope := scopeLogs.GetScope(); scope != nil {
+			scope := scopeLogs.GetScope()
+			var scopeAttrs []*commonpb.KeyValue
+			hasScopeMeta := false
+			if scope != nil {
+				scopeAttrs = scope.GetAttributes()
+				hasScopeMeta = scope.GetName() != "" || scope.GetVersion() != "" || len(scopeAttrs) > 0
+			}
+			scopeFields := resourceFields
+			if hasScopeMeta {
+				scopeFields = cloneRuntimeLogFieldsWithExtra(resourceFields, 2+len(scopeAttrs))
 				if scope.GetName() != "" {
 					scopeFields["otel.scope.name"] = scope.GetName()
 				}
 				if scope.GetVersion() != "" {
 					scopeFields["otel.scope.version"] = scope.GetVersion()
 				}
-				mergeRuntimeLogFields(scopeFields, otlpKeyValuesToFields(scope.GetAttributes()))
+				mergeOTLPKeyValues(scopeFields, scopeAttrs)
 			}
 			for _, record := range scopeLogs.GetLogRecords() {
-				fields := cloneRuntimeLogFields(scopeFields)
-				mergeRuntimeLogFields(fields, otlpKeyValuesToFields(record.GetAttributes()))
+				recAttrs := record.GetAttributes()
+				fields := cloneRuntimeLogFieldsWithExtra(scopeFields, len(recAttrs))
+				mergeOTLPKeyValues(fields, recAttrs)
+				var traceID, spanID string
+				if raw := record.GetTraceId(); len(raw) > 0 {
+					traceID = hex.EncodeToString(raw)
+				}
+				if raw := record.GetSpanId(); len(raw) > 0 {
+					spanID = hex.EncodeToString(raw)
+				}
 				entries = append(entries, AgentLogEntry{
 					Timestamp:   otlpLogTimestamp(record, now),
 					IngestedAt:  now,
 					Source:      "otlp-logs",
 					Level:       otlpLogSeverity(record),
 					Message:     strings.TrimSpace(otlpAnyValueString(record.GetBody())),
-					TraceID:     hex.EncodeToString(record.GetTraceId()),
-					SpanID:      hex.EncodeToString(record.GetSpanId()),
+					TraceID:     traceID,
+					SpanID:      spanID,
 					Fields:      fields,
 					ServiceName: firstRuntimeLogValue(fields["service.name"], fields["service_name"]),
 					AgentID:     firstRuntimeLogValue(fields["agent_id"], fields["agent.id"]),
@@ -87,6 +111,14 @@ func otlpKeyValuesToFields(attrs []*commonpb.KeyValue) map[string]string {
 		return nil
 	}
 	fields := make(map[string]string, len(attrs))
+	mergeOTLPKeyValues(fields, attrs)
+	if len(fields) == 0 {
+		return nil
+	}
+	return fields
+}
+
+func mergeOTLPKeyValues(dst map[string]string, attrs []*commonpb.KeyValue) {
 	for _, attr := range attrs {
 		if attr == nil {
 			continue
@@ -96,32 +128,20 @@ func otlpKeyValuesToFields(attrs []*commonpb.KeyValue) map[string]string {
 		if key == "" || value == "" {
 			continue
 		}
-		fields[key] = value
+		dst[key] = value
 	}
-	if len(fields) == 0 {
-		return nil
-	}
-	return fields
 }
 
-func cloneRuntimeLogFields(fields map[string]string) map[string]string {
-	if len(fields) == 0 {
+func cloneRuntimeLogFieldsWithExtra(fields map[string]string, extra int) map[string]string {
+	size := len(fields) + extra
+	if size == 0 {
 		return map[string]string{}
 	}
-	out := make(map[string]string, len(fields))
+	out := make(map[string]string, size)
 	for key, value := range fields {
 		out[key] = value
 	}
 	return out
-}
-
-func mergeRuntimeLogFields(dst, src map[string]string) {
-	if dst == nil || len(src) == 0 {
-		return
-	}
-	for key, value := range src {
-		dst[key] = value
-	}
 }
 
 func otlpLogTimestamp(record *logspb.LogRecord, fallback time.Time) time.Time {

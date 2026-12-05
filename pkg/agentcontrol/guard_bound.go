@@ -235,6 +235,7 @@ func (h *Hub) pollBoundOnce(ctx context.Context, opts PollOptions, bound bool) (
 	}
 	_ = rows.Close()
 
+	fencedChecked, fenced := false, false
 	for _, c := range candidates {
 		command := &agentpb.StackKitCommand{}
 		if err := protojson.Unmarshal(c.payload, command); err != nil {
@@ -290,14 +291,19 @@ func (h *Hub) pollBoundOnce(ctx context.Context, opts PollOptions, bound bool) (
 			}
 		}
 		if mutating {
-			var fenced bool
-			if err := tx.QueryRowContext(ctx, `
-				SELECT EXISTS (
-					SELECT 1 FROM typed_agent_commands
-					WHERE tenant_id = $1 AND agent_id = $2 AND command_family = 'stackkit' AND mutating
-					  AND command_id <> $3 AND state IN ('dispatched', 'outcome_unknown'))
-			`, opts.TenantID, opts.AgentID, c.id).Scan(&fenced); err != nil {
-				return nil, false, err
+			if !fencedChecked {
+				// All candidates have state = 'queued' and this transaction holds the
+				// per-worker advisory lock, so whether an earlier mutating command is
+				// still unsettled is invariant across the candidate loop.
+				if err := tx.QueryRowContext(ctx, `
+					SELECT EXISTS (
+						SELECT 1 FROM typed_agent_commands
+						WHERE tenant_id = $1 AND agent_id = $2 AND command_family = 'stackkit' AND mutating
+						  AND state IN ('dispatched', 'outcome_unknown'))
+				`, opts.TenantID, opts.AgentID).Scan(&fenced); err != nil {
+					return nil, false, err
+				}
+				fencedChecked = true
 			}
 			if fenced {
 				// An earlier mutating command on this worker has no settled

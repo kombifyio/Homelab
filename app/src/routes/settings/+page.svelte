@@ -19,8 +19,6 @@
     stackIdentityLabelFor,
   } from "#lib/components/open-core/index.js";
   import { NotificationPreferences } from "#lib/components/open-core/index.js";
-  import CompanionSettingsPanel from "#lib/components/settings/CompanionSettingsPanel.svelte";
-  import AiProviderSettingsPanel from "#lib/components/settings/AiProviderSettingsPanel.svelte";
   import FailureTelemetrySettingsRow from "#lib/components/settings/FailureTelemetrySettingsRow.svelte";
   import { hasLocalAiBridge } from "#lib/client/local-ai-bridge.js";
   import { features } from "#lib/stores/features.js";
@@ -40,7 +38,6 @@
   } from "#lib/api/stacks.js";
   import { authStore } from "#lib/stores/auth.svelte.js";
   import { requestIntroductionStart } from "#lib/onboarding/introduction.js";
-  import SetupReplayDialog from "#lib/components/onboarding/SetupReplayDialog.svelte";
   import { theme, type Theme } from "#lib/stores/theme.js";
   import {
     dashboardPreset,
@@ -75,9 +72,8 @@
   import ErrorCallout from "#lib/components/ui/ErrorCallout.svelte";
   import Modal from "#lib/components/Modal.svelte";
   import Switch from "#lib/components/ui/Switch.svelte";
-  import HomelabSettingsPanel from "#lib/components/settings/HomelabSettingsPanel.svelte";
   import McpAgentsSection from "#lib/components/settings/McpAgentsSection.svelte";
-  import StackImportExportModal from "#lib/components/StackImportExportModal.svelte";
+  import LazyView from "#lib/components/ui/LazyView.svelte";
   import { toast } from "#lib/stores/toast.js";
   import {
     shortcutsStore,
@@ -88,6 +84,20 @@
     saveStackIdentityToBackend,
     type StackIdentity,
   } from "#lib/stores/stackIdentity.js";
+
+  // Secondary tabs and the two dialogs are chunks of their own, fetched when
+  // first shown (LazyView), so the Account tab every visit opens on does not
+  // carry the wizard, the stack transfer or the AI-provider code.
+  const loadCompanionSettings = () =>
+    import("#lib/components/settings/CompanionSettingsPanel.svelte");
+  const loadAiProviderSettings = () =>
+    import("#lib/components/settings/AiProviderSettingsPanel.svelte");
+  const loadHomelabSettings = () =>
+    import("#lib/components/settings/HomelabSettingsPanel.svelte");
+  const loadSetupReplayDialog = () =>
+    import("#lib/components/onboarding/SetupReplayDialog.svelte");
+  const loadStackTransferModal = () =>
+    import("#lib/components/StackImportExportModal.svelte");
 
   // The Companion tab exists only in the Windows client while it can show the desktop Companion:
   // its native side answers the Companion bridge. A browser and the hosted web app never get it.
@@ -427,9 +437,14 @@
 </script>
 
 {#if replaySetup}
-  <SetupReplayDialog
-    onContinue={continueSetupReplay}
-    onDismiss={() => (replaySetup = false)}
+  <LazyView
+    quiet
+    load={loadSetupReplayDialog}
+    props={{
+      onContinue: continueSetupReplay,
+      onDismiss: () => (replaySetup = false),
+    }}
+    onAbort={() => (replaySetup = false)}
   />
 {/if}
 
@@ -608,7 +623,7 @@
 
       {:else if activeTab === "companion"}
     {#if companionTab}
-      <CompanionSettingsPanel />
+      <LazyView load={loadCompanionSettings} />
     {/if}
 
       {:else if activeTab === "notifications"}
@@ -622,10 +637,10 @@
     </section>
 
       {:else if activeTab === "ai-providers"}
-    <AiProviderSettingsPanel />
+    <LazyView load={loadAiProviderSettings} />
       {:else if activeTab === "homelab"}
     <SettingsSection id="homelab-settings" title={tr("wizard.settings.title")}>
-      <HomelabSettingsPanel />
+      <LazyView load={loadHomelabSettings} />
     </SettingsSection>
 
     <McpAgentsSection />
@@ -704,16 +719,21 @@
 </div>
 
 {#if transfer}
-  <StackImportExportModal
-    mode={transfer.mode}
-    kitDeploymentId={transfer.deploymentId}
-    onClose={() => (transfer = null)}
-    onSuccess={(result) => {
-      transfer = null;
-      goto(
-        `/stacks/creating?job_id=${encodeURIComponent(result.jobId)}&stack_id=${encodeURIComponent(result.kitDeploymentId)}`,
-      );
+  <LazyView
+    quiet
+    load={loadStackTransferModal}
+    props={{
+      mode: transfer.mode,
+      kitDeploymentId: transfer.deploymentId,
+      onClose: () => (transfer = null),
+      onSuccess: (result: { jobId: string; kitDeploymentId: string }) => {
+        transfer = null;
+        goto(
+          `/stacks/creating?job_id=${encodeURIComponent(result.jobId)}&stack_id=${encodeURIComponent(result.kitDeploymentId)}`,
+        );
+      },
     }}
+    onAbort={() => (transfer = null)}
   />
 {/if}
 

@@ -1,16 +1,16 @@
 {
   "schema_version": 1,
   "public_repository": "kombifyio/Homelab",
-  "source_commit": "4d446c4fb8df813811cb4db245df61c4cc16d0f3",
-  "candidate_digest": "62ab01d46c5fb394e1a456762185fbfbd21bd61ebc0d9cd6da33f979a8d6d7d3",
-  "candidate_file_count": 3054,
+  "source_commit": "172611f3fdc3422a5c57f04127854f91b23d1cb4",
+  "candidate_digest": "c561d003e2dcbe66bd4503f9efeddd911929b48ffed7062d8a77d2c2bdc41224",
+  "candidate_file_count": 3063,
   "digest_scope": "sha256 over every exported file except this receipt, in code-unit path order, as path NUL content NUL",
   "projected_go_sources": [
     {
       "destination": "internal/gocommon",
-      "version": "v0.12.9",
-      "sum": "h1:MPh5qyiV+yqtWK1jBf846O56H8vRyHgArOG0Hw5HktI=",
-      "commit": "80e5f43d4043f55a31a0af1a95c3e4687a05e54a",
+      "version": "v0.12.11",
+      "sum": "h1:gJNrvE2IC/qmO5UOFk7+m+F8OXusf5pep4lGUDIEZXQ=",
+      "commit": "cbb26b9bb2a1fd465ae7dbbd979271e8d35c83aa",
       "packages": [
         "apisurface",
         "apisurface/cli",
@@ -51,38 +51,38 @@
   "vendored_npm_packages": [
     {
       "name": "@kombiverselabs/ai-sdk",
-      "version": "0.20.8",
-      "integrity": "sha512-GRs9izQebLvNWsm3NLyELv6CWxRLd8sY8USYeOrEi1KU0AYVfSDLhje7xRkGtBS0KTMhndoXnVlKubMFrCZzgg==",
+      "version": "0.20.9",
+      "integrity": "sha512-pw6IhB2ZvT9BMlzSH+E/c48h5mO3eI3HQTsAo4PZVzCef849rRpj8cAqGxIL2SUeFax0Jya8mw0CGKRiey4AMw==",
       "license": "MIT",
-      "path": "app/third_party/npm/ai-sdk-0.20.8.tgz"
+      "path": "app/third_party/npm/ai-sdk-0.20.9.tgz"
     },
     {
       "name": "@kombiverselabs/cloud-notifications",
-      "version": "0.6.9",
-      "integrity": "sha512-2ocaDZ1EoQR4rGVG6wqRDlO2hIaCDsgf1bUSqZiV27lWQ610nVZfV+O1MzZjjLnp/jlzSJWByXbdhcGkzrvQMw==",
+      "version": "0.6.10",
+      "integrity": "sha512-o54sZdFpMS7mnXpkNZlOJ9Omri7EJ5p6fQzVVtsxlZz9/9Ar24VGw2EJhbVVGEr+Chgug+6dxyGVIb4XFycHDw==",
       "license": "MIT",
-      "path": "app/third_party/npm/cloud-notifications-0.6.9.tgz"
+      "path": "app/third_party/npm/cloud-notifications-0.6.10.tgz"
     },
     {
       "name": "@kombiverselabs/design",
-      "version": "0.13.13",
-      "integrity": "sha512-Jxgnc+WWc1Zarfdt93Z+mkbpEETDYSmHsJ+d3O6uNG/GXFD7NaldAk1YKjz04BkTyq4vGAvzPsjN40ik+CdHdw==",
+      "version": "0.13.14",
+      "integrity": "sha512-x46Son93v4g3NzW+8Wx4qWYIJXqGKNg0LgLYUKdCLyXD1fHgOHFMbzsfyg6sG4VPcafj92H2g+AmaXsJ+IRn0Q==",
       "license": null,
-      "path": "app/third_party/npm/design-0.13.13.tgz"
+      "path": "app/third_party/npm/design-0.13.14.tgz"
     },
     {
       "name": "@kombiverselabs/embed",
-      "version": "0.20.8",
-      "integrity": "sha512-Zih7P3AKDrBGyAmkgwbqwHaAI1mgXXID1R8dDkESsWv+LSXp13dySioq8IaBAko9YMP5/X6KOEXPcwKuW76fEQ==",
+      "version": "0.20.9",
+      "integrity": "sha512-GIoiSWTRe5wBQ2cpkPHR9JY7P78zURxaroB8DR4fWILuZVcPxatmYOLL71A4atPoPT6QTddjQm5ceAj1PMeImg==",
       "license": "MIT",
-      "path": "app/third_party/npm/embed-0.20.8.tgz"
+      "path": "app/third_party/npm/embed-0.20.9.tgz"
     },
     {
       "name": "@kombiverselabs/execution-contracts",
-      "version": "0.20.8",
-      "integrity": "sha512-4E+VzfDFtshjhw127iPyK18OsHW+s8TlegsG41X03CkU388DSjrwd/KYNr8oZtZvBn1QFziT5YUicYtKi4wd0w==",
+      "version": "0.20.9",
+      "integrity": "sha512-uIxP4V/nhEFfxVsEbRjJlLVhxliwxla9384WCTYsmEJc4ETxzOh6RzFpXPLB1UBESQOUyeOlnGP992g+5nE8VQ==",
       "license": "MIT",
-      "path": "app/third_party/npm/execution-contracts-0.20.8.tgz"
+      "path": "app/third_party/npm/execution-contracts-0.20.9.tgz"
     },
     {
       "name": "@kombiverselabs/observability",
@@ -93,17 +93,17 @@
     },
     {
       "name": "@kombiverselabs/onboarding-core",
-      "version": "0.13.13",
-      "integrity": "sha512-86YaRJSTteqhgGBpUgr7puBbdwivDS6muo0y/be5VxSWjGnp131Wnj764T5SBrqtWRoc2AiHPTWMt3EIS/iWkQ==",
+      "version": "0.13.14",
+      "integrity": "sha512-SoKbRD5VDHJUL13lNFSy5Wfv3MMJSKHjqAGHxJqGuJnCNRzfGL80rHjwZyAEnk3BiQV5dGOwsh6EacJDT51pPA==",
       "license": "MIT",
-      "path": "app/third_party/npm/onboarding-core-0.13.13.tgz"
+      "path": "app/third_party/npm/onboarding-core-0.13.14.tgz"
     },
     {
       "name": "@kombiverselabs/speechkit-voice-ui-kit",
-      "version": "0.82.10",
-      "integrity": "sha512-81zSv0mII59AGwO4+ltYsf69LP0lu/zkSatDk8mSkR8BjgHjJv1rLw3gSHV1qIKSlBuEe5mCmozCVJhOpPgc4Q==",
+      "version": "0.82.11",
+      "integrity": "sha512-EdWDRUmqsGFdcqibUoeoUQspD/APvtLVfYYF+deGrDWp5zG805WMVQD9aO8hEPEsJyRMLNAoXnMUEgpuFHB1iw==",
       "license": "Apache-2.0",
-      "path": "app/third_party/npm/speechkit-voice-ui-kit-0.82.10.tgz"
+      "path": "app/third_party/npm/speechkit-voice-ui-kit-0.82.11.tgz"
     },
     {
       "name": "@kombiverselabs/speechkit-voiceagent-client",
@@ -121,10 +121,10 @@
     },
     {
       "name": "@kombiverselabs/ui",
-      "version": "0.13.13",
-      "integrity": "sha512-b2QHN1inZcHVcPdz6ncy4hWI4vohzQdFXVGXDdmxrzDLkkZD1kp3mn44wCeH1QuvsWMDA0G/juhm/9UNC5IOVQ==",
+      "version": "0.13.14",
+      "integrity": "sha512-o6PUyUmVWEWbI01Id+gqpEtQ2M8TAmKLZv+vDo9VsEQ4Sf/RgygQIO7Pul5jbuPglQFcdA4HfYuBiKeZF/kIIQ==",
       "license": "MIT",
-      "path": "app/third_party/npm/ui-0.13.13.tgz"
+      "path": "app/third_party/npm/ui-0.13.14.tgz"
     }
   ]
 }

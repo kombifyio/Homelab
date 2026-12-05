@@ -23,6 +23,8 @@ import (
 	"net/url"
 	"os"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/golang-jwt/jwt/v5"
@@ -127,27 +129,26 @@ func Evaluate(opts Options) Result {
 		return Result{Reason: "public_key_missing"}
 	}
 
-	publicKey, validMethods, err := parsePublicKey(opts.PublicKeyPEM)
+	publicKey, validMethods, defaultParser, err := parsePublicKeyCached(opts.PublicKeyPEM)
 	if err != nil {
 		return Result{Reason: "public_key_invalid"}
 	}
 
-	now := opts.Now
-	if now == nil {
-		now = time.Now
-	}
 	audience := strings.TrimSpace(opts.ExpectedAudience)
 	if audience == "" {
 		audience = DefaultAudience
 	}
 	claims := &enrollmentClaims{}
-	parser := jwt.NewParser(
-		jwt.WithValidMethods(validMethods),
-		jwt.WithExpirationRequired(),
-		jwt.WithIssuedAt(),
-		jwt.WithLeeway(time.Minute),
-		jwt.WithTimeFunc(now),
-	)
+	parser := defaultParser
+	if opts.Now != nil {
+		parser = jwt.NewParser(
+			jwt.WithValidMethods(validMethods),
+			jwt.WithExpirationRequired(),
+			jwt.WithIssuedAt(),
+			jwt.WithLeeway(time.Minute),
+			jwt.WithTimeFunc(opts.Now),
+		)
+	}
 	token, err := parser.ParseWithClaims(strings.TrimSpace(opts.Token), claims, func(token *jwt.Token) (any, error) {
 		return publicKey, nil
 	})
@@ -186,50 +187,101 @@ func hasAudience(audiences []string, want string) bool {
 	return false
 }
 
-func parsePublicKey(raw string) (any, []string, error) {
+type parsedPublicKeyEntry struct {
+	raw           string
+	key           any
+	validMethods  []string
+	defaultParser *jwt.Parser
+}
+
+const maxCloudLoginKeyCacheEntries = 32
+
+var (
+	ed25519Methods = []string{jwt.SigningMethodEdDSA.Alg()}
+	rsaMethods     = []string{
+		jwt.SigningMethodRS256.Alg(),
+		jwt.SigningMethodRS384.Alg(),
+		jwt.SigningMethodRS512.Alg(),
+		jwt.SigningMethodPS256.Alg(),
+		jwt.SigningMethodPS384.Alg(),
+		jwt.SigningMethodPS512.Alg(),
+	}
+	ecdsaMethods = []string{
+		jwt.SigningMethodES256.Alg(),
+		jwt.SigningMethodES384.Alg(),
+		jwt.SigningMethodES512.Alg(),
+	}
+
+	ed25519Parser = jwt.NewParser(jwt.WithValidMethods(ed25519Methods), jwt.WithExpirationRequired(), jwt.WithIssuedAt(), jwt.WithLeeway(time.Minute))
+	rsaParser     = jwt.NewParser(jwt.WithValidMethods(rsaMethods), jwt.WithExpirationRequired(), jwt.WithIssuedAt(), jwt.WithLeeway(time.Minute))
+	ecdsaParser   = jwt.NewParser(jwt.WithValidMethods(ecdsaMethods), jwt.WithExpirationRequired(), jwt.WithIssuedAt(), jwt.WithLeeway(time.Minute))
+
+	parsedKeyHot   atomic.Pointer[parsedPublicKeyEntry]
+	parsedKeyMu    sync.RWMutex
+	parsedKeyCache = map[string]*parsedPublicKeyEntry{}
+)
+
+// parsePublicKeyCached caches parsed public keys keyed by the exact raw PEM
+// string so key rotation takes effect immediately. Parse errors are never cached.
+func parsePublicKeyCached(raw string) (any, []string, *jwt.Parser, error) {
+	if entry := parsedKeyHot.Load(); entry != nil && entry.raw == raw {
+		return entry.key, entry.validMethods, entry.defaultParser, nil
+	}
+	parsedKeyMu.RLock()
+	cached, ok := parsedKeyCache[raw]
+	parsedKeyMu.RUnlock()
+	if ok {
+		parsedKeyHot.Store(cached)
+		return cached.key, cached.validMethods, cached.defaultParser, nil
+	}
+	key, methods, parser, err := parsePublicKey(raw)
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	entry := &parsedPublicKeyEntry{raw: raw, key: key, validMethods: methods, defaultParser: parser}
+	parsedKeyMu.Lock()
+	if len(parsedKeyCache) >= maxCloudLoginKeyCacheEntries {
+		clear(parsedKeyCache)
+	}
+	parsedKeyCache[raw] = entry
+	parsedKeyMu.Unlock()
+	parsedKeyHot.Store(entry)
+	return entry.key, entry.validMethods, entry.defaultParser, nil
+}
+
+func parsePublicKey(raw string) (any, []string, *jwt.Parser, error) {
 	block, _ := pem.Decode([]byte(strings.TrimSpace(raw)))
 	if block == nil {
-		return nil, nil, fmt.Errorf("cloudlogin: invalid PEM")
+		return nil, nil, nil, fmt.Errorf("cloudlogin: invalid PEM")
 	}
 	switch block.Type {
 	case "PUBLIC KEY":
 		parsed, err := x509.ParsePKIXPublicKey(block.Bytes)
 		if err != nil {
-			return nil, nil, err
+			return nil, nil, nil, err
 		}
 		return supportedKey(parsed)
 	case "CERTIFICATE":
 		cert, err := x509.ParseCertificate(block.Bytes)
 		if err != nil {
-			return nil, nil, err
+			return nil, nil, nil, err
 		}
 		return supportedKey(cert.PublicKey)
 	default:
-		return nil, nil, fmt.Errorf("cloudlogin: unsupported PEM block %q", block.Type)
+		return nil, nil, nil, fmt.Errorf("cloudlogin: unsupported PEM block %q", block.Type)
 	}
 }
 
-func supportedKey(key any) (any, []string, error) {
+func supportedKey(key any) (any, []string, *jwt.Parser, error) {
 	switch typed := key.(type) {
 	case ed25519.PublicKey:
-		return typed, []string{jwt.SigningMethodEdDSA.Alg()}, nil
+		return typed, ed25519Methods, ed25519Parser, nil
 	case *rsa.PublicKey:
-		return typed, []string{
-			jwt.SigningMethodRS256.Alg(),
-			jwt.SigningMethodRS384.Alg(),
-			jwt.SigningMethodRS512.Alg(),
-			jwt.SigningMethodPS256.Alg(),
-			jwt.SigningMethodPS384.Alg(),
-			jwt.SigningMethodPS512.Alg(),
-		}, nil
+		return typed, rsaMethods, rsaParser, nil
 	case *ecdsa.PublicKey:
-		return typed, []string{
-			jwt.SigningMethodES256.Alg(),
-			jwt.SigningMethodES384.Alg(),
-			jwt.SigningMethodES512.Alg(),
-		}, nil
+		return typed, ecdsaMethods, ecdsaParser, nil
 	default:
-		return nil, nil, fmt.Errorf("cloudlogin: unsupported key type %T", key)
+		return nil, nil, nil, fmt.Errorf("cloudlogin: unsupported key type %T", key)
 	}
 }
 

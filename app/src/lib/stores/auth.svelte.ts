@@ -15,7 +15,7 @@
 
 import { goto } from "$app/navigation";
 import { browser } from "$app/env";
-import * as Sentry from "@sentry/sveltekit";
+import { withSentry } from "#lib/observability/sentry-lazy.js";
 import {
   getAuthMode,
   getV2AuthProviders,
@@ -82,20 +82,23 @@ function captureSessionCheckInDoubt(
   cause: unknown,
   check: "whoami" | "providers",
 ): void {
-  Sentry.withScope((scope) => {
-    scope.setTag("component", "auth_session_check");
-    scope.setTag("check", check);
-    scope.setTag("outcome", "unconfirmed");
-    scope.setTag("client", "web");
-    scope.setExtra(
-      "cause",
-      cause instanceof Error ? cause.message : String(cause),
-    );
-    if (typeof window !== "undefined") {
-      scope.setTag("route", window.location.pathname);
-    }
-    scope.setLevel("warning");
-    Sentry.captureMessage("homelab_session_check_in_doubt");
+  // Read now: the call may run after the SDK has loaded, on another page.
+  const route =
+    typeof window !== "undefined" ? window.location.pathname : undefined;
+  const causeText = cause instanceof Error ? cause.message : String(cause);
+  withSentry((Sentry) => {
+    Sentry.withScope((scope) => {
+      scope.setTag("component", "auth_session_check");
+      scope.setTag("check", check);
+      scope.setTag("outcome", "unconfirmed");
+      scope.setTag("client", "web");
+      scope.setExtra("cause", causeText);
+      if (route !== undefined) {
+        scope.setTag("route", route);
+      }
+      scope.setLevel("warning");
+      Sentry.captureMessage("homelab_session_check_in_doubt");
+    });
   });
 }
 

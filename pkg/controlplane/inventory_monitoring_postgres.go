@@ -47,47 +47,64 @@ func (s *PostgresStore) RecordServerMetricSample(ctx context.Context, tenantID, 
 		return nil
 	}
 	return s.withTenant(ctx, tenantID, func(tx *sql.Tx) error {
+		var bucket MetricBucket
+		bucket.Add(sample)
+		fineRes := int(MetricFineResolution / time.Second)
+		coarseRes := int(MetricCoarseResolution / time.Second)
+		fineStart := MetricBucketStart(at, MetricFineResolution)
+		coarseStart := MetricBucketStart(at, MetricCoarseResolution)
+		rows, err := tx.QueryContext(ctx, `
+			INSERT INTO server_metric_samples AS m (
+				tenant_id, server_id, resolution_seconds, bucket_start,
+				cpu_sum, cpu_count, memory_sum, memory_count, disk_sum, disk_count
+			) VALUES
+				($1, $2, $3, $4, $5, $6, $7, $8, $9, $10),
+				($1, $2, $11, $12, $5, $6, $7, $8, $9, $10)
+			ON CONFLICT (tenant_id, server_id, resolution_seconds, bucket_start) DO UPDATE SET
+				cpu_sum = m.cpu_sum + EXCLUDED.cpu_sum,
+				cpu_count = m.cpu_count + EXCLUDED.cpu_count,
+				memory_sum = m.memory_sum + EXCLUDED.memory_sum,
+				memory_count = m.memory_count + EXCLUDED.memory_count,
+				disk_sum = m.disk_sum + EXCLUDED.disk_sum,
+				disk_count = m.disk_count + EXCLUDED.disk_count,
+				updated_at = now()
+			RETURNING resolution_seconds, (xmax = 0)
+		`, tenantID, serverID, fineRes, fineStart,
+			bucket.CPUSum, bucket.CPUCount, bucket.MemorySum, bucket.MemoryCount,
+			bucket.DiskSum, bucket.DiskCount, coarseRes, coarseStart)
+		if err != nil {
+			return err
+		}
 		fineOpened := false
-		for _, resolution := range []time.Duration{MetricFineResolution, MetricCoarseResolution} {
-			bucket := MetricBucket{Start: MetricBucketStart(at, resolution)}
-			bucket.Add(sample)
+		for rows.Next() {
+			var resSec int
 			var inserted bool
-			if err := tx.QueryRowContext(ctx, `
-				INSERT INTO server_metric_samples AS m (
-					tenant_id, server_id, resolution_seconds, bucket_start,
-					cpu_sum, cpu_count, memory_sum, memory_count, disk_sum, disk_count
-				) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
-				ON CONFLICT (tenant_id, server_id, resolution_seconds, bucket_start) DO UPDATE SET
-					cpu_sum = m.cpu_sum + EXCLUDED.cpu_sum,
-					cpu_count = m.cpu_count + EXCLUDED.cpu_count,
-					memory_sum = m.memory_sum + EXCLUDED.memory_sum,
-					memory_count = m.memory_count + EXCLUDED.memory_count,
-					disk_sum = m.disk_sum + EXCLUDED.disk_sum,
-					disk_count = m.disk_count + EXCLUDED.disk_count,
-					updated_at = now()
-				RETURNING (xmax = 0)
-			`, tenantID, serverID, int(resolution/time.Second), bucket.Start,
-				bucket.CPUSum, bucket.CPUCount, bucket.MemorySum, bucket.MemoryCount,
-				bucket.DiskSum, bucket.DiskCount).Scan(&inserted); err != nil {
-				return err
+			if scanErr := rows.Scan(&resSec, &inserted); scanErr != nil {
+				_ = rows.Close()
+				return scanErr
 			}
-			if resolution == MetricFineResolution && inserted {
+			if resSec == fineRes && inserted {
 				fineOpened = true
 			}
+		}
+		rowsErr := rows.Err()
+		_ = rows.Close()
+		if rowsErr != nil {
+			return rowsErr
 		}
 		if !fineOpened {
 			return nil
 		}
 		fineCutoff, coarseCutoff := MetricRetentionCutoffs(at)
-		_, err := tx.ExecContext(ctx, `
+		_, err = tx.ExecContext(ctx, `
 			DELETE FROM server_metric_samples
 			WHERE tenant_id = $1 AND server_id = $2 AND (
 				(resolution_seconds = $3 AND bucket_start < $4) OR
 				(resolution_seconds = $5 AND bucket_start < $6)
 			)
 		`, tenantID, serverID,
-			int(MetricFineResolution/time.Second), fineCutoff,
-			int(MetricCoarseResolution/time.Second), coarseCutoff)
+			fineRes, fineCutoff,
+			coarseRes, coarseCutoff)
 		return err
 	})
 }
