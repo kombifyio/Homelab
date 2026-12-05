@@ -116,15 +116,25 @@ func (s Set) ClientIP(r *http.Request) string {
 	if !s.Contains(peer) {
 		return peer.String()
 	}
-	chain := strings.Split(strings.Join(r.Header.Values("X-Forwarded-For"), ","), ",")
-	for i := len(chain) - 1; i >= 0; i-- {
-		hop, err := netip.ParseAddr(strings.TrimSpace(chain[i]))
-		if err != nil {
-			// A malformed hop ends the trustworthy part of the chain.
-			return peer.String()
-		}
-		if !s.Contains(hop) {
-			return hop.Unmap().String()
+	// Repeated header values form one comma-separated chain. Walk each value
+	// from the right without allocating or inspecting the untrusted prefix.
+	values := r.Header.Values("X-Forwarded-For")
+	for i := len(values) - 1; i >= 0; i-- {
+		value := values[i]
+		for {
+			comma := strings.LastIndexByte(value, ',')
+			hop, err := netip.ParseAddr(strings.TrimSpace(value[comma+1:]))
+			if err != nil {
+				// A malformed hop ends the trustworthy part of the chain.
+				return peer.String()
+			}
+			if !s.Contains(hop) {
+				return hop.Unmap().String()
+			}
+			if comma < 0 {
+				break
+			}
+			value = value[:comma]
 		}
 	}
 	return peer.String()
