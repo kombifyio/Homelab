@@ -668,7 +668,7 @@ func readDecisionEnvelope(r *http.Request, cfg DecisionVerifyConfig) (decisionEn
 	if expectedPrefix := strings.TrimSpace(cfg.ExpectedPublicPrefix); expectedPrefix != "" && envelope.publicPrefix != expectedPrefix {
 		return decisionEnvelope{}, fmt.Errorf("edge_decision_public_prefix_mismatch")
 	}
-	if envelope.signedPath != requestSignedPath(r) {
+	if !signedPathMatches(r, envelope.signedPath) {
 		return decisionEnvelope{}, fmt.Errorf("edge_decision_path_mismatch")
 	}
 	if envelope.timestamp != headerTrimmed(h, canonHeaderEdgeTimestamp) {

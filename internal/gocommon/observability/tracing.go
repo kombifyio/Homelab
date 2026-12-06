@@ -21,9 +21,8 @@ func TraceHTTP(tracer trace.Tracer, next http.Handler) http.Handler {
 	tracer = httpTracer(tracer)
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		ctx := propagation.TraceContext{}.Extract(r.Context(), propagation.HeaderCarrier(r.Header))
-		method := traceMethod(r.Method)
-		ctx, span := tracer.Start(ctx, "HTTP "+method, trace.WithSpanKind(trace.SpanKindServer),
-			trace.WithAttributes(attribute.String("http.request.method", method)))
+		start := &serverSpanStarts[traceMethodIndex(r.Method)]
+		ctx, span := tracer.Start(ctx, start.name, start.options...)
 		// SDK End directly deferred during a panic records its raw value. Call
 		// it indirectly so only the fixed status below enters telemetry.
 		defer func() { span.End() }()
@@ -59,9 +58,8 @@ type tracingTransport struct {
 }
 
 func (t *tracingTransport) RoundTrip(r *http.Request) (*http.Response, error) {
-	method := traceMethod(r.Method)
-	ctx, span := t.tracer.Start(r.Context(), "HTTP "+method, trace.WithSpanKind(trace.SpanKindClient),
-		trace.WithAttributes(attribute.String("http.request.method", method)))
+	start := &clientSpanStarts[traceMethodIndex(r.Method)]
+	ctx, span := t.tracer.Start(r.Context(), start.name, start.options...)
 	// Keep SDK panic recording out of End, as in TraceHTTP.
 	defer func() { span.End() }()
 	defer func() {
@@ -94,12 +92,63 @@ func httpTracer(tracer trace.Tracer) trace.Tracer {
 	return tracer
 }
 
-func traceMethod(method string) string {
+// traceMethods are the bounded method values recorded on spans; any other
+// method is recorded as the last entry, "_OTHER".
+var traceMethods = [...]string{
+	http.MethodGet, http.MethodHead, http.MethodPost, http.MethodPut,
+	http.MethodDelete, http.MethodConnect, http.MethodOptions, http.MethodTrace, http.MethodPatch,
+	"_OTHER",
+}
+
+// traceMethodIndex returns the index of method in traceMethods; methods are
+// matched exactly (case-sensitive), as net/http does.
+func traceMethodIndex(method string) int {
 	switch method {
-	case http.MethodGet, http.MethodHead, http.MethodPost, http.MethodPut,
-		http.MethodDelete, http.MethodConnect, http.MethodOptions, http.MethodTrace, http.MethodPatch:
-		return method
+	case http.MethodGet:
+		return 0
+	case http.MethodHead:
+		return 1
+	case http.MethodPost:
+		return 2
+	case http.MethodPut:
+		return 3
+	case http.MethodDelete:
+		return 4
+	case http.MethodConnect:
+		return 5
+	case http.MethodOptions:
+		return 6
+	case http.MethodTrace:
+		return 7
+	case http.MethodPatch:
+		return 8
 	default:
-		return "_OTHER"
+		return len(traceMethods) - 1
 	}
+}
+
+// spanStart is the precomputed span name ("HTTP <method>") and start options
+// (span kind plus the http.request.method attribute) for one bounded method,
+// so the per-request path neither concatenates the name nor rebuilds the
+// options. options has len == cap: an appending tracer copies it, and the SDK
+// copies the attributes out of it, so no span shares or mutates it.
+type spanStart struct {
+	name    string
+	options []trace.SpanStartOption
+}
+
+var (
+	serverSpanStarts = newSpanStarts(trace.SpanKindServer)
+	clientSpanStarts = newSpanStarts(trace.SpanKindClient)
+)
+
+func newSpanStarts(kind trace.SpanKind) (starts [len(traceMethods)]spanStart) {
+	for i, method := range traceMethods {
+		options := []trace.SpanStartOption{
+			trace.WithSpanKind(kind),
+			trace.WithAttributes(attribute.String("http.request.method", method)),
+		}
+		starts[i] = spanStart{name: "HTTP " + method, options: options[:len(options):len(options)]}
+	}
+	return starts
 }

@@ -15,10 +15,7 @@
 //	@kombify/contracts — platform/packages/contracts/src/role-claims.ts
 package role
 
-import (
-	"sort"
-	"strings"
-)
+import "strings"
 
 // DefaultRoleClaimNamespace is the canonical Auth0 custom-claim namespace
 // for kombify platform roles. Set by the "kombify Role Claim" Post-Login
@@ -41,11 +38,18 @@ func ExtractRoleFromClaims(claims map[string]any, namespace string) Role {
 	if namespace == "" {
 		namespace = DefaultRoleClaimNamespace
 	}
-	all := extractAll(claims, namespace)
-	if len(all) == 0 {
+	// The first role of the descending, stable order: the earliest valid role
+	// with the strictly highest level.
+	best, bestLevel, found := Role(""), 0, false
+	forEachClaimedRole(claims, namespace, func(r Role) {
+		if level := r.Level(); !found || level > bestLevel {
+			best, bestLevel, found = r, level, true
+		}
+	})
+	if !found {
 		return User
 	}
-	return all[0]
+	return best
 }
 
 // ExtractAllRolesFromClaims returns every known kombify role present in the
@@ -64,73 +68,77 @@ func ExtractAllRolesFromClaims(claims map[string]any, namespace string) []Role {
 }
 
 // extractAll is the shared worker: dedupe + validate + sort by hierarchy.
+// Only valid roles are kept, so the result holds at most one entry per known
+// role and the linear duplicate check stays bounded by the role set.
 func extractAll(claims map[string]any, namespace string) []Role {
-	if len(claims) == 0 {
-		return nil
-	}
-
-	raw := make([]string, 0, 4)
-
-	// 1. Namespaced claim (canonical shape).
-	if v, ok := claims[namespace]; ok {
-		raw = append(raw, coerceRoleValue(v)...)
-	}
-
-	// 2. Flat "roles".
-	if v, ok := claims["roles"]; ok {
-		raw = append(raw, coerceRoleValue(v)...)
-	}
-
-	// 3. Flat "role".
-	if s, ok := claims["role"].(string); ok && s != "" {
-		raw = append(raw, s)
-	}
-
-	if len(raw) == 0 {
-		return nil
-	}
-
-	seen := make(map[Role]struct{}, len(raw))
-	out := make([]Role, 0, len(raw))
-	for _, s := range raw {
-		r := Role(strings.TrimSpace(s))
-		if !r.IsValid() {
-			continue
+	var out []Role
+	forEachClaimedRole(claims, namespace, func(r Role) {
+		for _, have := range out {
+			if have == r {
+				return
+			}
 		}
-		if _, dup := seen[r]; dup {
-			continue
+		if out == nil {
+			out = make([]Role, 0, len(AllRoles))
 		}
-		seen[r] = struct{}{}
-		out = append(out, r)
-	}
-
-	sort.SliceStable(out, func(i, j int) bool {
-		return out[i].Level() > out[j].Level()
+		// Stable insertion in descending level order: r goes after every
+		// role whose level is at least its own.
+		level := r.Level()
+		i := len(out)
+		for i > 0 && out[i-1].Level() < level {
+			i--
+		}
+		out = append(out, "")
+		copy(out[i+1:], out[i:])
+		out[i] = r
 	})
 	return out
 }
 
-// coerceRoleValue normalizes common JSON shapes for a "roles-ish" claim
-// value into a flat []string. Accepts []string, []any (with string
-// members), and a single string.
-func coerceRoleValue(v any) []string {
+// forEachClaimedRole calls fn for every valid role value in claim order: the
+// namespaced claim, then "roles", then a string "role". Values are trimmed;
+// blank and unknown values are skipped. Duplicates are passed through.
+func forEachClaimedRole(claims map[string]any, namespace string, fn func(Role)) {
+	if len(claims) == 0 {
+		return
+	}
+	// 1. Namespaced claim (canonical shape).
+	if v, ok := claims[namespace]; ok {
+		forEachRoleValue(v, fn)
+	}
+	// 2. Flat "roles".
+	if v, ok := claims["roles"]; ok {
+		forEachRoleValue(v, fn)
+	}
+	// 3. Flat "role".
+	if s, ok := claims["role"].(string); ok && s != "" {
+		emitRole(s, fn)
+	}
+}
+
+// forEachRoleValue walks the common JSON shapes for a "roles-ish" claim
+// value: []string, []any (with string members), and a single string.
+func forEachRoleValue(v any, fn func(Role)) {
 	switch t := v.(type) {
 	case []string:
-		return t
+		for _, s := range t {
+			emitRole(s, fn)
+		}
 	case []any:
-		out := make([]string, 0, len(t))
 		for _, item := range t {
 			if s, ok := item.(string); ok && s != "" {
-				out = append(out, s)
+				emitRole(s, fn)
 			}
 		}
-		return out
 	case string:
-		if t == "" {
-			return nil
+		if t != "" {
+			emitRole(t, fn)
 		}
-		return []string{t}
-	default:
-		return nil
+	}
+}
+
+func emitRole(s string, fn func(Role)) {
+	if r := Role(strings.TrimSpace(s)); r.IsValid() {
+		fn(r)
 	}
 }

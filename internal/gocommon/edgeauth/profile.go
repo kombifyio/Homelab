@@ -296,7 +296,7 @@ func profileEnvelopeShape(r *http.Request, e profileEnvelope, cfg ProfileVerifyC
 		return fmt.Errorf("edge_profile_audience_mismatch")
 	case strings.TrimSpace(cfg.ExpectedPublicPrefix) != "" && e.publicPrefix != strings.TrimSpace(cfg.ExpectedPublicPrefix):
 		return fmt.Errorf("edge_profile_public_prefix_mismatch")
-	case e.signedPath != requestSignedPath(r):
+	case !signedPathMatches(r, e.signedPath):
 		return fmt.Errorf("edge_profile_path_mismatch")
 	case e.timestamp != e.edgeTimestamp:
 		return fmt.Errorf("edge_profile_timestamp_mismatch")

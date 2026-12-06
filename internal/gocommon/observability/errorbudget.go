@@ -81,6 +81,14 @@ func (b *errorBudget) admit(fp, key string) (suppressed, more int, ok bool) {
 	}
 	f := b.fingerprint(fp, now)
 	if f.subjects >= b.opts.PerFingerprintPerWindow {
+		// Remember the key, as the TypeScript and Companion budgets do, so this
+		// subject's repeats count as suppressed repeats and not as further
+		// subjects: error_budget.more_subjects counts distinct subjects.
+		if seen {
+			k.at = now
+		} else {
+			b.remember(key, now)
+		}
 		f.more++
 		return 0, 0, false
 	}
@@ -89,13 +97,18 @@ func (b *errorBudget) admit(fp, key string) (suppressed, more int, ok bool) {
 		suppressed = k.suppressed
 		k.at, k.suppressed = now, 0
 	} else {
-		if len(b.keys) >= b.opts.MaxKeys {
-			evictKeys(b.keys, now, b.opts.Window, b.opts.MaxKeys)
-		}
-		b.keys[key] = &budgetKey{at: now}
+		b.remember(key, now)
 	}
 	more, f.more = f.more, 0
 	return suppressed, more, true
+}
+
+// remember records the first sighting of a key, evicting when the table is full.
+func (b *errorBudget) remember(key string, now time.Time) {
+	if len(b.keys) >= b.opts.MaxKeys {
+		evictKeys(b.keys, now, b.opts.Window, b.opts.MaxKeys)
+	}
+	b.keys[key] = &budgetKey{at: now}
 }
 
 // fingerprint returns the fingerprint state, starting a new window when the
