@@ -14,6 +14,8 @@ import (
 	"strings"
 	"time"
 	"unicode"
+
+	"github.com/kombifyio/homelab/internal/gocommon/internal/hmacpool"
 )
 
 type envelope struct {
@@ -238,13 +240,11 @@ func verifySignedHeader(presented, signingVersion, secret, signingInput string) 
 	if len(presented) != wantLen {
 		return false
 	}
-	var sumBuf [sha256.Size]byte
-	mac := hmac.New(sha256.New, []byte(secret))
-	_, _ = mac.Write([]byte(signingInput))
+	sum := hmacpool.For(secret).Sum(signingInput)
 	var wantBuf [46]byte // len("v1=") + 43 = 46
 	n := copy(wantBuf[:], signingVersion)
 	wantBuf[n] = '='
-	base64.RawURLEncoding.Encode(wantBuf[n+1:wantLen], mac.Sum(sumBuf[:0]))
+	base64.RawURLEncoding.Encode(wantBuf[n+1:wantLen], sum[:])
 	var gotBuf [46]byte
 	copy(gotBuf[:wantLen], presented)
 	return hmac.Equal(gotBuf[:wantLen], wantBuf[:wantLen])

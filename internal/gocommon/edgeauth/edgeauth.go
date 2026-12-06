@@ -20,7 +20,6 @@ package edgeauth
 import (
 	"context"
 	"crypto/hmac"
-	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
@@ -35,6 +34,7 @@ import (
 	"time"
 
 	"github.com/kombifyio/homelab/internal/gocommon/identity"
+	"github.com/kombifyio/homelab/internal/gocommon/internal/hmacpool"
 )
 
 // Pre-canonicalized MIME header keys avoid per-request textproto.CanonicalMIMEHeaderKey
@@ -557,7 +557,7 @@ func verifyEdgeSignature(r *http.Request, cfg Config) error {
 			return fmt.Errorf("edge_signature_version_mismatch")
 		}
 	}
-	if signedPath != requestSignedPath(r) {
+	if !signedPathMatches(r, signedPath) {
 		return fmt.Errorf("edge_signature_path_mismatch")
 	}
 	if err := validateTimestamp(timestamp, cfg.SignatureWindow); err != nil {
@@ -775,10 +775,8 @@ func AIResourceContextBoundBySignature(r *http.Request) bool {
 }
 
 func signPayload(secret, payload string) string {
-	var sumBuf [sha256.Size]byte
-	mac := hmac.New(sha256.New, []byte(secret))
-	_, _ = mac.Write([]byte(payload))
-	return base64.RawURLEncoding.EncodeToString(mac.Sum(sumBuf[:0]))
+	sum := hmacpool.For(secret).Sum(payload)
+	return base64.RawURLEncoding.EncodeToString(sum[:])
 }
 
 // verifyHMACPayload checks presented against base64url(HMAC-SHA256(secret, payload))
@@ -788,25 +786,30 @@ func verifyHMACPayload(secret, payload, presented string) bool {
 	if len(presented) != encodedHMACLen {
 		return false
 	}
-	var sumBuf [sha256.Size]byte
 	var expectedBuf [encodedHMACLen]byte
 	var presentedBuf [encodedHMACLen]byte
-	mac := hmac.New(sha256.New, []byte(secret))
-	_, _ = mac.Write([]byte(payload))
-	base64.RawURLEncoding.Encode(expectedBuf[:], mac.Sum(sumBuf[:0]))
+	sum := hmacpool.For(secret).Sum(payload)
+	base64.RawURLEncoding.Encode(expectedBuf[:], sum[:])
 	copy(presentedBuf[:], presented)
 	return hmac.Equal(presentedBuf[:], expectedBuf[:])
 }
 
-func requestSignedPath(r *http.Request) string {
+// signedPathMatches reports whether signed equals the request's escaped path
+// ("/" when empty) followed by "?" and the raw query when one is present. It
+// compares in place instead of concatenating the expected value.
+func signedPathMatches(r *http.Request, signed string) bool {
 	path := r.URL.EscapedPath()
 	if path == "" {
 		path = "/"
 	}
-	if r.URL.RawQuery != "" {
-		path += "?" + r.URL.RawQuery
+	query := r.URL.RawQuery
+	if query == "" {
+		return signed == path
 	}
-	return path
+	return len(signed) == len(path)+1+len(query) &&
+		signed[:len(path)] == path &&
+		signed[len(path)] == '?' &&
+		signed[len(path)+1:] == query
 }
 
 func validateTimestamp(raw string, window time.Duration) error {

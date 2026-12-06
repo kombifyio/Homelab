@@ -88,8 +88,42 @@ var AllPlans = []Plan{Anonymous, Free, Starter, Pro, Ayn}
 // value) to its canonical plan through entitlements.NormalizeKey and the
 // generated alias vocabulary. ok is false for unknown values.
 func ParsePlan(s string) (Plan, bool) {
-	t, ok := entitlements.ParsePlanTier(s)
+	t, ok := parsePlanTier(s)
 	return Plan(t), ok
+}
+
+// parsePlanTier is entitlements.ParsePlanTier without its normalization
+// allocations for values already in normalized form. entitlements.NormalizeKey
+// returns such a value unchanged, so the direct alias lookup is the same
+// lookup; every other value takes the full normalization path.
+func parsePlanTier(s string) (entitlements.PlanTier, bool) {
+	if isNormalizedKey(s) {
+		t, ok := entitlements.PlanTierAliases[s]
+		return t, ok
+	}
+	return entitlements.ParsePlanTier(s)
+}
+
+// isNormalizedKey reports whether s matches ^[a-z0-9]+(_[a-z0-9]+)*$, the
+// exact set of values entitlements.NormalizeKey maps to themselves (other
+// than the empty string, which takes the full path).
+func isNormalizedKey(s string) bool {
+	if s == "" || s[0] == '_' || s[len(s)-1] == '_' {
+		return false
+	}
+	prevUnderscore := false
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		switch {
+		case (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9'):
+			prevUnderscore = false
+		case c == '_' && !prevUnderscore:
+			prevUnderscore = true
+		default:
+			return false
+		}
+	}
+	return true
 }
 
 // NormalizePlan is ParsePlan with the edge default: unknown values normalize
@@ -105,7 +139,7 @@ func NormalizePlan(s string) Plan {
 // Level returns the tier rank for a plan (entitlements.PlanTierRank; only the
 // order is contractual). Unknown plans return -1 (the Anonymous level — fail-closed).
 func (p Plan) Level() int {
-	if t, ok := entitlements.ParsePlanTier(string(p)); ok {
+	if t, ok := parsePlanTier(string(p)); ok {
 		return entitlements.PlanTierRank[t]
 	}
 	return -1
@@ -118,7 +152,7 @@ func (p Plan) AtLeast(target Plan) bool {
 
 // IsValid returns true if this plan is a known plan.
 func (p Plan) IsValid() bool {
-	_, ok := entitlements.ParsePlanTier(string(p))
+	_, ok := parsePlanTier(string(p))
 	return ok
 }
 

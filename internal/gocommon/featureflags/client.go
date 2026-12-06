@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/kombifyio/homelab/internal/gocommon/servicecall"
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
@@ -418,10 +419,8 @@ func (c *Client) fetchFlagsFromDB(evalCtx EvaluationContext) (map[string]AdminFe
 	}
 	defer tx.Rollback(context.Background()) //nolint:errcheck
 
-	for _, setting := range dbSessionSettings(c.cfg, evalCtx) {
-		if _, settingErr := tx.Exec(queryCtx, `SELECT set_config($1, $2, true)`, setting.key, setting.value); settingErr != nil {
-			return nil, fmt.Errorf("set DB feature projection context %s: %w", setting.key, settingErr)
-		}
+	if err := applyDBSessionSettings(queryCtx, tx, dbSessionSettings(c.cfg, evalCtx), "set DB feature projection context"); err != nil {
+		return nil, err
 	}
 
 	rows, err := tx.Query(
@@ -654,6 +653,35 @@ func dbSessionSettings(cfg ClientConfig, ctx EvaluationContext) []dbSessionSetti
 		{"app.preview_opt_in", boolString(ctx.PreviewOptIn)},
 		{"app.deployment_channel", ctx.DeploymentChannel},
 	}
+}
+
+// applyDBSessionSettings sets every setting transaction-locally
+// (set_config(..., true)) in order, exactly like one SELECT set_config per
+// setting, but pipelines them as one pgx batch so the transaction pays one
+// network round trip instead of one per setting. Results are read in queue
+// order and the first failing setting is reported as "<errPrefix> <key>: <err>",
+// as the per-setting loop did; the server skips the remaining statements of the
+// aborted transaction (25P02) and the caller rolls back.
+func applyDBSessionSettings(ctx context.Context, tx pgx.Tx, settings []dbSessionSetting, errPrefix string) error {
+	// Equivalent to batch.Queue per setting, with the queued queries in one
+	// backing array instead of one allocation each.
+	queued := make([]pgx.QueuedQuery, len(settings))
+	batch := &pgx.Batch{QueuedQueries: make([]*pgx.QueuedQuery, len(settings))}
+	for i, setting := range settings {
+		queued[i] = pgx.QueuedQuery{SQL: `SELECT set_config($1, $2, true)`, Arguments: []any{setting.key, setting.value}}
+		batch.QueuedQueries[i] = &queued[i]
+	}
+	results := tx.SendBatch(ctx, batch)
+	for _, setting := range settings {
+		if _, err := results.Exec(); err != nil {
+			_ = results.Close()
+			return fmt.Errorf("%s %s: %w", errPrefix, setting.key, err)
+		}
+	}
+	if err := results.Close(); err != nil && len(settings) > 0 {
+		return fmt.Errorf("%s %s: %w", errPrefix, settings[len(settings)-1].key, err)
+	}
+	return nil
 }
 
 func boolString(value bool) string {

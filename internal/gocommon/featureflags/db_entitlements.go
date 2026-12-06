@@ -81,10 +81,8 @@ func (c *Client) GetEntitlements(ctx context.Context, evalCtx EvaluationContext)
 	}
 	defer tx.Rollback(context.Background()) //nolint:errcheck
 
-	for _, setting := range dbSessionSettings(c.cfg, evalCtx) {
-		if _, settingErr := tx.Exec(queryCtx, `SELECT set_config($1, $2, true)`, setting.key, setting.value); settingErr != nil {
-			return nil, fmt.Errorf("set DB entitlement context %s: %w", setting.key, settingErr)
-		}
+	if err := applyDBSessionSettings(queryCtx, tx, dbSessionSettings(c.cfg, evalCtx), "set DB entitlement context"); err != nil {
+		return nil, err
 	}
 
 	rows, err := tx.Query(

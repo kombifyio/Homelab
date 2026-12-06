@@ -70,11 +70,24 @@ func FromHeaders(get func(string) string) *Identity {
 		Tier:   strings.TrimSpace(get("X-User-Tier")),
 	}
 	if roles := strings.TrimSpace(get("X-User-Roles")); roles != "" {
-		for _, r := range strings.Split(roles, ",") {
-			if t := strings.TrimSpace(r); t != "" {
-				id.Roles = append(id.Roles, t)
+		var out []string
+		for roles != "" {
+			var part string
+			var more bool
+			part, roles, more = strings.Cut(roles, ",")
+			if t := strings.TrimSpace(part); t != "" {
+				if out == nil {
+					// Sized once for every comma-separated entry left.
+					capHint := 1
+					if more {
+						capHint = strings.Count(roles, ",") + 2
+					}
+					out = make([]string, 0, capHint)
+				}
+				out = append(out, t)
 			}
 		}
+		id.Roles = out
 	}
 	return id
 }

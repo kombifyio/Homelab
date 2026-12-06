@@ -3,12 +3,18 @@ package httputil
 import (
 	"context"
 	"net/http"
+	"net/textproto"
 	"strings"
 
 	"github.com/google/uuid"
 )
 
 const requestIDHeader = "X-Request-ID"
+
+// canonRequestIDHeader is requestIDHeader in canonical MIME form
+// ("X-Request-Id"). Direct map access under it equals Header.Get/Set without
+// canonicalizing (and allocating) the non-canonical constant per request.
+var canonRequestIDHeader = textproto.CanonicalMIMEHeaderKey(requestIDHeader)
 
 type requestIDContextKey struct{}
 
@@ -20,7 +26,10 @@ type requestIDContextKey struct{}
 func RequestID() func(http.Handler) http.Handler {
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			rid := strings.TrimSpace(r.Header.Get(requestIDHeader))
+			var rid string
+			if v := r.Header[canonRequestIDHeader]; len(v) > 0 {
+				rid = strings.TrimSpace(v[0])
+			}
 			if rid == "" {
 				rid = uuid.NewString()
 			} else if len(rid) > 128 {
@@ -28,7 +37,7 @@ func RequestID() func(http.Handler) http.Handler {
 			}
 
 			ctx := context.WithValue(r.Context(), requestIDContextKey{}, rid)
-			w.Header().Set(requestIDHeader, rid)
+			w.Header()[canonRequestIDHeader] = []string{rid}
 			next.ServeHTTP(w, r.WithContext(ctx))
 		})
 	}

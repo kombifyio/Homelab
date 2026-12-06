@@ -10,6 +10,8 @@ import (
 	"errors"
 	"strings"
 	"time"
+
+	"github.com/kombifyio/homelab/internal/gocommon/internal/hmacpool"
 )
 
 // Token-validation errors. Kept package-level so callers can type-switch.
@@ -197,18 +199,20 @@ type claimsWire struct {
 
 // decodeClaims retains the rejected wire claim outside the public identity
 // type. Both signature algorithms must decode it before applying claim policy.
+//
+// The returned claims point into the freshly decoded wire value, which no
+// other reference retains, so no copy of Claims or OnBehalfOf is needed.
 func decodeClaims(payload []byte) (*Claims, []string, error) {
-	var wire claimsWire
-	if err := json.Unmarshal(payload, &wire); err != nil {
+	wire := new(claimsWire)
+	if err := json.Unmarshal(payload, wire); err != nil {
 		return nil, nil, ErrBadToken
 	}
-	c := wire.Claims
+	c := &wire.Claims
 	if wire.OnBehalfOf == nil {
-		return &c, nil, nil
+		return c, nil, nil
 	}
-	obo := wire.OnBehalfOf.OnBehalfOf
-	c.OnBehalfOf = &obo
-	return &c, wire.OnBehalfOf.Roles, nil
+	c.OnBehalfOf = &wire.OnBehalfOf.OnBehalfOf
+	return c, wire.OnBehalfOf.Roles, nil
 }
 
 func validateClaims(c *Claims, now time.Time) error {
@@ -257,13 +261,10 @@ func signClaims(claims Claims, secret string) (string, error) {
 	buf[len(jwtHeaderB64)] = '.'
 	base64.RawURLEncoding.Encode(buf[len(jwtHeaderB64)+1:signingInputLen], payload)
 
-	var sumBuf [sha256.Size]byte
-	mac := hmac.New(sha256.New, []byte(secret))
-	mac.Write(buf[:signingInputLen])
-	sig := mac.Sum(sumBuf[:0])
+	sig := hmacpool.For(secret).SumBytes(buf[:signingInputLen])
 
 	buf[signingInputLen] = '.'
-	base64.RawURLEncoding.Encode(buf[signingInputLen+1:], sig)
+	base64.RawURLEncoding.Encode(buf[signingInputLen+1:], sig[:])
 	return string(buf), nil
 }
 
@@ -271,8 +272,6 @@ func verifyHMAC(signingInput string, sig []byte, secret string) bool {
 	if secret == "" {
 		return false
 	}
-	var sumBuf [sha256.Size]byte
-	mac := hmac.New(sha256.New, []byte(secret))
-	mac.Write([]byte(signingInput))
-	return hmac.Equal(mac.Sum(sumBuf[:0]), sig)
+	sum := hmacpool.For(secret).Sum(signingInput)
+	return hmac.Equal(sum[:], sig)
 }
