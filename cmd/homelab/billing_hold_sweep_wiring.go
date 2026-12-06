@@ -183,7 +183,9 @@ func (s *billingHoldExpirySweep) pass(loopCtx, lockedCtx context.Context) {
 	passCtx, cancel := context.WithTimeout(lockedCtx, s.timeout)
 	defer cancel()
 	result, err := svc.SweepExpiredBillingHolds(passCtx, monthlyruntime.MaxBillingExportSweepLimit)
-	if err != nil && loopCtx.Err() != nil && len(result.CleanedUp) == 0 && len(result.Failures) == 0 {
+	shuttingDown := loopCtx.Err() != nil
+	partial := len(result.CleanedUp) > 0 || len(result.Failures) > 0 || result.Truncated
+	if err != nil && shuttingDown && !partial {
 		// Shutdown with no partial work to record: the leases not reached are
 		// swept by the next boot.
 		return
@@ -203,12 +205,13 @@ func (s *billingHoldExpirySweep) pass(loopCtx, lockedCtx context.Context) {
 		"failures", len(result.Failures),
 		"truncated", result.Truncated,
 	}
-	switch {
-	case err != nil && loopCtx.Err() == nil:
+	// Every completed pass logs one line, including an empty one, so the
+	// hourly run itself is observable in production logs.
+	if err != nil && !shuttingDown {
 		s.warn("managed_billing_export_sweep_failed", append(summary, "error", err)...)
-	case len(result.Failures) > 0 || len(result.CleanedUp) > 0 || result.Truncated:
-		s.info("managed_billing_export_sweep", summary...)
+		return
 	}
+	s.info("managed_billing_export_sweep", summary...)
 }
 
 func (s *billingHoldExpirySweep) info(msg string, args ...any) {
