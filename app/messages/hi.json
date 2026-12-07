@@ -2196,7 +2196,7 @@
   "ui.dashboard.service.openApp": "ऐप खोलें",
   "ui.dashboard.services": "सेवाएँ",
   "ui.dashboard.servicesOnNode": "इस सर्वर पर सेवाएँ",
-  "ui.dashboard.yourHomelab": "आपका Homelab",
+  "ui.dashboard.welcomeTo": "आपका स्वागत है",
   "ui.dashboardServiceSheet.noHealthReported": "कोई हेल्थ रिपोर्ट नहीं मिली",
   "ui.discovery.addCredentials.one": "{count} क्रेडेंशियल जोड़ें",
   "ui.discovery.addCredentials.other": "{count} क्रेडेंशियल जोड़ें",

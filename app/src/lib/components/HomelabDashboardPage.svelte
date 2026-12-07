@@ -2465,16 +2465,19 @@
       class={hasServerInventory ? "mb-3 shrink-0" : "mb-6"}
       data-testid="homelab-header"
     >
-      <!-- The Stack Identity is the title; no second badge beside the actions. -->
+      <!-- The Stack Identity is the title, welcomed by name: "Welcome to"
+           over the homelab's own lockup (mark and wordmark, as in kombify
+           Cloud). No second badge beside the actions. -->
       <header
-        class="flex flex-wrap items-center justify-between gap-x-4 gap-y-3 py-4"
+        class="flex flex-wrap items-center justify-between gap-x-4 gap-y-3 py-5"
       >
         <div class="min-w-0">
           {#if homelabName}
             <p
-              class="mb-1 text-[0.72rem] font-bold tracking-[0.08em] text-primary uppercase"
+              class="mb-2 text-sm font-medium text-muted-foreground"
+              data-testid="homelab-welcome"
             >
-              {tr("ui.dashboard.yourHomelab")}
+              {tr("ui.dashboard.welcomeTo")}
             </p>
           {/if}
           <HomelabTitle

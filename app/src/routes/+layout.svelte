@@ -29,6 +29,7 @@
   } from "#lib/onboarding/introduction.js";
   import { localAnswer } from "#lib/ai/local-answer.svelte.js";
   import CompanionHeaderControl from "#lib/components/companion/CompanionHeaderControl.svelte";
+  import { hasCompanionBridge } from "#lib/client/companion-bridge.js";
   import {
     companionPanel,
     companionPanelPlace,
@@ -582,8 +583,9 @@
             </Button>
           </span>
         {/if}
-        <!-- The Companion control; on a wider window it sits in the rail head. -->
-        {#if isMobileViewport}
+        <!-- The Companion control, only in the desktop client; on a wider
+             window it sits in the rail head. -->
+        {#if isMobileViewport && hasCompanionBridge()}
           <CompanionHeaderControl
             class={banner?.title || bannerAction ? "" : "ms-auto"}
           />

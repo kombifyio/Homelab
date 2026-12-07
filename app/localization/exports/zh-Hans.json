@@ -2215,7 +2215,7 @@
   "ui.dashboard.service.openApp": "打开应用",
   "ui.dashboard.services": "服务",
   "ui.dashboard.servicesOnNode": "此服务器上的服务",
-  "ui.dashboard.yourHomelab": "你的 Homelab",
+  "ui.dashboard.welcomeTo": "欢迎来到",
   "ui.dashboardServiceSheet.noHealthReported": "未报告健康状态",
   "ui.discovery.addCredentials.one": "添加 {count} 条凭据",
   "ui.discovery.addCredentials.other": "添加 {count} 条凭据",

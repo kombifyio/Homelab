@@ -2196,7 +2196,7 @@
   "ui.dashboard.service.openApp": "Open app",
   "ui.dashboard.services": "Services",
   "ui.dashboard.servicesOnNode": "Services on this server",
-  "ui.dashboard.yourHomelab": "Your homelab",
+  "ui.dashboard.welcomeTo": "Welcome to",
   "ui.dashboardServiceSheet.noHealthReported": "No health reported",
   "ui.discovery.addCredentials.one": "Add {count} Credential",
   "ui.discovery.addCredentials.other": "Add {count} Credentials",

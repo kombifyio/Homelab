@@ -285,9 +285,9 @@
         <div
           class="hidden items-center gap-3.5 font-mono text-[11px] tracking-[0.18em] text-muted-foreground uppercase min-[48rem]:flex"
         >
-          <span>{tr("ui.dashboard.yourHomelab")}</span>
-          <span class="h-px w-12 bg-border"></span>
           <span>{today}</span>
+          <span class="h-px w-12 bg-border"></span>
+          <span>{tr("ui.dashboard.welcomeTo")}</span>
         </div>
         <HomelabTitle
           {identity}
