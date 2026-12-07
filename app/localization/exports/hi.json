@@ -98,6 +98,8 @@
   "box.edgeDevices": "एज डिवाइस",
   "box.firmware": "फ़र्मवेयर",
   "box.followups": "आगे के सवाल",
+  "box.group.dialog": "बातचीत",
+  "box.group.voice": "आवाज़ और ध्वनि",
   "box.installed": "इंस्टॉल किया गया: {version}",
   "box.invalidPin": "1.2.3 या 1.2.3-beta.1 जैसा रिलीज़ संस्करण लिखें।",
   "box.invalidSave": "सेटिंग अस्वीकार कर दी गईं। वर्तमान सेटिंग फिर लोड हो गई हैं; मान्य विकल्प चुनें।",

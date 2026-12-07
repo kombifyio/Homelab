@@ -98,6 +98,8 @@
   "box.edgeDevices": "Edge devices",
   "box.firmware": "Firmware",
   "box.followups": "Follow-ups",
+  "box.group.dialog": "Conversation",
+  "box.group.voice": "Voice and sound",
   "box.installed": "Installed: {version}",
   "box.invalidPin": "Use a release version such as 1.2.3 or 1.2.3-beta.1.",
   "box.invalidSave": "The settings were rejected. Current settings were reloaded; choose a valid value.",

@@ -283,13 +283,27 @@ export interface SettingsRead {
   document: BoxSettings;
   etag: string;
 }
+/**
+ * The revision an ETag names. The Cloudflare edge weakens a strong ETag when it
+ * compresses the response (`W/"v12"`), and a read may also name the central
+ * voice settings (`"v12-p3"`): both still name revision 12. Requiring the exact
+ * strong form made every browser read fail, which left the Box settings
+ * disabled behind "Could not refresh Box devices or settings".
+ */
+export function etagRevision(etag: string | null): number | null {
+  const match = /^(?:W\/)?"v(\d{1,10})(?:-p\d{1,10})?"$/.exec(
+    etag?.trim() ?? "",
+  );
+  return match ? Number(match[1]) : null;
+}
 async function settingsResponse(
   response: Response,
 ): Promise<EdgeResult<SettingsRead>> {
   const document = parseBoxSettings(await response.json().catch(() => null));
-  const etag = response.headers.get("ETag");
-  return document && etag === `"v${document.revision}"`
-    ? { state: "ready", value: { document, etag } }
+  const revision = etagRevision(response.headers.get("ETag"));
+  // The write precondition is always the plain strong form of the revision.
+  return document && revision === document.revision
+    ? { state: "ready", value: { document, etag: `"v${document.revision}"` } }
     : { state: "error", reason: "invalid_response" };
 }
 export async function readEdgeSettings(

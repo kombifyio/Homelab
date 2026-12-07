@@ -98,6 +98,8 @@
   "box.edgeDevices": "Dispositivos edge",
   "box.firmware": "Firmware",
   "box.followups": "Preguntas de seguimiento",
+  "box.group.dialog": "Conversación",
+  "box.group.voice": "Voz y sonido",
   "box.installed": "Instalada: {version}",
   "box.invalidPin": "Usa una versión como 1.2.3 o 1.2.3-beta.1.",
   "box.invalidSave": "Se rechazaron los ajustes. Se recargaron los ajustes actuales; elige un valor válido.",
