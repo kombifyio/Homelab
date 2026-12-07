@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
+	"regexp"
 	"strings"
 	"time"
 
@@ -230,11 +231,15 @@ func heldLayout(base *kombifyme.UpstreamResponse) (string, bool) {
 	}
 }
 
-// isFlatRouteRef reports whether a registered kombify.me address is a flat
-// route (one label below kombify.me) rather than a host in an install zone.
-func isFlatRouteRef(ref string) bool {
-	name, ok := strings.CutSuffix(ref, "."+meZoneDomain)
-	return ok && name != "" && !strings.Contains(name, ".")
+var paperworkCallbackHostname = regexp.MustCompile(
+	`^(?:[a-z0-9](?:[a-z0-9-]{0,46}[a-z0-9])?-paperwork-[0-9a-f]{4}|paperwork-[0-9a-f]{4}\.[a-z0-9](?:[a-z0-9-]{0,46}[a-z0-9])?)\.kombify\.me$`,
+)
+
+// isPaperworkCallbackHostname reports whether a registered kombify.me address is
+// one of the two exact managed Paperwork callback hostnames: flat
+// (<base>-paperwork-<hex4>.kombify.me) or zone (paperwork-<hex4>.<base>.kombify.me).
+func isPaperworkCallbackHostname(ref string) bool {
+	return strings.Contains(ref, "paperwork-") && paperworkCallbackHostname.MatchString(ref)
 }
 
 // MeRegistration is the Guard binding of one server at kombify.me.

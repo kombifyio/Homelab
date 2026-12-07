@@ -30,9 +30,7 @@ var errPaperworkRouteUnverified = errors.New("guardreach: Paperwork route readba
 
 func (m *Me) VerifyPaperworkRoute(ctx context.Context, row Row, now time.Time) (*PaperworkOriginProof, error) {
 	if row.Desired != DesiredActive || !row.Public.Enabled || row.Public.Service != paperworkService ||
-		row.Public.TargetAddr() != paperworkTarget || !row.Me.registeredAt(row.Generation) || !isFlatRouteRef(row.Me.Ref) {
-		// Paperwork sign-in origins are flat kombify.me names (Me, Gateway and
-		// the callback fence); a route in an install zone has none.
+		row.Public.TargetAddr() != paperworkTarget || !row.Me.registeredAt(row.Generation) || !isPaperworkCallbackHostname(row.Me.Ref) {
 		return nil, nil
 	}
 	address, err := kombifyme.NewManagedAddress(row.TenantID, row.OwnerSubjectID, firstNonEmpty(row.StackID, row.ServerID))
@@ -40,8 +38,11 @@ func (m *Me) VerifyPaperworkRoute(ctx context.Context, row Row, now time.Time) (
 		return nil, errPaperworkRouteUnverified
 	}
 	name := strings.TrimSuffix(row.Me.Ref, "."+meZoneDomain)
-	suffix := "-" + routeServiceName(row.TenantID, row.ServerID, paperworkService)
-	if base, matched := strings.CutSuffix(name, suffix); !matched || base == "" {
+	serviceName := routeServiceName(row.TenantID, row.ServerID, paperworkService)
+	flatBase, isFlat := strings.CutSuffix(name, "-"+serviceName)
+	zoneBase, isZone := strings.CutPrefix(name, serviceName+".")
+	if (!isFlat || flatBase == "" || strings.Contains(flatBase, ".")) &&
+		(!isZone || zoneBase == "" || strings.Contains(zoneBase, ".")) {
 		return nil, errPaperworkRouteUnverified
 	}
 	query := url.Values{"tenant_id": {row.TenantID}, "server_id": {row.ServerID}, "route": {name}}
