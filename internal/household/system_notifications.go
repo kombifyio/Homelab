@@ -133,7 +133,10 @@ type activationTarget struct {
 // the owner receives it to pass on, in the Feed and by mail, and the address
 // the owner entered for the member receives it by mail (D-2026-11-01-05).
 func activationTargets(p PendingProjection, result ProjectionResult) []activationTarget {
-	expires := result.ExpiresAt.Format(time.RFC3339)
+	// The notification engine renders in the recipient's language, so the instant
+	// is one form every published locale reads (the form of Cloud's
+	// noticeInstant): ISO date, 24-hour time, UTC.
+	expires := result.ExpiresAt.UTC().Format("2006-01-02 15:04") + " UTC"
 	member := map[string]any{"id": "cloud.household.homelab_activation",
 		"params":          map[string]string{"household": p.HouseholdName, "link": result.ActivationURL, "expires": expires},
 		"fallback_locale": "en", "fallback_subject": "Activate your homelab access", "fallback_body": "Activate your access to the homelab of " + p.HouseholdName + ": " + result.ActivationURL}

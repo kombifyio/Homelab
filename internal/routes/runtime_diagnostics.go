@@ -1,6 +1,7 @@
 package routes
 
 import (
+	"log/slog"
 	"net/http"
 	"runtime"
 
@@ -8,14 +9,15 @@ import (
 )
 
 const (
-	// goroutineDumpLimit bounds the response. A wedged control plane has a few
-	// hundred goroutines; anything past this is noise, and an unbounded dump
-	// would be a denial-of-service surface of its own.
+	// goroutineDumpLimit bounds the captured stack dump. A wedged control plane
+	// has a few hundred goroutines; anything past this is noise, and an
+	// unbounded dump would be a denial-of-service surface of its own.
 	goroutineDumpLimit = 4 << 20
 	diagnosticsRoute   = "/api/v1/internal/diagnostics/goroutines"
 )
 
-// RegisterRuntimeDiagnosticsRoutes wires the operator-only goroutine dump.
+// RegisterRuntimeDiagnosticsRoutes wires the operator-only goroutine dump
+// trigger.
 //
 // A job that stops reporting is indistinguishable from a job that is working:
 // the row says running, the logs stop, and no error is ever written. Every
@@ -24,8 +26,9 @@ const (
 // without it a wedged rollout can only be guessed at from the outside.
 //
 // It reuses the demo-automation shared secret rather than inventing a new
-// credential, and it exposes goroutines only -- no heap, no CPU profile, no
-// arbitrary pprof surface.
+// credential, writes the goroutine stacks strictly to the server log (never
+// in the HTTP response body), and exposes goroutines only -- no heap, no CPU
+// profile, no arbitrary pprof surface.
 func RegisterRuntimeDiagnosticsRoutes(r *httpx.Router) {
 	r.GET(diagnosticsRoute, handleGoroutineDump)
 }
@@ -39,11 +42,19 @@ func handleGoroutineDump(e *httpx.Event) error {
 	if err != nil || tenantID == "" {
 		return err
 	}
+	goroutines := runtime.NumGoroutine()
 	buf := make([]byte, goroutineDumpLimit)
 	n := runtime.Stack(buf, true)
-	e.Response.Header().Set("Content-Type", "text/plain; charset=utf-8")
+	slog.InfoContext(e.Request.Context(), "runtime_goroutine_dump",
+		"request_id", e.Request.Header.Get("X-Request-ID"),
+		"goroutines", goroutines,
+		"bytes", n,
+		"truncated", n == len(buf),
+		"stack", string(buf[:n]),
+	)
 	e.Response.Header().Set("Cache-Control", "no-store")
-	e.Response.WriteHeader(http.StatusOK)
-	_, writeErr := e.Response.Write(buf[:n])
-	return writeErr
+	return httpx.Success(e, http.StatusOK, map[string]any{
+		"logged":     true,
+		"goroutines": goroutines,
+	})
 }
