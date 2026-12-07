@@ -457,6 +457,7 @@ func (h workerRouteHandlers) commitWorkerInventory(
 		Identity: inventoryIdentityObservation(authCtx, req),
 	})
 	if satelliteErr != nil {
+		httpx.RecordDependencyFailure(e, "workers.inventory.apply_satellites", satelliteErr)
 		return committedWorkerInventory{}, false, httpx.Error(e, http.StatusInternalServerError, ksapi.ErrCodeInternal, "Failed to update fenced inventory satellites", nil)
 	}
 	if satellite == nil || !satellite.Applied {

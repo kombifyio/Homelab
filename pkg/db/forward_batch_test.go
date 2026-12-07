@@ -289,6 +289,20 @@ DO $$ BEGIN FOREACH t IN ARRAY ARRAY['workers','stacks'] LOOP NULL; END LOOP; EN
 	if forwardLockName("Servers") != "servers" || forwardLockName(`"Odd ""Name"""`) != `Odd "Name"` {
 		t.Fatal("candidates fold like the parser: unquoted to lower case, quoted exactly")
 	}
+	// platform-zq7hnc: a table named only as a foreign-key target is not taken
+	// exclusively, so runtime inserts keep their foreign-key checks.
+	_, referenceOnly := forwardLockTokens([][]byte{[]byte(`CREATE TABLE a (t text REFERENCES techstack_tenants(id) ON DELETE CASCADE,
+    s text REFERENCES public.servers (id), w text REFERENCES workers(id));
+ALTER TABLE b ADD CONSTRAINT b_fk FOREIGN KEY (t) REFERENCES "Odd Name"(id) NOT VALID;
+GRANT REFERENCES ON stacks TO someone;`), []byte(`UPDATE workers SET x = 1;`)})
+	for name, want := range map[string]bool{
+		"techstack_tenants": true, "public.servers": true, "servers": true, `"Odd Name"`: true,
+		"workers": false, "stacks": false, "a": false, "b": false,
+	} {
+		if referenceOnly[name] != want {
+			t.Fatalf("reference-only %s = %v, want %v (%v)", name, referenceOnly[name], want, referenceOnly)
+		}
+	}
 	order := forwardLockOrder([]string{"public.a", "public.b", "public.c"}, []string{"public.c", "public.x", "public.c"})
 	if strings.Join(order, ",") != "public.c,public.a,public.b" {
 		t.Fatalf("refused tables must lead, the rest stay sorted: %v", order)
@@ -397,10 +411,19 @@ func TestIntegrationForwardBatchSurvivesConcurrentShortLocks(t *testing.T) {
 				}
 			}
 			if tx, err := target.BeginTx(ctx, &sql.TxOptions{ReadOnly: true}); err == nil {
-				tables, err := forwardLockSet(ctx, tx, [][]byte{[]byte("SELECT * FROM forward_private.hidden, forward_readonly, servers")})
-				_ = tx.Rollback()
+				tables, _, err := forwardLockSet(ctx, tx, [][]byte{[]byte("SELECT * FROM forward_private.hidden, forward_readonly, servers")})
 				if err != nil || strings.Join(tables, ",") != "public.servers" {
+					_ = tx.Rollback()
 					t.Fatalf("only tables the owner may lock become locks, without raising: %v %v", tables, err)
+				}
+				tables, referenceOnly, err := forwardLockSet(ctx, tx, [][]byte{
+					[]byte("CREATE TABLE forward_child (t text REFERENCES techstack_tenants(id), s text REFERENCES public.servers(id))"),
+					[]byte("SELECT 1 FROM servers"),
+				})
+				_ = tx.Rollback()
+				if err != nil || strings.Join(tables, ",") != "public.servers,public.techstack_tenants" ||
+					!referenceOnly["public.techstack_tenants"] || referenceOnly["public.servers"] {
+					t.Fatalf("a table named only after REFERENCES takes the shared mode, any other use the exclusive one: %v %v %v", tables, referenceOnly, err)
 				}
 			}
 			if tx, err := target.BeginTx(ctx, &sql.TxOptions{ReadOnly: true}); err == nil {
@@ -409,7 +432,7 @@ func TestIntegrationForwardBatchSurvivesConcurrentShortLocks(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				tables, err := forwardLockSet(ctx, tx, bodies[prefix:])
+				tables, _, err := forwardLockSet(ctx, tx, bodies[prefix:])
 				_ = tx.Rollback()
 				if err != nil || len(tables) == 0 {
 					t.Fatalf("the pending tail must name its existing tables: %v %v", tables, err)

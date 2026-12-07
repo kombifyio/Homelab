@@ -474,7 +474,10 @@ ${backendDetails ?? ""}`,
   if (!info.isProviderError) return "";
 
   const lines = [tr("ui.providerErrors.theCloudProviderRejectedServer")];
-  if (info.providerLabel) lines.push(`Provider: ${info.providerLabel}`);
+  if (info.providerLabel)
+    lines.push(
+      tr("ui.providerErrors.provider", { provider: info.providerLabel }),
+    );
   if (info.code)
     lines.push(tr("ui.providerErrors.errorCode", { code: info.code }));
   if (info.summary)

@@ -101,7 +101,7 @@ import (
 	host: #IPOrHostname
 	port?: >0 & <=65535 | *22
 	user?: =~"^[a-z_][a-z0-9_-]*$" | *"ubuntu"
-	key_path?: string
+	// No key path: SSH keys arrive only inline from the access profile (platform-3a34g.13).
 }
 
 // #IPOrHostname matches either an IP address or a hostname

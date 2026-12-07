@@ -151,10 +151,12 @@ func (s *PostgresStore) CountInventoryServers(ctx context.Context, scope Invento
 	return count, err
 }
 
+// Filter stored metadata before deriving freshness: the revision is unchanged
+// by that projection, and only the returned page needs its snapshot lookups.
 var inventoryServiceReadCTE = `
 	WITH inventory_services AS (
 		SELECT measured.*
-		FROM (SELECT ` + serviceRuntimeReadColumns + ` FROM services) measured
+		FROM services measured
 		JOIN servers owned_server
 			ON owned_server.tenant_id = measured.tenant_id AND owned_server.id = measured.server_id
 			AND ($2 = '' OR owned_server.owner_subject_id = $2)
@@ -295,8 +297,8 @@ func listInventoryServicesSnapshot(ctx context.Context, tx *sql.Tx, scope Invent
 		}
 	}
 	query := inventoryServiceReadCTE + `
-			SELECT *
-			FROM inventory_services
+			SELECT ` + serviceRuntimeReadColumns + `
+			FROM inventory_services services
 			WHERE (created_at, id) <= ($5, $6)`
 	args := append(baseArgs, result.Watermark.CreatedAt, result.Watermark.ID)
 	if !page.After.IsZero() {

@@ -273,6 +273,15 @@ func (db *DB) InspectForwardBatch(ctx context.Context, batch []ForwardMigrationA
 // the application, and the same batch is retried with backoff, with the
 // refusing table moved to the front. The batch still commits in one transaction with
 // its capabilities; a commit failure is never retried (inspect without replay).
+//
+// A table the pending bodies name only as a foreign-key target (REFERENCES t)
+// is taken in SHARE ROW EXCLUSIVE mode, the mode CREATE TABLE and ADD FOREIGN
+// KEY take on the referenced table, never ACCESS EXCLUSIVE (platform-zq7hnc).
+// ACCESS EXCLUSIVE on techstack_tenants, granted or only queued, stopped the
+// foreign-key check (FOR KEY SHARE, ROW SHARE) of every runtime insert into a
+// tenant-owned table for the whole attempt; SHARE ROW EXCLUSIVE conflicts with
+// no read and no foreign-key check, only with writes to that table itself and
+// with maintenance on it (VACUUM, CREATE INDEX).
 var (
 	forwardPreLock      = true
 	forwardDrainTimeout = 8 * time.Second
@@ -316,24 +325,50 @@ var (
 // outside comments, string literals included (a FOREACH list of tables).
 // The catalog resolves them; only existing tables become locks.
 func forwardLockCandidates(bodies [][]byte) []string {
-	seen := map[string]bool{}
+	names, _ := forwardLockTokens(bodies)
+	return names
+}
+
+// forwardLockTokens returns the candidates and, per candidate, whether every
+// occurrence directly follows REFERENCES (a foreign-key target, schema
+// qualified or not). Any other occurrence anywhere in the bodies makes it false.
+func forwardLockTokens(bodies [][]byte) ([]string, map[string]bool) {
+	referenceOnly := map[string]bool{}
+	note := func(name string, reference bool) {
+		if previous, ok := referenceOnly[name]; ok {
+			reference = reference && previous
+		}
+		referenceOnly[name] = reference
+	}
 	for _, body := range bodies {
 		text := sqlBlockComment.ReplaceAllString(sqlLineComment.ReplaceAllString(string(body), " "), " ")
 		tokens := sqlName.FindAllStringIndex(text, -1)
+		follows := func(i int, separator func(string) bool) bool {
+			return i > 0 && separator(text[tokens[i-1][1]:tokens[i][0]])
+		}
+		dot := func(gap string) bool { return gap == "." }
+		space := func(gap string) bool { return gap != "" && strings.TrimSpace(gap) == "" }
+		isReferences := func(i int) bool {
+			return i >= 0 && strings.EqualFold(text[tokens[i][0]:tokens[i][1]], "references")
+		}
 		for i, token := range tokens {
 			name := text[token[0]:token[1]]
-			seen[name] = true
+			reference := follows(i, space) && isReferences(i-1)
+			if follows(i, dot) && i > 1 && follows(i-1, space) && isReferences(i-2) {
+				reference = true // the table part of REFERENCES schema.table
+			}
+			note(name, reference)
 			if i+1 < len(tokens) && text[token[1]:tokens[i+1][0]] == "." {
-				seen[name+"."+text[tokens[i+1][0]:tokens[i+1][1]]] = true
+				note(name+"."+text[tokens[i+1][0]:tokens[i+1][1]], reference)
 			}
 		}
 	}
-	names := make([]string, 0, len(seen))
-	for name := range seen {
+	names := make([]string, 0, len(referenceOnly))
+	for name := range referenceOnly {
 		names = append(names, name)
 	}
 	sort.Strings(names)
-	return names
+	return names, referenceOnly
 }
 
 // forwardLockName folds one candidate the way the parser does: an unquoted
@@ -350,28 +385,34 @@ func forwardLockName(token string) string {
 // a lookup that could raise, and keeps only tables the migration role may lock:
 // a usable schema and UPDATE, DELETE or TRUNCATE. A name it may only read or
 // grant never becomes a lock the old runner would not have taken.
-func forwardLockSet(ctx context.Context, tx *sql.Tx, bodies [][]byte) ([]string, error) {
-	schemas, names := []string{}, []string{}
-	for _, candidate := range forwardLockCandidates(bodies) {
+// The second result holds the tables every resolving candidate names only as a
+// foreign-key target; they take SHARE ROW EXCLUSIVE instead of ACCESS EXCLUSIVE.
+func forwardLockSet(ctx context.Context, tx *sql.Tx, bodies [][]byte) ([]string, map[string]bool, error) {
+	schemas, names, references := []string{}, []string{}, []bool{}
+	candidates, referenceOnly := forwardLockTokens(bodies)
+	for _, candidate := range candidates {
 		parts := sqlName.FindAllString(candidate, -1)
 		switch len(parts) {
 		case 1:
 			schemas, names = append(schemas, ""), append(names, forwardLockName(parts[0]))
 		case 2:
 			schemas, names = append(schemas, forwardLockName(parts[0])), append(names, forwardLockName(parts[1]))
+		default:
+			continue
 		}
+		references = append(references, referenceOnly[candidate])
 	}
 	if len(names) == 0 {
-		return nil, nil
+		return nil, nil, nil
 	}
 	rows, err := tx.QueryContext(ctx, `
 		WITH candidate AS (
-			SELECT * FROM unnest($1::text[], $2::text[]) AS candidate(schema_name, rel_name)
+			SELECT * FROM unnest($1::text[], $2::text[], $3::bool[]) AS candidate(schema_name, rel_name, reference_only)
 		), search AS (
 			SELECT path.nspname, path.position
 			FROM pg_catalog.unnest(pg_catalog.current_schemas(false)) WITH ORDINALITY AS path(nspname, position)
 		), resolved AS (
-			SELECT c.oid FROM candidate k
+			SELECT c.oid, k.reference_only FROM candidate k
 			JOIN pg_catalog.pg_namespace n ON n.nspname = k.schema_name
 			JOIN pg_catalog.pg_class c ON c.relnamespace = n.oid AND c.relname = k.rel_name
 			WHERE k.schema_name <> ''
@@ -379,10 +420,10 @@ func forwardLockSet(ctx context.Context, tx *sql.Tx, bodies [][]byte) ([]string,
 			SELECT (SELECT c.oid FROM search s
 				JOIN pg_catalog.pg_namespace n ON n.nspname = s.nspname
 				JOIN pg_catalog.pg_class c ON c.relnamespace = n.oid AND c.relname = k.rel_name
-				ORDER BY s.position LIMIT 1)
+				ORDER BY s.position LIMIT 1), k.reference_only
 			FROM candidate k WHERE k.schema_name = ''
 		)
-		SELECT DISTINCT pg_catalog.format('%I.%I', n.nspname, c.relname)
+		SELECT pg_catalog.format('%I.%I', n.nspname, c.relname), bool_and(r.reference_only)
 		FROM resolved r
 		JOIN pg_catalog.pg_class c ON c.oid = r.oid
 		JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
@@ -390,20 +431,25 @@ func forwardLockSet(ctx context.Context, tx *sql.Tx, bodies [][]byte) ([]string,
 		  AND n.nspname NOT LIKE 'pg\_%' AND n.nspname <> 'information_schema'
 		  AND pg_catalog.has_schema_privilege(n.oid, 'USAGE')
 		  AND pg_catalog.has_table_privilege(c.oid, 'UPDATE, DELETE, TRUNCATE')
-		ORDER BY 1`, schemas, names)
+		GROUP BY 1
+		ORDER BY 1`, schemas, names, references)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	defer rows.Close()
-	tables := []string{}
+	tables, shared := []string{}, map[string]bool{}
 	for rows.Next() {
 		var table string
-		if err := rows.Scan(&table); err != nil {
-			return nil, err
+		var reference bool
+		if err := rows.Scan(&table, &reference); err != nil {
+			return nil, nil, err
 		}
 		tables = append(tables, table)
+		if reference {
+			shared[table] = true
+		}
 	}
-	return tables, rows.Err()
+	return tables, shared, rows.Err()
 }
 
 // forwardLockOrder keeps the sorted order and moves tables that refused an
@@ -518,7 +564,7 @@ func applyForwardBatchAttempt(ctx context.Context, conn *sql.Conn, batch []Forwa
 		}
 	}
 	if forwardPreLock {
-		tables, err := forwardLockSet(ctx, tx, bodies[prefix:end])
+		tables, referenceOnly, err := forwardLockSet(ctx, tx, bodies[prefix:end])
 		if err != nil {
 			return "", err
 		}
@@ -534,8 +580,12 @@ func applyForwardBatchAttempt(ctx context.Context, conn *sql.Conn, batch []Forwa
 			if err := setForwardLockTimeout(ctx, tx, timeout); err != nil {
 				return "", err
 			}
+			mode := "ACCESS EXCLUSIVE"
+			if referenceOnly[table] {
+				mode = "SHARE ROW EXCLUSIVE"
+			}
 			// The name is the catalog's own quoted identifier, never body text.
-			if _, err := tx.ExecContext(ctx, "LOCK TABLE "+table+" IN ACCESS EXCLUSIVE MODE"); err != nil {
+			if _, err := tx.ExecContext(ctx, "LOCK TABLE "+table+" IN "+mode+" MODE"); err != nil {
 				return table, fmt.Errorf("forward lock %s: %w", table, err)
 			}
 		}

@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"reflect"
+	"regexp"
 	"slices"
 	"sort"
 	"strings"
@@ -194,6 +195,14 @@ func projectFoundDomain(spec map[string]any, intent WizardIntent) error {
 		domain["base"] = "kombify.me"
 		return projectFoundDomainConsumers(spec, intent.KitAssignment.KitSlug, "kombify.me")
 	}
+	if zone := strings.TrimSpace(intent.InstallZone); zone != "" {
+		// The registered install zone is the identity origin of a remote
+		// Basement without an own domain; it never replaces a given domain.
+		if !RequiresInstallZone(intent) || !IsInstallZone(zone) {
+			return fmt.Errorf("specv2: a kombify.me install zone applies only to a remote Basement without a domain")
+		}
+		requested = zone
+	}
 	return ApplySeedDeploymentDomain(spec, intent.KitAssignment.KitSlug, requested,
 		intent.Access.Mode == "" || intent.Access.Mode == AccessModeLocal)
 }
@@ -274,6 +283,21 @@ func projectFoundDomainConsumers(spec map[string]any, kitSlug, domainBase string
 		}
 	}
 	return nil
+}
+
+// installZonePattern is one DNS label directly below kombify.me, the shape of
+// an install zone kombify.me registers for a stack's base (D-72).
+var installZonePattern = regexp.MustCompile(`^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.kombify\.me$`)
+
+// InstallZonePreview stands in for the install zone in a side-effect free
+// preview: the reserved kombify.me label "sh" that no stack is ever given, so
+// a preview never shows an address that someone could hold.
+const InstallZonePreview = "sh.kombify.me"
+
+// IsInstallZone reports whether domain is a kombify.me install zone,
+// <base>.kombify.me with a single base label.
+func IsInstallZone(domain string) bool {
+	return installZonePattern.MatchString(domain)
 }
 
 func reservedDomain(domain string) bool {

@@ -235,7 +235,6 @@ func TestNormalizeInputSpec_PreservesStackKitsCompatibilityEdges(t *testing.T) {
 	globalHost := "global.example.test"
 	globalPort := 2222
 	globalUser := "ubuntu"
-	globalKeyPath := "/keys/global"
 	nodeName := "main"
 	nodeRole := "control-plane"
 	nodeIP := "10.0.0.2"
@@ -252,10 +251,9 @@ func TestNormalizeInputSpec_PreservesStackKitsCompatibilityEdges(t *testing.T) {
 			VPN: &networkVPN,
 		},
 		SSH: &core.InputSSHConfig{
-			Host:    &globalHost,
-			Port:    &globalPort,
-			User:    &globalUser,
-			KeyPath: &globalKeyPath,
+			Host: &globalHost,
+			Port: &globalPort,
+			User: &globalUser,
 		},
 		VPN: &core.InputVPNSpec{
 			Enabled: &vpnEnabled,
@@ -309,7 +307,7 @@ func TestNormalizeInputSpec_PreservesStackKitsCompatibilityEdges(t *testing.T) {
 	if node.SSH == nil {
 		t.Fatal("Node.SSH should be synthesized from node host/IP and global defaults")
 	}
-	if node.SSH.Host != nodeIP || node.SSH.Port != globalPort || node.SSH.User != globalUser || node.SSH.KeyPath != globalKeyPath {
+	if node.SSH.Host != nodeIP || node.SSH.Port != globalPort || node.SSH.User != globalUser {
 		t.Fatalf("unexpected SSH config: %#v", node.SSH)
 	}
 	if len(spec.Services) != 1 || len(spec.Services[0].Needs) != 1 || spec.Services[0].Needs[0] != serviceNeed {

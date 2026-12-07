@@ -43,24 +43,33 @@ const (
 // Stable reason codes recorded on a target. They name the failed invariant and
 // never carry a credential, proof or response body.
 const (
-	ReasonKeyNotBound         = "guard_key_not_bound"
-	ReasonTenantUnmappable    = "connect_tenant_unmappable"
-	ReasonProofPending        = "host_proof_pending"
-	ReasonProofRejected       = "host_proof_rejected"
-	ReasonMeUnavailable       = "kombify_me_unavailable"
-	ReasonMeDenied            = "kombify_me_denied"
-	ReasonGatewayUnavailable  = "connect_unavailable"
-	ReasonGatewayDenied       = "connect_denied"
-	ReasonLayoutUnsupported   = "reach_layout_unsupported"
-	ReasonRevokeIncomplete    = "revocation_incomplete"
-	ReasonIdentityUnresolved  = "identity_unresolved"
-	ReasonNotEnabled          = "public_reach_not_enabled"
+	ReasonKeyNotBound        = "guard_key_not_bound"
+	ReasonTenantUnmappable   = "connect_tenant_unmappable"
+	ReasonProofPending       = "host_proof_pending"
+	ReasonProofRejected      = "host_proof_rejected"
+	ReasonMeUnavailable      = "kombify_me_unavailable"
+	ReasonMeDenied           = "kombify_me_denied"
+	ReasonGatewayUnavailable = "connect_unavailable"
+	ReasonGatewayDenied      = "connect_denied"
+	ReasonLayoutUnsupported  = "reach_layout_unsupported"
+	ReasonRevokeIncomplete   = "revocation_incomplete"
+	ReasonIdentityUnresolved = "identity_unresolved"
+	ReasonNotEnabled         = "public_reach_not_enabled"
+	// ReasonBindingDeregistered records on a revoked Me target that the
+	// server's own ServerID-scoped kombify.me binding was deregistered after
+	// terminal retirement, so settled rechecks make no further kombify.me call.
+	ReasonBindingDeregistered = "binding_deregistered"
 	maxReasonLength           = 96
 	placementManaged          = "managed"
 	placementBYO              = "byo"
 	placementLocal            = "local"
 	connectTenantPersonalPref = "usr:"
 )
+
+// ReasonStackDomainUnresolved holds a route back while the stack's spec domain
+// cannot be read: publishing without knowing it could make the stack's
+// install-zone base flat for good.
+const ReasonStackDomainUnresolved = "stack_domain_unresolved"
 
 // Row is the persisted reach state of one Guard worker (one server).
 type Row struct {
@@ -126,7 +135,8 @@ type Row struct {
 type PublicReach struct {
 	Enabled bool
 	// Service is the owner-chosen route label (kombify.me route is
-	// <base>-<service>-<server suffix>).
+	// <base>-<service>-<server suffix>, or <service>-<server suffix>.<base> in
+	// an install zone).
 	Service string
 	// Scheme is http or https as the service listens on the Guard host.
 	Scheme string
@@ -189,6 +199,12 @@ type RelayReport struct {
 // Registered reports whether the target serves the row's current generation.
 func (t Target) registeredAt(generation int64) bool {
 	return t.State == TargetRegistered && t.Generation == generation
+}
+
+// deregistered reports whether the target's ServerID-scoped kombify.me binding
+// has already been deregistered after terminal retirement.
+func (t Target) deregistered() bool {
+	return t.State == TargetRevoked && t.ReasonCode == ReasonBindingDeregistered
 }
 
 // ProofWanted reports whether the control plane waits for the Guard to hand it

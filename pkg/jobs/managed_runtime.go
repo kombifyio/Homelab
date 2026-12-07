@@ -164,9 +164,8 @@ func managedRuntimeTargetFromRuntimeMap(values map[string]interface{}, source st
 		return nil
 	}
 	nested := managedRuntimeTargetFromNestedMap(values["runtime_target"], source)
-	// key_path, ssh_key_path and runtime_ssh_key_path are deliberately not
-	// read from job payloads, results or nested runtime targets: a key path
-	// is provider-local and Homelab never dereferences one.
+	// SSH keys arrive only as inline key material; there is no key-path
+	// field to read a host file from (platform-3a34g.13).
 	target := &ManagedRuntimeTarget{
 		Host: firstNonEmpty(
 			stringFromMap(values, metadataKeyRuntimeSSHHost),
@@ -225,9 +224,6 @@ func mergeManagedRuntimeTarget(primary, fallback *ManagedRuntimeTarget) *Managed
 	}
 	if primary.SSHPort <= 0 {
 		primary.SSHPort = fallback.SSHPort
-	}
-	if primary.SSHKeyPath == "" {
-		primary.SSHKeyPath = fallback.SSHKeyPath
 	}
 	if primary.SSHPrivateKey == "" {
 		primary.SSHPrivateKey = fallback.SSHPrivateKey

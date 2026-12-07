@@ -2848,6 +2848,7 @@
   "ui.providerErrors.originCertificateFailedDetails": "El servidor está listo y conectado. Falló la emisión o la instalación del certificado HTTPS de su dirección administrada.",
   "ui.providerErrors.originCertificateIfItRepeats": "Si el certificado vuelve a fallar, revisa los detalles del error de la última ejecución.",
   "ui.providerErrors.originCertificateRestartReusesServer": "Reinicia el despliegue. Reutiliza el mismo servidor y no crea uno nuevo.",
+  "ui.providerErrors.provider": "Proveedor: {provider}",
   "ui.providerErrors.providerMessage": "Mensaje del proveedor: {summary}",
   "ui.providerErrors.reloadThePageAndTry": "Inténtalo de nuevo. Muchos problemas se resuelven en el segundo intento.",
   "ui.providerErrors.resolveTheKombifyMeOr": "Resuelve el bloqueo de kombify.me o de StackKits y reintenta solo el despliegue de StackKit",

@@ -8,12 +8,12 @@ param(
     [switch]$ControllerOnly,
     [string]$ExpectedReleaseTag = "",
     [string]$ExpectedLinuxArchiveSHA256 = "",
-    [string]$ReleaseTag = "v0.62.16",
-    [string]$ReleaseVersion = "0.62.16",
-    [string]$LinuxArchiveSHA256 = "0c1fc754267588519547c994e6de441c7e24708af8165cc6a62e376713873aff",
-    [string]$WindowsArchiveSHA256 = "8113f357d13d7864542444be34a2fff65d1bb3c85a55185a33dba8a398cbee9d",
-    [string]$ReleaseIndexSHA256 = "1838e254b00cc6d4980c761ef1c41cb10c324c6629a0f0a7645284ad0627dc0d",
-    [string]$CompatibilityManifestSHA256 = "4d4cb06eb95f277a7baafb6dda618403353990aba0a193341b96c5c8fa758df4",
+    [string]$ReleaseTag = "v0.63.7",
+    [string]$ReleaseVersion = "0.63.7",
+    [string]$LinuxArchiveSHA256 = "31d08ecc8ce2dbf04c598f9d0407647e6334e89d724f14c9f8c20d7520381683",
+    [string]$WindowsArchiveSHA256 = "6f6ca3d69c6ba6c839477c893cb263f24cd539f678bdbf7862b5dc4512852c8c",
+    [string]$ReleaseIndexSHA256 = "c05a8f992575d1b27e2031dc35304cb0cfec05843bf9f3f7333c822c8f12b069",
+    [string]$CompatibilityManifestSHA256 = "ff765c6a8fa0a279c6964fe46adf8c3341d02bad1edefabe9482a0dd86cd16ca",
     # Directory holding <kit>/stack-spec.yaml produced by the SAME pinned
     # StackKits release on Linux. Supplied in CI; when empty the script falls
     # back to generating them with the Windows CLI, which is what a developer

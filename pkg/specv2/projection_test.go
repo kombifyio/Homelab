@@ -56,8 +56,8 @@ const seedTemplateDomain = "template.smoke.stackkit.cc"
 
 func TestProjectFoundDomainIntent(t *testing.T) {
 	for _, tc := range []struct {
-		name, kit, access, requested, want string
-		wantError                          bool
+		name, kit, access, requested, zone, want string
+		wantError                                bool
 	}{
 		{name: "local automatic", kit: KitSlugBasement, access: AccessModeLocal, want: "lab.home"},
 		{name: "local custom", kit: KitSlugBasement, access: AccessModeLocal, requested: " Home.Example.com ", want: "home.example.com"},
@@ -67,6 +67,13 @@ func TestProjectFoundDomainIntent(t *testing.T) {
 		{name: "hybrid without address", kit: KitSlugModern, access: AccessModeRemotePrivate, wantError: true},
 		{name: "remote Basement without address", kit: KitSlugBasement, access: AccessModeRemotePrivate, wantError: true},
 		{name: "reserved address", kit: KitSlugBasement, access: AccessModeLocal, requested: "TEMPLATE.INVALID.", wantError: true},
+		{name: "remote Basement with its install zone", kit: KitSlugBasement, access: AccessModeRemotePrivate, zone: "sh-m0123456789ab-fp1.kombify.me", want: "sh-m0123456789ab-fp1.kombify.me"},
+		{name: "install zone never replaces an own domain", kit: KitSlugBasement, access: AccessModeRemotePrivate, requested: "home.example.com", zone: "sh-m0123456789ab-fp1.kombify.me", wantError: true},
+		{name: "local Basement keeps its LAN origin", kit: KitSlugBasement, access: AccessModeLocal, zone: "sh-m0123456789ab-fp1.kombify.me", wantError: true},
+		{name: "install zone only for Basement", kit: KitSlugModern, access: AccessModeRemotePrivate, zone: "sh-m0123456789ab-fp1.kombify.me", wantError: true},
+		{name: "nested install zone", kit: KitSlugBasement, access: AccessModeRemotePrivate, zone: "a.sh-m0123456789ab-fp1.kombify.me", wantError: true},
+		{name: "bare zone apex is no install zone", kit: KitSlugBasement, access: AccessModeRemotePrivate, zone: "kombify.me", wantError: true},
+		{name: "foreign domain is no install zone", kit: KitSlugBasement, access: AccessModeRemotePrivate, zone: "home.example.com", wantError: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			seed := basementSeed()
@@ -78,6 +85,7 @@ func TestProjectFoundDomainIntent(t *testing.T) {
 			intent.Server.Transport = TransportInstallCommand
 			intent.Access.Mode = tc.access
 			intent.DomainBase = tc.requested
+			intent.InstallZone = tc.zone
 			projection, err := project(seed, intent, "")
 			if tc.wantError {
 				if err == nil {
@@ -330,6 +338,21 @@ func TestProjectDropsUseCasesFromCanonicalSeed(t *testing.T) {
 	}
 }
 
+func TestProjectJoinKeepsItsDomainEvenWithAnInstallZone(t *testing.T) {
+	intent := joinIntent("worker")
+	intent.Access.Mode = AccessModeRemotePrivate
+	intent.InstallZone = "sh-m0123456789ab-fp1.kombify.me"
+	projection, err := project(basementSeed(), intent, "hl-1")
+	if err != nil {
+		t.Fatalf("Project: %v", err)
+	}
+	network, _ := projection.Spec["network"].(map[string]any)
+	domain, _ := network["domain"].(map[string]any)
+	if domain["base"] != "home" {
+		t.Fatalf("a join keeps the deployment's own domain, got %#v", domain["base"])
+	}
+}
+
 func TestProjectJoinAppendsWorkerOnControllerSite(t *testing.T) {
 	projection, err := project(basementSeed(), joinIntent(), "hl-1")
 	if err != nil {
@@ -562,5 +585,41 @@ func TestBuilderWizardGoalsReachReleaseAuthor(t *testing.T) {
 				t.Fatalf("unmapped goals = %v, want [%s]", projection.UnmappedGoals, goal)
 			}
 		})
+	}
+}
+
+func TestRequiresInstallZone(t *testing.T) {
+	remote := foundIntent("my-homelab")
+	remote.KitAssignment.KitSlug = KitSlugBasement
+	remote.Server.Transport = TransportInstallCommand
+	remote.Access.Mode = AccessModeRemotePrivate
+	if !RequiresInstallZone(remote) {
+		t.Fatal("a remote Basement without a domain on an own server needs an install zone")
+	}
+	for name, mutate := range map[string]func(*WizardIntent){
+		"own domain":        func(i *WizardIntent) { i.DomainBase = "home.example.com" },
+		"local access":      func(i *WizardIntent) { i.Access.Mode = AccessModeLocal },
+		"default access":    func(i *WizardIntent) { i.Access.Mode = "" },
+		"managed transport": func(i *WizardIntent) { i.Server.Transport = TransportKombifyCloud },
+		"other kit":         func(i *WizardIntent) { i.KitAssignment.KitSlug = KitSlugModern },
+		"join":              func(i *WizardIntent) { i.KitAssignment.Mode = KitAssignmentJoin },
+		"extend":            func(i *WizardIntent) { i.KitAssignment.Mode = KitAssignmentExtend },
+	} {
+		intent := remote
+		mutate(&intent)
+		if RequiresInstallZone(intent) {
+			t.Errorf("%s: no install zone may be registered", name)
+		}
+	}
+	encoded, err := json.Marshal(WizardIntent{InstallZone: "sh-x.kombify.me"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var decoded WizardIntent
+	if err := json.Unmarshal([]byte(`{"InstallZone":"sh-x.kombify.me","install_zone":"sh-x.kombify.me"}`), &decoded); err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(encoded), "sh-x") || decoded.InstallZone != "" {
+		t.Fatal("the install zone must never travel on the wire intent")
 	}
 }

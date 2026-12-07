@@ -33,6 +33,16 @@ const (
 	defaultRevokeReason = "detached"
 	ownerRevokeReason   = "owner_request"
 	ownerProxyPrefix    = "service:homelab:"
+
+	// routeLease is how long kombify.me publishes a server's route past its
+	// last registration; routeRenewAfter is when the reconciler renews it. A
+	// route whose control plane stops renewing it lapses instead of staying
+	// published without an owner decision behind it.
+	routeLease      = 14 * 24 * time.Hour
+	routeRenewAfter = 24 * time.Hour
+	// legacyRouteGrace bounds how long a route registered before leases
+	// existed (no registration time) stays registered after a failed renewal.
+	legacyRouteGrace = 72 * time.Hour
 )
 
 // Connect is the Gateway registration surface the control plane drives.
@@ -44,9 +54,10 @@ type Connect interface {
 
 // Registry is the kombify.me surface the control plane drives.
 type Registry interface {
-	EnsureRoute(ctx context.Context, address kombifyme.ManagedAddress, service, localAddr, description string) (Route, error)
+	EnsureRoute(ctx context.Context, address kombifyme.ManagedAddress, service, localAddr, description string, place RoutePlacement, until time.Time) (Route, error)
 	RegisterServer(ctx context.Context, in MeRegistration) error
 	RevokeServer(ctx context.Context, tenantID, serverID, reason string) error
+	DeregisterBinding(ctx context.Context, address kombifyme.ManagedAddress) error
 }
 
 // Subject is what the control plane knows right now about one Guard worker.
@@ -54,7 +65,11 @@ type Subject struct {
 	Found bool
 	// WorkerActive is false for a revoked or rejected worker and for a server
 	// that is being or has been decommissioned (retired).
-	WorkerActive    bool
+	WorkerActive bool
+	// ServerRetired is true only when the server's runtime record satisfies the
+	// terminal retirement predicate (decommissioning, decommissioned or desired
+	// absent). A worker or identity fault alone never sets it.
+	ServerRetired   bool
 	IdentityState   string
 	Thumbprint      string
 	CredentialEpoch int64
@@ -87,6 +102,16 @@ type Config struct {
 	AnnounceMCPHost bool
 	PaperworkRoutes PaperworkRouteVerifier
 	PaperworkSignIn bool
+	// InstallZones places a server's route of a stack without routes yet in
+	// the stack's install zone, <service>.<base>.kombify.me (D-72), instead of
+	// the flat <base>-<service>.kombify.me. A stack keeps the layout kombify.me
+	// already holds for it either way.
+	InstallZones bool
+	// StackDomains reads a stack's committed spec domain. A stack whose spec
+	// domain is a kombify.me install zone always gets zone routes in that zone,
+	// whatever InstallZones says and whichever service is published first
+	// (optional; nil leaves every stack to the layout rules above).
+	StackDomains StackDomains
 	// RelayURL is the kombify.me relay WebSocket URL handed to Guards.
 	RelayURL string
 
@@ -272,7 +297,7 @@ const (
 // (revoked, retired, missing) revokes; a revoked row returns only with a newly
 // bound key or pairing.
 func decide(row Row, subject Subject) action {
-	active := subject.Found && subject.WorkerActive && subject.IdentityState != "revoked"
+	active := subject.Found && subject.WorkerActive && !subject.ServerRetired && subject.IdentityState != "revoked"
 	bound := active && subject.IdentityState == "bound"
 	if row.Desired == DesiredRevoked {
 		if bound && (subject.Thumbprint != row.KeyThumbprint || subject.CredentialEpoch != row.CredentialEpoch) {
@@ -307,7 +332,7 @@ func (s *Service) reconcile(ctx context.Context, snapshot Row) error {
 	}
 	switch decide(snapshot, subject) {
 	case actionRevoke:
-		return s.revoke(ctx, snapshot)
+		return s.revoke(ctx, snapshot, subject)
 	case actionWait:
 		return s.settle(ctx, snapshot, func(r *Row) {
 			r.NextAttemptAt = s.now().Add(waitingRecheck)
@@ -380,6 +405,17 @@ func (s *Service) register(ctx context.Context, snapshot Row, subject Subject) e
 		failure = s.withdrawPublic(ctx, &current)
 	case !current.Me.registeredAt(current.Generation):
 		failure = s.registerMe(ctx, &current)
+	case s.routeRenewalDue(current):
+		// A failed renewal keeps the route registered only while kombify.me
+		// still publishes it, and the row retries before then. Past the lease
+		// kombify.me answers 410, so the failure stands and the view and the
+		// Exchange stop reporting the route as ready.
+		registered := current.Me
+		if failure = s.registerMe(ctx, &current); failure != "" {
+			if kept, live := leasedRoute(registered, now); live {
+				current.Me = kept
+			}
+		}
 	}
 	if current.ConnectTenantID == "" && current.Connect.State != TargetFailed {
 		current.Connect = Target{State: TargetFailed, ReasonCode: ReasonTenantUnmappable, UpdatedAt: &now}
@@ -415,7 +451,22 @@ func (s *Service) registerMe(ctx context.Context, row *Row) string {
 	if err != nil {
 		return fail(ReasonMeDenied)
 	}
-	route, err := s.cfg.Me.EnsureRoute(ctx, address, routeServiceName(row.TenantID, row.ServerID, row.Public.Service), row.Public.TargetAddr(), "kombify Guard reach")
+	// Paperwork sign-in hostnames are flat kombify.me names, so a Paperwork
+	// route never opens an install zone itself (it still joins one that exists).
+	place := RoutePlacement{ZoneDefault: s.cfg.InstallZones && row.Public.Service != paperworkService}
+	// A stack whose spec domain is an install zone is the exception: its
+	// domain is its immutable identity origin, so every route, a Paperwork
+	// route included, is a zone route of that zone. Paperwork there gets no
+	// linked sign-in (see paperworkRouteReady) rather than a flat base.
+	zone, err := s.installZoneOf(ctx, row)
+	if err != nil {
+		return fail(ReasonStackDomainUnresolved)
+	}
+	if zone != "" {
+		place = RoutePlacement{Zone: zone}
+	}
+	route, err := s.cfg.Me.EnsureRoute(ctx, address, routeServiceName(row.TenantID, row.ServerID, row.Public.Service),
+		row.Public.TargetAddr(), "kombify Guard reach", place, now.Add(routeLease))
 	if err != nil {
 		return fail(meReason(err))
 	}
@@ -427,6 +478,25 @@ func (s *Service) registerMe(ctx context.Context, row *Row) string {
 	}
 	row.Me = Target{State: TargetRegistered, Generation: row.Generation, Ref: route.FQDN, UpdatedAt: &now}
 	return ""
+}
+
+// leasedRoute returns the registered route a failed renewal leaves in place and
+// whether its kombify.me lease still runs at now. A route registered before
+// leases existed carries no registration time; it gets legacyRouteGrace from
+// its first failed renewal, anchored so the renewal stays due.
+func leasedRoute(registered Target, now time.Time) (Target, bool) {
+	if registered.UpdatedAt == nil {
+		anchor := now.Add(legacyRouteGrace - routeLease)
+		registered.UpdatedAt = &anchor
+		return registered, true
+	}
+	return registered, now.Before(registered.UpdatedAt.Add(routeLease))
+}
+
+// routeRenewalDue reports whether the registered route's kombify.me
+// publication is old enough to renew.
+func (s *Service) routeRenewalDue(row Row) bool {
+	return row.Me.registeredAt(row.Generation) && (row.Me.UpdatedAt == nil || !s.now().Before(row.Me.UpdatedAt.Add(routeRenewAfter)))
 }
 
 // withdrawPublic keeps the server unpublished: it creates no route and, when a
@@ -485,9 +555,11 @@ func connectReason(err error) (reason string, retryable bool) {
 }
 
 // revoke ends reach everywhere: kombify.me first (it closes live relay
-// sessions), then Connect. Both calls are idempotent and repeat until both
-// confirmed.
-func (s *Service) revoke(ctx context.Context, snapshot Row) error {
+// sessions), then Connect. For a server without its own stack (empty StackID,
+// so its kombify.me binding is scoped by ServerID), terminal retirement also
+// deregisters that binding after the Guard relay binding is revoked. All calls
+// are idempotent and repeat until confirmed.
+func (s *Service) revoke(ctx context.Context, snapshot Row, subject Subject) error {
 	now := s.now()
 	row, err := s.cfg.Store.Update(ctx, snapshot.TenantID, snapshot.WorkerID, func(r *Row) bool {
 		if r.Desired == DesiredRevoked && r.RevokeReason != "" {
@@ -517,6 +589,14 @@ func (s *Service) revoke(ctx context.Context, snapshot Row) error {
 			current.Me = Target{State: TargetRevoked, Generation: current.Generation, UpdatedAt: &now}
 		}
 	}
+	if current.Me.State == TargetRevoked && subject.ServerRetired && strings.TrimSpace(current.StackID) == "" && !current.Me.deregistered() {
+		if reason := s.deregisterStacklessMe(ctx, current); reason != "" {
+			current.Me = Target{State: TargetFailed, Generation: current.Generation, ReasonCode: reason, UpdatedAt: &now}
+			failure = ReasonRevokeIncomplete
+		} else {
+			current.Me = Target{State: TargetRevoked, Generation: current.Generation, ReasonCode: ReasonBindingDeregistered, UpdatedAt: &now}
+		}
+	}
 	if current.Connect.State != TargetRevoked {
 		if current.ConnectTenantID == "" {
 			current.Connect = Target{State: TargetRevoked, Generation: current.Generation, UpdatedAt: &now}
@@ -543,6 +623,19 @@ func (s *Service) revoke(ctx context.Context, snapshot Row) error {
 		return true
 	})
 	return err
+}
+
+// deregisterStacklessMe removes the ServerID-scoped kombify.me binding of a
+// terminally retired server that has no stack of its own.
+func (s *Service) deregisterStacklessMe(ctx context.Context, row Row) string {
+	address, err := kombifyme.NewManagedAddress(row.TenantID, row.OwnerSubjectID, row.ServerID)
+	if err != nil {
+		return ReasonMeDenied
+	}
+	if err := s.cfg.Me.DeregisterBinding(ctx, address); err != nil {
+		return meReason(err)
+	}
+	return ""
 }
 
 // ConsumeRevocations reads the Gateway revocation cursor. An owner-initiated

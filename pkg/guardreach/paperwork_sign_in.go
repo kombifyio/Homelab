@@ -86,12 +86,18 @@ func (g *Gateway) paperworkSignIn(ctx context.Context, row Row, report Paperwork
 	return receipt, err
 }
 
+// paperworkRouteReady is the one gate for linked Paperwork sign-in. Its
+// callback contract (Cloud hold_paperwork_callback, Gateway
+// LINKED_PAPERWORK_ORIGIN, Me paperwork-hostname and VerifyPaperworkRoute)
+// knows only flat kombify.me hostnames, so a Paperwork route in an install zone
+// is published but never ready: sign-in stays unavailable there until the
+// contract is widened (platform-5g6g5d).
 func paperworkRouteReady(row Row) bool {
 	return row.Desired == DesiredActive && row.Generation > 0 && row.KeyThumbprint != "" &&
 		row.Connect.registeredAt(row.Generation) && row.Me.registeredAt(row.Generation) &&
 		row.ConnectTenantID == row.TenantID && paperworkSignInTenant.MatchString(row.TenantID) &&
 		row.Public.Enabled && row.Public.Service == paperworkService && row.Public.TargetAddr() == paperworkTarget &&
-		strings.HasSuffix(row.Me.Ref, "."+meZoneDomain)
+		isFlatRouteRef(row.Me.Ref)
 }
 
 func (progress PaperworkSignInProgress) matches(row Row) bool {

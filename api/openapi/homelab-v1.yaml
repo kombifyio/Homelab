@@ -9491,6 +9491,9 @@ paths:
                       spec: { type: object, description: Projected StackKits stack spec. }
                       unmapped_goals: { type: array, items: { type: string } }
                       unmapped_purpose: { type: string }
+                      install_zone_pending:
+                        type: boolean
+                        description: True when the run registers the deployment's kombify.me install zone (a remote Basement without an own domain); the preview spec then carries the reserved stand-in sh.kombify.me.
                       intent_adjustments: { type: array, items: { type: object } }
                       effective_intent: { type: object }
                       smart_home_recommendation: { type: object }
@@ -9574,7 +9577,17 @@ paths:
         orders a billed managed server, the hypervisor transport creates a guest on
         the owner's hypervisor and connect-remote enrolls over SSH. Join, extend,
         managed and hypervisor runs require `X-Idempotency-Key`; a replay with the
-        same key and request returns the original outcome.
+        same key and request returns the original outcome. A found Basement run
+        with remote-private access, no `domain_base` and a transport other than
+        kombify-cloud gets its kombify.me install zone `<base>.kombify.me` as the
+        domain: before projection the handler registers the base kombify.me binds
+        to the run's keyed stack, so it also requires `X-Idempotency-Key`, and a
+        retry with the same key keeps the same zone. When kombify.me is
+        unavailable the run is held with 503 `wizard_install_zone_unavailable`
+        (retryable); no deployment, homelab, server or job is persisted, only the
+        keyed run reservation. A refusal kombify.me states answers 409
+        `wizard_install_zone_refused` with `upstream_error_code`, including
+        `quota_exceeded` when the owner's base limit is reached (not retryable).
       x-kombify-cli: { command: "wizard runs create" }
       x-kombify-confirmation: "This operation starts a wizard run that creates or extends the StackKit deployment and, on the kombify-cloud transport, orders a billed managed server."
       x-kombify-mcp:
@@ -9590,7 +9603,8 @@ paths:
           required: true
           description: >-
             Stable attempt key, at most 256 characters. The handler accepts a missing
-            key only for found runs on the install-command or connect-remote transport.
+            key only for found runs on the install-command or connect-remote transport
+            that need no kombify.me install zone.
           schema: { type: string, minLength: 1, maxLength: 256 }
       requestBody:
         required: true

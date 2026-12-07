@@ -446,10 +446,9 @@ func (p *Pipeline) copyNode(node core.NodeSpec) core.NodeSpec {
 
 	if node.SSH != nil {
 		copied.SSH = &core.SSHConfig{
-			Host:    node.SSH.Host,
-			Port:    node.SSH.Port,
-			User:    node.SSH.User,
-			KeyPath: node.SSH.KeyPath,
+			Host: node.SSH.Host,
+			Port: node.SSH.Port,
+			User: node.SSH.User,
 		}
 	}
 

@@ -23,7 +23,7 @@
    *
    * Company Info: Kombiverse Labs
    * Address: Oppelner Str. 3A, 33098 Paderborn, Germany
-   * Contact: info@kombify.io
+   * Contact: support@kombify.io
    */
   import { Heart, SunMoon } from "@lucide/svelte";
   import GithubIcon from "#lib/icons/GithubIcon.svelte";
@@ -106,7 +106,7 @@
 
   let companyLinks: FooterLink[] = $derived([
     { label: tr("ui.footerModern.about"), href: `${portalUrl}/about`, external: true },
-    { label: tr("ui.footerModern.contact"), href: "mailto:info@kombify.io", external: true },
+    { label: tr("ui.footerModern.contact"), href: "mailto:support@kombify.io", external: true },
   ]);
 
   let legalLinks: FooterLink[] = $derived([

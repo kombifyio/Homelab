@@ -1,8 +1,321 @@
 {
   "schemaVersion": "stackkits.release-notes/v1",
-  "version": "v0.62.16",
+  "version": "v0.63.7",
   "changelogUrl": "https://stackkit.cc/changelog",
   "releases": [
+    {
+      "version": "v0.63.7",
+      "date": "2026-12-07",
+      "entries": [
+        {
+          "kind": "fixed",
+          "scope": "public-package",
+          "text": "take the version floor from the newest published release on the checkout's ancestry"
+        },
+        {
+          "kind": "fixed",
+          "scope": "release-path",
+          "text": "print the failing path in the Mini PC installer; accept the checkout's installer as live"
+        }
+      ]
+    },
+    {
+      "version": "v0.63.6",
+      "date": "2026-12-06",
+      "entries": []
+    },
+    {
+      "version": "v0.63.5",
+      "date": "2026-12-05",
+      "entries": []
+    },
+    {
+      "version": "v0.63.4",
+      "date": "2026-12-05",
+      "entries": [
+        {
+          "kind": "changed",
+          "scope": "stackkits",
+          "text": "bound CUE foundation cache, optimize canonical JSON, topo sort, and renderer hot paths"
+        }
+      ]
+    },
+    {
+      "version": "v0.63.3",
+      "date": "2026-12-05",
+      "entries": [
+        {
+          "kind": "fixed",
+          "scope": "security",
+          "text": "confine coolify-mirror archive restores and stop reading request key paths"
+        },
+        {
+          "kind": "fixed",
+          "scope": "security",
+          "text": "bootstrap uses inline SSH keys only"
+        },
+        {
+          "kind": "fixed",
+          "scope": "security",
+          "text": "resolve StackKits CodeQL high alerts at the root"
+        },
+        {
+          "kind": "changed",
+          "scope": "stackkits",
+          "text": "cut CLI init -16.9% (-4.79 MB) and speed up redaction, firewall, hooks, renderer & kitio"
+        }
+      ]
+    },
+    {
+      "version": "v0.63.2",
+      "date": "2026-12-04",
+      "entries": [
+        {
+          "kind": "changed",
+          "scope": "cli",
+          "text": "cut cold validate 28%, Resolve 35% & speed CUE/canonical/MCP 2-12,000x"
+        }
+      ]
+    },
+    {
+      "version": "v0.63.1",
+      "date": "2026-12-04",
+      "entries": [
+        {
+          "kind": "fixed",
+          "scope": "security",
+          "text": "close CRITICAL CodeQL quoting and command-injection alerts"
+        }
+      ]
+    },
+    {
+      "version": "v0.63.0",
+      "date": "2026-12-04",
+      "entries": [
+        {
+          "kind": "added",
+          "scope": "contracts",
+          "text": "datasubject reset kind scoped to one product"
+        },
+        {
+          "kind": "added",
+          "scope": "engine",
+          "text": "add #AppModuleV3Lifecycle.optionalPersonalizationRef, personalize/* namespace and Tier-2b runner"
+        },
+        {
+          "kind": "added",
+          "scope": "",
+          "text": "homelab,stackkit,sbom: add AutomaticPolicyAuthorized authority, capability fence, migration 217, and SBOM advisories R2 publisher"
+        },
+        {
+          "kind": "added",
+          "scope": "homepage",
+          "text": "custody-clean bootstrap, Use-Case tabs and kombify theme"
+        },
+        {
+          "kind": "added",
+          "scope": "identity",
+          "text": "wire shared Pocket ID AuthorityLock and prove multi-server branding isolation"
+        },
+        {
+          "kind": "added",
+          "scope": "pocketid",
+          "text": "add fail-closed serialized live branding safety gate"
+        },
+        {
+          "kind": "added",
+          "scope": "qualify",
+          "text": "add Homelab crypto tests and Standard vault-app-update rack-kvm lane + hosted signer"
+        },
+        {
+          "kind": "added",
+          "scope": "",
+          "text": "record applied release edition and verify use-case changes"
+        },
+        {
+          "kind": "added",
+          "scope": "releases",
+          "text": "verifiable signed feed generations, Homelab Sigstore/CAS & enrichment containment"
+        },
+        {
+          "kind": "added",
+          "scope": "stackkits",
+          "text": "add Homarr as an opt-in startpage"
+        },
+        {
+          "kind": "added",
+          "scope": "stackkits",
+          "text": "add StackIdentityV2 bidirectional sync and StackSpec.brandProjection"
+        },
+        {
+          "kind": "added",
+          "scope": "stackkits",
+          "text": "add the Business StackKit audience boundary and the business-studio-kit preview scaffold"
+        },
+        {
+          "kind": "added",
+          "scope": "stackkits",
+          "text": "cut over Native v2 to graded bootstrapLevel, extend stackkit migrate and enforce recovery-set gate"
+        },
+        {
+          "kind": "added",
+          "scope": "stackkits",
+          "text": "let a fixture capability force an application update failure"
+        },
+        {
+          "kind": "added",
+          "scope": "stackkits",
+          "text": "ship Tier-2b personalize/* adapters and Wizard per-workload bootstrapLevel override"
+        },
+        {
+          "kind": "added",
+          "scope": "vault",
+          "text": "add Hub-issued Pocket ID app OIDC sessions for native clients"
+        },
+        {
+          "kind": "added",
+          "scope": "wiki-baseline",
+          "text": "add curated Homelab Wiki baseline packs, schema, composer and validator"
+        },
+        {
+          "kind": "fixed",
+          "scope": "accessgate",
+          "text": "log stable denial codes and classify refused Vault browser sessions"
+        },
+        {
+          "kind": "fixed",
+          "scope": "apply",
+          "text": "increase standaloneComposeApplyBudget to 20m for cold Photos/Trio image pulls"
+        },
+        {
+          "kind": "fixed",
+          "scope": "backup",
+          "text": "give docker stop quiesce sufficient margin beyond grace period"
+        },
+        {
+          "kind": "fixed",
+          "scope": "backup",
+          "text": "observe a verified retained generation"
+        },
+        {
+          "kind": "fixed",
+          "scope": "evidence",
+          "text": "prove the Basement Hub and retain rack journey receipts"
+        },
+        {
+          "kind": "fixed",
+          "scope": "os-compat",
+          "text": "dismiss Bitwarden VaultWelcomeDialog and align retention to v0.62.7/v0.62.6"
+        },
+        {
+          "kind": "fixed",
+          "scope": "os-compat",
+          "text": "retry transient vault-web-probe Hub launch errors and reserve v0.62.16/v0.62.15"
+        },
+        {
+          "kind": "fixed",
+          "scope": "security",
+          "text": "pin cross-spawn 7.1.0 in homelab and stackkits-app workspaces (CVE-2026-137199)"
+        },
+        {
+          "kind": "fixed",
+          "scope": "security",
+          "text": "remediate 14 critical CodeQL command-injection, SSRF and HCL quoting alerts"
+        },
+        {
+          "kind": "fixed",
+          "scope": "security",
+          "text": "remediate all 9 High Dependabot alerts (vite-plus, ws)"
+        },
+        {
+          "kind": "fixed",
+          "scope": "stackkits",
+          "text": "close the Homepage overlay review findings from"
+        },
+        {
+          "kind": "fixed",
+          "scope": "stackkits",
+          "text": "decouple productkits audience filter from legacy pkg/models"
+        },
+        {
+          "kind": "fixed",
+          "scope": "stackkits",
+          "text": "drop the dead HS256 service-token signer and make the Guard qualification Ed25519-aware"
+        },
+        {
+          "kind": "fixed",
+          "scope": "stackkits",
+          "text": "explain legacy privileged route refusals"
+        },
+        {
+          "kind": "fixed",
+          "scope": "stackkits",
+          "text": "restore Pages delivery and verify the install zone before Init"
+        },
+        {
+          "kind": "fixed",
+          "scope": "stackkits",
+          "text": "the owner settles a legacy public admin route through one admitted transition"
+        },
+        {
+          "kind": "fixed",
+          "scope": "test-window",
+          "text": "opt test-window-homelab.yml into ancestor main heads and repin test-window.yml to .github"
+        },
+        {
+          "kind": "fixed",
+          "scope": "upgrade",
+          "text": "capture OpenTofu roots in historical stable upgrade checkpoints"
+        },
+        {
+          "kind": "fixed",
+          "scope": "upgrade",
+          "text": "ignore verify observation timestamps when comparing historical backup authority"
+        },
+        {
+          "kind": "fixed",
+          "scope": "upgrade",
+          "text": "skip host identity-signer socket in shadow workspace copy"
+        },
+        {
+          "kind": "fixed",
+          "scope": "vault",
+          "text": "open Web Vault through enrolled Hub devices"
+        }
+      ]
+    },
+    {
+      "version": "v0.62.19",
+      "date": "2026-12-04",
+      "entries": []
+    },
+    {
+      "version": "v0.62.18",
+      "date": "2026-12-04",
+      "entries": [
+        {
+          "kind": "fixed",
+          "scope": "security",
+          "text": "remediate all 9 High Dependabot alerts (vite-plus, ws)"
+        }
+      ]
+    },
+    {
+      "version": "v0.62.17",
+      "date": "2026-12-04",
+      "entries": [
+        {
+          "kind": "fixed",
+          "scope": "security",
+          "text": "pin cross-spawn 7.1.0 in homelab and stackkits-app workspaces (CVE-2026-137199)"
+        },
+        {
+          "kind": "fixed",
+          "scope": "security",
+          "text": "remediate 14 critical CodeQL command-injection, SSRF and HCL quoting alerts"
+        }
+      ]
+    },
     {
       "version": "v0.62.16",
       "date": "2026-12-03",
@@ -984,163 +1297,8 @@
           "text": "keep the private registry endpoint out of the public binaries"
         }
       ]
-    },
-    {
-      "version": "v0.61.7",
-      "date": "2026-11-25",
-      "entries": [
-        {
-          "kind": "fixed",
-          "scope": "security",
-          "text": "bump compress, Go 1.27.4, homelab npm floors, static-check fixes"
-        }
-      ]
-    },
-    {
-      "version": "v0.61.6",
-      "date": "2026-11-25",
-      "entries": [
-        {
-          "kind": "added",
-          "scope": "stackkits",
-          "text": "keep linked Paperwork sign-in in node custody"
-        },
-        {
-          "kind": "added",
-          "scope": "stackkits",
-          "text": "start a verified Paperwork bundle on a linked node"
-        },
-        {
-          "kind": "added",
-          "scope": "",
-          "text": "verify Paperwork delivery on linked servers"
-        },
-        {
-          "kind": "fixed",
-          "scope": "installer",
-          "text": "prepare fresh Linux targets before the public package journey"
-        },
-        {
-          "kind": "fixed",
-          "scope": "stackkits",
-          "text": "retry Paperwork sign-in custody after interruption"
-        }
-      ]
-    },
-    {
-      "version": "v0.61.5",
-      "date": "2026-11-24",
-      "entries": [
-        {
-          "kind": "added",
-          "scope": "wiki",
-          "text": "admit published knowledge-node artifact into StackKits catalog"
-        }
-      ]
-    },
-    {
-      "version": "v0.61.4",
-      "date": "2026-11-24",
-      "entries": [
-        {
-          "kind": "added",
-          "scope": "providercontrol",
-          "text": "add Cloud Run europe-west3 provider adapter and schema support"
-        },
-        {
-          "kind": "fixed",
-          "scope": "wiki",
-          "text": "declare no recovery sequence while Wiki admission is closed"
-        }
-      ]
-    },
-    {
-      "version": "v0.61.3",
-      "date": "2026-11-23",
-      "entries": [
-        {
-          "kind": "added",
-          "scope": "wiki",
-          "text": "prepare the optional server module"
-        }
-      ]
-    },
-    {
-      "version": "v0.61.2",
-      "date": "2026-11-23",
-      "entries": []
-    },
-    {
-      "version": "v0.61.1",
-      "date": "2026-11-22",
-      "entries": [
-        {
-          "kind": "added",
-          "scope": "",
-          "text": "complete Managed Apps Phase 2 contracts"
-        }
-      ]
-    },
-    {
-      "version": "v0.61.0",
-      "date": "2026-11-22",
-      "entries": [
-        {
-          "kind": "added",
-          "scope": "contracts",
-          "text": "add managed_app_fit CUE schema and serviceregistry placement tests"
-        }
-      ]
-    },
-    {
-      "version": "v0.60.1",
-      "date": "2026-11-22",
-      "entries": [
-        {
-          "kind": "added",
-          "scope": "contracts",
-          "text": "add managed_app_fit CUE schema and serviceregistry placement tests"
-        }
-      ]
-    },
-    {
-      "version": "v0.60.0",
-      "date": "2026-11-21",
-      "entries": [
-        {
-          "kind": "fixed",
-          "scope": "techstack",
-          "text": "a platform role changes nothing in the hosted product"
-        },
-        {
-          "kind": "fixed",
-          "scope": "techstack",
-          "text": "Kombify.Client.Shell 0.1.0-alpha.9 publishes the device sign-in types; a merged shell change under a published version fails its package run"
-        },
-        {
-          "kind": "fixed",
-          "scope": "techstack",
-          "text": "remove the staff-scoped Simulate client"
-        },
-        {
-          "kind": "fixed",
-          "scope": "techstack",
-          "text": "stop capturing owner roles for Guard reach, drop owner_roles"
-        }
-      ]
-    },
-    {
-      "version": "v0.59.2",
-      "date": "2026-11-20",
-      "entries": [
-        {
-          "kind": "fixed",
-          "scope": "techstack",
-          "text": "Kombify.Client.Shell 0.1.0-alpha.9 publishes the device sign-in types; a merged shell change under a published version fails its package run"
-        }
-      ]
     }
   ],
   "edition": "public",
-  "releaseIndexSha256": "1838e254b00cc6d4980c761ef1c41cb10c324c6629a0f0a7645284ad0627dc0d"
+  "releaseIndexSha256": "c05a8f992575d1b27e2031dc35304cb0cfec05843bf9f3f7333c822c8f12b069"
 }

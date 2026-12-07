@@ -30,7 +30,9 @@ var errPaperworkRouteUnverified = errors.New("guardreach: Paperwork route readba
 
 func (m *Me) VerifyPaperworkRoute(ctx context.Context, row Row, now time.Time) (*PaperworkOriginProof, error) {
 	if row.Desired != DesiredActive || !row.Public.Enabled || row.Public.Service != paperworkService ||
-		row.Public.TargetAddr() != paperworkTarget || !row.Me.registeredAt(row.Generation) || !strings.HasSuffix(row.Me.Ref, "."+meZoneDomain) {
+		row.Public.TargetAddr() != paperworkTarget || !row.Me.registeredAt(row.Generation) || !isFlatRouteRef(row.Me.Ref) {
+		// Paperwork sign-in origins are flat kombify.me names (Me, Gateway and
+		// the callback fence); a route in an install zone has none.
 		return nil, nil
 	}
 	address, err := kombifyme.NewManagedAddress(row.TenantID, row.OwnerSubjectID, firstNonEmpty(row.StackID, row.ServerID))

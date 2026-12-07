@@ -18,4 +18,4 @@
 
 - [kombify platform overview, products and pricing](https://kombify.io/llms-full.txt)
 - [StackKits agent entry points](https://stackkit.cc/llms.txt)
-- Contact: info@kombify.io
+- Contact: support@kombify.io

@@ -21,7 +21,7 @@ If we do not take it, we say why on the pull request.
 ## Before you start
 
 - **Fixes:** open an issue first, or link one.
-- **New features:** start with an idea in [Discussions](https://github.com/kombifyio/Homelab/discussions) so
+- **New features:** start with an idea in [Ideas](https://github.com/kombifyio/roadmap/discussions/categories/ideas) so
   we can say whether it fits before you spend time.
 - **Small changes** (typos, docs): open a pull request directly.
 
@@ -91,6 +91,6 @@ Change them upstream, not here.
 ## Reporting
 
 - Bugs: the [bug form](https://github.com/kombifyio/Homelab/issues/new?template=bug_report.yml) in this repository.
-- Ideas: [Discussions](https://github.com/kombifyio/Homelab/discussions).
+- Ideas: [Ideas](https://github.com/kombifyio/roadmap/discussions/categories/ideas).
 - Questions: see [SUPPORT.md](SUPPORT.md).
 - Vulnerabilities: privately, see [SECURITY.md](SECURITY.md).

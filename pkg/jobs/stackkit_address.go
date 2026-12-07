@@ -92,81 +92,94 @@ func allocateManagedAddressPlan(ctx context.Context, plan stackKitAddressPlan, t
 			"binding":            binding,
 		}
 	}
-	// An explicit plan binding is resolved through the registry's owner and
-	// binding checks. A missing or foreign address never falls back to
-	// name-based creation.
-	baseResponse, err := client.Forward(ctx, http.MethodPost, "subdomains/auto-register", registration, "")
-	if err != nil {
-		return managedAddressBinding{}, fmt.Errorf("register kombify.me base address: %w", withUpstreamErrorCode(err))
-	}
-	baseID, baseName := responseString(baseResponse, "id"), responseString(baseResponse, "name")
-	if boundPrefix != "" && baseName != boundPrefix {
-		return managedAddressBinding{}, fmt.Errorf("kombify.me returned a different bound base address")
-	}
-	if baseID == "" || baseName == "" || responseString(baseResponse, "subdomain_kind") != "base" || responseString(baseResponse, "fqdn") != baseName+"."+addressModeKombifyMeDomain || !responseBoundTo(baseResponse, address) {
-		return managedAddressBinding{}, fmt.Errorf("kombify.me returned an invalid base address binding")
-	}
-
-	result := managedAddressBinding{Prefix: baseName, Hosts: make(map[string]string, len(plan.Services))}
-	// An install keeps the layout kombify.me already holds for it; the switch
-	// only decides for an install without services (D-72).
-	layout := managedAddressLayoutFlat
-	if plan.RegisteredZone != "" {
-		if plan.RegisteredZone != baseName+"."+addressModeKombifyMeDomain || (responseString(baseResponse, "layout") != "" && responseString(baseResponse, "layout") != managedAddressLayoutZone) {
-			return managedAddressBinding{}, fmt.Errorf("registered installation zone differs from its current binding")
+	for restarted := false; ; restarted = true {
+		// An explicit plan binding is resolved through the registry's owner and
+		// binding checks. A missing or foreign address never falls back to
+		// name-based creation.
+		baseResponse, err := client.Forward(ctx, http.MethodPost, "subdomains/auto-register", registration, "")
+		if err != nil {
+			return managedAddressBinding{}, fmt.Errorf("register kombify.me base address: %w", withUpstreamErrorCode(err))
 		}
-		layout = managedAddressLayoutZone
-	}
-	if boundPrefix == "" {
-		switch responseString(baseResponse, "layout") {
-		case managedAddressLayoutZone:
+		baseID, baseName := responseString(baseResponse, "id"), responseString(baseResponse, "name")
+		if boundPrefix != "" && baseName != boundPrefix {
+			return managedAddressBinding{}, fmt.Errorf("kombify.me returned a different bound base address")
+		}
+		if baseID == "" || baseName == "" || responseString(baseResponse, "subdomain_kind") != "base" || responseString(baseResponse, "fqdn") != baseName+"."+addressModeKombifyMeDomain || !responseBoundTo(baseResponse, address) {
+			return managedAddressBinding{}, fmt.Errorf("kombify.me returned an invalid base address binding")
+		}
+
+		result := managedAddressBinding{Prefix: baseName, Hosts: make(map[string]string, len(plan.Services))}
+		// An install keeps the layout kombify.me already holds for it; the switch
+		// only decides for an install without services (D-72).
+		layout := managedAddressLayoutFlat
+		if plan.RegisteredZone != "" {
+			if plan.RegisteredZone != baseName+"."+addressModeKombifyMeDomain || (responseString(baseResponse, "layout") != "" && responseString(baseResponse, "layout") != managedAddressLayoutZone) {
+				return managedAddressBinding{}, fmt.Errorf("registered installation zone differs from its current binding")
+			}
 			layout = managedAddressLayoutZone
-		case "":
-			if kombifyme.InstallZonesEnabled() {
+		}
+		if boundPrefix == "" {
+			switch responseString(baseResponse, "layout") {
+			case managedAddressLayoutZone:
 				layout = managedAddressLayoutZone
+			case "":
+				if kombifyme.InstallZonesEnabled() {
+					layout = managedAddressLayoutZone
+				}
 			}
 		}
+		if layout == managedAddressLayoutZone {
+			result.Zone = baseName + "." + addressModeKombifyMeDomain
+		}
+		restartBase := false
+		for _, planned := range plan.Services {
+			serviceKey := strings.TrimSpace(planned.ServiceKey)
+			if serviceKey == "" {
+				return managedAddressBinding{}, fmt.Errorf("StackKits address plan contains an empty service key")
+			}
+			request := map[string]any{
+				"base_subdomain_name": baseName,
+				"service_name":        serviceKey,
+				"local_addr":          origin,
+				"target_type":         "proxy",
+				"description":         "StackKit service " + serviceKey + " for " + plan.StackName,
+				"binding":             binding,
+			}
+			expectedName := baseName + "-" + serviceKey
+			if result.Zone != "" {
+				request["layout"] = managedAddressLayoutZone
+				expectedName = serviceKey + "." + baseName
+			}
+			serviceResponse, registerErr := client.Forward(ctx, http.MethodPost, "subdomains/auto-register/service", request, "")
+			if registerErr != nil {
+				// If kombify.me removed the base or route while registration
+				// waited, restart once from subdomains/auto-register; otherwise
+				// keep the 503 error transient so the job retries.
+				if !restarted && kombifyme.IsConcurrentUpdate(registerErr) {
+					restartBase = true
+					break
+				}
+				return managedAddressBinding{}, fmt.Errorf("register kombify.me service %s: %w", serviceKey, withUpstreamErrorCode(registerErr))
+			}
+			serviceID := responseString(serviceResponse, "id")
+			expectedFQDN := expectedName + "." + addressModeKombifyMeDomain
+			if serviceID == "" || responseString(serviceResponse, "parent_id") != baseID || responseString(serviceResponse, "name") != expectedName || responseString(serviceResponse, "fqdn") != expectedFQDN || responseString(serviceResponse, "target_type") != "proxy" || responseString(serviceResponse, "target_addr") != origin || !responseBoundTo(serviceResponse, address) {
+				return managedAddressBinding{}, fmt.Errorf("kombify.me returned an invalid binding for service %s", serviceKey)
+			}
+			exposed, exposeErr := client.Forward(ctx, http.MethodPut, "subdomains/"+url.PathEscape(baseID)+"/services/"+url.PathEscape(serviceID)+"/expose", map[string]any{"exposed": true}, "")
+			if exposeErr != nil {
+				return managedAddressBinding{}, fmt.Errorf("expose kombify.me service %s: %w", serviceKey, exposeErr)
+			}
+			if responseString(exposed, "id") != serviceID || !responseBool(exposed, "exposed") {
+				return managedAddressBinding{}, fmt.Errorf("kombify.me did not expose service %s", serviceKey)
+			}
+			result.Hosts[serviceKey] = expectedFQDN
+		}
+		if restartBase {
+			continue
+		}
+		return result, nil
 	}
-	if layout == managedAddressLayoutZone {
-		result.Zone = baseName + "." + addressModeKombifyMeDomain
-	}
-	for _, planned := range plan.Services {
-		serviceKey := strings.TrimSpace(planned.ServiceKey)
-		if serviceKey == "" {
-			return managedAddressBinding{}, fmt.Errorf("StackKits address plan contains an empty service key")
-		}
-		request := map[string]any{
-			"base_subdomain_name": baseName,
-			"service_name":        serviceKey,
-			"local_addr":          origin,
-			"target_type":         "proxy",
-			"description":         "StackKit service " + serviceKey + " for " + plan.StackName,
-			"binding":             binding,
-		}
-		expectedName := baseName + "-" + serviceKey
-		if result.Zone != "" {
-			request["layout"] = managedAddressLayoutZone
-			expectedName = serviceKey + "." + baseName
-		}
-		serviceResponse, registerErr := client.Forward(ctx, http.MethodPost, "subdomains/auto-register/service", request, "")
-		if registerErr != nil {
-			return managedAddressBinding{}, fmt.Errorf("register kombify.me service %s: %w", serviceKey, withUpstreamErrorCode(registerErr))
-		}
-		serviceID := responseString(serviceResponse, "id")
-		expectedFQDN := expectedName + "." + addressModeKombifyMeDomain
-		if serviceID == "" || responseString(serviceResponse, "parent_id") != baseID || responseString(serviceResponse, "name") != expectedName || responseString(serviceResponse, "fqdn") != expectedFQDN || responseString(serviceResponse, "target_type") != "proxy" || responseString(serviceResponse, "target_addr") != origin || !responseBoundTo(serviceResponse, address) {
-			return managedAddressBinding{}, fmt.Errorf("kombify.me returned an invalid binding for service %s", serviceKey)
-		}
-		exposed, exposeErr := client.Forward(ctx, http.MethodPut, "subdomains/"+url.PathEscape(baseID)+"/services/"+url.PathEscape(serviceID)+"/expose", map[string]any{"exposed": true}, "")
-		if exposeErr != nil {
-			return managedAddressBinding{}, fmt.Errorf("expose kombify.me service %s: %w", serviceKey, exposeErr)
-		}
-		if responseString(exposed, "id") != serviceID || !responseBool(exposed, "exposed") {
-			return managedAddressBinding{}, fmt.Errorf("kombify.me did not expose service %s", serviceKey)
-		}
-		result.Hosts[serviceKey] = expectedFQDN
-	}
-	return result, nil
 }
 
 // ManagedAddressDeregistration names the stack whose managed kombify.me

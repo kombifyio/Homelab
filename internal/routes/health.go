@@ -7,6 +7,7 @@ import (
 	"regexp"
 	"runtime"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/kombifyio/homelab/internal/ionospooltunnel"
@@ -62,10 +63,46 @@ type dbPoolStatus struct {
 	WaitDurationMS int64 `json:"wait_duration_ms"`
 }
 
+// probeWorkLimit bounds database work a health request started on the probe
+// connection. The request still answers within its own 1-2 s budget, fail
+// closed, but does not cancel that work: a canceled pgx dial is lost and a
+// canceled pgx query closes the connection, so where opening a connection
+// costs about the budget, every request started cold and the probe never
+// answered although the database did. Unfinished work completes in the
+// background and leaves the connection open for the next request.
+const probeWorkLimit = 15 * time.Second
+
+// probeWorkSlots caps concurrent probe work; the probe holds one connection,
+// so more queued work would only wait. A request finding every slot taken
+// fails closed at once.
+var probeWorkSlots = make(chan struct{}, 4)
+
+const probeBusy = "database probe busy"
+
+// startProbeWork runs work under probeWorkLimit, independent of the request.
+// The returned channel closes when work returns; ok is false when no slot is free.
+func startProbeWork(work func(context.Context)) (done <-chan struct{}, ok bool) {
+	select {
+	case probeWorkSlots <- struct{}{}:
+	default:
+		return nil, false
+	}
+	finished := make(chan struct{})
+	go func() {
+		defer func() { <-probeWorkSlots }()
+		defer close(finished)
+		ctx, cancel := context.WithTimeout(context.Background(), probeWorkLimit)
+		defer cancel()
+		work(ctx)
+	}()
+	return finished, true
+}
+
 // controlPlaneDBHealth pings the control-plane Postgres database and reads the
 // latest applied schema migration version + count from schema_migrations. It
 // runs on the database's dedicated probe connection, so it answers whether the
-// database is reachable even while every pooled connection is busy.
+// database is reachable even while every pooled connection is busy. It answers
+// with what its own probe work reached within 2 s.
 func controlPlaneDBHealth(database *db.DB) dbHealthStatus {
 	status := dbHealthStatus{}
 	if database == nil || database.DB == nil {
@@ -79,33 +116,56 @@ func controlPlaneDBHealth(database *db.DB) dbHealthStatus {
 		WaitCount: stats.WaitCount, WaitDurationMS: stats.WaitDuration.Milliseconds(),
 	}
 
-	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
-	defer cancel()
+	var mu sync.Mutex
+	reached := status
+	done, ok := startProbeWork(func(ctx context.Context) {
+		probe := database.Probe()
+		if err := probe.PingContext(ctx); err != nil {
+			mu.Lock()
+			reached.Error = err.Error()
+			mu.Unlock()
+			return
+		}
+		mu.Lock()
+		reached.Connected = true
+		mu.Unlock()
 
-	probe := database.Probe()
-	if err := probe.PingContext(ctx); err != nil {
-		status.Error = err.Error()
+		// schema_migrations is created/populated by pkg/db.(*DB).Migrate. version is a
+		// TEXT primary key (the migration filename); the lexically greatest value is
+		// the latest applied migration. Count and latest come from one statement, so
+		// both describe the same ledger snapshot and cost one query of the budget.
+		var count int
+		var latest string
+		err := probe.QueryRowContext(ctx, "SELECT COUNT(*), COALESCE(MAX(version), '') FROM schema_migrations").Scan(&count, &latest)
+		mu.Lock()
+		defer mu.Unlock()
+		if err != nil {
+			reached.Error = err.Error()
+			return
+		}
+		reached.MigrationsApplied = count
+		reached.SchemaVersion = latest
+	})
+	if !ok {
+		status.Error = probeBusy
 		return status
 	}
-	status.Connected = true
 
-	// schema_migrations is created/populated by pkg/db.(*DB).Migrate. version is a
-	// TEXT primary key (the migration filename); the lexically greatest value is
-	// the latest applied migration.
-	var count int
-	if err := probe.QueryRowContext(ctx, "SELECT COUNT(*) FROM schema_migrations").Scan(&count); err != nil {
-		status.Error = err.Error()
-		return status
+	timer := time.NewTimer(2 * time.Second)
+	defer timer.Stop()
+	finished := true
+	select {
+	case <-done:
+	case <-timer.C:
+		finished = false
 	}
-	status.MigrationsApplied = count
-
-	var latest string
-	if err := probe.QueryRowContext(ctx, "SELECT COALESCE(MAX(version), '') FROM schema_migrations").Scan(&latest); err != nil {
-		status.Error = err.Error()
-		return status
+	mu.Lock()
+	defer mu.Unlock()
+	result := reached
+	if !finished && result.Error == "" {
+		result.Error = context.DeadlineExceeded.Error()
 	}
-	status.SchemaVersion = latest
-	return status
+	return result
 }
 
 // schemaHealth reports this binary's schema floor, its newest embedded
@@ -116,10 +176,26 @@ func schemaHealth(deps *HealthDependencies) db.SchemaState {
 	if deps == nil || deps.DB == nil || deps.DB.DB == nil {
 		return state
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
-	defer cancel()
-	if applied, err := db.AppliedSchemaMax(ctx, deps.DB.Probe()); err == nil {
-		state.AppliedMax = &applied
+	type ledger struct {
+		applied int
+		err     error
+	}
+	read := make(chan ledger, 1)
+	_, ok := startProbeWork(func(ctx context.Context) {
+		applied, err := db.AppliedSchemaMax(ctx, deps.DB.Probe())
+		read <- ledger{applied, err}
+	})
+	if !ok {
+		return state
+	}
+	timer := time.NewTimer(time.Second)
+	defer timer.Stop()
+	select {
+	case got := <-read:
+		if got.err == nil {
+			state.AppliedMax = &got.applied
+		}
+	case <-timer.C:
 	}
 	return state
 }
