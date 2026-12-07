@@ -2196,7 +2196,7 @@
   "ui.dashboard.service.openApp": "فتح التطبيق",
   "ui.dashboard.services": "الخدمات",
   "ui.dashboard.servicesOnNode": "الخدمات على هذا الخادم",
-  "ui.dashboard.yourHomelab": "Homelab الخاص بك",
+  "ui.dashboard.welcomeTo": "مرحبًا بك في",
   "ui.dashboardServiceSheet.noHealthReported": "لم يتم الإبلاغ عن حالة الصحة",
   "ui.discovery.addCredentials.one": "إضافة {count} من بيانات الاعتماد",
   "ui.discovery.addCredentials.other": "إضافة {count} من بيانات الاعتماد",

@@ -1,8 +1,29 @@
 {
   "schemaVersion": "stackkits.release-notes/v1",
-  "version": "v0.63.7",
+  "version": "v0.63.8",
   "changelogUrl": "https://stackkit.cc/changelog",
   "releases": [
+    {
+      "version": "v0.63.8",
+      "date": "2026-12-07",
+      "entries": [
+        {
+          "kind": "fixed",
+          "scope": "litellm",
+          "text": "move the add-on pin to v1.112.2 (GHSA-mr5r-2ffj-28wp) and write the activation expiry as a UTC instant"
+        },
+        {
+          "kind": "fixed",
+          "scope": "security",
+          "text": "diagnostics goroutine dump goes to the log, access gate refuses protocol-relative paths and unsafe launch targets, lab SMTP sink binds its fixture host (code scanning 135, 180, 210-212, 262, 278)"
+        },
+        {
+          "kind": "fixed",
+          "scope": "watch",
+          "text": "gate 72h fallback on high advisories, deduplicate and label tool-update PRs"
+        }
+      ]
+    },
     {
       "version": "v0.63.7",
       "date": "2026-12-07",
@@ -1281,24 +1302,8 @@
           "text": "rack-capture-relay lane for rack RUN browser captures"
         }
       ]
-    },
-    {
-      "version": "v0.61.8",
-      "date": "2026-11-26",
-      "entries": [
-        {
-          "kind": "fixed",
-          "scope": "stackkits",
-          "text": "keep hosted edge URL out of public archives"
-        },
-        {
-          "kind": "fixed",
-          "scope": "stackkits",
-          "text": "keep the private registry endpoint out of the public binaries"
-        }
-      ]
     }
   ],
   "edition": "public",
-  "releaseIndexSha256": "c05a8f992575d1b27e2031dc35304cb0cfec05843bf9f3f7333c822c8f12b069"
+  "releaseIndexSha256": "1dcc6577a8a270d98bd86314cfa3db35cf37be9898802c7194ec68bca7705eab"
 }

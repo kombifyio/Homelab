@@ -13,14 +13,11 @@
   import { toPackageNavGroups } from "./nav-items.js";
   import { features } from "#lib/stores/features.js";
   import UserMenu from "./UserMenu.svelte";
-  import { stackIdentity } from "#lib/stores/stackIdentity.js";
   import HomelabBrandLogo from "#lib/components/HomelabBrandLogo.svelte";
   import GettingStartedPanel from "#lib/components/onboarding/GettingStartedPanel.svelte";
   import CompanionHeaderControl from "#lib/components/companion/CompanionHeaderControl.svelte";
-  import {
-    NotificationBell,
-    StackIdentityBadge,
-  } from "#lib/components/open-core/index.js";
+  import { NotificationBell } from "#lib/components/open-core/index.js";
+  import { hasCompanionBridge } from "#lib/client/companion-bridge.js";
   import { getLocale, tr } from "#lib/i18n.svelte.js";
   import { ownerChannelOptions } from "#lib/notifications/owner-channel.js";
   import {
@@ -67,6 +64,8 @@
     phone = false,
     class: className = "",
   }: Props = $props();
+  // Fixed for the window's lifetime: true only in the Windows client.
+  const desktopClient = hasCompanionBridge();
 
   const currentPath = $derived(page.url.pathname);
   const onStartPage = $derived(isStartPage(currentPath));
@@ -120,7 +119,9 @@
 >
   {#snippet header(rail)}
     <!-- The Companion control sits beside the brand, or under it in a folded
-         rail. A phone has it in the top bar instead. -->
+         rail. A phone has it in the top bar instead. Only the desktop client
+         (its WebView bridge) shows it; the web app has no PC Companion. The
+         homelab's name heads the start page, not the rail. -->
     <div
       class="flex {rail.collapsed
         ? 'flex-col items-center gap-2'
@@ -145,15 +146,10 @@
           />
         {/if}
       </a>
-      {#if !phone}
+      {#if !phone && desktopClient}
         <CompanionHeaderControl align="start" />
       {/if}
     </div>
-    {#if $stackIdentity && !rail.collapsed}
-      <div class="mt-3">
-        <StackIdentityBadge identity={$stackIdentity} />
-      </div>
-    {/if}
   {/snippet}
 
   {#snippet onboarding(railCollapsed: boolean)}
