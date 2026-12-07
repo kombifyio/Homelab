@@ -7,18 +7,18 @@ ships, so versions and rows match this release.
 
 | Bundled package | Version | License in this distribution |
 | --- | --- | --- |
-| `internal/gocommon` | `v0.12.12` | Apache-2.0; see `internal/gocommon/LICENSE` |
-| `@kombiverselabs/ai-sdk` | `0.20.15` | MIT; see `BUNDLED-MIT-LICENSE.txt` |
-| `@kombiverselabs/cloud-notifications` | `0.6.13` | MIT; see `BUNDLED-MIT-LICENSE.txt` |
-| `@kombiverselabs/design` | `0.14.0` | No license field; see the note below |
-| `@kombiverselabs/embed` | `0.20.15` | MIT; see `BUNDLED-MIT-LICENSE.txt` |
-| `@kombiverselabs/execution-contracts` | `0.20.15` | MIT; see `BUNDLED-MIT-LICENSE.txt` |
-| `@kombiverselabs/observability` | `0.81.11` | MIT; see `package/LICENSE` inside the tarball |
-| `@kombiverselabs/onboarding-core` | `0.14.0` | MIT; see `BUNDLED-MIT-LICENSE.txt` |
-| `@kombiverselabs/speechkit-voice-ui-kit` | `0.82.12` | Apache-2.0; see `package/LICENSE` inside the tarball |
-| `@kombiverselabs/speechkit-voiceagent-client` | `0.82.13` | Apache-2.0; see `package/LICENSE` inside the tarball |
+| `internal/gocommon` | `v0.12.13` | Apache-2.0; see `internal/gocommon/LICENSE` |
+| `@kombiverselabs/ai-sdk` | `0.20.16` | MIT; see `BUNDLED-MIT-LICENSE.txt` |
+| `@kombiverselabs/cloud-notifications` | `0.6.14` | MIT; see `BUNDLED-MIT-LICENSE.txt` |
+| `@kombiverselabs/design` | `0.14.2` | No license field; see the note below |
+| `@kombiverselabs/embed` | `0.20.16` | MIT; see `BUNDLED-MIT-LICENSE.txt` |
+| `@kombiverselabs/execution-contracts` | `0.20.16` | MIT; see `BUNDLED-MIT-LICENSE.txt` |
+| `@kombiverselabs/observability` | `0.81.12` | MIT; see `package/LICENSE` inside the tarball |
+| `@kombiverselabs/onboarding-core` | `0.14.2` | MIT; see `BUNDLED-MIT-LICENSE.txt` |
+| `@kombiverselabs/speechkit-voice-ui-kit` | `0.82.13` | Apache-2.0; see `package/LICENSE` inside the tarball |
+| `@kombiverselabs/speechkit-voiceagent-client` | `0.82.14` | Apache-2.0; see `package/LICENSE` inside the tarball |
 | `@kombiverselabs/tsconfig` | `0.1.1` | MIT; see `package/LICENSE` inside the tarball |
-| `@kombiverselabs/ui` | `0.14.0` | MIT; see `BUNDLED-MIT-LICENSE.txt` |
+| `@kombiverselabs/ui` | `0.14.2` | MIT; see `BUNDLED-MIT-LICENSE.txt` |
 
 The MIT packages declare `MIT` in their bundled `package.json` and ship no
 license file; their terms are in `BUNDLED-MIT-LICENSE.txt`. A package whose
