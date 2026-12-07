@@ -451,13 +451,14 @@ func (s *Service) registerMe(ctx context.Context, row *Row) string {
 	if err != nil {
 		return fail(ReasonMeDenied)
 	}
-	// Paperwork sign-in hostnames are flat kombify.me names, so a Paperwork
-	// route never opens an install zone itself (it still joins one that exists).
+	// Paperwork deliberately avoids opening an install zone by default; when
+	// the stack already uses an install zone, `place` below joins that zone
+	// with zone-layout linked Paperwork sign-in.
 	place := RoutePlacement{ZoneDefault: s.cfg.InstallZones && row.Public.Service != paperworkService}
 	// A stack whose spec domain is an install zone is the exception: its
 	// domain is its immutable identity origin, so every route, a Paperwork
-	// route included, is a zone route of that zone. Paperwork there gets no
-	// linked sign-in (see paperworkRouteReady) rather than a flat base.
+	// route included, is a zone route of that zone and stays ready under the
+	// zone-layout Paperwork callback contract (platform-5g6g5d).
 	zone, err := s.installZoneOf(ctx, row)
 	if err != nil {
 		return fail(ReasonStackDomainUnresolved)
