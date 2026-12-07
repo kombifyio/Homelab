@@ -128,7 +128,7 @@ func (c *Client) Forward(ctx context.Context, method, upstreamPath string, paylo
 			return nil, decodeErr
 		}
 		if resp.StatusCode >= 400 {
-			if shouldRetryForward(resp.StatusCode) && attempt < forwardMaxAttempts {
+			if shouldRetryForward(resp.StatusCode) && !isQuotaExceeded(resp.StatusCode, respBody) && !isConcurrentUpdate(resp.StatusCode, respBody) && attempt < forwardMaxAttempts {
 				if err := sleepForForwardRetry(ctx, attempt, resp.StatusCode, resp.Header.Get("Retry-After")); err != nil {
 					return nil, err
 				}
@@ -141,6 +141,38 @@ func (c *Client) Forward(ctx context.Context, method, upstreamPath string, paylo
 	}
 
 	return nil, fmt.Errorf("kombify.me forwarding exhausted retries")
+}
+
+// ErrorCodeConcurrentUpdate is kombify.me's 503 error_code when a base or
+// renewed service route was deleted while the registration waited (for example
+// by the lease sweep). Retrying the same request in-process with the old
+// base_subdomain_name turns the race into 404 not_found; callers must restart
+// from subdomains/auto-register instead.
+const ErrorCodeConcurrentUpdate = "concurrent_update"
+
+// IsConcurrentUpdate reports whether err is kombify.me's 503 concurrent_update
+// response.
+func IsConcurrentUpdate(err error) bool {
+	var upstream *UpstreamError
+	return errors.As(err, &upstream) && isConcurrentUpdate(upstream.Status, upstream.Body)
+}
+
+func isConcurrentUpdate(status int, body any) bool {
+	return status == http.StatusServiceUnavailable && upstreamErrorCode(body) == ErrorCodeConcurrentUpdate
+}
+
+// isQuotaExceeded reports kombify.me's 429 quota_exceeded: the identity or
+// owner reached its base limit. That is a stored count, not a rate limit, so
+// waiting and asking again never changes the answer; every caller gets it at
+// once instead of after the retry sleeps.
+func isQuotaExceeded(status int, body any) bool {
+	return status == http.StatusTooManyRequests && upstreamErrorCode(body) == "quota_exceeded"
+}
+
+func upstreamErrorCode(body any) string {
+	decoded, _ := body.(map[string]any)
+	code, _ := decoded["error_code"].(string)
+	return code
 }
 
 func shouldRetryForward(status int) bool {

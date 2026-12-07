@@ -243,10 +243,9 @@ func normalizeInputNode(input *core.InputSpec, inputNode core.InputNodeSpec) cor
 func normalizeInputNodeSSH(input *core.InputSpec, node core.InputNodeSpec) *core.SSHConfig {
 	if node.SSH != nil {
 		return &core.SSHConfig{
-			Host:    valueOrZero(node.SSH.Host),
-			Port:    valueOrZero(node.SSH.Port),
-			User:    valueOrZero(node.SSH.User),
-			KeyPath: valueOrZero(node.SSH.KeyPath),
+			Host: valueOrZero(node.SSH.Host),
+			Port: valueOrZero(node.SSH.Port),
+			User: valueOrZero(node.SSH.User),
 		}
 	}
 	if input.SSH == nil && node.IP == nil && node.Host == nil {
@@ -259,7 +258,6 @@ func normalizeInputNodeSSH(input *core.InputSpec, node core.InputNodeSpec) *core
 		}
 		ssh.Port = valueOrZero(input.SSH.Port)
 		ssh.User = valueOrZero(input.SSH.User)
-		ssh.KeyPath = valueOrZero(input.SSH.KeyPath)
 	}
 	if ssh.Host == "" {
 		return nil

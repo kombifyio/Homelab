@@ -6413,7 +6413,7 @@ paths:
       tags: [Stacks]
       summary: Apply one action to the caller's onboarding journey
       description: >-
-        Applies one closed action (complete, skip, dismiss, resume or coach_seen) to the authenticated owner's progress in a journey and answers the resolved journey, state, step availability and revision. Steps that spend money complete only from server facts: a reported completion of such a step is refused with 403 `onboarding_derived_only`. A repeated action is a no-op, and a stale `If-Match` revision answers 412.
+        Applies one closed action (complete, skip, dismiss, resume or coach_seen) to the authenticated owner's progress in a journey and answers the resolved journey, state, step availability and revision. Steps that spend money complete only from server facts: a reported completion of such a step is refused with 403 `completion.derived_only`. A repeated action is a no-op, and a stale `If-Match` revision answers 412.
       parameters:
         - name: journeyId
           in: path
@@ -7338,6 +7338,9 @@ paths:
                       spec: {type: object, description: Projected StackKits stack spec.}
                       unmapped_goals: {type: array, items: {type: string}}
                       unmapped_purpose: {type: string}
+                      install_zone_pending:
+                        type: boolean
+                        description: True when the run registers the deployment's kombify.me install zone (a remote Basement without an own domain); the preview spec then carries the reserved stand-in sh.kombify.me.
                       intent_adjustments: {type: array, items: {type: object}}
                       effective_intent: {type: object}
                       smart_home_recommendation: {type: object}
@@ -7401,13 +7404,13 @@ paths:
       tags: [Stacks, Jobs]
       summary: Run the creation wizard to found, join or extend a StackKit deployment
       description: >-
-        Persists one wizard run for the authenticated owner. A found run creates the deployment and its first server, a join run adds a Node and an extend run adds use cases; the first run in a Homelab founds it and later first-run requests are coerced to expansions. The kombify-cloud transport orders a billed managed server, the hypervisor transport creates a guest on the owner's hypervisor and connect-remote enrolls over SSH. Join, extend, managed and hypervisor runs require `X-Idempotency-Key`; a replay with the same key and request returns the original outcome.
+        Persists one wizard run for the authenticated owner. A found run creates the deployment and its first server, a join run adds a Node and an extend run adds use cases; the first run in a Homelab founds it and later first-run requests are coerced to expansions. The kombify-cloud transport orders a billed managed server, the hypervisor transport creates a guest on the owner's hypervisor and connect-remote enrolls over SSH. Join, extend, managed and hypervisor runs require `X-Idempotency-Key`; a replay with the same key and request returns the original outcome. A found Basement run with remote-private access, no `domain_base` and a transport other than kombify-cloud gets its kombify.me install zone `<base>.kombify.me` as the domain: before projection the handler registers the base kombify.me binds to the run's keyed stack, so it also requires `X-Idempotency-Key`, and a retry with the same key keeps the same zone. When kombify.me is unavailable the run is held with 503 `wizard_install_zone_unavailable` (retryable); no deployment, homelab, server or job is persisted, only the keyed run reservation. A refusal kombify.me states answers 409 `wizard_install_zone_refused` with `upstream_error_code`, including `quota_exceeded` when the owner's base limit is reached (not retryable).
       parameters:
         - name: X-Idempotency-Key
           in: header
           required: true
           description: >-
-            Stable attempt key, at most 256 characters. The handler accepts a missing key only for found runs on the install-command or connect-remote transport.
+            Stable attempt key, at most 256 characters. The handler accepts a missing key only for found runs on the install-command or connect-remote transport that need no kombify.me install zone.
           schema: {type: string, minLength: 1, maxLength: 256}
       requestBody:
         required: true

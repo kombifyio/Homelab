@@ -2879,6 +2879,7 @@
   "ui.providerErrors.originCertificateFailedDetails": "服务器已就绪并已连接。为其托管地址签发或安装 HTTPS 证书失败。",
   "ui.providerErrors.originCertificateIfItRepeats": "如果证书再次失败，请查看最近一次运行的错误详情。",
   "ui.providerErrors.originCertificateRestartReusesServer": "重新启动部署。它会复用同一台服务器，不会创建新服务器。",
+  "ui.providerErrors.provider": "提供商：{provider}",
   "ui.providerErrors.providerMessage": "提供商消息：{summary}",
   "ui.providerErrors.reloadThePageAndTry": "再试一次。很多问题第二次尝试就会解决。",
   "ui.providerErrors.resolveTheKombifyMeOr": "解决 kombify.me 或 StackKits 的阻塞问题，然后仅重试 StackKit 部署",

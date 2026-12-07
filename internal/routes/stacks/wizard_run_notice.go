@@ -29,9 +29,17 @@ const wizardRunSupersedeScan = 25
 // notice. The server owns this answer so a stuck or orphaned job can never
 // keep a notice up: dismissed, terminal, silent and superseded runs are over.
 // Runs without a job (failed before dispatch, join awaiting pairing) keep the
-// client's own time bounds.
+// client's own time bounds, except an unmaterialised key reservation (no stack,
+// no job), which is no failure to show.
 func (h wizardRunHandlers) wizardRunNoticeCurrent(ctx context.Context, tenantID string, run *controlplane.WizardRun, job *controlplane.Job, now time.Time) bool {
 	if run.DismissedAt != nil {
+		return false
+	}
+	if run.ErrorReason == controlplane.WizardIntentProjectionPending &&
+		strings.TrimSpace(run.StackID) == "" && strings.TrimSpace(run.JobID) == "" {
+		// An unmaterialised reservation: the run only holds its key, for
+		// example while its kombify.me install zone step is held. Nothing was
+		// created, so it never leaves a failure banner.
 		return false
 	}
 	if job == nil {

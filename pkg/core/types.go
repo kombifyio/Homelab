@@ -118,10 +118,9 @@ type InputNodeSpec struct {
 
 // InputSSHConfig is the raw/partial form of SSHConfig.
 type InputSSHConfig struct {
-	Host    *string `json:"host,omitempty" yaml:"host,omitempty"`
-	Port    *int    `json:"port,omitempty" yaml:"port,omitempty"`
-	User    *string `json:"user,omitempty" yaml:"user,omitempty"`
-	KeyPath *string `json:"key_path,omitempty" yaml:"key_path,omitempty"`
+	Host *string `json:"host,omitempty" yaml:"host,omitempty"`
+	Port *int    `json:"port,omitempty" yaml:"port,omitempty"`
+	User *string `json:"user,omitempty" yaml:"user,omitempty"`
 }
 
 // InputServiceSpec is the raw/partial form of ServiceSpec.
@@ -313,10 +312,9 @@ type NodeSpec struct {
 
 // SSHConfig holds SSH connection details for a node.
 type SSHConfig struct {
-	Host    string `json:"host" yaml:"host"`
-	Port    int    `json:"port,omitempty" yaml:"port,omitempty"`
-	User    string `json:"user" yaml:"user"`
-	KeyPath string `json:"key_path,omitempty" yaml:"key_path,omitempty"`
+	Host string `json:"host" yaml:"host"`
+	Port int    `json:"port,omitempty" yaml:"port,omitempty"`
+	User string `json:"user" yaml:"user"`
 }
 
 // ServiceSpec defines a service in the user's spec.

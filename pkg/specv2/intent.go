@@ -159,6 +159,23 @@ type WizardIntent struct {
 	// was shown. The run revalidates it against a fresh snapshot before it
 	// writes any node binding (owner decision D2).
 	LayoutRecommendation *LayoutRecommendationAcceptance `json:"layout_recommendation,omitempty"`
+	// InstallZone is the kombify.me install zone (<base>.kombify.me) that the
+	// run handler registered for this run's stack binding before projection
+	// (RequiresInstallZone). It is never client input: the wire shape omits
+	// it, and the projection takes it only where no own domain was given.
+	InstallZone string `json:"-"`
+}
+
+// RequiresInstallZone reports whether a found run needs a kombify.me install
+// zone as its identity origin: a Basement on the person's own server with
+// remote access and no domain of the person's own. Local access keeps the
+// LAN origin lab.home, and an own domain is never replaced.
+func RequiresInstallZone(intent WizardIntent) bool {
+	return intent.KitAssignment.Mode == KitAssignmentFound &&
+		intent.KitAssignment.KitSlug == KitSlugBasement &&
+		strings.TrimSuffix(strings.TrimSpace(intent.DomainBase), ".") == "" &&
+		intent.Access.Mode == AccessModeRemotePrivate &&
+		strings.TrimSpace(intent.Server.Transport) != TransportKombifyCloud
 }
 
 // ProfileExpansion is a saved wish, never an instruction to install or order.

@@ -192,17 +192,6 @@ func (v *PreValidator) validateSSHConfig(path string, ssh *core.SSHConfig) []cor
 		})
 	}
 
-	// Security: Validate SSH key path to prevent path traversal attacks
-	if ssh.KeyPath != "" {
-		if err := validator.ValidateSSHKeyPath(ssh.KeyPath); err != nil {
-			errors = append(errors, core.ValidationError{
-				Path:    path + ".key_path",
-				Code:    "security",
-				Message: fmt.Sprintf("invalid SSH key path: %v", err),
-			})
-		}
-	}
-
 	return errors
 }
 

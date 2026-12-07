@@ -211,6 +211,7 @@
                 <input
                   type="checkbox"
                   checked={selectedCredentials.has(key)}
+                  aria-label={cred.name}
                   class="w-4 h-4 rounded border-border bg-input text-primary"
                   onclick={(e) => e.stopPropagation()}
                   onchange={() => toggleCredential(discovery.service.id, i)}

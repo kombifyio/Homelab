@@ -250,6 +250,7 @@
       <button
         onclick={() => (mode = "select")}
         class="text-muted-foreground hover:text-foreground"
+        aria-label={tr("ui.importExportModal.back")}
       >
         ←
       </button>
@@ -437,6 +438,7 @@
           resetImport();
         }}
         class="text-muted-foreground hover:text-foreground"
+        aria-label={tr("ui.importExportModal.back")}
       >
         ←
       </button>

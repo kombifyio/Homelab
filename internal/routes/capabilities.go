@@ -39,7 +39,7 @@ func RegisterCapabilitiesRoutes(r *httpx.Router, version string) {
 				"tool_manifest":     "/api/v1/tool-manifest.json",
 				capabilityTagMCP:    "/api/v1/mcp",
 				capabilityTagHealth: "/api/v1/health",
-				"docs":              "https://docs.kombify.io/stack/api",
+				"docs":              "https://docs.kombify.io/homelab/overview",
 			},
 		})
 	})

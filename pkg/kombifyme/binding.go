@@ -13,11 +13,11 @@ import (
 // that a managed kombify.me address must be bound to.
 var ErrManagedAddressIdentity = errors.New("managed kombify.me addresses require the stack's tenant, owner and ID")
 
-// InstallZonesEnv switches new managed installs from flat hosts
-// (<base>-<service>.kombify.me) to one install zone each
-// (<service>.<base>.kombify.me), decision D-72. It stays off until Cloudflare
-// edge certificates cover *.<base>.kombify.me (Total TLS, owner action O-16).
-// An install keeps the layout kombify.me reports for it either way.
+// InstallZonesEnv switches new managed installs and new Guard reach routes
+// from flat hosts (<base>-<service>.kombify.me) to one install zone each
+// (<service>.<base>.kombify.me), decision D-72. Cloudflare Total TLS issues the
+// zone's *.<base>.kombify.me edge certificate once Me writes its wildcard
+// record. An install keeps the layout kombify.me reports for it either way.
 const InstallZonesEnv = "KOMBIFY_ME_INSTALL_ZONES"
 
 // InstallZonesEnabled reports whether new managed installs get an install zone.

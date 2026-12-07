@@ -66,7 +66,6 @@ type SSHInfo struct {
 	Port             int    `json:"port,omitempty"`
 	User             string `json:"user,omitempty"`
 	Password         string `json:"password,omitempty"`
-	KeyPath          string `json:"key_path,omitempty"`
 	PrivateKey       string `json:"private_key,omitempty"`
 	ClientPrivateKey string `json:"client_private_key,omitempty"`
 	PublicKey        string `json:"public_key,omitempty"`

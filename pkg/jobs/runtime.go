@@ -284,7 +284,6 @@ type ManagedRuntimeTarget struct {
 	PrivateIP             string
 	SSHUser               string
 	SSHPort               int
-	SSHKeyPath            string
 	SSHPrivateKey         string
 	SSHClientPrivateKey   string
 	SSHPassword           string
@@ -991,7 +990,6 @@ func ManagedRuntimeTargetFromRuntimeResponse(resp *monthlyruntime.RuntimeRespons
 		target.PrivateIP = strings.TrimSpace(resp.SSH.NodePrivateIP)
 		target.SSHUser = strings.TrimSpace(resp.SSH.User)
 		target.SSHPort = resp.SSH.Port
-		target.SSHKeyPath = strings.TrimSpace(resp.SSH.KeyPath)
 		target.SSHPrivateKey = strings.TrimSpace(resp.SSH.PrivateKey)
 		target.SSHClientPrivateKey = strings.TrimSpace(resp.SSH.ClientPrivateKey)
 		target.SSHPassword = strings.TrimSpace(resp.SSH.Password)
@@ -1016,7 +1014,6 @@ func normalizeManagedRuntimeTarget(target *ManagedRuntimeTarget) *ManagedRuntime
 	target.PublicIP = strings.TrimSpace(target.PublicIP)
 	target.PrivateIP = strings.TrimSpace(target.PrivateIP)
 	target.SSHUser = strings.TrimSpace(target.SSHUser)
-	target.SSHKeyPath = strings.TrimSpace(target.SSHKeyPath)
 	target.SSHPrivateKey = strings.TrimSpace(target.SSHPrivateKey)
 	target.SSHClientPrivateKey = strings.TrimSpace(target.SSHClientPrivateKey)
 	target.SSHPassword = strings.TrimSpace(target.SSHPassword)
@@ -1057,17 +1054,12 @@ func runtimeActionTargetFromManagedRuntimeTarget(target *ManagedRuntimeTarget) *
 	if target == nil {
 		return nil
 	}
-	keyPath := target.SSHKeyPath
-	if firstNonEmpty(target.SSHClientPrivateKey, target.SSHPrivateKey, target.SSHPassword) != "" {
-		keyPath = ""
-	}
 	return normalizeRuntimeActionTarget(&RuntimeActionTarget{
 		Host:               target.Host,
 		PublicIP:           target.PublicIP,
 		PrivateIP:          target.PrivateIP,
 		User:               target.SSHUser,
 		Port:               target.SSHPort,
-		KeyPath:            keyPath,
 		PrivateKey:         target.SSHPrivateKey,
 		ClientPrivateKey:   target.SSHClientPrivateKey,
 		Password:           target.SSHPassword,
@@ -1099,7 +1091,6 @@ func normalizeRuntimeActionTarget(target *RuntimeActionTarget) *RuntimeActionTar
 	normalized.PrivateIP = strings.TrimSpace(normalized.PrivateIP)
 	normalized.User = strings.TrimSpace(normalized.User)
 	normalized.DockerHost = strings.TrimSpace(normalized.DockerHost)
-	normalized.KeyPath = strings.TrimSpace(normalized.KeyPath)
 	normalized.PrivateKey = strings.TrimSpace(normalized.PrivateKey)
 	normalized.ClientPrivateKey = strings.TrimSpace(normalized.ClientPrivateKey)
 	normalized.Password = strings.TrimSpace(normalized.Password)
@@ -1124,9 +1115,6 @@ func normalizeRuntimeActionTarget(target *RuntimeActionTarget) *RuntimeActionTar
 
 func managedRuntimeTargetHasRuntimeActionCredential(target *ManagedRuntimeTarget) bool {
 	target = normalizeManagedRuntimeTarget(target)
-	// KeyPath is intentionally excluded: provider key paths are local to the
-	// VM authority/Simulate container and cannot be dereferenced by Homelab or
-	// the StackKits runtime action service in production.
 	return target != nil && firstNonEmpty(target.DockerHost, target.SSHClientPrivateKey, target.SSHPrivateKey, target.SSHProviderPrivateKey, target.SSHPassword) != ""
 }
 
@@ -1137,23 +1125,15 @@ func managedRuntimeTargetHasSSHCredential(target *ManagedRuntimeTarget) bool {
 
 func runtimeActionTargetHasSSHCredential(target *RuntimeActionTarget) bool {
 	target = normalizeRuntimeActionTarget(target)
-	// KeyPath is not a credential here: Homelab never dereferences a
-	// provider-local key path (see managedRuntimeTargetHasRuntimeActionCredential).
 	return target != nil && firstNonEmpty(target.ClientPrivateKey, target.PrivateKey, target.ProviderPrivateKey, target.Password) != ""
 }
 
 func managedRuntimeTargetCredentialUnavailableError(leaseID string, target *ManagedRuntimeTarget) error {
 	source := "managed-runtime"
-	keyPathOnly := false
 	if target != nil {
 		source = firstNonEmpty(target.Source, source)
-		keyPathOnly = strings.TrimSpace(target.SSHKeyPath) != "" &&
-			firstNonEmpty(target.SSHClientPrivateKey, target.SSHPrivateKey, target.SSHPassword, target.DockerHost) == ""
 	}
 	detail := "RuntimeActionSSHInfo must provide private_key, client_private_key, password, or docker_host for StackKits rollout"
-	if keyPathOnly {
-		detail += "; provider-local key_path alone is not usable across Homelab/StackKits service boundaries"
-	}
 	if strings.TrimSpace(leaseID) == "" {
 		return fmt.Errorf("%w: %s target has no transportable rollout credential: %s", ErrManagedRuntimeTargetCredentialFailed, source, detail)
 	}

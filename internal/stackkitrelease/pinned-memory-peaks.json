@@ -1,6 +1,6 @@
 {
-  "sourceSha": "16c2082b04cf07ed79c8d80dea936253dd38dbb7",
-  "catalogSha256": "f4697d850b459ffd5633475fe87f5343f1280be61561cc7d64d9aab91a135c72",
+  "sourceSha": "d7aa23c6aafa8ee191046638cd4b847e105c77be",
+  "catalogSha256": "93d3a375a767b2da0c58b1ce86d3c45e696a59184717a85ae857dcb91d964de2",
   "peaksMiB": {
     "stackkits-adguard-home-runtime/high": {
       "peakMiB": 29.55,

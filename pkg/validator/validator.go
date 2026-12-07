@@ -61,14 +61,6 @@ func isValidStackKitName(name string) bool {
 	return true
 }
 
-var suspiciousSSHKeyPaths = [...]string{
-	"/etc/passwd",
-	"/etc/shadow",
-	"/etc/sudoers",
-	"/root/",
-	"c:\\windows\\system32",
-}
-
 const (
 	providerHetzner      = "hetzner"
 	providerLocal        = "local"
@@ -213,34 +205,6 @@ func IsValidProvider(provider string) bool {
 // IsValidNodeType checks if a node type is supported.
 func IsValidNodeType(nodeType string) bool {
 	return knownNodeTypes[strings.ToLower(nodeType)]
-}
-
-// ValidateSSHKeyPath validates an SSH key path for security.
-func ValidateSSHKeyPath(keyPath string) error {
-	if keyPath == "" {
-		return nil // Empty is valid (no key specified)
-	}
-
-	// Check for path traversal
-	if strings.Contains(keyPath, "..") {
-		return fmt.Errorf("SSH key path %q contains path traversal", keyPath)
-	}
-
-	// Check for suspicious paths without allocating when already lowercase ASCII.
-	lowerPath := keyPath
-	for i := 0; i < len(keyPath); i++ {
-		if c := keyPath[i]; (c >= 'A' && c <= 'Z') || c >= 0x80 {
-			lowerPath = strings.ToLower(keyPath)
-			break
-		}
-	}
-	for _, suspicious := range suspiciousSSHKeyPaths {
-		if strings.Contains(lowerPath, suspicious) {
-			return fmt.Errorf("SSH key path %q is not allowed", keyPath)
-		}
-	}
-
-	return nil
 }
 
 // ServiceType constants for type-safe service type handling

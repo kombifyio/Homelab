@@ -61,7 +61,6 @@ type RuntimeTarget struct {
 	User             string `json:"user,omitempty"`
 	Port             int    `json:"port,omitempty"`
 	DockerHost       string `json:"docker_host,omitempty"`
-	KeyPath          string `json:"key_path,omitempty"`
 	PrivateKey       string `json:"private_key,omitempty"`
 	ClientPrivateKey string `json:"client_private_key,omitempty"`
 	Password         string `json:"password,omitempty"`

@@ -38,6 +38,9 @@ func (h wizardRunHandlers) runWizardFound(e *httpx.Event, run *wizardRunState) e
 	if handled := h.resolveWizardStackName(e, run); handled {
 		return nil
 	}
+	if handled := h.assignWizardInstallZone(e, run); handled {
+		return nil
+	}
 	projection, handled := h.projectFoundSpec(e, run)
 	if handled {
 		return nil

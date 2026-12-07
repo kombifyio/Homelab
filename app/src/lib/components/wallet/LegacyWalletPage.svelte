@@ -1918,6 +1918,7 @@
                 type="text"
                 bind:value={searchQuery}
                 placeholder={tr("ui.wallet.searchCredentials")}
+                aria-label={tr("ui.wallet.searchCredentials")}
                 data-search-input
                 class="w-64 px-4 py-2 pl-10 bg-input border border-border rounded-lg text-foreground placeholder-muted-foreground focus:border-primary focus:outline-none text-sm"
               />
@@ -1937,6 +1938,7 @@
 
             <select
               bind:value={filterType}
+              aria-label={tr("kwallet.filter.type")}
               class="px-4 py-2 bg-input border border-border rounded-lg text-foreground text-sm focus:border-primary focus:outline-none"
             >
               <option value="all">{tr("ui.wallet.allTypes")}</option>

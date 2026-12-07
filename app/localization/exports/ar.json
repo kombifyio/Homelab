@@ -2879,6 +2879,7 @@
   "ui.providerErrors.originCertificateFailedDetails": "الخادم جاهز ومتصل. فشل إصدار شهادة HTTPS لعنوانه المُدار أو تثبيتها.",
   "ui.providerErrors.originCertificateIfItRepeats": "إذا فشلت الشهادة مرة أخرى، فراجع تفاصيل الخطأ في آخر تشغيل.",
   "ui.providerErrors.originCertificateRestartReusesServer": "أعد تشغيل الطرح. يعيد استخدام الخادم نفسه ولا ينشئ خادمًا جديدًا.",
+  "ui.providerErrors.provider": "المزوّد: {provider}",
   "ui.providerErrors.providerMessage": "رسالة المزوّد: {summary}",
   "ui.providerErrors.reloadThePageAndTry": "حاول مرة أخرى. كثير من المشكلات تُحل في المحاولة الثانية.",
   "ui.providerErrors.resolveTheKombifyMeOr": "عالج عائق kombify.me أو StackKits، ثم أعد محاولة طرح StackKit فقط",

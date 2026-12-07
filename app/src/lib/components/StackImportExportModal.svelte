@@ -328,6 +328,7 @@
         <textarea
           bind:value={importContent}
           placeholder={tr("ui.stackImportExportModal.pasteYourStackSpecYaml")}
+          aria-label={tr("ui.stackImportExportModal.importStackkitDeploymentSpec")}
           class="w-full h-48 px-4 py-3 bg-input border border-border rounded-lg text-foreground font-mono text-sm placeholder-muted-foreground focus:border-primary focus:outline-none resize-none"
           oninput={() => {
             validationResult = null;

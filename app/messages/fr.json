@@ -2848,6 +2848,7 @@
   "ui.providerErrors.originCertificateFailedDetails": "Le serveur est prêt et connecté. L’émission ou l’installation du certificat HTTPS pour son adresse gérée a échoué.",
   "ui.providerErrors.originCertificateIfItRepeats": "Si le certificat échoue à nouveau, consultez les détails de l’erreur de la dernière exécution.",
   "ui.providerErrors.originCertificateRestartReusesServer": "Redémarrez le déploiement. Il réutilise le même serveur et n’en crée pas de nouveau.",
+  "ui.providerErrors.provider": "Fournisseur : {provider}",
   "ui.providerErrors.providerMessage": "Message du fournisseur : {summary}",
   "ui.providerErrors.reloadThePageAndTry": "Rechargez la page et réessayez",
   "ui.providerErrors.resolveTheKombifyMeOr": "Résolvez le blocage kombify.me ou StackKits, puis relancez uniquement le déploiement StackKit",

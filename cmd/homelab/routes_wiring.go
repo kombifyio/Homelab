@@ -17,6 +17,7 @@ import (
 
 	commonauthlocal "github.com/kombifyio/homelab/internal/gocommon/authlocal"
 	"github.com/kombifyio/homelab/internal/gocommon/authsession"
+	"github.com/kombifyio/homelab/internal/gocommon/edgeauth"
 
 	"github.com/kombifyio/homelab/internal/breakglass"
 	"github.com/kombifyio/homelab/internal/executionchannel"
@@ -195,6 +196,12 @@ func registerCoreRoutes(router *httpx.Router, deps routeDeps, managedLeases jobs
 	clientProfile := homelabClientConnectionProfileConfig(cfg, deps.startup.identity)
 	routes.RegisterClientConnectionProfileRoute(router, clientProfile)
 	routes.RegisterClientPairingRoutes(router, homelabClientPairingRouteConfig(clientProfile, deps.v2))
+	routes.RegisterAndroidSatelliteRoutes(router, routes.AndroidSatelliteRouteConfig{
+		Enabled: func(e *httpx.Event) bool {
+			flags, present := edgeauth.FlagsFromContext(e.Request.Context())
+			return present && (flags.Decision("homelab.android_edge_continuity") == edgeauth.FlagGranted || flags.Decision("homelab.android.edge.continuity") == edgeauth.FlagGranted)
+		},
+	})
 	routes.RegisterEnrollmentRoutes(router, deps.startup.enrollmentResolver)
 	routes.RegisterOpenAPIRoutes(router)
 	routes.RegisterCapabilitiesRoutes(router, deps.version)

@@ -104,6 +104,8 @@ func bootGuardReach(v2 *v2Boot, edition config.Edition, orch *orchestrator.Orche
 		Identities: guardreach.ControlPlane{Workers: store, Identities: store, Servers: store}, Access: store,
 		AgentLinks:      agentLinks,
 		AnnounceMCPHost: os.Getenv(guardReachAnnounceMCPEnv) == "true",
+		InstallZones:    kombifyme.InstallZonesEnabled(),
+		StackDomains:    guardreach.ControlPlaneStacks{Stacks: store},
 		PaperworkRoutes: paperworkRoutes,
 		PaperworkSignIn: envBoolDefault(guardReachPaperworkSignInEnv, false),
 		RelayURL:        os.Getenv(guardReachRelayEnv),

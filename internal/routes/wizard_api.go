@@ -13,6 +13,7 @@ import (
 	"github.com/kombifyio/homelab/pkg/features"
 	"github.com/kombifyio/homelab/pkg/httpx"
 	"github.com/kombifyio/homelab/pkg/jobs"
+	"github.com/kombifyio/homelab/pkg/kombifyme"
 	"github.com/kombifyio/homelab/pkg/kombifywallet"
 	"github.com/kombifyio/homelab/pkg/specv2"
 )
@@ -135,6 +136,13 @@ func (h wizardRouteHandlers) preview(e *httpx.Event) error {
 			managedRuntimeDetailsRetryableKey: true,
 		})
 	}
+	// The run registers the install zone of a remote Basement without an own
+	// domain at kombify.me before projection; the side-effect free preview
+	// projects the reserved stand-in and says that the address is pending.
+	installZonePending := specv2.RequiresInstallZone(request.Intent) && kombifyme.InstallZoneRegistrationAvailable()
+	if installZonePending {
+		request.Intent.InstallZone = specv2.InstallZonePreview
+	}
 	projection, projectErr := h.cfg.Projector.Project(e.Request.Context(), seed, request.Intent, request.Intent.HomelabID)
 	if projectErr != nil {
 		var blocked *specv2.UseCaseAccessProjectionError
@@ -168,6 +176,9 @@ func (h wizardRouteHandlers) preview(e *httpx.Event) error {
 		"spec":                  projection.Spec,
 		"unmapped_goals":        projection.UnmappedGoals,
 		"unmapped_purpose":      projection.UnmappedPurpose,
+	}
+	if installZonePending {
+		response["install_zone_pending"] = true
 	}
 	if len(request.intentAdjustments) > 0 {
 		response["intent_adjustments"] = request.intentAdjustments

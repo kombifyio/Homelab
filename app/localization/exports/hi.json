@@ -2879,6 +2879,7 @@
   "ui.providerErrors.originCertificateFailedDetails": "सर्वर तैयार है और जुड़ा हुआ है। उसके प्रबंधित पते के लिए HTTPS प्रमाणपत्र जारी करना या इंस्टॉल करना विफल रहा।",
   "ui.providerErrors.originCertificateIfItRepeats": "अगर प्रमाणपत्र फिर विफल हो, तो सबसे हाल की रन के त्रुटि विवरण देखें।",
   "ui.providerErrors.originCertificateRestartReusesServer": "रोलआउट फिर से शुरू करें। यह उसी सर्वर का उपयोग करता है और नया सर्वर नहीं बनाता।",
+  "ui.providerErrors.provider": "प्रदाता: {provider}",
   "ui.providerErrors.providerMessage": "प्रदाता का संदेश: {summary}",
   "ui.providerErrors.reloadThePageAndTry": "फिर से कोशिश करें। कई समस्याएँ दूसरी कोशिश में ठीक हो जाती हैं।",
   "ui.providerErrors.resolveTheKombifyMeOr": "kombify.me या StackKits की रुकावट दूर कीजिए, फिर सिर्फ़ StackKit रोलआउट दोबारा आज़माइए",

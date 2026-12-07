@@ -53,8 +53,12 @@ func TestUIConverterIgnoresSSHKeyPath(t *testing.T) {
 		if ssh == nil || ssh.Host != "10.0.0.6" || ssh.User != "admin" || ssh.Port != 2222 {
 			t.Fatalf("ssh config lost: %+v", ssh)
 		}
-		if ssh.KeyPath != "" {
-			t.Fatalf("key path ingested: %q", ssh.KeyPath)
+		b, err := json.Marshal(ssh)
+		if err != nil {
+			t.Fatalf("marshal ssh config: %v", err)
+		}
+		if strings.Contains(string(b), keyPathCanary) {
+			t.Fatalf("key path ingested: %s", b)
 		}
 	}
 }
