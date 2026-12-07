@@ -98,6 +98,8 @@
   "box.edgeDevices": "أجهزة الحافة",
   "box.firmware": "البرنامج الثابت",
   "box.followups": "الأسئلة المتتابعة",
+  "box.group.dialog": "المحادثة",
+  "box.group.voice": "الصوت والنغمات",
   "box.installed": "المثبّت: {version}",
   "box.invalidPin": "استخدم إصدارًا مثل 1.2.3 أو 1.2.3-beta.1.",
   "box.invalidSave": "رُفضت الإعدادات. أُعيد تحميل الإعدادات الحالية؛ اختر قيمة صالحة.",

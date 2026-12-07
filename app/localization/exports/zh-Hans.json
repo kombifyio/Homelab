@@ -98,6 +98,8 @@
   "box.edgeDevices": "边缘设备",
   "box.firmware": "固件",
   "box.followups": "后续提问次数",
+  "box.group.dialog": "对话",
+  "box.group.voice": "语音和声音",
   "box.installed": "已安装：{version}",
   "box.invalidPin": "请输入发行版本，例如 1.2.3 或 1.2.3-beta.1。",
   "box.invalidSave": "设置被拒绝。已重新加载当前设置，请选择有效值。",

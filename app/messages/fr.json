@@ -98,6 +98,8 @@
   "box.edgeDevices": "Appareils en périphérie",
   "box.firmware": "Micrologiciel",
   "box.followups": "Questions de suivi",
+  "box.group.dialog": "Conversation",
+  "box.group.voice": "Voix et son",
   "box.installed": "Installée : {version}",
   "box.invalidPin": "Utilisez une version publiée comme 1.2.3 ou 1.2.3-beta.1.",
   "box.invalidSave": "Les paramètres ont été refusés. Les paramètres actuels ont été rechargés ; choisissez une valeur valide.",
