@@ -33,12 +33,10 @@ var (
 	ErrRoleAssertion = errors.New("servicecall: on_behalf_of role assertion")
 )
 
-// Fixed header bytes for HS256 JWT. Matches the standard `{"alg":"HS256","typ":"JWT"}`.
-// We emit the same bytes every time so the encoded prefix is deterministic and
-// we don't need to parse the header on verify.
-var jwtHeader = []byte(`{"alg":"HS256","typ":"JWT"}`)
-
-// jwtHeaderB64 is base64.RawURLEncoding.EncodeToString(jwtHeader).
+// jwtHeaderB64 is base64.RawURLEncoding.EncodeToString of the fixed HS256 JWT
+// header `{"alg":"HS256","typ":"JWT"}`. We emit the same bytes every time so
+// the encoded prefix is deterministic and we don't need to parse the header on
+// verify.
 const jwtHeaderB64 = "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9"
 
 // IssueToken builds a signed service-call token from cfg and the supplied

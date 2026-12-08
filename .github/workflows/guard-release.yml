@@ -103,6 +103,11 @@ jobs:
       COSIGN_LINUX_AMD64_SHA256: 4629c757b7618056f8ddd7e2625ae9fdd94c0372a65049520bc7d9df9efc7f71
       GH_TOKEN: ${{ github.token }}
     steps:
+      - name: Require GitHub-hosted credential custody
+        shell: bash
+        working-directory: .
+        run: test "$RUNNER_ENVIRONMENT" = github-hosted
+
       # Resolve maturity from the exact product source, never a caller-selected
       # lower version. Environment restrictions remain required for both profiles.
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
@@ -449,10 +454,31 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
+          sign_blob_with_retry() {
+            local target="$1"
+            local bundle="$2"
+            local delays=(15 30 45)
+            local max_attempts=$((${#delays[@]} + 1))
+            local attempt
+            for ((attempt = 1; attempt <= max_attempts; attempt++)); do
+              rm -f "$bundle"
+              if cosign sign-blob --yes --bundle "$bundle" "$target" && [ -s "$bundle" ]; then
+                return 0
+              fi
+              if [ "$attempt" -lt "$max_attempts" ]; then
+                local delay="${delays[$((attempt - 1))]}"
+                echo "::warning::cosign sign-blob failed for ${target} (attempt ${attempt}/${max_attempts}); retrying in ${delay}s." >&2
+                sleep "$delay"
+              fi
+            done
+            rm -f "$bundle"
+            echo "::error::cosign sign-blob failed for ${target} after ${max_attempts} attempts." >&2
+            return 1
+          }
           for arch in amd64 arm64; do
-            cosign sign-blob --yes \
-              --bundle "dist/homelab-linux-${arch}.sigstore.json" \
-              "dist/homelab-linux-${arch}"
+            sign_blob_with_retry \
+              "dist/homelab-linux-${arch}" \
+              "dist/homelab-linux-${arch}.sigstore.json"
           done
 
       - name: Build the release manifest
@@ -601,7 +627,28 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          cosign sign-blob --yes --bundle dist/release-manifest.sigstore.json dist/release-manifest.json
+          sign_blob_with_retry() {
+            local target="$1"
+            local bundle="$2"
+            local delays=(15 30 45)
+            local max_attempts=$((${#delays[@]} + 1))
+            local attempt
+            for ((attempt = 1; attempt <= max_attempts; attempt++)); do
+              rm -f "$bundle"
+              if cosign sign-blob --yes --bundle "$bundle" "$target" && [ -s "$bundle" ]; then
+                return 0
+              fi
+              if [ "$attempt" -lt "$max_attempts" ]; then
+                local delay="${delays[$((attempt - 1))]}"
+                echo "::warning::cosign sign-blob failed for ${target} (attempt ${attempt}/${max_attempts}); retrying in ${delay}s." >&2
+                sleep "$delay"
+              fi
+            done
+            rm -f "$bundle"
+            echo "::error::cosign sign-blob failed for ${target} after ${max_attempts} attempts." >&2
+            return 1
+          }
+          sign_blob_with_retry dist/release-manifest.json dist/release-manifest.sigstore.json
 
       # The Guard's own verifier, with the pinned trusted root and signer
       # identity, decides: a release a Guard would refuse is never published.

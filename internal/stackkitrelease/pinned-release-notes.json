@@ -1,8 +1,19 @@
 {
   "schemaVersion": "stackkits.release-notes/v1",
-  "version": "v0.63.10",
+  "version": "v0.63.11",
   "changelogUrl": "https://stackkit.cc/changelog",
   "releases": [
+    {
+      "version": "v0.63.11",
+      "date": "2026-12-08",
+      "entries": [
+        {
+          "kind": "added",
+          "scope": "",
+          "text": "homelab,stackkit-server: align Ed25519 readiness, wallet boot, and SERVICE_AUTH_* scrub"
+        }
+      ]
+    },
     {
       "version": "v0.63.10",
       "date": "2026-12-08",
@@ -1282,34 +1293,8 @@
           "text": "retry the remaining post-bootstrap Coolify readiness steps"
         }
       ]
-    },
-    {
-      "version": "v0.61.11",
-      "date": "2026-11-27",
-      "entries": [
-        {
-          "kind": "added",
-          "scope": "homegraph",
-          "text": "classify HA devices by entity domain, enforce mirror_classes, and match device identity"
-        },
-        {
-          "kind": "added",
-          "scope": "photos",
-          "text": "add native Ente Photos Architecture v2 alternative"
-        },
-        {
-          "kind": "fixed",
-          "scope": "day2",
-          "text": "guard nil runtime adapter, honor workload release overrides, cache preflight port hashes"
-        },
-        {
-          "kind": "fixed",
-          "scope": "security",
-          "text": "clear the Trivy findings on main"
-        }
-      ]
     }
   ],
   "edition": "public",
-  "releaseIndexSha256": "bd59f8b652d7199f185ea927bec1454fbbaf7f458e1c69ad3cafe1c448ed2d16"
+  "releaseIndexSha256": "42f29f6b5514cc956cd501ede58b0093b243330da0bca7211c497a21802b0bac"
 }

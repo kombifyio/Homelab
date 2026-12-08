@@ -29,18 +29,18 @@ const (
 // backend otherwise. This checks the direct TLS peer, not a tunnel's origin.
 func RequireOriginTLS(config *pgx.ConnConfig, mode TLSTermination) error {
 	if config == nil {
-		return errors.New("Postgres origin TLS requires a connection config")
+		return errors.New("postgres origin TLS requires a connection config")
 	}
 	dsn, err := url.Parse(config.ConnString())
 	if err != nil || (dsn.Scheme != "postgres" && dsn.Scheme != "postgresql") {
-		return errors.New("Postgres origin TLS requires a URL DSN")
+		return errors.New("postgres origin TLS requires a URL DSN")
 	}
 	host := dsn.Hostname()
 	options, err := url.ParseQuery(dsn.RawQuery)
 	if err != nil || host == "" || strings.Contains(dsn.Host, ",") || dsn.Fragment != "" ||
 		len(options["host"]) != 0 || len(options["ssl"]) != 0 || len(options["sslmode"]) != 1 ||
 		options.Get("sslmode") != "verify-full" || len(options["sslrootcert"]) != 1 {
-		return errors.New("Postgres origin TLS requires a single host and explicit verify-full with a CA source")
+		return errors.New("postgres origin TLS requires a single host and explicit verify-full with a CA source")
 	}
 	providerHost := strings.TrimSuffix(strings.ToLower(host), ".")
 	planetScale := strings.HasSuffix(providerHost, ".pg.psdb.cloud")
@@ -52,21 +52,21 @@ func RequireOriginTLS(config *pgx.ConnConfig, mode TLSTermination) error {
 		}
 	}
 	if (mode != TLSProxy && mode != TLSBackend) || (planetScale && mode != TLSProxy) || (clickHouse && mode != TLSBackend) {
-		return errors.New("Postgres origin TLS termination refused")
+		return errors.New("postgres origin TLS termination refused")
 	}
 	tlsConfig := config.TLSConfig
 	if config.Host != host || len(config.Fallbacks) != 0 || tlsConfig == nil ||
 		tlsConfig.InsecureSkipVerify || tlsConfig.ServerName != host || tlsConfig.RootCAs == nil {
-		return errors.New("Postgres origin TLS requires hostname verification with no fallback")
+		return errors.New("postgres origin TLS requires hostname verification with no fallback")
 	}
 	ca := options.Get("sslrootcert")
 	if mode == TLSProxy {
 		roots, err := x509.SystemCertPool()
 		if ca != "system" || err != nil || !roots.Equal(tlsConfig.RootCAs) {
-			return errors.New("Postgres proxy TLS requires system roots")
+			return errors.New("postgres proxy TLS requires system roots")
 		}
 	} else if ca == "" || ca == "system" {
-		return errors.New("Postgres backend TLS requires an explicit CA file")
+		return errors.New("postgres backend TLS requires an explicit CA file")
 	}
 
 	previous := config.Config.AfterConnect
@@ -77,7 +77,7 @@ func RequireOriginTLS(config *pgx.ConnConfig, mode TLSTermination) error {
 		if mode == TLSBackend {
 			result := conn.ExecParams(ctx, `SELECT ssl FROM pg_catalog.pg_stat_ssl WHERE pid=pg_catalog.pg_backend_pid()`, nil, nil, nil, nil).Read()
 			if result.Err != nil || len(result.Rows) != 1 || len(result.Rows[0]) != 1 || string(result.Rows[0][0]) != "t" {
-				return errors.New("Postgres backend TLS readback refused")
+				return errors.New("postgres backend TLS readback refused")
 			}
 		}
 		if previous != nil {
@@ -91,12 +91,12 @@ func RequireOriginTLS(config *pgx.ConnConfig, mode TLSTermination) error {
 func verifyOriginTLS(conn net.Conn, host string) error {
 	secure, ok := conn.(*tls.Conn)
 	if !ok {
-		return errors.New("Postgres origin connection is not TLS")
+		return errors.New("postgres origin connection is not TLS")
 	}
 	state := secure.ConnectionState()
 	if !state.HandshakeComplete || len(state.VerifiedChains) == 0 || len(state.VerifiedChains[0]) == 0 ||
 		state.VerifiedChains[0][0].VerifyHostname(host) != nil {
-		return errors.New("Postgres origin TLS handshake or hostname not verified")
+		return errors.New("postgres origin TLS handshake or hostname not verified")
 	}
 	return nil
 }
