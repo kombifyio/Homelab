@@ -153,18 +153,18 @@ func NewClient(cfg ClientConfig) (*Client, error) {
 			callCfg.TokenTTL = defaultTokenTTL
 		}
 	} else {
-		if !serviceauth.CanSign(cfg.ServiceAuthSecret) {
-			return nil, errors.New("serverownerfga: service auth signing key or secret required")
-		}
 		callCfg, err = serviceauth.Apply(servicecall.Config{
 			ServiceName: CallerService,
 			Target:      TargetService,
 			Scope:       Scope,
-			Secret:      cfg.ServiceAuthSecret,
+			Secret:      strings.TrimSpace(cfg.ServiceAuthSecret),
 			TokenTTL:    defaultTokenTTL,
 		})
 		if err != nil {
 			return nil, fmt.Errorf("serverownerfga: configure service auth: %w", err)
+		}
+		if callCfg.SigningKey == nil && callCfg.Secret == "" {
+			return nil, errors.New("serverownerfga: service auth signing key or secret required")
 		}
 	}
 	client, err := servicecall.NewClient(callCfg)

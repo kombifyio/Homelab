@@ -308,7 +308,7 @@ func provisionRunOneLinerSimulationPreview(ctx context.Context, cfg *ProvisionCo
 	q.UpdateProgress(job.ID, 82, "Preparing temporary Simulate demo preview...")
 	provisionReleaseOneLinerInstallCommand(job)
 	if cfg == nil || cfg.RuntimeActions.SimulationGate == nil {
-		recordOneLinerSimulationPreviewUnavailable(job, "not_configured", "Simulate preview is not configured. Configure HOMELAB_SIMULATE_ACTIONS_URL or HOMELAB_KOMBISIM_URL and SERVICE_AUTH_SECRET to show the one-hour demo preview.")
+		recordOneLinerSimulationPreviewUnavailable(job, "not_configured", "Simulate preview is not configured. Configure HOMELAB_SIMULATE_ACTIONS_URL or HOMELAB_KOMBISIM_URL and SERVICE_AUTH_ED25519_PRIVATE_KEY (or SERVICE_AUTH_SECRET) to show the one-hour demo preview.")
 		return nil
 	}
 

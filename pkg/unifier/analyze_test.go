@@ -13,7 +13,7 @@ func TestAnalyze_NilSpec(t *testing.T) {
 		t.Fatalf("Failed to create engine: %v", err)
 	}
 
-	// Robustheit: nil spec should NOT error, should return defaults
+	// Robustness: nil spec should NOT error, should return defaults
 	result, err := engine.Analyze(nil)
 	if err != nil {
 		t.Fatalf("Analyze(nil) should never error, got: %v", err)

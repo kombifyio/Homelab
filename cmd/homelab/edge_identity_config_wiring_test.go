@@ -20,6 +20,7 @@ import (
 	"github.com/kombifyio/homelab/pkg/controlplane"
 	"github.com/kombifyio/homelab/pkg/features"
 	"github.com/kombifyio/homelab/pkg/httpx"
+	"github.com/kombifyio/homelab/pkg/logger"
 	"github.com/kombifyio/homelab/pkg/middleware"
 )
 
@@ -382,4 +383,28 @@ func TestMembershipEntitlementsDoNotBecomeFeatureFlags(t *testing.T) {
 func hasBoundConfigDecision(decisions commonedgeauth.FlagSet) bool {
 	_, verified := decisions.VerifiedDecisionBinding()
 	return verified
+}
+
+func TestGuardReachRejectsSharedServiceSecretAndNext(t *testing.T) {
+	t.Setenv("SERVICE_AUTH_SECRET", "shared-primary-secret")
+	t.Setenv("SERVICE_AUTH_SECRET_NEXT", "shared-next-secret")
+
+	if guardReachReusesSharedServiceSecret("") {
+		t.Fatal("empty secret must not report shared-secret reuse")
+	}
+	if !guardReachReusesSharedServiceSecret("shared-primary-secret") {
+		t.Fatal("SERVICE_AUTH_SECRET reuse was not detected")
+	}
+	if !guardReachReusesSharedServiceSecret("shared-next-secret") {
+		t.Fatal("SERVICE_AUTH_SECRET_NEXT reuse was not detected")
+	}
+	if guardReachReusesSharedServiceSecret("dedicated-connect-secret") {
+		t.Fatal("distinct dedicated secret falsely reported as shared-secret reuse")
+	}
+
+	t.Setenv(guardReachGatewayEnv, "https://api.kombify.io")
+	t.Setenv(guardReachSecretEnv, "shared-next-secret")
+	if gw := bootMaintenanceOriginGateway(logger.Default()); gw != nil {
+		t.Fatal("bootMaintenanceOriginGateway admitted SERVICE_AUTH_SECRET_NEXT as dedicated secret")
+	}
 }

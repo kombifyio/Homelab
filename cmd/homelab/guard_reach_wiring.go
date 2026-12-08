@@ -34,11 +34,27 @@ const (
 	guardReachPaperworkSignInEnv = "HOMELAB_LINKED_PAPERWORK_SIGN_IN_ENABLED"
 )
 
+// guardReachReusesSharedServiceSecret reports whether the dedicated Connect
+// secret reuses the platform-wide shared secret or its staged rotation twin.
+func guardReachReusesSharedServiceSecret(secret string) bool {
+	if secret == "" {
+		return false
+	}
+	if secret == strings.TrimSpace(os.Getenv("SERVICE_AUTH_SECRET")) {
+		return true
+	}
+	return secret == strings.TrimSpace(os.Getenv("SERVICE_AUTH_SECRET_NEXT"))
+}
+
 // Maintenance authority is independent of optional tunnel publication and its
 // kombify.me credential. Missing dedicated custody keeps delegated tools closed.
 func bootMaintenanceOriginGateway(log *logger.Logger) *guardreach.Gateway {
+	if err := serviceauth.Check(); err != nil {
+		log.Warn("maintenance_origin_disabled", "reason", "service_auth_ed25519_invalid")
+		return nil
+	}
 	secret := strings.TrimSpace(os.Getenv(guardReachSecretEnv))
-	if (secret == "" && !serviceauth.CanSign("")) || (secret != "" && secret == strings.TrimSpace(os.Getenv("SERVICE_AUTH_SECRET"))) {
+	if (secret == "" && !serviceauth.CanSign("")) || guardReachReusesSharedServiceSecret(secret) {
 		log.Warn("maintenance_origin_disabled", "reason", "dedicated_service_custody_unavailable")
 		return nil
 	}
@@ -64,15 +80,19 @@ func bootGuardReach(v2 *v2Boot, edition config.Edition, orch *orchestrator.Orche
 		return nil
 	}
 	// The Connect routes accept only Homelab's own secret; the shared
-	// SERVICE_AUTH_SECRET is never used here, not even as a fallback.
+	// SERVICE_AUTH_SECRET / SERVICE_AUTH_SECRET_NEXT are never used here, not
+	// even as a fallback.
 	secret := strings.TrimSpace(os.Getenv(guardReachSecretEnv))
 	meConfig := kombifyme.DefaultConfigFromEnv()
 	switch {
+	case serviceauth.Check() != nil:
+		log.Warn("guard_reach_disabled", "reason", "service_auth_ed25519_invalid")
+		return nil
 	case secret == "" && !serviceauth.CanSign(""):
 		log.Warn("guard_reach_disabled", "reason", guardReachSecretEnv+" and the Ed25519 service key missing")
 		return nil
-	case secret != "" && secret == strings.TrimSpace(os.Getenv("SERVICE_AUTH_SECRET")):
-		log.Warn("guard_reach_disabled", "reason", guardReachSecretEnv+" must differ from SERVICE_AUTH_SECRET")
+	case guardReachReusesSharedServiceSecret(secret):
+		log.Warn("guard_reach_disabled", "reason", guardReachSecretEnv+" must differ from SERVICE_AUTH_SECRET and SERVICE_AUTH_SECRET_NEXT")
 		return nil
 	case !strings.HasPrefix(strings.TrimSpace(meConfig.APIKey), "kbi_"):
 		log.Warn("guard_reach_disabled", "reason", "platform kombify.me key (KOMBIFY_ME_API_KEY) missing")

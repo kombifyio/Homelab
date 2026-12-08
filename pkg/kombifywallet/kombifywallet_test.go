@@ -4,14 +4,17 @@ import (
 	"context"
 	"crypto/ed25519"
 	"crypto/rand"
+	"encoding/base64"
 	"encoding/json"
 	"encoding/pem"
 	"errors"
 	"fmt"
 	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 
+	"github.com/kombifyio/homelab/internal/gocommon/servicecall"
 	"golang.org/x/crypto/ssh"
 
 	"github.com/kombifyio/homelab/pkg/config"
@@ -84,6 +87,9 @@ func TestBootFailsClosedWhenTheKombifyWalletIsNotFullyConfigured(t *testing.T) {
 		"shared secret": {config.ModeSaaS, func(env map[string]string) {
 			env["SERVICE_AUTH_SECRET"] = env[kombifywallet.EnvServiceSecret]
 		}, "SERVICE_AUTH_SECRET"},
+		"shared next secret": {config.ModeSaaS, func(env map[string]string) {
+			env["SERVICE_AUTH_SECRET_NEXT"] = env[kombifywallet.EnvServiceSecret]
+		}, "SERVICE_AUTH_SECRET_NEXT"},
 		"unknown source": {config.ModeSaaS, func(env map[string]string) { env[kombifywallet.EnvSource] = "wallet" }, kombifywallet.EnvSource},
 	}
 	for name, tc := range cases {
@@ -252,5 +258,81 @@ func TestAWalletOutageIsARetryableDenialNotAFallback(t *testing.T) {
 	var again *kombifywallet.Denial
 	if !errors.As(err, &again) {
 		t.Fatal("the denial must unwrap with errors.As")
+	}
+}
+
+// Boundary: kombifywallet.Boot succeeds with Ed25519-only (no dedicated HS256
+// secret or shared SERVICE_AUTH_SECRET), signs outbound Wallet requests with
+// EdDSA, and fails closed on a malformed Ed25519 signing key without leaking it.
+func TestBootSupportsEd25519OnlyAndFailsClosedOnMalformedKey(t *testing.T) {
+	const kid = "homelab-wallet-2026-12"
+	privateVal, publicEntry, err := servicecall.GenerateSigningKey("homelab", kid)
+	if err != nil {
+		t.Fatal(err)
+	}
+	callerKeys, err := servicecall.ParseCallerPublicKeys(publicEntry)
+	if err != nil {
+		t.Fatal(err)
+	}
+	fake := walletfake.New(t)
+	baseEnv := fake.Env()
+
+	var gotToken string
+	edge := httptest.NewServer(servicecall.RequireServiceAuth(servicecall.Config{
+		ServiceName:      "wallet",
+		Target:           "wallet",
+		Enabled:          true,
+		RequireEd25519:   true,
+		AllowedCallers:   []string{"homelab"},
+		CallerPublicKeys: callerKeys,
+	})(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotToken = r.Header.Get(servicecall.HeaderServiceAuth)
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusForbidden)
+		_, _ = w.Write([]byte(`{"error_code":"WALLET_OPERATION_DENIED","reason_code":"wallet_right_missing"}`))
+	})))
+	t.Cleanup(edge.Close)
+
+	edOnlyEnv := map[string]string{
+		kombifywallet.EnvSource:               baseEnv[kombifywallet.EnvSource],
+		kombifywallet.EnvServiceURL:           edge.URL,
+		kombifywallet.EnvRecipientKey:         baseEnv[kombifywallet.EnvRecipientKey],
+		kombifywallet.EnvRecipientGeneration:  baseEnv[kombifywallet.EnvRecipientGeneration],
+		kombifywallet.EnvCaptureKeyThumbprint: baseEnv[kombifywallet.EnvCaptureKeyThumbprint],
+		servicecall.EnvEd25519PrivateKey:      privateVal,
+	}
+	client, source, err := kombifywallet.Boot(config.ModeSaaS, func(name string) string { return edOnlyEnv[name] })
+	if err != nil || client == nil || source != kombifywallet.SourceKombify {
+		t.Fatalf("Ed25519-only Boot failed: client=%v source=%q err=%v", client, source, err)
+	}
+	if err := client.CanCreate(context.Background(), owner); denialOf(t, err).Reason != kombifywallet.ReasonCreateRightMissing {
+		t.Fatalf("CanCreate with Ed25519-only client: got %v, want %s after Ed25519 auth", err, kombifywallet.ReasonCreateRightMissing)
+	}
+	parts := strings.Split(gotToken, ".")
+	if len(parts) != 3 {
+		t.Fatalf("expected 3-part JWT, got %q", gotToken)
+	}
+	rawHeader, err := base64.RawURLEncoding.DecodeString(parts[0])
+	if err != nil || !strings.Contains(string(rawHeader), `"alg":"EdDSA"`) || !strings.Contains(string(rawHeader), `"kid":"`+kid+`"`) {
+		t.Fatalf("unexpected JWT header: %s err=%v", rawHeader, err)
+	}
+
+	const malformed = kid + "=not-a-valid-ed25519-seed-value"
+	for _, withSecret := range []bool{false, true} {
+		badEnv := map[string]string{}
+		for k, v := range edOnlyEnv {
+			badEnv[k] = v
+		}
+		badEnv[servicecall.EnvEd25519PrivateKey] = malformed
+		if withSecret {
+			badEnv[kombifywallet.EnvServiceSecret] = walletfake.ServiceSecret
+		}
+		c, _, err := kombifywallet.Boot(config.ModeSaaS, func(name string) string { return badEnv[name] })
+		if c != nil || !errors.Is(err, servicecall.ErrInvalidKeyMaterial) {
+			t.Fatalf("malformed Ed25519 key (withSecret=%t): got client=%v err=%v", withSecret, c, err)
+		}
+		if strings.Contains(err.Error(), "not-a-valid-ed25519-seed-value") {
+			t.Fatalf("malformed Ed25519 error leaked key material: %v", err)
+		}
 	}
 }
