@@ -471,8 +471,19 @@ internal sealed partial class ClientWindow
 
     // ── URL activation: kombify-homelab://open/?route=%2Fsettings%2Fcompanion ─────────────────────
 
+    // The closed list of routes another kombify program may open here, each with the page it opens. The Companion's
+    // plus button uses the last two (kombify-AI-Platform speechkit create_actions.go): "Add a device" opens Connect
+    // server (install command and pairing code), "Server status" the monitoring page. Any other route only brings
+    // the window to the front.
+    private static readonly IReadOnlyDictionary<string, string> CompanionRoutes = new Dictionary<string, string>(StringComparer.Ordinal)
+    {
+        [CompanionOpenInApp.SettingsRoute] = "/settings?tab=companion",
+        ["/servers/connect"] = "/servers/connect",
+        ["/monitoring"] = "/monitoring",
+    };
+
     // A later start (Windows passes the URL) hands its route to this instance (Program.Main); this instance
-    // brings its window to the front and opens Settings > Companion.
+    // brings its window to the front and opens the route's page.
     private void StartCompanionActivation()
     {
         try
@@ -499,30 +510,30 @@ internal sealed partial class ClientWindow
         // SW_RESTORE returns a minimized window to the state it had (maximized stays maximized).
         if (WindowState == FormWindowState.Minimized) _ = ShowWindow(Handle, 9);
         Activate();
-        if (route == CompanionOpenInApp.SettingsRoute) OpenCompanionSettings();
+        if (route is not null && CompanionRoutes.ContainsKey(route)) OpenCompanionRoute(route);
     }
 
     // The route this window was started with (Program.Main) waits for the first document of the product.
-    private void OpenCompanionSettings()
+    private void OpenCompanionRoute(string route)
     {
-        if (!_companionDocumentStarted) { _companionRoute = CompanionOpenInApp.SettingsRoute; return; }
+        if (!_companionDocumentStarted) { _companionRoute = route; return; }
         if (_webView.CoreWebView2 is null) return;
-        _webView.CoreWebView2.Navigate(CompanionSettingsUrl());
+        _webView.CoreWebView2.Navigate(CompanionRouteUrl(route));
     }
 
-    private string CompanionSettingsUrl()
+    private string CompanionRouteUrl(string route)
     {
         var selected = new Uri(_boundServerProfile?.BaseUrl ?? _config.InitialUrl());
-        return selected.GetLeftPart(UriPartial.Authority) + "/settings?tab=companion";
+        return selected.GetLeftPart(UriPartial.Authority) + CompanionRoutes[route];
     }
 
-    // The product's first document: the Companion's settings when the start came from its URL.
+    // The product's first document: the route's page when the start came from a URL of the list.
     private string InitialDocumentUrl()
     {
         _companionDocumentStarted = true;
-        if (_companionRoute != CompanionOpenInApp.SettingsRoute) return _boundServerProfile?.BaseUrl ?? _config.InitialUrl();
+        if (_companionRoute is not { } route || !CompanionRoutes.ContainsKey(route)) return _boundServerProfile?.BaseUrl ?? _config.InitialUrl();
         _companionRoute = null;
-        return CompanionSettingsUrl();
+        return CompanionRouteUrl(route);
     }
 
     // The client's own URL scheme, once a Companion exists to use it (AppLink v2: Windows URL activation).
@@ -544,6 +555,6 @@ internal sealed partial class ClientWindow
     // Set from the activation URL this process was started with (Program.Main).
     internal void SetStartRoute(string? route)
     {
-        if (route == CompanionOpenInApp.SettingsRoute) _companionRoute = route;
+        if (route is not null && CompanionRoutes.ContainsKey(route)) _companionRoute = route;
     }
 }

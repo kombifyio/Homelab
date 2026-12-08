@@ -1,8 +1,13 @@
 {
   "schemaVersion": "stackkits.release-notes/v1",
-  "version": "v0.63.11",
+  "version": "v0.63.12",
   "changelogUrl": "https://stackkit.cc/changelog",
   "releases": [
+    {
+      "version": "v0.63.12",
+      "date": "2026-12-08",
+      "entries": []
+    },
     {
       "version": "v0.63.11",
       "date": "2026-12-08",
@@ -1227,74 +1232,8 @@
           "text": "return typed not-bound status before Apply in owner status ( / 42)"
         }
       ]
-    },
-    {
-      "version": "v0.61.12",
-      "date": "2026-11-27",
-      "entries": [
-        {
-          "kind": "added",
-          "scope": "catalog",
-          "text": "module-level application presentation for one shared app-details source"
-        },
-        {
-          "kind": "added",
-          "scope": "coolify",
-          "text": "service logs and database-component control for Coolify-managed workloads"
-        },
-        {
-          "kind": "added",
-          "scope": "dokploy",
-          "text": "service controls for Dokploy-managed workloads"
-        },
-        {
-          "kind": "added",
-          "scope": "guard",
-          "text": "add fenced multi-site recovery and failback admission state machine"
-        },
-        {
-          "kind": "added",
-          "scope": "guard",
-          "text": "add Guard D short-lived workload identity qualification"
-        },
-        {
-          "kind": "added",
-          "scope": "guard",
-          "text": "add two-tenant live tenant-isolation suite and native receipt"
-        },
-        {
-          "kind": "added",
-          "scope": "guard",
-          "text": "backup survival proof under source-node compromise"
-        },
-        {
-          "kind": "added",
-          "scope": "guard",
-          "text": "explain attack paths and verify their repair"
-        },
-        {
-          "kind": "added",
-          "scope": "guard",
-          "text": "prove IPv6 and origin-bypass exposure of owned endpoints (Guard J source slice)"
-        },
-        {
-          "kind": "added",
-          "scope": "restore-drill",
-          "text": "add isolated PostgreSQL app recovery drill"
-        },
-        {
-          "kind": "fixed",
-          "scope": "contracts",
-          "text": "preserve runtimeinventory export digests and rename StackKits test ref"
-        },
-        {
-          "kind": "fixed",
-          "scope": "marketplace",
-          "text": "retry the remaining post-bootstrap Coolify readiness steps"
-        }
-      ]
     }
   ],
   "edition": "public",
-  "releaseIndexSha256": "42f29f6b5514cc956cd501ede58b0093b243330da0bca7211c497a21802b0bac"
+  "releaseIndexSha256": "ae234538402bc74debcef699c0d9de1d597e5cc671f63bb13501930036d3697c"
 }
