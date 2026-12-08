@@ -63,7 +63,7 @@ func ValidateKombinationSpec(spec map[string]interface{}) map[string]interface{}
 			errors = append(errors, map[string]string{
 				"path":    "name",
 				"code":    "INVALID_DNS_NAME",
-				"message": "Name muss DNS-kompatibel sein (nur Kleinbuchstaben, Zahlen und Bindestriche)",
+				"message": "Name must be DNS-compatible (lowercase letters, numbers, and hyphens only)",
 			})
 		}
 	}
@@ -83,7 +83,7 @@ func ValidateKombinationSpec(spec map[string]interface{}) map[string]interface{}
 			warnings = append(warnings, map[string]string{
 				"path":    kitPath,
 				"code":    "UNKNOWN_KIT",
-				"message": "Unbekanntes StackKit '" + kit + "' - wird vom Unifier geprüft",
+				"message": "Unknown StackKit '" + kit + "' - will be validated by the Unifier",
 			})
 		}
 	}
@@ -129,7 +129,7 @@ func ValidateNodeFormat(node map[string]interface{}, index int) []map[string]str
 			errors = append(errors, map[string]string{
 				"path":    basePath + ".name",
 				"code":    "INVALID_DNS_NAME",
-				"message": "Node-Name muss DNS-kompatibel sein",
+				"message": "Node name must be DNS-compatible",
 			})
 		}
 	}
@@ -141,7 +141,7 @@ func ValidateNodeFormat(node map[string]interface{}, index int) []map[string]str
 			errors = append(errors, map[string]string{
 				"path":    basePath + ".type",
 				"code":    "INVALID_VALUE",
-				"message": "Ungültiger Node-Typ. Erlaubt: main, worker, edge",
+				"message": "Invalid node type. Allowed: main, worker, edge",
 			})
 		}
 	}
@@ -153,7 +153,7 @@ func ValidateNodeFormat(node map[string]interface{}, index int) []map[string]str
 			errors = append(errors, map[string]string{
 				"path":    basePath + ".provider",
 				"code":    "INVALID_VALUE",
-				"message": "Ungültiger Provider. Erlaubt: " + strings.Join(validProviders, ", "),
+				"message": "Invalid provider. Allowed: " + strings.Join(validProviders, ", "),
 			})
 		}
 	}
@@ -173,7 +173,7 @@ func ValidateServiceFormat(service map[string]interface{}, index int) []map[stri
 			errors = append(errors, map[string]string{
 				"path":    basePath + ".name",
 				"code":    "INVALID_DNS_NAME",
-				"message": "Service-Name muss DNS-kompatibel sein",
+				"message": "Service name must be DNS-compatible",
 			})
 		}
 	}

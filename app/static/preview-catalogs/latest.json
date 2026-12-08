@@ -564,11 +564,11 @@
   "configured": true,
   "deliverability_known": true,
   "release": {
-    "tag": "v0.63.8",
-    "version": "0.63.8",
-    "sourceSha": "3df3a4760cdfbf18b697600b60f7d333b223f082",
-    "publicSourceSha": "2ada2a94e461e585775977624a7b28d0861403b7",
-    "releaseUrl": "https://github.com/kombifyio/StackKits/releases/tag/v0.63.8"
+    "tag": "v0.63.10",
+    "version": "0.63.10",
+    "sourceSha": "66ca05f100b4dbe2c8a95d938a157a0d5b06f6ba",
+    "publicSourceSha": "bd67951fc1c6de98f3b41a5119809e9579cff2ef",
+    "releaseUrl": "https://github.com/kombifyio/StackKits/releases/tag/v0.63.10"
   },
   "use_cases": [
     {

@@ -1,8 +1,30 @@
 {
   "schemaVersion": "stackkits.release-notes/v1",
-  "version": "v0.63.8",
+  "version": "v0.63.10",
   "changelogUrl": "https://stackkit.cc/changelog",
   "releases": [
+    {
+      "version": "v0.63.10",
+      "date": "2026-12-08",
+      "entries": [
+        {
+          "kind": "added",
+          "scope": "resolvedplan",
+          "text": "render the Stack Identity logo on the node and hand it to Pocket ID and tailored apps"
+        }
+      ]
+    },
+    {
+      "version": "v0.63.9",
+      "date": "2026-12-07",
+      "entries": [
+        {
+          "kind": "fixed",
+          "scope": "",
+          "text": "releaseindex,sigstoreverify: adopt GitHub 2026-12-07 Sigstore trusted-root rotation"
+        }
+      ]
+    },
     {
       "version": "v0.63.8",
       "date": "2026-12-07",
@@ -1286,24 +1308,8 @@
           "text": "clear the Trivy findings on main"
         }
       ]
-    },
-    {
-      "version": "v0.61.10",
-      "date": "2026-11-26",
-      "entries": []
-    },
-    {
-      "version": "v0.61.9",
-      "date": "2026-11-26",
-      "entries": [
-        {
-          "kind": "added",
-          "scope": "lan",
-          "text": "rack-capture-relay lane for rack RUN browser captures"
-        }
-      ]
     }
   ],
   "edition": "public",
-  "releaseIndexSha256": "1dcc6577a8a270d98bd86314cfa3db35cf37be9898802c7194ec68bca7705eab"
+  "releaseIndexSha256": "bd59f8b652d7199f185ea927bec1454fbbaf7f458e1c69ad3cafe1c448ed2d16"
 }

@@ -79,7 +79,11 @@ func bootServerOwnerFGAProjection(cfg *config.Config, boot *v2Boot, log *logger.
 		}
 		baseURL = serverownerfga.DefaultAdministrationURL
 	}
-	secret := os.Getenv("SERVICE_AUTH_SECRET")
+	if err := serviceauth.Check(); err != nil {
+		log.Error("server_owner_fga_projection_config_invalid", "error", err)
+		return nil, nil
+	}
+	secret := strings.TrimSpace(os.Getenv("SERVICE_AUTH_SECRET"))
 	if !serviceauth.CanSign(secret) {
 		log.Warn("server_owner_fga_projection_disabled", "reason", "service_auth_signing_unavailable")
 		return nil, nil

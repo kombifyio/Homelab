@@ -55,7 +55,10 @@ type administrationEntitlements struct {
 // returns nil when the process cannot sign, so no grant is ever derived without
 // the projection.
 func newAdministrationEntitlements() cloudEntitlementReader {
-	secret := os.Getenv("SERVICE_AUTH_SECRET")
+	if serviceauth.Check() != nil {
+		return nil
+	}
+	secret := strings.TrimSpace(os.Getenv("SERVICE_AUTH_SECRET"))
 	if !serviceauth.CanSign(secret) {
 		return nil
 	}

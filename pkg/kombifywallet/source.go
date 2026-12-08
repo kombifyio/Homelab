@@ -14,6 +14,7 @@
 package kombifywallet
 
 import (
+	"crypto/ed25519"
 	"errors"
 	"fmt"
 	"strings"
@@ -22,7 +23,6 @@ import (
 	"github.com/kombifyio/homelab/internal/gocommon/walletservice"
 
 	"github.com/kombifyio/homelab/pkg/config"
-	"github.com/kombifyio/homelab/pkg/serviceauth"
 )
 
 // Source says where Homelab keeps the credentials of its users.
@@ -39,13 +39,14 @@ const (
 // Environment names. The service secret is the Homelab-only Gateway secret
 // that already signs Gateway Connect calls; the Wallet routes accept no other.
 const (
-	EnvSource               = "HOMELAB_WALLET_SOURCE"
-	EnvServiceURL           = "HOMELAB_WALLET_SERVICE_URL"
-	EnvRecipientKey         = "HOMELAB_WALLET_RECIPIENT_KEY"
-	EnvRecipientGeneration  = "HOMELAB_WALLET_RECIPIENT_GENERATION"
-	EnvCaptureKeyThumbprint = "HOMELAB_WALLET_CAPTURE_KEY_THUMBPRINT"
-	EnvServiceSecret        = "HOMELAB_GATEWAY_CONNECT_SERVICE_SECRET"
-	envSharedServiceSecret  = "SERVICE_AUTH_SECRET"
+	EnvSource                 = "HOMELAB_WALLET_SOURCE"
+	EnvServiceURL             = "HOMELAB_WALLET_SERVICE_URL"
+	EnvRecipientKey           = "HOMELAB_WALLET_RECIPIENT_KEY"
+	EnvRecipientGeneration    = "HOMELAB_WALLET_RECIPIENT_GENERATION"
+	EnvCaptureKeyThumbprint   = "HOMELAB_WALLET_CAPTURE_KEY_THUMBPRINT"
+	EnvServiceSecret          = "HOMELAB_GATEWAY_CONNECT_SERVICE_SECRET"
+	envSharedServiceSecret    = "SERVICE_AUTH_SECRET"
+	envSharedServiceSecretNxt = "SERVICE_AUTH_SECRET_NEXT"
 
 	// ServiceID is Homelab's service id at the Wallet.
 	ServiceID = "homelab"
@@ -99,29 +100,36 @@ func Boot(mode config.DeploymentMode, getenv func(string) string) (*Client, Sour
 	if !mode.IsSaaS() {
 		return nil, "", fmt.Errorf("%s=%s is valid only in SaaS deployments; self-hosted and Windows Standalone installations keep the legacy wallet", EnvSource, SourceKombify)
 	}
+	// The per-caller Ed25519 identity signs the token when configured; the
+	// dedicated service secret stays the HS256 fallback during transition.
+	var signingKey ed25519.PrivateKey
+	var signingKeyID string
+	if rawKey := strings.TrimSpace(getenv(servicecall.EnvEd25519PrivateKey)); rawKey != "" {
+		kid, key, parseErr := servicecall.ParseSigningKey(rawKey)
+		if parseErr != nil {
+			return nil, "", fmt.Errorf("%s=%s: %s: %w", EnvSource, SourceKombify, servicecall.EnvEd25519PrivateKey, parseErr)
+		}
+		signingKeyID, signingKey = kid, key
+	}
 	secret := strings.TrimSpace(getenv(EnvServiceSecret))
 	switch {
-	case secret == "":
-		return nil, "", fmt.Errorf("%s=%s requires %s (Homelab Runtime's own Gateway service secret)", EnvSource, SourceKombify, EnvServiceSecret)
-	case secret == strings.TrimSpace(getenv(envSharedServiceSecret)):
+	case secret == "" && signingKey == nil:
+		return nil, "", fmt.Errorf("%s=%s requires %s or %s (Homelab Runtime's own Gateway service credential)", EnvSource, SourceKombify, servicecall.EnvEd25519PrivateKey, EnvServiceSecret)
+	case secret != "" && secret == strings.TrimSpace(getenv(envSharedServiceSecret)):
 		return nil, "", fmt.Errorf("%s must differ from %s; the Wallet routes never accept the shared secret", EnvServiceSecret, envSharedServiceSecret)
+	case secret != "" && secret == strings.TrimSpace(getenv(envSharedServiceSecretNxt)):
+		return nil, "", fmt.Errorf("%s must differ from %s; the Wallet routes never accept the shared secret", EnvServiceSecret, envSharedServiceSecretNxt)
 	}
 	origin := strings.TrimSpace(getenv(EnvServiceURL))
 	if origin == "" {
 		origin = DefaultServiceURL
 	}
-	// The per-caller Ed25519 identity signs the token when configured; the
-	// service secret above stays the HS256 fallback.
-	id, err := serviceauth.Apply(servicecall.Config{})
-	if err != nil {
-		return nil, "", fmt.Errorf("%s=%s: %w", EnvSource, SourceKombify, err)
-	}
 	wallet := walletservice.New(walletservice.Config{
 		Origin:               origin,
 		ServiceID:            ServiceID,
 		ServiceSecret:        secret,
-		SigningKey:           id.SigningKey,
-		SigningKeyID:         id.SigningKeyID,
+		SigningKey:           signingKey,
+		SigningKeyID:         signingKeyID,
 		RecipientKey:         getenv(EnvRecipientKey),
 		RecipientGeneration:  getenv(EnvRecipientGeneration),
 		CaptureKeyThumbprint: getenv(EnvCaptureKeyThumbprint),
@@ -132,8 +140,8 @@ func Boot(mode config.DeploymentMode, getenv func(string) string) (*Client, Sour
 		return nil, "", fmt.Errorf("%s=%s is not usable: wallet client recipient_key_missing (check %s)", EnvSource, SourceKombify, EnvRecipientKey)
 	}
 	if !wallet.Enabled() {
-		return nil, "", fmt.Errorf("%s=%s is not usable: wallet client %s (check %s, %s, %s and %s)",
-			EnvSource, SourceKombify, wallet.DisabledReason(), EnvServiceURL, EnvServiceSecret, EnvRecipientKey, EnvRecipientGeneration)
+		return nil, "", fmt.Errorf("%s=%s is not usable: wallet client %s (check %s, %s, %s, %s and %s)",
+			EnvSource, SourceKombify, wallet.DisabledReason(), EnvServiceURL, servicecall.EnvEd25519PrivateKey, EnvServiceSecret, EnvRecipientKey, EnvRecipientGeneration)
 	}
 	return New(wallet), SourceKombify, nil
 }

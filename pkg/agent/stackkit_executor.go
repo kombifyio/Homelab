@@ -1783,7 +1783,7 @@ func stackKitChildEnvironment(environment []string) []string {
 		upper := strings.ToUpper(strings.TrimSpace(key))
 		if strings.HasPrefix(upper, "KOMBIFY_") ||
 			strings.HasPrefix(upper, "HOMELAB_") ||
-			upper == "SERVICE_AUTH_SECRET" ||
+			strings.HasPrefix(upper, "SERVICE_AUTH_") ||
 			upper == "STACKKIT_ADMIN_TOKEN" {
 			continue
 		}

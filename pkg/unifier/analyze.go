@@ -304,7 +304,7 @@ func (e *Engine) estimateServiceResources(serviceType string) (ram int, cpu int,
 	case "whoami", "base", "dashboard", "homepage":
 		return 64, 0, ""
 	case "plex":
-		return 2048, 2, "Hardware-Transcoding empfohlen (Intel QSV/NVIDIA)"
+		return 2048, 2, "Hardware transcoding recommended (Intel QSV/NVIDIA)"
 	case "homeassistant":
 		return 512, 1, ""
 	default:
@@ -331,7 +331,7 @@ func (e *Engine) detectRequiredCredentials(spec *core.KombinationSpec) []core.Cr
 			addCred(core.CredentialRequirement{
 				Key:         "hetzner_api_token",
 				Label:       "Hetzner API Token",
-				Description: "API Token für Hetzner Cloud Zugriff",
+				Description: "API token for Hetzner Cloud access",
 				Required:    true,
 				Type:        "api_key",
 				HelpURL:     "https://docs.hetzner.com/cloud/api/getting-started/generating-api-token/",
@@ -340,7 +340,7 @@ func (e *Engine) detectRequiredCredentials(spec *core.KombinationSpec) []core.Cr
 			addCred(core.CredentialRequirement{
 				Key:         "aws_access_key",
 				Label:       "AWS Access Key",
-				Description: "AWS Access Key ID für Cloud Zugriff",
+				Description: "AWS Access Key ID for cloud access",
 				Required:    true,
 				Type:        "api_key",
 			})
@@ -355,7 +355,7 @@ func (e *Engine) detectRequiredCredentials(spec *core.KombinationSpec) []core.Cr
 			addCred(core.CredentialRequirement{
 				Key:         "digitalocean_token",
 				Label:       "DigitalOcean Token",
-				Description: "Personal Access Token für DigitalOcean",
+				Description: "Personal Access Token for DigitalOcean",
 				Required:    true,
 				Type:        "api_key",
 			})
@@ -369,7 +369,7 @@ func (e *Engine) detectRequiredCredentials(spec *core.KombinationSpec) []core.Cr
 			addCred(core.CredentialRequirement{
 				Key:         "cloudflare_api_token",
 				Label:       "Cloudflare API Token",
-				Description: "API Token für Cloudflare Tunnel",
+				Description: "API token for Cloudflare Tunnel",
 				Required:    true,
 				Type:        "api_key",
 				HelpURL:     "https://developers.cloudflare.com/fundamentals/api/get-started/create-token/",
@@ -395,7 +395,7 @@ func (e *Engine) definePreChecks(spec *core.KombinationSpec) []core.PreCheckDefi
 	// Always check Docker
 	addCheck(core.PreCheckDefinition{
 		Type:        "docker_version",
-		Description: "Docker muss installiert und lauffähig sein",
+		Description: "Docker must be installed and running",
 		MinVersion:  "24.0",
 		Blocking:    true,
 	})
@@ -406,7 +406,7 @@ func (e *Engine) definePreChecks(spec *core.KombinationSpec) []core.PreCheckDefi
 		case "jellyfin", "plex":
 			addCheck(core.PreCheckDefinition{
 				Type:        "hardware_transcoding",
-				Description: "Hardware-Transcoding Verfügbarkeit prüfen",
+				Description: "Check hardware transcoding availability",
 				Blocking:    false,
 			})
 		}
@@ -416,7 +416,7 @@ func (e *Engine) definePreChecks(spec *core.KombinationSpec) []core.PreCheckDefi
 	if spec.Network.VPN == "wireguard" {
 		addCheck(core.PreCheckDefinition{
 			Type:        "wireguard_kernel",
-			Description: "WireGuard Kernel-Modul verfügbar",
+			Description: "WireGuard kernel module available",
 			Blocking:    false,
 		})
 	}
@@ -431,11 +431,11 @@ func (e *Engine) generateDescription(req *core.RequirementsSpec, spec *core.Komb
 
 	var nodeDesc string
 	if cloudCount > 0 && localCount > 0 {
-		nodeDesc = fmt.Sprintf("%d Cloud-Server und %d lokale(s) Gerät(e)", cloudCount, localCount)
+		nodeDesc = fmt.Sprintf("%d cloud server(s) and %d local device(s)", cloudCount, localCount)
 	} else if cloudCount > 0 {
-		nodeDesc = fmt.Sprintf("%d Cloud-Server", cloudCount)
+		nodeDesc = fmt.Sprintf("%d cloud server(s)", cloudCount)
 	} else {
-		nodeDesc = fmt.Sprintf("%d lokale(s) Gerät(e)", localCount)
+		nodeDesc = fmt.Sprintf("%d local device(s)", localCount)
 	}
 
 	ramGB := req.RequiredWorkers.MinRAM / 1024
@@ -444,7 +444,7 @@ func (e *Engine) generateDescription(req *core.RequirementsSpec, spec *core.Komb
 	}
 
 	desc := fmt.Sprintf(
-		"Stack '%s' verwendet StackKit '%s'. Du brauchst %s mit mindestens %dGB RAM und %d CPU-Kernen.",
+		"Stack '%s' uses StackKit '%s'. You need %s with at least %d GB RAM and %d CPU cores.",
 		spec.Name,
 		req.StackKit,
 		nodeDesc,

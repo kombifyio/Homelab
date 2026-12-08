@@ -329,10 +329,12 @@ func RuntimeActionsFromEnv(base RuntimeActions) (RuntimeActions, RuntimeActionsE
 				actions.SimulationGate = localSimulationGateRunner{}
 				diagnostics.Configured = append(diagnostics.Configured, "Local simulation gate")
 			} else {
-				diagnostics.Warnings = append(diagnostics.Warnings, "Simulate runtime action disabled: set HOMELAB_SIMULATE_ACTIONS_URL or HOMELAB_KOMBISIM_URL and SERVICE_AUTH_SECRET to enable the simulation gate")
+				diagnostics.Warnings = append(diagnostics.Warnings, "Simulate runtime action disabled: set HOMELAB_SIMULATE_ACTIONS_URL or HOMELAB_KOMBISIM_URL and SERVICE_AUTH_ED25519_PRIVATE_KEY (or SERVICE_AUTH_SECRET) to enable the simulation gate")
 			}
+		} else if err := serviceauth.Check(); err != nil {
+			diagnostics.Warnings = append(diagnostics.Warnings, fmt.Sprintf("Simulate runtime action disabled: runtime action service auth: %v", err))
 		} else if !serviceauth.CanSign(secret) {
-			diagnostics.Warnings = append(diagnostics.Warnings, "Simulate runtime action disabled: a service auth secret or Ed25519 key is required for servicecall authentication")
+			diagnostics.Warnings = append(diagnostics.Warnings, "Simulate runtime action disabled: SERVICE_AUTH_ED25519_PRIVATE_KEY or SERVICE_AUTH_SECRET is required for servicecall authentication")
 		} else {
 			runner, err := NewHTTPRuntimeActionRunner(HTTPRuntimeActionRunnerConfig{
 				BaseURL:           simulateURL,

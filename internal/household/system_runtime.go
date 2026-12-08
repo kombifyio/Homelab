@@ -75,7 +75,7 @@ func OpenSystemWorkerFromEnv(ctx context.Context, inExecution bool) (*SystemRunt
 		return nil, errors.New("household worker requires finite verify-only custody")
 	}
 	if !inExecution {
-		for _, name := range []string{"DATABASE_URL", "HOMELAB_ADVANCED_ISSUER_DATABASE_URL", "HOMELAB_PROVIDER_CONTROL_RUNTIME_DATABASE_URL", "HOMELAB_ADVANCED_ISSUER_KEY", "HOMELAB_DB_CONTEXT_KEY", "SERVICE_AUTH_SECRET", "SERVICE_AUTH_SECRET_NEXT"} {
+		for _, name := range []string{"DATABASE_URL", "HOMELAB_ADVANCED_ISSUER_DATABASE_URL", "HOMELAB_PROVIDER_CONTROL_RUNTIME_DATABASE_URL", "HOMELAB_ADVANCED_ISSUER_KEY", "HOMELAB_DB_CONTEXT_KEY", "SERVICE_AUTH_SECRET", "SERVICE_AUTH_SECRET_NEXT", "SERVICE_AUTH_ED25519_PRIVATE_KEY", "SERVICE_AUTH_ED25519_PRIVATE_KEY_STAGED", "SERVICE_AUTH_ED25519_PUBLIC_KEYS"} {
 			if strings.TrimSpace(os.Getenv(name)) != "" {
 				return nil, errors.New("standalone household process received unrelated custody")
 			}

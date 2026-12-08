@@ -73,6 +73,9 @@ func NewGateway(cfg GatewayConfig) (*Gateway, error) {
 	if !strings.HasPrefix(base, "https://") && !strings.HasPrefix(base, "http://127.0.0.1:") && !strings.HasPrefix(base, "http://localhost:") {
 		return nil, errors.New("guardreach: Gateway URL must use HTTPS outside localhost")
 	}
+	if err := serviceauth.Check(); err != nil {
+		return nil, fmt.Errorf("guardreach: %w", err)
+	}
 	secret := strings.TrimSpace(cfg.Secret)
 	if secret == "" && !serviceauth.CanSign("") {
 		return nil, errors.New("guardreach: the dedicated Gateway Connect service secret or the Ed25519 service key is required for Connect registration")
