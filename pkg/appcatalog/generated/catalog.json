@@ -4,7 +4,7 @@
     {
       "id": "coolify",
       "repository": "https://github.com/coollabsio/coolify",
-      "commit": "fb49ccd5f7bed4b472419a0124ed35dafda298fb",
+      "commit": "41fe331f8cfd26540eb6aaa0d3128458974380c1",
       "license": "Apache-2.0",
       "path": "templates/compose"
     },
@@ -288,7 +288,7 @@
       "images": [
         "xhofe/alist"
       ],
-      "icon": "si:alist",
+      "icon": "alist",
       "sources": [
         "dokploy"
       ]
@@ -1360,7 +1360,7 @@
       "images": [
         "calcom/cal.com"
       ],
-      "icon": "si:caldotcom",
+      "icon": "cal-com",
       "sources": [
         "coolify",
         "dokploy"
@@ -1670,7 +1670,7 @@
       "images": [
         "chevereto/chevereto"
       ],
-      "icon": "",
+      "icon": "chevereto",
       "sources": [
         "dokploy"
       ]
@@ -1913,7 +1913,7 @@
       "images": [
         "cockpithq/cockpit"
       ],
-      "icon": "si:cockpit",
+      "icon": "cockpit",
       "sources": [
         "coolify",
         "dokploy"
@@ -2639,7 +2639,7 @@
       "images": [
         "discourse/discourse"
       ],
-      "icon": "si:discourse",
+      "icon": "discourse",
       "sources": [
         "dokploy"
       ]
@@ -3028,7 +3028,7 @@
       "images": [
         "dumbwareio/dumbassets"
       ],
-      "icon": "",
+      "icon": "dumbassets",
       "sources": [
         "dokploy"
       ]
@@ -3531,7 +3531,7 @@
       "images": [
         "excalidraw/excalidraw"
       ],
-      "icon": "si:excalidraw",
+      "icon": "excalidraw",
       "sources": [
         "coolify",
         "dokploy"
@@ -4275,7 +4275,7 @@
       "images": [
         "twin/gatus"
       ],
-      "icon": "",
+      "icon": "gatus",
       "sources": [
         "dokploy"
       ]
@@ -4340,7 +4340,7 @@
       "images": [
         "ghostfolio/ghostfolio"
       ],
-      "icon": "si:ghostfolio",
+      "icon": "ghostfolio",
       "sources": [
         "dokploy"
       ]
@@ -4955,7 +4955,7 @@
       ]
     },
     {
-      "id": "homeassistant",
+      "id": "home-assistant",
       "name": "Home Assistant",
       "category": "automation",
       "homepage": "https://www.home-assistant.io/",
@@ -4965,7 +4965,7 @@
       "images": [
         "home-assistant/home-assistant"
       ],
-      "icon": "si:homeassistant",
+      "icon": "home-assistant",
       "sources": [
         "coolify",
         "dokploy"
@@ -5207,7 +5207,7 @@
       "images": [
         "immich-app/immich-server"
       ],
-      "icon": "immich-maintenance",
+      "icon": "immich",
       "sources": [
         "coolify",
         "dokploy"
@@ -6682,7 +6682,7 @@
       "images": [
         "mautic/mautic"
       ],
-      "icon": "si:mautic",
+      "icon": "mautic",
       "sources": [
         "dokploy"
       ]
@@ -7075,7 +7075,7 @@
       "images": [
         "inovector/mixpost"
       ],
-      "icon": "",
+      "icon": "mixpost",
       "sources": [
         "coolify",
         "dokploy"
@@ -7865,7 +7865,7 @@
       "images": [
         "octoprint/octoprint"
       ],
-      "icon": "si:octoprint",
+      "icon": "octoprint",
       "sources": [
         "dokploy"
       ]
@@ -8819,7 +8819,7 @@
       "images": [
         "parseable/parseable"
       ],
-      "icon": "",
+      "icon": "parseable",
       "sources": [
         "dokploy"
       ]
@@ -9167,7 +9167,7 @@
       "images": [
         "linuxserver/plex"
       ],
-      "icon": "si:plex",
+      "icon": "plex",
       "sources": [
         "coolify"
       ]
@@ -9201,7 +9201,7 @@
         "pocket-id/pocket-id",
         "pocketid/pocket-id"
       ],
-      "icon": "",
+      "icon": "pocket-id",
       "sources": [
         "coolify",
         "dokploy"
@@ -9252,7 +9252,7 @@
       "images": [
         "samuel19982/podfetch"
       ],
-      "icon": "",
+      "icon": "podfetch",
       "sources": [
         "dokploy"
       ]
@@ -9510,7 +9510,7 @@
       "images": [
         "prom/prometheus"
       ],
-      "icon": "si:prometheus",
+      "icon": "prometheus",
       "sources": [
         "dokploy"
       ]
@@ -10758,7 +10758,7 @@
       "images": [
         "sonarqube"
       ],
-      "icon": "",
+      "icon": "sonarqube",
       "sources": [
         "coolify"
       ]
@@ -11164,7 +11164,7 @@
       "images": [
         "matrixdotorg/synapse"
       ],
-      "icon": "",
+      "icon": "synapse",
       "sources": [
         "dokploy"
       ]
@@ -11259,7 +11259,7 @@
       "images": [
         "tautulli/tautulli"
       ],
-      "icon": "",
+      "icon": "tautulli",
       "sources": [
         "dokploy"
       ]
@@ -11858,7 +11858,7 @@
       "web_port": 0,
       "web_scheme": "",
       "images": [],
-      "icon": "",
+      "icon": "valkey",
       "sources": [
         "dokploy"
       ]
@@ -11972,7 +11972,7 @@
       "images": [
         "victoriametrics/victoria-metrics"
       ],
-      "icon": "si:victoriametrics",
+      "icon": "victoriametrics",
       "sources": [
         "dokploy"
       ]
@@ -12316,7 +12316,7 @@
       "images": [
         "wordpress"
       ],
-      "icon": "si:wordpress",
+      "icon": "wordpress",
       "sources": [
         "coolify",
         "dokploy"
@@ -12333,7 +12333,7 @@
       "images": [
         "litespeedtech/openlitespeed"
       ],
-      "icon": "si:wordpress",
+      "icon": "wordpress",
       "sources": [
         "coolify"
       ]
@@ -12476,7 +12476,7 @@
       "images": [
         "zabbix/zabbix-web-nginx-pgsql"
       ],
-      "icon": "",
+      "icon": "zabbix",
       "sources": [
         "dokploy"
       ]

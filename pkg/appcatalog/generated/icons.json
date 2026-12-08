@@ -5,13 +5,13 @@
     {
       "id": "dashboard-icons",
       "repository": "https://github.com/homarr-labs/dashboard-icons",
-      "commit": "3ddc5fe579240c45d6597519d1dd5e0a8ae54f10",
+      "commit": "a3b1928ca23eb004d33577c7473474aeb0d58bef",
       "license": "Apache-2.0"
     },
     {
       "id": "simple-icons",
       "repository": "https://github.com/simple-icons/simple-icons",
-      "commit": "2890d4bd37a8a7262442a0d558325cd040217522",
+      "commit": "51aa779cf8c16e1a902f543be406688d22fa7db9",
       "license": "CC0-1.0"
     }
   ],
@@ -137,6 +137,14 @@
       "dark": "alexandrie-dark"
     },
     "alexandrie-dark": {
+      "source": "dashboard-icons",
+      "formats": [
+        "png",
+        "svg",
+        "webp"
+      ]
+    },
+    "alist": {
       "source": "dashboard-icons",
       "formats": [
         "png",
@@ -600,6 +608,14 @@
         "webp"
       ]
     },
+    "bitwarden": {
+      "source": "dashboard-icons",
+      "formats": [
+        "png",
+        "svg",
+        "webp"
+      ]
+    },
     "blender": {
       "source": "dashboard-icons",
       "formats": [
@@ -764,6 +780,24 @@
         "webp"
       ]
     },
+    "cal-com": {
+      "source": "dashboard-icons",
+      "formats": [
+        "png",
+        "svg",
+        "webp"
+      ],
+      "light": "cal-com",
+      "dark": "cal-com-light"
+    },
+    "cal-com-light": {
+      "source": "dashboard-icons",
+      "formats": [
+        "png",
+        "svg",
+        "webp"
+      ]
+    },
     "calagopus": {
       "source": "kombify",
       "formats": [
@@ -870,6 +904,14 @@
       ]
     },
     "checkmate": {
+      "source": "dashboard-icons",
+      "formats": [
+        "png",
+        "svg",
+        "webp"
+      ]
+    },
+    "chevereto": {
       "source": "dashboard-icons",
       "formats": [
         "png",
@@ -992,6 +1034,24 @@
       ]
     },
     "cloudreve": {
+      "source": "dashboard-icons",
+      "formats": [
+        "png",
+        "svg",
+        "webp"
+      ]
+    },
+    "cockpit": {
+      "source": "dashboard-icons",
+      "formats": [
+        "png",
+        "svg",
+        "webp"
+      ],
+      "light": "cockpit",
+      "dark": "cockpit-light"
+    },
+    "cockpit-light": {
       "source": "dashboard-icons",
       "formats": [
         "png",
@@ -1370,6 +1430,24 @@
         "webp"
       ]
     },
+    "discourse": {
+      "source": "dashboard-icons",
+      "formats": [
+        "png",
+        "svg",
+        "webp"
+      ],
+      "light": "discourse",
+      "dark": "discourse-light"
+    },
+    "discourse-light": {
+      "source": "dashboard-icons",
+      "formats": [
+        "png",
+        "svg",
+        "webp"
+      ]
+    },
     "diun": {
       "source": "dashboard-icons",
       "formats": [
@@ -1492,6 +1570,14 @@
       ]
     },
     "drupal": {
+      "source": "dashboard-icons",
+      "formats": [
+        "png",
+        "svg",
+        "webp"
+      ]
+    },
+    "dumbassets": {
       "source": "dashboard-icons",
       "formats": [
         "png",
@@ -1625,6 +1711,14 @@
       ]
     },
     "evcc": {
+      "source": "dashboard-icons",
+      "formats": [
+        "png",
+        "svg",
+        "webp"
+      ]
+    },
+    "excalidraw": {
       "source": "dashboard-icons",
       "formats": [
         "png",
@@ -1844,6 +1938,14 @@
         "webp"
       ]
     },
+    "friendica": {
+      "source": "dashboard-icons",
+      "formats": [
+        "png",
+        "svg",
+        "webp"
+      ]
+    },
     "frigate": {
       "source": "dashboard-icons",
       "formats": [
@@ -1932,6 +2034,14 @@
         "webp"
       ]
     },
+    "gatus": {
+      "source": "dashboard-icons",
+      "formats": [
+        "png",
+        "svg",
+        "webp"
+      ]
+    },
     "ghost": {
       "source": "dashboard-icons",
       "formats": [
@@ -1945,6 +2055,14 @@
       "source": "dashboard-icons",
       "formats": [
         "png",
+        "webp"
+      ]
+    },
+    "ghostfolio": {
+      "source": "dashboard-icons",
+      "formats": [
+        "png",
+        "svg",
         "webp"
       ]
     },
@@ -2359,6 +2477,14 @@
         "webp"
       ]
     },
+    "home-assistant": {
+      "source": "dashboard-icons",
+      "formats": [
+        "png",
+        "svg",
+        "webp"
+      ]
+    },
     "homebox": {
       "source": "dashboard-icons",
       "formats": [
@@ -2422,6 +2548,14 @@
       ]
     },
     "huawei": {
+      "source": "dashboard-icons",
+      "formats": [
+        "png",
+        "svg",
+        "webp"
+      ]
+    },
+    "humhub": {
       "source": "dashboard-icons",
       "formats": [
         "png",
@@ -2496,10 +2630,11 @@
         "webp"
       ]
     },
-    "immich-maintenance": {
+    "immich": {
       "source": "dashboard-icons",
       "formats": [
         "png",
+        "svg",
         "webp"
       ]
     },
@@ -2793,6 +2928,14 @@
       ]
     },
     "keenetic": {
+      "source": "dashboard-icons",
+      "formats": [
+        "png",
+        "svg",
+        "webp"
+      ]
+    },
+    "keila": {
       "source": "dashboard-icons",
       "formats": [
         "png",
@@ -3307,6 +3450,14 @@
         "webp"
       ]
     },
+    "mautic": {
+      "source": "dashboard-icons",
+      "formats": [
+        "png",
+        "svg",
+        "webp"
+      ]
+    },
     "mayan-edms": {
       "source": "dashboard-icons",
       "formats": [
@@ -3349,6 +3500,24 @@
       ]
     },
     "mediawiki": {
+      "source": "dashboard-icons",
+      "formats": [
+        "png",
+        "svg",
+        "webp"
+      ]
+    },
+    "medusa": {
+      "source": "dashboard-icons",
+      "formats": [
+        "png",
+        "svg",
+        "webp"
+      ],
+      "light": "medusa",
+      "dark": "medusa-light"
+    },
+    "medusa-light": {
       "source": "dashboard-icons",
       "formats": [
         "png",
@@ -3489,6 +3658,22 @@
       "dark": "misskey-light"
     },
     "misskey-light": {
+      "source": "dashboard-icons",
+      "formats": [
+        "png",
+        "svg",
+        "webp"
+      ]
+    },
+    "mixpost": {
+      "source": "dashboard-icons",
+      "formats": [
+        "png",
+        "svg",
+        "webp"
+      ]
+    },
+    "mobilizon": {
       "source": "dashboard-icons",
       "formats": [
         "png",
@@ -3834,6 +4019,14 @@
         "webp"
       ]
     },
+    "octoprint": {
+      "source": "dashboard-icons",
+      "formats": [
+        "png",
+        "svg",
+        "webp"
+      ]
+    },
     "odoo": {
       "source": "dashboard-icons",
       "formats": [
@@ -4126,6 +4319,14 @@
         "webp"
       ]
     },
+    "openvpn": {
+      "source": "dashboard-icons",
+      "formats": [
+        "png",
+        "svg",
+        "webp"
+      ]
+    },
     "openwrt": {
       "source": "dashboard-icons",
       "formats": [
@@ -4204,7 +4405,9 @@
     "overseerr": {
       "source": "dashboard-icons",
       "formats": [
-        "svg"
+        "png",
+        "svg",
+        "webp"
       ]
     },
     "owncast": {
@@ -4290,6 +4493,14 @@
       "source": "kombify",
       "formats": [
         "png"
+      ]
+    },
+    "parseable": {
+      "source": "dashboard-icons",
+      "formats": [
+        "png",
+        "svg",
+        "webp"
       ]
     },
     "part-db": {
@@ -4562,6 +4773,42 @@
         "webp"
       ]
     },
+    "plex": {
+      "source": "dashboard-icons",
+      "formats": [
+        "png",
+        "svg",
+        "webp"
+      ],
+      "light": "plex",
+      "dark": "plex-light"
+    },
+    "plex-light": {
+      "source": "dashboard-icons",
+      "formats": [
+        "png",
+        "svg",
+        "webp"
+      ]
+    },
+    "pocket-id": {
+      "source": "dashboard-icons",
+      "formats": [
+        "png",
+        "svg",
+        "webp"
+      ],
+      "light": "pocket-id",
+      "dark": "pocket-id-light"
+    },
+    "pocket-id-light": {
+      "source": "dashboard-icons",
+      "formats": [
+        "png",
+        "svg",
+        "webp"
+      ]
+    },
     "pocketbase": {
       "source": "dashboard-icons",
       "formats": [
@@ -4573,6 +4820,24 @@
       "dark": "pocketbase"
     },
     "pocketbase-dark": {
+      "source": "dashboard-icons",
+      "formats": [
+        "png",
+        "svg",
+        "webp"
+      ]
+    },
+    "podfetch": {
+      "source": "dashboard-icons",
+      "formats": [
+        "png",
+        "svg",
+        "webp"
+      ],
+      "light": "podfetch-light",
+      "dark": "podfetch"
+    },
+    "podfetch-light": {
       "source": "dashboard-icons",
       "formats": [
         "png",
@@ -4725,6 +4990,14 @@
       ]
     },
     "projectsend": {
+      "source": "dashboard-icons",
+      "formats": [
+        "png",
+        "svg",
+        "webp"
+      ]
+    },
+    "prometheus": {
       "source": "dashboard-icons",
       "formats": [
         "png",
@@ -4992,6 +5265,14 @@
         "webp"
       ]
     },
+    "restreamer": {
+      "source": "dashboard-icons",
+      "formats": [
+        "png",
+        "svg",
+        "webp"
+      ]
+    },
     "ricoh": {
       "source": "dashboard-icons",
       "formats": [
@@ -5051,6 +5332,14 @@
       "source": "dashboard-icons",
       "formats": [
         "png",
+        "webp"
+      ]
+    },
+    "rundeck": {
+      "source": "dashboard-icons",
+      "formats": [
+        "png",
+        "svg",
         "webp"
       ]
     },
@@ -5277,13 +5566,6 @@
       ],
       "hex": "615EFF"
     },
-    "si:alist": {
-      "source": "simple-icons",
-      "formats": [
-        "svg"
-      ],
-      "hex": "70C6BE"
-    },
     "si:answer": {
       "source": "simple-icons",
       "formats": [
@@ -5312,33 +5594,12 @@
       ],
       "hex": "D33C43"
     },
-    "si:caldotcom": {
-      "source": "simple-icons",
-      "formats": [
-        "svg"
-      ],
-      "hex": "292929"
-    },
-    "si:cockpit": {
-      "source": "simple-icons",
-      "formats": [
-        "svg"
-      ],
-      "hex": "2A7AE2"
-    },
     "si:dify": {
       "source": "simple-icons",
       "formats": [
         "svg"
       ],
       "hex": "0033FF"
-    },
-    "si:discourse": {
-      "source": "simple-icons",
-      "formats": [
-        "svg"
-      ],
-      "hex": "000000"
     },
     "si:drizzle": {
       "source": "simple-icons",
@@ -5354,13 +5615,6 @@
       ],
       "hex": "0089FF"
     },
-    "si:excalidraw": {
-      "source": "simple-icons",
-      "formats": [
-        "svg"
-      ],
-      "hex": "6965DB"
-    },
     "si:falco": {
       "source": "simple-icons",
       "formats": [
@@ -5374,20 +5628,6 @@
         "svg"
       ],
       "hex": "F40552"
-    },
-    "si:ghostfolio": {
-      "source": "simple-icons",
-      "formats": [
-        "svg"
-      ],
-      "hex": "36CFCC"
-    },
-    "si:homeassistant": {
-      "source": "simple-icons",
-      "formats": [
-        "svg"
-      ],
-      "hex": "18BCF2"
     },
     "si:languagetool": {
       "source": "simple-icons",
@@ -5410,13 +5650,6 @@
       ],
       "hex": "000000"
     },
-    "si:mautic": {
-      "source": "simple-icons",
-      "formats": [
-        "svg"
-      ],
-      "hex": "4E5E9E"
-    },
     "si:neon": {
       "source": "simple-icons",
       "formats": [
@@ -5431,33 +5664,12 @@
       ],
       "hex": "000000"
     },
-    "si:octoprint": {
-      "source": "simple-icons",
-      "formats": [
-        "svg"
-      ],
-      "hex": "13C100"
-    },
-    "si:plex": {
-      "source": "simple-icons",
-      "formats": [
-        "svg"
-      ],
-      "hex": "EBAF00"
-    },
     "si:prefect": {
       "source": "simple-icons",
       "formats": [
         "svg"
       ],
       "hex": "070E10"
-    },
-    "si:prometheus": {
-      "source": "simple-icons",
-      "formats": [
-        "svg"
-      ],
-      "hex": "E6522C"
     },
     "si:shopware": {
       "source": "simple-icons",
@@ -5480,26 +5692,12 @@
       ],
       "hex": "000000"
     },
-    "si:victoriametrics": {
-      "source": "simple-icons",
-      "formats": [
-        "svg"
-      ],
-      "hex": "621773"
-    },
     "si:weblate": {
       "source": "simple-icons",
       "formats": [
         "svg"
       ],
       "hex": "2ECCAA"
-    },
-    "si:wordpress": {
-      "source": "simple-icons",
-      "formats": [
-        "svg"
-      ],
-      "hex": "21759B"
     },
     "signoz": {
       "source": "dashboard-icons",
@@ -5565,6 +5763,14 @@
       ]
     },
     "sogo": {
+      "source": "dashboard-icons",
+      "formats": [
+        "png",
+        "svg",
+        "webp"
+      ]
+    },
+    "sonarqube": {
       "source": "dashboard-icons",
       "formats": [
         "png",
@@ -5684,6 +5890,14 @@
         "webp"
       ]
     },
+    "step-ca": {
+      "source": "dashboard-icons",
+      "formats": [
+        "png",
+        "svg",
+        "webp"
+      ]
+    },
     "stirling-pdf": {
       "source": "dashboard-icons",
       "formats": [
@@ -5733,6 +5947,24 @@
       ]
     },
     "swarmpit": {
+      "source": "dashboard-icons",
+      "formats": [
+        "png",
+        "svg",
+        "webp"
+      ]
+    },
+    "synapse": {
+      "source": "dashboard-icons",
+      "formats": [
+        "png",
+        "svg",
+        "webp"
+      ],
+      "light": "synapse",
+      "dark": "synapse-light"
+    },
+    "synapse-light": {
       "source": "dashboard-icons",
       "formats": [
         "png",
@@ -5811,6 +6043,14 @@
       "source": "dashboard-icons",
       "formats": [
         "png",
+        "webp"
+      ]
+    },
+    "tautulli": {
+      "source": "dashboard-icons",
+      "formats": [
+        "png",
+        "svg",
         "webp"
       ]
     },
@@ -6148,6 +6388,14 @@
         "webp"
       ]
     },
+    "valkey": {
+      "source": "dashboard-icons",
+      "formats": [
+        "png",
+        "svg",
+        "webp"
+      ]
+    },
     "vault": {
       "source": "dashboard-icons",
       "formats": [
@@ -6211,6 +6459,24 @@
       ]
     },
     "versitygw": {
+      "source": "dashboard-icons",
+      "formats": [
+        "png",
+        "svg",
+        "webp"
+      ]
+    },
+    "victoriametrics": {
+      "source": "dashboard-icons",
+      "formats": [
+        "png",
+        "svg",
+        "webp"
+      ],
+      "light": "victoriametrics",
+      "dark": "victoriametrics-light"
+    },
+    "victoriametrics-light": {
       "source": "dashboard-icons",
       "formats": [
         "png",
@@ -6428,6 +6694,14 @@
         "webp"
       ]
     },
+    "wordpress": {
+      "source": "dashboard-icons",
+      "formats": [
+        "png",
+        "svg",
+        "webp"
+      ]
+    },
     "writefreely": {
       "source": "dashboard-icons",
       "formats": [
@@ -6504,6 +6778,14 @@
       ]
     },
     "yuvomi": {
+      "source": "dashboard-icons",
+      "formats": [
+        "png",
+        "svg",
+        "webp"
+      ]
+    },
+    "zabbix": {
       "source": "dashboard-icons",
       "formats": [
         "png",

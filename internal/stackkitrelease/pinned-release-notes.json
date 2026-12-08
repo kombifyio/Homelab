@@ -1,8 +1,24 @@
 {
   "schemaVersion": "stackkits.release-notes/v1",
-  "version": "v0.63.12",
+  "version": "v0.63.14",
   "changelogUrl": "https://stackkit.cc/changelog",
   "releases": [
+    {
+      "version": "v0.63.14",
+      "date": "2026-12-08",
+      "entries": []
+    },
+    {
+      "version": "v0.63.13",
+      "date": "2026-12-08",
+      "entries": [
+        {
+          "kind": "fixed",
+          "scope": "os-compat",
+          "text": "reserve v0.63.11/v0.63.10 release pair for PB-4b window"
+        }
+      ]
+    },
     {
       "version": "v0.63.12",
       "date": "2026-12-08",
@@ -1120,120 +1136,8 @@
           "text": "setup,os-compat: admit manual policy in Clean Rollout Tier-2 discovery and fix real-VM KVM tier1/tier2 checks"
         }
       ]
-    },
-    {
-      "version": "v0.61.14",
-      "date": "2026-11-28",
-      "entries": [
-        {
-          "kind": "added",
-          "scope": "",
-          "text": "apply,retry-appsetup: emit stackkit.lifecycle-tiers/v1 and command-result/v1 for ADR-0055 KVM verification"
-        },
-        {
-          "kind": "added",
-          "scope": "",
-          "text": "coolify,auth: add Coolify 4.7.5+ isolation, zero-custody cookie-scrubber sidecar and scoped Agent facade"
-        },
-        {
-          "kind": "added",
-          "scope": "diagnose",
-          "text": "implement ADR-0051 redacted snapshot, playbooks, open-default repair and watchdog"
-        },
-        {
-          "kind": "added",
-          "scope": "installer",
-          "text": "add Go stackkit install, 69-line binary fetcher and SHA-256 digest-bound release gate"
-        },
-        {
-          "kind": "added",
-          "scope": "lifecycle",
-          "text": "add Clean/Bootstrapped two-tier rollout, retry-appsetup and 3-zone address contract"
-        },
-        {
-          "kind": "added",
-          "scope": "opentofu",
-          "text": "add live drift pair, unified node lease, --no-recreate adoption and sequential multi-root"
-        },
-        {
-          "kind": "added",
-          "scope": "os-compat",
-          "text": "Blueprint v5.1 real-VM rack-kvm scenarios & VM220 smoke harness (Phases 1E/2D/3D)"
-        },
-        {
-          "kind": "added",
-          "scope": "stackkits",
-          "text": "generalize First-Class in-place adoption profiles to Home Assistant, Vaultwarden, and Cloudreve"
-        },
-        {
-          "kind": "fixed",
-          "scope": "guards",
-          "text": "sign Guard G survival receipt headers and wire restore-drill joiner"
-        },
-        {
-          "kind": "fixed",
-          "scope": "guards",
-          "text": "wire Guard C image-trust CLI, tighten Komodo/Coolify servicecontrol and Guard F probe order"
-        },
-        {
-          "kind": "fixed",
-          "scope": "",
-          "text": "stackkits,homelab: resolve P0 and P1 tech-debt audit findings across transfer relay, Compose adoption, and enrichment"
-        },
-        {
-          "kind": "fixed",
-          "scope": "",
-          "text": "stackkits,homelab: resolve pre-existing init panic, company-secrets test sorting, and application-facts parity"
-        },
-        {
-          "kind": "fixed",
-          "scope": "stackkits",
-          "text": "isolate Guard J vantages, stop Guard H denial journal lock, enforce Dokploy plan-binding, sync STATUS"
-        }
-      ]
-    },
-    {
-      "version": "v0.61.13",
-      "date": "2026-11-27",
-      "entries": [
-        {
-          "kind": "added",
-          "scope": "guard",
-          "text": "add Guard C producer Sigstore image admission and unhealthy rollback"
-        },
-        {
-          "kind": "added",
-          "scope": "guard",
-          "text": "run bounded cached recovery offline"
-        },
-        {
-          "kind": "added",
-          "scope": "",
-          "text": "stackkits,homelab: NAT-capable age-encrypted HTTPS ciphertext relay transport for native app transfers"
-        },
-        {
-          "kind": "added",
-          "scope": "stackkits",
-          "text": "pragmatic Home Assistant in-place adoption (host net, USB devices, TZ env, HACS, official image drift)"
-        },
-        {
-          "kind": "added",
-          "scope": "stackkits",
-          "text": "support single-service and multi-service Docker Compose project adoption in stackkit app own"
-        },
-        {
-          "kind": "fixed",
-          "scope": "offlinerecovery",
-          "text": "admit local ownerRef format and valid offline authority age"
-        },
-        {
-          "kind": "fixed",
-          "scope": "owner",
-          "text": "return typed not-bound status before Apply in owner status ( / 42)"
-        }
-      ]
     }
   ],
   "edition": "public",
-  "releaseIndexSha256": "ae234538402bc74debcef699c0d9de1d597e5cc671f63bb13501930036d3697c"
+  "releaseIndexSha256": "e40ef3fda78cac559708bf644e1fe65ecba75d0e3cd4c36bb3b8552423f7c5b3"
 }
