@@ -2,6 +2,8 @@ package main
 
 import (
 	"context"
+	"encoding/base64"
+	"encoding/json"
 	"errors"
 	"net/http"
 	"net/http/httptest"
@@ -9,7 +11,13 @@ import (
 	"sync/atomic"
 	"testing"
 
+	"github.com/kombifyio/homelab/internal/gocommon/authflow"
+	"github.com/kombifyio/homelab/internal/gocommon/authsession"
 	"github.com/kombifyio/homelab/internal/gocommon/oidcclient"
+	"github.com/kombifyio/homelab/pkg/auth/sessionpolicy"
+	"github.com/kombifyio/homelab/pkg/controlplane"
+	"github.com/kombifyio/homelab/pkg/middleware"
+	"github.com/kombifyio/homelab/pkg/trustedproxy"
 )
 
 func TestSchemaExpandAuthorityRejectsMalformedRequest(t *testing.T) {
@@ -156,4 +164,253 @@ type rotatingOIDCRoundTripFunc func(*http.Request) (*http.Response, error)
 
 func (function rotatingOIDCRoundTripFunc) RoundTrip(request *http.Request) (*http.Response, error) {
 	return function(request)
+}
+
+func TestDeviceSignInExchangeRefusalClassificationAndRotatedRevoke(t *testing.T) {
+	assertion := deviceAssertion{
+		Assertion:        "hdr." + base64.RawURLEncoding.EncodeToString([]byte(`{"sub":"auth0|owner-1"}`)) + ".sig",
+		SubjectTokenType: "urn:kombify:params:oauth:token-type:device-assertion",
+		DeviceID:         "dvr_01ARZ3NDEKTSV4RRFFQ69G5FAV",
+		ClientID:         "cloud-client",
+	}
+	if got := assertion.subject(); got != "auth0|owner-1" {
+		t.Fatalf("assertion.subject() = %q, want auth0|owner-1", got)
+	}
+	if got := (deviceAssertion{Assertion: "not-a-jwt"}).subject(); got != "" {
+		t.Fatalf("malformed assertion subject = %q, want empty", got)
+	}
+
+	cases := []struct {
+		name          string
+		status        int
+		body          string
+		wantStatus    int
+		wantError     string
+		wantClass     string
+		wantRetryable bool
+		wantAsk       bool
+	}{
+		{
+			name:          "5xx with access_denied stays transient",
+			status:        http.StatusBadGateway,
+			body:          `{"error":"access_denied","error_description":"upstream timeout"}`,
+			wantStatus:    http.StatusServiceUnavailable,
+			wantError:     "device_sign_in_unavailable",
+			wantClass:     "transient",
+			wantRetryable: true,
+		},
+		{
+			name:          "408 request timeout stays transient",
+			status:        http.StatusRequestTimeout,
+			body:          `{"error":"request_timeout"}`,
+			wantStatus:    http.StatusServiceUnavailable,
+			wantError:     "device_sign_in_unavailable",
+			wantClass:     "transient",
+			wantRetryable: true,
+		},
+		{
+			name:          "429 stays transient",
+			status:        http.StatusTooManyRequests,
+			body:          `{"error":"access_denied"}`,
+			wantStatus:    http.StatusServiceUnavailable,
+			wantError:     "device_sign_in_unavailable",
+			wantClass:     "transient",
+			wantRetryable: true,
+		},
+		{
+			name:          "missing client grant is 403 configuration not definite",
+			status:        http.StatusForbidden,
+			body:          `{"error":"access_denied","error_description":"Client is not authorized to access https://api.kombify.io. You need to create a client-grant associated to this API."}`,
+			wantStatus:    http.StatusForbidden,
+			wantError:     "device_exchange_refused",
+			wantClass:     "configuration",
+			wantRetryable: false,
+		},
+		{
+			name:          "blocked account access_denied is 403 definite ask",
+			status:        http.StatusForbidden,
+			body:          `{"error":"access_denied","error_description":"user is blocked"}`,
+			wantStatus:    http.StatusForbidden,
+			wantError:     "access_denied",
+			wantClass:     "definite",
+			wantRetryable: false,
+			wantAsk:       true,
+		},
+		{
+			name:          "unauthorized_client is 403 configuration not 502",
+			status:        http.StatusForbidden,
+			body:          `{"error":"unauthorized_client"}`,
+			wantStatus:    http.StatusForbidden,
+			wantError:     "device_exchange_refused",
+			wantClass:     "configuration",
+			wantRetryable: false,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				w.Header().Set("Content-Type", "application/json")
+				w.WriteHeader(tc.status)
+				_, _ = w.Write([]byte(tc.body))
+			}))
+			defer srv.Close()
+			h := &deviceSignIn{
+				http:     srv.Client(),
+				provider: newRotatingOIDCTestProvider(t, srv.URL, "current-secret"),
+			}
+			_, _, refusal := h.exchange(context.Background(), assertion)
+			if refusal == nil {
+				t.Fatal("expected refusal, got nil")
+			}
+			if refusal.status != tc.wantStatus || refusal.body.Error != tc.wantError ||
+				refusal.body.Class != tc.wantClass || refusal.body.Retryable != tc.wantRetryable ||
+				refusal.body.Ask != tc.wantAsk {
+				t.Fatalf("refusal = %+v, want status=%d error=%q class=%q retryable=%v ask=%v",
+					refusal, tc.wantStatus, tc.wantError, tc.wantClass, tc.wantRetryable, tc.wantAsk)
+			}
+		})
+	}
+
+	t.Run("rotated nextSecret is returned and used to revoke refresh token", func(t *testing.T) {
+		var tokenCalls int
+		var revokedSecret, revokedToken string
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Path == "/oauth/revoke" {
+				_ = r.ParseForm()
+				revokedSecret = r.FormValue("client_secret")
+				revokedToken = r.FormValue("token")
+				w.WriteHeader(http.StatusOK)
+				return
+			}
+			tokenCalls++
+			_, secret, _ := r.BasicAuth()
+			w.Header().Set("Content-Type", "application/json")
+			if secret == "current-secret" {
+				w.WriteHeader(http.StatusUnauthorized)
+				_, _ = w.Write([]byte(`{"error":"invalid_client"}`))
+				return
+			}
+			_, _ = w.Write([]byte(`{"id_token":"id-tok","refresh_token":"rt-rotated"}`))
+		}))
+		defer srv.Close()
+		h := &deviceSignIn{
+			http:       srv.Client(),
+			provider:   newRotatingOIDCTestProvider(t, srv.URL, "current-secret"),
+			nextSecret: "next-secret",
+		}
+		tokens, usedSecret, refusal := h.exchange(context.Background(), assertion)
+		if refusal != nil {
+			t.Fatalf("unexpected refusal: %+v", refusal)
+		}
+		if tokenCalls != 2 || usedSecret != "next-secret" || tokens.RefreshToken != "rt-rotated" {
+			t.Fatalf("calls=%d usedSecret=%q tokens=%+v", tokenCalls, usedSecret, tokens)
+		}
+		h.revoke(tokens.RefreshToken, usedSecret)
+		if revokedSecret != "next-secret" || revokedToken != "rt-rotated" {
+			t.Fatalf("revoke sent secret=%q token=%q, want next-secret / rt-rotated", revokedSecret, revokedToken)
+		}
+	})
+}
+
+func TestDeviceSignInMembershipErrorsDPoPAndRateLimit(t *testing.T) {
+	t.Run("transient DB error returns error instead of definite membership refusal", func(t *testing.T) {
+		h := &deviceSignIn{
+			memberships: &contextErrAuthStore{err: errors.New("postgres connection reset")},
+		}
+		active, err := h.activeMembership(context.Background(), authsession.Claims{
+			Subject:  "auth0|owner-1",
+			TenantID: "tenant-1",
+		})
+		if active || err == nil {
+			t.Fatalf("active=%v err=%v, want false and non-nil error", active, err)
+		}
+
+		notFound := &deviceSignIn{
+			memberships: &contextErrAuthStore{err: controlplane.ErrNotFound},
+		}
+		active, err = notFound.activeMembership(context.Background(), authsession.Claims{
+			Subject:  "auth0|owner-1",
+			TenantID: "tenant-1",
+		})
+		if active || err != nil {
+			t.Fatalf("not-found active=%v err=%v, want false and nil error", active, err)
+		}
+	})
+
+	t.Run("duplicate DPoP headers are rejected with 400", func(t *testing.T) {
+		h := &deviceSignIn{origin: "https://homelab.kombify.io"}
+		req := httptest.NewRequest(http.MethodPost, deviceSignInPath, strings.NewReader(`{"device_id":"dvr_01ARZ3NDEKTSV4RRFFQ69G5FAV"}`))
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Add("DPoP", "proof-one")
+		req.Header.Add("DPoP", "proof-two")
+		rec := httptest.NewRecorder()
+		h.serve(rec, req)
+		if rec.Code != http.StatusBadRequest {
+			t.Fatalf("status=%d, want 400", rec.Code)
+		}
+	})
+
+	t.Run("per-IP device sign-in limiter answers 429 transient refusal and ignores spoofed X-Forwarded-For", func(t *testing.T) {
+		proxies := trustedproxy.Parse("")
+		limiter := middleware.NewRateLimiter(0.01, 1)
+		handler := limitDeviceSignInByIP(limiter, proxies, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			w.WriteHeader(http.StatusOK)
+		}))
+		// Behind a trusted proxy hop (10.0.0.1), rotating spoofed leftmost X-Forwarded-For
+		// or X-Real-IP headers must still key on the real client (198.51.100.10).
+		for i, spoof := range []string{"203.0.113.1", "203.0.113.2"} {
+			req := httptest.NewRequest(http.MethodPost, deviceSignInPath, nil)
+			req.RemoteAddr = "10.0.0.1:443"
+			req.Header.Set("X-Forwarded-For", spoof+", 198.51.100.10")
+			req.Header.Set("X-Real-IP", spoof)
+			rec := httptest.NewRecorder()
+			handler.ServeHTTP(rec, req)
+			if i == 0 && rec.Code != http.StatusOK {
+				t.Fatalf("first request status=%d, want 200", rec.Code)
+			}
+			if i == 1 {
+				if rec.Code != http.StatusTooManyRequests || rec.Header().Get("Retry-After") == "" {
+					t.Fatalf("second request status=%d retry-after=%q, want 429 + Retry-After", rec.Code, rec.Header().Get("Retry-After"))
+				}
+				var body deviceRefusal
+				if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil || body.Error != "device_rate_limited" || body.Class != "transient" || !body.Retryable {
+					t.Fatalf("body=%s parsed=%+v", rec.Body.String(), body)
+				}
+			}
+		}
+
+		// IPv6 addresses in the same /64 share one rate-limit bucket.
+		reqA := httptest.NewRequest(http.MethodPost, deviceSignInPath, nil)
+		reqA.RemoteAddr = "[2001:db8:abcd:1::1]:1234"
+		reqB := httptest.NewRequest(http.MethodPost, deviceSignInPath, nil)
+		reqB.RemoteAddr = "[2001:db8:abcd:1::99]:5678"
+		if gotA, gotB := deviceSignInRateLimitKey(proxies, reqA), deviceSignInRateLimitKey(proxies, reqB); gotA != "2001:db8:abcd:1::/64" || gotA != gotB {
+			t.Fatalf("ipv6 keys = %q / %q, want matching 2001:db8:abcd:1::/64", gotA, gotB)
+		}
+	})
+
+	t.Run("newDeviceSignInHandler rejects non-canonical Auth0 issuer", func(t *testing.T) {
+		sessions, err := authsession.NewManager(authsession.Config{
+			Secret:   []byte("test-session-secret-0123456789abcdef"),
+			Issuer:   "homelab-test",
+			Audience: "homelab-test",
+		})
+		if err != nil {
+			t.Fatalf("authsession.NewManager: %v", err)
+		}
+		boot := &v2Boot{
+			saasMode:        true,
+			session:         sessions,
+			browserSessions: &sessionpolicy.Browser{},
+			authStore:       &stubAuthStore{},
+		}
+		var resolve authflow.TenantResolver = func(context.Context, *oidcclient.Claims, string, string) (string, error) {
+			return "tenant-1", nil
+		}
+		foreign := newRotatingOIDCTestProvider(t, "https://other-tenant.example", "secret")
+		if got := newDeviceSignInHandler(boot, foreign, resolve, nil, "https://homelab.kombify.io", true); got != nil {
+			t.Fatal("expected nil handler for non-canonical issuer")
+		}
+	})
 }

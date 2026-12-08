@@ -11,8 +11,9 @@ not build or copy product binaries itself. It creates:
   kombify-Homelab-x64.msi
   kombify-Homelab-Setup.exe
 
-The outputs are deliberately unsigned. Signing is a separate release concern
-and must never prevent an alpha/public OSS package from being produced.
+This script does not sign. Private Delivery signs the staged first-party
+executables before it runs, then signs the MSI and Burn setup. Local
+packaging and the public self-host export stay unsigned.
 ##>
 
 param(
@@ -216,4 +217,4 @@ foreach ($artifact in @($msiPath, $bundlePath)) {
     Write-Host ("  {0} ({1:N0} bytes)" -f $item.FullName, $item.Length)
 }
 
-Write-Host "WiX installer build completed (unsigned)."
+Write-Host "WiX installer build completed."

@@ -43,10 +43,6 @@ type InventoryRouteConfig struct {
 	Policy        InventoryPolicy
 	Now           func() time.Time
 	Version       string
-	// ServiceAuthSecret enables the private Cloud servicecall summary route;
-	// empty keeps that route fail-closed (503).
-	ServiceAuthSecret string
-	ServiceAuthNext   string
 	// Stored authorization resolved only after verifying the Cloud OBO signature.
 	// RuntimeSummaryContext authorizes the signed Cloud principal and returns
 	// the tenant whose inventory it may read (the signed one, or for the
@@ -83,8 +79,6 @@ type InventoryRouteConfig struct {
 type inventoryHandlers struct {
 	app                   *inventoryApplication
 	version               string
-	serviceAuthSecret     string
-	serviceAuthNext       string
 	runtimeSummaryContext func(context.Context, string, string) (context.Context, string, error)
 	managedServersHeld    ManagedServersHeldFunc
 	createProtection      func(context.Context, string, string, string) (providercontrol.CreateProtection, error)
@@ -208,8 +202,6 @@ func RegisterInventoryRoutes(r *httpx.Router, cfg InventoryRouteConfig) WikiRepo
 			ports: cfg.PortInventory, policy: cfg.Policy, now: cfg.Now,
 		},
 		version:               cfg.Version,
-		serviceAuthSecret:     strings.TrimSpace(cfg.ServiceAuthSecret),
-		serviceAuthNext:       strings.TrimSpace(cfg.ServiceAuthNext),
 		runtimeSummaryContext: cfg.RuntimeSummaryContext,
 		managedServersHeld:    cfg.ManagedServersHeld,
 		createProtection:      cfg.CreateProtection,

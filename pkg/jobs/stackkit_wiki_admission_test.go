@@ -364,3 +364,41 @@ func TestAddressNodeStackKitReleaseRefusesPreCutoverNodeCLI(t *testing.T) {
 		t.Fatalf("unreadable installed version: got %v", err)
 	}
 }
+
+// Homelab derives the brand wordmark for its pinned release; a command
+// re-pointed at the node's installed CLI from before the wordmark carries the
+// projection without it, and one that stays on the pin keeps it.
+func TestAddressNodeStackKitReleaseFitsBrandWordmarkToAddressedCLI(t *testing.T) {
+	pin := func(version string) *agentpb.StackKitReleasePin {
+		return &agentpb.StackKitReleasePin{Version: version, PlatformOs: "linux", PlatformArch: "amd64"}
+	}
+	t.Cleanup(func() { SetNodeStackKitReleaseReader(nil) })
+	candidate := []byte(`{"brandProjection":{"source":"stack_identity.v2","displayName":"Den","mark":{"kind":"monogram","letters":"D"},"wordmark":{"face":"inter","case":"upper"}}}`)
+	wordmark := func(command *agentpb.StackKitCommand) bool {
+		t.Helper()
+		var spec struct {
+			BrandProjection map[string]json.RawMessage `json:"brandProjection"`
+		}
+		if err := json.Unmarshal(command.CandidateSpecJson, &spec); err != nil || spec.BrandProjection["mark"] == nil {
+			t.Fatalf("candidate = %s, %v", command.CandidateSpecJson, err)
+		}
+		_, ok := spec.BrandProjection["wordmark"]
+		return ok
+	}
+
+	SetNodeStackKitReleaseReader(func(context.Context, string, string) (NodeStackKitRelease, error) {
+		return NodeStackKitRelease{Installed: pin("v0.63.9"), UpdateAvailable: "v0.64.0"}, nil
+	})
+	command := &agentpb.StackKitCommand{Release: pin("v0.64.0"), CandidateSpecJson: candidate}
+	if err := AddressNodeStackKitRelease(t.Context(), "tenant", "agent", command); err != nil || command.Release.Version != "v0.63.9" || wordmark(command) {
+		t.Fatalf("re-pointed at v0.63.9: err=%v pin=%s candidate=%s", err, command.Release.Version, command.CandidateSpecJson)
+	}
+
+	SetNodeStackKitReleaseReader(func(context.Context, string, string) (NodeStackKitRelease, error) {
+		return NodeStackKitRelease{Installed: pin("v0.64.0"), UpdateAvailable: ""}, nil
+	})
+	command = &agentpb.StackKitCommand{Release: pin("v0.64.0"), CandidateSpecJson: candidate}
+	if err := AddressNodeStackKitRelease(t.Context(), "tenant", "agent", command); err != nil || string(command.CandidateSpecJson) != string(candidate) {
+		t.Fatalf("on the wordmark release the candidate must keep its bytes: err=%v candidate=%s", err, command.CandidateSpecJson)
+	}
+}

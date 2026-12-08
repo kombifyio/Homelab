@@ -9,10 +9,12 @@ import { DEFAULT_TASKS, RUNTIME_TASKS } from "#lib/wizard/task-status.js";
 
 export const ERROR_AI_HANDOVER_SCHEMA = "kombify.error-handover.v1";
 export const AI_HANDOVER_SCHEMA = "kombify.ai-handover.v1";
+export const AI_HANDOVER_SCHEMA_V2 = "kombify.ai-handover.v2";
+export const HOMELAB_FACTORY_HARNESS_ID = "ril-ops";
 export const SUPPORT_AGENT_ID = "kombify-support";
 
 export type ErrorAiSource = "kombify-homelab";
-export type ErrorAiPanelMode = "assistant" | "support" | "ril";
+export type ErrorAiPanelMode = "assistant" | "support" | "ril" | "server";
 
 export interface ErrorAiHandoverContext {
   schema: typeof ERROR_AI_HANDOVER_SCHEMA;

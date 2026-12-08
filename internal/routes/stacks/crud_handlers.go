@@ -739,6 +739,7 @@ func (h crudRouteHandlers) deployStack(e *httpx.Event) error {
 				"reason_code": "idempotency_key_invalid", "retryable": false,
 			})
 	}
+	isIdempotencyReplay := false
 	if idempotencyKey == "" {
 		if activeErr := rejectActiveStoreStack(e, stack); activeErr != nil {
 			return activeErr
@@ -763,6 +764,8 @@ func (h crudRouteHandlers) deployStack(e *httpx.Event) error {
 				"Deploy retry state is temporarily unavailable", map[string]any{
 					"reason_code": "deploy_idempotency_unavailable", "retryable": true,
 				})
+		} else {
+			isIdempotencyReplay = true
 		}
 	}
 	// A rollout saves recovery material and StackKit outputs in the owner's
@@ -772,6 +775,13 @@ func (h crudRouteHandlers) deployStack(e *httpx.Event) error {
 	}
 	if h.orch == nil {
 		return deployOrchestratorUnavailable(e, stackID)
+	}
+	if !isIdempotencyReplay {
+		var migrateErr error
+		stack, migrateErr = h.ensureStoredStackSpecBootstrapLevel(e.Request.Context(), stack)
+		if migrateErr != nil {
+			return httpx.Reject(e, http.StatusServiceUnavailable, ksapi.ErrCodeUnavailable, "Stored StackSpec migration failed", map[string]any{"cause": migrateErr.Error()})
+		}
 	}
 
 	// The create-time owner-spec bootstrap token (15 min TTL) is long expired by

@@ -63,11 +63,16 @@ type applicationID struct {
 
 // P256JWKThumbprint returns the RFC 7638 SHA-256 thumbprint of a P-256 key.
 func P256JWKThumbprint(key *ecdsa.PublicKey) (string, error) {
-	if key == nil || key.Curve != elliptic.P256() || key.X == nil || key.Y == nil || !key.Curve.IsOnCurve(key.X, key.Y) {
+	//lint:ignore SA1019 (*ecdsa.PublicKey).Bytes panics on nil X/Y coordinates in Go 1.27
+	if key == nil || key.Curve != elliptic.P256() || key.X == nil || key.Y == nil {
 		return "", ErrX509Attestation
 	}
-	x := base64.RawURLEncoding.EncodeToString(key.X.FillBytes(make([]byte, 32)))
-	y := base64.RawURLEncoding.EncodeToString(key.Y.FillBytes(make([]byte, 32)))
+	raw, err := key.Bytes()
+	if err != nil || len(raw) != 65 || raw[0] != 0x04 {
+		return "", ErrX509Attestation
+	}
+	x := base64.RawURLEncoding.EncodeToString(raw[1:33])
+	y := base64.RawURLEncoding.EncodeToString(raw[33:65])
 	canonical := fmt.Sprintf(`{"crv":"P-256","kty":"EC","x":"%s","y":"%s"}`, x, y)
 	digest := sha256.Sum256([]byte(canonical))
 	return base64.RawURLEncoding.EncodeToString(digest[:]), nil

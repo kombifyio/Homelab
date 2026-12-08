@@ -9,6 +9,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/prometheus/common/model"
 	"github.com/prometheus/prometheus/model/labels"
 	"github.com/prometheus/prometheus/promql"
 )
@@ -563,7 +564,7 @@ func mergeSampleLabels(ruleLabels map[string]string, metric labels.Labels) map[s
 		merged[key] = value
 	}
 	metric.Range(func(label labels.Label) {
-		if label.Name == labels.MetricName {
+		if label.Name == model.MetricNameLabel {
 			return
 		}
 		if _, exists := merged[label.Name]; !exists {

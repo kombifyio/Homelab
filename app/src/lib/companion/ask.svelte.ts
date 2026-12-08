@@ -11,7 +11,11 @@
 
 /** What a screen needs of a Companion: `CompanionController` of the embed SDK, or the local one. */
 export interface CompanionAsker {
-  submit(input: { prompt: string; freshSession?: boolean }): void;
+  submit(input: {
+    prompt: string;
+    freshSession?: boolean;
+    harnessId?: string;
+  }): void;
   /** Expands the panel; the conversation stays. */
   open?(): void;
   /** Minimises the panel; the conversation stays. */
@@ -64,10 +68,14 @@ export const companion = {
     }
     return false;
   },
-  /** Opens the panel and sends `prompt` as the user's message in a new conversation. */
-  ask(prompt: string): boolean {
+  /** Opens the panel on Homelab Factory (`ril-ops`, panel falls back to Companion) and sends `prompt` in a new conversation. */
+  ask(prompt: string, options?: { harnessId?: string }): boolean {
     if (!active || !prompt.trim()) return false;
-    active.submit({ prompt, freshSession: true });
+    active.submit({
+      prompt,
+      freshSession: true,
+      harnessId: options?.harnessId ?? "ril-ops",
+    });
     return true;
   },
 };

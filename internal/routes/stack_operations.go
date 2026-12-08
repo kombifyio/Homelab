@@ -1345,32 +1345,6 @@ func (r *stackOperationReads) jobs(ctx context.Context, h stackOperationsRouteHa
 	return jobs
 }
 
-// stackJobsAndFailureFromStore reads the stack's recent jobs once and derives
-// both projections callers need from that single snapshot.
-func (h stackOperationsRouteHandlers) stackJobsAndFailureFromStore(
-	ctx context.Context, tenantID, stackID string,
-) ([]monitorCockpitJob, *stackLatestFailure) {
-	if h.jobStore == nil {
-		return []monitorCockpitJob{}, nil
-	}
-	jobs, err := h.jobStore.ListJobsByStack(ctx, tenantID, stackID, 20)
-	if err != nil {
-		return []monitorCockpitJob{}, nil
-	}
-	return stackJobsAndFailureFromJobs(jobs)
-}
-
-func (h stackOperationsRouteHandlers) latestStackFailureFromStore(ctx context.Context, tenantID, stackID string) *stackLatestFailure {
-	if h.jobStore == nil {
-		return nil
-	}
-	jobs, err := h.jobStore.ListJobsByStack(ctx, tenantID, stackID, 20)
-	if err != nil {
-		return nil
-	}
-	return latestStackFailureFromJobs(jobs)
-}
-
 func latestStackFailureFromJobs(jobs []controlplane.Job) *stackLatestFailure {
 	// ListJobsByStack is newest-first. "Latest failure" is tied to the current
 	// attempt PER OPERATION: a newer attempt at the SAME operation supersedes
@@ -1506,19 +1480,6 @@ func failureOnServer(failure *stackLatestFailure, server stackOperationServer) *
 	resolved.ServerID = firstNonEmptyString(strings.TrimSpace(server.ServerID), strings.TrimSpace(server.ID))
 	resolved.AgentID = firstNonEmptyString(strings.TrimSpace(server.AgentID), resolved.AgentID)
 	return &resolved
-}
-
-func (h stackOperationsRouteHandlers) latestStackRuntimeLifecycleFromStore(ctx context.Context, tenantID, stackID string) (*monitorCockpitJob, *stackRuntimeLifecycle) {
-	if h.jobStore == nil {
-		return nil, nil
-	}
-	jobs, err := h.jobStore.ListJobsByStack(ctx, tenantID, stackID, 20)
-	if err != nil || len(jobs) == 0 {
-		return nil, nil
-	}
-	job := jobs[0]
-	current := monitorCockpitJobFromStore(job)
-	return &current, stackRuntimeLifecycleFromResult(job.Result)
 }
 
 func monitorCockpitJobFromStore(job controlplane.Job) monitorCockpitJob {
@@ -1764,20 +1725,12 @@ func appendUniqueString(values []string, value string) []string {
 	return append(values, value)
 }
 
-func (h stackOperationsRouteHandlers) operationServersFromStore(ctx context.Context, ownerID, tenantID, stackID string) ([]stackOperationServer, []stackCustodyLease, error) {
-	return h.operationServersFromStoreWithReads(ctx, ownerID, tenantID, stackID, nil)
-}
-
 func (h stackOperationsRouteHandlers) operationServersFromStoreWithReads(ctx context.Context, ownerID, tenantID, stackID string, reads *stackOperationReads) ([]stackOperationServer, []stackCustodyLease, error) {
 	inventory, err := h.operationServerInventoryFromStoreWithReads(ctx, ownerID, tenantID, stackID, reads)
 	if err != nil {
 		return nil, nil, err
 	}
 	return inventory.Servers, inventory.CustodyLeases, nil
-}
-
-func (h stackOperationsRouteHandlers) operationServerInventoryFromStore(ctx context.Context, ownerID, tenantID, stackID string) (operationServerInventory, error) {
-	return h.operationServerInventoryFromStoreWithReads(ctx, ownerID, tenantID, stackID, nil)
 }
 
 func (h stackOperationsRouteHandlers) operationServerInventoryFromStoreWithReads(ctx context.Context, ownerID, tenantID, stackID string, reads *stackOperationReads) (operationServerInventory, error) {

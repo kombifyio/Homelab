@@ -62,14 +62,27 @@ type publicJWK struct {
 	Y   string `json:"y"`
 }
 
+func p256Coords(key *ecdsa.PublicKey) ([]byte, []byte, bool) {
+	//lint:ignore SA1019 (*ecdsa.PublicKey).Bytes panics on nil X/Y coordinates in Go 1.27
+	if key == nil || key.Curve != elliptic.P256() || key.X == nil || key.Y == nil {
+		return nil, nil, false
+	}
+	raw, err := key.Bytes()
+	if err != nil || len(raw) != 65 || raw[0] != 0x04 {
+		return nil, nil, false
+	}
+	return raw[1:33], raw[33:65], true
+}
 func validP256(key *ecdsa.PublicKey) bool {
-	return key != nil && key.Curve == elliptic.P256() && key.X != nil && key.Y != nil && key.Curve.IsOnCurve(key.X, key.Y)
+	_, _, ok := p256Coords(key)
+	return ok
 }
 func PublicJWK(key *ecdsa.PublicKey) (string, error) {
-	if !validP256(key) {
+	x, y, ok := p256Coords(key)
+	if !ok {
 		return "", ErrJWS
 	}
-	b, err := json.Marshal(publicJWK{"EC", "P-256", base64.RawURLEncoding.EncodeToString(key.X.FillBytes(make([]byte, 32))), base64.RawURLEncoding.EncodeToString(key.Y.FillBytes(make([]byte, 32)))})
+	b, err := json.Marshal(publicJWK{"EC", "P-256", base64.RawURLEncoding.EncodeToString(x), base64.RawURLEncoding.EncodeToString(y)})
 	return string(b), err
 }
 func ParsePublicJWK(raw string) (*ecdsa.PublicKey, error) {
@@ -82,8 +95,12 @@ func ParsePublicJWK(raw string) (*ecdsa.PublicKey, error) {
 	if ex != nil || ey != nil || len(x) != 32 || len(y) != 32 {
 		return nil, ErrJWS
 	}
-	key := &ecdsa.PublicKey{Curve: elliptic.P256(), X: new(big.Int).SetBytes(x), Y: new(big.Int).SetBytes(y)}
-	if !validP256(key) {
+	uncompressed := make([]byte, 65)
+	uncompressed[0] = 0x04
+	copy(uncompressed[1:33], x)
+	copy(uncompressed[33:65], y)
+	key, err := ecdsa.ParseUncompressedPublicKey(elliptic.P256(), uncompressed)
+	if err != nil {
 		return nil, ErrJWS
 	}
 	return key, nil

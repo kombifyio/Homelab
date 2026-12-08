@@ -33,15 +33,13 @@ type ownerFactsSnapshot struct {
 // verified before the conditional response is considered, so a guessed ETag
 // never becomes an authentication oracle.
 func (h onboardingHandlers) getOwnerFacts(e *httpx.Event) error {
-	if !serviceauth.CanVerify(h.serviceAuthSecret) {
+	if !serviceauth.CanVerifyEd25519() {
 		return writeOwnerFactsDenial(e, http.StatusServiceUnavailable, ownerFactsUnavailable, true,
 			"Retry after Homelab Runtime service authentication is configured.")
 	}
 
-	authCfg, err := serviceauth.Apply(servicecall.Config{
+	authCfg, err := serviceauth.ApplyInboundEd25519(servicecall.Config{
 		ServiceName:    ownerFactsAuthority,
-		Secret:         h.serviceAuthSecret,
-		SecretNext:     h.serviceAuthNext,
 		AllowedCallers: []string{ownerFactsCallerCloud},
 		Enabled:        true,
 	})

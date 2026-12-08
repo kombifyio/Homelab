@@ -812,7 +812,12 @@ func bootCanonicalV2(ctx context.Context, cfg *config.Config, log *logger.Logger
 		if origin == "" && cfg.Edition != config.EditionPreview && !config.SecondaryChannel() {
 			origin = "https://kombify.io"
 		}
-		boot.failureTelemetry = failureknowledge.NewTelemetry(origin, strings.TrimSpace(os.Getenv("SERVICE_AUTH_SECRET")))
+		telemetry, terr := failureknowledge.NewTelemetry(origin)
+		if terr != nil {
+			log.Warn("failure_telemetry_disabled", "reason", failureTelemetryDisabledReason(terr))
+		} else {
+			boot.failureTelemetry = telemetry
+		}
 	}
 
 	options := []v2.Option{}
@@ -827,6 +832,21 @@ func bootCanonicalV2(ctx context.Context, cfg *config.Config, log *logger.Logger
 	configureV2Auth(ctx, cfg, log, boot, &options)
 	boot.server = v2.NewServer(options...)
 	return boot
+}
+
+// failureTelemetryDisabledReason is a fixed code. The underlying error is
+// never logged: a parse failure must not echo key material.
+func failureTelemetryDisabledReason(err error) string {
+	var disabled *failureknowledge.Disabled
+	if errors.As(err, &disabled) {
+		switch disabled.Reason {
+		case failureknowledge.ReasonMissingEd25519SigningKey,
+			failureknowledge.ReasonInvalidEd25519SigningKey,
+			failureknowledge.ReasonInvalidOrigin:
+			return disabled.Reason
+		}
+	}
+	return "disabled"
 }
 
 func openV2DB(ctx context.Context, cfg *config.Config, log *logger.Logger) (*db.DB, error) {

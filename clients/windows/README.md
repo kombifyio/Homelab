@@ -83,11 +83,13 @@ The same command also produces the public Windows release assets in
 - `kombify-Homelab-Setup.exe` — user-facing WiX/Burn installer
 - `kombify-Homelab-x64.msi` — per-machine MSI
 - `kombify-homelab-client_<version>_Windows_x86_64.zip` — portable artifact
-- `SHA256SUMS.txt` and `UNSIGNED-WINDOWS-RELEASE.txt`
+- `SHA256SUMS.txt`
+- `UNSIGNED-WINDOWS-RELEASE.txt` on a local or public self-host build
 
-The MSI and setup.exe are intentionally unsigned on every channel, including
-stable. No Windows code-signing certificate is planned or required. Verify
-the hashes before installing.
+Private Delivery signs the first-party executables before the zip and WiX
+build, then signs the MSI and Burn setup, and omits the unsigned marker.
+Local packaging and the public self-host export stay unsigned. Verify the
+hashes before installing.
 
 Cloud UI smoke:
 
@@ -254,9 +256,10 @@ Signed updates (DESKTOP-FOUNDATION-STANDARD.md §5.7):
   release evidence. Source/module checks do not establish them. On 2026-10-15
   the public beta feed returned HTTP 404; no Connected release is claimed here.
 
-Windows packaging and publication do not depend on Authenticode. The existing
-update-manifest signature verifies update origin and integrity and does not
-require a Windows code-signing certificate.
+Private Delivery Authenticode-signs the Standalone client and runtime
+executables, then the MSI and Burn setup. The update-manifest signature still
+verifies update origin and integrity. Local packaging and the public
+self-host export stay unsigned.
 
 Uninstall preserves runtime data, connection configuration and scoped
 Credential Manager entries by default:

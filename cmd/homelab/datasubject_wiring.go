@@ -16,8 +16,8 @@ import (
 )
 
 // registerDataSubjectRoute mounts the Cloud data-subject participant route. It
-// answers 503 unless HOMELAB_DATASUBJECT_ENABLED, SERVICE_AUTH_SECRET and a
-// valid HOMELAB_DATASUBJECT_SIGNING_KEY are all set; an enabled endpoint with
+// answers 503 unless HOMELAB_DATASUBJECT_ENABLED, SERVICE_AUTH_ED25519_PUBLIC_KEYS
+// and a valid HOMELAB_DATASUBJECT_SIGNING_KEY are all set; an enabled endpoint with
 // a malformed key stays closed and logs why. The subject directory (migration
 // 156) resolves opaque refs across tenants; while it is absent an enabled
 // endpoint answers blocked receipts (homelab_subject_directory_unwired)
@@ -40,8 +40,6 @@ func registerDataSubjectRoute(router *httpx.Router, deps routeDeps) {
 			}
 			handler = datasubject.NewHandler(datasubject.Config{
 				Enabled:    true,
-				Secret:     strings.TrimSpace(os.Getenv("SERVICE_AUTH_SECRET")),
-				SecretNext: strings.TrimSpace(os.Getenv("SERVICE_AUTH_SECRET_NEXT")),
 				SigningKey: ed25519.NewKeyFromSeed(seed),
 				Executor:   dataSubjectExecutor(deps, retention),
 			})

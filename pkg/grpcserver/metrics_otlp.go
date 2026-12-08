@@ -131,10 +131,6 @@ func countOTLPDataPoints(req *collectormetricspb.ExportMetricsServiceRequest) in
 	return count
 }
 
-func otlpMetricsToSamples(req *collectormetricspb.ExportMetricsServiceRequest) []monitoring.MetricSample {
-	return otlpMetricsToSamplesWithCap(req, int(countOTLPDataPoints(req)))
-}
-
 func otlpMetricsToSamplesWithCap(req *collectormetricspb.ExportMetricsServiceRequest, capHint int) []monitoring.MetricSample {
 	if req == nil {
 		return nil
@@ -318,10 +314,6 @@ func otlpTimestamp(unixNano uint64) time.Time {
 		return time.Now().UTC()
 	}
 	return time.Unix(0, unixNanoToInt64(unixNano)).UTC()
-}
-
-func cloneLabels(values map[string]string) map[string]string {
-	return cloneLabelsWithExtra(values, 0)
 }
 
 func cloneLabelsWithExtra(values map[string]string, extra int) map[string]string {

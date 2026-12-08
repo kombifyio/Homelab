@@ -46,19 +46,15 @@ const (
 // feed the availability decision — the same entitlement chain the create path
 // runs, so the card and the denial can never disagree.
 type OnboardingRouteConfig struct {
-	DeploymentMode    config.DeploymentMode
-	Features          onboarding.FeatureChecker
-	DefaultTenantID   string
-	ServiceAuthSecret string
-	ServiceAuthNext   string
+	DeploymentMode  config.DeploymentMode
+	Features        onboarding.FeatureChecker
+	DefaultTenantID string
 }
 
 type onboardingHandlers struct {
-	service           onboarding.Service
-	defaultTenantID   string
-	available         bool
-	serviceAuthSecret string
-	serviceAuthNext   string
+	service         onboarding.Service
+	defaultTenantID string
+	available       bool
 }
 
 // RegisterOnboardingRoutes registers the journey read and action endpoints.
@@ -82,10 +78,8 @@ func RegisterOnboardingRoutes(r *httpx.Router, cfg OnboardingRouteConfig) {
 			DeploymentMode: cfg.DeploymentMode,
 			Features:       cfg.Features,
 		},
-		defaultTenantID:   strings.TrimSpace(cfg.DefaultTenantID),
-		available:         stores.Onboarding != nil,
-		serviceAuthSecret: strings.TrimSpace(cfg.ServiceAuthSecret),
-		serviceAuthNext:   strings.TrimSpace(cfg.ServiceAuthNext),
+		defaultTenantID: strings.TrimSpace(cfg.DefaultTenantID),
+		available:       stores.Onboarding != nil,
 	}
 	r.GET("/api/v1/onboarding/{journeyId}", h.getJourney)
 	r.PUT("/api/v1/onboarding/{journeyId}", h.applyAction)

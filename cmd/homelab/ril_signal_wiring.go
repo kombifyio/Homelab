@@ -1,7 +1,6 @@
 package main
 
 import (
-	"github.com/kombifyio/homelab/pkg/serviceauth"
 	"net/http"
 	"os"
 	"strings"
@@ -10,6 +9,7 @@ import (
 	"github.com/kombifyio/homelab/pkg/config"
 	"github.com/kombifyio/homelab/pkg/logger"
 	"github.com/kombifyio/homelab/pkg/ril/signals"
+	"github.com/kombifyio/homelab/pkg/serviceauth"
 )
 
 const rilSignalGatewayURLEnv = "HOMELAB_RIL_SIGNAL_GATEWAY_URL"
@@ -19,9 +19,12 @@ func bootRILSignalRuntime(v2 *v2Boot, edition config.Edition, revision string, l
 		return nil, nil
 	}
 	outbox := signals.NewPostgresOutbox(v2.db.DB)
-	secret := strings.TrimSpace(os.Getenv("SERVICE_AUTH_SECRET"))
-	if !serviceauth.CanSign(secret) {
-		log.Warn("ril_signal_publisher_disabled", "reason", "service auth secret or Ed25519 key missing")
+	if err := serviceauth.Check(); err != nil {
+		log.Warn("ril_signal_publisher_disabled", "reason", "SERVICE_AUTH_ED25519_PRIVATE_KEY malformed")
+		return outbox, nil
+	}
+	if !serviceauth.CanSign("") {
+		log.Warn("ril_signal_publisher_disabled", "reason", "SERVICE_AUTH_ED25519_PRIVATE_KEY missing")
 		return outbox, nil
 	}
 	gatewayURL := resolveRILSignalGatewayURL(edition, os.Getenv(rilSignalGatewayURLEnv))
@@ -31,7 +34,6 @@ func bootRILSignalRuntime(v2 *v2Boot, edition config.Edition, revision string, l
 	}
 	publisher, err := signals.NewGatewayPublisher(
 		gatewayURL,
-		secret,
 		&http.Client{Timeout: 15 * time.Second},
 	)
 	if err != nil {

@@ -60,7 +60,7 @@ func (c *operatorCustody) migrateLegacyIdentity(ctx context.Context, canonicalDS
 		var collision bool
 		if err := old.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM pg_roles WHERE rolname=$1)
 		 OR EXISTS(SELECT 1 FROM pg_database WHERE datname=$1)`, embeddedDatabase).Scan(&collision); err != nil || collision {
-			return errors.New("Homelab role or database already exists; legacy identity was not changed")
+			return errors.New("homelab role or database already exists; legacy identity was not changed")
 		}
 		u, _ := url.Parse(oldDSN)
 		u.Path = "/" + legacyDatabase

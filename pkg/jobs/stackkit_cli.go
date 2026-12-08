@@ -14,6 +14,7 @@ import (
 
 	"github.com/kombifyio/homelab/internal/stackkitrelease"
 	"github.com/kombifyio/homelab/pkg/kombifyme"
+	"github.com/kombifyio/homelab/pkg/specv2"
 	"github.com/kombifyio/homelab/pkg/unifier"
 )
 
@@ -280,6 +281,14 @@ func prepareCanonicalStackKitCLI(
 	timeout time.Duration,
 	req StackKitArtifactGenerateRequest,
 ) (string, []string, managedAddressBinding, error) {
+	var migrateErr error
+	executedSpecPath, commonArgs, migrateErr = ensureExecutedStackSpecBootstrapLevel(
+		runCtx, binary, workDir, executedSpecPath, commonArgs, timeout,
+	)
+	if migrateErr != nil {
+		return "", nil, managedAddressBinding{}, migrateErr
+	}
+
 	validateArgs := append(append([]string(nil), commonArgs...), "validate")
 	validate := exec.CommandContext(runCtx, binary, validateArgs...) // #nosec G204 -- binary is admitted from the pinned release; args are fixed.
 	validate.Dir = workDir
@@ -384,6 +393,47 @@ func prepareCanonicalStackKitCLI(
 		return "", nil, managedAddressBinding{}, fmt.Errorf("StackKits CLI address bind failed: %w: %s", bindErr, tailText(string(bindOutput), 4000))
 	}
 	return boundSpecPath, []string{"--no-log", "--chdir", workDir, "--spec", filepath.Base(boundSpecPath)}, binding, nil
+}
+
+// ensureExecutedStackSpecBootstrapLevel runs the governed pinned-CLI cutover
+// (`stackkit migrate --bootstrap-level`) when an already-persisted pre-cutover
+// v2 StackSpec still carries the retired install.platform.setupPolicy.applicationDefault
+// field or lacks install.bootstrapLevel (platform-ited6a / KOMBIFY-HOMELAB-D).
+// Current specs return untouched with zero subprocesses.
+func ensureExecutedStackSpecBootstrapLevel(
+	runCtx context.Context,
+	binary string,
+	workDir string,
+	executedSpecPath string,
+	commonArgs []string,
+	timeout time.Duration,
+) (string, []string, error) {
+	raw, err := os.ReadFile(executedSpecPath) // #nosec G304 -- executedSpecPath lives in the job's validated work directory.
+	if err != nil {
+		return "", nil, fmt.Errorf("read StackSpec before validation: %w", err)
+	}
+	spec, err := decodeStackSpecDocument(raw)
+	if err != nil {
+		return "", nil, fmt.Errorf("parse StackSpec before validation: %w", err)
+	}
+	if !specv2.NeedsBootstrapLevelMigration(spec) {
+		return executedSpecPath, commonArgs, nil
+	}
+	migrator := &specv2.CLIValidator{Binary: binary, Timeout: timeout}
+	result, err := migrator.MigrateBootstrapLevel(runCtx, spec)
+	if err != nil {
+		return "", nil, fmt.Errorf("migrate pre-cutover StackSpec bootstrapLevel: %w", err)
+	}
+	migratedBytes, err := json.MarshalIndent(result.CanonicalSpec, "", "  ")
+	if err != nil {
+		return "", nil, fmt.Errorf("marshal migrated StackSpec: %w", err)
+	}
+	migratedBytes = append(migratedBytes, '\n')
+	migratedPath := filepath.Join(workDir, canonicalStackSpecFilename)
+	if err := os.WriteFile(migratedPath, migratedBytes, 0o600); err != nil {
+		return "", nil, fmt.Errorf("write migrated StackSpec: %w", err)
+	}
+	return migratedPath, []string{"--no-log", "--chdir", workDir, "--spec", filepath.Base(migratedPath)}, nil
 }
 
 // stackSpecDeclaresPublicRoutes reports whether the canonical StackSpec

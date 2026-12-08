@@ -408,12 +408,9 @@ func userNoticeSink(deps routeDeps) pkgusernotice.Sink {
 }
 
 // registerHouseholdRoutes mounts the private Cloud household routes. Without
-// the Postgres control plane or the shared service secret they answer 503.
+// the Postgres control plane or Ed25519 caller public keys they answer 503.
 func registerHouseholdRoutes(router *httpx.Router, deps routeDeps) {
-	cfg := routes.HouseholdRouteConfig{
-		ServiceAuthSecret: os.Getenv("SERVICE_AUTH_SECRET"),
-		ServiceAuthNext:   os.Getenv("SERVICE_AUTH_SECRET_NEXT"),
-	}
+	cfg := routes.HouseholdRouteConfig{}
 	if deps.feed != nil {
 		cfg.Service = deps.feed.household
 		cfg.HomeGraphs, cfg.HomeGraphSync = deps.feed.homeGraphs, deps.feed.homeSync

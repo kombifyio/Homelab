@@ -29,6 +29,7 @@ import {
   type OnboardingAction,
   type OnboardingPayload,
 } from "./api.js";
+import { tr } from "#lib/i18n.svelte.js";
 import { trackOnboardingJourney, trackOnboardingStep } from "./analytics.js";
 
 class OnboardingStore {
@@ -69,10 +70,10 @@ class OnboardingStore {
     this.error = null;
     try {
       this.adopt(await getOnboarding(HOMELAB_JOURNEY_ID));
-    } catch (err) {
+    } catch {
       // A failed load is not a reason to show a broken checklist; the surfaces
       // read `visible`, which stays false without a descriptor.
-      this.error = err instanceof Error ? err.message : String(err);
+      this.error = tr("onboarding.ui.start_failed");
     } finally {
       this.loading = false;
     }
@@ -147,8 +148,8 @@ class OnboardingStore {
    * same: ask it.
    */
   private async reloadAfter(err: unknown): Promise<void> {
-    if (!isOnboardingConflict(err) && err instanceof Error) {
-      this.error = err.message;
+    if (!isOnboardingConflict(err)) {
+      this.error = tr("onboarding.ui.start_failed");
     }
     try {
       this.adopt(await getOnboarding(HOMELAB_JOURNEY_ID));
