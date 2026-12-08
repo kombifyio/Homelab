@@ -21,7 +21,9 @@ type GatewayPublisher struct {
 	client *servicecall.Client
 }
 
-func NewGatewayPublisher(url, secret string, httpClient *http.Client) (*GatewayPublisher, error) {
+// NewGatewayPublisher builds the Gateway RIL signal publisher, signing
+// outbound requests only with this process's Ed25519 service key.
+func NewGatewayPublisher(url string, httpClient *http.Client) (*GatewayPublisher, error) {
 	url = strings.TrimSpace(url)
 	if url == "" {
 		url = DefaultGatewaySignalURL
@@ -29,21 +31,16 @@ func NewGatewayPublisher(url, secret string, httpClient *http.Client) (*GatewayP
 	if !strings.HasPrefix(url, "https://") && !strings.HasPrefix(url, "http://127.0.0.1:") && !strings.HasPrefix(url, "http://localhost:") {
 		return nil, errors.New("ril signals: Gateway URL must use HTTPS outside localhost")
 	}
-	authCfg, err := serviceauth.Apply(servicecall.Config{
+	client, err := serviceauth.NewOwnKeyClient(servicecall.Config{
 		ServiceName: "homelab",
 		Target:      "gateway",
-		Secret:      strings.TrimSpace(secret),
 		TokenTTL:    time.Minute,
 	})
 	if err != nil {
 		return nil, fmt.Errorf("ril signals: service auth: %w", err)
 	}
-	client, err := servicecall.NewClient(authCfg)
-	if err != nil {
-		return nil, err
-	}
 	if httpClient != nil {
-		client.WithHTTPClient(httpClient)
+		client = client.WithHTTPClient(httpClient)
 	}
 	return &GatewayPublisher{url: url, client: client}, nil
 }

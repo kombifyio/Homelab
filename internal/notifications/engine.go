@@ -42,7 +42,6 @@ var ErrNotConfigured = errors.New("notifications engine not configured")
 // Engine is a thin, signed HTTP client for the notifications engine.
 type Engine struct {
 	baseURL       string
-	secret        string
 	signingKey    ed25519.PrivateKey
 	signingKeyID  string
 	signingKeyErr error
@@ -55,9 +54,11 @@ type Engine struct {
 // No admitted deployment withholds it; the name stays with the engine.
 const SigningKeyEnv = "HOMELAB_NOTIFICATIONS_ED25519_PRIVATE_KEY"
 
-// NewEngineFromEnv builds an Engine from NOTIFICATIONS_ENGINE_URL and
-// SERVICE_AUTH_SECRET. Hosted editions default to the live origin; self-hosted
-// editions require an explicit destination.
+// NewEngineFromEnv builds an Engine from NOTIFICATIONS_ENGINE_URL and the
+// Ed25519 service signing key (HOMELAB_NOTIFICATIONS_ED25519_PRIVATE_KEY,
+// falling back to the process SERVICE_AUTH_ED25519_PRIVATE_KEY). Hosted
+// editions default to the live origin; self-hosted editions require an
+// explicit destination.
 func NewEngineFromEnv() *Engine {
 	base := strings.TrimSpace(os.Getenv("NOTIFICATIONS_ENGINE_URL"))
 	if base == "" {
@@ -70,7 +71,6 @@ func NewEngineFromEnv() *Engine {
 	base = strings.TrimSuffix(base, "/v1")
 	e := &Engine{
 		baseURL: base,
-		secret:  strings.TrimSpace(os.Getenv("SERVICE_AUTH_SECRET")),
 		http:    &http.Client{Timeout: requestTimeout},
 	}
 	if raw := strings.TrimSpace(os.Getenv(SigningKeyEnv)); raw != "" {
@@ -82,14 +82,15 @@ func NewEngineFromEnv() *Engine {
 	return e
 }
 
-// Configured reports whether a signing secret or Ed25519 key is present. A
-// malformed engine key counts as configured so every call fails with its
-// parse error instead of a silent 503.
+// Configured reports whether an Ed25519 signing key is present (dedicated
+// SigningKeyEnv or process SERVICE_AUTH_ED25519_PRIVATE_KEY). A malformed
+// Ed25519 key counts as configured so every call fails with its parse error
+// instead of a silent 503.
 func (e *Engine) Configured() bool {
 	if e == nil || e.baseURL == "" {
 		return false
 	}
-	return e.signingKey != nil || e.signingKeyErr != nil || serviceauth.CanSign(e.secret)
+	return e.signingKey != nil || e.signingKeyErr != nil || serviceauth.CanSign("") || serviceauth.Check() != nil
 }
 
 // Result is a passthrough of the engine's HTTP response.
@@ -98,29 +99,29 @@ type Result struct {
 	Body   []byte
 }
 
-// signToken mints the service JWT the engine accepts on the Authorization
-// header: iss/aud in its allowlists, exp required, scope enforced per route.
-// It is EdDSA under the engine key (SigningKeyEnv) when one is set, otherwise
-// under the process Ed25519 service key, and HS256 with the shared secret only
-// when neither exists.
+// signToken mints the EdDSA service JWT the engine accepts on the
+// Authorization header: iss/aud in its allowlists, exp required, scope
+// enforced per route. It uses the dedicated engine key (SigningKeyEnv) when
+// set, otherwise the process Ed25519 service key
+// (SERVICE_AUTH_ED25519_PRIVATE_KEY). Shared HS256 secrets are never used.
 func (e *Engine) signToken(scope string) (string, error) {
 	if e.signingKeyErr != nil {
 		return "", e.signingKeyErr
-	}
-	if e.signingKey == nil && !serviceauth.CanSign(e.secret) {
-		return "", ErrNotConfigured
 	}
 	cfg, err := serviceauth.Apply(servicecall.Config{
 		ServiceName:  "homelab",
 		Target:       "notifications",
 		Scope:        scope,
-		Secret:       e.secret,
 		TokenTTL:     tokenTTL,
 		SigningKey:   e.signingKey,
 		SigningKeyID: e.signingKeyID,
 	})
 	if err != nil {
 		return "", err
+	}
+	cfg.Secret, cfg.SecretNext = "", ""
+	if cfg.SigningKey == nil {
+		return "", ErrNotConfigured
 	}
 	return servicecall.IssueToken(cfg, "notifications", nil, "")
 }

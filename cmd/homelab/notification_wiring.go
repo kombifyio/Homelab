@@ -5,7 +5,6 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
-	"github.com/kombifyio/homelab/pkg/serviceauth"
 	"os"
 	"strings"
 	"time"
@@ -146,15 +145,14 @@ func bootProductNotificationOutbox(v2 *v2Boot, edition config.Edition, log *logg
 	if v2 == nil || v2.db == nil || v2.db.DB == nil {
 		return nil
 	}
-	secret := strings.TrimSpace(os.Getenv("SERVICE_AUTH_SECRET"))
-	if !serviceauth.CanSign(secret) {
-		log.Warn("notification_outbox_disabled", "reason", "service auth secret or Ed25519 key missing")
-		return nil
-	}
 	if edition == config.EditionSelfHostOSS && strings.TrimSpace(os.Getenv("NOTIFICATIONS_ENGINE_URL")) == "" {
 		log.Warn("notification_outbox_disabled", "reason", "self-hosted engine URL missing")
 		return nil
 	}
 	client := productnotifications.NewEngineFromEnv()
+	if !client.Configured() {
+		log.Warn("notification_outbox_disabled", "reason", "Ed25519 signing key or engine URL missing")
+		return nil
+	}
 	return productnotifications.NewOutbox(v2.db.DB, client, log.Logger)
 }

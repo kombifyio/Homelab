@@ -20,7 +20,16 @@ param(
     # client and stages both. A build without it (the public export, a development build) carries no
     # Companion and the client then shows no Companion tab unless one is already installed. Nothing is
     # downloaded here.
-    [string]$CompanionInstaller = ""
+    [string]$CompanionInstaller = "",
+    # All is the local, pull-request and public self-host path: it stages,
+    # zips, builds WiX and writes UNSIGNED-WINDOWS-RELEASE.txt.
+    # Private Delivery runs Stage, signs the staged first-party PE files,
+    # runs Archive, signs the MSI and Burn setup, then runs Checksums.
+    [ValidateSet("All", "Stage", "Archive", "Checksums")]
+    [string]$Phase = "All",
+    # Signed Delivery omits UNSIGNED-WINDOWS-RELEASE.txt. Leave this off for
+    # local and public self-host invocations.
+    [switch]$SignedRelease
 )
 
 $ErrorActionPreference = "Stop"
@@ -76,6 +85,20 @@ if ([string]::IsNullOrWhiteSpace($Version)) {
     $Version = if (Test-Path $versionFile) { (Get-Content -Raw $versionFile).Trim() } else { "0.0.0-local" }
 }
 
+$runStage = $Phase -eq "All" -or $Phase -eq "Stage"
+$runArchive = $Phase -eq "All" -or $Phase -eq "Archive"
+$runChecksums = $Phase -eq "All" -or $Phase -eq "Checksums"
+$suffix = if ($DesktopEdition -eq "Cloud") { "-Cloud" } else { "" }
+# Customer-visible edition name (D-2026-11-11-05). $DesktopEdition stays the engineering identifier
+# (feed, file names, install folder, upgrade codes, registry key); only display text uses this value.
+$desktopEditionName = if ($DesktopEdition -eq "Cloud") { "Connected" } else { "Standalone" }
+$zipName = if ($DesktopEdition -eq "Cloud") { "kombify-homelab-cloud-client_${Version}_Windows_x86_64.zip" } else { "kombify-homelab-client_${Version}_Windows_x86_64.zip" }
+$zipPath = Join-Path $zipDir $zipName
+$msiPath = Join-Path $zipDir "kombify-Homelab$suffix-x64.msi"
+$setupPath = Join-Path $zipDir "kombify-Homelab$suffix-Setup.exe"
+$peSignListName = "first-party-pe-sign-list.txt"
+
+if ($runStage) {
 if (Test-Path $publishDir) { Remove-Item -Recurse -Force $publishDir }
 if (Test-Path $stageDir) { Remove-Item -Recurse -Force $stageDir }
 New-Item -ItemType Directory -Force -Path $publishDir, $stageDir, $zipDir | Out-Null
@@ -220,39 +243,75 @@ $stageAssetsDir = Join-Path $stageDir "Assets"
 New-Item -ItemType Directory -Force -Path $stageAssetsDir | Out-Null
 Copy-Item -Force -Path (Join-Path $root "clients\windows\Kombify.Homelab.Client\Assets\kombify-navy.ico") -Destination $stageAssetsDir
 
-$zipName = if ($DesktopEdition -eq "Cloud") { "kombify-homelab-cloud-client_${Version}_Windows_x86_64.zip" } else { "kombify-homelab-client_${Version}_Windows_x86_64.zip" }
-$zipPath = Join-Path $zipDir $zipName
-if (Test-Path $zipPath) { Remove-Item -Force $zipPath }
-Compress-Archive -Path (Join-Path $stageDir "*") -DestinationPath $zipPath -Force
-(Get-FileHash -Algorithm SHA256 $zipPath).Hash | Set-Content -Encoding ASCII -Path "$zipPath.sha256"
-
-# The ZIP remains the portable/development artifact. The public Windows
-# release also ships the WiX v4 per-machine MSI and Burn setup.exe, both built
-# from this exact stage. Authenticode is intentionally not a packaging gate.
-$installerBuilder = Join-Path $PSScriptRoot "..\installer\wix\build-windows-installer.ps1"
-& $installerBuilder -StageDir $stageDir -Version $Version -OutputDir $OutputDir -DesktopEdition $DesktopEdition
-if ($LASTEXITCODE -ne 0) { throw "WiX Windows installer build failed with exit code $LASTEXITCODE" }
-$suffix = if ($DesktopEdition -eq "Cloud") { "-Cloud" } else { "" }
-# Customer-visible edition name (D-2026-11-11-05). $DesktopEdition stays the engineering identifier
-# (feed, file names, install folder, upgrade codes, registry key); only display text uses this value.
-$desktopEditionName = if ($DesktopEdition -eq "Cloud") { "Connected" } else { "Standalone" }
-$msiPath = Join-Path $zipDir "kombify-Homelab$suffix-x64.msi"
-$setupPath = Join-Path $zipDir "kombify-Homelab$suffix-Setup.exe"
-foreach ($installerArtifact in @($msiPath, $setupPath)) {
-    if (!(Test-Path -LiteralPath $installerArtifact -PathType Leaf)) {
-        throw "Missing WiX Windows release artifact: $installerArtifact"
+# Names only. Delivery signs these staged PE files before Archive zips them
+# and before WiX embeds them. PostgreSQL, the Linux runtime and the carried
+# Companion MSI are never listed.
+$signable = [System.Collections.Generic.List[string]]::new()
+$signable.Add("kombify-homelab-client.exe")
+if ($DesktopEdition -eq "Local") { $signable.Add("homelab.exe") }
+$cloudUpdater = "kombify-homelab-cloud-updater.exe"
+if ($DesktopEdition -eq "Cloud" -or (Test-Path -LiteralPath (Join-Path $stageDir $cloudUpdater) -PathType Leaf)) {
+    if (-not $signable.Contains($cloudUpdater)) { $signable.Add($cloudUpdater) }
+}
+$allowedPe = @("kombify-homelab-client.exe", "homelab.exe", "kombify-homelab-cloud-updater.exe")
+foreach ($peName in $signable) {
+    if ($allowedPe -notcontains $peName) { throw "Refusing to list $peName for Authenticode." }
+    if (-not (Test-Path -LiteralPath (Join-Path $stageDir $peName) -PathType Leaf)) {
+        throw "First-party PE missing from the Windows client stage: $peName"
     }
 }
-
-$releaseAssets = @($zipPath, $msiPath, $setupPath)
-$checksumLines = foreach ($asset in $releaseAssets) {
-    $hash = (Get-FileHash -Algorithm SHA256 -LiteralPath $asset).Hash.ToLowerInvariant()
-    "$hash *$(Split-Path -Leaf $asset)"
+$utf8 = New-Object System.Text.UTF8Encoding $false
+[System.IO.File]::WriteAllText((Join-Path $stageDir $peSignListName), (($signable -join "`n") + "`n"), $utf8)
 }
-$checksumPath = Join-Path $zipDir "SHA256SUMS.txt"
-$checksumLines | Set-Content -Encoding ASCII -Path $checksumPath
-$unsignedMarker = Join-Path $zipDir "UNSIGNED-WINDOWS-RELEASE.txt"
-@"
+
+if ($runArchive) {
+    New-Item -ItemType Directory -Force -Path $zipDir | Out-Null
+    $stagedSignList = Join-Path $stageDir $peSignListName
+    if (Test-Path -LiteralPath $stagedSignList) { Remove-Item -LiteralPath $stagedSignList -Force }
+    if (-not (Test-Path -LiteralPath (Join-Path $stageDir "kombify-homelab-client.exe") -PathType Leaf)) {
+        throw "Windows client stage is missing. Run -Phase Stage before -Phase Archive."
+    }
+    if (Test-Path $zipPath) { Remove-Item -Force $zipPath }
+    # The ZIP remains the portable artifact. WiX builds the MSI and Burn
+    # setup.exe from this same stage, after first-party PE signing when
+    # Delivery runs -Phase Stage and -Phase Archive as separate passes.
+    Compress-Archive -Path (Join-Path $stageDir "*") -DestinationPath $zipPath -Force
+    (Get-FileHash -Algorithm SHA256 $zipPath).Hash | Set-Content -Encoding ASCII -Path "$zipPath.sha256"
+    $installerBuilder = Join-Path $PSScriptRoot "..\installer\wix\build-windows-installer.ps1"
+    & $installerBuilder -StageDir $stageDir -Version $Version -OutputDir $OutputDir -DesktopEdition $DesktopEdition
+    if ($LASTEXITCODE -ne 0) { throw "WiX Windows installer build failed with exit code $LASTEXITCODE" }
+    foreach ($installerArtifact in @($msiPath, $setupPath)) {
+        if (!(Test-Path -LiteralPath $installerArtifact -PathType Leaf)) {
+            throw "Missing WiX Windows release artifact: $installerArtifact"
+        }
+    }
+    $installerNames = @((Split-Path -Leaf $msiPath), (Split-Path -Leaf $setupPath))
+    $installerListUtf8 = New-Object System.Text.UTF8Encoding $false
+    [System.IO.File]::WriteAllText((Join-Path $zipDir "installer-sign-list.txt"), (($installerNames -join "`n") + "`n"), $installerListUtf8)
+}
+
+if ($runChecksums) {
+    foreach ($releaseArtifact in @($zipPath, $msiPath, $setupPath)) {
+        if (!(Test-Path -LiteralPath $releaseArtifact -PathType Leaf)) {
+            throw "Missing Windows release artifact for checksums: $releaseArtifact"
+        }
+    }
+    $releaseAssets = @($zipPath, $msiPath, $setupPath)
+    $checksumLines = foreach ($asset in $releaseAssets) {
+        $hash = (Get-FileHash -Algorithm SHA256 -LiteralPath $asset).Hash.ToLowerInvariant()
+        "$hash *$(Split-Path -Leaf $asset)"
+    }
+    $checksumPath = Join-Path $zipDir "SHA256SUMS.txt"
+    $checksumLines | Set-Content -Encoding ASCII -Path $checksumPath
+    $unsignedMarker = Join-Path $zipDir "UNSIGNED-WINDOWS-RELEASE.txt"
+    foreach ($helperName in @($peSignListName, "installer-sign-list.txt")) {
+        $helperPath = Join-Path $zipDir $helperName
+        if (Test-Path -LiteralPath $helperPath) { Remove-Item -LiteralPath $helperPath -Force }
+    }
+    if ($SignedRelease) {
+        if (Test-Path -LiteralPath $unsignedMarker) { Remove-Item -LiteralPath $unsignedMarker -Force }
+    } else {
+        @"
 kombify Homelab $desktopEditionName Windows release $Version
 
 The Windows MSI and Burn setup.exe in this release are intentionally
@@ -265,5 +324,7 @@ Assets:
 - $(Split-Path -Leaf $msiPath) (per-machine MSI)
 - $(Split-Path -Leaf $zipPath) (portable ZIP)
 "@ | Set-Content -Encoding UTF8 -Path $unsignedMarker
+    }
+}
 
 Write-Host "Windows client package: $zipPath"

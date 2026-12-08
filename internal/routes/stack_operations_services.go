@@ -27,10 +27,6 @@ type stackOperationService struct {
 	AllowedActions []string       `json:"allowed_actions,omitempty"`
 }
 
-func (h stackOperationsRouteHandlers) operationServicesFromStore(ctx context.Context, tenantID string, stack *controlplane.Stack, servers []stackOperationServer) []stackOperationService {
-	return h.operationServicesFromStoreWithReads(ctx, tenantID, stack, servers, nil)
-}
-
 func (h stackOperationsRouteHandlers) operationServicesFromStoreWithReads(ctx context.Context, tenantID string, stack *controlplane.Stack, servers []stackOperationServer, reads *stackOperationReads) []stackOperationService {
 	if stack == nil {
 		return []stackOperationService{}
@@ -96,13 +92,9 @@ func (h stackOperationsRouteHandlers) operationServicesFromRuntimeRegistryWithRe
 	return result
 }
 
-// operationServicesFromRegistry is the source adapter shared by the Store and
+// operationServicesFromRegistryWithReads is the source adapter shared by the Store and
 // legacy projections. Source precedence, sorting, deduplication and fallback
 // remain caller-specific because their public contracts intentionally differ.
-func (h stackOperationsRouteHandlers) operationServicesFromRegistry(ctx context.Context, tenantID, stackID string, servers []stackOperationServer) ([]stackOperationService, bool) {
-	return h.operationServicesFromRegistryWithReads(ctx, tenantID, stackID, servers, nil)
-}
-
 func (h stackOperationsRouteHandlers) operationServicesFromRegistryWithReads(ctx context.Context, tenantID, stackID string, servers []stackOperationServer, reads *stackOperationReads) ([]stackOperationService, bool) {
 	if h.registryStore == nil {
 		return nil, false

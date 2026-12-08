@@ -6,6 +6,7 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"strings"
 	"testing"
 	"time"
@@ -737,6 +738,19 @@ func isInventoryDenied(err error) bool {
 	return errors.As(err, &inventoryErr) && inventoryErr.reasonCode == "inventory_access_denied"
 }
 
+// cloudServiceCallerFixture registers a test-only Ed25519 public key for
+// caller "cloud" before serviceauth parses the environment once.
+var cloudServiceCallerFixture = func() string {
+	private, public, err := servicecall.GenerateSigningKey("cloud", "cloud-summary-fixture")
+	if err != nil {
+		panic(err)
+	}
+	if err := os.Setenv(servicecall.EnvEd25519PublicKeys, public); err != nil {
+		panic(err)
+	}
+	return private
+}()
+
 // The signed Cloud read projects owner intent independently of runtime inventory.
 func TestRuntimeSummaryProjectsSavedPlanAfterFailedJob(t *testing.T) {
 	ctx := t.Context()
@@ -759,18 +773,38 @@ func TestRuntimeSummaryProjectsSavedPlanAfterFailedJob(t *testing.T) {
 		t.Fatal(err)
 	}
 	const secret = "runtime-summary-fixture-secret"
+	t.Setenv(servicecall.EnvSecret, secret)
+	t.Setenv(servicecall.EnvRequireEd25519, "")
 	router := httpx.NewRouter()
 	RegisterInventoryRoutes(router, InventoryRouteConfig{RuntimeSummaryContext: func(ctx context.Context, tenant, owner string) (context.Context, string, error) {
 		return ctx, tenant, nil
-	}, ReadStore: store, Homelabs: store, WizardRuns: store, Jobs: store, OwnerStackSpecs: store, ServiceAuthSecret: secret, Now: time.Now})
-	token, err := servicecall.IssueToken(servicecall.Config{ServiceName: "cloud", Secret: secret, TokenTTL: time.Minute}, "homelab", &servicecall.OnBehalfOf{Sub: "owner-1", OrgID: "tenant-1"}, "")
+	}, ReadStore: store, Homelabs: store, WizardRuns: store, Jobs: store, OwnerStackSpecs: store, Now: time.Now})
+	mux := router.BuildMux()
+
+	hsToken, err := servicecall.IssueToken(servicecall.Config{ServiceName: "cloud", Secret: secret, TokenTTL: time.Minute}, "homelab", &servicecall.OnBehalfOf{Sub: "owner-1", OrgID: "tenant-1"}, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	hsReq := httptest.NewRequest(http.MethodGet, "/api/v1/internal/runtime/summary", nil)
+	hsReq.Header.Set(servicecall.HeaderServiceAuth, hsToken)
+	hsRec := httptest.NewRecorder()
+	mux.ServeHTTP(hsRec, hsReq)
+	if hsRec.Code != http.StatusUnauthorized {
+		t.Fatalf("HS256 token status = %d, want 401: %s", hsRec.Code, hsRec.Body.String())
+	}
+
+	kid, signingKey, err := servicecall.ParseSigningKey(cloudServiceCallerFixture)
+	if err != nil {
+		t.Fatal(err)
+	}
+	token, err := servicecall.IssueToken(servicecall.Config{ServiceName: "cloud", SigningKey: signingKey, SigningKeyID: kid, TokenTTL: time.Minute}, "homelab", &servicecall.OnBehalfOf{Sub: "owner-1", OrgID: "tenant-1"}, "")
 	if err != nil {
 		t.Fatal(err)
 	}
 	req := httptest.NewRequest(http.MethodGet, "/api/v1/internal/runtime/summary", nil)
 	req.Header.Set(servicecall.HeaderServiceAuth, token)
 	rec := httptest.NewRecorder()
-	router.BuildMux().ServeHTTP(rec, req)
+	mux.ServeHTTP(rec, req)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("status %d: %s", rec.Code, rec.Body.String())
 	}

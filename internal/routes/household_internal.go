@@ -46,10 +46,8 @@ const (
 type HouseholdRouteConfig struct {
 	Service *household.Service
 	// HomeGraphs and HomeGraphSync serve the home graph route; without them it answers 503.
-	HomeGraphs        controlplane.HomeGraphStore
-	HomeGraphSync     HomeGraphSyncer
-	ServiceAuthSecret string
-	ServiceAuthNext   string
+	HomeGraphs    controlplane.HomeGraphStore
+	HomeGraphSync HomeGraphSyncer
 }
 
 var householdSurface = cloudReadSurface{
@@ -58,15 +56,14 @@ var householdSurface = cloudReadSurface{
 }
 
 type householdHandlers struct {
-	svc          *household.Service
-	graphs       controlplane.HomeGraphStore
-	sync         HomeGraphSyncer
-	secret, next string
+	svc    *household.Service
+	graphs controlplane.HomeGraphStore
+	sync   HomeGraphSyncer
 }
 
 // RegisterHouseholdInternalRoutes mounts the projection and link routes.
 func RegisterHouseholdInternalRoutes(r *httpx.Router, cfg HouseholdRouteConfig) {
-	h := householdHandlers{svc: cfg.Service, graphs: cfg.HomeGraphs, sync: cfg.HomeGraphSync, secret: cfg.ServiceAuthSecret, next: cfg.ServiceAuthNext}
+	h := householdHandlers{svc: cfg.Service, graphs: cfg.HomeGraphs, sync: cfg.HomeGraphSync}
 	r.POST(householdProjectionPath, h.projection)
 	r.POST(householdLinkBeginPath, h.linkBegin)
 	r.POST(householdLinkDonePath, h.linkComplete)
@@ -83,13 +80,14 @@ func RegisterHouseholdInternalRoutes(r *httpx.Router, cfg HouseholdRouteConfig) 
 // then runs fn with the verified caller. Inside the servicecall middleware the
 // router never sees a returned error, so every branch writes its own response.
 func (h householdHandlers) serve(e *httpx.Event, scope string, fn func(e *httpx.Event, caller *servicecall.Caller)) error {
-	if !serviceauth.CanVerify(h.secret) || h.svc == nil {
+	if !serviceauth.CanVerifyEd25519() || h.svc == nil {
 		return householdSurface.deny(e, http.StatusServiceUnavailable, householdSurface.unavailableReason, true,
 			"Retry after Homelab Runtime service authentication is configured.")
 	}
-	authCfg, err := serviceauth.Apply(servicecall.Config{
-		ServiceName: runtimeSummaryService, Secret: h.secret, SecretNext: h.next,
-		AllowedCallers: []string{runtimeSummaryCallerCloud}, Enabled: true,
+	authCfg, err := serviceauth.ApplyInboundEd25519(servicecall.Config{
+		ServiceName:    runtimeSummaryService,
+		AllowedCallers: []string{runtimeSummaryCallerCloud},
+		Enabled:        true,
 	})
 	if err != nil {
 		return householdSurface.deny(e, http.StatusServiceUnavailable, householdSurface.unavailableReason, true,

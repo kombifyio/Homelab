@@ -748,8 +748,6 @@ func registerRuntimeInventoryRoutes(router *httpx.Router, deps routeDeps, state 
 		PortInventory:         deps.portInventory,
 		Policy:                inventoryPolicy,
 		Version:               deps.version,
-		ServiceAuthSecret:     os.Getenv("SERVICE_AUTH_SECRET"),
-		ServiceAuthNext:       os.Getenv("SERVICE_AUTH_SECRET_NEXT"),
 		RuntimeSummaryContext: runtimeSummaryAuthorizationContext(deps.v2.authStore),
 		ManagedServersHeld:    managedServersHeldCounter(deps.providerControlDB, deps.providerResolution),
 		CreateProtection: func(ctx context.Context, tenant, provider, region string) (providercontrol.CreateProtection, error) {
@@ -952,10 +950,7 @@ func registerVMLeaseRoutes(router *httpx.Router, deps routeDeps) (runtimeRouteSt
 		deps.log.Warn("runtime_action_config_warning", "warning", warning)
 	}
 	deps.orch.ConfigureRuntimeActions(runtimeActions)
-	routes.RegisterVMLeaseRoutes(router, vmleases.NewHandler(leaseSvc, vmleases.HandlerConfig{
-		ServiceAuthSecret: os.Getenv("SERVICE_AUTH_SECRET"),
-		ServiceAuthNext:   os.Getenv("SERVICE_AUTH_SECRET_NEXT"),
-	}))
+	routes.RegisterVMLeaseRoutes(router, vmleases.NewHandler(leaseSvc, vmleases.HandlerConfig{}))
 	deps.log.Info("vm_lease_routes_registered", "store", storeBackend, "provider_source", providerSource)
 	return runtimeRouteState{leaseSvc: leaseSvc, runtimeActions: runtimeActions}, nil
 }
@@ -1157,11 +1152,9 @@ func registerWizardRoutes(router *httpx.Router, deps routeDeps, featureSvc *feat
 	// wizard-era facts (Homelab intent, StackKit Deployments, Nodes, services) and answers
 	// the same entitlement question as the create path.
 	stackroutes.RegisterOnboardingRoutes(router, stackroutes.OnboardingRouteConfig{
-		DeploymentMode:    deps.startup.cfg.DeploymentMode,
-		Features:          featureSvc,
-		DefaultTenantID:   defaultTenantForOnboarding(deps.v2),
-		ServiceAuthSecret: os.Getenv("SERVICE_AUTH_SECRET"),
-		ServiceAuthNext:   os.Getenv("SERVICE_AUTH_SECRET_NEXT"),
+		DeploymentMode:  deps.startup.cfg.DeploymentMode,
+		Features:        featureSvc,
+		DefaultTenantID: defaultTenantForOnboarding(deps.v2),
 	})
 }
 

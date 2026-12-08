@@ -94,7 +94,7 @@ func TestStackIdentityV2IngestFailsClosed(t *testing.T) {
 		"intro trigger":    func(v map[string]any) { v["intro"].(map[string]any)["when"] = []any{"always"} },
 		"intro enabled":    func(v map[string]any) { delete(v["intro"].(map[string]any), "enabled") },
 		"control in name":  func(v map[string]any) { v["name"] = "Fox\x00Den" },
-		"bidi in name":     func(v map[string]any) { v["name"] = "Fox‮Den" },
+		"bidi in name":     func(v map[string]any) { v["name"] = "Fox\u202eDen" },
 		"markup letters": func(v map[string]any) {
 			v["mark"] = map[string]any{"kind": "monogram", "letters": "<b", "shape": "circle", "fill": "solid"}
 		},
@@ -126,12 +126,14 @@ func TestCompileBrandProjection(t *testing.T) {
 		t.Fatalf("compile v2: %v", err)
 	}
 	mark := v2["mark"].(map[string]any)
+	wordmark := v2["wordmark"].(map[string]any)
 	if v2["source"] != "stack_identity.v2" || v2["displayName"] != "Fox Den" || v2["color"] != "teal" ||
-		v2["accentHex"] != "#00a7c4" || mark["kind"] != "generated" || mark["seed"] != nil {
+		v2["accentHex"] != "#00a7c4" || mark["kind"] != "generated" || mark["seed"] != nil ||
+		len(wordmark) != 2 || wordmark["face"] != "nunito" || wordmark["case"] != "as_typed" {
 		t.Fatalf("v2 projection = %#v", v2)
 	}
 	for key := range v2 {
-		if !strings.Contains("source displayName accentHex color mark", key) {
+		if !strings.Contains("source displayName accentHex color mark wordmark", key) {
 			t.Fatalf("projection must carry only closed fields, found %q", key)
 		}
 	}
@@ -197,6 +199,90 @@ func TestApplyBrandProjectionFollowsAuthorityAndPinnedRelease(t *testing.T) {
 			t.Fatalf("BrandProjectionSupported(%q) = %v", release, got)
 		}
 	}
+
+	// The wordmark follows its own floor: stripped below it, kept from it on.
+	presentation := controlplane.ProjectStackIdentityV1(mustV2(t, cloudV2JSON))
+	v2, err := CompileBrandProjection("Fox Den", &presentation)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ApplyBrandProjection(spec, v2, "v0.63.9")
+	if applied := spec[BrandProjectionKey].(map[string]any); applied["wordmark"] != nil || applied["mark"] == nil {
+		t.Fatalf("a release below the wordmark floor must get the projection without it: %#v", applied)
+	}
+	if v2["wordmark"] == nil {
+		t.Fatal("stripping the applied wordmark must not touch the compiled projection")
+	}
+	ApplyBrandProjection(spec, v2, strings.TrimPrefix(BrandProjectionWordmarkStackKitsRelease, "v"))
+	if wordmark, _ := spec[BrandProjectionKey].(map[string]any)["wordmark"].(map[string]any); wordmark["face"] != "nunito" {
+		t.Fatalf("the wordmark floor release must get the wordmark: %#v", spec[BrandProjectionKey])
+	}
+	for release, want := range map[string]bool{"": false, "v0.62.11": false, "v0.63.9": false, "v0.64.0": true, "0.64.1": true} {
+		if got := BrandProjectionWordmarkSupported(release); got != want {
+			t.Fatalf("BrandProjectionWordmarkSupported(%q) = %v", release, got)
+		}
+	}
+}
+
+// A candidate addressed to a node's older installed CLI is fitted to that
+// release; a supported release and a candidate without the field keep their
+// exact bytes.
+func TestFitBrandProjectionToRelease(t *testing.T) {
+	t.Parallel()
+	candidate := []byte(`{"stackName":"den","brandProjection":{"source":"stack_identity.v2","displayName":"Fox Den","mark":{"kind":"monogram","letters":"FD"},"wordmark":{"face":"inter","case":"upper"}},"services":{"a":{"port":8080}}}`)
+	decode := func(raw []byte) map[string]any {
+		t.Helper()
+		var document map[string]any
+		if err := json.Unmarshal(raw, &document); err != nil {
+			t.Fatal(err)
+		}
+		return document
+	}
+
+	for _, release := range []string{BrandProjectionWordmarkStackKitsRelease, "v0.64.3"} {
+		if fitted, err := FitBrandProjectionToRelease(candidate, release); err != nil || string(fitted) != string(candidate) {
+			t.Fatalf("%s: a release that admits the wordmark must keep the candidate: %s %v", release, fitted, err)
+		}
+	}
+
+	fitted, err := FitBrandProjectionToRelease(candidate, "v0.63.9")
+	if err != nil {
+		t.Fatal(err)
+	}
+	document, original := decode(fitted), decode(candidate)
+	projection := document[BrandProjectionKey].(map[string]any)
+	if _, exists := projection["wordmark"]; exists || projection["displayName"] != "Fox Den" || projection["mark"] == nil {
+		t.Fatalf("below the wordmark floor the projection must lose only the wordmark: %#v", projection)
+	}
+	delete(original[BrandProjectionKey].(map[string]any), "wordmark")
+	if encodedFitted, encodedOriginal := mustJSON(t, document), mustJSON(t, original); encodedFitted != encodedOriginal {
+		t.Fatalf("fitting changed more than the wordmark:\n%s\n%s", encodedFitted, encodedOriginal)
+	}
+
+	fitted, err = FitBrandProjectionToRelease(candidate, "v0.62.10")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, exists := decode(fitted)[BrandProjectionKey]; exists {
+		t.Fatal("a release that predates brandProjection must get none")
+	}
+
+	without := []byte(`{"stackName":"den","brandProjection":{"source":"stack_identity.v1","displayName":"Den","accentHex":"#43a84c"}}`)
+	if fitted, err := FitBrandProjectionToRelease(without, "v0.63.9"); err != nil || string(fitted) != string(without) {
+		t.Fatalf("a candidate without a wordmark must keep its bytes: %s %v", fitted, err)
+	}
+	if _, err := FitBrandProjectionToRelease([]byte(`{"brandProjection":[]}`), "v0.63.9"); err == nil {
+		t.Fatal("a malformed brandProjection must be refused")
+	}
+}
+
+func mustJSON(t *testing.T, value any) string {
+	t.Helper()
+	encoded, err := json.Marshal(value)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(encoded)
 }
 
 // The projection is compiled from the synced identity: the v2 record must

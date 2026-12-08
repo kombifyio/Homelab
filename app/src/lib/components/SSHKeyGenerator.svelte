@@ -64,8 +64,8 @@
     try {
       keyPair = await generateSSHKey(algorithm);
       step = "generated";
-    } catch (err) {
-      error = err instanceof Error ? err.message : tr("ui.sSHKeyGenerator.keyGenerationFailed");
+    } catch {
+      error = tr("ui.sSHKeyGenerator.keyGenerationFailed");
     } finally {
       generating = false;
     }
@@ -97,8 +97,8 @@
     try {
       await onSave(name, keyPair.publicKey, keyPair.privateKey);
       onClose();
-    } catch (err) {
-      error = err instanceof Error ? err.message : tr("ui.sSHKeyGenerator.failedToSaveKey");
+    } catch {
+      error = tr("ui.sSHKeyGenerator.failedToSaveKey");
     } finally {
       saving = false;
     }

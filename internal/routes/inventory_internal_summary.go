@@ -503,31 +503,38 @@ func (h inventoryHandlers) serveCloudRead(
 	serve func(e *httpx.Event, ctx context.Context, scope inventoryScope),
 ) error {
 	local := localcloud.IsToken(e.Request.Header.Get(servicecall.HeaderServiceAuth))
+	var authCfg servicecall.Config
 	if local {
 		if _, err := localcloud.Verify(e.Request.Header.Get(servicecall.HeaderServiceAuth), localcloud.ReadScope); err != nil || e.Request.Method != http.MethodGet {
 			return surface.deny(e, http.StatusForbidden, "local_cloud_read_denied", false, "Use the shared local test owner.")
 		}
-	}
-	if !serviceauth.CanVerify(h.serviceAuthSecret) {
-		return surface.deny(e, http.StatusServiceUnavailable, surface.unavailableReason, true,
-			"Retry after Homelab Runtime service authentication is configured.")
-	}
-	authCfg, err := serviceauth.Apply(servicecall.Config{
-		ServiceName:    runtimeSummaryService,
-		Secret:         h.serviceAuthSecret,
-		SecretNext:     h.serviceAuthNext,
-		AllowedCallers: []string{runtimeSummaryCallerCloud},
-		Enabled:        true,
-	})
-	if err != nil {
-		return surface.deny(e, http.StatusServiceUnavailable, surface.unavailableReason, true,
-			"Retry after Homelab Runtime service authentication is configured.")
-	}
-	if local {
-		authCfg.Secret, authCfg.SecretNext = "", ""
-		authCfg.RequireEd25519 = true
-		authCfg.CallerPublicKeys = map[string]servicecall.CallerPublicKey{
-			localcloud.KeyID: {Service: "cloud", Key: localcloud.Key()},
+		if err := serviceauth.Check(); err != nil {
+			return surface.deny(e, http.StatusServiceUnavailable, surface.unavailableReason, true,
+				"Retry after Homelab Runtime service authentication is configured.")
+		}
+		authCfg = servicecall.Config{
+			ServiceName:    runtimeSummaryService,
+			AllowedCallers: []string{runtimeSummaryCallerCloud},
+			Enabled:        true,
+			RequireEd25519: true,
+			CallerPublicKeys: map[string]servicecall.CallerPublicKey{
+				localcloud.KeyID: {Service: "cloud", Key: localcloud.Key()},
+			},
+		}
+	} else {
+		if !serviceauth.CanVerifyEd25519() {
+			return surface.deny(e, http.StatusServiceUnavailable, surface.unavailableReason, true,
+				"Retry after Homelab Runtime service authentication is configured.")
+		}
+		var err error
+		authCfg, err = serviceauth.ApplyInboundEd25519(servicecall.Config{
+			ServiceName:    runtimeSummaryService,
+			AllowedCallers: []string{runtimeSummaryCallerCloud},
+			Enabled:        true,
+		})
+		if err != nil {
+			return surface.deny(e, http.StatusServiceUnavailable, surface.unavailableReason, true,
+				"Retry after Homelab Runtime service authentication is configured.")
 		}
 	}
 	auth := servicecall.RequireServiceAuth(authCfg)

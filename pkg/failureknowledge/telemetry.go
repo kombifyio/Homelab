@@ -3,6 +3,7 @@ package failureknowledge
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"net/url"
@@ -12,33 +13,66 @@ import (
 
 	"github.com/kombifyio/homelab/internal/gocommon/dataprofile"
 	"github.com/kombifyio/homelab/internal/gocommon/servicecall"
+	"github.com/kombifyio/homelab/pkg/serviceauth"
 	"go.opentelemetry.io/otel"
 	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/trace"
 )
+
+const (
+	// ReasonInvalidOrigin is an origin that is not an https URL with a host
+	// and no userinfo, query, fragment or extra path.
+	ReasonInvalidOrigin = "invalid_origin"
+	// ReasonMissingEd25519SigningKey is an absent SERVICE_AUTH_ED25519_PRIVATE_KEY.
+	ReasonMissingEd25519SigningKey = "missing_ed25519_signing_key"
+	// ReasonInvalidEd25519SigningKey is a malformed Ed25519 environment.
+	// The parse error itself is not returned: it must not carry key material.
+	ReasonInvalidEd25519SigningKey = "invalid_ed25519_signing_key"
+)
+
+// Disabled is why NewTelemetry built no client. Reason is one of the fixed
+// codes above and Error never includes configuration values.
+type Disabled struct {
+	Reason string
+}
+
+func (e *Disabled) Error() string {
+	if e == nil || e.Reason == "" {
+		return "failure telemetry disabled"
+	}
+	return "failure telemetry disabled: " + e.Reason
+}
 
 type Telemetry struct {
 	profileURL string
 	client     *servicecall.Client
 }
 
-func NewTelemetry(origin, secret string) *Telemetry {
+// NewTelemetry builds the Cloud data-profile client for failure telemetry.
+// The client signs only with this process's Ed25519 key. An unusable origin,
+// a missing signing key or a malformed Ed25519 environment returns Disabled
+// and no client.
+func NewTelemetry(origin string) (*Telemetry, error) {
 	endpoint, err := url.Parse(origin)
 	if err != nil || endpoint.Scheme != "https" || endpoint.Host == "" || endpoint.User != nil ||
 		(endpoint.Path != "" && endpoint.Path != "/") || endpoint.RawQuery != "" || endpoint.Fragment != "" {
-		return nil
+		return nil, &Disabled{Reason: ReasonInvalidOrigin}
 	}
-	client, err := servicecall.NewClient(servicecall.Config{
-		ServiceName: "homelab", Target: "cloud", Scope: "data-profile.read", Secret: secret, TokenTTL: time.Minute,
+	client, err := serviceauth.NewOwnKeyClient(servicecall.Config{
+		ServiceName: "homelab", Target: "cloud", Scope: "data-profile.read", TokenTTL: time.Minute,
 	})
 	if err != nil {
-		return nil
+		reason := ReasonInvalidEd25519SigningKey
+		if errors.Is(err, serviceauth.ErrNoSigningKey) {
+			reason = ReasonMissingEd25519SigningKey
+		}
+		return nil, &Disabled{Reason: reason}
 	}
 	endpoint.Path = "/api/v1/internal/data-profile"
 	return &Telemetry{profileURL: endpoint.String(), client: client.WithHTTPClient(&http.Client{
 		Timeout:       time.Second,
 		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
-	})}
+	})}, nil
 }
 
 var releaseVersion = regexp.MustCompile(`^v?[0-9]{1,4}\.[0-9]{1,4}\.[0-9]{1,4}$`)

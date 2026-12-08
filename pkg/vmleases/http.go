@@ -16,33 +16,29 @@ const (
 	serviceCallerCloud = "cloud"
 )
 
-type HandlerConfig struct {
-	ServiceAuthSecret string
-	ServiceAuthNext   string
-}
+// HandlerConfig configures the fail-closed Cloud VM lease read handler.
+// Inbound verification uses the process Ed25519 caller public keys
+// (SERVICE_AUTH_ED25519_PUBLIC_KEYS) only.
+type HandlerConfig struct{}
 
 type Handler struct {
 	service *Service
-	cfg     HandlerConfig
 }
 
-func NewHandler(service *Service, cfg HandlerConfig) *Handler {
-	return &Handler{service: service, cfg: cfg}
+func NewHandler(service *Service, _ HandlerConfig) *Handler {
+	return &Handler{service: service}
 }
 
 // ServeHTTP exposes only Cloud's fail-closed lease inventory read surface.
 // Lease creation, provider execution, validation, patching, desired-spec
 // retrieval, and executor callbacks have no HTTP entry point in this handler.
 func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
-	serviceAuthSecret := strings.TrimSpace(h.cfg.ServiceAuthSecret)
-	if !serviceauth.CanVerify(serviceAuthSecret) {
+	if !serviceauth.CanVerifyEd25519() {
 		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "service_auth_not_configured"})
 		return
 	}
-	authCfg, err := serviceauth.Apply(servicecall.Config{
+	authCfg, err := serviceauth.ApplyInboundEd25519(servicecall.Config{
 		ServiceName:    "homelab",
-		Secret:         serviceAuthSecret,
-		SecretNext:     strings.TrimSpace(h.cfg.ServiceAuthNext),
 		AllowedCallers: []string{serviceCallerCloud},
 		Enabled:        true,
 	})

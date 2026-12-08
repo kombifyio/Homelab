@@ -16,7 +16,7 @@ import (
 	"github.com/sigstore/sigstore-go/pkg/verify"
 )
 
-const PinnedGitHubTrustedRootSHA256 = "f7a479f2bd2cc8d0389c74e99319a68524f3019d283d1c93d6de24362717012c"
+const PinnedGitHubTrustedRootSHA256 = "6927a9dbde2d0e1023558eb3dde08a4acc84da862ee4ddb55a2f710ca9a17c60"
 
 //go:embed sigstore-trusted-root.json
 var trustedRoot []byte

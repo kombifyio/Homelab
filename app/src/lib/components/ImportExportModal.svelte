@@ -61,8 +61,8 @@
         const csvContent = exportToCSV(items);
         downloadCSV(csvContent);
         onClose();
-      } catch (err) {
-        exportError = err instanceof Error ? err.message : tr("ui.importExportModal.csvExportFailed");
+      } catch {
+        exportError = tr("ui.importExportModal.csvExportFailed");
       }
       return;
     }
@@ -73,9 +73,8 @@
         const bitwardenJSON = exportToBitwardenJSON(items);
         downloadBitwardenJSON(bitwardenJSON);
         onClose();
-      } catch (err) {
-        exportError =
-          err instanceof Error ? err.message : tr("ui.importExportModal.bitwardenExportFailed");
+      } catch {
+        exportError = tr("ui.importExportModal.bitwardenExportFailed");
       }
       return;
     }
@@ -104,8 +103,8 @@
       );
       downloadExport(exportData);
       onClose();
-    } catch (err) {
-      exportError = err instanceof Error ? err.message : tr("ui.importExportModal.exportFailed");
+    } catch {
+      exportError = tr("ui.importExportModal.exportFailed");
     } finally {
       exporting = false;
     }
@@ -129,8 +128,8 @@
         importItems = await importWallet(importPreview);
         importStep = "preview";
       }
-    } catch (err) {
-      importError = err instanceof Error ? err.message : tr("ui.importExportModal.failedToReadFile");
+    } catch {
+      importError = tr("ui.importExportModal.failedToReadFile");
       importStep = "upload";
     }
   }
@@ -147,8 +146,8 @@
     try {
       importItems = await importWallet(importPreview, importPassword);
       importStep = "preview";
-    } catch (err) {
-      importError = err instanceof Error ? err.message : tr("ui.importExportModal.decryptionFailed");
+    } catch {
+      importError = tr("ui.importExportModal.decryptionFailed");
     }
   }
 
@@ -159,8 +158,8 @@
     try {
       await onImport(importItems);
       onClose();
-    } catch (err) {
-      importError = err instanceof Error ? err.message : tr("ui.importExportModal.importFailed");
+    } catch {
+      importError = tr("ui.importExportModal.importFailed");
     } finally {
       importing = false;
     }

@@ -69,11 +69,10 @@ type Executor interface {
 
 // Config configures the handler.
 type Config struct {
-	Enabled            bool
-	Secret, SecretNext string
-	SigningKey         ed25519.PrivateKey
-	Executor           Executor
-	Now                func() time.Time
+	Enabled    bool
+	SigningKey ed25519.PrivateKey
+	Executor   Executor
+	Now        func() time.Time
 }
 
 // Unavailable reserves the route while the endpoint is not configured.
@@ -84,10 +83,10 @@ func Unavailable() http.Handler {
 	})
 }
 
-// NewHandler returns the participant endpoint. Missing enablement, secret or
-// signing key leaves the route closed (fail closed).
+// NewHandler returns the participant endpoint. Missing enablement, Ed25519
+// caller public keys or signing key leaves the route closed (fail closed).
 func NewHandler(cfg Config) http.Handler {
-	if !cfg.Enabled || !serviceauth.CanVerify(cfg.Secret) || len(cfg.SigningKey) != ed25519.PrivateKeySize {
+	if !cfg.Enabled || !serviceauth.CanVerifyEd25519() || len(cfg.SigningKey) != ed25519.PrivateKeySize {
 		return Unavailable()
 	}
 	if cfg.Executor == nil {
@@ -97,8 +96,9 @@ func NewHandler(cfg Config) http.Handler {
 		cfg.Now = time.Now
 	}
 	h := &handler{cfg: cfg}
-	authCfg, err := serviceauth.Apply(servicecall.Config{Enabled: true, ServiceName: ServiceName, Secret: cfg.Secret,
-		SecretNext: cfg.SecretNext, AllowedCallers: []string{"gateway"}})
+	authCfg, err := serviceauth.ApplyInboundEd25519(servicecall.Config{
+		Enabled: true, ServiceName: ServiceName, AllowedCallers: []string{"gateway"},
+	})
 	if err != nil {
 		return Unavailable()
 	}

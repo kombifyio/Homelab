@@ -46,8 +46,8 @@
         });
       });
       selectedCredentials = allIds;
-    } catch (err) {
-      error = err instanceof Error ? err.message : tr("ui.serviceDiscovery.discoveryFailed");
+    } catch {
+      error = tr("ui.serviceDiscovery.discoveryFailed");
     } finally {
       loading = false;
     }
@@ -92,8 +92,8 @@
       }
       onCredentialsAdded();
       onClose();
-    } catch (err) {
-      error = err instanceof Error ? err.message : tr("ui.serviceDiscovery.failedToAddCredentials");
+    } catch {
+      error = tr("ui.serviceDiscovery.failedToAddCredentials");
     } finally {
       adding = false;
     }

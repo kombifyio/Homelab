@@ -53,8 +53,8 @@
         plan = await readApplicationAdoption(service.id, jobId);
         phase = "review";
       }
-    } catch (e) {
-      error = e instanceof Error ? e.message : String(e);
+    } catch {
+      error = tr("ui.services.adoptionFailed");
     } finally {
       busy = false;
     }
@@ -72,8 +72,8 @@
         await onComplete();
         if (active) phase = "verified";
       }
-    } catch (e) {
-      error = e instanceof Error ? e.message : String(e);
+    } catch {
+      error = tr("ui.services.adoptionFailed");
     } finally {
       busy = false;
     }

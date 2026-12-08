@@ -13,6 +13,7 @@ import (
 	"github.com/kombifyio/homelab/internal/stackkitrelease"
 	"github.com/kombifyio/homelab/pkg/api/agentpb"
 	"github.com/kombifyio/homelab/pkg/controlplane"
+	"github.com/kombifyio/homelab/pkg/specv2"
 	"golang.org/x/mod/semver"
 	"google.golang.org/protobuf/proto"
 )
@@ -77,7 +78,35 @@ func ReadNodeStackKitRelease(ctx context.Context, tenantID, agentID string) (Nod
 // the bootstrap-level cutover while the command targets a cutover release:
 // that CLI cannot read the bootstrapLevel-bearing spec, and Homelab never
 // down-projects it to the retired setupPolicy.applicationDefault.
+//
+// The command's candidate StackSpec is then fitted to the release it is
+// addressed to: Homelab derives brandProjection for its own pinned release,
+// so a node kept on an older installed CLI gets the projection without the
+// fields that CLI's closed schema refuses (the wordmark before
+// specv2.BrandProjectionWordmarkStackKitsRelease; its monogram then has no
+// logo file).
 func AddressNodeStackKitRelease(ctx context.Context, tenantID, agentID string, command *agentpb.StackKitCommand) error {
+	if err := addressNodeStackKitRelease(ctx, tenantID, agentID, command); err != nil {
+		return err
+	}
+	return fitCandidateToAddressedRelease(command)
+}
+
+// fitCandidateToAddressedRelease fits the derived brandProjection of the
+// command's candidate StackSpec to the release that compiles it.
+func fitCandidateToAddressedRelease(command *agentpb.StackKitCommand) error {
+	if command == nil || command.Release == nil || len(command.CandidateSpecJson) == 0 {
+		return nil
+	}
+	fitted, err := specv2.FitBrandProjectionToRelease(command.CandidateSpecJson, stackKitReleaseTag(command.Release.Version))
+	if err != nil {
+		return err
+	}
+	command.CandidateSpecJson = fitted
+	return nil
+}
+
+func addressNodeStackKitRelease(ctx context.Context, tenantID, agentID string, command *agentpb.StackKitCommand) error {
 	reader := nodeStackKitReleaseReader.Load()
 	if reader == nil || command == nil || command.Release == nil {
 		return nil

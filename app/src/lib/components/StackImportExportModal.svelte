@@ -119,8 +119,8 @@
       const content = await file.text();
       importContent = content;
       await validateContent();
-    } catch (err) {
-      importError = err instanceof Error ? err.message : tr("ui.stackImportExportModal.couldNotReadFile");
+    } catch {
+      importError = tr("ui.stackImportExportModal.couldNotReadFile");
     }
   }
 
@@ -144,8 +144,8 @@
       const content = await file.text();
       importContent = content;
       await validateContent();
-    } catch (err) {
-      importError = err instanceof Error ? err.message : tr("ui.stackImportExportModal.couldNotReadFile");
+    } catch {
+      importError = tr("ui.stackImportExportModal.couldNotReadFile");
     }
   }
 
@@ -166,7 +166,7 @@
         importStep = "preview";
       }
     } catch (err) {
-      importError = err instanceof Error ? err.message : tr("ui.stackImportExportModal.validationFailed");
+      importError = tr("ui.stackImportExportModal.validationFailed");
       importDiagnostics = buildDiagnostics("validate-import", err);
     } finally {
       validating = false;
@@ -205,7 +205,7 @@
         );
       }
     } catch (err) {
-      importError = err instanceof Error ? err.message : tr("ui.importExportModal.importFailed");
+      importError = tr("ui.importExportModal.importFailed");
       importDiagnostics = buildDiagnostics("import", err);
       importStep = "preview";
     } finally {
@@ -245,7 +245,7 @@
 
       onClose();
     } catch (err) {
-      exportError = err instanceof Error ? err.message : tr("ui.importExportModal.exportFailed");
+      exportError = tr("ui.importExportModal.exportFailed");
       exportDiagnostics = buildDiagnostics("export", err);
     } finally {
       exporting = false;

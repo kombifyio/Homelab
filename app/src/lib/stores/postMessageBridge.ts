@@ -105,13 +105,22 @@ export class PortalAuthError extends Error {
   }
 }
 
-export interface AiErrorHandoverRequest {
-  schema: "kombify.ai-handover.v1";
-  targetPanelMode: "support";
-  agentId: "kombify-support";
-  prompt: string;
-  errorContext: Record<string, unknown>;
-}
+export type AiErrorHandoverRequest =
+  | {
+      schema: "kombify.ai-handover.v2";
+      targetPanelMode: "server" | "ril" | "ai" | "assistant";
+      harnessId: "ril-ops" | "kombify-ai";
+      prompt: string;
+      errorContext: Record<string, unknown>;
+    }
+  | {
+      schema: "kombify.ai-handover.v1";
+      targetPanelMode: "support" | "server" | "ril" | "ai" | "assistant";
+      agentId?: "kombify-support";
+      harnessId?: "ril-ops" | "kombify-ai" | "support";
+      prompt: string;
+      errorContext: Record<string, unknown>;
+    };
 
 export interface AiErrorHandoverFailure {
   code: string;
@@ -386,7 +395,10 @@ function buildAiErrorHandoverMessage(
     schema: request.schema,
     target_panel: "floating",
     target_panel_mode: request.targetPanelMode,
-    agent_id: request.agentId,
+    ...(request.harnessId ? { harness_id: request.harnessId } : {}),
+    ...("agentId" in request && request.agentId
+      ? { agent_id: request.agentId }
+      : {}),
     prompt: request.prompt,
     error_context: stripUndefined(request.errorContext),
   };
@@ -641,7 +653,8 @@ function handleAiHandoverAcknowledgement(data: PortalMessage): void {
   if (
     data.tool !== TOOL_ID ||
     data.schema !== AI_HANDOVER_ACK_SCHEMA ||
-    data.handover_schema !== "kombify.ai-handover.v1" ||
+    (data.handover_schema !== "kombify.ai-handover.v2" &&
+      data.handover_schema !== "kombify.ai-handover.v1") ||
     typeof data.correlation_id !== "string"
   ) {
     return;
