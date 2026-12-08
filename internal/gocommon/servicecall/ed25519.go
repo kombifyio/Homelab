@@ -54,32 +54,52 @@ type jwtHeaderFields struct {
 	Typ string `json:"typ,omitempty"`
 }
 
+// rawURLStrict enforces canonical unpadded base64url (non-zero trailing unused
+// bits are rejected).
+var rawURLStrict = base64.RawURLEncoding.Strict()
+
 // ParseSigningKey parses "<kid>=<base64url 32-byte seed>".
 func ParseSigningKey(raw string) (kid string, key ed25519.PrivateKey, err error) {
 	kid, encoded, ok := strings.Cut(strings.TrimSpace(raw), "=")
 	kid = strings.TrimSpace(kid)
-	seed, decodeErr := base64.RawURLEncoding.DecodeString(strings.TrimRight(strings.TrimSpace(encoded), "="))
-	if !ok || !validKeyID(kid) || decodeErr != nil || len(seed) != ed25519.SeedSize {
+	encoded = strings.TrimSpace(encoded)
+	if !ok || !validKeyID(kid) || len(encoded) != 43 {
+		return "", nil, ErrInvalidKeyMaterial
+	}
+	seed, decodeErr := rawURLStrict.DecodeString(encoded)
+	if decodeErr != nil || len(seed) != ed25519.SeedSize {
 		return "", nil, ErrInvalidKeyMaterial
 	}
 	return kid, ed25519.NewKeyFromSeed(seed), nil
 }
 
 // ParseCallerPublicKeys parses "<svc>:<kid>=<base64url key>,...". A malformed
-// entry or a duplicate kid fails the whole set, so a typo never silently
-// disables verification.
+// entry (including empty CSV segments, extra colons, or non-canonical base64url)
+// or a duplicate kid fails the whole set, so a typo never silently disables
+// verification.
 func ParseCallerPublicKeys(raw string) (map[string]CallerPublicKey, error) {
 	keys := map[string]CallerPublicKey{}
-	for _, entry := range strings.Split(raw, ",") {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return keys, nil
+	}
+	for _, entry := range strings.Split(trimmed, ",") {
 		entry = strings.TrimSpace(entry)
 		if entry == "" {
-			continue
+			return nil, ErrInvalidKeyMaterial
 		}
 		binding, encoded, ok := strings.Cut(entry, "=")
 		service, kid, bound := strings.Cut(binding, ":")
+		if !ok || !bound || strings.Contains(kid, ":") {
+			return nil, ErrInvalidKeyMaterial
+		}
 		service, kid = strings.ToLower(strings.TrimSpace(service)), strings.TrimSpace(kid)
-		key, err := base64.RawURLEncoding.DecodeString(strings.TrimRight(strings.TrimSpace(encoded), "="))
-		if !ok || !bound || service == "" || !validKeyID(kid) || err != nil || len(key) != ed25519.PublicKeySize {
+		encoded = strings.TrimSpace(encoded)
+		if service == "" || !validKeyID(kid) || len(encoded) != 43 {
+			return nil, ErrInvalidKeyMaterial
+		}
+		key, err := rawURLStrict.DecodeString(encoded)
+		if err != nil || len(key) != ed25519.PublicKeySize {
 			return nil, ErrInvalidKeyMaterial
 		}
 		if _, dup := keys[kid]; dup {
@@ -189,7 +209,7 @@ func verifyWithConfig(token string, cfg Config) (*Claims, error) {
 		}
 		return verifyHS256Parts(payloadPart, sigPart, signingInput, cfg.Secret, cfg.SecretNext)
 	}
-	rawHeader, err := base64.RawURLEncoding.DecodeString(headerPart)
+	rawHeader, err := rawURLStrict.DecodeString(headerPart)
 	if err != nil {
 		return nil, ErrBadToken
 	}
@@ -231,14 +251,14 @@ func verifyEd25519Parts(payloadPart, sigPart, signingInput, kid string, keys map
 	var sigBuf [ed25519.SignatureSize]byte
 	var encBuf [86]byte
 	copy(encBuf[:], sigPart)
-	n, err := base64.RawURLEncoding.Decode(sigBuf[:], encBuf[:])
+	n, err := rawURLStrict.Decode(sigBuf[:], encBuf[:])
 	if err != nil || n != ed25519.SignatureSize {
 		return nil, ErrBadToken
 	}
 	if !ed25519.Verify(caller.Key, []byte(signingInput), sigBuf[:]) {
 		return nil, ErrBadSignature
 	}
-	payload, err := base64.RawURLEncoding.DecodeString(payloadPart)
+	payload, err := rawURLStrict.DecodeString(payloadPart)
 	if err != nil {
 		return nil, ErrBadToken
 	}

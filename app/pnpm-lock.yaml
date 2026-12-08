@@ -166,19 +166,19 @@ overrides:
   cross-spawn@>=7 <7.1.1: '>=7.1.1 <8'
   vite: npm:@voidzero-dev/vite-plus-core@1.5.1
   vite-plus: 1.5.1
-  '@kombify/notifications': file:third_party/npm/cloud-notifications-0.6.17.tgz
+  '@kombify/notifications': file:third_party/npm/cloud-notifications-0.6.18.tgz
   '@kombify/tsconfig': file:third_party/npm/tsconfig-0.1.1.tgz
-  '@kombiverselabs/ai-sdk': file:third_party/npm/ai-sdk-0.20.19.tgz
-  '@kombiverselabs/cloud-notifications': file:third_party/npm/cloud-notifications-0.6.17.tgz
-  '@kombiverselabs/design': file:third_party/npm/design-0.14.5.tgz
-  '@kombiverselabs/embed': file:third_party/npm/embed-0.20.19.tgz
-  '@kombiverselabs/execution-contracts': file:third_party/npm/execution-contracts-0.20.19.tgz
+  '@kombiverselabs/ai-sdk': file:third_party/npm/ai-sdk-0.21.0.tgz
+  '@kombiverselabs/cloud-notifications': file:third_party/npm/cloud-notifications-0.6.18.tgz
+  '@kombiverselabs/design': file:third_party/npm/design-0.14.6.tgz
+  '@kombiverselabs/embed': file:third_party/npm/embed-0.21.0.tgz
+  '@kombiverselabs/execution-contracts': file:third_party/npm/execution-contracts-0.21.0.tgz
   '@kombiverselabs/observability': file:third_party/npm/observability-0.81.15.tgz
-  '@kombiverselabs/onboarding-core': file:third_party/npm/onboarding-core-0.14.5.tgz
-  '@kombiverselabs/speechkit-voice-ui-kit': file:third_party/npm/speechkit-voice-ui-kit-0.82.14.tgz
+  '@kombiverselabs/onboarding-core': file:third_party/npm/onboarding-core-0.14.6.tgz
+  '@kombiverselabs/speechkit-voice-ui-kit': file:third_party/npm/speechkit-voice-ui-kit-0.82.15.tgz
   '@kombiverselabs/speechkit-voiceagent-client': file:third_party/npm/speechkit-voiceagent-client-0.82.15.tgz
   '@kombiverselabs/tsconfig': file:third_party/npm/tsconfig-0.1.1.tgz
-  '@kombiverselabs/ui': file:third_party/npm/ui-0.14.5.tgz
+  '@kombiverselabs/ui': file:third_party/npm/ui-0.14.6.tgz
   cookie@<0.7.0: '>=0.7.2'
   ws@>=8 <8.23.0: '>=8.23.1'
   undici@>=7.0.0 <7.30.1: '>=7.30.1'
@@ -206,23 +206,23 @@ importers:
         specifier: 5.3.0
         version: 5.3.0
       '@kombiverselabs/ai-sdk':
-        specifier: file:third_party/npm/ai-sdk-0.20.19.tgz
-        version: file:third_party/npm/ai-sdk-0.20.19.tgz(ws@8.23.1)
+        specifier: file:third_party/npm/ai-sdk-0.21.0.tgz
+        version: file:third_party/npm/ai-sdk-0.21.0.tgz(ws@8.23.1)
       '@kombiverselabs/design':
-        specifier: file:third_party/npm/design-0.14.5.tgz
-        version: file:third_party/npm/design-0.14.5.tgz
+        specifier: file:third_party/npm/design-0.14.6.tgz
+        version: file:third_party/npm/design-0.14.6.tgz
       '@kombiverselabs/embed':
-        specifier: file:third_party/npm/embed-0.20.19.tgz
-        version: file:third_party/npm/embed-0.20.19.tgz(@kombiverselabs/speechkit-voiceagent-client@file:third_party/npm/speechkit-voiceagent-client-0.82.15.tgz(ws@8.23.1))(ws@8.23.1)
+        specifier: file:third_party/npm/embed-0.21.0.tgz
+        version: file:third_party/npm/embed-0.21.0.tgz(@kombiverselabs/speechkit-voiceagent-client@file:third_party/npm/speechkit-voiceagent-client-0.82.15.tgz(ws@8.23.1))(ws@8.23.1)
       '@kombiverselabs/observability':
         specifier: file:third_party/npm/observability-0.81.15.tgz
         version: file:third_party/npm/observability-0.81.15.tgz(@sentry/cloudflare@10.76.1)(@sentry/sveltekit@10.76.1(@opentelemetry/core@2.10.0(@opentelemetry/api@1.9.1))(@sveltejs/kit@3.1.1(@opentelemetry/api@1.9.1)(@sveltejs/vite-plugin-svelte@7.3.1(@voidzero-dev/vite-plus-core@1.5.1(@types/node@24.19.1)(jiti@2.7.0)(typescript@6.0.3))(svelte@5.57.2(@typescript-eslint/types@8.71.1)))(@voidzero-dev/vite-plus-core@1.5.1(@types/node@24.19.1)(jiti@2.7.0)(typescript@6.0.3))(svelte@5.57.2(@typescript-eslint/types@8.71.1))(typescript@6.0.3))(@voidzero-dev/vite-plus-core@1.5.1(@types/node@24.19.1)(jiti@2.7.0)(typescript@6.0.3))(supports-color@7.2.0)(svelte@5.57.2(@typescript-eslint/types@8.71.1)))
       '@kombiverselabs/onboarding-core':
-        specifier: file:third_party/npm/onboarding-core-0.14.5.tgz
-        version: file:third_party/npm/onboarding-core-0.14.5.tgz
+        specifier: file:third_party/npm/onboarding-core-0.14.6.tgz
+        version: file:third_party/npm/onboarding-core-0.14.6.tgz
       '@kombiverselabs/ui':
-        specifier: file:third_party/npm/ui-0.14.5.tgz
-        version: file:third_party/npm/ui-0.14.5.tgz(@kombiverselabs/design@file:third_party/npm/design-0.14.5.tgz)(@kombiverselabs/onboarding-core@file:third_party/npm/onboarding-core-0.14.5.tgz)(lucide-react@1.53.0(react@19.3.0))(react-dom@19.3.0(react@19.3.0))(react@19.3.0)(svelte@5.57.2(@typescript-eslint/types@8.71.1))
+        specifier: file:third_party/npm/ui-0.14.6.tgz
+        version: file:third_party/npm/ui-0.14.6.tgz(@kombiverselabs/design@file:third_party/npm/design-0.14.6.tgz)(@kombiverselabs/onboarding-core@file:third_party/npm/onboarding-core-0.14.6.tgz)(lucide-react@1.53.0(react@19.3.0))(react-dom@19.3.0(react@19.3.0))(react@19.3.0)(svelte@5.57.2(@typescript-eslint/types@8.71.1))
       '@lucide/svelte':
         specifier: 1.53.0
         version: 1.53.0(svelte@5.57.2(@typescript-eslint/types@8.71.1))
@@ -270,14 +270,14 @@ importers:
         specifier: 4.4.0
         version: 4.4.0
       '@kombify/notifications':
-        specifier: file:third_party/npm/cloud-notifications-0.6.17.tgz
-        version: '@kombiverselabs/cloud-notifications@file:third_party/npm/cloud-notifications-0.6.17.tgz'
+        specifier: file:third_party/npm/cloud-notifications-0.6.18.tgz
+        version: '@kombiverselabs/cloud-notifications@file:third_party/npm/cloud-notifications-0.6.18.tgz'
       '@kombify/tsconfig':
         specifier: file:third_party/npm/tsconfig-0.1.1.tgz
         version: '@kombiverselabs/tsconfig@file:third_party/npm/tsconfig-0.1.1.tgz'
       '@kombiverselabs/execution-contracts':
-        specifier: file:third_party/npm/execution-contracts-0.20.19.tgz
-        version: file:third_party/npm/execution-contracts-0.20.19.tgz
+        specifier: file:third_party/npm/execution-contracts-0.21.0.tgz
+        version: file:third_party/npm/execution-contracts-0.21.0.tgz
       '@kombiverselabs/speechkit-voiceagent-client':
         specifier: file:third_party/npm/speechkit-voiceagent-client-0.82.15.tgz
         version: file:third_party/npm/speechkit-voiceagent-client-0.82.15.tgz(ws@8.23.1)
@@ -676,25 +676,25 @@ packages:
   '@keyv/serialize@1.1.1':
     resolution: {integrity: sha512-dXn3FZhPv0US+7dtJsIi2R+c7qWYiReoEh5zUntWCf4oSpMNib8FDhSoed6m3QyZdx5hK7iLFkYk3rNxwt8vTA==}
 
-  '@kombiverselabs/ai-sdk@file:third_party/npm/ai-sdk-0.20.19.tgz':
-    resolution: {integrity: sha512-iZGHHN1O9cNQKruQkUfCzr8UuF+bpIdgOizPcmVF/aFSm/jNkTVSYJkETQh0W4UPJEgPGUxdOinHONry9ATpiQ==, tarball: file:third_party/npm/ai-sdk-0.20.19.tgz}
-    version: 0.20.19
+  '@kombiverselabs/ai-sdk@file:third_party/npm/ai-sdk-0.21.0.tgz':
+    resolution: {integrity: sha512-XNdFRzXQmihBhkoWynzWUFPhwg+uSUPJ7gPgNdFDqonQ+Sa8cS6hPEqbM90cyE9sCj1NNrCrh5BNWpBMDO0Ccw==, tarball: file:third_party/npm/ai-sdk-0.21.0.tgz}
+    version: 0.21.0
 
-  '@kombiverselabs/cloud-notifications@file:third_party/npm/cloud-notifications-0.6.17.tgz':
-    resolution: {integrity: sha512-7zUxkW+TbHa7dqzAgkL6MvfJRggxPPZmP2OwBCDnS2ys1Omu0dqHauyu5N3icQSxRthFfW/9pr3IG6DH2Im0Xw==, tarball: file:third_party/npm/cloud-notifications-0.6.17.tgz}
-    version: 0.6.17
+  '@kombiverselabs/cloud-notifications@file:third_party/npm/cloud-notifications-0.6.18.tgz':
+    resolution: {integrity: sha512-RHrMwWvGU5ZVyy6UdOGBQ0NPW86fjcEm9kpyaguR6etb9yvCAmfp1Rmi07nS4lsSQIj1aacO2NJH8uuye3Ccrg==, tarball: file:third_party/npm/cloud-notifications-0.6.18.tgz}
+    version: 0.6.18
 
-  '@kombiverselabs/design@file:third_party/npm/design-0.14.5.tgz':
-    resolution: {integrity: sha512-6tO8xu/odk1rKPiXjjIIXw2FXoTsX5byRNcMbBZgrzMqkjSbNip7yUwpgtnMaiReFSW10qJotlcJFgcRjj5oXQ==, tarball: file:third_party/npm/design-0.14.5.tgz}
-    version: 0.14.5
+  '@kombiverselabs/design@file:third_party/npm/design-0.14.6.tgz':
+    resolution: {integrity: sha512-xPBaiKKvVTM8wyT8OqlDnehP5Y+lLY37/g1SCnbA/48xKdvQGuHytkolYn7q1fW3EHBGjHZvr782C9s2Qd9Upg==, tarball: file:third_party/npm/design-0.14.6.tgz}
+    version: 0.14.6
 
-  '@kombiverselabs/embed@file:third_party/npm/embed-0.20.19.tgz':
-    resolution: {integrity: sha512-hJy5l42ZaSbaTSFUljzqBdWCYgUX5/G9Juwwdj/lct28zuko5wCf3GQ9p12GTafkdL8nIeMOAo35V8SMqIVW3A==, tarball: file:third_party/npm/embed-0.20.19.tgz}
-    version: 0.20.19
+  '@kombiverselabs/embed@file:third_party/npm/embed-0.21.0.tgz':
+    resolution: {integrity: sha512-8hXT0IyWBlOxbHSsO/iXQn0CAgf/sP40+HW0kSLlDwsLywY0x5iidM8qxlxGrLgu82UEkOibRBncUymvtp6GPQ==, tarball: file:third_party/npm/embed-0.21.0.tgz}
+    version: 0.21.0
 
-  '@kombiverselabs/execution-contracts@file:third_party/npm/execution-contracts-0.20.19.tgz':
-    resolution: {integrity: sha512-VoduBItrqxGCYQ2umRVnW3J/ybKqyfmlUa9zLK5+z1XBxbqa5C8qvRRILozaNWIK6GDpNZjskoy3UDXX/8R1gQ==, tarball: file:third_party/npm/execution-contracts-0.20.19.tgz}
-    version: 0.20.19
+  '@kombiverselabs/execution-contracts@file:third_party/npm/execution-contracts-0.21.0.tgz':
+    resolution: {integrity: sha512-WXa03YvOyZkbdIuzfjCXwIlLOWqZI4VtztfOQsxE1/468l9QMqskjSuguCJncbf4A0NpHl+/GgIgrjFWfXQ2hg==, tarball: file:third_party/npm/execution-contracts-0.21.0.tgz}
+    version: 0.21.0
 
   '@kombiverselabs/observability@file:third_party/npm/observability-0.81.15.tgz':
     resolution: {integrity: sha512-dsWt4etDxaRn3cWSVy0V7DtJpIFSwBH650JtQQ+RFZ0ReG5fT7TKNmqCTOlyjEkL5ntx405NgvQplebeA2l0Tg==, tarball: file:third_party/npm/observability-0.81.15.tgz}
@@ -715,13 +715,13 @@ packages:
       posthog-node:
         optional: true
 
-  '@kombiverselabs/onboarding-core@file:third_party/npm/onboarding-core-0.14.5.tgz':
-    resolution: {integrity: sha512-OT0GfdQL9uds2fZXSe1QZyJ9qSQ8pXH7uLXygSqGqmiVvY9mOQCXTp2z2MBvfRsUF2BtaoE/gfdNhh7BKu2EQQ==, tarball: file:third_party/npm/onboarding-core-0.14.5.tgz}
-    version: 0.14.5
+  '@kombiverselabs/onboarding-core@file:third_party/npm/onboarding-core-0.14.6.tgz':
+    resolution: {integrity: sha512-fz81sXP3ez9EFHlQBYH83QGwhGfZFYSshgQtqYJFp87QD6U3obKSq6EDuI4/UL1bX+wKbdy5yJQrskOXU+l07A==, tarball: file:third_party/npm/onboarding-core-0.14.6.tgz}
+    version: 0.14.6
 
-  '@kombiverselabs/speechkit-voice-ui-kit@file:third_party/npm/speechkit-voice-ui-kit-0.82.14.tgz':
-    resolution: {integrity: sha512-FFaIFi06Dyk1FWNqFLUhYWiknowboBdVtkK2pi7u3aSKUe4jmzx9rNIlmrdXiSciALrMIuIKGGNDISOvutz0Fw==, tarball: file:third_party/npm/speechkit-voice-ui-kit-0.82.14.tgz}
-    version: 0.82.14
+  '@kombiverselabs/speechkit-voice-ui-kit@file:third_party/npm/speechkit-voice-ui-kit-0.82.15.tgz':
+    resolution: {integrity: sha512-Hg6g51gXnTynhw6xcwgDlgLUY31aH82o5fh1J//WqAEgwIxgnHf/kKxqn7fB7OMB9ZYsanOgUEX+PIUaLTiZlQ==, tarball: file:third_party/npm/speechkit-voice-ui-kit-0.82.15.tgz}
+    version: 0.82.15
     engines: {node: '>=24.22.1 <25 || >=26.12.1'}
     peerDependencies:
       '@kombiverselabs/speechkit-voiceagent-client': '>=0.2.0'
@@ -743,12 +743,12 @@ packages:
     resolution: {integrity: sha512-fgQrM+OGWwhZQBaCABEvLu5Ge05z/4JgBilYe1jmXEd9P2W+W67M8WItODMZVGKQ4vSo95zstFPWH7FeBBK8rg==, tarball: file:third_party/npm/tsconfig-0.1.1.tgz}
     version: 0.1.1
 
-  '@kombiverselabs/ui@file:third_party/npm/ui-0.14.5.tgz':
-    resolution: {integrity: sha512-WXzVmjE3Gc7x9nc+aEU9r8D/agJH3lTuW97XyT0xbO1qPFK6+Oq5n7/PoEtdzJoMtvCKFCye81saFPIGs/4fNA==, tarball: file:third_party/npm/ui-0.14.5.tgz}
-    version: 0.14.5
+  '@kombiverselabs/ui@file:third_party/npm/ui-0.14.6.tgz':
+    resolution: {integrity: sha512-l3RoQhV68n8f8Ca4OmPaqu6V9B+eBd76GTCltORIQCxRlEHIdoRgFIHqOSQ5vJJ4H5VniBXCdM7dw8J4a8FnzQ==, tarball: file:third_party/npm/ui-0.14.6.tgz}
+    version: 0.14.6
     peerDependencies:
-      '@kombiverselabs/design': 0.14.5
-      '@kombiverselabs/onboarding-core': 0.14.5
+      '@kombiverselabs/design': 0.14.6
+      '@kombiverselabs/onboarding-core': 0.14.6
       lucide-react: ^1.53.0
       react: ^19.3.0
       react-dom: ^19.3.0
@@ -3523,28 +3523,28 @@ snapshots:
 
   '@keyv/serialize@1.1.1': {}
 
-  '@kombiverselabs/ai-sdk@file:third_party/npm/ai-sdk-0.20.19.tgz(ws@8.23.1)':
+  '@kombiverselabs/ai-sdk@file:third_party/npm/ai-sdk-0.21.0.tgz(ws@8.23.1)':
     dependencies:
       '@ag-ui/core': 1.0.3(zod@4.6.7)
-      '@kombiverselabs/execution-contracts': file:third_party/npm/execution-contracts-0.20.19.tgz
+      '@kombiverselabs/execution-contracts': file:third_party/npm/execution-contracts-0.21.0.tgz
       '@kombiverselabs/speechkit-voiceagent-client': file:third_party/npm/speechkit-voiceagent-client-0.82.15.tgz(ws@8.23.1)
       zod: 4.6.7
     transitivePeerDependencies:
       - ws
 
-  '@kombiverselabs/cloud-notifications@file:third_party/npm/cloud-notifications-0.6.17.tgz': {}
+  '@kombiverselabs/cloud-notifications@file:third_party/npm/cloud-notifications-0.6.18.tgz': {}
 
-  '@kombiverselabs/design@file:third_party/npm/design-0.14.5.tgz': {}
+  '@kombiverselabs/design@file:third_party/npm/design-0.14.6.tgz': {}
 
-  '@kombiverselabs/embed@file:third_party/npm/embed-0.20.19.tgz(@kombiverselabs/speechkit-voiceagent-client@file:third_party/npm/speechkit-voiceagent-client-0.82.15.tgz(ws@8.23.1))(ws@8.23.1)':
+  '@kombiverselabs/embed@file:third_party/npm/embed-0.21.0.tgz(@kombiverselabs/speechkit-voiceagent-client@file:third_party/npm/speechkit-voiceagent-client-0.82.15.tgz(ws@8.23.1))(ws@8.23.1)':
     dependencies:
-      '@kombiverselabs/ai-sdk': file:third_party/npm/ai-sdk-0.20.19.tgz(ws@8.23.1)
-      '@kombiverselabs/speechkit-voice-ui-kit': file:third_party/npm/speechkit-voice-ui-kit-0.82.14.tgz(@kombiverselabs/speechkit-voiceagent-client@file:third_party/npm/speechkit-voiceagent-client-0.82.15.tgz(ws@8.23.1))
+      '@kombiverselabs/ai-sdk': file:third_party/npm/ai-sdk-0.21.0.tgz(ws@8.23.1)
+      '@kombiverselabs/speechkit-voice-ui-kit': file:third_party/npm/speechkit-voice-ui-kit-0.82.15.tgz(@kombiverselabs/speechkit-voiceagent-client@file:third_party/npm/speechkit-voiceagent-client-0.82.15.tgz(ws@8.23.1))
     transitivePeerDependencies:
       - '@kombiverselabs/speechkit-voiceagent-client'
       - ws
 
-  '@kombiverselabs/execution-contracts@file:third_party/npm/execution-contracts-0.20.19.tgz':
+  '@kombiverselabs/execution-contracts@file:third_party/npm/execution-contracts-0.21.0.tgz':
     dependencies:
       '@noble/curves': 1.9.7
       '@noble/hashes': 1.8.0
@@ -3555,9 +3555,9 @@ snapshots:
       '@sentry/cloudflare': 10.76.1
       '@sentry/sveltekit': 10.76.1(@opentelemetry/core@2.10.0(@opentelemetry/api@1.9.1))(@sveltejs/kit@3.1.1(@opentelemetry/api@1.9.1)(@sveltejs/vite-plugin-svelte@7.3.1(@voidzero-dev/vite-plus-core@1.5.1(@types/node@24.19.1)(jiti@2.7.0)(typescript@6.0.3))(svelte@5.57.2(@typescript-eslint/types@8.71.1)))(@voidzero-dev/vite-plus-core@1.5.1(@types/node@24.19.1)(jiti@2.7.0)(typescript@6.0.3))(svelte@5.57.2(@typescript-eslint/types@8.71.1))(typescript@6.0.3))(@voidzero-dev/vite-plus-core@1.5.1(@types/node@24.19.1)(jiti@2.7.0)(typescript@6.0.3))(supports-color@7.2.0)(svelte@5.57.2(@typescript-eslint/types@8.71.1))
 
-  '@kombiverselabs/onboarding-core@file:third_party/npm/onboarding-core-0.14.5.tgz': {}
+  '@kombiverselabs/onboarding-core@file:third_party/npm/onboarding-core-0.14.6.tgz': {}
 
-  '@kombiverselabs/speechkit-voice-ui-kit@file:third_party/npm/speechkit-voice-ui-kit-0.82.14.tgz(@kombiverselabs/speechkit-voiceagent-client@file:third_party/npm/speechkit-voiceagent-client-0.82.15.tgz(ws@8.23.1))':
+  '@kombiverselabs/speechkit-voice-ui-kit@file:third_party/npm/speechkit-voice-ui-kit-0.82.15.tgz(@kombiverselabs/speechkit-voiceagent-client@file:third_party/npm/speechkit-voiceagent-client-0.82.15.tgz(ws@8.23.1))':
     optionalDependencies:
       '@kombiverselabs/speechkit-voiceagent-client': file:third_party/npm/speechkit-voiceagent-client-0.82.15.tgz(ws@8.23.1)
 
@@ -3567,11 +3567,11 @@ snapshots:
 
   '@kombiverselabs/tsconfig@file:third_party/npm/tsconfig-0.1.1.tgz': {}
 
-  '@kombiverselabs/ui@file:third_party/npm/ui-0.14.5.tgz(@kombiverselabs/design@file:third_party/npm/design-0.14.5.tgz)(@kombiverselabs/onboarding-core@file:third_party/npm/onboarding-core-0.14.5.tgz)(lucide-react@1.53.0(react@19.3.0))(react-dom@19.3.0(react@19.3.0))(react@19.3.0)(svelte@5.57.2(@typescript-eslint/types@8.71.1))':
+  '@kombiverselabs/ui@file:third_party/npm/ui-0.14.6.tgz(@kombiverselabs/design@file:third_party/npm/design-0.14.6.tgz)(@kombiverselabs/onboarding-core@file:third_party/npm/onboarding-core-0.14.6.tgz)(lucide-react@1.53.0(react@19.3.0))(react-dom@19.3.0(react@19.3.0))(react@19.3.0)(svelte@5.57.2(@typescript-eslint/types@8.71.1))':
     dependencies:
-      '@kombify/notifications': '@kombiverselabs/cloud-notifications@file:third_party/npm/cloud-notifications-0.6.17.tgz'
-      '@kombiverselabs/design': file:third_party/npm/design-0.14.5.tgz
-      '@kombiverselabs/onboarding-core': file:third_party/npm/onboarding-core-0.14.5.tgz
+      '@kombify/notifications': '@kombiverselabs/cloud-notifications@file:third_party/npm/cloud-notifications-0.6.18.tgz'
+      '@kombiverselabs/design': file:third_party/npm/design-0.14.6.tgz
+      '@kombiverselabs/onboarding-core': file:third_party/npm/onboarding-core-0.14.6.tgz
       '@lucide/svelte': 1.61.0(svelte@5.57.2(@typescript-eslint/types@8.71.1))
       svelte: 5.57.2(@typescript-eslint/types@8.71.1)
     optionalDependencies:
