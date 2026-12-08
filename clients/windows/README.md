@@ -369,4 +369,7 @@ installer carries one.
   Companion exists, at start and after a switch-on, as `"<exe>" --activate "%1"`:
   a start with `--activate` reads exactly the one argument after it as the URL and
   loads the configuration as for a start without arguments, so a URL cannot add
-  switches. Any other route only brings the window to the front.
+  switches. Two more routes are on the closed list for the Companion's plus button:
+  `/servers/connect` opens Connect server (install command and pairing code, "Add a
+  device") and `/monitoring` the monitoring page ("Server status"). Any other route
+  only brings the window to the front.
