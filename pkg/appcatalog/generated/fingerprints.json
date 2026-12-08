@@ -4,7 +4,7 @@
     {
       "id": "nuclei-templates",
       "repository": "https://github.com/projectdiscovery/nuclei-templates",
-      "commit": "ea78bdd41af25ffad3caa89bf31c1915e3d845c3",
+      "commit": "758c2842a3993b79275f286915fcf0b0ef40059c",
       "license": "MIT",
       "path": "http/technologies, http/exposed-panels"
     }
@@ -808,6 +808,31 @@
           "values": [
             "<title> BigFix </title>",
             "<div class=\"bigfix-logo\">"
+          ],
+          "condition": "or"
+        },
+        {
+          "type": "status",
+          "status": [
+            200
+          ]
+        }
+      ]
+    },
+    {
+      "app": "bitwarden",
+      "template": "bitwarden-vault-panel",
+      "paths": [
+        "/"
+      ],
+      "condition": "and",
+      "matchers": [
+        {
+          "type": "word",
+          "part": "body",
+          "values": [
+            "Bitwarden Web Vault</title>",
+            "alt=\"Bitwarden"
           ],
           "condition": "or"
         },
@@ -1823,6 +1848,26 @@
       ]
     },
     {
+      "app": "crafty-controller",
+      "template": "crafty-controller-panel",
+      "paths": [
+        "/"
+      ],
+      "condition": "or",
+      "matchers": [
+        {
+          "type": "word",
+          "part": "body",
+          "values": [
+            "<title>Crafty Controller</title>",
+            "/assets/crafty.webmanifest",
+            "/assets/css/crafty.css"
+          ],
+          "condition": "and"
+        }
+      ]
+    },
+    {
       "app": "crater-invoice",
       "template": "crater-detect",
       "paths": [
@@ -2828,6 +2873,28 @@
       ]
     },
     {
+      "app": "firefly-iii",
+      "template": "firefly-iii-panel",
+      "paths": [
+        "/login"
+      ],
+      "condition": "and",
+      "matchers": [
+        {
+          "type": "word",
+          "part": "all",
+          "values": [
+            "<strong>Firefly</strong> III",
+            "Login to Firefly III",
+            "<b>Firefly</b> III</a>",
+            "title=\"Firefly III",
+            "firefly_session="
+          ],
+          "condition": "or"
+        }
+      ]
+    },
+    {
       "app": "flagsmith",
       "template": "flagsmith-detect",
       "paths": [
@@ -3094,6 +3161,32 @@
             "alt=\"FreshRSS",
             "About FreshRSS",
             "FreshRSS</title>"
+          ],
+          "condition": "or"
+        },
+        {
+          "type": "status",
+          "status": [
+            200
+          ]
+        }
+      ]
+    },
+    {
+      "app": "friendica",
+      "template": "friendica-panel",
+      "paths": [
+        "/"
+      ],
+      "condition": "and",
+      "matchers": [
+        {
+          "type": "word",
+          "part": "body",
+          "values": [
+            "title=\"Search in Friendica",
+            "Welcome to Friendica Social Network",
+            "content=\"Friendica"
           ],
           "condition": "or"
         },
@@ -3989,6 +4082,32 @@
       ]
     },
     {
+      "app": "humhub",
+      "template": "humhub-detect",
+      "paths": [
+        "/"
+      ],
+      "condition": "and",
+      "matchers": [
+        {
+          "type": "word",
+          "part": "body",
+          "values": [
+            "/static/js/humhub-app.js",
+            "humhub.modules.ui.view.setState(",
+            "humhub.config.set("
+          ],
+          "condition": "and"
+        },
+        {
+          "type": "status",
+          "status": [
+            200
+          ]
+        }
+      ]
+    },
+    {
       "app": "hydra",
       "template": "hydra-dashboard",
       "paths": [
@@ -4818,6 +4937,39 @@
             "<title ng-bind=\"$root.title\">Keenetic Web</title>"
           ],
           "condition": "or"
+        },
+        {
+          "type": "status",
+          "status": [
+            200
+          ]
+        }
+      ]
+    },
+    {
+      "app": "keila",
+      "template": "keila-detect",
+      "paths": [
+        "/"
+      ],
+      "condition": "and",
+      "matchers": [
+        {
+          "type": "regex",
+          "part": "body",
+          "values": [
+            "(?is)<title>\\s*Sign in\\s*·\\s*Keila\\s*</title>"
+          ],
+          "condition": "or"
+        },
+        {
+          "type": "word",
+          "part": "body",
+          "values": [
+            "content=\"Open Source Newsletters\"",
+            "placeholder=\"you@keila.io\""
+          ],
+          "condition": "and"
         },
         {
           "type": "status",
@@ -5688,6 +5840,31 @@
       ]
     },
     {
+      "app": "medusa",
+      "template": "medusa-storefront-detect",
+      "paths": [
+        "/"
+      ],
+      "condition": "and",
+      "matchers": [
+        {
+          "type": "word",
+          "part": "body",
+          "values": [
+            "<title>Medusa Next.js Starter Template</title>",
+            "A performant frontend ecommerce starter template with Next.js"
+          ],
+          "condition": "and"
+        },
+        {
+          "type": "status",
+          "status": [
+            200
+          ]
+        }
+      ]
+    },
+    {
       "app": "memos",
       "template": "memos-panel",
       "paths": [
@@ -5898,6 +6075,32 @@
       ]
     },
     {
+      "app": "mobilizon",
+      "template": "mobilizon-detect",
+      "paths": [
+        "/"
+      ],
+      "condition": "and",
+      "matchers": [
+        {
+          "type": "word",
+          "part": "body",
+          "values": [
+            "Mobilizon doesn't work properly without JavaScript enabled",
+            "/feed/instance/atom",
+            "/feed/instance/ics"
+          ],
+          "condition": "and"
+        },
+        {
+          "type": "status",
+          "status": [
+            200
+          ]
+        }
+      ]
+    },
+    {
       "app": "monica",
       "template": "monica-detect",
       "paths": [
@@ -5992,6 +6195,31 @@
           "type": "status",
           "status": [
             401
+          ]
+        }
+      ]
+    },
+    {
+      "app": "navidrome",
+      "template": "navidrome-panel",
+      "paths": [
+        "/app/"
+      ],
+      "condition": "and",
+      "matchers": [
+        {
+          "type": "word",
+          "part": "body",
+          "values": [
+            "<title>Navidrome</title>",
+            "content=\"Navidrome Music Server"
+          ],
+          "condition": "and"
+        },
+        {
+          "type": "status",
+          "status": [
+            200
           ]
         }
       ]
@@ -6942,6 +7170,57 @@
           "part": "body",
           "values": [
             "<title>Greenbone Security Assistant"
+          ],
+          "condition": "or"
+        },
+        {
+          "type": "status",
+          "status": [
+            200
+          ]
+        }
+      ]
+    },
+    {
+      "app": "openvpn",
+      "template": "openvpn-admin",
+      "paths": [
+        "/",
+        "/login",
+        "/index.php"
+      ],
+      "condition": "and",
+      "matchers": [
+        {
+          "type": "word",
+          "part": "body",
+          "values": [
+            "<title>OpenVPN-Admin",
+            "<title>OpenVPN Admin"
+          ],
+          "condition": "or"
+        },
+        {
+          "type": "status",
+          "status": [
+            200
+          ]
+        }
+      ]
+    },
+    {
+      "app": "openvpn",
+      "template": "openvpn-router-management",
+      "paths": [
+        "/"
+      ],
+      "condition": "and",
+      "matchers": [
+        {
+          "type": "word",
+          "part": "body",
+          "values": [
+            "Router Management - Server OpenVPN"
           ],
           "condition": "or"
         },
@@ -8410,6 +8689,32 @@
       ]
     },
     {
+      "app": "restreamer",
+      "template": "restreamer-detect",
+      "paths": [
+        "/"
+      ],
+      "condition": "and",
+      "matchers": [
+        {
+          "type": "word",
+          "part": "body",
+          "values": [
+            "<title>Restreamer</title>",
+            "datarhei Restreamer logo",
+            "Did you mean to go to the admin panel?"
+          ],
+          "condition": "and"
+        },
+        {
+          "type": "status",
+          "status": [
+            200
+          ]
+        }
+      ]
+    },
+    {
       "app": "rport",
       "template": "rport-detect",
       "paths": [
@@ -8495,6 +8800,31 @@
           "part": "body",
           "values": [
             "<title>Unleashed Login</title>"
+          ],
+          "condition": "or"
+        },
+        {
+          "type": "status",
+          "status": [
+            200
+          ]
+        }
+      ]
+    },
+    {
+      "app": "rundeck",
+      "template": "rundeck-login",
+      "paths": [
+        "/user/login"
+      ],
+      "condition": "and",
+      "matchers": [
+        {
+          "type": "word",
+          "part": "body",
+          "values": [
+            "alt=\"Rundeck\"",
+            "/assets/rundeck"
           ],
           "condition": "or"
         },
@@ -10186,6 +10516,30 @@
       ]
     },
     {
+      "app": "wings",
+      "template": "pterodactyl-wings-detect",
+      "paths": [
+        "/api/system"
+      ],
+      "condition": "and",
+      "matchers": [
+        {
+          "type": "status",
+          "status": [
+            401
+          ]
+        },
+        {
+          "type": "word",
+          "part": "body",
+          "values": [
+            "The required authorization heads were not present in the request"
+          ],
+          "condition": "or"
+        }
+      ]
+    },
+    {
       "app": "wordpress",
       "template": "wordpress-detect",
       "paths": [
@@ -10867,6 +11221,10 @@
     {
       "app": "openstack",
       "hash": 1232596212
+    },
+    {
+      "app": "openvpn",
+      "hash": 396533629
     },
     {
       "app": "opnsense",
