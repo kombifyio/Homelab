@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/netip"
 	"net/url"
 	"regexp"
 	"strings"
@@ -46,20 +47,25 @@ type ServerTerminalRouteConfig struct {
 	// wallet_item_id that is a kombify Wallet item id is read from the Wallet;
 	// any other id keeps resolving against the legacy Wallet store.
 	KombifyWallet *kombifywallet.Client
+	// ResolveHost resolves a managed target's SSH host to the addresses it
+	// answers with. Nil uses the process resolver. The Gateway access tuple
+	// route refuses a host whose answer is not publicly routable.
+	ResolveHost func(ctx context.Context, host string) ([]netip.Addr, error)
 }
 
 type serverTerminalHandlers struct {
-	servers    controlplane.ServerRuntimeStore
-	targets    jobs.ManagedRuntimeTargetResolver
-	wallet     controlplane.WalletStore
-	kombify    *kombifywallet.Client
-	activity   controlplane.ActivityStore
-	now        func() time.Time
-	installKey func(context.Context, *jobs.ManagedRuntimeTarget, string, string) error
-	channel    *executionchannel.Channel
-	mu         sync.Mutex
-	sessions   map[string]*serverTerminalSession
-	active     map[string]string
+	servers     controlplane.ServerRuntimeStore
+	targets     jobs.ManagedRuntimeTargetResolver
+	wallet      controlplane.WalletStore
+	kombify     *kombifywallet.Client
+	activity    controlplane.ActivityStore
+	now         func() time.Time
+	resolveHost func(context.Context, string) ([]netip.Addr, error)
+	installKey  func(context.Context, *jobs.ManagedRuntimeTarget, string, string) error
+	channel     *executionchannel.Channel
+	mu          sync.Mutex
+	sessions    map[string]*serverTerminalSession
+	active      map[string]string
 }
 
 type serverTerminalSession struct {
@@ -125,14 +131,16 @@ func RegisterServerTerminalRoutes(r *httpx.Router, cfg ServerTerminalRouteConfig
 	}
 	h := &serverTerminalHandlers{
 		servers: cfg.Servers, targets: cfg.Targets, wallet: cfg.Wallet, kombify: cfg.KombifyWallet, activity: cfg.Activity, now: cfg.Now,
-		installKey: installAuthorizedKey,
-		channel:    &executionchannel.Channel{Servers: cfg.Servers, Targets: cfg.Targets, Now: cfg.Now},
-		sessions:   map[string]*serverTerminalSession{}, active: map[string]string{},
+		resolveHost: cfg.ResolveHost,
+		installKey:  installAuthorizedKey,
+		channel:     &executionchannel.Channel{Servers: cfg.Servers, Targets: cfg.Targets, Now: cfg.Now},
+		sessions:    map[string]*serverTerminalSession{}, active: map[string]string{},
 	}
 	r.GET("/api/v1/servers/{serverId}/access", h.access)
 	r.POST("/api/v1/servers/{serverId}/access/authorized-key", h.authorizeUserKey)
 	r.POST("/api/v1/servers/{serverId}/terminal-sessions", h.createSession)
 	r.GET("/api/v1/terminal-sessions/{sessionId}/stream", h.stream)
+	h.registerGatewayAccessRoute(r)
 }
 
 func (h *serverTerminalHandlers) access(e *httpx.Event) error {
