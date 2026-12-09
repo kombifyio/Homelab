@@ -16,11 +16,113 @@ else
 fi
 stackkits_log_dir="${STACKKITS_LOG_DIR:-${pb_data_dir}/stackkits/logs}"
 
+# Ownership repair of the persistent trees, run as root before dropping to
+# homelab. The homelab uid/gid is pinned in the image, but a disk written by an
+# image with other ids (or by a root process) keeps the old owner, and the
+# runtime then fails with "permission denied" deep in the tree (TSDB lock, stack
+# lifecycle files, proxy certificates).
+#
+# Safety rules for a root-owned walk of a disk the runtime user can write:
+# - roots are canonicalised, must be absolute and never a system directory;
+# - find never follows a symlink and -xdev keeps it on the root's filesystem;
+# - chown -h changes a symlink itself, never its target;
+# - a regular file with more than one hard link may share its inode with a file
+#   outside the tree, so it is skipped and counted, never re-owned;
+# - each entry is re-owned by its own chown right after find stats it. This
+#   keeps the stat-to-chown window per entry; it is safe because the container
+#   is the disk's only writer (one replica, the runtime not started yet).
+# Only mismatched entries cost a chown; a healthy disk costs two stat-only
+# walks of its own filesystem.
+
+# Refuses an ownership root that is relative or a system directory.
+ownership_path_allowed() {
+  local name="$1" value="$2" path="$3"
+  if [[ "${path}" != /* ]]; then
+    echo "[unified] ERROR: ${name}=${value} is not an absolute path; refusing the ownership repair" >&2
+    return 1
+  fi
+  case "${path%/}/" in
+    / | /etc/* | /usr/* | /bin/* | /sbin/* | /lib/* | /app/* | /proc/* | /sys/* | /dev/*)
+      echo "[unified] ERROR: ${name}=${value} resolves to the system path ${path}; refusing the ownership repair" >&2
+      return 1
+      ;;
+  esac
+}
+
+# Prints the canonical path of an existing directory that may be re-owned, or
+# fails with an ERROR line when the value is relative, unresolvable or a
+# system directory.
+ownership_root() {
+  local name="$1" value="$2" canonical
+  ownership_path_allowed "${name}" "${value}" "${value}" || return 1
+  if ! canonical="$(readlink -f -- "${value}")" || [[ "${canonical}" != /* || ! -d "${canonical}" ]]; then
+    echo "[unified] ERROR: ${name}=${value} does not resolve to a directory; refusing the ownership repair" >&2
+    return 1
+  fi
+  ownership_path_allowed "${name}" "${value}" "${canonical}" || return 1
+  printf '%s\n' "${canonical}"
+}
+
+# Re-owns every entry under the canonical root that homelab does not own. A
+# failure on the root itself or on any entry is fatal (the runtime would only
+# crash later on permission denied); an entry that vanished during the walk is
+# ignored. A correctly owned disk makes no chown call, so a container without
+# CAP_CHOWN still boots on it.
+repair_data_ownership() {
+  local root="$1" failures repaired skipped failed
+  if [[ "$(stat -c %u:%g "${root}")" != "$(id -u homelab):$(id -g homelab)" ]] \
+     && ! chown -h homelab:homelab "${root}"; then
+    echo "[unified] ERROR: data ownership repair failed: cannot re-own the root ${root}" >&2
+    return 1
+  fi
+  # Counts are NUL-terminated names counted as NUL bytes, so odd names cannot
+  # skew them. find's own exit status is ignored: it is non-zero when an entry
+  # vanishes mid-walk, which is harmless.
+  skipped="$(find "${root}" -xdev -type f -links +1 \( ! -user homelab -o ! -group homelab \) \
+      -print0 2>/dev/null | tr -cd '\0' | wc -c || true)"
+  failures="$(mktemp)"
+  repaired="$(find "${root}" -xdev \( ! -user homelab -o ! -group homelab \) ! \( -type f -links +1 \) \( \
+      -exec chown -h homelab:homelab {} \; -print0 \
+      -o -exec sh -c 'if [ -e "$1" ] || [ -L "$1" ]; then echo "[unified] chown failed: $1" >&2; printf x >>"$2"; fi' _ {} "${failures}" \; \
+    \) | tr -cd '\0' | wc -c || true)"
+  failed="$(wc -c <"${failures}")"
+  rm -f "${failures}"
+  repaired="${repaired//[[:space:]]/}" skipped="${skipped//[[:space:]]/}" failed="${failed//[[:space:]]/}"
+  echo "[unified] data ownership: ${root} repaired=${repaired} skipped_hardlinks=${skipped} failed=${failed} owner=$(id -u homelab):$(id -g homelab)"
+  if (( skipped > 0 )); then
+    echo "[unified] warning: ${skipped} hard-linked file(s) under ${root} keep their owner; they may share an inode with a file outside the tree" >&2
+  fi
+  if (( failed > 0 )); then
+    echo "[unified] ERROR: data ownership repair failed for ${failed} entries under ${root}; the runtime user cannot write them (see the chown errors above); refusing to start" >&2
+    return 1
+  fi
+}
+
 if [[ "$(id -u)" == "0" && "${HOMELAB_RUN_AS_ROOT:-}" != "1" ]]; then
-  mkdir -p "${data_dir}" "${pb_data_dir}" "${stackkits_log_dir}"
-  chown homelab:homelab "${data_dir}" "${pb_data_dir}" "$(dirname "${stackkits_log_dir}")" "${stackkits_log_dir}"
-  if ! find "${data_dir}" -maxdepth "${HOMELAB_DATA_CHOWN_MAX_DEPTH:-3}" -exec chown homelab:homelab {} +; then
-    echo "[unified] warning: data ownership refresh was incomplete; continuing startup" >&2
+  # Validate the configured paths before creating anything, create them, then
+  # resolve and validate the real (symlink-free) roots.
+  for entry in "HOMELAB_DATA_DIR=${data_dir}" "HOMELAB_STATE_DIR=${pb_data_dir}" "STACKKITS_LOG_DIR=${stackkits_log_dir}"; do
+    ownership_path_allowed "${entry%%=*}" "${entry#*=}" "${entry#*=}" || exit 1
+  done
+  if ! mkdir -p "${data_dir}" "${pb_data_dir}" "${stackkits_log_dir}"; then
+    echo "[unified] ERROR: cannot create ${data_dir}, ${pb_data_dir} or ${stackkits_log_dir}; refusing to start" >&2
+    exit 1
+  fi
+  data_root="$(ownership_root HOMELAB_DATA_DIR "${data_dir}")" || exit 1
+  state_root="$(ownership_root HOMELAB_STATE_DIR "${pb_data_dir}")" || exit 1
+  log_root="$(ownership_root STACKKITS_LOG_DIR "${stackkits_log_dir}")" || exit 1
+  repair_data_ownership "${data_root}" || exit 1
+  # A state directory outside the data directory, or on another filesystem
+  # (which -xdev does not enter), needs its own walk.
+  if [[ "${state_root}/" != "${data_root%/}/"* || "$(stat -c %d "${state_root}")" != "$(stat -c %d "${data_root}")" ]]; then
+    repair_data_ownership "${state_root}" || exit 1
+  fi
+  # A log directory outside both walked roots is re-owned itself (not its
+  # parent, which may be shared); its contents belong to the runtime already.
+  if [[ "${log_root}/" != "${data_root%/}/"* && "${log_root}/" != "${state_root%/}/"* ]] \
+     && ! chown -h homelab:homelab "${log_root}"; then
+    echo "[unified] ERROR: data ownership repair failed for ${log_root}; refusing to start" >&2
+    exit 1
   fi
   exec su-exec homelab "$0" "$@"
 fi
