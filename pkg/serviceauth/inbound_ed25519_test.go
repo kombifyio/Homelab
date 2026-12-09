@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"net/netip"
 	"strings"
 	"testing"
 	"time"
@@ -19,6 +20,7 @@ import (
 	stackroutes "github.com/kombifyio/homelab/internal/routes/stacks"
 	"github.com/kombifyio/homelab/pkg/controlplane"
 	"github.com/kombifyio/homelab/pkg/httpx"
+	"github.com/kombifyio/homelab/pkg/jobs"
 	"github.com/kombifyio/homelab/pkg/serviceauth"
 	"github.com/kombifyio/homelab/pkg/vmleases"
 	contract "github.com/kombifyio/stackkits/contracts/datasubject"
@@ -379,4 +381,200 @@ func TestInboundReceiversAreEd25519Only(t *testing.T) {
 			}
 		})
 	})
+
+	// The Gateway's inventory-bound SSH target tuple is the one private read
+	// an off-host observe shell may make: only caller gateway, only a bound
+	// request, only its own narrow scope, and only the tuple — never a
+	// credential, the LAN address it refused or another owner's server.
+	t.Run("server access tuple", func(t *testing.T) {
+		store := controlplane.NewMemoryStore()
+		if _, err := store.UpsertServerRuntime(context.Background(), controlplane.ServerRuntime{
+			ID: "srv-1", TenantID: "tenant-1", OwnerSubjectID: "owner-1", StackID: "stack-1",
+			Name: "lab", LeaseID: "lease-1", ConnectionState: "connected", Generation: 7,
+		}); err != nil {
+			t.Fatal(err)
+		}
+		router := httpx.NewRouter()
+		routes.RegisterServerTerminalRoutes(router, routes.ServerTerminalRouteConfig{
+			Servers: store,
+			Targets: gatewayAccessTargets{},
+			ResolveHost: func(_ context.Context, host string) ([]netip.Addr, error) {
+				if host == "lab.example.com" {
+					return []netip.Addr{netip.MustParseAddr("93.184.216.34")}, nil
+				}
+				return []netip.Addr{netip.MustParseAddr("10.0.0.5"), netip.MustParseAddr("::1")}, nil
+			},
+			Now: time.Now,
+		})
+		mux := router.BuildMux()
+		path := "/api/v1/internal/servers/srv-1/access"
+		body := func(owner, tenant, serverID string) []byte {
+			encoded, err := json.Marshal(map[string]string{"ownerSubject": owner, "tenantId": tenant, "serverId": serverID})
+			if err != nil {
+				t.Fatal(err)
+			}
+			return encoded
+		}
+		binding, err := servicecall.NewRequestBinding(http.MethodPost, path, body("owner-1", "tenant-1", "srv-1"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		send := func(payload []byte, token string) *httptest.ResponseRecorder {
+			rec := httptest.NewRecorder()
+			req := httptest.NewRequest(http.MethodPost, path, bytes.NewReader(payload))
+			req.Header.Set("Content-Type", "application/json")
+			req.Header.Set(servicecall.HeaderServiceAuth, token)
+			mux.ServeHTTP(rec, req)
+			return rec
+		}
+		issueBound := func(caller, kid string, key ed25519.PrivateKey) string {
+			tok, tokErr := servicecall.IssueBoundToken(servicecall.Config{
+				ServiceName: caller, SigningKey: key, SigningKeyID: kid,
+				Scope: routes.ServerAccessGatewayScope, TokenTTL: time.Minute,
+			}, "homelab", binding, "req-1")
+			if tokErr != nil {
+				t.Fatal(tokErr)
+			}
+			return tok
+		}
+		bound := body("owner-1", "tenant-1", "srv-1")
+
+		t.Run("returns only the inventory tuple to the gateway", func(t *testing.T) {
+			setInboundEnv(t, allPublicKeys)
+			rec := send(bound, issueBound("gateway", gwKid, gwKey))
+			if rec.Code != http.StatusOK {
+				t.Fatalf("bound gateway tuple = %d: %s", rec.Code, rec.Body.String())
+			}
+			var answer map[string]any
+			if err := json.Unmarshal(rec.Body.Bytes(), &answer); err != nil {
+				t.Fatalf("tuple is not JSON: %v", err)
+			}
+			if len(answer) != 6 || answer["server_id"] != "srv-1" || answer["host"] != "lab.example.com" ||
+				answer["port"] != float64(2222) || answer["host_key_fingerprint"] != gatewayAccessHostKey ||
+				answer["server_generation"] != float64(7) || answer["resolved_address"] != "93.184.216.34" {
+				t.Fatalf("tuple = %v, want exactly the six inventory fields", answer)
+			}
+			for _, forbidden := range []string{"ssh-", "PRIVATE KEY", "user", "password", "10.0.0.5"} {
+				if strings.Contains(rec.Body.String(), forbidden) {
+					t.Fatalf("tuple carries %q: %s", forbidden, rec.Body.String())
+				}
+			}
+		})
+
+		t.Run("refuses HS256, another caller, and an unbound token", func(t *testing.T) {
+			setInboundEnv(t, allPublicKeys)
+			if rec := send(bound, issueHS256(t, "gateway", routes.ServerAccessGatewayScope, nil)); rec.Code != http.StatusUnauthorized {
+				t.Fatalf("HS256 token = %d, want 401: %s", rec.Code, rec.Body.String())
+			}
+			if rec := send(bound, issueBound("cloud", cloudKid, cloudKey)); rec.Code != http.StatusForbidden {
+				t.Fatalf("wrong caller cloud = %d, want 403: %s", rec.Code, rec.Body.String())
+			}
+			if rec := send(bound, issueEdDSA(t, "gateway", gwKid, gwKey, routes.ServerAccessGatewayScope, nil)); rec.Code != http.StatusUnauthorized {
+				t.Fatalf("unbound token = %d, want 401: %s", rec.Code, rec.Body.String())
+			}
+		})
+
+		t.Run("refuses another owner, another tenant and an unknown field", func(t *testing.T) {
+			setInboundEnv(t, allPublicKeys)
+			foreign := body("owner-2", "tenant-1", "srv-1")
+			foreignBinding, bindErr := servicecall.NewRequestBinding(http.MethodPost, path, foreign)
+			if bindErr != nil {
+				t.Fatal(bindErr)
+			}
+			tok, tokErr := servicecall.IssueBoundToken(servicecall.Config{
+				ServiceName: "gateway", SigningKey: gwKey, SigningKeyID: gwKid,
+				Scope: routes.ServerAccessGatewayScope, TokenTTL: time.Minute,
+			}, "homelab", foreignBinding, "req-2")
+			if tokErr != nil {
+				t.Fatal(tokErr)
+			}
+			if rec := send(foreign, tok); rec.Code != http.StatusNotFound {
+				t.Fatalf("another owner's server = %d, want 404: %s", rec.Code, rec.Body.String())
+			}
+			otherTenant := body("owner-1", "tenant-2", "srv-1")
+			otherBinding, bindErr := servicecall.NewRequestBinding(http.MethodPost, path, otherTenant)
+			if bindErr != nil {
+				t.Fatal(bindErr)
+			}
+			tok, tokErr = servicecall.IssueBoundToken(servicecall.Config{
+				ServiceName: "gateway", SigningKey: gwKey, SigningKeyID: gwKid,
+				Scope: routes.ServerAccessGatewayScope, TokenTTL: time.Minute,
+			}, "homelab", otherBinding, "req-3")
+			if tokErr != nil {
+				t.Fatal(tokErr)
+			}
+			if rec := send(otherTenant, tok); rec.Code != http.StatusNotFound {
+				t.Fatalf("another tenant = %d, want 404: %s", rec.Code, rec.Body.String())
+			}
+			// A body the route does not know is refused even when the caller
+			// signs exactly what it sends, and the mismatch path above already
+			// refuses a signed body that is then altered.
+			unknown := []byte(`{"ownerSubject":"owner-1","tenantId":"tenant-1","serverId":"srv-1","host":"evil.example.com"}`)
+			unknownBinding, bindErr := servicecall.NewRequestBinding(http.MethodPost, path, unknown)
+			if bindErr != nil {
+				t.Fatal(bindErr)
+			}
+			tok, tokErr = servicecall.IssueBoundToken(servicecall.Config{
+				ServiceName: "gateway", SigningKey: gwKey, SigningKeyID: gwKid,
+				Scope: routes.ServerAccessGatewayScope, TokenTTL: time.Minute,
+			}, "homelab", unknownBinding, "req-4")
+			if tokErr != nil {
+				t.Fatal(tokErr)
+			}
+			if rec := send(unknown, tok); rec.Code != http.StatusBadRequest || !strings.Contains(rec.Body.String(), "invalid_request") {
+				t.Fatalf("body with an unknown field = %d, want 400 invalid_request: %s", rec.Code, rec.Body.String())
+			}
+		})
+
+		t.Run("refuses a resolved address that is not public", func(t *testing.T) {
+			setInboundEnv(t, allPublicKeys)
+			// A host whose only answers are the LAN and the host itself is
+			// never handed out, and the refused address is not echoed.
+			router := httpx.NewRouter()
+			routes.RegisterServerTerminalRoutes(router, routes.ServerTerminalRouteConfig{
+				Servers: store,
+				Targets: gatewayAccessTargets{host: "lan-only.invalid"},
+				ResolveHost: func(_ context.Context, host string) ([]netip.Addr, error) {
+					return []netip.Addr{netip.MustParseAddr("10.0.0.5"), netip.MustParseAddr("169.254.169.254"), netip.MustParseAddr("100.64.0.9")}, nil
+				},
+				Now: time.Now,
+			})
+			lanMux := router.BuildMux()
+			rec := httptest.NewRecorder()
+			req := httptest.NewRequest(http.MethodPost, path, bytes.NewReader(bound))
+			req.Header.Set("Content-Type", "application/json")
+			req.Header.Set(servicecall.HeaderServiceAuth, issueBound("gateway", gwKid, gwKey))
+			lanMux.ServeHTTP(rec, req)
+			if rec.Code != http.StatusConflict || !strings.Contains(rec.Body.String(), "resolved_address_not_public") {
+				t.Fatalf("LAN-only answer = %d %s, want 409 resolved_address_not_public", rec.Code, rec.Body.String())
+			}
+			if strings.Contains(rec.Body.String(), "10.0.0.5") || strings.Contains(rec.Body.String(), "169.254") {
+				t.Fatalf("refusal echoes the address: %s", rec.Body.String())
+			}
+		})
+
+		t.Run("fails closed 503 when only SERVICE_AUTH_SECRET is set", func(t *testing.T) {
+			setInboundEnv(t, "")
+			if rec := send(bound, issueHS256(t, "gateway", routes.ServerAccessGatewayScope, nil)); rec.Code != http.StatusServiceUnavailable {
+				t.Fatalf("missing Ed25519 keys = %d, want 503", rec.Code)
+			}
+		})
+	})
+}
+
+const gatewayAccessHostKey = "SHA256:2zQpWjC1T0c9kQrJx0dvJ7iT0L7Y6oVYw0bq0h9M0nE"
+
+// gatewayAccessTargets is the managed-lease resolver of a lab server: a name,
+// a port, the confirmed host key and custody evidence, never a private address.
+type gatewayAccessTargets struct{ host string }
+
+func (g gatewayAccessTargets) ResolveManagedRuntimeTarget(context.Context, jobs.ManagedRuntimeTargetRequest) (*jobs.ManagedRuntimeTarget, error) {
+	host := g.host
+	if host == "" {
+		host = "lab.example.com"
+	}
+	return &jobs.ManagedRuntimeTarget{
+		Host: host, SSHUser: "owner", SSHPort: 2222,
+		SSHHostKey: gatewayAccessHostKey, SSHPrivateKey: "custody-key-reference",
+	}, nil
 }
