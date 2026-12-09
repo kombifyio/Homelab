@@ -1,8 +1,19 @@
 {
   "schemaVersion": "stackkits.release-notes/v1",
-  "version": "v0.63.17",
+  "version": "v0.63.18",
   "changelogUrl": "https://stackkit.cc/changelog",
   "releases": [
+    {
+      "version": "v0.63.18",
+      "date": "2026-12-09",
+      "entries": [
+        {
+          "kind": "fixed",
+          "scope": "accessgate",
+          "text": "report refusal reasons only from a typed allowlist"
+        }
+      ]
+    },
     {
       "version": "v0.63.17",
       "date": "2026-12-09",
@@ -1053,19 +1064,8 @@
           "text": "diagnose,kvm: reconcile created coolify-proxy drift and align circuit-breaker target"
         }
       ]
-    },
-    {
-      "version": "v0.61.18",
-      "date": "2026-11-28",
-      "entries": [
-        {
-          "kind": "fixed",
-          "scope": "",
-          "text": "oss,kvm: drop internal/auth import from coolify proxy_guard and align fault-injection useCases"
-        }
-      ]
     }
   ],
   "edition": "public",
-  "releaseIndexSha256": "46f144364fa926d0e6bf202234ded563271283ba8f24387f9bd06761635d87df"
+  "releaseIndexSha256": "57cd91cdaecc1cbdb17ca12d94c693a2297fbf1e4143b6417b0dcc395fc839a0"
 }
