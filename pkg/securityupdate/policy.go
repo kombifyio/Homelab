@@ -17,8 +17,13 @@
 package securityupdate
 
 import (
+	"bytes"
+	_ "embed"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
+	"regexp"
 	"strings"
 )
 
@@ -75,10 +80,78 @@ var tiers = []TierInfo{
 }
 
 // legalApprovals maps a tier to the DECISIONS.md row that recorded the legal
-// approval of its Terms text (for example "D-2027-01-15-02"). It changes only
-// by a reviewed pull request after that row exists; it is empty until then,
-// so AuthorizeRemoteAction refuses every remote security action.
+// approval of its Terms text (for example "D-2027-01-15-02"). It is read from
+// legal_approvals.json, the reviewed declaration, and changes only by a
+// reviewed pull request after that row exists; it is empty until then, so
+// AuthorizeRemoteAction refuses every remote security action.
 var legalApprovals = map[Tier]string{}
+
+// legalApprovalSchema is the only schema legal_approvals.json may declare.
+const legalApprovalSchema = "homelab.security-update-legal-approvals/v1"
+
+// legalDecisionRow is the shape of a DECISIONS.md row id.
+var legalDecisionRow = regexp.MustCompile(`^D-\d{4}-\d{2}-\d{2}-\d{2}$`)
+
+// legalApprovalDeclaration is the reviewed record of which Terms tiers legal
+// has approved. It records no approval now; adding one is a data change in
+// this file, never a code change in the guard.
+//
+//go:embed legal_approvals.json
+var legalApprovalDeclaration []byte
+
+func init() {
+	approvals, err := parseLegalApprovals(legalApprovalDeclaration)
+	if err != nil {
+		// Fail closed: a declaration that cannot be read approves nothing.
+		return
+	}
+	legalApprovals = approvals
+}
+
+// parseLegalApprovals reads the reviewed declaration. It admits only the exact
+// schema, tiers of the catalog and DECISIONS.md row ids, and any unknown
+// field, unknown tier or malformed row rejects the whole declaration, so a
+// typo never activates a tier.
+func parseLegalApprovals(raw []byte) (map[Tier]string, error) {
+	approvals := map[Tier]string{}
+	var declaration struct {
+		Schema    string            `json:"schema"`
+		Approvals map[string]string `json:"approvals"`
+	}
+	decoder := json.NewDecoder(bytes.NewReader(raw))
+	decoder.DisallowUnknownFields()
+	if err := decoder.Decode(&declaration); err != nil {
+		return approvals, err
+	}
+	if err := decoder.Decode(new(any)); err != io.EOF {
+		return approvals, fmt.Errorf("legal approvals: trailing data after the declaration")
+	}
+	if declaration.Schema != legalApprovalSchema {
+		return approvals, fmt.Errorf("legal approvals: schema %q is not %q", declaration.Schema, legalApprovalSchema)
+	}
+	for name, decision := range declaration.Approvals {
+		tier := Tier(name)
+		if !tierInCatalog(tier) {
+			return map[Tier]string{}, fmt.Errorf("legal approvals: tier %q is not in the catalog", name)
+		}
+		if !legalDecisionRow.MatchString(decision) {
+			return map[Tier]string{}, fmt.Errorf("legal approvals: tier %q names %q, not a DECISIONS.md row", name, decision)
+		}
+		approvals[tier] = decision
+	}
+	return approvals, nil
+}
+
+// tierInCatalog reports whether tier is one of the modeled tiers. It reads
+// only the static catalog, so it is safe during package initialization.
+func tierInCatalog(tier Tier) bool {
+	for _, info := range tiers {
+		if info.Tier == tier {
+			return true
+		}
+	}
+	return false
+}
 
 // Tiers returns the catalogue with each tier's recorded legal approval.
 func Tiers() []TierInfo {
