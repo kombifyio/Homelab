@@ -22,6 +22,7 @@
 
   <ItemGroup>
     <ProjectReference Include="..\Kombify.Client.Shell\Kombify.Client.Shell.csproj" />
+    <ProjectReference Include="..\Kombify.HomeNode\Kombify.HomeNode.csproj" />
   </ItemGroup>
 
   <ItemGroup Condition="'$(DesktopEdition)' == 'Local'">

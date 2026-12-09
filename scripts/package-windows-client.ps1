@@ -21,6 +21,11 @@ param(
     # Companion and the client then shows no Companion tab unless one is already installed. Nothing is
     # downloaded here.
     [string]$CompanionInstaller = "",
+    # The Ubuntu base root filesystem the isolated Home Node distribution is
+    # imported from (staged as home-node\ubuntu-base-amd64.tar.gz). A build
+    # without it still installs; the Home Node dialog then asks for a repair
+    # instead of importing. Nothing is downloaded here.
+    [string]$HomeNodeRootfs = "",
     # All is the local, pull-request and public self-host path: it stages,
     # zips, builds WiX and writes UNSIGNED-WINDOWS-RELEASE.txt.
     # Private Delivery runs Stage, signs the staged first-party PE files,
@@ -237,6 +242,13 @@ if ($companionSource) {
     Copy-Item -LiteralPath $companionSource -Destination (Join-Path $companionStage $companion.file)
     # The generated record of which Companion this build carries (also embedded in the client).
     Copy-Item -LiteralPath $companionCarryFile -Destination (Join-Path $companionStage "companion-carry.json")
+}
+if (-not [string]::IsNullOrWhiteSpace($HomeNodeRootfs)) {
+    $homeNodeSource = (Resolve-Path -LiteralPath $HomeNodeRootfs -ErrorAction Stop).Path
+    if (!(Test-Path -LiteralPath $homeNodeSource -PathType Leaf)) { throw "HomeNodeRootfs ($HomeNodeRootfs) is not a file." }
+    $homeNodeStage = Join-Path $stageDir "home-node"
+    New-Item -ItemType Directory -Force -Path $homeNodeStage | Out-Null
+    Copy-Item -LiteralPath $homeNodeSource -Destination (Join-Path $homeNodeStage "ubuntu-base-amd64.tar.gz")
 }
 Copy-Item -Force -Path (Join-Path $root "clients\windows\README.md") -Destination (Join-Path $stageDir "README.md")
 $stageAssetsDir = Join-Path $stageDir "Assets"

@@ -1,0 +1,18 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <!-- Cross-platform on purpose: the planning, validation and decision code of the
+         Home Node is built and checked on any host, while only the process runner
+         and the WinForms surface are Windows-only. -->
+    <TargetFramework>net9.0</TargetFramework>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <AssemblyName>Kombify.HomeNode</AssemblyName>
+    <RootNamespace>Kombify.HomeNode</RootNamespace>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <!-- The in-distribution bootstrap, carried in the signed client instead of
+         being downloaded at run time. -->
+    <EmbeddedResource Include="Scripts\home-node-bootstrap.sh" LogicalName="home-node-bootstrap.sh" />
+  </ItemGroup>
+</Project>

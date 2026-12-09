@@ -430,35 +430,10 @@ internal sealed partial class ClientWindow : Form
 
 #if CLOUD_DESKTOP
     // "kombify Connect…" in the window's system menu (Alt+Space / title-bar menu)
-    // is the settings entry point for Connect enrollment and confirmation.
-    private const int WmSysCommand = 0x0112;
+    // is the settings entry point for Connect enrollment and confirmation;
+    // ClientWindow.HomeNode.cs installs the menu and dispatches the item.
     private const int ConnectMenuCommand = 0x4B40; // low four bits must be zero for WM_SYSCOMMAND ids
     private bool _connectSettingsOpening;
-
-    [System.Runtime.InteropServices.DllImport("user32.dll")]
-    private static extern IntPtr GetSystemMenu(IntPtr hWnd, bool bRevert);
-
-    [System.Runtime.InteropServices.DllImport("user32.dll", CharSet = System.Runtime.InteropServices.CharSet.Unicode)]
-    private static extern bool AppendMenu(IntPtr hMenu, uint uFlags, uint uIDNewItem, string lpNewItem);
-
-    protected override void OnHandleCreated(EventArgs e)
-    {
-        base.OnHandleCreated(e);
-        var menu = GetSystemMenu(Handle, false);
-        AppendMenu(menu, 0x800 /* MF_SEPARATOR */, 0, "");
-        AppendMenu(menu, 0 /* MF_STRING */, ConnectMenuCommand, "kombify Connect…");
-    }
-
-    protected override void WndProc(ref Message m)
-    {
-        if (m.Msg == WmSysCommand && (m.WParam.ToInt64() & 0xFFF0) == ConnectMenuCommand)
-        {
-            _ = OpenConnectSettingsAsync();
-            return;
-        }
-
-        base.WndProc(ref m);
-    }
 
     private async Task OpenConnectSettingsAsync()
     {
