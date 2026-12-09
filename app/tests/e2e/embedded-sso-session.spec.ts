@@ -50,7 +50,7 @@ const API_BASE = requireLiveHttpsOrigin(
 const SESSION_COOKIE_NAME =
   process.env.HOMELAB_E2E_SESSION_COOKIE_NAME ?? "homelab_session";
 
-// The Homelab-only HS256 secret kombify Cloud signs SSO tokens with and
+// The Homelab-only HS256 secret Cloud signs SSO tokens with and
 // Homelab verifies against. A mismatch here is the "secret drift" failure mode — this
 // test fails loudly (portal-verify 401) instead of leaving it to manual review.
 const SSO_SECRET = firstDefined(

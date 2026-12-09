@@ -386,7 +386,7 @@ func (h stackLifecycleRouteHandlers) resumeManagedRuntimeServerJob(
 		// custody and can only be reconciled under the same operation identity.
 		if !stackUsesManagedRuntime(stack) {
 			return nil, httpx.Error(e, http.StatusConflict, ksapi.ErrCodeConflict,
-				"This stack is not configured for kombify Cloud managed runtimes", map[string]any{
+				"This stack is not configured for Cloud managed runtimes", map[string]any{
 					"stack_id": stack.ID,
 				})
 		}

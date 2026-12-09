@@ -1,5 +1,5 @@
 // Package guardidentity implements the host-bound proof-of-possession identity
-// of kombify Guard: an Ed25519 key generated on the server, RFC 7638 key
+// of Guard: an Ed25519 key generated on the server, RFC 7638 key
 // thumbprints, DPoP-shaped (RFC 9449) request proofs and the short-lived
 // key-bound access tokens the control plane derives from them.
 //

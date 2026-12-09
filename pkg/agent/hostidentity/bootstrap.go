@@ -54,7 +54,7 @@ func (m *Manager) LoadBootstrap() (*Bootstrap, error) {
 	}
 	var b Bootstrap
 	if json.Unmarshal(data, &b) != nil || b.Schema != bootstrapSchema || strings.TrimSpace(b.Token) == "" || strings.TrimSpace(b.Server) == "" {
-		return nil, errors.New("kombify Guard bootstrap capability file is unreadable")
+		return nil, errors.New("the Guard bootstrap capability file is unreadable")
 	}
 	return &b, nil
 }

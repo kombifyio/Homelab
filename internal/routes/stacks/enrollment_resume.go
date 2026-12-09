@@ -159,7 +159,7 @@ func writeEnrollmentResumeError(e *httpx.Event, err error) error {
 	case errors.Is(err, orchestrator.ErrDeployRuntimeEvidenceUnavailable):
 		return enrollmentResumeUnavailable(e, "Canonical Guard runtime evidence is temporarily unavailable")
 	case errors.Is(err, orchestrator.ErrNoAssignedWorkers):
-		return httpx.Error(e, http.StatusConflict, ksapi.ErrCodeConflict, "The managed server is not currently connected through kombify Guard", map[string]any{
+		return httpx.Error(e, http.StatusConflict, ksapi.ErrCodeConflict, "The managed server is not currently connected through Guard", map[string]any{
 			detailsKeyReasonCode: "enrollment_resume_guard_not_connected",
 		})
 	case errors.Is(err, orchestrator.ErrEnrollmentResumeNotReady):

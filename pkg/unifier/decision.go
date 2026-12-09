@@ -341,7 +341,7 @@ func inferEnvironmentInventory(spec *core.KombinationSpec) *core.EnvironmentInve
 		inventory.Assets = append(inventory.Assets, core.EnvironmentAsset{
 			ID:     "auth:kombify-cloud",
 			Kind:   "identity",
-			Name:   "kombify Cloud profile",
+			Name:   "Cloud profile",
 			Value:  metadataValue(spec, "identity_provider", "kombify-cloud"),
 			Source: decisionSourceMetadata,
 			Ready:  true,
@@ -562,7 +562,7 @@ func buildDecisionReasons(spec *core.KombinationSpec, ctx *core.DecisionContext,
 		reasons = append(reasons, core.DecisionReason{Code: "low_compute_profile", Message: "Unifier proposes install.computeTier low; hardware.profile remains a separate device class.", Source: "stackkits-compute-tier"})
 	}
 	if spec != nil && metadataValue(spec, "owner_source", "") == decisionOwnerCloud {
-		reasons = append(reasons, core.DecisionReason{Code: "cloud_owner_asset", Message: "kombify Cloud identity asset is available for automatic owner bootstrap.", Source: "environment-inventory"})
+		reasons = append(reasons, core.DecisionReason{Code: "cloud_owner_asset", Message: "Cloud identity asset is available for automatic owner bootstrap.", Source: "environment-inventory"})
 	}
 	return reasons
 }

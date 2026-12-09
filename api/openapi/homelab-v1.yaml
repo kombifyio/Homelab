@@ -6362,8 +6362,13 @@ paths:
               schema:
                 $ref: "#/components/schemas/SuccessEnvelope"
     post:
-      operationId: createPairingToken
+      operationId: createHostPairing
       x-kombify-cli: { command: "pairing-tokens create" }
+      x-kombify-mcp:
+        title: Create a host pairing token
+        toolName: create_host_pairing
+        requiredCapability: homelab.inventory.write
+        annotations: { readOnlyHint: false, idempotentHint: false, destructiveHint: false, openWorldHint: false }
       tags: [Trust]
       summary: Create pairing token for worker registration
       requestBody:
@@ -6391,6 +6396,49 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/SuccessEnvelope"
+
+  /api/v1/trust/host-preflight:
+    post:
+      operationId: preflightHost
+      x-kombify-cli: { command: "pairing-tokens preflight" }
+      x-kombify-mcp:
+        title: Preflight a Home PC for Homelab pairing
+        toolName: preflight_host
+        requiredCapability: homelab.inventory.read
+        annotations: { readOnlyHint: true, idempotentHint: true, destructiveHint: false, openWorldHint: false }
+      tags: [Trust]
+      summary: Evaluate whether this device can host a Homelab node
+      description: >-
+        Read-only, deterministic device evaluation for zero-terminal Home PC
+        onboarding. Reports localized readiness checks, how many hosts the
+        caller already paired, and the recommended pairing mode. It never
+        creates a worker, token or job, and never returns a credential.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/HostPreflightRequest"
+      responses:
+        "200":
+          description: Device readiness report; contains no credential
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data:
+                    $ref: "#/components/schemas/HostPreflightResult"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "500":
+          $ref: "#/components/responses/InternalServerError"
+        "503":
+          $ref: "#/components/responses/ServiceUnavailable"
 
   /api/v1/client-pairing/issue:
     post:
@@ -8291,6 +8339,115 @@ paths:
           $ref: "#/components/responses/ValidationError"
         "503":
           $ref: "#/components/responses/ServiceUnavailable"
+
+  # ============================================================
+  # INTERNAL Cloud servicecall reads (owner-scoped, read-only). The
+  # authoritative contract, including the response schemas, is
+  # api/openapi/homelab-internal-v1.yaml.
+  # ============================================================
+  /api/v1/internal/runtime/alerts:
+    get:
+      operationId: getInternalRuntimeAlerts
+      x-kombify-internal: true
+      x-kombify-mcp: false
+      tags: [Internal]
+      summary: Read the active monitoring alerts on the signed Cloud owner's servers
+      description: >-
+        Private Cloud monitoring read behind the Cloud servicecall boundary
+        (`X-Kombify-Service-Auth`, caller `cloud`, signed on_behalf_of owner
+        and org); no bearer session applies and any query string or body is
+        rejected. Response shape `RuntimeAlerts` in homelab-internal-v1.yaml.
+      security: []
+      parameters:
+        - name: X-Kombify-Service-Auth
+          in: header
+          required: true
+          description: Signed Cloud servicecall token.
+          schema: { type: string }
+      responses:
+        "200":
+          description: Owner-scoped projection (`RuntimeAlerts` in homelab-internal-v1.yaml)
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "503": { $ref: "#/components/responses/ServiceUnavailable" }
+
+  /api/v1/internal/runtime/domains:
+    get:
+      operationId: getInternalRuntimeDomains
+      x-kombify-internal: true
+      x-kombify-mcp: false
+      tags: [Internal]
+      summary: Read the recorded domain registration and certificate evidence of the signed Cloud owner
+      description: >-
+        Private Cloud monitoring read behind the Cloud servicecall boundary
+        (`X-Kombify-Service-Auth`, caller `cloud`, signed on_behalf_of owner
+        and org); no bearer session applies and any query string or body is
+        rejected. Response shape `RuntimeDomains` in homelab-internal-v1.yaml.
+      security: []
+      parameters:
+        - name: X-Kombify-Service-Auth
+          in: header
+          required: true
+          description: Signed Cloud servicecall token.
+          schema: { type: string }
+      responses:
+        "200":
+          description: Owner-scoped projection (`RuntimeDomains` in homelab-internal-v1.yaml)
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "503": { $ref: "#/components/responses/ServiceUnavailable" }
+
+  /api/v1/internal/runtime/drive-health:
+    get:
+      operationId: getInternalRuntimeDriveHealth
+      x-kombify-internal: true
+      x-kombify-mcp: false
+      tags: [Internal]
+      summary: Read the drive health of the signed Cloud owner's servers
+      description: >-
+        Private Cloud monitoring read behind the Cloud servicecall boundary
+        (`X-Kombify-Service-Auth`, caller `cloud`, signed on_behalf_of owner
+        and org); no bearer session applies and any query string or body is
+        rejected. Response shape `RuntimeDriveHealth` in homelab-internal-v1.yaml.
+      security: []
+      parameters:
+        - name: X-Kombify-Service-Auth
+          in: header
+          required: true
+          description: Signed Cloud servicecall token.
+          schema: { type: string }
+      responses:
+        "200":
+          description: Owner-scoped projection (`RuntimeDriveHealth` in homelab-internal-v1.yaml)
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "503": { $ref: "#/components/responses/ServiceUnavailable" }
+
+  /api/v1/internal/runtime/security:
+    get:
+      operationId: getInternalRuntimeSecurity
+      x-kombify-internal: true
+      x-kombify-mcp: false
+      tags: [Internal]
+      summary: Read the open kombify Guard security findings of the signed Cloud owner's servers
+      description: >-
+        Private Cloud monitoring read behind the Cloud servicecall boundary
+        (`X-Kombify-Service-Auth`, caller `cloud`, signed on_behalf_of owner
+        and org); no bearer session applies and any query string or body is
+        rejected. Response shape `RuntimeSecurity` in homelab-internal-v1.yaml.
+      security: []
+      parameters:
+        - name: X-Kombify-Service-Auth
+          in: header
+          required: true
+          description: Signed Cloud servicecall token.
+          schema: { type: string }
+      responses:
+        "200":
+          description: Owner-scoped projection (`RuntimeSecurity` in homelab-internal-v1.yaml)
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "503": { $ref: "#/components/responses/ServiceUnavailable" }
 
   # ============================================================
   # INTERNAL APIs (SaaS mode only, legacy trust-header compatibility)
@@ -13517,6 +13674,12 @@ components:
             cadence: { type: string }
             enabled: { type: boolean }
             last_run_at: { type: string, format: date-time }
+            next_run_at:
+              type: string
+              format: date-time
+              description: >-
+                The slot the backup scheduler dispatches next; absent while the schedule is disabled. In the past
+                when the slot is due and not yet dispatched. Admission can still refuse the run at that slot.
         recent:
           type: array
           description: Outcome of the newest backup run per UTC day, newest first.
@@ -16386,6 +16549,82 @@ components:
           type: boolean
         user_guidance:
           $ref: "#/components/schemas/StructuredUserGuidance"
+
+    HostPreflightRequest:
+      type: object
+      additionalProperties: false
+      required: [os]
+      description: Device facts the onboarding wizard could observe. Omitted hardware fields stay unknown instead of being guessed.
+      properties:
+        os:
+          type: string
+          enum: [windows, linux, macos, mini_pc, unknown]
+          description: Normalized device family; windows, linux, macos and mini_pc are the recognized families, unknown is the honest default.
+        ram_gb:
+          type: integer
+          minimum: 0
+          description: Total physical memory in GiB, when the browser can observe it.
+        disk_free_gb:
+          type: integer
+          minimum: 0
+          description: Free disk in GiB, when the browser can observe it.
+        virtualization_enabled:
+          type: boolean
+          description: Whether hardware virtualization is enabled (Windows Home Node under WSL2 needs it).
+        wsl2_installed:
+          type: boolean
+          description: Whether WSL2 is installed (Windows only).
+        lan_reachable:
+          type: boolean
+          description: Whether the device can reach the local network directly.
+
+    HostPreflightCheck:
+      type: object
+      required: [id, status, message_key]
+      additionalProperties: false
+      properties:
+        id:
+          type: string
+          description: Stable check id (os, virtualization, wsl2, memory, disk, lan).
+        status:
+          type: string
+          enum: [pass, warn, fail]
+        message_key:
+          type: string
+          description: Localization key for the check message; never English prose.
+          pattern: ^homelab\.preflight\.
+
+    HostPreflightResult:
+      type: object
+      required: [os, recommended_mode, pairing_supported, existing_paired_hosts, checks]
+      additionalProperties: false
+      properties:
+        os:
+          type: string
+          enum: [windows, linux, macos, mini_pc, unknown]
+        recommended_mode:
+          type: string
+          enum: [existing_homelab, wsl2_home_node, usb_appliance, linux_agent, cloud_vps_fallback]
+          description: >-
+            existing_homelab when the caller already paired a host (device
+            readiness is still reported for an optional second node);
+            wsl2_home_node for a Windows PC ready for the Ubuntu Home Node;
+            usb_appliance for a mini PC; linux_agent for a capable Linux host;
+            cloud_vps_fallback otherwise.
+        pairing_supported:
+          type: boolean
+          description: Whether this device can complete host pairing now.
+        existing_paired_hosts:
+          type: integer
+          minimum: 0
+          description: Active workers already paired by this caller in this tenant.
+        migration_guidance_key:
+          type: string
+          description: Localization key for an optional migration hint; present only when moving a Home Node to a dedicated host.
+        checks:
+          type: array
+          items:
+            $ref: "#/components/schemas/HostPreflightCheck"
 
     SuccessEnvelope:
       type: object

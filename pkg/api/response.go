@@ -1,4 +1,4 @@
-// Package api defines shared HTTP envelope contracts for kombify Homelab.
+// Package api defines shared HTTP envelope contracts for Homelab Runtime.
 package api
 
 // ErrorCode represents a standardized API error code

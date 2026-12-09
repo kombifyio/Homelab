@@ -1,4 +1,4 @@
-# kombify Homelab
+# Homelab Runtime
 
 > The optional operator app on top of StackKits: guided configuration (Easy and Techie), runtime and service inventory across servers, orchestration of a pinned StackKits CLI and governed Day-2 operations. Beta.
 

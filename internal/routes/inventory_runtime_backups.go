@@ -28,10 +28,15 @@ type runtimeBackupDrill struct {
 	VerifiedAt *time.Time `json:"verified_at,omitempty"`
 }
 
+// runtimeBackupSchedule is the server's stack backup cadence. NextRunAt is
+// the slot the backup scheduler dispatches next, present only while the
+// schedule is enabled; a time in the past means that slot is due and not yet
+// dispatched. It is the scheduler's own slot, never derived from the cadence.
 type runtimeBackupSchedule struct {
 	Cadence   string     `json:"cadence"`
 	Enabled   bool       `json:"enabled"`
 	LastRunAt *time.Time `json:"last_run_at,omitempty"`
+	NextRunAt *time.Time `json:"next_run_at,omitempty"`
 }
 
 type runtimeBackupServer struct {
@@ -218,7 +223,10 @@ func (h inventoryHandlers) runtimeBackupServerFrom(fact controlplane.InventoryBa
 		server.RestoreDrill = &runtimeBackupDrill{State: drill.State, VerifiedAt: drill.VerifiedAt}
 	}
 	if fact.Schedule != nil {
-		server.Schedule = &runtimeBackupSchedule{Cadence: fact.Schedule.Cadence, Enabled: fact.Schedule.Enabled, LastRunAt: fact.Schedule.LastRunAt}
+		server.Schedule = &runtimeBackupSchedule{
+			Cadence: fact.Schedule.Cadence, Enabled: fact.Schedule.Enabled,
+			LastRunAt: fact.Schedule.LastRunAt, NextRunAt: fact.Schedule.NextRunAt,
+		}
 	}
 	for _, day := range controlplane.SummarizeBackupRuns(fact.Runs, controlplane.BackupRunWindow) {
 		server.Recent = append(server.Recent, runtimeBackupDay{Date: day.Date, State: day.State})

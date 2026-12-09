@@ -63,6 +63,7 @@ func RegisterPairingRoutesWithStores(r *httpx.Router, stores RouteStores) {
 	r.GET("/api/v1/trust/pairing-tokens", listPairingTokensFromStore(stores.Workers))
 	r.POST("/api/v1/trust/pairing-tokens", createPairingTokenFromStore(stores))
 	r.DELETE("/api/v1/trust/pairing-tokens/{id}", deletePairingTokenFromStore(stores.Workers))
+	r.POST("/api/v1/trust/host-preflight", hostPreflightHandler(stores))
 }
 
 func requireTrustUserID(e *httpx.Event) (string, error) {

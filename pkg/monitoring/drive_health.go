@@ -136,12 +136,12 @@ func (s *DriveHealthService) Ingest(ctx context.Context, id guardtelemetry.Ident
 		collection := map[string]DriveAlert{}
 		covered := map[string]bool{"collection": true, "stale": true}
 		if c.Status != "available" {
-			collection["collection"] = condition("collection", "collection", "warning", "Drive health collection is unavailable", map[string]string{"status": c.Status, "reason": c.Reason}, "Check Guard permissions and the installed drive inspection tool.")
+			collection["collection"] = condition("collection", "collection", "warning", driveMessageCollectionUnavailable, map[string]string{"status": c.Status, "reason": c.Reason}, driveStepCheckGuardTooling)
 		}
 		for _, r := range c.Drives {
 			key := driveAvailabilityKey(r.DevicePath)
 			if r.DriveID == "" {
-				a := condition("collection", "observation", "warning", "Drive identity and health cannot be attributed", map[string]string{"device_path": r.DevicePath, "status": r.Status, "reason": r.Reason, "source": r.Source, "observed_at": r.ObservedAt.UTC().Format(time.RFC3339Nano)}, "Check drive access and read its hardware identity before assessing health.")
+				a := condition("collection", "observation", "warning", driveMessageUnattributed, map[string]string{"device_path": r.DevicePath, "status": r.Status, "reason": r.Reason, "source": r.Source, "observed_at": r.ObservedAt.UTC().Format(time.RFC3339Nano)}, driveStepReadIdentity)
 				a.ConditionKey = key
 				collection[key] = a
 				covered[key] = true
@@ -187,9 +187,9 @@ func (s *DriveHealthService) Ingest(ctx context.Context, id guardtelemetry.Ident
 			coverage["disconnected"] = true
 			coverage["stale"] = true
 			if r.Status == drivehealth.Missing {
-				current["disconnected"] = condition("collection", "disconnected", "warning", "Previously observed drive is absent from the complete inventory", map[string]string{"device_path": r.DevicePath}, "Check the drive connection or confirm the hardware replacement.")
+				current["disconnected"] = condition("collection", "disconnected", "warning", driveMessageAbsent, map[string]string{"device_path": r.DevicePath}, driveStepCheckConnection)
 			} else if r.Status != "available" {
-				current["observation"] = condition("collection", "observation", "warning", "Drive observation is incomplete or unavailable", map[string]string{"status": r.Status, "reason": r.Reason}, "Check drive access and missing SMART or NVMe fields.")
+				current["observation"] = condition("collection", "observation", "warning", driveMessageObservationIncomplete, map[string]string{"status": r.Status, "reason": r.Reason}, driveStepCheckFields)
 			}
 			coverage["observation"] = true
 			for code, alert := range current {
@@ -240,7 +240,7 @@ func (s *DriveHealthService) Ingest(ctx context.Context, id guardtelemetry.Ident
 			if !observed[d.DriveID] && c.Status == "available" && c.Complete {
 				d.ObservationStatus = "disconnected"
 				d.Health = "unknown"
-				events = append(events, reconcileDriveAlerts(state, d.DriveID, map[string]DriveAlert{"disconnected": condition("collection", "disconnected", "warning", "Previously observed drive is absent from the complete inventory", map[string]string{"device_path": d.DevicePath}, "Check the drive connection or confirm the hardware replacement.")}, map[string]bool{"disconnected": true}, c.ObservedAt)...)
+				events = append(events, reconcileDriveAlerts(state, d.DriveID, map[string]DriveAlert{"disconnected": condition("collection", "disconnected", "warning", driveMessageAbsent, map[string]string{"device_path": d.DevicePath}, driveStepCheckConnection)}, map[string]bool{"disconnected": true}, c.ObservedAt)...)
 			}
 		}
 		pruneDriveHistory(state, c.ObservedAt)
@@ -256,6 +256,70 @@ func findDrive(s *DriveServerState, id string) *DriveState {
 	}
 	return nil
 }
+
+// The English texts a drive condition records as its message and recommended
+// step. Each has a stable, language-neutral code (driveMessageCodes,
+// driveStepCodes) so a reader can localise a condition without parsing prose;
+// the condition's own `code` names what was observed, these codes name the
+// text that describes it. Change a text only together with its code.
+const (
+	driveMessageCollectionUnavailable = "Drive health collection is unavailable"
+	driveMessageUnattributed          = "Drive identity and health cannot be attributed"
+	driveMessageAbsent                = "Previously observed drive is absent from the complete inventory"
+	driveMessageObservationIncomplete = "Drive observation is incomplete or unavailable"
+	driveMessageHardwareCondition     = "Drive reports a hardware health condition"
+	driveMessageDriveStale            = "Drive health observation is stale"
+	driveMessageCollectionStale       = "Drive health observations are stale"
+
+	driveStepCheckGuardTooling        = "Check Guard permissions and the installed drive inspection tool."
+	driveStepReadIdentity             = "Check drive access and read its hardware identity before assessing health."
+	driveStepCheckConnection          = "Check the drive connection or confirm the hardware replacement."
+	driveStepCheckFields              = "Check drive access and missing SMART or NVMe fields."
+	driveStepBackUpAndReplace         = "Back up data immediately and inspect or replace the drive."
+	driveStepInspectNVMeWarning       = "Back up data and inspect the NVMe critical warning before further writes."
+	driveStepPlanReplacement          = "Plan replacement and verify backups; consumed rated endurance alone is not a hardware failure or lifetime prediction."
+	driveStepCheckCooling             = "Check cooling, airflow, and device temperature limits; reduce load while investigating excessive heat."
+	driveStepReplaceSpareDepleted     = "Back up data and replace the drive with depleted spare capacity."
+	driveStepMonitorCounter           = "Verify backups and monitor subsequent readings for increases."
+	driveStepInvestigateIncrease      = "Back up data immediately and investigate the increasing drive error counter."
+	driveStepInspectNVMeErrorLog      = "Inspect the NVMe error log; command errors alone do not establish media failure."
+	driveStepRestoreGuardConnectivity = "Restore Guard connectivity and collect fresh drive health readings."
+)
+
+var driveMessageCodes = map[string]string{
+	driveMessageCollectionUnavailable: "collection_unavailable",
+	driveMessageUnattributed:          "drive_unattributed",
+	driveMessageAbsent:                "drive_absent",
+	driveMessageObservationIncomplete: "observation_incomplete",
+	driveMessageHardwareCondition:     "hardware_condition",
+	driveMessageDriveStale:            "drive_observation_stale",
+	driveMessageCollectionStale:       "collection_observations_stale",
+}
+
+var driveStepCodes = map[string]string{
+	driveStepCheckGuardTooling:        "check_guard_drive_tooling",
+	driveStepReadIdentity:             "read_drive_identity",
+	driveStepCheckConnection:          "check_drive_connection",
+	driveStepCheckFields:              "check_drive_fields",
+	driveStepBackUpAndReplace:         "back_up_and_replace_drive",
+	driveStepInspectNVMeWarning:       "inspect_nvme_critical_warning",
+	driveStepPlanReplacement:          "plan_drive_replacement",
+	driveStepCheckCooling:             "check_drive_cooling",
+	driveStepReplaceSpareDepleted:     "replace_drive_spare_depleted",
+	driveStepMonitorCounter:           "monitor_error_counter",
+	driveStepInvestigateIncrease:      "investigate_error_counter_increase",
+	driveStepInspectNVMeErrorLog:      "inspect_nvme_error_log",
+	driveStepRestoreGuardConnectivity: "restore_guard_connectivity",
+}
+
+// MessageCode is the stable code of the alert's message; empty when the
+// stored message is not one of the drive condition texts.
+func (a DriveAlert) MessageCode() string { return driveMessageCodes[a.Message] }
+
+// RecommendedStepCode is the stable code of the alert's recommended step;
+// empty when the stored step is not one of the drive condition texts.
+func (a DriveAlert) RecommendedStepCode() string { return driveStepCodes[a.RecommendedStep] }
+
 func condition(category, code, severity, message string, evidence map[string]string, step string) DriveAlert {
 	return DriveAlert{Category: category, Code: code, Severity: severity, Message: message, Evidence: evidence, RecommendedStep: step}
 }
@@ -355,7 +419,7 @@ func driveConditions(r drivehealth.Reading, previous *drivehealth.Reading) (map[
 		return out, covered
 	}
 	add := func(code, severity string, evidence map[string]string, step string) {
-		out[code] = condition("hardware", code, severity, "Drive reports a hardware health condition", evidence, step)
+		out[code] = condition("hardware", code, severity, driveMessageHardwareCondition, evidence, step)
 	}
 	boolCheck := func(code string, value *bool, bad bool) {
 		if value == nil {
@@ -363,7 +427,7 @@ func driveConditions(r drivehealth.Reading, previous *drivehealth.Reading) (map[
 		}
 		covered[code] = true
 		if *value == bad {
-			add(code, "critical", map[string]string{"reported": fmt.Sprint(*value)}, "Back up data immediately and inspect or replace the drive.")
+			add(code, "critical", map[string]string{"reported": fmt.Sprint(*value)}, driveStepBackUpAndReplace)
 		}
 	}
 	boolCheck("smart_failed", r.SmartPassed, false)
@@ -372,13 +436,13 @@ func driveConditions(r drivehealth.Reading, previous *drivehealth.Reading) (map[
 	if r.CriticalWarning != nil {
 		covered["nvme_warning"] = true
 		if *r.CriticalWarning != 0 {
-			add("nvme_warning", "critical", map[string]string{"critical_warning": fmt.Sprint(*r.CriticalWarning)}, "Back up data and inspect the NVMe critical warning before further writes.")
+			add("nvme_warning", "critical", map[string]string{"critical_warning": fmt.Sprint(*r.CriticalWarning)}, driveStepInspectNVMeWarning)
 		}
 	}
 	if r.PercentageUsed != nil {
 		covered["wear"] = true
 		if *r.PercentageUsed >= 90 {
-			add("wear", "warning", map[string]string{"percentage_used": fmt.Sprint(*r.PercentageUsed), "interpretation": "estimated_rated_endurance_consumed"}, "Plan replacement and verify backups; consumed rated endurance alone is not a hardware failure or lifetime prediction.")
+			add("wear", "warning", map[string]string{"percentage_used": fmt.Sprint(*r.PercentageUsed), "interpretation": "estimated_rated_endurance_consumed"}, driveStepPlanReplacement)
 		}
 	}
 	if r.TemperatureCelsius != nil {
@@ -409,13 +473,13 @@ func driveConditions(r drivehealth.Reading, previous *drivehealth.Reading) (map[
 			severity = "warning"
 		}
 		if severity != "" {
-			add("temperature", severity, map[string]string{"temperature_celsius": fmt.Sprint(*r.TemperatureCelsius), "threshold_celsius": fmt.Sprint(threshold), "threshold_source": source}, "Check cooling, airflow, and device temperature limits; reduce load while investigating excessive heat.")
+			add("temperature", severity, map[string]string{"temperature_celsius": fmt.Sprint(*r.TemperatureCelsius), "threshold_celsius": fmt.Sprint(threshold), "threshold_source": source}, driveStepCheckCooling)
 		}
 	}
 	if r.AvailableSpare != nil && r.SpareThreshold != nil {
 		covered["spare"] = true
 		if *r.AvailableSpare < *r.SpareThreshold {
-			add("spare", "critical", map[string]string{"available_spare": fmt.Sprint(*r.AvailableSpare), "spare_threshold": fmt.Sprint(*r.SpareThreshold)}, "Back up data and replace the drive with depleted spare capacity.")
+			add("spare", "critical", map[string]string{"available_spare": fmt.Sprint(*r.AvailableSpare), "spare_threshold": fmt.Sprint(*r.SpareThreshold)}, driveStepReplaceSpareDepleted)
 		}
 	}
 	counter := func(code string, value, old *string, severity string, historical bool) {
@@ -429,15 +493,15 @@ func driveConditions(r drivehealth.Reading, previous *drivehealth.Reading) (map[
 		covered[code] = true
 		covered[code+"_increase"] = true
 		if historical && v.Sign() > 0 {
-			add(code, severity, map[string]string{"cumulative": *value, "interpretation": "historical_total"}, "Verify backups and monitor subsequent readings for increases.")
+			add(code, severity, map[string]string{"cumulative": *value, "interpretation": "historical_total"}, driveStepMonitorCounter)
 		}
 		if old != nil {
 			p, valid := new(big.Int).SetString(*old, 10)
 			if valid && v.Cmp(p) > 0 {
-				increaseSeverity, step := "critical", "Back up data immediately and investigate the increasing drive error counter."
+				increaseSeverity, step := "critical", driveStepInvestigateIncrease
 				if code == "error_log_entries" {
 					increaseSeverity = "warning"
-					step = "Inspect the NVMe error log; command errors alone do not establish media failure."
+					step = driveStepInspectNVMeErrorLog
 				}
 				add(code+"_increase", increaseSeverity, map[string]string{"previous": *old, "current": *value, "increase": new(big.Int).Sub(v, p).String()}, step)
 			}
@@ -483,13 +547,13 @@ func (s *DriveHealthService) Read(ctx context.Context, tenantID, serverID string
 				updated = true
 				d.ObservationStatus = "stale"
 				d.Health = "unknown"
-				events = append(events, reconcileDriveAlerts(latest, d.DriveID, map[string]DriveAlert{"stale": condition("collection", "stale", "warning", "Drive health observation is stale", map[string]string{"last_attempt_at": d.LastAttemptAt.Format(time.RFC3339)}, "Restore Guard connectivity and collect fresh drive health readings.")}, map[string]bool{"stale": true}, now)...)
+				events = append(events, reconcileDriveAlerts(latest, d.DriveID, map[string]DriveAlert{"stale": condition("collection", "stale", "warning", driveMessageDriveStale, map[string]string{"last_attempt_at": d.LastAttemptAt.Format(time.RFC3339)}, driveStepRestoreGuardConnectivity)}, map[string]bool{"stale": true}, now)...)
 			}
 			if driveCollectionNeedsStaleCheck(latest, now, s.staleAfter()) {
 				updated = true
 				latest.CollectionStatus = "stale"
 				latest.CollectionReason = "collection_not_recent"
-				events = append(events, reconcileDriveAlerts(latest, "", map[string]DriveAlert{"stale": condition("collection", "stale", "warning", "Drive health observations are stale", map[string]string{"last_attempt_at": latest.LastAttemptAt.Format(time.RFC3339)}, "Restore Guard connectivity and collect fresh drive health readings.")}, map[string]bool{"stale": true}, now)...)
+				events = append(events, reconcileDriveAlerts(latest, "", map[string]DriveAlert{"stale": condition("collection", "stale", "warning", driveMessageCollectionStale, map[string]string{"last_attempt_at": latest.LastAttemptAt.Format(time.RFC3339)}, driveStepRestoreGuardConnectivity)}, map[string]bool{"stale": true}, now)...)
 			}
 			return events, nil
 		})

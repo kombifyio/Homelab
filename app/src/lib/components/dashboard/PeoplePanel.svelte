@@ -1,16 +1,13 @@
 <script lang="ts">
   import { tr } from "#lib/i18n.svelte.js";
-  import { Laptop, Smartphone, Monitor, Box, Watch } from "@lucide/svelte";
   import SignInStatusNotice from "#lib/components/ui/SignInStatusNotice.svelte";
   import LazyView from "#lib/components/ui/LazyView.svelte";
   import { edgeLoadErrorMessage, loadDevices } from "#lib/dashboard/people.js";
   import { SegmentedControl } from "@kombiverselabs/ui/primitives";
   import {
-    ActorCard,
     DEFAULT_ENTITY_LABELS,
-    DeviceCard,
+    EntityAvatar,
     EntityDetailSheet,
-    deviceFormFactorFromPlatform,
     type EntityFact,
     type EntityIcon,
     type EntityLabels,
@@ -18,6 +15,7 @@
   } from "@kombiverselabs/ui/entity";
 
   import {
+    deviceGlyph,
     platformLabel,
     type Audience,
     type DeviceEntry,
@@ -55,14 +53,47 @@
     { value: "owner", label: `Owner · ${count("owner")}` },
     { value: "household", label: `Household · ${count("household")}` },
   ]);
+  // The audience filter only earns its line once there is a household to
+  // tell apart; a chosen filter stays reachable until it is reset.
+  const showFilter = $derived(count("household") > 0 || filter !== "all");
   const matches = (entry: PeopleEntry) =>
     filter === "all" || entry.audience === filter;
   const shownPeople = $derived(readyPeople.filter(matches));
-  const shownDevices = $derived(readyDevices.filter(matches));
+  // Devices that answered recently come first, then the most recently seen.
+  const seenAt = (entry: DeviceEntry) =>
+    entry.lastSeen ? Date.parse(entry.lastSeen) || 0 : 0;
+  const shownDevices = $derived(
+    readyDevices
+      .filter(matches)
+      .sort(
+        (left, right) =>
+          Number(right.online === true) - Number(left.online === true) ||
+          seenAt(right) - seenAt(left) ||
+          left.name.localeCompare(right.name),
+      ),
+  );
   // Edge devices (kombify Box, kombify Watch) check in on their own and are
   // listed apart from the kombify apps on phones and computers.
   const shownClients = $derived(shownDevices.filter((entry) => !entry.edge));
   const shownEdges = $derived(shownDevices.filter((entry) => entry.edge));
+  const onlineCount = (entries: DeviceEntry[]) =>
+    entries.filter((entry) => entry.online === true).length;
+
+  /** The quiet second line of a row: what the device is and runs. */
+  function deviceSummary(entry: DeviceEntry): string {
+    if (entry.edge) {
+      const firmware = entry.edge.firmware_version;
+      return [
+        entry.edge.board,
+        firmware && (/^v/i.test(firmware) ? firmware : `v${firmware}`),
+      ]
+        .filter(Boolean)
+        .join(" · ");
+    }
+    return [platformLabel(entry.platform), entry.clients.join(", ")]
+      .filter(Boolean)
+      .join(" · ");
+  }
   const deviceNotices = $derived(
     devices.state === "ready" ? (devices.notices ?? []) : [],
   );
@@ -72,17 +103,6 @@
   const edgeNotices = $derived(
     deviceNotices.filter((notice) => notice === edgeLoadErrorMessage()),
   );
-
-  function deviceIcon(entry: DeviceEntry) {
-    if (entry.edge) return entry.edge.kind === "kombify-watch" ? Watch : Box;
-    if (entry.platform === "android" || entry.platform === "ios") {
-      return Smartphone;
-    }
-    if (entry.platform === "windows" || entry.platform === "linux") {
-      return Monitor;
-    }
-    return Laptop;
-  }
 
   function presence(online: boolean | null): EntityPresence {
     if (online === null) return "unknown";
@@ -204,41 +224,124 @@
   {/if}
 {/snippet}
 
+{#snippet sectionHeading(
+  label: string,
+  total: number,
+  online: number | null,
+  testId: string | undefined,
+)}
+  <div
+    class="flex items-center justify-between gap-2 px-3 pt-3 pb-1"
+    data-testid={testId}
+  >
+    <h3 class="text-xs font-semibold text-muted-foreground">
+      {label}
+      <span class="ml-1 font-normal tabular-nums text-muted-foreground/70"
+        >{total}</span
+      >
+    </h3>
+    {#if online !== null && total > 0}
+      <span
+        class="inline-flex items-center gap-1.5 text-[11px] tabular-nums {online >
+        0
+          ? 'text-success'
+          : 'text-muted-foreground/70'}"
+        title={tr("actors.presence.online")}
+      >
+        <span
+          class="h-1.5 w-1.5 rounded-full {online > 0
+            ? 'bg-success'
+            : 'bg-muted-foreground/40'}"
+          aria-hidden="true"
+        ></span>
+        {online}/{total}
+        <span class="sr-only">{tr("actors.presence.online")}</span>
+      </span>
+    {/if}
+  </div>
+{/snippet}
+
 {#snippet row(entry: PeopleEntry)}
+  {@const isSelected = selected?.id === entry.id}
+  {@const secondary =
+    entry.kind === "person" ? entry.status : deviceSummary(entry)}
   <li
     data-testid="people-row"
     data-audience={entry.audience}
     data-kind={entry.kind}
+    data-online={entry.kind === "device" ? String(entry.online) : undefined}
   >
-    {#if entry.kind === "person"}
-      <ActorCard
-        kind="person"
-        size="row"
-        name={entry.name}
-        role={entry.audience === "owner" ? "owner" : "member"}
-        handle={entry.detail || undefined}
-        statusLabel={entry.status}
-        selected={selected?.id === entry.id}
-        onselect={() => (selected = entry)}
-        {labels}
-      />
-    {:else}
-      <DeviceCard
-        size="row"
-        name={entry.name}
-        formFactor={deviceFormFactorFromPlatform(entry.platform)}
-        model={entry.edge
-          ? entry.detail
-          : platformLabel(entry.platform) || undefined}
-        lastSeen={entry.lastSeen ? formatRelative(entry.lastSeen) : undefined}
-        clients={entry.clients}
-        owner={audienceLabel(entry)}
-        presence={presence(entry.online)}
-        selected={selected?.id === entry.id}
-        onselect={() => (selected = entry)}
-        {labels}
-      />
-    {/if}
+    <button
+      type="button"
+      class="group flex w-full min-w-0 items-center gap-3 rounded-lg px-2 py-1.5 text-left transition-colors hover:bg-muted/60 focus-visible:outline-2 focus-visible:outline-primary {isSelected
+        ? 'bg-muted'
+        : ''}"
+      aria-pressed={isSelected}
+      title={[entry.name, entry.detail].filter(Boolean).join(" · ")}
+      onclick={() => (selected = entry)}
+    >
+      <span
+        class="shrink-0 {entry.kind === 'device' && entry.online !== true
+          ? 'opacity-70 grayscale-[35%]'
+          : ''}"
+      >
+        {#if entry.kind === "person"}
+          <EntityAvatar name={entry.name} shape="circle" size={32} />
+        {:else}
+          <EntityAvatar
+            name={entry.name}
+            shape="tile"
+            size={32}
+            icon={deviceGlyph(entry) as unknown as EntityIcon}
+            presence={presence(entry.online)}
+          />
+        {/if}
+      </span>
+      <span class="flex min-w-0 flex-1 flex-col">
+        <span class="truncate text-[13px] leading-5 font-semibold text-foreground"
+          >{entry.name}</span
+        >
+        {#if secondary}
+          <span
+            class="truncate text-[11px] leading-4 text-muted-foreground {entry.kind ===
+              'device' && entry.edge
+              ? 'font-mono'
+              : ''}">{secondary}</span
+          >
+        {/if}
+      </span>
+      <span class="flex shrink-0 flex-col items-end gap-0.5">
+        {#if entry.kind === "person" || entry.audience === "household"}
+          <span
+            class="rounded-full border border-border px-2 py-px text-[10px] font-medium text-muted-foreground"
+            >{entry.kind === "person" && entry.audience === "owner"
+              ? tr("actors.role.owner")
+              : audienceLabel(entry)}</span
+          >
+        {/if}
+        {#if entry.kind === "device"}
+          {#if entry.online === true}
+            <span class="text-[11px] font-medium text-success"
+              >{tr("actors.presence.online")}</span
+            >
+          {:else if entry.lastSeen}
+            <span
+              class="text-[11px] tabular-nums text-muted-foreground"
+              title={tr("ui.stacksIdServersServerId.lastSeen")}
+              >{formatRelative(entry.lastSeen)}</span
+            >
+          {:else}
+            <span class="text-[11px] text-muted-foreground"
+              >{tr(
+                entry.online === false
+                  ? "actors.presence.offline"
+                  : "actors.presence.unknown",
+              )}</span
+            >
+          {/if}
+        {/if}
+      </span>
+    </button>
   </li>
 {/snippet}
 
@@ -268,36 +371,34 @@
       {tr("ui.dashboard.devicesPeople")}
     </h2>
   {/if}
-  <div class="shrink-0">
-    <SegmentedControl
-      items={filterItems}
-      value={filter}
-      label={tr("ui.dashboard.filterDevicesPeople")}
-      onchange={(value) => (filter = value as Filter)}
-    />
-  </div>
+  {#if showFilter}
+    <div class="shrink-0" data-testid="dashboard-people-filter">
+      <SegmentedControl
+        items={filterItems}
+        value={filter}
+        label={tr("ui.dashboard.filterDevicesPeople")}
+        onchange={(value) => (filter = value as Filter)}
+      />
+    </div>
+  {/if}
 
   <div
     data-kx="plate"
-    class="min-h-0 lg:flex-1 lg:overflow-y-auto"
+    class="min-h-0 pb-1.5 lg:flex-1 lg:overflow-y-auto"
     data-testid="dashboard-people-list"
   >
-    <p
-      class="border-b border-border/60 px-4 pt-3 pb-1 text-[11px] font-semibold tracking-wider text-muted-foreground uppercase"
-    >
-      {tr("ui.dashboard.people")}
-    </p>
+    {@render sectionHeading(tr("ui.dashboard.people"), shownPeople.length, null, undefined)}
     {@render sectionNote(people, "people-state")}
     {#if people.state === "ready"}
       <SignInStatusNotice notices={people.notices ?? []} tone={people.noticeTone} />
       {#if shownPeople.length > 0}
-        <ul class="flex flex-col gap-2 p-2">
+        <ul class="flex flex-col px-1.5">
           {#each shownPeople as entry (entry.id)}
             {@render row(entry)}
           {/each}
         </ul>
       {:else}
-        <p class="px-4 py-3 text-sm text-muted-foreground">
+        <p class="px-3 py-2 text-sm text-muted-foreground">
           {filter === "household"
             ? tr("ui.peoplePanel.noHousehold")
             : tr("ui.peoplePanel.nobodyInThisFilter")}
@@ -305,53 +406,56 @@
       {/if}
     {/if}
 
-    <p
-      class="border-t border-b border-border/60 px-4 pt-3 pb-1 text-[11px] font-semibold tracking-wider text-muted-foreground uppercase"
-    >
-      {tr("ui.peoplePanel.kombifyClients")}
-    </p>
+    <div class="mx-3 mt-1.5 border-t border-border/60"></div>
+    {@render sectionHeading(
+      tr("ui.peoplePanel.kombifyClients"),
+      shownClients.length,
+      onlineCount(shownClients),
+      undefined,
+    )}
     {@render sectionNote(devices, "devices-state")}
     {#if devices.state === "ready"}
       {#each clientNotices as notice (notice)}<p
           role="status"
-          class="px-4 py-3 text-sm text-muted-foreground"
+          class="px-3 py-2 text-sm text-muted-foreground"
         >
           {notice}
         </p>{/each}
       {#if shownClients.length > 0}
-        <ul class="flex flex-col gap-2 p-2">
+        <ul class="flex flex-col px-1.5" data-testid="client-devices">
           {#each shownClients as entry (entry.id)}
             {@render row(entry)}
           {/each}
         </ul>
       {:else}
-        <p class="px-4 py-3 text-sm text-muted-foreground">
+        <p class="px-3 py-2 text-sm text-muted-foreground">
           {filter === "household"
             ? tr("ui.peoplePanel.householdDevicesAreNotTracked")
             : tr("ui.peoplePanel.noClients")}
         </p>
       {/if}
 
-      <p
-        class="border-t border-b border-border/60 px-4 pt-3 pb-1 text-[11px] font-semibold tracking-wider text-muted-foreground uppercase"
-        data-testid="edge-devices-heading"
-      >
-        {tr("box.edgeDevices")}
-      </p>
+      <div class="mx-3 mt-1.5 border-t border-border/60"></div>
+      {@render sectionHeading(
+        tr("box.edgeDevices"),
+        shownEdges.length,
+        onlineCount(shownEdges),
+        "edge-devices-heading",
+      )}
       {#each edgeNotices as notice (notice)}<p
           role="status"
-          class="px-4 py-3 text-sm text-warning"
+          class="px-3 py-2 text-sm text-warning"
         >
           {notice}
         </p>{/each}
       {#if shownEdges.length > 0}
-        <ul class="flex flex-col gap-2 p-2" data-testid="edge-devices">
+        <ul class="flex flex-col px-1.5" data-testid="edge-devices">
           {#each shownEdges as entry (entry.id)}
             {@render row(entry)}
           {/each}
         </ul>
       {:else if edgeNotices.length === 0}
-        <p class="px-4 py-3 text-sm text-muted-foreground">
+        <p class="px-3 py-2 text-sm text-muted-foreground">
           {filter === "household"
             ? tr("ui.peoplePanel.householdDevicesAreNotTracked")
             : tr("ui.peoplePanel.noEdges")}
@@ -371,7 +475,7 @@
       ? platformLabel(selected.platform) || undefined
       : selected.detail || undefined}
     icon={selected.kind === "device"
-      ? (deviceIcon(selected) as unknown as EntityIcon)
+      ? (deviceGlyph(selected) as unknown as EntityIcon)
       : undefined}
     shape={selected.kind === "person" ? "circle" : undefined}
     presence={selected.kind === "device"

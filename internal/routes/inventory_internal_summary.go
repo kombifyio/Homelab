@@ -620,8 +620,10 @@ func (h inventoryHandlers) serveRuntimeSummary(e *httpx.Event, ctx context.Conte
 // object read, operate, write, provision, admin) is denied.
 //
 // The private monitoring reads (history, events, ports, backups; see
-// inventory_internal_monitoring.go) run under this same policy without
-// widening it: each is a read of the owner's own server collection, so it
+// inventory_internal_monitoring.go; alerts, domains, drive health and
+// security findings; see inventory_internal_observations.go) run under this
+// same policy without widening it: each is a read of the owner's own server
+// collection, so it
 // needs no new target, action or capability, and nothing writable or
 // object-level becomes reachable through them.
 type ownerInventoryReadPolicy struct{}

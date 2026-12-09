@@ -312,7 +312,7 @@ if ($runChecksums) {
         if (Test-Path -LiteralPath $unsignedMarker) { Remove-Item -LiteralPath $unsignedMarker -Force }
     } else {
         @"
-kombify Homelab $desktopEditionName Windows release $Version
+Homelab Runtime $desktopEditionName Windows release $Version
 
 The Windows MSI and Burn setup.exe in this release are intentionally
 unsigned on every release channel, including stable. No Authenticode

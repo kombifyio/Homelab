@@ -7,12 +7,20 @@
   let {
     service,
     class: className = "h-7 w-7",
-  }: { service: CanonicalService; class?: string } = $props();
+    plate = true,
+  }: {
+    service: CanonicalService;
+    class?: string;
+    /** False when the logo stands on the page itself, without a light plate. */
+    plate?: boolean;
+  } = $props();
 
-  // The logo sits on a light plate in every theme, so it uses the light
-  // variant of the recognition's logo. Viewer override first, then the
-  // recognition's logo, then the mirrored icon of the vendor domain.
-  const logo = $derived(canonicalServiceLogo(service, "light"));
+  // On a light plate the logo uses the light variant in every theme; on the
+  // page it follows the theme. Viewer override first, then the recognition's
+  // logo, then the mirrored icon of the vendor domain.
+  const logo = $derived(
+    canonicalServiceLogo(service, plate ? "light" : undefined),
+  );
 </script>
 
 <span

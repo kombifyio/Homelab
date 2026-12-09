@@ -1,4 +1,4 @@
-// Package guardexec is the boundary between the unprivileged kombify Guard
+// Package guardexec is the boundary between the unprivileged Guard
 // daemon and the privileged executor that applies host effects.
 //
 // The daemon owns the network, the host identity, the access token and the

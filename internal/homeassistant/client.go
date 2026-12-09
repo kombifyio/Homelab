@@ -20,11 +20,12 @@ import (
 )
 
 type Observation struct {
-	CoreVersion  string          `json:"core_version"`
-	TimeZone     string          `json:"time_zone"`
-	Components   []string        `json:"components"`
-	ObservedAt   time.Time       `json:"observed_at"`
-	Capabilities map[string]bool `json:"capabilities"`
+	CoreVersion   string            `json:"core_version"`
+	TimeZone      string            `json:"time_zone"`
+	Components    []string          `json:"components"`
+	ObservedAt    time.Time         `json:"observed_at"`
+	Capabilities  map[string]bool   `json:"capabilities"`
+	Compatibility CoreCompatibility `json:"compatibility"`
 }
 
 type Client struct {
@@ -42,24 +43,31 @@ type Client struct {
 var ErrUnavailable = errors.New("home Assistant connection unavailable")
 var ErrUnauthorized = errors.New("home Assistant authorization denied")
 
-// NewLocalClient is exclusively for the owner-authorized local executor. HTTP
-// is accepted only on private addresses. DNS answers are pinned for the lifetime
-// of the client and redirects are refused, including same-origin redirects.
-func NewLocalClient(ctx context.Context, endpoint, token string) (*Client, error) {
+// ValidatedEndpoint is the admitted, normalized Home Assistant origin and the
+// pinned address selected by the local address policy. It carries no credential.
+type ValidatedEndpoint struct {
+	Endpoint *url.URL
+	Origin   string
+	WSOrigin string
+	Address  string
+}
+
+// ValidateLocalEndpoint admits an owner-supplied Home Assistant origin without
+// storing or using a credential. HTTP is accepted only on private addresses,
+// DNS answers are pinned, and redirects are refused by callers. The returned
+// endpoint is normalized (no path/query/fragment) for display and later binding.
+func ValidateLocalEndpoint(ctx context.Context, endpoint string) (ValidatedEndpoint, error) {
 	u, err := url.Parse(strings.TrimSpace(endpoint))
 	if err != nil || u.Hostname() == "" || u.User != nil || u.RawQuery != "" || u.Fragment != "" || (u.Scheme != "https" && u.Scheme != "http") || (u.Path != "" && u.Path != "/") {
-		return nil, errors.New("home Assistant requires an HTTP(S) origin without credentials, path, query or fragment")
-	}
-	if strings.TrimSpace(token) == "" || strings.ContainsAny(token, "\r\n") {
-		return nil, errors.New("home Assistant token required")
+		return ValidatedEndpoint{}, errors.New("home Assistant requires an HTTP(S) origin without credentials, path, query or fragment")
 	}
 	ips, err := net.DefaultResolver.LookupIPAddr(ctx, u.Hostname())
 	if err != nil || len(ips) == 0 {
-		return nil, errors.New("home Assistant address resolution failed")
+		return ValidatedEndpoint{}, errors.New("home Assistant address resolution failed")
 	}
 	for _, ip := range ips {
 		if ip.IP.IsUnspecified() || ip.IP.IsMulticast() || ip.IP.IsLinkLocalUnicast() || (u.Scheme == "http" && !ip.IP.IsPrivate() && !ip.IP.IsLoopback()) {
-			return nil, errors.New("home Assistant address is not permitted for local access")
+			return ValidatedEndpoint{}, errors.New("home Assistant address is not permitted for local access")
 		}
 	}
 	scheme, wsScheme, port := "https", "wss", 443
@@ -69,23 +77,37 @@ func NewLocalClient(ctx context.Context, endpoint, token string) (*Client, error
 	if rawPort := u.Port(); rawPort != "" {
 		parsed, parseErr := strconv.Atoi(rawPort)
 		if parseErr != nil || parsed < 1 || parsed > 65535 {
-			return nil, errors.New("home Assistant port is invalid")
+			return ValidatedEndpoint{}, errors.New("home Assistant port is invalid")
 		}
 		port = parsed
+	}
+	address := net.JoinHostPort(ips[0].IP.String(), strconv.Itoa(port))
+	u.Path = ""
+	return ValidatedEndpoint{Endpoint: u, Origin: scheme + "://" + address, WSOrigin: wsScheme + "://" + address, Address: address}, nil
+}
+
+// NewLocalClient is exclusively for the owner-authorized local executor. HTTP
+// is accepted only on private addresses. DNS answers are pinned for the lifetime
+// of the client and redirects are refused, including same-origin redirects.
+func NewLocalClient(ctx context.Context, endpoint, token string) (*Client, error) {
+	validated, err := ValidateLocalEndpoint(ctx, endpoint)
+	if err != nil {
+		return nil, err
+	}
+	if strings.TrimSpace(token) == "" || strings.ContainsAny(token, "\r\n") {
+		return nil, errors.New("home Assistant token required")
 	}
 	// The pinned address is checked, not the name, so no second lookup can differ.
 	// Requests are addressed to that address; the supplied name only selects the
 	// TLS identity and the Host header.
-	address := net.JoinHostPort(ips[0].IP.String(), strconv.Itoa(port))
 	pinned := fulllocal.Dial((&net.Dialer{Timeout: 5 * time.Second}).DialContext)
 	transport := &http.Transport{Proxy: nil, TLSHandshakeTimeout: 5 * time.Second, ResponseHeaderTimeout: 10 * time.Second,
-		TLSClientConfig: &tls.Config{ServerName: u.Hostname(), MinVersion: tls.VersionTLS12},
+		TLSClientConfig: &tls.Config{ServerName: validated.Endpoint.Hostname(), MinVersion: tls.VersionTLS12},
 		DialContext: func(ctx context.Context, network, _ string) (net.Conn, error) {
-			return pinned(ctx, network, address)
+			return pinned(ctx, network, validated.Address)
 		},
 	}
-	u.Path = ""
-	return &Client{endpoint: u, origin: scheme + "://" + address, wsOrigin: wsScheme + "://" + address, token: token, http: &http.Client{Transport: transport, Timeout: 15 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}}, nil
+	return &Client{endpoint: validated.Endpoint, origin: validated.Origin, wsOrigin: validated.WSOrigin, token: token, http: &http.Client{Transport: transport, Timeout: 15 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}}, nil
 }
 
 // newRequest addresses target (a path with an optional query) to the pinned
@@ -116,14 +138,80 @@ func (c *Client) Observe(ctx context.Context) (Observation, error) {
 	if strings.TrimSpace(config.Version) == "" {
 		return Observation{}, errors.New("home Assistant did not return a Core version")
 	}
-	caps := map[string]bool{"core_rest_read": true, "mcp_integration_loaded": false, "supervisor_authorized": false, "backup_restore_authorized": false}
-	for _, component := range config.Components {
-		if component == "mcp_server" {
-			caps["mcp_integration_loaded"] = true
-		}
-	}
-	return Observation{CoreVersion: config.Version, TimeZone: config.TimeZone, Components: config.Components, ObservedAt: time.Now().UTC(), Capabilities: caps}, nil
+	compatibility := EvaluateCoreCompatibility(config.Version, config.Components, nil)
+	caps := map[string]bool{"core_rest_read": true, "mcp_integration_loaded": compatibility.MCPIntegrationLoaded, "supervisor_authorized": false, "backup_restore_authorized": false, "version_supported": compatibility.VersionSupported}
+	return Observation{CoreVersion: config.Version, TimeZone: config.TimeZone, Components: config.Components, ObservedAt: time.Now().UTC(), Capabilities: caps, Compatibility: compatibility}, nil
 }
+
+// mcpProbeLimit bounds how much of the MCP probe response is read.
+const mcpProbeLimit = 64 * 1024
+
+// mcpInitializeProbe is a read-only MCP initialize handshake. It opens no
+// session and carries no mutation intent.
+const mcpInitializeProbe = `{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-03-26","capabilities":{},"clientInfo":{"name":"kombify-probe","version":"1.0"}}}`
+
+// ProbeMCPEndpoint performs one bounded, authenticated, read-only MCP
+// initialize request against the pinned address and reports whether the MCP
+// endpoint answered. It proves only reachability: the response body is drained
+// up to a fixed limit and never interpreted, so it grants no session and no
+// mutation authority. Only 2xx proves the MCP endpoint is mounted and accepting
+// initialize; 400/404/405 fail closed as unreachable (preventing proxy/WAF
+// false positives); authorization and availability failures return
+// ErrUnauthorized and ErrUnavailable.
+func (c *Client) ProbeMCPEndpoint(ctx context.Context) (bool, error) {
+	req, err := c.newRequest(ctx, http.MethodPost, "/api/mcp", strings.NewReader(mcpInitializeProbe))
+	if err != nil {
+		return false, errors.New("invalid Home Assistant MCP probe request")
+	}
+	req.Header.Set("Authorization", "Bearer "+c.token)
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Accept", "application/json, text/event-stream")
+	resp, err := c.http.Do(req)
+	if err != nil {
+		return false, ErrUnavailable
+	}
+	defer resp.Body.Close()
+	// Drain a bounded body so the connection can be reused; the content is
+	// never read as authority.
+	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, mcpProbeLimit))
+	switch {
+	case resp.StatusCode >= 200 && resp.StatusCode < 300:
+		return true, nil
+	case resp.StatusCode == http.StatusNotFound || resp.StatusCode == http.StatusBadRequest || resp.StatusCode == http.StatusMethodNotAllowed:
+		return false, nil
+	case resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden:
+		return false, ErrUnauthorized
+	case resp.StatusCode == http.StatusBadGateway || resp.StatusCode == http.StatusServiceUnavailable || resp.StatusCode == http.StatusGatewayTimeout:
+		return false, ErrUnavailable
+	default:
+		return false, fmt.Errorf("home Assistant MCP endpoint returned HTTP %d", resp.StatusCode)
+	}
+}
+
+// ProbeCapabilities observes the instance and, when the mcp_server integration
+// is loaded, probes the MCP endpoint and folds the result into Compatibility
+// and Capabilities. When the probe fails, reachability is recorded as false so
+// readiness fails closed, and the probe error is returned so an authorization
+// or availability failure is not hidden. A nil return means the probe was not
+// attempted or succeeded.
+func (c *Client) ProbeCapabilities(ctx context.Context) (Observation, error) {
+	observed, err := c.Observe(ctx)
+	if err != nil {
+		return Observation{}, err
+	}
+	if !observed.Compatibility.MCPIntegrationLoaded {
+		return observed, nil
+	}
+	reachable, probeErr := c.ProbeMCPEndpoint(ctx)
+	if probeErr != nil {
+		reachable = false
+	}
+	observed.Compatibility = EvaluateCoreCompatibility(observed.CoreVersion, observed.Components, boolRef(reachable))
+	observed.Capabilities["mcp_endpoint_reachable"] = reachable
+	return observed, probeErr
+}
+
+func boolRef(value bool) *bool { return &value }
 
 // EntityIDs retains the identity inventory without persisting entity states,
 // attributes, location data or configuration secrets in a workflow receipt.

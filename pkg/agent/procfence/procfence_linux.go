@@ -1,7 +1,7 @@
 //go:build linux
 
 // Package procfence proves that a previous executor process group is gone
-// before kombify Guard admits conflicting work after a restart. Locking the
+// before Guard admits conflicting work after a restart. Locking the
 // journal is not enough: a detached executor can keep mutating the host.
 package procfence
 

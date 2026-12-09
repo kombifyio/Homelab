@@ -1,4 +1,4 @@
-// Package guardposture is the control-plane side of kombify Guard posture: the
+// Package guardposture is the control-plane side of Guard posture: the
 // host security evidence a Guard observes through the pinned StackKits CLI, the
 // backup and restore evidence next to it, the findings and alerts they raise,
 // and the bounded repair a named drifted control may be given.

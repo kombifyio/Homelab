@@ -7,6 +7,7 @@
   import { tr } from "#lib/i18n.svelte.js";
   import type { Snippet } from "svelte";
   import { Ellipsis } from "@lucide/svelte";
+  import NodeAppIcon from "#lib/components/dashboard/NodeAppIcon.svelte";
   import NodeAppTile from "#lib/components/dashboard/NodeAppTile.svelte";
   import NodeMessageLine from "#lib/components/dashboard/NodeMessageLine.svelte";
   import OverlayPanel from "#lib/components/ui/OverlayPanel.svelte";
@@ -45,27 +46,43 @@
 
   // A card is only as tall as its content: the app tiles grow to at most
   // `tileRows` rows (three by default) beside the server facts, so many
-  // servers fit on one page. When the apps do not fit, the last cell expands
-  // the card in place to list the rest. Platform services stay on the
-  // server's own service list.
+  // servers fit on one page. A server whose apps would need more than two
+  // rows of full tiles shows them as a compact launcher grid of app icons
+  // instead, at most two rows of them. When the apps do not fit, the last
+  // cell expands the card in place to list the rest. Platform services stay
+  // on the server's own service list.
   const TILE_MIN_REM = 13;
+  const ICON_MIN_REM = 5.5;
   const TILE_GAP_PX = 6;
+  const FULL_TILE_ROWS = 2;
+  const ICON_ROWS = 2;
   let tileAreaWidth = $state(0);
   let expanded = $state(false);
   let menuAnchor = $state<HTMLButtonElement | null>(null);
   let showMenu = $state(false);
 
-  const columns = $derived.by(() => {
-    if (tileAreaWidth <= 0) return 2;
+  function columnsFor(minRem: number, fallback: number): number {
+    if (tileAreaWidth <= 0) return fallback;
     const rem =
       parseFloat(getComputedStyle(document.documentElement).fontSize) || 16;
-    const tile = TILE_MIN_REM * rem;
+    const tile = minRem * rem;
     return Math.max(
       1,
       Math.floor((tileAreaWidth + TILE_GAP_PX) / (tile + TILE_GAP_PX)),
     );
-  });
-  const baseCapacity = $derived(columns * Math.max(1, tileRows));
+  }
+  const tileColumns = $derived(columnsFor(TILE_MIN_REM, 2));
+  const compact = $derived(node.apps.length > tileColumns * FULL_TILE_ROWS);
+  const columns = $derived(
+    compact ? columnsFor(ICON_MIN_REM, 6) : tileColumns,
+  );
+  const rows = $derived(
+    compact ? Math.min(ICON_ROWS, Math.max(1, tileRows)) : tileRows,
+  );
+  // A single-server homelab lists every app (`tileRows` is `Infinity`).
+  const baseCapacity = $derived(
+    tileRows === Infinity ? Infinity : columns * Math.max(1, rows),
+  );
   const collapsible = $derived(node.apps.length > baseCapacity);
   const shown = $derived(
     !collapsible || expanded ? node.apps.length : baseCapacity - 1,
@@ -155,17 +172,28 @@
   <div class="flex min-w-0 flex-col overflow-hidden p-2">
     <div
       id={tilesId}
-      class="grid content-start gap-1.5 {node.apps.length === 0 ? 'hidden' : ''}"
+      class="grid content-start {compact ? 'gap-0.5' : 'gap-1.5'} {node.apps
+        .length === 0
+        ? 'hidden'
+        : ''}"
       style:grid-template-columns="repeat({columns}, minmax(0, 1fr))"
+      data-density={compact ? "compact" : "full"}
+      data-testid="node-row-apps"
       bind:clientWidth={tileAreaWidth}
     >
       {#each visibleApps as service (service.id)}
-        <NodeAppTile {node} {service} {onOpenService} />
+        {#if compact}
+          <NodeAppIcon {node} {service} {onOpenService} />
+        {:else}
+          <NodeAppTile {node} {service} {onOpenService} />
+        {/if}
       {/each}
       {#if collapsible}
         <button
           type="button"
-          class="flex h-[3.25rem] items-center justify-center rounded-lg border border-dashed border-border text-xs font-medium text-primary hover:border-primary/40 hover:bg-muted/40 focus-visible:outline-2 focus-visible:outline-primary"
+          class="flex {compact
+            ? 'm-1 min-h-[3.75rem] flex-col gap-0.5 text-[11px]'
+            : 'h-[3.25rem] text-xs'} items-center justify-center rounded-lg border border-dashed border-border font-medium text-primary hover:border-primary/40 hover:bg-muted/40 focus-visible:outline-2 focus-visible:outline-primary"
           aria-expanded={expanded}
           aria-controls={tilesId}
           data-testid="node-row-more"

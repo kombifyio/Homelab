@@ -110,7 +110,7 @@ func runCloudLogin(ctx context.Context, args []string) error {
 	if err := toolauth.DefaultTokenStore().Save(cloudLoginToolName, pair); err != nil {
 		return fmt.Errorf("storing the cloud session in the OS credential store failed: %w", err)
 	}
-	fmt.Println("Signed in to kombify Cloud. The session is stored in the OS credential store.")
+	fmt.Println("Signed in to kombify. The session is stored in the OS credential store.")
 	return nil
 }
 

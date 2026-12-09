@@ -1,4 +1,4 @@
-// Package agent provides Guard-side command execution for kombify Homelab.
+// Package agent provides Guard-side command execution for Homelab Runtime.
 // The live diagnostic surface is health_check and get_logs. StackKits
 // lifecycle runs through the typed StackKit executor. Direct tofu/terramate
 // executors are retired.

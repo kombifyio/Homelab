@@ -51,6 +51,7 @@ import (
 	"github.com/kombifyio/homelab/pkg/jobs"
 	"github.com/kombifyio/homelab/pkg/kombifywallet"
 	"github.com/kombifyio/homelab/pkg/logger"
+	"github.com/kombifyio/homelab/pkg/monitoring"
 	"github.com/kombifyio/homelab/pkg/monthlyruntime"
 	"github.com/kombifyio/homelab/pkg/ril/actions"
 	"github.com/kombifyio/homelab/pkg/ril/activities"
@@ -760,6 +761,9 @@ func registerRuntimeInventoryRoutes(router *httpx.Router, deps routeDeps, state 
 			return runtime.ReadCreateProtection(ctx, tenant, provider, region)
 		},
 		Posture:           serverPosture(deps),
+		Alerts:            monitorAlertEngine(deps),
+		Domains:           monitorDomains(deps),
+		DriveHealth:       monitorDriveHealth(deps),
 		Homelabs:          stackStores.Homelabs,
 		WizardRuns:        stackStores.WizardRuns,
 		Jobs:              stackStores.Jobs,
@@ -875,6 +879,29 @@ func serverPosture(deps routeDeps) routes.ServerPosture {
 		return nil
 	}
 	return deps.guardPosture
+}
+
+// monitorAlertEngine, monitorDomains and monitorDriveHealth hand the
+// monitoring sources to the private Cloud reads; nil keeps a read fail-closed.
+func monitorAlertEngine(deps routeDeps) *monitoring.AlertEngine {
+	if deps.monitor == nil {
+		return nil
+	}
+	return deps.monitor.alertEngine
+}
+
+func monitorDomains(deps routeDeps) *stackrouting.DomainMonitor {
+	if deps.monitor == nil {
+		return nil
+	}
+	return deps.monitor.domainMonitor
+}
+
+func monitorDriveHealth(deps routeDeps) *monitoring.DriveHealthService {
+	if deps.monitor == nil {
+		return nil
+	}
+	return deps.monitor.driveHealth
 }
 
 func serverReachReader(deps routeDeps) routes.ServerReachReader {

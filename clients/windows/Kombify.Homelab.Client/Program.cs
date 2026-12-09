@@ -156,7 +156,7 @@ internal sealed record ClientConfig
         {
 #if !CLOUD_DESKTOP
             if (args[i] is "--cloud-ui-url" or "--connect-enroll")
-                throw new InvalidOperationException("The Standalone installer does not contain kombify Cloud or Connect enrollment.");
+                throw new InvalidOperationException("The Standalone installer does not contain Cloud or Connect enrollment.");
 #endif
             if (args[i] == "--url" && i + 1 < args.Length)
             {
@@ -216,7 +216,7 @@ internal sealed record ClientConfig
         }
 
         if (DesktopEdition.IsLocal && config.Mode.Equals("cloud", StringComparison.OrdinalIgnoreCase))
-            throw new InvalidOperationException("The Standalone installer cannot connect to kombify Cloud.");
+            throw new InvalidOperationException("The Standalone installer cannot connect to Cloud.");
         if (!DesktopEdition.IsLocal && !config.Mode.Equals("cloud", StringComparison.OrdinalIgnoreCase))
             throw new InvalidOperationException("The Connected installer cannot select a self-hosted product authority.");
         if (config.Mode is not ("local" or "server" or "cloud"))
@@ -1089,7 +1089,7 @@ internal sealed partial class ClientWindow : Form
             var code = await RequestDeviceCodeAsync(token);
             if (string.IsNullOrWhiteSpace(code.DeviceCode) || string.IsNullOrWhiteSpace(code.UserCode))
             {
-                throw new InvalidOperationException("kombify Cloud did not return a complete device code response.");
+                throw new InvalidOperationException("Cloud did not return a complete device code response.");
             }
 
             var verificationUrl = BuildVerificationUrl(code);
@@ -1119,7 +1119,7 @@ internal sealed partial class ClientWindow : Form
         }
 
         return JsonSerializer.Deserialize<CloudDeviceCodeResponse>(body, JsonOptions)
-            ?? throw new InvalidOperationException("kombify Cloud returned an empty device code response.");
+            ?? throw new InvalidOperationException("Cloud returned an empty device code response.");
     }
 
     private async Task PollCloudAuthorizationAsync(CloudDeviceCodeResponse code, CancellationToken token)
@@ -1248,12 +1248,12 @@ internal sealed partial class ClientWindow : Form
     private void SaveCloudSession(string body)
     {
         var response = JsonSerializer.Deserialize<CloudAuthorizationResponse>(body, JsonOptions)
-            ?? throw new InvalidOperationException("kombify Cloud returned an empty authorization response.");
+            ?? throw new InvalidOperationException("Cloud returned an empty authorization response.");
         if (string.IsNullOrWhiteSpace(response.Token.AccessToken)
             || string.IsNullOrWhiteSpace(response.Token.RefreshToken)
             || string.IsNullOrWhiteSpace(response.Token.UserId))
         {
-            throw new InvalidOperationException("kombify Cloud returned an incomplete authorization response.");
+            throw new InvalidOperationException("Cloud returned an incomplete authorization response.");
         }
 
         var accessTarget = CloudCredentialTarget("access-token");
@@ -1322,8 +1322,8 @@ internal sealed partial class ClientWindow : Form
     {
         var message = ExtractJsonError(body);
         return string.IsNullOrWhiteSpace(message)
-            ? $"kombify Cloud returned {(int)statusCode} {statusCode}."
-            : $"kombify Cloud returned {(int)statusCode} {statusCode}: {message}";
+            ? $"Cloud returned {(int)statusCode} {statusCode}."
+            : $"Cloud returned {(int)statusCode} {statusCode}: {message}";
     }
 
     private static string ExtractJsonError(string body)

@@ -7,7 +7,7 @@ import (
 )
 
 // ErrNoIdentityKey means no identity key is loaded, so nothing can be signed.
-var ErrNoIdentityKey = errors.New("kombify Guard identity key is not available")
+var ErrNoIdentityKey = errors.New("the Guard identity key is not available")
 
 // MintHostProof signs a host proof for one verifier audience with the Guard
 // identity key. The key stays inside the Manager: callers receive only the

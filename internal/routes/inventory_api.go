@@ -20,8 +20,10 @@ import (
 	"github.com/kombifyio/homelab/pkg/appcatalog"
 	"github.com/kombifyio/homelab/pkg/controlplane"
 	"github.com/kombifyio/homelab/pkg/httpx"
+	"github.com/kombifyio/homelab/pkg/monitoring"
 	"github.com/kombifyio/homelab/pkg/runtimehealth"
 	"github.com/kombifyio/homelab/pkg/serverregistry"
+	"github.com/kombifyio/homelab/pkg/stackrouting"
 	"github.com/kombifyio/homelab/pkg/vmleases"
 	"github.com/kombifyio/stackkits/contracts/runtimeinventory"
 )
@@ -60,6 +62,13 @@ type InventoryRouteConfig struct {
 	// Cloud updates read; nil uses the public-registry checker, the same
 	// default as the services view.
 	UpdateChecker *appcatalog.UpdateChecker
+	// Alerts, Domains and DriveHealth back the private Cloud reads of active
+	// alerts, domain and certificate expiry and drive health. Nil makes that
+	// read answer 503, never an empty list. The security findings read uses
+	// Posture.
+	Alerts      *monitoring.AlertEngine
+	Domains     *stackrouting.DomainMonitor
+	DriveHealth *monitoring.DriveHealthService
 	// Homelabs backs the rename_homelab MCP tool; nil keeps it fail-closed (503).
 	Homelabs          controlplane.HomelabStore
 	WizardRuns        controlplane.WizardRunStore
@@ -84,6 +93,9 @@ type inventoryHandlers struct {
 	createProtection      func(context.Context, string, string, string) (providercontrol.CreateProtection, error)
 	posture               ServerPosture
 	updates               *appcatalog.UpdateChecker
+	alerts                *monitoring.AlertEngine
+	domains               *stackrouting.DomainMonitor
+	driveHealth           *monitoring.DriveHealthService
 	maintenanceOrigin     MaintenanceOriginConfig
 	maintenanceAction     httpx.HandlerFunc
 	maintenanceImpact     httpx.HandlerFunc
@@ -207,6 +219,9 @@ func RegisterInventoryRoutes(r *httpx.Router, cfg InventoryRouteConfig) WikiRepo
 		createProtection:      cfg.CreateProtection,
 		posture:               cfg.Posture,
 		updates:               cfg.UpdateChecker,
+		alerts:                cfg.Alerts,
+		domains:               cfg.Domains,
+		driveHealth:           cfg.DriveHealth,
 		maintenanceOrigin:     cfg.MaintenanceOrigin,
 		maintenanceAction:     cfg.MaintenanceAction,
 		maintenanceImpact:     cfg.MaintenanceImpact,
@@ -246,6 +261,12 @@ func RegisterInventoryRoutes(r *httpx.Router, cfg InventoryRouteConfig) WikiRepo
 	r.GET("/api/v1/internal/runtime/ports", h.httpInternalRuntimePorts)
 	r.GET("/api/v1/internal/runtime/backups", h.httpInternalRuntimeBackups)
 	r.GET("/api/v1/internal/runtime/updates", h.httpInternalRuntimeUpdates)
+	// Private Cloud reads of active alerts, domain observations, drive health
+	// and open Guard security findings; see inventory_internal_observations.go.
+	r.GET("/api/v1/internal/runtime/alerts", h.httpInternalRuntimeAlerts)
+	r.GET("/api/v1/internal/runtime/domains", h.httpInternalRuntimeDomains)
+	r.GET("/api/v1/internal/runtime/drive-health", h.httpInternalRuntimeDriveHealth)
+	r.GET("/api/v1/internal/runtime/security", h.httpInternalRuntimeSecurity)
 	// Private Cloud servicecall read for the budget panel (managed servers
 	// held by the on_behalf_of owner); see inventory_internal_usage.go.
 	r.GET("/api/v1/internal/usage/budgets", h.httpInternalUsageBudgets)

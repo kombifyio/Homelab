@@ -17,7 +17,7 @@ import (
 
 // The Stack Identity routes read and write the one local copy of the owner's
 // Stack Identity: the homelab row (name + presentation). There is no second
-// name. kombify Cloud sync runs in the browser through the Gateway with the
+// name. Cloud sync runs in the browser through the Gateway with the
 // user's own token; these routes only apply the sync rules
 // (pkg/stackidentity.Reconcile) to the local copy.
 
@@ -55,7 +55,7 @@ type stackIdentityMutationReceipt struct {
 	OwnerSubjectID string `json:"owner_subject_id"`
 }
 
-// cloudStackIdentityV1 is kombify Cloud's StackIdentityV1 wire form. V2 is
+// cloudStackIdentityV1 is Cloud's StackIdentityV1 wire form. V2 is
 // Cloud's `v2: StackIdentityV2 | null`.
 type cloudStackIdentityV1 struct {
 	Revision          int                           `json:"revision"`
@@ -88,7 +88,7 @@ type stackIdentityPush struct {
 }
 
 type stackIdentitySyncRequest struct {
-	// Cloud is nil when kombify Cloud has no Stack Identity (HTTP 404).
+	// Cloud is nil when Cloud has no Stack Identity (HTTP 404).
 	Cloud *cloudStackIdentityV1 `json:"cloud"`
 }
 
@@ -145,7 +145,7 @@ func (h crudRouteHandlers) getStackIdentity(e *httpx.Event) error {
 
 // updateStackIdentity is a local Stack Identity edit. It creates the homelab
 // when the owner names it before the first rollout, and it is marked pending
-// until kombify Cloud confirms it (when connected).
+// until Cloud confirms it (when connected).
 func (h crudRouteHandlers) updateStackIdentity(e *httpx.Event) error {
 	tenantID, ownerID, err := h.stackIdentityScope(e, "homelab.stack_identity.write")
 	if err != nil {
@@ -202,7 +202,7 @@ func (h crudRouteHandlers) updateStackIdentity(e *httpx.Event) error {
 	return httpx.Success(e, http.StatusOK, h.stackIdentityResponseFor(updated))
 }
 
-// syncStackIdentity applies one sync step with kombify Cloud's record, which
+// syncStackIdentity applies one sync step with Cloud's record, which
 // the browser read through the Gateway. It adopts Cloud's record, confirms an
 // identical one, or returns the body the browser must push to Cloud.
 func (h crudRouteHandlers) syncStackIdentity(e *httpx.Event) error {

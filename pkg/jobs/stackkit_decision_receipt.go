@@ -153,7 +153,7 @@ func obtainStackKitDecisionReceipt(ctx context.Context, cfg StackKitLifecycleCon
 		return nil, decisionRefused("refused", stackkitdecision.RefusalTargetMismatch, filed.DecisionID, "the ledger filed another intent than the one requested")
 	}
 	track.record(filed.DecisionID, "pending", "", facts, digest)
-	track.progress("Waiting for the Owner's confirmation in the kombify Companion or Workbench (decision " + filed.DecisionID + ")")
+	track.progress("Waiting for the Owner's confirmation in the Companion or Workbench (decision " + filed.DecisionID + ")")
 	for {
 		read, readErr := ledger.ReadStackKitDecision(ctx, req.OwnerID, req.TenantID, filed.DecisionID)
 		switch {

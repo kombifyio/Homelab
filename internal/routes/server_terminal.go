@@ -354,7 +354,7 @@ func terminalStreamURL(request *http.Request, sessionID string) string {
 	proto := strings.ToLower(firstNonEmptyString(strings.TrimSpace(request.Header.Get("X-Forwarded-Proto")), defaultProto))
 	// The page that opens the stream is the authority on its own scheme. A
 	// proxy chain that drops X-Forwarded-Proto would otherwise hand an https
-	// page (for instance Homelab framed in the kombify Cloud dashboard) a
+	// page (for instance Homelab framed in the Cloud dashboard) a
 	// ws:// URL, which the browser blocks as mixed content.
 	if origin, err := url.Parse(strings.TrimSpace(request.Header.Get("Origin"))); err == nil &&
 		strings.EqualFold(origin.Host, host) && (origin.Scheme == "https" || origin.Scheme == "http") {

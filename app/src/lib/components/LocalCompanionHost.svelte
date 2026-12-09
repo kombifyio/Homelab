@@ -2,19 +2,19 @@
   /**
    * The Companion when the person chose a local answer (workspace
    * `platform/standards/local-ai-runtimes.v1.md` rule 9, `local-answer.svelte.ts`): it stands in
-   * for the kombify Companion (`CompanionHost`) and answers on the runtime the person chose, this
+   * for the Companion (`CompanionHost`) and answers on the runtime the person chose, this
    * PC's Ollama or the Ollama of their homelab server. The Windows shell runs each turn on that
    * runtime (`ClientWindow.LocalAi.cs`); the page only sends the conversation, so a turn runs
    * where the person chose and nowhere else. A runtime that cannot answer is a reason line,
    * never a turn on kombify AI.
    *
-   * The model reads the page the person is on (the same view context the kombify Companion
+   * The model reads the page the person is on (the same view context the Companion
    * gets) and answers questions about it. The homelab agent's tools, which change servers and
    * apps, run in kombify's governed runtime; the panel says so in one line. Every answer names its
    * source: the runtime and the model.
    *
    * A small surface on purpose, an agent design (2026-11-23): launcher, conversation, composer.
-   * Screens hand it a question through `companion.ask` exactly as they do the kombify Companion.
+   * Screens hand it a question through `companion.ask` exactly as they do the Companion.
    */
   import { tick, untrack } from "svelte";
   import { Cpu, Plus, Send, Square, X } from "@lucide/svelte";
@@ -78,8 +78,8 @@
   function systemPrompt(): string {
     const page = currentViewContext();
     const lines = [
-      "You are the kombify Companion inside Homelab Runtime, the app that runs the person's homelab: their servers, stacks and self-hosted apps.",
-      "You run on the person's own model, so you answer from what you know and from the page below. You cannot change servers or apps from here; when the person wants a change, tell them the steps in Homelab Runtime or that the kombify Companion can carry it out.",
+      "You are the Companion inside Homelab Runtime, the app that runs the person's homelab: their servers, stacks and self-hosted apps.",
+      "You run on the person's own model, so you answer from what you know and from the page below. You cannot change servers or apps from here; when the person wants a change, tell them the steps in Homelab Runtime or that the Companion can carry it out.",
       "Answer briefly and concretely, in the language of the person's question.",
     ];
     if (page) {

@@ -7,7 +7,7 @@ import { authStore } from "#lib/stores/auth.svelte.js";
  * terminal, SSH key authorization, credential reveal, Guard changes).
  *
  * Standalone, the page navigates to the sign-in and comes back to itself.
- * Embedded in kombify Cloud the frame must never navigate: Auth0 is not
+ * Embedded in Cloud the frame must never navigate: Auth0 is not
  * frameable, so the sign-in opens in a new top-level window instead, and the
  * frame learns about its completion through {@link watchStepUpCompletion}.
  */

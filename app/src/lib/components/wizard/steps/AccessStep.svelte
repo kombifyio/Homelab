@@ -32,7 +32,7 @@
     /** Without it the step asks only for the reach (the first-visit setup). */
     onDashboardSurfaceSelect?: (value: DashboardSurface) => void;
     lane?: WizardDeploymentLane;
-    /** kombify Cloud is reachable: the hosted lane or a Cloud-linked owner. */
+    /** Cloud is reachable: the hosted lane or a Cloud-linked owner. */
     cloudConnected?: boolean;
   }
 

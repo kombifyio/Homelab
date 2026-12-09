@@ -1,5 +1,5 @@
 // Package sdnotify implements the small part of the systemd notification
-// protocol kombify Guard needs: READY=1, STATUS=, STOPPING=1 and a
+// protocol Guard needs: READY=1, STATUS=, STOPPING=1 and a
 // progress-gated WATCHDOG=1 keepalive. It has no dependencies and does nothing
 // when the process was not started by systemd with NOTIFY_SOCKET.
 package sdnotify

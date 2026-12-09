@@ -33,7 +33,7 @@ sudo stackkit connect --server https://homelab.kombify.io
 <!-- public-path:end connect -->
 
 Paste the one-time pairing at the hidden prompt. The command prints the result:
-the server is bound to your account, and its state shows in kombify Cloud. A free
+the server is bound to your account, and its state shows in Cloud. A free
 account is enough; changes beyond that stay with the paid plans.
 
 For a Homelab Runtime you run yourself, copy the complete command and its `--server`
@@ -85,7 +85,7 @@ change. Keep the printed value private; redirected output is refused.
 
 Open `/client/local`, enter that bootstrap password and choose the owner's email
 and permanent password. Then use that owner's current password when revealing a Wallet
-credential; this requires no kombify Cloud account.
+credential; this requires no Cloud account.
 
 If owner creation succeeds but a compatibility profile or setup marker fails,
 retry the same chosen email and password. The canonical owner must authenticate

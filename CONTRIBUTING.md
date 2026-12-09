@@ -1,11 +1,11 @@
-# Contributing to kombify Homelab Runtime Open Core
+# Contributing to Homelab Runtime Open Core
 
 Thanks for helping. This page says how a contribution reaches a release and
 what to expect from us.
 
 ## How this repository works
 
-`kombifyio/Homelab` is the public release mirror of kombify Homelab Runtime Open Core. Its source of
+`kombifyio/Homelab` is the public release mirror of Homelab Runtime Open Core. Its source of
 truth is a private repository, and each release replaces the tree here with a
 curated export. Your pull request is still the way in:
 

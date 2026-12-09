@@ -1,4 +1,4 @@
-// Package guardreach is the control-plane side of kombify Guard reach: for a
+// Package guardreach is the control-plane side of Guard reach: for a
 // Guard whose host key is bound it makes the installation reachable at its
 // kombify.me address (kombify-Me relay binding) and lists the server as a
 // Connect resource (Gateway homelab-node), and it revokes both everywhere

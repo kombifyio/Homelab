@@ -1,5 +1,5 @@
 // Package guardlayout installs and migrates the privilege-split layout of a
-// kombify Guard host: a dedicated unprivileged system user for the daemon, a
+// Guard host: a dedicated unprivileged system user for the daemon, a
 // socket-activated privileged executor, and the protected state directories
 // between them. The unit files are embedded here so the installer, the
 // migration and the documentation share one source.
@@ -77,7 +77,7 @@ func AgentUnitText(p UnitParams) string {
 	}
 	return strings.TrimLeft(fmt.Sprintf(`
 [Unit]
-Description=kombify Guard (unprivileged node daemon)
+Description=Guard (unprivileged node daemon)
 Documentation=https://docs.kombify.io
 After=network-online.target homelab-guard-executor.socket
 Wants=network-online.target homelab-guard-executor.socket
@@ -145,7 +145,7 @@ WantedBy=multi-user.target
 func ExecutorSocketText(p UnitParams) string {
 	return strings.TrimLeft(fmt.Sprintf(`
 [Unit]
-Description=kombify Guard privileged executor socket
+Description=Guard privileged executor socket
 Documentation=https://docs.kombify.io
 
 [Socket]
@@ -169,7 +169,7 @@ WantedBy=sockets.target
 func ExecutorUnitText(p UnitParams) string {
 	return strings.TrimLeft(fmt.Sprintf(`
 [Unit]
-Description=kombify Guard privileged executor (%%i)
+Description=Guard privileged executor (%%i)
 Documentation=https://docs.kombify.io
 # Restarting or stopping the Guard ends every execution it requested.
 PartOf=homelab-agent.service
@@ -215,7 +215,7 @@ func ExecutorEnvText(p UnitParams) string {
 		power += "HOMELAB_GUARD_EXECUTOR_POWER_STORAGE_UNITS=" + strings.Join(p.PowerStorageUnits, ",") + "\n"
 	}
 	return strings.TrimLeft(fmt.Sprintf(`
-# kombify Guard privileged executor environment. Root-owned; requests cannot change it.
+# Guard privileged executor environment. Root-owned; requests cannot change it.
 HOMELAB_ACCESS_MANIFEST=/opt/stackkit/.stackkit/access.json,/root/my-homelab/.stackkit/access.json
 HOMELAB_STACKKIT_RELEASE_PIN=/app/.stackkit/stackkits-release-pin.json
 HOMELAB_STACKKIT_RELEASE_CACHE=/var/lib/homelab/.stackkit/releases

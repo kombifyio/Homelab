@@ -46,7 +46,7 @@ type Homelab struct {
 	DeletedAt      *time.Time
 	// NamedAt records when the owner chose the name. Nil means the row still
 	// carries the generated one, which readers must not treat as a chosen
-	// name - the dashboard title ranks a chosen name above the kombify Cloud
+	// name - the dashboard title ranks a chosen name above the Cloud
 	// Stack Identity, a generated one below it.
 	NamedAt *time.Time
 	// Identity is the rest of the owner's Stack Identity; Name above is its
@@ -77,10 +77,10 @@ type StackIdentityPresentation struct {
 type HomelabStackIdentity struct {
 	// Presentation is nil until the identity was set with a character.
 	Presentation *StackIdentityPresentation
-	// CloudRevision is the kombify Cloud revision this copy last matched; 0
+	// CloudRevision is the Cloud revision this copy last matched; 0
 	// means the homelab was never linked to a Cloud identity.
 	CloudRevision int
-	// Pending marks a local edit kombify Cloud has not confirmed.
+	// Pending marks a local edit Cloud has not confirmed.
 	Pending bool
 }
 
@@ -128,7 +128,7 @@ type HomelabStore interface {
 	// homelab starts with ("homelab") is not a product name; the owner must
 	// be able to correct it.
 	// It is a local Stack Identity edit: the row is marked pending until
-	// kombify Cloud confirms it.
+	// Cloud confirms it.
 	UpdateHomelabName(ctx context.Context, tenantID, homelabID, name string) (*Homelab, error)
 	// UpdateHomelabStackIdentity writes the whole Stack Identity (name,
 	// presentation and sync state) in one statement.

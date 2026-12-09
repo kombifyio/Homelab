@@ -8,17 +8,17 @@ ships, so versions and rows match this release.
 | Bundled package | Version | License in this distribution |
 | --- | --- | --- |
 | `internal/gocommon` | `v0.12.16` | Apache-2.0; see `internal/gocommon/LICENSE` |
-| `@kombiverselabs/ai-sdk` | `0.21.0` | MIT; see `BUNDLED-MIT-LICENSE.txt` |
+| `@kombiverselabs/ai-sdk` | `0.21.1` | MIT; see `BUNDLED-MIT-LICENSE.txt` |
 | `@kombiverselabs/cloud-notifications` | `0.6.18` | MIT; see `BUNDLED-MIT-LICENSE.txt` |
-| `@kombiverselabs/design` | `0.14.6` | No license field; see the note below |
-| `@kombiverselabs/embed` | `0.21.0` | MIT; see `BUNDLED-MIT-LICENSE.txt` |
-| `@kombiverselabs/execution-contracts` | `0.21.0` | MIT; see `BUNDLED-MIT-LICENSE.txt` |
+| `@kombiverselabs/design` | `0.14.7` | No license field; see the note below |
+| `@kombiverselabs/embed` | `0.21.1` | MIT; see `BUNDLED-MIT-LICENSE.txt` |
+| `@kombiverselabs/execution-contracts` | `0.21.1` | MIT; see `BUNDLED-MIT-LICENSE.txt` |
 | `@kombiverselabs/observability` | `0.81.15` | MIT; see `package/LICENSE` inside the tarball |
-| `@kombiverselabs/onboarding-core` | `0.14.6` | MIT; see `BUNDLED-MIT-LICENSE.txt` |
+| `@kombiverselabs/onboarding-core` | `0.14.7` | MIT; see `BUNDLED-MIT-LICENSE.txt` |
 | `@kombiverselabs/speechkit-voice-ui-kit` | `0.82.15` | Apache-2.0; see `package/LICENSE` inside the tarball |
 | `@kombiverselabs/speechkit-voiceagent-client` | `0.82.15` | Apache-2.0; see `package/LICENSE` inside the tarball |
 | `@kombiverselabs/tsconfig` | `0.1.1` | MIT; see `package/LICENSE` inside the tarball |
-| `@kombiverselabs/ui` | `0.14.6` | MIT; see `BUNDLED-MIT-LICENSE.txt` |
+| `@kombiverselabs/ui` | `0.14.7` | MIT; see `BUNDLED-MIT-LICENSE.txt` |
 
 The MIT packages declare `MIT` in their bundled `package.json` and ship no
 license file; their terms are in `BUNDLED-MIT-LICENSE.txt`. A package whose

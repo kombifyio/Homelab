@@ -4,7 +4,7 @@
  * certificates", and `src/ssh-certificate.ts`) so the editor refuses what the
  * Wallet Store would refuse; the store stays the authority.
  *
- * The CA's private key never reaches kombify Cloud: the Wallet generates it,
+ * The CA's private key never reaches Cloud: the Wallet generates it,
  * or the owner imports one through the normal browser-side capture. A pasted
  * subject key that looks like a private key is refused here and never leaves
  * the browser.

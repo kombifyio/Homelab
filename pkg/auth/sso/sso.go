@@ -1,4 +1,4 @@
-// Package sso provides JWT verification for SSO tokens from kombify Cloud Portal.
+// Package sso provides JWT verification for SSO tokens from Cloud Portal.
 // Tokens are HMAC-signed (HS256) with the Homelab-only portal SSO secret.
 package sso
 
@@ -34,18 +34,18 @@ var (
 )
 
 // SSOTokenPayload represents the parsed claims from an SSO JWT token.
-// This matches the payload structure created by kombify Cloud Portal.
+// This matches the payload structure created by Cloud Portal.
 type SSOTokenPayload struct {
 	ID            string         `json:"jti"`                 // Single-use token ID
-	Sub           string         `json:"sub"`                 // User ID from kombify Cloud
-	TenantID      string         `json:"tenant_id,omitempty"` // Canonical isolation tenant from kombify Cloud
+	Sub           string         `json:"sub"`                 // User ID from Cloud
+	TenantID      string         `json:"tenant_id,omitempty"` // Canonical isolation tenant from Cloud
 	Email         string         `json:"email"`               // User email
 	Name          string         `json:"name"`                // User display name
 	Tool          string         `json:"tool"`                // Tool ID (e.g., "kombifystack")
 	StackIdentity *StackIdentity `json:"stackIdentity,omitempty"`
 	IssuedAt      int64          `json:"iat"`                   // Issued at timestamp (Unix seconds)
 	ExpiresAt     int64          `json:"exp"`                   // Expiration timestamp (Unix seconds)
-	AccessToken   string         `json:"accessToken,omitempty"` // Optional kombify Cloud access token
+	AccessToken   string         `json:"accessToken,omitempty"` // Optional Cloud access token
 }
 
 type StackIdentity struct {
@@ -104,7 +104,7 @@ type ssoCustomClaims struct {
 	AccessToken   string         `json:"accessToken,omitempty"`
 }
 
-// CloudIssuer is the issuer kombify Cloud stamps on portal SSO tokens. Cloud
+// CloudIssuer is the issuer Cloud stamps on portal SSO tokens. Cloud
 // also sets aud to "kombify-tool:<tool>", iat and a short exp
 // (kombify-Cloud src/lib/server/sso-jwt.ts). SSO_JWT_SECRET is shared with other
 // Cloud token types, so the verifier binds tokens to that exact contract.

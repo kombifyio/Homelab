@@ -1,5 +1,5 @@
 /**
- * The detail level the person chose in the kombify Cloud account setup, read
+ * The detail level the person chose in the Cloud account setup, read
  * through the Gateway's `/v1/cloud` route (Cloud `/api/v1/profile`) with the
  * signed-in user's own Gateway token. Without a token (self-hosted Homelab,
  * signed-out session) or a reachable Cloud it reads as unknown.
@@ -53,7 +53,7 @@ export async function readCloudExperienceLevel(
 }
 
 /**
- * Stores the detail level in the person's kombify Cloud profile (Cloud
+ * Stores the detail level in the person's Cloud profile (Cloud
  * `PATCH /api/v1/profile`, which accepts `experienceLevel`), through the same
  * Gateway route. True when Cloud took it; false when there is no token, no
  * reachable Cloud or a refusal, so the caller can keep the answer elsewhere.

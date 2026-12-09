@@ -20,7 +20,7 @@ const STORAGE_KEY = "homelab.stack-identity";
 const { subscribe, set } = writable<StackIdentity | null>(null);
 
 // Only the name is required. The character and animation are presentation
-// defaults, so an identity kombify Cloud sends without them still names the
+// defaults, so an identity Cloud sends without them still names the
 // homelab. The v2 record passes through untouched (null keeps the v1
 // fallback); the backend validated it.
 function normalizeIdentity(
@@ -84,7 +84,7 @@ export function clearStackIdentity(): void {
 
 /**
  * Load the homelab's Stack Identity (the one local copy, also the homelab
- * name), then sync it with kombify Cloud when Cloud is reachable. A local
+ * name), then sync it with Cloud when Cloud is reachable. A local
  * answer without an identity does not clear one the Cloud host already
  * handed over (launch token or embed message) before the sync ran.
  */
@@ -114,7 +114,7 @@ export async function saveStackIdentityToBackend(
 let syncInFlight: Promise<StackIdentitySettingsResponse | null> | null = null;
 
 /**
- * One kombify Cloud sync (STACKKITS-PRODUCT-BOUNDARY-STANDARD.md §10.8): read
+ * One Cloud sync (STACKKITS-PRODUCT-BOUNDARY-STANDARD.md §10.8): read
  * Cloud's record through the Gateway with the user's token, let the backend
  * apply the rules to the homelab row, and push the local copy when it says
  * so. A stale If-Match (both sides changed meanwhile) re-reads once. Without

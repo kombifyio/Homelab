@@ -32,17 +32,17 @@ const (
 
 var (
 	// ErrRevoked means the control plane revoked this identity.
-	ErrRevoked = errors.New("kombify Guard identity was revoked by the control plane")
+	ErrRevoked = errors.New("the Guard identity was revoked by the control plane")
 	// ErrRecoveryNeeded means the binding cannot complete without re-pairing.
-	ErrRecoveryNeeded = errors.New("kombify Guard needs a new pairing capability to recover its identity")
+	ErrRecoveryNeeded = errors.New("the Guard needs a new pairing capability to recover its identity")
 	// ErrAlreadyBound means the Guard holds a confirmed binding; it is not
 	// enrolled again until the server is detached.
-	ErrAlreadyBound = errors.New("kombify Guard is already bound to this server; detach it before pairing it again")
+	ErrAlreadyBound = errors.New("the Guard is already bound to this server; detach it before pairing it again")
 	// ErrDowngradeRefused means a Guard that holds a bound host key was told
 	// that host identity is unsupported. That answer is an outage or an attack
 	// (a path that strips the identity endpoints), never a reason to fall back to
 	// the bearer credential, so the Guard keeps waiting instead.
-	ErrDowngradeRefused = errors.New("kombify Guard refuses to fall back to its bearer credential: the control plane reports no host identity for a key-bound server")
+	ErrDowngradeRefused = errors.New("the Guard refuses to fall back to its bearer credential: the control plane reports no host identity for a key-bound server")
 )
 
 // APIError is a structured denial from the control plane. It never carries a
@@ -114,14 +114,14 @@ type Client struct {
 // NewClient validates the configuration.
 func NewClient(cfg ClientConfig) (*Client, error) {
 	if cfg.Manager == nil {
-		return nil, errors.New("kombify Guard identity manager is required")
+		return nil, errors.New("the Guard identity manager is required")
 	}
 	if strings.TrimSpace(cfg.AgentToken) == "" {
-		return nil, errors.New("kombify Guard runtime credential is required")
+		return nil, errors.New("the Guard runtime credential is required")
 	}
 	parsed, err := url.Parse(strings.TrimSpace(cfg.Endpoints.TokenURL))
 	if err != nil || parsed.Host == "" {
-		return nil, errors.New("kombify Guard identity token URL is required")
+		return nil, errors.New("the Guard identity token URL is required")
 	}
 	if cfg.HTTPClient == nil {
 		cfg.HTTPClient = &http.Client{

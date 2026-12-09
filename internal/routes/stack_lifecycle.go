@@ -411,7 +411,7 @@ func (h stackLifecycleRouteHandlers) executeManagedRuntimeExpansion(
 			})
 	}
 	if !stackUsesManagedRuntime(stack) {
-		return nil, httpx.Error(e, http.StatusConflict, ksapi.ErrCodeConflict, "This stack is not configured for kombify Cloud managed runtimes", map[string]any{
+		return nil, httpx.Error(e, http.StatusConflict, ksapi.ErrCodeConflict, "This stack is not configured for Cloud managed runtimes", map[string]any{
 			"stack_id": stack.ID,
 		})
 	}

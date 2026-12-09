@@ -75,13 +75,13 @@ func ownerGuidance(title, body string, nextSteps ...string) ksapi.UserGuidance {
 func denyCloudLinkMissing() *ownerBootstrapDenial {
 	return &ownerBootstrapDenial{
 		Status:     http.StatusForbidden,
-		Message:    "No linked kombify Cloud profile is available for the cloud-linked owner",
+		Message:    "No linked Cloud profile is available for the cloud-linked owner",
 		ReasonCode: reasonCloudLinkMissing,
 		Retryable:  true,
 		Guidance: ownerGuidance(
-			"Link your kombify Cloud profile first",
-			"The cloud-linked owner derives its identity from a kombify Cloud profile connected to this account, and no usable link was found.",
-			"Open the owner step and connect your kombify Cloud profile.",
+			"Link your Cloud profile first",
+			"The cloud-linked owner derives its identity from a Cloud profile connected to this account, and no usable link was found.",
+			"Open the owner step and connect your Cloud profile.",
 			"Alternatively, switch the owner source to a local owner.",
 		),
 	}
@@ -90,13 +90,13 @@ func denyCloudLinkMissing() *ownerBootstrapDenial {
 func denyCloudLinkEmailUnverified() *ownerBootstrapDenial {
 	return &ownerBootstrapDenial{
 		Status:     http.StatusForbidden,
-		Message:    "The linked kombify Cloud profile email is not verified",
+		Message:    "The linked Cloud profile email is not verified",
 		ReasonCode: reasonCloudLinkEmailUnverified,
 		Retryable:  true,
 		Guidance: ownerGuidance(
-			"Verify your kombify Cloud email",
-			"The owner seed only accepts a verified email address from the linked kombify Cloud profile.",
-			"Verify the email address in your kombify Cloud account.",
+			"Verify your kombify email",
+			"The owner seed only accepts a verified email address from the linked Cloud profile.",
+			"Verify the email address in your kombify account.",
 			"Re-link the profile, then retry the stack creation.",
 		),
 	}
@@ -111,7 +111,7 @@ func denyOwnerEmailMissing() *ownerBootstrapDenial {
 		Guidance: ownerGuidance(
 			"Add an owner email",
 			"A local owner needs an email address; it seeds the Pocket ID owner account of the new stack. When you are signed in, that account is the default unless you enter a different address.",
-			"Sign in with kombify Cloud and retry, or enter a different owner email in the owner step.",
+			"Sign in with kombify and retry, or enter a different owner email in the owner step.",
 		),
 	}
 }
@@ -119,13 +119,13 @@ func denyOwnerEmailMissing() *ownerBootstrapDenial {
 func denyCloudProfileEmailMissing() *ownerBootstrapDenial {
 	return &ownerBootstrapDenial{
 		Status:     http.StatusBadRequest,
-		Message:    "Complete your kombify Cloud profile with a verified email before creating a managed stack",
+		Message:    "Complete your Cloud profile with a verified email before creating a managed stack",
 		ReasonCode: reasonCloudProfileEmailMissing,
 		Retryable:  true,
 		Guidance: ownerGuidance(
-			"Complete your kombify Cloud profile",
-			"The automatic owner bootstrap seeds the stack owner from your kombify Cloud profile, which has no email yet.",
-			"Add and verify an email address in your kombify Cloud profile.",
+			"Complete your Cloud profile",
+			"The automatic owner bootstrap seeds the stack owner from your Cloud profile, which has no email yet.",
+			"Add and verify an email address in your Cloud profile.",
 			"Retry the stack creation afterwards.",
 		),
 	}

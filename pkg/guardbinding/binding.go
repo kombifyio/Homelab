@@ -1,5 +1,5 @@
 // Package guardbinding is the wire contract shared by the control plane and
-// kombify Guard for admitting one typed command and for reporting its outcome.
+// Guard for admitting one typed command and for reporting its outcome.
 //
 // Every command offered to a Guard is bound to its command ID, tenant, worker
 // identity, credential generation, executor action, canonical payload digest,
@@ -96,23 +96,23 @@ func guidanceFor(code string) string {
 	case CodeBindingMismatch, CodeDigestMismatch:
 		return "The command was altered or addressed to a different worker; it was not run. Issue it again from the control plane."
 	case CodeContractUnsupported:
-		return "Update kombify Guard to a release that supports the command binding contract."
+		return "Update Guard to a release that supports the command binding contract."
 	case CodeObserveOnlyContract:
-		return "This kombify Guard does not support the command binding contract, so it stays observe-only: read-only checks still run, but no change is sent to it. Update kombify Guard to a release that supports the binding contract, then issue the change again."
+		return "This Guard does not support the command binding contract, so it stays observe-only: read-only checks still run, but no change is sent to it. Update Guard to a release that supports the binding contract, then issue the change again."
 	case CodeStaleGeneration:
 		return "The command was issued for an older worker credential generation; it was not run. Issue it again."
 	case CodeAuthorityExpired:
 		return "The authority to run this command expired before it started; it was not run. Issue it again."
 	case CodeJournalUnavailable:
-		return "kombify Guard cannot record operations durably on this host (corrupt, incompatible or full journal). Read-only diagnosis still works; free disk space or repair the journal, then retry."
+		return "Guard cannot record operations durably on this host (corrupt, incompatible or full journal). Read-only diagnosis still works; free disk space or repair the journal, then retry."
 	case CodeResourceFenced:
 		return "An earlier operation on this server has no acknowledged outcome yet; new changes wait until it is reconciled."
 	case CodeAuthorityRevoked:
-		return "This kombify Guard's identity was revoked, so it starts no further changes. Pair the server again to continue."
+		return "This Guard's identity was revoked, so it starts no further changes. Pair the server again to continue."
 	case CodeRevalidationRequired:
-		return "kombify Guard cannot trust how much authority is left for this command (it restarted, the host rebooted or the clock changed); it was not run. It runs once the control plane offers it again online."
+		return "Guard cannot trust how much authority is left for this command (it restarted, the host rebooted or the clock changed); it was not run. It runs once the control plane offers it again online."
 	case CodeLocalAuthorityMissing:
-		return "kombify Guard holds no current repair authority for this server, so it only observes. Automatic repair resumes once the owner's approval is active and the Guard has reached the control plane again."
+		return "Guard holds no current repair authority for this server, so it only observes. Automatic repair resumes once the owner's approval is active and the Guard has reached the control plane again."
 	case CodeOutcomeNotUnresolved:
 		return "This operation has no unresolved outcome to release. Refresh the list of unresolved operations."
 	case CodeOutcomeRevisionStale:

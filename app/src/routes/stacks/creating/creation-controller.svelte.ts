@@ -1751,7 +1751,7 @@ function operationContext(): ErrorAiOperationContext {
   };
 }
 
-// What kombify Cloud's Companion is told about this page while it is embedded:
+// What Cloud's Companion is told about this page while it is embedded:
 // the deployment, where the run stands and the ids an agent needs to look it
 // up. Ids and codes only; the visible error text stays on the page.
 let viewContext = $derived.by<ViewContextDetails>(() => {
@@ -1816,7 +1816,7 @@ function askCompanionAboutFailure() {
 }
 
 // The same failure for the host's Companion when this page is embedded in
-// kombify Cloud (Homelab's own Companion is not mounted there).
+// Cloud (Homelab's own Companion is not mounted there).
 let failureHandoverContext = $derived.by<ErrorAiHandoverContext | null>(() => {
   const task = failedTask;
   if (!task) return null;

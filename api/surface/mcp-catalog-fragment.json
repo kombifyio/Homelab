@@ -4,7 +4,7 @@
   "source": {
     "product": "homelab",
     "path": "api/openapi/homelab-v1.yaml",
-    "sha256": "63bac1df4c71df4d482a98f13e55fa2ef719e12409f5d8c1aec865222925616a"
+    "sha256": "3aa3104f178474321031ee5c46a6dfd1cefd63a8d58036b96b244d864c0ca834"
   },
   "tools": [
     {
@@ -1325,6 +1325,74 @@
       "liveEnabled": true
     },
     {
+      "toolId": "homelab.create_host_pairing",
+      "connectorFamily": "homelab",
+      "serverKey": "homelab",
+      "toolName": "create_host_pairing",
+      "alias": "homelab.create_host_pairing",
+      "title": "Create a host pairing token",
+      "description": "Create pairing token for worker registration",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "environment_class": {
+            "description": "Explicit owner placement declaration; omit when unknown.",
+            "enum": [
+              "local",
+              "cloud"
+            ],
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "server_provisioning_mode": {
+            "enum": [
+              "install-command",
+              "connect-remote"
+            ],
+            "type": "string"
+          },
+          "stack_id": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "annotations": {
+        "readOnlyHint": false,
+        "destructiveHint": false,
+        "idempotentHint": false,
+        "openWorldHint": false
+      },
+      "featureKey": "mcp.customer.homelab.inventory.write",
+      "entitlementKey": "homelab.inventory.write",
+      "fgaObject": "tool:homelab/create_host_pairing",
+      "auditEvent": "mcp.customer.homelab.inventory.create_host_pairing",
+      "operationIds": [
+        "homelab.createHostPairing"
+      ],
+      "risk": "medium",
+      "approvalPolicy": "none",
+      "actionClass": "reversible_write",
+      "quotaKey": "mcp.usage.homelab.inventory.write",
+      "upstream": {
+        "kind": "product-native",
+        "ref": "homelab"
+      },
+      "portalVisibilityGroup": "customer-build-preview",
+      "requiredScopes": [
+        "mcp:connect"
+      ],
+      "capabilityBundle": "homelab.inventory.write",
+      "requiredCapabilities": [
+        "homelab.inventory.write"
+      ],
+      "costBearing": false,
+      "upstreamKind": "product-native",
+      "liveEnabled": true
+    },
+    {
       "toolId": "homelab.create_install_command",
       "connectorFamily": "homelab",
       "serverKey": "homelab",
@@ -1378,74 +1446,6 @@
       "costBearing": false,
       "upstreamKind": "product-native",
       "liveEnabled": true
-    },
-    {
-      "toolId": "homelab.create_pairing_token",
-      "connectorFamily": "homelab",
-      "serverKey": "homelab",
-      "toolName": "create_pairing_token",
-      "alias": "homelab.create_pairing_token",
-      "title": "Create pairing token for worker registration",
-      "description": "Create pairing token for worker registration",
-      "inputSchema": {
-        "additionalProperties": false,
-        "properties": {
-          "environment_class": {
-            "description": "Explicit owner placement declaration; omit when unknown.",
-            "enum": [
-              "local",
-              "cloud"
-            ],
-            "type": "string"
-          },
-          "name": {
-            "type": "string"
-          },
-          "server_provisioning_mode": {
-            "enum": [
-              "install-command",
-              "connect-remote"
-            ],
-            "type": "string"
-          },
-          "stack_id": {
-            "type": "string"
-          }
-        },
-        "type": "object"
-      },
-      "annotations": {
-        "readOnlyHint": false,
-        "destructiveHint": false,
-        "idempotentHint": false,
-        "openWorldHint": false
-      },
-      "featureKey": "mcp.customer.homelab.inventory.write",
-      "entitlementKey": "homelab.inventory.write",
-      "fgaObject": "tool:homelab/create_pairing_token",
-      "auditEvent": "mcp.customer.homelab.inventory.create_pairing_token",
-      "operationIds": [
-        "homelab.createPairingToken"
-      ],
-      "risk": "medium",
-      "approvalPolicy": "none",
-      "actionClass": "reversible_write",
-      "quotaKey": "mcp.usage.homelab.inventory.write",
-      "upstream": {
-        "kind": "product-native",
-        "ref": "homelab"
-      },
-      "portalVisibilityGroup": "customer-build-preview",
-      "requiredScopes": [
-        "mcp:connect"
-      ],
-      "capabilityBundle": "homelab.inventory.write",
-      "requiredCapabilities": [
-        "homelab.inventory.write"
-      ],
-      "costBearing": false,
-      "upstreamKind": "product-native",
-      "liveEnabled": false
     },
     {
       "toolId": "homelab.create_stack",
@@ -9621,6 +9621,89 @@
       "capabilityBundle": "homelab.inventory.write",
       "requiredCapabilities": [
         "homelab.inventory.write"
+      ],
+      "costBearing": false,
+      "upstreamKind": "product-native",
+      "liveEnabled": true
+    },
+    {
+      "toolId": "homelab.preflight_host",
+      "connectorFamily": "homelab",
+      "serverKey": "homelab",
+      "toolName": "preflight_host",
+      "alias": "homelab.preflight_host",
+      "title": "Preflight a Home PC for Homelab pairing",
+      "description": "Read-only, deterministic device evaluation for zero-terminal Home PC onboarding. Reports localized readiness checks, how many hosts the caller already paired, and the recommended pairing mode. It never creates a worker, token or job, and never returns a credential.",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "disk_free_gb": {
+            "description": "Free disk in GiB, when the browser can observe it.",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "lan_reachable": {
+            "description": "Whether the device can reach the local network directly.",
+            "type": "boolean"
+          },
+          "os": {
+            "description": "Normalized device family; windows, linux, macos and mini_pc are the recognized families, unknown is the honest default.",
+            "enum": [
+              "windows",
+              "linux",
+              "macos",
+              "mini_pc",
+              "unknown"
+            ],
+            "type": "string"
+          },
+          "ram_gb": {
+            "description": "Total physical memory in GiB, when the browser can observe it.",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "virtualization_enabled": {
+            "description": "Whether hardware virtualization is enabled (Windows Home Node under WSL2 needs it).",
+            "type": "boolean"
+          },
+          "wsl2_installed": {
+            "description": "Whether WSL2 is installed (Windows only).",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "os"
+        ],
+        "type": "object"
+      },
+      "annotations": {
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false
+      },
+      "featureKey": "mcp.customer.homelab.inventory.read",
+      "entitlementKey": "homelab.inventory.read",
+      "fgaObject": "tool:homelab/preflight_host",
+      "auditEvent": "mcp.customer.homelab.inventory.preflight_host",
+      "operationIds": [
+        "homelab.preflightHost"
+      ],
+      "risk": "low",
+      "approvalPolicy": "none",
+      "actionClass": "read",
+      "quotaKey": "mcp.usage.homelab.inventory.read",
+      "upstream": {
+        "kind": "product-native",
+        "ref": "homelab"
+      },
+      "portalVisibilityGroup": "customer-build-preview",
+      "requiredScopes": [
+        "mcp:connect"
+      ],
+      "capabilityBundle": "homelab.inventory.read",
+      "requiredCapabilities": [
+        "homelab.inventory.read"
       ],
       "costBearing": false,
       "upstreamKind": "product-native",

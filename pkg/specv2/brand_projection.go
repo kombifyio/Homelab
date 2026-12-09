@@ -4,7 +4,7 @@ package specv2
 //
 // The projection is a derived, non-authoritative render input. Homelab
 // compiles it at generate time from the authoritative Stack Identity - the
-// homelab row, which carries kombify Cloud's record when connected and is
+// homelab row, which carries Cloud's record when connected and is
 // the only authority without Cloud - and never reads it back as a name
 // source. A stack_identity.v2 record projects its closed colour, mark and
 // wordmark face and case (the typography the node sets monogram letters in

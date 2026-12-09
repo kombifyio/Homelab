@@ -34,7 +34,7 @@ var ownerUsernameUnsafeChars = regexp.MustCompile(`[^a-z0-9_-]+`)
 // ownerSourceSeedsPocketID reports whether the owner source materializes a
 // Pocket ID owner seed on the stack (owner fields present at rollout). Plain
 // local owners, verified current Cloud profiles and owners derived from a
-// verified kombify Cloud link all travel the local seeding path.
+// verified Cloud link all travel the local seeding path.
 func ownerSourceSeedsPocketID(source string) bool {
 	return source == ownerSourceLocal || source == ownerSourceCloud || source == ownerSourceCloudLinked
 }
@@ -86,7 +86,7 @@ func validateCreateOwnerBootstrap(req normalizedCreateStackRequest) string {
 		// never from the browser: a client-supplied email would let the request
 		// impersonate an arbitrary owner identity.
 		if bootstrap.Email != "" || bootstrap.Username != "" || bootstrap.DisplayName != "" {
-			return "Owner identity fields are not accepted for a cloud-linked owner; they derive from the verified kombify Cloud link"
+			return "Owner identity fields are not accepted for a cloud-linked owner; they derive from the verified Cloud link"
 		}
 		if bootstrap.RecoveryPassphraseHash != "" && !strings.HasPrefix(bootstrap.RecoveryPassphraseHash, "$argon2id$") {
 			return "Recovery passphrase hash must use argon2id"
@@ -236,7 +236,7 @@ type ownerBootstrapContext struct {
 	// set only when the verified edge envelope (v9) also signed the Auth0
 	// email_verified fact as true. It is never populated from request JSON.
 	EdgeVerifiedEmail string
-	// CloudLink carries the server-side verified kombify Cloud profile link for
+	// CloudLink carries the server-side verified Cloud profile link for
 	// the authenticated operator. It is only populated when the request selects
 	// the cloud-linked owner source; nil means no usable link exists.
 	CloudLink *cloudLinkIdentity
@@ -319,7 +319,7 @@ func resolveCreateOwnerBootstrap(req normalizedCreateStackRequest, ctx ownerBoot
 }
 
 // edgeVerifiedProfile is the fallback cloud profile for an operator who signed
-// in directly through Auth0 and has no projected kombify Cloud profile yet: the
+// in directly through Auth0 and has no projected Cloud profile yet: the
 // Gateway-signed identity whose email the edge also signed as verified. An
 // unverified or unsigned email yields nil, so the bootstrap fails closed.
 func edgeVerifiedProfile(ctx ownerBootstrapContext) *cloudLinkIdentity {
@@ -331,7 +331,7 @@ func edgeVerifiedProfile(ctx ownerBootstrapContext) *cloudLinkIdentity {
 }
 
 // resolveCustomOwnerIdentity fills the owner identity for custom bootstrap
-// mode. Local owners may omit identity to inherit the signed-in kombify Cloud
+// mode. Local owners may omit identity to inherit the signed-in Cloud
 // (or Homelab) account; an explicit email still wins. Cloud-linked owners
 // derive every identity field from the server-side verified Cloud link.
 func resolveCustomOwnerIdentity(bootstrap *ownerBootstrapSpec, ctx ownerBootstrapContext) (bool, *ownerBootstrapDenial) {
@@ -592,7 +592,7 @@ func ownerAccessWalletFields(ownerID, stackID, stackName string, bootstrap owner
 	display := firstNonEmpty(bootstrap.DisplayName, bootstrap.Username, bootstrap.Email, "Owner")
 	notes := fmt.Sprintf("Local owner bootstrap for %s (%s). Manage in Pocket ID after provisioning.", stackName, display)
 	if bootstrap.Source == ownerSourceCloudLinked {
-		notes = fmt.Sprintf("Owner bootstrap for %s (%s), seeded from the linked kombify Cloud profile. Manage in Pocket ID after provisioning.", stackName, display)
+		notes = fmt.Sprintf("Owner bootstrap for %s (%s), seeded from the linked Cloud profile. Manage in Pocket ID after provisioning.", stackName, display)
 	}
 	return map[string]any{
 		"owner_id":       ownerID,

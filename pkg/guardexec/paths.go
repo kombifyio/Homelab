@@ -2,7 +2,7 @@ package guardexec
 
 import "github.com/kombifyio/homelab/pkg/guardlayout"
 
-// Default layout of a kombify Guard host. install.sh and the layout migration
+// Default layout of a Guard host. install.sh and the layout migration
 // create it; every path is also overridable through the executor's flags.
 const (
 	// DefaultSocket is where systemd listens for the executor.
