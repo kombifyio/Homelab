@@ -340,7 +340,11 @@ paths:
         `restore_drill`). `offsite_stored_bytes` is the measured size of the
         stack's whole off-site repository, not of one run. `recent` lists the
         newest backup run outcome per UTC day for the last days that had a run;
-        a day without a run has no entry.
+        a day without a run has no entry. `schedule.next_run_at` is the slot
+        the backup scheduler dispatches next, present only while the schedule
+        is enabled; it is the scheduler's own slot, never derived from the
+        cadence, and a time in the past means that slot is due and not yet
+        dispatched.
       responses:
         "200":
           description: Owner-scoped backup facts
@@ -381,6 +385,118 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/RuntimeUpdates"
+        "401":
+          $ref: "#/components/responses/RuntimeLeaseDenied"
+        "403":
+          $ref: "#/components/responses/RuntimeLeaseDenied"
+        "503":
+          $ref: "#/components/responses/RuntimeLeaseDenied"
+  /api/v1/internal/runtime/alerts:
+    get:
+      operationId: getInternalRuntimeAlerts
+      tags: [RuntimeSummary]
+      summary: Read the active monitoring alerts on the signed caller owner's servers
+      description: >-
+        Private Cloud monitoring read over the monitoring alert engine. Same
+        servicecall boundary and owner scope as the runtime summary; any query
+        string or body is rejected. Only firing alerts bound to one of the
+        owner's servers (by server ID or its Guard's worker ID) are listed,
+        newest `fired_at` first, at most 100. `message` is the rule's message
+        with the evaluated value filled in; `value` is absent when the last
+        evaluation was not a finite number. `message_code` is the stable code
+        of that message, so Cloud can localise it with `value`; `message`
+        stays the English text. An unavailable alert engine answers 503,
+        never an empty list.
+      responses:
+        "200":
+          description: Owner-scoped active alerts
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/RuntimeAlerts"
+        "401":
+          $ref: "#/components/responses/RuntimeLeaseDenied"
+        "403":
+          $ref: "#/components/responses/RuntimeLeaseDenied"
+        "503":
+          $ref: "#/components/responses/RuntimeLeaseDenied"
+  /api/v1/internal/runtime/domains:
+    get:
+      operationId: getInternalRuntimeDomains
+      tags: [RuntimeSummary]
+      summary: Read the recorded domain registration and certificate evidence of the signed caller owner
+      description: >-
+        Private Cloud monitoring read over the domain monitor's recorded
+        evidence for the owner's own stacks and servers. The read never probes
+        a domain. `remaining_seconds` is computed at the read and is negative
+        once the expiry has passed; an expiry that was never observed is
+        absent and its `state` is `unknown`. `conditions` are the monitor's
+        condition episodes, `active` or `resolved`. An unavailable monitor
+        answers 503, never an empty list.
+      responses:
+        "200":
+          description: Owner-scoped domain observations
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/RuntimeDomains"
+        "401":
+          $ref: "#/components/responses/RuntimeLeaseDenied"
+        "403":
+          $ref: "#/components/responses/RuntimeLeaseDenied"
+        "503":
+          $ref: "#/components/responses/RuntimeLeaseDenied"
+  /api/v1/internal/runtime/drive-health:
+    get:
+      operationId: getInternalRuntimeDriveHealth
+      tags: [RuntimeSummary]
+      summary: Read the drive health of the signed caller owner's servers
+      description: >-
+        Private Cloud monitoring read over the stored drive health snapshots
+        the servers' Guards report; the read writes nothing and starts no
+        collection. Every owner server is listed: one that never reported is
+        `collection_status` `missing` with reason `no_observation`. `alerts`
+        are the unresolved conditions of the collection (no `drive_id`) and
+        of its drives; their raw evidence and device paths are not projected.
+        `code` names the observed condition; `message_code` and
+        `recommended_step_code` name the English `message` and
+        `recommended_step` texts so Cloud can localise them, and are absent
+        when a stored text has no code. An unavailable store answers 503,
+        never an empty list.
+      responses:
+        "200":
+          description: Owner-scoped drive health
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/RuntimeDriveHealth"
+        "401":
+          $ref: "#/components/responses/RuntimeLeaseDenied"
+        "403":
+          $ref: "#/components/responses/RuntimeLeaseDenied"
+        "503":
+          $ref: "#/components/responses/RuntimeLeaseDenied"
+  /api/v1/internal/runtime/security:
+    get:
+      operationId: getInternalRuntimeSecurity
+      tags: [RuntimeSummary]
+      summary: Read the open kombify Guard security findings of the signed caller owner's servers
+      description: >-
+        Private Cloud monitoring read over the Guard posture and its findings
+        ledger. `state` is the judged host security posture; a server without
+        a Guard is `unknown` with reason `no_guard`, and an unreadable posture
+        `unknown` with reason `posture_unavailable`. `findings` are the open
+        findings, newest first; an empty list alone never means the host is
+        secure. The findings' expected and observed texts are not projected.
+        The read starts no verification or repair. An unavailable posture
+        service or findings ledger answers 503, never an empty list.
+      responses:
+        "200":
+          description: Owner-scoped open security findings
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/RuntimeSecurity"
         "401":
           $ref: "#/components/responses/RuntimeLeaseDenied"
         "403":
@@ -1037,9 +1153,13 @@ components:
           nullable: true
           description: >-
             Owner-confirmed goals from Homelab intent, reconciled with the owner's current canonical desired StackSpecs
-            when all needed authorities are available. Null means intent could not be read. Blocked indicates an unmapped
-            or blocked goal. Pending or failed is attributed only to the exact latest run's requested goals and correlated
-            operation. Unknown has no sufficiently correlated runtime evidence.
+            when all needed authorities are available. The field is always sent. Null means intent could not be read:
+            the homelab authority is not configured or failed, or the saved intent is malformed. An empty list means
+            the owner has no homelab, saved no goals, or every saved goal is established as no longer desired. Blocked
+            indicates an unmapped or blocked goal. Pending or failed is attributed only to the exact latest run's
+            requested goals and correlated operation. Unknown has no sufficiently correlated runtime evidence; a goal
+            whose rollout completed is unknown too, because a completed job does not prove its apps run (the
+            `services` list reports what runs).
           items:
             type: object
             required: [goal, status]
@@ -1189,6 +1309,13 @@ components:
                       cadence: { type: string, enum: ["hourly", "daily", "weekly"] }
                       enabled: { type: boolean }
                       last_run_at: { type: string, format: date-time }
+                      next_run_at:
+                        type: string
+                        format: date-time
+                        description: >-
+                          The slot the backup scheduler dispatches next; absent while the schedule is disabled or the
+                          slot is unknown. In the past when the slot is due and not yet dispatched. Admission can still
+                          refuse the run at that slot.
                   recent:
                     type: array
                     items:
@@ -1271,15 +1398,182 @@ components:
                             advisories:
                               type: array
                               items: { $ref: "#/components/schemas/ApplicationAdvisory" }
+    RuntimeAlerts:
+      allOf:
+        - $ref: "#/components/schemas/RuntimeMonitoringEnvelope"
+        - type: object
+          required: [alerts]
+          properties:
+            alerts:
+              type: array
+              maxItems: 100
+              items:
+                type: object
+                required: [server_id, rule, severity, message, fired_at]
+                properties:
+                  server_id: { type: string }
+                  rule: { type: string }
+                  severity: { type: string, description: "Rule severity: info, warning or critical." }
+                  message: { type: string }
+                  message_code:
+                    type: string
+                    pattern: "^[a-z0-9_-]{1,96}$"
+                    description: >-
+                      Stable code of the rule's message (for example high_cpu, low_memory, disk_full, container_down);
+                      absent for a rule without one.
+                  value: { type: number }
+                  active_since: { type: string, format: date-time }
+                  fired_at: { type: string, format: date-time }
+    RuntimeDomainExpiry:
+      type: object
+      required: [state, freshness]
+      properties:
+        state: { type: string, description: "known or unknown." }
+        freshness: { type: string, enum: ["fresh", "stale", "unknown"] }
+        reason_code: { type: string }
+        expires_at: { type: string, format: date-time }
+        remaining_seconds: { type: integer }
+    RuntimeDomains:
+      allOf:
+        - $ref: "#/components/schemas/RuntimeMonitoringEnvelope"
+        - type: object
+          required: [domains]
+          properties:
+            domains:
+              type: array
+              items:
+                type: object
+                required: [id, domain, server_id, registration, tls, conditions]
+                properties:
+                  id: { type: string, description: "Opaque monitor target ID; one domain can be served on several servers or ports." }
+                  domain: { type: string }
+                  server_id: { type: string }
+                  registration: { $ref: "#/components/schemas/RuntimeDomainExpiry" }
+                  tls:
+                    allOf:
+                      - $ref: "#/components/schemas/RuntimeDomainExpiry"
+                      - type: object
+                        properties:
+                          issuer: { type: string }
+                          valid: { type: boolean }
+                  conditions:
+                    type: array
+                    items:
+                      type: object
+                      required: [kind, severity, state, first_detected_at]
+                      properties:
+                        kind: { type: string }
+                        severity: { type: string }
+                        state: { type: string, description: "active or resolved." }
+                        first_detected_at: { type: string, format: date-time }
+    RuntimeDriveHealth:
+      allOf:
+        - $ref: "#/components/schemas/RuntimeMonitoringEnvelope"
+        - type: object
+          required: [servers]
+          properties:
+            servers:
+              type: array
+              items:
+                type: object
+                required: [server_id, collection_status, inventory_complete, drives, alerts]
+                properties:
+                  server_id: { type: string }
+                  collection_status: { type: string, description: "The Guard's drive collection status; missing when the server never reported drive health." }
+                  collection_reason: { type: string }
+                  last_attempt_at: { type: string, format: date-time }
+                  inventory_complete: { type: boolean }
+                  drives:
+                    type: array
+                    items:
+                      type: object
+                      required: [drive_id, health, observation_status]
+                      properties:
+                        drive_id: { type: string }
+                        health: { type: string }
+                        observation_status: { type: string }
+                  alerts:
+                    type: array
+                    items:
+                      type: object
+                      required: [severity, code, message, recommended_step, first_seen_at]
+                      properties:
+                        drive_id: { type: string }
+                        severity: { type: string }
+                        code: { type: string, description: "The observed condition, for example temperature, smart_failed, disconnected or stale." }
+                        message: { type: string }
+                        message_code:
+                          type: string
+                          enum:
+                            - collection_unavailable
+                            - drive_unattributed
+                            - drive_absent
+                            - observation_incomplete
+                            - hardware_condition
+                            - drive_observation_stale
+                            - collection_observations_stale
+                          description: Stable code of `message`; absent when the stored message has no code.
+                        recommended_step: { type: string }
+                        recommended_step_code:
+                          type: string
+                          enum:
+                            - check_guard_drive_tooling
+                            - read_drive_identity
+                            - check_drive_connection
+                            - check_drive_fields
+                            - back_up_and_replace_drive
+                            - inspect_nvme_critical_warning
+                            - plan_drive_replacement
+                            - check_drive_cooling
+                            - replace_drive_spare_depleted
+                            - monitor_error_counter
+                            - investigate_error_counter_increase
+                            - inspect_nvme_error_log
+                            - restore_guard_connectivity
+                          description: Stable code of `recommended_step`; absent when the stored step has no code.
+                        first_seen_at: { type: string, format: date-time }
+    RuntimeSecurity:
+      allOf:
+        - $ref: "#/components/schemas/RuntimeMonitoringEnvelope"
+        - type: object
+          required: [servers]
+          properties:
+            servers:
+              type: array
+              items:
+                type: object
+                required: [server_id, state, findings]
+                properties:
+                  server_id: { type: string }
+                  state: { type: string, enum: ["compliant", "drifted", "exception_only", "unknown"] }
+                  reason_code: { type: string }
+                  observed_at: { type: string, format: date-time }
+                  findings:
+                    type: array
+                    items:
+                      type: object
+                      required: [key, scope, severity, state, opened_at, last_seen_at]
+                      properties:
+                        key: { type: string }
+                        scope: { type: string, description: "security, recovery or guard." }
+                        severity: { type: string }
+                        state: { type: string }
+                        reason_code: { type: string }
+                        opened_at: { type: string, format: date-time }
+                        last_seen_at: { type: string, format: date-time }
     ApplicationAdvisory:
       type: object
+      description: >-
+        A known upstream advisory from the verified StackKits application release feed, evaluated against the
+        installed version. Every advisory carries its link in `url`. The ids in `security_fix.advisories` name
+        entries of the sibling `advisories` list, which carry their links.
       required: [id, severity, url, affects, high]
       properties:
         id: { type: string }
         severity: { type: string, enum: [critical, high, medium, low, unknown] }
         cvss: { type: number }
         fixed_version: { type: string }
-        url: { type: string }
+        url: { type: string, format: uri, description: The advisory's link as the verified feed states it. }
         affects: { type: string, enum: [installed, unknown] }
         high: { type: boolean }
     UsageBudgets:

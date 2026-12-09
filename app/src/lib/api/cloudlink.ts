@@ -1,7 +1,7 @@
 /**
  * kombify-Homelab API - Cloud Link Module
  *
- * Connects the authenticated operator's kombify Cloud profile to the local
+ * Connects the authenticated operator's Cloud profile to the local
  * account (PKCE authorization-code flow handled server-side). The link seeds
  * the "cloud-linked" owner source in the stack creation wizard.
  */

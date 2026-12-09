@@ -22,6 +22,9 @@ type AlertRule struct {
 	Severity string            `json:"severity"` // info, warning, critical
 	Labels   map[string]string `json:"labels,omitempty"`
 	Message  string            `json:"message"` // Go-style message template (use %v for value)
+	// MessageCode is the stable, language-neutral code of Message, so a reader
+	// can localise the alert; the evaluated value is the alert's own value.
+	MessageCode string `json:"message_code,omitempty"`
 }
 
 // AlertStateKey uniquely identifies one evaluated alert state by tenant, server,
@@ -133,51 +136,57 @@ func NewAlertEngine(backend MetricsQueryBackend, notifier Notifier, rules []Aler
 func DefaultAlertRules() []AlertRule {
 	return []AlertRule{
 		{
-			Name:     "HighCPU",
-			Expr:     `node_cpu_usage_percent{core="total"} > 90`,
-			For:      5 * time.Minute,
-			Severity: "critical",
-			Message:  "CPU usage above 90%% on agent",
+			Name:        "HighCPU",
+			Expr:        `node_cpu_usage_percent{core="total"} > 90`,
+			For:         5 * time.Minute,
+			Severity:    "critical",
+			Message:     "CPU usage above 90%% on agent",
+			MessageCode: "high_cpu",
 		},
 		{
-			Name:     "LowMemory",
-			Expr:     `(node_memory_available_bytes / node_memory_total_bytes) * 100 < 10`,
-			For:      5 * time.Minute,
-			Severity: "critical",
-			Message:  "Available memory below 10%%",
+			Name:        "LowMemory",
+			Expr:        `(node_memory_available_bytes / node_memory_total_bytes) * 100 < 10`,
+			For:         5 * time.Minute,
+			Severity:    "critical",
+			Message:     "Available memory below 10%%",
+			MessageCode: "low_memory",
 		},
 		{
-			Name:     "DiskFull",
-			Expr:     `node_disk_usage_percent > 90`,
-			For:      0,
-			Severity: "warning",
-			Message:  "Disk usage above 90%%",
+			Name:        "DiskFull",
+			Expr:        `node_disk_usage_percent > 90`,
+			For:         0,
+			Severity:    "warning",
+			Message:     "Disk usage above 90%%",
+			MessageCode: "disk_full",
 		},
 		{
-			Name:     "ContainerDown",
-			Expr:     `container_running == 0`,
-			For:      1 * time.Minute,
-			Severity: "warning",
-			Message:  "Container is not running",
+			Name:        "ContainerDown",
+			Expr:        `container_running == 0`,
+			For:         1 * time.Minute,
+			Severity:    "warning",
+			Message:     "Container is not running",
+			MessageCode: "container_down",
 		},
 		{
 			// server_registry_outbox is bounded by the registry sweeper's 30d
 			// retention prune until the K6 projector lands; a growing estimate
 			// means the prune is not keeping up with accepted revisions.
-			Name:     "ServerRegistryOutboxBacklog",
-			Expr:     `server_registry_outbox_rows_estimate > 500000`,
-			For:      30 * time.Minute,
-			Severity: "warning",
-			Message:  "server_registry_outbox above 500k rows; retention prune is not keeping up (%v rows)",
+			Name:        "ServerRegistryOutboxBacklog",
+			Expr:        `server_registry_outbox_rows_estimate > 500000`,
+			For:         30 * time.Minute,
+			Severity:    "warning",
+			Message:     "server_registry_outbox above 500k rows; retention prune is not keeping up (%v rows)",
+			MessageCode: "server_registry_outbox_backlog",
 		},
 		{
 			// Oldest row far beyond the 30d retention window means the prune
 			// loop has stalled entirely.
-			Name:     "ServerRegistryOutboxPruneStalled",
-			Expr:     `server_registry_outbox_oldest_age_seconds > 3456000`,
-			For:      1 * time.Hour,
-			Severity: "warning",
-			Message:  "server_registry_outbox oldest row is older than 40 days; retention prune stalled (%v seconds)",
+			Name:        "ServerRegistryOutboxPruneStalled",
+			Expr:        `server_registry_outbox_oldest_age_seconds > 3456000`,
+			For:         1 * time.Hour,
+			Severity:    "warning",
+			Message:     "server_registry_outbox oldest row is older than 40 days; retention prune stalled (%v seconds)",
+			MessageCode: "server_registry_outbox_prune_stalled",
 		},
 	}
 }

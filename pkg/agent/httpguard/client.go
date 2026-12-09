@@ -1,5 +1,5 @@
 // Package httpguard implements the outbound HTTPS-only runtime channel used by
-// kombify Guard when inbound gRPC/mTLS is not reachable from the control plane.
+// Guard when inbound gRPC/mTLS is not reachable from the control plane.
 package httpguard
 
 import (

@@ -1,5 +1,5 @@
 /* ============================================================
-   kombify Homelab Runtime — style entry point
+   Homelab Runtime — style entry point
    ============================================================
    Import order is load-bearing (mirrors kombify-Brand/cmo):
 
@@ -30,7 +30,7 @@
 
 @import "tailwindcss";
 /* Self-hosted brand faces (no third-party font origin): Inter for text and
-   UI, Nunito Sans for display, as kombify Cloud. The design tokens already
+   UI, Nunito Sans for display, as Cloud. The design tokens already
    name them (--kx-font-sans, --kx-font-display); without these files every
    page fell back to the system face. */
 @import "@fontsource-variable/inter";

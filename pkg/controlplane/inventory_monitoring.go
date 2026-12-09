@@ -369,6 +369,11 @@ type BackupScheduleFact struct {
 	Cadence   string
 	Enabled   bool
 	LastRunAt *time.Time
+	// NextRunAt is the slot the backup scheduler dispatches next
+	// (stack_backup_schedules.next_due_at), set only while the schedule is
+	// enabled. A time in the past is a slot that is due and not yet
+	// dispatched. Admission can still refuse the run at that slot.
+	NextRunAt *time.Time
 }
 
 // InventoryBackupFacts is what the control plane itself knows about the backups

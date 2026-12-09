@@ -242,7 +242,7 @@ type guardIdentityRuntime struct {
 
 // identityNotUsableGuidance is the owner guidance for a revoked identity or one
 // that needs recovery.
-const identityNotUsableGuidance = "this server no longer has a valid kombify Guard identity; pair it again from the kombify dashboard"
+const identityNotUsableGuidance = "this server no longer has a valid Guard identity; pair it again from the kombify dashboard"
 
 // establishGuardIdentity brings the host identity up before any work starts. A
 // control plane without host identity, or a server whose state directory cannot
@@ -385,7 +385,7 @@ func waitWithProgress(ctx context.Context, delay time.Duration, progress func())
 
 // holdUntilStopped keeps a revoked or unrecoverable Guard alive but idle.
 func holdUntilStopped(ctx context.Context, cause error, log *slog.Logger, progress func()) error {
-	sdnotify.Status("identity " + strings.TrimPrefix(cause.Error(), "kombify Guard ") + "; waiting for a new pairing")
+	sdnotify.Status("identity " + strings.TrimPrefix(cause.Error(), "the Guard ") + "; waiting for a new pairing")
 	for waitWithProgress(ctx, identityHoldInterval, progress) {
 		log.Warn("guard_execution_stopped", "reason", cause.Error())
 	}

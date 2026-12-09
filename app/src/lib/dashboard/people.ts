@@ -21,6 +21,7 @@ import {
 import type { HomelabIdentityAuthority } from "#lib/api/homelab.js";
 
 import { tr, trn } from "#lib/i18n.svelte.js";
+import { Box, Laptop, Monitor, Smartphone, Watch } from "@lucide/svelte";
 import { listEdgeDevices, type EdgeDevice } from "#lib/api/edgeDevices.js";
 export type Audience = "owner" | "household";
 
@@ -61,6 +62,14 @@ export interface DeviceEntry {
 }
 
 export type PeopleEntry = PersonEntry | DeviceEntry;
+
+/** The glyph a device shows when it has no picture: what kind of thing it is. */
+export function deviceGlyph(entry: DeviceEntry) {
+  if (entry.edge) return entry.edge.kind === "kombify-watch" ? Watch : Box;
+  if (entry.platform === "android" || entry.platform === "ios") return Smartphone;
+  if (entry.platform === "windows" || entry.platform === "linux") return Monitor;
+  return Laptop;
+}
 
 export const connectUnavailableMessage = () =>
   tr("ui.people.connectedClientsAppearHereOnce");

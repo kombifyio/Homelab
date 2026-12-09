@@ -1,9 +1,9 @@
 {
   "schema_version": 1,
   "public_repository": "kombifyio/Homelab",
-  "source_commit": "e85e542c5186c9dbe58c4df9d0e5c1cde4cec6c1",
-  "candidate_digest": "8700f32ddc701df44bc9fed60fc1c0bcc8d4d758ebf7924e3dc0bafb41b6a26b",
-  "candidate_file_count": 3090,
+  "source_commit": "e9396bea0e04359a4cf0a7c4d2f8e970b4625fba",
+  "candidate_digest": "119132e5703ef32c20273fd626456cf7020257748075bfb03a4b6c4c7fa8403b",
+  "candidate_file_count": 3097,
   "digest_scope": "sha256 over every exported file except this receipt, in code-unit path order, as path NUL content NUL",
   "projected_go_sources": [
     {
@@ -52,10 +52,10 @@
   "vendored_npm_packages": [
     {
       "name": "@kombiverselabs/ai-sdk",
-      "version": "0.21.0",
-      "integrity": "sha512-XNdFRzXQmihBhkoWynzWUFPhwg+uSUPJ7gPgNdFDqonQ+Sa8cS6hPEqbM90cyE9sCj1NNrCrh5BNWpBMDO0Ccw==",
+      "version": "0.21.1",
+      "integrity": "sha512-U1yCTSjV962J4bkROGeKZFhBwy5F1fe0K0KIVvkbEStmMQ8KIiBXTxJbVJEQJKEHEtu4YcL/FighdRyB2HsyyQ==",
       "license": "MIT",
-      "path": "app/third_party/npm/ai-sdk-0.21.0.tgz"
+      "path": "app/third_party/npm/ai-sdk-0.21.1.tgz"
     },
     {
       "name": "@kombiverselabs/cloud-notifications",
@@ -66,24 +66,24 @@
     },
     {
       "name": "@kombiverselabs/design",
-      "version": "0.14.6",
-      "integrity": "sha512-xPBaiKKvVTM8wyT8OqlDnehP5Y+lLY37/g1SCnbA/48xKdvQGuHytkolYn7q1fW3EHBGjHZvr782C9s2Qd9Upg==",
+      "version": "0.14.7",
+      "integrity": "sha512-5T5PiPXiGGv8zzTHUwV6IpCuXCkX7wZNnKujoLvuz/+zr6IkShOpCgNXMT7r8g4m4Tu7CWcPB75q4b1lnZy1DQ==",
       "license": null,
-      "path": "app/third_party/npm/design-0.14.6.tgz"
+      "path": "app/third_party/npm/design-0.14.7.tgz"
     },
     {
       "name": "@kombiverselabs/embed",
-      "version": "0.21.0",
-      "integrity": "sha512-8hXT0IyWBlOxbHSsO/iXQn0CAgf/sP40+HW0kSLlDwsLywY0x5iidM8qxlxGrLgu82UEkOibRBncUymvtp6GPQ==",
+      "version": "0.21.1",
+      "integrity": "sha512-BBKLFh3dd5bJg68zu4MZNPzFrEp5yhtsmi5laxHrfyNJUF5joU5MTT5g9agS8B1bglnWbUgltFfjoRaUc9LJIw==",
       "license": "MIT",
-      "path": "app/third_party/npm/embed-0.21.0.tgz"
+      "path": "app/third_party/npm/embed-0.21.1.tgz"
     },
     {
       "name": "@kombiverselabs/execution-contracts",
-      "version": "0.21.0",
-      "integrity": "sha512-WXa03YvOyZkbdIuzfjCXwIlLOWqZI4VtztfOQsxE1/468l9QMqskjSuguCJncbf4A0NpHl+/GgIgrjFWfXQ2hg==",
+      "version": "0.21.1",
+      "integrity": "sha512-lriBuCUGhnSX4C0H+rD9MerBy70SuNik7AWDrLHY0WXP0bxZ4VzjzbvAwK4bENH2+sDLDAJDhCvdaSu2gsbl9w==",
       "license": "MIT",
-      "path": "app/third_party/npm/execution-contracts-0.21.0.tgz"
+      "path": "app/third_party/npm/execution-contracts-0.21.1.tgz"
     },
     {
       "name": "@kombiverselabs/observability",
@@ -94,10 +94,10 @@
     },
     {
       "name": "@kombiverselabs/onboarding-core",
-      "version": "0.14.6",
-      "integrity": "sha512-fz81sXP3ez9EFHlQBYH83QGwhGfZFYSshgQtqYJFp87QD6U3obKSq6EDuI4/UL1bX+wKbdy5yJQrskOXU+l07A==",
+      "version": "0.14.7",
+      "integrity": "sha512-dce4r++atOtflunCpfxDNRZnuifhR50PenUX2cEk9FDgIEce2tkmF13FXfuUjKZIm5elL6inFn02+Yhivlj+rQ==",
       "license": "MIT",
-      "path": "app/third_party/npm/onboarding-core-0.14.6.tgz"
+      "path": "app/third_party/npm/onboarding-core-0.14.7.tgz"
     },
     {
       "name": "@kombiverselabs/speechkit-voice-ui-kit",
@@ -122,10 +122,10 @@
     },
     {
       "name": "@kombiverselabs/ui",
-      "version": "0.14.6",
-      "integrity": "sha512-l3RoQhV68n8f8Ca4OmPaqu6V9B+eBd76GTCltORIQCxRlEHIdoRgFIHqOSQ5vJJ4H5VniBXCdM7dw8J4a8FnzQ==",
+      "version": "0.14.7",
+      "integrity": "sha512-3tqlcd4FIuWULvDo0UEF7nJhcHLDAaFE8z1hbIJ0CeDqDuyeXFJyLs1tvFEAlFbdF4UmQik/2WrQHKO+PHj5lw==",
       "license": "MIT",
-      "path": "app/third_party/npm/ui-0.14.6.tgz"
+      "path": "app/third_party/npm/ui-0.14.7.tgz"
     }
   ]
 }

@@ -3,7 +3,7 @@
   /**
    * SSO Landing Page
    *
-   * This page handles SSO redirects from kombify Cloud Portal.
+   * This page handles SSO redirects from Cloud Portal.
    * Embedded portal users request a short-lived SSO JWT from the parent frame.
    * Legacy top-level redirects may still provide a token in the URL fragment.
    *

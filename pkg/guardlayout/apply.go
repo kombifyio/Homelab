@@ -175,7 +175,7 @@ func Apply(ctx context.Context, opts Options) (Result, error) {
 		// replaced. Any other unit (for example the gRPC packaging unit) belongs
 		// to someone else.
 		if user := unitUser(string(existing)); !IsLegacyUnit(string(existing)) && user != opts.GuardUser {
-			return result, fmt.Errorf("%s runs as %q and is not a kombify Guard HTTPS unit this command may replace", AgentUnit, user)
+			return result, fmt.Errorf("%s runs as %q and is not a Guard HTTPS unit this command may replace", AgentUnit, user)
 		}
 	}
 	params := UnitParams{

@@ -2,7 +2,7 @@
   /**
    * The active data protection profile in the account menu (workspace
    * DATA-ARCHITECTURE.md §5.4.6). It is a status line, not a setting: the
-   * profile is edited in kombify Cloud.
+   * profile is edited in Cloud.
    */
   import { onMount } from "svelte";
   import { ShieldCheck, ShieldAlert } from "@lucide/svelte";

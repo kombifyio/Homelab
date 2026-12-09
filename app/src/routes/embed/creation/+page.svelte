@@ -1,5 +1,5 @@
 <script lang="ts">
-  // The creation flow as a module for a host page (kombify Cloud's use-case
+  // The creation flow as a module for a host page (Cloud's use-case
   // popup). The host frames it and hears about it through the creation event
   // contract; wizard, recommendation and lifecycle stay here. Without a process
   // the module only waits, so a host can warm it before a person opens it.

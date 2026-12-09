@@ -1,4 +1,4 @@
-// Package guardpower is kombify Guard's UPS-aware power protection.
+// Package guardpower is Guard's UPS-aware power protection.
 //
 // The Guard reads one supported UPS through NUT, applies the owner's policy and,
 // when the battery cannot carry the host to line power again, runs the ordered

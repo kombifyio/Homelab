@@ -51,7 +51,7 @@ func LoadOrCreateCertificate(dir string) (tls.Certificate, string, error) {
 	now := time.Now().UTC()
 	template := &x509.Certificate{
 		SerialNumber: serial,
-		Subject:      pkix.Name{CommonName: "kombify Homelab Runtime private LAN bridge"},
+		Subject:      pkix.Name{CommonName: "Homelab Runtime private LAN bridge"},
 		NotBefore:    now.Add(-time.Hour),
 		NotAfter:     now.AddDate(20, 0, 0),
 		KeyUsage:     x509.KeyUsageDigitalSignature,

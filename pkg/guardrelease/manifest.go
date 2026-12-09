@@ -1,4 +1,4 @@
-// Package guardrelease decides whether a kombify Guard artifact may be
+// Package guardrelease decides whether a Guard artifact may be
 // installed. It authenticates the artifact, never the channel it arrived on: a
 // checksum served next to a binary proves transfer integrity only.
 //

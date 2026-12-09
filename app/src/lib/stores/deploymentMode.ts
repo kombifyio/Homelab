@@ -3,7 +3,7 @@
  *
  * Detects and manages the display mode of kombify-Homelab:
  * - 'self-hosted': Full standalone application with left sidebar
- * - 'saas-embedded': Embedded in kombify Cloud portal with inline tabs
+ * - 'saas-embedded': Embedded in Cloud portal with inline tabs
  *
  * Embedded mode is only allowed when the backend reports deployment_mode="saas".
  * A self-hosted backend will always show the standalone UI regardless of iframe

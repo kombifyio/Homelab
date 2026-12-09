@@ -37,7 +37,7 @@ type RelayConfig struct {
 	Version string
 	Logger  *slog.Logger
 	Dialer  *websocket.Dialer
-	// ProofProvider switches the relay to a kombify Guard host proof: it is
+	// ProofProvider switches the relay to a Guard host proof: it is
 	// called once per connection and must return a fresh, single-use proof
 	// (Authorization: KombifyGuard <proof>). No static key is involved; the
 	// proof names the server, so neither APIKey nor AgentID is needed.

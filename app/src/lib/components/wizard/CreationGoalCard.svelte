@@ -112,7 +112,7 @@
     return questions.length > 0 ? { ...built, questions } : undefined;
   });
   /** How many steps the person sees follows the detail level they chose in
-   * the kombify Cloud account setup; every other step keeps its
+   * the Cloud account setup; every other step keeps its
    * recommendation and opens under the setup's "More settings". */
   const level = $derived(experienceLevel(creation.experience.level));
   const setupLabels = $derived(useCaseSetupLabels(getLocale()));

@@ -87,7 +87,7 @@ func secondaryAuthMethodsHandler(registry *providers.Registry) http.Handler {
 				label := provider.ID()
 				switch provider.Kind() {
 				case providers.KindAuth0:
-					label = "kombify Cloud"
+					label = "kombify"
 				case providers.KindPocketID:
 					label = "Pocket ID"
 				}

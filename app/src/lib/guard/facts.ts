@@ -1,5 +1,5 @@
 /**
- * The seven kombify Guard facts and the pairing readiness ladder, derived from
+ * The seven Guard facts and the pairing readiness ladder, derived from
  * the persisted read model.
  *
  * Rules that are the whole point of this module:

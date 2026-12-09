@@ -104,8 +104,11 @@
   import ErrorCallout from "#lib/components/ui/ErrorCallout.svelte";
   import {
     addServerHref as addServerRoute,
+    addUseCasesHref,
+    placeUseCasesHref,
     serverDetailHref,
   } from "#lib/server-links.js";
+  import type { QuickAction } from "#lib/components/dashboard/KpiQuickAdd.svelte";
   import {
     AlertTriangle,
     HeartPulse,
@@ -958,7 +961,7 @@
     return liveNodes === 0 && custodyLeases.length > 0;
   });
 
-  // What kombify Cloud's Companion is told about this page while it is
+  // What Cloud's Companion is told about this page while it is
   // embedded: where the rollout stands and the ids of the failure or running
   // job on screen. Ids and codes only. The subject is the deployment when the
   // homelab has exactly one, so it is never a guess between several.
@@ -1795,6 +1798,62 @@
   function addServerHref(): string {
     return addServerRoute(singleDeployment?.id);
   }
+
+  // The "+" behind each Strata figure: the quickest way from the overview to
+  // the form that grows it. Apps follow the Apps page: the one deployment's
+  // use cases, else the placement step.
+  let strataQuickActions = $derived.by(
+    (): Partial<Record<"servers" | "services" | "devices", QuickAction[]>> | undefined => {
+      if (deployments.length === 0 || !homelabResolved || bannerHosted)
+        return undefined;
+      const homelabSettings = singleDeployment
+        ? `/settings?tab=homelab&kit_deployment_id=${encodeURIComponent(singleDeployment.id)}`
+        : "/settings?tab=homelab";
+      return {
+        servers: [
+          {
+            id: "add-server",
+            label: tr("ui.homelab.newNode"),
+            href: addServerHref(),
+            testId: "add-server-button",
+            anchor: "homelab-add-server",
+          },
+        ],
+        services: [
+          {
+            id: "add-apps",
+            label: tr("ui.strata.addApps"),
+            href: singleDeployment
+              ? addUseCasesHref(singleDeployment.id)
+              : placeUseCasesHref(),
+            testId: "strata-add-apps",
+          },
+        ],
+        devices: [
+          {
+            id: "invite-person",
+            label: tr("ui.strata.invitePerson"),
+            hint: tr("ui.strata.invitePersonHint"),
+            href: homelabSettings,
+            testId: "strata-invite-person",
+          },
+          {
+            id: "open-on-phone",
+            label: tr("ui.strata.openOnPhone"),
+            hint: tr("ui.strata.openOnPhoneHint"),
+            qr: page.url.origin,
+            testId: "strata-open-on-phone",
+          },
+          {
+            id: "all-devices",
+            label: tr("ui.strata.manageDevices"),
+            href: "/actors",
+            testId: "strata-manage-devices",
+          },
+        ],
+      };
+    },
+  );
 
   function hasManagedRuntimeLease(item: StackDashboardItem | null): boolean {
     if (!item) return false;
@@ -2671,6 +2730,7 @@
               connected: dashboardConnectedServerCount,
             }}
             rollout={strataRollout}
+            quickActions={strataQuickActions}
             {deploymentName}
             {nodeHref}
             onOpenService={openServiceSheet}

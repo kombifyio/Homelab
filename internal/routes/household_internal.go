@@ -98,7 +98,7 @@ func (h householdHandlers) serve(e *httpx.Event, scope string, fn func(e *httpx.
 		e.Request = request
 		caller := servicecall.FromContext(request.Context())
 		if caller == nil || caller.Service != runtimeSummaryCallerCloud {
-			_ = householdSurface.deny(e, http.StatusForbidden, "caller_not_allowed", false, "Only kombify Cloud may call this route.")
+			_ = householdSurface.deny(e, http.StatusForbidden, "caller_not_allowed", false, "Only Cloud may call this route.")
 			return
 		}
 		e.Response.Header().Set("Cache-Control", "no-store")

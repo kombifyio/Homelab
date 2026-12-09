@@ -22,7 +22,7 @@ import (
 //
 // Cloud-linking write operations (POST /api/v1/enrollment/cloud-link, revoke,
 // rotate) are intentionally NOT registered in this slice; they require an
-// authenticated operator session and a real handshake with kombify Cloud,
+// authenticated operator session and a real handshake with Cloud,
 // which lands in a later Phase 1 slice.
 func RegisterEnrollmentRoutes(r *httpx.Router, resolver *enrollment.Resolver) {
 	r.GET("/api/v1/enrollment", func(e *httpx.Event) error {

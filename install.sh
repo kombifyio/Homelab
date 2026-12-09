@@ -250,7 +250,7 @@ enroll_with_guard_binary() {
     if ! validate_control_plane_url "$SERVER"; then
         exit 1
     fi
-    echo "${CYAN}Enrolling kombify Guard with a host-bound identity key...${NC}"
+    echo "${CYAN}Enrolling Guard with a host-bound identity key...${NC}"
     echo "${CYAN}Server:${NC} ${SERVER}"
     umask 077
     ENROLL_TOKEN_FILE=$(mktemp)
@@ -1331,7 +1331,7 @@ install_systemd_agent_service() {
     rm -f "$ENROLLMENT_TMP"
     trap - 0 1 2 15
     if install_split_guard_layout; then
-        echo "${GREEN}✓ kombify Guard runs unprivileged; host changes go through the privileged executor.${NC}"
+        echo "${GREEN}✓ Guard runs unprivileged; host changes go through the privileged executor.${NC}"
     else
         install_legacy_guard_unit
     fi
@@ -1356,7 +1356,7 @@ install_existing_runtime_agent_service() {
     rm -f "$ENROLLMENT_TMP"
     trap - 0 1 2 15
     if install_split_guard_layout; then
-        echo "${GREEN}✓ kombify Guard runs unprivileged; host changes go through the privileged executor.${NC}"
+        echo "${GREEN}✓ Guard runs unprivileged; host changes go through the privileged executor.${NC}"
     else
         install_legacy_guard_unit
     fi

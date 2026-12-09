@@ -57,7 +57,7 @@ func validateDeploymentLane(req normalizedCreateStackRequest, mode config.Deploy
 		return ""
 	}
 	if hasManagedRuntimeFields(policyConfig, fields) {
-		return "Managed monthly runtime can only be created from kombify Cloud mode"
+		return "Managed monthly runtime can only be created from Cloud mode"
 	}
 	return ""
 }

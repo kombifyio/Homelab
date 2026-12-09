@@ -234,7 +234,7 @@ test.describe.serial("Release Smoke (Render deploy gate)", () => {
   });
 
   // Flexible login surface check. The live SaaS deployment exposes only
-  // kombify Cloud SSO; self-hosted shows local owner and recovery options.
+  // Cloud SSO; self-hosted shows local owner and recovery options.
   // We assert that the page rendered SOME usable auth surface for the
   // deployment's configured providers, not a specific one. Without this,
   // every SaaS deploy of this test would have shipped red on a healthy

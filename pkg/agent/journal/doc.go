@@ -1,4 +1,4 @@
-// Package journal is the crash-safe, bounded store in which kombify Guard
+// Package journal is the crash-safe, bounded store in which Guard
 // records what it was asked to do and what happened, so a restart, a lost
 // connection or a lost acknowledgement can never turn into a second effect.
 //

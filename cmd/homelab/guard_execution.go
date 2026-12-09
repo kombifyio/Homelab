@@ -85,7 +85,7 @@ func selectGuardExecution(ctx context.Context, log *slog.Logger) guardExecution 
 // unavailableRuntime refuses host effects of a Guard that has no executor.
 type unavailableRuntime struct{}
 
-var errExecutorUnavailable = errors.New("the privileged executor is not available on this host; run `sudo homelab guard layout apply` to repair the kombify Guard installation")
+var errExecutorUnavailable = errors.New("the privileged executor is not available on this host; run `sudo homelab guard layout apply` to repair the Guard installation")
 
 func (unavailableRuntime) EnsureRuntime(context.Context, agentpkg.StackKitRuntimeBootstrapConfig) error {
 	return errExecutorUnavailable

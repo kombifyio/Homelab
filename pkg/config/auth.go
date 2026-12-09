@@ -7,12 +7,12 @@ import (
 
 const (
 	// DefaultCloudAuthIssuer is the canonical Auth0 custom domain used by the
-	// kombify Cloud login surface. Product callback URLs still point back to the
+	// Cloud login surface. Product callback URLs still point back to the
 	// Homelab app origin, not to this issuer domain.
 	DefaultCloudAuthIssuer = "https://login.kombify.io"
 
 	// CanonicalAuthCallbackPath is the only callback path the v2 browser auth
-	// flow should generate for hosted kombify Cloud login.
+	// flow should generate for hosted Cloud login.
 	CanonicalAuthCallbackPath = "/api/v2/auth/callback"
 )
 

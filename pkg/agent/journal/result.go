@@ -36,7 +36,7 @@ func BoundResult(result *agentpb.StackKitResult, max int64) (payload []byte, tru
 		return payload, false, sensitiveOmitted, nil
 	}
 	if len(bounded.Stderr) > maxRetainedStderr {
-		bounded.Stderr = "<stderr truncated by kombify Guard journal>\n" + bounded.Stderr[len(bounded.Stderr)-maxRetainedStderr:]
+		bounded.Stderr = "<stderr truncated by Guard journal>\n" + bounded.Stderr[len(bounded.Stderr)-maxRetainedStderr:]
 		truncated = true
 		if payload, err = encode(); err != nil {
 			return nil, false, sensitiveOmitted, err

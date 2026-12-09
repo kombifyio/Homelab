@@ -101,6 +101,7 @@ func RegisterRegistryRoutesWithStores(r *httpx.Router, stores RegistryRouteStore
 	}
 	r.GET("/api/v1/registry/services", h.services)
 	r.POST("/api/v1/registry/services/import", h.importUnmanagedService)
+	r.POST("/api/v1/registry/services/home-assistant/probe", h.probeHomeAssistant)
 	r.POST("/api/v1/registry/services/home-assistant/import", h.importHomeAssistant)
 	r.DELETE("/api/v1/registry/services/{id}", h.deleteService)
 }
@@ -190,11 +191,11 @@ type registryService struct {
 	moveRuntimeAdapter  string
 	moveHostDeviceBound bool
 	KitDeploymentID     string `json:"kit_deployment_id"`
-	StackName       string `json:"stack_name"`
-	ServerID        string `json:"server_id"`
-	ServerName      string `json:"server_name"`
-	Port            int    `json:"port,omitempty"`
-	URL             string `json:"url,omitempty"`
+	StackName           string `json:"stack_name"`
+	ServerID            string `json:"server_id"`
+	ServerName          string `json:"server_name"`
+	Port                int    `json:"port,omitempty"`
+	URL                 string `json:"url,omitempty"`
 	// EnvironmentClass is the hosting class of the server this service runs on,
 	// resolved through the same canonical-server match as `servers`, so a
 	// legacy node's services carry their server's class. It is omitted when the

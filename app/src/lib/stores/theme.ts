@@ -19,7 +19,7 @@ export type SystemCardShape = "square" | "app";
 
 /**
  * Appearance (owner rule 2026-10-09): the lasting default is the account's,
- * set in kombify Cloud Settings. A switch inside Homelab holds for this
+ * set in Cloud Settings. A switch inside Homelab holds for this
  * browser session only, and an embedding host always decides. The retired
  * `homelab-theme` device choice outranked the host and is removed on init.
  */
@@ -33,7 +33,7 @@ const FINISH_STORAGE_KEY = "homelab-finish";
 const NAV_FLYOUT_STORAGE_KEY = "homelab-nav-flyout";
 
 /**
- * When embedded in the kombify Cloud portal, the portal passes its own theme as
+ * When embedded in the Cloud portal, the portal passes its own theme as
  * `?theme=dark|light` on the iframe src. The portal's `theme` postMessage can
  * only arrive after our bridge announces "ready", which is too late for the
  * first paint and reads as a flash.

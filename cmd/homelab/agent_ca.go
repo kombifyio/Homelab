@@ -12,7 +12,7 @@ import (
 
 // Self-managed agent-CA wiring. When operator-supplied TLS files
 // (HOMELAB_TLS_CERT/KEY/CA) are absent, Homelab can stand up its own agent
-// CA and gRPC server cert so kombify Guard mTLS works without hand-provisioned
+// CA and gRPC server cert so Guard mTLS works without hand-provisioned
 // certificates:
 //
 //   - Production: the CA MUST be supplied by the approved deployment secret

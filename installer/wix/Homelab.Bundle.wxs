@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <!--
-  User-facing Burn bootstrapper for the kombify Homelab Runtime Windows client.
+  User-facing Burn bootstrapper for the Homelab Runtime Windows client.
   The MSI remains the install/upgrade authority; this bundle only provides a
   friendly setup.exe entry point and chains the exact MSI produced beside it.
 -->

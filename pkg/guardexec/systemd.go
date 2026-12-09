@@ -84,7 +84,7 @@ func (s ExecSystemd) RunTransient(ctx context.Context, unit string, argv []strin
 	if len(argv) < 4 || argv[1] != "guard-executor" || (argv[2] != "trial" && argv[2] != "layout-trial") {
 		return errors.New("the transient unit must run an update trial supervisor")
 	}
-	args := append([]string{"--unit=" + unit, "--collect", "--quiet", "--no-block", "--property=Type=exec", "--description=kombify Guard update trial", "--property=EnvironmentFile=-" + guardlayout.ExecutorEnvFile, "--"}, argv...)
+	args := append([]string{"--unit=" + unit, "--collect", "--quiet", "--no-block", "--property=Type=exec", "--description=Guard update trial", "--property=EnvironmentFile=-" + guardlayout.ExecutorEnvFile, "--"}, argv...)
 	_, err := s.run(ctx, "systemd-run", args...)
 	return err
 }

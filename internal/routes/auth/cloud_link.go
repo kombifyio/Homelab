@@ -23,7 +23,7 @@ import (
 	"github.com/kombifyio/homelab/pkg/httpx"
 )
 
-// Cloud-link flow: a self-hosted operator connects their kombify Cloud profile
+// Cloud-link flow: a self-hosted operator connects their Cloud profile
 // to the local account so stack creation can seed the Pocket ID owner from the
 // verified cloud identity (owner_source "cloud-linked"). The flow is a plain
 // OIDC authorization-code exchange with PKCE against the hosted cloud issuer;
@@ -64,7 +64,7 @@ func cloudLinkFailure(e *httpx.Event, status int, message, reasonCode, title str
 
 func cloudLinkPrepareFailed(e *httpx.Event) error {
 	return cloudLinkFailure(e, http.StatusInternalServerError, "Failed to prepare the cloud link request",
-		reasonCloudLinkStatePrepareFailed, "The cloud link could not be started", "Retry linking your kombify Cloud profile.")
+		reasonCloudLinkStatePrepareFailed, "The cloud link could not be started", "Retry linking your Cloud profile.")
 }
 
 func cloudLinkAuthorityUnavailable(e *httpx.Event) error {
@@ -258,8 +258,8 @@ func cloudLinkNotConfigured(e *httpx.Event) error {
 		"reason_code": reasonCloudOIDCNotConfigured,
 		"retryable":   false,
 		"user_guidance": map[string]any{
-			"title": "kombify Cloud login is not configured",
-			"body":  "This instance has no cloud OIDC issuer/client configured, so a kombify Cloud profile cannot be linked.",
+			"title": "Cloud login is not configured",
+			"body":  "This instance has no cloud OIDC issuer/client configured, so a Cloud profile cannot be linked.",
 			"next_steps": []string{
 				"Configure HOMELAB_AUTH_CLOUD_ISSUER, HOMELAB_AUTH_CLOUD_CLIENT_ID, and HOMELAB_AUTH_CLOUD_CLIENT_SECRET.",
 				"Alternatively, use a local owner instead of the cloud-linked owner.",
@@ -268,7 +268,7 @@ func cloudLinkNotConfigured(e *httpx.Event) error {
 	})
 }
 
-// cloudLinkUnavailableOnSaaS answers the SaaS edition, where the kombify Cloud
+// cloudLinkUnavailableOnSaaS answers the SaaS edition, where the Cloud
 // account already is the operator identity: cloud-link only projects a Cloud
 // profile into a self-hosted install and has no state store here.
 func cloudLinkUnavailableOnSaaS(e *httpx.Event) error {
@@ -277,8 +277,8 @@ func cloudLinkUnavailableOnSaaS(e *httpx.Event) error {
 		"reason_code": reasonSaaSManagedIdentity,
 		"retryable":   false,
 		"user_guidance": map[string]any{
-			"title": "Your kombify Cloud account is already connected",
-			"body":  "On homelab.kombify.io you sign in with your kombify Cloud account, so there is nothing to link. Cloud link connects a kombify Cloud profile to a self-hosted Homelab Runtime install.",
+			"title": "Your kombify account is already connected",
+			"body":  "On homelab.kombify.io you sign in with your kombify account, so there is nothing to link. Cloud link connects a Cloud profile to a self-hosted Homelab Runtime install.",
 			"next_steps": []string{
 				"Continue with your current account; stacks you create use it as the owner.",
 				"To link a Cloud profile to a self-hosted install, start Cloud link from that install.",

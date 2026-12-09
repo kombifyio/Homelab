@@ -4806,7 +4806,7 @@ paths:
               schema:
                 $ref: "#/components/schemas/SuccessEnvelope"
     post:
-      operationId: createPairingToken
+      operationId: createHostPairing
       tags: [Trust]
       summary: Create pairing token for worker registration
       requestBody:
@@ -4834,6 +4834,39 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/SuccessEnvelope"
+  /api/v1/trust/host-preflight:
+    post:
+      operationId: preflightHost
+      tags: [Trust]
+      summary: Evaluate whether this device can host a Homelab node
+      description: >-
+        Read-only, deterministic device evaluation for zero-terminal Home PC onboarding. Reports localized readiness checks, how many hosts the caller already paired, and the recommended pairing mode. It never creates a worker, token or job, and never returns a credential.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/HostPreflightRequest"
+      responses:
+        "200":
+          description: Device readiness report; contains no credential
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data:
+                    $ref: "#/components/schemas/HostPreflightResult"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "500":
+          $ref: "#/components/responses/InternalServerError"
+        "503":
+          $ref: "#/components/responses/ServiceUnavailable"
   /api/v1/client-pairing/issue:
     post:
       operationId: issueClientPairingEnvelope
@@ -10775,6 +10808,11 @@ components:
             cadence: {type: string}
             enabled: {type: boolean}
             last_run_at: {type: string, format: date-time}
+            next_run_at:
+              type: string
+              format: date-time
+              description: >-
+                The slot the backup scheduler dispatches next; absent while the schedule is disabled. In the past when the slot is due and not yet dispatched. Admission can still refuse the run at that slot.
         recent:
           type: array
           description: Outcome of the newest backup run per UTC day, newest first.
@@ -13358,6 +13396,75 @@ components:
           type: boolean
         user_guidance:
           $ref: "#/components/schemas/StructuredUserGuidance"
+    HostPreflightRequest:
+      type: object
+      additionalProperties: false
+      required: [os]
+      description: Device facts the onboarding wizard could observe. Omitted hardware fields stay unknown instead of being guessed.
+      properties:
+        os:
+          type: string
+          enum: [windows, linux, macos, mini_pc, unknown]
+          description: Normalized device family; windows, linux, macos and mini_pc are the recognized families, unknown is the honest default.
+        ram_gb:
+          type: integer
+          minimum: 0
+          description: Total physical memory in GiB, when the browser can observe it.
+        disk_free_gb:
+          type: integer
+          minimum: 0
+          description: Free disk in GiB, when the browser can observe it.
+        virtualization_enabled:
+          type: boolean
+          description: Whether hardware virtualization is enabled (Windows Home Node under WSL2 needs it).
+        wsl2_installed:
+          type: boolean
+          description: Whether WSL2 is installed (Windows only).
+        lan_reachable:
+          type: boolean
+          description: Whether the device can reach the local network directly.
+    HostPreflightCheck:
+      type: object
+      required: [id, status, message_key]
+      additionalProperties: false
+      properties:
+        id:
+          type: string
+          description: Stable check id (os, virtualization, wsl2, memory, disk, lan).
+        status:
+          type: string
+          enum: [pass, warn, fail]
+        message_key:
+          type: string
+          description: Localization key for the check message; never English prose.
+          pattern: ^homelab\.preflight\.
+    HostPreflightResult:
+      type: object
+      required: [os, recommended_mode, pairing_supported, existing_paired_hosts, checks]
+      additionalProperties: false
+      properties:
+        os:
+          type: string
+          enum: [windows, linux, macos, mini_pc, unknown]
+        recommended_mode:
+          type: string
+          enum: [existing_homelab, wsl2_home_node, usb_appliance, linux_agent, cloud_vps_fallback]
+          description: >-
+            existing_homelab when the caller already paired a host (device readiness is still reported for an optional second node); wsl2_home_node for a Windows PC ready for the Ubuntu Home Node; usb_appliance for a mini PC; linux_agent for a capable Linux host; cloud_vps_fallback otherwise.
+        pairing_supported:
+          type: boolean
+          description: Whether this device can complete host pairing now.
+        existing_paired_hosts:
+          type: integer
+          minimum: 0
+          description: Active workers already paired by this caller in this tenant.
+        migration_guidance_key:
+          type: string
+          description: Localization key for an optional migration hint; present only when moving a Home Node to a dedicated host.
+        checks:
+          type: array
+          items:
+            $ref: "#/components/schemas/HostPreflightCheck"
     SuccessEnvelope:
       type: object
       properties:

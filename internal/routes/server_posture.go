@@ -32,7 +32,7 @@ const (
 	postureReasonUnavailable = "security_posture_unavailable"
 )
 
-// ServerPosture is the kombify Guard posture service as the server routes use
+// ServerPosture is the Guard posture service as the server routes use
 // it. Nil in editions that run no posture; the read model then carries none.
 type ServerPosture interface {
 	View(posture *guardposture.Posture) guardposture.View
@@ -122,7 +122,7 @@ func (h serverRuntimeHandlers) postureServer(e *httpx.Event, capability string, 
 		return nil, guardposture.Identity{}, "", err
 	}
 	if strings.TrimSpace(server.WorkerID) == "" {
-		return nil, guardposture.Identity{}, "", httpx.Error(e, http.StatusConflict, ksapi.ErrCodeConflict, "This server has no kombify Guard", map[string]any{"reason": postureReasonNotReady, "guidance": "Pair the server so a Guard reports its security posture."})
+		return nil, guardposture.Identity{}, "", httpx.Error(e, http.StatusConflict, ksapi.ErrCodeConflict, "This server has no Guard", map[string]any{"reason": postureReasonNotReady, "guidance": "Pair the server so a Guard reports its security posture."})
 	}
 	if mutating {
 		ownerID, _, _ := authenticatedUser(e)

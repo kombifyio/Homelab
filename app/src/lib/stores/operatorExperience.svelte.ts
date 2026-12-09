@@ -1,6 +1,6 @@
 /**
  * How hands-on the signed-in operator wants to be. The person answers it once
- * in the kombify Cloud account setup or in Homelab's first-run setup; Homelab
+ * in the Cloud account setup or in Homelab's first-run setup; Homelab
  * reads it and shows more or fewer guided setup steps by it (`experienceLevel` in `@kombiverselabs/ui/usecase`). A Homelab
  * without Cloud falls back to the experience of its own self-description
  * (KOMBIFY-DESIGN-SYSTEM-STANDARD.md §9.4).

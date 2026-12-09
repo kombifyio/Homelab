@@ -2,7 +2,7 @@
  * The account design default (KOMBIFY-DESIGN-SYSTEM-STANDARD §4): the
  * `companionV2.panelAppearance.{finish,theme}` fields of the Gateway's
  * `/v1/ai/settings` document, written from the Workbench /design account band
- * (and later from kombify Cloud settings).
+ * (and later from Cloud settings).
  *
  * Fail-soft by design: every unavailable precondition — no gateway base
  * configured (self-hosted), no token (signed out), a non-OK response, a

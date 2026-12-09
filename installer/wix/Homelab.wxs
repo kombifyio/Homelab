@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <!--
-  kombify Homelab Runtime Windows client MSI.
+  Homelab Runtime Windows client MSI.
 
   This package is intentionally built from the exact Windows client stage
   produced by scripts/package-windows-client.ps1. The stage contains the

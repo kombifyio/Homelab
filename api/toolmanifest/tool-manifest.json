@@ -1697,6 +1697,50 @@
       }
     },
     {
+      "name": "create_host_pairing",
+      "title": "Create a host pairing token",
+      "description": "Create pairing token for worker registration",
+      "requiredCapability": "homelab.inventory.write",
+      "operationId": "createHostPairing",
+      "http": {
+        "method": "POST",
+        "path": "/api/v1/trust/pairing-tokens"
+      },
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "environment_class": {
+            "description": "Explicit owner placement declaration; omit when unknown.",
+            "enum": [
+              "local",
+              "cloud"
+            ],
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "server_provisioning_mode": {
+            "enum": [
+              "install-command",
+              "connect-remote"
+            ],
+            "type": "string"
+          },
+          "stack_id": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "annotations": {
+        "readOnlyHint": false,
+        "destructiveHint": false,
+        "idempotentHint": false,
+        "openWorldHint": false
+      }
+    },
+    {
       "name": "create_install_command",
       "title": "Create a server install command",
       "description": "Answers the Linux (and, outside the LAN bridge, Windows) command that installs and enrolls a new server through the current registry URL. Homelab mints the one-time pairing token the command carries (15 minutes) and answers its id and expiry; the token is never an argument. With mode reinstall-guard it answers the Linux command for a server whose Guard update state is reinstall_required: run as root on that server, it installs the current Guard in place and keeps the enrollment and identity key unchanged. The token then only downloads the Guard and is never redeemed.",
@@ -1743,50 +1787,6 @@
           "linux",
           "registry_url"
         ],
-        "type": "object"
-      },
-      "annotations": {
-        "readOnlyHint": false,
-        "destructiveHint": false,
-        "idempotentHint": false,
-        "openWorldHint": false
-      }
-    },
-    {
-      "name": "create_pairing_token",
-      "title": "Create pairing token for worker registration",
-      "description": "Create pairing token for worker registration",
-      "requiredCapability": "homelab.inventory.write",
-      "operationId": "createPairingToken",
-      "http": {
-        "method": "POST",
-        "path": "/api/v1/trust/pairing-tokens"
-      },
-      "inputSchema": {
-        "additionalProperties": false,
-        "properties": {
-          "environment_class": {
-            "description": "Explicit owner placement declaration; omit when unknown.",
-            "enum": [
-              "local",
-              "cloud"
-            ],
-            "type": "string"
-          },
-          "name": {
-            "type": "string"
-          },
-          "server_provisioning_mode": {
-            "enum": [
-              "install-command",
-              "connect-remote"
-            ],
-            "type": "string"
-          },
-          "stack_id": {
-            "type": "string"
-          }
-        },
         "type": "object"
       },
       "annotations": {
@@ -6301,6 +6301,11 @@
                       "type": "boolean"
                     },
                     "last_run_at": {
+                      "format": "date-time",
+                      "type": "string"
+                    },
+                    "next_run_at": {
+                      "description": "The slot the backup scheduler dispatches next; absent while the schedule is disabled. In the past when the slot is due and not yet dispatched. Admission can still refuse the run at that slot.",
                       "format": "date-time",
                       "type": "string"
                     }
@@ -21204,6 +21209,143 @@
       },
       "annotations": {
         "readOnlyHint": false,
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false
+      }
+    },
+    {
+      "name": "preflight_host",
+      "title": "Preflight a Home PC for Homelab pairing",
+      "description": "Read-only, deterministic device evaluation for zero-terminal Home PC onboarding. Reports localized readiness checks, how many hosts the caller already paired, and the recommended pairing mode. It never creates a worker, token or job, and never returns a credential.",
+      "requiredCapability": "homelab.inventory.read",
+      "operationId": "preflightHost",
+      "http": {
+        "method": "POST",
+        "path": "/api/v1/trust/host-preflight"
+      },
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "disk_free_gb": {
+            "description": "Free disk in GiB, when the browser can observe it.",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "lan_reachable": {
+            "description": "Whether the device can reach the local network directly.",
+            "type": "boolean"
+          },
+          "os": {
+            "description": "Normalized device family; windows, linux, macos and mini_pc are the recognized families, unknown is the honest default.",
+            "enum": [
+              "windows",
+              "linux",
+              "macos",
+              "mini_pc",
+              "unknown"
+            ],
+            "type": "string"
+          },
+          "ram_gb": {
+            "description": "Total physical memory in GiB, when the browser can observe it.",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "virtualization_enabled": {
+            "description": "Whether hardware virtualization is enabled (Windows Home Node under WSL2 needs it).",
+            "type": "boolean"
+          },
+          "wsl2_installed": {
+            "description": "Whether WSL2 is installed (Windows only).",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "os"
+        ],
+        "type": "object"
+      },
+      "outputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "checks": {
+            "items": {
+              "additionalProperties": false,
+              "properties": {
+                "id": {
+                  "description": "Stable check id (os, virtualization, wsl2, memory, disk, lan).",
+                  "type": "string"
+                },
+                "message_key": {
+                  "description": "Localization key for the check message; never English prose.",
+                  "pattern": "^homelab\\.preflight\\.",
+                  "type": "string"
+                },
+                "status": {
+                  "enum": [
+                    "pass",
+                    "warn",
+                    "fail"
+                  ],
+                  "type": "string"
+                }
+              },
+              "required": [
+                "id",
+                "status",
+                "message_key"
+              ],
+              "type": "object"
+            },
+            "type": "array"
+          },
+          "existing_paired_hosts": {
+            "description": "Active workers already paired by this caller in this tenant.",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "migration_guidance_key": {
+            "description": "Localization key for an optional migration hint; present only when moving a Home Node to a dedicated host.",
+            "type": "string"
+          },
+          "os": {
+            "enum": [
+              "windows",
+              "linux",
+              "macos",
+              "mini_pc",
+              "unknown"
+            ],
+            "type": "string"
+          },
+          "pairing_supported": {
+            "description": "Whether this device can complete host pairing now.",
+            "type": "boolean"
+          },
+          "recommended_mode": {
+            "description": "existing_homelab when the caller already paired a host (device readiness is still reported for an optional second node); wsl2_home_node for a Windows PC ready for the Ubuntu Home Node; usb_appliance for a mini PC; linux_agent for a capable Linux host; cloud_vps_fallback otherwise.",
+            "enum": [
+              "existing_homelab",
+              "wsl2_home_node",
+              "usb_appliance",
+              "linux_agent",
+              "cloud_vps_fallback"
+            ],
+            "type": "string"
+          }
+        },
+        "required": [
+          "os",
+          "recommended_mode",
+          "pairing_supported",
+          "existing_paired_hosts",
+          "checks"
+        ],
+        "type": "object"
+      },
+      "annotations": {
+        "readOnlyHint": true,
         "destructiveHint": false,
         "idempotentHint": true,
         "openWorldHint": false

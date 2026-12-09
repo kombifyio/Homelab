@@ -160,7 +160,7 @@
     ),
   );
 
-  // The server this page shows, for kombify Cloud's Companion: the canonical
+  // The server this page shows, for Cloud's Companion: the canonical
   // id once known (the route can carry the agent's worker id), the name as a
   // label only.
   useViewContextOverlay(() => {

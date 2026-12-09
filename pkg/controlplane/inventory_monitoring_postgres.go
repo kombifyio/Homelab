@@ -276,7 +276,7 @@ func (s *PostgresStore) ListInventoryBackupFacts(ctx context.Context, scope Inve
 						AND b.token_revoked_at IS NULL AND b.wiped_at IS NULL
 				),
 				u.stored_bytes, u.measured_at,
-				sch.cadence, sch.enabled, sch.last_run_at
+				sch.cadence, sch.enabled, sch.last_run_at, sch.next_due_at
 			FROM (`+monitoringVisibleServers+` AND ($4 = '' OR servers.id = $4)
 				ORDER BY servers.created_at, servers.id LIMIT $3) v
 			LEFT JOIN stack_backup_usage u ON u.tenant_id = $1 AND u.stack_id = v.stack_id
@@ -290,11 +290,11 @@ func (s *PostgresStore) ListInventoryBackupFacts(ctx context.Context, scope Inve
 		for rows.Next() {
 			var fact InventoryBackupFacts
 			var storedBytes sql.NullInt64
-			var measuredAt, lastRunAt sql.NullTime
+			var measuredAt, lastRunAt, nextDueAt sql.NullTime
 			var cadence sql.NullString
 			var enabled sql.NullBool
 			if scanErr := rows.Scan(&fact.ServerID, &fact.StackID, &fact.WorkerID, &fact.OffsiteConfigured,
-				&storedBytes, &measuredAt, &cadence, &enabled, &lastRunAt); scanErr != nil {
+				&storedBytes, &measuredAt, &cadence, &enabled, &lastRunAt, &nextDueAt); scanErr != nil {
 				return scanErr
 			}
 			if storedBytes.Valid {
@@ -310,6 +310,11 @@ func (s *PostgresStore) ListInventoryBackupFacts(ctx context.Context, scope Inve
 				if lastRunAt.Valid {
 					value := lastRunAt.Time.UTC()
 					schedule.LastRunAt = &value
+				}
+				// A disabled schedule dispatches nothing: it has no next run.
+				if schedule.Enabled && nextDueAt.Valid {
+					value := nextDueAt.Time.UTC()
+					schedule.NextRunAt = &value
 				}
 				fact.Schedule = &schedule
 			}

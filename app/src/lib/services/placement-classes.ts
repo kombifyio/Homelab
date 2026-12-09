@@ -5,7 +5,7 @@
  * (`target_kind`: "server" | "managed_workload" | "unknown", plus catalog
  * identity). It does not invent a host, a route or a slot meter.
  *
- * 1. Native kombify apps — kombify Sites and the Mediacenter cloud folder.
+ * 1. Native kombify apps — Sites and the Mediacenter cloud folder.
  *    They consume 0 Managed App slots.
  *    A copy whose `target_kind` is "server", or that already sits on a
  *    server without a managed-workload placement, stays on that server
