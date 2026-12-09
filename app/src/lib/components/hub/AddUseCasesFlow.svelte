@@ -140,6 +140,7 @@
     <UseCasesAddedResult
       result={run.result}
       stackId={extended.stackId}
+      stackName={extended.stackName}
       progressHref={run.progressHref(extended.stackId, extended.stackName)}
       {embedded}
     />

@@ -93,6 +93,10 @@ const (
 	DashboardSurfaceKombifyNative      = "kombify-native"
 )
 
+// maxUseCaseFirstSteps mirrors the StackKits catalog limit of first steps
+// per use case.
+const maxUseCaseFirstSteps = 4
+
 // knownKitSlugs are the installable Architecture v2 kits.
 var knownKitSlugs = map[string]bool{
 	KitSlugBasement: true,
@@ -140,6 +144,13 @@ type WizardIntent struct {
 	// They are non-executable intent; release-admitted settings/capabilities
 	// remain the only input to goal authoring.
 	UseCaseSetupAnswers map[string]map[string][]string `json:"use_case_setup_answers,omitempty"`
+	// UseCaseFirstSteps names, per selected use case, the first steps the
+	// owner wants offered after the rollout (StackKits catalog firstSteps).
+	// An empty list is an explicit "none"; an absent use case takes the
+	// catalog's preselection. Non-executable: it installs nothing and only
+	// travels to the "use case ready" event. Validated against the catalog by
+	// the handler.
+	UseCaseFirstSteps map[string][]string `json:"use_case_first_steps,omitempty"`
 	// UseCaseAccess preserves desired private reach and audience per selected goal.
 	// It never grants permissions without a release-supported node projection.
 	UseCaseAccess map[string]UseCaseAccessIntent `json:"use_case_access,omitempty"`
@@ -378,6 +389,18 @@ func (intent WizardIntent) Validate() error {
 					return fmt.Errorf("specv2: setup answers contain an invalid choice")
 				}
 			}
+		}
+	}
+	for slug, steps := range intent.UseCaseFirstSteps {
+		if !slices.Contains(intent.Goals, slug) || len(steps) > maxUseCaseFirstSteps {
+			return fmt.Errorf("specv2: use_case_first_steps must name a selected goal and at most %d steps", maxUseCaseFirstSteps)
+		}
+		seen := map[string]bool{}
+		for _, step := range steps {
+			if step == "" || step != strings.TrimSpace(step) || len(step) > 64 || seen[step] {
+				return fmt.Errorf("specv2: use_case_first_steps.%s contains an empty, padded, long or repeated step", slug)
+			}
+			seen[step] = true
 		}
 	}
 	if !slices.Contains([]string{"", TransportInstallCommand, TransportConnectRemote, TransportKombifyCloud, TransportHypervisor}, strings.TrimSpace(intent.Server.Transport)) {

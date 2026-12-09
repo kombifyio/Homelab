@@ -984,6 +984,12 @@ func (h wizardRunHandlers) prepareWizardRun(e *httpx.Event, run *wizardRunState)
 				"wizard_use_case_setting_rejected", false, "Change the setting", err.Error()))
 		return true
 	}
+	if err := validateUseCaseFirstStepsAgainstCatalog(run.request.Intent); err != nil {
+		_ = httpx.Error(e, http.StatusBadRequest, ksapi.ErrCodeValidation,
+			"Wizard first steps rejected", wizardRunDetails(
+				"wizard_use_case_first_step_rejected", false, "Change the first steps", err.Error()))
+		return true
+	}
 	effectiveIntent, blocked, admissionErr := admitWizardDesiredCapabilities(run.request.Intent)
 	if admissionErr != nil {
 		_ = httpx.Error(e, http.StatusBadRequest, ksapi.ErrCodeValidation,
@@ -1022,6 +1028,32 @@ func validateUseCaseSettingsAgainstCatalog(intent specv2.WizardIntent) error {
 			}
 			if !setting.AcceptsSettingValue(value) {
 				return fmt.Errorf("use case %q setting %q does not accept the given value", slug, id)
+			}
+		}
+	}
+	return nil
+}
+
+// validateUseCaseFirstStepsAgainstCatalog closes the first-steps contract the
+// same way: every named step must be one the resolved catalog declares for
+// that use case. Whether a step applies to the backend that is finally
+// installed is decided when the use case is ready, not here.
+func validateUseCaseFirstStepsAgainstCatalog(intent specv2.WizardIntent) error {
+	if len(intent.UseCaseFirstSteps) == 0 {
+		return nil
+	}
+	catalog, err := stackkitrelease.ResolveUseCaseCatalog()
+	if err != nil {
+		return fmt.Errorf("the StackKits use-case catalog could not be read: %w", err)
+	}
+	for slug, steps := range intent.UseCaseFirstSteps {
+		useCase, ok := catalog.FindUseCase(slug)
+		if !ok {
+			return fmt.Errorf("use case %q is not in the catalog", slug)
+		}
+		for _, id := range steps {
+			if _, ok := useCase.FindFirstStep(id); !ok {
+				return fmt.Errorf("use case %q declares no first step %q", slug, id)
 			}
 		}
 	}

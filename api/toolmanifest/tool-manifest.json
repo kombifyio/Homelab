@@ -2560,6 +2560,21 @@
                 "description": "Capability option id (or \"off\") per capability id, per selected use-case slug.",
                 "type": "object"
               },
+              "use_case_first_steps": {
+                "additionalProperties": {
+                  "items": {
+                    "maxLength": 64,
+                    "minLength": 1,
+                    "type": "string"
+                  },
+                  "maxItems": 4,
+                  "type": "array",
+                  "uniqueItems": true
+                },
+                "description": "First steps (StackKits catalog firstSteps ids) to offer after the rollout, per selected use-case slug. An empty list chooses none; an absent use case takes the catalog's preselection. Installs nothing; carried to the homelab.on_use_case_ready event.",
+                "maxProperties": 64,
+                "type": "object"
+              },
               "use_case_settings": {
                 "additionalProperties": {
                   "type": "object"
@@ -22147,6 +22162,21 @@
                   "type": "object"
                 },
                 "description": "Capability option id (or \"off\") per capability id, per selected use-case slug.",
+                "type": "object"
+              },
+              "use_case_first_steps": {
+                "additionalProperties": {
+                  "items": {
+                    "maxLength": 64,
+                    "minLength": 1,
+                    "type": "string"
+                  },
+                  "maxItems": 4,
+                  "type": "array",
+                  "uniqueItems": true
+                },
+                "description": "First steps (StackKits catalog firstSteps ids) to offer after the rollout, per selected use-case slug. An empty list chooses none; an absent use case takes the catalog's preselection. Installs nothing; carried to the homelab.on_use_case_ready event.",
+                "maxProperties": 64,
                 "type": "object"
               },
               "use_case_settings": {

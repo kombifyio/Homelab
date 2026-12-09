@@ -30,7 +30,11 @@ func bootMonitoring(cfg *config.Config, grpcSrv *grpcserver.Server, log *logger.
 	boot.tsdb = newMonitorTSDB(cfg, grpcSrv, log)
 	boot.notifyOutbox = notificationOutbox
 	boot.alertNotifier = buildAlertNotifier(notificationOutbox, rilSignalOutbox)
-	boot.queryBackend = monitoring.MetricsQueryBackend(boot.tsdb)
+	// A failed TSDB is nil; wrapping that nil pointer in the interface would make
+	// every query dereference it and crash the process, so leave the backend unset.
+	if boot.tsdb != nil {
+		boot.queryBackend = boot.tsdb
+	}
 	configureRemoteMonitoringBackend(cfg, log, boot)
 	if boot.tsdb == nil || grpcSrv == nil {
 		boot.status.IngestBackend = "unavailable"

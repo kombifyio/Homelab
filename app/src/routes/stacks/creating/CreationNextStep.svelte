@@ -2,6 +2,7 @@
   import { tr } from "#lib/i18n.svelte.js";
   import { creation } from "./creation-controller.svelte.js";
   import CreationInstallCommand from "./CreationInstallCommand.svelte";
+  import UseCaseFirstSteps from "#lib/components/usecase-onboarding/UseCaseFirstSteps.svelte";
 
   // One card, on top, says what to do now: run the command on your own server,
   // or go on to the homelab. Everything else on the finished page is detail.
@@ -43,6 +44,13 @@
     <div class="mt-5">
       <CreationInstallCommand />
     </div>
+  {:else if creation.stackId}
+    <!-- The rollout is done: the use cases it made ready show their first
+         steps above the way on to the homelab. -->
+    <UseCaseFirstSteps
+      stackId={creation.stackId}
+      stackName={creation.stackName}
+    />
   {/if}
 
   <button

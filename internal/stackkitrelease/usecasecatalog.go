@@ -14,6 +14,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -227,6 +228,89 @@ type UseCaseBundle struct {
 	RequiresSandbox       bool     `json:"requiresSandbox"`
 }
 
+// UseCaseCopy is customer copy in both product languages (StackKits
+// #UseCaseCopy). A surface shows its locale's text and falls back to En.
+type UseCaseCopy struct {
+	De string `json:"de"`
+	En string `json:"en"`
+}
+
+// UseCaseTemplate is a ready-made start of a use case (StackKits
+// #UseCaseTemplate): the backend alternative, fixed values of declared
+// settings and the preselected first steps. It only sets start values.
+type UseCaseTemplate struct {
+	ID          string         `json:"id"`
+	Label       UseCaseCopy    `json:"label"`
+	Summary     UseCaseCopy    `json:"summary"`
+	Alternative string         `json:"alternative"`
+	Settings    map[string]any `json:"settings,omitempty"`
+	FirstSteps  []string       `json:"firstSteps,omitempty"`
+	Recommended bool           `json:"recommended,omitempty"`
+}
+
+// UseCaseFirstStep is one task after the rollout that gets a use case into
+// real use (StackKits #UseCaseFirstStep). Kind is a closed vocabulary; Agent
+// says Kubi can do it; Completion names the derived predicate that ticks it
+// off.
+type UseCaseFirstStep struct {
+	ID           string      `json:"id"`
+	Kind         string      `json:"kind"`
+	Label        UseCaseCopy `json:"label"`
+	Summary      UseCaseCopy `json:"summary"`
+	Alternatives []string    `json:"alternatives"`
+	Agent        bool        `json:"agent"`
+	Optional     bool        `json:"optional"`
+	Completion   string      `json:"completion"`
+	Source       string      `json:"source,omitempty"`
+}
+
+// MaxUseCaseFirstSteps is the most first steps a use case offers.
+const MaxUseCaseFirstSteps = 4
+
+// FindFirstStep returns a first step of a use case.
+func (useCase UseCase) FindFirstStep(id string) (UseCaseFirstStep, bool) {
+	for _, step := range useCase.FirstSteps {
+		if step.ID == id {
+			return step, true
+		}
+	}
+	return UseCaseFirstStep{}, false
+}
+
+// FirstStepsFor keeps the given first step ids that apply to alternative, in
+// catalog order. An unknown id or one for another backend is dropped.
+func (useCase UseCase) FirstStepsFor(alternative string, ids []string) []UseCaseFirstStep {
+	steps := []UseCaseFirstStep{}
+	for _, step := range useCase.FirstSteps {
+		if slices.Contains(ids, step.ID) && slices.Contains(step.Alternatives, alternative) {
+			steps = append(steps, step)
+		}
+	}
+	return steps
+}
+
+// DefaultFirstStepIDs are the first steps preselected for alternative when
+// the owner chose none explicitly: those of the recommended template when it
+// starts with alternative, otherwise every step that applies to it.
+func (useCase UseCase) DefaultFirstStepIDs(alternative string) []string {
+	for _, template := range useCase.Templates {
+		if template.Recommended && template.Alternative == alternative {
+			ids := []string{}
+			for _, step := range useCase.FirstStepsFor(alternative, template.FirstSteps) {
+				ids = append(ids, step.ID)
+			}
+			return ids
+		}
+	}
+	ids := []string{}
+	for _, step := range useCase.FirstSteps {
+		if slices.Contains(step.Alternatives, alternative) {
+			ids = append(ids, step.ID)
+		}
+	}
+	return ids
+}
+
 // FindCapability returns a capability module of a use case.
 func (useCase UseCase) FindCapability(id string) (UseCaseCapability, bool) {
 	for _, capability := range useCase.Capabilities {
@@ -252,6 +336,10 @@ type UseCase struct {
 	// Bundles group the capability modules by customer goal. A module in no
 	// bundle stays selectable by id but the guided setup does not offer it.
 	Bundles []UseCaseBundle `json:"bundles,omitempty"`
+	// Templates and FirstSteps are the use case's onboarding. A pin from
+	// before StackKits declared them has neither; every reader tolerates that.
+	Templates  []UseCaseTemplate  `json:"templates,omitempty"`
+	FirstSteps []UseCaseFirstStep `json:"firstSteps,omitempty"`
 	// Docs is the path of the use case's guide on docs.kombify.io, when the
 	// catalog names one. Empty means "no guide yet", never "guess one".
 	Docs               string               `json:"docs,omitempty"`
@@ -706,6 +794,18 @@ func projectUseCaseCatalog(document useCaseCatalogDocument) (UseCaseCatalog, err
 				continue
 			}
 			entry.Bundles = append(entry.Bundles, bundle)
+		}
+		for _, template := range useCase.Templates {
+			if strings.TrimSpace(template.ID) == "" || strings.TrimSpace(template.Alternative) == "" {
+				continue
+			}
+			entry.Templates = append(entry.Templates, template)
+		}
+		for _, step := range useCase.FirstSteps {
+			if strings.TrimSpace(step.ID) == "" || len(entry.FirstSteps) == MaxUseCaseFirstSteps {
+				continue
+			}
+			entry.FirstSteps = append(entry.FirstSteps, step)
 		}
 		entry.Docs = strings.TrimSpace(useCase.Docs)
 		entry.DefaultAlternative = strings.TrimSpace(useCase.DefaultAlternative)

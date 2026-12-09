@@ -226,7 +226,6 @@ var EntitlementKeys = []EntitlementKeyDefinition{
 	{Key: "ai.companion.chat", Owner: "kombify-AI-Platform", RiskClass: "cost_bearing", GrantSource: "account_baseline", Description: "Signed-in human Companion conversation only, within the existing AI budget"},
 	{Key: "ai.memory.read", Owner: "kombify-AI-Platform", RiskClass: "none", GrantSource: "plan", Description: "Agent recall of the account's own AI memory"},
 	{Key: "ai.models", Owner: "kombify-AI-Platform", RiskClass: "none", GrantSource: "policy", Description: "AI model catalog route"},
-	{Key: "ai.picker.tier-and-models", Owner: "kombify-AI-Platform", RiskClass: "cost_bearing", GrantSource: "plan", Description: "Direct AI model selection, reserved for All You Need"},
 	{Key: "ai.tier.premium", Owner: "kombify-AI-Platform", RiskClass: "cost_bearing", GrantSource: "plan", Description: "AI premium tier"},
 	{Key: "ai.tier.standard", Owner: "kombify-AI-Platform", RiskClass: "cost_bearing", GrantSource: "plan", Description: "AI standard tier"},
 	{Key: "ai.tier.ultra", Owner: "kombify-AI-Platform", RiskClass: "cost_bearing", GrantSource: "plan", Description: "AI ultra tier"},

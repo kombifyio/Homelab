@@ -3,6 +3,7 @@
   import { Check, ArrowUpRight } from "@lucide/svelte";
   import {
     experienceLevel,
+    resolveSetup,
     setupAnswersFor,
     setupChanges,
     setupFlowFromCatalog,
@@ -40,6 +41,17 @@
   import { useCreationContext } from "#lib/creation/context.js";
   import type { GoalsSlice } from "#lib/creation/core/index.js";
   import SmartHomeAdvice from "./SmartHomeAdvice.svelte";
+  import {
+    FIRST_STEPS_QUESTION,
+    TEMPLATE_ANSWER,
+    applicableFirstSteps,
+    copyText,
+    defaultFirstStepIds,
+    firstStepsFor,
+    useCaseOnboarding,
+    type UseCaseTemplate,
+  } from "#lib/wizard/useCaseOnboarding.js";
+  import { firstStepMark } from "../usecase-onboarding/firstStepMark.js";
   import ExistingAppTakeoverBanner from "./ExistingAppTakeoverBanner.svelte";
   import type {
     DetectedExistingApp,
@@ -100,6 +112,43 @@
   const catalogView = $derived(
     reviewMode ? card.catalog : runtimeCatalog.get(card.id),
   );
+  /** Templates and first steps the pinned release declares for this use
+   * case; empty for a release from before them. */
+  const onboarding = $derived(useCaseOnboarding(catalogView));
+  /** The backend the card installs now: the person's choice or the default. */
+  const backendId = $derived(
+    typeof values.backend === "string"
+      ? values.backend
+      : (catalogView?.defaultAlternative ?? selectedBackend(card.catalog)?.id),
+  );
+  const chosenTemplate = $derived(
+    config.useCaseSetupAnswers?.[card.id]?.[TEMPLATE_ANSWER]?.[0] ?? "",
+  );
+  /** "Danach": the first steps to offer after the rollout, as the setup's
+   * last step before the review. Preselected by the chosen template, else the
+   * recommended one; a step Kubi can do carries the Kubi chip. */
+  const firstStepsQuestion = $derived.by(
+    (): UseCaseSetupFlow["questions"][number] | undefined => {
+      const steps = applicableFirstSteps(onboarding, backendId);
+      if (steps.length === 0) return undefined;
+      const locale = getLocale();
+      return {
+        id: FIRST_STEPS_QUESTION,
+        level: 1,
+        step: tr("wizard.firstSteps.step"),
+        title: tr("wizard.firstSteps.title"),
+        help: tr("wizard.firstSteps.help", { useCase: title }),
+        kind: "multi",
+        default: defaultFirstStepIds(onboarding, backendId, chosenTemplate),
+        choices: steps.map((step) => ({
+          id: step.id,
+          label: copyText(step.label, locale),
+          description: copyText(step.summary, locale),
+          icon: firstStepMark(step.kind, step.agent),
+        })),
+      };
+    },
+  );
   /** The guided setup. The service picker above already chooses the app, so
    * the setup starts with what the app should do. */
   const flow = $derived.by((): UseCaseSetupFlow | undefined => {
@@ -107,9 +156,16 @@
       locale: getLocale(),
       hardware,
     });
-    if (!built) return undefined;
-    const questions = built.questions.filter((entry) => entry.id !== "backend");
-    return questions.length > 0 ? { ...built, questions } : undefined;
+    const questions = (built?.questions ?? []).filter(
+      (entry) => entry.id !== "backend",
+    );
+    if (firstStepsQuestion) questions.push(firstStepsQuestion);
+    if (questions.length === 0) return undefined;
+    return {
+      useCase: card.id,
+      base: built?.base ?? { capabilities: {}, settings: {} },
+      questions,
+    };
   });
   /** How many steps the person sees follows the detail level they chose in
    * the Cloud account setup; every other step keeps its
@@ -146,7 +202,15 @@
   function answers() {
     return setupAnswersFor(flow, values, config.useCaseSetupAnswers?.[card.id]);
   }
+  /** The guided setup only knows its own questions; the template the person
+   * picked rides along beside them. */
+  function withTemplate(next: UseCaseSetupAnswers): UseCaseSetupAnswers {
+    return chosenTemplate && !(TEMPLATE_ANSWER in next)
+      ? { ...next, [TEMPLATE_ANSWER]: [chosenTemplate] }
+      : next;
+  }
   function keepSetupAnswers(next: UseCaseSetupAnswers) {
+    next = withTemplate(next);
     config.useCaseSetupAnswers = {
       ...config.useCaseSetupAnswers,
       [card.id]: Object.fromEntries(
@@ -163,6 +227,59 @@
     keepSetupAnswers({ ...answers(), backend: [id] });
     onSettingChange(card.question.configKey, "backend", id);
     onGoalChange(card.question.configKey, true);
+  }
+  /**
+   * A template sets start values only: its backend, its settings (every other
+   * setting back to its recommendation) and its first steps. Everything stays
+   * editable in the steps below.
+   */
+  function applyTemplate(template: UseCaseTemplate) {
+    if (!card.question || card.availability !== "available") return;
+    if (!canChoose("backend", template.alternative)) return;
+    const key = card.question.configKey;
+    const answers: UseCaseSetupAnswers = {
+      backend: [template.alternative],
+      [TEMPLATE_ANSWER]: [template.id],
+      [FIRST_STEPS_QUESTION]: firstStepsFor(
+        onboarding,
+        template.alternative,
+        template.firstSteps,
+      ).map((step) => step.id),
+    };
+    for (const question of flow?.questions ?? []) {
+      if (question.id === FIRST_STEPS_QUESTION) continue;
+      const defaults = [question.default].flat();
+      if (question.kind === "single") {
+        const value = template.settings[question.id];
+        answers[question.id] = [typeof value === "string" ? value : defaults[0] ?? ""];
+        continue;
+      }
+      answers[question.id] = question.choices
+        .filter((choice) => {
+          const value = template.settings[choice.id];
+          return typeof value === "boolean" ? value : defaults.includes(choice.id);
+        })
+        .map((choice) => choice.id);
+    }
+    if (values.backend !== template.alternative)
+      onSettingChange(key, "backend", template.alternative);
+    if (flow) {
+      const changes = setupChanges(catalogView, resolveSetup(flow, answers), values);
+      for (const [id, value] of changes.settings)
+        if (canChoose(id, value)) onSettingChange(key, id, value);
+      if (catalogView?.capabilities?.length)
+        config.useCaseCapabilities = {
+          ...(config.useCaseCapabilities ?? {}),
+          [card.id]: changes.capabilities,
+        };
+    }
+    config.useCaseSetupAnswers = {
+      ...config.useCaseSetupAnswers,
+      [card.id]: Object.fromEntries(
+        Object.entries(answers).map(([id, answer]) => [id, [answer].flat()]),
+      ),
+    };
+    onGoalChange(key, true);
   }
   /** Applying the setup stores its decisions and keeps the use case. */
   function applySetup(result: UseCaseSetupResult) {
@@ -335,6 +452,39 @@
             <summary>{tr("wizard.smartHome.advice")}</summary>
             <SmartHomeAdvice recommendation={smartHomeRecommendation} compact />
           </details>
+        {/if}
+        {#if flow && onboarding.templates.length > 0}
+          <div
+            class="goal-templates"
+            role="radiogroup"
+            aria-label={tr("wizard.templates.label")}
+            data-testid={`use-case-templates-${card.id}`}
+          >
+            <p class="eyebrow">{tr("wizard.templates.label")}</p>
+            <div class="goal-template-row">
+              {#each onboarding.templates as template (template.id)}
+                <button
+                  type="button"
+                  role="radio"
+                  class="goal-template"
+                  aria-checked={chosenTemplate === template.id}
+                  data-on={chosenTemplate === template.id ? "true" : undefined}
+                  data-testid={`use-case-template-${template.id}`}
+                  disabled={!canChoose("backend", template.alternative)}
+                  onclick={() => applyTemplate(template)}
+                >
+                  <strong
+                    >{copyText(template.label, getLocale())}
+                    {#if template.recommended}<span class="template-chip"
+                        >{tr("wizard.templates.recommended")}</span
+                      >{/if}</strong
+                  >
+                  <small>{copyText(template.summary, getLocale())}</small>
+                </button>
+              {/each}
+            </div>
+            <p class="template-hint">{tr("wizard.templates.hint")}</p>
+          </div>
         {/if}
         {#if flow}
           <UseCaseGuidedSetup
@@ -771,6 +921,10 @@
     .goal-card.guided .goal-details {
       grid-template-rows: minmax(0, 1fr);
     }
+    .goal-card.guided .goal-details:has(.goal-templates) {
+      grid-template-rows: auto minmax(0, 1fr);
+      gap: 10px;
+    }
     .goal-card.guided :global(.kf-uc-setup) {
       grid-template-rows: auto minmax(0, 1fr) auto;
       min-height: 0;
@@ -799,6 +953,106 @@
   .goal-card.advanced-open :global(.kf-uc-enhanced-foot),
   .goal-card.advanced-open .detail-content {
     display: none;
+  }
+  /* Templates sit above the setup rail: one row of at most four. */
+  .goal-templates {
+    display: grid;
+    gap: 6px;
+  }
+  .goal-templates .eyebrow {
+    margin: 0;
+  }
+  .goal-template-row {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(min(100%, 130px), 1fr));
+    gap: 6px;
+  }
+  .goal-template {
+    display: grid;
+    align-content: start;
+    gap: 3px;
+    min-width: 0;
+    padding: 8px 10px;
+    border: 0;
+    border-radius: 10px;
+    font: inherit;
+    text-align: start;
+    color: var(--foreground);
+    background: color-mix(in oklab, var(--foreground) 3%, transparent);
+    box-shadow: inset 0 0 0 1px
+      color-mix(in oklab, var(--foreground) 9%, transparent);
+    cursor: pointer;
+  }
+  .goal-template[data-on="true"] {
+    background: color-mix(in oklab, var(--primary) 10%, transparent);
+    box-shadow: inset 0 0 0 1.5px
+      color-mix(in oklab, var(--primary) 55%, transparent);
+  }
+  .goal-template:disabled {
+    cursor: not-allowed;
+    opacity: 0.55;
+  }
+  .goal-template strong {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 5px;
+    font-size: 12.5px;
+    font-weight: 650;
+  }
+  .goal-template small {
+    display: -webkit-box;
+    overflow: hidden;
+    -webkit-box-orient: vertical;
+    -webkit-line-clamp: 2;
+    line-clamp: 2;
+    font-size: 11px;
+    line-height: 1.35;
+    color: var(--muted-foreground);
+  }
+  .template-chip {
+    padding: 0 5px;
+    border-radius: 999px;
+    font-size: 8.5px;
+    font-weight: 650;
+    letter-spacing: 0.03em;
+    text-transform: uppercase;
+    color: var(--primary);
+    background: color-mix(in oklab, var(--primary) 13%, transparent);
+  }
+  .template-hint {
+    margin: 0;
+    font-size: 11px;
+    color: var(--muted-foreground);
+  }
+  /* A first step Kubi can do carries the Kubi chip beside its name; its
+     icon sits at the start of the choice instead of the corner check. */
+  .goal-card :global(.kf-uc-setup-choice:has(.first-step-mark)) {
+    padding-inline-start: 44px;
+  }
+  .goal-card :global(.kf-uc-setup-choice:has(.first-step-mark) .kf-uc-setup-choice-mark) {
+    position: absolute;
+    top: 9px;
+    inset-inline-start: 10px;
+    inset-inline-end: auto;
+    width: 26px;
+    height: 26px;
+    border-radius: 8px;
+  }
+  .goal-card :global(.kf-uc-setup-choice:has(.first-step-mark[data-kubi]) .kf-uc-setup-choice-head::after) {
+    content: "Kubi";
+    padding: 0 5px;
+    border-radius: 999px;
+    font-size: 8.5px;
+    font-weight: 650;
+    letter-spacing: 0.03em;
+    text-transform: uppercase;
+    color: var(--primary-foreground, #fff);
+    background: var(--primary);
+  }
+  .goal-card :global(.kf-uc-setup-choice[data-on="true"]:has(.first-step-mark) .kf-uc-setup-choice-mark) {
+    color: var(--primary-foreground, #fff);
+    background: var(--primary);
   }
   .service-hero {
     display: flex;

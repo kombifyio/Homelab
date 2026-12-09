@@ -9,7 +9,14 @@
     stackId,
     jobIds,
     runId = "",
-  }: { stackId: string; jobIds: string[]; runId?: string } = $props();
+    onsettled,
+  }: {
+    stackId: string;
+    jobIds: string[];
+    runId?: string;
+    /** Every job reached its end; `succeeded` when all of them completed. */
+    onsettled?: (succeeded: boolean) => void;
+  } = $props();
   const ids = $derived([...new Set(jobIds.filter(Boolean))]);
   let jobs = $state<Record<string, JobDetail>>({});
   let unavailable = $state(false);
@@ -32,6 +39,7 @@
   );
   $effect(() => {
     if (finished) {
+      onsettled?.(complete);
       emitCreationEvent({
         event: "completed",
         runId,
