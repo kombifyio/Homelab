@@ -12,6 +12,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/kombifyio/homelab/internal/safeconv"
 	"github.com/kombifyio/homelab/pkg/guardcompat"
 )
 
@@ -342,7 +343,7 @@ func (c *Client) SubmitCreate(ctx context.Context, spec GuestSpec, bootstrap ...
 	if err != nil {
 		return Submission{}, err
 	}
-	if inventory.CPU < spec.CPU || inventory.MemoryAvailable < uint64(spec.MemoryMiB)*1024*1024 {
+	if inventory.CPU < spec.CPU || inventory.MemoryAvailable < safeconv.IntToUint64(spec.MemoryMiB)*1024*1024 {
 		return Submission{}, errors.New("substrate: insufficient host CPU or available memory")
 	}
 	if inventory.Architecture != profile.Architecture || !inventory.HardwareVirtualization {
@@ -350,7 +351,7 @@ func (c *Client) SubmitCreate(ctx context.Context, spec GuestSpec, bootstrap ...
 	}
 	storageOK, bridgeOK := false, false
 	for _, s := range inventory.Storage {
-		if s.ID == spec.Storage && s.Active == 1 && stringsContainsList(s.Content, "images") && s.Available >= uint64(spec.DiskGiB)*1024*1024*1024 {
+		if s.ID == spec.Storage && s.Active == 1 && stringsContainsList(s.Content, "images") && s.Available >= safeconv.IntToUint64(spec.DiskGiB)*1024*1024*1024 {
 			storageOK = true
 		}
 	}

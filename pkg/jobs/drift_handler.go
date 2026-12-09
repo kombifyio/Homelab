@@ -10,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/kombifyio/homelab/internal/safeconv"
 	"github.com/kombifyio/homelab/internal/stackkitrelease"
 	"github.com/kombifyio/homelab/pkg/api/agentpb"
 	"github.com/kombifyio/homelab/pkg/outcome"
@@ -147,7 +148,7 @@ func detectManagedStackKitDrift(ctx context.Context, cfg *DriftCheckConfig, job 
 	if err != nil {
 		return stackkitcommand.DriftReport{}, err
 	}
-	command.TimeoutSeconds = int32(cfg.DetectTimeout / time.Second)
+	command.TimeoutSeconds = safeconv.Int64ToInt32(int64(cfg.DetectTimeout / time.Second))
 	// Every Homelab-managed deployment runs Advanced Mode: drift is
 	// detected per Terramate stack, never in Standard mode.
 	command.DriftMode = agentpb.StackKitDriftMode_STACKKIT_DRIFT_MODE_ADVANCED

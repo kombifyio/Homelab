@@ -8,6 +8,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/url"
 	"strconv"
 	"strings"
 	"sync"
@@ -75,6 +76,33 @@ func (p EgressPolicy) permitsPort(port string) bool {
 		}
 	}
 	return false
+}
+
+// permitsURL is the check for a plain-HTTP request and for each redirect hop it
+// follows: an http or https URL whose host is allowed and whose port is one
+// this way out may reach. An http URL reaches port 80 (the port a plain package
+// mirror listens on) or a stated tunnel port; an https URL reaches the stated
+// tunnel ports, 443 by default, exactly as CONNECT does.
+func (p EgressPolicy) permitsURL(u *url.URL) bool {
+	if u == nil || !p.permits(u.Host) {
+		return false
+	}
+	scheme := strings.ToLower(u.Scheme)
+	port := u.Port()
+	switch scheme {
+	case "http":
+		if port == "" {
+			port = "80"
+		}
+		return port == "80" || p.permitsPort(port)
+	case "https":
+		if port == "" {
+			port = "443"
+		}
+		return p.permitsPort(port)
+	default:
+		return false
+	}
 }
 
 func (p EgressPolicy) permits(host string) bool {
@@ -300,23 +328,27 @@ func (e EgressProxy) handleConnect(deviceConn net.Conn, buffered *bufio.Reader, 
 }
 
 func (e EgressProxy) handlePlain(deviceConn net.Conn, request *http.Request) {
-	host := request.Host
-	if host == "" && request.URL != nil {
-		host = request.URL.Host
-	}
-	if !e.Policy.permits(host) {
-		writeProxyRefusal(deviceConn, host)
+	// An absolute-form request names its own destination; that URL, not the
+	// Host header, is what the executor would fetch, so it is what is checked.
+	if request.URL == nil || request.URL.Host == "" || request.URL.Scheme == "" {
+		writeProxyStatus(deviceConn, http.StatusBadRequest)
 		return
 	}
-	if request.URL == nil || request.URL.Scheme == "" {
-		writeProxyStatus(deviceConn, http.StatusBadRequest)
+	if !strings.EqualFold(request.URL.Scheme, "http") {
+		// A plain proxy request for any other scheme (ftp, file, gopher...) is
+		// not something this way out carries; https travels through CONNECT.
+		writeProxyRefusal(deviceConn, request.URL.Host)
+		return
+	}
+	if !e.Policy.permitsURL(request.URL) {
+		writeProxyRefusal(deviceConn, request.URL.Host)
 		return
 	}
 
 	// The executor resolves and connects itself. The device's own resolver is
 	// very likely the thing that is broken, and a proxy that trusted the
 	// device's name resolution would inherit that fault.
-	outbound, err := http.NewRequestWithContext(request.Context(), request.Method, request.URL.String(), request.Body)
+	outbound, err := http.NewRequestWithContext(request.Context(), request.Method, request.URL.String(), request.Body) // #nosec G704 -- forward-proxy by design: the URL is http-only, its host must be in EgressPolicy.AllowedHosts and its port in the plain-HTTP port set (permitsURL above) before the request is built
 	if err != nil {
 		writeProxyStatus(deviceConn, http.StatusBadRequest)
 		return
@@ -328,14 +360,14 @@ func (e EgressProxy) handlePlain(deviceConn net.Conn, request *http.Request) {
 		Timeout: 10 * time.Minute,
 		CheckRedirect: func(req *http.Request, _ []*http.Request) error {
 			// A redirect is how an allowlist is escaped, so each hop is
-			// checked like the first.
-			if !e.Policy.permits(req.URL.Host) {
+			// checked like the first: allowed host, allowed port, http or https.
+			if !e.Policy.permitsURL(req.URL) {
 				return fmt.Errorf("redirect to %s is not allowed", req.URL.Host)
 			}
 			return nil
 		},
 	}
-	response, err := client.Do(outbound)
+	response, err := client.Do(outbound) // #nosec G704 -- forward-proxy by design: the first hop passed permitsURL (http, allowed host, allowed port) and CheckRedirect applies the same check to every redirect hop
 	if err != nil {
 		writeProxyStatus(deviceConn, http.StatusBadGateway)
 		return

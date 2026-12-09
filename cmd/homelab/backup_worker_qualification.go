@@ -82,7 +82,7 @@ func runExecutionQualification(parent context.Context) error {
 	// No arbitrary pathname or credential file can become a native trust root.
 	ca := os.Getenv("HOMELAB_EXECUTION_PUBLIC_CA_FILE")
 	expectedCA := filepath.Join(os.Getenv("RUNNER_TEMP"), "homelab-private-execution", "clickhouse-pg-ca.pem")
-	info, err := os.Lstat(ca)
+	info, err := os.Lstat(ca) // #nosec G703 -- Lstat only; the path must equal RUNNER_TEMP/homelab-private-execution/clickhouse-pg-ca.pem in the next statement or the journey fails
 	if !filepath.IsAbs(ca) || filepath.Clean(ca) != expectedCA || err != nil || !info.Mode().IsRegular() || info.Size() > 65536 {
 		return fail("CA")
 	}

@@ -73,13 +73,13 @@ func postServerConnected(host string, payload map[string]any) {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	request, err := http.NewRequestWithContext(ctx, http.MethodPost, host+"/capture/", bytes.NewReader(body))
+	request, err := http.NewRequestWithContext(ctx, http.MethodPost, host+"/capture/", bytes.NewReader(body)) // #nosec G704 -- host is analyticsHost(PUBLIC_POSTHOG_HOST): the operator environment value (http or https) or the fixed default, never request input; the request body carries only the validated owner subject
 	if err != nil {
 		return
 	}
 	request.Header.Set("Content-Type", "application/json")
 	client := &http.Client{CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
-	response, err := client.Do(request)
+	response, err := client.Do(request) // #nosec G704 -- same operator-configured analytics host as the request built above; redirects are refused (ErrUseLastResponse)
 	if err != nil {
 		logger.Default().Warn("server_connected_capture_failed", "reason", "transport")
 		return

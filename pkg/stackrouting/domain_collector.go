@@ -358,7 +358,7 @@ func (c *DomainCollector) observeTLS(ctx context.Context, domain string, port in
 	defer connection.Close()
 	// Handshake reads an untrusted certificate even when expired or mismatched;
 	// no application data is sent, and chain/hostname validation follows below.
-	tlsConnection := tls.Client(connection, &tls.Config{ServerName: domain, MinVersion: tls.VersionTLS12, InsecureSkipVerify: true}) //nolint:gosec -- evidence collection, independently verified below
+	tlsConnection := tls.Client(connection, &tls.Config{ServerName: domain, MinVersion: tls.VersionTLS12, InsecureSkipVerify: true}) // #nosec G402 -- evidence collection, independently verified below
 	if err := tlsConnection.HandshakeContext(ctx); err != nil {
 		return expiry, drift
 	}

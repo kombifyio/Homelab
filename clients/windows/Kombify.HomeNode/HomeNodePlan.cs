@@ -56,8 +56,10 @@ public sealed record HomeNodePlan
         steps.Add(new HomeNodeStep(HomeNodeStepKind.ConfigureSystemd, HomeNodeMessages.StepConfigureSystemd));
         steps.Add(new HomeNodeStep(HomeNodeStepKind.RestartDistribution, HomeNodeMessages.StepRestartDistribution));
         steps.Add(new HomeNodeStep(HomeNodeStepKind.VerifySystemd, HomeNodeMessages.StepVerifySystemd));
+        steps.Add(new HomeNodeStep(HomeNodeStepKind.VerifyIsolation, HomeNodeMessages.StepVerifyIsolation));
         steps.Add(new HomeNodeStep(HomeNodeStepKind.BootstrapNode, HomeNodeMessages.StepInstallGuard));
         steps.Add(new HomeNodeStep(HomeNodeStepKind.VerifyNode, HomeNodeMessages.StepVerifyNode));
+        steps.Add(new HomeNodeStep(HomeNodeStepKind.KeepAlive, HomeNodeMessages.StepKeepAlive));
         return new HomeNodePlan { ServerUrl = normalized, Steps = steps };
     }
 
@@ -94,8 +96,10 @@ public enum HomeNodeStepKind
     ConfigureSystemd,
     RestartDistribution,
     VerifySystemd,
+    VerifyIsolation,
     BootstrapNode,
     VerifyNode,
+    KeepAlive,
 }
 
 public sealed record HomeNodeStep(HomeNodeStepKind Kind, string MessageKey);

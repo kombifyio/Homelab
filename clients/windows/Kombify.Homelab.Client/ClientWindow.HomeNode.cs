@@ -41,7 +41,7 @@ internal sealed partial class ClientWindow
 #endif
             if (command == HomeNodeMenuCommand)
             {
-                OpenHomeNodeSetup();
+                _ = OpenHomeNodeSetupAsync();
                 return;
             }
         }
@@ -49,7 +49,7 @@ internal sealed partial class ClientWindow
         base.WndProc(ref m);
     }
 
-    private void OpenHomeNodeSetup()
+    private async Task OpenHomeNodeSetupAsync()
     {
         if (_homeNodeOpening)
         {
@@ -59,7 +59,15 @@ internal sealed partial class ClientWindow
         _homeNodeOpening = true;
         try
         {
-            using var form = new HomeNodeForm();
+            // Connected edition with a product session and this device's sign-in record: one-click pairing.
+            // Otherwise (and always in the Local edition) the person pastes the token from Homelab.
+            var autoPairing = await HomeNodeAutoPairingAsync();
+            if (IsDisposed)
+            {
+                return;
+            }
+
+            using var form = new HomeNodeForm(autoPairing);
             form.ShowDialog(this);
         }
         finally
@@ -67,4 +75,8 @@ internal sealed partial class ClientWindow
             _homeNodeOpening = false;
         }
     }
+
+#if !CLOUD_DESKTOP
+    private Task<HomeNodeAutoPairing?> HomeNodeAutoPairingAsync() => Task.FromResult<HomeNodeAutoPairing?>(null);
+#endif
 }

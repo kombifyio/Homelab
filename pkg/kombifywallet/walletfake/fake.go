@@ -39,6 +39,7 @@ import (
 	"github.com/kombifyio/homelab/internal/gocommon/walletservice"
 	"github.com/google/uuid"
 
+	"github.com/kombifyio/homelab/internal/safeconv"
 	"github.com/kombifyio/homelab/pkg/config"
 	"github.com/kombifyio/homelab/pkg/kombifywallet"
 )
@@ -487,7 +488,7 @@ func publicKeyOf(jwk walletservice.PublicJWK) (*ecdh.PublicKey, bool) {
 func kek(shared []byte) []byte {
 	prefixed := func(data []byte) []byte {
 		out := make([]byte, 4+len(data))
-		binary.BigEndian.PutUint32(out, uint32(len(data)))
+		binary.BigEndian.PutUint32(out, safeconv.LenUint32(len(data)))
 		copy(out[4:], data)
 		return out
 	}
@@ -513,7 +514,7 @@ func keyWrap(block cipher.Block, plain []byte) []byte {
 			copy(b[:8], a[:])
 			copy(b[8:], r[i*8:i*8+8])
 			block.Encrypt(b[:], b[:])
-			binary.BigEndian.PutUint64(a[:], binary.BigEndian.Uint64(b[:8])^uint64(n*j+i+1))
+			binary.BigEndian.PutUint64(a[:], binary.BigEndian.Uint64(b[:8])^safeconv.IntToUint64(n*j+i+1))
 			copy(r[i*8:], b[8:])
 		}
 	}
@@ -531,7 +532,7 @@ func keyUnwrap(block cipher.Block, wrapped []byte) ([]byte, bool) {
 	var b [16]byte
 	for j := 5; j >= 0; j-- {
 		for i := n - 1; i >= 0; i-- {
-			binary.BigEndian.PutUint64(b[:8], binary.BigEndian.Uint64(a[:])^uint64(n*j+i+1))
+			binary.BigEndian.PutUint64(b[:8], binary.BigEndian.Uint64(a[:])^safeconv.IntToUint64(n*j+i+1))
 			copy(b[8:], r[i*8:i*8+8])
 			block.Decrypt(b[:], b[:])
 			copy(a[:], b[:8])

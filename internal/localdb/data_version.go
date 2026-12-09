@@ -26,7 +26,7 @@ func ensureDataDirCompatible(dataPath string) error {
 		return nil
 	}
 	want := strings.TrimSpace(string(embeddedpostgres.V16))
-	raw, err := os.ReadFile(filepath.Join(dataPath, "PG_VERSION"))
+	raw, err := os.ReadFile(filepath.Join(dataPath, "PG_VERSION")) // #nosec G703 -- fixed PG_VERSION file inside the operator-configured local database directory
 	if err != nil {
 		return fmt.Errorf("local database directory %s is not a recognized PostgreSQL %s data directory (PG_VERSION unreadable: %v); nothing was changed, restore a copy of the state directory or move this one aside", dataPath, want, err)
 	}

@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"time"
 
+	"github.com/kombifyio/homelab/internal/safeconv"
 	"github.com/kombifyio/homelab/internal/stackkitrelease"
 	"github.com/kombifyio/homelab/pkg/api/agentpb"
 	"github.com/kombifyio/homelab/pkg/controlplane"
@@ -85,9 +86,9 @@ func applicationStackCommand(req StackKitLifecycleRequest, release stackkitrelea
 	c.ApplicationContainerId = req.Application.ContainerID
 	c.OwnApplicationName = req.Application.OwnApplicationName
 	if req.Operation == StackKitLifecycleApplicationStackPlan || req.Operation == StackKitLifecycleApplicationStack {
-		c.StackItHttpPort = int32(req.Application.HTTPPort)
+		c.StackItHttpPort = safeconv.IntToInt32(req.Application.HTTPPort)
 		c.StackItNoOutbound = req.Application.NoOutbound
-		c.StackItMemoryMib = int32(req.Application.MemoryMiB)
+		c.StackItMemoryMib = safeconv.IntToInt32(req.Application.MemoryMiB)
 		c.StackItCpus = req.Application.CPUs
 		c.StackItAdoptComposeProject = req.Application.AdoptComposeProject
 		c.StackItHttpService = req.Application.HTTPService

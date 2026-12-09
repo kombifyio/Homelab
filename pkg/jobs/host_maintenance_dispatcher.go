@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/kombifyio/homelab/internal/safeconv"
 	"github.com/kombifyio/homelab/internal/stackkitrelease"
 	"github.com/kombifyio/homelab/pkg/agentcontrol"
 	agentpb "github.com/kombifyio/homelab/pkg/api/agentpb"
@@ -187,7 +188,7 @@ func (d *HostMaintenanceDispatcher) run(ctx context.Context, target servermainte
 		command := &agentpb.StackKitCommand{
 			CommandId:      commandID,
 			Operation:      operation,
-			TimeoutSeconds: int32(timeout / time.Second),
+			TimeoutSeconds: safeconv.Int64ToInt32(int64(timeout / time.Second)),
 			Release:        grpcserver.StackKitReleasePinFor(*release),
 			OwnerApproved:  operation != agentpb.StackKitOperation_STACKKIT_OPERATION_HOST_UPDATE_PLAN,
 			HostPlanDigest: planDigest,

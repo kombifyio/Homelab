@@ -59,7 +59,8 @@ func guardReleaseDir() string {
 	if dir == "" {
 		return ""
 	}
-	if info, err := os.Stat(filepath.Join(dir, guardReleaseManifestFile)); err != nil || !info.Mode().IsRegular() {
+	info, err := os.Stat(filepath.Join(dir, guardReleaseManifestFile)) // #nosec G703 -- dir is the operator-set HOMELAB_GUARD_RELEASE_DIR and the file name is the constant release-manifest.json
+	if err != nil || !info.Mode().IsRegular() {
 		return ""
 	}
 	return dir
@@ -83,7 +84,7 @@ func signedGuardReleaseVersion(dir string) string {
 }
 
 func readBoundedFile(path string, limit int64) ([]byte, error) {
-	file, err := os.Open(path) // #nosec G304 -- a fixed name below the operator-configured release directory.
+	file, err := os.Open(path) // #nosec G304 G703 -- every caller passes either a fixed file name below an operator-set environment directory (HOMELAB_GUARD_RELEASE_DIR, the release refresh directory) or a file path taken directly from an operator-set environment variable (the artifact-index path and digest-file variables in workers_artifact_admission.go); the only request-derived element is the platform in <guard>-<os>-<arch>.sigstore.json, and agentReleaseEvidence admits only os==linux and an arch normalizeAgentBinaryArch maps to amd64, arm64 or arm
 	if err != nil {
 		return nil, err
 	}

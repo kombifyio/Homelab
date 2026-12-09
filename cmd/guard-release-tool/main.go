@@ -81,7 +81,7 @@ func run(command, arg string, extra ...string) (string, error) {
 	case "tree-digest":
 		return guardrelease.TreeDigest(arg)
 	case "archive-digest":
-		file, err := os.Open(arg) // #nosec G304 -- an operator-supplied build path.
+		file, err := os.Open(arg) // #nosec G304 G703 -- arg is the CLI argument of the archive-digest command run by the release tool; no request input
 		if err != nil {
 			return "", err
 		}
@@ -134,7 +134,7 @@ func run(command, arg string, extra ...string) (string, error) {
 // signed issuance time. Current policy is separately checked by verifyRelease;
 // this clock never grants an old/revoked artifact admission.
 func verifySeedManifest(dir string) error {
-	raw, err := os.ReadFile(filepath.Join(dir, "release-manifest-seed.json"))
+	raw, err := os.ReadFile(filepath.Join(dir, "release-manifest-seed.json")) // #nosec G703 -- fixed file name below the operator-supplied release directory (CLI argument of the CI release tool)
 	if err != nil {
 		return err
 	}
@@ -142,7 +142,7 @@ func verifySeedManifest(dir string) error {
 	if err != nil {
 		return err
 	}
-	bundle, err := os.ReadFile(filepath.Join(dir, "release-manifest-seed.sigstore.json"))
+	bundle, err := os.ReadFile(filepath.Join(dir, "release-manifest-seed.sigstore.json")) // #nosec G703 -- fixed file name below the operator-supplied release directory (CLI argument of the CI release tool)
 	if err != nil {
 		return err
 	}
@@ -164,7 +164,7 @@ func verifySeedManifest(dir string) error {
 // verification. Outer archive digests are transport identities absent from the
 // signed manifest, so derive them from the exact verified files.
 func releaseArtifactIndex(dir string) (string, error) {
-	raw, err := os.ReadFile(filepath.Join(dir, "release-manifest.json"))
+	raw, err := os.ReadFile(filepath.Join(dir, "release-manifest.json")) // #nosec G703 -- fixed file name below the operator-supplied release directory (CLI argument of the CI release tool)
 	if err != nil {
 		return "", err
 	}
@@ -198,7 +198,7 @@ func releaseArtifactIndex(dir string) (string, error) {
 		index.Artifacts = append(index.Artifacts, entry{Kind: "guard_binary", OS: "linux", Arch: arch,
 			SHA256: binary.SHA256, Size: binary.Size, Filename: "homelab-linux-" + arch})
 		name := "stackkit-runtime-linux-" + arch + ".tar.gz"
-		file, err := os.Open(filepath.Join(dir, name))
+		file, err := os.Open(filepath.Join(dir, name)) // #nosec G703 -- fixed file name below the operator-supplied release directory (CLI argument of the CI release tool)
 		if err != nil {
 			return "", err
 		}
@@ -308,7 +308,7 @@ func verifyRelease(dir, expectedSource string, requireRuntime, refreshPublished,
 	if err != nil {
 		return err
 	}
-	read := func(name string) ([]byte, error) { return os.ReadFile(filepath.Join(dir, name)) } // #nosec G304 -- below the build directory.
+	read := func(name string) ([]byte, error) { return os.ReadFile(filepath.Join(dir, name)) } // #nosec G304 G703 -- dir is the CLI release directory; names are fixed literals or homelab-<os>-<arch> from the release manifest, read only after the manifest signature was verified
 	raw, err := read("release-manifest.json")
 	if err != nil {
 		return err
@@ -378,7 +378,7 @@ func verifyRelease(dir, expectedSource string, requireRuntime, refreshPublished,
 	present := 0
 	for _, arch := range []string{"amd64", "arm64"} {
 		name := fmt.Sprintf("stackkit-runtime-linux-%s.tar.gz", arch)
-		file, err := os.Open(filepath.Join(dir, name)) // #nosec G304 -- fixed asset below the build directory.
+		file, err := os.Open(filepath.Join(dir, name)) // #nosec G304 G703 -- name is the fixed stackkit-runtime-linux-<amd64|arm64>.tar.gz below the CLI release directory
 		if errors.Is(err, os.ErrNotExist) && !requireRuntime {
 			continue
 		}
@@ -419,13 +419,13 @@ func verifyBuildProvenance(dir string, manifest *guardrelease.Manifest, raw, sig
 	if expectedSource != "" && build.SourceSHA != expectedSource {
 		return "", errors.New("signed build source differs from the expected release")
 	}
-	seedRaw, err := os.ReadFile(filepath.Join(dir, "release-manifest-seed.json"))
+	seedRaw, err := os.ReadFile(filepath.Join(dir, "release-manifest-seed.json")) // #nosec G703 -- fixed file name below the operator-supplied release directory (CLI argument of the CI release tool)
 	if errors.Is(err, os.ErrNotExist) {
 		seedRaw = raw
 	} else if err != nil {
 		return "", err
 	} else {
-		signature, err = os.ReadFile(filepath.Join(dir, "release-manifest-seed.sigstore.json"))
+		signature, err = os.ReadFile(filepath.Join(dir, "release-manifest-seed.sigstore.json")) // #nosec G703 -- fixed file name below the operator-supplied release directory (CLI argument of the CI release tool)
 		if err != nil {
 			return "", err
 		}

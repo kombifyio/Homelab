@@ -48,13 +48,13 @@ func (r *IONOSSharedPoolHTTPRuntime) Execute(ctx context.Context, command IONOSS
 	if err != nil {
 		return IONOSSharedPoolObservation{}, err
 	}
-	request, err := http.NewRequestWithContext(ctx, http.MethodPost, r.endpoint, bytes.NewReader(payload))
+	request, err := http.NewRequestWithContext(ctx, http.MethodPost, r.endpoint, bytes.NewReader(payload)) // #nosec G704 -- endpoint is the configured worker origin validated in NewIONOSSharedPoolHTTPRuntime (https only, fixed agent path); redirects are refused
 	if err != nil {
 		return IONOSSharedPoolObservation{}, err
 	}
 	request.Header.Set("Content-Type", "application/json")
 	request.Header.Set("Accept", "application/json")
-	response, err := r.client.Do(request)
+	response, err := r.client.Do(request) // #nosec G704 -- endpoint is the configured worker origin validated in NewIONOSSharedPoolHTTPRuntime (https only, fixed agent path); redirects are refused
 	if err != nil {
 		return IONOSSharedPoolObservation{}, ionosPoolRefuse("agent_transport_failed", "reconcile the exact generation before retrying; retain its capacity")
 	}

@@ -7,7 +7,10 @@ import { getContext, setContext } from "svelte";
 import type { Readable } from "svelte/store";
 import type { Worker } from "#lib/api/workers.js";
 import type { FeatureFlag, FeaturesErrorKind } from "#lib/stores/features.js";
-import type { SelfDisclosureExperience } from "#lib/api/operatorProfile.js";
+import type {
+  SelfDisclosureExperience,
+  SelfDisclosureSetupAutonomy,
+} from "#lib/api/operatorProfile.js";
 import type { WizardDeploymentLane } from "#lib/wizard/types.js";
 import type { SignedInOwnerAccount } from "#lib/wizard/session-owner.js";
 import type { HomelabAccessFacts } from "./use-case-access";
@@ -30,7 +33,10 @@ export interface CreationContext {
     isEnabled(flag: string): boolean;
   };
   experience: {
+    /** The guidance axis, in the five steps the use-case setup reads. */
     readonly level: SelfDisclosureExperience | null;
+    /** The person's proposed setup depth for a new homelab. */
+    readonly setupAutonomy: SelfDisclosureSetupAutonomy | null;
     load(): Promise<unknown>;
   };
   appearance: Readable<"light" | "dark">;

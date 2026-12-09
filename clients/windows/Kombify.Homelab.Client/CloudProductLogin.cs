@@ -348,7 +348,19 @@ internal sealed partial class ClientWindow
             ? email.GetString() : null;
     }
 
-    private async Task<ConnectProductIdentity> CurrentConnectIdentityAsync(CancellationToken token)
+    private async Task<ConnectProductIdentity> CurrentConnectIdentityAsync(CancellationToken token) =>
+        (await VerifiedProductSessionAsync(token)).Identity;
+
+    /// <summary>The window's product session, checked strictly, and the session as a request's Cookie header.</summary>
+    private sealed record VerifiedProductSession(ConnectProductIdentity Identity, string CookieHeader);
+
+    /// <summary>
+    /// The product session cookie pair of the WebView, checked strictly (this origin, Secure, HttpOnly, Lax,
+    /// unexpired, exactly once each), its identity confirmed by <c>/api/v2/whoami</c> and the identity marker of
+    /// the imported login, and unchanged after the check. Throws <see cref="ConnectAccountException"/> otherwise.
+    /// Runs on the UI thread (WebView2).
+    /// </summary>
+    private async Task<VerifiedProductSession> VerifiedProductSessionAsync(CancellationToken token)
     {
         if (IsDisposed || _webView.CoreWebView2 is null)
             throw new ConnectAccountException();
@@ -365,9 +377,9 @@ internal sealed partial class ClientWindow
         if (cookies.Count != 2 || cookies.Values.Any(string.IsNullOrEmpty))
             throw new ConnectAccountException();
 
+        var cookieHeader = string.Join("; ", cookies.Select(c => c.Key + "=" + c.Value));
         using var request = new HttpRequestMessage(HttpMethod.Get, new Uri(ProductOrigin, "/api/v2/whoami"));
-        request.Headers.TryAddWithoutValidation("Cookie", string.Join("; ",
-            cookies.Select(c => c.Key + "=" + c.Value)));
+        request.Headers.TryAddWithoutValidation("Cookie", cookieHeader);
         using var response = await _cloudProductHttpClient.SendAsync(request, token);
         if (!response.IsSuccessStatusCode) throw new ConnectAccountException();
         using var document = JsonDocument.Parse(await response.Content.ReadAsStringAsync(token));
@@ -387,7 +399,7 @@ internal sealed partial class ClientWindow
             || c.SameSite != CoreWebView2CookieSameSiteKind.Lax || c.Expires <= DateTime.Now
             || !cookies.TryGetValue(c.Name, out var value) || c.Value != value))
             throw new ConnectAccountException();
-        return new ConnectProductIdentity(subject, tenant);
+        return new VerifiedProductSession(new ConnectProductIdentity(subject, tenant), cookieHeader);
     }
 }
 #endif

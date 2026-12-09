@@ -122,7 +122,7 @@ func releaseFileIdentity() string {
 		path := strings.TrimSpace(os.Getenv(name))
 		part := name + "=" + path
 		if path != "" {
-			if info, err := os.Stat(path); err == nil {
+			if info, err := os.Stat(path); err == nil { // #nosec G703 -- Stat of the operator-set StackKits release environment paths to fingerprint them
 				part += fmt.Sprintf("|%d|%d", info.Size(), info.ModTime().UnixNano())
 			}
 		}

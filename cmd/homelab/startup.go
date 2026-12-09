@@ -32,6 +32,7 @@ import (
 	"github.com/kombifyio/homelab/internal/routes/sessionreauth"
 	stackroutes "github.com/kombifyio/homelab/internal/routes/stacks"
 	"github.com/kombifyio/homelab/internal/routes/tenantguard"
+	"github.com/kombifyio/homelab/internal/routes/trust"
 	"github.com/kombifyio/homelab/internal/systemwallet"
 	"github.com/kombifyio/homelab/pkg/agentcontrol"
 	ksapi "github.com/kombifyio/homelab/pkg/api"
@@ -1014,10 +1015,11 @@ func configureV2Auth(ctx context.Context, cfg *config.Config, log *logger.Logger
 		return
 	}
 	nativeLogin, nativeAttempts := newNativeLoginHandlers(boot, config.PublicOriginFromEnv())
-	var deviceSignInHandler http.Handler
+	var deviceSignInHandler, homeNodePairingHandler http.Handler
 	if provider, providerErr := sharedRegistry.Get(defaultProviderID); providerErr == nil {
 		deviceSignInHandler = newDeviceSignInHandler(boot, provider, tenantResolver, userUpsert,
 			config.PublicOriginFromEnv(), cfg.IsProduction())
+		homeNodePairingHandler = newHomeNodePairingHandler(boot, provider, config.PublicOriginFromEnv())
 	}
 	var refuseSilent func(*http.Request, string) (string, bool)
 	if nativeAttempts != nil {
@@ -1039,11 +1041,12 @@ func configureV2Auth(ctx context.Context, cfg *config.Config, log *logger.Logger
 			)),
 			config.CanonicalAuthCallbackPath, cfg.IsProduction(), refuseSilent,
 		),
-		Logout:        boot.browserSessions.WrapLogin(authFlow.LogoutHandler()),
-		NativeStart:   nativeLogin.NativeStart,
-		NativeHandoff: nativeLogin.NativeHandoff,
-		NativeRedeem:  nativeLogin.NativeRedeem,
-		DeviceSignIn:  deviceSignInHandler,
+		Logout:          boot.browserSessions.WrapLogin(authFlow.LogoutHandler()),
+		NativeStart:     nativeLogin.NativeStart,
+		NativeHandoff:   nativeLogin.NativeHandoff,
+		NativeRedeem:    nativeLogin.NativeRedeem,
+		DeviceSignIn:    deviceSignInHandler,
+		HomeNodePairing: homeNodePairingHandler,
 	}))
 	log.Info("v2_auth_enabled", "providers", registry.Len(), "source", source, "default_provider", defaultProviderID, "default_tenant", boot.defaultTenant)
 }
@@ -2011,6 +2014,11 @@ func bindCSRF(router *httpx.Router, cfg *config.Config) {
 		localDeviceSessionPath,
 		localDeviceChallengePath,
 		localDeviceProofPath,
+		// The one-click Home Node pairing carries the session cookies, but a
+		// cross-site page cannot forge it: it refuses a foreign Origin and needs
+		// a JSON body and a DPoP header, which no cross-origin request sends
+		// without a preflight this server's CORS policy refuses.
+		trust.HomeNodePairingPath,
 		"/live",
 		"/ready",
 		"/startup",

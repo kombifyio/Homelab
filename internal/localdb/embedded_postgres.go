@@ -82,7 +82,7 @@ func StartEmbeddedPostgresWithAdoption(dataDir, adoptIdentity string) (*Embedded
 			return nil, fmt.Errorf("resolve bundled PostgreSQL directory: %w", err)
 		}
 		archive := filepath.Join(cacheDir, fmt.Sprintf("embedded-postgres-binaries-windows-amd64-%s.txz", embeddedpostgres.V16))
-		info, err := os.Stat(archive)
+		info, err := os.Stat(archive) // #nosec G703 -- archive is a fixed file name inside the operator-set embedded-PostgreSQL bundle directory (EnvEmbeddedPostgresBundleDir)
 		if err != nil || !info.Mode().IsRegular() || info.Size() == 0 {
 			return nil, fmt.Errorf("required PostgreSQL bundle is missing or invalid at %s; repair the Windows installation", archive)
 		}

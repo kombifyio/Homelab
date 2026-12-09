@@ -6,6 +6,7 @@ import (
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 
+	"github.com/kombifyio/homelab/internal/safeconv"
 	"github.com/kombifyio/homelab/pkg/api/agentpb"
 	"github.com/kombifyio/homelab/pkg/usernotice"
 )
@@ -47,7 +48,7 @@ func (s *Server) ReportUserNotification(ctx context.Context, req *agentpb.UserNo
 	if !result.Accepted {
 		return refusedUserNotification(result), nil
 	}
-	return &agentpb.UserNotificationAck{Accepted: true, Status: "accepted", Recipients: int32(result.Recipients)}, nil //nolint:gosec // bounded by household size
+	return &agentpb.UserNotificationAck{Accepted: true, Status: "accepted", Recipients: safeconv.IntToInt32(result.Recipients)}, nil
 }
 
 func refusedUserNotification(result usernotice.Result) *agentpb.UserNotificationAck {

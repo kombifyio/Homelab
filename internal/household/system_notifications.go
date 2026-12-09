@@ -61,14 +61,14 @@ func NewActivationDelivery(origin, privateKey string) (ActivationDelivery, error
 				clear(body)
 				return ActivationOutcome{}, errors.New("household notification signing failed")
 			}
-			req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(body))
+			req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(body)) // #nosec G704 -- endpoint is the fixed notifications origin validated in NewActivationDelivery (https only, no userinfo/query/fragment); redirects are refused
 			if err != nil {
 				clear(body)
 				return ActivationOutcome{}, errors.New("household notification request failed")
 			}
 			req.Header.Set(servicecall.HeaderServiceAuth, token)
 			req.Header.Set("Content-Type", "application/json")
-			response, err := client.Do(req)
+			response, err := client.Do(req) // #nosec G704 -- endpoint is the fixed notifications origin validated in NewActivationDelivery (https only, no userinfo/query/fragment); redirects are refused
 			clear(body)
 			if err != nil {
 				log.Printf("household activation dispatch link=%s target=%s channel=%s result=unreachable", digest[:12], target.key, channel)

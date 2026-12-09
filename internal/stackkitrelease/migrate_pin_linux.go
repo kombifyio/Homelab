@@ -80,7 +80,7 @@ func installedPublicFile(root *os.Root, name string) (os.FileInfo, error) {
 		return nil, err
 	}
 	stat, ok := info.Sys().(*syscall.Stat_t)
-	if !info.Mode().IsRegular() || !ok || stat.Uid != uint32(os.Geteuid()) || stat.Nlink != 1 || info.Mode().Perm()&0o022 != 0 {
+	if !info.Mode().IsRegular() || !ok || int64(stat.Uid) != int64(os.Geteuid()) || stat.Nlink != 1 || info.Mode().Perm()&0o022 != 0 {
 		return nil, fmt.Errorf("installed StackKits file %s must be a protected regular file owned by the executor user", name)
 	}
 	return info, nil

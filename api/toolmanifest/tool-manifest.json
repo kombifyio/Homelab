@@ -10944,6 +10944,46 @@
                     "maturity": {
                       "type": "string"
                     },
+                    "productMcpTargets": {
+                      "description": "Declared, non-secret product MCP reach targets for the relay hook (identity/endpoint/transport/dimension + readiness). AuthKind names custody/auth kind only; no credential or pairing token is carried.",
+                      "items": {
+                        "properties": {
+                          "authKind": {
+                            "description": "Declared custody/auth kind name only; never a secret value.",
+                            "type": "string"
+                          },
+                          "dimension": {
+                            "description": "Supply Dock / reach dimension rebuilt from declared catalog facts.",
+                            "type": "string"
+                          },
+                          "endpoint": {
+                            "type": "string"
+                          },
+                          "id": {
+                            "type": "string"
+                          },
+                          "owner": {
+                            "type": "string"
+                          },
+                          "ready": {
+                            "description": "True only when the Guard relay serving the server is live.",
+                            "type": "boolean"
+                          },
+                          "transport": {
+                            "type": "string"
+                          }
+                        },
+                        "required": [
+                          "id",
+                          "endpoint",
+                          "transport",
+                          "dimension",
+                          "ready"
+                        ],
+                        "type": "object"
+                      },
+                      "type": "array"
+                    },
                     "ready": {
                       "type": "boolean"
                     },
@@ -28231,6 +28271,8 @@
             "additionalProperties": false,
             "properties": {
               "experience": {
+                "deprecated": true,
+                "description": "Legacy answer translated to tech_affinity; it is never stored.",
                 "enum": [
                   "hands-off",
                   "guided",
@@ -28303,6 +28345,25 @@
                   "rented",
                   "both",
                   "unsure"
+                ],
+                "type": "string"
+              },
+              "setup_autonomy": {
+                "description": "Setup depth proposed for the operator's future new stacks (manual is clean, assisted is identity, tailored is tailored). Existing stacks keep their persisted setup depth.",
+                "enum": [
+                  "manual",
+                  "assisted",
+                  "tailored"
+                ],
+                "type": "string"
+              },
+              "tech_affinity": {
+                "description": "How much technical guidance the operator wants; changes only guidance density.",
+                "enum": [
+                  "starter",
+                  "everyday",
+                  "builder",
+                  "expert"
                 ],
                 "type": "string"
               }

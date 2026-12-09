@@ -18,6 +18,11 @@ rename-or-integrate.
 - `/api/v2/health` reports the wired DB backend status.
 - `/api/v2/whoami` is available when a session manager is attached.
 - `/api/v2/auth/*` is available when auth providers are configured.
+- `POST /api/v2/home-node/pairing` (hosted Homelab with device sign-in only)
+  mints the ten-minute, single-use pairing token of the Windows client's Home
+  Node from the product session cookie pair plus the device key's DPoP proof,
+  which the server forwards to the Gateway as the device sign-in does
+  (decisions in `internal/routes/trust/home_node_pairing.go`).
 - The frontend-facing local auth compatibility surface is also served
   via `/api/v1/auth/methods`, `/api/v1/auth/login`, `/api/v1/auth/logout`,
   and the breakglass endpoints when those handlers are attached.

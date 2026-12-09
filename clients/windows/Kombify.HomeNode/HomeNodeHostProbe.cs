@@ -42,7 +42,7 @@ public sealed class WslHomeNodeHostProbe : IHomeNodeHostProbe
         };
     }
 
-    private static IReadOnlyList<string> ParseDistributions(HomeNodeProcessResult result)
+    internal static IReadOnlyList<string> ParseDistributions(HomeNodeProcessResult result)
     {
         if (!result.Succeeded)
         {

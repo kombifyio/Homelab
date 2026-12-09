@@ -10,6 +10,7 @@
   import { authStore } from "#lib/stores/auth.svelte.js";
   import SessionRenewalPanel from "#lib/components/SessionRenewalPanel.svelte";
   import { features, loadFeatures } from "#lib/stores/features.js";
+  import { operatorExperience } from "#lib/stores/operatorExperience.svelte.js";
   import { getHomelab } from "#lib/api/homelab.js";
   import { storedBlockedWizardConfig } from "#lib/wizard/stored-decisions.js";
   import { WizardInputError } from "#lib/wizard/wizardRunRequest.js";
@@ -75,10 +76,16 @@
     walletDenialOf,
   } from "#lib/kombify-wallet/denials.svelte.js";
   import {
+    canonicalSelfDisclosure,
+    getOperatorSelfDisclosure,
     putOperatorSelfDisclosure,
+    selfDisclosureExpectation,
     type OperatorSelfDisclosure,
   } from "#lib/api/operatorProfile.js";
-  import { selfDisclosureWizardConfig } from "#lib/wizard/self-disclosure-handoff.js";
+  import {
+    mergeSelfDisclosureHandoff,
+    selfDisclosureWizardConfig,
+  } from "#lib/wizard/self-disclosure-handoff.js";
   import SelfDisclosureReview from "./SelfDisclosureReview.svelte";
 
   interface Props {
@@ -408,14 +415,28 @@
   function useHandedOverSelfDisclosure(notes: string) {
     if (selfDisclosureState !== "review" || !handedOver) return;
     selfDisclosureState = "applying";
-    const typedNotes = notes.trim();
-    void putOperatorSelfDisclosure(
-      typedNotes ? { ...handedOver, notes: typedNotes } : handedOver,
-      "link",
-    ).then(
-      () => settleSelfDisclosure("applied"),
-      () => settleSelfDisclosure("failed"),
-    );
+    const answers = handedOver;
+    // The link fills only questions Homelab has no answer for, against the
+    // exact stored value: a local answer or a concurrent edit always wins.
+    void getOperatorSelfDisclosure()
+      .then((record) =>
+        putOperatorSelfDisclosure(
+          mergeSelfDisclosureHandoff(
+            canonicalSelfDisclosure(record.disclosure),
+            answers,
+            notes,
+          ),
+          "link",
+          selfDisclosureExpectation(record),
+        ),
+      )
+      .then(
+        (saved) => {
+          operatorExperience.applySaved(saved.disclosure);
+          settleSelfDisclosure("applied");
+        },
+        () => settleSelfDisclosure("failed"),
+      );
   }
 
   function discardHandedOverSelfDisclosure() {

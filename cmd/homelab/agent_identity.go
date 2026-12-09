@@ -204,7 +204,7 @@ func resumeBootstrapEnrollment(ctx context.Context, manager *hostidentity.Manage
 	}
 	record := manager.Record()
 	located := hostidentity.LocateEnrollment(enrollmentFile, manager.Dir())
-	if _, statErr := os.Stat(located); statErr == nil && record.State == hostidentity.StateBound {
+	if _, statErr := os.Stat(located); statErr == nil && record.State == hostidentity.StateBound { // #nosec G703 -- Stat of the enrollment file located under the agent's own configured enrollment/state directory
 		// Bound already: only the leftover capability needs to go.
 		_ = manager.RemoveBootstrap()
 		return

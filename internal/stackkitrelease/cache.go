@@ -684,7 +684,7 @@ func digestRegularFile(path string, limit int64) (fileDigest, error) {
 }
 
 func openRegularFile(path string, limit int64) (*os.File, os.FileInfo, error) {
-	info, err := os.Lstat(path)
+	info, err := os.Lstat(path) // #nosec G703 -- openRegularFile is the hardened opener (Lstat: bounded regular non-symlink file) and callers pass operator-configured release bundle, cache and archive paths, or installDir joined with a release-index name that validateBlob restricts to a bare file name
 	if err != nil {
 		return nil, nil, err
 	}
@@ -692,7 +692,7 @@ func openRegularFile(path string, limit int64) (*os.File, os.FileInfo, error) {
 		info.Size() <= 0 || info.Size() > limit {
 		return nil, nil, fmt.Errorf("%s must be a bounded regular non-symlink file", filepath.Base(path))
 	}
-	file, err := os.Open(path)
+	file, err := os.Open(path) // #nosec G703 -- openRegularFile is the hardened opener (Lstat: bounded regular non-symlink file) and callers pass operator-configured release bundle, cache and archive paths, or installDir joined with a release-index name that validateBlob restricts to a bare file name
 	if err != nil {
 		return nil, nil, err
 	}

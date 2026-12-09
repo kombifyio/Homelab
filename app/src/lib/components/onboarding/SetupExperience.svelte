@@ -1,30 +1,34 @@
 <script lang="ts">
   /**
-   * How hands-on the person wants to be: the five levels the self-description
-   * and the account profile already know, one choice, in the radio list of the
-   * Users step. It sets how many questions a use case asks and whether its
-   * explanations start open; it never limits what can be done.
+   * The person's two-axis profile in the first-visit setup: how much guidance
+   * Homelab shows (tech affinity) and how much a new homelab sets up for them
+   * (setup autonomy). Neither limits what can be done; an existing homelab
+   * keeps the setup depth it was created with. "Later" stores nothing.
    */
-  import type { SelfDisclosureExperience } from "#lib/api/operatorProfile.js";
+  import type {
+    SelfDisclosureSetupAutonomy,
+    SelfDisclosureTechAffinity,
+  } from "#lib/api/operatorProfile.js";
   import { tr } from "#lib/i18n.svelte.js";
+  import SelfDisclosureAxes from "./SelfDisclosureAxes.svelte";
   import "../wizard/substep-rail.css";
 
   interface Props {
     /** The place of this page in the setup, for the sub-step markers. */
     position: number;
-    value: SelfDisclosureExperience;
-    onChange: (value: SelfDisclosureExperience) => void;
+    techAffinity: SelfDisclosureTechAffinity | null;
+    setupAutonomy: SelfDisclosureSetupAutonomy | null;
+    onTechAffinityChange: (value: SelfDisclosureTechAffinity) => void;
+    onSetupAutonomyChange: (value: SelfDisclosureSetupAutonomy) => void;
   }
 
-  let { position, value, onChange }: Props = $props();
-
-  const levels: readonly SelfDisclosureExperience[] = [
-    "hands-off",
-    "guided",
-    "curious",
-    "techie",
-    "expert",
-  ];
+  let {
+    position,
+    techAffinity,
+    setupAutonomy,
+    onTechAffinityChange,
+    onSetupAutonomyChange,
+  }: Props = $props();
 </script>
 
 <div
@@ -38,30 +42,14 @@
     <p class="intro">{tr("setup.experience.intro")}</p>
   </header>
 
-  <div class="levels-block" data-substep>
-    <fieldset class="levels" role="radiogroup">
-      <legend class="sr-only">{tr("setup.experience.heading")}</legend>
-      {#each levels as level (level)}
-        <label
-          class:selected={value === level}
-          data-testid={`setup-experience-${level}`}
-        >
-          <input
-            class="sr-only"
-            type="radio"
-            name="setup-experience"
-            value={level}
-            checked={value === level}
-            onchange={() => onChange(level)}
-          />
-          <span class="level-dot" aria-hidden="true"><span></span></span>
-          <span
-            ><strong>{tr(`wizard.selfDisclosure.experience.${level}`)}</strong
-            ><small>{tr(`setup.experience.hint.${level}`)}</small></span
-          >
-        </label>
-      {/each}
-    </fieldset>
+  <div data-substep>
+    <SelfDisclosureAxes
+      name="setup-profile"
+      {techAffinity}
+      {setupAutonomy}
+      {onTechAffinityChange}
+      {onSetupAutonomyChange}
+    />
     <p class="note">{tr("setup.experience.note")}</p>
   </div>
 </div>
@@ -95,73 +83,6 @@
     color: var(--muted-foreground);
     font-size: 14px;
     line-height: 1.75;
-  }
-  .levels {
-    display: grid;
-    gap: 0;
-    padding: 0;
-    margin: 0;
-    overflow: hidden;
-    border: 1px solid var(--border);
-    border-radius: 14px;
-    background: var(--card);
-  }
-  .levels label {
-    position: relative;
-    display: grid;
-    grid-template-columns: 18px minmax(0, 1fr);
-    gap: 12px;
-    align-items: center;
-    min-height: 70px;
-    padding: 13px 18px;
-    border-bottom: 1px solid var(--border);
-    cursor: pointer;
-    transition: background 150ms ease;
-  }
-  .levels label:last-child {
-    border-bottom: 0;
-  }
-  .levels label:hover {
-    background: color-mix(in oklch, var(--primary) 3%, var(--card));
-  }
-  .levels label:focus-within {
-    z-index: 1;
-    outline: 2px solid var(--ring);
-    outline-offset: -3px;
-  }
-  .levels label.selected {
-    background: color-mix(in oklch, var(--primary) 6%, var(--card));
-  }
-  .level-dot {
-    width: 17px;
-    height: 17px;
-    padding: 4px;
-    border: 1.5px solid var(--border);
-    border-radius: 999px;
-  }
-  .selected .level-dot {
-    border-color: var(--primary);
-  }
-  .selected .level-dot span {
-    display: block;
-    width: 100%;
-    height: 100%;
-    border-radius: inherit;
-    background: var(--primary);
-  }
-  .levels strong,
-  .levels small {
-    display: block;
-  }
-  .levels strong {
-    font-size: 13px;
-    font-weight: 620;
-  }
-  .levels small {
-    margin-top: 3px;
-    color: var(--muted-foreground);
-    font-size: 11px;
-    line-height: 1.45;
   }
   .note {
     margin-top: 12px;

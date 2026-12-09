@@ -100,7 +100,7 @@ func localOTLPTLS() *tls.Config {
 	config := &tls.Config{MinVersion: tls.VersionTLS12}
 	for _, prefix := range []string{"OTEL_EXPORTER_OTLP_", "OTEL_EXPORTER_OTLP_TRACES_"} {
 		if file := strings.TrimSpace(os.Getenv(prefix + "CERTIFICATE")); file != "" {
-			if pem, err := os.ReadFile(file); err == nil {
+			if pem, err := os.ReadFile(file); err == nil { // #nosec G703 -- path is the standard OTEL_EXPORTER_OTLP_*CERTIFICATE variable of the local collector TLS config
 				pool := x509.NewCertPool()
 				if pool.AppendCertsFromPEM(pem) {
 					config.RootCAs = pool

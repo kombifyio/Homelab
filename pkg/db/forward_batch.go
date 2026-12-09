@@ -20,6 +20,8 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5/pgconn"
+
+	"github.com/kombifyio/homelab/internal/safeconv"
 )
 
 // ForwardMigrationArtifact identifies an embedded migration, never caller SQL.
@@ -482,7 +484,7 @@ func forwardBackoff(attempt int) time.Duration {
 func forwardJitter(limit time.Duration) time.Duration {
 	var b [8]byte
 	_, _ = cryptorand.Read(b[:])
-	return time.Duration(binary.BigEndian.Uint64(b[:]) % uint64(limit))
+	return time.Duration(safeconv.Uint64ToInt64(binary.BigEndian.Uint64(b[:]) % safeconv.Int64ToUint64(int64(limit))))
 }
 
 func setForwardLockTimeout(ctx context.Context, tx *sql.Tx, timeout time.Duration) error {
@@ -564,6 +566,20 @@ func applyForwardBatchAttempt(ctx context.Context, conn *sql.Conn, batch []Forwa
 		}
 	}
 	if forwardPreLock {
+		// Acquire migration 222's cutover advisory lock before table prelocks
+		// so hosted delivery matches Release 1a writers' lock order (advisory
+		// lock -> table lock) and draining Release 1a pods never hit 40P01.
+		for _, artifact := range batch[prefix:end] {
+			if artifact.Version == "222_operator_self_disclosure_v2_cutover.sql" {
+				if err := setForwardLockTimeout(ctx, tx, forwardDrainTimeout); err != nil {
+					return "", err
+				}
+				if _, err := tx.ExecContext(ctx, "SELECT pg_advisory_xact_lock(684022179318218)"); err != nil {
+					return "", fmt.Errorf("forward advisory lock %s: %w", artifact.Version, err)
+				}
+				break
+			}
+		}
 		tables, referenceOnly, err := forwardLockSet(ctx, tx, bodies[prefix:end])
 		if err != nil {
 			return "", err

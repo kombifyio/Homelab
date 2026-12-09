@@ -432,6 +432,9 @@ func stackControlPlaneStores(boot *v2Boot) stackroutes.ControlPlaneStores {
 		WizardRuns: store,
 		Services:   store,
 		Onboarding: store,
+		// The creating person's setup_autonomy becomes a new stack's
+		// install.bootstrapLevel; existing stacks keep their persisted value.
+		SelfDisclosures: store,
 	}
 }
 

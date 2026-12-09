@@ -22,8 +22,10 @@ import {
   getV2WhoAmI,
   isV2AuthProvidersNotServed,
   isV2WhoAmINoSession,
+  isV2WhoAmIRenewal,
   loginWithLocalSession,
   logoutLocalSession,
+  probeV2WhoAmI,
   verifyPortalToken,
   type AuthMode,
   type V2WhoAmIResponse,
@@ -305,11 +307,10 @@ class AuthStore {
   async probeRenewedSession(): Promise<boolean> {
     if (!browser || !this.initialized) return false;
     try {
-      await getV2WhoAmI();
+      return await this.adoptV2Session(await probeV2WhoAmI());
     } catch {
       return false;
     }
-    return this.syncV2Session();
   }
 
   /**
@@ -413,39 +414,24 @@ class AuthStore {
     for (let attempt = 0; ; attempt++) {
       const check = await this.checkV2Session();
       if (check.kind === "session") {
-        const whoami = check.whoami;
-        const providerGovernsSession =
-          this.deploymentMode === "saas" &&
-          !this.allowLocalLogin &&
-          Boolean(whoami.provider);
-        // A session from a provider this deployment does not host is ended
-        // only when the list is the server's answer. When the list could not
-        // be read, the session stays and the guard is in doubt (the fault is
-        // counted where the read failed).
-        if (
-          providerGovernsSession &&
-          this.hostedProviderIDsLoaded &&
-          !this.hostedProviderIDs.has(whoami.provider ?? "")
-        ) {
-          await logoutLocalSession();
-          this.cloudUser = null;
-          this.v2SessionActive = false;
-          this.v2SessionUnconfirmed = false;
-          return false;
-        }
-        this.cloudUser = v2WhoAmIToCloudUser(whoami);
-        this.v2SessionActive = true;
-        this.v2SessionUnconfirmed =
-          providerGovernsSession && !this.hostedProviderIDsLoaded;
-        if (this.v2SessionUnconfirmed) {
-          this.recheckWhenVisibleAgain();
-        }
-        return true;
+        return this.adoptV2Session(check.whoami);
       }
       if (check.kind === "none") {
         this.cloudUser = null;
         this.v2SessionActive = false;
         this.v2SessionUnconfirmed = false;
+        return false;
+      }
+      if (check.kind === "renewal") {
+        // The renewal still waits for the person (dismissed, blocked or not
+        // finished): keep the session and its data, never ask to sign in, and
+        // start no second renewal.
+        if (confirmed) {
+          this.v2SessionUnconfirmed = false;
+          return true;
+        }
+        this.v2SessionUnconfirmed = true;
+        this.recheckWhenVisibleAgain();
         return false;
       }
       // No definite answer. A session already confirmed stays as it is; a
@@ -464,6 +450,38 @@ class AuthStore {
       }
       await wait(backoffMs);
     }
+  }
+
+  /**
+   * Adopt an answered whoami as the session. A session from a provider this
+   * deployment does not host is ended only when the list is the server's
+   * answer. When the list could not be read, the session stays and the guard
+   * is in doubt (the fault is counted where the read failed).
+   */
+  private async adoptV2Session(whoami: V2WhoAmIResponse): Promise<boolean> {
+    const providerGovernsSession =
+      this.deploymentMode === "saas" &&
+      !this.allowLocalLogin &&
+      Boolean(whoami.provider);
+    if (
+      providerGovernsSession &&
+      this.hostedProviderIDsLoaded &&
+      !this.hostedProviderIDs.has(whoami.provider ?? "")
+    ) {
+      await logoutLocalSession();
+      this.cloudUser = null;
+      this.v2SessionActive = false;
+      this.v2SessionUnconfirmed = false;
+      return false;
+    }
+    this.cloudUser = v2WhoAmIToCloudUser(whoami);
+    this.v2SessionActive = true;
+    this.v2SessionUnconfirmed =
+      providerGovernsSession && !this.hostedProviderIDsLoaded;
+    if (this.v2SessionUnconfirmed) {
+      this.recheckWhenVisibleAgain();
+    }
+    return true;
   }
 
   /**
@@ -505,14 +523,15 @@ class AuthStore {
   private async checkV2Session(): Promise<
     | { kind: "session"; whoami: V2WhoAmIResponse }
     | { kind: "none" }
+    | { kind: "renewal"; cause: unknown }
     | { kind: "fault"; cause: unknown }
   > {
     try {
       return { kind: "session", whoami: await getV2WhoAmI() };
     } catch (err) {
-      return isV2WhoAmINoSession(err)
-        ? { kind: "none" }
-        : { kind: "fault", cause: err };
+      if (isV2WhoAmINoSession(err)) return { kind: "none" };
+      if (isV2WhoAmIRenewal(err)) return { kind: "renewal", cause: err };
+      return { kind: "fault", cause: err };
     }
   }
 
@@ -613,7 +632,11 @@ class AuthStore {
    */
   async completePortalLogin(token: string): Promise<void> {
     const data = await verifyPortalToken(token);
-    const v2SessionConfirmed = await this.syncV2Session();
+    // Completing a login is one exchange: read the freshly issued cookie once
+    // and adopt it. It never renews, which would loop back into the exchange
+    // that issued the cookie.
+    // A fault of the probe is a failed exchange, not a raw API error surface.
+    const v2SessionConfirmed = await this.adoptV2Session(await probeV2WhoAmI()).catch(() => false);
     if (!v2SessionConfirmed || !this.v2SessionActive || !this.cloudUser) {
       throw new Error(tr("ui.auth.portalSignInDidNot"));
     }

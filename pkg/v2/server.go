@@ -44,6 +44,10 @@ type AuthHandlers struct {
 	// (desktop-device-sign-in.v2.md §6.2): the client's DPoP proof in, the
 	// product session out.
 	DeviceSignIn http.Handler
+	// HomeNodePairing mints the pairing token of this device's Windows Home
+	// Node for the signed-in person (platform-cq9chd): the product session and
+	// the device's DPoP proof in, a ten-minute single-use token out.
+	HomeNodePairing http.Handler
 
 	// Local credential surface (V1-shaped routes for frontend parity with
 	// kombify-Simulate). Optional; nil disables the local provider entirely.
@@ -113,6 +117,9 @@ func (s *Server) MergeAuthHandlers(h AuthHandlers) {
 	if h.DeviceSignIn != nil {
 		s.auth.DeviceSignIn = h.DeviceSignIn
 	}
+	if h.HomeNodePairing != nil {
+		s.auth.HomeNodePairing = h.HomeNodePairing
+	}
 	if h.Methods != nil {
 		s.auth.Methods = h.Methods
 	}
@@ -173,6 +180,9 @@ func (s *Server) Routes() http.Handler {
 	}
 	if s.auth.DeviceSignIn != nil {
 		mux.Handle("POST /api/v2/auth/device/sign-in", s.auth.DeviceSignIn)
+	}
+	if s.auth.HomeNodePairing != nil {
+		mux.Handle("POST /api/v2/home-node/pairing", s.auth.HomeNodePairing)
 	}
 	if s.auth.Methods != nil {
 		mux.Handle("GET /api/v1/auth/methods", s.auth.Methods)

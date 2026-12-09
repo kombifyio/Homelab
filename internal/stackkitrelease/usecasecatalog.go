@@ -595,14 +595,14 @@ func ReadUseCaseCatalog(path string) (UseCaseCatalog, error) {
 		return UseCaseCatalog{}, fmt.Errorf("stackkitrelease: %s is required to read the use-case catalog", UseCaseCatalogEnv)
 	}
 	catalogPath := filepath.Clean(path)
-	info, err := os.Lstat(catalogPath) // #nosec G304 -- image configuration selects the immutable catalog.
+	info, err := os.Lstat(catalogPath) // #nosec G304 G703 -- image configuration selects the immutable catalog.
 	if err != nil {
 		return UseCaseCatalog{}, fmt.Errorf("stackkitrelease: inspect pinned StackKits use-case catalog: %w", err)
 	}
 	if !info.Mode().IsRegular() || info.Mode()&os.ModeSymlink != 0 || info.Size() <= 0 || info.Size() > maxUseCaseCatalog {
 		return UseCaseCatalog{}, fmt.Errorf("stackkitrelease: pinned StackKits use-case catalog must be a bounded regular non-symlink file")
 	}
-	file, err := os.Open(catalogPath) // #nosec G304 -- path passed the bounded regular-file check above.
+	file, err := os.Open(catalogPath) // #nosec G304 G703 -- path passed the bounded regular-file check above.
 	if err != nil {
 		return UseCaseCatalog{}, fmt.Errorf("stackkitrelease: open pinned StackKits use-case catalog: %w", err)
 	}

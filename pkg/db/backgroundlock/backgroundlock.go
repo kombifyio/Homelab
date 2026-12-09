@@ -44,6 +44,7 @@ var errNoTick = errors.New("backgroundlock: tick function is required")
 func Key(name string) int64 {
 	hash := fnv.New64a()
 	_, _ = hash.Write([]byte(keyNamespace + name))
+	// #nosec G115 -- the advisory-lock key is the FNV-64a hash reinterpreted as int64 (two's complement); every revision derives the same key, wrap-around is the intent.
 	return int64(hash.Sum64())
 }
 
@@ -186,6 +187,7 @@ func (l *Locker) openSessionLocked(ctx context.Context) (*session, error) {
 	}
 	opened := &session{conn: conn, backend: backend, keys: map[int64]context.CancelFunc{}, stop: make(chan struct{})}
 	l.session = opened
+	// #nosec G118 -- the heartbeat watcher serves the shared session across many ticks, so it must outlive the caller's ctx (which only bounds this open); watched.stop ends it.
 	go l.watch(opened)
 	return opened, nil
 }

@@ -41,7 +41,7 @@ func currentStackKitReleaseBundle() (agentBinaryArtifact, error) {
 	if path == "" {
 		return agentBinaryArtifact{}, fmt.Errorf("%s is not configured", stackKitReleaseBundleEnv)
 	}
-	info, err := os.Stat(path)
+	info, err := os.Stat(path) // #nosec G703 -- path is the operator-set HOMELAB_STACKKIT_RELEASE_BUNDLE environment value; no request input reaches it
 	if err != nil {
 		return agentBinaryArtifact{}, err
 	}

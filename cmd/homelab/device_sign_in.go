@@ -21,6 +21,7 @@ import (
 	"github.com/kombifyio/homelab/internal/gocommon/oidcclient"
 	"github.com/kombifyio/homelab/internal/gocommon/servicecall"
 
+	"github.com/kombifyio/homelab/internal/routes/trust"
 	"github.com/kombifyio/homelab/pkg/auth/sessionpolicy"
 	"github.com/kombifyio/homelab/pkg/controlplane"
 	"github.com/kombifyio/homelab/pkg/logger"
@@ -87,18 +88,8 @@ func newDeviceSignInHandler(boot *v2Boot, provider *oidcclient.Provider, resolve
 		provider.ClientSecret() == "" || resolve == nil {
 		return nil
 	}
-	cfg, err := serviceauth.Apply(servicecall.Config{
-		ServiceName: deviceSignInCaller,
-		Target:      deviceSignInGatewayTarget,
-		TokenTTL:    deviceSignInTokenTTL,
-	})
-	if err != nil || len(cfg.SigningKey) == 0 {
-		logger.Default().Warn("device_sign_in_unavailable", "reason", "no Ed25519 service identity")
-		return nil
-	}
-	call, err := servicecall.NewClient(cfg)
-	if err != nil {
-		logger.Default().Warn("device_sign_in_unavailable", "reason", "service client invalid")
+	call := newDeviceGatewayCall()
+	if call == nil {
 		return nil
 	}
 	noRedirect := func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
@@ -299,46 +290,77 @@ func (a deviceAssertion) subject() string {
 	return strings.TrimSpace(claims.Sub)
 }
 
-// forward sends the client's proof to the Gateway as this program's server
-// (v2 §6.2 steps 1 to 4). A Gateway refusal, nonce challenge included, is
-// relayed unchanged (status, DPoP-Nonce, Retry-After and body), so the client
-// runs the nonce, clock and class rules itself; relayed is then true.
-func (h *deviceSignIn) forward(ctx context.Context, w http.ResponseWriter, deviceID, proof string) (deviceAssertion, bool) {
+// newDeviceGatewayCall is this program's servicecall client for the Gateway's
+// device routes (its own Ed25519 identity, audience kombify-gateway), or nil
+// when the process has no service identity.
+func newDeviceGatewayCall() *servicecall.Client {
+	cfg, err := serviceauth.Apply(servicecall.Config{
+		ServiceName: deviceSignInCaller,
+		Target:      deviceSignInGatewayTarget,
+		TokenTTL:    deviceSignInTokenTTL,
+	})
+	if err != nil || len(cfg.SigningKey) == 0 {
+		logger.Default().Warn("device_sign_in_unavailable", "reason", "no Ed25519 service identity")
+		return nil
+	}
+	call, err := servicecall.NewClient(cfg)
+	if err != nil {
+		logger.Default().Warn("device_sign_in_unavailable", "reason", "service client invalid")
+		return nil
+	}
+	return call
+}
+
+// forwardDeviceProof sends the client's proof to the Gateway as this program's
+// server (v2 §6.2 steps 1 to 4). A Gateway refusal, nonce challenge included,
+// is returned for relaying unchanged (status, DPoP-Nonce, Retry-After and
+// body), so the client runs the nonce, clock and class rules itself; an error
+// is a transport or answer fault. The device sign-in and the one-click Home
+// Node pairing share it.
+func forwardDeviceProof(ctx context.Context, call *servicecall.Client, deviceID, proof string) (deviceAssertion, *trust.DeviceGatewayRefusal, error) {
 	body, _ := json.Marshal(map[string]string{"client": deviceSignInAppID})
 	target := deviceSignInGatewayOrigin + "/v1/devices/" + url.PathEscape(deviceID) + "/sign-in"
 	request, err := http.NewRequestWithContext(ctx, http.MethodPost, target, bytes.NewReader(body))
 	if err != nil {
-		deviceUnavailable(w)
-		return deviceAssertion{}, true
+		return deviceAssertion{}, nil, err
 	}
 	request.Header.Set("Content-Type", "application/json")
 	request.Header.Set("Accept", "application/json")
 	request.Header.Set("DPoP", proof)
-	response, err := h.call.Do(ctx, request, nil)
+	response, err := call.Do(ctx, request, nil)
 	if err != nil {
-		deviceUnavailable(w)
-		return deviceAssertion{}, true
+		return deviceAssertion{}, nil, err
 	}
 	defer response.Body.Close() //nolint:errcheck // read side
 	raw, err := io.ReadAll(io.LimitReader(response.Body, deviceAnswerLimit))
 	if err != nil {
-		deviceUnavailable(w)
-		return deviceAssertion{}, true
+		return deviceAssertion{}, nil, err
 	}
 	if response.StatusCode != http.StatusOK {
-		for _, name := range []string{"DPoP-Nonce", "Retry-After"} {
-			if value := response.Header.Get(name); value != "" {
-				w.Header().Set(name, value)
-			}
-		}
-		w.Header().Set("Content-Type", "application/json")
-		w.WriteHeader(response.StatusCode)
-		_, _ = w.Write(raw)
-		return deviceAssertion{}, true
+		return deviceAssertion{}, &trust.DeviceGatewayRefusal{
+			Status:     response.StatusCode,
+			DPoPNonce:  response.Header.Get("DPoP-Nonce"),
+			RetryAfter: response.Header.Get("Retry-After"),
+			Body:       raw,
+		}, nil
 	}
 	var answer deviceAssertion
 	if json.Unmarshal(raw, &answer) != nil || answer.Assertion == "" || answer.SubjectTokenType == "" {
+		return deviceAssertion{}, nil, errors.New("device sign-in answer invalid")
+	}
+	return answer, nil, nil
+}
+
+// forward relays forwardDeviceProof's refusal or fault to the client; relayed
+// is then true.
+func (h *deviceSignIn) forward(ctx context.Context, w http.ResponseWriter, deviceID, proof string) (deviceAssertion, bool) {
+	answer, refusal, err := forwardDeviceProof(ctx, h.call, deviceID, proof)
+	if err != nil {
 		deviceUnavailable(w)
+		return deviceAssertion{}, true
+	}
+	if refusal != nil {
+		refusal.Write(w)
 		return deviceAssertion{}, true
 	}
 	return answer, false
@@ -484,18 +506,10 @@ func (h *deviceSignIn) revoke(refreshToken, clientSecret string) {
 // is an active member of its tenant. Absence is a definite refusal; a store
 // fault returns an error so the caller answers 503 transient instead of 403.
 func (h *deviceSignIn) activeMembership(ctx context.Context, claims authsession.Claims) (bool, error) {
-	if claims.Subject == "" || claims.TenantID == "" || h.memberships == nil {
+	if h.memberships == nil {
 		return false, nil
 	}
-	m, err := h.memberships.GetMembership(ctx, claims.TenantID, claims.Subject)
-	if err != nil {
-		if errors.Is(err, controlplane.ErrNotFound) {
-			return false, nil
-		}
-		return false, err
-	}
-	return m != nil && m.Status == "active" && m.TenantID == claims.TenantID &&
-		m.UserID == claims.Subject && m.ProviderKey == "cloud" && m.SubjectID == claims.Subject, nil
+	return trust.ActiveCloudMembership(ctx, h.memberships, claims.TenantID, claims.Subject)
 }
 
 func deviceFirstClaim(raw map[string]interface{}, keys ...string) string {
