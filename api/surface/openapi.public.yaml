@@ -10716,7 +10716,37 @@ components:
               module_refs: {type: array, items: {type: string}}
               state: {type: string, enum: [applied]}
               resolution: {type: string, enum: [catalog, release_catalog_unavailable, not_a_use_case_workload, alternative_not_resolved]}
+        auto_wiring:
+          $ref: "#/components/schemas/ServerAutoWiringPlan"
         read_at: {type: string, format: date-time}
+    ServerAutoWiringPlan:
+      type: object
+      description: >-
+        The generic post-deploy auto-wiring plan of the applied use cases (homelab.autowiring-plan/v1), present only while the applied-state record is current. Each entry is discovered from the StackKits use-case catalog of the release; the relay activation default is a hook for the consumer to activate, and the plan carries no credential.
+      required: [schemaVersion, serverId, applyGeneration, readyCount, pendingCount]
+      properties:
+        schemaVersion: {type: string, enum: [homelab.autowiring-plan/v1]}
+        serverId: {type: string}
+        applyGeneration: {type: integer, format: int64, minimum: 0}
+        entries:
+          type: array
+          items:
+            type: object
+            required: [slug, alternative, relayActivationDefault, custodyBootstrapRequired, custodyBootstrapPending, ready, reasonKey]
+            properties:
+              slug: {type: string, description: The use-case slug.}
+              alternative: {type: string, description: The applied alternative.}
+              maturity: {type: string}
+              components: {type: array, items: {type: string}}
+              runtimeAdapterRef: {type: string}
+              supplyDockLeaseDimension: {type: string}
+              relayActivationDefault: {type: boolean, description: The relay activation hook; true only when the Guard relay serving the server is live.}
+              custodyBootstrapRequired: {type: boolean}
+              custodyBootstrapPending: {type: boolean}
+              ready: {type: boolean}
+              reasonKey: {type: string, enum: [homelab.autowiring.unsupported, homelab.autowiring.not_applied, homelab.autowiring.pending_bootstrap, homelab.autowiring.ready]}
+        readyCount: {type: integer}
+        pendingCount: {type: integer}
     ServerPortInventory:
       type: object
       required: [server_id, server_generation, inventory_revision, listeners_complete, exposures_complete, allocations]

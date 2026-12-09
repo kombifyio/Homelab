@@ -7,6 +7,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/kombifyio/homelab/internal/stackkitrelease"
 	ksapi "github.com/kombifyio/homelab/pkg/api"
 	"github.com/kombifyio/homelab/pkg/controlplane"
 	"github.com/kombifyio/homelab/pkg/httpx"
@@ -57,7 +58,11 @@ type serverAppliedStateResponse struct {
 	ChangingJobID   string                         `json:"changing_job_id,omitempty"`
 	Source          *serverAppliedStateSource      `json:"source,omitempty"`
 	Workloads       []controlplane.AppliedWorkload `json:"workloads"`
-	ReadAt          time.Time                      `json:"read_at"`
+	// AutoWiring is the generic post-deploy plan of the applied use cases,
+	// present only while the record is current. Its relay activation default
+	// is a hook for the consumer to activate; it carries no credential.
+	AutoWiring *stackkitrelease.AutoWiringPlan `json:"auto_wiring,omitempty"`
+	ReadAt     time.Time                       `json:"read_at"`
 }
 
 func (h serverRuntimeHandlers) appliedState(e *httpx.Event) error {
@@ -75,6 +80,7 @@ func (h serverRuntimeHandlers) appliedState(e *httpx.Event) error {
 	if err != nil {
 		return err
 	}
+	response.AutoWiring = h.autoWiringPlan(e.Request.Context(), *server, response)
 	return httpx.Success(e, http.StatusOK, response)
 }
 

@@ -10914,6 +10914,101 @@
           "apply_result_hash": {
             "type": "string"
           },
+          "auto_wiring": {
+            "description": "The generic post-deploy auto-wiring plan of the applied use cases (homelab.autowiring-plan/v1), present only while the applied-state record is current. Each entry is discovered from the StackKits use-case catalog of the release; the relay activation default is a hook for the consumer to activate, and the plan carries no credential.",
+            "properties": {
+              "applyGeneration": {
+                "format": "int64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "entries": {
+                "items": {
+                  "properties": {
+                    "alternative": {
+                      "description": "The applied alternative.",
+                      "type": "string"
+                    },
+                    "components": {
+                      "items": {
+                        "type": "string"
+                      },
+                      "type": "array"
+                    },
+                    "custodyBootstrapPending": {
+                      "type": "boolean"
+                    },
+                    "custodyBootstrapRequired": {
+                      "type": "boolean"
+                    },
+                    "maturity": {
+                      "type": "string"
+                    },
+                    "ready": {
+                      "type": "boolean"
+                    },
+                    "reasonKey": {
+                      "enum": [
+                        "homelab.autowiring.unsupported",
+                        "homelab.autowiring.not_applied",
+                        "homelab.autowiring.pending_bootstrap",
+                        "homelab.autowiring.ready"
+                      ],
+                      "type": "string"
+                    },
+                    "relayActivationDefault": {
+                      "description": "The relay activation hook; true only when the Guard relay serving the server is live.",
+                      "type": "boolean"
+                    },
+                    "runtimeAdapterRef": {
+                      "type": "string"
+                    },
+                    "slug": {
+                      "description": "The use-case slug.",
+                      "type": "string"
+                    },
+                    "supplyDockLeaseDimension": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "slug",
+                    "alternative",
+                    "relayActivationDefault",
+                    "custodyBootstrapRequired",
+                    "custodyBootstrapPending",
+                    "ready",
+                    "reasonKey"
+                  ],
+                  "type": "object"
+                },
+                "type": "array"
+              },
+              "pendingCount": {
+                "type": "integer"
+              },
+              "readyCount": {
+                "type": "integer"
+              },
+              "schemaVersion": {
+                "enum": [
+                  "homelab.autowiring-plan/v1"
+                ],
+                "type": "string"
+              },
+              "serverId": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "schemaVersion",
+              "serverId",
+              "applyGeneration",
+              "readyCount",
+              "pendingCount"
+            ],
+            "type": "object"
+          },
           "changing_job_id": {
             "description": "The lifecycle job that is running (changing) or ended unrecorded, readable with get_job.",
             "type": "string"

@@ -53,15 +53,15 @@ type v2Route struct {
 }
 
 // routeTable returns the canonical V2 route table for the configured server.
-// Optional routes (whoami, etc.) are only included when their dependencies
-// are wired in via [Option] values. Keep this in sync with the routes
-// registered on the http.ServeMux returned by [Server.Routes].
+// Optional routes (auth handlers, etc.) are only included when their
+// dependencies are wired in via [Option] values; whoami is always present
+// because it answers the retryable 503 of a missing session authority. Keep
+// this in sync with the routes registered on the http.ServeMux returned by
+// [Server.Routes].
 func (s *Server) routeTable() []v2Route {
 	routes := []v2Route{
 		{method: http.MethodGet, path: "/api/v2/health"},
-	}
-	if s.sessions != nil {
-		routes = append(routes, v2Route{method: http.MethodGet, path: "/api/v2/whoami"})
+		{method: http.MethodGet, path: "/api/v2/whoami"},
 	}
 	if s.auth.Providers != nil {
 		routes = append(routes, v2Route{method: http.MethodGet, path: "/api/v2/auth/providers"})

@@ -25,6 +25,10 @@ const (
 	// SessionRenewalURL is the same-origin renewal route the client opens in
 	// a small window (or, as a last resort, the whole tab).
 	SessionRenewalURL = "/auth/renew"
+	// AuthenticationUnavailableErrorCode names a service fault of the
+	// authentication authority (issuer, key set, session store): a retryable
+	// 503, never a sign-in error and never a renewal signal.
+	AuthenticationUnavailableErrorCode = "authentication_unavailable"
 )
 
 // Reasons a session needs renewal. They name the cause for telemetry and for

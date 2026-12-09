@@ -133,7 +133,7 @@ func (s *Service) Exchange(ctx context.Context, tenantID, workerID string, req E
 
 func applyRelayReport(r *Row, report RelayStatus, now time.Time) bool {
 	switch report.State {
-	case "connected", "connecting", "denied", "stopped":
+	case RelayStateConnected, "connecting", "denied", "stopped":
 	default:
 		return false
 	}

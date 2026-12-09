@@ -373,3 +373,11 @@ installer carries one.
   `/servers/connect` opens Connect server (install command and pairing code, "Add a
   device") and `/monitoring` the monitoring page ("Server status"). Any other route
   only brings the window to the front.
+
+## Home Node (WSL2)
+
+"Set up Home Node…" in the window's system menu (Alt+Space) provisions the isolated Linux node a Home PC runs Homelab in. It imports a dedicated `kombify-home-node` WSL2 Ubuntu distribution below the client state directory (never the person's own Ubuntu), merges `[boot] systemd=true` into its `/etc/wsl.conf` without dropping other settings, and runs the embedded bootstrap: native Docker Engine (`docker.io` and `docker-compose-v2`; a Docker Desktop CLI or context is refused), then the Guard through the product's own `install.sh` with the pairing token on standard input only. The token is never written to disk, logged or put on a command line.
+
+Only enabling the WSL2 feature changes Windows, and only when it is missing: `wsl --install --no-distribution` asks for permission once and needs a restart. The Ubuntu base root filesystem is staged as `home-node\ubuntu-base-amd64.tar.gz` when the packager receives `-HomeNodeRootfs`; a build without it asks for an installation repair instead of importing.
+
+A desktop PC is not a 24/7 host: the node and its apps pause while the PC sleeps or is shut down. The dialog says so and points at moving to a dedicated server. The engine in `Kombify.HomeNode` builds and plans on any host; a real WSL2 provisioning run needs Windows.

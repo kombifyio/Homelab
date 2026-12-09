@@ -188,6 +188,9 @@ type Target struct {
 	RetryAt *time.Time
 }
 
+// RelayStateConnected is the Guard's report that its relay session is up.
+const RelayStateConnected = "connected"
+
 // RelayReport is the Guard's report of its relay connection.
 type RelayReport struct {
 	State      string

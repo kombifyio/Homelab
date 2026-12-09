@@ -1,8 +1,34 @@
 {
   "schemaVersion": "stackkits.release-notes/v1",
-  "version": "v0.63.14",
+  "version": "v0.63.17",
   "changelogUrl": "https://stackkit.cc/changelog",
   "releases": [
+    {
+      "version": "v0.63.17",
+      "date": "2026-12-09",
+      "entries": []
+    },
+    {
+      "version": "v0.63.16",
+      "date": "2026-12-09",
+      "entries": [
+        {
+          "kind": "added",
+          "scope": "agentsurface",
+          "text": "add canonical capability-ui-modules.v1 uiModules contract"
+        },
+        {
+          "kind": "added",
+          "scope": "media",
+          "text": "promote media use-case to beta for A4 auto-wiring"
+        }
+      ]
+    },
+    {
+      "version": "v0.63.15",
+      "date": "2026-12-08",
+      "entries": []
+    },
     {
       "version": "v0.63.14",
       "date": "2026-12-08",
@@ -1038,106 +1064,8 @@
           "text": "oss,kvm: drop internal/auth import from coolify proxy_guard and align fault-injection useCases"
         }
       ]
-    },
-    {
-      "version": "v0.61.17",
-      "date": "2026-11-28",
-      "entries": [
-        {
-          "kind": "fixed",
-          "scope": "stackkits",
-          "text": "split diagnose statDisk for windows cross-compile"
-        }
-      ]
-    },
-    {
-      "version": "v0.61.16",
-      "date": "2026-11-28",
-      "entries": [
-        {
-          "kind": "added",
-          "scope": "automation",
-          "text": "declare the private Automation pack with its hosted skill"
-        },
-        {
-          "kind": "added",
-          "scope": "blueprint",
-          "text": "wire Phase 1E/2D CLI contracts and real-VM harness alignments"
-        },
-        {
-          "kind": "added",
-          "scope": "coolify",
-          "text": "wire zero-custody coolify-cookie-scrubber sidecar into Marketplace runtime"
-        },
-        {
-          "kind": "added",
-          "scope": "diagnose",
-          "text": "wire live ADR-0051 watchdog probes and command-result envelopes (Phase 3D)"
-        },
-        {
-          "kind": "added",
-          "scope": "hostsecurity",
-          "text": "add inventory-bound observe SSH"
-        },
-        {
-          "kind": "added",
-          "scope": "photos",
-          "text": "declare the first use-case pack for Immich with its hosted albums skill and knowledge"
-        },
-        {
-          "kind": "fixed",
-          "scope": "apply",
-          "text": "allow checkpoint resume to retry abandoned non-completed ScopeOwner steps"
-        },
-        {
-          "kind": "fixed",
-          "scope": "coolify",
-          "text": "start coolify-cookie-scrubber sidecar during Marketplace apply"
-        },
-        {
-          "kind": "fixed",
-          "scope": "",
-          "text": "cue,oss: batch ReadAllModules for publish-oss and clean up public StackKits standard"
-        },
-        {
-          "kind": "fixed",
-          "scope": "public-export",
-          "text": "keep hosted pack skills and pack knowledge out of every public projection"
-        }
-      ]
-    },
-    {
-      "version": "v0.61.15",
-      "date": "2026-11-28",
-      "entries": [
-        {
-          "kind": "added",
-          "scope": "engine",
-          "text": "add #AppModuleV3 contract, internal/engine, core boundary and 3 golden-parity pilots"
-        },
-        {
-          "kind": "added",
-          "scope": "",
-          "text": "modules,engine: migrate all 41 remaining curated apps to #AppModuleV3 with 44/44 golden Compose parity"
-        },
-        {
-          "kind": "added",
-          "scope": "stackkits",
-          "text": "cut over the use-case agent surface to V2"
-        },
-        {
-          "kind": "fixed",
-          "scope": "oss-export",
-          "text": "include ADR-0051, ADR-0054 and ADR-0055 in public export manifest"
-        },
-        {
-          "kind": "fixed",
-          "scope": "",
-          "text": "setup,os-compat: admit manual policy in Clean Rollout Tier-2 discovery and fix real-VM KVM tier1/tier2 checks"
-        }
-      ]
     }
   ],
   "edition": "public",
-  "releaseIndexSha256": "e40ef3fda78cac559708bf644e1fe65ecba75d0e3cd4c36bb3b8552423f7c5b3"
+  "releaseIndexSha256": "46f144364fa926d0e6bf202234ded563271283ba8f24387f9bd06761635d87df"
 }

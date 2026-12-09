@@ -4,7 +4,7 @@
   "source": {
     "product": "homelab",
     "path": "api/openapi/homelab-v1.yaml",
-    "sha256": "3aa3104f178474321031ee5c46a6dfd1cefd63a8d58036b96b244d864c0ca834"
+    "sha256": "3887024c378d861c72ad1fd3de5b30cc011aa1c8cf543362cda1044d96b66dd8"
   },
   "tools": [
     {
