@@ -9,11 +9,21 @@ import (
 	"strings"
 
 	"golang.org/x/sys/unix"
+
+	"github.com/kombifyio/homelab/internal/safeconv"
 )
 
 const quotaPath = "/usr/sbin/xfs_quota"
 
+// maxAdmittedSlots bounds the slot count before it is multiplied into a byte
+// size: an unbounded count could overflow 2*slots+4 or its shift to a small
+// number that passes the capacity check.
+const maxAdmittedSlots = 1 << 16
+
 func checkStorage(ctx context.Context, slots int) error {
+	if slots < 0 || slots > maxAdmittedSlots {
+		return errors.New("worker slot count is outside the supported range")
+	}
 	mount, err := command(ctx, "/usr/bin/findmnt", "--mountpoint", dataDirectory, "--noheadings", "--output", "FSTYPE")
 	if err != nil || strings.TrimSpace(string(mount)) != "xfs" {
 		return errors.New("worker requires a dedicated XFS data mount")
@@ -23,7 +33,7 @@ func checkStorage(ctx context.Context, slots int) error {
 		return errors.New("worker requires XFS project quota accounting and enforcement")
 	}
 	var filesystem unix.Statfs_t
-	if err := unix.Statfs(dataDirectory, &filesystem); err != nil || filesystem.Blocks*uint64(filesystem.Bsize) < uint64(2*slots+4)<<30 {
+	if err := unix.Statfs(dataDirectory, &filesystem); err != nil || filesystem.Blocks*safeconv.Int64ToUint64(int64(filesystem.Bsize)) < safeconv.IntToUint64(2*slots+4)<<30 {
 		return errors.New("worker data mount cannot hold admitted slot quotas and reserve")
 	}
 	return nil

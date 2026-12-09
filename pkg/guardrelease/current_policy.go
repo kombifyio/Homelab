@@ -15,7 +15,7 @@ import (
 func NewConfiguredVerifier(now func() time.Time) (*Verifier, error) {
 	options := Options{Now: now}
 	if path := strings.TrimSpace(os.Getenv("HOMELAB_GUARD_RELEASE_TRUSTED_ROOT")); path != "" {
-		file, err := os.Open(path)
+		file, err := os.Open(path) // #nosec G703 -- HOMELAB_GUARD_RELEASE_TRUSTED_ROOT is the host-owned trusted-root path; size and regular-file checks follow
 		if err != nil {
 			return nil, fmt.Errorf("read configured Guard release trusted root: %w", err)
 		}

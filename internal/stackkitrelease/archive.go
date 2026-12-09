@@ -11,6 +11,8 @@ import (
 	"path"
 	"path/filepath"
 	"strings"
+
+	"github.com/kombifyio/homelab/internal/safeconv"
 )
 
 const (
@@ -76,7 +78,7 @@ func readZipMember[T any](entry *zip.File, read func(io.Reader, int64) (T, error
 	if err != nil {
 		return zero, err
 	}
-	value, readErr := read(opened, int64(entry.UncompressedSize64))
+	value, readErr := read(opened, safeconv.Uint64ToInt64(entry.UncompressedSize64))
 	closeErr := opened.Close()
 	if readErr != nil {
 		return zero, readErr

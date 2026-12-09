@@ -68,11 +68,11 @@ func runsTargetArchive(own, target stackkitrelease.Release) bool {
 func admitControllerAddressPlanner(dir string, target stackkitrelease.Receipt) (stackkitrelease.Release, error) {
 	var empty stackkitrelease.Release
 	path := filepath.Join(dir, controllerAddressPlannerFile)
-	info, err := os.Lstat(path)
+	info, err := os.Lstat(path) // #nosec G703 -- fixed sidecar file name below the configured controller bundle directory; the file is then size- and regular-file-checked
 	if err != nil || !info.Mode().IsRegular() || info.Size() <= 0 || info.Size() > 16<<10 {
 		return empty, fmt.Errorf("controller address planner custody is unavailable")
 	}
-	raw, err := os.ReadFile(path) // #nosec G304 -- fixed sidecar below configured controller bundle.
+	raw, err := os.ReadFile(path) // #nosec G304 G703 -- fixed sidecar below configured controller bundle.
 	if err != nil {
 		return empty, err
 	}

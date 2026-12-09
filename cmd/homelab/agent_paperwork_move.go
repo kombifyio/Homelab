@@ -37,15 +37,15 @@ func startGuardPaperworkMove(ctx context.Context, enrollment agentEnrollment, ma
 	}()
 }
 func servePaperworkMoveProofs(ctx context.Context, socket string, enrollment agentEnrollment, manager *hostidentity.Manager) error {
-	if info, err := os.Lstat(socket); err == nil {
+	if info, err := os.Lstat(socket); err == nil { // #nosec G703 -- socket path is PAPERWORK_MOVE_GUARD_SOCKET or the fixed default beside the Guard operations socket, set by the host operator; no request input
 		if info.Mode()&os.ModeSocket == 0 {
 			return errors.New("proof socket path is not a socket")
 		}
-		if conn, err := net.DialTimeout("unix", socket, time.Second); err == nil {
+		if conn, err := net.DialTimeout("unix", socket, time.Second); err == nil { // #nosec G704 -- dials a local unix socket at the operator-configured proof-socket path to detect a live listener; no network destination
 			_ = conn.Close()
 			return errors.New("proof socket already active")
 		}
-		if err := os.Remove(socket); err != nil {
+		if err := os.Remove(socket); err != nil { // #nosec G703 -- socket path is PAPERWORK_MOVE_GUARD_SOCKET or the fixed default beside the Guard operations socket, set by the host operator; no request input
 			return err
 		}
 	}
@@ -54,7 +54,7 @@ func servePaperworkMoveProofs(ctx context.Context, socket string, enrollment age
 		return err
 	}
 	defer listener.Close()
-	if err := os.Chmod(socket, 0600); err != nil {
+	if err := os.Chmod(socket, 0600); err != nil { // #nosec G703 -- socket path is PAPERWORK_MOVE_GUARD_SOCKET or the fixed default beside the Guard operations socket, set by the host operator; no request input
 		return err
 	}
 	stop := context.AfterFunc(ctx, func() { _ = listener.Close() })

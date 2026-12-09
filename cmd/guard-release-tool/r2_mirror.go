@@ -112,7 +112,7 @@ func mirrorWindowsInstallerToR2(path string, requirePinned bool) (string, error)
 func mirrorInstallerToR2As(path string, requirePinned bool, name string,
 	normalize func([]byte) ([]byte, string), pinnedDigest string,
 	objectKey func(string) string, contentType string) (string, error) {
-	raw, err := os.ReadFile(path) // #nosec G304 -- the workflow's own export of the release source.
+	raw, err := os.ReadFile(path) // #nosec G304 G703 -- the workflow's own export of the release source.
 	if err != nil {
 		return "", err
 	}
@@ -152,7 +152,7 @@ func mirrorInstallerToR2As(path string, requirePinned bool, name string,
 // a file whose bytes differ from its index entry is never uploaded.
 func releaseMirrorFiles(dir string) ([]r2MirrorFile, error) {
 	indexPath := filepath.Join(dir, "artifact-index.json")
-	raw, err := os.ReadFile(indexPath) // #nosec G304 -- the workflow's own dist directory.
+	raw, err := os.ReadFile(indexPath) // #nosec G304 G703 -- the workflow's own dist directory.
 	if err != nil {
 		return nil, err
 	}
@@ -200,7 +200,7 @@ func releaseMirrorFiles(dir string) ([]r2MirrorFile, error) {
 }
 
 func fileDigest(path string) (string, int64, error) {
-	file, err := os.Open(path) // #nosec G304 -- a file named by the verified index.
+	file, err := os.Open(path) // #nosec G304 G703 -- a file named by the verified index.
 	if err != nil {
 		return "", 0, err
 	}

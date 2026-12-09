@@ -236,6 +236,10 @@
     {
       "version": "221_security_update_policies.additive.sql",
       "sha256": "51db9ac7ef535ae6f6298fd3c33a5be9805e37badd73c44601f2f8d0c32b4f15"
+    },
+    {
+      "version": "222_operator_self_disclosure_v2_cutover.sql",
+      "sha256": "e63ec62e2ddcbd20e79ce7203563adb671b3a1f53b549f9ccf9ebad946f1faad"
     }
   ],
   "database_target": "core",

@@ -291,6 +291,7 @@ func extractVolume(ctx context.Context, destination string, source io.Reader) er
 		if err := root.Chown(directory.Name, directory.Uid, directory.Gid); err != nil {
 			return err
 		}
+		// #nosec G115 -- every queued directory header passed the 0 <= Mode <= 0777 check in the extraction loop above, so it fits fs.FileMode.
 		if err := root.Chmod(directory.Name, fs.FileMode(directory.Mode)); err != nil {
 			return err
 		}

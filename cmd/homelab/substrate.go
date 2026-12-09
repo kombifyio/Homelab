@@ -36,7 +36,7 @@ func runSubstrateMode(ctx context.Context, args []string) error {
 		return err
 	}
 	if args[0] == "configure" {
-		encoded, err := os.ReadFile(*certificateFile)
+		encoded, err := os.ReadFile(*certificateFile) // #nosec G703 -- certificate path is the operator CLI flag of the substrate configure command
 		if err != nil {
 			return err
 		}
@@ -57,10 +57,10 @@ func runSubstrateMode(ctx context.Context, args []string) error {
 		if _, err := client.Inventory(ctx); err != nil {
 			return fmt.Errorf("verify scoped substrate token: %w", err)
 		}
-		if err := os.MkdirAll(filepath.Dir(*configPath), 0700); err != nil {
+		if err := os.MkdirAll(filepath.Dir(*configPath), 0700); err != nil { // #nosec G703 -- config path is the operator CLI flag of the substrate configure command; the directory is created with mode 0700
 			return err
 		}
-		file, err := os.OpenFile(*configPath, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
+		file, err := os.OpenFile(*configPath, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600) // #nosec G703 -- config path is the operator CLI flag of the substrate configure command; created exclusively with mode 0600
 		if err != nil {
 			return err
 		}

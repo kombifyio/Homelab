@@ -96,6 +96,21 @@ check_systemd() {
     ok systemd
 }
 
+check_isolation() {
+    step isolation
+    if [ "$DRY_RUN" = 1 ]; then
+        plan "require no mounted Windows drive (drvfs, virtiofs, 9p aname=drvfs) and WSL_INTEROP unset"
+        return 0
+    fi
+    [ -z "${WSL_INTEROP-}" ] || fail interop_enabled
+    # Same rule as HomeNodeProvisioner.IsolationCheck; keep both in step. WSL's own
+    # shares (/usr/lib/wsl drivers and libraries, /init, /mnt/wsl, /mnt/wslg) are
+    # 9p or virtiofs on current WSL2 even with automount off and never count.
+    awk '$2 ~ /^\/(usr\/lib\/wsl|init|mnt\/wsl|mnt\/wslg)($|\/)/ { next } $3 == "drvfs" || $3 == "virtiofs" || ($3 == "9p" && $4 ~ /aname=drvfs/) { found = 1 } END { exit found ? 13 : 0 }' /proc/self/mounts \
+        || fail windows_drive_mounted
+    ok isolation
+}
+
 install_packages() {
     step packages
     if [ "$DRY_RUN" = 1 ]; then
@@ -171,12 +186,14 @@ require_host
 
 if [ "$CHECK_ONLY" = 1 ]; then
     check_systemd
+    check_isolation
     verify_node
     exit 0
 fi
 
 require_server
 check_systemd
+check_isolation
 install_packages
 install_guard
 verify_node

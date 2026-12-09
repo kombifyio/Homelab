@@ -16,6 +16,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/kombifyio/homelab/internal/safeconv"
 )
 
 const (
@@ -38,14 +40,19 @@ var (
 
 func appendLenPrefixed(buf *bytes.Buffer, b []byte) {
 	var lenBuf [4]byte
-	binary.BigEndian.PutUint32(lenBuf[:], uint32(len(b)))
+	binary.BigEndian.PutUint32(lenBuf[:], safeconv.LenUint32(len(b)))
 	buf.Write(lenBuf[:])
 	buf.Write(b)
 }
 
 func appendInt64(buf *bytes.Buffer, v int64) {
+	// #nosec G115 -- the manifest signing format is the two's-complement big-endian encoding of v; reinterpreting the bits is the specified behavior.
+	appendUint64(buf, uint64(v))
+}
+
+func appendUint64(buf *bytes.Buffer, v uint64) {
 	var b [8]byte
-	binary.BigEndian.PutUint64(b[:], uint64(v))
+	binary.BigEndian.PutUint64(b[:], v)
 	buf.Write(b[:])
 }
 

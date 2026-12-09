@@ -87,6 +87,9 @@ func (s *Server) routeTable() []v2Route {
 	if s.auth.DeviceSignIn != nil {
 		routes = append(routes, v2Route{method: http.MethodPost, path: "/api/v2/auth/device/sign-in"})
 	}
+	if s.auth.HomeNodePairing != nil {
+		routes = append(routes, v2Route{method: http.MethodPost, path: "/api/v2/home-node/pairing"})
+	}
 	if s.auth.Methods != nil {
 		routes = append(routes, v2Route{method: http.MethodGet, path: "/api/v1/auth/methods"})
 	}

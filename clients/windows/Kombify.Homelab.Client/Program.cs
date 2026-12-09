@@ -417,7 +417,22 @@ internal sealed partial class ClientWindow : Form
         }
 
         Controls.Add(_webView);
-        Shown += async (_, _) => await StartAsync();
+        Shown += async (_, _) =>
+        {
+            // The Home Node (when set up) is held open while this client runs; best effort, never blocks the window.
+            _ = Task.Run(async () =>
+            {
+                try
+                {
+                    await Kombify.HomeNode.HomeNodeKeepAliveHost.Shared.EnsureAsync(
+                        new Kombify.HomeNode.WslProcessRunner(), CancellationToken.None);
+                }
+                catch (Exception)
+                {
+                }
+            });
+            await StartAsync();
+        };
         FormClosed += (_, _) =>
         {
 #if CLOUD_DESKTOP

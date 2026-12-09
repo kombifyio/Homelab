@@ -18,6 +18,7 @@
     type WizardDeploymentLane,
   } from "#lib/wizard/index.js";
   import type { AccessView } from "#lib/creation/core/index.js";
+  import type { BootstrapLevel } from "#lib/api/operatorProfile.js";
   import { tr } from "#lib/i18n.svelte.js";
   import "../substep-rail.css";
   import { revealWizardDetails } from "#lib/wizard/reveal-details.js";
@@ -34,6 +35,8 @@
     lane?: WizardDeploymentLane;
     /** Cloud is reachable: the hosted lane or a Cloud-linked owner. */
     cloudConnected?: boolean;
+    /** The setup depth the new homelab starts with; unset for an existing one. */
+    bootstrapLevel?: BootstrapLevel;
   }
 
   let {
@@ -43,6 +46,7 @@
     onDashboardSurfaceSelect,
     lane = "self-hosted",
     cloudConnected = false,
+    bootstrapLevel,
   }: Props = $props();
   const surfaces = [
     { id: "tool-native", key: "toolNative", Icon: AppWindow },
@@ -293,6 +297,11 @@
           </label>
         {/each}
       </fieldset>
+      {#if selectedSurface === "self-hosted-homepage" && bootstrapLevel === "clean"}
+        <p class="clean-homepage" data-testid="dashboard-homepage-clean">
+          {tr("wizard.access.dashboard.homepage.cleanNotice")}
+        </p>
+      {/if}
       {#if config.goals?.["smart-home"]}
         <aside class="ha-handoff" data-testid="dashboard-home-assistant">
           <span class="tool-icon"><House size={17} aria-hidden="true" /></span>
@@ -721,6 +730,12 @@
   .surface.selected .surface-icon {
     color: var(--primary);
     background: color-mix(in oklch, var(--primary) 10%, var(--card));
+  }
+  .clean-homepage {
+    max-width: 76ch;
+    color: var(--muted-foreground);
+    font-size: 12px;
+    line-height: 1.55;
   }
   .ha-handoff {
     display: flex;

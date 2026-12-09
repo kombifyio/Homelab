@@ -1030,6 +1030,7 @@ func (c *localHardwareCache) current(context.Context) *httpguard.HostHardware {
 	defer c.mu.Unlock()
 	if !c.running && (c.started.IsZero() || time.Since(c.started) >= localHardwareRefresh) {
 		c.running, c.started = true, time.Now()
+		// #nosec G118 -- the hardware probe runs detached by design (see localHardwareCache): it must outlive the heartbeat request whose ctx current ignores.
 		go func() {
 			observed, err := c.observe(context.Background())
 			c.mu.Lock()

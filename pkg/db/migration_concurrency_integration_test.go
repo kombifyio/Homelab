@@ -120,51 +120,33 @@ func assertMigrationCountMatchesEmbeddedFiles(t *testing.T, applied int) {
 	}
 }
 
-// This is a simulation of Release 1b, not a shipped migration: 219 belongs to
-// the next release, after every writer has adopted Release 1a's shared lock.
-const selfDisclosureCutover219 = `
-SELECT pg_advisory_xact_lock(684022179318218);
-UPDATE operator_self_disclosure_schema_mode SET write_v2 = true WHERE id;
-ALTER TABLE techstack_tenants NO FORCE ROW LEVEL SECURITY;
-ALTER TABLE operator_self_disclosures DISABLE TRIGGER set_operator_self_disclosures_updated_at;
-DO $backfill$
-DECLARE scoped_tenant_id text;
-BEGIN
-    FOR scoped_tenant_id IN SELECT id FROM techstack_tenants ORDER BY id LOOP
-        PERFORM pg_catalog.set_config('app.tenant_id', scoped_tenant_id, true);
-        UPDATE operator_self_disclosures
-        SET disclosure_json = (disclosure_json - 'experience') ||
-            CASE disclosure_json->>'experience'
-                WHEN 'hands-off' THEN jsonb_build_object('tech_affinity', 'starter')
-                WHEN 'guided' THEN jsonb_build_object('tech_affinity', 'everyday')
-                WHEN 'curious' THEN jsonb_build_object('tech_affinity', 'everyday')
-                WHEN 'techie' THEN jsonb_build_object('tech_affinity', 'builder')
-                WHEN 'expert' THEN jsonb_build_object('tech_affinity', 'expert')
-                ELSE '{}'::jsonb
-            END
-        WHERE tenant_id = scoped_tenant_id;
-    END LOOP;
-END $backfill$;
-ALTER TABLE operator_self_disclosures ENABLE TRIGGER set_operator_self_disclosures_updated_at;
-ALTER TABLE techstack_tenants FORCE ROW LEVEL SECURITY;
-ALTER TABLE operator_self_disclosures ADD CONSTRAINT operator_self_disclosures_v2_only
-    CHECK (NOT (disclosure_json ? 'experience'));
-`
+const selfDisclosureCutoverMigration = "222_operator_self_disclosure_v2_cutover.sql"
 
-// The trace pauses the real store immediately after its mode SELECT completes,
-// with the transaction and shared lock still held. No production pause hook or
-// database substitute is needed to exercise the exact writer/cutover race.
+// The trace pauses the real store immediately after its mode SELECT completes
+// (or after the query prefix names), with the transaction and shared lock still
+// held. No production pause hook or database substitute is needed to exercise
+// the exact writer/cutover race. It also counts deadlock victims it observed.
 type disclosureModePause struct {
-	armed  atomic.Bool
-	read   chan struct{}
-	resume chan struct{}
+	prefix    string
+	armed     atomic.Bool
+	deadlocks atomic.Int32
+	read      chan struct{}
+	resume    chan struct{}
 }
 type disclosureModeQueryKey struct{}
 
 func (p *disclosureModePause) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
-	return context.WithValue(ctx, disclosureModeQueryKey{}, strings.HasPrefix(data.SQL, "SELECT write_v2 FROM operator_self_disclosure_schema_mode"))
+	prefix := p.prefix
+	if prefix == "" {
+		prefix = "SELECT write_v2 FROM operator_self_disclosure_schema_mode"
+	}
+	return context.WithValue(ctx, disclosureModeQueryKey{}, strings.HasPrefix(data.SQL, prefix))
 }
-func (p *disclosureModePause) TraceQueryEnd(ctx context.Context, _ *pgx.Conn, _ pgx.TraceQueryEndData) {
+func (p *disclosureModePause) TraceQueryEnd(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryEndData) {
+	var deadlock *pgconn.PgError
+	if errors.As(data.Err, &deadlock) && deadlock.Code == "40P01" {
+		p.deadlocks.Add(1)
+	}
 	mode, _ := ctx.Value(disclosureModeQueryKey{}).(bool)
 	if mode && p.armed.CompareAndSwap(true, false) {
 		close(p.read)
@@ -226,12 +208,24 @@ func TestIntegrationOperatorSelfDisclosureSchemaCutover(t *testing.T) {
 	if err := target.VerifyMigrationsAtFloor(ctx, pin, 218); err != nil {
 		t.Fatalf("non-contiguous 216 -> 218 floor: %v", err)
 	}
-	if err := target.VerifyMigrationsAtFloor(ctx, pin, SchemaFloor); !errors.Is(err, ErrSchemaFloorUnmet) {
+	if err := target.VerifyMigrationsAtFloor(ctx, pin, 219); !errors.Is(err, ErrSchemaFloorUnmet) {
 		t.Fatalf("219 floor admitted the 218 schema: %v", err)
 	}
 	pinApplyMigration(t, ctx, target, "219_app_update_automatic_authority.additive.sql")
-	if err := target.VerifyMigrationsAtFloor(ctx, pin, SchemaFloor); err != nil {
+	if err := target.VerifyMigrationsAtFloor(ctx, pin, 219); err != nil {
 		t.Fatalf("219 floor after applying 218 + 219: %v", err)
+	}
+	pinApplyMigration(t, ctx, target, "221_security_update_policies.additive.sql")
+	if err := target.VerifyMigrationsAtFloor(ctx, pin, 221); err != nil {
+		t.Fatalf("221 floor after applying 218 + 219 + 221: %v", err)
+	}
+	// Release 1b pods serve only once the 222 flip and backfill committed.
+	if err := target.VerifyMigrationsAtFloor(ctx, pin, SchemaFloor); !errors.Is(err, ErrSchemaFloorUnmet) {
+		t.Fatalf("222 floor admitted the 221 schema: %v", err)
+	}
+	cutoverBody, err := migrationsFS.ReadFile("migrations/" + selfDisclosureCutoverMigration)
+	if err != nil {
+		t.Fatal(err)
 	}
 	// Idempotent seed must never reset a previously flipped singleton.
 	body, err := migrationsFS.ReadFile("migrations/218_operator_self_disclosure_schema_mode.sql")
@@ -337,7 +331,12 @@ func TestIntegrationOperatorSelfDisclosureSchemaCutover(t *testing.T) {
 		t.Fatal(err)
 	}
 	go func() {
-		_, err := cutover.ExecContext(ctx, selfDisclosureCutover219)
+		// The shipped file through the shared runner, exactly as db.Migrate
+		// applies it: the exclusive advisory lock is its first statement.
+		err := executePendingMigration(ctx, cutover, selfDisclosureCutoverMigration, cutoverBody)
+		if err == nil {
+			_, err = cutover.ExecContext(ctx, "INSERT INTO schema_migrations(version) VALUES($1)", selfDisclosureCutoverMigration)
+		}
 		if err == nil {
 			err = cutover.Commit()
 		}
@@ -350,7 +349,10 @@ func TestIntegrationOperatorSelfDisclosureSchemaCutover(t *testing.T) {
 		t.Fatalf("paused unconditional write: %v", err)
 	}
 	if err := <-cutoverDone; err != nil {
-		t.Fatalf("219 NOBYPASSRLS cutover: %v", err)
+		t.Fatalf("222 NOBYPASSRLS cutover: %v", err)
+	}
+	if err := target.VerifyMigrationsAtFloor(ctx, pin, SchemaFloor); err != nil {
+		t.Fatalf("222 floor after cutover: %v", err)
 	}
 
 	rows, err := admin.QueryContext(ctx, `SELECT owner_subject_id, disclosure_json->>'tech_affinity', coalesce(disclosure_json->>'setup_autonomy',''), updated_at FROM operator_self_disclosures WHERE owner_subject_id IN ('hands-off','guided','curious','techie','expert') ORDER BY tenant_id,owner_subject_id`)
@@ -424,13 +426,32 @@ func TestIntegrationOperatorSelfDisclosureSchemaCutover(t *testing.T) {
 		t.Fatalf("legacy writes must fail CHECK: %v", err)
 	}
 	_ = tx.Rollback()
+	insert, err := target.BeginTx(ctx, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer insert.Rollback()
+	if _, err := insert.ExecContext(ctx, `SELECT set_config('app.tenant_id',$1,true)`, tenants[1]); err != nil {
+		t.Fatal(err)
+	}
+	_, err = insert.ExecContext(ctx, `INSERT INTO operator_self_disclosures(id,tenant_id,owner_subject_id,source,disclosure_json) VALUES($1,$2,'raw-legacy','homelab','{"experience":"guided","setup_autonomy":"manual"}')`, uuid.NewString(), tenants[1])
+	if !errors.As(err, &pgErr) || pgErr.Code != "23514" {
+		t.Fatalf("legacy inserts must fail CHECK: %v", err)
+	}
+	_ = insert.Rollback()
 	pinExec(t, ctx, target.DB, string(body))
 	if err := target.QueryRowContext(ctx, `SELECT write_v2 FROM operator_self_disclosure_schema_mode WHERE id`).Scan(&mode); err != nil || !mode {
 		t.Fatalf("218 replay reset mode: %v %v", mode, err)
 	}
+	// A replayed 222 body finds nothing to rewrite and keeps one fence.
+	pinExec(t, ctx, target.DB, string(cutoverBody))
+	var fences int
+	if err := target.QueryRowContext(ctx, `SELECT count(*) FROM pg_constraint WHERE conrelid='operator_self_disclosures'::regclass AND conname='operator_self_disclosures_v2_only'`).Scan(&fences); err != nil || fences != 1 {
+		t.Fatalf("222 replay fence count=%d err=%v", fences, err)
+	}
 	var secured bool
 	if err := admin.QueryRowContext(ctx, `SELECT (SELECT bool_and(relrowsecurity AND relforcerowsecurity) FROM pg_class WHERE oid IN ('techstack_tenants'::regclass,'operator_self_disclosures'::regclass)) AND (SELECT tgenabled='O' FROM pg_trigger WHERE tgname='set_operator_self_disclosures_updated_at')`).Scan(&secured); err != nil || !secured {
-		t.Fatalf("219 failed to restore RLS/trigger: %v %v", secured, err)
+		t.Fatalf("222 failed to restore RLS/trigger: %v %v", secured, err)
 	}
 	if err := VerifyApplicationPrivileges(ctx, target.DB, principal, true); err != nil {
 		t.Fatalf("post-flip VerifyApplicationPrivileges: %v", err)
@@ -469,7 +490,64 @@ func TestIntegrationOperatorSelfDisclosureSchemaCutover(t *testing.T) {
 		pinExec(t, ctx, target.DB, `DROP TRIGGER self_disclosure_retry_once ON operator_self_disclosures;
             DROP FUNCTION self_disclosure_retry_once(); DROP SEQUENCE self_disclosure_retry_attempt;`)
 	})
-	t.Log("218 and simulated 219 ran live as NOSUPERUSER NOBYPASSRLS; exact SELECT-only application policy, paused writer fence, multi-tenant FORCE RLS backfill, timestamps, old UI compatibility and CAS verified")
+	t.Run("forward-prelock-deadlock-retry", func(t *testing.T) {
+		// The hosted forward batch locks every table the 222 body names
+		// before the body takes the exclusive advisory lock. A writer that
+		// holds only the shared lock then waits on the mode table: a real
+		// deadlock whose writer victim must retry once, never fail the save.
+		blocked := &disclosureModePause{prefix: "SELECT pg_advisory_xact_lock_shared", read: make(chan struct{}), resume: make(chan struct{})}
+		blocked.armed.Store(true)
+		blockedCfg := pausedCfg.Copy()
+		blockedCfg.Tracer = blocked
+		blockedDB := stdlib.OpenDB(*blockedCfg)
+		defer blockedDB.Close()
+		writer := make(chan error, 1)
+		go func() {
+			_, err := controlplane.NewPostgresStore(blockedDB).UpsertOperatorSelfDisclosure(ctx, disclosureWrite(tenants[1], "prelock-writer", core.OperatorSelfDisclosure{TechAffinity: "expert", SetupAutonomy: "manual"}), nil)
+			writer <- err
+		}()
+		select {
+		case <-blocked.read:
+		case err := <-writer:
+			t.Fatalf("writer did not reach its shared lock: %v", err)
+		case <-ctx.Done():
+			t.Fatal(ctx.Err())
+		}
+		released := false
+		defer func() {
+			if !released {
+				close(blocked.resume)
+			}
+		}()
+		batch, err := target.BeginTx(ctx, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer batch.Rollback()
+		if _, err := batch.ExecContext(ctx, `SET LOCAL lock_timeout = '30s'; LOCK TABLE operator_self_disclosure_schema_mode IN ACCESS EXCLUSIVE MODE`); err != nil {
+			t.Fatal(err)
+		}
+		close(blocked.resume)
+		released = true
+		waitDisclosureModeTableBlocked(t, ctx, admin, writer)
+		if _, err := batch.ExecContext(ctx, `SELECT pg_advisory_xact_lock($1)`, controlplane.OperatorSelfDisclosureSchemaLock); err != nil {
+			t.Fatalf("pre-locked exclusive advisory lock: %v", err)
+		}
+		if err := batch.Commit(); err != nil {
+			t.Fatal(err)
+		}
+		if err := <-writer; err != nil {
+			t.Fatalf("deadlock victim must retry once: %v", err)
+		}
+		if victims := blocked.deadlocks.Load(); victims != 1 {
+			t.Fatalf("writer deadlock victims = %d, want exactly 1", victims)
+		}
+		saved, err := store.GetOperatorSelfDisclosure(ctx, tenants[1], "prelock-writer")
+		if err != nil || saved.Disclosure.TechAffinity != "expert" || saved.Disclosure.SetupAutonomy != "manual" {
+			t.Fatalf("retried writer lost its answers: %+v %v", saved, err)
+		}
+	})
+	t.Log("218, 219, 221 and shipped 222 ran live as NOSUPERUSER NOBYPASSRLS; SchemaFloor 222 gate, SELECT-only application policy, paused writer fence, multi-tenant FORCE RLS backfill, preserved timestamps, unanswered setup_autonomy, CHECK 23514 fence, idempotent replay, old UI compatibility, CAS and pre-lock deadlock retry verified")
 }
 
 func disclosureWrite(tenant, owner string, answers core.OperatorSelfDisclosure) controlplane.OperatorSelfDisclosure {
@@ -495,6 +573,32 @@ func waitDisclosureAdvisoryBlocked(t *testing.T, ctx context.Context, admin *sql
 			t.Fatalf("cutover crossed paused writer's shared lock: %v", err)
 		case <-timer.C:
 			t.Fatal("cutover never waited for writer's advisory lock")
+		case <-ctx.Done():
+			t.Fatal(ctx.Err())
+		case <-ticker.C:
+		}
+	}
+}
+
+func waitDisclosureModeTableBlocked(t *testing.T, ctx context.Context, admin *sql.DB, done <-chan error) {
+	t.Helper()
+	timer := time.NewTimer(5 * time.Second)
+	defer timer.Stop()
+	ticker := time.NewTicker(5 * time.Millisecond)
+	defer ticker.Stop()
+	for {
+		var waiting bool
+		if err := admin.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM pg_locks WHERE locktype='relation' AND relation='operator_self_disclosure_schema_mode'::regclass AND NOT granted)`).Scan(&waiting); err != nil {
+			t.Fatal(err)
+		}
+		if waiting {
+			return
+		}
+		select {
+		case err := <-done:
+			t.Fatalf("writer crossed the pre-locked mode table: %v", err)
+		case <-timer.C:
+			t.Fatal("writer never waited for the pre-locked mode table")
 		case <-ctx.Done():
 			t.Fatal(ctx.Err())
 		case <-ticker.C:

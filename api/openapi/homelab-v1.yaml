@@ -7643,6 +7643,73 @@ paths:
         "302":
           description: Redirect after logout
 
+  /api/v2/home-node/pairing:
+    post:
+      operationId: createV2HomeNodePairing
+      x-kombify-cli: { command: "home-node pairing", hidden: true }
+      x-kombify-mcp: false # one-click pairing of the Windows client's own Home Node; needs the device key's DPoP proof
+      tags: [Trust]
+      summary: Mint the pairing token of this device's Windows Home Node
+      description: >-
+        One-click Home Node pairing of the Windows Homelab client. Needs the
+        product session cookie pair of this origin with an active membership,
+        and exactly one DPoP proof of the device key for the Gateway's device
+        sign-in route of the named device record. The server forwards the proof
+        to the Gateway as in the device sign-in and relays a Gateway refusal
+        (status, DPoP-Nonce, Retry-After, body) unchanged. It mints only when
+        the Gateway's answer names the same device record, this program's
+        client and the session's subject. The token is stack-less,
+        install-command, local, single use and expires after ten minutes; it is
+        returned once and never logged. Refusals use the device sign-in shape
+        (error, class, retryable, ask); every non-transient refusal is 4xx.
+      parameters:
+        - name: DPoP
+          in: header
+          required: true
+          description: DPoP proof of the device key for POST https://api.kombify.io/v1/devices/{device_id}/sign-in.
+          schema:
+            type: string
+            maxLength: 4096
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [device_id]
+              properties:
+                device_id:
+                  type: string
+                  pattern: "^dvr_[0-9A-HJKMNP-TV-Z]{26}$"
+      responses:
+        "201":
+          description: Pairing token minted (Cache-Control no-store)
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [id, token, expires_at]
+                properties:
+                  id:
+                    type: string
+                  token:
+                    type: string
+                  expires_at:
+                    type: string
+                    format: date-time
+        "400":
+          description: device_request_invalid
+        "401":
+          description: session_required, or a relayed Gateway proof refusal (use_dpop_nonce, device_proof_*)
+        "403":
+          description: origin_refused, membership_required, device_client_mismatch, device_account_mismatch, or a relayed Gateway refusal
+        "415":
+          description: json_required
+        "429":
+          description: device_rate_limited (Retry-After)
+        "503":
+          description: home_node_pairing_unavailable (transient, Retry-After)
+
   # ============================================================
   # SYSTEM
   # ============================================================
@@ -11128,7 +11195,7 @@ paths:
         requiredCapability: homelab.inventory.read
         annotations: { readOnlyHint: true, idempotentHint: true, destructiveHint: false, openWorldHint: false }
       tags: [Unifier]
-      summary: Read the operator's own answers about experience, goals, placement and household
+      summary: Read the operator's own answers about tech affinity, setup depth, goals, placement and household
       description: >-
         Returns the signed-in operator's stored self-disclosure, its source and the capability profile the Unifier
         derives from it. An operator who never answered gets an empty `disclosure`. Pass the returned `source` and
@@ -11165,7 +11232,7 @@ paths:
         requiredCapability: homelab.inventory.write
         annotations: { readOnlyHint: false, idempotentHint: true, destructiveHint: false, openWorldHint: false }
       tags: [Unifier]
-      summary: Store the operator's own answers about experience, goals, placement and household
+      summary: Store the operator's own answers about tech affinity, setup depth, goals, placement and household
       description: >-
         Replaces the signed-in operator's whole self-disclosure; an unanswered question means "not told". The body is
         decoded strictly and every answer must come from the closed vocabulary below. The capability profile in the
@@ -11188,7 +11255,21 @@ paths:
                   type: object
                   additionalProperties: false
                   properties:
-                    experience: { type: string, enum: [hands-off, guided, curious, techie, expert] }
+                    tech_affinity:
+                      type: string
+                      enum: [starter, everyday, builder, expert]
+                      description: How much technical guidance the operator wants; changes only guidance density.
+                    setup_autonomy:
+                      type: string
+                      enum: [manual, assisted, tailored]
+                      description: >-
+                        Setup depth proposed for the operator's future new stacks (manual is clean, assisted is
+                        identity, tailored is tailored). Existing stacks keep their persisted setup depth.
+                    experience:
+                      type: string
+                      enum: [hands-off, guided, curious, techie, expert]
+                      deprecated: true
+                      description: Legacy answer translated to tech_affinity; it is never stored.
                     goals: { type: array, items: { type: string, enum: [photos, media, vault, files, smart-home, ai, dev, mail, game] } }
                     placement: { type: string, enum: [home, rented, both, unsure] }
                     hardware: { type: array, items: { type: string, enum: [none-yet, old-pc, mini-pc, nas, raspberry-pi, rented-server] } }
@@ -13606,6 +13687,20 @@ components:
               components: { type: array, items: { type: string } }
               runtimeAdapterRef: { type: string }
               supplyDockLeaseDimension: { type: string }
+              productMcpTargets:
+                type: array
+                description: Declared, non-secret product MCP reach targets for the relay hook (identity/endpoint/transport/dimension + readiness). AuthKind names custody/auth kind only; no credential or pairing token is carried.
+                items:
+                  type: object
+                  required: [id, endpoint, transport, dimension, ready]
+                  properties:
+                    id: { type: string }
+                    owner: { type: string }
+                    endpoint: { type: string }
+                    transport: { type: string }
+                    authKind: { type: string, description: Declared custody/auth kind name only; never a secret value. }
+                    dimension: { type: string, description: Supply Dock / reach dimension rebuilt from declared catalog facts. }
+                    ready: { type: boolean, description: True only when the Guard relay serving the server is live. }
               relayActivationDefault: { type: boolean, description: The relay activation hook; true only when the Guard relay serving the server is live. }
               custodyBootstrapRequired: { type: boolean }
               custodyBootstrapPending: { type: boolean }

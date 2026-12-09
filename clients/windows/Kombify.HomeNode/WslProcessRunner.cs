@@ -27,7 +27,9 @@ public sealed class WslProcessRunner : IHomeNodeRunner
         {
             start.RedirectStandardOutput = true;
             start.RedirectStandardError = true;
-            start.RedirectStandardInput = invocation.StandardInput is not null;
+            // Always redirected: a child the runner writes nothing to gets a closed stdin, never the
+            // parent's (a child that inherits it can drain it).
+            start.RedirectStandardInput = true;
         }
 
         foreach (var argument in invocation.Arguments)
@@ -56,7 +58,11 @@ public sealed class WslProcessRunner : IHomeNodeRunner
 
             var stdout = ReadAllAsync(process.StandardOutput.BaseStream);
             var stderr = ReadAllAsync(process.StandardError.BaseStream);
-            if (invocation.StandardInput is { } input)
+            if (invocation.StandardInput is null)
+            {
+                process.StandardInput.Close();
+            }
+            else if (invocation.StandardInput is { } input)
             {
                 try
                 {

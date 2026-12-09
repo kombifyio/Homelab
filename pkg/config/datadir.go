@@ -20,7 +20,7 @@ const (
 // directory is returned. Nothing is created, moved or deleted.
 func ResolveStateDir(base string) string {
 	legacy := filepath.Join(base, legacyStateDirName)
-	if info, err := os.Stat(legacy); err == nil && info.IsDir() { //nolint:gosec // base is the operator-configured data root, not request input
+	if info, err := os.Stat(legacy); err == nil && info.IsDir() { // #nosec G703 -- base is the operator-configured data root, not request input
 		return legacy
 	}
 	return filepath.Join(base, stateDirName)

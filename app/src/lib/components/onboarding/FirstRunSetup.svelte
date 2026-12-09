@@ -47,7 +47,10 @@
     saveSetupAccess,
   } from "#lib/onboarding/setup-access.js";
   import { operatorExperience } from "#lib/stores/operatorExperience.svelte.js";
-  import type { SelfDisclosureExperience } from "#lib/api/operatorProfile.js";
+  import type {
+    SelfDisclosureSetupAutonomy,
+    SelfDisclosureTechAffinity,
+  } from "#lib/api/operatorProfile.js";
   import { authStore } from "#lib/stores/auth.svelte.js";
   import {
     createDefaultConfig,
@@ -95,7 +98,10 @@
   );
 
   // -- experience ------------------------------------------------------------
-  let experience = $state<SelfDisclosureExperience>("guided");
+  // Prefilled from what is known (a Cloud prefill for guidance); the setup
+  // depth starts unchosen, so nothing nobody picked is ever stored.
+  let techAffinity = $state<SelfDisclosureTechAffinity | null>(null);
+  let setupAutonomy = $state<SelfDisclosureSetupAutonomy | null>(null);
 
   const page = $derived(pages[index]);
   const last = $derived(index === pages.length - 1);
@@ -140,8 +146,16 @@
       next.push("ai");
     }
     if (signedIn && !access) next.push("access");
-    if (signedIn && operatorExperience.experience === null)
+    if (
+      signedIn &&
+      operatorExperience.loaded &&
+      (!operatorExperience.answeredInHomelab ||
+        operatorExperience.setupAutonomy === null)
+    ) {
+      techAffinity = operatorExperience.techAffinity ?? "everyday";
+      setupAutonomy = operatorExperience.setupAutonomy;
       next.push("experience");
+    }
     pages = next;
     loading = false;
     if (next.length === 0) onNothingToAsk();
@@ -206,7 +220,11 @@
           mode: accessConfig.network.accessMode,
           domainBase: accessConfig.network.domainBase ?? "",
         });
-      else if (page === "experience") await operatorExperience.save(experience);
+      else if (page === "experience")
+        await operatorExperience.save({
+          techAffinity: techAffinity ?? undefined,
+          setupAutonomy: setupAutonomy ?? undefined,
+        });
     } catch {
       error = tr(page === "ai" ? "setup.ai.saveFailed" : "setup.saveFailed");
       saving = false;
@@ -304,8 +322,10 @@
         {:else if page === "experience"}
           <SetupExperience
             {position}
-            value={experience}
-            onChange={(level) => (experience = level)}
+            {techAffinity}
+            {setupAutonomy}
+            onTechAffinityChange={(value) => (techAffinity = value)}
+            onSetupAutonomyChange={(value) => (setupAutonomy = value)}
           />
         {/if}
       </div>

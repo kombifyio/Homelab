@@ -193,13 +193,13 @@ func (client *Remote) call(ctx context.Context, action string, input, output any
 	if err != nil {
 		return errors.New("advanced issuer caller authentication is unavailable")
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, client.endpoint+path, bytes.NewReader(raw))
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, client.endpoint+path, bytes.NewReader(raw)) // #nosec G704 -- endpoint comes from the operator-set EnvRemoteURL validated in NewRemote (https, or loopback http; no userinfo/query/fragment); redirects are refused
 	if err != nil {
 		return err
 	}
 	req.Header.Set(servicecall.HeaderServiceAuth, token)
 	req.Header.Set("Content-Type", "application/json")
-	response, err := client.http.Do(req)
+	response, err := client.http.Do(req) // #nosec G704 -- endpoint comes from the operator-set EnvRemoteURL validated in NewRemote (https, or loopback http; no userinfo/query/fragment); redirects are refused
 	if err != nil {
 		return errors.New("advanced issuer transport unavailable")
 	}

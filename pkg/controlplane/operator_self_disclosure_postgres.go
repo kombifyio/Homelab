@@ -69,6 +69,9 @@ func (s *PostgresStore) UpsertOperatorSelfDisclosure(ctx context.Context, disclo
 	var out *OperatorSelfDisclosure
 	// A check violation aborts PostgreSQL's transaction. Retry once in a new
 	// transaction, reacquiring the lock and re-reading the committed mode.
+	// A deadlock is retried the same way: the hosted forward batch locks the
+	// mode table before migration 219 takes the exclusive advisory lock, so a
+	// writer holding only the shared lock can be chosen as the victim.
 	for attempt := 0; attempt < 2; attempt++ {
 		err = s.withTenant(ctx, normalized.TenantID, func(tx *sql.Tx) error {
 			// First statement in the tenant callback, before the schema-mode
@@ -122,7 +125,7 @@ func (s *PostgresStore) UpsertOperatorSelfDisclosure(ctx context.Context, disclo
 			return nil
 		})
 		var pgErr *pgconn.PgError
-		if err == nil || !errors.As(err, &pgErr) || pgErr.Code != "23514" {
+		if err == nil || !errors.As(err, &pgErr) || (pgErr.Code != "23514" && pgErr.Code != "40P01") {
 			break
 		}
 	}

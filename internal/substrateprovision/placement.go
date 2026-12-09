@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"strings"
 
+	"github.com/kombifyio/homelab/internal/safeconv"
 	"github.com/kombifyio/homelab/internal/substrate"
 )
 
@@ -45,12 +46,12 @@ func ValidatePlacement(p Placement, inventory substrate.Inventory) error {
 	if inventory.Architecture != profile.Architecture || !inventory.HardwareVirtualization {
 		return substrate.ErrCapability
 	}
-	if p.CPU > inventory.CPU || uint64(p.MemoryMiB)*1024*1024 > inventory.MemoryAvailable {
+	if p.CPU > inventory.CPU || safeconv.IntToUint64(p.MemoryMiB)*1024*1024 > inventory.MemoryAvailable {
 		return ErrInsufficientResources
 	}
 	storageOK, bridgeOK := false, false
 	for _, s := range inventory.Storage {
-		if s.ID == p.Storage && s.Active == 1 && s.Available >= uint64(p.DiskGiB)*1024*1024*1024 {
+		if s.ID == p.Storage && s.Active == 1 && s.Available >= safeconv.IntToUint64(p.DiskGiB)*1024*1024*1024 {
 			content := "," + s.Content + ","
 			storageOK = strings.Contains(content, ",images,") && strings.Contains(content, ",import,") && (!profile.CloudInit || strings.Contains(content, ",snippets,")) && (!profile.Appliance || strings.Contains(content, ",vztmpl,"))
 		}

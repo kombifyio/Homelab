@@ -9,10 +9,19 @@
  * stored until the operator confirms the answers. It never computes a
  * capability score: the Unifier derives the profile from the stored answers
  * (KOMBIFY-DESIGN-SYSTEM-STANDARD.md §9.4).
+ *
+ * The two axes arrive as `tech_affinity` and `setup_autonomy`. A link from an
+ * older Cloud that still sends `experience` prefills `tech_affinity` only; it
+ * never implies a setup depth nobody chose.
  */
-import type {
-  OperatorSelfDisclosure,
-  SelfDisclosureExperience,
+import {
+  SETUP_AUTONOMIES,
+  TECH_AFFINITIES,
+  techAffinityFromExperience,
+  type OperatorSelfDisclosure,
+  type SelfDisclosureExperience,
+  type SelfDisclosureSetupAutonomy,
+  type SelfDisclosureTechAffinity,
 } from "#lib/api/operatorProfile.js";
 import type { MessageKey } from "#lib/i18n.js";
 import {
@@ -58,6 +67,8 @@ export const SELF_DISCLOSURE_NOTES_MAX_CHARS = 2_000;
  * Cloud links sent; it is never read, only stripped from the URL.
  */
 export const SELF_DISCLOSURE_PARAMS = [
+  "tech_affinity",
+  "setup_autonomy",
   "experience",
   "goals",
   "placement",
@@ -100,7 +111,10 @@ export function readSelfDisclosureHandoff(
   params: HandoffParams,
 ): OperatorSelfDisclosure | null {
   const disclosure: OperatorSelfDisclosure = {
-    experience: one(params, "experience", EXPERIENCES),
+    tech_affinity:
+      one(params, "tech_affinity", TECH_AFFINITIES) ??
+      techAffinityFromExperience(one(params, "experience", EXPERIENCES)),
+    setup_autonomy: one(params, "setup_autonomy", SETUP_AUTONOMIES),
     goals: many(params, "goals", CANONICAL_USE_CASE_GOALS),
     placement: one(params, "placement", PLACEMENTS),
     hardware: many(params, "hardware", HARDWARE),
@@ -142,19 +156,25 @@ export interface SelfDisclosureReviewRow {
 }
 
 type SelfDisclosureQuestion =
-  | "experience"
+  | "tech_affinity"
+  | "setup_autonomy"
   | "goals"
   | "placement"
   | "hardware"
   | "household"
   | "motivations";
 
-const EXPERIENCE_KEYS: Record<SelfDisclosureExperience, MessageKey> = {
-  "hands-off": "wizard.selfDisclosure.experience.hands-off",
-  guided: "wizard.selfDisclosure.experience.guided",
-  curious: "wizard.selfDisclosure.experience.curious",
-  techie: "wizard.selfDisclosure.experience.techie",
-  expert: "wizard.selfDisclosure.experience.expert",
+const TECH_AFFINITY_KEYS: Record<SelfDisclosureTechAffinity, MessageKey> = {
+  starter: "wizard.selfDisclosure.techAffinity.starter",
+  everyday: "wizard.selfDisclosure.techAffinity.everyday",
+  builder: "wizard.selfDisclosure.techAffinity.builder",
+  expert: "wizard.selfDisclosure.techAffinity.expert",
+};
+
+const SETUP_AUTONOMY_KEYS: Record<SelfDisclosureSetupAutonomy, MessageKey> = {
+  manual: "wizard.selfDisclosure.setupAutonomy.manual",
+  assisted: "wizard.selfDisclosure.setupAutonomy.assisted",
+  tailored: "wizard.selfDisclosure.setupAutonomy.tailored",
 };
 
 const PLACEMENT_KEYS: Record<(typeof PLACEMENTS)[number], MessageKey> = {
@@ -190,7 +210,8 @@ const MOTIVATION_KEYS: Record<(typeof MOTIVATIONS)[number], MessageKey> = {
 };
 
 const QUESTION_KEYS: Record<SelfDisclosureQuestion, MessageKey> = {
-  experience: "wizard.selfDisclosure.question.experience",
+  tech_affinity: "wizard.selfDisclosure.question.techAffinity",
+  setup_autonomy: "wizard.selfDisclosure.question.setupAutonomy",
   goals: "wizard.selfDisclosure.question.goals",
   placement: "wizard.selfDisclosure.question.placement",
   hardware: "wizard.selfDisclosure.question.hardware",
@@ -210,8 +231,16 @@ export function selfDisclosureReviewRows(
   );
   const rows: [SelfDisclosureQuestion, MessageKey[]][] = [
     [
-      "experience",
-      disclosure.experience ? [EXPERIENCE_KEYS[disclosure.experience]] : [],
+      "tech_affinity",
+      disclosure.tech_affinity
+        ? [TECH_AFFINITY_KEYS[disclosure.tech_affinity]]
+        : [],
+    ],
+    [
+      "setup_autonomy",
+      disclosure.setup_autonomy
+        ? [SETUP_AUTONOMY_KEYS[disclosure.setup_autonomy]]
+        : [],
     ],
     [
       "goals",
@@ -288,6 +317,42 @@ export function selfDisclosureWizardConfig(
     };
   }
   return config;
+}
+
+const HANDOFF_FIELDS = [
+  "tech_affinity",
+  "setup_autonomy",
+  "goals",
+  "placement",
+  "hardware",
+  "household",
+  "motivations",
+] as const satisfies readonly (keyof OperatorSelfDisclosure)[];
+
+function answered(value: unknown): boolean {
+  if (Array.isArray(value)) return value.length > 0;
+  return typeof value === "string" ? value.trim() !== "" : value != null;
+}
+
+/**
+ * The confirmed handoff merged into what Homelab already stores: a link fills
+ * only questions the person has not answered in Homelab, so a local answer
+ * always wins. A note the person typed in the review is their own answer.
+ */
+export function mergeSelfDisclosureHandoff(
+  stored: OperatorSelfDisclosure,
+  handedOver: OperatorSelfDisclosure,
+  typedNotes = "",
+): OperatorSelfDisclosure {
+  const merged: OperatorSelfDisclosure = { ...stored };
+  for (const field of HANDOFF_FIELDS) {
+    if (!answered(merged[field]) && answered(handedOver[field])) {
+      (merged as Record<string, unknown>)[field] = handedOver[field];
+    }
+  }
+  const notes = typedNotes.trim();
+  if (notes) merged.notes = notes;
+  return merged;
 }
 
 /** The page URL without the handoff parameters, for history replacement. */

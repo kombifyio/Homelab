@@ -34,6 +34,8 @@ import (
 	"sort"
 	"strings"
 	"time"
+
+	"github.com/kombifyio/homelab/internal/safeconv"
 )
 
 const (
@@ -122,7 +124,7 @@ func (c Challenge) ExtraData() [sha256.Size]byte {
 	h := sha256.New()
 	for _, part := range [][]byte{[]byte(domainTag), []byte(c.ID), []byte(c.Operation), []byte(c.SubjectID), c.Nonce} {
 		var n [4]byte
-		binary.BigEndian.PutUint32(n[:], uint32(len(part)))
+		binary.BigEndian.PutUint32(n[:], safeconv.LenUint32(len(part)))
 		h.Write(n[:])
 		h.Write(part)
 	}

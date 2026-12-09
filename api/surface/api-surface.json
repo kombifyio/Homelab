@@ -3,7 +3,7 @@
   "product": "homelab",
   "source": {
     "path": "api/openapi/homelab-v1.yaml",
-    "sha256": "3887024c378d861c72ad1fd3de5b30cc011aa1c8cf543362cda1044d96b66dd8"
+    "sha256": "3b0537099f3d62b68b9829eb57cc0985766b75322c2031d851c9a585b92c6fe0"
   },
   "envelope": "data",
   "cli": {
@@ -14610,7 +14610,7 @@
       "operationId": "getOperatorSelfDisclosure",
       "method": "GET",
       "path": "/api/v1/operator/self-disclosure",
-      "summary": "Read the operator's own answers about experience, goals, placement and household",
+      "summary": "Read the operator's own answers about tech affinity, setup depth, goals, placement and household",
       "description": "Returns the signed-in operator's stored self-disclosure, its source and the capability profile the Unifier derives from it. An operator who never answered gets an empty `disclosure`. Pass the returned `source` and `disclosure` as `if_unchanged` to replace it safely.",
       "tags": [
         "Unifier"
@@ -14667,7 +14667,7 @@
       "operationId": "putOperatorSelfDisclosure",
       "method": "PUT",
       "path": "/api/v1/operator/self-disclosure",
-      "summary": "Store the operator's own answers about experience, goals, placement and household",
+      "summary": "Store the operator's own answers about tech affinity, setup depth, goals, placement and household",
       "description": "Replaces the signed-in operator's whole self-disclosure; an unanswered question means \"not told\". The body is decoded strictly and every answer must come from the closed vocabulary below. The capability profile in the answer is derived by the Unifier, never stored from the request. With `if_unchanged` the replacement is applied only when the stored value still equals it, otherwise the answer is 412 `self_disclosure_changed`.",
       "tags": [
         "Unifier"
@@ -14683,6 +14683,8 @@
             "additionalProperties": false,
             "properties": {
               "experience": {
+                "deprecated": true,
+                "description": "Legacy answer translated to tech_affinity; it is never stored.",
                 "enum": [
                   "hands-off",
                   "guided",
@@ -14755,6 +14757,25 @@
                   "rented",
                   "both",
                   "unsure"
+                ],
+                "type": "string"
+              },
+              "setup_autonomy": {
+                "description": "Setup depth proposed for the operator's future new stacks (manual is clean, assisted is identity, tailored is tailored). Existing stacks keep their persisted setup depth.",
+                "enum": [
+                  "manual",
+                  "assisted",
+                  "tailored"
+                ],
+                "type": "string"
+              },
+              "tech_affinity": {
+                "description": "How much technical guidance the operator wants; changes only guidance density.",
+                "enum": [
+                  "starter",
+                  "everyday",
+                  "builder",
+                  "expert"
                 ],
                 "type": "string"
               }
@@ -21551,6 +21572,46 @@
                       },
                       "maturity": {
                         "type": "string"
+                      },
+                      "productMcpTargets": {
+                        "description": "Declared, non-secret product MCP reach targets for the relay hook (identity/endpoint/transport/dimension + readiness). AuthKind names custody/auth kind only; no credential or pairing token is carried.",
+                        "items": {
+                          "properties": {
+                            "authKind": {
+                              "description": "Declared custody/auth kind name only; never a secret value.",
+                              "type": "string"
+                            },
+                            "dimension": {
+                              "description": "Supply Dock / reach dimension rebuilt from declared catalog facts.",
+                              "type": "string"
+                            },
+                            "endpoint": {
+                              "type": "string"
+                            },
+                            "id": {
+                              "type": "string"
+                            },
+                            "owner": {
+                              "type": "string"
+                            },
+                            "ready": {
+                              "description": "True only when the Guard relay serving the server is live.",
+                              "type": "boolean"
+                            },
+                            "transport": {
+                              "type": "string"
+                            }
+                          },
+                          "required": [
+                            "id",
+                            "endpoint",
+                            "transport",
+                            "dimension",
+                            "ready"
+                          ],
+                          "type": "object"
+                        },
+                        "type": "array"
                       },
                       "ready": {
                         "type": "boolean"
@@ -42721,6 +42782,76 @@
           "health",
           "v2"
         ]
+      },
+      "mcpExcluded": true
+    },
+    {
+      "operationId": "createV2HomeNodePairing",
+      "method": "POST",
+      "path": "/api/v2/home-node/pairing",
+      "summary": "Mint the pairing token of this device's Windows Home Node",
+      "description": "One-click Home Node pairing of the Windows Homelab client. Needs the product session cookie pair of this origin with an active membership, and exactly one DPoP proof of the device key for the Gateway's device sign-in route of the named device record. The server forwards the proof to the Gateway as in the device sign-in and relays a Gateway refusal (status, DPoP-Nonce, Retry-After, body) unchanged. It mints only when the Gateway's answer names the same device record, this program's client and the session's subject. The token is stack-less, install-command, local, single use and expires after ten minutes; it is returned once and never logged. Refusals use the device sign-in shape (error, class, retryable, ask); every non-transient refusal is 4xx.",
+      "tags": [
+        "Trust"
+      ],
+      "mutating": true,
+      "arguments": [
+        {
+          "name": "d_po_p",
+          "in": "header",
+          "wireName": "DPoP",
+          "required": true,
+          "description": "DPoP proof of the device key for POST https://api.kombify.io/v1/devices/{device_id}/sign-in.",
+          "schema": {
+            "maxLength": 4096,
+            "type": "string"
+          }
+        },
+        {
+          "name": "device_id",
+          "in": "body",
+          "wireName": "device_id",
+          "required": true,
+          "schema": {
+            "pattern": "^dvr_[0-9A-HJKMNP-TV-Z]{26}$",
+            "type": "string"
+          }
+        }
+      ],
+      "body": {
+        "contentType": "application/json",
+        "required": true,
+        "mode": "properties"
+      },
+      "output": {
+        "contentType": "application/json",
+        "schema": {
+          "properties": {
+            "expires_at": {
+              "format": "date-time",
+              "type": "string"
+            },
+            "id": {
+              "type": "string"
+            },
+            "token": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "id",
+            "token",
+            "expires_at"
+          ],
+          "type": "object"
+        }
+      },
+      "cli": {
+        "command": [
+          "home-node",
+          "pairing"
+        ],
+        "hidden": true
       },
       "mcpExcluded": true
     },

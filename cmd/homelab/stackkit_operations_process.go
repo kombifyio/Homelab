@@ -155,7 +155,7 @@ func executeStackKitOperationsRequest(ctx context.Context, payload []byte, enrol
 	if err != nil {
 		return stackKitOperationsResponseEnvelope{}, err
 	}
-	httpRequest, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(payload))
+	httpRequest, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(payload)) // #nosec G704 -- endpoint comes from stackKitOperationsEndpoint: the enrolled https (loopback-only http) heartbeat URL bound to the enrolled runtime agent id
 	if err != nil {
 		return stackKitOperationsResponseEnvelope{}, fmt.Errorf("create StackKits operations request: %w", err)
 	}
@@ -165,7 +165,7 @@ func executeStackKitOperationsRequest(ctx context.Context, payload []byte, enrol
 	httpRequest.Header.Set("X-Kombify-Runtime-Agent-ID", enrollment.RuntimeAgentID)
 	httpRequest.Header.Set("X-Kombify-Tenant-ID", enrollment.TenantID)
 
-	response, err := client.Do(httpRequest)
+	response, err := client.Do(httpRequest) // #nosec G704 -- endpoint comes from stackKitOperationsEndpoint: the enrolled https (loopback-only http) heartbeat URL bound to the enrolled runtime agent id
 	if err != nil {
 		return stackKitOperationsResponseEnvelope{}, fmt.Errorf("execute authenticated StackKits operations request: %w", err)
 	}

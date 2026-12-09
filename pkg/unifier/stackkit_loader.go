@@ -88,7 +88,7 @@ func secureExistingDir(directory string) (string, error) {
 	if err != nil {
 		return "", fmt.Errorf("resolve directory %q: %w", directory, err)
 	}
-	info, err := os.Stat(resolved)
+	info, err := os.Stat(resolved) // #nosec G703 -- directory is the caller-configured StackKits catalog root, already symlink-resolved above, and must be a directory
 	if err != nil {
 		return "", fmt.Errorf("stat directory %q: %w", resolved, err)
 	}

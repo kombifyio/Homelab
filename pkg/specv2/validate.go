@@ -282,14 +282,14 @@ func readCompatibilityManifest(path string) (compatibilityManifest, error) {
 		return compatibilityManifest{}, fmt.Errorf("specv2: %s is required with the StackKits CLI", CompatibilityManifestEnv)
 	}
 	manifestPath := filepath.Clean(path)
-	info, err := os.Lstat(manifestPath) // #nosec G304 -- operator/image configuration selects the immutable manifest.
+	info, err := os.Lstat(manifestPath) // #nosec G304 G703 -- operator/image configuration selects the immutable manifest.
 	if err != nil {
 		return compatibilityManifest{}, fmt.Errorf("specv2: inspect pinned StackKits compatibility manifest: %w", err)
 	}
 	if !info.Mode().IsRegular() || info.Mode()&os.ModeSymlink != 0 || info.Size() <= 0 || info.Size() > maxCompatibilityBytes {
 		return compatibilityManifest{}, fmt.Errorf("specv2: pinned StackKits compatibility manifest must be a bounded regular non-symlink file")
 	}
-	file, err := os.Open(manifestPath) // #nosec G304 -- path passed the bounded regular-file check above.
+	file, err := os.Open(manifestPath) // #nosec G304 G703 -- path passed the bounded regular-file check above.
 	if err != nil {
 		return compatibilityManifest{}, fmt.Errorf("specv2: open pinned StackKits compatibility manifest: %w", err)
 	}

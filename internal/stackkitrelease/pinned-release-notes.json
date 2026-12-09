@@ -1,8 +1,24 @@
 {
   "schemaVersion": "stackkits.release-notes/v1",
-  "version": "v0.63.18",
+  "version": "v0.63.19",
   "changelogUrl": "https://stackkit.cc/changelog",
   "releases": [
+    {
+      "version": "v0.63.19",
+      "date": "2026-12-09",
+      "entries": [
+        {
+          "kind": "fixed",
+          "scope": "security",
+          "text": "every gosec scan analyses the code and fails on loader errors; root security.yml off blind v2.29.0 with no exclusions"
+        },
+        {
+          "kind": "fixed",
+          "scope": "stackkit",
+          "text": "drop a matching tested release when a Foundation image bump adopts it"
+        }
+      ]
+    },
     {
       "version": "v0.63.18",
       "date": "2026-12-09",
@@ -1053,19 +1069,8 @@
           "text": "declare no recovery sequence while Wiki admission is closed"
         }
       ]
-    },
-    {
-      "version": "v0.61.19",
-      "date": "2026-11-28",
-      "entries": [
-        {
-          "kind": "fixed",
-          "scope": "",
-          "text": "diagnose,kvm: reconcile created coolify-proxy drift and align circuit-breaker target"
-        }
-      ]
     }
   ],
   "edition": "public",
-  "releaseIndexSha256": "57cd91cdaecc1cbdb17ca12d94c693a2297fbf1e4143b6417b0dcc395fc839a0"
+  "releaseIndexSha256": "fdd4d04825e4190efd44492348b0609d86730f40365f9a01e83836b46e458dd3"
 }

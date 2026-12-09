@@ -5,6 +5,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"strings"
 	"sync"
 )
 
@@ -53,4 +54,42 @@ func DecodeAgentSurfaces(data []byte) (AgentSurfaceCatalog, error) {
 	}
 	result.Surfaces = catalog.Surfaces
 	return result, nil
+}
+
+// DeclaredProductMCP is the non-secret product MCP declaration from an agent
+// surface. Only reach metadata is retained; credential values are never present.
+type DeclaredProductMCP struct {
+	ID        string `json:"id"`
+	Owner     string `json:"owner"`
+	Endpoint  string `json:"endpoint"`
+	Transport string `json:"transport"`
+	Auth      string `json:"auth"`
+}
+
+// DecodeDeclaredProductMCPs returns the declared product MCP targets from a
+// use-case agent surface. Malformed or identity-less declarations are ignored
+// so one bad surface cannot fail the applied-state read.
+func DecodeDeclaredProductMCPs(surface json.RawMessage) []DeclaredProductMCP {
+	if len(surface) == 0 {
+		return nil
+	}
+	var payload struct {
+		ProductMCPs []DeclaredProductMCP `json:"productMcps"`
+	}
+	if err := json.Unmarshal(surface, &payload); err != nil {
+		return nil
+	}
+	out := make([]DeclaredProductMCP, 0, len(payload.ProductMCPs))
+	for _, mcp := range payload.ProductMCPs {
+		mcp.ID = strings.TrimSpace(mcp.ID)
+		mcp.Endpoint = strings.TrimSpace(mcp.Endpoint)
+		mcp.Transport = strings.TrimSpace(mcp.Transport)
+		mcp.Owner = strings.TrimSpace(mcp.Owner)
+		mcp.Auth = strings.TrimSpace(mcp.Auth)
+		if mcp.ID == "" || mcp.Endpoint == "" || mcp.Transport == "" {
+			continue
+		}
+		out = append(out, mcp)
+	}
+	return out
 }

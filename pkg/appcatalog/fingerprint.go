@@ -410,6 +410,7 @@ func MatchFavicon(body []byte) string {
 func FaviconHash(body []byte) int32 {
 	encLen := base64.StdEncoding.EncodedLen(len(body))
 	if encLen == 0 {
+		// #nosec G115 -- the Shodan/nuclei favicon hash is the murmur3 uint32 reinterpreted as a signed int32 (two's complement); wrap-around is the definition.
 		return int32(murmur3([]byte{'\n'}))
 	}
 	lines := (encLen + 75) / 76
@@ -428,6 +429,7 @@ func FaviconHash(body []byte) int32 {
 	}
 	copy(buf[dst:dst+rem], buf[src:src+rem])
 	buf[dst+rem] = '\n'
+	// #nosec G115 -- the Shodan/nuclei favicon hash is the murmur3 uint32 reinterpreted as a signed int32 (two's complement); wrap-around is the definition.
 	return int32(murmur3(buf))
 }
 
@@ -457,6 +459,7 @@ func murmur3(data []byte) uint32 {
 		tail ^= uint32(rest[0])
 		hash ^= mix(tail)
 	}
+	// #nosec G115 -- murmur3 finalization mixes the input length modulo 2^32 by definition.
 	hash ^= uint32(len(data))
 	hash ^= hash >> 16
 	hash *= 0x85ebca6b

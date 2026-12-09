@@ -183,8 +183,18 @@ public static class DeviceSignInExchange
     private static readonly TimeSpan BackoffStart = TimeSpan.FromSeconds(1);
     private static readonly TimeSpan BackoffCeiling = TimeSpan.FromSeconds(60);
 
-    public static async Task<DeviceSignInTransfer> ExchangeAsync(HttpClient http, Uri serverRoute, string deviceId,
-        DeviceKey key, CancellationToken cancellationToken)
+    public static Task<DeviceSignInTransfer> ExchangeAsync(HttpClient http, Uri serverRoute, string deviceId,
+        DeviceKey key, CancellationToken cancellationToken) =>
+        ProveAsync(http, serverRoute, deviceId, key, null, HttpStatusCode.OK, cancellationToken);
+
+    /// <summary>
+    /// The same proof, nonce and retry rules for another route of the program's own server that forwards the
+    /// device's sign-in proof to the Gateway (Homelab's one-click Home Node pairing): the request also carries the
+    /// product session as <paramref name="cookieHeader"/> when given, and <paramref name="success"/> is the answer
+    /// that ends the exchange.
+    /// </summary>
+    public static async Task<DeviceSignInTransfer> ProveAsync(HttpClient http, Uri serverRoute, string deviceId,
+        DeviceKey key, string? cookieHeader, HttpStatusCode success, CancellationToken cancellationToken)
     {
         var gateway = GatewaySignInUrl(deviceId);
         var body = JsonSerializer.Serialize(new { device_id = deviceId });
@@ -206,11 +216,12 @@ public static class DeviceSignInExchange
                         Content = new StringContent(body, Encoding.UTF8, "application/json"),
                     };
                     request.Headers.Add("DPoP", proof);
+                    if (cookieHeader is not null) request.Headers.TryAddWithoutValidation("Cookie", cookieHeader);
                     request.Headers.Accept.Add(new MediaTypeWithQualityHeaderValue("application/json"));
                     using var response = await http.SendAsync(request, cancellationToken).ConfigureAwait(false);
                     var answer = await ReadAnswerAsync(response, cancellationToken).ConfigureAwait(false);
                     if (response.Headers.TryGetValues("DPoP-Nonce", out var next)) nonce = next.FirstOrDefault()?.Trim();
-                    if (response.StatusCode == HttpStatusCode.OK)
+                    if (response.StatusCode == success)
                     {
                         var cookies = response.Headers.TryGetValues("Set-Cookie", out var lines) ? lines.ToArray() : [];
                         return new DeviceSignInTransfer(answer, cookies);
@@ -276,7 +287,8 @@ public static class DeviceSignInExchange
             ask = root.TryGetProperty("ask", out var a) && a.ValueKind == JsonValueKind.True;
             var shaped = root.TryGetProperty("retryable", out _) && root.TryGetProperty("ask", out _)
                 && parsedClass is "definite" or "transient" or "configuration"
-                && (code.StartsWith("device_", StringComparison.Ordinal) || code is "use_dpop_nonce" or "access_denied" or "membership_required");
+                && (code.StartsWith("device_", StringComparison.Ordinal) || code is "use_dpop_nonce" or "access_denied" or "membership_required" or "session_required"
+                    or "origin_refused" or "json_required");
             if (shaped) cls = parsedClass!;
         }
         catch (JsonException)

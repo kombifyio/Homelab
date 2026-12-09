@@ -76,7 +76,7 @@ func runBackupWorkerJourney(parent context.Context) (returnErr error) {
 		return fail("OWNER")
 	}
 	ca := os.Getenv("HOMELAB_EXECUTION_PUBLIC_CA_FILE")
-	info, err := os.Lstat(ca)
+	info, err := os.Lstat(ca) // #nosec G703 -- Lstat only; the path must equal RUNNER_TEMP/homelab-private-execution/clickhouse-pg-ca.pem in the next statement or the journey fails
 	if !filepath.IsAbs(ca) || filepath.Clean(ca) != filepath.Join(os.Getenv("RUNNER_TEMP"), "homelab-private-execution", "clickhouse-pg-ca.pem") ||
 		err != nil || !info.Mode().IsRegular() || info.Size() > 65536 {
 		return fail("CA")

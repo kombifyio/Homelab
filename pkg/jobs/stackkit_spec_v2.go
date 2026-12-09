@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"regexp"
 	"sort"
 	"strings"
 
@@ -418,13 +419,22 @@ func sortedKeys(document map[string]interface{}) []string {
 	return names
 }
 
+// stackKitTemplateSlugPattern is the shape of a kit slug used as a template
+// directory name: lower-case alphanumerics and hyphens, no dot, no separator.
+// The kit can arrive from the request spec, so it is checked before it is a
+// path element.
+var stackKitTemplateSlugPattern = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,62}$`)
+
 func readStackKitSpecTemplate(kit string) (map[string]interface{}, error) {
+	if !stackKitTemplateSlugPattern.MatchString(kit) {
+		return nil, fmt.Errorf("canonical StackSpec authoring requires a kit slug of lower-case letters, digits and hyphens")
+	}
 	root := strings.TrimSpace(os.Getenv(stackKitSpecTemplateEnv))
 	if root == "" {
 		return nil, fmt.Errorf("canonical StackSpec authoring requires %s", stackKitSpecTemplateEnv)
 	}
 	path := filepath.Join(filepath.Clean(root), kit, "stack-spec.yaml")
-	data, err := os.ReadFile(path) // #nosec G304 -- root comes from the image environment and the kit is a validated slug.
+	data, err := os.ReadFile(path) // #nosec G304 G703 -- root comes from the image environment and kit passed stackKitTemplateSlugPattern above (no dot, no separator), so the join stays one directory below root.
 	if err != nil {
 		return nil, fmt.Errorf("read canonical %s StackSpec template: %w", kit, err)
 	}

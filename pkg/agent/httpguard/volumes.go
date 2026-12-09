@@ -10,6 +10,8 @@ import (
 	"strings"
 
 	"github.com/shirou/gopsutil/v4/disk"
+
+	"github.com/kombifyio/homelab/internal/safeconv"
 )
 
 const (
@@ -57,14 +59,14 @@ func ObserveDataVolumes(ctx context.Context) []HostVolume {
 			continue
 		}
 		seen[mount] = true
-		freeGB := int(usage.Free / hostVolumeMinBytes)
+		freeGB := safeconv.Uint64ToInt(usage.Free / hostVolumeMinBytes)
 		if usage.Free < hostVolumeMinBytes {
 			// Measured free space below 1 GiB is not an unknown zero.
 			freeGB = 1
 		}
 		volumes = append(volumes, HostVolume{
 			MountPoint: mount,
-			SizeGB:     int(usage.Total / hostVolumeMinBytes),
+			SizeGB:     safeconv.Uint64ToInt(usage.Total / hostVolumeMinBytes),
 			FreeGB:     freeGB,
 			Filesystem: strings.ToLower(strings.TrimSpace(partition.Fstype)),
 			Label:      volumeLabel(partition.Device),

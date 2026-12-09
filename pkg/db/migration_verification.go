@@ -16,9 +16,9 @@ const EnvDatabaseMigrationMode = "HOMELAB_DATABASE_MIGRATION_MODE"
 // SchemaFloor is the highest migration number this binary's serving code needs.
 // Bump it in the same pull request that adds a migration the code depends on;
 // an expand migration the code does not read yet may stay above it.
-// Migration 219 adds the automatic app-update authority tables verified by
-// VerifyApplicationPrivileges at boot.
-const SchemaFloor = 219
+// Migration 222 flips the self-disclosure schema mode to v2 and backfills
+// tech_affinity, so the two-axis UI is served only after write_v2 committed.
+const SchemaFloor = 222
 
 // PlatformProjectionSchemaFloor is what the private platform projection process
 // of the same binary needs: the role, grants and policies of migration 173. The

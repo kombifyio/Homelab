@@ -177,7 +177,9 @@ type WizardManagedRuntimeExpansionResult struct {
 type wizardRunHandlers struct {
 	crud       crudRouteHandlers
 	wizardRuns controlplane.WizardRunStore
-	cfg        WizardRunRouteConfig
+	// selfDisclosures reads the creating person's setup_autonomy proposal.
+	selfDisclosures controlplane.OperatorSelfDisclosureStore
+	cfg             WizardRunRouteConfig
 	// identitySnapshots coalesces the dashboard's identity reads per stack.
 	identitySnapshots *identitySnapshotCoalescer
 }
@@ -231,6 +233,7 @@ func newWizardRunHandlers(cfg WizardRunRouteConfig) wizardRunHandlers {
 			kombifyWallet:      cfg.KombifyWallet,
 		},
 		wizardRuns:        stores.WizardRuns,
+		selfDisclosures:   stores.SelfDisclosures,
 		cfg:               cfg,
 		identitySnapshots: newIdentitySnapshotCoalescer(),
 	}

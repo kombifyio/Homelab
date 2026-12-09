@@ -8,6 +8,7 @@ package stackkitrelease
 // entries, and an unknown slug or alternative is reported, never guessed.
 
 import (
+	"encoding/json"
 	"fmt"
 	"regexp"
 	"sort"
@@ -46,19 +47,36 @@ type AppliedUseCaseState struct {
 	ApplyGeneration     int64
 }
 
+// AutoWiringProductMCPTarget is the declared, non-secret reach metadata for one
+// product MCP exposed by an applied use case. It tells the auto-wiring relay
+// hook what it would reach (identity, endpoint, transport and Supply Dock
+// dimension) and whether that reach is ready. AuthKind names the declared
+// custody/auth kind only; no credential, pairing token or secret value is ever
+// carried, minted or read.
+type AutoWiringProductMCPTarget struct {
+	ID        string `json:"id"`
+	Owner     string `json:"owner,omitempty"`
+	Endpoint  string `json:"endpoint"`
+	Transport string `json:"transport"`
+	AuthKind  string `json:"authKind,omitempty"`
+	Dimension string `json:"dimension"`
+	Ready     bool   `json:"ready"`
+}
+
 // AutoWiringEntry is one discovered use case in the plan.
 type AutoWiringEntry struct {
-	Slug                     string   `json:"slug"`
-	Alternative              string   `json:"alternative"`
-	Maturity                 string   `json:"maturity,omitempty"`
-	Components               []string `json:"components,omitempty"`
-	RuntimeAdapterRef        string   `json:"runtimeAdapterRef,omitempty"`
-	SupplyDockLeaseDimension string   `json:"supplyDockLeaseDimension,omitempty"`
-	RelayActivationDefault   bool     `json:"relayActivationDefault"`
-	CustodyBootstrapRequired bool     `json:"custodyBootstrapRequired"`
-	CustodyBootstrapPending  bool     `json:"custodyBootstrapPending"`
-	Ready                    bool     `json:"ready"`
-	ReasonKey                string   `json:"reasonKey"`
+	Slug                     string                       `json:"slug"`
+	Alternative              string                       `json:"alternative"`
+	Maturity                 string                       `json:"maturity,omitempty"`
+	Components               []string                     `json:"components,omitempty"`
+	RuntimeAdapterRef        string                       `json:"runtimeAdapterRef,omitempty"`
+	SupplyDockLeaseDimension string                       `json:"supplyDockLeaseDimension,omitempty"`
+	ProductMCPTargets        []AutoWiringProductMCPTarget `json:"productMcpTargets,omitempty"`
+	RelayActivationDefault   bool                         `json:"relayActivationDefault"`
+	CustodyBootstrapRequired bool                         `json:"custodyBootstrapRequired"`
+	CustodyBootstrapPending  bool                         `json:"custodyBootstrapPending"`
+	Ready                    bool                         `json:"ready"`
+	ReasonKey                string                       `json:"reasonKey"`
 }
 
 // AutoWiringPlan is the deterministic post-deploy auto-wiring plan.
@@ -157,6 +175,7 @@ func buildAutoWiringEntry(catalog UseCaseCatalog, state AppliedUseCaseState) Aut
 	entry.Components = useCaseComponents(useCase, alternative.ID, state.EnabledAddOns)
 	entry.RuntimeAdapterRef = alternative.ProvidesRuntimeAdapterRef
 	entry.SupplyDockLeaseDimension = fmt.Sprintf("homelab.usecase.%s.%s", state.Slug, alternative.ID)
+	entry.ProductMCPTargets = autoWiringProductMCPTargets(useCase.AgentSurface, state.Slug, state.RelayReady)
 	entry.CustodyBootstrapRequired = custodyRequired
 	entry.CustodyBootstrapPending = custodyPending
 	entry.RelayActivationDefault = state.RelayReady
@@ -269,6 +288,31 @@ func addonHasExecutableAlternative(useCase UseCase, addon UseCaseAddOn) bool {
 		}
 	}
 	return false
+}
+
+// autoWiringProductMCPTargets projects the declared product MCP targets of one
+// applied use case into relay-hook reach metadata. The dimension is rebuilt from
+// declared catalog facts (use-case slug + declared MCP id), never copied from a
+// request. Readiness is the relay reach signal only; custody/auth stays declared
+// as AuthKind and no credential or pairing token is ever read.
+func autoWiringProductMCPTargets(surface json.RawMessage, slug string, relayReady bool) []AutoWiringProductMCPTarget {
+	declared := DecodeDeclaredProductMCPs(surface)
+	if len(declared) == 0 {
+		return nil
+	}
+	out := make([]AutoWiringProductMCPTarget, 0, len(declared))
+	for _, mcp := range declared {
+		out = append(out, AutoWiringProductMCPTarget{
+			ID:        mcp.ID,
+			Owner:     mcp.Owner,
+			Endpoint:  mcp.Endpoint,
+			Transport: mcp.Transport,
+			AuthKind:  mcp.Auth,
+			Dimension: fmt.Sprintf("homelab.usecase.%s.product-mcp.%s", slug, mcp.ID),
+			Ready:     relayReady,
+		})
+	}
+	return out
 }
 
 // DiscoverAutoWirableUseCases returns the sorted use-case slugs the catalog

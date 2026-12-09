@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"math"
 	"net"
 	"net/http"
 	"os"
@@ -102,7 +103,12 @@ func serveStackKitOperationsProxy(ctx context.Context, socket string, enrollment
 // operationsPeerPolicy admits root (the executor's StackKits) and the daemon's
 // own user.
 func operationsPeerPolicy() func(uint32) bool {
-	self := uint32(os.Getuid())
+	// (uid_t)-1 is never a peer's uid, so an unrepresentable uid admits no one
+	// instead of saturating to root.
+	self := uint32(math.MaxUint32)
+	if uid := os.Getuid(); uid >= 0 && uint64(uid) < math.MaxUint32 {
+		self = uint32(uid)
+	}
 	if account, err := user.Current(); err == nil {
 		if parsed, parseErr := strconv.ParseUint(account.Uid, 10, 32); parseErr == nil {
 			self = uint32(parsed)

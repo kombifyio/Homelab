@@ -5,6 +5,13 @@
  */
 
 import { ApiRequestError, fetchApi, post } from "./client";
+import {
+  SESSION_RENEWAL_ERROR_CODE,
+  fetchWithSessionRenewal,
+  isSessionRenewalPending,
+  sessionRenewalSignalOf,
+} from "#lib/auth/session-renewal.svelte.js";
+import { tr } from "#lib/i18n.svelte.js";
 import type {
   CloudStackIdentityPatch,
   CloudStackIdentityV1,
@@ -201,24 +208,59 @@ export async function verifyPortalToken(
 /** The session reads must answer inside the guard's patience. */
 const V2_SESSION_READ_TIMEOUT_MS = 10_000;
 
-export async function getV2WhoAmI(): Promise<V2WhoAmIResponse> {
-  const response = await fetch("/api/v2/whoami", {
+async function sendV2WhoAmI(): Promise<Response> {
+  return fetch("/api/v2/whoami", {
     credentials: "include",
     signal: AbortSignal.timeout(V2_SESSION_READ_TIMEOUT_MS),
   });
+}
+
+async function readV2WhoAmI(response: Response): Promise<V2WhoAmIResponse> {
   if (response.status !== 200) {
     // The status is part of the answer: the server's 401 is the definite "no
     // session", while a network fault, a timeout, a 5xx or a 429 says nothing
-    // about the person's session (workspace AUTHENTICATION.md §6).
+    // about the person's session (workspace AUTHENTICATION.md §6). A 401 that
+    // carries the renewal signal is not signed out either; it keeps its code
+    // so callers can tell it apart.
+    const renewal =
+      response.status === 401
+        ? await sessionRenewalSignalOf(response, { viaGateway: false })
+        : null;
     throw new ApiRequestError(`V2 whoami failed: ${response.status}`, {
       status: response.status,
       url: response.url,
       method: "GET",
       retryable:
         response.status === 429 || [502, 503, 504].includes(response.status),
+      ...(renewal ? { code: SESSION_RENEWAL_ERROR_CODE } : {}),
     });
   }
   return (await response.json()) as V2WhoAmIResponse;
+}
+
+/**
+ * The authoritative session read. A 401 carrying the platform renewal signal
+ * is not a signed-out answer: the shared renewal layer renews once (all
+ * concurrent checks share it) and this read is replayed once. A second 401 is
+ * the definite "no session"; every other failure stays a fault.
+ */
+export async function getV2WhoAmI(): Promise<V2WhoAmIResponse> {
+  return readV2WhoAmI(
+    await fetchWithSessionRenewal(sendV2WhoAmI, {
+      viaGateway: false,
+      url: "/api/v2/whoami",
+      method: "GET",
+      pendingMessage: tr("sessionRenewal.pending"),
+    }),
+  );
+}
+
+/**
+ * One session read that never starts a renewal: the renewal's own probe and
+ * the completion of a login exchange use it.
+ */
+export async function probeV2WhoAmI(): Promise<V2WhoAmIResponse> {
+  return readV2WhoAmI(await sendV2WhoAmI());
 }
 
 /**
@@ -231,10 +273,28 @@ export function isV2AuthProvidersNotServed(err: unknown): boolean {
   return (err as { status?: unknown }).status === 404;
 }
 
-/** True only for the server's definite "no session" answer. */
+/**
+ * True when a 401 is the platform renewal answer, required or pending: the
+ * session is not gone, it waits for a renewal (workspace AUTHENTICATION.md §6,
+ * "never a sign-in error").
+ */
+export function isV2WhoAmIRenewal(err: unknown): boolean {
+  if (typeof err !== "object" || err === null) return false;
+  if ((err as { status?: unknown }).status !== 401) return false;
+  return (
+    (err as { code?: unknown }).code === SESSION_RENEWAL_ERROR_CODE ||
+    isSessionRenewalPending(err)
+  );
+}
+
+/**
+ * True only for a 401 that is neither renewal-required nor renewal-pending:
+ * the server's definite "no session" answer.
+ */
 export function isV2WhoAmINoSession(err: unknown): boolean {
   if (typeof err !== "object" || err === null) return false;
-  return (err as { status?: unknown }).status === 401;
+  if ((err as { status?: unknown }).status !== 401) return false;
+  return !isV2WhoAmIRenewal(err);
 }
 
 export async function getV2AuthProviders(): Promise<V2AuthProviderInfo[]> {

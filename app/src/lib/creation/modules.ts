@@ -9,6 +9,7 @@ import GoalsStep from "#lib/components/wizard/steps/GoalsStep.svelte";
 import LoginStep from "#lib/components/wizard/steps/LoginStep.svelte";
 import ServerStep from "#lib/components/wizard/steps/ServerStep.svelte";
 import UsersStep from "#lib/components/wizard/steps/UsersStep.svelte";
+import { bootstrapLevelFromSetupAutonomy } from "#lib/api/operatorProfile.js";
 import { tr, trn, type MessageKey } from "#lib/i18n.svelte.js";
 import { selectedCanonicalUseCasesFromGoals } from "#lib/wizard/index.js";
 import type { StackConfig } from "#lib/wizard/types.js";
@@ -168,6 +169,13 @@ export const CREATION_MODULES: Record<CreationStepKey, CreationStepModule> = {
         frame.config.network.domainBase = domain;
       },
       onDashboardSurfaceSelect: frame.setDashboardSurface,
+      // A new homelab starts at the creator's setup depth; Homelab writes
+      // the same mapping into its install.bootstrapLevel at creation.
+      bootstrapLevel: frame.process.inheritsAccess
+        ? undefined
+        : bootstrapLevelFromSetupAutonomy(
+            frame.context.experience.setupAutonomy,
+          ),
       lane: frame.context.auth.lane,
       cloudConnected:
         frame.context.auth.lane === "saas" ||

@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"strconv"
 	"strings"
 	"time"
@@ -16,6 +17,7 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/kombifyio/homelab/internal/runtimeproduct/serverruntime"
 	"github.com/kombifyio/homelab/internal/runtimeproduct/vmlease"
+	"github.com/kombifyio/homelab/internal/safeconv"
 	"github.com/kombifyio/homelab/pkg/controlplane"
 	"github.com/kombifyio/homelab/pkg/monthlyruntime"
 	"github.com/kombifyio/homelab/pkg/runtimeidentity"
@@ -535,7 +537,12 @@ func (a *NativeAdmission) insertSupportReplacementAdmissionTx(
 		return NativeProvisionAdmissionResult{}, err
 	}
 
-	destOrdinal := int64(request.RuntimeSlotGeneration)
+	if request.RuntimeSlotGeneration > math.MaxInt64 {
+		// The column is a signed bigint; a larger generation is refused rather
+		// than saturated to a different number.
+		return NativeProvisionAdmissionResult{}, fmt.Errorf("%w: runtime slot generation %d exceeds the supported range", ErrNativeAdmissionConflict, request.RuntimeSlotGeneration)
+	}
+	destOrdinal := safeconv.Uint64ToInt64(request.RuntimeSlotGeneration)
 	if _, err := tx.ExecContext(ctx, `
 		UPDATE managed_runtime_support_replacements
 		SET destination_lease_id = $3,
@@ -1423,6 +1430,11 @@ func resolveSupportReplacementProvisionInputsTx(
 		}
 		destOrdinal = maxOrdinal + 1
 	}
+	if destOrdinal < 1 {
+		// The ordinal is carried as an unsigned slot generation below; a
+		// non-positive value must be refused, not clamped to 0.
+		return "", 0, supportReplacementSourceMetadata{}, fmt.Errorf("%w: destination ordinal %d must be positive", ErrNativeAdmissionConflict, destOrdinal)
+	}
 	if destOrdinal <= sr.SourceGenerationOrdinal {
 		return "", 0, supportReplacementSourceMetadata{}, fmt.Errorf("%w: destination ordinal %d must exceed source ordinal %d", ErrNativeAdmissionConflict, destOrdinal, sr.SourceGenerationOrdinal)
 	}
@@ -1548,7 +1560,7 @@ func buildSupportReplacementNativeRequest(
 			StackKit:                    stackkit,
 			NodeRole:                    nodeRole,
 			RuntimeSlotKey:              slotKey,
-			RuntimeSlotGeneration:       uint64(destOrdinal),
+			RuntimeSlotGeneration:       safeconv.Int64ToUint64(destOrdinal),
 			Services:                    services,
 			SupportReplacementID:        sr.ReplacementID,
 			NoChargeConfirmed:           true,
@@ -1600,7 +1612,7 @@ func buildSupportReplacementNativeRequest(
 		TenantID:              sr.TenantID,
 		RuntimeSlotKey:        slotKey,
 		RuntimeSlotID:         sr.RuntimeSlotID,
-		RuntimeSlotGeneration: uint64(destOrdinal),
+		RuntimeSlotGeneration: safeconv.Int64ToUint64(destOrdinal),
 		RuntimeServerID:       serverID,
 		OwnerSubjectID:        sr.OwnerSubjectID,
 		IdempotencyKey:        idempotencyKey,
@@ -1617,7 +1629,7 @@ func buildSupportReplacementNativeRequest(
 				"node_role":               nodeRole,
 				"runtime_slot_key":        slotKey,
 				"runtime_slot_id":         sr.RuntimeSlotID,
-				"runtime_slot_generation": uint64(destOrdinal),
+				"runtime_slot_generation": safeconv.Int64ToUint64(destOrdinal),
 				"support_replacement_id":  sr.ReplacementID,
 				"target_product_slug":     SupportReplacementTargetProductSlug,
 				"target_variant_name":     SupportReplacementTargetVariantName,

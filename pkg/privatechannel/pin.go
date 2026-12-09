@@ -52,7 +52,7 @@ func PinnedTLSConfig(pin string) (*tls.Config, error) {
 	}
 	return &tls.Config{
 		MinVersion:         tls.VersionTLS12,
-		InsecureSkipVerify: true, //nolint:gosec // VerifyConnection pins the key instead of a CA chain.
+		InsecureSkipVerify: true, // #nosec G402 -- VerifyConnection pins the key instead of a CA chain.
 		VerifyConnection: func(state tls.ConnectionState) error {
 			if len(state.PeerCertificates) == 0 {
 				return ErrPinMismatch

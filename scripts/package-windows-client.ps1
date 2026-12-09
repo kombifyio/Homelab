@@ -21,10 +21,14 @@ param(
     # Companion and the client then shows no Companion tab unless one is already installed. Nothing is
     # downloaded here.
     [string]$CompanionInstaller = "",
-    # The Ubuntu base root filesystem the isolated Home Node distribution is
-    # imported from (staged as home-node\ubuntu-base-amd64.tar.gz). A build
-    # without it still installs; the Home Node dialog then asks for a repair
-    # instead of importing. Nothing is downloaded here.
+    # The Ubuntu WSL root filesystem the isolated Home Node distribution is
+    # imported from (staged as home-node\ubuntu-base-amd64.tar.gz). It comes
+    # from scripts/read-home-node-rootfs.ps1, which pins the release by exact
+    # version and SHA-256 and writes home-node-rootfs-carry.json beside it; this
+    # script verifies the file against that record again and stages both, and a
+    # missing record, size or digest mismatch fails the build. A build without
+    # it (the public export, a development build) still installs; the Home Node
+    # dialog then asks for a repair instead of importing. Nothing is downloaded here.
     [string]$HomeNodeRootfs = "",
     # All is the local, pull-request and public self-host path: it stages,
     # zips, builds WiX and writes UNSIGNED-WINDOWS-RELEASE.txt.
@@ -246,9 +250,29 @@ if ($companionSource) {
 if (-not [string]::IsNullOrWhiteSpace($HomeNodeRootfs)) {
     $homeNodeSource = (Resolve-Path -LiteralPath $HomeNodeRootfs -ErrorAction Stop).Path
     if (!(Test-Path -LiteralPath $homeNodeSource -PathType Leaf)) { throw "HomeNodeRootfs ($HomeNodeRootfs) is not a file." }
+    $homeNodeCarryFile = Join-Path (Split-Path -Parent $homeNodeSource) "home-node-rootfs-carry.json"
+    if (!(Test-Path -LiteralPath $homeNodeCarryFile -PathType Leaf)) {
+        throw "No home-node-rootfs-carry.json beside ${homeNodeSource}: the Home Node root filesystem must come from scripts/read-home-node-rootfs.ps1."
+    }
+    $homeNode = Get-Content -Raw -LiteralPath $homeNodeCarryFile | ConvertFrom-Json
+    if ($homeNode.file -notmatch '^[A-Za-z0-9._-]+\.wsl$' -or $homeNode.sha256 -notmatch '^[0-9a-f]{64}$' -or [long]$homeNode.size -le 0 -or $homeNode.version -notmatch '^\d+\.\d+(\.\d+)?$') {
+        throw "home-node-rootfs-carry.json needs a plain .wsl file name, a version, a lowercase sha256 and a size."
+    }
+    if ((Split-Path -Leaf $homeNodeSource) -ne $homeNode.file) {
+        throw "The Home Node root filesystem is $(Split-Path -Leaf $homeNodeSource), home-node-rootfs-carry.json names $($homeNode.file). Refusing to carry it."
+    }
+    if ((Get-Item -LiteralPath $homeNodeSource).Length -ne [long]$homeNode.size) {
+        throw "The Home Node root filesystem is not the pinned $($homeNode.size) bytes. Refusing to carry it."
+    }
+    $homeNodeActual = (Get-FileHash -Algorithm SHA256 -LiteralPath $homeNodeSource).Hash.ToLowerInvariant()
+    if ($homeNodeActual -ne $homeNode.sha256) {
+        throw "Checksum mismatch for the Home Node root filesystem (expected $($homeNode.sha256), got $homeNodeActual). Refusing to carry it."
+    }
     $homeNodeStage = Join-Path $stageDir "home-node"
     New-Item -ItemType Directory -Force -Path $homeNodeStage | Out-Null
     Copy-Item -LiteralPath $homeNodeSource -Destination (Join-Path $homeNodeStage "ubuntu-base-amd64.tar.gz")
+    Copy-Item -LiteralPath $homeNodeCarryFile -Destination (Join-Path $homeNodeStage "home-node-rootfs-carry.json")
+    Write-Host "HOME_NODE_ROOTFS_CARRIED version=$($homeNode.version) file=$($homeNode.file) size=$($homeNode.size) sha256=$($homeNode.sha256)"
 }
 Copy-Item -Force -Path (Join-Path $root "clients\windows\README.md") -Destination (Join-Path $stageDir "README.md")
 $stageAssetsDir = Join-Path $stageDir "Assets"

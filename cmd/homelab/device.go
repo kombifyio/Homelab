@@ -192,7 +192,7 @@ func revertFromReceipts(ctx context.Context, session *devicereadiness.Session, p
 	if strings.TrimSpace(path) == "" {
 		return errors.New("homelab device revert: --receipt names the file prepare --json wrote")
 	}
-	raw, err := os.ReadFile(path)
+	raw, err := os.ReadFile(path) // #nosec G703 -- --receipt is the operator CLI flag naming the file prepare --json wrote
 	if err != nil {
 		return fmt.Errorf("homelab device revert: cannot read %s: %w", path, err)
 	}
@@ -299,7 +299,7 @@ func (r *repeatedFlag) Set(value string) error {
 func resolveDeviceAuth(keyPath string, passphrasePrompt, passwordPrompt bool) (devicereadiness.Auth, error) {
 	auth := devicereadiness.Auth{}
 	if keyPath != "" {
-		material, err := os.ReadFile(keyPath)
+		material, err := os.ReadFile(keyPath) // #nosec G703 -- --key is the operator CLI flag naming the SSH key file
 		if err != nil {
 			return auth, fmt.Errorf("homelab device: cannot read the key at %s: %w", keyPath, err)
 		}

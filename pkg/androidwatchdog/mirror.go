@@ -34,7 +34,7 @@ func (m MirrorManifest) canonicalBytes() []byte {
 	buf.WriteString(domainMirrorManifest)
 	appendLenPrefixed(&buf, []byte(m.HomelabID))
 	appendLenPrefixed(&buf, []byte(m.NodeID))
-	appendInt64(&buf, int64(m.Sequence))
+	appendUint64(&buf, m.Sequence)
 	appendLenPrefixed(&buf, []byte(m.Generation))
 	appendLenPrefixed(&buf, []byte(m.ArchiveSHA256))
 	appendInt64(&buf, m.Size)

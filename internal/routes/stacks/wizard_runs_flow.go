@@ -489,6 +489,16 @@ func (h wizardRunHandlers) projectAndValidate(e *httpx.Event, seed map[string]an
 		return nil, true
 	}
 	h.applyStackBrandProjection(e.Request.Context(), run.tenantID, run.ownerID, projection.Spec)
+	if err := h.applyStackBootstrapLevel(e.Request.Context(), run.tenantID, run.ownerID, projection.Spec, committed); err != nil {
+		logger.Default().Error("wizard_bootstrap_level_unavailable", "error", err, "run_id", run.runID)
+		_ = httpx.Error(e, http.StatusServiceUnavailable, ksapi.ErrCodeUnavailable,
+			"Your setup preference could not be read", wizardRunDetails(
+				"wizard_setup_autonomy_unavailable", true,
+				"Setup preference unavailable",
+				"Your saved setup depth could not be read, so nothing was created. Try again in a moment.",
+			))
+		return nil, true
+	}
 	if h.cfg.Validator == nil {
 		_ = httpx.Error(e, http.StatusServiceUnavailable, ksapi.ErrCodeUnavailable,
 			"StackKits validator is not configured", wizardRunDetails(
@@ -1758,6 +1768,47 @@ func mergeWizardSetupAnswers(wizard map[string]any, answers map[string]map[strin
 		stored[slug] = merged
 	}
 	wizard["use_case_setup_answers"] = stored
+}
+
+// applyStackBootstrapLevel settles install.bootstrapLevel before validation.
+// An existing stack keeps its persisted level: a person's later profile edit
+// affects only that person's guidance and future new stacks. A new stack
+// receives the creating person's setup_autonomy proposal, or the tailored
+// system default when the person never answered.
+func (h wizardRunHandlers) applyStackBootstrapLevel(ctx context.Context, tenantID, ownerID string, spec, committed map[string]any) error {
+	if committed != nil {
+		install, _ := committed["install"].(map[string]any)
+		level, _ := install["bootstrapLevel"].(string)
+		if strings.TrimSpace(level) == "" {
+			return nil
+		}
+		source, _ := install["bootstrapLevelSource"].(string)
+		projected, ok := spec["install"].(map[string]any)
+		if !ok {
+			return nil
+		}
+		projected["bootstrapLevel"] = level
+		if strings.TrimSpace(source) == "" {
+			delete(projected, "bootstrapLevelSource")
+		} else {
+			projected["bootstrapLevelSource"] = source
+		}
+		return nil
+	}
+	var disclosure *core.OperatorSelfDisclosure
+	if h.selfDisclosures != nil && tenantID != "" && ownerID != "" {
+		stored, err := h.selfDisclosures.GetOperatorSelfDisclosure(ctx, tenantID, ownerID)
+		switch {
+		case errors.Is(err, controlplane.ErrNotFound):
+		case err != nil:
+			return err
+		default:
+			disclosure = &stored.Disclosure
+		}
+	}
+	level, source := unifier.BootstrapLevelFromSelfDisclosure(disclosure)
+	_, err := specv2.MaterializeBootstrapLevel(spec, level, source)
+	return err
 }
 
 // applyStackBrandProjection compiles the derived StackSpec.brandProjection

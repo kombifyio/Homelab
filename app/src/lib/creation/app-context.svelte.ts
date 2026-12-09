@@ -54,6 +54,9 @@ export function appCreationContext(
       get level() {
         return operatorExperience.experience;
       },
+      get setupAutonomy() {
+        return operatorExperience.setupAutonomy;
+      },
       load: () => operatorExperience.load(),
     },
     appearance: theme.resolved,

@@ -23,7 +23,7 @@ func waitForInstanceEnrollment(ctx context.Context, cfg *agentModeConfig, log *s
 		}
 		present := false
 		for _, path := range []string{cfg.enrollmentFile, filepath.Join(cfg.stateDir, hostidentity.EnrollmentFileName)} {
-			_, err := os.Lstat(path)
+			_, err := os.Lstat(path) // #nosec G703 -- existence check of the agent's own configured enrollment file and state-directory enrollment file
 			if err != nil && !errors.Is(err, os.ErrNotExist) {
 				return err
 			}

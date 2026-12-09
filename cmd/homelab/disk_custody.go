@@ -20,7 +20,7 @@ func startDiskCustodyImport(ctx context.Context, pool *sql.DB, log *logger.Logge
 	if dataDir == "" {
 		dataDir = "data"
 	}
-	if info, err := os.Stat(dataDir); err != nil || !info.IsDir() {
+	if info, err := os.Stat(dataDir); err != nil || !info.IsDir() { // #nosec G703 -- HOMELAB_DATA_DIR is the operator-configured data directory; Stat only
 		return
 	}
 	go func() {

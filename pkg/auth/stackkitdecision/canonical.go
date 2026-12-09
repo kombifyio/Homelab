@@ -198,9 +198,12 @@ func nextUTF16Unit(s string, pos int, pending uint16) (unit uint16, nextPos int,
 	r, size := utf8.DecodeRuneInString(s[pos:])
 	pos += size
 	if r < 0x10000 {
+		// #nosec G115 -- r comes from utf8.DecodeRuneInString (never negative, RuneError is U+FFFD) and is below 0x10000 here, so it fits uint16.
 		return uint16(r), pos, 0, true
 	}
+	// utf16.EncodeRune returns a valid surrogate pair (U+D800..U+DFFF), both of which fit uint16.
 	r1, r2 := utf16.EncodeRune(r)
+	// #nosec G115 -- surrogate code units are in U+D800..U+DFFF, see above.
 	return uint16(r1), pos, uint16(r2), true
 }
 

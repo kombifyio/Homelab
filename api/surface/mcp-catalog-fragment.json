@@ -4,7 +4,7 @@
   "source": {
     "product": "homelab",
     "path": "api/openapi/homelab-v1.yaml",
-    "sha256": "3887024c378d861c72ad1fd3de5b30cc011aa1c8cf543362cda1044d96b66dd8"
+    "sha256": "3b0537099f3d62b68b9829eb57cc0985766b75322c2031d851c9a585b92c6fe0"
   },
   "tools": [
     {
@@ -13954,6 +13954,8 @@
             "additionalProperties": false,
             "properties": {
               "experience": {
+                "deprecated": true,
+                "description": "Legacy answer translated to tech_affinity; it is never stored.",
                 "enum": [
                   "hands-off",
                   "guided",
@@ -14026,6 +14028,25 @@
                   "rented",
                   "both",
                   "unsure"
+                ],
+                "type": "string"
+              },
+              "setup_autonomy": {
+                "description": "Setup depth proposed for the operator's future new stacks (manual is clean, assisted is identity, tailored is tailored). Existing stacks keep their persisted setup depth.",
+                "enum": [
+                  "manual",
+                  "assisted",
+                  "tailored"
+                ],
+                "type": "string"
+              },
+              "tech_affinity": {
+                "description": "How much technical guidance the operator wants; changes only guidance density.",
+                "enum": [
+                  "starter",
+                  "everyday",
+                  "builder",
+                  "expert"
                 ],
                 "type": "string"
               }

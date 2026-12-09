@@ -93,6 +93,7 @@ func runNativeServingChild(ctx context.Context, dsn, identity string, execution 
 	if err != nil {
 		return err
 	}
+	// #nosec G702 -- self re-exec: executable is os.Executable() and the arguments are this process's own os.Args[1:], so no input from outside the process chooses the program.
 	command := exec.Command(executable, os.Args[1:]...)
 	command.Stdout, command.Stderr = os.Stdout, os.Stderr
 	exclude := map[string]bool{db.EnvDatabaseURL: true, db.EnvMigrationDatabaseURL: true, db.EnvDatabaseMigrationMode: true, db.EnvAllowDBGenesis: true, db.EnvExpectedDatabaseIdentity: true, db.EnvStoreBackend: true, parentPipeShutdownEnv: true, "HOMELAB_LOCAL_DATABASE_OPERATOR_URL": true, "PGPASSWORD": true, "PGPASSFILE": true, "PGSERVICE": true, "PGSERVICEFILE": true}

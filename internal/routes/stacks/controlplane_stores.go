@@ -20,6 +20,9 @@ type ControlPlaneStores struct {
 	WizardRuns controlplane.WizardRunStore
 	Services   controlplane.ServiceRuntimeStore
 	Onboarding controlplane.OnboardingStateStore
+	// SelfDisclosures is the person-scoped profile a new stack's
+	// install.bootstrapLevel is materialized from at creation.
+	SelfDisclosures controlplane.OperatorSelfDisclosureStore
 }
 
 var controlPlaneStores struct {
