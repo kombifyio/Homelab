@@ -1360,6 +1360,7 @@ func (h wizardRunHandlers) persistWizardHomelabIntent(ctx context.Context, run *
 		return errors.New("atomic homelab intent persistence is unavailable")
 	}
 	decisions := run.explicitIntent
+	onboarding := h.useCaseOnboarding(ctx, run, stackID, projection)
 	updated, err := store.MutateHomelabIntent(ctx, run.tenantID, run.homelab.ID, func(intentDoc map[string]any) error {
 		wizard, _ := intentDoc["wizard"].(map[string]any)
 		if wizard == nil {
@@ -1475,6 +1476,8 @@ func (h wizardRunHandlers) persistWizardHomelabIntent(ctx context.Context, run *
 			wizard["workload_bootstrap_levels"] = stored
 		}
 		mergeWizardSetupAnswers(wizard, decisions.UseCaseSetupAnswers)
+		mergeWizardFirstSteps(wizard, decisions.UseCaseFirstSteps)
+		mergeUseCaseOnboarding(wizard, onboarding)
 		if decisions.Access.Mode != "" || decisions.Access.Publications != nil {
 			wizard["access"] = decisions.Access
 		}

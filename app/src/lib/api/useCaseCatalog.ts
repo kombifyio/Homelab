@@ -11,6 +11,7 @@ import {
   type UseCaseCatalogView,
 } from "@kombiverselabs/ui/usecase";
 import { fetchApi } from "./client";
+import { attachOnboarding } from "#lib/wizard/useCaseOnboarding.js";
 
 // The catalog vocabulary lives in the shared UI package, so Cloud and
 // Homelab read the same release catalog the same way.
@@ -61,7 +62,10 @@ export async function loadPreviewUseCaseCatalog(tag = "latest"): Promise<{
     const response = await fetch(`/preview-catalogs/${tag}.json`);
     if (!response.ok) return { views: new Map() };
     const data = (await response.json()) as UseCaseCatalogResponse;
-    return { views: catalogViewsFromResponse(data), release: data.release };
+    return {
+      views: attachOnboarding(catalogViewsFromResponse(data), data),
+      release: data.release,
+    };
   } catch {
     return { views: new Map() };
   }
@@ -85,7 +89,7 @@ export async function loadUseCaseCatalog(): Promise<
     "/api/v1/stackkits/use-cases",
   );
   if (res.data?.configured === false) return new Map();
-  const views = catalogViewsFromResponse(res.data);
+  const views = attachOnboarding(catalogViewsFromResponse(res.data), res.data);
   if (views.size === 0) {
     throw new Error("The StackKits release catalog lists no use cases.");
   }

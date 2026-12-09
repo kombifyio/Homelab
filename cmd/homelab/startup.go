@@ -481,6 +481,11 @@ func runHomelab(ctx context.Context) error {
 	if store := controlPlanePostgresStore(v2Boot); store != nil {
 		orch.AddTerminalJobObserver(guardHeartbeatTimeoutProjector{store: store})
 		orch.AddTerminalJobObserver(appliedStateProjector{store: store})
+		if notificationOutbox != nil {
+			// homelab.on_use_case_ready, once a use case a wizard run added
+			// finished rolling out (internal/usecaseready).
+			orch.AddTerminalJobObserver(useCaseReadyNotifier{outbox: notificationOutbox, store: store})
+		}
 	}
 	rilSignalOutbox, rilSignalWorker := bootRILSignalRuntime(v2Boot, startup.cfg.Edition, buildRevision, log)
 	guardReach := bootGuardReach(v2Boot, startup.cfg.Edition, orch, log)

@@ -55,6 +55,17 @@ func (h wizardRunHandlers) loadStoredWizardGoals(ctx context.Context, run *wizar
 	intent.UseCaseSettings = mergeWizardDecisions(decisionsForGoals(stored.UseCaseSettings, intent.Goals), intent.UseCaseSettings)
 	intent.UseCaseCapabilities = mergeWizardDecisions(decisionsForGoals(stored.UseCaseCapabilities, intent.Goals), intent.UseCaseCapabilities)
 	intent.UseCaseSetupAnswers = mergeWizardDecisions(decisionsForGoals(stored.UseCaseSetupAnswers, intent.Goals), intent.UseCaseSetupAnswers)
+	// A saved first-step choice rides along for its goal unless this run
+	// chose again; the choice replaces the whole list, it is never merged.
+	for slug, steps := range stored.UseCaseFirstSteps {
+		if _, chosen := intent.UseCaseFirstSteps[slug]; chosen || !slices.Contains(intent.Goals, slug) {
+			continue
+		}
+		if intent.UseCaseFirstSteps == nil {
+			intent.UseCaseFirstSteps = map[string][]string{}
+		}
+		intent.UseCaseFirstSteps[slug] = append([]string{}, steps...)
+	}
 	access := make(map[string]specv2.UseCaseAccessIntent)
 	for slug, decision := range stored.UseCaseAccess {
 		if slices.Contains(intent.Goals, slug) {

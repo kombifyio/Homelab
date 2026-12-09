@@ -4,7 +4,7 @@
   "source": {
     "product": "homelab",
     "path": "api/openapi/homelab-v1.yaml",
-    "sha256": "3b0537099f3d62b68b9829eb57cc0985766b75322c2031d851c9a585b92c6fe0"
+    "sha256": "de5d54ded82c1ca6b8747f9c1539f24518139a3746e2ba99d24d3f9eaf5b8bc6"
   },
   "tools": [
     {
@@ -2147,6 +2147,21 @@
                   "type": "object"
                 },
                 "description": "Capability option id (or \"off\") per capability id, per selected use-case slug.",
+                "type": "object"
+              },
+              "use_case_first_steps": {
+                "additionalProperties": {
+                  "items": {
+                    "maxLength": 64,
+                    "minLength": 1,
+                    "type": "string"
+                  },
+                  "maxItems": 4,
+                  "type": "array",
+                  "uniqueItems": true
+                },
+                "description": "First steps (StackKits catalog firstSteps ids) to offer after the rollout, per selected use-case slug. An empty list chooses none; an absent use case takes the catalog's preselection. Installs nothing; carried to the homelab.on_use_case_ready event.",
+                "maxProperties": 64,
                 "type": "object"
               },
               "use_case_settings": {
@@ -10360,6 +10375,21 @@
                   "type": "object"
                 },
                 "description": "Capability option id (or \"off\") per capability id, per selected use-case slug.",
+                "type": "object"
+              },
+              "use_case_first_steps": {
+                "additionalProperties": {
+                  "items": {
+                    "maxLength": 64,
+                    "minLength": 1,
+                    "type": "string"
+                  },
+                  "maxItems": 4,
+                  "type": "array",
+                  "uniqueItems": true
+                },
+                "description": "First steps (StackKits catalog firstSteps ids) to offer after the rollout, per selected use-case slug. An empty list chooses none; an absent use case takes the catalog's preselection. Installs nothing; carried to the homelab.on_use_case_ready event.",
+                "maxProperties": 64,
                 "type": "object"
               },
               "use_case_settings": {

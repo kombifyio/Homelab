@@ -41,6 +41,11 @@ export interface WizardIntent {
   use_case_capabilities?: Record<string, Record<string, string>>;
   /** Desired setup answers, including pending/off; never executable authority. */
   use_case_setup_answers?: Record<string, Record<string, string[]>>;
+  /**
+   * First steps to offer once the use case is ready (catalog firstSteps ids).
+   * An empty list chooses none; an absent use case takes the catalog default.
+   */
+  use_case_first_steps?: Record<string, string[]>;
   /** Desired decisions; the backend saves and blocks until node enforcement is supported. */
   use_case_access?: Record<
     string,

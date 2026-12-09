@@ -38,6 +38,7 @@ import { profileExpansionGoals } from "./creationTemplates.js";
 import { tr } from "#lib/i18n.svelte.js";
 import { remoteSshKeyLabel } from "./remote-credential";
 import { useCaseTitle } from "./creationGoalText";
+import { FIRST_STEPS_QUESTION } from "./useCaseOnboarding.js";
 /**
  * An answer that cannot become a run. Its message is already written for the
  * person (catalog text), unlike an unexpected error, so the creation screen
@@ -177,6 +178,26 @@ function runUseCaseSetupAnswers(
         ]),
       )
     : undefined;
+}
+
+/**
+ * The first steps chosen in the guided setup's "Danach" step, per selected
+ * use case. A use case whose setup never reached that step sends none and
+ * gets the catalog's preselection.
+ */
+function runUseCaseFirstSteps(
+  config: StackConfig,
+  goals: string[],
+): WizardIntent["use_case_first_steps"] {
+  const chosen = Object.entries(config.useCaseSetupAnswers ?? {}).flatMap(
+    ([slug, answers]) => {
+      const steps = answers?.[FIRST_STEPS_QUESTION];
+      return goals.includes(slug) && Array.isArray(steps)
+        ? [[slug, [...new Set(steps)].slice(0, 4)] as const]
+        : [];
+    },
+  );
+  return chosen.length ? Object.fromEntries(chosen) : undefined;
 }
 
 /** Normalize the client kit reference onto an installable v2 kit slug. */
@@ -437,6 +458,8 @@ export function buildFoundRunRequest(
     config,
     intent.goals ?? [],
   );
+  const foundFirstSteps = runUseCaseFirstSteps(config, intent.goals ?? []);
+  if (foundFirstSteps) intent.use_case_first_steps = foundFirstSteps;
   const foundSettings = runUseCaseSettings(config, intent.goals ?? []);
   if (foundSettings) intent.use_case_settings = foundSettings;
   const foundCapabilities = runUseCaseCapabilities(config, intent.goals ?? []);
@@ -505,6 +528,8 @@ export function buildJoinRunRequest(
     config,
     intent.goals ?? [],
   );
+  const joinFirstSteps = runUseCaseFirstSteps(config, intent.goals ?? []);
+  if (joinFirstSteps) intent.use_case_first_steps = joinFirstSteps;
   const joinSettings = runUseCaseSettings(config, intent.goals ?? []);
   if (joinSettings) intent.use_case_settings = joinSettings;
   const joinCapabilities = runUseCaseCapabilities(config, intent.goals ?? []);
@@ -551,6 +576,8 @@ export function buildExtendRunRequest(
   };
   intent.profile_expansions = profileExpansions(config, goals);
   intent.use_case_setup_answers = runUseCaseSetupAnswers(config, goals);
+  const firstSteps = runUseCaseFirstSteps(config, goals);
+  if (firstSteps) intent.use_case_first_steps = firstSteps;
   const settings = runUseCaseSettings(config, goals);
   if (settings) intent.use_case_settings = settings;
   const capabilities = runUseCaseCapabilities(config, goals);

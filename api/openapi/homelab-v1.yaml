@@ -9658,6 +9658,15 @@ paths:
                           type: array
                           maxItems: 128
                           items: { type: string, maxLength: 128 }
+                    use_case_first_steps:
+                      type: object
+                      maxProperties: 64
+                      description: "First steps (StackKits catalog firstSteps ids) to offer after the rollout, per selected use-case slug. An empty list chooses none; an absent use case takes the catalog's preselection. Installs nothing; carried to the homelab.on_use_case_ready event."
+                      additionalProperties:
+                        type: array
+                        maxItems: 4
+                        uniqueItems: true
+                        items: { type: string, minLength: 1, maxLength: 64 }
                     backup:
                       type: object
                       additionalProperties: false
@@ -9937,6 +9946,15 @@ paths:
                           type: array
                           maxItems: 128
                           items: { type: string, maxLength: 128 }
+                    use_case_first_steps:
+                      type: object
+                      maxProperties: 64
+                      description: "First steps (StackKits catalog firstSteps ids) to offer after the rollout, per selected use-case slug. An empty list chooses none; an absent use case takes the catalog's preselection. Installs nothing; carried to the homelab.on_use_case_ready event."
+                      additionalProperties:
+                        type: array
+                        maxItems: 4
+                        uniqueItems: true
+                        items: { type: string, minLength: 1, maxLength: 64 }
                     backup:
                       type: object
                       additionalProperties: false

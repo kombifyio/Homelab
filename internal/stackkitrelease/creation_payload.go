@@ -42,6 +42,14 @@ func CreationCatalogPayload(
 		if len(useCase.Bundles) > 0 {
 			entry["bundles"] = useCase.Bundles
 		}
+		// Ready-made starts and the first steps after the rollout, when the
+		// pinned release declares them for this use case.
+		if len(useCase.Templates) > 0 {
+			entry["templates"] = useCase.Templates
+		}
+		if len(useCase.FirstSteps) > 0 {
+			entry["first_steps"] = useCase.FirstSteps
+		}
 		if useCase.Docs != "" {
 			entry["docs"] = useCase.Docs
 		}
