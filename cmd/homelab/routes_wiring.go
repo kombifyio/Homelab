@@ -227,10 +227,7 @@ func registerCoreRoutes(router *httpx.Router, deps routeDeps, managedLeases jobs
 		deps.orch.ConfigureCustomerRegistryIssuer(deps.guardReach.IssueCustomerRegistryGrant)
 	}
 	deps.orch.ConfigureStackKitCommander(stackKitCommander)
-	var notificationOutbox productnotifications.ProductEventEnqueuer
-	if deps.monitor != nil {
-		notificationOutbox = deps.monitor.notifyOutbox
-	}
+	notificationOutbox := applicationNotices(deps)
 	stackroutes.RegisterRuntimeRoutesWithModeAndFeatures(router, runtimeAuthStore(deps), deps.orch, cfg.DeploymentMode, deps.featureSvc, managedLeases, notificationOutbox)
 	routes.RegisterDriftRoutesWithStores(router, deps.orch, routes.DriftRouteStores{
 		Stacks: stores.Stacks,
@@ -388,12 +385,14 @@ func bootstrapCanonicalAuth(ctx context.Context, deps routeDeps) error {
 // other clients. A local Windows controller also uses HTTPS because its Guard
 // enrollment is exposed through the private-LAN bridge while gRPC deliberately
 // remains loopback-only. Other self-hosted installations retain their mTLS
-// gRPC preference.
-func stackKitCommanderForDeployment(mode config.DeploymentMode, environment string, https jobs.StackKitCommandSender, grpc jobs.StackKitCommandSender) jobs.StackKitCommandSender {
-	if mode.IsSaaS() || strings.EqualFold(strings.TrimSpace(environment), "local") || grpc == nil {
-		return https
+// gRPC preference when they run that listener. The server is converted to the
+// interface only when it exists: a nil *grpcserver.Server in the interface
+// would pass every nil check downstream and route commands to no listener.
+func stackKitCommanderForDeployment(mode config.DeploymentMode, environment string, https jobs.StackKitCommandSender, grpcSrv *grpcserver.Server) jobs.StackKitCommandSender {
+	if stackKitCommandsUseMTLS(mode, environment, grpcSrv) {
+		return grpcSrv
 	}
-	return grpc
+	return https
 }
 
 // portalSession builds the embedded-SSO session settings from the V2 boot so
@@ -1115,13 +1114,17 @@ func (deps *routeDeps) sharedFeatureService() *features.Service {
 func registerWizardRoutes(router *httpx.Router, deps routeDeps, featureSvc *features.Service, managedLeases jobs.ManagedLeaseManager, managedExpansion *routes.ManagedRuntimeExpansion) {
 	stores := stackControlPlaneStores(deps.v2)
 	cfg := routes.WizardRouteConfig{
-		Seeds:           specv2.NewTemplateSeedSourceFromEnv(),
 		RemoteSSHTester: routes.NewDiscoveryRemoteSSHAdapter(discovery.New()),
 		Wallet:          stores.Wallet,
 		KombifyWallet:   deps.wallet,
 		Servers:         stores.Servers,
 		Services:        stores.Services,
 		Stacks:          stores.Stacks,
+	}
+	// Without HOMELAB_STACKKIT_SPEC_TEMPLATES the source is nil; leave the
+	// interface unset so the wizard answers its precise "templates unavailable".
+	if seeds := specv2.NewTemplateSeedSourceFromEnv(); seeds != nil {
+		cfg.Seeds = seeds
 	}
 	var migrator specv2.SpecMigrator
 	validator, err := specv2.NewCLIValidatorFromEnv()
@@ -1139,10 +1142,7 @@ func registerWizardRoutes(router *httpx.Router, deps routeDeps, featureSvc *feat
 	layoutAdvice := newLayoutAdvice(deps, stores, cfg.Projector, validator, multiNodeJoin)
 	routes.RegisterLayoutRecommendationRoutes(router, routes.LayoutRecommendationRouteConfig{Service: layoutAdvice})
 
-	var notificationOutbox productnotifications.ProductEventEnqueuer
-	if deps.monitor != nil {
-		notificationOutbox = deps.monitor.notifyOutbox
-	}
+	notificationOutbox := applicationNotices(deps)
 	wizardRunConfig := stackroutes.WizardRunRouteConfig{
 		AuthRuntime:      runtimeAuthStore(deps),
 		Orch:             deps.orch,

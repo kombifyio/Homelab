@@ -27,7 +27,10 @@ internal sealed partial class ClientWindow
             using var limit = new CancellationTokenSource(TimeSpan.FromSeconds(15));
             var identity = await CurrentConnectIdentityAsync(limit.Token);
             var state = await Task.Run(DeviceSignIn.Read, limit.Token);
-            if (state.Kind != DeviceSignInKind.SignedIn || state.Subject != identity.Subject || state.DeviceId.Length == 0)
+            // The shared state names the account by its subject hash (desktop-device-sign-in.v1 §1), whoami by the raw subject.
+            if (state.Kind != DeviceSignInKind.SignedIn
+                || state.Subject != DeviceSignIn.SubjectHash(DeviceSignIn.KombifyIssuer, identity.Subject)
+                || state.DeviceId.Length == 0)
                 return null;
             using (var key = await Task.Run(DeviceKey.Open, limit.Token))
             {
@@ -65,7 +68,9 @@ internal sealed partial class ClientWindow
                 throw new HomeNodePairingException(
                     "This window is now signed in to another account. Close this dialog and open it again.", false);
             var state = await Task.Run(DeviceSignIn.Read, token);
-            if (state.Kind != DeviceSignInKind.SignedIn || state.Subject != expectedSubject || state.DeviceId.Length == 0)
+            if (state.Kind != DeviceSignInKind.SignedIn
+                || state.Subject != DeviceSignIn.SubjectHash(DeviceSignIn.KombifyIssuer, expectedSubject)
+                || state.DeviceId.Length == 0)
                 throw new HomeNodePairingException("This device is no longer signed in to this account.", true);
             using var key = await Task.Run(DeviceKey.Open, token)
                 ?? throw new HomeNodePairingException("This device has no device key any more.", true);

@@ -46,7 +46,7 @@ const (
 	deviceSignInPath           = "/api/v2/auth/device/sign-in"
 	deviceSignInCaller         = "homelab"
 	deviceSignInAppID          = "homelab-desktop"
-	deviceSignInGatewayTarget  = "kombify-gateway"
+	deviceSignInGatewayTarget  = "gateway" // servicecall audiences are "kombify-" + target
 	deviceSignInGatewayOrigin  = "https://api.kombify.io"
 	deviceSignInAudience       = "https://api.kombify.io"
 	deviceSignInIssuer         = "https://login.kombify.io"

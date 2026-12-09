@@ -59,7 +59,7 @@ internal sealed partial class ClientWindow
     }
 
     private static string SignedOutUrl(bool personSignedOut) =>
-        new Uri(ProductOrigin, personSignedOut ? "/login?manual=1&logged_out=1" : "/login?manual=1").ToString();
+        new Uri(ProductOrigin, personSignedOut ? "/login?manual=1&client=windows&logged_out=1" : "/login?manual=1&client=windows").ToString();
 
     /// <summary>The ordinary signed-out page: the product's sign-in page without an automatic browser login.</summary>
     private void ShowCloudSignedOut(bool personSignedOut = false)

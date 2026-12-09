@@ -7,7 +7,7 @@ namespace Kombify.Homelab.Client;
 internal sealed partial class ClientWindow
 {
     private const int WmSysCommand = 0x0112;
-    private const int HomeNodeMenuCommand = 0x4B41; // low four bits must be zero for WM_SYSCOMMAND ids
+    private const int HomeNodeMenuCommand = 0x4B50; // low four bits must be zero for WM_SYSCOMMAND ids: 0x4B41 & 0xFFF0 collided with Connect (0x4B40)
     private bool _homeNodeOpening;
 
     [DllImport("user32.dll")]
