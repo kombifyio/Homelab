@@ -28,12 +28,21 @@ export async function getServerAccess(serverId: string): Promise<ServerAccess> {
   return response.data;
 }
 
+/**
+ * Opens a browser terminal on a server: its host shell, or with `container`
+ * the shell of that managed service container (the server checks it is one).
+ */
 export async function createTerminalSession(
   serverId: string,
+  container?: string,
 ): Promise<TerminalSession> {
   const response = await fetchApi<TerminalSession>(
     `/api/v1/servers/${encodeURIComponent(serverId)}/terminal-sessions`,
-    { method: "POST", credentials: "include" },
+    {
+      method: "POST",
+      credentials: "include",
+      ...(container ? { body: JSON.stringify({ container }) } : {}),
+    },
   );
   return response.data;
 }

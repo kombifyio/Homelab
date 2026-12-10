@@ -45,14 +45,14 @@ COPY --from=backend /out/guard-release-tool /usr/local/bin/guard-release-tool
 COPY scripts/new-linux-stackkit-spec-templates.sh ./scripts/new-linux-stackkit-spec-templates.sh
 COPY docs/examples/seeds ./docs/examples/seeds
 COPY Dockerfile ./Dockerfile
-ARG STACKKIT_RELEASE_TAG="v0.64.2"
+ARG STACKKIT_RELEASE_TAG="v0.64.3"
 ARG STACKKIT_RELEASE_KIT="cloud-kit"
 ARG STACKKIT_RELEASE_BOOTSTRAP_KIT="basement-kit"
 ARG STACKKIT_RELEASE_REPO="kombifyio/StackKits"
-ARG STACKKIT_RELEASE_ARCHIVE_SHA256="5c1dfd3b409d7d108e40862fe3ca970bd61bdd0dc43429caf870df9180dd4c25"
-ARG STACKKIT_RELEASE_INDEX_SHA256="07de69ff3290cd02cda8a4ba8c3ae09267d8297a11f0d2ea4ff1e30c58d6a476"
-ARG STACKKIT_RELEASE_COMPATIBILITY_SHA256="fc7c87b7a88f1b433bef2bd83da7ce1a4dd5213d871d03843b26499cccd4c9dd"
-ARG STACKKIT_RELEASE_USE_CASE_CATALOG_SHA256="62c55cbd40cb1243539b84329724f33bc5b9a365cd4be1df6cc255deba178b8f"
+ARG STACKKIT_RELEASE_ARCHIVE_SHA256="4a752683b970246a9c5a7fd8992eb04161cfc571a25382b401329a1196d3b168"
+ARG STACKKIT_RELEASE_INDEX_SHA256="c3a3e747686767dc9e02c37fed8526bedb8de311300e7d67476708265e39611a"
+ARG STACKKIT_RELEASE_COMPATIBILITY_SHA256="aa0bdab9920d472c56ed78bfdf2c0400a5914515d84dc3dc56baa818cfaad304"
+ARG STACKKIT_RELEASE_USE_CASE_CATALOG_SHA256="d4e88835ac848fa0266d104882e0da9ec81090d4347fdc775ff02784c2000551"
 ARG GIT_COMMIT=""
 ARG HOMELAB_PRODUCT_VERSION=""
 RUN set -eu; \
@@ -100,9 +100,10 @@ ARG HOMELAB_PRODUCT_VERSION=""
 LABEL org.opencontainers.image.revision="${GIT_COMMIT}" \
       org.opencontainers.image.version="${HOMELAB_PRODUCT_VERSION}" \
       org.opencontainers.image.source="https://github.com/kombifyio/Homelab"
-RUN apk add --no-cache ca-certificates curl docker-cli docker-cli-compose git jq openssh-client
-RUN addgroup -S homelab && adduser -S -G homelab homelab && mkdir -p /data && chown homelab:homelab /data
+RUN apk add --no-cache ca-certificates curl docker-cli docker-cli-compose git jq openssh-client su-exec
+RUN addgroup -S -g 10001 homelab && adduser -S -D -u 10001 -G homelab homelab && mkdir -p /data && chown homelab:homelab /data
 COPY --from=backend /out/homelab /app/homelab
+COPY --chmod=755 scripts/selfhost-entrypoint.sh /app/selfhost-entrypoint.sh
 COPY install.sh /app/install.sh
 COPY install.ps1 /app/install.ps1
 COPY --from=signed-runtime /app/.stackkit /app/.stackkit
@@ -127,5 +128,6 @@ ENV HOMELAB_PORT=5260
 EXPOSE 5260 5263
 WORKDIR /app
 VOLUME ["/data"]
-USER homelab
-ENTRYPOINT ["/app/homelab"]
+# The entrypoint repairs persistent ownership, then execs Homelab as 10001:10001.
+USER root
+ENTRYPOINT ["/app/selfhost-entrypoint.sh"]

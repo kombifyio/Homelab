@@ -54,6 +54,9 @@ type Entry struct {
 	Vendor      *stackkitrelease.ApplicationVendor  `json:"vendor,omitempty"`
 	// HomepageURL is the project's own website, from the generated table.
 	HomepageURL string `json:"homepage_url,omitempty"`
+	// Embed is "allowed" when the pinned StackKits presentation lets kombify
+	// dashboards frame the application; absent means blocked.
+	Embed string `json:"embed,omitempty"`
 	// Logo is the mirrored brand mark; nil means the client draws a monogram.
 	Logo *Logo `json:"logo,omitempty"`
 	// LogoRemoved marks an application whose logo kombify removed on request

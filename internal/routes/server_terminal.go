@@ -38,7 +38,11 @@ const (
 var shellIdentityPattern = regexp.MustCompile(`^[A-Za-z0-9._:@\[\]-]+$`)
 
 type ServerTerminalRouteConfig struct {
-	Servers  controlplane.ServerRuntimeStore
+	Servers controlplane.ServerRuntimeStore
+	// Services lists the services the Homelab manages on a server. A
+	// container terminal opens only for one of them; nil refuses every
+	// container terminal and keeps the host terminal.
+	Services controlplane.ServiceRuntimeStore
 	Targets  jobs.ManagedRuntimeTargetResolver
 	Wallet   controlplane.WalletStore
 	Activity controlplane.ActivityStore
@@ -55,6 +59,7 @@ type ServerTerminalRouteConfig struct {
 
 type serverTerminalHandlers struct {
 	servers     controlplane.ServerRuntimeStore
+	services    controlplane.ServiceRuntimeStore
 	targets     jobs.ManagedRuntimeTargetResolver
 	wallet      controlplane.WalletStore
 	kombify     *kombifywallet.Client
@@ -68,8 +73,11 @@ type serverTerminalHandlers struct {
 	active      map[string]string
 }
 
+// serverTerminalSession is one browser terminal. container names the managed
+// service container the session execs into; empty is the host shell.
 type serverTerminalSession struct {
 	id, tenantID, ownerID, serverID, stackID string
+	container                                string
 	target                                   *jobs.ManagedRuntimeTarget
 	hostKeyFingerprint                       string
 	createdAt, expiresAt                     time.Time
@@ -98,6 +106,9 @@ type serverAccessResponse struct {
 type createTerminalSessionRequest struct {
 	ReauthTimestamp string `json:"reauth_timestamp"`
 	ReauthSignature string `json:"reauth_signature"`
+	// Container opens the terminal inside the named container of a service
+	// the Homelab manages on this server instead of the host shell.
+	Container string `json:"container"`
 }
 
 type authorizeServerKeyRequest struct {
@@ -130,7 +141,7 @@ func RegisterServerTerminalRoutes(r *httpx.Router, cfg ServerTerminalRouteConfig
 		cfg.Now = func() time.Time { return time.Now().UTC() }
 	}
 	h := &serverTerminalHandlers{
-		servers: cfg.Servers, targets: cfg.Targets, wallet: cfg.Wallet, kombify: cfg.KombifyWallet, activity: cfg.Activity, now: cfg.Now,
+		servers: cfg.Servers, services: cfg.Services, targets: cfg.Targets, wallet: cfg.Wallet, kombify: cfg.KombifyWallet, activity: cfg.Activity, now: cfg.Now,
 		resolveHost: cfg.ResolveHost,
 		installKey:  installAuthorizedKey,
 		channel:     &executionchannel.Channel{Servers: cfg.Servers, Targets: cfg.Targets, Now: cfg.Now},
@@ -167,22 +178,32 @@ func (h *serverTerminalHandlers) createSession(e *httpx.Event) error {
 			return httpx.BadRequest(e, "Invalid terminal session request", nil)
 		}
 	}
+	container := strings.TrimSpace(request.Container)
 	timestamp := firstNonEmptyWallet(request.ReauthTimestamp, e.Request.Header.Get("X-Kombify-Reauth-Timestamp"), e.Request.Header.Get("X-Homelab-Reauth-Timestamp"))
 	signature := firstNonEmptyWallet(request.ReauthSignature, e.Request.Header.Get("X-Kombify-Reauth-Signature"), e.Request.Header.Get("X-Homelab-Reauth-Signature"))
 	if !h.validReauth(e.Request.Context(), ownerID, server.ID, timestamp, signature) {
-		h.audit(e.Request.Context(), *server, ownerID, "server_terminal_denied", "warning", map[string]any{"error_class": "reauth_required"})
+		h.audit(e.Request.Context(), *server, ownerID, "server_terminal_denied", "warning", terminalAuditDetails(auditContainer(container), map[string]any{"error_class": "reauth_required"}))
 		return stepUpRequired(e, "Fresh server-terminal re-authentication required", serverAccessStepUpReason)
 	}
 	access := h.resolveAccess(e.Request.Context(), *server, ownerID)
 	if !access.TerminalEnabled {
 		return httpx.Error(e, http.StatusConflict, ksapi.ErrCodeConflict, "Browser terminal is unavailable", map[string]any{"reason": access.Reason})
 	}
+	if container != "" && !h.managedContainer(e.Request.Context(), *server, ownerID, container) {
+		// A name outside Docker's grammar is never echoed into the audit.
+		if containerNamePattern.MatchString(container) {
+			h.audit(e.Request.Context(), *server, ownerID, "server_terminal_denied", "warning", terminalAuditDetails(container, map[string]any{"error_class": "container_not_managed"}))
+		} else {
+			h.audit(e.Request.Context(), *server, ownerID, "server_terminal_denied", "warning", map[string]any{"error_class": "container_invalid"})
+		}
+		return httpx.NotFound(e, "Managed service container not found on this server")
+	}
 	target, resolveErr := h.resolveTarget(e.Request.Context(), *server, ownerID)
 	if resolveErr != nil {
 		return httpx.Error(e, http.StatusServiceUnavailable, ksapi.ErrCodeUnavailable, "Managed server access is unavailable", nil)
 	}
 	now := h.now().UTC()
-	key := ownerID + "\x00" + server.ID
+	key := terminalSessionKey(ownerID, server.ID, container)
 	h.mu.Lock()
 	if existingID := h.active[key]; existingID != "" {
 		if existing := h.sessions[existingID]; existing != nil && now.Before(existing.expiresAt) {
@@ -193,12 +214,12 @@ func (h *serverTerminalHandlers) createSession(e *httpx.Event) error {
 	}
 	session := &serverTerminalSession{
 		id: uuid.NewString(), tenantID: server.TenantID, ownerID: ownerID, serverID: server.ID, stackID: server.StackID,
-		target: target, hostKeyFingerprint: access.HostKeyFingerprint, createdAt: now, expiresAt: now.Add(terminalHardLimit),
+		container: container, target: target, hostKeyFingerprint: access.HostKeyFingerprint, createdAt: now, expiresAt: now.Add(terminalHardLimit),
 	}
 	h.sessions[session.id], h.active[key] = session, session.id
 	h.mu.Unlock()
 	time.AfterFunc(terminalHardLimit, func() { h.expireUnattached(session.id) })
-	h.audit(e.Request.Context(), *server, ownerID, "server_terminal_started", "info", nil)
+	h.audit(e.Request.Context(), *server, ownerID, "server_terminal_started", "info", terminalAuditDetails(container, nil))
 	return httpx.Success(e, http.StatusCreated, createTerminalSessionResponse{
 		SessionID: session.id, StreamURL: terminalStreamURL(e.Request, session.id),
 		ExpiresAt: session.expiresAt, IdleLimitSeconds: int64(terminalIdleLimit.Seconds()),
@@ -414,7 +435,14 @@ func (h *serverTerminalHandlers) runTerminal(ctx context.Context, conn *websocke
 		_ = conn.WriteJSON(terminalWireMessage{Type: "error", Reason: "pty_unavailable"})
 		return "pty_unavailable"
 	}
-	if err := sshSession.Shell(); err != nil {
+	if terminal.container != "" {
+		// The container name matched a managed service of this server and
+		// Docker's name grammar before the session existed.
+		if err := sshSession.Start(containerShellCommand(terminal.container)); err != nil {
+			_ = conn.WriteJSON(terminalWireMessage{Type: "error", Reason: "container_shell_unavailable"})
+			return "container_shell_unavailable"
+		}
+	} else if err := sshSession.Shell(); err != nil {
 		_ = conn.WriteJSON(terminalWireMessage{Type: "error", Reason: "shell_unavailable"})
 		return "shell_unavailable"
 	}
@@ -586,12 +614,65 @@ func (h *serverTerminalHandlers) ownedServer(e *httpx.Event, capability string) 
 func (h *serverTerminalHandlers) finish(session *serverTerminalSession, reason string) {
 	h.mu.Lock()
 	delete(h.sessions, session.id)
-	delete(h.active, session.ownerID+"\x00"+session.serverID)
+	delete(h.active, terminalSessionKey(session.ownerID, session.serverID, session.container))
 	h.mu.Unlock()
-	h.audit(context.Background(), controlplane.ServerRuntime{ID: session.serverID, TenantID: session.tenantID, StackID: session.stackID}, session.ownerID, "server_terminal_ended", "info", map[string]any{
+	h.audit(context.Background(), controlplane.ServerRuntime{ID: session.serverID, TenantID: session.tenantID, StackID: session.stackID}, session.ownerID, "server_terminal_ended", "info", terminalAuditDetails(session.container, map[string]any{
 		"duration_seconds": int64(h.now().Sub(session.createdAt).Seconds()),
 		"bytes_in":         session.bytesIn.Load(), "bytes_out": session.bytesOut.Load(), "error_class": reason,
-	})
+	}))
+}
+
+// terminalSessionKey admits one live session per owner and target: the host
+// shell of a server, or one container on it.
+func terminalSessionKey(ownerID, serverID, container string) string {
+	return ownerID + "\x00" + serverID + "\x00" + container
+}
+
+// terminalAuditDetails adds the container of a container terminal to an
+// audit event's details.
+func terminalAuditDetails(container string, details map[string]any) map[string]any {
+	if container == "" {
+		return details
+	}
+	if details == nil {
+		details = map[string]any{}
+	}
+	details["container"] = container
+	return details
+}
+
+// auditContainer is the requested container as an audit event may record
+// it: only a name in Docker's grammar.
+func auditContainer(container string) string {
+	if !containerNamePattern.MatchString(container) {
+		return ""
+	}
+	return container
+}
+
+// managedContainer reports whether container names a service the Homelab
+// manages on this server for its owner (serviceTerminalTarget). The request
+// never names anything else that reaches the server.
+func (h *serverTerminalHandlers) managedContainer(ctx context.Context, server controlplane.ServerRuntime, ownerID, container string) bool {
+	if h.services == nil || !containerNamePattern.MatchString(container) {
+		return false
+	}
+	services, err := h.services.ListServiceRuntimes(ctx, server.TenantID, "", server.ID)
+	if err != nil {
+		return false
+	}
+	for _, service := range services {
+		if name, ok := serviceTerminalTarget(service, &server, ownerID); ok && name == container {
+			return true
+		}
+	}
+	return false
+}
+
+// containerShellCommand is the remote command of a container terminal: an
+// interactive bash in the container when it has one, else sh.
+func containerShellCommand(container string) string {
+	return "docker exec -it '" + container + "' sh -c 'command -v bash >/dev/null && exec bash || exec sh'"
 }
 
 func (h *serverTerminalHandlers) expireUnattached(sessionID string) {
@@ -602,7 +683,7 @@ func (h *serverTerminalHandlers) expireUnattached(sessionID string) {
 		return
 	}
 	delete(h.sessions, sessionID)
-	delete(h.active, session.ownerID+"\x00"+session.serverID)
+	delete(h.active, terminalSessionKey(session.ownerID, session.serverID, session.container))
 }
 
 func (h *serverTerminalHandlers) audit(ctx context.Context, server controlplane.ServerRuntime, ownerID, action, severity string, details map[string]any) {

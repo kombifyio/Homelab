@@ -57,7 +57,7 @@ func renewalRequest(t *testing.T, cookie, bearer string) *http.Request {
 func serveRenewal(t *testing.T, manager *authsession.Manager, request *http.Request) (*httptest.ResponseRecorder, bool) {
 	t.Helper()
 	next := false
-	handler := RenewalHandler(manager, renewalTestCookie, func(http.ResponseWriter, *http.Request, *authsession.Claims) {
+	handler := RenewalHandler(manager, renewalTestCookie, func(http.ResponseWriter, *http.Request, *authsession.Claims, string) {
 		next = true
 	})
 	recorder := httptest.NewRecorder()

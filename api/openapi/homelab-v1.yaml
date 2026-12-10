@@ -4726,8 +4726,9 @@ paths:
       summary: Read the organisation's security-update authorization
       description: >-
         The tenant default of which security updates kombify may apply on the
-        customer's behalf (platform-d298i3), with the tier catalogue and the
-        remote-action guard's verdict.
+        customer's behalf, with the tier catalogue and the remote-action
+        guard's verdict. Hosted access requires the caller's personal tenant
+        or an active owner or admin membership in the tenant.
         The tiers: `off` (default; also what a missing or unreadable
         policy means: kombify takes no security-update action on the
         customer's behalf), `advisory_only` (the checked fix is offered with
@@ -4750,6 +4751,7 @@ paths:
                   meta: { $ref: "#/components/schemas/ResponseMeta" }
         "401": { $ref: "#/components/responses/Unauthorized" }
         "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
         "503": { $ref: "#/components/responses/ServiceUnavailable" }
     put:
       operationId: setSecurityUpdatePolicy
@@ -4765,10 +4767,9 @@ paths:
         Stores the tenant default tier and records the change with its actor
         in the audit log; `inherit` resets it to `off`. Reversible. Storing a
         tier starts no action on any server. Only the instance owner
-        (self-hosted) or a caller who owns every server of the organisation
-        (hosted) may change it; others get 403
-        `security_update_policy_tenant_authority_required` and set per-server
-        overrides.
+        (self-hosted), or a caller in their personal tenant or with an active
+        owner or admin membership (hosted), may change it; other hosted
+        callers receive 404.
       requestBody:
         required: true
         content:
@@ -4792,6 +4793,7 @@ paths:
         "400": { $ref: "#/components/responses/BadRequest" }
         "401": { $ref: "#/components/responses/Unauthorized" }
         "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
         "503": { $ref: "#/components/responses/ServiceUnavailable" }
 
   /api/v1/workers/{id}/security-update-policy:
@@ -5294,6 +5296,9 @@ paths:
       description: >-
         Creates server_id/runtime_agent_id and returns the Guard enrollment
         handoff for install-command, SSH connect, or managed kombify rollout.
+        A supplied server_id or runtime_agent_id must identify an existing
+        resource owned by the caller; otherwise the response is 404. Omit both
+        to create a new enrollment.
         Provider or SSH bootstrap alone does not mark the server connected.
         The first accepted request creates credential generation 1. Replaying
         the same normalized request with the same Idempotency-Key returns the
@@ -5332,6 +5337,8 @@ paths:
           description: Caller is not authenticated
         "403":
           description: Caller is not authorized to connect a server
+        "404":
+          description: Supplied server or runtime agent was not found
         "409":
           description: Idempotency key, request, or runtime identity conflicts with the active credential
 
@@ -11545,13 +11552,17 @@ paths:
       x-kombify-cli: { command: "servers terminal-sessions create", args: [server_id], hidden: true }
       x-kombify-mcp: false # opens an interactive browser terminal: needs a fresh interactive re-authentication and answers a WebSocket stream URL, which a request/response tool cannot use
       tags: [Servers]
-      summary: Open a browser terminal session on a managed server
+      summary: Open a browser terminal session on a managed server or one of its service containers
       description: >-
         Creates one terminal session for the server owner and answers the WebSocket URL
         (`/api/v1/terminal-sessions/{sessionId}/stream`) that carries the shell. Requires a fresh server-terminal
         re-authentication (403 `server_access_step_up_required` without it) and a connected server whose browser
-        terminal is enabled. One session per owner and server; it ends after 10 minutes idle or 60 minutes in total,
-        and the stream can be attached once.
+        terminal is enabled. With `container`, the session runs
+        `docker exec -it <container> sh -c 'command -v bash >/dev/null && exec bash || exec sh'` over the same SSH
+        connection instead of the host shell; the name must be the measured container of a service StackKits manages
+        on this server (404 otherwise, never passed on unchecked), and the audit events carry it. One session per
+        owner and target (the host, or one container); it ends after 10 minutes idle or 60 minutes in total, and the
+        stream can be attached once.
       parameters:
         - $ref: "#/components/parameters/serverId"
       requestBody:
@@ -11563,6 +11574,12 @@ paths:
               properties:
                 reauth_timestamp: { type: string }
                 reauth_signature: { type: string }
+                container:
+                  type: string
+                  pattern: "^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$"
+                  description: >-
+                    Container name of a service StackKits manages on this server (the service's
+                    `runtime_identity.container_name`). Absent opens the host shell.
       responses:
         "201":
           description: Session created
@@ -13972,9 +13989,9 @@ components:
     SecurityUpdatePolicy:
       type: object
       description: >-
-        The customer's security-update authorization (platform-d298i3). Tiers
-        that grant remote action stay refused until their Terms text has a
-        recorded legal approval.
+        The customer's security-update authorization. Tiers that grant remote
+        action stay refused until their Terms text has a recorded legal
+        approval.
       required: [tenant_default, effective, remote_action, tiers]
       properties:
         server_id: { type: string, description: Empty for the tenant default. }
@@ -15937,6 +15954,12 @@ components:
             web_port: { type: integer }
             homepage_url: { type: string, format: uri }
             guide_url: { type: string, format: uri }
+            embed:
+              type: string
+              enum: [allowed]
+              description: >-
+                Present only when the pinned StackKits catalog lets kombify.io dashboards frame the application
+                (`presentation.embed: allowed`); absent means blocked.
             spectrum_tier:
               type: string
               enum: [first_class, known_catalog, custom_app]

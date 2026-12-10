@@ -220,6 +220,22 @@ internal sealed partial class ClientWindow
             window.IsDisposed
                 ? Task.FromResult<DeviceSignInAccount?>(null)
                 : window.RunProductLoginAsync(cancellationToken, expectedSubject);
+
+        /// <summary>
+        /// A session of the shared state's account that names no device is one from before the device
+        /// binding: nothing in it makes a removal end it. The server is asked what the session carries;
+        /// only a session that names no device at all is bound, because a session that names another
+        /// device ends with that device on its own. The proof's pair replaces the cookies in place, so an
+        /// unconfirmed attempt leaves the person signed in.
+        /// </summary>
+        public async Task<DeviceBinding?> BindSessionAsync(DeviceSignInState state, CancellationToken cancellationToken)
+        {
+            if (window.IsDisposed) return null;
+            var binding = await window.ProductSessionBindingAsync(cancellationToken);
+            if (binding is null) return DeviceBinding.Unconfirmed;
+            if (binding.Length != 0) return DeviceBinding.Bound;
+            return await window.BindProductSessionAsync(state, cancellationToken);
+        }
     }
 }
 #endif

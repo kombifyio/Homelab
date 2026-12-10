@@ -67,11 +67,26 @@ the installation's Advanced signing key; replacing it makes retained secrets
 unreadable. Runtime identity and monitoring data live in `homelab-data`, and
 control-plane state lives in `homelab-postgres-data`.
 
+The container starts as root to repair ownership under `HOMELAB_DATA_DIR`
+(`/data` by default), then runs Homelab as UID `10001`, GID `10001`.
+This also repairs volumes written by older images with IDs `100:101` or
+`101:102`. Keep one Homelab container per data volume during the upgrade.
+The repair does not follow symlinks or cross filesystem mounts. A mismatched
+hard-linked file or a volume that refuses ownership changes stops startup
+with an error. For a hard-link error, stop the container, replace the named
+link with a separate copy of its contents, and restart. If the volume refuses
+ownership changes, grant UID `10001` and GID `10001` access on the host first.
+For a container explicitly started as a non-root user, prepare
+the volume for that user's IDs before starting it.
+
+`docker compose exec` uses the image's root user. To run an operator command
+with Homelab's runtime identity, pass `--user 10001:10001`.
+
 After the service starts, obtain the canonical bootstrap password in
 your host terminal:
 
 ```bash
-docker compose exec homelab /app/homelab owner bootstrap
+docker compose exec --user 10001:10001 homelab /app/homelab owner bootstrap
 ```
 
 For a source installation, run `homelab owner bootstrap` under the installation's

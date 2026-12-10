@@ -18,7 +18,9 @@ const EnvDatabaseMigrationMode = "HOMELAB_DATABASE_MIGRATION_MODE"
 // an expand migration the code does not read yet may stay above it.
 // Migration 222 flips the self-disclosure schema mode to v2 and backfills
 // tech_affinity, so the two-axis UI is served only after write_v2 committed.
-const SchemaFloor = 222
+// Migration 225 adds Journey D's fresh-tenant Guard admission, which the
+// reader route serves as soon as the row exists.
+const SchemaFloor = 225
 
 // PlatformProjectionSchemaFloor is what the private platform projection process
 // of the same binary needs: the role, grants and policies of migration 173. The

@@ -115,6 +115,14 @@ func loadApplicationPolicy(ctx context.Context, q PrivilegeQuerier, requireFunct
 		// delete expired ones. Without this entry the application role has no
 		// privilege on the table and POST /api/v2/auth/native/start answers 503.
 		"native_login_handoffs": "SELECT,INSERT,UPDATE,DELETE",
+		// Migration 224: Journey D's correlated server read. The rows hold only
+		// opaque references and the product step receipt, so they carry no row
+		// security; the application role binds, snapshots, reads and prunes them.
+		"journey_d_observations": "SELECT,INSERT,UPDATE,DELETE",
+		// Migration 225: Journey D's fresh-tenant Guard admission. Same shape and
+		// same reason: opaque references and closed admission facts, no row
+		// security, written inside the person's own tenant transaction.
+		"journey_d_guard_admissions": "SELECT,INSERT,UPDATE,DELETE",
 	}
 	for rows.Next() {
 		var oid int64

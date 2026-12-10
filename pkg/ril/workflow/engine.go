@@ -36,6 +36,16 @@ type Engine struct {
 	// runLocks serializes Advance per run so the worker poll loop and inline
 	// StartRun/Deliver can never drive the same run concurrently.
 	runLocks sync.Map // runID -> *sync.Mutex
+
+	// terminalObserver, when set, runs once after a run reached a terminal
+	// status and its row was persisted, so a product can record what that run
+	// left behind without polling the store.
+	terminalObserver func(Run)
+}
+
+// ConfigureTerminalObserver registers the product hook of a terminal run.
+func (e *Engine) ConfigureTerminalObserver(observer func(Run)) {
+	e.terminalObserver = observer
 }
 
 // lockRun acquires the per-run lock and returns its release func.
@@ -507,6 +517,9 @@ func (e *Engine) observeRun(run *Run, from RunStatus) {
 		elapsed = run.FinishedAt.Sub(*run.StartedAt)
 	}
 	e.obs.ObserveRunTransition(run.Type, from, run.Status, elapsed)
+	if e.terminalObserver != nil && (run.Status == RunCompleted || run.Status == RunFailed || run.Status == RunCancelled) {
+		e.terminalObserver(*run)
+	}
 }
 
 func (e *Engine) observeStep(runType RunType, step *Step, from StepStatus) {

@@ -55,7 +55,9 @@ import (
 	"github.com/kombifyio/homelab/pkg/monthlyruntime"
 	"github.com/kombifyio/homelab/pkg/ril/actions"
 	"github.com/kombifyio/homelab/pkg/ril/activities"
+	"github.com/kombifyio/homelab/pkg/ril/journal"
 	"github.com/kombifyio/homelab/pkg/ril/primitives"
+	"github.com/kombifyio/homelab/pkg/ril/workflow"
 	"github.com/kombifyio/homelab/pkg/servermaintenance"
 	"github.com/kombifyio/homelab/pkg/specv2"
 	"github.com/kombifyio/homelab/pkg/stackrouting"
@@ -748,6 +750,7 @@ func registerRuntimeInventoryRoutes(router *httpx.Router, deps routeDeps, state 
 	}
 	reporter := routes.RegisterInventoryRoutes(router, routes.InventoryRouteConfig{
 		ReadStore:             inventoryReadStore,
+		JourneyJournal:        journal.New(deps.v2.db.DB, nil, journal.Options{Revision: deps.revision}),
 		PortInventory:         deps.portInventory,
 		Policy:                inventoryPolicy,
 		Version:               deps.version,
@@ -1001,6 +1004,20 @@ func registerRILRoutes(router *httpx.Router, deps routeDeps, inventoryPolicy rou
 	if deps.wiki != nil {
 		authority.ConfigureTerminalObserver(deps.wiki.enqueueOwner)
 	}
+	// Journey D's correlated server read: the product keeps its own typed step
+	// receipt of the fresh person's terminal card, so a reader run after Cloud
+	// deleted that customer still signs only what Homelab observed itself. The
+	// snapshot is taken at the terminal run, never at the card's own completion:
+	// the run row the audit projection reads is only terminal afterwards.
+	journeyJournal := journal.New(deps.v2.db.DB, authority, journal.Options{Revision: deps.revision})
+	deps.workflowEngine.ConfigureTerminalObserver(func(run workflow.Run) {
+		if run.CardID == "" || run.TenantID == "" || run.OwnerID == "" {
+			return
+		}
+		if err := journeyJournal.Observe(deps.v2.systemContext(context.Background()), run.TenantID, run.OwnerID, run.CardID); err != nil {
+			deps.log.Warn("journey_d_observation_failed", "error", err.Error())
+		}
+	})
 	authority.ConfigureRILDecisionGateway(bootMaintenanceOriginGateway(deps.log))
 	// The StackKits decision receipt path files with the same Gateway client,
 	// service identity and key; without that custody it stays refused.
@@ -1066,6 +1083,12 @@ func registerRILRoutes(router *httpx.Router, deps routeDeps, inventoryPolicy rou
 	routes.RegisterRILGatewayCardRoute(router, authority)
 	routes.RegisterRILHostIdentityRoute(router, deps.v2.db.DB)
 	routes.RegisterWorkflowAuditRoutes(router, deps.workflowEngine, authority)
+	routes.RegisterJourneyDReceiptRoute(router, routes.JourneyDReceiptConfig{Journal: journeyJournal})
+	// The Guard the same reader signs: the paid journey executes each new tenant
+	// on that tenant's own managed runtime admission, and Homelab answers the
+	// product's own registered workflow with the executor it recorded and the
+	// release it observed.
+	routes.RegisterJourneyDGuardRoute(router, routes.JourneyDGuardConfig{Journal: journeyJournal})
 	routes.RegisterRILHealRoutes(router, ledger)
 	return cards
 }
@@ -1374,7 +1397,7 @@ func registerFeatureRoutes(router *httpx.Router, deps routeDeps, state runtimeRo
 	}
 	activityStore, _ := any(serverStore).(controlplane.ActivityStore)
 	routes.RegisterServerTerminalRoutes(router, routes.ServerTerminalRouteConfig{
-		Servers: serverStore, Targets: state.runtimeActions.RuntimeTargetResolver,
+		Servers: serverStore, Services: serviceRuntimeControlPlaneStore(deps.v2), Targets: state.runtimeActions.RuntimeTargetResolver,
 		Wallet: walletControlPlaneStore(deps.v2), Activity: activityStore, KombifyWallet: deps.wallet,
 	})
 	deps.orch.ConfigureRuntimeActions(state.runtimeActions)

@@ -133,6 +133,7 @@
   import { PageHeader } from "@kombiverselabs/ui/shell";
   import Button from "#lib/components/ui/Button.svelte";
   import ErrorCallout from "#lib/components/ui/ErrorCallout.svelte";
+  import LazyView from "#lib/components/ui/LazyView.svelte";
   import { SegmentedControl } from "@kombiverselabs/ui/primitives";
   import {
     AlertTriangle,
@@ -233,6 +234,62 @@
     return sheet === "activity" || sheet === "logs" || sheet === "operations"
       ? sheet
       : "overview";
+  }
+
+  // The container terminal is a chunk of its own, fetched when first opened.
+  const loadTerminalModal = () =>
+    import("#lib/components/server-access/ServerTerminalModal.svelte");
+  /** The open container terminal: one managed service container on its server. */
+  let containerTerminal = $state<{
+    serverId: string;
+    serverName: string;
+    container: string;
+  } | null>(null);
+
+  /**
+   * The container a terminal can open into: a running service StackKits
+   * manages, with its measured container name. The server admits only the
+   * owner and only a managed container of that server.
+   */
+  function containerTerminalTarget(
+    runtime: CanonicalService,
+  ): { serverId: string; container: string } | null {
+    const container = (runtime.runtime_identity?.container_name ?? "").replace(
+      /^\//,
+      "",
+    );
+    if (
+      runtime.management_state !== "managed" ||
+      runtime.observed_state !== "running" ||
+      !runtime.server_id ||
+      !/^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$/.test(container)
+    )
+      return null;
+    return { serverId: runtime.server_id, container };
+  }
+
+  function openContainerTerminal(
+    runtime: CanonicalService,
+    serverName: string,
+  ) {
+    const target = containerTerminalTarget(runtime);
+    if (target) containerTerminal = { ...target, serverName };
+  }
+
+  /**
+   * `?service=<id>&terminal=1` opens the service sheet with the container
+   * terminal: the link kombify Cloud's service card uses.
+   */
+  function openTerminalFromLocation() {
+    if (!servicesPageActive) return;
+    const url = new URL(location.href);
+    if (url.searchParams.get("terminal") !== "1") return;
+    const row = runtimeServiceRows.find(
+      (candidate) => candidate.id === url.searchParams.get("service"),
+    );
+    url.searchParams.delete("terminal");
+    replaceState(url, {});
+    if (row) openContainerTerminal(row.runtime, row.runtimeTargetName);
   }
 
   /** `?service=<id>&adopt=1` opens "Stack it" for an observed component. */
@@ -395,7 +452,10 @@
     if (kitDeploymentId) selectedKitDeploymentId = kitDeploymentId;
     syncServiceSheetFromLocation();
     window.addEventListener("popstate", syncServiceSheetFromLocation);
-    void loadServicesPage().then(openAdoptionFromLocation);
+    void loadServicesPage().then(() => {
+      openAdoptionFromLocation();
+      openTerminalFromLocation();
+    });
     const interval = setInterval(() => {
       if (hasActiveMigrations()) {
         void pollBoardMoves();
@@ -605,6 +665,9 @@
   );
   /** The canonical runtime row, which is where the owner guardrail lives. */
   const detailRuntimeService = $derived(detailRow?.runtime);
+  const detailTerminal = $derived(
+    detailRuntimeService ? containerTerminalTarget(detailRuntimeService) : null,
+  );
   const detailOpen = $derived(
     Boolean(detailServiceId && (detailRow || detailRegistryService)),
   );
@@ -1545,6 +1608,20 @@
       onComplete={refreshRegistryQuietly}
     />{/key}{/if}
 
+{#if containerTerminal}
+  <LazyView
+    quiet
+    load={loadTerminalModal}
+    props={{
+      serverId: containerTerminal.serverId,
+      serverName: containerTerminal.serverName,
+      container: containerTerminal.container,
+      onClose: () => (containerTerminal = null),
+    }}
+    onAbort={() => (containerTerminal = null)}
+  />
+{/if}
+
 {#if adoptionService}{#key `${adoptionService.id}:${releaseAdoption}`}<ServiceAdoptionDialog
       service={adoptionService}
       release={releaseAdoption}
@@ -1921,6 +1998,25 @@
                 onclick={() =>
                   openServiceUrl({ url: String(detailRuntime.access.url) })}
                 >{tr("ui.services.open")}</Button
+              >
+            </div>
+          {/if}
+          {#if detailTerminal}
+            <div
+              class="flex items-center gap-2 rounded-lg bg-muted/30 px-2.5 py-2"
+              data-testid="service-sheet-terminal"
+            >
+              <span class="font-mono text-xs flex-1 truncate"
+                >{detailTerminal.container}</span
+              >
+              <Button
+                variant="secondary"
+                size="sm"
+                onclick={() =>
+                  openContainerTerminal(
+                    detailRuntime,
+                    detailRow?.runtimeTargetName || detailTerminal.serverId,
+                  )}>{tr("ui.serverAccessActions.openTerminal")}</Button
               >
             </div>
           {/if}

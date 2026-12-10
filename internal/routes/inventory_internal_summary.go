@@ -42,9 +42,9 @@ type runtimeSummary struct {
 	GeneratedAt string `json:"generated_at"`
 	// "ok" means authorization succeeded, including an actually empty inventory.
 	// Missing authorization is not evidence of an empty collection.
-	ScopeState string               `json:"scope_state"`
-	Servers    inventoryServerList  `json:"servers"`
-	Services   inventoryServiceList `json:"services"`
+	ScopeState string                    `json:"scope_state"`
+	Servers    inventoryServerList       `json:"servers"`
+	Services   runtimeSummaryServiceList `json:"services"`
 	// ServiceProjectionPendingServerIDs names the listed servers whose
 	// services are withheld because their projection is incomplete (always
 	// present, empty when none). Their apps are unknown, not absent; the
@@ -597,7 +597,7 @@ func (h inventoryHandlers) serveRuntimeSummary(e *httpx.Event, ctx context.Conte
 		h.writeRuntimeSummaryError(e, err)
 		return
 	}
-	services, withheld, err := app.listServicesWithheld(ctx, scope, "", page)
+	services, sources, withheld, err := app.listServiceSourcesWithheld(ctx, scope, "", page)
 	if err != nil {
 		h.writeRuntimeSummaryError(e, err)
 		return
@@ -608,7 +608,7 @@ func (h inventoryHandlers) serveRuntimeSummary(e *httpx.Event, ctx context.Conte
 		GeneratedAt:        now.Format(time.RFC3339Nano),
 		ScopeState:         "ok",
 		Servers:            servers,
-		Services:           services,
+		Services:           runtimeSummaryServices(ctx, services, sources, scope),
 		ConfiguredUseCases: h.configuredUseCases(e, ctx, scope),
 	}
 	summary.ServiceProjectionPendingServerIDs = withheld

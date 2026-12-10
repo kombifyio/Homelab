@@ -21,6 +21,7 @@ import (
 	"github.com/kombifyio/homelab/pkg/controlplane"
 	"github.com/kombifyio/homelab/pkg/httpx"
 	"github.com/kombifyio/homelab/pkg/monitoring"
+	"github.com/kombifyio/homelab/pkg/ril/journal"
 	"github.com/kombifyio/homelab/pkg/runtimehealth"
 	"github.com/kombifyio/homelab/pkg/serverregistry"
 	"github.com/kombifyio/homelab/pkg/stackrouting"
@@ -40,11 +41,15 @@ const (
 )
 
 type InventoryRouteConfig struct {
-	ReadStore     controlplane.InventoryReadStore
-	PortInventory portinventory.ReadAuthority
-	Policy        InventoryPolicy
-	Now           func() time.Time
-	Version       string
+	ReadStore controlplane.InventoryReadStore
+	// JourneyJournal records the Journey D correlation a fresh paid person's
+	// own request declares, so the product's reader signs its own execution and
+	// verification after Cloud deleted that customer. Nil records nothing.
+	JourneyJournal *journal.Store
+	PortInventory  portinventory.ReadAuthority
+	Policy         InventoryPolicy
+	Now            func() time.Time
+	Version        string
 	// Stored authorization resolved only after verifying the Cloud OBO signature.
 	// RuntimeSummaryContext authorizes the signed Cloud principal and returns
 	// the tenant whose inventory it may read (the signed one, or for the
@@ -103,6 +108,7 @@ type inventoryHandlers struct {
 	jobs                  controlplane.JobStore
 	ownerStackSpecs       controlplane.OwnerStackSpecReader
 	wiki                  WikiReporter
+	journey               *journal.Store
 }
 
 type inventoryApplication struct {
@@ -228,6 +234,7 @@ func RegisterInventoryRoutes(r *httpx.Router, cfg InventoryRouteConfig) WikiRepo
 		wizardRuns:            cfg.WizardRuns,
 		jobs:                  cfg.Jobs,
 		ownerStackSpecs:       cfg.OwnerStackSpecs,
+		journey:               cfg.JourneyJournal,
 	}
 	h.wiki = newWikiReporter(cfg.Wiki, h.app, cfg.Posture, cfg.WikiCards)
 	r.GET("/api/v1/inventory/servers", h.httpListServers)
@@ -308,6 +315,9 @@ func (h inventoryHandlers) httpListServers(e *httpx.Event) error {
 	if err != nil {
 		return writeInventoryHTTPError(e, err)
 	}
+	// The fresh person's own Journey D read declares the correlation the
+	// product's signed reader later binds its step receipts to.
+	RecordJourneyDBinding(e.Request.Context(), h.journey, e.Request.Header, scope.tenantID, scope.ownerID)
 	page, err := inventoryPageFromQuery(e.Request.URL.Query())
 	if err != nil {
 		return writeInventoryHTTPError(e, err)
@@ -614,6 +624,22 @@ func (a *inventoryApplication) listServices(ctx context.Context, scope inventory
 // collection withheld because their projection is incomplete (sorted, empty
 // when none): their apps are unknown, not absent.
 func (a *inventoryApplication) listServicesWithheld(ctx context.Context, scope inventoryScope, serverID string, options inventoryPageOptions) (inventoryServiceList, []string, error) {
+	list, _, withheld, err := a.listServiceSourcesWithheld(ctx, scope, serverID, options)
+	return list, withheld, err
+}
+
+// inventoryServiceRow is the persisted row and server one projected
+// inventory service was read from, for a read model that adds facts of its
+// own beside the sanitized projection (the runtime summary's service card).
+type inventoryServiceRow struct {
+	row    controlplane.ServiceRuntime
+	server *controlplane.ServerRuntime
+}
+
+// listServiceSourcesWithheld is listServicesWithheld that also returns, in
+// the same order as the listed services, the row and server each was read
+// from.
+func (a *inventoryApplication) listServiceSourcesWithheld(ctx context.Context, scope inventoryScope, serverID string, options inventoryPageOptions) (inventoryServiceList, []inventoryServiceRow, []string, error) {
 	serverID = strings.TrimSpace(serverID)
 	resourceType, resourceID := controlplane.InventoryReadTargetServiceCollection, ""
 	if serverID != "" {
@@ -621,21 +647,21 @@ func (a *inventoryApplication) listServicesWithheld(ctx context.Context, scope i
 	}
 	readScope, err := a.authorize(ctx, scope, InventoryActionRead, resourceType, resourceID)
 	if err != nil {
-		return inventoryServiceList{}, nil, err
+		return inventoryServiceList{}, nil, nil, err
 	}
 	if serverID != "" {
 		if _, serverErr := a.authorizedServer(ctx, readScope, serverID); serverErr != nil {
-			return inventoryServiceList{}, nil, serverErr
+			return inventoryServiceList{}, nil, nil, serverErr
 		}
 	}
 	cursorScope := inventoryCursorScopeKey(readScope, serverID)
 	request, err := inventoryPageRequest("services", cursorScope, options)
 	if err != nil {
-		return inventoryServiceList{}, nil, err
+		return inventoryServiceList{}, nil, nil, err
 	}
 	page, err := a.read.ListInventoryServices(ctx, readScope, serverID, request)
 	if err != nil {
-		return inventoryServiceList{}, nil, inventoryStoreError(err)
+		return inventoryServiceList{}, nil, nil, inventoryStoreError(err)
 	}
 	// A continuation is only consistent while the withheld servers are the
 	// ones its traversal started with: a server that recovered or became
@@ -644,25 +670,27 @@ func (a *inventoryApplication) listServicesWithheld(ctx context.Context, scope i
 	withheld := inventoryWithheldFingerprint(page.ProjectionPendingServerIDs)
 	if strings.TrimSpace(options.Cursor) != "" {
 		if started, decodeErr := decodeInventoryCursor("services", cursorScope, options.Cursor); decodeErr != nil || started.Withheld != withheld {
-			return inventoryServiceList{}, nil, inventoryValidationError("inventory_changed_restart", "Inventory changed while paging; start again without a cursor")
+			return inventoryServiceList{}, nil, nil, inventoryValidationError("inventory_changed_restart", "Inventory changed while paging; start again without a cursor")
 		}
 	}
 	now := a.now().UTC()
 	services := make([]inventoryService, 0, len(page.Services))
+	sources := make([]inventoryServiceRow, 0, len(page.Services))
 	reads := newInventoryRowReads(a.read)
 	for _, row := range page.Services {
 		rowScope, scopeErr := readScope.RestrictToServer(row.ServerID)
 		if scopeErr != nil {
-			return inventoryServiceList{}, nil, inventoryStoreError(scopeErr)
+			return inventoryServiceList{}, nil, nil, inventoryStoreError(scopeErr)
 		}
 		server, serverErr := reads.server(ctx, rowScope, row.ServerID)
 		if errors.Is(serverErr, controlplane.ErrNotFound) {
 			continue
 		}
 		if serverErr != nil {
-			return inventoryServiceList{}, nil, inventoryStoreError(serverErr)
+			return inventoryServiceList{}, nil, nil, inventoryStoreError(serverErr)
 		}
 		services = append(services, a.projectService(row, server, now))
+		sources = append(sources, inventoryServiceRow{row: row, server: server})
 	}
 	freshness, revision := aggregateServiceFreshness(services)
 	freshness = withheldServiceFreshness(freshness, page.ProjectionPendingServerIDs)
@@ -670,7 +698,7 @@ func (a *inventoryApplication) listServicesWithheld(ctx context.Context, scope i
 		ObservedAt: now, Freshness: freshness, InventoryRevision: revision,
 		CollectionCursor: encodeInventoryCursor("services", cursorScope, page.Watermark, nil, withheld),
 		NextCursor:       encodeInventoryNextCursor("services", cursorScope, page.Watermark, page.Next, withheld), PageSize: len(services), Services: services,
-	}, append([]string{}, page.ProjectionPendingServerIDs...), nil
+	}, sources, append([]string{}, page.ProjectionPendingServerIDs...), nil
 }
 
 // verifyServerOwner marks the scope as the server's owner when an owner-scoped

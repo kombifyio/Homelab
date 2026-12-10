@@ -492,13 +492,23 @@ func findJobAndAuthorizeFromStore(e *httpx.Event, stores JobRouteStores, tenantI
 		return nil, httpx.Error(e, http.StatusInternalServerError, ksapi.ErrCodeInternal, "Failed to fetch job", nil)
 	}
 	if strings.TrimSpace(job.StackID) == "" {
+		if job.TenantID != "usr:"+userID {
+			return nil, httpx.NotFound(e, "Job not found")
+		}
 		return nil, httpx.Error(e, http.StatusInternalServerError, ksapi.ErrCodeInternal, "Job missing stack_id", nil)
 	}
 	stack, err := stackForJobAuthorization(e.Request.Context(), stores.Stacks, tenantID, job.StackID)
 	if errors.Is(err, controlplane.ErrNotFound) {
+		if job.TenantID != "usr:"+userID {
+			return nil, httpx.NotFound(e, "Job not found")
+		}
 		return nil, httpx.NotFound(e, "Stack not found")
 	}
 	if err != nil {
+		if job.TenantID != "usr:"+userID {
+			httpx.RecordDependencyFailure(e, "jobs.stack_lookup", err)
+			return nil, httpx.NotFound(e, "Job not found")
+		}
 		return nil, httpx.Error(e, http.StatusInternalServerError, ksapi.ErrCodeInternal, "Failed to fetch stack", nil)
 	}
 	if stack.OwnerSubjectID != userID {

@@ -534,6 +534,35 @@ public interface IDeviceSignInSession
     /// <paramref name="cancellationToken"/> ends at 60 s.
     /// </summary>
     Task<DeviceSignInAccount?> SilentSignInAsync(string expectedSubject, CancellationToken cancellationToken);
+
+    /// <summary>
+    /// Gives this program's own session the device authority <paramref name="state"/> names (v2 §3 and
+    /// §6.2): the program asks its server what its session is bound to, and when the session names no
+    /// device — one minted before the binding existed — it proves its device key once and imports the
+    /// session the server mints from that proof, replacing its own session's cookies in place. A session
+    /// that already names a device keeps it (that device's removal is what ends it), a browser-only
+    /// session stays as it is, an unconfirmed answer keeps the session and is tried again at the next
+    /// start, and only a definite removed or unknown device ends it. Never shows an error.
+    /// Null (the default) for a program that cannot read its own session's binding back: it never
+    /// rebinds a session, which is the behaviour of a program whose server carries no binding.
+    /// <paramref name="cancellationToken"/> ends at 60 s.
+    /// </summary>
+    Task<DeviceBinding?> BindSessionAsync(DeviceSignInState state, CancellationToken cancellationToken) =>
+        Task.FromResult<DeviceBinding?>(null);
+}
+
+/// <summary>How one attempt to give a program's session its device authority ended (v2 §6.2).</summary>
+public enum DeviceBinding
+{
+    /// <summary>
+    /// The session names a device (this one or an earlier record of the same account): removing that
+    /// device ends it, so nothing more is bound here.
+    /// </summary>
+    Bound,
+    /// <summary>Nothing definite came back (unreachable runtime, busy key, fault, 60 s): keep the session.</summary>
+    Unconfirmed,
+    /// <summary>The device is definitely removed or unknown: the session ends with it, without an error.</summary>
+    DeviceGone,
 }
 
 /// <summary>
@@ -745,13 +774,54 @@ public sealed class DeviceSignInFollower : IDisposable
                 if (current is not null) await _session.EndSessionAsync(token).ConfigureAwait(true);
                 return false;
             case DeviceSignInKind.SignedIn when current is not null && current.Subject == state.Subject:
-                return false;
+                return await EnsureBoundAsync(state, token).ConfigureAwait(true);
             case DeviceSignInKind.SignedIn:
                 if (current is not null) await _session.EndSessionAsync(token).ConfigureAwait(true);
                 await SilentAsync(state, token).ConfigureAwait(true);
                 return true;
         }
         return false;
+    }
+
+    /// <summary>
+    /// A session of the account the state names can still be one from before the device binding: it
+    /// carries no device, so removing the device would never end it. One silent device proof binds it
+    /// (v2 §6.2, no browser); a session that cannot be read back, one without a record of this
+    /// account, and a browser-only session stay as they are.
+    /// </summary>
+    /// <returns>True when the step ran a silent attempt.</returns>
+    private async Task<bool> EnsureBoundAsync(DeviceSignInState state, CancellationToken token)
+    {
+        // The state names no record of this account: there is nothing to bind to.
+        if (state.DeviceId.Length == 0) return false;
+        using var limit = CancellationTokenSource.CreateLinkedTokenSource(token);
+        limit.CancelAfter(SilentAttemptLimit);
+        DeviceBinding? binding;
+        try
+        {
+            binding = await _session.BindSessionAsync(state, limit.Token).ConfigureAwait(true);
+        }
+        catch (Exception error) when (error is not OutOfMemoryException)
+        {
+            binding = DeviceBinding.Unconfirmed; // never a guess: keep the session
+        }
+        switch (binding)
+        {
+            case DeviceBinding.DeviceGone:
+                // The device is definitely removed or unknown: this session ends with it and the
+                // program shows its ordinary signed-out page. The next start signs in again if the
+                // device is enrolled then.
+                await _session.EndSessionAsync(token).ConfigureAwait(true);
+                return true;
+            case DeviceBinding.Unconfirmed:
+                // The attempt ended without a definite answer; this process run acts once per
+                // revision, so the session stays and the next start tries again.
+                return true;
+            case DeviceBinding.Bound:
+                return true; // the session now names the device: a removal ends it
+            default:
+                return false; // this program cannot read its own binding back
+        }
     }
 
     private async Task SilentAsync(DeviceSignInState state, CancellationToken token)

@@ -1,6 +1,7 @@
 package routes
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"net/http"
@@ -9,6 +10,7 @@ import (
 	"testing"
 
 	"github.com/kombifyio/homelab/internal/gocommon/identity"
+	"github.com/kombifyio/homelab/internal/routes/tenantguard"
 	"github.com/kombifyio/homelab/pkg/controlplane"
 	"github.com/kombifyio/homelab/pkg/serverregistry"
 	"github.com/kombifyio/homelab/pkg/workerauth"
@@ -20,7 +22,10 @@ func TestWorkerConnectIdempotentReplayDoesNotRotateCredential(t *testing.T) {
 	t.Setenv("HOMELAB_WORKER_AGENT_TOKEN_SECRET", testWorkerCredentialSecret)
 	store := controlplane.NewMemoryStore()
 	handler := workerRouteHandlers{wst: store, serverStore: store}
-	body := `{"server_id":"server-1","runtime_agent_id":"runtime-1","stack_id":"stack-1","hostname":"NODE-1","os":"Ubuntu","arch":"AMD64","mode":"advanced","connection_mode":"ssh","provider":"local"}`
+	if _, err := store.UpsertServerRuntime(t.Context(), controlplane.ServerRuntime{ID: "server-1", TenantID: "tenant-1", OwnerSubjectID: "owner-1", StackID: "stack-1", LifecycleState: string(serverregistry.LifecyclePlanned)}); err != nil {
+		t.Fatal(err)
+	}
+	body := `{"server_id":"server-1","stack_id":"stack-1","hostname":"NODE-1","os":"Ubuntu","arch":"AMD64","mode":"advanced","connection_mode":"ssh","provider":"local"}`
 
 	connect := func(key, requestBody string) (int, map[string]any) {
 		t.Helper()
@@ -50,7 +55,7 @@ func TestWorkerConnectIdempotentReplayDoesNotRotateCredential(t *testing.T) {
 
 	status, replay := connect(
 		"connect-attempt-0001",
-		`{"server_id":"server-1","runtime_agent_id":"runtime-1","stack_id":"stack-1","hostname":"node-1","os":"ubuntu","arch":"amd64","mode":"advanced","connection_mode":"ssh","provider":"local"}`,
+		`{"server_id":"server-1","stack_id":"stack-1","hostname":"node-1","os":"ubuntu","arch":"amd64","mode":"advanced","connection_mode":"ssh","provider":"local"}`,
 	)
 	if status != http.StatusOK || replay["agent_token"] != firstToken ||
 		replay["credential_generation"] != float64(1) {
@@ -63,13 +68,13 @@ func TestWorkerConnectIdempotentReplayDoesNotRotateCredential(t *testing.T) {
 	}
 	status, _ = connect(
 		"connect-attempt-0001",
-		`{"server_id":"server-1","runtime_agent_id":"runtime-1","stack_id":"stack-1","hostname":"other-node","os":"ubuntu","arch":"amd64","mode":"advanced","connection_mode":"ssh","provider":"local"}`,
+		`{"server_id":"server-1","stack_id":"stack-1","hostname":"other-node","os":"ubuntu","arch":"amd64","mode":"advanced","connection_mode":"ssh","provider":"local"}`,
 	)
 	if status != http.StatusConflict {
 		t.Fatalf("different request status = %d, want 409", status)
 	}
 
-	worker, err := store.GetWorker(t.Context(), "tenant-1", "runtime-1")
+	worker, err := store.GetWorker(t.Context(), "tenant-1", first["runtime_agent_id"].(string))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -362,4 +367,139 @@ func integerString(value int64) string {
 		out[left], out[right] = out[right], out[left]
 	}
 	return string(out)
+}
+
+func TestWorkerConnectForeignServerMatchesMissing(t *testing.T) {
+	store := controlplane.NewMemoryStore()
+	if _, err := store.UpsertServerRuntime(t.Context(), controlplane.ServerRuntime{ID: "foreign", TenantID: "tenant-1", OwnerSubjectID: "owner-1", LifecycleState: string(serverregistry.LifecyclePlanned)}); err != nil {
+		t.Fatal(err)
+	}
+	connect := func(id string) (int, string) {
+		e, recorder := workerRouteTestEvent(http.MethodPost, "/v1/ril/servers/connect", `{"server_id":"`+id+`"}`)
+		e.Request.Header.Set("Idempotency-Key", "connect-attempt-0001")
+		e.Request = e.Request.WithContext(identity.NewContext(e.Request.Context(), &identity.Identity{UserID: "owner-2", OrgID: "tenant-1"}))
+		if err := (workerRouteHandlers{wst: store, serverStore: store}).connectServer(e); err != nil {
+			t.Fatal(err)
+		}
+		return recorder.Code, recorder.Body.String()
+	}
+	foreignStatus, foreignBody := connect("foreign")
+	missingStatus, missingBody := connect("missing")
+	if foreignStatus != http.StatusNotFound || foreignStatus != missingStatus || foreignBody != missingBody {
+		t.Fatalf("foreign = %d %s, missing = %d %s", foreignStatus, foreignBody, missingStatus, missingBody)
+	}
+}
+
+type policyMembershipStore struct {
+	*controlplane.MemoryStore
+	membership *controlplane.Membership
+}
+
+func (s policyMembershipStore) GetMembership(context.Context, string, string) (*controlplane.Membership, error) {
+	return s.membership, nil
+}
+
+func TestTenantPolicyAuthorityStopsForeignReadAndWrite(t *testing.T) {
+	tenantguard.Configure(true)
+	t.Cleanup(func() { tenantguard.Configure(false) })
+	store := policyMembershipStore{MemoryStore: controlplane.NewMemoryStore()}
+	call := func(method, tenant string, membership *controlplane.Membership) (int, string) {
+		t.Helper()
+		store.membership = membership
+		e, recorder := workerRouteTestEvent(method, "/api/v1/security-update-policy", `{"tier":"off"}`)
+		e.Request = e.Request.WithContext(identity.NewContext(e.Request.Context(), &identity.Identity{UserID: "owner-b", OrgID: tenant}))
+		handler := workerRouteHandlers{wst: store}
+		if method == http.MethodGet {
+			_ = handler.getTenantSecurityUpdatePolicy(e)
+		} else {
+			_ = handler.setTenantSecurityUpdatePolicy(e)
+		}
+		return recorder.Code, recorder.Body.String()
+	}
+	member := &controlplane.Membership{TenantID: "shared", UserID: "owner-b", Status: "active", RoleKey: "member"}
+	admin := &controlplane.Membership{TenantID: "shared", UserID: "owner-b", Status: "active", RoleKey: "admin"}
+	call(http.MethodPut, "shared", member)
+	if policy, _, err := store.SecurityUpdatePolicies(t.Context(), "shared", ""); err != nil || policy != nil {
+		t.Fatalf("refused PUT stored policy: %+v err=%v", policy, err)
+	}
+	for _, method := range []string{http.MethodGet, http.MethodPut} {
+		if status, body := call(method, "usr:owner-b", nil); status != http.StatusOK {
+			t.Fatalf("personal %s: %d %s", method, status, body)
+		}
+		if status, body := call(method, "shared", admin); status != http.StatusOK {
+			t.Fatalf("admin %s: %d %s", method, status, body)
+		}
+		status, body := call(method, "shared", member)
+		unknownStatus, unknownBody := call(method, "shared", nil)
+		if status != http.StatusNotFound || status != unknownStatus || body != unknownBody {
+			t.Fatalf("member %s: %d %s; unknown: %d %s", method, status, body, unknownStatus, unknownBody)
+		}
+		// A Cloud sign-in membership never brings a role, whatever its stored role_key says.
+		cloudAdmin := &controlplane.Membership{TenantID: "shared", UserID: "owner-b", Status: "active", RoleKey: "admin", ProviderKey: "cloud"}
+		if status, body := call(method, "shared", cloudAdmin); status != unknownStatus || body != unknownBody {
+			t.Fatalf("cloud admin %s: %d %s; unknown: %d %s", method, status, body, unknownStatus, unknownBody)
+		}
+	}
+	before, _, err := store.SecurityUpdatePolicies(t.Context(), "shared", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	call(http.MethodPut, "shared", member)
+	after, _, err := store.SecurityUpdatePolicies(t.Context(), "shared", "")
+	if err != nil || before == nil || after == nil || before.Tier != after.Tier || before.SetBy != after.SetBy {
+		t.Fatalf("refused PUT changed policy: before=%+v after=%+v err=%v", before, after, err)
+	}
+}
+
+func TestWorkerConnectForeignAgentMatchesMissing(t *testing.T) {
+	store := controlplane.NewMemoryStore()
+	if _, err := store.UpsertWorkerHeartbeat(t.Context(), controlplane.Worker{ID: "foreign", TenantID: "tenant-1", OwnerSubjectID: "owner-1"}); err != nil {
+		t.Fatal(err)
+	}
+	connect := func(id string) (int, string) {
+		e, recorder := workerRouteTestEvent(http.MethodPost, "/v1/ril/servers/connect", `{"runtime_agent_id":"`+id+`"}`)
+		e.Request.Header.Set("Idempotency-Key", "connect-attempt-0001")
+		e.Request = e.Request.WithContext(identity.NewContext(e.Request.Context(), &identity.Identity{UserID: "owner-2", OrgID: "tenant-1"}))
+		_ = (workerRouteHandlers{wst: store, serverStore: store}).connectServer(e)
+		return recorder.Code, recorder.Body.String()
+	}
+	status, body := connect("foreign")
+	missingStatus, missingBody := connect("missing")
+	if status != http.StatusNotFound || status != missingStatus || body != missingBody {
+		t.Fatalf("foreign: %d %s; missing: %d %s", status, body, missingStatus, missingBody)
+	}
+	if _, err := store.UpsertWorkerHeartbeat(t.Context(), controlplane.Worker{ID: "own", TenantID: "tenant-1", OwnerSubjectID: "owner-2"}); err != nil {
+		t.Fatal(err)
+	}
+	// The caller's own existing agent is not concealed.
+	if ownStatus, ownBody := connect("own"); ownStatus == http.StatusNotFound && ownBody == missingBody {
+		t.Fatalf("own agent answered like a missing one: %d %s", ownStatus, ownBody)
+	}
+}
+
+func TestBrokenJobIsHiddenWhenOwnershipCannotBeEstablished(t *testing.T) {
+	store := controlplane.NewMemoryStore()
+	for _, req := range []controlplane.UpsertJobRequest{{ID: "empty", TenantID: "shared"}, {ID: "missing-stack", TenantID: "shared", StackID: "missing"}, {ID: "personal", TenantID: "usr:owner-b"}} {
+		if _, err := store.CreateJob(t.Context(), req); err != nil {
+			t.Fatal(err)
+		}
+	}
+	lookup := func(tenant, id string) (int, string) {
+		e, recorder := workerRouteTestEvent(http.MethodGet, "/api/v1/jobs/"+id, "")
+		job, _ := findJobAndAuthorizeFromStore(e, JobRouteStores{Jobs: store, Stacks: store}, tenant, id, "owner-b")
+		if job != nil {
+			t.Fatal("unexpected job")
+		}
+		return recorder.Code, recorder.Body.String()
+	}
+	status, body := lookup("shared", "absent")
+	for _, id := range []string{"empty", "missing-stack"} {
+		gotStatus, gotBody := lookup("shared", id)
+		if gotStatus != status || gotBody != body || status != http.StatusNotFound {
+			t.Fatalf("%s: %d %s; absent: %d %s", id, gotStatus, gotBody, status, body)
+		}
+	}
+	if status, _ := lookup("usr:owner-b", "personal"); status != http.StatusInternalServerError {
+		t.Fatalf("personal job: %d", status)
+	}
 }

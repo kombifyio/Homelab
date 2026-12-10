@@ -14,7 +14,14 @@ type ApplicationPresentation struct {
 	GuideURL string              `json:"guide_url,omitempty"`
 	Clients  []ApplicationClient `json:"clients,omitempty"`
 	Vendor   *ApplicationVendor  `json:"vendor,omitempty"`
+	// Embed is "allowed" when the application's StackKits presentation lets
+	// kombify dashboards frame it; absent means blocked. Pins that predate the
+	// fact carry none, so every application stays blocked there.
+	Embed string `json:"embed,omitempty"`
 }
+
+// ApplicationEmbedAllowed is the only embed value that admits a frame.
+const ApplicationEmbedAllowed = "allowed"
 
 type ApplicationClient struct {
 	Platform string `json:"platform"`

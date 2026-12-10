@@ -244,6 +244,14 @@
     {
       "version": "223_default_tenant_move.sql",
       "sha256": "44f5f3be1c1472b12916c8f6c20025e886fad2148afd080e88ba13c042cdffd2"
+    },
+    {
+      "version": "224_journey_d_observations.additive.sql",
+      "sha256": "4eae8c8d80f4f6111b7d4b519f348c37918a5ff9620589b3f0aac78f3362a87e"
+    },
+    {
+      "version": "225_journey_d_guard_admission.additive.sql",
+      "sha256": "5c458aa74170926730d9211a91f091f782d017c01d8f0992ad32115f1e92fef3"
     }
   ],
   "database_target": "core",

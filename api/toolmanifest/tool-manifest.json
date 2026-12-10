@@ -10747,7 +10747,7 @@
     {
       "name": "get_security_update_policy",
       "title": "Read the organisation's security-update authorization",
-      "description": "The tenant default of which security updates kombify may apply on the customer's behalf (platform-d298i3), with the tier catalogue and the remote-action guard's verdict. The tiers: `off` (default; also what a missing or unreadable policy means: kombify takes no security-update action on the customer's behalf), `advisory_only` (the checked fix is offered with one click) and `automatic_checked_fixes` (checked fixes in the maintenance window, §4.5 Automatic). `opt_out_cvss7` and `break_glass` are modelled but not offered and cannot be stored. The policy is staged: storing a tier starts nothing, and the remote-action guard refuses every tier until its Terms text has a recorded legal approval (`remote_action`). Advisories are shown and notified in every tier.",
+      "description": "The tenant default of which security updates kombify may apply on the customer's behalf, with the tier catalogue and the remote-action guard's verdict. Hosted access requires the caller's personal tenant or an active owner or admin membership in the tenant. The tiers: `off` (default; also what a missing or unreadable policy means: kombify takes no security-update action on the customer's behalf), `advisory_only` (the checked fix is offered with one click) and `automatic_checked_fixes` (checked fixes in the maintenance window, §4.5 Automatic). `opt_out_cvss7` and `break_glass` are modelled but not offered and cannot be stored. The policy is staged: storing a tier starts nothing, and the remote-action guard refuses every tier until its Terms text has a recorded legal approval (`remote_action`). Advisories are shown and notified in every tier.",
       "requiredCapability": "homelab.inventory.read",
       "operationId": "getSecurityUpdatePolicy",
       "http": {
@@ -10760,7 +10760,7 @@
         "type": "object"
       },
       "outputSchema": {
-        "description": "The customer's security-update authorization (platform-d298i3). Tiers that grant remote action stay refused until their Terms text has a recorded legal approval.",
+        "description": "The customer's security-update authorization. Tiers that grant remote action stay refused until their Terms text has a recorded legal approval.",
         "properties": {
           "effective": {
             "enum": [
@@ -13329,7 +13329,7 @@
         "type": "object"
       },
       "outputSchema": {
-        "description": "The customer's security-update authorization (platform-d298i3). Tiers that grant remote action stay refused until their Terms text has a recorded legal approval.",
+        "description": "The customer's security-update authorization. Tiers that grant remote action stay refused until their Terms text has a recorded legal approval.",
         "properties": {
           "effective": {
             "enum": [
@@ -13928,6 +13928,13 @@
               "docs_url": {
                 "description": "Upstream documentation or guide URL.",
                 "format": "uri",
+                "type": "string"
+              },
+              "embed": {
+                "description": "Present only when the pinned StackKits catalog lets kombify.io dashboards frame the application (`presentation.embed: allowed`); absent means blocked.",
+                "enum": [
+                  "allowed"
+                ],
                 "type": "string"
               },
               "evidence": {
@@ -16077,6 +16084,13 @@
                     "format": "uri",
                     "type": "string"
                   },
+                  "embed": {
+                    "description": "Present only when the pinned StackKits catalog lets kombify.io dashboards frame the application (`presentation.embed: allowed`); absent means blocked.",
+                    "enum": [
+                      "allowed"
+                    ],
+                    "type": "string"
+                  },
                   "evidence": {
                     "description": "The recognition layer that named the application.",
                     "enum": [
@@ -16732,6 +16746,13 @@
                   "docs_url": {
                     "description": "Upstream documentation or guide URL.",
                     "format": "uri",
+                    "type": "string"
+                  },
+                  "embed": {
+                    "description": "Present only when the pinned StackKits catalog lets kombify.io dashboards frame the application (`presentation.embed: allowed`); absent means blocked.",
+                    "enum": [
+                      "allowed"
+                    ],
                     "type": "string"
                   },
                   "evidence": {
@@ -18868,6 +18889,13 @@
                     "docs_url": {
                       "description": "Upstream documentation or guide URL.",
                       "format": "uri",
+                      "type": "string"
+                    },
+                    "embed": {
+                      "description": "Present only when the pinned StackKits catalog lets kombify.io dashboards frame the application (`presentation.embed: allowed`); absent means blocked.",
+                      "enum": [
+                        "allowed"
+                      ],
                       "type": "string"
                     },
                     "evidence": {
@@ -28479,7 +28507,7 @@
     {
       "name": "set_security_update_policy",
       "title": "Set the organisation's security-update authorization",
-      "description": "Stores the tenant default tier and records the change with its actor in the audit log; `inherit` resets it to `off`. Reversible. Storing a tier starts no action on any server. Only the instance owner (self-hosted) or a caller who owns every server of the organisation (hosted) may change it; others get 403 `security_update_policy_tenant_authority_required` and set per-server overrides.",
+      "description": "Stores the tenant default tier and records the change with its actor in the audit log; `inherit` resets it to `off`. Reversible. Storing a tier starts no action on any server. Only the instance owner (self-hosted), or a caller in their personal tenant or with an active owner or admin membership (hosted), may change it; other hosted callers receive 404.",
       "requiredCapability": "homelab.inventory.write",
       "operationId": "setSecurityUpdatePolicy",
       "http": {
@@ -28505,7 +28533,7 @@
         "type": "object"
       },
       "outputSchema": {
-        "description": "The customer's security-update authorization (platform-d298i3). Tiers that grant remote action stay refused until their Terms text has a recorded legal approval.",
+        "description": "The customer's security-update authorization. Tiers that grant remote action stay refused until their Terms text has a recorded legal approval.",
         "properties": {
           "effective": {
             "enum": [
@@ -29116,7 +29144,7 @@
         "type": "object"
       },
       "outputSchema": {
-        "description": "The customer's security-update authorization (platform-d298i3). Tiers that grant remote action stay refused until their Terms text has a recorded legal approval.",
+        "description": "The customer's security-update authorization. Tiers that grant remote action stay refused until their Terms text has a recorded legal approval.",
         "properties": {
           "effective": {
             "enum": [

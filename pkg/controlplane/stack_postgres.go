@@ -219,8 +219,25 @@ func (s *PostgresStore) SoftDeleteStack(ctx context.Context, tenantID, stackID s
 	})
 }
 
+// stackContentLockKey names the transaction-scoped advisory lock that
+// serializes stack content writes with the stack deletion purge. The enqueue
+// and payload writers take it in shared mode, the purge in exclusive mode; no
+// row lock and therefore no table write privilege is involved. Read it from
+// here on both sides only.
+func stackContentLockKey(tenantID, stackID string) string {
+	tenantID, stackID = strings.TrimSpace(tenantID), strings.TrimSpace(stackID)
+	return fmt.Sprintf("stack-content:%d:%s:%s", len(tenantID), tenantID, stackID)
+}
+
 // purgeDeletedStackContentTx removes retained secrets while the stack row is locked.
 func purgeDeletedStackContentTx(ctx context.Context, tx *sql.Tx, tenantID, stackID string) error {
+	// The exclusive stack content lock waits for every in-flight job payload
+	// write of this stack, so the jobs statement below sees the rows it must
+	// strip; a writer that arrives after the deletion commits is refused by
+	// lockLiveStackTx instead.
+	if _, err := tx.ExecContext(ctx, `SELECT pg_advisory_xact_lock(hashtextextended($1, 0))`, stackContentLockKey(tenantID, stackID)); err != nil {
+		return err
+	}
 	for _, statement := range []string{
 		`DELETE FROM stack_spec_files WHERE tenant_id = $1 AND stack_id = $2`,
 		`DELETE FROM stack_disk_archive WHERE tenant_id = $1 AND stack_id = $2`,

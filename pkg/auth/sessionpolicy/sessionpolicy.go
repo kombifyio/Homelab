@@ -120,7 +120,7 @@ func (b *Browser) VerifyTransfer(r *http.Request) (Transfer, error) {
 		anchor.Expires <= b.now().Unix() || claims.Expires <= b.now().Unix() {
 		return Transfer{}, errors.New("browser session anchor invalid")
 	}
-	return Transfer{Claims: *claims, SessionExpiry: claims.Expires, OriginExpiry: anchor.Expires, DeviceID: verifiedDeviceID(c.Value)}, nil
+	return Transfer{Claims: *claims, SessionExpiry: claims.Expires, OriginExpiry: anchor.Expires, DeviceID: VerifiedDeviceID(c.Value)}, nil
 }
 
 // IssueTransfer signs a new cookie pair inside the transferred idle window;
@@ -222,7 +222,7 @@ func (b *Browser) Renew(w http.ResponseWriter, r *http.Request) {
 	if err != nil || anchor.Subject != claims.Subject || anchor.TenantID != claims.TenantID {
 		return
 	}
-	token, err := b.IssueDevice(*claims, verifiedDeviceID(cookie.Value))
+	token, err := b.IssueDevice(*claims, VerifiedDeviceID(cookie.Value))
 	if err != nil {
 		return
 	}
@@ -382,8 +382,11 @@ func (b *Browser) bindDevice(raw, deviceID string) (string, error) {
 	return bound, nil
 }
 
-// Call only after the shared manager verified this exact token's signature.
-func verifiedDeviceID(raw string) string {
+// VerifiedDeviceID is the device record the signed product token names, or "" for a
+// session that carries none (a browser session, a local Owner session, or one minted
+// before the device binding existed). Call it only after the shared manager verified
+// this exact token's signature: it reads the claim and is never itself the authority.
+func VerifiedDeviceID(raw string) string {
 	var claims struct {
 		jwt.RegisteredClaims
 		DeviceID string `json:"device_id"`
@@ -426,7 +429,7 @@ func (b *Browser) DeviceSessionMiddleware(next http.Handler) http.Handler {
 			if err != nil {
 				continue
 			}
-			if id := verifiedDeviceID(raw); id != "" && b.deviceStatus.Removed(r.Context(), id, claims.Subject) {
+			if id := VerifiedDeviceID(raw); id != "" && b.deviceStatus.Removed(r.Context(), id, claims.Subject) {
 				c := &http.Cookie{Name: b.cookieName, Path: "/", HttpOnly: true, Secure: b.secure, SameSite: http.SameSiteLaxMode, MaxAge: -1}
 				http.SetCookie(w, c)
 				http.SetCookie(w, companion(c, b.originCookieName(), "", -1))
