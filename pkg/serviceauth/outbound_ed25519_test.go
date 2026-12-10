@@ -499,8 +499,9 @@ func TestSimulateRuntimeActionsEd25519Readiness(t *testing.T) {
 		t.Cleanup(serviceauth.ResetForTest)
 	}
 
-	t.Run("signs EdDSA without SERVICE_AUTH_SECRET", func(t *testing.T) {
+	t.Run("signs EdDSA with SERVICE_AUTH_SECRET also set", func(t *testing.T) {
 		clearSimulateEnv(t)
+		t.Setenv(servicecall.EnvSecret, sharedSecret)
 		var gotToken string
 		upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			gotToken = r.Header.Get(servicecall.HeaderServiceAuth)
@@ -527,30 +528,19 @@ func TestSimulateRuntimeActionsEd25519Readiness(t *testing.T) {
 		assertAcceptedByEd25519Receiver(t, gotToken, "simulate", callerKeys)
 	})
 
-	t.Run("preserves HS256 fallback when only SERVICE_AUTH_SECRET is set", func(t *testing.T) {
+	t.Run("refuses shared secret without Ed25519 key", func(t *testing.T) {
 		clearSimulateEnv(t)
-		var gotToken string
-		upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			gotToken = r.Header.Get(servicecall.HeaderServiceAuth)
-			w.Header().Set("Content-Type", "application/json")
-			_, _ = w.Write([]byte(`{"data":{"status":"ready"}}`))
-		}))
-		t.Cleanup(upstream.Close)
-
-		t.Setenv("HOMELAB_SIMULATE_ACTIONS_URL", upstream.URL)
+		t.Setenv("HOMELAB_SIMULATE_ACTIONS_URL", "https://simulate.example.test")
 		t.Setenv(servicecall.EnvSecret, sharedSecret)
 		serviceauth.ResetForTest()
 
 		actions, diag := jobs.RuntimeActionsFromEnv(jobs.RuntimeActions{})
-		if actions.SimulationGate == nil {
-			t.Fatalf("SimulationGate not configured with HS256 fallback; warnings=%v", diag.Warnings)
+		if actions.SimulationGate != nil || !strings.Contains(strings.Join(diag.Warnings, "\n"), servicecall.EnvEd25519PrivateKey) {
+			t.Fatalf("expected missing Ed25519 key diagnostic and no gate; warnings=%v", diag.Warnings)
 		}
-		if err := actions.SimulationGate.Run(t.Context(), jobs.RuntimeActionRequest{StackID: "stk-1"}); err != nil {
-			t.Fatalf("SimulationGate.Run: %v", err)
-		}
-		claims, verifyErr := servicecall.VerifyToken(gotToken, sharedSecret, "")
-		if verifyErr != nil || claims.Aud != "kombify-simulate" || claims.Svc != "homelab" {
-			t.Fatalf("HS256 fallback verify failed: claims=%+v err=%v", claims, verifyErr)
+		_, err := jobs.NewHTTPRuntimeActionRunner(jobs.HTTPRuntimeActionRunnerConfig{BaseURL: "https://simulate.example.test", Target: "simulate", Action: "simulate-update", Path: "/action"})
+		if !errors.Is(err, serviceauth.ErrNoSigningKey) {
+			t.Fatalf("expected missing signing key error, got %v", err)
 		}
 	})
 

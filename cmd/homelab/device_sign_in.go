@@ -92,6 +92,7 @@ func newDeviceSignInHandler(boot *v2Boot, provider *oidcclient.Provider, resolve
 	if call == nil {
 		return nil
 	}
+	boot.browserSessions.SetDeviceStatus(sessionpolicy.NewDeviceStatus(call, deviceSignInGatewayOrigin))
 	noRedirect := func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
 	h := &deviceSignIn{
 		origin:        origin,
@@ -252,7 +253,7 @@ func (h *deviceSignIn) serve(w http.ResponseWriter, r *http.Request) {
 		writeDeviceRefusal(w, http.StatusForbidden, deviceRefusal{Error: "membership_required", Class: "definite"})
 		return
 	}
-	token, err := h.sessions.Issue(sessionClaims)
+	token, err := h.browser.IssueDevice(sessionClaims, assertion.DeviceID)
 	if err != nil {
 		deviceUnavailable(w)
 		return

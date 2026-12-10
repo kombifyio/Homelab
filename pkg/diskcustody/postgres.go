@@ -284,6 +284,8 @@ func (s stackSpecFiles) withTenant(fn func(context.Context, *sql.Tx) error) erro
 	return tx.Commit()
 }
 
+var ErrStackDeleted = errors.New("diskcustody: stack deleted or not found")
+
 func (s stackSpecFiles) PutSpecFile(filename string, data []byte) error {
 	if !unifier.IsManagedSpecFilename(filename) {
 		return fmt.Errorf("unsupported managed spec filename %q", filename)
@@ -296,6 +298,12 @@ func (s stackSpecFiles) PutSpecFile(filename string, data []byte) error {
 	// plaintext from before sealing is replaced by its sealed copy even when
 	// the file did not change.
 	return s.withTenant(func(ctx context.Context, tx *sql.Tx) error {
+		if err := lockLiveStack(ctx, tx, s.tenantID, s.stackID); err != nil {
+			if errors.Is(err, sql.ErrNoRows) {
+				return ErrStackDeleted
+			}
+			return err
+		}
 		_, err := tx.ExecContext(ctx, `INSERT INTO stack_spec_files (tenant_id, stack_id, filename, content, sha256, source)
 			VALUES ($1, $2, $3, $4, $5, $6)
 			ON CONFLICT (tenant_id, stack_id, filename) DO UPDATE
@@ -305,6 +313,15 @@ func (s stackSpecFiles) PutSpecFile(filename string, data []byte) error {
 			s.tenantID, s.stackID, filename, sealed, sha256Hex(data), specSourceWrite)
 		return err
 	})
+}
+
+// Serialize custody writes with deletion so a deleted stack cannot regain files.
+func lockLiveStack(ctx context.Context, tx *sql.Tx, tenantID, stackID string) error {
+	var id string
+	if err := tx.QueryRowContext(ctx, `SELECT id FROM stacks WHERE tenant_id = $1 AND id = $2 AND deleted_at IS NULL FOR UPDATE`, tenantID, stackID).Scan(&id); err != nil {
+		return fmt.Errorf("lock live stack for custody: %w", err)
+	}
+	return nil
 }
 
 func (s stackSpecFiles) LoadSpecFiles() (map[string][]byte, error) {

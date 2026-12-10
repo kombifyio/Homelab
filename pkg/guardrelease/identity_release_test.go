@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/sigstore/sigstore-go/pkg/fulcio/certificate"
 )
@@ -78,5 +79,53 @@ func TestManifestRejectsAmbiguousSignedObjects(t *testing.T) {
 	}
 	if err := uniqueManifestKeys([]byte(`{"subjects":{"file":{"size":1}},"list":[{"x":true}]}`)); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestSupportedWindowRejectsRaisedFloorAndKeepsRevocation(t *testing.T) {
+	now := time.Date(2026, 12, 10, 0, 0, 0, 0, time.UTC)
+	history := make([]PublishedRelease, 12)
+	for i := range history {
+		history[i] = PublishedRelease{Tag: fmt.Sprintf("guard-v1.0.%d", i), PublishedAt: now.Add(-time.Duration(120-i) * 24 * time.Hour)}
+	}
+	boundary, err := SupportedWindowBoundary(history, "guard-v", now)
+	if err != nil || boundary != "1.0.2" {
+		t.Fatalf("count boundary = %s, %v", boundary, err)
+	}
+	// All twelve releases are younger than ninety days; versions 0 and 1
+	// must remain supported even though they are outside the newest ten.
+	for i := range history {
+		history[i].PublishedAt = now.Add(-time.Duration(89-i) * 24 * time.Hour)
+	}
+	boundary, err = SupportedWindowBoundary(history, "guard-v", now)
+	if err != nil || boundary != "1.0.0" {
+		t.Fatalf("age boundary = %s, %v", boundary, err)
+	}
+	m := &Manifest{MinimumAdmittedVersion: "1.0.2"}
+	if err := m.ValidateSupportedWindow(history, now); err == nil {
+		t.Fatal("floor excluded an in-window release")
+	}
+	m.MinimumAdmittedVersion = "1.0.0"
+	if err := m.ValidateSupportedWindow(history, now); err != nil {
+		t.Fatal(err)
+	}
+	if err := m.ValidateSupportedWindow(nil, now); err == nil {
+		t.Fatal("missing publication history admitted")
+	}
+	if err := m.ValidateSupportedWindow([]PublishedRelease{{Tag: "guard-v1.0.0", PublishedAt: now}}, now); err == nil {
+		t.Fatal("latest-only floor admitted for a one-release channel")
+	}
+	m.RevokedVersions = []string{"1.0.0"}
+	if denial := m.Admit("1.0.0", strings.Repeat("a", 64)); denial == nil || denial.Code != CodeRevoked {
+		t.Fatal("in-window revoked version admitted")
+	}
+	m.RevokedVersions = nil
+	m.RevokedDigests = []string{strings.Repeat("a", 64)}
+	if denial := m.Admit("1.0.0", strings.Repeat("a", 64)); denial == nil || denial.Code != CodeRevoked {
+		t.Fatal("in-window revoked digest admitted")
+	}
+	f := Floor{IssuedAt: now, MinimumAdmittedVersion: "1.0.0"}
+	if _, denial := f.Accept(&Manifest{IssuedAt: now.Add(-time.Second)}); denial == nil || denial.Code != CodeManifestSuperseded {
+		t.Fatal("anti-rollback changed")
 	}
 }

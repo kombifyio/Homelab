@@ -10,9 +10,10 @@
    *    is not current. Only someone who wants to use AI confirms it;
    *    "Continue without AI" writes nothing, so the notice stays due and is
    *    asked again before AI is first used.
-   * 3. Access — the wizard's own Access step; the answer is kept for the
-   *    first founding run (`#lib/onboarding/setup-access`).
-   * 4. Experience — how hands-on the person wants to be.
+   * 3. Experience — how much guidance Homelab shows (tech affinity). Only
+   *    answers that change nothing on a server are asked here: access mode
+   *    and domain belong to the wizard's Access step, setup depth to the
+   *    wizard (workspace design standard §1, homelab/docs/CREATION-MODE-MAP.md).
    *
    * "Later" writes nothing and moves on. The last page leads to `/stacks/new`.
    * Which pages exist is decided once when the setup opens, so an answer given
@@ -42,27 +43,14 @@
     readAiUseRecord,
     type AiUseRecord,
   } from "#lib/ai/ai-use.js";
-  import {
-    loadSetupAccess,
-    saveSetupAccess,
-  } from "#lib/onboarding/setup-access.js";
   import { operatorExperience } from "#lib/stores/operatorExperience.svelte.js";
-  import type {
-    SelfDisclosureSetupAutonomy,
-    SelfDisclosureTechAffinity,
-  } from "#lib/api/operatorProfile.js";
+  import type { SelfDisclosureTechAffinity } from "#lib/api/operatorProfile.js";
   import { authStore } from "#lib/stores/auth.svelte.js";
-  import {
-    createDefaultConfig,
-    type AccessModeValue,
-    type StackConfig,
-  } from "#lib/wizard/index.js";
-  import AccessStep from "#lib/components/wizard/steps/AccessStep.svelte";
   import LoadingNote from "#lib/components/ui/LoadingNote.svelte";
   import SetupAiNotice from "./SetupAiNotice.svelte";
   import SetupExperience from "./SetupExperience.svelte";
 
-  type PageKey = "identity" | "ai" | "access" | "experience";
+  type PageKey = "identity" | "ai" | "experience";
 
   interface Props {
     /** The setup is done or was passed with "Later" on its last page. */
@@ -88,20 +76,9 @@
   let aiRecord = $state<AiUseRecord | null>(null);
   let acknowledged = $state(false);
 
-  // -- access ----------------------------------------------------------------
-  // The Access step reads a whole config; this one carries only the lane's
-  // defaults, so the step shows the same choices it shows in the wizard.
-  let accessConfig = $state<StackConfig>(
-    createDefaultConfig(
-      authStore.deploymentMode === "saas" ? "saas" : "self-hosted",
-    ),
-  );
-
   // -- experience ------------------------------------------------------------
-  // Prefilled from what is known (a Cloud prefill for guidance); the setup
-  // depth starts unchosen, so nothing nobody picked is ever stored.
+  // Prefilled from what is known (a Cloud prefill for guidance).
   let techAffinity = $state<SelfDisclosureTechAffinity | null>(null);
-  let setupAutonomy = $state<SelfDisclosureSetupAutonomy | null>(null);
 
   const page = $derived(pages[index]);
   const last = $derived(index === pages.length - 1);
@@ -127,12 +104,11 @@
 
   async function decidePages(): Promise<void> {
     const signedIn = authStore.isAuthenticated;
-    const [identityAnswer, notice, access] = await Promise.all([
+    const [identityAnswer, notice] = await Promise.all([
       // Fail-soft throughout: a question whose state cannot be read is left
       // out rather than asked blind.
       getStackIdentitySettings().catch(() => null),
       readAiUseRecord(),
-      signedIn ? loadSetupAccess() : Promise.resolve(null),
       operatorExperience.load().catch(() => undefined),
     ]);
     const next: PageKey[] = [];
@@ -145,15 +121,12 @@
       aiRecord = notice;
       next.push("ai");
     }
-    if (signedIn && !access) next.push("access");
     if (
       signedIn &&
       operatorExperience.loaded &&
-      (!operatorExperience.answeredInHomelab ||
-        operatorExperience.setupAutonomy === null)
+      !operatorExperience.answeredInHomelab
     ) {
       techAffinity = operatorExperience.techAffinity ?? "everyday";
-      setupAutonomy = operatorExperience.setupAutonomy;
       next.push("experience");
     }
     pages = next;
@@ -215,15 +188,9 @@
     try {
       if (page === "identity") await saveIdentity();
       else if (page === "ai") aiRecord = await acknowledgeAiNotice(aiRecord);
-      else if (page === "access")
-        await saveSetupAccess({
-          mode: accessConfig.network.accessMode,
-          domainBase: accessConfig.network.domainBase ?? "",
-        });
       else if (page === "experience")
         await operatorExperience.save({
           techAffinity: techAffinity ?? undefined,
-          setupAutonomy: setupAutonomy ?? undefined,
         });
     } catch {
       error = tr(page === "ai" ? "setup.ai.saveFailed" : "setup.saveFailed");
@@ -308,24 +275,11 @@
             {saving}
             onAcknowledgedChange={(checked) => (acknowledged = checked)}
           />
-        {:else if page === "access"}
-          <AccessStep
-            config={accessConfig}
-            onAccessModeSelect={(mode: AccessModeValue) => {
-              accessConfig.network.accessMode = mode;
-              accessConfig.network.accessModeSelected = true;
-            }}
-            onDomainBaseChange={(domain: string) => {
-              accessConfig.network.domainBase = domain;
-            }}
-          />
         {:else if page === "experience"}
           <SetupExperience
             {position}
             {techAffinity}
-            {setupAutonomy}
             onTechAffinityChange={(value) => (techAffinity = value)}
-            onSetupAutonomyChange={(value) => (setupAutonomy = value)}
           />
         {/if}
       </div>

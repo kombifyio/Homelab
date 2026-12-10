@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"os"
 	"strings"
 	"time"
 
@@ -32,9 +33,11 @@ const (
 // node's agent through the typed StackKit command channel. The hub refuses
 // an agent that does not advertise stackkit.host-maintenance.v1.
 type HostMaintenanceDispatcher struct {
-	sender          StackKitCommandSender
-	releaseResolver func() (*stackkitrelease.Release, error)
-	now             func() time.Time
+	sender                  StackKitCommandSender
+	releaseResolver         func() (*stackkitrelease.Release, error)
+	now                     func() time.Time
+	minimumSupportedRelease string
+	windowConfigError       error
 }
 
 // NewHostMaintenanceDispatcher returns nil without a sender, which keeps
@@ -43,7 +46,14 @@ func NewHostMaintenanceDispatcher(sender StackKitCommandSender) *HostMaintenance
 	if sender == nil {
 		return nil
 	}
-	return &HostMaintenanceDispatcher{sender: sender, releaseResolver: configuredTargetStackKitRelease, now: time.Now}
+	dispatcher := &HostMaintenanceDispatcher{sender: sender, releaseResolver: configuredTargetStackKitRelease, now: time.Now,
+		minimumSupportedRelease: "v0.0.0"}
+	// Without publication metadata, add no support-window floor; the existing
+	// host-update safety capability check still applies independently.
+	if path := strings.TrimSpace(os.Getenv("HOMELAB_STACKKITS_RELEASE_HISTORY")); path != "" {
+		dispatcher.minimumSupportedRelease, dispatcher.windowConfigError = servermaintenance.ReleaseWindowMinimum(path, time.Now().UTC())
+	}
+	return dispatcher
 }
 
 var _ servermaintenance.Dispatcher = (*HostMaintenanceDispatcher)(nil)
@@ -177,12 +187,18 @@ func (d *HostMaintenanceDispatcher) run(ctx context.Context, target servermainte
 	if target.Reattach {
 		result, err = d.reattach(ctx, target.TenantID, commandID)
 	} else {
+		if operation != agentpb.StackKitOperation_STACKKIT_OPERATION_HOST_REBOOT && d.windowConfigError != nil {
+			return hostMaintenanceData{}, 0, fmt.Errorf("StackKits support-window configuration: %w", d.windowConfigError)
+		}
 		if operation != agentpb.StackKitOperation_STACKKIT_OPERATION_HOST_REBOOT &&
-			!stackkitcommand.ReleaseAtLeast(release.Receipt().Version, stackkitcommand.MinHostUpdateRelease) {
+			(!stackkitcommand.ReleaseAtLeast(release.Receipt().Version, d.minimumSupportedRelease) ||
+				!stackkitcommand.ReleaseAtLeast(release.Receipt().Version, stackkitcommand.MinHostUpdateRelease)) {
 			return hostMaintenanceData{}, 0, &servermaintenance.Refusal{
-				Code: servermaintenance.RefusalStackKitsUpgradeRequired,
-				Message: "Host updates require StackKits " + stackkitcommand.MinHostUpdateRelease +
-					" or newer. Upgrade the configured release pin or served Linux runtime bundle before planning or applying.",
+				Code:        servermaintenance.RefusalStackKitsUpgradeRequired,
+				ObserveOnly: true, MinimumSupportedVersion: d.minimumSupportedRelease, RequiredCapabilityVersion: stackkitcommand.MinHostUpdateRelease,
+				Message: "Host updates require the safe host-update capability (StackKits " + stackkitcommand.MinHostUpdateRelease +
+					") and a release at or above the supported window boundary " + d.minimumSupportedRelease +
+					". In-window releases without that capability remain observation-only. The latest release is not required.",
 			}
 		}
 		command := &agentpb.StackKitCommand{

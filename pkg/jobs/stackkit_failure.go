@@ -27,16 +27,9 @@ const (
 	stackKitReasonRuntimeConvergencePending = "stackkit_runtime_convergence_pending"
 )
 
-// StackKits refusals of a saved Plan that another release compiled. A CLI that
-// orders the two releases and is newer than the Plan's compiler reports
-// stored_plan_regenerate_required: a new rollout on its own release is the one
-// action that works, and an approved StackKits update cannot take its
-// checkpoint before that (a Guard that converged to a newer CLI before
-// Homelab withheld it, #2746). It reports stored_plan_upgrade_required when
-// it is older than the Plan or cannot order the releases; CLIs released before
-// the regenerate code report stored_plan_upgrade_required in both directions,
-// and an earlier v0.55 CLI the strict contract refusal stored_plan_invalid.
-// Each answers every verify, drift detect and plan (platform-j0ap6).
+// These stable codes also describe older CLIs that enforced exact compiler
+// releases. D-2026-12-10-02: current CLIs accept compatible plan schemas across
+// releases and reserve actionable errors for unsupported compiler/contracts.
 const (
 	StackKitReasonStoredPlanRegenerateRequired = "stored_plan_regenerate_required"
 	StackKitReasonStoredPlanUpgradeRequired    = "stored_plan_upgrade_required"

@@ -61,7 +61,6 @@
     type CreationStepKey,
   } from "#lib/creation/core/index.js";
   import { CreationFrame } from "#lib/creation/frame.svelte.js";
-  import type { SetupAccessAnswer } from "#lib/onboarding/setup-access.js";
   import RemoteAddressPrompt from "./RemoteAddressPrompt.svelte";
   import { CREATION_MODULES } from "#lib/creation/modules.js";
   import LoadingNote from "#lib/components/ui/LoadingNote.svelte";
@@ -124,11 +123,6 @@
     nodeAlternative?: Snippet;
     /** The person's existing servers, offered on the Server step. */
     homelab?: HomelabServerSelection;
-    /**
-     * The access answer of the first-run setup; the first founding run uses
-     * it instead of asking the Access step.
-     */
-    setupAccess?: SetupAccessAnswer | null;
   }
 
   let {
@@ -147,7 +141,6 @@
     nodeOptions,
     nodeAlternative,
     homelab,
-    setupAccess = null,
   }: Props = $props();
 
   // Inside the embedded module the host owns the page around this frame: its
@@ -203,9 +196,6 @@
     },
     get homelab() {
       return homelab;
-    },
-    get setupAccess() {
-      return setupAccess;
     },
   });
   const session = frame.session;

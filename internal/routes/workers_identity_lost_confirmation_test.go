@@ -21,6 +21,7 @@ import (
 // holds instead of redeeming the capability a second time, ends bound, and
 // keeps no copy of the capability: neither in its state nor in cloud-init.
 func TestGuardAgentLostConfirmationAnswerBindsOnceAndKeepsNoCapability(t *testing.T) {
+	t.Setenv("HOMELAB_WORKER_AGENT_TOKEN_SECRET", "test-worker-secret")
 	store := controlplane.NewMemoryStore()
 	raw, hash, err := pairingtoken.Generate("tenant-1")
 	if err != nil {

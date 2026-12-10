@@ -30,13 +30,11 @@ const (
 )
 
 type HTTPRuntimeActionRunnerConfig struct {
-	BaseURL           string
-	Target            string
-	Action            string
-	Path              string
-	ServiceAuthSecret string
-	ServiceAuthNext   string
-	HTTPClient        *http.Client
+	BaseURL    string
+	Target     string
+	Action     string
+	Path       string
+	HTTPClient *http.Client
 }
 
 // RuntimeActionResponseError preserves bounded non-2xx response diagnostics for callers.
@@ -86,20 +84,14 @@ func NewHTTPRuntimeActionRunner(cfg HTTPRuntimeActionRunnerConfig) (*HTTPRuntime
 	if path == "" {
 		return nil, fmt.Errorf("runtime action path required")
 	}
-	authCfg, err := serviceauth.Apply(servicecall.Config{
+	client, err := serviceauth.NewOwnKeyClient(servicecall.Config{
 		ServiceName: runtimeActionServiceName,
 		Target:      target,
-		Secret:      cfg.ServiceAuthSecret,
-		SecretNext:  cfg.ServiceAuthNext,
 	})
 	if err != nil {
 		return nil, fmt.Errorf("runtime action service auth: %w", err)
 	}
 	httpClient := runtimeActionHTTPClient(cfg.HTTPClient)
-	client, err := servicecall.NewClient(authCfg)
-	if err != nil {
-		return nil, err
-	}
 	return &HTTPRuntimeActionRunner{
 		baseURL: baseURL,
 		path:    path,
@@ -305,8 +297,6 @@ func RuntimeActionsFromEnv(base RuntimeActions) (RuntimeActions, RuntimeActionsE
 			diagnostics.Configured = append(diagnostics.Configured, "Bundled StackKits artifact generator")
 		}
 	}
-	secret := strings.TrimSpace(os.Getenv("SERVICE_AUTH_SECRET"))
-	secretNext := strings.TrimSpace(os.Getenv("SERVICE_AUTH_SECRET_NEXT"))
 	// StackKits has no HTTP action service: every StackKits operation is a
 	// typed command the enrolled node runs with the pinned CLI.
 	// Simulate fallback chain (Simulate runs on IONOS Coolify, NOT Render —
@@ -329,20 +319,18 @@ func RuntimeActionsFromEnv(base RuntimeActions) (RuntimeActions, RuntimeActionsE
 				actions.SimulationGate = localSimulationGateRunner{}
 				diagnostics.Configured = append(diagnostics.Configured, "Local simulation gate")
 			} else {
-				diagnostics.Warnings = append(diagnostics.Warnings, "Simulate runtime action disabled: set HOMELAB_SIMULATE_ACTIONS_URL or HOMELAB_KOMBISIM_URL and SERVICE_AUTH_ED25519_PRIVATE_KEY (or SERVICE_AUTH_SECRET) to enable the simulation gate")
+				diagnostics.Warnings = append(diagnostics.Warnings, "Simulate runtime action disabled: set HOMELAB_SIMULATE_ACTIONS_URL or HOMELAB_KOMBISIM_URL and SERVICE_AUTH_ED25519_PRIVATE_KEY to enable the simulation gate")
 			}
 		} else if err := serviceauth.Check(); err != nil {
 			diagnostics.Warnings = append(diagnostics.Warnings, fmt.Sprintf("Simulate runtime action disabled: runtime action service auth: %v", err))
-		} else if !serviceauth.CanSign(secret) {
-			diagnostics.Warnings = append(diagnostics.Warnings, "Simulate runtime action disabled: SERVICE_AUTH_ED25519_PRIVATE_KEY or SERVICE_AUTH_SECRET is required for servicecall authentication")
+		} else if !serviceauth.CanSign("") {
+			diagnostics.Warnings = append(diagnostics.Warnings, "Simulate runtime action disabled: SERVICE_AUTH_ED25519_PRIVATE_KEY is required for servicecall authentication")
 		} else {
 			runner, err := NewHTTPRuntimeActionRunner(HTTPRuntimeActionRunnerConfig{
-				BaseURL:           simulateURL,
-				Target:            runtimeActionTargetSimulate,
-				Action:            runtimeActionSimulateUpdate,
-				Path:              firstNonEmpty(firstRuntimeActionEnv("HOMELAB_SIMULATION_GATE_PATH"), defaultSimulationGatePath),
-				ServiceAuthSecret: secret,
-				ServiceAuthNext:   secretNext,
+				BaseURL: simulateURL,
+				Target:  runtimeActionTargetSimulate,
+				Action:  runtimeActionSimulateUpdate,
+				Path:    firstNonEmpty(firstRuntimeActionEnv("HOMELAB_SIMULATION_GATE_PATH"), defaultSimulationGatePath),
 			})
 			if err != nil {
 				diagnostics.Warnings = append(diagnostics.Warnings, fmt.Sprintf("Simulate runtime action disabled: %v", err))

@@ -312,6 +312,12 @@ func (r Runner) fail(ctx context.Context, job *controlplane.ServerMaintenanceJob
 	switch {
 	case errors.As(cause, &refusal):
 		reason = SafeReasonCode(refusal.Code, ReasonHostCommandFailed)
+		if refusal.ObserveOnly {
+			result = cloneResult(result)
+			result["observe_only"] = true
+			result["minimum_supported_version"] = refusal.MinimumSupportedVersion
+			result["required_capability_version"] = refusal.RequiredCapabilityVersion
+		}
 	case errors.As(cause, &failure):
 		reason = SafeReasonCode(failure.Code, ReasonHostCommandFailed)
 	}
@@ -343,10 +349,16 @@ func (r Runner) pollApply(ctx context.Context, job controlplane.ServerMaintenanc
 	case errors.As(err, &refusal) && refusal.Code == RefusalPackageManagerBusy:
 		return still(true)
 	case errors.As(err, &refusal) && refusal.Code == RefusalStackKitsUpgradeRequired:
-		// A previously admitted Apply may still run on the older release.
-		// Refusing an unsupported observation proves neither progress nor
-		// completion: keep its fence under the unchanged deadline.
-		return still(false)
+		// Keep observing under the original deadline, retaining the actionable
+		// migration reason instead of turning it into a generic running state.
+		result := cloneResult(job.Result)
+		result["observe_only"] = true
+		result["minimum_supported_version"] = refusal.MinimumSupportedVersion
+		result["required_capability_version"] = refusal.RequiredCapabilityVersion
+		return r.write(ctx, job.TenantID, job.ID, controlplane.ServerMaintenanceUpdate{
+			ExpectedState: controlplane.ServerMaintenanceStateWaiting, State: controlplane.ServerMaintenanceStateWaiting,
+			ReasonCode: RefusalStackKitsUpgradeRequired, DeadlineAt: job.DeadlineAt, Result: result, At: now,
+		})
 	case errors.As(err, &refusal):
 		return r.fail(ctx, &job, err, job.Result)
 	case err != nil:
@@ -360,6 +372,9 @@ func (r Runner) pollApply(ctx context.Context, job controlplane.ServerMaintenanc
 	for key, value := range job.Result {
 		result[key] = value
 	}
+	delete(result, "observe_only")
+	delete(result, "minimum_supported_version")
+	delete(result, "required_capability_version")
 	result["outcome"] = "applied"
 	result["remaining_pending_count"] = plan.PendingCount
 	result["plan_digest_after"] = plan.PlanDigest

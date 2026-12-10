@@ -134,8 +134,8 @@ func RegisterWorkerRoutesWithStore(r *httpx.Router, cfg WorkerRouteConfig) {
 	if !ok {
 		panic("RegisterWorkerRoutesWithStore: worker store must support host-key identity bindings")
 	}
-	if err := workerauth.CheckStrict(); err != nil {
-		panic("RegisterWorkerRoutesWithStore: " + err.Error())
+	if len(workerauth.SecretFromEnv()) == 0 {
+		panic("RegisterWorkerRoutesWithStore: " + workerauth.ErrMissingSecret.Error())
 	}
 	// The encryption key is the base secret each worker's binding key is
 	// derived from; GetEncryptor admits only a well-formed one.
@@ -150,10 +150,6 @@ func RegisterWorkerRoutesWithStore(r *httpx.Router, cfg WorkerRouteConfig) {
 	} else {
 		logger.Default().Warn("guard_binding_signing_disabled",
 			"guidance", "set "+auth.EncryptionKeyEnvVar+" so each paired Guard gets its own command-binding signing key")
-	}
-	if workerauth.SharesServiceSecret() {
-		logger.Default().Warn("worker_auth_secret_shared_with_service_auth",
-			"guidance", "set HOMELAB_WORKER_AGENT_TOKEN_SECRET and then "+workerauth.StrictSecretEnv+"=true so worker credentials stop sharing the service secret")
 	}
 	h := workerRouteHandlers{
 		managedRuntimeLeases: cfg.ManagedRuntimeLeases,
@@ -1333,8 +1329,7 @@ func requireWorkerOwner(e *httpx.Event) (string, error) {
 }
 
 // requireBindingKey is the strict-mode boot gate for Guard command-binding
-// signing (threat model F1): the posture that forbids the shared service
-// secret also forbids a control plane that would send unsigned bindings.
+// signing (threat model F1).
 func requireBindingKey(strict, haveKey bool) error {
 	if strict && !haveKey {
 		return errors.New(workerauth.StrictSecretEnv + " requires " + auth.EncryptionKeyEnvVar + " so Guard command bindings are signed")

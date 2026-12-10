@@ -47,14 +47,15 @@ type ImportReport struct {
 	HostKeyRetired   int
 	HostKeyConflicts []string
 
-	StacksOnDisk       int
-	StacksMapped       int
-	StackFilesOnDisk   int // managed spec files of mapped stacks
-	StackFilesImported int
-	StackFilesMatching int
-	StackArchiveFiles  int // every regular file of mapped stacks
-	StackArchiveBytes  int64
-	StackArchiveMatch  int
+	StacksOnDisk         int
+	StacksDeletedSkipped int
+	StacksMapped         int
+	StackFilesOnDisk     int // managed spec files of mapped stacks
+	StackFilesImported   int
+	StackFilesMatching   int
+	StackArchiveFiles    int // every regular file of mapped stacks
+	StackArchiveBytes    int64
+	StackArchiveMatch    int
 	// StacksOrphaned name a tenant (spec metadata) under which no stacks row
 	// exists: the stack was deleted. StacksUnresolved carry no tenant the
 	// database confirms.
@@ -138,6 +139,7 @@ func Import(ctx context.Context, pool *sql.DB, dataDir string, log *slog.Logger)
 		"host_key_conflicts", strings.Join(report.HostKeyConflicts, ","),
 		"stacks_on_disk", report.StacksOnDisk,
 		"stacks_mapped", report.StacksMapped,
+		"stacks_deleted_skipped", report.StacksDeletedSkipped,
 		"stack_files_on_disk", report.StackFilesOnDisk,
 		"stack_files_imported", report.StackFilesImported,
 		"stack_files_matching", report.StackFilesMatching,
@@ -540,12 +542,26 @@ func importStack(ctx context.Context, pool *sql.DB, tenantID string, stack *disk
 		return err
 	}
 	sort.Strings(archive)
+	archiveData := make(map[string][]byte, len(archive))
+	for _, rel := range archive {
+		data, err := os.ReadFile(filepath.Join(stack.dir, filepath.FromSlash(rel))) // #nosec G304 -- walked inside the stack directory.
+		if err != nil {
+			return err
+		}
+		archiveData[rel] = data
+	}
 	enc := custodyEncryptor()
 	tx, err := db.BeginTenantTransaction(ctx, pool, tenantID)
 	if err != nil {
 		return err
 	}
 	defer func() { _ = tx.Rollback() }()
+	if err := lockLiveStack(ctx, tx, tenantID, stack.id); errors.Is(err, sql.ErrNoRows) {
+		report.StacksDeletedSkipped++
+		return nil
+	} else if err != nil {
+		return err
+	}
 	for filename, data := range stack.managed {
 		sealed, sealErr := sealContent(enc, data)
 		if sealErr != nil {
@@ -565,10 +581,7 @@ func importStack(ctx context.Context, pool *sql.DB, tenantID string, stack *disk
 	}
 	digests := map[string]string{}
 	for _, rel := range archive {
-		data, err := os.ReadFile(filepath.Join(stack.dir, filepath.FromSlash(rel))) // #nosec G304 -- walked inside the stack directory.
-		if err != nil {
-			return err
-		}
+		data := archiveData[rel]
 		digest := sha256Hex(data)
 		digests[rel] = digest
 		report.StackArchiveBytes += int64(len(data))

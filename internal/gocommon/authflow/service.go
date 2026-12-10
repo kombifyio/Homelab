@@ -337,7 +337,7 @@ func (s *Service) handleCallback(w http.ResponseWriter, r *http.Request) {
 	token, err := s.cfg.Sessions.Issue(authsession.Claims{
 		Subject:         claims.Subject,
 		TenantID:        tenantID,
-		OrgID:           firstClaim(claims.Raw, "org_id", "org", "project_id"),
+		OrgID:           oidcclient.ProjectOrganization(claims.Raw),
 		Email:           claims.Email,
 		Provider:        provider.ID(),
 		Role:            firstClaim(claims.Raw, "role", "local_role"),

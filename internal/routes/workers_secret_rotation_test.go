@@ -9,8 +9,8 @@ import (
 	"github.com/kombifyio/homelab/pkg/workerauth"
 )
 
-func TestGuardAccessTokenAcceptsSuccessorKeyDuringServiceSecretRotation(t *testing.T) {
-	t.Setenv("HOMELAB_WORKER_AGENT_TOKEN_SECRET", "")
+func TestGuardAccessTokenRejectsServiceSecretRotation(t *testing.T) {
+	t.Setenv("HOMELAB_WORKER_AGENT_TOKEN_SECRET", "dedicated-secret")
 	t.Setenv("HOMELAB_WORKER_TOKEN_SECRET", "")
 	t.Setenv("HOMELAB_WORKER_SECRET_STRICT", "")
 	t.Setenv("SERVICE_AUTH_SECRET", "primary-secret")
@@ -26,14 +26,14 @@ func TestGuardAccessTokenAcceptsSuccessorKeyDuringServiceSecretRotation(t *testi
 		return token
 	}
 
-	for _, base := range []string{"primary-secret", "next-secret"} {
-		if _, err := h.verifyGuardAccessToken(mint(base), now); err != nil {
-			t.Fatalf("access token minted under %s: %v", base, err)
-		}
+	if _, err := h.verifyGuardAccessToken(mint("dedicated-secret"), now); err != nil {
+		t.Fatalf("dedicated token: %v", err)
 	}
-	_, err := h.verifyGuardAccessToken(mint("unknown-secret"), now)
-	var denied *guardidentity.Error
-	if !errors.As(err, &denied) || denied.Code != guardidentity.CodeProofInvalid {
-		t.Fatalf("access token minted under an unknown key = %v, want %s", err, guardidentity.CodeProofInvalid)
+	for _, base := range []string{"primary-secret", "next-secret"} {
+		_, err := h.verifyGuardAccessToken(mint(base), now)
+		var denied *guardidentity.Error
+		if !errors.As(err, &denied) || denied.Code != guardidentity.CodeProofInvalid {
+			t.Fatalf("service secret token = %v, want %s", err, guardidentity.CodeProofInvalid)
+		}
 	}
 }

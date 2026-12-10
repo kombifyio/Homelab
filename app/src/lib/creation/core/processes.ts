@@ -50,7 +50,6 @@ export interface CreationProcess {
 
 const INHERITED = "wizard.step.inherited";
 const EXISTING_OWNER = "wizard.step.existingOwner";
-const SET_IN_SETUP = "wizard.step.setInSetup";
 const PROFILE_OWNER = "wizard.step.profileOwner";
 
 const base = {
@@ -219,8 +218,6 @@ export function creationShownSteps(
 
 /** What the first founding run already knows before its steps are asked. */
 export interface FoundingAnswers {
-  /** The first-run setup recorded the access answer; the run uses it. */
-  setupAccess: boolean;
   /**
    * The owner is bootstrapped from the signed-in, verified kombify profile:
    * the run still sends the owner options, nothing is asked for them.
@@ -230,20 +227,19 @@ export interface FoundingAnswers {
 
 /**
  * The first founding run (process `stack`) without the steps it already has
- * an answer for: Access when the setup recorded it, Login when the signed-in
- * profile becomes the owner. Both stay visible with their reason. Every other
- * process, and a process that would be left without a step, is unchanged.
+ * an answer for: Login when the signed-in profile becomes the owner, visible
+ * with its reason. Access is always asked here, never before (the first-run
+ * setup does not ask it). Every other process, and a process that would be
+ * left without a step, is unchanged.
  */
 export function withFoundingAnswers(
   process: CreationProcess,
   answers: FoundingAnswers,
 ): CreationProcess {
   if (process.key !== "stack") return process;
+  if (!answers.profileOwner || process.inactive.login) return process;
   const inactive = { ...process.inactive };
-  if (answers.setupAccess && !inactive.access) inactive.access = SET_IN_SETUP;
-  if (answers.profileOwner && !inactive.login) inactive.login = PROFILE_OWNER;
-  if (Object.keys(inactive).length === Object.keys(process.inactive).length)
-    return process;
+  inactive.login = PROFILE_OWNER;
   const next = { ...process, inactive };
   return creationStepOrder(next).some((key) => !inactive[key]) ? next : process;
 }

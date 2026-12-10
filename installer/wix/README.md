@@ -66,3 +66,20 @@ administrator who deploys `-Machine` on a machine where a person already install
 products; the person's per-user copy keeps updating itself, the `-Machine` copy never does. Uninstall the per-user
 copy first when switching a machine to managed deployment. The Burn bundle takes its scope from the chained MSI; a
 wrong inference fails the Delivery install check (it asserts the registration hive), it never publishes.
+
+## Standard-account proof
+
+Run `scripts/test-windows-setup-standard-user.ps1` from the elevated fleet SSH
+session, supplying `-UserName`, `-SetupPath`, `-MsiPath`, `-DesktopEdition`, the
+verified release's `-ExpectedSetupSha256`, and a fresh `-LogDir` below that test
+user's profile. Feed its password only on stdin through the governed custody
+route. Both artifact paths must be readable by the test user. The launcher
+retains `result.json`, `proof.txt`, and the Burn/MSI install and uninstall logs.
+
+This runs the existing signed setup check with a non-administrator interactive
+token, on a private desktop; it preserves the console session and changes no
+logon rights or service/DCOM permissions. A Password or S4U scheduled task is a
+batch logon and cannot prove this path: the default Windows Installer DCOM
+launch ACL admits interactive users, not batch users. On EliteDesk G6 this
+produced MSI `1601`/`0x80070005` before any package action, paired with System
+DistributedCOM event `10016` for `{000C101C-0000-0000-C000-000000000046}`.

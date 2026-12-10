@@ -21,7 +21,7 @@ const (
 )
 
 var (
-	ErrMissingSecret = errors.New("worker auth secret is not configured")
+	ErrMissingSecret = errors.New("worker auth requires HOMELAB_WORKER_AGENT_TOKEN_SECRET or HOMELAB_WORKER_TOKEN_SECRET")
 	ErrInvalidToken  = errors.New("invalid runtime agent token")
 	ErrExpiredToken  = errors.New("runtime agent token expired")
 )
@@ -51,25 +51,10 @@ type OpaqueTokenContext struct {
 	Generation     int64
 }
 
-// StrictSecretEnv, when true, makes the dedicated worker secret mandatory: the
-// platform-wide SERVICE_AUTH_SECRET is then never used to sign or derive worker
-// credentials. Turn it on once HOMELAB_WORKER_AGENT_TOKEN_SECRET is
-// provisioned; it fails a deployment that lacks the dedicated secret at boot
-// (ErrDedicatedSecretRequired) instead of silently sharing one key between the
-// service identity and every worker credential.
+// StrictSecretEnv controls the separate Guard command-binding boot gate.
 const StrictSecretEnv = "HOMELAB_WORKER_SECRET_STRICT"
 
-// ErrDedicatedSecretRequired reports strict mode without a dedicated secret.
-var ErrDedicatedSecretRequired = errors.New("workerauth: " + StrictSecretEnv + " requires HOMELAB_WORKER_AGENT_TOKEN_SECRET")
-
-func dedicatedSecret() string {
-	return firstNonEmpty(
-		os.Getenv("HOMELAB_WORKER_AGENT_TOKEN_SECRET"),
-		os.Getenv("HOMELAB_WORKER_TOKEN_SECRET"),
-	)
-}
-
-// Strict reports whether the dedicated secret is mandatory.
+// Strict reports whether the Guard command-binding boot gate is enabled.
 func Strict() bool {
 	switch strings.ToLower(strings.TrimSpace(os.Getenv(StrictSecretEnv))) {
 	case "1", "true", "yes", "on":
@@ -78,62 +63,12 @@ func Strict() bool {
 	return false
 }
 
-// SharesServiceSecret reports that worker credentials are keyed with the
-// platform-wide SERVICE_AUTH_SECRET because no dedicated secret is configured.
-func SharesServiceSecret() bool {
-	return dedicatedSecret() == "" && !Strict() && strings.TrimSpace(os.Getenv("SERVICE_AUTH_SECRET")) != ""
-}
-
-// CheckStrict fails when strict mode is on and the dedicated secret is missing.
-func CheckStrict() error {
-	if Strict() && dedicatedSecret() == "" {
-		return ErrDedicatedSecretRequired
-	}
-	return nil
-}
-
-// SecretFromEnv returns the base secret of worker credentials: the dedicated
-// secret, or, unless strict mode forbids it, the service secret.
+// SecretFromEnv returns only the dedicated worker credential secret.
 func SecretFromEnv() []byte {
-	secret := dedicatedSecret()
-	if secret == "" && !Strict() {
-		secret = strings.TrimSpace(os.Getenv("SERVICE_AUTH_SECRET"))
-	}
-	if secret == "" {
-		return nil
-	}
-	return []byte(secret)
-}
-
-// NextSecretFromEnv returns the rotation successor of the shared service secret
-// (SERVICE_AUTH_SECRET_NEXT) while worker credentials are keyed with it. A
-// dedicated worker secret has its own rotation, so then there is no successor.
-// Credentials are verified against it after the current secret and never
-// signed with it.
-func NextSecretFromEnv() []byte {
-	if dedicatedSecret() != "" || Strict() {
-		return nil
-	}
-	next := strings.TrimSpace(os.Getenv("SERVICE_AUTH_SECRET_NEXT"))
-	if next == "" || next == strings.TrimSpace(os.Getenv("SERVICE_AUTH_SECRET")) {
-		return nil
-	}
-	return []byte(next)
-}
-
-// VerifyRotating verifies a signed worker token against the current secret and,
-// while a SERVICE_AUTH_SECRET rotation is open, against its successor.
-func VerifyRotating(token string, now time.Time) (Claims, error) {
-	claims, err := Verify(SecretFromEnv(), token, now)
-	if err == nil || errors.Is(err, ErrExpiredToken) {
-		return claims, err
-	}
-	if next := NextSecretFromEnv(); len(next) > 0 {
-		if nextClaims, nextErr := Verify(next, token, now); nextErr == nil || errors.Is(nextErr, ErrExpiredToken) {
-			return nextClaims, nextErr
-		}
-	}
-	return claims, err
+	return []byte(firstNonEmpty(
+		os.Getenv("HOMELAB_WORKER_AGENT_TOKEN_SECRET"),
+		os.Getenv("HOMELAB_WORKER_TOKEN_SECRET"),
+	))
 }
 
 // PurposeKey derives one key per purpose from the base secret (HKDF-SHA256,

@@ -17,7 +17,9 @@ const (
 	CodeIdentityUnavailable = "guard_identity_unavailable"
 	// CodeIdentityUpgradeRequired denies work that needs a key-bound identity
 	// (command execution) to a worker that still authenticates with its bearer
-	// credential alone.
+	// credential alone. Observation, self-update and enrollment stay available
+	// across the supported release window (D-2026-12-10-02); it is not an
+	// installed-version or latest-release check.
 	CodeIdentityUpgradeRequired = "guard_identity_upgrade_required"
 	// CodeIdentityUpgradePending answers a key bind that waits for the owner.
 	CodeIdentityUpgradePending = "guard_identity_upgrade_pending"

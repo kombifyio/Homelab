@@ -38,10 +38,6 @@
     useCaseAccessBlockedGoals,
   } from "#lib/creation/use-case-access.js";
   import { clearWizardDraft } from "#lib/wizard/draft-storage.js";
-  import {
-    loadSetupAccess,
-    type SetupAccessAnswer,
-  } from "#lib/onboarding/setup-access.js";
   import type {
     LayoutRecommendationAcceptance,
     LayoutRunTarget,
@@ -335,10 +331,6 @@
   let savedDecisionsLoading = $state(true);
   let savedDecisionsError = $state(false);
   let savedDecisionsRequested = $state(false);
-  // The access answer of the first-run setup, for the first founding run. It
-  // is read before the wizard mounts, so the Access step never shows and then
-  // disappears; an unreadable answer only means the step is asked.
-  let setupAccess = $state<SetupAccessAnswer | null>(null);
   $effect(() => {
     if (authStore.loading || !authStore.modeDetected || savedDecisionsRequested)
       return;
@@ -347,18 +339,13 @@
       savedDecisionsLoading = false;
       return;
     }
-    const setupAnswer = loadSetupAccess();
     if (initialConfig || handedOver) {
-      void setupAnswer.then((answer) => {
-        setupAccess = answer;
-        savedDecisionsLoading = false;
-      });
+      savedDecisionsLoading = false;
       return;
     }
-    void Promise.all([getHomelab(), setupAnswer])
-      .then(([view, answer]) => {
+    void getHomelab()
+      .then((view) => {
         savedConfig = storedBlockedWizardConfig(view?.homelab);
-        setupAccess = answer;
         savedDecisionsLoading = false;
       })
       .catch(() => {
@@ -1234,7 +1221,6 @@
       initialConfig={wizardPrefill}
       {draftKey}
       {homelab}
-      {setupAccess}
       layoutStackId={chosenDeployment}
       layoutReplacement={chosenDeployment ? addRun.replacement : undefined}
       layoutRefresh={addRun.refresh}

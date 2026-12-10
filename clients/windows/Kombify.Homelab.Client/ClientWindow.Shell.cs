@@ -16,6 +16,10 @@ namespace Kombify.Homelab.Client;
 //     update         the update state now, and again under the same request id at every change:
 //                    "ready" (a verified update is staged: the page shows "Restart to update"),
 //                    "updated" (this start applied one: the page shows a short note, once) or "none"
+//     check-update   checks the update feed once now (also while an update is ready) and answers under its own
+//                    request id with operation "check-update": status "ok" with state "ready" (the newest
+//                    version, which replaces an older offer) or "none"; "busy" while a check or the restart
+//                    runs; "error". A check never installs anything.
 //     restart        closes the client and starts it again, so the staged update applies before anything runs
 //     open-account   "With my kombify account" on the first start: kombify's own Homelab sign-in in the browser
 //
@@ -44,6 +48,7 @@ internal sealed partial class ClientWindow
     private bool _updateNoteDelivered;
     private bool _restarting;
     private CompanionDocument? _updateDocument;
+    private readonly SemaphoreSlim _updateCheckGate = new(1, 1);
 
     private void RegisterShellBridge()
     {
@@ -131,6 +136,9 @@ internal sealed partial class ClientWindow
                     _updateDocument = document;
                     ReplyUpdateState();
                     break;
+                case ShellPrefix + "check-update.v1":
+                    _ = CheckForUpdateOnRequestAsync(document);
+                    break;
                 case ShellPrefix + "restart.v1":
                     if (_updateReady is not null) RestartClient();
                     break;
@@ -142,26 +150,85 @@ internal sealed partial class ClientWindow
         catch (Exception error) when (error is JsonException or ArgumentException or InvalidOperationException) { }
     }
 
-    // Checks the signed update feed at start and every few hours while the window is open. A verified
+    // Checks the signed update feed at start and every few hours while the window is open, also after an
+    // update is ready: a newer release replaces the offer and the older staged package is dropped. A verified
     // staged update is offered as "Restart to update"; it also applies by itself at the next start.
     private async Task CheckForUpdateAsync()
     {
         while (!IsDisposed)
         {
-            await ClientUpdater.CheckAndStageAsync(_config, ResolveRuntimeExecutablePath());
-            var ready = ClientUpdater.ReadyUpdateVersion(_config);
+            await _updateCheckGate.WaitAsync();
+            string? ready;
+            try { (_, ready) = await StageNewestUpdateAsync(); }
+            finally { _updateCheckGate.Release(); }
             if (IsDisposed) return;
-            if (ready is not null)
+            if (ready is not null && ready != _updateReady && !_restarting)
             {
                 BeginInvoke(new Action(() =>
                 {
                     _updateReady = ready;
                     ReplyUpdateState();
                 }));
-                return;
             }
             await Task.Delay(UpdateCheckInterval);
         }
+    }
+
+    private async Task<(bool Checked, string? Ready)> StageNewestUpdateAsync()
+    {
+        var checkedFeed = await ClientUpdater.CheckAndStageAsync(_config, ResolveRuntimeExecutablePath());
+        ClientUpdater.DropSupersededStages(_config);
+        return (checkedFeed, ClientUpdater.ReadyUpdateVersion(_config));
+    }
+
+    // The person's own "check for updates": one check now. It never installs and never runs during the restart.
+    private async Task CheckForUpdateOnRequestAsync(CompanionDocument document)
+    {
+        if (_restarting || !await _updateCheckGate.WaitAsync(0))
+        {
+            if (!IsDisposed) BeginInvoke(new Action(() => ReplyCheckUpdate(document, "busy", "none", "")));
+            return;
+        }
+        bool checkedFeed;
+        string? ready;
+        try { (checkedFeed, ready) = await StageNewestUpdateAsync(); }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException or InvalidOperationException)
+        {
+            checkedFeed = false;
+            ready = null;
+        }
+        finally { _updateCheckGate.Release(); }
+        if (IsDisposed) return;
+        BeginInvoke(new Action(() =>
+        {
+            if (_restarting) { ReplyCheckUpdate(document, "busy", "none", ""); return; }
+            // A failed feed check never reads as "up to date"; an update already offered stays offered.
+            if (!checkedFeed) { ReplyCheckUpdate(document, "error", "none", ""); return; }
+            if (ready is not null && ready != _updateReady)
+            {
+                _updateReady = ready;
+                ReplyUpdateState();
+            }
+            ReplyCheckUpdate(document, "ok", _updateReady is null ? "none" : "ready", _updateReady ?? "");
+        }));
+    }
+
+    private void ReplyCheckUpdate(CompanionDocument document, string status, string state, string version)
+    {
+        if (!CompanionStillShown(document)) return;
+        var message = new Dictionary<string, object?>
+        {
+            ["type"] = ShellResult,
+            ["request_id"] = document.RequestId,
+            ["document_revision"] = document.Revision,
+            ["operation"] = "check-update",
+            ["status"] = status,
+            ["state"] = state,
+            ["version"] = version,
+        };
+        try { _webView.CoreWebView2.PostWebMessageAsJson(JsonSerializer.Serialize(message)); }
+        catch (Exception error) when (error is InvalidOperationException or ArgumentException
+            or System.Runtime.InteropServices.COMException or ObjectDisposedException) { /* the document is gone */ }
     }
 
     private void ReplyUpdateState()

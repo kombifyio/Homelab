@@ -72,9 +72,7 @@ func (h workerRouteHandlers) guardAccessSecret() []byte {
 }
 
 // verifyGuardAccessToken verifies a key-bound access token against the current
-// worker secret and, while a SERVICE_AUTH_SECRET rotation is open, against the
-// key derived from its successor. Tokens are only ever signed with the current
-// one. When a deployment runs without a configured worker secret (process-local
+// worker secret. When a handler has no configured worker secret (process-local
 // ephemeral signing key), a structurally valid access token whose MAC no longer
 // matches after a server restart is answered as CodeTokenExpired so even older
 // Guards re-exchange transparently instead of looping on 401.
@@ -90,13 +88,6 @@ func (h workerRouteHandlers) verifyGuardAccessToken(token string, now time.Time)
 			return guardidentity.AccessClaims{}, guardidentity.Denied(guardidentity.CodeTokenExpired, "")
 		}
 		return claims, err
-	}
-	if next := workerauth.NextSecretFromEnv(); len(next) > 0 {
-		nextClaims, nextErr := guardidentity.VerifyAccessToken(workerauth.PurposeKey(next, guardAccessPurpose), token, now)
-		var denied *guardidentity.Error
-		if nextErr == nil || !errors.As(nextErr, &denied) || denied.Code != guardidentity.CodeProofInvalid {
-			return nextClaims, nextErr
-		}
 	}
 	return claims, err
 }
@@ -142,9 +133,9 @@ func guardGuidanceFor(code, reason string) guardGuidance {
 	case guardidentity.CodeIdentityUpgradeRequired:
 		return guardGuidance{
 			title: "This server's kombify Guard must upgrade its identity before it can run commands", status: http.StatusForbidden,
-			body: "The server still authenticates with a bearer credential alone. It may report its state and update itself, but the control plane sends it no commands until the owner has approved its identity key.",
+			body: "The server remains connected in observation-only mode while it authenticates with a bearer credential alone. It may report state and update itself; mutating commands need an approved identity key. The latest Guard release is not required.",
 			steps: []string{
-				"Update kombify Guard on the server so it registers an identity key.",
+				"Use a supported Guard release to register an identity key, or bind the key from the installed Guard if it supports identity enrollment.",
 				"Approve the key in the kombify dashboard after comparing its fingerprint with the one the Guard logs on the server.",
 			},
 		}

@@ -1,8 +1,13 @@
 {
   "schemaVersion": "stackkits.release-notes/v1",
-  "version": "v0.64.1",
+  "version": "v0.64.2",
   "changelogUrl": "https://stackkit.cc/changelog",
   "releases": [
+    {
+      "version": "v0.64.2",
+      "date": "2026-12-10",
+      "entries": []
+    },
     {
       "version": "v0.64.1",
       "date": "2026-12-10",
@@ -782,39 +787,8 @@
           "text": "add curated Homelab Wiki baseline packs, schema, composer and validator"
         }
       ]
-    },
-    {
-      "version": "v0.62.2",
-      "date": "2026-11-29",
-      "entries": [
-        {
-          "kind": "added",
-          "scope": "stackkits",
-          "text": "add Homarr as an opt-in startpage"
-        },
-        {
-          "kind": "added",
-          "scope": "stackkits",
-          "text": "add the Business StackKit audience boundary and the business-studio-kit preview scaffold"
-        },
-        {
-          "kind": "fixed",
-          "scope": "stackkits",
-          "text": "close the Homepage overlay review findings from"
-        },
-        {
-          "kind": "fixed",
-          "scope": "stackkits",
-          "text": "drop the dead HS256 service-token signer and make the Guard qualification Ed25519-aware"
-        },
-        {
-          "kind": "fixed",
-          "scope": "stackkits",
-          "text": "the owner settles a legacy public admin route through one admitted transition"
-        }
-      ]
     }
   ],
   "edition": "public",
-  "releaseIndexSha256": "b4f74863e681108929ed89063c1639dc5656567be24cd2e5ed59d8647fddf0a8"
+  "releaseIndexSha256": "07de69ff3290cd02cda8a4ba8c3ae09267d8297a11f0d2ea4ff1e30c58d6a476"
 }

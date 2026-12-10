@@ -56,6 +56,8 @@ type Manifest struct {
 	// Version is the exact release every artifact in the manifest belongs to.
 	Version string `json:"version"`
 	// MinimumAdmittedVersion is the lowest version that may run or be installed.
+	// Publishers validate it against the supported window before signing.
+	// Installed clients do not fetch release history or require the latest version.
 	MinimumAdmittedVersion string `json:"minimumAdmittedVersion"`
 	// RevokedVersions and RevokedDigests are never admitted, even when they are
 	// at or above the minimum.

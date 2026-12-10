@@ -52,6 +52,29 @@ internal static class ClientUpdater
         }
     }
 
+    // A newer staged update replaces an older one: the older staged packages are dropped so only the newest is offered.
+    internal static void DropSupersededStages(ClientConfig config)
+    {
+        try
+        {
+            if (File.Exists(PendingPath())) return;
+            var newest = NewestStagedUpdate(CurrentVersion(), config.UpdateChannel);
+            if (newest is null) return;
+            foreach (var directory in Directory.EnumerateDirectories(UpdatesDirectory()))
+            {
+                if (File.Exists(Path.Combine(directory, "stage.json")) &&
+                    CompareVersions(Path.GetFileName(directory), newest.Version) is < 0)
+                {
+                    DeleteDirectory(directory);
+                }
+            }
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+        {
+            Log(config, $"dropping superseded staged updates failed: {error.Message}");
+        }
+    }
+
     internal static string CurrentVersion()
     {
         var informational = Assembly.GetEntryAssembly()?
@@ -200,14 +223,15 @@ internal static class ClientUpdater
         }
     }
 
-    // Stages a newer signed installer through the runtime binary. Never throws.
-    internal static async Task CheckAndStageAsync(ClientConfig config, string runtimeExe)
+    // Stages a newer signed installer through the runtime binary. Never throws; false when the check failed
+    // (an installation that does not update itself counts as checked).
+    internal static async Task<bool> CheckAndStageAsync(ClientConfig config, string runtimeExe)
     {
         runtimeExe = VerifierExecutable();
         if (!config.AutoUpdate || !IsSelfUpdatingInstallation() ||
             string.IsNullOrWhiteSpace(config.UpdateManifestUrl) || !File.Exists(runtimeExe))
         {
-            return;
+            return true;
         }
 
         try
@@ -226,10 +250,12 @@ internal static class ClientUpdater
                     throw new InvalidOperationException($"No signed recovery installer for installed version {current} is available; the installation was not changed.");
             }
             await StagePackageAsync(config, runtimeExe, config.UpdateManifestUrl, UpdatesDirectory(), null);
+            return true;
         }
         catch (Exception ex)
         {
             Log(config, $"client update check failed: {ex.Message}");
+            return false;
         }
     }
 

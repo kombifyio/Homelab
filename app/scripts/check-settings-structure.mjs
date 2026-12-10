@@ -12,6 +12,14 @@
 //      colours, radii and typography come from the settings components and the app theme.
 //   3. The settings route page renders through `SettingsShell` and `SettingsSection` of
 //      `@kombiverselabs/ui/settings`.
+//   4. Every settings component (`src/lib/components/settings/*.svelte`) is drawn from the host
+//      settings components of `@kombiverselabs/ui/settings` (SettingsSection/SettingsRow); a
+//      component that is only a control inside a row is listed in CONTROL_ONLY. Enforces
+//      KOMBIFY-DESIGN-SYSTEM-STANDARD.md §1 "Integrate, never bolt on".
+//   5. A settings surface carries no theme tokens of its own: no colour literal, no CSS custom
+//      property declaration, no `:root`, `@theme` or `@apply`; colours come from the app theme.
+//   Known, frozen exceptions live in `scripts/settings-structure-baseline.json` (burn-down only:
+//   an entry may be removed, never added).
 import fs from "node:fs";
 import path from "node:path";
 
@@ -23,6 +31,23 @@ const SURFACES = [
   "src/lib/settings",
 ];
 const failures = [];
+const baseline = JSON.parse(
+  fs.readFileSync(
+    path.join(root, "scripts/settings-structure-baseline.json"),
+    "utf8",
+  ),
+);
+const baselined = (rule, where) => (baseline[rule] ?? []).includes(where);
+/** Settings components that are only a control placed inside a host SettingsRow. */
+const CONTROL_ONLY = [
+  "src/lib/components/settings/CompanionChordButton.svelte",
+];
+const HOST_IMPORT = new RegExp(
+  "from\\s*[\"']@kombiverselabs/ui/settings[\"']",
+  "u",
+);
+const THEME_TOKEN =
+  /#[0-9a-fA-F]{3,8}\b|\brgba?\(|\bhsla?\(|^\s*--[\w-]+\s*:|style="[^"]*--[\w-]+\s*:|:root\b|@theme\b|@apply\b/mu;
 
 function* walk(dir) {
   if (!fs.existsSync(dir)) return;
@@ -86,6 +111,28 @@ for (const file of walk(src)) {
   ) {
     failures.push(
       `${where}: a settings component has no <style> block of its own`,
+    );
+  }
+}
+
+for (const file of walk(src)) {
+  const where = rel(file);
+  if (!inSurface(file) || !isCode(file)) continue;
+  const text = withoutComments(fs.readFileSync(file, "utf8"));
+  if (
+    where.startsWith("src/lib/components/settings/") &&
+    file.endsWith(".svelte") &&
+    !CONTROL_ONLY.includes(where) &&
+    !baselined("hostComponents", where) &&
+    !HOST_IMPORT.test(text)
+  ) {
+    failures.push(
+      `${where}: a settings component is drawn from SettingsSection/SettingsRow of @kombiverselabs/ui/settings`,
+    );
+  }
+  if (!baselined("themeTokens", where) && THEME_TOKEN.test(text)) {
+    failures.push(
+      `${where}: a settings surface carries no theme tokens of its own (colour literal, custom property, :root, @theme, @apply)`,
     );
   }
 }

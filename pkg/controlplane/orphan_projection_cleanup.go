@@ -95,6 +95,7 @@ func (s *MemoryStore) ApplyOrphanProjectionCleanup(_ context.Context, command Or
 		stack.UpdatedAt = appliedAt
 		stack.Status = "stopped"
 		s.stacks[expected.ID] = stack
+		s.purgeDeletedStackContentLocked(command.TenantID, expected.ID)
 	}
 	for _, expected := range command.Workers {
 		delete(s.worker, workerKey(command.TenantID, expected.ID))
@@ -130,6 +131,9 @@ func (s *PostgresStore) ApplyOrphanProjectionCleanup(ctx context.Context, comman
 			affected, err := result.RowsAffected()
 			if err != nil || affected != 1 {
 				return fmt.Errorf("%w: orphan stack projection changed", ErrConflict)
+			}
+			if err := purgeDeletedStackContentTx(ctx, tx, command.TenantID, expected.ID); err != nil {
+				return err
 			}
 		}
 		for _, expected := range command.Workers {
