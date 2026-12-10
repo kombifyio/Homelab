@@ -465,6 +465,7 @@ export async function parseApiErrorResponse(
   let message = `${basePrefix}${response.status} ${response.statusText}`.trim();
   let details: unknown = undefined;
   let code: string | undefined;
+  let structuredMessage = false;
 
   // Prefer structured API errors when available.
   const maybeJson = bodyText.trimStart();
@@ -481,6 +482,10 @@ export async function parseApiErrorResponse(
         error?: any;
       };
       code = typeof apiErr?.error?.code === "string" ? apiErr.error.code : code;
+      structuredMessage =
+        (typeof apiErr?.error?.message === "string" &&
+          apiErr.error.message.trim() !== "") ||
+        (typeof apiErr?.message === "string" && apiErr.message.trim() !== "");
       message =
         apiErr?.error?.message ||
         (typeof apiErr?.message === "string" ? apiErr.message : "") ||
@@ -491,15 +496,17 @@ export async function parseApiErrorResponse(
     }
   }
 
-  if (looksLikeHtml(bodyText) || contentType.includes("text/html")) {
-    // This usually means a reverse proxy, auth redirect, or misrouted request.
-    message = tr("ui.client.serverReturnedHTMLInsteadOf", {
-      basePrefix,
-      status: response.status,
-    });
-    if ([502, 503, 504].includes(response.status)) {
-      code = "upstream_unavailable";
-    }
+  // A gateway answer (502-504) without a message of its own is a runtime that
+  // is not up: one plain sentence, never the proxy's page or status text. A
+  // code it carries is kept; a message it carries is shown.
+  const gatewayFailure =
+    [502, 503, 504].includes(response.status) && !structuredMessage;
+  if (gatewayFailure) {
+    message = tr("ui.client.runtimeUnreachable");
+    code ??= "upstream_unavailable";
+  } else if (looksLikeHtml(bodyText) || contentType.includes("text/html")) {
+    // A reverse proxy, an auth redirect or a misrouted request answered.
+    message = tr("ui.client.unexpectedAnswer");
   } else if (!mayBeJson && bodyText.trim()) {
     // Plain-text error; surface a short snippet.
     message = `${basePrefix}${safeTruncate(bodyText.trim(), 180)}`;

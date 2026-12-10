@@ -99,6 +99,13 @@ func IsProtectedLease(leaseID string) bool {
 	return false
 }
 
+// ParseList reads a configured identifier list: a JSON string array (the
+// canonical deployment form) or comma-separated values, trimmed, without
+// empty entries.
+func ParseList(raw string) []string {
+	return splitList(raw)
+}
+
 func splitList(raw string) []string {
 	raw = strings.TrimSpace(raw)
 	if raw == "" {

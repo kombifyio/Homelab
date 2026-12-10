@@ -1769,15 +1769,7 @@ func runtimeSummaryAuthorizationContext(store controlplane.AuthStore) func(conte
 		}
 		membership, err := store.GetMembership(ctx, tenantID, subjectID)
 		if errors.Is(err, controlplane.ErrNotFound) && personal {
-			// Cloud signs the personal tenant for an identity without an
-			// organization claim, while the browser session resolves the same
-			// identity to its preferred membership (v2CloudTenantResolver). Follow
-			// that rung so both reads land in the same tenant. Only the signed
-			// subject's own active memberships are considered.
-			membership, err = preferredMembershipFromStore(ctx, store, subjectID), nil
-			if membership == nil {
-				return denied("no_membership")
-			}
+			return denied("no_membership")
 		}
 		if errors.Is(err, controlplane.ErrNotFound) {
 			return denied("no_membership_in_signed_tenant")
@@ -1792,7 +1784,7 @@ func runtimeSummaryAuthorizationContext(store controlplane.AuthStore) func(conte
 		if !strings.EqualFold(strings.TrimSpace(membership.Status), "active") {
 			return denied("membership_inactive")
 		}
-		if resolvedTenant != tenantID && !personal {
+		if resolvedTenant != tenantID {
 			return denied("tenant_mismatch")
 		}
 		return contextWithMembershipAuthorization(ctx, membership), resolvedTenant, nil

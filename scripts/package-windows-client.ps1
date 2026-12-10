@@ -30,6 +30,9 @@ param(
     # it (the public export, a development build) still installs; the Home Node
     # dialog then asks for a repair instead of importing. Nothing is downloaded here.
     [string]$HomeNodeRootfs = "",
+    # Connected edition only: a prebuilt kombify-homelab-cloud-updater.exe (Delivery builds it with the
+    # runtime pair, where the Go toolchain and private modules are available). Empty builds it here.
+    [string]$CloudUpdaterExe = "",
     # All is the local, pull-request and public self-host path: it stages,
     # zips, builds WiX and writes UNSIGNED-WINDOWS-RELEASE.txt.
     # Private Delivery runs Stage, signs the staged first-party PE files,
@@ -52,6 +55,9 @@ if ($hasRuntimeInputs.Count -ne 0 -and $hasRuntimeInputs.Count -ne 2) {
 }
 if ($DesktopEdition -eq "Cloud" -and $hasRuntimeInputs.Count -ne 0) {
     throw "The Connected installer cannot contain a local product runtime."
+}
+if ($DesktopEdition -ne "Cloud" -and -not [string]::IsNullOrWhiteSpace($CloudUpdaterExe)) {
+    throw "Only the Connected installer carries the Cloud update verifier."
 }
 $root = Resolve-Path (Join-Path $PSScriptRoot "..")
 $sourceRevision = (& git -C $root rev-parse HEAD).Trim()
@@ -163,9 +169,16 @@ if ($LASTEXITCODE -ne 0) { throw "dotnet publish failed with exit code $LASTEXIT
 Copy-Item -Recurse -Force -Path (Join-Path $publishDir "*") -Destination $stageDir
 
 if ($DesktopEdition -eq "Cloud") {
-    & (Join-Path $PSScriptRoot "build-windows-cloud-updater.ps1") -Version $Version `
-        -OutputPath (Join-Path $stageDir "kombify-homelab-cloud-updater.exe")
-    if ($LASTEXITCODE -ne 0) { throw "Cloud update verifier packaging failed with exit code $LASTEXITCODE" }
+    $cloudUpdaterStage = Join-Path $stageDir "kombify-homelab-cloud-updater.exe"
+    if (-not [string]::IsNullOrWhiteSpace($CloudUpdaterExe)) {
+        $cloudUpdaterSource = (Resolve-Path -LiteralPath $CloudUpdaterExe -ErrorAction Stop).Path
+        $cloudUpdaterMagic = [IO.File]::ReadAllBytes($cloudUpdaterSource)[0..1]
+        if ($cloudUpdaterMagic[0] -ne 0x4D -or $cloudUpdaterMagic[1] -ne 0x5A) { throw "CloudUpdaterExe is not a Windows PE binary." }
+        Copy-Item -LiteralPath $cloudUpdaterSource -Destination $cloudUpdaterStage
+    } else {
+        & (Join-Path $PSScriptRoot "build-windows-cloud-updater.ps1") -Version $Version -OutputPath $cloudUpdaterStage
+        if ($LASTEXITCODE -ne 0) { throw "Cloud update verifier packaging failed with exit code $LASTEXITCODE" }
+    }
     Copy-Item -LiteralPath (Join-Path $root "THIRD-PARTY-NOTICES.md") -Destination $stageDir
 }
 

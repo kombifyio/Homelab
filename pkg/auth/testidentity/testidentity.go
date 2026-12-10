@@ -41,7 +41,7 @@ var ErrTenantBoundary = errors.New("test identities act only in test tenants, an
 // Subjects returns the configured test subjects.
 func Subjects() map[string]struct{} {
 	subjects := map[string]struct{}{}
-	for _, raw := range append(strings.Split(os.Getenv(EnvSubjects), ","), os.Getenv(EnvFixtureSubject)) {
+	for _, raw := range append(demoguard.ParseList(os.Getenv(EnvSubjects)), os.Getenv(EnvFixtureSubject)) {
 		if subject := strings.TrimSpace(raw); subject != "" {
 			subjects[subject] = struct{}{}
 		}

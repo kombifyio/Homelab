@@ -37,7 +37,6 @@ function unwrapApiEnvelope<T>(payload: unknown): T {
 function assertNotHtmlResponse(
   response: Response,
   body: string,
-  action: string,
   method: string,
 ): void {
   const contentType = response.headers.get("content-type") || "";
@@ -45,7 +44,9 @@ function assertNotHtmlResponse(
     return;
   }
   throw new ApiRequestError(
-    `${action}: server returned HTML. Check that the backend is reachable and you are authenticated.`,
+    [502, 503, 504].includes(response.status)
+      ? tr("ui.client.runtimeUnreachable")
+      : tr("ui.client.unexpectedAnswer"),
     {
       status: response.status,
       url: response.url,
@@ -115,7 +116,7 @@ async function postYamlSpec<T>(
   }
 
   const text = await response.text();
-  assertNotHtmlResponse(response, text, action, "POST");
+  assertNotHtmlResponse(response, text, "POST");
 
   try {
     return unwrapApiEnvelope<T>(JSON.parse(text));
@@ -1689,7 +1690,7 @@ export async function exportKombinationSpec(
   // For YAML format, we get the raw content
   if (format === "yaml") {
     const content = await response.text();
-    assertNotHtmlResponse(response, content, "Export", "GET");
+    assertNotHtmlResponse(response, content, "GET");
     return {
       content,
       format: "yaml",
@@ -1700,7 +1701,7 @@ export async function exportKombinationSpec(
 
   // For JSON, we get a structured response
   const text = await response.text();
-  assertNotHtmlResponse(response, text, "Export", "GET");
+  assertNotHtmlResponse(response, text, "GET");
 
   const data = unwrapApiEnvelope<{
     stack_spec?: Record<string, unknown>;

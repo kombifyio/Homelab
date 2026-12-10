@@ -108,13 +108,7 @@
   </div>
 {/snippet}
 
-<SettingsSection
-  id="agents"
-  title={tr("settings.agents.title")}
-  lead={reach === "full-local"
-    ? tr("settings.agents.fullLocalLead")
-    : tr("settings.agents.lead")}
->
+<SettingsSection id="agents" title={tr("settings.agents.title")}>
   {#if reachesCloud(reach)}
     <SettingsRow
       label={tr("settings.agents.cloud.label")}
@@ -154,11 +148,6 @@
           </li>
         {/each}
       </ul>
-      {#if starters.includes("dashboard")}
-        <p class="text-xs text-muted-foreground">
-          {tr("settings.agents.starters.household")}
-        </p>
-      {/if}
     </div>
   </SettingsRow>
 </SettingsSection>

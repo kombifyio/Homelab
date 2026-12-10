@@ -44,8 +44,6 @@
     onNavigate?: () => void;
     minWidth?: number;
     maxWidth?: number;
-    apiVersion?: string;
-    onOpenLocalAdmin?: () => void;
     /** Phone-width viewport: the rail also lists the phone-only entries. */
     phone?: boolean;
     class?: string;
@@ -59,8 +57,6 @@
     onNavigate,
     minWidth,
     maxWidth,
-    apiVersion = "",
-    onOpenLocalAdmin,
     phone = false,
     class: className = "",
   }: Props = $props();
@@ -171,12 +167,6 @@
   {/snippet}
 
   {#snippet footer()}
-    <UserMenu
-      placement={collapsed ? "right" : "up"}
-      compact={collapsed}
-      showLogout
-      {apiVersion}
-      {onOpenLocalAdmin}
-    />
+    <UserMenu placement={collapsed ? "right" : "up"} compact={collapsed} />
   {/snippet}
 </PackageSidebarNav>

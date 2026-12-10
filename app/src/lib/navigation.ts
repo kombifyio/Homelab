@@ -13,7 +13,6 @@ import type { Component } from "svelte";
 import type { MessageKey } from "#lib/i18n.js";
 import {
   Activity,
-  Wallet,
   Boxes,
   Home,
   LayoutGrid,
@@ -181,15 +180,6 @@ export const mainNavItems: NavItem[] = [
     // SECURITY_ADVISORIES_FLAG in #lib/stores/features (default off).
     feature: "homelab.security.advisories",
   },
-  // Simulation removed in cleanup plan 2026-04-27 phase 3.1.
-  // Future simulation tooling lives in the kombify-Sim repository.
-  {
-    id: "wallet",
-    href: "/wallet",
-    labelKey: "nav.wallet",
-    labelFallback: "Wallet",
-    icon: Wallet,
-  },
 ];
 
 /**
@@ -282,13 +272,6 @@ export const embeddedNavItems: NavItem[] = [
     icon: ShieldCheck,
     // SECURITY_ADVISORIES_FLAG in #lib/stores/features (default off).
     feature: "homelab.security.advisories",
-  },
-  {
-    id: "embedded-wallet",
-    href: "/wallet",
-    labelKey: "nav.wallet",
-    labelFallback: "Wallet",
-    icon: Wallet,
   },
   // Cloud owns account navigation around the embed, but the tool's own
   // settings (the Homelab tab) and adding use cases are reachable only from here.

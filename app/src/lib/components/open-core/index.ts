@@ -14,7 +14,6 @@ export {
   NotificationPreferences,
 } from "@kombiverselabs/ui/notifications";
 export {
-  StackIdentityBadge,
   StackIdentityDisplay,
   StackIdentityEditor,
 } from "@kombiverselabs/ui/identity";

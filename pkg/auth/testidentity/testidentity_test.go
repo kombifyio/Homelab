@@ -130,3 +130,13 @@ func TestNoNamedSubjectsAdmitNoFixtureCaller(t *testing.T) {
 		t.Fatal("a deployment that names no test subject admitted a fixture caller")
 	}
 }
+
+func TestSubjectsAcceptTheJSONDeploymentForm(t *testing.T) {
+	t.Setenv(EnvFixtureSubject, "")
+	for _, raw := range []string{`["auth0|tester", " auth0|second "]`, "auth0|tester, auth0|second"} {
+		t.Setenv(EnvSubjects, raw)
+		if !IsTestSubject("auth0|tester") || !IsTestSubject("auth0|second") || IsTestSubject(`["auth0|tester"`) {
+			t.Fatalf("%s: configured test subjects were not parsed: %v", raw, Subjects())
+		}
+	}
+}

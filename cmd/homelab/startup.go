@@ -987,18 +987,14 @@ func configureV2Auth(ctx context.Context, cfg *config.Config, log *logger.Logger
 		authStore = controlplane.NewPostgresStore(boot.db.DB)
 	}
 	boot.authStore = authStore
-	// SaaS logins resolve the Auth0 organization at login time so standalone
-	// sessions land on the same tenant as embedded gateway requests
+	// SaaS logins resolve the tenant the Gateway signs for the same identity,
+	// so standalone sessions land on the same tenant as Gateway requests
 	// (one-truth rule). Self-hosted keeps the requested/default tenant flow.
 	var tenantResolver commonauthflow.TenantResolver
 	if boot.saasMode {
-		var orgLister organizationLister
-		if mgmt := newAuth0MgmtClientFromEnv(); mgmt != nil {
-			orgLister = mgmt
-		}
-		tenantResolver = v2CloudTenantResolver(authStore, orgLister)
+		tenantResolver = v2CloudTenantResolver(boot.defaultTenant)
 	}
-	userUpsert := v2CloudUserUpsert(authStore, boot.saasMode, newAdministrationEntitlements())
+	userUpsert := v2CloudUserUpsert(authStore, boot.saasMode, boot.defaultTenant, newAdministrationEntitlements())
 	authFlow, err := commonauthflow.NewService(commonauthflow.Config{
 		PublicBaseURL:       config.PublicOriginFromEnv(),
 		Providers:           sharedRegistry,
@@ -1020,10 +1016,11 @@ func configureV2Auth(ctx context.Context, cfg *config.Config, log *logger.Logger
 		return
 	}
 	nativeLogin, nativeAttempts := newNativeLoginHandlers(boot, config.PublicOriginFromEnv())
-	var deviceSignInHandler, homeNodePairingHandler http.Handler
+	var deviceSignInHandler, deviceGatewayTokenHandler, homeNodePairingHandler http.Handler
 	if provider, providerErr := sharedRegistry.Get(defaultProviderID); providerErr == nil {
 		deviceSignInHandler = newDeviceSignInHandler(boot, provider, tenantResolver, userUpsert,
 			config.PublicOriginFromEnv(), cfg.IsProduction())
+		deviceGatewayTokenHandler = newDeviceGatewayTokenHandler(boot, provider, config.PublicOriginFromEnv())
 		homeNodePairingHandler = newHomeNodePairingHandler(boot, provider, config.PublicOriginFromEnv())
 	}
 	var refuseSilent func(*http.Request, string) (string, bool)
@@ -1046,12 +1043,13 @@ func configureV2Auth(ctx context.Context, cfg *config.Config, log *logger.Logger
 			)),
 			config.CanonicalAuthCallbackPath, cfg.IsProduction(), refuseSilent,
 		),
-		Logout:          boot.browserSessions.WrapLogin(authFlow.LogoutHandler()),
-		NativeStart:     nativeLogin.NativeStart,
-		NativeHandoff:   nativeLogin.NativeHandoff,
-		NativeRedeem:    nativeLogin.NativeRedeem,
-		DeviceSignIn:    deviceSignInHandler,
-		HomeNodePairing: homeNodePairingHandler,
+		Logout:             boot.browserSessions.WrapLogin(authFlow.LogoutHandler()),
+		NativeStart:        nativeLogin.NativeStart,
+		NativeHandoff:      nativeLogin.NativeHandoff,
+		NativeRedeem:       nativeLogin.NativeRedeem,
+		DeviceSignIn:       deviceSignInHandler,
+		DeviceGatewayToken: deviceGatewayTokenHandler,
+		HomeNodePairing:    homeNodePairingHandler,
 	}))
 	log.Info("v2_auth_enabled", "providers", registry.Len(), "source", source, "default_provider", defaultProviderID, "default_tenant", boot.defaultTenant)
 }
@@ -1415,7 +1413,9 @@ func v2SessionIdentityMiddleware(boot *v2Boot) func(*httpx.Event) error {
 			if err := testidentity.Admit(id.UserID, id.OrgID); err != nil {
 				return testIdentityRefusal(err)
 			}
-			membership, lookupErr := enrichIdentityFromMembership(e.Request.Context(), boot.authStore, id, id.OrgID, boot.defaultTenant, "default")
+			// A hosted identity never probes a shared fallback tenant (platform-5oo7ft).
+			membership, lookupErr := enrichIdentityFromMembership(e.Request.Context(), boot.authStore, id,
+				hostedMembershipTenants(boot.saasMode, id.UserID, boot.defaultTenant, id.OrgID, boot.defaultTenant, sharedFallbackTenantID)...)
 			if err := membershipLookupFault(id.OrgID, lookupErr); err != nil {
 				return err
 			}
@@ -1497,6 +1497,12 @@ func resolveIdentityTenantProjection(
 ) (*controlplane.Membership, error) {
 	hydrateIdentityTenantFromMembership(id, membership)
 	applyOwnerTenantFallback(id, boot.saasMode)
+	// A hosted identity bound to a shared fallback tenant is neither projected
+	// nor rebound: the session ends and a fresh sign-in resolves the person's
+	// own tenant (platform-5oo7ft).
+	if hostedSharedTenantRefused(boot.saasMode, id.UserID, id.OrgID, boot.defaultTenant) {
+		return nil, errSharedTenantRefused
+	}
 	projected, err := ensureIdentityTenantProjection(e.Request.Context(), boot.authStore, id, membership)
 	if err == nil {
 		hydrateIdentityTenantFromMembership(id, projected)
@@ -1533,7 +1539,7 @@ func recoverIdentityTenantProjection(ctx context.Context, boot *v2Boot, id *iden
 		return nil, "", fmt.Errorf("%w: list recovery memberships: %w", errSessionProjectionStore, err)
 	}
 	candidate := *id
-	if membership != nil {
+	if membership != nil && !hostedSharedTenantRefused(boot.saasMode, id.UserID, membership.TenantID, boot.defaultTenant) {
 		candidate.OrgID = strings.TrimSpace(membership.TenantID)
 		if projected, err := ensureIdentityTenantProjection(ctx, boot.authStore, &candidate, membership); err == nil {
 			id.OrgID = candidate.OrgID
@@ -1711,12 +1717,16 @@ func enrichV2SessionIdentityFromMembership(ctx context.Context, store controlpla
 		if err != nil {
 			return nil, fmt.Errorf("%w: list legacy session memberships: %w", errSessionProjectionStore, err)
 		}
-		if membership != nil {
+		if membership != nil && !hostedSharedTenantRefused(saasMode, id.UserID, membership.TenantID, defaultTenant) {
 			appendMembershipRole(id, membership)
 			return membership, nil
 		}
 	}
-	return enrichIdentityFromMembership(ctx, store, id, v2SessionTenantID(claims), claims.TenantID, claims.OrgID, defaultTenant, "default")
+	// A hosted session never probes a shared fallback tenant; one whose own
+	// tenant is shared finds no membership and is refused at projection, so
+	// the person signs in again (platform-5oo7ft).
+	return enrichIdentityFromMembership(ctx, store, id, hostedMembershipTenants(saasMode, id.UserID, defaultTenant,
+		v2SessionTenantID(claims), claims.TenantID, claims.OrgID, defaultTenant, sharedFallbackTenantID)...)
 }
 
 // Preserve the established membership semantics for stable and preview:
@@ -1886,7 +1896,7 @@ func v2SessionTenantID(claims *authsession.Claims) string {
 // Postgres-backed authority. The membership lands only under the tenant
 // resolved by the login-time TenantResolver; cloud identities never gain a
 // second membership in a shared fallback tenant.
-func v2CloudUserUpsert(authStore controlplane.AuthStore, saasMode bool, entitlements cloudEntitlementReader) commonauthflow.UserUpsert {
+func v2CloudUserUpsert(authStore controlplane.AuthStore, saasMode bool, configuredDefault string, entitlements cloudEntitlementReader) commonauthflow.UserUpsert {
 	if authStore == nil {
 		return nil
 	}
@@ -1905,6 +1915,13 @@ func v2CloudUserUpsert(authStore controlplane.AuthStore, saasMode bool, entitlem
 		tenantID := strings.TrimSpace(resolvedTenant)
 		if tenantID == "" {
 			return fmt.Errorf("resolved cloud tenant is required")
+		}
+		// A shared fallback tenant ("default" or the configured default) is never
+		// a hosted person's home: a membership there lets every member read every
+		// other member's Homelab objects (platform-5oo7ft). Only test and demo
+		// identities may still land in it.
+		if hostedSharedTenantRefused(saasMode, subject, tenantID, configuredDefault) {
+			return errSharedTenantRefused
 		}
 		const activeStatus = "active"
 		tenantRecord := controlplane.Tenant{ID: tenantID}
@@ -2024,6 +2041,8 @@ func bindCSRF(router *httpx.Router, cfg *config.Config) {
 		// a JSON body and a DPoP header, which no cross-origin request sends
 		// without a preflight this server's CORS policy refuses.
 		trust.HomeNodePairingPath,
+		// The desktop client's Gateway API token, for the same reasons.
+		deviceGatewayTokenPath,
 		"/live",
 		"/ready",
 		"/startup",

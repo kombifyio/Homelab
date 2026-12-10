@@ -56,6 +56,9 @@ internal sealed partial class ClientWindow
         RegisterWalletRevealBridge();
         RegisterCompanionBridge();
         RegisterLocalAiBridge();
+#if CLOUD_DESKTOP
+        RegisterGatewayTokenBridge();
+#endif
     }
 
     private bool IsCurrentDeviceContextDocument(string source, long revision, string token)

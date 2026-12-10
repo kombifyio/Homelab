@@ -191,10 +191,13 @@ public static class DeviceSignInExchange
     /// The same proof, nonce and retry rules for another route of the program's own server that forwards the
     /// device's sign-in proof to the Gateway (Homelab's one-click Home Node pairing): the request also carries the
     /// product session as <paramref name="cookieHeader"/> when given, and <paramref name="success"/> is the answer
-    /// that ends the exchange.
+    /// that ends the exchange. With <paramref name="stopOnBudget"/> a budget refusal (<c>device_exchange_limited</c>,
+    /// <c>device_rate_limited</c>) is thrown at once with its <c>Retry-After</c> instead of being waited out, so a
+    /// caller that can do without the answer for now (Homelab's Gateway API token) spends no further proof on it.
     /// </summary>
     public static async Task<DeviceSignInTransfer> ProveAsync(HttpClient http, Uri serverRoute, string deviceId,
-        DeviceKey key, string? cookieHeader, HttpStatusCode success, CancellationToken cancellationToken)
+        DeviceKey key, string? cookieHeader, HttpStatusCode success, CancellationToken cancellationToken,
+        bool stopOnBudget = false)
     {
         var gateway = GatewaySignInUrl(deviceId);
         var body = JsonSerializer.Serialize(new { device_id = deviceId });
@@ -244,7 +247,9 @@ public static class DeviceSignInExchange
             }
 
             refusal ??= new DeviceSignInRefusal(0, "transport", "transient", false, null);
-            if (refusal.Class != "transient") throw new DeviceSignInRefusedException(refusal);
+            if (refusal.Class != "transient"
+                || (stopOnBudget && refusal.Code is "device_exchange_limited" or "device_rate_limited"))
+                throw new DeviceSignInRefusedException(refusal);
             // Nonce races and skew were retried above; what is left waits (never prompts).
             var wait = refusal.RetryAfter is { } retryAfter && retryAfter > backoff
                 ? TimeSpan.FromTicks(Math.Min(retryAfter.Ticks, BackoffCeiling.Ticks)) : backoff;

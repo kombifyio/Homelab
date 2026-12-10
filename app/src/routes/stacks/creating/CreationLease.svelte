@@ -2,7 +2,9 @@
   import { creation } from "./creation-controller.svelte.js";
   import { tr } from "#lib/i18n.svelte.js";
   import { authStore } from "#lib/stores/auth.svelte.js";
-  import { WALLET_ITEM_ID } from "#lib/kombify-wallet/item-types.js";
+  import { cloudVaultHref } from "#lib/cloud-links.js";
+  import { localSecretsHref } from "#lib/settings/tabs.js";
+  import { ExternalLink } from "@lucide/svelte";
 
   interface Props {
     /**
@@ -14,14 +16,10 @@
   }
   let { part = "technical" }: Props = $props();
 
-  // The kombify Wallet opens an item by id; a recovery reference that names
-  // one lands on that item, anything else on the Wallet's recovery preset.
-  const recoveryHref = $derived.by(() => {
-    const ref = creation.stackKitHandoff?.recoveryRef ?? "";
-    return authStore.walletSource === "kombify" && WALLET_ITEM_ID.test(ref)
-      ? `/wallet?item=${ref}`
-      : "/wallet#recovery";
-  });
+  // The kombify Vault is Cloud's: a deployment that keeps credentials there
+  // leads into it (one place, in a new tab); a self-hosted one opens the access
+  // and recovery parts of its local secrets.
+  const kombifyVault = $derived(authStore.walletSource === "kombify");
 </script>
 
           {#if part === "technical"}
@@ -269,25 +267,45 @@
                   </div>
 
                   <div data-kx="plate" class="p-3">
-                    <p class="text-xs text-muted-foreground mb-2">{tr("ui.stacksCreatingCreationLease.wallet")}</p>
+                    {#if authStore.modeDetected}
+                    <p class="text-xs text-muted-foreground mb-2">
+                      {kombifyVault
+                        ? tr("ui.stacksCreatingCreationLease.wallet")
+                        : tr("ui.settings.localSecrets")}
+                    </p>
                     <div class="flex flex-wrap gap-2">
-                      <a
-                        href="/wallet#access"
-                        data-kx="control"
-                        class="inline-flex items-center justify-center gap-2 whitespace-nowrap rounded-lg px-3 py-1.5 text-sm font-medium"
-                        data-testid="wallet-access-handoff-link"
-                      >
-                        {tr("ui.stacksCreatingCreationLease.access")}
-                      </a>
-                      <a
-                        href={recoveryHref}
-                        data-kx="control"
-                        class="inline-flex items-center justify-center gap-2 whitespace-nowrap rounded-lg px-3 py-1.5 text-sm font-medium"
-                        data-testid="wallet-recovery-handoff-link"
-                      >
-                        {tr("ui.stacksCreatingCreationCompletion.recovery")}
-                      </a>
+                      {#if kombifyVault}
+                        <a
+                          href={cloudVaultHref()}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          data-kx="control"
+                          class="inline-flex items-center justify-center gap-2 whitespace-nowrap rounded-lg px-3 py-1.5 text-sm font-medium"
+                          data-testid="wallet-vault-handoff-link"
+                        >
+                          {tr("ui.services.open")}
+                          <ExternalLink class="size-4" aria-hidden="true" />
+                        </a>
+                      {:else}
+                        <a
+                          href={localSecretsHref("access")}
+                          data-kx="control"
+                          class="inline-flex items-center justify-center gap-2 whitespace-nowrap rounded-lg px-3 py-1.5 text-sm font-medium"
+                          data-testid="wallet-access-handoff-link"
+                        >
+                          {tr("ui.stacksCreatingCreationLease.access")}
+                        </a>
+                        <a
+                          href={localSecretsHref("recovery")}
+                          data-kx="control"
+                          class="inline-flex items-center justify-center gap-2 whitespace-nowrap rounded-lg px-3 py-1.5 text-sm font-medium"
+                          data-testid="wallet-recovery-handoff-link"
+                        >
+                          {tr("ui.stacksCreatingCreationCompletion.recovery")}
+                        </a>
+                      {/if}
                     </div>
+                    {/if}
                     {#if creation.stackKitHandoff.recoveryRef}
                       <p class="mt-2 text-xs text-muted-foreground truncate">
                         {creation.stackKitHandoff.recoveryRef}

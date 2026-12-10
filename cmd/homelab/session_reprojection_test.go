@@ -257,6 +257,7 @@ func TestSessionProjectionStoreFaultKeepsSession(t *testing.T) {
 		tenant     string
 		operation  string
 		edge       bool
+		selfHosted bool
 		membership *controlplane.Membership
 	}{
 		{name: "owner tenant write", tenant: "usr:auth0|user-1", operation: "tenant"},
@@ -267,9 +268,12 @@ func TestSessionProjectionStoreFaultKeepsSession(t *testing.T) {
 		{name: "recovery membership write", tenant: "org_gone", operation: "membership"},
 		{name: "recovery membership lookup", tenant: "org_gone", operation: "list"},
 		{name: "edge owner write", tenant: "usr:auth0|user-1", operation: "user", edge: true},
-		{name: "edge tenant write", tenant: "org_alive", operation: "tenant", edge: true,
+		// Copying a default-tenant membership into the signed tenant remains only
+		// on a self-hosted installation: a hosted identity never probes the
+		// shared tenant (platform-5oo7ft).
+		{name: "edge tenant write", tenant: "org_alive", operation: "tenant", edge: true, selfHosted: true,
 			membership: &controlplane.Membership{TenantID: "default", UserID: "auth0|user-1", Status: "active"}},
-		{name: "edge membership write", tenant: "org_alive", operation: "membership", edge: true,
+		{name: "edge membership write", tenant: "org_alive", operation: "membership", edge: true, selfHosted: true,
 			membership: &controlplane.Membership{TenantID: "default", UserID: "auth0|user-1", Status: "active"}},
 		{name: "session tenant write", tenant: "org_alive", operation: "tenant",
 			membership: &controlplane.Membership{TenantID: "default", UserID: "auth0|user-1", Status: "active"}},
@@ -301,7 +305,7 @@ func TestSessionProjectionStoreFaultKeepsSession(t *testing.T) {
 					}))
 				}
 				err := v2SessionIdentityMiddleware(&v2Boot{
-					session: mgr, authStore: store, defaultTenant: "default", cookieName: "homelab_session", saasMode: true,
+					session: mgr, authStore: store, defaultTenant: "default", cookieName: "homelab_session", saasMode: !tc.selfHosted,
 				})(event)
 				var apiErr *httpx.APIError
 				if !errors.As(err, &apiErr) || apiErr.Status != http.StatusServiceUnavailable {

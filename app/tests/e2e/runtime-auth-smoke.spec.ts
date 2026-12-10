@@ -1562,12 +1562,8 @@ async function verifyDataProfile(
       source: body?.data?.source,
     }),
   });
-  // The account menu shows the same profile.
-  await page.goto("/dashboard");
-  await page
-    .locator('[data-onboarding-anchor="user-menu"] button')
-    .first()
-    .click();
+  // Settings › Profile shows the same profile.
+  await page.goto("/settings");
   const status = page.getByTestId("data-profile-status");
   await expect(status).toBeVisible();
   await expect(status).toHaveAttribute(

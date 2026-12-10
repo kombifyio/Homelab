@@ -59,6 +59,7 @@
     usePageBanner,
   } from "#lib/stores/pageBanner.svelte.js";
   import HomelabTitle from "#lib/components/dashboard/HomelabTitle.svelte";
+  import { dashboardGreeting } from "#lib/dashboard/greeting.js";
   import {
     getActiveWizardRun,
     wizardRunNeedsAttention,
@@ -219,6 +220,9 @@
   let canonicalInventoryUnavailable = $state(false);
   let canonicalInventoryResolved = $state(false);
   let operationsError = $state<string | null>(null);
+  // Every operations read failed because the runtime behind the API was not
+  // up (a gateway 502-504): the failure state names that, not the request.
+  let operationsUnreachable = $state(false);
   let assigningWorkerId = $state<string | null>(null);
   let cleaningCustodyLeaseId = $state<string | null>(null);
   let reconnectingLeaseId = $state<string | null>(null);
@@ -858,11 +862,13 @@
       return payload ? [{ deployment, payload }] : [];
     });
     if (snapshots.length === 0) {
-      const messages = results.flatMap((result) =>
-        result.status === "rejected"
-          ? [parseApiError(result.reason).message]
-          : [],
+      const failures = results.flatMap((result) =>
+        result.status === "rejected" ? [parseApiError(result.reason)] : [],
       );
+      const messages = failures.map((failure) => failure.message);
+      operationsUnreachable =
+        failures.length > 0 &&
+        failures.every((failure) => failure.code === "upstream_unavailable");
       operationsError =
         uniqueMessages(messages) ||
         tr("ui.homelabDashboardPage.operationsDataIsNotAvailable");
@@ -877,6 +883,7 @@
     const rejected = results.filter(
       (result): result is PromiseRejectedResult => result.status === "rejected",
     );
+    operationsUnreachable = false;
     operationsError =
       rejected.length > 0
         ? trn("ui.homelab.operationsNotLoaded", rejected.length)
@@ -1117,7 +1124,13 @@
       reasonCode: "operations_unavailable",
       capability: "homelab.server.operations",
       retryable: true,
-      userGuidance: {
+      userGuidance: operationsUnreachable
+        ? {
+            title: tr("ui.homelabDashboardPage.runtimeUnreachableTitle"),
+            body: tr("ui.homelabDashboardPage.runtimeUnreachableBody"),
+            nextSteps: [{ id: "ops-retry", label: tr("ui.homelabDashboardPage.retry"), kind: "retry" }],
+          }
+        : {
         title: tr("ui.homelabDashboardPage.operationsDataIsNotAvailable2"),
         body: operationsError,
         nextSteps: [{ id: "ops-retry", label: tr("ui.homelabDashboardPage.retry"), kind: "retry" }],
@@ -2524,25 +2537,23 @@
       class={hasServerInventory ? "mb-3 shrink-0" : "mb-6"}
       data-testid="homelab-header"
     >
-      <!-- The Stack Identity is the title, welcomed by name: "Welcome to"
-           over the homelab's own lockup (mark and wordmark, as in kombify
-           Cloud). No second badge beside the actions. -->
+      <!-- The Stack Identity header as on Cloud's home: the greeting over the
+           homelab's name, with its character or its v2 lockup at Cloud's
+           size. No second badge beside the actions. -->
       <header
         class="flex flex-wrap items-center justify-between gap-x-4 gap-y-3 py-5"
       >
         <div class="min-w-0">
-          {#if homelabName}
-            <p
-              class="mb-2 text-sm font-medium text-muted-foreground"
-              data-testid="homelab-welcome"
-            >
-              {tr("ui.dashboard.welcomeTo")}
-            </p>
-          {/if}
+          <p
+            class="truncate text-sm text-muted-foreground"
+            data-testid="homelab-greeting"
+          >
+            {dashboardGreeting()}
+          </p>
           <HomelabTitle
             identity={$stackIdentity}
             fallback={homelabTitle}
-            class="text-[clamp(1.35rem,2.5vw,2rem)] leading-tight font-bold text-foreground"
+            class="text-2xl leading-tight font-semibold text-foreground sm:text-[30px]"
           />
         </div>
         {@render headerActions()}
