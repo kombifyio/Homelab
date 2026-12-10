@@ -38,6 +38,14 @@
   } from "#lib/api/stacks.js";
   import { authStore } from "#lib/stores/auth.svelte.js";
   import { requestIntroductionStart } from "#lib/onboarding/introduction.js";
+  import { cloudHref, cloudVaultHref } from "#lib/cloud-links.js";
+  import { personName } from "#lib/person-name.js";
+  import {
+    dataProfileLabelKeys,
+    dataProfileState,
+    loadDataProfile,
+  } from "#lib/data-profile/data-profile.js";
+  import { ChevronDown, ChevronRight, ExternalLink } from "@lucide/svelte";
   import { theme, type Theme } from "#lib/stores/theme.js";
   import {
     dashboardPreset,
@@ -94,6 +102,8 @@
     import("#lib/components/settings/AiProviderSettingsPanel.svelte");
   const loadHomelabSettings = () =>
     import("#lib/components/settings/HomelabSettingsPanel.svelte");
+  const loadLocalSecrets = () =>
+    import("#lib/components/wallet/LocalSecretsPanel.svelte");
   const loadSetupReplayDialog = () =>
     import("#lib/components/onboarding/SetupReplayDialog.svelte");
   const loadStackTransferModal = () =>
@@ -118,72 +128,103 @@
     hasLocalAiBridge() &&
       ($allFeatures.get("local_ai_providers")?.enabled ?? false),
   );
+  // Where credentials live is the deployment's: the kombify Vault in Cloud
+  // when it is hosted, else this install's own local secrets.
+  const hostedVault = $derived(authStore.walletSource === "kombify");
   const activeTab = $derived(
     resolveSettingsTab(
       page.url.searchParams.get("tab"),
       companionTab,
       aiProvidersTab,
+      hostedVault,
     ),
   );
-  // Two headings in the subpanel (KOMBIFY-DESIGN-SYSTEM-STANDARD §10.2.3): what belongs to this
-  // person and device, and what belongs to their homelab.
+  // `?tab=vault` on a self-hosted install, or `?tab=secrets` on a hosted one,
+  // names the other store: the address becomes the one of the page it opened.
+  $effect(() => {
+    const requested = page.url.searchParams.get("tab")?.trim().toLowerCase();
+    if (
+      authStore.modeDetected &&
+      (requested === "vault" || requested === "secrets") &&
+      requested !== activeTab
+    ) {
+      void goto(`${settingsTabHref(activeTab)}${page.url.hash}`, {
+        replace: true,
+      });
+    }
+  });
+  // Cloud's three headings in the subpanel (KOMBIFY-DESIGN-SYSTEM-STANDARD §10.2.3): the
+  // person, their homelab, and what connects to it.
   const settingsCategories: readonly SettingsCategory[] = $derived([
-    { id: "general", label: tr("ui.settings.categoryGeneral") },
+    { id: "account", label: tr("ui.settings.categoryAccount") },
     { id: "homelab", label: tr("ui.settings.categoryHomelab") },
+    { id: "connections", label: tr("ui.settings.categoryConnections") },
   ]);
   const settingsTabs: readonly SettingsTab[] = $derived([
+    { slug: "account", label: tr("ui.settings.profile"), category: "account" },
     {
-      slug: "account",
-      label: tr("ui.settings.account"),
-      scope: "shared",
-      category: "general",
+      slug: "notifications",
+      label: tr("nav.notifications"),
+      category: "account",
     },
     {
       slug: "identity",
-      label: tr("ui.settings.homelabIdentity"),
-      scope: "shared",
+      label: tr("ui.settings.nameAndLogo"),
       category: "homelab",
     },
     {
       slug: "design",
       label: tr("ui.settings.lookAndLanguage"),
-      scope: "shared",
-      category: "general",
+      category: "homelab",
+    },
+    { slug: "homelab", label: tr("wizard.settings.title"), category: "homelab" },
+    ...(hostedVault || !authStore.modeDetected
+      ? []
+      : ([
+          {
+            slug: "secrets",
+            label: tr("ui.settings.localSecrets"),
+            category: "homelab",
+          },
+        ] satisfies SettingsTab[])),
+    {
+      slug: "agents",
+      label: tr("settings.agents.title"),
+      category: "connections",
     },
     ...(companionTab
       ? ([
           {
             slug: "companion",
             label: tr("ui.settings.companion"),
-            scope: "shared",
-            category: "general",
+            category: "connections",
           },
         ] satisfies SettingsTab[])
       : []),
-    {
-      slug: "notifications",
-      label: tr("nav.notifications"),
-      scope: "shared",
-      category: "general",
-    },
     ...(aiProvidersTab
       ? ([
           {
             slug: "ai-providers",
             label: tr("settings.aiProviders.title"),
-            scope: "tool",
-            category: "general",
+            category: "connections",
           },
         ] satisfies SettingsTab[])
       : []),
-    {
-      slug: "homelab",
-      label: tr("wizard.settings.title"),
-      scope: "tool",
-      category: "homelab",
-    },
+    ...(hostedVault && authStore.modeDetected
+      ? ([
+          {
+            slug: "vault",
+            label: tr("ui.settings.vault"),
+            category: "connections",
+          },
+        ] satisfies SettingsTab[])
+      : []),
   ]);
   const hrefForTab = (slug: string) => settingsTabHref(slug as SettingsTabSlug);
+  // Look & language: the first level is mode, finish and language; the rest
+  // opens one step further.
+  let designMore = $state(false);
+  const HELP_HREF = "https://docs.kombify.io/homelab";
 
   let replaySetup = $state(false);
   function continueSetupReplay() {
@@ -363,6 +404,7 @@
 
   onMount(() => {
     deviceFinishChosen = theme.hasDeviceFinish();
+    void loadDataProfile();
     void loadStackIdentitySettings();
     void loadDeployments();
   });
@@ -448,7 +490,37 @@
   />
 {/if}
 
-<div class="mx-auto max-w-4xl p-4 md:p-8" data-testid="settings-page">
+<!-- A row that leads one step further: the link carries the readout and the
+     chevron (or the external mark) at the row's end. -->
+{#snippet destination(
+  label: string,
+  href: string,
+  readout: string = "",
+  external: boolean = false,
+  profile: { testId: string; res: string; ret: string; loc: string } | null = null,
+)}
+  <SettingsRow {label}>
+    <a
+      {href}
+      target={external ? "_blank" : undefined}
+      rel={external ? "noopener noreferrer" : undefined}
+      aria-label={label}
+      class="inline-flex min-h-11 items-center gap-2 rounded-md text-sm text-muted-foreground hover:text-foreground focus-visible:text-foreground"
+      data-testid={profile?.testId}
+      data-profile-res={profile?.res}
+      data-profile-ret={profile?.ret}
+      data-profile-loc={profile?.loc}
+    >
+      {#if readout}<span class="text-foreground">{readout}</span>{/if}
+      {#if external}<ExternalLink size={16} aria-hidden="true" />{:else}<ChevronRight
+          size={18}
+          aria-hidden="true"
+        />{/if}
+    </a>
+  </SettingsRow>
+{/snippet}
+
+<div class="mx-auto w-full max-w-5xl p-4 md:px-8 md:py-6" data-testid="settings-page">
   <SettingsShell
     title={tr("ui.settings.settings")}
     tabs={settingsTabs}
@@ -459,14 +531,70 @@
   >
     <div class="space-y-6">
       {#if activeTab === "account"}
-    <SettingsSection
-      id="account"
-      title={tr("ui.settings.account")}
-      lead={authStore.userEmail || tr("ui.settings.signedIn")}
-    >
+    <SettingsSection id="account-profile" title={tr("ui.settings.profile")}>
+      {#if personName()}
+        <SettingsRow label={tr("ui.settings.name")}>
+          <span class="text-sm" data-testid="settings-profile-name"
+            >{personName()}</span
+          >
+        </SettingsRow>
+      {/if}
+      <SettingsRow label={tr("ui.settings.email")}>
+        <span class="text-sm" data-testid="settings-profile-email"
+          >{authStore.userEmail || tr("ui.settings.signedIn")}</span
+        >
+      </SettingsRow>
+      {#if $dataProfileState.status === "resolved" && authStore.deploymentMode !== "saas"}
+        <SettingsRow label={tr("dataProfile.label")}>
+          <span
+            class="text-sm"
+            data-testid="data-profile-status"
+            data-profile-res={$dataProfileState.profile.res}
+            data-profile-ret={$dataProfileState.profile.ret}
+            data-profile-loc={$dataProfileState.profile.loc}
+            >{dataProfileLabelKeys($dataProfileState.profile)
+              .map((key) => tr(key))
+              .join(" · ")}</span
+          >
+        </SettingsRow>
+      {:else if $dataProfileState.status === "resolved"}
+        <!-- The profile is the account's: Cloud's Data & retention edits it. -->
+        {@render destination(
+          tr("dataProfile.label"),
+          cloudHref("/dashboard/settings?tab=data"),
+          dataProfileLabelKeys($dataProfileState.profile)
+            .map((key) => tr(key))
+            .join(" · "),
+          true,
+          {
+            testId: "data-profile-status",
+            res: $dataProfileState.profile.res,
+            ret: $dataProfileState.profile.ret,
+            loc: $dataProfileState.profile.loc,
+          },
+        )}
+      {:else if $dataProfileState.status === "unresolved"}
+        <SettingsRow label={tr("dataProfile.label")}>
+          <span
+            class="text-sm text-warning"
+            role="status"
+            data-testid="data-profile-status"
+            data-profile-unresolved="true">{tr("dataProfile.unresolved")}</span
+          >
+        </SettingsRow>
+      {/if}
+      {#if authStore.deploymentMode === "saas" && authStore.isAuthenticated && authStore.currentUser?.sub.startsWith("auth0|")}
+        {#key JSON.stringify([authStore.currentUser.sub, authStore.currentUser.tenantId, authStore.currentUser.orgId])}
+          <FailureTelemetrySettingsRow />
+        {/key}
+      {/if}
+    </SettingsSection>
+
+    <SettingsSection id="account-setup" title={tr("ui.settings.setupAndHelp")}>
       <SettingsRow label={tr("setupReplay.restart")}>
         <Button
           variant="secondary"
+          size="sm"
           testId="settings-repeat-setup"
           onclick={() => (replaySetup = true)}
         >
@@ -476,47 +604,18 @@
       <SettingsRow label={tr("introduction.restart")}>
         <Button
           variant="secondary"
+          size="sm"
           testId="settings-replay-introduction"
           onclick={() => requestIntroductionStart({ tourOnly: true })}
         >
           {tr("ui.clientOnboarding.start")}
         </Button>
       </SettingsRow>
-      <SettingsRow label={tr("ui.settings.creditsTrademarks")}>
-        <a
-          href="/credits"
-          class="text-sm text-primary underline-offset-4 hover:underline focus-visible:underline"
-          aria-label={tr("ui.settings.creditsTrademarks")}
-          data-testid="settings-credits-link"
-        >{tr("ui.services.open")}</a>
-      </SettingsRow>
-      {#if authStore.deploymentMode === "saas" && authStore.isAuthenticated && authStore.currentUser?.sub.startsWith("auth0|")}
-        {#key JSON.stringify([authStore.currentUser.sub, authStore.currentUser.tenantId, authStore.currentUser.orgId])}
-          <FailureTelemetrySettingsRow />
-        {/key}
-      {/if}
-    </SettingsSection>
-
-    <SettingsSection id="keyboard" title={tr("shortcuts.settingsTitle")}>
-      <SettingsRow
-        label={tr("shortcuts.switchLabel")}
-        for="settings-shortcuts-switch"
-      >
-        <Switch
-          id="settings-shortcuts-switch"
-          testId="settings-shortcuts-switch"
-          checked={$shortcutsEnabled}
-          onchange={(next) => shortcutsStore.setEnabled(next)}
-          onText={tr("switch.on")}
-          offText={tr("switch.off")}
-        />
-      </SettingsRow>
+      {@render destination(tr("ui.settings.documentation"), HELP_HREF, "", true)}
+      {@render destination(tr("ui.settings.creditsTrademarks"), "/credits")}
     </SettingsSection>
       {:else if activeTab === "identity"}
-    <SettingsSection
-      id="identity"
-      title={tr("ui.settings.homelabIdentity")}
-    >
+    <SettingsSection id="identity" title={tr("ui.settings.nameAndLogo")}>
       <div>
         {#if stackIdentityLoading}
           <p class="text-sm text-muted-foreground">{tr("ui.login.loading")}</p>
@@ -533,11 +632,6 @@
             identity={stackIdentityValue}
             labelFor={stackIdentityLabelFor}
           />
-          <p
-            class="mt-4 rounded-lg border border-border bg-muted/40 p-3 text-sm text-muted-foreground"
-          >
-            {tr("ui.settings.managedByKombifyCloud")}
-          </p>
         {:else if stackIdentityLoaded}
           <p class="text-sm text-muted-foreground">
             {tr("ui.settings.noHomelabIdentityConfigured")}
@@ -548,6 +642,15 @@
           <ErrorCallout class="mt-3" message={stackIdentityError} />
         {/if}
       </div>
+      {#if stackIdentityLoaded && !stackIdentityEditable}
+        <!-- The identity is the account's: Cloud edits it. -->
+        {@render destination(
+          tr("ui.settings.editInCloud"),
+          cloudHref("/dashboard/settings?tab=identity"),
+          "",
+          true,
+        )}
+      {/if}
     </SettingsSection>
 
       {:else if activeTab === "design"}
@@ -586,6 +689,17 @@
           {/snippet}
         </OptionTiles>
       </SettingsRow>
+      <SettingsRow label={tr("settings.language")}>
+        <Select
+          label={tr("settings.language")}
+          options={languageOptions}
+          value={getLocale()}
+          onchange={(code) => {
+            if (isLocale(code)) setLocale(code);
+          }}
+        />
+      </SettingsRow>
+      {#if designMore}
       <SettingsRow label={tr("ui.settings.navigationPreview")}>
         <Select
           label={tr("ui.settings.navigationPreviewShape")}
@@ -609,16 +723,32 @@
             dashboardPreset.set(preset as DashboardPresetId)}
         />
       </SettingsRow>
-      <SettingsRow label={tr("settings.language")}>
-        <Select
-          label={tr("settings.language")}
-          options={languageOptions}
-          value={getLocale()}
-          onchange={(code) => {
-            if (isLocale(code)) setLocale(code);
-          }}
+      <SettingsRow
+        label={tr("shortcuts.switchLabel")}
+        for="settings-shortcuts-switch"
+      >
+        <Switch
+          id="settings-shortcuts-switch"
+          testId="settings-shortcuts-switch"
+          checked={$shortcutsEnabled}
+          onchange={(next) => shortcutsStore.setEnabled(next)}
+          onText={tr("switch.on")}
+          offText={tr("switch.off")}
         />
       </SettingsRow>
+      {:else}
+        <div>
+          <Button
+            variant="ghost"
+            size="sm"
+            testId="settings-design-more"
+            onclick={() => (designMore = true)}
+          >
+            {tr("ui.settings.more")}
+            <ChevronDown class="size-4" aria-hidden="true" />
+          </Button>
+        </div>
+      {/if}
     </SettingsSection>
 
       {:else if activeTab === "companion"}
@@ -636,14 +766,32 @@
       </div>
     </section>
 
+      {:else if activeTab === "agents"}
+    <McpAgentsSection />
       {:else if activeTab === "ai-providers"}
     <LazyView load={loadAiProviderSettings} />
+      {:else if (activeTab === "vault" || activeTab === "secrets") && !authStore.modeDetected}
+    <!-- Which store this install has is known only once the deployment
+         answered: neither is shown nor asked for its items before that. -->
+    <p role="status" class="text-sm text-muted-foreground">
+      {tr("common.loading")}
+    </p>
+      {:else if activeTab === "vault"}
+    <SettingsSection id="vault" title={tr("ui.settings.vault")}>
+      <!-- The kombify Vault is Cloud's (PLATFORM-ARCHITECTURE-TARGET.md). -->
+      {@render destination(
+        tr("ui.stacksCreatingCreationLease.wallet"),
+        cloudVaultHref(),
+        "",
+        true,
+      )}
+    </SettingsSection>
+      {:else if activeTab === "secrets"}
+    <LazyView load={loadLocalSecrets} />
       {:else if activeTab === "homelab"}
     <SettingsSection id="homelab-settings" title={tr("wizard.settings.title")}>
       <LazyView load={loadHomelabSettings} />
     </SettingsSection>
-
-    <McpAgentsSection />
 
     <SettingsSection id="homelab-transfer" title={tr("ui.common.importExport")}>
       <div data-testid="stack-transfer-settings">
@@ -670,6 +818,7 @@
       </div>
     </SettingsSection>
 
+    {#if deploymentsLoading || deploymentsError || deployments.length > 0}
     <SettingsSection
       id="danger-zone"
       title={tr("ui.settings.dangerZone")}
@@ -685,10 +834,6 @@
             message={deploymentsError}
             onRetry={() => void loadDeployments()}
           />
-        {:else if deployments.length === 0}
-          <p class="text-sm text-muted-foreground">
-            {tr("ui.settings.noDeploymentsToDelete")}
-          </p>
         {:else}
           {#each deployments as deployment (deployment.id)}
             <SettingsRow
@@ -713,6 +858,7 @@
         {/if}
       </div>
     </SettingsSection>
+    {/if}
       {/if}
     </div>
   </SettingsShell>

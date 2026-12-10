@@ -5,6 +5,7 @@
 
   import type { StackIdentity } from "@kombiverselabs/ui/identity";
   import HomelabTitle from "#lib/components/dashboard/HomelabTitle.svelte";
+  import { dashboardGreeting } from "#lib/dashboard/greeting.js";
   import NodeMessageLine from "#lib/components/dashboard/NodeMessageLine.svelte";
   import ServiceLogo from "#lib/components/dashboard/ServiceLogo.svelte";
   import { EntityAvatar, type EntityIcon } from "@kombiverselabs/ui/entity";
@@ -456,7 +457,7 @@
         >
           <span>{today}</span>
           <span class="h-px w-12 bg-border"></span>
-          <span>{tr("ui.dashboard.welcomeTo")}</span>
+          <span>{dashboardGreeting()}</span>
         </div>
         <HomelabTitle
           {identity}

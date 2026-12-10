@@ -1,19 +1,17 @@
 <script lang="ts">
   import LoadingNote from "#lib/components/ui/LoadingNote.svelte";
   import { tr, trn, formatDate } from "#lib/i18n.svelte.js";
-  import type { Component } from "svelte";
   import { onMount } from "svelte";
   import { goto } from "$app/navigation";
   import {
-    Boxes,
     Copy,
+    Ellipsis,
     Eye,
     EyeOff,
     Search,
-    ShieldAlert,
-    ShieldCheck,
     X,
   } from "@lucide/svelte";
+  import { Menu, Tabs, type TabItem } from "@kombiverselabs/ui/primitives";
   import {
     getWalletItems,
     requestWalletRevealProof,
@@ -56,7 +54,6 @@
   import RotationReminders from "#lib/components/RotationReminders.svelte";
   import type { ExportableCredential } from "#lib/wallet/export.js";
   import { triggerPasswordManagerSave } from "#lib/wallet/quicksync.js";
-  import { FeatureGate } from "#lib/components/index.js";
   import { isNetworkDiscoveryEnabled } from "#lib/stores/features.js";
   import { confirmInApp, promptInApp } from "#lib/dialogs/in-app-dialog.js";
 
@@ -98,29 +95,42 @@
   type WalletTab = WalletEntryArea;
   let activeTab = $state<WalletTab>("tools");
 
-  let walletTabs = $derived.by(
-    (): Array<{
-      id: WalletTab;
-      label: string;
-      icon: Component;
-    }> => [
-      {
-        id: "tools",
-        label: tr("ui.wallet.tools"),
-        icon: Boxes,
-      },
-      {
-        id: "access",
-        label: tr("ui.stacksCreatingCreationLease.access"),
-        icon: ShieldCheck,
-      },
-      {
-        id: "recovery",
-        label: tr("ui.stacksCreatingCreationCompletion.recovery"),
-        icon: ShieldAlert,
-      },
-    ],
-  );
+  // The three parts of the local secrets, each with how many it holds.
+  let walletTabs = $derived.by((): TabItem[] => [
+    {
+      id: "tools",
+      label: tr("ui.wallet.tools"),
+      badge: items.filter((item) => isToolItem(item)).length,
+    },
+    {
+      id: "access",
+      label: tr("ui.stacksCreatingCreationLease.access"),
+      badge:
+        systemUsers.length + items.filter((item) => isAccessEntry(item)).length,
+    },
+    {
+      id: "recovery",
+      label: tr("ui.stacksCreatingCreationCompletion.recovery"),
+      badge: items.filter((item) => !isToolItem(item) && !isAccessEntry(item))
+        .length,
+    },
+  ]);
+
+  // The recovery part's less frequent actions sit one step further, in a menu.
+  let recoveryMenu = $state<HTMLElement | null>(null);
+  let recoveryMoreItems = $derived([
+    ...($isNetworkDiscoveryEnabled
+      ? [{ id: "discover", label: tr("ui.wallet.discover") }]
+      : []),
+    { id: "ssh", label: tr("ui.wallet.generateSshKey") },
+    { id: "transfer", label: tr("ui.wallet.importExport") },
+  ]);
+  function pickRecoveryMore(id: string) {
+    recoveryMenu?.querySelector("details")?.removeAttribute("open");
+    if (id === "discover") showServiceDiscovery = true;
+    else if (id === "ssh") showSSHGenerator = true;
+    else if (id === "transfer") void openImportExportModal();
+  }
 
   // Derived filtered items
   let filteredItems = $derived.by(() => {
@@ -917,47 +927,21 @@
   }
 </script>
 
-<div
-  class="mx-auto flex w-full max-w-7xl flex-col gap-6 px-4 py-6 md:px-6 md:py-8"
->
-  <div class="flex flex-col gap-3">
-    <div
-      class="inline-flex max-w-full rounded-2xl border border-border/70 bg-card/70 p-1 shadow-sm shadow-black/10 backdrop-blur-sm"
-    >
-      <nav
-        class="flex min-h-12 flex-wrap items-center gap-1"
-        aria-label={tr("ui.wallet.walletSections")}
-        data-wallet-tab-nav
-      >
-        {#each walletTabs as tab}
-          {@const Icon = tab.icon}
-
-          <button
-            type="button"
-            data-wallet-tab={tab.id}
-            aria-pressed={activeTab === tab.id}
-            onclick={() => selectWalletTab(tab.id)}
-            class="flex min-h-10 items-center gap-2 rounded-xl px-4 py-2 text-sm font-medium whitespace-nowrap transition-all {activeTab ===
-            tab.id
-              ? 'bg-background text-foreground shadow-sm ring-1 ring-border/80'
-              : 'text-muted-foreground hover:bg-muted/60 hover:text-foreground'}"
-          >
-            <Icon class="h-4 w-4" />
-            <span>{tab.label}</span>
-          </button>
-        {/each}
-      </nav>
-    </div>
-
-    <p class="text-xs text-muted-foreground/80">
-      {tr("ui.wallet.walletStaysSplitIntoLaunch")}
-    </p>
+<div class="flex w-full min-w-0 flex-col gap-6" data-testid="local-secrets">
+  <div data-wallet-tab-nav>
+    <Tabs
+      tabs={walletTabs}
+      value={activeTab}
+      onchange={(id) => selectWalletTab(id as WalletTab)}
+      label={tr("ui.wallet.walletSections")}
+      testId="wallet-tab"
+      panel={walletPanel}
+    />
   </div>
+</div>
 
-  <section
-    class="rounded-3xl border border-border/60 bg-card/35 p-5 shadow-sm shadow-black/10 backdrop-blur-sm md:p-6 min-h-[42rem]"
-    data-wallet-canvas
-  >
+{#snippet walletPanel(_tab: string)}
+  <section class="@container min-w-0 pt-2" data-wallet-canvas>
     <!-- Import/Export Modal -->
     {#if showImportExport}
       <ImportExportModal
@@ -998,7 +982,7 @@
         maxWidth="md"
       >
         <p class="text-muted-foreground text-sm mb-6">
-          {tr("ui.wallet.rotating")} <strong class="text-white">{rotatingItem.name}</strong>
+          {tr("ui.wallet.rotating")} <strong class="text-foreground">{rotatingItem.name}</strong>
         </p>
 
         <div class="mb-6">
@@ -1185,15 +1169,9 @@
 
     {#if activeTab === "tools" && !loading && !error}
       <div class="mb-8">
-        <div class="flex items-center justify-between gap-4 mb-4">
-          <div>
-            <h2 class="text-xl font-semibold text-foreground">{tr("ui.wallet.tools")}</h2>
-            <p class="text-sm text-muted-foreground mt-1">
-              {tr("ui.wallet.walletShouldBeTheFirst")}
-            </p>
-          </div>
+        {#if toolItems.length > 0}
+        <div class="flex items-center justify-end gap-4 mb-4">
           <div class="flex items-center gap-2">
-            <span data-kx="tag">{toolItems.length}</span>
             <button
               onclick={() => openAddForm("tools")}
               data-kx="control"
@@ -1203,14 +1181,12 @@
             </button>
           </div>
         </div>
+        {/if}
 
         {#if toolItems.length === 0}
           <div data-kx="plate">
             <div class="p-6">
               <p class="text-foreground font-medium mb-1">{tr("ui.wallet.noToolsYet")}</p>
-              <p class="text-sm text-muted-foreground">
-                {tr("ui.wallet.launchReadyToolsAndUrl")}
-              </p>
               <div class="mt-4">
                 <button
                   onclick={() => openAddForm("tools")}
@@ -1224,7 +1200,7 @@
             </div>
           </div>
         {:else}
-          <div class="grid md:grid-cols-2 xl:grid-cols-3 gap-4">
+          <div class="grid @xl:grid-cols-2 @4xl:grid-cols-3 gap-4">
             {#each toolItems as item}
               <div
                 data-kx="plate"
@@ -1341,7 +1317,7 @@
                             <button
                               onclick={() =>
                                 togglePasswordVisibility(`item-${item.id}`)}
-                              class="text-muted-foreground hover:text-white text-xs"
+                              class="text-muted-foreground hover:text-foreground text-xs"
                             >
                               {revealedPasswords.has(`item-${item.id}`)
                                 ? tr("ui.wallet.hide")
@@ -1349,7 +1325,7 @@
                             </button>
                             <button
                               onclick={() => copyWalletItemSecret(item)}
-                              class="text-muted-foreground hover:text-white text-xs"
+                              class="text-muted-foreground hover:text-foreground text-xs"
                             >
                               {copiedStates[`secret-${item.id}`] ? "✓" : tr("ui.stacksCreatingCreationInstallCommand.copy")}
                             </button>
@@ -1406,19 +1382,8 @@
 
     {#if activeTab === "access" && !loading && !error}
       <div class="mb-6">
-        <div class="flex items-center justify-between gap-4 mb-3">
-          <div>
-            <h2 class="text-xl font-semibold text-foreground">{tr("ui.stacksCreatingCreationLease.access")}</h2>
-            <p class="text-sm text-muted-foreground mt-1">
-              {tr("ui.wallet.humanUsersAdminIdentitiesAnd")}
-            </p>
-          </div>
+        <div class="flex items-center justify-end gap-4 mb-3">
           <div class="flex items-center gap-2">
-            <span data-kx="tag"
-              >{systemUsers.length +
-                userAccountItems.length +
-                accessEntryItems.length}</span
-            >
             <button
               onclick={() => openAddForm("access")}
               data-kx="control"
@@ -1439,7 +1404,7 @@
             <span data-kx="tag">{accessEntryItems.length}</span>
           </div>
 
-          <div class="grid md:grid-cols-2 xl:grid-cols-3 gap-4">
+          <div class="grid @xl:grid-cols-2 @4xl:grid-cols-3 gap-4">
             {#each accessEntryItems as item}
               <div
                 data-kx="plate"
@@ -1554,7 +1519,7 @@
                             <button
                               onclick={() =>
                                 togglePasswordVisibility(`item-${item.id}`)}
-                              class="text-muted-foreground hover:text-white text-xs"
+                              class="text-muted-foreground hover:text-foreground text-xs"
                             >
                               {revealedPasswords.has(`item-${item.id}`)
                                 ? tr("ui.wallet.hide")
@@ -1562,7 +1527,7 @@
                             </button>
                             <button
                               onclick={() => copyWalletItemSecret(item)}
-                              class="text-muted-foreground hover:text-white text-xs"
+                              class="text-muted-foreground hover:text-foreground text-xs"
                             >
                               {copiedStates[`secret-${item.id}`] ? "✓" : tr("ui.stacksCreatingCreationInstallCommand.copy")}
                             </button>
@@ -1610,7 +1575,7 @@
             <span data-kx="tag">{userAccountItems.length}</span>
           </div>
 
-          <div class="grid md:grid-cols-2 xl:grid-cols-3 gap-4">
+          <div class="grid @xl:grid-cols-2 @4xl:grid-cols-3 gap-4">
             {#each userAccountItems as item}
               <div
                 data-kx="plate"
@@ -1722,7 +1687,7 @@
                             <button
                               onclick={() =>
                                 togglePasswordVisibility(`item-${item.id}`)}
-                              class="text-muted-foreground hover:text-white text-xs"
+                              class="text-muted-foreground hover:text-foreground text-xs"
                             >
                               {revealedPasswords.has(`item-${item.id}`)
                                 ? tr("ui.wallet.hide")
@@ -1730,7 +1695,7 @@
                             </button>
                             <button
                               onclick={() => copyWalletItemSecret(item)}
-                              class="text-muted-foreground hover:text-white text-xs"
+                              class="text-muted-foreground hover:text-foreground text-xs"
                             >
                               {copiedStates[`secret-${item.id}`] ? "✓" : tr("ui.stacksCreatingCreationInstallCommand.copy")}
                             </button>
@@ -1766,7 +1731,7 @@
           <span data-kx="tag">{systemUsers.length}</span>
         </div>
 
-        <div class="grid md:grid-cols-2 lg:grid-cols-3 gap-3">
+        <div class="grid @xl:grid-cols-2 @4xl:grid-cols-3 gap-3">
           {#each systemUsers as user}
             <div
               data-kx="plate"
@@ -1878,17 +1843,6 @@
     {/if}
 
     {#if activeTab === "recovery" && !loading && !error}
-      <div class="mb-6">
-        <div class="flex items-center justify-between gap-4 mb-3">
-          <div>
-            <h2 class="text-xl font-semibold text-foreground">{tr("ui.stacksCreatingCreationCompletion.recovery")}</h2>
-            <p class="text-sm text-muted-foreground mt-1">
-              {tr("ui.wallet.breakGlassMaterialCredentialsAnd")}
-            </p>
-          </div>
-          <span data-kx="tag">{vaultItems.length}</span>
-        </div>
-      </div>
 
       <!-- Rotation Reminders -->
       {#if items.length > 0}
@@ -1899,95 +1853,73 @@
 
       <!-- Wallet Items Section -->
       <div class="mb-4">
-        <div
-          class="flex flex-col md:flex-row md:items-center justify-between gap-4 mb-4"
-        >
-          <div class="flex items-center gap-3">
-            <h2 class="text-xl font-semibold text-white">{tr("ui.wallet.recoveryItems")}</h2>
-            <span
-              class="text-xs px-2 py-0.5 rounded-full bg-muted text-muted-foreground border border-border"
-            >
-              {tr("ui.wallet.storedCount", { count: vaultItems.length })}
-            </span>
-          </div>
-
-          <!-- Search and Filter -->
-          <div class="flex items-center gap-3">
-            <div class="relative">
-              <input
-                type="text"
-                bind:value={searchQuery}
-                placeholder={tr("ui.wallet.searchCredentials")}
-                aria-label={tr("ui.wallet.searchCredentials")}
-                data-search-input
-                class="w-64 px-4 py-2 pl-10 bg-input border border-border rounded-lg text-foreground placeholder-muted-foreground focus:border-primary focus:outline-none text-sm"
-              />
-              <Search
-                class="w-4 h-4 absolute left-3 top-1/2 -translate-y-1/2 text-muted-foreground"
-              />
-              {#if searchQuery}
-                <button
-                  onclick={() => (searchQuery = "")}
-                  class="absolute right-3 top-1/2 -translate-y-1/2 text-muted-foreground hover:text-white"
-                  aria-label={tr("ui.wallet.clearWalletSearch")}
-                >
-                  <X class="h-4 w-4" />
-                </button>
-              {/if}
-            </div>
-
-            <select
-              bind:value={filterType}
-              aria-label={tr("kwallet.filter.type")}
-              class="px-4 py-2 bg-input border border-border rounded-lg text-foreground text-sm focus:border-primary focus:outline-none"
-            >
-              <option value="all">{tr("ui.wallet.allTypes")}</option>
-              <option value="password">{tr("ui.wallet.passwords")}</option>
-              <option value="api_key">{tr("ui.wallet.apiKeys")}</option>
-              <option value="ssh_key">{tr("ui.wallet.sshKeys")}</option>
-              <option value="oauth_token">{tr("ui.wallet.oauthTokens")}</option>
-              <option value="certificate">{tr("ui.wallet.certificates")}</option>
-              <option value="other">{tr("ui.wallet.other")}</option>
-            </select>
-          </div>
-        </div>
-
-        <!-- Action Buttons -->
-        <div class="flex items-center gap-2 flex-wrap">
-          <FeatureGate feature="network_discovery" showDisabledHint={true}>
-            {#snippet children()}
+        <div class="flex flex-wrap items-center gap-2">
+          {#if items.length > 0}
+          <div class="relative min-w-0 flex-1 basis-48">
+            <input
+              type="text"
+              bind:value={searchQuery}
+              placeholder={tr("ui.wallet.searchCredentials")}
+              aria-label={tr("ui.wallet.searchCredentials")}
+              data-search-input
+              class="w-full px-4 py-2 pl-10 bg-input border border-border rounded-lg text-foreground placeholder-muted-foreground focus:border-primary focus:outline-none text-sm"
+            />
+            <Search
+              class="w-4 h-4 absolute left-3 top-1/2 -translate-y-1/2 text-muted-foreground"
+            />
+            {#if searchQuery}
               <button
-                onclick={() => (showServiceDiscovery = true)}
-                data-kx="control"
-                class="inline-flex items-center justify-center gap-2 whitespace-nowrap rounded-lg px-4 py-2 text-sm font-medium disabled:pointer-events-none disabled:opacity-50"
-                title={tr("ui.wallet.discoverServiceCredentials")}
+                onclick={() => (searchQuery = "")}
+                class="absolute right-3 top-1/2 -translate-y-1/2 text-muted-foreground hover:text-foreground"
+                aria-label={tr("ui.wallet.clearWalletSearch")}
               >
-                {tr("ui.wallet.discover")}
+                <X class="h-4 w-4" />
               </button>
-            {/snippet}
-          </FeatureGate>
-          <button
-            onclick={() => (showSSHGenerator = true)}
-            data-kx="control"
-            class="inline-flex items-center justify-center gap-2 whitespace-nowrap rounded-lg px-4 py-2 text-sm font-medium disabled:pointer-events-none disabled:opacity-50"
+            {/if}
+          </div>
+
+          <select
+            bind:value={filterType}
+            aria-label={tr("kwallet.filter.type")}
+            class="px-4 py-2 bg-input border border-border rounded-lg text-foreground text-sm focus:border-primary focus:outline-none"
           >
-            {tr("ui.wallet.generateSshKey")}
-          </button>
-          <button
-            onclick={openImportExportModal}
-            data-kx="control"
-            class="inline-flex items-center justify-center gap-2 whitespace-nowrap rounded-lg px-4 py-2 text-sm font-medium disabled:pointer-events-none disabled:opacity-50"
-          >
-            {tr("ui.wallet.importExport")}
-          </button>
-          <button
-            onclick={() => openAddForm("recovery")}
-            data-kx="control"
-            data-variant="primary"
-            class="inline-flex items-center justify-center gap-2 whitespace-nowrap rounded-lg px-4 py-2 text-sm font-medium disabled:pointer-events-none disabled:opacity-50"
-          >
-            {tr("ui.wallet.recovery")}
-          </button>
+            <option value="all">{tr("ui.wallet.allTypes")}</option>
+            <option value="password">{tr("ui.wallet.passwords")}</option>
+            <option value="api_key">{tr("ui.wallet.apiKeys")}</option>
+            <option value="ssh_key">{tr("ui.wallet.sshKeys")}</option>
+            <option value="oauth_token">{tr("ui.wallet.oauthTokens")}</option>
+            <option value="certificate">{tr("ui.wallet.certificates")}</option>
+            <option value="other">{tr("ui.wallet.other")}</option>
+          </select>
+          {/if}
+
+          <div class="ml-auto flex items-center gap-2">
+            <div bind:this={recoveryMenu} data-testid="wallet-recovery-more">
+              <Menu
+                label={tr("ui.settings.more")}
+                items={recoveryMoreItems}
+                onselect={pickRecoveryMore}
+              >
+                {#snippet trigger()}
+                  <span
+                    class="inline-flex min-h-9 items-center justify-center rounded-lg px-2"
+                  >
+                    <Ellipsis class="h-4 w-4" aria-hidden="true" />
+                  </span>
+                {/snippet}
+              </Menu>
+            </div>
+            {#if items.length > 0}
+            <button
+              onclick={() => openAddForm("recovery")}
+              data-kx="control"
+              data-variant="primary"
+              class="inline-flex items-center justify-center gap-2 whitespace-nowrap rounded-lg px-4 py-2 text-sm font-medium disabled:pointer-events-none disabled:opacity-50"
+            >
+              {tr("ui.wallet.recovery")}
+            </button>
+            {/if}
+          </div>
         </div>
       </div>
 
@@ -2013,9 +1945,6 @@
             </div>
             <p class="text-foreground font-medium mb-2">
               {tr("ui.wallet.noRecoveryItemsYet")}
-            </p>
-            <p class="text-sm text-muted-foreground mb-4">
-              {tr("ui.wallet.addBreakGlassCredentialsFallback")}
             </p>
             <div class="flex flex-wrap items-center justify-center gap-2">
               <button
@@ -2052,9 +1981,6 @@
             <p class="text-foreground font-medium mb-2">
               {tr("ui.wallet.noMatchingRecoveryItems")}
             </p>
-            <p class="text-sm text-muted-foreground mb-4">
-              {tr("ui.wallet.tryAdjustingYourSearchQuery")}
-            </p>
             <button
               onclick={() => {
                 searchQuery = "";
@@ -2073,13 +1999,10 @@
             <p class="text-foreground font-medium mb-2">
               {tr("ui.wallet.noRecoveryItemsInThis")}
             </p>
-            <p class="text-sm text-muted-foreground mb-4">
-              {tr("ui.wallet.breakGlassMaterialRevealOnly")}
-            </p>
           </div>
         </div>
       {:else}
-        <div class="grid md:grid-cols-2 gap-4">
+        <div class="grid @xl:grid-cols-2 gap-4">
           {#each vaultItems as item}
             <div
               data-kx="plate"
@@ -2210,7 +2133,7 @@
                               item.username || "",
                               `user-${item.id}`,
                             )}
-                          class="text-muted-foreground hover:text-white text-xs"
+                          class="text-muted-foreground hover:text-foreground text-xs"
                         >
                           {copiedStates[`user-${item.id}`] ? "✓" : tr("ui.stacksCreatingCreationInstallCommand.copy")}
                         </button>
@@ -2239,7 +2162,7 @@
                           <button
                             onclick={() =>
                               togglePasswordVisibility(`item-${item.id}`)}
-                            class="text-muted-foreground hover:text-white text-xs"
+                            class="text-muted-foreground hover:text-foreground text-xs"
                           >
                             {revealedPasswords.has(`item-${item.id}`)
                               ? tr("ui.wallet.hide")
@@ -2247,7 +2170,7 @@
                           </button>
                           <button
                             onclick={() => copyWalletItemSecret(item)}
-                            class="text-muted-foreground hover:text-white text-xs"
+                            class="text-muted-foreground hover:text-foreground text-xs"
                           >
                             {copiedStates[`secret-${item.id}`] ? "✓" : tr("ui.stacksCreatingCreationInstallCommand.copy")}
                           </button>
@@ -2399,4 +2322,5 @@
       {/if}
     {/if}
   </section>
-</div>
+{/snippet}
+

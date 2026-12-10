@@ -11,6 +11,7 @@
   import { denialMessage, parseApiError } from "#lib/api/errors.js";
   import { confirmInApp } from "#lib/dialogs/in-app-dialog.js";
   import { authStore } from "#lib/stores/auth.svelte.js";
+  import { localSecretsHref } from "#lib/settings/tabs.js";
   import LazyView from "#lib/components/ui/LazyView.svelte";
   import { isEmbeddedWindow } from "#lib/auth/embedded-session.js";
   import {
@@ -272,7 +273,8 @@
         <p class="text-xs text-muted-foreground">
           {tr("ui.serverAccessActions.noSshKeyInThe")} <a
             class="text-primary underline"
-            href="/wallet">{tr("ui.serverAccessActions.addOneInTheWallet")}</a
+            href={localSecretsHref("recovery")}
+            >{tr("ui.serverAccessActions.addOneInTheWallet")}</a
           >.
         </p>
       {/if}

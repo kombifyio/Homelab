@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"sort"
 	"strings"
@@ -24,23 +25,84 @@ const orgTenantPrefix = "org_"
 // kombify-Gateway for identities without an organization claim.
 const personalTenantPrefix = "usr:"
 
+// sharedFallbackTenantID is the single-installation default tenant. In SaaS mode no
+// hosted identity may resolve to, be provisioned into or be bound to it, nor to
+// the configured default tenant (platform-5oo7ft).
+const sharedFallbackTenantID = "default"
+
+// isSharedFallbackTenant reports whether tenantID is a shared fallback tenant:
+// the literal "default" or the configured default tenant
+// (HOMELAB_V2_DEFAULT_TENANT_ID / HOMELAB_AUTH_CLOUD_PROJECT_ID, boot.defaultTenant).
+func isSharedFallbackTenant(tenantID string, configuredDefaults ...string) bool {
+	tenantID = strings.TrimSpace(tenantID)
+	if tenantID == "" {
+		return false
+	}
+	if strings.EqualFold(tenantID, sharedFallbackTenantID) {
+		return true
+	}
+	for _, configured := range configuredDefaults {
+		if configured = strings.TrimSpace(configured); configured != "" && strings.EqualFold(tenantID, configured) {
+			return true
+		}
+	}
+	return false
+}
+
+// hostedSharedTenantRefused reports whether subject must not use tenantID: in
+// SaaS mode a shared fallback tenant would let every member read every other
+// member's Homelab objects, so only test and demo identities
+// (testidentity.IsTestSubject covers both) may still use it.
+func hostedSharedTenantRefused(saasMode bool, subject, tenantID, configuredDefault string) bool {
+	return saasMode && isSharedFallbackTenant(tenantID, configuredDefault) && !testidentity.IsTestSubject(subject)
+}
+
+// hostedMembershipTenants is the membership probe list for subject: unchanged
+// outside SaaS mode or for test and demo identities, otherwise without any
+// shared fallback tenant, so a hosted request never binds to one.
+func hostedMembershipTenants(saasMode bool, subject, configuredDefault string, tenantIDs ...string) []string {
+	if !saasMode || testidentity.IsTestSubject(subject) {
+		return tenantIDs
+	}
+	kept := make([]string, 0, len(tenantIDs))
+	for _, tenantID := range tenantIDs {
+		if !isSharedFallbackTenant(tenantID, configuredDefault) {
+			kept = append(kept, tenantID)
+		}
+	}
+	return kept
+}
+
+// errSharedTenantRefused ends a hosted request whose identity would bind to a
+// shared fallback tenant: it is no store fault, so the session is cleared and
+// a fresh sign-in resolves the person's own tenant.
+var errSharedTenantRefused = errors.New("a hosted identity may not use the shared fallback tenant")
+
 // kombifyClaimNamespace prefixes the custom claims minted by the Auth0
 // post-login action (kombify-add-roles-to-token); the Cloudflare edge derives
 // x-org-id from the same claims.
 const kombifyClaimNamespace = "https://kombify.io/"
 
 // v2CloudTenantResolver resolves the tenant stamped into the v2 session at
-// cloud-login time so standalone and embedded resolve the same tenant
-// (one-truth rule). Chain: demo tenant -> kombify org/tenant claims (the same
-// ones the edge turns into x-org-id) -> org_* control-plane membership still listed by Auth0 -> any
-// other active membership -> Auth0 Management API organizations ->
-// owner tenant (the subject itself). The final rung mirrors the data-plane
-// owner-as-tenant behavior so a user without any provisioned org resolves the
-// SAME tenant through the browser session as through the gateway. Malformed
-// identities fail closed instead of entering a shared fixture tenant. Installed
-// only in SaaS mode.
-func v2CloudTenantResolver(store controlplane.AuthStore, orgs organizationLister) commonauthflow.TenantResolver {
-	return func(ctx context.Context, claims *oidcclient.Claims, _ string, _ string) (string, error) {
+// cloud-login time. It resolves exactly the tenant the Gateway signs as
+// x-org-id for the same identity on /v1/homelab, so the browser session, the
+// device sign-in and every Gateway caller (Companion, Workbench, agents) land
+// in one tenant per identity and organization context: demo tenant -> test
+// identity's own tenant -> the token's organization claim (the Gateway's
+// projection, gatewayOrganizationClaim) -> owner tenant usr:<subject>.
+// Stored memberships and Auth0 organization listings never pick the tenant:
+// the Gateway does not see them, so a tenant chosen from them is a tenant the
+// same person never reaches through the Gateway (platform-5oo7ft). Malformed
+// identities fail closed instead of entering a shared fixture tenant, and an
+// organization claim naming a shared fallback tenant ("default" or
+// configuredDefault) is refused. Installed only in SaaS mode.
+//
+// Parity scope: this mirrors the Gateway only for human ID tokens. The Gateway
+// also signs tenants for principals that never sign in here: RIL identities
+// get their RIL tenant and machine principals get no personal tenant
+// (kombify-Gateway cloudflare-edge/src/worker-http.ts).
+func v2CloudTenantResolver(configuredDefault string) commonauthflow.TenantResolver {
+	return func(_ context.Context, claims *oidcclient.Claims, _ string, _ string) (string, error) {
 		if claims == nil {
 			return "", fmt.Errorf("cloud identity claims are required")
 		}
@@ -58,61 +120,37 @@ func v2CloudTenantResolver(store controlplane.AuthStore, orgs organizationLister
 		if testidentity.IsTestSubject(subject) {
 			return testidentity.OwnerTenant(subject), nil
 		}
-		if orgID := rawClaimString(claims,
-			kombifyClaimNamespace+"org_id",
-			kombifyClaimNamespace+"tenant_id",
-			"org_id",
-			"org",
-		); orgID != "" {
+		if orgID := gatewayOrganizationClaim(claims); orgID != "" {
+			if isSharedFallbackTenant(orgID, configuredDefault) {
+				return "", fmt.Errorf("an organization claim may not name the shared fallback tenant")
+			}
 			return orgID, nil
 		}
-		// Auth0 is the authority for organization membership. A cloud org_*
-		// membership row is only honoured while Auth0 still lists that
-		// organization; otherwise it is stale and ignored (it would be
-		// refreshed at every login and never age out). When the lookup is
-		// unavailable the stored rows stay authoritative.
-		var orgIDs []string
-		orgsKnown := false
-		if orgs != nil {
-			listed, err := orgs.UserOrganizations(ctx, subject)
-			if err != nil {
-				logger.Default().Warn("v2_cloud_org_lookup_failed", "error", err, "subject", subject)
-			} else {
-				orgIDs, orgsKnown = listed, true
-			}
-		}
-		keep := func(m controlplane.Membership) bool { return true }
-		if orgsKnown {
-			current := make(map[string]struct{}, len(orgIDs))
-			for _, id := range orgIDs {
-				current[strings.TrimSpace(id)] = struct{}{}
-			}
-			keep = func(m controlplane.Membership) bool {
-				tenantID := strings.TrimSpace(m.TenantID)
-				if m.ProviderKey != "cloud" || !strings.HasPrefix(tenantID, orgTenantPrefix) {
-					return true
-				}
-				if _, ok := current[tenantID]; ok {
-					return true
-				}
-				logger.Default().Warn("stale_org_membership_ignored", "subject", subject, "tenant", tenantID)
-				return false
-			}
-		}
-		if membership := preferredMembershipFromStoreFiltered(ctx, store, subject, keep); membership != nil {
-			return strings.TrimSpace(membership.TenantID), nil
-		}
-		if len(orgIDs) > 0 {
-			sort.Strings(orgIDs)
-			if len(orgIDs) > 1 {
-				logger.Default().Warn("org_resolution_ambiguous", "source", "auth0_mgmt", "subject", subject, "count", len(orgIDs))
-			}
-			return orgIDs[0], nil
-		}
-		// Owner tenant: the same deterministic fallback the data plane uses
-		// for identities without any org context.
 		return canonicalOwnerTenantID(subject), nil
 	}
+}
+
+// gatewayOrganizationClaim mirrors the Gateway's organization projection
+// (kombify-Gateway packages/edge-auth/src/lib/organization-claims.ts), the
+// value the edge signs as x-org-id: the org, tenant and organization claim
+// families in that order, each namespaced claim shadowing its plain alias
+// whenever it is present, even when it is not a usable string.
+func gatewayOrganizationClaim(claims *oidcclient.Claims) string {
+	if claims == nil || claims.Raw == nil {
+		return ""
+	}
+	for _, family := range []string{"org_id", "tenant_id", "organization_id"} {
+		value, ok := claims.Raw[kombifyClaimNamespace+family]
+		if !ok || value == nil {
+			value = claims.Raw[family]
+		}
+		if text, isString := value.(string); isString {
+			if text = strings.TrimSpace(text); text != "" {
+				return text
+			}
+		}
+	}
+	return ""
 }
 
 func canonicalOwnerTenantID(subject string) string {
@@ -132,41 +170,10 @@ func isOwnerTenantID(tenantID, subject string) bool {
 	return tenantID == canonicalOwnerTenantID(subject)
 }
 
-// preferredMembershipFromStore lists the user's active memberships and picks
-// deterministically: org_* tenants win, then the newest membership (list
-// order is newest first; ties broken by tenant id).
-func preferredMembershipFromStore(ctx context.Context, store controlplane.AuthStore, userID string) *controlplane.Membership {
-	return preferredMembershipFromStoreFiltered(ctx, store, userID, nil)
-}
-
-// preferredMembershipFromStoreFiltered is preferredMembershipFromStore over
-// the memberships keep accepts (nil accepts all).
-func preferredMembershipFromStoreFiltered(ctx context.Context, store controlplane.AuthStore, userID string, keep func(controlplane.Membership) bool) *controlplane.Membership {
-	if store == nil {
-		return nil
-	}
-	userID = strings.TrimSpace(userID)
-	if userID == "" {
-		return nil
-	}
-	memberships, err := store.ListMembershipsByUser(ctx, userID)
-	if err != nil {
-		logger.Default().Warn("v2_cloud_membership_lookup_failed", "error", err, "subject", userID)
-		return nil
-	}
-	return preferredMembership(memberships, userID, keep)
-}
-
-func preferredMembership(memberships []controlplane.Membership, userID string, keep func(controlplane.Membership) bool) *controlplane.Membership {
-	if keep != nil {
-		kept := memberships[:0:0]
-		for _, m := range memberships {
-			if keep(m) {
-				kept = append(kept, m)
-			}
-		}
-		memberships = kept
-	}
+// preferredMembership picks deterministically among a user's memberships:
+// org_* tenants win, then the newest membership (list order is newest first;
+// ties broken by tenant id).
+func preferredMembership(memberships []controlplane.Membership, userID string) *controlplane.Membership {
 	if len(memberships) == 0 {
 		return nil
 	}
@@ -201,8 +208,7 @@ func preferredMembership(memberships []controlplane.Membership, userID string, k
 
 // preferredOrgMembershipForIdentity is the per-request variant used for
 // legacy v2 sessions whose claims carry no tenant. It only promotes org_*
-// memberships (the default-tenant chain already covers the rest) and never
-// consults the Management API.
+// memberships (the default-tenant chain already covers the rest).
 func preferredOrgMembershipForIdentity(ctx context.Context, store controlplane.AuthStore, id *identity.Identity) (*controlplane.Membership, error) {
 	if store == nil || id == nil || !id.IsAuthenticated() {
 		return nil, nil
@@ -211,25 +217,9 @@ func preferredOrgMembershipForIdentity(ctx context.Context, store controlplane.A
 	if err != nil {
 		return nil, err
 	}
-	membership := preferredMembership(memberships, id.UserID, nil)
+	membership := preferredMembership(memberships, id.UserID)
 	if membership == nil || !strings.HasPrefix(strings.TrimSpace(membership.TenantID), orgTenantPrefix) {
 		return nil, nil
 	}
 	return membership, nil
-}
-
-// rawClaimString reads the first non-empty string claim from the raw ID-token
-// claim set.
-func rawClaimString(claims *oidcclient.Claims, keys ...string) string {
-	if claims == nil || claims.Raw == nil {
-		return ""
-	}
-	for _, key := range keys {
-		if value, ok := claims.Raw[key].(string); ok {
-			if value = strings.TrimSpace(value); value != "" {
-				return value
-			}
-		}
-	}
-	return ""
 }

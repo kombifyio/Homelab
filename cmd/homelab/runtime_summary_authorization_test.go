@@ -34,23 +34,26 @@ func TestRuntimeSummaryAuthorizationUsesOnlyExactActiveMembership(t *testing.T) 
 	}
 }
 
-// Cloud signs "usr:<subject>" for an identity without an organization claim;
-// the summary then reads the tenant the browser session resolves, and only
-// from the signed subject's own active memberships.
-func TestRuntimeSummaryPersonalTenantFollowsOwnMembership(t *testing.T) {
+// Cloud signs "usr:<subject>" for an identity without an organization claim,
+// and the browser session resolves the same tenant: the summary reads that
+// tenant only, never another membership of the same person (platform-5oo7ft).
+func TestRuntimeSummaryPersonalTenantReadsOnlyThePersonalTenant(t *testing.T) {
 	store := &stubAuthStore{memberships: []controlplane.Membership{
 		{TenantID: "org_home", UserID: "owner", Status: "active", Metadata: map[string]any{"entitlements": []string{routes.InventoryEntitlementRead}}},
 		{TenantID: "org_other", UserID: "someone-else", Status: "active"},
 	}}
 	resolve := runtimeSummaryAuthorizationContext(store)
-	_, tenant, err := resolve(context.Background(), "usr:owner", "owner")
-	if err != nil || tenant != "org_home" {
-		t.Fatalf("personal tenant resolved to %q: %v", tenant, err)
+	if _, tenant, err := resolve(context.Background(), "usr:owner", "owner"); !errors.Is(err, routes.ErrInventoryAccessDenied) {
+		t.Fatalf("personal tenant resolved to %q: %v; want denial", tenant, err)
 	}
 	if _, _, err := resolve(context.Background(), "usr:stranger", "stranger"); !errors.Is(err, routes.ErrInventoryAccessDenied) {
 		t.Fatal("identity without membership was admitted")
 	}
 	if _, _, err := resolve(context.Background(), "org_home", "someone-else"); !errors.Is(err, routes.ErrInventoryAccessDenied) {
 		t.Fatal("signed org tenant fell back to another membership")
+	}
+	store.membership = &controlplane.Membership{TenantID: "usr:owner", UserID: "owner", Status: "active"}
+	if _, tenant, err := resolve(context.Background(), "usr:owner", "owner"); err != nil || tenant != "usr:owner" {
+		t.Fatalf("personal tenant resolved to %q: %v; want usr:owner", tenant, err)
 	}
 }

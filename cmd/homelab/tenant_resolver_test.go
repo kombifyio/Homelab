@@ -13,26 +13,16 @@ import (
 	"github.com/kombifyio/homelab/internal/gocommon/oidcclient"
 	"github.com/kombifyio/homelab/internal/gocommon/tenantdb"
 
+	"github.com/kombifyio/homelab/internal/routes/sessionreauth"
 	"github.com/kombifyio/homelab/pkg/controlplane"
 	"github.com/kombifyio/homelab/pkg/httpx"
 )
-
-type fakeOrgLister struct {
-	orgs  []string
-	err   error
-	calls int
-}
-
-func (f *fakeOrgLister) UserOrganizations(_ context.Context, _ string) ([]string, error) {
-	f.calls++
-	return f.orgs, f.err
-}
 
 func TestV2CloudTenantResolverPrefersDemoTenant(t *testing.T) {
 	t.Setenv("HOMELAB_DEMO_USER_IDS", "auth0|demo-user")
 	t.Setenv("HOMELAB_DEMO_TENANT_ID", "tenant-demo")
 
-	resolver := v2CloudTenantResolver(&stubAuthStore{}, nil)
+	resolver := v2CloudTenantResolver("")
 	tenantID, err := resolver(context.Background(), &oidcclient.Claims{Subject: "auth0|demo-user"}, "primary", "")
 	if err != nil || tenantID != "tenant-demo" {
 		t.Fatalf("resolver = %q, %v; want tenant-demo", tenantID, err)
@@ -41,7 +31,7 @@ func TestV2CloudTenantResolverPrefersDemoTenant(t *testing.T) {
 
 func TestV2CloudTenantResolverPinsTestIdentityToItsTestTenant(t *testing.T) {
 	t.Setenv("HOMELAB_TEST_SUBJECTS", "auth0|tester")
-	resolver := v2CloudTenantResolver(&stubAuthStore{}, nil)
+	resolver := v2CloudTenantResolver("")
 	// A real organization claim never moves a test identity into that tenant.
 	claims := &oidcclient.Claims{Subject: "auth0|tester", Raw: map[string]any{"org_id": "org_real"}}
 	tenantID, err := resolver(context.Background(), claims, "primary", "")
@@ -51,7 +41,7 @@ func TestV2CloudTenantResolverPinsTestIdentityToItsTestTenant(t *testing.T) {
 }
 
 func TestV2CloudTenantResolverUsesIDTokenOrgClaim(t *testing.T) {
-	resolver := v2CloudTenantResolver(&stubAuthStore{}, nil)
+	resolver := v2CloudTenantResolver("")
 	claims := &oidcclient.Claims{
 		Subject: "auth0|user-1",
 		Raw:     map[string]any{"org_id": "org_claimed"},
@@ -66,7 +56,7 @@ func TestV2CloudTenantResolverPrefersNamespacedKombifyClaim(t *testing.T) {
 	// The Auth0 post-login action mints https://kombify.io/org_id from
 	// app_metadata; the Cloudflare edge derives x-org-id from the same claim,
 	// so the session must resolve the identical tenant (one-truth rule).
-	resolver := v2CloudTenantResolver(&stubAuthStore{}, nil)
+	resolver := v2CloudTenantResolver("")
 	claims := &oidcclient.Claims{
 		Subject: "auth0|user-1",
 		Raw: map[string]any{
@@ -80,61 +70,73 @@ func TestV2CloudTenantResolverPrefersNamespacedKombifyClaim(t *testing.T) {
 	}
 }
 
-func TestV2CloudTenantResolverPrefersOrgMembershipOverDefault(t *testing.T) {
-	store := &stubAuthStore{memberships: []controlplane.Membership{
-		{TenantID: "default", UserID: "auth0|user-1", RoleKey: "member", Status: "active"},
-		{TenantID: "org_acme", UserID: "auth0|user-1", RoleKey: "member", Status: "active"},
-	}}
-	lister := &fakeOrgLister{orgs: []string{"org_acme"}}
-	resolver := v2CloudTenantResolver(store, lister)
-	tenantID, err := resolver(context.Background(), &oidcclient.Claims{Subject: "auth0|user-1"}, "primary", "")
-	if err != nil || tenantID != "org_acme" {
-		t.Fatalf("resolver = %q, %v; want org_acme from memberships", tenantID, err)
+func TestV2CloudTenantResolverReadsOrganizationClaimLikeTheGateway(t *testing.T) {
+	// The session tenant is the value the Gateway signs as x-org-id for the
+	// same token (packages/edge-auth organization-claims.ts): org, then tenant,
+	// then organization family; a present namespaced claim shadows its plain
+	// alias even when unusable; "org" is no Gateway claim.
+	resolver := v2CloudTenantResolver("")
+	for _, tc := range []struct {
+		name string
+		raw  map[string]any
+		want string
+	}{
+		{"plain org beats namespaced tenant", map[string]any{"org_id": "org_plain", "https://kombify.io/tenant_id": "tenant_ns"}, "org_plain"},
+		{"plain tenant claim", map[string]any{"tenant_id": "tenant_plain"}, "tenant_plain"},
+		{"organization family last", map[string]any{"https://kombify.io/organization_id": "org_family"}, "org_family"},
+		{"empty namespaced org shadows plain org", map[string]any{"https://kombify.io/org_id": " ", "org_id": "org_shadowed", "tenant_id": "tenant_next"}, "tenant_next"},
+		{"null namespaced org falls to plain org", map[string]any{"https://kombify.io/org_id": nil, "org_id": "org_plain"}, "org_plain"},
+		{"bare org claim is ignored", map[string]any{"org": "org_legacy"}, "usr:auth0|user-1"},
+		// Gateway JS `ns ?? plain`: a present non-string namespaced claim still
+		// shadows a usable plain alias, and the family yields nothing.
+		{"non-string namespaced org shadows plain org", map[string]any{"https://kombify.io/org_id": 42, "org_id": "org_plain"}, "usr:auth0|user-1"},
+		{"whitespace-only plain claim is no tenant", map[string]any{"org_id": " \t "}, "usr:auth0|user-1"},
+	} {
+		claims := &oidcclient.Claims{Subject: "auth0|user-1", Raw: tc.raw}
+		if tenantID, err := resolver(context.Background(), claims, "primary", ""); err != nil || tenantID != tc.want {
+			t.Fatalf("%s: resolver = %q, %v; want %q", tc.name, tenantID, err, tc.want)
+		}
 	}
 }
 
-func TestV2CloudTenantResolverIgnoresStaleOrgMembership(t *testing.T) {
-	// The user left the Auth0 organization: the cloud membership row that
-	// remains must not keep winning tenant resolution.
-	store := &stubAuthStore{memberships: []controlplane.Membership{
-		{TenantID: "org_gone", UserID: "auth0|user-1", RoleKey: "member", ProviderKey: "cloud", Status: "active"},
-	}}
-	resolver := v2CloudTenantResolver(store, &fakeOrgLister{orgs: []string{}})
-	tenantID, err := resolver(context.Background(), &oidcclient.Claims{Subject: "auth0|user-1"}, "primary", "")
-	if err != nil || tenantID != "usr:auth0|user-1" {
-		t.Fatalf("resolver = %q, %v; want owner tenant after leaving the org", tenantID, err)
+func TestV2CloudTenantResolverRefusesSharedFallbackTenantClaim(t *testing.T) {
+	// No organization claim may land a hosted person in the shared "default"
+	// tenant or in the configured default tenant (platform-5oo7ft).
+	resolver := v2CloudTenantResolver("tenant-shared")
+	for _, claimed := range []string{"default", "DEFAULT", "tenant-shared"} {
+		claims := &oidcclient.Claims{Subject: "auth0|user-1", Raw: map[string]any{"https://kombify.io/tenant_id": claimed}}
+		if tenantID, err := resolver(context.Background(), claims, "primary", ""); err == nil || tenantID != "" {
+			t.Fatalf("claim %q: resolver = %q, %v; want refusal", claimed, tenantID, err)
+		}
 	}
 }
 
-func TestV2CloudTenantResolverFallsBackToManagementAPI(t *testing.T) {
-	lister := &fakeOrgLister{orgs: []string{"org_bravo", "org_alpha"}}
-	resolver := v2CloudTenantResolver(&stubAuthStore{}, lister)
-	tenantID, err := resolver(context.Background(), &oidcclient.Claims{Subject: "auth0|user-1"}, "primary", "")
-	if err != nil || tenantID != "org_alpha" {
-		t.Fatalf("resolver = %q, %v; want deterministic org_alpha", tenantID, err)
+func TestV2CloudUserUpsertRefusesSharedFallbackTenantForHostedIdentities(t *testing.T) {
+	t.Setenv("HOMELAB_TEST_SUBJECTS", `["auth0|tester"]`)
+	for _, tenantID := range []string{"default", "tenant-shared"} {
+		store := &stubAuthStore{}
+		claims := &oidcclient.Claims{Subject: "auth0|user-1", Email: "user-1@kombify.io"}
+		err := v2CloudUserUpsert(store, true, "tenant-shared", nil)(context.Background(), claims, tenantID, "primary")
+		if !errors.Is(err, errSharedTenantRefused) || len(store.tenants) != 0 || len(store.memberships) != 0 {
+			t.Fatalf("tenant %q: error = %v, tenants = %#v, memberships = %#v; want refusal without writes", tenantID, err, store.tenants, store.memberships)
+		}
+		fixture := &oidcclient.Claims{Subject: "auth0|tester", Email: "tester@kombify.io"}
+		if err := v2CloudUserUpsert(store, true, "tenant-shared", nil)(context.Background(), fixture, tenantID, "primary"); err != nil {
+			t.Fatalf("tenant %q: fixture upsert = %v, want allowed", tenantID, err)
+		}
 	}
-}
-
-func TestV2CloudTenantResolverKeepsExistingMembershipTenant(t *testing.T) {
-	// Provisioned users without an org (e2e/test accounts on the shared
-	// default tenant) keep their tenant; only membership-less users fall
-	// through to the owner tenant.
-	store := &stubAuthStore{memberships: []controlplane.Membership{
-		{TenantID: "default", UserID: "auth0|user-1", RoleKey: "member", Status: "active"},
-	}}
-	resolver := v2CloudTenantResolver(store, &fakeOrgLister{orgs: []string{"org_unused"}})
-	tenantID, err := resolver(context.Background(), &oidcclient.Claims{Subject: "auth0|user-1"}, "primary", "")
-	if err != nil || tenantID != "default" {
-		t.Fatalf("resolver = %q, %v; want existing default membership kept", tenantID, err)
+	// Self-hosted keeps its single installation tenant.
+	store := &stubAuthStore{}
+	claims := &oidcclient.Claims{Subject: "auth0|user-1", Email: "user-1@kombify.io"}
+	if err := v2CloudUserUpsert(store, false, "default", nil)(context.Background(), claims, "default", "primary"); err != nil {
+		t.Fatalf("self-hosted upsert = %v, want allowed", err)
 	}
 }
 
 func TestV2CloudTenantResolverFallsBackToOwnerTenant(t *testing.T) {
-	// No org claim, no membership, Management API down: the login still
-	// succeeds and resolves the deterministic owner tenant — the same tenant
-	// the data-plane fallback yields, so both surfaces agree.
-	lister := &fakeOrgLister{err: errors.New("mgmt down")}
-	resolver := v2CloudTenantResolver(&stubAuthStore{}, lister)
+	// No organization claim: the session lands in usr:<subject>, the tenant
+	// the Gateway signs for the same token, never a requested tenant.
+	resolver := v2CloudTenantResolver("")
 	tenantID, err := resolver(context.Background(), &oidcclient.Claims{Subject: "auth0|user-1"}, "primary", "ignored-request-tenant")
 	if err != nil || tenantID != "usr:auth0|user-1" {
 		t.Fatalf("resolver = %q, %v; want owner tenant usr:auth0|user-1", tenantID, err)
@@ -142,7 +144,7 @@ func TestV2CloudTenantResolverFallsBackToOwnerTenant(t *testing.T) {
 }
 
 func TestV2CloudTenantResolverRejectsIdentityWithoutSubject(t *testing.T) {
-	resolver := v2CloudTenantResolver(&stubAuthStore{}, nil)
+	resolver := v2CloudTenantResolver("")
 	for _, claims := range []*oidcclient.Claims{nil, {}} {
 		if tenantID, err := resolver(t.Context(), claims, "primary", ""); err == nil || tenantID != "" {
 			t.Fatalf("resolver = %q, %v; want fail-closed empty tenant", tenantID, err)
@@ -172,7 +174,7 @@ func TestV2CloudUserUpsertPersistsOnlyResolvedOrgTenant(t *testing.T) {
 		Subject: "auth0|user-1",
 		Email:   "user-1@kombify.io",
 	}
-	if err := v2CloudUserUpsert(store, true, nil)(context.Background(), claims, "org_acme", "primary"); err != nil {
+	if err := v2CloudUserUpsert(store, true, "", nil)(context.Background(), claims, "org_acme", "primary"); err != nil {
 		t.Fatalf("v2CloudUserUpsert() error = %v", err)
 	}
 	sawResolvedTenant := false
@@ -282,24 +284,80 @@ func TestV2SessionIdentityMiddlewareResolvesOwnerTenantForOrglessSaaSEdgeIdentit
 	}
 }
 
-func TestV2SessionIdentityMiddlewareKeepsMembershipTenantForOrglessEdgeIdentity(t *testing.T) {
-	// A provisioned user (existing default membership) keeps that tenant;
-	// the owner fallback only applies when no membership resolves.
+func TestV2SessionIdentityMiddlewareNeverBindsSharedTenantInSaaS(t *testing.T) {
+	// A hosted identity with a leftover membership in a shared fallback tenant
+	// ("default" or the configured default) never probes or binds it
+	// (platform-5oo7ft): an org-less edge identity lands in its owner tenant.
+	for _, shared := range []string{"default", "tenant-shared"} {
+		store := &stubAuthStore{membership: &controlplane.Membership{
+			TenantID: shared, UserID: "auth0|user-1", RoleKey: "member", Status: "active",
+		}}
+		req := httptest.NewRequest(http.MethodGet, "/api/v1/stacks", nil)
+		edgeIdentity := &identity.Identity{UserID: "auth0|user-1", Email: "user-1@kombify.io"}
+		req = req.WithContext(identity.NewContext(req.Context(), edgeIdentity))
+		event := &httpx.Event{Request: req, Response: httptest.NewRecorder()}
+
+		boot := &v2Boot{session: mustSessionManager(t), authStore: store, defaultTenant: "tenant-shared", cookieName: "homelab_session", saasMode: true}
+		if err := v2SessionIdentityMiddleware(boot)(event); err != nil {
+			t.Fatalf("%s: v2SessionIdentityMiddleware() error = %v", shared, err)
+		}
+		id := identity.FromContext(event.Request.Context())
+		if id == nil || id.OrgID != "usr:auth0|user-1" {
+			t.Fatalf("%s: identity = %+v, want owner tenant usr:auth0|user-1", shared, id)
+		}
+		for _, m := range store.memberships {
+			if m.TenantID == shared {
+				t.Fatalf("%s: projected a membership into the shared tenant: %#v", shared, m)
+			}
+		}
+	}
+}
+
+func TestV2SessionIdentityMiddlewareRefusesSharedTenantSessionInSaaS(t *testing.T) {
+	// A session or an edge identity bound to a shared fallback tenant is not
+	// rebound: the session ends and the person signs in again.
+	sessionreauth.Configure("homelab_session", false)
+	mgr := mustSessionManager(t)
+	for _, shared := range []string{"default", "tenant-shared"} {
+		store := &stubAuthStore{membership: &controlplane.Membership{
+			TenantID: shared, UserID: "auth0|user-1", RoleKey: "member", Status: "active",
+		}}
+		boot := &v2Boot{session: mgr, authStore: store, defaultTenant: "tenant-shared", cookieName: "homelab_session", saasMode: true}
+		event, recorder := sessionReprojectionTestEvent(t, mgr, authsession.Claims{Subject: "auth0|user-1", TenantID: shared})
+		err := v2SessionIdentityMiddleware(boot)(event)
+		var apiErr *httpx.APIError
+		if !errors.As(err, &apiErr) || apiErr.Status != http.StatusUnauthorized {
+			t.Fatalf("%s session: error = %v, want 401 renewal", shared, err)
+		}
+		if cookie := clearedSessionCookie(t, recorder); cookie == nil || cookie.Value != "" {
+			t.Fatalf("%s session: cookie = %+v, want cleared", shared, cookie)
+		}
+
+		req := httptest.NewRequest(http.MethodGet, "/api/v1/stacks", nil)
+		req = req.WithContext(identity.NewContext(req.Context(), &identity.Identity{UserID: "auth0|user-1", OrgID: shared}))
+		edge := &httpx.Event{Request: req, Response: httptest.NewRecorder()}
+		if err := v2SessionIdentityMiddleware(boot)(edge); !errors.As(err, &apiErr) || apiErr.Status != http.StatusUnauthorized {
+			t.Fatalf("%s edge: error = %v, want 401 renewal", shared, err)
+		}
+		if len(store.memberships) != 0 || len(store.tenants) != 0 {
+			t.Fatalf("%s: refusal wrote tenants %#v memberships %#v", shared, store.tenants, store.memberships)
+		}
+	}
+}
+
+func TestV2SessionIdentityMiddlewareKeepsDefaultTenantSelfHosted(t *testing.T) {
 	store := &stubAuthStore{membership: &controlplane.Membership{
 		TenantID: "default", UserID: "auth0|user-1", RoleKey: "member", Status: "active",
 	}}
 	req := httptest.NewRequest(http.MethodGet, "/api/v1/stacks", nil)
-	edgeIdentity := &identity.Identity{UserID: "auth0|user-1", Email: "user-1@kombify.io"}
-	req = req.WithContext(identity.NewContext(req.Context(), edgeIdentity))
+	req = req.WithContext(identity.NewContext(req.Context(), &identity.Identity{UserID: "auth0|user-1", Email: "user-1@kombify.io"}))
 	event := &httpx.Event{Request: req, Response: httptest.NewRecorder()}
-
-	boot := &v2Boot{session: mustSessionManager(t), authStore: store, defaultTenant: "default", cookieName: "homelab_session", saasMode: true}
+	boot := &v2Boot{session: mustSessionManager(t), authStore: store, defaultTenant: "default", cookieName: "homelab_session", saasMode: false}
 	if err := v2SessionIdentityMiddleware(boot)(event); err != nil {
 		t.Fatalf("v2SessionIdentityMiddleware() error = %v", err)
 	}
-	id := identity.FromContext(event.Request.Context())
-	if id == nil || id.OrgID != "default" {
-		t.Fatalf("identity = %+v, want membership tenant default", id)
+	if id := identity.FromContext(event.Request.Context()); id == nil || id.OrgID != "default" {
+		t.Fatalf("identity = %+v, want installation tenant default", id)
 	}
 }
 

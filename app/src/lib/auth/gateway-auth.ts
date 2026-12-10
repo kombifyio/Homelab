@@ -20,6 +20,11 @@ import {
   isStepUpRequiredFailure,
   MFA_STEP_UP_ACR_VALUES,
 } from "#lib/auth/session-recovery.js";
+import {
+  hasShellBridge,
+  readShellGatewayStatus,
+  readShellGatewayToken,
+} from "#lib/client/gateway-token-bridge.js";
 
 const DOMAIN =
   (import.meta.env.VITE_AUTH0_DOMAIN as string | undefined)?.trim() ?? "";
@@ -39,6 +44,17 @@ let tokenInFlight: Promise<string> | null = null;
 // no silent call goes to Auth0 again until a step-up login completes.
 let stepUpRefusal: unknown = null;
 
+// Inside the Windows client the shell, not Auth0, supplies the token (platform-1fttu5): the client hands
+// every Auth0 navigation to the system browser, where the SPA's login would complete outside this window,
+// so on every start the window sat on "continue in your browser". "unknown" until the first ask in a
+// WebView2 host; "shell" once this client's shell answered; "none" where no shell answered (another host,
+// a browser).
+let shellMode: "unknown" | "shell" | "none" = "unknown";
+let shellToken: { accessToken: string; expiresAt: number } | null = null;
+let shellModeInFlight: Promise<boolean> | null = null;
+// A shell token is reused until a minute before it expires.
+const SHELL_TOKEN_MARGIN_MS = 60_000;
+
 /** Test seam: inject a fake Auth0Client. Pass null to reset. */
 export function __setAuth0ClientForTest(c: Auth0Client | null): void {
   testClient = c;
@@ -48,6 +64,9 @@ export function __setAuth0ClientForTest(c: Auth0Client | null): void {
   loginRedirectStarted = false;
   tokenInFlight = null;
   stepUpRefusal = null;
+  shellMode = "unknown";
+  shellToken = null;
+  shellModeInFlight = null;
 }
 
 /** True when the SPA build carries the Auth0 + audience config for the gateway path. */
@@ -117,6 +136,7 @@ export async function clearGatewayAuth(): Promise<void> {
   loginRedirectStarted = false;
   tokenInFlight = null;
   stepUpRefusal = null;
+  shellToken = null;
   if (!active) return;
   try {
     await active.logout({ openUrl: false });
@@ -181,6 +201,8 @@ export async function startGatewayLogin(options?: {
   if (typeof window === "undefined") return false;
   if (!isGatewayAuthConfigured() && !testClient) return false;
   if (loginRedirectStarted) return true;
+  // The Windows client's shell owns the token: an Auth0 navigation would only leave this window.
+  if (await insideClientShell()) return false;
 
   const c = await getClient();
   if (typeof c.loginWithRedirect !== "function") return false;
@@ -225,6 +247,7 @@ export async function startGatewayStepUp(options: {
   if (typeof window === "undefined") return false;
   if (!isGatewayAuthConfigured() && !testClient) return false;
   if (window.parent !== window) return false;
+  if (await insideClientShell()) return false;
 
   // Always navigate: an earlier login that never left the page must not
   // swallow the step-up.
@@ -270,6 +293,7 @@ export async function renewGatewayTokenInWindow(
 ): Promise<"renewed" | "blocked" | "dismissed" | "unavailable"> {
   if (typeof window === "undefined") return "unavailable";
   if (!isGatewayAuthConfigured() && !testClient) return "unavailable";
+  if (await insideClientShell()) return "unavailable";
   const c = await getClient();
   if (typeof c.loginWithPopup !== "function") return "unavailable";
   try {
@@ -326,6 +350,8 @@ export async function getGatewayToken(options?: {
 }
 
 async function acquireGatewayToken(fresh: boolean): Promise<string> {
+  const fromShell = await shellGatewayToken(fresh);
+  if (fromShell !== null) return fromShell;
   const c = await getClient();
   let token: string | undefined;
   try {
@@ -344,4 +370,76 @@ async function acquireGatewayToken(fresh: boolean): Promise<string> {
     throw new Error("gateway_token_empty");
   }
   return token;
+}
+
+/**
+ * True when this page runs in the Windows client and its shell supplies the token. The first call in a
+ * WebView2 host asks the shell once; every browser answers false at once.
+ */
+async function insideClientShell(): Promise<boolean> {
+  if (testClient || shellMode === "none" || !hasShellBridge()) return false;
+  if (shellMode === "shell") return true;
+  // A status read: it tells whether this client's shell answers, and mints nothing.
+  shellModeInFlight ??= readShellGatewayStatus().then(
+    (status) => {
+      if (shellMode === "unknown")
+        shellMode = status === null ? "none" : "shell";
+      return shellMode === "shell";
+    },
+    () => shellMode === "shell",
+  );
+  return shellModeInFlight;
+}
+
+/** Resolves once the page is visible: a hidden page (a minimized window) asks for no new token. */
+function whenVisible(): Promise<void> {
+  if (
+    typeof document === "undefined" ||
+    document.visibilityState !== "hidden"
+  ) {
+    return Promise.resolve();
+  }
+  return new Promise((resolve) => {
+    const shown = () => {
+      if (document.visibilityState === "hidden") return;
+      document.removeEventListener("visibilitychange", shown);
+      resolve();
+    };
+    document.addEventListener("visibilitychange", shown);
+  });
+}
+
+/**
+ * The shell's token, or null where no shell of the Windows client answered (the SPA's Auth0 path then
+ * runs as in a browser). Throws, fail-closed, when the shell answered but has no token to give (no
+ * device sign-in of this account on this device, a refusal, a fault): the caller's renewal path takes
+ * over, and no Auth0 navigation starts from inside the client.
+ */
+async function shellGatewayToken(fresh: boolean): Promise<string | null> {
+  if (testClient || shellMode === "none" || !hasShellBridge()) return null;
+  if (
+    !fresh &&
+    shellToken &&
+    shellToken.expiresAt - SHELL_TOKEN_MARGIN_MS > Date.now()
+  ) {
+    return shellToken.accessToken;
+  }
+  // Every new token spends one exchange of the device's shared sign-in budget; a background call of a
+  // hidden page waits until it is shown again instead (it continues with the token then).
+  if (shellMode === "shell") await whenVisible();
+  const answer = await readShellGatewayToken(fresh);
+  if (answer === null) {
+    if (shellMode === "unknown") {
+      shellMode = "none";
+      return null;
+    }
+    throw new Error("gateway_shell_token_unanswered");
+  }
+  shellMode = "shell";
+  if (answer.status !== "ok") {
+    shellToken = null;
+    throw new Error("gateway_shell_token_unavailable");
+  }
+  shellToken = { accessToken: answer.accessToken, expiresAt: answer.expiresAt };
+  return answer.accessToken;
 }

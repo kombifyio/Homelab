@@ -236,7 +236,9 @@ func (h *deviceSignIn) serve(w http.ResponseWriter, r *http.Request) {
 	sessionClaims := authsession.Claims{
 		Subject:  claims.Subject,
 		TenantID: tenantID,
-		OrgID:    deviceFirstClaim(claims.Raw, "org_id", "org", "project_id"),
+		// v2SessionTenantID prefers OrgID: it carries the resolved tenant, never
+		// a raw claim the resolver did not choose (platform-5oo7ft).
+		OrgID:    tenantID,
 		Email:    claims.Email,
 		Provider: h.provider.ID(),
 		Role:     deviceFirstClaim(claims.Raw, "role", "local_role"),
@@ -369,6 +371,10 @@ func (h *deviceSignIn) forward(ctx context.Context, w http.ResponseWriter, devic
 type deviceTokens struct {
 	IDToken      string `json:"id_token"`
 	RefreshToken string `json:"refresh_token"`
+	// AccessToken and ExpiresIn are read only by the Gateway API token route
+	// (device_gateway_token.go); the sign-in drops them with the exchange.
+	AccessToken string `json:"access_token"`
+	ExpiresIn   int    `json:"expires_in"`
 }
 
 type deviceExchangeRefusal struct {

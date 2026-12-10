@@ -61,13 +61,6 @@ export const SHORTCUTS: ShortcutDef[] = [
     category: "navigation",
   },
   {
-    keys: ["g", "w"],
-    get description() {
-      return tr("ui.shortcuts.goToWallet");
-    },
-    category: "navigation",
-  },
-  {
     keys: ["g", "t"],
     get description() {
       return tr("ui.shortcuts.goToSettings");

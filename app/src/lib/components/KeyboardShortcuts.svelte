@@ -33,7 +33,6 @@
     h: "/dashboard", // Home opens the owner's singular Homelab dashboard.
     s: "/services",
     m: "/monitoring",
-    w: "/wallet",
     t: "/settings",
   };
 

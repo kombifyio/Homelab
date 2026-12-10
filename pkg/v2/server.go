@@ -44,6 +44,11 @@ type AuthHandlers struct {
 	// (desktop-device-sign-in.v2.md §6.2): the client's DPoP proof in, the
 	// product session out.
 	DeviceSignIn http.Handler
+	// DeviceGatewayToken is the Gateway API token of the desktop client's
+	// signed-in person (platform-1fttu5): the product session and the device's
+	// DPoP proof in, one short-lived kombify API access token out, never a
+	// refresh token or a cookie.
+	DeviceGatewayToken http.Handler
 	// HomeNodePairing mints the pairing token of this device's Windows Home
 	// Node for the signed-in person (platform-cq9chd): the product session and
 	// the device's DPoP proof in, a ten-minute single-use token out.
@@ -117,6 +122,9 @@ func (s *Server) MergeAuthHandlers(h AuthHandlers) {
 	if h.DeviceSignIn != nil {
 		s.auth.DeviceSignIn = h.DeviceSignIn
 	}
+	if h.DeviceGatewayToken != nil {
+		s.auth.DeviceGatewayToken = h.DeviceGatewayToken
+	}
 	if h.HomeNodePairing != nil {
 		s.auth.HomeNodePairing = h.HomeNodePairing
 	}
@@ -180,6 +188,9 @@ func (s *Server) Routes() http.Handler {
 	}
 	if s.auth.DeviceSignIn != nil {
 		mux.Handle("POST /api/v2/auth/device/sign-in", s.auth.DeviceSignIn)
+	}
+	if s.auth.DeviceGatewayToken != nil {
+		mux.Handle("POST /api/v2/auth/device/gateway-token", s.auth.DeviceGatewayToken)
 	}
 	if s.auth.HomeNodePairing != nil {
 		mux.Handle("POST /api/v2/home-node/pairing", s.auth.HomeNodePairing)

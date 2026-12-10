@@ -102,6 +102,7 @@ internal sealed partial class ClientWindow
             await VerifyProductCookiesAsync(cookies);
             token.ThrowIfCancellationRequested();
             SaveDeviceAccount(account);
+            ForgetGatewayToken();
             _webView.CoreWebView2.Navigate(new Uri(ProductOrigin, "/dashboard").ToString());
             if (!deviceSignIn && _deviceSignIn is { } follower)
                 _ = follower.SignedInInteractivelyAsync(account);
@@ -302,6 +303,9 @@ internal sealed partial class ClientWindow
 
     private async Task ClearProductCookiesAsync()
     {
+        // Every session change passes here (sign-out, account change, a new sign-in's import): what the shell
+        // holds for the previous session is dropped and no mint still running for it is delivered.
+        ForgetGatewayToken();
         if (_webView.CoreWebView2 is null) return;
         foreach (var cookie in await _webView.CoreWebView2.CookieManager.GetCookiesAsync(ProductOrigin.ToString()))
             if (cookie.Name is SessionCookie or OriginCookie)

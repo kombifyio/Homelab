@@ -13,6 +13,8 @@
    */
   import { onMount } from "svelte";
   import { tr } from "#lib/i18n.svelte.js";
+  import { cloudVaultHref } from "#lib/cloud-links.js";
+  import { ExternalLink } from "@lucide/svelte";
   import Button from "#lib/components/ui/Button.svelte";
   import { nodeAccessFacts, sameHost } from "../item-types.js";
   import {
@@ -194,8 +196,15 @@
     {:else if loadState === "ready" && offered.length === 0}
       <p class="kw-hint" data-testid="wallet-picker-empty">
         {tr(hidden > 0 ? "kwallet.picker.none_fit" : "kwallet.picker.empty")}
-        <a class="text-primary underline" href="/wallet"
-          >{tr("kwallet.picker.open_wallet")}</a
+        <a
+          class="text-primary underline"
+          href={cloudVaultHref()}
+          target="_blank"
+          rel="noopener noreferrer"
+          >{tr("kwallet.picker.open_wallet")}<ExternalLink
+            class="ml-1 inline size-3.5 align-[-2px]"
+            aria-hidden="true"
+          /></a
         >
       </p>
     {:else if loadState === "ready" && hidden > 0}

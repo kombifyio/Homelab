@@ -57,6 +57,24 @@ source but has no Companion switch in its settings yet.
   port or prompt, and no Auth0 refresh token is kept. Without a record the window opens its
   ordinary signed-out page and the person's own sign-in (system browser) is the one login;
   it never opens a browser by itself.
+- The hosted dashboard's Gateway calls need the person's kombify API access token, which the product
+  session cookie is not. Inside the window the page never starts the Auth0 login that gets it in a browser
+  (every Auth0 navigation would go to the system browser); it asks the shell
+  (`kombify.homelab.gateway-token.read.v1`, bound to the document's revision and token like the device-context
+  read). The shell proves the device key to `POST /api/v2/auth/device/gateway-token` with the window's
+  session, holds the answered access token (at most 900 s, no refresh token) in memory only, reuses it until a
+  minute before it expires and forgets it at every session change (sign-out, account change, new sign-in); a
+  token of an earlier session is never delivered. Without a device sign-in of the window's account it
+  answers "unavailable" (`ClientWindow.GatewayToken.cs`, platform-1fttu5). A status read
+  (`kombify.homelab.gateway-token.status.v1`) tells the page that the shell supplies the token without
+  minting one.
+  Each new token spends one exchange of the device record's shared Gateway budget (12 per hour, 60 per day),
+  so the shell mints only on the page's ask, a hidden page asks for none, a "fresh" ask replaces a held token
+  at most once per token and only after five minutes, a budget refusal waits its `Retry-After` (one to
+  fifteen minutes) and a definite refusal holds until the session changes.
+  Known limit: a Wallet value release that needs a fresh second factor (step-up) stays refused inside the
+  client: that step-up is an interactive Auth0 login, which the window does not start (it would complete in
+  the system browser). Use the web app for such a release until the client has its own step-up.
 - `mode=cloud` opens the Homelab Runtime Cloud web UI in WebView2; the separate
   device-code URL remains available for Cloud tool-token authorization.
 - `mode=server` first loads `/.well-known/kombify-client`, rejects unknown
@@ -253,13 +271,24 @@ Signed updates (DESKTOP-FOUNDATION-STANDARD.md §5.7):
   acknowledge it. A failed WebView process or startup enters signed recovery.
   Portable Connected installations still opt out, and saved opt-out choices remain.
 - Connected feed publication and installed update/rollback acceptance are separate
-  release evidence. Source/module checks do not establish them. On 2026-10-15
-  the public beta feed returned HTTP 404; no Connected release is claimed here.
+  release evidence. Source/module checks do not establish them. Delivery
+  publishes the Connected installer (below) but no signed
+  `kombify-homelab-windows-cloud-beta.json` feed yet, so installed Connected
+  clients do not update themselves until that feed is published.
 
-Private Delivery Authenticode-signs the Standalone client and runtime
-executables, then the MSI and Burn setup. The update-manifest signature still
-verifies update origin and integrity. Local packaging and the public
-self-host export stay unsigned.
+Private Delivery (`.github/workflows/delivery-windows.yml`, group
+`homelab-windows`) Authenticode-signs the Standalone client and runtime
+executables, then the MSI and Burn setup, and publishes them to the private
+`homelab-v<VERSION>` release. In the same run it packages the Connected edition
+of the same version (`-DesktopEdition Cloud`, carrying the same Companion and
+Home Node root filesystem, with the Cloud update verifier built next to the
+runtime pair), signs its client, verifier, MSI and Burn setup the same way and
+publishes them to `kombifyio/Homelab` as the immutable prerelease
+`windows-cloud-v<VERSION>`; the rolling prerelease `windows-cloud-beta` carries
+the current `kombify-Homelab-Cloud-Setup.exe`, the download kombify Cloud
+links. Neither is ever the repository's latest release. The update-manifest
+signature still verifies update origin and integrity. Local packaging and the
+public self-host export stay unsigned.
 
 Uninstall preserves runtime data, connection configuration and scoped
 Credential Manager entries by default:

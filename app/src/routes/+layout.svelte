@@ -623,8 +623,6 @@
           onNavigate={() => {
             if (isMobileViewport) sidebarOpen = false;
           }}
-          apiVersion={productIdentity}
-          onOpenLocalAdmin={undefined}
           phone={isMobileViewport}
         />
       </div>

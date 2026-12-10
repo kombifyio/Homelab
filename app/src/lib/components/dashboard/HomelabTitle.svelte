@@ -19,11 +19,11 @@
     identity: (StackIdentity & { v2?: StackIdentityV2 | null }) | null | undefined;
     fallback: string;
     class?: string;
-    /** Type size of a v2 wordmark in px; its mark is half again as tall. */
+    /** Type size of a v2 wordmark in px (Cloud's home: 26); its mark is half again as tall. */
     size?: number;
   }
 
-  let { identity, fallback, class: className = "", size = 34 }: Props = $props();
+  let { identity, fallback, class: className = "", size = 26 }: Props = $props();
   let saved = $derived(identity?.savedAt && identity.name?.trim() ? identity : null);
   let v2 = $derived(saved?.v2 ?? null);
 </script>
