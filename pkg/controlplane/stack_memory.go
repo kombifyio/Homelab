@@ -124,8 +124,27 @@ func (s *MemoryStore) SoftDeleteStack(_ context.Context, tenantID, stackID strin
 	stack.UpdatedAt = now
 	stack.Status = "stopped"
 	s.stacks[stackID] = stack
+	s.purgeDeletedStackContentLocked(tenantID, stackID)
 	s.releaseDeletedStackBindingsLocked(tenantID, stackID)
 	return nil
+}
+
+func (s *MemoryStore) purgeDeletedStackContentLocked(tenantID, stackID string) {
+	stack := s.stacks[stackID]
+	stack.RuntimeSummary = map[string]any{}
+	stack.Config = cloneMap(stack.Config)
+	delete(stack.Config, "user_config")
+	delete(stack.Config, "user_config_raw")
+	delete(stack.Config, "stack_spec_v2")
+	s.stacks[stackID] = stack
+	for id, job := range s.jobs {
+		if job.TenantID == tenantID && job.StackID == stackID {
+			job.Payload = cloneMap(job.Payload)
+			delete(job.Payload, "spec")
+			delete(job.Payload, "stack_spec_v2")
+			s.jobs[id] = job
+		}
+	}
 }
 
 func (s *MemoryStore) releaseDeletedStackBindingsLocked(tenantID, stackID string) {

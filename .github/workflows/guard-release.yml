@@ -324,6 +324,28 @@ jobs:
           CGO_ENABLED=0 go build -mod=readonly -trimpath -buildvcs=false -o "$bin/guard-release-tool" ./cmd/guard-release-tool
           echo "$bin" >> "$GITHUB_PATH"
 
+      - name: Validate the supported Guard release window
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          # Full native publication history, before reuse, refresh or signing.
+          gh api --paginate --slurp "repos/${GITHUB_REPOSITORY}/releases?per_page=100" > "$RUNNER_TEMP/guard-release-pages.json"
+          jq --slurpfile policy guard-release-policy.json \
+            '{minimumAdmittedVersion:$policy[0].minimumAdmittedVersion,releases:[.[][] | {tag_name,published_at,draft}]}' \
+            "$RUNNER_TEMP/guard-release-pages.json" > "$RUNNER_TEMP/guard-support-policy.json"
+          guard-release-tool validate-window "$RUNNER_TEMP/guard-support-policy.json"
+          printf 'GUARD_RELEASE_SUPPORT_POLICY=%s\n' "$RUNNER_TEMP/guard-support-policy.json" >> "$GITHUB_ENV"
+
+          stackkits_repo="$(sed -n 's/^ARG STACKKIT_RELEASE_REPO="\(.*\)"$/\1/p' Dockerfile | head -n 1)"
+          test -n "$stackkits_repo"
+          gh api --paginate --slurp "repos/${stackkits_repo}/releases?per_page=100" > "$RUNNER_TEMP/stackkits-release-pages.json"
+          jq '[.[][] | {tag_name,published_at,draft}]' "$RUNNER_TEMP/stackkits-release-pages.json" > "$RUNNER_TEMP/stackkits-release-history.json"
+          # Validate the host-maintenance support boundary independently of
+          # safety capabilities; older in-window CLIs remain observation-only.
+          guard-release-tool validate-host-window "$RUNNER_TEMP/stackkits-release-history.json"
+
       # A version's published binaries are signed once. Published binaries are reused
       # byte for byte, and a release whose binaries cannot all be fetched is an
       # error: nothing is ever rebuilt into a published version. A candidate

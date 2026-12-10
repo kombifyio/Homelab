@@ -1,14 +1,11 @@
 <script lang="ts">
   /**
-   * The person's two-axis profile in the first-visit setup: how much guidance
-   * Homelab shows (tech affinity) and how much a new homelab sets up for them
-   * (setup autonomy). Neither limits what can be done; an existing homelab
-   * keeps the setup depth it was created with. "Later" stores nothing.
+   * The guidance half of the person's profile in the first-visit setup: how
+   * much guidance Homelab shows (tech affinity). It changes nothing on a
+   * server, so onboarding owns it; setup depth (setup autonomy) decides what
+   * runs and is asked by the creation wizard. "Later" stores nothing.
    */
-  import type {
-    SelfDisclosureSetupAutonomy,
-    SelfDisclosureTechAffinity,
-  } from "#lib/api/operatorProfile.js";
+  import type { SelfDisclosureTechAffinity } from "#lib/api/operatorProfile.js";
   import { tr } from "#lib/i18n.svelte.js";
   import SelfDisclosureAxes from "./SelfDisclosureAxes.svelte";
   import "../wizard/substep-rail.css";
@@ -17,18 +14,10 @@
     /** The place of this page in the setup, for the sub-step markers. */
     position: number;
     techAffinity: SelfDisclosureTechAffinity | null;
-    setupAutonomy: SelfDisclosureSetupAutonomy | null;
     onTechAffinityChange: (value: SelfDisclosureTechAffinity) => void;
-    onSetupAutonomyChange: (value: SelfDisclosureSetupAutonomy) => void;
   }
 
-  let {
-    position,
-    techAffinity,
-    setupAutonomy,
-    onTechAffinityChange,
-    onSetupAutonomyChange,
-  }: Props = $props();
+  let { position, techAffinity, onTechAffinityChange }: Props = $props();
 </script>
 
 <div
@@ -46,9 +35,7 @@
     <SelfDisclosureAxes
       name="setup-profile"
       {techAffinity}
-      {setupAutonomy}
       {onTechAffinityChange}
-      {onSetupAutonomyChange}
     />
     <p class="note">{tr("setup.experience.note")}</p>
   </div>

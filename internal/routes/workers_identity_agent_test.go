@@ -22,6 +22,7 @@ import (
 // confirmed, and from then on every request it signs is accepted while the same
 // bearer credential without the key is not.
 func TestGuardAgentEnrollmentSurvivesLostResponseAndSignsRequests(t *testing.T) {
+	t.Setenv("HOMELAB_WORKER_AGENT_TOKEN_SECRET", "test-worker-secret")
 	store := controlplane.NewMemoryStore()
 	raw, hash, err := pairingtoken.Generate("tenant-1")
 	if err != nil {
@@ -130,6 +131,7 @@ func TestGuardAgentEnrollmentSurvivesLostResponseAndSignsRequests(t *testing.T) 
 // binding was confirmed resumes at confirmation: it neither redeems the
 // capability again nor loses the credential it already holds.
 func TestGuardAgentResumesAtConfirmationWithoutRedeemingAgain(t *testing.T) {
+	t.Setenv("HOMELAB_WORKER_AGENT_TOKEN_SECRET", "test-worker-secret")
 	store := controlplane.NewMemoryStore()
 	raw, hash, err := pairingtoken.Generate("tenant-1")
 	if err != nil {
@@ -200,6 +202,7 @@ func TestGuardAgentResumesAtConfirmationWithoutRedeemingAgain(t *testing.T) {
 // accepts the new key proved by both keys, and the Guard keeps authenticating
 // with the new key after it switched.
 func TestGuardAgentKeyRotationKeepsTheWorkerAuthenticated(t *testing.T) {
+	t.Setenv("HOMELAB_WORKER_AGENT_TOKEN_SECRET", "test-worker-secret")
 	store := controlplane.NewMemoryStore()
 	raw, hash, err := pairingtoken.Generate("tenant-1")
 	if err != nil {

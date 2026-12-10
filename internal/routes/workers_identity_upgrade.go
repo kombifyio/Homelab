@@ -13,6 +13,7 @@ import (
 	ksapi "github.com/kombifyio/homelab/pkg/api"
 	"github.com/kombifyio/homelab/pkg/controlplane"
 	"github.com/kombifyio/homelab/pkg/guardidentity"
+	"github.com/kombifyio/homelab/pkg/guardrelease"
 	"github.com/kombifyio/homelab/pkg/httpx"
 )
 
@@ -29,8 +30,11 @@ type identityUpgradeCandidate struct {
 
 // identityUpgradeView is what the owner sees of one server's identity upgrade.
 type identityUpgradeView struct {
-	WorkerID        string `json:"worker_id"`
-	IdentityBinding string `json:"identity_binding"`
+	WorkerID          string `json:"worker_id"`
+	ObserveOnly       bool   `json:"observe_only"`
+	SupportedReleases int    `json:"supported_releases"`
+	SupportedAgeDays  int    `json:"supported_age_days"`
+	IdentityBinding   string `json:"identity_binding"`
 	// Code is guard_identity_upgrade_required while the server authenticates
 	// with its bearer credential alone; it is empty once a key is bound.
 	Code       string                    `json:"code,omitempty"`
@@ -45,6 +49,7 @@ type identityUpgradeView struct {
 func identityUpgradeViewOf(workerID string, identity *controlplane.WorkerIdentity) identityUpgradeView {
 	view := identityUpgradeView{
 		WorkerID: workerID, IdentityBinding: controlplane.IdentityBindingLegacyBearer, Code: guardidentity.CodeIdentityUpgradeRequired,
+		ObserveOnly: true, SupportedReleases: guardrelease.SupportedReleaseCount, SupportedAgeDays: int(guardrelease.SupportedReleaseAge / (24 * time.Hour)),
 	}
 	if identity == nil {
 		return view
@@ -56,7 +61,7 @@ func identityUpgradeViewOf(workerID string, identity *controlplane.WorkerIdentit
 			ExpiresAt: identity.IssuedAt.UTC().Add(controlplane.WorkerIdentityUpgradeWindow),
 		}
 	case controlplane.WorkerIdentityBound, controlplane.WorkerIdentityIssuedUnconfirmed:
-		view.IdentityBinding, view.Code = controlplane.IdentityBindingHostKey, ""
+		view.IdentityBinding, view.Code, view.ObserveOnly = controlplane.IdentityBindingHostKey, "", false
 		view.ApprovedBy, view.ApprovedAt = identity.ApprovedBy, identity.ApprovedAt
 	}
 	return view

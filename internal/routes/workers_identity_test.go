@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/kombifyio/homelab/internal/runtimeproduct/vmlease"
+	"github.com/kombifyio/homelab/pkg/api/agentpb"
 	"github.com/kombifyio/homelab/pkg/controlplane"
 	"github.com/kombifyio/homelab/pkg/guardbinding"
 	"github.com/kombifyio/homelab/pkg/guardidentity"
@@ -337,6 +338,15 @@ func TestLegacyBearerWorkerKeyIsBoundOnlyWhenTheOwnerOrTheirAgentApprovesIt(t *t
 	// Until it binds a key the worker keeps working and is flagged legacy.
 	if reply := g.heartbeat(id, map[string]string{"Authorization": "Bearer " + bearer}); reply.Code != http.StatusOK {
 		t.Fatalf("legacy heartbeat = %d %+v", reply.Code, reply.Err)
+	}
+
+	// A legacy control implementation cannot filter observation from mutation.
+	// The installed Guard stays connected without reaching its unsafe poll.
+	legacyControl := &unfilteredIdentityTestControl{}
+	g.handler.typedControl = legacyControl
+	reply := g.call(g.handler.nextTypedCommand, http.MethodPost, "/api/v1/workers/"+id+"/commands/next", `{}`, map[string]string{"Authorization": "Bearer " + bearer})
+	if reply.Code != http.StatusNoContent || legacyControl.polled {
+		t.Fatalf("legacy observe-only poll = %d, unsafe poll=%v", reply.Code, legacyControl.polled)
 	}
 	worker, err := g.store.GetWorker(t.Context(), "tenant-1", id)
 	if err != nil || worker.Capabilities["identity_binding"] != controlplane.IdentityBindingLegacyBearer {
@@ -843,3 +853,11 @@ func TestKeyBoundInventoryUnchangedTouch(t *testing.T) {
 		t.Fatalf("wrong-path proof touch = %d, want 401", badProofReply.Code)
 	}
 }
+
+type unfilteredIdentityTestControl struct{ polled bool }
+
+func (c *unfilteredIdentityTestControl) Poll(context.Context, string, []string) (*agentpb.StackKitCommand, bool, error) {
+	c.polled = true
+	return &agentpb.StackKitCommand{CommandId: "must-not-dispatch"}, true, nil
+}
+func (*unfilteredIdentityTestControl) SubmitResult(string, *agentpb.StackKitResult) error { return nil }

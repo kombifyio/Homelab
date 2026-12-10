@@ -27,7 +27,6 @@ import {
   buildJoinRunRequest,
 } from "#lib/wizard/wizardRunRequest.js";
 import { parseWizardConflictRecovery } from "#lib/wizard/wizard-conflict-recovery.js";
-import { clearSetupAccess } from "#lib/onboarding/setup-access.js";
 import { parseApiError } from "#lib/api/errors.js";
 import type { StackConfig } from "#lib/wizard/types.js";
 import type { CreationProcess } from "./core/index";
@@ -136,9 +135,6 @@ export async function submitCreationRun(
   const key = attemptKey(process, request, target);
   const run = await createWizardRun(request, key);
   forgetCreationAttempt(process, target, key);
-  // An accepted founding run ends the setup's kept access answer, whichever
-  // flow sent it, so no later run takes it over.
-  if (process.run === "found") void clearSetupAccess();
   emitCreationEvent({ event: "submitted", runId: run.run_id });
   return { run, request };
 }

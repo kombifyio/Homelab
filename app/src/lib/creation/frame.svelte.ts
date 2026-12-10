@@ -102,9 +102,6 @@ import {
   withFoundingAnswers,
 } from "./core/index";
 import type { HomelabServerSelection } from "./homelab-servers";
-import {
-  type SetupAccessAnswer,
-} from "#lib/onboarding/setup-access.js";
 
 /**
  * A base domain the founding run can use: a lowercase host name with a dot
@@ -143,11 +140,6 @@ export interface CreationFrameOptions {
   nodeAlternative?: Snippet;
   /** The person's existing servers, offered on the Server step. */
   homelab?: HomelabServerSelection;
-  /**
-   * The access answer of the first-run setup. The first founding run
-   * (process `stack`) uses it and does not ask the Access step.
-   */
-  setupAccess?: SetupAccessAnswer | null;
 }
 
 function cloneConfig(value?: StackConfig): StackConfig | null {
@@ -275,7 +267,6 @@ export class CreationFrame {
     this.#followDetectedExistingApps();
     this.#followLayout();
     this.#followOwner();
-    this.#followSetupAccess();
     this.#applyLaneDefaults();
     this.#followEverythingGoal();
     this.#followCreationPause();
@@ -322,7 +313,6 @@ export class CreationFrame {
    */
   readonly #process = $derived.by(() =>
     withFoundingAnswers(this.options.process, {
-      setupAccess: Boolean(this.setupAccess),
       profileOwner:
         this.config.owner.bootstrapMode === "auto" &&
         this.owner.signedInProfileReady,
@@ -332,13 +322,6 @@ export class CreationFrame {
     return this.#process;
   }
 
-  /** A choice made at Create replaces the setup's answer for this run. */
-  #setupAccessOverride = $state<SetupAccessAnswer | null>(null);
-  /** The setup's access answer this founding run uses; null when it asks. */
-  get setupAccess(): SetupAccessAnswer | null {
-    if (this.options.process.key !== "stack") return null;
-    return this.#setupAccessOverride ?? this.options.setupAccess ?? null;
-  }
   get current(): CreationStepKey {
     return this.nav.current;
   }
@@ -1307,24 +1290,6 @@ export class CreationFrame {
   }
 
   /**
-   * The setup's access answer goes into the answers once they are known (a
-   * kept draft read, a handed-over config adopted), and again whenever they
-   * are replaced; what the person chooses at Create replaces the answer.
-   */
-  #followSetupAccess() {
-    $effect(() => {
-      const answer = this.setupAccess;
-      const config = this.config;
-      if (!answer || this.draftLoading) return;
-      untrack(() => {
-        config.network.accessMode = answer.mode;
-        config.network.accessModeSelected = true;
-        config.network.domainBase = answer.domainBase;
-      });
-    });
-  }
-
-  /**
    * The backend refuses a founding run without a domain unless a Cloud Kit on
    * a kombify VPS gets its managed address or a Basement Kit stays at home
    * (pkg/specv2 `projectFoundDomain` and `ApplySeedDeploymentDomain`, "choose
@@ -1354,7 +1319,6 @@ export class CreationFrame {
     if (!usable) return;
     this.userEdited = true;
     this.config.network.domainBase = usable;
-    this.#keepSetupAccess();
   };
 
   /** Answers the address question at Create with access only at home. */
@@ -1362,22 +1326,7 @@ export class CreationFrame {
     this.userEdited = true;
     this.setAccessMode("home");
     this.config.network.domainBase = "";
-    this.#keepSetupAccess();
   };
-
-  /**
-   * A changed answer of the setup holds for a retry on this page. It is not
-   * written back: the run that uses it ends the kept answer, and a write
-   * racing that end could bring it back for a later run.
-   */
-  #keepSetupAccess() {
-    if (!this.setupAccess) return;
-    const answer: SetupAccessAnswer = {
-      mode: this.config.network.accessMode,
-      domainBase: this.config.network.domainBase ?? "",
-    };
-    this.#setupAccessOverride = answer;
-  }
 
   #applyLaneDefaults() {
     $effect(() => {

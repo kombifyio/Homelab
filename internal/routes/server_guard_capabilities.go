@@ -12,6 +12,7 @@ import (
 	"github.com/kombifyio/homelab/pkg/guardbinding"
 	"github.com/kombifyio/homelab/pkg/guardcompat"
 	"github.com/kombifyio/homelab/pkg/guardidentity"
+	"github.com/kombifyio/homelab/pkg/guardrelease"
 	"github.com/kombifyio/homelab/pkg/runtimeconvergence"
 )
 
@@ -106,8 +107,11 @@ type serverGuardOperations struct {
 // serverIdentityUpgrade is the structured upgrade guidance of a legacy server.
 // Code is the stable identifier the client localizes.
 type serverIdentityUpgrade struct {
-	Required bool   `json:"required"`
-	Code     string `json:"code"`
+	Required          bool   `json:"required"`
+	Code              string `json:"code"`
+	ObserveOnly       bool   `json:"observe_only"`
+	SupportedReleases int    `json:"supported_releases"`
+	SupportedAgeDays  int    `json:"supported_age_days"`
 }
 
 // serverGuardPosture is how a Guard is isolated and how its latest update went.
@@ -173,7 +177,7 @@ func serverCapabilitiesFromWorker(worker controlplane.Worker) *serverRuntimeCapa
 		out.IdentityBinding = serverIdentityKeyBound
 	case controlplane.IdentityBindingLegacyBearer:
 		out.IdentityBinding = serverIdentityLegacyBearer
-		out.IdentityUpgrade = &serverIdentityUpgrade{Required: true, Code: guardidentity.CodeIdentityUpgradeRequired}
+		out.IdentityUpgrade = &serverIdentityUpgrade{Required: true, Code: guardidentity.CodeIdentityUpgradeRequired, ObserveOnly: true, SupportedReleases: guardrelease.SupportedReleaseCount, SupportedAgeDays: int(guardrelease.SupportedReleaseAge / (24 * time.Hour))}
 	}
 	if state, err := controlplane.WorkerCredentialStateFromWorker(worker); err == nil {
 		out.CredentialGeneration = state.Generation

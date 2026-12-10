@@ -179,9 +179,23 @@ func (h workerRouteHandlers) nextTypedCommand(e *httpx.Event) error {
 			}
 		}
 	} else if authCtx.IdentityBinding != controlplane.IdentityBindingHostKey {
-		// A control without the observe-only poll cannot tell observation from
-		// mutation, so a bearer-only worker gets nothing from it.
-		denyGuard(e, guardidentity.CodeIdentityUpgradeRequired, "")
+		// No mutating work can be offered without an observation filter.
+		// Keep supported installed Guards connected with migration guidance.
+		e.Response.Header().Set("X-Kombify-Migration", guardidentity.CodeIdentityUpgradeRequired)
+		if refreshID != "" {
+			return httpx.Success(e, http.StatusOK, map[string]any{"inventory_refresh": refreshID})
+		}
+		// Installed pollers understand 204, whereas a new 200 body without a
+		// command would be an empty-command error in those same clients.
+		if remaining := guardCommandPollTimeout - time.Since(started); remaining > 0 {
+			timer := time.NewTimer(remaining)
+			defer timer.Stop()
+			select {
+			case <-e.Request.Context().Done():
+			case <-timer.C:
+			}
+		}
+		e.Response.WriteHeader(http.StatusNoContent)
 		return nil
 	} else if scoped, ok := h.typedControl.(tenantWorkerTypedControl); ok {
 		command, found, err = scoped.PollForTenant(pollCtx, authCtx.TenantID, authCtx.RuntimeAgentID, request.Capabilities)

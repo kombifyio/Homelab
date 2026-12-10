@@ -172,6 +172,13 @@ func (h *nativeLogin) start(w http.ResponseWriter, r *http.Request) {
 	_ = json.NewEncoder(w).Encode(map[string]string{"login_url": loginURL})
 }
 
+// The handoff persists the signed device authority alongside identity in the
+// existing JSON payload; otherwise redeeming it would strip revocation binding.
+type nativeSessionClaims struct {
+	authsession.Claims
+	DeviceID string `json:"device_id,omitempty"`
+}
+
 func (h *nativeLogin) handoff(w http.ResponseWriter, r *http.Request) {
 	if !h.admit(w, r) {
 		return
@@ -195,7 +202,7 @@ func (h *nativeLogin) handoff(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "unavailable", http.StatusServiceUnavailable)
 		return
 	}
-	claimsJSON, err := json.Marshal(transfer.Claims)
+	claimsJSON, err := json.Marshal(nativeSessionClaims{Claims: transfer.Claims, DeviceID: transfer.DeviceID})
 	if err != nil {
 		http.Error(w, "unavailable", http.StatusServiceUnavailable)
 		return
@@ -277,12 +284,13 @@ func (h *nativeLogin) redeem(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "unavailable", http.StatusServiceUnavailable)
 		return
 	}
-	var claims authsession.Claims
-	if json.Unmarshal(claimsJSON, &claims) != nil || !h.activeMembership(r, claims) {
+	var stored nativeSessionClaims
+	if json.Unmarshal(claimsJSON, &stored) != nil || !h.activeMembership(r, stored.Claims) {
 		http.Error(w, "membership required", http.StatusForbidden)
 		return
 	}
-	transfer := sessionpolicy.Transfer{Claims: claims, SessionExpiry: sessionExpiry, OriginExpiry: originExpiry}
+	claims := stored.Claims
+	transfer := sessionpolicy.Transfer{Claims: claims, DeviceID: stored.DeviceID, SessionExpiry: sessionExpiry, OriginExpiry: originExpiry}
 	if err := h.browser.IssueTransfer(w, transfer); err != nil {
 		http.Error(w, "browser session expired", http.StatusUnauthorized)
 		return

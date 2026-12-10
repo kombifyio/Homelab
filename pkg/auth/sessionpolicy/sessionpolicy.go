@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/kombifyio/homelab/internal/gocommon/authsession"
+	"github.com/golang-jwt/jwt/v5"
 )
 
 const (
@@ -50,13 +51,14 @@ func BrowserSessionConfig(audience string, secret []byte) authsession.Config {
 // Browser renews Homelab browser sessions and keeps their companion cookie
 // in step with the session token.
 type Browser struct {
-	sessions   *authsession.Manager
-	origins    *authsession.Manager
-	sessionCfg authsession.Config
-	originCfg  authsession.Config
-	cookieName string
-	secure     bool
-	now        func() time.Time
+	sessions     *authsession.Manager
+	origins      *authsession.Manager
+	sessionCfg   authsession.Config
+	originCfg    authsession.Config
+	cookieName   string
+	secure       bool
+	deviceStatus *DeviceStatus
+	now          func() time.Time
 }
 
 // NewBrowser binds the renewal policy to the session manager built from cfg
@@ -94,6 +96,7 @@ type Transfer struct {
 	Claims        authsession.Claims
 	SessionExpiry int64
 	OriginExpiry  int64
+	DeviceID      string
 }
 
 func (b *Browser) VerifyTransfer(r *http.Request) (Transfer, error) {
@@ -117,7 +120,7 @@ func (b *Browser) VerifyTransfer(r *http.Request) (Transfer, error) {
 		anchor.Expires <= b.now().Unix() || claims.Expires <= b.now().Unix() {
 		return Transfer{}, errors.New("browser session anchor invalid")
 	}
-	return Transfer{Claims: *claims, SessionExpiry: claims.Expires, OriginExpiry: anchor.Expires}, nil
+	return Transfer{Claims: *claims, SessionExpiry: claims.Expires, OriginExpiry: anchor.Expires, DeviceID: verifiedDeviceID(c.Value)}, nil
 }
 
 // IssueTransfer signs a new cookie pair inside the transferred idle window;
@@ -131,6 +134,10 @@ func (b *Browser) IssueTransfer(w http.ResponseWriter, t Transfer) error {
 		return errors.New("browser session expired")
 	}
 	token, err := issueBefore(b.sessionCfg, t.Claims, min(t.SessionExpiry, t.OriginExpiry))
+	if err != nil {
+		return err
+	}
+	token, err = b.bindDevice(token, t.DeviceID)
 	if err != nil {
 		return err
 	}
@@ -215,7 +222,7 @@ func (b *Browser) Renew(w http.ResponseWriter, r *http.Request) {
 	if err != nil || anchor.Subject != claims.Subject || anchor.TenantID != claims.TenantID {
 		return
 	}
-	token, err := b.sessions.Issue(*claims)
+	token, err := b.IssueDevice(*claims, verifiedDeviceID(cookie.Value))
 	if err != nil {
 		return
 	}
@@ -345,3 +352,93 @@ func (s *stampWriter) Write(p []byte) (int, error) {
 }
 
 func (s *stampWriter) Unwrap() http.ResponseWriter { return s.ResponseWriter }
+
+// IssueDevice keeps the device authority inside the signed product token.
+// The shared manager still owns every standard session claim and its validation.
+func (b *Browser) IssueDevice(claims authsession.Claims, deviceID string) (string, error) {
+	token, err := b.sessions.Issue(claims)
+	if err != nil {
+		return "", err
+	}
+	return b.bindDevice(token, deviceID)
+}
+
+func (b *Browser) bindDevice(raw, deviceID string) (string, error) {
+	if deviceID == "" {
+		return raw, nil
+	}
+	claims := jwt.MapClaims{}
+	if _, _, err := jwt.NewParser().ParseUnverified(raw, claims); err != nil {
+		return "", err
+	}
+	claims["device_id"] = deviceID
+	bound, err := jwt.NewWithClaims(jwt.SigningMethodHS256, claims).SignedString(b.sessionCfg.Secret)
+	if err != nil {
+		return "", err
+	}
+	if _, err := b.sessions.Verify(bound); err != nil {
+		return "", err
+	}
+	return bound, nil
+}
+
+// Call only after the shared manager verified this exact token's signature.
+func verifiedDeviceID(raw string) string {
+	var claims struct {
+		jwt.RegisteredClaims
+		DeviceID string `json:"device_id"`
+	}
+	if _, _, err := jwt.NewParser().ParseUnverified(raw, &claims); err != nil {
+		return ""
+	}
+	return claims.DeviceID
+}
+
+func (b *Browser) SetDeviceStatus(status *DeviceStatus) { b.deviceStatus = status }
+
+// DeviceSessionMiddleware checks even saved cookies replayed while the native
+// client is closed. It also covers native handoffs and the whoami front door.
+func (b *Browser) DeviceSessionMiddleware(next http.Handler) http.Handler {
+	if b == nil {
+		return next
+	}
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasPrefix(r.URL.Path, "/.well-known/") {
+			next.ServeHTTP(w, r)
+			return
+		}
+		switch r.URL.Path {
+		case "/api/v2/auth/device/sign-in", "/api/v2/auth/callback", "/api/v2/auth/login", "/api/v2/auth/logout", "/login", "/healthz", "/readyz", "/livez":
+			next.ServeHTTP(w, r)
+			return
+		}
+		// Cookie-first auth/handoff routes must never skip their cookie's
+		// authority merely because an unrelated or invalid bearer is present.
+		var candidates []string
+		if scheme, value, ok := strings.Cut(r.Header.Get("Authorization"), " "); ok && strings.EqualFold(scheme, "Bearer") {
+			candidates = append(candidates, strings.TrimSpace(value))
+		}
+		if cookie, err := r.Cookie(b.cookieName); err == nil {
+			candidates = append(candidates, cookie.Value)
+		}
+		for _, raw := range candidates {
+			claims, err := b.sessions.Verify(raw)
+			if err != nil {
+				continue
+			}
+			if id := verifiedDeviceID(raw); id != "" && b.deviceStatus.Removed(r.Context(), id, claims.Subject) {
+				c := &http.Cookie{Name: b.cookieName, Path: "/", HttpOnly: true, Secure: b.secure, SameSite: http.SameSiteLaxMode, MaxAge: -1}
+				http.SetCookie(w, c)
+				http.SetCookie(w, companion(c, b.originCookieName(), "", -1))
+				w.Header().Set("X-Kombify-Session-Renewal", "required")
+				w.Header().Set("Reason-Code", "device_revoked")
+				w.Header().Set("Cache-Control", "no-store")
+				w.Header().Set("Content-Type", "application/json")
+				w.WriteHeader(http.StatusUnauthorized)
+				_, _ = w.Write([]byte(`{"error_code":"session_renewal_required","reason":"device_revoked","renew_url":"/api/v2/auth/login"}`))
+				return
+			}
+		}
+		next.ServeHTTP(w, r)
+	})
+}

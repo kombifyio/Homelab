@@ -58,7 +58,7 @@ type serverMaintenanceRebootView struct {
 var serverMaintenanceResultKeys = []string{
 	// os_update_plan
 	"plan_digest", "pending_count", "security_count", "reboot_likely", "hold_scope", "held",
-	"dpkg_problems", "packages", "packages_truncated",
+	"dpkg_problems", "packages", "packages_truncated", "observe_only", "minimum_supported_version", "required_capability_version",
 	// os_update
 	"outcome", "reboot_required", "unit", "changed", "remaining_pending_count", "plan_digest_after", "not_installed",
 }
@@ -180,6 +180,11 @@ var serverMaintenanceFailureGuidance = map[string]maintenanceGuidance{
 		title: "The request never reached the server",
 		body:  "Homelab Runtime stopped before the server's agent picked up the command. Nothing ran on the server.",
 		steps: []string{"Retry the request."}, retryable: true,
+	},
+	servermaintenance.RefusalStackKitsUpgradeRequired: {
+		title: "Host maintenance is observation-only",
+		body:  "The configured StackKits release is outside the supported maintenance window or lacks the safe host-update capability. In-window clients remain connected for observation. An already running update is not interrupted.",
+		steps: []string{"Select a release inside the supported window with the safe host-update capability, then update the configured release pin or served runtime bundle; the latest release is not required."}, retryable: true,
 	},
 	servermaintenance.RefusalPackageManagerBusy: {
 		title: "The server was busy",

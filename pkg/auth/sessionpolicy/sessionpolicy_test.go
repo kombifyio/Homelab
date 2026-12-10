@@ -23,7 +23,7 @@ func TestBrowserSessionRenewsActiveAndNotIdleExpired(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	token, err := mgr.Issue(authsession.Claims{Subject: "auth0|user-1", TenantID: "tenant-1"})
+	token, err := browser.IssueDevice(authsession.Claims{Subject: "auth0|user-1", TenantID: "tenant-1"}, "dvr_01ARZ3NDEKTSV4RRFFQ69G5FAV")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -73,6 +73,9 @@ func TestBrowserSessionRenewsActiveAndNotIdleExpired(t *testing.T) {
 	claims, err := mgr.Verify(session.Value)
 	if err != nil || claims.Subject != "auth0|user-1" || claims.TenantID != "tenant-1" {
 		t.Fatalf("renewed token does not carry the session identity: %+v, %v", claims, err)
+	}
+	if got := verifiedDeviceID(session.Value); got != "dvr_01ARZ3NDEKTSV4RRFFQ69G5FAV" {
+		t.Fatalf("renewal stripped device authority: %q", got)
 	}
 	anchorClaims, err := browser.origins.Verify(anchor.Value)
 	if err != nil || anchorClaims.Subject != "auth0|user-1" || anchorClaims.TenantID != "tenant-1" {

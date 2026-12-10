@@ -17,7 +17,9 @@ import (
 //   - UserID  ← `sub`
 //   - Email   ← `email`
 //   - EmailVerified ← boolean `email_verified` (false when absent or non-boolean)
-//   - OrgID   ← `org_id` || `org` || `project_id` (raw claim)
+//   - OrgID   ← ProjectOrganization: the Gateway projection (namespaced org,
+//     tenant, organization families); legacy `org` || `project_id` only when
+//     none of those claims is present
 //   - Tier    ← `tier` || `plan` (raw claim)
 //   - Roles   ← when `role.DefaultRoleClaimNamespace` is present, the role
 //     package projects known platform roles from the namespace and flat claims,
@@ -38,7 +40,7 @@ func IdentityFromClaims(c *Claims) *identity.Identity {
 
 		EmailVerified: c.EmailVerified && strings.TrimSpace(c.Email) != "",
 	}
-	id.OrgID = firstStringClaim(c.Raw, "org_id", "org", "project_id")
+	id.OrgID = ProjectOrganization(c.Raw)
 	id.Tier = firstStringClaim(c.Raw, "tier", "plan")
 	id.Roles = rolesFromClaims(c.Raw)
 	return id

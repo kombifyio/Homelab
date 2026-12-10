@@ -1,5 +1,5 @@
 // What the Windows client's shell offers this page (`ClientWindow.Shell.cs`): the update state with its
-// "Restart to update", and kombify's own Homelab sign-in in the system browser for "With my kombify
+// "Restart to update" and the manual "check for updates" (check-update.v1), and kombify's own Homelab sign-in in the system browser for "With my kombify
 // account" on the first start. Every message is fixed and typed and carries the document revision and
 // token the shell issued for this document, as the device-context read does. A browser and the hosted
 // web app have no bridge: nothing is shown there and the calls report `false`.
@@ -142,4 +142,62 @@ export function openAccountSignIn(): boolean {
   return host && binding
     ? post(host, "open-account", binding, crypto.randomUUID())
     : false;
+}
+
+/** True inside the Windows client's shell; a browser and the hosted web app have no bridge. */
+export function inClientShell(): boolean {
+  return shellWindow() !== null;
+}
+
+/** The answer to one manual check: the newest ready version, nothing newer, or why no check ran. */
+export type ClientUpdateCheck =
+  | { result: "ready"; version: string }
+  | { result: "none" | "busy" | "error" };
+
+/**
+ * Asks the shell to check the update feed once now. The newest version found replaces any older
+ * offer; nothing is installed. Resolves "error" where there is no shell or no answer arrives.
+ */
+export function checkClientUpdate(): Promise<ClientUpdateCheck> {
+  const host = shellWindow();
+  const binding = host && currentBinding(host);
+  if (!host || !binding) return Promise.resolve({ result: "error" });
+  const bridge = host.chrome!.webview!;
+  const requestId = crypto.randomUUID();
+  return new Promise((resolve) => {
+    const finish = (answer: ClientUpdateCheck) => {
+      bridge.removeEventListener("message", receive);
+      clearTimeout(timer);
+      resolve(answer);
+    };
+    const receive = (event: MessageEvent) => {
+      const data = event.data as {
+        type?: unknown;
+        request_id?: unknown;
+        document_revision?: unknown;
+        operation?: unknown;
+        status?: unknown;
+        state?: unknown;
+        version?: unknown;
+      } | null;
+      if (
+        !data ||
+        data.type !== RESULT ||
+        data.request_id !== requestId ||
+        data.document_revision !== binding.document_revision ||
+        data.operation !== "check-update"
+      )
+        return;
+      if (data.status === "busy") finish({ result: "busy" });
+      else if (data.status !== "ok") finish({ result: "error" });
+      else if (data.state === "ready" && typeof data.version === "string")
+        finish({ result: "ready", version: data.version });
+      else finish({ result: "none" });
+    };
+    // The shell's own check can take up to its 15 minute budget.
+    const timer = setTimeout(() => finish({ result: "error" }), 16 * 60_000);
+    bridge.addEventListener("message", receive);
+    if (!post(host, "check-update", binding, requestId))
+      finish({ result: "error" });
+  });
 }

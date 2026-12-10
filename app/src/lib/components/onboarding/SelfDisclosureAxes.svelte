@@ -4,7 +4,9 @@
    * (tech affinity) beside how much a new homelab sets up for them (setup
    * autonomy). The axes are independent; each decides only what it names, and
    * their explanations stay behind the info icons. A choice is never stored
-   * here: the host saves it, and its skip stores nothing.
+   * here: the host saves it, and its skip stores nothing. Without
+   * `onSetupAutonomyChange` only the guidance axis renders: onboarding asks
+   * guidance alone, setup depth belongs to the creation wizard.
    */
   import {
     SETUP_AUTONOMIES,
@@ -19,21 +21,25 @@
     /** Distinguishes radio groups when two cards share a page. */
     name: string;
     techAffinity: SelfDisclosureTechAffinity | null;
-    setupAutonomy: SelfDisclosureSetupAutonomy | null;
+    setupAutonomy?: SelfDisclosureSetupAutonomy | null;
     onTechAffinityChange: (value: SelfDisclosureTechAffinity) => void;
-    onSetupAutonomyChange: (value: SelfDisclosureSetupAutonomy) => void;
+    onSetupAutonomyChange?: (value: SelfDisclosureSetupAutonomy) => void;
   }
 
   let {
     name,
     techAffinity,
-    setupAutonomy,
+    setupAutonomy = null,
     onTechAffinityChange,
     onSetupAutonomyChange,
   }: Props = $props();
 </script>
 
-<div class="axes" data-testid="self-disclosure-axes">
+<div
+  class="axes"
+  class:single={!onSetupAutonomyChange}
+  data-testid="self-disclosure-axes"
+>
   <fieldset class="axis" role="radiogroup">
     <legend>
       <span>{tr("wizard.selfDisclosure.question.techAffinity")}</span>
@@ -68,6 +74,7 @@
     </div>
   </fieldset>
 
+  {#if onSetupAutonomyChange}
   <fieldset class="axis" role="radiogroup">
     <legend>
       <span>{tr("wizard.selfDisclosure.question.setupAutonomy")}</span>
@@ -88,7 +95,7 @@
             name={`${name}-setup-autonomy`}
             {value}
             checked={setupAutonomy === value}
-            onchange={() => onSetupAutonomyChange(value)}
+            onchange={() => onSetupAutonomyChange?.(value)}
           />
           <span class="dot" aria-hidden="true"><span></span></span>
           <span
@@ -107,6 +114,7 @@
       </p>
     {/if}
   </fieldset>
+  {/if}
 </div>
 
 <style>
@@ -115,10 +123,13 @@
     gap: 20px;
   }
   @media (min-width: 760px) {
-    .axes {
+    .axes:not(.single) {
       grid-template-columns: repeat(2, minmax(0, 1fr));
       align-items: start;
     }
+  }
+  .axes.single {
+    max-width: 32rem;
   }
   .axis {
     min-width: 0;

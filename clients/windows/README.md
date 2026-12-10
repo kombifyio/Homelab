@@ -247,7 +247,10 @@ Signed updates (DESKTOP-FOUNDATION-STANDARD.md §5.7):
   (shell bridge `kombify.homelab.shell.update.v1`, `ClientWindow.Shell.cs`);
   restarting starts the client again with `--restart-after <pid>`, so the new
   start waits for this one and its runtime to end before it applies the
-  update. The start after an applied update shows a short note once. The
+  update. A "check for updates" control stays beside it in every state
+  (`check-update.v1`): it asks the feed again, a newer release replaces the
+  offer (the older staged package is dropped) and nothing installs by a check.
+  The start after an applied update shows a short note once. The
   update also applies by itself at the next ordinary start. Pending recovery
   that cannot finish shows the shell's failure page with "Try again", which
   starts the client again; it is never a message box.

@@ -618,7 +618,7 @@ func (h workerRouteHandlers) authenticateRuntimeAgentCredential(e *httpx.Event, 
 	}
 	var authCtx runtimeAgentAuthContext
 	var authenticated bool
-	if claims, err := workerauth.VerifyRotating(token, time.Now().UTC()); err == nil {
+	if claims, err := workerauth.Verify(workerauth.SecretFromEnv(), token, time.Now().UTC()); err == nil {
 		authCtx, authenticated = h.authenticateSignedRuntimeAgent(e, id, req, token, claims)
 	} else {
 		authCtx, authenticated = h.authenticateOpaqueOrLegacyRuntimeAgent(e, id, req, token)

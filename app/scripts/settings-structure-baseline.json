@@ -1,0 +1,4 @@
+{
+  "hostComponents": ["src/lib/components/settings/HomelabSettingsPanel.svelte"],
+  "themeTokens": []
+}

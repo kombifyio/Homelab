@@ -1385,6 +1385,16 @@ func bindGlobalMiddleware(router *httpx.Router, deps routeDeps) {
 	})
 	router.BindFunc(middleware.RequestIDMiddleware)
 	bindCORS(router, cfg)
+	if deps.v2 != nil && deps.v2.browserSessions != nil {
+		router.BindFunc(func(e *httpx.Event) error {
+			admitted := false
+			deps.v2.browserSessions.DeviceSessionMiddleware(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { admitted = true })).ServeHTTP(e.Response, e.Request)
+			if !admitted {
+				return nil
+			}
+			return e.Next()
+		})
+	}
 	router.BindFunc(middleware.EdgeIdentityMiddlewareFromConfig(cfg))
 	router.BindFunc(runtimeSystemRouteAdmission(deps.v2))
 	router.BindFunc(secondaryTransportAdmission)

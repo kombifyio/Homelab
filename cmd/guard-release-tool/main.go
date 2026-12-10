@@ -30,6 +30,7 @@ import (
 	"time"
 
 	"github.com/kombifyio/homelab/pkg/guardrelease"
+	"github.com/kombifyio/homelab/pkg/servermaintenance"
 )
 
 func main() {
@@ -52,6 +53,10 @@ func run(command, arg string, extra ...string) (string, error) {
 		return "", fmt.Errorf("%s takes one path", command)
 	}
 	switch command {
+	case "validate-host-window":
+		return servermaintenance.ReleaseWindowMinimum(arg, time.Now().UTC())
+	case "validate-window":
+		return "", validateSupportedWindowFile(arg)
 	case "verify-seed":
 		return "", verifySeedManifest(arg)
 	case "artifact-index":
@@ -315,6 +320,20 @@ func verifyRelease(dir, expectedSource string, requireRuntime, refreshPublished,
 	}
 	options := guardrelease.Options{}
 	if refreshPublished || requireCurrentPolicy {
+		support, err := readSupportedWindowPolicy(os.Getenv("GUARD_RELEASE_SUPPORT_POLICY"))
+		if err != nil {
+			return fmt.Errorf("publication support-window configuration: %w", err)
+		}
+		if err := (&guardrelease.Manifest{MinimumAdmittedVersion: support.MinimumAdmittedVersion}).ValidateSupportedWindow(support.Releases, time.Now().UTC()); err != nil {
+			return err
+		}
+		retained, err := guardrelease.ParseManifest(raw)
+		if err != nil {
+			return err
+		}
+		if err := retained.ValidateSupportedWindow(support.Releases, time.Now().UTC()); err != nil {
+			return fmt.Errorf("retained release manifest: %w", err)
+		}
 		policyRaw, err := os.ReadFile("guard-release-policy.json")
 		if err != nil {
 			return err
@@ -463,4 +482,38 @@ func verifyBuildProvenance(dir string, manifest *guardrelease.Manifest, raw, sig
 		}
 	}
 	return build.ExecutorSHA, nil
+}
+
+// Build-time metadata stays off the signed wire contract parsed by older Guards.
+type supportedWindowPolicy struct {
+	MinimumAdmittedVersion string                          `json:"minimumAdmittedVersion"`
+	Releases               []guardrelease.PublishedRelease `json:"releases"`
+}
+
+func readSupportedWindowPolicy(path string) (*supportedWindowPolicy, error) {
+	if path == "" {
+		return nil, errors.New("GUARD_RELEASE_SUPPORT_POLICY must name complete publication metadata")
+	}
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		return nil, err
+	}
+	var policy supportedWindowPolicy
+	decoder := json.NewDecoder(bytes.NewReader(raw))
+	decoder.DisallowUnknownFields()
+	if err := decoder.Decode(&policy); err != nil {
+		return nil, err
+	}
+	if err := decoder.Decode(&struct{}{}); !errors.Is(err, io.EOF) {
+		return nil, errors.New("support policy has trailing data")
+	}
+	return &policy, nil
+}
+
+func validateSupportedWindowFile(path string) error {
+	policy, err := readSupportedWindowPolicy(path)
+	if err != nil {
+		return err
+	}
+	return (&guardrelease.Manifest{MinimumAdmittedVersion: policy.MinimumAdmittedVersion}).ValidateSupportedWindow(policy.Releases, time.Now().UTC())
 }

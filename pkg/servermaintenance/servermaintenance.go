@@ -188,6 +188,10 @@ func SafeReasonCode(code, fallback string) string {
 type Refusal struct {
 	Code    string
 	Message string
+	// ObserveOnly keeps heartbeat/inventory and existing running work available.
+	ObserveOnly               bool
+	MinimumSupportedVersion   string
+	RequiredCapabilityVersion string
 }
 
 func (r *Refusal) Error() string { return "host maintenance refused: " + r.Code }
@@ -207,7 +211,9 @@ func (f *Failure) Error() string { return "host maintenance failed: " + f.Code }
 const RefusalPackageManagerBusy = "package_manager_busy"
 
 // RefusalStackKitsUpgradeRequired denies a new host-update command before
-// dispatch when its configured release cannot safely observe running units.
+// dispatch below the configured supported-window boundary or without the safe
+// host-update capability. In-window clients lacking it remain observation-only.
+// This never disables Guard heartbeat/inventory or kills an admitted Apply.
 const RefusalStackKitsUpgradeRequired = "stackkits_upgrade_required"
 
 // FailureHostProbe is the StackKits failure when a host probe cannot finish;

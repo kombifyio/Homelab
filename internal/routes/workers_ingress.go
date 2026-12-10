@@ -98,7 +98,9 @@ func unauthenticatedWorkerRequest(e *httpx.Event) error {
 // requireKeyBoundWorker refuses work that changes state on behalf of a worker
 // that authenticated with its bearer credential alone. A legacy worker may
 // heartbeat, report inventory and posture, update itself and bind a key, but a
-// copied credential must never drive commands, provider control or managed
+// D-2026-12-10-02 keeps this observation-only migration available across
+// the supported release window; this is a possession requirement, not a
+// latest-version gate. A copied credential must never drive commands, provider control or managed
 // operations; the structured denial tells the owner how to upgrade.
 func requireKeyBoundWorker(e *httpx.Event, authCtx runtimeAgentAuthContext) bool {
 	if authCtx.IdentityBinding == controlplane.IdentityBindingHostKey {
