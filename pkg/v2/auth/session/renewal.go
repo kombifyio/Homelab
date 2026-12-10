@@ -22,7 +22,12 @@ import (
 // keeps its ordinary 401, and a request without any credential is not a
 // session to renew. Only a cookie that was presented and did not verify is the
 // renewal signal the shared web client renews and replays once.
-func RenewalHandler(mgr *authsession.Manager, cookieName string, next func(http.ResponseWriter, *http.Request, *authsession.Claims)) http.Handler {
+//
+// next also receives the exact token this handler verified, so a probe can read
+// the signed session's own device binding (see
+// [github.com/kombifyio/homelab/pkg/auth/sessionpolicy.VerifiedDeviceID])
+// without a second, unverified parse.
+func RenewalHandler(mgr *authsession.Manager, cookieName string, next func(http.ResponseWriter, *http.Request, *authsession.Claims, string)) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if mgr == nil {
 			// A deployment without its session authority is a configuration
@@ -50,7 +55,7 @@ func RenewalHandler(mgr *authsession.Manager, cookieName string, next func(http.
 			writeUnauthorized(w, "invalid token")
 			return
 		}
-		next(w, r, claims)
+		next(w, r, claims, token)
 	})
 }
 

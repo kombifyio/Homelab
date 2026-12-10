@@ -1,6 +1,7 @@
 package routes
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"io"
@@ -160,6 +161,11 @@ func (h workerRouteHandlers) getTenantSecurityUpdatePolicy(e *httpx.Event) error
 	if err != nil || ownerID == "" {
 		return err
 	}
+	if tenantguard.Active() {
+		if err := h.requireTenantPolicyAuthority(e, ownerID, tenantID); err != nil {
+			return err
+		}
+	}
 	return h.securityUpdatePolicyView(e, tenantID, nil)
 }
 
@@ -174,33 +180,30 @@ func (h workerRouteHandlers) setTenantSecurityUpdatePolicy(e *httpx.Event) error
 	return h.storeSecurityUpdatePolicy(e, ownerID, tenantID, nil)
 }
 
-// requireTenantPolicyAuthority admits a change of the tenant-wide default only
-// for whoever governs every server it applies to. Self-hosted: the instance
-// owner. Hosted: there is no organisation-admin relation in the pinned
-// authorization model, so the caller must own every server of the tenant;
-// a member sharing the organisation with other owners sets per-server
-// overrides on their own servers instead. Fails closed when the servers
-// cannot be read.
+// requireTenantPolicyAuthority admits hosted personal tenants and active tenant administrators.
 func (h workerRouteHandlers) requireTenantPolicyAuthority(e *httpx.Event, ownerID, tenantID string) error {
 	if !tenantguard.Active() {
-		if _, err := requireInstanceOwnerAccess(e); err != nil {
-			return err
-		}
+		_, err := requireInstanceOwnerAccess(e)
+		return err
+	}
+	if tenantID == "usr:"+ownerID {
 		return nil
 	}
-	workers, err := h.wst.ListWorkersByTenant(e.Request.Context(), tenantID)
-	if err != nil {
-		httpx.RecordDependencyFailure(e, "security_update_policy.workers", err)
-		return securityUpdatePolicyUnavailable(e)
-	}
-	for _, worker := range workers {
-		if worker.OwnerSubjectID != ownerID {
-			return httpx.Error(e, http.StatusForbidden, ksapi.ErrCodeForbidden, "Only the owner of every server in the organisation can change its default; set the policy on your own servers instead", map[string]any{
-				"error_code": "security_update_policy_tenant_authority_required",
-			})
+	store, ok := h.wst.(interface {
+		GetMembership(context.Context, string, string) (*controlplane.Membership, error)
+	})
+	if ok {
+		membership, err := store.GetMembership(e.Request.Context(), tenantID, ownerID)
+		if err != nil && !errors.Is(err, controlplane.ErrNotFound) {
+			httpx.RecordDependencyFailure(e, "security_update_policy.membership", err)
+			return httpx.Reject(e, http.StatusServiceUnavailable, ksapi.ErrCodeUnavailable, "The security-update policy is unavailable", nil)
+		}
+		if membership != nil && membership.TenantID == tenantID && membership.UserID == ownerID && membership.Status == "active" && !strings.EqualFold(membership.ProviderKey, "cloud") && (membership.RoleKey == "owner" || membership.RoleKey == "admin") {
+			// A Cloud sign-in membership never brings a role, whatever its stored role_key says (appendMembershipRole).
+			return nil
 		}
 	}
-	return nil
+	return httpx.Reject(e, http.StatusNotFound, ksapi.ErrCodeNotFound, "Security-update policy not found", nil)
 }
 
 func (h workerRouteHandlers) getServerSecurityUpdatePolicy(e *httpx.Event) error {

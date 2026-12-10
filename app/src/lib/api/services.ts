@@ -66,6 +66,11 @@ export interface ServiceCatalogRef {
   clients?: ServiceClient[];
   /** The project website of the recognized application (https only). */
   homepage_url?: string;
+  /**
+   * `allowed` when the pinned StackKits catalog lets kombify.io dashboards
+   * frame the application; absent means blocked.
+   */
+  embed?: "allowed" | "blocked";
   /** How the application was recognized, strongest evidence first. */
   evidence?: ServiceCatalogEvidence;
   /**

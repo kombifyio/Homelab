@@ -181,9 +181,13 @@ func attachReleasedApplicationPresentation(entry *Entry) {
 	entry.GuideURL = ""
 	entry.Clients = nil
 	entry.Vendor = nil
+	entry.Embed = ""
 	presentation, ok := presentationForEntry(entry, releasedPresentations())
 	if !ok {
 		return
+	}
+	if presentation.Embed == stackkitrelease.ApplicationEmbedAllowed {
+		entry.Embed = stackkitrelease.ApplicationEmbedAllowed
 	}
 	entry.GuideURL = presentation.GuideURL
 	entry.Clients = append([]stackkitrelease.ApplicationClient(nil), presentation.Clients...)

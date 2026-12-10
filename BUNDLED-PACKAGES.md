@@ -29,3 +29,7 @@ this tree's `LICENSE`, which applies to it. The absence of a tarball license
 file does not change these terms. Check the lockfile and
 `.homelab-public-export.json` for the exact tarball integrity and source
 commit of this release.
+
+The self-host container also installs Alpine's `su-exec` package (ISC license)
+to drop privileges after repairing data-volume ownership. Its source and
+license are available at <https://github.com/ncopa/su-exec>.

@@ -840,6 +840,115 @@ func TestRuntimeSummaryProjectsSavedPlanAfterFailedJob(t *testing.T) {
 	}
 }
 
+// The service card offers a container terminal only to the server's owner,
+// for a running container StackKits manages there; the session route admits
+// exactly those containers and nothing named by the caller alone.
+func TestRuntimeSummaryServiceCardTerminalIsOwnerManagedRunningOnly(t *testing.T) {
+	ctx := t.Context()
+	store := controlplane.NewMemoryStore()
+	for _, stack := range []controlplane.CreateStackRequest{{ID: "stack-1", TenantID: "tenant-1", OwnerSubjectID: "owner-1", Name: "home"}, {ID: "stack-2", TenantID: "tenant-1", OwnerSubjectID: "other", Name: "other"}} {
+		if _, err := store.CreateStack(ctx, stack); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, server := range []controlplane.ServerRuntime{
+		{ID: "server-1", TenantID: "tenant-1", OwnerSubjectID: "owner-1", StackID: "stack-1", WorkerID: "agent-1", ConnectionState: "connected"},
+		{ID: "server-2", TenantID: "tenant-1", OwnerSubjectID: "other", StackID: "stack-2", WorkerID: "agent-2", ConnectionState: "connected"},
+	} {
+		if _, err := store.UpsertServerRuntime(ctx, server); err != nil {
+			t.Fatal(err)
+		}
+	}
+	identity := func(name string) map[string]any {
+		return map[string]any{"image": "ghcr.io/immich-app/immich-server:v2.4.0", "runtime_identity": map[string]any{"container_name": name}}
+	}
+	observed := time.Now().UTC()
+	for _, service := range []controlplane.ServiceRuntime{
+		{ID: "managed-running", TenantID: "tenant-1", StackID: "stack-1", ServerID: "server-1", ServiceKey: "immich", Name: "immich", ManagementState: "managed", DesiredState: "running", ObservedState: "running", ObservedAt: &observed, Metadata: identity("immich-server")},
+		{ID: "managed-stopped", TenantID: "tenant-1", StackID: "stack-1", ServerID: "server-1", ServiceKey: "immich-ml", Name: "immich-ml", ManagementState: "managed", DesiredState: "stopped", ObservedState: "stopped", ObservedAt: &observed, Metadata: identity("immich-ml")},
+		{ID: "observed-running", TenantID: "tenant-1", StackID: "stack-1", ServerID: "server-1", ServiceKey: "stray", Name: "stray", ManagementState: "observed", ObservedState: "running", ObservedAt: &observed, Metadata: identity("stray")},
+		{ID: "foreign-running", TenantID: "tenant-1", StackID: "stack-2", ServerID: "server-2", ServiceKey: "immich", Name: "immich", ManagementState: "managed", DesiredState: "running", ObservedState: "running", ObservedAt: &observed, Metadata: identity("foreign-immich")},
+	} {
+		if _, err := store.UpsertServiceRuntime(ctx, service); err != nil {
+			t.Fatal(err)
+		}
+	}
+	router := httpx.NewRouter()
+	RegisterInventoryRoutes(router, InventoryRouteConfig{RuntimeSummaryContext: func(ctx context.Context, tenant, owner string) (context.Context, string, error) {
+		return ctx, tenant, nil
+	}, ReadStore: store, Now: time.Now})
+	kid, signingKey, err := servicecall.ParseSigningKey(cloudServiceCallerFixture)
+	if err != nil {
+		t.Fatal(err)
+	}
+	token, err := servicecall.IssueToken(servicecall.Config{ServiceName: "cloud", SigningKey: signingKey, SigningKeyID: kid, TokenTTL: time.Minute}, "homelab", &servicecall.OnBehalfOf{Sub: "owner-1", OrgID: "tenant-1"}, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	req := httptest.NewRequest(http.MethodGet, "/api/v1/internal/runtime/summary", nil)
+	req.Header.Set(servicecall.HeaderServiceAuth, token)
+	rec := httptest.NewRecorder()
+	router.BuildMux().ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status %d: %s", rec.Code, rec.Body.String())
+	}
+	var result struct {
+		Services struct {
+			Services []struct {
+				ID      string `json:"id"`
+				Catalog *struct {
+					ID    string `json:"id"`
+					Embed string `json:"embed"`
+				} `json:"catalog"`
+				Terminal struct {
+					Available bool   `json:"available"`
+					Href      string `json:"href"`
+				} `json:"terminal"`
+			} `json:"services"`
+		} `json:"services"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &result); err != nil {
+		t.Fatal(err)
+	}
+	seen := map[string]bool{}
+	for _, service := range result.Services.Services {
+		seen[service.ID] = true
+		if service.ID == "foreign-running" {
+			t.Fatalf("another owner's service reached the summary: %s", rec.Body.String())
+		}
+		wantAvailable := service.ID == "managed-running"
+		if service.Terminal.Available != wantAvailable || (service.Terminal.Href != "") != wantAvailable {
+			t.Errorf("%s terminal = %+v", service.ID, service.Terminal)
+		}
+		if service.Catalog == nil || service.Catalog.Embed != "blocked" {
+			t.Errorf("%s catalog = %+v", service.ID, service.Catalog)
+		}
+	}
+	if !seen["managed-running"] || !seen["observed-running"] {
+		t.Fatalf("services = %s", rec.Body.String())
+	}
+	if want := "/services?service=managed-running&terminal=1"; !strings.Contains(rec.Body.String(), strings.ReplaceAll(want, "&", "\\u0026")) {
+		t.Errorf("terminal href missing %s: %s", want, rec.Body.String())
+	}
+
+	terminals := &serverTerminalHandlers{services: store}
+	owned, err := store.GetServerRuntime(ctx, "tenant-1", "server-1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for container, want := range map[string]bool{
+		"immich-server": true, "immich-ml": true, "stray": false, "foreign-immich": false,
+		"immich-server; reboot": false, "": false,
+	} {
+		if got := terminals.managedContainer(ctx, *owned, "owner-1", container); got != want {
+			t.Errorf("owner container %q admitted = %v, want %v", container, got, want)
+		}
+	}
+	if terminals.managedContainer(ctx, *owned, "other", "immich-server") {
+		t.Error("a non-owner opened a container terminal on the owner's server")
+	}
+}
+
 type recordingServiceActionOrchestrator struct {
 	enqueued []jobs.StackKitLifecycleRequest
 }

@@ -95,6 +95,9 @@ func (s *PostgresStore) createJobTx(ctx context.Context, tx *sql.Tx, req UpsertJ
 				return ErrServiceOperationBusy
 			}
 		}
+		if err := lockLiveStackTx(ctx, tx, tenantID, req.StackID); err != nil {
+			return err
+		}
 		job, scanErr := scanJob(tx.QueryRowContext(ctx, `
 			INSERT INTO jobs (
 				id, tenant_id, instance_id, stack_id, type, state, priority,
@@ -124,6 +127,47 @@ func (s *PostgresStore) createJobTx(ctx context.Context, tx *sql.Tx, req UpsertJ
 		return nil, err
 	}
 	return out, nil
+}
+
+// lockLiveStackTx refuses a job payload write against a soft-deleted stack and
+// serializes that write with the stack deletion purge.
+//
+// SoftDeleteStack updates the stack row, takes the stack content lock and then
+// purges stack_spec_files, stack_disk_archive, the stack config and the stack
+// spec keys of jobs.payload_json. Taking that lock here in shared mode makes the
+// two orders mutually exclusive: either the enqueue commits first, releases the
+// lock and the purge sees its job row, or the deletion commits first and this
+// check, taken after the lock wait, refuses the write. Without it a job admitted
+// while its stack is being deleted keeps spec and stack_spec_v2 in
+// jobs.payload_json, because the purge statement cannot see a row that commits
+// after it and a deleted stack never purges again.
+//
+// The lock is advisory, not a row lock: a row lock mode would need UPDATE on
+// stacks, which the backup worker principal's SELECT-only grant does not give.
+func lockLiveStackTx(ctx context.Context, tx *sql.Tx, tenantID, stackID string) error {
+	stackID = strings.TrimSpace(stackID)
+	if stackID == "" {
+		return nil
+	}
+	if _, err := tx.ExecContext(ctx, `SELECT pg_advisory_xact_lock_shared(hashtextextended($1, 0))`, stackContentLockKey(tenantID, stackID)); err != nil {
+		return err
+	}
+	var live bool
+	err := tx.QueryRowContext(ctx, `
+		SELECT deleted_at IS NULL
+		FROM stacks
+		WHERE tenant_id = $1 AND id = $2
+	`, tenantID, stackID).Scan(&live)
+	if errors.Is(err, sql.ErrNoRows) {
+		return fmt.Errorf("%w: stack %s", ErrNotFound, stackID)
+	}
+	if err != nil {
+		return err
+	}
+	if !live {
+		return fmt.Errorf("%w: stack %s was deleted", ErrConflict, stackID)
+	}
+	return nil
 }
 
 func (s *PostgresStore) UpsertJob(ctx context.Context, req UpsertJobRequest) (*Job, error) {
@@ -844,6 +888,18 @@ func (s *PostgresStore) SetJobPayload(ctx context.Context, tenantID, jobID strin
 		return err
 	}
 	return s.withTenant(ctx, tenantID, func(tx *sql.Tx) error {
+		var stackID string
+		if err := tx.QueryRowContext(ctx, `
+			SELECT COALESCE(stack_id, '') FROM jobs WHERE tenant_id = $1 AND id = $2
+		`, tenantID, jobID).Scan(&stackID); err != nil {
+			if errors.Is(err, sql.ErrNoRows) {
+				return fmt.Errorf("%w: job %s is missing or no longer pending", ErrConflict, jobID)
+			}
+			return err
+		}
+		if err := lockLiveStackTx(ctx, tx, tenantID, stackID); err != nil {
+			return err
+		}
 		result, err := tx.ExecContext(ctx, `
 			UPDATE jobs
 			SET payload_json = $3::jsonb, updated_at = now()

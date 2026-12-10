@@ -86,6 +86,27 @@ func (h workerRouteHandlers) connectServer(e *httpx.Event) error {
 	if idempotencyErr != nil {
 		return httpx.BadRequest(e, idempotencyErr.Error(), nil)
 	}
+	if serverID := strings.TrimSpace(req.ServerID); serverID != "" {
+		if h.serverStore == nil {
+			return httpx.Error(e, http.StatusServiceUnavailable, ksapi.ErrCodeInternal, "Server store is required for server connect", nil)
+		}
+		server, err := h.serverStore.GetServerRuntime(e.Request.Context(), tenantID, serverID)
+		if errors.Is(err, controlplane.ErrNotFound) || (err == nil && (server == nil || server.OwnerSubjectID != ownerID)) {
+			return httpx.NotFound(e, "Server not found")
+		}
+		if err != nil {
+			return httpx.Error(e, http.StatusInternalServerError, ksapi.ErrCodeInternal, "Failed to fetch server", nil)
+		}
+	}
+	if workerID := strings.TrimSpace(req.RuntimeAgentID); workerID != "" {
+		worker, err := h.wst.GetWorker(e.Request.Context(), tenantID, workerID)
+		if errors.Is(err, controlplane.ErrNotFound) || (err == nil && (worker == nil || worker.OwnerSubjectID != ownerID)) {
+			return httpx.NotFound(e, "Worker not found")
+		}
+		if err != nil {
+			return httpx.Error(e, http.StatusInternalServerError, ksapi.ErrCodeInternal, "Failed to fetch worker", nil)
+		}
+	}
 	stackID := strings.TrimSpace(req.StackID)
 	leaseID := strings.TrimSpace(req.LeaseID)
 	if leaseID != "" {

@@ -17,10 +17,12 @@
   interface Props {
     serverId: string;
     serverName: string;
+    /** A managed service container: the terminal opens its shell instead of the host's. */
+    container?: string;
     onClose: () => void;
   }
 
-  let { serverId, serverName, onClose }: Props = $props();
+  let { serverId, serverName, container: serviceContainer, onClose }: Props = $props();
   let container: HTMLDivElement;
   let dialog: HTMLDivElement;
   let connectionState = $state<
@@ -61,7 +63,7 @@
       const [{ Terminal }, { FitAddon }, session] = await Promise.all([
         import("@xterm/xterm"),
         import("@xterm/addon-fit"),
-        createTerminalSession(serverId),
+        createTerminalSession(serverId, serviceContainer),
       ]);
       if (disposed || run !== startRun) return;
       connectionState = "connecting";
@@ -203,7 +205,7 @@
     <header class="flex items-center justify-between gap-4 border-b border-white/10 px-4 py-3">
       <div class="min-w-0">
         <h2 id="server-terminal-title" class="truncate font-semibold text-white">
-          {tr("ui.terminal.title", { name: serverName })}
+          {tr("ui.terminal.title", { name: serviceContainer ? `${serviceContainer} · ${serverName}` : serverName })}
         </h2>
         <p class="mt-0.5 text-xs text-white/60" aria-live="polite">
           {connectionState === "step-up" ? "" : connectionState}{reason ? ` · ${stateLabel(reason)}` : ""}

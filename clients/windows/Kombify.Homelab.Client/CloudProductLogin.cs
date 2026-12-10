@@ -27,7 +27,8 @@ internal sealed partial class ClientWindow
     /// (desktop-device-sign-in.v2.md §6.2): the device key proves itself to this product's server, which
     /// exchanges the proof and answers with the product session; no browser, port or prompt. It runs at most
     /// 60 s and never replaces an attempt that is already running. Returns the account of the session it
-    /// imported, or null; on any failure the window shows the ordinary signed-out page, never a sign-in error.
+    /// imported, or null; on any failure the window shows the ordinary signed-out page, never a sign-in
+    /// error.
     /// </summary>
     private async Task<DeviceSignInAccount?> RunProductLoginAsync(CancellationToken limit,
         string? expectedSubject = null)
@@ -314,7 +315,9 @@ internal sealed partial class ClientWindow
 
     private void ImportProductCookies(IReadOnlyDictionary<string, ProductCookie> cookies)
     {
-        foreach (var entry in cookies.Values)
+        // The session cookie carries the device authority, so it is written last: a half-applied pair
+        // then keeps the previous session instead of looking bound, and the next start binds again.
+        foreach (var entry in cookies.Values.OrderBy(c => c.Name == SessionCookie ? 1 : 0))
         {
             var cookie = _webView.CoreWebView2.CookieManager.CreateCookie(entry.Name, entry.Value,
                 ProductOrigin.Host, "/");
@@ -350,6 +353,119 @@ internal sealed partial class ClientWindow
             throw new InvalidOperationException("The transferred session belongs to a different product identity.");
         return whoami.RootElement.TryGetProperty("email", out var email) && email.ValueKind == JsonValueKind.String
             ? email.GetString() : null;
+    }
+
+    /// <summary>
+    /// What this client's product session is bound to, as its own server answers it: the device record
+    /// the signed session names, "" for a session from before the device binding, or null when the
+    /// server could not be asked (no session, unreachable runtime, an answer this client cannot read).
+    /// Only a successful answer is a statement about the session; a failure never is.
+    /// </summary>
+    private async Task<string?> ProductSessionBindingAsync(CancellationToken token)
+    {
+        if (IsDisposed || _webView.CoreWebView2 is null || !await HasProductCookiesAsync()) return null;
+        try
+        {
+            var cookies = (await _webView.CoreWebView2.CookieManager.GetCookiesAsync(ProductOrigin.ToString()))
+                .Where(c => c.Name is SessionCookie or OriginCookie).ToArray();
+            using var request = new HttpRequestMessage(HttpMethod.Get, new Uri(ProductOrigin, "/api/v2/whoami"));
+            request.Headers.TryAddWithoutValidation("Cookie",
+                string.Join("; ", cookies.Select(c => c.Name + "=" + c.Value)));
+            using var response = await _cloudProductHttpClient.SendAsync(request, token);
+            if (!response.IsSuccessStatusCode) return null;
+            using var whoami = JsonDocument.Parse(await response.Content.ReadAsStringAsync(token));
+            // An omitted field is the honest answer for a session that names no device; anything the
+            // server did say but this client cannot read is no answer at all, never "names none".
+            if (!whoami.RootElement.TryGetProperty("deviceId", out var value)) return "";
+            return value.ValueKind == JsonValueKind.String ? value.GetString() ?? "" : null;
+        }
+        catch (Exception error) when (error is HttpRequestException or JsonException or KeyNotFoundException
+            or InvalidOperationException or TaskCanceledException)
+        {
+            return null;
+        }
+    }
+
+    /// <summary>
+    /// The device proof's answer for a session that names no device (v2 §6.2), imported in place: the pair
+    /// keeps its two cookie names, so the new values replace the old ones and the session is never removed
+    /// first, and the pair that was there is put back unless both halves land and the server names this
+    /// device. A refused, cancelled, unreachable or unreadable attempt therefore leaves the person's
+    /// current session exactly as it was. The server is asked twice: the transfer must carry this device's
+    /// account, and the imported pair must report the expected device back.
+    /// </summary>
+    private async Task<DeviceBinding> BindProductSessionAsync(DeviceSignInState state, CancellationToken token)
+    {
+        IReadOnlyList<ProductCookie>? previous = null;
+        try
+        {
+            var transfer = await DeviceSignInTransferAsync(state.Subject, token);
+            // The shared state names the account by its subject hash; the server answers the raw subject.
+            if (DeviceSignIn.SubjectHash(DeviceSignIn.KombifyIssuer, transfer.Subject) != state.Subject)
+            {
+                // Another account than the device's: nothing of it is imported and the session stays.
+                return DeviceBinding.Unconfirmed;
+            }
+            var cookies = ParseProductCookies(transfer.SetCookies);
+            await VerifyProductIdentityAsync(cookies, transfer.Subject, transfer.Tenant, token);
+            // Nothing local has changed yet. The pair is written under the same two names in two updates
+            // (session cookie last), so unless both land and the server names this device, what was there
+            // is put back and read back: an attempt that is not Bound leaves the session it found.
+            previous = await ProductCookiesAsync();
+            ImportProductCookies(cookies);
+            await VerifyProductCookiesAsync(cookies);
+            if (await ProductSessionBindingAsync(token) != state.DeviceId)
+            {
+                await RestoreProductCookiesAsync(previous);
+                return DeviceBinding.Unconfirmed;
+            }
+            ForgetGatewayToken(); // the shell's token belonged to the previous cookie value
+            return DeviceBinding.Bound;
+        }
+        catch (DeviceSignInRefusedException refusal) when (refusal.Refusal.DeviceGone)
+        {
+            await RestoreProductCookiesAsync(previous);
+            return DeviceBinding.DeviceGone;
+        }
+        catch (Exception error) when (error is not OutOfMemoryException)
+        {
+            // Interrupted, timed out, unreachable, a configuration defect or an answer this client cannot
+            // read: nothing definite came back and the pair the person had is put back.
+            await RestoreProductCookiesAsync(previous);
+            return DeviceBinding.Unconfirmed;
+        }
+    }
+
+    /// <summary>The two product cookies the WebView holds now, in the shape the importer writes.</summary>
+    private async Task<IReadOnlyList<ProductCookie>> ProductCookiesAsync()
+    {
+        if (IsDisposed || _webView.CoreWebView2 is null) return [];
+        var now = DateTime.Now;
+        var cookies = await _webView.CoreWebView2.CookieManager.GetCookiesAsync(ProductOrigin.ToString());
+        return cookies.Where(c => c.Name is SessionCookie or OriginCookie && c.Expires > now)
+            .Select(c => new ProductCookie(c.Name, c.Value, Math.Max(1, (int)(c.Expires - now).TotalSeconds)))
+            .ToArray();
+    }
+
+    /// <summary>
+    /// Puts the pair that was there before a binding attempt back and reads it back. A pair that even this
+    /// cannot restore is left to the next start, which asks the server what the session now names: the
+    /// session cookie is written last, so a half-applied write never looks bound.
+    /// </summary>
+    private async Task RestoreProductCookiesAsync(IReadOnlyList<ProductCookie>? previous)
+    {
+        if (previous is null || previous.Count == 0) return;
+        var pair = previous.ToDictionary(c => c.Name, c => c, StringComparer.Ordinal);
+        ImportProductCookies(pair);
+        try
+        {
+            await VerifyProductCookiesAsync(pair);
+        }
+        catch (Exception error) when (error is not OutOfMemoryException)
+        {
+            // The WebView refused the old pair of a session that is still the person's: nothing is claimed
+            // about it here, and the next start reads the server's answer before it acts.
+        }
     }
 
     private async Task<ConnectProductIdentity> CurrentConnectIdentityAsync(CancellationToken token) =>

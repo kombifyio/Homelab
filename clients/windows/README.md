@@ -57,6 +57,15 @@ source but has no Companion switch in its settings yet.
   port or prompt, and no Auth0 refresh token is kept. Without a record the window opens its
   ordinary signed-out page and the person's own sign-in (system browser) is the one login;
   it never opens a browser by itself.
+- A session this client already holds can be one from before that binding: its signed
+  session cookie names no device, so removing the device could not end it. At start, when
+  the shared state names the account's device record, the shell asks `GET /api/v2/whoami`
+  what the session is bound to (`deviceId`, absent for a session that names none) and, for
+  one that names none, runs the same device-key proof once; the server then answers with a
+  session that carries the device, and the window imports it without a browser. A server
+  that cannot be asked, or an unconfirmed answer, leaves the session exactly as it was and
+  it is tried again at the next start; only a definite removed or unknown device ends the
+  session, with the ordinary signed-out page and never a sign-in error (platform-mefvuk.1.1).
 - The hosted dashboard's Gateway calls need the person's kombify API access token, which the product
   session cookie is not. Inside the window the page never starts the Auth0 login that gets it in a browser
   (every Auth0 navigation would go to the system browser); it asks the shell

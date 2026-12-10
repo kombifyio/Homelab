@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/kombifyio/homelab/internal/gocommon/authsession"
+	"github.com/kombifyio/homelab/pkg/auth/sessionpolicy"
 	"github.com/kombifyio/homelab/pkg/db"
 	"github.com/kombifyio/homelab/pkg/v2/auth/session"
 )
@@ -221,12 +222,19 @@ type WhoAmIResponse struct {
 	Email    string `json:"email,omitempty"`
 	Provider string `json:"provider,omitempty"`
 	Role     string `json:"role,omitempty"`
+	// DeviceID is the device record this session is signed against
+	// (desktop-device-sign-in.v2.md §3 and §6.2), absent for a session that names
+	// none: a browser session, a local Owner session, or one minted before the
+	// binding existed. A native program reads it back here to learn whether its own
+	// session still has to be bound by a device-key proof (platform-mefvuk.1.1);
+	// the value comes from the verified session token, never from the request.
+	DeviceID string `json:"deviceId,omitempty"`
 }
 
 // handleWhoAmI is the app's session probe. RenewalHandler in front of it owns
 // the answer for a missing or expired session (renewal, never a sign-in error)
-// and hands it the verified claims.
-func (s *Server) handleWhoAmI(w http.ResponseWriter, r *http.Request, c *authsession.Claims) {
+// and hands it the verified claims and the exact token it verified.
+func (s *Server) handleWhoAmI(w http.ResponseWriter, r *http.Request, c *authsession.Claims, token string) {
 	resp := WhoAmIResponse{
 		Subject:  c.Subject,
 		TenantID: c.TenantID,
@@ -234,6 +242,7 @@ func (s *Server) handleWhoAmI(w http.ResponseWriter, r *http.Request, c *authses
 		Email:    c.Email,
 		Provider: c.Provider,
 		Role:     c.Role,
+		DeviceID: sessionpolicy.VerifiedDeviceID(token),
 	}
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
 	w.Header().Set("Cache-Control", "no-store")

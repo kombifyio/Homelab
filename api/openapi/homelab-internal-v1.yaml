@@ -1054,6 +1054,92 @@ paths:
         "401": {description: Missing or invalid service token}
         "403": {description: Caller or scope not admitted}
         "503": {description: "Billing suspension is not composed on this installation; nothing changed"}
+  /api/v1/internal/ril/journey-d/step-receipts:
+    post:
+      operationId: readInternalJourneyDStepReceipts
+      tags: [ManagedRuntime]
+      summary: Read the product's own Journey D step receipt of one original person
+      description: >-
+        Caller homelab-operations only, Ed25519 service token bound to this request,
+        scope homelab:journey-d-read (JOURNEY_D_CORRELATED_SERVER_READ_V1). The body
+        carries the selectors the original Cloud continuation dispatched and no person
+        credential. Homelab resolves the correlation its own authenticated request
+        recorded for that person, verifies that the candidate, the Cloud run and both
+        opaque references agree with the stored binding (409 otherwise), and answers the
+        typed step receipt (homelab.ril-action-step-receipt/v1) of the person's one
+        terminal governed action card together with the sanitized RIL workflow audit of
+        the same card. Nothing tenant-scoped is read outside the person's own tenant
+        transaction, and the response carries no identifier beyond the opaque references
+        and Homelab's own card, execution and trace identities. A correlation whose
+        binding expired (14 days) or never existed is 404. The binding may declare no
+        Cloud run (the caller's optional header); the read then compares the candidate,
+        the correlation and both references only.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [candidate_id, run_correlation_id, cloud_run_id, person_ref, tenant_ref, reader_dispatch_id]
+              properties:
+                candidate_id: {type: string, maxLength: 64}
+                run_correlation_id: {type: string, maxLength: 128}
+                cloud_run_id: {type: string, maxLength: 20}
+                person_ref: {type: string, maxLength: 26}
+                tenant_ref: {type: string, maxLength: 26}
+                reader_dispatch_id: {type: string, maxLength: 128}
+      responses:
+        "200": {description: "protocol, binding and the action observation (typed step receipt plus workflow audit); action is absent while the person's card has not reached its terminal receipt"}
+        "400": {description: Malformed or unknown request fields}
+        "401": {description: Missing or invalid service token}
+        "403": {description: Caller or scope not admitted}
+        "404": {description: No live binding of that correlation}
+        "409": {description: Selectors disagree with the stored binding}
+        "503": {description: Journey D reader not configured on this installation}
+  /api/v1/internal/ril/journey-d/guard-admission:
+    post:
+      operationId: readInternalJourneyDGuardAdmission
+      tags: [ManagedRuntime]
+      summary: Read the Guard the original person's fresh tenant executed through
+      description: >-
+        Caller homelab-operations only, Ed25519 service token bound to this request,
+        scope homelab:journey-d-read (JOURNEY_D_CORRELATED_SERVER_READ_V1). The body
+        carries the same selectors as the correlated step read and no person
+        credential. Homelab answers the record it kept of the Guard that tenant
+        executed through: the managed runtime admission behind the server the run used,
+        whether the Guard serving it is enrolled, the person's own governed decision
+        counts and the release the server itself observed, with Homelab's own opaque
+        references only. The record is addressed by the runtime server the terminal
+        run executed on, so it cannot describe another executor, and a lease whose
+        subject is not the person the correlation binds is refused, so no standing
+        tenant is substituted.
+        The record is written at the terminal run inside the person's own tenant
+        transaction, and its 14-day retention matches the step read. A correlation
+        whose binding expired or never existed is 404; disagreeing selectors are 409.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [candidate_id, run_correlation_id, cloud_run_id, person_ref, tenant_ref, reader_dispatch_id]
+              properties:
+                candidate_id: {type: string, maxLength: 64}
+                run_correlation_id: {type: string, maxLength: 128}
+                cloud_run_id: {type: string, maxLength: 20}
+                person_ref: {type: string, maxLength: 26}
+                tenant_ref: {type: string, maxLength: 26}
+                reader_dispatch_id: {type: string, maxLength: 128}
+      responses:
+        "200": {description: "protocol, binding and the Guard admission record (homelab.journey-d-guard-admission/v1); guard is absent while the tenant holds no admission of its own"}
+        "400": {description: Malformed or unknown request fields}
+        "401": {description: Missing or invalid service token}
+        "403": {description: Caller or scope not admitted}
+        "404": {description: No live binding of that correlation}
+        "409": {description: Selectors disagree with the stored binding}
+        "503": {description: Journey D reader not configured on this installation}
 components:
   securitySchemes:
     servicecallAuth:
@@ -1139,7 +1225,15 @@ components:
           description: InventoryServerList projection (see homelab-v1.yaml).
         services:
           type: object
-          description: InventoryServiceList projection with management_state (see homelab-v1.yaml).
+          description: >-
+            InventoryServiceList projection with management_state (see homelab-v1.yaml). Each entry of
+            `services.services` is an InventoryService plus the service card facts `catalog` and `terminal`
+            (RuntimeSummaryServiceCard).
+          properties:
+            services:
+              type: array
+              items:
+                $ref: "#/components/schemas/RuntimeSummaryServiceCard"
         service_projection_pending_server_ids:
           type: array
           items: { type: string }
@@ -1195,6 +1289,83 @@ components:
                   occurred_at: { type: string, format: date-time }
                   operation_id: { type: string, description: Rollout job id, else wizard run id. }
                   retryable: { type: boolean }
+    RuntimeSummaryServiceCard:
+      type: object
+      description: >-
+        The fields of InventoryService (homelab-v1.yaml) plus what Cloud's service card offers beside opening the
+        application. Additive: a reader that ignores unknown fields keeps working.
+      required: [id, terminal]
+      properties:
+        catalog:
+          type: object
+          description: >-
+            The `catalog` object of GET /api/v1/services for the same row (the Homelab app's ServiceCatalogRef): the
+            recognized application with the facts of the pinned StackKits catalog the Homelab detail sheet shows.
+            Absent when nothing names the application.
+          required: [id, embed]
+          properties:
+            id: { type: string }
+            display_name: { type: string }
+            category: { type: string }
+            brand_domain: { type: string }
+            web_port: { type: integer }
+            guide_url: { type: string, format: uri, description: kombify's guide for the application. }
+            homepage_url: { type: string, format: uri, description: The project's own website. }
+            docs_url: { type: string, format: uri, description: Documentation link the Homelab shows for the application. }
+            vendor:
+              type: object
+              properties:
+                name: { type: string }
+                website: { type: string, format: uri }
+                docs: { type: string, format: uri, description: The vendor's own documentation. }
+                license: { type: string }
+                support:
+                  type: array
+                  items:
+                    type: object
+                    required: [kind, url]
+                    properties:
+                      kind: { type: string, enum: [donate, sponsor, purchase] }
+                      url: { type: string, format: uri }
+            clients:
+              type: array
+              description: Official end-user clients as StackKits `#ServiceClient` declares them; vendor-published URLs only.
+              items:
+                type: object
+                required: [platform, kind, url]
+                properties:
+                  platform: { type: string, enum: [android, ios, windows, macos, linux] }
+                  kind: { type: string, enum: [store, download] }
+                  url: { type: string, format: uri }
+            logo:
+              type: object
+              required: [url, source]
+              properties:
+                url: { type: string, format: uri }
+                light_url: { type: string, format: uri }
+                dark_url: { type: string, format: uri }
+                source: { type: string, enum: [dashboard-icons, simple-icons, kombify] }
+            logo_removed: { type: boolean }
+            embed:
+              type: string
+              enum: [allowed, blocked]
+              description: >-
+                StackKits `presentation.embed`: `allowed` only when the pinned catalog lets kombify.io dashboards frame
+                the application (its route answers `Content-Security-Policy: frame-ancestors 'self'
+                https://kombify.io https://*.kombify.io` without `X-Frame-Options`); otherwise `blocked`.
+        terminal:
+          type: object
+          required: [available, href]
+          description: >-
+            The owner's terminal into this service's container. Available only to the server's owner, for a service
+            StackKits manages whose container runs (fresh evidence) on a connected server, never on the demo account.
+          properties:
+            available: { type: boolean }
+            href:
+              type: string
+              description: >-
+                Homelab app path of the service sheet with the container terminal open
+                (`/services?service=<id>&terminal=1`); empty while unavailable.
     RuntimeMonitoringEnvelope:
       type: object
       required: [version, generated_at, scope_state]
