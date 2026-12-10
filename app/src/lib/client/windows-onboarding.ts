@@ -18,7 +18,7 @@ export function normalizeServerUrl(value: string): string {
 }
 
 export function windowsClientModeLabel(mode: string | null): string {
-  if (mode === "cloud") return "Cloud";
+  if (mode === "cloud") return "kombify Cloud";
   if (mode === "server") return tr("ui.windowsOnboarding.serverConnection");
   return tr("ui.clientOnboarding.localWindowsInstallation");
 }

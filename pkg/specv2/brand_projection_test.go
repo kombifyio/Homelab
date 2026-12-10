@@ -11,7 +11,7 @@ import (
 	"github.com/kombifyio/homelab/pkg/stackidentity"
 )
 
-// cloudV2JSON is a stack_identity.v2 record exactly as Cloud returns
+// cloudV2JSON is a stack_identity.v2 record exactly as kombify Cloud returns
 // it (@kombiverselabs/design 0.13.4 normalizeStackIdentityV2 output).
 const cloudV2JSON = `{
 	"version": "stack_identity.v2",

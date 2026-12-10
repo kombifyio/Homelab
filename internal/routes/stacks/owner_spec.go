@@ -82,7 +82,7 @@ type ownerSpecIdentity struct {
 type ownerSpecOwner struct {
 	Source string `json:"source"`
 	// SourceOrigin carries the provenance when the wire source is mapped onto
-	// "local" (e.g. an owner seeded from a linked Cloud profile).
+	// "local" (e.g. an owner seeded from a linked kombify Cloud profile).
 	SourceOrigin string `json:"source_origin,omitempty"`
 	Email        string `json:"email,omitempty"`
 	Username     string `json:"username,omitempty"`

@@ -222,7 +222,7 @@ func (u *Updater) trialDropInPath() string {
 // (needRecovery) from starting at all.
 func (u *Updater) armTrialRecovery(ctx context.Context) error {
 	hook := append([]string{u.cfg.AgentPath + ".prev", "guard-executor", "trial-recover"}, u.layoutArgs()...)
-	return u.writeGuardDropIn(ctx, "# Written by the Guard executor while an update trial is open; removed when it ends.\n"+
+	return u.writeGuardDropIn(ctx, "# Written by the kombify Guard executor while an update trial is open; removed when it ends.\n"+
 		"[Unit]\n"+u.haltCondition()+"\n[Service]\nExecStartPre=+-"+systemdCommandLine(hook)+"\n", true)
 }
 
@@ -230,7 +230,7 @@ func (u *Updater) armTrialRecovery(ctx context.Context) error {
 // release in place: the previous Guard is not admissible, so nothing runs it
 // again. What stays is the halt condition and a start limit.
 func (u *Updater) armRecoveryGuard(ctx context.Context, reload bool) error {
-	return u.writeGuardDropIn(ctx, "# Written by the Guard executor after a failed update left no admissible Guard; removed by guard-executor recover.\n"+
+	return u.writeGuardDropIn(ctx, "# Written by the kombify Guard executor after a failed update left no admissible Guard; removed by guard-executor recover.\n"+
 		"[Unit]\n"+u.haltCondition()+recoveryStartLimit, reload)
 }
 

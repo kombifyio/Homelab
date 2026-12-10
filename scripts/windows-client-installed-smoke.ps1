@@ -66,7 +66,7 @@ if ($Installer -eq "setup") {
         throw "The shipped installer uses the product's default local port 5260."
     }
     if (Test-Path -LiteralPath $setupInstallDir) {
-        throw "Refusing the setup smoke: Homelab Runtime is already installed at $setupInstallDir."
+        throw "Refusing the setup smoke: kombify Homelab Runtime is already installed at $setupInstallDir."
     }
 } elseif ([string]::IsNullOrWhiteSpace($InstallDir)) {
     $InstallDir = Join-Path $env:LOCALAPPDATA "Programs\kombify\homelab-smoke-$smokeId"

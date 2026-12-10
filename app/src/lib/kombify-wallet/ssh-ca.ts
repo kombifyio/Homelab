@@ -5,7 +5,7 @@
  * Wallet Store would refuse; the store stays the authority. Signing a
  * certificate is done in the kombify Vault in Cloud.
  *
- * The CA's private key never reaches Cloud: the Wallet generates it,
+ * The CA's private key never reaches kombify Cloud: the Wallet generates it,
  * or the owner imports one through the normal browser-side capture.
  */
 

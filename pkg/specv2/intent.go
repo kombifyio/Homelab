@@ -81,8 +81,8 @@ const (
 // Dashboard surfaces name where the owner manages the homelab day to day
 // (D-2026-12-02-03). Tool-native keeps each app's own UI, self-hosted-homepage
 // deploys the IaC-managed Homepage start page on the node, and kombify-native
-// manages Household, Media and Monitoring through Cloud. Only
-// kombify-native needs Cloud; native app URLs stay reachable in all
+// manages Household, Media and Monitoring through kombify Cloud. Only
+// kombify-native needs kombify Cloud; native app URLs stay reachable in all
 // three. An empty value is the backwards-compatible default for older clients.
 //
 // The intent records the choice only: projecting dashboard_surface onto the

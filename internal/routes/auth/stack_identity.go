@@ -6,7 +6,7 @@ import (
 	"github.com/kombifyio/homelab/pkg/auth/sso"
 )
 
-// launchStackIdentity projects the Stack Identity a Cloud launch
+// launchStackIdentity projects the Stack Identity a kombify Cloud launch
 // token carries. Only the name is required: the character and animation are
 // presentation details the UI defaults. The persisted Stack Identity lives on
 // the homelab row (internal/routes/stacks/stack_identity.go), never on the

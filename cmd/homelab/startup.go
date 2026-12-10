@@ -150,7 +150,7 @@ type routeDeps struct {
 	providerControlDB *sql.DB
 	typedControl      *agentcontrol.Hub
 	portInventory     *portinventory.PostgresAuthority
-	// guardReach is nil unless Guard reach is enabled for a connected
+	// guardReach is nil unless kombify Guard reach is enabled for a connected
 	// edition.
 	guardReach *guardreach.Service
 	// guardPosture is nil when posture is switched off.
@@ -261,7 +261,7 @@ func runHomelab(ctx context.Context) error {
 	}
 
 	// Agent/worker mode: the same binary runs as the node-side daemon
-	// (Guard) instead of the control plane.
+	// (kombify Guard) instead of the control plane.
 	if isAgentMode(os.Args) {
 		return runAgentMode(ctx, os.Args[2:])
 	}
@@ -1175,7 +1175,7 @@ func bootAgentGRPC(cfg *config.Config, boot *v2Boot, log *logger.Logger) (*grpcB
 
 	// When no operator-supplied TLS files are set, try the self-managed agent
 	// CA: production activates only with a deployment-supplied persistent CA; dev
-	// opts in via HOMELAB_AGENT_CA_SELF_MANAGED. This turns Guard
+	// opts in via HOMELAB_AGENT_CA_SELF_MANAGED. This turns kombify Guard
 	// mTLS on without hand-provisioned certificates.
 	var selfManagedCM *auth.CertManager
 	if certFile == "" && keyFile == "" && caFile == "" {
@@ -1819,7 +1819,7 @@ func hydrateIdentityTenantFromMembership(id *identity.Identity, membership *cont
 }
 
 // appendMembershipRole is the one place a stored membership role enters the
-// identity. A membership that came from Cloud sign-in never contributes
+// identity. A membership that came from kombify Cloud sign-in never contributes
 // a role, whatever its stored role_key says: a kombify platform role must not
 // count as owner or administrator, and rows written before Cloud sign-in
 // stopped storing it may still carry one. Only the local owner membership of a
@@ -2201,7 +2201,7 @@ func rateLimitBypassEligible(r *http.Request) bool {
 	if r == nil {
 		return false
 	}
-	// The embedded portal exchange verifies a short-lived, signed Cloud
+	// The embedded portal exchange verifies a short-lived, signed kombify Cloud
 	// token in its handler. It must not share the anonymous page-bootstrap
 	// bucket: a normal iframe loads enough state in parallel to exhaust that
 	// bucket before its first authenticated session can be established.

@@ -17,7 +17,7 @@ import (
 )
 
 // isGuardExecutorMode reports whether the binary was invoked as
-// `homelab guard-executor`: the privileged half of Guard.
+// `homelab guard-executor`: the privileged half of kombify Guard.
 func isGuardExecutorMode(args []string) bool { return len(args) > 1 && args[1] == "guard-executor" }
 
 // runGuardExecutor runs one of the privileged executor's subcommands:

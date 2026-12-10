@@ -34,7 +34,7 @@ export interface UseCaseAccessChoice {
 
 /**
  * Where the owner manages the homelab day to day (D-2026-12-02-03): each
- * app's own UI, the self-hosted Homepage start page, or Cloud.
+ * app's own UI, the self-hosted Homepage start page, or kombify Cloud.
  */
 export type DashboardSurface = NonNullable<WizardIntent["dashboard_surface"]>;
 

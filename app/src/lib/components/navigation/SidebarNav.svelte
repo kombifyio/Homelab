@@ -78,7 +78,7 @@
 
   /**
    * The rail head shows the elongated Homelab lockup (owner, 2026-10-04: the
-   * tools keep their product logo; the interactive BrandMark is Cloud
+   * tools keep their product logo; the interactive BrandMark is kombify Cloud
    * only for now). It keeps the rail standard's start-page rule: a pointer
    * click on the start page unfolds a folded rail instead of navigating; a
    * keyboard activation only does so for a folded rail and is otherwise the

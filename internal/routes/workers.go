@@ -68,10 +68,10 @@ type WorkerRouteConfig struct {
 	StackKitOperations   WorkerStackKitOperations
 	RuntimeLogs          WorkerRuntimeLogWriter
 	PortObservations     portinventory.ObservationWriter
-	// Reach is the Guard reach service (kombify.me relay binding and
+	// Reach is the kombify Guard reach service (kombify.me relay binding and
 	// Connect resource). Nil in editions without a Cloud connection.
 	Reach WorkerReach
-	// Posture is the Guard posture service: host security, recovery and
+	// Posture is the kombify Guard posture service: host security, recovery and
 	// update observations. Nil in editions without posture.
 	Posture WorkerPosture
 	// Telemetry stores the host and container telemetry a Guard sends over the

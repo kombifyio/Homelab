@@ -23,6 +23,9 @@ func AutoWiringPlanForAppliedWorkloads(catalog *stackkitrelease.UseCaseCatalog, 
 	if catalog == nil {
 		return stackkitrelease.AutoWiringPlan{}, fmt.Errorf("stackkitrelease: use-case catalog is required to project the auto-wiring plan")
 	}
+	if applyGeneration < 0 {
+		return stackkitrelease.AutoWiringPlan{}, fmt.Errorf("stackkitrelease: negative apply generation %d", applyGeneration)
+	}
 	primary := map[string]stackkitrelease.AppliedUseCaseState{}
 	addOns := map[string][]string{}
 	for _, workload := range workloads {
@@ -70,7 +73,50 @@ func AutoWiringPlanForAppliedWorkloads(catalog *stackkitrelease.UseCaseCatalog, 
 		state.EnabledAddOns = sortedUnique(addOns[slug])
 		states = append(states, state)
 	}
-	return stackkitrelease.BuildAutoWiringPlan(catalog, serverID, states)
+	plan, err := stackkitrelease.BuildAutoWiringPlan(catalog, serverID, states)
+	if err != nil {
+		return plan, err
+	}
+	// Platform modules can be applied without resolving to a use case. Their
+	// module refs come from the verified Apply receipt, not the use-case catalog.
+	modules := map[string]bool{"uptime-kuma": false, "sites-export": false}
+	for _, workload := range workloads {
+		if workload.State != "applied" {
+			continue
+		}
+		for _, ref := range workload.ModuleRefs {
+			if _, supported := modules[ref]; supported {
+				modules[ref] = true
+			}
+		}
+	}
+	for _, module := range []string{"sites-export", "uptime-kuma"} {
+		if !modules[module] {
+			continue
+		}
+		slug := "platform-" + module
+		if _, exists := primary[slug]; exists {
+			return stackkitrelease.AutoWiringPlan{}, fmt.Errorf("stackkitrelease: platform module %q collides with applied use-case %q", module, slug)
+		}
+		entry := stackkitrelease.AutoWiringEntry{
+			Slug: slug, Alternative: module, Components: []string{module},
+			SupplyDockLeaseDimension: "homelab.usecase." + slug + "." + module,
+			RelayActivationDefault:   relayReady, Ready: relayReady,
+			ReasonKey: stackkitrelease.AutoWiringReasonNotApplied,
+		}
+		if relayReady {
+			entry.ReasonKey = stackkitrelease.AutoWiringReasonReady
+			plan.ReadyCount++
+		} else {
+			plan.PendingCount++
+		}
+		plan.Entries = append(plan.Entries, entry)
+	}
+	if applyGeneration > plan.ApplyGeneration {
+		plan.ApplyGeneration = applyGeneration
+	}
+	sort.Slice(plan.Entries, func(i, j int) bool { return plan.Entries[i].Slug < plan.Entries[j].Slug })
+	return plan, nil
 }
 
 // sortedUnique returns the sorted distinct non-empty values.

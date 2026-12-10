@@ -1,4 +1,4 @@
-// Package postureagent is the Guard side of Guard posture. On a fixed
+// Package postureagent is the Guard side of kombify Guard posture. On a fixed
 // cadence it observes the host through the privileged executor's read-only
 // StackKits operations (the host security baseline and the backup repository),
 // reports what it saw to the control plane over the Guard's authenticated
@@ -103,7 +103,7 @@ type Agent struct {
 // New validates the configuration.
 func New(cfg Config) (*Agent, error) {
 	if strings.TrimSpace(cfg.URL) == "" || cfg.HTTPClient == nil || cfg.Observer == nil {
-		return nil, errors.New("the Guard posture needs the control plane URL, a client and an observer")
+		return nil, errors.New("kombify Guard posture needs the control plane URL, a client and an observer")
 	}
 	if cfg.Now == nil {
 		cfg.Now = func() time.Time { return time.Now().UTC() }
@@ -120,7 +120,7 @@ func New(cfg Config) (*Agent, error) {
 	}
 	if local := cfg.Local; local != nil {
 		if local.Repairer == nil || local.Ledger == nil {
-			return nil, errors.New("the Guard local repair needs a repairer and a ledger")
+			return nil, errors.New("kombify Guard local repair needs a repairer and a ledger")
 		}
 		if local.Monotonic == nil {
 			anchor := time.Now()

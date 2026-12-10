@@ -1,5 +1,5 @@
 // Package guardbootstrap renders the first-boot payload that installs and
-// enrols the Guard on a freshly provisioned managed node.
+// enrols the kombify Guard on a freshly provisioned managed node.
 //
 // It is deliberately provider-neutral: it is the first-boot convergence of the
 // standard image path, so every provider that accepts cloud-init user data on

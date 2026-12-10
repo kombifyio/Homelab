@@ -173,7 +173,7 @@ func resolveCloudAuthorizationURL(req *http.Request) *string {
 		return nil
 	}
 
-	// The shared v2 authflow is the canonical browser entrypoint for Cloud
+	// The shared v2 authflow is the canonical browser entrypoint for kombify Cloud
 	// sign-in. Keep issuer/client resolution as the enablement gate, but route the
 	// browser through the local handler so Homelab owns provider selection,
 	// state, callback handling, and session minting consistently.

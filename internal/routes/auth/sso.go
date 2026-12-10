@@ -60,7 +60,7 @@ type PortalSession struct {
 }
 
 // RegisterRuntimeSSORoutes registers POST /api/v1/auth/portal-verify, which
-// verifies the SSO token from the Cloud Portal.
+// verifies the SSO token from the kombify Cloud Portal.
 func RegisterRuntimeSSORoutes(r *httpx.Router, ps PortalSession) {
 	// Portal verify endpoint validates SSO and establishes the V2 session.
 	r.POST("/api/v1/auth/portal-verify", handleRuntimePortalVerify(ps))
@@ -72,7 +72,7 @@ func RegisterRuntimeSSORoutes(r *httpx.Router, ps PortalSession) {
 }
 
 // handlePortalVerify handles POST /api/v1/auth/portal-verify
-// Called by frontend when user arrives with SSO token from Cloud Portal.
+// Called by frontend when user arrives with SSO token from kombify Cloud Portal.
 //
 // Request:
 //
@@ -132,7 +132,7 @@ func handleRuntimePortalVerify(ps PortalSession) func(e *httpx.Event) error {
 		// this subject's session may present it again; nobody else may.
 		reserved := replay.Reserve(payload.ID, time.Unix(payload.ExpiresAt, 0).Add(portalSSOClockSkew))
 		if !reserved && !portalSessionHeldBy(e.Request, ps, payload.Sub) {
-			// The embed recovers by asking Cloud for a fresh token.
+			// The embed recovers by asking kombify Cloud for a fresh token.
 			return httpx.Error(e, http.StatusUnauthorized, ksapi.ErrCodeUnauthorized,
 				"SSO token has already been used", map[string]any{
 					"reason_code": portalSSOTokenReplayed,
@@ -192,7 +192,7 @@ func handleRuntimePortalVerify(ps PortalSession) func(e *httpx.Event) error {
 	}
 }
 
-// ssoProviderKey is the control-plane provider key for Cloud SSO users.
+// ssoProviderKey is the control-plane provider key for kombify Cloud SSO users.
 const ssoProviderKey = "cloud"
 
 // setPortalSessionCookies issues the browser session for a completed portal
@@ -200,7 +200,7 @@ const ssoProviderKey = "cloud"
 //
 // The production portal (kombify.io) and this app (homelab.kombify.io) are
 // one site, so the SameSite=Lax session cookie every login issues reaches the
-// embedded app. A Cloud Render PR preview frames Homelab from
+// embedded app. A kombify Cloud Render PR preview frames Homelab from
 // *.onrender.com: that is cross-site, and a Lax cookie never accompanies the
 // embedded requests, so the exchange succeeds and /api/v2/whoami still sees no
 // session. For that one sanctioned portal origin the session and the CSRF

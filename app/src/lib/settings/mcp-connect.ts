@@ -4,13 +4,13 @@
 //
 // - Hosted (SaaS) Homelab: the kombify connector at api.kombify.io, where every client signs in
 //   itself with the kombify account (OAuth).
-// - Self-hosted and linked to Cloud: the kombify connector plus the local ways in.
+// - Self-hosted and linked to kombify Cloud: the kombify connector plus the local ways in.
 // - Self-hosted, not linked: only the local ways in, this Homelab's own `/api/v1/mcp` and the
 //   `stackkit` connector (`stackkit-mcp`, docs/agent/stackkit-mcp.md).
 // - Full Local (`loc=local`): only the local ways in, whatever else is true, and no claim of a
-//   cloud connection: nothing goes through Cloud.
+//   cloud connection: nothing goes through kombify Cloud.
 
-/** The kombify MCP connector; the same address Cloud shows. */
+/** The kombify MCP connector; the same address kombify Cloud shows. */
 export const CLOUD_MCP_ADDRESS = "https://api.kombify.io/mcp";
 
 /** Homelab Runtime's own product MCP on this installation. */

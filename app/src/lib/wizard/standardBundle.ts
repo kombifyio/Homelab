@@ -567,7 +567,7 @@ export const ACTIVE_STANDARD_BUNDLE: StandardBundleDefinition = {
       },
     ],
     // Product invariant: every lane exposes the same provisioning choices.
-    // Cloud only changes convenience/defaults; it must never gate
+    // kombify Cloud only changes convenience/defaults; it must never gate
     // one-liner or direct SSH setup for user-owned self-hosted homelabs.
     serverProvisioningModes: [
       {

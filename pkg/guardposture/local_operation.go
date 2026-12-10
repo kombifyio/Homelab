@@ -143,7 +143,7 @@ func localDeny(code, format string, args ...any) *guardbinding.Denial {
 	if denial.Guidance == "" {
 		switch code {
 		case DenyLocalPolicyUnregistered:
-			denial.Guidance = "Guard holds no current repair authority for this server, so it only observes. The owner approves automatic repair again to register a new policy version."
+			denial.Guidance = "kombify Guard holds no current repair authority for this server, so it only observes. The owner approves automatic repair again to register a new policy version."
 		case DenyLocalPolicyScope:
 			denial.Guidance = "The local policy does not cover this repair; it stays with a person. Repair it from the server's security view."
 		}

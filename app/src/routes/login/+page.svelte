@@ -65,7 +65,7 @@
         ? {
             id: "primary",
             kind: "auth0",
-            label: "kombify",
+            label: "kombify Cloud",
             auth_url: authStore.cloudAuthUrl,
           }
         : null),

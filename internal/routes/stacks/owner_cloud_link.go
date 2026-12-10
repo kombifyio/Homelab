@@ -29,7 +29,7 @@ func runtimeVerifiedCloudProfile(ctx context.Context, runtime auth.RuntimeStore,
 	return &cloudLinkIdentity{ExternalID: ownerID, Email: profile.Email, EmailVerified: true, DisplayName: profile.DisplayName}
 }
 
-// cloudLinkIdentity is the server-side verified identity of a Cloud
+// cloudLinkIdentity is the server-side verified identity of a kombify Cloud
 // profile linked to a local operator in the canonical instance projection.
 // It is the only trusted identity source for the cloud-linked owner bootstrap.
 type cloudLinkIdentity struct {

@@ -18,7 +18,7 @@ import (
 // workerReachMaxBody bounds one reach exchange: a host proof is at most 4 KiB.
 const workerReachMaxBody = 16 << 10
 
-// WorkerReach is the Guard reach service as the worker routes use it.
+// WorkerReach is the kombify Guard reach service as the worker routes use it.
 type WorkerReach interface {
 	Enroll(ctx context.Context, enrollment guardreach.Enrollment) error
 	Exchange(ctx context.Context, tenantID, workerID string, request guardreach.ExchangeRequest) (*guardreach.Document, error)

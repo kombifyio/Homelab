@@ -19,7 +19,7 @@ import (
 )
 
 const (
-	// guardReachEnabledEnv switches Guard reach on for a connected
+	// guardReachEnabledEnv switches kombify Guard reach on for a connected
 	// (SaaS) deployment. It is off by default: reach publishes a server at a
 	// kombify.me address, so a rollout is an explicit operator decision.
 	guardReachEnabledEnv = "HOMELAB_GUARD_REACH_ENABLED"
@@ -66,7 +66,7 @@ func bootMaintenanceOriginGateway(log *logger.Logger) *guardreach.Gateway {
 	return gateway
 }
 
-// bootGuardReach composes the Guard reach service for a connected
+// bootGuardReach composes the kombify Guard reach service for a connected
 // edition. A self-managed installation, a deployment without the explicit
 // enable flag and one missing either credential (the service-auth secret for
 // Connect, the platform kombify.me key for the relay) run no reach at all;

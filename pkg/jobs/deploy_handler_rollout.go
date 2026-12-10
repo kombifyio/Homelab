@@ -415,7 +415,7 @@ func (r *deployRollout) runSimulationGate(ctx context.Context) error {
 	if r.managedRuntime && !runtimeActionStatusAllowed(runtimeActionProofStatus(proof), "accepted", "passed", string(runtimeaction.StatusReady), string(runtimeaction.StatusVerified)) {
 		return wrapProvisionError(StepSimulationGate,
 			fmt.Sprintf("simulation gate returned non-success status %q", runtimeActionProofStatus(proof)),
-			"Managed Cloud rollouts require a passing simulation gate.")
+			"Managed kombify Cloud rollouts require a passing simulation gate.")
 	}
 	r.recordPhase(RuntimePhaseSimulationPassed)
 	return nil
@@ -487,7 +487,7 @@ func (r *deployRollout) runRollout(ctx context.Context) error {
 		if r.managedRuntime && !runtimeActionStatusAllowed(rolloutStatus, string(runtimeaction.StatusApplied), string(runtimeaction.StatusCompletedDegraded)) {
 			return wrapProvisionError(StepRolloutRunner,
 				fmt.Sprintf("StackKits rollout returned non-applied status %q", runtimeActionProofStatus(proof)),
-				"Managed Cloud rollouts require an applied StackKits rollout result.")
+				"Managed kombify Cloud rollouts require an applied StackKits rollout result.")
 		}
 		mergeStackKitOutputs(r.stackKitOutputs, result)
 		if components, ok := result[DegradedComponentsResultField]; ok {

@@ -1,7 +1,7 @@
 //go:build !linux
 
 // Package procfence proves that a previous executor process group is gone
-// before Guard admits conflicting work after a restart.
+// before kombify Guard admits conflicting work after a restart.
 package procfence
 
 import "time"

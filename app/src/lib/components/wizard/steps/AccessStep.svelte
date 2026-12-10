@@ -33,7 +33,7 @@
     /** Without it the step asks only for the reach (the first-visit setup). */
     onDashboardSurfaceSelect?: (value: DashboardSurface) => void;
     lane?: WizardDeploymentLane;
-    /** Cloud is reachable: the hosted lane or a Cloud-linked owner. */
+    /** kombify Cloud is reachable: the hosted lane or a Cloud-linked owner. */
     cloudConnected?: boolean;
     /** The setup depth the new homelab starts with; unset for an existing one. */
     bootstrapLevel?: BootstrapLevel;

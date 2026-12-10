@@ -2,7 +2,7 @@
   /**
    * The homelab's title: the saved Stack Identity, without a badge behind it.
    * A stack_identity.v2 record is one lockup (its own mark and wordmark, in
-   * the colours the person chose in Cloud), the same component Cloud's
+   * the colours the person chose in kombify Cloud), the same component Cloud's
    * home uses, so both show the identity alike. A v1 identity keeps the
    * character icon and the name in its text effect. Before an identity is
    * saved, the plain fallback text (owner direction 2026-09-26).

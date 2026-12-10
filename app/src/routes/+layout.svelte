@@ -297,7 +297,7 @@
     }
   });
 
-  // Name the page for the host (inside Cloud its Companion cannot see
+  // Name the page for the host (inside kombify Cloud its Companion cannot see
   // this frame). Pages add the object they show on top of this.
   $effect(() => {
     setViewContextRoute(page.url.pathname);

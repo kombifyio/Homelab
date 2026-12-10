@@ -31,7 +31,7 @@ func RegisterRuntimeRoutesWithConfig(r *httpx.Router, mode config.DeploymentMode
 	// Stack identity routes live with the homelab (internal/routes/stacks):
 	// the homelab name is the Stack Identity name.
 
-	// Provider logout for hosted Cloud login.
+	// Provider logout for hosted kombify Cloud login.
 	r.GET("/api/v1/auth/logout", handleRuntimeOIDCLogout())
 
 	// Browser-facing root paths, formerly owned by the Node SSR layer. They
@@ -40,7 +40,7 @@ func RegisterRuntimeRoutesWithConfig(r *httpx.Router, mode config.DeploymentMode
 	r.GET("/auth/logout", handleWebAuthLogoutRedirect(cfg.PortalSession.CookieName, mode))
 	r.GET("/auth/cloud-logout", handleCloudLogoutRedirect(mode))
 
-	// Cloud-link flow: connect a Cloud profile to the local operator
+	// Cloud-link flow: connect a kombify Cloud profile to the local operator
 	// account (PKCE authorization-code flow, used by the cloud-linked owner
 	// source in the stack creation wizard).
 	r.POST("/api/v1/auth/cloud-link/start", handleRuntimeCloudLinkStart(cfg.Runtime, mode))
@@ -48,6 +48,6 @@ func RegisterRuntimeRoutesWithConfig(r *httpx.Router, mode config.DeploymentMode
 	r.GET("/api/v1/auth/cloud-link/status", getRuntimeCloudLinkStatus(cfg.Runtime))
 	r.DELETE("/api/v1/auth/cloud-link", deleteRuntimeCloudLink(cfg.Runtime))
 
-	// SSO routes for Cloud Portal integration
+	// SSO routes for kombify Cloud Portal integration
 	RegisterRuntimeSSORoutes(r, cfg.PortalSession)
 }

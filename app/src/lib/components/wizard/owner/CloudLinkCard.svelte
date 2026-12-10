@@ -1,6 +1,6 @@
 <!--
-  CloudLinkCard - "Use Cloud profile" owner source for self-hosted
-  installs. Connects the operator's Cloud account via the hosted
+  CloudLinkCard - "Use kombify Cloud profile" owner source for self-hosted
+  installs. Connects the operator's kombify Cloud account via the hosted
   login (PKCE popup; new-tab fallback keeps the wizard state alive when
   popups are blocked). Identity always derives server-side from the verified
   link - the wizard never collects cloud credentials or identity fields.

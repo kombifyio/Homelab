@@ -2,7 +2,7 @@
  * postMessage Bridge for Embedded Mode
  *
  * Provides bidirectional communication between the embedded app (iframe)
- * and the parent Cloud Portal.
+ * and the parent kombify Cloud Portal.
  *
  * Inbound messages (portal → app):
  *   { type: 'navigate', path: '/stacks/abc' }
@@ -336,7 +336,7 @@ export function getPortalOrigin(): string | null {
 }
 
 /**
- * True when an AI handover can actually reach Cloud. Standalone
+ * True when an AI handover can actually reach kombify Cloud. Standalone
  * sessions (homelab.kombify.io opened directly) have no parent shell and
  * nothing listens for the fallback event, so callers must not offer the
  * action there.
@@ -345,7 +345,7 @@ export function aiErrorHandoverAvailable(): boolean {
   return browser && window.parent !== window;
 }
 
-/** Ask the parent Cloud shell to open its AI panel with error context. */
+/** Ask the parent kombify Cloud shell to open its AI panel with error context. */
 export function requestAiErrorHandover(
   request: AiErrorHandoverRequest,
   onUpdate: (update: AiErrorHandoverUpdate) => void = () => undefined,

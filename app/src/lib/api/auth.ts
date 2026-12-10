@@ -108,7 +108,7 @@ export interface StackIdentitySettingsResponse {
   sync?: { cloud_revision: number; pending: boolean };
 }
 
-/** One Cloud sync step (POST /api/v1/auth/stack-identity/sync). */
+/** One kombify Cloud sync step (POST /api/v1/auth/stack-identity/sync). */
 export interface StackIdentitySyncResponse extends StackIdentitySettingsResponse {
   action: "none" | "in_sync" | "adopt_cloud" | "push_local";
   reason: string;
@@ -151,7 +151,7 @@ export async function completeOIDCCallback(
 /**
  * The origin of the page embedding this app, or undefined when it runs
  * top-level. The portal exchange sends it: the production portal is same-site
- * with this app, but a Cloud Render PR preview frames it cross-site,
+ * with this app, but a kombify Cloud Render PR preview frames it cross-site,
  * and the server issues cross-site browser cookies for that sanctioned origin
  * only when it knows the embedding origin.
  */

@@ -86,7 +86,7 @@ func TestJobStatsRequiresAuthentication(t *testing.T) {
 }
 
 // Regression (kombify-Techstack-7kf0): an operator who signed in directly
-// through Auth0 has no projected Cloud profile yet. The automatic cloud
+// through Auth0 has no projected kombify Cloud profile yet. The automatic cloud
 // owner bootstrap must accept the email the Gateway signed as verified, and
 // must still fail closed when the signed identity does not assert it.
 func TestAutomaticCloudOwnerBootstrapUsesEdgeVerifiedEmail(t *testing.T) {

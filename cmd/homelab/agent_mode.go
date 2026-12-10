@@ -28,7 +28,7 @@ const guardWatchdogStall = 90 * time.Second
 
 // isAgentMode reports whether the binary was invoked as `homelab agent`.
 // The agent/worker mode turns the homelab binary into the node-side daemon
-// (Guard, the RIL server connection + monitoring agent): it dials Core
+// (kombify Guard, the RIL server connection + monitoring agent): it dials Core
 // over mTLS gRPC, heartbeats, ships metrics, executes diagnostic commands, and
 // reconnects with backoff on any failure.
 func isAgentMode(args []string) bool {
@@ -95,7 +95,7 @@ func parseAgentModeConfig(args []string) (*agentModeConfig, error) {
 	fs.StringVar(&cfg.inventoryURL, "inventory-url", envDefault("HOMELAB_INVENTORY_URL", ""),
 		"HTTPS inventory endpoint (prefer enrollment-file)")
 	fs.StringVar(&cfg.stateDir, "state-dir", envDefault(guardStateDirEnv, ""),
-		"Guard state directory for the identity key and enrollment state (default "+defaultGuardStateDir()+")")
+		"kombify Guard state directory for the identity key and enrollment state (default "+defaultGuardStateDir()+")")
 	fs.StringVar(&cfg.agentTokenFile, "agent-token-file", envDefault("HOMELAB_AGENT_TOKEN_FILE", ""),
 		"root-readable bearer token file for the HTTPS channel")
 	fs.StringVar(&cfg.accessManifest, "access-manifest", envDefault("HOMELAB_ACCESS_MANIFEST", ""),

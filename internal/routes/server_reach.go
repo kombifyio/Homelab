@@ -27,7 +27,7 @@ const (
 	reachReasonInvalid     = "public_reach_invalid"
 )
 
-// ServerReachControl is the owner's side of Guard reach: publishing one
+// ServerReachControl is the owner's side of kombify Guard reach: publishing one
 // server at a public kombify.me address, or withdrawing it.
 type ServerReachControl interface {
 	SetPublic(ctx context.Context, tenantID, workerID, ownerSubject string, want guardreach.PublicReach) (*guardreach.Row, error)
@@ -107,7 +107,7 @@ func (h serverRuntimeHandlers) reachSetPublic(e *httpx.Event) error {
 		return httpx.Error(e, http.StatusServiceUnavailable, ksapi.ErrCodeUnavailable, "Guard reach is unavailable", map[string]any{"reason": reachReasonUnavailable})
 	}
 	if strings.TrimSpace(server.WorkerID) == "" {
-		return httpx.Error(e, http.StatusConflict, ksapi.ErrCodeConflict, "This server has no Guard", map[string]any{"reason": postureReasonNotReady})
+		return httpx.Error(e, http.StatusConflict, ksapi.ErrCodeConflict, "This server has no kombify Guard", map[string]any{"reason": postureReasonNotReady})
 	}
 	ownerID, _, _ := authenticatedUser(e)
 	raw, readErr := io.ReadAll(io.LimitReader(e.Request.Body, 4097))

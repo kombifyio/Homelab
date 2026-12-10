@@ -18,7 +18,7 @@ import (
 // additive evidence: an unavailable catalog, reach read or plan leaves the
 // field absent instead of failing the applied-state read.
 func (h serverRuntimeHandlers) autoWiringPlan(ctx context.Context, server controlplane.ServerRuntime, fact serverAppliedStateResponse) *stackkitrelease.AutoWiringPlan {
-	if fact.Status != appliedStateCurrent || fact.ApplyGeneration == nil || len(fact.Workloads) == 0 {
+	if fact.Status != appliedStateCurrent || fact.ApplyGeneration == nil {
 		return nil
 	}
 	catalog, err := stackkitrelease.ResolveUseCaseCatalog()

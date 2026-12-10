@@ -20,7 +20,7 @@ import (
 )
 
 const (
-	// guardPostureEnabledEnv is the kill switch of Guard posture. It is
+	// guardPostureEnabledEnv is the kill switch of kombify Guard posture. It is
 	// on by default: observing the host baseline changes nothing on a host.
 	guardPostureEnabledEnv = "HOMELAB_GUARD_POSTURE_ENABLED"
 
@@ -33,7 +33,7 @@ const (
 	guardPostureRepairMaxAttemptEnv = "HOMELAB_GUARD_REPAIR_MAX_ATTEMPTS_PER_DAY"
 )
 
-// bootGuardPosture composes the Guard posture service: the persisted
+// bootGuardPosture composes the kombify Guard posture service: the persisted
 // host security, recovery and update observations, their findings and alerts,
 // and the bounded repair. Every bound has a default; an environment value only
 // tightens or relaxes it within what the service itself accepts.

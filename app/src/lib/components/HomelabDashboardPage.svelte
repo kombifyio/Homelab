@@ -968,7 +968,7 @@
     return liveNodes === 0 && custodyLeases.length > 0;
   });
 
-  // What Cloud's Companion is told about this page while it is
+  // What kombify Cloud's Companion is told about this page while it is
   // embedded: where the rollout stands and the ids of the failure or running
   // job on screen. Ids and codes only. The subject is the deployment when the
   // homelab has exactly one, so it is never a guess between several.

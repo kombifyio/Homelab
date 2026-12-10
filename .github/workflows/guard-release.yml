@@ -1,6 +1,6 @@
 name: Guard release
 
-# Builds, signs and publishes the Guard artifacts the control plane
+# Builds, signs and publishes the kombify Guard artifacts the control plane
 # serves. Signing is Sigstore keyless: the certificate identity of every
 # signature is this workflow file on the main branch of this repository, run on a
 # GitHub-hosted runner by a dispatch or the nightly schedule, which is exactly
@@ -788,8 +788,8 @@ jobs:
           tag="guard-v${VERSION}"
           if ! gh api "repos/${GITHUB_REPOSITORY}/releases/tags/${tag}" >/dev/null 2>&1; then
             gh release create "$tag" --target "${SOURCE_SHA:-$GITHUB_SHA}" --prerelease \
-              --title "Guard ${VERSION}" \
-              --notes "Signed Guard artifacts. Verify with the pinned release identity; the control plane serves these bytes once built with GUARD_RELEASE_VERSION=${VERSION}."
+              --title "kombify Guard ${VERSION}" \
+              --notes "Signed kombify Guard artifacts. Verify with the pinned release identity; the control plane serves these bytes once built with GUARD_RELEASE_VERSION=${VERSION}."
           fi
           names="$(gh api "repos/${GITHUB_REPOSITORY}/releases/tags/${tag}" --jq '.assets[].name')"
           # Binaries and their bundles are immutable: an asset that exists must

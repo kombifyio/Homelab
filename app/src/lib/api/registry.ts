@@ -79,7 +79,7 @@ export interface CanonicalRuntimeTargetEvidence {
   };
 }
 
-/** One Guard reach registration; `reason_code` names why it is not registered. */
+/** One kombify Guard reach registration; `reason_code` names why it is not registered. */
 export interface CanonicalGuardReachTarget {
   state: "pending" | "registered" | "failed" | "revoked" | "not_enabled";
   /**
@@ -96,7 +96,7 @@ export interface CanonicalGuardReachTarget {
 }
 
 /**
- * Guard reach as the control plane persisted it. `ready` is the
+ * kombify Guard reach as the control plane persisted it. `ready` is the
  * "Reachable and governed" state; nothing here is derived client-side, and a
  * missing section means the deployment has no Cloud connection.
  */

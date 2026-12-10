@@ -65,7 +65,7 @@ export interface WizardIntent {
   };
   /**
    * Where the owner manages the homelab day to day. Only kombify-native needs
-   * Cloud; omitted keeps the recorded choice (older clients).
+   * kombify Cloud; omitted keeps the recorded choice (older clients).
    */
   dashboard_surface?: "tool-native" | "self-hosted-homepage" | "kombify-native";
   /**

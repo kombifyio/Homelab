@@ -1,5 +1,5 @@
 /**
- * Cloud → creation wizard self-disclosure handoff.
+ * kombify Cloud → creation wizard self-disclosure handoff.
  *
  * The Cloud dashboard captures a voluntary self-description and opens
  * `/stacks/new` with the raw answers as query parameters. This module reads

@@ -57,7 +57,7 @@ function Show-Usage {
 # consume it without persisting any credential, so the command must stay valid
 # for the supported Linux installer instead.
 function Stop-UnsupportedManagedGuard {
-    Write-Host "This command enrolls a managed server through the outbound HTTPS Guard, which runs on Linux." -ForegroundColor Red
+    Write-Host "This command enrolls a managed server through the outbound HTTPS kombify Guard, which runs on Linux." -ForegroundColor Red
     Write-Host "No Windows Guard is published, so nothing was sent to the control plane and the pairing capability was not redeemed." -ForegroundColor Yellow
     Write-Host "Run the Linux command from the dashboard on the server instead; the capability stays valid until it expires."
     Write-Host "Set `$env:HOMELAB_REGISTRATION_ONLY='1' only for the legacy one-shot registration without a persistent Guard."

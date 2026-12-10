@@ -113,7 +113,7 @@ func writeRolloutRetryError(e *httpx.Event, err error) error {
 	case errors.Is(err, orchestrator.ErrDeployRuntimeEvidenceUnavailable):
 		return rolloutRetryUnavailable(e, "Canonical Guard runtime evidence is temporarily unavailable")
 	case errors.Is(err, orchestrator.ErrNoAssignedWorkers):
-		return httpx.Error(e, http.StatusConflict, ksapi.ErrCodeConflict, "The managed server is not currently connected through Guard", map[string]any{
+		return httpx.Error(e, http.StatusConflict, ksapi.ErrCodeConflict, "The managed server is not currently connected through kombify Guard", map[string]any{
 			detailsKeyReasonCode: "rollout_retry_guard_not_connected",
 		})
 	case errors.Is(err, orchestrator.ErrRolloutRetryInvalid), errors.Is(err, stackrouting.ErrInvalid), errors.Is(err, stackrouting.ErrIdempotencyConflict):
