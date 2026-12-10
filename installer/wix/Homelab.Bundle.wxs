@@ -3,6 +3,9 @@
   User-facing Burn bootstrapper for the Homelab Runtime Windows client.
   The MSI remains the install/upgrade authority; this bundle only provides a
   friendly setup.exe entry point and chains the exact MSI produced beside it.
+  Burn takes the bundle's scope from that MSI: the per-user bundle (the default
+  setup) registers in HKCU and never elevates; the -Machine bundle is per machine.
+  InstallRoot is [LocalAppDataFolder]Programs\ or [ProgramFiles6432Folder].
 -->
 <Wix xmlns="http://wixtoolset.org/schemas/v4/wxs"
      xmlns:bal="http://wixtoolset.org/schemas/v4/wxs/bal">
@@ -17,8 +20,8 @@
         Theme="hyperlinkLicense"
         LicenseUrl="https://github.com/kombifyio/Homelab/blob/main/LICENSE"
         SuppressOptionsUI="yes"
-        LaunchTarget="[ProgramFiles6432Folder]kombify\$(var.InstallDirectoryName)\kombify-homelab-client.exe"
-        LaunchWorkingFolder="[ProgramFiles6432Folder]kombify\$(var.InstallDirectoryName)" />
+        LaunchTarget="$(var.InstallRoot)kombify\$(var.InstallDirectoryName)\kombify-homelab-client.exe"
+        LaunchWorkingFolder="$(var.InstallRoot)kombify\$(var.InstallDirectoryName)" />
     </BootstrapperApplication>
     <Chain>
       <MsiPackage SourceFile="$(var.MsiPath)" />

@@ -11,6 +11,7 @@ import (
 	"github.com/kombifyio/homelab/internal/walletsync"
 	"github.com/kombifyio/homelab/pkg/controlplane"
 	"github.com/kombifyio/homelab/pkg/jobs"
+	"github.com/kombifyio/homelab/pkg/secrets"
 )
 
 // enqueueWithSync enqueues a job and sets up progress synchronization.
@@ -432,7 +433,9 @@ func (o *Orchestrator) ensureControlPlaneStackForJob(ctx context.Context, job jo
 	)
 	config := map[string]any{}
 	if spec, ok := job.Payload["spec"].(map[string]interface{}); ok {
-		config["user_config"] = spec
+		// The stack record stores only the redacted configuration, exactly
+		// like the create route; the job keeps the spec it executes.
+		config["user_config"] = secrets.RedactConfigForStorage(spec)
 	}
 	for _, key := range []string{
 		runtimeFieldLane,

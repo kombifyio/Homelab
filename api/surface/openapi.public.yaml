@@ -3990,9 +3990,9 @@ paths:
         "401":
           description: Caller is not authenticated
         "403":
-          description: Caller does not own the server
+          description: Organization context is missing, or the caller's server has no runtime agent to rotate
         "404":
-          description: Server or runtime agent not found
+          description: Server or runtime agent not found; a server of another owner answers the same
         "409":
           description: Stale generation or idempotency conflict
   /api/v1/workers/{id}/heartbeat:
@@ -7852,7 +7852,7 @@ paths:
       tags: [Services]
       summary: Record an unmanaged service that already runs on an owned server
       description: >-
-        Adds an observed (unmanaged) service row for a server of an owned stack. The row is keyed by stack, server and service name, so repeating the call updates the same row. Nothing is deployed or probed. Either `name` or `service_id` is required and is normalized to a lower-case key. A stack the caller does not own is refused with 403 and an unknown stack or server with 404.
+        Adds an observed (unmanaged) service row for a server of an owned stack. The row is keyed by stack, server and service name, so repeating the call updates the same row. Nothing is deployed or probed. Either `name` or `service_id` is required and is normalized to a lower-case key. A stack the caller does not own answers exactly like an unknown stack or server, with 404.
       requestBody:
         required: true
         content:

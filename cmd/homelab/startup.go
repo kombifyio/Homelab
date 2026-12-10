@@ -404,6 +404,7 @@ func runHomelab(ctx context.Context) error {
 	// Spec-file custody runs detached from any request: it is system work.
 	orchCfg.SpecFiles = diskcustody.SpecFiles{DB: tenantcontext.Database(ctx, v2Boot.db.DB)}
 	startDiskCustodyImport(ctx, v2Boot.db.DB, log)
+	startDiskCustodyReseal(ctx, v2Boot.db.DB, log)
 	portInventory := portinventory.NewPostgresAuthority(v2Boot.db.DB)
 	orchCfg.PortInventory = portInventory
 	// Removing a stack whose owner server is gone reads that server and ends its
@@ -736,6 +737,8 @@ func handleEarlyCommand(ctx context.Context, args []string) (bool, error) {
 		return true, runGuardTenantRebind(ctx, args[2:])
 	case "managed-runtime-retenant":
 		return true, runManagedRuntimeRetenant(ctx, args[2:])
+	case "default-tenant-move":
+		return true, runDefaultTenantMove(ctx, args[2:])
 	case "support-ionos-memory-replacement":
 		return true, runSupportIONOSMemoryReplacement(ctx, args[2:])
 	case "wallet-migration":

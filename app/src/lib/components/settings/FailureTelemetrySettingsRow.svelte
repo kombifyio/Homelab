@@ -52,7 +52,6 @@
 
 <SettingsRow
   label={tr("settings.failureTelemetry.label")}
-  description={tr("settings.failureTelemetry.description")}
   for={preference.kind === "ready" || preference.kind === "saving" ? switchId : undefined}
 >
   {#if preference.kind === "ready" || preference.kind === "saving"}

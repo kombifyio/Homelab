@@ -247,7 +247,7 @@ func (s *PostgresStore) UpdateStackRuntime(ctx context.Context, tenantID, stackI
 
 	var out *Stack
 	err := s.withTenant(ctx, tenantID, func(tx *sql.Tx) error {
-		runtimeJSON, err := marshalObject(runtime.RuntimeSummary)
+		runtimeJSON, err := marshalObject(runtimeSummaryForStorage(tenantID, stackID, runtime.RuntimeSummary))
 		if err != nil {
 			return err
 		}
@@ -456,6 +456,7 @@ func scanStack(row rowScanner) (*Stack, error) {
 	if err := decodeObject(runtimeJSON, &stack.RuntimeSummary); err != nil {
 		return nil, err
 	}
+	stack.RuntimeSummary = runtimeSummaryForRead(stack.RuntimeSummary)
 	return &stack, nil
 }
 

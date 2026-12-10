@@ -111,6 +111,7 @@ func (s *PostgresStore) ListExpiredJobExecutionLeases(
 			if decodeErr := decodeObject(resultJSON, &lease.Result); decodeErr != nil {
 				return decodeErr
 			}
+			openJobResult(lease.JobID, lease.Result)
 			out = append(out, lease)
 		}
 		return rows.Err()
@@ -147,7 +148,7 @@ func (s *PostgresStore) ReclaimExpiredJobExecution(
 	if !validReclaimExpiredJobExecutionRequest(req) {
 		return nil, fmt.Errorf("controlplane: exact expired job execution identity required")
 	}
-	patchJSON, err := marshalObject(req.ResultPatch)
+	patchJSON, err := marshalJobResult(req.ResultPatch)
 	if err != nil {
 		return nil, err
 	}

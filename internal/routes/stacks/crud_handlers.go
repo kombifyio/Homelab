@@ -179,7 +179,9 @@ func (h crudRouteHandlers) getStack(e *httpx.Event) error {
 		return httpx.NewInternalServerError("Failed to fetch stack", nil)
 	}
 	if stack.OwnerSubjectID != ownerID {
-		return httpx.NewForbiddenError("Not your stack", nil)
+		// Another owner's stack answers exactly like a missing one so a tenant
+		// member cannot confirm a guessed id (platform-s95wlq).
+		return httpx.NewNotFoundError("Stack not found", nil)
 	}
 	return httpx.Success(e, http.StatusOK, stackListItemFromStore(*stack))
 }
@@ -961,7 +963,8 @@ func (h crudRouteHandlers) findOwnedStoreStack(e *httpx.Event, stackID string) (
 		return nil, httpx.NewInternalServerError("Failed to fetch stack", nil)
 	}
 	if stack.OwnerSubjectID != ownerID {
-		return nil, httpx.NewForbiddenError("Not your stack", nil)
+		// Indistinguishable from a missing stack (platform-s95wlq).
+		return nil, httpx.NewNotFoundError("Stack not found", nil)
 	}
 	return stack, nil
 }

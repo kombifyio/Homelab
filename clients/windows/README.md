@@ -98,16 +98,31 @@ pwsh -File .\scripts\package-windows-client.ps1
 The same command also produces the public Windows release assets in
 `dist\windows-client`:
 
-- `kombify-Homelab-Setup.exe` — user-facing WiX/Burn installer
-- `kombify-Homelab-x64.msi` — per-machine MSI
+- `kombify-Homelab-Setup.exe` — the default WiX/Burn installer: per user,
+  below `%LOCALAPPDATA%\Programs\kombify\homelab`, no administrator rights
+- `kombify-Homelab-x64.msi` — the per-user MSI
+- `kombify-Homelab-Machine-Setup.exe` and `kombify-Homelab-Machine-x64.msi` —
+  the all-users package for managed or IT deployment (Program Files, one
+  elevation at install, no self-update)
 - `kombify-homelab-client_<version>_Windows_x86_64.zip` — portable artifact
 - `SHA256SUMS.txt`
 - `UNSIGNED-WINDOWS-RELEASE.txt` on a local or public self-host build
 
 Private Delivery signs the first-party executables before the zip and WiX
-build, then signs the MSI and Burn setup, and omits the unsigned marker.
-Local packaging and the public self-host export stay unsigned. Verify the
-hashes before installing.
+build, then signs the MSI, builds the Burn setup from that signed MSI, and
+signs the setup in the order WiX v4 requires for a bundle with an attached
+container: `wix burn detach` the engine, sign the engine, `wix burn reattach`
+it, then sign the setup (packager phases `Stage`, `Archive`, `Bundle`,
+`Reattach`, `Checksums`; platform-o5ul20). Signing the setup in place without
+the detach and reattach breaks its container, and the setup then fails with
+`Failed to resolve source for payload`. Before anything is published, Delivery
+installs and uninstalls each signed setup quietly on the runner, per-user
+first, then all-users (`scripts/test-windows-setup-install.ps1`), and stops on
+any failure. The hosted runner has only its administrator account, so the
+per-user check also proves the MSI declares no `ALLUSERS` and needs no elevated
+privileges, registers only in HKCU and writes nothing below Program Files. It omits
+the unsigned marker. Local packaging and the public self-host export stay
+unsigned. Verify the hashes before installing.
 
 Cloud UI smoke:
 
@@ -207,8 +222,9 @@ editions and is what CI's `windows-connect-contracts` scope runs.
 
 Signed updates (DESKTOP-FOUNDATION-STANDARD.md §5.7):
 
-- The shipped installation (Setup.exe/MSI under `%ProgramFiles%\kombify\homelab`)
-  checks its channel after the UI is up by running
+- The shipped per-user installation (Setup.exe/MSI under
+  `%LOCALAPPDATA%\Programs\kombify\homelab`, recorded as `InstallFolder` in
+  `HKCU\Software\kombify\Homelab\<Local|Cloud>`) checks its channel after the UI is up by running
   `homelab.exe client-update`. The runtime binary embeds the Ed25519
   update key `kombify-desktop-update-2026-v1`, accepts only a manifest signed
   with it (`client-update-manifest.v1`), refuses downgrades and channels below
@@ -219,8 +235,8 @@ Signed updates (DESKTOP-FOUNDATION-STANDARD.md §5.7):
   Both MSI and Setup installations use this package, independent of the Burn
   cache. Missing recovery publication leaves the current installation usable.
   At the next start, the installed Go verifier authenticates both packages
-  again before the client snapshots runtime data and starts Setup.exe
-  (`/passive`, with elevation). The handoff holds verified installer files
+  again before the client snapshots runtime data and starts the per-user
+  Setup.exe (`/passive`, no elevation). The handoff holds verified installer files
   against replacement and checks installer exit codes. If the new runtime
   fails its health check, the recovery cursor and snapshot remain until the
   previous version is reinstalled and its data restored before runtime startup.
@@ -256,8 +272,15 @@ Signed updates (DESKTOP-FOUNDATION-STANDARD.md §5.7):
   blindly. Historical versions need their own verified recovery manifest;
   publishing a newer manifest does not supply one for an older release.
 
-- Connected edition machine installations use `%ProgramFiles%\kombify\homelab-cloud`
-  and `kombify-homelab-cloud-updater.exe`. The packager builds that helper
+- An all-users installation (the `-Machine` package) and a portable copy never
+  update themselves: the signed feed names the per-user setup, and running it
+  over an all-users installation would create a second product. The
+  administrator deploys new `-Machine` versions. Switching an all-users
+  installation to per-user is an uninstall and a per-user install; the state
+  below `%LOCALAPPDATA%\kombify` is kept by the uninstall.
+- Connected edition per-user installations use
+  `%LOCALAPPDATA%\Programs\kombify\homelab-cloud` and
+  `kombify-homelab-cloud-updater.exe`. The packager builds that helper
   from the same `client_update.go` consumer, without linking the local product
   runtime, database or provider entry point. The embedded update key is unchanged.
   The helper accepts only the `windows-cloud-beta` feed, channel `beta`, and
@@ -278,15 +301,19 @@ Signed updates (DESKTOP-FOUNDATION-STANDARD.md §5.7):
 
 Private Delivery (`.github/workflows/delivery-windows.yml`, group
 `homelab-windows`) Authenticode-signs the Standalone client and runtime
-executables, then the MSI and Burn setup, and publishes them to the private
+executables, then the MSI, the Burn engine and the Burn setup (above), installs
+and uninstalls the signed setup once, and publishes them to the private
 `homelab-v<VERSION>` release. In the same run it packages the Connected edition
 of the same version (`-DesktopEdition Cloud`, carrying the same Companion and
 Home Node root filesystem, with the Cloud update verifier built next to the
 runtime pair), signs its client, verifier, MSI and Burn setup the same way and
 publishes them to `kombifyio/Homelab` as the immutable prerelease
 `windows-cloud-v<VERSION>`; the rolling prerelease `windows-cloud-beta` carries
-the current `kombify-Homelab-Cloud-Setup.exe`, the download kombify Cloud
-links. Neither is ever the repository's latest release. The update-manifest
+the current per-user `kombify-Homelab-Cloud-Setup.exe` and
+`kombify-Homelab-Cloud-x64.msi` (the downloads kombify Cloud links) and the
+all-users `kombify-Homelab-Cloud-Machine-Setup.exe` and
+`kombify-Homelab-Cloud-Machine-x64.msi`. Both move only forward and are read back
+anonymously after the upload. Neither is ever the repository's latest release. The update-manifest
 signature still verifies update origin and integrity. Local packaging and the
 public self-host export stay unsigned.
 
@@ -414,5 +441,7 @@ Only enabling the WSL2 feature changes Windows, and only when it is missing: `ws
 Pairing is one click in the Connected edition when the window holds the product session and this device's sign-in record names the same account: the dialog shows no token field, and "Set up" asks `POST /api/v2/home-node/pairing` for a ten-minute, single-use token with the session cookies and a fresh DPoP proof of the device key (the server forwards the proof to the Gateway as the device sign-in does and mints only for this device and account); the token stays in memory and goes straight to the provisioner. The Local edition, a Connected window without a session or device record, and a definite refusal keep the pasted token from Homelab (Add a device).
 
 A desktop PC is not a 24/7 host: the node and its apps pause while the PC sleeps or is shut down. The dialog says so and points at moving to a dedicated server. The engine in `Kombify.HomeNode` builds and plans on any host; a real WSL2 provisioning run needs Windows.
+
+Elevation: the Home Node runs unelevated except for one step. The host probe reads, without administrator rights, whether WSL answers (`wsl.exe --status`) and whether Virtual Machine Platform is enabled (`Win32_OptionalFeature` through CIM). Only when either is missing does the plan contain the visible step "Enable WSL2 (Windows asks for permission once)", which starts exactly `wsl.exe --install --no-distribution` with the `runas` verb: one UAC prompt, for that command alone. Windows then needs a restart, and setup continues unelevated afterwards (import, configuration, Guard bootstrap, per-user keep-alive task). When both are already enabled there is no prompt at all. Declining the prompt stops the setup with nothing changed.
 
 Keep-alive: WSL stops a distribution 15 to 20 seconds after its last `wsl.exe` client process exits, and the Guard goes offline with it. The node therefore stays up while the PC is on and you are signed in to Windows, with no `.wslconfig` change, no machine-wide service and no elevation. While the client runs (at start, and right after a successful setup) it holds one hidden `wsl.exe -d kombify-home-node --exec /bin/sleep infinity` child in a Windows job object with kill-on-close, so it ends with the client; the child's standard input is closed and it carries no token. Setup also registers one per-user logon task, `kombify Home Node keep-alive <user tag>` (the tag is a short hash of the Windows user's SID, so users never touch each other's task; the principal is that SID; least privilege, hidden, no time limit, `conhost.exe --headless wsl.exe ...`), and starts it once; running setup again replaces that one task. The task is removed when the node is created again and when the client starts and finds the `kombify-home-node` distribution gone. The Cloud zip installer now copies the carried `home-node\` root filesystem like the MSI does.

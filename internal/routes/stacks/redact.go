@@ -5,6 +5,8 @@ import (
 	"strings"
 
 	"gopkg.in/yaml.v3"
+
+	"github.com/kombifyio/homelab/pkg/secrets"
 )
 
 const recoverySensitiveKey = "recovery"
@@ -16,12 +18,7 @@ const recoverySensitiveKey = "recovery"
 // - The Unifier/orchestrator may still need the original config to run once.
 // - Persisting plaintext secrets in the stack record is unsafe.
 func redactUserConfigForStorage(in map[string]interface{}) map[string]interface{} {
-	outAny := cloneAndRedactAny(in)
-	out, ok := outAny.(map[string]interface{})
-	if !ok {
-		return map[string]interface{}{}
-	}
-	return out
+	return secrets.RedactConfigForStorage(in)
 }
 
 func redactUserConfigRawForStorage(raw string) string {
@@ -37,7 +34,7 @@ func redactUserConfigRawForStorage(raw string) string {
 		}
 	}
 
-	if rawContainsSensitiveMarker(raw) {
+	if secrets.RawContainsSensitiveMarker(raw) {
 		return ""
 	}
 	return raw
@@ -152,81 +149,6 @@ func normalizeSensitiveKey(key string) string {
 	key = strings.ToLower(strings.TrimSpace(key))
 	replacer := strings.NewReplacer("_", "", "-", "", ".", "", " ", "")
 	return replacer.Replace(key)
-}
-
-func cloneAndRedactAny(v any) any {
-	switch typed := v.(type) {
-	case map[string]interface{}:
-		out := make(map[string]interface{}, len(typed))
-		for k, val := range typed {
-			if isSensitiveKey(k) {
-				// Drop the key entirely for storage.
-				continue
-			}
-			out[k] = cloneAndRedactAny(val)
-		}
-		return out
-	case []interface{}:
-		out := make([]interface{}, 0, len(typed))
-		for _, item := range typed {
-			out = append(out, cloneAndRedactAny(item))
-		}
-		return out
-	default:
-		return v
-	}
-}
-
-func isSensitiveKey(key string) bool {
-	k := strings.ToLower(strings.TrimSpace(key))
-	if k == "" {
-		return false
-	}
-
-	// Explicit high-risk keys.
-	switch k {
-	case "password", "passwordconfirm", "passphrase":
-		return true
-	case "token", "registrationtoken", "accesstoken", "refreshtoken":
-		return true
-	case "secret", "clientsecret", "apisecret":
-		return true
-	case "apikey", "api_key", "accesskey", "access_key":
-		return true
-	case "privatekey", "private_key":
-		return true
-	}
-
-	// Heuristic: common secret substrings.
-	if strings.Contains(k, "password") || strings.Contains(k, "secret") {
-		return true
-	}
-	if strings.Contains(k, "passphrase") {
-		return true
-	}
-	if strings.Contains(k, "token") || strings.Contains(k, "private") {
-		return true
-	}
-
-	return false
-}
-
-func rawContainsSensitiveMarker(raw string) bool {
-	lower := strings.ToLower(raw)
-	for _, marker := range []string{
-		"password",
-		"passphrase",
-		"secret",
-		"token",
-		"private_key",
-		"apikey",
-		"api_key",
-	} {
-		if strings.Contains(lower, marker) {
-			return true
-		}
-	}
-	return false
 }
 
 func rawContainsPlaintextRecoveryMarker(raw string) bool {

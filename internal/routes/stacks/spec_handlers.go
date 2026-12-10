@@ -34,7 +34,6 @@ const (
 	specResponseValidKey           = "valid"
 	specStackIDRequiredMessage     = "stack ID required"
 	specStackNotFoundMessage       = "Stack not found"
-	specStackNotOwnedMessage       = "Not your stack"
 	specHashChainValidMessage      = "Hash chain is valid - spec pipeline integrity verified"
 	specHashChainMismatchMessage   = "Hash chain mismatch - spec pipeline may have been tampered with"
 	specBase64Encoding             = "base64"
@@ -171,7 +170,8 @@ func (h specRouteHandlers) routeContext(e *httpx.Event) (specRouteContext, bool,
 		return specRouteContext{}, false, specInternalError(e, "failed to load stack authority", err)
 	}
 	if stack.OwnerSubjectID != ownerID {
-		return specRouteContext{}, false, httpx.Forbidden(e, specStackNotOwnedMessage)
+		// Indistinguishable from a missing stack (platform-s95wlq).
+		return specRouteContext{}, false, httpx.NotFound(e, specStackNotFoundMessage)
 	}
 
 	persister, err := unifier.NewSpecPersister(stackID)

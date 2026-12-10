@@ -6,14 +6,20 @@ Build the WiX v4 MSI and Burn setup.exe from the staged Windows client.
 
 .DESCRIPTION
 The stage is produced by scripts/package-windows-client.ps1. This script does
-not build or copy product binaries itself. It creates:
+not build or copy product binaries itself. It creates two scopes per edition
+(Connected adds -Cloud after kombify-Homelab):
 
-  kombify-Homelab-x64.msi
-  kombify-Homelab-Setup.exe
+  kombify-Homelab-x64.msi           per-user MSI (the default, no administrator rights)
+  kombify-Homelab-Setup.exe         per-user Burn setup (the default download)
+  kombify-Homelab-Machine-x64.msi   all-users MSI (managed/IT deployment)
+  kombify-Homelab-Machine-Setup.exe all-users Burn setup (managed/IT deployment)
 
 This script does not sign. Private Delivery signs the staged first-party
-executables before it runs, then signs the MSI and Burn setup. Local
-packaging and the public self-host export stay unsigned.
+executables before it runs, builds the MSI alone (-Part Msi), signs it, then
+builds the Burn setup from that signed MSI (-Part Bundle) so the bundle embeds
+the signed MSI. The packager then detaches, signs and reattaches the Burn
+engine before the setup itself is signed. Local packaging and the public
+self-host export build both parts at once (-Part All) and stay unsigned.
 ##>
 
 param(
@@ -22,7 +28,10 @@ param(
     [Parameter(Mandatory = $true)]
     [string]$Version,
     [string]$OutputDir = "dist\windows-client",
-    [ValidateSet("Local", "Cloud")][string]$DesktopEdition = "Local"
+    [ValidateSet("Local", "Cloud")][string]$DesktopEdition = "Local",
+    # Msi builds only the MSI, Bundle only the Burn setup from the MSI already in
+    # OutputDir, All both in one pass (local and public self-host builds).
+    [ValidateSet("All", "Msi", "Bundle")][string]$Part = "All"
 )
 
 $ErrorActionPreference = "Stop"
@@ -141,11 +150,31 @@ $suffix = if ($DesktopEdition -eq "Cloud") { "-Cloud" } else { "" }
 # Customer-visible edition name (D-2026-11-11-05). $DesktopEdition stays the engineering identifier
 # (feed, file names, install folder, upgrade codes, registry key); only display text uses this value.
 $desktopEditionName = if ($DesktopEdition -eq "Cloud") { "Connected" } else { "Standalone" }
-$msiPath = Join-Path $output "kombify-Homelab$suffix-x64.msi"
-$bundlePath = Join-Path $output "kombify-Homelab$suffix-Setup.exe"
 $installDirectoryName = if ($DesktopEdition -eq "Cloud") { "homelab-cloud" } else { "homelab" }
-$msiUpgradeCode = if ($DesktopEdition -eq "Cloud") { "{E509478A-80C8-4AD4-994E-5D409AD5FB00}" } else { "{F85F01B8-7612-47AB-9666-29BEC1BE0E10}" }
-$bundleUpgradeCode = if ($DesktopEdition -eq "Cloud") { "{DB4EAFA7-84CD-4F2B-BFB6-E81427A5F6BC}" } else { "{E832F922-4AEC-4C41-A7B6-9546279CD913}" }
+# Permanent codes; never regenerate them. The all-users codes are the ones every release up to
+# 0.56.x shipped, so an existing all-users installation upgrades only through the -Machine package.
+# The per-user packages have their own codes: Burn and Windows Installer then never treat an
+# all-users installation as related to a per-user one (which would need elevation to remove it).
+$scopes = @(
+    [ordered]@{
+        Name              = "user"
+        InstallScope      = "perUser"
+        InstallRoot       = "[LocalAppDataFolder]Programs\"
+        MsiPath           = Join-Path $output "kombify-Homelab$suffix-x64.msi"
+        BundlePath        = Join-Path $output "kombify-Homelab$suffix-Setup.exe"
+        MsiUpgradeCode    = if ($DesktopEdition -eq "Cloud") { "{D386484F-E668-4210-9789-921AB95194A7}" } else { "{8B8F5AE4-C951-4E07-ADF6-93BFF200DE51}" }
+        BundleUpgradeCode = if ($DesktopEdition -eq "Cloud") { "{B8C710B8-E348-432D-A10A-F67DC6D2656C}" } else { "{BDA7F7E2-24F1-4AAF-BF07-E1A365C59D58}" }
+    },
+    [ordered]@{
+        Name              = "machine"
+        InstallScope      = "perMachine"
+        InstallRoot       = "[ProgramFiles6432Folder]"
+        MsiPath           = Join-Path $output "kombify-Homelab$suffix-Machine-x64.msi"
+        BundlePath        = Join-Path $output "kombify-Homelab$suffix-Machine-Setup.exe"
+        MsiUpgradeCode    = if ($DesktopEdition -eq "Cloud") { "{E509478A-80C8-4AD4-994E-5D409AD5FB00}" } else { "{F85F01B8-7612-47AB-9666-29BEC1BE0E10}" }
+        BundleUpgradeCode = if ($DesktopEdition -eq "Cloud") { "{DB4EAFA7-84CD-4F2B-BFB6-E81427A5F6BC}" } else { "{E832F922-4AEC-4C41-A7B6-9546279CD913}" }
+    }
+)
 $msiSource = Join-Path $root "installer\wix\Homelab.wxs"
 $bundleSource = Join-Path $root "installer\wix\Homelab.Bundle.wxs"
 
@@ -164,49 +193,76 @@ if ($DesktopEdition -eq "Cloud" -and (Test-Path -LiteralPath (Join-Path $stage "
     throw "Connected Windows client stage cannot contain the local Homelab Runtime."
 }
 
+$buildMsi = $Part -ne "Bundle"
+$buildBundle = $Part -ne "Msi"
 New-Item -ItemType Directory -Force -Path $output | Out-Null
-if (Test-Path -LiteralPath $intermediate) {
-    Remove-Item -LiteralPath $intermediate -Recurse -Force
+if ($buildMsi) {
+    if (Test-Path -LiteralPath $intermediate) {
+        Remove-Item -LiteralPath $intermediate -Recurse -Force
+    }
+    foreach ($scope in $scopes) { Remove-Item -LiteralPath $scope.MsiPath -Force -ErrorAction SilentlyContinue }
+} else {
+    foreach ($scope in $scopes) {
+        if (!(Test-Path -LiteralPath $scope.MsiPath -PathType Leaf)) {
+            throw "The Burn setup is built from the MSI beside it; build the MSI first (-Part Msi): $($scope.MsiPath)"
+        }
+    }
 }
 New-Item -ItemType Directory -Force -Path $intermediate | Out-Null
-Remove-Item -LiteralPath $msiPath, $bundlePath -Force -ErrorAction SilentlyContinue
-New-StageFragment -StagePath $stage -FragmentPath $stageFragment
+foreach ($scope in $scopes) {
+    Remove-Item -LiteralPath $scope.BundlePath -Force -ErrorAction SilentlyContinue
+    $bundleIntermediate = Join-Path $intermediate "bundle-$($scope.Name)"
+    if ($buildBundle -and (Test-Path -LiteralPath $bundleIntermediate)) {
+        Remove-Item -LiteralPath $bundleIntermediate -Recurse -Force
+    }
+}
+if ($buildMsi) { New-StageFragment -StagePath $stage -FragmentPath $stageFragment }
 
-Write-Host "Building MSI from stage: $stage"
-Invoke-Wix @(
-    "build",
-    "-arch", "x64",
-    "-ext", "WixToolset.Firewall.wixext",
-    "-intermediatefolder", (Join-Path $intermediate "msi"),
-    "-d", "HomelabVersion=$Version",
-    "-d", "StageDir=$stage",
-    "-d", "DesktopEdition=$DesktopEdition",
-    "-d", "DesktopEditionName=$desktopEditionName",
-    "-d", "InstallDirectoryName=$installDirectoryName",
-    "-d", "MsiUpgradeCode=$msiUpgradeCode",
-    $msiSource,
-    $stageFragment,
-    "-out", $msiPath
-)
+$built = @()
+foreach ($scope in $scopes) {
+    if ($buildMsi) {
+        Write-Host "Building $($scope.InstallScope) MSI from stage: $stage"
+        Invoke-Wix @(
+            "build",
+            "-arch", "x64",
+            "-ext", "WixToolset.Firewall.wixext",
+            "-intermediatefolder", (Join-Path $intermediate "msi-$($scope.Name)"),
+            "-d", "HomelabVersion=$Version",
+            "-d", "StageDir=$stage",
+            "-d", "DesktopEdition=$DesktopEdition",
+            "-d", "DesktopEditionName=$desktopEditionName",
+            "-d", "InstallDirectoryName=$installDirectoryName",
+            "-d", "InstallScope=$($scope.InstallScope)",
+            "-d", "MsiUpgradeCode=$($scope.MsiUpgradeCode)",
+            $msiSource,
+            $stageFragment,
+            "-out", $scope.MsiPath
+        )
+        $built += $scope.MsiPath
+    }
+    if ($buildBundle) {
+        Write-Host "Building $($scope.InstallScope) Burn setup.exe from MSI: $($scope.MsiPath)"
+        Invoke-Wix @(
+            "build",
+            "-arch", "x64",
+            "-ext", "WixToolset.Bal.wixext",
+            "-intermediatefolder", (Join-Path $intermediate "bundle-$($scope.Name)"),
+            "-d", "HomelabVersion=$Version",
+            "-d", "StageDir=$stage",
+            "-d", "DesktopEdition=$DesktopEdition",
+            "-d", "DesktopEditionName=$desktopEditionName",
+            "-d", "InstallDirectoryName=$installDirectoryName",
+            "-d", "InstallRoot=$($scope.InstallRoot)",
+            "-d", "BundleUpgradeCode=$($scope.BundleUpgradeCode)",
+            "-d", "MsiPath=$($scope.MsiPath)",
+            $bundleSource,
+            "-out", $scope.BundlePath
+        )
+        $built += $scope.BundlePath
+    }
+}
 
-Write-Host "Building Burn setup.exe from MSI: $msiPath"
-Invoke-Wix @(
-    "build",
-    "-arch", "x64",
-    "-ext", "WixToolset.Bal.wixext",
-    "-intermediatefolder", (Join-Path $intermediate "bundle"),
-    "-d", "HomelabVersion=$Version",
-    "-d", "StageDir=$stage",
-    "-d", "DesktopEdition=$DesktopEdition",
-    "-d", "DesktopEditionName=$desktopEditionName",
-    "-d", "InstallDirectoryName=$installDirectoryName",
-    "-d", "BundleUpgradeCode=$bundleUpgradeCode",
-    "-d", "MsiPath=$msiPath",
-    $bundleSource,
-    "-out", $bundlePath
-)
-
-foreach ($artifact in @($msiPath, $bundlePath)) {
+foreach ($artifact in $built) {
     if (!(Test-Path -LiteralPath $artifact -PathType Leaf)) {
         throw "WiX did not produce the expected artifact: $artifact"
     }

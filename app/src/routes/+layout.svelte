@@ -4,7 +4,6 @@
   import { onMount, tick, untrack } from "svelte";
   import { initI18n, tr } from "#lib/i18n.svelte.js";
   import { getInfo } from "#lib/api/health.js";
-  import { getInstance } from "#lib/api/instance.js";
   import { appDeployLabel, productIdentityLabel } from "#lib/config.js";
   import SessionRenewalPrompt from "#lib/components/SessionRenewalPrompt.svelte";
   import InAppDialogHost from "#lib/components/InAppDialogHost.svelte";
@@ -89,7 +88,6 @@
   // The Windows client's update: "Restart to update" while one waits, a short note after it applied.
   let updateReady = $state(false);
   let productIdentity = $state("");
-  let instanceId = $state("");
   // Start with sidebar closed by default to avoid mobile overlay blocking clicks
   let sidebarOpen = $state(false);
   let sidebarCollapsed = $state(false);
@@ -373,14 +371,6 @@
       console.error("Failed to fetch API info", err);
       productIdentity = appDeployLabel;
     }
-    try {
-      const inst = await getInstance();
-      if (inst?.id) {
-        instanceId = inst.id;
-      }
-    } catch (err) {
-      console.error("Failed to fetch instance identity", err);
-    }
   }
 
   async function refreshEmbeddedSessionIfNeeded() {
@@ -637,25 +627,23 @@
         >
           <SessionRenewalPrompt />
           {@render introduction()}
-          <div class="flex-1 min-w-0 {isDashboard ? 'lg:min-h-0 lg:overflow-y-auto' : ''}">
+          <div class="launcher-clear-end flex-1 min-w-0 {isDashboard ? 'lg:min-h-0 lg:overflow-y-auto' : ''}">
             {@render children()}
           </div>
           {#if !$isSaaSEmbedded && footerInFlow}
             <FooterModern
-              class="shrink-0"
+              class="launcher-clear-side shrink-0"
               variant="compact"
               apiVersion={productIdentity}
-              {instanceId}
               showLegal={authStore.deploymentMode === "saas"}
             />
           {/if}
         </main>
         {#if !$isSaaSEmbedded && !footerInFlow}
           <FooterModern
-            class="shrink-0"
+            class="launcher-clear-side shrink-0"
             variant="compact"
             apiVersion={productIdentity}
-            {instanceId}
             showLegal={authStore.deploymentMode === "saas"}
             revealOnEdge={true}
           />
@@ -792,6 +780,21 @@
 <KeyboardShortcuts />
 
 <style>
+  /* The floating Companion launcher never covers content or footer links: its
+   * reserve (CompanionHost) stays free at the end of the content and on the
+   * launcher's side of the footer. Without a floating launcher it is 0. */
+  .launcher-clear-end {
+    padding-block-end: var(--homelab-launcher-reserve, 0px);
+  }
+  :global(footer.launcher-clear-side) {
+    padding-right: calc(
+      var(--homelab-launcher-reserve, 0px) * (1 - var(--homelab-launcher-left, 0))
+    );
+    padding-left: calc(
+      var(--homelab-launcher-reserve, 0px) * var(--homelab-launcher-left, 0)
+    );
+  }
+
   /* Skip link: off-screen until it has focus, then the first thing on screen. */
   .skip-link {
     position: fixed;

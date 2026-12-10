@@ -61,6 +61,8 @@ func (s *PostgresStore) ResolveWorkloadRelocation(ctx context.Context, input Wor
 		if json.Unmarshal(payload, &job.Payload) != nil || json.Unmarshal(result, &job.Result) != nil {
 			return ErrConflict
 		}
+		// The result is written back below through marshalJobResult.
+		openJobResultForRewrite(job.ID, job.Result)
 		targets, err := jobExecutionTargets(job)
 		if err != nil {
 			return err
@@ -77,7 +79,7 @@ func (s *PostgresStore) ResolveWorkloadRelocation(ctx context.Context, input Wor
 		if err := resolveRelocationResult(&job, input); err != nil {
 			return err
 		}
-		raw, err := json.Marshal(job.Result)
+		raw, err := marshalJobResult(job.Result)
 		if err != nil {
 			return err
 		}
@@ -126,6 +128,7 @@ func (s *PostgresStore) ClaimWorkloadRelocationRecovery(ctx context.Context, v W
 		if json.Unmarshal(p, &j.Payload) != nil || json.Unmarshal(r, &j.Result) != nil {
 			return ErrConflict
 		}
+		openJobResult(j.ID, j.Result)
 		o, _ := j.Result["workload_relocation"].(map[string]any)
 		if j.Type != "workload_relocation" || j.Payload["owner_id"] != v.OwnerID || j.State == "running" || o["plan_sha256"] != v.PlanSHA256 || !relocationHoldsExecution(j) {
 			return ErrConflict

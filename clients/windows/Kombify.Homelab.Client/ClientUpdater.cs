@@ -14,9 +14,13 @@ namespace Kombify.Homelab.Client;
 // channel manifest against the embedded key and stages the installer. This
 // class applies a staged installer at start, before the runtime is spawned,
 // verifies the result on the next start and rolls back when the updated
-// runtime does not become healthy. Only the per-machine installation (the
-// shipped Setup.exe/MSI) updates itself. Update checks never block a start;
-// rollback recovery must finish before a runtime can use retained data.
+// runtime does not become healthy. Only the per-user installation of the
+// default Setup.exe/MSI updates itself: the signed feed names that per-user
+// setup, which runs without administrator rights. An all-users installation
+// (the -Machine package) is managed by its administrator or IT deployment and
+// never updates itself, and neither does a portable copy (platform-o5ul20).
+// Update checks never block a start; rollback recovery must finish before a
+// runtime can use retained data.
 internal static class ClientUpdater
 {
     private const string SetupFileName = DesktopEdition.InstallerFileName;
@@ -39,7 +43,7 @@ internal static class ClientUpdater
     {
         try
         {
-            if (!config.AutoUpdate || !IsMachineInstallation() || File.Exists(PendingPath())) return null;
+            if (!config.AutoUpdate || !IsSelfUpdatingInstallation() || File.Exists(PendingPath())) return null;
             return NewestStagedUpdate(CurrentVersion(), config.UpdateChannel)?.Version;
         }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException)
@@ -55,13 +59,27 @@ internal static class ClientUpdater
         return informational.Split('+')[0].Trim();
     }
 
-    internal static bool IsMachineInstallation()
+    // The per-user MSI installs exactly here and records the folder in HKCU; a portable copy in the
+    // same folder has no such record and is not updated by an installer it did not come from.
+    internal static bool IsSelfUpdatingInstallation()
     {
         var expected = Path.GetFullPath(Path.Combine(
-            Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), "kombify", DesktopEdition.InstallDirectoryName))
+            Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Programs", "kombify", DesktopEdition.InstallDirectoryName))
             .TrimEnd(Path.DirectorySeparatorChar);
         var actual = Path.GetFullPath(AppContext.BaseDirectory).TrimEnd(Path.DirectorySeparatorChar);
-        return actual.Equals(expected, StringComparison.OrdinalIgnoreCase);
+        if (!actual.Equals(expected, StringComparison.OrdinalIgnoreCase) || !OperatingSystem.IsWindows()) return false;
+        using var key = Microsoft.Win32.Registry.CurrentUser.OpenSubKey(@"Software\kombify\Homelab\" + DesktopEdition.RegistryEditionName);
+        var recorded = key?.GetValue("InstallFolder") as string;
+        if (string.IsNullOrWhiteSpace(recorded)) return false;
+        try
+        {
+            return Path.GetFullPath(recorded).TrimEnd(Path.DirectorySeparatorChar).Equals(expected, StringComparison.OrdinalIgnoreCase);
+        }
+        catch (Exception error) when (error is ArgumentException or NotSupportedException or PathTooLongException)
+        {
+            // A malformed recorded folder is no per-user installation record; never update from it.
+            return false;
+        }
     }
 
     // Runs before the window exists. Returns true when an installer was
@@ -75,7 +93,7 @@ internal static class ClientUpdater
             if (startupBlockReason is not null) return false;
             startupBlockReason = FinishRollback(config);
             if (startupBlockReason is not null) return false;
-            if (!config.AutoUpdate || !IsMachineInstallation() || File.Exists(PendingPath()))
+            if (!config.AutoUpdate || !IsSelfUpdatingInstallation() || File.Exists(PendingPath()))
             {
                 return false;
             }
@@ -186,7 +204,7 @@ internal static class ClientUpdater
     internal static async Task CheckAndStageAsync(ClientConfig config, string runtimeExe)
     {
         runtimeExe = VerifierExecutable();
-        if (!config.AutoUpdate || !IsMachineInstallation() ||
+        if (!config.AutoUpdate || !IsSelfUpdatingInstallation() ||
             string.IsNullOrWhiteSpace(config.UpdateManifestUrl) || !File.Exists(runtimeExe))
         {
             return;

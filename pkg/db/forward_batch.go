@@ -16,6 +16,7 @@ import (
 	"regexp"
 	"slices"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 
@@ -276,6 +277,17 @@ func (db *DB) InspectForwardBatch(ctx context.Context, batch []ForwardMigrationA
 // refusing table moved to the front. The batch still commits in one transaction with
 // its capabilities; a commit failure is never retried (inspect without replay).
 //
+// The candidates are the targets of statements, not every name: comments,
+// string literals and dollar-quoted bodies (function and DO bodies, FOREACH
+// lists, 'x'::regclass) are masked, and only the statement shapes in
+// forwardStatementTargets name a table, each with the weakest mode it needs.
+// What a masked body touches takes its own locks when it runs, bounded by the
+// lock timeout (migration 223 named about 60 hot tables in bodies and lists; the
+// ACCESS EXCLUSIVE prelock of all of them never succeeded and blocked readers
+// for 180 s). A batch that still needs more than forwardAccessExclusiveBudget
+// ACCESS EXCLUSIVE tables is refused before any lock is queued, unless a header
+// line "-- forward-lock-budget: access-exclusive <n>" raises it.
+//
 // A table the pending bodies name only as a foreign-key target (REFERENCES t)
 // is taken in SHARE ROW EXCLUSIVE mode, the mode CREATE TABLE and ADD FOREIGN
 // KEY take on the referenced table, never ACCESS EXCLUSIVE (platform-zq7hnc).
@@ -289,6 +301,14 @@ var (
 	forwardDrainTimeout = 8 * time.Second
 	forwardLockTimeout  = 800 * time.Millisecond
 	forwardPreLockLimit = 15 * time.Second
+	// ACCESS EXCLUSIVE tables one batch may prelock without a header.
+	forwardAccessExclusiveBudget = 4
+	// Migrations up to this number were written before the budget existed and
+	// are pinned by sha256 in delivery_forward_manifest.json, so they cannot
+	// carry the header: they keep their statement-aware locks but never count
+	// against the budget, so a database catching up from an old schema still
+	// upgrades. Every later migration is held to the budget.
+	forwardLockBudgetSince = 223
 	// Bounds only the retries after a lock timeout, not a running body.
 	forwardRetryWindow           = 180 * time.Second
 	forwardMaxAttempts           = 200
@@ -299,6 +319,9 @@ var (
 
 var errForwardPreLockLimit = errors.New("forward batch locks not acquired within the attempt limit")
 
+// errForwardLockBudget refuses a batch for what it asks, so a retry cannot help.
+var errForwardLockBudget = errors.New("forward batch refused: too many ACCESS EXCLUSIVE tables")
+
 type forwardCommitError struct{ err error }
 
 func (e forwardCommitError) Error() string { return "forward batch commit: " + e.err.Error() }
@@ -307,7 +330,7 @@ func (e forwardCommitError) Unwrap() error { return e.err }
 // retryableForwardLock admits only waits the attempt lost before its commit.
 func retryableForwardLock(err error) bool {
 	var commit forwardCommitError
-	if errors.As(err, &commit) {
+	if errors.As(err, &commit) || errors.Is(err, errForwardLockBudget) {
 		return false
 	}
 	if errors.Is(err, errForwardPreLockLimit) {
@@ -318,59 +341,529 @@ func retryableForwardLock(err error) bool {
 }
 
 var (
-	sqlLineComment  = regexp.MustCompile(`--[^\n]*`)
-	sqlBlockComment = regexp.MustCompile(`(?s)/\*.*?\*/`)
-	sqlName         = regexp.MustCompile(`"(?:[^"]|"")+"|[A-Za-z_][A-Za-z0-9_$]*`)
+	sqlName = regexp.MustCompile(`"(?:[^"]|"")+"|[A-Za-z_][A-Za-z0-9_$]*`)
+	// The header is read before the comment masking, which would hide it.
+	forwardBudgetHeader = regexp.MustCompile(`(?mi)^[ \t]*--[ \t]*forward-lock-budget:[ \t]*access-exclusive[ \t]+([0-9]{1,6})[ \t]*\r?$`)
 )
 
-// forwardLockCandidates lists every name, and every dotted pair, in the bodies
-// outside comments, string literals included (a FOREACH list of tables).
-// The catalog resolves them; only existing tables become locks.
-func forwardLockCandidates(bodies [][]byte) []string {
-	names, _ := forwardLockTokens(bodies)
-	return names
+// forwardLockMode is a table-lock mode ordered by strength, weakest first. The
+// batch takes, per table, the strongest mode any statement of it needs.
+type forwardLockMode int
+
+const (
+	forwardLockNone forwardLockMode = iota
+	forwardLockRowExclusive
+	forwardLockShareUpdateExclusive
+	forwardLockShare
+	forwardLockShareRowExclusive
+	forwardLockAccessExclusive
+)
+
+func (m forwardLockMode) sql() string {
+	switch m {
+	case forwardLockRowExclusive:
+		return "ROW EXCLUSIVE"
+	case forwardLockShareUpdateExclusive:
+		return "SHARE UPDATE EXCLUSIVE"
+	case forwardLockShare:
+		return "SHARE"
+	case forwardLockShareRowExclusive:
+		return "SHARE ROW EXCLUSIVE"
+	default:
+		return "ACCESS EXCLUSIVE"
+	}
 }
 
-// forwardLockTokens returns the candidates and, per candidate, whether every
-// occurrence directly follows REFERENCES (a foreign-key target, schema
-// qualified or not). Any other occurrence anywhere in the bodies makes it false.
-func forwardLockTokens(bodies [][]byte) ([]string, map[string]bool) {
-	referenceOnly := map[string]bool{}
-	note := func(name string, reference bool) {
-		if previous, ok := referenceOnly[name]; ok {
-			reference = reference && previous
+// maskForwardSQL blanks comments and replaces every string literal (standard,
+// escape-prefixed with backslash escapes, and dollar-quoted bodies) with an
+// empty literal so no name or ';' inside them reaches the statement parser. Double-quoted
+// identifiers stay. Function and DO bodies take their own locks when they run.
+func maskForwardSQL(src string) string {
+	var out strings.Builder
+	n := len(src)
+	isStart := func(c byte) bool { return c == '_' || c >= 0x80 || (c|0x20 >= 'a' && c|0x20 <= 'z') }
+	isPart := func(c byte) bool { return isStart(c) || c == '$' || (c >= '0' && c <= '9') }
+	skipString := func(i int, backslash bool) int {
+		for j := i + 1; j < n; j++ {
+			switch {
+			case backslash && src[j] == '\\':
+				j++
+			case src[j] == '\'':
+				if j+1 < n && src[j+1] == '\'' {
+					j++
+					continue
+				}
+				return j + 1
+			}
 		}
-		referenceOnly[name] = reference
+		return n
 	}
+	for i := 0; i < n; {
+		c := src[i]
+		switch {
+		case c == '-' && i+1 < n && src[i+1] == '-':
+			for i < n && src[i] != '\n' {
+				i++
+			}
+			out.WriteByte(' ')
+		case c == '/' && i+1 < n && src[i+1] == '*':
+			depth := 1
+			i += 2
+			for i < n && depth > 0 {
+				switch {
+				case i+1 < n && src[i] == '/' && src[i+1] == '*':
+					depth++
+					i += 2
+				case i+1 < n && src[i] == '*' && src[i+1] == '/':
+					depth--
+					i += 2
+				default:
+					i++
+				}
+			}
+			out.WriteByte(' ')
+		case c == '\'':
+			i = skipString(i, false)
+			out.WriteString("''")
+		case c == '"':
+			j := i + 1
+			for j < n {
+				if src[j] == '"' {
+					if j+1 < n && src[j+1] == '"' {
+						j += 2
+						continue
+					}
+					j++
+					break
+				}
+				j++
+			}
+			out.WriteString(src[i:j])
+			i = j
+		case isStart(c):
+			j := i
+			for j < n && isPart(src[j]) {
+				j++
+			}
+			if j == i+1 && (c == 'e' || c == 'E') && j < n && src[j] == '\'' {
+				i = skipString(j, true)
+				out.WriteString("''")
+				continue
+			}
+			out.WriteString(src[i:j])
+			i = j
+		case c == '$':
+			j := i + 1
+			if j < n && isStart(src[j]) {
+				for j < n && isPart(src[j]) && src[j] != '$' {
+					j++
+				}
+			}
+			if j < n && src[j] == '$' {
+				tag := src[i : j+1]
+				if end := strings.Index(src[j+1:], tag); end >= 0 {
+					i = j + 1 + end + len(tag)
+				} else {
+					i = n
+				}
+				out.WriteString("''")
+				continue
+			}
+			out.WriteByte(c)
+			i++
+		default:
+			out.WriteByte(c)
+			i++
+		}
+	}
+	return out.String()
+}
+
+type forwardToken struct {
+	text       string
+	start, end int
+}
+
+type forwardStatement struct {
+	text   string
+	tokens []forwardToken
+}
+
+func newForwardStatement(text string) forwardStatement {
+	s := forwardStatement{text: text}
+	for _, loc := range sqlName.FindAllStringIndex(text, -1) {
+		s.tokens = append(s.tokens, forwardToken{text[loc[0]:loc[1]], loc[0], loc[1]})
+	}
+	return s
+}
+
+// word is the lower-cased keyword at token i; a quoted identifier or a missing
+// token is "".
+func (s forwardStatement) word(i int) string {
+	if i < 0 || i >= len(s.tokens) || s.tokens[i].text[0] == '"' {
+		return ""
+	}
+	return strings.ToLower(s.tokens[i].text)
+}
+
+func (s forwardStatement) gap(i int) string {
+	if i < 0 || i+1 >= len(s.tokens) {
+		return ""
+	}
+	return s.text[s.tokens[i].end:s.tokens[i+1].start]
+}
+
+// find returns the first token at or after from whose keyword is word, or -1.
+func (s forwardStatement) find(from int, word string) int {
+	for i := max(from, 0); i < len(s.tokens); i++ {
+		if s.word(i) == word {
+			return i
+		}
+	}
+	return -1
+}
+
+// qualified reads a possibly schema-qualified name at token i and returns it as
+// the candidate key plus the index of the token after it; a database prefix is
+// dropped.
+func (s forwardStatement) qualified(i int) (string, int, bool) {
+	if i < 0 || i >= len(s.tokens) {
+		return "", i, false
+	}
+	parts := []string{s.tokens[i].text}
+	next := i + 1
+	for next < len(s.tokens) && strings.TrimSpace(s.gap(next-1)) == "." {
+		parts = append(parts, s.tokens[next].text)
+		next++
+	}
+	return strings.Join(parts[max(len(parts)-2, 0):], "."), next, true
+}
+
+// nameList reads "[ONLY] name [*] [, ...]" from token i.
+func (s forwardStatement) nameList(i int) []string {
+	var names []string
+	for {
+		if s.word(i) == "only" {
+			i++
+		}
+		name, next, ok := s.qualified(i)
+		if !ok {
+			return names
+		}
+		names = append(names, name)
+		if strings.TrimSpace(strings.ReplaceAll(s.gap(next-1), "*", "")) != "," {
+			return names
+		}
+		i = next
+	}
+}
+
+// splitStatements cuts the masked text at ';' outside double-quoted identifiers.
+func splitForwardStatements(masked string) []forwardStatement {
+	var statements []forwardStatement
+	start, quoted := 0, false
+	for i := 0; i < len(masked); i++ {
+		switch {
+		case masked[i] == '"':
+			quoted = !quoted
+		case masked[i] == ';' && !quoted:
+			statements = append(statements, newForwardStatement(masked[start:i]))
+			start = i + 1
+		}
+	}
+	return append(statements, newForwardStatement(masked[start:]))
+}
+
+// alterSubcommandMode is the lock one ALTER TABLE action needs; anything the
+// list below does not name needs ACCESS EXCLUSIVE.
+func alterSubcommandMode(action string) forwardLockMode {
+	words := sqlName.FindAllString(action, -1)
+	for i := range words {
+		words[i] = strings.ToLower(words[i])
+	}
+	has := func(sequence ...string) bool {
+		for i := 0; i+len(sequence) <= len(words); i++ {
+			if slices.Equal(words[i:i+len(sequence)], sequence) {
+				return true
+			}
+		}
+		return false
+	}
+	switch {
+	case len(words) == 0:
+	case words[0] == "enable" || words[0] == "disable":
+		if has("trigger") && (len(words) > 1 && words[1] == "trigger" || len(words) > 2 && words[2] == "trigger") {
+			return forwardLockShareRowExclusive
+		}
+	case words[0] == "validate" && has("validate", "constraint"),
+		words[0] == "cluster" && has("cluster", "on"),
+		words[0] == "alter" && has("set", "statistics"):
+		return forwardLockShareUpdateExclusive
+	case words[0] == "set" && strings.HasPrefix(strings.TrimSpace(strings.TrimSpace(action)[len("set"):]), "("):
+		// Only fillfactor, the toast and autovacuum parameters and parallel_workers
+		// take SHARE UPDATE EXCLUSIVE; any other storage parameter takes ACCESS
+		// EXCLUSIVE (PostgreSQL ALTER TABLE ... SET).
+		if setParametersShareUpdate(action) {
+			return forwardLockShareUpdateExclusive
+		}
+	case words[0] == "add" && has("foreign", "key"):
+		return forwardLockShareRowExclusive
+	}
+	return forwardLockAccessExclusive
+}
+
+// setParametersShareUpdate reports whether every parameter of SET ( ... ) is
+// one PostgreSQL changes under SHARE UPDATE EXCLUSIVE.
+func setParametersShareUpdate(action string) bool {
+	open, close := strings.Index(action, "("), strings.LastIndex(action, ")")
+	if open < 0 || close <= open {
+		return false
+	}
+	parameters := strings.Split(action[open+1:close], ",")
+	for _, parameter := range parameters {
+		name := strings.ToLower(strings.TrimSpace(strings.SplitN(parameter, "=", 2)[0]))
+		if name != "fillfactor" && name != "parallel_workers" && !strings.HasPrefix(name, "autovacuum_") && !strings.HasPrefix(name, "toast.") {
+			return false
+		}
+	}
+	return len(parameters) > 0
+}
+
+// alterTableMode is the strongest mode over the comma-separated actions after
+// the table name, split outside parentheses and quoted identifiers.
+func alterTableMode(actions string) forwardLockMode {
+	mode, depth, quoted, start := forwardLockNone, 0, false, 0
+	flush := func(end int) {
+		mode = max(mode, alterSubcommandMode(actions[start:end]))
+		start = end + 1
+	}
+	for i := 0; i < len(actions); i++ {
+		switch {
+		case actions[i] == '"':
+			quoted = !quoted
+		case quoted:
+		case actions[i] == '(':
+			depth++
+		case actions[i] == ')':
+			depth--
+		case actions[i] == ',' && depth == 0:
+			flush(i)
+		}
+	}
+	flush(len(actions))
+	return mode
+}
+
+// forwardStatementTargets lists the tables one statement locks as it runs, each
+// with the weakest mode that statement needs. Only the shapes below name a
+// target; every other name (reads, calls, grants, new tables) names none.
+func forwardStatementTargets(s forwardStatement) map[string]forwardLockMode {
+	targets := map[string]forwardLockMode{}
+	note := func(name string, mode forwardLockMode) {
+		if name != "" {
+			targets[name] = max(targets[name], mode)
+		}
+	}
+	// onTarget notes the name after the first ON at or after from.
+	onTarget := func(from int, mode forwardLockMode) {
+		if on := s.find(from, "on"); on >= 0 {
+			next := on + 1
+			if s.word(next) == "only" {
+				next++
+			}
+			name, _, _ := s.qualified(next)
+			note(name, mode)
+		}
+	}
+	skipIfExists := func(i int) int {
+		if s.word(i) == "if" && s.word(i+1) == "exists" {
+			return i + 2
+		}
+		return i
+	}
+	switch s.word(0) {
+	case "alter":
+		switch s.word(1) {
+		case "table":
+			i := skipIfExists(2)
+			if s.word(i) == "only" {
+				i++
+			}
+			if name, next, ok := s.qualified(i); ok {
+				note(name, alterTableMode(s.text[s.tokens[next-1].end:]))
+			}
+		case "policy":
+			onTarget(2, forwardLockAccessExclusive)
+		}
+	case "create":
+		i := 1
+		if s.word(i) == "or" && s.word(i+1) == "replace" {
+			i += 2
+		}
+		if s.word(i) == "unique" || s.word(i) == "constraint" {
+			i++
+		}
+		switch s.word(i) {
+		case "index":
+			onTarget(i+1, forwardLockShare)
+		case "trigger":
+			onTarget(i+1, forwardLockShareRowExclusive)
+		case "policy":
+			onTarget(i+1, forwardLockAccessExclusive)
+		case "rule":
+			// CREATE RULE name AS ON event TO table
+			if on := s.find(i+1, "on"); on >= 0 {
+				if to := s.find(on+1, "to"); to >= 0 {
+					name, _, _ := s.qualified(to + 1)
+					note(name, forwardLockAccessExclusive)
+				}
+			}
+		}
+	case "drop":
+		switch s.word(1) {
+		case "table":
+			for _, name := range s.nameList(skipIfExists(2)) {
+				note(name, forwardLockAccessExclusive)
+			}
+		case "trigger":
+			onTarget(2, forwardLockShareRowExclusive)
+		case "policy", "rule":
+			onTarget(2, forwardLockAccessExclusive)
+		}
+	case "truncate":
+		i := 1
+		if s.word(i) == "table" {
+			i++
+		}
+		for _, name := range s.nameList(i) {
+			note(name, forwardLockAccessExclusive)
+		}
+	case "insert", "merge":
+		if s.word(1) == "into" {
+			i := 2
+			if s.word(i) == "only" {
+				i++
+			}
+			name, _, _ := s.qualified(i)
+			note(name, forwardLockRowExclusive)
+		}
+	case "update", "delete":
+		i := 1
+		if s.word(0) == "delete" {
+			if s.word(1) != "from" {
+				break
+			}
+			i = 2
+		}
+		if s.word(i) == "only" {
+			i++
+		}
+		name, _, _ := s.qualified(i)
+		note(name, forwardLockRowExclusive)
+	}
+	// A foreign-key target takes SHARE ROW EXCLUSIVE, never ACCESS EXCLUSIVE
+	// (platform-zq7hnc). GRANT REFERENCES ON t is a privilege, not a reference.
+	if w := s.word(0); w != "grant" && w != "revoke" {
+		for i := range s.tokens {
+			if s.word(i) == "references" && s.word(i+1) != "on" {
+				name, _, _ := s.qualified(i + 1)
+				note(name, forwardLockShareRowExclusive)
+			}
+		}
+	}
+	return targets
+}
+
+// forwardLockTargets returns the lock candidates of the bodies, sorted, and per
+// candidate the strongest mode any statement of the bodies needs. Comments,
+// string literals and dollar-quoted bodies never contribute (they run later,
+// take their own locks, and fail by the lock timeout if one is held).
+func forwardLockTargets(bodies [][]byte) ([]string, map[string]forwardLockMode) {
+	modes := map[string]forwardLockMode{}
 	for _, body := range bodies {
-		text := sqlBlockComment.ReplaceAllString(sqlLineComment.ReplaceAllString(string(body), " "), " ")
-		tokens := sqlName.FindAllStringIndex(text, -1)
-		follows := func(i int, separator func(string) bool) bool {
-			return i > 0 && separator(text[tokens[i-1][1]:tokens[i][0]])
-		}
-		dot := func(gap string) bool { return gap == "." }
-		space := func(gap string) bool { return gap != "" && strings.TrimSpace(gap) == "" }
-		isReferences := func(i int) bool {
-			return i >= 0 && strings.EqualFold(text[tokens[i][0]:tokens[i][1]], "references")
-		}
-		for i, token := range tokens {
-			name := text[token[0]:token[1]]
-			reference := follows(i, space) && isReferences(i-1)
-			if follows(i, dot) && i > 1 && follows(i-1, space) && isReferences(i-2) {
-				reference = true // the table part of REFERENCES schema.table
-			}
-			note(name, reference)
-			if i+1 < len(tokens) && text[token[1]:tokens[i+1][0]] == "." {
-				note(name+"."+text[tokens[i+1][0]:tokens[i+1][1]], reference)
+		for _, statement := range splitForwardStatements(maskForwardSQL(string(body))) {
+			for name, mode := range forwardStatementTargets(statement) {
+				modes[name] = max(modes[name], mode)
 			}
 		}
 	}
-	names := make([]string, 0, len(referenceOnly))
-	for name := range referenceOnly {
+	names := make([]string, 0, len(modes))
+	for name := range modes {
 		names = append(names, name)
 	}
 	sort.Strings(names)
-	return names, referenceOnly
+	return names, modes
+}
+
+// forwardLeadingComments returns the leading block of a body: its blank and
+// `--` comment lines before the first statement. A budget header is read only
+// there, never from a line inside a function body, a literal or a block comment.
+func forwardLeadingComments(body []byte) []byte {
+	end := 0
+	for end < len(body) {
+		next := bytes.IndexByte(body[end:], '\n')
+		line := body[end:]
+		if next >= 0 {
+			line = body[end : end+next+1]
+		}
+		trimmed := bytes.TrimSpace(line)
+		if len(trimmed) > 0 && !bytes.HasPrefix(trimmed, []byte("--")) {
+			break
+		}
+		end += len(line)
+	}
+	return body[:end]
+}
+
+// forwardLockBudget is the number of ACCESS EXCLUSIVE tables a batch may take:
+// the default, raised by the largest "-- forward-lock-budget: access-exclusive
+// <n>" header line of its bodies.
+func forwardLockBudget(bodies [][]byte) int {
+	budget := forwardAccessExclusiveBudget
+	for _, body := range bodies {
+		for _, match := range forwardBudgetHeader.FindAllSubmatch(forwardLeadingComments(body), -1) {
+			if n, err := strconv.Atoi(string(match[1])); err == nil {
+				budget = max(budget, n)
+			}
+		}
+	}
+	return budget
+}
+
+// forwardBudgetBodies returns the bodies the ACCESS EXCLUSIVE budget governs:
+// those of migrations numbered above forwardLockBudgetSince. A version without
+// a leading number counts as governed.
+func forwardBudgetBodies(batch []ForwardMigrationArtifact, bodies [][]byte) [][]byte {
+	governed := [][]byte{}
+	for i, artifact := range batch {
+		if i >= len(bodies) {
+			break
+		}
+		if number, ok := migrationNumber(artifact.Version); ok && number <= forwardLockBudgetSince {
+			continue
+		}
+		governed = append(governed, bodies[i])
+	}
+	return governed
+}
+
+// forwardLockBudgetCheck refuses, before any lock is queued, a batch that would
+// queue more ACCESS EXCLUSIVE tables than its budget: each queued lock blocks
+// every reader of its table behind the attempt (2026-12-10, migration 223).
+func forwardLockBudgetCheck(modes map[string]forwardLockMode, budget int) error {
+	exclusive := []string{}
+	for table, mode := range modes {
+		if mode == forwardLockAccessExclusive {
+			exclusive = append(exclusive, table)
+		}
+	}
+	if len(exclusive) <= budget {
+		return nil
+	}
+	sort.Strings(exclusive)
+	return fmt.Errorf("%w: %d tables need ACCESS EXCLUSIVE, the budget is %d (%s); split the migration so each hot table is altered on its own, "+
+		"or, if the exclusive locks are intended, add the line \"-- forward-lock-budget: access-exclusive %d\" to the migration",
+		errForwardLockBudget, len(exclusive), budget, strings.Join(exclusive, ", "), len(exclusive))
 }
 
 // forwardLockName folds one candidate the way the parser does: an unquoted
@@ -387,11 +880,11 @@ func forwardLockName(token string) string {
 // a lookup that could raise, and keeps only tables the migration role may lock:
 // a usable schema and UPDATE, DELETE or TRUNCATE. A name it may only read or
 // grant never becomes a lock the old runner would not have taken.
-// The second result holds the tables every resolving candidate names only as a
-// foreign-key target; they take SHARE ROW EXCLUSIVE instead of ACCESS EXCLUSIVE.
-func forwardLockSet(ctx context.Context, tx *sql.Tx, bodies [][]byte) ([]string, map[string]bool, error) {
-	schemas, names, references := []string{}, []string{}, []bool{}
-	candidates, referenceOnly := forwardLockTokens(bodies)
+// The second result holds the mode per resolved table: the strongest of every
+// candidate that resolves to it.
+func forwardLockSet(ctx context.Context, tx *sql.Tx, bodies [][]byte) ([]string, map[string]forwardLockMode, error) {
+	schemas, names, modes := []string{}, []string{}, []int32{}
+	candidates, candidateModes := forwardLockTargets(bodies)
 	for _, candidate := range candidates {
 		parts := sqlName.FindAllString(candidate, -1)
 		switch len(parts) {
@@ -402,19 +895,19 @@ func forwardLockSet(ctx context.Context, tx *sql.Tx, bodies [][]byte) ([]string,
 		default:
 			continue
 		}
-		references = append(references, referenceOnly[candidate])
+		modes = append(modes, int32(candidateModes[candidate]))
 	}
 	if len(names) == 0 {
 		return nil, nil, nil
 	}
 	rows, err := tx.QueryContext(ctx, `
 		WITH candidate AS (
-			SELECT * FROM unnest($1::text[], $2::text[], $3::bool[]) AS candidate(schema_name, rel_name, reference_only)
+			SELECT * FROM unnest($1::text[], $2::text[], $3::int[]) AS candidate(schema_name, rel_name, lock_mode)
 		), search AS (
 			SELECT path.nspname, path.position
 			FROM pg_catalog.unnest(pg_catalog.current_schemas(false)) WITH ORDINALITY AS path(nspname, position)
 		), resolved AS (
-			SELECT c.oid, k.reference_only FROM candidate k
+			SELECT c.oid, k.lock_mode FROM candidate k
 			JOIN pg_catalog.pg_namespace n ON n.nspname = k.schema_name
 			JOIN pg_catalog.pg_class c ON c.relnamespace = n.oid AND c.relname = k.rel_name
 			WHERE k.schema_name <> ''
@@ -422,10 +915,10 @@ func forwardLockSet(ctx context.Context, tx *sql.Tx, bodies [][]byte) ([]string,
 			SELECT (SELECT c.oid FROM search s
 				JOIN pg_catalog.pg_namespace n ON n.nspname = s.nspname
 				JOIN pg_catalog.pg_class c ON c.relnamespace = n.oid AND c.relname = k.rel_name
-				ORDER BY s.position LIMIT 1), k.reference_only
+				ORDER BY s.position LIMIT 1), k.lock_mode
 			FROM candidate k WHERE k.schema_name = ''
 		)
-		SELECT pg_catalog.format('%I.%I', n.nspname, c.relname), bool_and(r.reference_only)
+		SELECT pg_catalog.format('%I.%I', n.nspname, c.relname), max(r.lock_mode)
 		FROM resolved r
 		JOIN pg_catalog.pg_class c ON c.oid = r.oid
 		JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
@@ -434,24 +927,22 @@ func forwardLockSet(ctx context.Context, tx *sql.Tx, bodies [][]byte) ([]string,
 		  AND pg_catalog.has_schema_privilege(n.oid, 'USAGE')
 		  AND pg_catalog.has_table_privilege(c.oid, 'UPDATE, DELETE, TRUNCATE')
 		GROUP BY 1
-		ORDER BY 1`, schemas, names, references)
+		ORDER BY 1`, schemas, names, modes)
 	if err != nil {
 		return nil, nil, err
 	}
 	defer rows.Close()
-	tables, shared := []string{}, map[string]bool{}
+	tables, resolved := []string{}, map[string]forwardLockMode{}
 	for rows.Next() {
 		var table string
-		var reference bool
-		if err := rows.Scan(&table, &reference); err != nil {
+		var mode int32
+		if err := rows.Scan(&table, &mode); err != nil {
 			return nil, nil, err
 		}
 		tables = append(tables, table)
-		if reference {
-			shared[table] = true
-		}
+		resolved[table] = forwardLockMode(mode)
 	}
-	return tables, shared, rows.Err()
+	return tables, resolved, rows.Err()
 }
 
 // forwardLockOrder keeps the sorted order and moves tables that refused an
@@ -580,9 +1071,20 @@ func applyForwardBatchAttempt(ctx context.Context, conn *sql.Conn, batch []Forwa
 				break
 			}
 		}
-		tables, referenceOnly, err := forwardLockSet(ctx, tx, bodies[prefix:end])
+		tables, modes, err := forwardLockSet(ctx, tx, bodies[prefix:end])
 		if err != nil {
 			return "", err
+		}
+		if governed := forwardBudgetBodies(batch[prefix:end], bodies[prefix:end]); len(governed) > 0 {
+			governedModes := modes
+			if len(governed) != end-prefix {
+				if _, governedModes, err = forwardLockSet(ctx, tx, governed); err != nil {
+					return "", err
+				}
+			}
+			if err := forwardLockBudgetCheck(governedModes, forwardLockBudget(governed)); err != nil {
+				return "", err
+			}
 		}
 		started := time.Now()
 		for i, table := range forwardLockOrder(tables, first) {
@@ -596,10 +1098,7 @@ func applyForwardBatchAttempt(ctx context.Context, conn *sql.Conn, batch []Forwa
 			if err := setForwardLockTimeout(ctx, tx, timeout); err != nil {
 				return "", err
 			}
-			mode := "ACCESS EXCLUSIVE"
-			if referenceOnly[table] {
-				mode = "SHARE ROW EXCLUSIVE"
-			}
+			mode := modes[table].sql()
 			// The name is the catalog's own quoted identifier, never body text.
 			if _, err := tx.ExecContext(ctx, "LOCK TABLE "+table+" IN "+mode+" MODE"); err != nil {
 				return table, fmt.Errorf("forward lock %s: %w", table, err)

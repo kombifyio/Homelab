@@ -461,7 +461,8 @@ func (h registryRouteHandlers) ownedRegistryNode(e *httpx.Event, tenantID, owner
 		return nil, nil, false, httpx.NewInternalServerError("Failed to fetch stack", nil)
 	}
 	if stack.OwnerSubjectID != ownerID {
-		return nil, nil, false, httpx.Forbidden(e, "Not your stack")
+		// Indistinguishable from a missing stack (platform-s95wlq).
+		return nil, nil, false, httpx.NotFound(e, "Stack not found")
 	}
 	node, err := h.registryStore.GetNode(e.Request.Context(), tenantID, nodeID)
 	if errors.Is(err, controlplane.ErrNotFound) {
@@ -1023,13 +1024,6 @@ func (h registryRouteHandlers) deleteServiceFromStore(e *httpx.Event, tenantID, 
 	if err != nil {
 		return true, httpx.Error(e, http.StatusInternalServerError, ksapi.ErrCodeInternal, "Failed to fetch service", nil)
 	}
-	_, err = h.registryStore.GetNode(ctx, tenantID, service.NodeID)
-	if errors.Is(err, controlplane.ErrNotFound) {
-		return true, httpx.NotFound(e, "Server not found")
-	}
-	if err != nil {
-		return true, httpx.Error(e, http.StatusInternalServerError, ksapi.ErrCodeInternal, "Failed to fetch server", nil)
-	}
 	stack, err := h.stackStore.GetStack(ctx, tenantID, service.StackID)
 	if errors.Is(err, controlplane.ErrNotFound) {
 		return true, httpx.NotFound(e, "Stack not found")
@@ -1038,7 +1032,17 @@ func (h registryRouteHandlers) deleteServiceFromStore(e *httpx.Event, tenantID, 
 		return true, httpx.Error(e, http.StatusInternalServerError, ksapi.ErrCodeInternal, "Failed to fetch stack", nil)
 	}
 	if stack.OwnerSubjectID != ownerID {
-		return true, httpx.Forbidden(e, "Not your stack")
+		// Another owner's service answers exactly like a missing one, and
+		// before its server is read, so a tenant member cannot confirm a
+		// guessed id (platform-s95wlq).
+		return false, nil
+	}
+	_, err = h.registryStore.GetNode(ctx, tenantID, service.NodeID)
+	if errors.Is(err, controlplane.ErrNotFound) {
+		return true, httpx.NotFound(e, "Server not found")
+	}
+	if err != nil {
+		return true, httpx.Error(e, http.StatusInternalServerError, ksapi.ErrCodeInternal, "Failed to fetch server", nil)
 	}
 	if service.Status != registryStatusArchived {
 		return true, httpx.Error(e, http.StatusConflict, ksapi.ErrCodeConflict, "Only archived application copies can be deleted from the Registry", map[string]any{

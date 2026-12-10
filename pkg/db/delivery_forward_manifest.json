@@ -240,6 +240,10 @@
     {
       "version": "222_operator_self_disclosure_v2_cutover.sql",
       "sha256": "e63ec62e2ddcbd20e79ce7203563adb671b3a1f53b549f9ccf9ebad946f1faad"
+    },
+    {
+      "version": "223_default_tenant_move.sql",
+      "sha256": "44f5f3be1c1472b12916c8f6c20025e886fad2148afd080e88ba13c042cdffd2"
     }
   ],
   "database_target": "core",

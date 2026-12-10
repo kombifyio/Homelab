@@ -1,26 +1,49 @@
 # Windows installer
 
-The public Windows release contains a WiX v4 MSI and a Burn bootstrapper:
+The public Windows release contains two WiX v4 MSI and Burn bootstrapper pairs,
+built from the same stage (`Homelab.wxs` with `InstallScope`, platform-o5ul20).
+The Connected edition adds `-Cloud` after `kombify-Homelab`:
 
-- `kombify-Homelab-x64.msi` is the per-machine MSI authority and requests
-  elevation once through the normal Windows setup flow.
-- `kombify-Homelab-Setup.exe` is the user-facing bootstrapper and chains the
-  exact MSI beside it.
+- `kombify-Homelab-Setup.exe` and `kombify-Homelab-x64.msi` are the default
+  downloads: a per-user installation below
+  `%LOCALAPPDATA%\Programs\kombify\homelab`, registered in HKCU, that never asks
+  for administrator rights. They refuse to install beside an all-users
+  installation of the same edition. Only this installation updates itself.
+- `kombify-Homelab-Machine-Setup.exe` and `kombify-Homelab-Machine-x64.msi`
+  are the all-users package for managed or IT deployment: below
+  `%ProgramFiles%\kombify\homelab`, registered in HKLM, with one elevation at
+  install. They keep the upgrade codes of every earlier release, so an existing
+  all-users installation upgrades only through them. They never update
+  themselves; the administrator deploys new versions.
+- Each setup is the user-facing bootstrapper and chains the exact MSI of its
+  scope; Burn takes the bundle's scope from that MSI.
 - `install-windows-client.ps1` and the ZIP remain the portable/development
   path.
 
-Private Delivery signs the first-party executables before WiX runs, then signs
-the MSI and Burn setup. Local packaging and the public self-host export stay
-unsigned and still write `UNSIGNED-WINDOWS-RELEASE.txt`.
+Private Delivery signs the first-party executables before WiX runs, builds
+the MSI alone (`-Part Msi`) and signs it, builds the Burn setup from the signed
+MSI (`-Part Bundle`), then detaches the Burn engine (`wix burn detach`), signs
+it, reattaches it (`wix burn reattach`) and signs the setup last. A setup with
+an attached container that is signed in place without the detach and reattach
+cannot install. Local packaging and the public self-host export build both at
+once (`-Part All`), stay unsigned and still write `UNSIGNED-WINDOWS-RELEASE.txt`.
 
-The MSI installs only the staged application under
-`%ProgramFiles%\kombify\homelab`. Runtime data and Credential Manager
+The MSI installs only the staged application in its scope's folder.
+Runtime data and Credential Manager
 entries live below `%LOCALAPPDATA%\kombify\techstack-client`; major upgrades
 and uninstall remove the installed binaries and Start Menu shortcut but retain
 that user state. Use `scripts/uninstall-windows-client.ps1 -RemoveState` for an
 explicit state removal.
 
-The MSI owns one inbound Windows Firewall exception for `TCP/5264`, limited to
+The per-user MSI adds no firewall rule: a per-user package cannot write the
+machine's firewall policy. In a per-user Standalone installation, the first
+time the person turns on private-LAN enrollment, Windows Defender Firewall asks
+once whether the runtime may accept connections on private networks; allowing
+it needs an administrator's consent, and declining leaves enrollment blocked
+while everything else keeps working. The runtime itself still answers only
+private addresses and the enrollment routes on that port.
+
+The all-users Standalone MSI owns one inbound Windows Firewall exception for `TCP/5264`, limited to
 the `Private` profile and `LocalSubnet`. It removes the rule on uninstall. The
 runtime still keeps the listener closed until the authenticated local user
 explicitly enables private-LAN enrollment in the client; the rule alone does
@@ -36,3 +59,10 @@ pwsh -File .\installer\wix\build-windows-installer.ps1 `
   -StageDir .\dist\windows-client\stage `
   -Version 0.0.0
 ```
+
+Known, accepted behaviour (platform-o5ul20 review): the per-user package refuses to install beside an all-users
+installation of the same edition, but the all-users `-Machine` package does not refuse an existing per-user one. An
+administrator who deploys `-Machine` on a machine where a person already installed per user ends up with two
+products; the person's per-user copy keeps updating itself, the `-Machine` copy never does. Uninstall the per-user
+copy first when switching a machine to managed deployment. The Burn bundle takes its scope from the chained MSI; a
+wrong inference fails the Delivery install check (it asserts the registration hive), it never publishes.

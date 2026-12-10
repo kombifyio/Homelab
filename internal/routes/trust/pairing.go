@@ -159,7 +159,8 @@ func createPairingTokenFromStore(stores RouteStores) func(e *httpx.Event) error 
 				return httpx.Error(e, http.StatusInternalServerError, ksapi.ErrCodeInternal, "Failed to fetch stack", nil)
 			}
 			if stack.OwnerSubjectID != userID {
-				return httpx.Forbidden(e, "Not your stack")
+				// Indistinguishable from a missing stack (platform-s95wlq).
+				return httpx.NotFound(e, "Stack not found")
 			}
 		}
 

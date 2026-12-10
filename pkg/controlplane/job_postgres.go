@@ -65,7 +65,7 @@ func (s *PostgresStore) createJobTx(ctx context.Context, tx *sql.Tx, req UpsertJ
 	if err != nil {
 		return nil, err
 	}
-	resultJSON, err := marshalObject(req.Result)
+	resultJSON, err := marshalJobResult(req.Result)
 	if err != nil {
 		return nil, err
 	}
@@ -144,7 +144,7 @@ func (s *PostgresStore) UpsertJob(ctx context.Context, req UpsertJobRequest) (*J
 		if err != nil {
 			return err
 		}
-		resultJSON, err := marshalObject(req.Result)
+		resultJSON, err := marshalJobResult(req.Result)
 		if err != nil {
 			return err
 		}
@@ -237,7 +237,7 @@ func (s *PostgresStore) SyncJobSnapshot(ctx context.Context, syncReq SyncJobSnap
 	if err != nil {
 		return nil, err
 	}
-	resultJSON, err := marshalObject(req.Result)
+	resultJSON, err := marshalJobResult(req.Result)
 	if err != nil {
 		return nil, err
 	}
@@ -417,7 +417,7 @@ func (s *PostgresStore) ClaimWaitingJobResume(ctx context.Context, req ClaimWait
 	if !validClaimWaitingJobResumeRequest(req) {
 		return nil, fmt.Errorf("controlplane: exact waiting job identity required")
 	}
-	patchJSON, err := marshalObject(req.ResultPatch)
+	patchJSON, err := marshalJobResult(req.ResultPatch)
 	if err != nil {
 		return nil, err
 	}
@@ -950,7 +950,7 @@ func (s *PostgresStore) StartJob(ctx context.Context, tenantID, jobID string, at
 }
 
 func (s *PostgresStore) CompleteJob(ctx context.Context, tenantID, jobID string, result map[string]any, at time.Time) (*Job, error) {
-	resultJSON, err := marshalObject(result)
+	resultJSON, err := marshalJobResult(result)
 	if err != nil {
 		return nil, err
 	}
@@ -1133,6 +1133,7 @@ func scanJobProjection(row rowScanner, includePayload bool) (*Job, error) {
 	if err := decodeObject(resultJSON, &job.Result); err != nil {
 		return nil, err
 	}
+	openJobResult(job.ID, job.Result)
 	if includePayload {
 		if err := decodeObject(payloadJSON, &job.Payload); err != nil {
 			return nil, err

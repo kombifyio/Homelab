@@ -716,7 +716,9 @@ func (h stackOperationsRouteHandlers) serverDetailsFromStore(e *httpx.Event) err
 			return httpx.Error(e, http.StatusInternalServerError, ksapi.ErrCodeInternal, "Failed to fetch server", nil)
 		}
 		if worker.OwnerSubjectID != ownerID {
-			return httpx.Forbidden(e, "Not allowed")
+			// Another owner's server answers exactly like a missing one
+			// (platform-s95wlq).
+			return httpx.NotFound(e, "Server not found")
 		}
 		if workerStackID := strings.TrimSpace(worker.StackID); workerStackID != "" && workerStackID != stack.ID {
 			return httpx.NotFound(e, "Server not found for stack")
@@ -787,7 +789,9 @@ func (h stackOperationsRouteHandlers) assignWorkerFromStore(e *httpx.Event) erro
 		return httpx.Error(e, http.StatusInternalServerError, ksapi.ErrCodeInternal, "Failed to fetch stack", nil)
 	}
 	if stack.OwnerSubjectID != ownerID {
-		return httpx.Forbidden(e, "Not your stack")
+		// Another owner's stack or worker answers exactly like a missing one
+		// (platform-s95wlq).
+		return httpx.NotFound(e, "Stack not found")
 	}
 
 	worker, err := h.workerStore.GetWorker(ctx, tenantID, workerID)
@@ -798,7 +802,7 @@ func (h stackOperationsRouteHandlers) assignWorkerFromStore(e *httpx.Event) erro
 		return httpx.Error(e, http.StatusInternalServerError, ksapi.ErrCodeInternal, "Failed to fetch worker", nil)
 	}
 	if worker.OwnerSubjectID != ownerID {
-		return httpx.Forbidden(e, "Not allowed")
+		return httpx.NotFound(e, "Worker not found")
 	}
 	if !worker.Approved || !workerAssignmentStatusAllowed(worker.Status) {
 		return httpx.Error(e, http.StatusConflict, ksapi.ErrCodeConflict, "Confirm the server registration before assigning it to a stack", map[string]any{
@@ -1047,7 +1051,8 @@ func (h stackOperationsRouteHandlers) ownedControlPlaneStack(e *httpx.Event) (*c
 		return nil, "", "", httpx.NewInternalServerError("Failed to fetch stack", nil)
 	}
 	if stack.OwnerSubjectID != ownerID {
-		return nil, "", "", httpx.NewForbiddenError("Not your stack", nil)
+		// Indistinguishable from a missing stack (platform-s95wlq).
+		return nil, "", "", httpx.NewNotFoundError("Stack not found", nil)
 	}
 	return stack, ownerID, tenantID, nil
 }

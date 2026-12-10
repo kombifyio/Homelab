@@ -16607,7 +16607,7 @@
     {
       "name": "import_registry_service",
       "title": "Record an existing service",
-      "description": "Adds an observed (unmanaged) service row for a server of an owned stack. The row is keyed by stack, server and service name, so repeating the call updates the same row. Nothing is deployed or probed. Either `name` or `service_id` is required and is normalized to a lower-case key. A stack the caller does not own is refused with 403 and an unknown stack or server with 404.",
+      "description": "Adds an observed (unmanaged) service row for a server of an owned stack. The row is keyed by stack, server and service name, so repeating the call updates the same row. Nothing is deployed or probed. Either `name` or `service_id` is required and is normalized to a lower-case key. A stack the caller does not own answers exactly like an unknown stack or server, with 404.",
       "requiredCapability": "homelab.inventory.write",
       "operationId": "importRegistryService",
       "http": {
