@@ -1,6 +1,6 @@
-# Homelab Runtime Windows Client
+# kombify Homelab Runtime Windows Client
 
-Native Windows shell for Homelab Runtime.
+Native Windows shell for kombify Homelab Runtime.
 
 The installer has two editions, both running on the person's own computer
 (D-2026-11-11-05): **Standalone** needs no kombify account and **Connected**
@@ -364,7 +364,7 @@ installer carries one.
   whatever the switch says. Switched off, a panel that has started stays
   mounted but minimised, hidden and inert, and takes no question from a screen;
   switched on again it shows the same conversation and unsent draft, local or
-  kombify, because the page and the Companion's frame were never
+  kombify, because the page and the kombify Companion's frame were never
   replaced. Nothing of it is written to storage; a reload, a sign-out or a
   change between local and kombify answers ends it, and a panel that never
   started loads nothing until it is switched on. The same

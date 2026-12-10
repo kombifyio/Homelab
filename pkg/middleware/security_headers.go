@@ -91,7 +91,7 @@ func storeSecurityHeaderCSPCache(key securityHeaderCSPKey, entry securityHeaderC
 }
 
 func inferCloudPreviewOrigin(r *http.Request) string {
-	// A Cloud PR preview frames this app from its own onrender.com
+	// A kombify Cloud PR preview frames this app from its own onrender.com
 	// origin. The document request for the frame carries that origin as the
 	// Referer (Cloud's strict-origin-when-cross-origin policy keeps the
 	// origin), so the exact preview origin joins the ancestors for this

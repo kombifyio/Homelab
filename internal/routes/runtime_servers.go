@@ -38,10 +38,10 @@ type ServerRuntimeRouteConfig struct {
 	WalletWithdraw ServerWalletWithdrawer
 	// Maintenance registers POST /api/v1/servers/{serverId}/actions when set.
 	Maintenance *ServerMaintenanceRouteConfig
-	// Reach adds the Guard reach state to the server read model. Nil in
+	// Reach adds the kombify Guard reach state to the server read model. Nil in
 	// editions without a Cloud connection; the field is then absent.
 	Reach ServerReachReader
-	// Posture adds the Guard security, recovery and update posture to
+	// Posture adds the kombify Guard security, recovery and update posture to
 	// the server read model and serves the security routes. Nil in editions
 	// without posture; the fields are then absent.
 	Posture ServerPosture
@@ -103,7 +103,7 @@ type serverWalletWithdrawal struct {
 	Retryable         bool   `json:"retryable,omitempty"`
 }
 
-// ServerReachReader reads the persisted Guard reach rows of a tenant.
+// ServerReachReader reads the persisted kombify Guard reach rows of a tenant.
 type ServerReachReader interface {
 	ListByTenant(ctx context.Context, tenantID string) ([]guardreach.Row, error)
 }
@@ -182,11 +182,11 @@ type serverRuntimeResponse struct {
 	// radius, different authority and different failure modes.
 	AllowedActions []string `json:"allowed_actions"`
 	StackActions   []string `json:"stack_actions"`
-	// Reach is the persisted Guard reach state: whether kombify.me
+	// Reach is the persisted kombify Guard reach state: whether kombify.me
 	// answers for this server and whether Connect lists it. It is never derived
 	// client-side, and it never blocks or changes Guard enrollment.
 	Reach *guardreach.View `json:"reach,omitempty"`
-	// Security, Recovery and Updates are the persisted Guard posture.
+	// Security, Recovery and Updates are the persisted kombify Guard posture.
 	// Nothing in them is derived from the heartbeat: a connected, healthy server
 	// without fresh evidence is unknown, and a snapshot's age never says that a
 	// restore works.

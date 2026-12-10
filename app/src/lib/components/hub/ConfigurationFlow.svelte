@@ -99,7 +99,7 @@
     draftScope?: string;
     /** Already enrolled canonical server selected for its first StackKit. */
     existingServerId?: string;
-    /** Voluntary answers a link handed over (the Cloud capture surface). */
+    /** Voluntary answers a link handed over (the kombify Cloud capture surface). */
     selfDisclosure?: OperatorSelfDisclosure | null;
     /** Called once the handed-over answers were stored, discarded or given up on. */
     onSelfDisclosureSettled?: () => void;

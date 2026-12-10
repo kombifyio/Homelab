@@ -467,7 +467,7 @@ func (s *Service) registerMe(ctx context.Context, row *Row) string {
 		place = RoutePlacement{Zone: zone}
 	}
 	route, err := s.cfg.Me.EnsureRoute(ctx, address, routeServiceName(row.TenantID, row.ServerID, row.Public.Service),
-		row.Public.TargetAddr(), "Guard reach", place, now.Add(routeLease))
+		row.Public.TargetAddr(), "kombify Guard reach", place, now.Add(routeLease))
 	if err != nil {
 		return fail(meReason(err))
 	}

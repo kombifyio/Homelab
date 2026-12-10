@@ -208,5 +208,5 @@ if ($IncludeClientConfig) {
     Write-Host "Kept client.json. Re-run with -IncludeClientConfig to reset install configuration too."
 }
 if (!$PreserveCredentials) {
-    Write-Host "Removed state-scoped Homelab Runtime credentials from Windows Credential Manager."
+    Write-Host "Removed state-scoped kombify Homelab Runtime credentials from Windows Credential Manager."
 }

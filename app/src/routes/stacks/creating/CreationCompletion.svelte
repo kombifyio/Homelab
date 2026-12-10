@@ -179,7 +179,7 @@
           </p>
           <p class="truncate text-xs text-muted-foreground">
             {#if creation.serverProvisioningMode === "kombify-cloud"}
-              {creation.lease?.provider || "Cloud"} · {creation.lease
+              {creation.lease?.provider || "kombify Cloud"} · {creation.lease
                 ?.offering || "standard"}
             {:else}
               {tr("ui.stacksCreatingCreationCompletion.selfHostedRollout")}

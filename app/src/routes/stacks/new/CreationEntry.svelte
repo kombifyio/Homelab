@@ -86,7 +86,7 @@
     document.getElementById("builder-plan-summary")?.focus();
   }
 
-  // Answers handed over from the Cloud capture surface. Read once:
+  // Answers handed over from the kombify Cloud capture surface. Read once:
   // after they are stored, the URL drops them so a reload does not resend.
   let selfDisclosure = $state(readSelfDisclosureHandoff(page.url.searchParams));
   // A link with answers keeps the creation flow, also once they are stored.

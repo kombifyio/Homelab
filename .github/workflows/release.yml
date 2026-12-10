@@ -105,7 +105,8 @@ jobs:
   windows-client:
     needs: [spec-templates, build-runtime-pair]
     runs-on: windows-2025
-    timeout-minutes: 15
+    # Leave time to upload the unsigned installers and archive after packaging.
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10
         with:

@@ -1,5 +1,5 @@
 // Package guardcompat is the frozen command/enrollment compatibility contract
-// between the Homelab control plane and Guard (Guard G01,
+// between the Homelab control plane and kombify Guard (Guard G01,
 // kombify-Techstack-b57.12.1).
 //
 // It names the contract versions both sides speak and every policy limit the

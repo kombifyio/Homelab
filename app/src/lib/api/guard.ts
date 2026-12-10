@@ -2,7 +2,7 @@ import { fetchApi } from "./client";
 import type { CanonicalGuardReach, CanonicalServer } from "./registry";
 
 /**
- * Guard read model as the control plane persisted it.
+ * kombify Guard read model as the control plane persisted it.
  *
  * Everything here is optional on purpose: a backend that predates a section
  * omits it, and an omitted section is "not evidenced", never "fine". Parsing is

@@ -1,4 +1,4 @@
-// Package reachagent is the Guard side of Guard reach. On a fixed
+// Package reachagent is the Guard side of kombify Guard reach. On a fixed
 // cadence it exchanges state with the control plane over the Guard's
 // key-bound channel: it reports its relay connection, hands over the host
 // proof the control plane asks for (Connect registration), and learns where
@@ -79,13 +79,13 @@ type Agent struct {
 func New(cfg Config) (*Agent, error) {
 	parsed, err := url.Parse(strings.TrimSpace(cfg.ExchangeURL))
 	if err != nil || parsed.Host == "" {
-		return nil, errors.New("the Guard reach exchange URL is required")
+		return nil, errors.New("kombify Guard reach exchange URL is required")
 	}
 	if cfg.Manager == nil || cfg.HTTPClient == nil {
-		return nil, errors.New("the Guard reach needs the identity manager and its key-bound client")
+		return nil, errors.New("kombify Guard reach needs the identity manager and its key-bound client")
 	}
 	if strings.TrimSpace(cfg.WorkerID) == "" || strings.TrimSpace(cfg.ServerID) == "" || strings.TrimSpace(cfg.TenantID) == "" {
-		return nil, errors.New("the Guard reach needs the worker, server and tenant of the enrollment")
+		return nil, errors.New("kombify Guard reach needs the worker, server and tenant of the enrollment")
 	}
 	if cfg.Now == nil {
 		cfg.Now = func() time.Time { return time.Now().UTC() }

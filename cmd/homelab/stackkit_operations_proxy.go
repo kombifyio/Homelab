@@ -45,7 +45,7 @@ func proxyStackKitOperationsProcess(ctx context.Context, input io.Reader, output
 	dialer := net.Dialer{Timeout: 5 * time.Second}
 	conn, err := dialer.DialContext(ctx, "unix", socket)
 	if err != nil {
-		return fmt.Errorf("the Guard daemon is not reachable: %w", err)
+		return fmt.Errorf("the kombify Guard daemon is not reachable: %w", err)
 	}
 	defer func() { _ = conn.Close() }()
 	stop := context.AfterFunc(ctx, func() { _ = conn.Close() })
@@ -58,7 +58,7 @@ func proxyStackKitOperationsProcess(ctx context.Context, input io.Reader, output
 	}
 	reply, err := io.ReadAll(io.LimitReader(conn, maxStackKitOperationsPayload+2))
 	if err != nil || len(reply) == 0 {
-		return errors.New("the Guard daemon sent no answer")
+		return errors.New("the kombify Guard daemon sent no answer")
 	}
 	if reply[0] != proxyStatusOK {
 		return errors.New(string(reply[1:]))

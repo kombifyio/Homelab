@@ -336,7 +336,7 @@ func (s *Server) dispatch(ctx context.Context, request Request, out *frameWriter
 // and refuses it while the host is in recovery.
 func (s *Server) mutationParams(raw json.RawMessage, into any) *Denial {
 	if s.Backend.DenyMutations() {
-		return deny(CodeRecoveryNeeded, "a failed update left no admissible fallback; recover Guard on this host")
+		return deny(CodeRecoveryNeeded, "a failed update left no admissible fallback; recover kombify Guard on this host")
 	}
 	if err := decodeStrict(raw, into); err != nil {
 		return deny(CodeInvalidRequest, "%v", err)
@@ -412,7 +412,7 @@ func (s *Server) execute(ctx context.Context, raw json.RawMessage, out *frameWri
 		// that can reach the socket could forge one. Observations stay
 		// admissible; a mutation needs a pinned control-plane key.
 		if (mutating || isRIL) && len(pins) == 0 {
-			return deny(CodeBindingMismatch, "this host pinned no binding signing key; re-pair Guard before running mutating commands")
+			return deny(CodeBindingMismatch, "this host pinned no binding signing key; re-pair kombify Guard before running mutating commands")
 		}
 		if denial := binding.VerifySignature(pins); denial != nil {
 			return deny(CodeBindingMismatch, "%s", denial.Message)
@@ -455,7 +455,7 @@ func (s *Server) execute(ctx context.Context, raw json.RawMessage, out *frameWri
 	}
 	if mutating || isRIL {
 		if mutating && s.Backend.DenyMutations() {
-			return deny(CodeRecoveryNeeded, "a failed update left no admissible fallback; recover Guard on this host")
+			return deny(CodeRecoveryNeeded, "a failed update left no admissible fallback; recover kombify Guard on this host")
 		}
 		if s.Replay == nil {
 			return deny(CodeUnavailable, "the executor has no replay record")

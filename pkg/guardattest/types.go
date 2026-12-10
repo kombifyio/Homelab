@@ -1,5 +1,5 @@
 // Package guardattest is the deterministic, fail-closed measured-boot
-// attestation gate of Guard (Guard E, kombify-StackKits-p163).
+// attestation gate of kombify Guard (Guard E, kombify-StackKits-p163).
 //
 // It answers one question for one configured sensitive operation: did this
 // enrolled host, right now, present a TPM 2.0 quote signed by its enrolled

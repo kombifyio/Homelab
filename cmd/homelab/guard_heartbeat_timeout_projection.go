@@ -95,7 +95,7 @@ func guardHeartbeatTimeoutOutcome(providerID, jobID string) *outcome.Decision {
 		Capability: "homelab.server.connect", ProviderID: strings.TrimSpace(providerID), Retryable: true,
 		UserGuidance: &outcome.Guidance{
 			Title: "The server's Guard never connected",
-			Body:  "The server exists, but its Guard sent no authenticated heartbeat within the enrollment window. It keeps running and costing money until it connects or is decommissioned.",
+			Body:  "The server exists, but its kombify Guard sent no authenticated heartbeat within the enrollment window. It keeps running and costing money until it connects or is decommissioned.",
 			NextSteps: []outcome.Step{
 				{ID: "check-guard", Label: "Check that the server is online and can reach kombify", Kind: "connect"},
 				{ID: "decommission-server", Label: "Decommission the server if it is not needed", Kind: "handoff"},

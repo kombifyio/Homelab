@@ -1,5 +1,5 @@
 // Package enrollment models the link between a local Homelab instance and
-// the wider kombify ecosystem (notably Cloud).
+// the wider kombify ecosystem (notably kombify Cloud).
 //
 // An enrollment record sits one layer above pkg/instance:
 //
@@ -13,7 +13,7 @@
 //
 // On first start an instance is enrolled in mode `standalone`. Cloud-linking,
 // tenant assignment, and revocation are higher-level operations that update
-// this record; the actual handshake against Cloud is a later slice
+// this record; the actual handshake against kombify Cloud is a later slice
 // and is intentionally out of scope here.
 //
 // Pillar 1 (Unifier) consumes this record for the wizard's auth-mode
@@ -39,10 +39,10 @@ type Mode string
 
 const (
 	// ModeStandalone is the default for a fresh local install. The instance is
-	// not linked to Cloud and operates entirely on its own identity.
+	// not linked to kombify Cloud and operates entirely on its own identity.
 	ModeStandalone Mode = "standalone"
 
-	// ModeCloudLinked indicates the instance is linked to a Cloud
+	// ModeCloudLinked indicates the instance is linked to a kombify Cloud
 	// tenant. Linking is performed by an explicit operator action; this
 	// package only stores the resulting state.
 	ModeCloudLinked Mode = "cloud_linked"

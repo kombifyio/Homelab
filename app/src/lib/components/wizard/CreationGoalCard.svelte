@@ -168,7 +168,7 @@
     };
   });
   /** How many steps the person sees follows the detail level they chose in
-   * the Cloud account setup; every other step keeps its
+   * the kombify Cloud account setup; every other step keeps its
    * recommendation and opens under the setup's "More settings". */
   const level = $derived(experienceLevel(creation.experience.level));
   const setupLabels = $derived(useCaseSetupLabels(getLocale()));

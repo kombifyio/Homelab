@@ -1,8 +1,8 @@
 // Package stackidentity holds the Stack Identity rules Homelab applies to its
-// local copy (the homelab row) and to the sync with Cloud.
+// local copy (the homelab row) and to the sync with kombify Cloud.
 //
 // Authority (STACKKITS-PRODUCT-BOUNDARY-STANDARD.md §10.8):
-//   - Without Cloud, Homelab is the only authority. Local edits are
+//   - Without kombify Cloud, Homelab is the only authority. Local edits are
 //     final and nothing is ever pushed.
 //   - Connected to Cloud, Cloud's StackIdentityV1 record is the account
 //     authority and Homelab keeps a revisioned copy. There is exactly one
@@ -40,7 +40,7 @@ type Local struct {
 	Pending       bool
 }
 
-// Cloud is Cloud's StackIdentityV1 record. Presentation.V2 is its
+// Cloud is kombify Cloud's StackIdentityV1 record. Presentation.V2 is its
 // v2 record, nil when Cloud has none.
 type Cloud struct {
 	Revision     int

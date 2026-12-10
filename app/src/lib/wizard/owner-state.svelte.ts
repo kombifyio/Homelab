@@ -2,7 +2,7 @@
  * OwnerStepState - state and validation for the wizard "login" step (step 5).
  *
  * Holds everything that is NOT part of StackConfig: recovery passphrase
- * plaintexts (never serialized), hashing status, and the Cloud link
+ * plaintexts (never serialized), hashing status, and the kombify Cloud link
  * status for the cloud-linked owner
  * source. StackConfig itself stays owned by the wizard; the class reaches it
  * through a getter so config reassignment in the wizard stays reactive.

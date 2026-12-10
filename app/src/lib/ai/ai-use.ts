@@ -2,7 +2,7 @@
  * The account's AI use choice (`aiUse` of AI Platform's account document
  * `GET /v1/ai/settings/account-design`, D-2026-11-10-05): the one record every
  * kombify app reads and none copies (workspace
- * `platform/standards/local-ai-runtimes.v1.md` rule 7). Cloud owns
+ * `platform/standards/local-ai-runtimes.v1.md` rule 7). kombify Cloud owns
  * the control; Homelab Runtime shows it and, in the first-run setup, records
  * the acknowledged AI notice (below).
  *
@@ -119,7 +119,7 @@ async function menuReadinessFlag(): Promise<boolean> {
 
 /**
  * Records the acknowledged notice. No AI question is asked: the account keeps
- * a stored "own or local AI", everything else becomes Cloud AI, the
+ * a stored "own or local AI", everything else becomes kombify Cloud AI, the
  * standard. Throws when the record cannot be written, so the caller keeps the
  * person on the notice and says so.
  */

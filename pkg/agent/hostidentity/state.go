@@ -1,4 +1,4 @@
-// Package hostidentity is the agent side of Guard's host-bound
+// Package hostidentity is the agent side of kombify Guard's host-bound
 // identity: it owns the Ed25519 identity key and the local enrollment state
 // machine on the server, redeems a pairing capability, and proves possession
 // of the key on every request to the control plane.
@@ -52,7 +52,7 @@ const (
 )
 
 // ErrKeyLost means the state says the identity was bound but its key is gone.
-var ErrKeyLost = errors.New("the Guard identity key is missing; the server must be paired again")
+var ErrKeyLost = errors.New("kombify Guard identity key is missing; the server must be paired again")
 
 // Record is the non-secret local enrollment state persisted beside the key.
 type Record struct {
@@ -89,11 +89,11 @@ type Manager struct {
 // unbound, because the control plane remains the authority on the binding.
 func Open(dir string) (*Manager, error) {
 	if dir == "" {
-		return nil, errors.New("the Guard state directory is not configured")
+		return nil, errors.New("kombify Guard state directory is not configured")
 	}
 	root, err := privatefs.Open(dir)
 	if err != nil {
-		return nil, fmt.Errorf("admit Guard state directory: %w", err)
+		return nil, fmt.Errorf("admit kombify Guard state directory: %w", err)
 	}
 	m := &Manager{dir: dir, root: root, now: func() time.Time { return time.Now().UTC() }}
 	m.rec = Record{Schema: recordSchema, State: StateUnbound}
@@ -102,7 +102,7 @@ func Open(dir string) (*Manager, error) {
 	case errors.Is(err, os.ErrNotExist):
 	case err != nil:
 		_ = root.Close()
-		return nil, fmt.Errorf("read Guard enrollment state: %w", err)
+		return nil, fmt.Errorf("read kombify Guard enrollment state: %w", err)
 	default:
 		var loaded Record
 		if json.Unmarshal(data, &loaded) == nil && loaded.Schema == recordSchema && validState(loaded.State) {
@@ -260,7 +260,7 @@ func (m *Manager) EnsureKey() error {
 		}
 		return nil
 	case !errors.Is(err, os.ErrNotExist):
-		return fmt.Errorf("read Guard identity key: %w", err)
+		return fmt.Errorf("read kombify Guard identity key: %w", err)
 	}
 	lost := m.rec.State == StateBound && m.rec.KeyThumbprint != ""
 	key, err := guardidentity.GenerateKey()

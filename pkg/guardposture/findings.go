@@ -316,9 +316,9 @@ func alertCopy(record FindingRecord) (eventKey, subject, body string) {
 	case keyDrillStale:
 		return "guard.restore_drill_stale", "The last verified restore drill of " + where + " is out of date", detail
 	case keyUpdateRolledBack:
-		return "guard.update_rolled_back", "A Guard update was rolled back on " + where, detail
+		return "guard.update_rolled_back", "A kombify Guard update was rolled back on " + where, detail
 	case keyRecoveryNeeded:
-		return "guard.recovery_needed", "Guard on " + where + " needs recovery", detail
+		return "guard.recovery_needed", "kombify Guard on " + where + " needs recovery", detail
 	case keyOutcomeNeedsOpRaw:
 		return "guard.outcome_needs_operator", "An operation on " + where + " needs an operator", detail
 	case FindingKeyCryptoMining:

@@ -232,7 +232,7 @@ func runEnrolledHTTPAgentMode(runCtx context.Context, stop context.CancelFunc, c
 	if err := pinPrivateLAN(enrollment); err != nil {
 		return fmt.Errorf("pin the private LAN bridge: %w", err)
 	}
-	sdnotify.Status("establishing Guard identity")
+	sdnotify.Status("establishing kombify Guard identity")
 	identity := establishGuardIdentity(runCtx, manager, enrollment, log, cfg.progress)
 	if identity.held != nil {
 		if runCtx.Err() != nil {

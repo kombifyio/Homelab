@@ -46,7 +46,7 @@ func enrollAsCustodyOwner(ctx context.Context, flags *flag.FlagSet, stateDir, en
 	}
 	// Root-owned cloud-init files the daemon user could not rewrite.
 	hostidentity.RedactBootstrapResidue(string(token), hostidentity.CloudInitResiduePaths)
-	_, _ = fmt.Fprintln(os.Stderr, "Guard runs privilege-split: `homelab guard layout apply --activate` (the install command runs it) pins the new binding keys and restarts it")
+	_, _ = fmt.Fprintln(os.Stderr, "kombify Guard runs privilege-split: `homelab guard layout apply --activate` (the install command runs it) pins the new binding keys and restarts it")
 	return true, nil
 }
 

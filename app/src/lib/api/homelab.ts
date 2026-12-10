@@ -76,7 +76,7 @@ export const GENERATED_HOMELAB_NAME = "homelab";
  * `named` is the authority: it is a fact the server records when the rename
  * happens, so renaming to exactly "homelab" still counts as chosen. The string
  * compare is only the fallback for lanes that predate the flag - without it,
- * every un-renamed homelab on an older payload would outrank the Cloud
+ * every un-renamed homelab on an older payload would outrank the kombify Cloud
  * Homelab Identity in the dashboard title.
  */
 export function chosenHomelabName(

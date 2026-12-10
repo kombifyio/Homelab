@@ -267,7 +267,7 @@ func (v *StackIdentityV2) EqualIgnoringName(other *StackIdentityV2) bool {
 
 // MergeStackIdentityPresentation is a local edit of the presentation: next
 // replaces stored, and a v1-only edit (next without V2) keeps the stored v2
-// record, as Cloud keeps it on a v1 patch.
+// record, as kombify Cloud keeps it on a v1 patch.
 func MergeStackIdentityPresentation(stored, next *StackIdentityPresentation) *StackIdentityPresentation {
 	if next == nil {
 		return clonePresentation(stored)

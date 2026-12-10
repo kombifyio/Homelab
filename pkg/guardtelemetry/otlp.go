@@ -122,7 +122,7 @@ func (s *OTLPSink) accept(request *collectormetrics.ExportMetricsServiceRequest)
 	}
 	response := &collectormetrics.ExportMetricsServiceResponse{}
 	if dropped > 0 {
-		response.PartialSuccess = &collectormetrics.ExportMetricsPartialSuccess{RejectedDataPoints: int64(dropped), ErrorMessage: "data points outside the Guard telemetry contract were not kept"}
+		response.PartialSuccess = &collectormetrics.ExportMetricsPartialSuccess{RejectedDataPoints: int64(dropped), ErrorMessage: "data points outside the kombify Guard telemetry contract were not kept"}
 	}
 	return response
 }

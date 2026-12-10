@@ -116,7 +116,7 @@ func buildStackReadinessFromInput(input stackReadinessInput, servers []stackOper
 	}
 	if input.managedRuntime {
 		readiness.ReviewRequired = false
-		readiness.Message = "Managed Cloud rollout runs automatically from the creation job."
+		readiness.Message = "Managed kombify Cloud rollout runs automatically from the creation job."
 	}
 	// A connected user-owned server is still a valid rollout target after the
 	// current deploy/provision attempt failed. The persisted stack status may

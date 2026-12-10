@@ -17,7 +17,7 @@ import (
 	"github.com/kombifyio/homelab/pkg/httpx"
 )
 
-// WorkerPosture is the Guard posture service as the worker routes use
+// WorkerPosture is the kombify Guard posture service as the worker routes use
 // it. Nil in editions without posture.
 type WorkerPosture interface {
 	Ingest(ctx context.Context, identity guardposture.Identity, displayName string, body []byte) (guardposture.Directive, error)

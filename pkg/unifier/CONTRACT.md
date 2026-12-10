@@ -38,5 +38,5 @@ The Unifier Engine is the intent-to-infrastructure bridge. It transforms `kombin
 ## Notes
 
 - Architecture reference: docs/architecture/ARCHITECTURE_V2.md (Section 3)
-- StackKits are consumed from external repo (StackKits)
+- StackKits are consumed from external repo (kombify StackKits)
 - Placement engine design: docs/concepts/Worker-Service-Matching-Algorithm.md

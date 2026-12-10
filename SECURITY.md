@@ -2,7 +2,7 @@
 
 ## Reporting a vulnerability
 
-Report suspected vulnerabilities in Homelab Runtime Open Core privately through
+Report suspected vulnerabilities in kombify Homelab Runtime Open Core privately through
 [GitHub private vulnerability reporting](https://github.com/kombifyio/Homelab/security/advisories/new) or by e-mail to [info@kombify.io](mailto:info@kombify.io) (contact file:
 https://kombify.io/.well-known/security.txt, policy: https://kombify.io/security).
 Never open a public issue, pull request or discussion for a security problem.

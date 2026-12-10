@@ -13,7 +13,7 @@ import (
 	"github.com/kombifyio/homelab/pkg/httpx"
 )
 
-// WorkerTelemetry is the Guard telemetry ingest as the worker routes use
+// WorkerTelemetry is the kombify Guard telemetry ingest as the worker routes use
 // it. Nil in editions that store no telemetry; a Guard is then told so and stops
 // collecting.
 type WorkerTelemetry interface {

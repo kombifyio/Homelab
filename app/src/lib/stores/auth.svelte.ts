@@ -2,7 +2,7 @@
  * Unified Auth Store for kombify-Homelab
  *
  * Manages authentication state across both self-hosted and
- * cloud-hosted (Cloud SSO) deployment modes. This store is the single
+ * cloud-hosted (kombify Cloud SSO) deployment modes. This store is the single
  * source of truth for authentication state in the frontend.
  *
  * Features:

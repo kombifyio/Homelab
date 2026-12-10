@@ -21,7 +21,7 @@ import (
 	"github.com/kombifyio/homelab/pkg/workerauth"
 )
 
-// Host-bound Guard identity.
+// Host-bound kombify Guard identity.
 //
 // A Guard generates an Ed25519 key on its own server. The control plane binds
 // the key's RFC 7638 thumbprint to the worker (registration or a one-time bind
@@ -117,40 +117,40 @@ func guardGuidanceFor(code, reason string) guardGuidance {
 	switch code {
 	case guardidentity.CodeTokenExpired:
 		return guardGuidance{
-			title: "The Guard access token expired", status: http.StatusUnauthorized, retryable: true,
-			body:  "Short-lived access tokens are renewed automatically by Guard.",
+			title: "The kombify Guard access token expired", status: http.StatusUnauthorized, retryable: true,
+			body:  "Short-lived access tokens are renewed automatically by kombify Guard.",
 			steps: []string{"Exchange the worker credential for a new access token and retry."},
 		}
 	case guardidentity.CodeProofReplayed:
 		return guardGuidance{
-			title: "This Guard request proof was already used", status: http.StatusUnauthorized, retryable: true,
+			title: "This kombify Guard request proof was already used", status: http.StatusUnauthorized, retryable: true,
 			body:  "Every request needs its own fresh proof of possession.",
 			steps: []string{"Sign a new proof for the retry. If this repeats, check for a proxy that replays requests."},
 		}
 	case guardidentity.CodeIdentityRevoked:
 		return guardGuidance{
-			title: "This server's Guard identity was revoked", status: http.StatusForbidden,
+			title: "This server's kombify Guard identity was revoked", status: http.StatusForbidden,
 			body:  "The server was detached or its identity revoked, so it may no longer act for this account.",
 			steps: []string{"Pair the server again from the kombify dashboard if it should be managed."},
 		}
 	case guardidentity.CodeIdentityAlreadyBound:
 		return guardGuidance{
-			title: "This server already has a different Guard key", status: http.StatusConflict,
+			title: "This server already has a different kombify Guard key", status: http.StatusConflict,
 			body:  "A confirmed host key cannot be replaced by a bind request.",
 			steps: []string{"Rotate the key from the running Guard, or pair the server again from the dashboard."},
 		}
 	case guardidentity.CodeIdentityUpgradeRequired:
 		return guardGuidance{
-			title: "This server's Guard must upgrade its identity before it can run commands", status: http.StatusForbidden,
+			title: "This server's kombify Guard must upgrade its identity before it can run commands", status: http.StatusForbidden,
 			body: "The server still authenticates with a bearer credential alone. It may report its state and update itself, but the control plane sends it no commands until the owner has approved its identity key.",
 			steps: []string{
-				"Update Guard on the server so it registers an identity key.",
+				"Update kombify Guard on the server so it registers an identity key.",
 				"Approve the key in the kombify dashboard after comparing its fingerprint with the one the Guard logs on the server.",
 			},
 		}
 	case guardidentity.CodeIdentityUpgradePending:
 		guidance := guardGuidance{
-			title: "This server's Guard key awaits owner approval", status: http.StatusConflict, retryable: true,
+			title: "This server's kombify Guard key awaits owner approval", status: http.StatusConflict, retryable: true,
 			body:  "The key was received. It is bound to the server only after the owner approves it in the kombify dashboard.",
 			steps: []string{"Approve the key in the kombify dashboard after comparing its fingerprint with the one the Guard logs on the server."},
 		}
@@ -166,9 +166,9 @@ func guardGuidanceFor(code, reason string) guardGuidance {
 		}
 	}
 	guidance := guardGuidance{
-		title: "The Guard proof of possession was not accepted", status: http.StatusUnauthorized,
+		title: "The kombify Guard proof of possession was not accepted", status: http.StatusUnauthorized,
 		body:  "Requests from a server must prove possession of the key bound to it.",
-		steps: []string{"Restart Guard so it signs requests with its identity key."},
+		steps: []string{"Restart kombify Guard so it signs requests with its identity key."},
 	}
 	if reason == guardidentity.ReasonProofClock {
 		guidance.retryable = true

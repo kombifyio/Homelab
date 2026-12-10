@@ -13,7 +13,7 @@ import (
 // contract digest is deliberately updated with the installer.
 // scripts/pre-merge-installer-pin.mjs fails a pull request that changes
 // homelab/install.sh without this pin, so a release never meets the drift.
-const LinuxInstallerSHA256 = "8120aabcf8ce0d44c80f0caf48d721509f6c10c281480dcb78b9f85d59568ae3"
+const LinuxInstallerSHA256 = "ad32b8b8ea85ff8f553a3710c657ea6b03bb2b52e0cefc5f7a870b1c1f5efb38"
 
 // WindowsInstallerSHA256 pins the authoritative repository install.ps1 after
 // CRLF-to-LF normalization. The runtime image copies that exact artifact and
@@ -22,7 +22,7 @@ const LinuxInstallerSHA256 = "8120aabcf8ce0d44c80f0caf48d721509f6c10c281480dcb78
 // pin. Both pins move together with their installer: a change to
 // homelab/install.ps1 without this one fails the pre-merge check
 // (scripts/pre-merge-installer-pin.mjs).
-const WindowsInstallerSHA256 = "52b3f0305c065a3bbc5539b3d7b67cfaf16c40c6dad9a305863b1ca6cc749d90"
+const WindowsInstallerSHA256 = "fcc0705b2b8183ff68ccf054416a97838b7b4ba77d5c1fbcfcd24c07a4367722"
 
 // NormalizeLinuxInstaller returns the CRLF-to-LF normalized installer and its
 // SHA-256, the form both the pin and the R2 object use.

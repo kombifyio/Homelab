@@ -47,7 +47,7 @@ func RegisterCRUDRuntimeRoutes(r *httpx.Router, runtime auth.RuntimeStore, orch 
 	r.POST("/api/v1/homelab/kit-deployments/{id}/identity-join", h.startHomelabIdentityJoin)
 
 	// The homelab name is the Stack Identity name: these routes read and write
-	// the same homelab row, and /sync applies one Cloud sync step
+	// the same homelab row, and /sync applies one kombify Cloud sync step
 	// (STACKKITS-PRODUCT-BOUNDARY-STANDARD.md §10.8).
 	r.GET("/api/v1/auth/stack-identity", h.getStackIdentity)
 	r.PUT("/api/v1/auth/stack-identity", h.updateStackIdentity)

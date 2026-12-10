@@ -206,10 +206,10 @@ describe("resolveLoginExperience", () => {
 
   it("explains Auth0 callback session minting failures without leaking internals", () => {
     expect(formatLoginError("callback_session_failed")).toBe(
-      "kombify sign-in completed, but Homelab Runtime could not create a browser session. Try again or contact support.",
+      "kombify Cloud sign-in completed, but Homelab Runtime could not create a browser session. Try again or contact support.",
     );
     expect(formatLoginError("session_mint_failed")).toBe(
-      "kombify sign-in completed, but Homelab Runtime could not create a browser session. Try again or contact support.",
+      "kombify Cloud sign-in completed, but Homelab Runtime could not create a browser session. Try again or contact support.",
     );
   });
 

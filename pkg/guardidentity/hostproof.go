@@ -12,7 +12,7 @@ import (
 	"time"
 )
 
-// The Guard host proof is the Guard's Connect and relay credential
+// The kombify Guard host proof is the Guard's Connect and relay credential
 // (Gateway docs/connect/guard-host-profile.md, kombify-Me relay profile): one
 // compact JWS signed with the Guard identity key. It proves possession of the
 // key bound to a server; it authenticates no request by itself. The audience
@@ -96,7 +96,7 @@ type HostProofInput struct {
 // appears in the result.
 func SignHostProof(key ed25519.PrivateKey, in HostProofInput) (string, error) {
 	if in.Audience != AudienceConnect && in.Audience != AudienceRelay {
-		return "", errors.New("host proof audience is not a Guard verifier")
+		return "", errors.New("host proof audience is not a kombify Guard verifier")
 	}
 	return signHostProof(key, in)
 }

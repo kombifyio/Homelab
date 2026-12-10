@@ -78,7 +78,7 @@ func resolveAvailability(ctx context.Context, journey Journey, mode config.Deplo
 			Body:  "This installation runs self-hosted, so kombify does not provision servers for it. Connect a server you own and the rest of the journey works the same.",
 			NextSteps: []string{
 				"Connect a server you already run.",
-				"Use Cloud if you would rather kombify ran the server for you.",
+				"Use kombify Cloud if you would rather kombify ran the server for you.",
 			},
 		}
 		for _, step := range costBearing {
