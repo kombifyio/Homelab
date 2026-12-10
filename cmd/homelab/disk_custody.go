@@ -29,3 +29,17 @@ func startDiskCustodyImport(ctx context.Context, pool *sql.DB, log *logger.Logge
 		}
 	}()
 }
+
+// startDiskCustodyReseal seals, once per boot and in the background, the
+// custody rows written in plaintext before content was sealed at rest
+// (platform-scsolm). It logs counts only; readiness does not wait.
+func startDiskCustodyReseal(ctx context.Context, pool *sql.DB, log *logger.Logger) {
+	if pool == nil {
+		return
+	}
+	go func() {
+		if _, err := diskcustody.ResealPlaintext(ctx, pool, log.Logger); err != nil {
+			log.Error("disk_custody_reseal_failed", "error", err)
+		}
+	}()
+}

@@ -4,7 +4,7 @@
   "source": {
     "product": "homelab",
     "path": "api/openapi/homelab-v1.yaml",
-    "sha256": "de5d54ded82c1ca6b8747f9c1539f24518139a3746e2ba99d24d3f9eaf5b8bc6"
+    "sha256": "216609d60984152465b7973ff0302b7d2baf865b7cb99c3f1c2619904efb4150"
   },
   "tools": [
     {
@@ -7287,7 +7287,7 @@
       "toolName": "import_registry_service",
       "alias": "homelab.import_registry_service",
       "title": "Record an existing service",
-      "description": "Adds an observed (unmanaged) service row for a server of an owned stack. The row is keyed by stack, server and service name, so repeating the call updates the same row. Nothing is deployed or probed. Either `name` or `service_id` is required and is normalized to a lower-case key. A stack the caller does not own is refused with 403 and an unknown stack or server with 404.",
+      "description": "Adds an observed (unmanaged) service row for a server of an owned stack. The row is keyed by stack, server and service name, so repeating the call updates the same row. Nothing is deployed or probed. Either `name` or `service_id` is required and is normalized to a lower-case key. A stack the caller does not own answers exactly like an unknown stack or server, with 404.",
       "inputSchema": {
         "additionalProperties": false,
         "properties": {

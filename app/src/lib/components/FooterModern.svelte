@@ -47,7 +47,6 @@
     showCompany?: boolean;
     showLegal?: boolean;
     apiVersion?: string;
-    instanceId?: string;
     portalUrl?: string;
     docsUrl?: string;
     /** Reveal above the bottom edge without taking space from app content. */
@@ -63,7 +62,6 @@
     showCompany = true,
     showLegal = true,
     apiVersion = "",
-    instanceId = "",
     portalUrl = "https://kombify.io",
     docsUrl = "https://docs.kombify.io",
     revealOnEdge = false,
@@ -155,7 +153,7 @@
         class="flex flex-col sm:flex-row sm:flex-wrap items-center justify-between gap-x-4 gap-y-1.5"
       >
         <!-- Logo Icon + Copyright. Wraps instead of running off a narrow
-             screen: version and instance id drop to the next line. -->
+             screen: the version drops to the next line. -->
         <div class="flex min-w-0 flex-wrap items-center justify-center gap-x-2.5 gap-y-1 sm:justify-start">
           <a href={portalUrl} class="h-5 w-auto overflow-hidden shrink-0">
             {#if !logoImageFailed}
@@ -180,13 +178,6 @@
             <span
               data-testid="product-version-identity"
               class="text-[11px] text-muted-foreground/60 break-words">{apiVersion}</span
-            >
-          {/if}
-          {#if instanceId}
-            <span
-              class="text-[11px] text-muted-foreground/60 font-mono break-all"
-              title={tr("ui.footer.instanceTitle", { id: instanceId })}
-              >{tr("ui.footer.instanceShort", { id: instanceId.slice(0, 8) })}</span
             >
           {/if}
         </div>
@@ -364,13 +355,6 @@
             <span
               data-testid="product-version-identity"
               class="text-muted-foreground/60">• {apiVersion}</span
-            >
-          {/if}
-          {#if instanceId}
-            <span
-              class="text-muted-foreground/60 font-mono"
-              title={tr("ui.footer.instanceTitle", { id: instanceId })}
-              >• {tr("ui.footer.instanceShort", { id: instanceId.slice(0, 8) })}</span
             >
           {/if}
         </p>

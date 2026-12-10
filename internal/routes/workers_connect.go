@@ -482,7 +482,12 @@ func (h workerRouteHandlers) rotateServerCredential(e *httpx.Event) error {
 	if serverErr != nil {
 		return httpx.Error(e, http.StatusInternalServerError, ksapi.ErrCodeInternal, "Failed to load server credential binding", nil)
 	}
-	if strings.TrimSpace(server.OwnerSubjectID) != ownerID || strings.TrimSpace(server.WorkerID) == "" {
+	if strings.TrimSpace(server.OwnerSubjectID) != ownerID {
+		// Another owner's server answers exactly like a missing one
+		// (platform-s95wlq).
+		return httpx.NotFound(e, "Server not found")
+	}
+	if strings.TrimSpace(server.WorkerID) == "" {
 		return httpx.Forbidden(e, "Not allowed")
 	}
 	if bindingErr := validateServerConnectBinding(

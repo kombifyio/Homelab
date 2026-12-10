@@ -20,11 +20,14 @@ import (
 	"github.com/kombifyio/homelab/pkg/workerauth"
 )
 
-const guardTenantRebindUsage = "usage: homelab guard-tenant-rebind stage|commit|status --from <legacy tenant> --to usr:<sub> --subject <sub> [--legacy-label <label>] [--worker <id> ...] [--managed-lease <lease id> ...] [--apply]\n" +
+const guardTenantRebindUsage = "usage: homelab guard-tenant-rebind stage|commit|status (--from <legacy tenant> --to usr:<sub> --subject <sub> [--legacy-label <label>] | --from default --retired-by-run <run id> | --from <default or a configured tenant> --subjects-file <path>) [--worker <id> ...] [--managed-lease <lease id> ...] [--apply]\n" +
 	"  stage   (legacy tenant, before the row move) offers every connected Guard of the subject a rebind to usr:<sub>\n" +
 	"  commit  (canonical tenant, after the row move, before Homelab Runtime serves again) pins the offered credential\n" +
 	"  status  lists the directives under both tenants\n" +
 	"  Without --apply nothing is written. --legacy-label is required when --from is not the bare subject.\n" +
+	"  --from default --retired-by-run <run> moves each person whose `default` membership that containment run\n" +
+	"  archived (platform-liod5u): only that person's own Guards in the shared tenant are offered, the subjects are\n" +
+	"  resolved in process and never printed; the rows move with `homelab default-tenant-move` between stage and commit.\n" +
 	"  --managed-lease also offers the Guard of that managed runtime server; its provider custody moves with\n" +
 	"  `homelab managed-runtime-retenant`, and commit pins it only once the lease is readmitted under usr:<sub>."
 
@@ -38,10 +41,22 @@ type guardTenantRebindStore interface {
 	// provider custody (execution authority) of the live lease leaseID, i.e.
 	// the lease was readmitted there, not only moved by the setup re-key.
 	ManagedLeaseCustodyHeldBy(ctx context.Context, tenantID, leaseID string) (bool, error)
+	// RetiredSharedTenantSubjects lists the subjects whose shared-tenant
+	// membership the containment run archived.
+	RetiredSharedTenantSubjects(ctx context.Context, run string) ([]string, error)
 }
+
+// guardTenantRebindSharedTenant is the shared fallback tenant every person
+// was once resolved into (incident platform-5oo7ft). It is never the legacy
+// form of one person: only that person's own workers in it are offered.
+const guardTenantRebindSharedTenant = "default"
+
+const guardTenantRebindRetireOperation = "prd-homelab-default-membership-retire"
 
 type guardTenantRebindArgs struct {
 	action, from, to, subject, label string
+	retiredByRun, subjectsFile       string
+	ownWorkersOnly                   bool
 	workers                          map[string]bool
 	managedLeases                    map[string]bool
 	apply                            bool
@@ -77,6 +92,37 @@ func (s guardTenantRebindPostgresStore) ManagedLeaseCustodyHeldBy(ctx context.Co
 	return held, err
 }
 
+func (s guardTenantRebindPostgresStore) RetiredSharedTenantSubjects(ctx context.Context, run string) ([]string, error) {
+	tx, err := s.database.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = tx.Rollback() }()
+	if err := tenantcontext.ApplyTenant(ctx, tx, guardTenantRebindSharedTenant); err != nil {
+		return nil, err
+	}
+	rows, err := tx.QueryContext(ctx, `
+		SELECT DISTINCT membership.user_id
+		FROM techstack_memberships AS membership
+		WHERE membership.tenant_id = $1 AND membership.status = 'archived'
+		  AND membership.metadata_json ->> 'retired_by' = $2 AND membership.metadata_json ->> 'run' = $3
+		ORDER BY membership.user_id
+	`, guardTenantRebindSharedTenant, guardTenantRebindRetireOperation, run)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = rows.Close() }()
+	var subjects []string
+	for rows.Next() {
+		var subject string
+		if err := rows.Scan(&subject); err != nil {
+			return nil, err
+		}
+		subjects = append(subjects, subject)
+	}
+	return subjects, rows.Err()
+}
+
 // workerManagedLease names the managed runtime lease a Guard runs under, if any.
 func workerManagedLease(worker controlplane.Worker) string {
 	for _, key := range []string{"lease_id", "runtime_lease_id"} {
@@ -100,7 +146,60 @@ func runGuardTenantRebind(ctx context.Context, args []string) error {
 		return err
 	}
 	defer release()
+	if parsed.retiredByRun != "" || parsed.subjectsFile != "" {
+		return runGuardTenantRebindForRetired(ctx, parsed, store, workerauth.SecretFromEnv(), time.Now().UTC(), os.Stdout)
+	}
 	return runGuardTenantRebindWith(ctx, parsed, store, workerauth.SecretFromEnv(), time.Now().UTC(), os.Stdout)
+}
+
+// runGuardTenantRebindForRetired runs the action once per person the
+// containment run retired from the shared tenant. A subject never reaches the
+// output: each is shown as retired-subject-<n>.
+func runGuardTenantRebindForRetired(ctx context.Context, args guardTenantRebindArgs, store guardTenantRebindStore, secret []byte, now time.Time, stdout io.Writer) error {
+	var subjects []string
+	var err error
+	if args.subjectsFile != "" {
+		subjects, err = readDefaultTenantMoveSubjects(args.subjectsFile, "subjects")
+	} else {
+		subjects, err = store.RetiredSharedTenantSubjects(ctx, args.retiredByRun)
+	}
+	if err != nil {
+		return fmt.Errorf("resolve the persons: %w", err)
+	}
+	_, _ = fmt.Fprintf(stdout, "GUARD_TENANT_REBIND_PERSONS run=%s persons=%d\n", orNone(args.retiredByRun), len(subjects))
+	failed := 0
+	for index, subject := range subjects {
+		label := fmt.Sprintf("retired-subject-%d", index+1)
+		redacted := &guardTenantRebindRedactingWriter{out: stdout, subject: subject, label: label}
+		one := args
+		one.subject, one.to, one.label = subject, guardidentity.CanonicalPersonTenant(subject), one.from
+		if err := guardidentity.ValidateTenantRebindPair(one.from, one.to, one.subject, one.label); err != nil {
+			failed++
+			_, _ = fmt.Fprintf(stdout, "GUARD_TENANT_REBIND_REFUSED person=%s\n", label)
+			continue
+		}
+		if err := runGuardTenantRebindWith(ctx, one, store, secret, now, redacted); err != nil {
+			failed++
+			_, _ = fmt.Fprintf(stdout, "GUARD_TENANT_REBIND_FAILED person=%s error=%q\n", label, strings.ReplaceAll(err.Error(), subject, label))
+		}
+	}
+	if failed > 0 {
+		return fmt.Errorf("%d of %d person(s) failed; repeat the step", failed, len(subjects))
+	}
+	return nil
+}
+
+// guardTenantRebindRedactingWriter replaces one subject with its label.
+type guardTenantRebindRedactingWriter struct {
+	out            io.Writer
+	subject, label string
+}
+
+func (w *guardTenantRebindRedactingWriter) Write(p []byte) (int, error) {
+	if _, err := io.WriteString(w.out, strings.ReplaceAll(string(p), w.subject, w.label)); err != nil {
+		return 0, err
+	}
+	return len(p), nil
 }
 
 func parseGuardTenantRebindArgs(args []string, stderr io.Writer) (guardTenantRebindArgs, error) {
@@ -121,6 +220,8 @@ func parseGuardTenantRebindArgs(args []string, stderr io.Writer) (guardTenantReb
 	flags.Var(&workers, "worker", "restrict to these worker ids (repeat)")
 	var managedLeases stringListFlag
 	flags.Var(&managedLeases, "managed-lease", "also offer the Guard of this managed runtime lease, moved by managed-runtime-retenant (repeat)")
+	retiredByRun := flags.String("retired-by-run", "", "with --from default: every person the containment run archived from the shared tenant")
+	subjectsFile := flags.String("subjects-file", "", "with --from default: the persons listed in the file, one per line (never printed)")
 	if err := flags.Parse(args[1:]); err != nil {
 		return out, fmt.Errorf("%w\n%s", err, guardTenantRebindUsage)
 	}
@@ -133,7 +234,24 @@ func parseGuardTenantRebindArgs(args []string, stderr io.Writer) (guardTenantReb
 		return out, errors.New(strings.TrimSuffix(guardTenantRebindUsage, "\n"))
 	}
 	out.from, out.to, out.subject, out.label = strings.TrimSpace(*from), strings.TrimSpace(*to), strings.TrimSpace(*subject), strings.TrimSpace(*label)
-	if err := guardidentity.ValidateTenantRebindPair(out.from, out.to, out.subject, out.label); err != nil {
+	out.retiredByRun, out.subjectsFile = strings.TrimSpace(*retiredByRun), strings.TrimSpace(*subjectsFile)
+	if out.retiredByRun != "" || out.subjectsFile != "" {
+		// The persons come from the containment marker or a file; their
+		// tenants follow.
+		// --retired-by-run selects from the shared tenant; --subjects-file
+		// also from one configured tenant, never an organization or a
+		// personal tenant.
+		sourceOK := out.from == guardTenantRebindSharedTenant ||
+			(out.subjectsFile != "" && out.from != "" && !strings.HasPrefix(out.from, "org_") &&
+				!strings.HasPrefix(out.from, guardidentity.CanonicalPersonTenantPrefix))
+		if !sourceOK || out.to != "" || out.subject != "" || out.label != "" ||
+			(out.retiredByRun != "") == (out.subjectsFile != "") ||
+			(out.retiredByRun != "" && !defaultTenantMoveRunPattern.MatchString(out.retiredByRun)) {
+			return out, fmt.Errorf("--retired-by-run <run id> needs --from %s, --subjects-file <path> --from %s or a configured tenant, and neither takes --to, --subject or --legacy-label\n%s",
+				guardTenantRebindSharedTenant, guardTenantRebindSharedTenant, guardTenantRebindUsage)
+		}
+		out.ownWorkersOnly = true
+	} else if err := guardidentity.ValidateTenantRebindPair(out.from, out.to, out.subject, out.label); err != nil {
 		return out, err
 	}
 	if *lifetime <= time.Minute || *lifetime > guardidentity.TenantRebindMaxLifetime {
@@ -193,6 +311,7 @@ func stageGuardTenantRebind(ctx context.Context, args guardTenantRebindArgs, sto
 	if err != nil {
 		return fmt.Errorf("list the legacy tenant's workers: %w", err)
 	}
+	workers, otherOwners := guardTenantRebindOwnWorkers(args, workers)
 	for _, worker := range workers {
 		if owner := strings.TrimSpace(worker.OwnerSubjectID); owner != "" && owner != args.subject {
 			return fmt.Errorf("%w: worker %s of %s belongs to another subject; the tenant is not the legacy form of %s",
@@ -233,7 +352,7 @@ func stageGuardTenantRebind(ctx context.Context, args guardTenantRebindArgs, sto
 			mode(args.apply), worker.ID, directive.ServerID, directive.DirectiveID, directive.FromTenantID,
 			directive.ToTenantID, directive.NotAfter.Format(time.RFC3339))
 	}
-	_, _ = fmt.Fprintf(stdout, "GUARD_TENANT_REBIND_STAGE_DONE mode=%s staged=%d skipped=%d\n", mode(args.apply), staged, skipped)
+	_, _ = fmt.Fprintf(stdout, "GUARD_TENANT_REBIND_STAGE_DONE mode=%s staged=%d skipped=%d other_owners_not_offered=%d\n", mode(args.apply), staged, skipped, otherOwners)
 	return nil
 }
 
@@ -295,6 +414,7 @@ func planGuardTenantRebind(args guardTenantRebindArgs, worker controlplane.Worke
 func commitGuardTenantRebind(ctx context.Context, args guardTenantRebindArgs, store guardTenantRebindStore, secret []byte, now time.Time, stdout io.Writer) error {
 	notMoved := 0
 	if legacy, err := store.ListWorkersByTenant(ctx, args.from); err == nil {
+		legacy, _ = guardTenantRebindOwnWorkers(args, legacy)
 		sortWorkers(legacy)
 		for _, worker := range legacy {
 			if directive, ok := guardidentity.DirectiveFromResource(worker.Resources[controlplane.WorkerTenantRebindResourceKey]); ok {
@@ -395,6 +515,7 @@ func statusGuardTenantRebind(ctx context.Context, args guardTenantRebindArgs, st
 		if err != nil {
 			return fmt.Errorf("list workers of %s: %w", tenant, err)
 		}
+		workers, _ = guardTenantRebindOwnWorkers(args, workers)
 		sortWorkers(workers)
 		for _, worker := range workers {
 			directive, ok := guardidentity.DirectiveFromResource(worker.Resources[controlplane.WorkerTenantRebindResourceKey])
@@ -412,6 +533,25 @@ func statusGuardTenantRebind(ctx context.Context, args guardTenantRebindArgs, st
 		}
 	}
 	return nil
+}
+
+// guardTenantRebindOwnWorkers keeps, in the shared tenant, only the subject's
+// own workers and counts the others (never named). Any other legacy tenant is
+// returned whole, so a worker of another subject still refuses its mapping.
+func guardTenantRebindOwnWorkers(args guardTenantRebindArgs, workers []controlplane.Worker) ([]controlplane.Worker, int) {
+	if args.from != guardTenantRebindSharedTenant && !args.ownWorkersOnly {
+		return workers, 0
+	}
+	own := make([]controlplane.Worker, 0, len(workers))
+	others := 0
+	for _, worker := range workers {
+		if worker.TenantID == args.from && strings.TrimSpace(worker.OwnerSubjectID) != args.subject {
+			others++
+			continue
+		}
+		own = append(own, worker)
+	}
+	return own, others
 }
 
 func sortWorkers(workers []controlplane.Worker) {

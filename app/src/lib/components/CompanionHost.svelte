@@ -253,6 +253,28 @@
     padding-inline-end: 0px;
   }
 
+  /*
+   * Keep the page clear of the floating launcher (Kubi). The SDK places it 16px
+   * from the bottom corner at its launcher size (`@kombiverselabs/embed/
+   * launcher-metrics`: small 72, medium 92, large 120 px), outside this app's
+   * layout, so it lay over the last dashboard row and the footer links. The
+   * shell reads the reserve: the content keeps it free at its end and the
+   * footer on the launcher's side. Docked, in the rail or switched off, the
+   * launcher reserves nothing.
+   */
+  :global(:root:has(.companion-mount:not([hidden]) [data-kombify-companion][data-layout="floating"])) {
+    --homelab-launcher-reserve: 108px;
+  }
+  :global(:root:has(.companion-mount:not([hidden]) [data-kombify-companion][data-layout="floating"][data-launcher-size="small"])) {
+    --homelab-launcher-reserve: 88px;
+  }
+  :global(:root:has(.companion-mount:not([hidden]) [data-kombify-companion][data-layout="floating"][data-launcher-size="large"])) {
+    --homelab-launcher-reserve: 136px;
+  }
+  :global(:root:has(.companion-mount:not([hidden]) [data-kombify-companion][data-layout="floating"][data-position="bottom-left"])) {
+    --homelab-launcher-left: 1;
+  }
+
   @media (prefers-reduced-motion: reduce) {
     :global(main) {
       transition: none;

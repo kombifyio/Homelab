@@ -67,9 +67,3 @@ export function homelabMayUse(
       grant.serviceId === HOMELAB_SERVICE && grant.rights.includes("use"),
   );
 }
-
-/** The services of a `GET /services/creators` answer; null when malformed. */
-export function creatorServicesFrom(body: unknown): WalletService[] | null {
-  const services = (body as { services?: unknown } | null)?.services;
-  return Array.isArray(services) ? services.filter(isWalletService) : null;
-}

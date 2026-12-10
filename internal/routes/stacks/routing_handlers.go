@@ -141,10 +141,11 @@ func writeRoutingError(e *httpx.Event, err error) error {
 		return refusal
 	}
 	switch {
-	case errors.Is(err, stackrouting.ErrNotFound):
+	case errors.Is(err, stackrouting.ErrNotFound), errors.Is(err, stackrouting.ErrForbidden):
+		// ErrForbidden means the stack, server or lease belongs to another
+		// owner; it answers exactly like a missing one so a tenant member
+		// cannot confirm a guessed id (platform-s95wlq).
 		return httpx.Error(e, http.StatusNotFound, ksapi.ErrCodeNotFound, "Stack routing was not found", map[string]any{detailsKeyReasonCode: "routing_not_found"})
-	case errors.Is(err, stackrouting.ErrForbidden):
-		return httpx.Error(e, http.StatusForbidden, ksapi.ErrCodeForbidden, "Not your stack routing target", map[string]any{detailsKeyReasonCode: "routing_target_forbidden"})
 	case errors.Is(err, stackrouting.ErrIdempotencyConflict):
 		return httpx.Error(e, http.StatusConflict, ksapi.ErrCodeConflict, "Idempotency-Key was already used for a different routing request", map[string]any{detailsKeyReasonCode: "idempotency_conflict"})
 	case errors.Is(err, stackrouting.ErrRevisionConflict):

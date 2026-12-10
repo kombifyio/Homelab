@@ -34,10 +34,18 @@ param(
     # runtime pair, where the Go toolchain and private modules are available). Empty builds it here.
     [string]$CloudUpdaterExe = "",
     # All is the local, pull-request and public self-host path: it stages,
-    # zips, builds WiX and writes UNSIGNED-WINDOWS-RELEASE.txt.
-    # Private Delivery runs Stage, signs the staged first-party PE files,
-    # runs Archive, signs the MSI and Burn setup, then runs Checksums.
-    [ValidateSet("All", "Stage", "Archive", "Checksums")]
+    # zips, builds the MSI and Burn setup and writes UNSIGNED-WINDOWS-RELEASE.txt.
+    # Private Delivery signs between separate passes (platform-o5ul20):
+    #   Stage     stage the client; Delivery signs the staged first-party PE files
+    #   Archive   zip the signed stage and build the MSI; Delivery signs the MSI
+    #   Bundle    build the Burn setup from the signed MSI, so the setup embeds the
+    #             signed MSI, and detach its engine; Delivery signs the engine
+    #   Reattach  reattach the signed engine to the setup; Delivery signs the setup
+    #   Checksums hash what is published, after every signature
+    # A Burn setup with an attached container must never be signed in place without
+    # the detach/reattach of its engine: the signature breaks the container offsets
+    # and the setup then fails with "Failed to resolve source for payload".
+    [ValidateSet("All", "Stage", "Archive", "Bundle", "Reattach", "Checksums")]
     [string]$Phase = "All",
     # Signed Delivery omits UNSIGNED-WINDOWS-RELEASE.txt. Leave this off for
     # local and public self-host invocations.
@@ -102,6 +110,7 @@ if ([string]::IsNullOrWhiteSpace($Version)) {
 
 $runStage = $Phase -eq "All" -or $Phase -eq "Stage"
 $runArchive = $Phase -eq "All" -or $Phase -eq "Archive"
+$runReattach = $Phase -eq "Reattach"
 $runChecksums = $Phase -eq "All" -or $Phase -eq "Checksums"
 $suffix = if ($DesktopEdition -eq "Cloud") { "-Cloud" } else { "" }
 # Customer-visible edition name (D-2026-11-11-05). $DesktopEdition stays the engineering identifier
@@ -109,9 +118,27 @@ $suffix = if ($DesktopEdition -eq "Cloud") { "-Cloud" } else { "" }
 $desktopEditionName = if ($DesktopEdition -eq "Cloud") { "Connected" } else { "Standalone" }
 $zipName = if ($DesktopEdition -eq "Cloud") { "kombify-homelab-cloud-client_${Version}_Windows_x86_64.zip" } else { "kombify-homelab-client_${Version}_Windows_x86_64.zip" }
 $zipPath = Join-Path $zipDir $zipName
+# The per-user MSI and setup are the default downloads (no administrator rights); the -Machine
+# pair is the all-users package for managed/IT deployment (platform-o5ul20).
 $msiPath = Join-Path $zipDir "kombify-Homelab$suffix-x64.msi"
 $setupPath = Join-Path $zipDir "kombify-Homelab$suffix-Setup.exe"
+$machineMsiPath = Join-Path $zipDir "kombify-Homelab$suffix-Machine-x64.msi"
+$machineSetupPath = Join-Path $zipDir "kombify-Homelab$suffix-Machine-Setup.exe"
+$msiPaths = @($msiPath, $machineMsiPath)
+$setupPaths = @($setupPath, $machineSetupPath)
 $peSignListName = "first-party-pe-sign-list.txt"
+# Delivery sign lists (names only, one per signing pass) and the detached Burn engine.
+$msiSignListName = "msi-sign-list.txt"
+$engineSignListName = "bundle-engine-sign-list.txt"
+$bundleSignListName = "bundle-sign-list.txt"
+$engineDir = Join-Path $zipDir "burn-engine"
+function Get-EnginePath([string]$SetupFile) {
+    Join-Path $engineDir ([IO.Path]::GetFileNameWithoutExtension($SetupFile) + "-engine.exe")
+}
+function Write-SignList([string]$Path, [string[]]$Names) {
+    $listUtf8 = New-Object System.Text.UTF8Encoding $false
+    [System.IO.File]::WriteAllText($Path, (($Names -join "`n") + "`n"), $listUtf8)
+}
 
 if ($runStage) {
 if (Test-Path $publishDir) { Remove-Item -Recurse -Force $publishDir }
@@ -321,31 +348,85 @@ if ($runArchive) {
         throw "Windows client stage is missing. Run -Phase Stage before -Phase Archive."
     }
     if (Test-Path $zipPath) { Remove-Item -Force $zipPath }
-    # The ZIP remains the portable artifact. WiX builds the MSI and Burn
-    # setup.exe from this same stage, after first-party PE signing when
-    # Delivery runs -Phase Stage and -Phase Archive as separate passes.
+    # The ZIP remains the portable artifact. WiX builds the MSI from this same
+    # stage, after first-party PE signing when Delivery runs -Phase Stage and
+    # -Phase Archive as separate passes.
     Compress-Archive -Path (Join-Path $stageDir "*") -DestinationPath $zipPath -Force
     (Get-FileHash -Algorithm SHA256 $zipPath).Hash | Set-Content -Encoding ASCII -Path "$zipPath.sha256"
+    # All builds the MSI and the Burn setup in one WiX pass; Delivery builds the MSI
+    # alone here and the setup in -Phase Bundle, after the MSI is signed.
+    $installerPart = if ($Phase -eq "All") { "All" } else { "Msi" }
     $installerBuilder = Join-Path $PSScriptRoot "..\installer\wix\build-windows-installer.ps1"
-    & $installerBuilder -StageDir $stageDir -Version $Version -OutputDir $OutputDir -DesktopEdition $DesktopEdition
+    & $installerBuilder -StageDir $stageDir -Version $Version -OutputDir $OutputDir -DesktopEdition $DesktopEdition -Part $installerPart
     if ($LASTEXITCODE -ne 0) { throw "WiX Windows installer build failed with exit code $LASTEXITCODE" }
-    foreach ($installerArtifact in @($msiPath, $setupPath)) {
-        if (!(Test-Path -LiteralPath $installerArtifact -PathType Leaf)) {
-            throw "Missing WiX Windows release artifact: $installerArtifact"
+    foreach ($built in $msiPaths) {
+        if (!(Test-Path -LiteralPath $built -PathType Leaf)) { throw "Missing WiX Windows release artifact: $built" }
+    }
+    if ($Phase -eq "Archive") { Write-SignList (Join-Path $zipDir $msiSignListName) @($msiPaths | ForEach-Object { Split-Path -Leaf $_ }) }
+}
+
+if ($Phase -eq "Bundle") {
+    # Delivery only: the Burn setup is built from the MSI Delivery has just signed,
+    # so the setup embeds (and its manifest hashes) the signed MSI.
+    foreach ($signedMsi in $msiPaths) {
+        if (!(Test-Path -LiteralPath $signedMsi -PathType Leaf)) {
+            throw "The MSI is missing. Run -Phase Archive and sign the MSI before -Phase Bundle: $signedMsi"
+        }
+        $msiSignature = Get-AuthenticodeSignature -LiteralPath $signedMsi
+        if ($SignedRelease -and $msiSignature.Status -ne "Valid") {
+            throw "The Burn setup must embed the signed MSI; $(Split-Path -Leaf $signedMsi) is $($msiSignature.Status)."
         }
     }
-    $installerNames = @((Split-Path -Leaf $msiPath), (Split-Path -Leaf $setupPath))
-    $installerListUtf8 = New-Object System.Text.UTF8Encoding $false
-    [System.IO.File]::WriteAllText((Join-Path $zipDir "installer-sign-list.txt"), (($installerNames -join "`n") + "`n"), $installerListUtf8)
+    $installerBuilder = Join-Path $PSScriptRoot "..\installer\wix\build-windows-installer.ps1"
+    & $installerBuilder -StageDir $stageDir -Version $Version -OutputDir $OutputDir -DesktopEdition $DesktopEdition -Part Bundle
+    if ($LASTEXITCODE -ne 0) { throw "WiX Burn setup build failed with exit code $LASTEXITCODE" }
+    # WiX v4 signing of a bundle with an attached container: detach the engine,
+    # sign it, reattach it, then sign the bundle.
+    if (Test-Path -LiteralPath $engineDir) { Remove-Item -LiteralPath $engineDir -Recurse -Force }
+    New-Item -ItemType Directory -Force -Path $engineDir | Out-Null
+    foreach ($builtSetup in $setupPaths) {
+        if (!(Test-Path -LiteralPath $builtSetup -PathType Leaf)) { throw "Missing WiX Windows release artifact: $builtSetup" }
+        $enginePath = Get-EnginePath $builtSetup
+        & wix burn detach $builtSetup -engine $enginePath
+        if ($LASTEXITCODE -ne 0) { throw "wix burn detach failed with exit code $LASTEXITCODE" }
+        if (!(Test-Path -LiteralPath $enginePath -PathType Leaf)) { throw "wix burn detach wrote no engine: $enginePath" }
+    }
+    Write-SignList (Join-Path $engineDir $engineSignListName) @($setupPaths | ForEach-Object { Split-Path -Leaf (Get-EnginePath $_) })
+}
+
+if ($runReattach) {
+    # Written beside the setup and moved over it, so WiX never reads and writes one file.
+    $reattachDir = Join-Path $engineDir "reattached"
+    if (Test-Path -LiteralPath $reattachDir) { Remove-Item -LiteralPath $reattachDir -Recurse -Force }
+    New-Item -ItemType Directory -Force -Path $reattachDir | Out-Null
+    foreach ($builtSetup in $setupPaths) {
+        $enginePath = Get-EnginePath $builtSetup
+        foreach ($required in @($builtSetup, $enginePath)) {
+            if (!(Test-Path -LiteralPath $required -PathType Leaf)) { throw "Run -Phase Bundle before -Phase Reattach; missing $required" }
+        }
+        $engineSignature = Get-AuthenticodeSignature -LiteralPath $enginePath
+        if ($SignedRelease -and $engineSignature.Status -ne "Valid") {
+            throw "The detached Burn engine must be signed before it is reattached; $(Split-Path -Leaf $enginePath) is $($engineSignature.Status)."
+        }
+        $reattached = Join-Path $reattachDir (Split-Path -Leaf $builtSetup)
+        & wix burn reattach $builtSetup -engine $enginePath -o $reattached
+        if ($LASTEXITCODE -ne 0) { throw "wix burn reattach failed with exit code $LASTEXITCODE" }
+        if (!(Test-Path -LiteralPath $reattached -PathType Leaf) -or (Get-Item -LiteralPath $reattached).Length -le (Get-Item -LiteralPath $enginePath).Length) {
+            throw "wix burn reattach produced no setup with its attached container: $(Split-Path -Leaf $builtSetup)"
+        }
+        Move-Item -LiteralPath $reattached -Destination $builtSetup -Force
+    }
+    Remove-Item -LiteralPath $reattachDir -Recurse -Force
+    Write-SignList (Join-Path $zipDir $bundleSignListName) @($setupPaths | ForEach-Object { Split-Path -Leaf $_ })
 }
 
 if ($runChecksums) {
-    foreach ($releaseArtifact in @($zipPath, $msiPath, $setupPath)) {
+    $releaseAssets = @($zipPath) + $msiPaths + $setupPaths
+    foreach ($releaseArtifact in $releaseAssets) {
         if (!(Test-Path -LiteralPath $releaseArtifact -PathType Leaf)) {
             throw "Missing Windows release artifact for checksums: $releaseArtifact"
         }
     }
-    $releaseAssets = @($zipPath, $msiPath, $setupPath)
     $checksumLines = foreach ($asset in $releaseAssets) {
         $hash = (Get-FileHash -Algorithm SHA256 -LiteralPath $asset).Hash.ToLowerInvariant()
         "$hash *$(Split-Path -Leaf $asset)"
@@ -353,7 +434,7 @@ if ($runChecksums) {
     $checksumPath = Join-Path $zipDir "SHA256SUMS.txt"
     $checksumLines | Set-Content -Encoding ASCII -Path $checksumPath
     $unsignedMarker = Join-Path $zipDir "UNSIGNED-WINDOWS-RELEASE.txt"
-    foreach ($helperName in @($peSignListName, "installer-sign-list.txt")) {
+    foreach ($helperName in @($peSignListName, $msiSignListName, $bundleSignListName)) {
         $helperPath = Join-Path $zipDir $helperName
         if (Test-Path -LiteralPath $helperPath) { Remove-Item -LiteralPath $helperPath -Force }
     }
@@ -369,8 +450,10 @@ certificate is required. Verify the downloaded assets against SHA256SUMS.txt bef
 installing.
 
 Assets:
-- $(Split-Path -Leaf $setupPath) (user-facing installer)
-- $(Split-Path -Leaf $msiPath) (per-machine MSI)
+- $(Split-Path -Leaf $setupPath) (installer for your Windows account, no administrator rights)
+- $(Split-Path -Leaf $msiPath) (per-user MSI)
+- $(Split-Path -Leaf $machineSetupPath) (all-users installer for managed or IT deployment)
+- $(Split-Path -Leaf $machineMsiPath) (all-users MSI for managed or IT deployment)
 - $(Split-Path -Leaf $zipPath) (portable ZIP)
 "@ | Set-Content -Encoding UTF8 -Path $unsignedMarker
     }

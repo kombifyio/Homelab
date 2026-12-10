@@ -5,7 +5,7 @@
  * Other store types (parent credentials, AI credentials, OAuth connections)
  * are listed and managed but not created here.
  */
-import { caValue, normalizeCaPrivateKey, SSH_CA } from "./ssh-ca.js";
+import { caValue, normalizeCaPrivateKey } from "./ssh-ca.js";
 
 export { WALLET_ITEM_ID } from "./item-id.js";
 
@@ -24,14 +24,6 @@ export function isEditorItemType(value: unknown): value is EditorItemType {
     typeof value === "string" &&
     (EDITOR_ITEM_TYPES as readonly string[]).includes(value)
   );
-}
-
-/**
- * Types whose value can be replaced by a new version. A CA's key is the trust
- * servers install, so a CA is replaced by a new item, never versioned.
- */
-export function canAddVersion(itemType: string): boolean {
-  return isEditorItemType(itemType) && itemType !== SSH_CA;
 }
 
 /** Field names a type's value is made of. */
@@ -193,61 +185,6 @@ export function composeValue(
       };
     }
   }
-}
-
-/** A revealed value split into labelled parts for display. */
-export interface RevealedPart {
-  field: ValueFieldName;
-  value: string;
-}
-
-const JSON_FIELDS: Record<string, ValueFieldName[]> = {
-  login: ["username", "password", "totp"],
-  node_access_profile: [
-    "host",
-    "port",
-    "user",
-    "privateKey",
-    "publicKey",
-    "password",
-  ],
-};
-
-/**
- * Split a revealed value into its fields for login and server access; any
- * other type, or a value that is not the expected document, shows whole.
- */
-export function revealedParts(itemType: string, value: string): RevealedPart[] {
-  const fields = JSON_FIELDS[itemType];
-  if (fields) {
-    try {
-      const parsed: unknown = JSON.parse(value);
-      if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
-        const record = parsed as Record<string, unknown>;
-        const parts = fields
-          .filter(
-            (field) =>
-              typeof record[field] === "string" ||
-              (field === "port" && typeof record[field] === "number"),
-          )
-          .map((field) => ({ field, value: String(record[field]) }));
-        if (parts.length > 0) return parts;
-      }
-    } catch {
-      /* not a document: show the value whole */
-    }
-  }
-  return [
-    {
-      field:
-        itemType === "configuration"
-          ? "document"
-          : itemType === "variable"
-            ? "value"
-            : "secret",
-      value,
-    },
-  ];
 }
 
 /** `account`, `project:<id>` or `environment:<project>/<env>`. */

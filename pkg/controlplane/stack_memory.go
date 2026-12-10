@@ -166,7 +166,7 @@ func (s *MemoryStore) UpdateStackRuntime(_ context.Context, tenantID, stackID st
 	if runtime.Status != "" {
 		stack.Status = runtime.Status
 	}
-	stack.RuntimeSummary = cloneMap(runtime.RuntimeSummary)
+	stack.RuntimeSummary = cloneMap(runtimeSummaryForStorage(tenantID, stackID, runtime.RuntimeSummary))
 	stack.DriftStatus = runtime.DriftStatus
 	stack.DriftCheckedAt = cloneTime(runtime.DriftCheckedAt)
 	stack.UpdatedAt = s.now()

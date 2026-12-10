@@ -14,6 +14,7 @@ import (
 
 	"gopkg.in/yaml.v3"
 
+	"github.com/kombifyio/homelab/pkg/auth"
 	"github.com/kombifyio/homelab/pkg/db"
 	"github.com/kombifyio/homelab/pkg/jobs"
 	"github.com/kombifyio/homelab/pkg/unifier"
@@ -89,6 +90,11 @@ type ImportReport struct {
 	LegacyListing  string
 	UnknownEntries []string
 
+	// SealSkipped counts files not stored because the installation has no
+	// content key (HOMELAB_ENCRYPTION_KEY): custody never writes plaintext,
+	// so the import stays incomplete until the key is set.
+	SealSkipped int
+
 	Errors int
 }
 
@@ -157,9 +163,15 @@ func Import(ctx context.Context, pool *sql.DB, dataDir string, log *slog.Logger)
 		"legacy_matching", report.LegacyMatching,
 		"legacy_listing", report.LegacyListing,
 		"unknown_entries", strings.Join(capNames(report.UnknownEntries), ","),
+		"seal_skipped", report.SealSkipped,
 		"errors", report.Errors,
 		"complete", report.Complete(),
 	)
+	if report.SealSkipped > 0 {
+		log.Warn("disk_custody_import_unsealed_skipped",
+			"files", report.SealSkipped,
+			"reason", "no content key; set HOMELAB_ENCRYPTION_KEY, nothing is archived as plaintext")
+	}
 	return report, errors.Join(errs...)
 }
 
@@ -174,14 +186,15 @@ func Import(ctx context.Context, pool *sql.DB, dataDir string, log *slog.Logger)
 // provider plugins (len(StacksUnownedWithFiles) > 0), while a legacy
 // directory still holds a file (LegacyFiles > 0), or while the disk holds an
 // unknown entry (len(UnknownEntries) > 0): each requires explicit owner
-// approval before PR B removes the disk.
+// approval before PR B removes the disk. A boot without the content key
+// (SealSkipped > 0) stores nothing and is never complete.
 func (r ImportReport) Complete() bool {
 	return r.Errors == 0 && len(r.HostKeyConflicts) == 0 && r.HostKeyMatching+r.HostKeyRetired == r.HostKeyPins &&
 		r.StackFilesMatching == r.StackFilesOnDisk && r.StackArchiveMatch == r.StackArchiveFiles &&
 		r.ArchiveMatching == r.ArchiveFiles && r.UnownedMatching == r.UnownedFiles &&
 		r.UnownedSpecMatching == r.UnownedSpecFiles &&
 		len(r.StacksUnownedWithFiles) == 0 && r.LegacyMatching == r.LegacyFiles &&
-		r.LegacyFiles == 0 && len(r.UnknownEntries) == 0
+		r.LegacyFiles == 0 && len(r.UnknownEntries) == 0 && r.SealSkipped == 0
 }
 
 // capNames bounds a name list written to one log line.
@@ -290,7 +303,7 @@ func archiveControlPlaneFiles(ctx context.Context, pool *sql.DB, dataDir string,
 		}
 		report.ArchiveFiles++
 		report.ArchiveBytes += int64(len(data))
-		matched, err := archiveVersioned(ctx, pool, name, data)
+		matched, err := archiveVersioned(ctx, pool, report, name, data)
 		if err != nil {
 			return err
 		}
@@ -504,7 +517,7 @@ func tenantStacks(ctx context.Context, pool *sql.DB, tenantID string, ids []stri
 
 // importStack copies the managed spec files into stack_spec_files and every
 // regular file of the stack directory into the tenant's stack_disk_archive,
-// then reads both back.
+// both sealed (sealing.go), then reads both back.
 func importStack(ctx context.Context, pool *sql.DB, tenantID string, stack *diskStack, report *ImportReport) error {
 	var archive []string
 	if err := filepath.WalkDir(stack.dir, func(path string, entry fs.DirEntry, err error) error {
@@ -527,15 +540,22 @@ func importStack(ctx context.Context, pool *sql.DB, tenantID string, stack *disk
 		return err
 	}
 	sort.Strings(archive)
+	enc := custodyEncryptor()
 	tx, err := db.BeginTenantTransaction(ctx, pool, tenantID)
 	if err != nil {
 		return err
 	}
 	defer func() { _ = tx.Rollback() }()
 	for filename, data := range stack.managed {
+		sealed, sealErr := sealContent(enc, data)
+		if sealErr != nil {
+			// Without the content key nothing is stored rather than plaintext.
+			report.SealSkipped++
+			continue
+		}
 		result, err := tx.ExecContext(ctx, `INSERT INTO stack_spec_files (tenant_id, stack_id, filename, content, sha256, source)
 			VALUES ($1, $2, $3, $4, $5, $6) ON CONFLICT (tenant_id, stack_id, filename) DO NOTHING`,
-			tenantID, stack.id, filename, data, sha256Hex(data), specSourceDiskImport)
+			tenantID, stack.id, filename, sealed, sha256Hex(data), specSourceDiskImport)
 		if err != nil {
 			return err
 		}
@@ -552,9 +572,14 @@ func importStack(ctx context.Context, pool *sql.DB, tenantID string, stack *disk
 		digest := sha256Hex(data)
 		digests[rel] = digest
 		report.StackArchiveBytes += int64(len(data))
+		sealed, sealErr := sealContent(enc, data)
+		if sealErr != nil {
+			report.SealSkipped++
+			continue
+		}
 		if _, err := tx.ExecContext(ctx, `INSERT INTO stack_disk_archive (tenant_id, stack_id, relative_path, sha256, byte_size, content)
 			VALUES ($1, $2, $3, $4, $5, $6) ON CONFLICT (tenant_id, stack_id, relative_path, sha256) DO NOTHING`,
-			tenantID, stack.id, rel, digest, len(data), data); err != nil {
+			tenantID, stack.id, rel, digest, len(sealed), sealed); err != nil {
 			return err
 		}
 	}
@@ -562,7 +587,7 @@ func importStack(ctx context.Context, pool *sql.DB, tenantID string, stack *disk
 	if err != nil {
 		return err
 	}
-	archived, err := heldDigests(ctx, tx, `SELECT relative_path || '@' || sha256, encode(sha256(content), 'hex') FROM stack_disk_archive WHERE tenant_id = $1 AND stack_id = $2`, tenantID, stack.id)
+	archived, err := archivedDigests(ctx, tx, enc, tenantID, stack.id, digests)
 	if err != nil {
 		return err
 	}
@@ -583,6 +608,32 @@ func importStack(ctx context.Context, pool *sql.DB, tenantID string, stack *disk
 		}
 	}
 	return nil
+}
+
+// archivedDigests reads back the archived copy of each file under its
+// plaintext digest and returns the digest of the opened bytes, one row at a
+// time, so the read-back holds one file in memory, not the stack's history.
+func archivedDigests(ctx context.Context, tx *sql.Tx, enc *auth.SecretEncryptor, tenantID, stackID string, digests map[string]string) (map[string]string, error) {
+	archived := map[string]string{}
+	for rel, digest := range digests {
+		var stored []byte
+		err := tx.QueryRowContext(ctx, `SELECT content FROM stack_disk_archive
+			WHERE tenant_id = $1 AND stack_id = $2 AND relative_path = $3 AND sha256 = $4`,
+			tenantID, stackID, rel, digest).Scan(&stored)
+		if errors.Is(err, sql.ErrNoRows) {
+			continue
+		}
+		if err != nil {
+			return nil, err
+		}
+		content, err := openContent(enc, stored)
+		if err != nil {
+			// Not verifiable without the key: reported as not matching.
+			continue
+		}
+		archived[rel+"@"+digest] = sha256Hex(content)
+	}
+	return archived, nil
 }
 
 func heldDigests(ctx context.Context, tx *sql.Tx, query, tenantID, stackID string) (map[string]string, error) {

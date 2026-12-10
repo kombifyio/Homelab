@@ -18,14 +18,10 @@ import {
 } from "#lib/auth/session-renewal.svelte.js";
 import {
   clockOffsetFrom,
-  createRevealRecipient,
-  decryptReveal,
   encryptCapture,
-  ENVELOPE_LIFETIME_MS,
   verifyCaptureKey,
 } from "./transport.js";
 import {
-  creatorServicesFrom,
   serviceGrantsFrom,
   HOMELAB_SERVICE,
   homelabMayUse,
@@ -33,14 +29,8 @@ import {
   type WalletRight,
   type WalletService,
 } from "./service-access.js";
-import {
-  certificateMatches,
-  type SignPolicy,
-  type SignRequest,
-  type SubjectKey,
-} from "./ssh-ca.js";
+import type { SignPolicy } from "./ssh-ca.js";
 import type { ItemPolicy } from "./item-settings.js";
-import { WALLET_STEP_UP_REQUIRED } from "./step-up.js";
 
 const GATEWAY_ORIGIN = (() => {
   const configured = (
@@ -107,21 +97,10 @@ export class WalletApiError extends Error {
     readonly reason: string,
     readonly retryable: boolean,
     readonly guidance: string | null,
-    /** The freshness window of a `wallet_step_up_required` refusal. */
-    readonly stepUpMaxAgeSeconds: number | null = null,
   ) {
     super(reason);
     this.name = "WalletApiError";
   }
-}
-
-/** The Gateway wants a fresh second factor before it releases this. */
-export function isStepUpRequired(error: unknown): error is WalletApiError {
-  return (
-    error instanceof WalletApiError &&
-    error.status === 403 &&
-    error.reason === WALLET_STEP_UP_REQUIRED
-  );
 }
 
 async function readJson(response: Response): Promise<Record<string, unknown>> {
@@ -224,9 +203,6 @@ async function request(
       typeof body.reason_code === "string" ? body.reason_code : "unknown",
       body.retryable === true || response.status >= 500,
       guidanceOf(body),
-      typeof body.step_up_max_age_seconds === "number"
-        ? body.step_up_max_age_seconds
-        : null,
     );
   }
   return body;
@@ -358,33 +334,6 @@ export async function createItem(
   return operationResult(body);
 }
 
-export interface ConfigureItemInput {
-  metadata?: {
-    displayName: string;
-    scope: string;
-    description?: string;
-    name?: string;
-  };
-  policy?: ItemPolicy;
-  signPolicy?: SignPolicy;
-}
-
-/** Change an item's settings; only the members given are sent. */
-export async function configureItem(
-  itemId: string,
-  changes: ConfigureItemInput,
-): Promise<WalletOperationResult> {
-  const sent: ConfigureItemInput = {};
-  if (changes.metadata) sent.metadata = changes.metadata;
-  if (changes.policy) sent.policy = { valueAccess: changes.policy.valueAccess };
-  if (changes.signPolicy) sent.signPolicy = changes.signPolicy;
-  const body = await request(`items/${encodeURIComponent(itemId)}/configure`, {
-    method: "POST",
-    body: JSON.stringify(sent),
-  });
-  return operationResult(body);
-}
-
 /** Encrypt a new value as the next version of an item. */
 export async function addVersion(
   item: Pick<WalletItem, "itemId" | "currentVersion">,
@@ -413,106 +362,6 @@ export async function addVersion(
     },
   );
   return operationResult(body);
-}
-
-export interface RevealedValue {
-  value: string;
-  version: string;
-  auditPending: boolean;
-}
-
-/**
- * Reveal the current value to a fresh ephemeral key of this browser and
- * decrypt it here. The private key never leaves the tab.
- */
-export async function revealItem(
-  itemId: string,
-  owner: string,
-): Promise<RevealedValue> {
-  const recipient = await createRevealRecipient();
-  const expiresAt = serverNow() + ENVELOPE_LIFETIME_MS;
-  const body = await request(`items/${encodeURIComponent(itemId)}/reveal`, {
-    method: "POST",
-    body: JSON.stringify({ recipientKey: recipient.publicJwk, expiresAt }),
-  });
-  const value = await decryptReveal({
-    recipient,
-    response: body,
-    ownerSubject: owner,
-    itemId,
-    expiresAt,
-    now: serverNow(),
-  });
-  return {
-    value,
-    version: String(body.version ?? ""),
-    auditPending: body.auditPending === true,
-  };
-}
-
-export interface IssuedCertificate {
-  /** The public certificate line, ready for a `-cert.pub` file. */
-  certificate: string;
-  serial: string;
-  /** Epoch milliseconds. */
-  validAfter: number;
-  validBefore: number;
-  principals: string[];
-  auditPending: boolean;
-}
-
-/**
- * Have an SSH CA sign a public key inside its sign policy. The answer is kept
- * only if it certifies exactly the key, kind and principals that were asked
- * for.
- */
-export async function signCertificate(
-  itemId: string,
-  signed: { request: SignRequest; subject: SubjectKey },
-): Promise<IssuedCertificate> {
-  const { request: asked, subject } = signed;
-  const body = await request(`items/${encodeURIComponent(itemId)}/sign`, {
-    method: "POST",
-    body: JSON.stringify(asked),
-  });
-  const { certificate, serial, validAfter, validBefore, principals } = body;
-  if (
-    typeof certificate !== "string" ||
-    typeof serial !== "string" ||
-    !Number.isSafeInteger(validAfter) ||
-    !Number.isSafeInteger(validBefore) ||
-    !Array.isArray(principals) ||
-    !principals.every((name) => typeof name === "string") ||
-    body.kind !== asked.kind ||
-    !certificateMatches(certificate, subject, asked.kind, asked.principals)
-  )
-    throw new WalletApiError(502, "sign_response_invalid", false, null);
-  return {
-    certificate,
-    serial,
-    validAfter: validAfter as number,
-    validBefore: validBefore as number,
-    principals: principals as string[],
-    auditPending: body.auditPending === true,
-  };
-}
-
-export async function revokeItem(
-  itemId: string,
-): Promise<WalletOperationResult> {
-  return operationResult(
-    await request(`items/${encodeURIComponent(itemId)}/revoke`, {
-      method: "POST",
-    }),
-  );
-}
-
-export async function deleteItem(
-  itemId: string,
-): Promise<WalletOperationResult> {
-  return operationResult(
-    await request(`items/${encodeURIComponent(itemId)}`, { method: "DELETE" }),
-  );
 }
 
 // --- product assignment (Homelab) -----------------------------------------
@@ -566,19 +415,6 @@ export async function allowHomelabToUse(itemId: string): Promise<void> {
       true,
       null,
     );
-}
-
-/** The products that may add items to the signed-in person's Wallet. */
-export async function listServiceCreators(): Promise<WalletService[]> {
-  const services = creatorServicesFrom(await request("services/creators"));
-  if (!services)
-    throw new WalletApiError(
-      502,
-      "service_access_response_invalid",
-      true,
-      null,
-    );
-  return services;
 }
 
 /** Allow or withdraw one product's right to add items; true when allowed after. */

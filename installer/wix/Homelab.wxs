@@ -10,6 +10,16 @@
   uninstall.
 
   The UpgradeCode is permanent. Do not regenerate it for a new release.
+
+  Two scopes are built from this one source (platform-o5ul20):
+  - perUser (the default download, kombify-Homelab[-Cloud]-x64.msi): installs
+    below %LOCALAPPDATA%\Programs\kombify, registers in HKCU and never asks for
+    administrator rights. It adds no firewall rule (a per-user package cannot)
+    and refuses to install beside an all-users installation of the same edition.
+  - perMachine (the managed/IT package, kombify-Homelab[-Cloud]-Machine-x64.msi):
+    installs below Program Files, registers in HKLM and, for the Standalone
+    edition, owns the private-LAN enrollment firewall rule.
+  Each scope has its own permanent UpgradeCode (build-windows-installer.ps1).
 -->
 <Wix xmlns="http://wixtoolset.org/schemas/v4/wxs"
      xmlns:fire="http://wixtoolset.org/schemas/v4/wxs/firewall">
@@ -21,7 +31,7 @@
     ProductCode="*"
     Language="1033"
     Codepage="1252"
-    Scope="perMachine"
+    Scope="$(var.InstallScope)"
     InstallerVersion="500">
 
     <SummaryInformation Description="Homelab Runtime Desktop Client" />
@@ -30,6 +40,41 @@
       DowngradeErrorMessage="A newer version of Homelab Runtime is already installed."
       Schedule="afterInstallInitialize" />
 
+<?if $(var.InstallScope) = perUser ?>
+    <!-- An all-users installation of this edition is the IT package's; a per-user copy beside it
+         would be a second product with its own Start Menu entry and updates. -->
+    <Property Id="KOMBIFY_MACHINE_INSTALLATION">
+      <RegistrySearch
+        Id="KombifyMachineInstallationSearch"
+        Root="HKLM"
+        Key="Software\kombify\Homelab\$(var.DesktopEdition)"
+        Name="StartMenuInstalled"
+        Type="raw"
+        Bitness="always64" />
+    </Property>
+    <Launch
+      Condition="Installed OR NOT KOMBIFY_MACHINE_INSTALLATION"
+      Message="Homelab Runtime Desktop Client $(var.DesktopEditionName) is already installed for all users on this PC. Use that installation, or ask the administrator to remove it first." />
+
+    <StandardDirectory Id="LocalAppDataFolder">
+      <Directory Id="ProgramsDir" Name="Programs">
+        <Directory Id="KombifyDir" Name="kombify">
+          <Component Id="PerUserFolders" Guid="*">
+            <RemoveFolder Id="RemoveKombifyDir" On="uninstall" />
+            <RemoveFolder Id="RemoveInstallFolder" Directory="INSTALLFOLDER" On="uninstall" />
+            <RegistryValue
+              Root="HKCU"
+              Key="Software\kombify\Homelab\$(var.DesktopEdition)"
+              Name="InstallFolder"
+              Type="string"
+              Value="[INSTALLFOLDER]"
+              KeyPath="yes" />
+          </Component>
+          <Directory Id="INSTALLFOLDER" Name="$(var.InstallDirectoryName)" />
+        </Directory>
+      </Directory>
+    </StandardDirectory>
+<?else?>
     <StandardDirectory Id="ProgramFiles6432Folder">
       <Directory Id="KombifyDir" Name="kombify">
         <Directory Id="INSTALLFOLDER" Name="$(var.InstallDirectoryName)">
@@ -55,6 +100,7 @@
         </Directory>
       </Directory>
     </StandardDirectory>
+<?endif?>
 
     <StandardDirectory Id="ProgramMenuFolder">
       <Directory Id="StartMenuDir" Name="kombify">
@@ -66,8 +112,9 @@
             Target="[INSTALLFOLDER]kombify-homelab-client.exe"
             WorkingDirectory="INSTALLFOLDER"
             Icon="HomelabIcon" />
+          <!-- HKMU: HKLM for the all-users package, HKCU for the per-user one. -->
           <RegistryValue
-            Root="HKLM"
+            Root="HKMU"
             Key="Software\kombify\Homelab\$(var.DesktopEdition)"
             Name="StartMenuInstalled"
             Type="integer"
@@ -85,7 +132,9 @@
     <Feature Id="ProductFeature" Title="Homelab Runtime" Level="1">
       <ComponentGroupRef Id="StageFiles" />
       <ComponentRef Id="StartMenuShortcut" />
-<?if $(var.DesktopEdition) = Local ?>
+<?if $(var.InstallScope) = perUser ?>
+      <ComponentRef Id="PerUserFolders" />
+<?elseif $(var.DesktopEdition) = Local ?>
       <ComponentRef Id="PrivateLANFirewall" />
 <?endif?>
     </Feature>

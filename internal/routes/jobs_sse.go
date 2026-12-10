@@ -384,7 +384,8 @@ func listOwnedJobsFromStore(e *httpx.Event, stores JobRouteStores, tenantID, own
 			return jobListPayload{}, httpx.Error(e, http.StatusInternalServerError, ksapi.ErrCodeInternal, "Failed to fetch stack", nil)
 		}
 		if stack.OwnerSubjectID != ownerID {
-			return jobListPayload{}, httpx.Forbidden(e, "Not allowed")
+			// Indistinguishable from a missing stack (platform-s95wlq).
+			return jobListPayload{}, httpx.NotFound(e, "Stack not found")
 		}
 	}
 	if query.ServiceID != "" {
@@ -501,7 +502,9 @@ func findJobAndAuthorizeFromStore(e *httpx.Event, stores JobRouteStores, tenantI
 		return nil, httpx.Error(e, http.StatusInternalServerError, ksapi.ErrCodeInternal, "Failed to fetch stack", nil)
 	}
 	if stack.OwnerSubjectID != userID {
-		return nil, httpx.Forbidden(e, "Not allowed")
+		// Another owner's job answers exactly like a missing one
+		// (platform-s95wlq).
+		return nil, httpx.NotFound(e, "Job not found")
 	}
 	return job, nil
 }

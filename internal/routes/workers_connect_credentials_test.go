@@ -282,6 +282,44 @@ func TestWorkerCredentialRotationReplaysAndRejectsStaleGeneration(t *testing.T) 
 	}
 }
 
+// A member of the same tenant cannot confirm that another owner's server id
+// exists: rotating it answers exactly like rotating a missing server
+// (platform-s95wlq).
+func TestWorkerCredentialRotationOfAnotherOwnersServerAnswersNotFound(t *testing.T) {
+	t.Setenv("HOMELAB_WORKER_AGENT_TOKEN_SECRET", testWorkerCredentialSecret)
+	store := controlplane.NewMemoryStore()
+	handler := workerRouteHandlers{wst: store, serverStore: store}
+	if _, err := store.UpsertServerRuntime(t.Context(), controlplane.ServerRuntime{
+		ID: "server-1", TenantID: "tenant-1", StackID: "stack-1",
+		OwnerSubjectID: "owner-1", WorkerID: "runtime-1", NodeID: "server-1",
+		LifecycleState: string(serverregistry.LifecycleEnrolling),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	rotate := func(serverID string) (int, string) {
+		t.Helper()
+		event, recorder := workerRouteTestEvent(
+			http.MethodPost, "/v1/ril/servers/"+serverID+"/credential/rotate",
+			`{"expected_credential_generation":1}`,
+		)
+		event.Request.SetPathValue("id", serverID)
+		event.Request.Header.Set("Idempotency-Key", "rotation-attempt-0001")
+		event.Request = event.Request.WithContext(identity.NewContext(
+			event.Request.Context(), &identity.Identity{UserID: "owner-2", OrgID: "tenant-1"},
+		))
+		if routeErr := handler.rotateServerCredential(event); routeErr != nil {
+			t.Fatalf("rotate route: %v", routeErr)
+		}
+		return recorder.Code, recorder.Body.String()
+	}
+	foreignStatus, foreignBody := rotate("server-1")
+	missingStatus, missingBody := rotate("server-missing")
+	if foreignStatus != http.StatusNotFound || foreignStatus != missingStatus || foreignBody != missingBody {
+		t.Fatalf("foreign server = %d %s, missing server = %d %s; want identical 404",
+			foreignStatus, foreignBody, missingStatus, missingBody)
+	}
+}
+
 func workerCredentialConcurrencyFixture(t *testing.T) (*controlplane.MemoryStore, workerRouteHandlers, workerCredentialRequest) {
 	t.Helper()
 	store := controlplane.NewMemoryStore()

@@ -510,7 +510,8 @@ func (h stackLifecycleRouteHandlers) findManagedRuntimeStack(e *httpx.Event, own
 		return managedRuntimeStackRef{}, httpx.Error(e, http.StatusInternalServerError, ksapi.ErrCodeInternal, "Failed to fetch stack", nil)
 	}
 	if stack.OwnerSubjectID != ownerID {
-		return managedRuntimeStackRef{}, httpx.Forbidden(e, "Not your stack")
+		// Indistinguishable from a missing stack (platform-s95wlq).
+		return managedRuntimeStackRef{}, httpx.NotFound(e, "Stack not found")
 	}
 	return managedRuntimeStackRefFromStore(*stack), nil
 }

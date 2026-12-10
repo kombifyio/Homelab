@@ -3,20 +3,17 @@
  * (Gateway `services/wallet-store/src/transport.mjs`), written from RFC 7516
  * and RFC 7518 on `node:crypto`, so it shares no code with the browser
  * implementation in `kombify-wallet/jwe.ts` (WebCrypto). It opens captured
- * values the way `decryptTransport` does and seals revealed values the way
- * `encryptTransport` does: a header or context that differs from the one the
- * store builds itself is refused.
+ * values the way `decryptTransport` does: a header or context that differs
+ * from the one the store builds itself is refused.
  *
  * Never imported by application code.
  */
 import {
-  createCipheriv,
   createDecipheriv,
   createHash,
   createPublicKey,
   diffieHellman,
   generateKeyPairSync,
-  randomBytes,
   type JsonWebKey,
   type KeyObject,
 } from "node:crypto";
@@ -111,13 +108,6 @@ export interface StoreSimulator {
   captureKey: Record<string, unknown>;
   /** Open a captured JWE against the context the store expects. */
   openCapture(jwe: string, expected: SimulatedContext): string;
-  /** Seal a revealed value to the owner's ephemeral key. */
-  sealReveal(
-    value: string,
-    recipient: PublicJwk,
-    context: SimulatedContext,
-    extraHeader?: Record<string, unknown>,
-  ): string;
 }
 
 export function createStoreSimulator(
@@ -205,41 +195,5 @@ export function createStoreSimulator(
       ]).toString("utf8");
     },
 
-    sealReveal(value, recipient, context, extraHeader = {}) {
-      const ephemeral = generateKeyPairSync("ec", { namedCurve: "P-256" });
-      const epkJwk = ephemeral.publicKey.export({ format: "jwk" });
-      const header = {
-        alg: ALG,
-        enc: ENC,
-        typ: TYP,
-        kid: "owner-session",
-        crit: ["wallet_ctx"],
-        wallet_ctx: contextHeader(context),
-        epk: { kty: "EC", crv: "P-256", x: epkJwk.x, y: epkJwk.y },
-        ...extraHeader,
-      };
-      const encodedHeader = b64u(Buffer.from(JSON.stringify(header)));
-      const secret = diffieHellman({
-        privateKey: ephemeral.privateKey,
-        publicKey: publicKeyOf(recipient),
-      });
-      const cek = randomBytes(32);
-      const wrap = createCipheriv("id-aes256-wrap", kek(secret), AES_KW_IV);
-      const wrapped = Buffer.concat([wrap.update(cek), wrap.final()]);
-      const iv = randomBytes(12);
-      const cipher = createCipheriv("aes-256-gcm", cek, iv);
-      cipher.setAAD(Buffer.from(encodedHeader, "ascii"));
-      const text = Buffer.concat([
-        cipher.update(Buffer.from(value, "utf8")),
-        cipher.final(),
-      ]);
-      return [
-        encodedHeader,
-        b64u(wrapped),
-        b64u(iv),
-        b64u(text),
-        b64u(cipher.getAuthTag()),
-      ].join(".");
-    },
   };
 }

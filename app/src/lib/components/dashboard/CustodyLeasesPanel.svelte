@@ -6,7 +6,9 @@
   import { statusLabel } from "#lib/server-card-adapter.js";
 
   // Leases without a machine. They stay visible because they can still cost
-  // money, but they are never presented as servers.
+  // money, but they are never presented as servers. A row shows the name, the
+  // state and the one action the backend allows; ids, provider and last
+  // address stay internal (owner review of 0.56.2, 2026-12-10).
   interface Props {
     custodyLeases: StackCustodyLease[];
     cleaningCustodyLeaseId: string | null;
@@ -57,9 +59,6 @@
       {trn("ui.custody.leasesWithoutNode", custodyLeases.length)}
     </h3>
   </div>
-  <p class="mb-3 text-xs text-muted-foreground">
-    {tr("ui.custody.explainer")}
-  </p>
   <ul class="space-y-2">
     {#each custodyLeases as lease (lease.lease_id)}
       <li
@@ -67,55 +66,43 @@
         class="flex flex-wrap items-center gap-x-2 gap-y-1 px-3 py-2 text-sm"
         data-testid="custody-lease"
       >
-        <span class="font-medium text-foreground">{lease.label}</span>
-        {#if lease.provider}
-          <span class="font-mono text-xs text-muted-foreground"
-            >{lease.provider}</span
-          >
-        {/if}
+        <span class="min-w-0 truncate font-medium text-foreground"
+          >{lease.label}</span
+        >
         <span
           data-kx="status"
           data-status="warn"
           class="inline-flex items-center rounded-full px-2.5 py-0.5 text-xs font-medium"
           >{custodyReasonLabel(lease.reason)}</span
         >
-        {#if lease.last_known_ip}
-          <span
-            class="font-mono text-xs text-muted-foreground"
-            title={tr("ui.custody.lastKnownAddress")}
-            >{tr("ui.custody.wasAddress", { ip: lease.last_known_ip })}</span
-          >
-        {/if}
-        <span
-          class="ml-auto font-mono text-[11px] text-muted-foreground"
-          >{lease.lease_id}</span
-        >
-        {#if custodyAllows(lease, "decommission")}
-          <Button
-            variant="destructive"
-            size="sm"
-            testId="decommission-custody-lease"
-            onclick={() => decommissionCustodyLease(lease.lease_id)}
-            disabled={cleaningCustodyLeaseId === lease.lease_id}
-          >
-            {cleaningCustodyLeaseId === lease.lease_id
-              ? tr("ui.custodyLeasesPanel.decommissioning")
-              : tr("ui.stacksId.decommission")}
-          </Button>
-        {/if}
-        {#if custodyAllows(lease, "resolve_custody")}
-          <Button
-            variant="secondary"
-            size="sm"
-            testId="resolve-custody-lease"
-            onclick={() => resolveCustodyLease(lease)}
-            disabled={resolvingCustodyLeaseId === lease.lease_id}
-          >
-            {resolvingCustodyLeaseId === lease.lease_id
-              ? tr("ui.custodyLeasesPanel.resolving")
-              : tr("ui.homelabDashboardPage.resolveRecord")}
-          </Button>
-        {/if}
+        <div class="ml-auto flex items-center gap-2">
+          {#if custodyAllows(lease, "decommission")}
+            <Button
+              variant="destructive"
+              size="sm"
+              testId="decommission-custody-lease"
+              onclick={() => decommissionCustodyLease(lease.lease_id)}
+              disabled={cleaningCustodyLeaseId === lease.lease_id}
+            >
+              {cleaningCustodyLeaseId === lease.lease_id
+                ? tr("ui.custodyLeasesPanel.decommissioning")
+                : tr("ui.stacksId.decommission")}
+            </Button>
+          {/if}
+          {#if custodyAllows(lease, "resolve_custody")}
+            <Button
+              variant="secondary"
+              size="sm"
+              testId="resolve-custody-lease"
+              onclick={() => resolveCustodyLease(lease)}
+              disabled={resolvingCustodyLeaseId === lease.lease_id}
+            >
+              {resolvingCustodyLeaseId === lease.lease_id
+                ? tr("ui.custodyLeasesPanel.resolving")
+                : tr("ui.homelabDashboardPage.resolveRecord")}
+            </Button>
+          {/if}
+        </div>
       </li>
     {/each}
   </ul>

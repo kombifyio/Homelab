@@ -245,7 +245,8 @@ func (p HostKeyPins) pinFirst(ctx context.Context, address, fingerprint, source 
 	return pinned, nil
 }
 
-// SpecFiles is the tenant-isolated stack_spec_files table.
+// SpecFiles is the tenant-isolated stack_spec_files table. Content is sealed
+// at rest (sealing.go); callers write and read the plain file bytes.
 type SpecFiles struct {
 	DB *sql.DB
 }
@@ -287,13 +288,21 @@ func (s stackSpecFiles) PutSpecFile(filename string, data []byte) error {
 	if !unifier.IsManagedSpecFilename(filename) {
 		return fmt.Errorf("unsupported managed spec filename %q", filename)
 	}
+	sealed, err := sealContent(custodyEncryptor(), data)
+	if err != nil {
+		return fmt.Errorf("seal spec file %s: %w", filename, err)
+	}
+	// The sha256 column is the plaintext digest. A row that still holds
+	// plaintext from before sealing is replaced by its sealed copy even when
+	// the file did not change.
 	return s.withTenant(func(ctx context.Context, tx *sql.Tx) error {
 		_, err := tx.ExecContext(ctx, `INSERT INTO stack_spec_files (tenant_id, stack_id, filename, content, sha256, source)
 			VALUES ($1, $2, $3, $4, $5, $6)
 			ON CONFLICT (tenant_id, stack_id, filename) DO UPDATE
 			SET content = EXCLUDED.content, sha256 = EXCLUDED.sha256, source = EXCLUDED.source, updated_at = now()
-			WHERE stack_spec_files.sha256 IS DISTINCT FROM EXCLUDED.sha256`,
-			s.tenantID, s.stackID, filename, data, sha256Hex(data), specSourceWrite)
+			WHERE stack_spec_files.sha256 IS DISTINCT FROM EXCLUDED.sha256
+			   OR substring(stack_spec_files.content FROM 1 FOR 7) IS DISTINCT FROM `+sealedPrefixSQL,
+			s.tenantID, s.stackID, filename, sealed, sha256Hex(data), specSourceWrite)
 		return err
 	})
 }
@@ -309,9 +318,13 @@ func (s stackSpecFiles) LoadSpecFiles() (map[string][]byte, error) {
 		defer rows.Close()
 		for rows.Next() {
 			var filename, digest string
-			var content []byte
-			if err := rows.Scan(&filename, &content, &digest); err != nil {
+			var stored []byte
+			if err := rows.Scan(&filename, &stored, &digest); err != nil {
 				return err
+			}
+			content, err := openContent(custodyEncryptor(), stored)
+			if err != nil {
+				return fmt.Errorf("open stack spec file %s: %w", filename, err)
 			}
 			if sha256Hex(content) != digest {
 				return fmt.Errorf("stack spec file %s does not match its recorded digest", filename)

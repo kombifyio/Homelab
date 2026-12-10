@@ -37,7 +37,7 @@ RUN set -eu; \
 
 # Pre-sign source CI stops at backend. Only the numeric product release builds
 # this complete runtime, after Guard has been published from that public main SHA.
-FROM alpine:3.24 AS signed-runtime
+FROM alpine:3.24@sha256:f59abe656b692d901e184be3445e084786602108599d2a51d229c0f5a48c71bf AS signed-runtime
 RUN apk add --no-cache bash ca-certificates curl jq tar
 WORKDIR /build
 COPY VERSION ./VERSION
@@ -45,14 +45,14 @@ COPY --from=backend /out/guard-release-tool /usr/local/bin/guard-release-tool
 COPY scripts/new-linux-stackkit-spec-templates.sh ./scripts/new-linux-stackkit-spec-templates.sh
 COPY docs/examples/seeds ./docs/examples/seeds
 COPY Dockerfile ./Dockerfile
-ARG STACKKIT_RELEASE_TAG="v0.63.19"
+ARG STACKKIT_RELEASE_TAG="v0.64.1"
 ARG STACKKIT_RELEASE_KIT="cloud-kit"
 ARG STACKKIT_RELEASE_BOOTSTRAP_KIT="basement-kit"
 ARG STACKKIT_RELEASE_REPO="kombifyio/StackKits"
-ARG STACKKIT_RELEASE_ARCHIVE_SHA256="b8e8c87b0146e4b494c1c42f474212e26b742f97865fb757d45d0a503df3e280"
-ARG STACKKIT_RELEASE_INDEX_SHA256="fdd4d04825e4190efd44492348b0609d86730f40365f9a01e83836b46e458dd3"
-ARG STACKKIT_RELEASE_COMPATIBILITY_SHA256="1cb4a565e73bb7caf5bdcbedd4c108119bf8102c2d0bd5e19a8cc2dcfd7de45c"
-ARG STACKKIT_RELEASE_USE_CASE_CATALOG_SHA256="a3b98390844f00577ef89731ce30814c7bd6c299ee6331d3018bf1e755ebe70b"
+ARG STACKKIT_RELEASE_ARCHIVE_SHA256="6a09a1527a5be1daf1d588d60d930ff485a29baa11dd42535810b315ba7c5cfc"
+ARG STACKKIT_RELEASE_INDEX_SHA256="b4f74863e681108929ed89063c1639dc5656567be24cd2e5ed59d8647fddf0a8"
+ARG STACKKIT_RELEASE_COMPATIBILITY_SHA256="215a5df700dc3588c5ba9a4e9ddcbfc484797b168101753ec446d37d62386ab1"
+ARG STACKKIT_RELEASE_USE_CASE_CATALOG_SHA256="3ac7264136dd6632c6033a8cdaf3a6d06c0b456c061ac205168e0bdb2c02c9e4"
 ARG GIT_COMMIT=""
 ARG HOMELAB_PRODUCT_VERSION=""
 RUN set -eu; \
@@ -94,13 +94,13 @@ RUN set -eu; \
     bash scripts/new-linux-stackkit-spec-templates.sh; \
     cp -R dist/spec-templates /app/stackkits/spec-templates
 
-FROM alpine:3.24
+FROM alpine:3.24@sha256:f59abe656b692d901e184be3445e084786602108599d2a51d229c0f5a48c71bf
 ARG GIT_COMMIT=""
 ARG HOMELAB_PRODUCT_VERSION=""
 LABEL org.opencontainers.image.revision="${GIT_COMMIT}" \
       org.opencontainers.image.version="${HOMELAB_PRODUCT_VERSION}" \
       org.opencontainers.image.source="https://github.com/kombifyio/Homelab"
-RUN apk upgrade --no-cache && apk add --no-cache ca-certificates curl docker-cli docker-cli-compose git jq openssh-client
+RUN apk add --no-cache ca-certificates curl docker-cli docker-cli-compose git jq openssh-client
 RUN addgroup -S homelab && adduser -S -G homelab homelab && mkdir -p /data && chown homelab:homelab /data
 COPY --from=backend /out/homelab /app/homelab
 COPY install.sh /app/install.sh

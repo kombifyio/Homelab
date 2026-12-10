@@ -3,7 +3,7 @@
  * compact serialization, `ECDH-ES+A256KW` key management and `A256GCM` content
  * encryption over P-256 (RFC 7516, RFC 7518 sections 4.6 and 5.3).
  *
- * This is deliberately not a general JOSE library. It opens and seals exactly
+ * This is deliberately not a general JOSE library. It seals exactly
  * the envelopes `kombify.wallet-transport.v1` allows and refuses everything
  * else; the caller (transport.ts) adds the Wallet's context rules on top.
  * Nothing here logs or stores a plaintext, a key or a ciphertext.
@@ -13,7 +13,6 @@ export const KEY_MANAGEMENT = "ECDH-ES+A256KW";
 export const CONTENT_ENCRYPTION = "A256GCM";
 
 const CEK_BYTES = 32;
-const WRAPPED_CEK_BYTES = 40;
 const IV_BYTES = 12;
 const TAG_BYTES = 16;
 const COORDINATE = /^[A-Za-z0-9_-]{43}$/;
@@ -47,16 +46,6 @@ export function base64urlEncode(bytes: Uint8Array): string {
     .replace(/\+/g, "-")
     .replace(/\//g, "_")
     .replace(/=+$/, "");
-}
-
-export function base64urlDecode(text: string): Uint8Array<ArrayBuffer> {
-  if (!/^[A-Za-z0-9_-]*$/.test(text) || text.length % 4 === 1) return fail();
-  const padded = text.replace(/-/g, "+").replace(/_/g, "/");
-  const binary = atob(padded + "=".repeat((4 - (padded.length % 4)) % 4));
-  const bytes = new Uint8Array(binary.length);
-  for (let index = 0; index < binary.length; index += 1)
-    bytes[index] = binary.charCodeAt(index);
-  return bytes;
 }
 
 function uint32(value: number): Uint8Array<ArrayBuffer> {
@@ -125,26 +114,6 @@ export async function p256Thumbprint(jwk: P256PublicJwk): Promise<string> {
       await crypto.subtle.digest("SHA-256", textEncoder.encode(canonical)),
     ),
   );
-}
-
-/** The protected header of a compact JWE, parsed before any key is used. */
-export function decodeProtectedHeader(
-  compact: string,
-): Record<string, unknown> {
-  const [encoded] = compact.split(".");
-  let parsed: unknown;
-  try {
-    parsed = JSON.parse(
-      new TextDecoder("utf-8", { fatal: true }).decode(
-        base64urlDecode(encoded ?? ""),
-      ),
-    );
-  } catch {
-    return fail();
-  }
-  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed))
-    return fail();
-  return parsed as Record<string, unknown>;
 }
 
 async function importPublic(jwk: P256PublicJwk): Promise<CryptoKey> {
@@ -246,81 +215,4 @@ export async function encryptCompact(
   } finally {
     cekBytes.fill(0);
   }
-}
-
-/**
- * Open a compact JWE with the recipient's ECDH private key. The caller checks
- * the protected header first (`decodeProtectedHeader`); this still refuses an
- * envelope that is not exactly this profile. The returned bytes belong to the
- * caller, who wipes them.
- */
-export async function decryptCompact(
-  compact: string,
-  recipientPrivateKey: CryptoKey,
-): Promise<{
-  plaintext: Uint8Array<ArrayBuffer>;
-  header: Record<string, unknown>;
-}> {
-  const parts = compact.split(".");
-  if (parts.length !== 5) return fail();
-  const [encodedHeader, encodedKey, encodedIv, encodedText, encodedTag] = parts;
-  if (
-    encodedKey === undefined ||
-    encodedIv === undefined ||
-    encodedText === undefined ||
-    encodedTag === undefined
-  )
-    return fail();
-  const header = decodeProtectedHeader(compact);
-  const epk = header.epk as Record<string, unknown> | undefined;
-  if (
-    header.alg !== KEY_MANAGEMENT ||
-    header.enc !== CONTENT_ENCRYPTION ||
-    header.zip !== undefined ||
-    !epk ||
-    epk.kty !== "EC" ||
-    epk.crv !== "P-256" ||
-    typeof epk.x !== "string" ||
-    typeof epk.y !== "string"
-  )
-    return fail();
-  const wrapped = base64urlDecode(encodedKey);
-  const iv = base64urlDecode(encodedIv);
-  const text = base64urlDecode(encodedText);
-  const tag = base64urlDecode(encodedTag);
-  if (
-    wrapped.length !== WRAPPED_CEK_BYTES ||
-    iv.length !== IV_BYTES ||
-    tag.length !== TAG_BYTES
-  )
-    return fail();
-  const sender = await importPublic({
-    kty: "EC",
-    crv: "P-256",
-    x: epk.x,
-    y: epk.y,
-  });
-  const kek = await wrappingKey(recipientPrivateKey, sender, ["unwrapKey"]);
-  const cek = await crypto.subtle.unwrapKey(
-    "raw",
-    wrapped,
-    kek,
-    "AES-KW",
-    { name: "AES-GCM" },
-    false,
-    ["decrypt"],
-  );
-  const plaintext = new Uint8Array(
-    await crypto.subtle.decrypt(
-      {
-        name: "AES-GCM",
-        iv,
-        additionalData: textEncoder.encode(encodedHeader),
-        tagLength: TAG_BYTES * 8,
-      },
-      cek,
-      concat(text, tag),
-    ),
-  );
-  return { plaintext, header };
 }

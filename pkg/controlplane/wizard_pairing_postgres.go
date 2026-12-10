@@ -43,7 +43,7 @@ func (s *PostgresStore) PrepareWizardPairing(ctx context.Context, run WizardRun,
 		jobID = existing.PairingJobID
 		if jobID == "" {
 			jobID = requested.ID
-			result, e := marshalObject(requested.Result)
+			result, e := marshalJobResult(requested.Result)
 			if e != nil {
 				return e
 			}
@@ -83,7 +83,7 @@ func (s *PostgresStore) PrepareWizardPairing(ctx context.Context, run WizardRun,
 		if e != nil {
 			return e
 		}
-		raw, e := marshalObject(result)
+		raw, e := marshalJobResult(result)
 		if e != nil {
 			return e
 		}

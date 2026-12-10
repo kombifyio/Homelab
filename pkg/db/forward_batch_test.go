@@ -256,52 +256,82 @@ func TestSchemaFloorAdmitsAnyOrder(t *testing.T) {
 	}
 }
 
-// Sensitive migration boundary (kombify-Techstack-qhrf): the forward batch
-// names its locks from the pending bodies, comments excluded and string
-// literals included, so a FOREACH list of tables is locked up front.
-func TestForwardLockCandidatesNameTablesOutsideComments(t *testing.T) {
-	body := []byte(`-- servers is only mentioned here
-/* and services
-   only here */
-CREATE POLICY p ON "Odd Name" FOR SELECT USING (true);
-ALTER TABLE household_identity_refs ADD COLUMN x int;
-GRANT SELECT ON kombify_ctx.role_class TO someone;
-DO $$ BEGIN FOREACH t IN ARRAY ARRAY['workers','stacks'] LOOP NULL; END LOOP; END $$;`)
-	candidates := forwardLockCandidates([][]byte{body})
-	has := func(name string) bool {
-		for _, candidate := range candidates {
-			if candidate == name {
-				return true
+// Sensitive migration boundary (kombify-Techstack-qhrf, kombify-StackKits-uk0u):
+// the forward batch prelocks the targets of statements, never every name. This
+// replaces the earlier behaviour that named every identifier outside comments,
+// string literals included, which made migration 223 queue about 60 hot tables
+// in ACCESS EXCLUSIVE on 2026-12-10.
+func TestForwardLockTargetsAreStatementTargets(t *testing.T) {
+	const (
+		re  = forwardLockRowExclusive
+		sue = forwardLockShareUpdateExclusive
+		sh  = forwardLockShare
+		sre = forwardLockShareRowExclusive
+		ae  = forwardLockAccessExclusive
+	)
+	cases := []struct {
+		name string
+		sql  string
+		want map[string]forwardLockMode
+	}{
+		{"comments are not targets", "-- ALTER TABLE servers ADD COLUMN x int;\n/* ALTER TABLE services ADD COLUMN y int; /* nested */ ALTER TABLE jobs ADD COLUMN z int; */\nSELECT 1;", nil},
+		{"function body names nothing", `CREATE OR REPLACE FUNCTION f() RETURNS void AS $fn$
+BEGIN ALTER TABLE servers ADD COLUMN x int; UPDATE workers SET a = 1; END $fn$ LANGUAGE plpgsql;
+CREATE FUNCTION g() RETURNS void AS 'ALTER TABLE services ADD COLUMN y int;' LANGUAGE sql;`, nil},
+		{"DO block names nothing", `DO $$ BEGIN FOREACH t IN ARRAY ARRAY['workers','stacks'] LOOP EXECUTE format('ALTER TABLE %I ENABLE ROW LEVEL SECURITY', t); END LOOP; END $$;`, nil},
+		{"string list and regclass name nothing", `SELECT 'servers'::regclass, 'it''s; services', E'a\'; DROP TABLE jobs; \\' FROM x;
+INSERT INTO audit_log (note) VALUES ('UPDATE workers SET a = 1');`, map[string]forwardLockMode{"audit_log": re}},
+		{"create trigger", `CREATE TRIGGER t1 BEFORE INSERT OR UPDATE OF a ON servers FOR EACH ROW EXECUTE FUNCTION f();
+CREATE OR REPLACE CONSTRAINT TRIGGER t2 AFTER INSERT ON public.jobs FOR EACH ROW EXECUTE FUNCTION f();
+DROP TRIGGER IF EXISTS t3 ON workers;`, map[string]forwardLockMode{"servers": sre, "public.jobs": sre, "workers": sre}},
+		{"alter table trigger switches", `ALTER TABLE servers DISABLE TRIGGER t1; ALTER TABLE ONLY jobs ENABLE ALWAYS TRIGGER t2; ALTER TABLE IF EXISTS workers ENABLE REPLICA TRIGGER ALL;`,
+			map[string]forwardLockMode{"servers": sre, "jobs": sre, "workers": sre}},
+		{"alter table add column is exclusive", `ALTER TABLE stacks ADD COLUMN x int; ALTER TABLE ONLY public.nodes DROP COLUMN y; ALTER TABLE a ENABLE ROW LEVEL SECURITY;`,
+			map[string]forwardLockMode{"stacks": ae, "public.nodes": ae, "a": ae}},
+		{"alter table weaker actions", `ALTER TABLE a VALIDATE CONSTRAINT c; ALTER TABLE b ALTER COLUMN x SET STATISTICS 100; ALTER TABLE c SET (fillfactor = 70); ALTER TABLE d CLUSTER ON idx;
+ALTER TABLE e ADD CONSTRAINT fk FOREIGN KEY (x) REFERENCES f(id) NOT VALID;`,
+			map[string]forwardLockMode{"a": sue, "b": sue, "c": sue, "d": sue, "e": sre, "f": sre}},
+		{"alter table set takes share update exclusive only for its listed parameters", `ALTER TABLE a SET (autovacuum_vacuum_scale_factor = 0.05, toast.autovacuum_enabled = false, parallel_workers = 2);
+ALTER TABLE b SET (fillfactor = 70, user_catalog_table = true); ALTER TABLE c SET (toast_tuple_target = 256);`,
+			map[string]forwardLockMode{"a": sue, "b": ae, "c": ae}},
+		{"alter table takes the strongest action", `ALTER TABLE a VALIDATE CONSTRAINT c, ADD COLUMN x int DEFAULT (1 + 2), DISABLE TRIGGER t;
+ALTER TABLE b DISABLE TRIGGER t, VALIDATE CONSTRAINT c;`, map[string]forwardLockMode{"a": ae, "b": sre}},
+		{"insert update delete merge", `INSERT INTO a (x) SELECT x FROM src; UPDATE ONLY b SET x = 1 WHERE y IN (SELECT y FROM other);
+DELETE FROM ONLY c WHERE x = 1; MERGE INTO d USING s ON d.id = s.id WHEN MATCHED THEN DELETE; INSERT INTO public.e DEFAULT VALUES;`,
+			map[string]forwardLockMode{"a": re, "b": re, "c": re, "d": re, "public.e": re}},
+		{"create index", `CREATE UNIQUE INDEX CONCURRENTLY IF NOT EXISTS i1 ON ONLY public.servers (a); CREATE INDEX ON jobs USING btree (b);`,
+			map[string]forwardLockMode{"public.servers": sh, "jobs": sh}},
+		{"references target", `CREATE TABLE child (t text REFERENCES techstack_tenants(id) ON DELETE CASCADE, s text REFERENCES public.servers (id), w text REFERENCES "Odd Name"(id));
+GRANT REFERENCES ON stacks TO someone; GRANT SELECT ON kombify_ctx.role_class TO someone;`,
+			map[string]forwardLockMode{"techstack_tenants": sre, "public.servers": sre, `"Odd Name"`: sre}},
+		{"drop and truncate lists", `DROP TABLE IF EXISTS a, public.b CASCADE; TRUNCATE TABLE ONLY c, d RESTART IDENTITY; TRUNCATE e;`,
+			map[string]forwardLockMode{"a": ae, "public.b": ae, "c": ae, "d": ae, "e": ae}},
+		{"policy and rule", `CREATE POLICY p ON "Odd Name" FOR SELECT USING (true); ALTER POLICY p ON a USING (true); DROP POLICY IF EXISTS p ON b;
+CREATE RULE r AS ON INSERT TO c DO INSTEAD NOTHING;`, map[string]forwardLockMode{`"Odd Name"`: ae, "a": ae, "b": ae, "c": ae}},
+		{"reads and new tables name nothing", `SELECT * FROM servers JOIN jobs ON true; CREATE TABLE fresh (id int); COMMENT ON TABLE servers IS 'x'; CREATE VIEW v AS SELECT 1 FROM services;`, nil},
+		{"strongest mode wins across statements and bodies", `INSERT INTO a VALUES (1); CREATE INDEX ON a (x); ALTER TABLE a ADD COLUMN y int; CREATE TABLE b (a int REFERENCES a(id)); INSERT INTO b VALUES (1);`,
+			map[string]forwardLockMode{"a": ae, "b": re}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			names, modes := forwardLockTargets([][]byte{[]byte(tc.sql)})
+			if len(modes) != len(tc.want) || len(names) != len(tc.want) {
+				t.Fatalf("targets = %v, want %v", modes, tc.want)
 			}
-		}
-		return false
+			for name, want := range tc.want {
+				if modes[name] != want {
+					t.Fatalf("mode %s = %s, want %s (%v)", name, modes[name].sql(), want.sql(), modes)
+				}
+			}
+		})
 	}
-	for _, name := range []string{`"Odd Name"`, "household_identity_refs", "kombify_ctx.role_class", "workers", "stacks"} {
-		if !has(name) {
-			t.Fatalf("candidate %s missing from %v", name, candidates)
-		}
-	}
-	for _, name := range []string{"servers", "services"} {
-		if has(name) {
-			t.Fatalf("commented name %s became a candidate", name)
-		}
+	// The strongest mode also wins across bodies, and the names stay sorted.
+	names, modes := forwardLockTargets([][]byte{[]byte("INSERT INTO b VALUES (1);"), []byte("ALTER TABLE b ADD COLUMN x int; UPDATE a SET x = 1;")})
+	if strings.Join(names, ",") != "a,b" || modes["b"] != forwardLockAccessExclusive || modes["a"] != forwardLockRowExclusive {
+		t.Fatalf("targets across bodies = %v %v", names, modes)
 	}
 	if forwardLockName("Servers") != "servers" || forwardLockName(`"Odd ""Name"""`) != `Odd "Name"` {
 		t.Fatal("candidates fold like the parser: unquoted to lower case, quoted exactly")
-	}
-	// platform-zq7hnc: a table named only as a foreign-key target is not taken
-	// exclusively, so runtime inserts keep their foreign-key checks.
-	_, referenceOnly := forwardLockTokens([][]byte{[]byte(`CREATE TABLE a (t text REFERENCES techstack_tenants(id) ON DELETE CASCADE,
-    s text REFERENCES public.servers (id), w text REFERENCES workers(id));
-ALTER TABLE b ADD CONSTRAINT b_fk FOREIGN KEY (t) REFERENCES "Odd Name"(id) NOT VALID;
-GRANT REFERENCES ON stacks TO someone;`), []byte(`UPDATE workers SET x = 1;`)})
-	for name, want := range map[string]bool{
-		"techstack_tenants": true, "public.servers": true, "servers": true, `"Odd Name"`: true,
-		"workers": false, "stacks": false, "a": false, "b": false,
-	} {
-		if referenceOnly[name] != want {
-			t.Fatalf("reference-only %s = %v, want %v (%v)", name, referenceOnly[name], want, referenceOnly)
-		}
 	}
 	order := forwardLockOrder([]string{"public.a", "public.b", "public.c"}, []string{"public.c", "public.x", "public.c"})
 	if strings.Join(order, ",") != "public.c,public.a,public.b" {
@@ -314,6 +344,61 @@ GRANT REFERENCES ON stacks TO someone;`), []byte(`UPDATE workers SET x = 1;`)})
 	if retryableForwardLock(forwardCommitError{&pgconn.PgError{Code: "40P01"}}) ||
 		retryableForwardLock(&pgconn.PgError{Code: "42P01"}) || retryableForwardLock(errors.New("x")) {
 		t.Fatal("a commit failure or any other error must never retry")
+	}
+}
+
+func TestForwardLockBudgetRefusesManyExclusiveTables(t *testing.T) {
+	exclusive := func(n int) map[string]forwardLockMode {
+		modes := map[string]forwardLockMode{"shared": forwardLockShareRowExclusive, "writer": forwardLockRowExclusive}
+		for i := range n {
+			modes[fmt.Sprintf("public.t%d", i)] = forwardLockAccessExclusive
+		}
+		return modes
+	}
+	if forwardAccessExclusiveBudget != 4 || forwardLockBudget([][]byte{[]byte("ALTER TABLE a ADD COLUMN x int;")}) != 4 {
+		t.Fatalf("the default budget is 4, got %d", forwardAccessExclusiveBudget)
+	}
+	if err := forwardLockBudgetCheck(exclusive(4), 4); err != nil {
+		t.Fatalf("the budget itself passes: %v", err)
+	}
+	err := forwardLockBudgetCheck(exclusive(5), 4)
+	if err == nil || !errors.Is(err, errForwardLockBudget) || retryableForwardLock(err) ||
+		!strings.Contains(err.Error(), "public.t0, public.t1, public.t2, public.t3, public.t4") ||
+		!strings.Contains(err.Error(), "-- forward-lock-budget: access-exclusive 5") || strings.Contains(err.Error(), "shared") {
+		t.Fatalf("five exclusive tables must be refused without a retry, naming them and the way out: %v", err)
+	}
+	if retryableForwardLock(fmt.Errorf("wrapped: %w", err)) {
+		t.Fatal("a wrapped budget refusal must never retry")
+	}
+	// The header is read before the comment masking would hide it, and only the
+	// pending bodies count; a malformed line or one inside a statement is ignored.
+	header := []byte("-- forward-lock-budget: access-exclusive 12\nALTER TABLE a ADD COLUMN x int;\n")
+	if got := forwardLockBudget([][]byte{[]byte("ALTER TABLE b ADD COLUMN x int;"), header}); got != 12 {
+		t.Fatalf("header budget = %d, want 12", got)
+	}
+	if got := forwardLockBudget([][]byte{[]byte("-- forward-lock-budget: access-exclusive 2\n"), []byte("--forward-lock-budget:   ACCESS-EXCLUSIVE 7  \r\n")}); got != 7 {
+		t.Fatalf("a lower header never lowers the default and the largest wins, got %d", got)
+	}
+	if got := forwardLockBudget([][]byte{[]byte("CREATE FUNCTION f() RETURNS void AS $$\n-- forward-lock-budget: access-exclusive 9\n$$ LANGUAGE sql;\n")}); got != 4 {
+		t.Fatalf("a header line inside a function body must not raise the budget, got %d", got)
+	}
+	if got := forwardLockBudget([][]byte{[]byte("-- forward-lock-budget: access-exclusive many\nSELECT 'x -- forward-lock-budget: access-exclusive 9';")}); got != 4 {
+		t.Fatalf("a malformed or embedded header must not raise the budget, got %d", got)
+	}
+	if err := forwardLockBudgetCheck(exclusive(12), forwardLockBudget([][]byte{header})); err != nil {
+		t.Fatalf("the header raises the budget for its batch: %v", err)
+	}
+	if err := forwardLockBudgetCheck(exclusive(13), forwardLockBudget([][]byte{header})); err == nil {
+		t.Fatal("the raised budget is still a budget")
+	}
+	// Migrations pinned before the budget existed never count: a database
+	// catching up from an old schema (206 alone needs 14 exclusive tables)
+	// still upgrades; every later migration is governed.
+	batch := []ForwardMigrationArtifact{{Version: "206_old.sql"}, {Version: "223_default_tenant_move.sql"}, {Version: "224_next.sql"}, {Version: "unnumbered.sql"}}
+	bodies := [][]byte{[]byte("206"), []byte("223"), []byte("224"), []byte("unnumbered")}
+	governed := forwardBudgetBodies(batch, bodies)
+	if len(governed) != 2 || string(governed[0]) != "224" || string(governed[1]) != "unnumbered" {
+		t.Fatalf("only migrations after %d are governed, got %q", forwardLockBudgetSince, governed)
 	}
 }
 
@@ -411,19 +496,19 @@ func TestIntegrationForwardBatchSurvivesConcurrentShortLocks(t *testing.T) {
 				}
 			}
 			if tx, err := target.BeginTx(ctx, &sql.TxOptions{ReadOnly: true}); err == nil {
-				tables, _, err := forwardLockSet(ctx, tx, [][]byte{[]byte("SELECT * FROM forward_private.hidden, forward_readonly, servers")})
+				tables, _, err := forwardLockSet(ctx, tx, [][]byte{[]byte("ALTER TABLE forward_private.hidden ADD COLUMN x int; ALTER TABLE forward_readonly ADD COLUMN x int; ALTER TABLE servers ADD COLUMN x int;")})
 				if err != nil || strings.Join(tables, ",") != "public.servers" {
 					_ = tx.Rollback()
 					t.Fatalf("only tables the owner may lock become locks, without raising: %v %v", tables, err)
 				}
-				tables, referenceOnly, err := forwardLockSet(ctx, tx, [][]byte{
+				tables, modes, err := forwardLockSet(ctx, tx, [][]byte{
 					[]byte("CREATE TABLE forward_child (t text REFERENCES techstack_tenants(id), s text REFERENCES public.servers(id))"),
-					[]byte("SELECT 1 FROM servers"),
+					[]byte("ALTER TABLE servers ADD COLUMN y int"),
 				})
 				_ = tx.Rollback()
 				if err != nil || strings.Join(tables, ",") != "public.servers,public.techstack_tenants" ||
-					!referenceOnly["public.techstack_tenants"] || referenceOnly["public.servers"] {
-					t.Fatalf("a table named only after REFERENCES takes the shared mode, any other use the exclusive one: %v %v %v", tables, referenceOnly, err)
+					modes["public.techstack_tenants"] != forwardLockShareRowExclusive || modes["public.servers"] != forwardLockAccessExclusive {
+					t.Fatalf("a table named only after REFERENCES takes the shared mode, any other use the strongest one: %v %v %v", tables, modes, err)
 				}
 			}
 			if tx, err := target.BeginTx(ctx, &sql.TxOptions{ReadOnly: true}); err == nil {
@@ -1029,4 +1114,181 @@ func applyForwardNamesMigration(ctx context.Context, target *DB) error {
 		return err
 	}
 	return tx.Commit()
+}
+
+// Migration 223 (platform-liod5u) failed the 2026-12-10 06:45 delivery: the
+// body named about 60 hot tables, every one became an ACCESS EXCLUSIVE prelock
+// and the locks never drained under live Guard traffic. The rewritten body
+// creates only new objects, so the prelock set over it holds no existing
+// table, and the real runner commits it on its first attempt while
+// heartbeat-like writers, readers and short held transactions keep running
+// without waiting on it.
+func TestIntegrationForwardBatch223TakesNoExistingTableUnderLoad(t *testing.T) {
+	dsn := forwardNamesDSN(t)
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Minute)
+	defer cancel()
+	batch, err := DeliveryForwardBatch()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if batch[len(batch)-1].Version != "223_default_tenant_move.sql" {
+		t.Fatalf("the case is calibrated on 223 as the last pending migration, the manifest ends at %s", batch[len(batch)-1].Version)
+	}
+	target, load, name := newForwardBatchDatabase(t, ctx, dsn)
+	prepareForwardNamesRoles(t, ctx, load)
+	for _, role := range []string{"homelab_application", "techstack_runtime_system", "homelab_runtime_system"} {
+		var exists bool
+		if err := load.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM pg_roles WHERE rolname=$1)`, role).Scan(&exists); err != nil {
+			t.Fatal(err)
+		}
+		if !exists {
+			pinExec(t, ctx, load, "CREATE ROLE "+role+" NOLOGIN NOSUPERUSER NOBYPASSRLS NOINHERIT")
+			t.Cleanup(func() {
+				cleanup, stop := context.WithTimeout(context.Background(), 10*time.Second)
+				defer stop()
+				_, _ = load.ExecContext(cleanup, "DROP OWNED BY "+role)
+				_, _ = load.ExecContext(cleanup, "DROP ROLE "+role)
+			})
+		}
+	}
+	pinApplyMigrationsBefore(t, ctx, target, "223_")
+
+	// The prelock set over the pending 223 body: no existing table.
+	tx, err := target.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	bodies, err := forwardBatchBodies(batch)
+	if err != nil {
+		t.Fatal(err)
+	}
+	prefix, err := forwardBatchPrefix(ctx, tx, batch)
+	if err != nil || prefix != len(batch)-1 {
+		_ = tx.Rollback()
+		t.Fatalf("only 223 is pending: prefix %d of %d (%v)", prefix, len(batch), err)
+	}
+	tables, _, err := forwardLockSet(ctx, tx, bodies[prefix:])
+	_ = tx.Rollback()
+	if err != nil || len(tables) != 0 {
+		t.Fatalf("the 223 body must name no existing table outside function bodies, prelocks %v (%v)", tables, err)
+	}
+
+	// Live-like load on the hottest tables.
+	for _, statement := range []string{
+		`INSERT INTO techstack_tenants (id, display_name) VALUES ('load-t', 'load-t')`,
+		`INSERT INTO stacks (id, tenant_id, name, owner_subject_id) VALUES ('load-s', 'load-t', 'load', 'load-owner')`,
+		`INSERT INTO workers (id, tenant_id, hostname, owner_subject_id, stack_id, approved, status) VALUES ('load-w', 'load-t', 'h', 'load-owner', 'load-s', true, 'online')`,
+		`INSERT INTO servers (id, tenant_id, owner_subject_id, name, stack_id, worker_id) VALUES ('load-v', 'load-t', 'load-owner', 'v', 'load-s', 'load-w')`,
+		`INSERT INTO jobs (id, tenant_id, type, stack_id, state) VALUES ('load-j', 'load-t', 'deploy', 'load-s', 'completed')`,
+	} {
+		pinExecInTenant(t, ctx, target.DB, "load-t", statement)
+	}
+	type sample struct{ worst atomic.Int64 }
+	var worst sample
+	var rounds atomic.Int64
+	loadCtx, stopLoad := context.WithCancel(ctx)
+	var wg sync.WaitGroup
+	operation := func(statement string, hold time.Duration) {
+		defer wg.Done()
+		for loadCtx.Err() == nil {
+			started := time.Now()
+			tx, err := load.BeginTx(loadCtx, nil)
+			if err != nil {
+				continue
+			}
+			_, err = tx.ExecContext(loadCtx, `SELECT set_config('app.tenant_id', 'load-t', true)`)
+			if err == nil {
+				_, err = tx.ExecContext(loadCtx, statement)
+			}
+			if hold > 0 {
+				time.Sleep(hold)
+			}
+			if err == nil {
+				err = tx.Commit()
+			} else {
+				_ = tx.Rollback()
+			}
+			if err == nil {
+				if waited := time.Since(started) - hold; waited.Nanoseconds() > worst.worst.Load() {
+					worst.worst.Store(waited.Nanoseconds())
+				}
+				rounds.Add(1)
+			}
+			time.Sleep(5 * time.Millisecond)
+		}
+	}
+	for _, op := range []struct {
+		statement string
+		hold      time.Duration
+	}{
+		{`UPDATE servers SET last_heartbeat_at = now(), connection_state = 'connected' WHERE id = 'load-v'`, 0},
+		{`UPDATE workers SET last_seen_at = now() WHERE id = 'load-w'`, 0},
+		{`UPDATE jobs SET progress = (progress + 1) % 100 WHERE id = 'load-j'`, 0},
+		{`SELECT count(*) FROM stacks, servers, workers`, 0},
+		{`SELECT count(*) FROM services, nodes, jobs`, 0},
+		{`UPDATE servers SET last_heartbeat_at = now() WHERE id = 'load-v'`, 300 * time.Millisecond},
+	} {
+		wg.Add(1)
+		go operation(op.statement, op.hold)
+	}
+	time.Sleep(500 * time.Millisecond)
+	worst.worst.Store(0)
+
+	var system string
+	if err := target.QueryRowContext(ctx, "SELECT system_identifier::text FROM pg_catalog.pg_control_system()").Scan(&system); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv(EnvDatabaseMigrationMode, "apply")
+	t.Setenv(EnvAllowDBGenesis, "false")
+	t.Setenv(EnvExpectedDatabaseIdentity, name+"@"+system)
+	retryLog := forwardRetryLog
+	t.Cleanup(func() { forwardRetryLog = retryLog })
+	var log strings.Builder
+	forwardRetryLog = &log
+	before := rounds.Load()
+	started := time.Now()
+	err = target.MigrateForwardBatch(ctx, batch, func(context.Context, *sql.Tx) error { return nil })
+	took := time.Since(started)
+	time.Sleep(300 * time.Millisecond)
+	stopLoad()
+	wg.Wait()
+	if err != nil {
+		t.Fatalf("223 must commit under the load: %v\n%s", err, log.String())
+	}
+	attempts := 1 + strings.Count(log.String(), "rolled back")
+	maxWait := time.Duration(worst.worst.Load())
+	t.Logf("223 committed in %s after %d attempt(s); load ran %d operations during the window, the slowest waited %s",
+		took.Round(time.Millisecond), attempts, rounds.Load()-before, maxWait.Round(time.Millisecond))
+	if attempts != 1 || maxWait > time.Second || rounds.Load() == before {
+		t.Fatalf("attempts %d, slowest load operation %s, rounds %d", attempts, maxWait, rounds.Load()-before)
+	}
+	if state, err := target.InspectForwardBatch(ctx, batch); err != nil || len(state.Pending) != 0 {
+		t.Fatalf("the ledger must hold 223: %+v %v", state, err)
+	}
+}
+
+// A routine body names tables without locking them; a DO block runs and keeps
+// every name; a routine with a quoted-string body keeps its header text only
+// up to its own semicolon (platform-liod5u).
+func TestForwardLockTargetsSkipRoutineBodies(t *testing.T) {
+	// platform-liod5u: names inside routine bodies are never prelocked. With the
+	// statement-aware prelock (kombify-StackKits-uk0u) a DO block names nothing
+	// either: it takes its own locks when it runs, under the 800 ms lock timeout.
+	body := []byte(`
+CREATE OR REPLACE FUNCTION f_one() RETURNS int LANGUAGE sql AS $$ SELECT count(*)::int FROM stacks $$;
+CREATE FUNCTION f_two() RETURNS trigger LANGUAGE plpgsql AS $body$ BEGIN UPDATE workers SET id = id; RETURN NEW; END $body$;
+CREATE PROCEDURE p_one() LANGUAGE sql AS 'SELECT 1';
+DO $tag$ BEGIN PERFORM 1 FROM servers; END $tag$;
+UPDATE jobs SET id = id;
+CREATE TRIGGER t AFTER UPDATE ON nodes FOR EACH ROW EXECUTE FUNCTION f_two();`)
+	names, modes := forwardLockTargets([][]byte{body})
+	want := map[string]forwardLockMode{"jobs": forwardLockRowExclusive, "nodes": forwardLockShareRowExclusive}
+	if len(names) != len(want) {
+		t.Fatalf("candidates = %v, want only jobs and nodes", names)
+	}
+	for name, mode := range want {
+		if modes[name] != mode {
+			t.Fatalf("%s mode = %v, want %v (all: %v)", name, modes[name], mode, modes)
+		}
+	}
 }

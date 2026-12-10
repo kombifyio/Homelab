@@ -145,6 +145,8 @@ jobs:
           path: |
             dist/windows-client/kombify-Homelab-Setup.exe
             dist/windows-client/kombify-Homelab-x64.msi
+            dist/windows-client/kombify-Homelab-Machine-Setup.exe
+            dist/windows-client/kombify-Homelab-Machine-x64.msi
             dist/windows-client/kombify-homelab-client_*_Windows_x86_64.zip
             dist/windows-client/kombify-homelab-client_*_Windows_x86_64.zip.sha256
             dist/windows-client/SHA256SUMS.txt
@@ -182,6 +184,8 @@ jobs:
             deploy/selfhosted/.env.example
             dist/windows-client/kombify-Homelab-Setup.exe
             dist/windows-client/kombify-Homelab-x64.msi
+            dist/windows-client/kombify-Homelab-Machine-Setup.exe
+            dist/windows-client/kombify-Homelab-Machine-x64.msi
             dist/windows-client/kombify-homelab-client_*_Windows_x86_64.zip
             dist/windows-client/kombify-homelab-client_*_Windows_x86_64.zip.sha256
             dist/windows-client/SHA256SUMS.txt

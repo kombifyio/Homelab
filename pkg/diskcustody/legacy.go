@@ -111,7 +111,7 @@ func accountForRemainder(ctx context.Context, pool *sql.DB, dataDir string, repo
 				return readErr
 			}
 			source := stacksDir + "/" + id + "/" + filepath.ToSlash(rel)
-			matched, archiveErr := archiveVersioned(ctx, pool, source, data)
+			matched, archiveErr := archiveVersioned(ctx, pool, report, source, data)
 			if archiveErr != nil {
 				return archiveErr
 			}
@@ -190,7 +190,7 @@ func accountForRemainder(ctx context.Context, pool *sql.DB, dataDir string, repo
 			if readErr != nil {
 				return readErr
 			}
-			matched, archiveErr := archiveVersioned(ctx, pool, filepath.ToSlash(rel), data)
+			matched, archiveErr := archiveVersioned(ctx, pool, report, filepath.ToSlash(rel), data)
 			if archiveErr != nil {
 				return archiveErr
 			}
@@ -235,29 +235,48 @@ func readBoundedArchiveFile(path string, maxBytes int64) ([]byte, error) {
 }
 
 // archiveVersioned stores one file in the tenant-free archive (rows only
-// added) and verifies the stored bytes via the bounded SECURITY DEFINER
-// digest-only readback routine (migration 207), never selecting content bytes.
-// A path that already holds archiveVersionLimit other versions is left alone
-// and reported as not matching.
-func archiveVersioned(ctx context.Context, pool *sql.DB, source string, data []byte) (bool, error) {
+// added), sealed with a nonce derived from the file bytes
+// (sealContentDeterministic), and verifies the stored bytes via the bounded
+// SECURITY DEFINER digest-only readback routine (migration 207), never
+// selecting content bytes. The routine returns the digest of the stored
+// bytes, which matches only when the row holds exactly the sealed form of
+// this file under this installation's key: opening it yields the file. A
+// row still in plaintext does not match (the governed scrub removes it and
+// the next import writes it sealed). A path that already holds
+// archiveVersionLimit other versions is left alone and reported as not
+// matching. Without the content key nothing is written or verified
+// (report.SealSkipped).
+func archiveVersioned(ctx context.Context, pool *sql.DB, report *ImportReport, source string, data []byte) (bool, error) {
+	sealed, err := sealContentDeterministic(custodyEncryptor(), data)
+	if err != nil {
+		report.SealSkipped++
+		return false, nil
+	}
 	digest := sha256Hex(data)
+	sealedDigest := sha256Hex(sealed)
 	status, err := readControlPlaneArchiveDigest(ctx, pool, source, digest)
 	if err != nil {
 		return false, err
 	}
-	if status.HasMatch && status.ContentSHA256 == digest && status.ByteSize == int64(len(data)) {
-		return true, nil
+	if status.HasMatch {
+		return archivedRowMatches(status, sealedDigest, len(sealed)), nil
 	}
 	if status.OtherVersions >= archiveVersionLimit {
 		return false, nil
 	}
 	if _, err := pool.ExecContext(ctx, `INSERT INTO control_plane_disk_archive (source_path, sha256, byte_size, content)
-		VALUES ($1, $2, $3, $4) ON CONFLICT DO NOTHING`, source, digest, len(data), data); err != nil {
+		VALUES ($1, $2, $3, $4) ON CONFLICT DO NOTHING`, source, digest, len(sealed), sealed); err != nil {
 		return false, err
 	}
 	status, err = readControlPlaneArchiveDigest(ctx, pool, source, digest)
 	if err != nil {
 		return false, err
 	}
-	return status.HasMatch && status.ContentSHA256 == digest && status.ByteSize == int64(len(data)), nil
+	return status.HasMatch && archivedRowMatches(status, sealedDigest, len(sealed)), nil
+}
+
+// archivedRowMatches reports a stored row whose bytes are exactly the sealed
+// copy: same digest and same length.
+func archivedRowMatches(status controlPlaneArchiveDigest, sealedDigest string, sealedLen int) bool {
+	return status.ContentSHA256 == sealedDigest && status.ByteSize == int64(sealedLen)
 }

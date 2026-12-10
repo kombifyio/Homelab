@@ -107,6 +107,7 @@ func refuseExecutionTargetConflictTx(ctx context.Context, tx *sql.Tx, tenantID, 
 		if json.Unmarshal(payload, &candidate.Payload) != nil || json.Unmarshal(result, &candidate.Result) != nil {
 			return ErrConflict
 		}
+		openJobResult(candidate.ID, candidate.Result)
 		other := existingJobExecutionTargets(candidate)
 		if executionTargetsOverlap(targets, other) {
 			return ErrStackExecutionBusy

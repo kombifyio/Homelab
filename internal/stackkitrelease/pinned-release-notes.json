@@ -1,8 +1,134 @@
 {
   "schemaVersion": "stackkits.release-notes/v1",
-  "version": "v0.63.19",
+  "version": "v0.64.1",
   "changelogUrl": "https://stackkit.cc/changelog",
   "releases": [
+    {
+      "version": "v0.64.1",
+      "date": "2026-12-10",
+      "entries": []
+    },
+    {
+      "version": "v0.64.0",
+      "date": "2026-12-10",
+      "entries": [
+        {
+          "kind": "added",
+          "scope": "agentsurface",
+          "text": "add canonical capability-ui-modules.v1 uiModules contract"
+        },
+        {
+          "kind": "added",
+          "scope": "",
+          "text": "homelab,stackkit-server: align Ed25519 readiness, wallet boot, and SERVICE_AUTH_* scrub"
+        },
+        {
+          "kind": "added",
+          "scope": "media",
+          "text": "promote media use-case to beta for A4 auto-wiring"
+        },
+        {
+          "kind": "added",
+          "scope": "photos",
+          "text": "declare the import and first-step operations in the Photos pack, ship immich-go v0.32.0"
+        },
+        {
+          "kind": "added",
+          "scope": "resolvedplan",
+          "text": "render the Stack Identity logo on the node and hand it to Pocket ID and tailored apps"
+        },
+        {
+          "kind": "added",
+          "scope": "use-cases",
+          "text": "templates and first steps in the use-case catalog, Photos first"
+        },
+        {
+          "kind": "fixed",
+          "scope": "accessgate",
+          "text": "report refusal reasons only from a typed allowlist"
+        },
+        {
+          "kind": "fixed",
+          "scope": "litellm",
+          "text": "move the add-on pin to v1.112.2 (GHSA-mr5r-2ffj-28wp) and write the activation expiry as a UTC instant"
+        },
+        {
+          "kind": "fixed",
+          "scope": "os-compat",
+          "text": "reserve v0.63.11/v0.63.10 release pair for PB-4b window"
+        },
+        {
+          "kind": "fixed",
+          "scope": "public-package",
+          "text": "take the version floor from the newest published release on the checkout's ancestry"
+        },
+        {
+          "kind": "fixed",
+          "scope": "release-path",
+          "text": "print the failing path in the Mini PC installer; accept the checkout's installer as live"
+        },
+        {
+          "kind": "fixed",
+          "scope": "",
+          "text": "releaseindex,sigstoreverify: adopt GitHub 2026-12-07 Sigstore trusted-root rotation"
+        },
+        {
+          "kind": "fixed",
+          "scope": "security",
+          "text": "close CRITICAL CodeQL quoting and command-injection alerts"
+        },
+        {
+          "kind": "fixed",
+          "scope": "security",
+          "text": "confine coolify-mirror archive restores and stop reading request key paths"
+        },
+        {
+          "kind": "fixed",
+          "scope": "security",
+          "text": "diagnostics goroutine dump goes to the log, access gate refuses protocol-relative paths and unsafe launch targets, lab SMTP sink binds its fixture host (code scanning 135, 180, 210-212, 262, 278)"
+        },
+        {
+          "kind": "fixed",
+          "scope": "security",
+          "text": "every gosec scan analyses the code and fails on loader errors; root security.yml off blind v2.29.0 with no exclusions"
+        },
+        {
+          "kind": "fixed",
+          "scope": "security",
+          "text": "bootstrap uses inline SSH keys only"
+        },
+        {
+          "kind": "fixed",
+          "scope": "security",
+          "text": "resolve StackKits CodeQL high alerts at the root"
+        },
+        {
+          "kind": "fixed",
+          "scope": "stackkit",
+          "text": "drop a matching tested release when a Foundation image bump adopts it"
+        },
+        {
+          "kind": "fixed",
+          "scope": "watch",
+          "text": "gate 72h fallback on high advisories, deduplicate and label tool-update PRs"
+        },
+        {
+          "kind": "changed",
+          "scope": "cli",
+          "text": "cut cold validate 28%, Resolve 35% & speed CUE/canonical/MCP 2-12,000x"
+        },
+        {
+          "kind": "changed",
+          "scope": "stackkits",
+          "text": "bound CUE foundation cache, optimize canonical JSON, topo sort, and renderer hot paths"
+        },
+        {
+          "kind": "changed",
+          "scope": "stackkits",
+          "text": "cut CLI init -16.9% (-4.79 MB) and speed up redaction, firewall, hooks, renderer & kitio"
+        }
+      ]
+    },
     {
       "version": "v0.63.19",
       "date": "2026-12-09",
@@ -687,390 +813,8 @@
           "text": "the owner settles a legacy public admin route through one admitted transition"
         }
       ]
-    },
-    {
-      "version": "v0.62.1",
-      "date": "2026-11-29",
-      "entries": [
-        {
-          "kind": "added",
-          "scope": "",
-          "text": "record applied release edition and verify use-case changes"
-        },
-        {
-          "kind": "added",
-          "scope": "stackkits",
-          "text": "let a fixture capability force an application update failure"
-        },
-        {
-          "kind": "fixed",
-          "scope": "backup",
-          "text": "observe a verified retained generation"
-        },
-        {
-          "kind": "fixed",
-          "scope": "stackkits",
-          "text": "explain legacy privileged route refusals"
-        }
-      ]
-    },
-    {
-      "version": "v0.62.0",
-      "date": "2026-11-29",
-      "entries": [
-        {
-          "kind": "added",
-          "scope": "",
-          "text": "apply,retry-appsetup: emit stackkit.lifecycle-tiers/v1 and command-result/v1 for ADR-0055 KVM verification"
-        },
-        {
-          "kind": "added",
-          "scope": "automation",
-          "text": "declare the private Automation pack with its hosted skill"
-        },
-        {
-          "kind": "added",
-          "scope": "blueprint",
-          "text": "wire Phase 1E/2D CLI contracts and real-VM harness alignments"
-        },
-        {
-          "kind": "added",
-          "scope": "catalog",
-          "text": "module-level application presentation for one shared app-details source"
-        },
-        {
-          "kind": "added",
-          "scope": "",
-          "text": "complete Managed Apps Phase 2 contracts"
-        },
-        {
-          "kind": "added",
-          "scope": "",
-          "text": "coolify,auth: add Coolify 4.7.5+ isolation, zero-custody cookie-scrubber sidecar and scoped Agent facade"
-        },
-        {
-          "kind": "added",
-          "scope": "coolify",
-          "text": "service logs and database-component control for Coolify-managed workloads"
-        },
-        {
-          "kind": "added",
-          "scope": "coolify",
-          "text": "wire zero-custody coolify-cookie-scrubber sidecar into Marketplace runtime"
-        },
-        {
-          "kind": "added",
-          "scope": "diagnose",
-          "text": "implement ADR-0051 redacted snapshot, playbooks, open-default repair and watchdog"
-        },
-        {
-          "kind": "added",
-          "scope": "diagnose",
-          "text": "wire live ADR-0051 watchdog probes and command-result envelopes (Phase 3D)"
-        },
-        {
-          "kind": "added",
-          "scope": "dokploy",
-          "text": "service controls for Dokploy-managed workloads"
-        },
-        {
-          "kind": "added",
-          "scope": "engine",
-          "text": "add #AppModuleV3 contract, internal/engine, core boundary and 3 golden-parity pilots"
-        },
-        {
-          "kind": "added",
-          "scope": "guard",
-          "text": "add fenced multi-site recovery and failback admission state machine"
-        },
-        {
-          "kind": "added",
-          "scope": "guard",
-          "text": "add Guard C producer Sigstore image admission and unhealthy rollback"
-        },
-        {
-          "kind": "added",
-          "scope": "guard",
-          "text": "add Guard D short-lived workload identity qualification"
-        },
-        {
-          "kind": "added",
-          "scope": "guard",
-          "text": "add two-tenant live tenant-isolation suite and native receipt"
-        },
-        {
-          "kind": "added",
-          "scope": "guard",
-          "text": "backup survival proof under source-node compromise"
-        },
-        {
-          "kind": "added",
-          "scope": "guard",
-          "text": "explain attack paths and verify their repair"
-        },
-        {
-          "kind": "added",
-          "scope": "guard",
-          "text": "prove IPv6 and origin-bypass exposure of owned endpoints (Guard J source slice)"
-        },
-        {
-          "kind": "added",
-          "scope": "guard",
-          "text": "run bounded cached recovery offline"
-        },
-        {
-          "kind": "added",
-          "scope": "homegraph",
-          "text": "classify HA devices by entity domain, enforce mirror_classes, and match device identity"
-        },
-        {
-          "kind": "added",
-          "scope": "hostsecurity",
-          "text": "add inventory-bound observe SSH"
-        },
-        {
-          "kind": "added",
-          "scope": "installer",
-          "text": "add Go stackkit install, 69-line binary fetcher and SHA-256 digest-bound release gate"
-        },
-        {
-          "kind": "added",
-          "scope": "installer",
-          "text": "tag-addressed 2-stage install, .deb/.sh trust bundles, VPS guard and cleanup"
-        },
-        {
-          "kind": "added",
-          "scope": "lan",
-          "text": "rack-capture-relay lane for rack RUN browser captures"
-        },
-        {
-          "kind": "added",
-          "scope": "lifecycle",
-          "text": "add Clean/Bootstrapped two-tier rollout, retry-appsetup and 3-zone address contract"
-        },
-        {
-          "kind": "added",
-          "scope": "",
-          "text": "modules,engine: migrate all 41 remaining curated apps to #AppModuleV3 with 44/44 golden Compose parity"
-        },
-        {
-          "kind": "added",
-          "scope": "opentofu",
-          "text": "add live drift pair, unified node lease, --no-recreate adoption and sequential multi-root"
-        },
-        {
-          "kind": "added",
-          "scope": "os-compat",
-          "text": "Blueprint v5.1 real-VM rack-kvm scenarios & VM220 smoke harness (Phases 1E/2D/3D)"
-        },
-        {
-          "kind": "added",
-          "scope": "photos",
-          "text": "add native Ente Photos Architecture v2 alternative"
-        },
-        {
-          "kind": "added",
-          "scope": "photos",
-          "text": "declare the first use-case pack for Immich with its hosted albums skill and knowledge"
-        },
-        {
-          "kind": "added",
-          "scope": "providercontrol",
-          "text": "add Cloud Run europe-west3 provider adapter and schema support"
-        },
-        {
-          "kind": "added",
-          "scope": "restore-drill",
-          "text": "add isolated PostgreSQL app recovery drill"
-        },
-        {
-          "kind": "added",
-          "scope": "",
-          "text": "stackkits,homelab: NAT-capable age-encrypted HTTPS ciphertext relay transport for native app transfers"
-        },
-        {
-          "kind": "added",
-          "scope": "stackkits",
-          "text": "cut over the use-case agent surface to V2"
-        },
-        {
-          "kind": "added",
-          "scope": "stackkits",
-          "text": "generalize First-Class in-place adoption profiles to Home Assistant, Vaultwarden, and Cloudreve"
-        },
-        {
-          "kind": "added",
-          "scope": "stackkits",
-          "text": "keep linked Paperwork sign-in in node custody"
-        },
-        {
-          "kind": "added",
-          "scope": "stackkits",
-          "text": "pragmatic Home Assistant in-place adoption (host net, USB devices, TZ env, HACS, official image drift)"
-        },
-        {
-          "kind": "added",
-          "scope": "stackkits",
-          "text": "start a verified Paperwork bundle on a linked node"
-        },
-        {
-          "kind": "added",
-          "scope": "stackkits",
-          "text": "support single-service and multi-service Docker Compose project adoption in stackkit app own"
-        },
-        {
-          "kind": "added",
-          "scope": "",
-          "text": "verify Paperwork delivery on linked servers"
-        },
-        {
-          "kind": "added",
-          "scope": "wiki",
-          "text": "admit published knowledge-node artifact into StackKits catalog"
-        },
-        {
-          "kind": "added",
-          "scope": "wiki",
-          "text": "prepare the optional server module"
-        },
-        {
-          "kind": "fixed",
-          "scope": "apply",
-          "text": "allow checkpoint resume to retry abandoned non-completed ScopeOwner steps"
-        },
-        {
-          "kind": "fixed",
-          "scope": "contracts",
-          "text": "preserve runtimeinventory export digests and rename StackKits test ref"
-        },
-        {
-          "kind": "fixed",
-          "scope": "coolify",
-          "text": "start coolify-cookie-scrubber sidecar during Marketplace apply"
-        },
-        {
-          "kind": "fixed",
-          "scope": "",
-          "text": "cue,oss: batch ReadAllModules for publish-oss and clean up public StackKits standard"
-        },
-        {
-          "kind": "fixed",
-          "scope": "day2",
-          "text": "guard nil runtime adapter, honor workload release overrides, cache preflight port hashes"
-        },
-        {
-          "kind": "fixed",
-          "scope": "",
-          "text": "diagnose,kvm: reconcile created coolify-proxy drift and align circuit-breaker target"
-        },
-        {
-          "kind": "fixed",
-          "scope": "guards",
-          "text": "sign Guard G survival receipt headers and wire restore-drill joiner"
-        },
-        {
-          "kind": "fixed",
-          "scope": "guards",
-          "text": "wire Guard C image-trust CLI, tighten Komodo/Coolify servicecontrol and Guard F probe order"
-        },
-        {
-          "kind": "fixed",
-          "scope": "installer",
-          "text": "name stackkit setup identity for the Owner passkey; journey follows it"
-        },
-        {
-          "kind": "fixed",
-          "scope": "installer",
-          "text": "prepare fresh Linux targets before the public package journey"
-        },
-        {
-          "kind": "fixed",
-          "scope": "marketplace",
-          "text": "retry the remaining post-bootstrap Coolify readiness steps"
-        },
-        {
-          "kind": "fixed",
-          "scope": "offlinerecovery",
-          "text": "admit local ownerRef format and valid offline authority age"
-        },
-        {
-          "kind": "fixed",
-          "scope": "oss-export",
-          "text": "include ADR-0051, ADR-0054 and ADR-0055 in public export manifest"
-        },
-        {
-          "kind": "fixed",
-          "scope": "",
-          "text": "oss,kvm: drop internal/auth import from coolify proxy_guard and align fault-injection useCases"
-        },
-        {
-          "kind": "fixed",
-          "scope": "owner",
-          "text": "return typed not-bound status before Apply in owner status ( / 42)"
-        },
-        {
-          "kind": "fixed",
-          "scope": "public-export",
-          "text": "keep hosted pack skills and pack knowledge out of every public projection"
-        },
-        {
-          "kind": "fixed",
-          "scope": "security",
-          "text": "bump compress, Go 1.27.4, homelab npm floors, static-check fixes"
-        },
-        {
-          "kind": "fixed",
-          "scope": "security",
-          "text": "clear the Trivy findings on main"
-        },
-        {
-          "kind": "fixed",
-          "scope": "",
-          "text": "setup,os-compat: admit manual policy in Clean Rollout Tier-2 discovery and fix real-VM KVM tier1/tier2 checks"
-        },
-        {
-          "kind": "fixed",
-          "scope": "",
-          "text": "stackkits,homelab: resolve P0 and P1 tech-debt audit findings across transfer relay, Compose adoption, and enrichment"
-        },
-        {
-          "kind": "fixed",
-          "scope": "",
-          "text": "stackkits,homelab: resolve pre-existing init panic, company-secrets test sorting, and application-facts parity"
-        },
-        {
-          "kind": "fixed",
-          "scope": "stackkits",
-          "text": "isolate Guard J vantages, stop Guard H denial journal lock, enforce Dokploy plan-binding, sync STATUS"
-        },
-        {
-          "kind": "fixed",
-          "scope": "stackkits",
-          "text": "keep hosted edge URL out of public archives"
-        },
-        {
-          "kind": "fixed",
-          "scope": "stackkits",
-          "text": "keep the private registry endpoint out of the public binaries"
-        },
-        {
-          "kind": "fixed",
-          "scope": "stackkits",
-          "text": "retry Paperwork sign-in custody after interruption"
-        },
-        {
-          "kind": "fixed",
-          "scope": "stackkits",
-          "text": "split diagnose statDisk for windows cross-compile"
-        },
-        {
-          "kind": "fixed",
-          "scope": "wiki",
-          "text": "declare no recovery sequence while Wiki admission is closed"
-        }
-      ]
     }
   ],
   "edition": "public",
-  "releaseIndexSha256": "fdd4d04825e4190efd44492348b0609d86730f40365f9a01e83836b46e458dd3"
+  "releaseIndexSha256": "b4f74863e681108929ed89063c1639dc5656567be24cd2e5ed59d8647fddf0a8"
 }

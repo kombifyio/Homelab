@@ -4,7 +4,9 @@ package auth
 import (
 	"crypto/aes"
 	"crypto/cipher"
+	"crypto/hmac"
 	"crypto/rand"
+	"crypto/sha256"
 	"encoding/base64"
 	"errors"
 	"fmt"
@@ -96,6 +98,44 @@ func (e *SecretEncryptor) Encrypt(plaintext string) (string, error) {
 	ciphertext := gcm.Seal(nonce, nonce, []byte(plaintext), nil)
 
 	// Encode as base64 with version prefix
+	return EncryptedPrefix + base64.StdEncoding.EncodeToString(ciphertext), nil
+}
+
+// deterministicNonceLabel separates the nonce subkey from the AES key.
+const deterministicNonceLabel = "kombify-homelab/encryption/deterministic-nonce/v1"
+
+// EncryptDeterministic encrypts like Encrypt, in the same enc:v1 envelope that
+// Decrypt opens, but derives the GCM nonce from the plaintext (HMAC-SHA256
+// under a subkey of the encryption key) instead of drawing it at random. Equal
+// plaintexts under one key therefore give equal ciphertexts, and distinct
+// plaintexts get distinct nonces. A holder of only a digest of the stored
+// bytes can then verify they are exactly the sealed form of a known plaintext.
+// It reveals plaintext equality, so use it only where the plaintext's digest
+// is already stored next to the ciphertext.
+func (e *SecretEncryptor) EncryptDeterministic(plaintext string) (string, error) {
+	if e == nil || len(e.key) == 0 {
+		return "", ErrNoEncryptionKey
+	}
+
+	e.mu.RLock()
+	defer e.mu.RUnlock()
+
+	block, err := aes.NewCipher(e.key)
+	if err != nil {
+		return "", fmt.Errorf("failed to create cipher: %w", err)
+	}
+	gcm, err := cipher.NewGCM(block)
+	if err != nil {
+		return "", fmt.Errorf("failed to create GCM: %w", err)
+	}
+
+	subkey := hmac.New(sha256.New, e.key)
+	subkey.Write([]byte(deterministicNonceLabel))
+	mac := hmac.New(sha256.New, subkey.Sum(nil))
+	mac.Write([]byte(plaintext))
+	nonce := mac.Sum(nil)[:gcm.NonceSize()]
+
+	ciphertext := gcm.Seal(nonce, nonce, []byte(plaintext), nil)
 	return EncryptedPrefix + base64.StdEncoding.EncodeToString(ciphertext), nil
 }
 
