@@ -8,6 +8,7 @@ using Kombify.Client.Shell;
 namespace Kombify.Homelab.Client;
 
 internal sealed record ConnectProductIdentity(string Subject, string Tenant);
+internal sealed record ConnectAccessGrant(string AccessToken, string Subject, string DeviceId, DateTimeOffset ExpiresAt);
 internal sealed class ConnectAccountException : Exception { }
 
 /// <summary>
@@ -21,16 +22,8 @@ internal static class ConnectEnrollment
 {
     internal const string AppId = "homelab-windows";
     private const string KeyName = "kombify-techstack-client-connect-dpop";
-    // Fixed loopback callbacks registered on the Auth0 native application.
-    private static readonly int[] LoopbackPorts = [63690, 63691, 63692, 63693, 63694];
-
-    internal static bool Configured(ClientConfig config) => !string.IsNullOrWhiteSpace(config.ConnectAuth0ClientId);
-
     private static string SubjectHash(string subject) => Convert.ToHexString(
         SHA256.HashData(Encoding.UTF8.GetBytes(subject)));
-
-    internal static string RefreshTarget(string subject) =>
-        ClientConfig.CredentialTarget("connect-refresh-token/" + SubjectHash(subject));
 
     private static string InstallationPath(string subject) => Path.Combine(
         ClientConfig.StateDirectory(), "connect-installations", SubjectHash(subject) + ".json");
@@ -53,92 +46,142 @@ internal static class ConnectEnrollment
             MessageBoxButtons.OK, MessageBoxIcon.Error);
     }
 
-    private static readonly object PossiblyRetiredLock = new();
-    private static readonly Dictionary<string, string> PossiblyRetiredTokens = new(StringComparer.Ordinal);
-
     internal static HttpClient NewHttpClient() =>
         new(new HttpClientHandler { AllowAutoRedirect = false }) { Timeout = TimeSpan.FromSeconds(15) };
 
-    /// <summary>
-    /// Uses the stored refresh token when there is one; otherwise, and when Auth0 refuses it for good,
-    /// signs in through Auth0 in the browser. A temporary failure (429, 5xx, network, timeout) is retried
-    /// within the 25 s renewal budget and then reported, with the stored token kept: it never becomes a sign-in.
-    /// If a send may have retired the stored token (a timeout, a connection lost after the request was written, an
-    /// answer without a usable token, or a send the caller cancelled in flight), nothing more is sent in this run and
-    /// "not ready" is reported; the next start tries again. An operator fault (<c>invalid_client</c>,
-    /// <c>unauthorized_client</c>) is reported as "not ready" the same way. The access token is never persisted.
-    /// </summary>
-    internal static async Task<Auth0NativeSession> SignInForAccountAsync(
-        ClientConfig config, HttpClient http, string subject, CancellationToken cancellationToken)
+    private const string NativeClientId = "D8srdyeDyzxIpuqRYo4lwmEDaUKFE3X8";
+
+    internal static async Task<ConnectAccessGrant> ExchangeDeviceGrantAsync(HttpClient http, string deviceId,
+        DeviceKey key, string expectedSubject, CancellationToken token)
     {
-        if (!Configured(config))
-        {
-            throw new InvalidOperationException(
-                "kombify Connect is not configured for this client yet (no Auth0 native client id).");
-        }
-
-        var login = new Auth0NativeLogin(
-            http,
-            new Uri(config.ConnectAuth0Issuer),
-            config.ConnectAuth0ClientId,
-            config.ConnectAuth0Audience,
-            LoopbackPorts);
-        Auth0NativeSession? session = null;
-        var target = RefreshTarget(subject);
-        var stored = WindowsCredentialStore.Read(target);
-        if (!string.IsNullOrWhiteSpace(stored))
-        {
-            lock (PossiblyRetiredLock)
+        var assertion = await DeviceSignInExchange.PublicAssertionAsync(http, deviceId, AppId, key, token);
+        using var proof = JsonDocument.Parse(assertion.Body);
+        // Once sent, finish reading and retiring the family even if its window closes.
+        token.ThrowIfCancellationRequested();
+        using var exchangeLimit = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+        using var response = await http.PostAsync(new Uri("https://login.kombify.io/oauth/token"),
+            new FormUrlEncodedContent(new Dictionary<string, string>
             {
-                if (PossiblyRetiredTokens.TryGetValue(target, out var retired) && retired == stored)
-                {
-                    throw Auth0RefreshUnavailableException.NotReadyForTimedOutToken();
-                }
-            }
-
+                ["grant_type"] = "urn:ietf:params:oauth:grant-type:token-exchange",
+                ["client_id"] = NativeClientId,
+                ["subject_token_type"] = "urn:kombify:device-sign-in",
+                ["subject_token"] = proof.RootElement.GetProperty("assertion").GetString()!,
+                ["audience"] = "https://api.kombify.io",
+                ["scope"] = "openid profile email offline_access",
+            }), exchangeLimit.Token);
+        var body = await response.Content.ReadAsStringAsync(exchangeLimit.Token);
+        if (!response.IsSuccessStatusCode)
+        {
+            string? code = null;
             try
             {
-                session = await login.RefreshWithBackoffAsync(stored, cancellationToken);
-                // Persist a rotated token immediately, before any caller account check or cancellation can discard it.
-                if (session.RefreshToken != stored) SaveRefreshForAccount(subject, session);
-                lock (PossiblyRetiredLock) PossiblyRetiredTokens.Remove(target);
+                using var fault = JsonDocument.Parse(body);
+                if (fault.RootElement.TryGetProperty("error", out var error) && error.ValueKind == JsonValueKind.String)
+                    code = error.GetString();
             }
-            catch (Auth0RefreshUnavailableException ex) when (ex.PossiblyRetired)
+            catch (JsonException) { }
+
+            var transient = (int)response.StatusCode >= 500 || (int)response.StatusCode == 429
+                || code is "too_many_attempts" or "temporarily_unavailable" or "server_error";
+            throw new DeviceSignInRefusedException(new DeviceSignInRefusal((int)response.StatusCode,
+                transient ? "device_sign_in_unavailable" : "device_exchange_refused",
+                transient ? "transient" : "configuration", false, null));
+        }
+        using var document = JsonDocument.Parse(body);
+        var root = document.RootElement;
+        var validated = false;
+        var refresh = root.TryGetProperty("refresh_token", out var stored) ? stored.GetString() : null;
+        try
+        {
+            var access = root.GetProperty("access_token").GetString()!;
+            var payload = access.Split('.')[1].Replace('-', '+').Replace('_', '/');
+            payload = payload.PadRight(payload.Length + (4 - payload.Length % 4) % 4, '=');
+            using var claims = JsonDocument.Parse(Convert.FromBase64String(payload));
+            var c = claims.RootElement;
+            if (c.GetProperty("sub").GetString() != expectedSubject
+                || c.GetProperty("iss").GetString() != "https://login.kombify.io/"
+                || c.GetProperty("azp").GetString() != NativeClientId
+                || c.GetProperty("https://kombify.io/device_id").GetString() != deviceId)
+                throw new ConnectAccountException();
+            var audience = c.GetProperty("aud");
+            if (!(audience.ValueKind == JsonValueKind.String && audience.GetString() == "https://api.kombify.io")
+                && !(audience.ValueKind == JsonValueKind.Array
+                    && audience.EnumerateArray().Any(a => a.GetString() == "https://api.kombify.io")))
+                throw new ConnectAccountException();
+            var issued = c.GetProperty("iat").GetInt64();
+            var expiration = c.GetProperty("exp").GetInt64();
+            if (expiration <= issued || expiration - issued > 900)
+                throw new DeviceSignInRefusedException(new DeviceSignInRefusal(502,
+                    "device_exchange_refused", "configuration", false, null));
+            // Auth0's clock bounds the token; the local deadline only governs cache reuse.
+            var remaining = expiration - (response.Headers.Date?.ToUnixTimeSeconds() ?? issued);
+            if (remaining <= 0 || remaining > 900)
+                throw new DeviceSignInRefusedException(new DeviceSignInRefusal(503,
+                    "device_sign_in_unavailable", "transient", false, null));
+            token.ThrowIfCancellationRequested();
+            validated = true;
+            return new ConnectAccessGrant(access, expectedSubject, deviceId, DateTimeOffset.UtcNow.AddSeconds(remaining));
+        }
+        finally
+        {
+            // This is an access-only operation: close its ephemeral family before the token is used.
+            if (!string.IsNullOrWhiteSpace(refresh))
             {
-                lock (PossiblyRetiredLock) PossiblyRetiredTokens[target] = stored;
-                throw;
-            }
-            catch (ConnectRefreshCancelledException)
-            {
-                // The caller stopped the send in flight: Auth0 may have received it, so nothing more is sent in this run.
-                lock (PossiblyRetiredLock) PossiblyRetiredTokens[target] = stored;
-                throw;
-            }
-            catch (Auth0GrantRefusedException)
-            {
-                lock (PossiblyRetiredLock) PossiblyRetiredTokens.Remove(target);
-                // Auth0 refused the grant for good (revoked or expired refresh token): fall through to an interactive sign-in.
+                try
+                {
+                    using var revoked = await http.PostAsync(new Uri("https://login.kombify.io/oauth/revoke"),
+                        new FormUrlEncodedContent(new Dictionary<string, string>
+                        {
+                            ["client_id"] = NativeClientId,
+                            ["token"] = refresh,
+                        }), CancellationToken.None);
+                    revoked.EnsureSuccessStatusCode();
+                }
+                catch (Exception error) when (error is HttpRequestException or TaskCanceledException)
+                {
+                    if (validated)
+                        throw new DeviceSignInRefusedException(new DeviceSignInRefusal(503,
+                            "device_sign_in_unavailable", "transient", false, null));
+                    Trace.TraceWarning("Connect exchange family retirement is temporarily unavailable.");
+                }
             }
         }
+    }
 
-        session ??= await login.SignInAsync(
-            url => Process.Start(new ProcessStartInfo { FileName = url.ToString(), UseShellExecute = true }),
-            cancellationToken);
-        return session;
+    // Retirement only: this token is never used to authenticate a Connect request.
+    internal static async Task RetireLegacyRefreshAsync(HttpClient http, string subject, CancellationToken token)
+    {
+        var target = ClientConfig.CredentialTarget("connect-refresh-token/" + SubjectHash(subject));
+        try
+        {
+            var legacy = WindowsCredentialStore.Read(target);
+            if (string.IsNullOrWhiteSpace(legacy)) return;
+            using var response = await http.PostAsync(new Uri("https://login.kombify.io/oauth/revoke"),
+                new FormUrlEncodedContent(new Dictionary<string, string>
+                {
+                    ["client_id"] = NativeClientId,
+                    ["token"] = legacy,
+                }), token);
+            if (response.IsSuccessStatusCode) WindowsCredentialStore.Delete(target);
+            else Trace.TraceWarning("Connect legacy credential retirement returned HTTP " + (int)response.StatusCode);
+        }
+        catch (Exception error) when (error is HttpRequestException or System.ComponentModel.Win32Exception
+            || error is TaskCanceledException && !token.IsCancellationRequested)
+        {
+            Trace.TraceWarning("Connect legacy credential retirement is temporarily unavailable.");
+        }
     }
 
     internal static async Task<T> WithVerifiedSessionAsync<T>(
         ConnectProductIdentity expected,
         Func<CancellationToken, Task<ConnectProductIdentity>> currentIdentity,
-        Func<CancellationToken, Task<Auth0NativeSession>> signIn,
-        Action<Auth0NativeSession> saveRefresh,
-        Func<Auth0NativeSession, CancellationToken, Task<T>> operation,
+        Func<CancellationToken, Task<ConnectAccessGrant>> acquireGrant,
+        Func<ConnectAccessGrant, CancellationToken, Task<T>> operation,
         CancellationToken token)
     {
         await RequireCurrentAccountAsync(expected, currentIdentity, token);
-        var session = await signIn(token);
-        if (session.SubjectId != expected.Subject) throw new ConnectAccountException();
-        saveRefresh(session);
+        var session = await acquireGrant(token);
+        if (session.Subject != expected.Subject) throw new ConnectAccountException();
         await RequireCurrentAccountAsync(expected, currentIdentity, token);
         return await operation(session, token);
     }
@@ -151,21 +194,6 @@ internal static class ConnectEnrollment
         token.ThrowIfCancellationRequested();
     }
 
-    internal static void SaveRefreshForAccount(string subject, Auth0NativeSession session)
-    {
-        if (string.IsNullOrWhiteSpace(session.RefreshToken)) return;
-        var target = RefreshTarget(subject);
-        if (WindowsCredentialStore.Read(target) == session.RefreshToken) return;
-        // Read the store back once: a store that kept the old value would replay a retired token at the next start.
-        for (var attempt = 1; attempt <= 2; attempt++)
-        {
-            WindowsCredentialStore.Write(target, subject, session.RefreshToken);
-            if (WindowsCredentialStore.Read(target) == session.RefreshToken) return;
-            System.Diagnostics.Trace.TraceWarning("kombify Connect: the credential store kept its old refresh token after a save" +
-                (attempt == 1 ? "; saving again." : "; still the old value."));
-        }
-    }
-
     internal static ConnectDeviceKey OpenKey() => ConnectDeviceKey.OpenOrCreate(KeyName);
 
     internal static ConnectEnrollmentClient Client(ClientConfig config, HttpClient http) =>
@@ -173,12 +201,11 @@ internal static class ConnectEnrollment
 
     public static async Task<ConnectInstallation> EnrollAsync(ClientConfig config,
         ConnectProductIdentity identity, Func<CancellationToken, Task<ConnectProductIdentity>> currentIdentity,
-        CancellationToken cancellationToken)
+        Func<CancellationToken, Task<ConnectAccessGrant>> acquireGrant, CancellationToken cancellationToken)
     {
         using var http = NewHttpClient();
         var installation = await WithVerifiedSessionAsync(identity, currentIdentity,
-            token => SignInForAccountAsync(config, http, identity.Subject, token),
-            session => SaveRefreshForAccount(identity.Subject, session),
+            acquireGrant,
             async (session, token) =>
             {
                 using var key = OpenKey();
@@ -237,6 +264,8 @@ internal sealed class ConnectSettingsForm : Form
     private readonly ClientConfig _config;
     private readonly ConnectProductIdentity _identity;
     private readonly Func<CancellationToken, Task<ConnectProductIdentity>> _currentIdentity;
+    private readonly Func<CancellationToken, Task<ConnectAccessGrant>> _acquireGrant;
+    private readonly Action _forgetGrant;
     private readonly CancellationTokenSource _closed = new();
     private readonly Label _status = new() { Dock = DockStyle.Top, Height = 56, Padding = new Padding(8) };
     private readonly ListView _installations = new()
@@ -251,11 +280,14 @@ internal sealed class ConnectSettingsForm : Form
     private readonly Button _confirm = new() { Text = "Confirm selected", AutoSize = true, Enabled = false };
 
     public ConnectSettingsForm(ClientConfig config, ConnectProductIdentity identity,
-        Func<CancellationToken, Task<ConnectProductIdentity>> currentIdentity)
+        Func<CancellationToken, Task<ConnectProductIdentity>> currentIdentity,
+        Func<CancellationToken, Task<ConnectAccessGrant>> acquireGrant, Action forgetGrant)
     {
         _config = config;
         _identity = identity;
         _currentIdentity = currentIdentity;
+        _acquireGrant = acquireGrant;
+        _forgetGrant = forgetGrant;
         Text = "kombify Connect";
         Size = new Size(720, 420);
         StartPosition = FormStartPosition.CenterParent;
@@ -271,7 +303,7 @@ internal sealed class ConnectSettingsForm : Form
 
         _register.Click += async (_, _) => await RunAsync(async token =>
         {
-            await ConnectEnrollment.EnrollAsync(_config, _identity, _currentIdentity, token);
+            await ConnectEnrollment.EnrollAsync(_config, _identity, _currentIdentity, _acquireGrant, token);
             await LoadAsync(token);
         });
         _refresh.Click += async (_, _) => await RunAsync(LoadAsync);
@@ -286,12 +318,10 @@ internal sealed class ConnectSettingsForm : Form
     private void Describe()
     {
         var id = ConnectEnrollment.RegisteredInstallationId(_identity.Subject);
-        _status.Text = !ConnectEnrollment.Configured(_config)
-            ? "kombify Connect is not configured for this client."
-            : id is null
+        _status.Text = id is null
                 ? "This PC is not registered with kombify Connect yet."
                 : $"This PC is registered ({id}). Refresh to see its status and your other installations.";
-        _register.Enabled = ConnectEnrollment.Configured(_config);
+        _register.Enabled = true;
         _refresh.Enabled = id is not null;
     }
 
@@ -306,8 +336,7 @@ internal sealed class ConnectSettingsForm : Form
     {
         using var http = ConnectEnrollment.NewHttpClient();
         var installations = await ConnectEnrollment.WithVerifiedSessionAsync(_identity, _currentIdentity,
-            ct => ConnectEnrollment.SignInForAccountAsync(_config, http, _identity.Subject, ct),
-            session => ConnectEnrollment.SaveRefreshForAccount(_identity.Subject, session),
+            _acquireGrant,
             async (session, ct) =>
             {
                 using var key = ConnectEnrollment.OpenKey();
@@ -341,8 +370,7 @@ internal sealed class ConnectSettingsForm : Form
 
         using var http = ConnectEnrollment.NewHttpClient();
         await ConnectEnrollment.WithVerifiedSessionAsync(_identity, _currentIdentity,
-            ct => ConnectEnrollment.SignInForAccountAsync(_config, http, _identity.Subject, ct),
-            session => ConnectEnrollment.SaveRefreshForAccount(_identity.Subject, session),
+            _acquireGrant,
             async (session, ct) =>
             {
                 using var key = ConnectEnrollment.OpenKey();
@@ -365,6 +393,8 @@ internal sealed class ConnectSettingsForm : Form
         catch (OperationCanceledException) when (_closed.IsCancellationRequested) { }
         catch (Exception ex)
         {
+            if (ex is ConnectDenialException denial && (denial.Status == System.Net.HttpStatusCode.Unauthorized
+                || denial.ReasonCode == "connect_authentication_required")) _forgetGrant();
             if (!IsDisposed) ConnectEnrollment.ShowFailure(ex);
         }
         finally

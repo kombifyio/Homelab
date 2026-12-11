@@ -1271,6 +1271,13 @@ func TestIntegrationForwardBatch223TakesNoExistingTableUnderLoad(t *testing.T) {
 // every name; a routine with a quoted-string body keeps its header text only
 // up to its own semicolon (platform-liod5u).
 func TestForwardLockTargetsSkipRoutineBodies(t *testing.T) {
+	registryHistory, err := migrationsFS.ReadFile("migrations/229_tenant_move_registry_history.sql")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if names, _ := forwardLockTargets([][]byte{registryHistory}); len(names) != 0 {
+		t.Fatalf("registry-history routine replacement must not prelock hot tables: %v", names)
+	}
 	// platform-liod5u: names inside routine bodies are never prelocked. With the
 	// statement-aware prelock (kombify-StackKits-uk0u) a DO block names nothing
 	// either: it takes its own locks when it runs, under the 800 ms lock timeout.

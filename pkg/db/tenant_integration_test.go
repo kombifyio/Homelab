@@ -752,6 +752,12 @@ func TestIntegrationDefaultTenantMove(t *testing.T) {
 	pinExec(t, ctx, admin, `ALTER TABLE workers ENABLE TRIGGER set_workers_updated_at`)
 	inDefault(`INSERT INTO servers (id, tenant_id, owner_subject_id, name, stack_id, worker_id) VALUES ('v-a1', 'default', $1, 'a1', 's-a1', 'w-a1')`, alice)
 	inDefault(`INSERT INTO servers (id, tenant_id, owner_subject_id, name, stack_id, worker_id) VALUES ('v-b1', 'default', $1, 'b1', 's-b1', 'w-b1')`, bob)
+	// Unpublished registry entries are heartbeat history, not a delivery queue.
+	inDefault(`INSERT INTO server_registry_outbox
+		(tenant_id, server_id, aggregate_revision, generation, authority, source, event_type, payload_json, occurred_at)
+		VALUES ('default', 'v-a1', 1, 1, 'guard', 'guard', 'heartbeat', '{"revision":1}', now()),
+		       ('default', 'v-a1', 2, 1, 'guard', 'guard', 'heartbeat', '{"revision":2}', now()),
+		       ('default', 'v-b1', 1, 1, 'guard', 'guard', 'heartbeat', '{"revision":1}', now())`)
 	inDefault(`INSERT INTO nodes (id, tenant_id, name, stack_id, worker_id) VALUES ('n-a1', 'default', 'a1', 's-a1', 'w-a1')`)
 	inDefault(`INSERT INTO jobs (id, tenant_id, type, stack_id, state) VALUES ('j-a1', 'default', 'deploy', 's-a1', 'completed'),
 		('j-b1', 'default', 'deploy', 's-b1', 'completed')`)
@@ -989,14 +995,14 @@ func TestIntegrationDefaultTenantMove(t *testing.T) {
 		t.Fatalf("plan: %v", err)
 	}
 	wantRows := map[string]float64{"stacks": 3, "homelabs": 1, "workers": 2, "servers": 1, "nodes": 1, "jobs": 1,
-		"wallet_items": 2, "guard_reach_states": 1, "stack_backup_schedules": 1}
+		"wallet_items": 2, "guard_reach_states": 1, "stack_backup_schedules": 1, "server_registry_outbox": 2}
 	rows := plan["rows"].(map[string]any)
 	for table, want := range wantRows {
 		if rows[table] != want {
 			t.Fatalf("plan rows[%s] = %v, want %v (plan %v)", table, rows[table], want, plan)
 		}
 	}
-	if len(rows) != len(wantRows) || plan["rows_total"] != float64(13) || plan["blocked_total"] != float64(0) || plan["state"] != "planned" {
+	if len(rows) != len(wantRows) || plan["rows_total"] != float64(15) || plan["blocked_total"] != float64(0) || plan["state"] != "planned" {
 		t.Fatalf("plan = %v", plan)
 	}
 	deleted := plan["moved_deleted"].(map[string]any)
@@ -1067,19 +1073,26 @@ func TestIntegrationDefaultTenantMove(t *testing.T) {
 	if err != nil {
 		t.Fatalf("apply: %v", err)
 	}
-	if applied["state"] != "moved" || applied["rows_total"] != float64(13) || applied["plan_digest"] != digest ||
+	if applied["state"] != "moved" || applied["rows_total"] != float64(15) || applied["plan_digest"] != digest ||
 		applied["moved_deleted_total"] != float64(2) {
 		t.Fatalf("apply = %v", applied)
 	}
 	t.Logf("apply: %v", applied)
 	for table, want := range map[string]int{"stacks": 3, "homelabs": 1, "workers": 2, "servers": 1, "nodes": 1, "jobs": 1,
-		"wallet_items": 2, "guard_reach_states": 1, "stack_backup_schedules": 1} {
+		"wallet_items": 2, "guard_reach_states": 1, "stack_backup_schedules": 1, "server_registry_outbox": 2} {
 		if n := count(aliceHome, `SELECT count(*) FROM `+table+` WHERE tenant_id = $1`, aliceHome); n != want {
 			t.Fatalf("%s under %s = %d, want %d", table, aliceHome, n, want)
 		}
 	}
 	if n := count("default", `SELECT (SELECT count(*) FROM stacks WHERE owner_subject_id = $1) + (SELECT count(*) FROM workers WHERE owner_subject_id = $1)`, alice); n != 0 {
 		t.Fatalf("%d of Alice's rows are left in default", n)
+	}
+	if n := count(aliceHome, `SELECT count(*) FROM server_registry_outbox
+		WHERE server_id = 'v-a1' AND published_at IS NULL AND payload_json ->> 'revision' = aggregate_revision::text`); n != 2 {
+		t.Fatalf("moved registry history lost its revision/payload or was marked delivered: %d", n)
+	}
+	if n := count("default", `SELECT count(*) FROM server_registry_outbox WHERE server_id = 'v-b1' AND published_at IS NULL`); n != 1 {
+		t.Fatal("Bob's registry history changed")
 	}
 	if after := bobDigest(); after != bobBefore {
 		t.Fatal("Bob's rows changed")

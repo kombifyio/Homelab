@@ -134,12 +134,7 @@ internal sealed record ClientConfig
     public bool AutoUpdate { get; init; } = true;
 #if CLOUD_DESKTOP
     // kombify Connect installation enrollment (CONNECT-CONTRACT-STANDARD section 5).
-    // ConnectAuth0ClientId is the public Auth0 native application
-    // "kombify Homelab Windows" (PKCE, loopback /oauth/callback on 63690-63694).
     public string ConnectOrigin { get; init; } = "https://connect.kombify.io/";
-    public string ConnectAuth0Issuer { get; init; } = "https://login.kombify.io/";
-    public string ConnectAuth0ClientId { get; init; } = "D8srdyeDyzxIpuqRYo4lwmEDaUKFE3X8";
-    public string ConnectAuth0Audience { get; init; } = "https://api.kombify.io";
 #endif
 
     public static ClientConfig Load(string[] args)
@@ -458,7 +453,7 @@ internal sealed partial class ClientWindow : Form
         {
             var identity = await CurrentConnectIdentityAsync(CancellationToken.None);
             if (IsDisposed) return;
-            using var settings = new ConnectSettingsForm(_config, identity, CurrentConnectIdentityAsync);
+            using var settings = new ConnectSettingsForm(_config, identity, CurrentConnectIdentityAsync, ConnectDeviceGrantAsync, () => _connectGrant = null);
             settings.ShowDialog(this);
         }
         catch (Exception)

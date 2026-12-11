@@ -1,8 +1,19 @@
 {
   "schemaVersion": "stackkits.release-notes/v1",
-  "version": "v0.64.5",
+  "version": "v0.64.6",
   "changelogUrl": "https://stackkit.cc/changelog",
   "releases": [
+    {
+      "version": "v0.64.6",
+      "date": "2026-12-11",
+      "entries": [
+        {
+          "kind": "fixed",
+          "scope": "security",
+          "text": "align every release Syft install with the patched version"
+        }
+      ]
+    },
     {
       "version": "v0.64.5",
       "date": "2026-12-10",
@@ -781,13 +792,8 @@
           "text": "opt test-window-homelab.yml into ancestor main heads and repin test-window.yml to .github"
         }
       ]
-    },
-    {
-      "version": "v0.62.6",
-      "date": "2026-12-01",
-      "entries": []
     }
   ],
   "edition": "public",
-  "releaseIndexSha256": "2af4adf0b125ded14118161699fc6c421774caade31234ac98a3c895aa2f8da1"
+  "releaseIndexSha256": "2b91c0ef3fbaecd7dd89f16f1132a9687346299032541788545a7b0e9b12a829"
 }

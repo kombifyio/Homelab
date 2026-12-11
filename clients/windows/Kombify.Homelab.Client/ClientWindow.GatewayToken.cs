@@ -72,6 +72,7 @@ internal sealed partial class ClientWindow
     {
         _productSessionEpoch++;
         _gatewayToken = null;
+        _connectGrant = null;
         _gatewayTokenMint = null;
         _gatewayTokenRefused = false;
         _gatewayTokenRetryAt = DateTimeOffset.MinValue;
@@ -174,6 +175,28 @@ internal sealed partial class ClientWindow
         {
             if (ReferenceEquals(_gatewayTokenMint, mint)) _gatewayTokenMint = null;
         }
+    }
+
+    private ConnectAccessGrant? _connectGrant;
+
+    private async Task<ConnectAccessGrant> ConnectDeviceGrantAsync(CancellationToken token)
+    {
+        var identity = await CurrentConnectIdentityAsync(token);
+        var epoch = _productSessionEpoch;
+        var state = await Task.Run(DeviceSignIn.Read, token);
+        if (state.Kind != DeviceSignInKind.SignedIn || state.DeviceId.Length == 0
+            || state.Subject != DeviceSignIn.SubjectHash(DeviceSignIn.KombifyIssuer, identity.Subject))
+            throw new ConnectAccountException();
+        if (_connectGrant is { } held && held.Subject == identity.Subject && held.DeviceId == state.DeviceId
+            && held.ExpiresAt > DateTimeOffset.UtcNow.AddMinutes(1)) return held;
+        using var key = await Task.Run(DeviceKey.Open, token);
+        if (key is null) throw new ConnectAccountException();
+        var grant = await ConnectEnrollment.ExchangeDeviceGrantAsync(_cloudProductHttpClient, state.DeviceId,
+            key, identity.Subject, token);
+        if (epoch != _productSessionEpoch) throw new ConnectAccountException();
+        await ConnectEnrollment.RequireCurrentAccountAsync(identity, CurrentConnectIdentityAsync, token);
+        _ = ConnectEnrollment.RetireLegacyRefreshAsync(_cloudProductHttpClient, identity.Subject, CancellationToken.None);
+        return _connectGrant = grant;
     }
 
     private async Task<GatewayTokenGrant?> MintGatewayTokenAsync(long epoch, bool fromFresh)

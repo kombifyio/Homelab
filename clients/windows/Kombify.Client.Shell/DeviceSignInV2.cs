@@ -195,12 +195,22 @@ public static class DeviceSignInExchange
     /// <c>device_rate_limited</c>) is thrown at once with its <c>Retry-After</c> instead of being waited out, so a
     /// caller that can do without the answer for now (Homelab's Gateway API token) spends no further proof on it.
     /// </summary>
-    public static async Task<DeviceSignInTransfer> ProveAsync(HttpClient http, Uri serverRoute, string deviceId,
+    public static Task<DeviceSignInTransfer> ProveAsync(HttpClient http, Uri serverRoute, string deviceId,
         DeviceKey key, string? cookieHeader, HttpStatusCode success, CancellationToken cancellationToken,
-        bool stopOnBudget = false)
+        bool stopOnBudget = false) =>
+        ProveCoreAsync(http, serverRoute, GatewaySignInUrl(deviceId), key,
+            JsonSerializer.Serialize(new { device_id = deviceId }), cookieHeader, success, cancellationToken, stopOnBudget);
+
+    /// <summary>A public native client proves the same device key directly to the Gateway for its own assertion.</summary>
+    public static Task<DeviceSignInTransfer> PublicAssertionAsync(HttpClient http, string deviceId, string client,
+        DeviceKey key, CancellationToken cancellationToken) =>
+        ProveCoreAsync(http, GatewaySignInUrl(deviceId), GatewaySignInUrl(deviceId), key,
+            JsonSerializer.Serialize(new { client }), null, HttpStatusCode.OK, cancellationToken, stopOnBudget: true);
+
+    private static async Task<DeviceSignInTransfer> ProveCoreAsync(HttpClient http, Uri serverRoute, Uri gateway,
+        DeviceKey key, string body, string? cookieHeader, HttpStatusCode success, CancellationToken cancellationToken,
+        bool stopOnBudget)
     {
-        var gateway = GatewaySignInUrl(deviceId);
-        var body = JsonSerializer.Serialize(new { device_id = deviceId });
         string? nonce = null;
         var skew = TimeSpan.Zero;
         var backoff = BackoffStart;
