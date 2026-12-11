@@ -19,7 +19,7 @@ func RedactConfigForStorage(in map[string]any) map[string]any {
 }
 
 func redactConfigAny(value any) any {
-	switch typed := value.(type) {
+	switch typed := storageContainer(value).(type) {
 	case map[string]any:
 		out := make(map[string]any, len(typed))
 		for key, item := range typed {
@@ -27,15 +27,6 @@ func redactConfigAny(value any) any {
 				continue
 			}
 			out[key] = redactConfigAny(item)
-		}
-		return out
-	case map[string]string:
-		out := make(map[string]any, len(typed))
-		for key, item := range typed {
-			if IsSensitiveConfigKey(key) {
-				continue
-			}
-			out[key] = item
 		}
 		return out
 	case []any:
@@ -49,36 +40,67 @@ func redactConfigAny(value any) any {
 	}
 }
 
+// storageContainer gives typed metadata and object lists the same traversal
+// as their JSON-decoded forms, before they are serialized into storage.
+func storageContainer(value any) any {
+	switch typed := value.(type) {
+	case map[string]string:
+		out := make(map[string]any, len(typed))
+		for key, item := range typed {
+			out[key] = item
+		}
+		return out
+	case []map[string]any:
+		out := make([]any, len(typed))
+		for i, item := range typed {
+			out[i] = item
+		}
+		return out
+	case []map[string]string:
+		out := make([]any, len(typed))
+		for i, item := range typed {
+			out[i] = item
+		}
+		return out
+	default:
+		return value
+	}
+}
+
 // IsSensitiveConfigKey reports a configuration key that names secret
-// material: an explicit high-risk name or a password, secret, passphrase,
-// token or private substring.
+// material, including provider-prefixed credential names.
 func IsSensitiveConfigKey(key string) bool {
-	k := strings.ToLower(strings.TrimSpace(key))
-	if k == "" {
-		return false
-	}
-	switch k {
-	case "password", "passwordconfirm", "passphrase",
-		"token", "registrationtoken", "accesstoken", "refreshtoken",
-		"secret", "clientsecret", "apisecret",
-		"apikey", "api_key", "accesskey", "access_key",
-		"privatekey", "private_key":
-		return true
-	}
+	k := normalizedStorageKey(key)
 	for _, marker := range []string{"password", "secret", "passphrase", "token", "private"} {
 		if strings.Contains(k, marker) {
+			return true
+		}
+	}
+	for _, marker := range []string{"apikey", "accesskey", "authorization", "credential"} {
+		if strings.Contains(k, marker) {
+			// These names also carry non-secret configuration used by later
+			// rollouts. Keep references and metadata, not credential values.
+			for _, suffix := range []string{"ref", "reference", "id", "endpoint", "url", "mode", "generation"} {
+				if strings.HasSuffix(k, suffix) {
+					return false
+				}
+			}
 			return true
 		}
 	}
 	return false
 }
 
+func normalizedStorageKey(key string) string {
+	return strings.NewReplacer("_", "", "-", "", ".", "", " ", "").Replace(strings.ToLower(strings.TrimSpace(key)))
+}
+
 // RawContainsSensitiveMarker reports raw configuration text that mentions a
 // secret-bearing name; such text is not stored when it cannot be parsed and
 // redacted key by key.
 func RawContainsSensitiveMarker(raw string) bool {
-	lower := strings.ToLower(raw)
-	for _, marker := range []string{"password", "passphrase", "secret", "token", "private_key", "apikey", "api_key"} {
+	lower := normalizedStorageKey(raw)
+	for _, marker := range []string{"password", "passphrase", "secret", "token", "privatekey", "apikey", "accesskey", "authorization", "credential"} {
 		if strings.Contains(lower, marker) {
 			return true
 		}
@@ -101,7 +123,7 @@ func StripPlaintextSecretValues(in map[string]any) (map[string]any, []string) {
 }
 
 func stripSecretAny(value any, path string, dropped *[]string) any {
-	switch typed := value.(type) {
+	switch typed := storageContainer(value).(type) {
 	case map[string]any:
 		out := make(map[string]any, len(typed))
 		for key, item := range typed {
@@ -131,6 +153,7 @@ func stripSecretAny(value any, path string, dropped *[]string) any {
 var secretMetadataSuffixes = []string{
 	"expiresat", "expiry", "present", "ref", "reference", "hash", "sha256", "digest",
 	"id", "label", "at", "count", "required", "mode", "method", "kind", "type", "status", "source",
+	"endpoint", "url", "generation",
 }
 
 func plaintextSecretEntry(key string, value any) bool {
@@ -138,9 +161,9 @@ func plaintextSecretEntry(key string, value any) bool {
 	if !ok || strings.TrimSpace(text) == "" || strings.HasPrefix(text, encryptedValuePrefix) {
 		return false
 	}
-	normalized := strings.NewReplacer("_", "", "-", "", ".", "", " ", "").Replace(strings.ToLower(strings.TrimSpace(key)))
+	normalized := normalizedStorageKey(key)
 	sensitive := false
-	for _, marker := range []string{"token", "password", "secret", "passphrase", "privatekey"} {
+	for _, marker := range []string{"token", "password", "secret", "passphrase", "privatekey", "apikey", "accesskey", "authorization", "credential"} {
 		if strings.Contains(normalized, marker) {
 			sensitive = true
 			break

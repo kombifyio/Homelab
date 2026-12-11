@@ -91,6 +91,9 @@ source but has no Companion switch in its settings yet.
   public profile as `connection-profile.json`. It never navigates directly to
   an unverified raw server URL.
 
+Connected Connect registration, listing and confirmation obtain a short-lived access grant for the Windows native registration through `DeviceSignInExchange.PublicAssertionAsync`. The device's CNG key proves itself to the Gateway; the native client exchanges that assertion at Auth0, closes the resulting refresh family and caches only the access token in process memory. This Connect grant is never handed to the product WebView. No separate browser sign-in or Connect refresh token is stored. Prior Connect refresh credentials are retired after the first device grant; account and tenant checks still surround every operation.
+
+
 The packaging and installer tools require PowerShell 7.5 or newer. This is a
 tooling requirement only; the installed client does not depend on PowerShell.
 

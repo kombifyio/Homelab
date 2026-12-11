@@ -80,7 +80,7 @@ Report("Cloud update restores the operator cache and retains its recovery cursor
 Report("Cloud recovery reacquires a missing cache through the edition helper", AssertCloudRecoveryReacquiresMissingCache);
 Report("legacy rollback resumes with verifier evidence", AssertLegacyRollbackResumesWithVerifierEvidence);
 await ReportAsync("Connect rejects an account mismatch before custody or request effects", AssertConnectAccountMismatchDenied);
-await ReportAsync("only a refused grant ends the Connect session; 429, 5xx, network faults and timeouts keep the stored token", AssertConnectRefreshFailureRule);
+await ReportAsync("native OAuth refresh distinguishes a refused grant from a temporary fault", AssertConnectRefreshFailureRule);
 #endif
 if (DesktopEdition.IsLocal)
 {
@@ -653,14 +653,12 @@ static void AssertPendingRollbackResumesBeforeStartup()
 static async Task AssertConnectAccountMismatchDenied()
 {
     var account = new ConnectProductIdentity("account-A", "tenant-A");
-    var credentialWrites = 0;
     var connectRequests = 0;
     try
     {
         await ConnectEnrollment.WithVerifiedSessionAsync(account,
             _ => Task.FromResult(account),
-            _ => Task.FromResult(new Auth0NativeSession("token-B", "refresh-B", "account-B")),
-            _ => credentialWrites++,
+            _ => Task.FromResult(new ConnectAccessGrant("token-B", "account-B", "device-B", DateTimeOffset.UtcNow.AddMinutes(15))),
             (_, _) =>
             {
                 connectRequests++;
@@ -669,7 +667,7 @@ static async Task AssertConnectAccountMismatchDenied()
     }
     catch (ConnectAccountException)
     {
-        if (credentialWrites == 0 && connectRequests == 0) return;
+        if (connectRequests == 0) return;
         throw new InvalidOperationException("Mismatched Connect login changed account custody or called Connect.");
     }
     throw new InvalidOperationException("Mismatched Connect login was accepted.");
@@ -841,8 +839,7 @@ static async Task AssertConnectRefreshFailureRule()
         catch (Auth0GrantRefusedException) { Expect(refused.RefreshTokens.Count == 1 && waits.Count == 0, error + " was retried"); }
     }
 
-    // Fix 2: a rotated token for the expected account is persisted before post-sign-in account checks run.
-    var switchedWrites = 0;
+    // A grant for the expected account cannot outlive an account switch.
     var switchedConnectRequests = 0;
     var expectedIdentity = new ConnectProductIdentity("account-A", "tenant-A");
     var identityReads = 0;
@@ -850,130 +847,17 @@ static async Task AssertConnectRefreshFailureRule()
     {
         await ConnectEnrollment.WithVerifiedSessionAsync(expectedIdentity,
             _ => Task.FromResult(identityReads++ == 0 ? expectedIdentity : new ConnectProductIdentity("account-B", "tenant-B")),
-            _ => Task.FromResult(new Auth0NativeSession("token-A2", "refresh-A2", "account-A")),
-            _ => switchedWrites++,
+            _ => Task.FromResult(new ConnectAccessGrant("token-A2", "account-A", "device-A", DateTimeOffset.UtcNow.AddMinutes(15))),
             (_, _) => { switchedConnectRequests++; return Task.FromResult(true); },
             CancellationToken.None);
         Expect(false, "an account switch after refresh reached Connect");
     }
     catch (ConnectAccountException)
     {
-        Expect(switchedWrites == 1 && switchedConnectRequests == 0, "the rotated token was not saved before the post-sign-in account check");
+        Expect(switchedConnectRequests == 0, "an account switch after the device grant reached Connect");
     }
 
-    // The enrolment keeps the Credential Manager entry on a temporary failure and does not fall into the browser;
-    // once a timed-out send may have retired the token, later calls in this run send nothing more and report not ready.
-    var previous = Environment.GetEnvironmentVariable("HOMELAB_CLIENT_STATE_DIR");
-    var paths = new ClientStatePaths("techstack", "cloud", "beta");
-    var state = Path.Combine(paths.DefaultDirectory, $"contract-refresh-rule-{Guid.NewGuid():N}");
-    if (paths.ResolveDirectory(state) != state) throw new InvalidOperationException("Unsafe isolated refresh-rule root.");
-    const string subject = "auth0|connect-refresh";
-    try
-    {
-        Environment.SetEnvironmentVariable("HOMELAB_CLIENT_STATE_DIR", state);
-        var target = ConnectEnrollment.RefreshTarget(subject);
-        WindowsCredentialStore.Write(target, subject, "refresh-old");
-        using var http = new HttpClient(Script(new ScriptedAuth0.Answer(System.Net.HttpStatusCode.ServiceUnavailable, "{}")));
-        try
-        {
-            using var limit = new CancellationTokenSource(TimeSpan.FromSeconds(30));
-            await ConnectEnrollment.SignInForAccountAsync(new ClientConfig(), http, subject, limit.Token);
-            Expect(false, "the enrolment signed in while Auth0 was down");
-        }
-        catch (Auth0RefreshUnavailableException) { }
-        Expect(WindowsCredentialStore.Read(target) == "refresh-old", "the stored refresh token did not survive a 5xx");
-        using var unregistered = new HttpClient(Script(Err(401, "{\"error\":\"invalid_client\"}")));
-        try
-        {
-            using var limit = new CancellationTokenSource(TimeSpan.FromSeconds(30));
-            await ConnectEnrollment.SignInForAccountAsync(new ClientConfig(), unregistered, subject, limit.Token);
-            Expect(false, "the enrolment signed in while the client was not registered");
-        }
-        catch (Auth0ClientNotReadyException) { }
-        Expect(WindowsCredentialStore.Read(target) == "refresh-old", "the stored refresh token did not survive invalid_client");
 
-        // An account-switching SignInForAccountAsync call still persists the rotated token before WithVerifiedSessionAsync checks.
-        using var rotatedHttp = new HttpClient(Script(Ok("refresh-rotated-early")));
-        var earlySwitchedConnect = 0;
-        var earlyIdentityReads = 0;
-        var enrolledIdentity = new ConnectProductIdentity(subject, "tenant-A");
-        try
-        {
-            using var limit = new CancellationTokenSource(TimeSpan.FromSeconds(30));
-            await ConnectEnrollment.WithVerifiedSessionAsync(enrolledIdentity,
-                _ => Task.FromResult(earlyIdentityReads++ == 0 ? enrolledIdentity : new ConnectProductIdentity("other-subject", "tenant-B")),
-                ct => ConnectEnrollment.SignInForAccountAsync(new ClientConfig(), rotatedHttp, subject, ct),
-                session => ConnectEnrollment.SaveRefreshForAccount(subject, session),
-                (_, _) => { earlySwitchedConnect++; return Task.FromResult(true); },
-                limit.Token);
-            Expect(false, "the enrolment continued after the account changed");
-        }
-        catch (ConnectAccountException)
-        {
-            Expect(earlySwitchedConnect == 0 && WindowsCredentialStore.Read(target) == "refresh-rotated-early",
-                "SignInForAccountAsync did not save the rotated token before the account check failed");
-        }
-
-        // A timed-out send marks the token as possibly retired for this run: only 2 attempts, then 0 on repeat in this run.
-        var timedOutScript = Script(new TaskCanceledException("timeout"), new TaskCanceledException("timeout"), Ok("refresh-after-timeout"));
-        using var timedOutHttp = new HttpClient(timedOutScript);
-        try
-        {
-            using var limit = new CancellationTokenSource(TimeSpan.FromSeconds(30));
-            await ConnectEnrollment.SignInForAccountAsync(new ClientConfig(), timedOutHttp, subject, limit.Token);
-            Expect(false, "the enrolment signed in after double timeout");
-        }
-        catch (Auth0RefreshUnavailableException ex) when (ex.PossiblyRetired) { }
-        Expect(timedOutScript.RefreshTokens.Count == 2 && WindowsCredentialStore.Read(target) == "refresh-rotated-early",
-            "timed-out enrolment sent more than 2 requests or dropped the credential");
-
-        var secondRunScript = Script(Ok("should-never-send"));
-        using var secondRunHttp = new HttpClient(secondRunScript);
-        try
-        {
-            using var limit = new CancellationTokenSource(TimeSpan.FromSeconds(30));
-            await ConnectEnrollment.SignInForAccountAsync(new ClientConfig(), secondRunHttp, subject, limit.Token);
-            Expect(false, "a repeated enrolment call in the same run sent a possibly-retired token");
-        }
-        catch (Auth0RefreshUnavailableException ex) when (ex.PossiblyRetired) { }
-        Expect(secondRunScript.RefreshTokens.Count == 0, "a repeated enrolment call in the same run contacted Auth0");
-
-        // A send the caller cancelled in flight marks the token too: the exception stays a cancellation, and the next
-        // call in this run sends nothing.
-        const string cancelledSubject = "auth0|connect-cancelled";
-        var cancelledTarget = ConnectEnrollment.RefreshTarget(cancelledSubject);
-        WindowsCredentialStore.Write(cancelledTarget, cancelledSubject, "refresh-cancelled");
-        var cancelledAnswer = new ScriptedAuth0.InFlight();
-        var cancelledInFlight = Script(cancelledAnswer);
-        using var cancelledHttp = new HttpClient(cancelledInFlight);
-        using var cancelSource = new CancellationTokenSource();
-        var cancelledCall = ConnectEnrollment.SignInForAccountAsync(new ClientConfig(), cancelledHttp, cancelledSubject, cancelSource.Token);
-        await cancelledAnswer.Sent.Task;
-        cancelSource.Cancel();
-        try
-        {
-            await cancelledCall;
-            Expect(false, "a cancelled enrolment completed");
-        }
-        catch (OperationCanceledException) { }
-        var afterCancelScript = Script(Ok("should-never-send"));
-        using var afterCancelHttp = new HttpClient(afterCancelScript);
-        try
-        {
-            using var limit = new CancellationTokenSource(TimeSpan.FromSeconds(30));
-            await ConnectEnrollment.SignInForAccountAsync(new ClientConfig(), afterCancelHttp, cancelledSubject, limit.Token);
-            Expect(false, "a cancelled send did not stop the next send in this run");
-        }
-        catch (Auth0RefreshUnavailableException ex) when (ex.PossiblyRetired) { }
-        Expect(afterCancelScript.RefreshTokens.Count == 0, "a cancelled send left the token replayable in this run");
-    }
-    finally
-    {
-        // Cleanup never replaces the result above: a logon without a credential vault answers 1312 on delete.
-        TryDeleteCredential(ConnectEnrollment.RefreshTarget(subject));
-        TryDeleteCredential(ConnectEnrollment.RefreshTarget("auth0|connect-cancelled"));
-        Environment.SetEnvironmentVariable("HOMELAB_CLIENT_STATE_DIR", previous);
-    }
 }
 #endif
 
@@ -1061,7 +945,7 @@ static void AssertInstallerAuthority()
             : new[] {
                 """{"cloudUiUrl":"http://127.0.0.1:5260/"}""",
                 """{"cloudUiUrl":"https://homelab.kombify.io.evil.example/"}""",
-                """{"connectAuth0Issuer":"https://other.example/"}""",
+                """{"connectOrigin":"https://other.example/"}""",
                 """{"cloudDevicePollEndpoint":"https://other.example/poll"}""",
                 """{"cloudDevicePollEndpoint":"https://app.kombify.io/other"}"""
             };

@@ -264,6 +264,10 @@
     {
       "version": "228_never_enrolled_runtime_tenant_scope.sql",
       "sha256": "c9c2a5a45a56ebb764e5298d501dfb966d350af2ac2c05c619a58fa9d07f0664"
+    },
+    {
+      "version": "229_tenant_move_registry_history.sql",
+      "sha256": "fed0b5566e34c7179e02e38306c77001fce0cae421229e5022371ef160d50178"
     }
   ],
   "database_target": "core",

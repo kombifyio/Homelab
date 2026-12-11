@@ -31,8 +31,6 @@ internal static class ClientAuthority
         RequireEndpoint(config.CloudDeviceCodeEndpoint, "https://app.kombify.io/api/v1/tools/auth/device-code");
         RequireEndpoint(config.CloudDevicePollEndpoint, "https://app.kombify.io/api/v1/tools/auth/device-code/poll");
         RequireOrigin(config.ConnectOrigin, "https://connect.kombify.io/");
-        RequireOrigin(config.ConnectAuth0Issuer, "https://login.kombify.io/");
-        RequireOrigin(config.ConnectAuth0Audience, "https://api.kombify.io/");
 #else
         if (config.Mode != "local") return;
         if (!Uri.TryCreate(config.LocalUiUrl, UriKind.Absolute, out var local)
