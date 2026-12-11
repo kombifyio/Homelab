@@ -100,9 +100,9 @@ type ImportReport struct {
 }
 
 // Import copies the durable data-directory items into the runtime database.
-// It never overwrites a database row: a pin or spec file the database already
-// holds wins, and a disagreeing pin is reported as a conflict. It is safe to
-// run on every boot while a disk is still mounted.
+// Existing pins and file bytes win; unchanged plaintext archive files are
+// upgraded to sealed storage. A disagreeing pin is reported as a conflict.
+// It is safe to run on every boot while a disk is still mounted.
 func Import(ctx context.Context, pool *sql.DB, dataDir string, log *slog.Logger) (ImportReport, error) {
 	report := ImportReport{DataDir: dataDir}
 	if pool == nil {
@@ -591,7 +591,9 @@ func importStack(ctx context.Context, pool *sql.DB, tenantID string, stack *disk
 			continue
 		}
 		if _, err := tx.ExecContext(ctx, `INSERT INTO stack_disk_archive (tenant_id, stack_id, relative_path, sha256, byte_size, content)
-			VALUES ($1, $2, $3, $4, $5, $6) ON CONFLICT (tenant_id, stack_id, relative_path, sha256) DO NOTHING`,
+			VALUES ($1, $2, $3, $4, $5, $6) ON CONFLICT (tenant_id, stack_id, relative_path, sha256) DO UPDATE
+			SET content = EXCLUDED.content, byte_size = EXCLUDED.byte_size
+			WHERE substring(stack_disk_archive.content FROM 1 FOR 7) IS DISTINCT FROM `+sealedPrefixSQL,
 			tenantID, stack.id, rel, digest, len(sealed), sealed); err != nil {
 			return err
 		}

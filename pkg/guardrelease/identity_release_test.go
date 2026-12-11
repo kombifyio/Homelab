@@ -102,17 +102,17 @@ func TestSupportedWindowRejectsRaisedFloorAndKeepsRevocation(t *testing.T) {
 		t.Fatalf("age boundary = %s, %v", boundary, err)
 	}
 	m := &Manifest{MinimumAdmittedVersion: "1.0.2"}
-	if err := m.ValidateSupportedWindow(history, now); err == nil {
+	if err := m.ValidateSupportedWindow(history, now, nil); err == nil {
 		t.Fatal("floor excluded an in-window release")
 	}
 	m.MinimumAdmittedVersion = "1.0.0"
-	if err := m.ValidateSupportedWindow(history, now); err != nil {
+	if err := m.ValidateSupportedWindow(history, now, nil); err != nil {
 		t.Fatal(err)
 	}
-	if err := m.ValidateSupportedWindow(nil, now); err == nil {
+	if err := m.ValidateSupportedWindow(nil, now, nil); err == nil {
 		t.Fatal("missing publication history admitted")
 	}
-	if err := m.ValidateSupportedWindow([]PublishedRelease{{Tag: "guard-v1.0.0", PublishedAt: now}}, now); err == nil {
+	if err := m.ValidateSupportedWindow([]PublishedRelease{{Tag: "guard-v1.0.0", PublishedAt: now}}, now, nil); err == nil {
 		t.Fatal("latest-only floor admitted for a one-release channel")
 	}
 	m.RevokedVersions = []string{"1.0.0"}
@@ -127,5 +127,39 @@ func TestSupportedWindowRejectsRaisedFloorAndKeepsRevocation(t *testing.T) {
 	f := Floor{IssuedAt: now, MinimumAdmittedVersion: "1.0.0"}
 	if _, denial := f.Accept(&Manifest{IssuedAt: now.Add(-time.Second)}); denial == nil || denial.Code != CodeManifestSuperseded {
 		t.Fatal("anti-rollback changed")
+	}
+}
+
+func TestSupportedWindowKeepsEstablishedSecurityFloor(t *testing.T) {
+	now := time.Date(2026, 12, 10, 0, 0, 0, 0, time.UTC)
+	history := []PublishedRelease{
+		{Tag: "guard-v0.41.3", PublishedAt: now.Add(-60 * 24 * time.Hour)},
+		{Tag: "guard-v0.56.8", PublishedAt: now.Add(-24 * time.Hour)},
+	}
+	retained := &Manifest{MinimumAdmittedVersion: "0.42.19"}
+	current := &Manifest{MinimumAdmittedVersion: "0.42.19"}
+	if err := current.ValidateSupportedWindow(history, now, retained); err != nil {
+		t.Fatalf("unchanged signed security floor blocked publication: %v", err)
+	}
+	if err := current.ValidateSupportedWindow(history, now, nil); err == nil {
+		t.Fatal("an unproved historical security floor was admitted")
+	}
+	current.MinimumAdmittedVersion = "0.42.18"
+	if err := current.ValidateSupportedWindow(history, now, retained); err == nil {
+		t.Fatal("the established security revocation floor was lowered")
+	}
+
+}
+
+func TestSupportedWindowRejectsRaisedEstablishedFloor(t *testing.T) {
+	now := time.Date(2026, 12, 10, 0, 0, 0, 0, time.UTC)
+	history := []PublishedRelease{
+		{Tag: "guard-v0.41.3", PublishedAt: now.Add(-60 * 24 * time.Hour)},
+		{Tag: "guard-v0.56.8", PublishedAt: now.Add(-24 * time.Hour)},
+	}
+	retained := &Manifest{MinimumAdmittedVersion: "0.42.19"}
+	current := &Manifest{MinimumAdmittedVersion: "0.43.0"}
+	if err := current.ValidateSupportedWindow(history, now, retained); err == nil {
+		t.Fatal("new security floor excluded an in-window release")
 	}
 }

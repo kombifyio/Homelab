@@ -1,6 +1,5 @@
 <script lang="ts">
   import CreationGoals from "../CreationGoals.svelte";
-  import LayoutRecommendationPanel from "../LayoutRecommendationPanel.svelte";
   import WorkloadBootstrapLevels from "../WorkloadBootstrapLevels.svelte";
   import ErrorCallout from "#lib/components/ui/ErrorCallout.svelte";
   import LoadingNote from "#lib/components/ui/LoadingNote.svelte";
@@ -29,7 +28,6 @@
     ServerFitRecovery,
   } from "#lib/api/unifier.js";
   import type { WizardPreviewState } from "#lib/wizard/WizardPreviewController.js";
-  import type { LayoutPreviewState } from "#lib/wizard/LayoutPreviewController.js";
   import type {
     BundleQuestionDefinition,
     GoalConfigKey,
@@ -48,12 +46,6 @@
     useCaseCatalog = new Map(),
     catalogState = "ready",
     onCatalogReload,
-    layoutState = { phase: "idle" },
-    onLayoutRetry,
-    layoutPins = {},
-    onLayoutPin,
-    onLayoutPinUndo,
-    onLayoutPinsClear,
     ondisclose,
     focusGoal,
     goalsStage = "pick",
@@ -85,14 +77,6 @@
      */
     catalogState?: "loading" | "ready" | "error";
     onCatalogReload?: () => void;
-    /** The recommended distribution of the selection (existing deployments only). */
-    layoutState?: LayoutPreviewState;
-    onLayoutRetry?: () => void;
-    /** The owner's server per use case; re-solved and re-verified on change. */
-    layoutPins?: Record<string, string>;
-    onLayoutPin?: (goal: string, serverId: string | null) => void;
-    onLayoutPinUndo?: () => void;
-    onLayoutPinsClear?: () => void;
     ondisclose?: (event: {
       kind: "detail-level" | "drawer" | "group";
       id?: string;
@@ -437,16 +421,6 @@
       {bareMode}
       onchange={changeLevel}
       {ondisclose}
-    />
-  {/if}
-  {#if layoutState.phase !== "idle"}
-    <LayoutRecommendationPanel
-      state={layoutState}
-      onretry={onLayoutRetry}
-      pins={layoutPins}
-      onpin={onLayoutPin}
-      onundopin={onLayoutPinUndo}
-      onclearpins={onLayoutPinsClear}
     />
   {/if}
 </div>

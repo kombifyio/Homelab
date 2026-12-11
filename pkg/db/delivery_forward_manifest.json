@@ -252,6 +252,18 @@
     {
       "version": "225_journey_d_guard_admission.additive.sql",
       "sha256": "5c458aa74170926730d9211a91f091f782d017c01d8f0992ad32115f1e92fef3"
+    },
+    {
+      "version": "226_hosted_breakglass_operator_tenant.sql",
+      "sha256": "99d4272e9b1577c74d76dead2ad84ef890f02c1d88b1bf844596530df5968278"
+    },
+    {
+      "version": "227_agent_terminal_ssh_job_type.sql",
+      "sha256": "d803790de667b1cbd45139218fe0b785ad81df22100459870a5ab19c0c6e1522"
+    },
+    {
+      "version": "228_never_enrolled_runtime_tenant_scope.sql",
+      "sha256": "c9c2a5a45a56ebb764e5298d501dfb966d350af2ac2c05c619a58fa9d07f0664"
     }
   ],
   "database_target": "core",

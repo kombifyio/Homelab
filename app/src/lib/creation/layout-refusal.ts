@@ -1,9 +1,10 @@
 /**
- * A run that names the shown distribution is revalidated before anything
- * changes (`internal/routes/stacks/wizard_layout.go`). When the homelab
- * changed in between, the run is refused and nothing is changed; the flow
- * then shows the replacement it was handed, or asks for the recommendation
- * again, so the person confirms the current distribution and not the old one.
+ * A run that names the recommended distribution is revalidated before
+ * anything changes (`internal/routes/stacks/wizard_layout.go`). When the
+ * homelab changed in between, the run is refused and nothing is changed; the
+ * flow then adopts the replacement it was handed, or asks for the
+ * recommendation again, so the confirmation carries the current distribution
+ * and not the old one.
  * Both flows with a distribution (add a server, add use cases) end here.
  */
 import {
@@ -20,7 +21,7 @@ export interface LayoutRefusal {
     title: string;
     body: string;
   };
-  /** The updated distribution the refusal carried, shown in place of the old one. */
+  /** The updated distribution the refusal carried, adopted in place of the old one. */
   replacement?: LayoutRecommendationView;
   /** Ask for the recommendation again: the refusal carried no replacement. */
   refresh: boolean;
@@ -32,7 +33,7 @@ export interface LayoutRefusal {
   newAttempt: boolean;
 }
 
-/** What a refused run means for the shown distribution; null for any other failure. */
+/** What a refused run means for the distribution; null for any other failure. */
 export function layoutRefusal(
   err: unknown,
   flow: CreationLayoutFlow,

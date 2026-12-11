@@ -808,7 +808,7 @@ var HostSecurityControlIDs = []string{
 	"firewall.default_inbound", "ssh.password_authentication", "ssh.root_login", "ssh.port",
 	"bruteforce.fail2ban", "updates.unattended_upgrades", "updates.pending_security", "updates.reboot_required",
 	"kernel.sysctl", "exposure.listeners", "exposure.published_ports", "tls.certificate_expiry",
-	"ssh.user_ca_trust", "ssh.host_certificate",
+	"ssh.user_ca_trust", "ssh.host_certificate", "ssh.observe_isolation",
 }
 
 // MaxHostSecurityRepairControls bounds the controls one repair may name. It is

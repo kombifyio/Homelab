@@ -17,9 +17,10 @@ const (
 // PublishedRelease is native GitHub publication metadata. Supply complete
 // history; drafts and other product/channel tag lines do not count.
 type PublishedRelease struct {
-	Tag         string    `json:"tag_name"`
-	PublishedAt time.Time `json:"published_at"`
-	Draft       bool      `json:"draft"`
+	Tag               string    `json:"tag_name"`
+	PublishedAt       time.Time `json:"published_at"`
+	Draft             bool      `json:"draft"`
+	HasManifestAssets bool      `json:"has_manifest_assets,omitempty"`
 }
 
 // SupportedWindowBoundary returns the oldest supported X.Y.Z release in a tag
@@ -61,22 +62,32 @@ func SupportedWindowBoundary(history []PublishedRelease, prefix string, now time
 
 // ValidateSupportedWindow is a publish/configuration check, not a client gate:
 // installed Guards never fetch release history or require the latest version.
-func (m *Manifest) ValidateSupportedWindow(history []PublishedRelease, now time.Time) error {
-	return (Floor{MinimumAdmittedVersion: m.MinimumAdmittedVersion}).ValidateSupportedWindow(history, "guard-v", now)
+func (m *Manifest) ValidateSupportedWindow(history []PublishedRelease, now time.Time, retained *Manifest) error {
+	return (Floor{MinimumAdmittedVersion: m.MinimumAdmittedVersion}).ValidateSupportedWindow(history, "guard-v", now, retained)
 }
 
 // ValidateSupportedWindow also checks an accumulated floor at configuration
 // time. Revocations and the anti-rollback issuance clock remain independent.
-func (f Floor) ValidateSupportedWindow(history []PublishedRelease, prefix string, now time.Time) error {
+func (f Floor) ValidateSupportedWindow(history []PublishedRelease, prefix string, now time.Time, retained *Manifest) error {
 	if _, ok := parseVersion(f.MinimumAdmittedVersion); !ok {
 		return fmt.Errorf("invalid minimum admitted version %q", f.MinimumAdmittedVersion)
+	}
+	if retained != nil {
+		if order, valid := CompareVersions(f.MinimumAdmittedVersion, retained.MinimumAdmittedVersion); !valid || order < 0 {
+			return fmt.Errorf("minimum admitted version %s lowers or invalidates the retained security floor", f.MinimumAdmittedVersion)
+		}
 	}
 	boundary, err := SupportedWindowBoundary(history, prefix, now)
 	if err != nil {
 		return err
 	}
 	if order, _ := CompareVersions(f.MinimumAdmittedVersion, boundary); order > 0 {
-		return fmt.Errorf("minimum admitted version %s excludes supported release %s", f.MinimumAdmittedVersion, boundary)
+		if retained == nil {
+			return fmt.Errorf("minimum admitted version %s excludes supported release %s", f.MinimumAdmittedVersion, boundary)
+		}
+		if order, valid := CompareVersions(f.MinimumAdmittedVersion, retained.MinimumAdmittedVersion); !valid || order > 0 {
+			return fmt.Errorf("minimum admitted version %s raises the retained security floor against supported release %s", f.MinimumAdmittedVersion, boundary)
+		}
 	}
 	// Even an initial one-release channel must not establish a latest-only floor.
 	for _, release := range history {

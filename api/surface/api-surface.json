@@ -3,7 +3,7 @@
   "product": "homelab",
   "source": {
     "path": "api/openapi/homelab-v1.yaml",
-    "sha256": "1e745c1b8edec06d6dce28ebd8ec7b8e70399931f59a73c5ff7ab032b218eef7"
+    "sha256": "890418b768b1ea34691f8c536dce2000ff6ff2c7a4549d6ebea96f09e9223ed0"
   },
   "envelope": "data",
   "cli": {
@@ -16296,6 +16296,99 @@
         "requiredCapability": "homelab.inventory.write",
         "annotations": {
           "readOnlyHint": false,
+          "destructiveHint": false,
+          "idempotentHint": true,
+          "openWorldHint": true
+        }
+      }
+    },
+    {
+      "operationId": "probeHomeAssistantService",
+      "method": "POST",
+      "path": "/api/v1/registry/services/home-assistant/probe",
+      "summary": "Validate a Home Assistant endpoint and run its read-only capability probe",
+      "description": "The non-custody half of the guided Home Assistant connect flow: validates the endpoint and probes the instance without storing a credential and without creating or changing a registry row. A URL-only body validates and normalizes the endpoint (`validated: true`) and never contacts the instance. A body that also names the kombify Vault item `token_wallet_item_id` (a kombify Vault item assigned to Homelab, or a built-in kombify Vault API key or OAuth token item whose URL names this instance; resolved inside Homelab, never answered) additionally reads the instance's capabilities; naming an inline `token` and a Vault item together is refused with 400. The credential is used for this call only and is never stored. Probing runs on a local executor, so a hosted install answers 503 `lan_executor_unavailable`. Nothing changes, so the call needs no idempotency key.",
+      "tags": [
+        "Services"
+      ],
+      "arguments": [
+        {
+          "name": "token",
+          "in": "body",
+          "wireName": "token",
+          "description": "One-shot long-lived access token for this probe only; never stored.",
+          "schema": {
+            "description": "One-shot long-lived access token for this probe only; never stored.",
+            "type": "string",
+            "writeOnly": true
+          }
+        },
+        {
+          "name": "token_wallet_item_id",
+          "in": "body",
+          "wireName": "token_wallet_item_id",
+          "description": "kombify Vault item holding the Home Assistant long-lived access token.",
+          "schema": {
+            "description": "kombify Vault item holding the Home Assistant long-lived access token.",
+            "minLength": 1,
+            "type": "string"
+          }
+        },
+        {
+          "name": "url",
+          "in": "body",
+          "wireName": "url",
+          "required": true,
+          "description": "Local Home Assistant endpoint.",
+          "schema": {
+            "description": "Local Home Assistant endpoint.",
+            "type": "string"
+          }
+        }
+      ],
+      "body": {
+        "contentType": "application/json",
+        "required": true,
+        "mode": "properties"
+      },
+      "output": {
+        "contentType": "application/json",
+        "envelope": "data",
+        "schema": {
+          "properties": {
+            "endpoint": {
+              "format": "uri",
+              "type": "string"
+            },
+            "observation": {
+              "additionalProperties": true,
+              "description": "What the read-only capability probe observed on the instance.",
+              "type": "object"
+            },
+            "validated": {
+              "description": "Present on the URL-only admission.",
+              "type": "boolean"
+            }
+          },
+          "required": [
+            "endpoint"
+          ],
+          "type": "object"
+        }
+      },
+      "cli": {
+        "command": [
+          "registry",
+          "services",
+          "probe-home-assistant"
+        ]
+      },
+      "mcp": {
+        "toolName": "probe_home_assistant_service",
+        "title": "Probe an existing Home Assistant",
+        "requiredCapability": "homelab.inventory.write",
+        "annotations": {
+          "readOnlyHint": true,
           "destructiveHint": false,
           "idempotentHint": true,
           "openWorldHint": true
@@ -41001,6 +41094,122 @@
         "command": [
           "workers",
           "inventory"
+        ],
+        "args": [
+          "id"
+        ],
+        "hidden": true
+      },
+      "mcpExcluded": true
+    },
+    {
+      "operationId": "touchWorkerInventory",
+      "method": "POST",
+      "path": "/api/v1/workers/{id}/inventory/unchanged",
+      "summary": "Refresh Guard inventory freshness without resending the inventory",
+      "description": "Guard-authenticated freshness touch for an inventory the host has not changed since the accepted source position: the body carries the same fencing fields as inventory ingestion plus the digest of the material the Guard still observes, so the control plane learns the observation is current without a full payload. 200 with `applied: true` and `unchanged: true` refreshed the freshness and the port observations at the reported position; 200 with `full_refresh_required: true` means the host must send a full inventory next; 202 means the projection is busy or the position was already superseded and the Guard retries later. A digest the runtime cannot reproduce, a stale epoch or sequence and a conflicting material digest are refused with 400 or 409. The runtime-agent token and the path bind the authoritative tenant, owner, stack, lease, server and agent identities; payload identity fields cannot expand that authority.",
+      "tags": [
+        "Workers",
+        "RIL"
+      ],
+      "mutating": true,
+      "arguments": [
+        {
+          "name": "id",
+          "in": "path",
+          "wireName": "id",
+          "required": true,
+          "description": "Resource ID",
+          "schema": {
+            "type": "string"
+          }
+        },
+        {
+          "name": "inventory_material_digest",
+          "in": "body",
+          "wireName": "inventory_material_digest",
+          "required": true,
+          "description": "Lower-case digest of the inventory material the Guard still observes.",
+          "schema": {
+            "description": "Lower-case digest of the inventory material the Guard still observes.",
+            "type": "string"
+          }
+        },
+        {
+          "name": "observed_at",
+          "in": "body",
+          "wireName": "observed_at",
+          "required": true,
+          "description": "UTC time at which the Guard observed this snapshot; observations over five minutes in the future are rejected.",
+          "schema": {
+            "description": "UTC time at which the Guard observed this snapshot; observations over five minutes in the future are rejected.",
+            "format": "date-time",
+            "type": "string"
+          }
+        },
+        {
+          "name": "runtime_agent_id",
+          "in": "body",
+          "wireName": "runtime_agent_id",
+          "description": "Defaults to the path id; the authenticated runtime-agent binding is authoritative.",
+          "schema": {
+            "description": "Defaults to the path id; the authenticated runtime-agent binding is authoritative.",
+            "type": "string"
+          }
+        },
+        {
+          "name": "server_id",
+          "in": "body",
+          "wireName": "server_id",
+          "description": "Compatibility placement hint; the authenticated runtime-agent binding is authoritative.",
+          "schema": {
+            "description": "Compatibility placement hint; the authenticated runtime-agent binding is authoritative.",
+            "type": "string"
+          }
+        },
+        {
+          "name": "source_epoch",
+          "in": "body",
+          "wireName": "source_epoch",
+          "required": true,
+          "description": "Stable Guard boot/session epoch used with source_sequence for replay fencing.",
+          "schema": {
+            "description": "Stable Guard boot/session epoch used with source_sequence for replay fencing.",
+            "maxLength": 128,
+            "minLength": 1,
+            "type": "string"
+          }
+        },
+        {
+          "name": "source_sequence",
+          "in": "body",
+          "wireName": "source_sequence",
+          "required": true,
+          "description": "Strictly positive position of the inventory snapshot the Guard is confirming.",
+          "schema": {
+            "description": "Strictly positive position of the inventory snapshot the Guard is confirming.",
+            "format": "int64",
+            "minimum": 1,
+            "type": "integer"
+          }
+        }
+      ],
+      "body": {
+        "contentType": "application/json",
+        "required": true,
+        "mode": "properties"
+      },
+      "output": {
+        "contentType": "application/json",
+        "envelope": "data",
+        "schema": {
+          "description": "Response payload"
+        }
+      },
+      "cli": {
+        "command": [
+          "workers",
+          "inventory-touch"
         ],
         "args": [
           "id"

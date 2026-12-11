@@ -40,13 +40,24 @@
           "platform": "android",
           "kind": "store",
           "url": "https://play.google.com/store/apps/details?id=com.audiobookshelf.app"
+        },
+        {
+          "platform": "android",
+          "kind": "download",
+          "url": "https://github.com/advplyr/audiobookshelf-app/releases"
         }
       ],
       "vendor": {
         "name": "Audiobookshelf",
         "website": "https://www.audiobookshelf.org",
         "docs": "https://www.audiobookshelf.org/docs/documentation/introduction",
-        "license": "GPL-3.0"
+        "license": "GPL-3.0",
+        "support": [
+          {
+            "kind": "sponsor",
+            "url": "https://github.com/sponsors/advplyr"
+          }
+        ]
       }
     },
     {
@@ -236,6 +247,11 @@
           "url": "https://play.google.com/store/apps/details?id=io.homeassistant.companion.android"
         },
         {
+          "platform": "android",
+          "kind": "store",
+          "url": "https://f-droid.org/packages/io.homeassistant.companion.android.minimal/"
+        },
+        {
           "platform": "ios",
           "kind": "store",
           "url": "https://apps.apple.com/app/id1099568401"
@@ -245,7 +261,13 @@
         "name": "Home Assistant",
         "website": "https://www.home-assistant.io",
         "docs": "https://www.home-assistant.io/docs/",
-        "license": "Apache-2.0"
+        "license": "Apache-2.0",
+        "support": [
+          {
+            "kind": "purchase",
+            "url": "https://www.nabucasa.com/"
+          }
+        ]
       }
     },
     {
@@ -265,6 +287,11 @@
           "platform": "android",
           "kind": "download",
           "url": "https://github.com/immich-app/immich/releases/latest/download/app-release.apk"
+        },
+        {
+          "platform": "android",
+          "kind": "store",
+          "url": "https://f-droid.org/packages/app.alextran.immich/"
         },
         {
           "platform": "ios",
@@ -295,6 +322,11 @@
           "url": "https://play.google.com/store/apps/details?id=org.jellyfin.mobile"
         },
         {
+          "platform": "android",
+          "kind": "store",
+          "url": "https://f-droid.org/packages/org.jellyfin.mobile/"
+        },
+        {
           "platform": "ios",
           "kind": "store",
           "url": "https://apps.apple.com/us/app/jellyfin-mobile/id1480192618"
@@ -303,6 +335,16 @@
           "platform": "windows",
           "kind": "download",
           "url": "https://github.com/jellyfin/jellyfin-media-player/releases"
+        },
+        {
+          "platform": "macos",
+          "kind": "download",
+          "url": "https://jellyfin.org/downloads/clients/"
+        },
+        {
+          "platform": "linux",
+          "kind": "download",
+          "url": "https://jellyfin.org/downloads/clients/"
         }
       ],
       "vendor": {
@@ -333,7 +375,13 @@
         "name": "Navidrome",
         "website": "https://www.navidrome.org",
         "docs": "https://www.navidrome.org/docs",
-        "license": "GPL-3.0"
+        "license": "GPL-3.0",
+        "support": [
+          {
+            "kind": "sponsor",
+            "url": "https://github.com/sponsors/deluan"
+          }
+        ]
       }
     },
     {
@@ -434,6 +482,7 @@
       "guide_url": "https://docs.kombify.io/guides/stackkits/use-cases/documents-and-files",
       "vendor": {
         "name": "Paperless-ngx",
+        "website": "https://github.com/paperless-ngx/paperless-ngx",
         "docs": "https://docs.paperless-ngx.com",
         "license": "GPL-3.0"
       }
@@ -541,6 +590,16 @@
           "platform": "windows",
           "kind": "download",
           "url": "https://bitwarden.com/download/?app=desktop\u0026platform=windows\u0026variant=exe"
+        },
+        {
+          "platform": "macos",
+          "kind": "download",
+          "url": "https://bitwarden.com/download/?app=desktop\u0026platform=macos\u0026variant=dmg"
+        },
+        {
+          "platform": "linux",
+          "kind": "download",
+          "url": "https://bitwarden.com/download/?app=desktop\u0026platform=linux\u0026variant=appimage"
         }
       ],
       "vendor": {
@@ -564,11 +623,11 @@
   "configured": true,
   "deliverability_known": true,
   "release": {
-    "tag": "v0.64.3",
-    "version": "0.64.3",
-    "sourceSha": "4d386de8c27c5b43e55e07c4da5712e91600639a",
-    "publicSourceSha": "ca60cad114dd780fd1a42043136f796f955c891d",
-    "releaseUrl": "https://github.com/kombifyio/StackKits/releases/tag/v0.64.3"
+    "tag": "v0.64.5",
+    "version": "0.64.5",
+    "sourceSha": "be73f2c1f7a2bc3ef65d39995aeb55b37d6b8170",
+    "publicSourceSha": "e7df0c09c93108f8e4197bffffb60bf59f0d1075",
+    "releaseUrl": "https://github.com/kombifyio/StackKits/releases/tag/v0.64.5"
   },
   "use_cases": [
     {

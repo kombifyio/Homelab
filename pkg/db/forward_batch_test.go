@@ -1131,9 +1131,9 @@ func TestIntegrationForwardBatch223TakesNoExistingTableUnderLoad(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if batch[len(batch)-1].Version != "223_default_tenant_move.sql" {
-		t.Fatalf("the case is calibrated on 223 as the last pending migration, the manifest ends at %s", batch[len(batch)-1].Version)
-	}
+	// The case applies the newest pending migration under load; 223 was the
+	// first one it was written for.
+	last := batch[len(batch)-1].Version
 	target, load, name := newForwardBatchDatabase(t, ctx, dsn)
 	prepareForwardNamesRoles(t, ctx, load)
 	for _, role := range []string{"homelab_application", "techstack_runtime_system", "homelab_runtime_system"} {
@@ -1151,7 +1151,7 @@ func TestIntegrationForwardBatch223TakesNoExistingTableUnderLoad(t *testing.T) {
 			})
 		}
 	}
-	pinApplyMigrationsBefore(t, ctx, target, "223_")
+	pinApplyMigrationsBefore(t, ctx, target, last)
 
 	// The prelock set over the pending 223 body: no existing table.
 	tx, err := target.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
@@ -1165,12 +1165,12 @@ func TestIntegrationForwardBatch223TakesNoExistingTableUnderLoad(t *testing.T) {
 	prefix, err := forwardBatchPrefix(ctx, tx, batch)
 	if err != nil || prefix != len(batch)-1 {
 		_ = tx.Rollback()
-		t.Fatalf("only 223 is pending: prefix %d of %d (%v)", prefix, len(batch), err)
+		t.Fatalf("only %s is pending: prefix %d of %d (%v)", last, prefix, len(batch), err)
 	}
 	tables, _, err := forwardLockSet(ctx, tx, bodies[prefix:])
 	_ = tx.Rollback()
 	if err != nil || len(tables) != 0 {
-		t.Fatalf("the 223 body must name no existing table outside function bodies, prelocks %v (%v)", tables, err)
+		t.Fatalf("the %s body must name no existing table outside function bodies, prelocks %v (%v)", last, tables, err)
 	}
 
 	// Live-like load on the hottest tables.
@@ -1253,17 +1253,17 @@ func TestIntegrationForwardBatch223TakesNoExistingTableUnderLoad(t *testing.T) {
 	stopLoad()
 	wg.Wait()
 	if err != nil {
-		t.Fatalf("223 must commit under the load: %v\n%s", err, log.String())
+		t.Fatalf("%s must commit under the load: %v\n%s", last, err, log.String())
 	}
 	attempts := 1 + strings.Count(log.String(), "rolled back")
 	maxWait := time.Duration(worst.worst.Load())
-	t.Logf("223 committed in %s after %d attempt(s); load ran %d operations during the window, the slowest waited %s",
+	t.Logf("%s committed in %s after %d attempt(s); load ran %d operations during the window, the slowest waited %s", last,
 		took.Round(time.Millisecond), attempts, rounds.Load()-before, maxWait.Round(time.Millisecond))
 	if attempts != 1 || maxWait > time.Second || rounds.Load() == before {
 		t.Fatalf("attempts %d, slowest load operation %s, rounds %d", attempts, maxWait, rounds.Load()-before)
 	}
 	if state, err := target.InspectForwardBatch(ctx, batch); err != nil || len(state.Pending) != 0 {
-		t.Fatalf("the ledger must hold 223: %+v %v", state, err)
+		t.Fatalf("the ledger must hold %s: %+v %v", last, state, err)
 	}
 }
 

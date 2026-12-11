@@ -1399,6 +1399,7 @@ func registerFeatureRoutes(router *httpx.Router, deps routeDeps, state runtimeRo
 	routes.RegisterServerTerminalRoutes(router, routes.ServerTerminalRouteConfig{
 		Servers: serverStore, Services: serviceRuntimeControlPlaneStore(deps.v2), Targets: state.runtimeActions.RuntimeTargetResolver,
 		Wallet: walletControlPlaneStore(deps.v2), Activity: activityStore, KombifyWallet: deps.wallet,
+		Posture: deps.guardPosture, Jobs: stackControlPlaneStores(deps.v2).Jobs,
 	})
 	deps.orch.ConfigureRuntimeActions(state.runtimeActions)
 	deps.log.Info("monthly_runtime_routes_registered", "runtime_authority", "homelab_provider_control")
@@ -1463,9 +1464,11 @@ func mergeLocalAuthHandlers(deps routeDeps) {
 		deps.log.Error("v2_local_auth_invalid", "error", err)
 		return
 	}
-	if _, err := localSvc.Bootstrap(context.Background()); err != nil {
-		deps.log.Error("v2_local_auth_bootstrap_failed", "error", err)
-		return
+	if !deps.v2.saasMode {
+		if _, err := localSvc.Bootstrap(context.Background()); err != nil {
+			deps.log.Error("v2_local_auth_bootstrap_failed", "error", err)
+			return
+		}
 	}
 	handlers := localAuthHandlers(localSvc, deps.v2.registry, deps.log)
 	deps.v2.server.MergeAuthHandlers(v2.AuthHandlers{
@@ -1485,10 +1488,7 @@ func newLocalAuthService(deps routeDeps) (*commonauthlocal.Service, error) {
 	if deps.v2 == nil || deps.v2.db == nil || deps.v2.db.DB == nil {
 		return nil, fmt.Errorf("local auth requires DATABASE_URL")
 	}
-	tenantID := strings.TrimSpace(deps.v2.defaultTenant)
-	if tenantID == "" {
-		tenantID = v2DefaultTenantIDFromEnv()
-	}
+	tenantID := localAuthTenantID(deps)
 	return commonauthlocal.New(commonauthlocal.Config{
 		Store:               breakglassAuthStore(deps),
 		Sessions:            deps.v2.session,
@@ -1496,7 +1496,7 @@ func newLocalAuthService(deps routeDeps) (*commonauthlocal.Service, error) {
 		BootstrapEmail:      "breakglass@homelab.local",
 		SessionCookieName:   deps.v2.cookieName,
 		SessionCookieSecure: deps.startup.cfg.IsProduction(),
-		ClaimLocked:         strings.EqualFold(strings.TrimSpace(os.Getenv("HOMELAB_BREAKGLASS_LOCKED")), "true"),
+		ClaimLocked:         deps.v2.saasMode || strings.EqualFold(strings.TrimSpace(os.Getenv("HOMELAB_BREAKGLASS_LOCKED")), "true"),
 	})
 }
 
@@ -1533,10 +1533,7 @@ func breakglassAuthStore(deps routeDeps) commonauthlocal.Store {
 	if deps.v2 == nil || deps.v2.db == nil || deps.v2.db.DB == nil {
 		panic("breakglassAuthStore: DATABASE_URL required — PocketBase fallback removed (PB retirement)")
 	}
-	tenantID := strings.TrimSpace(deps.v2.defaultTenant)
-	if tenantID == "" {
-		tenantID = v2DefaultTenantIDFromEnv()
-	}
+	tenantID := localAuthTenantID(deps)
 	return breakglass.NewPostgres(controlplane.NewPostgresStore(deps.v2.db.DB), tenantID)
 }
 

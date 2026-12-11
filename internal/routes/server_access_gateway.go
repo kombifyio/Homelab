@@ -2,12 +2,19 @@ package routes
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"github.com/google/uuid"
+	"github.com/kombifyio/homelab/pkg/serverregistry"
+	"golang.org/x/crypto/ssh"
 	"io"
 	"net"
 	"net/http"
 	"net/netip"
+	"regexp"
 	"strings"
 	"time"
 
@@ -29,18 +36,39 @@ const (
 	serverAccessLookupLimit = 5 * time.Second
 )
 
+var (
+	observeAgentPattern   = regexp.MustCompile(`^[A-Za-z0-9._:|@/-]{1,256}$`)
+	observeOutcomePattern = regexp.MustCompile(`^(succeeded|refused|failed|timed_out)$`)
+	observeReasonPattern  = regexp.MustCompile(`^[a-z][a-z0-9_]{0,95}$`)
+	observeItemPattern    = regexp.MustCompile(`^itm_[a-z2-7]{26}$`)
+	observeVersionPattern = regexp.MustCompile(`^[1-9][0-9]{0,19}$`)
+	observeDigestPattern  = regexp.MustCompile(`^[a-f0-9]{64}$`)
+)
+
 // ServerAccessTuple is exactly what an off-host observe shell needs to dial one
 // server and nothing else: no credential, no private or provider metadata, no
 // user identity beyond the target host, and no addresses other than the checked
 // one. ServerGeneration binds the tuple to the canonical server aggregate, so a
 // consumer can refuse a tuple read before the server it names was re-created.
 type ServerAccessTuple struct {
-	ServerID           string `json:"server_id"`
-	Host               string `json:"host"`
-	Port               int    `json:"port"`
-	HostKeyFingerprint string `json:"host_key_fingerprint"`
-	ServerGeneration   int64  `json:"server_generation"`
-	ResolvedAddress    string `json:"resolved_address"`
+	TenantID           string    `json:"tenant_id"`
+	Reachability       string    `json:"reachability"`
+	Login              string    `json:"login"`
+	HostPublicKey      string    `json:"host_public_key"`
+	ObserveProfile     string    `json:"observe_profile"`
+	ObservePrincipal   string    `json:"observe_principal"`
+	ObservedAt         time.Time `json:"observed_at"`
+	ExpiresAt          time.Time `json:"expires_at"`
+	CAItemID           string    `json:"ca_item_id"`
+	CAItemVersion      string    `json:"ca_item_version"`
+	TargetDigest       string    `json:"target_digest"`
+	OperationID        string    `json:"operation_id"`
+	ServerID           string    `json:"server_id"`
+	Host               string    `json:"host"`
+	Port               int       `json:"port"`
+	HostKeyFingerprint string    `json:"host_key_fingerprint"`
+	ServerGeneration   int64     `json:"server_generation"`
+	ResolvedAddress    string    `json:"resolved_address"`
 }
 
 // serverAccessRefusal is the only shape a refused tuple takes: a stable reason
@@ -78,9 +106,20 @@ func (h *serverTerminalHandlers) serveGatewayAccess(w http.ResponseWriter, reque
 		return
 	}
 	var body struct {
-		OwnerSubject string `json:"ownerSubject"`
-		TenantID     string `json:"tenantId"`
-		ServerID     string `json:"serverId"`
+		OwnerSubject       string `json:"ownerSubject"`
+		TenantID           string `json:"tenantId"`
+		ServerID           string `json:"serverId"`
+		Agent              string `json:"agent"`
+		Phase              string `json:"phase"`
+		OperationID        string `json:"operation_id"`
+		TargetDigest       string `json:"target_digest"`
+		CommandSHA256      string `json:"command_sha256"`
+		Outcome            string `json:"outcome"`
+		ReasonCode         string `json:"reason_code"`
+		ExitCode           *int   `json:"exit_code"`
+		Truncated          *bool  `json:"truncated"`
+		SigningOperationID string `json:"signing_operation_id"`
+		CertificateSerial  string `json:"certificate_serial"`
 	}
 	decoder := json.NewDecoder(io.LimitReader(request.Body, 4097))
 	decoder.DisallowUnknownFields()
@@ -94,12 +133,51 @@ func (h *serverTerminalHandlers) serveGatewayAccess(w http.ResponseWriter, reque
 		return
 	}
 	owner, tenant := body.OwnerSubject, body.TenantID
+	if !observeAgentPattern.MatchString(body.Agent) {
+		writeServerAccessRefusal(w, http.StatusBadRequest, "invalid_request")
+		return
+	}
+	receipts, ok := h.jobs.(controlplane.ObserveSessionStore)
+	if !ok {
+		writeServerAccessRefusal(w, http.StatusServiceUnavailable, "receipt_unavailable")
+		return
+	}
+	if body.Phase == "finish" {
+		if !observeOutcomePattern.MatchString(body.Outcome) || !observeReasonPattern.MatchString(body.ReasonCode) {
+			writeServerAccessRefusal(w, http.StatusBadRequest, "invalid_request")
+			return
+		}
+		details := map[string]any{"outcome": body.Outcome, "reason_code": body.ReasonCode}
+		if body.ExitCode != nil {
+			details["exit_code"] = *body.ExitCode
+		}
+		if body.Truncated != nil {
+			details["truncated"] = *body.Truncated
+		}
+		receipt, err := receipts.ObserveSession(request.Context(), controlplane.ObserveSessionRequest{TenantID: tenant, ServerID: body.ServerID, Owner: owner, Agent: body.Agent, OperationID: body.OperationID, Phase: "finish", Details: details})
+		if errors.Is(err, controlplane.ErrNotFound) {
+			writeServerAccessRefusal(w, http.StatusNotFound, "receipt_not_found")
+			return
+		}
+		if errors.Is(err, controlplane.ErrConflict) {
+			writeServerAccessRefusal(w, http.StatusConflict, "observe_session_refused")
+			return
+		}
+		if err != nil {
+			writeServerAccessRefusal(w, http.StatusServiceUnavailable, "receipt_unavailable")
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		w.Header().Set("Cache-Control", "no-store")
+		_ = json.NewEncoder(w).Encode(map[string]any{"receipt": receipt})
+		return
+	}
 	server, err := h.servers.GetServerRuntime(request.Context(), tenant, pathServerID)
 	// The row and its ownership are one answer: a caller that names another
 	// owner's server, or a server of another tenant, learns only that this
 	// route has nothing for it.
 	if errors.Is(err, controlplane.ErrNotFound) ||
-		(err == nil && (server == nil || strings.TrimSpace(server.TenantID) != tenant || !serverRuntimeOwnedBy(*server, owner))) {
+		(err == nil && (server == nil || server.DecommissionedAt != nil || server.Generation < 1 || strings.TrimSpace(server.TenantID) != tenant || !serverRuntimeOwnedBy(*server, owner))) {
 		writeServerAccessRefusal(w, http.StatusNotFound, "server_not_found")
 		return
 	}
@@ -126,16 +204,81 @@ func (h *serverTerminalHandlers) serveGatewayAccess(w http.ResponseWriter, reque
 		writeServerAccessRefusal(w, http.StatusConflict, "resolved_address_not_public")
 		return
 	}
+
+	// Cloud placement is an affirmative inventory classification. Local and
+	// unclassified rows never become remote merely because DNS has a public answer.
+	if server.RuntimeTarget.EnvironmentClass != serverregistry.EnvironmentCloud || h.posture == nil {
+		writeServerAccessRefusal(w, http.StatusConflict, "target_not_remote_ssh")
+		return
+	}
+	if server.StackID == "" {
+		writeServerAccessRefusal(w, http.StatusServiceUnavailable, "receipt_unavailable")
+		return
+	}
+	posture, err := h.posture.Posture(request.Context(), tenant, server.WorkerID)
+	if err != nil || posture == nil || !posture.GuardSigned || posture.ServerID != server.ID || posture.OwnerSubjectID != owner || posture.Security.Evidence == nil {
+		writeServerAccessRefusal(w, http.StatusConflict, "observe_evidence_unavailable")
+		return
+	}
+	evidence := posture.Security.Evidence
+	now := h.now().UTC()
+	endpoint := evidence.ObserveSSH
+	if endpoint == nil || evidence.ObservedAt.After(now) || !now.Before(evidence.ExpiresAt) || endpoint.Profile != "stackkit.observe/v1" || endpoint.ConfiguredPort != access.Port {
+		writeServerAccessRefusal(w, http.StatusConflict, "observe_evidence_unavailable")
+		return
+	}
+	for _, id := range []string{"ssh.user_ca_trust", "ssh.observe_isolation"} {
+		compliant := false
+		for _, c := range evidence.Controls {
+			if c.ID == id && c.State == "compliant" && c.Exception == nil {
+				compliant = true
+			}
+		}
+		if !compliant {
+			writeServerAccessRefusal(w, http.StatusConflict, "observe_evidence_unavailable")
+			return
+		}
+	}
+	principalBytes, _ := json.Marshal([]string{"stackkit.observe/v1", tenant, server.ID, fmt.Sprint(server.Generation)})
+	principalHash := sha256.Sum256(principalBytes)
+	principal := "observe-" + hex.EncodeToString(principalHash[:])
+	key, comment, opts, rest, keyErr := ssh.ParseAuthorizedKey([]byte(endpoint.HostPublicKey))
+	if keyErr != nil || len(opts) > 0 || comment != "" || len(rest) > 0 || key.Type() != ssh.KeyAlgoED25519 || ssh.FingerprintSHA256(key) != endpoint.HostKeyFingerprint || endpoint.HostKeyFingerprint != access.HostKeyFingerprint || endpoint.Principal != principal || !observeItemPattern.MatchString(endpoint.CAItemID) || !observeVersionPattern.MatchString(endpoint.CAItemVersion) {
+		writeServerAccessRefusal(w, http.StatusConflict, "observe_evidence_unavailable")
+		return
+	}
+	tuple := ServerAccessTuple{TenantID: tenant, ServerID: server.ID, Host: access.Host, Port: access.Port, HostKeyFingerprint: endpoint.HostKeyFingerprint, ServerGeneration: server.Generation, ResolvedAddress: address.String(), Reachability: "remote_ssh", Login: "stackkit-observe", HostPublicKey: endpoint.HostPublicKey, ObserveProfile: endpoint.Profile, ObservePrincipal: principal, ObservedAt: evidence.ObservedAt.UTC(), ExpiresAt: evidence.ExpiresAt.UTC(), CAItemID: endpoint.CAItemID, CAItemVersion: endpoint.CAItemVersion}
+	// Freshness timestamps are rechecked, but routine observations of the same
+	// installed grant do not change the inventory identity being signed.
+	binding, _ := json.Marshal([]any{tenant, server.ID, server.Generation, tuple.Host, tuple.Port, tuple.ResolvedAddress, tuple.HostPublicKey, principal, tuple.CAItemID, tuple.CAItemVersion})
+	digest := sha256.Sum256(binding)
+	tuple.TargetDigest = hex.EncodeToString(digest[:])
+	operationID := body.OperationID
+	if body.Phase == "start" {
+		if !observeDigestPattern.MatchString(body.CommandSHA256) || operationID != "" {
+			writeServerAccessRefusal(w, http.StatusBadRequest, "invalid_request")
+			return
+		}
+		operationID = uuid.NewString()
+	} else if body.TargetDigest != tuple.TargetDigest {
+		writeServerAccessRefusal(w, http.StatusConflict, "target_generation_changed")
+		return
+	}
+	details := map[string]any{}
+	if body.Phase == "start" {
+		details = map[string]any{"profile": tuple.ObserveProfile, "principal": principal, "host": tuple.Host, "port": tuple.Port, "host_key_fingerprint": tuple.HostKeyFingerprint, "server_generation": tuple.ServerGeneration, "command_sha256": body.CommandSHA256, "resolved_address": tuple.ResolvedAddress, "ca_item_id": tuple.CAItemID, "ca_item_version": tuple.CAItemVersion}
+	}
+	if body.Phase == "signed" {
+		details = map[string]any{"signing_operation_id": body.SigningOperationID, "certificate_serial": body.CertificateSerial}
+	}
+	if _, err := receipts.ObserveSession(request.Context(), controlplane.ObserveSessionRequest{TenantID: tenant, ServerID: server.ID, StackID: server.StackID, Owner: owner, Agent: body.Agent, OperationID: operationID, Phase: body.Phase, TargetDigest: tuple.TargetDigest, Details: details}); err != nil {
+		writeServerAccessRefusal(w, http.StatusConflict, "observe_session_refused")
+		return
+	}
+	tuple.OperationID = operationID
 	w.Header().Set("Cache-Control", "no-store")
 	w.Header().Set("Content-Type", "application/json")
-	_ = json.NewEncoder(w).Encode(ServerAccessTuple{
-		ServerID:           server.ID,
-		Host:               access.Host,
-		Port:               access.Port,
-		HostKeyFingerprint: access.HostKeyFingerprint,
-		ServerGeneration:   server.Generation,
-		ResolvedAddress:    address.String(),
-	})
+	_ = json.NewEncoder(w).Encode(tuple)
 }
 
 // resolveServerAddress resolves the host the inventory produced and returns the
@@ -174,8 +317,8 @@ func (h *serverTerminalHandlers) resolveServerAddress(ctx context.Context, host 
 			return netip.Addr{}, errors.New("resolved address is not public")
 		}
 		// Prefer IPv4 so a dual-stack name dials the address a consumer can most often reach.
-		if address.Is4() {
-			return address, nil
+		if address.Is4() && (!chosen.IsValid() || !chosen.Is4()) {
+			chosen = address
 		}
 		if !chosen.IsValid() {
 			chosen = address

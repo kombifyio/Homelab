@@ -4,7 +4,6 @@
   import { replaceState } from "$app/navigation";
   import UseCasePlacement from "#lib/components/hub/UseCasePlacement.svelte";
   import ConfigurationFlow from "#lib/components/hub/ConfigurationFlow.svelte";
-  import CreationProfileCard from "#lib/components/hub/CreationProfileCard.svelte";
   import { tr } from "#lib/i18n.svelte.js";
   import {
     BUILDER_GOALS,
@@ -186,10 +185,6 @@
         {/each}
       </ul>
     </aside>
-  {/if}
-  {#if !handedOver}
-    <!-- A handed-over link is reviewed in the flow below instead. -->
-    <CreationProfileCard />
   {/if}
   {#key creationUseCase}
     {#if builderStarted && builderChoices}

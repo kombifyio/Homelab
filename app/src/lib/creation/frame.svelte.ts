@@ -189,10 +189,6 @@ export class CreationFrame {
 
   recommendationState = $state<WizardPreviewState>({ phase: "idle" });
   layoutState = $state<LayoutPreviewState>({ phase: "idle" });
-  /** The owner's own server per use case ("Choose another server"). */
-  layoutPins = $state<Record<string, string>>({});
-  /** The choices before the last change, for undoing a refused one. */
-  #previousLayoutPins: Record<string, string> = {};
   /**
    * Which products each use case is built from, straight from the StackKits
    * catalog. Cards render immediately, but only become selectable when this
@@ -478,7 +474,6 @@ export class CreationFrame {
       this.nav.current === this.lastStep &&
       !this.earlierStepIncomplete &&
       this.canGoNext &&
-      !this.layoutChoiceUnaccepted &&
       !managedCreationPauses.holds(this.creationScope) &&
       (this.facts.existingServer ||
         server.mode !== "hypervisor" ||
@@ -491,8 +486,6 @@ export class CreationFrame {
     if (onLast ? this.canDeploy : this.canGoNext) return "";
     if (onLast && this.earlierStepIncomplete)
       return tr("wizard.stepper.locked");
-    if (onLast && this.canGoNext && this.layoutChoiceUnaccepted)
-      return tr("layout.pin.blocked");
     const pause = this.creationPause;
     if (onLast && pause && pause.state !== "ready")
       return tr("wizard.server.managed.pause.blocked", {
@@ -517,8 +510,9 @@ export class CreationFrame {
   );
 
   // Recommended distribution: only for a run against an existing deployment
-  // with something selected. The preview follows the selection (debounced,
-  // stale answers dropped); the run request carries the acceptable one.
+  // with something selected. The preview follows the selection in the
+  // background (debounced, stale answers dropped) and is not shown; the run
+  // request carries the acceptable one and its target deployment.
   readonly #layoutEnabled = $derived.by(
     () =>
       Boolean(this.options.layoutStackId) &&
@@ -531,7 +525,6 @@ export class CreationFrame {
           this.config,
           this.options.layoutStackId,
           this.process.layoutFlow,
-          this.layoutPins,
         )
       : null,
   );
@@ -540,55 +533,12 @@ export class CreationFrame {
       ? acceptedLayoutFromPreview(this.layoutState, this.layoutSelection)
       : undefined,
   );
-  /** The choices the current question carries (selected use cases only). */
-  readonly activeLayoutPins = $derived.by(
-    () => this.layoutSelection?.pins ?? {},
-  );
-  /**
-   * An owner's server choice that is not (yet) a verified recommendation: the
-   * run would ignore it, so it cannot be submitted until it is confirmed,
-   * changed or dropped.
-   */
-  readonly layoutChoiceUnaccepted = $derived.by(
-    () =>
-      Object.keys(this.activeLayoutPins).length > 0 && !this.layoutAcceptance,
-  );
   /** The deployment the accepted recommendation adds to; it may be another one of the homelab. */
   readonly layoutTarget = $derived.by(() =>
     this.layoutAcceptance
       ? layoutRunTarget(layoutPreviewView(this.layoutState))
       : undefined,
   );
-  get showsLayoutSummary(): boolean {
-    return (
-      this.#layoutEnabled &&
-      this.nav.current === this.lastStep &&
-      this.nav.current !== "goals" &&
-      this.layoutState.phase !== "idle"
-    );
-  }
-
-  retryLayout = () => this.#layouts.retry(this.layoutSelection);
-  /**
-   * Pin a use case to a server, or drop the pin (null). The changed question
-   * is re-solved and re-verified; only that answer can be accepted.
-   */
-  setLayoutPin = (goal: string, serverId: string | null) => {
-    const next = { ...this.layoutPins };
-    if (serverId) next[goal] = serverId;
-    else delete next[goal];
-    this.#previousLayoutPins = this.layoutPins;
-    this.layoutPins = next;
-  };
-  /** Restores the choices before the last change (a refused choice). */
-  undoLayoutPin = () => {
-    this.layoutPins = this.#previousLayoutPins;
-    this.#previousLayoutPins = {};
-  };
-  clearLayoutPins = () => {
-    this.#previousLayoutPins = this.layoutPins;
-    this.layoutPins = {};
-  };
   reloadCatalog = () => {
     this.#catalogAttempt += 1;
   };
