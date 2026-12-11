@@ -4304,8 +4304,8 @@ test.describe.serial("Runtime E2E scenarios", () => {
       await waitForConnectedStackServers(auth.token, stackId, 2);
       await waitForStackSettled(auth.token, stackId);
 
-      // The panel's preview response carries the StackKits reasons when the
-      // check does not verify.
+      // The background preview response carries the StackKits reasons when
+      // the check does not verify.
       let preview: unknown = null;
       page.on("response", (response) => {
         if (
@@ -4328,22 +4328,22 @@ test.describe.serial("Runtime E2E scenarios", () => {
       });
       await selectUseCase(page, "vault");
       await selectUseCase(page, "media");
-      const panel = page.getByTestId("layout-recommendation-panel");
+      // The distribution is worked out in the background, not shown; the
+      // wizard marks when the run will carry a verified recommendation.
+      const wizard = page.getByTestId("easy-wizard");
       try {
-        await expect(panel).toHaveAttribute(
-          "data-layout-verification",
-          "verified",
-          { timeout: 180_000 },
-        );
+        await expect(wizard).toHaveAttribute("data-layout-accepted", "true", {
+          timeout: 180_000,
+        });
       } finally {
         await attachJson("layout-two-node-preview.json", redactObject(preview));
       }
-      await attachScreenshot(page, "layout-two-node-panel.png");
+      await attachScreenshot(page, "layout-two-node-selection.png");
 
       // A node that just joined can still report high observed usage when the
       // distribution is shown; once it settles the confirmation re-plans and
       // answers with the replacement (layout_recommendation_superseded). The
-      // page adopts it, and the owner reviews and confirms again.
+      // page adopts it, and the owner confirms again.
       let status = 0;
       let runText = "";
       for (let attempt = 1; attempt <= 3; attempt += 1) {
@@ -4361,7 +4361,7 @@ test.describe.serial("Runtime E2E scenarios", () => {
         runText = await response.text();
         if (status !== 409 || !runText.includes("layout_recommendation_superseded")) break;
         await attachJson(`layout-two-node-superseded-${attempt}.json`, redactObject(JSON.parse(runText)));
-        await expect(panel).toHaveAttribute("data-layout-verification", "verified", { timeout: 180_000 });
+        await expect(wizard).toHaveAttribute("data-layout-accepted", "true", { timeout: 180_000 });
         await expect(page.getByTestId("wizard-create")).toBeEnabled({ timeout: 60_000 });
       }
       expect(status, runText).toBe(202);

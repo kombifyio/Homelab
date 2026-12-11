@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"strings"
 
+	"github.com/kombifyio/homelab/pkg/auth/operatortenant"
 	"github.com/kombifyio/homelab/pkg/db/tenantcontext"
 )
 
@@ -15,6 +16,9 @@ func (s *PostgresStore) UpsertTenant(ctx context.Context, tenant Tenant) (*Tenan
 		return nil, fmt.Errorf("controlplane: database not configured")
 	}
 	tenantID := strings.TrimSpace(tenant.ID)
+	if operatortenant.IsReserved(tenantID) {
+		return nil, operatortenant.ErrReserved
+	}
 	if tenantID == "" {
 		return nil, fmt.Errorf("controlplane: tenant id required")
 	}
@@ -69,6 +73,9 @@ func (s *PostgresStore) EnsureTenant(ctx context.Context, tenant Tenant) (*Tenan
 		return nil, fmt.Errorf("controlplane: database not configured")
 	}
 	tenantID := strings.TrimSpace(tenant.ID)
+	if operatortenant.IsReserved(tenantID) {
+		return nil, operatortenant.ErrReserved
+	}
 	if tenantID == "" {
 		return nil, fmt.Errorf("controlplane: tenant id required")
 	}
@@ -198,6 +205,9 @@ func (s *PostgresStore) UpsertMembership(ctx context.Context, membership Members
 		return nil, fmt.Errorf("controlplane: database not configured")
 	}
 	tenantID := strings.TrimSpace(membership.TenantID)
+	if operatortenant.IsReserved(tenantID) {
+		return nil, operatortenant.ErrReserved
+	}
 	if tenantID == "" {
 		return nil, fmt.Errorf("controlplane: tenant id required")
 	}

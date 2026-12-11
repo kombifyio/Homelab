@@ -129,7 +129,7 @@ var stackArchiveReseal = tenantReseal{
 	selectSQL: `SELECT stack_id, relative_path, sha256, content FROM stack_disk_archive
 		WHERE tenant_id = $1 AND substring(content FROM 1 FOR 7) IS DISTINCT FROM ` + sealedPrefixSQL + `
 		ORDER BY stack_id, relative_path, sha256 LIMIT $2 FOR UPDATE SKIP LOCKED`,
-	updateSQL: `UPDATE stack_disk_archive SET content = $5, byte_size = octet_length($5)
+	updateSQL: `UPDATE stack_disk_archive SET content = $5, byte_size = octet_length($5::bytea)
 		WHERE tenant_id = $1 AND stack_id = $2 AND relative_path = $3 AND sha256 = $4
 		  AND substring(content FROM 1 FOR 7) IS DISTINCT FROM ` + sealedPrefixSQL,
 	batch: resealArchiveBatch,

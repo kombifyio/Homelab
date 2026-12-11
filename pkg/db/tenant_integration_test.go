@@ -914,9 +914,13 @@ func TestIntegrationDefaultTenantMove(t *testing.T) {
 	refused("207 for a row of another owner", scope(aliceHome, alice), `UPDATE stacks SET tenant_id = 'usr:auth0|alice' WHERE id = 's-b2'`)
 	refused("207 into another tenant", scope("org_x", alice), `UPDATE stacks SET tenant_id = 'org_x' WHERE id = 's-a2'`)
 	refused("153-155 jobs without the move setting", scope(aliceHome, ""), `UPDATE jobs SET tenant_id = 'usr:auth0|alice' WHERE id = 'j-a1'`)
-	// 208's server projections compare only the new tenant with the scope
-	// (pre-existing; row security is what stops a non-bypass role there).
+	// 208's refresh triggers compare the written row's old and new tenant with
+	// the scope (228, platform-ihyi6p), so a session that names the new tenant
+	// as its own scope cannot take a row of another tenant either.
 	refused("208 servers out of their scope into another tenant", scope("default", alice), `UPDATE servers SET tenant_id = 'usr:auth0|bob' WHERE id = 'v-empty'`)
+	refused("208 servers taken by a superuser scoped to the new tenant", scope(aliceHome, ""), `UPDATE servers SET tenant_id = 'usr:auth0|alice' WHERE id = 'v-empty'`)
+	refused("BYPASSRLS operator scoped to the new tenant takes a server", asRole("p1_bypass_operator", aliceHome, ""), `UPDATE servers SET tenant_id = 'usr:auth0|alice' WHERE id = 'v-empty'`)
+	refused("208 active jobs taken by a superuser scoped to the new tenant", scope(aliceHome, ""), `UPDATE jobs SET tenant_id = 'usr:auth0|alice' WHERE id = 'j-b1'`)
 	refused("superuser with the right setting on Alice's own stack", scope("default", alice), `UPDATE stacks SET tenant_id = 'usr:auth0|alice' WHERE id = 's-a2'`)
 	refused("BYPASSRLS non-owner with the right setting", asRole("p1_bypass_operator", "default", alice), `UPDATE stacks SET tenant_id = 'usr:auth0|alice' WHERE id = 's-a2'`)
 	// The owner itself, under Alice's setting, cannot take anyone else's row.
@@ -1318,3 +1322,62 @@ func TestIntegrationDefaultTenantMove(t *testing.T) {
 }
 
 var errNoRowMoved = errors.New("no row moved")
+
+func TestIntegrationHostedBreakglassCutoverPreservesClaimedCustody(t *testing.T) {
+	database := openTestDB(t)
+	ctx := context.Background()
+	if err := database.Migrate(ctx); err != nil {
+		t.Fatal(err)
+	}
+	migration, err := migrationsFS.ReadFile("migrations/226_hosted_breakglass_operator_tenant.sql")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		kind       string
+		claimed    bool
+		wantTenant string
+	}{
+		{"saas", true, "ops:break-glass"},
+		{"self_hosted", true, "integration-breakglass-source"},
+		{"saas", false, "integration-breakglass-source"},
+	} {
+		t.Run(fmt.Sprintf("%s-claimed-%t", tc.kind, tc.claimed), func(t *testing.T) {
+			tx, err := database.DB.BeginTx(ctx, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer tx.Rollback()
+			if _, err := tx.ExecContext(ctx, `SELECT set_config('app.tenant_id','integration-breakglass-source',true)`); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := tx.ExecContext(ctx, `INSERT INTO techstack_tenants(id,display_name,kind) VALUES ('integration-breakglass-source','Synthetic operator cutover',$1)`, tc.kind); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := tx.ExecContext(ctx, `INSERT INTO breakglass_admin(id,tenant_id,email,password_hash,metadata_json) VALUES ('breakglassroot0','integration-breakglass-source','operator@example.test','synthetic-password-hash',jsonb_build_object('claimed',$1::boolean,'show_password','old-envelope','show_until','2030-01-01','custody_marker','preserved'))`, tc.claimed); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := tx.ExecContext(ctx, string(migration)); err != nil {
+				t.Fatal(err)
+			}
+			// Reapplying converges without creating or changing another credential.
+			if _, err := tx.ExecContext(ctx, string(migration)); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := tx.ExecContext(ctx, `SELECT set_config('app.tenant_id',$1,true)`, tc.wantTenant); err != nil {
+				t.Fatal(err)
+			}
+			var email, hash, marker string
+			var envelope bool
+			if err := tx.QueryRowContext(ctx, `SELECT email,password_hash,metadata_json->>'custody_marker',metadata_json ? 'show_password' FROM breakglass_admin WHERE tenant_id=$1`, tc.wantTenant).Scan(&email, &hash, &marker, &envelope); err != nil {
+				t.Fatal(err)
+			}
+			if email != "operator@example.test" || hash != "synthetic-password-hash" || marker != "preserved" {
+				t.Fatalf("custody changed: email=%s marker=%s", email, marker)
+			}
+			if envelope != (tc.wantTenant != "ops:break-glass") {
+				t.Fatalf("bootstrap envelope present = %t", envelope)
+			}
+		})
+	}
+}

@@ -10,6 +10,7 @@ import (
 	"strings"
 	"sync"
 
+	"github.com/kombifyio/homelab/pkg/auth/operatortenant"
 	"github.com/kombifyio/homelab/pkg/httpx"
 	"github.com/kombifyio/homelab/pkg/releasechannel"
 )
@@ -49,6 +50,9 @@ func Active() bool {
 // RequireTenant returns the fail-closed denial when SaaS mode is active and
 // the request carries no tenant scope; nil otherwise.
 func RequireTenant(tenantID, capability string) error {
+	if Active() && operatortenant.IsReserved(tenantID) {
+		return operatorDenial(capability)
+	}
 	if !Active() || strings.TrimSpace(tenantID) != "" {
 		return nil
 	}
@@ -61,6 +65,9 @@ func RequireTenant(tenantID, capability string) error {
 func TenantScope(explicitTenantID, fallback, capability string) (string, error) {
 	explicit := strings.TrimSpace(explicitTenantID)
 	if Active() {
+		if operatortenant.IsReserved(explicit) {
+			return "", operatorDenial(capability)
+		}
 		if explicit == "" {
 			return "", Denial(capability)
 		}
@@ -93,4 +100,9 @@ func Denial(capability string) *httpx.APIError {
 		"remediation":     "Verify the SPA requests an organization-scoped gateway token and the user has an organization membership; check the login tenant-resolver logs.",
 		"support_context": map[string]any{"feature_source": "auth0-org/edge-identity", "cost_bearing": false},
 	})
+}
+
+func operatorDenial(capability string) *httpx.APIError {
+	return httpx.NewAPIError(403, "operator_tenant_data_refused", operatortenant.ErrReserved.Error(),
+		map[string]any{"reason_code": "operator_tenant_data_refused", "capability": capability, "retryable": false})
 }

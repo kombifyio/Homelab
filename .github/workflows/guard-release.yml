@@ -332,8 +332,20 @@ jobs:
           set -euo pipefail
           # Full native publication history, before reuse, refresh or signing.
           gh api --paginate --slurp "repos/${GITHUB_REPOSITORY}/releases?per_page=100" > "$RUNNER_TEMP/guard-release-pages.json"
-          jq --slurpfile policy guard-release-policy.json \
-            '{minimumAdmittedVersion:$policy[0].minimumAdmittedVersion,releases:[.[][] | {tag_name,published_at,draft}]}' \
+          retained_tag="$(jq -r '[.[][] | select(.draft == false and (.tag_name | test("^guard-v[0-9]+\\.[0-9]+\\.[0-9]+$"))) |
+            select(([.assets[]?.name] | index("release-manifest.json")) != null and
+                   ([.assets[]?.name] | index("release-manifest.sigstore.json")) != null)] |
+            max_by([.published_at,.tag_name]) | .tag_name // ""' "$RUNNER_TEMP/guard-release-pages.json")"
+          retained_dir=""
+          if [ -n "$retained_tag" ]; then
+            retained_dir="$RUNNER_TEMP/guard-window-retained"
+            mkdir -p "$retained_dir"
+            gh release download "$retained_tag" --repo "$GITHUB_REPOSITORY" --dir "$retained_dir" \
+              --pattern release-manifest.json --pattern release-manifest.sigstore.json
+          fi
+          jq --slurpfile policy guard-release-policy.json --arg retained_tag "$retained_tag" --arg retained_dir "$retained_dir" \
+            '{minimumAdmittedVersion:$policy[0].minimumAdmittedVersion,releases:[.[][] | {tag_name,published_at,draft,has_manifest_assets: (([.assets[]?.name] | index("release-manifest.json")) != null and ([.assets[]?.name] | index("release-manifest.sigstore.json")) != null)}],
+              retainedReleaseTag:$retained_tag,retainedReleaseDirectory:$retained_dir}' \
             "$RUNNER_TEMP/guard-release-pages.json" > "$RUNNER_TEMP/guard-support-policy.json"
           guard-release-tool validate-window "$RUNNER_TEMP/guard-support-policy.json"
           printf 'GUARD_RELEASE_SUPPORT_POLICY=%s\n' "$RUNNER_TEMP/guard-support-policy.json" >> "$GITHUB_ENV"

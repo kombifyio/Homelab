@@ -390,7 +390,6 @@ var ReasonCodes = []ReasonCodeDefinition{
 	{Code: "billing_state_unavailable", Category: "entitlement", Retryable: false, Owner: "kombify-Gateway"},
 	{Code: "billing_subscription_inactive", Category: "entitlement", Retryable: false, Owner: "kombify-Gateway"},
 	{Code: "server_maintenance_step_up_required", Category: "assurance", Retryable: true, Owner: "kombify-Gateway"},
-	{Code: "agent_tier_denied", Category: "entitlement", Retryable: false, Owner: "kombify-AI-Platform"},
 }
 
 // ReasonCodePrefixes registers code families by prefix; Code holds the prefix.

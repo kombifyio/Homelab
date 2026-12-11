@@ -80,12 +80,6 @@ export const CREATION_MODULES: Record<CreationStepKey, CreationStepModule> = {
         useCaseCatalog: frame.useCaseCatalog,
         catalogState: frame.catalogState,
         onCatalogReload: frame.reloadCatalog,
-        layoutState: frame.layoutState,
-        onLayoutRetry: frame.retryLayout,
-        layoutPins: frame.activeLayoutPins,
-        onLayoutPin: frame.setLayoutPin,
-        onLayoutPinUndo: frame.undoLayoutPin,
-        onLayoutPinsClear: frame.clearLayoutPins,
         focusGoal: frame.process.focusGoal,
         // One use case on a homelab whose access it inherits: its own reach
         // and people are decided here.

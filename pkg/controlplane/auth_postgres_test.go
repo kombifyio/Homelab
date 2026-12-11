@@ -6,7 +6,9 @@ import (
 	"testing"
 	"time"
 
+	"errors"
 	"github.com/DATA-DOG/go-sqlmock"
+	"github.com/kombifyio/homelab/pkg/auth/operatortenant"
 )
 
 func TestPostgresStoreUpsertTenantUsesTenantIsolation(t *testing.T) {
@@ -320,5 +322,28 @@ func TestUpsertMembershipKeepsExistingMetadataWhenCallerHasNone(t *testing.T) {
 	}
 	if err := mock.ExpectationsWereMet(); err != nil {
 		t.Fatalf("unmet expectations: %v", err)
+	}
+}
+
+func TestOperatorScopeCannotBecomeCustomerTenantOrMembership(t *testing.T) {
+	database, mock, err := sqlmock.New()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer database.Close()
+	store := NewPostgresStore(database)
+	for _, tenant := range []string{operatortenant.ID, " OPS:BREAK-GLASS "} {
+		if _, err := store.UpsertTenant(t.Context(), Tenant{ID: tenant}); !errors.Is(err, operatortenant.ErrReserved) {
+			t.Fatalf("UpsertTenant = %v", err)
+		}
+		if _, err := store.EnsureTenant(t.Context(), Tenant{ID: tenant}); !errors.Is(err, operatortenant.ErrReserved) {
+			t.Fatalf("EnsureTenant = %v", err)
+		}
+		if _, err := store.UpsertMembership(t.Context(), Membership{TenantID: tenant, UserID: "auth0|customer"}); !errors.Is(err, operatortenant.ErrReserved) {
+			t.Fatalf("UpsertMembership = %v", err)
+		}
+	}
+	if err := mock.ExpectationsWereMet(); err != nil {
+		t.Fatal(err)
 	}
 }

@@ -11,6 +11,7 @@ import (
 	"github.com/kombifyio/homelab/internal/gocommon/identity"
 	"github.com/kombifyio/homelab/internal/gocommon/oidcclient"
 
+	"github.com/kombifyio/homelab/pkg/auth/operatortenant"
 	"github.com/kombifyio/homelab/pkg/auth/testidentity"
 	"github.com/kombifyio/homelab/pkg/controlplane"
 	"github.com/kombifyio/homelab/pkg/demoguard"
@@ -54,19 +55,19 @@ func isSharedFallbackTenant(tenantID string, configuredDefaults ...string) bool 
 // member's Homelab objects, so only test and demo identities
 // (testidentity.IsTestSubject covers both) may still use it.
 func hostedSharedTenantRefused(saasMode bool, subject, tenantID, configuredDefault string) bool {
-	return saasMode && isSharedFallbackTenant(tenantID, configuredDefault) && !testidentity.IsTestSubject(subject)
+	return saasMode && (operatortenant.IsReserved(tenantID) || isSharedFallbackTenant(tenantID, configuredDefault) && !testidentity.IsTestSubject(subject))
 }
 
 // hostedMembershipTenants is the membership probe list for subject: unchanged
-// outside SaaS mode or for test and demo identities, otherwise without any
-// shared fallback tenant, so a hosted request never binds to one.
+// outside SaaS mode. Hosted requests never probe the operator scope; only
+// test and demo identities may probe the shared fallback tenant.
 func hostedMembershipTenants(saasMode bool, subject, configuredDefault string, tenantIDs ...string) []string {
-	if !saasMode || testidentity.IsTestSubject(subject) {
+	if !saasMode {
 		return tenantIDs
 	}
 	kept := make([]string, 0, len(tenantIDs))
 	for _, tenantID := range tenantIDs {
-		if !isSharedFallbackTenant(tenantID, configuredDefault) {
+		if !operatortenant.IsReserved(tenantID) && (testidentity.IsTestSubject(subject) || !isSharedFallbackTenant(tenantID, configuredDefault)) {
 			kept = append(kept, tenantID)
 		}
 	}
@@ -121,6 +122,9 @@ func v2CloudTenantResolver(configuredDefault string) commonauthflow.TenantResolv
 			return testidentity.OwnerTenant(subject), nil
 		}
 		if orgID := gatewayOrganizationClaim(claims); orgID != "" {
+			if operatortenant.IsReserved(orgID) {
+				return "", operatortenant.ErrReserved
+			}
 			if isSharedFallbackTenant(orgID, configuredDefault) {
 				return "", fmt.Errorf("an organization claim may not name the shared fallback tenant")
 			}

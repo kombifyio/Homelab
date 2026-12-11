@@ -47,8 +47,13 @@ type Config struct {
 	Channel string
 	// CurrentVersion is the installed SemVer version.
 	CurrentVersion string
-	// MinSupportedVersion refuses stale channels when set (SemVer).
+	// MinSupportedVersion is at or below SupportedWindowBoundary, never latest.
+	// It refuses stale update channels, not startup of installed clients.
+	// When ChannelReleases is non-empty, it must contain the complete publication
+	// history and New validates the support window. Without history, New checks
+	// floor syntax only; the publisher must guarantee the support window.
 	MinSupportedVersion string
+	ChannelReleases     []PublishedRelease
 	// Keys are the public keys embedded in the binary.
 	Keys manifest.Keyring
 	// StagingDir is where verified artifacts are staged
@@ -101,6 +106,11 @@ func New(cfg Config) (*Client, error) {
 		if _, err := semverlite.Parse(cfg.MinSupportedVersion); err != nil {
 			return nil, fmt.Errorf("updateclient: invalid MinSupportedVersion: %w", err)
 		}
+		if len(cfg.ChannelReleases) > 0 {
+			if err := validateWindowFloor(cfg, time.Now()); err != nil {
+				return nil, err
+			}
+		}
 	}
 	return &Client{cfg: cfg}, nil
 }
@@ -145,6 +155,8 @@ func (c *Client) Check(ctx context.Context) (*Decision, error) {
 	}
 	if cmp < 0 {
 		// No silent downgrade: a channel serving an older version is refused.
+		// Rollback is an explicit platform operation: pin the intended signed
+		// channel/release and install it, then use that version as CurrentVersion.
 		return nil, fmt.Errorf("%w: manifest %s, installed %s", ErrDowngrade, m.Version, c.cfg.CurrentVersion)
 	}
 	if cmp == 0 {

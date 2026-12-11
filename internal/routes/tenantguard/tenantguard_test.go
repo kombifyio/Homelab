@@ -96,3 +96,15 @@ func assertDenialEnvelope(t *testing.T, err error, capability string) {
 		t.Fatalf("next_steps = %#v, want non-empty", guidance["next_steps"])
 	}
 }
+
+func TestSaaSOperatorScopeCannotServeTenantData(t *testing.T) {
+	withSaaS(t, true)
+	for _, tenant := range []string{"ops:break-glass", " OPS:BREAK-GLASS "} {
+		if err := RequireTenant(tenant, "homelab.stacks.list"); err == nil {
+			t.Fatal("operator scope admitted")
+		}
+		if _, err := TenantScope(tenant, "usr:customer", "homelab.stacks.list"); err == nil {
+			t.Fatal("operator scope admitted by fallback resolver")
+		}
+	}
+}

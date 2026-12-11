@@ -37,6 +37,7 @@ import (
 	"github.com/kombifyio/homelab/pkg/agentcontrol"
 	ksapi "github.com/kombifyio/homelab/pkg/api"
 	"github.com/kombifyio/homelab/pkg/auth"
+	"github.com/kombifyio/homelab/pkg/auth/operatortenant"
 	"github.com/kombifyio/homelab/pkg/auth/sessionpolicy"
 	"github.com/kombifyio/homelab/pkg/auth/testidentity"
 	"github.com/kombifyio/homelab/pkg/config"
@@ -1421,6 +1422,9 @@ func v2SessionIdentityMiddleware(boot *v2Boot) func(*httpx.Event) error {
 			return e.Next()
 		}
 		if id := identity.FromContext(e.Request.Context()); id != nil && id.IsAuthenticated() {
+			if boot.saasMode && (operatortenant.IsReserved(id.OrgID) || isBreakglassSubject(id.UserID)) {
+				return operatorDataRefusal()
+			}
 			// Refuse before any projection write: a signed edge tenant on the
 			// other side of the test boundary never gains a row.
 			if err := testidentity.Admit(id.UserID, id.OrgID); err != nil {
@@ -1462,6 +1466,16 @@ func v2SessionIdentityMiddleware(boot *v2Boot) func(*httpx.Event) error {
 			return e.Next()
 		}
 		id := identityFromV2SessionClaims(claims)
+		if boot.saasMode && (operatortenant.IsReserved(id.OrgID) || isBreakglassSubject(id.UserID)) {
+			if !hostedOperatorSession(claims) || !operatorSessionPath(e.Request.Method, e.Request.URL.Path) {
+				return operatorDataRefusal()
+			}
+			// Operator authentication never reads or projects a user membership.
+			boot.browserSessions.Renew(e.Response, e.Request)
+			ctx := identity.NewContext(e.Request.Context(), id)
+			e.Request = e.Request.WithContext(authsession.WithClaims(ctx, claims))
+			return e.Next()
+		}
 		membership, lookupErr := enrichV2SessionIdentityFromMembership(e.Request.Context(), boot.authStore, boot.defaultTenant, boot.saasMode, claims, id)
 		if errors.Is(lookupErr, errSessionProjectionStore) {
 			return sessionProjectionFailure(e, id.OrgID, lookupErr)
@@ -1591,6 +1605,9 @@ func ensureIdentityTenantProjection(ctx context.Context, store controlplane.Auth
 	tenantID := strings.TrimSpace(id.OrgID)
 	if tenantID == "" {
 		return membership, nil
+	}
+	if operatortenant.IsReserved(tenantID) {
+		return nil, operatortenant.ErrReserved
 	}
 	// No path projects a test identity into a real tenant, or a real person
 	// into a test tenant (D-2026-10-22-02).
@@ -1928,6 +1945,9 @@ func v2CloudUserUpsert(authStore controlplane.AuthStore, saasMode bool, configur
 		tenantID := strings.TrimSpace(resolvedTenant)
 		if tenantID == "" {
 			return fmt.Errorf("resolved cloud tenant is required")
+		}
+		if operatortenant.IsReserved(tenantID) {
+			return operatortenant.ErrReserved
 		}
 		// A shared fallback tenant ("default" or the configured default) is never
 		// a hosted person's home: a membership there lets every member read every

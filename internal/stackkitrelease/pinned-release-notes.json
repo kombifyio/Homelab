@@ -1,8 +1,29 @@
 {
   "schemaVersion": "stackkits.release-notes/v1",
-  "version": "v0.64.3",
+  "version": "v0.64.5",
   "changelogUrl": "https://stackkit.cc/changelog",
   "releases": [
+    {
+      "version": "v0.64.5",
+      "date": "2026-12-10",
+      "entries": [
+        {
+          "kind": "added",
+          "scope": "home-assistant",
+          "text": "hand the node's connector credential to kombify-connect on the same node"
+        },
+        {
+          "kind": "added",
+          "scope": "ssh",
+          "text": "bind observe sessions to host evidence and durable receipts"
+        }
+      ]
+    },
+    {
+      "version": "v0.64.4",
+      "date": "2026-12-10",
+      "entries": []
+    },
     {
       "version": "v0.64.3",
       "date": "2026-12-10",
@@ -765,40 +786,8 @@
       "version": "v0.62.6",
       "date": "2026-12-01",
       "entries": []
-    },
-    {
-      "version": "v0.62.5",
-      "date": "2026-12-01",
-      "entries": [
-        {
-          "kind": "fixed",
-          "scope": "vault",
-          "text": "open Web Vault through enrolled Hub devices"
-        }
-      ]
-    },
-    {
-      "version": "v0.62.4",
-      "date": "2026-11-30",
-      "entries": [
-        {
-          "kind": "added",
-          "scope": "contracts",
-          "text": "datasubject reset kind scoped to one product"
-        },
-        {
-          "kind": "fixed",
-          "scope": "apply",
-          "text": "increase standaloneComposeApplyBudget to 20m for cold Photos/Trio image pulls"
-        },
-        {
-          "kind": "fixed",
-          "scope": "evidence",
-          "text": "prove the Basement Hub and retain rack journey receipts"
-        }
-      ]
     }
   ],
   "edition": "public",
-  "releaseIndexSha256": "c3a3e747686767dc9e02c37fed8526bedb8de311300e7d67476708265e39611a"
+  "releaseIndexSha256": "2af4adf0b125ded14118161699fc6c421774caade31234ac98a3c895aa2f8da1"
 }

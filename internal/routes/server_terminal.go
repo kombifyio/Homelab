@@ -21,6 +21,7 @@ import (
 	ksapi "github.com/kombifyio/homelab/pkg/api"
 	"github.com/kombifyio/homelab/pkg/controlplane"
 	"github.com/kombifyio/homelab/pkg/demoguard"
+	"github.com/kombifyio/homelab/pkg/guardposture"
 	"github.com/kombifyio/homelab/pkg/httpx"
 	"github.com/kombifyio/homelab/pkg/jobs"
 	"github.com/kombifyio/homelab/pkg/kombifywallet"
@@ -38,6 +39,8 @@ const (
 var shellIdentityPattern = regexp.MustCompile(`^[A-Za-z0-9._:@\[\]-]+$`)
 
 type ServerTerminalRouteConfig struct {
+	Posture *guardposture.Service
+	Jobs    controlplane.JobStore
 	Servers controlplane.ServerRuntimeStore
 	// Services lists the services the Homelab manages on a server. A
 	// container terminal opens only for one of them; nil refuses every
@@ -58,6 +61,8 @@ type ServerTerminalRouteConfig struct {
 }
 
 type serverTerminalHandlers struct {
+	posture     *guardposture.Service
+	jobs        controlplane.JobStore
 	servers     controlplane.ServerRuntimeStore
 	services    controlplane.ServiceRuntimeStore
 	targets     jobs.ManagedRuntimeTargetResolver
@@ -141,7 +146,7 @@ func RegisterServerTerminalRoutes(r *httpx.Router, cfg ServerTerminalRouteConfig
 		cfg.Now = func() time.Time { return time.Now().UTC() }
 	}
 	h := &serverTerminalHandlers{
-		servers: cfg.Servers, services: cfg.Services, targets: cfg.Targets, wallet: cfg.Wallet, kombify: cfg.KombifyWallet, activity: cfg.Activity, now: cfg.Now,
+		posture: cfg.Posture, jobs: cfg.Jobs, servers: cfg.Servers, services: cfg.Services, targets: cfg.Targets, wallet: cfg.Wallet, kombify: cfg.KombifyWallet, activity: cfg.Activity, now: cfg.Now,
 		resolveHost: cfg.ResolveHost,
 		installKey:  installAuthorizedKey,
 		channel:     &executionchannel.Channel{Servers: cfg.Servers, Targets: cfg.Targets, Now: cfg.Now},

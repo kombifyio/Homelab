@@ -5467,6 +5467,84 @@ paths:
         "413":
           $ref: "#/components/responses/PayloadTooLarge"
 
+  /api/v1/workers/{id}/inventory/unchanged:
+    post:
+      operationId: touchWorkerInventory
+      x-kombify-cli: { command: "workers inventory-touch", args: [id], hidden: true }
+      x-kombify-mcp: false # node agent protocol authenticated by machine credentials, not a user agent tool
+      tags: [Workers, RIL]
+      summary: Refresh Guard inventory freshness without resending the inventory
+      description: >-
+        Guard-authenticated freshness touch for an inventory the host has not changed since the accepted
+        source position: the body carries the same fencing fields as inventory ingestion plus the digest of the
+        material the Guard still observes, so the control plane learns the observation is current without a full
+        payload. 200 with `applied: true` and `unchanged: true` refreshed the freshness and the port observations
+        at the reported position; 200 with `full_refresh_required: true` means the host must send a full inventory
+        next; 202 means the projection is busy or the position was already superseded and the Guard retries later.
+        A digest the runtime cannot reproduce, a stale epoch or sequence and a conflicting material digest are
+        refused with 400 or 409. The runtime-agent token and the path bind the authoritative tenant, owner,
+        stack, lease, server and agent identities; payload identity fields cannot expand that authority.
+      security:
+        - runtimeAgentAuth: []
+      parameters:
+        - $ref: "#/components/parameters/resourceId"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [source_epoch, source_sequence, observed_at, inventory_material_digest]
+              properties:
+                source_epoch:
+                  type: string
+                  minLength: 1
+                  maxLength: 128
+                  description: Stable Guard boot/session epoch used with source_sequence for replay fencing.
+                source_sequence:
+                  type: integer
+                  format: int64
+                  minimum: 1
+                  description: Strictly positive position of the inventory snapshot the Guard is confirming.
+                observed_at:
+                  type: string
+                  format: date-time
+                  description: UTC time at which the Guard observed this snapshot; observations over five minutes in the future are rejected.
+                inventory_material_digest:
+                  type: string
+                  description: Lower-case digest of the inventory material the Guard still observes.
+                server_id:
+                  type: string
+                  description: Compatibility placement hint; the authenticated runtime-agent binding is authoritative.
+                runtime_agent_id:
+                  type: string
+                  description: Defaults to the path id; the authenticated runtime-agent binding is authoritative.
+      responses:
+        "200":
+          description: Freshness refreshed at the reported position, or a full inventory is required next
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SuccessEnvelope"
+        "202":
+          description: The inventory projection is busy or the reported position is already superseded
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SuccessEnvelope"
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "409": { $ref: "#/components/responses/Conflict" }
+        "413": { $ref: "#/components/responses/PayloadTooLarge" }
+        "500":
+          description: The canonical server inventory could not be refreshed
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+
   /api/v1/workers/{id}/approve:
     post:
       operationId: approveWorker
@@ -5601,6 +5679,344 @@ paths:
             text/plain:
               schema:
                 type: string
+
+  # ============================================================
+  # ANDROID SATELLITE (edge-deployed Companion continuity protocol)
+  # ============================================================
+  # Device-facing routes of an edge runtime beside the home: an owner session
+  # plus the satellite's own enrollment custody and lease authorise every call,
+  # the whole group answers 404 where the edge continuity capability is not
+  # granted, and the payloads are the Companion's wire shapes rather than the
+  # `data`/`meta` envelope. They are excluded from the generated surface, so no
+  # CLI command, MCP tool or public reference operation is derived from them.
+  /api/v1/satellite/readiness/challenge:
+    get:
+      operationId: getSatelliteReadinessChallenge
+      x-kombify-internal: true
+      x-kombify-mcp: false # device protocol of the edge runtime, not a user agent tool
+      x-kombify-envelope: false
+      tags: [Companion]
+      summary: Issue a one-time readiness attestation challenge to the enrolled satellite
+      description: >-
+        Fresh 32-byte nonce (base64url, unpadded) bound to the caller's owner, tenant and satellite, valid for five
+        minutes and consumed by the readiness report that answers it. Issuing a second challenge replaces the
+        satellite's previous live one, and a host that already holds 4096 live challenges site-wide gets 503 instead
+        of a new one. Answers 403 when the enrollment or lease is rejected, and 503 when the satellite authority is
+        not configured.
+      security:
+        - bearerAuth: []
+      responses:
+        "200":
+          description: The challenge and its expiry
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [challenge_id, challenge, expires_at_ms]
+                properties:
+                  challenge_id: { type: string, description: Opaque challenge handle the readiness report quotes. }
+                  challenge: { type: string, description: The nonce itself, base64url without padding. }
+                  expires_at_ms: { type: integer, format: int64, description: Unix epoch milliseconds after which the challenge is refused. }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "503": { $ref: "#/components/responses/ServiceUnavailable" }
+
+  /api/v1/satellite/readiness:
+    post:
+      operationId: reportSatelliteReadiness
+      x-kombify-internal: true
+      x-kombify-mcp: false # device protocol of the edge runtime, not a user agent tool
+      x-kombify-envelope: false
+      tags: [Companion]
+      summary: Evaluate the satellite's readiness from observed facts and platform attestation
+      description: >-
+        The Companion reports what it observed and the authority decides: use-case verdicts come from facts the
+        evaluator admits and from platform key attestation verified against the challenge this report consumes.
+        Only the `platform`, `self_reported` and `hardware_attestation` sources are read, so declared package
+        presence, a self-reported key_attestation and a self-reported security patch never establish a requirement.
+        An attestation is verified only when its key thumbprint is the DPoP thumbprint of the resolved principal,
+        and the evaluator's provisional burn-in state stays blocked until it is measured complete. The
+        non-UPS-outlet fact is taken from the enrollment custody, never from the payload.
+      security:
+        - bearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [schema, collected_at_ms, facts]
+              properties:
+                schema: { type: string, description: Readiness schema version the payload is written for. }
+                collected_at_ms: { type: integer, format: int64, description: Unix epoch milliseconds at which the facts were collected. }
+                facts:
+                  type: object
+                  description: Observed facts by name; a fact the evaluator cannot admit is treated as unobserved.
+                  propertyNames:
+                    enum:
+                      - sdk_int
+                      - total_ram_bytes
+                      - free_storage_bytes
+                      - ignoring_battery_optimizations
+                      - background_restricted
+                      - standby_bucket
+                      - oem_killer_class
+                      - local_network_permission
+                      - device_owner
+                      - lock_task
+                      - battery_cycle_count
+                  additionalProperties:
+                    type: object
+                    required: [observed, source]
+                    properties:
+                      observed: { type: boolean }
+                      source: { type: string, enum: [platform, self_reported, hardware_attestation] }
+                      value: { description: The observed value; its type follows the fact, and `null` counts as unobserved. }
+                      status: { type: string }
+                      reason: { type: string }
+                attestation:
+                  type: object
+                  additionalProperties: false
+                  required: [challenge_id, key_thumbprint, cert_chain_b64]
+                  description: Present when the Companion answers a challenge with platform key attestation.
+                  properties:
+                    challenge_id: { type: string, description: The challenge this report answers; each challenge is consumed once. }
+                    key_thumbprint: { type: string, description: Thumbprint of the attesting key; it must be the resolved principal's DPoP thumbprint. }
+                    cert_chain_b64: { type: array, items: { type: string }, description: Base64 certificate chain of the attestation. }
+      responses:
+        "200":
+          description: The evaluated readiness report
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [schema, evaluated_at_ms, use_cases]
+                properties:
+                  schema: { type: string }
+                  evaluated_at_ms: { type: integer, format: int64 }
+                  use_cases:
+                    type: object
+                    description: Verdict per use case the evaluator scores.
+                    additionalProperties:
+                      type: object
+                      required: [eligible, available_now, status, reason_codes]
+                      properties:
+                        eligible: { type: boolean }
+                        available_now: { type: boolean }
+                        status: { type: string }
+                        reason_codes: { type: array, items: { type: string } }
+                        placement: { type: string }
+                  ai_tracks:
+                    type: object
+                    additionalProperties: { type: string }
+                  advisories:
+                    type: object
+                    additionalProperties: { type: string }
+        "400":
+          description: The payload is unsupported or incomplete, or its attestation challenge expired or was already used
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "503": { $ref: "#/components/responses/ServiceUnavailable" }
+
+  /api/v1/satellite/watchdog/observations:
+    post:
+      operationId: reportSatelliteContinuityObservation
+      x-kombify-internal: true
+      x-kombify-mcp: false # device protocol of the edge runtime, not a user agent tool
+      x-kombify-envelope: false
+      tags: [Companion]
+      summary: Report what the satellite sees of the lan, the wan and the outlet
+      description: >-
+        The Companion reports its own reachability view and the authority correlates it with the Guard's live power
+        projection and the observed server availability, so a single Wi-Fi or WAN observation never declares an
+        outage on its own: the answer separates the identified condition (`verdict`) from how well it is corroborated
+        (`confidence`: `unknown` without a usable power picture, `suspected` with one observation, `corroborated`
+        when the evidence agrees). The Guard's own `cause` and `confidence` strings are the device's hint only and
+        are not treated as evidence. `lan` and `wan` accept `reachable`, `unreachable` and the not-probed aliases.
+      security:
+        - bearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [observed_at_ms, lan, wan]
+              properties:
+                observed_at_ms: { type: integer, format: int64, description: Unix epoch milliseconds at which the satellite observed the network. }
+                lan: { type: string }
+                wan: { type: string }
+                plugged: { type: boolean, description: Whether the satellite observed the host on wall power. }
+                cause: { type: string, description: The Companion's own cause hint; advisory only. }
+                confidence: { type: string, description: The Companion's own confidence hint; advisory only. }
+      responses:
+        "200":
+          description: The correlated verdict
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [verdict, confidence, reason_codes]
+                properties:
+                  verdict: { type: string }
+                  confidence: { type: string, enum: [unknown, suspected, corroborated] }
+                  reason_codes: { type: array, items: { type: string } }
+        "400":
+          description: The observation is not a valid continuity observation
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "503": { $ref: "#/components/responses/ServiceUnavailable" }
+
+  /api/v1/satellite/watchdog/events:
+    get:
+      operationId: streamSatelliteWatchdogEvents
+      x-kombify-internal: true
+      x-kombify-mcp: false # device protocol of the edge runtime, not a user agent tool
+      x-kombify-envelope: false
+      tags: [Companion]
+      summary: Stream continuity events to the satellite
+      description: >-
+        Server-sent events on a subscription bound to the satellite's own lease: each event is written as
+        `event: continuity` with the event object as its data, a comment keeps the connection alive every fifteen
+        seconds, buffering is disabled for the proxies in between, and the stream ends when the lease is revoked or
+        the client disconnects. A revoked or expired lease is refused before the stream opens, and a transport that
+        cannot flush answers 503.
+      security:
+        - bearerAuth: []
+      responses:
+        "200":
+          description: The event stream
+          content:
+            text/event-stream:
+              schema:
+                type: string
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403":
+          description: The satellite lease is expired or revoked
+        "404": { $ref: "#/components/responses/NotFound" }
+        "503": { $ref: "#/components/responses/ServiceUnavailable" }
+
+  /api/v1/satellite/continuity-trust:
+    get:
+      operationId: getSatelliteContinuityTrust
+      x-kombify-internal: true
+      x-kombify-mcp: false # device protocol of the edge runtime, not a user agent tool
+      x-kombify-envelope: false
+      tags: [Companion]
+      summary: Read the signed continuity trust material of the satellite
+      description: >-
+        The authority's public key, the satellite's owner key claims and its wake allowlist, each signed by the
+        authority as a JWS, plus the owner's signed continuity-authority-trust statement when enrollment custody
+        holds one. The statement is only re-signed when it parses as this schema, names this satellite, this
+        authority key thumbprint and a home site, has not expired and carries a valid owner Ed25519 signature over
+        its exact bytes; anything else leaves the statement out rather than sending it unsigned. Trust material of
+        another satellite and an unconfigured authority answer 503.
+      security:
+        - bearerAuth: []
+      responses:
+        "200":
+          description: The signed trust material
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [satellite_id, authority_jwk, owner_key, wake_allowlist]
+                properties:
+                  satellite_id: { type: string }
+                  authority_jwk: { type: object, description: Public JWK of the authority signing key. }
+                  owner_key: { type: string, description: Signed owner key claims (JWS). }
+                  wake_allowlist: { type: string, description: Signed wake allowlist claims (JWS). }
+                  authority_trust_statement: { type: string, description: The owner-signed trust statement, when custody holds a valid one. }
+                  authority_trust_sig:
+                    type: object
+                    description: The owner signature over authority_trust_statement.
+                    properties:
+                      owner_public_key: { type: string, format: byte, description: Ed25519 owner public key. }
+                      key_id: { type: string, description: "`ed25519://sha256/<hex>` of the owner public key." }
+                      value: { type: string, format: byte }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "503": { $ref: "#/components/responses/ServiceUnavailable" }
+
+  /api/v1/satellite/recovery-cache/manifest:
+    get:
+      operationId: getSatelliteRecoveryCacheManifest
+      x-kombify-internal: true
+      x-kombify-mcp: false # device protocol of the edge runtime, not a user agent tool
+      x-kombify-envelope: false
+      tags: [Companion]
+      summary: Read the signed manifest of the emergency-export recovery generation
+      description: >-
+        Describes the immutable completed recovery generation the satellite mirrors: the digest and size of the
+        exact archive bytes, signed as a JWS so the satellite verifies what it stored rather than trusting a
+        mutable latest path. Reading the manifest hashes the archive, and an unsafe Guard power state answers
+        `guardpower: unsafe` with no manifest instead of exposing continuity material while the host is on battery
+        or requested to stop. An unconfigured authority, an invalid or oversized generation and an archive that
+        does not match its declared size answer 503.
+      security:
+        - bearerAuth: []
+      responses:
+        "200":
+          description: The power admission and, when safe, the signed manifest
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [guardpower, manifest]
+                properties:
+                  guardpower: { type: string, enum: [safe, unsafe] }
+                  manifest: { type: string, description: Signed mirror-manifest JWS carrying satellite_id, kind `emergency-export`, generation, archive_sha256 and size_bytes; empty when the power state is unsafe. }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "503": { $ref: "#/components/responses/ServiceUnavailable" }
+
+  /api/v1/satellite/recovery-cache/archive/{generation}:
+    get:
+      operationId: getSatelliteRecoveryCacheArchive
+      x-kombify-internal: true
+      x-kombify-mcp: false # device protocol of the edge runtime, not a user agent tool
+      x-kombify-envelope: false
+      tags: [Companion]
+      summary: Download one emergency-export recovery generation
+      description: >-
+        Streams exactly the immutable generation the path names, never a mutable latest path: the request is
+        refused with 404 when the generation differs from the one the authority offers, and with 403 or 503 while
+        the Guard power state is unsafe or the archive is unavailable. Streaming rechecks the live power projection
+        at least once per second and stops at the archive's declared size. A Render-served runtime refuses every
+        download with 503 `render_downloads_forbidden`, so the recovery mirror is only served by the edge host.
+      security:
+        - bearerAuth: []
+      parameters:
+        - name: generation
+          in: path
+          required: true
+          description: The recovery generation to download.
+          schema: { type: integer, format: int64, minimum: 1 }
+      responses:
+        "200":
+          description: The age-encrypted archive bytes
+          headers:
+            Content-Disposition:
+              description: Attachment naming the emergency export.
+              schema: { type: string }
+          content:
+            application/octet-stream:
+              schema:
+                type: string
+                format: binary
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403":
+          description: The generation is unavailable during an unsafe Guard power state
+        "404":
+          description: The recovery generation is unavailable
+        "503": { $ref: "#/components/responses/ServiceUnavailable" }
 
   # ============================================================
   # AGENTS
@@ -10268,6 +10684,69 @@ paths:
         "401": { $ref: "#/components/responses/Unauthorized" }
         "403": { $ref: "#/components/responses/Forbidden" }
         "404": { $ref: "#/components/responses/NotFound" }
+
+  /api/v1/registry/services/home-assistant/probe:
+    post:
+      operationId: probeHomeAssistantService
+      x-kombify-cli: { command: "registry services probe-home-assistant" }
+      x-kombify-mcp:
+        title: Probe an existing Home Assistant
+        toolName: probe_home_assistant_service
+        requiredCapability: homelab.inventory.write
+        annotations: { readOnlyHint: true, idempotentHint: true, destructiveHint: false, openWorldHint: true }
+      tags: [Services]
+      summary: Validate a Home Assistant endpoint and run its read-only capability probe
+      description: >-
+        The non-custody half of the guided Home Assistant connect flow: validates the endpoint and probes the
+        instance without storing a credential and without creating or changing a registry row. A URL-only body
+        validates and normalizes the endpoint (`validated: true`) and never contacts the instance. A body that also
+        names the kombify Vault item `token_wallet_item_id` (a kombify Vault item assigned to Homelab, or a
+        built-in kombify Vault API key or OAuth token item whose URL names this instance; resolved inside Homelab,
+        never answered) additionally reads the instance's capabilities; naming an inline `token` and a Vault item
+        together is refused with 400. The credential is used for this call only and is never stored. Probing runs
+        on a local executor, so a hosted install answers 503 `lan_executor_unavailable`. Nothing changes, so the
+        call needs no idempotency key.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [url]
+              properties:
+                url: { type: string, description: Local Home Assistant endpoint. }
+                token_wallet_item_id: { type: string, minLength: 1, description: kombify Vault item holding the Home Assistant long-lived access token. }
+                token: { type: string, writeOnly: true, description: One-shot long-lived access token for this probe only; never stored. }
+      responses:
+        "200":
+          description: The validated endpoint, and the observation when a credential was supplied
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data:
+                    type: object
+                    required: [endpoint]
+                    properties:
+                      endpoint: { type: string, format: uri }
+                      validated: { type: boolean, description: Present on the URL-only admission. }
+                      observation:
+                        type: object
+                        additionalProperties: true
+                        description: What the read-only capability probe observed on the instance.
+                  meta: { $ref: "#/components/schemas/ResponseMeta" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "502":
+          description: The Home Assistant probe failed (`home_assistant_probe_failed`)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "503": { $ref: "#/components/responses/ServiceUnavailable" }
 
   /api/v1/registry/services/home-assistant/import:
     post:

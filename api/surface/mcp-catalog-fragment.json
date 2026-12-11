@@ -4,7 +4,7 @@
   "source": {
     "product": "homelab",
     "path": "api/openapi/homelab-v1.yaml",
-    "sha256": "1e745c1b8edec06d6dce28ebd8ec7b8e70399931f59a73c5ff7ab032b218eef7"
+    "sha256": "890418b768b1ea34691f8c536dce2000ff6ff2c7a4549d6ebea96f09e9223ed0"
   },
   "tools": [
     {
@@ -10645,6 +10645,70 @@
       "risk": "high",
       "approvalPolicy": "none",
       "actionClass": "external_write",
+      "quotaKey": "mcp.usage.homelab.inventory.write",
+      "upstream": {
+        "kind": "product-native",
+        "ref": "homelab"
+      },
+      "portalVisibilityGroup": "customer-build-preview",
+      "requiredScopes": [
+        "mcp:connect"
+      ],
+      "capabilityBundle": "homelab.inventory.write",
+      "requiredCapabilities": [
+        "homelab.inventory.write"
+      ],
+      "costBearing": false,
+      "upstreamKind": "product-native",
+      "liveEnabled": true
+    },
+    {
+      "toolId": "homelab.probe_home_assistant_service",
+      "connectorFamily": "homelab",
+      "serverKey": "homelab",
+      "toolName": "probe_home_assistant_service",
+      "alias": "homelab.probe_home_assistant_service",
+      "title": "Probe an existing Home Assistant",
+      "description": "The non-custody half of the guided Home Assistant connect flow: validates the endpoint and probes the instance without storing a credential and without creating or changing a registry row. A URL-only body validates and normalizes the endpoint (`validated: true`) and never contacts the instance. A body that also names the kombify Vault item `token_wallet_item_id` (a kombify Vault item assigned to Homelab, or a built-in kombify Vault API key or OAuth token item whose URL names this instance; resolved inside Homelab, never answered) additionally reads the instance's capabilities; naming an inline `token` and a Vault item together is refused with 400. The credential is used for this call only and is never stored. Probing runs on a local executor, so a hosted install answers 503 `lan_executor_unavailable`. Nothing changes, so the call needs no idempotency key.",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "token": {
+            "description": "One-shot long-lived access token for this probe only; never stored.",
+            "type": "string",
+            "writeOnly": true
+          },
+          "token_wallet_item_id": {
+            "description": "kombify Vault item holding the Home Assistant long-lived access token.",
+            "minLength": 1,
+            "type": "string"
+          },
+          "url": {
+            "description": "Local Home Assistant endpoint.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "url"
+        ],
+        "type": "object"
+      },
+      "annotations": {
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": true
+      },
+      "featureKey": "mcp.customer.homelab.inventory.write",
+      "entitlementKey": "homelab.inventory.write",
+      "fgaObject": "tool:homelab/probe_home_assistant_service",
+      "auditEvent": "mcp.customer.homelab.inventory.probe_home_assistant_service",
+      "operationIds": [
+        "homelab.probeHomeAssistantService"
+      ],
+      "risk": "low",
+      "approvalPolicy": "none",
+      "actionClass": "read",
       "quotaKey": "mcp.usage.homelab.inventory.write",
       "upstream": {
         "kind": "product-native",

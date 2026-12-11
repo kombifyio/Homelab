@@ -27,6 +27,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"regexp"
+	"strings"
 	"time"
 
 	"github.com/kombifyio/homelab/pkg/guardrelease"
@@ -324,14 +325,18 @@ func verifyRelease(dir, expectedSource string, requireRuntime, refreshPublished,
 		if err != nil {
 			return fmt.Errorf("publication support-window configuration: %w", err)
 		}
-		if err := (&guardrelease.Manifest{MinimumAdmittedVersion: support.MinimumAdmittedVersion}).ValidateSupportedWindow(support.Releases, time.Now().UTC()); err != nil {
+		baseline, err := verifiedSupportWindowBaseline(support, time.Now().UTC())
+		if err != nil {
+			return err
+		}
+		if err := (&guardrelease.Manifest{MinimumAdmittedVersion: support.MinimumAdmittedVersion}).ValidateSupportedWindow(support.Releases, time.Now().UTC(), baseline); err != nil {
 			return err
 		}
 		retained, err := guardrelease.ParseManifest(raw)
 		if err != nil {
 			return err
 		}
-		if err := retained.ValidateSupportedWindow(support.Releases, time.Now().UTC()); err != nil {
+		if err := retained.ValidateSupportedWindow(support.Releases, time.Now().UTC(), baseline); err != nil {
 			return fmt.Errorf("retained release manifest: %w", err)
 		}
 		policyRaw, err := os.ReadFile("guard-release-policy.json")
@@ -486,8 +491,64 @@ func verifyBuildProvenance(dir string, manifest *guardrelease.Manifest, raw, sig
 
 // Build-time metadata stays off the signed wire contract parsed by older Guards.
 type supportedWindowPolicy struct {
-	MinimumAdmittedVersion string                          `json:"minimumAdmittedVersion"`
-	Releases               []guardrelease.PublishedRelease `json:"releases"`
+	MinimumAdmittedVersion   string                          `json:"minimumAdmittedVersion"`
+	Releases                 []guardrelease.PublishedRelease `json:"releases"`
+	RetainedReleaseTag       string                          `json:"retainedReleaseTag,omitempty"`
+	RetainedReleaseDirectory string                          `json:"retainedReleaseDirectory,omitempty"`
+}
+
+func verifiedSupportWindowBaseline(policy *supportedWindowPolicy, now time.Time) (*guardrelease.Manifest, error) {
+	if policy.RetainedReleaseTag == "" && policy.RetainedReleaseDirectory == "" {
+		return nil, nil
+	}
+	if policy.RetainedReleaseTag == "" || policy.RetainedReleaseDirectory == "" {
+		return nil, errors.New("retained support-window release requires its tag and directory")
+	}
+	var latest *guardrelease.PublishedRelease
+	for _, release := range policy.Releases {
+		if release.Draft || !release.HasManifestAssets || !strings.HasPrefix(release.Tag, "guard-v") {
+			continue
+		}
+		if _, valid := guardrelease.CompareVersions(strings.TrimPrefix(release.Tag, "guard-v"), "0.0.0"); !valid || release.PublishedAt.IsZero() || release.PublishedAt.After(now) {
+			continue
+		}
+		if latest == nil || release.PublishedAt.After(latest.PublishedAt) || (release.PublishedAt.Equal(latest.PublishedAt) && release.Tag > latest.Tag) {
+			candidate := release
+			latest = &candidate
+		}
+	}
+	if latest == nil || latest.Tag != policy.RetainedReleaseTag {
+		return nil, errors.New("retained support-window release is not the newest published release with manifest assets")
+	}
+	raw, err := os.ReadFile(filepath.Join(policy.RetainedReleaseDirectory, "release-manifest.json"))
+	if err != nil {
+		return nil, err
+	}
+	parsed, err := guardrelease.ParseManifest(raw)
+	if err != nil {
+		return nil, err
+	}
+	if parsed.IssuedAt.After(now) {
+		return nil, errors.New("retained support-window manifest is future-issued")
+	}
+	bundle, err := os.ReadFile(filepath.Join(policy.RetainedReleaseDirectory, "release-manifest.sigstore.json"))
+	if err != nil {
+		return nil, err
+	}
+	// Historical policy evidence uses its signed issuance clock; new publications
+	// and installed Guards still require their normal wall-clock freshness.
+	verifier, err := guardrelease.NewVerifier(guardrelease.Options{Now: func() time.Time { return parsed.IssuedAt }})
+	if err != nil {
+		return nil, err
+	}
+	verified, err := verifier.VerifyManifest(raw, bundle)
+	if err != nil {
+		return nil, fmt.Errorf("retained support-window signature: %w", err)
+	}
+	if "guard-v"+verified.Version != policy.RetainedReleaseTag {
+		return nil, errors.New("retained support-window manifest differs from its release tag")
+	}
+	return verified, nil
 }
 
 func readSupportedWindowPolicy(path string) (*supportedWindowPolicy, error) {
@@ -515,5 +576,9 @@ func validateSupportedWindowFile(path string) error {
 	if err != nil {
 		return err
 	}
-	return (&guardrelease.Manifest{MinimumAdmittedVersion: policy.MinimumAdmittedVersion}).ValidateSupportedWindow(policy.Releases, time.Now().UTC())
+	baseline, err := verifiedSupportWindowBaseline(policy, time.Now().UTC())
+	if err != nil {
+		return err
+	}
+	return (&guardrelease.Manifest{MinimumAdmittedVersion: policy.MinimumAdmittedVersion}).ValidateSupportedWindow(policy.Releases, time.Now().UTC(), baseline)
 }

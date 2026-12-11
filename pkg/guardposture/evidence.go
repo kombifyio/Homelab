@@ -121,7 +121,18 @@ type ExceptionRecord struct {
 }
 
 // Evidence is the stackkit.host-security-evidence/v1 document.
+type ObserveSSH struct {
+	Profile            string `json:"profile"`
+	Principal          string `json:"principal"`
+	ConfiguredPort     int    `json:"configured_port"`
+	HostPublicKey      string `json:"host_public_key"`
+	HostKeyFingerprint string `json:"host_key_fingerprint"`
+	CAItemID           string `json:"ca_item_id"`
+	CAItemVersion      string `json:"ca_item_version"`
+}
+
 type Evidence struct {
+	ObserveSSH      *ObserveSSH       `json:"observe_ssh,omitempty"`
 	SchemaVersion   string            `json:"schema_version"`
 	Kit             string            `json:"kit,omitempty"`
 	Mode            string            `json:"mode"`

@@ -30,7 +30,6 @@
   } from "$app/navigation";
   import { page } from "$app/state";
   import { Stepper } from "./index";
-  import LayoutRecommendationPanel from "./LayoutRecommendationPanel.svelte";
   import {
     ACTIVE_STANDARD_BUNDLE,
     EASY_STEPS,
@@ -555,6 +554,7 @@
     : "w-full min-w-0"}
   data-testid="easy-wizard"
   data-creation-hosted={hosted ? "true" : undefined}
+  data-layout-accepted={frame.layoutAcceptance ? "true" : undefined}
   onpointerdowncapture={() => (frame.interacted = true)}
   onkeydowncapture={() => (frame.interacted = true)}
   onclickcapture={() => (frame.interacted = true)}
@@ -669,17 +669,6 @@
           config={frame.config}
           recommendedStackKit={frame.recommendedStackKit}
           homelab={frame.options.homelab}
-        />
-      </div>
-    {/if}
-
-    <!-- The accepted distribution, as a reminder where the run is created. -->
-    {#if frame.showsLayoutSummary}
-      <div class="mt-6" data-testid="layout-recommendation-summary-slot">
-        <LayoutRecommendationPanel
-          state={frame.layoutState}
-          variant="summary"
-          onretry={frame.retryLayout}
         />
       </div>
     {/if}
