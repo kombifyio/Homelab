@@ -38,6 +38,7 @@ import (
 const (
 	billingHoldSweepLockName = "homelab/managed-billing-export-sweep"
 	billingHoldSweepInterval = time.Hour
+	managedRunSweepInterval  = 5 * time.Minute
 	// billingHoldSweepTickTimeout bounds one pass, so a stuck store call can
 	// never hold the lock (and the next pass) forever.
 	billingHoldSweepTickTimeout = 15 * time.Minute
@@ -144,12 +145,18 @@ func (s *billingHoldExpirySweep) Run(ctx context.Context) {
 	}
 	ticker := time.NewTicker(s.interval)
 	defer ticker.Stop()
+	runTicker := time.NewTicker(managedRunSweepInterval)
+	defer runTicker.Stop()
+	s.tickRuns(ctx)
+	s.tick(ctx)
 	for {
-		s.tick(ctx)
 		select {
 		case <-ctx.Done():
 			return
 		case <-ticker.C:
+			s.tick(ctx)
+		case <-runTicker.C:
+			s.tickRuns(ctx)
 		}
 	}
 }
@@ -229,5 +236,21 @@ func (s *billingHoldExpirySweep) warn(msg string, args ...any) {
 func (s *billingHoldExpirySweep) fail(msg string, args ...any) {
 	if s.log != nil {
 		s.log.Error(msg, args...)
+	}
+}
+
+func (s *billingHoldExpirySweep) tickRuns(ctx context.Context) {
+	if s.service() == nil || ctx.Err() != nil {
+		return
+	}
+	_, err := s.lock.Run(ctx, "homelab/managed-run-expiry-sweep", func(locked context.Context) {
+		pass, cancel := context.WithTimeout(locked, s.timeout)
+		defer cancel()
+		if err := s.service().SweepExpiredRuns(pass); err != nil {
+			s.warn("managed_run_expiry_failed", "error", err)
+		}
+	})
+	if err != nil {
+		s.warn("managed_run_expiry_lock_failed", "error", err)
 	}
 }

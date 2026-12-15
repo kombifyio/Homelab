@@ -46,9 +46,10 @@ func (o *Orchestrator) EnqueueHomeGraphAdoption(ctx context.Context, tenantID, o
 	}
 	state, err := store.GetHomeGraph(ctx, tenantID, ownerID, spaceID)
 	if err != nil {
-		return "", err
-	}
-	if state.GraphRevision != header.Revision || !stackkitcommand.SameHomeGraphContent(state.Graph, request.Graph) {
+		if !errors.Is(err, controlplane.ErrNotFound) || !request.EmptyNetworkLookup(header) {
+			return "", err
+		}
+	} else if state.GraphRevision != header.Revision || !stackkitcommand.SameHomeGraphContent(state.Graph, request.Graph) {
 		return "", ErrHomeGraphAdoptionStale
 	}
 	runtimeStore, ok := o.cfg.StackStore.(interface {
@@ -68,7 +69,7 @@ func (o *Orchestrator) EnqueueHomeGraphAdoption(ctx context.Context, tenantID, o
 	if err != nil {
 		return "", err
 	}
-	req, err := jobs.ApplicationHomeGraphAdoptionRequestForStack(ctx, original, head.Service, spaceID, state.GraphRevision, document, time.Now())
+	req, err := jobs.ApplicationHomeGraphAdoptionRequestForStack(ctx, original, head.Service, spaceID, header.Revision, document, time.Now())
 	if err != nil {
 		return "", err
 	}

@@ -16,6 +16,7 @@ import (
 	"github.com/kombifyio/homelab/internal/privatefs"
 	"github.com/kombifyio/homelab/pkg/agent/hostidentity"
 	"github.com/kombifyio/homelab/pkg/agent/journal"
+	"github.com/kombifyio/homelab/pkg/db"
 	"github.com/kombifyio/homelab/pkg/guardtelemetry"
 )
 
@@ -127,5 +128,39 @@ func TestGuardDaemonKeepsLifecycleInAdmittedCustody(t *testing.T) {
 	defer store.Close()
 	if _, ok := store.Entry("pending"); !ok {
 		t.Fatal("revocation lost unacknowledged node evidence")
+	}
+}
+
+func TestInlineSchemaExpandStageAdmission(t *testing.T) {
+	previous := buildRevision
+	buildRevision = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+	t.Cleanup(func() { buildRevision = previous })
+	values := map[string]string{"GITHUB_ACTIONS": "true", "GITHUB_REPOSITORY_ID": "1129956899", "GITHUB_REPOSITORY": "kombifyio/Homelab", "GITHUB_REF": "refs/heads/main", "GITHUB_RUN_ATTEMPT": "1", "GITHUB_WORKFLOW_REF": "kombifyio/Homelab/.github/workflows/early-access-merge.yml@refs/heads/main", "GITHUB_SHA": buildRevision, "HOMELAB_DATABASE_SOURCE_SHA": buildRevision, "HOMELAB_DATABASE_MANIFEST_SHA256": db.DeliveryForwardManifestDigest(), "HOMELAB_EXPECTED_DATABASE_IDENTITY": stagingDeliveryIdentity, "HOMELAB_DATABASE_CONTEXT": "stage-development", "HOMELAB_DATABASE_PLAN_DIGEST": "", "HOMELAB_DATABASE_RELEASE_ID": ""}
+	for key, value := range values {
+		t.Setenv(key, value)
+	}
+	if err := stagingDeliveryContext(); err != nil {
+		t.Fatal(err)
+	}
+	for _, key := range []string{"GITHUB_REPOSITORY_ID", "GITHUB_REPOSITORY", "GITHUB_REF", "GITHUB_WORKFLOW_REF", "GITHUB_SHA", "HOMELAB_DATABASE_CONTEXT", "HOMELAB_DATABASE_MANIFEST_SHA256", "HOMELAB_EXPECTED_DATABASE_IDENTITY"} {
+		t.Run(key, func(t *testing.T) {
+			t.Setenv(key, "wrong")
+			if !errors.Is(stagingDeliveryContext(), errDatabaseDeliveryAdmission) {
+				t.Fatal("wrong source context admitted")
+			}
+		})
+	}
+}
+
+func TestWorkspaceStageAdmissionRemainsAvailable(t *testing.T) {
+	previous := buildRevision
+	buildRevision = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+	t.Cleanup(func() { buildRevision = previous })
+	values := map[string]string{"GITHUB_ACTIONS": "true", "GITHUB_REPOSITORY_ID": "1252283457", "GITHUB_REPOSITORY": "public-stage-authority-unavailable/workspace", "GITHUB_REF": "refs/heads/main", "GITHUB_RUN_ATTEMPT": "1", "GITHUB_WORKFLOW_REF": "public-stage-authority-unavailable/workspace/.github/workflows/privileged-managed-pg.yml@refs/heads/main", "HOMELAB_DATABASE_SOURCE_SHA": buildRevision, "HOMELAB_DATABASE_MANIFEST_SHA256": db.DeliveryForwardManifestDigest(), "HOMELAB_EXPECTED_DATABASE_IDENTITY": stagingDeliveryIdentity, "HOMELAB_DATABASE_CONTEXT": "stage-development", "HOMELAB_DATABASE_PLAN_DIGEST": "", "HOMELAB_DATABASE_RELEASE_ID": ""}
+	for key, value := range values {
+		t.Setenv(key, value)
+	}
+	if err := stagingDeliveryContext(); err != nil {
+		t.Fatal(err)
 	}
 }

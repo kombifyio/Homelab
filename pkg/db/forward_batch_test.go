@@ -16,6 +16,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/DATA-DOG/go-sqlmock"
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
@@ -337,9 +338,9 @@ CREATE RULE r AS ON INSERT TO c DO INSTEAD NOTHING;`, map[string]forwardLockMode
 	if strings.Join(order, ",") != "public.c,public.a,public.b" {
 		t.Fatalf("refused tables must lead, the rest stay sorted: %v", order)
 	}
-	if !retryableForwardLock(fmt.Errorf("w: %w", &pgconn.PgError{Code: "55P03"})) ||
-		!retryableForwardLock(&pgconn.PgError{Code: "40P01"}) || !retryableForwardLock(errForwardPreLockLimit) {
-		t.Fatal("lock timeout, deadlock and the attempt limit must retry")
+	if !retryableForwardLock(forwardRolledBackError{fmt.Errorf("w: %w", &pgconn.PgError{Code: "55P03"})}) ||
+		!retryableForwardLock(forwardRolledBackError{&pgconn.PgError{Code: "40P01"}}) {
+		t.Fatal("only confirmed rolled-back lock timeouts and deadlocks retry")
 	}
 	if retryableForwardLock(forwardCommitError{&pgconn.PgError{Code: "40P01"}}) ||
 		retryableForwardLock(&pgconn.PgError{Code: "42P01"}) || retryableForwardLock(errors.New("x")) {
@@ -1297,5 +1298,102 @@ CREATE TRIGGER t AFTER UPDATE ON nodes FOR EACH ROW EXECUTE FUNCTION f_two();`)
 		if modes[name] != mode {
 			t.Fatalf("%s mode = %v, want %v (all: %v)", name, modes[name], mode, modes)
 		}
+	}
+}
+
+func TestForwardAttemptRequiresConfirmedRollback(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		rollback error
+		retry    bool
+	}{
+		{"acknowledged rollback", nil, true},
+		{"lost rollback response", errors.New("connection lost"), false},
+		{"transaction already closed", sql.ErrTxDone, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			sqlDB, mock, err := sqlmock.New()
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer sqlDB.Close()
+			mock.ExpectBegin()
+			mock.ExpectExec("SELECT pg_catalog.set_config").WithArgs("120000ms").WillReturnResult(sqlmock.NewResult(0, 1))
+			mock.ExpectExec("SELECT pg_catalog.set_config").WithArgs("800ms").WillReturnResult(sqlmock.NewResult(0, 1))
+			mock.ExpectExec("LOCK TABLE schema_migrations").WillReturnError(&pgconn.PgError{Code: "55P03"})
+			rollback := mock.ExpectRollback()
+			if tc.rollback != nil {
+				rollback.WillReturnError(tc.rollback)
+			}
+			conn, err := sqlDB.Conn(t.Context())
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer conn.Close()
+			_, err = applyForwardBatchAttempt(t.Context(), conn, nil, nil, nil, nil, &forwardMigration{})
+			if retryableForwardLock(err) != tc.retry {
+				t.Fatalf("retry=%v: %v", tc.retry, err)
+			}
+			if errors.Is(err, ErrForwardOutcomeUnknown) == tc.retry {
+				t.Fatalf("outcome classification: %v", err)
+			}
+			if err := mock.ExpectationsWereMet(); err != nil {
+				t.Fatal(err)
+			}
+		})
+	}
+	for _, err := range []error{
+		&pgconn.PgError{Code: "55P03"},
+		forwardRolledBackError{&pgconn.PgError{Code: "57014"}},
+		forwardRolledBackError{forwardCommitError{&pgconn.PgError{Code: "40P01"}}},
+		forwardRolledBackError{errForwardPreLockLimit},
+		errors.Join(ErrForwardOutcomeUnknown, forwardRolledBackError{&pgconn.PgError{Code: "55P03"}}),
+	} {
+		if retryableForwardLock(err) {
+			t.Fatalf("unsafe retry: %v", err)
+		}
+	}
+}
+
+func TestForwardRollbackLedgerRefusesReplay(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		present bool
+		readErr error
+		retry   bool
+		unknown bool
+	}{
+		{name: "absent ledger", retry: true},
+		{name: "ledger survived", present: true},
+		{name: "ledger read disconnected", readErr: errors.New("connection lost"), unknown: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			sqlDB, mock, err := sqlmock.New()
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer sqlDB.Close()
+			q := mock.ExpectQuery("SELECT EXISTS").WithArgs("candidate.sql")
+			if tc.readErr != nil {
+				q.WillReturnError(tc.readErr)
+			} else {
+				q.WillReturnRows(sqlmock.NewRows([]string{"exists"}).AddRow(tc.present))
+			}
+			conn, err := sqlDB.Conn(t.Context())
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer conn.Close()
+			err = forwardAttemptOutcome(t.Context(), conn, []ForwardMigrationArtifact{{Version: "candidate.sql"}}, &pgconn.PgError{Code: "55P03"}, nil)
+			if retryableForwardLock(err) != tc.retry || errors.Is(err, ErrForwardOutcomeUnknown) != tc.unknown {
+				t.Fatalf("outcome %v", err)
+			}
+			if tc.present && !errors.Is(err, ErrForwardLedgerSurvivedRollback) {
+				t.Fatalf("missing ledger refusal: %v", err)
+			}
+			if err := mock.ExpectationsWereMet(); err != nil {
+				t.Fatal(err)
+			}
+		})
 	}
 }

@@ -27,7 +27,10 @@ import (
 // heartbeats. The bound authority is then the one-use Gateway claim of this
 // execution (fenced to the admission digest), which the node verifies again
 // immediately before it starts the process.
-type PostgresDispatchAuthority struct{ DB *sql.DB }
+type PostgresDispatchAuthority struct {
+	DB                *sql.DB
+	AuthorizeRecovery func(context.Context, string, string, string) error
+}
 
 func (a PostgresDispatchAuthority) OwnerFor(ctx context.Context, request rilaction.Request, admission string) (string, error) {
 	if a.DB == nil {
@@ -66,6 +69,18 @@ func (a PostgresDispatchAuthority) WithWorker(ctx context.Context, request rilac
 	if a.DB == nil || dispatch == nil {
 		return fmt.Errorf("RIL dispatch authority unavailable")
 	}
+	if actions.IsManagedRestart(request.ActionCardID) {
+		owner, err := a.OwnerFor(ctx, request, admission)
+		if err != nil {
+			return err
+		}
+		if a.AuthorizeRecovery == nil {
+			return actions.ErrExecutionAdmission
+		}
+		if err = a.AuthorizeRecovery(ctx, request.TenantID, owner, request.Target.SiteRef); err != nil {
+			return err
+		}
+	}
 	tx, err := tenantcontext.Database(ctx, a.DB).BeginTx(ctx, nil)
 	if err != nil {
 		return err
@@ -97,6 +112,9 @@ func (a PostgresDispatchAuthority) WithWorker(ctx context.Context, request rilac
 	}
 	if !lifecycle.MatchesAdmission(actions.ExecutionAdmission{InventoryRevision: inventoryRevision, ServerRevision: serverRevision, ServerGeneration: serverGeneration, LifecycleAuthorityID: lifecycleID, LifecycleRevision: lifecycleRevision, LifecycleGenerationID: generationID}) {
 		return fmt.Errorf("RIL lifecycle authority differs from the admitted execution")
+	}
+	if err := actions.CheckManagedRestartTx(ctx, tx, owner, server, request); err != nil {
+		return err
 	}
 	worker, validUntil := lifecycle.WorkerID, lifecycle.ValidUntil
 	var persisted rilaction.Request

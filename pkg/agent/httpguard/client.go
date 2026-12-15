@@ -429,6 +429,7 @@ func (c *Client) controlIdentity() controlRequest {
 			stackkitcommand.VerifyExpectedPlanHashCapability,
 			stackkitcommand.RILPrimitiveHashCapability,
 			stackkitcommand.RILExecutionProofCapability,
+			stackkitcommand.RILRestartReceiptCapability,
 			stackkitcommand.WorkspaceInstanceCapability,
 			stackkitcommand.RestoreActivationCapability,
 			stackkitcommand.OriginalRecoveryReleaseCapability,

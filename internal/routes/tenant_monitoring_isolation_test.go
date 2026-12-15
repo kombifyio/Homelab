@@ -204,12 +204,7 @@ func (s *memoryAlertStateStore) LoadActiveStatesForTenant(_ context.Context, ten
 func (s *memoryAlertStateStore) UpsertState(_ context.Context, state monitoring.AlertState) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	key := monitoring.AlertStateKey{
-		TenantID: state.TenantID,
-		ServerID: state.ServerID,
-		RuleName: state.Rule.Name,
-	}
-	s.states[key] = state
+	s.states[state.Key()] = state
 	return nil
 }
 
@@ -441,5 +436,83 @@ func TestHostedStackOperationsAlertsNeverLeakAcrossSharedHostname(t *testing.T) 
 	ownAlerts, _ := handlers.operationAlerts(context.Background(), "tenant-2", "stack-2", tenantTwoServers)
 	if len(ownAlerts) != 1 || ownAlerts[0].Name != "HighCPU" {
 		t.Fatalf("tenant-2 operationAlerts = %+v, want 1 own HighCPU alert", ownAlerts)
+	}
+}
+
+// A stopped container on a shared server owns its pending timer, alert and
+// recovery. Another container or tenant cannot inherit any of the three.
+func TestHostedContainerIncidentsAcrossRestart(t *testing.T) {
+	tenantguard.Configure(true)
+	t.Cleanup(func() { tenantguard.Configure(false) })
+	store := newMemoryAlertStateStore()
+	rule := monitoring.AlertRule{
+		Name: "ContainerDown", Expr: "container_running == 0", Severity: "warning",
+		Labels: map[string]string{"container_name": "static-label"},
+	}
+	sample := func(tenant, name string, value float64) monitoring.MetricSample {
+		return monitoring.MetricSample{Name: "container_running", Value: value, Timestamp: time.Now(),
+			Labels: map[string]string{"tenant_id": tenant, "server_id": "shared", "container_name": name}}
+	}
+	// Each evaluation uses a new engine and TSDB. Only the persisted states
+	// carry over, exactly as they do across a monitoring process restart.
+	run := func(samples []monitoring.MetricSample, ready func(*monitoring.AlertEngine, []monitoring.Alert) bool) (*monitoring.AlertEngine, []monitoring.Alert) {
+		t.Helper()
+		db, err := monitoring.NewMonitorTSDB(monitoring.TSDBConfig{DataDir: t.TempDir()})
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer db.Close()
+		if err = db.Write(samples); err != nil {
+			t.Fatal(err)
+		}
+		n := &recordingAlertNotifier{}
+		engine := monitoring.NewAlertEngine(db, n, []monitoring.AlertRule{rule}, monitoring.AlertEngineConfig{Interval: 10 * time.Millisecond, Store: store})
+		ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
+		done := make(chan struct{})
+		go func() { defer close(done); engine.Run(ctx) }()
+		defer func() { cancel(); <-done }()
+		for !ready(engine, n.snapshot()) {
+			if ctx.Err() != nil {
+				t.Fatalf("unexpected incident state: alerts=%+v active=%+v", n.snapshot(), engine.ActiveAlerts())
+			}
+			time.Sleep(5 * time.Millisecond)
+		}
+		return engine, n.snapshot()
+	}
+	first, notices := run([]monitoring.MetricSample{
+		sample("one", "photos", 0), sample("one", "music", 0), sample("two", "music", 0),
+	}, func(_ *monitoring.AlertEngine, a []monitoring.Alert) bool { return len(a) >= 3 })
+	active := first.ActiveAlertsForTenant(context.Background(), "one")
+	if len(notices) != 3 || notices[0].FiredAt.Nanosecond()%1000 != 0 || len(active) != 2 || active[0].Key().ContainerName != "music" || active[1].Key().ContainerName != "photos" ||
+		active[0].EffectiveLabels()["container_name"] != "music" || !active[0].FiredAt.Equal(*active[1].FiredAt) {
+		t.Fatalf("same-tick incidents were not distinct: %+v %+v", notices, active)
+	}
+	// The tenant-two series disappears. Its namesake in tenant one has a
+	// positive running sample, which only confirms recovery in tenant one.
+	second, notices := run([]monitoring.MetricSample{
+		sample("one", "music", 1), sample("one", "photos", 0),
+	}, func(e *monitoring.AlertEngine, a []monitoring.Alert) bool {
+		return len(a) >= 1 && len(e.ActiveAlerts()) == 1
+	})
+	if len(notices) != 1 || notices[0].ResolvedAt == nil || notices[0].Labels["tenant_id"] != "one" ||
+		notices[0].Labels["container_name"] != "music" || second.ActiveAlerts()[0].Key().ContainerName != "photos" {
+		t.Fatalf("incorrect resolution or duplicate notification: %+v", notices)
+	}
+	// A new container must start its own For window when the previous one
+	// clears. A persisted pending timer on this server cannot fire it early.
+	rule.For = time.Hour
+	old := time.Now().UTC().Add(-2 * time.Hour)
+	if err := store.UpsertState(context.Background(), monitoring.AlertState{TenantID: "one", ServerID: "shared", Rule: rule,
+		Labels: map[string]string{"container_name": "old"}, Active: true, ActiveSince: &old}); err != nil {
+		t.Fatal(err)
+	}
+	third, notices := run([]monitoring.MetricSample{sample("one", "new", 0), sample("one", "photos", 1)},
+		func(e *monitoring.AlertEngine, a []monitoring.Alert) bool {
+			return len(a) >= 1 && len(e.AllStatesForTenant(context.Background(), "one")) == 1
+		})
+	states := third.AllStatesForTenant(context.Background(), "one")
+	if len(notices) != 1 || notices[0].Labels["container_name"] != "photos" || notices[0].ResolvedAt == nil ||
+		len(states) != 1 || states[0].Key().ContainerName != "new" || states[0].ActiveSince == nil || states[0].FiredAt != nil {
+		t.Fatalf("a pending timer crossed containers: states=%+v notices=%+v", states, notices)
 	}
 }

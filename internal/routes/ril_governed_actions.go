@@ -184,6 +184,11 @@ func (h governedActionHandler) requestDecision(e *httpx.Event) error {
 
 type actionDecisionRequest struct {
 	AuditCorrelationID string `json:"audit_correlation_id"`
+	// ExpectedCardRevision, when supplied, binds the approval to the card
+	// revision the caller read: a card whose governed template changed since
+	// then is refused with 409 instead of approving an effect the caller never
+	// saw. An absent value keeps the previous behaviour exactly.
+	ExpectedCardRevision *int64 `json:"expected_card_revision,omitempty"`
 }
 
 func (h governedActionHandler) approve(e *httpx.Event) error { return h.decision(e, true) }
@@ -198,11 +203,25 @@ func (h governedActionHandler) decision(e *httpx.Event, approve bool) error {
 	if decodeErr := decodeGovernedActionJSON(e, &body); decodeErr != nil {
 		return writeGovernedActionError(e, decodeErr)
 	}
+	// A revision precondition is a fact about an approval of the card's
+	// current effect; a deny is never bound to one and never ignores a stated
+	// one.
+	if !approve && body.ExpectedCardRevision != nil {
+		return writeGovernedActionError(e, errGovernedActionRequest)
+	}
+	cardID := e.Request.PathValue("cardId")
 	var card *actions.GovernedCard
-	if approve {
-		card, err = h.config.Authority.Approve(e.Request.Context(), scope.tenantID, scope.ownerID, e.Request.PathValue("cardId"), body.AuditCorrelationID, h.config.Now())
-	} else {
-		card, err = h.config.Authority.Deny(e.Request.Context(), scope.tenantID, scope.ownerID, e.Request.PathValue("cardId"), body.AuditCorrelationID, h.config.Now())
+	switch {
+	case approve && body.ExpectedCardRevision != nil:
+		guarded, ok := h.config.Authority.(actions.RevisionGuardedApprover)
+		if !ok {
+			return writeGovernedActionError(e, actions.ErrCardConflict)
+		}
+		card, err = guarded.ApproveAtRevision(e.Request.Context(), scope.tenantID, scope.ownerID, cardID, body.AuditCorrelationID, *body.ExpectedCardRevision, h.config.Now())
+	case approve:
+		card, err = h.config.Authority.Approve(e.Request.Context(), scope.tenantID, scope.ownerID, cardID, body.AuditCorrelationID, h.config.Now())
+	default:
+		card, err = h.config.Authority.Deny(e.Request.Context(), scope.tenantID, scope.ownerID, cardID, body.AuditCorrelationID, h.config.Now())
 	}
 	if err != nil {
 		return writeGovernedActionError(e, err)

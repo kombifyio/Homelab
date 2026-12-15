@@ -113,10 +113,11 @@ type hostDiscovery struct {
 // never produced evidence". Without that distinction an empty service list is
 // unreadable, which is exactly the failure this file exists to fix.
 type discoveryOutcome struct {
-	Services      []Service
-	DockerVersion string
-	Probed        bool
-	Complete      bool
+	Services       []Service
+	DockerVersion  string
+	DockerComplete bool
+	Probed         bool
+	Complete       bool
 }
 
 func newHostDiscovery(cfg DiscoveryConfig) *hostDiscovery {
@@ -168,22 +169,24 @@ func (d *hostDiscovery) discover(ctx context.Context) discoveryOutcome {
 	budgetCtx, cancel := context.WithTimeout(ctx, d.cfg.Budget)
 	defer cancel()
 
-	outcome := discoveryOutcome{Complete: true}
-	collected := make([]Service, 0, d.cfg.MaxServices)
-	for _, probe := range []func(context.Context) ([]Service, bool, bool){
-		d.discoverDockerContainersCoverage,
-		d.discoverSystemdUnitsCoverage,
-	} {
-		services, probed, complete := probe(budgetCtx)
-		outcome.Complete = outcome.Complete && complete
-		if probed {
-			outcome.Probed = true
-		}
-		collected = append(collected, services...)
-	}
+	docker, dockerProbed, dockerComplete := d.discoverDockerContainersCoverage(budgetCtx)
+	dockerCount := len(docker)
+	dockerComplete = dockerComplete && budgetCtx.Err() == nil
+	units, unitsProbed, unitsComplete := d.discoverSystemdUnitsCoverage(budgetCtx)
+	outcome := discoveryOutcome{Probed: dockerProbed || unitsProbed, Complete: dockerComplete && unitsComplete}
+	collected := append(docker, units...)
 	unique := boundedUniqueServices(collected, len(collected)+1)
 	outcome.Complete = outcome.Complete && len(unique) <= d.cfg.MaxServices && budgetCtx.Err() == nil
 	outcome.Services = boundedUniqueServices(unique, d.cfg.MaxServices)
+	// A cap or a normalized name collision can hide a second replica. A
+	// separate systemd read failure cannot invalidate a complete Docker list.
+	retained := 0
+	for _, service := range outcome.Services {
+		if service.PlatformType == discoveryPlatformDocker {
+			retained++
+		}
+	}
+	outcome.DockerComplete = dockerProbed && dockerComplete && retained == dockerCount
 	outcome.DockerVersion = d.observeDockerVersion(budgetCtx)
 	return outcome
 }
@@ -270,6 +273,7 @@ func dockerContainerService(container dockerContainer) (Service, bool) {
 		Source:          serviceregistry.SourceObserved,
 		Instance:        "default",
 		ContainerID:     strings.TrimSpace(container.ID),
+		composeOneOff:   strings.EqualFold(labels["com.docker.compose.oneoff"], "true"),
 		PlatformID:      strings.TrimSpace(container.ID),
 		PlatformType:    discoveryPlatformDocker,
 		Image:           strings.TrimSpace(container.Image),

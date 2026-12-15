@@ -301,6 +301,11 @@ func (executor *StackKitExecutor) execute(ctx context.Context, command *agentpb.
 		process.Stdin = bytes.NewReader(command.RelocationPlanJson)
 	}
 	process.Env = stackKitChildEnvironment(os.Environ())
+	if split, _ := ctx.Value(connectorExecutorKey{}).(bool); split && stackkitcommand.IsApplicationConnectorOperation(command.Operation) {
+		// Select the fixed root-owned record. The child never takes a path
+		// or an identity from the caller or the daemon's environment.
+		process.Env = append(process.Env, "HOMELAB_GUARD_EXECUTOR=1")
+	}
 	// This value comes from the privileged executor's own configuration, never
 	// from the command body. The child independently checks that its workspace
 	// and evidence remain beneath this root before publishing a RIL profile.
@@ -1608,12 +1613,20 @@ func attestPinnedCLILocalEvidence(result *agentpb.StackKitResult, command *agent
 	if command == nil || !result.Success || len(result.CommandResultJson) == 0 {
 		return
 	}
-	if command.Operation == agentpb.StackKitOperation_STACKKIT_OPERATION_VERIFY && command.ExpectedPlanHash != "" {
+	boundVerify := command.Operation == agentpb.StackKitOperation_STACKKIT_OPERATION_VERIFY && command.ExpectedPlanHash != ""
+	governedRestart := command.Operation == agentpb.StackKitOperation_STACKKIT_OPERATION_SERVICE_RESTART && command.RilExecutionProof != nil
+	if boundVerify || governedRestart {
 		digest := sha256.Sum256(result.CommandResultJson)
 		proof := proto.Clone(result).(*agentpb.StackKitResult)
 		proof.PinnedCliEvidenceVerified = true
 		proof.PinnedCliEvidenceSha256 = "sha256:" + hex.EncodeToString(digest[:])
-		if _, err := stackkitcommand.ParseVerifyPlanEvidence(command, proof); err != nil {
+		var err error
+		if governedRestart {
+			_, err = stackkitcommand.ParseServiceActionEvidence(command, proof)
+		} else {
+			_, err = stackkitcommand.ParseVerifyPlanEvidence(command, proof)
+		}
+		if err != nil {
 			return
 		}
 		result.PinnedCliEvidenceVerified = true
@@ -1774,6 +1787,13 @@ func cloneStackKitReleasePin(pin *agentpb.StackKitReleasePin) *agentpb.StackKitR
 		ArchiveSha256:      pin.ArchiveSha256,
 		ReleaseIndexSha256: pin.ReleaseIndexSha256,
 	}
+}
+
+type connectorExecutorKey struct{}
+
+// WithConnectorExecutor selects split Guard custody for a privileged child.
+func WithConnectorExecutor(ctx context.Context) context.Context {
+	return context.WithValue(ctx, connectorExecutorKey{}, true)
 }
 
 func stackKitChildEnvironment(environment []string) []string {

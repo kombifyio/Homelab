@@ -1,17 +1,12 @@
 <script lang="ts">
   /**
-   * The paired two-axis profile card: how much guidance the person wants
-   * (tech affinity) beside how much a new homelab sets up for them (setup
-   * autonomy). The axes are independent; each decides only what it names, and
-   * their explanations stay behind the info icons. A choice is never stored
-   * here: the host saves it, and its skip stores nothing. Without
-   * `onSetupAutonomyChange` only the guidance axis renders: onboarding asks
-   * guidance alone, setup depth belongs to the creation wizard.
+   * How much guidance the person wants (tech affinity); its explanation stays
+   * behind the info icon. A choice is never stored here: the host saves it.
+   * Onboarding asks guidance alone; how much a new homelab sets up (setup
+   * autonomy) is the stack default of the creation wizard's Goals step.
    */
   import {
-    SETUP_AUTONOMIES,
     TECH_AFFINITIES,
-    type SelfDisclosureSetupAutonomy,
     type SelfDisclosureTechAffinity,
   } from "#lib/api/operatorProfile.js";
   import InfoTip from "#lib/components/wizard/InfoTip.svelte";
@@ -21,23 +16,14 @@
     /** Distinguishes radio groups when two cards share a page. */
     name: string;
     techAffinity: SelfDisclosureTechAffinity | null;
-    setupAutonomy?: SelfDisclosureSetupAutonomy | null;
     onTechAffinityChange: (value: SelfDisclosureTechAffinity) => void;
-    onSetupAutonomyChange?: (value: SelfDisclosureSetupAutonomy) => void;
   }
 
-  let {
-    name,
-    techAffinity,
-    setupAutonomy = null,
-    onTechAffinityChange,
-    onSetupAutonomyChange,
-  }: Props = $props();
+  let { name, techAffinity, onTechAffinityChange }: Props = $props();
 </script>
 
 <div
   class="axes"
-  class:single={!onSetupAutonomyChange}
   data-testid="self-disclosure-axes"
 >
   <fieldset class="axis" role="radiogroup">
@@ -73,62 +59,12 @@
       {/each}
     </div>
   </fieldset>
-
-  {#if onSetupAutonomyChange}
-  <fieldset class="axis" role="radiogroup">
-    <legend>
-      <span>{tr("wizard.selfDisclosure.question.setupAutonomy")}</span>
-      <InfoTip
-        topic={tr("wizard.selfDisclosure.question.setupAutonomy")}
-        text={tr("wizard.selfDisclosure.setupAutonomy.info")}
-      />
-    </legend>
-    <div class="options">
-      {#each SETUP_AUTONOMIES as value (value)}
-        <label
-          class:selected={setupAutonomy === value}
-          data-testid={`self-disclosure-setup-autonomy-${value}`}
-        >
-          <input
-            class="sr-only"
-            type="radio"
-            name={`${name}-setup-autonomy`}
-            {value}
-            checked={setupAutonomy === value}
-            onchange={() => onSetupAutonomyChange?.(value)}
-          />
-          <span class="dot" aria-hidden="true"><span></span></span>
-          <span
-            ><strong
-              >{tr(`wizard.selfDisclosure.setupAutonomy.${value}`)}</strong
-            ><small
-              >{tr(`wizard.selfDisclosure.setupAutonomy.hint.${value}`)}</small
-            ></span
-          >
-        </label>
-      {/each}
-    </div>
-    {#if setupAutonomy === "manual"}
-      <p class="note" data-testid="self-disclosure-manual-note">
-        {tr("wizard.selfDisclosure.setupAutonomy.manualNote")}
-      </p>
-    {/if}
-  </fieldset>
-  {/if}
 </div>
 
 <style>
   .axes {
     display: grid;
     gap: 20px;
-  }
-  @media (min-width: 760px) {
-    .axes:not(.single) {
-      grid-template-columns: repeat(2, minmax(0, 1fr));
-      align-items: start;
-    }
-  }
-  .axes.single {
     max-width: 32rem;
   }
   .axis {
@@ -207,12 +143,6 @@
     color: var(--muted-foreground);
     font-size: 11px;
     line-height: 1.45;
-  }
-  .note {
-    margin-top: 10px;
-    color: var(--muted-foreground);
-    font-size: 12px;
-    line-height: 1.6;
   }
   @media (prefers-reduced-motion: reduce) {
     label {

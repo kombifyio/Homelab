@@ -29,10 +29,14 @@ const stagingDeliveryIdentity = "kombify_runtime@7699436836349883199"
 func stagingDeliveryContext() error {
 	// GitHub's immutable repository ID survives an owner/repository rename and
 	// keeps hosted admission out of the public source's private organization map.
-	if os.Getenv("GITHUB_ACTIONS") != "true" || os.Getenv("GITHUB_REPOSITORY_ID") != "1252283457" ||
+	workspace := os.Getenv("GITHUB_REPOSITORY_ID") == "1252283457" &&
+		os.Getenv("GITHUB_WORKFLOW_REF") == os.Getenv("GITHUB_REPOSITORY")+"/.github/workflows/privileged-managed-pg.yml@refs/heads/main"
+	inlineExpand := os.Getenv("GITHUB_REPOSITORY_ID") == "1129956899" && os.Getenv("GITHUB_REPOSITORY") == "kombifyio/Homelab" &&
+		os.Getenv("GITHUB_WORKFLOW_REF") == "kombifyio/Homelab/.github/workflows/early-access-merge.yml@refs/heads/main" &&
+		os.Getenv("GITHUB_SHA") == buildRevision && os.Getenv("HOMELAB_DATABASE_CONTEXT") == "stage-development"
+	if os.Getenv("GITHUB_ACTIONS") != "true" || (!workspace && !inlineExpand) ||
 		os.Getenv("GITHUB_REF") != "refs/heads/main" || os.Getenv("GITHUB_RUN_ATTEMPT") != "1" ||
 		!regexp.MustCompile(`^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$`).MatchString(os.Getenv("GITHUB_REPOSITORY")) ||
-		os.Getenv("GITHUB_WORKFLOW_REF") != os.Getenv("GITHUB_REPOSITORY")+"/.github/workflows/privileged-managed-pg.yml@refs/heads/main" ||
 		!regexp.MustCompile(`^[a-f0-9]{40}$`).MatchString(buildRevision) || os.Getenv("HOMELAB_DATABASE_SOURCE_SHA") != buildRevision ||
 		os.Getenv("HOMELAB_DATABASE_MANIFEST_SHA256") != db.DeliveryForwardManifestDigest() ||
 		os.Getenv(db.EnvExpectedDatabaseIdentity) != stagingDeliveryIdentity {

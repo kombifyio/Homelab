@@ -36,6 +36,13 @@ export interface CreationProcess {
   appliesLaneDefaults: boolean;
   /** The Server step asks which role the server takes in the deployment. */
   asksServerRole: boolean;
+  /**
+   * The Goals step asks the stack default of the setup depth (the creator's
+   * setup autonomy, which Homelab writes into the new stack's bootstrap level).
+   */
+  asksSetupDepth: boolean;
+  /** The Goals step asks where the homelab is managed (the dashboard surface). */
+  asksDashboardSurface: boolean;
   /** Asks for the recommended distribution when a deployment is known. */
   layoutFlow?: CreationLayoutFlow;
   /** The steps in another order than the five steps' own. */
@@ -60,6 +67,8 @@ const base = {
   reusesOwner: false,
   appliesLaneDefaults: true,
   asksServerRole: false,
+  asksSetupDepth: false,
+  asksDashboardSurface: false,
 } satisfies Partial<CreationProcess>;
 
 export const CREATION_PROCESSES: Record<
@@ -72,6 +81,8 @@ export const CREATION_PROCESSES: Record<
     key: "stack",
     run: "found",
     operation: "stack",
+    asksSetupDepth: true,
+    asksDashboardSurface: true,
   },
   /** A new deployment on a server that is already enrolled. */
   "place-on-server": {
@@ -87,6 +98,7 @@ export const CREATION_PROCESSES: Record<
     },
     inheritsAccess: true,
     reusesOwner: true,
+    asksDashboardSurface: true,
   },
   /** One more server for an existing deployment. */
   "add-server": {
@@ -115,6 +127,7 @@ export const CREATION_PROCESSES: Record<
     reusesOwner: true,
     appliesLaneDefaults: false,
     asksServerRole: true,
+    asksDashboardSurface: true,
     layoutFlow: "add-server",
   },
   /**
@@ -151,6 +164,7 @@ export const CREATION_PROCESSES: Record<
     inheritsAccess: true,
     reusesOwner: true,
     appliesLaneDefaults: false,
+    asksDashboardSurface: true,
     layoutFlow: "add-use-case",
   },
   /** Users and sign-in of a running homelab, through its identity runtime. */

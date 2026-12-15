@@ -271,6 +271,7 @@ func (c *Client) Register(ctx context.Context) error {
 			stackkitcommand.VerifyExpectedPlanHashCapability,
 			stackkitcommand.RILPrimitiveHashCapability,
 			stackkitcommand.RILExecutionProofCapability,
+			stackkitcommand.RILRestartReceiptCapability,
 			stackkitcommand.WorkspaceInstanceCapability,
 			stackkitcommand.RestoreActivationCapability,
 			stackkitcommand.OriginalRecoveryReleaseCapability,

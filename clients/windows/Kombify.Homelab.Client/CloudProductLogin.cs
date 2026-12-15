@@ -107,6 +107,10 @@ internal sealed partial class ClientWindow
             _webView.CoreWebView2.Navigate(new Uri(ProductOrigin, "/dashboard").ToString());
             if (!deviceSignIn && _deviceSignIn is { } follower)
                 _ = follower.SignedInInteractivelyAsync(account);
+            // A machine that runs only this client enrolls its own key now, through this product's server
+            // (desktop-device-sign-in.v2.md §4 "Server programs", ClientWindow.DeviceEnrollment.cs): detached,
+            // after the state names the account, and never a part of this sign-in's outcome.
+            if (!deviceSignIn) _ = EnrollDeviceAsync(account);
             return account;
         }
         catch (Exception error) when (error is not OutOfMemoryException)

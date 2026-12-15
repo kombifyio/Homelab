@@ -125,6 +125,11 @@ func v2AuthProviderFromEnv() (*providers.Provider, error) {
 		Audience:     strings.TrimSpace(os.Getenv("HOMELAB_V2_AUTH_AUDIENCE")),
 		ClientID:     clientID,
 		ClientSecret: v2FirstEnv("HOMELAB_V2_AUTH_CLIENT_SECRET", "HOMELAB_AUTH_CLOUD_CLIENT_SECRET", "AUTH0_CLIENT_SECRET"),
+		// The interactive sign-in also asks for the person's kombify API access
+		// token when this deployment names the Gateway's audience
+		// (HOMELAB_V2_AUTH_API_AUDIENCE, device_enroll.go): that token is the one
+		// bearer a server program forwards a device enrollment with (v2 §4).
+		LoginAudience: v2AuthGatewayAudience(),
 	})
 }
 

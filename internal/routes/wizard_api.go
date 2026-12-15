@@ -7,6 +7,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/kombifyio/homelab/internal/routes/stacks"
 	"github.com/kombifyio/homelab/internal/routes/tenantguard"
 	ksapi "github.com/kombifyio/homelab/pkg/api"
 	"github.com/kombifyio/homelab/pkg/controlplane"
@@ -46,9 +47,11 @@ type WizardRouteConfig struct {
 	// applications already running on a selected existing server.
 	Servers  controlplane.ServerRuntimeStore
 	Services controlplane.ServiceRuntimeStore
-	// Stacks holds the connect-remote targets the person entered. An agent's
-	// connection test reaches only one of them; nil refuses every agent test.
-	Stacks WizardRemoteTargetStacks
+	// Stacks serves read-only deployment previews and connect-remote checks.
+	Stacks interface {
+		stacks.StackReader
+		WizardRemoteTargetStacks
+	}
 }
 
 type wizardRouteHandlers struct {
@@ -68,8 +71,8 @@ func RegisterWizardRoutes(r *httpx.Router, cfg WizardRouteConfig) {
 }
 
 // wizardPreviewRequest is the closed preview contract. base_spec carries the
-// existing kit deployment's spec for join previews until the wizard-run
-// endpoint resolves deployments server-side.
+// current spec for join previews. Extend always verifies the deployment
+// server-side, even when the caller provides a base.
 type wizardPreviewRequest struct {
 	Intent            specv2.WizardIntent     `json:"intent"`
 	BaseSpec          map[string]any          `json:"base_spec,omitempty"`
@@ -106,17 +109,26 @@ func (h wizardRouteHandlers) preview(e *httpx.Event) error {
 			"intent_projection_status":        "blocked", "blocked_capabilities": blocked,
 		})
 	}
-	seed, handled := h.previewSeed(e, request)
-	if handled {
-		return nil
+	seed, err := h.previewSeed(e, request)
+	if err != nil {
+		return err
+	}
+	mode := request.Intent.KitAssignment.Mode
+	existingDeployment := mode == specv2.KitAssignmentJoin || mode == specv2.KitAssignmentExtend
+	if mode == specv2.KitAssignmentExtend {
+		// An extension keeps the deployment name, just like runWizardExtend.
+		metadata, _ := seed["metadata"].(map[string]any)
+		if name, _ := metadata["name"].(string); strings.TrimSpace(name) != "" {
+			request.Intent.Name = name
+		}
 	}
 	// The preview promises what the run installs: a new Wiki without a
 	// current decision is refused here as the Wizard run refuses it.
 	if jobs.SelectsManagedWiki(request.Intent.Goals) {
 		tenantID, _ := tenantguard.TenantScope(requestExplicitTenantID(e), ownerID, "homelab.wizard.preview")
 		existing := false
-		if len(request.BaseSpec) > 0 {
-			raw, err := json.Marshal(request.BaseSpec)
+		if existingDeployment {
+			raw, err := json.Marshal(seed)
 			if err != nil {
 				return httpx.BadRequest(e, "Invalid base StackSpec")
 			}
@@ -195,7 +207,7 @@ func (h wizardRouteHandlers) preview(e *httpx.Event) error {
 	for _, goal := range request.Intent.Goals {
 		if goal == "smart-home" {
 			smartHomeCtx := request.SmartHomeContext
-			if request.Intent.KitAssignment.Mode == specv2.KitAssignmentJoin {
+			if existingDeployment {
 				workloads, _ := seed["workloads"].(map[string]any)
 				if _, exists := workloads["smart-home"]; exists {
 					smartHomeCtx.Existing = true
@@ -242,6 +254,10 @@ func (h wizardRouteHandlers) decodeWizardPreview(e *httpx.Event) (wizardPreviewR
 		return request, true
 	}
 	request.Intent, request.intentAdjustments = specv2.NormalizeCreationIntent(request.Intent)
+	if assignment := request.Intent.KitAssignment; assignment.Mode == specv2.KitAssignmentExtend && strings.TrimSpace(assignment.KitDeploymentID) == "" {
+		_ = httpx.NotFound(e, "Stack not found")
+		return request, true
+	}
 	if intentErr := request.Intent.Validate(); intentErr != nil {
 		_ = httpx.Error(e, http.StatusBadRequest, ksapi.ErrCodeValidation, intentErr.Error(), map[string]any{
 			inventoryReasonCodeField:          "wizard_intent_invalid",
@@ -252,37 +268,33 @@ func (h wizardRouteHandlers) decodeWizardPreview(e *httpx.Event) (wizardPreviewR
 	return request, false
 }
 
-// previewSeed resolves the projection base: the pinned kit seed template for
-// found runs, the caller-supplied current spec for join previews (until
-// wizard runs resolve deployments server-side in phase 3). handled == true
-// means the error response was already written.
-func (h wizardRouteHandlers) previewSeed(e *httpx.Event, request wizardPreviewRequest) (map[string]any, bool) {
-	if request.Intent.KitAssignment.Mode == specv2.KitAssignmentJoin {
+func (h wizardRouteHandlers) previewSeed(e *httpx.Event, request wizardPreviewRequest) (map[string]any, error) {
+	switch request.Intent.KitAssignment.Mode {
+	case specv2.KitAssignmentExtend:
+		return stacks.WizardExtendPreviewSeed(e, h.cfg.Stacks, h.cfg.Seeds, request.Intent, request.BaseSpec)
+	case specv2.KitAssignmentJoin:
 		if len(request.BaseSpec) == 0 {
-			_ = httpx.Error(e, http.StatusBadRequest, ksapi.ErrCodeValidation, "Join previews require base_spec until wizard runs resolve deployments server-side", map[string]any{
+			return nil, httpx.NewAPIError(http.StatusBadRequest, ksapi.ErrCodeValidation, "Join previews require base_spec until wizard runs resolve deployments server-side", map[string]any{
 				inventoryReasonCodeField:          "wizard_join_preview_requires_base_spec",
 				managedRuntimeDetailsRetryableKey: false,
 			})
-			return nil, true
 		}
-		return request.BaseSpec, false
+		return request.BaseSpec, nil
 	}
 	if h.cfg.Seeds == nil {
-		_ = httpx.Error(e, http.StatusServiceUnavailable, ksapi.ErrCodeUnavailable, "StackKits seed templates are not configured", map[string]any{
+		return nil, httpx.NewAPIError(http.StatusServiceUnavailable, ksapi.ErrCodeUnavailable, "StackKits seed templates are not configured", map[string]any{
 			inventoryReasonCodeField:          "wizard_seed_templates_unavailable",
 			managedRuntimeDetailsRetryableKey: true,
 		})
-		return nil, true
 	}
 	seed, seedErr := h.cfg.Seeds.Seed(request.Intent.KitAssignment.KitSlug)
 	if seedErr != nil {
-		_ = httpx.Error(e, http.StatusServiceUnavailable, ksapi.ErrCodeUnavailable, "Failed to load the kit seed: "+seedErr.Error(), map[string]any{
+		return nil, httpx.NewAPIError(http.StatusServiceUnavailable, ksapi.ErrCodeUnavailable, "Failed to load the kit seed: "+seedErr.Error(), map[string]any{
 			inventoryReasonCodeField:          "wizard_seed_unavailable",
 			managedRuntimeDetailsRetryableKey: true,
 		})
-		return nil, true
 	}
-	return seed, false
+	return seed, nil
 }
 
 func previewKitSlug(seed map[string]any) string {

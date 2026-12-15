@@ -280,54 +280,6 @@ export function gatewayRenewalNeedsSecondFactor(): boolean {
 }
 
 /**
- * Renew the API token in a small Universal Login window (session renewal,
- * AUTHENTICATION.md §6). A live Auth0 session completes it without a prompt;
- * after an `mfa_required` refusal it asks only for the second factor (PAPE
- * multi-factor acr). Pass a window opened inside a click handler when the
- * browser blocked the unprompted one. Returns "renewed", "blocked" (no window
- * could open), "dismissed" (closed without completing) or "unavailable" (no
- * SPA client in this build).
- */
-export async function renewGatewayTokenInWindow(
-  popup?: Window | null,
-): Promise<"renewed" | "blocked" | "dismissed" | "unavailable"> {
-  if (typeof window === "undefined") return "unavailable";
-  if (!isGatewayAuthConfigured() && !testClient) return "unavailable";
-  if (await insideClientShell()) return "unavailable";
-  const c = await getClient();
-  if (typeof c.loginWithPopup !== "function") return "unavailable";
-  try {
-    await c.loginWithPopup(
-      {
-        authorizationParams: {
-          audience: AUDIENCE,
-          scope: "openid profile email offline_access",
-          ...(stepUpRefusal !== null
-            ? { acr_values: MFA_STEP_UP_ACR_VALUES }
-            : {}),
-        },
-      },
-      popup ? { popup } : undefined,
-    );
-  } catch (err) {
-    // PopupOpenError: the browser refused the window. Anything else
-    // (cancelled, timeout) means the window closed without completing.
-    if (err instanceof Error && /window\.open returned/i.test(err.message)) {
-      return "blocked";
-    }
-    return "dismissed";
-  }
-  stepUpRefusal = null;
-  tokenInFlight = null;
-  try {
-    await getGatewayToken();
-    return "renewed";
-  } catch {
-    return "dismissed";
-  }
-}
-
-/**
  * Return the user's Auth0 access token for the kombify API audience.
  * Throws on failure (fail-closed) — callers must not treat a rejection as
  * "anonymous"; they should surface an error or use the parent-seed fallback.

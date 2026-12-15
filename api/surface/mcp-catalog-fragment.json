@@ -4,7 +4,7 @@
   "source": {
     "product": "homelab",
     "path": "api/openapi/homelab-v1.yaml",
-    "sha256": "890418b768b1ea34691f8c536dce2000ff6ff2c7a4549d6ebea96f09e9223ed0"
+    "sha256": "42ff40ecb70f46ae95fbc2f269a184885a8977405878d6511251b7507c4dd660"
   },
   "tools": [
     {
@@ -2221,6 +2221,26 @@
               },
               "provider_region": {
                 "type": "string"
+              },
+              "run_lifetime": {
+                "additionalProperties": false,
+                "description": "Optional irreversible lifetime for a new hosted managed deployment. Database-time expiry never renews; native teardown runs even after the caller disconnects. Does not grant entitlement, budget or capacity.",
+                "properties": {
+                  "run_id": {
+                    "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{7,127}$",
+                    "type": "string"
+                  },
+                  "ttl_seconds": {
+                    "maximum": 14400,
+                    "minimum": 300,
+                    "type": "integer"
+                  }
+                },
+                "required": [
+                  "run_id",
+                  "ttl_seconds"
+                ],
+                "type": "object"
               },
               "runtime_offering_id": {
                 "type": "string"
@@ -11001,60 +11021,6 @@
       "liveEnabled": false
     },
     {
-      "toolId": "homelab.read_application_connector",
-      "connectorFamily": "homelab",
-      "serverKey": "homelab",
-      "toolName": "read_application_connector",
-      "alias": "homelab.read_application_connector",
-      "title": "Read node-owned connector status and current published transport admission",
-      "description": "Returns a secret-free projection. An unavailable supporting catalog remains nondispatchable SourcePreview; stale evidence on a supporting pin requires current read-only verification. Dispatchability additionally requires current canonical host-key, node and lease authority.",
-      "inputSchema": {
-        "additionalProperties": false,
-        "properties": {
-          "service_id": {
-            "description": "Canonical service runtime ID",
-            "type": "string"
-          }
-        },
-        "required": [
-          "service_id"
-        ],
-        "type": "object"
-      },
-      "annotations": {
-        "readOnlyHint": true,
-        "destructiveHint": false,
-        "idempotentHint": true,
-        "openWorldHint": false
-      },
-      "featureKey": "mcp.customer.homelab.inventory.read",
-      "entitlementKey": "homelab.inventory.read",
-      "fgaObject": "tool:homelab/read_application_connector",
-      "auditEvent": "mcp.customer.homelab.inventory.read_application_connector",
-      "operationIds": [
-        "homelab.readApplicationConnector"
-      ],
-      "risk": "low",
-      "approvalPolicy": "none",
-      "actionClass": "read",
-      "quotaKey": "mcp.usage.homelab.inventory.read",
-      "upstream": {
-        "kind": "product-native",
-        "ref": "homelab"
-      },
-      "portalVisibilityGroup": "customer-build-preview",
-      "requiredScopes": [
-        "mcp:connect"
-      ],
-      "capabilityBundle": "homelab.inventory.read",
-      "requiredCapabilities": [
-        "homelab.inventory.read"
-      ],
-      "costBearing": false,
-      "upstreamKind": "product-native",
-      "liveEnabled": false
-    },
-    {
       "toolId": "homelab.read_creation_draft",
       "connectorFamily": "homelab",
       "serverKey": "homelab",
@@ -14694,81 +14660,6 @@
       "liveEnabled": true
     },
     {
-      "toolId": "homelab.setup_application_connector",
-      "connectorFamily": "homelab",
-      "serverKey": "homelab",
-      "toolName": "setup_application_connector",
-      "alias": "homelab.setup_application_connector",
-      "title": "Ensure or revoke one declared owned Home Assistant connector on its node",
-      "description": "Requires fresh backend ownership, positive operate authority, exact current inventory and Owner approval. Transports only closed correlation metadata through Guard to the published pinned CLI, whose local signedApply and Owner setup authority remain mandatory. Stores pre-send durable intent; unknown acknowledgement only reconciles the original operation read-only. Current v0.51.8 lacks the supporting catalog and returns nondispatchable SourcePreview. Credentials stay in node custody.",
-      "inputSchema": {
-        "additionalProperties": false,
-        "properties": {
-          "action": {
-            "enum": [
-              "ensure",
-              "revoke"
-            ],
-            "type": "string"
-          },
-          "expected_inventory_revision": {
-            "format": "int64",
-            "minimum": 1,
-            "type": "integer"
-          },
-          "owner_approved": {
-            "enum": [
-              true
-            ],
-            "type": "boolean"
-          },
-          "service_id": {
-            "description": "Canonical service runtime ID",
-            "type": "string"
-          }
-        },
-        "required": [
-          "service_id",
-          "action",
-          "expected_inventory_revision",
-          "owner_approved"
-        ],
-        "type": "object"
-      },
-      "annotations": {
-        "readOnlyHint": false,
-        "destructiveHint": true,
-        "idempotentHint": true,
-        "openWorldHint": false
-      },
-      "featureKey": "mcp.customer.homelab.inventory.operate",
-      "entitlementKey": "homelab.inventory.operate",
-      "fgaObject": "tool:homelab/setup_application_connector",
-      "auditEvent": "mcp.customer.homelab.inventory.setup_application_connector",
-      "operationIds": [
-        "homelab.setupApplicationConnector"
-      ],
-      "risk": "high",
-      "approvalPolicy": "human",
-      "actionClass": "destructive",
-      "quotaKey": "mcp.usage.homelab.inventory.operate",
-      "upstream": {
-        "kind": "product-native",
-        "ref": "homelab"
-      },
-      "portalVisibilityGroup": "customer-build-preview",
-      "requiredScopes": [
-        "mcp:connect"
-      ],
-      "capabilityBundle": "homelab.inventory.operate",
-      "requiredCapabilities": [
-        "homelab.inventory.operate"
-      ],
-      "costBearing": false,
-      "upstreamKind": "product-native",
-      "liveEnabled": true
-    },
-    {
       "toolId": "homelab.snooze_layout_recommendation",
       "connectorFamily": "homelab",
       "serverKey": "homelab",
@@ -16323,65 +16214,6 @@
       "capabilityBundle": "homelab.inventory.write",
       "requiredCapabilities": [
         "homelab.inventory.write"
-      ],
-      "costBearing": false,
-      "upstreamKind": "product-native",
-      "liveEnabled": true
-    },
-    {
-      "toolId": "homelab.verify_application_connector",
-      "connectorFamily": "homelab",
-      "serverKey": "homelab",
-      "toolName": "verify_application_connector",
-      "alias": "homelab.verify_application_connector",
-      "title": "Refresh the current node-owned connector through a distinct read-only job",
-      "description": "Retains the original signed setup operation and exact receipt, requires current published catalog and positive backend node/resource authority, and never reissues setup. Ordinary authenticated inventory reconciliation uses the same consumer for stale projections. Current v0.51.8 remains nondispatchable SourcePreview.",
-      "inputSchema": {
-        "additionalProperties": false,
-        "properties": {
-          "body": {
-            "additionalProperties": false,
-            "type": "object"
-          },
-          "service_id": {
-            "description": "Canonical service runtime ID",
-            "type": "string"
-          }
-        },
-        "required": [
-          "service_id",
-          "body"
-        ],
-        "type": "object"
-      },
-      "annotations": {
-        "readOnlyHint": true,
-        "destructiveHint": false,
-        "idempotentHint": true,
-        "openWorldHint": false
-      },
-      "featureKey": "mcp.customer.homelab.inventory.read",
-      "entitlementKey": "homelab.inventory.read",
-      "fgaObject": "tool:homelab/verify_application_connector",
-      "auditEvent": "mcp.customer.homelab.inventory.verify_application_connector",
-      "operationIds": [
-        "homelab.verifyApplicationConnector"
-      ],
-      "risk": "low",
-      "approvalPolicy": "none",
-      "actionClass": "read",
-      "quotaKey": "mcp.usage.homelab.inventory.read",
-      "upstream": {
-        "kind": "product-native",
-        "ref": "homelab"
-      },
-      "portalVisibilityGroup": "customer-build-preview",
-      "requiredScopes": [
-        "mcp:connect"
-      ],
-      "capabilityBundle": "homelab.inventory.read",
-      "requiredCapabilities": [
-        "homelab.inventory.read"
       ],
       "costBearing": false,
       "upstreamKind": "product-native",

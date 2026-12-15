@@ -20,6 +20,7 @@ import (
 	productnotifications "github.com/kombifyio/homelab/internal/notifications"
 	"github.com/kombifyio/homelab/internal/providercontrol"
 	"github.com/kombifyio/homelab/internal/routes/tenantguard"
+	"github.com/kombifyio/homelab/internal/runtimeproduct/vmlease"
 	ksapi "github.com/kombifyio/homelab/pkg/api"
 	"github.com/kombifyio/homelab/pkg/config"
 	"github.com/kombifyio/homelab/pkg/controlplane"
@@ -87,6 +88,7 @@ type createStackRequest struct {
 }
 
 type normalizedCreateStackRequest struct {
+	RunLifetime      *vmlease.RunLifetime
 	Name             string
 	Mode             string
 	UserConfig       map[string]interface{}
@@ -332,6 +334,17 @@ func (h crudRouteHandlers) admitManagedCreate(e *httpx.Event, ownerID, tenantID 
 	if err != nil {
 		return "", nil, true, httpx.BadRequest(e, "Invalid managed runtime specification: "+err.Error(), nil)
 	}
+	if lifetime := normalized.RunLifetime; lifetime != nil {
+		if !h.deploymentMode.IsSaaS() || lifetime.Validate() != nil {
+			return "", nil, true, httpx.BadRequest(e, "Invalid managed run_lifetime", nil)
+		}
+		if request.Metadata == nil {
+			request.Metadata = map[string]string{}
+		}
+		request.Metadata[vmlease.MetadataRunID] = lifetime.RunID
+		request.Metadata[vmlease.MetadataRunTTL] = strconv.Itoa(lifetime.TTLSeconds)
+	}
+
 	request.ReplayOnly = normalized.ProviderReplayOnly
 	delete(request.Metadata, monthlyruntime.MetadataKeyProviderPackage)
 	delete(request.Metadata, monthlyruntime.MetadataKeyProviderExecutionOfferingID)
@@ -943,6 +956,15 @@ func tenantIDFromRequest(e *httpx.Event) string {
 }
 
 func (h crudRouteHandlers) findOwnedStoreStack(e *httpx.Event, stackID string) (*controlplane.Stack, error) {
+	return findOwnedStack(e, h.stackStore, stackID)
+}
+
+// StackReader limits deployment lookups to an exact tenant and stack.
+type StackReader interface {
+	GetStack(ctx context.Context, tenantID, stackID string) (*controlplane.Stack, error)
+}
+
+func findOwnedStack(e *httpx.Event, store StackReader, stackID string) (*controlplane.Stack, error) {
 	ownerID, authErr := requireStackAuth(e)
 	if authErr != nil {
 		return nil, authErr
@@ -955,14 +977,17 @@ func (h crudRouteHandlers) findOwnedStoreStack(e *httpx.Event, stackID string) (
 	if stackID == "" {
 		return nil, httpx.NewBadRequestError("Stack ID is required", nil)
 	}
-	stack, err := h.stackStore.GetStack(e.Request.Context(), tenantID, stackID)
+	if store == nil {
+		return nil, httpx.NewAPIError(http.StatusServiceUnavailable, ksapi.ErrCodeUnavailable, "Stack lookup unavailable", nil)
+	}
+	stack, err := store.GetStack(e.Request.Context(), tenantID, stackID)
 	if err != nil {
 		if errors.Is(err, controlplane.ErrNotFound) {
 			return nil, httpx.NewNotFoundError("Stack not found", nil)
 		}
 		return nil, httpx.NewInternalServerError("Failed to fetch stack", nil)
 	}
-	if stack.OwnerSubjectID != ownerID {
+	if stack == nil || stack.TenantID != tenantID || stack.ID != stackID || stack.OwnerSubjectID != ownerID || stack.DeletedAt != nil {
 		// Indistinguishable from a missing stack (platform-s95wlq).
 		return nil, httpx.NewNotFoundError("Stack not found", nil)
 	}

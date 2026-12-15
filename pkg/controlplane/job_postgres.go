@@ -1238,7 +1238,9 @@ const unresolvedServiceJobSQL = `
  WHERE tenant_id = $1 AND stack_id = $2 AND id <> $4
  AND ((jsonb_typeof(result_json->'service_action_receipt'->'service_id') = 'string' AND result_json->'service_action_receipt'->>'service_id' = $3)
    OR (jsonb_typeof(payload_json->'service_id') = 'string' AND payload_json->>'service_id' = $3))
- AND (lower(btrim(state)) IN ('pending', 'running', 'waiting') OR result_json->'connector_outcome_unresolved' = 'true'::jsonb)
+ AND (lower(btrim(state)) IN ('pending', 'running', 'waiting') OR result_json->'connector_outcome_unresolved' = 'true'::jsonb
+   OR EXISTS (SELECT 1 FROM app_update_policy_claims c
+      WHERE c.tenant_id=jobs.tenant_id AND c.id=jobs.id AND c.status IN ('dispatched','outcome_unknown')))
 `
 
 func (s *PostgresStore) FindUnresolvedServiceJob(ctx context.Context, tenantID, stackID, serviceID, excludeJobID string) (string, error) {

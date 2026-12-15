@@ -50,6 +50,11 @@ type AuthHandlers struct {
 	// DPoP proof in, one short-lived kombify API access token out, never a
 	// refresh token or a cookie.
 	DeviceGatewayToken http.Handler
+	// DeviceEnroll is the enrollment of a desktop program's device key through
+	// this server (desktop-device-sign-in.v2.md §4, "Server programs"): the
+	// product session, the §4 body and the shell's DPoP proof in, the Gateway's
+	// answer out. A `server` program never enrolls any other way.
+	DeviceEnroll http.Handler
 	// HomeNodePairing mints the pairing token of this device's Windows Home
 	// Node for the signed-in person (platform-cq9chd): the product session and
 	// the device's DPoP proof in, a ten-minute single-use token out.
@@ -126,6 +131,9 @@ func (s *Server) MergeAuthHandlers(h AuthHandlers) {
 	if h.DeviceGatewayToken != nil {
 		s.auth.DeviceGatewayToken = h.DeviceGatewayToken
 	}
+	if h.DeviceEnroll != nil {
+		s.auth.DeviceEnroll = h.DeviceEnroll
+	}
 	if h.HomeNodePairing != nil {
 		s.auth.HomeNodePairing = h.HomeNodePairing
 	}
@@ -192,6 +200,9 @@ func (s *Server) Routes() http.Handler {
 	}
 	if s.auth.DeviceGatewayToken != nil {
 		mux.Handle("POST /api/v2/auth/device/gateway-token", s.auth.DeviceGatewayToken)
+	}
+	if s.auth.DeviceEnroll != nil {
+		mux.Handle("POST /api/v2/auth/device/enroll", s.auth.DeviceEnroll)
 	}
 	if s.auth.HomeNodePairing != nil {
 		mux.Handle("POST /api/v2/home-node/pairing", s.auth.HomeNodePairing)

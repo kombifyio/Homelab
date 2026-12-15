@@ -22,6 +22,21 @@ func stackKitConnectorArgs(release stackkitrelease.Release, workDir string, c *a
 	if err = catalog.Dispatchable(op); err != nil {
 		return nil, nil, err
 	}
+	if !catalog.ReviewedConnector() {
+		return nil, nil, fmt.Errorf("installed StackKits release lacks reviewed connector recovery")
+	}
+	var flags []string
+	if c.Operation == agentpb.StackKitOperation_STACKKIT_OPERATION_APPLICATION_CONNECTOR {
+		request, err := stackkitcommand.DecodeConnectorRequest(c.ApplicationConnectorRequestJson)
+		if err != nil {
+			return nil, nil, err
+		}
+		if request.Connector.EnableAssistIfMissing {
+			flags = append(flags, stackkitrelease.EnableAssistFlag)
+		}
+	} else if c.DryRun {
+		flags = append(flags, stackkitrelease.ConnectorObservationFlag)
+	}
 	dir := filepath.Join(workDir, ".stackkit")
 	if err = os.MkdirAll(dir, 0750); err != nil {
 		return nil, nil, err
@@ -35,7 +50,7 @@ func stackKitConnectorArgs(release stackkitrelease.Release, workDir string, c *a
 		return nil, nil, err
 	}
 	files := []string{path}
-	argv, err := catalog.RenderArgv(op, map[string]string{"connectorRequestFile": relativeStackKitPath(workDir, path), "operationId": c.ApplicationOperationId})
+	argv, err := catalog.RenderSelectedArgv(op, map[string]string{"connectorRequestFile": relativeStackKitPath(workDir, path), "operationId": c.ApplicationOperationId}, flags...)
 	if err != nil {
 		removeStackKitTempFiles(files)
 		return nil, nil, err

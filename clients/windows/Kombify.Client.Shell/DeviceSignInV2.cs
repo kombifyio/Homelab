@@ -2,6 +2,7 @@ using System.Globalization;
 using System.Net;
 using System.Net.Http.Headers;
 using System.Security.Cryptography;
+using System.Security.Principal;
 using System.Text;
 using System.Text.Json;
 
@@ -33,13 +34,28 @@ public sealed class DeviceKeyException(DeviceKeyFault fault, Exception inner)
 
 /// <summary>
 /// The persisted non-exportable P-256 key of this OS user (v2 §2): the TPM provider first, else the
-/// software provider. Opened silently; a program that finds none has no device to sign in with.
+/// software provider. Opened silently; a program that finds none has no device to sign in with, and the
+/// first interactive program on the OS user creates it (<see cref="Create"/>).
 /// </summary>
 public sealed class DeviceKey : IDisposable
 {
     public const string Name = "kombify-device-v1";
 
+    /// <summary>The §2 custody class of a key held by the TPM.</summary>
+    public const string HardwareCustody = "hardware";
+    /// <summary>The §2 custody class of a key held by the software key storage provider.</summary>
+    public const string SoftwareCustody = "os-protected";
+
     private static readonly CngProvider PlatformProvider = new("Microsoft Platform Crypto Provider");
+    // The stores in the §2 order, with the custody class each one's key is enrolled with (v2 §2, §4).
+    private static readonly (CngProvider Provider, string Custody)[] Stores =
+    [
+        (PlatformProvider, HardwareCustody),
+        (CngProvider.MicrosoftSoftwareKeyStorageProvider, SoftwareCustody),
+    ];
+    // Creation holds this mutex (§2): two programs starting together make one key, never two.
+    private const string CreationMutexName = @"Global\kombify.desktop-sign-in.v2.";
+    private static readonly TimeSpan CreationWait = TimeSpan.FromSeconds(5);
     private const CngKeyOpenOptions OpenOptions = CngKeyOpenOptions.UserKey | CngKeyOpenOptions.Silent;
 
     // CNG SECURITY_STATUS values the open branches on (the Companion's device key store uses the same).
@@ -54,10 +70,11 @@ public sealed class DeviceKey : IDisposable
     private readonly CngKey _key;
     private readonly ECDsaCng _ecdsa;
 
-    private DeviceKey(CngKey key)
+    private DeviceKey(CngKey key, string custody)
     {
         _key = key;
         _ecdsa = new ECDsaCng(key);
+        Custody = custody;
         var parameters = _ecdsa.ExportParameters(includePrivateParameters: false);
         X = Base64Url(parameters.Q.X!);
         Y = Base64Url(parameters.Q.Y!);
@@ -68,25 +85,29 @@ public sealed class DeviceKey : IDisposable
     public string Y { get; }
 
     /// <summary>
+    /// How this key is held (§2 custody classes): <see cref="HardwareCustody"/> in the TPM provider,
+    /// <see cref="SoftwareCustody"/> in the software one. The enrollment sends it (v2 §4).
+    /// </summary>
+    public string Custody { get; }
+
+    /// <summary>
     /// Opens the key of this OS user, or null when there is none. A busy or refusing store throws
     /// <see cref="DeviceKeyException"/>; it is never treated as "no key".
     /// </summary>
     public static DeviceKey? Open()
     {
         if (!OperatingSystem.IsWindows()) return null;
-        foreach (var provider in new[] { PlatformProvider, CngProvider.MicrosoftSoftwareKeyStorageProvider })
+        foreach (var (provider, custody) in Stores)
         {
             try
             {
-                return new DeviceKey(CngKey.Open(Name, provider, OpenOptions));
+                return new DeviceKey(CngKey.Open(Name, provider, OpenOptions), custody);
             }
-            catch (CryptographicException error) when (error.HResult is NteBadKeyset or NteNoKey
-                or NteBadProvider or NteProviderDll or NteNotSupported or NteDeviceNotFound)
+            catch (CryptographicException error) when (AbsentOrUnsupported(error))
             {
                 // No key, or no such provider (no TPM), in this store: the next one.
             }
-            catch (CryptographicException error) when (error.HResult == NteDeviceNotReady
-                || (error.HResult & unchecked((int)0xFFFF0000)) == unchecked((int)0x80280000))
+            catch (CryptographicException error) when (Busy(error))
             {
                 throw new DeviceKeyException(DeviceKeyFault.Busy, error);
             }
@@ -97,6 +118,65 @@ public sealed class DeviceKey : IDisposable
         }
         return null;
     }
+
+    /// <summary>
+    /// This OS user's device key — the one that exists, else a new one (§2): CNG, the TPM provider first, else the
+    /// software one, non-exportable either way. Creation holds the §2 mutex, so that two programs of the same OS
+    /// user starting together make one key. A store that cannot answer now throws
+    /// <see cref="DeviceKeyException"/> with <see cref="DeviceKeyFault.Busy"/> and creates nothing elsewhere: a
+    /// second key next to an inaccessible TPM key would be a defect, not a fallback.
+    /// </summary>
+    public static DeviceKey Create()
+    {
+        if (!OperatingSystem.IsWindows())
+            throw new DeviceKeyException(DeviceKeyFault.Failed, new PlatformNotSupportedException("A device key needs CNG."));
+        if (Open() is { } existing) return existing;
+        using var gate = DeviceKeyGate.TryAcquire(CreationMutexName + DeviceKeyGate.UserSid(), CreationWait)
+            ?? throw new DeviceKeyException(DeviceKeyFault.Busy,
+                new TimeoutException("Another kombify program is creating the device key."));
+        // Another kombify program may have made the key while this one waited for the mutex.
+        if (Open() is { } raced) return raced;
+        foreach (var (provider, custody) in Stores)
+        {
+            try
+            {
+                using (CngKey.Create(CngAlgorithm.ECDsaP256, Name, new CngKeyCreationParameters
+                       {
+                           Provider = provider,
+                           ExportPolicy = CngExportPolicies.None,
+                           KeyCreationOptions = CngKeyCreationOptions.None,
+                           KeyUsage = CngKeyUsages.Signing,
+                       }))
+                {
+                    return Open() ?? throw new DeviceKeyException(DeviceKeyFault.Failed,
+                        new CryptographicException("The device key cannot be opened although it was just created."));
+                }
+            }
+            catch (CryptographicException error) when (provider == PlatformProvider && AbsentOrUnsupported(error))
+            {
+                // No TPM 2.0 on this machine, or it does not carry this key: os-protected custody follows.
+            }
+            catch (CryptographicException error) when (Busy(error))
+            {
+                throw new DeviceKeyException(DeviceKeyFault.Busy, error);
+            }
+            catch (CryptographicException error)
+            {
+                throw new DeviceKeyException(DeviceKeyFault.Failed, error);
+            }
+        }
+        throw new DeviceKeyException(DeviceKeyFault.Failed,
+            new CryptographicException("No key storage provider could hold the device key."));
+    }
+
+    /// <summary>No key in that store, or no such provider on this machine: the next store may hold one.</summary>
+    private static bool AbsentOrUnsupported(CryptographicException error) =>
+        error.HResult is NteBadKeyset or NteNoKey or NteBadProvider or NteProviderDll or NteNotSupported
+            or NteDeviceNotFound;
+
+    /// <summary>The store cannot answer now. Retried later, and never a reason to create a key somewhere else.</summary>
+    private static bool Busy(CryptographicException error) =>
+        error.HResult == NteDeviceNotReady || (error.HResult & unchecked((int)0xFFFF0000)) == unchecked((int)0x80280000);
 
     /// <summary>ES256 signature (IEEE P1363 r||s) over <paramref name="data"/>.</summary>
     internal byte[] Sign(byte[] data) => _ecdsa.SignData(data, HashAlgorithmName.SHA256);
@@ -207,9 +287,26 @@ public static class DeviceSignInExchange
         ProveCoreAsync(http, GatewaySignInUrl(deviceId), GatewaySignInUrl(deviceId), key,
             JsonSerializer.Serialize(new { client }), null, HttpStatusCode.OK, cancellationToken, stopOnBudget: true);
 
+    /// <summary>The Gateway's enrollment route (v2 §4): the one URL an enrollment proof is bound to (<c>htu</c>).</summary>
+    public static Uri GatewayDevicesUrl => new("https://api.kombify.io/v1/devices");
+
+    /// <summary>
+    /// The enrollment of this OS user's device key through the program's own server (v2 §4, "Server programs"):
+    /// the body the caller built (platform, custody class, display name, <c>app_id</c>) and one proof of
+    /// <paramref name="key"/> bound to <see cref="GatewayDevicesUrl"/> go to <paramref name="serverRoute"/>,
+    /// which forwards both with the person's bearer. The nonce challenge, the single-use nonce and the transient
+    /// backoff are the sign-in's own rules (§6.2, §11); 200 is the answer, its body the Gateway's
+    /// (<c>device_id</c>, <c>created</c>). The caller supplies the Runtime's double-submit token as
+    /// <paramref name="csrfToken"/> and in <paramref name="cookieHeader"/>, and owns the deadline.
+    /// </summary>
+    public static Task<DeviceSignInTransfer> EnrollAsync(HttpClient http, Uri serverRoute, string body, DeviceKey key,
+        string cookieHeader, string csrfToken, CancellationToken cancellationToken) =>
+        ProveCoreAsync(http, serverRoute, GatewayDevicesUrl, key, body, cookieHeader, HttpStatusCode.OK,
+            cancellationToken, stopOnBudget: false, csrfToken: csrfToken);
+
     private static async Task<DeviceSignInTransfer> ProveCoreAsync(HttpClient http, Uri serverRoute, Uri gateway,
         DeviceKey key, string body, string? cookieHeader, HttpStatusCode success, CancellationToken cancellationToken,
-        bool stopOnBudget)
+        bool stopOnBudget, string? csrfToken = null)
     {
         string? nonce = null;
         var skew = TimeSpan.Zero;
@@ -230,6 +327,7 @@ public static class DeviceSignInExchange
                     };
                     request.Headers.Add("DPoP", proof);
                     if (cookieHeader is not null) request.Headers.TryAddWithoutValidation("Cookie", cookieHeader);
+                    if (csrfToken is not null) request.Headers.Add("X-CSRF-Token", csrfToken);
                     request.Headers.Accept.Add(new MediaTypeWithQualityHeaderValue("application/json"));
                     using var response = await http.SendAsync(request, cancellationToken).ConfigureAwait(false);
                     var answer = await ReadAnswerAsync(response, cancellationToken).ConfigureAwait(false);
@@ -283,34 +381,107 @@ public static class DeviceSignInExchange
     }
 
     /// <summary>
-    /// The refusal of an answer. Only the Gateway's shape (<c>class</c>, <c>retryable</c>, <c>ask</c> and a
-    /// <c>device_</c>-prefixed code, or this server's own) is believed; anything else, and every 5xx, 429 and
-    /// 408, is transient.
+    /// The Gateway's device-refusal shape supplies its class and ask decision. Runtime middleware can
+    /// instead send <c>{error:{code}}</c>. Other 4xx answers are configuration refusals; 408, 429 and 5xx
+    /// remain transient, as do the proof's nonce, replay and clock challenges.
     /// </summary>
     internal static DeviceSignInRefusal ReadRefusal(HttpResponseMessage response, string answer)
     {
         var status = (int)response.StatusCode;
         var retryAfter = response.Headers.RetryAfter?.Delta;
-        string code = "", cls = "transient";
+        string code = "", cls = status is >= 400 and < 500 && status is not (408 or 429) ? "configuration" : "transient";
         var ask = false;
         try
         {
             using var document = JsonDocument.Parse(answer);
             var root = document.RootElement;
-            code = root.TryGetProperty("error", out var e) && e.ValueKind == JsonValueKind.String ? e.GetString() ?? "" : "";
+            if (root.ValueKind != JsonValueKind.Object)
+                return new DeviceSignInRefusal(status, code, cls, false, retryAfter);
+            if (root.TryGetProperty("error", out var e))
+                code = e.ValueKind == JsonValueKind.String ? e.GetString() ?? ""
+                    : e.ValueKind == JsonValueKind.Object && e.TryGetProperty("code", out var nested) && nested.ValueKind == JsonValueKind.String
+                        ? nested.GetString() ?? "" : "";
             var parsedClass = root.TryGetProperty("class", out var c) && c.ValueKind == JsonValueKind.String ? c.GetString() : null;
-            ask = root.TryGetProperty("ask", out var a) && a.ValueKind == JsonValueKind.True;
             var shaped = root.TryGetProperty("retryable", out _) && root.TryGetProperty("ask", out _)
                 && parsedClass is "definite" or "transient" or "configuration"
                 && (code.StartsWith("device_", StringComparison.Ordinal) || code is "use_dpop_nonce" or "access_denied" or "membership_required" or "session_required"
                     or "origin_refused" or "json_required");
-            if (shaped) cls = parsedClass!;
+            if (shaped)
+            {
+                cls = parsedClass!;
+                ask = root.TryGetProperty("ask", out var a) && a.ValueKind == JsonValueKind.True;
+            }
+            else if (code is "use_dpop_nonce" or "device_proof_replayed" or "device_proof_clock") cls = "transient";
         }
         catch (JsonException)
         {
-            // Not a refusal of ours: transient.
+            // Preserve the status-based class for a non-JSON middleware or proxy answer.
         }
         if (status >= 500 || status is 429 or 408) cls = "transient";
         return new DeviceSignInRefusal(status, code, cls, ask, retryAfter);
+    }
+}
+
+/// <summary>
+/// The §2 creation mutex of the device key (<c>Global\kombify.desktop-sign-in.v2.&lt;SID&gt;</c>), released when it
+/// is disposed: the wait is bounded, and a program that dies holding it leaves it abandoned rather than lost.
+/// </summary>
+internal sealed class DeviceKeyGate : IDisposable
+{
+    private readonly Mutex _mutex;
+
+    private DeviceKeyGate(Mutex mutex) => _mutex = mutex;
+
+    /// <summary>The named mutex, or null when it is not had within <paramref name="wait"/> or cannot be opened.</summary>
+    public static DeviceKeyGate? TryAcquire(string name, TimeSpan wait)
+    {
+        Mutex mutex;
+        try
+        {
+            mutex = new Mutex(false, name);
+        }
+        catch (Exception error) when (error is UnauthorizedAccessException or IOException or WaitHandleCannotBeOpenedException)
+        {
+            return null;
+        }
+        var held = false;
+        try
+        {
+            held = mutex.WaitOne(wait);
+        }
+        catch (AbandonedMutexException)
+        {
+            held = true; // a creator died holding it; it is this program's now
+        }
+        if (held) return new DeviceKeyGate(mutex);
+        mutex.Dispose();
+        return null;
+    }
+
+    /// <summary>The <c>SID</c> of this OS user: one key and one mutex per OS user (v2 §9).</summary>
+    public static string UserSid()
+    {
+        try
+        {
+            using var identity = WindowsIdentity.GetCurrent();
+            return identity.User?.Value ?? "";
+        }
+        catch (Exception error) when (error is System.Security.SecurityException or UnauthorizedAccessException)
+        {
+            return "";
+        }
+    }
+
+    public void Dispose()
+    {
+        try
+        {
+            _mutex.ReleaseMutex();
+        }
+        catch (ApplicationException)
+        {
+            // Not held by this thread any more: nothing to release.
+        }
+        _mutex.Dispose();
     }
 }

@@ -34,6 +34,7 @@ const (
 	// GovernedReasonAccountErasure: the owner's confirmed account erasure
 	// reached Homelab, which removes provider resources before erasing.
 	GovernedReasonAccountErasure GovernedReason = "account_erasure"
+	GovernedReasonRunExpired     GovernedReason = "managed_run_expired"
 	// GovernedReasonBillingExportWindowExpired: the terms 17.2 export window
 	// of a billing-suspended server ended, so the day-30 cleanup sweep removes
 	// the stopped server (billing_export_sweep.go).
@@ -86,6 +87,7 @@ type governedDecommissionRequest struct {
 	// ExportWindowEndsAt is the ended export window of the billing hold
 	// (billing export window expiry).
 	ExportWindowEndsAt time.Time
+	RunExpiresAt       time.Time
 }
 
 // governedAdmission travels inside ActionRequest. It is unexported, so only
@@ -127,6 +129,9 @@ func (g *governedAdmission) authorize(lease vmlease.Lease, req ActionRequest, te
 	}
 	if strings.TrimSpace(lease.Subject.OrgID) != tenantID || strings.TrimSpace(lease.Subject.ID) != g.ownerSubjectID {
 		return ErrGovernedOwnerMismatch
+	}
+	if g.reason == GovernedReasonRunExpired && (lease.Metadata[vmlease.MetadataRunID] == "" || lease.ValidUntil.IsZero() || g.admittedAt.Before(lease.ValidUntil) || g.evidence != "managed_run_expires_at:"+lease.ValidUntil.UTC().Format(time.RFC3339)) {
+		return ErrGovernedRequestInvalid
 	}
 	// An account erasure names a user; a billing hold may stand on any
 	// managed server of the account, including an organization's.
@@ -183,6 +188,11 @@ func (s *Service) admitGoverned(req governedDecommissionRequest) (*governedAdmis
 			return nil, ErrGovernedRequestInvalid
 		}
 		admission.evidence = governedEvidenceErasurePrefix + erasureRequestID
+	case GovernedReasonRunExpired:
+		if req.RunExpiresAt.IsZero() || admission.admittedAt.Before(req.RunExpiresAt) {
+			return nil, ErrGovernedRequestInvalid
+		}
+		admission.evidence = "managed_run_expires_at:" + req.RunExpiresAt.UTC().Format(time.RFC3339)
 	case GovernedReasonBillingExportWindowExpired:
 		// Only an export window that has already ended admits the teardown.
 		if req.ExportWindowEndsAt.IsZero() || admission.admittedAt.Before(req.ExportWindowEndsAt) {

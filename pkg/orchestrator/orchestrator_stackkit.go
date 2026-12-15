@@ -2,13 +2,16 @@ package orchestrator
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
 	"github.com/kombifyio/homelab/pkg/controlplane"
 	"github.com/kombifyio/homelab/pkg/jobs"
+	"github.com/kombifyio/homelab/pkg/stackkitcommand"
 )
 
 var ErrStackKitLifecycleUnavailable = errors.New("typed StackKits lifecycle is unavailable")
@@ -254,11 +257,14 @@ func (o *Orchestrator) EnqueueStackKitLifecycle(ctx context.Context, request job
 		if readErr != nil || worker == nil {
 			return "", ErrStackKitLifecycleUnavailable
 		}
+		if expected := normalized.Connector.Request.Connector.ExpectedGuard; expected != "" && expected != "guard:"+binding.ServerID+"/"+binding.WorkerID {
+			return "", ErrStackKitLifecycleUnavailable
+		}
 		generation, admitted := o.commandAuthorityGeneration(ctx, normalized.TenantID, *worker)
 		if !admitted {
 			return "", ErrStackKitLifecycleUnavailable
 		}
-		if normalized.Connector.OriginalOperationID != "" && normalized.Connector.WorkerGeneration != generation {
+		if (normalized.Operation == jobs.StackKitLifecycleApplicationConnector || normalized.Connector.OriginalOperationID != "") && normalized.Connector.WorkerGeneration != generation {
 			return "", ErrStackKitLifecycleUnavailable
 		}
 		normalized.Connector.WorkerGeneration = generation
@@ -942,30 +948,61 @@ type ManagedBackupDeniedError struct{ Details map[string]any }
 
 func (e *ManagedBackupDeniedError) Error() string { return "managed backup admission denied" }
 
-// AuthorizeApplicationConnectorRead reuses dispatch admission for a read
-// projection without granting mutation or reserving a job. It resolves current
-// placement from the canonical stack and approved worker, never public metadata.
-func (o *Orchestrator) AuthorizeApplicationConnectorRead(ctx context.Context, req jobs.StackKitLifecycleRequest) error {
-	if o == nil || req.Connector == nil {
-		return ErrStackKitLifecycleUnavailable
+// ReviewApplicationConnector resolves the approved worker on this exact
+// server before the owner can consent. It neither reserves nor dispatches a
+// job. The worker's runtime agent id can differ from its registry id.
+func (o *Orchestrator) ReviewApplicationConnector(ctx context.Context, req jobs.StackKitLifecycleRequest) (string, int64, error) {
+	if o == nil || o.workerStore == nil || req.Connector == nil || req.AgentID == "" {
+		return "", 0, ErrStackKitLifecycleUnavailable
 	}
 	stack, err := o.findStackForJob(ctx, req.StackID, ProvisionStackOptions{RequestContext: ctx, TenantID: req.TenantID, OwnerID: req.OwnerID})
 	if err != nil {
-		return err
+		return "", 0, err
 	}
 	rollout := stackKitRolloutBinding(stack)
 	req.StackKit, req.SpecPath = rollout.StackKit, rollout.SpecPath
 	bindings, err := o.approvedStackKitLifecycleAgentBindings(ctx, stack)
 	if err != nil {
-		return err
+		return "", 0, err
 	}
 	for _, binding := range bindings {
-		if binding.WorkerID == req.AgentID && binding.ServerID == req.Connector.ServerID {
-			req.AgentID = binding.AgentID
-			return o.authorizeApplicationConnector(ctx, req)
+		if binding.WorkerID != req.AgentID || binding.ServerID != req.Connector.ServerID || binding.NodeID != req.NodeID {
+			continue
 		}
+		worker, err := o.workerStore.GetWorker(ctx, req.TenantID, binding.WorkerID)
+		if err != nil || worker == nil {
+			return "", 0, ErrStackKitLifecycleUnavailable
+		}
+		generation, ok := o.commandAuthorityGeneration(ctx, req.TenantID, *worker)
+		if !ok {
+			return "", 0, ErrStackKitLifecycleUnavailable
+		}
+		req.AgentID = binding.AgentID
+		current := *req.Connector
+		current.WorkerGeneration = generation
+		// Check the same transport and recovery support before showing a
+		// change as we require at enqueue and before dispatch.
+		req.Operation = jobs.StackKitLifecycleApplicationConnector
+		req.Connector = &current
+		if err := o.authorizeApplicationConnector(ctx, req); err != nil {
+			return "", 0, err
+		}
+		return req.AgentID, generation, nil
 	}
-	return ErrStackKitLifecycleUnavailable
+	return "", 0, ErrStackKitLifecycleUnavailable
+}
+
+// Both enrollment and scheduled maintenance require a Guard that can
+// recover interrupted work using signed observations.
+func supportsConnectorChanges(worker *controlplane.Worker) bool {
+	if worker == nil {
+		return false
+	}
+	raw, err := json.Marshal(worker.Capabilities["stackkit_capabilities"])
+	var advertised []string
+	return err == nil && json.Unmarshal(raw, &advertised) == nil &&
+		slices.Contains(advertised, stackkitcommand.ApplicationConnectorCapability) &&
+		slices.Contains(advertised, stackkitcommand.ReviewedConnectorCapability)
 }
 
 // commandAuthorityGeneration is the worker's credential generation for
@@ -1021,6 +1058,11 @@ func (o *Orchestrator) authorizeApplicationConnector(ctx context.Context, req jo
 	worker, err := o.workerStore.GetWorker(ctx, req.TenantID, binding.WorkerID)
 	if err != nil || worker == nil {
 		return ErrStackKitLifecycleUnavailable
+	}
+	if req.Operation == jobs.StackKitLifecycleApplicationConnector || req.Operation == jobs.StackKitLifecycleApplicationConnectorVerify {
+		if !jobs.SupportsConnectorRecovery(o.StackKitCommander()) || !supportsConnectorChanges(worker) {
+			return ErrStackKitLifecycleUnavailable
+		}
 	}
 	// A key-bound Guard that was never rotated holds generation 0; it is
 	// admitted only with the bound host key that the checks below require of

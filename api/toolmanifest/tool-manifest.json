@@ -2633,6 +2633,26 @@
               "provider_region": {
                 "type": "string"
               },
+              "run_lifetime": {
+                "additionalProperties": false,
+                "description": "Optional irreversible lifetime for a new hosted managed deployment. Database-time expiry never renews; native teardown runs even after the caller disconnects. Does not grant entitlement, budget or capacity.",
+                "properties": {
+                  "run_id": {
+                    "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{7,127}$",
+                    "type": "string"
+                  },
+                  "ttl_seconds": {
+                    "maximum": 14400,
+                    "minimum": 300,
+                    "type": "integer"
+                  }
+                },
+                "required": [
+                  "run_id",
+                  "ttl_seconds"
+                ],
+                "type": "object"
+              },
               "runtime_offering_id": {
                 "type": "string"
               }
@@ -3055,6 +3075,23 @@
                 "type": "string"
               }
             },
+            "type": "object"
+          },
+          "run_lifetime": {
+            "additionalProperties": false,
+            "properties": {
+              "expires_at": {
+                "format": "date-time",
+                "type": "string"
+              },
+              "run_id": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "run_id",
+              "expires_at"
+            ],
             "type": "object"
           },
           "runtime_offering_id": {
@@ -3617,6 +3654,23 @@
             },
             "type": "object"
           },
+          "run_lifetime": {
+            "additionalProperties": false,
+            "properties": {
+              "expires_at": {
+                "format": "date-time",
+                "type": "string"
+              },
+              "run_id": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "run_id",
+              "expires_at"
+            ],
+            "type": "object"
+          },
           "runtime_offering_id": {
             "type": "string"
           },
@@ -3866,6 +3920,23 @@
                 "type": "string"
               }
             },
+            "type": "object"
+          },
+          "run_lifetime": {
+            "additionalProperties": false,
+            "properties": {
+              "expires_at": {
+                "format": "date-time",
+                "type": "string"
+              },
+              "run_id": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "run_id",
+              "expires_at"
+            ],
             "type": "object"
           },
           "runtime_offering_id": {
@@ -9268,6 +9339,10 @@
             ],
             "type": "object"
           },
+          "run_evidence_retained": {
+            "description": "For a run lease, true only after Homelab retained confirmed cleanup in its opaque product journal; a retention fault leaves lifecycle facts available and retries on a later read or sweep.",
+            "type": "boolean"
+          },
           "server": {
             "additionalProperties": false,
             "properties": {
@@ -9529,6 +9604,23 @@
             },
             "type": "object"
           },
+          "run_lifetime": {
+            "additionalProperties": false,
+            "properties": {
+              "expires_at": {
+                "format": "date-time",
+                "type": "string"
+              },
+              "run_id": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "run_id",
+              "expires_at"
+            ],
+            "type": "object"
+          },
           "runtime_offering_id": {
             "type": "string"
           },
@@ -9690,6 +9782,23 @@
                 "type": "string"
               }
             },
+            "type": "object"
+          },
+          "run_lifetime": {
+            "additionalProperties": false,
+            "properties": {
+              "expires_at": {
+                "format": "date-time",
+                "type": "string"
+              },
+              "run_id": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "run_id",
+              "expires_at"
+            ],
             "type": "object"
           },
           "runtime_offering_id": {
@@ -22983,67 +23092,6 @@
       }
     },
     {
-      "name": "read_application_connector",
-      "title": "Read node-owned connector status and current published transport admission",
-      "description": "Returns a secret-free projection. An unavailable supporting catalog remains nondispatchable SourcePreview; stale evidence on a supporting pin requires current read-only verification. Dispatchability additionally requires current canonical host-key, node and lease authority.",
-      "requiredCapability": "homelab.inventory.read",
-      "operationId": "readApplicationConnector",
-      "http": {
-        "method": "GET",
-        "path": "/api/v1/services/{serviceId}/connector"
-      },
-      "inputSchema": {
-        "additionalProperties": false,
-        "properties": {
-          "service_id": {
-            "description": "Canonical service runtime ID",
-            "type": "string"
-          }
-        },
-        "required": [
-          "service_id"
-        ],
-        "type": "object"
-      },
-      "outputSchema": {
-        "properties": {
-          "connector": {
-            "additionalProperties": true,
-            "description": "Secret-free projection of node verified receipt status; contains no token, secret reference or Owner key.",
-            "type": [
-              "object",
-              "null"
-            ]
-          },
-          "dispatchable": {
-            "type": "boolean"
-          },
-          "reason_code": {
-            "type": "string"
-          },
-          "service_id": {
-            "type": "string"
-          },
-          "source_preview": {
-            "type": "boolean"
-          }
-        },
-        "required": [
-          "service_id",
-          "source_preview",
-          "dispatchable",
-          "reason_code"
-        ],
-        "type": "object"
-      },
-      "annotations": {
-        "readOnlyHint": true,
-        "destructiveHint": false,
-        "idempotentHint": true,
-        "openWorldHint": false
-      }
-    },
-    {
       "name": "read_creation_draft",
       "title": "Read creation draft",
       "description": "Returns the owner's draft of one creation process: the current and furthest step and the non-secret answers, so a creation started in one frame (the kombify Cloud popup, a sheet, one step) continues in another one or on another device. An expired draft is gone; without a draft the answer is `draft: null`.",
@@ -24250,6 +24298,23 @@
                 "type": "string"
               }
             },
+            "type": "object"
+          },
+          "run_lifetime": {
+            "additionalProperties": false,
+            "properties": {
+              "expires_at": {
+                "format": "date-time",
+                "type": "string"
+              },
+              "run_id": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "run_id",
+              "expires_at"
+            ],
             "type": "object"
           },
           "runtime_offering_id": {
@@ -26268,6 +26333,23 @@
                 "type": "string"
               }
             },
+            "type": "object"
+          },
+          "run_lifetime": {
+            "additionalProperties": false,
+            "properties": {
+              "expires_at": {
+                "format": "date-time",
+                "type": "string"
+              },
+              "run_id": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "run_id",
+              "expires_at"
+            ],
             "type": "object"
           },
           "runtime_offering_id": {
@@ -29482,92 +29564,6 @@
       }
     },
     {
-      "name": "setup_application_connector",
-      "title": "Ensure or revoke one declared owned Home Assistant connector on its node",
-      "description": "Requires fresh backend ownership, positive operate authority, exact current inventory and Owner approval. Transports only closed correlation metadata through Guard to the published pinned CLI, whose local signedApply and Owner setup authority remain mandatory. Stores pre-send durable intent; unknown acknowledgement only reconciles the original operation read-only. Current v0.51.8 lacks the supporting catalog and returns nondispatchable SourcePreview. Credentials stay in node custody.",
-      "requiredCapability": "homelab.inventory.operate",
-      "operationId": "setupApplicationConnector",
-      "http": {
-        "method": "POST",
-        "path": "/api/v1/services/{serviceId}/connector"
-      },
-      "inputSchema": {
-        "additionalProperties": false,
-        "properties": {
-          "action": {
-            "enum": [
-              "ensure",
-              "revoke"
-            ],
-            "type": "string"
-          },
-          "expected_inventory_revision": {
-            "format": "int64",
-            "minimum": 1,
-            "type": "integer"
-          },
-          "owner_approved": {
-            "enum": [
-              true
-            ],
-            "type": "boolean"
-          },
-          "service_id": {
-            "description": "Canonical service runtime ID",
-            "type": "string"
-          }
-        },
-        "required": [
-          "service_id",
-          "action",
-          "expected_inventory_revision",
-          "owner_approved"
-        ],
-        "type": "object"
-      },
-      "outputSchema": {
-        "properties": {
-          "action": {
-            "enum": [
-              "application_connector",
-              "application_connector_verify"
-            ],
-            "type": "string"
-          },
-          "job_id": {
-            "type": "string"
-          },
-          "service_id": {
-            "type": "string"
-          },
-          "status": {
-            "enum": [
-              "queued",
-              "running",
-              "waiting",
-              "completed",
-              "failed",
-              "canceled"
-            ],
-            "type": "string"
-          }
-        },
-        "required": [
-          "job_id",
-          "service_id",
-          "action",
-          "status"
-        ],
-        "type": "object"
-      },
-      "annotations": {
-        "readOnlyHint": false,
-        "destructiveHint": true,
-        "idempotentHint": true,
-        "openWorldHint": false
-      }
-    },
-    {
       "name": "snooze_layout_recommendation",
       "title": "Snooze layout recommendation",
       "description": "Hides an open or snoozed layout recommendation of the authenticated owner until `until`, which must lie in the future and within 90 days, and answers its updated view. A recommendation in any other state answers 409 `layout_recommendation_changed`.",
@@ -29877,6 +29873,23 @@
                 "type": "string"
               }
             },
+            "type": "object"
+          },
+          "run_lifetime": {
+            "additionalProperties": false,
+            "properties": {
+              "expires_at": {
+                "format": "date-time",
+                "type": "string"
+              },
+              "run_id": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "run_id",
+              "expires_at"
+            ],
             "type": "object"
           },
           "runtime_offering_id": {
@@ -30436,6 +30449,23 @@
                 "type": "string"
               }
             },
+            "type": "object"
+          },
+          "run_lifetime": {
+            "additionalProperties": false,
+            "properties": {
+              "expires_at": {
+                "format": "date-time",
+                "type": "string"
+              },
+              "run_id": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "run_id",
+              "expires_at"
+            ],
             "type": "object"
           },
           "runtime_offering_id": {
@@ -31371,76 +31401,6 @@
       },
       "annotations": {
         "readOnlyHint": false,
-        "destructiveHint": false,
-        "idempotentHint": true,
-        "openWorldHint": false
-      }
-    },
-    {
-      "name": "verify_application_connector",
-      "title": "Refresh the current node-owned connector through a distinct read-only job",
-      "description": "Retains the original signed setup operation and exact receipt, requires current published catalog and positive backend node/resource authority, and never reissues setup. Ordinary authenticated inventory reconciliation uses the same consumer for stale projections. Current v0.51.8 remains nondispatchable SourcePreview.",
-      "requiredCapability": "homelab.inventory.read",
-      "operationId": "verifyApplicationConnector",
-      "http": {
-        "method": "POST",
-        "path": "/api/v1/services/{serviceId}/connector/verify"
-      },
-      "inputSchema": {
-        "additionalProperties": false,
-        "properties": {
-          "body": {
-            "additionalProperties": false,
-            "type": "object"
-          },
-          "service_id": {
-            "description": "Canonical service runtime ID",
-            "type": "string"
-          }
-        },
-        "required": [
-          "service_id",
-          "body"
-        ],
-        "type": "object"
-      },
-      "outputSchema": {
-        "properties": {
-          "action": {
-            "enum": [
-              "application_connector",
-              "application_connector_verify"
-            ],
-            "type": "string"
-          },
-          "job_id": {
-            "type": "string"
-          },
-          "service_id": {
-            "type": "string"
-          },
-          "status": {
-            "enum": [
-              "queued",
-              "running",
-              "waiting",
-              "completed",
-              "failed",
-              "canceled"
-            ],
-            "type": "string"
-          }
-        },
-        "required": [
-          "job_id",
-          "service_id",
-          "action",
-          "status"
-        ],
-        "type": "object"
-      },
-      "annotations": {
-        "readOnlyHint": true,
         "destructiveHint": false,
         "idempotentHint": true,
         "openWorldHint": false

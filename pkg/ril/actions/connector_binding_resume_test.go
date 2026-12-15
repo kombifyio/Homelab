@@ -1,9 +1,27 @@
 package actions
 
 import (
+	"encoding/json"
 	"errors"
+	"slices"
 	"testing"
+	"time"
+
+	rilaction "github.com/kombifyio/homelab/pkg/ril/actioncontract"
 )
+
+func TestManagedRestartKeepsOneExecutionAcrossRedelivery(t *testing.T) {
+	signal := ManagedSignalPrefix + "0123456789abcdef0123456789abcdef"
+	now := time.Now().UTC()
+	first := ManagedRestartExecution("home", "owner", signal, now)
+	retry := ManagedRestartExecution("home", "owner", signal, now.Add(time.Minute))
+	next := ManagedRestartExecution("home", "owner", ManagedSignalPrefix+"abcdef0123456789abcdef0123456789", now)
+	if !IsManagedRestart(first.CardID) || first.ConnectorProjection != nil || first.CardID != retry.CardID ||
+		first.TraceID != retry.TraceID || first.ExecutionID != retry.ExecutionID || first.IdempotencyKey != retry.IdempotencyKey ||
+		first.TraceID == next.TraceID || first.ExecutionID == next.ExecutionID || first.IdempotencyKey == next.IdempotencyKey {
+		t.Fatal("automatic restart lost its episode or gained a delegated binding")
+	}
+}
 
 // The fixed value is Gateway's independently computed binding projection for
 // this test vector; every changed input must fail before workflow resume.
@@ -39,6 +57,276 @@ func TestConnectorBindingFencesVerifyResume(t *testing.T) {
 			tc.change(&x)
 			if err := validateConnectorBinding(card, x); !errors.Is(err, ErrConnectorBindingRequired) {
 				t.Fatalf("changed projection was admitted: %v", err)
+			}
+		})
+	}
+}
+
+// selfHealTestCard is the card the authority's read path hands to a caller:
+// one governed template on one server, stamped exactly as scanGovernedCard
+// stamps it.
+func selfHealTestCard(primitive string) GovernedCard {
+	card := GovernedCard{
+		ID: "card-1", ServerID: "server-1", Status: "awaiting_approval", CardRevision: 1,
+		Template:  ActionTemplate{StackID: "stack-1", Primitive: rilaction.PrimitiveBinding{ID: primitive}},
+		CreatedAt: time.Date(2026, 12, 11, 9, 0, 0, 0, time.UTC),
+		UpdatedAt: time.Date(2026, 12, 11, 9, 0, 0, 0, time.UTC),
+	}
+	card.stampSelfHealPolicy()
+	return card
+}
+
+// The published open-default sets are the StackKits repair policy
+// (kombify-StackKits internal/diagnose/repair_policy.go, D-2026-12-11-02 Rules
+// 6 and 7). A drift here would let the projection admit a repair the node
+// refuses, or refuse one the agent may self-heal.
+func TestSelfHealActionSetsMatchRepairPolicy(t *testing.T) {
+	wantOpenDefault := []string{"restart-service", "reconcile-compose", "reload-router", "renew-tls", "retry-appsetup", "reconcile-coolify-proxy", "gc-dangling-images"}
+	if got := OpenDefaultSelfHealActions(); !slices.Equal(got, wantOpenDefault) {
+		t.Fatalf("open default set is %v, want %v", got, wantOpenDefault)
+	}
+	wantGuarded := []string{"wipe-volume", "clear-active-lease", "rotate-app-key", "restore-over-live", "widen-ingress", "bind-new-public-domain", "delete-resource"}
+	if got := GuardedSelfHealActions(); !slices.Equal(got, wantGuarded) {
+		t.Fatalf("guarded set is %v, want %v", got, wantGuarded)
+	}
+}
+
+// A card is open default only when its primitive is an exact member of the
+// closed reversible set, it binds no connector and carries no delegated grant,
+// and its approval record is not a high-stakes ceremony. Everything else waits
+// for a person, so an unrecognized or destructive repair can never self-heal.
+func TestOpenDefaultSelfHealPolicyVerdicts(t *testing.T) {
+	grant := &rilaction.GrantBinding{BindingRef: "binding-1", BindingHash: "sha256:e3f89c4a800425b4dbb857014abfd74ab3c2afa1acd28de36d9c9ae6239a84d5", Audience: "stackkits", Scopes: []string{"stackkit-service-restart"}, GrantedAt: "2026-12-11T09:00:00Z", ValidUntil: "2026-12-11T10:00:00Z"}
+	cases := []struct {
+		name    string
+		card    func() GovernedCard
+		allowed bool
+		reasons string
+	}{
+		{"gc dangling images", func() GovernedCard { return selfHealTestCard("gc-dangling-images") }, true, SelfHealReasonOpenDefaultReversible},
+		{"restart service", func() GovernedCard { return selfHealTestCard("restart-service") }, true, SelfHealReasonOpenDefaultReversible},
+		{"reconcile coolify proxy", func() GovernedCard { return selfHealTestCard("reconcile-coolify-proxy") }, true, SelfHealReasonOpenDefaultReversible},
+		{"guarded wipe volume", func() GovernedCard { return selfHealTestCard("wipe-volume") }, false, SelfHealReasonGuardedAction},
+		{"guarded rotate app key", func() GovernedCard { return selfHealTestCard("rotate-app-key") }, false, SelfHealReasonGuardedAction},
+		{"unknown primitive", func() GovernedCard { return selfHealTestCard("apply-stackkit-change") }, false, SelfHealReasonUnknownAction},
+		{"empty primitive", func() GovernedCard { return selfHealTestCard("") }, false, SelfHealReasonUnknownAction},
+		{"connector bound", func() GovernedCard {
+			card := selfHealTestCard("gc-dangling-images")
+			card.Template.ConnectorBinding = &ConnectorBindingExpectation{BindingID: "binding-1", BindingHash: "sha256:e3f89c4a800425b4dbb857014abfd74ab3c2afa1acd28de36d9c9ae6239a84d5"}
+			card.stampSelfHealPolicy()
+			return card
+		}, false, SelfHealReasonConnectorBound},
+		{"delegated grant", func() GovernedCard {
+			card := selfHealTestCard("restart-service")
+			card.Template.Grant = grant
+			card.stampSelfHealPolicy()
+			return card
+		}, false, SelfHealReasonDelegatedGrant},
+		{"break glass approval", func() GovernedCard {
+			card := selfHealTestCard("gc-dangling-images")
+			card.Approval = &ApprovalRecord{ReceiptRef: "approval:card-1", ReceiptHash: "sha256:0", ActorSubjectID: "owner-1", Class: rilaction.ApprovalClassBreakGlass, AuditCorrelation: "audit-1"}
+			card.stampSelfHealPolicy()
+			return card
+		}, false, SelfHealReasonHighStakesApproval},
+		{"owner step-up approval keeps the verdict", func() GovernedCard {
+			card := selfHealTestCard("gc-dangling-images")
+			card.Approval = &ApprovalRecord{ReceiptRef: "approval:card-1", ReceiptHash: "sha256:0", ActorSubjectID: "owner-1", Class: rilaction.ApprovalClassOwnerStepUp, AuditCorrelation: "audit-1"}
+			card.stampSelfHealPolicy()
+			return card
+		}, true, SelfHealReasonOpenDefaultReversible},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			card := tc.card()
+			policy := EvaluateOpenDefaultSelfHealPolicy(&card)
+			if policy.OpenDefaultAllowed != tc.allowed {
+				t.Fatalf("open_default_allowed is %v, want %v (reason %q)", policy.OpenDefaultAllowed, tc.allowed, policy.Reason)
+			}
+			if policy.RequiresHumanApproval == tc.allowed {
+				t.Fatalf("requires_human_approval is %v for a card whose open_default_allowed is %v", policy.RequiresHumanApproval, policy.OpenDefaultAllowed)
+			}
+			if policy.Reason != tc.reasons {
+				t.Fatalf("reason is %q, want %q", policy.Reason, tc.reasons)
+			}
+			// The published fields carry exactly the evaluator's verdict.
+			if card.OpenDefaultAllowed != policy.OpenDefaultAllowed || card.RequiresHumanApproval != policy.RequiresHumanApproval {
+				t.Fatalf("stamped verdict %v/%v differs from the evaluated %v/%v", card.OpenDefaultAllowed, card.RequiresHumanApproval, policy.OpenDefaultAllowed, policy.RequiresHumanApproval)
+			}
+		})
+	}
+}
+
+// A nil card is never an open default: the fail-closed verdict is the zero
+// value callers fall back to.
+func TestOpenDefaultSelfHealPolicyRefusesNilCard(t *testing.T) {
+	policy := EvaluateOpenDefaultSelfHealPolicy(nil)
+	if policy.OpenDefaultAllowed || !policy.RequiresHumanApproval || policy.Reason != SelfHealReasonUnknownAction {
+		t.Fatalf("nil card produced %+v", policy)
+	}
+}
+
+// The two fields the AI Platform reads are published on every card, beside the
+// revision and the timestamp that date them, and they are derived rather than
+// stored: a card built claiming an open default publishes a refusal and a
+// guarded card cannot publish one at all.
+func TestGovernedCardJSONPublishesSelfHealPolicy(t *testing.T) {
+	published := func(t *testing.T, card GovernedCard) map[string]any {
+		t.Helper()
+		raw, err := json.Marshal(card)
+		if err != nil {
+			t.Fatalf("marshal card: %v", err)
+		}
+		var out map[string]any
+		if err := json.Unmarshal(raw, &out); err != nil {
+			t.Fatalf("decode card: %v", err)
+		}
+		return out
+	}
+
+	openDefault := published(t, selfHealTestCard("gc-dangling-images"))
+	if allowed, ok := openDefault["open_default_allowed"].(bool); !ok || !allowed {
+		t.Fatalf("open_default_allowed is %#v, want true", openDefault["open_default_allowed"])
+	}
+	if requires, ok := openDefault["requires_human_approval"].(bool); !ok || requires {
+		t.Fatalf("requires_human_approval is %#v, want false", openDefault["requires_human_approval"])
+	}
+	if revision, ok := openDefault["card_revision"].(float64); !ok || revision < 1 {
+		t.Fatalf("card_revision is %#v, want a revision of at least 1", openDefault["card_revision"])
+	}
+	if updatedAt, ok := openDefault["updated_at"].(string); !ok || updatedAt == "" {
+		t.Fatalf("updated_at is %#v, want a timestamp", openDefault["updated_at"])
+	}
+
+	for _, primitive := range []string{"wipe-volume", "rotate-app-key", "unknown-repair"} {
+		guarded := published(t, selfHealTestCard(primitive))
+		if allowed, ok := guarded["open_default_allowed"].(bool); !ok || allowed {
+			t.Fatalf("%s published open_default_allowed %#v, want false", primitive, guarded["open_default_allowed"])
+		}
+		if requires, ok := guarded["requires_human_approval"].(bool); !ok || !requires {
+			t.Fatalf("%s published requires_human_approval %#v, want true", primitive, guarded["requires_human_approval"])
+		}
+	}
+
+	// A card that arrives claiming the open default keeps nothing it claimed.
+	lie := selfHealTestCard("wipe-volume")
+	lie.OpenDefaultAllowed, lie.RequiresHumanApproval = true, false
+	lie.stampSelfHealPolicy()
+	corrected := published(t, lie)
+	if allowed, _ := corrected["open_default_allowed"].(bool); allowed {
+		t.Fatalf("a guarded card published the open default it claimed: %#v", corrected["open_default_allowed"])
+	}
+	if requires, _ := corrected["requires_human_approval"].(bool); !requires {
+		t.Fatalf("a guarded card published requires_human_approval %#v, want true", corrected["requires_human_approval"])
+	}
+}
+
+// A read-side verdict can become stale while the Gateway issues a Decision.
+// The current row must still allow the exact native action at first use.
+func TestNativeRestartLockedDecision(t *testing.T) {
+	observed := selfHealTestCard("restart-service")
+	if err := validateNativeRestart(&observed, &observed, nil); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name   string
+		change func(*GovernedCard)
+		want   error
+	}{
+		{"new revision", func(c *GovernedCard) { c.CardRevision++ }, ErrCardConflict},
+		{"missing revision", func(c *GovernedCard) { c.CardRevision = 0 }, ErrCardConflict},
+		{"new server", func(c *GovernedCard) { c.ServerID = "server-2" }, ErrCardConflict},
+		{"changed primitive", func(c *GovernedCard) { c.Template.Primitive.ID = "start-service" }, ErrCardConflict},
+		{"now bound", func(c *GovernedCard) { c.Template.ConnectorBinding = &ConnectorBindingExpectation{} }, ErrCardConflict},
+		{"now delegated", func(c *GovernedCard) { c.Template.Grant = &rilaction.GrantBinding{} }, ErrApprovalRequired},
+		{"withdrawn", func(c *GovernedCard) { c.Status = "denied" }, ErrApprovalRequired},
+		{"break glass", func(c *GovernedCard) { c.Approval = &ApprovalRecord{Class: rilaction.ApprovalClassBreakGlass} }, ErrApprovalRequired},
+		{"owner answered", func(c *GovernedCard) { c.Approval = &ApprovalRecord{Class: rilaction.ApprovalClassOwnerStepUp} }, ErrApprovalRequired},
+		{"already answered", func(c *GovernedCard) { c.Approval = &ApprovalRecord{Class: rilaction.ApprovalClassAgentEquipment} }, ErrApprovalRequired},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			locked := observed
+			tc.change(&locked)
+			if err := validateNativeRestart(&locked, &observed, nil); !errors.Is(err, tc.want) {
+				t.Fatalf("got %v, want %v", err, tc.want)
+			}
+		})
+	}
+	connector := observed
+	connector.Template.ConnectorBinding = &ConnectorBindingExpectation{}
+	if err := validateNativeRestart(&observed, &connector, nil); !errors.Is(err, ErrCardConflict) {
+		t.Fatalf("dropped connector binding admitted: %v", err)
+	}
+	other := selfHealTestCard("start-service")
+	for _, c := range []*GovernedCard{&connector, &other} {
+		if err := validateNativeRestart(c, c, nil); err != nil {
+			t.Fatalf("applied native restart policy to a separate decision path: %v", err)
+		}
+	}
+	const raw = `{"effect":{"cardRevision":7}}`
+	if !proposalMatchesRevision(raw, 7) || proposalMatchesRevision(raw, 8) ||
+		proposalMatchesRevision("{}", 0) || proposalMatchesRevision(`{"effect":{"cardRevision":"7"}}`, 7) {
+		t.Fatal("a proposal must name the exact positive revision of the locked card")
+	}
+}
+
+func frozenNativeRestart() (GovernedCard, rilaction.Request) {
+	const digest = "sha256:e3f89c4a800425b4dbb857014abfd74ab3c2afa1acd28de36d9c9ae6239a84d5"
+	c := selfHealTestCard("restart-service")
+	c.TenantID, c.OwnerSubjectID, c.Status = "tenant-1", "owner-1", "executing"
+	c.ExecutionID, c.TraceID, c.IdempotencyKey = "execution-1", "trace-1", "retry-identity-0001"
+	c.Template.Primitive.ContractHash, c.Template.Primitive.OperationClass = digest, "runtime-service-action"
+	c.Template.Target = rilaction.TargetBinding{Scope: rilaction.TargetScopeRuntimeInstance, SiteRef: c.ServerID, NodeRef: "node-1", RuntimeInstanceRef: "worker-1", ExecutionChannelRef: "worker-1"}
+	c.Template.Inputs = []rilaction.Input{{ID: "runtime-instance-ref", Type: rilaction.InputTypeOpaqueReference, OpaqueRef: "object:service/music"}}
+	c.Template.ResolvedPlanHash, c.Template.EvidenceSinkRef = digest, "evidence:card-1"
+	c.Approval = &ApprovalRecord{
+		ReceiptRef: "approval:receipt-1", ReceiptHash: digest, Class: rilaction.ApprovalClassAgentEquipment,
+		ActorSubjectID: "equipment:stackkit-service-restart", AuditCorrelation: "decision-1",
+		ApprovedAt: c.CreatedAt, ValidUntil: c.CreatedAt.Add(time.Minute),
+	}
+	b := c.Approval.binding()
+	return c, rilaction.Request{
+		APIVersion: rilaction.APIVersionV1Alpha1, ActionCardID: c.ID, TenantID: c.TenantID, StackID: c.Template.StackID,
+		ExecutionID: c.ExecutionID, TraceID: c.TraceID, IdempotencyKey: c.IdempotencyKey, Nonce: "nonce-restart-0001",
+		Primitive: c.Template.Primitive, Target: c.Template.Target, Inputs: slices.Clone(c.Template.Inputs),
+		ResolvedPlanHash: c.Template.ResolvedPlanHash, EvidenceSinkRef: c.Template.EvidenceSinkRef,
+		Approval: b, IssuedAt: b.ApprovedAt, ValidUntil: b.ValidUntil,
+		Grant: rilaction.GrantBinding{BindingRef: "grant:lease-1", BindingHash: digest, Audience: "stackkits",
+			Scopes: []string{"stackkit-service-restart"}, GrantedAt: b.ApprovedAt, ValidUntil: b.ValidUntil},
+	}
+}
+
+func TestNativeRestartFrozenExecution(t *testing.T) {
+	observed, request := frozenNativeRestart()
+	if err := rilaction.ValidateRequestShape(request); err != nil {
+		t.Fatal(err)
+	}
+	for _, status := range []string{"executing", "verifying"} {
+		c := observed
+		c.Status = status
+		if err := validateNativeRestart(&c, &observed, &request); err != nil {
+			t.Fatalf("original %s execution refused: %v", status, err)
+		}
+	}
+	for _, tc := range []struct {
+		name   string
+		change func(*GovernedCard, *rilaction.Request)
+	}{
+		{"missing approval", func(c *GovernedCard, _ *rilaction.Request) { c.Approval = nil }},
+		{"changed receipt", func(c *GovernedCard, _ *rilaction.Request) { c.Approval.ReceiptRef = "approval:other" }},
+		{"changed policy", func(c *GovernedCard, _ *rilaction.Request) { c.Approval.ActorSubjectID = "equipment:other" }},
+		{"break glass", func(c *GovernedCard, _ *rilaction.Request) { c.Approval.Class = rilaction.ApprovalClassBreakGlass }},
+		{"missing decision", func(c *GovernedCard, _ *rilaction.Request) { c.Approval.AuditCorrelation = "" }},
+		{"replaced decision", func(c *GovernedCard, _ *rilaction.Request) { c.Approval.AuditCorrelation = "decision-2" }},
+		{"changed scope", func(_ *GovernedCard, r *rilaction.Request) { r.Grant.Scopes[0] = "stackkit-service-start" }},
+		{"changed service", func(_ *GovernedCard, r *rilaction.Request) { r.Inputs[0].OpaqueRef = "object:service/photos" }},
+		{"changed trace", func(_ *GovernedCard, r *rilaction.Request) { r.TraceID = "trace-2" }},
+		{"missing nonce", func(_ *GovernedCard, r *rilaction.Request) { r.Nonce = "" }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			locked, r := frozenNativeRestart()
+			tc.change(&locked, &r)
+			if err := validateNativeRestart(&locked, &observed, &r); err == nil {
+				t.Fatal("changed execution resumed")
 			}
 		})
 	}

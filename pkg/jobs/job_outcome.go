@@ -193,6 +193,15 @@ func stackKitLifecycleFailureOutcome(job *Job, failed *StackKitLifecycleFailedEr
 			decision.UserGuidance.NextSteps = append([]outcome.Step{{ID: "wait-for-stackkits", Label: "Wait for the StackKits runtime to become ready", Kind: "note"}}, decision.UserGuidance.NextSteps...)
 		}
 	}
+	if failed.Failure.ReasonCode == StackKitReasonServiceStopped {
+		decision.UserGuidance = &outcome.Guidance{
+			Title: "A service was intentionally stopped",
+			Body:  "The operation could have started a service its owner stopped. The current deployment stays in place.",
+			NextSteps: []outcome.Step{
+				{ID: "respect-owner-stop", Label: "Leave the service stopped until the owner explicitly requests a start", Kind: "note"},
+			},
+		}
+	}
 	if failed.Failure.ReasonCode == StackKitReasonUpgradeKitUnsupported {
 		decision.UserGuidance = &outcome.Guidance{
 			Title: "This StackKit cannot be upgraded in place yet",

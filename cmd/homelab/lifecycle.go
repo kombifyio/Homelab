@@ -188,6 +188,7 @@ func startRuntimeLifecycle(
 
 	if rilSignalWorker != nil && shared {
 		background.run(rilSignalWorker.Run)
+		background.run(rilSignalWorker.RunManaged)
 		fmt.Println("   RIL signals:    durable Gateway publisher started")
 	}
 
@@ -295,6 +296,7 @@ func startMonitoringRuntime(background *backgroundRuntimeLifecycle, state *monit
 	}
 	if state.notifyOutbox != nil {
 		background.run(state.notifyOutbox.Run)
+		background.run(state.notifyOutbox.RunAutomaticUpdateNotices)
 	}
 	if state.tsdb == nil && state.remote == nil {
 		return

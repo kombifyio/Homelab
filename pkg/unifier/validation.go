@@ -326,7 +326,7 @@ func (v *PreValidator) validateNetwork(spec *core.KombinationSpec) []core.Valida
 		errors = append(errors, core.ValidationError{
 			Path:    "network.vpn",
 			Code:    "invalid_value",
-			Message: fmt.Sprintf("invalid VPN type '%s', must be one of: headscale, tailscale, wireguard, none", spec.Network.VPN),
+			Message: fmt.Sprintf("invalid VPN type '%s', must be one of: headscale, tailscale, wireguard, pangolin, none", spec.Network.VPN),
 		})
 	}
 
@@ -464,6 +464,7 @@ func isValidVPN(vpn string) bool {
 		"headscale": true,
 		"tailscale": true,
 		"wireguard": true,
+		"pangolin":  true,
 		"none":      true,
 	}
 	return validVPNs[vpn]

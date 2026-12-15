@@ -3,7 +3,7 @@
   "product": "homelab",
   "source": {
     "path": "api/openapi/homelab-v1.yaml",
-    "sha256": "890418b768b1ea34691f8c536dce2000ff6ff2c7a4549d6ebea96f09e9223ed0"
+    "sha256": "42ff40ecb70f46ae95fbc2f269a184885a8977405878d6511251b7507c4dd660"
   },
   "envelope": "data",
   "cli": {
@@ -11659,6 +11659,23 @@
               },
               "type": "object"
             },
+            "run_lifetime": {
+              "additionalProperties": false,
+              "properties": {
+                "expires_at": {
+                  "format": "date-time",
+                  "type": "string"
+                },
+                "run_id": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "run_id",
+                "expires_at"
+              ],
+              "type": "object"
+            },
             "runtime_offering_id": {
               "type": "string"
             },
@@ -11804,6 +11821,10 @@
                 "capacity_released"
               ],
               "type": "object"
+            },
+            "run_evidence_retained": {
+              "description": "For a run lease, true only after Homelab retained confirmed cleanup in its opaque product journal; a retention fault leaves lifecycle facts available and retries on a later read or sweep.",
+              "type": "boolean"
             },
             "server": {
               "additionalProperties": false,
@@ -12002,6 +12023,23 @@
               },
               "type": "object"
             },
+            "run_lifetime": {
+              "additionalProperties": false,
+              "properties": {
+                "expires_at": {
+                  "format": "date-time",
+                  "type": "string"
+                },
+                "run_id": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "run_id",
+                "expires_at"
+              ],
+              "type": "object"
+            },
             "runtime_offering_id": {
               "type": "string"
             },
@@ -12179,6 +12217,23 @@
                   "type": "string"
                 }
               },
+              "type": "object"
+            },
+            "run_lifetime": {
+              "additionalProperties": false,
+              "properties": {
+                "expires_at": {
+                  "format": "date-time",
+                  "type": "string"
+                },
+                "run_id": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "run_id",
+                "expires_at"
+              ],
               "type": "object"
             },
             "runtime_offering_id": {
@@ -12359,6 +12414,23 @@
                   "type": "string"
                 }
               },
+              "type": "object"
+            },
+            "run_lifetime": {
+              "additionalProperties": false,
+              "properties": {
+                "expires_at": {
+                  "format": "date-time",
+                  "type": "string"
+                },
+                "run_id": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "run_id",
+                "expires_at"
+              ],
               "type": "object"
             },
             "runtime_offering_id": {
@@ -12990,6 +13062,23 @@
               },
               "type": "object"
             },
+            "run_lifetime": {
+              "additionalProperties": false,
+              "properties": {
+                "expires_at": {
+                  "format": "date-time",
+                  "type": "string"
+                },
+                "run_id": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "run_id",
+                "expires_at"
+              ],
+              "type": "object"
+            },
             "runtime_offering_id": {
               "type": "string"
             },
@@ -13345,6 +13434,23 @@
               },
               "type": "object"
             },
+            "run_lifetime": {
+              "additionalProperties": false,
+              "properties": {
+                "expires_at": {
+                  "format": "date-time",
+                  "type": "string"
+                },
+                "run_id": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "run_id",
+                "expires_at"
+              ],
+              "type": "object"
+            },
             "runtime_offering_id": {
               "type": "string"
             },
@@ -13522,6 +13628,23 @@
                   "type": "string"
                 }
               },
+              "type": "object"
+            },
+            "run_lifetime": {
+              "additionalProperties": false,
+              "properties": {
+                "expires_at": {
+                  "format": "date-time",
+                  "type": "string"
+                },
+                "run_id": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "run_id",
+                "expires_at"
+              ],
               "type": "object"
             },
             "runtime_offering_id": {
@@ -13706,6 +13829,23 @@
               },
               "type": "object"
             },
+            "run_lifetime": {
+              "additionalProperties": false,
+              "properties": {
+                "expires_at": {
+                  "format": "date-time",
+                  "type": "string"
+                },
+                "run_id": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "run_id",
+                "expires_at"
+              ],
+              "type": "object"
+            },
             "runtime_offering_id": {
               "type": "string"
             },
@@ -13883,6 +14023,23 @@
                   "type": "string"
                 }
               },
+              "type": "object"
+            },
+            "run_lifetime": {
+              "additionalProperties": false,
+              "properties": {
+                "expires_at": {
+                  "format": "date-time",
+                  "type": "string"
+                },
+                "run_id": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "run_id",
+                "expires_at"
+              ],
               "type": "object"
             },
             "runtime_offering_id": {
@@ -27321,8 +27478,8 @@
       "operationId": "readApplicationConnector",
       "method": "GET",
       "path": "/api/v1/services/{serviceId}/connector",
-      "summary": "Read node-owned connector status and current published transport admission",
-      "description": "Returns a secret-free projection. An unavailable supporting catalog remains nondispatchable SourcePreview; stale evidence on a supporting pin requires current read-only verification. Dispatchability additionally requires current canonical host-key, node and lease authority.",
+      "summary": "Read the local connector review for one service",
+      "description": "Requires the owner's permission to operate this server. Returns the secret-free local connector state and at most one specific reviewed change for this service. The connector status records the locally retained credential while dispatchable records current availability for use. An active connector is not dispatchable when its verification is stale, its key has expired, local delivery is unconfirmed or its binding no longer matches. A withdrawal_required record identifies a previous installation on this service. Only revoke can be offered until the previous link is retired. The optional mcp_setup value reports the requested MCP setup outcome separately from credential status and dispatchability. A true source_preview means no reviewed new change is offered and change is null. A non-null change binds one action to its expected_inventory_revision and review_digest and may be submitted only exactly as returned.",
       "tags": [
         "Services"
       ],
@@ -27342,23 +27499,161 @@
         "contentType": "application/json",
         "envelope": "data",
         "schema": {
+          "description": "Local connector state with current availability and the specific change awaiting owner approval if any",
           "properties": {
+            "change": {
+              "anyOf": [
+                {
+                  "additionalProperties": false,
+                  "anyOf": [
+                    {
+                      "properties": {
+                        "action": {
+                          "const": "ensure"
+                        }
+                      },
+                      "required": [
+                        "enable_assist_if_missing"
+                      ]
+                    },
+                    {
+                      "not": {
+                        "required": [
+                          "enable_assist_if_missing"
+                        ]
+                      },
+                      "properties": {
+                        "action": {
+                          "const": "revoke"
+                        }
+                      }
+                    }
+                  ],
+                  "description": "The specific reviewed change offered by the connector read for owner approval",
+                  "properties": {
+                    "action": {
+                      "enum": [
+                        "ensure",
+                        "revoke"
+                      ],
+                      "type": "string"
+                    },
+                    "enable_assist_if_missing": {
+                      "description": "Present and true only for ensure and absent for revoke",
+                      "enum": [
+                        true
+                      ],
+                      "type": "boolean"
+                    },
+                    "expected_inventory_revision": {
+                      "description": "Inventory revision bound to this exact reviewed change",
+                      "format": "int64",
+                      "minimum": 1,
+                      "type": "integer"
+                    },
+                    "review_digest": {
+                      "description": "Lowercase SHA digest of this exact reviewed change",
+                      "pattern": "^[0-9a-f]{64}$",
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "action",
+                    "expected_inventory_revision",
+                    "review_digest"
+                  ],
+                  "type": "object"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Exact reviewed change awaiting owner approval or null when no change is offered"
+            },
             "connector": {
-              "additionalProperties": true,
-              "description": "Secret-free projection of node verified receipt status; contains no token, secret reference or Owner key.",
-              "nullable": true,
-              "type": "object"
+              "anyOf": [
+                {
+                  "additionalProperties": false,
+                  "description": "Secret-free projection of the locally retained connector receipt without any literal credential",
+                  "properties": {
+                    "application_version": {
+                      "type": "string"
+                    },
+                    "expires_at": {
+                      "format": "date-time",
+                      "type": "string"
+                    },
+                    "last_handover_at": {
+                      "description": "Recent local key check between full inventories for the same live server and container. This historical time never permits dispatch.",
+                      "format": "date-time",
+                      "type": "string"
+                    },
+                    "mcp_setup": {
+                      "description": "Requested MCP setup outcome reported separately from credential status and dispatchability",
+                      "enum": [
+                        "created",
+                        "present",
+                        "setup_required",
+                        ""
+                      ],
+                      "type": "string"
+                    },
+                    "operation_id": {
+                      "type": "string"
+                    },
+                    "receipt_digest": {
+                      "type": "string"
+                    },
+                    "status": {
+                      "description": "Last confirmed local status. Active alone does not prove availability. A replaced container retains only the previous operation ID for explicit withdrawal.",
+                      "enum": [
+                        "active",
+                        "revoked",
+                        "withdrawal_required"
+                      ],
+                      "type": "string"
+                    },
+                    "verified_at": {
+                      "format": "date-time",
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "status",
+                    "operation_id"
+                  ],
+                  "type": "object"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Locally retained credential projection or null when none is retained"
             },
             "dispatchable": {
+              "description": "True only when an active connector is currently verified and matches its current binding and no operation is pending",
+              "type": "boolean"
+            },
+            "pending": {
+              "description": "True when a connector operation is already pending and no new change is offered",
               "type": "boolean"
             },
             "reason_code": {
+              "enum": [
+                "",
+                "application_connector_source_preview",
+                "service_locked",
+                "application_connector_verification_required",
+                "application_connector_operation_unavailable",
+                "application_connector_operation_pending"
+              ],
               "type": "string"
             },
             "service_id": {
               "type": "string"
             },
             "source_preview": {
+              "description": "True when no reviewed source is available for a new change",
               "type": "boolean"
             }
           },
@@ -27366,7 +27661,10 @@
             "service_id",
             "source_preview",
             "dispatchable",
-            "reason_code"
+            "pending",
+            "reason_code",
+            "connector",
+            "change"
           ],
           "type": "object"
         }
@@ -27377,30 +27675,19 @@
           "read-application-connector"
         ]
       },
-      "mcp": {
-        "toolName": "read_application_connector",
-        "title": "Read node-owned connector status and current published transport admission",
-        "requiredCapability": "homelab.inventory.read",
-        "annotations": {
-          "readOnlyHint": true,
-          "destructiveHint": false,
-          "idempotentHint": true,
-          "openWorldHint": false
-        },
-        "derived": true
-      }
+      "mcpExcluded": true
     },
     {
       "operationId": "setupApplicationConnector",
       "method": "POST",
       "path": "/api/v1/services/{serviceId}/connector",
-      "summary": "Ensure or revoke one declared owned Home Assistant connector on its node",
-      "description": "Requires fresh backend ownership, positive operate authority, exact current inventory and Owner approval. Transports only closed correlation metadata through Guard to the published pinned CLI, whose local signedApply and Owner setup authority remain mandatory. Stores pre-send durable intent; unknown acknowledgement only reconciles the original operation read-only. Current v0.51.8 lacks the supporting catalog and returns nondispatchable SourcePreview. Credentials stay in node custody.",
+      "summary": "Submit the exact reviewed connector change for one service",
+      "description": "Submits only the exact change returned by the connector read with owner_approved true. The expected_inventory_revision and lowercase SHA review_digest must still match the current reviewed change. Ensure requires enable_assist_if_missing true and revoke requires the field to be absent. A later change needs a fresh read and fresh owner approval. Agent consent never substitutes for owner approval. No literal connector key or other credential is accepted or returned and the credential remains in local node custody. Reusing the same Idempotency-Key with the same change returns the original job while reusing it with a different change fails with 409. A true source_preview refuses a new change with 503.",
       "tags": [
         "Services",
         "Jobs"
       ],
-      "confirmation": "This operation issues or revokes the reviewed node-owned Home Assistant connector credential for this exact service.",
+      "confirmation": "This operation changes the local Home Assistant connection. Connecting stores a rotating key with full owner rights on this server and adds MCP Server with Assist if absent on a supported version. Device exposure stays unchanged and agents require separate access. Disconnecting revokes the local key and leaves MCP Server installed.",
       "mutating": true,
       "arguments": [
         {
@@ -27427,11 +27714,26 @@
           }
         },
         {
+          "name": "enable_assist_if_missing",
+          "in": "body",
+          "wireName": "enable_assist_if_missing",
+          "description": "Present and true only for ensure and absent for revoke",
+          "schema": {
+            "description": "Present and true only for ensure and absent for revoke",
+            "enum": [
+              true
+            ],
+            "type": "boolean"
+          }
+        },
+        {
           "name": "expected_inventory_revision",
           "in": "body",
           "wireName": "expected_inventory_revision",
           "required": true,
+          "description": "Inventory revision bound to the exact reviewed change being submitted",
           "schema": {
+            "description": "Inventory revision bound to the exact reviewed change being submitted",
             "format": "int64",
             "minimum": 1,
             "type": "integer"
@@ -27442,11 +27744,25 @@
           "in": "body",
           "wireName": "owner_approved",
           "required": true,
+          "description": "Owner approval of this exact reviewed change",
           "schema": {
+            "description": "Owner approval of this exact reviewed change",
             "enum": [
               true
             ],
             "type": "boolean"
+          }
+        },
+        {
+          "name": "review_digest",
+          "in": "body",
+          "wireName": "review_digest",
+          "required": true,
+          "description": "Lowercase SHA digest matching the exact reviewed change being submitted",
+          "schema": {
+            "description": "Lowercase SHA digest matching the exact reviewed change being submitted",
+            "pattern": "^[0-9a-f]{64}$",
+            "type": "string"
           }
         }
       ],
@@ -27500,27 +27816,19 @@
           "setup-application-connector"
         ]
       },
-      "mcp": {
-        "toolName": "setup_application_connector",
-        "requiredCapability": "homelab.inventory.operate",
-        "annotations": {
-          "readOnlyHint": false,
-          "destructiveHint": true,
-          "idempotentHint": true,
-          "openWorldHint": false
-        }
-      }
+      "mcpExcluded": true
     },
     {
       "operationId": "verifyApplicationConnector",
       "method": "POST",
       "path": "/api/v1/services/{serviceId}/connector/verify",
-      "summary": "Refresh the current node-owned connector through a distinct read-only job",
-      "description": "Retains the original signed setup operation and exact receipt, requires current published catalog and positive backend node/resource authority, and never reissues setup. Ordinary authenticated inventory reconciliation uses the same consumer for stale projections. Current v0.51.8 remains nondispatchable SourcePreview.",
+      "summary": "Refresh the existing Home Assistant connection as its owner",
+      "description": "Requires permission to operate this server. A scheduled or manual check can renew the existing local key at half-life and refresh its local delivery. It cannot enroll, grant an agent access or change the owner, deployment or device selection. Recovery of a lost setup response checks the original receipt without renewing or rewriting the key. Send an empty object. The service loads its own source, node, receipt and authority. If authority has changed, the request fails with 409. An unavailable source returns 503.",
       "tags": [
         "Services",
         "Jobs"
       ],
+      "mutating": true,
       "arguments": [
         {
           "name": "service_id",
@@ -27592,16 +27900,7 @@
           "verify-application-connector"
         ]
       },
-      "mcp": {
-        "toolName": "verify_application_connector",
-        "requiredCapability": "homelab.inventory.read",
-        "annotations": {
-          "readOnlyHint": true,
-          "destructiveHint": false,
-          "idempotentHint": true,
-          "openWorldHint": false
-        }
-      }
+      "mcpExcluded": true
     },
     {
       "operationId": "getServiceEnrichment",
@@ -38981,6 +39280,26 @@
               },
               "provider_region": {
                 "type": "string"
+              },
+              "run_lifetime": {
+                "additionalProperties": false,
+                "description": "Optional irreversible lifetime for a new hosted managed deployment. Database-time expiry never renews; native teardown runs even after the caller disconnects. Does not grant entitlement, budget or capacity.",
+                "properties": {
+                  "run_id": {
+                    "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{7,127}$",
+                    "type": "string"
+                  },
+                  "ttl_seconds": {
+                    "maximum": 14400,
+                    "minimum": 300,
+                    "type": "integer"
+                  }
+                },
+                "required": [
+                  "run_id",
+                  "ttl_seconds"
+                ],
+                "type": "object"
               },
               "runtime_offering_id": {
                 "type": "string"

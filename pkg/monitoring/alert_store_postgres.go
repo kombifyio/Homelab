@@ -2,6 +2,7 @@ package monitoring
 
 import (
 	"context"
+	"crypto/sha256"
 	"database/sql"
 	"encoding/json"
 	"fmt"
@@ -10,6 +11,16 @@ import (
 
 	"github.com/kombifyio/homelab/pkg/db"
 )
+
+// The durable rule_name identifies the rule instance within a tenant/server.
+// Bound its size independently of telemetry. The public rule name and the
+// measured label remain separate in the API, notifications and RIL.
+func (key AlertStateKey) storedRuleName() string {
+	if key.RuleName == containerDownRule && key.ContainerName != "" {
+		return fmt.Sprintf("%s/%x", containerDownRule, sha256.Sum256([]byte(key.ContainerName)))
+	}
+	return key.RuleName
+}
 
 // PostgresAlertStateStore persists AlertEngine states in monitoring_alert_states
 // under forced tenant RLS. Every read and write executes inside
@@ -154,6 +165,14 @@ func (s *PostgresAlertStateStore) LoadActiveStatesForTenant(ctx context.Context,
 				state.Labels = parsed
 			}
 		}
+		if strings.HasPrefix(ruleName, containerDownRule+"/") {
+			state.Rule.Name = containerDownRule
+		}
+		// An old server-wide timer may belong to another container. Never
+		// hydrate it into a named incident or trust a mismatched label.
+		if state.Key().storedRuleName() != ruleName {
+			continue
+		}
 		if activeSince.Valid {
 			t := activeSince.Time.UTC()
 			state.ActiveSince = &t
@@ -173,7 +192,7 @@ func (s *PostgresAlertStateStore) LoadActiveStatesForTenant(ctx context.Context,
 	return states, nil
 }
 
-// UpsertState persists one (tenant_id, server_id, rule_name) alert evaluation
+// UpsertState persists one alert instance
 // state inside an RLS-bound transaction. States without a tenant_id are skipped
 // because forced RLS requires a valid tenant scope.
 func (s *PostgresAlertStateStore) UpsertState(ctx context.Context, state AlertState) error {
@@ -181,7 +200,7 @@ func (s *PostgresAlertStateStore) UpsertState(ctx context.Context, state AlertSt
 		return nil
 	}
 	tenantID := strings.TrimSpace(state.TenantID)
-	ruleName := strings.TrimSpace(state.Rule.Name)
+	ruleName := state.Key().storedRuleName()
 	if tenantID == "" || ruleName == "" {
 		return nil
 	}

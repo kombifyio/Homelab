@@ -3,6 +3,7 @@ import { CANONICAL_USE_CASE_GOALS } from "./standardBundle.js";
 import {
   createDefaultConfig,
   WORKLOAD_BOOTSTRAP_LEVELS,
+  type DashboardSurface,
   type StackConfig,
   type UseCaseAccessChoice,
   type WorkloadBootstrapLevel,
@@ -74,6 +75,20 @@ export function storedHomelabAccess(
     audience:
       profile === "solo" ? "owner" : profile === "shared" ? "household" : undefined,
   };
+}
+
+const DASHBOARD_SURFACES: readonly DashboardSurface[] = [
+  "tool-native",
+  "self-hosted-homepage",
+  "kombify-native",
+];
+
+/** Where the homelab is managed, as saved with its last run. */
+export function storedDashboardSurface(
+  homelab: HomelabSummary | null | undefined,
+): DashboardSurface | undefined {
+  const value = record(homelab?.intent.wizard)?.dashboard_surface;
+  return DASHBOARD_SURFACES.find((surface) => surface === value);
 }
 
 /** Reopen the canonical saved wishes; executable defaults remain catalog-owned. */

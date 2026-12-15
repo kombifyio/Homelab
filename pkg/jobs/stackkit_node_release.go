@@ -195,8 +195,8 @@ func admitFirstRolloutStackKitsRelease(ctx context.Context, jobID string, req St
 	})
 }
 
-// StackKitsTargetResultField records, on an owner-approved upgrade job, the
-// StackKits target Homelab recorded for the node and its outcome.
+// StackKitsTargetResultField reports the requested release on the job. The
+// recorded flag says whether this attempt wrote the worker's target.
 const StackKitsTargetResultField = "stackkits_target"
 
 // recordStackKitsTarget records the owner-approved governed upgrade's outcome
@@ -204,6 +204,14 @@ const StackKitsTargetResultField = "stackkits_target"
 // the endpoint serves the node; a failed one leaves it on the prior release,
 // which the upgrade transaction restored.
 func recordStackKitsTarget(ctx context.Context, recorder controlplane.WorkerStackKitsTargetRecorder, jobID string, req StackKitLifecycleRequest, result *agentpb.StackKitResult) (map[string]interface{}, error) {
+	// A refused upgrade never entered a transaction. Replacing the last
+	// successful target with a failed target would stop serving its bundle.
+	if failure := typedStackKitFailureFromResult(result); failure.ReasonCode == StackKitReasonServiceStopped {
+		return map[string]interface{}{
+			"version": strings.TrimSpace(req.TargetRelease), "outcome": "refused",
+			"reason_code": failure.ReasonCode, "recorded": false,
+		}, nil
+	}
 	version := upgradeResultVersion(result)
 	if version == "" {
 		version = strings.TrimSpace(req.TargetRelease)

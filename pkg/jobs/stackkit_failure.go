@@ -22,6 +22,10 @@ const StackKitReasonACMERateLimited = "acme_rate_limited"
 // StackKits refuses before it resolves a release or changes the node.
 const StackKitReasonUpgradeKitUnsupported = "upgrade_kit_unsupported"
 
+// StackKitReasonServiceStopped is a refusal to start an owner-stopped service.
+// The node checks signed intent before dispatching the mutating operation.
+const StackKitReasonServiceStopped = "service_stopped_by_owner"
+
 const (
 	stackKitReasonPlanAdmissionFailed       = "stackkit_plan_admission_failed"
 	stackKitReasonRuntimeConvergencePending = "stackkit_runtime_convergence_pending"
@@ -49,10 +53,10 @@ func storedPlanNeedsRollout(reasonCode string) bool {
 
 // StackKitRefusedBeforeChange reports a typed StackKits refusal that the CLI
 // returns before it changes the node: an upgrade the kit's policy does not
-// support, or a saved Plan it does not accept. Such a failed job leaves the
-// deployment as it was.
+// support, a signed owner stop, or a saved Plan it does not accept. Such a
+// failed job leaves the deployment as it was.
 func StackKitRefusedBeforeChange(reasonCode string) bool {
-	return reasonCode == StackKitReasonUpgradeKitUnsupported || storedPlanNeedsRollout(reasonCode)
+	return reasonCode == StackKitReasonUpgradeKitUnsupported || reasonCode == StackKitReasonServiceStopped || storedPlanNeedsRollout(reasonCode)
 }
 
 // storedPlanRolloutHint is the operator text for storedPlanNeedsRollout.
@@ -72,6 +76,9 @@ type StackKitLifecycleFailedError struct {
 }
 
 func (e *StackKitLifecycleFailedError) Error() string {
+	if e.Failure.ReasonCode == StackKitReasonServiceStopped {
+		return fmt.Sprintf("StackKits deferred %s to keep an owner-stopped service off (%s)", e.Operation, e.Failure.ReasonCode)
+	}
 	if e.Failure.ReasonCode == stackKitReasonPrivilegedRouteOwnerDecision && len(e.Failure.AccessPolicyRefs) > 0 {
 		return fmt.Sprintf("StackKits %s stopped: %s (%s)", e.Operation, e.Failure.ReasonCode, strings.Join(e.Failure.AccessPolicyRefs, ", "))
 	}
@@ -100,29 +107,82 @@ type typedStackKitFailure struct {
 var stackKitReasonCodePattern = regexp.MustCompile(`^[a-z0-9][a-z0-9_]{0,63}$`)
 var stackKitAccessPolicyRefPattern = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}$`)
 
-// typedStackKitFailureFromResult reads the stackkit.actionable-error/v1 detail
-// of a failed command result. An absent, foreign, or malformed detail yields
-// the zero value: the orchestrator then keeps its generic operation reason.
+type stackKitFailureEnvelope struct {
+	SchemaVersion string `json:"schemaVersion"`
+	Command       string `json:"command"`
+	Status        string `json:"status"`
+	Data          struct {
+		SchemaVersion    string   `json:"schemaVersion"`
+		Code             string   `json:"code"`
+		ReasonCode       string   `json:"reasonCode"`
+		Retryable        *bool    `json:"retryable"`
+		RetryAfter       string   `json:"retryAfter"`
+		AccessPolicyRefs []string `json:"accessPolicyRefs"`
+		Output           string   `json:"output"`
+	} `json:"data"`
+}
+
+// Guard names service operations with wire identifiers, so their native CLI
+// denial is one level down in data.output. Only unwrap the matching command.
+// Never search arbitrary stdout, stderr or a nested transaction for a refusal.
+func (e stackKitFailureEnvelope) serviceDenial() (stackKitFailureEnvelope, bool) {
+	var expected string
+	switch e.Command {
+	case "service_restart":
+		expected = "stackkit service restart"
+	case "service_pilot_log_clear":
+		expected = "stackkit service pilot-log-clear"
+	default:
+		return stackKitFailureEnvelope{}, false
+	}
+	var inner stackKitFailureEnvelope
+	if e.SchemaVersion != stackkitcommand.CommandResultVersion || e.Status != "failed" ||
+		e.Data.SchemaVersion != "" || len(e.Data.Output) > 1<<20 ||
+		json.Unmarshal([]byte(e.Data.Output), &inner) != nil || inner.Command != expected || inner.Status != "denied" {
+		return stackKitFailureEnvelope{}, false
+	}
+	return inner, true
+}
+
+// typedStackKitFailureFromResult reads the actionable detail of a command
+// that Guard and the transport have already matched to the pending operation.
 func typedStackKitFailureFromResult(result *agentpb.StackKitResult) typedStackKitFailure {
 	if result == nil || result.Success || len(result.CommandResultJson) == 0 {
 		return typedStackKitFailure{}
 	}
-	var envelope struct {
-		Status string `json:"status"`
-		Data   struct {
-			SchemaVersion    string   `json:"schemaVersion"`
-			ReasonCode       string   `json:"reasonCode"`
-			Retryable        bool     `json:"retryable"`
-			RetryAfter       string   `json:"retryAfter"`
-			AccessPolicyRefs []string `json:"accessPolicyRefs"`
-		} `json:"data"`
+	var envelope stackKitFailureEnvelope
+	if json.Unmarshal(result.CommandResultJson, &envelope) != nil {
+		return typedStackKitFailure{}
 	}
-	if json.Unmarshal(result.CommandResultJson, &envelope) != nil || envelope.Status != "failed" ||
-		envelope.Data.SchemaVersion != "stackkit.actionable-error/v1" ||
+	if inner, ok := envelope.serviceDenial(); ok {
+		envelope = inner
+	}
+	if envelope.Data.SchemaVersion != "stackkit.actionable-error/v1" ||
 		!stackKitReasonCodePattern.MatchString(envelope.Data.ReasonCode) {
 		return typedStackKitFailure{}
 	}
-	failure := typedStackKitFailure{ReasonCode: envelope.Data.ReasonCode, Retryable: envelope.Data.Retryable}
+	if envelope.Status == "denied" {
+		if envelope.SchemaVersion != stackkitcommand.CommandResultVersion || result.ExitCode == 0 ||
+			envelope.Command == "" || envelope.Data.Retryable == nil {
+			return typedStackKitFailure{}
+		}
+	} else if envelope.Status != "failed" {
+		return typedStackKitFailure{}
+	}
+	failure := typedStackKitFailure{ReasonCode: envelope.Data.ReasonCode, Retryable: envelope.Data.Retryable != nil && *envelope.Data.Retryable}
+	if failure.ReasonCode == StackKitReasonServiceStopped {
+		// This reason preserves the previous deployment and target. Require
+		// an explicit pre-change denial from a command that enforces the stop.
+		if envelope.Status != "denied" || envelope.Data.Code != "stackkit_command_failed" ||
+			failure.Retryable || envelope.Data.RetryAfter != "" || envelope.Data.Output != "" {
+			return typedStackKitFailure{}
+		}
+		switch envelope.Command {
+		case "stackkit upgrade", "stackkit apply", "stackkit service restart", "stackkit service pilot-log-clear":
+		default:
+			return typedStackKitFailure{}
+		}
+	}
 	if failure.ReasonCode == stackKitReasonPrivilegedRouteOwnerDecision {
 		failure.Retryable = false
 		for _, ref := range envelope.Data.AccessPolicyRefs[:min(8, len(envelope.Data.AccessPolicyRefs))] {

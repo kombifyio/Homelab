@@ -21,6 +21,7 @@ import (
 	"github.com/kombifyio/homelab/internal/gocommon/oidcclient"
 	"github.com/kombifyio/homelab/internal/gocommon/servicecall"
 
+	"github.com/kombifyio/homelab/internal/oidcretry"
 	"github.com/kombifyio/homelab/internal/routes/trust"
 	"github.com/kombifyio/homelab/pkg/auth/sessionpolicy"
 	"github.com/kombifyio/homelab/pkg/controlplane"
@@ -443,14 +444,17 @@ func (h *deviceSignIn) exchangeWithSecret(ctx context.Context, assertion deviceA
 	if scope != "" {
 		form.Set("scope", scope)
 	}
-	request, err := http.NewRequestWithContext(ctx, http.MethodPost, h.provider.TokenURL(), strings.NewReader(form.Encode()))
-	if err != nil {
-		return deviceTokens{}, "", "", -1
-	}
-	request.Header.Set("Content-Type", "application/x-www-form-urlencoded")
-	request.Header.Set("Accept", "application/json")
-	request.SetBasicAuth(h.provider.ClientID(), secret)
-	response, err := h.http.Do(request)
+	encoded := form.Encode()
+	response, err := oidcretry.Do(ctx, h.http, 20*time.Second, func(attemptCtx context.Context) (*http.Request, error) {
+		request, err := http.NewRequestWithContext(attemptCtx, http.MethodPost, h.provider.TokenURL(), strings.NewReader(encoded))
+		if err != nil {
+			return nil, err
+		}
+		request.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		request.Header.Set("Accept", "application/json")
+		request.SetBasicAuth(h.provider.ClientID(), secret)
+		return request, nil
+	})
 	if err != nil {
 		return deviceTokens{}, "", "", -1
 	}

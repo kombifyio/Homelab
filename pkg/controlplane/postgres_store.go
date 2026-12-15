@@ -13,11 +13,12 @@ import (
 )
 
 type PostgresStore struct {
-	db                   *sql.DB
-	backupWorker         bool
-	serverEventProjector ServerEventProjector
-	serverEventCommitted ServerEventCommitObserver
-	failureTelemetry     *failureknowledge.Telemetry
+	db                    *sql.DB
+	backupWorker          bool
+	serverEventProjector  ServerEventProjector
+	guardFailureProjector GuardFailureProjector
+	serverEventCommitted  ServerEventCommitObserver
+	failureTelemetry      *failureknowledge.Telemetry
 }
 
 // ServerEventProjector records product-local projections inside the same SQL
@@ -37,6 +38,10 @@ type ServerEventCommitObserver interface {
 }
 
 type PostgresStoreOption func(*PostgresStore)
+
+func WithGuardFailureProjector(projector GuardFailureProjector) PostgresStoreOption {
+	return func(store *PostgresStore) { store.guardFailureProjector = projector }
+}
 
 // WithBackupWorkerConflictProjection selects the metadata-only execution fence.
 // Database grants still enforce its exact separate login; this option confers no authority.

@@ -188,11 +188,12 @@
     <!-- Header -->
     {#if title || showClose}
       <div
+        class:compact-review={role === "alertdialog" && !children}
         class="flex items-start justify-between p-4 sm:p-6 {children
           ? 'border-b border-border'
           : ''}"
       >
-        <div class="flex-1 min-w-0 pr-4">
+        <div class="flex-1 min-w-0 pe-4">
           {#if title}
             <h2
               id={titleId}
@@ -208,7 +209,13 @@
               id={descriptionId}
               class="text-sm text-muted-foreground mt-1 whitespace-pre-line"
             >
-              {description}
+              {#if role === "alertdialog" && !children && description.includes("\n\n")}
+                <strong class="font-semibold text-foreground"
+                  >{description.slice(0, description.indexOf("\n\n"))}</strong
+                >{description.slice(description.indexOf("\n\n"))}
+              {:else}
+                {description}
+              {/if}
             </p>
           {/if}
         </div>
@@ -252,6 +259,59 @@
     border: 0;
     max-height: none;
     overflow: visible;
+  }
+  /* A confirmation has its copy in the header and no scrollable body. */
+  .compact-review {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    column-gap: 0.75rem;
+    min-block-size: 0;
+    overflow-y: auto;
+    overscroll-behavior: contain;
+    overflow-wrap: anywhere;
+  }
+  .compact-review > div {
+    display: contents;
+  }
+  .compact-review h2 {
+    grid-column: 1;
+  }
+  .compact-review p {
+    grid-column: 1 / -1;
+  }
+  .compact-review > button {
+    grid-row: 1;
+    grid-column: 2;
+    display: grid;
+    place-items: center;
+    min-inline-size: 44px;
+    min-block-size: 44px;
+  }
+  .compact-review + [data-modal-footer] {
+    flex-shrink: 0;
+  }
+  .compact-review + [data-modal-footer] :global(button) {
+    max-inline-size: 100%;
+    min-block-size: 44px;
+    block-size: auto;
+    white-space: normal;
+    overflow-wrap: anywhere;
+    padding-block: 0.5rem;
+  }
+  @media (max-width: 22rem) {
+    .compact-review {
+      grid-template-columns: minmax(0, 1fr);
+    }
+    .compact-review > button {
+      grid-column: 1;
+      justify-self: end;
+    }
+    .compact-review + [data-modal-footer] {
+      display: grid;
+      grid-template-columns: minmax(0, 1fr);
+      gap: 0.5rem;
+      padding: 0.75rem;
+    }
   }
   .kx-modal::backdrop {
     background: rgb(0 0 0 / 0.7);

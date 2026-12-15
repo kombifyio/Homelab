@@ -6,6 +6,9 @@ import (
 )
 
 const (
+	// DefaultCloudPortalOrigin is the hosted Cloud portal, mirrored by app cloud-origin.ts.
+	DefaultCloudPortalOrigin = "https://kombify.io"
+
 	// DefaultCloudAuthIssuer is the canonical Auth0 custom domain used by the
 	// kombify Cloud login surface. Product callback URLs still point back to the
 	// Homelab app origin, not to this issuer domain.

@@ -49,6 +49,12 @@ type Config struct {
 	TokenURL         string   // optional; derived from issuer when empty
 	JWKSURL          string   // optional; derived from issuer when empty
 	Scopes           []string // optional; defaults to openid/profile/email
+
+	// LoginAudience, when set, is the `audience` of the authorization request
+	// (desktop-device-sign-in.v2 §4): the sign-in then also obtains the person's
+	// access token for that API, which a `server` program forwards an enrollment
+	// with. Empty keeps the request exactly as it was.
+	LoginAudience string
 }
 
 // Provider is a verified-OIDC bridge for a single identity provider config.
@@ -161,6 +167,16 @@ func New(cfg Config) (*Provider, error) {
 	if authorizationURL == "" {
 		authorizationURL = endpointBase + "/authorize"
 	}
+	if loginAudience := strings.TrimSpace(cfg.LoginAudience); loginAudience != "" {
+		parsed, err := url.Parse(authorizationURL)
+		if err != nil {
+			return nil, fmt.Errorf("%w: authorization_url is invalid", ErrInvalidConfig)
+		}
+		query := parsed.Query()
+		query.Set("audience", loginAudience)
+		parsed.RawQuery = query.Encode()
+		authorizationURL = parsed.String()
+	}
 	tokenURL := strings.TrimSpace(cfg.TokenURL)
 	if tokenURL == "" {
 		tokenURL = endpointBase + "/oauth/token"
@@ -175,6 +191,7 @@ func New(cfg Config) (*Provider, error) {
 	}
 	return &Provider{cfg: Config{
 		ID:               cfg.ID,
+		LoginAudience:    strings.TrimSpace(cfg.LoginAudience),
 		Kind:             cfg.Kind,
 		Issuer:           issuer,
 		Audience:         audience,

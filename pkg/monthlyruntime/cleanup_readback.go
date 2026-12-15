@@ -46,8 +46,9 @@ type CleanupReadbackFacts struct {
 // reference so E2E and the UI can prove lifecycle completion without exposing
 // a provider handle, endpoint, command, or credential.
 type CleanupReadback struct {
-	LeaseID string `json:"lease_id"`
-	Lease   struct {
+	RunEvidenceRetained bool   `json:"run_evidence_retained,omitempty"`
+	LeaseID             string `json:"lease_id"`
+	Lease               struct {
 		DesiredTerminal  bool `json:"desired_terminal"`
 		ObservedTerminal bool `json:"observed_terminal"`
 	} `json:"lease"`

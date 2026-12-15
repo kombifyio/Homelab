@@ -13,6 +13,8 @@ import (
 	"time"
 
 	"github.com/kombifyio/homelab/internal/gocommon/oidcclient"
+
+	"github.com/kombifyio/homelab/internal/oidcretry"
 )
 
 const (
@@ -23,6 +25,18 @@ const (
 type rotatingOIDCCodeExchanger struct {
 	client     *http.Client
 	nextSecret string
+	// gateway keeps the https://api.kombify.io access token of every code
+	// exchange it can verify (device_enroll.go): the one bearer an enrollment
+	// may be forwarded with (v2 §4). Nil when this deployment's sign-in asks for
+	// no API audience.
+	gateway *interactiveGatewayTokens
+}
+
+// withGatewayTokens keeps the Gateway API access token of the sign-in's own code
+// exchange, so that the enrollment route can forward it. Nil keeps nothing.
+func (e *rotatingOIDCCodeExchanger) withGatewayTokens(tokens *interactiveGatewayTokens) *rotatingOIDCCodeExchanger {
+	e.gateway = tokens
+	return e
 }
 
 func newRotatingOIDCCodeExchanger(client *http.Client, nextSecret string) *rotatingOIDCCodeExchanger {
@@ -38,6 +52,10 @@ func newRotatingOIDCCodeExchanger(client *http.Client, nextSecret string) *rotat
 func (e *rotatingOIDCCodeExchanger) ExchangeCode(ctx context.Context, provider *oidcclient.Provider, request oidcclient.CodeExchangeRequest) (*oidcclient.CodeExchangeResult, error) {
 	result, err := e.exchangeCodeWithSecret(ctx, provider, request, providerClientSecret(provider))
 	if err == nil {
+		// The sign-in's own bearer, when the authorization request asked for the
+		// Gateway's audience: the interactive authentication the Gateway admits an
+		// enrollment with (v2 §4). Never persisted, never logged.
+		e.gateway.record(ctx, result.AccessToken)
 		return result, nil
 	}
 
@@ -51,7 +69,11 @@ func (e *rotatingOIDCCodeExchanger) ExchangeCode(ctx context.Context, provider *
 		return nil, err
 	}
 
-	return e.exchangeCodeWithSecret(ctx, provider, request, e.nextSecret)
+	result, err = e.exchangeCodeWithSecret(ctx, provider, request, e.nextSecret)
+	if err == nil {
+		e.gateway.record(ctx, result.AccessToken)
+	}
+	return result, err
 }
 
 func (e *rotatingOIDCCodeExchanger) exchangeCodeWithSecret(ctx context.Context, provider *oidcclient.Provider, request oidcclient.CodeExchangeRequest, clientSecret string) (*oidcclient.CodeExchangeResult, error) {
@@ -77,17 +99,19 @@ func (e *rotatingOIDCCodeExchanger) exchangeCodeWithSecret(ctx context.Context, 
 		values.Set("code_verifier", request.PKCEVerifier)
 	}
 
-	httpRequest, err := http.NewRequestWithContext(ctx, http.MethodPost, provider.TokenURL(), strings.NewReader(values.Encode()))
-	if err != nil {
-		return nil, fmt.Errorf("%w: create request: %w", oidcclient.ErrTokenExchange, err)
-	}
-	httpRequest.Header.Set("Content-Type", "application/x-www-form-urlencoded")
-	httpRequest.Header.Set("Accept", "application/json")
-	if clientSecret != "" {
-		httpRequest.SetBasicAuth(provider.ClientID(), clientSecret)
-	}
-
-	response, err := e.client.Do(httpRequest)
+	encoded := values.Encode()
+	response, err := oidcretry.Do(ctx, e.client, 20*time.Second, func(attemptCtx context.Context) (*http.Request, error) {
+		httpRequest, err := http.NewRequestWithContext(attemptCtx, http.MethodPost, provider.TokenURL(), strings.NewReader(encoded))
+		if err != nil {
+			return nil, err
+		}
+		httpRequest.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		httpRequest.Header.Set("Accept", "application/json")
+		if clientSecret != "" {
+			httpRequest.SetBasicAuth(provider.ClientID(), clientSecret)
+		}
+		return httpRequest, nil
+	})
 	if err != nil {
 		return nil, fmt.Errorf("%w: token request failed: %w", oidcclient.ErrTokenExchange, err)
 	}

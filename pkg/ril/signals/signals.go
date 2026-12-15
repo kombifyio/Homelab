@@ -12,6 +12,8 @@ import (
 	"sort"
 	"strings"
 	"time"
+
+	"github.com/kombifyio/homelab/pkg/controlplane"
 )
 
 type Source string
@@ -116,6 +118,10 @@ type Envelope struct {
 	BindingScope      string   `json:"bindingScope,omitempty"`
 	Title             string   `json:"title,omitempty"`
 	ServiceID         string   `json:"serviceId,omitempty"`
+	// ManagedFailure stays on the owning Server Manager's delivery lane.
+	// Only the card transaction may stamp a repair action on this observation.
+	ManagedFailure *controlplane.ManagedServiceFailure `json:"managedFailure,omitempty"`
+	RepairAction   string                              `json:"repairAction,omitempty"`
 	// Actionable is true only when Emit committed the governed action card
 	// ActionCardID in the same transaction as this envelope.
 	Actionable bool `json:"actionable,omitempty"`

@@ -3,7 +3,7 @@
  * (#lib/auth/session-renewal.svelte.ts, workspace AUTHENTICATION.md §6).
  *
  * The API client already renews a session and replays the request once, so a
- * 401 that reaches a page is either a renewal the person has not confirmed yet
+ * 401 that reaches a page is either a renewal that is still pending
  * ("reauth_required": the page shows the neutral SessionRenewalPanel and keeps
  * its input) or a 401 without the renewal signal, which this handler renews
  * the same way before running the page's retry once. A signed-in person is
@@ -22,7 +22,7 @@ export type { AuthRecoveryOutcome } from "#lib/auth/session-recovery.js";
 export interface HandleUnauthorizedOptions {
   /**
    * Retained for call sites that hold unsaved in-memory state: renewal
-   * never navigates away unless the person picks "Continue in this tab".
+   * protects edited forms and active creation drafts before navigating.
    */
   allowAutoRedirect?: boolean;
 }
@@ -45,10 +45,12 @@ class AuthHandlerStore {
     // entitlement envelope has a trust-material fault, not a session problem:
     // no renewal repairs it, so the call site keeps the error it already holds.
     if (isEdgeTrustFaultError(cause)) return "origin_unverifiable";
-    // The person dismissed the renewal confirmation: the action waits.
+    // Recovery is still pending: the action waits.
     if (isSessionRenewalPending(cause)) return "reauth_required";
 
-    const renewed = await sessionRenewal.renewFromControl(kindOf(cause));
+    const renewed = await sessionRenewal
+      .renewFromControl(kindOf(cause))
+      .catch(() => false);
     if (!renewed) return "reauth_required";
     if (retryFn) {
       try {

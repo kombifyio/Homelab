@@ -2,6 +2,7 @@ package diskcustody
 
 import (
 	"bytes"
+	"errors"
 
 	"github.com/kombifyio/homelab/pkg/auth"
 )
@@ -15,10 +16,17 @@ import (
 // row key and every digest comparison stay the same; byte_size is the stored
 // (sealed) length, because migration 174 checks byte_size = octet_length(content).
 //
-// A row written before sealing holds plaintext: a read opens it as it is,
-// and the boot reseal pass (reseal.go) seals it in place.
+// Existing plaintext is sealed by the governed backfill or boot reseal pass.
+// Readers accept only authenticated envelopes.
 
-// sealedPrefix is the enc:v1 envelope marker as stored bytes.
+// ErrContentNotSealed reports stored custody content that carries no envelope:
+// a plaintext row written before sealing and not resealed yet. It names no
+// content, so it is safe to log.
+var ErrContentNotSealed = errors.New("diskcustody: content is not sealed")
+
+// sealedPrefix is the enc:v1 envelope marker as stored bytes. It only
+// classifies a row for the refusal below; it is never used to pass content
+// through.
 var sealedPrefix = []byte(auth.EncryptedPrefix)
 
 // sealedPrefixSQL is the same marker as a bytea literal ('enc:v1:').
@@ -58,22 +66,19 @@ func sealContentDeterministic(enc *auth.SecretEncryptor, data []byte) ([]byte, e
 	return []byte(sealed), nil
 }
 
-// openContent returns the file bytes of stored content: sealed content is
-// opened, a plaintext row from before sealing is returned as it is.
+// openContent authenticates stored custody content before returning file bytes.
+// A row still in plaintext is refused before decryption, so no reader ever
+// returns unsealed bytes.
 func openContent(enc *auth.SecretEncryptor, stored []byte) ([]byte, error) {
-	if !isSealed(stored) {
-		return stored, nil
-	}
 	if enc == nil {
 		return nil, auth.ErrNoEncryptionKey
+	}
+	if !bytes.HasPrefix(stored, sealedPrefix) {
+		return nil, ErrContentNotSealed
 	}
 	plain, err := enc.Decrypt(string(stored))
 	if err != nil {
 		return nil, err
 	}
 	return []byte(plain), nil
-}
-
-func isSealed(stored []byte) bool {
-	return bytes.HasPrefix(stored, sealedPrefix)
 }

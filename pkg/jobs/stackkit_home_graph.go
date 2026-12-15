@@ -51,7 +51,7 @@ func ApplicationHomeGraphReleaseAvailable(ctx context.Context, tenantID, stackID
 // identified by its original setup, graph revision, waiting restore items and
 // the minute, so a second enqueue in the same minute replays the first.
 func ApplicationHomeGraphSyncRequestForStack(ctx context.Context, original *controlplane.Job, service *controlplane.ServiceRuntime, spaceID string, revision int64, restoreDigest string, now time.Time) (StackKitLifecycleRequest, error) {
-	req, err := ApplicationConnectorRefreshRequestForStack(ctx, original, service)
+	req, err := homeGraphConnectorRequestForStack(ctx, original, service)
 	if err != nil {
 		return StackKitLifecycleRequest{}, err
 	}
@@ -210,7 +210,7 @@ func ApplicationHomeGraphLoxoneImportReleaseAvailable(ctx context.Context, tenan
 // setup, space, graph revision and the minute, so a second request in the
 // same minute replays the first.
 func ApplicationHomeGraphLoxoneImportRequestForStack(ctx context.Context, original *controlplane.Job, service *controlplane.ServiceRuntime, spaceID string, revision int64, now time.Time) (StackKitLifecycleRequest, error) {
-	req, err := ApplicationConnectorRefreshRequestForStack(ctx, original, service)
+	req, err := homeGraphConnectorRequestForStack(ctx, original, service)
 	if err != nil {
 		return StackKitLifecycleRequest{}, err
 	}

@@ -10,7 +10,7 @@ import (
 	"github.com/kombifyio/homelab/pkg/runtimehealth"
 )
 
-// RefreshApplicationConnector creates a distinct read job from the immutable
+// RefreshApplicationConnector creates a maintenance job from the immutable
 // completed setup. The existing job reservation owns retries and unknown ACKs.
 func (o *Orchestrator) RefreshApplicationConnector(ctx context.Context, tenantID, ownerID, serviceID string) (string, error) {
 	if o == nil || o.jobStore == nil {
@@ -61,15 +61,14 @@ func (o *Orchestrator) RefreshApplicationConnector(ctx context.Context, tenantID
 	return o.EnqueueStackKitLifecycle(ctx, req)
 }
 
-// ReconcileApplicationConnectors runs after the existing authenticated canonical
-// inventory commit. It introduces no scheduler and cannot reissue setup. It
-// runs on every Guard inventory, so it reads the cached release admission:
-// resolving the release afresh costs seconds of CPU per call.
+// ReconcileApplicationConnectors runs after authenticated full inventories.
+// Unchanged inventory touches do not enqueue work. Only a due connection
+// needs the more expensive fresh release check. Setup is never reissued.
 func (o *Orchestrator) ReconcileApplicationConnectors(ctx context.Context, tenantID, ownerID, stackID, serverID string) {
 	if o == nil {
 		return
 	}
-	if _, err := jobs.ApplicationConnectorReleaseForStack(ctx, tenantID, stackID, true); err != nil {
+	if release, err := jobs.ApplicationConnectorReleaseForStack(ctx, tenantID, stackID, true); err != nil || !release.Reviewed {
 		return
 	}
 	services, ok := o.cfg.StackStore.(controlplane.ServiceRuntimeStore)
@@ -92,7 +91,7 @@ func (o *Orchestrator) ReconcileApplicationConnectors(ctx context.Context, tenan
 		case string:
 			verified, _ = time.Parse(time.RFC3339Nano, stamp)
 		}
-		if verified.IsZero() || verified.After(time.Now().Add(time.Minute)) || time.Since(verified) > runtimehealth.FreshHeartbeatWindow {
+		if verified.IsZero() || verified.After(time.Now().Add(time.Minute)) || time.Since(verified) >= jobs.ConnectorMaintenanceInterval-runtimehealth.FreshHeartbeatWindow {
 			if _, err = o.RefreshApplicationConnector(ctx, tenantID, ownerID, service.ID); err != nil {
 				o.log.Warn("application_connector_refresh_not_admitted", "service_id", service.ID)
 			}

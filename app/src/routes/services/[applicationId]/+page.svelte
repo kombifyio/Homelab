@@ -29,6 +29,7 @@
   import { appLogoKey } from "#lib/app-logo-overrides.svelte.js";
   import BrandLogoIcon from "#lib/components/BrandLogoIcon.svelte";
   import BrandLogoScope from "#lib/components/BrandLogoScope.svelte";
+  import ServiceHomeAssistantConnector from "#lib/components/ServiceHomeAssistantConnector.svelte";
   import ServiceAdoptionDialog from "#lib/components/inventory/ServiceAdoptionDialog.svelte";
   import OwnApplicationPanel from "#lib/components/inventory/OwnApplicationPanel.svelte";
   import { listJobs, type JobDetail } from "#lib/api/jobs.js";
@@ -38,6 +39,7 @@
   } from "#lib/api/registry.js";
   import {
     getServiceApplication,
+    isManagedHomeAssistant,
     type CanonicalService,
     type ServiceApplication,
   } from "#lib/api/services.js";
@@ -531,15 +533,21 @@
       onComplete={reloadQuietly}
     />{/key}{/if}
 
-<div class="p-4 md:p-6" data-testid="service-application-detail">
+<div class="service-detail p-4 md:p-6" data-testid="service-application-detail">
   <PageHeader
+    class="service-heading"
     title={application?.display_name ||
       tr("ui.servicesApplicationId.applicationDetails")}
   >
     {#snippet actions()}
-      <Button variant="secondary" onclick={() => goto("/services")}>
-        <ArrowLeft class="h-4 w-4" />
-        {tr("ui.servicesApplicationId.backToApplications")}
+      <Button
+        variant="ghost"
+        class="service-back"
+        ariaLabel={tr("ui.servicesApplicationId.backToApplications")}
+        onclick={() => goto("/services")}
+      >
+        <ArrowLeft class="h-4 w-4 shrink-0 rtl:rotate-180" />
+        <span class="service-back-label">{tr("ui.servicesApplicationId.backToApplications")}</span>
       </Button>
     {/snippet}
   </PageHeader>
@@ -567,6 +575,7 @@
 
     {@const componentCount = application.components.length}
     <Tabs
+      class="service-sections"
       tabs={TABS.map((id) => ({
         id,
         label: tr(`ui.serviceDetail.tab.${id}`),
@@ -1284,9 +1293,6 @@
         class="space-y-4"
         data-testid="application-panel-settings"
       >
-        <p class="text-xs text-muted-foreground">
-          {tr("ui.services.mutationsRequireOwnerApprovalA")}
-        </p>
         {#if application.components.length === 0}
           <EmptyState
             size="inline"
@@ -1296,120 +1302,146 @@
         {#each application.components as component (component.id)}
           {@const locked = serviceIsLocked(component.mutation_lock)}
           {@const job = tracker.jobs[component.id]}
+          {@const managedHome = isManagedHomeAssistant(component)}
+          {@const name = component.name || component.service_key}
           <article
-            class="rounded-lg border border-border bg-card/60 p-4"
+            class="service-settings"
             data-testid="application-settings-component"
             data-service-id={component.id}
+            aria-label={name}
           >
-            <div class="flex flex-wrap items-start justify-between gap-3">
-              <div class="min-w-0">
-                <h3 class="text-sm font-semibold">
-                  {component.name || component.service_key}
-                </h3>
-                <p class="mt-1 font-mono text-xs text-muted-foreground">
-                  {component.service_key}
-                </p>
-              </div>
-              <span
-                class="rounded-full border px-2 py-0.5 text-xs {locked
-                  ? 'border-warning/40 text-warning'
-                  : 'border-border text-muted-foreground'}"
-                >{locked
-                  ? (serviceLockReason(component.mutation_lock) ??
-                    tr("ui.serviceCardAdapter.locked"))
-                  : tr("ui.serviceDetail.settings.unlocked")}</span
-              >
-            </div>
+            {#if componentCount > 1 || name !== application.display_name}
+              <h3 class="mb-1 text-sm font-semibold [overflow-wrap:anywhere]">
+                <bdi>{name}</bdi>
+              </h3>
+            {/if}
 
-            <div class="mt-4 flex flex-wrap gap-2">
-              {#if locked && component.allowed_actions.includes("unfreeze")}
-                <Button
-                  variant="secondary"
-                  size="sm"
-                  disabled={isActionActive(job)}
-                  onclick={() =>
-                    void requestComponentAction(component, "unfreeze")}
-                  >{tr("ui.serviceDetail.settings.unlock")}</Button
-                >
-              {:else if !locked && component.allowed_actions.includes("freeze")}
-                <Button
-                  variant="secondary"
-                  size="sm"
-                  disabled={isActionActive(job)}
-                  onclick={() =>
-                    void requestComponentAction(component, "freeze")}
-                  >{tr("ui.serviceDetail.settings.lock")}</Button
-                >
-              {:else}
-                <p class="text-xs text-muted-foreground">
-                  {tr("ui.serviceDetail.settings.lockUnavailable")}
+            {#if managedHome}
+              {#key `${component.server_id}:${component.id}:${locked}`}
+                <ServiceHomeAssistantConnector
+                  service={component}
+                  disabled={locked || isActionActive(job)}
+                  onsettled={reloadQuietly}
+                />
+              {/key}
+            {/if}
+
+            <details class="component-facts text-sm" open={locked || !managedHome}>
+              <summary class="cursor-pointer font-medium">
+                {tr("ui.servicesApplicationId.management")}
+              </summary>
+              {#if !managedHome}
+                <p class="text-sm text-muted-foreground">
+                  {tr("ui.services.mutationsRequireOwnerApprovalA")}
                 </p>
               {/if}
-
-              {#if component.management_state === "observed"}
-                <Button
-                  variant="primary"
-                  size="sm"
-                  testId="stack-it-component"
-                  disabled={!component.adoption?.preview_available}
-                  onclick={() =>
-                    (adoption = { service: component, release: false })}
-                  >{tr("ui.services.stackIt")}</Button
-                >
-                {#if !component.adoption?.preview_available}
-                  <p class="w-full text-xs text-muted-foreground">
-                    {adoptionUnavailableReason(component.adoption)}
+              <div class="mt-2 flex flex-wrap items-center gap-2">
+                <span class={locked ? "text-foreground" : "text-muted-foreground"}>
+                  {locked
+                    ? (serviceLockReason(component.mutation_lock) ??
+                      tr("ui.serviceCardAdapter.locked"))
+                    : tr("ui.serviceDetail.settings.unlocked")}
+                </span>
+                {#if locked && component.allowed_actions.includes("unfreeze")}
+                  <Button
+                    variant="secondary"
+                    size="sm"
+                    disabled={isActionActive(job)}
+                    onclick={() =>
+                      void requestComponentAction(component, "unfreeze")}
+                    >{tr("ui.serviceDetail.settings.unlock")}</Button
+                  >
+                {:else if !locked && component.allowed_actions.includes("freeze")}
+                  <Button
+                    variant="secondary"
+                    size="sm"
+                    disabled={isActionActive(job)}
+                    onclick={() =>
+                      void requestComponentAction(component, "freeze")}
+                    >{tr("ui.serviceDetail.settings.lock")}</Button
+                  >
+                {:else}
+                  <p class="text-xs text-muted-foreground">
+                    {tr("ui.serviceDetail.settings.lockUnavailable")}
                   </p>
                 {/if}
+
+                {#if component.management_state === "observed"}
+                  <Button
+                    variant="primary"
+                    size="sm"
+                    testId="stack-it-component"
+                    disabled={!component.adoption?.preview_available}
+                    onclick={() =>
+                      (adoption = { service: component, release: false })}
+                    >{tr("ui.services.stackIt")}</Button
+                  >
+                  {#if !component.adoption?.preview_available}
+                    <p class="w-full text-xs text-muted-foreground">
+                      {adoptionUnavailableReason(component.adoption)}
+                    </p>
+                  {/if}
+                {/if}
+                {#if component.adoption?.release_available}
+                  <Button
+                    variant="secondary"
+                    size="sm"
+                    onclick={() =>
+                      (adoption = { service: component, release: true })}
+                    >{tr("ui.services.releaseBinding")}</Button
+                  >
+                {/if}
+              </div>
+              {#if !managedHome}
+                <p class="mt-3 font-mono text-xs text-muted-foreground [overflow-wrap:anywhere]">
+                  <bdi dir="ltr">{component.service_key}</bdi>
+                </p>
               {/if}
-              {#if component.adoption?.release_available}
-                <Button
-                  variant="secondary"
-                  size="sm"
-                  onclick={() =>
-                    (adoption = { service: component, release: true })}
-                  >{tr("ui.services.releaseBinding")}</Button
-                >
-              {/if}
-            </div>
-            <dl class="mt-4 grid gap-3 text-sm sm:grid-cols-2 lg:grid-cols-4">
-              <div>
-                <dt class="text-muted-foreground">
-                  {tr("ui.servicesApplicationId.role")}
-                </dt>
-                <dd>
-                  {component.role
-                    ? stateLabel(component.role)
-                    : tr("ui.serviceDetail.settings.unclassified")}
-                </dd>
-              </div>
-              <div>
-                <dt class="text-muted-foreground">
-                  {tr("ui.servicesApplicationId.lifecycle")}
-                </dt>
-                <dd>
-                  {component.lifecycle
-                    ? stateLabel(component.lifecycle)
-                    : tr("ui.common.unknown")}
-                </dd>
-              </div>
-              <div>
-                <dt class="text-muted-foreground">
-                  {tr("ui.servicesApplicationId.impact")}
-                </dt>
-                <dd>
-                  {component.operational_impact
-                    ? stateLabel(component.operational_impact)
-                    : tr("ui.common.unknown")}
-                </dd>
-              </div>
-              <div>
-                <dt class="text-muted-foreground">
-                  {tr("ui.servicesApplicationId.source")}
-                </dt>
-                <dd>{stateLabel(component.source)}</dd>
-              </div>
-            </dl>
+              <dl class="mt-4 grid gap-3 text-sm sm:grid-cols-2 lg:grid-cols-4">
+                {#if component.role || !managedHome}
+                  <div>
+                    <dt class="text-muted-foreground">
+                      {tr("ui.servicesApplicationId.role")}
+                    </dt>
+                    <dd>
+                      {component.role
+                        ? stateLabel(component.role)
+                        : tr("ui.serviceDetail.settings.unclassified")}
+                    </dd>
+                  </div>
+                {/if}
+                {#if component.lifecycle || !managedHome}
+                  <div>
+                    <dt class="text-muted-foreground">
+                      {tr("ui.servicesApplicationId.lifecycle")}
+                    </dt>
+                    <dd>
+                      {component.lifecycle
+                        ? stateLabel(component.lifecycle)
+                        : tr("ui.common.unknown")}
+                    </dd>
+                  </div>
+                {/if}
+                {#if component.operational_impact || !managedHome}
+                  <div>
+                    <dt class="text-muted-foreground">
+                      {tr("ui.servicesApplicationId.impact")}
+                    </dt>
+                    <dd>
+                      {component.operational_impact
+                        ? stateLabel(component.operational_impact)
+                        : tr("ui.common.unknown")}
+                    </dd>
+                  </div>
+                {/if}
+                <div>
+                  <dt class="text-muted-foreground">
+                    {tr("ui.servicesApplicationId.source")}
+                  </dt>
+                  <dd>{component.source === "stackkits-inventory" ? "StackKits" : stateLabel(component.source)}</dd>
+                </div>
+              </dl>
+            </details>
           </article>
         {/each}
       </div>
@@ -1418,3 +1450,105 @@
     </Tabs>
   {/if}
 </div>
+
+<style>
+  .service-detail {
+    container: service-detail / inline-size;
+  }
+
+  .service-settings {
+    min-inline-size: 0;
+    padding-block: 0.5rem;
+    border-block-end: 1px solid var(--border);
+  }
+
+  .service-settings :global([data-testid="home-assistant-local"]) {
+    border-block-end: 1px solid var(--border);
+    padding-block-end: 1rem;
+    margin-block-end: 0.5rem;
+  }
+
+  .component-facts summary {
+    min-block-size: 44px;
+    align-content: center;
+  }
+
+  .component-facts dd {
+    overflow-wrap: anywhere;
+  }
+
+  /* Keep all five destinations in sight, including inside the narrow rail layout. */
+  @container service-detail (max-width: 40rem) {
+    .service-detail :global(.service-heading) {
+      flex-flow: row-reverse nowrap;
+      align-items: center;
+      gap: 0.5rem;
+      padding-block: 0 0.75rem;
+    }
+    .service-detail :global(.service-heading > div:first-child) {
+      flex: 1;
+      min-inline-size: 0;
+      overflow-wrap: anywhere;
+    }
+    .service-detail :global(.service-heading .kx-page-header__actions) {
+      flex: 0 0 auto;
+      inline-size: auto;
+    }
+    .service-detail :global(.service-back) {
+      inline-size: 44px;
+      padding-inline: 0;
+    }
+    .service-back-label {
+      display: none;
+    }
+
+    .service-detail :global(.service-sections > [role="tablist"]) {
+      flex-wrap: wrap;
+      gap: 0.125rem;
+      mask-image: none;
+    }
+
+    .service-detail :global(.service-sections > [role="tablist"] > [role="tab"]) {
+      flex: 1 0 auto;
+      min-inline-size: 26%;
+      background: transparent;
+      max-inline-size: 100%;
+      min-block-size: 2.75rem;
+      padding-inline: 0.5rem;
+      justify-content: center;
+      white-space: normal;
+      overflow-wrap: anywhere;
+    }
+
+    .service-detail :global(.service-sections > [role="tablist"] > [aria-selected="true"]) {
+      background: var(--secondary);
+      color: var(--foreground);
+    }
+
+    .service-detail :global(.service-back),
+    .service-detail :global([data-testid="application-settings-component"] button) {
+      min-block-size: 2.75rem;
+      max-inline-size: 100%;
+      white-space: normal;
+      overflow-wrap: anywhere;
+    }
+  }
+  @container service-detail (max-width: 20rem) {
+    .service-detail :global(.service-heading) {
+      padding-block-end: 0.25rem;
+    }
+    .service-detail :global(.service-heading h1) {
+      font-size: 1.075rem;
+      line-height: 1.2;
+    }
+    .service-detail :global(.service-sections) {
+      gap: 0.5rem;
+    }
+    .service-detail :global(.service-sections > [role="tablist"] > [role="tab"]) {
+      padding-inline: 0.25rem;
+    }
+    .service-settings {
+      padding-block-start: 0;
+    }
+  }
+</style>

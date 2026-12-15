@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"log/slog"
 	"os"
@@ -490,16 +491,29 @@ func captureBindingPins(opts *Options, enrollment string, info fs.FileInfo) erro
 	if !ownedByCaller(info) {
 		return nil
 	}
-	data, err := os.ReadFile(enrollment) // #nosec G304 -- the fixed enrollment path.
+	file, err := os.Open(enrollment) // #nosec G304 -- fixed Guard path checked before and after open.
 	if err != nil {
 		return err
+	}
+	defer file.Close()
+	current, err := file.Stat()
+	if err != nil || !os.SameFile(info, current) || !ownedByCaller(current) || !current.Mode().IsRegular() || linkCount(current) != 1 {
+		return errors.New("the enrollment changed before pairing")
+	}
+	const limit = 1 << 20 // same bound as publishRootEnrollment
+	data, err := io.ReadAll(io.LimitReader(file, limit+1))
+	defer clear(data)
+	if err != nil || len(data) > limit {
+		return errors.New("the enrollment cannot be read within its limit")
 	}
 	// The enrollment is the redemption response, usually in its {"data": ...}
 	// envelope; the daemon reads it the same way (parseAgentEnrollment).
 	type enrollmentKeys struct {
-		RuntimeAgentID string                   `json:"runtime_agent_id"`
-		AgentToken     string                   `json:"agent_token"`
-		Keys           []guardbinding.PinnedKey `json:"binding_signing_keys"`
+		guardbinding.GuardIdentity
+		Channel        guardbinding.GuardIdentity `json:"channel_bootstrap"`
+		RuntimeAgentID string                     `json:"runtime_agent_id"`
+		AgentToken     string                     `json:"agent_token"`
+		Keys           []guardbinding.PinnedKey   `json:"binding_signing_keys"`
 	}
 	var doc struct {
 		enrollmentKeys
@@ -508,20 +522,23 @@ func captureBindingPins(opts *Options, enrollment string, info fs.FileInfo) erro
 	if err := json.Unmarshal(data, &doc); err != nil {
 		return fmt.Errorf("read binding keys from the enrollment: %w", err)
 	}
-	keys := doc.Keys
+	selection := doc.enrollmentKeys
 	if doc.Data.RuntimeAgentID != "" || doc.Data.AgentToken != "" {
-		keys = doc.Data.Keys
+		selection = doc.Data
 	}
-	encoded, err := guardbinding.EncodePins(keys)
-	if err != nil {
-		return err
+	// Use only the envelope that supplied the pins. Server and worker are
+	// separate from runtime_agent_id on older Guard registrations.
+	id := selection.GuardIdentity
+	if !id.AgreesWith(doc.GuardIdentity) || !id.AgreesWith(doc.Channel) ||
+		!id.AgreesWith(doc.Data.GuardIdentity) || !id.AgreesWith(doc.Data.Channel) {
+		id = guardbinding.GuardIdentity{}
 	}
 	root, err := privatefs.Open(opts.path(ExecutorStateDir))
 	if err != nil {
 		return err
 	}
 	defer root.Close()
-	return privatefs.Replace(root, guardbinding.PinFile, encoded, 0o600)
+	return guardbinding.CapturePins(root, selection.Keys, id)
 }
 
 // layoutTrial is protected lifecycle metadata, never a copy of key/journal

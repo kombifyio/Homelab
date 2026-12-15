@@ -81,7 +81,7 @@ type serviceRuntimeHandlers struct {
 	now                  func() time.Time
 	orch                 serviceActionOrchestrator
 	mu                   sync.Mutex
-	connectorAdmission   func() (*agentpb.StackKitReleasePin, error)
+	connectorAdmission   func() (jobs.ConnectorRelease, error)
 	applicationAdmission func() (*agentpb.StackKitReleasePin, error)
 	// projectionAdmission answers adoption availability on reads; nil uses
 	// applicationAdmission. Execution always uses applicationAdmission.
@@ -906,7 +906,11 @@ func (h *serviceRuntimeHandlers) enqueueServiceAction(
 	// A governed mutation of this service or a stack-wide update or backup
 	// executing on the action-card path holds the service as well.
 	if action != serviceActionLogs {
-		if cardID, cardErr := h.activeServiceMutationCard(e.Request.Context(), tenantID, stackID, serviceActionControlKey(service), ""); cardErr != nil {
+		key := serviceActionControlKey(service)
+		if jobs.HomeAssistantComponent(service) && jobs.IsApplicationConnectorLifecycleOperation(lifecycleRequest.Operation) {
+			key = lifecycleRequest.ServiceKey
+		}
+		if cardID, cardErr := h.activeServiceMutationCard(e.Request.Context(), tenantID, stackID, key, ""); cardErr != nil {
 			return httpx.Error(e, http.StatusServiceUnavailable, ksapi.ErrCodeUnavailable, "Failed to inspect active service actions", nil)
 		} else if cardID != "" {
 			return httpx.Error(e, http.StatusConflict, ksapi.ErrCodeConflict, "A service action is already active", map[string]any{"action_card_id": cardID})

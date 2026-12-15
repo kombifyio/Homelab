@@ -3,6 +3,9 @@
  * the creation steps to the app's stores.
  */
 import { fromStore } from "svelte/store";
+import { replaceState } from "$app/navigation";
+import { page } from "$app/state";
+import { readManagedServerAllowance } from "#lib/api/stacks.js";
 import { listWorkers } from "#lib/api/workers.js";
 import { authStore } from "#lib/stores/auth.svelte.js";
 import {
@@ -12,13 +15,19 @@ import {
 } from "#lib/stores/features.js";
 import { operatorExperience } from "#lib/stores/operatorExperience.svelte.js";
 import { theme } from "#lib/stores/theme.js";
+import { MANAGED_SETUP_CONTINUATION } from "#lib/server-links.js";
+import { managedPlanHref } from "#lib/support/plan.js";
 import type { CreationContext } from "./context";
 import { loadHomelabAccess } from "./use-case-access";
+
+const CONTINUE_INTENT_PARAM = "continue_intent";
 
 export function appCreationContext(
   deploymentId: () => string | undefined = () => undefined,
 ): CreationContext {
   const flags = fromStore(features.allFeatures);
+  // The return from the plan checkout is acted on once per creation.
+  let managedReturnEnded = $state(false);
   return {
     auth: {
       get modeDetected() {
@@ -41,6 +50,30 @@ export function appCreationContext(
         };
       },
     },
+    get managedPlan() {
+      // Plans are sold by kombify Cloud: only the hosted app names one.
+      if (authStore.deploymentMode !== "saas") return undefined;
+      return {
+        href: managedPlanHref(),
+        returned:
+          !managedReturnEnded &&
+          page.url.searchParams.get(CONTINUE_INTENT_PARAM) ===
+            MANAGED_SETUP_CONTINUATION,
+        endReturn() {
+          managedReturnEnded = true;
+          // The creation keeps its target and step in shallow history
+          // entries; without the continuation a reload does not act again.
+          const url = new URL((page.shallow?.url ?? page.url).href);
+          if (!url.searchParams.has(CONTINUE_INTENT_PARAM)) return;
+          url.searchParams.delete(CONTINUE_INTENT_PARAM);
+          void replaceState(
+            `${url.pathname}${url.search}${url.hash}`,
+            page.state,
+          );
+        },
+        allowance: readManagedServerAllowance,
+      };
+    },
     features: {
       all: features.allFeatures,
       ready: features.ready,
@@ -58,6 +91,8 @@ export function appCreationContext(
         return operatorExperience.setupAutonomy;
       },
       load: () => operatorExperience.load(),
+      saveSetupAutonomy: (setupAutonomy) =>
+        operatorExperience.save({ setupAutonomy }),
     },
     appearance: theme.resolved,
     inventory: { listWorkers },

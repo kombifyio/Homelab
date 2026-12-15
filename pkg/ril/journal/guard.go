@@ -60,6 +60,7 @@ type GuardAdmission struct {
 
 // GuardTarget is the managed runtime admission the Guard serves.
 type GuardTarget struct {
+	RunRef string `json:"run_ref,omitempty"`
 	// Ref is Opaque of the admitted lease id.
 	Ref      string `json:"ref"`
 	Offering string `json:"offering"`
@@ -96,6 +97,8 @@ type GuardNative struct {
 
 // GuardRelease is the release the product observed, if any.
 type GuardRelease struct {
+	CapacityReleased bool   `json:"capacity_released"`
+	AbsenceRef       string `json:"absence_ref,omitempty"`
 	// Observed is true only when the runtime server itself reports the
 	// decommission, with its own evidence time.
 	Observed   bool   `json:"observed"`
@@ -142,6 +145,32 @@ func (s *Store) observeGuard(ctx context.Context, binding *Binding, tenantID, ow
 		_, err = s.db.ExecContext(ctx, `DELETE FROM journey_d_guard_admissions WHERE correlation_id = $1`, binding.CorrelationID)
 		return err
 	}
+	return s.saveGuardAdmission(ctx, binding, admission)
+}
+
+// ObserveGuardCleanup retains only the product's confirmed absence reference
+// after native reconciliation, before tenant erasure can remove its ledger.
+func (s *Store) ObserveGuardCleanup(ctx context.Context, tenantID, ownerID, serverID, absenceRef string) error {
+	if s == nil || s.db == nil || !strings.HasPrefix(absenceRef, "provider-evidence://") {
+		return nil
+	}
+	binding, err := s.bindingFor(ctx, Opaque(ownerID), Opaque(tenantID))
+	if err != nil || binding == nil {
+		return err
+	}
+	admission, err := s.projectGuardAdmission(ctx, tenantID, ownerID, serverID, binding.CorrelationID)
+	if err != nil || admission == nil {
+		return err
+	}
+	if !admission.Release.Observed {
+		return errors.New("journey journal: native release not observed")
+	}
+	admission.Release.CapacityReleased = true
+	admission.Release.AbsenceRef = Opaque(absenceRef)
+	return s.saveGuardAdmission(ctx, binding, admission)
+}
+
+func (s *Store) saveGuardAdmission(ctx context.Context, binding *Binding, admission *GuardAdmission) error {
 	payload, err := json.Marshal(admission)
 	if err != nil {
 		return err
@@ -158,7 +187,13 @@ func (s *Store) observeGuard(ctx context.Context, binding *Binding, tenantID, ow
 			(correlation_id, candidate_id, cloud_run_id, person_ref, tenant_ref, observed_at, expires_at, payload_json)
 		VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
 		ON CONFLICT (correlation_id) DO UPDATE SET
-			observed_at = EXCLUDED.observed_at, expires_at = EXCLUDED.expires_at, payload_json = EXCLUDED.payload_json`,
+			observed_at = EXCLUDED.observed_at, expires_at = EXCLUDED.expires_at,
+   payload_json = CASE
+    WHEN journey_d_guard_admissions.payload_json #>> '{target,ref}' = EXCLUDED.payload_json #>> '{target,ref}'
+      AND journey_d_guard_admissions.payload_json #>> '{release,capacity_released}' = 'true'
+    THEN jsonb_set(EXCLUDED.payload_json, '{release}', (EXCLUDED.payload_json -> 'release') ||
+      jsonb_build_object('capacity_released', true, 'absence_ref', journey_d_guard_admissions.payload_json #>> '{release,absence_ref}'))
+    ELSE EXCLUDED.payload_json END`,
 		binding.CorrelationID, binding.CandidateID, binding.CloudRunID,
 		binding.PersonRef, binding.TenantRef, now, now.Add(s.retention), payload); err != nil {
 		return err
@@ -237,16 +272,17 @@ func (s *Store) projectGuardAdmission(
 		return nil, nil
 	}
 
-	var subjectID, offering, leaseState, leaseValidity string
+	var subjectID, offering, leaseState, leaseValidity, runID string
 	var leaseCreated time.Time
 	err = tx.QueryRowContext(ctx, `
 		SELECT subject_id,
 		       COALESCE(NULLIF(lease_json #>> '{metadata,runtime_offering_id}', ''), ''),
 		       desired_state, created_at,
-		       COALESCE(NULLIF(lease_json ->> 'valid_until', ''), '')
+		       COALESCE(NULLIF(lease_json ->> 'valid_until', ''), ''),
+ COALESCE(lease_json #>> '{metadata,managed_run_id}', '')
 		FROM techstack_vm_leases
 		WHERE tenant_id = $1 AND id = $2`, tenantID, leaseID).
-		Scan(&subjectID, &offering, &leaseState, &leaseCreated, &leaseValidity)
+		Scan(&subjectID, &offering, &leaseState, &leaseCreated, &leaseValidity, &runID)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil
 	}
@@ -256,7 +292,7 @@ func (s *Store) projectGuardAdmission(
 	// An admission whose lease does not belong to the person the correlation
 	// binds is never observed: a fresh paid customer executes on its own target,
 	// never on a standing one.
-	if subjectID != ownerID || offering == "" {
+	if subjectID != ownerID || offering == "" || runID != correlationID {
 		return nil, nil
 	}
 
@@ -275,6 +311,7 @@ func (s *Store) projectGuardAdmission(
 		StandingTenant: false,
 		Target: GuardTarget{
 			Ref:        Opaque(leaseID),
+			RunRef:     Opaque(runID),
 			Offering:   offering,
 			State:      leaseState,
 			AdmittedAt: leaseCreated.UTC().Format(time.RFC3339Nano),

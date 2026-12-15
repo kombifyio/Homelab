@@ -332,7 +332,7 @@ import (
 
 // #NetworkConfig defines network settings
 #NetworkConfig: {
-	vpn?:     "headscale" | "wireguard" | "tailscale" | "none" | *"none"
+	vpn?:     "headscale" | "wireguard" | "tailscale" | "pangolin" | "none" | *"none"
 	domain?:  =~"^[a-z][a-z0-9.-]+$" | *"local"
 	
 	dns?: {

@@ -12,6 +12,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"time"
 	"unicode"
 
 	"github.com/kombifyio/homelab/internal/runtimeproduct/serverruntime"
@@ -360,6 +361,17 @@ func normalizeManagedLeaseRequest(req jobs.ManagedLeaseRequest) (normalizedManag
 	if region != "" {
 		leaseMetadata["provider_region"] = region
 	}
+	var validFor time.Duration
+	if req.Metadata[vmlease.MetadataRunID] != "" || req.Metadata[vmlease.MetadataRunTTL] != "" {
+		ttl, err := strconv.Atoi(req.Metadata[vmlease.MetadataRunTTL])
+		lifetime := vmlease.RunLifetime{RunID: req.Metadata[vmlease.MetadataRunID], TTLSeconds: ttl}
+		if err != nil || lifetime.Validate() != nil {
+			return normalizedManagedLeaseRequest{}, fmt.Errorf("providercontroljobs: invalid run lifetime")
+		}
+		validFor = time.Duration(ttl) * time.Second
+		leaseMetadata[vmlease.MetadataRunID] = lifetime.RunID
+		leaseMetadata[vmlease.MetadataRunTTL] = strconv.Itoa(ttl)
+	}
 	lease := vmlease.Lease{
 		ID:           leaseID,
 		Subject:      vmlease.Subject{Kind: vmlease.SubjectUser, ID: ownerID, OrgID: tenantID},
@@ -385,7 +397,7 @@ func normalizeManagedLeaseRequest(req jobs.ManagedLeaseRequest) (normalizedManag
 	return normalizedManagedLeaseRequest{
 		providerID: providerID,
 		admission: providercontrol.NativeProvisionAdmissionRequest{
-			TenantID: tenantID, ReplayOnly: req.ReplayOnly, RuntimeSlotKey: runtimeSlotKey, RuntimeSlotID: runtimeSlotID,
+			TenantID: tenantID, ReplayOnly: req.ReplayOnly, ValidFor: validFor, RuntimeSlotKey: runtimeSlotKey, RuntimeSlotID: runtimeSlotID,
 			RuntimeSlotGeneration: runtimeSlotGeneration,
 			RuntimeServerID:       serverID, OwnerSubjectID: ownerID,
 			IdempotencyKey: idempotencyKey, Lease: lease,

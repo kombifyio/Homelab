@@ -1,19 +1,27 @@
 <script lang="ts">
   import CreationGoals from "../CreationGoals.svelte";
-  import WorkloadBootstrapLevels from "../WorkloadBootstrapLevels.svelte";
   import ErrorCallout from "#lib/components/ui/ErrorCallout.svelte";
   import LoadingNote from "#lib/components/ui/LoadingNote.svelte";
   import { tr } from "#lib/i18n.svelte.js";
   import { onMount } from "svelte";
   import { Check } from "@lucide/svelte";
   import { SegmentedControl, Toggle } from "@kombiverselabs/ui/primitives";
+  import { SettingsRow, SettingsSection } from "@kombiverselabs/ui/settings";
   import { useCaseTitle } from "#lib/wizard/creationGoalText.js";
   import type { HomelabAccessFacts } from "#lib/creation/use-case-access.js";
   import {
-    selectedUseCasesFromGoals,
+    defaultDashboardSurface,
+    STACK_DEFAULT_BOOTSTRAP_LEVEL,
+    WORKLOAD_BOOTSTRAP_LEVELS,
+    type DashboardSurface,
     type UseCaseAccessChoice,
+    type WizardDeploymentLane,
     type WorkloadBootstrapLevel,
   } from "#lib/wizard/types.js";
+  import {
+    bootstrapLevelFromSetupAutonomy,
+    setupAutonomyFromBootstrapLevel,
+  } from "#lib/api/operatorProfile.js";
   import { useCreationContext } from "#lib/creation/context.js";
   import type { GoalsSlice } from "#lib/creation/core/index.js";
   import {
@@ -22,7 +30,10 @@
   } from "@kombiverselabs/ui/usecase";
   import type { UseCaseCatalogView } from "#lib/api/useCaseCatalog.js";
   import type { DetectedExistingApp } from "#lib/api/unifier.js";
-  import type { CreationStage } from "#lib/wizard/creationGoals.js";
+  import type {
+    CreationStackChoices,
+    CreationStage,
+  } from "#lib/wizard/creationGoals.js";
   import type {
     ProStarterAlternative,
     ServerFitRecovery,
@@ -53,8 +64,14 @@
     asksUseCaseAccess = false,
     lanReachable = false,
     onFitRecovery,
-    stackBootstrapLevel,
     bareMode = false,
+    asksSetupDepth = false,
+    asksDashboardSurface = false,
+    dashboardSurface,
+    onDashboardSurfaceSelect,
+    lane = "self-hosted",
+    cloudConnected = false,
+    smartHomeAddress,
   }: {
     config: GoalsSlice;
     primaryGoalQuestions: BundleQuestionDefinition<GoalConfigKey>[];
@@ -91,8 +108,19 @@
     asksUseCaseAccess?: boolean;
     lanReachable?: boolean;
     onFitRecovery?: (recovery: ServerFitRecovery) => void;
-    stackBootstrapLevel?: WorkloadBootstrapLevel;
     bareMode?: boolean;
+    /** A new stack: its default setup depth is asked here. */
+    asksSetupDepth?: boolean;
+    /** Where the homelab is managed is asked here. */
+    asksDashboardSurface?: boolean;
+    /** The surface chosen in this run, or the lane's default. */
+    dashboardSurface?: DashboardSurface;
+    onDashboardSurfaceSelect?: (value: DashboardSurface) => void;
+    lane?: WizardDeploymentLane;
+    /** kombify Cloud is reachable: the hosted lane or a Cloud-linked owner. */
+    cloudConnected?: boolean;
+    /** Home Assistant's own address, once the homelab's domain is known. */
+    smartHomeAddress?: string;
   } = $props();
 
   const questions = $derived([
@@ -138,15 +166,19 @@
       : "",
   );
   let accessFacts = $state<HomelabAccessFacts | null>(null);
+  let homelabFacts: Promise<HomelabAccessFacts> | undefined;
+  function loadHomelabFacts() {
+    homelabFacts ??= creation
+      .homelabAccess()
+      .catch((): HomelabAccessFacts => ({ saved: {}, people: [] }));
+    return homelabFacts;
+  }
   let accessRequested = false;
   $effect(() => {
     if (!accessGoal || accessRequested) return;
     accessRequested = true;
     const goal = accessGoal;
-    creation
-      .homelabAccess()
-      .catch((): HomelabAccessFacts => ({ saved: {}, people: [] }))
-      .then((facts) => {
+    void loadHomelabFacts().then((facts) => {
         accessFacts = facts;
         // Coming back: the saved decision is the starting point.
         const saved = facts.saved[goal];
@@ -203,21 +235,75 @@
         : {}),
     });
   }
-  // -- setup depth per use case ---------------------------------------------
-  // Folded away on the default path; only a deliberate override is stored.
-  const levelGoals = $derived(
-    goalsStage === "configure" || focusGoal
-      ? selectedUseCasesFromGoals(config.goals).filter(
-          (goal) => !focusGoal || goal === focusGoal,
-        )
-      : [],
+  // -- the homelab-wide answers the use-case cards start from ---------------
+  // The stack default of the setup depth is the creator's setup autonomy,
+  // stored in their own profile (design standard §9.4); Homelab writes it
+  // into the new stack's bootstrap level. Each card overrides it for itself.
+  let savingLevel = $state<WorkloadBootstrapLevel>();
+  let levelSaveFailed = $state(false);
+  const stackLevel = $derived<WorkloadBootstrapLevel>(
+    savingLevel ??
+      (asksSetupDepth
+        ? bootstrapLevelFromSetupAutonomy(creation.experience.setupAutonomy)
+        : STACK_DEFAULT_BOOTSTRAP_LEVEL),
   );
-  function changeLevel(goal: string, level: WorkloadBootstrapLevel | undefined) {
-    const next = { ...config.workloadBootstrapLevels };
-    if (level) next[goal] = level;
-    else delete next[goal];
-    config.workloadBootstrapLevels = next;
+  const levelLabel = (level: WorkloadBootstrapLevel) =>
+    ({
+      clean: tr("wizard.bootstrapLevels.level.clean"),
+      identity: tr("wizard.bootstrapLevels.level.identity"),
+      tailored: tr("wizard.bootstrapLevels.level.tailored"),
+    })[level];
+  async function changeStackLevel(level: WorkloadBootstrapLevel) {
+    savingLevel = level;
+    levelSaveFailed = false;
+    try {
+      await creation.experience.saveSetupAutonomy(
+        setupAutonomyFromBootstrapLevel(level),
+      );
+    } catch {
+      levelSaveFailed = true;
+    } finally {
+      savingLevel = undefined;
+    }
   }
+
+  // A homelab that exists already starts from its saved surface.
+  let savedSurface = $state<DashboardSurface>();
+  $effect(() => {
+    if (!asksDashboardSurface || dashboardSurface) return;
+    void loadHomelabFacts().then((facts) => {
+      savedSurface = facts.dashboardSurface;
+    });
+  });
+  const shownSurface = $derived<DashboardSurface>(
+    dashboardSurface ?? savedSurface ?? defaultDashboardSurface(lane),
+  );
+  const SURFACES = [
+    { id: "tool-native", key: "toolNative" },
+    { id: "self-hosted-homepage", key: "homepage" },
+    { id: "kombify-native", key: "kombifyNative" },
+  ] as const;
+  const surfaceNote = $derived(
+    [
+      tr(
+        `wizard.goals.dashboard.${SURFACES.find((surface) => surface.id === shownSurface)?.key ?? "homepage"}.body`,
+      ),
+      shownSurface === "kombify-native" && !cloudConnected
+        ? tr("wizard.goals.dashboard.kombifyNative.needsCloud")
+        : "",
+      shownSurface === "self-hosted-homepage" && stackLevel === "clean"
+        ? tr("wizard.goals.dashboard.homepage.cleanNotice")
+        : "",
+    ]
+      .filter(Boolean)
+      .join(" "),
+  );
+  const stackChoices = $derived<CreationStackChoices>({
+    bootstrapLevel: stackLevel,
+    bare: bareMode,
+    dashboardSurface: asksDashboardSurface ? shownSurface : undefined,
+    smartHomeAddress,
+  });
 
   function togglePerson(ref: string, chosen: boolean) {
     const refs = (shownAccess.person_refs ?? []).filter(
@@ -226,6 +312,55 @@
     changeAccess({ person_refs: chosen ? [...refs, ref] : refs });
   }
 </script>
+
+{#snippet homelab()}
+  <SettingsSection
+    id="creation-homelab"
+    title={tr("wizard.goals.homelab.title")}
+    class="creation-homelab"
+  >
+    {#if asksSetupDepth && !bareMode}
+      <SettingsRow
+        label={tr("wizard.bootstrapLevels.title")}
+        description={levelSaveFailed
+          ? tr("wizard.bootstrapLevels.saveFailed")
+          : tr("wizard.bootstrapLevels.stackDefault")}
+        layout="stack"
+      >
+        <SegmentedControl
+          class="homelab-choice"
+          label={tr("wizard.bootstrapLevels.title")}
+          value={stackLevel}
+          items={WORKLOAD_BOOTSTRAP_LEVELS.map((level) => ({
+            value: level,
+            label: levelLabel(level),
+          }))}
+          onchange={(level) =>
+            void changeStackLevel(level as WorkloadBootstrapLevel)}
+        />
+      </SettingsRow>
+    {/if}
+    {#if asksDashboardSurface}
+      <SettingsRow
+        label={tr("wizard.goals.dashboard.heading")}
+        description={surfaceNote}
+        layout="stack"
+      >
+        <SegmentedControl
+          class="homelab-choice"
+          label={tr("wizard.goals.dashboard.heading")}
+          value={shownSurface}
+          items={SURFACES.map((surface) => ({
+            value: surface.id,
+            label: tr(`wizard.goals.dashboard.${surface.key}.label`),
+          }))}
+          onchange={(surface) =>
+            onDashboardSurfaceSelect?.(surface as DashboardSurface)}
+        />
+      </SettingsRow>
+    {/if}
+  </SettingsSection>
+{/snippet}
 
 <div class="goals-step space-y-8" data-testid="easy-step-1">
   {#if catalogState !== "ready"}
@@ -309,6 +444,10 @@
       focus={focusGoal}
       stage={goalsStage}
       onstagechange={onGoalsStage}
+      {stackChoices}
+      homelab={(asksSetupDepth && !bareMode) || asksDashboardSurface
+        ? homelab
+        : undefined}
     />
     {#if accessGoal && accessFacts}
       {@const useCase = useCaseTitle(accessGoal)}
@@ -413,16 +552,6 @@
       </section>
     {/if}
   {/if}
-  {#if catalogState === "ready" && levelGoals.length > 0}
-    <WorkloadBootstrapLevels
-      goals={levelGoals}
-      levels={config.workloadBootstrapLevels}
-      defaultLevel={stackBootstrapLevel}
-      {bareMode}
-      onchange={changeLevel}
-      {ondisclose}
-    />
-  {/if}
 </div>
 
 <style>
@@ -475,7 +604,8 @@
     color: var(--muted-foreground);
     font-size: 12px;
   }
-  .access-row :global(.access-choice) {
+  .access-row :global(.access-choice),
+  :global(.creation-homelab .homelab-choice) {
     flex-wrap: wrap;
   }
   .access-people {

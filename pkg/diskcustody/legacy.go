@@ -18,9 +18,6 @@ import (
 const (
 	// legacyListLimit caps the names one report line carries.
 	legacyListLimit = 50
-	// archiveVersionLimit caps the stored versions of one archived path, so a
-	// file that keeps changing cannot grow the archive on every boot.
-	archiveVersionLimit = 3
 	// maxArchiveFileBytes bounds one archived file read into memory so an
 	// oversized file on the data disk cannot OOM-loop at boot.
 	maxArchiveFileBytes int64 = 64 << 20
@@ -92,9 +89,6 @@ func accountForRemainder(ctx context.Context, pool *sql.DB, dataDir string, repo
 			carries = true
 			report.UnownedFiles++
 			report.UnownedBytes += info.Size()
-			if !entry.Type().IsRegular() {
-				return nil
-			}
 			// Every file of the stack is copied, not only the managed spec
 			// files: a nested file (the tofu working directory) is the only
 			// copy that exists once the disk is gone.
@@ -102,7 +96,7 @@ func accountForRemainder(ctx context.Context, pool *sql.DB, dataDir string, repo
 			if relErr != nil {
 				return relErr
 			}
-			data, readErr := readBoundedArchiveFile(path, maxArchiveFileBytes)
+			data, kind, readErr := readArchiveEntry(path)
 			if errors.Is(readErr, errArchiveFileTooLarge) {
 				errs = append(errs, fmt.Errorf("unowned stack %s: %w", id, readErr))
 				return nil
@@ -111,7 +105,7 @@ func accountForRemainder(ctx context.Context, pool *sql.DB, dataDir string, repo
 				return readErr
 			}
 			source := stacksDir + "/" + id + "/" + filepath.ToSlash(rel)
-			matched, archiveErr := archiveVersioned(ctx, pool, report, source, data)
+			matched, archiveErr := archiveEntry(ctx, pool, report, source, kind, data)
 			if archiveErr != nil {
 				return archiveErr
 			}
@@ -168,9 +162,6 @@ func accountForRemainder(ctx context.Context, pool *sql.DB, dataDir string, repo
 				}
 				return nil
 			}
-			if !entry.Type().IsRegular() {
-				return nil
-			}
 			info, infoErr := entry.Info()
 			if infoErr != nil {
 				return infoErr
@@ -182,7 +173,7 @@ func accountForRemainder(ctx context.Context, pool *sql.DB, dataDir string, repo
 			// The legacy directory can hold a retired database or a credential.
 			// It is copied byte for byte so the disk's content survives the
 			// disk, and the owner decides afterwards what to do with it.
-			data, readErr := readBoundedArchiveFile(path, maxArchiveFileBytes)
+			data, kind, readErr := readArchiveEntry(path)
 			if errors.Is(readErr, errArchiveFileTooLarge) {
 				errs = append(errs, fmt.Errorf("%s: %w", name, readErr))
 				return nil
@@ -190,7 +181,7 @@ func accountForRemainder(ctx context.Context, pool *sql.DB, dataDir string, repo
 			if readErr != nil {
 				return readErr
 			}
-			matched, archiveErr := archiveVersioned(ctx, pool, report, filepath.ToSlash(rel), data)
+			matched, archiveErr := archiveEntry(ctx, pool, report, filepath.ToSlash(rel), kind, data)
 			if archiveErr != nil {
 				return archiveErr
 			}
@@ -209,12 +200,15 @@ func accountForRemainder(ctx context.Context, pool *sql.DB, dataDir string, repo
 }
 
 // readBoundedArchiveFile reads at most maxBytes from path, failing before
-// allocating when os.Stat reports a larger file and capping the read stream
+// allocating when os.Lstat reports a larger file and capping the read stream
 // with io.LimitReader in case the file grows concurrently.
 func readBoundedArchiveFile(path string, maxBytes int64) ([]byte, error) {
-	info, err := os.Stat(path)
+	info, err := os.Lstat(path)
 	if err != nil {
 		return nil, err
+	}
+	if !info.Mode().IsRegular() {
+		return nil, errArchiveEntryChanged
 	}
 	if info.Size() > maxBytes {
 		return nil, fmt.Errorf("%w: %s (%d bytes > %d byte limit)", errArchiveFileTooLarge, path, info.Size(), maxBytes)
@@ -224,6 +218,13 @@ func readBoundedArchiveFile(path string, maxBytes int64) ([]byte, error) {
 		return nil, err
 	}
 	defer file.Close()
+	opened, err := file.Stat()
+	if err != nil {
+		return nil, err
+	}
+	if !os.SameFile(info, opened) {
+		return nil, errArchiveEntryChanged
+	}
 	data, err := io.ReadAll(io.LimitReader(file, maxBytes+1))
 	if err != nil {
 		return nil, err
@@ -241,11 +242,10 @@ func readBoundedArchiveFile(path string, maxBytes int64) ([]byte, error) {
 // selecting content bytes. The routine returns the digest of the stored
 // bytes, which matches only when the row holds exactly the sealed form of
 // this file under this installation's key: opening it yields the file. A
-// row still in plaintext does not match (the governed scrub removes it and
-// the next import writes it sealed). A path that already holds
-// archiveVersionLimit other versions is left alone and reported as not
-// matching. Without the content key nothing is written or verified
-// (report.SealSkipped).
+// row still in plaintext is a reported conflict and needs the governed scrub. Every
+// distinct file version is preserved; a version-count cap must never silently
+// omit the current disk bytes. Individual reads remain bounded to 64 MiB.
+// Verification never inserts; without the key nothing is written or verified.
 func archiveVersioned(ctx context.Context, pool *sql.DB, report *ImportReport, source string, data []byte) (bool, error) {
 	sealed, err := sealContentDeterministic(custodyEncryptor(), data)
 	if err != nil {
@@ -259,9 +259,13 @@ func archiveVersioned(ctx context.Context, pool *sql.DB, report *ImportReport, s
 		return false, err
 	}
 	if status.HasMatch {
-		return archivedRowMatches(status, sealedDigest, len(sealed)), nil
+		if !archivedRowMatches(status, sealedDigest, len(sealed)) {
+			report.ArchiveConflicts = append(report.ArchiveConflicts, source)
+			return false, nil
+		}
+		return true, nil
 	}
-	if status.OtherVersions >= archiveVersionLimit {
+	if report.verifyOnly {
 		return false, nil
 	}
 	if _, err := pool.ExecContext(ctx, `INSERT INTO control_plane_disk_archive (source_path, sha256, byte_size, content)

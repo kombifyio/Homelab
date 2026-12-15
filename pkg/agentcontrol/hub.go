@@ -184,7 +184,7 @@ func (h *Hub) pollInMemory(ctx context.Context, agentID string, capabilities []s
 	for {
 		h.mu.Lock()
 		for _, entry := range h.pending[agentID] {
-			if entry.dispatched || (observeOnly && stackkitcommand.IsMutatingOperation(entry.command.GetOperation())) {
+			if entry.dispatched || (observeOnly && stackkitcommand.IsMutatingCommand(entry.command)) {
 				continue
 			}
 			for _, capability := range stackkitcommand.RequiredAgentCapabilities(entry.command) {
@@ -196,7 +196,7 @@ func (h *Hub) pollInMemory(ctx context.Context, agentID string, capabilities []s
 					return nil, false, err
 				}
 			}
-			if stackkitcommand.IsMutatingOperation(entry.command.GetOperation()) {
+			if stackkitcommand.IsMutatingCommand(entry.command) {
 				if denial := guardbinding.AdmitMutatingDispatch(capabilities); denial != nil {
 					// Mixed versions fail closed: no unbound mutation path.
 					entry.dispatched = true

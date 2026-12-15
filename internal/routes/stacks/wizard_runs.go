@@ -43,6 +43,7 @@ import (
 	productnotifications "github.com/kombifyio/homelab/internal/notifications"
 	"github.com/kombifyio/homelab/internal/routes/tenantguard"
 	"github.com/kombifyio/homelab/internal/routes/trust"
+	"github.com/kombifyio/homelab/internal/runtimeproduct/vmlease"
 	"github.com/kombifyio/homelab/internal/stackkitrelease"
 	ksapi "github.com/kombifyio/homelab/pkg/api"
 	"github.com/kombifyio/homelab/pkg/config"
@@ -256,10 +257,11 @@ type wizardRunRequest struct {
 }
 
 type wizardRunManagedParams struct {
-	ProviderID        string `json:"provider_id"`
-	RuntimeOfferingID string `json:"runtime_offering_id,omitempty"`
-	ProviderRegion    string `json:"provider_region,omitempty"`
-	IONOSDatacenter   string `json:"ionos_datacenter,omitempty"`
+	RunLifetime       *vmlease.RunLifetime `json:"run_lifetime,omitempty"`
+	ProviderID        string               `json:"provider_id"`
+	RuntimeOfferingID string               `json:"runtime_offering_id,omitempty"`
+	ProviderRegion    string               `json:"provider_region,omitempty"`
+	IONOSDatacenter   string               `json:"ionos_datacenter,omitempty"`
 }
 
 type wizardRunRemoteParams struct {
@@ -369,6 +371,11 @@ func (h wizardRunHandlers) createWizardRun(e *httpx.Event) error {
 		)
 		if storedOfferingID == "" && storedProviderID != "" {
 			storedOfferingID = string(monthlyruntime.DefaultOfferingID())
+		}
+	}
+	if managed := run.request.Managed; managed != nil && managed.RunLifetime != nil {
+		if !h.cfg.DeploymentMode.IsSaaS() || managed.RunLifetime.Validate() != nil || wizardRunTransport(run.request) != specv2.TransportKombifyCloud || run.request.Intent.KitAssignment.Mode != wizardRunKindFound {
+			return httpx.BadRequest(e, "run_lifetime requires a new hosted managed deployment and a bounded lifetime")
 		}
 	}
 	if managed := run.request.Managed; managed != nil && (strings.TrimSpace(managed.ProviderID) != managed.ProviderID || strings.TrimSpace(managed.RuntimeOfferingID) != managed.RuntimeOfferingID) {

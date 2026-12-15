@@ -22,8 +22,8 @@ const (
 	SessionRenewalHeaderValue = "required"
 	// SessionRenewalErrorCode is the machine code on the response body.
 	SessionRenewalErrorCode api.ErrorCode = "session_renewal_required"
-	// SessionRenewalURL is the same-origin renewal route the client opens in
-	// a small window (or, as a last resort, the whole tab).
+	// SessionRenewalURL is the same-origin document route for self-hosted
+	// top-level renewal. Hosted browsers recover through the Cloud launch.
 	SessionRenewalURL = "/auth/renew"
 	// AuthenticationUnavailableErrorCode names a service fault of the
 	// authentication authority (issuer, key set, session store): a retryable

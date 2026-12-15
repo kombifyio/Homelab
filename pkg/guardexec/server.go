@@ -11,6 +11,7 @@ import (
 	"io"
 	"log/slog"
 	"net"
+	"slices"
 	"sync"
 	"time"
 
@@ -71,10 +72,13 @@ type Server struct {
 	Pins func() ([]guardbinding.PinnedKey, error)
 	// RotatePins replaces the pin set after VerifyPinRotation admitted it. Nil
 	// refuses every rotation.
-	RotatePins  func([]guardbinding.PinnedKey) error
-	RILIdentity func() (nodeproof.Identity, error)
-	Now         func() time.Time
-	Log         *slog.Logger
+	RotatePins func([]guardbinding.PinnedKey) error
+	// GuardIdentity reads only the server and worker captured by root when
+	// it pinned the signing keys. The daemon cannot set either value.
+	GuardIdentity func() (guardbinding.GuardIdentity, error)
+	RILIdentity   func() (nodeproof.Identity, error)
+	Now           func() time.Time
+	Log           *slog.Logger
 }
 
 // bindingPinState reads the same pin function the mutation check uses.
@@ -161,7 +165,13 @@ func (s *Server) dispatch(ctx context.Context, request Request, out *frameWriter
 	case OpStackKitExecute:
 		return s.execute(ctx, request.Params, out)
 	case OpStackKitCapabilities:
-		return out.result(map[string][]string{"capabilities": s.Backend.Capabilities(ctx)})
+		capabilities := s.Backend.Capabilities(ctx)
+		if slices.Contains(capabilities, stackkitcommand.ReviewedConnectorCapability) && !s.hasConnectorPins() {
+			capabilities = slices.DeleteFunc(slices.Clone(capabilities), func(name string) bool {
+				return name == stackkitcommand.ReviewedConnectorCapability
+			})
+		}
+		return out.result(map[string][]string{"capabilities": capabilities})
 	case OpRuntimeDescribe:
 		description, err := s.Backend.RuntimeDescribe(ctx)
 		if err != nil {
@@ -380,8 +390,9 @@ func (s *Server) execute(ctx context.Context, raw json.RawMessage, out *frameWri
 	if binding.CommandID == "" || command.GetCommandId() != binding.CommandID || command.Operation.String() != binding.Operation {
 		return deny(CodeBindingMismatch, "the command differs from its binding")
 	}
-	mutating := stackkitcommand.IsMutatingOperation(command.Operation)
+	mutating := stackkitcommand.IsMutatingCommand(command)
 	isRIL := command.RilExecutionProof != nil
+	connector := stackkitcommand.IsApplicationConnectorOperation(command.Operation)
 	local := binding.ContractVersion == guardbinding.LocalRepairContractVersion
 	if params.LocalGrant != nil && !local {
 		return deny(CodeBindingMismatch, "only a local repair carries a local repair grant")
@@ -411,11 +422,16 @@ func (s *Server) execute(ctx context.Context, raw json.RawMessage, out *frameWri
 		// Without a pinned key an unsigned binding verifies, so a process
 		// that can reach the socket could forge one. Observations stay
 		// admissible; a mutation needs a pinned control-plane key.
-		if (mutating || isRIL) && len(pins) == 0 {
+		if (mutating || isRIL || connector) && len(pins) == 0 {
 			return deny(CodeBindingMismatch, "this host pinned no binding signing key; re-pair kombify Guard before running mutating commands")
 		}
 		if denial := binding.VerifySignature(pins); denial != nil {
 			return deny(CodeBindingMismatch, "%s", denial.Message)
+		}
+	}
+	if connector {
+		if denial := s.checkConnectorBinding(binding, command); denial != nil {
+			return denial
 		}
 	}
 	if isRIL {
@@ -453,7 +469,7 @@ func (s *Server) execute(ctx context.Context, raw json.RawMessage, out *frameWri
 		}
 		defer release()
 	}
-	if mutating || isRIL {
+	if mutating || isRIL || connector {
 		if mutating && s.Backend.DenyMutations() {
 			return deny(CodeRecoveryNeeded, "a failed update left no admissible fallback; recover kombify Guard on this host")
 		}
@@ -527,6 +543,39 @@ func (f *frameWriter) result(value any) *Denial {
 func (f *frameWriter) deny(d *Denial) error {
 	if err := f.frame(Frame{Type: FrameError, Code: d.Code, Message: d.Message}); err != nil {
 		return fmt.Errorf("deliver the %s denial: %w", d.Code, err)
+	}
+	return nil
+}
+
+func (s *Server) hasConnectorPins() bool {
+	if s.Pins == nil || s.GuardIdentity == nil {
+		return false
+	}
+	id, err := s.GuardIdentity()
+	if err != nil || !id.Valid() {
+		return false
+	}
+	keys, err := s.Pins()
+	return err == nil && len(keys) != 0
+}
+
+// Called after signature verification. Every connector operation,
+// including a receipt read, needs signed authority for this exact host.
+func (s *Server) checkConnectorBinding(binding guardbinding.Binding, command *agentpb.StackKitCommand) *Denial {
+	if binding.ContractVersion != guardbinding.ContractVersion || binding.Signature == "" || s.Pins == nil || s.GuardIdentity == nil {
+		return deny(CodeBindingMismatch, "a connector operation needs a signed server-bound Guard command")
+	}
+	id, err := s.GuardIdentity()
+	if err != nil || !id.Valid() {
+		return deny(CodeUnavailable, "this host needs server and worker identity from a root-approved Guard pairing")
+	}
+	if binding.WorkerID != id.WorkerID || binding.ServerID != id.ServerID ||
+		binding.WorkerGeneration != binding.CurrentGeneration {
+		return deny(CodeBindingMismatch, "the connector command differs from this Guard pairing")
+	}
+	request, err := stackkitcommand.DecodeConnectorRequest(command.ApplicationConnectorRequestJson)
+	if err != nil || (request.Connector.ExpectedGuard != "" && request.Connector.ExpectedGuard != "guard:"+id.ServerID+"/"+id.WorkerID) {
+		return deny(CodeBindingMismatch, "the reviewed connector differs from this Guard pairing")
 	}
 	return nil
 }

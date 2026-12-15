@@ -1345,6 +1345,17 @@ func inventoryServiceDegradesHost(svc workerInventoryService) bool {
 }
 
 func inventoryServiceHealthState(svc workerInventoryService, serverState runtimehealth.ServerState) runtimehealth.ServiceState {
+	// A proxy can answer for a missing or stopped daemon. Keep its endpoint
+	// diagnostics, but only combine them with a measured running container.
+	if svc.Lifecycle == "daemon" && inventoryServiceSource(svc) == stackKitsInventorySource &&
+		strings.EqualFold(strings.TrimSpace(svc.RuntimeIdentity["kind"]), "docker_compose_service") {
+		if svc.ContainerID == "" || svc.PlatformType != "docker" || svc.PlatformID != svc.ContainerID {
+			return runtimehealth.ServiceUnknown
+		}
+		if svc.Status != string(serviceregistry.ObservedRunning) {
+			return runtimehealth.DeriveServiceState(serverState, canonicalServiceObservedState(svc.Status), nil, nil)
+		}
+	}
 	endpointHealths := make([]string, 0, len(svc.Endpoints))
 	for _, endpoint := range svc.Endpoints {
 		endpointHealths = append(endpointHealths, endpoint.Health)

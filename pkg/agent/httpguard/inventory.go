@@ -199,6 +199,8 @@ type Service struct {
 	// publishedPorts carries the discovered host port mappings from discovery
 	// to the collector, which turns them into InternalAddress. Never serialized.
 	publishedPorts []publishedPort
+	// A one-off Compose command can carry the daemon's exact service labels.
+	composeOneOff bool
 }
 
 type Endpoint struct {
@@ -425,7 +427,7 @@ func (c *SystemCollector) appendDiscoveredServices(ctx context.Context, snapshot
 	snapshot.DiscoveryComplete = outcome.Complete
 	snapshot.Host.DockerVersion = outcome.DockerVersion
 	if len(snapshot.runtimeServices) > 0 {
-		return reconcileManifestRuntimeServices(snapshot, outcome.Services)
+		return reconcileManifestRuntimeServices(snapshot, outcome)
 	}
 	declared := make(map[string]struct{}, len(snapshot.Services))
 	for _, service := range snapshot.Services {
@@ -445,7 +447,9 @@ func (c *SystemCollector) appendDiscoveredServices(ctx context.Context, snapshot
 // to measured Docker/systemd rows. Matched discovery rows become components of
 // the declared application and therefore do not reappear as duplicate
 // technical services. Unmatched discovery remains honest System Services.
-func reconcileManifestRuntimeServices(snapshot Snapshot, discovered []Service) Snapshot {
+func reconcileManifestRuntimeServices(snapshot Snapshot, outcome discoveryOutcome) Snapshot {
+	discovered := outcome.Services
+	measurements := composeDaemonMeasurements(snapshot.runtimeServices, outcome)
 	existing := make(map[string]int, len(snapshot.Services))
 	for index := range snapshot.Services {
 		existing[strings.ToLower(strings.TrimSpace(snapshot.Services[index].Key))] = index
@@ -460,13 +464,20 @@ func reconcileManifestRuntimeServices(snapshot Snapshot, discovered []Service) S
 		}
 		declared[serviceKey] = true
 		component := runtimeFactService(fact, snapshot.StackKitVersion)
-		for index := range discovered {
-			if usedDiscovery[index] || !runtimeFactMatches(fact, discovered[index]) {
-				continue
+		if component.isComposeDaemon() {
+			if index, ok := measurements[serviceKey]; ok {
+				usedDiscovery[index] = true
+				component = mergeRuntimeMeasurement(component, discovered[index])
 			}
-			usedDiscovery[index] = true
-			component = mergeRuntimeMeasurement(component, discovered[index])
-			break
+		} else {
+			for index := range discovered {
+				if usedDiscovery[index] || !runtimeFactMatches(fact, discovered[index]) {
+					continue
+				}
+				usedDiscovery[index] = true
+				component = mergeRuntimeMeasurement(component, discovered[index])
+				break
+			}
 		}
 		if index, ok := existing[serviceKey]; ok {
 			snapshot.Services[index] = mergeDeclaredService(snapshot.Services[index], component)
@@ -492,6 +503,61 @@ func reconcileManifestRuntimeServices(snapshot Snapshot, discovered []Service) S
 	}
 	snapshot.Services = boundedUniqueServices(unique, discoveryDefaultMax)
 	return snapshot
+}
+
+func (s Service) isComposeDaemon() bool {
+	return strings.EqualFold(s.Lifecycle, "daemon") && strings.EqualFold(strings.TrimSpace(s.RuntimeIdentity["kind"]), "docker_compose_service")
+}
+
+// Only a one-to-one match can speak for a declared daemon. Count claims
+// before consuming any rows so neither manifest nor Docker order decides.
+func composeDaemonMeasurements(facts []accessManifestRuntimeService, outcome discoveryOutcome) map[string]int {
+	if !outcome.DockerComplete {
+		return nil
+	}
+	// Compose operates on project and service. Two replicas under that
+	// selector remain ambiguous even if only one reports the expected file.
+	type selector struct{ project, service string }
+	candidates := make(map[selector][]int)
+	for i, service := range outcome.Services {
+		if service.PlatformType != discoveryPlatformDocker || service.composeOneOff {
+			continue
+		}
+		scope := selector{service.RuntimeIdentity["project"], service.RuntimeIdentity["service"]}
+		candidates[scope] = append(candidates[scope], i)
+	}
+	declared := make(map[string]int)
+	matches := make(map[string]int)
+	claims := make([]int, len(outcome.Services))
+	for _, fact := range facts {
+		key := strings.ToLower(strings.TrimSpace(fact.ServiceKey))
+		declared[key]++
+		identity := fact.RuntimeIdentity
+		if !strings.EqualFold(strings.TrimSpace(identity.Kind), "docker_compose_service") {
+			continue
+		}
+		scope := selector{strings.TrimSpace(identity.Project), strings.TrimSpace(identity.Service)}
+		rows := candidates[scope]
+		if scope.project == "" || scope.service == "" || len(rows) != 1 {
+			continue
+		}
+		i := rows[0]
+		claims[i]++
+		service := outcome.Services[i]
+		// StackKits declares one file. A comma-separated Compose override
+		// list could otherwise pass a suffix match on just the last file.
+		file := service.RuntimeIdentity["file"]
+		if service.ContainerID != "" && strings.TrimSpace(identity.File) != "" &&
+			file != "" && !strings.Contains(file, ",") && runtimeFactMatches(fact, service) {
+			matches[key] = i
+		}
+	}
+	for key, i := range matches {
+		if declared[key] != 1 || claims[i] != 1 {
+			delete(matches, key)
+		}
+	}
+	return matches
 }
 
 func runtimeFactService(fact accessManifestRuntimeService, stackKitVersion string) Service {
@@ -537,7 +603,7 @@ func mergeRuntimeMeasurement(declared, measured Service) Service {
 }
 
 func mergeDeclaredService(access, runtime Service) Service {
-	if runtime.Status == string(serviceregistry.ObservedUnknown) {
+	if runtime.Status == string(serviceregistry.ObservedUnknown) && !runtime.isComposeDaemon() {
 		runtime.Status, runtime.Health = access.Status, access.Health
 	}
 	runtime.URL, runtime.Endpoints = access.URL, access.Endpoints

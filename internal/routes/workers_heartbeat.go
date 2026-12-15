@@ -156,9 +156,9 @@ const maxReportedStackKitCapabilities = 32
 
 // normalizeObservedStackKitCapabilities keeps the reported capabilities this
 // control plane knows (stackkitcommand.ObservedStackKitCapabilities, the list the
-// Guard reports from) once each and drops the rest. A report is only a claim no
-// decision reads, so a Guard newer than this server keeps its heartbeat instead of
-// being refused for a capability added after this release.
+// Guard reports from) once each and drops the rest. A reported capability
+// can indicate compatibility but cannot authorize a command. Newer Guards
+// can report capabilities this server does not yet know.
 func normalizeObservedStackKitCapabilities(values []string) ([]string, error) {
 	if len(values) > maxReportedStackKitCapabilities {
 		return nil, fmt.Errorf("too many StackKit capabilities")

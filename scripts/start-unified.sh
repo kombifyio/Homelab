@@ -16,6 +16,22 @@ else
 fi
 stackkits_log_dir="${STACKKITS_LOG_DIR:-${pb_data_dir}/stackkits/logs}"
 
+# Hosted ephemeral-state gate (platform-fl2jyt): the hosted runtime keeps its
+# durable custody in Postgres, so a configuration that points any state path at
+# the persistent mount must refuse before this script creates or repairs a
+# directory (and before it stages anything under TMPDIR). The runtime's own rule
+# runs here, so the entrypoint and the boot cannot disagree about what a hosted
+# edition is or where a path resolves: status 2 refuses, any other status only
+# warns, and a self-hosted image (whose data volume is the mount) passes.
+hosted_state_status=0
+/app/homelab hosted-state-check || hosted_state_status=$?
+if (( hosted_state_status == 2 )); then
+  echo "[unified] ERROR: refusing to start: the hosted runtime may not keep state on the persistent mount" >&2
+  exit 1
+elif (( hosted_state_status != 0 )); then
+  echo "[unified] warning: the hosted state check did not run (status ${hosted_state_status}); continuing" >&2
+fi
+
 # Ownership repair of the persistent trees, run as root before dropping to
 # homelab. The homelab uid/gid is pinned in the image, but a disk written by an
 # image with other ids (or by a root process) keeps the old owner, and the

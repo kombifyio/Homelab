@@ -207,6 +207,9 @@ const appConfig = async ({ command }: { command: string }) =>
   defineConfig({
     ...toolchain,
     plugins: [
+      ...(command === "serve" && process.env.HOMELAB_CONNECTOR_LOOK === "1"
+        ? [(await import("./scripts/connector-look.js")).connectorLook()]
+        : []),
       paraglideVitePlugin({
         project: "./project.inlang",
       }),

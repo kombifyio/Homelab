@@ -232,7 +232,12 @@ async function readV2WhoAmI(response: Response): Promise<V2WhoAmIResponse> {
       method: "GET",
       retryable:
         response.status === 429 || [502, 503, 504].includes(response.status),
-      ...(renewal ? { code: SESSION_RENEWAL_ERROR_CODE } : {}),
+      ...(renewal
+        ? {
+            code: SESSION_RENEWAL_ERROR_CODE,
+            details: { reason: renewal.reason, renew_url: renewal.renewUrl },
+          }
+        : {}),
     });
   }
   return (await response.json()) as V2WhoAmIResponse;

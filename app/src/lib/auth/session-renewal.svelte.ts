@@ -11,35 +11,51 @@
  * through {@link fetchWithSessionRenewal}, which recognizes the signal, runs
  * ONE renewal for all waiting requests and replays each request once.
  *
- * Renewal ladder, per kind:
- * - "session" (the Homelab browser session cookie): embedded in kombify
- *   Cloud, the host re-mints the SSO token over the postMessage bridge and
- *   portal-verify re-issues the cookie; otherwise the renewal route
- *   (`/auth/renew`) opens in a small Universal Login window that completes
- *   without a prompt on a live Auth0 session and reports back through
- *   `/auth/reauth-complete`.
- * - "gateway" (the Auth0 API token the Gateway checks): a forced silent
- *   refresh, the host's freshly minted token when embedded, then a Universal
- *   Login window that asks only for what is missing (the second factor after
- *   `mfa_required`).
- *
- * When the browser blocks the window, the product asks in place, neutrally,
- * for a confirmation whose click opens it; "Continue in this tab" is the last
- * resort full-page round trip back to the same page. A person who dismisses
- * the confirmation keeps the action pending: the request fails with
- * {@link SESSION_RENEWAL_PENDING_CODE} and neutral wording, never a sign-in
- * error.
+ * Renewal stays in the page first. A standalone hosted session renews in place
+ * with one exact-origin exchange against the kombify Cloud portal (no popup, no
+ * window, no navigation); only a session that exchange cannot repair gets one
+ * top-level Cloud launch, guarded against loops and unsaved input. Embedded
+ * sessions ask their host. No renewal opens a popup.
  */
 import { withSentry } from "#lib/observability/sentry-lazy.js";
 
 export const SESSION_RENEWAL_HEADER = "x-kombify-session-renewal";
 export const SESSION_RENEWAL_ERROR_CODE = "session_renewal_required";
-/** The request waits for the person's confirmation of the renewal. */
+/** The request waits for session recovery. */
 export const SESSION_RENEWAL_PENDING_CODE = "session_renewal_pending";
 /** Same-origin renewal route (served by routes/auth/renew). */
 export const SESSION_RENEWAL_ROUTE = "/auth/renew";
-const RENEWAL_WINDOW_NAME = "kombify-session-renewal";
-const RENEWAL_WINDOW_FEATURES = "popup,width=520,height=700";
+
+/**
+ * The Cloud half of a quiet standalone renewal (Owner order platform-9w3x2x.6):
+ * `POST /api/tools/sso-refresh` on the portal origin mints the identity-only
+ * Homelab tool token, and the same-origin `POST /api/v1/auth/portal-verify`
+ * right after it mints this app's own session cookie. Cloud admits the exact
+ * origin and this exact intent header for that one path, because an application
+ * CSRF token of another origin is unreadable.
+ */
+export const QUIET_RENEWAL_PATH = "/api/tools/sso-refresh";
+export const QUIET_RENEWAL_HEADER = "x-homelab-renewal";
+export const QUIET_RENEWAL_HEADER_VALUE = "1";
+export const QUIET_RENEWAL_TOOL_ID = "kombifystack";
+export const QUIET_RENEWAL_TIMEOUT_MS = 10_000;
+/** The exact canonical portal origins Cloud admits a quiet renewal from. */
+const QUIET_RENEWAL_PORTAL_ORIGINS: ReadonlySet<string> = new Set([
+  "https://kombify.io",
+  "https://app.kombify.io",
+]);
+const QUIET_RENEWAL_FRONT_DOOR_ORIGIN = "https://homelab.kombify.io";
+
+/**
+ * Renewal reasons that represent a definite session or device termination
+ * rather than ordinary expiry: quiet Cloud renewal must never silently mint
+ * a replacement browser session around them.
+ */
+const TERMINAL_QUIET_RENEWAL_REASONS: ReadonlySet<string> = new Set([
+  "device_revoked",
+  "session_revoked",
+  "mfa_required",
+]);
 
 /**
  * 401 codes that name a fault of the edge↔origin trust material, not the
@@ -91,7 +107,7 @@ export interface SessionRenewalSignal {
   renewUrl: string;
 }
 
-/** Thrown when a request still waits for the person's renewal confirmation. */
+/** Thrown when session recovery is still pending. */
 export class SessionRenewalPendingError extends Error {
   readonly status = 401;
   readonly code = SESSION_RENEWAL_PENDING_CODE;
@@ -198,16 +214,6 @@ export function sessionRenewalSignalOfSendError(
   };
 }
 
-type WindowOutcome = "renewed" | "blocked" | "dismissed";
-
-interface ConfirmationRequest {
-  kind: SessionRenewalKind;
-  /** The browser refused the window even after the confirmation click. */
-  blocked: boolean;
-  /** A window is open and the renewal waits for it. */
-  waiting: boolean;
-}
-
 function isEmbedded(): boolean {
   return typeof window !== "undefined" && window.parent !== window;
 }
@@ -238,20 +244,165 @@ function capture(
   });
 }
 
+export interface QuietRenewalDeployment {
+  /** Hosted (Cloud) deployment; a self-hosted one has no portal to renew with. */
+  hosted: boolean;
+  authModeConfirmed: boolean;
+  portalUrl: string | null;
+}
+
+/**
+ * The Cloud origin a standalone quiet renewal may talk to, or null. Only a
+ * hosted, confirmed deployment whose `portal_url` names an exact canonical
+ * portal origin qualifies: the exchange sends the person's Cloud session
+ * cookie, so an unvetted origin (including alternate ports or userinfo) is
+ * never asked for anything. The explicit local development pair (`http:` or
+ * `https:` on `localhost` / `127.0.0.1`) is the only non-production allowance.
+ */
+export function quietRenewalPortalOrigin(
+  deployment: QuietRenewalDeployment,
+  location: { origin?: string; protocol?: string; hostname: string } | null =
+    typeof window === "undefined" ? null : window.location,
+): string | null {
+  if (!location || !deployment.hosted || !deployment.authModeConfirmed)
+    return null;
+  let portal: URL;
+  try {
+    portal = new URL(deployment.portalUrl ?? "");
+  } catch {
+    return null;
+  }
+  if (portal.username || portal.password) return null;
+  const locationOrigin =
+    typeof location.origin === "string" && location.origin
+      ? location.origin
+      : "";
+  let locationProtocol =
+    typeof location.protocol === "string" && location.protocol
+      ? location.protocol
+      : "";
+  if (!locationProtocol && locationOrigin) {
+    try {
+      locationProtocol = new URL(locationOrigin).protocol;
+    } catch {
+      locationProtocol = "";
+    }
+  }
+  if (
+    QUIET_RENEWAL_PORTAL_ORIGINS.has(portal.origin) &&
+    locationOrigin === QUIET_RENEWAL_FRONT_DOOR_ORIGIN
+  ) {
+    return portal.origin;
+  }
+  const isHttpProtocol = (protocol: string) =>
+    protocol === "http:" || protocol === "https:";
+  const loopback = (host: string) =>
+    host === "localhost" || host === "127.0.0.1";
+  if (
+    isHttpProtocol(portal.protocol) &&
+    isHttpProtocol(locationProtocol) &&
+    loopback(portal.hostname) &&
+    loopback(location.hostname)
+  ) {
+    return portal.origin;
+  }
+  return null;
+}
+
+function renewalReasonOfError(err: unknown): string {
+  const candidate = recordOf(err);
+  const details = recordOf(candidate.details);
+  return (
+    stringOf(details.reason) ||
+    stringOf(details.reason_code) ||
+    stringOf(candidate.reason)
+  );
+}
+
+function isTransientRenewalStatus(status: number): boolean {
+  return status === 429 || status >= 500;
+}
+
+/** The double-submit token this page already holds; never another origin's. */
+function csrfTokenFromCookie(): string {
+  if (typeof document === "undefined") return "";
+  for (const part of document.cookie.split(";")) {
+    const separator = part.indexOf("=");
+    if (separator < 0) continue;
+    if (part.slice(0, separator).trim() !== "csrf_token") continue;
+    return decodeURIComponent(part.slice(separator + 1).trim());
+  }
+  return "";
+}
+
+/**
+ * The identity-only Homelab tool token, or null on a definite Cloud refusal
+ * (401/403/400/404). Transient transport faults, timeouts, 429s and 5xx
+ * answers throw so the caller preserves the unknown outcome without
+ * navigating or consuming the loop-guard attempt marker.
+ */
+async function requestQuietToolToken(portal: string): Promise<string | null> {
+  const response = await fetch(new URL(QUIET_RENEWAL_PATH, portal).toString(), {
+    method: "POST",
+    credentials: "include",
+    headers: {
+      "content-type": "application/json",
+      [QUIET_RENEWAL_HEADER]: QUIET_RENEWAL_HEADER_VALUE,
+    },
+    body: JSON.stringify({ toolId: QUIET_RENEWAL_TOOL_ID }),
+    signal: AbortSignal.timeout(QUIET_RENEWAL_TIMEOUT_MS),
+  });
+  if (isTransientRenewalStatus(response.status)) {
+    throw Object.assign(
+      new Error(`Quiet renewal portal unavailable: ${response.status}`),
+      { status: response.status, retryable: true },
+    );
+  }
+  if (response.status !== 200) return null;
+  const body = await response.json().catch(() => null);
+  const token = typeof body?.token === "string" ? body.token.trim() : "";
+  if (!token) {
+    throw Object.assign(new Error("Quiet renewal portal returned no token"), {
+      status: 502,
+      retryable: true,
+    });
+  }
+  return token;
+}
+
+/**
+ * Exchange the Cloud tool token for this app's own browser session. The body
+ * carries no `portal_origin`: that field exists for a portal *embed* and is what
+ * downgrades `homelab_session` to `SameSite=None; Partitioned`. A standalone page
+ * keeps the ordinary `SameSite=Lax` session cookie. Transient transport faults,
+ * 429s and 5xx answers throw instead of falling through to navigation.
+ */
+async function exchangeQuietToolToken(token: string): Promise<boolean> {
+  const response = await fetch("/api/v1/auth/portal-verify", {
+    method: "POST",
+    credentials: "include",
+    headers: {
+      "content-type": "application/json",
+      "x-csrf-token": csrfTokenFromCookie(),
+    },
+    body: JSON.stringify({ token }),
+    signal: AbortSignal.timeout(QUIET_RENEWAL_TIMEOUT_MS),
+  });
+  if (isTransientRenewalStatus(response.status)) {
+    throw Object.assign(
+      new Error(`Quiet renewal exchange unavailable: ${response.status}`),
+      { status: response.status, retryable: true },
+    );
+  }
+  return response.ok;
+}
+
 class SessionRenewalStore {
-  /** The in-place confirmation the layout renders, or null. */
-  confirmation = $state<ConfirmationRequest | null>(null);
+  confirmation = $state<{ kind: SessionRenewalKind } | null>(null);
 
   private inFlight = new Map<SessionRenewalKind, Promise<boolean>>();
   private signals = new Map<SessionRenewalKind, SessionRenewalSignal>();
-  private settleConfirmation:
-    ((confirmed: Window | null | false) => void) | null = null;
 
-  /**
-   * Renew the session the signal names. Concurrent callers of the same kind
-   * share one renewal. Resolves true once the session is renewed and the
-   * caller may replay, false when the person dismissed the confirmation.
-   */
   renew(signal: SessionRenewalSignal): Promise<boolean> {
     const running = this.inFlight.get(signal.kind);
     if (running) return running;
@@ -265,26 +416,27 @@ class SessionRenewalStore {
 
   private async run(signal: SessionRenewalSignal): Promise<boolean> {
     if (await this.renewQuietly(signal)) {
+      this.confirmation = null;
       capture(signal, "renewed", "quiet");
       return true;
     }
-    const unprompted = await this.openAndWait(signal, undefined);
-    if (unprompted === "renewed") {
-      capture(signal, "renewed", "window");
-      return true;
+    this.confirmation = { kind: signal.kind };
+    if (!isEmbedded()) {
+      const { authStore } = await import("#lib/stores/auth.svelte.js");
+      const { navigateForSessionRenewal } =
+        await import("#lib/auth/session-navigation.js");
+      await navigateForSessionRenewal({
+        kind: signal.kind,
+        portalUrl: authStore.portalUrl,
+        hosted: authStore.deploymentMode === "saas",
+        authModeConfirmed: authStore.authModeConfirmed,
+        renewUrl: signal.renewUrl,
+      });
     }
-    if (unprompted === "dismissed") {
-      capture(signal, "pending", "window_dismissed");
-      return false;
-    }
-    // The browser blocked a window it was not asked for by a click: ask in
-    // place, neutrally, with the action still pending.
-    const renewed = await this.confirmInPlace(signal);
-    capture(signal, renewed ? "renewed" : "pending", "confirmation");
-    return renewed;
+    capture(signal, "pending", "reconnecting");
+    return false;
   }
 
-  /** Renewal paths that need no window. */
   private async renewQuietly(signal: SessionRenewalSignal): Promise<boolean> {
     if (signal.kind === "gateway") {
       const { getGatewayToken, gatewayRenewalNeedsSecondFactor } =
@@ -293,242 +445,102 @@ class SessionRenewalStore {
         try {
           await getGatewayToken({ fresh: true });
           return true;
-        } catch {
-          // Continue with the host or a window.
+        } catch (error) {
+          // Only a definite refusal permits an authorization navigation.
+          const { isSilentAuthFailure } =
+            await import("#lib/auth/session-recovery.js");
+          if (!isSilentAuthFailure(error)) throw error;
         }
       }
       if (isEmbedded()) {
-        try {
-          const { initBridge, requestGatewayToken } =
-            await import("#lib/stores/postMessageBridge.js");
-          initBridge();
-          await requestGatewayToken(undefined, { fresh: true });
-          return true;
-        } catch {
-          return false;
-        }
+        const { initBridge, requestGatewayToken } =
+          await import("#lib/stores/postMessageBridge.js");
+        initBridge();
+        await requestGatewayToken(undefined, { fresh: true });
+        return true;
       }
       return false;
     }
     if (isEmbedded()) {
       const { refreshEmbeddedCloudSession } =
         await import("#lib/auth/embedded-session.js");
-      try {
-        if (await refreshEmbeddedCloudSession({ forcePortalVerify: true })) {
-          return true;
-        }
-      } catch {
-        // Continue with a window.
+      return refreshEmbeddedCloudSession({ forcePortalVerify: true });
+    }
+    if (TERMINAL_QUIET_RENEWAL_REASONS.has(signal.reason)) {
+      return false;
+    }
+    // whoami is the authoritative renewal signal. /auth/renew is an SPA
+    // document, so fetching it cannot repair the cookie. This probe can adopt
+    // server-side recovery or another tab's cookie; faults never navigate.
+    const { probeV2WhoAmI, isV2WhoAmINoSession, isV2WhoAmIRenewal } =
+      await import("#lib/api/auth.js");
+    try {
+      await probeV2WhoAmI();
+      return true;
+    } catch (error) {
+      if (!isV2WhoAmINoSession(error) && !isV2WhoAmIRenewal(error)) throw error;
+      if (TERMINAL_QUIET_RENEWAL_REASONS.has(renewalReasonOfError(error))) {
+        return false;
       }
     }
-    // Another tab may already have renewed the cookie.
-    if (signal.reason === "session_expired") {
-      const { authStore } = await import("#lib/stores/auth.svelte.js");
-      return authStore.probeRenewedSession();
-    }
-    return false;
+    // The cookie is gone or unusable and no server-side recovery adopted it.
+    // A standalone hosted page renews in place before the caller may navigate:
+    // one exact-origin Cloud exchange mints a fresh tool token, the same-origin
+    // portal-verify mints this app's session, and the probe confirms it.
+    return this.renewFromPortal();
   }
 
   /**
-   * Open the renewal window (or use the one a click opened) and wait for it.
-   * `preOpened` undefined: open it now, unprompted.
+   * The quiet standalone exchange. It answers true only when this browser holds
+   * a session the server has just accepted. A definite Cloud or exchange
+   * refusal answers false, so the existing loop-guarded navigation contract is
+   * preserved; transient network, timeout, 429 or 5xx faults throw so the
+   * caller never navigates or consumes the attempt marker on an unknown outcome.
    */
-  private async openAndWait(
-    signal: SessionRenewalSignal,
-    preOpened: Window | null | undefined,
-  ): Promise<WindowOutcome> {
-    if (signal.kind === "gateway") {
-      const { renewGatewayTokenInWindow } =
-        await import("#lib/auth/gateway-auth.js");
-      if (preOpened === null) return "blocked";
-      const outcome = await renewGatewayTokenInWindow(preOpened);
-      if (outcome === "unavailable") {
-        // No Universal Login client in this build: nothing a window can do.
-        try {
-          preOpened?.close();
-        } catch {
-          // Already closed.
-        }
-        return "dismissed";
-      }
-      return outcome;
-    }
-    const popup =
-      preOpened === undefined ? openSessionRenewalWindow(signal) : preOpened;
-    if (!popup) return "blocked";
-    const { watchStepUpCompletion } = await import("#lib/auth/step-up.js");
-    await new Promise<void>((resolve) => {
-      const stop = watchStepUpCompletion(popup, () => {
-        stop();
-        resolve();
-      });
-    });
-    try {
-      if (!popup.closed) popup.close();
-    } catch {
-      // The window may already be gone.
-    }
+  private async renewFromPortal(): Promise<boolean> {
     const { authStore } = await import("#lib/stores/auth.svelte.js");
-    if (await authStore.probeRenewedSession()) {
-      return "renewed";
-    }
-    if (isEmbedded()) {
-      const { refreshEmbeddedCloudSession } =
-        await import("#lib/auth/embedded-session.js");
-      try {
-        if (await refreshEmbeddedCloudSession({ forcePortalVerify: true })) {
-          return "renewed";
-        }
-      } catch {
-        // Fall through.
-      }
-    }
-    return "dismissed";
-  }
-
-  private async confirmInPlace(signal: SessionRenewalSignal): Promise<boolean> {
-    this.confirmation = { kind: signal.kind, blocked: false, waiting: false };
-    try {
-      while (true) {
-        const choice = await new Promise<Window | null | false>((resolve) => {
-          this.settleConfirmation = resolve;
-        });
-        this.settleConfirmation = null;
-        if (choice === false) return false;
-        this.confirmation = {
-          kind: signal.kind,
-          blocked: false,
-          waiting: true,
-        };
-        const outcome = await this.openAndWait(signal, choice);
-        if (outcome === "renewed") return true;
-        if (outcome === "dismissed") return false;
-        this.confirmation = {
-          kind: signal.kind,
-          blocked: true,
-          waiting: false,
-        };
-      }
-    } finally {
-      this.confirmation = null;
-      this.settleConfirmation = null;
-    }
-  }
-
-  /**
-   * The confirmation's button. Call it directly from the click handler: the
-   * window opens synchronously so the browser counts the click as its
-   * gesture.
-   */
-  confirm(): void {
-    const request = this.confirmation;
-    if (!request || !this.settleConfirmation) return;
-    const signal = this.signals.get(request.kind);
-    let popup: Window | null = null;
-    try {
-      popup =
-        request.kind === "gateway"
-          ? window.open("", "auth0:authorize:popup", RENEWAL_WINDOW_FEATURES)
-          : signal
-            ? openSessionRenewalWindow(signal)
-            : null;
-    } catch {
-      popup = null;
-    }
-    this.settleConfirmation(popup);
-  }
-
-  /** "Not now": the action stays pending, worded neutrally. */
-  dismiss(): void {
-    this.settleConfirmation?.(false);
-  }
-
-  /**
-   * Last resort: a full-page round trip that comes back to this page. Pages
-   * holding unsaved input keep it in their draft storage.
-   */
-  async continueInThisTab(): Promise<void> {
-    const request = this.confirmation;
-    if (!request) return;
-    const { currentAuthReturnTo } =
-      await import("#lib/auth/login-experience.js");
-    const returnTo = currentAuthReturnTo();
-    if (request.kind === "gateway") {
-      const { startGatewayLogin } = await import("#lib/auth/gateway-auth.js");
-      if (await startGatewayLogin({ returnTo })) return;
-    }
-    const renewal = new URL(SESSION_RENEWAL_ROUTE, window.location.origin);
-    renewal.searchParams.set("return_to", returnTo);
-    window.location.assign(renewal.toString());
-  }
-
-  /**
-   * Renew from a control the person just pressed (the panel a page shows
-   * after the confirmation was dismissed). Call it directly from the click
-   * handler: the window opens synchronously, so the click is its gesture.
-   * Resolves true once renewed.
-   */
-  renewWithGesture(kind: SessionRenewalKind = "session"): Promise<boolean> {
-    const signal = this.signals.get(kind) ?? {
-      kind,
-      reason: "renewal_requested",
-      renewUrl: SESSION_RENEWAL_ROUTE,
-    };
-    let popup: Window | null = null;
-    try {
-      popup =
-        kind === "gateway"
-          ? window.open("", "auth0:authorize:popup", RENEWAL_WINDOW_FEATURES)
-          : openSessionRenewalWindow(signal);
-    } catch {
-      popup = null;
-    }
-    const running = this.inFlight.get(kind);
-    if (running) {
-      // A renewal already waits for its confirmation: this click is it.
-      this.settleConfirmation?.(popup);
-      return running;
-    }
-    this.signals.set(kind, signal);
-    const attempt = (async () => {
-      const outcome = await this.openAndWait(signal, popup);
-      if (outcome === "renewed") return true;
-      if (outcome === "dismissed") return false;
-      return this.confirmInPlace(signal);
-    })().finally(() => {
-      this.inFlight.delete(kind);
+    const portal = quietRenewalPortalOrigin({
+      hosted: authStore.deploymentMode === "saas",
+      authModeConfirmed: authStore.authModeConfirmed,
+      portalUrl: authStore.portalUrl,
     });
-    this.inFlight.set(kind, attempt);
-    return attempt;
+    if (!portal) return false;
+    const token = await requestQuietToolToken(portal);
+    if (!token) return false;
+    if (!(await exchangeQuietToolToken(token))) return false;
+    const { probeV2WhoAmI, isV2WhoAmINoSession, isV2WhoAmIRenewal } =
+      await import("#lib/api/auth.js");
+    try {
+      await probeV2WhoAmI();
+      return true;
+    } catch (error) {
+      if (!isV2WhoAmINoSession(error) && !isV2WhoAmIRenewal(error)) throw error;
+      return false;
+    }
   }
 
-  /**
-   * Ask for the renewal without a gesture (a page's retry path). Resolves
-   * true once renewed.
-   */
+  async confirm(): Promise<void> {
+    const request = this.confirmation;
+    if (request) await this.renewFromControl(request.kind);
+  }
+
+  async onNavigation(): Promise<void> {
+    const request = this.confirmation;
+    if (request) await this.renewFromControl(request.kind).catch(() => false);
+  }
+
+  renewWithGesture(kind: SessionRenewalKind = "session"): Promise<boolean> {
+    return this.renewFromControl(kind);
+  }
+
   renewFromControl(kind: SessionRenewalKind = "session"): Promise<boolean> {
-    const signal = this.signals.get(kind) ?? {
-      kind,
-      reason: "renewal_requested",
-      renewUrl: SESSION_RENEWAL_ROUTE,
-    };
-    return this.renew(signal);
-  }
-}
-
-function renewalWindowUrl(signal: SessionRenewalSignal): string {
-  return new URL(signal.renewUrl, window.location.origin).toString();
-}
-
-function openSessionRenewalWindow(signal: SessionRenewalSignal): Window | null {
-  try {
-    return window.open(
-      renewalWindowUrl(signal),
-      RENEWAL_WINDOW_NAME,
-      RENEWAL_WINDOW_FEATURES,
+    return this.renew(
+      this.signals.get(kind) ?? {
+        kind,
+        reason: "renewal_requested",
+        renewUrl: SESSION_RENEWAL_ROUTE,
+      },
     );
-  } catch {
-    return null;
   }
 }
 
@@ -539,7 +551,7 @@ export interface SessionRenewalFetchOptions {
   viaGateway: boolean;
   url?: string;
   method?: string;
-  /** Neutral wording for a request that waits for confirmation. */
+  /** Neutral wording for a request that waits for recovery. */
   pendingMessage: string;
 }
 
@@ -548,7 +560,7 @@ export interface SessionRenewalFetchOptions {
  * the request; it runs again for the single replay, so it must rebuild
  * everything it needs (the bearer, a re-readable body). Resolves with the
  * response (the replay's, after a renewal). Rejects with
- * {@link SessionRenewalPendingError} when the person dismissed the renewal.
+ * {@link SessionRenewalPendingError} while recovery remains pending.
  */
 export async function fetchWithSessionRenewal(
   send: () => Promise<Response>,
@@ -574,7 +586,7 @@ export async function fetchWithSessionRenewal(
     throw pending(signal);
   }
   // The single replay. A replay that still needs renewal is not replayed
-  // again: it waits for the person, worded neutrally.
+  // again: it stays pending, worded neutrally.
   let replay: Response;
   try {
     replay = await send();

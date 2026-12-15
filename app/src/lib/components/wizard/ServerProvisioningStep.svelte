@@ -11,6 +11,7 @@
     SlidersHorizontal,
     Terminal,
   } from "@lucide/svelte";
+  import { Button as LinkButton } from "@kombiverselabs/ui/primitives";
   import HypervisorSelection from "./HypervisorSelection.svelte";
   import RemoteServerConnection from "./RemoteServerConnection.svelte";
   import ManagedServerOptions from "./ManagedServerOptions.svelte";
@@ -33,6 +34,7 @@
   import { revealWizardDetails } from "#lib/wizard/reveal-details.js";
   import { NODE_GUIDES } from "#lib/docs-links.js";
   import { NEW_SERVER_CREATION_HREF } from "#lib/server-links.js";
+  import type { ManagedServerAllowance } from "#lib/api/stacks.js";
   import type { ServerFit } from "#lib/api/unifier.js";
 
   let {
@@ -103,13 +105,37 @@
         )
       : [],
   );
-  const managedRuntimeSelectable = $derived(visibleManagedProviders.length > 0);
-  const managedSummary = $derived(
-    entitlementVerificationFailed
-      ? tr("wizard.server.managed.verificationFailedCaption")
-      : !$featuresReady || $featuresLoading
-        ? tr("wizard.server.managed.checking")
-        : tr("wizard.server.managed.unavailable"),
+  // A plan can hold the managed runtime features and still include no
+  // server (Starter). Where a plan is sold, the account's signed budget is
+  // asked once the features name a provider; only its verified "none" closes
+  // the managed server, and only its "included" chooses it after a checkout.
+  const allowanceProvider = $derived(
+    creation.managedPlan !== undefined && creation.auth.isAuthenticated
+      ? (visibleManagedProviders.find(
+          (provider) => provider.value === config.providerId,
+        )?.value ?? visibleManagedProviders[0]?.value)
+      : undefined,
+  );
+  let allowanceAnswer = $state<{
+    provider: string;
+    answer: ManagedServerAllowance;
+  } | null>(null);
+  // A check in flight keeps the last answer for the same provider.
+  const managedAllowance = $derived(
+    allowanceProvider && allowanceAnswer?.provider === allowanceProvider
+      ? allowanceAnswer.answer
+      : "pending",
+  );
+  let allowanceRevision = $state(0);
+  let allowanceCheck = 0;
+  const allowancePending = $derived(
+    allowanceProvider !== undefined && managedAllowance === "pending",
+  );
+  const noServerInPlan = $derived(
+    allowanceProvider !== undefined && managedAllowance === "none",
+  );
+  const managedRuntimeSelectable = $derived(
+    visibleManagedProviders.length > 0 && !noServerInPlan && !allowancePending,
   );
   const missingBaseFeatures = $derived(
     [
@@ -117,12 +143,33 @@
       { key: "monthly_runtime_cloudkit", label: tr("ui.serverProvisioningStep.cloudKitRollout") },
     ].filter((feature) => $allFeatures.get(feature.key)?.enabled !== true),
   );
+  // A conclusive answer that this account has no plan for a managed server,
+  // on a surface that sells one: the step offers the plan beside the free way
+  // with a device of one's own, instead of only naming missing features.
+  const managedPlan = $derived(creation.managedPlan);
+  const planNeeded = $derived(
+    managedPlan !== undefined &&
+      creation.auth.isAuthenticated &&
+      $featuresReady &&
+      !$featuresLoading &&
+      !entitlementVerificationFailed &&
+      (missingBaseFeatures.length > 0 || noServerInPlan),
+  );
+  const managedSummary = $derived(
+    entitlementVerificationFailed
+      ? tr("wizard.server.managed.verificationFailedCaption")
+      : !$featuresReady || $featuresLoading || allowancePending
+        ? tr("wizard.server.managed.checking")
+        : planNeeded
+          ? tr("wizard.server.managed.planCaption")
+          : tr("wizard.server.managed.unavailable"),
+  );
   const managedUnavailableReason = $derived.by(() => {
     if ($featuresErrorKind === "auth")
       return tr("wizard.server.managed.authFailed");
     if (entitlementVerificationFailed)
       return tr("wizard.server.managed.verificationFailed");
-    if (!$featuresReady || $featuresLoading)
+    if (!$featuresReady || $featuresLoading || allowancePending)
       return tr("wizard.server.managed.checking");
     if (missingBaseFeatures.length)
       return tr("wizard.server.managed.baseMissing").replace(
@@ -147,9 +194,16 @@
       config.serverProvisioning.mode === "hypervisor" ? "proxmox" : "ubuntu",
     ),
   );
+  // Back from the plan checkout the person asked for a managed server: the
+  // step opens on it, and chooses it once the plan's server has arrived. The
+  // creation holds the return, so a step mounted again acts on it only while
+  // neither it nor the person has chosen.
+  const managedReturnPending = $derived(creation.managedPlan?.returned === true);
   let branch = $state<"owned" | "new">(
     untrack(() =>
-      config.serverProvisioning.mode === "kombify-cloud" ? "new" : "owned",
+      config.serverProvisioning.mode === "kombify-cloud" || managedReturnPending
+        ? "new"
+        : "owned",
     ),
   );
   let shopping = $state(false);
@@ -209,7 +263,27 @@
       revealWizardDetails(detailHeading);
   }
 
+  // The return from the plan checkout ends with the first choice, the
+  // person's own or the step's.
+  function endManagedReturn() {
+    const plan = creation.managedPlan;
+    if (plan?.returned) plan.endReturn();
+  }
+
+  function chooseMode(mode: string) {
+    endManagedReturn();
+    void selectMode(mode);
+  }
+
+  // "Try again" while the plan is being activated: features, then the budget.
+  function recheckManagedAccess() {
+    void creation.features.load(true).then(() => {
+      allowanceRevision += 1;
+    });
+  }
+
   function selectBranch(value: "owned" | "new") {
+    endManagedReturn();
     if (branch === value) return;
     branch = value;
     if (value === "owned") void selectMode(ownEntry, false);
@@ -238,6 +312,31 @@
       config.ionosDatacenter = normalizeIonosDatacenter(config.ionosDatacenter);
   }
 
+  // Only the latest check answers; a changed provider or a retry starts one.
+  $effect(() => {
+    const provider = allowanceProvider;
+    void allowanceRevision;
+    const plan = untrack(() => creation.managedPlan);
+    const check = ++allowanceCheck;
+    if (!provider || !plan) return;
+    void plan.allowance(provider).then((answer) => {
+      if (check === allowanceCheck) allowanceAnswer = { provider, answer };
+    });
+  });
+
+  $effect(() => {
+    if (
+      !managedReturnPending ||
+      !managedRuntimeSelectable ||
+      managedAllowance !== "included"
+    )
+      return;
+    untrack(() => {
+      endManagedReturn();
+      void selectMode("kombify-cloud", false);
+    });
+  });
+
   $effect(() => {
     selectionReady = pathReady;
     detailsVisible = shopping || pathReady;
@@ -246,7 +345,7 @@
       shouldDowngradeManagedRuntimeSelection({
         authenticated: creation.auth.isAuthenticated,
         featuresReady: $featuresReady,
-        featuresLoading: $featuresLoading,
+        featuresLoading: $featuresLoading || allowancePending,
         verificationFailed: entitlementVerificationFailed,
         selectable: managedRuntimeSelectable,
       })
@@ -358,7 +457,7 @@
             : undefined}
           disabled={unavailable}
           data-testid={mode.testId}
-          onclick={() => void selectMode(mode.value)}
+          onclick={() => chooseMode(mode.value)}
         >
           <span class="option-copy"
             ><span class="card-title">{tr(mode.titleKey)}</span><span
@@ -401,15 +500,46 @@
       id="managed-runtime-availability"
       role="status"
       data-testid="managed-runtime-unavailable"
+      data-plan-needed={planNeeded ? "" : undefined}
     >
-      <p>{managedUnavailableReason}</p>
-      {#if entitlementVerificationFailed}<button
+      {#if planNeeded && managedPlan}
+        <!-- No plan yet: the plan page (its checkout returns here), or the
+             free way with a device of one's own. -->
+        <p>
+          {tr(
+            managedPlan.returned
+              ? "wizard.server.managed.planActivating"
+              : "wizard.server.managed.planNeeded",
+          )}
+        </p>
+        {#if managedPlan.returned}<button
+            type="button"
+            onclick={recheckManagedAccess}
+            data-testid="retry-entitlement-check"
+            >{tr("wizard.server.managed.retry")}</button
+          >{:else}<LinkButton
+            variant="primary"
+            size="sm"
+            href={managedPlan.href}
+            target="_top"
+            >{tr("maintenance.choosePlan")}</LinkButton
+          >{/if}
+        <button
           type="button"
-          onclick={() => void creation.features.load(true)}
-          disabled={$featuresLoading}
-          data-testid="retry-entitlement-check"
-          >{tr("wizard.server.managed.retry")}</button
-        >{/if}
+          onclick={() => selectBranch("owned")}
+          data-testid="managed-plan-own-device"
+          >{tr("wizard.server.managed.ownDeviceFree")}</button
+        >
+      {:else}
+        <p>{managedUnavailableReason}</p>
+        {#if entitlementVerificationFailed}<button
+            type="button"
+            onclick={() => void creation.features.load(true)}
+            disabled={$featuresLoading}
+            data-testid="retry-entitlement-check"
+            >{tr("wizard.server.managed.retry")}</button
+          >{/if}
+      {/if}
     </div>
   {/if}
   </div>

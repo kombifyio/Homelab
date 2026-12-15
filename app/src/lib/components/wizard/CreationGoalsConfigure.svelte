@@ -1,11 +1,14 @@
 <script lang="ts">
-  import { tick, untrack } from "svelte";
+  import { tick, untrack, type Snippet } from "svelte";
   import { ChevronLeft, ChevronRight, Plus } from "@lucide/svelte";
   import {
     UseCaseCardCompact,
     type SetupHardwareHints,
   } from "@kombiverselabs/ui/usecase";
-  import type { CreationGoal } from "#lib/wizard/creationGoals.js";
+  import type {
+    CreationGoal,
+    CreationStackChoices,
+  } from "#lib/wizard/creationGoals.js";
   import { goalSummary, goalTitle } from "#lib/wizard/creationGoalText.js";
   import type { GoalConfigKey } from "#lib/wizard/index.js";
   import type { UseCaseCatalogView } from "#lib/api/useCaseCatalog.js";
@@ -48,6 +51,8 @@
     detectedExistingApps = [],
     onAdoptExistingApp,
     onOverrideExistingApp,
+    stackChoices,
+    homelab,
   }: {
     /** The chosen use cases, in portfolio order. */
     cards: CreationGoal[];
@@ -75,6 +80,13 @@
     detectedExistingApps?: DetectedExistingApp[];
     onAdoptExistingApp?: (app: DetectedExistingApp) => void;
     onOverrideExistingApp?: (app: DetectedExistingApp) => void;
+    /** The homelab-wide answers each card starts from. */
+    stackChoices?: CreationStackChoices;
+    /**
+     * The homelab-wide questions (setup depth, where it is managed): beside
+     * the list, or under the card of a single use case.
+     */
+    homelab?: Snippet;
   } = $props();
 
   const appearance = useCreationContext().appearance;
@@ -173,6 +185,7 @@
       >
         <Plus size={16} aria-hidden="true" />{tr("wizard.goals.configure.add")}
       </button>
+      {@render homelab?.()}
       {#if capacityHint}
         <CapacityHint
           hint={capacityHint}
@@ -213,6 +226,7 @@
           {detectedExistingApps}
           {onAdoptExistingApp}
           {onOverrideExistingApp}
+          {stackChoices}
         />
       {/key}
     {/if}
@@ -235,6 +249,9 @@
       </p>
     {/if}
   </section>
+  {#if single}
+    {@render homelab?.()}
+  {/if}
   {#if single && capacityHint}
     <CapacityHint
       hint={capacityHint}

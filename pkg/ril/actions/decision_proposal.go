@@ -29,6 +29,17 @@ type DecisionProposal struct {
 	ServerRevision     int64             `json:"serverRevision"`
 }
 
+// Decode the integer directly, before the general effect map converts JSON
+// numbers to float64. Both first use and resume must match the locked row.
+func proposalMatchesRevision(raw string, revision int64) bool {
+	var proposal struct {
+		Effect struct {
+			CardRevision int64 `json:"cardRevision"`
+		} `json:"effect"`
+	}
+	return revision > 0 && json.Unmarshal([]byte(raw), &proposal) == nil && proposal.Effect.CardRevision == revision
+}
+
 // PrepareDecision freezes a server-derived effect and the current lifecycle
 // authority heads (LifecycleAuthority) before the card's one Gateway Decision.
 // An owner-operated server's lifecycle window is bounded, not a lease, so a

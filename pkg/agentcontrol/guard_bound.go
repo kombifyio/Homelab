@@ -268,7 +268,7 @@ func (h *Hub) pollBoundOnce(ctx context.Context, opts PollOptions, bound bool) (
 				return nil, false, errors.New(message)
 			}
 		}
-		mutating := stackkitcommand.IsMutatingOperation(command.Operation)
+		mutating := stackkitcommand.IsMutatingCommand(command)
 		if mutating && opts.ObserveOnly {
 			// Left queued: it is offered once the Guard holds a key-bound identity,
 			// or expires.

@@ -1177,6 +1177,9 @@ func StackKitLifecycleHandler(cfg StackKitLifecycleConfig) JobHandler {
 			}
 		}
 		release, err := resolveRelease()
+		if (err != nil || release == nil) && req.Connector != nil && connectorNeedsObservation(req, job.Snapshot().Result) {
+			return connectorUnconfirmed(ctx, cfg.Sender, req, job, true, fmt.Errorf("original connector release is unavailable"))
+		}
 		if err != nil {
 			return NewConfigError(err)
 		}
@@ -1862,6 +1865,10 @@ func stackKitLifecycleRequestFromJob(job *Job) (StackKitLifecycleRequest, error)
 }
 
 func stackKitLifecycleCommand(commandID string, req StackKitLifecycleRequest, release stackkitrelease.Release) (*agentpb.StackKitCommand, error) {
+	return stackKitCommandForPin(commandID, req, grpcserver.StackKitReleasePinFor(release))
+}
+
+func stackKitCommandForPin(commandID string, req StackKitLifecycleRequest, pin *agentpb.StackKitReleasePin) (*agentpb.StackKitCommand, error) {
 	operation, err := stackKitLifecycleAgentOperation(req.Operation)
 	if err != nil {
 		return nil, err
@@ -1894,7 +1901,7 @@ func stackKitLifecycleCommand(commandID string, req StackKitLifecycleRequest, re
 		SpecPath:                   specPath,
 		OutputDirectory:            "deploy",
 		TimeoutSeconds:             stackKitLifecycleTimeout(operation),
-		Release:                    grpcserver.StackKitReleasePinFor(release),
+		Release:                    pin,
 		Offline:                    req.Offline,
 		DryRun:                     req.DryRun,
 		TargetRelease:              req.TargetRelease,

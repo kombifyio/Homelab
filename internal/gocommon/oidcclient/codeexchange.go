@@ -84,21 +84,23 @@ func (h *HTTPCodeExchanger) ExchangeCode(ctx context.Context, p *Provider, req C
 		values.Set("code_verifier", req.PKCEVerifier)
 	}
 
-	httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost, p.TokenURL(), strings.NewReader(values.Encode()))
-	if err != nil {
-		return nil, fmt.Errorf("%w: %v", ErrTokenExchange, err)
-	}
-	httpReq.Header.Set("Content-Type", "application/x-www-form-urlencoded")
-	httpReq.Header.Set("Accept", "application/json")
-	if p.ClientSecret() != "" {
-		httpReq.SetBasicAuth(p.ClientID(), p.ClientSecret())
-	}
-
+	encoded := values.Encode()
 	client := h.Client
 	if client == nil {
 		client = &http.Client{Timeout: 30 * time.Second}
 	}
-	resp, err := httpsecurity.WithoutRedirects(client).Do(httpReq)
+	resp, err := doOIDCRequest(ctx, httpsecurity.WithoutRedirects(client), oidcExchangeBudget, func(attemptCtx context.Context) (*http.Request, error) {
+		httpReq, err := http.NewRequestWithContext(attemptCtx, http.MethodPost, p.TokenURL(), strings.NewReader(encoded))
+		if err != nil {
+			return nil, err
+		}
+		httpReq.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		httpReq.Header.Set("Accept", "application/json")
+		if p.ClientSecret() != "" {
+			httpReq.SetBasicAuth(p.ClientID(), p.ClientSecret())
+		}
+		return httpReq, nil
+	})
 	if err != nil {
 		return nil, fmt.Errorf("%w: %v", ErrTokenExchange, err)
 	}

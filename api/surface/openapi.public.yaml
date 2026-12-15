@@ -2868,13 +2868,14 @@ paths:
     get:
       operationId: readApplicationConnector
       tags: [Services]
-      summary: Read node-owned connector status and current published transport admission
-      description: Returns a secret-free projection. An unavailable supporting catalog remains nondispatchable SourcePreview; stale evidence on a supporting pin requires current read-only verification. Dispatchability additionally requires current canonical host-key, node and lease authority.
+      summary: Read the local connector review for one service
+      description: >-
+        Requires the owner's permission to operate this server. Returns the secret-free local connector state and at most one specific reviewed change for this service. The connector status records the locally retained credential while dispatchable records current availability for use. An active connector is not dispatchable when its verification is stale, its key has expired, local delivery is unconfirmed or its binding no longer matches. A withdrawal_required record identifies a previous installation on this service. Only revoke can be offered until the previous link is retired. The optional mcp_setup value reports the requested MCP setup outcome separately from credential status and dispatchability. A true source_preview means no reviewed new change is offered and change is null. A non-null change binds one action to its expected_inventory_revision and review_digest and may be submitted only exactly as returned.
       parameters:
         - $ref: "#/components/parameters/serviceId"
       responses:
         "200":
-          description: Connector source preview and projected receipt status
+          description: Local connector state and the currently offered reviewed change if any
           content:
             application/json:
               schema:
@@ -2887,9 +2888,9 @@ paths:
     post:
       operationId: setupApplicationConnector
       tags: [Services, Jobs]
-      summary: Ensure or revoke one declared owned Home Assistant connector on its node
+      summary: Submit the exact reviewed connector change for one service
       description: >-
-        Requires fresh backend ownership, positive operate authority, exact current inventory and Owner approval. Transports only closed correlation metadata through Guard to the published pinned CLI, whose local signedApply and Owner setup authority remain mandatory. Stores pre-send durable intent; unknown acknowledgement only reconciles the original operation read-only. Current v0.51.8 lacks the supporting catalog and returns nondispatchable SourcePreview. Credentials stay in node custody.
+        Submits only the exact change returned by the connector read with owner_approved true. The expected_inventory_revision and lowercase SHA review_digest must still match the current reviewed change. Ensure requires enable_assist_if_missing true and revoke requires the field to be absent. A later change needs a fresh read and fresh owner approval. Agent consent never substitutes for owner approval. No literal connector key or other credential is accepted or returned and the credential remains in local node custody. Reusing the same Idempotency-Key with the same change returns the original job while reusing it with a different change fails with 409. A true source_preview refuses a new change with 503.
       parameters:
         - $ref: "#/components/parameters/serviceId"
         - $ref: "#/components/parameters/applicationIdempotencyKey"
@@ -2910,8 +2911,9 @@ paths:
     post:
       operationId: verifyApplicationConnector
       tags: [Services, Jobs]
-      summary: Refresh the current node-owned connector through a distinct read-only job
-      description: Retains the original signed setup operation and exact receipt, requires current published catalog and positive backend node/resource authority, and never reissues setup. Ordinary authenticated inventory reconciliation uses the same consumer for stale projections. Current v0.51.8 remains nondispatchable SourcePreview.
+      summary: Refresh the existing Home Assistant connection as its owner
+      description: >-
+        Requires permission to operate this server. A scheduled or manual check can renew the existing local key at half-life and refresh its local delivery. It cannot enroll, grant an agent access or change the owner, deployment or device selection. Recovery of a lost setup response checks the original receipt without renewing or rewriting the key. Send an empty object. The service loads its own source, node, receipt and authority. If authority has changed, the request fails with 409. An unavailable source returns 503.
       parameters:
         - $ref: "#/components/parameters/serviceId"
       requestBody:
@@ -7729,6 +7731,14 @@ paths:
                   required: [provider_id]
                   description: Managed provider selection for the kombify-cloud transport.
                   properties:
+                    run_lifetime:
+                      type: object
+                      additionalProperties: false
+                      required: [run_id, ttl_seconds]
+                      description: Optional irreversible lifetime for a new hosted managed deployment. Database-time expiry never renews; native teardown runs even after the caller disconnects. Does not grant entitlement, budget or capacity.
+                      properties:
+                        run_id: {type: string, pattern: '^[A-Za-z0-9][A-Za-z0-9._-]{7,127}$'}
+                        ttl_seconds: {type: integer, minimum: 300, maximum: 14400}
                     provider_id: {type: string}
                     runtime_offering_id: {type: string}
                     provider_region: {type: string}
@@ -13092,27 +13102,117 @@ components:
         service_id: {type: string}
         action: {type: string, enum: [application_connector, application_connector_verify]}
         status: {type: string, enum: [queued, running, waiting, completed, failed, canceled]}
+    ApplicationConnectorChange:
+      type: object
+      additionalProperties: false
+      required: [action, expected_inventory_revision, review_digest]
+      description: The specific reviewed change offered by the connector read for owner approval
+      properties:
+        action: {type: string, enum: [ensure, revoke]}
+        expected_inventory_revision:
+          type: integer
+          format: int64
+          minimum: 1
+          description: Inventory revision bound to this exact reviewed change
+        review_digest:
+          type: string
+          pattern: '^[0-9a-f]{64}$'
+          description: Lowercase SHA digest of this exact reviewed change
+        enable_assist_if_missing:
+          type: boolean
+          enum: [true]
+          description: Present and true only for ensure and absent for revoke
+      anyOf:
+        - required: [enable_assist_if_missing]
+          properties:
+            action: {const: ensure}
+        - properties:
+            action: {const: revoke}
+          not:
+            required: [enable_assist_if_missing]
+    ApplicationConnectorProjection:
+      type: object
+      additionalProperties: false
+      required: [status, operation_id]
+      description: Secret-free projection of the locally retained connector receipt without any literal credential
+      properties:
+        status:
+          type: string
+          enum: [active, revoked, withdrawal_required]
+          description: Last confirmed local status. Active alone does not prove availability. A replaced container retains only the previous operation ID for explicit withdrawal.
+        operation_id: {type: string}
+        receipt_digest: {type: string}
+        application_version: {type: string}
+        verified_at: {type: string, format: date-time}
+        last_handover_at:
+          type: string
+          format: date-time
+          description: Recent local key check between full inventories for the same live server and container. This historical time never permits dispatch.
+        expires_at: {type: string, format: date-time}
+        mcp_setup:
+          type: string
+          enum: [created, present, setup_required, ""]
+          description: Requested MCP setup outcome reported separately from credential status and dispatchability
     ApplicationConnectorRequest:
       type: object
       additionalProperties: false
-      required: [expected_inventory_revision, action, owner_approved]
+      required: [action, expected_inventory_revision, review_digest, owner_approved]
+      description: Submission of the exact reviewed connector change with owner approval and without any literal credential
       properties:
-        expected_inventory_revision: {type: integer, format: int64, minimum: 1}
         action: {type: string, enum: [ensure, revoke]}
-        owner_approved: {type: boolean, enum: [true]}
+        expected_inventory_revision:
+          type: integer
+          format: int64
+          minimum: 1
+          description: Inventory revision bound to the exact reviewed change being submitted
+        review_digest:
+          type: string
+          pattern: '^[0-9a-f]{64}$'
+          description: Lowercase SHA digest matching the exact reviewed change being submitted
+        enable_assist_if_missing:
+          type: boolean
+          enum: [true]
+          description: Present and true only for ensure and absent for revoke
+        owner_approved:
+          type: boolean
+          enum: [true]
+          description: Owner approval of this exact reviewed change
+      anyOf:
+        - required: [enable_assist_if_missing]
+          properties:
+            action: {const: ensure}
+        - properties:
+            action: {const: revoke}
+          not:
+            required: [enable_assist_if_missing]
     ApplicationConnectorStatus:
       type: object
-      required: [service_id, source_preview, dispatchable, reason_code]
+      required: [service_id, source_preview, dispatchable, pending, reason_code, connector, change]
+      description: Local connector state with current availability and the specific change awaiting owner approval if any
       properties:
         service_id: {type: string}
-        source_preview: {type: boolean}
-        dispatchable: {type: boolean}
-        reason_code: {type: string}
+        source_preview:
+          type: boolean
+          description: True when no reviewed source is available for a new change
+        dispatchable:
+          type: boolean
+          description: True only when an active connector is currently verified and matches its current binding and no operation is pending
+        pending:
+          type: boolean
+          description: True when a connector operation is already pending and no new change is offered
+        reason_code:
+          type: string
+          enum: ["", application_connector_source_preview, service_locked, application_connector_verification_required, application_connector_operation_unavailable, application_connector_operation_pending]
         connector:
-          type: object
-          nullable: true
-          description: Secret-free projection of node verified receipt status; contains no token, secret reference or Owner key.
-          additionalProperties: true
+          anyOf:
+            - $ref: "#/components/schemas/ApplicationConnectorProjection"
+            - type: "null"
+          description: Locally retained credential projection or null when none is retained
+        change:
+          anyOf:
+            - $ref: "#/components/schemas/ApplicationConnectorChange"
+            - type: "null"
+          description: Exact reviewed change awaiting owner approval or null when no change is offered
     ApplicationAdoptionRequest:
       type: object
       additionalProperties: false
@@ -14235,6 +14335,9 @@ components:
       additionalProperties: false
       required: [lease_id, lease, server, provider_operation]
       properties:
+        run_evidence_retained:
+          type: boolean
+          description: For a run lease, true only after Homelab retained confirmed cleanup in its opaque product journal; a retention fault leaves lifecycle facts available and retries on a later read or sweep.
         lease_id:
           type: string
           description: The owner-visible lease identifier supplied in the path.
@@ -14439,6 +14542,13 @@ components:
     MonthlyRuntimeActionResponse:
       type: object
       properties:
+        run_lifetime:
+          type: object
+          additionalProperties: false
+          required: [run_id, expires_at]
+          properties:
+            run_id: {type: string}
+            expires_at: {type: string, format: date-time}
         tenant_id:
           type: string
         lease_id:

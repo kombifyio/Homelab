@@ -54,12 +54,14 @@ func Discover(ctx context.Context, issuer string, client *http.Client) (*Discove
 		client = &http.Client{Timeout: 5 * time.Second}
 	}
 	discoveryURL := strings.TrimRight(issuer, "/") + "/.well-known/openid-configuration"
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, discoveryURL, nil)
-	if err != nil {
-		return nil, fmt.Errorf("%w: %v", ErrDiscoveryFailed, err)
-	}
-	req.Header.Set("Accept", "application/json")
-	resp, err := httpsecurity.WithoutRedirects(client).Do(req)
+	resp, err := doOIDCRequest(ctx, httpsecurity.WithoutRedirects(client), oidcDiscoveryBudget, func(attemptCtx context.Context) (*http.Request, error) {
+		req, err := http.NewRequestWithContext(attemptCtx, http.MethodGet, discoveryURL, nil)
+		if err != nil {
+			return nil, err
+		}
+		req.Header.Set("Accept", "application/json")
+		return req, nil
+	})
 	if err != nil {
 		return nil, fmt.Errorf("%w: %v", ErrDiscoveryFailed, err)
 	}

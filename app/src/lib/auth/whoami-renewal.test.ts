@@ -19,7 +19,6 @@ import {
   sessionRenewal,
   type SessionRenewalSignal,
 } from "#lib/auth/session-renewal.svelte.js";
-import { authStore } from "#lib/stores/auth.svelte.js";
 
 const SESSION = {
   subject: "person-1",
@@ -182,9 +181,7 @@ describe("whoami session renewal", () => {
   });
 
   it("shares one in-flight renewal between concurrent checks", async () => {
-    const probe = vi
-      .spyOn(authStore, "probeRenewedSession")
-      .mockResolvedValue(true);
+    fetchMock.mockResolvedValueOnce(answer(200, SESSION));
     const signal: SessionRenewalSignal = {
       kind: "session",
       reason: "session_expired",
@@ -196,6 +193,6 @@ describe("whoami session renewal", () => {
 
     expect(second).toBe(first);
     await expect(first).resolves.toBe(true);
-    expect(probe).toHaveBeenCalledTimes(1);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
   });
 });

@@ -58,26 +58,19 @@ type ReconcileOutcome struct {
 }
 
 // ReconcileHint is the non-secret subset of a command a reconciliation needs.
-// Candidate specs, capabilities and credentials are never recorded. Connector
-// hints retain only the closed source/node correlation metadata of the operation.
+// Candidate specs, capabilities and credentials are never recorded.
 // Household hints retain the member's username, the projection action and the
 // app grant; email and display name are never recorded.
 type ReconcileHint struct {
-	WorkingDirectory         string                      `json:"working_directory,omitempty"`
-	SpecPath                 string                      `json:"spec_path,omitempty"`
-	Release                  *agentpb.StackKitReleasePin `json:"release,omitempty"`
-	Offline                  bool                        `json:"offline,omitempty"`
-	StackkitInstanceID       string                      `json:"stackkit_instance_id,omitempty"`
-	ExpectedPlanHash         string                      `json:"expected_plan_hash,omitempty"`
-	ConnectorRequest         []byte                      `json:"connector_request,omitempty"`
-	ConnectorOperationID     string                      `json:"connector_operation_id,omitempty"`
-	LocalSiteRef             string                      `json:"local_site_ref,omitempty"`
-	LocalNodeRef             string                      `json:"local_node_ref,omitempty"`
-	LocalExecutionChannelRef string                      `json:"local_execution_channel_ref,omitempty"`
-	HouseholdUsername        string                      `json:"household_username,omitempty"`
-	HouseholdAction          string                      `json:"household_action,omitempty"`
-	HouseholdAppsSet         bool                        `json:"household_apps_set,omitempty"`
-	HouseholdApps            []string                    `json:"household_apps,omitempty"`
+	WorkingDirectory  string                      `json:"working_directory,omitempty"`
+	SpecPath          string                      `json:"spec_path,omitempty"`
+	Release           *agentpb.StackKitReleasePin `json:"release,omitempty"`
+	Offline           bool                        `json:"offline,omitempty"`
+	ConnectorServerID string                      `json:"connector_server_id,omitempty"`
+	HouseholdUsername string                      `json:"household_username,omitempty"`
+	HouseholdAction   string                      `json:"household_action,omitempty"`
+	HouseholdAppsSet  bool                        `json:"household_apps_set,omitempty"`
+	HouseholdApps     []string                    `json:"household_apps,omitempty"`
 }
 
 // ProcessRecord identifies a started executor process group.
@@ -399,7 +392,7 @@ func (d *durableOps) handleOffered(ctx context.Context, offered *offeredCommand)
 	id := strings.TrimSpace(command.GetCommandId())
 	// The authority clock starts when this process received the offer online.
 	receivedAt, receivedMono := d.opts.Now(), d.opts.Monotonic()
-	mutating := stackkitcommand.IsMutatingOperation(command.Operation)
+	mutating := stackkitcommand.IsMutatingCommand(command)
 	if c.revocationObserved() {
 		d.rejectUnjournaled(ctx, id, guardbinding.Denyf(guardbinding.CodeAuthorityRevoked, "this Guard observed that its identity was revoked"))
 		return
@@ -425,7 +418,7 @@ func (d *durableOps) handleOffered(ctx context.Context, offered *offeredCommand)
 	})
 	store, unavailable := d.writable()
 	if store == nil {
-		if mutating {
+		if mutating || connectorObservation(command) {
 			d.rejectUnjournaled(ctx, id, unavailable)
 			return
 		}
@@ -443,7 +436,7 @@ func (d *durableOps) handleOffered(ctx context.Context, offered *offeredCommand)
 		d.rejectUnjournaled(ctx, id, guardbinding.Denyf(guardbinding.CodeBindingMismatch, "command identity is known with a different payload"))
 		return
 	case err != nil:
-		if mutating {
+		if mutating || connectorObservation(command) {
 			d.rejectUnjournaled(ctx, id, guardbinding.Denyf(guardbinding.CodeJournalUnavailable, "cannot record intent: %v", err))
 		} else {
 			d.runUnjournaled(ctx, command, id)
@@ -473,7 +466,7 @@ func (d *durableOps) bindingFor(offered *offeredCommand, store *journal.Store, k
 		// journaled, digested and fenced locally, flagged legacy. A mutation
 		// without a binding is refused: nothing but the offer would vouch for it,
 		// and an offer can come over the private LAN channel in clear text.
-		if stackkitcommand.IsMutatingOperation(command.Operation) {
+		if stackkitcommand.IsMutatingCommand(command) {
 			return guardbinding.Binding{}, guardbinding.Denyf(guardbinding.CodeContractUnsupported, "a mutating command needs a control-plane binding")
 		}
 		digest, err := guardbinding.CanonicalDigest(offered.raw)
@@ -510,8 +503,7 @@ func (d *durableOps) bindingFor(offered *offeredCommand, store *journal.Store, k
 func (d *durableOps) intentFor(command *agentpb.StackKitCommand, binding guardbinding.Binding, mutating bool) journal.Intent {
 	hint, _ := json.Marshal(ReconcileHint{
 		WorkingDirectory: command.WorkingDirectory, SpecPath: command.SpecPath, Release: command.Release,
-		Offline: command.Offline, StackkitInstanceID: command.StackkitInstanceId, ExpectedPlanHash: command.ExpectedPlanHash,
-		ConnectorRequest: command.ApplicationConnectorRequestJson, ConnectorOperationID: command.ApplicationOperationId, LocalSiteRef: command.LocalSiteRef, LocalNodeRef: command.LocalNodeRef, LocalExecutionChannelRef: command.LocalExecutionChannelRef,
+		Offline: command.Offline, ConnectorServerID: d.connectorServer(binding, command),
 		HouseholdUsername: command.HouseholdUsername, HouseholdAction: command.HouseholdProjectionAction,
 		HouseholdAppsSet: command.HouseholdAppsSet, HouseholdApps: command.HouseholdApps,
 	})
@@ -537,6 +529,11 @@ func (d *durableOps) execute(ctx context.Context, store *journal.Store, entry jo
 			d.finishRejected(ctx, store, id, guardbinding.Denyf(guardbinding.CodeResourceFenced, "%v", err))
 			return
 		}
+	}
+	previous, denial := d.connectorPredecessor(ctx, store, command)
+	if denial != nil {
+		d.finishRejected(ctx, store, id, denial)
+		return
 	}
 	// Everything admitted at dispatch is checked again here, as close to the
 	// effect as the journal allows: a revocation observed or authority spent
@@ -566,6 +563,11 @@ func (d *durableOps) execute(ctx context.Context, store *journal.Store, entry jo
 		// The privileged side was lost after the effect may have started: that is
 		// an unknown outcome to reconcile, not a failure to report.
 		d.recordUnknownOutcome(store, id, reason)
+		return
+	}
+	if err := d.settleConnector(store, previous, command, result); err != nil {
+		d.c.log.Error("guard_connector_resolution_unconfirmed", "command_id", previous, "error", err.Error())
+		d.recordUnknownOutcome(store, id, "connector_resolution_unconfirmed")
 		return
 	}
 	d.recordOutcome(ctx, store, entry, result)
@@ -837,19 +839,29 @@ func (d *durableOps) clearPreviousExecutors(store *journal.Store) error {
 		return e.Executor != nil && (e.State == journal.StateDispatched || e.State == journal.StateOutcomeUnknown)
 	})
 	for _, e := range entries {
-		d.mu.Lock()
-		done := d.cleared[e.Intent.CommandID]
-		d.mu.Unlock()
-		if done {
-			continue
+		if err := d.excludeExecutor(e); err != nil {
+			return err
 		}
-		if err := procfence.EnsureGone(e.Executor.PID, e.Executor.PGID, e.Executor.StartTicks, exclusionTimeout); err != nil {
-			return fmt.Errorf("previous executor of %s is not proven gone: %w", e.Intent.CommandID, err)
-		}
-		d.mu.Lock()
-		d.cleared[e.Intent.CommandID] = true
-		d.mu.Unlock()
 	}
+	return nil
+}
+
+func (d *durableOps) excludeExecutor(e journal.Entry) error {
+	if e.Executor == nil {
+		return nil
+	}
+	d.mu.Lock()
+	done := d.cleared[e.Intent.CommandID]
+	d.mu.Unlock()
+	if done {
+		return nil
+	}
+	if err := procfence.EnsureGone(e.Executor.PID, e.Executor.PGID, e.Executor.StartTicks, exclusionTimeout); err != nil {
+		return fmt.Errorf("previous executor of %s is not proven gone: %w", e.Intent.CommandID, err)
+	}
+	d.mu.Lock()
+	d.cleared[e.Intent.CommandID] = true
+	d.mu.Unlock()
 	return nil
 }
 
@@ -914,21 +926,28 @@ func (d *durableOps) reconcileUnknown(ctx context.Context) {
 		if outcome.Resolution == guardbinding.ResolutionEscalated && latest.State == journal.ReportResolved && latest.Resolution == guardbinding.ResolutionEscalated {
 			continue
 		}
-		report := guardbinding.ResultReport{
-			Revision: latest.Revision + 1, State: guardbinding.ReportResolved, PriorDigest: latest.Digest,
-			Reason: outcome.Reason, Resolution: outcome.Resolution,
-		}
-		report.Digest, _ = report.ComputeDigest(id, nil)
-		if err := store.RecordResult(id, journal.ResultRecord{
-			Revision: report.Revision, State: journal.ReportResolved, Digest: report.Digest,
-			PriorDigest: report.PriorDigest, Reason: report.Reason, Resolution: report.Resolution,
-		}); err != nil {
+		if err := d.recordResolution(store, id, latest, outcome); err != nil {
 			d.c.log.Error("guard_resolution_not_recorded", "command_id", id, "error", err.Error())
 			return
 		}
-		d.c.log.Warn("guard_outcome_reconciled", "command_id", id, "resolution", outcome.Resolution)
-		d.kick()
 	}
+}
+
+func (d *durableOps) recordResolution(store *journal.Store, id string, latest journal.ResultRecord, outcome ReconcileOutcome) error {
+	report := guardbinding.ResultReport{
+		Revision: latest.Revision + 1, State: guardbinding.ReportResolved, PriorDigest: latest.Digest,
+		Reason: outcome.Reason, Resolution: outcome.Resolution,
+	}
+	report.Digest, _ = report.ComputeDigest(id, nil)
+	if err := store.RecordResult(id, journal.ResultRecord{
+		Revision: report.Revision, State: journal.ReportResolved, Digest: report.Digest,
+		PriorDigest: report.PriorDigest, Reason: report.Reason, Resolution: report.Resolution,
+	}); err != nil {
+		return err
+	}
+	d.c.log.Warn("guard_outcome_reconciled", "command_id", id, "resolution", outcome.Resolution)
+	d.kick()
+	return nil
 }
 
 // applyOperatorResolutions records operator resolution revisions the control

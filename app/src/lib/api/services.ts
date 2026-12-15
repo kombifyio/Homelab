@@ -231,6 +231,122 @@ export interface CanonicalService {
   updated_at: string;
 }
 
+/** The service review provides the only action the owner may take. */
+export interface LocalConnectorChange {
+  action: "ensure" | "revoke";
+  expected_inventory_revision: number;
+  review_digest: string;
+  enable_assist_if_missing?: boolean;
+}
+
+export interface LocalConnectorView {
+  service_id: string;
+  source_preview: boolean;
+  dispatchable: boolean;
+  pending: boolean;
+  reason_code: string;
+  change: LocalConnectorChange | null;
+  connector: {
+    status: "active" | "revoked" | "withdrawal_required";
+    operation_id: string;
+    last_handover_at?: string;
+    mcp_setup?: "created" | "present" | "setup_required" | "";
+  } | null;
+}
+
+export function isManagedHomeAssistant(service: CanonicalService): boolean {
+  const identity = service.runtime_identity;
+  return Boolean(
+    service.server_id &&
+    service.source === "stackkits-inventory" &&
+    service.management_state === "managed" &&
+    service.application_key === "smart-home" &&
+    service.service_key === "home-assistant" &&
+    identity?.kind === "docker_compose_service" &&
+    identity.adapter === "application-compose" &&
+    identity.service === service.service_key &&
+    identity.container_name,
+  );
+}
+
+function connectorPath(id: string) {
+  return `/api/v1/services/${encodeURIComponent(id)}/connector`;
+}
+
+export async function readLocalConnector(id: string) {
+  const { data } = await fetchApi<LocalConnectorView>(connectorPath(id), {
+    cache: "no-store",
+  });
+  if (
+    data.service_id !== id ||
+    typeof data.pending !== "boolean" ||
+    typeof data.dispatchable !== "boolean" ||
+    typeof data.source_preview !== "boolean" ||
+    (data.connector !== null &&
+      data.connector?.status !== "active" &&
+      data.connector?.status !== "withdrawal_required" &&
+      data.connector?.status !== "revoked") ||
+    (data.dispatchable && data.connector?.status !== "active") ||
+    (data.connector?.last_handover_at !== undefined &&
+      (data.connector.status !== "active" ||
+        data.dispatchable ||
+        data.pending ||
+        typeof data.connector.last_handover_at !== "string" ||
+        !Number.isFinite(Date.parse(data.connector.last_handover_at))))
+  ) {
+    throw new Error("Invalid connector status");
+  }
+  const change = data.change;
+  if (
+    change !== null &&
+    (!change ||
+      data.pending ||
+      data.source_preview ||
+      change.action !==
+        (data.connector && data.connector.status !== "revoked"
+          ? "revoke"
+          : "ensure") ||
+      (change.action === "ensure"
+        ? change.enable_assist_if_missing !== true
+        : change.enable_assist_if_missing != null) ||
+      !Number.isSafeInteger(change.expected_inventory_revision) ||
+      change.expected_inventory_revision < 1 ||
+      !/^[0-9a-f]{64}$/.test(change.review_digest))
+  ) {
+    throw new Error("Invalid connector review");
+  }
+  return data;
+}
+
+export async function submitLocalConnectorReview(
+  id: string,
+  change: LocalConnectorChange,
+) {
+  const { data } = await fetchApi<{
+    service_id: string;
+    job_id: string;
+    action: string;
+  }>(connectorPath(id), {
+    method: "POST",
+    headers: { "Idempotency-Key": crypto.randomUUID() },
+    body: JSON.stringify({
+      action: change.action,
+      expected_inventory_revision: change.expected_inventory_revision,
+      review_digest: change.review_digest,
+      enable_assist_if_missing: change.enable_assist_if_missing,
+      owner_approved: true,
+    }),
+  });
+  if (
+    data.service_id !== id ||
+    data.action !== "application_connector" ||
+    !data.job_id
+  ) {
+    throw new Error("Unexpected connector acknowledgement");
+  }
+  return data.job_id;
+}
+
 export interface StackItAvailability {
   available: boolean;
   reason_code?: string;

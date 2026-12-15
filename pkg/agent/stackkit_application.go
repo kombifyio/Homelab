@@ -48,6 +48,9 @@ func (executor *StackKitExecutor) ApplicationCapabilities() []string {
 	}
 	if catalog.Dispatchable("application.connector") == nil && catalog.Dispatchable("application.connector.verify") == nil {
 		capabilities = append(capabilities, stackkitcommand.ApplicationConnectorCapability)
+		if catalog.ReviewedConnector() {
+			capabilities = append(capabilities, stackkitcommand.ReviewedConnectorCapability)
+		}
 	}
 	return capabilities
 }

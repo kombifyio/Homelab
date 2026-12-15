@@ -39,7 +39,7 @@ func ApplicationHomeGraphAdoptionReleaseAvailable(ctx context.Context, tenantID,
 
 // ApplicationHomeGraphAdoptionRequestForStack binds the immutable confirmed request to the original connector.
 func ApplicationHomeGraphAdoptionRequestForStack(ctx context.Context, original *controlplane.Job, service *controlplane.ServiceRuntime, spaceID string, revision int64, document json.RawMessage, now time.Time) (StackKitLifecycleRequest, error) {
-	req, err := ApplicationConnectorRefreshRequestForStack(ctx, original, service)
+	req, err := homeGraphConnectorRequestForStack(ctx, original, service)
 	if err != nil {
 		return StackKitLifecycleRequest{}, err
 	}
@@ -51,7 +51,7 @@ func ApplicationHomeGraphAdoptionRequestForStack(ctx context.Context, original *
 	}
 	// Observations must refresh even when Cloud's revision did not change.
 	// A confirmed apply keeps its stable identity to prevent duplicate writes.
-	if request.Mode == "inventory" {
+	if request.Mode == "inventory" || request.Mode == "network" {
 		key += fmt.Sprintf(":%d", now.UnixNano())
 	}
 	fingerprint := sha256.Sum256([]byte(key))
@@ -95,13 +95,13 @@ func runApplicationHomeGraphAdoptionJob(ctx context.Context, cfg StackKitLifecyc
 	}
 	state, err := cfg.HomeGraph.GetHomeGraph(ctx, req.TenantID, req.OwnerID, spaceID)
 	if errors.Is(err, controlplane.ErrNotFound) {
-		fail("home_graph_request_invalid")
-		return NewPermanentError(fmt.Errorf("no home graph is stored for the space"))
-	}
-	if err != nil {
+		if !request.EmptyNetworkLookup(header) {
+			fail("home_graph_request_invalid")
+			return NewPermanentError(fmt.Errorf("no home graph is stored for the space"))
+		}
+	} else if err != nil {
 		return NewResourceError(err)
-	}
-	if state.GraphRevision != header.Revision || !stackkitcommand.SameHomeGraphContent(state.Graph, request.Graph) {
+	} else if state.GraphRevision != header.Revision || !stackkitcommand.SameHomeGraphContent(state.Graph, request.Graph) {
 		fail("home_graph_adoption_stale")
 		return NewPermanentError(fmt.Errorf("adoption graph changed; inventory again"))
 	}

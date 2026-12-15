@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
+	"regexp"
 	"sort"
 	"strings"
 	"sync"
@@ -27,17 +28,33 @@ type AlertRule struct {
 	MessageCode string `json:"message_code,omitempty"`
 }
 
-// AlertStateKey uniquely identifies one evaluated alert state by tenant, server,
-// and rule name so multi-tenant and multi-server fleets never overwrite each
-// other's alert lifecycle.
-type AlertStateKey struct {
-	TenantID string
-	ServerID string
-	RuleName string
+const containerDownRule = "ContainerDown"
+
+var measuredContainerName = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,254}$`)
+
+// ContainerAlertName is the measured container for a ContainerDown alert.
+// It identifies an incident on one server, never a service to operate on.
+func ContainerAlertName(rule string, values map[string]string) string {
+	if rule != containerDownRule {
+		return ""
+	}
+	name := values["container_name"]
+	if !measuredContainerName.MatchString(name) {
+		return ""
+	}
+	return name
 }
 
-// AlertState tracks the current state of an alert rule evaluation for one
-// (tenant_id, server_id, rule_name) scope.
+// AlertStateKey isolates pending windows and firing episodes. Only the
+// container rule has multiple independent subjects on the same server.
+type AlertStateKey struct {
+	TenantID      string
+	ServerID      string
+	RuleName      string
+	ContainerName string
+}
+
+// AlertState tracks the current state of one alert rule instance.
 type AlertState struct {
 	TenantID    string            `json:"tenant_id,omitempty"`
 	ServerID    string            `json:"server_id,omitempty"`
@@ -48,6 +65,14 @@ type AlertState struct {
 	ActiveSince *time.Time        `json:"active_since"` // When condition first became true
 	FiredAt     *time.Time        `json:"fired_at"`     // When alert was actually sent (after For duration)
 	LastEval    time.Time         `json:"last_eval"`
+}
+
+// Key is shared by the engine and its durable and in-memory stores.
+func (s AlertState) Key() AlertStateKey {
+	return AlertStateKey{
+		TenantID: strings.TrimSpace(s.TenantID), ServerID: strings.TrimSpace(s.ServerID),
+		RuleName: strings.TrimSpace(s.Rule.Name), ContainerName: ContainerAlertName(s.Rule.Name, s.Labels),
+	}
 }
 
 // EffectiveLabels returns the merged labels for this alert state, combining
@@ -61,6 +86,9 @@ func (s AlertState) EffectiveLabels() map[string]string {
 		merged[k] = v
 	}
 	for k, v := range s.Rule.Labels {
+		if s.Rule.Name == containerDownRule && k == "container_name" {
+			continue
+		}
 		merged[k] = v
 	}
 	if s.TenantID != "" {
@@ -71,7 +99,7 @@ func (s AlertState) EffectiveLabels() map[string]string {
 	return merged
 }
 
-// AlertStateStore persists AlertEngine states per (tenant_id, server_id, rule_name)
+// AlertStateStore persists AlertEngine states per AlertStateKey
 // under forced tenant RLS.
 type AlertStateStore interface {
 	ListKnownTenants(ctx context.Context) ([]string, error)
@@ -160,7 +188,7 @@ func DefaultAlertRules() []AlertRule {
 			MessageCode: "disk_full",
 		},
 		{
-			Name:        "ContainerDown",
+			Name:        containerDownRule,
 			Expr:        `container_running == 0`,
 			For:         1 * time.Minute,
 			Severity:    "warning",
@@ -266,11 +294,7 @@ func (e *AlertEngine) hydrateTenantLocked(ctx context.Context, tenantID string) 
 	}
 	e.hydratedTenants[tenantID] = true
 	for _, state := range persisted {
-		key := AlertStateKey{
-			TenantID: strings.TrimSpace(state.TenantID),
-			ServerID: strings.TrimSpace(state.ServerID),
-			RuleName: strings.TrimSpace(state.Rule.Name),
-		}
+		key := state.Key()
 		if key.RuleName == "" {
 			continue
 		}
@@ -385,10 +409,9 @@ func (e *AlertEngine) AllStatesForTenant(ctx context.Context, tenantID string) [
 }
 
 type evaluatedSample struct {
-	tenantID string
-	serverID string
-	value    float64
-	labels   map[string]string
+	key    AlertStateKey
+	value  float64
+	labels map[string]string
 }
 
 func (e *AlertEngine) evaluate(ctx context.Context) {
@@ -404,17 +427,13 @@ func (e *AlertEngine) evaluate(ctx context.Context) {
 			continue
 		}
 
-		samples := extractFiringSamples(rule.Labels, result)
+		samples := extractFiringSamples(rule, result)
 		seenKeys := make(map[AlertStateKey]bool, len(samples))
 
 		for _, sample := range samples {
-			if sample.tenantID != "" {
-				e.hydrateTenantLocked(ctx, sample.tenantID)
-			}
-			key := AlertStateKey{
-				TenantID: sample.tenantID,
-				ServerID: sample.serverID,
-				RuleName: rule.Name,
+			key := sample.key
+			if key.TenantID != "" {
+				e.hydrateTenantLocked(ctx, key.TenantID)
 			}
 			seenKeys[key] = true
 
@@ -445,7 +464,9 @@ func (e *AlertEngine) evaluate(ctx context.Context) {
 
 			// Check if For duration has elapsed
 			if state.FiredAt == nil && state.ActiveSince != nil && now.Sub(*state.ActiveSince) >= rule.For {
-				firedAt := now
+				// The alert store persists microseconds. Both outboxes must
+				// receive the same instant before and after a process restart.
+				firedAt := now.Truncate(time.Microsecond)
 				state.FiredAt = &firedAt
 				changed = true
 				e.logger.Info("alert fired", "rule", rule.Name, "tenant_id", key.TenantID, "server_id", key.ServerID, "severity", rule.Severity, "value", state.Value)
@@ -481,6 +502,8 @@ func (e *AlertEngine) evaluate(ctx context.Context) {
 		}
 
 		// Resolve any active states for this rule that did not fire in this cycle.
+		var running map[AlertStateKey]bool
+		var runningErr error
 		for key, state := range e.states {
 			if key.RuleName != rule.Name || seenKeys[key] {
 				continue
@@ -488,6 +511,21 @@ func (e *AlertEngine) evaluate(ctx context.Context) {
 			state.LastEval = now
 			if !state.Active {
 				continue
+			}
+
+			// A missing series clears the condition but cannot substantiate
+			// a recovery notice. Check at most once per tick. A failed
+			// observation leaves the fired state intact for the next tick.
+			if key.RuleName == containerDownRule && key.ContainerName != "" && state.FiredAt != nil {
+				if running == nil && runningErr == nil {
+					running, runningErr = e.runningContainers(ctx, rule, now)
+					if runningErr != nil {
+						e.logger.Warn("container recovery query failed", "error", runningErr)
+					}
+				}
+				if runningErr != nil {
+					continue
+				}
 			}
 
 			e.logger.Info("alert resolved", "rule", rule.Name, "tenant_id", key.TenantID, "server_id", key.ServerID)
@@ -505,6 +543,13 @@ func (e *AlertEngine) evaluate(ctx context.Context) {
 				}
 			}
 
+			if key.RuleName == containerDownRule {
+				// Avoid retaining every historical container in the engine.
+				delete(e.states, key)
+				if key.ContainerName == "" || !running[key] {
+					continue
+				}
+			}
 			if e.notifier != nil && wasFiredAt != nil {
 				resolved := Alert{
 					RuleName:   rule.Name,
@@ -515,6 +560,10 @@ func (e *AlertEngine) evaluate(ctx context.Context) {
 					FiredAt:    *wasFiredAt,
 					ResolvedAt: &now,
 				}
+				if key.RuleName == containerDownRule {
+					resolved.Message = "The container is running again."
+					resolved.Value = 1
+				}
 				if err := e.notifier.Notify(ctx, resolved); err != nil {
 					e.logger.Warn("alert resolve notify failed", "rule", rule.Name, "tenant_id", key.TenantID, "server_id", key.ServerID, "error", err)
 				}
@@ -523,29 +572,60 @@ func (e *AlertEngine) evaluate(ctx context.Context) {
 	}
 }
 
-func extractFiringSamples(ruleLabels map[string]string, result *QueryResult) []evaluatedSample {
+func (e *AlertEngine) runningContainers(ctx context.Context, rule AlertRule, now time.Time) (map[AlertStateKey]bool, error) {
+	running := make(map[AlertStateKey]bool)
+	result, err := e.backend.InstantQuery(ctx, "container_running == 1", now)
+	if err != nil {
+		return nil, err
+	}
+	if result == nil {
+		return nil, fmt.Errorf("container recovery query returned no result")
+	}
+	if _, ok := result.Value.(promql.Vector); !ok {
+		return nil, fmt.Errorf("container recovery query requires a vector")
+	}
+	for _, sample := range extractFiringSamples(rule, result) {
+		if sample.value == 1 {
+			running[sample.key] = true
+		}
+	}
+	return running, nil
+}
+
+func extractFiringSamples(rule AlertRule, result *QueryResult) []evaluatedSample {
 	if result == nil || result.Value == nil {
 		return nil
+	}
+	scope := func(values map[string]string) AlertStateKey {
+		return AlertStateKey{
+			TenantID: firstLabelValue(values, "tenant_id", "organization_id"),
+			ServerID: firstLabelValue(values, "server_id", "runtime_server_id", "agent_id", "worker_id", "node_id", "hostname", "host", "instance"),
+			RuleName: rule.Name, ContainerName: ContainerAlertName(rule.Name, values),
+		}
 	}
 	if vec, ok := result.Value.(promql.Vector); ok {
 		if len(vec) == 0 {
 			return nil
 		}
-		byKey := make(map[string]evaluatedSample, len(vec))
-		order := make([]string, 0, len(vec))
+		byKey := make(map[AlertStateKey]evaluatedSample, len(vec))
+		order := make([]AlertStateKey, 0, len(vec))
 		for _, sample := range vec {
-			merged := mergeSampleLabels(ruleLabels, sample.Metric)
-			tenantID := firstLabelValue(merged, "tenant_id", "organization_id")
-			serverID := firstLabelValue(merged, "server_id", "runtime_server_id", "agent_id", "worker_id", "node_id", "hostname", "host", "instance")
-			dedupeKey := tenantID + "\x00" + serverID
+			merged := mergeSampleLabels(rule.Labels, sample.Metric)
+			if rule.Name == containerDownRule {
+				// A static label must never replace a measured identity.
+				delete(merged, "container_name")
+				if name := sample.Metric.Get("container_name"); measuredContainerName.MatchString(name) {
+					merged["container_name"] = name
+				}
+			}
+			dedupeKey := scope(merged)
 			if _, exists := byKey[dedupeKey]; !exists {
 				order = append(order, dedupeKey)
 			}
 			byKey[dedupeKey] = evaluatedSample{
-				tenantID: tenantID,
-				serverID: serverID,
-				value:    sample.F,
-				labels:   merged,
+				key:    dedupeKey,
+				value:  sample.F,
+				labels: merged,
 			}
 		}
 		out := make([]evaluatedSample, 0, len(order))
@@ -558,12 +638,14 @@ func extractFiringSamples(ruleLabels map[string]string, result *QueryResult) []e
 	if !isResultFiring(result) {
 		return nil
 	}
-	merged := cloneLabels(ruleLabels)
+	merged := cloneLabels(rule.Labels)
+	if rule.Name == containerDownRule {
+		delete(merged, "container_name")
+	}
 	return []evaluatedSample{{
-		tenantID: firstLabelValue(merged, "tenant_id", "organization_id"),
-		serverID: firstLabelValue(merged, "server_id", "runtime_server_id", "agent_id", "worker_id", "node_id", "hostname", "host", "instance"),
-		value:    extractValue(result),
-		labels:   merged,
+		key:    scope(merged),
+		value:  extractValue(result),
+		labels: merged,
 	}}
 }
 
@@ -640,7 +722,10 @@ func sortAlertStates(states []AlertState) {
 		if states[i].ServerID != states[j].ServerID {
 			return states[i].ServerID < states[j].ServerID
 		}
-		return states[i].Rule.Name < states[j].Rule.Name
+		if states[i].Rule.Name != states[j].Rule.Name {
+			return states[i].Rule.Name < states[j].Rule.Name
+		}
+		return states[i].Key().ContainerName < states[j].Key().ContainerName
 	})
 }
 

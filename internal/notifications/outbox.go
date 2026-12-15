@@ -34,12 +34,15 @@ type ProductEvent struct {
 	TenantID       string
 	Payload        map[string]any
 	IdempotencyKey string
-	SourceApp      string
-	EventKey       string
-	SubjectRef     string
-	DeepLink       string
-	GroupKey       string
-	Priority       string
+	// AfterDeliveryKey pairs a follow-up with an existing notice for this
+	// tenant and recipient. It stays local to the outbox.
+	AfterDeliveryKey string
+	SourceApp        string
+	EventKey         string
+	SubjectRef       string
+	DeepLink         string
+	GroupKey         string
+	Priority         string
 	// Actor names who the item is from when it is not the producing service
 	// itself. Homelab sets it only for a node: subject "node:<stack_id>".
 	Actor *EventActor
@@ -135,9 +138,14 @@ func enqueueProductEvent(ctx context.Context, executor productEventExecutor, eve
 	if event.SourceApp != "" && event.EventKey == "" {
 		return fmt.Errorf("notifications: source app requires event key")
 	}
+	if event.AfterDeliveryKey != "" && (event.SourceApp == "" || event.TenantID == "" || event.AfterDeliveryKey == event.IdempotencyKey) {
+		return fmt.Errorf("notifications: a follow-up requires a distinct previous activity and tenant")
+	}
 	persistedPayload := make(map[string]any, len(event.Payload)+1)
 	for key, value := range event.Payload {
-		persistedPayload[key] = value
+		if key != activityEnvelopePayloadKey {
+			persistedPayload[key] = value
+		}
 	}
 	if channel := strings.TrimSpace(event.Channel); channel != "" && channel != "in_app" {
 		persistedPayload[deliveryChannelPayloadKey] = channel
@@ -152,6 +160,9 @@ func enqueueProductEvent(ctx context.Context, executor productEventExecutor, eve
 			"priority":    strings.TrimSpace(event.Priority),
 		}
 		if envelope, ok := persistedPayload[activityEnvelopePayloadKey].(map[string]any); ok {
+			if event.AfterDeliveryKey != "" {
+				envelope["after_delivery_key"] = event.AfterDeliveryKey
+			}
 			if actor := event.Actor; actor != nil && strings.TrimSpace(actor.Subject) != "" {
 				envelope["actor"] = map[string]any{
 					"subject":      strings.TrimSpace(actor.Subject),
@@ -167,12 +178,25 @@ func enqueueProductEvent(ctx context.Context, executor productEventExecutor, eve
 	if err != nil {
 		return fmt.Errorf("notifications: marshal outbox payload: %w", err)
 	}
-	_, err = executor.ExecContext(ctx, `
+	// Keep the ordinary insert usable by producers with insert-only access.
+	const insert = `
 		INSERT INTO techstack_notification_outbox (
 			idempotency_key, tenant_id, auth0_user_id, topic_slug, payload_json
-		) VALUES ($1, NULLIF($2, ''), $3, $4, $5::jsonb)
-		ON CONFLICT (idempotency_key) DO NOTHING
-	`, event.IdempotencyKey, event.TenantID, event.Auth0UserID, string(event.Topic), payload)
+		) SELECT $1, NULLIF($2, ''), $3, $4, $5::jsonb
+	`
+	const paired = `
+		WHERE EXISTS (
+			SELECT 1 FROM techstack_notification_outbox
+			WHERE idempotency_key = $6 AND tenant_id = $2 AND auth0_user_id = $3 AND status <> 'failed'
+		)
+	`
+	query := insert
+	args := []any{event.IdempotencyKey, event.TenantID, event.Auth0UserID, string(event.Topic), payload}
+	if event.AfterDeliveryKey != "" {
+		query += paired
+		args = append(args, event.AfterDeliveryKey)
+	}
+	_, err = executor.ExecContext(ctx, query+" ON CONFLICT (idempotency_key) DO NOTHING", args...)
 	return err
 }
 
@@ -295,6 +319,10 @@ func (o *Outbox) processOne(ctx context.Context) (bool, error) {
 	if err != nil {
 		return false, err
 	}
+	if item == nil {
+		// A waiting follow-up was rescheduled. Continue draining other work.
+		return true, nil
+	}
 	result, dispatchErr := o.client.DispatchProduct(ctx, item.ProductEvent)
 	if dispatchErr == nil {
 		_, err = o.db.ExecContext(ctx, `
@@ -321,6 +349,35 @@ func (o *Outbox) processOne(ctx context.Context) (bool, error) {
 		SET status=$2, attempts=$3, next_attempt_at=$4, last_error=$5, updated_at=$6
 		WHERE idempotency_key=$1
 	`, item.IdempotencyKey, status, item.Attempts, next, truncateError(dispatchErr), now)
+	return false, err
+}
+
+// A leased or retrying first notice can be overtaken by a second worker.
+// Wait without spending delivery attempts, and suppress orphaned recoveries.
+func followUpReady(ctx context.Context, tx *sql.Tx, event ProductEvent, previous string, now time.Time) (bool, error) {
+	var state string
+	var next time.Time
+	err := tx.QueryRowContext(ctx, `
+		SELECT status, next_attempt_at FROM techstack_notification_outbox
+		WHERE idempotency_key=$1 AND tenant_id=$2 AND auth0_user_id=$3
+	`, previous, event.TenantID, event.Auth0UserID).Scan(&state, &next)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return false, err
+	}
+	switch state {
+	case "delivered":
+		return true, nil
+	case "pending", "retrying":
+		_, err = tx.ExecContext(ctx, `
+			UPDATE techstack_notification_outbox SET next_attempt_at=GREATEST($2, $3::timestamptz), updated_at=$4
+			WHERE idempotency_key=$1
+		`, event.IdempotencyKey, next, now.Add(outboxPollInterval), now)
+	default:
+		_, err = tx.ExecContext(ctx, `
+			UPDATE techstack_notification_outbox SET status='failed', last_error='previous activity not delivered', updated_at=$2
+			WHERE idempotency_key=$1
+		`, event.IdempotencyKey, now)
+	}
 	return false, err
 }
 
@@ -351,6 +408,15 @@ func (o *Outbox) claim(ctx context.Context, now time.Time) (*outboxItem, error) 
 		delete(item.Payload, deliveryChannelPayloadKey)
 	}
 	if envelope, ok := item.Payload[activityEnvelopePayloadKey].(map[string]any); ok {
+		if previous := activityEnvelopeString(envelope, "after_delivery_key"); previous != "" {
+			ready, err := followUpReady(ctx, tx, item.ProductEvent, previous, now)
+			if err != nil {
+				return nil, err
+			}
+			if !ready {
+				return nil, tx.Commit()
+			}
+		}
 		item.SourceApp = activityEnvelopeString(envelope, "source_app")
 		item.EventKey = activityEnvelopeString(envelope, "event_key")
 		item.SubjectRef = activityEnvelopeString(envelope, "subject_ref")
@@ -364,6 +430,21 @@ func (o *Outbox) claim(ctx context.Context, now time.Time) (*outboxItem, error) 
 			item.Detail = detail
 		}
 		delete(item.Payload, activityEnvelopePayloadKey)
+		if item.Topic == "application.update" && strings.HasPrefix(item.EventKey, "application.update.observed_") {
+			ok, err := currentObservation(ctx, tx, item.ProductEvent, activityEnvelopeString(envelope, "after_delivery_key"))
+			if err != nil {
+				return nil, err
+			}
+			if !ok {
+				_, err = tx.ExecContext(ctx, `UPDATE techstack_notification_outbox
+     SET status='failed',last_error='application observation no longer matches the held update',updated_at=$2
+     WHERE idempotency_key=$1`, item.IdempotencyKey, now)
+				if err != nil {
+					return nil, err
+				}
+				return nil, tx.Commit()
+			}
+		}
 	}
 	if _, err := tx.ExecContext(ctx, `
 		UPDATE techstack_notification_outbox SET next_attempt_at=$2, updated_at=$1

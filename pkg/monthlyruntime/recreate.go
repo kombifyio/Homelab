@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"strconv"
 	"strings"
 
@@ -182,6 +183,13 @@ func (s *Service) cleanupStatusForRecord(ctx context.Context, tenantID string, l
 			return nil, ErrCleanupReadbackUnavailable
 		}
 		response.BackupStore.Absent = absent
+	}
+	if response.Lease.ObservedTerminal && lease.Metadata[vmlease.MetadataRunID] != "" && s.ObserveRunCleanup != nil {
+		if err := s.ObserveRunCleanup(ctx, ManagedRunCleanup{TenantID: tenantID, OwnerID: lease.Subject.ID, LeaseID: string(lease.ID), AbsenceEvidenceRef: facts.AbsenceEvidenceRef}); err != nil {
+			slog.Warn("managed_run_cleanup_evidence_failed", "error", err)
+		} else {
+			response.RunEvidenceRetained = true
+		}
 	}
 	return response, nil
 }

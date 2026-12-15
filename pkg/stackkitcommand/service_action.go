@@ -1,6 +1,7 @@
 package stackkitcommand
 
 import (
+	"crypto/sha256"
 	"encoding/json"
 	"fmt"
 	"strings"
@@ -39,6 +40,11 @@ func ParseServiceActionEvidence(command *agentpb.StackKitCommand, result *agentp
 		action = "start"
 	case agentpb.StackKitOperation_STACKKIT_OPERATION_SERVICE_STOP:
 		action = "stop"
+	case agentpb.StackKitOperation_STACKKIT_OPERATION_SERVICE_RESTART:
+		action = "restart"
+		if err := requirePinnedCLIEvidenceAttestation(result); err != nil {
+			return evidence, err
+		}
 	default:
 		return evidence, fmt.Errorf("service mutation command is required")
 	}
@@ -53,8 +59,17 @@ func ParseServiceActionEvidence(command *agentpb.StackKitCommand, result *agentp
 	if err := json.Unmarshal([]byte(envelope.Data.Output), &evidence); err != nil {
 		return evidence, fmt.Errorf("decode StackKits service action evidence: %w", err)
 	}
-	if !result.Success || evidence.APIVersion != "stackkit.service-action-result/v1" || evidence.Action != action || evidence.ServiceKey != command.ServiceKey || evidence.ReasonCode != "" || evidence.Revision == 0 {
+	if !result.Success || evidence.APIVersion != "stackkit.service-action-result/v1" || evidence.Action != action || evidence.ServiceKey != command.ServiceKey || evidence.ReasonCode != "" {
 		return evidence, fmt.Errorf("StackKits service action evidence does not match the dispatched service")
+	}
+	// A restart preserves intent. Its first receipt can legitimately have
+	// revision zero. Start and stop always have to advance the ledger.
+	if action == "restart" {
+		if err := validateRestartReceipt(envelope.Data.Output, evidence.EvidenceRef); err != nil {
+			return evidence, err
+		}
+	} else if evidence.Revision == 0 {
+		return evidence, fmt.Errorf("StackKits service intent revision is missing")
 	}
 	if !strings.HasPrefix(evidence.EvidenceRef, "stackkit-evidence://service-control/sha256:") || !sha256Pattern.MatchString(strings.TrimPrefix(evidence.EvidenceRef, "stackkit-evidence://service-control/sha256:")) {
 		return evidence, fmt.Errorf("StackKits service action evidence reference is invalid")
@@ -79,4 +94,29 @@ func ParseServiceActionEvidence(command *agentpb.StackKitCommand, result *agentp
 		}
 	}
 	return evidence, nil
+}
+
+// StackKits hashes the compact service-action-result/v1 before adding the
+// evidence reference. Keep this wire order and the full checks (including
+// details) private to verification. Only ServiceActionEvidence is projected.
+func validateRestartReceipt(output, ref string) error {
+	var receipt struct {
+		APIVersion    string          `json:"apiVersion"`
+		Action        string          `json:"action"`
+		ServiceKey    string          `json:"serviceKey"`
+		DesiredState  string          `json:"desiredState"`
+		ObservedState string          `json:"observedState"`
+		Revision      *uint64         `json:"revision"`
+		Checks        json.RawMessage `json:"checks"`
+		Retryable     *bool           `json:"retryable"`
+		OperationRef  string          `json:"operationRef,omitempty"`
+	}
+	if err := json.Unmarshal([]byte(output), &receipt); err != nil || receipt.Revision == nil || receipt.Retryable == nil || *receipt.Retryable {
+		return fmt.Errorf("StackKits restart receipt is incomplete or retryable")
+	}
+	payload, err := json.Marshal(receipt)
+	if err != nil || ref != fmt.Sprintf("stackkit-evidence://service-control/sha256:%x", sha256.Sum256(payload)) {
+		return fmt.Errorf("StackKits restart receipt does not match its evidence reference")
+	}
+	return nil
 }

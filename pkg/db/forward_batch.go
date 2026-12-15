@@ -297,10 +297,11 @@ func (db *DB) InspectForwardBatch(ctx context.Context, batch []ForwardMigrationA
 // no read and no foreign-key check, only with writes to that table itself and
 // with maintenance on it (VACUUM, CREATE INDEX).
 var (
-	forwardPreLock      = true
-	forwardDrainTimeout = 8 * time.Second
-	forwardLockTimeout  = 800 * time.Millisecond
-	forwardPreLockLimit = 15 * time.Second
+	forwardPreLock          = true
+	forwardDrainTimeout     = 8 * time.Second
+	forwardLockTimeout      = 800 * time.Millisecond
+	forwardStatementTimeout = 2 * time.Minute
+	forwardPreLockLimit     = 15 * time.Second
 	// ACCESS EXCLUSIVE tables one batch may prelock without a header.
 	forwardAccessExclusiveBudget = 4
 	// Migrations up to this number were written before the budget existed and
@@ -327,14 +328,24 @@ type forwardCommitError struct{ err error }
 func (e forwardCommitError) Error() string { return "forward batch commit: " + e.err.Error() }
 func (e forwardCommitError) Unwrap() error { return e.err }
 
-// retryableForwardLock admits only waits the attempt lost before its commit.
+// A server error alone does not prove rollback: a lost connection or failed
+// ROLLBACK must never turn into an automatic replay.
+var ErrForwardOutcomeUnknown = errors.New("forward batch outcome unknown; inspect without replay")
+var ErrForwardLedgerSurvivedRollback = errors.New("forward batch ledger survived rollback; inspect without replay")
+
+type forwardRolledBackError struct{ err error }
+
+func (e forwardRolledBackError) Error() string { return e.err.Error() }
+func (e forwardRolledBackError) Unwrap() error { return e.err }
+
 func retryableForwardLock(err error) bool {
-	var commit forwardCommitError
-	if errors.As(err, &commit) || errors.Is(err, errForwardLockBudget) {
+	var rolledBack forwardRolledBackError
+	if !errors.As(err, &rolledBack) || errors.Is(err, ErrForwardOutcomeUnknown) {
 		return false
 	}
-	if errors.Is(err, errForwardPreLockLimit) {
-		return true
+	var commit forwardCommitError
+	if errors.As(err, &commit) {
+		return false
 	}
 	var pgErr *pgconn.PgError
 	return errors.As(err, &pgErr) && (pgErr.Code == "55P03" || pgErr.Code == "40P01")
@@ -1014,12 +1025,22 @@ func applyForwardBatch(ctx context.Context, conn *sql.Conn, forward *forwardMigr
 
 // applyForwardBatchAttempt returns the table whose lock it lost, if any.
 func applyForwardBatchAttempt(ctx context.Context, conn *sql.Conn, batch []ForwardMigrationArtifact, bodies [][]byte,
-	verify func(context.Context, *sql.Tx) error, first []string, forward *forwardMigration) (string, error) {
+	verify func(context.Context, *sql.Tx) error, first []string, forward *forwardMigration) (refused string, resultErr error) {
 	tx, err := conn.BeginTx(ctx, nil)
 	if err != nil {
+		return "", errors.Join(ErrForwardOutcomeUnknown, err)
+	}
+	var attempted []ForwardMigrationArtifact
+	defer func() {
+		rollbackErr := tx.Rollback()
+		if resultErr == nil {
+			return
+		}
+		resultErr = forwardAttemptOutcome(ctx, conn, attempted, resultErr, rollbackErr)
+	}()
+	if _, err := tx.ExecContext(ctx, "SELECT pg_catalog.set_config('statement_timeout', $1, true)", fmt.Sprintf("%dms", forwardStatementTimeout.Milliseconds())); err != nil {
 		return "", err
 	}
-	defer tx.Rollback()
 	if err := setForwardLockTimeout(ctx, tx, forwardLockTimeout); err != nil {
 		return "", err
 	}
@@ -1113,6 +1134,12 @@ func applyForwardBatchAttempt(ctx context.Context, conn *sql.Conn, batch []Forwa
 		if i < prefix {
 			continue // Never execute SQL or insert a ledger row for a committed prefix.
 		}
+		// Reset both limits for every file, including after posture verification
+		// and a preceding migration's transaction-local settings.
+		if _, err := tx.ExecContext(ctx, "SELECT pg_catalog.set_config('lock_timeout', $1, true), pg_catalog.set_config('statement_timeout', $2, true)", fmt.Sprintf("%dms", forwardLockTimeout.Milliseconds()), fmt.Sprintf("%dms", forwardStatementTimeout.Milliseconds())); err != nil {
+			return "", err
+		}
+		attempted = append(attempted, artifact)
 		if err := executePendingMigration(ctx, tx, artifact.Version, bodies[i]); err != nil {
 			return "", fmt.Errorf("forward migration %s: %w", artifact.Version, err)
 		}
@@ -1141,4 +1168,31 @@ func forwardExpandResult(batch []ForwardMigrationArtifact, prefix, end int) Forw
 		result.Held = batch[end].Version
 	}
 	return result
+}
+
+// A successful rollback and an absent ledger are separate retry prerequisites.
+func forwardAttemptOutcome(ctx context.Context, conn *sql.Conn, attempted []ForwardMigrationArtifact, attemptErr, rollbackErr error) error {
+	var commit forwardCommitError
+	if errors.As(attemptErr, &commit) || rollbackErr != nil {
+		attemptErr = errors.Join(ErrForwardOutcomeUnknown, attemptErr, rollbackErr)
+		return attemptErr
+	}
+	var serverError *pgconn.PgError
+	if !errors.As(attemptErr, &serverError) {
+		attemptErr = errors.Join(ErrForwardOutcomeUnknown, attemptErr)
+		return attemptErr
+	}
+	for _, artifact := range attempted {
+		var present bool
+		if err := conn.QueryRowContext(ctx, "SELECT EXISTS (SELECT 1 FROM schema_migrations WHERE version = $1)", artifact.Version).Scan(&present); err != nil {
+			attemptErr = errors.Join(ErrForwardOutcomeUnknown, attemptErr, err)
+			return attemptErr
+		}
+		if present {
+			attemptErr = errors.Join(ErrForwardLedgerSurvivedRollback, attemptErr)
+			return attemptErr
+		}
+	}
+	attemptErr = forwardRolledBackError{attemptErr}
+	return attemptErr
 }
