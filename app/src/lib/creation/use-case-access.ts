@@ -8,10 +8,14 @@ import { parseApiError } from "#lib/api/errors.js";
 import { getHomelab } from "#lib/api/homelab.js";
 import { loadPeople } from "#lib/dashboard/people.js";
 import {
+  storedDashboardSurface,
   storedHomelabAccess,
   storedUseCaseAccess,
 } from "#lib/wizard/stored-decisions.js";
-import type { UseCaseAccessChoice } from "#lib/wizard/types.js";
+import type {
+  DashboardSurface,
+  UseCaseAccessChoice,
+} from "#lib/wizard/types.js";
 
 /**
  * The signed feature flag for access per use case. The pinned release enforces
@@ -30,6 +34,8 @@ export interface HomelabAccessFacts {
   audience?: "owner" | "household";
   saved: Record<string, UseCaseAccessChoice>;
   people: HouseholdPersonChoice[];
+  /** Where the homelab is managed, as saved; unset before its first run. */
+  dashboardSurface?: DashboardSurface;
 }
 
 export async function loadHomelabAccess(): Promise<HomelabAccessFacts> {
@@ -42,6 +48,7 @@ export async function loadHomelabAccess(): Promise<HomelabAccessFacts> {
   return {
     ...storedHomelabAccess(view?.homelab),
     saved: storedUseCaseAccess(view?.homelab),
+    dashboardSurface: storedDashboardSurface(view?.homelab),
     people:
       people.state === "ready"
         ? people.items

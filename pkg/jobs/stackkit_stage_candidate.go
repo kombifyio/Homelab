@@ -45,7 +45,7 @@ func ApplicationAdoptionReleaseForStack(ctx context.Context, tenant, stack strin
 	})
 }
 
-func ApplicationConnectorReleaseForStack(ctx context.Context, tenant, stack string, read bool) (*agentpb.StackKitReleasePin, error) {
+func ApplicationConnectorReleaseForStack(ctx context.Context, tenant, stack string, read bool) (ConnectorRelease, error) {
 	var release *stackkitrelease.Release
 	var err error
 	if read {

@@ -15,7 +15,6 @@ import (
 	"github.com/kombifyio/homelab/pkg/api/agentpb"
 	"github.com/kombifyio/homelab/pkg/guardbinding"
 	"github.com/kombifyio/homelab/pkg/guardexec"
-	"github.com/kombifyio/homelab/pkg/stackkitcommand"
 )
 
 // enableGuardDurableOperations switches the typed command path to the
@@ -73,18 +72,11 @@ func (r stackKitReconciler) Reconcile(ctx context.Context, request httpguard.Rec
 		return httpguard.ReconcileOutcome{Resolution: guardbinding.ResolutionNotApplied, Reason: "agent_link_reissue_idempotent"}
 	}
 
-	if request.Operation == agentpb.StackKitOperation_STACKKIT_OPERATION_APPLICATION_CONNECTOR.String() {
-		verify := &agentpb.StackKitCommand{CommandId: request.CommandID + "-reconcile", Operation: agentpb.StackKitOperation_STACKKIT_OPERATION_APPLICATION_CONNECTOR_VERIFY, WorkingDirectory: request.Hint.WorkingDirectory, SpecPath: request.Hint.SpecPath, Release: request.Hint.Release, TimeoutSeconds: 300, StackkitInstanceId: request.Hint.StackkitInstanceID, ExpectedPlanHash: request.Hint.ExpectedPlanHash, ServiceKey: "smart-home", ApplicationOperationId: request.Hint.ConnectorOperationID, ApplicationConnectorRequestJson: request.Hint.ConnectorRequest, LocalSiteRef: request.Hint.LocalSiteRef, LocalNodeRef: request.Hint.LocalNodeRef, LocalExecutionChannelRef: request.Hint.LocalExecutionChannelRef}
-		if err := stackkitcommand.ValidateCommand(verify); err != nil {
-			return httpguard.ReconcileOutcome{Resolution: guardbinding.ResolutionEscalated, Reason: "connector_reconciliation_binding_unavailable"}
-		}
-		result := r.executor.Execute(ctx, verify)
-		if stackkitcommand.ValidateResult(result, verify) == nil {
-			if _, _, err := stackkitcommand.ParseApplicationConnectorEvidence(verify, result); err == nil {
-				return httpguard.ReconcileOutcome{Resolution: guardbinding.ResolutionObservedConverged, Reason: "connector_current_read_verified_original_operation"}
-			}
-		}
-		return httpguard.ReconcileOutcome{Resolution: guardbinding.ResolutionEscalated, Reason: "connector_current_read_did_not_verify_original_operation"}
+	// Only a fresh signed observation can settle a connector operation.
+	// The daemon cannot issue that authority to its own executor.
+	if request.Operation == agentpb.StackKitOperation_STACKKIT_OPERATION_APPLICATION_CONNECTOR.String() ||
+		request.Operation == agentpb.StackKitOperation_STACKKIT_OPERATION_APPLICATION_CONNECTOR_VERIFY.String() {
+		return httpguard.ReconcileOutcome{Resolution: guardbinding.ResolutionEscalated, Reason: "awaiting_signed_connector_observation"}
 	}
 	if request.Operation != agentpb.StackKitOperation_STACKKIT_OPERATION_APPLY.String() ||
 		request.Hint.Release == nil || strings.TrimSpace(request.Hint.WorkingDirectory) == "" {

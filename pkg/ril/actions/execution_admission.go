@@ -55,6 +55,9 @@ func admitExecutionTx(ctx context.Context, tx *sql.Tx, card *GovernedCard, reque
 	if !admittedTarget(request, card.ServerID, authority.WorkerID) {
 		return ExecutionAdmission{}, rilaction.Request{}, fmt.Errorf("%w: execution target is not the current runtime worker", ErrExecutionAdmission)
 	}
+	if err := CheckManagedRestartTx(ctx, tx, card.OwnerSubjectID, card.ServerID, request); err != nil {
+		return ExecutionAdmission{}, rilaction.Request{}, err
+	}
 	requestValidUntil, err := time.Parse(time.RFC3339Nano, request.ValidUntil)
 	if err != nil {
 		return ExecutionAdmission{}, rilaction.Request{}, fmt.Errorf("%w: action request validity is invalid", ErrExecutionAdmission)

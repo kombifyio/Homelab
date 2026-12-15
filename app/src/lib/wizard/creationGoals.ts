@@ -7,7 +7,11 @@ import type {
   BundleQuestionDefinition,
   GoalConfigKey,
 } from "./standardBundle.js";
-import type { StackConfig } from "./types.js";
+import type {
+  DashboardSurface,
+  StackConfig,
+  WorkloadBootstrapLevel,
+} from "./types.js";
 import type {
   ViewContextDetails,
   ViewContextFactKey,
@@ -17,6 +21,18 @@ import type {
 export type CreationStage = "pick" | "configure";
 /** The small size of the choice: the round orb or the compact row. */
 export type CreationPresentation = "orb" | "compact";
+
+/** The homelab-wide answers each use-case card of the configuration reads. */
+export interface CreationStackChoices {
+  /** The setup depth every use case starts with (the stack default). */
+  bootstrapLevel: WorkloadBootstrapLevel;
+  /** A bare kit sets nothing up: every use case stays clean. */
+  bare: boolean;
+  /** Where the homelab is managed, when the process asks it. */
+  dashboardSurface?: DashboardSurface;
+  /** Home Assistant's own address, once the homelab's domain is known. */
+  smartHomeAddress?: string;
+}
 
 /** Intent presentation only. Never use this to decide deployment eligibility.
  * Runtime facts come from the released catalog; the preview has its own snapshot.

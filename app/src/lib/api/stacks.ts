@@ -1580,6 +1580,41 @@ export async function recreateMonthlyRuntime(
   );
 }
 
+/**
+ * Whether the account's plan includes a managed server. `none` is the verified
+ * answer that its signed budget holds zero (a plan can carry the managed
+ * runtime features and still include no server); `unknown` is every answer
+ * that proves neither.
+ */
+export type ManagedServerAllowance = "included" | "none" | "unknown";
+
+/**
+ * Asks the read-only authority preflight of a managed server create
+ * (`GET /api/v1/managed-runtimes/authority`), which checks the signed
+ * `cloud.runtime.credits` budget and reserves nothing.
+ */
+export async function readManagedServerAllowance(
+  providerId: string,
+): Promise<ManagedServerAllowance> {
+  const query = new URLSearchParams({ provider_id: providerId });
+  try {
+    await apiRequest<unknown>(
+      "GET",
+      `/api/v1/managed-runtimes/authority?${query}`,
+    );
+    return "included";
+  } catch (err) {
+    const details =
+      err instanceof ApiRequestError && err.status === 403
+        ? (err.details as { reason_code?: unknown; limit?: unknown } | null)
+        : null;
+    // A full budget answers with the same reason and its limit above zero.
+    return details?.reason_code === "max_servers_reached" && details.limit === 0
+      ? "none"
+      : "unknown";
+  }
+}
+
 export async function getMonthlyRuntimeOfferings(): Promise<
   MonthlyRuntimeOffering[]
 > {

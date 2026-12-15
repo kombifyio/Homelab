@@ -268,6 +268,10 @@
     {
       "version": "229_tenant_move_registry_history.sql",
       "sha256": "fed0b5566e34c7179e02e38306c77001fce0cae421229e5022371ef160d50178"
+    },
+    {
+      "version": "230_application_update_notice.sql",
+      "sha256": "c52efdf017f6c3266ab922f9915c95051f807f8cafa402b21bb1d125529f9903"
     }
   ],
   "database_target": "core",

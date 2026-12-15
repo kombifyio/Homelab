@@ -9,10 +9,9 @@ import GoalsStep from "#lib/components/wizard/steps/GoalsStep.svelte";
 import LoginStep from "#lib/components/wizard/steps/LoginStep.svelte";
 import ServerStep from "#lib/components/wizard/steps/ServerStep.svelte";
 import UsersStep from "#lib/components/wizard/steps/UsersStep.svelte";
-import { bootstrapLevelFromSetupAutonomy } from "#lib/api/operatorProfile.js";
 import { tr, trn, type MessageKey } from "#lib/i18n.svelte.js";
 import { selectedCanonicalUseCasesFromGoals } from "#lib/wizard/index.js";
-import type { StackConfig } from "#lib/wizard/types.js";
+import { smartHomeAddress, type StackConfig } from "#lib/wizard/types.js";
 import type { CreationStage } from "#lib/wizard/creationGoals.js";
 import type { CreationStepKey } from "./core/index";
 import type { CreationFrame } from "./frame.svelte";
@@ -91,6 +90,20 @@ export const CREATION_MODULES: Record<CreationStepKey, CreationStepModule> = {
         bareMode:
           String(frame.config.kit) === "bare" ||
           String(frame.config.serverProvisioning?.stackkitFoundation) === "bare",
+        // Homelab-wide answers the use-case cards start from: the setup
+        // depth (a new stack only) and where the homelab is managed.
+        asksSetupDepth: frame.process.asksSetupDepth,
+        asksDashboardSurface: frame.process.asksDashboardSurface,
+        dashboardSurface: frame.config.dashboardSurface,
+        onDashboardSurfaceSelect: frame.setDashboardSurface,
+        lane: frame.context.auth.lane,
+        cloudConnected:
+          frame.context.auth.lane === "saas" ||
+          frame.config.owner.source === "cloud-linked",
+        smartHomeAddress: smartHomeAddress(
+          frame.config.network.domainBase,
+          frame.config.serverProvisioning?.mode === "kombify-cloud",
+        ),
         goalsStage: frame.goalsStage,
         onGoalsStage: (stage: CreationStage) => {
           frame.goalsStage = stage;
@@ -162,18 +175,6 @@ export const CREATION_MODULES: Record<CreationStepKey, CreationStepModule> = {
       onDomainBaseChange: (domain: string) => {
         frame.config.network.domainBase = domain;
       },
-      onDashboardSurfaceSelect: frame.setDashboardSurface,
-      // A new homelab starts at the creator's setup depth; Homelab writes
-      // the same mapping into its install.bootstrapLevel at creation.
-      bootstrapLevel: frame.process.inheritsAccess
-        ? undefined
-        : bootstrapLevelFromSetupAutonomy(
-            frame.context.experience.setupAutonomy,
-          ),
-      lane: frame.context.auth.lane,
-      cloudConnected:
-        frame.context.auth.lane === "saas" ||
-        frame.config.owner.source === "cloud-linked",
     }),
   },
   users: {

@@ -68,7 +68,9 @@ func (n *rilSignalAlertNotifier) Notify(ctx context.Context, alert monitoring.Al
 	}
 	firedAt := alert.FiredAt.UTC()
 	identity := stableAlertIdentity(tenantID, serverID, alert.RuleName, firedAt.Format(time.RFC3339Nano))
-	if eventID := firstNotificationLabel(alert.Labels, "event_id"); eventID != "" {
+	if name := monitoring.ContainerAlertName(alert.RuleName, alert.Labels); name != "" {
+		identity = stableAlertIdentity(identity, name)
+	} else if eventID := firstNotificationLabel(alert.Labels, "event_id"); eventID != "" {
 		identity = stableAlertIdentity(tenantID, serverID, firstNotificationLabel(alert.Labels, "drive_id"), eventID)
 	}
 	_, _, err := n.outbox.Emit(ctx, signals.Observation{
@@ -108,12 +110,20 @@ func (n *productAlertNotifier) Notify(ctx context.Context, alert monitoring.Aler
 		occurredAt = *alert.ResolvedAt
 	}
 	key := fmt.Sprintf("homelab-monitor:%s:%s:%s:%s:%s:%d", organizationID, recipient, serverID, alert.RuleName, transition, occurredAt.UTC().UnixNano())
-	if eventID := firstNotificationLabel(alert.Labels, "event_id"); eventID != "" {
+	subject := alert.RuleName
+	if name := monitoring.ContainerAlertName(alert.RuleName, alert.Labels); name != "" {
+		key = "homelab-monitor:" + stableAlertIdentity(organizationID, recipient, serverID, alert.RuleName,
+			name, alert.FiredAt.UTC().Format(time.RFC3339Nano), transition)
+		subject = fmt.Sprintf("Container %s stopped", name)
+		if alert.ResolvedAt != nil {
+			subject = fmt.Sprintf("Container %s is running again", name)
+		}
+	} else if eventID := firstNotificationLabel(alert.Labels, "event_id"); eventID != "" {
 		key = "homelab-monitor:" + stableAlertIdentity(organizationID, recipient,
 			serverID, firstNotificationLabel(alert.Labels, "drive_id"), eventID, transition)
 	}
 	payload := map[string]any{
-		"subject":     alert.RuleName,
+		"subject":     subject,
 		"body":        alert.Message,
 		"severity":    alert.Severity,
 		"transition":  transition,

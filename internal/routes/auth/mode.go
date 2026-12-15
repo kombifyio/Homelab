@@ -152,6 +152,8 @@ func applyPlatformAuthPolicy(response *AuthModeResponse, deployMode config.Deplo
 
 	if deployMode.IsSaaS() {
 		response.Mode = "cloud"
+		portal := config.DefaultCloudPortalOrigin
+		response.PortalURL = &portal
 		response.AllowLocalLogin = false
 		response.IsFirstRun = false
 	}

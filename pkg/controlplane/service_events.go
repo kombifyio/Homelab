@@ -477,6 +477,7 @@ func retainApplicationAdoption(next *serviceAggregateHead, current *serviceAggre
 	// markers, even when it happens to contain similarly named fields.
 	// A Guard reports runtime facts, never connector projection or replay
 	// authority. Retain only the control-plane projection for the same source.
+	delete(next.Runtime.Metadata, "application_connector_retirement")
 	for _, key := range []string{"application_connector", "application_connector_job_id", "application_connector_projection_revision"} {
 		delete(next.Runtime.Metadata, key)
 	}
@@ -485,6 +486,19 @@ func retainApplicationAdoption(next *serviceAggregateHead, current *serviceAggre
 			if value := current.Runtime.Metadata[key]; value != nil {
 				next.Runtime.Metadata[key] = value
 			}
+		}
+	}
+	// A replacement has no connector authority, even if the same image
+	// comes back. Keep only the prior operation identifier for withdrawal
+	// on this exact declared service. Never refresh or use that old grant.
+	if current != nil && sameDeclaredServiceIntent(current.Runtime, event.Runtime) && next.Runtime.Metadata["application_connector"] == nil {
+		prior := current.Runtime.Metadata
+		retire, _ := prior["application_connector_retirement"].(string)
+		if projection, ok := prior["application_connector"].(map[string]any); ok && projection["status"] == "active" {
+			retire, _ = prior["application_connector_job_id"].(string)
+		}
+		if retire != "" {
+			next.Runtime.Metadata["application_connector_retirement"] = retire
 		}
 	}
 	delete(next.Runtime.Metadata, "application_adoption")

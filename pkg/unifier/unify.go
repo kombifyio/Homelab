@@ -188,6 +188,7 @@ func (e *Engine) applyServiceDefaults(svc core.ResolvedService, nodes []core.Nod
 //
 // Subnet ranges by VPN type (designed to avoid conflicts):
 //   - headscale/tailscale: 100.64.0.0/10 (CGNAT range, ~4M addresses)
+//   - pangolin: 100.89.128.0/20 (Pangolin Newt/Gerbil WireGuard overlay range)
 //   - wireguard: 10.200.0.0/16 (private range, ~65K addresses)
 //   - zerotier: 10.147.0.0/16 (private range, ~65K addresses)
 //   - none/default: 10.0.0.0/24 (local only, 254 addresses)
@@ -216,6 +217,11 @@ func (e *Engine) applyNetworkDefaults(network core.NetworkSpec) core.ResolvedNet
 		// Both derive from the Tailscale protocol
 		resolved.Subnet = "100.64.0.0/10"
 		resolved.Gateway = "100.64.0.1"
+	case "pangolin":
+		// Pangolin (Newt/Olm) uses a dedicated WireGuard overlay range separate
+		// from Tailscale/Headscale and local-only networks.
+		resolved.Subnet = "100.89.128.0/20"
+		resolved.Gateway = "100.89.128.1"
 	case "wireguard":
 		// WireGuard typical private range - larger than /24 for homelab scalability
 		resolved.Subnet = "10.200.0.0/16"

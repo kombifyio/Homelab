@@ -58,6 +58,7 @@ import (
 	"github.com/kombifyio/homelab/pkg/ril/journal"
 	"github.com/kombifyio/homelab/pkg/ril/primitives"
 	"github.com/kombifyio/homelab/pkg/ril/workflow"
+	"github.com/kombifyio/homelab/pkg/runtimeidentity"
 	"github.com/kombifyio/homelab/pkg/servermaintenance"
 	"github.com/kombifyio/homelab/pkg/specv2"
 	"github.com/kombifyio/homelab/pkg/stackrouting"
@@ -444,6 +445,7 @@ func controlPlanePostgresStore(boot *v2Boot) *controlplane.PostgresStore {
 		return nil
 	}
 	return controlplane.NewPostgresStore(boot.db.DB, controlplane.WithServerEventProjector(boot.serverEventProjector),
+		controlplane.WithGuardFailureProjector(boot.guardFailureProjector),
 		controlplane.WithFailureTelemetry(boot.failureTelemetry))
 }
 
@@ -1032,8 +1034,9 @@ func registerRILRoutes(router *httpx.Router, deps routeDeps, inventoryPolicy rou
 	if !ok {
 		panic("registerRILRoutes: canonical worker store cannot record StackKits targets")
 	}
+	authorizeRecovery := managedRecoveryAuthorization(deps, inventoryPolicy)
 	dispatcher, err := rilactionexecution.NewStackKitDispatcher(rilactionexecution.StackKitDispatcherConfig{
-		Sender: deps.orch.StackKitCommander(), Authority: rilactionexecution.PostgresDispatchAuthority{DB: deps.v2.db.DB},
+		Sender: deps.orch.StackKitCommander(), Authority: rilactionexecution.PostgresDispatchAuthority{DB: deps.v2.db.DB, AuthorizeRecovery: authorizeRecovery},
 		ProofGateway: bootMaintenanceOriginGateway(deps.log), Lifecycle: deps.orch, StackKitsTargets: targets,
 	})
 	if err != nil {
@@ -1077,8 +1080,18 @@ func registerRILRoutes(router *httpx.Router, deps routeDeps, inventoryPolicy rou
 			return release.RILPrimitiveHash(primitiveID), nil
 		},
 		Derive: deriveTarget,
-		Target: admitTarget,
+		Target: func(ctx context.Context, target actions.ExecutorBoundTarget) error {
+			if actions.IsManagedRestart(target.CardID) {
+				if err := authorizeRecovery(ctx, target.TenantID, target.OwnerSubjectID, target.ServerID); err != nil {
+					return err
+				}
+			}
+			return admitTarget(ctx, target)
+		},
 	})
+	if w := deps.rilSignalWorker; w != nil {
+		w.Recover = routes.ManagedServiceRecovery{Store: inventory, Cards: cards, Outbox: w.Outbox, Authorize: authorizeRecovery}.Recover
+	}
 	routes.RegisterGovernedActionRoutes(router, routes.GovernedActionRouteConfig{Authority: authority, Workflow: launcher, Policy: inventoryPolicy, Servers: ledger, DecisionAuthority: bootMaintenanceOriginGateway(deps.log), Background: deps.v2.systemContext})
 	routes.RegisterRILGatewayCardRoute(router, authority)
 	routes.RegisterRILHostIdentityRoute(router, deps.v2.db.DB)
@@ -1315,6 +1328,12 @@ func registerFeatureRoutes(router *httpx.Router, deps routeDeps, state runtimeRo
 	}
 	if deps.providerAdmission != nil {
 		monthlyRuntimeSvc.SupportReplacementFence = deps.providerAdmission
+	}
+	if deps.v2 != nil && deps.v2.db != nil && deps.v2.db.DB != nil {
+		runJournal := journal.New(deps.v2.db.DB, nil, journal.Options{Revision: deps.revision})
+		monthlyRuntimeSvc.ObserveRunCleanup = func(ctx context.Context, cleanup monthlyruntime.ManagedRunCleanup) error {
+			return runJournal.ObserveGuardCleanup(ctx, cleanup.TenantID, cleanup.OwnerID, runtimeidentity.LeaseServerID(cleanup.LeaseID), cleanup.AbsenceEvidenceRef)
+		}
 	}
 	routes.RegisterMonthlyRuntimeRoutes(router, monthlyRuntimeSvc, state.managedRuntimeExpansion)
 	deps.governedDecommission.bind(monthlyRuntimeSvc)

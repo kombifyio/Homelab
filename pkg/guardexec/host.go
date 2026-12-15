@@ -77,6 +77,9 @@ func (h *Host) Execute(ctx context.Context, command *agentpb.StackKitCommand, ob
 			observe(ProcessRef{PID: ref.PID, PGID: ref.PGID, StartTicks: ref.StartTicks})
 		}
 	})
+	if stackkitcommand.IsApplicationConnectorOperation(command.Operation) {
+		ctx = agentpkg.WithConnectorExecutor(ctx)
+	}
 	return h.cfg.StackKit.ExecuteStreaming(ctx, command, sink)
 }
 

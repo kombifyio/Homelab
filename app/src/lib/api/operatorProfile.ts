@@ -126,6 +126,15 @@ export function bootstrapLevelFromSetupAutonomy(
   return "tailored";
 }
 
+/** The setup autonomy whose new stacks start at this setup depth. */
+export function setupAutonomyFromBootstrapLevel(
+  level: BootstrapLevel,
+): SelfDisclosureSetupAutonomy {
+  if (level === "clean") return "manual";
+  if (level === "identity") return "assisted";
+  return "tailored";
+}
+
 /**
  * A stored disclosure as a two-axis write body: the legacy projection and
  * transport marker are dropped, because a server still honouring an echoed

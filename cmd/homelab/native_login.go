@@ -28,14 +28,17 @@ type nativeLogin struct {
 	browser     *sessionpolicy.Browser
 	memberships controlplane.AuthStore
 	origin      string
+	gateway     *interactiveGatewayTokens
+	cookieName  string
 }
 
-func newNativeLoginHandlers(boot *v2Boot, origin string) (v2.AuthHandlers, *nativeLogin) {
+func newNativeLoginHandlers(boot *v2Boot, origin string, gateway *interactiveGatewayTokens) (v2.AuthHandlers, *nativeLogin) {
 	if boot == nil || !boot.saasMode || boot.db == nil || boot.db.DB == nil ||
 		boot.browserSessions == nil || boot.authStore == nil || origin != "https://homelab.kombify.io" {
 		return v2.AuthHandlers{}, nil
 	}
-	h := &nativeLogin{db: boot.db.DB, browser: boot.browserSessions, memberships: boot.authStore, origin: origin}
+	h := &nativeLogin{db: boot.db.DB, browser: boot.browserSessions, memberships: boot.authStore, origin: origin,
+		gateway: gateway, cookieName: boot.cookieName}
 	return v2.AuthHandlers{
 		NativeStart:   http.HandlerFunc(h.start),
 		NativeHandoff: http.HandlerFunc(h.handoff),
@@ -176,7 +179,8 @@ func (h *nativeLogin) start(w http.ResponseWriter, r *http.Request) {
 // existing JSON payload; otherwise redeeming it would strip revocation binding.
 type nativeSessionClaims struct {
 	authsession.Claims
-	DeviceID string `json:"device_id,omitempty"`
+	DeviceID          string `json:"device_id,omitempty"`
+	EnrollmentSession string `json:"enrollment_session,omitempty"`
 }
 
 func (h *nativeLogin) handoff(w http.ResponseWriter, r *http.Request) {
@@ -202,7 +206,8 @@ func (h *nativeLogin) handoff(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "unavailable", http.StatusServiceUnavailable)
 		return
 	}
-	claimsJSON, err := json.Marshal(nativeSessionClaims{Claims: transfer.Claims, DeviceID: transfer.DeviceID})
+	claimsJSON, err := json.Marshal(nativeSessionClaims{Claims: transfer.Claims, DeviceID: transfer.DeviceID,
+		EnrollmentSession: enrollmentSession(r, h.cookieName)})
 	if err != nil {
 		http.Error(w, "unavailable", http.StatusServiceUnavailable)
 		return
@@ -295,6 +300,7 @@ func (h *nativeLogin) redeem(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "browser session expired", http.StatusUnauthorized)
 		return
 	}
+	h.gateway.transferSession(claims.Subject, stored.EnrollmentSession, w.Header(), h.cookieName)
 	w.Header().Set("Content-Type", "application/json")
 	_ = json.NewEncoder(w).Encode(map[string]string{"subject": claims.Subject, "tenantId": claims.TenantID})
 }

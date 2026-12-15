@@ -26,6 +26,12 @@ func (o *Orchestrator) enqueueWithSync(job *jobs.Job, tenantID string) error {
 	if err := o.ensureDurablePendingJob(job, tenantID); err != nil {
 		return err
 	}
+	return o.enqueueReservedJob(job, tenantID)
+}
+
+// enqueueReservedJob wakes an already durable job. It never writes a
+// second reservation or overwrites the payload of a racing worker.
+func (o *Orchestrator) enqueueReservedJob(job *jobs.Job, tenantID string) error {
 	// Enqueue first to ensure job exists before sync starts
 	if err := o.queue.Enqueue(job); err != nil {
 		return err

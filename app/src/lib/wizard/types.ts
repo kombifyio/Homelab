@@ -45,6 +45,27 @@ export function defaultDashboardSurface(
   return lane === "saas" ? "kombify-native" : "self-hosted-homepage";
 }
 
+/**
+ * Home Assistant keeps its own dashboards whichever surface is chosen. Its
+ * route is `smart-home.<domain>` (modules/home-assistant), for an own domain
+ * and the local `lab.home` alike. kombify.me names stay one DNS level deep:
+ * `<prefix>-smart-home.kombify.me` (ADR-0006 flat layout); a managed address,
+ * the bare shared parent or a domain not chosen yet has no name until
+ * kombify.me assigns one, so the address is unset.
+ */
+export function smartHomeAddress(
+  domainBase: string | undefined,
+  managed: boolean,
+): string | undefined {
+  const base = (domainBase ?? "").trim().toLowerCase().replace(/\.$/, "");
+  if (!base || managed || base === "kombify.me") return undefined;
+  if (base.endsWith(".kombify.me")) {
+    const prefix = base.slice(0, -".kombify.me".length);
+    return prefix.includes(".") ? undefined : `${prefix}-smart-home.kombify.me`;
+  }
+  return `smart-home.${base}`;
+}
+
 /** Setup depth of one workload (ADR-0055): clean, identity or tailored. */
 export type WorkloadBootstrapLevel = NonNullable<
   WizardIntent["workload_bootstrap_levels"]

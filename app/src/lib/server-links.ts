@@ -43,6 +43,15 @@ export function serverHistoryHref(serverId: string): string {
 /** The creation wizard with a new server chosen on its Server step. */
 export const NEW_SERVER_CREATION_HREF = "/stacks/new?target=new";
 
+/**
+ * The one continuation kombify Cloud's plan checkout returns with (Cloud
+ * `billing-checkout-intent.ts`): the person wanted a managed server.
+ */
+export const MANAGED_SETUP_CONTINUATION = "homelab-managed-setup";
+
+/** The creation after that checkout: its Server step chooses the managed server. */
+export const MANAGED_SETUP_CREATION_HREF = `${NEW_SERVER_CREATION_HREF}&continue_intent=${MANAGED_SETUP_CONTINUATION}`;
+
 /** Adding a server to the homelab: its deployment, or the creation flow. */
 export function addServerHref(deploymentId?: string | null): string {
   const id = deploymentId?.trim();

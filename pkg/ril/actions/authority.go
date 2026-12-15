@@ -59,12 +59,20 @@ type GovernedCard struct {
 	Evidence           *rilaction.Evidence `json:"evidence,omitempty"`
 	ExecutionAdmission *ExecutionAdmission `json:"-"`
 	ErrorCode          string              `json:"error_code,omitempty"`
-	CreatedAt          time.Time           `json:"created_at"`
-	UpdatedAt          time.Time           `json:"updated_at"`
-	ApprovedAt         *time.Time          `json:"approved_at,omitempty"`
-	DeniedAt           *time.Time          `json:"denied_at,omitempty"`
-	ExecutionStartedAt *time.Time          `json:"execution_started_at,omitempty"`
-	CompletedAt        *time.Time          `json:"completed_at,omitempty"`
+	// OpenDefaultAllowed and RequiresHumanApproval are the authoritative
+	// self-heal verdict of this card. They are stamped on every read and every
+	// creation from the governed template itself
+	// (EvaluateOpenDefaultSelfHealPolicy) and are never accepted from a
+	// request payload, so a caller cannot claim an open default.
+	OpenDefaultAllowed    bool       `json:"open_default_allowed"`
+	RequiresHumanApproval bool       `json:"requires_human_approval"`
+	CardRevision          int64      `json:"card_revision"`
+	CreatedAt             time.Time  `json:"created_at"`
+	UpdatedAt             time.Time  `json:"updated_at"`
+	ApprovedAt            *time.Time `json:"approved_at,omitempty"`
+	DeniedAt              *time.Time `json:"denied_at,omitempty"`
+	ExecutionStartedAt    *time.Time `json:"execution_started_at,omitempty"`
+	CompletedAt           *time.Time `json:"completed_at,omitempty"`
 }
 
 type ApprovalRecord struct {
@@ -75,6 +83,13 @@ type ApprovalRecord struct {
 	AuditCorrelation string                  `json:"audit_correlation_id"`
 	ApprovedAt       time.Time               `json:"approved_at"`
 	ValidUntil       time.Time               `json:"valid_until"`
+}
+
+func (a *ApprovalRecord) binding() rilaction.ApprovalBinding {
+	return rilaction.ApprovalBinding{
+		ReceiptRef: a.ReceiptRef, ReceiptHash: a.ReceiptHash, Decision: string(StatusApproved), Class: a.Class,
+		ApprovedAt: a.ApprovedAt.Format(time.RFC3339Nano), ValidUntil: a.ValidUntil.Format(time.RFC3339Nano),
+	}
 }
 
 type CreateGovernedCard struct {
@@ -193,6 +208,22 @@ func (s *PostgresAuthority) ConfigureRILDecisionGateway(gateway RILDecisionGatew
 func NewPostgresAuthority(db *sql.DB) *PostgresAuthority { return &PostgresAuthority{db: db} }
 
 func (s *PostgresAuthority) Create(ctx context.Context, input CreateGovernedCard) (*GovernedCard, error) {
+	prepared, err := s.PrepareCreate(ctx, input)
+	if err != nil {
+		return nil, err
+	}
+	var out *GovernedCard
+	err = s.withTenant(ctx, prepared.TenantID, func(tx *sql.Tx) error {
+		card, err := CreateInTx(ctx, tx, *prepared)
+		out = card
+		return err
+	})
+	return out, err
+}
+
+// PrepareCreate derives the same release and target as Create before a
+// caller-owned transaction. No lifecycle or external calls run under its locks.
+func (s *PostgresAuthority) PrepareCreate(ctx context.Context, input CreateGovernedCard) (*CreateGovernedCard, error) {
 	if s == nil || s.db == nil {
 		return nil, fmt.Errorf("ril actions: database not configured")
 	}
@@ -227,13 +258,7 @@ func (s *PostgresAuthority) Create(ctx context.Context, input CreateGovernedCard
 		}
 		input.Template.Primitive.ContractHash = hash
 	}
-	var out *GovernedCard
-	err := s.withTenant(ctx, input.TenantID, func(tx *sql.Tx) error {
-		card, err := CreateInTx(ctx, tx, input)
-		out = card
-		return err
-	})
-	return out, err
+	return &input, nil
 }
 
 // callerRefsMatchDerived reports whether every target field and input the
@@ -316,6 +341,10 @@ func (s *PostgresAuthority) ActiveServiceMutationCard(ctx context.Context, tenan
 // lets another tenant-scoped authority (the RIL signal outbox) commit the card
 // atomically with its own write.
 func CreateInTx(ctx context.Context, tx *sql.Tx, input CreateGovernedCard) (*GovernedCard, error) {
+	return createInTx(ctx, tx, input, strings.TrimSpace(input.OwnerSubjectID))
+}
+
+func createInTx(ctx context.Context, tx *sql.Tx, input CreateGovernedCard, actor string) (*GovernedCard, error) {
 	if tx == nil {
 		return nil, fmt.Errorf("ril actions: transaction required")
 	}
@@ -362,7 +391,7 @@ func CreateInTx(ctx context.Context, tx *sql.Tx, input CreateGovernedCard) (*Gov
 	}
 	if err := appendActionTransitionAudit(ctx, tx, actionTransitionAudit{
 		TenantID: input.TenantID, CardID: input.ID, ToStatus: status,
-		CorrelationID: newAuditCorrelation(""), ActorSubjectID: input.OwnerSubjectID,
+		CorrelationID: newAuditCorrelation(""), ActorSubjectID: actor,
 		OccurredAt: card.CreatedAt,
 	}); err != nil {
 		return nil, err
@@ -404,6 +433,30 @@ func (s *PostgresAuthority) List(ctx context.Context, tenantID, ownerID string) 
 }
 
 func (s *PostgresAuthority) Approve(ctx context.Context, tenantID, ownerID, cardID, correlationID string, now time.Time) (*GovernedCard, error) {
+	return s.approveAtRevision(ctx, tenantID, ownerID, cardID, correlationID, 0, now)
+}
+
+// RevisionGuardedApprover approves a card only while it is still the revision
+// the caller read. A card whose governed template changed in between is a
+// conflict: the approval the caller intended was for the earlier effect.
+type RevisionGuardedApprover interface {
+	ApproveAtRevision(ctx context.Context, tenantID, ownerID, cardID, correlationID string, expectedRevision int64, now time.Time) (*GovernedCard, error)
+}
+
+// ApproveAtRevision approves the card only at expectedRevision and fails
+// closed with ErrCardConflict when the card has moved on. The revision is
+// checked in the same statement that writes the approval, so no template can
+// change between the check and the decision.
+func (s *PostgresAuthority) ApproveAtRevision(ctx context.Context, tenantID, ownerID, cardID, correlationID string, expectedRevision int64, now time.Time) (*GovernedCard, error) {
+	if expectedRevision < 1 {
+		return nil, ErrCardConflict
+	}
+	return s.approveAtRevision(ctx, tenantID, ownerID, cardID, correlationID, expectedRevision, now)
+}
+
+// approveAtRevision stamps the owner step-up approval; expectedRevision 0
+// accepts the card at whatever revision it currently holds.
+func (s *PostgresAuthority) approveAtRevision(ctx context.Context, tenantID, ownerID, cardID, correlationID string, expectedRevision int64, now time.Time) (*GovernedCard, error) {
 	correlationID = strings.TrimSpace(correlationID)
 	if correlationID == "" {
 		correlationID = "audit-" + uuid.NewString()
@@ -412,7 +465,7 @@ func (s *PostgresAuthority) Approve(ctx context.Context, tenantID, ownerID, card
 	receiptHash := digestText(receiptRef + "\x00" + ownerID + "\x00" + correlationID + "\x00" + now.Format(time.RFC3339Nano))
 	record := ApprovalRecord{ReceiptRef: receiptRef, ReceiptHash: receiptHash, ActorSubjectID: ownerID, Class: rilaction.ApprovalClassOwnerStepUp, AuditCorrelation: correlationID, ApprovedAt: now, ValidUntil: now.Add(rilaction.MaxAuthorityValidity)}
 	data, _ := json.Marshal(record)
-	return s.transition(ctx, tenantID, ownerID, cardID, `status='awaiting_approval' AND COALESCE(action_template_json->'primitive'->>'id','') NOT IN (`+executorBoundPrimitiveList()+`)`, "approved", `approval_json=$5::jsonb, approved_at=$6`, data, now)
+	return s.transition(ctx, tenantID, ownerID, cardID, `status='awaiting_approval' AND COALESCE(action_template_json->'primitive'->>'id','') NOT IN (`+executorBoundPrimitiveList()+`)`, "approved", `approval_json=$5::jsonb, approved_at=$6`, data, now, expectedRevision)
 }
 
 // hostPrimitiveList is the SQL literal list of the host primitive ids, which
@@ -440,10 +493,13 @@ func executorBoundPrimitiveList() string {
 func (s *PostgresAuthority) Deny(ctx context.Context, tenantID, ownerID, cardID, correlationID string, now time.Time) (*GovernedCard, error) {
 	correlationID = newAuditCorrelation(correlationID)
 	data, _ := json.Marshal(map[string]any{"decision": "denied", "actor_subject_id": ownerID, "audit_correlation_id": correlationID, "denied_at": now})
-	return s.transition(ctx, tenantID, ownerID, cardID, `status IN ('awaiting_grant','awaiting_approval')`, "denied", `approval_json=$5::jsonb, denied_at=$6`, data, now)
+	return s.transition(ctx, tenantID, ownerID, cardID, `status IN ('awaiting_grant','awaiting_approval')`, "denied", `approval_json=$5::jsonb, denied_at=$6`, data, now, 0)
 }
 
-func (s *PostgresAuthority) transition(ctx context.Context, tenantID, ownerID, cardID, statusPredicate, to, set string, data []byte, now time.Time) (*GovernedCard, error) {
+// transition moves one card to a new status under statusPredicate. A
+// non-zero expectedRevision additionally binds the move to the card revision
+// the caller read.
+func (s *PostgresAuthority) transition(ctx context.Context, tenantID, ownerID, cardID, statusPredicate, to, set string, data []byte, now time.Time, expectedRevision int64) (*GovernedCard, error) {
 	var out *GovernedCard
 	err := s.withTenant(ctx, tenantID, func(tx *sql.Tx) error {
 		var from string
@@ -452,7 +508,13 @@ func (s *PostgresAuthority) transition(ctx context.Context, tenantID, ownerID, c
 		} else if err != nil {
 			return err
 		}
-		card, err := scanGovernedCard(tx.QueryRowContext(ctx, `UPDATE ril_action_cards SET status=$4, `+set+`, updated_at=now() WHERE tenant_id=$1 AND owner_subject_id=$2 AND id=$3 AND `+statusPredicate+` RETURNING `+governedCardColumns, tenantID, ownerID, cardID, to, data, now))
+		args := []any{tenantID, ownerID, cardID, to, data, now}
+		predicate := statusPredicate
+		if expectedRevision > 0 {
+			args = append(args, expectedRevision)
+			predicate += fmt.Sprintf(" AND decision_card_revision=$%d", len(args))
+		}
+		card, err := scanGovernedCard(tx.QueryRowContext(ctx, `UPDATE ril_action_cards SET status=$4, `+set+`, updated_at=now() WHERE tenant_id=$1 AND owner_subject_id=$2 AND id=$3 AND `+predicate+` RETURNING `+governedCardColumns, args...))
 		if errors.Is(err, sql.ErrNoRows) {
 			return ErrCardConflict
 		}
@@ -493,6 +555,9 @@ func (s *PostgresAuthority) Begin(ctx context.Context, input BeginExecution) (Be
 		if err := validateConnectorBinding(current, input); err != nil {
 			return BeginResult{}, err
 		}
+		if err := validateNativeRestart(current, current, nil); err != nil {
+			return BeginResult{}, err
+		}
 		// Fresh inventory and the exact release capability are admitted again
 		// before the card's one Decision is filed.
 		hash, admitErr := s.admitExecutorBound(ctx, ExecutorBoundTarget{CardID: input.CardID, TenantID: input.TenantID, OwnerSubjectID: input.OwnerSubjectID, ServerID: current.ServerID, Template: current.Template, Profile: currentProfile})
@@ -501,6 +566,11 @@ func (s *PostgresAuthority) Begin(ctx context.Context, input BeginExecution) (Be
 		}
 		if hash != current.Template.Primitive.ContractHash {
 			return BeginResult{}, fmt.Errorf("%w: release capability or primitive changed", ErrExecutionAdmission)
+		}
+		if IsManagedRestart(input.CardID) {
+			if err := s.checkManagedDecision(ctx, current, input); err != nil {
+				return BeginResult{}, err
+			}
 		}
 		gatewayIssue, gatewayApproval, err = prepareAndIssueDecision(ctx, s.decisionGateway, input, currentProfile)
 		if err != nil {
@@ -517,7 +587,7 @@ func (s *PostgresAuthority) Begin(ctx context.Context, input BeginExecution) (Be
 	}
 	var out BeginResult
 	err = s.withTenant(ctx, input.TenantID, func(tx *sql.Tx) error {
-		card, err := scanGovernedCard(tx.QueryRowContext(ctx, `SELECT `+governedCardColumns+` FROM ril_action_cards WHERE tenant_id=$1 AND owner_subject_id=$2 AND id=$3 FOR UPDATE`, input.TenantID, input.OwnerSubjectID, input.CardID))
+		card, err := scanGovernedCard(tx.QueryRowContext(ctx, `SELECT `+governedCardColumns+` FROM ril_action_cards WHERE tenant_id=$1 AND owner_subject_id=$2 AND id=$3 AND card_kind='governed-action' FOR UPDATE`, input.TenantID, input.OwnerSubjectID, input.CardID))
 		if errors.Is(err, sql.ErrNoRows) {
 			return ErrCardNotFound
 		}
@@ -534,7 +604,7 @@ func (s *PostgresAuthority) Begin(ctx context.Context, input BeginExecution) (Be
 			return ErrExecutionAdmission
 		}
 		if card.Status == string(StatusCompleted) || card.Status == string(StatusFailed) {
-			if card.IdempotencyKey != input.IdempotencyKey || card.Evidence == nil {
+			if card.IdempotencyKey != input.IdempotencyKey || card.ExecutionID != input.ExecutionID || card.TraceID != input.TraceID || card.Evidence == nil {
 				return ErrCardConflict
 			}
 			out = BeginResult{Disposition: BeginReplay, Card: card}
@@ -550,6 +620,9 @@ func (s *PostgresAuthority) Begin(ctx context.Context, input BeginExecution) (Be
 				if requestJSON == "" || json.Unmarshal([]byte(requestJSON), &request) != nil || card.ExecutionAdmission == nil {
 					return ErrCardConflict
 				}
+				if err := validateNativeRestart(card, current, &request); err != nil {
+					return err
+				}
 				if _, admitted := primitives.For(request.Primitive); admitted {
 					// The frozen proposal's revision is advanced and its body
 					// cleared on any template/owner/server change. Together
@@ -559,16 +632,10 @@ func (s *PostgresAuthority) Begin(ctx context.Context, input BeginExecution) (Be
 						return ErrCardConflict
 					}
 					var raw string
-					var revision int64
-					if err := tx.QueryRowContext(ctx, `SELECT COALESCE(decision_proposal_json::text,''),decision_card_revision FROM ril_action_cards WHERE tenant_id=$1 AND owner_subject_id=$2 AND id=$3`, input.TenantID, input.OwnerSubjectID, input.CardID).Scan(&raw, &revision); err != nil {
+					if err := tx.QueryRowContext(ctx, `SELECT COALESCE(decision_proposal_json::text,'') FROM ril_action_cards WHERE tenant_id=$1 AND owner_subject_id=$2 AND id=$3`, input.TenantID, input.OwnerSubjectID, input.CardID).Scan(&raw); err != nil {
 						return err
 					}
-					var proposal struct {
-						Effect struct {
-							CardRevision int64 `json:"cardRevision"`
-						} `json:"effect"`
-					}
-					if raw == "" || json.Unmarshal([]byte(raw), &proposal) != nil || revision < 1 || proposal.Effect.CardRevision != revision {
+					if !proposalMatchesRevision(raw, card.CardRevision) {
 						return ErrCardConflict
 					}
 					if err := validateConnectorBinding(card, input); err != nil {
@@ -586,9 +653,15 @@ func (s *PostgresAuthority) Begin(ctx context.Context, input BeginExecution) (Be
 			if card.Status != "awaiting_approval" {
 				return ErrApprovalRequired
 			}
+			if err := validateNativeRestart(card, current, nil); err != nil {
+				return err
+			}
 			var raw string
 			if err := tx.QueryRowContext(ctx, `SELECT COALESCE(decision_proposal_json::text,'') FROM ril_action_cards WHERE tenant_id=$1 AND owner_subject_id=$2 AND id=$3`, input.TenantID, input.OwnerSubjectID, input.CardID).Scan(&raw); err != nil {
 				return err
+			}
+			if !proposalMatchesRevision(raw, card.CardRevision) {
+				return ErrCardConflict
 			}
 			if json.Unmarshal([]byte(raw), &decisionProposal) != nil {
 				return ErrExecutionAdmission
@@ -621,7 +694,7 @@ func (s *PostgresAuthority) Begin(ctx context.Context, input BeginExecution) (Be
 			return err
 		}
 		validUntil := grantValidUntil(card, input.Now)
-		request := rilaction.Request{APIVersion: rilaction.APIVersionV1Alpha1, ActionCardID: card.ID, ExecutionID: input.ExecutionID, TraceID: input.TraceID, TenantID: input.TenantID, StackID: card.Template.StackID, Primitive: card.Template.Primitive, ResolvedPlanHash: card.Template.ResolvedPlanHash, Approval: rilaction.ApprovalBinding{ReceiptRef: card.Approval.ReceiptRef, ReceiptHash: card.Approval.ReceiptHash, Decision: string(StatusApproved), Class: card.Approval.Class, ApprovedAt: card.Approval.ApprovedAt.Format(time.RFC3339Nano), ValidUntil: card.Approval.ValidUntil.Format(time.RFC3339Nano)}, Grant: *card.Template.Grant, Target: card.Template.Target, Inputs: card.Template.Inputs, EvidenceSinkRef: card.Template.EvidenceSinkRef, IssuedAt: input.Now.Format(time.RFC3339Nano), ValidUntil: validUntil.Format(time.RFC3339Nano), Nonce: "nonce-" + uuid.NewString(), IdempotencyKey: input.IdempotencyKey}
+		request := rilaction.Request{APIVersion: rilaction.APIVersionV1Alpha1, ActionCardID: card.ID, ExecutionID: input.ExecutionID, TraceID: input.TraceID, TenantID: input.TenantID, StackID: card.Template.StackID, Primitive: card.Template.Primitive, ResolvedPlanHash: card.Template.ResolvedPlanHash, Approval: card.Approval.binding(), Grant: *card.Template.Grant, Target: card.Template.Target, Inputs: card.Template.Inputs, EvidenceSinkRef: card.Template.EvidenceSinkRef, IssuedAt: input.Now.Format(time.RFC3339Nano), ValidUntil: validUntil.Format(time.RFC3339Nano), Nonce: "nonce-" + uuid.NewString(), IdempotencyKey: input.IdempotencyKey}
 		admission, admittedRequest, admissionErr := admitExecutionTx(ctx, tx, card, request, input.Now)
 		if admissionErr != nil {
 			return admissionErr
@@ -817,7 +890,7 @@ func auditCorrelationFromDecision(data []byte) string {
 	return newAuditCorrelation("")
 }
 
-const governedCardColumns = `id,tenant_id,owner_subject_id,COALESCE(server_id,''),title,severity,status,action_template_json::text,COALESCE(approval_json::text,''),COALESCE(execution_id,''),COALESCE(idempotency_key,''),COALESCE(trace_id,''),COALESCE(evidence_json::text,''),COALESCE(error_code,''),created_at,updated_at,approved_at,denied_at,execution_started_at,completed_at,admission_inventory_revision,admission_server_revision,admission_server_generation,COALESCE(admission_lease_id,''),admission_lease_revision,COALESCE(admission_resource_generation_id::text,''),COALESCE(execution_admission_digest,'')`
+const governedCardColumns = `id,tenant_id,owner_subject_id,COALESCE(server_id,''),title,severity,status,action_template_json::text,COALESCE(approval_json::text,''),COALESCE(execution_id,''),COALESCE(idempotency_key,''),COALESCE(trace_id,''),COALESCE(evidence_json::text,''),COALESCE(error_code,''),created_at,updated_at,approved_at,denied_at,execution_started_at,completed_at,admission_inventory_revision,admission_server_revision,admission_server_generation,COALESCE(admission_lease_id,''),admission_lease_revision,COALESCE(admission_resource_generation_id::text,''),COALESCE(execution_admission_digest,''),decision_card_revision`
 
 type scanner interface{ Scan(...any) error }
 
@@ -825,7 +898,7 @@ func scanGovernedCard(row scanner) (*GovernedCard, error) {
 	var c GovernedCard
 	var templateJSON, approvalJSON, evidenceJSON, admissionLeaseID, admissionGenerationID, admissionDigest string
 	var admissionInventoryRevision, admissionServerRevision, admissionServerGeneration, admissionLeaseRevision sql.NullInt64
-	err := row.Scan(&c.ID, &c.TenantID, &c.OwnerSubjectID, &c.ServerID, &c.Title, &c.Severity, &c.Status, &templateJSON, &approvalJSON, &c.ExecutionID, &c.IdempotencyKey, &c.TraceID, &evidenceJSON, &c.ErrorCode, &c.CreatedAt, &c.UpdatedAt, &c.ApprovedAt, &c.DeniedAt, &c.ExecutionStartedAt, &c.CompletedAt, &admissionInventoryRevision, &admissionServerRevision, &admissionServerGeneration, &admissionLeaseID, &admissionLeaseRevision, &admissionGenerationID, &admissionDigest)
+	err := row.Scan(&c.ID, &c.TenantID, &c.OwnerSubjectID, &c.ServerID, &c.Title, &c.Severity, &c.Status, &templateJSON, &approvalJSON, &c.ExecutionID, &c.IdempotencyKey, &c.TraceID, &evidenceJSON, &c.ErrorCode, &c.CreatedAt, &c.UpdatedAt, &c.ApprovedAt, &c.DeniedAt, &c.ExecutionStartedAt, &c.CompletedAt, &admissionInventoryRevision, &admissionServerRevision, &admissionServerGeneration, &admissionLeaseID, &admissionLeaseRevision, &admissionGenerationID, &admissionDigest, &c.CardRevision)
 	if err != nil {
 		return nil, err
 	}
@@ -856,6 +929,7 @@ func scanGovernedCard(row scanner) (*GovernedCard, error) {
 			Digest: admissionDigest,
 		}
 	}
+	c.stampSelfHealPolicy()
 	return &c, nil
 }
 func (s *PostgresAuthority) withTenant(ctx context.Context, tenantID string, fn func(*sql.Tx) error) error {

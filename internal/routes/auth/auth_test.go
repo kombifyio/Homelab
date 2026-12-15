@@ -24,6 +24,8 @@ func TestGetAuthModeDoesNotRequireFirstRunStoreInSaaS(t *testing.T) {
 	require.NoError(t, json.NewDecoder(recorder.Body).Decode(&response))
 	require.Equal(t, http.StatusOK, recorder.Code)
 	require.Equal(t, "cloud", response.Data.Mode)
+	require.NotNil(t, response.Data.PortalURL)
+	require.Equal(t, config.DefaultCloudPortalOrigin, *response.Data.PortalURL)
 	require.False(t, response.Data.IsFirstRun)
 	require.False(t, response.Data.AllowLocalLogin)
 }

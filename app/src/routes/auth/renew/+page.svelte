@@ -1,12 +1,9 @@
 <script lang="ts">
   /**
    * Session renewal route (`renew_url` of the session renewal signal,
-   * workspace AUTHENTICATION.md §6). The shared renewal layer opens it in a
-   * small window; it hands the window to the product sign-in, which on a
-   * live Auth0 session completes without a prompt and returns to
-   * /auth/reauth-complete, where the window tells the waiting page and
-   * closes. With `return_to` (the last-resort full-page round trip) it comes
-   * back to that page instead.
+   * workspace AUTHENTICATION.md §6). Self-hosted browsers navigate here in
+   * the current tab and return to the sanitized return_to route. Hosted
+   * browser session recovery uses Cloud's /auth/homelab-launch instead.
    */
   import { onMount } from "svelte";
   import { getAuthMode, getV2AuthProviders } from "#lib/api/auth.js";

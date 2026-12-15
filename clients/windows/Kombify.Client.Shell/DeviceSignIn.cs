@@ -212,8 +212,32 @@ public static class DeviceSignIn
         }
     }
 
-    // ── Internals ──────────────────────────────────────────────────────────
+    /// <summary>
+    /// Records the device record this account enrolled (§3) right after an interactive sign-in (§4): writes
+    /// <c>DeviceId</c> and the <c>DeviceSubject</c> that binds it to the account, <c>Revision</c> last, under the
+    /// state mutex. <c>Version</c> keeps the value it finds — shipped programs write 1, and the presence of
+    /// <c>DeviceId</c> is what marks v2 (amended §3).
+    /// <para>
+    /// The decision is the reader's own rule (§3): only a state that names <paramref name="subject"/> takes a
+    /// record, so a record another program enrolled for another account is never overwritten; a state that
+    /// already names this account's record keeps it, and an id left behind by a v1 program after an account
+    /// switch names no record for this one and is replaced. Dropped (<c>Written</c> false) in every other case:
+    /// the state keeps its own word. Null when the mutex was not had in 2 s or the caller may not write; the
+    /// caller tries again at its next trigger.
+    /// </para>
+    /// </summary>
+    public static DeviceSignInWriteResult? WriteDeviceRecord(string subject, string deviceId)
+    {
+        if (!ValidSubject(subject))
+            throw new ArgumentException("A device record needs the subject hash of its account.", nameof(subject));
+        if (!DeviceIdPattern.IsMatch(deviceId))
+            throw new ArgumentException("A device record needs its id.", nameof(deviceId));
+        return Locked(current => current.Kind == DeviceSignInKind.SignedIn && current.Subject == subject
+            ? WriteRecord(current, subject, deviceId)
+            : new DeviceSignInWriteResult(false, current));
+    }
 
+    // ── Internals ──────────────────────────────────────────────────────────
     private static DeviceSignInState ReadValues(RegistryKey key, ulong revision)
     {
         if (key.GetValue("Version") is null || key.GetValueKind("Version") != RegistryValueKind.DWord)
@@ -345,6 +369,19 @@ public static class DeviceSignIn
         key.SetValue("Revision", unchecked((long)revision), RegistryValueKind.QWord); // last
         return new DeviceSignInState(state == SignedInValue ? DeviceSignInKind.SignedIn : DeviceSignInKind.SignedOut,
             subject, label, revision, product);
+    }
+
+    // The record of the account the state names, written under the mutex that Locked holds (§3). What the state
+    // already says about this account wins: a record it already names is never replaced.
+    private static DeviceSignInWriteResult WriteRecord(DeviceSignInState current, string subject, string deviceId)
+    {
+        if (current.DeviceId.Length > 0) return new DeviceSignInWriteResult(current.DeviceId == deviceId, current);
+        var key = Pending ?? throw new InvalidOperationException("Writes happen only under the mutex.");
+        var revision = current.Revision + 1;
+        key.SetValue("DeviceId", deviceId, RegistryValueKind.String);
+        key.SetValue("DeviceSubject", subject, RegistryValueKind.String);
+        key.SetValue("Revision", unchecked((long)revision), RegistryValueKind.QWord); // last
+        return new DeviceSignInWriteResult(true, current with { DeviceId = deviceId, Revision = revision });
     }
 }
 

@@ -1,6 +1,6 @@
 <script lang="ts">
   import { tick } from "svelte";
-  import { Check, ArrowUpRight } from "@lucide/svelte";
+  import { Check, ArrowUpRight, House } from "@lucide/svelte";
   import {
     experienceLevel,
     resolveSetup,
@@ -17,12 +17,19 @@
     type UseCaseSetupResult,
   } from "@kombiverselabs/ui/usecase";
   import { KfDetailSheet } from "@kombiverselabs/ui/card";
+  import { SegmentedControl } from "@kombiverselabs/ui/primitives";
+  import { SettingsRow } from "@kombiverselabs/ui/settings";
   import {
     backendChoices,
     selectedBackend,
     supportsCreationChoice,
     type CreationGoal,
+    type CreationStackChoices,
   } from "#lib/wizard/creationGoals.js";
+  import {
+    WORKLOAD_BOOTSTRAP_LEVELS,
+    type WorkloadBootstrapLevel,
+  } from "#lib/wizard/types.js";
   import { goalDescription, goalTitle } from "#lib/wizard/creationGoalText.js";
   import type { GoalConfigKey } from "#lib/wizard/index.js";
   import {
@@ -76,6 +83,7 @@
     detectedExistingApps = [],
     onAdoptExistingApp,
     onOverrideExistingApp,
+    stackChoices,
   }: {
     card: CreationGoal;
     config: GoalsSlice;
@@ -94,6 +102,8 @@
     detectedExistingApps?: DetectedExistingApp[];
     onAdoptExistingApp?: (app: DetectedExistingApp) => void;
     onOverrideExistingApp?: (app: DetectedExistingApp) => void;
+    /** The homelab-wide answers this card starts from. */
+    stackChoices?: CreationStackChoices;
   } = $props();
 
   const creation = useCreationContext();
@@ -337,6 +347,32 @@
     game: "wizard.preview.game.help",
     dev: "wizard.preview.dev.help",
   };
+  // -- setup depth of this use case (ADR-0055 bootstrap levels) -------------
+  // The stack default unless the person picks another; only that pick is
+  // stored. A bare kit sets nothing up, so there is nothing to choose.
+  const INHERIT = "inherit";
+  const ownLevel = $derived(config.workloadBootstrapLevels?.[card.id]);
+  const levelLabel = (level: WorkloadBootstrapLevel) =>
+    ({
+      clean: tr("wizard.bootstrapLevels.level.clean"),
+      identity: tr("wizard.bootstrapLevels.level.identity"),
+      tailored: tr("wizard.bootstrapLevels.level.tailored"),
+    })[level];
+  const downgraded = $derived(
+    Boolean(
+      stackChoices &&
+        ownLevel &&
+        WORKLOAD_BOOTSTRAP_LEVELS.indexOf(ownLevel) <
+          WORKLOAD_BOOTSTRAP_LEVELS.indexOf(stackChoices.bootstrapLevel),
+    ),
+  );
+  function chooseLevel(value: string) {
+    const next = { ...config.workloadBootstrapLevels };
+    if (value === INHERIT) delete next[card.id];
+    else next[card.id] = value as WorkloadBootstrapLevel;
+    config.workloadBootstrapLevels = next;
+  }
+
   function serviceDescription(id: string, role: string) {
     const key = `wizard.preview.service.${id}`;
     if (isMessageKey(key)) return tr(key);
@@ -497,6 +533,55 @@
             onchange={(result) => keepSetupAnswers(result.answers)}
             oncomplete={applySetup}
           />
+        {/if}
+        {#if card.id === "smart-home" && stackChoices?.dashboardSurface}
+          <!-- Home Assistant keeps its own dashboards whichever surface
+               manages the homelab. -->
+          <p class="detail-tip" data-testid="dashboard-home-assistant">
+            <House size={15} aria-hidden="true" /><span
+              ><strong
+                >{tr(
+                  stackChoices.dashboardSurface === "tool-native"
+                    ? "wizard.goals.dashboard.homeAssistant.nativeTitle"
+                    : "wizard.goals.dashboard.homeAssistant.title",
+                )}</strong
+              >
+              {tr("wizard.goals.dashboard.homeAssistant.body", {
+                address:
+                  stackChoices.smartHomeAddress ??
+                  tr("wizard.goals.dashboard.homeAssistant.addressPending"),
+              })}</span
+            >
+          </p>
+        {/if}
+        {#if stackChoices && !stackChoices.bare && !reviewMode}
+          <SettingsRow
+            label={tr("wizard.bootstrapLevels.title")}
+            description={downgraded
+              ? tr("wizard.bootstrapLevels.downgrade", { useCase: title })
+              : undefined}
+            layout="stack"
+            class="goal-level"
+          >
+            <SegmentedControl
+              class="goal-level-choice"
+              label={tr("wizard.bootstrapLevels.label", { useCase: title })}
+              value={ownLevel ?? INHERIT}
+              items={[
+                {
+                  value: INHERIT,
+                  label: tr("wizard.bootstrapLevels.level.inherit", {
+                    level: levelLabel(stackChoices.bootstrapLevel),
+                  }),
+                },
+                ...WORKLOAD_BOOTSTRAP_LEVELS.map((level) => ({
+                  value: level,
+                  label: levelLabel(level),
+                })),
+              ]}
+              onchange={chooseLevel}
+            />
+          </SettingsRow>
         {/if}
       </div>
     </div>
@@ -719,11 +804,28 @@
     font-size: 14.5px;
     line-height: 1.6;
   }
-  .detail-story .detail-tip {
+  .detail-story .detail-tip,
+  .goal-details > .detail-tip {
     display: flex;
     align-items: flex-start;
     gap: 7px;
     margin-top: 14px;
+  }
+  .goal-details :global(.goal-level-choice) {
+    flex-wrap: wrap;
+  }
+  .goal-card.guided .goal-details :global(.goal-level),
+  .goal-card.guided .goal-details > .detail-tip {
+    margin-top: 18px;
+  }
+  .goal-details > .detail-tip {
+    color: var(--muted-foreground);
+    font-size: 13px;
+    line-height: 1.55;
+  }
+  .goal-details > .detail-tip strong {
+    color: var(--foreground);
+    font-weight: 600;
   }
   .detail-tip :global(svg) {
     flex-shrink: 0;
@@ -918,11 +1020,20 @@
       overflow: hidden;
       padding-block: 0;
     }
+    /* Only the setup gives way: the templates, a smart-home note and the
+       setup depth keep their height and the setup's choices scroll. */
     .goal-card.guided .goal-details {
-      grid-template-rows: minmax(0, 1fr);
+      display: flex;
+      flex-direction: column;
+    }
+    .goal-card.guided .goal-details > * {
+      flex: none;
+    }
+    .goal-card.guided .goal-details > :global(.goal-setup) {
+      flex: 1 1 auto;
+      min-height: 0;
     }
     .goal-card.guided .goal-details:has(.goal-templates) {
-      grid-template-rows: auto minmax(0, 1fr);
       gap: 10px;
     }
     .goal-card.guided :global(.kf-uc-setup) {

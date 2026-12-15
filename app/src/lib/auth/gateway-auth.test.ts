@@ -8,7 +8,6 @@ import {
   clearGatewayAuth,
   completeGatewayRedirectIfPresent,
   getGatewayToken,
-  renewGatewayTokenInWindow,
   startGatewayLogin,
 } from "./gateway-auth";
 
@@ -42,35 +41,6 @@ describe("getGatewayToken", () => {
 
     await expect(getGatewayToken()).rejects.toThrow("login_required");
     expect(loginWithRedirect).not.toHaveBeenCalled();
-  });
-
-  // Session renewal (AUTHENTICATION.md §6) renews in a window and never
-  // forces a credential login: a live Auth0 session completes it silently.
-  it("renews in a window without forcing a credential login", async () => {
-    const getTokenSilently = vi.fn().mockResolvedValue("tok_new");
-    const loginWithPopup = vi.fn().mockResolvedValue(undefined);
-    __setAuth0ClientForTest(fakeClient({ getTokenSilently, loginWithPopup }));
-
-    await expect(renewGatewayTokenInWindow()).resolves.toBe("renewed");
-
-    expect(loginWithPopup).toHaveBeenCalledTimes(1);
-    const params = loginWithPopup.mock.calls[0]?.[0]?.authorizationParams;
-    expect(params.prompt).toBeUndefined();
-    expect(params.max_age).toBeUndefined();
-    expect(params.acr_values).toBeUndefined();
-  });
-
-  it("reports a blocked renewal window instead of failing", async () => {
-    const loginWithPopup = vi
-      .fn()
-      .mockRejectedValue(
-        new Error(
-          "Unable to open a popup for loginWithPopup - window.open returned `null`",
-        ),
-      );
-    __setAuth0ClientForTest(fakeClient({ loginWithPopup }));
-
-    await expect(renewGatewayTokenInWindow()).resolves.toBe("blocked");
   });
 
   it("claims an SPA callback on the app origin", async () => {

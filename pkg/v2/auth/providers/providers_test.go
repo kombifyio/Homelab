@@ -177,3 +177,32 @@ func TestProviderToOIDCClientRejectsUnsupportedKind(t *testing.T) {
 		t.Fatal("expected error")
 	}
 }
+
+// The login audience is the authorization request's `audience` (v2 §4): the
+// sign-in then also obtains the person's API access token, which the enrollment
+// forwards. Empty keeps the endpoint exactly as it was.
+func TestNewAddsTheLoginAudienceToTheAuthorizationRequest(t *testing.T) {
+	plain, err := New(Config{ID: "primary", Kind: KindPocketID, Issuer: "https://id.example/", ClientID: "homelab"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := plain.AuthorizationURL(); strings.Contains(got, "audience") {
+		t.Fatalf("no login audience was configured, but the request names one: %q", got)
+	}
+	withAudience, err := New(Config{ID: "primary", Kind: KindPocketID, Issuer: "https://id.example/",
+		ClientID: "homelab", LoginAudience: "https://api.kombify.io"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := withAudience.AuthorizationURL(); got != "https://id.example/authorize?audience=https%3A%2F%2Fapi.kombify.io" {
+		t.Fatalf("authorization url: %q", got)
+	}
+	// The code-exchange provider keeps the audience in its authorization request.
+	client, err := withAudience.ToOIDCClient()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := client.AuthCodeURL("https://homelab.kombify.io/api/v2/auth/callback", "state", ""); !strings.Contains(got, "audience=https%3A%2F%2Fapi.kombify.io") {
+		t.Fatalf("the client's authorization url lost the audience: %q", got)
+	}
+}

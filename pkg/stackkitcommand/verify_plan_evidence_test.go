@@ -43,6 +43,45 @@ func TestVerifyPlanEvidenceBindsAppliedPlan(t *testing.T) {
 	}
 }
 
+func TestGovernedRestartEvidenceBindsServiceAndLocalReceipt(t *testing.T) {
+	pin := &agentpb.StackKitReleasePin{Version: "v0.64.14", PlatformOs: "linux", PlatformArch: "amd64", ArchiveSha256: strings.Repeat("a", 64), ReleaseIndexSha256: strings.Repeat("b", 64)}
+	command := &agentpb.StackKitCommand{CommandId: "restart-1", Operation: agentpb.StackKitOperation_STACKKIT_OPERATION_SERVICE_RESTART,
+		Release: pin, WorkingDirectory: "/opt/stackkit", StackkitInstanceId: "lab", ServiceKey: "coolify", OwnerApproved: true}
+	// Captured controller payload before the evidence reference is attached.
+	const receipt = `{"apiVersion":"stackkit.service-action-result/v1","action":"restart","serviceKey":"coolify",` +
+		`"desiredState":"running","observedState":"running","revision":0,"checks":[{"name":"owner_approval","status":"ok"},` +
+		`{"name":"runtime_action","status":"ok"},{"name":"runtime_observation","status":"ok","detail":"running"}],"retryable":false}`
+	resultFor := func(payload, hashed string) *agentpb.StackKitResult {
+		output := fmt.Sprintf(`%s,"evidenceRef":"stackkit-evidence://service-control/sha256:%x"}`, strings.TrimSuffix(payload, "}"), sha256.Sum256([]byte(hashed)))
+		raw := []byte(fmt.Sprintf(`{"schemaVersion":%q,"command":%q,"status":"success","data":{"output":%q}}`, CommandResultVersion, ResultCommandName(command.Operation), output))
+		return &agentpb.StackKitResult{CommandId: command.CommandId, Release: pin, Success: true, CommandResultJson: raw,
+			CommandResultSchemaVersion: CommandResultVersion, EventsSchemaVersion: RolloutEventVersion,
+			PinnedCliEvidenceVerified: true, PinnedCliEvidenceSha256: fmt.Sprintf("sha256:%x", sha256.Sum256(raw))}
+	}
+	if _, err := ParseServiceActionEvidence(command, resultFor(receipt, receipt)); err != nil {
+		t.Fatal(err)
+	}
+	for _, change := range [][2]string{
+		{"coolify", "another"}, {"restart", "start"}, {`"revision":0,`, ""}, {`"retryable":false`, `"retryable":true`},
+		{`"desiredState":"running"`, `"desiredState":"stopped"`}, {`"observedState":"running"`, `"observedState":"stopped"`},
+		{"runtime_action", "owner_approval"}, {"runtime_observation", "other"}, {`"status":"ok"`, `"status":"failed"`},
+	} {
+		changed := strings.Replace(receipt, change[0], change[1], 1)
+		if _, err := ParseServiceActionEvidence(command, resultFor(changed, changed)); err == nil {
+			t.Fatalf("accepted invalid restart field %q despite matching digests", change[0])
+		}
+	}
+	unattested := resultFor(receipt, receipt)
+	unattested.PinnedCliEvidenceVerified = false
+	changed := resultFor(receipt, receipt)
+	changed.CommandResultJson = append(changed.CommandResultJson, ' ')
+	for _, r := range []*agentpb.StackKitResult{unattested, changed, resultFor(receipt, "different local receipt")} {
+		if _, err := ParseServiceActionEvidence(command, r); err == nil {
+			t.Fatal("accepted unbound restart evidence")
+		}
+	}
+}
+
 func TestValidateRestoreActivationAdmitsCloudKitAndBasementKit(t *testing.T) {
 	pin := &agentpb.StackKitReleasePin{
 		Version:            "v0.61.11",

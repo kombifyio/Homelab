@@ -82,7 +82,7 @@ func (s *PostgresStore) applyGuardInventoryProjection(
 	var result *GuardInventoryProjectionResult
 	err := s.withTenant(ctx, tenantID, func(tx *sql.Tx) error {
 		var applyErr error
-		result, applyErr = applyGuardInventoryProjectionTx(ctx, tx, prepared, tenantID, s.serverEventProjector)
+		result, applyErr = applyGuardInventoryProjectionTx(ctx, tx, prepared, tenantID, s.serverEventProjector, s.guardFailureProjector)
 		return applyErr
 	})
 	if err == nil && result != nil {
@@ -97,6 +97,7 @@ func applyGuardInventoryProjectionTx(
 	prepared *preparedGuardInventoryProjection,
 	tenantID string,
 	projector ServerEventProjector,
+	observer GuardFailureProjector,
 ) (*GuardInventoryProjectionResult, error) {
 	var databaseNow time.Time
 	if err := tx.QueryRowContext(ctx, "SELECT clock_timestamp()").Scan(&databaseNow); err != nil {
@@ -176,9 +177,15 @@ func applyGuardInventoryProjectionTx(
 			event := guardInventoryServiceEvent(service, service.Runtime.Source)
 			event.FreshnessOnlyUnchanged = true
 			id := strings.TrimSpace(event.ServiceID)
-			_, nextHead, upsertErr := applyServiceEventWithHeadTx(ctx, tx, prefetchedHeads[id], event, observedNow)
+			applied, nextHead, upsertErr := applyServiceEventWithHeadTx(ctx, tx, prefetchedHeads[id], event, observedNow)
 			if upsertErr != nil {
 				return nil, upsertErr
+			}
+			if observer, ok := projector.(GuardServiceHealthProjector); ok && applied.Applied && len(applied.Transitions) > 0 &&
+				serviceregistry.RetainedWorkflowState(nextHead.MigrationStatus, nextHead.Status) == "" {
+				if err := projectGuardServiceHealthTx(ctx, tx, observer, serverEvent.Server, applied, observedNow); err != nil {
+					return nil, err
+				}
 			}
 			prefetchedHeads[id] = nextHead
 		}
@@ -221,6 +228,17 @@ func applyGuardInventoryProjectionTx(
 			serverEvent.Inventory.Revision, reconciled,
 		); err != nil {
 			return nil, err
+		}
+	}
+	if observer != nil && !serverEvent.InventoryRefreshed {
+		for i := range projection.Services {
+			service := &projection.Services[i].Runtime
+			if service.Source != serviceregistry.SourceStackKitsInventory || service.HealthState != string(serviceregistry.HealthUnhealthy) {
+				continue
+			}
+			if err := observeManagedFailureTx(ctx, tx, observer, serverEvent.Server, service); err != nil {
+				return nil, err
+			}
 		}
 	}
 	return result, nil

@@ -84,15 +84,16 @@ type JobExecutionReclaimConfig struct {
 // renewed its lease between the read and the write wins and the reclaim is
 // refused as a benign conflict.
 type JobExecutionReclaimer struct {
-	orch        *Orchestrator
-	store       controlplane.JobExecutionReclaimStore
-	interval    time.Duration
-	tenantPage  int
-	maxTenants  int
-	tenantBatch int
-	now         func() time.Time
-	onError     func(error)
-	recordStats func(JobExecutionReclaimStats)
+	orch             *Orchestrator
+	store            controlplane.JobExecutionReclaimStore
+	interval         time.Duration
+	tenantPage       int
+	maxTenants       int
+	tenantBatch      int
+	now              func() time.Time
+	onError          func(error)
+	recordStats      func(JobExecutionReclaimStats)
+	automaticUpdates automaticUpdateRecoveryCursor
 }
 
 // NewJobExecutionReclaimer validates the wiring and clamps every bound.
@@ -167,6 +168,9 @@ func (r *JobExecutionReclaimer) runPass(ctx context.Context) {
 			"left_to_resume", stats.Resumable,
 			"conflicts", stats.Conflicts,
 		)
+	}
+	if err := r.recoverAutomaticUpdates(ctx); err != nil && !errors.Is(err, context.Canceled) {
+		r.reportError(err)
 	}
 }
 

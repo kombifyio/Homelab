@@ -26,12 +26,15 @@ var ObservedStackKitCapabilities = []string{
 	VerifyExpectedPlanHashCapability,
 	RILPrimitiveHashCapability,
 	RILExecutionProofCapability,
+	RILRestartReceiptCapability,
 	WorkspaceInstanceCapability,
 	RestoreActivationCapability,
 	OriginalRecoveryReleaseCapability,
 	AdvancedOperationsCapability,
 	HostInspectCapability,
 	HostOperateCapability,
+	ApplicationConnectorCapability,
+	ReviewedConnectorCapability,
 }
 
 const (
@@ -41,6 +44,7 @@ const (
 	RILPrimitiveHashCapability        = "stackkit.ril-primitive-hash.v2"
 	VerifyExpectedPlanHashCapability  = "stackkit.verify.expected-plan-hash.v1"
 	RILExecutionProofCapability       = "stackkit.ril-execution-proof.v2"
+	RILRestartReceiptCapability       = "stackkit.ril-restart-receipt.v1"
 	WorkspaceInstanceCapability       = "stackkit.workspace-instance-binding.v1"
 	RestoreActivationCapability       = "stackkit.restore-activation.v1"
 	OriginalRecoveryReleaseCapability = "stackkit.restore-original-release.v1"
@@ -954,12 +958,20 @@ func RequiredAgentCapabilities(command *agentpb.StackKitCommand) []string {
 	}
 	if command != nil && (IsApplicationConnectorOperation(command.Operation) || IsHomeGraphSyncOperation(command.Operation) || IsHomeGraphLoxoneImportOperation(command.Operation) || IsHomeGraphAdoptionOperation(command.Operation)) {
 		required = append(required, ApplicationConnectorCapability)
+		if IsApplicationConnectorOperation(command.Operation) {
+			required = append(required, ReviewedConnectorCapability)
+		}
 	}
 	if command != nil && command.Operation == agentpb.StackKitOperation_STACKKIT_OPERATION_APPLY {
 		required = append(required, ExpectedPlanHashCapability)
 	}
 	if command != nil && command.RilExecutionProof != nil {
 		required = append(required, RILExecutionProofCapability)
+		// An older Guard can execute a restart but cannot attest its receipt.
+		// Refuse delivery before it has a chance to change the service.
+		if command.Operation == agentpb.StackKitOperation_STACKKIT_OPERATION_SERVICE_RESTART {
+			required = append(required, RILRestartReceiptCapability)
+		}
 		// A Guard host action runs in the Guard itself, not in a StackKits
 		// executable that compares a primitive hash.
 		if !IsGuardHostOperation(command.Operation) {
@@ -1024,7 +1036,7 @@ func ValidateReleasePin(pin *agentpb.StackKitReleasePin) error {
 }
 
 func ValidateResult(result *agentpb.StackKitResult, command *agentpb.StackKitCommand) error {
-	return validateResult(result, command, true)
+	return validateResult(result, command, true, time.Now())
 }
 
 // ValidateDurableResult validates a stored result. The durable form never
@@ -1035,10 +1047,10 @@ func ValidateDurableResult(result *agentpb.StackKitResult, command *agentpb.Stac
 	if result != nil && len(result.SensitiveResultJson) != 0 {
 		return fmt.Errorf("durable StackKit result must not carry a sensitive part")
 	}
-	return validateResult(result, command, false)
+	return validateResult(result, command, false, time.Now())
 }
 
-func validateResult(result *agentpb.StackKitResult, command *agentpb.StackKitCommand, sensitive bool) error {
+func validateResult(result *agentpb.StackKitResult, command *agentpb.StackKitCommand, sensitive bool, connectorAsOf time.Time) error {
 	if result == nil || command == nil {
 		return fmt.Errorf("StackKit result and pending command are required")
 	}
@@ -1064,7 +1076,7 @@ func validateResult(result *agentpb.StackKitResult, command *agentpb.StackKitCom
 	}
 	if result.Success {
 		if IsApplicationConnectorOperation(command.Operation) {
-			if _, _, err := ParseApplicationConnectorEvidence(command, result); err != nil {
+			if _, _, err := parseApplicationConnectorEvidenceAt(command, result, connectorAsOf); err != nil {
 				return err
 			}
 		}
@@ -1727,6 +1739,19 @@ func validRolloutStatus(status string) bool {
 	}
 }
 
+// IsMutatingCommand distinguishes receipt recovery from a scheduled check
+// that may renew an existing generation. Only a signed observation of the
+// original enrollment can proceed while a host change is still unresolved.
+func IsMutatingCommand(command *agentpb.StackKitCommand) bool {
+	if command == nil {
+		return true
+	}
+	if command.Operation == agentpb.StackKitOperation_STACKKIT_OPERATION_APPLICATION_CONNECTOR_VERIFY && command.DryRun {
+		return false
+	}
+	return IsMutatingOperation(command.Operation)
+}
+
 // IsMutatingOperation reports whether an operation can change the host, its
 // workloads or StackKits state. Only operations that observe are read-only;
 // every other value, including one added later, is treated as mutating so a
@@ -1734,7 +1759,6 @@ func validRolloutStatus(status string) bool {
 func IsMutatingOperation(operation agentpb.StackKitOperation) bool {
 	switch operation {
 	case agentpb.StackKitOperation_STACKKIT_OPERATION_VALIDATE,
-		agentpb.StackKitOperation_STACKKIT_OPERATION_APPLICATION_CONNECTOR_VERIFY,
 		agentpb.StackKitOperation_STACKKIT_OPERATION_APPLICATION_HOME_GRAPH_LOXONE_IMPORT,
 		agentpb.StackKitOperation_STACKKIT_OPERATION_VERIFY,
 		agentpb.StackKitOperation_STACKKIT_OPERATION_DRIFT_DETECT,

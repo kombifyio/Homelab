@@ -21,6 +21,7 @@
   not complete stops on that step and shows what is missing.
 -->
 <script lang="ts">
+  import { protectSessionDraft } from "#lib/auth/session-navigation.js";
   import { tick, untrack, type Snippet } from "svelte";
   import {
     beforeNavigate,
@@ -220,6 +221,8 @@
   );
   const stepNumber = (key: CreationStepKey) =>
     creationStepNumber(key, shownSteps);
+
+  $effect(() => protectSessionDraft(() => frame.hasUnsavedAnswers));
 
   // The app's own dialog replaces window.confirm. It answers later than the
   // navigation asks, so the navigation is cancelled first and repeated once

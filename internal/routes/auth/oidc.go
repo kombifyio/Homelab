@@ -1,6 +1,7 @@
 package auth
 
 import (
+	"context"
 	"crypto/subtle"
 	"encoding/json"
 	"errors"
@@ -11,6 +12,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/kombifyio/homelab/internal/oidcretry"
 	"github.com/kombifyio/homelab/pkg/httpx"
 )
 
@@ -120,24 +122,23 @@ func exchangeCodeForTokensWithSecret(reqCtx *http.Request, issuer, clientID, cli
 		data.Set("code_verifier", codeVerifier)
 	}
 
-	req, err := http.NewRequestWithContext(reqCtx.Context(), "POST", tokenURL, strings.NewReader(data.Encode()))
-	if err != nil {
-		return nil, fmt.Errorf("create request: %w", err)
-	}
-	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
-
-	// Use Basic Auth for client credentials (RFC 6749 §2.3.1)
-	if clientSecret != "" {
-		req.SetBasicAuth(clientID, clientSecret)
-	} else {
-		// Public client — include client_id in body
+	if clientSecret == "" {
+		// Public client — include client_id in body.
 		data.Set("client_id", clientID)
-		req.Body = http.NoBody
-		req, _ = http.NewRequestWithContext(reqCtx.Context(), "POST", tokenURL, strings.NewReader(data.Encode()))
-		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	}
-
-	resp, err := oidcHTTPClient.Do(req)
+	encoded := data.Encode()
+	resp, err := oidcretry.Do(reqCtx.Context(), oidcHTTPClient, 20*time.Second, func(attemptCtx context.Context) (*http.Request, error) {
+		req, err := http.NewRequestWithContext(attemptCtx, "POST", tokenURL, strings.NewReader(encoded))
+		if err != nil {
+			return nil, err
+		}
+		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		// Use Basic Auth for client credentials (RFC 6749 §2.3.1).
+		if clientSecret != "" {
+			req.SetBasicAuth(clientID, clientSecret)
+		}
+		return req, nil
+	})
 	if err != nil {
 		return nil, fmt.Errorf("token request failed: %w", err)
 	}
@@ -166,13 +167,14 @@ func exchangeCodeForTokensWithSecret(reqCtx *http.Request, issuer, clientID, cli
 func fetchUserInfo(reqCtx *http.Request, issuer, accessToken string) (*oidcUserInfo, error) {
 	userInfoURL := fmt.Sprintf("%s/userinfo", strings.TrimSuffix(issuer, "/"))
 
-	req, err := http.NewRequestWithContext(reqCtx.Context(), "GET", userInfoURL, nil)
-	if err != nil {
-		return nil, fmt.Errorf("create request: %w", err)
-	}
-	req.Header.Set("Authorization", "Bearer "+accessToken)
-
-	resp, err := oidcHTTPClient.Do(req)
+	resp, err := oidcretry.Do(reqCtx.Context(), oidcHTTPClient, 15*time.Second, func(attemptCtx context.Context) (*http.Request, error) {
+		req, err := http.NewRequestWithContext(attemptCtx, "GET", userInfoURL, nil)
+		if err != nil {
+			return nil, err
+		}
+		req.Header.Set("Authorization", "Bearer "+accessToken)
+		return req, nil
+	})
 	if err != nil {
 		return nil, fmt.Errorf("userinfo request failed: %w", err)
 	}

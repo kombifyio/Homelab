@@ -39,22 +39,7 @@ internal static class LocalWalletRevealProof
         var ct = timeout.Token;
         var csrf = session.Csrf;
         if (string.IsNullOrEmpty(csrf))
-        {
-            using var csrfRequest = new HttpRequestMessage(HttpMethod.Get, new Uri(authority, "/api/v1/csrf"));
-            csrfRequest.Headers.TryAddWithoutValidation("Cookie", session.CookieHeader(""));
-            using var csrfResponse = await http.SendAsync(csrfRequest, HttpCompletionOption.ResponseHeadersRead, ct);
-            if (csrfResponse.StatusCode != HttpStatusCode.OK) throw new InvalidOperationException(LocalRuntimeMessages.WalletRevealFailed);
-            var csrfCookies = csrfResponse.Headers.TryGetValues("Set-Cookie", out var cookies)
-                ? cookies.Select(value => value.Split(';')[0]).Where(value => value.StartsWith("csrf_token=", StringComparison.Ordinal)).ToArray() : [];
-            var csrfHeaders = csrfResponse.Headers.TryGetValues("X-CSRF-Token", out var tokens) ? tokens.ToArray() : [];
-            // CSRF middleware and the endpoint can both issue the cookie; use
-            // the endpoint's final value and require the matching cookie.
-            if (csrfHeaders.Length != 1 || csrfHeaders[0].Length != 64
-                || !csrfHeaders[0].All(c => c is >= '0' and <= '9' or >= 'a' and <= 'f')
-                || csrfCookies.LastOrDefault() != "csrf_token=" + csrfHeaders[0])
-                throw new InvalidOperationException(LocalRuntimeMessages.WalletRevealFailed);
-            csrf = csrfHeaders[0];
-        }
+            csrf = await RuntimeCsrf.FetchAsync(http, authority, session.CookieHeader(""), ct);
         var nonce = Convert.ToHexString(RandomNumberGenerator.GetBytes(16)).ToLowerInvariant();
         var path = "/api/v1/wallet/" + Uri.EscapeDataString(itemId);
         using var challengeRequest = Request(new Uri(authority, path + "/device-reauth/challenge"), session, csrf,

@@ -2,9 +2,13 @@ package main
 
 import (
 	"context"
+	"crypto/rand"
+	"crypto/rsa"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"github.com/golang-jwt/jwt/v5"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -497,6 +501,142 @@ func TestGuardTenantRebindSharedTenantOffersOnlyTheRetiredPersonsGuards(t *testi
 	} {
 		if _, err := parseGuardTenantRebindArgs(bad, &bytes.Buffer{}); err == nil {
 			t.Fatalf("parse admitted %v", bad)
+		}
+	}
+}
+
+// The enrollment's bearer is the sign-in's own Gateway API token: a store that
+// this deployment did not enable keeps nothing, and a token that is not this
+// tenant's JWT for the Gateway audience is never kept (Auth0 answers an opaque
+// userinfo token when the authorization request names no audience).
+func TestInteractiveGatewayTokensKeepsOnlyAVerifiedGatewayToken(t *testing.T) {
+	t.Setenv(deviceEnrollEnvAudience, "")
+	if tokens := newInteractiveGatewayTokens("https://login.kombify.io/", &http.Client{Timeout: time.Second}); tokens != nil {
+		t.Fatalf("a deployment without HOMELAB_V2_AUTH_API_AUDIENCE keeps tokens")
+	}
+	t.Setenv(deviceEnrollEnvAudience, deviceSignInAudience)
+	tokens := newInteractiveGatewayTokens("https://login.kombify.io/", &http.Client{Timeout: time.Second})
+	if tokens == nil {
+		t.Fatalf("the Gateway audience is set, but no store was built")
+	}
+	for _, raw := range []string{"", "opaque-userinfo-token", "a.b.c"} {
+		tokens.record(context.Background(), raw)
+	}
+	tokens.store("fresh-session", interactiveGatewayToken{subject: "subject", token: "kept", expires: tokens.now().Add(time.Second)})
+	if token, ok := tokens.take("subject", "fresh-session"); !ok || token != "kept" {
+		t.Fatalf("a fresh entry is not handed out: %q %v", token, ok)
+	}
+	if _, ok := tokens.take("subject", "older-session"); ok {
+		t.Fatal("an older session borrowed another login's enrollment bearer")
+	}
+	if _, ok := tokens.take("other", "fresh-session"); ok {
+		t.Fatalf("a token was handed out for another subject")
+	}
+	tokens.store("stale-session", interactiveGatewayToken{subject: "subject", token: "stale", expires: tokens.now().Add(-time.Second)})
+	if _, ok := tokens.take("subject", "stale-session"); ok {
+		t.Fatalf("an expired token was handed out")
+	}
+	if _, kept := tokens.entries["subject.stale-session"]; kept {
+		t.Fatalf("an expired token was kept")
+	}
+}
+
+func TestEnrollmentBearerFollowsOnlyTheSuccessfulInteractiveSession(t *testing.T) {
+	key, err := rsa.GenerateKey(rand.Reader, 2048)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, rotated := range []bool{false, true} {
+		for _, issued := range []bool{false, true} {
+			t.Run(fmt.Sprintf("rotated=%v/issued=%v", rotated, issued), func(t *testing.T) {
+				t.Setenv(deviceEnrollEnvAudience, deviceSignInAudience)
+				var signed string
+				var exchanges int
+				issuer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					w.Header().Set("Content-Type", "application/json")
+					if r.URL.Path == "/.well-known/jwks.json" {
+						_ = json.NewEncoder(w).Encode(map[string]any{"keys": []any{map[string]string{
+							"kty": "RSA", "kid": "test-key", "use": "sig", "alg": "RS256",
+							"n": base64.RawURLEncoding.EncodeToString(key.N.Bytes()), "e": "AQAB",
+						}}})
+						return
+					}
+					exchanges++
+					if rotated && exchanges == 1 {
+						w.WriteHeader(http.StatusUnauthorized)
+						_, _ = w.Write([]byte(`{"error":"invalid_client"}`))
+						return
+					}
+					_ = json.NewEncoder(w).Encode(map[string]string{"access_token": signed, "id_token": "synthetic-id", "token_type": "Bearer"})
+				}))
+				defer issuer.Close()
+				claims := jwt.MapClaims{"iss": issuer.URL, "aud": deviceSignInAudience, "sub": "person", "exp": time.Now().Add(time.Minute).Unix()}
+				jwtToken := jwt.NewWithClaims(jwt.SigningMethodRS256, claims)
+				jwtToken.Header["kid"] = "test-key"
+				signed, err = jwtToken.SignedString(key)
+				if err != nil {
+					t.Fatal(err)
+				}
+				cfg := sessionpolicy.BrowserSessionConfig("enrollment-test", bytes.Repeat([]byte{7}, 32))
+				manager, err := authsession.NewManager(cfg)
+				if err != nil {
+					t.Fatal(err)
+				}
+				browser, err := sessionpolicy.NewBrowser(cfg, manager, "session", true)
+				if err != nil {
+					t.Fatal(err)
+				}
+				tokens := newInteractiveGatewayTokens(issuer.URL, issuer.Client())
+				exchanger := newRotatingOIDCCodeExchanger(issuer.Client(), "next-test-credential").withGatewayTokens(tokens)
+				provider := newRotatingOIDCTestProvider(t, issuer.URL, "current-test-credential")
+				callback := tokens.captureLogin(browser.WrapLogin(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					if _, err := exchanger.ExchangeCode(r.Context(), provider, oidcclient.CodeExchangeRequest{Code: "synthetic-code", RedirectURI: issuer.URL + "/callback"}); err != nil {
+						t.Fatal(err)
+					}
+					if issued {
+						session, err := manager.Issue(authsession.Claims{Subject: "person", TenantID: "tenant", Email: "interactive"})
+						if err != nil {
+							t.Fatal(err)
+						}
+						authsession.SetSessionCookie(w, "session", session, true)
+					}
+					w.WriteHeader(http.StatusFound)
+				})), browser, "session")
+				response := httptest.NewRecorder()
+				callback.ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/callback", nil))
+				if !issued {
+					if len(tokens.entries) != 0 {
+						t.Fatal("an unsuccessful callback exposed enrollment authority")
+					}
+					return
+				}
+				request := enrollmentResponseRequest(response.Header())
+				session := enrollmentSession(request, "session")
+				if actual, ok := tokens.take("person", session); !ok || actual != signed {
+					t.Fatal("the successful interactive session lost its enrollment bearer")
+				}
+				old, err := browser.IssueDevice(authsession.Claims{Subject: "person", TenantID: "tenant"}, "old-device")
+				if err != nil {
+					t.Fatal(err)
+				}
+				oldRequest := httptest.NewRequest(http.MethodPost, "/enroll", nil)
+				oldRequest.AddCookie(&http.Cookie{Name: "session", Value: old})
+				if _, ok := tokens.take("person", enrollmentSession(oldRequest, "session")); ok {
+					t.Fatal("an existing device session borrowed a fresh interactive bearer")
+				}
+				transfer, err := browser.VerifyTransfer(request)
+				if err != nil {
+					t.Fatal(err)
+				}
+				native := httptest.NewRecorder()
+				if err := browser.IssueTransfer(native, transfer); err != nil {
+					t.Fatal(err)
+				}
+				tokens.transferSession("person", session, native.Header(), "session")
+				if _, ok := tokens.take("person", enrollmentSession(enrollmentResponseRequest(native.Header()), "session")); !ok {
+					t.Fatal("the native handoff lost the interactive enrollment bearer")
+				}
+			})
 		}
 	}
 }

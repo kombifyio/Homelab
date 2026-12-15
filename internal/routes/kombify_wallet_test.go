@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"encoding/pem"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strconv"
@@ -18,11 +19,13 @@ import (
 
 	"github.com/kombifyio/homelab/internal/gocommon/identity"
 	"github.com/kombifyio/homelab/internal/preenrollment"
+	"github.com/kombifyio/homelab/internal/routes/tenantguard"
 	"github.com/kombifyio/homelab/pkg/controlplane"
 	"github.com/kombifyio/homelab/pkg/httpx"
 	"github.com/kombifyio/homelab/pkg/jobs"
 	"github.com/kombifyio/homelab/pkg/kombifywallet"
 	"github.com/kombifyio/homelab/pkg/kombifywallet/walletfake"
+	"github.com/kombifyio/homelab/pkg/specv2"
 )
 
 func nodeAccessProfile(t *testing.T, fields map[string]any) []byte {
@@ -113,6 +116,15 @@ func TestWizardRemoteSSHTestInKombifyModeRefusesTypedSecretsAndAForeignHost(t *t
 }
 
 type fixedRemoteTargetStacks []controlplane.Stack
+
+func (s fixedRemoteTargetStacks) GetStack(_ context.Context, tenantID, stackID string) (*controlplane.Stack, error) {
+	for _, stack := range s {
+		if stack.ID == stackID && stack.TenantID == tenantID {
+			return &stack, nil
+		}
+	}
+	return nil, controlplane.ErrNotFound
+}
 
 func (s fixedRemoteTargetStacks) ListStacksByTenant(context.Context, string) ([]controlplane.Stack, error) {
 	return s, nil
@@ -260,5 +272,138 @@ func TestSystemAccountResetIsRefusedWhereCredentialsLiveInTheKombifyWallet(t *te
 	}
 	if recorder.Code != http.StatusConflict || errorDetails(t, recorder.Body.Bytes())["reason_code"] != kombifywallet.ReasonSelfHostedOnly {
 		t.Fatalf("status=%d body=%s", recorder.Code, recorder.Body.String())
+	}
+}
+
+type previewRelease struct{}
+
+func (previewRelease) Seed(slug string) (map[string]any, error) {
+	if !specv2.IsKnownKitSlug(slug) {
+		return nil, fmt.Errorf("unknown kit %q", slug)
+	}
+	return map[string]any{
+		"apiVersion": specv2.NativeSpecAPIVersion, "kind": "StackSpec",
+		"kit": map[string]any{"slug": slug}, "metadata": map[string]any{"name": "home"},
+		"network": map[string]any{"domain": map[string]any{"base": "lab.home"}},
+		"routes":  map[string]any{"app": map[string]any{"exposure": "public", "serviceRef": "app"}},
+		"sites":   []any{map[string]any{"id": "home", "kind": "home"}},
+		"nodes":   []any{map[string]any{"id": "main", "siteRef": "home", "roles": []any{"controller", "worker"}}},
+	}, nil
+}
+
+func (previewRelease) AuthorGoals(_ context.Context, _, _, _, _ string, selection specv2.GoalSelection) (specv2.GoalAuthoring, error) {
+	workloads := map[string]any{}
+	for _, goal := range selection.Goals {
+		if goal == "media" {
+			workloads[goal] = map[string]any{"alternative": "jellyfin"}
+		}
+	}
+	return specv2.GoalAuthoring{Workloads: workloads}, nil
+}
+
+func (previewRelease) ValidateSpec(_ context.Context, spec map[string]any) error {
+	return specv2.RequireCanonicalV2(spec)
+}
+
+func TestWizardPreviewDeploymentIsolation(t *testing.T) {
+	tenantguard.Configure(true)
+	t.Cleanup(func() { tenantguard.Configure(false) })
+	release := previewRelease{}
+	stored, _ := release.Seed(specv2.KitSlugCloud)
+	stored["workloads"] = map[string]any{"smart-home": map[string]any{"alternative": "home-assistant"}, "wiki": map[string]any{"enabled": true}}
+	otherKit, _ := release.Seed(specv2.KitSlugBasement)
+	claimedWiki, _ := release.Seed(specv2.KitSlugBasement)
+	claimedWiki["workloads"] = stored["workloads"]
+	owned := controlplane.Stack{ID: "owned", TenantID: "tenant", OwnerSubjectID: "owner", Config: map[string]any{"stack_spec_v2": stored}}
+	legacy := controlplane.Stack{ID: "legacy", TenantID: "tenant", OwnerSubjectID: "owner", Config: map[string]any{"stackkit_catalog_ref": "basement-kit"}}
+	cloud := controlplane.Stack{ID: "cloud", TenantID: "tenant", OwnerSubjectID: "owner", Config: map[string]any{
+		"user_config": map[string]any{"stackkit": "cloud", "domain": "owned.example.org"},
+	}}
+	unknown := controlplane.Stack{ID: "unknown", TenantID: "tenant", OwnerSubjectID: "owner"}
+	router := httpx.NewRouter()
+	RegisterWizardRoutes(router, WizardRouteConfig{
+		Stacks: fixedRemoteTargetStacks{owned, legacy, cloud, unknown},
+		Seeds:  release, Projector: specv2.NewReleaseProjector(release), Validator: release,
+	})
+	mux := router.BuildMux()
+	for _, tc := range []struct {
+		name, mode, id, tenant, owner string
+		base                          map[string]any
+		status                        int
+		kit                           string
+	}{
+		{"canonical", "extend", "owned", "tenant", "owner", nil, 200, "cloud-kit"},
+		{"legacy cloud", "extend", "cloud", "tenant", "owner", nil, 200, "cloud-kit"},
+		{"legacy", "extend", "legacy", "tenant", "owner", nil, 200, "basement-kit"},
+		{"other tenant", "extend", "owned", "elsewhere", "owner", nil, 404, ""},
+		{"other owner with base", "extend", "owned", "tenant", "other", stored, 404, ""},
+		{"not found", "extend", "missing", "tenant", "owner", nil, 404, ""},
+		{"no id", "extend", "", "tenant", "owner", stored, 404, ""},
+		{"no tenant", "extend", "owned", "", "owner", nil, 403, ""},
+		{"no deployed kit", "extend", "unknown", "tenant", "owner", nil, 409, ""},
+		{"unadmitted wiki in base", "extend", "legacy", "tenant", "owner", claimedWiki, 403, ""},
+		{"wrong kit in base", "extend", "owned", "tenant", "owner", otherKit, 400, ""},
+		{"legacy with base", "extend", "legacy", "tenant", "owner", otherKit, 200, "basement-kit"},
+		{"supplied base", "extend", "owned", "tenant", "owner", stored, 200, "cloud-kit"},
+		{"found", "found", "", "tenant", "owner", nil, 200, "basement-kit"},
+		{"join", "join", "owned", "tenant", "owner", stored, 200, "cloud-kit"},
+		{"join needs base", "join", "owned", "tenant", "owner", nil, 400, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			assignment := specv2.KitAssignment{Mode: tc.mode, KitDeploymentID: tc.id}
+			if tc.mode == "found" {
+				assignment.KitSlug = tc.kit
+			}
+			goals := []string{"media"}
+			checkExisting := tc.id == "owned" && tc.status == http.StatusOK
+			if checkExisting || tc.name == "unadmitted wiki in base" {
+				goals = append(goals, "smart-home", "wiki")
+			}
+			body, err := json.Marshal(wizardPreviewRequest{Intent: specv2.WizardIntent{
+				Schema: specv2.WizardIntentSchema, RunKind: specv2.RunKindExpansion, Name: "home", KitAssignment: assignment, Goals: goals,
+				Access: specv2.AccessIntent{Mode: specv2.AccessModeLocal},
+			}, BaseSpec: tc.base})
+			if err != nil {
+				t.Fatal(err)
+			}
+			req := httptest.NewRequest(http.MethodPost, "/api/v1/wizard/preview", strings.NewReader(string(body)))
+			req = req.WithContext(identity.NewContext(req.Context(), &identity.Identity{OrgID: tc.tenant, UserID: tc.owner}))
+			rec := httptest.NewRecorder()
+			mux.ServeHTTP(rec, req)
+			if rec.Code != tc.status {
+				t.Fatalf("preview = %d %s, want %d", rec.Code, rec.Body.String(), tc.status)
+			}
+			if tc.status != 200 {
+				if strings.Contains(rec.Body.String(), "cloud-kit") || strings.Contains(rec.Body.String(), "basement-kit") {
+					t.Fatal("kit leaked in refusal")
+				}
+				return
+			}
+			var response struct {
+				Data struct {
+					Valid     bool
+					Kit       string `json:"kit_slug"`
+					Spec      map[string]any
+					SmartHome specv2.SmartHomeRecommendation `json:"smart_home_recommendation"`
+				}
+			}
+			if err := json.Unmarshal(rec.Body.Bytes(), &response); err != nil {
+				t.Fatal(err)
+			}
+			data := response.Data
+			workloads, _ := data.Spec["workloads"].(map[string]any)
+			if tc.id == "cloud" && !strings.Contains(rec.Body.String(), "app.owned.example.org") {
+				t.Fatalf("legacy address not restored: %s", rec.Body.String())
+			}
+			if checkExisting && data.SmartHome.ManagementScope != "observed" {
+				t.Fatalf("existing Smart Home not recognized: %s", rec.Body.String())
+			}
+			if !data.Valid || data.Kit != tc.kit || previewKitSlug(data.Spec) != tc.kit || workloads["media"] == nil {
+				t.Fatalf("unexpected preview: %s", rec.Body.String())
+			}
+		})
+	}
+	if stored["workloads"].(map[string]any)["media"] != nil {
+		t.Fatal("preview mutated deployment")
 	}
 }

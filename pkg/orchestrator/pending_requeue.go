@@ -196,6 +196,12 @@ func (o *Orchestrator) requeuePendingJobRows(ctx context.Context, tenantID strin
 		if !o.ownsJobType(jobs.JobType(row.Type)) {
 			continue
 		}
+		automatic := row.Type == string(jobs.JobTypeStackKitLifecycle) && row.Payload["automatic_policy_authorized"] == true
+		if automatic && checkRecoveryWindow {
+			// The periodic reclaimer runs at startup too. Only its locked
+			// claim check can readmit an automatic application job.
+			continue
+		}
 		if _, queued := o.queue.Get(row.ID); queued {
 			continue
 		}
@@ -260,7 +266,15 @@ func (o *Orchestrator) requeuePendingJobRows(ctx context.Context, tenantID strin
 			Result:      row.Result,
 			MaxAttempts: pendingJobMaxAttempts(jobType),
 		}
-		if err := o.enqueueWithSync(job, tenantID); err != nil {
+		if automatic {
+			err = job.BindTenantID(tenantID)
+			if err == nil {
+				err = o.enqueueReservedJob(job, tenantID)
+			}
+		} else {
+			err = o.enqueueWithSync(job, tenantID)
+		}
+		if err != nil {
 			o.log.Warn("pending_job_requeue_failed", "job_id", row.ID, "stack_id", row.StackID, "error", err)
 			continue
 		}

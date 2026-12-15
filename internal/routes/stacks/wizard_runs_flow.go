@@ -49,6 +49,9 @@ func (h wizardRunHandlers) runWizardFound(e *httpx.Event, run *wizardRunState) e
 	if handled {
 		return nil
 	}
+	if run.request.Managed != nil {
+		normalized.RunLifetime = run.request.Managed.RunLifetime
+	}
 	// Top-level stackkit keeps the provision payload on the StackKits
 	// handoff shape. The Architecture v2 projection in StackSpecV2 is the
 	// document the pinned CLI executes.
@@ -860,9 +863,9 @@ func (h wizardRunHandlers) runWizardJoin(e *httpx.Event, run *wizardRunState) er
 		return nil
 	}
 	run.existingServerIDs = baseline
-	base, migrated, handled := h.resolveWizardJoinBase(e, run, stack)
-	if handled {
-		return nil
+	base, migrated, baseErr := h.resolveWizardJoinBase(run, stack)
+	if baseErr != nil {
+		return baseErr
 	}
 
 	projection, persisted, handled := h.resolveJoinProjection(e, run, stack, base)
@@ -1061,17 +1064,11 @@ func (h wizardRunHandlers) runWizardJoin(e *httpx.Event, run *wizardRunState) er
 // canonical. Otherwise it materializes the kit's Architecture v2 seed so
 // Additional Node can proceed without sending a v1 document (or v2 fields
 // such as useCases on v1) through the StackKits migrate adapter.
-func (h wizardRunHandlers) resolveWizardJoinBase(e *httpx.Event, run *wizardRunState, stack *controlplane.Stack) (map[string]any, bool, bool) {
-	if base, ok := stack.Config[stackConfigKeySpecV2].(map[string]any); ok && len(base) > 0 {
-		if err := specv2.RequireCanonicalV2(base); err == nil {
-			return base, false, false
-		}
-	}
-	return h.seedWizardJoinBase(e, run, stack)
-}
-
-func (h wizardRunHandlers) seedWizardJoinBase(e *httpx.Event, run *wizardRunState, stack *controlplane.Stack) (map[string]any, bool, bool) {
+func (h wizardRunHandlers) resolveWizardJoinBase(run *wizardRunState, stack *controlplane.Stack) (map[string]any, bool, error) {
 	stored, _ := stack.Config[stackConfigKeySpecV2].(map[string]any)
+	if specv2.RequireCanonicalV2(stored) == nil {
+		return stored, false, nil
+	}
 	legacy := stackSpecMapFromValueOrEmpty(stack.Config["user_config"])
 	targetKit := wizardLegacyMigrationTarget(run.request.Intent.KitAssignment.KitSlug, stack.Config, stored)
 	if targetKit == "" {
@@ -1080,52 +1077,88 @@ func (h wizardRunHandlers) seedWizardJoinBase(e *httpx.Event, run *wizardRunStat
 	if targetKit == "" {
 		targetKit = specv2.KitSlugBasement
 	}
-	if h.cfg.Seeds == nil {
-		_ = httpx.Error(e, http.StatusServiceUnavailable, ksapi.ErrCodeUnavailable,
+	base, err := materializeWizardSeed(h.cfg.Seeds, stack.Name, targetKit, run.request.Intent.Access.Mode, wizardLegacyDomainBase(stored, legacy))
+	return base, err == nil, err
+}
+
+// WizardExtendPreviewSeed reads only the caller's deployment. A supplied
+// preview base may describe that kit, but cannot select a different deployment
+// or supply a missing deployment identity.
+func WizardExtendPreviewSeed(e *httpx.Event, store StackReader, seeds specv2.SeedSource, intent specv2.WizardIntent, supplied map[string]any) (map[string]any, error) {
+	stack, err := findOwnedStack(e, store, intent.KitAssignment.KitDeploymentID)
+	if err != nil {
+		return nil, err
+	}
+	stored, _ := stack.Config[stackConfigKeySpecV2].(map[string]any)
+	if len(supplied) == 0 && specv2.RequireCanonicalV2(stored) == nil {
+		return stored, nil
+	}
+	legacy := stackSpecMapFromValueOrEmpty(stack.Config["user_config"])
+	kit := wizardDeploymentKit(stack, stored)
+	if kit == "" {
+		kit = wizardLegacyMigrationTarget("", stack.Config, legacy)
+	}
+	if kit == "" {
+		kit = wizardLegacyMigrationTarget(fieldString(stack.Config, "stackkit_foundation"), stack.Config, stack.Config)
+	}
+	if !specv2.IsKnownKitSlug(kit) {
+		return nil, httpx.NewAPIError(http.StatusConflict, ksapi.ErrCodeConflict, "This deployment has no known kit to extend", map[string]any{"reason_code": "wizard_extend_requires_v2"})
+	}
+	if len(supplied) > 0 {
+		if specv2.RequireCanonicalV2(supplied) != nil || wizardDeploymentKit(stack, supplied) != kit {
+			return nil, httpx.NewBadRequestError("Invalid base StackSpec for this deployment", nil)
+		}
+		// A caller-supplied base is not proof of a previously admitted Wiki.
+		if err := preserveExistingWikiOnly(supplied, stored); err != nil {
+			return nil, httpx.NewBadRequestError("Invalid managed Wiki in base StackSpec", nil)
+		}
+		return supplied, nil
+	}
+	return materializeWizardSeed(seeds, stack.Name, kit, intent.Access.Mode, wizardLegacyDomainBase(stored, legacy, stack.Config))
+}
+
+func materializeWizardSeed(seeds specv2.SeedSource, name, targetKit, access, domain string) (map[string]any, error) {
+	if seeds == nil {
+		return nil, httpx.NewAPIError(http.StatusServiceUnavailable, ksapi.ErrCodeUnavailable,
 			"Kit seed templates are not configured", wizardRunDetails(
 				"wizard_seed_templates_unavailable", true,
 				"Server missing seed templates",
 				"The server has no HOMELAB_STACKKIT_SPEC_TEMPLATES configured; wizard runs cannot project a kit spec.",
 			))
-		return nil, false, true
 	}
-	seed, seedErr := h.cfg.Seeds.Seed(targetKit)
+	seed, seedErr := seeds.Seed(targetKit)
 	if seedErr != nil {
-		_ = httpx.Error(e, http.StatusServiceUnavailable, ksapi.ErrCodeUnavailable,
+		return nil, httpx.NewAPIError(http.StatusServiceUnavailable, ksapi.ErrCodeUnavailable,
 			"Kit seed unavailable", wizardRunDetails(
 				"wizard_seed_unavailable", true,
 				"Kit seed unavailable",
 				"The requested kit's seed template could not be read: "+seedErr.Error(),
 			))
-		return nil, false, true
 	}
 	base := cloneMapForMutation(seed)
 	if specv2.RequireCanonicalV2(base) != nil {
-		writeWizardJoinRequiresV2(e, targetKit)
-		return nil, false, true
+		return nil, wizardJoinRequiresV2(targetKit)
 	}
 	metadata := map[string]any{}
 	if existing, ok := base["metadata"].(map[string]any); ok {
 		metadata = cloneMapForMutation(existing)
 	}
-	if name := strings.TrimSpace(stack.Name); name != "" {
+	if name := strings.TrimSpace(name); name != "" {
 		metadata["name"] = name
 	}
 	base["metadata"] = metadata
 	// The seed carries the release's template address, never this homelab's:
 	// keep the address the legacy stack already owns.
-	access := run.request.Intent.Access.Mode
-	if err := specv2.ApplySeedDeploymentDomain(base, targetKit, wizardLegacyDomainBase(stored, legacy),
+	if err := specv2.ApplySeedDeploymentDomain(base, targetKit, domain,
 		access == "" || access == specv2.AccessModeLocal); err != nil {
-		_ = httpx.Error(e, http.StatusConflict, ksapi.ErrCodeConflict,
+		return nil, httpx.NewAPIError(http.StatusConflict, ksapi.ErrCodeConflict,
 			"The homelab has no usable domain", wizardRunDetails(
 				"wizard_join_domain_unresolved", false,
 				"This homelab has no usable domain",
-				"Add-server keeps the address the homelab already owns, and its configuration names none it can use: "+err.Error(),
+				"The deployment needs a usable address: "+err.Error(),
 			))
-		return nil, false, true
 	}
-	return base, true, false
+	return base, nil
 }
 
 // wizardLegacyDomainBase reads the address a legacy stack already owns, in the
@@ -1166,7 +1199,7 @@ func wizardLegacyMigrationTarget(explicit string, config, legacy map[string]any)
 	return ""
 }
 
-func writeWizardJoinRequiresV2(e *httpx.Event, targetKit string) {
+func wizardJoinRequiresV2(targetKit string) error {
 	details := wizardRunDetails(
 		"wizard_join_requires_v2", false,
 		"This homelab is not Architecture v2",
@@ -1175,7 +1208,7 @@ func writeWizardJoinRequiresV2(e *httpx.Event, targetKit string) {
 	if targetKit != "" {
 		details["target_kit"] = targetKit
 	}
-	_ = httpx.Error(e, http.StatusConflict, ksapi.ErrCodeConflict,
+	return httpx.NewAPIError(http.StatusConflict, ksapi.ErrCodeConflict,
 		"Join requires an Architecture v2 StackSpec", details)
 }
 

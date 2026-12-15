@@ -190,11 +190,15 @@ func decodesStrictly(raw []byte) bool {
 func (r *Remote) HostMaintenanceCapabilities() []string {
 	var capabilities []string
 	for _, capability := range r.capabilities() {
-		if capability != stackkitcommand.ApplicationAdoptionCapability && capability != stackkitcommand.ApplicationConnectorCapability && capability != PowerCapability {
+		if !applicationCapability(capability) && capability != PowerCapability {
 			capabilities = append(capabilities, capability)
 		}
 	}
 	return capabilities
+}
+
+func applicationCapability(capability string) bool {
+	return capability == stackkitcommand.ApplicationAdoptionCapability || capability == stackkitcommand.ApplicationConnectorCapability || capability == stackkitcommand.ReviewedConnectorCapability
 }
 
 // ApplicationCapabilities relays the privileged executor's release-derived
@@ -202,7 +206,7 @@ func (r *Remote) HostMaintenanceCapabilities() []string {
 func (r *Remote) ApplicationCapabilities() []string {
 	var capabilities []string
 	for _, capability := range r.capabilities() {
-		if capability == stackkitcommand.ApplicationAdoptionCapability || capability == stackkitcommand.ApplicationConnectorCapability {
+		if applicationCapability(capability) {
 			capabilities = append(capabilities, capability)
 		}
 	}

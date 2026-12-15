@@ -20,6 +20,7 @@ import (
 	"github.com/kombifyio/homelab/pkg/ril/actioncontract"
 	"github.com/kombifyio/homelab/pkg/ril/primitives"
 	"github.com/kombifyio/homelab/pkg/stackkitcommand"
+	"google.golang.org/protobuf/proto"
 )
 
 const (
@@ -113,6 +114,8 @@ type dispatch struct {
 	worker   string
 	result   *agentpb.StackKitResult
 	enqueued bool
+	// A governed restart must leave the same applied plan in place.
+	beforeRestart stackkitcommand.VerifyPlanEvidence
 	// effects and intent carry the managed job's aggregate capture of a
 	// start or stop to its projection after the node's evidence.
 	effects jobs.RILLifecycleEffects
@@ -186,6 +189,18 @@ func (d *StackKitDispatcher) Execute(ctx context.Context, request rilaction.Requ
 		}
 		if err := stackkitcommand.ValidateCommand(command); err != nil {
 			return err
+		}
+		if command.Operation == agentpb.StackKitOperation_STACKKIT_OPERATION_SERVICE_RESTART {
+			// A stack's approved plan can differ from the plan installed on
+			// this node. Read the local apply evidence before any mutation.
+			if !release.VerifyExpectedPlanSupported() || !proto.Equal(command.Release, grpcserver.StackKitReleasePinFor(*release)) {
+				return fmt.Errorf("restart requires the qualified release with plan verification")
+			}
+			before, ok := d.verifyService(ctx, prepared, request.ResolvedPlanHash, true)
+			if !ok || ctx.Err() != nil {
+				return fmt.Errorf("restart requires the approved plan on the addressed node")
+			}
+			prepared.beforeRestart = before
 		}
 		sent = prepared
 		sent.enqueued = true
@@ -500,18 +515,33 @@ func (d *StackKitDispatcher) serviceOutcome(ctx context.Context, request rilacti
 	if !ok {
 		return closedOutcome(false, observed, action, action, reason, failed)
 	}
+	restart := sent.command.Operation == agentpb.StackKitOperation_STACKKIT_OPERATION_SERVICE_RESTART
+	if restart {
+		if _, err := stackkitcommand.ParseServiceActionEvidence(sent.command, sent.result); err != nil {
+			return closedOutcome(false, false, action, action, "restart_receipt_invalid", failed)
+		}
+	}
 	checks := []rilaction.VerificationCheck{{ID: action, Status: "passed"}}
 	codes := []string{action + "-succeeded"}
 	succeeded := true
 	if sent.command.Operation != agentpb.StackKitOperation_STACKKIT_OPERATION_SERVICE_STOP {
-		verified := d.verifyAfter(ctx, sent)
+		after, verified := d.verifyService(ctx, sent, request.ResolvedPlanHash, false)
+		if restart {
+			before := sent.beforeRestart
+			verified = verified && before.Offline && !after.Offline &&
+				before.PlanHash == after.PlanHash && before.ApplyResultHash == after.ApplyResultHash &&
+				before.EvidenceBundleHash == after.EvidenceBundleHash
+		}
 		checks = append(checks, rilaction.VerificationCheck{ID: "stackkit-verify", Status: checkStatus(verified)})
 		if !verified {
 			succeeded = false
+			if restart {
+				codes = []string{action + "-failed"}
+			}
 			codes = append(codes, "stackkit-verify-failed")
 		}
 	}
-	if sent.command.Operation != agentpb.StackKitOperation_STACKKIT_OPERATION_SERVICE_RESTART {
+	if !restart {
 		// The successful host effect is retained even when the aggregate
 		// refuses a newer intent; Guard stays the observation authority.
 		projected := sent.effects.ProjectServiceIntent(ctx, request.ExecutionID, sent.request, sent.intent, sent.command, sent.result) == nil
@@ -549,17 +579,46 @@ func (d *StackKitDispatcher) applicationOutcome(ctx context.Context, request ril
 	return withCodes(result, codes)
 }
 
-func (d *StackKitDispatcher) verifyAfter(ctx context.Context, sent dispatch) bool {
+func (d *StackKitDispatcher) verifyService(ctx context.Context, sent dispatch, planHash string, beforeRestart bool) (stackkitcommand.VerifyPlanEvidence, bool) {
+	var empty stackkitcommand.VerifyPlanEvidence
 	verifyRequest := sent.request
 	verifyRequest.Operation = jobs.StackKitLifecycleVerify
 	verifyRequest.OwnerApproved = false
 	verifyRequest.ServiceID, verifyRequest.DurableJobID, verifyRequest.ServiceActionDigest = "", "", ""
-	command, err := jobs.StackKitLifecycleCommand(sent.command.CommandId+"-verify", verifyRequest, sent.release)
+	restart := sent.command.Operation == agentpb.StackKitOperation_STACKKIT_OPERATION_SERVICE_RESTART
+	suffix := "-verify"
+	if restart {
+		if planHash == "" {
+			return empty, false
+		}
+		verifyRequest.ServiceKey = ""
+		verifyRequest.Offline = beforeRestart
+		if beforeRestart {
+			suffix = "-verify-before"
+		}
+	}
+	command, err := jobs.StackKitLifecycleCommand(sent.command.CommandId+suffix, verifyRequest, sent.release)
 	if err != nil {
-		return false
+		return empty, false
+	}
+	if restart {
+		command.ExpectedPlanHash = planHash
+		if err := stackkitcommand.ValidateCommand(command); err != nil {
+			return empty, false
+		}
 	}
 	result, err := jobs.SendStackKitCommandBoundedForTenant(ctx, d.sender, verifyRequest.TenantID, sent.worker, command)
-	return err == nil && stackkitcommand.ValidateResult(result, command) == nil && result.Success
+	if err != nil || stackkitcommand.ValidateResult(result, command) != nil || !result.Success {
+		return empty, false
+	}
+	if !restart {
+		return empty, true
+	}
+	if !proto.Equal(command.Release, sent.command.Release) {
+		return empty, false
+	}
+	evidence, err := stackkitcommand.ParseVerifyPlanEvidence(command, result)
+	return evidence, err == nil
 }
 
 func closedOutcome(succeeded, observed bool, check, summary, reason string, recovery rilaction.RecoveryEvidence) outcome {

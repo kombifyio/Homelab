@@ -1,11 +1,12 @@
 <script lang="ts">
-  import { onMount, tick } from "svelte";
+  import { onMount, tick, type Snippet } from "svelte";
   import type { SetupHardwareHints } from "@kombiverselabs/ui/usecase";
   import {
     creationGoals,
     supportsCreationChoice,
     type CreationGoal,
     type CreationPresentation,
+    type CreationStackChoices,
     type CreationStage,
   } from "#lib/wizard/creationGoals.js";
   import {
@@ -75,6 +76,8 @@
     detectedExistingApps = [],
     onAdoptExistingApp,
     onOverrideExistingApp,
+    stackChoices,
+    homelab,
   }: {
     config: GoalsSlice;
     catalog: Map<string, UseCaseCatalogView>;
@@ -113,6 +116,10 @@
     detectedExistingApps?: DetectedExistingApp[];
     onAdoptExistingApp?: (app: DetectedExistingApp) => void;
     onOverrideExistingApp?: (app: DetectedExistingApp) => void;
+    /** The homelab-wide answers each card starts from. */
+    stackChoices?: CreationStackChoices;
+    /** The homelab-wide questions of the configuration, beside the list. */
+    homelab?: Snippet;
   } = $props();
 
   const PRESENTATION_KEY = "kombify.creation.presentation";
@@ -383,6 +390,8 @@
       {detectedExistingApps}
       {onAdoptExistingApp}
       {onOverrideExistingApp}
+      {stackChoices}
+      {homelab}
     />
   {:else}
     <CreationGoalsPick

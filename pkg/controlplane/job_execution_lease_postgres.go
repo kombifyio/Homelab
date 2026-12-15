@@ -148,17 +148,20 @@ func (s *PostgresStore) ReclaimExpiredJobExecution(
 	if !validReclaimExpiredJobExecutionRequest(req) {
 		return nil, fmt.Errorf("controlplane: exact expired job execution identity required")
 	}
-	patchJSON, err := marshalJobResult(req.ResultPatch)
-	if err != nil {
-		return nil, err
-	}
 	reclaimedAt := req.ReclaimedAt.UTC()
 	if reclaimedAt.IsZero() {
 		reclaimedAt = time.Now().UTC()
 	}
 
 	var out *Job
-	err = s.withTenant(ctx, req.TenantID, func(tx *sql.Tx) error {
+	err := s.withTenant(ctx, req.TenantID, func(tx *sql.Tx) error {
+		if err := reclaimAutomaticUpdate(ctx, tx, &req); err != nil {
+			return err
+		}
+		patchJSON, err := marshalJobResult(req.ResultPatch)
+		if err != nil {
+			return err
+		}
 		job, scanErr := scanJob(tx.QueryRowContext(ctx, `
 			UPDATE jobs
 			SET state = 'failed', error = $4, error_details = NULLIF($5, ''),
@@ -169,11 +172,12 @@ func (s *PostgresStore) ReclaimExpiredJobExecution(
 				AND state = 'running'
 				AND execution_lease_expires_at IS NOT NULL
 				AND execution_lease_expires_at <= $8
+				AND execution_lease_expires_at <= clock_timestamp()
 				AND COALESCE(execution_owner_id, '') = $9
 				AND NOT EXISTS (
 					SELECT 1 FROM typed_agent_commands c
 					WHERE c.tenant_id = $1
-						AND left(c.command_id, length($2) + 1) = $2 || '-'
+						AND (c.command_id = $2 OR left(c.command_id, length($2) + 1) = $2 || '-')
 						AND c.command_family = 'stackkit' AND c.mutating
 						AND c.state = 'dispatched'
 						AND c.dispatched_at + make_interval(secs => COALESCE((c.command_json->>'timeoutSeconds')::int, 0) + $10) > now()

@@ -5,6 +5,7 @@
  */
 import { getContext, setContext } from "svelte";
 import type { Readable } from "svelte/store";
+import type { ManagedServerAllowance } from "#lib/api/stacks.js";
 import type { Worker } from "#lib/api/workers.js";
 import type { FeatureFlag, FeaturesErrorKind } from "#lib/stores/features.js";
 import type {
@@ -24,6 +25,27 @@ export interface CreationContext {
     readonly walletSource: string;
     readonly signedInAccount: SignedInOwnerAccount;
   };
+  /**
+   * The plan a managed server needs, on a surface that sells one (the hosted
+   * app). Absent elsewhere: the Server step then names no plan.
+   */
+  readonly managedPlan?: {
+    /** Cloud's plan page; a completed checkout returns to this creation. */
+    readonly href: string;
+    /**
+     * The person came back from that checkout and this creation has not acted
+     * on it yet.
+     */
+    readonly returned: boolean;
+    /**
+     * Ends the return for this creation: the Server step chose the managed
+     * server, or the person chose something else. A step mounted again later
+     * then keeps that choice.
+     */
+    endReturn(): void;
+    /** Whether the account's plan includes a managed server at this provider. */
+    allowance(providerId: string): Promise<ManagedServerAllowance>;
+  };
   features: {
     all: Readable<Map<string, FeatureFlag>>;
     ready: Readable<boolean>;
@@ -38,6 +60,8 @@ export interface CreationContext {
     /** The person's proposed setup depth for a new homelab. */
     readonly setupAutonomy: SelfDisclosureSetupAutonomy | null;
     load(): Promise<unknown>;
+    /** Stores the setup autonomy into the person's own profile (§9.4). */
+    saveSetupAutonomy(value: SelfDisclosureSetupAutonomy): Promise<void>;
   };
   appearance: Readable<"light" | "dark">;
   inventory: {

@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"io/fs"
 	"log/slog"
 	"net/http"
 	"net/url"
@@ -64,6 +65,7 @@ import (
 	"github.com/kombifyio/homelab/pkg/monthlyruntime"
 	"github.com/kombifyio/homelab/pkg/orchestrator"
 	"github.com/kombifyio/homelab/pkg/ril/actions"
+	"github.com/kombifyio/homelab/pkg/ril/signals"
 	"github.com/kombifyio/homelab/pkg/ril/workflow"
 	"github.com/kombifyio/homelab/pkg/serviceauth"
 	"github.com/kombifyio/homelab/pkg/stackrouting"
@@ -100,6 +102,7 @@ type v2Boot struct {
 	registry              *providers.Registry
 	authStore             controlplane.AuthStore
 	serverEventProjector  controlplane.ServerEventProjector
+	guardFailureProjector controlplane.GuardFailureProjector
 	failureTelemetry      *failureknowledge.Telemetry
 	cookieName            string
 	defaultTenant         string
@@ -130,6 +133,7 @@ type monitoringBoot struct {
 }
 
 type routeDeps struct {
+	rilSignalWorker         *signals.Worker
 	startup                 *startupContext
 	orch                    *orchestrator.Orchestrator
 	grpc                    *grpcBoot
@@ -474,11 +478,11 @@ func runHomelab(ctx context.Context) error {
 		orch.AddTerminalJobObserver(terminalJobHintObserver{hints: changeHints})
 	}
 	if notificationOutbox != nil || serverOwnerFGAEvents != nil {
-		v2Boot.serverEventProjector = serverEventHintProjector{
-			nodeLifecycleNotificationProjector: nodeLifecycleNotificationProjector{outbox: notificationOutbox},
-			hints:                              changeHints,
-			fgaOwners:                          serverOwnerFGAEvents,
+		projector := serverEventHintProjector{hints: changeHints, fgaOwners: serverOwnerFGAEvents}
+		if notificationOutbox != nil {
+			projector.outbox = notificationOutbox
 		}
+		v2Boot.serverEventProjector = projector
 	}
 	if store := controlPlanePostgresStore(v2Boot); store != nil {
 		orch.AddTerminalJobObserver(guardHeartbeatTimeoutProjector{store: store})
@@ -490,6 +494,9 @@ func runHomelab(ctx context.Context) error {
 		}
 	}
 	rilSignalOutbox, rilSignalWorker := bootRILSignalRuntime(v2Boot, startup.cfg.Edition, buildRevision, log)
+	if rilSignalWorker != nil {
+		v2Boot.guardFailureProjector = rilSignalOutbox
+	}
 	guardReach := bootGuardReach(v2Boot, startup.cfg.Edition, orch, log)
 	guardPosture := stableBootComponent(func() *guardposture.Service { return bootGuardPosture(ctx, v2Boot, orch, notificationOutbox, log) })
 	if config.RunsSharedWork() {
@@ -547,6 +554,7 @@ func runHomelab(ctx context.Context) error {
 		defer transferRelay.Close()
 	}
 	deps := routeDeps{
+		rilSignalWorker:         rilSignalWorker,
 		startup:                 startup,
 		orch:                    orch,
 		grpc:                    grpcState,
@@ -726,6 +734,10 @@ func handleEarlyCommand(ctx context.Context, args []string) (bool, error) {
 		return true, runExecutionQualification(ctx)
 	case "backup-worker-journey":
 		return true, runBackupWorkerJourney(ctx)
+	case "disk-custody-verify":
+		return true, runDiskCustodyVerify(ctx, args[2:])
+	case "hosted-state-check":
+		return true, runHostedStateCheck()
 	case "database-delivery":
 		return true, runDatabaseDelivery(ctx, args[2:])
 	case "provider-control-bootstrap":
@@ -780,12 +792,239 @@ func homelabSentryRelease() string {
 	return ""
 }
 
+// validateHostedEphemeralState is the preventing control for the
+// disk-independent hosted runtime (platform-fl2jyt): the primary hosted
+// (Stable) runtime keeps durable custody in Postgres, so its state
+// directory must be ephemeral and its instance identity explicitly pinned.
+// A configuration that points state back at the persistent /data mount, or
+// that omits HOMELAB_INSTANCE_ID (which would mint a fresh identity on
+// every ephemeral boot), fails closed here instead of silently depending
+// on the disk again. Secondary channels keep their own posture.
+func validateHostedEphemeralState(cfg *config.Config) error {
+	if !hostedRuntime(cfg) || config.SecondaryChannel() {
+		return nil
+	}
+	if strings.TrimSpace(os.Getenv(instance.PinEnv)) == "" {
+		return fmt.Errorf("hosted runtime requires %s: instance identity must be stable and explicit without a persistent data directory", instance.PinEnv)
+	}
+	// The image default for the data root is the self-host volume, and the
+	// entrypoint falls back to it while this process would fall back to a
+	// relative "state": a hosted boot must take the root the environment
+	// contract pins, never a default.
+	if strings.TrimSpace(os.Getenv("HOMELAB_DATA_DIR")) == "" {
+		return fmt.Errorf("hosted runtime requires HOMELAB_DATA_DIR: the ephemeral state root must be pinned by the environment contract, not left to an image default")
+	}
+	// Every path the hosted runtime writes counts, not only the data root: a
+	// HOMELAB_STATE_DIR/HOMELAB_TSDB_DIR/HOMELAB_RUNTIME_LOG_PATH override
+	// pointing at the mount would reintroduce the dependence while the data
+	// directory itself looks ephemeral. HOMELAB_SPEC_BASE_DIR is the base of
+	// the stack work directories and spec files a provision or deploy writes,
+	// STACKKITS_LOG_DIR the log root the entrypoint creates and repairs, and
+	// the temporary directory stages every job's work. The effective values
+	// are checked, defaults included: a descendant of an ephemeral root that is
+	// itself a link onto the mount is the same dependence.
+	stateDir := config.StateDirFromEnv()
+	runtimeLog := orDefault(cfg.Server.RuntimeLogPath, joinStatePath(cfg.Server.DataDir, "runtime-logs.jsonl"))
+	specBase := orDefault(os.Getenv("HOMELAB_SPEC_BASE_DIR"), joinStatePath(cfg.Server.DataDir, "stacks"))
+	logRoot := orDefault(os.Getenv("STACKKITS_LOG_DIR"), joinStatePath(stateDir, "stackkits", "logs"))
+	paths := []struct{ name, path string }{
+		{"data directory", cfg.Server.DataDir},
+		{"data directory override", os.Getenv("HOMELAB_DATA_DIR")},
+		{"state directory", stateDir},
+		// The helpers trim these two; the entrypoint does not, so the raw
+		// spelling is checked as well.
+		{"state directory override", os.Getenv("HOMELAB_STATE_DIR")},
+		{"legacy state directory override", os.Getenv("HOMELAB_PB_DATA_DIR")},
+		{"TSDB directory", cfg.Monitoring.TSDBDir},
+		{"runtime log path", runtimeLog},
+		{"stack spec base directory", specBase},
+		{"StackKits log directory", logRoot},
+		{"temporary directory", os.TempDir()},
+	}
+	for _, p := range paths {
+		if p.path == "" {
+			continue
+		}
+		// Refused rather than reinterpreted: some writers trim a configured
+		// value before using it (the state directory, the runtime-log spool,
+		// the job spec base) while the entrypoint keeps it verbatim, so a
+		// padded value is two different directories and neither is a hosted
+		// state path to guess about.
+		if trimmed := strings.TrimSpace(p.path); trimmed != p.path {
+			return fmt.Errorf("hosted runtime %s %q carries surrounding whitespace; a hosted state path must name its directory exactly", p.name, p.path)
+		}
+		resolved, err := resolveHostedStatePath(p.path)
+		if err != nil {
+			return fmt.Errorf("hosted runtime %s %q cannot be resolved against %s: %w", p.name, p.path, hostedStateMount, err)
+		}
+		if resolved == hostedStateMount || strings.HasPrefix(resolved, hostedStateMount+"/") {
+			return fmt.Errorf("hosted runtime %s %q depends on the persistent %s mount; use the ephemeral state directory pinned by the environment contract", p.name, p.path, hostedStateMount)
+		}
+	}
+	return nil
+}
+
+// runHostedStateCheck runs the ephemeral-state rule alone, before this
+// process opens a server, a worker or the database. The unified entrypoint
+// calls it before it creates or repairs any state directory, so a hosted
+// configuration that points state at the persistent mount refuses before the
+// first byte lands on it (platform-fl2jyt).
+//
+// Exit statuses are the contract the entrypoint reads: 0 admits the boot (also
+// for a self-hosted edition, which this rule does not cover), 2 means a state
+// path resolves onto the persistent mount and the boot must stop before the
+// first directory is created, and 1 means the rule could not be evaluated.
+func runHostedStateCheck() error {
+	cfg, err := config.Load("")
+	if err != nil {
+		return fmt.Errorf("load config: %w", err)
+	}
+	if err := validateHostedEphemeralState(cfg); err != nil {
+		fmt.Fprintf(os.Stderr, "hosted_state_mount_dependence: %v\n", err)
+		os.Exit(hostedStateDependentStatus)
+	}
+	fmt.Println("hosted_state_ephemeral_ok")
+	return nil
+}
+
+// hostedStateDependentStatus is the exit status that refuses the boot.
+const hostedStateDependentStatus = 2
+
+// hostedStateMount is the persistent disk mount the hosted runtime must not
+// depend on (platform-fl2jyt).
+const hostedStateMount = "/data"
+
+// resolveHostedStatePath returns the absolute path a configured state path
+// denotes, with the links the kernel would follow when the file is opened. The
+// rule stays sound by refusing the one thing a hosted state path never needs: a
+// ".." component, which is the only way a lexical reading and the kernel can
+// disagree once links are involved. Every existing component is then inspected,
+// a link is followed in place, and the first missing component ends the walk —
+// nothing below it exists, so a later create only makes plain directories. A
+// dangling link is followed to its target, where a create would land. The
+// configured value is used exactly as its writer uses it: surrounding
+// whitespace is a real pathname character to the writers that keep it, so
+// trimming here would check a different directory than the one written.
+func resolveHostedStatePath(path string) (string, error) {
+	if strings.TrimSpace(path) == "" {
+		return "", nil
+	}
+	trimmed := path
+	if !filepath.IsAbs(trimmed) {
+		wd, err := os.Getwd()
+		if err != nil {
+			return "", err
+		}
+		trimmed = wd + string(filepath.Separator) + trimmed
+	}
+	for followed := 0; followed <= maxHostedStateLinks; followed++ {
+		// Checked on every round: a link target may introduce a ".." of its own.
+		if err := rejectParentComponents(trimmed); err != nil {
+			return "", err
+		}
+		next, linked, err := resolveFirstSymlink(trimmed)
+		if err != nil {
+			return "", err
+		}
+		if !linked {
+			return filepath.Clean(trimmed), nil
+		}
+		trimmed = next
+	}
+	return "", fmt.Errorf("%q resolves through more than %d symlinks", path, maxHostedStateLinks)
+}
+
+// rejectParentComponents refuses a ".." component. A hosted state path is
+// configured, never relative, so this costs nothing real and removes the one
+// case where a lexical reading and the kernel disagree once links are involved.
+func rejectParentComponents(path string) error {
+	for _, part := range strings.Split(path, string(filepath.Separator)) {
+		if part == ".." {
+			return fmt.Errorf("%q carries a parent component; a hosted state path must name its directory directly", path)
+		}
+	}
+	return nil
+}
+
+// maxHostedStateLinks bounds resolution the way the kernel bounds symlink
+// following; past it the path is refused instead of guessed.
+const maxHostedStateLinks = 255
+
+// resolveFirstSymlink replaces the first symlinked component of an absolute
+// path with its link target and keeps every component after it, so the caller
+// can resolve a chain one link at a time. A ".." component is refused, and the
+// walk stops at the first missing component. It reports false when the path
+// holds no link to follow.
+func resolveFirstSymlink(path string) (string, bool, error) {
+	parts := strings.Split(strings.TrimPrefix(path, string(filepath.Separator)), string(filepath.Separator))
+	var resolved []string
+	for index, part := range parts {
+		switch part {
+		case "", ".":
+			continue
+		case "..":
+			return "", false, fmt.Errorf("%q carries a \"..\" component; a hosted state path must be absolute and direct", path)
+		}
+		resolved = append(resolved, part)
+		current := string(filepath.Separator) + strings.Join(resolved, string(filepath.Separator))
+		info, err := os.Lstat(current)
+		if err != nil {
+			// The first missing component ends the walk: nothing deeper
+			// exists, so nothing deeper can be a link, and a create below it
+			// makes plain directories. Any other error (permission, I/O) is
+			// not proof of absence and never admits the path.
+			if errors.Is(err, fs.ErrNotExist) {
+				return "", false, nil
+			}
+			return "", false, fmt.Errorf("inspect %q: %w", current, err)
+		}
+		if info.Mode()&os.ModeSymlink == 0 {
+			continue
+		}
+		target, err := os.Readlink(current)
+		if err != nil {
+			return "", false, err
+		}
+		if !filepath.IsAbs(target) {
+			parent := string(filepath.Separator) + strings.Join(resolved[:len(resolved)-1], string(filepath.Separator))
+			target = parent + string(filepath.Separator) + target
+		}
+		if rest := parts[index+1:]; len(rest) > 0 {
+			target = target + string(filepath.Separator) + strings.Join(rest, string(filepath.Separator))
+		}
+		return target, true, nil
+	}
+	return "", false, nil
+}
+
+// joinStatePath joins a state path without cleaning its components, so a link
+// followed by ".." keeps the meaning the kernel gives it.
+func joinStatePath(base string, leaves ...string) string {
+	joined := strings.TrimSuffix(base, string(filepath.Separator))
+	for _, leaf := range leaves {
+		joined += string(filepath.Separator) + leaf
+	}
+	return joined
+}
+
+// orDefault returns the override exactly as its writer uses it, or the value it
+// defaults to when the override is empty.
+func orDefault(value, fallback string) string {
+	if strings.TrimSpace(value) == "" {
+		return fallback
+	}
+	return value
+}
+
 func loadStartupContext(log *logger.Logger) (*startupContext, error) {
 	cfg, err := config.Load("")
 	if err != nil {
 		return nil, fmt.Errorf("load config: %w", err)
 	}
 	if err := cfg.ValidateLocalPosture(); err != nil {
+		return nil, err
+	}
+	if err := validateHostedEphemeralState(cfg); err != nil {
 		return nil, err
 	}
 	identity, err := instance.NewResolver(cfg.Server.DataDir).Load()
@@ -999,6 +1238,13 @@ func configureV2Auth(ctx context.Context, cfg *config.Config, log *logger.Logger
 		tenantResolver = v2CloudTenantResolver(boot.defaultTenant)
 	}
 	userUpsert := v2CloudUserUpsert(authStore, boot.saasMode, boot.defaultTenant, newAdministrationEntitlements())
+	// The store of the sign-in's own Gateway API tokens (device_enroll.go): nil
+	// unless this deployment asks for that audience (HOMELAB_V2_AUTH_API_AUDIENCE).
+	gatewayIssuer := ""
+	if provider, providerErr := sharedRegistry.Get(defaultProviderID); providerErr == nil {
+		gatewayIssuer = strings.TrimSpace(provider.Issuer())
+	}
+	gatewayTokens := newInteractiveGatewayTokens(gatewayIssuer, &http.Client{Timeout: deviceExchangeTimeout})
 	authFlow, err := commonauthflow.NewService(commonauthflow.Config{
 		PublicBaseURL:       config.PublicOriginFromEnv(),
 		Providers:           sharedRegistry,
@@ -1013,18 +1259,23 @@ func configureV2Auth(ctx context.Context, cfg *config.Config, log *logger.Logger
 		SessionCookieSecure: cfg.IsProduction(),
 		TenantResolver:      tenantResolver,
 		UserUpsert:          userUpsert,
-		Exchanger:           newRotatingOIDCCodeExchanger(nil, v2FirstEnv(homelabAuthCloudClientSecretNext)),
+		// The sign-in's own Gateway API token, kept only while it carries the fresh
+		// interactive authentication a device enrollment needs (device_enroll.go,
+		// v2 §4). Nil unless this deployment asks for that audience.
+		Exchanger: newRotatingOIDCCodeExchanger(nil, v2FirstEnv(homelabAuthCloudClientSecretNext)).
+			withGatewayTokens(gatewayTokens),
 	})
 	if err != nil {
 		log.Error("v2_auth_flow_invalid", "error", err)
 		return
 	}
-	nativeLogin, nativeAttempts := newNativeLoginHandlers(boot, config.PublicOriginFromEnv())
-	var deviceSignInHandler, deviceGatewayTokenHandler, homeNodePairingHandler http.Handler
+	nativeLogin, nativeAttempts := newNativeLoginHandlers(boot, config.PublicOriginFromEnv(), gatewayTokens)
+	var deviceSignInHandler, deviceGatewayTokenHandler, deviceEnrollHandler, homeNodePairingHandler http.Handler
 	if provider, providerErr := sharedRegistry.Get(defaultProviderID); providerErr == nil {
 		deviceSignInHandler = newDeviceSignInHandler(boot, provider, tenantResolver, userUpsert,
 			config.PublicOriginFromEnv(), cfg.IsProduction())
 		deviceGatewayTokenHandler = newDeviceGatewayTokenHandler(boot, provider, config.PublicOriginFromEnv())
+		deviceEnrollHandler = newDeviceEnrollHandler(boot, provider, config.PublicOriginFromEnv(), gatewayTokens)
 		homeNodePairingHandler = newHomeNodePairingHandler(boot, provider, config.PublicOriginFromEnv())
 	}
 	var refuseSilent func(*http.Request, string) (string, bool)
@@ -1041,10 +1292,10 @@ func configureV2Auth(ctx context.Context, cfg *config.Config, log *logger.Logger
 			config.CanonicalAuthCallbackPath, cfg.IsProduction(),
 		),
 		Callback: v2AuthSilentRefusal(
-			boot.browserSessions.WrapLogin(v2AuthRequireLoginStateBinding(
+			gatewayTokens.captureLogin(boot.browserSessions.WrapLogin(v2AuthRequireLoginStateBinding(
 				v2AuthPublicOriginHandler(authFlow.CallbackHandler(), config.PublicOriginFromEnv()),
 				config.CanonicalAuthCallbackPath, "/login", cfg.IsProduction(),
-			)),
+			)), boot.browserSessions, boot.cookieName),
 			config.CanonicalAuthCallbackPath, cfg.IsProduction(), refuseSilent,
 		),
 		Logout:             boot.browserSessions.WrapLogin(authFlow.LogoutHandler()),
@@ -1053,6 +1304,7 @@ func configureV2Auth(ctx context.Context, cfg *config.Config, log *logger.Logger
 		NativeRedeem:       nativeLogin.NativeRedeem,
 		DeviceSignIn:       deviceSignInHandler,
 		DeviceGatewayToken: deviceGatewayTokenHandler,
+		DeviceEnroll:       deviceEnrollHandler,
 		HomeNodePairing:    homeNodePairingHandler,
 	}))
 	log.Info("v2_auth_enabled", "providers", registry.Len(), "source", source, "default_provider", defaultProviderID, "default_tenant", boot.defaultTenant)

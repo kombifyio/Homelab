@@ -35,6 +35,7 @@ import {
   type ManagedLifecycleEvidence,
   type ManagedUpgradePolicy,
 } from "./managed-lifecycle-receipt";
+import { observeRuntimeLocales } from "./runtime-locale-evidence";
 import {
   assertExistingTargetExtension,
   type SubmittedExtendRun,
@@ -3719,6 +3720,18 @@ test.describe.serial("Runtime E2E scenarios", () => {
           ...RUNTIME_AUTH_OPTIONS,
           fixturePrefix: DOCUMENTS_MEDIA_FIXTURE,
         } : RUNTIME_AUTH_OPTIONS);
+        // Rendered en/de UI-locale observation in a separate context; the
+        // receipt composer binds it to this candidate or rejects it.
+        const localeBrowser = page.context().browser();
+        if (localeBrowser) {
+          await observeRuntimeLocales({
+            browser: localeBrowser,
+            authenticatedPage: page,
+            journey: leaseProvider.id === "centron" ? "B5" : "B4",
+            baseUrl: PRODUCT_BASE,
+            artifactsDir: ARTIFACTS_DIR,
+          });
+        }
 
         if (MANAGED_RUNTIME_RECOVERY_STACK_ID) {
           managedObservationPhase(
@@ -5799,6 +5812,18 @@ test.describe.serial("Runtime E2E scenarios", () => {
       steps: {},
     };
     const auth = await authenticateRuntimeUser("cloud", page, RUNTIME_AUTH_OPTIONS);
+    // Rendered en/de UI-locale observation in a separate context, before any
+    // local-server step; the receipt composer binds or rejects it.
+    const localeBrowser = page.context().browser();
+    if (localeBrowser) {
+      await observeRuntimeLocales({
+        browser: localeBrowser,
+        authenticatedPage: page,
+        journey: "B3",
+        baseUrl: PRODUCT_BASE,
+        artifactsDir: ARTIFACTS_DIR,
+      });
+    }
     let stackId = "";
     let serverId = "";
     let destroyed = false;

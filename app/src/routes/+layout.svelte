@@ -5,6 +5,11 @@
   import { initI18n, tr } from "#lib/i18n.svelte.js";
   import { getInfo } from "#lib/api/health.js";
   import { appDeployLabel, productIdentityLabel } from "#lib/config.js";
+  import { sessionRenewal } from "#lib/auth/session-renewal.svelte.js";
+  import {
+    sessionNavigationChanged,
+    watchSessionDrafts,
+  } from "#lib/auth/session-navigation.js";
   import SessionRenewalPrompt from "#lib/components/SessionRenewalPrompt.svelte";
   import InAppDialogHost from "#lib/components/InAppDialogHost.svelte";
   import { walletPrompt } from "#lib/kombify-wallet/denials.svelte.js";
@@ -305,6 +310,7 @@
   // Any transient panel (nav flyout, user menu) closes on navigation; the
   // package listens for this event and the product decides when to fire it.
   afterNavigate(() => {
+    if (sessionNavigationChanged()) void sessionRenewal.onNavigation();
     window.dispatchEvent(new CustomEvent(TRANSIENT_PANEL_DISMISS_EVENT));
 
     // Cloud-owned embeds may navigate through content links or a parent
@@ -327,6 +333,7 @@
 
   // Initialize i18n and deployment mode on mount
   onMount(() => {
+    const stopSessionDrafts = watchSessionDrafts();
     document.getElementById("homelab-initial-loading")?.remove();
     framed = window.parent !== window;
     // Initialize bridge early when in iframe to receive theme messages ASAP
@@ -377,6 +384,7 @@
 
     window.addEventListener("resize", syncViewport);
     return () => {
+      stopSessionDrafts();
       stopViewContext();
       stopClientUpdate();
       stopAiSetup();
@@ -621,18 +629,19 @@
            mobile uses the drawer. -->
       <div
         id="app-navigation"
+        inert={isMobileViewport && !sidebarOpen}
         data-onboarding-anchor="homelab-nav"
-        class="fixed top-14 bottom-0 left-0 z-40 max-w-[86vw] overflow-visible shadow-2xl transition-transform duration-300 motion-reduce:transition-none min-[48rem]:relative min-[48rem]:top-auto min-[48rem]:bottom-auto min-[48rem]:h-full min-[48rem]:max-w-none min-[48rem]:shadow-none {sidebarOpen
+        class="fixed top-14 bottom-0 start-0 z-40 max-w-[86vw] overflow-visible shadow-2xl transition-transform duration-300 motion-reduce:transition-none min-[48rem]:relative min-[48rem]:top-auto min-[48rem]:bottom-auto min-[48rem]:h-full min-[48rem]:max-w-none min-[48rem]:shadow-none {sidebarOpen
           ? 'translate-x-0'
-          : '-translate-x-full min-[48rem]:translate-x-0'}"
+          : '-translate-x-full rtl:translate-x-full min-[48rem]:translate-x-0 rtl:min-[48rem]:translate-x-0'}"
       >
         <SidebarNav
-          collapsed={sidebarCollapsed || isCompactViewport}
-          onCollapsedChange={isCompactViewport
+          collapsed={!isMobileViewport && (sidebarCollapsed || isCompactViewport)}
+          onCollapsedChange={isMobileViewport || isCompactViewport
             ? undefined
             : handleRailCollapsedChange}
-          width={isCompactViewport ? 76 : sidebarWidth}
-          onResize={isCompactViewport ? undefined : handleRailResize}
+          width={isMobileViewport ? 310 : isCompactViewport ? 76 : sidebarWidth}
+          onResize={isMobileViewport || isCompactViewport ? undefined : handleRailResize}
           onNavigate={() => {
             if (isMobileViewport) sidebarOpen = false;
           }}
@@ -796,13 +805,13 @@
          fetched the first time a panel mounts, not part of the app shell. -->
     {#if localAnswer.active}
       {#await loadChunk("localCompanion", () => import("#lib/components/LocalCompanionHost.svelte"), chunkRetry) then { default: LocalCompanionHost }}
-        <LocalCompanionHost enabled={companionPanel.enabled} />
+        <LocalCompanionHost enabled={companionPanel.enabled && !(isMobileViewport && sidebarOpen)} />
       {:catch}
         <!-- Chunk unavailable (stale build handled by the client hooks): no panel until a retry. -->
       {/await}
     {:else}
       {#await loadChunk("companion", () => import("#lib/components/CompanionHost.svelte"), chunkRetry) then { default: CompanionHost }}
-        <CompanionHost enabled={companionPanel.enabled} />
+        <CompanionHost enabled={companionPanel.enabled && !(isMobileViewport && sidebarOpen)} />
       {:catch}
         <!-- Chunk unavailable (stale build handled by the client hooks): no panel until a retry. -->
       {/await}
@@ -823,9 +832,34 @@
   /* The floating Companion launcher never covers content or footer links: its
    * reserve (CompanionHost) stays free at the end of the content and on the
    * launcher's side of the footer. Without a floating launcher it is 0. */
+  @media (width < 48rem) {
+    #app-navigation :global(aside) {
+      max-inline-size: 100%;
+    }
+    #app-navigation[inert] {
+      visibility: hidden;
+    }
+    main {
+      scroll-padding-block-end: var(--homelab-launcher-reserve, 0px);
+    }
+  }
+
   .launcher-clear-end {
     padding-block-end: var(--homelab-launcher-reserve, 0px);
   }
+
+  /* Keep the whole approval control above the floating launcher on short screens. */
+  @media (max-width: 25rem) and (max-height: 40rem) {
+    main:has(:global(.service-settings .ha-connector)) {
+      margin-block-end: var(--homelab-launcher-reserve, 0px);
+      scroll-padding-block-end: 0;
+    }
+
+    main:has(:global(.service-settings .ha-connector)) .launcher-clear-end {
+      padding-block-end: 0;
+    }
+  }
+
   :global(footer.launcher-clear-side) {
     padding-right: calc(
       var(--homelab-launcher-reserve, 0px) * (1 - var(--homelab-launcher-left, 0))

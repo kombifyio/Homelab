@@ -265,6 +265,11 @@ func (v *Verifier) refreshShared(initiator context.Context, pending *jwksRefresh
 	v.mu.Lock()
 	pending.err = refreshErr
 	v.lastRefreshErr = refreshErr
+	// A bounded-retry refresh can span the throttle interval; the throttle
+	// runs from the failed refresh's completion, not its first attempt.
+	if refreshErr != nil {
+		v.lastAttempt = time.Now()
+	}
 	v.refreshing = nil
 	close(pending.done)
 	v.mu.Unlock()
@@ -284,11 +289,11 @@ func (v *Verifier) refreshedKey(kid string, refreshErr error) (*rsa.PublicKey, e
 }
 
 func (v *Verifier) refresh(ctx context.Context) error {
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, v.cfg.JWKSURL, nil)
-	if err != nil {
-		return fmt.Errorf("%w: %v", ErrJWKSFetchFailed, err)
-	}
-	resp, err := v.client.Do(req)
+	// The shared-refresh context already carries DefaultHTTPTimeout, so the
+	// retries fit inside that total bound as well as the attempt budget.
+	resp, err := doOIDCRequest(ctx, v.client, DefaultHTTPTimeout, func(attemptCtx context.Context) (*http.Request, error) {
+		return http.NewRequestWithContext(attemptCtx, http.MethodGet, v.cfg.JWKSURL, nil)
+	})
 	if err != nil {
 		return fmt.Errorf("%w: %v", ErrJWKSFetchFailed, err)
 	}

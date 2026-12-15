@@ -108,12 +108,26 @@ func (o *PostgresOutbox) Emit(ctx context.Context, observation Observation) (Rec
 	if err != nil {
 		return Record{}, false, err
 	}
+	if actions.IsManagedRestart(envelope.ActionCardID) || strings.HasPrefix(input.DedupeKey, "managed-failure:") {
+		return Record{}, false, ErrInvalidSignal
+	}
 	tx, err := o.beginTenant(ctx, input.TenantID)
 	if err != nil {
 		return Record{}, false, err
 	}
 	defer func() { _ = tx.Rollback() }()
 
+	record, inserted, err := o.emitTx(ctx, tx, input, envelope)
+	if err != nil {
+		return Record{}, false, err
+	}
+	if err := tx.Commit(); err != nil {
+		return Record{}, false, err
+	}
+	return record, inserted, nil
+}
+
+func (o *PostgresOutbox) emitTx(ctx context.Context, tx *sql.Tx, input Observation, envelope Envelope) (Record, bool, error) {
 	payload, err := json.Marshal(envelope)
 	if err != nil {
 		return Record{}, false, err
@@ -157,6 +171,13 @@ func (o *PostgresOutbox) Emit(ctx context.Context, observation Observation) (Rec
 		return Record{}, false, err
 	}
 	if !inserted {
+		// The first measurement owns the entire failure episode, even across
+		// unknown samples or an already admitted card. Never replace its proof.
+		if envelope.ManagedFailure != nil && record.Envelope.ManagedFailure != nil &&
+			envelope.SignalID == record.Envelope.SignalID && envelope.UserID == record.Envelope.UserID &&
+			envelope.ServerID == record.Envelope.ServerID && envelope.ServiceID == record.Envelope.ServiceID {
+			return record, false, nil
+		}
 		// Actionability is decided once, at the first insert; a replay
 		// compares only the producer-owned envelope.
 		envelope.Actionable = record.Envelope.Actionable
@@ -169,9 +190,6 @@ func (o *PostgresOutbox) Emit(ctx context.Context, observation Observation) (Rec
 			return Record{}, false, err
 		}
 		record.Envelope.Actionable = actionable
-	}
-	if err := tx.Commit(); err != nil {
-		return Record{}, false, err
 	}
 	return record, inserted, nil
 }
@@ -236,6 +254,10 @@ func cardTitle(input Observation) string {
 }
 
 func (o *PostgresOutbox) Claim(ctx context.Context, tenantID, owner string, lease time.Duration) (Claim, error) {
+	return o.claim(ctx, tenantID, owner, lease, false)
+}
+
+func (o *PostgresOutbox) claim(ctx context.Context, tenantID, owner string, lease time.Duration, managed bool) (Claim, error) {
 	if o == nil || o.db == nil {
 		return Claim{}, fmt.Errorf("ril signals: database not configured")
 	}
@@ -258,6 +280,7 @@ func (o *PostgresOutbox) Claim(ctx context.Context, tenantID, owner string, leas
 		WITH candidate AS (
 			SELECT sequence_id FROM ril_signal_outbox
 			WHERE tenant_id=$1 AND delivered_at IS NULL AND failed_at IS NULL
+			  AND (envelope_json ? 'managedFailure') = $5
 			  AND available_at <= clock_timestamp()
 			  AND (claim_expires_at IS NULL OR claim_expires_at <= clock_timestamp())
 			ORDER BY CASE priority WHEN 'urgent' THEN 4 WHEN 'high' THEN 3 WHEN 'normal' THEN 2 ELSE 1 END DESC,
@@ -273,7 +296,7 @@ func (o *PostgresOutbox) Claim(ctx context.Context, tenantID, owner string, leas
 				work.claim_generation, work.claim_owner, work.claim_expires_at
 		)
 		SELECT * FROM claimed
-	`, tenantID, owner, claimDigest(token), int64(lease/time.Second)).Scan(
+	`, tenantID, owner, claimDigest(token), int64(lease/time.Second), managed).Scan(
 		&claim.SequenceID, &payload, &claim.Attempts, &claim.CreatedAt,
 		&claim.Generation, &claim.Owner, &claim.ExpiresAt,
 	)
@@ -358,6 +381,9 @@ func (o *PostgresOutbox) RetireTenantIfIdle(ctx context.Context, tenantID string
 
 func (o *PostgresOutbox) Complete(ctx context.Context, claim Claim) error {
 	return o.mutateClaim(ctx, claim, func(tx *sql.Tx) (sql.Result, error) {
+		if err := retireManagedTx(ctx, tx, claim); err != nil {
+			return nil, err
+		}
 		return tx.ExecContext(ctx, `
 			UPDATE ril_signal_outbox
 			SET delivered_at=clock_timestamp(), claim_owner=NULL,
@@ -382,6 +408,11 @@ func (o *PostgresOutbox) Retry(ctx context.Context, claim Claim, cause error) er
 	terminal := claim.Attempts >= maxDeliveryAttempts
 	delay := RetryDelay(claim.Attempts)
 	return o.mutateClaim(ctx, claim, func(tx *sql.Tx) (sql.Result, error) {
+		if terminal {
+			if err := retireManagedTx(ctx, tx, claim); err != nil {
+				return nil, err
+			}
+		}
 		return tx.ExecContext(ctx, `
 			UPDATE ril_signal_outbox
 			SET available_at=CASE WHEN $7 THEN available_at ELSE clock_timestamp()+($8*interval '1 second') END,
@@ -454,6 +485,8 @@ type Publisher interface {
 type Worker struct {
 	Outbox    *PostgresOutbox
 	Publisher Publisher
+	Recover   func(context.Context, Claim) error
+	managed   bool
 	Owner     string
 	Lease     time.Duration
 	Poll      time.Duration
@@ -468,11 +501,26 @@ func (w Worker) ProcessOne(ctx context.Context, tenantID string) error {
 	if lease == 0 {
 		lease = 30 * time.Second
 	}
-	claim, err := w.Outbox.Claim(ctx, tenantID, w.Owner, lease)
+	claim, err := w.Outbox.claim(ctx, tenantID, w.Owner, lease, w.managed)
 	if err != nil {
 		return err
 	}
-	if err := w.Publisher.Publish(ctx, claim.Envelope); err != nil {
+	if w.managed {
+		if w.Recover == nil || claim.Envelope.ManagedFailure == nil || claim.Attempts > maxDeliveryAttempts {
+			err = ErrInvalidSignal
+		} else {
+			run, cancel := context.WithTimeout(ctx, lease-10*time.Second)
+			err = w.Recover(run, claim)
+			cancel()
+		}
+		if err != nil {
+			// A Gateway or runtime error may carry private service details.
+			err = errors.New("ril signals: managed restart delivery failed")
+		}
+	} else {
+		err = w.Publisher.Publish(ctx, claim.Envelope)
+	}
+	if err != nil {
 		if retryErr := w.Outbox.Retry(ctx, claim, err); retryErr != nil {
 			return errors.Join(err, retryErr)
 		}
@@ -502,6 +550,18 @@ func (w Worker) ProcessNext(ctx context.Context) error {
 		return err
 	}
 	return ErrOutboxEmpty
+}
+
+// RunManaged isolates restart latency from ordinary Gateway signal delivery.
+// The durable claim and execution identities survive an interrupted run.
+func (w Worker) RunManaged(ctx context.Context) {
+	if w.Recover == nil {
+		return
+	}
+	w.managed = true
+	w.Lease = 5 * time.Minute
+	w.Owner += "/managed"
+	w.Run(ctx)
 }
 
 // Run drains immediately, then sleeps only while the queue is empty. Failures

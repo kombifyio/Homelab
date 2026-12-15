@@ -175,6 +175,18 @@ func (catalog AdvancedOperationsCatalog) Dispatchable(operation string) error {
 	return nil
 }
 
+const EnableAssistFlag = "--enable-assist-if-missing"
+const ConnectorObservationFlag = "--observe-only"
+
+// ReviewedConnector requires the reversible enrollment CLI in the verified
+// archive. Older catalogs can reconcile receipts but cannot authorize a change.
+func (catalog AdvancedOperationsCatalog) ReviewedConnector() bool {
+	setup, ok := catalog.Lookup("application.connector")
+	return ok && setup.Requires.OwnerApproval && catalog.Dispatchable(setup.Operation) == nil &&
+		catalog.Dispatchable("application.connector.verify") == nil && catalog.DeclaresOptional(setup.Operation, EnableAssistFlag) &&
+		catalog.DeclaresOptional("application.connector.verify", ConnectorObservationFlag)
+}
+
 // RenderArgv builds the argv words after the program name for one
 // dispatchable operation. Every {placeholder} becomes exactly one argv word;
 // a value the catalog constrains with a pattern must match it. Optional argv

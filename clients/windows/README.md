@@ -66,6 +66,17 @@ source but has no Companion switch in its settings yet.
   that cannot be asked, or an unconfirmed answer, leaves the session exactly as it was and
   it is tried again at the next start; only a definite removed or unknown device ends the
   session, with the ordinary signed-out page and never a sign-in error (platform-mefvuk.1.1).
+- A person's sign-out also takes this device out of the account's device list (v2 §8 step 2): the window reads
+  the record the shared state named before `signed_out` is written, and the state is then read back until it says
+  `signed_out`: that word queues the record and proves the device key to `DELETE /v1/devices/{id}` with
+  `{"reason":"signed_out"}` and no nonce, because a removal only reduces rights; a sign-out that has not landed within
+  20 s is queued anyway, and the next start resolves it. A definite answer (a 2xx,
+  `device_unknown`, `device_revoked`) clears the queue; anything else (offline, 5xx, 429, a busy key store, a routing
+  refusal) keeps it and the next start asks again, so the sign-out never waits for the Gateway, is never undone by it
+  and shows no error. The state is read again before every request, so a sign-in another program wrote before the last
+  read ends the removal; one that lands between that read and the request itself is the same window the Companion and
+  the Workbench have. The record is the whole device's, so a removal ends every kombify program's session on it
+  (`CloudDeviceSignIn.cs`).
 - The hosted dashboard's Gateway calls need the person's kombify API access token, which the product
   session cookie is not. Inside the window the page never starts the Auth0 login that gets it in a browser
   (every Auth0 navigation would go to the system browser); it asks the shell

@@ -225,7 +225,7 @@ func loadNativeRenewalStateTx(
 	if err != nil {
 		return nativeRenewalState{}, err
 	}
-	if lease.CustodyClass != "" || lease.BillingMode != vmlease.BillingModeSubscription ||
+	if lease.Metadata[vmlease.MetadataRunID] != "" || lease.Metadata[vmlease.MetadataRunTTL] != "" || lease.CustodyClass != "" || lease.BillingMode != vmlease.BillingModeSubscription ||
 		lease.LifecycleClass != vmlease.LifecycleClassSubscription ||
 		ResourceGenerationID(*lease) != generationID ||
 		strings.TrimSpace(lease.Metadata[MetadataKeyDecommissionClaimDigest]) != "" ||

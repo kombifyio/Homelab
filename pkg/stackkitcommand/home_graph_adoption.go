@@ -6,6 +6,7 @@ import (
 	"google.golang.org/protobuf/proto"
 	"reflect"
 	"regexp"
+	"unicode/utf8"
 
 	"github.com/kombifyio/homelab/pkg/api/agentpb"
 )
@@ -41,7 +42,7 @@ func DecodeHomeGraphAdoptionRequest(raw []byte) (HomeGraphAdoptionRequest, HomeG
 		return r, h, err
 	}
 	switch r.Mode {
-	case "inventory":
+	case "inventory", "network":
 		if r.PlanDigest != "" || r.DecideAll != "" || len(r.Decisions) != 0 {
 			return r, h, fmt.Errorf("inventory carries no decisions")
 		}
@@ -81,26 +82,42 @@ func validateHomeGraphAdoptionCommand(c *agentpb.StackKitCommand) error {
 	return validateHomeGraphSyncCommand(clone)
 }
 
+// EmptyNetworkLookup allows a first device suggestion before any graph has
+// been stored, without writing the initial graph or queuing a sync.
+func (r HomeGraphAdoptionRequest) EmptyNetworkLookup(h HomeGraphHeader) bool {
+	return r.Mode == "network" && h.Revision == 0 && h.LeadingSystem == "kombify" && len(h.Floors)+len(h.Rooms)+len(h.Devices)+len(h.Assignments) == 0
+}
+
+type HomeNetworkDevice struct {
+	HAID   string `json:"haId"`
+	Name   string `json:"name"`
+	Class  string `json:"class"`
+	RoomID string `json:"roomId,omitempty"`
+}
+
+var homeNetworkDeviceID = regexp.MustCompile(`^[a-f0-9]{32}$`)
+
 type HomeGraphAdoptionResult struct {
-	SchemaVersion     string             `json:"schemaVersion"`
-	Mode              string             `json:"mode"`
-	Status            string             `json:"status"`
-	Revision          int64              `json:"revision"`
-	LeadingSystem     string             `json:"leadingSystem"`
-	FirstRun          bool               `json:"firstRun"`
-	PlanDigest        string             `json:"planDigest"`
-	Matched           []json.RawMessage  `json:"matched"`
-	OnlyKombify       []json.RawMessage  `json:"onlyKombify"`
-	OnlyHomeAssistant []json.RawMessage  `json:"onlyHomeAssistant"`
-	Conflicts         []json.RawMessage  `json:"conflicts"`
-	Truncated         bool               `json:"truncated"`
-	Graph             json.RawMessage    `json:"graph"`
-	Operations        int                `json:"operations"`
-	Links             HomeGraphLinks     `json:"links"`
-	Drift             []HomeGraphDrift   `json:"drift"`
-	Backup            json.RawMessage    `json:"backup"`
-	Inventory         HomeGraphInventory `json:"inventory"`
-	SyncedAt          string             `json:"syncedAt"`
+	NetworkDevices    []HomeNetworkDevice `json:"networkDevices,omitempty"`
+	SchemaVersion     string              `json:"schemaVersion"`
+	Mode              string              `json:"mode"`
+	Status            string              `json:"status"`
+	Revision          int64               `json:"revision"`
+	LeadingSystem     string              `json:"leadingSystem"`
+	FirstRun          bool                `json:"firstRun"`
+	PlanDigest        string              `json:"planDigest"`
+	Matched           []json.RawMessage   `json:"matched"`
+	OnlyKombify       []json.RawMessage   `json:"onlyKombify"`
+	OnlyHomeAssistant []json.RawMessage   `json:"onlyHomeAssistant"`
+	Conflicts         []json.RawMessage   `json:"conflicts"`
+	Truncated         bool                `json:"truncated"`
+	Graph             json.RawMessage     `json:"graph"`
+	Operations        int                 `json:"operations"`
+	Links             HomeGraphLinks      `json:"links"`
+	Drift             []HomeGraphDrift    `json:"drift"`
+	Backup            json.RawMessage     `json:"backup"`
+	Inventory         HomeGraphInventory  `json:"inventory"`
+	SyncedAt          string              `json:"syncedAt"`
 }
 
 func ParseHomeGraphAdoptionResult(c *agentpb.StackKitCommand, result *agentpb.StackKitResult) (HomeGraphAdoptionResult, error) {
@@ -124,7 +141,22 @@ func ParseHomeGraphAdoptionResult(c *agentpb.StackKitCommand, result *agentpb.St
 	if out.SchemaVersion != HomeGraphAdoptionResultSchema || out.Mode != req.Mode || out.Revision != h.Revision || out.LeadingSystem != h.LeadingSystem || !adoptionDigest.MatchString(out.PlanDigest) || len(out.Conflicts) > 1024 || len(out.Matched) > 1024 || len(out.OnlyKombify) > 1024 || len(out.OnlyHomeAssistant) > 1024 || out.Operations < 0 {
 		return out, fmt.Errorf("adoption result answers a different request")
 	}
-	if req.Mode == "inventory" {
+	if len(out.NetworkDevices) > 256 || (req.Mode != "network" && len(out.NetworkDevices) > 0) {
+		return out, fmt.Errorf("unexpected network inventory")
+	}
+	if req.Mode == "network" {
+		if string(out.Backup) != "null" || len(out.Matched)+len(out.OnlyHomeAssistant)+len(out.OnlyKombify)+len(out.Conflicts)+len(out.Drift)+len(out.Links.Devices)+len(out.Links.Areas)+len(out.Links.Floors)+len(out.Inventory.Areas)+len(out.Inventory.Floors) != 0 || out.Inventory.UnmappedDevices != 0 {
+			return out, fmt.Errorf("network inventory contains adoption data")
+		}
+		seen := map[string]bool{}
+		for _, d := range out.NetworkDevices {
+			if seen[d.HAID] || !homeNetworkDeviceID.MatchString(d.HAID) || d.Name == "" || utf8.RuneCountInString(d.Name) > 80 || !homeGraphText(d.Name, 320) || (d.RoomID != "" && !homeGraphRoomID.MatchString(d.RoomID)) || (d.Class != "sensor" && d.Class != "speaker" && d.Class != "actuator") {
+				return out, fmt.Errorf("invalid network inventory entry")
+			}
+			seen[d.HAID] = true
+		}
+	}
+	if req.Mode == "inventory" || req.Mode == "network" {
 		if out.Status != "planned" || out.Operations != 0 || (len(out.Graph) != 0 && string(out.Graph) != "null") {
 			return out, fmt.Errorf("inventory must be observation only")
 		}

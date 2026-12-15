@@ -140,10 +140,15 @@ type SupportReplacementFenceChecker interface {
 	CheckSupportReplacementLeaseFence(ctx context.Context, tenantID, leaseID string, action serverruntime.RuntimeAction) error
 }
 
+type ManagedRunCleanup struct {
+	TenantID, OwnerID, LeaseID, AbsenceEvidenceRef string
+}
+
 type Service struct {
-	Leases   LeaseAuthority
-	Runtime  RuntimeClient
-	Features FeatureChecker
+	ObserveRunCleanup func(context.Context, ManagedRunCleanup) error
+	Leases            LeaseAuthority
+	Runtime           RuntimeClient
+	Features          FeatureChecker
 	// CleanupReadback is the native provider-control read-only projection.
 	// It is optional for legacy/self-host compatibility, but a missing source
 	// never fabricates cleanup success.
@@ -296,7 +301,13 @@ type CustodyResolutionRequest struct {
 	ProviderCleanupConfirmed bool
 }
 
+type RunLifetimeResponse struct {
+	RunID     string    `json:"run_id"`
+	ExpiresAt time.Time `json:"expires_at"`
+}
+
 type RuntimeResponse struct {
+	RunLifetime       *RunLifetimeResponse            `json:"run_lifetime,omitempty"`
 	TenantID          string                          `json:"tenant_id,omitempty"`
 	LeaseID           string                          `json:"lease_id"`
 	Action            serverruntime.RuntimeAction     `json:"action"`
@@ -1327,6 +1338,9 @@ func publicRuntimeResponse(resp *serverruntime.LeaseRuntimeActionResponse, lease
 		RuntimeOfferingID: OfferingIDFromMetadata(lease.Metadata),
 		DesiredState:      string(lease.DesiredState),
 		EnrollmentStatus:  strings.TrimSpace(lease.Metadata["runtime_enrollment_status"]),
+	}
+	if runID := lease.Metadata[vmlease.MetadataRunID]; runID != "" {
+		out.RunLifetime = &RunLifetimeResponse{RunID: runID, ExpiresAt: lease.ValidUntil}
 	}
 	if resp == nil {
 		return out

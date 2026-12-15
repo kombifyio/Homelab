@@ -15,6 +15,7 @@ import (
 	"github.com/kombifyio/homelab/pkg/api/agentpb"
 	"github.com/kombifyio/homelab/pkg/guardbinding"
 	"github.com/kombifyio/homelab/pkg/guardrelease"
+	"github.com/kombifyio/homelab/pkg/stackkitcommand"
 )
 
 // An operator can ask a host whether it would admit a signed manifest without
@@ -131,6 +132,132 @@ func TestEmptyBindingPinsDenyMutationsAndAdmitObservations(t *testing.T) {
 	}
 	if denial := server.execute(context.Background(), executeRaw(t, observation), &frameWriter{w: &bytes.Buffer{}}); denial != nil || backend.executed != 1 {
 		t.Fatalf("observation denial = %+v, executed = %d", denial, backend.executed)
+	}
+}
+
+func TestConnectorBindsSignedGuardAndLocalEnrollment(t *testing.T) {
+	if !stackkitcommand.IsMutatingOperation(agentpb.StackKitOperation_STACKKIT_OPERATION_APPLICATION_CONNECTOR_VERIFY) {
+		t.Fatal("a scheduled refresh can renew a key and must take the Guard mutation fence")
+	}
+	signer, err := guardbinding.NewSignerFromSeed(make([]byte, 32))
+	if err != nil {
+		t.Fatal(err)
+	}
+	backend := &pinBoundaryBackend{}
+	id := guardbinding.GuardIdentity{ServerID: "srv", WorkerID: "worker"}
+	pins := signer.PublicKeys()
+	server := &Server{
+		Backend: backend, Replay: &FileReplay{Dir: t.TempDir()},
+		Pins:          func() ([]guardbinding.PinnedKey, error) { return pins, nil },
+		GuardIdentity: func() (guardbinding.GuardIdentity, error) { return id, nil },
+	}
+	if !server.hasConnectorPins() {
+		t.Fatal("the signed pairing is not available")
+	}
+	raw := func(verify bool, serverID, worker, expected string, signed bool) json.RawMessage {
+		t.Helper()
+		var request stackkitcommand.ConnectorRequest
+		request.SchemaVersion = stackkitcommand.ApplicationConnectorRequestSchema
+		request.Connector.Action = "ensure"
+		request.Connector.EnableAssistIfMissing = true
+		request.Connector.ExpectedGuard = expected
+		request.Connector.Binding = stackkitcommand.ConnectorSource{
+			ResourceID: "managed-1", ContainerID: strings.Repeat("a", 64), ImageDigest: "sha256:" + strings.Repeat("b", 64), ServiceRevision: 4,
+			Node: stackkitcommand.ConnectorNode{SiteRef: "site", NodeRef: "node", ExecutionChannelRef: "channel"},
+		}
+		encoded, err := json.Marshal(request)
+		if err != nil {
+			t.Fatal(err)
+		}
+		cmd := &agentpb.StackKitCommand{
+			Operation: agentpb.StackKitOperation_STACKKIT_OPERATION_APPLICATION_CONNECTOR, CommandId: "connector-1", OwnerApproved: true,
+			Release:          &agentpb.StackKitReleasePin{Version: "v0.64.18", PlatformOs: "linux", PlatformArch: "amd64", ArchiveSha256: strings.Repeat("ab", 32), ReleaseIndexSha256: strings.Repeat("cd", 32)},
+			WorkingDirectory: "/opt/stackkit", StackkitInstanceId: "sk-home", ServiceKey: "smart-home", ApplicationOperationId: "home-1",
+			LocalSiteRef: "site", LocalNodeRef: "node", LocalExecutionChannelRef: "channel", ApplicationConnectorRequestJson: encoded,
+		}
+		if verify {
+			cmd.Operation = agentpb.StackKitOperation_STACKKIT_OPERATION_APPLICATION_CONNECTOR_VERIFY
+			cmd.CommandId = "connector-1-read"
+			cmd.OwnerApproved = false
+			if !stackkitcommand.IsMutatingCommand(cmd) {
+				t.Fatal("a scheduled renewal skipped the mutation fence")
+			}
+			cmd.DryRun = true
+			if stackkitcommand.IsMutatingCommand(cmd) {
+				t.Fatal("a receipt read cannot recover through the mutation fence")
+			}
+		}
+		if err := stackkitcommand.ValidateCommand(cmd); err != nil {
+			t.Fatal(err)
+		}
+		var params ExecuteParams
+		if err := json.Unmarshal(executeRaw(t, cmd), &params); err != nil {
+			t.Fatal(err)
+		}
+		params.Binding.TenantID = "tenant"
+		params.Binding.ServerID = serverID
+		params.Binding.WorkerID = worker
+		if signed {
+			if err := signer.Sign(&params.Binding); err != nil {
+				t.Fatal(err)
+			}
+		}
+		message, err := json.Marshal(params)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return message
+	}
+	execute := func(raw json.RawMessage) *Denial {
+		return server.execute(context.Background(), raw, &frameWriter{w: &bytes.Buffer{}})
+	}
+	const expected = "guard:srv/worker"
+	for _, verify := range []bool{false, true} {
+		start := backend.executed
+		original := id
+		valid := raw(verify, "srv", "worker", expected, true)
+		var stale ExecuteParams
+		if err := json.Unmarshal(valid, &stale); err != nil {
+			t.Fatal(err)
+		}
+		stale.Binding.CurrentGeneration++
+		if err := signer.Sign(&stale.Binding); err != nil {
+			t.Fatal(err)
+		}
+		staleCommand, err := json.Marshal(stale)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, bad := range []json.RawMessage{
+			staleCommand,
+			raw(verify, "srv", "worker", expected, false),
+			raw(verify, "different", "worker", expected, true),
+			raw(verify, "srv", "other", expected, true),
+			raw(verify, "srv", "worker", "guard:other/worker", true),
+		} {
+			if execute(bad) == nil {
+				t.Fatal("a command inconsistent with the local enrollment reached the executor")
+			}
+		}
+		id = guardbinding.GuardIdentity{}
+		if server.hasConnectorPins() || execute(valid) == nil {
+			t.Fatal("unpaired executor indicated readiness or accepted a command")
+		}
+		id = original
+		pins = nil
+		if server.hasConnectorPins() || execute(valid) == nil {
+			t.Fatal("a public identity alone admitted a command")
+		}
+		pins = signer.PublicKeys()
+		if backend.executed != start {
+			t.Fatal("a refused command reached the host")
+		}
+		if d := execute(valid); d != nil || backend.executed != start+1 {
+			t.Fatalf("signed connector denied: %v", d)
+		}
+		if d := execute(valid); d == nil || d.Code != CodeReplayed || backend.executed != start+1 {
+			t.Fatal("replayed connector command reached the host")
+		}
 	}
 }
 

@@ -150,7 +150,7 @@ class AuthStore {
    * True only when the server itself answered the auth-mode read. The
    * fallback values after a failed read say nothing about the deployment.
    */
-  private authModeConfirmed = false;
+  authModeConfirmed = false;
   /** One re-check on the next visible/focus event, never a timer. */
   private returnRecheckBound = false;
 
@@ -296,21 +296,6 @@ class AuthStore {
     }
 
     return this.syncV2Session();
-  }
-
-  /**
-   * Session renewal probe (#lib/auth/session-renewal.svelte.ts): adopt a
-   * session that is valid again, and leave the signed-in state untouched
-   * when it is not yet, so the page and its unsaved input stay mounted while
-   * the renewal is still under way.
-   */
-  async probeRenewedSession(): Promise<boolean> {
-    if (!browser || !this.initialized) return false;
-    try {
-      return await this.adoptV2Session(await probeV2WhoAmI());
-    } catch {
-      return false;
-    }
   }
 
   /**

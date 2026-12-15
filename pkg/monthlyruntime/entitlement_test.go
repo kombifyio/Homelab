@@ -369,3 +369,111 @@ func TestIONOSStandardPhotoMemoryFlagRemainsClosedByDefault(t *testing.T) {
 		t.Fatalf("unexpected standard SKU %q, want Basic Cube S", pkg.DisplaySKU())
 	}
 }
+
+func TestRunExpiryAuthorityRejectsAnotherTenantOrDeadline(t *testing.T) {
+	now := time.Now().UTC().Truncate(time.Second)
+	lease := vmlease.Lease{Subject: vmlease.Subject{OrgID: "tenant", ID: "owner", Kind: vmlease.SubjectUser}, ValidUntil: now.Add(-time.Minute), Metadata: map[string]string{vmlease.MetadataRunID: "jd-test-run"}}
+	admission := governedAdmission{admittedAt: now, ownerSubjectID: "owner", reason: GovernedReasonRunExpired, evidence: "managed_run_expires_at:" + lease.ValidUntil.Format(time.RFC3339)}
+	request := ActionRequest{Action: serverruntime.RuntimeActionDecommission}
+	if err := admission.authorize(lease, request, "other-tenant"); !errors.Is(err, ErrGovernedOwnerMismatch) {
+		t.Fatalf("foreign tenant: %v", err)
+	}
+	foreign := admission
+	foreign.ownerSubjectID = "other-owner"
+	if err := foreign.authorize(lease, request, "tenant"); !errors.Is(err, ErrGovernedOwnerMismatch) {
+		t.Fatalf("foreign owner: %v", err)
+	}
+	stale := admission
+	stale.evidence = "managed_run_expires_at:" + now.Add(-time.Hour).Format(time.RFC3339)
+	if err := stale.authorize(lease, request, "tenant"); !errors.Is(err, ErrGovernedRequestInvalid) {
+		t.Fatalf("different deadline: %v", err)
+	}
+	if err := admission.authorize(lease, request, "tenant"); err != nil {
+		t.Fatalf("exact expired run: %v", err)
+	}
+	lease.ValidUntil = now.Add(time.Hour)
+	admission.evidence = "managed_run_expires_at:" + lease.ValidUntil.Format(time.RFC3339)
+	if err := admission.authorize(lease, request, "tenant"); !errors.Is(err, ErrGovernedRequestInvalid) {
+		t.Fatalf("future deadline: %v", err)
+	}
+}
+
+type runExpiryInventory struct {
+	LeaseAuthority
+	leases    []vmlease.Lease
+	attempted []vmlease.LeaseID
+	failure   error
+}
+
+func (s *runExpiryInventory) ListByTenant(context.Context, string) ([]vmlease.Lease, error) {
+	return s.leases, nil
+}
+func (s *runExpiryInventory) GetInventory(_ context.Context, _ string, id vmlease.LeaseID) (*vmleases.LeaseInventoryRecord, error) {
+	s.attempted = append(s.attempted, id)
+	return nil, s.failure
+}
+
+type runExpiryDirectory struct{}
+
+func (runExpiryDirectory) ListBillingHoldTenants(_ context.Context, after string, _ int) ([]string, error) {
+	if after != "" {
+		return nil, nil
+	}
+	return []string{"tenant"}, nil
+}
+
+type runExpiryReconciler struct{ ReconciliationEnqueuer }
+
+func (runExpiryReconciler) DurableReconciliationReady() bool { return true }
+
+type runExpiryCleanup struct{}
+
+func (runExpiryCleanup) ReadManagedRuntimeCleanup(_ context.Context, _ string, id vmlease.LeaseID) (*CleanupReadbackFacts, error) {
+	if id != "cleaned" {
+		return &CleanupReadbackFacts{}, nil
+	}
+	return &CleanupReadbackFacts{ServerBound: true, ServerTerminal: true, ProviderOperationFound: true, ProviderOperationTerminal: true, AbsenceEvidenceRef: "provider-evidence://cleaned", CapacityReleased: true}, nil
+}
+func TestRunExpirySelectsOnlyExpiredOwnedRunsAndRetriesFailures(t *testing.T) {
+	now := time.Now()
+	makeLease := func(id vmlease.LeaseID) vmlease.Lease {
+		return vmlease.Lease{ID: id, Subject: vmlease.Subject{OrgID: "tenant", ID: "owner", Kind: vmlease.SubjectUser}, ValidUntil: now.Add(-time.Hour), Metadata: map[string]string{vmlease.MetadataRunID: "jd-expiry-test", MetadataKeyRuntimeLane: serverruntime.RuntimeLaneMonthly}}
+	}
+	expired, future, standing, substrate, cleaned, second := makeLease("expired"), makeLease("future"), makeLease("standing"), makeLease("substrate"), makeLease("cleaned"), makeLease("second")
+	future.ValidUntil = now.Add(time.Hour)
+	delete(standing.Metadata, vmlease.MetadataRunID)
+	substrate.CustodyClass = vmlease.CustodyCustomerSubstrate
+	sentinel := errors.New("durable admission unavailable")
+	inventory := &runExpiryInventory{leases: []vmlease.Lease{future, standing, substrate, cleaned, expired, second}, failure: sentinel}
+	svc := &Service{Leases: inventory, Reconcile: runExpiryReconciler{}, BillingHoldTenants: runExpiryDirectory{}, CleanupReadback: runExpiryCleanup{}, ObserveRunCleanup: func(context.Context, ManagedRunCleanup) error { return nil }}
+	for pass := 0; pass < 2; pass++ {
+		inventory.attempted = nil
+		if err := svc.SweepExpiredRuns(context.Background()); !errors.Is(err, sentinel) {
+			t.Fatalf("pass %d error: %v", pass, err)
+		}
+		if !slices.Equal(inventory.attempted, []vmlease.LeaseID{"expired", "second"}) {
+			t.Fatalf("pass %d teardown targets: %v", pass, inventory.attempted)
+		}
+	}
+}
+
+func TestRunCleanupRetentionFailurePreservesLifecycleAndRetries(t *testing.T) {
+	attempts := 0
+	svc := &Service{CleanupReadback: runExpiryCleanup{}, ObserveRunCleanup: func(context.Context, ManagedRunCleanup) error {
+		attempts++
+		if attempts == 1 {
+			return errors.New("journal unavailable")
+		}
+		return nil
+	}}
+	lease := vmlease.Lease{ID: "cleaned", DesiredState: vmlease.DesiredStateArchived, Metadata: map[string]string{vmlease.MetadataRunID: "jd-retention-test"}}
+	for attempt := 1; attempt <= 2; attempt++ {
+		readback, err := svc.cleanupStatusForRecord(context.Background(), "tenant", lease)
+		if err != nil || !readback.Lease.ObservedTerminal || !readback.ProviderOperation.CapacityReleased {
+			t.Fatalf("attempt %d lifecycle facts: %+v error=%v", attempt, readback, err)
+		}
+		if readback.RunEvidenceRetained != (attempt == 2) {
+			t.Fatalf("attempt %d retention=%v", attempt, readback.RunEvidenceRetained)
+		}
+	}
+}
