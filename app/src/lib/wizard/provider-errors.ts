@@ -250,6 +250,15 @@ export const ERROR_TROUBLESHOOTING = {
       ];
     },
   },
+  provider_deletion_pending: {
+    get message() {
+      return tr("ui.providerErrors.serverNotDeletedYet");
+    },
+    get details() {
+      return tr("ui.providerErrors.serverNotDeletedYetBody");
+    },
+    steps: [],
+  },
   managed_runtime_pending: {
     get message() {
       return tr("ui.providerErrors.managedRuntimeIsNotReady");
@@ -260,7 +269,7 @@ export const ERROR_TROUBLESHOOTING = {
     get steps() {
       return [
         tr("ui.providerErrors.checkTheVMLeaseEnrollment"),
-        tr("ui.providerErrors.checkWhetherCentronOrIONOS"),
+        tr("ui.providerErrors.checkWhetherTheProviderCreated"),
         tr("ui.providerErrors.retryCreationOnlyAfterThe"),
       ];
     },
@@ -357,6 +366,7 @@ export const PROVIDER_ERROR_CATEGORIES: ProviderErrorCategory[] = [
     retryHint: "free_provider_resources",
     any: [
       "vdc-5-1051",
+      "vdc-5-1062",
       "would be exhausted",
       "personal limit",
       "quota exceeded",
@@ -526,6 +536,7 @@ export function stripProviderErrorPrefixes(message: string): string {
       .replace(/^simulate enroll returned\s+\d+\s*:\s*/i, "")
       .replace(/^create\s+ionos-managed\s+node:\s*/i, "")
       .replace(/^create\s+centron-managed\s+node:\s*/i, "")
+      .replace(/^create\s+gcp-managed\s+node:\s*/i, "")
       .replace(/^ionos create server request failed:\s*/i, "")
       .replace(/^centron create server request failed:\s*/i, "")
       .trim();
@@ -542,6 +553,9 @@ export function providerFromError(message: string): string {
   if (lower.includes("centron-managed") || lower.includes("centron")) {
     return "centron-managed";
   }
+  if (lower.includes("gcp-managed") || lower.includes("google cloud")) {
+    return "gcp-managed";
+  }
   return "";
 }
 
@@ -551,6 +565,8 @@ export function providerLabel(provider?: string): string {
       return "IONOS";
     case "centron-managed":
       return "Centron";
+    case "gcp-managed":
+      return "Google Cloud";
     default:
       return provider || "";
   }
@@ -573,7 +589,17 @@ interface TroubleshootingRule {
   custom?: (rawError: string) => boolean;
 }
 
+/**
+ * The provider has not deleted a managed server yet and Homelab sends the
+ * deletion again by itself. The words come from
+ * providercontroljobs NativeDecommissionExhaustedError.
+ */
+export function isProviderDeletionPending(error: string): boolean {
+  return error.toLowerCase().includes("sends the deletion again by itself");
+}
+
 export const TROUBLESHOOTING_RULES: TroubleshootingRule[] = [
+  { any: [], custom: isProviderDeletionPending, entry: "provider_deletion_pending" },
   // Teardown comes first because the headline has to be right about WHICH
   // operation failed before it can be right about why. Every later rule can
   // shadow a decommission error on an incidental substring - the provider rule
@@ -694,6 +720,7 @@ export const TROUBLESHOOTING_RULES: TroubleshootingRule[] = [
         "lease enrollment failed",
         "create ionos-managed node",
         "create centron-managed node",
+        "create gcp-managed node",
         "ionos create server",
         "centron create server",
         "storage creation",

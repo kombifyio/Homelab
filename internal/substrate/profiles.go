@@ -171,6 +171,7 @@ func (c *Client) SubmitImageImport(ctx context.Context, storage string, image Im
 
 type Storage struct {
 	ID        string `json:"storage"`
+	Type      string `json:"type,omitempty"`
 	Content   string `json:"content"`
 	Active    int    `json:"active"`
 	Available uint64 `json:"avail"`

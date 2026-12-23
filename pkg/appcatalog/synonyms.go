@@ -9,17 +9,17 @@ import "strings"
 // digest, or "library/") to canonical application IDs.
 var imageSynonyms = map[string]string{
 	// Home Assistant
-	"linuxserver/homeassistant":     "home-assistant",
-	"home-assistant/home-assistant": "home-assistant",
-	"homeassistant/home-assistant":  "home-assistant",
-	"homeassistant/qemux86-64-homeassistant": "home-assistant",
-	"homeassistant/raspberrypi4-homeassistant": "home-assistant",
+	"linuxserver/homeassistant":                   "home-assistant",
+	"home-assistant/home-assistant":               "home-assistant",
+	"homeassistant/home-assistant":                "home-assistant",
+	"homeassistant/qemux86-64-homeassistant":      "home-assistant",
+	"homeassistant/raspberrypi4-homeassistant":    "home-assistant",
 	"homeassistant/raspberrypi4-64-homeassistant": "home-assistant",
-	"homeassistant/aarch64-homeassistant": "home-assistant",
+	"homeassistant/aarch64-homeassistant":         "home-assistant",
 
 	// Vaultwarden
-	"vaultwarden/server":  "vaultwarden",
-	"bitwardenrs/server":  "vaultwarden",
+	"vaultwarden/server": "vaultwarden",
+	"bitwardenrs/server": "vaultwarden",
 
 	// Immich
 	"immich-app/immich-server":           "immich",
@@ -32,11 +32,11 @@ var imageSynonyms = map[string]string{
 	"linuxserver/paperless-ngx":   "paperless-ngx",
 
 	// Nextcloud
-	"linuxserver/nextcloud":                "nextcloud",
-	"nextcloud/all-in-one":                 "nextcloud",
-	"nextcloud-releases/all-in-one":        "nextcloud",
-	"nextcloud/aio-apache":                 "nextcloud",
-	"nextcloud/aio-nextcloud":              "nextcloud",
+	"linuxserver/nextcloud":         "nextcloud",
+	"nextcloud/all-in-one":          "nextcloud",
+	"nextcloud-releases/all-in-one": "nextcloud",
+	"nextcloud/aio-apache":          "nextcloud",
+	"nextcloud/aio-nextcloud":       "nextcloud",
 
 	// Cloudreve
 	"cloudreve/cloudreve": "cloudreve",
@@ -72,16 +72,16 @@ var imageSynonyms = map[string]string{
 	"adguard/adguardhome": "adguard-home",
 
 	// Monitoring & Management
-	"grafana/grafana":         "grafana",
-	"grafana/grafana-oss":     "grafana",
-	"prom/prometheus":         "prometheus",
-	"louislam/uptime-kuma":    "uptime-kuma",
-	"portainer/portainer-ce":  "portainer",
-	"portainer/portainer-ee":  "portainer",
-	"portainer/portainer":     "portainer",
+	"grafana/grafana":        "grafana",
+	"grafana/grafana-oss":    "grafana",
+	"prom/prometheus":        "prometheus",
+	"louislam/uptime-kuma":   "uptime-kuma",
+	"portainer/portainer-ce": "portainer",
+	"portainer/portainer-ee": "portainer",
+	"portainer/portainer":    "portainer",
 
 	// Plex
-	"linuxserver/plex":  "plex",
+	"linuxserver/plex":   "plex",
 	"plexinc/pms-docker": "plex",
 
 	// Reverse proxy & Identity
@@ -99,23 +99,23 @@ var imageSynonyms = map[string]string{
 	"syncthing/syncthing":   "syncthing",
 
 	// Productivity & Utilities
-	"mealie-recipes/mealie":       "mealie",
-	"hkotel/mealie":               "mealie",
-	"actualbudget/actual-server":  "actual-budget",
-	"freshrss/freshrss":           "freshrss",
-	"linuxserver/freshrss":        "freshrss",
-	"miniflux/miniflux":           "miniflux",
-	"frooodle/s-pdf":              "stirling-pdf",
-	"stirlingtools/stirling-pdf":  "stirling-pdf",
+	"mealie-recipes/mealie":      "mealie",
+	"hkotel/mealie":              "mealie",
+	"actualbudget/actual-server": "actual-budget",
+	"freshrss/freshrss":          "freshrss",
+	"linuxserver/freshrss":       "freshrss",
+	"miniflux/miniflux":          "miniflux",
+	"frooodle/s-pdf":             "stirling-pdf",
+	"stirlingtools/stirling-pdf": "stirling-pdf",
 
 	// Mail & Game
-	"stalwartlabs/mail-server": "stalwart",
-	"stalwartlabs/stalwart":    "stalwart",
-	"roundcube/roundcubemail":  "roundcube",
-	"arcadia-technology/crafty-4": "crafty-controller",
+	"stalwartlabs/mail-server":                       "stalwart",
+	"stalwartlabs/stalwart":                          "stalwart",
+	"roundcube/roundcubemail":                        "roundcube",
+	"arcadia-technology/crafty-4":                    "crafty-controller",
 	"registry.gitlab.com/crafty-controller/crafty-4": "crafty-controller",
-	"crafty-controller/crafty-4": "crafty-controller",
-	"pterodactyl/panel":        "pterodactyl",
+	"crafty-controller/crafty-4":                     "crafty-controller",
+	"pterodactyl/panel":                              "pterodactyl",
 }
 
 // nameSynonyms maps exact normalized container names, abbreviations, and
@@ -124,13 +124,13 @@ var imageSynonyms = map[string]string{
 // normalized names so they never false-match unrelated container names.
 var nameSynonyms = map[string]string{
 	// Home Assistant
-	"ha":              "home-assistant",
-	"hass":            "home-assistant",
-	"hassio":          "home-assistant",
-	"homeassistant":   "home-assistant",
-	"home-assistant":  "home-assistant",
-	"ha-core":         "home-assistant",
-	"hass-core":       "home-assistant",
+	"ha":             "home-assistant",
+	"hass":           "home-assistant",
+	"hassio":         "home-assistant",
+	"homeassistant":  "home-assistant",
+	"home-assistant": "home-assistant",
+	"ha-core":        "home-assistant",
+	"hass-core":      "home-assistant",
 
 	// Vaultwarden
 	"vw":                 "vaultwarden",
@@ -154,12 +154,12 @@ var nameSynonyms = map[string]string{
 	"paperless-consumer":      "paperless-ngx",
 
 	// Nextcloud
-	"nc":                           "nextcloud",
-	"nextcloud":                    "nextcloud",
-	"nextcloud-aio":                "nextcloud",
+	"nc":                            "nextcloud",
+	"nextcloud":                     "nextcloud",
+	"nextcloud-aio":                 "nextcloud",
 	"nextcloud-aio-mastercontainer": "nextcloud",
-	"nextcloud-app":                "nextcloud",
-	"nextcloud-fpm":                "nextcloud",
+	"nextcloud-app":                 "nextcloud",
+	"nextcloud-fpm":                 "nextcloud",
 
 	// Cloudreve & OpenCloud
 	"cloudreve":        "cloudreve",
@@ -196,15 +196,15 @@ var nameSynonyms = map[string]string{
 	"n8n-worker":     "n8n",
 
 	// Network & DNS & VPN
-	"pihole":      "pi-hole",
-	"pi-hole":     "pi-hole",
-	"adguard":     "adguard-home",
-	"adguardhome": "adguard-home",
+	"pihole":       "pi-hole",
+	"pi-hole":      "pi-hole",
+	"adguard":      "adguard-home",
+	"adguardhome":  "adguard-home",
 	"adguard-home": "adguard-home",
-	"agh":         "adguard-home",
-	"wg-easy":     "wg-easy",
-	"wgeasy":      "wg-easy",
-	"wireguard":   "wg-easy",
+	"agh":          "adguard-home",
+	"wg-easy":      "wg-easy",
+	"wgeasy":       "wg-easy",
+	"wireguard":    "wg-easy",
 
 	// Monitoring & Management
 	"grafana":        "grafana",
@@ -228,21 +228,21 @@ var nameSynonyms = map[string]string{
 	"authentik-worker": "authentik",
 
 	// Productivity & Files
-	"syncthing":      "syncthing",
-	"mealie":         "mealie",
-	"mealie-api":     "mealie",
+	"syncthing":       "syncthing",
+	"mealie":          "mealie",
+	"mealie-api":      "mealie",
 	"mealie-frontend": "mealie",
-	"actual":         "actual-budget",
-	"actual-budget":  "actual-budget",
-	"actual-server":  "actual-budget",
-	"actualbudget":   "actual-budget",
-	"freshrss":       "freshrss",
-	"fresh-rss":      "freshrss",
-	"miniflux":       "miniflux",
-	"stirling-pdf":   "stirling-pdf",
-	"stirlingpdf":    "stirling-pdf",
-	"s-pdf":          "stirling-pdf",
-	"spdf":           "stirling-pdf",
+	"actual":          "actual-budget",
+	"actual-budget":   "actual-budget",
+	"actual-server":   "actual-budget",
+	"actualbudget":    "actual-budget",
+	"freshrss":        "freshrss",
+	"fresh-rss":       "freshrss",
+	"miniflux":        "miniflux",
+	"stirling-pdf":    "stirling-pdf",
+	"stirlingpdf":     "stirling-pdf",
+	"s-pdf":           "stirling-pdf",
+	"spdf":            "stirling-pdf",
 
 	// Mail & Game
 	"stalwart":          "stalwart",

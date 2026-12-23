@@ -608,7 +608,7 @@ func (h inventoryHandlers) serveRuntimeSummary(e *httpx.Event, ctx context.Conte
 		GeneratedAt:        now.Format(time.RFC3339Nano),
 		ScopeState:         "ok",
 		Servers:            servers,
-		Services:           runtimeSummaryServices(ctx, services, sources, scope),
+		Services:           runtimeSummaryServices(ctx, services, sources, scope, h.terminalFacts),
 		ConfiguredUseCases: h.configuredUseCases(e, ctx, scope),
 	}
 	summary.ServiceProjectionPendingServerIDs = withheld

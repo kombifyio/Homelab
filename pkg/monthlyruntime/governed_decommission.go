@@ -228,12 +228,73 @@ func (s *Service) recordGovernedAdmission(ctx context.Context, tenantID string, 
 		ResourceGenerationDigest: resourceGenerationDigest,
 	})
 	if err != nil {
-		return fmt.Errorf("%w: %v", ErrDecommissionJournalUnavailable, err)
+		return fmt.Errorf("%w: %w", ErrDecommissionJournalUnavailable, err)
 	}
 	slog.Info("governed_decommission_admitted",
 		"tenant_id", tenantID, "lease_id", string(leaseID), "actor", admission.actor,
 		"reason", string(admission.reason), "owner_evidence", admission.evidence)
 	return nil
+}
+
+// ErasureLeaseRefusal is one lease the account-erasure cascade could not hand
+// to provider control. Error names the lease and is for the caller only;
+// RefusalReason is a fixed code without identifiers, safe to log.
+type ErasureLeaseRefusal struct {
+	LeaseID vmlease.LeaseID
+	reason  string
+	err     error
+}
+
+func (r *ErasureLeaseRefusal) Error() string         { return fmt.Sprintf("lease %s: %v", r.LeaseID, r.err) }
+func (r *ErasureLeaseRefusal) Unwrap() error         { return r.err }
+func (r *ErasureLeaseRefusal) RefusalReason() string { return r.reason }
+
+// erasureRefusalReason is the closed list of refusal codes.
+//
+// execution_authority_unbound and execution_authority_legacy are correct
+// refusals: the lease predates provider control, so no provider ledger exists
+// that a teardown could run on or prove absence with. Such a lease stops
+// blocking an erasure through its capacity retirement (migration 055, never
+// dispatched) or the owner's custody resolution (ResolveCustody).
+func erasureRefusalReason(state vmleases.LeaseAuthorityState, err error) string {
+	switch {
+	case errors.Is(err, ErrExecutionAuthorityInactive) && state == vmleases.LeaseAuthorityStateUnbound:
+		return "execution_authority_unbound"
+	case errors.Is(err, ErrExecutionAuthorityInactive) && state == vmleases.LeaseAuthorityStateLegacyQuarantined:
+		return "execution_authority_legacy"
+	case errors.Is(err, ErrExecutionAuthorityInactive):
+		return "execution_authority_inactive"
+	case errors.Is(err, ErrReconciliationUnavailable):
+		return "reconciliation_unavailable"
+	case errors.Is(err, ErrGovernedOwnerMismatch):
+		return "owner_mismatch"
+	case errors.Is(err, ErrGovernedRequestInvalid), errors.Is(err, ErrForbidden):
+		return "request_invalid"
+	case errors.Is(err, ErrInvalidLease):
+		return "lease_metadata_invalid"
+	case errors.Is(err, ErrDecommissionBlockedProtected):
+		return "lease_protected"
+	case errors.Is(err, ErrDecommissionGenerationUnavailable), errors.Is(err, vmleases.ErrResourceGenerationUnavailable),
+		errors.Is(err, vmleases.ErrResourceGenerationDigest):
+		return "generation_unavailable"
+	case errors.Is(err, vmleases.ErrResourceGenerationSuperseded), errors.Is(err, vmleases.ErrResourceGenerationImmutable),
+		errors.Is(err, vmleases.ErrDecommissionClaimImmutable):
+		return "generation_superseded"
+	case errors.Is(err, vmleases.ErrLeaseCancelled):
+		return "lease_cancelled"
+	case errors.Is(err, vmleases.ErrNotFound):
+		return "lease_not_found"
+	case errors.Is(err, ErrDecommissionJournalUnavailable):
+		return "journal_unavailable"
+	case errors.Is(err, ErrAddressDeregistrationFailed):
+		return "address_removal_failed"
+	case errors.Is(err, ErrDecommissionBlockedUnreachable):
+		return "runtime_unreachable"
+	case errors.Is(err, ErrDecommissionRefused):
+		return "provider_absence_unproven"
+	default:
+		return "decommission_failed"
+	}
 }
 
 // DecommissionErasedSubjectLeases is the account-erasure cascade: it admits
@@ -271,7 +332,9 @@ func (s *Service) DecommissionErasedSubjectLeases(ctx context.Context, tenantID,
 			TenantID: tenantID, LeaseID: lease.ID, OwnerSubjectID: subjectID,
 			Actor: actor, Reason: GovernedReasonAccountErasure, ErasureRequestID: erasureRequestID,
 		}); err != nil {
-			refusals = append(refusals, fmt.Errorf("lease %s: %w", lease.ID, err))
+			refusals = append(refusals, &ErasureLeaseRefusal{
+				LeaseID: lease.ID, reason: erasureRefusalReason(record.AuthorityState, err), err: err,
+			})
 			continue
 		}
 		admitted = append(admitted, string(lease.ID))

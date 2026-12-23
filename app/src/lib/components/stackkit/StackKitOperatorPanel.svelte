@@ -13,11 +13,13 @@
     type ServerLifecycleAction,
   } from "#lib/server-lifecycle-actions.js";
   import { operatorMessage as m } from "#lib/stackkit-operator-messages.js";
-  import { stateLabel } from "#lib/i18n.svelte.js";
+  import { stateLabel, tr } from "#lib/i18n.svelte.js";
   let {
     server,
     stackId,
     agentId,
+    storedSpec,
+    correctedSpec,
     disabled = false,
     onChanged,
     onBusy,
@@ -25,6 +27,11 @@
     server: CanonicalServer | null;
     stackId: string;
     agentId: string;
+    /** The stored StackSpec a change set starts from. */
+    storedSpec?: Record<string, unknown>;
+    /** Set while the saved settings are refused: their proposed correction,
+     * which the owner accepts on the page's own card first. */
+    correctedSpec?: Record<string, unknown>;
     disabled?: boolean;
     onChanged?: () => void | Promise<void>;
     onBusy?: (busy: boolean) => void;
@@ -96,7 +103,11 @@
     if (busy || disabled) return;
     error = "";
     selected = action;
-    candidate = "";
+    const start = correctedSpec ?? storedSpec;
+    candidate =
+      action.operation === "advanced_change_set" && start
+        ? JSON.stringify(start, null, 2)
+        : "";
     reference = "";
     if (!action.mutates) void submit(action);
   }
@@ -119,8 +130,12 @@
       if (attempt === generation) observing = false;
     }
   }
+  const correctionFirst = $derived(
+    Boolean(correctedSpec) && selected?.operation === "advanced_change_set",
+  );
   async function submit(action: ServerLifecycleAction) {
     if (
+      correctionFirst ||
       !server ||
       !stackId ||
       !agentId ||
@@ -215,13 +230,17 @@
       data-testid="server-lifecycle-confirmation"
     >
       <h3 class="font-medium">{selected.label} · {server?.name}</h3>
-      <p class="mt-2 text-sm">{m("approval")}</p>
+      <p class="mt-2 text-sm" data-testid="server-lifecycle-approval">
+        {correctionFirst ? tr("ui.privilegedRoute.acceptFirst") : m("approval")}
+      </p>
       {#if selected.operation === "advanced_change_set"}
         <label class="mt-3 block text-sm"
           >{m("candidate")}<textarea
             bind:value={candidate}
             rows="9"
             class="mt-1 w-full rounded border border-input bg-background p-2 font-mono text-xs"
+            dir="ltr"
+            readonly={correctionFirst}
             disabled={submitting}
             data-testid="operator-candidate-spec"
           ></textarea></label
@@ -237,12 +256,12 @@
         >
       {/if}
       <div class="mt-3 flex gap-2">
-        <Button
-          disabled={busy || disabled}
-          onclick={() => selected && submit(selected)}
-          testId="server-lifecycle-confirm-button"
-          >{submitting ? m("running") : m("confirm")}</Button
-        ><Button
+        {#if !correctionFirst}<Button
+            disabled={busy || disabled}
+            onclick={() => selected && submit(selected)}
+            testId="server-lifecycle-confirm-button"
+            >{submitting ? m("running") : m("confirm")}</Button
+          >{/if}<Button
           variant="secondary"
           disabled={submitting}
           onclick={() => (selected = null)}>{m("cancel")}</Button

@@ -59,6 +59,7 @@ const EARLY_ACCESS =
 const EXPECTED_DATA_PROFILE =
   process.env.HOMELAB_E2E_EXPECTED_DATA_PROFILE?.trim().toLowerCase() ?? "";
 const allRoles: RuntimeAuthRole[] = ["oneliner", "remote", "cloud"];
+const selectableRoles: RuntimeAuthRole[] = [...allRoles, "free"];
 const roles = runtimeAuthRolesFromEnv(
   process.env.HOMELAB_RUNTIME_E2E_AUTH_ROLES,
 );
@@ -1982,7 +1983,7 @@ function runtimeAuthRolesFromEnv(value: string | undefined) {
   const roles: RuntimeAuthRole[] = [];
   const invalid: string[] = [];
   for (const role of requested) {
-    if (allRoles.includes(role as RuntimeAuthRole)) {
+    if (selectableRoles.includes(role as RuntimeAuthRole)) {
       const typedRole = role as RuntimeAuthRole;
       if (!roles.includes(typedRole)) roles.push(typedRole);
       continue;
@@ -1991,7 +1992,7 @@ function runtimeAuthRolesFromEnv(value: string | undefined) {
   }
   if (invalid.length > 0) {
     throw new Error(
-      `HOMELAB_RUNTIME_E2E_AUTH_ROLES contains unsupported roles: ${invalid.join(", ")}. Expected one or more of ${allRoles.join(", ")}.`,
+      `HOMELAB_RUNTIME_E2E_AUTH_ROLES contains unsupported roles: ${invalid.join(", ")}. Expected one or more of ${selectableRoles.join(", ")}.`,
     );
   }
   return roles;

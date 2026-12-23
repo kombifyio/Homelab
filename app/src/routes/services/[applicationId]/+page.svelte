@@ -3,29 +3,46 @@
   import {
     tr,
     trn,
+    formatDate,
     formatDateTime,
     stateLabel,
     type MessageKey,
   } from "#lib/i18n.svelte.js";
   import { onMount, untrack } from "svelte";
+  import { fromStore } from "svelte/store";
+  import { features } from "#lib/stores/features.js";
+  import {
+    terminalFactText,
+    terminalFactsShown,
+  } from "#lib/components/server-access/terminal-facts.js";
   import { page } from "$app/state";
   import { goto, replaceState } from "$app/navigation";
   import {
     Activity,
     ArrowLeft,
+    BookOpen,
+    Download,
     ExternalLink,
     Loader2,
     RefreshCw,
     Server,
+    TerminalSquare,
+    Trash2,
   } from "@lucide/svelte";
   import { PageHeader } from "@kombiverselabs/ui/shell";
   import { ServiceCard, type ServicePlacement } from "@kombiverselabs/ui/service";
   import { KfCardShell } from "@kombiverselabs/ui/card";
-  import { SegmentedControl, Tabs } from "@kombiverselabs/ui/primitives";
+  import {
+    Button as LinkButton,
+    SegmentedControl,
+    Tabs,
+  } from "@kombiverselabs/ui/primitives";
   import { EmptyState } from "@kombiverselabs/ui/states";
   import Button from "#lib/components/ui/Button.svelte";
   import ErrorCallout from "#lib/components/ui/ErrorCallout.svelte";
+  import LazyView from "#lib/components/ui/LazyView.svelte";
   import AppLogoControl from "#lib/components/dashboard/AppLogoControl.svelte";
+  import ConnectDevicesGuide from "#lib/components/dashboard/ConnectDevicesGuide.svelte";
   import { appLogoKey } from "#lib/app-logo-overrides.svelte.js";
   import BrandLogoIcon from "#lib/components/BrandLogoIcon.svelte";
   import BrandLogoScope from "#lib/components/BrandLogoScope.svelte";
@@ -37,6 +54,7 @@
     listServiceRegistry,
     type ServiceRegistryPayload,
   } from "#lib/api/registry.js";
+  import { getServerAccess, type ServerAccess } from "#lib/api/server-access.js";
   import {
     getServiceApplication,
     isManagedHomeAssistant,
@@ -44,7 +62,14 @@
     type ServiceApplication,
   } from "#lib/api/services.js";
   import {
+    buildConnectDevicesConfig,
+    catalogDownloads,
+    catalogLinks,
+    containerTerminalTarget,
+  } from "#lib/services/application-access.js";
+  import {
     openServiceUrl,
+    recommendationText,
     serviceCardLogo,
     serviceCardLogoDomain,
     serviceCardLogoSrc,
@@ -57,19 +82,26 @@
     serviceCardLabels,
     advisorySeverityLabel,
     serviceCardVersion,
+    serviceHealthLabel,
     serviceIsLocked,
     serviceLockReason,
+    latestVersionUnknownText,
     serviceOpenUrl,
+    updatePathText,
+    versionSourceText,
     type GovernedServiceAction,
   } from "#lib/service-card-adapter.js";
+  import { applicationReading } from "#lib/services/application-reading.js";
   import {
     ServiceActionTracker,
     actionFailed,
+    actionState,
     isActionActive,
   } from "#lib/services/service-action-tracker.svelte.js";
   import {
     actionLabel,
     adoptionUnavailableReason,
+    applicationActionLines,
     applicationCardActions,
     componentCardActions,
     runApplicationAction,
@@ -77,6 +109,12 @@
     runComponentAction,
     type ApplicationAction,
   } from "#lib/services/application-actions.js";
+  import ApplicationDatabase from "#lib/components/services/ApplicationDatabase.svelte";
+  import {
+    applicationDatabases,
+    isDatabaseMove,
+    recordedUpdateAction,
+  } from "#lib/services/database-move.js";
   import {
     applicationLocked,
     applicationOwnership,
@@ -89,6 +127,11 @@
     updateTarget,
   } from "#lib/services/application-card.js";
   import type { ApplicationVersionOffer } from "#lib/api/services.js";
+  import {
+    applicationRemoval,
+    loadInstalledUseCases,
+    type InstalledUseCasesByStack,
+  } from "#lib/services/use-case-owner.js";
 
   type TabId = "overview" | "components" | "logs" | "activity" | "settings";
   const TABS: readonly TabId[] = [
@@ -116,6 +159,17 @@
   let adoption = $state<{ service: CanonicalService; release: boolean } | null>(
     null,
   );
+  /** Installed use cases of the application's StackKit, for "Remove". */
+  let installedUseCases = $state<InstalledUseCasesByStack | null>(null);
+  const loadTerminalModal = () =>
+    import("#lib/components/server-access/ServerTerminalModal.svelte");
+  let serverAccess = $state<ServerAccess | null>(null);
+  let serverAccessLoading = $state(false);
+  let containerTerminal = $state<{
+    serverId: string;
+    serverName: string;
+    container: string;
+  } | null>(null);
 
   interface RecordedActivity {
     loading: boolean;
@@ -133,9 +187,8 @@
   let mounted = false;
   const tracker = new ServiceActionTracker({
     refresh: () => reloadQuietly(),
-    observedRevision: (serviceId) =>
-      application?.components.find((component) => component.id === serviceId)
-        ?.inventory_revision,
+    reading: (serviceId) =>
+      applicationReading(application?.components ?? [], serviceId),
   });
 
   onMount(() => {
@@ -174,6 +227,29 @@
         if (mounted) registry = payload;
       })
       .catch(() => undefined);
+    if (application?.kit_deployment_id) {
+      loadInstalledUseCases([application.kit_deployment_id])
+        .then((installed) => {
+          if (mounted) installedUseCases = installed;
+        })
+        .catch(() => undefined);
+    }
+    if (application?.server_id) {
+      serverAccessLoading = true;
+      getServerAccess(application.server_id)
+        .then((access) => {
+          if (mounted) serverAccess = access;
+        })
+        .catch(() => {
+          if (mounted) serverAccess = null;
+        })
+        .finally(() => {
+          if (mounted) {
+            serverAccessLoading = false;
+            openTerminalFromLocation();
+          }
+        });
+    }
   }
 
   /** Re-read the application after a mutation without blanking the page. */
@@ -230,8 +306,44 @@
     Boolean(application?.components.some((c) => c.own_application)),
   );
 
+  /**
+   * "Remove" of an application of the homelab: the remove flow of the use
+   * case that installed it. An own application removes in its own panel on
+   * the overview; a container outside the homelab has nothing to remove.
+   */
+  const removal = $derived.by(() => {
+    if (!application || ownApplicationOnly) return undefined;
+    if (applicationOwnership(application) === "observed") return undefined;
+    return applicationRemoval({
+      stackId: application.kit_deployment_id,
+      identities: [
+        application.application_key,
+        ...application.components.flatMap((component) => [
+          component.application_key,
+          component.service_key,
+          component.name,
+        ]),
+      ],
+      installed: installedUseCases,
+    });
+  });
+
   const version = $derived(
     application ? applicationVersion(application) : undefined,
+  );
+  /** The databases of this application, each with its own release line. */
+  const databases = $derived(applicationDatabases(application?.components ?? []));
+  /** A database move states its own progress and result in its own row. */
+  const actionLines = $derived(
+    application
+      ? applicationActionLines(application, tracker, actionError).filter(
+          (line) =>
+            !isDatabaseMove(
+              application?.components.find((c) => c.id === line.componentId),
+              line.job,
+            ),
+        )
+      : [],
   );
   const server = $derived(
     registry?.servers.find(
@@ -275,6 +387,67 @@
   const openUrl = $derived(
     application ? serviceOpenUrl(application.access) : undefined,
   );
+  const effectiveCatalog = $derived(
+    application?.catalog ?? application?.components[0]?.catalog,
+  );
+  const keyLinks = $derived(
+    catalogLinks(effectiveCatalog, application?.display_name),
+  );
+  const officialClients = $derived(catalogDownloads(effectiveCatalog));
+  const connectGuide = $derived(
+    application
+      ? buildConnectDevicesConfig({
+          url: openUrl,
+          catalog: effectiveCatalog,
+          members: application.components,
+          applicationKey: application.application_key,
+        })
+      : undefined,
+  );
+  const terminalTargets = $derived(
+    (application?.components ?? []).flatMap((component) => {
+      const target = containerTerminalTarget(component);
+      return target ? [{ component, ...target }] : [];
+    }),
+  );
+  const terminalEnabled = $derived(
+    Boolean(serverAccess?.application_terminal.available),
+  );
+  // With the Guard terminal shown, each container's own fact decides and a
+  // closed one says why; the server's reason is said once above the list.
+  const featureFlags = fromStore(features.allFeatures);
+  const terminalFactsOn = $derived(terminalFactsShown(featureFlags.current));
+  // A container terminal is offered only where a session can open: the
+  // server's application terminal and the container's own fact.
+  const terminalOpens = (component: CanonicalService) =>
+    terminalFactsOn
+      ? terminalEnabled && component.terminal?.available === true
+      : terminalEnabled;
+
+  function openComponentTerminal(component: CanonicalService) {
+    const target = containerTerminalTarget(component);
+    if (!target || !terminalOpens(component)) return;
+    containerTerminal = {
+      ...target,
+      serverName: server?.name || target.serverId,
+    };
+  }
+
+  function openTerminalFromLocation() {
+    if (typeof location === "undefined") return;
+    const url = new URL(location.href);
+    if (url.searchParams.get("terminal") !== "1") return;
+    url.searchParams.delete("terminal");
+    replaceState(url, {});
+    const primary = terminalTargets[0];
+    if (primary && terminalOpens(primary.component)) {
+      containerTerminal = {
+        serverId: primary.serverId,
+        container: primary.container,
+        serverName: server?.name || primary.serverId,
+      };
+    }
+  }
 
   async function requestApplicationAction(action: ApplicationAction) {
     if (!application) return;
@@ -285,7 +458,7 @@
 
   /**
    * A newer version the owner may pick behind "Show newer versions": every
-   * in-track version while the setting asks or updates automatically, only
+   * version of the same major while the setting asks or updates automatically, only
    * the security fix while updates arrive with StackKits releases. The
    * server re-checks the same policy.
    */
@@ -296,10 +469,7 @@
     const facts = applicationVersion(application);
     if (facts?.update_mode !== "application_update") return false;
     // A major version moves only with a StackKits release.
-    const major = (value?: string) => value?.replace(/^v/, "").split(".")[0];
-    if (!facts.current || major(facts.current) !== major(offer.version)) {
-      return false;
-    }
+    if (offer.recommendation?.step === "major") return false;
     if (facts.update_setting === "with_stackkits_releases") {
       return facts.security_fix?.version === offer.version;
     }
@@ -334,6 +504,17 @@
     if (error) actionError = error;
   }
 
+  // What became of the automatic repair, once per application however many of
+  // its components are down.
+  const repairNotice = $derived.by(() => {
+    const refusals = (application?.components ?? []).flatMap(
+      (component) => component.health.repair_refusal ?? [],
+    );
+    if (refusals.length === 0) return undefined;
+    return refusals.includes("permission")
+      ? tr("ui.serviceDetail.health.repairNotPermitted")
+      : tr("ui.serviceDetail.health.repairFailed");
+  });
   const heroActions = $derived(
     application
       ? applicationCardActions(application, tracker, {
@@ -456,7 +637,12 @@
       const receipt = receiptOf(job);
       const serviceId =
         typeof receipt?.service_id === "string" ? receipt.service_id : "";
-      const action = typeof receipt?.action === "string" ? receipt.action : "";
+      const action =
+        receipt?.action === "application_update"
+          ? recordedUpdateAction(receipt)
+          : typeof receipt?.action === "string"
+            ? receipt.action
+            : "";
       return {
         id: job.id,
         title: [
@@ -533,6 +719,19 @@
       onComplete={reloadQuietly}
     />{/key}{/if}
 
+{#if containerTerminal}
+  <LazyView
+    load={loadTerminalModal}
+    props={{
+      serverId: containerTerminal.serverId,
+      serverName: containerTerminal.serverName,
+      container: containerTerminal.container,
+      onClose: () => (containerTerminal = null),
+    }}
+    onAbort={() => (containerTerminal = null)}
+  />
+{/if}
+
 <div class="service-detail p-4 md:p-6" data-testid="service-application-detail">
   <PageHeader
     class="service-heading"
@@ -543,11 +742,11 @@
       <Button
         variant="ghost"
         class="service-back"
-        ariaLabel={tr("ui.servicesApplicationId.backToApplications")}
+        ariaLabel={tr("ui.servicesApplicationId.backToServices")}
         onclick={() => goto("/services")}
       >
         <ArrowLeft class="h-4 w-4 shrink-0 rtl:rotate-180" />
-        <span class="service-back-label">{tr("ui.servicesApplicationId.backToApplications")}</span>
+        <span class="service-back-label">{tr("ui.servicesApplicationId.backToServices")}</span>
       </Button>
     {/snippet}
   </PageHeader>
@@ -639,34 +838,43 @@
             />
           </BrandLogoScope>
 
-          {#each application.components as component (component.id)}
-            {@const job = tracker.jobs[component.id]}
-            {#if job && (job.action !== "logs" || actionFailed(job))}
-              <div
-                class="rounded-lg border p-3 text-xs {job.applicationOutcome
-                  ?.result === 'rollback_failed' ||
-                job.applicationOutcome?.result === 'unresolved'
-                  ? 'border-destructive/50 bg-destructive/10'
-                  : job.applicationOutcome?.result === 'rolled_back'
-                    ? 'border-warning/50 bg-warning/10'
-                    : 'border-border/70 bg-muted/25'}"
-                role={actionFailed(job) ? "alert" : "status"}
-                data-testid="application-job-status"
-                data-outcome={job.applicationOutcome?.result}
-              >
-                <p class="font-medium text-foreground">
-                  {tr("ui.serviceCards.jobLine", {
-                    name: component.name,
-                    action: actionLabel(job.action),
-                    state: stateLabel(job.state),
-                  })}
-                  {#if job.converging}{tr("ui.services.verifying")}{/if}
-                </p>
-                {#if job.detail}<p class="mt-1 text-muted-foreground">
-                    {job.detail}
-                  </p>{/if}
-              </div>
-            {/if}
+          {#if repairNotice}
+            <p
+              class="rounded-lg border border-warning/50 bg-warning/10 p-3 text-sm text-foreground"
+              role="status"
+              data-testid="application-repair-notice"
+            >
+              {repairNotice}
+            </p>
+          {/if}
+
+          {#each actionLines as line (line.componentId)}
+            {@const job = line.job}
+            <div
+              class="rounded-lg border p-3 text-xs {job.applicationOutcome
+                ?.result === 'rollback_failed' ||
+              job.applicationOutcome?.result === 'unresolved'
+                ? 'border-destructive/50 bg-destructive/10'
+                : job.applicationOutcome?.result === 'rolled_back'
+                  ? 'border-warning/50 bg-warning/10'
+                  : 'border-border/70 bg-muted/25'}"
+              role={actionFailed(job) ? "alert" : "status"}
+              aria-busy={isActionActive(job)}
+              data-testid="application-job-status"
+              data-outcome={job.applicationOutcome?.result}
+            >
+              <p class="font-medium text-foreground">
+                {tr("ui.serviceCards.jobLine", {
+                  name: line.name,
+                  action: actionLabel(job.action),
+                  state: stateLabel(actionState(job)),
+                })}
+                {#if job.converging}{tr("ui.services.verifying")}{/if}
+              </p>
+              {#if job.detail}<p class="mt-1 text-muted-foreground">
+                  {job.detail}
+                </p>{/if}
+            </div>
           {/each}
 
           {#each application.components.filter((c) => c.own_application) as component (component.id)}
@@ -725,14 +933,7 @@
                       {/if}
                     {:else}
                       <span class="font-sans text-muted-foreground">
-                        {version.reason_code
-                          ? tr(
-                              "ui.serviceDetail.version.latestUnknownBecause",
-                              {
-                                reason: stateLabel(version.reason_code),
-                              },
-                            )
-                          : tr("ui.serviceDetail.version.notMeasured")}
+                        {latestVersionUnknownText(version.reason_code)}
                       </span>
                     {/if}
                   </dd>
@@ -750,7 +951,7 @@
                     <dt class="text-muted-foreground">
                       {tr("ui.servicesApplicationId.source")}
                     </dt>
-                    <dd>{stateLabel(version.source)}</dd>
+                    <dd>{versionSourceText(version.source)}</dd>
                   </div>
                 {/if}
                 {#if version.update_mode}
@@ -758,7 +959,7 @@
                     <dt class="text-muted-foreground">
                       {tr("ui.serviceDetail.version.updatePath")}
                     </dt>
-                    <dd>{stateLabel(version.update_mode)}</dd>
+                    <dd>{updatePathText(version.update_mode)}</dd>
                   </div>
                 {/if}
                 {#if version.evidence_status}
@@ -825,9 +1026,8 @@
                       <li class="flex flex-wrap items-center gap-2">
                         <span class="font-mono">{offer.version}</span>
                         <span class="text-muted-foreground"
-                          >{offer.tested
-                            ? tr("ui.serviceCards.update.checked")
-                            : tr("ui.serviceCards.update.unchecked")}</span
+                          data-testid="application-version-recommendation"
+                          >{recommendationText(offer.recommendation)}</span
                         >
                         {#if offer.release_notes_url}
                           <a
@@ -860,6 +1060,16 @@
                 {tr("ui.serviceDetail.version.none")}
               </p>
             {/if}
+            {#each databases as entry (entry.component.id)}
+              <div class="mt-4">
+                <ApplicationDatabase
+                  {...entry}
+                  app={application.display_name}
+                  members={application.components}
+                  {tracker}
+                />
+              </div>
+            {/each}
           </KfCardShell>
           {/if}
 
@@ -895,14 +1105,18 @@
                 </p>
               {/if}
             </div>
-            <p class="mt-2 text-xs text-muted-foreground">
-              {tr("ui.servicesApplicationId.addressClass")}: {stateLabel(
-                application.access.kind,
-              )}
-              {#if application.access.kind === "internal"}
-                · {tr("ui.services.internalAddressOnlyOpenIt")}
-              {/if}
-            </p>
+            {#if application.access.kind !== "unavailable"}
+              <p
+                class="mt-2 text-xs text-muted-foreground"
+                data-testid="application-access-kind"
+              >
+                {application.access.kind === "public"
+                  ? tr("ui.servicesApplicationId.addressOpensApp")
+                  : application.access.kind === "internal"
+                    ? tr("ui.services.internalAddressOnlyOpenIt")
+                    : tr("ui.servicesApplicationId.addressUnknown")}
+              </p>
+            {/if}
             {#if accessUrls.length > 0}
               <ul class="mt-3 space-y-1.5">
                 {#each accessUrls as entry (entry.component.id)}
@@ -924,7 +1138,139 @@
                 {/each}
               </ul>
             {/if}
+
+            {#if terminalTargets.length > 0}
+              <div
+                class="mt-4 space-y-2 border-t border-border/60 pt-4"
+                data-testid="application-container-terminal"
+              >
+                <div class="flex items-center justify-between gap-2">
+                  <span class="text-xs font-medium text-foreground">
+                    {tr("ui.serviceDetail.access.containerTerminal")}
+                  </span>
+                  {#if terminalFactsOn}
+                    {#if serverAccess && !serverAccess.application_terminal.available}
+                      <span
+                        class="text-xs text-muted-foreground"
+                        data-testid="application-terminal-reason"
+                      >
+                        {terminalFactText(serverAccess.application_terminal.reason)}
+                      </span>
+                    {/if}
+                  {:else if !serverAccessLoading && !terminalEnabled}
+                    <span class="text-xs text-muted-foreground">
+                      {serverAccess?.application_terminal.reason
+                        ? stateLabel(serverAccess.application_terminal.reason)
+                        : tr("ui.serverAccessActions.terminalAccessIsUnavailable")}
+                    </span>
+                  {/if}
+                </div>
+                <ul class="space-y-1.5">
+                  {#each terminalTargets as entry (entry.component.id)}
+                    <li
+                      class="flex flex-wrap items-center gap-x-2 gap-y-1 rounded-md bg-muted/30 px-2.5 py-1.5 text-xs"
+                    >
+                      <span class="min-w-0 flex-1 basis-40 truncate font-mono text-foreground"
+                        >{entry.container}</span
+                      >
+                      {#if !terminalFactsOn || terminalOpens(entry.component)}
+                        <Button
+                          variant="secondary"
+                          size="sm"
+                          disabled={!terminalFactsOn && (serverAccessLoading || !terminalEnabled)}
+                          testId="application-open-terminal"
+                          onclick={() => openComponentTerminal(entry.component)}
+                        >
+                          <TerminalSquare class="h-3.5 w-3.5" />
+                          {tr("ui.serverAccessActions.openTerminal")}
+                        </Button>
+                      {:else if serverAccess?.application_terminal.available && entry.component.terminal}
+                        <span
+                          class="text-muted-foreground"
+                          data-testid="application-container-terminal-reason"
+                          >{terminalFactText(entry.component.terminal.reason)}</span
+                        >
+                      {/if}
+                    </li>
+                  {/each}
+                </ul>
+              </div>
+            {/if}
+
+            {#if connectGuide}
+              <div class="mt-4 border-t border-border/60 pt-4">
+                <ConnectDevicesGuide {...connectGuide} />
+              </div>
+            {/if}
           </KfCardShell>
+
+          {#if keyLinks.length > 0 || officialClients.length > 0}
+            <KfCardShell
+              tag="section"
+              accent="muted"
+              class="p-4"
+              aria-labelledby="resources-title"
+              data-testid="application-links-and-clients"
+            >
+              <h2 id="resources-title" class="text-base font-semibold">
+                {tr("ui.serviceDetail.resources.title")}
+              </h2>
+              {#if keyLinks.length > 0}
+                <div class="mt-3 space-y-2">
+                  <h3 class="text-xs font-medium uppercase tracking-wide text-muted-foreground">
+                    {tr("ui.serviceDetail.resources.links")}
+                  </h3>
+                  <ul class="flex flex-wrap gap-2">
+                    {#each keyLinks as link (link.href)}
+                      <li>
+                        <a
+                          href={link.href}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          class="inline-flex items-center gap-1.5 rounded-md border border-border bg-background/60 px-2.5 py-1.5 text-xs font-medium text-foreground transition-colors hover:border-primary/50 hover:bg-muted/50"
+                        >
+                          <BookOpen class="h-3.5 w-3.5 text-muted-foreground" />
+                          <span>
+                            {link.label ||
+                              (link.kind === "docs"
+                                ? tr("ui.serviceDetail.resources.docs")
+                                : tr("ui.serviceDetail.resources.website"))}
+                          </span>
+                          <ExternalLink class="h-3 w-3 text-muted-foreground" />
+                        </a>
+                      </li>
+                    {/each}
+                  </ul>
+                </div>
+              {/if}
+              {#if officialClients.length > 0}
+                <div class="mt-4 space-y-2">
+                  <h3 class="text-xs font-medium uppercase tracking-wide text-muted-foreground">
+                    {tr("ui.serviceDetail.resources.clients")}
+                  </h3>
+                  <ul class="flex flex-wrap gap-2">
+                    {#each officialClients as client (client.href)}
+                      <li>
+                        <a
+                          href={client.href}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          class="inline-flex items-center gap-1.5 rounded-md border border-border bg-background/60 px-2.5 py-1.5 text-xs font-medium text-foreground transition-colors hover:border-primary/50 hover:bg-muted/50"
+                        >
+                          <Download class="h-3.5 w-3.5 text-muted-foreground" />
+                          <span>{client.label}</span>
+                          {#if client.meta}
+                            <span class="text-muted-foreground">· {client.meta}</span>
+                          {/if}
+                          <ExternalLink class="h-3 w-3 text-muted-foreground" />
+                        </a>
+                      </li>
+                    {/each}
+                  </ul>
+                </div>
+              {/if}
+            </KfCardShell>
+          {/if}
 
           <KfCardShell
             tag="section"
@@ -944,23 +1290,24 @@
             {:else}
               <ul class="mt-3 grid gap-2 sm:grid-cols-2">
                 {#each application.components as component (component.id)}
+                  {@const healthState = (component.health.state || "").trim().toLowerCase()}
                   <li
-                    class="flex items-center gap-2.5 rounded-lg bg-muted/30 px-2.5 py-2"
+                    class="flex flex-wrap items-center gap-2.5 rounded-lg bg-muted/30 px-2.5 py-2"
                   >
                     <span
-                      class="h-2 w-2 shrink-0 rounded-full {[
-                        'healthy',
-                        'running',
-                        'reachable',
-                      ].includes(componentState(component).toLowerCase())
+                      class="h-2 w-2 shrink-0 rounded-full {healthState === 'healthy'
                         ? 'bg-success'
-                        : 'bg-warning'}"
+                        : ['unhealthy', 'error', 'failed', 'degraded'].includes(healthState)
+                          ? 'bg-destructive'
+                          : healthState === 'starting'
+                            ? 'bg-warning'
+                            : 'bg-muted-foreground'}"
                     ></span>
                     <span class="min-w-0 flex-1 truncate font-mono text-xs"
                       >{component.name || component.service_key}</span
                     >
                     <span class="shrink-0 text-xs text-muted-foreground"
-                      >{stateLabel(componentState(component))}</span
+                      >{serviceHealthLabel(component.health, component.observed_state)}</span
                     >
                   </li>
                 {/each}
@@ -1135,7 +1482,7 @@
                       role={actionFailed(job) ? "alert" : "status"}
                     >
                       <p class="font-medium text-foreground">
-                        {actionLabel(job.action)}: {stateLabel(job.state)}
+                        {actionLabel(job.action)}: {stateLabel(actionState(job))}
                         {#if job.converging}{tr("ui.services.verifying")}{/if}
                       </p>
                       {#if job.detail}<p class="mt-1 text-muted-foreground">
@@ -1444,6 +1791,35 @@
             </details>
           </article>
         {/each}
+        {#if removal}
+          <!-- Danger zone last: removing the app removes its use case. -->
+          <section
+            class="flex flex-wrap items-center gap-3 pt-2"
+            data-testid="application-remove"
+          >
+            <div class="min-w-0 flex-1">
+              <h3 class="text-sm font-semibold">
+                {tr("ui.services.removeTitle", {
+                  name: application.display_name,
+                })}
+              </h3>
+              <p class="text-xs text-muted-foreground">
+                {removal.disabledReason ?? tr("ui.services.removeLead")}
+              </p>
+            </div>
+            <span class="contents" data-testid="application-remove-start">
+              <LinkButton
+                href={removal.href ?? ""}
+                disabled={!removal.href}
+                variant="destructive"
+                size="sm"
+              >
+                <Trash2 class="h-4 w-4" aria-hidden="true" />
+                {tr("ui.services.remove")}
+              </LinkButton>
+            </span>
+          </section>
+        {/if}
       </div>
     {/if}
       {/snippet}

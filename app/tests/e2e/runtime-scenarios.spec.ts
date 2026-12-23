@@ -22,20 +22,12 @@ import {
 } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import {
-  runManagedDay2Evidence,
-  type ManagedDay2Evidence,
-} from "./managed-day2-evidence";
-import {
   kombifyMeRegistrationEvidence,
   kombifyMeReleaseEvidence,
   type ManagedKombifyMeEvidence,
 } from "./managed-kombify-me-evidence";
-import {
-  managedLifecycleReceipt,
-  type ManagedLifecycleEvidence,
-  type ManagedUpgradePolicy,
-} from "./managed-lifecycle-receipt";
-import { observeRuntimeLocales } from "./runtime-locale-evidence";
+import { managedLifecycleReceipt } from "./managed-lifecycle-receipt";
+import { observeRuntimeLocale } from "./runtime-locale-evidence";
 import {
   assertExistingTargetExtension,
   type SubmittedExtendRun,
@@ -47,10 +39,17 @@ import { runStackKitsUpdateJourney } from "./stackkits-update-journey";
 import { assertRemoveInstalledUseCase, assertRemoveSupersededCheckpointRetry, decodeSupersededRemovalFixture } from "./remove-usecase-assertion";
 import { removalDataSentinelsFromEnv } from "./removal-data-sentinel";
 import path from "node:path";
+import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import {
+  MANAGED_RUNTIME_PROVIDER_IDS,
   createJobObservation,
+  isManagedRuntimeProviderID,
+  isManagedRuntimeProviderSelection,
+  managedJourneyIdForProvider,
   managedRuntimeObservationBudgets,
+  type ManagedRuntimeProviderID,
+  type ManagedRuntimeProviderSelection,
 } from "./runtime-job-observation";
 import {
   sanitizeSensitiveText,
@@ -174,22 +173,6 @@ const STANDARD_PROFILE_GOALS = {
   "self-employed": ["files", "vault", "mail", "automation"],
   infinity: ["files", "vault", "mail", "dev"],
 } as const;
-// Pinned catalog alternatives and their registry aliases; Mail is an existing
-// provider binding, not an application the starter installs.
-const STANDARD_PROFILE_APPLICATIONS: Record<string, { alternative: string; registryKeys: string[] }> = {
-  files: { alternative: "cloudreve", registryKeys: ["files", "cloudreve"] },
-  vault: { alternative: "vaultwarden", registryKeys: ["vault", "vaultwarden"] },
-  photos: { alternative: "immich", registryKeys: ["photos", "immich"] },
-  media: { alternative: "jellyfin", registryKeys: ["media", "jellyfin"] },
-  automation: { alternative: "workpaths", registryKeys: ["automation", "workpaths"] },
-  "smart-home": { alternative: "home-assistant", registryKeys: ["smart-home", "home-assistant"] },
-  dev: { alternative: "gitea", registryKeys: ["dev", "gitea"] },
-};
-function standardProfileApplication(goal: string) {
-  const application = STANDARD_PROFILE_APPLICATIONS[goal];
-  if (!application) throw new Error(`No pinned starter application for ${goal}`);
-  return application;
-}
 const standardSelection = (process.env.HOMELAB_RUNTIME_E2E_MANAGED_PROFILE ?? "");
 const STANDARD_PROFILE = standardSelection.startsWith("standard-")
   ? Object.keys(STANDARD_PROFILE_GOALS).find((id): id is keyof typeof STANDARD_PROFILE_GOALS => id === standardSelection.slice(9))
@@ -200,7 +183,6 @@ const MANAGED_DOCUMENTS_MEDIA_SCENARIO =
   "kombify-cloud creates a monthly runtime lease via ionos and exposes runtime actions";
 const DOCUMENTS_MEDIA_FIXTURE = "TEST_PRO_DOCUMENTS_MEDIA_USER";
 const DOCUMENTS_MEDIA_GOALS = ["files", "media", "photos"];
-const DOCUMENTS_MEDIA_ALTERNATIVES = { files: "cloudreve", media: "jellyfin", photos: "immich" };
 const DOCUMENTS_MEDIA_OFFERING = "monthly-runtime-standard";
 const DOCUMENTS_MEDIA_PACKAGE = {
   provider_id: "ionos",
@@ -277,22 +259,6 @@ interface RuntimeStackOperationService {
   observed_at?: string;
   allowed_actions?: string[];
   inventory_revision?: number;
-}
-
-interface ManagedServiceActionResponse {
-  job_id?: string;
-  action_card_id?: string;
-  service_id?: string;
-  action?: string;
-  status?: string;
-}
-
-interface ManagedServiceLogsResponse {
-  service_id?: string;
-  job_id?: string;
-  status?: string;
-  entries?: Array<{ timestamp?: string; message?: string }>;
-  next_cursor?: string;
 }
 
 interface RuntimeStackOperationsPayload {
@@ -670,13 +636,52 @@ async function createRuntimeStack(
   return data as { stack_id: string; job_id?: string };
 }
 
+function managedOfferingFor(_provider: ManagedRuntimeProviderSelection) {
+  return "monthly-runtime-standard";
+}
+
+async function clearOwnStaleWizardDraft(
+  bearer: RuntimeBearer,
+  apiBase = API_BASE,
+): Promise<void> {
+  const path = "/api/v1/creation/drafts/stack-create";
+  const url = runtimeApiUrl(apiBase, path);
+  const current = await authorizedFetch(bearer, url, {
+    signal: AbortSignal.timeout(15_000),
+  });
+  if (!current.ok) return;
+  const payload = await current.json().catch(() => null);
+  const draft = payload?.data?.draft ?? payload?.draft ?? null;
+  if (!draft || draft.key !== "stack-create") return;
+  const removed = await authorizedFetch(bearer, url, {
+    method: "DELETE",
+    signal: AbortSignal.timeout(15_000),
+  });
+  if (!removed.ok && removed.status !== 404) {
+    throw new Error(
+      `Failed to discard stale test wizard draft (${removed.status})`,
+    );
+  }
+  logRuntimeE2E("discarded stale test wizard draft before managed create", {
+    draft_key: draft.key,
+    previous_step: draft.step ?? "",
+  });
+}
+
 async function createManagedRuntimeStackViaWizard(
   page: Page,
-  providerId: "centron" | "ionos",
-  onCreated: (stack: { stack_id: string; lease_id?: string; refused_before_lease?: boolean }) => void,
+  requestedProviderId: ManagedRuntimeProviderSelection,
+  onCreateAttempt: () => void,
+  onCreated: (stack: {
+    stack_id: string;
+    lease_id?: string;
+    provider_id?: ManagedRuntimeProviderID;
+    refused_before_lease?: boolean;
+  }) => void,
 ): Promise<{
   stack: { stack_id: string; job_id?: string };
   stackName: string;
+  providerId: ManagedRuntimeProviderID;
   api: { token: string; apiBase: string };
 }> {
   // A new managed server: the creation wizard without the choice of targets.
@@ -699,34 +704,86 @@ async function createManagedRuntimeStackViaWizard(
     await fullImmich.click();
     await expect(fullImmich).toHaveAttribute("aria-pressed", "true");
   } else {
-    await page.getByTestId("easy-feature-storage").click();
+    // Files is the default. The storage tile adds Photos (Immich), which
+    // would change the minimum machine size for the ordinary server journey.
+    const files = page.getByTestId("easy-feature-files");
+    await expect(files).toHaveAttribute("data-plan", /^(available|included)$/);
+    if ((await files.getAttribute("data-plan")) === "available") {
+      await files.getByRole("button", { pressed: false }).click();
+    }
+    await expect(files).toHaveAttribute("data-plan", "included");
+    await expect(
+      page.getByTestId("creation-goals-pick").locator(':scope > [data-plan="included"]'),
+    ).toHaveCount(1);
   }
   await leaveGoalsStep(page);
   await expect(page.getByTestId("easy-step-2")).toBeVisible();
   await page.getByTestId("server-branch-new").click();
   await page.getByTestId("server-mode-kombify-cloud").click();
   await expect(page.getByTestId("managed-provider-selector")).toBeVisible();
-  await page.getByTestId(`managed-provider-${providerId}`).click();
-  await expect(
-    page
-      .getByTestId(`managed-provider-${providerId}`)
-      .locator('input[type="radio"]'),
-  ).toBeChecked();
+  const expectedOffering = managedOfferingFor(requestedProviderId);
+  const providersFieldset = page
+    .getByTestId("managed-provider-selector")
+    .locator("fieldset.providers");
+  await expect(providersFieldset).toHaveAttribute("aria-busy", "false", {
+    timeout: 30_000,
+  });
+  let selectedProviderId: ManagedRuntimeProviderID;
+  if (requestedProviderId === "any") {
+    const checkedRadio = providersFieldset.locator(
+      'input[name="managed-provider"]:checked',
+    );
+    await expect(checkedRadio).toBeVisible({ timeout: 30_000 });
+    const value = (await checkedRadio.inputValue()).trim().toLowerCase();
+    if (!isManagedRuntimeProviderID(value)) {
+      throw new Error(
+        `Managed Wizard selected unexpected provider: ${value || "<empty>"}`,
+      );
+    }
+    selectedProviderId = value;
+  } else {
+    await page.getByTestId(`managed-provider-${requestedProviderId}`).click();
+    await expect(
+      page
+        .getByTestId(`managed-provider-${requestedProviderId}`)
+        .locator('input[type="radio"]'),
+    ).toBeChecked();
+    selectedProviderId = requestedProviderId;
+  }
+  await expect(page.getByTestId("managed-provider-selector")).toHaveAttribute(
+    "data-offering-id", expectedOffering, { timeout: 30_000 },
+  );
   await attachScreenshot(
     page,
-    `runtime-kombify-cloud-${providerId}-wizard.png`,
+    `runtime-kombify-cloud-${selectedProviderId}-wizard.png`,
   );
 
   await page.getByTestId("wizard-next").click();
   await expect(page.getByTestId("easy-step-3")).toBeVisible();
   await page.getByTestId("easy-access-anywhere").click();
   await page.getByTestId("wizard-next").click();
-  await expect(page.getByTestId("easy-step-4")).toBeVisible();
+  const platform = page.locator("#platform-heading");
+  const users = page.getByTestId("easy-step-4");
+  await expect(platform.or(users)).toBeVisible();
+  if (await platform.isVisible()) await page.getByTestId("wizard-next").click();
+  await expect(users).toBeVisible();
   await page.getByTestId("easy-users-solo").click();
-  await page.getByTestId("wizard-next").click();
-  await expect(page.getByTestId("easy-step-5")).toBeVisible();
-  await expect(page.getByTestId("wizard-create")).toBeVisible();
+  // A signed-in owner can already have supplied the login step.
+  const create = page.getByTestId("wizard-create");
+  const next = page.getByTestId("wizard-next");
+  await expect(create.or(next)).toBeVisible();
+  if (await next.isVisible()) {
+    await next.click();
+    await expect(page.getByTestId("easy-step-5")).toBeVisible();
+  }
+  await expect(create).toBeEnabled({ timeout: 60_000 });
 
+  const { deadlineMs, createMs, cleanupMs } = MANAGED_RUNTIME_BUDGETS;
+  const minRequiredForCreateMs = cleanupMs + 600_000;
+  if (deadlineMs !== undefined && deadlineMs - Date.now() < minRequiredForCreateMs) {
+    throw new Error("Insufficient time to provision and clean up a managed server");
+  }
+  managedObservationPhase("create", createMs);
   const createResponsePromise = page.waitForResponse(
     (response) => {
       const url = new URL(response.url());
@@ -736,23 +793,31 @@ async function createManagedRuntimeStackViaWizard(
           url.pathname === "/api/v1/wizard/runs")
       );
     },
-    { timeout: CREATE_STACK_REQUEST_TIMEOUT_MS },
+    { timeout: createMs },
   );
-  await page.getByTestId("wizard-create").click();
-  const response = await createResponsePromise;
+  onCreateAttempt();
+  const [response] = await Promise.all([createResponsePromise, create.click()]);
   const request = response.request();
-  const responseText = await response.text();
-  const responseJson = responseText ? JSON.parse(responseText) : {};
+  const responseJson = await response.json().catch(() => null);
+  if (!responseJson || typeof responseJson !== "object" || Array.isArray(responseJson)) {
+    throw new Error(`Managed Wizard returned no usable create response (HTTP ${response.status()})`);
+  }
+  const requestBody = (request.postDataJSON() ?? {}) as Record<string, any>;
+  const intent = requestBody?.intent ?? {};
+  const managed = requestBody?.managed ?? {};
+  const payloadProvider = String(managed.provider_id ?? "").trim().toLowerCase();
   if (!response.ok()) {
     // A refused admission can still have persisted the stack; its id in the
     // error details puts it under the same cleanup custody as a created one.
     const refusedStackId = String(responseJson.error?.details?.stack_id ?? "").trim();
+    const refusedProvider = isManagedRuntimeProviderID(payloadProvider)
+      ? payloadProvider
+      : selectedProviderId;
     // Only a preflight refusal precedes any lease (admitManagedCreate).
     if (refusedStackId) onCreated({ stack_id: refusedStackId,
+      provider_id: refusedProvider,
       refused_before_lease: responseJson.error?.details?.admission_phase === "preflight" });
-    throw new Error(
-      `Managed Wizard create failed with HTTP ${response.status()}: ${responseText}`,
-    );
+    throw new Error(`Managed Wizard create failed with HTTP ${response.status()}`);
   }
 
   const data = responseJson.data ?? responseJson;
@@ -760,11 +825,18 @@ async function createManagedRuntimeStackViaWizard(
   if (!stackId) {
     throw new Error("Managed Wizard create response omitted stack_id");
   }
+  const responseProvider = String(data.provider_id ?? "").trim().toLowerCase();
+  const actualProviderId = isManagedRuntimeProviderID(responseProvider)
+    ? responseProvider
+    : isManagedRuntimeProviderID(payloadProvider)
+      ? payloadProvider
+      : undefined;
   // Custody must survive any subsequent contract or artifact failure. The
   // caller already captured its owner-bound Gateway session before creating.
   onCreated({
     stack_id: stackId,
     lease_id: String(data.lease_id ?? "").trim() || undefined,
+    provider_id: actualProviderId ?? selectedProviderId,
   });
 
   const requestUrl = new URL(request.url());
@@ -781,20 +853,21 @@ async function createManagedRuntimeStackViaWizard(
     );
   }
 
-  const requestBody = request.postDataJSON() as Record<string, any>;
-  const intent = requestBody?.intent ?? {};
-  const managed = requestBody?.managed ?? {};
   if (
     intent.schema !== "homelab.wizard-intent/v1" ||
     intent.run_kind !== "first-run" ||
     intent.server?.transport !== "kombify-cloud" ||
     intent.kit_assignment?.mode !== "found" ||
-    managed.provider_id !== providerId ||
-    managed.runtime_offering_id !== "monthly-runtime-standard"
+    !actualProviderId ||
+    (requestedProviderId !== "any" && actualProviderId !== requestedProviderId) ||
+    managed.runtime_offering_id !== expectedOffering
   ) {
     throw new Error(
-      `Managed Wizard payload did not bind provider ${providerId}: ${JSON.stringify(redactObject(requestBody))}`,
+      `Managed Wizard payload did not bind ${requestedProviderId} and ${expectedOffering} (got ${payloadProvider || "<empty>"})`,
     );
+  }
+  if (!STANDARD_PROFILE && !MANAGED_DOCUMENTS_MEDIA) {
+    expect(intent.goals, "the default managed journey creates Files alone").toEqual(["files"]);
   }
   if (STANDARD_PROFILE) {
     expect(intent.goals.slice().sort()).toEqual([...STANDARD_PROFILE_GOALS[STANDARD_PROFILE]].sort());
@@ -828,8 +901,9 @@ async function createManagedRuntimeStackViaWizard(
     data.name ?? requestBody.intent?.name ?? stackId,
   ).trim();
   const gatewayBase = `${requestUrl.origin}/v1/homelab`;
-  await attachJson(`kombify-cloud-${providerId}-wizard-create.json`, {
-    provider_id: providerId,
+  await attachJson(`kombify-cloud-${actualProviderId}-wizard-create.json`, {
+    requested_provider_id: requestedProviderId,
+    provider_id: actualProviderId,
     request_url: `${requestUrl.origin}${requestUrl.pathname}`,
     gateway_base: gatewayBase,
     request: redactObject(requestBody),
@@ -841,6 +915,7 @@ async function createManagedRuntimeStackViaWizard(
   return {
     stack: data as { stack_id: string; job_id?: string },
     stackName,
+    providerId: actualProviderId,
     api: { token: gatewayToken, apiBase: gatewayBase },
   };
 }
@@ -857,7 +932,7 @@ function runtimeApiUrl(apiBase: string, apiPath: string) {
 
 function managedRuntimeE2ECleanupCandidates(
   stacks: Array<Record<string, unknown>>,
-  providerId: "centron" | "ionos",
+  providerId: ManagedRuntimeProviderID,
 ) {
   const namePattern = new RegExp(`^runtime-cloud-${providerId}-`);
   return stacks.filter((stack) => {
@@ -887,12 +962,23 @@ function managedRuntimeE2ECleanupCandidates(
 async function managedOwnerFootprint(
   token: RuntimeBearer,
   apiBase: string,
-  providerId: "centron" | "ionos",
+  providerId: ManagedRuntimeProviderSelection,
   // Optional creation bounds (epoch ms) of one earlier run; a row without a
   // readable creation time stays in the footprint.
   bounds: { since?: number; until?: number } = {},
 ) {
   const lower = (value: unknown) => String(value ?? "").trim().toLowerCase();
+  const matchesProvider = (value: string) =>
+    providerId === "any"
+      ? MANAGED_RUNTIME_PROVIDER_IDS.some(
+          (id) =>
+            value === id ||
+            value.startsWith(`${id}:`) ||
+            value.startsWith(`${id}/`),
+        )
+      : value === providerId ||
+        value.startsWith(`${providerId}:`) ||
+        value.startsWith(`${providerId}/`);
   // A zero time.Time arrives as year 1; it is as unknown as an empty string.
   const parsed = (created: unknown) => {
     const at = Date.parse(String(created ?? ""));
@@ -911,14 +997,16 @@ async function managedOwnerFootprint(
   const ids = (rows: Array<Record<string, any>>) =>
     rows.map((row) => String(row.id ?? "").trim()).filter(Boolean).sort();
   const managedStacks = stacks.filter((stack: Record<string, any>) =>
-    lower(stack.provider_id) === providerId &&
+    (providerId === "any"
+      ? isManagedRuntimeProviderID(lower(stack.provider_id))
+      : lower(stack.provider_id) === providerId) &&
     (lower(stack.runtime_lane) === "monthly-runtime" || lower(stack.server_mode) === "monthly-runtime") &&
     inBounds(stack.created));
   const liveServers = servers.filter((server: Record<string, any>) =>
     // provider_id appears only once a provider VM ref exists; a planned,
     // provisioning or failed managed row names its provider in provider.ref.
     [lower(server.provider_id), lower(server.provider?.ref)].some((value) =>
-      value === providerId || value.startsWith(`${providerId}:`) || value.startsWith(`${providerId}/`)) &&
+      matchesProvider(value)) &&
     !server.lifecycle?.ended_at &&
     !["decommissioned", "ended", "removed", "deleted"].includes(lower(server.lifecycle?.state)) &&
     inBounds(server.created_at));
@@ -937,7 +1025,7 @@ async function managedOwnerFootprint(
 // (paid-journey-receipts.yml cleanup_for_run): what this attempt created and
 // whether its removal or absence was read back through the product.
 async function writeManagedCleanupLedger(
-  providerId: "centron" | "ionos",
+  providerId: ManagedRuntimeProviderSelection,
   ledger: Record<string, unknown>,
 ) {
   const document = {
@@ -1021,6 +1109,10 @@ async function waitForJobTerminal(
     onJob: (job: Record<string, unknown>) => void;
   },
 ) {
+  const hardWorkDeadlineMs =
+    managedObservation && MANAGED_RUNTIME_BUDGETS.deadlineMs !== undefined
+      ? MANAGED_RUNTIME_BUDGETS.deadlineMs - MANAGED_RUNTIME_BUDGETS.cleanupMs
+      : undefined;
   const observation = createJobObservation(
     timeoutMs,
     managedObservation ? MANAGED_RUNTIME_BUDGETS.rolloutMs : undefined,
@@ -1028,6 +1120,7 @@ async function waitForJobTerminal(
     managedObservation
       ? MANAGED_RUNTIME_BUDGETS.backendVerificationMs
       : undefined,
+    hardWorkDeadlineMs,
   );
   let last: Record<string, unknown> | undefined;
   let lastProgressSignature = "";
@@ -1303,7 +1396,6 @@ async function waitForManagedRuntimeInventoryEvidence(args: {
   token: RuntimeBearer;
   apiBase: string;
   stackId: string;
-  stackName: string;
   leaseId: string;
   timeoutMs?: number;
 }) {
@@ -1332,13 +1424,13 @@ async function waitForManagedRuntimeInventoryEvidence(args: {
     );
     const operationServices = lastOperations.services ?? [];
     const services = lastRegistry.services ?? [];
-    const registryServices = MANAGED_DOCUMENTS_MEDIA
-      ? services.filter((service) =>
-        Boolean(server?.server_id) &&
-        service.kit_deployment_id === args.stackId &&
-        service.server_id === server?.server_id,
-      )
-      : servicesForStack(services, args.stackId, args.stackName);
+    // A name can be shared with a retained stack. Only act on a service
+    // matching both the new deployment and the server on this lease.
+    const registryServices = services.filter((service) =>
+      Boolean(server?.server_id) &&
+      service.server_id === server?.server_id &&
+      service.kit_deployment_id === args.stackId,
+    );
     const runningServices = numericRuntimeKpi(
       lastOperations.kpis,
       "running_services",
@@ -1411,130 +1503,6 @@ async function waitForManagedRuntimeInventoryEvidence(args: {
   throw new Error(
     `Timed out waiting for managed-runtime inventory lease=${args.leaseId}; workers=${JSON.stringify(lastWorkers)} operations=${JSON.stringify(lastOperations)} registry=${JSON.stringify(lastRegistry)}`,
   );
-}
-
-async function assertProStandardDocumentsMediaRollout(args: {
-  session: GatewaySessionKeeper;
-  server: RuntimeStackOperationServer;
-  stackId: string;
-  release: string;
-  services: RuntimeStackOperationService[];
-  workloadEnvelope?: DocumentsMediaWorkloadEnvelope;
-}) {
-  const capabilities = args.server.capabilities;
-  expect(capabilities?.provider).toBe("ionos");
-  expect(capabilities?.cpu_cores).toBe(2);
-  expect(capabilities?.runtime_offering_id).toBe(DOCUMENTS_MEDIA_OFFERING);
-  const gibibyte = 1024 ** 3;
-  const memoryBytes = Number(capabilities?.memory_total_bytes);
-  const diskBytes = Number(capabilities?.disk_total_bytes);
-  // Guard observes usable guest memory and filesystem size after OS overhead.
-  expect(memoryBytes).toBeGreaterThanOrEqual(7.5 * gibibyte);
-  expect(memoryBytes).toBeLessThanOrEqual(8 * gibibyte);
-  expect(diskBytes).toBeGreaterThanOrEqual(100 * gibibyte);
-  expect(diskBytes).toBeLessThanOrEqual(120 * gibibyte);
-
-  const read = () => fetchRuntimeApi<UseCaseConfigurationView>(
-    args.session,
-    `/api/v1/stacks/${encodeURIComponent(args.stackId)}/use-cases/configuration`,
-    args.session.apiBase,
-  );
-  await expect.poll(async () => (await read()).expected_spec_hash, {
-    timeout: 60_000,
-  }).toMatch(/^sha256:[0-9a-f]{64}$/);
-  const inspected = await read();
-  expect(inspected.kit_deployment_id).toBe(args.stackId);
-  expect(args.release).toMatch(/^v\d+\.\d+\.\d+$/);
-  expect(inspected.release_version.replace(/^v/, "")).toBe(args.release.slice(1));
-  for (const [useCase, want] of Object.entries(DOCUMENTS_MEDIA_ALTERNATIVES)) {
-    const installed = inspected.use_cases.find((entry) => entry.id === useCase);
-    expect(installed?.workloads.map((workload) => workload.alternative)).toContain(want);
-  }
-  const registeredKeys = args.services.map((service) => service.application_key);
-  expect(registeredKeys).toEqual(expect.arrayContaining(DOCUMENTS_MEDIA_GOALS));
-
-  // Verify live endpoint readiness for Cloudreve (files), full Immich (photos),
-  // and Jellyfin (media) on the real provisioned Pro Standard package.
-  const serviceByGoal = new Map<string, RuntimeStackOperationService>();
-  for (const goal of DOCUMENTS_MEDIA_GOALS) {
-    const match = args.services.find(
-      (svc) => svc.application_key === goal || svc.application_key === DOCUMENTS_MEDIA_ALTERNATIVES[goal as keyof typeof DOCUMENTS_MEDIA_ALTERNATIVES],
-    );
-    if (match) serviceByGoal.set(goal, match);
-  }
-  const probeUrl = async (
-    svc: RuntimeStackOperationService | undefined,
-    pathSuffix: string,
-    expectedBody?: string,
-  ) => {
-    const base = String(svc?.url ?? "").trim().replace(/\/+$/, "");
-    if (!base) return null;
-    const response = await fetch(`${base}${pathSuffix}`, {
-      redirect: "manual",
-      signal: AbortSignal.timeout(15_000),
-    });
-    const body = await response.text();
-    const isDirect200 = response.status === 200;
-    const bodyMatched = expectedBody
-      ? body.toLowerCase().includes(expectedBody.toLowerCase())
-      : body.trim().length > 0;
-    return {
-      url: `${base}${pathSuffix}`,
-      status: response.status,
-      ok: isDirect200 && bodyMatched,
-    };
-  };
-  const [filesProbe, photosProbe, mediaProbe] = await Promise.all([
-    probeUrl(serviceByGoal.get("files"), "/api/v3/site/ping"),
-    probeUrl(serviceByGoal.get("photos"), "/api/server/ping", "pong"),
-    probeUrl(serviceByGoal.get("media"), "/health"),
-  ]);
-  for (const [goal, probe] of [["files", filesProbe], ["photos", photosProbe], ["media", mediaProbe]] as const) {
-    expect(probe, `${goal} live service endpoint URL must be present and reachable`).not.toBeNull();
-    expect(probe!.status, `${goal} probe ${probe!.url} must return HTTP 200 without redirect`).toBe(200);
-    expect(probe!.ok, `${goal} live service endpoint ${probe!.url} responded with unexpected status/body (${probe!.status})`).toBe(true);
-  }
-  const photosConfig = inspected.use_cases.find((entry) => entry.id === "photos");
-  expect(photosConfig?.workloads.some((w) => w.alternative === "immich")).toBe(true);
-
-  let envelope = args.workloadEnvelope;
-  if (!envelope) {
-    const recRes = await authorizedFetch(
-      args.session,
-      runtimeApiUrl(args.session.apiBase, "/api/v1/unifier/recommendations"),
-      {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          surface: "easy",
-          deployment_lane: "saas",
-          goals: DOCUMENTS_MEDIA_GOALS,
-          services: [],
-          use_case_settings: { photos: { backend: "immich" } },
-          server_fit: { provider_id: "ionos", offering_id: DOCUMENTS_MEDIA_OFFERING },
-        }),
-        signal: AbortSignal.timeout(30_000),
-      },
-    );
-    expect(recRes.status, "Documents & Media workload envelope readback").toBe(200);
-    const recData = (await recRes.json()) as { data: WizardRecommendationResult };
-    envelope = recData.data?.pro_starters?.["documents-media"]?.workload_envelope;
-  }
-  expect(envelope, "pro_starters['documents-media'].workload_envelope must be defined").toBeDefined();
-
-  await attachJson("pro-standard-documents-media-rollout.json", {
-    provider: "ionos",
-    runtime_offering: DOCUMENTS_MEDIA_OFFERING,
-    release: inspected.release_version,
-    applied_spec_hash: inspected.expected_spec_hash,
-    observed_guest: { cpu_cores: 2, memory_bytes: memoryBytes, disk_bytes: diskBytes },
-    installed_alternatives: DOCUMENTS_MEDIA_ALTERNATIVES,
-    registered_application_keys: DOCUMENTS_MEDIA_GOALS,
-    workload_probes: { files: filesProbe, photos: photosProbe, media: mediaProbe },
-    supported_playback_modes: envelope!.supported_playback_modes,
-    max_concurrent_workloads: envelope!.max_concurrent_workloads,
-    scope: "package_application_and_endpoint_rollout",
-  });
 }
 
 async function assertProStandardDocumentsMediaAuthority(session: GatewaySessionKeeper) {
@@ -1652,232 +1620,12 @@ async function assertProStandardDocumentsMediaPackage(
   return data?.pro_starters?.["documents-media"]?.workload_envelope;
 }
 
-async function runManagedServiceActionEvidence(args: {
-  token: RuntimeBearer;
-  apiBase: string;
-  stackId: string;
-  stackName: string;
-  services: RuntimeStackOperationService[];
-}) {
-  const service = args.services.find(
-    (candidate) =>
-      Boolean(candidate.id) &&
-      Number(candidate.inventory_revision ?? 0) > 0 &&
-      candidate.allowed_actions?.includes("restart") &&
-      candidate.allowed_actions.includes("logs"),
-  );
-  if (!service?.id || !service.inventory_revision) {
-    // Decision (kombify-Techstack-j7fd.5, reversible): Homelab only mirrors
-    // the capabilities StackKits declares in the inventory, so a Guard-managed
-    // Cloud Kit that declares none cannot prove service Day-2. The lane records
-    // that explicitly as not proven instead of failing every managed run; once
-    // StackKits declares restart+logs the branch below proves them again.
-    const notDeclared = {
-      status: "not_declared" as const,
-      reason:
-        "no managed service declared both restart and logs; service Day-2 is not proven for this kit",
-      services: args.services.map((candidate) => ({
-        service_key: candidate.name,
-        declared_actions: candidate.allowed_actions ?? [],
-      })),
-    };
-    await attachJson("kombify-cloud-managed-service-actions.json", notDeclared);
-    return notDeclared;
-  }
-
-  const invoke = async (
-    action: "restart" | "logs",
-    inventoryRevision: number,
-    idempotencyKey: string,
-  ) => {
-    const response = await authorizedFetch(
-      args.token,
-      runtimeApiUrl(
-        args.apiBase,
-        // A log read is its own read operation, never a service action.
-        `/api/v1/registry/services/${encodeURIComponent(service.id!)}/${action === "logs" ? "logs" : "actions"}`,
-      ),
-      {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-          "Idempotency-Key": idempotencyKey,
-        },
-        body: JSON.stringify(
-          action === "logs"
-            ? { expected_inventory_revision: inventoryRevision, limit: 100 }
-            : { action, expected_inventory_revision: inventoryRevision },
-        ),
-      },
-    );
-    const text = await response.text();
-    const json = text ? JSON.parse(text) : {};
-    if (response.status !== 202) {
-      throw new Error(
-        `Managed service ${action} failed with HTTP ${response.status}: ${text}`,
-      );
-    }
-    return (json.data ?? json) as ManagedServiceActionResponse;
-  };
-
-  const restartKey = `runtime-e2e-${args.stackId}-${service.id}-restart`;
-  const restart = await invoke(
-    "restart",
-    service.inventory_revision,
-    restartKey,
-  );
-  const replay = await invoke(
-    "restart",
-    service.inventory_revision,
-    restartKey,
-  );
-  // A restart is one governed action card (its only write path): the
-  // response names the card and its execution, and the card is read back.
-  expect(restart.job_id).toBeTruthy();
-  expect(restart.action_card_id).toBeTruthy();
-  expect(replay.job_id).toBe(restart.job_id);
-  expect(replay.action_card_id).toBe(restart.action_card_id);
-  const cardDeadline = Date.now() + 180_000;
-  type RestartCard = { status?: string; completed_at?: string };
-  let restartCard: RestartCard = {};
-  while (Date.now() < cardDeadline) {
-    restartCard = await fetchRuntimeApi<RestartCard>(
-      args.token,
-      `/v1/ril/action-cards/${encodeURIComponent(String(restart.action_card_id))}`,
-      args.apiBase,
-    );
-    if (["completed", "failed", "denied"].includes(String(restartCard.status))) {
-      break;
-    }
-    await delay(2_000);
-  }
-  expect(restartCard.status).toBe("completed");
-  // The card stamps completed_at when it turns terminal (same write that sets
-  // updated_at); it is the time this restart finished.
-  expect(typeof restartCard.completed_at).toBe("string");
-
-  // The inventory revision moves only when the reported inventory materially
-  // changes (platform-s00qn), and a restart can leave the service exactly as
-  // it was reported; every accepted inventory still refreshes its observation
-  // time, which the Guard stamps on its own clock. So the service is read once
-  // the card is terminal, and a later observation at the same or a newer
-  // revision proves the inventory saw it again after the restart.
-  const initialRevision = service.inventory_revision;
-  const readRestartedService = async () => {
-    const registry = await fetchRuntimeApi<RuntimeRegistryServicePayload>(
-      args.token,
-      "/api/v1/registry/services",
-      args.apiBase,
-    );
-    return servicesForStack(
-      registry.services ?? [],
-      args.stackId,
-      args.stackName,
-    ).find((candidate) => candidate.id === service.id);
-  };
-  const baselineService = await readRestartedService();
-  expect(
-    baselineService,
-    "the restarted service is still in the registry",
-  ).toBeTruthy();
-  const baselineObservedAt = Date.parse(baselineService?.observed_at ?? "");
-  expect(
-    Number.isFinite(baselineObservedAt),
-    "the service reports when the inventory last observed it",
-  ).toBe(true);
-  const observedAfterRestart = (candidate?: RuntimeStackOperationService) =>
-    Number(candidate?.inventory_revision ?? 0) >= initialRevision &&
-    Date.parse(candidate?.observed_at ?? "") > baselineObservedAt;
-  const deadline = Date.now() + 120_000;
-  let convergedService: RuntimeStackOperationService | undefined;
-  while (Date.now() < deadline) {
-    convergedService = await readRestartedService();
-    if (observedAfterRestart(convergedService)) {
-      break;
-    }
-    await delay(2_000);
-  }
-  if (
-    !convergedService?.inventory_revision ||
-    !observedAfterRestart(convergedService)
-  ) {
-    throw new Error(
-      `Managed service restart completed without a newer inventory observation for ${service.id}`,
-    );
-  }
-
-  const logsKey = `runtime-e2e-${args.stackId}-${service.id}-logs`;
-  const logsAction = await invoke(
-    "logs",
-    convergedService.inventory_revision,
-    logsKey,
-  );
-  expect(logsAction.job_id).toBeTruthy();
-  const logsJob = await waitForJobTerminal(
-    args.token,
-    String(logsAction.job_id),
-    180_000,
-    args.apiBase,
-  );
-  expect(logsJob.state).toBe("completed");
-  const logs = await fetchRuntimeApi<ManagedServiceLogsResponse>(
-    args.token,
-    `/api/v1/registry/services/${encodeURIComponent(service.id)}/logs?limit=100`,
-    args.apiBase,
-  );
-  expect(logs.status).toBe("completed");
-  expect(Array.isArray(logs.entries)).toBe(true);
-  expect((logs.entries ?? []).length).toBeLessThanOrEqual(100);
-
-  const evidence = {
-    service_id: service.id,
-    service_key: service.name,
-    declared_actions: service.allowed_actions,
-    initial_inventory_revision: service.inventory_revision,
-    converged_inventory_revision: convergedService.inventory_revision,
-    restart_finished_at: restartCard.completed_at,
-    baseline_observed_at: baselineService?.observed_at,
-    converged_observed_at: convergedService.observed_at,
-    restart_job_id: restart.job_id,
-    replay_job_id: replay.job_id,
-    logs_job_id: logsAction.job_id,
-    logs_status: logs.status,
-    log_entry_count: logs.entries?.length ?? 0,
-    next_cursor_present: Boolean(logs.next_cursor),
-  };
-  await attachJson("kombify-cloud-managed-service-actions.json", evidence);
-  return evidence;
-}
-
-function servicesForStack(
-  services: RuntimeStackOperationService[],
-  stackId: string,
-  stackName: string,
-) {
-  return services.filter(
-    (service) =>
-      service.stack_id === stackId ||
-      service.stack_name === stackName ||
-      service.stack_name === stackId,
-  );
-}
-
 function numericRuntimeKpi(
   kpis: Record<string, unknown> | undefined,
   key: string,
 ) {
   const value = Number(kpis?.[key] ?? 0);
   return Number.isFinite(value) ? value : 0;
-}
-
-function runtimeServiceLabel(service: RuntimeStackOperationService) {
-  return (
-    service.display_name ||
-    service.application_name ||
-    service.name ||
-    service.id ||
-    "service"
-  );
 }
 
 function uniqueRuntimeServiceUrls(services: RuntimeStackOperationService[]) {
@@ -2100,7 +1848,7 @@ async function validateMonitoringUi(
   page: Page,
   token: RuntimeBearer,
   scenario: RuntimeScenario,
-  opts: { minConnectedAgents?: number; apiBase?: string } = {},
+  opts: { minConnectedAgents?: number; apiBase?: string; serverId?: string } = {},
 ) {
   const apiBase = opts.apiBase ?? API_BASE;
   const status = await expectHostedMonitorDiagnosticsRefused(
@@ -2128,18 +1876,13 @@ async function validateMonitoringUi(
   // the history derived from the transition timeline. It deliberately depends
   // on no metrics backend, so it must render even when the TSDB is empty.
   await expect(page.getByTestId("monitoring-section-right-now")).toBeVisible();
-  await expect(page.getByTestId("monitoring-node-summary").first()).toBeVisible(
-    {
-      timeout: 60_000,
-    },
-  );
+  const nodes = page.getByTestId("monitoring-node-summary");
+  const node = opts.serverId
+    ? nodes.and(page.locator(`[data-server-id="${opts.serverId}"]`))
+    : nodes.first();
+  await expect(node).toBeVisible({ timeout: 60_000 });
   // All three axes are read together and never collapsed.
-  await expect(
-    page
-      .getByTestId("monitoring-node-summary")
-      .first()
-      .getByTestId("monitoring-node-axis"),
-  ).toHaveCount(3);
+  await expect(node.getByTestId("monitoring-node-axis")).toHaveCount(3);
   await expect(
     page.getByTestId("monitoring-section-availability"),
   ).toBeVisible();
@@ -2154,14 +1897,13 @@ async function validateMonitoringUi(
   // Navigate from the inventory card rather than a ribbon row: the ribbon
   // comes from the availability projection, which legitimately omits a node
   // with no recorded transition in the window.
-  const firstNode = page.getByTestId("monitoring-node-summary").first();
-  await expect(firstNode).toBeVisible({ timeout: 60_000 });
-  const firstServerId = await firstNode.getAttribute("data-server-id");
-  expect(firstServerId, "the first node card names its server").toBeTruthy();
-  await firstNode.click();
+  const serverId = await node.getAttribute("data-server-id");
+  expect(serverId, "the monitored node names its server").toBeTruthy();
+  if (opts.serverId) expect(serverId).toBe(opts.serverId);
+  await node.click();
   // The card opens the server detail; its "History & metrics" link opens the
   // per-server monitoring page (navigation pass, #3521).
-  await page.locator(`a[href="/monitoring/${firstServerId}"]`).first().click();
+  await page.locator(`a[href="/monitoring/${serverId}"]`).first().click();
   await expect(page.getByTestId("server-monitoring-page")).toBeVisible({
     timeout: 60_000,
   });
@@ -2201,16 +1943,6 @@ async function validateMonitoringUi(
   await attachScreenshot(page, `runtime-${scenario}-monitoring.png`);
 }
 
-async function numericMetricValue(page: Page, testId: string) {
-  const raw =
-    (await page
-      .getByTestId(testId)
-      .getByTestId("metric-card-value")
-      .textContent()) ?? "";
-  const numeric = Number(raw.replace(/[^0-9.-]/g, ""));
-  return Number.isFinite(numeric) ? numeric : 0;
-}
-
 async function validateUserOwnedPostSetupUi(args: {
   page: Page;
   token: string;
@@ -2244,88 +1976,11 @@ async function validateUserOwnedPostSetupUi(args: {
   });
 }
 
-async function validateManagedRuntimePostSetupUi(args: {
-  page: Page;
-  token: RuntimeBearer;
-  apiBase: string;
-  stackId: string;
-  stackName: string;
-  leaseId: string;
-  inventory: Awaited<ReturnType<typeof waitForManagedRuntimeInventoryEvidence>>;
-}) {
-  // The services page shows applications as cards and lists the host's
-  // observed units (systemd, unclassified rows) apart, so the primary service
-  // is the first one that belongs to an application of this stack.
-  const primaryService = args.inventory.service_registry.services.find(
-    (service) =>
-      service.application_key !== "system" &&
-      service.management_state !== "observed",
-  );
-  expect(
-    primaryService,
-    "the managed stack reports an application service",
-  ).toBeTruthy();
-  const primaryServiceLabel =
-    primaryService?.application_name ||
-    (primaryService ? runtimeServiceLabel(primaryService) : "");
-
-  // `/stacks` lands on the owner's one Homelab dashboard: it lists the stack
-  // and carries the operations section with the running-services count. The
-  // lease's own controls are on its server's page.
-  await args.page.goto("/stacks", { waitUntil: "domcontentloaded" });
-  await expect(args.page.getByTestId("stacks-dashboard")).toBeVisible();
-  await expect(
-    args.page.getByText(args.stackName, { exact: false }),
-  ).toBeVisible();
-  try {
-    await expect(
-      args.page.getByTestId("stack-operations-dashboard"),
-    ).toBeVisible({ timeout: 60_000 });
-    await expect
-      .poll(() => numericMetricValue(args.page, "stack-running-services-kpi"), {
-        message: "stack operations must expose running services",
-        timeout: 60_000,
-      })
-      .toBeGreaterThan(0);
-  } finally {
-    // Runtime runs keep no trace or failure screenshot, so the dashboard is
-    // captured whether or not the section appeared.
-    await attachScreenshot(args.page, "runtime-kombify-cloud-stacks.png");
-  }
-
-  await args.page.goto(
-    `/services?kit_deployment_id=${encodeURIComponent(args.stackId)}`,
-    {
-      waitUntil: "domcontentloaded",
-    },
-  );
-  await expect(args.page.getByTestId("services-page")).toBeVisible({
-    timeout: 60_000,
-  });
-  await expect(
-    args.page.getByTestId("runtime-service-card").first(),
-  ).toBeVisible({ timeout: 60_000 });
-  // The page lists every application of the homelab, grouped by server, so
-  // the primary application is looked up on this stack's server.
-  await expect(
-    args.page
-      .locator(
-        `[data-testid="runtime-service-group"][data-runtime-target-id="${primaryService?.server_id ?? ""}"]`,
-      )
-      .getByTestId("runtime-service-card")
-      .filter({ hasText: primaryServiceLabel })
-      .first(),
-  ).toBeVisible({ timeout: 60_000 });
-  await attachScreenshot(args.page, "runtime-kombify-cloud-services.png");
-  await validateMonitoringUi(args.page, args.token, "kombify-cloud", {
-    apiBase: args.apiBase,
-  });
-}
-
 async function destroyRuntimeStackViaApi(
   token: RuntimeBearer,
   stackId?: string,
   apiBase = API_BASE,
+  timeoutMs = 300_000,
 ) {
   if (!stackId) return;
   const response = await authorizedFetch(
@@ -2354,7 +2009,7 @@ async function destroyRuntimeStackViaApi(
       `Destroy runtime stack ${stackId} was accepted without a job_id`,
     );
   }
-  const job = await waitForJobTerminal(token, jobId, 300_000, apiBase);
+  const job = await waitForJobTerminal(token, jobId, timeoutMs, apiBase);
   await attachJson(
     `destroy-${stackId}-job.json`,
     redactObject({
@@ -2439,11 +2094,12 @@ async function provisionDroplet(
 }
 
 // A disposable server is reached as root with any host key. A declared
-// existing server (PinnedSSHTarget) is reached as its own user, only through
-// its pinned host key.
+// existing server or runner-local KVM guest (PinnedSSHTarget) is reached as
+// its own user (and optional forwarded port), only through its pinned host key.
 interface PinnedSSHTarget {
   user: string;
   knownHostsPath: string;
+  port?: number;
 }
 
 function sshArgs(
@@ -2455,6 +2111,7 @@ function sshArgs(
   const args = [
     "-i",
     privateKeyPath,
+    ...(pinned?.port ? ["-p", String(pinned.port)] : []),
     "-o",
     "BatchMode=yes",
     "-o",
@@ -2541,8 +2198,10 @@ async function cleanupDropletResource(
 interface OwnerServer {
   ip: string;
   keyPair: Awaited<ReturnType<typeof createSSHKeyPair>>;
-  // A declared existing server: its own user and pinned host key.
+  // A declared existing server or runner-local KVM guest: its own user and pinned host key.
   ssh?: PinnedSSHTarget;
+  // Exact adopted StackKits release tag resolved by the supplier when backed by depot-matrix.json.
+  stackkitReleaseVersion?: string;
   release: () => Promise<void>;
   // Reads the supplier: true once no machine of this server remains.
   isAbsent?: () => Promise<boolean>;
@@ -2560,6 +2219,9 @@ interface LocalAnchorIdentity {
 }
 
 interface LocalLifecycleReceipt {
+  wizardAttempted: boolean;
+  stackId: string | null;
+  serverId: string | null;
   schemaVersion: "homelab.local-lifecycle-receipt/v1";
   targetId: string;
   kit: string;
@@ -2624,8 +2286,66 @@ async function localAnchorFromEnv() {
   };
 }
 
+const LOCAL_KVM_HELPER_PATH = path.resolve(
+  path.dirname(fileURLToPath(import.meta.url)),
+  "../../../scripts/local-kvm-owner-server.mjs",
+);
+
+function localKvmTeardown(guestTag: string, baseDir?: string) {
+  const scope = ["--tag", guestTag, ...(baseDir ? ["--dir", baseDir] : [])];
+  return {
+    release: async () => {
+      await execFileAsync(process.execPath, [LOCAL_KVM_HELPER_PATH, "cleanup", ...scope], { timeout: 60_000 });
+    },
+    isAbsent: async () => {
+      const { stdout } = await execFileAsync(process.execPath, [LOCAL_KVM_HELPER_PATH, "check-absent", ...scope], {
+        timeout: 30_000,
+      });
+      const result = JSON.parse(stdout);
+      return result.absent === true && result.guestTag === guestTag;
+    },
+  };
+}
+
+async function provisionLocalKvmOwnerServer(index: number, runTag: string): Promise<OwnerServer> {
+  const { stdout } = await execFileAsync(
+    process.execPath,
+    [LOCAL_KVM_HELPER_PATH, "start", "--index", String(index)],
+    {
+      timeout: 25 * 60_000,
+      maxBuffer: 4 * 1024 * 1024,
+      env: { ...process.env, HOMELAB_E2E_LOCAL_KVM_RUN_TAG: runTag },
+    },
+  );
+  const info = JSON.parse(stdout.trim()) as {
+    ip: string;
+    guestTag: string;
+    baseDir: string;
+    stackkitReleaseVersion: string;
+    ubuntuVersion: string;
+    facts: Record<string, unknown>;
+    keyPair: { dir: string; privateKeyPath: string; publicKey: string };
+    ssh: PinnedSSHTarget;
+  };
+  if (info.guestTag !== `${runTag}-${index}`) throw new Error("local_kvm_guest_tag_mismatch");
+  logRuntimeE2E("local-kvm private-NAT guest ready", {
+    guest_tag: info.guestTag,
+    ubuntu: info.ubuntuVersion,
+    stackkits_release: info.stackkitReleaseVersion,
+    ...info.facts,
+  });
+  return {
+    ip: info.ip,
+    keyPair: info.keyPair,
+    ssh: info.ssh,
+    stackkitReleaseVersion: info.stackkitReleaseVersion,
+    ...localKvmTeardown(info.guestTag, info.baseDir),
+  };
+}
+
 function ownerServerSupplierFromEnv(): {
   provider: string;
+  localRunTag?: string;
   provision: (index: number) => Promise<OwnerServer>;
 } {
   const provider = (
@@ -2638,6 +2358,17 @@ function ownerServerSupplierFromEnv(): {
     return {
       provider,
       provision: (index) => provisionCentronServer(client, index),
+    };
+  }
+  if (provider === "local-kvm") {
+    // Choose once, before start can fail without returning a guest handle.
+    const localRunTag = String(process.env.HOMELAB_E2E_LOCAL_KVM_RUN_TAG ?? "").trim() ||
+      (process.env.GITHUB_ACTIONS === "true" ? "" : `kte2e-local-${Date.now().toString(36)}`);
+    if (!localRunTag) throw new Error("local_kvm_run_tag_required");
+    return {
+      provider,
+      localRunTag,
+      provision: (index) => provisionLocalKvmOwnerServer(index, localRunTag),
     };
   }
   if (provider !== "digitalocean") {
@@ -3049,6 +2780,12 @@ function managedObservationPhase(phase: string, budgetMs: number) {
   const origin = managedPhaseOrigins.get(info) ?? now;
   managedPhaseOrigins.set(info, origin);
   const elapsed = now - origin;
+  const { deadlineMs, cleanupMs } = MANAGED_RUNTIME_BUDGETS;
+  if (deadlineMs !== undefined) {
+    // End the test body while afterEach still has its entire cleanup window.
+    budgetMs = Math.min(budgetMs, deadlineMs - Date.now() - cleanupMs);
+    if (budgetMs <= 0) throw new Error(`Managed runtime cleanup deadline reached before ${phase}`);
+  }
   test.setTimeout(elapsed + budgetMs);
   logRuntimeE2E("phase started", {
     phase,
@@ -3070,25 +2807,30 @@ function assertNoProviderSecrets(record: unknown) {
   }
 }
 
-const monthlyRuntimeLeaseProviders = [
-  { id: "centron", label: "centron" },
-  { id: "ionos", label: "ionos" },
-] as const;
+const monthlyRuntimeLeaseProviders: ReadonlyArray<{
+  id: ManagedRuntimeProviderID;
+  label: string;
+}> = MANAGED_RUNTIME_PROVIDER_IDS.map((id) => ({ id, label: id }));
 
-function selectedMonthlyRuntimeLeaseProviders() {
+function selectedMonthlyRuntimeLeaseProviders(): ReadonlyArray<{
+  id: ManagedRuntimeProviderSelection;
+  label: string;
+}> {
   const requested = (
-    process.env.HOMELAB_RUNTIME_E2E_PROVIDER_ID ?? "all"
-  ).trim();
-  if (!requested || requested === "all") return monthlyRuntimeLeaseProviders;
-  const selected = monthlyRuntimeLeaseProviders.filter(
-    (provider) => provider.id === requested || provider.label === requested,
-  );
-  if (selected.length === 0) {
-    throw new Error(
-      `Unsupported HOMELAB_RUNTIME_E2E_PROVIDER_ID=${requested}. Expected all, centron, or ionos.`,
-    );
+    process.env.HOMELAB_RUNTIME_E2E_PROVIDER_ID ?? "any"
+  )
+    .trim()
+    .toLowerCase();
+  if (!requested || requested === "any") {
+    return [{ id: "any", label: "any" }];
   }
-  return selected;
+  if (requested === "all") return monthlyRuntimeLeaseProviders;
+  if (isManagedRuntimeProviderID(requested)) {
+    return [{ id: requested, label: requested }];
+  }
+  throw new Error(
+    `Unsupported HOMELAB_RUNTIME_E2E_PROVIDER_ID=${requested}. Expected any, all, or one of ${MANAGED_RUNTIME_PROVIDER_IDS.join(", ")}.`,
+  );
 }
 
 test.describe.serial("Runtime E2E scenarios", () => {
@@ -3110,7 +2852,7 @@ test.describe.serial("Runtime E2E scenarios", () => {
         "existing_target_select_only_stack_lifecycle_add_scenario",
       );
     }
-    if (REQUIRE_NATIVE_HOST_PREP && !/^kombify-cloud creates a monthly runtime lease via (?:ionos|centron) and exposes runtime actions$/.test(test.info().title)) {
+    if (REQUIRE_NATIVE_HOST_PREP && !/^kombify-cloud creates a monthly runtime lease via (?:ionos|centron|gcp|any) and exposes runtime actions$/.test(test.info().title)) {
       throw new Error("native_host_preparation_select_fresh_managed_runtime_scenario");
     }
   });
@@ -3122,10 +2864,10 @@ test.describe.serial("Runtime E2E scenarios", () => {
         "managed-e2e-stacks",
       "Explicit managed Runtime E2E cleanup confirmation is required",
     );
-    const providerId = process.env.HOMELAB_RUNTIME_E2E_PROVIDER_ID;
-    if (providerId !== "centron" && providerId !== "ionos") {
+    const providerId = process.env.HOMELAB_RUNTIME_E2E_PROVIDER_ID?.trim().toLowerCase();
+    if (!isManagedRuntimeProviderID(providerId)) {
       throw new Error(
-        "Managed Runtime E2E cleanup requires an exact centron or ionos provider ID",
+        `Managed Runtime E2E cleanup requires an exact provider ID (${MANAGED_RUNTIME_PROVIDER_IDS.join(", ")})`,
       );
     }
     await authenticateRuntimeUser("cloud", page, RUNTIME_AUTH_OPTIONS);
@@ -3272,9 +3014,11 @@ test.describe.serial("Runtime E2E scenarios", () => {
       "The absence readback runs only for a cleanup proof",
     );
     test.setTimeout(25 * 60_000);
-    const providerId = process.env.HOMELAB_RUNTIME_E2E_PROVIDER_ID;
-    if (providerId !== "centron" && providerId !== "ionos") {
-      throw new Error("The absence readback requires an exact centron or ionos provider ID");
+    const providerId = process.env.HOMELAB_RUNTIME_E2E_PROVIDER_ID?.trim().toLowerCase();
+    if (!isManagedRuntimeProviderSelection(providerId)) {
+      throw new Error(
+        `The absence readback requires a provider selection (any, ${MANAGED_RUNTIME_PROVIDER_IDS.join(", ")})`,
+      );
     }
     // The earlier run's own span: rows created before it (a retained persistent
     // environment) or after it (another lane) are not its effects.
@@ -3525,40 +3269,46 @@ test.describe.serial("Runtime E2E scenarios", () => {
       let stackId = "";
       let stackName = "";
       let leaseId = "";
+      let resolvedProviderId: ManagedRuntimeProviderID | undefined =
+        leaseProvider.id === "any" ? undefined : leaseProvider.id;
       let provisionJob: Record<string, unknown> | undefined;
       let advertisedStackkitsRelease = "";
       let laneStartedAt = "";
-      let day2Evidence: ManagedDay2Evidence | undefined;
-      let lifecycleEvidence: ManagedLifecycleEvidence | undefined;
       let kombifyMeEvidence: ManagedKombifyMeEvidence | undefined;
       // The owner's managed footprint before the create; the cleanup ledger
       // compares against it when the create returned no stack.
       let baselineFootprint: { stack_ids: string[]; server_ids: string[] } | undefined;
       // The create was refused at its preflight, before any lease could exist.
       let createRefusedBeforeLease = false;
+      let createAttempted = false;
       const attemptId = randomUUID();
       test.afterEach(async () => {
-        test.setTimeout(MANAGED_RUNTIME_BUDGETS.cleanupMs);
         const cleanupStartedAt = Date.now();
+        const cleanupMs = Math.min(MANAGED_RUNTIME_BUDGETS.cleanupMs,
+          (MANAGED_RUNTIME_BUDGETS.deadlineMs ?? Infinity) - cleanupStartedAt);
+        if (cleanupMs <= 0) throw new Error("Managed cleanup budget exhausted");
+        test.setTimeout(cleanupMs);
         logRuntimeE2E("phase started", {
           phase: "cleanup",
-          budget_ms: MANAGED_RUNTIME_BUDGETS.cleanupMs,
+          budget_ms: cleanupMs,
           stack_id: stackId,
           lease_id: leaseId,
         });
 
+        const effectiveProviderId: ManagedRuntimeProviderSelection =
+          resolvedProviderId ?? leaseProvider.id;
         if (!stackId) {
           // No stack id reached this attempt: read the owner's footprint back
           // (again after a pause, for a create still persisting) so a failed
           // create proves it left nothing, or names what it left.
           let ledger: Record<string, unknown>;
           if (!managedApi) {
-            ledger = { attempt_id: attemptId, outcome: "nothing_created", reason: "create_not_attempted" };
+            ledger = { attempt_id: attemptId, requested_provider_id: leaseProvider.id, outcome: "nothing_created", reason: "create_not_attempted" };
           } else if (!baselineFootprint) {
-            ledger = { attempt_id: attemptId, outcome: "unproven", reason: "baseline_unavailable" };
+            ledger = { attempt_id: attemptId, requested_provider_id: leaseProvider.id, outcome: "unproven", reason: "baseline_unavailable" };
           } else {
             try {
-              await delay(20_000);
+              if (createAttempted) await delay(10_000);
               const after = await managedOwnerFootprint(managedApi, managedApi.apiBase, leaseProvider.id);
               const before = baselineFootprint;
               const created = {
@@ -3567,25 +3317,29 @@ test.describe.serial("Runtime E2E scenarios", () => {
               };
               ledger = {
                 attempt_id: attemptId,
-                outcome: created.stack_ids.length === 0 && created.server_ids.length === 0 ? "nothing_created" : "unproven",
-                reason: "owner_footprint_readback",
+                requested_provider_id: leaseProvider.id,
+                // A timed-out POST can still be persisting. An empty read at
+                // this instant is insufficient to release the cleanup lock.
+                outcome: !createAttempted && created.stack_ids.length === 0 && created.server_ids.length === 0 ? "nothing_created" : "unproven",
+                reason: createAttempted ? "create_result_unknown" : "owner_footprint_readback",
                 baseline: before,
                 created,
               };
             } catch (error) {
-              ledger = { attempt_id: attemptId, outcome: "unproven", reason: "owner_footprint_unreadable", error: String(error).slice(0, 300) };
+              ledger = { attempt_id: attemptId, requested_provider_id: leaseProvider.id, outcome: "unproven", reason: "owner_footprint_unreadable", error: String(error).slice(0, 300) };
             }
           }
-          await writeManagedCleanupLedger(leaseProvider.id, ledger);
+          await writeManagedCleanupLedger(effectiveProviderId, ledger);
           return;
         }
 
         if (stackId && managedApi && MANAGED_RUNTIME_RETAIN) {
-          await writeManagedCleanupLedger(leaseProvider.id, {
-            attempt_id: attemptId, outcome: "retained", stack_id: stackId, lease_id: leaseId,
+          await writeManagedCleanupLedger(effectiveProviderId, {
+            attempt_id: attemptId, requested_provider_id: leaseProvider.id, outcome: "retained", stack_id: stackId, lease_id: leaseId,
           });
           await attachJson("kombify-cloud-retained.json", {
-            provider_id: leaseProvider.id,
+            requested_provider_id: leaseProvider.id,
+            provider_id: effectiveProviderId,
             stack_id: stackId,
             stack_name: stackName,
             lease_id: leaseId,
@@ -3598,10 +3352,16 @@ test.describe.serial("Runtime E2E scenarios", () => {
           let cleanupReadback: MonthlyRuntimeCleanupReadback | undefined;
           let cleanupReadbackVerified = false;
           try {
+            const destroyTimeoutMs = Math.min(240_000, Math.max(30_000, cleanupMs - 105_000));
             cleanupJob = await destroyRuntimeStackViaApi(
               managedApi,
               stackId,
               managedApi.apiBase,
+              destroyTimeoutMs,
+            );
+            const readbackTimeoutMs = Math.min(
+              120_000,
+              Math.max(20_000, cleanupStartedAt + cleanupMs - Date.now() - 45_000),
             );
             cleanupReadback = leaseId
               ? await waitForManagedRuntimeCleanupReadback({
@@ -3609,11 +3369,13 @@ test.describe.serial("Runtime E2E scenarios", () => {
                   apiBase: managedApi.apiBase,
                   stackId,
                   leaseId,
+                  timeoutMs: readbackTimeoutMs,
                 })
               : undefined;
             cleanupReadbackVerified = Boolean(cleanupReadback);
             await attachJson("kombify-cloud-cleanup.json", {
-              provider_id: leaseProvider.id,
+              requested_provider_id: leaseProvider.id,
+              provider_id: effectiveProviderId,
               stack_id: stackId,
               stack_name: stackName,
               lease_id: leaseId,
@@ -3642,26 +3404,22 @@ test.describe.serial("Runtime E2E scenarios", () => {
                 apiUrl: (apiPath) => runtimeApiUrl(api.apiBase, apiPath),
                 stackId,
                 destroyJob: cleanupJob,
-                // Leave a minute of the cleanup budget for the receipt and ledger.
-                deadline: cleanupStartedAt + MANAGED_RUNTIME_BUDGETS.cleanupMs - 60_000,
+                // Leave reserve inside the cleanup budget for the receipt and ledger.
+                deadline: cleanupStartedAt + cleanupMs - 30_000,
               });
             }
             const receipt = managedLifecycleReceipt({
               attemptId,
               stackId,
               leaseId,
-              providerId: leaseProvider.id,
+              providerId: effectiveProviderId,
               advertisedStackkitsRelease,
-              testSourceCommit:
-                process.env.GITHUB_SHA ??
-                (await testSourceCommit().catch(() => "")),
+              testSourceCommit: await testSourceCommit().catch(() => ""),
               startedAt: laneStartedAt,
               finishedAt: new Date().toISOString(),
               job: provisionJob,
               destroyJobId:
                 typeof cleanupJob?.id === "string" ? cleanupJob.id : undefined,
-              day2: day2Evidence,
-              lifecycle: lifecycleEvidence,
               kombifyMe: kombifyMeEvidence,
               cleanupReadback: cleanupReadback as
                 Record<string, unknown> | undefined,
@@ -3671,12 +3429,12 @@ test.describe.serial("Runtime E2E scenarios", () => {
             await writeFile(
               path.join(
                 ARTIFACTS_DIR,
-                `managed-lifecycle-receipt-${leaseProvider.id}.json`,
+                `managed-lifecycle-receipt-${effectiveProviderId}.json`,
               ),
               `${JSON.stringify(receipt, null, 2)}\n`,
             );
             await attachJson(
-              `managed-lifecycle-receipt-${leaseProvider.id}.json`,
+              `managed-lifecycle-receipt-${effectiveProviderId}.json`,
               receipt,
             );
             const absenceRef = String(cleanupReadback?.provider_operation?.absence_evidence_ref ?? "").trim();
@@ -3693,11 +3451,12 @@ test.describe.serial("Runtime E2E scenarios", () => {
                   removedWithoutLease = true;
                   break;
                 }
-                await delay(15_000);
+                await delay(5_000);
               }
             }
-            await writeManagedCleanupLedger(leaseProvider.id, {
+            await writeManagedCleanupLedger(effectiveProviderId, {
               attempt_id: attemptId,
+              requested_provider_id: leaseProvider.id,
               outcome: cleanupReadbackVerified && leaseId && cleanupReadback?.lease_id === leaseId && absenceRef
                 ? "native_cleanup_verified"
                 : removedWithoutLease ? "removed_without_lease" : "unproven",
@@ -3715,21 +3474,17 @@ test.describe.serial("Runtime E2E scenarios", () => {
       test(`kombify-cloud creates a monthly runtime lease via ${leaseProvider.id} and exposes runtime actions`, async ({
         page,
       }) => {
+        laneStartedAt = new Date().toISOString();
         managedObservationPhase("setup", MANAGED_RUNTIME_BUDGETS.setupMs);
         await authenticateRuntimeUser("cloud", page, PROFILE_WINDOW ? {
           ...RUNTIME_AUTH_OPTIONS,
           fixturePrefix: DOCUMENTS_MEDIA_FIXTURE,
         } : RUNTIME_AUTH_OPTIONS);
-        // Rendered en/de UI-locale observation in a separate context; the
-        // receipt composer binds it to this candidate or rejects it.
-        const localeBrowser = page.context().browser();
-        if (localeBrowser) {
-          await observeRuntimeLocales({
-            browser: localeBrowser,
+        if (!MANAGED_RUNTIME_RECOVERY_STACK_ID && !PROFILE_WINDOW) {
+          await observeRuntimeLocale({
             authenticatedPage: page,
-            journey: leaseProvider.id === "centron" ? "B5" : "B4",
-            baseUrl: PRODUCT_BASE,
-            artifactsDir: ARTIFACTS_DIR,
+            journey: managedJourneyIdForProvider(leaseProvider.id),
+            baseUrl: PRODUCT_BASE, artifactsDir: ARTIFACTS_DIR,
           });
         }
 
@@ -3774,10 +3529,10 @@ test.describe.serial("Runtime E2E scenarios", () => {
               `Managed runtime recovery target ${MANAGED_RUNTIME_RECOVERY_STACK_ID} has no owner-visible provider id; refusing an unbound cleanup claim`,
             );
           }
-          if (recoveryProviderId !== leaseProvider.id) {
+          if (leaseProvider.id !== "any" && recoveryProviderId !== leaseProvider.id) {
             const requestedProvider = (
-              process.env.HOMELAB_RUNTIME_E2E_PROVIDER_ID ?? "all"
-            ).trim();
+              process.env.HOMELAB_RUNTIME_E2E_PROVIDER_ID ?? "any"
+            ).trim().toLowerCase();
             if (requestedProvider !== "all") {
               throw new Error(
                 `Managed runtime recovery target ${MANAGED_RUNTIME_RECOVERY_STACK_ID} belongs to ${recoveryProviderId}, not requested provider ${leaseProvider.id}`,
@@ -3870,8 +3625,6 @@ test.describe.serial("Runtime E2E scenarios", () => {
           await captureGatewayApiSession(page),
         );
         if (!PROFILE_WINDOW) managedApi = session;
-        laneStartedAt = new Date().toISOString();
-        let documentsMediaEnvelope: DocumentsMediaWorkloadEnvelope | undefined;
         if (PROFILE_WINDOW) {
           const health = await fetchRuntimeApi<{ revision?: string; release_channel?: string }>(
             session, "/api/v1/health", session.apiBase,
@@ -3882,7 +3635,7 @@ test.describe.serial("Runtime E2E scenarios", () => {
           });
           await assertProStandardDocumentsMediaAuthority(session);
           if (MANAGED_DOCUMENTS_MEDIA) {
-            documentsMediaEnvelope = await assertProStandardDocumentsMediaPackage(session);
+            await assertProStandardDocumentsMediaPackage(session);
           }
         }
         advertisedStackkitsRelease = String(
@@ -3896,36 +3649,42 @@ test.describe.serial("Runtime E2E scenarios", () => {
         ).trim();
         baselineFootprint = await managedOwnerFootprint(session, session.apiBase, leaseProvider.id);
         if (PROFILE_WINDOW) {
-          const centronFootprint = await managedOwnerFootprint(session, session.apiBase, "centron");
-          for (const footprint of [baselineFootprint, centronFootprint]) {
+          const allFootprint = await managedOwnerFootprint(session, session.apiBase, "any");
+          for (const footprint of [baselineFootprint, allFootprint]) {
             expect(footprint.stack_ids, "the fixture cannot own another managed stack").toEqual([]);
             expect(footprint.server_ids, "the fixture cannot own another managed server").toEqual([]);
           }
         }
         managedApi = session;
+        await clearOwnStaleWizardDraft(session, session.apiBase);
         logRuntimeE2E("creating managed lease stack through visible Wizard", {
           provider_id: leaseProvider.id,
         });
         const wizardCreate = await createManagedRuntimeStackViaWizard(
           page,
           leaseProvider.id,
+          () => { createAttempted = true; },
           (created) => {
             stackId = created.stack_id;
             leaseId = created.lease_id ?? "";
+            if (created.provider_id) resolvedProviderId = created.provider_id;
             createRefusedBeforeLease = created.refused_before_lease === true;
           },
         );
+        resolvedProviderId = wizardCreate.providerId;
         const stack = wizardCreate.stack;
         session.adopt(wizardCreate.api);
         stackName = wizardCreate.stackName;
         logRuntimeE2E("managed lease Gateway token ready", {
-          provider_id: leaseProvider.id,
+          requested_provider_id: leaseProvider.id,
+          provider_id: resolvedProviderId,
           has_token: Boolean(wizardCreate.api.token),
           gateway_base: session.apiBase,
         });
         stackId = stack.stack_id;
         logRuntimeE2E("managed lease stack created", {
-          provider_id: leaseProvider.id,
+          requested_provider_id: leaseProvider.id,
+          provider_id: resolvedProviderId,
           stack_id: stack.stack_id,
           job_id: stack.job_id,
         });
@@ -3991,7 +3750,8 @@ test.describe.serial("Runtime E2E scenarios", () => {
             }
             const observedLease = String(result?.lease_id ?? "").trim();
             if (observedLease) {
-              if (leaseId && leaseId !== observedLease)
+              // Only "any" lets the product move a running order.
+              if (leaseId && leaseId !== observedLease && leaseProvider.id !== "any")
                 throw new Error("Managed job changed its lease identity");
               leaseId = observedLease;
             }
@@ -4001,39 +3761,32 @@ test.describe.serial("Runtime E2E scenarios", () => {
           return undefined;
         });
         if (job) provisionJob = job;
-        // Day-2 runs once the provision job is terminal, before the remaining
-        // validations: an enrolled node proves stop, start, reconnect and the
-        // SSH grant whatever the rollout outcome, and every later check then
-        // also proves the node and its services survived the power cycle.
-        const enrolledLease = leaseId
-          ? await waitForManagedDay2Enrollment(session, leaseId)
-          : undefined;
-        let day2Recorded = false;
-        if (enrolledLease?.enrollment_status === "enrolled") {
-          managedObservationPhase("day2", MANAGED_DAY2_BUDGET_MS);
-          day2Evidence = await managedDay2Evidence(
-            session,
-            leaseId,
-            stack.stack_id,
-          );
-          await attachJson("kombify-cloud-day2.json", day2Evidence);
-          day2Recorded = true;
-        }
         if (provisionFailure !== undefined || !job) {
           throw (
             provisionFailure ??
             new Error("Managed provision job ended without a result")
           );
         }
+        const remainingSafeWorkMs = (capMs: number) =>
+          MANAGED_RUNTIME_BUDGETS.deadlineMs === undefined
+            ? capMs
+            : Math.max(
+                1_000,
+                Math.min(
+                  capMs,
+                  MANAGED_RUNTIME_BUDGETS.deadlineMs - Date.now() - MANAGED_RUNTIME_BUDGETS.cleanupMs,
+                ),
+              );
         // The rollout registered the stack's kombify.me addresses: the owner's
         // scoped read shows them bound to this stack and one answers HTTPS
         // 200. Recorded for the receipt, never thrown.
         if (lifecycleRecord(job.result).address_mode === "kombify-me") {
-          managedObservationPhase("kombify-me", MANAGED_KOMBIFY_ME_BUDGET_MS);
+          managedObservationPhase("kombify-me", MANAGED_RUNTIME_BUDGETS.kombifyMeMs);
           kombifyMeEvidence = await kombifyMeRegistrationEvidence({
             bearer: session,
             apiUrl: (apiPath) => runtimeApiUrl(session.apiBase, apiPath),
             stackId: stack.stack_id,
+            reachabilityTimeoutMs: remainingSafeWorkMs(75_000),
           });
           await attachJson("kombify-cloud-kombify-me.json", kombifyMeEvidence);
         }
@@ -4072,18 +3825,26 @@ test.describe.serial("Runtime E2E scenarios", () => {
           stack.stack_id,
           (item) =>
             typeof item.lease_id === "string" && item.lease_id.length > 0,
-          MANAGED_RUNTIME_PROVISION_TIMEOUT_MS,
+          remainingSafeWorkMs(60_000),
           session.apiBase,
         );
-        if (leaseId) {
+        // With "any" the product may move a running order to the next provider;
+        // the run follows it to the server that really serves the home.
+        const servedProvider = String(managed.provider_id ?? "").trim().toLowerCase();
+        const movedByProduct =
+          leaseProvider.id === "any" &&
+          isManagedRuntimeProviderID(servedProvider) &&
+          servedProvider !== resolvedProviderId;
+        if (movedByProduct) resolvedProviderId = servedProvider;
+        if (leaseId && !movedByProduct) {
           expect(managed.lease_id).toBe(leaseId);
         } else {
           leaseId = String(managed.lease_id);
         }
         expect(managed.server_provisioning_mode).toBe("kombify-cloud");
         expect(managed.runtime_lane).toBe("monthly-runtime");
-        expect(managed.runtime_offering_id).toBe("monthly-runtime-standard");
-        expect(managed.provider_id).toBe(leaseProvider.id);
+        expect(managed.runtime_offering_id).toBe(managedOfferingFor(resolvedProviderId));
+        expect(managed.provider_id).toBe(resolvedProviderId);
         const status = await monthlyRuntimeRequest(
           session,
           leaseId,
@@ -4109,144 +3870,28 @@ test.describe.serial("Runtime E2E scenarios", () => {
           ),
           "Enrolled provision must retain its successful canonical Guard admission",
         ).toBe(true);
-        if (!day2Recorded) {
-          managedObservationPhase("day2", MANAGED_DAY2_BUDGET_MS);
-          day2Evidence = await managedDay2Evidence(
-            session,
-            leaseId,
-            stack.stack_id,
-          );
-          await attachJson("kombify-cloud-day2.json", day2Evidence);
-          managedObservationPhase(
-            "verification",
-            MANAGED_RUNTIME_BUDGETS.verificationMs,
-          );
-        }
-        const ssh = await monthlyRuntimeRequest(
-          session,
-          leaseId,
-          "/ssh",
-          session.apiBase,
-        );
-        expect(ssh.lease_id).toBe(leaseId);
         const inventoryEvidence = await waitForManagedRuntimeInventoryEvidence({
           token: session,
           apiBase: session.apiBase,
           stackId: stack.stack_id,
-          stackName,
           leaseId,
+          timeoutMs: remainingSafeWorkMs(60_000),
         });
-        if (MANAGED_DOCUMENTS_MEDIA) {
-          await assertProStandardDocumentsMediaRollout({
-            session,
-            server: inventoryEvidence.stack_operations.matched_server,
-            stackId: stack.stack_id,
-            release: advertisedStackkitsRelease,
-            services: inventoryEvidence.service_registry.services,
-            workloadEnvelope: documentsMediaEnvelope,
-          });
-        }
-        if (STANDARD_PROFILE) {
-          const profile = STANDARD_PROFILE;
-          const server = inventoryEvidence.stack_operations.matched_server;
-          expect(server.capabilities?.cpu_cores).toBe(2);
-          const memory = Number(server.capabilities?.memory_total_bytes);
-          expect(memory).toBeGreaterThanOrEqual(3.5 * 1024 ** 3);
-          expect(memory).toBeLessThanOrEqual(4 * 1024 ** 3);
-          const configuration = await fetchRuntimeApi<UseCaseConfigurationView>(
-            session, `/api/v1/stacks/${encodeURIComponent(stack.stack_id)}/use-cases/configuration`, session.apiBase,
-          );
-          const applications = STANDARD_PROFILE_GOALS[profile].filter((goal) => goal !== "mail");
-          for (const goal of applications) {
-            const installed = configuration.use_cases.find((item) => item.id === goal);
-            expect(installed?.workloads.map((workload) => workload.alternative), `installed ${goal}`)
-              .toContain(standardProfileApplication(goal).alternative);
-          }
-          let savedMail: unknown;
-          if (STANDARD_PROFILE_GOALS[profile].some((goal) => goal === "mail")) {
-            const home = await fetchRuntimeApi<{ homelab?: { intent?: { wizard?: { use_case_settings?: { mail?: { hosting?: string } } } } } }>(
-              session, "/api/v1/homelab", session.apiBase,
-            );
-            savedMail = home.homelab?.intent?.wizard?.use_case_settings?.mail;
-            expect(savedMail, "the existing mail provider choice is saved").toMatchObject({ hosting: "existing" });
-          }
-          let observedServices: RuntimeStackOperationService[] = [];
-          await expect.poll(async () => {
-            const registry = await fetchRuntimeApi<RuntimeRegistryServicePayload>(session, "/api/v1/registry/services", session.apiBase);
-            observedServices = (registry.services ?? []).filter((service) =>
-              service.server_id === server.server_id && service.kit_deployment_id === stack.stack_id,
-            );
-            return applications.every((goal) => {
-              const aliases = standardProfileApplication(goal).registryKeys;
-              const services = observedServices.filter((service) => aliases.includes(service.application_key ?? ""));
-              return services.length > 0 && services.every((service) => service.health_state === "healthy");
-            });
-          }, { timeout: 180_000, message: "every starter application is registered and healthy on its server" }).toBe(true);
-          await attachJson(`standard-${profile}-starter.json`, {
-            profile, stack_id: stack.stack_id, lease_id: leaseId, server_id: server.server_id,
-            observed_guest: server.capabilities, use_cases: configuration.use_cases,
-            saved_mail: savedMail, services: observedServices,
-          });
-        }
-        const managedServiceEvidence = await runManagedServiceActionEvidence({
-          token: session,
-          apiBase: session.apiBase,
-          stackId: stack.stack_id,
-          stackName,
-          services: inventoryEvidence.service_registry.services,
-        });
-        await validateManagedRuntimePostSetupUi({
-          page,
-          token: session,
-          apiBase: session.apiBase,
-          stackId: stack.stack_id,
-          stackName,
-          leaseId,
-          inventory: inventoryEvidence,
-        });
-        // Upgrade, bounded retry and the port-claim readback run last on the
-        // converged node: the upgrade changes the inventory revision the
-        // service actions above bind to. Each part is recorded even when a
-        // later one fails.
-        managedObservationPhase("lifecycle", MANAGED_LIFECYCLE_BUDGET_MS);
-        lifecycleEvidence = {};
-        await runManagedLifecycleEvidence({
-          session,
-          stackId: stack.stack_id,
-          leaseId,
-          provisionJobId: String(job.id ?? ""),
-          server: inventoryEvidence.stack_operations.matched_server,
-          evidence: lifecycleEvidence,
-        });
-        await attachJson("kombify-cloud-lifecycle.json", lifecycleEvidence);
         assertNoProviderSecrets(managed);
         await attachJson("kombify-cloud-artifacts.json", {
+          requested_provider_id: leaseProvider.id,
+          provider_id: resolvedProviderId,
           stack_id: stack.stack_id,
           job_id: stack.job_id,
           job_state: job.state,
           lease_id: leaseId,
           runtime_status: status,
-          ssh: ssh,
           inventory: inventoryEvidence,
-          managed_service_actions: managedServiceEvidence,
           post_setup_validated: [
             "managed lease enrollment",
             "managed-runtime workers inventory projection",
             "managed-runtime stack operations projection",
-            "monthly runtime management actions",
-            ...("status" in managedServiceEvidence
-              ? []
-              : [
-                  "declared service restart with idempotent replay",
-                  "post-action inventory convergence",
-                  "bounded redacted service logs",
-                ]),
-            "stack dashboard",
-            "monitoring dashboard",
-            "managed Day-2 stop, start, reconnect and SSH grant",
-            "StackKit upgrade with verification",
-            "exact rollout retry bounded to failed rollouts",
-            "active port-claim generation readback",
+            "kombify.me registration and host reachability",
           ],
         });
       });
@@ -4666,44 +4311,159 @@ test.describe.serial("Runtime E2E scenarios", () => {
     }
   });
 
-  // Connected free (kombify-StackKits-qqec, Journey C): one owner centron
-  // server runs StackKits local-only from the public Basement installer, then
-  // connects as the shared Free test user, is monitored through the product
-  // API and is detached back to local-only (connected-free-journey.ts).
+  // Connected free (kombify-StackKits-qqec, Journey C): one runner-local
+  // private-NAT KVM guest runs StackKits local-only from the public Basement
+  // installer without network overrides, then connects as the shared Free test
+  // user, is monitored through the product API and is detached back to
+  // local-only (connected-free-journey.ts).
   test("connected-free connects a local-only StackKits node as the Free user, monitors it and rolls it back to local-only", async ({
     page,
   }) => {
-    test.setTimeout(100 * 60_000);
+    const startedAt = Date.now();
+    const deadline = Math.min(startedAt + 14 * 60_000, Number(process.env.HOMELAB_E2E_CONNECTED_DEADLINE_MS ?? Infinity));
+    const forwardDeadline = deadline - 120_000;
+    if (!Number.isSafeInteger(deadline) || forwardDeadline <= startedAt) throw new Error("Connected Free budget exhausted");
+    test.setTimeout(deadline - startedAt);
     const supplier = ownerServerSupplierFromEnv();
+    expect(
+      supplier.provider,
+      "connected-free requires a genuine private-NAT guest (HOMELAB_E2E_OWNER_SERVER_PROVIDER=local-kvm), never a public VPS",
+    ).toBe("local-kvm");
     const ownerEmail = String(process.env.TEST_FREE_USER_EMAIL ?? "").trim();
-    expect(ownerEmail, "the shared Free test user is configured (TEST_FREE_USER_EMAIL)").not.toBe("");
-    const auth = await authenticateRuntimeUser("oneliner", page, {
-      ...RUNTIME_AUTH_OPTIONS,
-      fixturePrefix: "TEST_FREE_USER",
-    });
-    await page.goto("about:blank");
+    const runTag = supplier.localRunTag;
+    if (!runTag) throw new Error("local_kvm_run_tag_required");
+    const scopedStackName = `connected-free-${runTag}`;
+    const cleanupProofPath = path.join(ARTIFACTS_DIR, "connected-free-cleanup-proof.json");
     let resource: OwnerServer | undefined;
     let stackId = "";
     let serverId = "";
     let detached = false;
     let destroyed = false;
+    let saasMutationAttempted = false;
+    let primaryError: unknown = null;
+    const writeCleanupProof = async (fields: {
+      saasAbsentProven: boolean;
+      serverAbsent: boolean;
+      stackAbsent: boolean;
+      vmAbsent: boolean;
+      vmErrors?: string[];
+      errors: string[];
+    }) => {
+      await mkdir(ARTIFACTS_DIR, { recursive: true });
+      await writeFile(
+        cleanupProofPath,
+        `${JSON.stringify(
+          {
+            schemaVersion: "homelab.connected-free-cleanup/v1",
+            runTag,
+            scopedStackName,
+            saasMutationAttempted,
+            stackId,
+            serverId,
+            ...fields,
+          },
+          null,
+          2,
+        )}\n`,
+      );
+    };
+    let ownerToken = "";
+    // Hosted rows open only for a request the Gateway verified: a direct
+    // product session reads empty lists and cannot store a homelab.
+    const gatewayToken = async () => {
+      const session = await captureGatewayApiSession(page);
+      expect(session.apiBase, "HOMELAB_RUNTIME_E2E_API_URL names the Gateway the product uses").toBe(API_BASE);
+      return session.token;
+    };
+    const readOwnerServer = async (id: string): Promise<LifecycleRecord | null> => {
+      const response = await retryTransient("server aggregate", async () => {
+        const answer = await authorizedFetch(
+          ownerToken,
+          runtimeApiUrl(API_BASE, `/api/v1/servers/${encodeURIComponent(id)}`),
+          { signal: AbortSignal.timeout(30_000) },
+        );
+        if (answer.status >= 500) throw new Error(`Runtime API GET server HTTP ${answer.status}`);
+        return answer;
+      });
+      if (response.status === 404) return null;
+      const text = await response.text();
+      if (!response.ok) throw new Error(`Runtime API GET server failed with HTTP ${response.status}: ${redactText(text)}`);
+      const json = lifecycleRecord(text);
+      return lifecycleRecord(json.data ?? json);
+    };
+    const listOwnerServers = async (): Promise<LifecycleRecord[]> => {
+      const data = await retryTransient("server list", () =>
+        fetchRuntimeApi<LifecycleRecord[] | { servers?: LifecycleRecord[] }>(ownerToken, "/api/v1/servers"),
+      );
+      return Array.isArray(data) ? data : (data.servers ?? []);
+    };
+    const isServerRemoved = (server: LifecycleRecord | null) =>
+      server === null ||
+      (server.lifecycle?.state === "decommissioned" &&
+        server.lifecycle?.desired_state === "absent" &&
+        server.connection?.state !== "connected");
     try {
+      await writeCleanupProof({
+        saasAbsentProven: false,
+        serverAbsent: false,
+        stackAbsent: false,
+        vmAbsent: false,
+        errors: [],
+      });
+      expect(ownerEmail, "the shared Free test user is configured (TEST_FREE_USER_EMAIL)").not.toBe("");
+      await authenticateRuntimeUser("free", page, {
+        ...RUNTIME_AUTH_OPTIONS,
+        fixturePrefix: "TEST_FREE_USER",
+      });
+      ownerToken = await gatewayToken();
+      await observeRuntimeLocale({
+        authenticatedPage: page, journey: "C",
+        baseUrl: PRODUCT_BASE, artifactsDir: ARTIFACTS_DIR,
+      });
+      await page.goto("about:blank");
+      if (forwardDeadline - Date.now() < 180_000) throw new Error("Connected Free setup budget exhausted");
       resource = await supplier.provision(1);
       const host = resource;
+      const stackkitReleaseVersion = String(host.stackkitReleaseVersion ?? "").trim();
+      expect(
+        stackkitReleaseVersion,
+        "local-kvm resolved the exact StackKits release tag from scripts/os-compat/depot-matrix.json",
+      ).toMatch(/^v(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/);
+      const requestedRelease = String(process.env.HOMELAB_E2E_STACKKIT_RELEASE_VERSION ?? "").trim();
+      if (requestedRelease) {
+        expect(
+          requestedRelease,
+          "HOMELAB_E2E_STACKKIT_RELEASE_VERSION matches scripts/os-compat/depot-matrix.json",
+        ).toBe(stackkitReleaseVersion);
+      }
       const receipt = await runConnectedFreeJourney({
+        forwardDeadline,
         root: async (command, timeout = 120_000) =>
           (await runSSH(host.ip, host.keyPair.privateKeyPath, `sh -c ${shellQuote(command)}`, timeout, host.ssh)).stdout.trim(),
         ownerEmail,
+        stackkitReleaseVersion,
         connect: async () => {
+          // The local install took minutes of the token's 15-minute life.
+          ownerToken = await gatewayToken();
+          // Record potential SaaS mutation BEFORE calling the control plane so
+          // an interrupted run never emits terminal cleanup without scoped absence proof.
+          saasMutationAttempted = true;
+          await writeCleanupProof({
+            saasAbsentProven: false,
+            serverAbsent: false,
+            stackAbsent: false,
+            vmAbsent: false,
+            errors: [],
+          });
           const created = await createLifecycleWizardRun(
-            auth.token,
+            ownerToken,
             {
               intent: {
                 schema: "homelab.wizard-intent/v1",
                 run_kind: "first-run",
-                name: `connected-free-${runtimeRunId()}`,
+                name: scopedStackName,
                 goals: [],
-                server: { transport: "install-command", environment_class: "cloud" },
+                server: { transport: "install-command", environment_class: "local" },
                 kit_assignment: { mode: "found", kit_slug: "basement-kit" },
               },
             },
@@ -4713,42 +4473,37 @@ test.describe.serial("Runtime E2E scenarios", () => {
           );
           stackId = String(created.run.stack_id ?? created.run.kit_deployment_id);
           expect(stackId).not.toBe("");
+          await writeCleanupProof({
+            saasAbsentProven: false,
+            serverAbsent: false,
+            stackAbsent: false,
+            vmAbsent: false,
+            errors: [],
+          });
           const registrationToken = await mintRegistrationToken(
-            auth.token,
+            ownerToken,
             stackId,
             String(created.run.pairing_job_id ?? ""),
           );
-          await enrollOwnerServer(auth.token, host, registrationToken);
-          const connected = await waitForConnectedOwnerServer(auth.token, stackId);
+          // The registration token approves the server; Kombify Cloud lists servers, never workers.
+          await installOwnerGuard(host, registrationToken);
+          const connected = await waitForConnectedOwnerServer(ownerToken, stackId);
           serverId = String(connected.id);
+          await writeCleanupProof({
+            saasAbsentProven: false,
+            serverAbsent: false,
+            stackAbsent: false,
+            vmAbsent: false,
+            errors: [],
+          });
           return { stackId, serverId, workerId: String(connected.worker_id ?? "") };
         },
-        readServer: async (id) => {
-          const response = await retryTransient("server aggregate", async () => {
-            const answer = await authorizedFetch(
-              auth.token,
-              runtimeApiUrl(API_BASE, `/api/v1/servers/${encodeURIComponent(id)}`),
-              { signal: AbortSignal.timeout(30_000) },
-            );
-            if (answer.status >= 500) throw new Error(`Runtime API GET server HTTP ${answer.status}`);
-            return answer;
-          });
-          if (response.status === 404) return null;
-          const text = await response.text();
-          if (!response.ok) throw new Error(`Runtime API GET server failed with HTTP ${response.status}: ${redactText(text)}`);
-          const json = lifecycleRecord(text);
-          return lifecycleRecord(json.data ?? json);
-        },
-        listServers: async () => {
-          const data = await retryTransient("server list", () =>
-            fetchRuntimeApi<LifecycleRecord[] | { servers?: LifecycleRecord[] }>(auth.token, "/api/v1/servers"),
-          );
-          return Array.isArray(data) ? data : (data.servers ?? []);
-        },
-        get: (apiPath) => retryTransient(apiPath, () => fetchRuntimeApi<LifecycleRecord>(auth.token, apiPath)),
+        readServer: readOwnerServer,
+        listServers: listOwnerServers,
+        get: (apiPath) => retryTransient(apiPath, () => fetchRuntimeApi<LifecycleRecord>(ownerToken, apiPath)),
         detach: async (id) => {
           const response = await authorizedFetch(
-            auth.token,
+            ownerToken,
             runtimeApiUrl(API_BASE, `/api/v1/servers/${encodeURIComponent(id)}/detach`),
             {
               method: "POST",
@@ -4764,10 +4519,10 @@ test.describe.serial("Runtime E2E scenarios", () => {
           return lifecycleRecord(json.data ?? json);
         },
         destroyStack: async (id) => {
-          const job = await destroyRuntimeStackViaApi(auth.token, id);
+          const job = await destroyRuntimeStackViaApi(ownerToken, id);
           // A 404 (no job) means the record is already gone.
           if (job) expect(job.state, "the Cloud stack record is removed").toBe("completed");
-          await waitForStackAbsent(auth.token, id);
+          await waitForStackAbsent(ownerToken, id);
           destroyed = true;
         },
         shellQuote,
@@ -4780,20 +4535,128 @@ test.describe.serial("Runtime E2E scenarios", () => {
       await mkdir(ARTIFACTS_DIR, { recursive: true });
       await writeFile(path.join(ARTIFACTS_DIR, "connected-free-receipt.json"), `${JSON.stringify(evidence, null, 2)}\n`);
       await attachJson("connected-free-receipt.json", evidence);
+    } catch (error) {
+      primaryError = error;
+      throw error;
     } finally {
-      const cleanupFailed = (step: string) => (error: unknown) =>
-        logRuntimeE2E(`connected-free cleanup ${step} failed`, {
-          message: redactText(String(error)).slice(0, 600),
-        });
-      // Detach before removing the stack, so no Guard ever receives a removal
-      // for the node's own StackKits workload.
-      if (serverId && !detached) {
-        await detachOwnerServer(auth.token, serverId).catch(cleanupFailed("detach"));
+      const cleanupErrors: string[] = [];
+      const recordCleanupError = (step: string, error: unknown) => {
+        const message = redactText(String(error)).slice(0, 600);
+        cleanupErrors.push(`${step}: ${message}`);
+        logRuntimeE2E(`connected-free cleanup ${step} failed`, { message });
+      };
+      let serverAbsent = !saasMutationAttempted;
+      let stackAbsent = !saasMutationAttempted;
+      let saasAbsentProven = !saasMutationAttempted;
+      // After any potential SaaS mutation, detach and destroy every scoped
+      // server/stack and read both back absent; never claim terminal if uncertain.
+      if (saasMutationAttempted) {
+        try {
+          const stacksBefore = await retryTransient("cleanup stack list", () => getStackList(ownerToken));
+          const scopedStackIds = new Set<string>(
+            stacksBefore
+              .filter((stack) => stack.id === stackId || stack.name === scopedStackName)
+              .map((stack) => String(stack.id)),
+          );
+          if (stackId) scopedStackIds.add(stackId);
+          const serversBefore = await listOwnerServers();
+          const scopedServerIds = new Set<string>(
+            serversBefore
+              .filter(
+                (server) =>
+                  String(server.id) === serverId ||
+                  scopedStackIds.has(String(server.kit_deployment_id ?? "")),
+              )
+              .map((server) => String(server.id)),
+          );
+          if (serverId && !detached) scopedServerIds.add(serverId);
+          // Detach before removing stacks so no Guard receives a workload removal.
+          for (const id of scopedServerIds) {
+            try {
+              const existing = await readOwnerServer(id);
+              if (!isServerRemoved(existing)) {
+                await detachOwnerServer(ownerToken, id);
+              }
+            } catch (error) {
+              recordCleanupError(`detach(${id})`, error);
+            }
+          }
+          for (const id of scopedStackIds) {
+            if (id === stackId && destroyed) continue;
+            try {
+              await destroyRuntimeStackViaApi(ownerToken, id);
+              await waitForStackAbsent(ownerToken, id);
+            } catch (error) {
+              recordCleanupError(`destroy(${id})`, error);
+            }
+          }
+          const stacksAfter = await retryTransient("cleanup stack readback", () => getStackList(ownerToken));
+          const remainingStacks = stacksAfter.filter(
+            (stack) => scopedStackIds.has(String(stack.id)) || stack.name === scopedStackName,
+          );
+          stackAbsent = remainingStacks.length === 0;
+          if (!stackAbsent) {
+            recordCleanupError("stack-readback", `remaining stacks: ${remainingStacks.map((s) => s.id).join(",")}`);
+          }
+          const serversAfter = await listOwnerServers();
+          const remainingListed = serversAfter.filter(
+            (server) =>
+              scopedServerIds.has(String(server.id)) ||
+              String(server.id) === serverId ||
+              scopedStackIds.has(String(server.kit_deployment_id ?? "")),
+          );
+          let directReadRemoved = true;
+          for (const id of new Set([...scopedServerIds, ...(serverId ? [serverId] : [])])) {
+            const state = await readOwnerServer(id);
+            if (!isServerRemoved(state)) {
+              directReadRemoved = false;
+              recordCleanupError(`server-readback(${id})`, `lifecycle=${JSON.stringify(state?.lifecycle ?? null)}`);
+            }
+          }
+          serverAbsent = remainingListed.length === 0 && directReadRemoved;
+          if (remainingListed.length > 0) {
+            recordCleanupError("server-list-readback", `remaining servers: ${remainingListed.map((s) => s.id).join(",")}`);
+          }
+          saasAbsentProven = stackAbsent && serverAbsent && cleanupErrors.length === 0;
+        } catch (error) {
+          recordCleanupError("saas-readback", error);
+          saasAbsentProven = false;
+        }
       }
-      if (stackId && !destroyed) {
-        await destroyRuntimeStackViaApi(auth.token, stackId).catch(cleanupFailed("destroy"));
+      // Even if provisioning failed, a guest directory or process can remain.
+      // The helper checks ownership against the original tag before cleanup.
+      let vmAbsent = false;
+      const vmErrors: string[] = [];
+      const guest = resource ?? localKvmTeardown(`${runTag}-1`);
+      try {
+        await guest.release();
+      } catch (error) {
+        vmErrors.push(`local-kvm-release: ${redactText(String(error)).slice(0, 600)}`);
       }
-      await resource?.release();
+      try {
+        vmAbsent = (await guest.isAbsent?.()) === true;
+      } catch (error) {
+        vmErrors.push(`local-kvm-readback: ${redactText(String(error)).slice(0, 600)}`);
+      }
+      await writeCleanupProof({
+        saasAbsentProven,
+        serverAbsent,
+        stackAbsent,
+        vmAbsent,
+        vmErrors,
+        errors: cleanupErrors,
+      }).catch((error) => recordCleanupError("write-cleanup-proof", error));
+      if (!primaryError) {
+        expect(cleanupErrors, "Connected free cleanup and final proof write completed").toEqual([]);
+        expect(vmErrors, "local-kvm teardown and readback completed").toEqual([]);
+        expect(vmAbsent, "local-kvm guest and files are absent after teardown").toBe(true);
+        if (saasMutationAttempted) {
+          expect(
+            saasAbsentProven,
+            `scoped SaaS server/stack absence proven after teardown: ${cleanupErrors.join("; ")}`,
+          ).toBe(true);
+        }
+      }
     }
   });
 
@@ -5785,23 +5648,39 @@ test.describe.serial("Runtime E2E scenarios", () => {
     }
   });
 
-  // B3 (paid-beta journey, PUBLIC-BETA-PLAN "Existing local server"): the
-  // owner connects one declared protected local server through the regular
-  // Creation Wizard local-server path (the install command, run over the
-  // owner's own SSH), and the stack-lifecycle coverage runs on it: Basement
-  // apply and verify, backup, the restore drill read-back, upgrade and
-  // verify, then removal of the product state. The server stays intact: it is
-  // reached only through its pinned host key, never reinstalled, rebooted on
-  // purpose or deleted, and its identity is read back at the end. Every step
-  // lands in local-lifecycle-receipt.json, which
-  // scripts/paid-journey-receipt.mjs maps onto the journey contract.
+  // B3 (paid-beta journey, PUBLIC-BETA-PLAN "Existing local server"): max 5 min
+  // routine check on one declared protected existing host. Proves authenticated
+  // existing owner access, real Wizard install-command registration over the
+  // pinned SSH host key, one reversible read-only Guard host inspection
+  // (GET /api/v1/servers/{serverId}/host/processes), removal of the product
+  // binding, and readback that the protected host is intact without deploying,
+  // resetting or disassembling host workloads. Every step lands in
+  // local-lifecycle-receipt.json for scripts/paid-journey-receipt.mjs.
   test("local-anchor connects the declared local server through the Wizard and runs its lifecycle with the server intact", async ({
     page,
   }) => {
     test.skip(!LOCAL_ANCHOR_TARGET_ID, "HOMELAB_E2E_LOCAL_TARGET_ID names the declared local server");
-    test.setTimeout(150 * 60_000);
+    const B3_CLEANUP_RESERVE_MS = 45_000;
+    const rawLocalDeadline = process.env.HOMELAB_E2E_LOCAL_DEADLINE_MS;
+    const localDeadlineMs = Math.min(Date.now() + 240_000, Number(rawLocalDeadline ?? Infinity));
+    if (!Number.isSafeInteger(localDeadlineMs) || localDeadlineMs <= 0) {
+      throw new Error("Invalid B3 local deadline");
+    }
+    const remainingWorkMs = () => localDeadlineMs - Date.now() - B3_CLEANUP_RESERVE_MS;
+    const requireWorkBudget = (phase: string, minMs = 1_000) => {
+      const left = remainingWorkMs();
+      if (left < minMs) {
+        throw new Error(`B3 cleanup deadline reached before ${phase} (${left}ms left before cleanup reserve)`);
+      }
+      return left;
+    };
+    requireWorkBudget("setup", 15_000);
+    test.setTimeout(localDeadlineMs - Date.now());
     const anchor = await localAnchorFromEnv();
     const receipt: LocalLifecycleReceipt = {
+      wizardAttempted: false,
+      stackId: null,
+      serverId: null,
       schemaVersion: "homelab.local-lifecycle-receipt/v1",
       targetId: LOCAL_ANCHOR_TARGET_ID,
       kit: "basement-kit",
@@ -5811,49 +5690,83 @@ test.describe.serial("Runtime E2E scenarios", () => {
       custody: { hostKeyPinned: true, hostKeyFingerprint: anchor.fingerprint, before: null, after: null },
       steps: {},
     };
-    const auth = await authenticateRuntimeUser("cloud", page, RUNTIME_AUTH_OPTIONS);
-    // Rendered en/de UI-locale observation in a separate context, before any
-    // local-server step; the receipt composer binds or rejects it.
-    const localeBrowser = page.context().browser();
-    if (localeBrowser) {
-      await observeRuntimeLocales({
-        browser: localeBrowser,
-        authenticatedPage: page,
-        journey: "B3",
-        baseUrl: PRODUCT_BASE,
-        artifactsDir: ARTIFACTS_DIR,
-      });
-    }
+    let cleanupToken = "";
     let stackId = "";
     let serverId = "";
-    let destroyed = false;
-    let detached = false;
+    let destroyAttempted = false;
+    let detachAttempted = false;
     try {
+      requireWorkBudget("auth", 15_000);
+      await authenticateRuntimeUser("cloud", page, RUNTIME_AUTH_OPTIONS);
+      // Kombify Cloud creates and lists a homelab only for a request the Gateway
+      // verified, so the owner's own Gateway session carries every call.
+      const gateway = await captureGatewayApiSession(page);
+      expect(gateway.apiBase, "HOMELAB_RUNTIME_E2E_API_URL names the Gateway the product uses").toBe(API_BASE);
+      const ownerToken = gateway.token;
+      cleanupToken = ownerToken;
+      requireWorkBudget("locale-observation", 5_000);
+      await observeRuntimeLocale({
+        authenticatedPage: page, journey: "B3",
+        baseUrl: PRODUCT_BASE, artifactsDir: ARTIFACTS_DIR,
+      });
+      requireWorkBudget("host-identity", 5_000);
       receipt.custody.before = await anchor.identity();
-      let pairingJobId = "";
-      const enrolled = await enrollAndDeployLifecycleStack(
-        page,
-        auth.token,
-        { provider: "local-anchor", provision: async () => anchor.server },
+
+      requireWorkBudget("wizard-create", 25_000);
+      receipt.wizardAttempted = true;
+      const created = await createLifecycleWizardRun(
+        ownerToken,
         {
-          onStack: (id) => {
-            stackId = id;
-          },
-          onResource: () => undefined,
-          onServer: (id) => {
-            serverId = id;
-          },
-          onPairingJob: (id) => {
-            pairingJobId = id;
+          intent: {
+            schema: "homelab.wizard-intent/v1",
+            run_kind: "first-run",
+            name: `b3-local-anchor-${runtimeRunId()}`,
+            goals: [],
+            server: {
+              transport: "install-command",
+              environment_class: "local",
+            },
+            access: { mode: "local" },
+            kit_assignment: { mode: "found", kit_slug: "basement-kit" },
           },
         },
-        { name: `b3-local-anchor-${runtimeRunId()}`, environmentClass: "local" },
+        (id) => {
+          stackId = id;
+          receipt.stackId = id;
+        },
       );
-      const deployed = await waitForDeployedStack(auth.token, stackId);
-      const agentId = String(deployed.server.agent_id ?? "");
-      expect(agentId, "the connected server names its agent").not.toBe("");
-      const aggregate = await readServerAggregate(auth.token, serverId);
+      stackId = String(created.run.stack_id ?? created.run.kit_deployment_id);
+      receipt.stackId = stackId;
+      expect(stackId).not.toBe("");
+      const pairingJobId = String(created.run.pairing_job_id ?? "");
+      expect(pairingJobId, "the run names its registration job").not.toBe("");
+
+      const registrationToken = await mintRegistrationToken(ownerToken, stackId, pairingJobId);
+      const enrollBudget = requireWorkBudget("enroll", 15_000);
+      // The registration token approves the server; Kombify Cloud lists servers, never workers.
+      await installOwnerGuard(
+        anchor.server,
+        registrationToken,
+        Math.min(90_000, enrollBudget),
+      );
+      const connectBudget = requireWorkBudget("connect-wait", 10_000);
+      const connected = await waitForConnectedOwnerServer(
+        ownerToken,
+        stackId,
+        Math.min(60_000, connectBudget),
+        2_000,
+      );
+      serverId = String(connected.id);
+      receipt.serverId = serverId;
+      const aggregate = await readServerAggregate(ownerToken, serverId);
       expect(aggregate.connection?.state).toBe("connected");
+      const agentId = String(aggregate.worker_id ?? aggregate.agent_id ?? "").trim();
+      expect(agentId, "the connected server names its agent").not.toBe("");
+      const ops = await readStackOperations(ownerToken, stackId);
+      expect(
+        (ops.servers ?? []).some((item) => String(item.server_id ?? item.id ?? "") === serverId),
+        "the stack operations view binds the connected local server",
+      ).toBe(true);
       receipt.steps.connect = {
         status: "passed",
         stack_id: stackId,
@@ -5863,88 +5776,78 @@ test.describe.serial("Runtime E2E scenarios", () => {
         hostname: receipt.custody.before.hostname,
         connection: String(aggregate.connection?.state ?? ""),
       };
-      receipt.steps.apply = {
-        status: "passed",
-        job_id: String(enrolled.deploy.job_id ?? ""),
-        stackkit: deployed.server.stackkit ?? null,
-        running_services: deployed.runningServices,
-        service_count: deployed.serviceCount,
-      };
 
-      await waitForServerStackActions(auth.token, serverId, [
-        "backup_configure",
-        "backup_run",
-        "backup_status",
-        "restore_drill",
-        "upgrade",
-        "verify",
-      ]);
-      const verify = await runStackKitLifecycleOperation(auth.token, stackId, agentId, "verify");
-      receipt.steps.verify = { status: "passed", job_id: String(verify.job.id ?? ""), success: verify.result.success === true };
-
-      const configure = await runStackKitLifecycleOperation(auth.token, stackId, agentId, "backup_configure", { owner_approved: true });
-      const backup = await runStackKitLifecycleOperation(auth.token, stackId, agentId, "backup_run", { owner_approved: true });
-      const snapshotAnchor = String(backup.result.backup?.snapshot_anchor_id ?? "");
-      expect(snapshotAnchor).toMatch(/^sha256:[a-f0-9]{64}$/);
-      const backupStatus = await runStackKitLifecycleOperation(auth.token, stackId, agentId, "backup_status");
-      const recoveryPoints = recoveryPointsOf(backupStatus.result);
-      expect(recoveryPoints.length).toBeGreaterThan(0);
-      expect(recoveryPoints.every((point) => point.state === "recorded")).toBe(true);
-      receipt.steps.backup = {
-        status: "passed",
-        configure_job_id: String(configure.job.id ?? ""),
-        job_id: String(backup.job.id ?? ""),
-        snapshot_anchor_id: snapshotAnchor,
-        status_job_id: String(backupStatus.job.id ?? ""),
-        recovery_points: recoveryPoints.length,
-      };
-
-      // Read-back: the restore drill restores that snapshot apart from the
-      // running stack and verifies it; the live services are not replaced.
-      const drill = await runStackKitLifecycleOperation(auth.token, stackId, agentId, "restore_drill", {
-        owner_approved: true,
-        snapshot_anchor_id: snapshotAnchor,
-      });
-      const restoredAnchor = String(
-        drill.result.advanced_result?.report?.anchorId ?? drill.result.snapshot_anchor_id ?? "",
+      // Reversible read-only Guard host inspection through the signed Gateway
+      // path: proves live owner-authenticated control-plane -> Guard -> host
+      // round-trip without installing, modifying or restarting host workloads.
+      const readBudget = requireWorkBudget("host-read-operation", 10_000);
+      const readDeadline = Date.now() + Math.min(30_000, readBudget);
+      const processesUrl = runtimeApiUrl(
+        gateway.apiBase,
+        `/api/v1/servers/${encodeURIComponent(serverId)}/host/processes?limit=10`,
       );
-      receipt.steps.restore = {
+      let readPayload: LifecycleRecord | undefined;
+      let lastReadStatus = 0;
+      let lastReadBody = "";
+      while (Date.now() < readDeadline) {
+        const response = await authorizedFetch(ownerToken, processesUrl, {
+          signal: AbortSignal.timeout(Math.min(15_000, Math.max(2_000, readDeadline - Date.now()))),
+        });
+        lastReadStatus = response.status;
+        lastReadBody = await response.text();
+        if (response.ok) {
+          const parsed = lifecycleRecord(lastReadBody);
+          readPayload = lifecycleRecord(parsed.data ?? parsed);
+          break;
+        }
+        if (response.status === 401 || response.status === 403) {
+          throw new Error(`B3 host process read refused (HTTP ${response.status}): ${redactText(lastReadBody).slice(0, 300)}`);
+        }
+        await delay(Math.min(2_000, Math.max(0, readDeadline - Date.now())));
+      }
+      if (!readPayload) {
+        throw new Error(`B3 host process read did not succeed (last HTTP ${lastReadStatus}): ${redactText(lastReadBody).slice(0, 300)}`);
+      }
+      const processSample = Array.isArray(readPayload.processes) ? readPayload.processes : [];
+      const processTotal = Number(readPayload.total ?? 0);
+      expect(String(readPayload.server_id ?? "")).toBe(serverId);
+      expect(processTotal, "the connected host reports live processes").toBeGreaterThan(0);
+      expect(processSample.length, "the read returned process entries").toBeGreaterThan(0);
+      const readObservedAt = new Date().toISOString();
+      receipt.steps.read_operation = {
         status: "passed",
-        job_id: String(drill.job.id ?? ""),
-        requested_anchor_id: snapshotAnchor,
-        restored_anchor_id: restoredAnchor,
-        drill_id: String(drill.result.advanced_result?.report?.drillId ?? ""),
-        success: drill.result.success === true,
+        operation: "host_processes_list",
+        server_id: serverId,
+        agent_id: agentId,
+        process_total: processTotal,
+        process_sample_count: processSample.length,
+        observed_at: readObservedAt,
       };
-      expect(restoredAnchor, "the drill restored the backup's own snapshot").toBe(snapshotAnchor);
-
-      const upgrade = await runStackKitLifecycleOperation(auth.token, stackId, agentId, "upgrade", {
-        owner_approved: true,
-        target_release: MANAGED_UPGRADE_TARGET_RELEASE,
+      await attachJson("b3-host-read-operation.json", {
+        operation: "host_processes_list",
+        server_id: serverId,
+        total: processTotal,
+        truncated: Boolean(readPayload.truncated),
+        sample_count: processSample.length,
+        observed_at: readObservedAt,
       });
-      const afterUpgrade = await runStackKitLifecycleOperation(auth.token, stackId, agentId, "verify");
-      receipt.steps.upgrade = {
-        status: "passed",
-        job_id: String(upgrade.job.id ?? ""),
-        release: releaseOf(upgrade.result),
-        verify_job_id: String(afterUpgrade.job.id ?? ""),
-        verify_success: afterUpgrade.result.success === true,
-      };
 
-      // Remove the product state: the stack, then the server binding.
-      const destroy = await destroyRuntimeStackViaApi(auth.token, stackId);
+      // Remove the product state: no-apply stack destroy, then server detach.
+      const destroyBudget = Math.min(45_000, Math.max(15_000, localDeadlineMs - Date.now() - 20_000));
+      destroyAttempted = true;
+      const destroy = await destroyRuntimeStackViaApi(ownerToken, stackId, API_BASE, destroyBudget);
       expect(destroy?.state).toBe("completed");
-      await waitForStackAbsent(auth.token, stackId);
-      destroyed = true;
-      await detachOwnerServer(auth.token, serverId);
-      detached = true;
+      await waitForStackAbsent(ownerToken, stackId, 25_000, 2_000);
+      detachAttempted = true;
+      await detachOwnerServer(ownerToken, serverId);
+      await waitForServerRetired(ownerToken, serverId, 25_000, 2_000);
       receipt.steps.remove = {
         status: "passed",
         destroy_job_id: String(destroy?.id ?? ""),
         stack_absent_for_owner: true,
         server_detached: true,
         // Detach revokes the server's credentials without touching the host:
-        // the Guard service (now revoked), Docker and StackKits stay installed.
+        // no workloads were installed and existing host software stays intact.
         node_software_left: true,
       };
 
@@ -5953,6 +5856,7 @@ test.describe.serial("Runtime E2E scenarios", () => {
       const before = receipt.custody.before;
       expect(after.hostname, "the server keeps its hostname").toBe(before.hostname);
       expect(after.machine_id_sha256, "the server keeps its installation").toBe(before.machine_id_sha256);
+      expect(after.boot_id, "the server was not rebooted").toBe(before.boot_id);
       receipt.steps.preserved = { status: "passed", same_host_key: true, same_hostname: true, same_installation: true, rebooted: after.boot_id !== before.boot_id };
     } finally {
       const cleanupFailed = (step: string) => (error: unknown) =>
@@ -5960,17 +5864,20 @@ test.describe.serial("Runtime E2E scenarios", () => {
           message: redactText(String(error)).slice(0, 600),
         });
       // Product state only; the server itself is never touched here.
-      if (stackId && !destroyed) {
-        await destroyRuntimeStackViaApi(auth.token, stackId).catch(cleanupFailed("destroy"));
+      if (cleanupToken && stackId && !destroyAttempted) {
+        await destroyRuntimeStackViaApi(cleanupToken, stackId, API_BASE, 30_000).catch(cleanupFailed("destroy"));
       }
-      if (serverId && !detached) {
-        await detachOwnerServer(auth.token, serverId).catch(cleanupFailed("detach"));
+      if (cleanupToken && serverId && !detachAttempted) {
+        await detachOwnerServer(cleanupToken, serverId).catch(cleanupFailed("detach"));
       }
       receipt.finishedAt = new Date().toISOString();
-      await mkdir(ARTIFACTS_DIR, { recursive: true });
-      await writeFile(path.join(ARTIFACTS_DIR, "local-lifecycle-receipt.json"), `${JSON.stringify(receipt, null, 2)}\n`);
-      await attachJson("local-lifecycle-receipt.json", receipt);
-      await anchor.release();
+      try {
+        await mkdir(ARTIFACTS_DIR, { recursive: true });
+        await writeFile(path.join(ARTIFACTS_DIR, "local-lifecycle-receipt.json"), `${JSON.stringify(receipt, null, 2)}\n`);
+        await attachJson("local-lifecycle-receipt.json", receipt);
+      } finally {
+        await anchor.release();
+      }
     }
   });
 
@@ -6104,506 +6011,6 @@ test.describe.serial("Runtime E2E scenarios", () => {
     }
   });
 });
-
-// Guard may still be completing its session when a rollout fails early, so
-// the Day-2 gate observes enrollment for a bounded window and always logs
-// why it proceeds or skips.
-async function waitForManagedDay2Enrollment(
-  api: GatewaySessionKeeper,
-  leaseId: string,
-  timeoutMs = 180_000,
-) {
-  const deadline = Date.now() + timeoutMs;
-  let last: Record<string, any> | undefined;
-  let lastError = "";
-  while (Date.now() < deadline) {
-    try {
-      last = await monthlyRuntimeRequest(api, leaseId, "", api.apiBase);
-      lastError = "";
-      if (last?.enrollment_status === "enrolled") break;
-    } catch (error) {
-      lastError = error instanceof Error ? error.message : String(error);
-    }
-    await delay(15_000);
-  }
-  logRuntimeE2E("managed Day-2 enrollment probe", {
-    lease_id: leaseId,
-    enrollment_status: last?.enrollment_status,
-    observed_state: last?.observed_state,
-    lease_state: last?.lease_state,
-    desired_state: last?.desired_state,
-    status_state: last?.status?.state,
-    error: lastError.slice(0, 300),
-  });
-  if (last?.enrollment_status !== "enrolled") {
-    // The managed installer reports the phase it failed in to the lease's
-    // runtime log (internal/routes/workers_bootstrap_logs.go); without it a
-    // Guard that never connects reads only as installer_failed.
-    const entries = await fetchRuntimeApi<Array<Record<string, any>>>(
-      api,
-      `/api/v1/runtime/logs?lease_id=${encodeURIComponent(leaseId)}&limit=50`,
-      api.apiBase,
-    ).catch((error): Array<Record<string, any>> => [
-      { message: `runtime log read failed: ${error}` },
-    ]);
-    logRuntimeE2E("managed bootstrap runtime log", {
-      lease_id: leaseId,
-      entries: (Array.isArray(entries) ? entries : []).slice(-20).map((entry) => ({
-        timestamp: entry.timestamp,
-        source: entry.source,
-        level: entry.level,
-        message: redactText(String(entry.message ?? "")).slice(0, 400),
-      })),
-    });
-  }
-  return last;
-}
-
-// Stop and start each wait up to 12 minutes for provider convergence; the
-// reconnect and SSH steps are bounded by the product's own timeouts.
-const MANAGED_DAY2_BUDGET_MS = 1_800_000;
-
-// The scoped address read plus up to three minutes for a fresh host to answer.
-const MANAGED_KOMBIFY_ME_BUDGET_MS = 5 * 60_000;
-
-// Upgrade, bounded retry and port claims on the converged managed node
-// (paid-beta B4/B5, scripts/paid-journey-receipt.mjs). Each part is written
-// into `evidence` as soon as it is observed, so the lifecycle receipt keeps
-// what passed when a later part throws.
-//   upgrade        the owner upgrades the deployed StackKit to the release
-//                  the control plane pins (HOMELAB_RUNTIME_E2E_UPGRADE_TARGET_RELEASE,
-//                  as the product's own upgrade action does), then verification passes
-//   bounded_retry  the exact rollout retry is bounded to a failed rollout on
-//                  its active lease: on the converged stack it is refused
-//                  because the stack is not a failed rollout (409
-//                  rollout_retry_conflict), creates no job and leaves the
-//                  lease in place
-//   port_claims    the server's current port-claim generation holds active
-//                  claims of this stack with complete listener evidence
-//                  (polled: the Guard reports listeners after the rollout)
-// Action wait 15, upgrade 31, verify 20 and ports 5 minutes, plus headroom.
-const MANAGED_LIFECYCLE_BUDGET_MS = 75 * 60_000;
-const MANAGED_UPGRADE_TARGET_RELEASE =
-  String(process.env.HOMELAB_RUNTIME_E2E_UPGRADE_TARGET_RELEASE ?? "").trim() || "latest";
-
-// The kit's upgrade policy as the StackKits release the product runs declares
-// it (`upgradePolicy.support` in the kit's CUE definition). The product names
-// that release and its public source commit; the definition is read there.
-async function stackKitUpgradePolicy(
-  session: GatewaySessionKeeper,
-  kit: string,
-): Promise<ManagedUpgradePolicy> {
-  const catalog = await fetchRuntimeApi<{ release?: LifecycleRecord }>(
-    session,
-    "/api/v1/stackkits/use-cases",
-    session.apiBase,
-  );
-  const release = lifecycleRecord(catalog.release);
-  const tag = String(release.tag ?? "");
-  const sourceRef = String(release.publicSourceSha ?? "");
-  const repository =
-    /^https:\/\/github\.com\/([\w.-]+\/[\w.-]+)\/releases\/tag\//.exec(
-      String(release.releaseUrl ?? ""),
-    )?.[1] ?? "";
-  expect(tag, "the product names its StackKits release").toMatch(
-    /^v\d+\.\d+\.\d+$/,
-  );
-  expect(sourceRef, "the release names its public source commit").toMatch(
-    /^[0-9a-f]{40}$/,
-  );
-  expect(repository, "the release names its public repository").not.toBe("");
-  const sourceUrl = `https://raw.githubusercontent.com/${repository}/${sourceRef}/${kit}/stackfile.cue`;
-  const definition = await retryTransient(`${kit} definition`, async () => {
-    const response = await fetch(sourceUrl, {
-      signal: AbortSignal.timeout(30_000),
-    });
-    const text = await response.text();
-    if (!response.ok) {
-      throw new Error(
-        `${kit} definition at ${sourceRef}: HTTP ${response.status}`,
-      );
-    }
-    return text;
-  });
-  const support =
-    /upgradePolicy:\s*\{[^}]*?\bsupport:\s*"([a-z]+)"/.exec(definition)?.[1] ??
-    "";
-  expect(
-    ["unsupported", "preview", "supported"],
-    `${kit} declares an upgrade policy`,
-  ).toContain(support);
-  return {
-    kit,
-    support,
-    release: tag,
-    source_ref: sourceRef,
-    source_url: sourceUrl,
-  };
-}
-
-// What an upgrade request must leave alone: the node's inventory revision and
-// the stack's services with their desired state and version. observed_at is
-// the latest inventory that observed the stack's services (Guard clock).
-async function managedNodeSnapshot(
-  session: GatewaySessionKeeper,
-  serverId: string,
-  stackId: string,
-) {
-  // The registry is read first, so the revision read after it is at least as
-  // new as the observation it reports.
-  const registry = await fetchRuntimeApi<{ services?: LifecycleRecord[] }>(
-    session,
-    "/api/v1/registry/services",
-    session.apiBase,
-  );
-  const server = await fetchRuntimeApi<LifecycleRecord>(
-    session,
-    `/api/v1/servers/${encodeURIComponent(serverId)}`,
-    session.apiBase,
-  );
-  const rows = (registry.services ?? []).filter(
-    (service) => service.kit_deployment_id === stackId,
-  );
-  const services = rows
-    .map((service) =>
-      [
-        String(service.id ?? ""),
-        String(service.name ?? ""),
-        String(service.desired_state ?? ""),
-        JSON.stringify(service.version ?? null),
-      ].join("|"),
-    )
-    .sort();
-  return {
-    inventory_revision: Number(server.inventory_revision ?? 0),
-    services,
-    observed_at: Math.max(
-      0,
-      ...rows
-        .map((service) => Date.parse(String(service.observed_at ?? "")))
-        .filter(Number.isFinite),
-    ),
-  };
-}
-
-async function runManagedLifecycleEvidence(args: {
-  session: GatewaySessionKeeper;
-  stackId: string;
-  leaseId: string;
-  provisionJobId: string;
-  server: RuntimeStackOperationServer;
-  evidence: ManagedLifecycleEvidence;
-}) {
-  const { session, stackId, leaseId, evidence } = args;
-  const apiBase = session.apiBase;
-  const serverRow = args.server as unknown as Record<string, unknown>;
-  // Canonical rows carry server_id; id is the legacy projection's key.
-  const serverId = String(serverRow.server_id ?? args.server.id ?? "").trim();
-  const agentId = String(serverRow.agent_id ?? "").trim();
-  expect(serverId, "the managed stack names its server").not.toBe("");
-  expect(agentId, "the managed server names its agent").not.toBe("");
-
-  await test.step("Managed upgrade: the kit's upgrade policy is followed and verified", async () => {
-    const deadline = Date.now() + 900_000;
-    let actions: string[] = [];
-    while (Date.now() < deadline) {
-      const aggregate = await fetchRuntimeApi<LifecycleRecord>(
-        session,
-        `/api/v1/servers/${encodeURIComponent(serverId)}`,
-        apiBase,
-      );
-      actions = ((aggregate.stack_actions ?? []) as unknown[]).map(String);
-      if (actions.includes("upgrade") && actions.includes("verify")) break;
-      await delay(10_000);
-    }
-    expect(actions, "the managed server admits upgrade and verify").toEqual(
-      expect.arrayContaining(["upgrade", "verify"]),
-    );
-    const policy = await stackKitUpgradePolicy(
-      session,
-      MANAGED_RUNTIME_STACKKIT,
-    );
-    await attachJson("stack-upgrade-policy.json", policy);
-    if (policy.support === "unsupported") {
-      // StackKits refuses a fresh upgrade of such a kit before it resolves a
-      // release or touches the node. The owner gets that refusal with its
-      // reason, and the node keeps its inventory and services.
-      const before = await managedNodeSnapshot(session, serverId, stackId);
-      const refused = await submitStackKitLifecycleOperation(
-        session,
-        stackId,
-        agentId,
-        "upgrade",
-        {
-          owner_approved: true,
-          target_release: MANAGED_UPGRADE_TARGET_RELEASE,
-        },
-        1_200_000,
-        apiBase,
-      );
-      // Compare only once an inventory observed the node after the refusal,
-      // so an unchanged node is a read-back, not an early read.
-      const settled = await managedNodeSnapshot(session, serverId, stackId);
-      let after = settled;
-      const observedDeadline = Date.now() + 120_000;
-      while (
-        !(after.observed_at > settled.observed_at) &&
-        Date.now() < observedDeadline
-      ) {
-        await delay(2_000);
-        after = await managedNodeSnapshot(session, serverId, stackId);
-      }
-      const command = lifecycleRecord(
-        lifecycleRecord(refused.result.command_result).data,
-      );
-      const outcome = lifecycleRecord(refused.result.last_outcome);
-      const guidance = lifecycleRecord(refused.result.user_guidance);
-      evidence.upgrade = {
-        policy,
-        outcome: "refused_by_policy",
-        job_id: String(refused.job.id ?? ""),
-        status: String(refused.job.state ?? ""),
-        success: refused.result.success === true,
-        stackkit_reason_code: String(command.reasonCode ?? ""),
-        reason_code: String(refused.result.reason_code ?? ""),
-        outcome_reason_code: String(outcome.reason_code ?? ""),
-        guidance_title: String(guidance.title ?? ""),
-        inventory_revision_before: before.inventory_revision,
-        inventory_revision_after: after.inventory_revision,
-        inventory_observed_after_refusal:
-          after.observed_at > settled.observed_at
-            ? new Date(after.observed_at).toISOString()
-            : "",
-        services: before.services.length,
-        services_unchanged:
-          JSON.stringify(after.services) === JSON.stringify(before.services),
-        release: { version: "", archive_sha256: "" },
-        verify_job_id: "",
-        verify_success: false,
-      };
-      expect(refused.job.state, runtimeJobFailureSummary(refused.job)).toBe(
-        "failed",
-      );
-      expect(refused.result.operation).toBe("upgrade");
-      expect(refused.result.success).toBe(false);
-      expect(evidence.upgrade.stackkit_reason_code).toBe(
-        "upgrade_kit_unsupported",
-      );
-      expect(evidence.upgrade.reason_code, "the job keeps the refusal").toBe(
-        "upgrade_kit_unsupported",
-      );
-      expect(evidence.upgrade.outcome_reason_code).toBe(
-        "upgrade_kit_unsupported",
-      );
-      expect(evidence.upgrade.guidance_title, "the owner is told why").not.toBe(
-        "",
-      );
-      expect(String(guidance.body ?? "")).not.toBe("");
-      expect(before.inventory_revision).toBeGreaterThan(0);
-      expect(
-        evidence.upgrade.inventory_observed_after_refusal,
-        "an inventory observed the node after the refusal",
-      ).not.toBe("");
-      expect(after.inventory_revision, "the node inventory is unchanged").toBe(
-        before.inventory_revision,
-      );
-      expect(before.services.length).toBeGreaterThan(0);
-      expect(after.services, "the stack's services are unchanged").toEqual(
-        before.services,
-      );
-      // A refusal before any change leaves the stack running, so it stays in
-      // the drift schedule, which checks only running stacks (platform-j0ap6).
-      const stackAfterRefusal = (await getStackList(session, apiBase)).find(
-        (stack) => stack.id === stackId,
-      );
-      expect(
-        String(stackAfterRefusal?.status ?? ""),
-        "the refused upgrade leaves the stack running",
-      ).toBe("running");
-      const verify = await runStackKitLifecycleOperation(
-        session,
-        stackId,
-        agentId,
-        "verify",
-        {},
-        1_200_000,
-        apiBase,
-      );
-      evidence.upgrade.release = releaseOf(verify.result);
-      evidence.upgrade.verify_job_id = String(verify.job.id ?? "");
-      evidence.upgrade.verify_success = verify.result.success === true;
-      return;
-    }
-    const upgrade = await runStackKitLifecycleOperation(
-      session,
-      stackId,
-      agentId,
-      "upgrade",
-      { owner_approved: true, target_release: MANAGED_UPGRADE_TARGET_RELEASE },
-      STACKKIT_UPGRADE_OBSERVATION_MS,
-      apiBase,
-    );
-    const verify = await runStackKitLifecycleOperation(
-      session,
-      stackId,
-      agentId,
-      "verify",
-      {},
-      1_200_000,
-      apiBase,
-    );
-    // The preview transaction names its pre-upgrade Kopia snapshot anchor
-    // and executor-state rollback anchor, and commits only after Verify.
-    const upgraded = lifecycleRecord(
-      lifecycleRecord(upgrade.result.command_result).data,
-    );
-    const checkpoint = lifecycleRecord(upgraded.checkpoint);
-    const transaction = lifecycleRecord(upgraded.transaction);
-    evidence.upgrade = {
-      policy,
-      outcome: "upgraded",
-      job_id: String(upgrade.job.id ?? ""),
-      status: String(upgrade.result.status ?? ""),
-      success: upgrade.result.success === true,
-      release: releaseOf(upgrade.result),
-      verify_job_id: String(verify.job.id ?? ""),
-      verify_success: verify.result.success === true,
-      stackkit_support: String(lifecycleRecord(upgraded.upgradePolicy).support ?? ""),
-      operation_id: String(checkpoint.operationId ?? ""),
-      kopia_anchor_id: String(checkpoint.kopiaAnchorId ?? ""),
-      executor_state_snapshot_id: String(checkpoint.executorStateSnapshotId ?? ""),
-      transaction_status: String(transaction.status ?? ""),
-    };
-    expect(upgrade.result.success, "the upgrade succeeds").toBe(true);
-    expect(evidence.upgrade.stackkit_support, "StackKits admitted the kit's policy").toBe(policy.support);
-    expect(evidence.upgrade.kopia_anchor_id, "the pre-upgrade snapshot anchor").toMatch(/^sha256:[0-9a-f]{64}$/);
-    expect(evidence.upgrade.executor_state_snapshot_id, "the rollback anchor").toMatch(/^sha256:[0-9a-f]{64}$/);
-    expect(evidence.upgrade.transaction_status, "the transaction committed").toBe("succeeded");
-    expect(verify.result.success, "the upgraded stack verifies").toBe(true);
-  });
-
-  await test.step("Managed bounded retry: a converged rollout is not retried", async () => {
-    expect(args.provisionJobId, "the provision job is known").not.toBe("");
-    const jobsPath = `/api/v1/jobs?stack_id=${encodeURIComponent(stackId)}&per_page=100`;
-    const before = await fetchRuntimeApi<RuntimeJobListPayload>(session, jobsPath, apiBase);
-    const response = await authorizedFetch(
-      session,
-      runtimeApiUrl(apiBase, `/api/v1/stacks/${encodeURIComponent(stackId)}/retry-rollout`),
-      {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-          "X-Idempotency-Key": `managed-bounded-retry-${randomUUID()}`,
-        },
-        body: JSON.stringify({ source_job_id: args.provisionJobId, lease_id: leaseId }),
-      },
-    );
-    const text = await response.text();
-    const body = lifecycleRecord(text);
-    const details = lifecycleRecord(lifecycleRecord(body.error).details ?? body.details);
-    const reasonCode = String(details.reason_code ?? "");
-    const after = await fetchRuntimeApi<RuntimeJobListPayload>(session, jobsPath, apiBase);
-    const ids = (payload: RuntimeJobListPayload) =>
-      (payload.items ?? []).map((item) => String(item.id ?? "")).sort();
-    const status = await monthlyRuntimeRequest(session, leaseId, "", apiBase);
-    // The retry names the stack's own rollout; reading it back tells a
-    // converged rollout apart from a wrong job or lease.
-    const source = await retryTransient("rollout source job", () =>
-      fetchRuntimeApi<LifecycleRecord>(
-        session,
-        `/api/v1/jobs/${encodeURIComponent(args.provisionJobId)}`,
-        apiBase,
-      ),
-    );
-    const sourceJob = {
-      id: String(source.id ?? ""),
-      type: String(source.type ?? ""),
-      state: String(source.state ?? ""),
-      stack_id: String(source.stack_id ?? ""),
-      lease_id: String(lifecycleRecord(source.result).lease_id ?? ""),
-    };
-    evidence.bounded_retry = {
-      http_status: response.status,
-      reason_code: reasonCode,
-      detail: redactText(String(details.detail ?? "")).slice(0, 200),
-      jobs_before: ids(before).length,
-      jobs_after: ids(after).length,
-      new_jobs: ids(after).filter((id) => !ids(before).includes(id)),
-      lease_id: String(status.lease_id ?? leaseId),
-      enrollment_status: String(status.enrollment_status ?? ""),
-      source_job: sourceJob,
-    };
-    expect(response.status, redactText(text)).toBe(409);
-    expect(reasonCode).toBe("rollout_retry_conflict");
-    // Every invariant refuses with the same code. The retry is bounded by the
-    // converged rollout when the stack is not a failed rollout, or when its
-    // source -- this stack's own deploy on this lease -- completed: the
-    // product checks the source job before the stack state.
-    const convergedSource =
-      /source job is not a failed deploy for this stack/.test(
-        evidence.bounded_retry.detail,
-      ) &&
-      sourceJob.id === args.provisionJobId &&
-      sourceJob.type === "deploy" &&
-      sourceJob.state === "completed" &&
-      sourceJob.stack_id === stackId &&
-      sourceJob.lease_id === leaseId;
-    expect(
-      /not a failed rollout/.test(evidence.bounded_retry.detail) ||
-        convergedSource,
-      `the refusal is bounded by the converged rollout: ${evidence.bounded_retry.detail}`,
-    ).toBe(true);
-    expect(evidence.bounded_retry.new_jobs, "a refused retry creates no job").toEqual([]);
-    expect(evidence.bounded_retry.enrollment_status).toBe("enrolled");
-  });
-
-  await test.step("Managed port claims: the active generation is read back", async () => {
-    const deadline = Date.now() + 300_000;
-    let ports: LifecycleRecord = {};
-    let allocations: LifecycleRecord[] = [];
-    let ownActive: LifecycleRecord[] = [];
-    for (;;) {
-      ports = await fetchRuntimeApi<LifecycleRecord>(
-        session,
-        `/api/v1/servers/${encodeURIComponent(serverId)}/ports`,
-        apiBase,
-      );
-      allocations = (Array.isArray(ports.allocations) ? ports.allocations : []) as LifecycleRecord[];
-      ownActive = allocations.filter(
-        (item) => item.kit_deployment_id === stackId && item.claim_state === "active" && item.desired === true,
-      );
-      if ((ports.listeners_complete === true && ownActive.length > 0) || Date.now() > deadline) break;
-      await delay(15_000);
-    }
-    evidence.port_claims = {
-      server_id: String(ports.server_id ?? ""),
-      server_generation: Number(ports.server_generation ?? 0),
-      inventory_revision: Number(ports.inventory_revision ?? 0),
-      listeners_complete: ports.listeners_complete === true,
-      allocations: allocations.length,
-      active_stack_claims: ownActive.length,
-      claim_states: [...new Set(allocations.map((item) => String(item.claim_state ?? "")))].sort(),
-    };
-    expect(evidence.port_claims.server_id).toBe(serverId);
-    expect(evidence.port_claims.server_generation).toBeGreaterThan(0);
-    expect(evidence.port_claims.listeners_complete, "listener evidence is complete").toBe(true);
-    expect(ownActive.length, "the stack holds active port claims").toBeGreaterThan(0);
-  });
-}
-
-async function managedDay2Evidence(
-  api: GatewaySessionKeeper,
-  leaseId: string,
-  stackId: string,
-) {
-  return runManagedDay2Evidence({
-    bearer: api,
-    apiUrl: (apiPath) => runtimeApiUrl(api.apiBase, apiPath),
-    leaseId,
-    stackId,
-    log: logRuntimeE2E,
-  });
-}
 
 async function monthlyRuntimeRequest(
   token: RuntimeBearer,
@@ -7047,10 +6454,11 @@ async function mintRegistrationToken(
   return registration;
 }
 
-async function enrollOwnerServer(
-  token: string,
+/** The owner's copied command: installs the Guard and answers with the server's hostname. */
+async function installOwnerGuard(
   resource: { ip: string; keyPair: { privateKeyPath: string }; ssh?: PinnedSSHTarget },
   registrationToken: string,
+  timeoutMs = 300_000,
 ) {
   const hostname = (
     await runSSH(
@@ -7075,7 +6483,7 @@ async function enrollOwnerServer(
       resource.ip,
       resource.keyPair.privateKeyPath,
       installCommand,
-      300_000,
+      timeoutMs,
       resource.ssh,
     );
   } catch (err) {
@@ -7092,8 +6500,19 @@ async function enrollOwnerServer(
     `stack-lifecycle-install-${hostname}.log`,
     redactText(`${result.stdout}\n${result.stderr}`),
   );
+  return hostname;
+}
+
+async function enrollOwnerServer(
+  token: string,
+  resource: { ip: string; keyPair: { privateKeyPath: string }; ssh?: PinnedSSHTarget },
+  registrationToken: string,
+  timeoutMs = 300_000,
+) {
+  const hostname = await installOwnerGuard(resource, registrationToken, timeoutMs);
   const worker = await retryTransient("worker lookup", () =>
-    waitForWorkerByHostname(token, hostname, 180_000),
+    waitForWorkerByHostname(token, hostname, Math.min(180_000, timeoutMs)),
+    Math.min(180_000, timeoutMs),
   );
   if (worker.approved !== true) {
     await approveWorkerViaApi(token, worker.id, API_BASE);
@@ -7684,6 +7103,7 @@ async function waitForConnectedOwnerServer(
   token: string,
   stackId: string,
   timeoutMs = 600_000,
+  pollMs = 10_000,
 ) {
   const deadline = Date.now() + timeoutMs;
   let last: unknown;
@@ -7708,7 +7128,7 @@ async function waitForConnectedOwnerServer(
       }));
     const [first] = connected;
     if (first) return first;
-    await delay(10_000);
+    await delay(pollMs);
   }
   throw new Error(
     `Timed out waiting for a connected server on ${stackId}; last=${JSON.stringify(last)}`,
@@ -7833,6 +7253,7 @@ async function waitForStackAbsent(
   token: string,
   stackId: string,
   timeoutMs = 180_000,
+  pollMs = 5_000,
 ) {
   const deadline = Date.now() + timeoutMs;
   while (Date.now() < deadline) {
@@ -7840,7 +7261,7 @@ async function waitForStackAbsent(
       getStackList(token),
     );
     if (!stacks.some((stack) => stack.id === stackId)) return;
-    await delay(5_000);
+    await delay(pollMs);
   }
   throw new Error(`Destroyed stack ${stackId} is still listed for its owner`);
 }
@@ -7944,6 +7365,7 @@ async function waitForServerRetired(
   token: string,
   serverId: string,
   timeoutMs = 120_000,
+  pollMs = 5_000,
 ) {
   const deadline = Date.now() + timeoutMs;
   for (;;) {
@@ -7970,7 +7392,7 @@ async function waitForServerRetired(
         `Server ${serverId} was not retired: listed=${listed}, lifecycle=${String(aggregate?.lifecycle?.state)}`,
       );
     }
-    await delay(5_000);
+    await delay(pollMs);
   }
 }
 

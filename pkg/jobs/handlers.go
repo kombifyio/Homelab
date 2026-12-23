@@ -13,6 +13,7 @@ package jobs
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"math"
 	"os"
@@ -105,6 +106,9 @@ type ProvisionConfig struct {
 	SpecFiles SpecFileStore
 	// RuntimeActions wires managed VM leases, simulation gates, and rollout verification.
 	RuntimeActions RuntimeActions
+	// RecordManagedProvider stores the provider that took over a home's order in
+	// the home's configuration.
+	RecordManagedProvider func(ctx context.Context, tenantID, stackID, provider string) error
 	// StackKitCommander dispatches closed lifecycle commands to the enrolled
 	// node Agent. When configured, deploy apply uses this product boundary
 	// instead of the retired embedded StackKits HTTP action server.
@@ -115,13 +119,17 @@ type ProvisionConfig struct {
 	// unavailable when this authority is absent.
 	ManagedStackKitInventory ManagedStackKitInventoryBuilder
 	// StackKitNodeAgents resolves the enrolled agent that owns one node of a
-	// multi-node kit. The managed Modern rollout drives its Cloud node through
-	// it; without it a Modern rollout stops before init.
+	// multi-node kit, with its server and stored Guard capabilities. The
+	// managed Modern rollout resolves both nodes through it; without it a
+	// Modern rollout stops before init.
 	StackKitNodeAgents StackKitNodeAgentResolver
-	// FederationFabric issues the external inter-site link binding. Without it
-	// a Modern rollout still completes the Cloud node's custody and stops at
-	// the Apply readiness blocker `external-federation-link-binding-missing`.
-	FederationFabric FederationFabric
+	// StackKitServerPublicIPv4 reads a server's public IPv4 from its runtime
+	// record; the Modern preflight refuses a Cloud server without one.
+	StackKitServerPublicIPv4 StackKitServerPublicIPv4Resolver
+	// FederationBindingIssuer issues the external inter-site link binding.
+	// Without it a Modern rollout is refused before its first command
+	// (link_issuer_unavailable).
+	FederationBindingIssuer FederationBindingIssuer
 	// PortInventory is the provider-neutral host-listener authority. It resolves
 	// the current RuntimeServer generation internally; jobs never supply one.
 	PortInventory portinventory.LifecycleAuthority
@@ -142,13 +150,11 @@ type ProvisionConfig struct {
 	// SupportReplacement wires the closed free Memory Cube S support-replacement
 	// store and step operators.
 	SupportReplacement *SupportReplacementConfig
-	// BackupScheduleProjector records the cadence a managed rollout selected so
-	// the due-stack scanner can find it. Without it the projection stays empty
-	// and no backup is ever due, however correct the rest of the chain is.
-	BackupScheduleProjector BackupScheduleProjector
-	// BackupAgentResolver resolves the enrolled agent that owns a stack's
-	// runtime, at dispatch time rather than at scan time.
-	BackupAgentResolver BackupAgentResolver
+	// BackupNodeResolver addresses the server a stack runs on, at dispatch time
+	// rather than at scan time.
+	BackupNodeResolver BackupNodeResolver
+	// RemoteCopies records the copy a paid plan adds to a home's backup.
+	RemoteCopies RemoteCopyLedger
 	// BackupDecommissioner revokes the stack's off-site backup token and starts
 	// its retention clock when the stack is destroyed. Nil when no managed
 	// backup provider is configured; such a runtime holds no off-site store.
@@ -171,6 +177,12 @@ type ProvisionConfig struct {
 	// the owner confirmed at destroy admission. Nil fails an offline removal
 	// closed: no node-side removal runs and no custody ends.
 	OfflineServerRetirer OfflineServerRetirer
+	// DestroyReadmission admits a destroy job again at the start of each
+	// attempt. Nil keeps the admission recorded at the request.
+	DestroyReadmission DestroyReadmission
+	// FederationLinks reads a Modern Homelab's link row for its renewal job.
+	// Nil fails every renewal closed.
+	FederationLinks FederationLinkReader
 	// AdvancedIssuer is the installation's Advanced capability issuer. Every
 	// managed rollout imports its trust bundle on the host after init; a
 	// missing issuer fails the rollout closed instead of rolling out Standard.
@@ -188,11 +200,13 @@ type ManagedStackKitInventoryRequest struct {
 	Nodes []ManagedStackKitNodeChannel
 }
 
-// ManagedStackKitNodeChannel is the Site, node and channel one node owns.
+// ManagedStackKitNodeChannel is the Site, node and channel one node owns,
+// plus optional Guard-observed host inventory facts for remote Fleet members.
 type ManagedStackKitNodeChannel struct {
-	ChannelRef string
-	SiteRef    string
-	NodeRef    string
+	ChannelRef    string
+	SiteRef       string
+	NodeRef       string
+	ObservedFacts map[string]any
 }
 
 type ManagedStackKitInventoryBuilder interface {
@@ -563,6 +577,12 @@ func mergeStackKitOutputs(dst map[string]interface{}, result map[string]interfac
 	if apply := sanitizedStackKitApplySummary(result); len(apply) > 0 {
 		dst["apply"] = apply
 	}
+	// The Cloud member's Apply of a Modern rollout, kept beside Home's.
+	if cloud, ok := result[modernCloudNodeApplyField].(map[string]interface{}); ok {
+		if apply := sanitizedStackKitApplySummary(cloud); len(apply) > 0 {
+			dst[ModernCloudApplyOutputField] = apply
+		}
+	}
 }
 
 const stackKitEvidenceMaxStringLength = 4096
@@ -719,6 +739,16 @@ func DestroyHandler(cfg *ProvisionConfig) JobHandler {
 				}
 			}
 		}
+		// The deletion is admitted again now that the job holds the stack:
+		// whatever a deploy did while this job waited is torn down too.
+		if managed, classifyErr := managedRuntimeDecommissionRequired(job); classifyErr == nil && !managed {
+			if err := readmitDestroy(ctx, cfg, job, q); err != nil {
+				if refusal, refused := destroyAdmissionRefusalOf(err); refused {
+					return wrapProvisionCause(StepValidate, err, refusal.Message)
+				}
+				return err
+			}
+		}
 		// Addresses go first: a kombify.me route must never outlive the server
 		// it points at, because a released provider IP can be reassigned and
 		// then pass ACME HTTP-01 for the stack's hostnames.
@@ -749,8 +779,8 @@ func DestroyHandler(cfg *ProvisionConfig) JobHandler {
 			if isJobWaitError(err) {
 				return err
 			}
-			return wrapProvisionCause(StepCreateLease, err,
-				"Could not decommission the managed runtime VPS. Provider resources were not marked destroyed.")
+			return wrapProvisionCause(StepCreateLease, err, managedServerDeletionDetails(err,
+				"Could not decommission the managed runtime VPS. Provider resources were not marked destroyed."))
 		}
 		managedRuntime, err := managedRuntimeDecommissionRequired(job)
 		if err != nil {
@@ -759,34 +789,59 @@ func DestroyHandler(cfg *ProvisionConfig) JobHandler {
 		}
 		offlineRemoval := false
 		noApplyRemoval := false
-		if managedRuntime {
-			if err := releasePortTeardownSnapshotForJob(ctx, cfg, job); err != nil {
-				return wrapProvisionCause(StepFinalize, fmt.Errorf("port teardown release failed: %w", err),
-					"Provider absence was verified, but port claims were retained because the exact teardown snapshot could not be released.")
-			}
-		} else if cfg.PortInventory != nil {
+		var localSnapshot *portinventory.TeardownSnapshot
+		if !managedRuntime && cfg.PortInventory != nil {
 			snapshot, err := boundPortTeardownSnapshot(job)
 			if err != nil {
 				return wrapProvisionCause(StepFinalize, fmt.Errorf("local port teardown admission failed: %w", err),
 					"Port claims were retained because the exact teardown snapshot could not be verified.")
 			}
-			if len(snapshot.Generations) > 0 {
-				// Servers the owner confirmed gone (admission proved them offline) end
-				// their custody here and are never dispatched to; any other server of
-				// the stack keeps the typed removal on its node.
-				offline, offlineConfirmed, err := boundOfflineRemovalEvidence(job, snapshot)
-				if err != nil {
-					return wrapProvisionCause(StepFinalize, fmt.Errorf("offline removal evidence invalid: %w", err),
-						"Port claims were retained because the offline removal confirmation could not be verified.")
+			localSnapshot = &snapshot
+			// Servers the owner confirmed gone (admission proved them offline,
+			// again at this attempt) end their custody first, before anything
+			// else changes: a server that reported again fails the retirement
+			// here, before the cloud server's access or apps are touched, and a
+			// repeated attempt after the port claims were released still
+			// retires them. They are never dispatched to.
+			offline, offlineConfirmed, err := boundOfflineRemovalEvidence(job, snapshot)
+			if err != nil {
+				return wrapProvisionCause(StepFinalize, fmt.Errorf("offline removal evidence invalid: %w", err),
+					"Port claims were retained because the offline removal confirmation could not be verified.")
+			}
+			if offlineConfirmed {
+				offlineRemoval = true
+				q.UpdateProgress(job.ID, 5, "Ending the custody of servers confirmed gone...")
+				if err := retireOfflineRemovalServers(ctx, cfg, job, offline); err != nil {
+					return wrapProvisionCause(StepFinalize, err,
+						"Port claims were retained because the confirmed-gone servers' custody could not be ended; retry the removal.")
 				}
-				if offlineConfirmed {
-					offlineRemoval = true
-					q.UpdateProgress(job.ID, 5, "Ending the custody of servers confirmed gone...")
-					if err := retireOfflineRemovalServers(ctx, cfg, job, offline); err != nil {
-						return wrapProvisionCause(StepFinalize, err,
-							"Port claims were retained because the confirmed-gone servers' custody could not be ended; retry the removal.")
-					}
+			}
+		}
+		if !managedRuntime {
+			// A Modern Homelab ends the cloud server's access to the home
+			// network and removes the link and the cloud's apps first; Home's
+			// apps follow below as for every local stack.
+			if err := runModernTeardown(ctx, cfg, job, q); err != nil {
+				return wrapProvisionCause(StepProvision, fmt.Errorf("Modern Homelab teardown failed: %w", err),
+					"Port claims were retained because the link between home and cloud, the cloud server's access or its apps could not be removed; the deletion shows what is left.")
+			}
+		}
+		if managedRuntime {
+			if err := releasePortTeardownSnapshotForJob(ctx, cfg, job); err != nil {
+				return wrapProvisionCause(StepFinalize, fmt.Errorf("port teardown release failed: %w", err),
+					"Provider absence was verified, but port claims were retained because the exact teardown snapshot could not be released.")
+			}
+		} else if localSnapshot != nil {
+			snapshot := *localSnapshot
+			offline, offlineConfirmed, _ := boundOfflineRemovalEvidence(job, snapshot)
+			if len(snapshot.Generations) == 0 {
+				// No port claim is left (an earlier attempt released them after
+				// removing the apps, or none was ever made): Home holds no app
+				// of this stack to remove.
+				if err := recordModernHomeWorkloads(ctx, job, q, ModernTeardownNone, ""); err != nil {
+					return wrapProvisionCause(StepFinalize, err, "Port claims were retained because the deletion record could not be written.")
 				}
+			} else {
 				// A stack the job history proves was never applied has no workload on any
 				// node: its removal is the release of its claims and its control-plane state.
 				_, noApplyConfirmed, err := boundNoApplyRemovalEvidence(job, snapshot)
@@ -795,10 +850,21 @@ func DestroyHandler(cfg *ProvisionConfig) JobHandler {
 						"Port claims were retained because the proof that nothing was applied could not be verified.")
 				}
 				noApplyRemoval = noApplyConfirmed
+				if noApplyConfirmed {
+					if err := recordModernHomeWorkloads(ctx, job, q, ModernTeardownNone, ""); err != nil {
+						return wrapProvisionCause(StepFinalize, err, "Port claims were retained because the deletion record could not be written.")
+					}
+				}
 				if !noApplyConfirmed && (!offlineConfirmed || !offline.CoversEveryGeneration(snapshot)) {
 					if err := removeLocalStackKitWorkloads(ctx, cfg, job, snapshot); err != nil {
+						if recordErr := recordModernHomeWorkloads(ctx, job, q, ModernTeardownFailed, "workload_removal_failed"); recordErr != nil {
+							err = errors.Join(err, recordErr)
+						}
 						return wrapProvisionCause(StepProvision, fmt.Errorf("typed local StackKits removal failed: %w", err),
 							"Port claims were retained because StackKits did not prove every applied workload absent.")
+					}
+					if err := recordModernHomeWorkloads(ctx, job, q, ModernTeardownRemoved, ""); err != nil {
+						return wrapProvisionCause(StepFinalize, err, "Port claims were retained because the deletion record could not be written.")
 					}
 				}
 			}
@@ -1229,8 +1295,8 @@ func ReconcileLeaseHandler(cfg *ProvisionConfig) JobHandler {
 			if isJobWaitError(err) {
 				return err
 			}
-			return wrapProvisionCause(StepCreateLease, fmt.Errorf("managed runtime lease reconciliation failed: %w", err),
-				"Could not decommission the managed runtime VPS. Provider resources were not marked destroyed; a retry will re-attempt cleanup.")
+			return wrapProvisionCause(StepCreateLease, fmt.Errorf("managed runtime lease reconciliation failed: %w", err), managedServerDeletionDetails(err,
+				"Could not decommission the managed runtime VPS. Provider resources were not marked destroyed; a retry will re-attempt cleanup."))
 		}
 		if result == nil || result.Decommissioned == 0 {
 			q.UpdateProgress(job.ID, 100, "No managed runtime lease to reconcile")
@@ -1254,6 +1320,7 @@ func RegisterDefaultHandlers(q *Queue, cfg *ProvisionConfig) {
 	q.RegisterHandler(JobTypeRemoteEnrollment, RemoteEnrollmentHandler(cfg))
 	q.RegisterHandler(JobTypeBackup, BackupHandler(cfg))
 	q.RegisterHandler(JobTypeSupportIONOSMemoryReplacement, SupportIONOSMemoryReplacementHandler(cfg))
+	RegisterModernLinkRenewHandler(q, cfg)
 
 	// Drift detection handlers
 	driftCfg := &DriftCheckConfig{

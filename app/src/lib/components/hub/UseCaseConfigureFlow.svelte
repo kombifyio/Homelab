@@ -40,6 +40,7 @@
   let failure = $state<string | null>(null);
   let failureDetails = $state<string | null>(null);
   let stale = $state(false);
+  let unfinished = $state(false);
   let controller: AbortController | undefined;
   const useCase = $derived(
     view?.use_cases.find((entry) => entry.id === useCaseId),
@@ -133,6 +134,7 @@
     invalidNumberKeys = [];
     failure = null;
     failureDetails = null;
+    unfinished = false;
     stale = false;
   });
 
@@ -224,6 +226,7 @@
     submitting = true;
     failure = null;
     failureDetails = null;
+    unfinished = false;
     try {
       result = await configureInstalledWorkload(
         stackId,
@@ -241,7 +244,18 @@
       stale =
         error.status === 409 &&
         details?.reason_code === "configuration_baseline_changed";
-      failure = tr(stale ? "configure.stale" : "configure.failed");
+      // A failed change of a Modern Homelab is finished by its retry on the
+      // dashboard before another change starts.
+      unfinished =
+        error.status === 409 &&
+        details?.reason_code === "modern_change_unfinished";
+      failure = tr(
+        unfinished
+          ? "modernChange.unfinished.body"
+          : stale
+            ? "configure.stale"
+            : "configure.failed",
+      );
       failureDetails = error.message;
     } finally {
       submitting = false;
@@ -507,7 +521,16 @@
           </fieldset>
         {/if}
         <p class="text-sm text-muted-foreground">{tr("configure.retain")}</p>
-        {#if failure}<ErrorCallout
+        {#if failure && unfinished}<ErrorCallout
+            title={tr("modernChange.unfinished.title")}
+            message={failure}
+            details={failureDetails}
+            action={{
+              href: "/dashboard",
+              label: tr("modernChange.unfinished.open"),
+            }}
+            testId="configure-change-unfinished"
+          />{:else if failure}<ErrorCallout
             message={failure}
             details={failureDetails}
             onRetry={stale ? load : null}

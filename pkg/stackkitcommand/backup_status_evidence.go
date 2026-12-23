@@ -3,15 +3,149 @@ package stackkitcommand
 import (
 	"encoding/json"
 	"fmt"
+	"regexp"
 	"strings"
+	"time"
 
 	"github.com/kombifyio/homelab/pkg/api/agentpb"
 )
 
 const PrivilegedRouteOwnerDecision = "privileged_route_owner_decision_required"
 
+// BackupApplyUnfinished is the warning of a backup that holds the homelab as of
+// its last finished Apply, because a later one did not end.
+const BackupApplyUnfinished = "backup_apply_unfinished"
+
+// BackupConfigurationStale is the refusal of a repository that was set up for an
+// earlier Apply and did not follow the current one. The Guard also reports it
+// with a repository it can read when no backup runs by itself and setting that
+// up again failed.
+const BackupConfigurationStale = "backup_configuration_stale"
+
+// RetainedBackupWarning reports a reason code that accompanies a backup made
+// from the last finished Apply: the backup was read, the code names what it
+// leaves open.
+func RetainedBackupWarning(reasonCode string) bool {
+	return reasonCode == PrivilegedRouteOwnerDecision || reasonCode == BackupApplyUnfinished
+}
+
 func IsRetainedBackupStatus(reasonCode, planHash string) bool {
-	return reasonCode == PrivilegedRouteOwnerDecision && specHashPattern.MatchString(planHash)
+	return RetainedBackupWarning(reasonCode) && specHashPattern.MatchString(planHash)
+}
+
+// BackupBlockedByDescription reports a refusal that leaves a running home
+// without any backup: the node's StackKits release does not accept the stored
+// StackSpec and has no signed Apply to read instead.
+func BackupBlockedByDescription(reasonCode string) bool {
+	switch reasonCode {
+	case "invalid_stackspec", "backup_retained_apply_unusable", PrivilegedRouteOwnerDecision:
+		return true
+	default:
+		return false
+	}
+}
+
+// BackupScheduleMissing reports a server with a readable repository that takes no
+// backup by itself: `stackkit backup schedule status` names no schedule, one that
+// never started or one without a running timer. A schedule that did not follow
+// the last Apply or CLI repairs itself with its next run, so it counts only once
+// the newest snapshot is older than the schedule allows. A schedule the owner
+// stopped is not missing, and neither is one that runs while its last snapshot is
+// late, for example on a server that was off.
+func BackupScheduleMissing(status, schedule []byte, now time.Time) bool {
+	var read struct {
+		Status string `json:"status"`
+		Data   struct {
+			State                string `json:"state"`
+			AuthorizationCurrent bool   `json:"authorizationCurrent"`
+			Timer                *struct {
+				Enabled bool `json:"enabled"`
+				Active  bool `json:"active"`
+			} `json:"timer"`
+			Authorization struct {
+				Binding struct {
+					Schedule struct {
+						Cadence string `json:"cadence"`
+					} `json:"schedule"`
+				} `json:"binding"`
+			} `json:"authorization"`
+		} `json:"data"`
+	}
+	if json.Unmarshal(schedule, &read) != nil || read.Status == "" {
+		// A release without this command says nothing about its schedule.
+		return false
+	}
+	if read.Status != "success" {
+		return true
+	}
+	switch data := read.Data; {
+	case data.State == "disabled", data.State == "enabled" && data.Timer != nil && data.Timer.Enabled && data.Timer.Active && data.AuthorizationCurrent:
+		return false
+	case data.State != "enabled", data.Timer == nil, !data.Timer.Enabled, !data.Timer.Active:
+		return true
+	}
+	var repository struct {
+		Data struct {
+			History struct {
+				Snapshot struct {
+					RecordedAt time.Time `json:"recordedAt"`
+				} `json:"snapshot"`
+			} `json:"history"`
+		} `json:"data"`
+	}
+	if json.Unmarshal(status, &repository) != nil {
+		return false
+	}
+	allowed := 36 * time.Hour
+	switch read.Data.Authorization.Binding.Schedule.Cadence {
+	case "hourly":
+		allowed = 3 * time.Hour
+	case "weekly":
+		allowed = 8 * 24 * time.Hour
+	}
+	return now.Sub(repository.Data.History.Snapshot.RecordedAt) > allowed
+}
+
+var refusalReasonPattern = regexp.MustCompile(`^[a-z0-9][a-z0-9_]{0,63}$`)
+
+// BackupStatusRefusal returns the reason code a failed `stackkit backup status`
+// named in its actionable error, for example backup_not_configured or
+// stack_not_applied. It is empty for any other document and for the generic
+// codes, which say no more than that the read failed. Message and guidance
+// text never leave the node this way.
+func BackupStatusRefusal(stdout []byte) string {
+	var envelope struct {
+		SchemaVersion string `json:"schemaVersion"`
+		Command       string `json:"command"`
+		Status        string `json:"status"`
+		Data          struct {
+			SchemaVersion string   `json:"schemaVersion"`
+			Code          string   `json:"code"`
+			ReasonCode    string   `json:"reasonCode"`
+			Message       string   `json:"message"`
+			UserGuidance  []string `json:"userGuidance"`
+			Retryable     *bool    `json:"retryable"`
+		} `json:"data"`
+	}
+	if len(stdout) == 0 || len(stdout) > maxResultBytes || json.Unmarshal(stdout, &envelope) != nil ||
+		envelope.SchemaVersion != CommandResultVersion || envelope.Command != "stackkit backup status" ||
+		(envelope.Status != "failed" && envelope.Status != "denied") ||
+		envelope.Data.SchemaVersion != "stackkit.actionable-error/v1" ||
+		strings.TrimSpace(envelope.Data.Code) == "" ||
+		strings.TrimSpace(envelope.Data.Message) == "" ||
+		len(envelope.Data.UserGuidance) == 0 ||
+		envelope.Data.Retryable == nil {
+		return ""
+	}
+	switch reason := envelope.Data.ReasonCode; reason {
+	case "status_failed", "status_denied", "unknown_failure", "io":
+		return ""
+	default:
+		if !refusalReasonPattern.MatchString(reason) {
+			return ""
+		}
+		return reason
+	}
 }
 
 // BackupStatusEvidence is the closed reading of a successful `stackkit backup

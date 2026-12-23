@@ -9,8 +9,8 @@
  * the application detail page - so a button renders the same executing /
  * verifying truth everywhere:
  *
- *   queueing -> queued/running (job) -> completed -> verifying (inventory
- *   catches up past the revision the action was issued against) -> done.
+ *   queueing -> queued/running (job) -> completed -> verifying (the server
+ *   measures again after the action) -> done.
  *
  * Log pages ride the same job mechanism but are collected into `logs`.
  */
@@ -27,7 +27,13 @@ import {
   type CanonicalService,
 } from "../api/services";
 import { tr } from "../i18n.svelte";
+import type { ApplicationReading } from "./application-reading";
 import { readOwnApplicationLogs } from "./own-application";
+import {
+  serviceActionFailureKind,
+  serviceActionFailureKindForCard,
+  serviceActionFailureText,
+} from "./service-action-failure";
 
 export interface TrackedServiceAction {
   action: ManagedServiceAction;
@@ -40,6 +46,12 @@ export interface TrackedServiceAction {
   expectedInventoryRevision: number;
   converging?: boolean;
   convergenceDeadline?: number;
+  /** The server says that it has measured since it finished the action. */
+  reported?: boolean;
+  /** The server's time of the newest report read since, which only names it. */
+  report?: string;
+  /** How many different reports the page has read since the action ended. */
+  reports?: number;
   reasonCode?: string;
   retryable?: boolean;
   historyId?: string;
@@ -79,8 +91,8 @@ export interface TrackableService {
 export interface ServiceActionTrackerHooks {
   /** Re-read the service inventory after a mutation finished. */
   refresh: () => Promise<void>;
-  /** The newest inventory revision the caller has observed for a service. */
-  observedRevision: (serviceId: string) => number | undefined;
+  /** What the caller's newest inventory says about a service and its application. */
+  reading: (serviceId: string) => ApplicationReading | undefined;
 }
 
 const TERMINAL_STATES = [
@@ -91,6 +103,11 @@ const TERMINAL_STATES = [
   "canceled",
 ];
 const HISTORY_LIMIT = 50;
+/**
+ * How much longer than for a verdict the page waits for a report at all: an
+ * older Guard on a quiet server reports about once a minute.
+ */
+const REPORT_GRACE_MS = 45_000;
 
 export function normalizeJobState(state: string | undefined): string {
   return (state ?? "").trim().toLowerCase() || "queued";
@@ -100,10 +117,32 @@ export function isActionTerminal(state: string): boolean {
   return TERMINAL_STATES.includes(normalizeJobState(state));
 }
 
+/** Actions that are done only when the application runs again. */
+function startsApplication(action: ManagedServiceAction): boolean {
+  return action === "start" || action === "restart";
+}
+
 /** A job still in flight, or one whose effect inventory has not confirmed yet. */
 export function isActionActive(job: TrackedServiceAction | undefined): boolean {
   if (!job) return false;
   return Boolean(job.converging) || !isActionTerminal(job.state);
+}
+
+/**
+ * What the action came to, for its label. The server carrying it out is not
+ * "completed" while the page still checks, the application still starts or no
+ * report confirms it.
+ */
+export function actionState(job: TrackedServiceAction): string {
+  if (job.converging) return "in_progress";
+  switch (job.reasonCode) {
+    case "application_still_starting":
+      return "starting";
+    case "inventory_observation_timeout":
+      return "not_reported";
+    default:
+      return job.state;
+  }
 }
 
 export function actionFailed(job: TrackedServiceAction | undefined): boolean {
@@ -125,14 +164,22 @@ async function readActionCardAsJob(cardId: string): Promise<JobDetail> {
         : card.status === "executing" || card.status === "verifying"
           ? "running"
           : "queued";
-  const codes = card.evidence?.summary_codes?.join(", ");
+  // The card's codes are for the log and for agents. Evidence means the server
+  // ran the action and reported that it did not work; a card that ended without
+  // it never reached the server.
+  const failureKind =
+    state === "failed" ? serviceActionFailureKindForCard(card) : undefined;
   return {
     id: card.execution_id ?? card.id,
     type: "ril_action_card",
     state,
     progress: state === "completed" ? 100 : 0,
-    message: codes,
-    error: state === "failed" ? card.error_code || codes : undefined,
+    message: "",
+    error: failureKind ? serviceActionFailureText(failureKind) : undefined,
+    result:
+      failureKind === "planChanged"
+        ? { reason_code: "restart_plan_changed", retryable: false }
+        : undefined,
     created_at: card.created_at,
     updated_at: card.updated_at,
   };
@@ -213,11 +260,109 @@ export function applicationUpdateOutcomeText(
       return tr("ui.serviceCards.appUpdate.rollbackFailed", { from });
     case "unresolved":
       return tr("ui.serviceCards.appUpdate.unresolved", { to });
+    case "finalized":
+      return tr("ui.serviceCards.appUpdate.finalized");
+    case "finalize_failed":
+      return tr("ui.serviceCards.appUpdate.finalizeFailed");
     default:
+      if (outcome.reason_code === "release_operation_open") {
+        return tr("ui.serviceDetail.database.reasonOpen");
+      }
       return tr("ui.serviceCards.appUpdate.refused", {
         reason: outcome.reason_code || outcome.result,
       });
   }
+}
+
+/** Whether the page has waited long enough, for a verdict or for a report. */
+function waited(action: TrackedServiceAction, forReport: boolean): boolean {
+  return (
+    Date.now() >=
+    (action.convergenceDeadline ?? 0) + (forReport ? REPORT_GRACE_MS : 0)
+  );
+}
+
+/** Whether a slow answer brings a report from before one already read. */
+function outdated(
+  action: TrackedServiceAction,
+  reading: ApplicationReading | undefined,
+): boolean {
+  const report = reading?.service.health?.observed_at;
+  return Boolean(
+    report && action.report && Date.parse(report) < Date.parse(action.report),
+  );
+}
+
+/** The action with the report the page now reads counted. */
+function withReport(
+  action: TrackedServiceAction,
+  reading: ApplicationReading | undefined,
+): TrackedServiceAction {
+  const report = reading?.service.health?.observed_at;
+  if (!report || report === action.report) return action;
+  return { ...action, report, reports: (action.reports ?? 0) + 1 };
+}
+
+/**
+ * Whether the page reads what the server measured after the action. The server
+ * says so itself. An older Guard does not, but it measures one report after the
+ * other: the first the page reads may be from before the action's end and the
+ * second may have begun before it, the third has not. No clock is involved.
+ */
+function measuredAfter(action: TrackedServiceAction): boolean {
+  return Boolean(action.reported) || (action.reports ?? 0) >= 3;
+}
+
+/**
+ * What a start or restart came to, or undefined while the page keeps reading.
+ * The server finishing the action is not the end for the person: the
+ * application still has to come up. "Done" is said only for an application
+ * that runs. An address that does not answer is a failure only at the end of
+ * the wait, which is the longer one with an older Guard: that one does not say
+ * that the application may still be coming up.
+ */
+function settledStart(
+  action: TrackedServiceAction,
+  reading: ApplicationReading | undefined,
+): Pick<
+  TrackedServiceAction,
+  "state" | "detail" | "reasonCode" | "retryable"
+> | undefined {
+  const state = (measuredAfter(action) && reading?.state) || "unknown";
+  const atEnd = waited(action, !action.reported && state !== "starting");
+  if (state === "running") {
+    return {
+      state: action.state,
+      detail: tr("ui.services.actionCompletedAndFreshInventory"),
+    };
+  }
+  if (
+    state === "broken" ||
+    state === "stopped" ||
+    state === "ended" ||
+    (state === "unanswered" && atEnd)
+  ) {
+    return {
+      state: "failed",
+      detail: serviceActionFailureText("failed"),
+      reasonCode: "application_not_running",
+      retryable: true,
+    };
+  }
+  if (!atEnd) return undefined;
+  return {
+    state: action.state,
+    detail: tr(
+      state === "starting"
+        ? "ui.services.actionApplicationStillStarting"
+        : "ui.services.actionCompletedButNoNewer",
+    ),
+    reasonCode:
+      state === "starting"
+        ? "application_still_starting"
+        : "inventory_observation_timeout",
+    retryable: true,
+  };
 }
 
 export class ServiceActionTracker {
@@ -228,6 +373,7 @@ export class ServiceActionTracker {
   #hooks: ServiceActionTrackerHooks;
   #active = false;
   #polling = false;
+  #checking = false;
   #sequence = 0;
 
   constructor(hooks: ServiceActionTrackerHooks) {
@@ -256,7 +402,13 @@ export class ServiceActionTracker {
   /** Poll jobs and inventory convergence; call from the owner's interval. */
   async tick(): Promise<void> {
     if (this.hasActiveJobs()) await this.#pollJobs();
-    if (this.hasConverging()) await this.#checkConvergence();
+    if (!this.hasConverging() || this.#checking) return;
+    this.#checking = true;
+    try {
+      await this.#checkConvergence();
+    } finally {
+      this.#checking = false;
+    }
   }
 
   /**
@@ -268,6 +420,7 @@ export class ServiceActionTracker {
     action: ManagedServiceAction,
     logCursor?: string,
     update?: ApplicationUpdateSelection,
+    operationId?: string,
   ): Promise<string | null> {
     if (action === "logs" && (service as Partial<CanonicalService>).own_application) {
       return this.ownApplicationLogs(service as unknown as CanonicalService);
@@ -321,6 +474,7 @@ export class ServiceActionTracker {
         crypto.randomUUID(),
         action === "logs" ? { cursor: logCursor } : undefined,
         update,
+        operationId,
       );
       if (!this.#active) return null;
       // A guardrail change is applied by the control plane before it answers,
@@ -354,10 +508,7 @@ export class ServiceActionTracker {
       return null;
     } catch (err) {
       if (!this.#active) return null;
-      const error =
-        err instanceof Error
-          ? err.message
-          : tr("ui.services.serviceActionFailed");
+      const error = serviceActionFailureText(serviceActionFailureKind(err));
       this.jobs = {
         ...this.jobs,
         [service.id]: {
@@ -368,6 +519,7 @@ export class ServiceActionTracker {
           logCursor,
           expectedInventoryRevision: service.inventory_revision,
           historyId,
+          update,
         },
       };
       this.#touchHistory(historyId, { state: "failed", detail: error });
@@ -383,11 +535,38 @@ export class ServiceActionTracker {
           },
         };
       }
+      // The refused action was issued against what this page last read. Reading
+      // it again is what lets the next attempt go through.
+      void this.#hooks.refresh();
       return error;
     }
   }
 
-  /** Fetch the next older page of logs once the previous collection settled. */
+  /**
+   * Follow a job that already runs on the server, for example after the page
+   * was reloaded. An action of this session on the same service stays.
+   */
+  follow(
+    service: TrackableService,
+    action: ManagedServiceAction,
+    job: Pick<JobDetail, "id" | "state">,
+    update?: ApplicationUpdateSelection,
+  ): void {
+    const known = this.jobs[service.id];
+    if (known && (known.action !== "logs" || isActionActive(known))) return;
+    this.jobs = {
+      ...this.jobs,
+      [service.id]: {
+        action,
+        jobId: job.id,
+        state: normalizeJobState(job.state),
+        expectedInventoryRevision: service.inventory_revision,
+        update,
+      },
+    };
+    void this.#pollJobs();
+  }
+
   /**
    * The log tail of an app StackKits runs as an own application: one
    * redacted page of every container, read through own-application.logs.
@@ -411,6 +590,7 @@ export class ServiceActionTracker {
     return null;
   }
 
+  /** Fetch the next older page of logs once the previous collection settled. */
   loadMoreLogs(service: TrackableService): void {
     const nextCursor = this.logs[service.id]?.nextCursor;
     if (!nextCursor || isActionActive(this.jobs[service.id])) return;
@@ -495,14 +675,15 @@ export class ServiceActionTracker {
         const terminal = isActionTerminal(state);
         const outcome = jobOutcome(update.job.result);
         const applicationOutcome = applicationUpdateOutcome(update.job.result);
-        const known =
-          this.#hooks.observedRevision(update.serviceId) !== undefined;
+        const known = this.#hooks.reading(update.serviceId) !== undefined;
         const convergenceWindowSeconds = known ? 90 : 60;
         const detail = applicationOutcome
           ? applicationUpdateOutcomeText(applicationOutcome, current.update)
           : state === "completed"
-            ? update.job.message ||
-              tr("ui.services.actionCompletedInventoryIsRefreshing")
+            ? startsApplication(current.action)
+              ? tr("ui.services.actionApplicationStarting")
+              : update.job.message ||
+                tr("ui.services.actionCompletedInventoryIsRefreshing")
             : terminal
               ? update.job.error_details ||
                 update.job.error ||
@@ -522,7 +703,10 @@ export class ServiceActionTracker {
           applicationOutcome,
           detail,
         };
-        this.#touchHistory(current.historyId, { state, detail });
+        this.#touchHistory(current.historyId, {
+          state: actionState(next[update.serviceId]!),
+          detail,
+        });
         if (state === "completed") {
           if (current.action === "logs") {
             completedLogs.push({
@@ -545,6 +729,8 @@ export class ServiceActionTracker {
                 tr("ui.services.serviceLogCollectionDidNot"),
             },
           };
+        } else if (terminal && outcome.reasonCode === "restart_plan_changed") {
+          refreshInventory = true;
         }
       }
       this.jobs = next;
@@ -562,16 +748,58 @@ export class ServiceActionTracker {
     await this.#hooks.refresh();
   }
 
+  /** The converging jobs whose server has measured since it finished them. */
+  async #reportedJobs(): Promise<string[]> {
+    const asked = Object.values(this.jobs).filter(
+      (job) => job.converging && job.actionCardId && !job.reported,
+    );
+    const answers = await Promise.all(
+      asked.map((job) =>
+        getGovernedActionCard(job.actionCardId!).catch(() => undefined),
+      ),
+    );
+    return asked
+      .filter((_, index) => answers[index]?.server_reported)
+      .map((job) => job.jobId);
+  }
+
   async #checkConvergence(): Promise<void> {
+    // The card first: what is read after it is at least as new as it says.
+    const reported = await this.#reportedJobs();
+    const before = new Set(
+      Object.keys(this.jobs).map((id) => this.#hooks.reading(id)?.service),
+    );
     await this.#hooks.refresh();
     if (!this.#active) return;
     const next = { ...this.jobs };
-    for (const [serviceId, action] of Object.entries(next)) {
-      if (!action.converging) continue;
-      if (
-        action.convergenceDeadline !== undefined &&
-        Date.now() >= action.convergenceDeadline
-      ) {
+    for (const [serviceId, job] of Object.entries(next)) {
+      if (!job.converging) continue;
+      const read = this.#hooks.reading(serviceId);
+      // A read that failed or came too late leaves the earlier state standing.
+      const reading =
+        before.has(read?.service) || outdated(job, read) ? undefined : read;
+      const action = withReport(
+        { ...job, reported: job.reported || reported.includes(job.jobId) },
+        reading,
+      );
+      next[serviceId] = action;
+      if (startsApplication(action.action)) {
+        const settled = settledStart(action, reading);
+        if (settled) {
+          next[serviceId] = { ...action, converging: false, ...settled };
+          this.#touchHistory(action.historyId, {
+            state: actionState(next[serviceId]),
+            detail: settled.detail,
+          });
+        }
+        continue;
+      }
+      const confirmed =
+        measuredAfter(action) ||
+        (reading !== undefined &&
+          reading.service.inventory_revision >
+            action.expectedInventoryRevision);
+      if (!confirmed && waited(action, true)) {
         const detail = tr("ui.services.actionCompletedButNoNewer");
         next[serviceId] = {
           ...action,
@@ -580,17 +808,16 @@ export class ServiceActionTracker {
           retryable: true,
           detail,
         };
-        this.#touchHistory(action.historyId, { detail });
+        this.#touchHistory(action.historyId, {
+          state: actionState(next[serviceId]),
+          detail,
+        });
         continue;
       }
-      const observed = this.#hooks.observedRevision(serviceId);
-      if (
-        observed !== undefined &&
-        observed > action.expectedInventoryRevision
-      ) {
+      if (confirmed) {
         const detail = tr("ui.services.actionCompletedAndFreshInventory");
         next[serviceId] = { ...action, converging: false, detail };
-        this.#touchHistory(action.historyId, { detail });
+        this.#touchHistory(action.historyId, { state: action.state, detail });
       }
     }
     this.jobs = next;

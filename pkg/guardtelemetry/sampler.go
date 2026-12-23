@@ -71,7 +71,7 @@ func (h *HostSampler) Sample(ctx context.Context) ([]Sample, error) {
 	if partitions, err := disk.PartitionsWithContext(ctx, false); err == nil {
 		seen := map[string]bool{}
 		for _, partition := range partitions {
-			if seen[partition.Mountpoint] || !validLabel(labelMount, partition.Mountpoint) {
+			if seen[partition.Mountpoint] || PackedImage(partition.Fstype) || !validLabel(labelMount, partition.Mountpoint) {
 				continue
 			}
 			seen[partition.Mountpoint] = true
@@ -93,6 +93,17 @@ func (h *HostSampler) Sample(ctx context.Context) ([]Sample, error) {
 		return nil, fmt.Errorf("the host could not be read")
 	}
 	return out, nil
+}
+
+// PackedImage reports whether a filesystem is a read-only image, such as an
+// installed snap. It is full by construction, so its usage says nothing about
+// the server's disk and must not raise a full-disk alert.
+func PackedImage(fstype string) bool {
+	switch fstype {
+	case "squashfs", "erofs", "iso9660":
+		return true
+	}
+	return false
 }
 
 // DockerProbe runs one fixed read-only container probe. In the split layout it

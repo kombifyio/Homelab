@@ -67,7 +67,7 @@ type nativeProviderControl struct {
 // Commercial adapters and observers are injected only by the private wrapper.
 func composeNativeProviderControlParts(database *sql.DB, edition config.Edition, log *logger.Logger,
 	registrations []managedProviderRegistration, onParkedOperation func(providercontrol.OperationRef),
-	observer func(*providercontrol.AsyncRequestStore) func(providerexecutor.Command, providerexecutor.Receipt, providerexecutor.Receipt),
+	observer func(providerexecutor.Command, providerexecutor.Receipt, providerexecutor.Receipt),
 ) (nativeProviderControl, error) {
 	if database == nil {
 		return nativeProviderControl{}, fmt.Errorf("compose provider control: database is required")
@@ -195,17 +195,24 @@ func composeNativeProviderControlParts(database *sql.DB, edition config.Edition,
 		return nativeProviderControl{}, fmt.Errorf("compose provider async request store: %w", err)
 	}
 	const provisionResolutionSubject = "system:provider-control-worker"
-	var terminalObserver func(providerexecutor.Command, providerexecutor.Receipt, providerexecutor.Receipt)
-	if observer != nil {
-		terminalObserver = observer(asyncRequests)
+	var runtime *providercontrol.Runtime
+	terminalObserver := func(record providercontrol.OperationRecord, next providerexecutor.Receipt) {
+		if runtime != nil {
+			runtime.ObserveTerminalProvisionFailure(record, next, asyncRequests)
+		}
+		if observer != nil {
+			observer(record.Command, record.Head, next)
+		}
 	}
-	runtime, err := providercontrol.NewRuntime(providercontrol.RuntimeConfig{
+	runtime, err = providercontrol.NewRuntime(providercontrol.RuntimeConfig{
 		Database:                database,
 		Registry:                registry,
 		ProfileResolver:         profiles,
 		ActivationGate:          gate,
 		EvidenceVerifier:        absenceVerifier,
 		TerminalFailureObserver: terminalObserver,
+		ProviderCreates:         createPolicy,
+		AbuseGuardrails:         abuseGuardrails,
 
 		OnWorkerError: func(workerErr error) {
 			if log != nil {
@@ -253,7 +260,7 @@ func composeNativeProviderControlParts(database *sql.DB, edition config.Edition,
 	managedDay2.setPower(power)
 	manager, err := providercontroljobs.NewManager(providercontroljobs.ManagerConfig{
 		Admission: admission, ActivationGate: gate, Decommissioner: decommissioner,
-		AsyncRequests: asyncRequests,
+		AsyncRequests: asyncRequests, OwnOrderPlan: ownOrderPlans(edition, log),
 	})
 	if err != nil {
 		return nativeProviderControl{}, fmt.Errorf("compose provider-control job manager: %w", err)
@@ -277,6 +284,11 @@ func composeNativeProviderControlParts(database *sql.DB, edition config.Edition,
 	}
 	if err := runtime.RegisterAuxiliaryWorker(staleCapacityRecovery.Run); err != nil {
 		return nativeProviderControl{}, fmt.Errorf("register stale managed capacity recovery: %w", err)
+	}
+	if edition.IsSaaS() {
+		if err := runtime.RegisterAuxiliaryWorker(runtime.WatchProviderReserve(backgroundLock, reportProviderReserve(log))); err != nil {
+			return nativeProviderControl{}, fmt.Errorf("register managed provider reserve watch: %w", err)
+		}
 	}
 	if !neverEnrolledRecoveryDisabled() {
 		neverEnrolledRecovery, neverEnrolledErr := providercontroljobs.NewNeverEnrolledRecovery(
@@ -312,8 +324,10 @@ func composeNativeProviderControlParts(database *sql.DB, edition config.Edition,
 		return nativeProviderControl{}, err
 	}
 	return nativeProviderControl{
-		runtime:   runtime,
-		actions:   jobs.RuntimeActions{LeaseManager: manager, LeaseDecommissioner: manager},
+		runtime: runtime,
+		actions: jobs.RuntimeActions{
+			LeaseManager: manager, LeaseDecommissioner: manager, NextManagedProvider: runtime.NextProvider,
+		},
 		admission: admission,
 	}, nil
 }

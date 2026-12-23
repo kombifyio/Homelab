@@ -132,16 +132,20 @@ export function creationUseCaseHandoffKey(params: HandoffParams): string {
   return one(params, "use-case", CANONICAL_USE_CASE_GOALS) ?? "";
 }
 
-/** A use-case navigation choice seeds only this creation draft, never a profile. */
+/** Navigation choices seed this creation draft; all goals remain editable. */
 export function creationUseCaseWizardConfig(
   params: HandoffParams,
 ): StackConfig | undefined {
-  const selected = creationUseCaseHandoffKey(params);
-  if (!selected) return undefined;
+  const useCase = creationUseCaseHandoffKey(params);
+  const handedGoals = many(params, "goals", CANONICAL_USE_CASE_GOALS) ?? [];
+  const selected = useCase
+    ? [...new Set([useCase, ...handedGoals])]
+    : handedGoals;
+  if (!selected.length) return undefined;
   const config = createDefaultConfig();
   if (config.goals) {
     for (const goal of CANONICAL_USE_CASE_GOALS) {
-      config.goals[goal] = goal === selected;
+      config.goals[goal] = selected.includes(goal);
     }
     config.goals.everything = false;
   }

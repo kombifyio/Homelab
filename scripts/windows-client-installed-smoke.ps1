@@ -14,10 +14,10 @@ param(
     [ValidateSet("portable", "setup")]
     [string]$Installer = "portable",
     [string]$SetupPath = "",
-    # Blocks non-loopback traffic of the client, runtime and WebView2 with
-    # Windows Firewall rules through the offline proof. Update acquisition
-    # subsequently removes only this smoke's rules. Requires elevation.
-    [switch]$BlockOutbound,
+    # Names the Windows Firewall group with which the caller blocks non-loopback
+    # traffic of the client, runtime and WebView2 for the whole run. The rules
+    # need administrator rights; the smoke itself runs with the person's own.
+    [string]$OfflineFirewallGroup = "",
     # Receives runtime and PostgreSQL logs before the isolated state is removed.
     [string]$DiagnosticsDir = "",
     # Public unsigned installers authenticated by production-signed manifests.
@@ -26,15 +26,10 @@ param(
     [ValidateSet("none", "public-feed", "rollback")]
     [string]$UpdateProof = "none",
     [string]$UpdateSetupPath = "",
-    # Retired: the current recovery consumer intentionally refuses loopback feeds.
-    [string]$UpdateManifestPath = "",
     [string]$UpdateVersion = "",
     [string]$UpdateRevision = "",
-    # Authenticated full-B2 context and real host facts, supplied only by the serial wrapper.
-    [string]$B2ContextPath = "",
-    [string]$B2HostPath = "",
-    # Install/inspect/uninstall only; never launches the shell or local database.
-    [switch]$PackageOnly,
+    # Require valid Authenticode signatures on Setup.exe, installed client and runtime.
+    [switch]$RequireSigned,
     [switch]$SkipPackage,
     [switch]$KeepState,
     [switch]$KeepInstall
@@ -43,6 +38,10 @@ param(
 $ErrorActionPreference = "Stop"
 if ($PSVersionTable.PSVersion.Major -ge 7) {
     $PSNativeCommandUseErrorActionPreference = $true
+}
+
+if ($RequireSigned -and $Installer -ne 'setup') {
+    throw '-RequireSigned applies only to -Installer setup.'
 }
 
 $smokeId = [Guid]::NewGuid().ToString("N")
@@ -57,6 +56,8 @@ if ([string]::IsNullOrWhiteSpace($Version)) {
     $Version = (& node (Join-Path $root "scripts/release-version.mjs") resolve $ExpectedRevision).Trim()
     if ($LASTEXITCODE -ne 0) { throw "Could not resolve the artifact version." }
 }
+$machineRegistration = 'HKLM:\Software\kombify\Homelab\Local'
+$userRegistration = 'HKCU:\Software\kombify\Homelab\Local'
 $setupInstallDir = Join-Path $env:ProgramFiles "kombify\homelab"
 if ($Installer -eq "setup") {
     if (![string]::IsNullOrWhiteSpace($InstallDir)) {
@@ -75,46 +76,7 @@ if ([string]::IsNullOrWhiteSpace($StateDir)) {
     $StateDir = Join-Path $env:LOCALAPPDATA "kombify\techstack-client-smoke-$smokeId"
 }
 
-function Get-NormalizedPath([string]$Path) {
-    if ([string]::IsNullOrWhiteSpace($Path)) {
-        throw "Path is required."
-    }
-    return [IO.Path]::GetFullPath($Path).TrimEnd("\", "/")
-}
-
-function Test-StrictChildPath([string]$Path, [string]$Root) {
-    $normalizedPath = Get-NormalizedPath $Path
-    $normalizedRoot = Get-NormalizedPath $Root
-    if ($normalizedPath.Equals($normalizedRoot, [StringComparison]::OrdinalIgnoreCase)) {
-        return $false
-    }
-    $rootPrefix = $normalizedRoot + [IO.Path]::DirectorySeparatorChar
-    return $normalizedPath.StartsWith($rootPrefix, [StringComparison]::OrdinalIgnoreCase)
-}
-
-function Assert-NoReparsePointInBoundary([string]$Path, [string]$Root) {
-    $normalizedPath = Get-NormalizedPath $Path
-    $normalizedRoot = Get-NormalizedPath $Root
-    $current = $normalizedPath
-    while ($true) {
-        if (Test-Path -LiteralPath $current) {
-            $item = Get-Item -Force -LiteralPath $current
-            if (($item.Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0) {
-                throw "Refusing a reparse-point path in the smoke boundary: $current"
-            }
-        }
-        if ($current.Equals($normalizedRoot, [StringComparison]::OrdinalIgnoreCase)) {
-            break
-        }
-        $parent = Get-NormalizedPath (Split-Path -Parent $current)
-        $parentInsideBoundary = $parent.Equals($normalizedRoot, [StringComparison]::OrdinalIgnoreCase) -or
-            (Test-StrictChildPath $parent $normalizedRoot)
-        if ($parent.Equals($current, [StringComparison]::OrdinalIgnoreCase) -or !$parentInsideBoundary) {
-            throw "Path escaped the smoke boundary while resolving ancestors: $Path"
-        }
-        $current = $parent
-    }
-}
+. (Join-Path $PSScriptRoot 'windows-client-smoke-cleanup.ps1')
 
 $allowedStateRoot = Get-NormalizedPath (Join-Path $env:LOCALAPPDATA "kombify")
 $allowedInstallRoot = Get-NormalizedPath (Join-Path $env:LOCALAPPDATA "Programs\kombify")
@@ -131,6 +93,18 @@ Assert-NoReparsePointInBoundary $requestedState $allowedStateRoot
 $StateDir = $requestedState
 $stateInitiallyAbsent = !(Test-Path -LiteralPath $StateDir)
 if ($Installer -eq "setup") {
+    # The default download installs for the current user. Older releases
+    # can install for all users. Both destinations must be unused.
+    Assert-NoReparsePointInBoundary $defaultProductInstall $allowedInstallRoot
+    if (@(Get-SmokeUninstallEntries).Count) {
+        throw 'Refusing setup over an existing Homelab uninstall entry.'
+    }
+    if (Test-Path -LiteralPath $machineRegistration) {
+        throw 'Refusing the setup smoke over a registered machine installation.'
+    }
+    if ((Test-Path -LiteralPath $defaultProductInstall) -or (Test-Path -LiteralPath $userRegistration)) {
+        throw 'Refusing the setup smoke over an existing per-user installation.'
+    }
     $InstallDir = Get-NormalizedPath $setupInstallDir
 } else {
     $requestedInstall = Get-NormalizedPath $InstallDir
@@ -157,7 +131,6 @@ $localGrpcPort = $LocalPort + 3
 $webViewDebugPort = $LocalPort + 10
 
 $root = Resolve-Path (Join-Path $PSScriptRoot "..")
-$appDir = Join-Path $root "app"
 $resetScript = Join-Path $root "scripts\reset-windows-client-state.ps1"
 $packageScript = Join-Path $root "scripts\package-windows-client.ps1"
 $installScript = Join-Path $root "dist\windows-client\stage\install-windows-client.ps1"
@@ -166,19 +139,13 @@ if ([string]::IsNullOrWhiteSpace($SetupPath)) {
 }
 $clientExe = Join-Path $InstallDir "kombify-homelab-client.exe"
 $runtimeExe = Join-Path $InstallDir "homelab.exe"
-$firewallGroup = "kombify-homelab-smoke-$smokeId"
 $updateRequested = $UpdateProof -ne "none"
-if ($PackageOnly -and ($Installer -ne 'setup' -or !$SkipPackage -or $KeepInstall -or $KeepState -or
-    $BlockOutbound -or $updateRequested -or $B2ContextPath -or $B2HostPath)) {
-    throw 'PackageOnly requires a prebuilt setup installer and complete cleanup; runtime, update and B2 options are excluded.'
-}
-if ($PackageOnly -and !$stateInitiallyAbsent) { throw 'PackageOnly requires a fresh isolated state directory.' }
-if ($UpdateManifestPath) { throw "Loopback update manifests are retired; use -UpdateProof public-feed or rollback with published releases." }
 if (!$updateRequested -and ($UpdateSetupPath -or $UpdateVersion -or $UpdateRevision)) {
     throw "Update arguments require -UpdateProof public-feed or rollback."
 }
 if ($updateRequested) {
     if ($KeepInstall -or $KeepState) { throw 'An update proof requires complete isolated cleanup.' }
+    if ($OfflineFirewallGroup) { throw 'An update proof needs the public feed, so it cannot run offline.' }
     if (!$stateInitiallyAbsent) { throw 'An update proof requires a fresh isolated state directory.' }
     if ($Installer -ne "setup") { throw "The update proof requires -Installer setup." }
     foreach ($required in @($UpdateSetupPath, $UpdateVersion, $UpdateRevision)) {
@@ -194,84 +161,41 @@ $clientConfigPath = Join-Path $StateDir "client.json"
 $updatesDir = Join-Path $StateDir "updates"
 $pendingPath = Join-Path $updatesDir "pending.json"
 $updateObservations = $null
-$reenableFirewallProfiles = @()
 if ([string]::IsNullOrWhiteSpace($DiagnosticsDir)) {
     $DiagnosticsDir = Join-Path ([IO.Path]::GetTempPath()) "kombify-homelab-smoke-$smokeId"
 }
 New-Item -ItemType Directory -Force -Path $DiagnosticsDir | Out-Null
 
-function Get-StateScopedCredentialTarget {
-    param(
-        [string]$BaseTarget,
-        [string]$StateDir
-    )
-
-    $defaultState = [IO.Path]::GetFullPath(
-        (Join-Path $env:LOCALAPPDATA "kombify\techstack-client")
-    ).TrimEnd("\", "/")
-    $state = [IO.Path]::GetFullPath($StateDir).TrimEnd("\", "/")
-    if ($state.Equals($defaultState, [StringComparison]::OrdinalIgnoreCase)) {
-        return $BaseTarget
-    }
-
-    $sha = [Security.Cryptography.SHA256]::Create()
-    try {
-        $bytes = [Text.Encoding]::UTF8.GetBytes($state.ToUpperInvariant())
-        $digest = $sha.ComputeHash($bytes)
-        $hex = ($digest | ForEach-Object { $_.ToString("x2") }) -join ""
-        return "$BaseTarget/state-$($hex.Substring(0, 16))"
-    } finally {
-        $sha.Dispose()
-    }
-}
-
-function Get-SmokeProcesses {
-    param(
-        [string]$InstallDir,
-        [string]$StateDir
-    )
-
-    $installPrefix = (Get-NormalizedPath $InstallDir) + [IO.Path]::DirectorySeparatorChar
-    $statePrefix = (Get-NormalizedPath $StateDir) + [IO.Path]::DirectorySeparatorChar
-    $processes = Get-CimInstance Win32_Process | Where-Object {
-        $name = $_.Name
-        $exe = [string]$_.ExecutablePath
-        $cmd = [string]$_.CommandLine
-        $installedExecutable = $exe -and $exe.StartsWith($installPrefix, [StringComparison]::OrdinalIgnoreCase)
-        $stateExecutable = $exe -and $exe.StartsWith($statePrefix, [StringComparison]::OrdinalIgnoreCase)
-        $stateCommand = $cmd -and $cmd.IndexOf($statePrefix, [StringComparison]::OrdinalIgnoreCase) -ge 0
-
-        ($name -eq "kombify-homelab-client.exe" -and $installedExecutable) -or
-        ($name -eq "homelab.exe" -and $installedExecutable) -or
-        ($name -eq "msedgewebview2.exe" -and $stateCommand) -or
-        ($name -eq "postgres.exe" -and $stateExecutable) -or
-        ($name -eq "cmd.exe" -and $stateCommand -and $cmd.IndexOf("postgres.exe", [StringComparison]::OrdinalIgnoreCase) -ge 0)
-    }
-
-    return $processes
-}
-
-function Stop-SmokeProcesses {
-    param([string]$InstallDir, [string]$StateDir)
-    $processes = @(Get-SmokeProcesses -InstallDir $InstallDir -StateDir $StateDir)
-    # Keep process handles until exit: termination is asynchronous on Windows.
-    # Restarting against a WebView profile still held by the old process can
-    # prevent WebView initialization before the local runtime even starts.
-    $stopping = @($processes | ForEach-Object {
-        Get-Process -Id $_.ProcessId -ErrorAction SilentlyContinue
-    })
-    foreach ($process in $stopping) {
-        Stop-Process -InputObject $process -Force -ErrorAction SilentlyContinue
-    }
-    foreach ($process in $stopping) {
-        try {
-            if (!$process.WaitForExit(30000)) {
-                throw "Smoke-owned process did not stop before restart: $($process.Id)"
+function Write-FirstStartFailure([string]$Reason) {
+    # Never print raw logs, command lines or application data. Emit only
+    # known milestones and error categories from this fresh installation.
+    $markers = @(
+        if (Test-Path -LiteralPath (Join-Path $StateDir 'webview2')) { 'webview-profile' }
+        $root = Join-Path $StateDir 'runtime'
+        $log = Join-Path $root 'homelab-runtime.log'
+        if (Test-Path -LiteralPath $log) {
+            $tail = (Get-Content -LiteralPath $log -Tail 160 -ErrorAction SilentlyContinue) -join "`n"
+            'runtime-log'
+            if ($tail -match 'required PostgreSQL bundle is missing') { 'missing-bundle' }
+            if ($tail -match 'start embedded postgres') { 'postgres-start-error' }
+            if ($tail -match 'prepare embedded postgres runtime owner') { 'database-owner-error' }
+            if ($tail -match 'prepare native application') { 'application-setup-error' }
+            if ($tail -match 'prepare native execution custody') { 'execution-setup-error' }
+            if ($tail -match 'control-plane database refused|runtime system database:') { 'database-refused' }
+            if ($tail -match 'migration .*failed|failed to migrate') { 'migration-error' }
+            if ($tail -match 'address already in use|Only one usage of each socket address') { 'port-in-use' }
+            if ($tail -match 'panic:') {
+                'runtime-panic'
+                if ($tail -match 'panic: .*nil pointer dereference') { 'nil-pointer' }
+                if ($tail -match 'panic: pattern .*conflicts with pattern') { 'route-conflict' }
+                if ($tail -match 'panic: .*index out of range') { 'index-error' }
             }
-        } finally {
-            $process.Dispose()
         }
-    }
+        if (Test-Path -LiteralPath (Join-Path $root 'postgres\data\PG_VERSION')) { 'postgres-cluster' }
+        if (Test-Path -LiteralPath (Join-Path $root 'postgres\postgres.log')) { 'postgres-log' }
+        if (Test-Path -LiteralPath (Join-Path $root 'runtime-logs.jsonl')) { 'service-log' }
+    )
+    Write-Host "[windows-client-installed-smoke] first-start=$Reason markers=$($markers -join ',')"
 }
 
 function Wait-Endpoint {
@@ -284,23 +208,50 @@ function Wait-Endpoint {
         # exceed the embedded-Postgres start budget with init headroom, or a slow
         # first start races the deadline and the endpoint reads as "refused"
         # while the runtime is still coming up.
-        [int]$TimeoutSeconds = 180
+        [int]$TimeoutSeconds = 180,
+        [Diagnostics.Process]$FirstStartClient
     )
 
     $deadline = (Get-Date).AddSeconds($TimeoutSeconds)
     $last = $null
-    while ((Get-Date) -lt $deadline) {
-        try {
-            $response = Invoke-WebRequest -UseBasicParsing -Uri $Url -TimeoutSec 3
-            if ($response.StatusCode -eq 200) {
-                return $response.Content
+    $supervisor = $null
+    try {
+        while ((Get-Date) -lt $deadline) {
+            if ($FirstStartClient) {
+                # The shell shows a failure page after its direct supervisor
+                # exits. A new start requires a user action the smoke never takes.
+                if ($FirstStartClient.HasExited) {
+                    Write-FirstStartFailure 'client-exited'
+                    throw 'The installed shell exited before local readiness.'
+                }
+                if (!$supervisor) {
+                    $child = Get-CimInstance Win32_Process -ErrorAction SilentlyContinue -Filter (
+                        "ParentProcessId = $($FirstStartClient.Id) AND Name = 'homelab.exe'") |
+                        Where-Object ExecutablePath -EQ $runtimeExe | Select-Object -First 1
+                    if ($child) { $supervisor = Get-Process -Id $child.ProcessId -ErrorAction SilentlyContinue }
+                }
+                if ($supervisor -and $supervisor.HasExited) {
+                    # Allow the shell to finish draining redirected output.
+                    Start-Sleep -Milliseconds 300
+                    Write-FirstStartFailure 'supervisor-exited'
+                    throw 'The installed runtime exited before local readiness.'
+                }
             }
-        } catch {
-            $last = $_.Exception.Message
-            Start-Sleep -Milliseconds 500
+            try {
+                $response = Invoke-WebRequest -UseBasicParsing -Uri $Url -TimeoutSec 3
+                if ($response.StatusCode -eq 200) {
+                    return $response.Content
+                }
+            } catch {
+                $last = $_.Exception.Message
+                Start-Sleep -Milliseconds 500
+            }
         }
+    } finally {
+        if ($supervisor) { $supervisor.Dispose() }
     }
 
+    if ($FirstStartClient) { Write-FirstStartFailure 'deadline' }
     throw "Endpoint did not become ready: $Url. Last error: $last"
 }
 
@@ -325,14 +276,15 @@ function Wait-LogLine {
     throw "Log line not found in $Path`: $Pattern"
 }
 
-function Assert-AppDependencies {
-    Push-Location $appDir
-    try {
-        node -e "require.resolve('@playwright/test')" | Out-Null
-    } catch {
-        throw "Missing app Playwright dependencies. Run `pnpm --dir app install --frozen-lockfile` first."
-    } finally {
-        Pop-Location
+function Assert-AuthenticodeSigned {
+    param(
+        [Parameter(Mandatory = $true)][string]$Path,
+        [Parameter(Mandatory = $true)][string]$Label
+    )
+
+    $signature = Get-AuthenticodeSignature -LiteralPath $Path
+    if ($signature.Status -ne 'Valid') {
+        throw "$Label is not Authenticode-signed: $($signature.Status)"
     }
 }
 
@@ -341,84 +293,10 @@ function Invoke-NodeSmoke {
         [string]$Script
     )
 
-    Push-Location $appDir
-    try {
-        $Script | node -
-        if ($LASTEXITCODE -ne 0) {
-            throw "Node smoke failed with exit code $LASTEXITCODE"
-        }
-    } finally {
-        Pop-Location
+    $Script | node --no-warnings -
+    if ($LASTEXITCODE -ne 0) {
+        throw "Node smoke failed with exit code $LASTEXITCODE"
     }
-}
-
-function Initialize-SmokeCredentialReader {
-    if (-not ("KombifyCredentialReader" -as [type])) {
-        Add-Type -TypeDefinition @'
-using System;
-using System.ComponentModel;
-using System.Runtime.InteropServices;
-using System.Text;
-
-public static class KombifyCredentialReader
-{
-    [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
-    private struct Credential
-    {
-        public UInt32 Flags;
-        public UInt32 Type;
-        public string TargetName;
-        public string Comment;
-        public System.Runtime.InteropServices.ComTypes.FILETIME LastWritten;
-        public UInt32 CredentialBlobSize;
-        public IntPtr CredentialBlob;
-        public UInt32 Persist;
-        public UInt32 AttributeCount;
-        public IntPtr Attributes;
-        public string TargetAlias;
-        public string UserName;
-    }
-
-    [DllImport("Advapi32.dll", EntryPoint = "CredReadW", CharSet = CharSet.Unicode, SetLastError = true)]
-    [return: MarshalAs(UnmanagedType.Bool)]
-    private static extern bool CredRead(string target, UInt32 type, UInt32 flags, out IntPtr credential);
-
-    [DllImport("Advapi32.dll", EntryPoint = "CredFree")]
-    private static extern void CredFree(IntPtr buffer);
-
-    public static bool Exists(string target)
-    {
-        IntPtr pointer;
-        if (!CredRead(target, 1, 0, out pointer)) {
-            int error = Marshal.GetLastWin32Error();
-            if (error == 1168) return false;
-            throw new Win32Exception(error, "Credential existence check failed");
-        }
-        CredFree(pointer);
-        return true;
-    }
-
-    public static string Read(string target)
-    {
-        IntPtr pointer;
-        if (!CredRead(target, 1, 0, out pointer)) {
-            throw new Win32Exception(Marshal.GetLastWin32Error(), "Credential not found: " + target);
-        }
-        byte[] bytes = null;
-        try {
-            var credential = Marshal.PtrToStructure<Credential>(pointer);
-            bytes = new byte[credential.CredentialBlobSize];
-            Marshal.Copy(credential.CredentialBlob, bytes, 0, bytes.Length);
-            return Encoding.UTF8.GetString(bytes);
-        } finally {
-            if (bytes != null) Array.Clear(bytes, 0, bytes.Length);
-            CredFree(pointer);
-        }
-    }
-}
-'@
-    }
-
 }
 
 function Get-WindowsGenericCredentialSecret {
@@ -440,6 +318,9 @@ function Assert-WebViewDebugOwner {
         if ($owner.Name -ne "msedgewebview2.exe" -or
             !$owner.CommandLine -or $owner.CommandLine.IndexOf($statePrefix, [StringComparison]::OrdinalIgnoreCase) -lt 0) {
             throw "Debug port does not belong to the isolated WebView state."
+        }
+        if ($OfflineFirewallGroup -and $script:blockedPrograms -notcontains $owner.ExecutablePath) {
+            throw "Outbound traffic of the running WebView2 is not blocked: $($owner.ExecutablePath)"
         }
         $ancestorId = $owner.ParentProcessId
         for ($depth = 0; $depth -lt 16 -and $ancestorId -ne $ClientProcessId -and $ancestorId -gt 0; $depth++) {
@@ -464,93 +345,269 @@ function Invoke-LocalUiSmoke {
     Wait-Endpoint "http://127.0.0.1:$webViewDebugPort/json/version" | Out-Null
     Assert-WebViewDebugOwner -ClientProcessId $ClientProcessId
     $script = @'
-const { chromium, expect } = require("@playwright/test");
-
 (async () => {
-  // Attach to the installed shell's actual WebView and its native session.
-  // No test-created browser context, cookie, or manual sign-in is involved.
-  const browser = await chromium.connectOverCDP(process.env.HOMELAB_SMOKE_CDP_URL);
+  // Attach directly to the installed shell's loopback WebView2 CDP endpoint
+  // with Node's built-in WebSocket/fetch (no npm install or Playwright needed).
+  if (typeof WebSocket !== "function" || typeof fetch !== "function") {
+    throw new Error("Node 22+ with built-in WebSocket and fetch is required");
+  }
+  const cdpURL = process.env.HOMELAB_SMOKE_CDP_URL;
   const baseURL = process.env.HOMELAB_SMOKE_BASE_URL || "http://127.0.0.1:5260";
-  const context = browser.contexts()[0];
-  const page = context.pages()[0] || await context.waitForEvent("page");
-  await expect(page).toHaveURL(url => url.origin === baseURL &&
-    /^\/(?:dashboard|stacks)(?:\/|$)/.test(url.pathname), { timeout: 30000 });
-  await page.waitForLoadState("load");
-  const identity = await page.evaluate(async () => {
-    const response = await fetch("/api/v2/whoami", { credentials: "include" });
-    if (!response.ok) throw new Error(`native session identity failed ${response.status}`);
-    return response.json();
-  });
-  if (!identity.subject || identity.role !== "admin") {
-    throw new Error("Native WebView has no local operator session");
-  }
-  // Retained state: the first start stores an encrypted Wallet secret (it
-  // needs the runtime encryption key from Credential Manager); later starts
-  // must still list it.
-  const markerId = await page.evaluate(async ({ name, create }) => {
-    if (create) {
-      const csrf = await fetch("/api/v1/csrf", { credentials: "include" });
-      if (!csrf.ok) throw new Error(`csrf token failed ${csrf.status}`);
-      const token = csrf.headers.get("x-csrf-token") || (await csrf.json()).token;
-      const created = await fetch("/api/v1/wallet", {
-        method: "POST",
-        credentials: "include",
-        headers: { "content-type": "application/json", "x-csrf-token": token },
-        body: JSON.stringify({ name, kind: "password", username: "retained-state", secret: crypto.randomUUID() }),
-      });
-      if (!created.ok) throw new Error(`encrypted wallet write failed ${created.status}`);
+  const create = process.env.HOMELAB_SMOKE_MARKER_CREATE === "1";
+  const markerName = process.env.HOMELAB_SMOKE_MARKER_NAME;
+  const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+  async function waitUntil(fn, timeoutMs, label) {
+    const deadline = Date.now() + timeoutMs;
+    let lastError = "";
+    while (Date.now() < deadline) {
+      try {
+        const value = await fn();
+        if (value) return value;
+      } catch (error) {
+        lastError = error?.message || String(error);
+      }
+      await sleep(250);
     }
-    const listed = await fetch("/api/v1/wallet", { credentials: "include" });
-    if (!listed.ok) throw new Error(`wallet read failed ${listed.status}`);
-    const items = (await listed.json())?.data?.items || [];
-    const marker = items.find(item => item.name === name && item.has_secret === true);
-    if (!marker) throw new Error("retained encrypted wallet item is missing");
-    return marker.id;
-  }, { name: process.env.HOMELAB_SMOKE_MARKER_NAME, create: process.env.HOMELAB_SMOKE_MARKER_CREATE === "1" });
-  await context.route("**/*", route => {
-    const url = new URL(route.request().url());
-    return url.origin === baseURL ? route.continue() : route.abort("internetdisconnected");
+    throw new Error(`Timed out waiting for ${label}${lastError ? `: ${lastError}` : ""}`);
+  }
+
+  const target = await waitUntil(async () => {
+    const response = await fetch(`${cdpURL}/json/list`, { signal: AbortSignal.timeout(3000) });
+    if (!response.ok) return null;
+    const targets = await response.json();
+    return targets.find(
+      (entry) => entry.type === "page" && typeof entry.webSocketDebuggerUrl === "string" &&
+        typeof entry.url === "string" && entry.url.startsWith(baseURL)
+    ) || null;
+  }, 30000, "installed WebView page target");
+  const wsUrl = new URL(target.webSocketDebuggerUrl);
+  if (!["127.0.0.1", "localhost", "[::1]"].includes(wsUrl.hostname)) {
+    throw new Error("WebView debugging socket must stay on loopback");
+  }
+
+  const ws = new WebSocket(target.webSocketDebuggerUrl);
+  await new Promise((resolve, reject) => {
+    const timer = setTimeout(() => reject(new Error("WebView CDP open timed out")), 15000);
+    ws.addEventListener("open", () => { clearTimeout(timer); resolve(); }, { once: true });
+    ws.addEventListener("error", () => { clearTimeout(timer); reject(new Error("WebView CDP open failed")); }, { once: true });
   });
+
+  let nextId = 0;
+  let trackFailures = false;
+  const pending = new Map();
+  const waiters = new Map();
+  const requestUrls = new Map();
   const failures = [];
-  page.on("response", (response) => {
-    if (response.url().includes("/_app/") && response.status() >= 400) {
-      failures.push(`${response.status()} ${response.url()}`);
-    }
-  });
-  page.on("requestfailed", (request) => {
-    // net::ERR_ABORTED is a browser-side cancellation (a navigation replacing
-    // the document, or SvelteKit dropping a superseded preload), not a missing
-    // or unreachable asset. Missing assets surface as HTTP >= 400 above,
-    // unreachable ones as connection or offline errors here, and broken pages
-    // as pageerror or a missing landmark below.
-    if (request.url().includes("/_app/") && request.failure()?.errorText !== "net::ERR_ABORTED") {
-      failures.push(`${request.url()} ${JSON.stringify(request.failure())}`);
-    }
-  });
-  page.on("pageerror", (error) => {
-    failures.push(`pageerror ${error.message}`);
-  });
 
-  await page.reload({ waitUntil: "load" });
-  await expect(page.getByTestId("stacks-dashboard")).toBeVisible({ timeout: 30000 });
-  await page.goto(`${baseURL}/wallet`, { waitUntil: "load" });
-  await expect(page.locator("[data-wallet-tab-nav]")).toBeVisible({ timeout: 30000 });
-  await page.goto(`${baseURL}/stacks/new?target=new`, { waitUntil: "load" });
-  await expect(page.locator('[data-testid="easy-wizard"]')).toBeVisible({ timeout: 30000 });
-  await browser.close();
-
-  if (failures.length > 0) {
-    throw new Error(`frontend asset/page failures:\n${failures.join("\n")}`);
+  function send(method, params = {}) {
+    return new Promise((resolve, reject) => {
+      if (ws.readyState !== WebSocket.OPEN) return reject(new Error(`CDP socket closed before ${method}`));
+      const id = ++nextId;
+      const timer = setTimeout(() => {
+        pending.delete(id);
+        reject(new Error(`CDP ${method} timed out`));
+      }, 30000);
+      pending.set(id, { resolve, reject, timer });
+      ws.send(JSON.stringify({ id, method, params }));
+    });
   }
-  console.log(JSON.stringify({ ...identity, markerId }));
+
+  function waitEvent(method, timeoutMs = 30000) {
+    return new Promise((resolve, reject) => {
+      const set = waiters.get(method) || new Set();
+      waiters.set(method, set);
+      const timer = setTimeout(() => {
+        set.delete(entry);
+        reject(new Error(`Timed out waiting for ${method}`));
+      }, timeoutMs);
+      const entry = { resolve: (params) => { clearTimeout(timer); set.delete(entry); resolve(params); },
+        reject: (err) => { clearTimeout(timer); set.delete(entry); reject(err); } };
+      set.add(entry);
+    });
+  }
+
+  ws.addEventListener("message", (event) => {
+    const msg = JSON.parse(String(event.data));
+    if (msg.id != null) {
+      const entry = pending.get(msg.id);
+      if (!entry) return;
+      pending.delete(msg.id);
+      clearTimeout(entry.timer);
+      if (msg.error) entry.reject(new Error(msg.error.message || `CDP error ${msg.error.code}`));
+      else entry.resolve(msg.result || {});
+      return;
+    }
+    if (msg.method === "Fetch.requestPaused") {
+      const { requestId, request } = msg.params;
+      let sameOrigin = false;
+      try { sameOrigin = new URL(request.url).origin === baseURL; } catch {}
+      (sameOrigin
+        ? send("Fetch.continueRequest", { requestId })
+        : send("Fetch.failRequest", { requestId, errorReason: "InternetDisconnected" })
+      ).catch(() => {});
+    } else if (msg.method === "Network.requestWillBeSent") {
+      requestUrls.set(msg.params.requestId, msg.params.request?.url || "");
+    } else if (trackFailures && msg.method === "Network.responseReceived") {
+      const { url, status } = msg.params.response || {};
+      if (url && url.includes("/_app/") && status >= 400) failures.push(`${status} ${url}`);
+    } else if (trackFailures && msg.method === "Network.loadingFailed") {
+      const url = requestUrls.get(msg.params.requestId) || "";
+      if (url.includes("/_app/") && msg.params.errorText !== "net::ERR_ABORTED") {
+        failures.push(`${url} ${msg.params.errorText}`);
+      }
+    } else if (trackFailures && msg.method === "Runtime.exceptionThrown") {
+      const d = msg.params.exceptionDetails || {};
+      failures.push(`pageerror ${d.exception?.description || d.text || "unknown"}`);
+    }
+    const set = waiters.get(msg.method);
+    if (set) for (const entry of [...set]) entry.resolve(msg.params);
+  });
+  ws.addEventListener("close", () => {
+    const err = new Error("WebView CDP socket closed");
+    for (const entry of pending.values()) { clearTimeout(entry.timer); entry.reject(err); }
+    pending.clear();
+    for (const set of waiters.values()) for (const entry of [...set]) entry.reject(err);
+    waiters.clear();
+  });
+
+  async function evalValue(expression) {
+    const result = await send("Runtime.evaluate", { expression, returnByValue: true, awaitPromise: true });
+    if (result.exceptionDetails) {
+      throw new Error(result.exceptionDetails.exception?.description || result.exceptionDetails.text || "WebView evaluation failed");
+    }
+    return result.result?.value;
+  }
+
+  async function waitVisible(selector, expectedPath, timeoutMs = 30000) {
+    const sel = JSON.stringify(selector);
+    const pathCheck = expectedPath ? `location.pathname === ${JSON.stringify(expectedPath)} && ` : "";
+    await waitUntil(() => evalValue(`(() => {
+      if (!(${pathCheck}document.readyState === "complete")) return false;
+      const el = document.querySelector(${sel});
+      if (!el) return false;
+      const style = getComputedStyle(el);
+      const rect = el.getBoundingClientRect();
+      return style.display !== "none" && style.visibility !== "hidden" && rect.width > 0 && rect.height > 0;
+    })()`), timeoutMs, selector);
+  }
+
+  async function navigateTo(url, expectedPath, selector) {
+    const loaded = waitEvent("Page.loadEventFired", 30000);
+    loaded.catch(() => {});
+    await send("Page.navigate", { url });
+    await loaded;
+    await waitVisible(selector, expectedPath, 30000);
+  }
+
+  try {
+    await send("Runtime.enable");
+    await send("Page.enable");
+    await send("Network.enable");
+
+    const isLocalChoice = (url) => url.origin === baseURL && url.pathname === "/client/onboarding";
+    const initialHref = await waitUntil(async () => {
+      const href = await evalValue("location.href");
+      if (typeof href !== "string") return null;
+      const url = new URL(href);
+      if ((url.origin === baseURL && /^\/(?:dashboard|stacks)(?:\/|$)/.test(url.pathname)) ||
+        (create && isLocalChoice(url))) return href;
+      throw new Error(`still at ${url.pathname}`);
+    }, 30000, "initial Homelab route");
+
+    if (create && isLocalChoice(new URL(initialHref))) {
+      await waitUntil(() => evalValue(`(() => {
+        const btn = document.querySelector('[data-testid="client-first-start-local"] [data-testid="client-first-start-continue"]');
+        if (!btn || btn.disabled) return false;
+        btn.click();
+        return true;
+      })()`), 30000, "client-first-start-continue button");
+      const nextHref = await waitUntil(async () => {
+        const href = await evalValue("location.href");
+        if (typeof href !== "string") return null;
+        const url = new URL(href);
+        return url.origin === baseURL && ["/stacks/new", "/dashboard", "/stacks"].includes(url.pathname) ? href : null;
+      }, 30000, "post-onboarding route");
+      if (new URL(nextHref).pathname === "/stacks/new") {
+        await navigateTo(`${baseURL}/dashboard`, "/dashboard", '[data-testid="stacks-dashboard"]');
+      }
+    }
+    await waitUntil(() => evalValue('document.readyState === "complete"'), 30000, "document load");
+
+    const identity = await evalValue(`(async () => {
+      const response = await fetch("/api/v2/whoami", { credentials: "include" });
+      if (!response.ok) throw new Error("native session identity failed " + response.status);
+      return response.json();
+    })()`);
+    if (!identity?.subject || identity.role !== "admin") {
+      throw new Error("Native WebView has no local operator session");
+    }
+
+    const lang = await waitUntil(async () => {
+      const value = await evalValue("document.documentElement.lang || ''");
+      return typeof value === "string" && /^[a-z]{2,3}(?:-[A-Za-z0-9]{2,8})*$/.test(value) ? value : null;
+    }, 10000, "rendered document language");
+
+    // Retained state: the first start stores an encrypted Wallet secret (it
+    // needs the runtime encryption key from Credential Manager); later starts
+    // must still list it.
+    const markerId = await evalValue(`(async () => {
+      const name = ${JSON.stringify(markerName)};
+      if (${create ? "true" : "false"}) {
+        const csrf = await fetch("/api/v1/csrf", { credentials: "include" });
+        if (!csrf.ok) throw new Error("csrf token failed " + csrf.status);
+        const token = csrf.headers.get("x-csrf-token") || (await csrf.json()).token;
+        const created = await fetch("/api/v1/wallet", {
+          method: "POST",
+          credentials: "include",
+          headers: { "content-type": "application/json", "x-csrf-token": token },
+          body: JSON.stringify({ name, kind: "password", username: "retained-state", secret: crypto.randomUUID() }),
+        });
+        if (!created.ok) throw new Error("encrypted wallet write failed " + created.status);
+      }
+      const listed = await fetch("/api/v1/wallet", { credentials: "include" });
+      if (!listed.ok) throw new Error("wallet read failed " + listed.status);
+      const items = (await listed.json())?.data?.items || [];
+      const marker = items.find((item) => item.name === name && item.has_secret === true);
+      if (!marker) throw new Error("retained encrypted wallet item is missing");
+      return marker.id;
+    })()`);
+
+    await send("Fetch.enable", { patterns: [{ urlPattern: "http://*" }, { urlPattern: "https://*" }] });
+    trackFailures = true;
+
+    const reloaded = waitEvent("Page.loadEventFired", 30000);
+    reloaded.catch(() => {});
+    await send("Page.reload");
+    await reloaded;
+    await waitVisible('[data-testid="stacks-dashboard"]', null, 30000);
+    if (create) {
+      // The Wallet address leads to the local secrets in Settings.
+      await navigateTo(`${baseURL}/wallet`, "/settings", "[data-wallet-tab-nav]");
+      await navigateTo(`${baseURL}/stacks/new?target=new`, "/stacks/new", '[data-testid="easy-wizard"]');
+    }
+
+    // The WebView writes its storage to disk up to five seconds later. The hard stop before the
+    // restart would lose the answer to the first-start question.
+    if (create) await new Promise((resolve) => setTimeout(resolve, 6000));
+
+    if (failures.length > 0) {
+      throw new Error(`frontend asset/page failures:\n${failures.join("\n")}`);
+    }
+    console.log(JSON.stringify({ ...identity, markerId, lang }));
+  } finally {
+    try { ws.close(); } catch {}
+  }
 })().catch((error) => {
   console.error(error);
   process.exit(1);
 });
 '@
     $identityJson = Invoke-NodeSmoke $script
+    $parsed = $identityJson | ConvertFrom-Json
+    Write-Host "[windows-client-installed-smoke] ui locale=$($parsed.lang)"
     Write-Host "[windows-client-installed-smoke] installed WebView device UI ok; external browser requests blocked"
-    return ($identityJson | ConvertFrom-Json)
+    return $parsed
 }
 
 function Assert-InstalledRuntime {
@@ -568,17 +625,20 @@ function Assert-InstalledRuntime {
     if ($updateObservations) {
         $script:updateObservations.accountFree = @{ mode = $auth.mode; edition = $auth.edition
             deploymentMode = $auth.deployment_mode; cloudAuthUrlAbsent = !$auth.cloud_auth_url
-            portalAbsent = !$auth.portal_url; offlineFirstStart = [bool]$BlockOutbound }
+            portalAbsent = !$auth.portal_url; offlineFirstStart = [bool]$OfflineFirewallGroup }
     }
     Write-Host "[windows-client-installed-smoke] artifact version=$($info.version) revision=$($info.revision) backend=$($info.database_backend)"
 }
 
 function Invoke-ShippedSetup {
-    param([Parameter(Mandatory = $true)][string]$Action)
+    param([Parameter(Mandatory = $true)][string]$Action, [string]$BundlePath = $SetupPath)
 
     $arguments = @("/quiet", "/norestart", "/log", (Join-Path $DiagnosticsDir "setup-$Action.log"))
     if ($Action -eq "uninstall") { $arguments = @("/uninstall") + $arguments }
-    $setup = Start-Process -FilePath $SetupPath -ArgumentList $arguments -Wait -PassThru
+    if ((Get-FileHash -LiteralPath $BundlePath -Algorithm SHA256).Hash -ne $setupDigests[$BundlePath]) {
+        throw 'The verified Setup.exe changed during the installed smoke.'
+    }
+    $setup = Start-Process -FilePath $BundlePath -ArgumentList $arguments -Wait -PassThru
     if ($setup.ExitCode -notin @(0, 3010)) {
         throw "kombify-Homelab-Setup.exe $Action failed with exit code $($setup.ExitCode)."
     }
@@ -610,30 +670,15 @@ function Assert-PrivateLANEnrollmentFirewall {
     Write-Host '[windows-client-installed-smoke] installed LAN enrollment firewall is Private TCP/5264 LocalSubnet'
 }
 
-function Enable-OutboundBlock {
-    $profiles = @(Get-NetFirewallProfile)
-    $script:reenableFirewallProfiles = @($profiles | Where-Object { $_.Enabled -ne $true } | ForEach-Object { $_.Name })
-    if ($script:reenableFirewallProfiles.Count -gt 0) {
-        Set-NetFirewallProfile -Name $script:reenableFirewallProfiles -Enabled True
+function Assert-OutboundBlocked {
+    $blocked = @(Get-NetFirewallRule -Group $OfflineFirewallGroup -ErrorAction Stop |
+        Where-Object { [string]$_.Enabled -eq 'True' -and [string]$_.Direction -eq 'Outbound' -and [string]$_.Action -eq 'Block' } |
+        Get-NetFirewallApplicationFilter | ForEach-Object Program)
+    $script:blockedPrograms = $blocked
+    foreach ($program in $clientExe, $runtimeExe) {
+        if ($blocked -notcontains $program) { throw "Outbound traffic of $program is not blocked." }
     }
-    $webView = @(Get-ChildItem -Path (Join-Path ${env:ProgramFiles(x86)} "Microsoft\EdgeWebView\Application") `
-        -Filter msedgewebview2.exe -Recurse -File -ErrorAction SilentlyContinue | ForEach-Object FullName)
-    # Everything except 127.0.0.0/8 and ::1: the local UI, runtime and
-    # embedded PostgreSQL stay reachable, every other destination is refused.
-    $remote = @("0.0.0.0-126.255.255.255", "128.0.0.0-255.255.255.255", "::2-ffff:ffff:ffff:ffff:ffff:ffff:ffff:ffff")
-    foreach ($program in @($clientExe, $runtimeExe) + $webView) {
-        New-NetFirewallRule -DisplayName "kombify Homelab Runtime smoke offline $(Split-Path -Leaf $program)" `
-            -Group $firewallGroup -Direction Outbound -Action Block -Profile Any `
-            -Program $program -RemoteAddress $remote | Out-Null
-    }
-    Write-Host "[windows-client-installed-smoke] outbound network blocked for client, runtime and $($webView.Count) WebView2 executable(s)"
-}
-
-function Disable-OutboundBlock {
-    Get-NetFirewallRule -Group $firewallGroup -ErrorAction SilentlyContinue | Remove-NetFirewallRule
-    if ($script:reenableFirewallProfiles.Count -gt 0) {
-        Set-NetFirewallProfile -Name $script:reenableFirewallProfiles -Enabled False
-    }
+    Write-Host "[windows-client-installed-smoke] outbound network blocked for client, runtime and $($blocked.Count - 2) WebView2 executable(s)"
 }
 
 # Atomic changes preserve unrelated settings and prevent the install
@@ -658,6 +703,26 @@ function Assert-PublicUpdateFeed {
         $manifest.package_sha256 -ne $digest -or $manifest.package_size -ne (Get-Item -LiteralPath $UpdateSetupPath).Length) {
         throw "The public feed drifted from pinned update v$UpdateVersion; no other release is admitted."
     }
+}
+
+function Assert-InstalledLayout([string]$ExpectedShellVersion) {
+    if ($InstallDir -ne $defaultProductInstall) {
+        if ($updateRequested) { throw 'Installed updates require the registered per-user release.' }
+        Assert-PrivateLANEnrollmentFirewall -ExpectedShellVersion $ExpectedShellVersion
+        return
+    }
+    Assert-NoReparsePointInBoundary $defaultProductInstall $allowedInstallRoot
+    $registered = (Get-ItemProperty -LiteralPath $userRegistration -Name InstallFolder -ErrorAction Stop).InstallFolder
+    if ((Get-NormalizedPath $registered) -ne $defaultProductInstall -or
+        (Test-Path -LiteralPath $setupInstallDir) -or (Test-Path -LiteralPath $machineRegistration)) {
+        throw 'Expected one per-user installation at the registered Local path.'
+    }
+    if ((Get-InstalledShellVersion) -ne $ExpectedShellVersion) {
+        throw 'The installed per-user shell does not match the selected release and source.'
+    }
+    $rules = @(Get-NetFirewallRule -ErrorAction Stop | Where-Object DisplayName -In @(
+        'kombify Homelab Runtime private LAN enrollment', 'kombify Techstack private LAN enrollment'))
+    if ($rules.Count) { throw 'Unexpected machine enrollment rule for a per-user installation.' }
 }
 
 function Get-InstalledShellVersion {
@@ -727,7 +792,7 @@ function Wait-InstalledRollback {
             if ($shellVersion.Split('+')[0] -ne $UpdateVersion) {
                 throw 'The updated installed shell was not observed when it committed rollback.'
             }
-            Assert-PrivateLANEnrollmentFirewall -ExpectedShellVersion "$UpdateVersion+$UpdateRevision"
+            Assert-InstalledLayout "$UpdateVersion+$UpdateRevision"
             Assert-PublicUpdateFeed
             $rollingBack = $true
             $script:updateObservations.phases += 'rolling-back'
@@ -781,9 +846,10 @@ function Save-SmokeDiagnostics {
         }
 }
 
-if (!$PackageOnly) { Assert-AppDependencies }
-
-foreach ($requiredPort in @($LocalPort, $localGrpcPort, $webViewDebugPort)) {
+$smokePorts = @($LocalPort, $localGrpcPort, $webViewDebugPort)
+# The first-start local choice can activate the installation's LAN bridge.
+if ($Installer -eq 'setup') { $smokePorts += 5264 }
+foreach ($requiredPort in $smokePorts) {
     $occupiedLocalRuntime = Get-NetTCPConnection -LocalPort $requiredPort -State Listen -ErrorAction SilentlyContinue
     if ($occupiedLocalRuntime) {
         $owners = ($occupiedLocalRuntime | Select-Object -ExpandProperty OwningProcess -Unique) -join ","
@@ -800,27 +866,20 @@ if (!(Test-Path -LiteralPath $installerPath)) {
 }
 # Burn re-launches itself from a cache and resolves its payload from the
 # original location, so it needs an absolute path.
-if ($Installer -eq "setup") { $SetupPath = (Resolve-Path -LiteralPath $SetupPath).Path }
-
-if ($B2ContextPath -or $B2HostPath) {
-    if (!$B2ContextPath -or !$B2HostPath) { throw 'Both authenticated B2 context and actual host binding are required.' }
-    & node (Join-Path $PSScriptRoot 'test-window/windows-b2-receipt.mjs') --require-full-context $B2ContextPath
-    $b2Host = Get-Content -Raw -LiteralPath $B2HostPath | ConvertFrom-Json
-    $machine = (Get-ItemProperty -LiteralPath 'HKLM:\SOFTWARE\Microsoft\Cryptography' -Name MachineGuid).MachineGuid
-    $actualHost = [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData(
-        [Text.Encoding]::UTF8.GetBytes("$machine/$env:GITHUB_RUN_ID/$env:GITHUB_RUN_ATTEMPT"))).ToLowerInvariant()
-    $machine = $null
-    if ($b2Host.fingerprint -ne $actualHost -or $b2Host.run -ne "$env:GITHUB_RUN_ID.$env:GITHUB_RUN_ATTEMPT" -or
-        $b2Host.harness -ne $env:GITHUB_SHA) { throw 'The actual installed smoke host differs from native B2.' }
+if ($Installer -eq "setup") {
+    $SetupPath = (Resolve-Path -LiteralPath $SetupPath).Path
+    if ($RequireSigned) { Assert-AuthenticodeSigned -Path $SetupPath -Label 'kombify-Homelab-Setup.exe' }
+    $setupDigests = @{}
+    foreach ($bundle in @($SetupPath, $UpdateSetupPath)) {
+        if ($bundle) { $setupDigests[$bundle] = (Get-FileHash -Algorithm SHA256 -LiteralPath $bundle).Hash }
+    }
 }
-if (!$PackageOnly) { Initialize-SmokeCredentialReader }
-$installed = $false
+
+Initialize-SmokeCredentialReader
 $flowPassed = $false
 try {
     Stop-SmokeProcesses -InstallDir $InstallDir -StateDir $StateDir
-    if (!$PackageOnly) {
-        & $resetScript -StateDir $StateDir -InstallDir $InstallDir -IncludeClientConfig -Discard
-    }
+    & $resetScript -StateDir $StateDir -InstallDir $InstallDir -IncludeClientConfig -Discard -RequireStopped
 
     if ($Installer -eq "setup") {
         Invoke-ShippedSetup -Action install
@@ -829,15 +888,18 @@ try {
             -LocalUiUrl "$localOrigin/" `
             -LocalOnboardingUrl "$localOrigin/client/local?client=windows"
     }
-    $installed = $true
+    if ($Installer -eq 'setup' -and (Test-Path -LiteralPath $defaultProductInstall)) {
+        $InstallDir = $defaultProductInstall
+        $clientExe = Join-Path $InstallDir "kombify-homelab-client.exe"
+        $runtimeExe = Join-Path $InstallDir "homelab.exe"
+    }
+    if ($Installer -eq 'setup') { Assert-InstalledLayout "$Version+$ExpectedRevision" }
     if ($updateRequested) {
         New-Item -ItemType Directory -Force -Path $StateDir | Out-Null
         Set-SmokeClientConfig @{ mode = 'local'; updateManifestUrl = $publicUpdateFeed; updateChannel = 'stable'; autoUpdate = $false }
         $updateObservations = [ordered]@{
             schema = 'homelab.installed-update-observations/v2'
             result = 'PENDING'; mode = $UpdateProof; repository = 'kombifyio/Homelab'
-            binding = if ($B2ContextPath) { Get-Content -Raw -LiteralPath $B2ContextPath | ConvertFrom-Json -AsHashtable } else { $null }
-            host = if ($B2HostPath) { Get-Content -Raw -LiteralPath $B2HostPath | ConvertFrom-Json -AsHashtable } else { $null }
             statePath = $StateDir; smokeId = $smokeId; initialStateAbsent = $stateInitiallyAbsent
             workflowRun = $env:GITHUB_RUN_ID; workflowAttempt = $env:GITHUB_RUN_ATTEMPT; harnessRevision = $env:GITHUB_SHA
             from = @{ tag = "v$Version"; version = $Version; publicSource = $ExpectedRevision
@@ -852,32 +914,29 @@ try {
     if (!(Test-Path -LiteralPath $clientExe) -or !(Test-Path -LiteralPath $runtimeExe)) {
         throw "The $Installer installer did not install the client and runtime into $InstallDir"
     }
+    if ($RequireSigned) {
+        Assert-AuthenticodeSigned -Path $clientExe -Label 'kombify-homelab-client.exe'
+        Assert-AuthenticodeSigned -Path $runtimeExe -Label 'homelab.exe'
+        Write-Host '[windows-client-installed-smoke] authenticode signature valid for setup, client and runtime'
+    }
     Write-Host "[windows-client-installed-smoke] installed through the $Installer installer at $InstallDir"
-    # Update proofs start from an authenticated historical package. Check the
-    # actual candidate after its installation, not the intentionally old baseline.
-    if ($Installer -eq 'setup' -and !$updateRequested) { Assert-PrivateLANEnrollmentFirewall }
-    if ($PackageOnly) {
-        if (@(Get-SmokeProcesses -InstallDir $InstallDir -StateDir $StateDir).Count -or
-            (Test-Path -LiteralPath (Join-Path $StateDir 'runtime'))) {
-            throw 'Package-only installation unexpectedly started the product or created runtime state.'
-        }
-        Write-Host '[windows-client-installed-smoke] package-only checks passed; runtime and B2 not run'
-        $flowPassed = $true
-        return
-    }
-    if ($BlockOutbound) {
-        Enable-OutboundBlock
-    }
+    if ($OfflineFirewallGroup) { Assert-OutboundBlocked }
 
     $env:HOMELAB_CLIENT_STATE_DIR = $StateDir
     $env:HOMELAB_SMOKE_BASE_URL = $localOrigin
     $env:HOMELAB_SMOKE_CDP_URL = "http://127.0.0.1:$webViewDebugPort"
     $env:HOMELAB_SMOKE_MARKER_NAME = "installed-smoke-$smokeId"
-    $env:WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS = "--remote-debugging-address=127.0.0.1 --remote-debugging-port=$webViewDebugPort"
+    $env:WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS = "--remote-debugging-address=127.0.0.1 --remote-debugging-port=$webViewDebugPort --lang=en-US"
     $process = Start-Process -FilePath $clientExe -WindowStyle Hidden -PassThru
     Write-Host "[windows-client-installed-smoke] started client pid=$($process.Id)"
-    Wait-Endpoint "$localOrigin/api/v1/auth/mode" -TimeoutSeconds 240 | Out-Null
+    Wait-Endpoint "$localOrigin/api/v1/auth/mode" -TimeoutSeconds 180 -FirstStartClient $process | Out-Null
     Assert-InstalledRuntime
+    if (!$updateRequested) {
+        $workerTarget = Get-StateScopedCredentialTarget -BaseTarget 'kombify/techstack/local/worker-signing' -StateDir $StateDir
+        if (![KombifyCredentialReader]::Exists($workerTarget)) {
+            throw 'The offline first start did not establish its own local worker signing configuration.'
+        }
+    }
     $runtimeLog = Join-Path $StateDir "runtime\homelab-runtime.log"
     Wait-LogLine -Path $runtimeLog -Pattern "local device session restored"
 
@@ -905,15 +964,12 @@ try {
     }
     if ($updateRequested) {
         $updateObservations.originalShellProductVersion = Get-InstalledShellVersion
-        if ($updateObservations.originalShellProductVersion.Split('+')[0] -ne $Version) {
+        if ($updateObservations.originalShellProductVersion -ne "$Version+$ExpectedRevision") {
             throw 'The original installed shell does not match the pinned public release.'
         }
         Assert-PublicUpdateFeed
         Stop-SmokeProcesses -InstallDir $InstallDir -StateDir $StateDir
         Wait-SmokeRuntimeStopped
-        # Offline first start has passed. Only this run's outbound rules are
-        # removed; the real public feed and signed recovery packages stay reachable.
-        if ($BlockOutbound) { Get-NetFirewallRule -Group $firewallGroup -ErrorAction SilentlyContinue | Remove-NetFirewallRule }
         Set-SmokeClientConfig @{ autoUpdate = $true }
         $process = Start-Process -FilePath $clientExe -WindowStyle Hidden -PassThru
         Wait-Endpoint "$localOrigin/api/v1/auth/mode" | Out-Null
@@ -986,11 +1042,10 @@ try {
         if (!$process) { throw "The updated client is not running from $InstallDir." }
         $process = Get-Process -Id $process.ProcessId
     }
-    Wait-Endpoint "$localOrigin/api/v1/auth/mode" | Out-Null
+    $restartClient = if (!$updateRequested) { $process }
+    Wait-Endpoint "$localOrigin/api/v1/auth/mode" -FirstStartClient $restartClient | Out-Null
     Assert-InstalledRuntime -ExpectVersion $restartVersion -ExpectRevision $restartRevision
-    if ($UpdateProof -eq 'public-feed') {
-        Assert-PrivateLANEnrollmentFirewall -ExpectedShellVersion "$UpdateVersion+$UpdateRevision"
-    }
+    if ($updateRequested) { Assert-InstalledLayout "$restartVersion+$restartRevision" }
     Wait-LogLine -Path $runtimeLog -Pattern "local device session restored"
     if ($UpdateProof -eq 'public-feed') {
         Wait-LogLine -Path $runtimeLog -Pattern "client update applied: $Version -> $UpdateVersion"
@@ -1018,7 +1073,7 @@ try {
             throw 'The recovered installation did not retain its failed-update marker.'
         }
         $updateObservations.finalShellProductVersion = Get-InstalledShellVersion
-        if ($updateObservations.finalShellProductVersion.Split('+')[0] -ne $restartVersion) {
+        if ($updateObservations.finalShellProductVersion -ne "$restartVersion+$restartRevision") {
             throw 'The final installed shell and runtime versions differ.'
         }
         $updateObservations.finalRuntime = @{ version = $restartVersion; publicSource = $restartRevision }
@@ -1030,12 +1085,11 @@ try {
         $updateObservations.pendingConsumed = $true
         $updateObservations.result = 'PENDING_CLEANUP'
         $updateObservations.finishedAt = (Get-Date).ToUniversalTime().ToString('o')
-        if ($UpdateProof -eq 'public-feed') { $SetupPath = $UpdateSetupPath }
     }
     if ($Installer -eq "setup" -and !$KeepInstall) {
         Stop-SmokeProcesses -InstallDir $InstallDir -StateDir $StateDir
-        Invoke-ShippedSetup -Action uninstall
-        $installed = $false
+        $activeBundle = if ($UpdateProof -eq 'public-feed') { $UpdateSetupPath } else { $SetupPath }
+        Invoke-ShippedSetup -Action uninstall -BundlePath $activeBundle
         if ((Test-Path -LiteralPath $clientExe) -or (Test-Path -LiteralPath $runtimeExe)) {
             throw "The shipped uninstaller left Homelab Runtime binaries in $InstallDir"
         }
@@ -1050,10 +1104,6 @@ try {
     $flowPassed = $true
     Write-Host "[windows-client-installed-smoke] flow complete; reconciling cleanup"
 } catch {
-    if ($PackageOnly) {
-        [ordered]@{ message = $_.Exception.Message; category = [string]$_.CategoryInfo.Category } |
-            ConvertTo-Json | Set-Content -LiteralPath (Join-Path $DiagnosticsDir 'package-failure.json') -Encoding utf8
-    }
     if ($updateObservations) {
         $updateObservations.result = 'FAIL'
         $updateObservations.failure = ($_.Exception.Message -split "`r?`n")[0]
@@ -1076,40 +1126,32 @@ try {
                 win32 = if ($cause -is [ComponentModel.Win32Exception]) { $cause.NativeErrorCode } else { $null } }
         }
     }
-    Invoke-SmokeCleanup 'stop-processes' { Stop-SmokeProcesses -InstallDir $InstallDir -StateDir $StateDir }
-    Invoke-SmokeCleanup 'diagnostics' { Save-SmokeDiagnostics }
-    if ($BlockOutbound) {
-        Invoke-SmokeCleanup 'firewall-rules' {
-            Get-NetFirewallRule -Group $firewallGroup -ErrorAction SilentlyContinue | Remove-NetFirewallRule
-        }
-        Invoke-SmokeCleanup 'firewall-profiles' {
-            if ($script:reenableFirewallProfiles.Count -gt 0) {
-                Set-NetFirewallProfile -Name $script:reenableFirewallProfiles -Enabled False
-            }
-        }
+    # Setup can abort after launching per-user binaries but before reporting
+    # their location. Both setup roots were checked to be empty on admission.
+    $cleanupRoots = if ($Installer -eq 'setup') { @($defaultProductInstall, $setupInstallDir) } else { @($InstallDir) }
+    foreach ($cleanupRoot in $cleanupRoots) {
+        Invoke-SmokeCleanup 'stop-processes' { Stop-SmokeProcesses -InstallDir $cleanupRoot -StateDir $StateDir }
     }
-    # PackageOnly returns before changing any product environment variable.
-    if (!$PackageOnly) {
-        foreach ($entry in $previousEnvironment.GetEnumerator()) {
-            Invoke-SmokeCleanup ('environment-' + $entry.Key) {
-                # PowerShell binds $null to an empty string; NullString restores absence.
-                if ($null -eq $entry.Value) {
-                    [Environment]::SetEnvironmentVariable($entry.Key, [NullString]::Value)
-                } else {
-                    [Environment]::SetEnvironmentVariable($entry.Key, $entry.Value)
-                }
+    Invoke-SmokeCleanup 'diagnostics' { Save-SmokeDiagnostics }
+    foreach ($entry in $previousEnvironment.GetEnumerator()) {
+        Invoke-SmokeCleanup ('environment-' + $entry.Key) {
+            # PowerShell binds $null to an empty string; NullString restores absence.
+            if ($null -eq $entry.Value) {
+                [Environment]::SetEnvironmentVariable($entry.Key, [NullString]::Value)
+            } else {
+                [Environment]::SetEnvironmentVariable($entry.Key, $entry.Value)
             }
         }
     }
     if (!$KeepInstall) {
         Invoke-SmokeCleanup 'uninstall' {
             if ($Installer -eq 'setup') {
-                # An installer may fail after laying down files, before $installed
-                # was set. The initial setup location was required to be absent.
-                if ($installed -or (Test-Path -LiteralPath $InstallDir)) {
-                    if ($updateRequested -and (Test-Path -LiteralPath $clientExe) -and
-                        (Get-InstalledShellVersion).Split('+')[0] -eq $UpdateVersion) { $script:SetupPath = $UpdateSetupPath }
-                    Invoke-ShippedSetup -Action uninstall
+                # Either Burn registration can survive an interrupted handoff,
+                # even if the client binary was already moved or deleted.
+                $bundles = if ($updateRequested) { @($UpdateSetupPath, $SetupPath) } else { @($SetupPath) }
+                foreach ($bundle in $bundles) {
+                    if (!(Test-SmokeSetupPresent $defaultProductInstall $setupInstallDir)) { break }
+                    Invoke-SmokeCleanup 'uninstall-bundle' { Invoke-ShippedSetup -Action uninstall -BundlePath $bundle }
                 }
             } elseif (Test-Path -LiteralPath $InstallDir) {
                 $resolvedInstallDir = Get-NormalizedPath ((Resolve-Path -LiteralPath $InstallDir).Path)
@@ -1123,12 +1165,12 @@ try {
         }
     }
     # Stop again if an installer coordinator restarted the shell during uninstall.
-    Invoke-SmokeCleanup 'stop-after-uninstall' { Stop-SmokeProcesses -InstallDir $InstallDir -StateDir $StateDir }
+    foreach ($cleanupRoot in $cleanupRoots) {
+        Invoke-SmokeCleanup 'stop-after-uninstall' { Stop-SmokeProcesses -InstallDir $cleanupRoot -StateDir $StateDir }
+    }
     if (!$KeepState) {
-        if (!$PackageOnly) {
-            Invoke-SmokeCleanup 'reset-state-and-credentials' {
-                & $resetScript -StateDir $StateDir -InstallDir $InstallDir -IncludeClientConfig -Discard
-            }
+        Invoke-SmokeCleanup 'reset-state-and-credentials' {
+            & $resetScript -StateDir $StateDir -InstallDir $InstallDir -IncludeClientConfig -Discard -RequireStopped
         }
         Invoke-SmokeCleanup 'remove-fresh-state' {
             if ($stateInitiallyAbsent -and (Test-Path -LiteralPath $StateDir)) {
@@ -1141,38 +1183,33 @@ try {
         }
     }
     Invoke-SmokeCleanup 'readback' {
-        $cleanup.processesAbsent = @(Get-SmokeProcesses -InstallDir $InstallDir -StateDir $StateDir).Count -eq 0
-        $cleanup.portsFree = @(Get-NetTCPConnection -State Listen -ErrorAction Stop | Where-Object LocalPort -In @($LocalPort, $localGrpcPort, $webViewDebugPort)).Count -eq 0
-        $cleanup.binariesAbsent = !(Test-Path -LiteralPath $clientExe) -and !(Test-Path -LiteralPath $runtimeExe)
-        $cleanup.enrollmentFirewallAbsent = $Installer -ne 'setup' -or $KeepInstall -or
-            @(Get-NetFirewallRule -DisplayName 'kombify Homelab Runtime private LAN enrollment', 'kombify Techstack private LAN enrollment' -ErrorAction SilentlyContinue).Count -eq 0
-        $cleanup.firewallRulesAbsent = @(Get-NetFirewallRule -ErrorAction Stop | Where-Object Group -EQ $firewallGroup).Count -eq 0
-        $cleanup.firewallProfilesRestored = @($script:reenableFirewallProfiles | ForEach-Object {
-            Get-NetFirewallProfile -Name $_ | Where-Object Enabled
+        $cleanup.processesAbsent = @(foreach ($cleanupRoot in $cleanupRoots) {
+            Get-SmokeProcesses -InstallDir $cleanupRoot -StateDir $StateDir
         }).Count -eq 0
+        $cleanup.portsFree = @(Get-NetTCPConnection -State Listen -ErrorAction Stop | Where-Object LocalPort -In $smokePorts).Count -eq 0
+        $cleanup.binariesAbsent = !(Test-Path -LiteralPath $clientExe) -and !(Test-Path -LiteralPath $runtimeExe)
+        if ($Installer -eq 'setup') {
+            $cleanup.userInstallAbsent = !(Test-Path -LiteralPath $defaultProductInstall) -and !(Test-Path -LiteralPath $userRegistration)
+            $cleanup.machineInstallAbsent = !(Test-Path -LiteralPath $setupInstallDir) -and !(Test-Path -LiteralPath $machineRegistration)
+            $cleanup.uninstallEntriesAbsent = @(Get-SmokeUninstallEntries).Count -eq 0
+            $cleanup.binariesAbsent = $cleanup.binariesAbsent -and $cleanup.userInstallAbsent -and
+                $cleanup.machineInstallAbsent -and $cleanup.uninstallEntriesAbsent
+        }
+        $cleanup.enrollmentFirewallAbsent = $Installer -ne 'setup' -or $KeepInstall -or
+            @(Get-NetFirewallRule -ErrorAction Stop | Where-Object DisplayName -In @(
+                'kombify Homelab Runtime private LAN enrollment', 'kombify Techstack private LAN enrollment')).Count -eq 0
         $cleanup.stateAbsent = !(Test-Path -LiteralPath $StateDir)
         $cleanup.credentialsAbsent = $false
-        if ($PackageOnly) {
-            # A package install never opens user custody. SSH logon sessions may
-            # have no Credential Manager; do not claim an absence readback there.
-            $cleanup.credentialsAbsent = $null
-            $cleanup.credentialsNotUsed = $true
-        } elseif ('KombifyCredentialReader' -as [type]) {
-            $remaining = @(@('cloud/stack/access-token', 'cloud/stack/refresh-token', 'local/runtime-session-secret',
-                'local/device-session-token', 'local/runtime-encryption-key') | ForEach-Object {
-                $target = Get-StateScopedCredentialTarget -BaseTarget "kombify/techstack/$_" -StateDir $StateDir
-                if ([KombifyCredentialReader]::Exists($target)) { $target }
-            })
-            $cleanup.credentialsAbsent = $remaining.Count -eq 0
+        if ('KombifyCredentialReader' -as [type]) {
+            $cleanup.credentialsAbsent = Test-SmokeCredentialsAbsent $StateDir
         } else { throw 'Credential readback is unavailable.' }
         $cleanup.environmentMismatchNames = @($previousEnvironment.GetEnumerator() | Where-Object {
             ![object]::Equals([Environment]::GetEnvironmentVariable($_.Key), $_.Value)
         } | ForEach-Object { $_.Key })
         $cleanup.environmentRestored = $cleanup.environmentMismatchNames.Count -eq 0
-        if (!$cleanup.processesAbsent -or !$cleanup.portsFree -or !$cleanup.firewallRulesAbsent -or !$cleanup.enrollmentFirewallAbsent -or
-            !$cleanup.firewallProfilesRestored -or !$cleanup.environmentRestored -or
+        if (!$cleanup.processesAbsent -or !$cleanup.portsFree -or !$cleanup.enrollmentFirewallAbsent -or !$cleanup.environmentRestored -or
             (!$KeepInstall -and !$cleanup.binariesAbsent) -or (!$KeepState -and
-            ((!$PackageOnly -and !$cleanup.credentialsAbsent) -or ($stateInitiallyAbsent -and !$cleanup.stateAbsent)))) {
+            (!$cleanup.credentialsAbsent -or ($stateInitiallyAbsent -and !$cleanup.stateAbsent)))) {
             throw 'Smoke cleanup readback found residue.'
         }
     }
@@ -1184,10 +1221,6 @@ try {
     }
     $cleanup.errors = $cleanupErrors.ToArray()
     $cleanup.result = if ($cleanupErrors.Count -eq 0) { 'PASS' } else { 'FAIL' }
-    if ($PackageOnly) {
-        $cleanup | ConvertTo-Json -Depth 8 |
-            Set-Content -LiteralPath (Join-Path $DiagnosticsDir 'package-cleanup.json') -Encoding utf8
-    }
     if ($updateObservations) {
         $updateObservations.cleanup = $cleanup
         $updateObservations.result = if ($flowPassed -and $cleanup.result -eq 'PASS') { 'PASS' } else { 'FAIL' }
@@ -1199,6 +1232,6 @@ try {
 }
 
 # The native device lane admits success only after the full flow and cleanup.
-if ($flowPassed -and !$PackageOnly) {
+if ($flowPassed) {
     Write-Host '[windows-client-installed-smoke] ok'
 }

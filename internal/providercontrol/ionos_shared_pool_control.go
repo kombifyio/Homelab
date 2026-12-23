@@ -60,13 +60,19 @@ func NewIONOSSharedPoolControl(database *sql.DB, node IONOSSharedPoolNode, runti
 }
 
 func (c *IONOSSharedPoolControl) Execute(ctx context.Context, identity IONOSPoolIdentity, request IONOSPoolRequest) (IONOSSharedPoolObservation, error) {
+	return c.execute(ctx, identity, request, c.admit)
+}
+
+func (c *IONOSSharedPoolControl) execute(ctx context.Context, identity IONOSPoolIdentity, request IONOSPoolRequest, admit IONOSPoolAdmission) (IONOSSharedPoolObservation, error) {
 	ctx, cancel := context.WithTimeout(ctx, IONOSPoolSynchronousBudget)
 	defer cancel()
 	if identity.TenantID == "" || identity.SubjectID == "" || !ionosPoolIdentifier.MatchString(request.CommandID) || !ionosPoolIdentifier.MatchString(request.GenerationID) {
 		return IONOSSharedPoolObservation{}, ionosPoolRefuse("identity_refused", "use an authenticated identity, command, generation and allocated slot")
 	}
+	// A removal works from the persisted generation: an app that left the catalog
+	// must stay removable.
 	app, ok := c.apps[request.AppID]
-	if !ok {
+	if !ok && request.Action != IONOSPoolDecommission {
 		return IONOSSharedPoolObservation{}, ionosPoolRefuse("catalog_refused", "select a curated lightweight application")
 	}
 	switch request.Action {
@@ -78,12 +84,15 @@ func (c *IONOSSharedPoolControl) Execute(ctx context.Context, identity IONOSPool
 		return IONOSSharedPoolObservation{}, ionosPoolRefuse("backup_refused", "attach a manifest only for restore")
 	}
 	workload := IONOSSharedPoolWorkload{TenantID: identity.TenantID, Handle: request.GenerationID, Location: IONOSSharedPoolLocation, Image: app.Image, MemoryMB: app.MemoryMB, Runtime: "gvisor"}
-	spec, err := ionosPoolSpec(c.node, workload)
-	if err != nil {
-		return IONOSSharedPoolObservation{}, err
+	var spec IONOSSharedPoolSpec
+	if ok {
+		var err error
+		if spec, err = ionosPoolSpec(c.node, workload); err != nil {
+			return IONOSSharedPoolObservation{}, err
+		}
 	}
 	// Authorize before acquiring a dedicated worker connection.
-	budget, err := c.admit(ctx, identity, request)
+	budget, err := admit(ctx, identity, request)
 	if err != nil {
 		return IONOSSharedPoolObservation{}, err
 	}
@@ -99,6 +108,9 @@ func (c *IONOSSharedPoolControl) Execute(ctx context.Context, identity IONOSPool
 				workload = spec.Workload
 				break
 			}
+		}
+		if spec == (IONOSSharedPoolSpec{}) {
+			return ionosPoolRefuse("catalog_refused", "select a curated lightweight application")
 		}
 		encoded, err := json.Marshal(struct {
 			Identity IONOSPoolIdentity

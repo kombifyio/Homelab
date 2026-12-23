@@ -35,16 +35,108 @@ func TestVerifyCapabilityBoundToBinaryDigest(t *testing.T) {
 	if err := os.WriteFile(path, []byte(binary), 0600); err != nil {
 		t.Fatal(err)
 	}
-	admitted, err := verifyCapabilityBinary(path, actual.sha256)
-	if err != nil || !admitted {
+	admitted, err := verifyCapabilitiesBinary(path, actual.sha256)
+	if err != nil || !admitted.verifyExpectedPlan {
 		t.Fatalf("matching binary refused: %v", err)
 	}
-	if _, err := verifyCapabilityBinary(path, before.sha256); err == nil {
+	if _, err := verifyCapabilitiesBinary(path, before.sha256); err == nil {
 		t.Fatal("binary admitted against a different signed digest")
 	}
-	missing, err := verifyCapabilityBinary(path+"-missing", actual.sha256)
-	if err != nil || missing {
+	missing, err := verifyCapabilitiesBinary(path+"-missing", actual.sha256)
+	if err != nil || missing.verifyExpectedPlan || missing.restartOwnerStop || len(missing.rilPrimitiveHashes) != 0 {
 		t.Fatal("missing legacy binary granted capability")
+	}
+}
+
+func TestManagedRestartRequiresBothOwnerStopMarkersAndPinnedPrimitive(t *testing.T) {
+	const restartHash = "sha256:2867f83c897822c1eacb127cfe850ab5f8d610bf38078aa0dab2ad4105634693"
+	const restartMarker = "stackkit.ril-primitive-contract/v2:restart-service:" + restartHash + ":end-stackkit.ril-primitive-contract"
+	parts := []string{verifyPlanManifest, rilPrimitiveManifest, restartMarker, serviceOwnerStopManifest, adoptedOwnerStopManifest}
+	build := func(omit, duplicate int) string {
+		var out strings.Builder
+		for i, marker := range parts {
+			if i != omit {
+				out.WriteString(marker)
+				if i == duplicate {
+					out.WriteString(marker)
+				}
+			}
+		}
+		return out.String()
+	}
+	cases := []struct {
+		name                       string
+		omit, duplicate            int
+		wantPlan, wantRIL          bool
+		wantOwnerStop, wantManaged bool
+	}{
+		{"all declarations", -1, -1, true, true, true, true},
+		{"missing plan", 0, -1, false, true, true, false},
+		{"duplicate plan", -1, 0, false, true, true, false},
+		{"missing primitive capability", 1, -1, true, false, true, false},
+		{"duplicate primitive capability", -1, 1, true, false, true, false},
+		{"missing restart primitive", 2, -1, true, false, true, false},
+		{"duplicate restart primitive", -1, 2, true, false, true, false},
+		{"missing managed owner stop", 3, -1, true, true, false, false},
+		{"duplicate managed owner stop", -1, 3, true, true, false, false},
+		{"missing adopted owner stop", 4, -1, true, true, false, false},
+		{"duplicate adopted owner stop", -1, 4, true, true, false, false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			raw := build(tc.omit, tc.duplicate)
+			input := strings.NewReader(raw)
+			digest, err := digestArchiveReader(input, int64(input.Len()))
+			if err != nil {
+				t.Fatal(err)
+			}
+			release := Release{verifyExpectedPlan: digest.verifyExpectedPlan, restartOwnerStop: digest.restartOwnerStop, rilPrimitiveHashes: digest.rilPrimitiveHashes}
+			if digest.verifyExpectedPlan != tc.wantPlan || digest.restartOwnerStop != tc.wantOwnerStop ||
+				release.RILPrimitiveSupported("restart-service") != tc.wantRIL || release.ManagedRestartSupported() != tc.wantManaged {
+				t.Fatalf("plan=%t owner-stop=%t primitive=%t managed=%t", digest.verifyExpectedPlan, digest.restartOwnerStop,
+					release.RILPrimitiveSupported("restart-service"), release.ManagedRestartSupported())
+			}
+			if tc.wantRIL && release.RILPrimitiveHash("restart-service") != restartHash {
+				t.Fatal("owner-stop qualification changed the ordinary restart capability")
+			}
+		})
+	}
+	raw := build(-1, -1)
+	scanner := &capabilityScanner{}
+	for _, b := range []byte(raw) {
+		if _, err := scanner.Write([]byte{b}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	chunked := scanner.fileDigest(make([]byte, 32), int64(len(raw)))
+	if !chunked.verifyExpectedPlan || !chunked.restartOwnerStop || chunked.rilPrimitiveHashes["restart-service"] != restartHash {
+		t.Fatal("split declarations did not retain all capabilities")
+	}
+	full := strings.NewReader(raw)
+	digest, err := digestArchiveReader(full, int64(full.Len()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(t.TempDir(), "binary")
+	if err := os.WriteFile(path, []byte(raw), 0600); err != nil {
+		t.Fatal(err)
+	}
+	pinned, err := verifyCapabilitiesBinary(path, digest.sha256)
+	if err != nil || !pinned.restartOwnerStop || !pinned.verifyExpectedPlan || pinned.rilPrimitiveHashes["restart-service"] != restartHash {
+		t.Fatalf("matching signed binary lost capability: %v", err)
+	}
+	if _, err := verifyCapabilitiesBinary(path, strings.Repeat("0", 64)); err == nil {
+		t.Fatal("mismatched signed binary granted owner-stop capability")
+	}
+	if missing, err := verifyCapabilitiesBinary(path+"-missing", digest.sha256); err != nil ||
+		missing.restartOwnerStop || missing.verifyExpectedPlan || len(missing.rilPrimitiveHashes) != 0 {
+		t.Fatal("missing binary granted capability")
+	}
+	for _, hash := range []string{"", "not-a-digest", "sha256:" + strings.Repeat("A", 64)} {
+		release := Release{verifyExpectedPlan: true, restartOwnerStop: true, rilPrimitiveHashes: map[string]string{"restart-service": hash}}
+		if release.ManagedRestartSupported() {
+			t.Fatalf("invalid restart hash %q granted automatic recovery", hash)
+		}
 	}
 }
 

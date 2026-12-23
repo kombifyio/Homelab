@@ -152,6 +152,13 @@ func managedCredentialHandle(
 	}, nil
 }
 
+// IssuedConnection reports whether a command's connection reference was issued
+// under this authority. An issued reference extends authority.ConnectionRef by
+// the subject and the custody version, so it never equals it.
+func (authority ManagedCredentialAuthority) IssuedConnection(connectionRef string) bool {
+	return strings.HasPrefix(connectionRef, strings.TrimSuffix(strings.TrimSpace(authority.ConnectionRef), "/")+"/")
+}
+
 func (authority ManagedCredentialAuthority) String() string {
 	return fmt.Sprintf("providercontrol.ManagedCredentialAuthority{provider=%q, version=%q}", authority.ProviderID, authority.Version)
 }

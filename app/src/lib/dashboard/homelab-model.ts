@@ -272,7 +272,10 @@ export function serviceState(service: CanonicalService): {
     .map((value) => (value || "").trim().toLowerCase())
     .find((value) => !NO_EVIDENCE_STATES.has(value));
   const state = reported ?? "";
-  if (["healthy", "running", "reachable"].includes(state)) {
+  if (state === "healthy") {
+    return { label: stateLabel("healthy"), tone: "ok" };
+  }
+  if (["running", "reachable"].includes(state)) {
     return { label: stateLabel("running"), tone: "ok" };
   }
   if (["error", "failed", "unhealthy", "degraded"].includes(state)) {
@@ -289,16 +292,25 @@ export function serviceState(service: CanonicalService): {
 
 /**
  * The tile status of an application: a failing component speaks for the
- * whole application, otherwise its representative does.
+ * whole application, then a starting one, then a proven healthy one,
+ * otherwise its representative does.
  */
 export function applicationState(
   lead: CanonicalService,
   members: readonly CanonicalService[] = [lead],
 ): { label: string; tone: ServiceTone } {
+  let starting: { label: string; tone: ServiceTone } | undefined;
+  let healthy = false;
   for (const member of members) {
     const state = serviceState(member);
     if (state.tone === "error") return state;
+    if (state.tone === "warn" && !starting) starting = state;
+    if ((member.health?.state || "").trim().toLowerCase() === "healthy") {
+      healthy = true;
+    }
   }
+  if (starting) return starting;
+  if (healthy) return { label: stateLabel("healthy"), tone: "ok" };
   return serviceState(lead);
 }
 

@@ -5,10 +5,10 @@
   blocked servers with their reasons.
 -->
 <script lang="ts">
-  import { AlertTriangle, Ban, ChevronDown, Info, Loader2 } from "@lucide/svelte";
+  import { AlertTriangle, Ban, ChevronDown, Info, Layers, Loader2 } from "@lucide/svelte";
   import Modal from "#lib/components/Modal.svelte";
   import ErrorCallout from "#lib/components/ui/ErrorCallout.svelte";
-  import { tr } from "#lib/i18n.svelte.js";
+  import { tr, type MessageKey } from "#lib/i18n.svelte.js";
   import { moveIneligibleLabel, moveWarningLabel } from "#lib/services/move-copy.js";
   import { placementServerKey } from "#lib/services/placement.js";
   import type {
@@ -25,6 +25,9 @@
 
   interface Props {
     applicationName: string;
+    /** When moving a multi-app use case as a coherent unit, its catalog id and member apps. */
+    useCase?: string;
+    memberApplications?: string[];
     sourceNodeName: string;
     targets: { server: RegistryServer; label: string }[];
     initialTargetKey: string;
@@ -32,12 +35,16 @@
     blockedTargets?: BlockedMoveTarget[];
     submitting: boolean;
     failure: string | null;
+    /** The message key above a failure; the retry text by default. */
+    failureKey?: MessageKey;
     oncancel: () => void;
     onconfirm: (target: RegistryServer) => void;
   }
 
   let {
     applicationName,
+    useCase,
+    memberApplications = [],
     sourceNodeName,
     targets,
     initialTargetKey,
@@ -45,9 +52,14 @@
     blockedTargets = [],
     submitting,
     failure,
+    failureKey = "applicationMove.failed",
     oncancel,
     onconfirm,
   }: Props = $props();
+
+  const isUseCaseMove = $derived(
+    Boolean(useCase && memberApplications.length > 1),
+  );
 
   // svelte-ignore state_referenced_locally
   let targetKey = $state(initialTargetKey);
@@ -72,15 +84,56 @@
   );
 </script>
 
-<Modal title={tr("ui.services.moveApplication")} onClose={oncancel} maxWidth="md">
+<Modal
+  title={tr(
+    isUseCaseMove ? "applicationMove.useCaseTitle" : "ui.services.moveApplication",
+  )}
+  onClose={oncancel}
+  maxWidth="md"
+>
   <div class="space-y-4" data-testid="service-move-dialog">
     <p class="text-sm text-foreground">
-      {tr("applicationMove.summary", {
-        application: applicationName,
-        source: sourceNodeName,
-        destination: target?.label ?? "",
-      })}
+      {#if isUseCaseMove && useCase}
+        {tr("applicationMove.useCaseSummary", {
+          useCase,
+          count: memberApplications.length,
+          source: sourceNodeName,
+          destination: target?.label ?? "",
+        })}
+      {:else}
+        {tr("applicationMove.summary", {
+          application: applicationName,
+          source: sourceNodeName,
+          destination: target?.label ?? "",
+        })}
+      {/if}
     </p>
+
+    {#if isUseCaseMove && useCase}
+      <div
+        class="space-y-2 rounded-lg border border-border/70 bg-muted/30 p-3 text-xs"
+        data-testid="service-move-use-case-members"
+      >
+        <div class="flex items-center gap-1.5 font-medium text-foreground">
+          <Layers class="h-3.5 w-3.5 shrink-0 text-primary" />
+          <span>
+            {tr("applicationMove.useCaseMembersTitle", {
+              useCase,
+              count: memberApplications.length,
+            })}
+          </span>
+        </div>
+        <ul class="flex flex-wrap gap-1.5">
+          {#each memberApplications as member (member)}
+            <li
+              class="rounded-md border border-border/70 bg-background/80 px-2 py-0.5 font-mono text-[11px] text-foreground"
+            >
+              {member}
+            </li>
+          {/each}
+        </ul>
+      </div>
+    {/if}
 
     {#if targets.length > 1}
       <label class="block space-y-1.5 text-sm">
@@ -181,7 +234,7 @@
 
     {#if failure}
       <ErrorCallout
-        message={tr("applicationMove.failed")}
+        message={tr(failureKey)}
         details={failure}
         testId="service-move-error"
       />

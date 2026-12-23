@@ -20,14 +20,27 @@ const custodyTenantGUC = "app.tenant_id"
 var (
 	ErrCustodyNotFound = errors.New("managed backup custody not found")
 	ErrInvalidCustody  = errors.New("invalid managed backup custody")
+	// ErrStoreNotYetAvailable: a server of a Modern Homelab cannot have its
+	// store yet, because the old (tenant, stack) key still stands or because
+	// its home server has none. Callers wait for it: no bucket is provisioned
+	// and it is never a failure of the server that asked.
+	ErrStoreNotYetAvailable = errors.New("the store of this server is not available yet")
+	// ErrStoreEmptying refuses a store past its deadline: the wipe sweep may
+	// already be removing its objects, so nothing may open it again. After the
+	// wipe a new store can be made. The queries count the last five minutes as
+	// past, because the sweep goes by the clock of its process.
+	ErrStoreEmptying = errors.New("the former backup store is still being emptied")
 )
 
 // Credentials are the control-plane-only credentials needed by the managed
 // backup operations process. This value must never be logged or serialized
 // into StackKits intent, artifacts, or Inventory.
 type Credentials struct {
-	TenantID           string
-	StackID            string
+	TenantID string
+	StackID  string
+	// NodeRef is the store's server within the stack: '' for the stack's one
+	// server, the kit node name (home-main, cloud-edge) beside it.
+	NodeRef            string
 	Bucket             string
 	Endpoint           string
 	TokenID            string
@@ -88,10 +101,10 @@ func (s *PostgresCustodyStore) Upsert(ctx context.Context, credentials Credentia
 	err = s.withTenant(ctx, credentials.TenantID, func(tx *sql.Tx) error {
 		return scanCustodyRow(tx.QueryRowContext(ctx, `
 			INSERT INTO stack_backup_stores (
-				tenant_id, stack_id, bucket, endpoint, token_id, access_key_id,
+				tenant_id, stack_id, node_ref, bucket, endpoint, token_id, access_key_id,
 				secret_access_key_enc, kopia_repo_password_enc
-			) VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
-			ON CONFLICT (tenant_id, stack_id) DO UPDATE SET
+			) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
+			ON CONFLICT (tenant_id, stack_id, node_ref) DO UPDATE SET
 				bucket = EXCLUDED.bucket,
 				endpoint = EXCLUDED.endpoint,
 				token_id = EXCLUDED.token_id,
@@ -107,12 +120,17 @@ func (s *PostgresCustodyStore) Upsert(ctx context.Context, credentials Credentia
 				token_revoked_at = NULL,
 				wiped_at = NULL,
 				updated_at = now()
+			WHERE stack_backup_stores.wiped_at IS NOT NULL OR stack_backup_stores.wipe_after IS NULL
+				OR stack_backup_stores.wipe_after > now() + interval '5 minutes'
 			RETURNING tenant_id, stack_id, bucket, endpoint, token_id, access_key_id,
 				secret_access_key_enc, kopia_repo_password_enc, updated_at,
-				custody_attestation_evidence, attested_at
-		`, credentials.TenantID, credentials.StackID, credentials.Bucket, credentials.Endpoint,
+				custody_attestation_evidence, attested_at, node_ref
+		`, credentials.TenantID, credentials.StackID, credentials.NodeRef, credentials.Bucket, credentials.Endpoint,
 			credentials.TokenID, credentials.AccessKeyID, secretEncrypted, passwordEncrypted), &stored)
 	})
+	if errors.Is(err, sql.ErrNoRows) {
+		err = ErrStoreEmptying
+	}
 	if err != nil {
 		return CustodyEvidence{}, fmt.Errorf("persist managed backup custody: %w", err)
 	}
@@ -126,8 +144,8 @@ func (s *PostgresCustodyStore) Upsert(ctx context.Context, credentials Credentia
 	return evidenceFor(stored), nil
 }
 
-func (s *PostgresCustodyStore) Get(ctx context.Context, tenantID, stackID string) (Credentials, error) {
-	stored, err := s.loadRow(ctx, tenantID, stackID)
+func (s *PostgresCustodyStore) Get(ctx context.Context, tenantID, stackID, nodeRef string) (Credentials, error) {
+	stored, err := s.loadRow(ctx, tenantID, stackID, nodeRef)
 	if err != nil {
 		return Credentials{}, err
 	}
@@ -136,8 +154,8 @@ func (s *PostgresCustodyStore) Get(ctx context.Context, tenantID, stackID string
 
 // Evidence returns opaque-reference material only after the stored ciphertext
 // has been successfully decrypted and structurally verified.
-func (s *PostgresCustodyStore) Evidence(ctx context.Context, tenantID, stackID string) (CustodyEvidence, error) {
-	stored, err := s.loadRow(ctx, tenantID, stackID)
+func (s *PostgresCustodyStore) Evidence(ctx context.Context, tenantID, stackID, nodeRef string) (CustodyEvidence, error) {
+	stored, err := s.loadRow(ctx, tenantID, stackID, nodeRef)
 	if err != nil {
 		return CustodyEvidence{}, err
 	}
@@ -147,7 +165,47 @@ func (s *PostgresCustodyStore) Evidence(ctx context.Context, tenantID, stackID s
 	return evidenceFor(stored), nil
 }
 
-func (s *PostgresCustodyStore) loadRow(ctx context.Context, tenantID, stackID string) (custodyRow, error) {
+// RetainedPassword returns the repository password of a store whose token was
+// revoked and whose copies are still kept, or ErrStoreEmptying past the
+// deadline of those copies.
+func (s *PostgresCustodyStore) RetainedPassword(ctx context.Context, tenantID, stackID, nodeRef string) (string, bool, error) {
+	var encrypted string
+	var emptying bool
+	err := s.withTenant(ctx, tenantID, func(tx *sql.Tx) error {
+		return tx.QueryRowContext(ctx, `SELECT kopia_repo_password_enc, COALESCE(wipe_after <= now() + interval '5 minutes', false) FROM stack_backup_stores
+			WHERE tenant_id = $1 AND stack_id = $2 AND node_ref = $3 AND wiped_at IS NULL AND (token_revoked_at IS NOT NULL OR wipe_after <= now() + interval '5 minutes')`,
+			tenantID, stackID, nodeRef).Scan(&encrypted, &emptying)
+	})
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", false, nil
+	}
+	if err != nil {
+		return "", false, fmt.Errorf("load retained backup repository password: %w", err)
+	}
+	if emptying {
+		return "", false, ErrStoreEmptying
+	}
+	password, err := s.encryptor.Decrypt(encrypted)
+	if err != nil {
+		return "", false, errors.New("retained backup repository password does not decrypt")
+	}
+	return password, true, nil
+}
+
+// CurrentStoreRef names the store this server of the stack uses now. A restored
+// home has a store of its own (see stack_home_restores).
+func (s *PostgresCustodyStore) CurrentStoreRef(ctx context.Context, tenantID, stackID, nodeRef string) (string, error) {
+	generation := 0
+	err := s.withTenant(ctx, tenantID, func(tx *sql.Tx) error {
+		return tx.QueryRowContext(ctx, `SELECT generation FROM stack_backup_stores WHERE tenant_id = $1 AND stack_id = $2 AND node_ref = $3`, tenantID, stackID, nodeRef).Scan(&generation)
+	})
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return "", fmt.Errorf("load managed backup store generation: %w", err)
+	}
+	return StoreRef(stackID, generation), nil
+}
+
+func (s *PostgresCustodyStore) loadRow(ctx context.Context, tenantID, stackID, nodeRef string) (custodyRow, error) {
 	tenantID, stackID = strings.TrimSpace(tenantID), strings.TrimSpace(stackID)
 	if tenantID == "" || stackID == "" {
 		return custodyRow{}, fmt.Errorf("%w: tenant id and stack id are required", ErrInvalidCustody)
@@ -157,10 +215,10 @@ func (s *PostgresCustodyStore) loadRow(ctx context.Context, tenantID, stackID st
 		err := scanCustodyRow(tx.QueryRowContext(ctx, `
 			SELECT tenant_id, stack_id, bucket, endpoint, token_id, access_key_id,
 				secret_access_key_enc, kopia_repo_password_enc, updated_at,
-				custody_attestation_evidence, attested_at
+				custody_attestation_evidence, attested_at, node_ref
 			FROM stack_backup_stores
-			WHERE tenant_id = $1 AND stack_id = $2 AND token_revoked_at IS NULL
-		`, tenantID, stackID), &stored)
+			WHERE tenant_id = $1 AND stack_id = $2 AND node_ref = $3 AND token_revoked_at IS NULL AND (wipe_after IS NULL OR wipe_after > now() + interval '5 minutes')
+		`, tenantID, stackID, nodeRef), &stored)
 		if errors.Is(err, sql.ErrNoRows) {
 			return ErrCustodyNotFound
 		}
@@ -174,7 +232,7 @@ func (s *PostgresCustodyStore) loadRow(ctx context.Context, tenantID, stackID st
 
 // RecordAttestation binds one real target-verification result to the current
 // custody generation. It refuses stale or mismatched binding/target evidence.
-func (s *PostgresCustodyStore) RecordAttestation(ctx context.Context, tenantID, stackID string, verified CustodyEvidence) (CustodyEvidence, error) {
+func (s *PostgresCustodyStore) RecordAttestation(ctx context.Context, tenantID, stackID, nodeRef string, verified CustodyEvidence) (CustodyEvidence, error) {
 	tenantID, stackID = strings.TrimSpace(tenantID), strings.TrimSpace(stackID)
 	if tenantID == "" || stackID == "" || !validEvidenceDigest(verified.AttestationEvidence) || verified.ObservedAt.IsZero() {
 		return CustodyEvidence{}, fmt.Errorf("%w: complete verified evidence is required", ErrInvalidCustody)
@@ -184,11 +242,11 @@ func (s *PostgresCustodyStore) RecordAttestation(ctx context.Context, tenantID, 
 		if err := scanCustodyRow(tx.QueryRowContext(ctx, `
 			SELECT tenant_id, stack_id, bucket, endpoint, token_id, access_key_id,
 				secret_access_key_enc, kopia_repo_password_enc, updated_at,
-				custody_attestation_evidence, attested_at
+				custody_attestation_evidence, attested_at, node_ref
 			FROM stack_backup_stores
-			WHERE tenant_id = $1 AND stack_id = $2
+			WHERE tenant_id = $1 AND stack_id = $2 AND node_ref = $3
 			FOR UPDATE
-		`, tenantID, stackID), &stored); err != nil {
+		`, tenantID, stackID, nodeRef), &stored); err != nil {
 			if errors.Is(err, sql.ErrNoRows) {
 				return ErrCustodyNotFound
 			}
@@ -201,12 +259,12 @@ func (s *PostgresCustodyStore) RecordAttestation(ctx context.Context, tenantID, 
 		}
 		return scanCustodyRow(tx.QueryRowContext(ctx, `
 			UPDATE stack_backup_stores
-			SET custody_attestation_evidence = $3, attested_at = $4
-			WHERE tenant_id = $1 AND stack_id = $2
+			SET custody_attestation_evidence = $4, attested_at = $5
+			WHERE tenant_id = $1 AND stack_id = $2 AND node_ref = $3
 			RETURNING tenant_id, stack_id, bucket, endpoint, token_id, access_key_id,
 				secret_access_key_enc, kopia_repo_password_enc, updated_at,
-				custody_attestation_evidence, attested_at
-		`, tenantID, stackID, string(verified.AttestationEvidence), verified.ObservedAt.UTC()), &stored)
+				custody_attestation_evidence, attested_at, node_ref
+		`, tenantID, stackID, nodeRef, string(verified.AttestationEvidence), verified.ObservedAt.UTC()), &stored)
 	})
 	if err != nil {
 		return CustodyEvidence{}, fmt.Errorf("record managed backup custody attestation: %w", err)
@@ -219,6 +277,7 @@ func (s *PostgresCustodyStore) RecordAttestation(ctx context.Context, tenantID, 
 
 type custodyRow struct {
 	TenantID, StackID, Bucket, Endpoint, TokenID, AccessKeyID string
+	NodeRef                                                   string
 	SecretAccessKeyEncrypted, RepositoryPasswordEncrypted     string
 	UpdatedAt                                                 time.Time
 	AttestationEvidence                                       sql.NullString
@@ -231,7 +290,8 @@ func scanCustodyRow(row rowScanner, destination *custodyRow) error {
 	return row.Scan(&destination.TenantID, &destination.StackID, &destination.Bucket,
 		&destination.Endpoint, &destination.TokenID, &destination.AccessKeyID,
 		&destination.SecretAccessKeyEncrypted, &destination.RepositoryPasswordEncrypted,
-		&destination.UpdatedAt, &destination.AttestationEvidence, &destination.AttestedAt)
+		&destination.UpdatedAt, &destination.AttestationEvidence, &destination.AttestedAt,
+		&destination.NodeRef)
 }
 
 func (s *PostgresCustodyStore) decryptRow(row custodyRow) (Credentials, error) {
@@ -246,13 +306,92 @@ func (s *PostgresCustodyStore) decryptRow(row custodyRow) (Credentials, error) {
 	if err != nil {
 		return Credentials{}, err
 	}
-	credentials := Credentials{TenantID: row.TenantID, StackID: row.StackID, Bucket: row.Bucket,
+	credentials := Credentials{TenantID: row.TenantID, StackID: row.StackID, NodeRef: row.NodeRef, Bucket: row.Bucket,
 		Endpoint: row.Endpoint, TokenID: row.TokenID, AccessKeyID: row.AccessKeyID,
 		SecretAccessKey: secret, RepositoryPassword: password}
 	if err := validateCredentials(credentials); err != nil {
 		return Credentials{}, err
 	}
 	return credentials, nil
+}
+
+// LegacyStackKeyStands reports whether a unique index over exactly
+// (tenant_id, stack_id) — valid, without predicate, in the current schema —
+// still stands on the named backup table: the state before the contract
+// step, in which a second store row for one stack cannot exist. The catalog
+// is readable by every role, so the check needs no tenant scope and decides
+// by the real database state, before and after contract. This is the one
+// shared catalog question; the schedule store (backupjobs) asks it through
+// the same function inside its transaction.
+func LegacyStackKeyStands(ctx context.Context, q interface {
+	QueryRowContext(context.Context, string, ...any) *sql.Row
+}, table string) (bool, error) {
+	if table != "stack_backup_stores" && table != "stack_backup_schedules" && table != "stack_backup_usage" {
+		return false, fmt.Errorf("%w: unknown backup table %q", ErrInvalidCustody, table)
+	}
+	var stands bool
+	err := q.QueryRowContext(ctx, legacyStackKeyQuery, table).Scan(&stands)
+	if err != nil {
+		return false, fmt.Errorf("inspect backup store key contract: %w", err)
+	}
+	return stands, nil
+}
+
+// LegacyStackKeyStands implements the shared catalog question on this store.
+func (s *PostgresCustodyStore) LegacyStackKeyStands(ctx context.Context, table string) (bool, error) {
+	return LegacyStackKeyStands(ctx, s.db, table)
+}
+
+// legacyStackKeyQuery finds a valid, predicate-free unique index over
+// exactly (tenant_id, stack_id) on $1 in the current schema.
+const legacyStackKeyQuery = `
+	SELECT EXISTS (
+		SELECT 1 FROM pg_catalog.pg_index i
+		JOIN pg_catalog.pg_class t ON t.oid = i.indrelid
+		WHERE t.relname = $1
+			AND t.relnamespace = (SELECT oid FROM pg_catalog.pg_namespace WHERE nspname = current_schema())
+			AND i.indisunique AND i.indisvalid AND i.indpred IS NULL AND i.indnatts = 2
+			AND (SELECT string_agg(a.attname, ',' ORDER BY k.ord)
+				FROM pg_catalog.unnest(i.indkey) WITH ORDINALITY AS k(attnum, ord)
+				JOIN pg_catalog.pg_attribute a ON a.attrelid = t.oid AND a.attnum = k.attnum)
+			= 'tenant_id,stack_id')`
+
+// StoreNodes lists the server node refs that have a store row for one stack
+// (empty for its one server), in node order.
+func (s *PostgresCustodyStore) StoreNodes(ctx context.Context, tenantID, stackID string) ([]string, error) {
+	return s.storeNodes(ctx, tenantID, stackID, false)
+}
+
+// UnwipedStoreNodes lists the nodes whose store still holds its copies, also
+// when its token is already revoked.
+func (s *PostgresCustodyStore) UnwipedStoreNodes(ctx context.Context, tenantID, stackID string) ([]string, error) {
+	return s.storeNodes(ctx, tenantID, stackID, true)
+}
+
+func (s *PostgresCustodyStore) storeNodes(ctx context.Context, tenantID, stackID string, unwipedOnly bool) ([]string, error) {
+	var nodes []string
+	err := s.withTenant(ctx, tenantID, func(tx *sql.Tx) error {
+		rows, err := tx.QueryContext(ctx, `
+			SELECT node_ref FROM stack_backup_stores
+			WHERE tenant_id = $1 AND stack_id = $2 AND (NOT $3 OR wiped_at IS NULL) ORDER BY node_ref
+		`, tenantID, stackID, unwipedOnly)
+		if err != nil {
+			return err
+		}
+		defer func() { _ = rows.Close() }()
+		for rows.Next() {
+			var node string
+			if err := rows.Scan(&node); err != nil {
+				return err
+			}
+			nodes = append(nodes, node)
+		}
+		return rows.Err()
+	})
+	if err != nil {
+		return nil, fmt.Errorf("list managed backup store nodes: %w", err)
+	}
+	return nodes, nil
 }
 
 func (s *PostgresCustodyStore) withTenant(ctx context.Context, tenantID string, fn func(*sql.Tx) error) error {
@@ -282,6 +421,7 @@ func (s *PostgresCustodyStore) withTenant(ctx context.Context, tenantID string, 
 func normalizeCredentials(value Credentials) Credentials {
 	value.TenantID = strings.TrimSpace(value.TenantID)
 	value.StackID = strings.TrimSpace(value.StackID)
+	value.NodeRef = strings.TrimSpace(value.NodeRef)
 	value.Bucket = strings.TrimSpace(value.Bucket)
 	value.Endpoint = strings.TrimSpace(value.Endpoint)
 	value.TokenID = strings.TrimSpace(value.TokenID)
@@ -307,7 +447,7 @@ func evidenceFor(row custodyRow) CustodyEvidence {
 		return []byte(fmt.Sprintf("sha256:%x", sum))
 	}
 	evidence := CustodyEvidence{
-		BindingEvidence: digest(row.TenantID, row.StackID, row.UpdatedAt.UTC().Format(time.RFC3339Nano)),
+		BindingEvidence: digest(row.TenantID, row.StackID, row.NodeRef, row.UpdatedAt.UTC().Format(time.RFC3339Nano)),
 		TargetEvidence:  digest(row.Bucket, row.Endpoint, row.TokenID, row.AccessKeyID, row.SecretAccessKeyEncrypted, row.RepositoryPasswordEncrypted),
 		ObservedAt:      row.UpdatedAt.UTC(),
 	}

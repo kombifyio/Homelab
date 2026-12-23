@@ -92,6 +92,7 @@ func configureFlyMachines(router *httpx.Router, deps routeDeps) (*providercontro
 		return nil, err
 	}
 	routes.RegisterFlyMachinesRoutes(router, deps.log, control.Execute)
+	deps.governedDecommission.bindApps("fly", control.RemoveForErasure)
 	return control, nil
 }
 

@@ -2,6 +2,7 @@ package appreleases
 
 import (
 	"regexp"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -46,6 +47,11 @@ type Offer struct {
 	Tested          bool   `json:"tested"`
 	ReleaseNotesURL string `json:"release_notes_url,omitempty"`
 	PublishedAt     string `json:"published_at,omitempty"`
+	// Recommendation is kombify's opinion on moving to this version.
+	Recommendation *Recommendation `json:"recommendation,omitempty"`
+
+	firstObservedAt string
+	preRelease      bool
 }
 
 // AdvisoryFact is one advisory that affects, or may affect, the installed
@@ -79,7 +85,8 @@ type Evaluation struct {
 	ReasonCode     string
 	ObservedAt     *time.Time
 	Installed      string
-	// Newer lists every newer in-track version, newest first.
+	// Newer lists every newer version, newest first, each with its
+	// recommendation. A major version carries no digest to install.
 	Newer        []Offer
 	LatestTested *Offer
 	Advisories   []AdvisoryFact
@@ -122,24 +129,26 @@ func (s Status) EvaluateWithQualification(image, label string, context Qualifica
 		return out
 	}
 	out.Installed = installed
-	for _, candidate := range application.Candidates {
+	// The feed lists its candidates oldest first; the stable sort below keeps
+	// the later build of one version in front.
+	for _, candidate := range slices.Backward(application.Candidates) {
 		if order, comparable := appcatalog.CompareVersions(candidate.Version, installed); comparable && order > 0 {
 			offer := offerOf(candidate)
 			offer.Tested = s.qualified(application, candidate, image, context)
 			out.Newer = append(out.Newer, offer)
 		}
 	}
+	if next := application.NextMajor; next != nil && !SameMajor(next.Version, installed) {
+		if order, comparable := appcatalog.CompareVersions(next.Version, installed); comparable && order > 0 {
+			out.Newer = append(out.Newer, Offer{
+				Version: next.Version, ReleaseNotesURL: safeHTTPS(next.ReleaseNotesURL), PublishedAt: next.PublishedAt,
+			})
+		}
+	}
 	sort.SliceStable(out.Newer, func(i, j int) bool {
 		order, _ := appcatalog.CompareVersions(out.Newer[i].Version, out.Newer[j].Version)
 		return order > 0
 	})
-	for i := range out.Newer {
-		if out.Newer[i].Tested {
-			tested := out.Newer[i]
-			out.LatestTested = &tested
-			break
-		}
-	}
 	pinned := sameVersion(installed, application.Current.Version)
 	var high []Advisory
 	for _, advisory := range application.Advisories {
@@ -162,13 +171,26 @@ func (s Status) EvaluateWithQualification(image, label string, context Qualifica
 		}
 		out.Advisories = append(out.Advisories, fact)
 	}
-	out.SecurityFix = securityFix(high, out.Newer)
+	out.SecurityFix = securityFix(high, sameMajorOffers(installed, out.Newer))
+	recommend(installed, out.Newer, out.SecurityFix, high, time.Now().UTC())
+	for i := range out.Newer {
+		if out.Newer[i].Tested && out.Newer[i].Recommendation.Step != StepMajor {
+			tested := out.Newer[i]
+			out.LatestTested = &tested
+			break
+		}
+	}
 	return out
 }
 
 func (s Status) qualified(application *Application, candidate Candidate, image string, context QualificationContext) bool {
+	_, ok := s.qualificationFor(application, candidate, image, context, time.Now().UTC())
+	return ok
+}
+
+func (s Status) qualificationFor(application *Application, candidate Candidate, image string, context QualificationContext, now time.Time) (QualificationEntry, bool) {
 	if s.qualification == nil || context.Arch == "" || context.Kit == "" || context.OSPin == "" {
-		return false
+		return QualificationEntry{}, false
 	}
 	oldDigest := appcatalog.ParseImage(image).Digest
 	newDigest := candidate.Platforms["linux/"+context.Arch]
@@ -176,9 +198,8 @@ func (s Status) qualified(application *Application, candidate Candidate, image s
 		newDigest = candidate.Platforms[context.Arch]
 	}
 	if oldDigest == "" || newDigest == "" || candidate.Digest == "" {
-		return false
+		return QualificationEntry{}, false
 	}
-	now := time.Now().UTC()
 	for _, entry := range s.qualification.Entries {
 		if entry.Module != application.Module ||
 			(entry.PlatformArch != context.Arch && entry.PlatformArch != "linux/"+context.Arch) ||
@@ -193,26 +214,39 @@ func (s Status) qualified(application *Application, candidate Candidate, image s
 		case "":
 			// Phase 1a Ask me: accept fresh node-arch standard receipt, or an exact guard-matched advanced_guard receipt.
 			if entry.Mode == "standard" {
-				return true
+				return entry, true
 			}
 			if entry.Mode == "advanced_guard" && context.GuardVersion != "" && entry.GuardVersion == context.GuardVersion {
-				return true
+				return entry, true
 			}
 		case "standard":
 			if entry.Mode == "standard" {
-				return true
+				return entry, true
 			}
 		case "advanced_guard":
 			if entry.Mode == "advanced_guard" && context.GuardVersion != "" && entry.GuardVersion == context.GuardVersion {
-				return true
+				return entry, true
 			}
 		}
 	}
-	return false
+	return QualificationEntry{}, false
+}
+
+// sameMajorOffers leaves out the major versions, which no application update
+// installs.
+func sameMajorOffers(installed string, offers []Offer) []Offer {
+	out := make([]Offer, 0, len(offers))
+	for _, offer := range offers {
+		if SameMajor(installed, offer.Version) {
+			out = append(out, offer)
+		}
+	}
+	return out
 }
 
 func offerOf(candidate Candidate) Offer {
 	return Offer{
+		firstObservedAt: candidate.FirstObservedAt, preRelease: candidate.PreRelease,
 		Version: candidate.Version, Digest: candidate.Digest, Tested: candidate.Tested,
 		ReleaseNotesURL: safeHTTPS(candidate.ReleaseNotesURL), PublishedAt: candidate.PublishedAt,
 	}

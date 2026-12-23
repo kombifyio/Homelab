@@ -14,6 +14,10 @@ import (
 // carries the node's own release report in "release" instead.
 const AppliedReleaseResultField = "applied_stackkit_release"
 
+// Deploy sequences and runtime-convergence retries have their own command
+// IDs. Preserve the successful attempt instead of reconstructing it from a job.
+const appliedCommandResultField = "applied_stackkit_command_id"
+
 // Applied-state reason codes (stack_applied_states.reason_code).
 const (
 	AppliedStateReasonLifecycleChange = "lifecycle_change_unverified"
@@ -72,6 +76,8 @@ var appliedStateUnchangedOperations = []string{
 	StackKitLifecyclePlan, StackKitLifecycleGenerate, StackKitLifecycleVerify, StackKitLifecycleDriftDetect,
 	StackKitLifecycleServiceLogs, StackKitLifecycleNetworkStatus, StackKitLifecycleBackupStatus,
 	StackKitLifecycleServiceRestart,
+	// monitoring_reconcile changes only the node's Uptime Kuma monitors, never a workload.
+	StackKitLifecycleMonitoringReconcile,
 	StackKitLifecycleServicePilotLogSeed, StackKitLifecycleServicePilotLogClear,
 	StackKitLifecycleBackupRun, StackKitLifecycleBackupConfigure, StackKitLifecycleBackupRestore,
 	StackKitLifecycleBackupTargetRecipient, StackKitLifecycleBackupTargetImport, StackKitLifecycleBackupTargetRebind,
@@ -299,6 +305,7 @@ func appliedStateVerification(jobID string, result map[string]interface{}, scope
 		ScopeNodeRef: scopeNodeRef, NodeWorkloads: map[string][]controlplane.AppliedWorkload{},
 		Release: release, PlanHash: stringFromInterface(apply["planHash"]), ApplyResultHash: resultHash,
 		SourceJobID: jobID, SourceOperation: operation,
+		SourceCommandID: stringFromInterface(result[appliedCommandResultField]),
 	}
 	if at, err := time.Parse(time.RFC3339Nano, stringFromInterface(apply["appliedAt"])); err == nil {
 		at = at.UTC()

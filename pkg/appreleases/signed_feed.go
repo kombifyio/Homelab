@@ -41,11 +41,12 @@ type generationPointer struct {
 }
 
 type QualificationIndex struct {
-	SchemaVersion string               `json:"schemaVersion"`
-	Sequence      int64                `json:"sequence"`
-	GeneratedAt   time.Time            `json:"generatedAt"`
-	V1FeedSHA256  string               `json:"v1FeedSha256"`
-	Entries       []QualificationEntry `json:"entries"`
+	verifiedDigest string
+	SchemaVersion  string               `json:"schemaVersion"`
+	Sequence       int64                `json:"sequence"`
+	GeneratedAt    time.Time            `json:"generatedAt"`
+	V1FeedSHA256   string               `json:"v1FeedSha256"`
+	Entries        []QualificationEntry `json:"entries"`
 }
 
 type QualificationEntry struct {
@@ -140,6 +141,7 @@ func (r *Reader) readSignedGeneration(ctx context.Context) (*Feed, map[string]in
 	}); err != nil {
 		return nil, nil, nil, err
 	}
+	qualification.verifiedDigest = indexDigest
 	return feed, index, &qualification, nil
 }
 

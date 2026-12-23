@@ -5,7 +5,6 @@
     creationGoals,
     supportsCreationChoice,
     type CreationGoal,
-    type CreationPresentation,
     type CreationStackChoices,
     type CreationStage,
   } from "#lib/wizard/creationGoals.js";
@@ -122,7 +121,6 @@
     homelab?: Snippet;
   } = $props();
 
-  const PRESENTATION_KEY = "kombify.creation.presentation";
   const allCards = $derived(creationGoals(questions, catalog));
   const single = $derived(
     allCards.find(
@@ -292,41 +290,20 @@
     const holding = goalTemplates(card.question.configKey, live, selections);
     const colors = holding.map((template) => template.color);
     const gradient = ringGradient(colors);
-    const stripe = ringGradient(colors, "stripe");
-    if (!gradient || !stripe) return undefined;
+    if (!gradient) return undefined;
     return {
       gradient,
-      stripe,
       label: tr("wizard.templates.partOf", {
         profiles: holding.map((template) => tr(template.titleKey)).join(", "),
       }),
     };
   }
-  let presentation = $state<CreationPresentation>(readPresentation());
   let initial = $state<string | undefined>();
   let root = $state<HTMLDivElement>();
 
   function isSelected(card: CreationGoal) {
     return !!card.question && config.goals?.[card.question.configKey] === true;
   }
-  /** The view is a per-viewer convenience; without storage it is the orb. */
-  function readPresentation(): CreationPresentation {
-    try {
-      return localStorage.getItem(PRESENTATION_KEY) === "compact"
-        ? "compact"
-        : "orb";
-    } catch {
-      return "orb";
-    }
-  }
-  $effect(() => {
-    const value = presentation;
-    try {
-      localStorage.setItem(PRESENTATION_KEY, value);
-    } catch {
-      // Private windows and blocked storage keep the view for this visit.
-    }
-  });
   // Nothing chosen leaves nothing to configure.
   $effect(() => {
     if (stage === "configure" && !single && chosen.length === 0)
@@ -397,7 +374,6 @@
     <CreationGoalsPick
       cards={ordered}
       {config}
-      bind:presentation
       {reviewMode}
       onGoalChange={changeGoal}
       ring={profileRing}

@@ -106,9 +106,10 @@ func bootGuardRoundTripProbe(cfg *config.Config, boot *v2Boot, orch *orchestrato
 
 // stackKitCommandsUseMTLS mirrors stackKitCommanderForDeployment: typed
 // commands travel over the mTLS listener only on a non-local self-hosted
-// deployment that runs one.
+// deployment that runs one. A listener without certificates is none: no Guard
+// connects to it, and the installed Guard polls over HTTPS.
 func stackKitCommandsUseMTLS(mode config.DeploymentMode, environment string, grpcSrv *grpcserver.Server) bool {
-	return !mode.IsSaaS() && !strings.EqualFold(strings.TrimSpace(environment), "local") && grpcSrv != nil
+	return !mode.IsSaaS() && !strings.EqualFold(strings.TrimSpace(environment), "local") && grpcSrv.MTLSEnabled()
 }
 
 // httpsRoundTripProbeCandidates lists the connected, host-command capable

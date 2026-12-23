@@ -120,7 +120,7 @@ func openBackupWorker(ctx context.Context, inExecution bool) (*backupWorkerRunti
 		return refuse(err)
 	}
 	admission := func(ctx context.Context, req jobs.BackupAdmissionRequest) (jobs.BackupAdmissionDecision, error) {
-		// The current locked schedule and canonical stack supply the owner. The
+		// The scheduler verifies the owner before and after admission. The
 		// canonical platform projection resolves its current subscription itself;
 		// never construct tier/role claims or reuse a request's expired flags.
 		decision, err := readBackupEntitlements(ctx, projection, req.UserID, req.IncludeContent)
@@ -141,6 +141,7 @@ func openBackupWorker(ctx context.Context, inExecution bool) (*backupWorkerRunti
 	cfg.Workers = 1
 	cfg.StackStore, cfg.JobStore, cfg.WorkerStore = store, store, store
 	cfg.StackKitCommander = agentcontrol.NewHub(pool.DB)
+	cfg.RemoteCopies = schedules
 	cfg.JobTypeFilter = func(kind jobs.JobType) bool { return kind == jobs.JobTypeBackup }
 	orch := orchestrator.New(cfg, logger.Default())
 	onDenied := func(due backupjobs.Due, decision jobs.BackupAdmissionDecision) {

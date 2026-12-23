@@ -32,11 +32,14 @@ type adoptionRequest struct {
 	CPUs                      *float64 `json:"cpus,omitempty"`
 	AdoptComposeProject       bool     `json:"adopt_compose_project,omitempty"`
 	HTTPService               string   `json:"http_service,omitempty"`
+	SecurityObservability     bool     `json:"security_observability,omitempty"`
+	MonitoringIntegration     bool     `json:"monitoring_integration,omitempty"`
 }
 
 func (r adoptionRequest) hasStackItOverrides() bool {
-	return strings.TrimSpace(r.OwnApplicationName) != "" || r.HTTPPort != nil || r.NoOutbound || r.MemoryMiB != nil || r.CPUs != nil || r.AdoptComposeProject || strings.TrimSpace(r.HTTPService) != ""
+	return strings.TrimSpace(r.OwnApplicationName) != "" || r.HTTPPort != nil || r.NoOutbound || r.MemoryMiB != nil || r.CPUs != nil || r.AdoptComposeProject || strings.TrimSpace(r.HTTPService) != "" || r.SecurityObservability || r.MonitoringIntegration
 }
+
 type adoptionTarget struct {
 	tenant, owner string
 	service       *controlplane.ServiceRuntime
@@ -306,6 +309,7 @@ func adoptionLifecycleRequest(t adoptionTarget, r adoptionRequest, key, op strin
 		binding.OwnApplicationName, strconv.Itoa(binding.HTTPPort), strconv.FormatBool(binding.NoOutbound),
 		strconv.Itoa(binding.MemoryMiB), binding.CPUs,
 		strconv.FormatBool(binding.AdoptComposeProject), binding.HTTPService,
+		strconv.FormatBool(binding.SecurityObservability), strconv.FormatBool(binding.MonitoringIntegration),
 	}, "\x00")))
 	return jobs.StackKitLifecycleRequest{StackID: t.stack.ID, StackKitInstanceID: t.stack.StackKitInstanceID, TenantID: t.tenant, OwnerID: t.owner, AgentID: t.server.WorkerID, Operation: op, OwnerApproved: r.OwnerApproved, ServiceID: t.service.ID, ServiceKey: adoptionServiceKey(binding), DurableJobID: jobs.StackKitServiceActionJobID(t.tenant, t.owner, key), ServiceActionDigest: hex.EncodeToString(fingerprint[:]), Application: binding}
 }

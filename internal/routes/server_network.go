@@ -6,6 +6,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/kombifyio/homelab/internal/routes/tenantguard"
 	ksapi "github.com/kombifyio/homelab/pkg/api"
 	"github.com/kombifyio/homelab/pkg/controlplane"
 	"github.com/kombifyio/homelab/pkg/httpx"
@@ -150,6 +151,9 @@ func (h serverRuntimeHandlers) networkRebind(e *httpx.Event) error {
 	}
 	jobID, enqueueErr := h.network.Rebinder.EnqueueStackKitLifecycle(e.Request.Context(), networkRebindRequest(server.TenantID, server.OwnerSubjectID, worker.StackID, worker.ID))
 	if enqueueErr != nil {
+		if refusal := tenantguard.ExecutionRefusal(enqueueErr); refusal != nil {
+			return refusal
+		}
 		if errors.Is(enqueueErr, controlplane.ErrConflict) {
 			return httpx.Error(e, http.StatusConflict, ksapi.ErrCodeConflict, "A network re-bind is already active", nil)
 		}

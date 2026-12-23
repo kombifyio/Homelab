@@ -5,6 +5,7 @@ import (
 	"errors"
 	"os"
 	"strings"
+	"time"
 
 	"github.com/kombifyio/homelab/internal/gocommon/tenantdb"
 	"github.com/jackc/pgx/v5"
@@ -24,6 +25,51 @@ const RuntimeSystemRole = "techstack_runtime_system"
 // runtime. Native Local and Guard serve through their single product-native
 // login and never receive it.
 const EnvRuntimeSystemDatabaseURL = "HOMELAB_RUNTIME_SYSTEM_DATABASE_URL"
+
+// Hosted PostgreSQL connection-pool caps aligned with the cluster-wide role
+// budgets in kombify-workspace infra/clickhouse/pg-connection-budget.json
+// (techstack_application=15, techstack_runtime_system=24):
+//   - Hosted application: (6 main + 1 lazy probe) * 2 rolling-deploy processes
+//   - 1 prepare/verify session = 15 <= 15.
+//   - Hosted runtime system (no probe): 11 * 2 rolling-deploy processes
+//   - 2 prepare/verify/operator sessions = 24 <= 24.
+const (
+	HostedApplicationMaxOpenConns   = 6
+	HostedApplicationMaxIdleConns   = 3
+	HostedRuntimeSystemMaxOpenConns = 11
+	HostedRuntimeSystemMaxIdleConns = 5
+	HostedPoolConnMaxIdleTime       = 2 * time.Minute
+)
+
+func clampHostedPoolLimits(cfg Config, maxOpen, maxIdle int) Config {
+	if cfg.MaxOpenConns <= 0 || cfg.MaxOpenConns > maxOpen {
+		cfg.MaxOpenConns = maxOpen
+	}
+	if cfg.MaxIdleConns <= 0 || cfg.MaxIdleConns > maxIdle {
+		cfg.MaxIdleConns = maxIdle
+	}
+	if cfg.MaxIdleConns > cfg.MaxOpenConns {
+		cfg.MaxIdleConns = cfg.MaxOpenConns
+	}
+	if cfg.ConnMaxIdleTime <= 0 || cfg.ConnMaxIdleTime > HostedPoolConnMaxIdleTime {
+		cfg.ConnMaxIdleTime = HostedPoolConnMaxIdleTime
+	}
+	return cfg
+}
+
+// ApplyHostedApplicationPoolLimits bounds the hosted application pool so two
+// overlapping Render processes plus pre-deploy preparation stay within the
+// cluster role ceiling without widening smaller caller-supplied limits.
+func ApplyHostedApplicationPoolLimits(cfg Config) Config {
+	return clampHostedPoolLimits(cfg, HostedApplicationMaxOpenConns, HostedApplicationMaxIdleConns)
+}
+
+// ApplyHostedRuntimeSystemPoolLimits bounds the hosted runtime-system pool so
+// two overlapping Render processes plus pre-deploy preparation stay within the
+// cluster role ceiling without widening smaller caller-supplied limits.
+func ApplyHostedRuntimeSystemPoolLimits(cfg Config) Config {
+	return clampHostedPoolLimits(cfg, HostedRuntimeSystemMaxOpenConns, HostedRuntimeSystemMaxIdleConns)
+}
 
 var errRuntimeSystemCustody = errors.New("runtime system login requires its distinct verified-transport database custody")
 
@@ -45,7 +91,7 @@ func RuntimeSystemConfig(application Config) (Config, error) {
 	if application.Backend != StoreBackendPostgres || strings.TrimSpace(application.DSN) == dsn {
 		return Config{}, errRuntimeSystemCustody
 	}
-	system := application
+	system := ApplyHostedRuntimeSystemPoolLimits(application)
 	system.DSN = dsn
 	return system, nil
 }

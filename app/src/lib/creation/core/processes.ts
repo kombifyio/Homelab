@@ -41,6 +41,8 @@ export interface CreationProcess {
    * setup autonomy, which Homelab writes into the new stack's bootstrap level).
    */
   asksSetupDepth: boolean;
+  /** Separate platform selection follows Access once the kit and domain are known. */
+  asksPlatformServices?: boolean;
   /** The Goals step asks where the homelab is managed (the dashboard surface). */
   asksDashboardSurface: boolean;
   /** Asks for the recommended distribution when a deployment is known. */
@@ -82,6 +84,7 @@ export const CREATION_PROCESSES: Record<
     run: "found",
     operation: "stack",
     asksSetupDepth: true,
+    asksPlatformServices: true,
     asksDashboardSurface: true,
   },
   /** A new deployment on a server that is already enrolled. */
@@ -124,6 +127,7 @@ export const CREATION_PROCESSES: Record<
     run: "found",
     operation: "stack",
     inactive: { login: EXISTING_OWNER },
+    asksPlatformServices: true,
     reusesOwner: true,
     appliesLaneDefaults: false,
     asksServerRole: true,
@@ -205,11 +209,13 @@ const SERVER_FIRST: readonly CreationStepKey[] = [
  * The same process for one use case opened from elsewhere (a use case on the
  * dashboard): where it runs comes first, then that use case alone. On a server
  * of the homelab it is a change of the homelab, so nothing else is asked.
+ * A first stack keeps the full Goals selection and its normal step order.
  */
 export function focusedOnUseCase(
   process: CreationProcess,
   goal: string,
 ): CreationProcess {
+  if (process.key === "stack") return process;
   return { ...process, order: SERVER_FIRST, focusGoal: goal };
 }
 

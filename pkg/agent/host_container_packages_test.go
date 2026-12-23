@@ -1,0 +1,267 @@
+package agent
+
+import (
+	"archive/tar"
+	"bytes"
+	"errors"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	agentpb "github.com/kombifyio/homelab/pkg/api/agentpb"
+	"github.com/kombifyio/homelab/pkg/containerpackages"
+	"github.com/kombifyio/homelab/pkg/stackkitcommand"
+)
+
+const custodyFixture = `{"apiVersion":"stackkit.own-application-custody/v1","applications":{
+ "blog":{"state":"running","bundle":{"application":{"name":"blog","adoptedFrom":{"containerId":"a"},"integrationOptions":{"securityObservability":true}},"installation":{"nodeRef":"node1"}}},
+ "notes":{"state":"running","bundle":{"application":{"name":"notes","adoptedFrom":{"containerId":"b"},"integrationOptions":{"securityObservability":false}},"installation":{"nodeRef":"node1"}}},
+ "gone":{"state":"removed","bundle":{"application":{"name":"gone","adoptedFrom":{"containerId":"c"},"integrationOptions":{"securityObservability":true}},"installation":{"nodeRef":"node1"}}},
+ "own":{"state":"running","bundle":{"application":{"name":"own","integrationOptions":{"securityObservability":true}},"installation":{"nodeRef":"node1"}}},
+ "mismatch":{"state":"running","bundle":{"application":{"name":"other","adoptedFrom":{"containerId":"d"},"integrationOptions":{"securityObservability":true}},"installation":{"nodeRef":"node1"}}}
+}}`
+
+func custodyWorkspace(t *testing.T, content string) string {
+	t.Helper()
+	workspace := t.TempDir()
+	dir := filepath.Join(workspace, ".stackkit", "own-applications")
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "state.json"), []byte(content), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return workspace
+}
+
+func refusalCode(err error) string {
+	var refusal *hostOperationRefusal
+	if errors.As(err, &refusal) {
+		return refusal.code
+	}
+	if err != nil {
+		return "error"
+	}
+	return ""
+}
+
+// The Guard reads a container only for the exact Compose project of a stacked,
+// not removed own application whose owner chose security observability.
+func TestAdmitStackedOwnApplicationMatrix(t *testing.T) {
+	workspace := custodyWorkspace(t, custodyFixture)
+	for project, want := range map[string]string{
+		"stackkit-own-blog-node1":         "",
+		"stackkit-own-blog-staging-node1": hostCodeContainerNotStacked, // sibling with a shared name prefix
+		"stackkit-own-blog-node2":         hostCodeContainerNotStacked, // another node's project
+		"stackkit-own-notes-node1":        hostCodeObservabilityNotOpt, // opted out
+		"stackkit-own-gone-node1":         hostCodeContainerNotStacked, // removed or restored to the original
+		"stackkit-own-own-node1":          hostCodeContainerNotStacked, // own application, never stacked
+		"stackkit-own-mismatch-node1":     hostCodeContainerNotStacked, // record key and name disagree
+		"stackkit-own-unknown-node1":      hostCodeContainerNotStacked, // unknown application
+		"immich":                          hostCodeContainerNotStacked, // portfolio or plain container
+		"":                                hostCodeContainerNotStacked,
+	} {
+		if got := refusalCode(admitStackedOwnApplication(workspace, project)); got != want {
+			t.Errorf("project %q: refusal %q, want %q", project, got, want)
+		}
+	}
+	if got := refusalCode(admitStackedOwnApplication("", "stackkit-own-blog-node1")); got != hostCodeWorkspaceMissing {
+		t.Errorf("without a workspace: %q", got)
+	}
+}
+
+func TestAdmitStackedOwnApplicationRefusesUnsafeCustody(t *testing.T) {
+	malformed := custodyWorkspace(t, "{")
+	if got := refusalCode(admitStackedOwnApplication(malformed, "stackkit-own-blog-node1")); got != hostCodeContainerNotStacked {
+		t.Errorf("malformed custody admitted: %q", got)
+	}
+	target := custodyWorkspace(t, custodyFixture)
+	linked := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(linked, ".stackkit", "own-applications"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(filepath.Join(target, ownApplicationCustodyPath), filepath.Join(linked, ownApplicationCustodyPath)); err != nil {
+		t.Fatal(err)
+	}
+	if got := refusalCode(admitStackedOwnApplication(linked, "stackkit-own-blog-node1")); got != hostCodeContainerNotStacked {
+		t.Errorf("symlinked custody admitted: %q", got)
+	}
+	large := custodyWorkspace(t, `{"applications":{},"pad":"`+strings.Repeat("x", ownApplicationCustodyLimit)+`"}`)
+	if got := refusalCode(admitStackedOwnApplication(large, "stackkit-own-blog-node1")); got != hostCodeContainerNotStacked {
+		t.Errorf("oversized custody admitted: %q", got)
+	}
+}
+
+// The operation is closed: one full container ID, nothing else.
+func TestContainerPackagesCommandIsClosed(t *testing.T) {
+	id := strings.Repeat("a", 64)
+	base := func() *agentpb.StackKitCommand {
+		return &agentpb.StackKitCommand{CommandId: "pkg-1", Operation: agentpb.StackKitOperation_STACKKIT_OPERATION_HOST_CONTAINER_PACKAGES, HostTarget: id,
+			Release: &agentpb.StackKitReleasePin{Version: "v0.65.4", PlatformOs: "linux", PlatformArch: "amd64", ArchiveSha256: strings.Repeat("a", 64), ReleaseIndexSha256: strings.Repeat("b", 64)}}
+	}
+	if err := stackkitcommand.ValidateCommand(base()); err != nil {
+		t.Fatalf("valid read refused: %v", err)
+	}
+	for name, mutate := range map[string]func(*agentpb.StackKitCommand){
+		"short id":       func(c *agentpb.StackKitCommand) { c.HostTarget = "zfx-blog" },
+		"flag":           func(c *agentpb.StackKitCommand) { c.HostTarget = "-" + id[1:] },
+		"upper hex":      func(c *agentpb.StackKitCommand) { c.HostTarget = strings.ToUpper(id) },
+		"path":           func(c *agentpb.StackKitCommand) { c.HostTarget = id + ":/etc/shadow" },
+		"action":         func(c *agentpb.StackKitCommand) { c.HostAction = "restart" },
+		"limit":          func(c *agentpb.StackKitCommand) { c.HostListLimit = 5 },
+		"owner approved": func(c *agentpb.StackKitCommand) { c.OwnerApproved = true },
+		"workspace":      func(c *agentpb.StackKitCommand) { c.WorkingDirectory = "/opt/stackkit" },
+		"service":        func(c *agentpb.StackKitCommand) { c.ServiceKey = "blog" },
+	} {
+		command := base()
+		mutate(command)
+		if err := stackkitcommand.ValidateCommand(command); err == nil {
+			t.Errorf("%s: admitted", name)
+		}
+	}
+	if stackkitcommand.IsMutatingCommand(base()) {
+		t.Error("the package read is classified as mutating")
+	}
+	if !stackkitcommand.IsGuardHostOperation(agentpb.StackKitOperation_STACKKIT_OPERATION_HOST_CONTAINER_PACKAGES) ||
+		stackkitcommand.IsGuardHostMutation(agentpb.StackKitOperation_STACKKIT_OPERATION_HOST_CONTAINER_PACKAGES) {
+		t.Error("the package read is not a read-only Guard host operation")
+	}
+}
+
+func TestCustodyRefusesALinkedDirectory(t *testing.T) {
+	target := custodyWorkspace(t, custodyFixture)
+	linked := t.TempDir()
+	if err := os.Symlink(filepath.Join(target, ".stackkit"), filepath.Join(linked, ".stackkit")); err != nil {
+		t.Fatal(err)
+	}
+	if got := refusalCode(admitStackedOwnApplication(linked, "stackkit-own-blog-node1")); got != hostCodeContainerNotStacked {
+		t.Errorf("custody behind a linked directory admitted: %q", got)
+	}
+}
+
+func tarArchive(t *testing.T, entries ...*tar.Header) []byte {
+	t.Helper()
+	var buffer bytes.Buffer
+	writer := tar.NewWriter(&buffer)
+	for _, header := range entries {
+		if err := writer.WriteHeader(header); err != nil {
+			t.Fatal(err)
+		}
+		if header.Typeflag == tar.TypeReg {
+			if _, err := writer.Write(bytes.Repeat([]byte("x"), int(header.Size))); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	_ = writer.Close()
+	return buffer.Bytes()
+}
+
+// A link in the copied archive is never followed or read; a cut archive is
+// unknown, never empty.
+func TestReadTarFiles(t *testing.T) {
+	archive := tarArchive(t,
+		&tar.Header{Name: "os-release", Typeflag: tar.TypeSymlink, Linkname: "../usr/lib/os-release"},
+		&tar.Header{Name: "status.d/", Typeflag: tar.TypeDir, Mode: 0o755},
+		&tar.Header{Name: "status.d/base", Typeflag: tar.TypeReg, Size: 3, Mode: 0o644},
+		&tar.Header{Name: "../escape", Typeflag: tar.TypeReg, Size: 2, Mode: 0o644},
+	)
+	files, complete := readTarFiles(bytes.NewReader(archive))
+	if !complete || len(files) != 1 || string(files[0]) != "xxx" {
+		t.Fatalf("files %q complete %v", files, complete)
+	}
+	if _, complete := readTarFiles(bytes.NewReader(archive[:600])); complete {
+		t.Fatal("a cut archive must not count as complete")
+	}
+}
+
+func TestCappedWriterStopsAtTheBound(t *testing.T) {
+	stopped := false
+	writer := &cappedWriter{buffer: &bytes.Buffer{}, limit: 4, stop: func() { stopped = true }}
+	if n, err := writer.Write([]byte("abc")); n != 3 || err != nil {
+		t.Fatal("below the bound must pass")
+	}
+	if _, err := writer.Write([]byte("de")); err == nil || !writer.overflow || !stopped || writer.buffer.Len() != 3 {
+		t.Fatalf("over the bound: overflow=%v stopped=%v kept=%d", writer.overflow, stopped, writer.buffer.Len())
+	}
+}
+
+// A database counts only when it was read completely and yielded packages.
+func TestPackageDatabaseParsing(t *testing.T) {
+	dpkg := "Package: libssl3\nStatus: install ok installed\nVersion: 3.0.11-1~deb12u2\nSource: openssl\nDescription: x\n continued\n\n" +
+		"Package: removed\nStatus: deinstall ok config-files\nVersion: 1\n\nPackage: bash\nStatus: install ok installed\nVersion: 5.2.15-2+b2\n"
+	packages, valid := containerpackages.ParseDpkgStatus([]byte(dpkg))
+	if !valid || len(packages) != 2 || packages[0].Source != "openssl" || packages[1].Name != "bash" {
+		t.Fatalf("dpkg: %+v %v", packages, valid)
+	}
+	if _, longOK := containerpackages.ParseDpkgStatus([]byte("Package: a\nVersion: 1\nX: " + strings.Repeat("y", 70<<10) + "\n")); longOK {
+		t.Error("a line over the bound must make the database unreadable")
+	}
+	if _, versionOK := containerpackages.ParseDpkgStatus([]byte("Package: a\nStatus: install ok installed\n")); versionOK {
+		t.Error("a package without a version must make the database unreadable")
+	}
+	if garbage, garbageOK := containerpackages.ParseDpkgStatus([]byte("garbage\x00\x01\n\n")); !garbageOK || len(garbage) != 0 {
+		t.Error("garbage yields no package")
+	}
+	many := strings.Repeat("Package: p\nVersion: 1\n\n", containerpackages.MaxPackages+50)
+	if packages, _ := containerpackages.ParseDpkgStatus([]byte(many)); len(packages) != containerpackages.MaxPackages+1 ||
+		!containerpackages.NewSet(containerpackages.ManagerDpkg, packages).Truncated {
+		t.Errorf("the package bound: kept %d", len(packages))
+	}
+	apk, apkOK := containerpackages.ParseApkInstalled([]byte("C:Q1x\nP:musl\nV:1.2.5-r9\no:musl\n\nP:busybox\nV:1.37.0-r12\n"))
+	if !apkOK || len(apk) != 2 || apk[0].Source != "musl" {
+		t.Fatalf("apk: %+v %v", apk, apkOK)
+	}
+	// An empty database yields no package set at all.
+	inventory := buildContainerInventory(map[string][][]byte{"/var/lib/dpkg/status": {[]byte("")}, "/etc/os-release": {[]byte("ID=debian\nVERSION_ID=12\n")}}, map[string]bool{})
+	if len(inventory.Sets) != 1 || len(inventory.Sets[0].Packages) != 0 {
+		t.Fatalf("inventory of an empty database: %+v", inventory)
+	}
+}
+
+func TestInventoryValidationBoundsOSFields(t *testing.T) {
+	good := containerpackages.Inventory{Schema: containerpackages.Schema, OS: containerpackages.ParseOSRelease([]byte("ID=debian\nID_LIKE=\"debian rhel\"\nVERSION_ID=12\n"))}
+	if !good.Validate() || good.OS.IDLike != "debian rhel" {
+		t.Fatalf("valid os-release refused: %+v", good.OS)
+	}
+	hostile := containerpackages.ParseOSRelease([]byte("ID=debian\nID_LIKE=\"debian <script>\"\n"))
+	if hostile.IDLike != "debian" {
+		t.Errorf("unsafe ID_LIKE token kept: %q", hostile.IDLike)
+	}
+	for _, osInfo := range []containerpackages.OS{{ID: "debian\nx"}, {VersionID: strings.Repeat("1", 200)}, {IDLike: "debian <x>"}} {
+		if (containerpackages.Inventory{Schema: containerpackages.Schema, OS: osInfo}).Validate() {
+			t.Errorf("unsafe os accepted: %+v", osInfo)
+		}
+	}
+}
+
+// Malformed integration options in the custody are no choice.
+func TestCustodyWithMalformedOptionsIsRefused(t *testing.T) {
+	workspace := custodyWorkspace(t, `{"applications":{"blog":{"state":"running","bundle":{"application":{"name":"blog","adoptedFrom":{"containerId":"a"},"integrationOptions":"yes"},"installation":{"nodeRef":"node1"}}}}}`)
+	if got := refusalCode(admitStackedOwnApplication(workspace, "stackkit-own-blog-node1")); got != hostCodeContainerNotStacked {
+		t.Errorf("malformed options admitted: %q", got)
+	}
+	missing := custodyWorkspace(t, `{"applications":{"blog":{"state":"running","bundle":{"application":{"name":"blog","adoptedFrom":{"containerId":"a"}},"installation":{"nodeRef":"node1"}}}}}`)
+	if got := refusalCode(admitStackedOwnApplication(missing, "stackkit-own-blog-node1")); got != hostCodeObservabilityNotOpt {
+		t.Errorf("missing options must mean not chosen: %q", got)
+	}
+}
+
+// The dpkg status and the apk database are one file each; a directory of
+// files at either path is unreadable, never a partial set.
+func TestPackageDatabaseMustBeOneFile(t *testing.T) {
+	osRelease := map[string][][]byte{"/etc/os-release": {[]byte("ID=alpine\nVERSION_ID=3.23.2\n")}}
+	files := map[string][][]byte{"/lib/apk/db/installed": {[]byte("P:musl\nV:1.2.5-r9\n"), []byte("P:x\n" + strings.Repeat("y", 70<<10) + "\n")}}
+	for k, v := range osRelease {
+		files[k] = v
+	}
+	inventory := buildContainerInventory(files, map[string]bool{})
+	if len(inventory.Sets) != 0 || len(inventory.Unreadable) != 1 || inventory.Unreadable[0] != containerpackages.ManagerApk {
+		t.Errorf("apk directory: %+v", inventory)
+	}
+	dpkg := buildContainerInventory(map[string][][]byte{"/var/lib/dpkg/status": {[]byte("Package: a\nVersion: 1\n"), []byte("Package: b\nVersion: 1\n")}}, map[string]bool{})
+	if len(dpkg.Sets) != 0 || len(dpkg.Unreadable) != 1 || dpkg.Unreadable[0] != containerpackages.ManagerDpkg {
+		t.Errorf("dpkg status directory: %+v", dpkg)
+	}
+}

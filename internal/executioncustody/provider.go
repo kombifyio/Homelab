@@ -38,21 +38,21 @@ type Provider struct {
 }
 
 type providerRequest struct {
-	Envelope                                                                 *middleware.VerifiedEdgeEnvelope
-	Cursor                                                                   string
-	Limit                                                                    int
-	NativeAdmission                                                          *providercontrol.NativeProvisionAdmissionRequest
-	StackID, ServerID                                                        string
-	Target                                                                   *jobs.ManagedRuntimeTargetRequest
-	Lease                                                                    *jobs.ManagedLeaseRequest
-	Decommission                                                             *jobs.ManagedLeaseDecommissionRequest
-	Slot                                                                     *jobs.ManagedRuntimeSlotGenerationRequest
-	Power                                                                    *monthlyruntime.PowerRequest
-	SSH                                                                      *monthlyruntime.SSHAccessRequest
-	Reconnect                                                                *monthlyruntime.AgentReconnectRequest
-	Discovery                                                                *providercontrol.ProvisionDiscoveryWorkflowRequest
-	Resolution                                                               *providercontrol.ProvisionResolutionWorkflowRequest
-	TenantID, OwnerID, LeaseID, OperationID, ProviderID, Region, IncidentKey string
+	Envelope                                                                             *middleware.VerifiedEdgeEnvelope
+	Cursor                                                                               string
+	Limit                                                                                int
+	NativeAdmission                                                                      *providercontrol.NativeProvisionAdmissionRequest
+	StackID, ServerID                                                                    string
+	Target                                                                               *jobs.ManagedRuntimeTargetRequest
+	Lease                                                                                *jobs.ManagedLeaseRequest
+	Decommission                                                                         *jobs.ManagedLeaseDecommissionRequest
+	Slot                                                                                 *jobs.ManagedRuntimeSlotGenerationRequest
+	Power                                                                                *monthlyruntime.PowerRequest
+	SSH                                                                                  *monthlyruntime.SSHAccessRequest
+	Reconnect                                                                            *monthlyruntime.AgentReconnectRequest
+	Discovery                                                                            *providercontrol.ProvisionDiscoveryWorkflowRequest
+	Resolution                                                                           *providercontrol.ProvisionResolutionWorkflowRequest
+	TenantID, OwnerID, LeaseID, OperationID, ProviderID, Region, OfferingID, IncidentKey string
 }
 type providerReply struct {
 	Value       json.RawMessage
@@ -286,7 +286,7 @@ func (p *Provider) serve(w http.ResponseWriter, r *http.Request, grant CallerGra
 			deny()
 			return
 		}
-		value, err = p.Runtime.ReadCreateProtection(ctx, request.TenantID, request.ProviderID, request.Region)
+		value, err = p.Runtime.ReadCreateProtectionForOffering(ctx, request.TenantID, request.ProviderID, request.Region, request.OfferingID)
 	case "provider/held":
 		if request.TenantID != grant.TenantID || request.OwnerID != grant.OwnerID {
 			deny()
@@ -355,7 +355,9 @@ func (p *Provider) serve(w http.ResponseWriter, r *http.Request, grant CallerGra
 }
 
 func (client *Remote) providerCall(ctx context.Context, action string, input providerRequest, output any) error {
-	if action == "preflight" || action == "create" {
+	// An order of Homelab's own rests on no request of the owner, also when one
+	// happens to run: its plan is read where it is admitted.
+	if (action == "preflight" || action == "create") && !input.Lease.OwnOrder {
 		input.Envelope = middleware.VerifiedEdgeEnvelopeFromContext(ctx)
 	}
 	var reply providerReply

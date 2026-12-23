@@ -74,6 +74,9 @@ func (s *PostgresStore) UpsertService(ctx context.Context, service Service) (*Se
 
 	var out *Service
 	err = s.withTenant(ctx, tenantID, func(tx *sql.Tx) error {
+		if err := lockUpdateGroupWriterTx(ctx, tx, tenantID); err != nil {
+			return err
+		}
 		saved, err := scanService(tx.QueryRowContext(ctx, `
 			INSERT INTO services (
 				id, tenant_id, instance_id, stack_id, node_id, service_key, name, status,
@@ -236,6 +239,9 @@ func (s *PostgresStore) DeleteService(ctx context.Context, tenantID, serviceID s
 		return fmt.Errorf("controlplane: tenant id required")
 	}
 	return s.withTenant(ctx, tenantID, func(tx *sql.Tx) error {
+		if err := lockUpdateGroupWriterTx(ctx, tx, tenantID); err != nil {
+			return err
+		}
 		res, err := tx.ExecContext(ctx, `
 			DELETE FROM services
 			WHERE tenant_id = $1 AND id = $2

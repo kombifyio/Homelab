@@ -45,6 +45,7 @@
     runStackKitLifecycleOperation,
     getKitDeployment,
     stackKitRecoveryPoints,
+    stackKitOffsiteCopy,
     stackKitStagedRestore,
     stackKitRestoreAdmission,
     stackKitRestoreOutcome,
@@ -52,6 +53,7 @@
     stackKitRestoreNotAdmitted,
     stackKitBackupResultMatchesScope,
     type StackKitRecoveryPoint,
+    type StackKitOffsiteCopy,
     type StackKitBackupOperation,
     type StackKitRestoreBinding,
     type StackKitRestoreAdmission,
@@ -88,6 +90,8 @@
     agentId?: string;
     /** The page's own verdict that this server may be detached by its owner. */
     canDetach?: boolean;
+    /** The page holds a correction for settings the server no longer accepts. */
+    settingsRefused?: boolean;
     /** Reread the read model after an action changed something. */
     onChanged?: () => void | Promise<void>;
     onDetached?: () => void | Promise<void>;
@@ -100,6 +104,7 @@
     stackId,
     agentId,
     canDetach = false,
+    settingsRefused = false,
     onChanged,
     onDetached,
   }: Props = $props();
@@ -112,7 +117,10 @@
     return () => clearInterval(timer);
   });
 
-  const evidence = $derived(collectGuardEvidence(server, capabilities));
+  const evidence = $derived({
+    ...collectGuardEvidence(server, capabilities),
+    ...(settingsRefused ? { settings_refused: true } : {}),
+  });
   const assessment = $derived(assessGuard(evidence, now));
   const notices = $derived(protectionNotices(evidence));
   const findings = $derived(
@@ -271,6 +279,9 @@
       : null,
   );
   let recoveryPoints = $state<StackKitRecoveryPoint[]>([]);
+  // This server's newest remote copy, when its backup status reports an
+  // attached store. Null on a server without one (its backup stays local).
+  let offsiteCopy = $state<StackKitOffsiteCopy | null>(null);
   let selectedAnchor = $state("");
   let confirmingRestore = $state(false);
   let backupPhase = $state<
@@ -307,6 +318,7 @@
       backupAttempt++;
       closeBackupJob();
       recoveryPoints = [];
+      offsiteCopy = null;
       selectedAnchor = "";
       confirmingRestore = false;
       backupPhase = "idle";
@@ -498,6 +510,7 @@
           }
           if (operation === "backup_status") {
             recoveryPoints = stackKitRecoveryPoints(job.result, node, scope);
+            offsiteCopy = stackKitOffsiteCopy(job.result, node, scope);
             selectedAnchor = "";
             backupPhase = "loaded";
           } else {
@@ -530,6 +543,7 @@
           return;
         }
         recoveryPoints = [];
+        offsiteCopy = null;
         selectedAnchor = "";
         backupPhase = "loaded";
         close();
@@ -565,6 +579,7 @@
     closeBackupJob();
     backupError = null;
     recoveryPoints = [];
+    offsiteCopy = null;
     selectedAnchor = "";
     confirmingRestore = false;
     backupPhase = "loading";
@@ -601,6 +616,7 @@
     } catch (cause) {
       if (attempt !== backupAttempt) return;
       backupError = parseApiError(cause).message;
+      offsiteCopy = null;
       backupPhase = "loaded";
     }
   }
@@ -1100,6 +1116,19 @@
       <p class="mt-2 text-xs text-muted-foreground">
         {tr("guard.backup.recorded")}
       </p>
+      {#if offsiteCopy}
+        <p class="mt-2 text-sm text-muted-foreground" role="status">
+          {#if offsiteCopy.state === "succeeded" && offsiteCopy.time}
+            {tr("guard.backup.offsiteDone", { when: formatTime(offsiteCopy.time) })}
+          {:else if offsiteCopy.state === "running"}
+            {tr("guard.backup.offsiteRunning")}
+          {:else if offsiteCopy.state === "failed"}
+            {tr("guard.backup.offsiteFailed")}
+          {:else}
+            {tr("guard.backup.offsiteNone")}
+          {/if}
+        </p>
+      {/if}
       {#if backupError}
         <p class="mt-2 text-sm text-destructive" role="alert">{backupError}</p>
       {/if}

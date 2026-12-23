@@ -45,6 +45,7 @@ const (
 	ownAppActionRestart            = "restart"
 	ownAppActionUpdate             = "update"
 	ownAppActionRollback           = "rollback"
+	ownAppActionRemove             = "remove"
 	ownAppActionCheckpointRollback = "checkpoint_rollback"
 	ownAppActionCheckpointDiscard  = "checkpoint_discard"
 )
@@ -53,28 +54,109 @@ const (
 // application. Its Compose project is stackkit-own-<name>-<node>; the name is
 // the one its Stack it record holds, never guessed from the project.
 type serviceOwnApplication struct {
-	ProjectRef string                     `json:"project_ref"`
-	Name       string                     `json:"name,omitempty"`
-	Actions    []string                   `json:"actions"`
-	ReasonCode string                     `json:"reason_code,omitempty"`
-	Status     *jobs.OwnApplicationStatus `json:"status,omitempty"`
+	ProjectRef         string                          `json:"project_ref"`
+	Name               string                          `json:"name,omitempty"`
+	Actions            []string                        `json:"actions"`
+	ReasonCode         string                          `json:"reason_code,omitempty"`
+	Status             *jobs.OwnApplicationStatus      `json:"status,omitempty"`
+	IntegrationOptions *jobs.StackItIntegrationOptions `json:"integration_options,omitempty"`
+	// Security and Monitoring are the results of the two optional Stack it
+	// integrations, set only while the single resolver resolves the row to a
+	// stacked application whose owner chose them.
+	Security   *ownApplicationSecurity      `json:"security,omitempty"`
+	Monitoring *jobs.MonitoringRegistration `json:"monitoring,omitempty"`
 }
 
 type ownApplicationNamesKey struct{}
+type ownApplicationAdoptionsKey struct{}
 
-// withOwnApplicationNames carries the Stack it names of every stack in rows,
-// so a read projection resolves an own application's name without guessing
-// where its name ends and its node reference begins.
+// withOwnApplicationNames carries the Stack it adoption records and names of
+// every stack in rows, so read projections and version/CVE evaluators resolve
+// an own application's name, source_image and integration_options without
+// guessing where its name ends and its node reference begins.
 func withOwnApplicationNames(ctx context.Context, rows []controlplane.ServiceRuntime) context.Context {
 	names := map[string][]string{}
+	adoptions := map[string][]jobs.OwnApplicationAdoption{}
 	for i := range rows {
 		if record, ok := jobs.ReadOwnApplicationAdoption(&rows[i]); ok && (record.State == "stacked" || record.State == "released") {
 			if !slices.Contains(names[rows[i].StackID], record.Name) {
 				names[rows[i].StackID] = append(names[rows[i].StackID], record.Name)
 			}
+			adoptions[rows[i].StackID] = append(adoptions[rows[i].StackID], record)
 		}
 	}
-	return context.WithValue(ctx, ownApplicationNamesKey{}, names)
+	ctx = context.WithValue(ctx, ownApplicationNamesKey{}, names)
+	return context.WithValue(ctx, ownApplicationAdoptionsKey{}, adoptions)
+}
+
+func ownApplicationAdoptionsFrom(ctx context.Context, stackID string) ([]jobs.OwnApplicationAdoption, bool) {
+	adoptions, ok := ctx.Value(ownApplicationAdoptionsKey{}).(map[string][]jobs.OwnApplicationAdoption)
+	if !ok {
+		return nil, false
+	}
+	return adoptions[stackID], true
+}
+
+func resolveOwnApplicationAdoption(projectSuffix string, records []jobs.OwnApplicationAdoption) (jobs.OwnApplicationAdoption, bool) {
+	var best jobs.OwnApplicationAdoption
+	matched := false
+	for _, record := range records {
+		if strings.HasPrefix(projectSuffix, record.Name+"-") && (!matched || len(record.Name) > len(best.Name)) {
+			best = record
+			matched = true
+		}
+	}
+	return best, matched
+}
+
+func (h *serviceRuntimeHandlers) ownApplicationAdoptionFor(ctx context.Context, service controlplane.ServiceRuntime) (jobs.OwnApplicationAdoption, bool) {
+	suffix := ownApplicationNameOf(service)
+	if suffix == "" {
+		return jobs.OwnApplicationAdoption{}, false
+	}
+	records, ok := ownApplicationAdoptionsFrom(ctx, service.StackID)
+	if !ok && h.store != nil {
+		rows, err := h.store.ListServiceRuntimes(ctx, service.TenantID, service.StackID, "")
+		if err != nil {
+			return jobs.OwnApplicationAdoption{}, false
+		}
+		records, _ = ownApplicationAdoptionsFrom(withOwnApplicationNames(ctx, rows), service.StackID)
+	}
+	return resolveOwnApplicationAdoption(suffix, records)
+}
+
+func (h *serviceRuntimeHandlers) ownApplicationIntegrationOptions(ctx context.Context, service controlplane.ServiceRuntime) *jobs.StackItIntegrationOptions {
+	if status, ok := jobs.ReadOwnApplicationStatus(&service); ok && status.IntegrationOptions != nil {
+		return status.IntegrationOptions
+	}
+	if record, ok := h.ownApplicationAdoptionFor(ctx, service); ok && record.IntegrationOptions != nil {
+		return record.IntegrationOptions
+	}
+	return nil
+}
+
+func (h *serviceRuntimeHandlers) ownApplicationSourceImage(ctx context.Context, service controlplane.ServiceRuntime) string {
+	if status, ok := jobs.ReadOwnApplicationStatus(&service); ok && strings.TrimSpace(status.SourceImage) != "" {
+		return strings.TrimSpace(status.SourceImage)
+	}
+	if record, ok := h.ownApplicationAdoptionFor(ctx, service); ok {
+		identity := stringMapFromAny(service.Metadata["runtime_identity"])
+		if composeSvc := identity["service"]; composeSvc != "" && len(record.SourceImages) > 0 {
+			if svcImg := strings.TrimSpace(record.SourceImages[composeSvc]); svcImg != "" {
+				return svcImg
+			}
+		}
+		if strings.TrimSpace(record.SourceImage) != "" {
+			return strings.TrimSpace(record.SourceImage)
+		}
+	}
+	if src := strings.TrimSpace(stringFromAnyMap(service.Metadata, "source_image")); src != "" {
+		return src
+	}
+	if status, ok := jobs.ReadOwnApplicationStatus(&service); ok && strings.TrimSpace(status.Image) != "" {
+		return strings.TrimSpace(status.Image)
+	}
+	return strings.TrimSpace(stringFromAnyMap(service.Metadata, "image"))
 }
 
 func ownApplicationNamesFrom(ctx context.Context, stackID string) ([]string, bool) {
@@ -127,6 +209,8 @@ func (h *serviceRuntimeHandlers) ownApplicationProjection(ctx context.Context, s
 		out.Status = &status
 	}
 	out.Name = h.ownApplicationNameFor(ctx, service)
+	out.IntegrationOptions = h.ownApplicationIntegrationOptions(ctx, service)
+	out.Security, out.Monitoring = h.optionalIntegrationResults(ctx, service)
 	switch {
 	case out.Name == "":
 		out.ReasonCode = "own_application_not_stacked"
@@ -153,7 +237,7 @@ func (h *serviceRuntimeHandlers) ownApplicationProjection(ctx context.Context, s
 	case "stopped", "exited":
 		out.Actions = append(out.Actions, ownAppActionStart)
 	}
-	out.Actions = append(out.Actions, ownAppActionRollback, ownAppActionBackup)
+	out.Actions = append(out.Actions, ownAppActionRollback, ownAppActionBackup, ownAppActionRemove)
 	if out.Status != nil && out.Status.Checkpoint != nil {
 		switch out.Status.Checkpoint.State {
 		case "retained", "kept":
@@ -276,8 +360,8 @@ func (h *serviceRuntimeHandlers) startOwnApplicationOperation(e *httpx.Event) er
 	switch {
 	case !known:
 		return httpx.BadRequest(e, "operation must be status, logs, backup, review, update_review, checkpoint_rollback_review or checkpoint_discard_review", nil)
-	case (step == stackkitcommand.OwnApplicationReview) != (r.Action != "") || (r.Action != "" && !slices.Contains([]string{"start", "stop", "restart", "rollback"}, r.Action)):
-		return httpx.BadRequest(e, "review names exactly one of start, stop, restart or rollback", nil)
+	case (step == stackkitcommand.OwnApplicationReview) != (r.Action != "") || (r.Action != "" && !slices.Contains([]string{"start", "stop", "restart", "rollback", "remove"}, r.Action)):
+		return httpx.BadRequest(e, "review names exactly one of start, stop, restart, rollback or remove", nil)
 	case (step == stackkitcommand.OwnApplicationUpdateReview) != (r.ImageTag != "") || (r.ImageTag != "" && !stackkitcommand.ValidOwnApplicationImageTag(r.ImageTag)) || (r.AllowMajor && step != stackkitcommand.OwnApplicationUpdateReview):
 		return httpx.BadRequest(e, "update_review names exactly one version tag", nil)
 	case (step == stackkitcommand.OwnApplicationCheckpointRollbackReview || step == stackkitcommand.OwnApplicationCheckpointDiscardReview) != (r.Checkpoint != "") || (r.Checkpoint != "" && !stackkitcommand.ValidOwnApplicationOperationID(r.Checkpoint)):
@@ -377,7 +461,11 @@ func (h *serviceRuntimeHandlers) enqueueOwnApplication(e *httpx.Event, t ownAppl
 	if err := refuseDuringServerMaintenance(e, h.servers, t.tenant, controlplane.ServerMaintenanceScope{ServerID: target.server.ID, AgentID: target.server.WorkerID}); err != nil {
 		return err
 	}
-	if !h.catalogDispatches(e.Request.Context(), t.tenant, t.stack.ID, "own-application."+request.Step) {
+	dispatchable := h.catalogDispatches(e.Request.Context(), t.tenant, t.stack.ID, "own-application."+request.Step)
+	if !dispatchable && request.Step == stackkitcommand.OwnApplicationRemove {
+		dispatchable = h.catalogDispatches(e.Request.Context(), t.tenant, t.stack.ID, "own-application."+stackkitcommand.OwnApplicationReview)
+	}
+	if !dispatchable {
 		return ownApplicationRefusal(e, http.StatusServiceUnavailable, "The pinned StackKits release does not run this own application operation", "own_application_release_unavailable")
 	}
 	lifecycle.AgentID, lifecycle.StackKit = target.server.WorkerID, target.stackKit

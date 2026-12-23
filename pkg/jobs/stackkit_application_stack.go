@@ -92,6 +92,8 @@ func applicationStackCommand(req StackKitLifecycleRequest, release stackkitrelea
 		c.StackItCpus = req.Application.CPUs
 		c.StackItAdoptComposeProject = req.Application.AdoptComposeProject
 		c.StackItHttpService = req.Application.HTTPService
+		c.StackItSecurityObservability = req.Application.SecurityObservability
+		c.StackItMonitoringIntegration = req.Application.MonitoringIntegration
 	}
 	if !applicationStackRead(req.Operation) {
 		c.ApplicationOperationId = req.DurableJobID
@@ -250,18 +252,31 @@ func applicationStackFence(head *controlplane.ServiceEventResult, binding *Appli
 		head.Service.ManagementState == binding.ExpectedManagementState && jobID == binding.ExpectedAdoptionJobID
 }
 
+// StackItIntegrationOptions records the explicit opt-in integration choices
+// persisted on a stacked own application (both default to false).
+type StackItIntegrationOptions struct {
+	SecurityObservability bool `json:"security_observability"`
+	MonitoringIntegration bool `json:"monitoring_integration"`
+}
+
 // OwnApplicationAdoption is the Stack it record projected onto the original
 // container's service row.
 type OwnApplicationAdoption struct {
-	ProfileRef          string     `json:"profile_ref"`
-	State               string     `json:"state"`
-	Name                string     `json:"name"`
-	WorkloadRef         string     `json:"workload_ref"`
-	OriginalContainerID string     `json:"original_container_id"`
-	PlanDigest          string     `json:"plan_digest,omitempty"`
-	RetainUntil         *time.Time `json:"retain_until,omitempty"`
-	JobID               string     `json:"job_id"`
-	ProjectedAt         time.Time  `json:"projected_at"`
+	ProfileRef          string                     `json:"profile_ref"`
+	State               string                     `json:"state"`
+	Name                string                     `json:"name"`
+	WorkloadRef         string                     `json:"workload_ref"`
+	OriginalContainerID string                     `json:"original_container_id"`
+	SourceImage         string                     `json:"source_image,omitempty"`
+	SourceImages        map[string]string          `json:"source_images,omitempty"`
+	IntegrationOptions  *StackItIntegrationOptions `json:"integration_options,omitempty"`
+	PlanDigest          string                     `json:"plan_digest,omitempty"`
+	RetainUntil         *time.Time                 `json:"retain_until,omitempty"`
+	// StackedAt is when this generation of the application was stacked; set
+	// only by the stack lifecycle. A status older than it is ignored.
+	StackedAt   *time.Time `json:"stacked_at,omitempty"`
+	JobID       string     `json:"job_id"`
+	ProjectedAt time.Time  `json:"projected_at"`
 }
 
 // ReadOwnApplicationAdoption returns the Stack it record of a service row.
@@ -301,6 +316,29 @@ func projectApplicationStack(ctx context.Context, cfg StackKitLifecycleConfig, o
 	switch req.Operation {
 	case StackKitLifecycleApplicationStack:
 		record.State, record.PlanDigest, record.RetainUntil = "stacked", r.PlanDigest, r.RetainUntil
+		stackedAt := record.ProjectedAt
+		record.StackedAt = &stackedAt
+		sourceImage := r.SourceImage
+		if sourceImage == "" {
+			if rawImage, ok := head.Service.Metadata["image"].(string); ok {
+				sourceImage = rawImage
+			}
+		}
+		if sourceImage != "" {
+			record.SourceImage = sourceImage
+		}
+		if len(r.SourceImages) > 0 {
+			record.SourceImages = r.SourceImages
+		}
+		opts := &StackItIntegrationOptions{
+			SecurityObservability: req.Application.SecurityObservability,
+			MonitoringIntegration: req.Application.MonitoringIntegration,
+		}
+		if r.IntegrationOptions != nil {
+			opts.SecurityObservability = r.IntegrationOptions.SecurityObservability
+			opts.MonitoringIntegration = r.IntegrationOptions.MonitoringIntegration
+		}
+		record.IntegrationOptions = opts
 	case StackKitLifecycleApplicationStackRestoreOriginal:
 		record.State, record.RetainUntil = "restored", nil
 	case StackKitLifecycleApplicationStackReleaseOriginal:

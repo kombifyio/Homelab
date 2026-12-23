@@ -164,9 +164,6 @@ func newAdvancedDispatcher(ctx context.Context, sender StackKitCommandSender, is
 	if request.WizardExtend != nil && binding.StackID != request.StackKitInstanceID {
 		return nil, fmt.Errorf("wizard extension differs from the enrolled Advanced instance")
 	}
-	if request.BackupRenewal != nil && binding.StackID != request.StackKitInstanceID {
-		return nil, fmt.Errorf("backup renewal differs from enrolled Advanced instance")
-	}
 	stackID := firstNonEmpty(binding.StackID, request.StackKitInstanceID)
 	if stackID == "" {
 		return nil, fmt.Errorf("managed deployment has no StackKit stack id for its Advanced capability")
@@ -199,7 +196,7 @@ func (d *advancedDispatcher) require(steps ...string) ([]string, error) {
 func (d *advancedDispatcher) issue(ctx context.Context, operations []string) (advancedissuer.Capability, error) {
 	capability, err := d.issuer.Issue(ctx, advancedissuer.Request{
 		TenantID: d.request.TenantID, DeploymentID: d.request.StackID, StackID: d.stackID,
-		OwnerRef: d.binding.OwnerRef, Operations: operations, TTL: advancedissuer.DefaultTTL, BackupRenewal: d.request.BackupRenewal,
+		OwnerRef: d.binding.OwnerRef, Operations: operations, TTL: advancedissuer.DefaultTTL,
 	})
 	if err != nil {
 		return advancedissuer.Capability{}, fmt.Errorf("issue Advanced capability for %s: %w", strings.Join(operations, ", "), err)
@@ -249,6 +246,9 @@ func (d *advancedDispatcher) dispatch(ctx context.Context, commandID, step strin
 				Operation: catalogOperation, ReasonCode: denial.ReasonCode, Message: denial.Message,
 			}
 		}
+		if step == stackKitStepChangeSetCreate && stackKitServerBusy(result) {
+			return stackkitcommand.AdvancedOperationResult{}, normalized, errStackKitServerBusy
+		}
 		return stackkitcommand.AdvancedOperationResult{}, normalized, fmt.Errorf("StackKits %s failed with exit code %d: %s", catalogOperation, result.ExitCode, strings.TrimSpace(result.Stderr))
 	}
 	admitted, err := stackkitcommand.ParseAdvancedOperationResult(command, result)
@@ -258,11 +258,6 @@ func (d *advancedDispatcher) dispatch(ctx context.Context, commandID, step strin
 	admitted.CommittedBaselineSpecJSON = nil
 	if baseline, err := stackkitcommand.CommittedBaselineSpec(result); err == nil {
 		admitted.CommittedBaselineSpecJSON = baseline
-	}
-	if d.request.BackupRenewal != nil {
-		if err := verifyManagedDrillReceipt(admitted.Report, d.request.BackupRenewal, commandID, capability.ID); err != nil {
-			return stackkitcommand.AdvancedOperationResult{}, normalized, err
-		}
 	}
 	if step == stackKitStepRestoreDrill {
 		proof, hasProof, proofErr := d.evaluateDispatchRecoveryProof(ctx, admitted, time.Now().UTC())
@@ -356,10 +351,8 @@ func (d *advancedDispatcher) evaluateDispatchRecoveryProof(
 		}, true, err
 	}
 	expectedTargetID := ""
-	if d.request.BackupRenewal != nil && strings.TrimSpace(d.request.BackupRenewal.TargetRef) != "" {
-		expectedTargetID = strings.TrimSpace(d.request.BackupRenewal.TargetRef)
-	} else if delivery := managedBackupDeliveryOf(d.cfg.ManagedStackKitInventory); delivery != nil {
-		nb, nbErr := delivery.NodeBinding(ctx, d.request.TenantID, d.request.StackID)
+	if delivery := managedBackupDeliveryOf(d.cfg.ManagedStackKitInventory); delivery != nil {
+		nb, nbErr := delivery.NodeBinding(ctx, d.request.TenantID, d.request.StackID, storageNodeRefFor(d.request.StackKit, d.request.NodeRef))
 		switch {
 		case nbErr == nil:
 			expectedTargetID = strings.TrimSpace(nb.BackupTargetRef)
@@ -421,7 +414,7 @@ func (d *advancedDispatcher) resolveBackupSurvivalOwnerKey(ctx context.Context) 
 	}
 	if delivery := managedBackupDeliveryOf(d.cfg.ManagedStackKitInventory); delivery != nil {
 		if provider, ok := delivery.(ManagedBackupOwnerKeyProvider); ok {
-			raw, err := provider.NodeOwnerPublicKey(ctx, d.request.TenantID, d.request.StackID)
+			raw, err := provider.NodeOwnerPublicKey(ctx, d.request.TenantID, d.request.StackID, storageNodeRefFor(d.request.StackKit, d.request.NodeRef))
 			if err != nil {
 				return nil, fmt.Errorf("resolve node owner key for backup survival receipt: %w", err)
 			}
@@ -522,6 +515,7 @@ func runAdvancedStackKitLifecycle(ctx context.Context, cfg StackKitLifecycleConf
 		stackKitInstanceIDField: request.StackKitInstanceID, advancedOperationField: request.Operation, "agent_id": request.AgentID,
 		StackKitModeField: StackKitModeAdvanced,
 		"capability_id":   capability.ID,
+		"dry_run":         request.DryRun, "offline": request.Offline,
 	}
 	if request.Operation == StackKitLifecycleAdvancedChangeSet {
 		reconciliation, err := reconcileManagedChangeSetAddresses(ctx, cfg.ManagedAddressAuthority, release, request)
@@ -579,14 +573,39 @@ func runAdvancedStackKitLifecycle(ctx context.Context, cfg StackKitLifecycleConf
 				return summary, err
 			}
 		}
-		admitted, normalized, stepErr := dispatcher.dispatch(ctx, commandID, step, capability, func(command *agentpb.StackKitCommand) {
+		var admitted stackkitcommand.AdvancedOperationResult
+		var normalized map[string]interface{}
+		prepare := func(command *agentpb.StackKitCommand) {
 			if index > 0 {
 				command.ChangeSetId, command.ChangeSetSha256 = created.ChangeSetID, created.ChangeSetSHA256
 			}
 			if receipt != "" && command.Operation == agentpb.StackKitOperation_STACKKIT_OPERATION_ADVANCED_CHANGE_SET_APPLY {
 				command.DecisionReceipt, command.DecisionPrincipal = receipt, request.DecisionPrincipal
 			}
-		})
+		}
+		attempt := func(number int) error {
+			id := commandID
+			normalized = nil
+			if number > 1 {
+				// The refused create did nothing. The capability of the wait's
+				// start may end before the later steps, so a new one is issued.
+				renewed, issueErr := dispatcher.issue(ctx, operations)
+				if issueErr != nil {
+					return issueErr
+				}
+				capability, id = renewed, fmt.Sprintf("%s-%d", commandID, number)
+				summary["capability_id"] = capability.ID
+			}
+			var dispatchErr error
+			admitted, normalized, dispatchErr = dispatcher.dispatch(ctx, id, step, capability, prepare)
+			return dispatchErr
+		}
+		var stepErr error
+		if step == stackKitStepChangeSetCreate && cfg.serverBusy != nil {
+			stepErr = whenServerIdle(ctx, cfg.serverBusy, attempt)
+		} else {
+			stepErr = attempt(1)
+		}
 		if normalized != nil {
 			stepResults = append(stepResults, normalized)
 			summary["steps"] = stepResults
@@ -682,11 +701,24 @@ func advancedGenerationCandidate(candidate []byte, release stackkitrelease.Relea
 	return TerramateGenerationCandidate(candidate)
 }
 
-// TerramateGenerationCandidate sets generation.target terramate on a candidate
-// StackSpec. A node generates the Terramate target from its first managed
-// rollout and StackKits admits an Advanced change set only for that target,
-// while the stored desired setup keeps the kit's default target. Every Day-2
-// candidate (wizard extend, owner apply with a candidate) passes through here.
+// modernGenerationTarget is the StackKits generation target for Modern Homelab:
+// a fleet member (Cloud node) holds no Owner key and refuses OpenTofu/Terramate
+// targets (member_opentofu_custody_missing), so both nodes generate compose.
+const modernGenerationTarget = "compose"
+
+func generationTargetForSpec(document map[string]interface{}) string {
+	kit := mapFromInterface(document["kit"])
+	if NormalizeStackKitRef(stringFromInterface(kit["slug"])) == "modern-homelab" {
+		return modernGenerationTarget
+	}
+	return advancedGenerationTarget
+}
+
+// TerramateGenerationCandidate sets generation.target on a candidate StackSpec:
+// terramate for single-node managed rollouts (where Advanced change sets require
+// terramate) and compose for modern-homelab (whose fleet member cannot execute
+// OpenTofu targets without Owner custody). Every Day-2 candidate (wizard extend,
+// owner apply with a candidate) passes through here.
 func TerramateGenerationCandidate(candidate []byte) ([]byte, error) {
 	var document map[string]interface{}
 	if decodeErr := json.Unmarshal(candidate, &document); decodeErr != nil {
@@ -696,7 +728,7 @@ func TerramateGenerationCandidate(candidate []byte) ([]byte, error) {
 	if generation == nil {
 		generation = map[string]interface{}{}
 	}
-	generation["target"] = advancedGenerationTarget
+	generation["target"] = generationTargetForSpec(document)
 	document["generation"] = generation
 	encoded, err := json.Marshal(document)
 	if err != nil {
@@ -706,18 +738,11 @@ func TerramateGenerationCandidate(candidate []byte) ([]byte, error) {
 }
 
 // runAdvancedStackKitLifecycleJob runs an operator Advanced operation as a
-// lifecycle job. A restore drill first configures the owner-bound backup
-// repository for the applied plan, which the drill's snapshot needs.
+// lifecycle job. A restore drill proves the backup on the server itself, which
+// belongs to every home and to no plan (D-2026-12-21-17). It first configures
+// that repository for the applied plan, which the drill's snapshot needs.
 func runAdvancedStackKitLifecycleJob(ctx context.Context, cfg StackKitLifecycleConfig, job *Job, q *Queue, req StackKitLifecycleRequest, release stackkitrelease.Release) error {
-	var managedAdmission map[string]interface{}
-	if req.Operation == StackKitLifecycleRestoreDrill && req.StackKit != DefaultBasementKitRef {
-		var err error
-		req, managedAdmission, err = prepareManagedRestore(ctx, cfg, job, req, release)
-		if err != nil {
-			return NewPermanentError(err)
-		}
-	}
-	if req.Operation == StackKitLifecycleRestoreDrill && req.BackupRenewal == nil {
+	if req.Operation == StackKitLifecycleRestoreDrill {
 		job.setStep("stackkit_backup_configure")
 		q.UpdateProgress(job.ID, 20, "Configuring the owner-bound backup repository for the restore drill")
 		err := configureStackKitBackupForDrill(ctx, cfg.Sender, job.ID, req, release)
@@ -736,11 +761,21 @@ func runAdvancedStackKitLifecycleJob(ctx context.Context, cfg StackKitLifecycleC
 		job.mu.RUnlock()
 	}
 	cfg.decisionTrack = jobDecisionTracker(job, q)
+	cfg.serverBusy = func(step string) {
+		message := "Dispatching StackKits Advanced " + req.Operation
+		switch step {
+		case StepServerBusy:
+			message = "The server is busy, usually with its backup. The change starts when that is done."
+		case StepServerStayedBusy:
+			message = "The server stayed busy, usually with its backup. The change did not start."
+		default:
+			step = "stackkit_advanced_" + req.Operation
+		}
+		job.setStep(step)
+		q.UpdateProgress(job.ID, 40, message)
+	}
 	summary, err := runAdvancedStackKitLifecycle(ctx, cfg, release, commandScope, req)
 	if summary != nil {
-		if managedAdmission != nil {
-			summary[ManagedBackupAdmissionField] = managedAdmission
-		}
 		job.replaceStackKitLifecycleResult(req, summary)
 	}
 	if err != nil {

@@ -42,6 +42,7 @@ export const NODE_GUIDES = {
   managedProviders: "/homelab/managed-servers#providers",
   basementKit: "/stackkits/kits/basement-kit",
   cloudKit: "/stackkits/kits/cloud-kit",
+  modernHomelab: "/stackkits/kits/modern-homelab",
   roleFoundation: "/homelab/node-roles#foundation-node",
   roleWorker: "/homelab/node-roles#worker-node",
   roleStorage: "/homelab/node-roles#storage-node",

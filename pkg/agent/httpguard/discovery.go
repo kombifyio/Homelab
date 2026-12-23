@@ -48,6 +48,7 @@ import (
 	"unicode"
 
 	"github.com/kombifyio/homelab/pkg/appcatalog"
+	"github.com/kombifyio/homelab/pkg/guardbinding"
 	"github.com/kombifyio/homelab/pkg/guardlayout"
 	"github.com/kombifyio/homelab/pkg/serviceregistry"
 )
@@ -90,6 +91,15 @@ type DiscoveryConfig struct {
 	// privileged executor. The docker socket is root-equivalent, so the daemon
 	// never gets access to it; nil runs the probe locally.
 	Probe func(ctx context.Context, name string, args ...string) ([]byte, error)
+	// TerminalProbe asks the privileged executor for probe.docker kind
+	// terminal, the per-container terminal eligibility (design 9.5). It has no
+	// docker argv: the executor reads the engine itself. Nil, as on a Guard
+	// without a privileged executor, reports no eligibility.
+	TerminalProbe func(ctx context.Context) ([]byte, error)
+	// StartsProbe reads, per container, its ID, restart count and start time
+	// (guardexec.ContainerStarts). It is asked only about an application
+	// whose address does not answer; nil or an error is missing evidence.
+	StartsProbe func(ctx context.Context) ([]byte, error)
 	// FingerprintBudget bounds the whole HTTP fingerprint step of one inventory
 	// cycle (see fingerprint.go); zero uses the 4 s default.
 	FingerprintBudget time.Duration
@@ -116,8 +126,11 @@ type discoveryOutcome struct {
 	Services       []Service
 	DockerVersion  string
 	DockerComplete bool
-	Probed         bool
-	Complete       bool
+	// DockerListed reports that the container listing ran: a host without
+	// Docker is not asked for terminal eligibility.
+	DockerListed bool
+	Probed       bool
+	Complete     bool
 }
 
 func newHostDiscovery(cfg DiscoveryConfig) *hostDiscovery {
@@ -187,8 +200,35 @@ func (d *hostDiscovery) discover(ctx context.Context) discoveryOutcome {
 		}
 	}
 	outcome.DockerComplete = dockerProbed && dockerComplete && retained == dockerCount
+	outcome.DockerListed = dockerProbed
 	outcome.DockerVersion = d.observeDockerVersion(budgetCtx)
 	return outcome
+}
+
+// terminalProbeTimeout bounds probe.docker kinds terminal and starts. They
+// inspect every container, so each gets the executor's own probe bound instead of a
+// share of the discovery budget.
+const terminalProbeTimeout = 15 * time.Second
+
+// terminalEligibility reads the per-container terminal fact through the
+// executor. A refused, failed or malformed answer reports none: missing
+// evidence, never a partial list and never a reason to hold back the
+// inventory.
+func (d *hostDiscovery) terminalEligibility(ctx context.Context) []guardbinding.TerminalEligibility {
+	if d == nil || d.cfg.Disabled || d.cfg.TerminalProbe == nil {
+		return nil
+	}
+	ctx, cancel := context.WithTimeout(ctx, terminalProbeTimeout)
+	defer cancel()
+	raw, err := d.cfg.TerminalProbe(ctx)
+	if err != nil {
+		return nil
+	}
+	entries, err := guardbinding.DecodeTerminalEligibility(raw)
+	if err != nil {
+		return nil
+	}
+	return entries
 }
 
 func (d *hostDiscovery) observeDockerVersion(ctx context.Context) string {
@@ -211,6 +251,8 @@ type dockerContainer struct {
 	Labels string `json:"Labels"`
 	// Ports is the human port summary, e.g. "0.0.0.0:8080->80/tcp, 5432/tcp".
 	Ports string `json:"Ports"`
+	// Networks names the container's networks, e.g. "bridge" or "host".
+	Networks string `json:"Networks"`
 }
 
 func (d *hostDiscovery) discoverDockerContainersCoverage(ctx context.Context) ([]Service, bool, bool) {
@@ -273,6 +315,7 @@ func dockerContainerService(container dockerContainer) (Service, bool) {
 		Source:          serviceregistry.SourceObserved,
 		Instance:        "default",
 		ContainerID:     strings.TrimSpace(container.ID),
+		justStarted:     dockerJustStarted(container.Status),
 		composeOneOff:   strings.EqualFold(labels["com.docker.compose.oneoff"], "true"),
 		PlatformID:      strings.TrimSpace(container.ID),
 		PlatformType:    discoveryPlatformDocker,
@@ -284,7 +327,22 @@ func dockerContainerService(container dockerContainer) (Service, bool) {
 		// label set stays on the host.
 		Labels:         appcatalog.RecognitionLabels(labels),
 		publishedPorts: parsePublishedPorts(container.Ports),
+		// Read from the same line, so they describe the same container state.
+		ObservedRelations: observeDockerRelations(container, labels),
 	}, true
+}
+
+// observeDockerRelations reads a container's relations. The label map drops
+// oversized labels, so a proxy label is also looked for in the raw summary:
+// an oversized Traefik or Caddy rule still routes a proxy to the container.
+func observeDockerRelations(container dockerContainer, labels map[string]string) map[string]ObservedRelation {
+	relations := ObserveContainerRelations(container.State, container.Networks, container.Ports, labels)
+	raw := strings.ToLower(container.Labels)
+	if exposes, ok := relations[RelationExposesPort]; ok && (strings.Contains(raw, "traefik.") || strings.Contains(raw, "caddy")) {
+		exposes.ObservedComplete = false
+		relations[RelationExposesPort] = exposes
+	}
+	return relations
 }
 
 const ociImageVersionLabel = "org.opencontainers.image.version"
@@ -427,20 +485,23 @@ func (d *hostDiscovery) discoverSystemdUnitsCoverage(ctx context.Context) ([]Ser
 			unlisted = append(unlisted, name)
 		}
 	}
-	if len(unlisted) > 0 && !d.systemdUnitsInactive(ctx, unlisted) {
+	if len(unlisted) > 0 && !d.systemdUnitsAccounted(ctx, unlisted, seen) {
 		complete = false
 	}
 	return services, true, complete
 }
 
-// systemdUnitsInactive reports whether systemd itself reads every named unit
-// as not running. list-units --all omits a unit it never loaded (one enabled
-// under a masked or inactive target, or a file nothing references); such a
-// unit runs nothing a reboot or update could interrupt. An alias of a running
-// unit reads active, and an unreadable answer is missing coverage.
-func (d *hostDiscovery) systemdUnitsInactive(ctx context.Context, units []string) bool {
+// systemdUnitsAccounted reports whether every named unit is covered although
+// list-units did not name it: systemd reads it as not running, or it is only
+// another name of a unit already listed. list-units --all omits a unit it never
+// loaded (one enabled under a masked or inactive target, or a file nothing
+// references); such a unit runs nothing a reboot or update could interrupt. It
+// also omits aliases, and every Ubuntu host enables some for running units
+// (syslog.service is rsyslog.service). An alias of a running unit that was not
+// listed, and an unreadable answer, are missing coverage.
+func (d *hostDiscovery) systemdUnitsAccounted(ctx context.Context, units []string, listed map[string]bool) bool {
 	sort.Strings(units)
-	args := append([]string{"show", "--property=ActiveState", "--no-pager", "--"}, units...)
+	args := append([]string{"show", "--property=Id", "--property=ActiveState", "--no-pager", "--"}, units...)
 	output, err := d.cfg.run(ctx, "systemctl", args...)
 	if err != nil {
 		return false
@@ -451,9 +512,18 @@ func (d *hostDiscovery) systemdUnitsInactive(ctx context.Context, units []string
 		return false
 	}
 	for _, block := range blocks {
-		state := strings.TrimPrefix(strings.TrimSpace(block), "ActiveState=")
-		if state != "inactive" && state != "failed" {
-			return false
+		properties := map[string]string{}
+		for line := range strings.SplitSeq(block, "\n") {
+			if name, value, ok := strings.Cut(strings.TrimSpace(line), "="); ok {
+				properties[name] = value
+			}
+		}
+		switch properties["ActiveState"] {
+		case "inactive", "failed":
+		default:
+			if !listed[strings.ToLower(properties["Id"])] {
+				return false
+			}
 		}
 	}
 	return true

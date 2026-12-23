@@ -36,21 +36,11 @@ func inventoryPolicyFromEnvironment(mode config.DeploymentMode) (routes.Inventor
 		if err != nil {
 			return nil, err
 		}
-		return preferStrictInventoryRelationshipChecker(checker), nil
+		if checker == nil {
+			return nil, nil
+		}
+		return strictInventoryRelationshipCheckerAdapter{checker: checker}, nil
 	})
-}
-
-// preferStrictInventoryRelationshipChecker is the release-pin boundary for the
-// error-preserving common FGA API. Common versions without CheckStrict retain
-// their fail-closed deny behavior; versions with it preserve backend errors.
-// Consumers activate the latter through a tagged dependency, never a local
-// module replacement or a second FGA implementation.
-func preferStrictInventoryRelationshipChecker(checker routes.InventoryRelationshipChecker) routes.InventoryRelationshipChecker {
-	strict, ok := checker.(strictInventoryRelationshipChecker)
-	if !ok {
-		return checker
-	}
-	return strictInventoryRelationshipCheckerAdapter{checker: strict}
 }
 
 func inventoryPolicyForDeployment(mode config.DeploymentMode, newChecker inventoryFGACheckerFactory) (routes.InventoryPolicy, error) {

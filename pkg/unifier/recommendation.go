@@ -1,11 +1,14 @@
 package unifier
 
 import (
+	"slices"
 	"sort"
 	"strings"
 	"time"
 
+	"github.com/kombifyio/homelab/internal/providercatalog"
 	"github.com/kombifyio/homelab/pkg/core"
+	"github.com/kombifyio/homelab/pkg/layout"
 	"github.com/kombifyio/homelab/pkg/monthlyruntime"
 )
 
@@ -47,6 +50,9 @@ type WizardRecommendationEvaluation struct {
 	SelfDisclosure          *core.OperatorSelfDisclosure
 	SelfDisclosureUpdatedAt time.Time
 	Now                     time.Time
+	// ModernFoundingEnabled is the owner's modern_homelab_founding flag
+	// decision. While it is off Modern Homelab is never recommended.
+	ModernFoundingEnabled bool
 }
 
 // StackKitCatalog is the existing StackKit catalog boundary. Engine satisfies
@@ -139,7 +145,11 @@ func (a *WizardRecommendationAuthority) Recommend(input WizardRecommendationEval
 	response.ProStarters = EvaluateProStarters(starterReq, input.Inventory, starterLANReachable)
 	response.Selection = GuideWizardSelection(req, input)
 	response.Capacity = AssessWizardCapacity(req)
-	spec := wizardRecommendationSpec(req)
+	var hybrid []core.NodeSpec
+	if input.ModernFoundingEnabled && a.resolver != nil && a.resolver.availableKits[StackKitModernHomelab] {
+		hybrid = modernHybridNodes(input.Inventory)
+	}
+	spec := wizardRecommendationSpec(req, hybrid)
 	decisionContext := buildWizardRecommendationDecisionContext(req, input, spec, starterLANReachable)
 	response.DecisionContext = decisionContext
 	response.DecisionContextHash = HashDecisionContext(decisionContext)
@@ -157,6 +167,9 @@ func (a *WizardRecommendationAuthority) Recommend(input WizardRecommendationEval
 		return response
 	}
 	resolved := resolver.Resolve(spec)
+	if len(hybrid) > 0 {
+		resolved = resolver.modernHybridResult()
+	}
 	trace := BuildDecisionTrace(spec, decisionContext, resolved, nil)
 	response.Recommendations = wizardRecommendations(req, resolved, trace, response.CatalogSource)
 	capacityReasons, unknownCapacity := catalogCapacityReasons(req, input.Inventory)
@@ -189,7 +202,7 @@ func normalizeWizardRecommendationRequest(request core.WizardRecommendationReque
 	}
 	request.ProviderID = strings.TrimSpace(request.ProviderID)
 	if request.DeploymentLane != wizardRecommendationDeploymentSaaS ||
-		(request.ProviderID != providerCentron && request.ProviderID != providerIONOS) {
+		!slices.Contains(providercatalog.ManagedProviderIDs(), request.ProviderID) {
 		request.ProviderID = ""
 	}
 	request.AvailableGoals = normalizeWizardRecommendationValues(request.AvailableGoals)
@@ -220,14 +233,18 @@ func normalizeWizardRecommendationValues(values []string) []string {
 	return result
 }
 
-func wizardRecommendationSpec(request core.WizardRecommendationRequest) *core.KombinationSpec {
+func wizardRecommendationSpec(request core.WizardRecommendationRequest, hybrid []core.NodeSpec) *core.KombinationSpec {
 	provider := request.ProviderID
 	if provider == "" {
 		if request.DeploymentLane == wizardRecommendationDeploymentSaaS {
-			provider = "centron"
+			provider = monthlyruntime.DefaultProviderOrder("")[0]
 		} else {
 			provider = "local"
 		}
+	}
+	nodes := []core.NodeSpec{{Name: "foundation", Type: nodeTypeMain, Provider: provider}}
+	if len(hybrid) > 0 {
+		nodes = hybrid
 	}
 	metadata := map[string]string{
 		"created_by":      "wizard",
@@ -245,10 +262,66 @@ func wizardRecommendationSpec(request core.WizardRecommendationRequest) *core.Ko
 	}
 	return &core.KombinationSpec{
 		Name:     "wizard-recommendation",
-		Nodes:    []core.NodeSpec{{Name: "foundation", Type: "main", Provider: provider}},
+		Nodes:    nodes,
 		Services: services,
 		Metadata: metadata,
 	}
+}
+
+// modernHybridNodes returns the Home and Cloud pair Modern Homelab would be
+// founded on, or nil. It counts only connected servers that serve no other
+// deployment and whose enrollment states their site: one at home and one in
+// the cloud with a public address the home server can dial. It never invents
+// a node the owner does not have.
+func modernHybridNodes(inventory WizardRecommendationInventory) []core.NodeSpec {
+	var home, cloud []core.Worker
+	for _, worker := range inventory.Workers {
+		if inventory.StaleWorkerIDs[worker.ID] || (worker.ServerID != "" && inventory.StaleWorkerIDs[worker.ServerID]) {
+			continue
+		}
+		if !strings.EqualFold(strings.TrimSpace(worker.Status), "online") {
+			continue
+		}
+		if strings.TrimSpace(worker.StackID) != "" || strings.TrimSpace(worker.Tags["stack_id"]) != "" ||
+			strings.EqualFold(strings.TrimSpace(worker.Type), "substrate") ||
+			strings.EqualFold(strings.TrimSpace(worker.Tags["server_node_role"]), "substrate") {
+			continue
+		}
+		switch workerSiteKind(worker) {
+		case layout.SiteKindHome:
+			home = append(home, worker)
+		case layout.SiteKindCloud:
+			if worker.PublicAddressReady {
+				cloud = append(cloud, worker)
+			}
+		}
+	}
+	if len(home) == 0 || len(cloud) == 0 {
+		return nil
+	}
+	byID := func(workers []core.Worker) core.Worker {
+		sort.SliceStable(workers, func(i, j int) bool { return workers[i].ID < workers[j].ID })
+		return workers[0]
+	}
+	h, c := byID(home), byID(cloud)
+	return []core.NodeSpec{
+		{Name: firstNonEmptyRecommendation(h.Name, h.ServerID, h.ID), Type: nodeTypeMain, Provider: firstNonEmptyRecommendation(h.Provider, providerLocal), Tags: cloneRecommendationTags(h.Tags)},
+		{Name: firstNonEmptyRecommendation(c.Name, c.ServerID, c.ID), Type: "edge", Provider: c.Provider, Tags: cloneRecommendationTags(c.Tags)},
+	}
+}
+
+// workerSiteKind is the site of a worker's server as its enrollment recorded
+// it: a server the owner declared local, or a managed or owner-declared cloud
+// VPS. Everything else, including a server enrolled without that declaration,
+// has no site kind.
+func workerSiteKind(worker core.Worker) string {
+	switch strings.ToLower(strings.TrimSpace(worker.EnvironmentClass)) {
+	case "local":
+		return layout.SiteKindHome
+	case "cloud":
+		return layout.SiteKindCloud
+	}
+	return ""
 }
 
 func buildWizardRecommendationDecisionContext(request core.WizardRecommendationRequest, input WizardRecommendationEvaluation, spec *core.KombinationSpec, lanReachable bool) *core.DecisionContext {
@@ -365,6 +438,11 @@ func wizardRecommendations(request core.WizardRecommendationRequest, resolved *R
 	}
 	if request.ProviderID != "" {
 		reasons = appendUniqueRecommendationReason(reasons, core.WizardRecommendationReason{Code: "provider_alignment", Message: "The selected provider is included in the StackKit evaluation.", Source: "wizard"})
+	}
+	if selected == StackKitModernHomelab {
+		reasons = appendUniqueRecommendationReason(reasons, core.WizardRecommendationReason{
+			Code: "hybrid_topology", Message: "A free server at home and a free Cloud server are connected, so Modern Homelab can join them into one homelab.", Source: "worker-registry",
+		})
 	}
 	if request.DeploymentLane == wizardRecommendationDeploymentSaaS && request.ProviderID == "" {
 		reasons = appendUniqueRecommendationReason(reasons, core.WizardRecommendationReason{

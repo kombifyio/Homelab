@@ -16,31 +16,42 @@
   } from "#lib/api/stacks.js";
   import type { ServerFit } from "#lib/api/unifier.js";
   import {
-    getIonosDatacenterChoices,
     readRuntimeOfferingID,
     type ManagedProviderID,
     type StackConfig,
   } from "#lib/wizard/index.js";
-  import { managedProviders } from "#lib/wizard/managed-providers.js";
-  import { tr } from "#lib/i18n.svelte.js";
+  import { managedLocationContinent, managedLocationPlace } from "#lib/wizard/managed-locations.js";
+  import { managedProviderPlace, managedProviders } from "#lib/wizard/managed-providers.js";
+  import { getLocale, tr } from "#lib/i18n.svelte.js";
   import { useCreationContext } from "#lib/creation/context.js";
   import { NODE_GUIDES } from "#lib/docs-links.js";
   import InfoTip from "./InfoTip.svelte";
   import ManagedCreationPauseNotice from "./ManagedCreationPauseNotice.svelte";
+  import { ManagedProviderChoice } from "#lib/creation/managed-provider-choice.svelte.js";
   import {
+    isManagedCreationHeld,
     managedCreationPauses,
     managedCreationScope,
   } from "#lib/creation/creation-pause.svelte.js";
 
   let {
     config = $bindable(),
+    offeringReady = $bindable(false),
+    allowanceVerified,
+    tierRequired,
     providers,
     onselect,
+    onedit,
     serverFit,
   }: {
     config: StackConfig;
+    offeringReady?: boolean;
+    allowanceVerified: boolean;
+    tierRequired: boolean;
     providers: ReadonlyArray<(typeof managedProviders)[number]>;
-    onselect: (provider: ManagedProviderID) => void;
+    onselect: (provider: ManagedProviderID, userInitiated?: boolean) => void;
+    /** The person changed the order without choosing a provider. */
+    onedit?: () => void;
     serverFit?: ServerFit;
   } = $props();
   const creation = useCreationContext();
@@ -61,10 +72,10 @@
     ),
   );
   const offering = $derived(
-    offerings.find((item) => item.id === config.runtimeOfferingId),
+    availableOfferings.find((item) => item.id === config.runtimeOfferingId),
   );
   const unsupportedSelection = $derived(
-    Boolean(config.providerId && !availableOfferings.some((item) => item.id === config.runtimeOfferingId)),
+    Boolean(config.providerId && !offering),
   );
   const selectedFit = $derived(
     serverFit?.provider_id === config.providerId &&
@@ -72,10 +83,13 @@
       ? serverFit
       : undefined,
   );
-  const needsAllYouNeed = $derived(selectedFit?.refusal_class === "entitlement");
-  const centronNeedsPremium = $derived(
-    config.providerId === "centron" && config.runtimeOfferingId === "monthly-runtime-standard",
+  const needsAllYouNeed = $derived(
+    tierRequired || (!unsupportedSelection && selectedFit?.refusal_class === "entitlement"),
   );
+  $effect(() => {
+    offeringReady = !loading && !loadFailed && !!provider && !!offering;
+    return () => { offeringReady = false; };
+  });
   const providerPackage = $derived(
     config.providerId ? offering?.provider_packages?.[config.providerId] : undefined,
   );
@@ -94,13 +108,16 @@
     memory_mb: matchingFit?.specs.memory_mb ?? providerPackage?.memory_mb,
     disk_gb: matchingFit?.specs.disk_gb ?? providerPackage?.disk_gb,
   });
-  const datacenters = getIonosDatacenterChoices();
   const region = $derived(
-    matchingFit?.location ||
-      (config.providerId === "ionos"
-        ? datacenters.find((item) => item.value === config.ionosDatacenter)?.label ||
-          providerPackage?.region
-        : providerPackage?.region),
+    config.managedLocation
+      ? managedLocationPlace(config.managedLocation, getLocale())
+      : managedProviderPlace(
+          config.providerId,
+          getLocale(),
+          matchingFit?.location ||
+            (config.providerId === "ionos" && config.ionosDatacenter) ||
+            providerPackage?.region,
+        ),
   );
 
   const showsSpecs = $derived(
@@ -113,7 +130,15 @@
     ),
   );
 
-  const pauseScope = $derived(managedCreationScope(config));
+  const choice = new ManagedProviderChoice({
+    config: () => config,
+    providers: () => providers,
+    offering: () => offerings.find((item) => item.id === config.runtimeOfferingId),
+    serverFit: () => serverFit,
+    select: (next) => onselect(next, false),
+  });
+
+  const pauseScope = $derived(managedCreationScope(config, selectedFit));
   const pause = $derived(managedCreationPauses.get(pauseScope));
 
   async function loadOfferings() {
@@ -132,21 +157,26 @@
   });
 </script>
 
-<div class="managed-options" data-testid="managed-provider-selector">
-  {#if pause && pause.state !== "ready" && pauseScope}
+<div
+  class="managed-options"
+  data-testid="managed-provider-selector"
+  data-offering-id={offeringReady && allowanceVerified ? offering?.id : undefined}
+>
+  {#if isManagedCreationHeld(pause) && pause && pauseScope}
     <ManagedCreationPauseNotice
       {pause}
       provider={provider?.label ?? pause.provider_id}
-      onrefresh={() => managedCreationPauses.refresh(pauseScope)}
+      everywhere={choice.noneFree && !config.managedLocation}
+      onrefresh={() => choice.refresh()}
     />
   {/if}
-  {#if (fitEnabled || config.providerId === "centron") && !loading && !loadFailed}
+  {#if (fitEnabled || config.runtimeOfferingId !== "monthly-runtime-standard") && !loading && !loadFailed}
     <label class="block space-y-1 text-sm">
       <span>{tr("layout.expansion.size")}</span>
-      <select class="w-full rounded-md border border-border bg-background p-2" value={unsupportedSelection ? "" : config.runtimeOfferingId}
+      <select data-testid="managed-runtime-offering" class="w-full rounded-md border border-border bg-background p-2" value={unsupportedSelection ? "" : config.runtimeOfferingId}
         onchange={(event) => { config.runtimeOfferingId = readRuntimeOfferingID(event.currentTarget.value); }}>
         {#if unsupportedSelection}
-          <option value="" disabled>{tr("layout.expansion.size")}</option>
+          <option value="" disabled>{tr("box.choose")}…</option>
         {/if}
         {#each availableOfferings as item (item.id)}
           {@const pkg = config.providerId ? item.provider_packages?.[config.providerId] : undefined}
@@ -158,11 +188,8 @@
       <span class="block text-muted-foreground">{tr("layout.expansion.entitlement")}</span>
     </label>
   {/if}
-  {#if needsAllYouNeed || (centronNeedsPremium && !loading && !loadFailed)}
+  {#if needsAllYouNeed}
     <span class="block text-destructive" data-testid="managed-offering-entitlement-required">
-      {#if centronNeedsPremium}
-        {offerings.find((item) => item.id === "monthly-runtime-premium")?.name} ·
-      {/if}
       {tr("wizard.server.fit.reason.entitlement")}
     </span>
   {/if}
@@ -170,7 +197,7 @@
     <header class="server-identity">
       {#if provider}
         <span class="provider-logo"
-          ><BrandLogoScope domain={provider.domain}
+          ><BrandLogoScope domain={provider.domain} logoUrl={provider.logoUrl}
             ><BrandLogoIcon
               class="h-9 w-9"
               fallbackLabel={provider.label}
@@ -180,7 +207,7 @@
       {/if}
       <div>
         <h4>
-          {offering?.name || config.runtimeOfferingId}
+          {offering?.name || (unsupportedSelection ? tr("wizard.server.managed.details") : config.runtimeOfferingId)}
         </h4>
         {#if exactSpecs.sku}
           <p class="sku-label" data-testid="managed-server-sku">{exactSpecs.sku}</p>
@@ -193,7 +220,7 @@
             {provider.label}<ArrowUpRight size={13} aria-hidden="true" /></a
           >{/if}
       </div>
-      {#if !fitEnabled && !unsupportedSelection && !needsAllYouNeed}
+      {#if allowanceVerified && offeringReady && !fitEnabled && !needsAllYouNeed && !isManagedCreationHeld(pause)}
         <span class="included"><Check size={13} aria-hidden="true" />{tr("wizard.server.managed.available")}</span>
       {/if}
     </header>
@@ -243,62 +270,101 @@
     {/if}
   </section>
 
-  <section class="provider-settings">
-    <div class="provider-content">
-      <div class="provider-copy">
-        <h4 class="tip-heading">
-          {tr("wizard.server.managed.provider")}<InfoTip
-            topic={tr("wizard.server.managed.provider")}
-            text={tr("wizard.tip.managedProvider")}
-            docs={NODE_GUIDES.managedProviders}
+  {#if choice.locations.length}
+    <fieldset class="choices" data-testid="managed-location-selector">
+      <legend>{tr("wizard.server.managed.location")}</legend>
+      {#each choice.locations as item (item.id)}
+        {@const state = choice.locationState(item)}
+        {@const selected = choice.location?.id === item.id}
+        <label
+          data-testid={`managed-location-${item.id}`}
+          data-state={state}
+          class:unavailable={state !== "open" && !selected}
+        >
+          <input
+            type="radio"
+            name="managed-location"
+            value={item.id}
+            checked={selected}
+            disabled={state !== "open" && !selected}
+            onchange={() => {
+              onedit?.();
+              choice.chooseLocation(item);
+            }}
           />
-        </h4>
-        <p>
-          {tr(
-            providers.length > 1
-              ? "wizard.server.managed.providerChoice"
-              : "wizard.server.managed.providerAssigned",
-          )}
-        </p>
-      </div>
-      <fieldset class="providers">
-        <legend class="sr-only">{tr("wizard.server.managed.provider")}</legend>
-        {#each managedProviders as item (item.value)}
-          {@const available = providers.some(
-            (provider) => provider.value === item.value,
-          )}
-          <label
-            data-testid={`managed-provider-${item.value}`}
-            class:unavailable={!available}
-          >
-            <input
-              type="radio"
-              name="managed-provider"
-              value={item.value}
-              checked={available && config.providerId === item.value}
-              disabled={!available}
-              onchange={() => onselect(item.value)}
+          <span>
+            <strong>{managedLocationContinent(item, getLocale())}</strong>
+            <span class="place">{managedLocationPlace(item, getLocale())}</span>
+            {#if state === "closed"}
+              <span class="place">{tr("wizard.server.managed.locations.closed")}</span>
+            {/if}
+          </span>
+        </label>
+      {/each}
+    </fieldset>
+  {/if}
+
+  {#if !choice.noneFree}
+    <section class="provider-settings">
+      <div class="provider-content">
+        <div class="provider-copy">
+          <h4 class="tip-heading">
+            {tr("wizard.server.managed.provider")}<InfoTip
+              topic={tr("wizard.server.managed.provider")}
+              text={tr("wizard.tip.managedProvider")}
+              docs={NODE_GUIDES.managedProviders}
             />
-            <BrandLogoScope domain={item.domain}
-              ><BrandLogoIcon
-                class="h-6 w-6"
-                fallbackLabel={item.label}
-              /></BrandLogoScope
+          </h4>
+          {#if choice.checked}
+            <p>{tr("wizard.server.managed.providerChoice")}</p>
+          {:else}
+            <p role="status">{tr("wizard.server.managed.providerChecking")}</p>
+          {/if}
+          {#if choice.replaced}
+            <p role="status" data-testid="managed-provider-replaced">
+              {tr("wizard.server.managed.providerReplaced", {
+                previous: choice.replaced,
+                provider: provider?.label ?? "",
+              })}
+            </p>
+          {/if}
+        </div>
+        <fieldset class="choices" aria-busy={!choice.checked}>
+          <legend class="sr-only">{tr("wizard.server.managed.provider")}</legend>
+          {#each choice.shown as item (item.value)}
+            <label
+              data-testid={`managed-provider-${item.value}`}
+              class:unavailable={!choice.checked}
             >
-            <span
-              ><strong>{item.label}</strong>
-              {#if !available}<small
-                  >{tr("wizard.server.managed.providerUnavailable")}</small
-                >{/if}
-            </span>
-          </label>
-        {/each}
-      </fieldset>
-      <p class="scope-note">
-        {tr("wizard.server.managed.moreOptionsPending")}
-      </p>
-    </div>
-  </section>
+              <input
+                type="radio"
+                name="managed-provider"
+                value={item.value}
+                checked={config.providerId === item.value}
+                disabled={!choice.checked}
+                onchange={() => {
+                  choice.replaced = "";
+                  onselect(item.value);
+                }}
+              />
+              <BrandLogoScope domain={item.domain} logoUrl={item.logoUrl}
+                ><BrandLogoIcon
+                  class="h-6 w-6"
+                  fallbackLabel={item.label}
+                /></BrandLogoScope
+              >
+              <strong>{item.label}</strong>
+            </label>
+          {/each}
+        </fieldset>
+        {#if !fitEnabled && config.runtimeOfferingId === "monthly-runtime-standard"}
+          <p class="scope-note">
+            {tr("wizard.server.managed.moreOptionsPending")}
+          </p>
+        {/if}
+      </div>
+    </section>
+  {/if}
 </div>
 
 <style>
@@ -413,13 +479,13 @@
   .provider-copy p {
     margin-top: 5px;
   }
-  .providers {
+  .choices {
     display: flex;
     flex-wrap: wrap;
     gap: 22px;
     border-bottom: 1px solid var(--border);
   }
-  .providers label {
+  .choices label {
     display: flex;
     align-items: center;
     gap: 9px;
@@ -428,24 +494,28 @@
     color: var(--muted-foreground);
     cursor: pointer;
   }
-  .providers input {
+  .choices input {
     accent-color: var(--primary);
   }
-  .providers label:has(input:checked) {
+  .choices label:has(input:checked) {
     color: var(--foreground);
   }
-  .providers label.unavailable {
+  .choices label.unavailable {
     cursor: not-allowed;
   }
-  .providers small {
-    display: block;
-    font-size: 11px;
-    margin-top: 3px;
-  }
-  .providers strong {
+  .choices strong {
     font-size: 13px;
   }
-  .providers label > :global(svg:last-child) {
+  .choices legend:not(:global(.sr-only)) {
+    font-size: 14px;
+    font-weight: 550;
+    margin-bottom: 8px;
+  }
+  .place {
+    display: block;
+    font-size: 12px;
+  }
+  .choices label > :global(svg:last-child) {
     color: var(--primary);
   }
   .scope-note {
@@ -466,7 +536,7 @@
     outline: 2px solid var(--ring);
     outline-offset: 4px;
   }
-  .providers input:focus-visible {
+  .choices input:focus-visible {
     outline: 2px solid var(--ring);
     outline-offset: 4px;
   }

@@ -13,7 +13,7 @@ import {
 
 export type RuntimeAuthRole = Extract<
   HomelabTestUserRole,
-  "oneliner" | "remote" | "cloud"
+  "oneliner" | "remote" | "cloud" | "free"
 >;
 
 export interface RuntimeAuthSession {

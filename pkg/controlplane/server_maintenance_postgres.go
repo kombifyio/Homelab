@@ -183,11 +183,11 @@ func refuseBusyNodeTx(ctx context.Context, tx *sql.Tx, tenantID, agentID, stackI
 	var busyID string
 	err := tx.QueryRowContext(ctx, `
 		SELECT id FROM jobs
-        WHERE tenant_id=$1 AND (state IN ('pending','running','waiting') OR (type='workload_relocation' AND result_json->'workload_relocation'->>'state' IN ('transferring','destination_verification_required','transfer_receipt_incomplete')))
+        WHERE tenant_id=$1 AND (state IN ('pending','running','waiting') OR (type='workload_relocation' AND result_json->'workload_relocation'->>'state' IN ('transferring','destination_verification_required','transfer_receipt_incomplete','source_resume_required','destination_activated_unconfirmed')))
         AND (
           ($2::text<>'' AND payload_json->>'agent_id'=$2)
           OR ($3::text<>'' AND stack_id=$3 AND COALESCE(payload_json->>'agent_id','')='')
-          OR (type='workload_relocation' AND (
+          OR (type IN ('workload_relocation','workload_relocation_unwind') AND (
             EXISTS (SELECT 1 FROM jsonb_array_elements(CASE WHEN jsonb_typeof(payload_json->'execution_targets')='array' THEN payload_json->'execution_targets' ELSE '[]'::jsonb END) target WHERE ($2::text<>'' AND target->>'agent_id'=$2) OR ($3::text<>'' AND target->>'stack_id'=$3 AND COALESCE(target->>'agent_id','')=''))
             OR ($2::text<>'' AND (payload_json#>>'{workload_relocation,source,agent_id}'=$2 OR payload_json#>>'{workload_relocation,destination,agent_id}'=$2))
             OR ($3::text<>'' AND ((payload_json#>>'{workload_relocation,source,stack_id}'=$3 AND COALESCE(payload_json#>>'{workload_relocation,source,agent_id}','')='') OR (payload_json#>>'{workload_relocation,destination,stack_id}'=$3 AND COALESCE(payload_json#>>'{workload_relocation,destination,agent_id}','')='')))

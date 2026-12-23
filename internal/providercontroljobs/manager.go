@@ -84,6 +84,10 @@ type ManagerConfig struct {
 	ActivationGate providercontrol.MutationActivationGate
 	Decommissioner jobs.ManagedLeaseDecommissioner
 	AsyncRequests  *providercontrol.AsyncRequestStore
+	// OwnOrderPlan returns the context an order without a request of its owner
+	// is admitted under. It carries the plan read for exactly that order, or
+	// why it could not be read. Nil on an installation without plans.
+	OwnOrderPlan func(context.Context, jobs.ManagedLeaseRequest) context.Context
 }
 
 // Manager adapts managed-runtime jobs to native provider-control admission.
@@ -92,6 +96,7 @@ type Manager struct {
 	activation     providercontrol.MutationActivationGate
 	decommissioner jobs.ManagedLeaseDecommissioner
 	asyncRequests  *providercontrol.AsyncRequestStore
+	ownOrderPlan   func(context.Context, jobs.ManagedLeaseRequest) context.Context
 }
 
 // NewManager constructs the job adapter. NativeAdmission owns the provision
@@ -107,7 +112,18 @@ func NewManager(cfg ManagerConfig) (*Manager, error) {
 	return &Manager{
 		admission: cfg.Admission, activation: cfg.ActivationGate,
 		decommissioner: cfg.Decommissioner, asyncRequests: cfg.AsyncRequests,
+		ownOrderPlan: cfg.OwnOrderPlan,
 	}, nil
+}
+
+// admissionContext is where an order that Homelab sends itself gets the plan of
+// its owner. The caller only says that no request of the owner stands behind
+// it, so this holds for a caller in another process too.
+func (m *Manager) admissionContext(ctx context.Context, req jobs.ManagedLeaseRequest) context.Context {
+	if !req.OwnOrder || m.ownOrderPlan == nil {
+		return ctx
+	}
+	return m.ownOrderPlan(ctx, req)
 }
 
 // IONOSStandardMemoryAvailable checks the same catalog authority used by
@@ -139,10 +155,8 @@ func (m *Manager) PreflightCreateOrBindLease(
 	if err != nil {
 		return err
 	}
-	if err := m.admission.PreflightProvision(ctx, normalized.admission); err != nil {
-		return err
-	}
-	return nil
+	normalized.admission.Replaces = req.Replaces
+	return m.admission.PreflightProvision(m.admissionContext(ctx, req), normalized.admission)
 }
 
 // CreateOrBindLease atomically admits a native lease/server/operation intent.
@@ -162,7 +176,7 @@ func (m *Manager) CreateOrBindLease(
 	// NativeAdmission owns the provision activation gate after its durable
 	// replay lookup. Rechecking the gate here would make an already committed
 	// same-key replay unavailable if activation closes later.
-	result, err := m.admission.AdmitProvision(ctx, normalized.admission)
+	result, err := m.admission.AdmitProvision(m.admissionContext(ctx, req), normalized.admission)
 	if err != nil {
 		return nil, err
 	}
@@ -184,21 +198,38 @@ func (m *Manager) CreateOrBindLease(
 		if reasonCode == "" {
 			reasonCode = "provider.unknown"
 		}
-		providerDetail := ""
+		providerDetail, refused, refusal := "", providerRefusedCreate(reasonCode), reasonCode
 		if m.asyncRequests != nil {
-			if request, ok, loadErr := m.asyncRequests.Load(ctx,
-				result.Operation.Command.TenantID, result.Operation.Command.OperationID); loadErr == nil && ok && request.FailureMessage != "" {
-				providerDetail = fmt.Sprintf("; provider request %s: %s",
-					firstNonEmptyProviderDetail(request.FailureCode, reasonCode), request.FailureMessage)
+			request, ok, loadErr := m.asyncRequests.Load(ctx,
+				result.Operation.Command.TenantID, result.Operation.Command.OperationID)
+			if loadErr != nil && !refused {
+				// Unread, a refusal would end the order; the job reads it again.
+				return nil, fmt.Errorf("providercontroljobs: read the provider request of a failed order: %w", loadErr)
+			}
+			if loadErr == nil && ok {
+				if request.RefusedByProvider() {
+					refused, refusal = true, firstNonEmptyProviderDetail(request.FailureCode, reasonCode)
+				}
+				if request.FailureMessage != "" {
+					providerDetail = fmt.Sprintf("; provider request %s: %s",
+						firstNonEmptyProviderDetail(request.FailureCode, reasonCode), request.FailureMessage)
+				}
 			}
 		}
-		return nil, fmt.Errorf(
+		failure := fmt.Errorf(
 			"%w: operation %s failed with reason %s%s",
 			ErrNativeProvisionReplayFailed,
 			result.Operation.Command.OperationID,
 			reasonCode,
 			providerDetail,
 		)
+		if refused {
+			return nil, &jobs.ManagedProvisionRefusedError{
+				LeaseID: result.LeaseID, OperationID: result.Operation.Command.OperationID,
+				ReasonCode: refusal, Cause: failure,
+			}
+		}
+		return nil, failure
 	}
 	phase := jobs.RuntimePhaseLeasePending
 	if result.Operation.Head.Status == providerexecutor.StatusSucceeded &&
@@ -220,6 +251,25 @@ func (m *Manager) CreateOrBindLease(
 		ProviderReadyAt:       result.Operation.Head.PhaseEnteredAt,
 		IdempotentReplay:      !result.Created,
 	}, nil
+}
+
+// providerRefusedCreate reports whether the reason proves that the provider
+// turned the order down. A timeout, a lost answer or a partial create does not:
+// the provider may still finish that server, so nobody else may take the order.
+// Nor does a rejected credential: the attempt is released only after a read at
+// the provider, and that read needs the same credential.
+//
+// A provider that accepts an order and refuses it later leaves something to
+// clean up, so the reason says only that. There its own status of the request
+// is the proof (AsyncRequest.RefusedByProvider).
+func providerRefusedCreate(reasonCode string) bool {
+	switch reasonCode {
+	case providerexecutor.ReasonCodeProviderQuota, providerexecutor.ReasonCodeProviderRateLimit,
+		providerexecutor.ReasonCodeProviderPermission, providerexecutor.ReasonCodeProviderInvalidSpec:
+		return true
+	default:
+		return false
+	}
 }
 
 func firstNonEmptyProviderDetail(values ...string) string {
@@ -333,6 +383,9 @@ func normalizeManagedLeaseRequest(req jobs.ManagedLeaseRequest) (normalizedManag
 	if len(region) > 128 || strings.ContainsAny(region, "\r\n\x00") {
 		return normalizedManagedLeaseRequest{}, fmt.Errorf("providercontroljobs: invalid provider region")
 	}
+	if _, err := monthlyruntime.CanonicalOrderRegion(providerID, region); err != nil {
+		return normalizedManagedLeaseRequest{}, err
+	}
 
 	runtimeSlotID := providercontrol.DeriveManagedRuntimeSlotID(tenantID, stackID, runtimeSlotKey)
 	leaseID := vmlease.LeaseID(stableID("lease", tenantID, stackID, runtimeSlotKey, generationKey))
@@ -360,6 +413,9 @@ func normalizeManagedLeaseRequest(req jobs.ManagedLeaseRequest) (normalizedManag
 	}
 	if region != "" {
 		leaseMetadata["provider_region"] = region
+	}
+	if restoreID := strings.TrimSpace(req.Metadata[vmlease.MetadataHomeRestoreID]); restoreID != "" {
+		leaseMetadata[vmlease.MetadataHomeRestoreID] = restoreID
 	}
 	var validFor time.Duration
 	if req.Metadata[vmlease.MetadataRunID] != "" || req.Metadata[vmlease.MetadataRunTTL] != "" {

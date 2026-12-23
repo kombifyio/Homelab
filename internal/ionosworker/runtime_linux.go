@@ -152,6 +152,11 @@ func (runtime *Runtime) Execute(ctx context.Context, request providercontrol.ION
 		if request.Action != providercontrol.IONOSPoolObserve && request.Action != providercontrol.IONOSPoolDecommission {
 			return empty, errors.New("worker generation is not allocated")
 		}
+		if request.Action == providercontrol.IONOSPoolDecommission {
+			if err := runtime.backup.purge(ctx, spec); err != nil {
+				return empty, err
+			}
+		}
 		return confirmAbsent(ctx, spec, volume)
 	}
 	app = record.App
@@ -226,6 +231,9 @@ func (runtime *Runtime) Execute(ctx context.Context, request providercontrol.ION
 			return empty, err
 		}
 		if err := os.RemoveAll(filepath.Dir(volume)); err != nil {
+			return empty, err
+		}
+		if err := runtime.backup.purge(ctx, spec); err != nil {
 			return empty, err
 		}
 		observed, err := confirmAbsent(ctx, spec, volume)

@@ -197,6 +197,41 @@ func (s *Service) recordDay2Operation(ctx context.Context, tenantID string, leas
 	})
 }
 
+// StartState is what an Owner who starts a server meets now.
+type StartState struct {
+	// Possible: the start would be taken. The provider side checks once more.
+	Possible bool
+	// LastAt is when the server was started last, zero when it never was or the
+	// start failed.
+	LastAt time.Time
+}
+
+// StartState runs the checks of an Owner's start and changes nothing.
+func (s *Service) StartState(ctx context.Context, tenantID, userID string, leaseID vmlease.LeaseID) StartState {
+	var state StartState
+	if s == nil || s.Power == nil {
+		return state
+	}
+	operation, err := s.Power.LatestPower(ctx, tenantID, string(leaseID))
+	if err != nil {
+		return state
+	}
+	if operation != nil && !operation.Failed() {
+		if operation.DesiredPowerState == PowerStateRunning {
+			state.LastAt = operation.RequestedAt
+		} else if !operation.Converged() {
+			return state // it is still being stopped
+		}
+	}
+	// A refused start of a held or stopped server is recorded; this one must not be.
+	if s.billingHoldRefusesStart(ctx, tenantID, string(leaseID)) != nil || s.panicStopHoldsStart(ctx, tenantID, string(leaseID)) != nil {
+		return state
+	}
+	_, err = s.prepareAction(ctx, ActionRequest{TenantID: tenantID, UserID: userID, LeaseID: leaseID, Action: serverruntime.RuntimeActionStart})
+	state.Possible = err == nil
+	return state
+}
+
 func (s *Service) attachLatestPower(ctx context.Context, tenantID string, resp *RuntimeResponse) {
 	if s == nil || s.Power == nil || resp == nil {
 		return

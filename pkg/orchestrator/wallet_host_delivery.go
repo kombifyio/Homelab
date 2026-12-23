@@ -56,7 +56,7 @@ func identityJoinWallet(wallet *kombifywallet.Client, authority *kombifywallet.H
 	return identityJoinWalletAdapter{wallet: wallet}
 }
 
-func (a identityJoinWalletAdapter) StoreIdentityClientSecret(ctx context.Context, owner, stackID, clientID string, secret []byte) (string, bool, error) {
+func (a identityJoinWalletAdapter) StoreIdentityClientSecret(ctx context.Context, owner, stackID, clientID string, server jobs.WalletHostTarget, secret []byte) (string, bool, error) {
 	scope, ok := kombifywallet.ProjectScope(stackID)
 	if !ok {
 		return "", false, errors.New("the stack id is not a kombify Wallet project reference")
@@ -65,9 +65,15 @@ func (a identityJoinWalletAdapter) StoreIdentityClientSecret(ctx context.Context
 		Type: kombifywallet.ItemTypeGenericSecret, DisplayName: "Homelab sign-in client " + clientID, Scope: scope,
 		Description: "Client secret of this server's TinyAuth at the homelab Authority's Pocket ID; delivered only to this server.",
 		Value:       secret,
+		Server:      walletServer(server),
 	})
 	if err != nil {
 		return "", false, err
 	}
 	return result.ItemID, result.Versioned, nil
+}
+
+// walletServer is the node an item Homelab writes for one server is sealed to.
+func walletServer(target jobs.WalletHostTarget) *kombifywallet.HostTarget {
+	return &kombifywallet.HostTarget{SiteRef: target.SiteRef, NodeRef: target.NodeRef, TenantRef: target.TenantRef, OwnerPublicKey: target.OwnerPublicKey}
 }

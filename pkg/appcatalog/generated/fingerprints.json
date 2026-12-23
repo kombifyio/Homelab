@@ -4,7 +4,7 @@
     {
       "id": "nuclei-templates",
       "repository": "https://github.com/projectdiscovery/nuclei-templates",
-      "commit": "758c2842a3993b79275f286915fcf0b0ef40059c",
+      "commit": "129694cbc2c4eba299bbbde7a48920c2ff921d79",
       "license": "MIT",
       "path": "http/technologies, http/exposed-panels"
     }
@@ -833,6 +833,39 @@
           "values": [
             "Bitwarden Web Vault</title>",
             "alt=\"Bitwarden"
+          ],
+          "condition": "or"
+        },
+        {
+          "type": "status",
+          "status": [
+            200
+          ]
+        }
+      ]
+    },
+    {
+      "app": "bludit",
+      "template": "bludit-detect",
+      "paths": [
+        "/"
+      ],
+      "condition": "and",
+      "matchers": [
+        {
+          "type": "word",
+          "part": "body",
+          "values": [
+            "<meta name=\"generator\" content=\"Bludit\""
+          ],
+          "condition": "or"
+        },
+        {
+          "type": "word",
+          "part": "body",
+          "values": [
+            "/bl-kernel/",
+            "/bl-themes/"
           ],
           "condition": "or"
         },
@@ -2022,6 +2055,31 @@
       ]
     },
     {
+      "app": "datasette",
+      "template": "datasette-detect",
+      "paths": [
+        "/"
+      ],
+      "condition": "and",
+      "matchers": [
+        {
+          "type": "word",
+          "part": "body",
+          "values": [
+            "<title>Datasette:",
+            "href=\"https://datasette.io/\" title=\"Datasette v"
+          ],
+          "condition": "and"
+        },
+        {
+          "type": "status",
+          "status": [
+            200
+          ]
+        }
+      ]
+    },
+    {
       "app": "dbgate",
       "template": "dbgate-panel",
       "paths": [
@@ -2063,6 +2121,24 @@
           "status": [
             200
           ]
+        }
+      ]
+    },
+    {
+      "app": "defectdojo",
+      "template": "defectdojo-panel",
+      "paths": [
+        "/login?next="
+      ],
+      "condition": "or",
+      "matchers": [
+        {
+          "type": "word",
+          "part": "body",
+          "values": [
+            "<img src=\"/static/dojo/img/logo.png\" alt=\"DefectDojo Logo"
+          ],
+          "condition": "or"
         }
       ]
     },
@@ -4808,6 +4884,36 @@
             "(?i)<title>(\n.*)JumpServer 开源堡垒机(\n.*)</title>",
             "(?i)<title>\n*Jumpserver.*?\n*</title>",
             "(?i)>Welcome to the Jumpserver.*?</h2>"
+          ],
+          "condition": "or"
+        },
+        {
+          "type": "status",
+          "status": [
+            200
+          ]
+        }
+      ]
+    },
+    {
+      "app": "jupyter-notebook",
+      "template": "jupyter-notebook",
+      "paths": [
+        "/jupyter/login",
+        "/jupyter/lab",
+        "/jupyter/hub/lti/launch",
+        "/hub/login"
+      ],
+      "condition": "and",
+      "matchers": [
+        {
+          "type": "word",
+          "part": "body",
+          "values": [
+            "/jupyter/static/base/images/logo.png",
+            "/jupyter/hub/logo",
+            "Select items to perform actions on them.",
+            "JupyterHub"
           ],
           "condition": "or"
         },
@@ -9652,6 +9758,31 @@
       ]
     },
     {
+      "app": "tandoor-recipes",
+      "template": "tandoor-recipes-panel",
+      "paths": [
+        "/accounts/login/"
+      ],
+      "condition": "and",
+      "matchers": [
+        {
+          "type": "word",
+          "part": "body",
+          "values": [
+            "<title>Tandoor</title>",
+            "content=\"Tandoor Recipe Manager\""
+          ],
+          "condition": "and"
+        },
+        {
+          "type": "status",
+          "status": [
+            200
+          ]
+        }
+      ]
+    },
+    {
       "app": "tasmoadmin",
       "template": "tasmoadmin-detect",
       "paths": [
@@ -11117,6 +11248,10 @@
     {
       "app": "joomla",
       "hash": 1627330242
+    },
+    {
+      "app": "jupyter-notebook",
+      "hash": -895963602
     },
     {
       "app": "kanboard",

@@ -45,6 +45,18 @@ export function withHostNavigation(path: string): string {
 }
 
 /**
+ * This page outside the host's frame, for a step a frame cannot take. With
+ * `restore` it opens the way back of that homelab.
+ */
+export function ownTabHref(restore = ""): string {
+  const url = new URL(window.location.href);
+  url.searchParams.delete("embedded");
+  url.searchParams.delete(HOST_NAVIGATION_QUERY);
+  if (restore) url.searchParams.set("restore", restore);
+  return `${url.pathname}${url.search}${url.hash}`;
+}
+
+/**
  * Accept only same-app paths for SPA navigation. In particular, protocol
  * relative URLs and backslash variants must never reach `goto`.
  */

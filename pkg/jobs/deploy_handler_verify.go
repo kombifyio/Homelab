@@ -27,11 +27,30 @@ func (r *deployRollout) runVerify(ctx context.Context) error {
 	r.job.setStep(StepVerifyRollout)
 	r.q.UpdateProgress(r.job.ID, 88, "Verifying login-protected services...")
 	breadcrumbStep(ctx, StepVerifyRollout, "verifying login-protected services", nil)
-	result, err := r.runTypedStackKitVerify(ctx)
+	var attempt *modernAttempt
+	var result map[string]interface{}
+	var err error
+	if r.modernSeam != nil {
+		attempt = r.modernSeam.attempt
+		attempt.begin(modernPhaseVerify)
+		var identity string
+		result, identity, err = r.runModernVerify(ctx, attempt.snapshot())
+		if err == nil {
+			attempt.complete(modernPhaseVerify, func(record *ModernRolloutCheckpoint) { record.MemberIdentity = identity })
+			r.modernMemberIdentity = identity
+		}
+	} else {
+		result, err = r.runTypedStackKitVerify(ctx)
+	}
 	if err != nil {
+		recordModernLinkFailure(r.job, err)
+		details := "Immich/Vaultwarden verification failed or auth protection is not in place."
+		if incomplete := unsealedApplyComponents(r.runtimeProof["rollout"], r.job.Snapshot().Result[DegradedComponentsResultField]); len(incomplete) > 0 {
+			err = fmt.Errorf("the rollout did not finish %s, so StackKits saved no Apply result to verify: %w", strings.Join(incomplete, ", "), err)
+			details = "Part of the homelab could not be set up; restart the rollout to continue on the same server."
+		}
 		captureJobError(ctx, err, map[string]interface{}{stepField: StepVerifyRollout, stackIDField: r.job.TargetID})
-		return wrapProvisionCause(StepVerifyRollout, fmt.Errorf("rollout verification failed: %w", err),
-			"Immich/Vaultwarden verification failed or auth protection is not in place.")
+		return wrapProvisionCause(StepVerifyRollout, fmt.Errorf("rollout verification failed: %w", err), details)
 	}
 	proof := runtimeActionProof(string(runtimeaction.ActionVerifyRollout), result, string(runtimeaction.StatusVerified))
 	r.runtimeProof["verification"] = proof
@@ -55,11 +74,39 @@ func (r *deployRollout) runVerify(ctx context.Context) error {
 	return nil
 }
 
+// unsealedApplyComponents names what an Apply left incomplete. StackKits saves
+// no result while a unit is incomplete (ADR-0047) and Verify reads that result,
+// so Verify cannot pass and its own error names only the missing file.
+func unsealedApplyComponents(rollout, components interface{}) []string {
+	outcomes := mapFromInterface(mapFromInterface(rollout)["outcomes"])
+	if stringFromInterface(outcomes["overall"]) != string(runtimeaction.StatusCompletedDegraded) {
+		return nil
+	}
+	var names []string
+	for _, component := range appliedStateList(components) {
+		entry := mapFromInterface(component)
+		if name := stringFromInterface(entry["component"]); name != "" {
+			names = append(names, fmt.Sprintf("%s (%s)", name, stringFromInterface(entry["reason_code"])))
+		}
+	}
+	return names
+}
+
 // runRestoreDrill runs the Advanced restore drill. Managed and self-hosted
 // rollouts both require a verified drill; a rollout without a drill
 // dispatcher fails instead of passing silently. A verified drill promotes the
 // final runtime phase to "verified" and records runtime metrics.
 func (r *deployRollout) runRestoreDrill(ctx context.Context) error {
+	if r.modernSeam != nil {
+		// StackKits does not run Advanced restore.drill on the Home server of a
+		// Modern Homelab yet (the pinned CLI refuses it explicitly; backup and
+		// stackkit verify do run). Promote the verified Modern Verify directly.
+		r.e2eProof["restore_result"] = "not_supported_for_modern"
+		r.finalRuntimePhase = RuntimePhaseVerified
+		r.recordPhase(r.finalRuntimePhase)
+		r.persistRuntimeProgress()
+		return nil
+	}
 	if r.cfg.StackKitCommander == nil {
 		r.job.setStep(StepRestoreDrill)
 		return wrapProvisionError(StepRestoreDrill,

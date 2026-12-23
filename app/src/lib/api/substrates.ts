@@ -28,6 +28,7 @@ export interface SubstrateInventory {
   memory_available: number;
   storage: Array<{
     storage: string;
+    type?: string;
     content: string;
     active: number;
     avail: number;

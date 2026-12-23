@@ -84,6 +84,13 @@ func (r *deployRollout) buildManagedStackKitInventory(
 			return nil, nil, err
 		}
 	}
+	if r.modernSeam != nil && r.modernSeam.Cloud.Facts != nil {
+		for index := range nodes {
+			if nodes[index].NodeRef == r.modernSeam.Cloud.NodeRef {
+				nodes[index].ObservedFacts = r.modernSeam.Cloud.Facts.inventoryMap(nodes[index].SiteRef)
+			}
+		}
+	}
 	inventory, err := r.cfg.ManagedStackKitInventory.Build(ctx, ManagedStackKitInventoryRequest{
 		TenantID: r.actionReq.TenantID, StackID: r.job.TargetID, ResolvedPlan: resolvedPlan,
 		Nodes: nodes,
@@ -97,55 +104,8 @@ func (r *deployRollout) buildManagedStackKitInventory(
 	}
 	if required {
 		r.recordManagedBackupTargetInventory("ready", "", false)
-		r.projectBackupSchedule(ctx, resolvedPlan)
 	}
 	return inventory, delivery, nil
-}
-
-// projectBackupSchedule records the cadence the plan selected, so the control
-// plane can later tell that this stack is due. It runs only after the inventory
-// bound successfully: projecting a schedule for a stack whose backup target
-// failed to attest would queue runs against a repository that does not exist.
-//
-// A projection failure never fails the deploy. The rollout already succeeded
-// and the backup target is bound; losing the cadence delays backups until the
-// next deploy, while failing here would roll back a healthy deployment over a
-// scheduling record.
-func (r *deployRollout) projectBackupSchedule(ctx context.Context, resolvedPlan []byte) {
-	if r == nil || r.cfg == nil || r.cfg.BackupScheduleProjector == nil || r.job == nil {
-		return
-	}
-	projection, found, err := backupScheduleFromResolvedPlan(resolvedPlan)
-	if err != nil {
-		r.recordBackupScheduleProjection("failed", "backup_schedule_invalid")
-		return
-	}
-	if !found {
-		// A backup target without a schedule is a manual-only repository, not
-		// a defect: nothing is due until someone asks.
-		r.recordBackupScheduleProjection("not_applicable", "no_schedule_selected")
-		return
-	}
-	projection.TenantID = strings.TrimSpace(r.actionReq.TenantID)
-	projection.StackID = strings.TrimSpace(r.job.TargetID)
-	projection.OwnerID = strings.TrimSpace(r.actionReq.OwnerID)
-	projection.StackName = strings.TrimSpace(r.job.TargetName)
-	if err := r.cfg.BackupScheduleProjector(ctx, projection); err != nil {
-		r.recordBackupScheduleProjection("failed", "backup_schedule_not_persisted")
-		return
-	}
-	r.recordBackupScheduleProjection("ready", "")
-}
-
-func (r *deployRollout) recordBackupScheduleProjection(status, reasonCode string) {
-	if r == nil || r.job == nil {
-		return
-	}
-	r.job.mutateResult(func(result map[string]interface{}) {
-		result["managed_backup_schedule"] = map[string]interface{}{
-			"status": status, "reason_code": reasonCode,
-		}
-	})
 }
 
 func managedBackupTargetInventoryRequired(resolvedPlan []byte) (bool, error) {

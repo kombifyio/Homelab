@@ -6,6 +6,7 @@ import (
 
 	"github.com/kombifyio/homelab/internal/stackkitrelease"
 	"github.com/kombifyio/homelab/pkg/core"
+	"github.com/kombifyio/homelab/pkg/stackkitcommand"
 )
 
 // smallInternalDiskGB is the largest internal disk that also moves container
@@ -280,7 +281,11 @@ func ApplyStackSpecStorage(document map[string]interface{}, placement *core.Exte
 	storage["dataRoot"] = placement.DataRoot
 	storage["backupRoot"] = placement.BackupRoot
 	storage["stacksRoot"] = placement.StacksRoot
-	storage["mediaRoot"] = placement.MediaRoot
+	// A media drive the owner chose stays; the external placement only names
+	// the default media folder.
+	if current, _ := storage["mediaRoot"].(string); !stackkitcommand.ValidDriveMediaFolder(current) {
+		storage["mediaRoot"] = placement.MediaRoot
+	}
 	external, _ := storage["external"].(map[string]interface{})
 	if external == nil {
 		external = map[string]interface{}{}

@@ -15,6 +15,7 @@ import (
 type PostgresStore struct {
 	db                    *sql.DB
 	backupWorker          bool
+	applicationHealth     bool
 	serverEventProjector  ServerEventProjector
 	guardFailureProjector GuardFailureProjector
 	serverEventCommitted  ServerEventCommitObserver
@@ -47,6 +48,13 @@ func WithGuardFailureProjector(projector GuardFailureProjector) PostgresStoreOpt
 // Database grants still enforce its exact separate login; this option confers no authority.
 func WithBackupWorkerConflictProjection() PostgresStoreOption {
 	return func(store *PostgresStore) { store.backupWorker = true }
+}
+
+// WithApplicationHealth lets server reads answer whether an application of the
+// server is down. It needs the right to read services, which the application login
+// has and the logins of provider control and of the backup worker do not.
+func WithApplicationHealth() PostgresStoreOption {
+	return func(store *PostgresStore) { store.applicationHealth = true }
 }
 
 func WithServerEventProjector(projector ServerEventProjector) PostgresStoreOption {

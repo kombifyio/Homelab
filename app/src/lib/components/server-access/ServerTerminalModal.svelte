@@ -1,8 +1,20 @@
 <script lang="ts">
   import { tr, stateLabel } from "#lib/i18n.svelte.js";
   import { onMount } from "svelte";
+  import { fromStore } from "svelte/store";
   import { X } from "@lucide/svelte";
-  import { createTerminalSession } from "#lib/api/server-access.js";
+  import { features } from "#lib/stores/features.js";
+  import {
+    chunkTerminalInput,
+    terminalEndText,
+    terminalFactsShown,
+  } from "./terminal-facts.js";
+  import {
+    createTerminalSession,
+    openTerminalStream,
+    terminalCreateThroughGateway,
+  } from "#lib/api/server-access.js";
+  import { startGatewayStepUp } from "#lib/auth/gateway-auth.js";
   import { denialMessage, parseApiError } from "#lib/api/errors.js";
   import { isEmbeddedWindow } from "#lib/auth/embedded-session.js";
   import {
@@ -29,6 +41,15 @@
     "connecting" | "connected" | "closed" | "error" | "step-up"
   >("connecting");
   let reason = $state("");
+  // With the Guard terminal shown, every refusal and end reads as its own
+  // sentence and input travels in chunks the relay takes whole.
+  const featureFlags = fromStore(features.allFeatures);
+  const factsShown = $derived(terminalFactsShown(featureFlags.current));
+  // A host shell that fails to start is no container without a shell: it
+  // reads as a failed connection.
+  function endCode(code: string | undefined): string {
+    return !serviceContainer && code === "shell_unavailable" ? "terminal_connection_failed" : code || "";
+  }
 
   // Session start and teardown live at component level so a step-up can run
   // the start again on the same modal.
@@ -79,7 +100,11 @@
       terminal.loadAddon(fit);
       terminal.open(container);
       fit.fit();
-      const ownSocket = new WebSocket(session.stream_url);
+      const ownSocket = await openTerminalStream(session.stream_url);
+      if (disposed || run !== startRun) {
+        ownSocket.close();
+        return;
+      }
       socket = ownSocket;
       ownSocket.addEventListener("open", () => {
         if (!terminal || !fit) return;
@@ -103,12 +128,14 @@
           if (message.type === "output") terminal?.write(message.data || "");
           if (message.type === "status") {
             connectionState = message.data === "connected" ? "connected" : "closed";
-            reason = message.reason || "";
+            reason = factsShown ? terminalEndText(endCode(message.reason)) : message.reason || "";
             if (connectionState === "connected") terminal?.focus();
           }
           if (message.type === "error") {
             connectionState = "error";
-            reason = message.reason || tr("ui.serverTerminalModal.terminalConnectionFailed");
+            reason =
+              (factsShown && message.reason ? terminalEndText(endCode(message.reason)) : message.reason) ||
+              tr("ui.serverTerminalModal.terminalConnectionFailed");
           }
         } catch {
           connectionState = "error";
@@ -117,11 +144,22 @@
       });
       ownSocket.addEventListener("close", () => {
         if (run !== startRun) return;
+        if (factsShown && connectionState === "connected") {
+          reason = tr("ui.serverTerminalModal.endedConnection");
+        }
+        // Closed before it connected, with nothing said: the connection
+        // failed, and the modal says so instead of an empty terminal.
+        if (factsShown && connectionState === "connecting") {
+          connectionState = "error";
+          reason = tr("ui.serverTerminalModal.terminalConnectionFailed");
+          return;
+        }
         if (connectionState !== "error") connectionState = "closed";
       });
       terminal.onData((data) => {
-        if (ownSocket.readyState === WebSocket.OPEN) {
-          ownSocket.send(JSON.stringify({ type: "input", data }));
+        if (ownSocket.readyState !== WebSocket.OPEN) return;
+        for (const chunk of factsShown ? chunkTerminalInput(data) : [data]) {
+          ownSocket.send(JSON.stringify({ type: "input", data: chunk }));
         }
       });
       terminal.onResize(({ cols, rows }) => {
@@ -135,14 +173,33 @@
       if (disposed || run !== startRun) return;
       const parsed = parseApiError(cause);
       const stepUp = isStepUpRefusal(parsed, SERVER_ACCESS_STEP_UP_REASON);
-      if (stepUp && isEmbeddedWindow()) {
+      const throughGateway = terminalCreateThroughGateway(serverId);
+      if (stepUp && isEmbeddedWindow() && !throughGateway) {
         // The frame must never navigate to the sign-in: wait for the owner to
         // confirm in a separate window, then start the session again.
         connectionState = "step-up";
         return;
       }
       connectionState = "error";
-      reason = denialMessage(parsed);
+      const refusal = (parsed.details as { reason?: unknown } | undefined)?.reason;
+      reason =
+        factsShown && parsed.status === 409 && typeof refusal === "string" && refusal
+          ? terminalEndText(refusal)
+          : denialMessage(parsed);
+      if (stepUp && throughGateway) {
+        // Through the Gateway the fresh sign-in is the API token's own
+        // auth_time. The multi-factor step-up is the one login whose token
+        // always carries a new auth_time, also for accounts with an earlier
+        // second factor. The Homelab cookie confirmation cannot refresh that
+        // token, so where this window cannot sign in (an embedded frame, the
+        // Windows client shell) the modal refuses.
+        const returnTo = `${window.location.pathname}${window.location.search}${window.location.hash}`;
+        const started = await startGatewayStepUp({ returnTo }).catch(() => false);
+        if (disposed || run !== startRun) return;
+        if (started) return;
+        reason = tr("ui.privilegedRoute.stepUpUnavailable");
+        return;
+      }
       if (stepUp) redirectToStepUp(serverStepUp(serverId));
     }
   }
@@ -208,7 +265,7 @@
           {tr("ui.terminal.title", { name: serviceContainer ? `${serviceContainer} · ${serverName}` : serverName })}
         </h2>
         <p class="mt-0.5 text-xs text-white/60" aria-live="polite">
-          {connectionState === "step-up" ? "" : connectionState}{reason ? ` · ${stateLabel(reason)}` : ""}
+          {connectionState === "step-up" ? "" : connectionState}{reason ? ` · ${factsShown ? reason : stateLabel(reason)}` : ""}
         </p>
       </div>
       <button class="rounded-md p-2 text-white/70 hover:bg-white/10 hover:text-white" aria-label={tr("ui.terminal.close")} onclick={onClose}>

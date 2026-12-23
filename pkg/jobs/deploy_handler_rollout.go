@@ -8,7 +8,6 @@ import (
 	"errors"
 	"fmt"
 	"os"
-	"path/filepath"
 	"slices"
 	"strings"
 	"time"
@@ -53,6 +52,12 @@ type deployRollout struct {
 	// the recorded e2e_proof.stack_spec_path all use it. A retry rebases it onto
 	// the file its failed intent lives in.
 	nodeSpecName string
+	// modernSeam is the Modern preflight's result (P0), set before the
+	// mutation path of a Modern rollout.
+	modernSeam *modernRolloutSeam
+	// modernMemberIdentity is the Cloud member's sign-in state the Modern
+	// Verify reported; waiting starts the confirmation at home (S6a2).
+	modernMemberIdentity string
 }
 
 // recordNodeSpecName fixes the node-side spec name of this job and records it
@@ -81,7 +86,7 @@ func (r *deployRollout) resolveNodeSpecName() error {
 	if err != nil {
 		return err
 	}
-	r.deriveNodeSpecName(filepath.Base(canonical.Path))
+	r.deriveNodeSpecName(nodeStackSpecFilename(canonical.Path))
 	return nil
 }
 
@@ -474,6 +479,12 @@ func (r *deployRollout) runRollout(ctx context.Context) error {
 				}
 				r.runtimeProof["rollout"] = proof
 				r.e2eProof["rollout_result"] = "failed"
+				if r.modernSeam != nil {
+					// A Modern rollout that failed after a node's Apply keeps
+					// that Apply's output: deletion removes what it installed
+					// (brief modern-homelab-brief-s6b-deletion.md decision 4).
+					mergeStackKitOutputs(r.stackKitOutputs, result)
+				}
 				r.persistRuntimeProgress()
 			}
 			captureJobError(ctx, err, map[string]interface{}{stepField: StepRolloutRunner, stackIDField: r.job.TargetID, "stack_kit": r.unifiedSpec.StackKit})
@@ -699,9 +710,10 @@ func (r *deployRollout) finalize(ctx context.Context, prep *deployPreparation, a
 // completeTypedIdentityHandoff fills the Owner identity handoff of a typed
 // StackKits rollout from facts Homelab owns. The stackkit.apply-result/v2
 // data carries no identity outputs, so the Owner login is the Owner email
-// Homelab sent to StackKits, and the login gateway is the managed address
-// Homelab registered for the StackKit's login service. Fields StackKits
-// did return are kept; fields Homelab cannot derive stay missing.
+// Homelab sent to StackKits, and the sign-in address is the Hub of the home at
+// the managed address Homelab registered for it. A home without a Hub address
+// keeps its login service. Fields StackKits did return are kept; fields
+// Homelab cannot derive stay missing.
 func (r *deployRollout) completeTypedIdentityHandoff(metadata map[string]string) {
 	for _, field := range missingStackKitIdentityHandoffFields(r.stackKitOutputs) {
 		switch field {
@@ -725,12 +737,15 @@ func (r *deployRollout) completeTypedIdentityHandoff(metadata map[string]string)
 			identity["owner"] = owner
 			r.stackKitOutputs["identity"] = identity
 		case identityHandoffLoginField:
-			host := strings.TrimSpace(metadata[metadataKeyKombifyMeLoginHost])
-			if host == "" {
+			address := strings.TrimSpace(metadata[metadataKeyKombifyMeLoginHost])
+			if hub := strings.TrimSpace(metadata[metadataKeyKombifyMeHubHost]); hub != "" {
+				address = hub + managedHubPath
+			}
+			if address == "" {
 				continue
 			}
 			r.stackKitOutputs["login_gateway"] = map[string]interface{}{
-				"url":   "https://" + host,
+				"url":   "https://" + address,
 				"label": "Open first login",
 			}
 		}

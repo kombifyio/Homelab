@@ -163,6 +163,13 @@ func ExecProbe(ctx context.Context, kind, path, deviceType string) ([]byte, erro
 		}
 		return output.data.Bytes(), &ProbeError{Reason: reason}
 	}
+	// smartctl looks for ATA, SCSI and NVMe names only and writes no device list
+	// when it finds none, as on a VPS with virtio disks.
+	if kind == ProbeScan {
+		if o, err := decode(output.data.Bytes()); err == nil && at(o, "devices") == nil {
+			return sysfsInventory()
+		}
+	}
 	return output.data.Bytes(), nil
 }
 func deviceError(err error) string {

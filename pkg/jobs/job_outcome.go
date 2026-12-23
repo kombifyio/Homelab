@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/kombifyio/homelab/pkg/outcome"
+	"github.com/kombifyio/homelab/pkg/stackkitcommand"
 )
 
 type jobOutcomeIdentity struct {
@@ -152,6 +153,11 @@ func provisionFailureOutcome(job *Job, provisionErr *ProvisionError) outcome.Dec
 		}
 		return decision
 	}
+	if refusal, refused := destroyAdmissionRefusalOf(provisionErr); refused {
+		// The deletion's admission at this attempt refused it; its reason
+		// says why and what the person can do.
+		return jobFailedOutcome(job, refusal.Code, false, extra)
+	}
 	var operationErr *typedStackKitOperationError
 	if !errors.As(provisionErr, &operationErr) || operationErr.Failure.ReasonCode == "" {
 		return jobFailedOutcome(job, "provision_failed", false, extra)
@@ -199,6 +205,43 @@ func stackKitLifecycleFailureOutcome(job *Job, failed *StackKitLifecycleFailedEr
 			Body:  "The operation could have started a service its owner stopped. The current deployment stays in place.",
 			NextSteps: []outcome.Step{
 				{ID: "respect-owner-stop", Label: "Leave the service stopped until the owner explicitly requests a start", Kind: "note"},
+			},
+		}
+	}
+	if failed.Failure.ReasonCode == StackKitReasonTargetCLINotInstalled {
+		decision.UserGuidance = &outcome.Guidance{
+			Title: "The StackKits update did not start",
+			Body:  "The server did not finish downloading the new StackKits command, which runs the update. Nothing was changed, and the server keeps running its current release and services.",
+			NextSteps: []outcome.Step{
+				{ID: "start-update-again", Label: "Check that the server is online, then start the update again", Kind: "note"},
+			},
+		}
+	}
+	if failed.Failure.ReasonCode == StackKitReasonUpdatesOnHold {
+		decision.UserGuidance = &outcome.Guidance{
+			Title: "StackKits updates are on hold",
+			Body:  "Nothing was changed. The server keeps running its current release and services.",
+			NextSteps: []outcome.Step{
+				{ID: "wait-for-update-offer", Label: "Start the update when Homelab offers it again", Kind: "note"},
+			},
+		}
+	}
+	if failed.Failure.ReasonCode == StackKitReasonUpgradeServiceStopped {
+		_, services, _ := strings.Cut(failed.Failure.Message, "start it first: ")
+		decision.UserGuidance = &outcome.Guidance{
+			Title: "Start the stopped service first",
+			Body:  "The StackKits update needs every service running. Nothing was changed. Stopped: " + services + ".",
+			NextSteps: []outcome.Step{
+				{ID: "start-services", Label: "Start " + services + ", then start the update again", Kind: "note"},
+			},
+		}
+	}
+	if failed.Failure.ReasonCode == StackKitReasonUpgradeUnfinished {
+		decision.UserGuidance = &outcome.Guidance{
+			Title: "The StackKits update is not finished yet",
+			Body:  "It needs more time than one run has, usually because of a slow internet connection. What the server already downloaded stays there. Some services can be paused until the update is finished.",
+			NextSteps: []outcome.Step{
+				{ID: "continue-update", Label: "Start the update again to continue it", Kind: "note"},
 			},
 		}
 	}
@@ -259,6 +302,13 @@ func jobAvailableOutcome(job *Job) outcome.Decision {
 			Title:     "Backup status from the last verified Apply",
 			Body:      "The saved privileged access policy still needs the owner's decision. No route was changed.",
 			NextSteps: []outcome.Step{{ID: "review-backup-status", Label: "Review the snapshot and staged-restore receipt states in this result", Kind: "note"}},
+		}
+	}
+	if (operation == StackKitLifecycleBackupStatus || operation == StackKitLifecycleBackupRun) && warning == stackkitcommand.BackupApplyUnfinished {
+		decision.UserGuidance = &outcome.Guidance{
+			Title:     "Backup of the last finished change",
+			Body:      "A later change to this homelab did not finish. The backup covers the state before it.",
+			NextSteps: []outcome.Step{{ID: "finish-change", Label: "Finish the change or run the repair, then check the backup again", Kind: "note"}},
 		}
 	}
 	return decision

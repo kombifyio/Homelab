@@ -60,6 +60,11 @@ func (s Service) Ensure(ctx context.Context, principal Principal, stackID string
 	if err != nil {
 		return nil, err
 	}
+	// The routing is part of what a rollout carries to the server, so it is not
+	// saved while the owner's choice for the refused settings waits.
+	if err := controlplane.RequireNoPendingSettlement(stack.Config); err != nil {
+		return nil, err
+	}
 	if _, err = s.resolveRoutingServer(ctx, principal, stack, input); err != nil {
 		return nil, err
 	}
@@ -223,7 +228,7 @@ func (s Service) dispatchRoutingRollout(ctx context.Context, principal Principal
 }
 
 func normalizeDispatchError(err error) error {
-	for _, contractErr := range []error{ErrNotFound, ErrForbidden, ErrInvalid, ErrRevisionConflict, ErrIdempotencyConflict} {
+	for _, contractErr := range []error{ErrNotFound, ErrForbidden, ErrInvalid, ErrRevisionConflict, ErrIdempotencyConflict, ErrChangeUnfinished, controlplane.ErrSettlementPending} {
 		if errors.Is(err, contractErr) {
 			return err
 		}

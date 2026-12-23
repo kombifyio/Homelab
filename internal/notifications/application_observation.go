@@ -6,7 +6,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
-	"reflect"
+	"strings"
 	"time"
 
 	"github.com/kombifyio/homelab/pkg/db/tenantcontext"
@@ -18,12 +18,12 @@ import (
 // command output or the shorter-lived command history. Project public fields
 // inside tenant scope. A replacement installation cannot inherit a sample.
 func observedUpdateEvents(ctx context.Context, tx *sql.Tx, n ApplicationUpdateNotice) ([]ProductEvent, error) {
-	var kind, version, issued, expires, observed string
+	var kind, version, offered, authorityExp, issued, expires, observed string
 	var now time.Time
 	prefix := fmt.Sprintf("observe.%x.", sha256.Sum256([]byte(n.TenantID+"\x00"+n.JobID)))
 	err := tx.QueryRowContext(ctx, `
- SELECT e->>'observation', COALESCE(e->>'version',''), r->>'issued_at',r->>'expires_at', e->>'observed_at',
-  clock_timestamp()
+ SELECT e->>'observation', COALESCE(e->>'version',''), d->>'offered_at', d->>'authority_expires_at',
+  r->>'issued_at', r->>'expires_at', e->>'observed_at', clock_timestamp()
  FROM app_update_policy_claims c
  JOIN jobs j ON j.tenant_id=c.tenant_id AND j.id=c.id
  JOIN servers s ON s.tenant_id=c.tenant_id AND s.id=c.server_id
@@ -63,7 +63,7 @@ func observedUpdateEvents(ctx context.Context, tx *sql.Tx, n ApplicationUpdateNo
       AND e#>>'{runtime,platform_manifest_digest}'=c.expected_old_platform_manifest_digest)
     )
    )
-  )`, n.TenantID, n.JobID, n.ServiceID, prefix).Scan(&kind, &version, &issued, &expires, &observed, &now)
+  )`, n.TenantID, n.JobID, n.ServiceID, prefix).Scan(&kind, &version, &offered, &authorityExp, &issued, &expires, &observed, &now)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil
 	}
@@ -73,7 +73,12 @@ func observedUpdateEvents(ctx context.Context, tx *sql.Tx, n ApplicationUpdateNo
 	sample, e1 := time.Parse(time.RFC3339Nano, observed)
 	first, e2 := time.Parse(time.RFC3339Nano, issued)
 	last, e3 := time.Parse(time.RFC3339Nano, expires)
-	if e1 != nil || e2 != nil || e3 != nil || sample.IsZero() || sample.Before(first) || !sample.Before(last) || sample.After(now) || last.Sub(first) > time.Minute {
+	offeredAt, e4 := time.Parse(time.RFC3339Nano, offered)
+	authorityExpires, e5 := time.Parse(time.RFC3339Nano, authorityExp)
+	if e1 != nil || e2 != nil || e3 != nil || e4 != nil || e5 != nil ||
+		sample.IsZero() || offeredAt.IsZero() || !offeredAt.Before(authorityExpires) ||
+		first.Before(authorityExpires) || sample.Before(first) || !sample.Before(last) ||
+		sample.After(now) || last.Sub(first) > time.Minute {
 		return nil, errNoticeBinding
 	}
 	return n.checkedEvents(kind, version, sample.UTC()), nil
@@ -120,15 +125,57 @@ func (n ApplicationUpdateNotice) checkedEvents(kind, version string, at time.Tim
 	return events
 }
 
+// Validate the entire stored projection (including webOrigin-resolved links and
+// envelope fields) on an idempotency conflict and again at delivery.
+func (o *Outbox) observationChannel(ctx context.Context, tx *sql.Tx, e ProductEvent) (string, error) {
+	payload, err := o.outboxPayload(e)
+	if err != nil {
+		return "", err
+	}
+	var status string
+	err = tx.QueryRowContext(ctx, `SELECT status FROM techstack_notification_outbox
+  WHERE idempotency_key=$1 AND tenant_id=$2 AND auth0_user_id=$3 AND topic_slug=$4
+   AND payload_json=$5::jsonb FOR SHARE`, e.IdempotencyKey, e.TenantID, e.Auth0UserID, e.Topic, string(payload)).Scan(&status)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", errNoticeChannel
+	}
+	return status, err
+}
+
+func isObservationNotice(e ProductEvent) bool {
+	if e.Topic == "application.update" && strings.HasPrefix(e.EventKey, "application.update.observed_") {
+		return true
+	}
+	if !strings.HasPrefix(e.IdempotencyKey, "homelab:application-update:") {
+		return false
+	}
+	for _, suffix := range []string{
+		":observed_target:in_app", ":observed_target:push",
+		":observed_prior:in_app", ":observed_prior:push",
+		":observed_unresolved:in_app", ":observed_unresolved:push",
+	} {
+		if strings.HasSuffix(e.IdempotencyKey, suffix) {
+			return true
+		}
+	}
+	return false
+}
+
 // A queued check can outlive an ownership change or resolution. Rebuild its
 // public projection at delivery and refuse stale or crossed outbox entries.
 // No share locks here. Enqueue takes the claim before the outbox row, and
 // this transaction already holds the outbox row.
-func currentObservation(ctx context.Context, tx *sql.Tx, event ProductEvent, previous string) (bool, error) {
+func (o *Outbox) currentObservation(ctx context.Context, tx *sql.Tx, event ProductEvent) (bool, error) {
+	if strings.TrimSpace(event.TenantID) == "" || strings.TrimSpace(event.Auth0UserID) == "" {
+		return false, nil
+	}
+	job, _ := event.Payload["job_id"].(string)
+	if strings.TrimSpace(job) == "" {
+		return false, nil
+	}
 	if err := tenantcontext.ApplyTenant(ctx, tx, event.TenantID); err != nil {
 		return false, err
 	}
-	job, _ := event.Payload["job_id"].(string)
 	n := ApplicationUpdateNotice{TenantID: event.TenantID, JobID: job, Result: "unresolved"}
 	if err := loadUpdateRecipient(ctx, tx, &n, false); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
@@ -150,17 +197,11 @@ func currentObservation(ctx context.Context, tx *sql.Tx, event ProductEvent, pre
 		if expected.IdempotencyKey != event.IdempotencyKey {
 			continue
 		}
-		channel := event.Channel
-		if channel == "" {
-			channel = "in_app"
-		}
-		if previous != expected.AfterDeliveryKey || channel != expected.Channel || event.SourceApp != expected.SourceApp ||
-			event.EventKey != expected.EventKey || event.SubjectRef != expected.SubjectRef || event.GroupKey != expected.GroupKey ||
-			event.DeepLink != expected.DeepLink || event.Priority != expected.Priority || event.Actor != nil || event.Detail != nil ||
-			!reflect.DeepEqual(event.Payload, expected.Payload) {
+		_, err := o.observationChannel(ctx, tx, expected)
+		if errors.Is(err, errNoticeChannel) {
 			return false, nil
 		}
-		return true, nil
+		return err == nil, err
 	}
 	return false, nil
 }

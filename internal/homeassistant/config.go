@@ -126,7 +126,7 @@ func LoadLocalBindings(ctx context.Context, db *sql.DB, path string) (map[string
 		if err != nil {
 			return nil, nil, err
 		}
-		credentials, err := custody.Get(ctx, cfg.TenantID, cfg.BackupStackID)
+		credentials, err := custody.Get(ctx, cfg.TenantID, cfg.BackupStackID, "")
 		if err != nil {
 			return nil, nil, err
 		}

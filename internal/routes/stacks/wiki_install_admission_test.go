@@ -122,3 +122,20 @@ func TestManagedWikiProjectionComparesSelectionDigest(t *testing.T) {
 		t.Fatalf("JSON-equivalent numeric representation refused: %v", err)
 	}
 }
+
+func TestManagedWikiPreservesDokuWikiAfterAdmissionWithdrawal(t *testing.T) {
+	committed := map[string]any{"workloads": map[string]any{"wiki": map[string]any{"alternative": "dokuwiki"}}, "modules": map[string]any{jobs.DokuWikiModule: map[string]any{"computeProfile": "standard"}}}
+	projection := map[string]any{}
+	if err := preserveExistingWikiOnly(projection, committed); err != nil {
+		t.Fatal(err)
+	}
+	if projection["modules"].(map[string]any)[jobs.DokuWikiModule] == nil {
+		t.Fatal("committed DokuWiki module missing")
+	}
+	if err := preserveExistingWikiOnly(projection, nil); err != nil {
+		t.Fatal(err)
+	}
+	if len(projection["modules"].(map[string]any)) != 0 || len(projection["workloads"].(map[string]any)) != 0 {
+		t.Fatal("unadmitted DokuWiki retained")
+	}
+}

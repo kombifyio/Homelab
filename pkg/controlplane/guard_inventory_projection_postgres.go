@@ -6,10 +6,12 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"sort"
 	"strings"
 	"time"
 
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/kombifyio/homelab/pkg/guardlayout"
 	"github.com/kombifyio/homelab/pkg/serverregistry"
 	"github.com/kombifyio/homelab/pkg/serviceregistry"
@@ -63,8 +65,9 @@ func (s *PostgresStore) ApplyGuardInventoryProjection(
 	}
 	result, err := s.applyGuardInventoryProjection(ctx, prepared)
 	if err != nil {
-		if isUniqueViolation(err) {
-			return nil, ErrConflict
+		var unique *pgconn.PgError
+		if errors.As(err, &unique) && isUniqueViolation(err) {
+			return nil, fmt.Errorf("%w: Guard inventory repeats a stored identity (%s)", ErrConflict, unique.ConstraintName)
 		}
 		return nil, err
 	}
@@ -99,6 +102,9 @@ func applyGuardInventoryProjectionTx(
 	projector ServerEventProjector,
 	observer GuardFailureProjector,
 ) (*GuardInventoryProjectionResult, error) {
+	if err := lockUpdateGroupWriterTx(ctx, tx, tenantID); err != nil {
+		return nil, err
+	}
 	var databaseNow time.Time
 	if err := tx.QueryRowContext(ctx, "SELECT clock_timestamp()").Scan(&databaseNow); err != nil {
 		return nil, fmt.Errorf("controlplane: read Guard inventory database time: %w", err)
@@ -118,7 +124,7 @@ func applyGuardInventoryProjectionTx(
 		return nil, err
 	}
 	retainedServices := guardInventoryRetainedServices{}
-	if !guardInventoryProjectionFenced(*current, prepared.command.Event) {
+	if !guardInventoryProjectionFenced(*current, prepared.command.Event) && prepared.command.Event.Runtime.StackID != "" {
 		if err := deleteGuardExecutorInstanceServicesTx(ctx, tx, prepared.command); err != nil {
 			return nil, err
 		}
@@ -152,6 +158,7 @@ func applyGuardInventoryProjectionTx(
 	}
 
 	projection := guardInventoryProjectionAtRevision(prepared, serverEvent.Inventory.Revision)
+	reconciled := guardInventoryDiscoveryCanReconcile(projection)
 	if err := upsertGuardInventoryNodeTx(ctx, tx, projection.Node); err != nil {
 		return nil, err
 	}
@@ -175,6 +182,9 @@ func applyGuardInventoryProjectionTx(
 			// Provenance is per row: normalizeGuardInventoryServiceProjection has
 			// already resolved and validated it, defaulting to the batch source.
 			event := guardInventoryServiceEvent(service, service.Runtime.Source)
+			if reconciled {
+				event.Evidence = guardComposeEvidence(projection, service.Runtime)
+			}
 			event.FreshnessOnlyUnchanged = true
 			id := strings.TrimSpace(event.ServiceID)
 			applied, nextHead, upsertErr := applyServiceEventWithHeadTx(ctx, tx, prefetchedHeads[id], event, observedNow)
@@ -189,6 +199,9 @@ func applyGuardInventoryProjectionTx(
 			}
 			prefetchedHeads[id] = nextHead
 		}
+	}
+	if projection.Event.Runtime.StackID == "" {
+		return result, nil
 	}
 	managedServiceIDs := guardInventoryServiceIDsBySource(projection, projection.ServiceSource)
 	if projection.ManifestObserved {
@@ -212,8 +225,14 @@ func applyGuardInventoryProjectionTx(
 			return nil, err
 		}
 	}
+	if err := stampGuardInventoryServicesRevisionTx(
+		ctx, tx, tenantID, projection.Event.Runtime.StackID,
+		projection.Event.ServerID, serviceSourceObserved, retainedServices.UnverifiedIDs,
+		serverEvent.Inventory.Revision, false,
+	); err != nil {
+		return nil, err
+	}
 	if len(retainedServices.DiscoveredIDs) > 0 {
-		reconciled := guardInventoryDiscoveryCanReconcile(projection)
 		if reconciled {
 			if err := markGuardDiscoveredServicesAbsentTx(
 				ctx, tx, projection, retainedServices.discoveredPresentIDs(),
@@ -235,6 +254,12 @@ func applyGuardInventoryProjectionTx(
 			service := &projection.Services[i].Runtime
 			if service.Source != serviceregistry.SourceStackKitsInventory || service.HealthState != string(serviceregistry.HealthUnhealthy) {
 				continue
+			}
+			// All services in this inventory share the Guard event time.
+			// Report excessive skew once without logging service or owner data.
+			if lead := projection.Event.ObservedAt.Sub(databaseNow); lead > maxMeasurementLead {
+				slog.WarnContext(ctx, "managed_recovery_clock_ahead", "lead_ms", lead.Milliseconds(), "limit_ms", maxMeasurementLead.Milliseconds())
+				break
 			}
 			if err := observeManagedFailureTx(ctx, tx, observer, serverEvent.Server, service); err != nil {
 				return nil, err
@@ -363,7 +388,7 @@ func listGuardInventoryRetainedServicesTx(
 		return guardInventoryRetainedServices{}, err
 	}
 	rows, err := tx.QueryContext(ctx, `
-		SELECT id, lower(btrim(source)),
+		SELECT id, lower(btrim(source)), COALESCE(metadata_json->>'platform_type', ''),
 			COALESCE(lower(btrim(source)) = lower(btrim($8)) AND server_id = $3 AND node_id = $3
 				AND observed_state = $10 AND health_state = $11 AND status = $10
 				AND COALESCE(url, '') = '' AND migration_status IS NULL
@@ -404,14 +429,14 @@ func listGuardInventoryRetainedServicesTx(
 	defer rows.Close()
 	retained := guardInventoryRetainedServices{}
 	for rows.Next() {
-		var id, source string
+		var id, source, platform string
 		var absent bool
-		if err := rows.Scan(&id, &source, &absent); err != nil {
+		if err := rows.Scan(&id, &source, &platform, &absent); err != nil {
 			return guardInventoryRetainedServices{}, err
 		}
 		retained.IDs = append(retained.IDs, id)
 		if strings.EqualFold(source, serviceSourceObserved) {
-			retained.DiscoveredIDs = append(retained.DiscoveredIDs, id)
+			retained.retainDiscovered(command, id, platform)
 			if absent {
 				if retained.absent == nil {
 					retained.absent = map[string]bool{}
@@ -568,7 +593,8 @@ func markGuardInventoryServicesUnavailableTx(
 }
 
 // deleteGuardExecutorInstanceServicesTx removes discovered rows of the Guard's
-// own per-command executor units (guardlayout.IsExecutorInstance). Older
+// own per-command and per-session executor units
+// (guardlayout.IsExecutorInstance). Older
 // Guards reported them, and as each instance ends with its command, a
 // long-lived server kept one retained row per command it ever ran. The batch is
 // bounded so the cleanup stays inside one inventory request.
@@ -578,13 +604,13 @@ func deleteGuardExecutorInstanceServicesTx(ctx context.Context, tx *sql.Tx, comm
 			SELECT id FROM services
 			WHERE tenant_id = $1 AND (server_id = $2 OR (server_id IS NULL AND node_id = $2))
 				AND lower(btrim(source)) = $3 AND metadata_json->>'platform_type' = 'systemd'
-				AND lower(name) LIKE $4 AND lower(service_key) LIKE 'systemd/%'
+				AND (lower(name) LIKE $4 OR lower(name) LIKE $5) AND lower(service_key) LIKE 'systemd/%'
 			ORDER BY id
 			LIMIT 1000
 		)
 	`, command.Event.TenantID, command.Event.ServerID, serviceSourceObserved,
 		// "_%" keeps the bare template (no instance) out, as IsExecutorInstance does.
-		guardlayout.ExecutorInstancePrefix+"_%.service")
+		guardlayout.ExecutorInstancePrefix+"_%.service", guardlayout.TerminalInstancePrefix+"_%.service")
 	return err
 }
 

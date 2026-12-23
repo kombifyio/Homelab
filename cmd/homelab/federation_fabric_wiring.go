@@ -7,17 +7,29 @@ import (
 	"github.com/kombifyio/homelab/pkg/jobs"
 )
 
-// federationFabricAdapter lets the managed Modern rollout ask Homelab's
-// fabric authority for the external inter-site link binding.
-type federationFabricAdapter struct{ issuer *federationfabric.Issuer }
-
-func (adapter federationFabricAdapter) IssueBinding(_ context.Context, request jobs.FederationBindingRequest) ([]byte, error) {
-	return adapter.issuer.Issue(federationfabric.Request{
-		TenantID: request.TenantID, StackID: request.StackID, Requirement: request.Requirement,
-		StackKitsVersion: request.StackKitsVersion, CandidateDigest: request.CandidateDigest,
-	})
+// federationBindingAdapter is Homelab's inter-site link binding issuer for
+// managed Modern deployments. It needs no secret: Homelab authors only the
+// opaque binding Home adopts and holds no link key, so it is always wired.
+type federationBindingAdapter struct {
+	issuer *federationfabric.Issuer
 }
 
-func federationFabric() jobs.FederationFabric {
-	return federationFabricAdapter{issuer: federationfabric.NewIssuer()}
+func federationBindingIssuer() jobs.FederationBindingIssuer {
+	return federationBindingAdapter{issuer: federationfabric.NewIssuer()}
+}
+
+func (adapter federationBindingAdapter) Issue(_ context.Context, request jobs.FederationBindingRequest) (jobs.FederationBinding, error) {
+	binding, err := adapter.issuer.Issue(federationfabric.IssueRequest{
+		TenantID: request.TenantID, StackID: request.StackID, SpecStackID: request.SpecStackID,
+		Requirement: request.Requirement, StackKitsVersion: request.StackKitsVersion, CandidateDigest: request.CandidateDigest,
+	})
+	if err != nil {
+		return jobs.FederationBinding{}, err
+	}
+	homeAddress, cloudAddress := federationfabric.TunnelAddresses(request.TenantID, request.StackID)
+	return jobs.FederationBinding{
+		JSON: binding.JSON, FabricRef: binding.FabricRef, BindingHash: binding.BindingHash, StackID: binding.StackID,
+		HomeNodeRef: binding.HomeNodeRef, CloudNodeRef: binding.CloudNodeRef,
+		HomeAddress: homeAddress, CloudAddress: cloudAddress,
+	}, nil
 }

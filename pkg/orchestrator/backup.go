@@ -46,13 +46,12 @@ func backupJob(payload jobs.BackupPayload, id string) (*jobs.Job, error) {
 		TargetID:   stackID,
 		TargetName: strings.TrimSpace(payload.StackName),
 		Payload: map[string]interface{}{
-			stackTenantIDField:    tenantID,
-			stackOwnerIDField:     strings.TrimSpace(payload.OwnerID),
-			"stack_id":            stackID,
-			"stack_name":          strings.TrimSpace(payload.StackName),
-			"include_content":     payload.IncludeContent,
-			"quota_bytes":         payload.QuotaBytes,
-			"admitted_used_bytes": payload.AdmittedUsedBytes,
+			stackTenantIDField:       tenantID,
+			stackOwnerIDField:        strings.TrimSpace(payload.OwnerID),
+			stackKitNodeStackIDField: stackID,
+			"stack_name":             strings.TrimSpace(payload.StackName),
+			"node_ref":               strings.TrimSpace(payload.NodeRef),
+			"include_content":        payload.IncludeContent,
 		},
 	}, nil
 }
@@ -67,7 +66,14 @@ func (o *Orchestrator) ReserveBackupTx(ctx context.Context, tx *sql.Tx, payload 
 	if !ok || tx == nil || slot.IsZero() || !o.ownsJobType(jobs.JobTypeBackup) {
 		return fmt.Errorf("durable backup reservation is unavailable")
 	}
-	digest := sha256.Sum256([]byte(fmt.Sprintf("backup.schedule/v1:%d:%s%d:%s:%s", len(payload.TenantID), payload.TenantID, len(payload.StackID), payload.StackID, slot.UTC().Format(time.RFC3339Nano))))
+	// The v1 identity is kept for the stack's one server, so two releases
+	// running side by side reserve the same job for the same slot; a named
+	// server (a Modern Homelab's second copy) gets its own v2 identity.
+	identity := fmt.Sprintf("backup.schedule/v1:%d:%s%d:%s:%s", len(payload.TenantID), payload.TenantID, len(payload.StackID), payload.StackID, slot.UTC().Format(time.RFC3339Nano))
+	if payload.NodeRef != "" {
+		identity = fmt.Sprintf("backup.schedule/v2:%d:%s%d:%s%d:%s:%s", len(payload.TenantID), payload.TenantID, len(payload.StackID), payload.StackID, len(payload.NodeRef), payload.NodeRef, slot.UTC().Format(time.RFC3339Nano))
+	}
+	digest := sha256.Sum256([]byte(identity))
 	job, err := backupJob(payload, fmt.Sprintf("backup-%x", digest))
 	if err != nil {
 		return err

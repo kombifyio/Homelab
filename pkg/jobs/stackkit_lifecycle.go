@@ -19,12 +19,11 @@ import (
 	"github.com/kombifyio/homelab/pkg/auth/stackkitdecision"
 	"github.com/kombifyio/homelab/pkg/controlplane"
 	"github.com/kombifyio/homelab/pkg/grpcserver"
+	"github.com/kombifyio/homelab/pkg/nodehome"
 	"github.com/kombifyio/homelab/pkg/originca"
 	"github.com/kombifyio/homelab/pkg/stackkitcommand"
 	"github.com/kombifyio/stackkits/pkg/workloadremoval"
 	"google.golang.org/protobuf/proto"
-
-	wire "github.com/kombifyio/stackkits/contracts/advancedcapability"
 )
 
 const (
@@ -97,6 +96,12 @@ const (
 	// drift reconcile applies the setting in Advanced Mode. With
 	// ai_provider_disable it removes the provider again.
 	StackKitLifecycleAIProvider = "ai_provider"
+	// StackKitLifecycleHomeTakeover brings a home the owner installed with the
+	// public StackKits installer under Homelab management, in the folder it
+	// lives in: it reads the home's own StackSpec, sets the Advanced target and
+	// runs the managed rollout sequence on it. Only the owner's confirmation at
+	// the server enqueues it.
+	StackKitLifecycleHomeTakeover = "home_takeover"
 	// The steps of ai_provider. Internal to it, never an operator input.
 	stackKitStepHostDeliveryRecipient = "host_delivery_recipient"
 	stackKitStepWalletItemImport      = "wallet_item_import"
@@ -115,7 +120,9 @@ const (
 	// application move (STACKKIT_OPERATION_APPLICATION_TRANSFER).
 	stackKitStepApplicationTransfer = "application_transfer"
 
-	defaultStackKitNodeWorkspace = "/opt/stackkit"
+	// defaultStackKitNodeWorkspace is where Homelab installs a home. A home
+	// installed elsewhere is addressed by its stack's recorded folder.
+	defaultStackKitNodeWorkspace = nodehome.DefaultWorkspace
 	stackKitReadCommandTimeout   = 5 * time.Minute
 	stackKitWriteCommandTimeout  = 12 * time.Minute
 	stackKitBackupCommandTimeout = 15 * time.Minute
@@ -123,6 +130,12 @@ const (
 	// target a separate 10-minute recovery context. Admission and checkpoint
 	// also run inside this command, so the agent must outlive both phases.
 	stackKitAdvancedMutationCommandTimeout = 30 * time.Minute
+	// An upgrade downloads two release archives of about 220 MB inside its
+	// command, and the CLI bounds the completion of an interrupted one at 90
+	// minutes. Ending it earlier would interrupt it again. On a slow line it can
+	// take longer; the owner is then told to continue it
+	// (StackKitReasonUpgradeUnfinished).
+	stackKitUpgradeCommandTimeout = stackkitcommand.MaxCommandTimeout
 	// managedOriginCertificateBudget covers one CSR request, the Cloudflare
 	// issuance and one install, each bounded by the result grace.
 	managedOriginCertificateBudget = 2*managedStackKitResultGrace + 60*time.Second
@@ -204,10 +217,13 @@ func managedStackKitOperationTimeout(operation string) time.Duration {
 	switch operation {
 	case StackKitLifecycleApply:
 		return managedStackKitApplyBudget
+	case stackKitStepHomeRestore:
+		return stackkitcommand.MaxCommandTimeout
 	case StackKitLifecycleInit, StackKitLifecycleAdvancedTrustImport, StackKitLifecycleAddressBind,
 		StackKitLifecycleGenerate, StackKitLifecyclePlan,
 		StackKitLifecycleFederationHandoff, StackKitLifecycleBackupTargetRecipient, StackKitLifecycleBackupTargetImport,
-		stackKitStepHostDeliveryRecipient, stackKitStepWalletItemImport, stackKitStepAIProviderSetup, stackKitStepHostSSHApply:
+		stackKitStepHostDeliveryRecipient, stackKitStepWalletItemImport, stackKitStepAIProviderSetup, stackKitStepHostSSHApply,
+		stackKitStepHomeRestoreRecipient:
 		// Pre-apply commands share one cap instead of per-command caps: those
 		// made a healthy first-run init fail while it populated its release
 		// cache. Each is bounded by what is left of the shared pre-apply
@@ -231,7 +247,6 @@ type StackKitLifecycleRequest struct {
 	Application *ApplicationLifecycleBinding
 	// OwnApplication is one own-application lifecycle step (own_application).
 	OwnApplication     *OwnApplicationRequest
-	BackupRenewal      *wire.BackupRenewal
 	StackID            string
 	StackKitInstanceID string
 	TenantID           string
@@ -249,12 +264,17 @@ type StackKitLifecycleRequest struct {
 	// PaperworkMoveServerID is derived from the approved worker at enqueue;
 	// it binds the current backend operate permit and is never an HTTP input.
 	PaperworkMoveServerID string
-	Operation             string
-	TargetRelease         string
-	DryRun                bool
-	Offline               bool
-	OwnerApproved         bool
-	WorkingDirectory      string
+	// MonitoringServerID is the server a monitoring_reconcile converges; the
+	// worker route sets it from the reporting Guard's own server.
+	MonitoringServerID string
+	// MonitoringNodeRef is the node own applications of that server run on.
+	MonitoringNodeRef string
+	Operation         string
+	TargetRelease     string
+	DryRun            bool
+	Offline           bool
+	OwnerApproved     bool
+	WorkingDirectory  string
 	// SpecPath is a relative canonical StackSpec path inside WorkingDirectory.
 	// Deploy binds this to the v2 document already materialized by the pinned
 	// generator; operator lifecycle calls default to the StackSpec the stack's
@@ -279,10 +299,17 @@ type StackKitLifecycleRequest struct {
 	// binding survives. It is neither an operator input nor a wire field.
 	managedBackupDelivery    ManagedBackupTargetDelivery
 	replacementBackupCustody *ManagedBackupReplacementScope
+	// remoteCopy is set only by a backup job: the store it delivers comes with
+	// the owner's plan and holds copies under this policy.
+	remoteCopy *RemoteCopyPolicy
 	// originCertificate is set only by a managed kombify.me rollout: the
 	// certificate is requested, issued and installed before apply (ADR-0047).
 	// It is neither an operator input nor a wire field.
 	originCertificate *managedOriginCertificate
+	// joinedAppSignIn is set only by a managed rollout of a server in a
+	// homelab with an Authority on another server: the Authority registers
+	// the sign-in of its applications before Apply. Not an operator input.
+	joinedAppSignIn *joinedAppSignIn
 
 	// inspectCurrentIntent is set only by an admitted exact deploy recovery.
 	// It is not an operator input or a wire field: PLAN obtains the existing
@@ -293,6 +320,9 @@ type StackKitLifecycleRequest struct {
 	// owner opt-in rule. Its current-intent PLAN must stop for exactly that
 	// decision; a node intent that plans is never replaced by it.
 	privilegedRouteSettlement bool
+	// earlierSettlements are the choices sent before this one, whose rollouts
+	// did not finish: one of them may already be the node's StackSpec.
+	earlierSettlements [][]byte
 	// sourceGenerationInspection is set only by managed Generate preparation;
 	// operator inputs and persisted lifecycle payloads cannot set it.
 	sourceGenerationInspection bool
@@ -345,6 +375,11 @@ type StackKitLifecycleRequest struct {
 	// Set at dispatch, never persisted.
 	DeliveryAuthorityKey   string
 	DeliveryAuthorityKeyID string
+	// ModernHomeAgentID is the Home server's agent of a Modern Homelab backup
+	// job: the Cloud member's recipient statement is countersigned there
+	// before anything is sealed to it. Set by the backup node resolver at
+	// dispatch, never persisted and never an operator input.
+	ModernHomeAgentID string `json:"-"`
 	// AIProviderBaseURL and WalletItemID name the external AI provider and
 	// the Wallet item holding its API key for ai_provider. WalletItemRotate
 	// delivers a rotated item, which replaces the version the node holds;
@@ -390,6 +425,10 @@ type StackKitLifecycleRequest struct {
 	ApplicationVersion string
 	ApplicationDigest  string
 	AcceptUntested     bool
+	// ApplicationComponentRef names the database or cache of that application
+	// whose data moves to ApplicationVersion instead (guided database move);
+	// always approved by the owner. Empty for the application itself.
+	ApplicationComponentRef string
 	// ApplicationTestFault (verify | rollback) is set only for a named test
 	// identity in its test tenant: the issued capability names it and the
 	// node fails the update (verify) or also its rollback (rollback) on
@@ -564,6 +603,17 @@ type tenantStackKitCommandSender interface {
 	SendStackKitCommandForTenant(context.Context, string, string, *agentpb.StackKitCommand) (*agentpb.StackKitResult, error)
 }
 
+// PrivilegedRouteSettlements is the record of the owner's choice for a refused
+// StackSpec, kept beside the stored one until the server applied it.
+type PrivilegedRouteSettlements interface {
+	// EarlierPrivilegedRouteSettlements returns the choices sent before the one
+	// this job carries, and refuses a job whose choice was replaced.
+	EarlierPrivilegedRouteSettlements(ctx context.Context, tenantID, stackID, jobID string) ([]map[string]any, error)
+	// CommitPrivilegedRouteSettlement makes the choice this job applied the
+	// stored StackSpec.
+	CommitPrivilegedRouteSettlement(ctx context.Context, tenantID, stackID, jobID string, binding StackKitRolloutBinding) error
+}
+
 type StackKitLifecycleConfig struct {
 	ConnectorAuthorize func(context.Context, StackKitLifecycleRequest) error
 	// HomeGraph holds the latest home graph per owner; the home graph sync run
@@ -583,7 +633,7 @@ type StackKitLifecycleConfig struct {
 	// AppUpdateAuthority rechecks and consumes the policy claim of an
 	// automatic application_update at dispatch and records its outcome. Nil
 	// refuses every automatic update.
-	AppUpdateAuthority appupdateauthority.Store
+	AppUpdateAuthority appupdateauthority.LifecycleStore
 	// BackupSurvivalOwnerKey resolves the trusted Ed25519 Owner public key of
 	// the stack's node when verifying Guard G backup survival receipts. When
 	// nil, ManagedStackKitInventory's BackupDelivery is queried if it
@@ -598,16 +648,40 @@ type StackKitLifecycleConfig struct {
 	CustomerRegistryRenew CustomerRegistryRenewal
 	CustomerRegistrySpec  func(context.Context, StackKitLifecycleRequest) ([]byte, error)
 	CommitSpecCanonical   func(context.Context, StackKitLifecycleRequest, []byte) error
-	CommitRollbackTarget  func(context.Context, StackKitLifecycleRequest, string, []byte) error
+	// PrivilegedRouteSettlements holds the owner's choice while its rollout
+	// runs. Nil refuses every settlement.
+	PrivilegedRouteSettlements PrivilegedRouteSettlements
+	CommitRollbackTarget       func(context.Context, StackKitLifecycleRequest, string, []byte) error
+	// AdmitHomeTakeover refuses a takeover whose home is no longer the one the
+	// owner confirmed, or that the given StackKits version may not take over.
+	// Nil refuses every takeover.
+	AdmitHomeTakeover func(context.Context, StackKitLifecycleRequest, string) error
+	// CommitTakenOverSpec saves the StackSpec of a home the owner confirmed as
+	// the stack's desired setup before the first rollout into it, and returns
+	// the Wiki admission of that commit. Nil refuses every takeover.
+	CommitTakenOverSpec func(context.Context, StackKitLifecycleRequest, []byte) (string, error)
 	// IdentityJoinWallet stores a joined server's sign-in client secret in the
 	// homelab's Wallet for host delivery. Nil fails the join closed.
 	IdentityJoinWallet HomelabIdentityJoinWallet
+	// JoinedAppSignIn resolves the homelab's Authority for a deploy on another
+	// server, so the Authority registers the sign-in of its applications
+	// before Apply. Nil skips that step.
+	JoinedAppSignIn JoinedAppSignInResolver
+	// HomeRestore carries out a restore its Owner started before the rollout of
+	// the home's new server. Nil runs every deploy as a new home.
+	HomeRestore HomeRestoreAuthority
+	// ModernMember reads, when the member join job runs, the configuration
+	// the link renewal runs with: the link rows, both nodes' agents and the
+	// Cloud's address (brief S6a2). Nil refuses the member variant.
+	ModernMember func() *ProvisionConfig
 	// TransferRelay mints single-use HTTPS ciphertext relay slots for native
 	// application relocations when either node lacks a directly routable IP.
 	TransferRelay TransferRelay
 	// StackKitsTargets records the node's StackKits target after an
 	// owner-approved governed upgrade.
 	StackKitsTargets controlplane.WorkerStackKitsTargetRecorder
+	// InstallUpgradeTargetCLI runs before an approved governed upgrade.
+	InstallUpgradeTargetCLI UpgradeTargetCLIInstaller
 	// DecisionLedger and DecisionServers serve the decision receipt path
 	// (stackkit_decision_receipt). Nil refuses that path; nothing else reads
 	// them.
@@ -615,7 +689,11 @@ type StackKitLifecycleConfig struct {
 	DecisionServers StackKitDecisionServers
 	// decisionTrack shows a decision's state on the running job; set by the
 	// job runner, never configured.
-	decisionTrack   decisionTracker
+	decisionTrack decisionTracker
+	// serverBusy shows on the running job that a change waits for the server
+	// (whenServerIdle); set by the job runner. Without it a busy server refuses
+	// at once.
+	serverBusy      func(step string)
 	releaseResolver func() (*stackkitrelease.Release, error)
 }
 
@@ -674,6 +752,7 @@ func normalizeStackKitLifecycleFields(req StackKitLifecycleRequest) StackKitLife
 	req.UseCase = strings.TrimSpace(req.UseCase)
 	req.ApplicationVersion = strings.TrimSpace(req.ApplicationVersion)
 	req.ApplicationDigest = strings.TrimSpace(req.ApplicationDigest)
+	req.ApplicationComponentRef = strings.TrimSpace(req.ApplicationComponentRef)
 	req.ApplicationTestFault = strings.TrimSpace(req.ApplicationTestFault)
 	req.ApplicationReleaseStep = strings.TrimSpace(req.ApplicationReleaseStep)
 	req.ApplicationOperationID = strings.TrimSpace(req.ApplicationOperationID)
@@ -779,6 +858,10 @@ func validateStackKitLifecycleOperation(req *StackKitLifecycleRequest) error {
 		if !req.OwnerApproved {
 			return fmt.Errorf("advanced_trust_import requires explicit Owner approval")
 		}
+	case StackKitLifecycleHomeTakeover:
+		if !req.OwnerApproved || req.StackKitInstanceID == "" || req.DryRun || req.Offline || len(req.CandidateSpecJSON) != 0 {
+			return fmt.Errorf("home_takeover requires the owner's confirmation of one identified home and no other input")
+		}
 	case StackKitLifecycleFederationHandoff:
 		if !req.OwnerApproved {
 			return fmt.Errorf("federation_handoff requires explicit Owner approval")
@@ -828,6 +911,10 @@ func validateStackKitLifecycleOperation(req *StackKitLifecycleRequest) error {
 			return fmt.Errorf("service_pilot_log_clear does not accept pilot_seed_id")
 		}
 	case StackKitLifecycleBackupStatus, StackKitLifecycleNetworkStatus:
+	case StackKitLifecycleMonitoringReconcile:
+		if req.OwnerApproved || req.DryRun || req.ServiceKey != "" || strings.TrimSpace(req.MonitoringServerID) == "" || strings.TrimSpace(req.MonitoringNodeRef) == "" {
+			return fmt.Errorf("monitoring_reconcile takes only its server and node and no approval")
+		}
 	case StackKitLifecycleNetworkRebind:
 		if !req.OwnerApproved {
 			return fmt.Errorf("network_rebind requires explicit Owner approval")
@@ -837,7 +924,8 @@ func validateStackKitLifecycleOperation(req *StackKitLifecycleRequest) error {
 	case StackKitLifecycleSSHTrustRecipient, StackKitLifecycleSSHTrustApply:
 		return validateSSHTrustRequest(req)
 	case StackKitLifecycleBackupTargetRecipient, StackKitLifecycleBackupTargetImport, StackKitLifecycleBackupTargetRebind,
-		stackKitStepHostDeliveryRecipient, stackKitStepWalletItemImport, stackKitStepHostSSHApply:
+		stackKitStepHostDeliveryRecipient, stackKitStepWalletItemImport, stackKitStepHostSSHApply,
+		stackKitStepHomeRestoreRecipient, stackKitStepHomeRestore:
 		if !req.OwnerApproved {
 			return fmt.Errorf("%s requires explicit Owner approval", req.Operation)
 		}
@@ -853,8 +941,14 @@ func validateStackKitLifecycleOperation(req *StackKitLifecycleRequest) error {
 			return fmt.Errorf("backup_restore requires a sha256 snapshot_anchor_id")
 		}
 	case StackKitLifecycleBackupRestoreActivate, StackKitLifecycleBackupRestoreRecover:
-		if strings.TrimSpace(req.StackKit) != "" && NormalizeStackKitRef(req.StackKit) != DefaultBasementKitRef {
-			return fmt.Errorf("customer restore activation lifecycle is restricted to %s", DefaultBasementKitRef)
+		// Basement admits activation on its one node; a Modern Homelab admits
+		// it on its Cloud server only (the node the admitted agent owns).
+		// Every other kit, and Modern's home-main, stays refused here. A
+		// request names no node before its agent is resolved; the orchestrator
+		// refuses any Modern node but the Cloud server then.
+		if kit := NormalizeStackKitRef(req.StackKit); strings.TrimSpace(req.StackKit) != "" && kit != DefaultBasementKitRef &&
+			!(kit == "modern-homelab" && (strings.TrimSpace(req.NodeRef) == "" || strings.TrimSpace(req.NodeRef) == modernCloudNodeRef)) {
+			return fmt.Errorf("customer restore activation lifecycle is restricted to %s and the cloud server of a Modern Homelab", DefaultBasementKitRef)
 		}
 		if !req.OwnerApproved || !stackKitSnapshotAnchorPattern.MatchString(req.RestoreResultID) || req.DryRun || req.Offline || req.SnapshotAnchorID != "" {
 			return fmt.Errorf("restore activation requires approval and an exact staged result")
@@ -916,6 +1010,8 @@ func StackKitLifecyclePayload(req StackKitLifecycleRequest) map[string]interface
 		"managed_runtime_lease_id":       req.ManagedRuntimeLeaseID,
 		"managed_runtime_server_id":      req.ManagedRuntimeServerID,
 		"paperwork_move_server_id":       req.PaperworkMoveServerID,
+		"monitoring_server_id":           req.MonitoringServerID,
+		"monitoring_node_ref":            req.MonitoringNodeRef,
 		"operation":                      req.Operation,
 		"target_release":                 req.TargetRelease,
 		"dry_run":                        req.DryRun,
@@ -962,6 +1058,11 @@ func StackKitLifecyclePayload(req StackKitLifecycleRequest) map[string]interface
 		// Only an own-application step carries it, so every other payload
 		// is exactly as before.
 		payload["own_application"] = req.OwnApplication
+	}
+	if req.ApplicationComponentRef != "" {
+		// Only a database move carries it, so every other payload is exactly
+		// as before.
+		payload["application_component_ref"] = req.ApplicationComponentRef
 	}
 	if req.ApplicationTestFault != "" {
 		// Only a fixture update carries it, so every other payload is exactly
@@ -1086,6 +1187,9 @@ func StackKitServiceActionReceipt(req StackKitLifecycleRequest) map[string]inter
 	}
 	if req.Operation == StackKitLifecycleApplicationUpdate {
 		receipt["version"], receipt["digest"] = req.ApplicationVersion, req.ApplicationDigest
+		if req.ApplicationComponentRef != "" {
+			receipt["component_ref"] = req.ApplicationComponentRef
+		}
 		if req.ApplicationTestFault != "" {
 			receipt["test_fault"] = req.ApplicationTestFault
 		}
@@ -1157,6 +1261,13 @@ func StackKitLifecycleHandler(cfg StackKitLifecycleConfig) JobHandler {
 		if err != nil {
 			return NewPermanentError(err)
 		}
+		if controlplane.StackKitsUpdatesOnHold && req.Operation == StackKitLifecycleUpgrade && !req.DryRun {
+			return NewPermanentError(&StackKitLifecycleFailedError{Operation: req.Operation,
+				Failure: typedStackKitFailure{ReasonCode: StackKitReasonUpdatesOnHold}})
+		}
+		if req.AutomaticPolicyAuthorized && (req.DurableJobID != job.ID || req.AutomaticPolicyClaimID != job.ID) {
+			return NewPermanentError(appupdateauthority.ErrNotAuthorized)
+		}
 		if req.Operation == StackKitLifecyclePaperworkMove {
 			if err := authorizePaperworkMove(contextWithJobAuthorization(ctx, job), cfg, req); err != nil {
 				return NewPermanentError(err)
@@ -1204,6 +1315,9 @@ func StackKitLifecycleHandler(cfg StackKitLifecycleConfig) JobHandler {
 		if req.Operation == StackKitLifecycleOwnApplication {
 			return runOwnApplicationJob(ctx, cfg, job, q, req, *release)
 		}
+		if req.Operation == StackKitLifecycleMonitoringReconcile {
+			return runMonitoringReconcileJob(ctx, cfg, job, q, req, *release)
+		}
 		if IsApplicationLifecycleOperation(req.Operation) {
 			return runApplicationLifecycleJob(ctx, cfg, job, q, req, *release)
 		}
@@ -1220,18 +1334,37 @@ func StackKitLifecycleHandler(cfg StackKitLifecycleConfig) JobHandler {
 		automaticClaimDispatched := false
 		automaticNodeContacted := false
 		automaticOutcomeRecorded := false
+		finishAutomaticUpdate := func(normalized map[string]interface{}, outcome, reason string) bool {
+			automaticOutcomeRecorded = true
+			if !recordAutomaticApplicationUpdateOutcome(ctx, cfg, req, outcome, reason, normalized) {
+				normalized["automatic_policy_outcome_recorded"] = false
+				outcome, reason = ApplicationUpdateUnresolved, "automatic_policy_outcome_unconfirmed"
+			}
+			if outcome == ApplicationUpdateUnresolved {
+				normalized["success"] = false
+				normalized[ApplicationUpdateResultField] = map[string]interface{}{"result": outcome, "reason_code": reason}
+				// An unverified node document must not expose a conflicting
+				// success through the durable job result.
+				delete(normalized, "status")
+				delete(normalized, "command_result")
+				delete(normalized, "events")
+				delete(normalized, "stderr")
+				return false
+			}
+			return true
+		}
 		defer func() {
 			if !automaticClaimDispatched || automaticOutcomeRecorded {
 				return
 			}
 			if automaticNodeContacted {
-				recordAutomaticApplicationUpdateOutcome(ctx, cfg, req, ApplicationUpdateUnresolved, "node_outcome_unknown")
+				recordAutomaticApplicationUpdateOutcome(ctx, cfg, req, ApplicationUpdateUnresolved, "node_outcome_unknown", nil)
 				return
 			}
-			recordAutomaticApplicationUpdateOutcome(ctx, cfg, req, ApplicationUpdateRefused, "automatic_update_pre_dispatch_error")
+			recordAutomaticApplicationUpdateOutcome(ctx, cfg, req, ApplicationUpdateRefused, "automatic_update_pre_dispatch_error", nil)
 		}()
 		if req.Operation == StackKitLifecycleApplicationUpdate {
-			if err := requireApplicationUpdateRelease(*release, req.ApplicationReleaseStep); err != nil {
+			if err := requireApplicationUpdateRelease(*release, stackkitcommand.ApplicationForwardCatalogOperation(req.ApplicationReleaseStep, req.ApplicationComponentRef)); err != nil {
 				job.replaceResult(map[string]interface{}{
 					"schema_version": "homelab.stackkit-lifecycle-result/v1", "kit_deployment_id": req.StackID, "operation": req.Operation,
 					"agent_id": req.AgentID, "success": false, "service_action_receipt": StackKitServiceActionReceipt(req),
@@ -1254,15 +1387,10 @@ func StackKitLifecycleHandler(cfg StackKitLifecycleConfig) JobHandler {
 			}
 			capability, err := issueApplicationUpdateCapability(ctx, cfg.AdvancedIssuer, req)
 			if err != nil {
-				// Nothing reached the node: the claim is closed as refused so
-				// it no longer fences the workload.
-				recordAutomaticApplicationUpdateOutcome(ctx, cfg, req, ApplicationUpdateRefused, "application_update_capability_unavailable")
-				automaticOutcomeRecorded = true
-				job.replaceResult(map[string]interface{}{
-					"schema_version": "homelab.stackkit-lifecycle-result/v1", "kit_deployment_id": req.StackID, "operation": req.Operation,
-					"agent_id": req.AgentID, "success": false, "service_action_receipt": StackKitServiceActionReceipt(req),
-					ApplicationUpdateResultField: map[string]interface{}{"result": ApplicationUpdateRefused, "reason_code": "application_update_capability_unavailable"},
-				})
+				const reason = "application_update_capability_unavailable"
+				failure := applicationUpdateFailureResult(req, ApplicationUpdateRefused, reason)
+				finishAutomaticUpdate(failure, ApplicationUpdateRefused, reason)
+				job.replaceResult(failure)
 				return NewConfigError(fmt.Errorf("issue the application-release.update capability: %w", err))
 			}
 			req.applicationReleaseCapability = capability.Raw
@@ -1277,6 +1405,9 @@ func StackKitLifecycleHandler(cfg StackKitLifecycleConfig) JobHandler {
 		}
 		if req.Operation == StackKitLifecycleAIProvider {
 			return runAIProviderJob(ctx, cfg, job, q, req, *release)
+		}
+		if req.Operation == StackKitLifecycleHomeTakeover {
+			return runHomeTakeoverJob(ctx, cfg, job, q, req, *release)
 		}
 		if IsSSHTrustOperation(req.Operation) {
 			return runSSHTrustJob(ctx, cfg, job, q, req, *release)
@@ -1295,7 +1426,6 @@ func StackKitLifecycleHandler(cfg StackKitLifecycleConfig) JobHandler {
 			job.mutateResult(func(result map[string]interface{}) { result[managedInventoryRefreshResultField] = inventoryRefresh })
 		}
 		expectedPlanHash := req.RestorePlanHash
-		var retainedBackupPlan bool
 		var checkpoint map[string]interface{}
 		var originalRecoveryRelease *agentpb.StackKitReleasePin
 		resumeActivation := false
@@ -1323,19 +1453,16 @@ func StackKitLifecycleHandler(cfg StackKitLifecycleConfig) JobHandler {
 				return NewPermanentError(fmt.Errorf("recovery requires the original durable activation admission"))
 			}
 		}
-		if req.Operation == StackKitLifecycleApply || (IsStackKitBackupOperation(req.Operation) && req.Operation != StackKitLifecycleBackupRestoreRecover && !resumeActivation) {
-			// Apply and every native backup operation act on one exact
-			// node-local generation; plan it first and bind the command to it.
+		if req.Operation == StackKitLifecycleApply || (req.Operation == StackKitLifecycleBackupRestoreActivate && !resumeActivation) {
+			// Apply and a restore activation act on one exact node-local
+			// generation; plan it first and bind the command to it. Every other
+			// backup operation reads what the last signed Apply left on the
+			// node, so a StackSpec the current release refuses never stops it
+			// (platform-7rni.10.65).
 			job.setStep("stackkit_plan_admission")
 			q.UpdateProgress(job.ID, 10, "Planning the exact StackKits generation before "+req.Operation)
 			var revision string
 			expectedPlanHash, revision, err = planStackKitLifecycleWithRevision(ctx, cfg.Sender, job.ID, req, *release, true)
-			var refusal *StackKitLifecycleFailedError
-			if req.Operation == StackKitLifecycleBackupStatus && errors.As(err, &refusal) && refusal.Failure.ReasonCode == stackKitReasonPrivilegedRouteOwnerDecision {
-				if hash, observed := observeRetainedBackupPlan(ctx, cfg.Sender, job.ID, req, *release); observed {
-					expectedPlanHash, retainedBackupPlan, err = hash, true, nil
-				}
-			}
 			if err != nil {
 				return NewPermanentError(err)
 			}
@@ -1384,6 +1511,32 @@ func StackKitLifecycleHandler(cfg StackKitLifecycleConfig) JobHandler {
 		if req.Operation == StackKitLifecycleApplicationUpdate && req.AutomaticPolicyAuthorized {
 			automaticNodeContacted = true
 		}
+		if req.Operation == StackKitLifecycleUpgrade && req.OwnerApproved && !req.DryRun && cfg.InstallUpgradeTargetCLI != nil {
+			job.setStep("stackkits_target_cli")
+			q.UpdateProgress(job.ID, 20, "Preparing the StackKits update to "+req.TargetRelease)
+			current, err := cfg.InstallUpgradeTargetCLI(ctx, job.ID, req)
+			if current {
+				// A second press while the first was still running.
+				job.replaceResult(map[string]interface{}{"operation": req.Operation, "agent_id": req.AgentID, "success": true,
+					StackKitsTargetResultField: map[string]interface{}{"version": req.TargetRelease, "outcome": "already_current", "recorded": false}})
+				return nil
+			}
+			var stopped *UpgradeServiceStoppedError
+			if errors.As(err, &stopped) {
+				return NewPermanentError(&StackKitLifecycleFailedError{Operation: req.Operation,
+					Failure: typedStackKitFailure{ReasonCode: StackKitReasonUpgradeServiceStopped, Message: stopped.Error()}})
+			}
+			if errors.Is(err, ErrUpgradeSourceTooOld) {
+				return NewPermanentError(&StackKitLifecycleFailedError{Operation: req.Operation,
+					Failure: typedStackKitFailure{ReasonCode: StackKitReasonUpgradeSourceTooOld}})
+			}
+			if err != nil {
+				q.log.Warn("stackkits_target_cli_not_installed", "job_id", job.ID, "agent_id", req.AgentID, "release", req.TargetRelease, "error", err.Error())
+				return NewPermanentError(&StackKitLifecycleFailedError{Operation: req.Operation,
+					Failure: typedStackKitFailure{ReasonCode: StackKitReasonTargetCLINotInstalled, Retryable: true}})
+			}
+			job.setStep("stackkit_dispatch")
+		}
 		command, result, err := sendStackKitLifecycleCommand(ctx, cfg.Sender, dispatchID, dispatchReq, *release, expectedPlanHash, originalRecoveryRelease)
 		var reconciliation map[string]interface{}
 		if req.Operation == StackKitLifecycleBackupRestoreActivate && !resumeActivation && (err != nil || result == nil || !result.Success) {
@@ -1416,6 +1569,11 @@ func StackKitLifecycleHandler(cfg StackKitLifecycleConfig) JobHandler {
 			}
 			return NewPermanentError(err)
 		}
+		if err != nil && req.Operation == StackKitLifecycleUpgrade && req.OwnerApproved && !req.DryRun {
+			if withdrawErr := withdrawUnansweredUpgrade(ctx, cfg.StackKitsTargets, job.ID, req); withdrawErr != nil {
+				q.log.Warn("stackkits_target_not_withdrawn", "job_id", job.ID, "agent_id", req.AgentID, "error", withdrawErr.Error())
+			}
+		}
 		if err != nil {
 			if req.Operation == StackKitLifecyclePaperworkMove {
 				status, _ := normalizePaperworkMoveResult(req, &agentpb.StackKitResult{ExitCode: 1})
@@ -1425,9 +1583,22 @@ func StackKitLifecycleHandler(cfg StackKitLifecycleConfig) JobHandler {
 			if req.Operation == StackKitLifecycleApplicationUpdate {
 				// The node may have started, finished or rolled back the
 				// update: never retried, never inferred, the owner is told.
-				recordAutomaticApplicationUpdateOutcome(ctx, cfg, req, ApplicationUpdateUnresolved, "node_outcome_unknown")
-				automaticOutcomeRecorded = true
-				job.replaceResult(applicationUpdateUnresolvedResult(req))
+				var missing *agentcontrol.MissingCapabilityError
+				if req.AutomaticPolicyAuthorized && (errors.As(err, &missing) || errors.Is(err, agentcontrol.ErrCommandCancelledBeforeDispatch)) {
+					const reason = "automatic_update_not_dispatched"
+					failure := applicationUpdateFailureResult(req, ApplicationUpdateRefused, reason)
+					finishAutomaticUpdate(failure, ApplicationUpdateRefused, reason)
+					job.replaceResult(failure)
+					return NewPermanentError(fmt.Errorf("automatic update was not delivered to Guard: %w", err))
+				}
+				if req.ApplicationComponentRef != "" && errors.As(err, &missing) {
+					// Refused before dispatch: this Guard moves no database yet.
+					job.replaceResult(applicationUpdateFailureResult(req, ApplicationUpdateRefused, "guard_update_required"))
+					return NewPermanentError(fmt.Errorf("the database move was not delivered to Guard: %w", err))
+				}
+				failure := applicationUpdateUnresolvedResult(req)
+				finishAutomaticUpdate(failure, ApplicationUpdateUnresolved, "node_outcome_unknown")
+				job.replaceResult(failure)
 				return NewPermanentError(fmt.Errorf("the application update outcome on the node is unknown: %w", err))
 			}
 			return err
@@ -1442,6 +1613,11 @@ func StackKitLifecycleHandler(cfg StackKitLifecycleConfig) JobHandler {
 		job.setStep("stackkit_result")
 		normalized, err := normalizeStackKitLifecycleResult(req, result)
 		if err != nil {
+			if req.Operation == StackKitLifecycleApplicationUpdate && req.AutomaticPolicyAuthorized {
+				failure := applicationUpdateUnresolvedResult(req)
+				finishAutomaticUpdate(failure, ApplicationUpdateUnresolved, "node_outcome_unknown")
+				job.replaceResult(failure)
+			}
 			return NewPermanentError(err)
 		}
 		if reconciliation != nil {
@@ -1457,18 +1633,15 @@ func StackKitLifecycleHandler(cfg StackKitLifecycleConfig) JobHandler {
 			// Only the CLI's own outcome document says what happened; a
 			// success without "updated" is not an update.
 			if req.AutomaticPolicyAuthorized {
-				reported, _ := normalized[ApplicationUpdateResultField].(map[string]interface{})
-				reason, _ := reported["reason_code"].(string)
-				nodeResult := stringFromInterface(reported["result"])
-				if nodeResult == ApplicationUpdateUpdated && !result.Success {
-					// An "updated" document next to a failed command is no
-					// verified update.
-					nodeResult = ApplicationUpdateUnresolved
+				outcome, reason := verifiedAutomaticUpdateOutcome(req, normalized, result.Success, result.StartedAtUnix, result.FinishedAtUnix)
+				if !finishAutomaticUpdate(normalized, outcome, reason) {
+					job.replaceResult(normalized)
+					return NewPermanentError(fmt.Errorf("the automatic application update has no confirmed outcome"))
 				}
-				if !recordAutomaticApplicationUpdateOutcome(ctx, cfg, req, nodeResult, reason) {
-					normalized["automatic_policy_outcome_recorded"] = false
+				if outcome == ApplicationUpdateRefused && reason == "service_stopped_by_owner" {
+					job.replaceResult(normalized)
+					return NewPermanentError(fmt.Errorf("automatic update deferred because the owner stopped the service"))
 				}
-				automaticOutcomeRecorded = true
 			}
 			if outcome, _ := normalized[ApplicationUpdateResultField].(map[string]interface{}); outcome == nil ||
 				(result.Success && outcome["result"] != applicationReleaseStepSucceeded(req.ApplicationReleaseStep)) {
@@ -1493,6 +1666,10 @@ func StackKitLifecycleHandler(cfg StackKitLifecycleConfig) JobHandler {
 			if failure := typedStackKitFailureFromResult(result); failure.ReasonCode != "" {
 				return NewPermanentError(&StackKitLifecycleFailedError{Operation: string(req.Operation), Failure: failure})
 			}
+			if req.Operation == StackKitLifecycleUpgrade && req.OwnerApproved && !req.DryRun && stackKitResultTimedOut(result) {
+				return NewPermanentError(&StackKitLifecycleFailedError{Operation: req.Operation,
+					Failure: typedStackKitFailure{ReasonCode: StackKitReasonUpgradeUnfinished, Retryable: true}})
+			}
 			if cause := backupFailureCause(result); req.Operation == StackKitLifecycleBackupRun && cause != "" {
 				return NewPermanentError(fmt.Errorf("StackKits %s failed with exit code %d: %s", req.Operation, result.ExitCode, cause))
 			}
@@ -1512,8 +1689,8 @@ func StackKitLifecycleHandler(cfg StackKitLifecycleConfig) JobHandler {
 			data, _ := commandResult["data"].(map[string]interface{})
 			_, hasWarning := data["warning"]
 			_, hasAppliedPlan := data["appliedPlanHash"]
-			if retainedBackupPlan || hasWarning || hasAppliedPlan {
-				evidence, evidenceErr = retainedStackKitBackupEvidence(command, result, expectedPlanHash)
+			if hasWarning || hasAppliedPlan {
+				evidence, evidenceErr = retainedStackKitBackupEvidence(command, result)
 			}
 		}
 		if evidenceErr != nil {
@@ -1662,6 +1839,9 @@ func sendStackKitLifecycleCommand(ctx context.Context, sender StackKitCommandSen
 		}
 		command, err := stackKitLifecycleCommand(id, req, release)
 		if err != nil {
+			if req.AutomaticPolicyAuthorized {
+				err = fmt.Errorf("%w: %w", agentcontrol.ErrCommandCancelledBeforeDispatch, err)
+			}
 			return nil, nil, NewPermanentError(err)
 		}
 		command.ExpectedPlanHash = expectedPlanHash
@@ -1677,7 +1857,7 @@ func sendStackKitLifecycleCommand(ctx context.Context, sender StackKitCommandSen
 		if err != nil {
 			return nil, nil, NewResourceError(fmt.Errorf("typed StackKits dispatch failed: %w", err))
 		}
-		if !stackKitRuntimeConvergencePending(result) || attempt == typedStackKitRuntimePendingMaxAttempts {
+		if command.AutomaticPolicyAuthorized || !stackKitRuntimeConvergencePending(result) || attempt == typedStackKitRuntimePendingMaxAttempts {
 			return command, result, nil
 		}
 		if err := waitForTypedStackKitRuntimeRetry(ctx); err != nil {
@@ -1689,18 +1869,6 @@ func sendStackKitLifecycleCommand(ctx context.Context, sender StackKitCommandSen
 func planStackKitLifecycleApply(ctx context.Context, sender StackKitCommandSender, jobID string, req StackKitLifecycleRequest, release stackkitrelease.Release) (string, error) {
 	planHash, _, err := planStackKitLifecycleWithRevision(ctx, sender, jobID, req, release, false)
 	return planHash, err
-}
-
-func observeRetainedBackupPlan(ctx context.Context, sender StackKitCommandSender, jobID string, req StackKitLifecycleRequest, release stackkitrelease.Release) (string, bool) {
-	request := req
-	request.Operation, request.OwnerApproved = StackKitLifecyclePlan, false
-	request.sourceGenerationInspection = true
-	command, result, err := sendStackKitLifecycleCommand(ctx, sender, jobID+"-retained-backup-plan", request, release, "")
-	if err != nil || result == nil || !result.Success || result.CommandId != command.CommandId || !proto.Equal(result.Release, command.Release) {
-		return "", false
-	}
-	_, hash, err := stackkitcommand.ManagedSourceGenerationBackupPlan(result, req.StackKitInstanceID)
-	return hash, err == nil
 }
 
 // planStackKitLifecycleWithRevision plans like planStackKitLifecycleApply and
@@ -1798,10 +1966,13 @@ func stackKitLifecycleRequestFromJob(job *Job) (StackKitLifecycleRequest, error)
 		SealedDelivery:                    []byte(stringFromInterface(job.Payload["sealed_delivery"])),
 		DeliveryTenantRef:                 stringFromInterface(job.Payload["delivery_tenant_ref"]),
 		PaperworkMoveServerID:             stringFromInterface(job.Payload["paperwork_move_server_id"]),
+		MonitoringServerID:                stringFromInterface(job.Payload["monitoring_server_id"]),
+		MonitoringNodeRef:                 stringFromInterface(job.Payload["monitoring_node_ref"]),
 		UseCase:                           stringFromInterface(job.Payload["use_case"]),
 		ApplicationVersion:                stringFromInterface(job.Payload["application_version"]),
 		ApplicationDigest:                 stringFromInterface(job.Payload["application_digest"]),
 		AcceptUntested:                    boolFromInterface(job.Payload["accept_untested"]),
+		ApplicationComponentRef:           stringFromInterface(job.Payload["application_component_ref"]),
 		ApplicationTestFault:              stringFromInterface(job.Payload["application_test_fault"]),
 		ApplicationReleaseStep:            stringFromInterface(job.Payload["application_release_step"]),
 		ApplicationOperationID:            stringFromInterface(job.Payload["application_operation_id"]),
@@ -1985,7 +2156,7 @@ func stackKitCommandForPin(commandID string, req StackKitLifecycleRequest, pin *
 		command.TimeoutSeconds = int32(stackKitRelocationTransferTimeout / time.Second)
 		return command, nil
 	}
-	if stackkitcommand.IsBackupTargetDeliveryOperation(operation) {
+	if stackkitcommand.IsBackupTargetDeliveryOperation(operation) || stackkitcommand.IsHomeRestoreOperation(operation) {
 		// The node issues its own binding: no Inventory, only the sealed
 		// ciphertext (import, rebind) or the public challenge (recipient).
 		command.SealedDelivery = append([]byte(nil), req.SealedDelivery...)
@@ -2018,9 +2189,7 @@ func stackKitCommandForPin(commandID string, req StackKitLifecycleRequest, pin *
 		command.HandoffRef = req.HandoffRef
 		command.HandoffRef2 = req.HandoffRef2
 		command.HandoffDocument = append([]byte(nil), req.HandoffDocument...)
-		if req.HandoffStep == stackkitcommand.HandoffIdentityJoinApprove || req.HandoffStep == stackkitcommand.HandoffIdentityClientRegister {
-			// The CLI waits up to five minutes for the Owner's passkey step-up
-			// in the Authority's Hub.
+		if waitsForOwnerStepUp(req.HandoffStep) {
 			command.TimeoutSeconds = int32(identityJoinStepUpTimeout / time.Second)
 		}
 	case agentpb.StackKitOperation_STACKKIT_OPERATION_USE_CASE_UPGRADE:
@@ -2028,6 +2197,10 @@ func stackKitCommandForPin(commandID string, req StackKitLifecycleRequest, pin *
 		command.ServiceKey = ""
 		command.UseCase, command.ApplicationVersion, command.ApplicationDigest = req.UseCase, req.ApplicationVersion, req.ApplicationDigest
 		command.AcceptUntested = req.AcceptUntested
+		if command.ApplicationComponentRef = req.ApplicationComponentRef; command.ApplicationComponentRef != "" {
+			command.TimeoutSeconds = int32(stackkitcommand.DatabaseMoveCommandTimeout / time.Second)
+		}
+		command.AutomaticPolicyAuthorized = req.AutomaticPolicyAuthorized
 		command.ApplicationReleaseStep, command.ApplicationReleaseOperationId = req.ApplicationReleaseStep, req.ApplicationOperationID
 		command.AdvancedCapability = append([]byte(nil), req.applicationReleaseCapability...)
 	case agentpb.StackKitOperation_STACKKIT_OPERATION_ADVANCED_TRUST_IMPORT:
@@ -2127,6 +2300,8 @@ func stackKitLifecycleAgentOperation(operation string) (agentpb.StackKitOperatio
 		return agentpb.StackKitOperation_STACKKIT_OPERATION_NETWORK_REBIND, nil
 	case StackKitLifecycleNetworkStatus:
 		return agentpb.StackKitOperation_STACKKIT_OPERATION_NETWORK_STATUS, nil
+	case StackKitLifecycleMonitoringReconcile:
+		return agentpb.StackKitOperation_STACKKIT_OPERATION_MONITORING_RECONCILE, nil
 	case StackKitLifecycleBackupConfigure:
 		return agentpb.StackKitOperation_STACKKIT_OPERATION_BACKUP_CONFIGURE, nil
 	case StackKitLifecycleBackupRestore:
@@ -2141,6 +2316,10 @@ func stackKitLifecycleAgentOperation(operation string) (agentpb.StackKitOperatio
 		return agentpb.StackKitOperation_STACKKIT_OPERATION_BACKUP_TARGET_IMPORT, nil
 	case StackKitLifecycleBackupTargetRebind:
 		return agentpb.StackKitOperation_STACKKIT_OPERATION_BACKUP_TARGET_REBIND, nil
+	case stackKitStepHomeRestoreRecipient:
+		return agentpb.StackKitOperation_STACKKIT_OPERATION_HOME_RESTORE_RECIPIENT, nil
+	case stackKitStepHomeRestore:
+		return agentpb.StackKitOperation_STACKKIT_OPERATION_HOME_RESTORE, nil
 	case stackKitStepHostDeliveryRecipient:
 		return agentpb.StackKitOperation_STACKKIT_OPERATION_HOST_DELIVERY_RECIPIENT, nil
 	case stackKitStepWalletItemImport, StackKitLifecyclePaperworkMove:
@@ -2195,8 +2374,9 @@ func stackKitLifecycleTimeout(operation agentpb.StackKitOperation) int32 {
 	// Verify) at 15 minutes and its automatic rollback at another 10, like an
 	// Advanced mutation. The 12-minute write budget killed an upgrade mid-Apply
 	// and left the node's lifecycle journal claimed (window m04-20261101-b3u).
-	case agentpb.StackKitOperation_STACKKIT_OPERATION_UPGRADE,
-		agentpb.StackKitOperation_STACKKIT_OPERATION_ADVANCED_CHANGE_SET_APPLY,
+	case agentpb.StackKitOperation_STACKKIT_OPERATION_UPGRADE:
+		return int32(stackKitUpgradeCommandTimeout / time.Second)
+	case agentpb.StackKitOperation_STACKKIT_OPERATION_ADVANCED_CHANGE_SET_APPLY,
 		agentpb.StackKitOperation_STACKKIT_OPERATION_ADVANCED_DRIFT_RECONCILE:
 		return int32(stackKitAdvancedMutationCommandTimeout / time.Second)
 	case agentpb.StackKitOperation_STACKKIT_OPERATION_USE_CASE_UPGRADE:
@@ -2212,7 +2392,16 @@ func sendStackKitCommandBoundedForTenant(ctx context.Context, sender StackKitCom
 
 func sendStackKitCommandBoundedWithGraceForTenant(ctx context.Context, sender StackKitCommandSender, tenantID, agentID string, command *agentpb.StackKitCommand, resultGrace time.Duration) (*agentpb.StackKitResult, error) {
 	if sender == nil {
+		if command.GetAutomaticPolicyAuthorized() {
+			return nil, fmt.Errorf("%w: typed StackKits dispatcher is not configured", agentcontrol.ErrCommandCancelledBeforeDispatch)
+		}
 		return nil, fmt.Errorf("typed StackKits dispatcher is not configured")
+	}
+	if _, fenced := agentcontrol.ExecutionFenceFromContext(ctx); fenced {
+		// Only a sender that enforces the fence may carry a fenced command.
+		if fencedSender, ok := sender.(agentcontrol.FencedSender); !ok || !fencedSender.EnforcesExecutionFence() {
+			return nil, fmt.Errorf("%w: %w", agentcontrol.ErrExecutionFenceUnavailable, agentcontrol.ErrCommandCancelledBeforeDispatch)
+		}
 	}
 	if resultGrace <= 0 {
 		resultGrace = stackKitCommandResultGrace
@@ -2224,10 +2413,17 @@ func sendStackKitCommandBoundedWithGraceForTenant(ctx context.Context, sender St
 	commandCtx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 	if err := AddressNodeStackKitRelease(commandCtx, tenantID, agentID, command); err != nil {
+		if command.GetAutomaticPolicyAuthorized() {
+			return nil, fmt.Errorf("%w: %w", agentcontrol.ErrCommandCancelledBeforeDispatch, err)
+		}
 		return nil, err
 	}
 	if scoped, ok := sender.(tenantStackKitCommandSender); ok {
 		return scoped.SendStackKitCommandForTenant(commandCtx, tenantID, agentID, command)
+	}
+
+	if command.GetAutomaticPolicyAuthorized() {
+		return nil, fmt.Errorf("%w: automatic updates require the durable tenant Hub", agentcontrol.ErrCommandCancelledBeforeDispatch)
 	}
 	return sender.SendStackKitCommand(commandCtx, agentID, command)
 }
@@ -2257,13 +2453,17 @@ func normalizeStackKitLifecycleResult(req StackKitLifecycleRequest, result *agen
 		"kit_deployment_id":    req.StackID,
 		"stackkit_instance_id": req.StackKitInstanceID,
 		"operation":            req.Operation,
-		"agent_id":             req.AgentID,
-		"success":              result.Success,
-		"exit_code":            result.ExitCode,
-		"status":               status,
-		"command_result":       commandResult,
-		"events":               events,
-		"stderr":               result.Stderr,
+		// The job history of a stack holds the result without the request, and
+		// neither of these two proves what the home runs (ProvesHomeRuns).
+		"dry_run":        req.DryRun,
+		"offline":        req.Offline,
+		"agent_id":       req.AgentID,
+		"success":        result.Success,
+		"exit_code":      result.ExitCode,
+		"status":         status,
+		"command_result": commandResult,
+		"events":         events,
+		"stderr":         result.Stderr,
 		"release": map[string]interface{}{
 			"version":              result.Release.GetVersion(),
 			"platform_os":          result.Release.GetPlatformOs(),
@@ -2271,6 +2471,9 @@ func normalizeStackKitLifecycleResult(req StackKitLifecycleRequest, result *agen
 			"archive_sha256":       result.Release.GetArchiveSha256(),
 			"release_index_sha256": result.Release.GetReleaseIndexSha256(),
 		},
+	}
+	if result.Success && (req.Operation == StackKitLifecycleApply || req.Operation == StackKitLifecycleVerify) {
+		normalized[appliedCommandResultField] = result.CommandId
 	}
 	if receipt := StackKitServiceActionReceipt(req); receipt != nil {
 		normalized["service_action_receipt"] = receipt
@@ -2342,7 +2545,8 @@ func normalizeStackKitLifecycleResult(req StackKitLifecycleRequest, result *agen
 func IsStackKitObservationOperation(operation string) bool {
 	switch strings.ToLower(strings.TrimSpace(operation)) {
 	case StackKitLifecyclePlan, StackKitLifecycleVerify, StackKitLifecycleDriftDetect,
-		StackKitLifecycleServiceLogs, StackKitLifecycleNetworkStatus, StackKitLifecycleBackupStatus:
+		StackKitLifecycleServiceLogs, StackKitLifecycleNetworkStatus, StackKitLifecycleBackupStatus,
+		StackKitLifecycleMonitoringReconcile:
 		return true
 	default:
 		return false
@@ -2363,16 +2567,12 @@ func IsStackKitBackupOperation(operation string) bool {
 
 var stackKitSnapshotAnchorPattern = regexp.MustCompile(`^sha256:[a-f0-9]{64}$`)
 
-// stackKitBackupEvidence admits the snapshot or staged-restore identity of a
-// successful backup operation, so the caller can name the snapshot a later
-// staged restore reads. Other operations carry no backup evidence.
-func retainedStackKitBackupEvidence(command *agentpb.StackKitCommand, result *agentpb.StackKitResult, expectedPlanHash string) (map[string]interface{}, error) {
+// retainedStackKitBackupEvidence admits the status of a home that is backed up
+// from its last signed Apply while its StackSpec waits for an owner decision.
+func retainedStackKitBackupEvidence(command *agentpb.StackKitCommand, result *agentpb.StackKitResult) (map[string]interface{}, error) {
 	status, err := stackkitcommand.ParseBackupStatusEvidence(command, result)
 	if err != nil {
 		return nil, fmt.Errorf("admit StackKits backup status evidence: %w", err)
-	}
-	if expectedPlanHash == "" || status.AppliedPlanHash != expectedPlanHash {
-		return nil, errors.New("backup status did not observe the admitted retained Apply")
 	}
 	return map[string]interface{}{
 		"repository_ready": status.RepositoryReady, "snapshot": status.Snapshot, "staged_restore": status.StagedRestore,
@@ -2380,6 +2580,9 @@ func retainedStackKitBackupEvidence(command *agentpb.StackKitCommand, result *ag
 	}, nil
 }
 
+// stackKitBackupEvidence admits the snapshot or staged-restore identity of a
+// successful backup operation, so the caller can name the snapshot a later
+// staged restore reads. Other operations carry no backup evidence.
 func stackKitBackupEvidence(command *agentpb.StackKitCommand, result *agentpb.StackKitResult) (map[string]interface{}, error) {
 	if command == nil || result == nil || !result.Success {
 		return nil, nil
@@ -2390,10 +2593,14 @@ func stackKitBackupEvidence(command *agentpb.StackKitCommand, result *agentpb.St
 		if err != nil {
 			return nil, fmt.Errorf("admit StackKits backup run evidence: %w", err)
 		}
-		return map[string]interface{}{
+		data := map[string]interface{}{
 			"snapshot_anchor_id": evidence.SnapshotAnchorID, "operation_id": evidence.OperationID,
 			"owner_ref": evidence.OwnerRef, "plan_hash": evidence.PlanHash,
-		}, nil
+		}
+		if evidence.WarningReason != "" {
+			data["warning_reason_code"] = evidence.WarningReason
+		}
+		return data, nil
 	case agentpb.StackKitOperation_STACKKIT_OPERATION_BACKUP_RESTORE:
 		evidence, err := stackkitcommand.ParseBackupRestoreEvidence(command, result)
 		if err != nil {

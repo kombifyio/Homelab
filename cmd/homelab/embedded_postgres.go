@@ -70,7 +70,11 @@ func superviseNativePostgres(ctx context.Context) (handled bool, result error) {
 	if mode := os.Getenv(db.EnvDatabaseMigrationMode); mode != "" && mode != "apply" {
 		return true, errors.New("native operator preparation requires apply mode; the serving child always verifies")
 	}
-	dsn, err := pg.PrepareApplication(ctx)
+	issuerKeyCustody, err := applicationHoldsIssuerKey()
+	if err != nil {
+		return true, err
+	}
+	dsn, err := pg.PrepareApplication(ctx, issuerKeyCustody)
 	if err != nil {
 		return true, fmt.Errorf("prepare native application: %w", err)
 	}

@@ -269,6 +269,11 @@ func (r Reading) fieldMissing(name string) bool {
 	return false
 }
 
+// ReportsHealth says whether the device gave at least one health reading.
+func (r Reading) ReportsHealth() bool {
+	return (r.Status == Available || r.Status == Incomplete) && r.hasMeasurements()
+}
+
 func (r Reading) hasMeasurements() bool {
 	if len(r.WearAttributes) > 0 || r.TemperatureWarningCelsius != nil || r.TemperatureCriticalCelsius != nil {
 		return true

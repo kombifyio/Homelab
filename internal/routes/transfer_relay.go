@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -21,19 +22,29 @@ import (
 	"github.com/kombifyio/homelab/pkg/artifactdelivery"
 	"github.com/kombifyio/homelab/pkg/httpx"
 	"github.com/kombifyio/homelab/pkg/jobs"
+	"github.com/kombifyio/homelab/pkg/serviceauth"
 	"github.com/kombifyio/homelab/pkg/stackkitcommand"
 )
 
 const (
-	transferRelayPathPrefix      = "/api/v1/internal/transfer-relay/"
-	transferRelayRoutePattern    = "/api/v1/internal/transfer-relay/{transferId}/{sha256}"
-	transferRelayDefaultTTL      = 30 * time.Minute
-	transferRelayMaxTTL          = 2 * time.Hour
-	transferRelayActiveGrace     = 30 * time.Minute
-	transferRelayDefaultMax      = int64(10 << 30) // 10 GiB default per-slot ciphertext cap
-	transferRelayDefaultMaxTotal = int64(20 << 30) // 20 GiB default aggregate staged ciphertext cap
-	transferRelayMaxSlots        = 64
-	transferRelaySweepEvery      = 1 * time.Minute
+	transferRelayPathPrefix   = "/api/v1/internal/transfer-relay/"
+	transferRelayRoutePattern = "/api/v1/internal/transfer-relay/{transferId}/{sha256}"
+	transferRelayDefaultTTL   = 30 * time.Minute
+	// transferRelayMaxTTL covers a relay move from the export through the
+	// longest upload and download window (jobs.RelaySlotTTL).
+	transferRelayMaxTTL             = 4 * time.Hour
+	transferRelayActiveGrace        = 30 * time.Minute
+	transferRelayDefaultMax         = int64(10 << 30) // 10 GiB default per-slot ciphertext cap
+	transferRelayDefaultMaxTotal    = int64(20 << 30) // 20 GiB default aggregate staged ciphertext cap
+	transferRelayMaxSlots           = 64
+	transferRelaySweepEvery         = 1 * time.Minute
+	remoteTransferRelayPathSuffix   = "/v1/internal/transfer-relay"
+	remoteTransferRelayWriteScope   = "transfer-relay:slots:write"
+	remoteTransferRelayDeleteScope  = "transfer-relay:slots:delete"
+	remoteTransferRelayTokenTTL     = 45 * time.Second
+	remoteTransferRelayMinTTL       = 5 * time.Minute
+	remoteTransferRelayHTTPTimeout  = 15 * time.Second
+	remoteTransferRelayMaxRespBytes = 16 << 10
 )
 
 var (
@@ -56,6 +67,26 @@ type TransferRelayConfig struct {
 	MaxTotalBytes int64
 	// Now overrides the clock for deterministic TTL expiry checks.
 	Now func() time.Time
+	// Remote routes slot allocation and cleanup to an external non-Render
+	// ciphertext relay (such as Gateway Cloudflare Edge at
+	// https://api.kombify.io/v1/internal/transfer-relay) using Homelab's
+	// dedicated service-auth identity.
+	Remote bool
+	// ServiceSecret is the optional dedicated Homelab->Gateway service secret
+	// (HOMELAB_GATEWAY_CONNECT_SERVICE_SECRET) used as an HS256 fallback when
+	// SERVICE_AUTH_ED25519_PRIVATE_KEY is absent. Shared SERVICE_AUTH_SECRET
+	// values are refused.
+	ServiceSecret string
+	// ObjectHost and ObjectBucket name the only object store endpoint and
+	// bucket a Remote slot may point at. Default: the company account's EU
+	// R2 endpoint and kombify-transfer-relay-eu.
+	ObjectHost   string
+	ObjectBucket string
+	// HTTPClient overrides the HTTP client used in Remote mode.
+	HTTPClient *http.Client
+	// SignEdDSA overrides serviceauth.SignEdDSA for deterministic tests.
+	// When nil, production process custody (serviceauth) is used.
+	SignEdDSA func(payload []byte) (token string, ok bool, err error)
 }
 
 type relaySlotState int
@@ -85,6 +116,12 @@ type transferRelaySlotRecord struct {
 // plaintext visibility and never logs tokens or payload bytes.
 type TransferRelayStore struct {
 	baseURL       string
+	remote        bool
+	serviceSecret string
+	signEdDSA     func(payload []byte) (token string, ok bool, err error)
+	httpClient    *http.Client
+	objectHost    string
+	objectBucket  string
 	dir           string
 	autoDir       bool
 	maxBytes      int64
@@ -98,20 +135,156 @@ type TransferRelayStore struct {
 	stopCh           chan struct{}
 }
 
+// IsRemoteTransferRelayURL reports whether raw targets an external Gateway-style
+// transfer relay endpoint (path ending in /v1/internal/transfer-relay).
+func IsRemoteTransferRelayURL(raw string) bool {
+	parsed, err := url.Parse(strings.TrimSpace(raw))
+	if err != nil || parsed.Host == "" {
+		return false
+	}
+	trimmedPath := strings.TrimRight(parsed.Path, "/")
+	return trimmedPath == remoteTransferRelayPathSuffix || strings.HasSuffix(trimmedPath, remoteTransferRelayPathSuffix)
+}
+
+// NormalizeRemoteTransferRelayBaseURL validates and normalizes an external
+// transfer relay base URL (for example https://api.kombify.io or
+// https://api.kombify.io/v1/internal/transfer-relay).
+func NormalizeRemoteTransferRelayBaseURL(raw string) (string, error) {
+	trimmed := strings.TrimRight(strings.TrimSpace(raw), "/")
+	if trimmed == "" {
+		return "", errors.New("remote transfer relay base URL is required")
+	}
+	if err := stackkitcommand.ValidateApplicationTransferRelayURL(trimmed, true); err != nil {
+		return "", err
+	}
+	parsed, err := url.Parse(trimmed)
+	if err != nil || parsed.Host == "" {
+		return "", errors.New("remote transfer relay base URL is invalid")
+	}
+	if parsed.RawQuery != "" || parsed.Fragment != "" {
+		return "", errors.New("remote transfer relay base URL must not include query or fragment")
+	}
+	trimmedPath := strings.TrimRight(parsed.Path, "/")
+	if trimmedPath == "" {
+		parsed.Path = remoteTransferRelayPathSuffix
+	} else {
+		parsed.Path = trimmedPath
+	}
+	return strings.TrimRight(parsed.String(), "/"), nil
+}
+
+// TransferRelayPointsToRender reports whether raw points at this Render host
+// (its public origin, Render external URL/hostname, or any *.onrender.com host)
+// and therefore violates the Render Download Prohibition.
+func TransferRelayPointsToRender(raw, publicOrigin string) bool {
+	parsed, err := url.Parse(strings.TrimSpace(raw))
+	if err != nil || parsed.Host == "" {
+		return false
+	}
+	host := strings.ToLower(parsed.Hostname())
+	if host == "" {
+		return false
+	}
+	if strings.HasSuffix(host, ".onrender.com") {
+		return true
+	}
+	if renderHost := strings.ToLower(strings.TrimSpace(os.Getenv("RENDER_EXTERNAL_HOSTNAME"))); renderHost != "" && host == renderHost {
+		return true
+	}
+	for _, candidate := range []string{publicOrigin, os.Getenv("RENDER_EXTERNAL_URL")} {
+		other, parseErr := url.Parse(strings.TrimSpace(candidate))
+		if parseErr != nil || other.Host == "" {
+			continue
+		}
+		// Hostname only: the same host on another port or scheme is still
+		// this Render service.
+		if strings.EqualFold(parsed.Hostname(), other.Hostname()) {
+			return true
+		}
+	}
+	return false
+}
+
+func transferRelayReusesSharedServiceSecret(secret string) bool {
+	if secret == "" {
+		return false
+	}
+	if secret == strings.TrimSpace(os.Getenv("SERVICE_AUTH_SECRET")) {
+		return true
+	}
+	return secret == strings.TrimSpace(os.Getenv("SERVICE_AUTH_SECRET_NEXT"))
+}
+
 // NewTransferRelayStore constructs a ciphertext relay store. Returns nil if
-// BaseURL is empty or fails relay URL validation (https:// or loopback http://)
-// so callers fail closed when no valid relay origin exists.
+// BaseURL is empty or fails relay URL validation (https:// or loopback http://),
+// when local in-process mode is requested on Render (Render Download Prohibition),
+// or when Remote mode lacks dedicated Homelab->Gateway service-auth custody.
 func NewTransferRelayStore(cfg TransferRelayConfig) *TransferRelayStore {
+	maxBytes := cfg.MaxBytes
+	if maxBytes <= 0 || maxBytes > transferRelayDefaultMax {
+		maxBytes = transferRelayDefaultMax
+	}
+	nowFn := cfg.Now
+	if nowFn == nil {
+		nowFn = func() time.Time { return time.Now().UTC() }
+	}
+	if cfg.Remote {
+		normalized, err := NormalizeRemoteTransferRelayBaseURL(cfg.BaseURL)
+		if err != nil {
+			return nil
+		}
+		secret := strings.TrimSpace(cfg.ServiceSecret)
+		if transferRelayReusesSharedServiceSecret(secret) {
+			return nil
+		}
+		if cfg.SignEdDSA == nil {
+			if err := serviceauth.Check(); err != nil {
+				return nil
+			}
+			if secret == "" && !serviceauth.CanSign("") {
+				return nil
+			}
+		}
+		httpClient := cfg.HTTPClient
+		if httpClient == nil {
+			httpClient = &http.Client{
+				Timeout: remoteTransferRelayHTTPTimeout,
+				CheckRedirect: func(*http.Request, []*http.Request) error {
+					return http.ErrUseLastResponse
+				},
+			}
+		}
+		objectHost := strings.ToLower(strings.TrimSpace(cfg.ObjectHost))
+		if objectHost == "" {
+			objectHost = remoteTransferRelayObjectHost
+		}
+		objectBucket := strings.TrimSpace(cfg.ObjectBucket)
+		if objectBucket == "" {
+			objectBucket = remoteTransferRelayObjectBucket
+		}
+		return &TransferRelayStore{
+			baseURL:       normalized,
+			remote:        true,
+			objectHost:    objectHost,
+			objectBucket:  objectBucket,
+			serviceSecret: secret,
+			signEdDSA:     cfg.SignEdDSA,
+			httpClient:    httpClient,
+			maxBytes:      maxBytes,
+			now:           nowFn,
+		}
+	}
+	// Render serves no downloads (workspace CI-CD "Render download prohibition"):
+	// refuse to start an in-process relay on a Render host.
+	if artifactdelivery.OnRender() {
+		return nil
+	}
 	baseURL := strings.TrimRight(strings.TrimSpace(cfg.BaseURL), "/")
 	if baseURL == "" {
 		return nil
 	}
 	if err := stackkitcommand.ValidateApplicationTransferRelayURL(baseURL, true); err != nil {
 		return nil
-	}
-	maxBytes := cfg.MaxBytes
-	if maxBytes <= 0 {
-		maxBytes = transferRelayDefaultMax
 	}
 	maxTotalBytes := cfg.MaxTotalBytes
 	if maxTotalBytes <= 0 {
@@ -123,10 +296,6 @@ func NewTransferRelayStore(cfg TransferRelayConfig) *TransferRelayStore {
 	}
 	if maxTotalBytes <= 0 {
 		maxTotalBytes = transferRelayDefaultMaxTotal
-	}
-	nowFn := cfg.Now
-	if nowFn == nil {
-		nowFn = func() time.Time { return time.Now().UTC() }
 	}
 	s := &TransferRelayStore{
 		baseURL:       baseURL,
@@ -141,10 +310,16 @@ func NewTransferRelayStore(cfg TransferRelayConfig) *TransferRelayStore {
 	return s
 }
 
+// IsRemote reports whether this store delegates ciphertext staging to an
+// external non-Render transfer relay control plane.
+func (s *TransferRelayStore) IsRemote() bool {
+	return s != nil && s.remote
+}
+
 // Close stops background expiry sweeps and removes any staged ciphertext files
 // and any auto-created temporary staging directory.
 func (s *TransferRelayStore) Close() {
-	if s == nil {
+	if s == nil || s.remote {
 		return
 	}
 	s.mu.Lock()
@@ -223,6 +398,11 @@ func (s *TransferRelayStore) AllocateSlot(transferID, archiveSHA256 string, ttl 
 	if s == nil || s.baseURL == "" {
 		return jobs.TransferRelaySlot{}, errors.New("transfer relay is unavailable")
 	}
+	if s.remote {
+		// The remote relay binds no digest: its object key is random and the
+		// destination checks the signed digest itself.
+		return s.allocateRemoteSlot(ttl)
+	}
 	transferID = strings.TrimSpace(transferID)
 	shaHex := strings.ToLower(strings.TrimPrefix(strings.TrimSpace(archiveSHA256), "sha256:"))
 	if !transferRelayIDPattern.MatchString(transferID) {
@@ -288,10 +468,13 @@ func (s *TransferRelayStore) AllocateSlot(transferID, archiveSHA256 string, ttl 
 	s.mu.Unlock()
 	removeFilesBestEffort(expiredFiles)
 
+	relayURL := s.baseURL + transferRelayPathPrefix + transferID + "/" + shaHex
 	return jobs.TransferRelaySlot{
 		TransferID:    transferID,
 		ArchiveSHA256: "sha256:" + shaHex,
-		RelayURL:      s.baseURL + transferRelayPathPrefix + transferID + "/" + shaHex,
+		UploadURL:     relayURL,
+		DownloadURL:   relayURL,
+		MaxBytes:      capBytes,
 		UploadToken:   uploadToken,
 		DownloadToken: downloadToken,
 		ExpiresAt:     expiresAt,
@@ -308,20 +491,30 @@ func (s *TransferRelayStore) subStagedBytesLocked(n int64) {
 	}
 }
 
-// ReleaseSlot deletes any staged ciphertext file and removes the relay slot.
-func (s *TransferRelayStore) ReleaseSlot(transferID, archiveSHA256 string) {
+// Presigned reports a relay whose slots are presigned object URLs: minted
+// before the export, used by the nodes without a bearer token.
+func (s *TransferRelayStore) Presigned() bool {
+	return s != nil && s.remote
+}
+
+// ReleaseSlot deletes any staged ciphertext and removes the relay slot.
+func (s *TransferRelayStore) ReleaseSlot(slot jobs.TransferRelaySlot) {
 	if s == nil {
 		return
 	}
-	transferID = strings.TrimSpace(transferID)
-	shaHex := strings.ToLower(strings.TrimPrefix(strings.TrimSpace(archiveSHA256), "sha256:"))
+	if s.remote {
+		s.releaseRemoteSlot(slot.SlotID)
+		return
+	}
+	transferID := strings.TrimSpace(slot.TransferID)
+	shaHex := strings.ToLower(strings.TrimPrefix(strings.TrimSpace(slot.ArchiveSHA256), "sha256:"))
 	key := relaySlotKey(transferID, shaHex)
 	s.mu.Lock()
-	slot, ok := s.slots[key]
+	record, ok := s.slots[key]
 	var filePath string
 	if ok {
-		s.subStagedBytesLocked(slot.size)
-		filePath = slot.filePath
+		s.subStagedBytesLocked(record.size)
+		filePath = record.filePath
 		delete(s.slots, key)
 	}
 	s.mu.Unlock()
@@ -411,9 +604,10 @@ func tokenMatchesHash(token string, expected [32]byte) bool {
 }
 
 // RegisterTransferRelayRoutes wires the single-use encrypted transfer relay
-// endpoints onto the router.
+// endpoints onto the router for in-process (non-Render) mode only. External
+// remote relays own their own HTTP endpoints.
 func RegisterTransferRelayRoutes(r *httpx.Router, relay *TransferRelayStore) {
-	if r == nil || relay == nil {
+	if r == nil || relay == nil || relay.IsRemote() {
 		return
 	}
 	r.PUT(transferRelayRoutePattern, relay.handleUpload)

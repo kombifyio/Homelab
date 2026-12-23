@@ -38,5 +38,12 @@ func (o *Orchestrator) observeTerminalJob(ctx context.Context, job jobs.JobSnaps
 			return err
 		}
 	}
-	return nil
+	// The link row of a Modern Homelab (S7): a verified rollout, a renewal
+	// and a completed deletion write it.
+	if err := o.observeModernLink(ctx, job); err != nil {
+		return err
+	}
+	// The owner's notice of a terminal move or unwind job, after its
+	// terminal row committed (APPLICATION-MOVE-UNWIND.md, section 11).
+	return o.emitApplicationMoveNotice(ctx, job)
 }

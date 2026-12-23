@@ -364,7 +364,67 @@ func SummarizeBackupRuns(runs []BackupRunFact, days int) []BackupDay {
 	return out
 }
 
-// BackupScheduleFact is the projected backup cadence of a stack.
+// States of a home's remote copy.
+const (
+	RemoteCopyNotIncluded = "not_included"
+	RemoteCopyPending     = "pending"
+	RemoteCopyRunning     = "running"
+	RemoteCopyPresent     = "present"
+	RemoteCopyPaused      = "paused"
+	RemoteCopyEnding      = "ending"
+)
+
+// Why the newest try for a remote copy failed.
+const (
+	RemoteCopyFailureUnreachable = "server_unreachable"
+	RemoteCopyFailureOther       = "failed"
+)
+
+// RemoteCopyFact is the copy of a home's backup in the store that comes with
+// its owner's plan, as of the last answer of the plan and the last report of
+// the server. Only a finished copy counts as one.
+type RemoteCopyFact struct {
+	// State is one of the RemoteCopy states. present, paused and ending name a
+	// copy with its time and size when there is one; pending and running name
+	// none, because none has finished yet.
+	State string
+	// Cadence and Photos are what the plan includes, empty without a plan.
+	Cadence     string
+	Photos      bool
+	FirstCopyAt *time.Time
+	LastCopyAt  *time.Time
+	SizeBytes   *int64
+	// HomeRecordAt is the newest copy that also holds the settings and keys of
+	// the server: a lost home comes back from that one.
+	HomeRecordAt *time.Time
+	// NextCopyAt is the next try, set only while the plan includes the copy.
+	NextCopyAt *time.Time
+	// FailedAt is the newest try when it failed, FailureReason one of the
+	// RemoteCopyFailure reasons.
+	FailedAt      *time.Time
+	FailureReason string
+	// WaitingForUpdate: the server's StackKits release cannot copy to the store
+	// yet. The copies start with its next update.
+	WaitingForUpdate bool
+	// KeptUntil is the day an ended plan's copies are deleted.
+	KeptUntil *time.Time
+	// OwnHardware: the server's own key encrypts the copies. RecoveryKeyMissing
+	// then says that nobody could open them without that server.
+	OwnHardware        bool
+	RecoveryKeyMissing bool
+	PhotoCopies        []RemotePhotoCopyFact
+}
+
+// RemotePhotoCopyFact is the copy of one photo library.
+type RemotePhotoCopyFact struct {
+	App        string
+	Component  string
+	State      string
+	LastCopyAt *time.Time
+	SizeBytes  int64
+}
+
+// BackupScheduleFact is the rhythm of the remote copies the plan includes.
 type BackupScheduleFact struct {
 	Cadence   string
 	Enabled   bool
@@ -374,6 +434,10 @@ type BackupScheduleFact struct {
 	// enabled. A time in the past is a slot that is due and not yet
 	// dispatched. Admission can still refuse the run at that slot.
 	NextRunAt *time.Time
+	// RemoteCopyDeniedAt is set while the newest dispatched slot was refused by
+	// admission, so no remote copy was made at it.
+	RemoteCopyDeniedAt     *time.Time
+	RemoteCopyDeniedReason string
 }
 
 // InventoryBackupFacts is what the control plane itself knows about the backups
@@ -383,9 +447,12 @@ type InventoryBackupFacts struct {
 	ServerID string
 	StackID  string
 	WorkerID string
-	// OffsiteConfigured is true when a managed off-site store is bound to the
-	// server's stack and its token is not revoked.
+	// OffsiteConfigured is true once a finished remote copy exists that can
+	// still be read. A store without a copy does not count.
 	OffsiteConfigured bool
+	// RemoteCopy is nil while nothing is known about the home's plan, for
+	// example before its setup finished or on a self-hosted Homelab.
+	RemoteCopy *RemoteCopyFact
 	// StoredBytes is the measured size of the stack's off-site repository (all
 	// snapshots together), not the size of one run.
 	StoredBytes     *int64

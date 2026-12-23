@@ -5,6 +5,7 @@ param(
     [Alias("PreserveCloudCredentials")]
     [switch]$PreserveCredentials,
     [switch]$Discard,
+    [switch]$RequireStopped,
     [switch]$WhatIf
 )
 
@@ -66,6 +67,39 @@ if (!(Test-StrictChildPath $resolvedInstallDir $allowedInstallRoot) -and
     throw "Refusing to stop a client outside $allowedInstallRoot or $machineInstallDir`: $resolvedInstallDir"
 }
 
+function Stop-WindowsClientStateProcesses([string]$StateDir, [string]$InstallDir) {
+    $statePrefix = (Get-NormalizedPath $StateDir) + [IO.Path]::DirectorySeparatorChar
+    $installPrefix = (Get-NormalizedPath $InstallDir) + [IO.Path]::DirectorySeparatorChar
+    $processes = Get-CimInstance Win32_Process | Where-Object {
+        $name = $_.Name
+        $exe = [string]$_.ExecutablePath
+        $cmd = [string]$_.CommandLine
+        $installedExecutable = $exe -and $exe.StartsWith($installPrefix, [StringComparison]::OrdinalIgnoreCase)
+        $stateExecutable = $exe -and $exe.StartsWith($statePrefix, [StringComparison]::OrdinalIgnoreCase)
+        $stateCommand = $cmd -and $cmd.IndexOf($statePrefix, [StringComparison]::OrdinalIgnoreCase) -ge 0
+
+        ($name -eq "kombify-homelab-client.exe" -and $installedExecutable) -or
+        ($name -eq "homelab.exe" -and $installedExecutable) -or
+        ($name -eq "msedgewebview2.exe" -and $stateCommand) -or
+        ($name -eq "postgres.exe" -and $stateExecutable) -or
+        ($name -eq "cmd.exe" -and $stateCommand -and $cmd.IndexOf("postgres.exe", [StringComparison]::OrdinalIgnoreCase) -ge 0)
+    }
+
+    # Smoke callers already stopped identity-checked handles. A replacement
+    # process must block the reset before any credential or file changes.
+    if ($RequireStopped) {
+        if ($processes) { throw 'A client process remains before isolated state reset.' }
+        return
+    }
+    foreach ($process in $processes) {
+        Stop-Process -Id $process.ProcessId -Force -ErrorAction SilentlyContinue
+    }
+}
+
+if ($RequireStopped) {
+    Stop-WindowsClientStateProcesses -StateDir $resolvedStateDir -InstallDir $resolvedInstallDir
+}
+
 function Get-CredentialTargetSuffix([string]$ResolvedStateDir) {
     $defaultStateDir = [IO.Path]::GetFullPath(
         (Join-Path $env:LOCALAPPDATA "kombify\techstack-client")
@@ -92,6 +126,7 @@ $clientCredentialTargets = @(
     "kombify/techstack/cloud/stack/refresh-token",
     "kombify/techstack/local/runtime-session-secret",
     "kombify/techstack/local/device-session-token",
+    "kombify/techstack/local/worker-signing",
     "kombify/techstack/local/runtime-encryption-key"
 ) | ForEach-Object { "$_$credentialTargetSuffix" }
 if (!$PreserveCredentials) {
@@ -117,29 +152,6 @@ if (!(Test-Path -LiteralPath $resolvedStateDir)) {
     return
 }
 Assert-NoReparsePointInBoundary $resolvedStateDir $allowedRoot
-
-function Stop-WindowsClientStateProcesses([string]$StateDir, [string]$InstallDir) {
-    $statePrefix = (Get-NormalizedPath $StateDir) + [IO.Path]::DirectorySeparatorChar
-    $installPrefix = (Get-NormalizedPath $InstallDir) + [IO.Path]::DirectorySeparatorChar
-    $processes = Get-CimInstance Win32_Process | Where-Object {
-        $name = $_.Name
-        $exe = [string]$_.ExecutablePath
-        $cmd = [string]$_.CommandLine
-        $installedExecutable = $exe -and $exe.StartsWith($installPrefix, [StringComparison]::OrdinalIgnoreCase)
-        $stateExecutable = $exe -and $exe.StartsWith($statePrefix, [StringComparison]::OrdinalIgnoreCase)
-        $stateCommand = $cmd -and $cmd.IndexOf($statePrefix, [StringComparison]::OrdinalIgnoreCase) -ge 0
-
-        ($name -eq "kombify-homelab-client.exe" -and $installedExecutable) -or
-        ($name -eq "homelab.exe" -and $installedExecutable) -or
-        ($name -eq "msedgewebview2.exe" -and $stateCommand) -or
-        ($name -eq "postgres.exe" -and $stateExecutable) -or
-        ($name -eq "cmd.exe" -and $stateCommand -and $cmd.IndexOf("postgres.exe", [StringComparison]::OrdinalIgnoreCase) -ge 0)
-    }
-
-    foreach ($process in $processes) {
-        Stop-Process -Id $process.ProcessId -Force -ErrorAction SilentlyContinue
-    }
-}
 
 $backupRoot = Join-Path $allowedRoot "techstack-client-backups"
 $timestamp = "{0}-{1}" -f (Get-Date -Format "yyyyMMdd-HHmmss-fff"), ([Guid]::NewGuid().ToString("N").Substring(0, 8))
@@ -176,8 +188,10 @@ if ($WhatIf) {
     return
 }
 
-Stop-WindowsClientStateProcesses -StateDir $resolvedStateDir -InstallDir $resolvedInstallDir
-Start-Sleep -Milliseconds 500
+if (!$RequireStopped) {
+    Stop-WindowsClientStateProcesses -StateDir $resolvedStateDir -InstallDir $resolvedInstallDir
+    Start-Sleep -Milliseconds 500
+}
 
 if (!$Discard) {
     Assert-NoReparsePointInBoundary $backupRoot $allowedRoot

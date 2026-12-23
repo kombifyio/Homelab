@@ -158,6 +158,11 @@ func (s *PostgresStore) ReclaimExpiredJobExecution(
 		if err := reclaimAutomaticUpdate(ctx, tx, &req); err != nil {
 			return err
 		}
+		if relocationReclaim(req.JobType) {
+			if err := prepareRelocationReclaimTx(ctx, tx, req); err != nil {
+				return err
+			}
+		}
 		patchJSON, err := marshalJobResult(req.ResultPatch)
 		if err != nil {
 			return err
@@ -165,7 +170,7 @@ func (s *PostgresStore) ReclaimExpiredJobExecution(
 		job, scanErr := scanJob(tx.QueryRowContext(ctx, `
 			UPDATE jobs
 			SET state = 'failed', error = $4, error_details = NULLIF($5, ''),
-				result_json = result_json || $6::jsonb,
+				result_json = `+automaticUpdateResultProjection("type", "payload_json", "result_json", "result_json || $6::jsonb")+`,
 				completed_at = $7, updated_at = $7,
 				execution_owner_id = NULL, execution_lease_expires_at = NULL
 			WHERE tenant_id = $1 AND id = $2 AND stack_id = $3
@@ -174,6 +179,7 @@ func (s *PostgresStore) ReclaimExpiredJobExecution(
 				AND execution_lease_expires_at <= $8
 				AND execution_lease_expires_at <= clock_timestamp()
 				AND COALESCE(execution_owner_id, '') = $9
+				AND (type NOT IN ('workload_relocation', 'workload_relocation_unwind') OR $11::boolean)
 				AND NOT EXISTS (
 					SELECT 1 FROM typed_agent_commands c
 					WHERE c.tenant_id = $1
@@ -188,7 +194,7 @@ func (s *PostgresStore) ReclaimExpiredJobExecution(
 				created_at, updated_at
 		`, req.TenantID, req.JobID, req.StackID, req.Error, req.ErrorDetails,
 			patchJSON, reclaimedAt, req.LeaseExpiredBefore.UTC(), req.ExpectedOwnerID,
-			int(reclaimNodeCommandSettleGrace/time.Second)))
+			int(reclaimNodeCommandSettleGrace/time.Second), relocationReclaim(req.JobType)))
 		if scanErr == sql.ErrNoRows {
 			return ErrConflict
 		}

@@ -90,6 +90,12 @@ var preApplyTypedOperations = map[string]struct{}{
 	StackKitLifecycleAdvancedTrustImport: {}, StackKitLifecycleInit: {}, StackKitLifecycleAddressBind: {},
 	StackKitLifecycleGenerate: {}, StackKitLifecyclePlan: {}, originCertificateStep: {},
 	stackKitStepPrepareSourceGeneration: {},
+	// The Modern Cloud-node bring-up (federation hand-off steps and the fabric
+	// halves) runs before Home's Apply is dispatched. A node also proves its
+	// recipient key in the managed backup delivery and the registry renewal;
+	// where that happens after Home's Apply, the Apply result is recorded and
+	// recordedApplyEvidence refuses before this classification is consulted.
+	StackKitLifecycleFederationHandoff: {}, stackKitStepHostDeliveryRecipient: {},
 }
 
 // NewNoApplyRemovalEvidence proves from the job history of one stack that no
@@ -203,7 +209,7 @@ func recordedApplyEvidence(result map[string]any) (bool, string) {
 }
 
 func recordedTypedFailureOperation(result map[string]any) (string, bool) {
-	failure := mapFromInterface(result["typed_stackkit_rollout"])
+	failure := mapFromInterface(result[typedStackKitRolloutFailureField])
 	if len(failure) == 0 {
 		return "", false
 	}

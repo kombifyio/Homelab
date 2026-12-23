@@ -1,0 +1,68 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Setup texts; the identifiers are those of the WiX 4.0.6 hyperlinkLicense theme. -->
+<WixLocalization Culture="hi-in" Language="1081" xmlns="http://wixtoolset.org/schemas/v4/wxl">
+  <String Id="Caption" Value="[WixBundleName] सेटअप" />
+  <String Id="Title" Value="[WixBundleName]" />
+  <String Id="CheckingForUpdatesLabel" Value="अपडेट खोजे जा रहे हैं" />
+  <String Id="UpdateButton" Value="वर्शन [WixStdBAUpdateAvailable] पर अपडेट करें" />
+  <String Id="InstallHeader" Value="स्वागत है" />
+  <String Id="InstallMessage" Value="[WixBundleName] आपके कंप्यूटर पर इंस्टॉल होगा। जारी रखने के लिए “इंस्टॉल करें” या बाहर निकलने के लिए “रद्द करें” पर क्लिक करें।" />
+  <String Id="InstallMessageOptions" Value="[WixBundleName] आपके कंप्यूटर पर इंस्टॉल होगा। जारी रखने के लिए “इंस्टॉल करें”, इंस्टॉलेशन बदलने के लिए “विकल्प” या बाहर निकलने के लिए “रद्द करें” पर क्लिक करें।" />
+  <String Id="InstallVersion" Value="वर्शन [WixBundleVersion]" />
+  <String Id="ConfirmCancelMessage" Value="क्या आप वाकई रद्द करना चाहते हैं?" />
+  <String Id="ExecuteUpgradeRelatedBundleMessage" Value="पिछला वर्शन" />
+  <String Id="HelpHeader" Value="सेटअप सहायता" />
+  <String Id="HelpText" Value="/install | /repair | /uninstall | /layout [directory] – प्रोग्राम को इंस्टॉल, ठीक या अनइंस्टॉल करता है, या पूरी लोकल कॉपी बनाता है। डिफ़ॉल्ट इंस्टॉल है।&#xA;&#xA;/passive | /quiet – बिना सवाल पूछे केवल प्रगति दिखाता है या कुछ नहीं दिखाता।&#xA;&#xA;/norestart – रीस्टार्ट रोकता है।&#xA;/log log.txt – लॉग को तय फ़ाइल में लिखता है। डिफ़ॉल्ट रूप से फ़ाइल %TEMP% में बनती है।" />
+  <String Id="HelpCloseButton" Value="बंद करें" />
+  <String Id="InstallLicenseLinkText" Value="[WixBundleName] की &lt;a href=&quot;#&quot;&gt;लाइसेंस शर्तें&lt;/a&gt;।" />
+  <String Id="InstallAcceptCheckbox" Value="मैं लाइसेंस की शर्तों से सहमत हूँ" />
+  <String Id="InstallOptionsButton" Value="विकल्प" />
+  <String Id="InstallInstallButton" Value="इंस्टॉल करें" />
+  <String Id="InstallCancelButton" Value="रद्द करें" />
+  <String Id="OptionsHeader" Value="विकल्प" />
+  <String Id="OptionsLocationLabel" Value="इंस्टॉल करने की जगह:" />
+  <String Id="OptionsBrowseButton" Value="ब्राउज़ करें" />
+  <String Id="OptionsOkButton" Value="ठीक है" />
+  <String Id="OptionsCancelButton" Value="रद्द करें" />
+  <String Id="ProgressHeader" Value="सेटअप चल रहा है" />
+  <String Id="ProgressLabel" Value="जारी है:" />
+  <String Id="OverallProgressPackageText" Value="तैयारी हो रही है…" />
+  <String Id="ProgressCancelButton" Value="रद्द करें" />
+  <String Id="ModifyHeader" Value="इंस्टॉलेशन बदलें" />
+  <String Id="ModifyRepairButton" Value="ठीक करें" />
+  <String Id="ModifyUninstallButton" Value="अनइंस्टॉल करें" />
+  <String Id="ModifyCancelButton" Value="रद्द करें" />
+  <String Id="SuccessHeader" Value="हो गया" />
+  <String Id="SuccessCacheHeader" Value="फ़ाइलें तैयार हैं" />
+  <String Id="SuccessInstallHeader" Value="इंस्टॉलेशन पूरा हो गया" />
+  <String Id="SuccessLayoutHeader" Value="लोकल कॉपी तैयार है" />
+  <String Id="SuccessModifyHeader" Value="बदलाव पूरा हो गया" />
+  <String Id="SuccessRepairHeader" Value="सुधार पूरा हो गया" />
+  <String Id="SuccessUninstallHeader" Value="प्रोग्राम हटा दिया गया" />
+  <String Id="SuccessUnsafeUninstallHeader" Value="प्रोग्राम हटा दिया गया" />
+  <String Id="SuccessLaunchButton" Value="खोलें" />
+  <String Id="SuccessRestartText" Value="प्रोग्राम इस्तेमाल करने से पहले अपना कंप्यूटर रीस्टार्ट करें।" />
+  <String Id="SuccessUninstallRestartText" Value="हटाना पूरा करने के लिए अपना कंप्यूटर रीस्टार्ट करें।" />
+  <String Id="SuccessRestartButton" Value="रीस्टार्ट करें" />
+  <String Id="SuccessCloseButton" Value="बंद करें" />
+  <String Id="FailureHeader" Value="सेटअप पूरा नहीं हो सका" />
+  <String Id="FailureCacheHeader" Value="फ़ाइलें तैयार नहीं हो सकीं" />
+  <String Id="FailureInstallHeader" Value="इंस्टॉलेशन पूरा नहीं हो सका" />
+  <String Id="FailureLayoutHeader" Value="लोकल कॉपी नहीं बन सकी" />
+  <String Id="FailureModifyHeader" Value="बदलाव पूरा नहीं हो सका" />
+  <String Id="FailureRepairHeader" Value="सुधार पूरा नहीं हो सका" />
+  <String Id="FailureUninstallHeader" Value="प्रोग्राम हटाया नहीं जा सका" />
+  <String Id="FailureUnsafeUninstallHeader" Value="प्रोग्राम हटाया नहीं जा सका" />
+  <String Id="FailureHyperlinkLogText" Value="एक या ज़्यादा समस्याओं की वजह से सेटअप पूरा नहीं हुआ। उन्हें ठीक करके फिर कोशिश करें। विवरण &lt;a href=&quot;#&quot;&gt;लॉग फ़ाइल&lt;/a&gt; में है।" />
+  <String Id="FailureRestartText" Value="बदलाव पूरी तरह वापस लेने के लिए अपना कंप्यूटर रीस्टार्ट करें।" />
+  <String Id="FailureRestartButton" Value="रीस्टार्ट करें" />
+  <String Id="FailureCloseButton" Value="बंद करें" />
+  <String Id="FilesInUseTitle" Value="फ़ाइलें इस्तेमाल में हैं" />
+  <String Id="FilesInUseLabel" Value="ये ऐप्लिकेशन उन फ़ाइलों का इस्तेमाल कर रहे हैं जिन्हें अपडेट करना है:" />
+  <String Id="FilesInUseNetfxCloseRadioButton" Value="ऐप्लिकेशन बंद करें।" />
+  <String Id="FilesInUseCloseRadioButton" Value="ऐप्लिकेशन बंद करें और उन्हें फिर से खोलने की कोशिश करें।" />
+  <String Id="FilesInUseDontCloseRadioButton" Value="ऐप्लिकेशन बंद न करें। रीस्टार्ट करना होगा।" />
+  <String Id="FilesInUseRetryButton" Value="दोबारा करें" />
+  <String Id="FilesInUseIgnoreButton" Value="अनदेखा करें" />
+  <String Id="FilesInUseExitButton" Value="बाहर निकलें" />
+</WixLocalization>

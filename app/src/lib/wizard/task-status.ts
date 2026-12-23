@@ -814,10 +814,15 @@ function aggregateStatus(span: Task[]): Task["status"] {
  * matching tasks in the current list are skipped so the UI does not render
  * empty phase cards on the non-cloud (Unifier-only) flow.
  */
-export function computeGroupStatuses(tasks: Task[]): GroupStatus[] {
-  return TASK_GROUPS.map((group) => computeGroupStatus(tasks, group)).filter(
-    (gs) => gs.total > 0,
-  );
+export function computeGroupStatuses(
+  tasks: Task[],
+  labels: Partial<Record<string, string>> = {},
+): GroupStatus[] {
+  return TASK_GROUPS.map((group) => {
+    // A kit names its own install step (Modern Homelab); others keep theirs.
+    const label = labels[group.id];
+    return computeGroupStatus(tasks, label ? { ...group, label } : group);
+  }).filter((gs) => gs.total > 0);
 }
 
 /**

@@ -5,10 +5,14 @@ import (
 	"context"
 	"crypto/ed25519"
 	"crypto/rand"
+	"crypto/sha256"
 	"encoding/json"
+	"fmt"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"net/netip"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -19,11 +23,14 @@ import (
 	"github.com/kombifyio/homelab/internal/routes"
 	stackroutes "github.com/kombifyio/homelab/internal/routes/stacks"
 	"github.com/kombifyio/homelab/pkg/controlplane"
+	"github.com/kombifyio/homelab/pkg/guardposture"
 	"github.com/kombifyio/homelab/pkg/httpx"
 	"github.com/kombifyio/homelab/pkg/jobs"
+	"github.com/kombifyio/homelab/pkg/serverregistry"
 	"github.com/kombifyio/homelab/pkg/serviceauth"
 	"github.com/kombifyio/homelab/pkg/vmleases"
 	contract "github.com/kombifyio/stackkits/contracts/datasubject"
+	"golang.org/x/crypto/ssh"
 )
 
 // Boundary: all five Homelab inbound service-auth receivers (datasubject,
@@ -384,19 +391,28 @@ func TestInboundReceiversAreEd25519Only(t *testing.T) {
 
 	// The Gateway's inventory-bound SSH target tuple is the one private read
 	// an off-host observe shell may make: only caller gateway, only a bound
-	// request, only its own narrow scope, and only the tuple — never a
-	// credential, the LAN address it refused or another owner's server.
+	// request, only its own narrow scope, and only the tuple of a cloud server
+	// whose Guard signed the observe endpoint — never a credential, the LAN
+	// address it refused or another owner's server.
 	t.Run("server access tuple", func(t *testing.T) {
 		store := controlplane.NewMemoryStore()
 		if _, err := store.UpsertServerRuntime(context.Background(), controlplane.ServerRuntime{
 			ID: "srv-1", TenantID: "tenant-1", OwnerSubjectID: "owner-1", StackID: "stack-1",
-			Name: "lab", LeaseID: "lease-1", ConnectionState: "connected", Generation: 7,
+			Name: "lab", LeaseID: "lease-1", WorkerID: "worker-1", ConnectionState: "connected", Generation: 7,
+			RuntimeTarget: serverregistry.ManagedVPSRuntimeTarget("ionos", "vm-1", "lease-1", time.Now()),
 		}); err != nil {
 			t.Fatal(err)
 		}
+		posture, err := guardposture.NewService(guardposture.ServiceConfig{Store: gatewayAccessPosture{}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(posture.Close)
 		router := httpx.NewRouter()
 		routes.RegisterServerTerminalRoutes(router, routes.ServerTerminalRouteConfig{
 			Servers: store,
+			Jobs:    gatewayAccessSessions{MemoryStore: store},
+			Posture: posture,
 			Targets: gatewayAccessTargets{},
 			ResolveHost: func(_ context.Context, host string) ([]netip.Addr, error) {
 				if host == "lab.example.com" {
@@ -409,7 +425,10 @@ func TestInboundReceiversAreEd25519Only(t *testing.T) {
 		mux := router.BuildMux()
 		path := "/api/v1/internal/servers/srv-1/access"
 		body := func(owner, tenant, serverID string) []byte {
-			encoded, err := json.Marshal(map[string]string{"ownerSubject": owner, "tenantId": tenant, "serverId": serverID})
+			encoded, err := json.Marshal(map[string]string{
+				"ownerSubject": owner, "tenantId": tenant, "serverId": serverID,
+				"agent": "agent-1", "phase": "start", "command_sha256": strings.Repeat("a", 64),
+			})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -449,12 +468,19 @@ func TestInboundReceiversAreEd25519Only(t *testing.T) {
 			if err := json.Unmarshal(rec.Body.Bytes(), &answer); err != nil {
 				t.Fatalf("tuple is not JSON: %v", err)
 			}
-			if len(answer) != 6 || answer["server_id"] != "srv-1" || answer["host"] != "lab.example.com" ||
-				answer["port"] != float64(2222) || answer["host_key_fingerprint"] != gatewayAccessHostKey ||
-				answer["server_generation"] != float64(7) || answer["resolved_address"] != "93.184.216.34" {
-				t.Fatalf("tuple = %v, want exactly the six inventory fields", answer)
+			if answer["server_id"] != "srv-1" || answer["host"] != "lab.example.com" ||
+				answer["port"] != float64(2222) || answer["host_key_fingerprint"] != gatewayAccessEndpoint().HostKeyFingerprint ||
+				answer["server_generation"] != float64(7) || answer["resolved_address"] != "93.184.216.34" ||
+				answer["login"] != "stackkit-observe" || answer["observe_principal"] != gatewayAccessEndpoint().Principal {
+				t.Fatalf("tuple = %v, want the inventory and the signed observe endpoint", answer)
 			}
-			for _, forbidden := range []string{"ssh-", "PRIVATE KEY", "user", "password", "10.0.0.5"} {
+			want := []string{"ca_item_id", "ca_item_version", "expires_at", "host", "host_key_fingerprint", "host_public_key", "login",
+				"observe_principal", "observe_profile", "observed_at", "operation_id", "port", "reachability", "resolved_address",
+				"server_generation", "server_id", "target_digest", "tenant_id"}
+			if got := slices.Sorted(maps.Keys(answer)); !slices.Equal(got, want) {
+				t.Fatalf("tuple fields = %v, want exactly %v", got, want)
+			}
+			for _, forbidden := range []string{"PRIVATE KEY", "user", "password", "10.0.0.5"} {
 				if strings.Contains(rec.Body.String(), forbidden) {
 					t.Fatalf("tuple carries %q: %s", forbidden, rec.Body.String())
 				}
@@ -533,6 +559,8 @@ func TestInboundReceiversAreEd25519Only(t *testing.T) {
 			router := httpx.NewRouter()
 			routes.RegisterServerTerminalRoutes(router, routes.ServerTerminalRouteConfig{
 				Servers: store,
+				Jobs:    gatewayAccessSessions{MemoryStore: store},
+				Posture: posture,
 				Targets: gatewayAccessTargets{host: "lan-only.invalid"},
 				ResolveHost: func(_ context.Context, host string) ([]netip.Addr, error) {
 					return []netip.Addr{netip.MustParseAddr("10.0.0.5"), netip.MustParseAddr("169.254.169.254"), netip.MustParseAddr("100.64.0.9")}, nil
@@ -562,7 +590,42 @@ func TestInboundReceiversAreEd25519Only(t *testing.T) {
 	})
 }
 
-const gatewayAccessHostKey = "SHA256:2zQpWjC1T0c9kQrJx0dvJ7iT0L7Y6oVYw0bq0h9M0nE"
+// gatewayAccessEndpoint is the observe endpoint the lab server's Guard signed:
+// a host key of its own and the principal bound to tenant, server and generation.
+func gatewayAccessEndpoint() guardposture.ObserveSSH {
+	key, err := ssh.NewPublicKey(ed25519.NewKeyFromSeed(make([]byte, ed25519.SeedSize)).Public())
+	if err != nil {
+		panic(err)
+	}
+	bound, _ := json.Marshal([]string{"stackkit.observe/v1", "tenant-1", "srv-1", "7"})
+	return guardposture.ObserveSSH{
+		Profile: "stackkit.observe/v1", Principal: fmt.Sprintf("observe-%x", sha256.Sum256(bound)), ConfiguredPort: 2222,
+		HostPublicKey: strings.TrimSpace(string(ssh.MarshalAuthorizedKey(key))), HostKeyFingerprint: ssh.FingerprintSHA256(key),
+		CAItemID: "itm_" + strings.Repeat("a", 26), CAItemVersion: "1",
+	}
+}
+
+// gatewayAccessPosture holds the signed evidence of that one server.
+type gatewayAccessPosture struct{ guardposture.Store }
+
+func (gatewayAccessPosture) Get(context.Context, string, string) (*guardposture.Posture, error) {
+	endpoint, now := gatewayAccessEndpoint(), time.Now().UTC()
+	return &guardposture.Posture{
+		TenantID: "tenant-1", WorkerID: "worker-1", ServerID: "srv-1", OwnerSubjectID: "owner-1", GuardSigned: true,
+		Security: guardposture.SecurityRecord{Evidence: &guardposture.Evidence{
+			ObserveSSH: &endpoint, ObservedAt: now.Add(-time.Minute), ExpiresAt: now.Add(time.Hour),
+			Controls: []guardposture.Control{{ID: "ssh.user_ca_trust", State: "compliant"}, {ID: "ssh.observe_isolation", State: "compliant"}},
+		}},
+	}, nil
+}
+
+// gatewayAccessSessions keeps the receipt of an observe session, which only the
+// Postgres store records durably.
+type gatewayAccessSessions struct{ *controlplane.MemoryStore }
+
+func (gatewayAccessSessions) ObserveSession(context.Context, controlplane.ObserveSessionRequest) (map[string]any, error) {
+	return map[string]any{}, nil
+}
 
 // gatewayAccessTargets is the managed-lease resolver of a lab server: a name,
 // a port, the confirmed host key and custody evidence, never a private address.
@@ -575,6 +638,6 @@ func (g gatewayAccessTargets) ResolveManagedRuntimeTarget(context.Context, jobs.
 	}
 	return &jobs.ManagedRuntimeTarget{
 		Host: host, SSHUser: "owner", SSHPort: 2222,
-		SSHHostKey: gatewayAccessHostKey, SSHPrivateKey: "custody-key-reference",
+		SSHHostKey: gatewayAccessEndpoint().HostKeyFingerprint, SSHPrivateKey: "custody-key-reference",
 	}, nil
 }

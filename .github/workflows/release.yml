@@ -76,7 +76,7 @@ jobs:
           package_json_file: app/package.json
       - uses: actions/setup-node@48b55a011bda9f5d6aeb4c2d9c7362e8dae4041e
         with:
-          node-version: 24.22.1
+          node-version: 24.24.0
           cache: pnpm
           cache-dependency-path: app/pnpm-lock.yaml
       - name: Verify reviewed public source
@@ -178,8 +178,10 @@ jobs:
           grep -Fx "IMAGE_TAG=${RELEASE_TAG}" deploy/selfhosted/.env.example
       - uses: softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d85266b0e65
         with:
-          prerelease: false
-          make_latest: true
+          # The publishing command makes the release latest once its text, its
+          # Windows update file and the read back of image and files stand.
+          prerelease: true
+          make_latest: false
           files: |
             deploy/selfhosted/docker-compose.yml
             deploy/selfhosted/.env.example

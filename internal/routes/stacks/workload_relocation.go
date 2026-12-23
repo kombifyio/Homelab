@@ -30,6 +30,75 @@ func (h crudRouteHandlers) registerWorkloadRelocationRoutes(r *httpx.Router) {
 	r.GET("/api/v1/stacks/{id}/relocations/{jobId}", h.inspectWorkloadRelocation)
 	r.POST("/api/v1/stacks/{id}/relocations/{jobId}/resolve", h.resolveWorkloadRelocation)
 	r.POST("/api/v1/stacks/{id}/relocations/{jobId}/abort", h.abortWorkloadRelocation)
+	r.POST("/api/v1/stacks/{id}/relocations/{jobId}/unwind", h.unwindWorkloadRelocation)
+}
+
+// Reason codes of the unwind route (APPLICATION-MOVE-UNWIND.md, section 10).
+const (
+	unwindReasonRunning         = "unwind_running"
+	unwindReasonMoveRunning     = "move_running"
+	unwindReasonNotUnwindable   = "move_not_unwindable"
+	unwindNotUnwindableTextHead = "controlplane: the move cannot be unwound: "
+)
+
+// unwindWorkloadRelocation starts an owner's unwind attempt of an interrupted
+// native move: the destination stops the transfer and the application runs
+// on its source server again (APPLICATION-MOVE-UNWIND.md, section 10). The
+// owner of the move, signed in to its tenant, may call it for a move on the
+// stack in the path. Every refusal claims and sends nothing; the answer is
+// JSON only.
+func (h crudRouteHandlers) unwindWorkloadRelocation(e *httpx.Event) error {
+	owner, err := requireStackAuth(e)
+	if err != nil {
+		return err
+	}
+	tenant, err := tenantguard.TenantScope(tenantIDFromRequest(e), owner, "homelab.workload.relocation")
+	if err != nil {
+		return err
+	}
+	if h.orch == nil {
+		return httpx.Error(e, http.StatusServiceUnavailable, ksapi.ErrCodeUnavailable, "Workload relocation is unavailable", nil)
+	}
+	if e.Request.Body == nil {
+		e.Request.Body = http.NoBody
+	}
+	if body, readErr := io.ReadAll(io.LimitReader(e.Request.Body, 1)); readErr != nil || len(body) != 0 {
+		return httpx.BadRequest(e, "Starting an application on its source again takes no request body")
+	}
+	stackID, moveID := strings.TrimSpace(e.Request.PathValue("id")), strings.TrimSpace(e.Request.PathValue("jobId"))
+	if stackID == "" || moveID == "" || len(moveID) > 128 {
+		return httpx.BadRequest(e, "Source stack and move are required")
+	}
+	claim, err := h.orch.UnwindWorkloadRelocation(e.Request.Context(), tenant, owner, stackID, moveID)
+	if err != nil {
+		return unwindRefusal(e, err)
+	}
+	return httpx.Success(e, http.StatusAccepted, map[string]any{"unwind_job_id": claim.UnwindJobID, "epoch": claim.Epoch})
+}
+
+// unwindRefusal answers a refused unwind claim with its code.
+func unwindRefusal(e *httpx.Event, err error) error {
+	switch {
+	case errors.Is(err, controlplane.ErrNotFound):
+		return httpx.NotFound(e, "Relocation not found")
+	case errors.Is(err, controlplane.ErrUnwindRunning):
+		return httpx.Error(e, http.StatusConflict, ksapi.ErrCodeConflict, "The application is already being started on its source again", map[string]any{detailsKeyReasonCode: unwindReasonRunning})
+	case errors.Is(err, controlplane.ErrMoveRunning):
+		return httpx.Error(e, http.StatusConflict, ksapi.ErrCodeConflict, "The move is still running", map[string]any{detailsKeyReasonCode: unwindReasonMoveRunning})
+	case errors.Is(err, controlplane.ErrNotUnwindable):
+		return httpx.Error(e, http.StatusConflict, ksapi.ErrCodeConflict, "This move cannot be started on its source again", map[string]any{
+			detailsKeyReasonCode: unwindReasonNotUnwindable, "detail": strings.TrimPrefix(err.Error(), unwindNotUnwindableTextHead)})
+	case errors.Is(err, controlplane.ErrRelocationSourceStackDeleted):
+		// The caller's own move; anyone else's claim answered ErrNotFound.
+		return httpx.Error(e, http.StatusConflict, ksapi.ErrCodeConflict, "This move cannot be started on its source again", map[string]any{
+			detailsKeyReasonCode: unwindReasonNotUnwindable, "detail": "the source stack is deleted"})
+	case errors.Is(err, jobs.ErrNativeMoveCommandChannelUnfenced):
+		return httpx.Error(e, http.StatusServiceUnavailable, ksapi.ErrCodeUnavailable, "Relocation prerequisites are unavailable", map[string]any{
+			detailsKeyReasonCode: jobs.NativeMoveCommandChannelReasonCode})
+	default:
+		httpx.RecordDependencyFailure(e, "relocation.unwind", err)
+		return httpx.Error(e, http.StatusServiceUnavailable, ksapi.ErrCodeUnavailable, "Relocation prerequisites are unavailable", nil)
+	}
 }
 
 func (h crudRouteHandlers) workloadRelocationExposure(e *httpx.Event) error {
@@ -185,6 +254,9 @@ func (h crudRouteHandlers) startWorkloadRelocation(e *httpx.Event) error {
 	if errors.Is(err, controlplane.ErrNotFound) {
 		return httpx.NotFound(e, "Relocation target not found")
 	}
+	if refusal := tenantguard.ExecutionRefusal(err); refusal != nil {
+		return refusal
+	}
 	if errors.Is(err, controlplane.ErrConflict) {
 		return httpx.Error(e, http.StatusConflict, ksapi.ErrCodeConflict, "Relocation identity conflicts with an existing operation", nil)
 	}
@@ -192,7 +264,12 @@ func (h crudRouteHandlers) startWorkloadRelocation(e *httpx.Event) error {
 		return httpx.Error(e, http.StatusConflict, ksapi.ErrCodeConflict, "Public relocation requires Gateway approval; no move was queued. Make a new request to ask for approval", map[string]any{"reason_code": err.Error()})
 	}
 	if err != nil {
-		return httpx.Error(e, http.StatusServiceUnavailable, ksapi.ErrCodeUnavailable, "Relocation prerequisites are unavailable", map[string]any{"reason": err.Error()})
+		details := map[string]any{"reason": err.Error()}
+		if errors.Is(err, jobs.ErrNativeMoveCommandChannelUnfenced) {
+			// Refused before a job exists (APPLICATION-MOVE-UNWIND.md, section 5.3).
+			details["reason_code"] = jobs.NativeMoveCommandChannelReasonCode
+		}
+		return httpx.Error(e, http.StatusServiceUnavailable, ksapi.ErrCodeUnavailable, "Relocation prerequisites are unavailable", details)
 	}
 	engine := input.Engine
 	if engine == "" {

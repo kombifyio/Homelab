@@ -98,6 +98,12 @@ func configureIONOSSharedPool(router *httpx.Router, deps routeDeps) (*ionospoolt
 	})
 	routes.RegisterIONOSSharedPoolRoutes(router, executor)
 	deps.startup.managedPoolExecutor = executor
+	deps.governedDecommission.bindApps("ionos-shared-pool", func(ctx context.Context, id providercontrol.ManagedAppIdentity, app providercontrol.HeldManagedApp) error {
+		if status := tunnel.Status(); status.Error != nil {
+			return status.Error
+		}
+		return control.RemoveForErasure(ctx, id, app)
+	})
 	admitted = true
 	return tunnel, nil
 }

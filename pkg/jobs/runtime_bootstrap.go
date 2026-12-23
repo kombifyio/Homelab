@@ -1019,7 +1019,7 @@ else
 fi
 if ! $SUDO docker compose version --short >/dev/null 2>&1; then
   log "phase=compose_install status=begin"
-  if run_bounded 600 $SUDO env KOMBIFY_RUNTIME_APT_FORCE_IPV4=1 KOMBIFY_RUNTIME_APT_UPDATED=1 sh -s <<'KOMBIFY_RUNTIME_COMPOSE'
+  if run_bounded 1980 $SUDO env KOMBIFY_RUNTIME_APT_FORCE_IPV4=1 KOMBIFY_RUNTIME_APT_UPDATED=1 sh -s <<'KOMBIFY_RUNTIME_COMPOSE'
 ` + runtimeComposePrerequisiteScript + `KOMBIFY_RUNTIME_COMPOSE
   then log "phase=compose_install status=done"
   else log "phase=compose_install status=failed"; fi

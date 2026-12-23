@@ -11,7 +11,7 @@ func TestSignedEntitlementsCanonicalWildcardCoversNonEmptyGrants(t *testing.T) {
 	}
 	for _, entitlement := range []string{
 		"homelab.inventory.read",
-		"homelab.managed.runtime.ionos",
+		"homelab.managed.runtime",
 		"*",
 	} {
 		if !wildcard.Has(entitlement) {

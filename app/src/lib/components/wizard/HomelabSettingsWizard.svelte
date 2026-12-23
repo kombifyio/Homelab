@@ -10,6 +10,7 @@
   import { ArrowUpRight } from "@lucide/svelte";
   import Stepper from "./Stepper.svelte";
   import IdentitySetup from "./owner/IdentitySetup.svelte";
+  import OwnerAccessGuide from "./owner/OwnerAccessGuide.svelte";
   import { tr } from "#lib/i18n.svelte.js";
   import { EASY_STEPS } from "#lib/wizard/index.js";
   import { addServerHref } from "#lib/server-links.js";
@@ -106,6 +107,7 @@
         <p class="mb-4 mt-1 text-sm text-muted-foreground">
           {tr("wizard.settings.loginIntro")}
         </p>
+        <OwnerAccessGuide route="existing" />
         <IdentitySetup {deploymentId} section="owner" />
       </section>
     {/if}

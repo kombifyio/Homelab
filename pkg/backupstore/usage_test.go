@@ -105,10 +105,10 @@ func TestUsageNotMeasuredIsNotZeroUsage(t *testing.T) {
 	mock.ExpectExec(regexp.QuoteMeta("SELECT set_config($1, $2, true), set_config('kombify.ctx_token', '', true)")).
 		WithArgs(custodyTenantGUC, "tenant-a").WillReturnResult(sqlmock.NewResult(0, 1))
 	mock.ExpectQuery("SELECT bucket, stored_bytes, object_count, measured_at").
-		WithArgs("tenant-a", "stack-a").
+		WithArgs("tenant-a", "stack-a", "").
 		WillReturnRows(sqlmock.NewRows([]string{"bucket", "stored_bytes", "object_count", "measured_at"}))
 
-	if _, err := store.Usage(context.Background(), "tenant-a", "stack-a"); !errors.Is(err, ErrUsageNotFound) {
+	if _, err := store.Usage(context.Background(), "tenant-a", "stack-a", ""); !errors.Is(err, ErrUsageNotFound) {
 		t.Fatalf("an unmeasured stack must not read as zero usage, got %v", err)
 	}
 }
@@ -129,12 +129,12 @@ func TestRecordPersistsUnderTenantContext(t *testing.T) {
 	mock.ExpectExec(regexp.QuoteMeta("SELECT set_config($1, $2, true), set_config('kombify.ctx_token', '', true)")).
 		WithArgs(custodyTenantGUC, "tenant-a").WillReturnResult(sqlmock.NewResult(0, 1))
 	mock.ExpectQuery("INSERT INTO stack_backup_usage").
-		WithArgs("tenant-a", "stack-a", "skbk-stack-a", int64(4096), int64(2)).
+		WithArgs("tenant-a", "stack-a", "", "skbk-stack-a", int64(4096), int64(2)).
 		WillReturnRows(sqlmock.NewRows([]string{"bucket", "stored_bytes", "object_count", "measured_at"}).
 			AddRow("skbk-stack-a", int64(4096), int64(2), measuredAt))
 	mock.ExpectCommit()
 
-	stored, err := store.Record(context.Background(), "tenant-a", "stack-a",
+	stored, err := store.Record(context.Background(), "tenant-a", "stack-a", "",
 		BucketUsage{Bucket: "skbk-stack-a", StoredBytes: 4096, ObjectCount: 2})
 	if err != nil {
 		t.Fatalf("Record: %v", err)

@@ -7,10 +7,13 @@ package tenantguard
 
 import (
 	"errors"
+	"net/http"
 	"strings"
 	"sync"
 
+	ksapi "github.com/kombifyio/homelab/pkg/api"
 	"github.com/kombifyio/homelab/pkg/auth/operatortenant"
+	"github.com/kombifyio/homelab/pkg/controlplane"
 	"github.com/kombifyio/homelab/pkg/httpx"
 	"github.com/kombifyio/homelab/pkg/releasechannel"
 )
@@ -20,9 +23,22 @@ var state struct {
 	saas bool
 }
 
+// A stack whose stored settings wait for the owner's choice takes no other
+// change; both the routes and the orchestrator answer that the same way.
+const (
+	ReasonStackSpecCorrectionRequired = "stackspec_correction_required"
+	StackSpecCorrectionGuidance       = "The owner accepts the corrected settings on the server page first; then repeat this change."
+)
+
 // ExecutionRefusal preserves the existing structured403 response for central
-// Stage ownership denials before a route projects a generic workflow failure.
+// Stage ownership denials, and names the way out while the owner's choice for
+// refused settings waits, before a route projects a generic workflow failure.
 func ExecutionRefusal(err error) *httpx.APIError {
+	if errors.Is(err, controlplane.ErrSettlementPending) {
+		return httpx.NewAPIError(http.StatusConflict, ksapi.ErrCodeConflict, "This server's saved settings wait for the owner's choice to be applied", map[string]any{
+			"reason_code": ReasonStackSpecCorrectionRequired, "retryable": false, "guidance": StackSpecCorrectionGuidance,
+		})
+	}
 	if !errors.Is(err, releasechannel.ErrTenantNotOwned) {
 		return nil
 	}

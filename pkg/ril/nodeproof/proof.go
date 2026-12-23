@@ -544,6 +544,10 @@ func bindEffectToCommand(profile primitives.Profile, f effect, command *agentpb.
 		if !serviceKeyValue.MatchString(service) || command.ServiceKey != service {
 			return fmt.Errorf("command binding invalid")
 		}
+		if command.Operation == agentpb.StackKitOperation_STACKKIT_OPERATION_SERVICE_RESTART &&
+			command.ExpectedPlanHash != "" && f.ResolvedPlanHash != command.ExpectedPlanHash {
+			return fmt.Errorf("command binding invalid")
+		}
 	case agentpb.StackKitOperation_STACKKIT_OPERATION_APPLICATION_CONTROL:
 		// The adopted application's exact container and the primitive's
 		// own power action. The runtime-instance-ref is Homelab's

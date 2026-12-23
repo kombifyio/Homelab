@@ -170,6 +170,7 @@ type Queue struct {
 	resumesClosed  bool
 	claimMu        sync.RWMutex
 	claimExecution ExecutionClaimFunc
+	admitExecution func(context.Context, JobSnapshot) error
 	syncExecution  ExecutionSnapshotSyncFunc
 	targetMu       sync.Mutex
 	targets        map[string]*jobTargetExecution
@@ -231,6 +232,15 @@ func (q *Queue) SetExecutionClaimer(claimer ExecutionClaimFunc) {
 	q.claimMu.Unlock()
 }
 
+// SetExecutionAdmission installs the check that a job which won its durable
+// claim asks before its handler runs. A refusal ends the job like a handler
+// error.
+func (q *Queue) SetExecutionAdmission(admit func(context.Context, JobSnapshot) error) {
+	q.claimMu.Lock()
+	q.admitExecution = admit
+	q.claimMu.Unlock()
+}
+
 // SetExecutionSnapshotSyncer installs the durable acknowledgement required
 // before a waiting/retry timer may submit the same job for another execution.
 func (q *Queue) SetExecutionSnapshotSyncer(syncer ExecutionSnapshotSyncFunc) {
@@ -243,6 +253,12 @@ func (q *Queue) executionClaimer() ExecutionClaimFunc {
 	q.claimMu.RLock()
 	defer q.claimMu.RUnlock()
 	return q.claimExecution
+}
+
+func (q *Queue) executionAdmission() func(context.Context, JobSnapshot) error {
+	q.claimMu.RLock()
+	defer q.claimMu.RUnlock()
+	return q.admitExecution
 }
 
 func (q *Queue) executionSnapshotSyncer() ExecutionSnapshotSyncFunc {
@@ -302,6 +318,13 @@ func (q *Queue) Stop() {
 	q.cancelJobsForShutdown()
 	q.wg.Wait()
 	q.log.Info("job_queue_stopped")
+}
+
+// ShuttingDown reports whether Stop has begun. Stop cancels the queue context
+// before it cancels any job context, so a handler whose context ended can tell
+// a shutdown from a user cancellation without racing. It only reads.
+func (q *Queue) ShuttingDown() bool {
+	return q != nil && q.ctx != nil && q.ctx.Err() != nil
 }
 
 func (q *Queue) cancelJobsForShutdown() {
@@ -544,6 +567,12 @@ func (q *Queue) processJob(ctx context.Context, job *Job) {
 	if !ok {
 		q.failJob(job, fmt.Sprintf("no handler for job type: %s", snapshot.Type))
 		return
+	}
+	if admit := q.executionAdmission(); admit != nil {
+		if err := admit(attempt.ctx, snapshot); err != nil {
+			q.finishJobExecution(ctx, attempt.ctx, job, err)
+			return
+		}
 	}
 	q.addLogUnlessRecent(job, "info", fmt.Sprintf("Job started (attempt %d/%d)", attempt.attempts, attempt.maxAttempts))
 	q.log.Info("job_started", "id", snapshot.ID, "type", snapshot.Type, "target", snapshot.TargetID, "attempt", attempt.attempts)
@@ -1453,7 +1482,7 @@ func (q *Queue) CancelStackOffers(stackID string) []string {
 		job.mu.RLock()
 		rollout := (job.Type == JobTypeProvision || job.Type == JobTypeDeploy) &&
 			(job.State == JobStatePending || job.State == JobStateWaiting || job.State == JobStateRunning)
-		destroyOffer := job.Type == JobTypeDestroy &&
+		destroyOffer := (job.Type == JobTypeDestroy || job.Type == JobTypeModernLinkRenew) &&
 			(job.State == JobStatePending || job.State == JobStateWaiting)
 		matches := strings.TrimSpace(job.TargetID) == stackID && (rollout || destroyOffer)
 		job.mu.RUnlock()

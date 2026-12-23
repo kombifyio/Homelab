@@ -42,10 +42,6 @@ func AssessWizardCapacity(request core.WizardRecommendationRequest) *core.Wizard
 	}
 	host, err := wizardCapacityHost(request)
 	if err != nil {
-		if errors.Is(err, monthlyruntime.ErrCentronRequiresPremium) {
-			result.Reasons = append(result.Reasons, core.WizardRecommendationReason{Code: monthlyruntime.EntitlementReasonCentronRequiresPremium, Message: err.Error(), Source: "monthly-runtime-provider-package"})
-			return result
-		}
 		logger.Default().Warn("wizard_capacity_host_unknown", "error", err)
 		result.Reasons = append(result.Reasons, core.WizardRecommendationReason{Code: "capacity_host_unknown", Message: "The chosen server size could not be resolved", Source: "monthly-runtime-provider-package"})
 		return result

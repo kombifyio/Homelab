@@ -202,7 +202,7 @@ func (o *Orchestrator) requeuePendingJobRows(ctx context.Context, tenantID strin
 			// claim check can readmit an automatic application job.
 			continue
 		}
-		if _, queued := o.queue.Get(row.ID); queued {
+		if existing, queued := o.queue.Get(row.ID); queued && !existing.Snapshot().PersistenceSuppressed {
 			continue
 		}
 		row, err = o.hydratePendingOriginalRestore(ctx, row)

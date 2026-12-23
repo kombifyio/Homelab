@@ -259,3 +259,62 @@ func scanTenantIDPage(rows *sql.Rows, limit int) ([]string, error) {
 	}
 	return tenantIDs, nil
 }
+
+var _ serverregistry.InventoryMaintenanceStore = (*PostgresStore)(nil)
+
+// PruneServerInventory runs one small transaction per tenant. The tenant/id
+// index walks older observations first. Bound the parents and transaction
+// time because facts cascade and may span multiple 500-row insert batches.
+// Lock candidates before deletion so concurrent Guard refreshes are skipped.
+func (s *PostgresStore) PruneServerInventory(ctx context.Context, tenantID string) (int64, int64, error) {
+	tenantID = strings.TrimSpace(tenantID)
+	if s == nil || s.db == nil || tenantID == "" {
+		return 0, 0, fmt.Errorf("controlplane: inventory pruning requires a database and tenant")
+	}
+	ctx, cancel := context.WithTimeout(ctx, 2*time.Second)
+	defer cancel()
+	var observations, snapshots int64
+	err := s.withTenant(ctx, tenantID, func(tx *sql.Tx) error {
+		result, err := tx.ExecContext(ctx, `
+			DELETE FROM server_port_runtime_observations
+			WHERE tenant_id = $1 AND id IN (
+				SELECT id FROM server_port_runtime_observations
+				WHERE tenant_id = $1 AND expires_at < now() - interval '1 hour'
+				ORDER BY id LIMIT 50 FOR UPDATE SKIP LOCKED
+			)`, tenantID)
+		if err != nil {
+			return fmt.Errorf("prune expired port observations: %w", err)
+		}
+		observations, err = result.RowsAffected()
+		if err != nil {
+			return err
+		}
+		// Find the fifth revision through the per-server latest index. OFFSET
+		// on a locking query would lock the five live snapshots as well.
+		result, err = tx.ExecContext(ctx, `
+			DELETE FROM server_inventory_snapshots
+			WHERE tenant_id = $1 AND id IN (
+				SELECT stale.id FROM servers s
+				CROSS JOIN LATERAL (
+					SELECT snap.id FROM server_inventory_snapshots snap
+					WHERE snap.tenant_id = $1 AND snap.server_id = s.id
+					  AND snap.revision < (
+						SELECT revision FROM server_inventory_snapshots
+						WHERE tenant_id = $1 AND server_id = s.id
+						ORDER BY revision DESC OFFSET 4 LIMIT 1
+					  )
+					ORDER BY snap.revision LIMIT 500 FOR UPDATE SKIP LOCKED
+				) stale
+				WHERE s.tenant_id = $1 LIMIT 500
+			)`, tenantID)
+		if err != nil {
+			return fmt.Errorf("prune inventory snapshots: %w", err)
+		}
+		snapshots, err = result.RowsAffected()
+		return err
+	})
+	if err != nil {
+		return 0, 0, err
+	}
+	return observations, snapshots, nil
+}

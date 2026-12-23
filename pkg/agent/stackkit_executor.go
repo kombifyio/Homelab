@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -22,6 +23,8 @@ import (
 
 	"github.com/kombifyio/homelab/internal/stackkitrelease"
 	"github.com/kombifyio/homelab/pkg/api/agentpb"
+	"github.com/kombifyio/homelab/pkg/guardbinding"
+	"github.com/kombifyio/homelab/pkg/nodehome"
 	"github.com/kombifyio/homelab/pkg/ril/nodeproof"
 	"github.com/kombifyio/homelab/pkg/secrets"
 	"github.com/kombifyio/homelab/pkg/specv2"
@@ -71,9 +74,15 @@ type StackKitExecutor struct {
 	pinPath                  string
 	cacheRoot                string
 	candidateAdmission       func(stackkitrelease.Pin) error
+	automaticAdmission       func(context.Context, stackkitrelease.Release) error
 	preinstalledManifestPath string
+	// commandDir receives a link to each host command the runtime tree
+	// carries (stackkit_command_links.go); empty links nothing.
+	commandDir string
 	// silenceLimit overrides stackKitApplySilenceLimit; zero keeps the default.
 	silenceLimit time.Duration
+	// driveSupport remembers per release whether it ships `stackkit drive`.
+	driveSupport sync.Map
 	mu           sync.RWMutex
 }
 
@@ -104,11 +113,24 @@ func NewStackKitExecutorFromConfig(pinPath, cacheRoot string) *StackKitExecutor 
 	}
 }
 
-// WithInternalCandidateAdmission returns a separate executor using the root
-// host's installed-candidate verifier. Default constructors stay public-only.
-func (executor *StackKitExecutor) WithInternalCandidateAdmission(admit func(stackkitrelease.Pin) error) *StackKitExecutor {
-	return &StackKitExecutor{pinPath: executor.pinPath, cacheRoot: executor.cacheRoot, preinstalledManifestPath: executor.preinstalledManifestPath, silenceLimit: executor.silenceLimit, candidateAdmission: admit}
+// WithRuntimeAdmission returns a separate executor with the privileged host's
+// verifiers. A plain executor cannot admit candidates or unattended updates.
+func (executor *StackKitExecutor) WithRuntimeAdmission(candidate func(stackkitrelease.Pin) error, automatic func(context.Context, stackkitrelease.Release) error) *StackKitExecutor {
+	return &StackKitExecutor{
+		pinPath: executor.pinPath, cacheRoot: executor.cacheRoot,
+		preinstalledManifestPath: executor.preinstalledManifestPath, silenceLimit: executor.silenceLimit,
+		commandDir:         executor.commandDir,
+		candidateAdmission: candidate, automaticAdmission: automatic,
+	}
 }
+
+func (executor *StackKitExecutor) admitAutomaticUpdate(ctx context.Context, release stackkitrelease.Release) error {
+	if executor.automaticAdmission == nil {
+		return fmt.Errorf("automatic application updates require signed installed runtime evidence")
+	}
+	return executor.automaticAdmission(ctx, release)
+}
+
 func (executor *StackKitExecutor) releaseCache() stackkitrelease.Cache {
 	return stackkitrelease.Cache{Root: executor.cacheRoot, CandidateAdmission: executor.candidateAdmission}
 }
@@ -176,7 +198,19 @@ func (executor *StackKitExecutor) ExecuteStreaming(ctx context.Context, command 
 	return executor.execute(ctx, command, sink)
 }
 
-func (executor *StackKitExecutor) execute(ctx context.Context, command *agentpb.StackKitCommand, sink func(*agentpb.LogEntry)) *agentpb.StackKitResult {
+func (executor *StackKitExecutor) execute(ctx context.Context, command *agentpb.StackKitCommand, sink func(*agentpb.LogEntry)) (answer *agentpb.StackKitResult) {
+	recovery := command != nil && stackkitcommand.IsOwnerRecoveryOperation(command.Operation)
+	recoveryFailure := stackkitcommand.OwnerRecoveryNotStarted
+	if recovery {
+		// Whatever a recovery command prints stays in this process: no live
+		// log, and only a fixed reason for a failure.
+		sink = nil
+		defer func() {
+			if _, unknown := guardbinding.IsUnknownOutcome(answer); !unknown {
+				answer = stackkitcommand.OwnerRecoveryAnswer(command, answer, recoveryFailure)
+			}
+		}()
+	}
 	executor.mu.RLock()
 	muReadLocked := true
 	defer func() {
@@ -198,17 +232,26 @@ func (executor *StackKitExecutor) execute(ctx context.Context, command *agentpb.
 		// The Guard runs these itself with fixed argv, not the pinned CLI, so
 		// they need neither the release cache nor the runtime lock.
 		if err := stackkitcommand.ValidateCommand(command); err != nil {
-			return finishStackKitResult(result, command, nil, nil, err, started)
+			return executor.FailureResult(command, err)
 		}
 		// A host action is one governed RIL primitive: the Gateway proof binds
 		// exactly this verb, object, node and identity, and is verified here
 		// immediately before the Guard acts. A list runs without a proof.
 		if stackkitcommand.IsGuardHostMutation(command.Operation) {
-			if _, err := nodeproof.Verify(ctx, command, rilPurposeKeyFile(), time.Now().UTC()); err != nil {
-				return finishStackKitResult(result, command, nil, nil, err, started)
+			if err := verifyHostMutation(ctx, command); err != nil {
+				return executor.FailureResult(command, err)
 			}
 		}
 		return executeHostOperation(ctx, command, started)
+	}
+	if command != nil && command.Operation == agentpb.StackKitOperation_STACKKIT_OPERATION_HOME_RESTORE_RECIPIENT {
+		// The Guard makes this key itself: an empty server has no StackKits
+		// identity that could.
+		if err := stackkitcommand.ValidateCommand(command); err != nil {
+			return finishStackKitResult(result, command, nil, nil, err, started)
+		}
+		answer, err := makeHomeRestoreRecipient(command, time.Now())
+		return finishStackKitResult(result, command, answer, nil, err, started)
 	}
 	timeout := defaultStackKitCommandTimeout
 	if command != nil && command.TimeoutSeconds > 0 {
@@ -235,9 +278,16 @@ func (executor *StackKitExecutor) execute(ctx context.Context, command *agentpb.
 		}
 	}()
 
-	release, args, workDir, eventPath, tempFiles, err := executor.prepare(command)
+	// A hand-off step's files are removed through its confined workspace, so
+	// cleanup never follows a directory swapped for a symlink meanwhile.
+	removeTempFiles := removeStackKitTempFiles
+	if command != nil && stackkitcommand.IsHandoffOperation(command.Operation) {
+		workingDirectory := command.WorkingDirectory
+		removeTempFiles = func(files []string) { removeStackKitHandoffFiles(workingDirectory, files) }
+	}
+	release, args, workDir, eventPath, tempFiles, err := executor.prepare(runCtx, command)
 	if errors.Is(err, stackkitrelease.ErrPreRenamePublicPin) {
-		removeStackKitTempFiles(tempFiles)
+		removeTempFiles(tempFiles)
 		if eventPath != "" {
 			_ = os.Remove(eventPath)
 		}
@@ -256,14 +306,20 @@ func (executor *StackKitExecutor) execute(ctx context.Context, command *agentpb.
 			err = fmt.Errorf("resolve pinned StackKits release: %w", migErr)
 			eventPath, tempFiles = "", nil
 		} else {
-			release, args, workDir, eventPath, tempFiles, err = executor.prepare(command)
+			release, args, workDir, eventPath, tempFiles, err = executor.prepare(runCtx, command)
 		}
 	}
 	if eventPath != "" {
 		defer os.Remove(eventPath)
 	}
 	// The capability and candidate files exist only for this invocation.
-	defer removeStackKitTempFiles(tempFiles)
+	defer removeTempFiles(tempFiles)
+	if err == nil && command != nil && !stackkitcommand.IsHostOperation(command.Operation) {
+		// The command may install, move or remove the home, and it runs as root
+		// in a folder that can belong to the person who installed it.
+		defer forgetStackKitHome()
+		defer returnHomeToOwner(workDir)
+	}
 	if workDir != "" && command.Operation == agentpb.StackKitOperation_STACKKIT_OPERATION_ADVANCED_TRUST_IMPORT {
 		bundlePath := filepath.Join(workDir, filepath.FromSlash(stackKitAdvancedTrustBundlePath))
 		defer func() { _ = os.Remove(bundlePath) }()
@@ -275,6 +331,32 @@ func (executor *StackKitExecutor) execute(ctx context.Context, command *agentpb.
 	if err != nil {
 		return finishStackKitResult(result, command, nil, nil, err, started)
 	}
+	resume, err := interruptedStackKitUpgrade(workDir, command)
+	if err != nil {
+		return finishStackKitResult(result, command, nil, nil, err, started)
+	}
+	if resume.settle != nil {
+		settleArgs, err := withStackKitOperationArgs(args, resume.settle)
+		if err != nil {
+			return finishStackKitResult(result, command, nil, nil, err, started)
+		}
+		settled := newBoundedStackKitBuffer(maxStackKitCommandOutputBytes)
+		settle := newStackKitProcess(runCtx, release.BinaryPath(), settleArgs...)
+		settle.Dir, settle.Env = workDir, stackKitChildEnvironment(os.Environ())
+		settle.Stderr = settled
+		if err := settle.Run(); err != nil {
+			result.Stderr = secrets.Redact(settled.String())
+			if runCtx.Err() != nil {
+				err = fmt.Errorf("StackKits command timed out after %s: %w", timeout, runCtx.Err())
+			}
+			return finishStackKitResult(result, command, nil, nil, fmt.Errorf("return the interrupted StackKits upgrade to its previous release: %w", err), started)
+		}
+	}
+	if resume.forward != nil {
+		if args, err = withStackKitOperationArgs(args, resume.forward); err != nil {
+			return finishStackKitResult(result, command, nil, nil, err, started)
+		}
+	}
 
 	stdout := newBoundedStackKitBuffer(maxStackKitCommandOutputBytes)
 	stderr := newBoundedStackKitBuffer(maxStackKitCommandOutputBytes)
@@ -285,8 +367,9 @@ func (executor *StackKitExecutor) execute(ctx context.Context, command *agentpb.
 	defer endProcess(nil)
 	process := newStackKitProcess(processCtx, release.BinaryPath(), args...)
 	process.Dir = workDir
-	if command.Operation == agentpb.StackKitOperation_STACKKIT_OPERATION_WALLET_ITEM_IMPORT && command.WorkloadRef == "paperwork-move" {
-		configurePaperworkMoveProcess(process)
+	if command.Operation == agentpb.StackKitOperation_STACKKIT_OPERATION_WALLET_ITEM_IMPORT && command.WorkloadRef == "paperwork-move" ||
+		command.Operation == agentpb.StackKitOperation_STACKKIT_OPERATION_HOME_RESTORE || recovery {
+		configureTerminatingStackKitProcess(process)
 	}
 	if command.Operation == agentpb.StackKitOperation_STACKKIT_OPERATION_INIT {
 		process.Stdin = bytes.NewReader(command.CandidateSpecJson)
@@ -296,9 +379,21 @@ func (executor *StackKitExecutor) execute(ctx context.Context, command *agentpb.
 		// Ciphertext only: the pinned CLI opens it with the node's own key.
 		process.Stdin = bytes.NewReader(command.SealedDelivery)
 	}
+	if command.Operation == agentpb.StackKitOperation_STACKKIT_OPERATION_HOME_RESTORE {
+		material, err := openHomeRestore(command, time.Now())
+		if err != nil {
+			return finishStackKitResult(result, command, nil, nil, err, started)
+		}
+		defer clear(material)
+		process.Stdin = bytes.NewReader(material)
+	}
 	if stackkitcommand.RelocationPlanOnStdin(command.Operation) {
 		// The secret-free plan from the source; argv names only "-".
 		process.Stdin = bytes.NewReader(command.RelocationPlanJson)
+	}
+	if command.Operation == agentpb.StackKitOperation_STACKKIT_OPERATION_OWNER_RECOVERY_ACKNOWLEDGE && command.OwnerRecoveryConfirmation != "" {
+		// Every process on the server can read an argument.
+		process.Stdin = strings.NewReader(command.OwnerRecoveryConfirmation)
 	}
 	process.Env = stackKitChildEnvironment(os.Environ())
 	if split, _ := ctx.Value(connectorExecutorKey{}).(bool); split && stackkitcommand.IsApplicationConnectorOperation(command.Operation) {
@@ -310,7 +405,7 @@ func (executor *StackKitExecutor) execute(ctx context.Context, command *agentpb.
 	// from the command body. The child independently checks that its workspace
 	// and evidence remain beneath this root before publishing a RIL profile.
 	if os.Geteuid() == 0 {
-		workspaceRoot, err := filepath.Abs(filepath.Clean(stackKitWorkspaceRoot()))
+		workspaceRoot, err := filepath.Abs(filepath.Clean(rilWorkspaceRoot(workDir)))
 		if err != nil {
 			return finishStackKitResult(result, command, nil, nil, fmt.Errorf("resolve RIL workspace root: %w", err), started)
 		}
@@ -323,7 +418,15 @@ func (executor *StackKitExecutor) execute(ctx context.Context, command *agentpb.
 		process.Env = append(process.Env, "HOMELAB_MANAGED=1")
 	}
 	process.Stdout = stdout
-	process.Stderr = io.MultiWriter(stderr, stderrLogs)
+	switch {
+	case recovery:
+	case command.Operation == agentpb.StackKitOperation_STACKKIT_OPERATION_HOME_RESTORE:
+		// This process holds the key of the copies. What it says goes into the
+		// redacted result only, never into the live log.
+		process.Stderr = stderr
+	default:
+		process.Stderr = io.MultiWriter(stderr, stderrLogs)
+	}
 	eventsDone := make(chan struct{})
 	eventsStopped := make(chan struct{})
 	if sink != nil {
@@ -357,6 +460,16 @@ func (executor *StackKitExecutor) execute(ctx context.Context, command *agentpb.
 			return finishStackKitResult(result, command, nil, nil, err, started)
 		}
 	}
+	if inspection := command.GetUpdateInspection(); inspection != nil {
+		now := time.Now().Unix()
+		if inspection.IssuedAtUnix <= 0 || inspection.IssuedAtUnix > now || inspection.ExpiresAtUnix <= now || inspection.ExpiresAtUnix <= inspection.IssuedAtUnix || inspection.ExpiresAtUnix-inspection.IssuedAtUnix > 90 {
+			close(eventsDone)
+			<-eventsStopped
+			<-silenceStopped
+			stderrLogs.Close()
+			return finishStackKitResult(result, command, nil, nil, errors.New("inspection authority is invalid or expired"), started)
+		}
+	}
 	runErr := process.Start()
 	if runErr == nil {
 		observeStackKitProcess(ctx, process)
@@ -374,6 +487,17 @@ func (executor *StackKitExecutor) execute(ctx context.Context, command *agentpb.
 	case runCtx.Err() != nil:
 		runErr = fmt.Errorf("StackKits command timed out after %s: %w", timeout, runCtx.Err())
 	}
+	if recovery {
+		recoveryFailure = ownerRecoveryRunFailure(runCtx, process, runErr)
+		if runErr != nil && process.Process != nil {
+			// The command did not end on its own terms, so it may have left
+			// Pocket ID paused. Nothing of it runs on beside the cleanup.
+			endStackKitProcessGroup(process)
+			if err := resumeIdentityRuntime(ctx, release.BinaryPath(), workDir); err != nil {
+				return guardbinding.UnknownOutcomeResult(command.CommandId, stackkitcommand.OwnerRecoveryRuntimePaused)
+			}
+		}
+	}
 	events, eventsErr := readStackKitEvents(eventPath)
 	if eventsErr != nil {
 		if runErr == nil {
@@ -389,19 +513,8 @@ func (executor *StackKitExecutor) execute(ctx context.Context, command *agentpb.
 	result.Stderr = secrets.Redact(stderr.String())
 	result.EventsJsonl = events
 	publicOutput := []byte(secrets.Redact(stdout.String()))
-	if identityMutationCarriesTransientURL(command) {
-		// Bearer URLs are not covered by generic token regexes. Keep the
-		// ordinary result structurally secret-free; the approved direct caller
-		// receives the original envelope through SensitiveResultJson only.
-		var envelope struct {
-			SchemaVersion string `json:"schemaVersion"`
-			Command       string `json:"command"`
-			Status        string `json:"status"`
-		}
-		if json.Unmarshal([]byte(stdout.String()), &envelope) != nil {
-			runErr = errors.New("invalid identity command response")
-		}
-		publicOutput, _ = json.Marshal(map[string]any{"schemaVersion": envelope.SchemaVersion, "command": envelope.Command, "status": envelope.Status, "data": map[string]any{}})
+	if stackkitcommand.CarriesTransientIdentityResult(command) || recovery {
+		publicOutput, runErr = publicIdentityOutput(command, []byte(stdout.String()), runErr)
 	}
 	var handoffDocument []byte
 	if stackkitcommand.IsHandoffOperation(command.Operation) && runErr == nil {
@@ -459,6 +572,7 @@ func (executor *StackKitExecutor) execute(ctx context.Context, command *agentpb.
 		finished.WorkspaceRevision = stackKitWorkspaceRevision(workDir, command)
 	}
 	if finished.Success && (command.Operation == agentpb.StackKitOperation_STACKKIT_OPERATION_INIT ||
+		command.Operation == agentpb.StackKitOperation_STACKKIT_OPERATION_ADVANCED_TRUST_IMPORT ||
 		command.Operation == agentpb.StackKitOperation_STACKKIT_OPERATION_ADVANCED_CHANGE_SET_APPLY ||
 		command.Operation == agentpb.StackKitOperation_STACKKIT_OPERATION_ADVANCED_DRIFT_RECONCILE) {
 		finished.WorkspaceRevision = stackKitWorkspaceRevision(workDir, command)
@@ -466,6 +580,7 @@ func (executor *StackKitExecutor) execute(ctx context.Context, command *agentpb.
 	if finished.Success && (command.Operation == agentpb.StackKitOperation_STACKKIT_OPERATION_ADVANCED_CHANGE_SET_CREATE ||
 		command.Operation == agentpb.StackKitOperation_STACKKIT_OPERATION_INIT ||
 		command.Operation == agentpb.StackKitOperation_STACKKIT_OPERATION_ADVANCED_CHANGE_SET_APPLY ||
+		command.Operation == agentpb.StackKitOperation_STACKKIT_OPERATION_ADVANCED_TRUST_IMPORT ||
 		command.Operation == agentpb.StackKitOperation_STACKKIT_OPERATION_ADVANCED_DRIFT_RECONCILE) {
 		// Provenance enrichment is optional. An unavailable observation leaves
 		// the native target opaque; it cannot fail an otherwise successful deploy.
@@ -486,10 +601,35 @@ func (executor *StackKitExecutor) execute(ctx context.Context, command *agentpb.
 			}
 		}
 	}
-	if finished.Success && identityMutationCarriesTransientURL(command) {
+	if finished.Success && stackkitcommand.CarriesTransientIdentityResult(command) {
 		finished.SensitiveResultJson = []byte(stdout.String())
 	}
 	return finished
+}
+
+// publicIdentityOutput keeps the ordinary result of an identity command
+// structurally free of secrets: bearer URLs and sealed envelopes are not
+// covered by generic token patterns. The approved direct caller receives the
+// original answer through SensitiveResultJson only.
+func publicIdentityOutput(command *agentpb.StackKitCommand, stdout []byte, runErr error) ([]byte, error) {
+	var envelope struct {
+		SchemaVersion string `json:"schemaVersion"`
+		Command       string `json:"command"`
+		Status        string `json:"status"`
+	}
+	if json.Unmarshal(stdout, &envelope) != nil && runErr == nil {
+		runErr = errors.New("invalid identity command response")
+	}
+	if stackkitcommand.IsOwnerRecoveryOperation(command.Operation) &&
+		(envelope.SchemaVersion != stackKitCommandResultVersion || envelope.Command != stackkitcommand.ResultCommandName(command.Operation)) {
+		// Not this command's own answer: nothing of it enters the public result.
+		if runErr == nil {
+			runErr = errors.New("invalid owner recovery response")
+		}
+		return nil, runErr
+	}
+	public, _ := json.Marshal(map[string]any{"schemaVersion": envelope.SchemaVersion, "command": envelope.Command, "status": envelope.Status, "data": map[string]any{}})
+	return public, runErr
 }
 
 type stackKitLineEmitter struct {
@@ -637,10 +777,20 @@ func (executor *StackKitExecutor) FailureResult(command *agentpb.StackKitCommand
 	if runErr == nil {
 		runErr = errors.New("StackKits runtime admission failed")
 	}
+	if command != nil && stackkitcommand.IsOwnerRecoveryOperation(command.Operation) {
+		return stackkitcommand.OwnerRecoveryAnswer(command, result, stackkitcommand.OwnerRecoveryNotStarted)
+	}
+	if command != nil && stackkitcommand.IsGuardHostOperation(command.Operation) {
+		// The host routes read the reason from the document, never from stderr.
+		result.CommandResultSchemaVersion = stackKitCommandResultVersion
+		result.EventsSchemaVersion = stackKitRolloutEventVersion
+		result.FinishedAtUnix = time.Now().UTC().Unix()
+		return finishHostOperationResult(result, command, stackkitcommand.HostOperationData{}, runErr)
+	}
 	return finishStackKitResult(result, command, nil, nil, runErr, started)
 }
 
-func (executor *StackKitExecutor) prepare(command *agentpb.StackKitCommand) (
+func (executor *StackKitExecutor) prepare(ctx context.Context, command *agentpb.StackKitCommand) (
 	stackkitrelease.Release,
 	[]string,
 	string,
@@ -674,12 +824,25 @@ func (executor *StackKitExecutor) prepare(command *agentpb.StackKitCommand) (
 	if err := requireMatchingStackKitRelease(command.Release, release.Receipt()); err != nil {
 		return stackkitrelease.Release{}, nil, "", "", nil, err
 	}
+	if err := requireInstalledRestartRelease(command, release); err != nil {
+		return stackkitrelease.Release{}, nil, "", "", nil, err
+	}
+	// A heartbeat is only a hint. Recheck under the execution lock before
+	// creating workspace files or rendering any arguments from the catalog.
+	if command.AutomaticPolicyAuthorized || command.GetUpdateInspection() != nil {
+		if err := executor.admitAutomaticUpdate(ctx, release); err != nil {
+			return stackkitrelease.Release{}, nil, "", "", nil, err
+		}
+	}
 	hostOperation := stackkitcommand.IsHostOperation(command.Operation)
 	var workDir string
 	if hostOperation {
 		// Host maintenance acts on the node's OS, not a stack: it takes no
 		// workspace, StackSpec or workspace binding, only a neutral directory.
 		workDir, err = cleanStackKitWorkDir(os.TempDir())
+	} else if stackkitcommand.IsDriveOperation(command.Operation) {
+		// The node's own workspace holds the drive record; no caller names it.
+		workDir, err = confineStackKitWorkDir(stackKitWorkspaceRoot())
 	} else {
 		workDir, err = confineStackKitWorkDir(command.WorkingDirectory)
 	}
@@ -690,10 +853,25 @@ func (executor *StackKitExecutor) prepare(command *agentpb.StackKitCommand) (
 	if err != nil {
 		return stackkitrelease.Release{}, nil, "", "", nil, err
 	}
-	if stackkitcommand.RequiresWorkspaceInstanceBinding(command) {
+	if stackkitcommand.RequiresWorkspaceInstanceBinding(command) || !hostOperation && !stackkitcommand.IsDriveOperation(command.Operation) && !insideFolder(configuredWorkspaceRoot(), workDir) {
+		// A home in a person's own folder takes a command only under the
+		// identity the owner confirmed: a home that was replaced in place since
+		// then is another home.
 		if err := requireStackKitWorkspaceInstance(workDir, specPath, command.StackkitInstanceId); err != nil {
 			return stackkitrelease.Release{}, nil, "", "", nil, err
 		}
+	}
+	if command.Operation == agentpb.StackKitOperation_STACKKIT_OPERATION_INIT || command.Operation == agentpb.StackKitOperation_STACKKIT_OPERATION_HOME_RESTORE {
+		// A home removed a moment ago must not stand in the way.
+		forgetStackKitHome()
+		// Two homes on one server share ports and container names. A new one
+		// never starts over one that is already installed in another folder.
+		if home := ObserveStackKitHome(ctx); home.Reason == nodehome.ReasonSeveralHomes || home.Workspace != "" && home.Workspace != workDir {
+			return stackkitrelease.Release{}, nil, "", "", nil, fmt.Errorf("this server already runs a StackKits home in another folder; join that home or remove it before installing a new one")
+		}
+	}
+	if err := requireMediaDriveConnected(command, workDir, specPath); err != nil {
+		return stackkitrelease.Release{}, nil, "", "", nil, err
 	}
 	eventFile, err := os.CreateTemp("", "homelab-stackkit-events-*.jsonl")
 	if err != nil {
@@ -744,6 +922,25 @@ func (executor *StackKitExecutor) prepare(command *agentpb.StackKitCommand) (
 		operationArgs, err = stackKitApplicationStackArgs(release, command)
 	} else if stackkitcommand.IsOwnApplicationOperation(command.Operation) {
 		operationArgs, tempFiles, err = stackKitOwnApplicationArgs(release, workDir, command)
+	} else if command.Operation == agentpb.StackKitOperation_STACKKIT_OPERATION_USE_CASE_OBSERVE_RELEASE {
+		var catalog stackkitrelease.AdvancedOperationsCatalog
+		if catalog, err = release.AdvancedOperations(); err == nil {
+			operationArgs, err = stackkitcommand.ReleaseObservationArgs(catalog, command)
+		}
+	} else if command.Operation == agentpb.StackKitOperation_STACKKIT_OPERATION_USE_CASE_INSPECT_UPDATE {
+		var catalog stackkitrelease.AdvancedOperationsCatalog
+		if catalog, err = release.AdvancedOperations(); err == nil {
+			operationArgs, err = stackkitcommand.UpdateInspectionArgs(catalog, command)
+		}
+	} else if command.Operation == agentpb.StackKitOperation_STACKKIT_OPERATION_MONITORING_RECONCILE {
+		// The pinned release must list the operation; its argv is the catalog's
+		// constant (no placeholder), so no request field reaches it.
+		var catalog stackkitrelease.AdvancedOperationsCatalog
+		if catalog, err = release.AdvancedOperations(); err == nil {
+			if err = catalog.Dispatchable(stackkitcommand.MonitoringReconcileCatalogOperation); err == nil {
+				operationArgs, err = catalog.RenderRequiredArgv(stackkitcommand.MonitoringReconcileCatalogOperation, nil)
+			}
+		}
 	} else if command.Operation == agentpb.StackKitOperation_STACKKIT_OPERATION_USE_CASE_UPGRADE {
 		operationArgs, tempFiles, err = stackKitApplicationUpdateArgs(release, workDir, command)
 	} else if stackkitcommand.IsAdvancedOperation(command.Operation) {
@@ -802,13 +999,13 @@ func (executor *StackKitExecutor) prepare(command *agentpb.StackKitCommand) (
 		return stackkitrelease.Release{}, nil, "", "", tempFiles, err
 	}
 	if command.Operation == agentpb.StackKitOperation_STACKKIT_OPERATION_ADVANCED_TRUST_IMPORT {
-		if err := materializeStackKitAdvancedTrustBundle(workDir, command.AdvancedTrustBundle); err != nil {
+		if err := publishStackKitStateFile(workDir, stackKitAdvancedTrustBundlePath, command.AdvancedTrustBundle); err != nil {
 			_ = os.Remove(eventPath)
 			return stackkitrelease.Release{}, nil, workDir, "", tempFiles, err
 		}
 	}
 	if command.Operation == agentpb.StackKitOperation_STACKKIT_OPERATION_AGENT_LINK_INSTALL {
-		if err := materializeStackKitWorkspaceFile(workDir, stackKitAgentLinkRequestPath, ".agent-link-request-*.json", command.AgentLinkRequest); err != nil {
+		if err := publishStackKitStateFile(workDir, stackKitAgentLinkRequestPath, command.AgentLinkRequest); err != nil {
 			_ = os.Remove(eventPath)
 			return stackkitrelease.Release{}, nil, workDir, "", tempFiles, err
 		}
@@ -840,15 +1037,7 @@ func WorkspaceStackKitInstanceID(workDir, specPath string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	path := filepath.Join(workDir, filepath.FromSlash(specPath))
-	info, err := os.Lstat(path)
-	if err != nil {
-		return "", fmt.Errorf("inspect StackKit workspace identity: %w", err)
-	}
-	if !info.Mode().IsRegular() || info.Mode()&os.ModeSymlink != 0 || info.Size() <= 0 || info.Size() > 2<<20 {
-		return "", fmt.Errorf("StackKit workspace identity requires a bounded regular StackSpec")
-	}
-	data, err := os.ReadFile(path) // #nosec G304 -- path is confined to the validated StackKit workspace and relative spec path.
+	data, err := nodehome.ReadFile(workDir, specPath, 2<<20)
 	if err != nil {
 		return "", fmt.Errorf("read StackKit workspace identity: %w", err)
 	}
@@ -895,41 +1084,9 @@ func materializeStackKitInventory(workDir string, raw []byte) error {
 		return fmt.Errorf("encode StackKits Inventory: %w", err)
 	}
 	canonical = append(canonical, '\n')
-	directory := filepath.Join(workDir, ".stackkit")
-	if err := requireStackKitStateDir(workDir); err != nil {
-		return err
-	}
-	if err := os.MkdirAll(directory, 0o750); err != nil {
-		return fmt.Errorf("create StackKits Inventory directory: %w", err)
-	}
-	tmp, err := os.CreateTemp(directory, ".inventory-*.json")
-	if err != nil {
-		return fmt.Errorf("create temporary StackKits Inventory: %w", err)
-	}
-	tmpName := tmp.Name()
-	keep := false
-	defer func() {
-		_ = tmp.Close()
-		if !keep {
-			_ = os.Remove(tmpName)
-		}
-	}()
-	if err := tmp.Chmod(0o600); err != nil && runtime.GOOS != "windows" {
-		return fmt.Errorf("protect temporary StackKits Inventory: %w", err)
-	}
-	if _, err := tmp.Write(canonical); err != nil {
-		return fmt.Errorf("write temporary StackKits Inventory: %w", err)
-	}
-	if err := tmp.Sync(); err != nil {
-		return fmt.Errorf("sync temporary StackKits Inventory: %w", err)
-	}
-	if err := tmp.Close(); err != nil {
-		return fmt.Errorf("close temporary StackKits Inventory: %w", err)
-	}
-	if err := replaceStackKitInventory(tmpName, filepath.Join(directory, "inventory.json")); err != nil {
+	if err := publishStackKitStateFile(workDir, ".stackkit/inventory.json", canonical); err != nil {
 		return fmt.Errorf("publish StackKits Inventory: %w", err)
 	}
-	keep = true
 	return nil
 }
 
@@ -992,6 +1149,12 @@ func stackKitOperationArgs(command *agentpb.StackKitCommand) ([]string, error) {
 		return append([]string{"backup", "status", "--json"}, hashArgs...), nil
 	case agentpb.StackKitOperation_STACKKIT_OPERATION_BACKUP_CONFIGURE:
 		return []string{"backup", "configure", "--json"}, nil
+	case agentpb.StackKitOperation_STACKKIT_OPERATION_DRIVE_LIST,
+		agentpb.StackKitOperation_STACKKIT_OPERATION_DRIVE_STATUS,
+		agentpb.StackKitOperation_STACKKIT_OPERATION_DRIVE_USE,
+		agentpb.StackKitOperation_STACKKIT_OPERATION_DRIVE_SYNC,
+		agentpb.StackKitOperation_STACKKIT_OPERATION_DRIVE_STOP:
+		return stackkitcommand.DriveArgs(command)
 	case agentpb.StackKitOperation_STACKKIT_OPERATION_BACKUP_RESTORE:
 		return stackKitBackupRestoreArgs(command)
 	case agentpb.StackKitOperation_STACKKIT_OPERATION_BACKUP_RESTORE_ACTIVATE,
@@ -1002,6 +1165,8 @@ func stackKitOperationArgs(command *agentpb.StackKitCommand) ([]string, error) {
 	case agentpb.StackKitOperation_STACKKIT_OPERATION_BACKUP_TARGET_IMPORT,
 		agentpb.StackKitOperation_STACKKIT_OPERATION_BACKUP_TARGET_REBIND:
 		return stackKitBackupTargetImportArgs(command)
+	case agentpb.StackKitOperation_STACKKIT_OPERATION_HOME_RESTORE:
+		return []string{"backup", "target", "restore", "--owner-approve", "--json"}, nil
 	case agentpb.StackKitOperation_STACKKIT_OPERATION_HOST_DELIVERY_RECIPIENT,
 		agentpb.StackKitOperation_STACKKIT_OPERATION_WALLET_ITEM_IMPORT,
 		agentpb.StackKitOperation_STACKKIT_OPERATION_AI_PROVIDER_SETUP,
@@ -1026,6 +1191,10 @@ func stackKitOperationArgs(command *agentpb.StackKitCommand) ([]string, error) {
 		return []string{"user", "owner", "status", "--json"}, nil
 	case agentpb.StackKitOperation_STACKKIT_OPERATION_OWNER_ACTIVATION_ISSUE:
 		return []string{"user", "owner", "activate", "--owner-approve", "--json"}, nil
+	case agentpb.StackKitOperation_STACKKIT_OPERATION_OWNER_RECOVERY_SETUP,
+		agentpb.StackKitOperation_STACKKIT_OPERATION_OWNER_RECOVERY_ACKNOWLEDGE,
+		agentpb.StackKitOperation_STACKKIT_OPERATION_OWNER_RECOVERY_WRITE:
+		return stackKitOwnerRecoveryArgs(command)
 	case agentpb.StackKitOperation_STACKKIT_OPERATION_HOUSEHOLD_LIST:
 		return []string{"user", "list", "--json"}, nil
 	case agentpb.StackKitOperation_STACKKIT_OPERATION_HOUSEHOLD_PROJECT:
@@ -1052,6 +1221,11 @@ func stackKitOperationArgs(command *agentpb.StackKitCommand) ([]string, error) {
 	case agentpb.StackKitOperation_STACKKIT_OPERATION_ADVANCED_TRUST_IMPORT:
 		return stackKitAdvancedTrustImportArgs(command)
 	case agentpb.StackKitOperation_STACKKIT_OPERATION_HOUSEHOLD_INVITE:
+		// Without --app the pinned CLI opens every app: an invitation always
+		// names its apps (platform-jsnuml.1).
+		if !command.HouseholdAppsSet || len(command.HouseholdApps) == 0 {
+			return nil, fmt.Errorf("StackKit household invite needs at least one named app")
+		}
 		args := []string{"user", "add", command.HouseholdUsername, "--email", command.HouseholdEmail}
 		if command.HouseholdDisplayName != "" {
 			args = append(args, "--display-name", command.HouseholdDisplayName)
@@ -1119,69 +1293,60 @@ func stackKitAdvancedTrustImportArgs(command *agentpb.StackKitCommand) ([]string
 	}, nil
 }
 
-func materializeStackKitAdvancedTrustBundle(workDir string, bundle []byte) error {
-	directory := filepath.Join(workDir, ".stackkit")
+// publishStackKitStateFile publishes exact bytes at a path directly below the
+// workspace's .stackkit, through a private temporary file and an atomic rename.
+// Every step stays below the opened workspace, so an account that can change
+// the folder cannot turn this write elsewhere by swapping in a link.
+func publishStackKitStateFile(workDir, relative string, content []byte) error {
 	if err := requireStackKitStateDir(workDir); err != nil {
 		return err
 	}
-	if err := os.MkdirAll(directory, 0o750); err != nil {
-		return fmt.Errorf("create StackKits workspace directory: %w", err)
-	}
-	tmp, err := os.CreateTemp(directory, ".advanced-trust-*.json")
+	root, err := os.OpenRoot(workDir)
 	if err != nil {
-		return fmt.Errorf("create temporary Advanced trust bundle: %w", err)
-	}
-	tmpName := tmp.Name()
-	defer func() { _ = os.Remove(tmpName) }()
-	if _, err := tmp.Write(bundle); err != nil {
-		_ = tmp.Close()
-		return fmt.Errorf("write Advanced trust bundle: %w", err)
-	}
-	if err := tmp.Close(); err != nil {
-		return fmt.Errorf("close Advanced trust bundle: %w", err)
-	}
-	if err := replaceStackKitInventory(tmpName, filepath.Join(workDir, filepath.FromSlash(stackKitAdvancedTrustBundlePath))); err != nil {
-		return fmt.Errorf("publish Advanced trust bundle: %w", err)
-	}
-	return nil
-}
-
-// materializeStackKitWorkspaceFile publishes exact bytes at a workspace-relative
-// path below .stackkit through a private temporary file and an atomic rename.
-func materializeStackKitWorkspaceFile(workDir, relative, pattern string, content []byte) error {
-	directory := filepath.Join(workDir, ".stackkit")
-	if err := requireStackKitStateDir(workDir); err != nil {
 		return err
 	}
-	if err := os.MkdirAll(directory, 0o750); err != nil {
-		return fmt.Errorf("create StackKits workspace directory: %w", err)
+	defer func() { _ = root.Close() }()
+	if err := root.MkdirAll(".stackkit", 0o750); err != nil {
+		return fmt.Errorf("create the state directory: %w", err)
 	}
-	tmp, err := os.CreateTemp(directory, pattern)
+	target := filepath.FromSlash(relative)
+	temporary := filepath.Join(filepath.Dir(target), "."+rand.Text()+".tmp")
+	file, err := root.OpenFile(temporary, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
 	if err != nil {
-		return fmt.Errorf("create temporary %s: %w", relative, err)
+		return err
 	}
-	tmpName := tmp.Name()
-	defer func() { _ = os.Remove(tmpName) }()
-	if _, err := tmp.Write(content); err != nil {
-		_ = tmp.Close()
-		return fmt.Errorf("write %s: %w", relative, err)
+	_, err = file.Write(content)
+	if err == nil {
+		err = file.Sync()
 	}
-	if err := tmp.Close(); err != nil {
-		return fmt.Errorf("close %s: %w", relative, err)
+	if closeErr := file.Close(); err == nil {
+		err = closeErr
 	}
-	if err := replaceStackKitInventory(tmpName, filepath.Join(workDir, filepath.FromSlash(relative))); err != nil {
-		return fmt.Errorf("publish %s: %w", relative, err)
+	if err == nil {
+		err = root.Rename(temporary, target)
 	}
-	return nil
+	if err != nil {
+		_ = root.Remove(temporary)
+	}
+	return err
 }
 
-func identityMutationCarriesTransientURL(command *agentpb.StackKitCommand) bool {
-	if command == nil || !command.OwnerApproved {
-		return false
+func stackKitOwnerRecoveryArgs(command *agentpb.StackKitCommand) ([]string, error) {
+	if err := stackkitcommand.ValidateCommand(command); err != nil {
+		return nil, err
 	}
-	return command.Operation == agentpb.StackKitOperation_STACKKIT_OPERATION_OWNER_ACTIVATION_ISSUE ||
-		command.Operation == agentpb.StackKitOperation_STACKKIT_OPERATION_HOUSEHOLD_INVITE ||
-		(command.Operation == agentpb.StackKitOperation_STACKKIT_OPERATION_HOUSEHOLD_PROJECT && command.HouseholdProjectionAction == "add")
+	switch command.Operation {
+	case agentpb.StackKitOperation_STACKKIT_OPERATION_OWNER_RECOVERY_SETUP:
+		return []string{"break-glass", "setup", "--owner-approve", "--seal-to=" + command.OwnerRecoveryEnvelopeKey,
+			"--attempt-id=" + command.OwnerRecoveryAttemptId, "--backup-target-if-bound", "--json"}, nil
+	case agentpb.StackKitOperation_STACKKIT_OPERATION_OWNER_RECOVERY_WRITE:
+		return []string{"break-glass", "write", "--backup-target-if-bound", "--json"}, nil
+	}
+	args := []string{"break-glass", "acknowledge", "--owner-approve", "--json"}
+	if command.OwnerRecoverySetupId != "" {
+		args = append(args, "--setup-id="+command.OwnerRecoverySetupId, "--confirmation-file=-")
+	}
+	return args, nil
 }
 
 func stackKitInitArgs(command *agentpb.StackKitCommand) ([]string, error) {
@@ -1301,6 +1466,24 @@ func stackKitUpgradeArgs(command *agentpb.StackKitCommand) ([]string, error) {
 	return append(args, hashArgs...), nil
 }
 
+// requireInstalledRestartRelease measures the guarantees of a governed restart
+// in the executable that is about to run it: it checks the applied plan,
+// declares exactly the approved restart contract and respects a recorded stop.
+// The installed release can be older than the one Homelab runs.
+func requireInstalledRestartRelease(command *agentpb.StackKitCommand, release stackkitrelease.Release) error {
+	if command.Operation != agentpb.StackKitOperation_STACKKIT_OPERATION_SERVICE_RESTART || command.RilExecutionProof == nil {
+		return nil
+	}
+	profile, hash, err := nodeproof.PrimitiveContract(command)
+	if err != nil {
+		return err
+	}
+	if !release.ManagedRestartSupported() || release.RILPrimitiveHash(profile.ID) != hash {
+		return fmt.Errorf("the installed StackKits release %s does not qualify for this restart", release.Receipt().Version)
+	}
+	return nil
+}
+
 // stackKitRILPrimitiveHashArgs passes the pinned CLI the contract hash of the
 // proof's own primitive, only for that primitive's Guard operation; the CLI
 // refuses unless its embedded hash for that primitive is equal. The proof was
@@ -1328,11 +1511,18 @@ func stackKitServiceMutationArgs(command *agentpb.StackKitCommand) ([]string, er
 		return nil, fmt.Errorf("StackKit service_key is invalid")
 	}
 	action := strings.TrimPrefix(strings.ToLower(command.Operation.String()), "stackkit_operation_service_")
+	args := []string{"service", action, serviceKey, "--json", "--owner-approve"}
+	if command.Operation == agentpb.StackKitOperation_STACKKIT_OPERATION_SERVICE_RESTART && command.ExpectedPlanHash != "" {
+		if !stackKitExpectedSpecHashPattern.MatchString(command.ExpectedPlanHash) {
+			return nil, fmt.Errorf("StackKit service restart expected_plan_hash is invalid")
+		}
+		args = append(args, "--expected-plan-hash", command.ExpectedPlanHash)
+	}
 	hashArgs, err := stackKitRILPrimitiveHashArgs(command)
 	if err != nil {
 		return nil, err
 	}
-	return append([]string{"service", action, serviceKey, "--json", "--owner-approve"}, hashArgs...), nil
+	return append(args, hashArgs...), nil
 }
 
 func stackKitServiceLogsArgs(command *agentpb.StackKitCommand) ([]string, error) {
@@ -1437,19 +1627,20 @@ func cleanStackKitWorkDir(path string) (string, error) {
 // runs as root, so a control-plane command must not be able to point it at an
 // arbitrary directory, and no component below the workspace may be a symlink
 // that could redirect the later .stackkit writes elsewhere. The workspace root
-// itself is operator configuration (HOMELAB_STACKKIT_WORKSPACE, default
-// /opt/stackkit) and is trusted as given.
+// is operator configuration (HOMELAB_STACKKIT_WORKSPACE, default
+// /opt/stackkit) and trusted as given, or the folder of a home the public
+// installer left on this server, which requireSafeFolder checked on this node.
 func confineStackKitWorkDir(path string) (string, error) {
 	absolute, err := cleanStackKitWorkDir(path)
 	if err != nil {
 		return "", err
 	}
-	root, err := filepath.Abs(filepath.Clean(stackKitWorkspaceRoot()))
+	root, err := filepath.Abs(filepath.Clean(commandWorkspaceRoot(absolute)))
 	if err != nil {
 		return "", fmt.Errorf("resolve StackKits workspace root: %w", err)
 	}
 	relative, err := filepath.Rel(root, absolute)
-	if err != nil || relative == ".." || strings.HasPrefix(relative, ".."+string(filepath.Separator)) {
+	if err != nil || !insideFolder(root, absolute) {
 		return "", fmt.Errorf("StackKit working_directory must be inside the StackKits workspace")
 	}
 	current := root
@@ -1878,15 +2069,10 @@ func preserveNodeIssuedBackupBinding(workDir string, incoming map[string]any) er
 	if _, carries := incoming[nodeBackupBindingsKey]; carries {
 		return nil
 	}
-	path := filepath.Join(workDir, ".stackkit", "inventory.json")
-	info, err := os.Lstat(path)
+	raw, err := nodehome.ReadFile(workDir, ".stackkit/inventory.json", maxStackKitInventoryBytes)
 	if errors.Is(err, os.ErrNotExist) {
 		return nil
 	}
-	if err != nil || !info.Mode().IsRegular() || info.Size() > maxStackKitInventoryBytes {
-		return fmt.Errorf("inspect the node StackKits Inventory before replacing it")
-	}
-	raw, err := os.ReadFile(path) // #nosec G304 -- fixed node workspace Inventory path.
 	if err != nil {
 		return fmt.Errorf("read the node StackKits Inventory before replacing it: %w", err)
 	}

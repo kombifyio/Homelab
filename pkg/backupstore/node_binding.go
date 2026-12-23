@@ -16,19 +16,27 @@ var ErrRecipientSubstituted = errors.New("managed backup recipient differs from 
 // ErrNodeBindingMissing reports that the node has issued no binding yet.
 var ErrNodeBindingMissing = errors.New("managed backup node binding is not recorded")
 
+// ErrNodeBindingChanged reports that a node named another key or another place
+// for the store than the ones recorded. A new token clears the record, so under
+// the Owner's key it means that the server has lost the key of the store.
+var ErrNodeBindingChanged = errors.New("managed backup node binding differs from the one already recorded")
+
 // RecipientPin is the node's sealed-delivery recipient as enrolled: the owner
 // key that signed the statement, the recipient key's fingerprint and the
 // generation sealing binds to.
 type RecipientPin struct {
-	TenantID    string
-	StackID     string
-	OwnerKey    string
-	OwnerKeyID  string
-	Fingerprint string
-	Generation  uint64
-	SiteRef     string
-	NodeRef     string
-	PinnedAt    time.Time
+	TenantID string
+	StackID  string
+	// StoreNodeRef is the store row's server within the stack ('' for its one
+	// server, the kit node name beside it).
+	StoreNodeRef string
+	OwnerKey     string
+	OwnerKeyID   string
+	Fingerprint  string
+	Generation   uint64
+	SiteRef      string
+	NodeRef      string
+	PinnedAt     time.Time
 }
 
 // NodeBinding holds the opaque references the node issued for its own custody.
@@ -50,11 +58,11 @@ func (s *PostgresCustodyStore) PinRecipient(ctx context.Context, pin RecipientPi
 			UPDATE stack_backup_stores
 			SET recipient_owner_public_key = $3, recipient_owner_key_id = $4, recipient_fingerprint = $5,
 				recipient_generation = $6, recipient_site_ref = $7, recipient_node_ref = $8, recipient_pinned_at = COALESCE(recipient_pinned_at, now())
-			WHERE tenant_id = $1 AND stack_id = $2 AND token_revoked_at IS NULL
+			WHERE tenant_id = $1 AND stack_id = $2 AND node_ref = $9 AND token_revoked_at IS NULL
 			  AND (recipient_fingerprint IS NULL
 			       OR (recipient_owner_public_key = $3 AND recipient_owner_key_id = $4 AND recipient_fingerprint = $5
 			           AND recipient_generation = $6 AND recipient_site_ref = $7 AND recipient_node_ref = $8))
-		`, pin.TenantID, pin.StackID, pin.OwnerKey, pin.OwnerKeyID, pin.Fingerprint, int64(pin.Generation), pin.SiteRef, pin.NodeRef) // #nosec G115 -- generation is a small counter.
+		`, pin.TenantID, pin.StackID, pin.OwnerKey, pin.OwnerKeyID, pin.Fingerprint, int64(pin.Generation), pin.SiteRef, pin.NodeRef, strings.TrimSpace(pin.StoreNodeRef)) // #nosec G115 -- generation is a small counter.
 		if err != nil {
 			return err
 		}
@@ -62,7 +70,7 @@ func (s *PostgresCustodyStore) PinRecipient(ctx context.Context, pin RecipientPi
 			return nil
 		}
 		var exists bool
-		if err := tx.QueryRowContext(ctx, `SELECT true FROM stack_backup_stores WHERE tenant_id = $1 AND stack_id = $2 AND token_revoked_at IS NULL`, pin.TenantID, pin.StackID).Scan(&exists); errors.Is(err, sql.ErrNoRows) {
+		if err := tx.QueryRowContext(ctx, `SELECT true FROM stack_backup_stores WHERE tenant_id = $1 AND stack_id = $2 AND node_ref = $3 AND token_revoked_at IS NULL`, pin.TenantID, pin.StackID, strings.TrimSpace(pin.StoreNodeRef)).Scan(&exists); errors.Is(err, sql.ErrNoRows) {
 			return ErrCustodyNotFound
 		} else if err != nil {
 			return err
@@ -72,8 +80,8 @@ func (s *PostgresCustodyStore) PinRecipient(ctx context.Context, pin RecipientPi
 }
 
 // Recipient returns the pinned recipient, if the node has been enrolled.
-func (s *PostgresCustodyStore) Recipient(ctx context.Context, tenantID, stackID string) (RecipientPin, bool, error) {
-	tenantID, stackID = strings.TrimSpace(tenantID), strings.TrimSpace(stackID)
+func (s *PostgresCustodyStore) Recipient(ctx context.Context, tenantID, stackID, storeNodeRef string) (RecipientPin, bool, error) {
+	tenantID, stackID, storeNodeRef = strings.TrimSpace(tenantID), strings.TrimSpace(stackID), strings.TrimSpace(storeNodeRef)
 	if tenantID == "" || stackID == "" {
 		return RecipientPin{}, false, fmt.Errorf("%w: tenant id and stack id are required", ErrInvalidCustody)
 	}
@@ -85,8 +93,8 @@ func (s *PostgresCustodyStore) Recipient(ctx context.Context, tenantID, stackID 
 		err := tx.QueryRowContext(ctx, `
 			SELECT recipient_owner_public_key, recipient_owner_key_id, recipient_fingerprint, recipient_generation,
 				recipient_site_ref, recipient_node_ref, recipient_pinned_at
-			FROM stack_backup_stores WHERE tenant_id = $1 AND stack_id = $2 AND token_revoked_at IS NULL
-		`, tenantID, stackID).Scan(&key, &keyID, &fingerprint, &generation, &site, &node, &pinned)
+			FROM stack_backup_stores WHERE tenant_id = $1 AND stack_id = $2 AND node_ref = $3 AND token_revoked_at IS NULL
+		`, tenantID, stackID, storeNodeRef).Scan(&key, &keyID, &fingerprint, &generation, &site, &node, &pinned)
 		if errors.Is(err, sql.ErrNoRows) {
 			return ErrCustodyNotFound
 		}
@@ -98,7 +106,7 @@ func (s *PostgresCustodyStore) Recipient(ctx context.Context, tenantID, stackID 
 	if !fingerprint.Valid {
 		return RecipientPin{}, false, nil
 	}
-	pin = RecipientPin{TenantID: tenantID, StackID: stackID, OwnerKey: key.String, OwnerKeyID: keyID.String, Fingerprint: fingerprint.String,
+	pin = RecipientPin{TenantID: tenantID, StackID: stackID, StoreNodeRef: storeNodeRef, OwnerKey: key.String, OwnerKeyID: keyID.String, Fingerprint: fingerprint.String,
 		Generation: uint64(generation.Int64), SiteRef: site.String, NodeRef: node.String, PinnedAt: pinned.Time} // #nosec G115 -- constrained positive by the table.
 	return pin, true, nil
 }
@@ -106,7 +114,7 @@ func (s *PostgresCustodyStore) Recipient(ctx context.Context, tenantID, stackID 
 // RecordNodeBinding stores the references the node issued. A second record for
 // the same stack must name the same target and custody: the node refuses a
 // replacement, so a different value is a defect, not an update.
-func (s *PostgresCustodyStore) RecordNodeBinding(ctx context.Context, tenantID, stackID string, binding NodeBinding) error {
+func (s *PostgresCustodyStore) RecordNodeBinding(ctx context.Context, tenantID, stackID, storeNodeRef string, binding NodeBinding) error {
 	tenantID, stackID = strings.TrimSpace(tenantID), strings.TrimSpace(stackID)
 	if tenantID == "" || stackID == "" || binding.BackupTargetRef == "" || binding.CustodyAttestationRef == "" {
 		return fmt.Errorf("%w: a complete node binding is required", ErrInvalidCustody)
@@ -114,22 +122,31 @@ func (s *PostgresCustodyStore) RecordNodeBinding(ctx context.Context, tenantID, 
 	return s.withTenant(ctx, tenantID, func(tx *sql.Tx) error {
 		result, err := tx.ExecContext(ctx, `
 			UPDATE stack_backup_stores
-			SET node_backup_target_ref = $3, node_custody_attestation_ref = $4, node_binding_recorded_at = COALESCE(node_binding_recorded_at, now())
-			WHERE tenant_id = $1 AND stack_id = $2 AND token_revoked_at IS NULL AND recipient_fingerprint IS NOT NULL
-			  AND (node_backup_target_ref IS NULL OR (node_backup_target_ref = $3 AND node_custody_attestation_ref = $4))
-		`, tenantID, stackID, binding.BackupTargetRef, binding.CustodyAttestationRef)
+			SET node_backup_target_ref = $4, node_custody_attestation_ref = $5, node_binding_recorded_at = COALESCE(node_binding_recorded_at, now())
+			WHERE tenant_id = $1 AND stack_id = $2 AND node_ref = $3 AND token_revoked_at IS NULL AND recipient_fingerprint IS NOT NULL
+			  AND (node_backup_target_ref IS NULL OR (node_backup_target_ref = $4 AND node_custody_attestation_ref = $5))
+		`, tenantID, stackID, strings.TrimSpace(storeNodeRef), binding.BackupTargetRef, binding.CustodyAttestationRef)
 		if err != nil {
 			return err
 		}
-		if changed, _ := result.RowsAffected(); changed != 1 {
-			return errors.New("managed backup node binding differs from the one already recorded or the recipient is not enrolled")
+		if changed, _ := result.RowsAffected(); changed == 1 {
+			return nil
 		}
-		return nil
+		var recorded bool
+		if err := tx.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM stack_backup_stores WHERE tenant_id = $1 AND stack_id = $2 AND node_ref = $3
+			AND token_revoked_at IS NULL AND recipient_fingerprint IS NOT NULL AND node_backup_target_ref IS NOT NULL)`,
+			tenantID, stackID, strings.TrimSpace(storeNodeRef)).Scan(&recorded); err != nil {
+			return err
+		}
+		if recorded {
+			return ErrNodeBindingChanged
+		}
+		return errors.New("managed backup node binding names no enrolled recipient")
 	})
 }
 
 // NodeBinding returns the references the node issued for its own custody.
-func (s *PostgresCustodyStore) NodeBinding(ctx context.Context, tenantID, stackID string) (NodeBinding, error) {
+func (s *PostgresCustodyStore) NodeBinding(ctx context.Context, tenantID, stackID, storeNodeRef string) (NodeBinding, error) {
 	tenantID, stackID = strings.TrimSpace(tenantID), strings.TrimSpace(stackID)
 	if tenantID == "" || stackID == "" {
 		return NodeBinding{}, fmt.Errorf("%w: tenant id and stack id are required", ErrInvalidCustody)
@@ -139,8 +156,8 @@ func (s *PostgresCustodyStore) NodeBinding(ctx context.Context, tenantID, stackI
 	err := s.withTenant(ctx, tenantID, func(tx *sql.Tx) error {
 		err := tx.QueryRowContext(ctx, `
 			SELECT node_backup_target_ref, node_custody_attestation_ref, node_binding_recorded_at
-			FROM stack_backup_stores WHERE tenant_id = $1 AND stack_id = $2 AND token_revoked_at IS NULL
-		`, tenantID, stackID).Scan(&target, &custody, &recorded)
+			FROM stack_backup_stores WHERE tenant_id = $1 AND stack_id = $2 AND node_ref = $3 AND token_revoked_at IS NULL
+		`, tenantID, stackID, strings.TrimSpace(storeNodeRef)).Scan(&target, &custody, &recorded)
 		if errors.Is(err, sql.ErrNoRows) {
 			return ErrCustodyNotFound
 		}
@@ -185,8 +202,8 @@ func (s *PostgresCustodyStore) StageReplacementRecipient(ctx context.Context, pi
 		var exists bool
 		if err := tx.QueryRowContext(ctx, `
 			SELECT true FROM stack_backup_stores
-			WHERE tenant_id = $1 AND stack_id = $2 AND token_revoked_at IS NULL
-		`, pin.TenantID, pin.StackID).Scan(&exists); errors.Is(err, sql.ErrNoRows) {
+			WHERE tenant_id = $1 AND stack_id = $2 AND node_ref = $3 AND token_revoked_at IS NULL
+		`, pin.TenantID, pin.StackID, strings.TrimSpace(pin.StoreNodeRef)).Scan(&exists); errors.Is(err, sql.ErrNoRows) {
 			return ErrCustodyNotFound
 		} else if err != nil {
 			return err
@@ -194,13 +211,13 @@ func (s *PostgresCustodyStore) StageReplacementRecipient(ctx context.Context, pi
 
 		res, err := tx.ExecContext(ctx, `
 			INSERT INTO stack_backup_replacement_handoffs (
-				tenant_id, stack_id, replacement_id,
+				tenant_id, stack_id, replacement_id, node_ref,
 				destination_lease_id, destination_server_id, destination_resource_generation_id,
 				recipient_owner_public_key, recipient_owner_key_id, recipient_fingerprint,
 				recipient_generation, recipient_site_ref, recipient_node_ref
-			) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)
+			) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)
 			ON CONFLICT (tenant_id, stack_id, replacement_id) DO NOTHING
-		`, pin.TenantID, pin.StackID, pin.ReplacementID,
+		`, pin.TenantID, pin.StackID, pin.ReplacementID, strings.TrimSpace(pin.StoreNodeRef),
 			pin.DestinationLeaseID, pin.DestinationServerID, pin.DestinationResourceGeneration,
 			pin.OwnerKey, pin.OwnerKeyID, pin.Fingerprint,
 			int64(pin.Generation), pin.SiteRef, pin.NodeRef) // #nosec G115 -- generation is a small counter.
@@ -217,20 +234,21 @@ func (s *PostgresCustodyStore) StageReplacementRecipient(ctx context.Context, pi
 		if err := tx.QueryRowContext(ctx, `
 			SELECT destination_lease_id, destination_server_id, destination_resource_generation_id,
 			       recipient_owner_public_key, recipient_owner_key_id, recipient_fingerprint,
-			       recipient_generation, recipient_site_ref, recipient_node_ref, status
+			       recipient_generation, recipient_site_ref, recipient_node_ref, status, node_ref
 			FROM stack_backup_replacement_handoffs
 			WHERE tenant_id = $1 AND stack_id = $2 AND replacement_id = $3
 		`, pin.TenantID, pin.StackID, pin.ReplacementID).Scan(
 			&existing.DestinationLeaseID, &existing.DestinationServerID, &existing.DestinationResourceGeneration,
 			&existing.OwnerKey, &existing.OwnerKeyID, &existing.Fingerprint,
-			&gen, &existing.SiteRef, &existing.NodeRef, &status,
+			&gen, &existing.SiteRef, &existing.NodeRef, &status, &existing.StoreNodeRef,
 		); err != nil {
 			return err
 		}
 		if status != "staged" {
 			return fmt.Errorf("%w: replacement handoff %q is %s", ErrInvalidCustody, pin.ReplacementID, status)
 		}
-		if existing.DestinationLeaseID == pin.DestinationLeaseID &&
+		if existing.StoreNodeRef == strings.TrimSpace(pin.StoreNodeRef) &&
+			existing.DestinationLeaseID == pin.DestinationLeaseID &&
 			existing.DestinationServerID == pin.DestinationServerID &&
 			existing.DestinationResourceGeneration == pin.DestinationResourceGeneration &&
 			existing.OwnerKey == pin.OwnerKey &&
@@ -260,13 +278,13 @@ func (s *PostgresCustodyStore) ReplacementRecipient(ctx context.Context, tenantI
 		err := tx.QueryRowContext(ctx, `
 			SELECT destination_lease_id, destination_server_id, destination_resource_generation_id,
 			       recipient_owner_public_key, recipient_owner_key_id, recipient_fingerprint,
-			       recipient_generation, recipient_site_ref, recipient_node_ref, recipient_pinned_at
+			       recipient_generation, recipient_site_ref, recipient_node_ref, recipient_pinned_at, node_ref
 			FROM stack_backup_replacement_handoffs
 			WHERE tenant_id = $1 AND stack_id = $2 AND replacement_id = $3 AND status = 'staged'
 		`, tenantID, stackID, replacementID).Scan(
 			&pin.DestinationLeaseID, &pin.DestinationServerID, &pin.DestinationResourceGeneration,
 			&pin.OwnerKey, &pin.OwnerKeyID, &pin.Fingerprint,
-			&gen, &pin.SiteRef, &pin.NodeRef, &pin.PinnedAt,
+			&gen, &pin.SiteRef, &pin.NodeRef, &pin.PinnedAt, &pin.StoreNodeRef,
 		)
 		if errors.Is(err, sql.ErrNoRows) {
 			return nil
@@ -358,7 +376,7 @@ func (s *PostgresCustodyStore) CommitReplacementCustody(ctx context.Context, ten
 		return fmt.Errorf("%w: tenant id, stack id, and replacement id are required", ErrInvalidCustody)
 	}
 	return s.withTenant(ctx, tenantID, func(tx *sql.Tx) error {
-		var ownerKey, ownerKeyID, fingerprint, siteRef, nodeRef, status string
+		var ownerKey, ownerKeyID, fingerprint, siteRef, nodeRef, status, storeNodeRef string
 		var gen int64
 		var pinnedAt time.Time
 		var targetRef, attestationRef sql.NullString
@@ -366,14 +384,14 @@ func (s *PostgresCustodyStore) CommitReplacementCustody(ctx context.Context, ten
 		err := tx.QueryRowContext(ctx, `
 			SELECT recipient_owner_public_key, recipient_owner_key_id, recipient_fingerprint,
 			       recipient_generation, recipient_site_ref, recipient_node_ref, recipient_pinned_at,
-			       node_backup_target_ref, node_custody_attestation_ref, node_binding_recorded_at, status
+			       node_backup_target_ref, node_custody_attestation_ref, node_binding_recorded_at, status, node_ref
 			FROM stack_backup_replacement_handoffs
 			WHERE tenant_id = $1 AND stack_id = $2 AND replacement_id = $3
 			FOR UPDATE
 		`, tenantID, stackID, replacementID).Scan(
 			&ownerKey, &ownerKeyID, &fingerprint,
 			&gen, &siteRef, &nodeRef, &pinnedAt,
-			&targetRef, &attestationRef, &bindingAt, &status,
+			&targetRef, &attestationRef, &bindingAt, &status, &storeNodeRef,
 		)
 		if errors.Is(err, sql.ErrNoRows) {
 			return ErrCustodyNotFound
@@ -399,9 +417,9 @@ func (s *PostgresCustodyStore) CommitReplacementCustody(ctx context.Context, ten
 			    node_backup_target_ref = $10,
 			    node_custody_attestation_ref = $11,
 			    node_binding_recorded_at = $12
-			WHERE tenant_id = $1 AND stack_id = $2 AND token_revoked_at IS NULL
+			WHERE tenant_id = $1 AND stack_id = $2 AND node_ref = $13 AND token_revoked_at IS NULL
 		`, tenantID, stackID, ownerKey, ownerKeyID, fingerprint, gen, siteRef, nodeRef, pinnedAt,
-			targetRef.String, attestationRef.String, bindingAt.Time)
+			targetRef.String, attestationRef.String, bindingAt.Time, storeNodeRef)
 		if err != nil {
 			return err
 		}

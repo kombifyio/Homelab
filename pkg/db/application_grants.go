@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"fmt"
 	"github.com/jackc/pgx/v5"
+	"slices"
 	"sort"
 	"strings"
 )
@@ -63,7 +64,7 @@ func InstallApplicationCapabilitiesWithIdentity(ctx context.Context, tx *sql.Tx,
 	tablesByPrivileges := map[string][]string{}
 	for oid, privileges := range policy.Tables {
 		var selected []string
-		for _, privilege := range []string{"SELECT", "INSERT", "UPDATE", "DELETE"} {
+		for _, privilege := range []string{"SELECT", "INSERT", "UPDATE", "UPDATE (expires_at)", "DELETE"} {
 			if privileges[privilege] {
 				selected = append(selected, privilege)
 			}
@@ -100,6 +101,12 @@ func InstallApplicationCapabilitiesWithIdentity(ctx context.Context, tx *sql.Tx,
 	if len(policy.Functions) > 0 {
 		functions := make([]string, 0, len(policy.Functions))
 		for _, signature := range policy.Functions {
+			// homelab_datasubject_definer owns these, so this login cannot grant
+			// them (42501). Migration 242 granted them before the ownership
+			// transfer. The final verification still requires that grant.
+			if slices.Contains(definerErasureFunctions, signature) {
+				continue
+			}
 			qualified := "public." + signature
 			if strings.HasPrefix(signature, "kombify_ctx.") {
 				qualified = signature

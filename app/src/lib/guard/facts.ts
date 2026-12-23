@@ -545,7 +545,11 @@ function guardUpdateHalf(evidence: GuardEvidence): Half {
   if (UPDATE_PENDING_STATES.has(postureState)) {
     return {
       state: "unknown",
-      reason: msg("guard.fact.updated.guardInProgress"),
+      reason: msg(
+        posture?.update_reason === "waits_for_running_job"
+          ? "guard.fact.updated.guardWaiting"
+          : "guard.fact.updated.guardInProgress",
+      ),
     };
   }
   if (!guard) {
@@ -657,6 +661,18 @@ function updatedFact(evidence: GuardEvidence, now: number): GuardFact {
 function recoverableFact(evidence: GuardEvidence, now: number): GuardFact {
   const recovery = evidence.extension.recovery;
   if (!recovery || (!recovery.backup && !recovery.restore_drill)) {
+    // Refused settings come first even before the first recovery report.
+    if (evidence.settings_refused) {
+      return fact(
+        "recoverable",
+        "attention",
+        msg("guard.fact.recoverable.settingsRefused"),
+        {
+          details: [msg("guard.fact.recoverable.notReported")],
+          next: msg("guard.fact.recoverable.settingsRefusedNext"),
+        },
+      );
+    }
     return fact(
       "recoverable",
       "unknown",
@@ -723,21 +739,34 @@ function recoverableFact(evidence: GuardEvidence, now: number): GuardFact {
       : state === "attention"
         ? msg("guard.fact.recoverable.attention")
         : msg("guard.fact.recoverable.unknown");
+  // Neither a backup nor a restore drill can be brought up to date while the
+  // server refuses its own saved settings: that is what to act on first.
+  const settingsFirst =
+    state !== "ok" && evidence.settings_refused
+      ? msg("guard.fact.recoverable.settingsRefused")
+      : undefined;
   const observedAt = [backup?.last_snapshot_at, drill?.verified_at]
     .filter((value): value is string => Boolean(value))
     .sort((a, b) => (Date.parse(a) || 0) - (Date.parse(b) || 0))[0];
-  return fact("recoverable", state, lead, {
-    observedAt,
-    details,
-    next:
-      state === "ok"
-        ? undefined
-        : msg(
-            state === "attention"
-              ? "guard.fact.recoverable.attentionNext"
-              : "guard.fact.recoverable.unknownNext",
-          ),
-  });
+  return fact(
+    "recoverable",
+    settingsFirst ? "attention" : state,
+    settingsFirst ?? lead,
+    {
+      observedAt,
+      details,
+      next:
+        state === "ok"
+          ? undefined
+          : msg(
+              settingsFirst
+                ? "guard.fact.recoverable.settingsRefusedNext"
+                : state === "attention"
+                  ? "guard.fact.recoverable.attentionNext"
+                  : "guard.fact.recoverable.unknownNext",
+            ),
+    },
+  );
 }
 
 const GUARD_REACH_REASON_KEYS: Record<string, MessageKey> = {

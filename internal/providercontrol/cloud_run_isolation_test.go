@@ -16,11 +16,11 @@ import (
 )
 
 const (
-	cloudRunTestProject  = "test-project-1"
-	cloudRunTestToken    = "cloud-run-test-token"
-	cloudRunTestImage    = "europe-west3-docker.pkg.dev/example/workloads/app:1"
-	cloudRunTestPrefix   = "/v2/projects/test-project-1/locations/"
-	cloudRunTestBase     = "/v2/projects/test-project-1/locations/europe-west3/services"
+	cloudRunTestProject = "test-project-1"
+	cloudRunTestToken   = "cloud-run-test-token"
+	cloudRunTestImage   = "europe-west3-docker.pkg.dev/example/workloads/app:1"
+	cloudRunTestPrefix  = "/v2/projects/test-project-1/locations/"
+	cloudRunTestBase    = "/v2/projects/test-project-1/locations/europe-west3/services"
 )
 
 func cloudRunTestKey(location, serviceID string) string {

@@ -69,7 +69,7 @@ func (s *PostgresStore) SetServerAvailabilityConfirmation(ctx context.Context, t
 			END,
 			updated_at = now()
 		WHERE tenant_id = $1 AND id = $2 AND owner_subject_id = $3
-		RETURNING `+serverRuntimeColumns, scanServerRuntime, serverID, ownerSubjectID, class, confirmedAt.UTC().Format(time.RFC3339))
+		RETURNING `+s.serverColumns(), scanServerRuntime, serverID, ownerSubjectID, class, confirmedAt.UTC().Format(time.RFC3339))
 }
 
 // SetServerAvailabilityConfirmation implements ServerAvailabilityConfirmer for

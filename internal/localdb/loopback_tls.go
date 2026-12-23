@@ -16,8 +16,8 @@ import (
 // The operator's server certificate for the loopback address. With it the
 // embedded PostgreSQL serves verified TLS on 127.0.0.1 and the supervisor can
 // give the installation's execution authorities their own verify-full logins.
-// Without it nothing changes: the native installation keeps its plain loopback
-// connections and runs no provider control or bound Advanced issuer.
+// Without it the native installation keeps its plain loopback connections, runs
+// no provider control and signs through its application login.
 const (
 	EnvEmbeddedPostgresTLSCertFile     = "HOMELAB_EMBEDDED_POSTGRES_TLS_CERT_FILE"
 	EnvEmbeddedPostgresTLSKeyFile      = "HOMELAB_EMBEDDED_POSTGRES_TLS_KEY_FILE"

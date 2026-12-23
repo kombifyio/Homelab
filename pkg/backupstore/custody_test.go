@@ -43,9 +43,9 @@ func TestCustodyUpsertEncryptsAndVerifiesReturnedRow(t *testing.T) {
 	mock.ExpectExec(regexp.QuoteMeta("SELECT set_config($1, $2, true), set_config('kombify.ctx_token', '', true)")).
 		WithArgs(custodyTenantGUC, "tenant-a").WillReturnResult(sqlmock.NewResult(0, 1))
 	mock.ExpectQuery("INSERT INTO stack_backup_stores").
-		WithArgs("tenant-a", "stack-a", "skbk-stack-a", "https://acct.r2.cloudflarestorage.com",
+		WithArgs("tenant-a", "stack-a", "", "skbk-stack-a", "https://acct.r2.cloudflarestorage.com",
 			"token-a", "access-a", sqlmock.AnyArg(), sqlmock.AnyArg()).
-		WillReturnRows(custodyRows().AddRow("tenant-a", "stack-a", "skbk-stack-a", "https://acct.r2.cloudflarestorage.com", "token-a", "access-a", returnedSecret, returnedPassword, observedAt, nil, nil))
+		WillReturnRows(custodyRows().AddRow("tenant-a", "stack-a", "skbk-stack-a", "https://acct.r2.cloudflarestorage.com", "token-a", "access-a", returnedSecret, returnedPassword, observedAt, nil, nil, ""))
 	mock.ExpectCommit()
 
 	store, err := NewPostgresCustodyStore(db, encryptor)
@@ -86,11 +86,11 @@ func TestCustodyGetDecryptsTenantScopedRow(t *testing.T) {
 	mock.ExpectBegin()
 	mock.ExpectExec(regexp.QuoteMeta("SELECT set_config($1, $2, true), set_config('kombify.ctx_token', '', true)")).
 		WithArgs(custodyTenantGUC, "tenant-a").WillReturnResult(sqlmock.NewResult(0, 1))
-	mock.ExpectQuery("SELECT tenant_id, stack_id, bucket").WithArgs("tenant-a", "stack-a").
-		WillReturnRows(custodyRows().AddRow("tenant-a", "stack-a", "skbk-stack-a", "https://acct.r2.cloudflarestorage.com", "token-a", "access-a", secret, password, time.Now(), nil, nil))
+	mock.ExpectQuery("SELECT tenant_id, stack_id, bucket").WithArgs("tenant-a", "stack-a", "").
+		WillReturnRows(custodyRows().AddRow("tenant-a", "stack-a", "skbk-stack-a", "https://acct.r2.cloudflarestorage.com", "token-a", "access-a", secret, password, time.Now(), nil, nil, ""))
 	mock.ExpectCommit()
 	store, _ := NewPostgresCustodyStore(db, encryptor)
-	got, err := store.Get(context.Background(), "tenant-a", "stack-a")
+	got, err := store.Get(context.Background(), "tenant-a", "stack-a", "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -110,11 +110,11 @@ func TestCustodyRejectsPlaintextReturnedByDatabase(t *testing.T) {
 	defer db.Close()
 	mock.ExpectBegin()
 	mock.ExpectExec(regexp.QuoteMeta("SELECT set_config($1, $2, true), set_config('kombify.ctx_token', '', true)")).WithArgs(custodyTenantGUC, "tenant-a").WillReturnResult(sqlmock.NewResult(0, 1))
-	mock.ExpectQuery("SELECT tenant_id, stack_id, bucket").WithArgs("tenant-a", "stack-a").
-		WillReturnRows(custodyRows().AddRow("tenant-a", "stack-a", "skbk-stack-a", "https://acct.r2.cloudflarestorage.com", "token-a", "access-a", "plaintext", "plaintext", time.Now(), nil, nil))
+	mock.ExpectQuery("SELECT tenant_id, stack_id, bucket").WithArgs("tenant-a", "stack-a", "").
+		WillReturnRows(custodyRows().AddRow("tenant-a", "stack-a", "skbk-stack-a", "https://acct.r2.cloudflarestorage.com", "token-a", "access-a", "plaintext", "plaintext", time.Now(), nil, nil, ""))
 	mock.ExpectCommit()
 	store, _ := NewPostgresCustodyStore(db, testEncryptor(t))
-	if _, err := store.Get(context.Background(), "tenant-a", "stack-a"); err == nil || !strings.Contains(err.Error(), "plaintext") {
+	if _, err := store.Get(context.Background(), "tenant-a", "stack-a", ""); err == nil || !strings.Contains(err.Error(), "plaintext") {
 		t.Fatalf("expected plaintext rejection, got %v", err)
 	}
 }
@@ -157,13 +157,13 @@ func TestCustodyRecordsAttestationOnlyForCurrentGeneration(t *testing.T) {
 
 	mock.ExpectBegin()
 	mock.ExpectExec(regexp.QuoteMeta("SELECT set_config($1, $2, true), set_config('kombify.ctx_token', '', true)")).WithArgs(custodyTenantGUC, "tenant-a").WillReturnResult(sqlmock.NewResult(0, 1))
-	mock.ExpectQuery("SELECT tenant_id, stack_id, bucket.*FOR UPDATE").WithArgs("tenant-a", "stack-a").
-		WillReturnRows(custodyRows().AddRow(row.TenantID, row.StackID, row.Bucket, row.Endpoint, row.TokenID, row.AccessKeyID, secret, password, updatedAt, nil, nil))
-	mock.ExpectQuery("UPDATE stack_backup_stores").WithArgs("tenant-a", "stack-a", string(verified.AttestationEvidence), attestedAt).
-		WillReturnRows(custodyRows().AddRow(row.TenantID, row.StackID, row.Bucket, row.Endpoint, row.TokenID, row.AccessKeyID, secret, password, updatedAt, string(verified.AttestationEvidence), attestedAt))
+	mock.ExpectQuery("SELECT tenant_id, stack_id, bucket.*FOR UPDATE").WithArgs("tenant-a", "stack-a", "").
+		WillReturnRows(custodyRows().AddRow(row.TenantID, row.StackID, row.Bucket, row.Endpoint, row.TokenID, row.AccessKeyID, secret, password, updatedAt, nil, nil, ""))
+	mock.ExpectQuery("UPDATE stack_backup_stores").WithArgs("tenant-a", "stack-a", "", string(verified.AttestationEvidence), attestedAt).
+		WillReturnRows(custodyRows().AddRow(row.TenantID, row.StackID, row.Bucket, row.Endpoint, row.TokenID, row.AccessKeyID, secret, password, updatedAt, string(verified.AttestationEvidence), attestedAt, ""))
 	mock.ExpectCommit()
 	store, _ := NewPostgresCustodyStore(db, encryptor)
-	recorded, err := store.RecordAttestation(context.Background(), "tenant-a", "stack-a", verified)
+	recorded, err := store.RecordAttestation(context.Background(), "tenant-a", "stack-a", "", verified)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -176,7 +176,7 @@ func TestCustodyRecordsAttestationOnlyForCurrentGeneration(t *testing.T) {
 }
 
 func custodyRows() *sqlmock.Rows {
-	return sqlmock.NewRows([]string{"tenant_id", "stack_id", "bucket", "endpoint", "token_id", "access_key_id", "secret_access_key_enc", "kopia_repo_password_enc", "updated_at", "custody_attestation_evidence", "attested_at"})
+	return sqlmock.NewRows([]string{"tenant_id", "stack_id", "bucket", "endpoint", "token_id", "access_key_id", "secret_access_key_enc", "kopia_repo_password_enc", "updated_at", "custody_attestation_evidence", "attested_at", "node_ref"})
 }
 
 func testEncryptor(t *testing.T) *auth.SecretEncryptor {

@@ -40,9 +40,16 @@ func (h crudRouteHandlers) retryStackRollout(e *httpx.Event) error {
 	req.LeaseID = strings.TrimSpace(req.LeaseID)
 	// Without a failed deploy job only the owner's exact privileged route
 	// settlement may start a rollout; the orchestrator refuses any other
-	// candidate without source_job_id.
-	if (req.SourceJobID == "" && len(req.CandidateSpec) == 0) || req.LeaseID == "" {
-		return httpx.Error(e, http.StatusBadRequest, ksapi.ErrCodeBadRequest, "source_job_id and lease_id are required", map[string]any{
+	// candidate without source_job_id. A Modern rollout may omit lease_id
+	// and bind to the recorded servers of that job. Every other kit still
+	// names its lease; the orchestrator refuses an empty lease there.
+	if req.SourceJobID == "" && len(req.CandidateSpec) == 0 {
+		return httpx.Error(e, http.StatusBadRequest, ksapi.ErrCodeBadRequest, "source_job_id is required", map[string]any{
+			detailsKeyReasonCode: "rollout_retry_target_required",
+		})
+	}
+	if req.LeaseID == "" && req.SourceJobID == "" {
+		return httpx.Error(e, http.StatusBadRequest, ksapi.ErrCodeBadRequest, "lease_id is required", map[string]any{
 			detailsKeyReasonCode: "rollout_retry_target_required",
 		})
 	}
@@ -55,18 +62,11 @@ func (h crudRouteHandlers) retryStackRollout(e *httpx.Event) error {
 			})
 		}
 	}
-	committed, _ := stackSpecMapFromValue(stack.Config[stackConfigKeySpecV2])
-	switch {
-	case orchestrator.ApprovedPrivilegedRouteSettlement(stack.Config, req.CandidateSpec):
-		settled := req.CandidateSpec
-		if len(settled) == 0 {
-			settled = committed
-		}
-		if decisionErr := h.admitApprovedPrivilegedRouteSettlementReplay(e, settled); decisionErr != nil {
-			return decisionErr
-		}
-	case len(req.CandidateSpec) > 0:
-		if decisionErr := h.admitPrivilegedRouteDecision(e, committed, req.CandidateSpec); decisionErr != nil {
+	if len(req.CandidateSpec) > 0 {
+		// The stored StackSpec stays the refused one until the server applied a
+		// choice: the first choice, its repeat and a changed one are all the
+		// owner's decision about it.
+		if decisionErr := h.admitPrivilegedRouteDecision(e, StoredStackSpec(stack), req.CandidateSpec); decisionErr != nil {
 			return decisionErr
 		}
 	}

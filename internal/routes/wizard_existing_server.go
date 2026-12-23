@@ -3,12 +3,16 @@ package routes
 import (
 	"context"
 	"fmt"
+	"net/netip"
 	"strings"
 	"time"
 
 	"github.com/kombifyio/homelab/internal/routes/stacks"
 	"github.com/kombifyio/homelab/pkg/controlplane"
+	"github.com/kombifyio/homelab/pkg/jobs"
+	"github.com/kombifyio/homelab/pkg/layout"
 	"github.com/kombifyio/homelab/pkg/orchestrator"
+	"github.com/kombifyio/homelab/pkg/serverregistry"
 )
 
 // NewWizardExistingServers connects first installation, and a join of an
@@ -73,11 +77,65 @@ func (a wizardExistingServers) resolve(ctx context.Context, req stacks.WizardExi
 	if err := validateWorkerRuntimeAssignment(*server, *worker, req.TenantID, req.OwnerID, req.StackID); err != nil {
 		return nil, err
 	}
+	// The node refuses a second home beside one its owner installed.
+	if serverCapabilitiesFromWorker(*worker).holdsOwnHome() {
+		return nil, controlplane.ErrConflict
+	}
 	canonicalID, err := assignmentServerID(*worker)
 	if err != nil || canonicalID != req.ServerID {
 		return nil, controlplane.ErrConflict
 	}
 	return worker, nil
+}
+
+// Release returns a server this founding run bound to the stack to the owner
+// as a bare server. It is used only to undo the first assignment of a
+// two-server founding when the second one fails, before any rollout.
+func (a wizardExistingServers) Release(ctx context.Context, req stacks.WizardExistingServerRequest) error {
+	releaser, ok := a.operations.serverStore.(controlplane.ServerBindingReleaser)
+	if !ok {
+		return fmt.Errorf("canonical server store cannot release a binding")
+	}
+	return releaser.ReleaseStackServerBinding(ctx, req.TenantID, req.OwnerID, req.StackID, req.ServerID)
+}
+
+// SiteKind reports where the server is as its enrollment recorded it: "home"
+// for an owner-declared local server, "cloud" for a cloud VPS, "" otherwise.
+func (a wizardExistingServers) SiteKind(ctx context.Context, req stacks.WizardExistingServerRequest) (string, error) {
+	if a.operations.serverStore == nil {
+		return "", fmt.Errorf("canonical assignment stores are unavailable")
+	}
+	server, err := a.operations.serverStore.GetServerRuntime(ctx, req.TenantID, req.ServerID)
+	if err != nil {
+		return "", err
+	}
+	if server.TenantID != req.TenantID || server.OwnerSubjectID != req.OwnerID {
+		return "", controlplane.ErrNotFound
+	}
+	switch serverregistry.NormalizeRuntimeTarget(server.RuntimeTarget).EnvironmentClass {
+	case serverregistry.EnvironmentLocal:
+		return layout.SiteKindHome, nil
+	case serverregistry.EnvironmentCloud:
+		return layout.SiteKindCloud, nil
+	}
+	return "", nil
+}
+
+// PublicIPv4 reads the server's public IPv4 from its runtime record: lease
+// addresses first, then the Guard-observed host addresses.
+func (a wizardExistingServers) PublicIPv4(ctx context.Context, req stacks.WizardExistingServerRequest) (netip.Addr, bool, error) {
+	if a.operations.serverStore == nil {
+		return netip.Addr{}, false, fmt.Errorf("canonical assignment stores are unavailable")
+	}
+	server, err := a.operations.serverStore.GetServerRuntime(ctx, req.TenantID, req.ServerID)
+	if err != nil {
+		return netip.Addr{}, false, err
+	}
+	if server.TenantID != req.TenantID || server.OwnerSubjectID != req.OwnerID {
+		return netip.Addr{}, false, controlplane.ErrNotFound
+	}
+	address, ok := jobs.ServerPublicIPv4(server.Metadata)
+	return address, ok, nil
 }
 
 func (a wizardExistingServers) Assign(ctx context.Context, req stacks.WizardExistingServerRequest) error {

@@ -14,9 +14,28 @@ import (
 	"github.com/kombifyio/homelab/internal/privatefs"
 )
 
-// WithHostedProfileDial holds the shared activation lock for the connection's
-// whole lifetime. Apply holds the exclusive lock while changing the profile.
+// AcquireHostedProfile admits the applied profile and holds the shared
+// activation lock until release. Apply holds the exclusive lock while changing
+// the profile.
 func AcquireHostedProfile(ctx context.Context) (func(), error) {
+	release, err := holdActivation(ctx, syscall.LOCK_SH)
+	if err != nil {
+		return nil, err
+	}
+	if err = admitHostedProfile(authorityDirectory); err != nil {
+		release()
+		return nil, err
+	}
+	return release, nil
+}
+
+// changeActivation takes the exclusive side of the activation lock: it waits
+// for the connections admitted under the current record.
+func changeActivation(ctx context.Context) (func(), error) {
+	return holdActivation(ctx, syscall.LOCK_EX)
+}
+
+func holdActivation(ctx context.Context, side int) (func(), error) {
 	if os.Geteuid() != 0 {
 		return nil, errors.New("RIL profile requires root")
 	}
@@ -35,7 +54,7 @@ func AcquireHostedProfile(ctx context.Context) (func(), error) {
 		return nil, err
 	}
 	for {
-		err = syscall.Flock(int(file.Fd()), syscall.LOCK_SH|syscall.LOCK_NB)
+		err = syscall.Flock(int(file.Fd()), side|syscall.LOCK_NB)
 		if err == nil {
 			break
 		}
@@ -50,13 +69,7 @@ func AcquireHostedProfile(ctx context.Context) (func(), error) {
 		case <-time.After(50 * time.Millisecond):
 		}
 	}
-	release := func() { _ = syscall.Flock(int(file.Fd()), syscall.LOCK_UN); _ = file.Close() }
-	if err = admitHostedProfile("/var/lib/homelab-guard-executor"); err != nil {
-		release()
-		return nil, err
-	}
-	var once sync.Once
-	return func() { once.Do(release) }, nil
+	return sync.OnceFunc(func() { _ = syscall.Flock(int(file.Fd()), syscall.LOCK_UN); _ = file.Close() }), nil
 }
 
 // WithHostedProfileDial holds admission until the connection closes.

@@ -44,19 +44,26 @@ type RuntimeConfig struct {
 	OnWorkerParked                      func(OperationRef)
 	AutomaticProvisionResolutionSubject string
 	TerminalFailureObserver             TerminalFailureObserver
+	ProviderCreates                     ProviderCreateAuthorizer
+	AbuseGuardrails                     AbuseGuardrails
+	ProviderCapacityLatchTTL            time.Duration
 }
 
 // Runtime owns the durable ledger, adapter registry, application service, and
 // bounded reconciler used by Homelab provider control.
 type Runtime struct {
-	registry    *Registry
-	ledger      *PostgresLedger
-	coordinator *Coordinator
-	application *ApplicationService
-	reconciler  *Reconciler
-	worker      *Worker
-	activation  MutationActivationGate
-	auxiliary   []func(context.Context)
+	registry        *Registry
+	ledger          *PostgresLedger
+	coordinator     *Coordinator
+	application     *ApplicationService
+	reconciler      *Reconciler
+	worker          *Worker
+	activation      MutationActivationGate
+	providerCreates ProviderCreateAuthorizer
+	abuseGuardrails AbuseGuardrails
+	capacityLatch   *ProviderCapacityLatch
+	now             func() time.Time
+	auxiliary       []func(context.Context)
 }
 
 // NewRuntime constructs the fail-closed production composition. A verifier and
@@ -110,6 +117,10 @@ func NewRuntime(cfg RuntimeConfig) (*Runtime, error) {
 	runtime := &Runtime{
 		registry: registry, ledger: ledger, coordinator: coordinator, application: application,
 		reconciler: reconciler, activation: activation,
+		providerCreates: cfg.ProviderCreates,
+		abuseGuardrails: cfg.AbuseGuardrails,
+		capacityLatch:   newProviderCapacityLatch(cfg.ProviderCapacityLatchTTL),
+		now:             cfg.Now,
 	}
 	var automaticResolver *automaticProvisionResolver
 	if strings.TrimSpace(cfg.AutomaticProvisionResolutionSubject) != "" {

@@ -14,6 +14,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -23,7 +24,9 @@ import (
 	agentpkg "github.com/kombifyio/homelab/pkg/agent"
 	"github.com/kombifyio/homelab/pkg/api/agentpb"
 	"github.com/kombifyio/homelab/pkg/guardbinding"
+	"github.com/kombifyio/homelab/pkg/guardlayout"
 	"github.com/kombifyio/homelab/pkg/guardrelease"
+	"github.com/kombifyio/homelab/pkg/nodehome"
 	"github.com/kombifyio/homelab/pkg/stackkitcommand"
 )
 
@@ -52,7 +55,20 @@ type Remote struct {
 	mu     sync.Mutex
 	caps   []string
 	capsAt time.Time
+	// terminal is the terminal observation of the cached capability answer.
+	terminal *TerminalObservation
+	// Terminal unit convergence (design 8.2): one request at a time, and a
+	// back-off after a failed answer.
+	terminalConverging bool
+	terminalBackoff    time.Duration
+	terminalNextTry    time.Time
 }
+
+// Back-off of terminal unit convergence after a failed answer.
+const (
+	terminalConvergeFirstBackoff = time.Minute
+	terminalConvergeMaxBackoff   = 30 * time.Minute
+)
 
 // NewRemote returns a Remote speaking to the executor socket.
 func NewRemote(socket, handoffDir string) *Remote {
@@ -99,6 +115,9 @@ func (r *Remote) ExecuteStreaming(ctx context.Context, command *agentpb.StackKit
 	if err != nil {
 		return r.FailureResult(command, err)
 	}
+	if stackkitcommand.IsMutatingCommand(command) {
+		defer r.forgetCapabilities()
+	}
 	started := false
 	payload, err := r.Client.Call(ctx, OpStackKitExecute, params, func(frame Frame) {
 		switch frame.Type {
@@ -121,9 +140,10 @@ func (r *Remote) ExecuteStreaming(ctx context.Context, command *agentpb.StackKit
 		switch {
 		case ctx.Err() != nil:
 			return r.FailureResult(command, ctx.Err())
-		case started && (!errors.As(err, &denial) || denial.Code == CodeUnavailable):
+		case started && (!errors.As(err, &denial) || denial.Code == CodeUnavailable || stackkitcommand.IsOwnerRecoveryOperation(command.GetOperation())):
 			// The effect began and the privileged side vanished before a result:
-			// the outcome is unknown, not failed.
+			// the outcome is unknown, not failed. A started recovery command
+			// without any result may have left Pocket ID paused.
 			return guardbinding.UnknownOutcomeResult(command.GetCommandId(), "executor_lost_after_start")
 		default:
 			return r.FailureResult(command, err)
@@ -158,8 +178,9 @@ func (r *Remote) PowerOff(ctx context.Context) error {
 }
 
 func (r *Remote) executeParams(ctx context.Context, command *agentpb.StackKitCommand) (ExecuteParams, error) {
-	if admission, ok := guardbinding.AdmissionFrom(ctx); ok && decodesStrictly(admission.Raw) {
-		return ExecuteParams{Command: admission.Raw, Binding: admission.Binding}, nil
+	var admitted agentpb.StackKitCommand
+	if admission, ok := guardbinding.AdmissionFrom(ctx); ok && protojson.Unmarshal(admission.Raw, &admitted) == nil {
+		return ExecuteParams{Command: admission.Raw, Binding: admission.Binding, RequireSignedRuntime: admitted.AutomaticPolicyAuthorized || admitted.GetUpdateInspection() != nil}, nil
 	}
 	// A command the Guard built itself (a reconciliation probe) has no control
 	// plane admission; it is bound to its own digest and a short authority.
@@ -175,42 +196,21 @@ func (r *Remote) executeParams(ctx context.Context, command *agentpb.StackKitCom
 	if command.GetTimeoutSeconds() > 0 {
 		timeout = time.Duration(command.GetTimeoutSeconds()) * time.Second
 	}
-	return ExecuteParams{Command: raw, Binding: guardbinding.Binding{
+	return ExecuteParams{Command: raw, RequireSignedRuntime: command.GetAutomaticPolicyAuthorized() || command.GetUpdateInspection() != nil, Binding: guardbinding.Binding{
 		CommandID: command.GetCommandId(), Operation: command.GetOperation().String(), PayloadDigest: digest,
 		AuthorityExpiresAt: r.now().Add(timeout + syntheticAuthorityMargin), ContractVersion: guardbinding.LegacyContractVersion,
 	}}, nil
 }
 
-func decodesStrictly(raw []byte) bool {
-	return protojson.Unmarshal(raw, &agentpb.StackKitCommand{}) == nil
-}
-
-// HostMaintenanceCapabilities reports what host maintenance the executor admits,
-// cached for a minute so a heartbeat never waits on the socket.
-func (r *Remote) HostMaintenanceCapabilities() []string {
-	var capabilities []string
-	for _, capability := range r.capabilities() {
-		if !applicationCapability(capability) && capability != PowerCapability {
-			capabilities = append(capabilities, capability)
-		}
+// InstalledUpdateSupport is a fresh measurement, independent of the capability cache.
+func (r *Remote) InstalledUpdateSupport(ctx context.Context) (*stackkitcommand.InstalledUpdateSupport, error) {
+	ctx, cancel := context.WithTimeout(ctx, supportTimeout+time.Second)
+	defer cancel()
+	var proof stackkitcommand.InstalledUpdateSupport
+	if err := r.Client.CallInto(ctx, OpInstalledUpdateSupport, nil, &proof); err != nil {
+		return nil, err
 	}
-	return capabilities
-}
-
-func applicationCapability(capability string) bool {
-	return capability == stackkitcommand.ApplicationAdoptionCapability || capability == stackkitcommand.ApplicationConnectorCapability || capability == stackkitcommand.ReviewedConnectorCapability
-}
-
-// ApplicationCapabilities relays the privileged executor's release-derived
-// admission through the same cached capability protocol.
-func (r *Remote) ApplicationCapabilities() []string {
-	var capabilities []string
-	for _, capability := range r.capabilities() {
-		if applicationCapability(capability) {
-			capabilities = append(capabilities, capability)
-		}
-	}
-	return capabilities
+	return &proof, nil
 }
 
 // PowerAvailable reports whether the privileged executor admits the UPS power
@@ -231,17 +231,119 @@ func (r *Remote) capabilities() []string {
 	if !r.capsAt.IsZero() && r.now().Sub(r.capsAt) < capabilityCacheTTL {
 		return append([]string(nil), r.caps...)
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), probeTimeout+3*time.Second)
 	defer cancel()
-	var response struct {
-		Capabilities []string `json:"capabilities"`
-	}
+	var response CapabilitiesAnswer
 	if err := r.Client.CallInto(ctx, OpStackKitCapabilities, nil, &response); err != nil {
-		r.caps, r.capsAt = nil, r.now()
+		r.caps, r.capsAt, r.terminal = nil, r.now(), nil
 		return nil
 	}
-	r.caps, r.capsAt = response.Capabilities, r.now()
+	r.caps, r.capsAt, r.terminal = response.Capabilities, r.now(), response.Terminal
+	r.noteTerminalUnits()
 	return append([]string(nil), r.caps...)
+}
+
+// noteTerminalUnits starts terminal unit convergence when a fresh capability
+// answer reports the units stale, and after a failed answer once its back-off
+// (1 min, doubling, at most 30 min) has passed. The executor decides whether
+// the host may converge at all; a refusal is retried on the next answer.
+// r.mu is held.
+func (r *Remote) noteTerminalUnits() {
+	o := r.terminal
+	// The executor refuses convergence while the host is in recovery or an
+	// update trial is open, on a Guard-only substrate and without the split
+	// unit: the daemon does not ask then.
+	if o == nil || r.terminalConverging || !o.Split || o.GuardOnly || o.Recovery || o.TrialOpen {
+		return
+	}
+	now := r.now()
+	switch o.Units {
+	case guardlayout.TerminalUnitsCurrent:
+		r.terminalBackoff, r.terminalNextTry = 0, time.Time{}
+		return
+	case guardlayout.TerminalUnitsFailed:
+		if r.terminalBackoff == 0 {
+			r.terminalBackoff, r.terminalNextTry = terminalConvergeFirstBackoff, now.Add(terminalConvergeFirstBackoff)
+			return
+		}
+		if now.Before(r.terminalNextTry) {
+			return
+		}
+		r.terminalBackoff = min(2*r.terminalBackoff, terminalConvergeMaxBackoff)
+		r.terminalNextTry = now.Add(r.terminalBackoff)
+	case guardlayout.TerminalUnitsStale:
+		// After a refusal the stale answer waits out the same back-off.
+		if now.Before(r.terminalNextTry) {
+			return
+		}
+	default:
+		return
+	}
+	r.terminalConverging = true
+	go r.convergeTerminalUnits()
+}
+
+// convergeTerminalUnits asks the executor once. After a success or a failure
+// the executor recorded, it drops the cached answer, so the next capability
+// read reports the outcome (a failure then backs off as failed). A refusal or
+// a request that did not reach the executor keeps the cached answer and backs
+// off like a failure (1 min, doubling, at most 30 min), so the executor is not
+// asked, and does not log, on every capability read.
+func (r *Remote) convergeTerminalUnits() {
+	ctx, cancel := context.WithTimeout(context.Background(), probeTimeout+3*time.Second)
+	defer cancel()
+	var result TerminalUnitsResult
+	err := r.Client.CallInto(ctx, OpTerminalUnitsConverge, nil, &result)
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.terminalConverging = false
+	switch {
+	case err == nil, IsCode(err, CodeFailed):
+		// The next answer reports current (which resets the back-off) or
+		// failed (which continues it).
+		r.capsAt = time.Time{}
+	default:
+		if r.terminalBackoff == 0 {
+			r.terminalBackoff = terminalConvergeFirstBackoff
+		} else {
+			r.terminalBackoff = min(2*r.terminalBackoff, terminalConvergeMaxBackoff)
+		}
+		r.terminalNextTry = r.now().Add(r.terminalBackoff)
+	}
+}
+
+// TerminalContainerAvailable reports whether the executor advertises
+// TerminalContainerCapability in its cached capability answer: a container
+// terminal session can open on this host.
+func (r *Remote) TerminalContainerAvailable() bool {
+	return slices.Contains(r.capabilities(), TerminalContainerCapability)
+}
+
+// TerminalPosture is the application terminal posture of this Guard from the
+// cached capability answer (design 9.3). An executor that reports no terminal
+// observation predates the terminal: unsupported.
+func (r *Remote) TerminalPosture() string {
+	r.capabilities()
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return terminalPosture(r.terminal)
+}
+
+func terminalPosture(observation *TerminalObservation) string {
+	switch {
+	case observation == nil || !observation.Split || observation.GuardOnly || observation.Recovery || observation.TrialOpen:
+		// No session can open now: recovery, an open update trial, a
+		// Guard-only substrate, the legacy layout, or an executor that
+		// predates the terminal.
+		return guardbinding.PostureTerminalUnsupported
+	case observation.Switch != TerminalSwitchStateOn:
+		return guardbinding.PostureTerminalHostOff
+	case observation.Engine != TerminalEngineSupported:
+		return guardbinding.PostureTerminalEngineUnsupported
+	case observation.Units != guardlayout.TerminalUnitsCurrent:
+		return guardbinding.PostureTerminalUnitsStale
+	}
+	return guardbinding.PostureTerminalAvailable
 }
 
 // ProbeDocker runs a fixed container probe through the executor. name and args
@@ -291,6 +393,36 @@ func (r *Remote) HouseholdList(ctx context.Context) (Observation, error) {
 	var observation Observation
 	err := r.Client.CallInto(ctx, OpHouseholdList, nil, &observation)
 	return observation, err
+}
+
+// ObserveHome asks the executor which StackKits home is installed on this host.
+func (r *Remote) ObserveHome(ctx context.Context) (nodehome.Observation, error) {
+	var home nodehome.Observation
+	err := r.Client.CallInto(ctx, OpHomeObserve, nil, &home)
+	return home, err
+}
+
+// ResumeIdentityRuntime asks the executor to unpause what an interrupted
+// recovery command left paused.
+func (r *Remote) ResumeIdentityRuntime(ctx context.Context) (Observation, error) {
+	var observation Observation
+	err := r.Client.CallInto(ctx, OpRecoveryResume, nil, &observation)
+	return observation, err
+}
+
+// InterruptedBackups asks the executor which backups keep applications stopped
+// and how the named one ended.
+func (r *Remote) InterruptedBackups(ctx context.Context, operationID string) (BackupInterruption, error) {
+	var result BackupInterruption
+	err := r.Client.CallInto(ctx, OpBackupInterrupted, BackupOperationParams{OperationID: operationID}, &result)
+	return result, err
+}
+
+// ResumeBackup asks the executor to finish one interrupted backup.
+func (r *Remote) ResumeBackup(ctx context.Context, operationID string) (BackupInterruption, error) {
+	var result BackupInterruption
+	err := r.Client.CallInto(ctx, OpBackupResume, BackupOperationParams{OperationID: operationID}, &result)
+	return result, err
 }
 
 // ProbeDockerKind runs one of the executor's fixed container probes by its kind
@@ -366,6 +498,7 @@ func (r *Remote) EnsureRuntimeEvidence(ctx context.Context, cfg agentpkg.StackKi
 		},
 		install: func(ctx context.Context, p RuntimeInstallParams) (RuntimeEvidence, error) {
 			var result RuntimeEvidence
+			defer r.forgetCapabilities()
 			err := r.Client.CallInto(ctx, OpRuntimeInstall, p, &result)
 			return result, err
 		},
@@ -481,7 +614,13 @@ func (r *Remote) EnsureHomelabRuntime(ctx context.Context, cfg agentpkg.HomelabR
 	if staged.AlreadyCurrent {
 		return result, nil
 	}
+	// The commit restarts this Guard. The hold stays until then.
+	release, err := cfg.Hold(ctx)
+	if err != nil {
+		return result, err
+	}
 	if err := r.Client.CallInto(ctx, OpUpdateCommit, CommitParams{Version: staged.Version, SHA256: staged.SHA256}, nil); err != nil {
+		release()
 		return result, err
 	}
 	result.AgentUpdated = true

@@ -4,11 +4,21 @@
   their first steps replace the bare way back, which stays below them.
 -->
 <script lang="ts">
+  import { UseCaseFirstSteps } from "@kombiverselabs/ui/usecase";
   import UseCaseRunProgress from "./UseCaseRunProgress.svelte";
-  import UseCaseFirstSteps from "../usecase-onboarding/UseCaseFirstSteps.svelte";
+  import {
+    readyHead,
+    stepAction,
+    stepDetail,
+  } from "../usecase-onboarding/FirstStepParts.svelte";
+  import {
+    FirstStepChoices,
+    loadReadyUseCases,
+    type ReadyUseCase,
+  } from "../usecase-onboarding/readyFirstSteps.svelte.js";
   import type { WizardRunResponse } from "#lib/api/wizardRuns.js";
   import { START_PAGE_HREF } from "#lib/navigation.js";
-  import { tr } from "#lib/i18n.svelte.js";
+  import { getLocale, tr } from "#lib/i18n.svelte.js";
 
   let {
     result,
@@ -27,6 +37,25 @@
   } = $props();
 
   let rolledOut = $state(false);
+
+  // Only the use cases this run added, once every job completed.
+  const locale = $derived(getLocale());
+  const choices = new FirstStepChoices();
+  let ready = $state<ReadyUseCase[]>([]);
+  $effect(() => {
+    if (!rolledOut || !stackId) {
+      ready = [];
+      return;
+    }
+    let current = true;
+    void loadReadyUseCases(stackId, result.run_id ?? "").then((found) => {
+      if (current) ready = found;
+    });
+    return () => {
+      current = false;
+    };
+  });
+  const stackLabel = $derived(stackName || result.name || "");
 </script>
 
 <section
@@ -80,13 +109,43 @@
       </a>
     {/if}
   {/snippet}
-  {#if rolledOut}
-    <UseCaseFirstSteps
-      {stackId}
-      runId={result.run_id}
-      stackName={stackName || result.name || ""}
-      footer={ways}
-    />
+  {#snippet foot()}
+    {#if choices.anyAgentOpen(ready)}
+      <button
+        type="button"
+        data-kx="control"
+        data-testid="first-steps-all-kubi"
+        onclick={() => choices.handAllToKubi(ready, locale)}
+      >
+        {tr("useCaseFirstSteps.allToKubi")}
+      </button>
+    {/if}
+    {@render ways()}
+  {/snippet}
+  {#if ready.length > 0}
+    <div class="mt-4 grid gap-3.5" data-testid="use-case-ready-steps">
+      {#each ready as useCase, index (useCase.slug)}
+        <UseCaseFirstSteps
+          steps={choices.items(useCase, locale)}
+          {locale}
+          heading="eyebrow"
+          title={tr("useCaseFirstSteps.title")}
+          foot={index === ready.length - 1 && (choices.anyAgentOpen(ready) || !embedded)
+            ? foot
+            : undefined}
+        >
+          {#snippet head()}
+            {@render readyHead(useCase, stackLabel)}
+          {/snippet}
+          {#snippet action(step)}
+            {@render stepAction(choices, useCase, step)}
+          {/snippet}
+          {#snippet detail(step)}
+            {@render stepDetail(choices, useCase, step)}
+          {/snippet}
+        </UseCaseFirstSteps>
+      {/each}
+    </div>
   {:else}
     <div class="mt-4 flex flex-wrap gap-2">
       {@render ways()}

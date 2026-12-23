@@ -31,6 +31,9 @@ var (
 	ErrRevisionConflict    = errors.New("stackrouting: revision conflict")
 	ErrIdempotencyConflict = errors.New("stackrouting: idempotency conflict")
 	ErrRolloutInProgress   = errors.New("stackrouting: rollout in progress")
+	// ErrChangeUnfinished: an earlier change of the stack must finish first;
+	// the routing is saved and its rollout waits for the same request again.
+	ErrChangeUnfinished = errors.New("stackrouting: an earlier change is unfinished")
 )
 
 // Principal is trusted request identity after the product auth boundary.

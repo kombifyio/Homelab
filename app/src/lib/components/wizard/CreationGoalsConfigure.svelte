@@ -122,7 +122,7 @@
   }
 </script>
 
-<header class="goals-heading">
+<header class="goals-heading" class:single={Boolean(single)}>
   <div>
     <p class="eyebrow">{tr("wizard.preview.eyebrow")}</p>
     {#if single}
@@ -262,6 +262,16 @@
 </div>
 
 <style>
+  .goals-heading,
+  .configure {
+    width: 100%;
+    max-width: 1180px;
+    margin-inline: auto;
+  }
+  .goals-heading.single,
+  .configure.single {
+    max-width: 820px;
+  }
   .goals-heading {
     padding-block: 10px 8px;
   }

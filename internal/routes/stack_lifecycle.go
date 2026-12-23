@@ -415,6 +415,14 @@ func (h stackLifecycleRouteHandlers) executeManagedRuntimeExpansion(
 			"stack_id": stack.ID,
 		})
 	}
+	if _, regionErr := monthlyruntime.AdmitOrderRegion(effective.ProviderID, effective.ProviderRegion,
+		middleware.EUResidencyOnly(e.Request.Context(), !h.deploymentMode.IsSaaS())); regionErr != nil {
+		return nil, httpx.Error(e, http.StatusForbidden, ksapi.ErrCodeForbidden,
+			"This account can only have servers inside the European Union", map[string]any{
+				managedRuntimeDetailsReasonCodeKey: monthlyruntime.OrderOutsideEUReason,
+				managedRuntimeDetailsRetryableKey:  false,
+			})
+	}
 	if decision := h.evaluateManagedRuntimeServerEntitlement(e.Request.Context(), ownerID, managedRuntimeRequestFromEffectiveIntent(effective)); decision.Denied {
 		return nil, httpx.Error(e, http.StatusForbidden, ksapi.ErrCodeForbidden, decision.Message, decision.Details())
 	}
@@ -585,9 +593,15 @@ func normalizeManagedRuntimeServerRequest(req managedRuntimeServerRequest) (mana
 	req.RuntimeOfferingID = strings.TrimSpace(req.RuntimeOfferingID)
 	req.ProviderRegion = strings.TrimSpace(req.ProviderRegion)
 	req.IONOSDatacenter = strings.TrimSpace(req.IONOSDatacenter)
+	orderRegion, err := monthlyruntime.AdmitOrder(req.ProviderID, req.ProviderRegion, req.IONOSDatacenter, false)
+	if err != nil {
+		return req, err
+	}
 	if req.ProviderID == providercatalog.ProviderIONOS {
 		req.IONOSDatacenter = monthlyruntime.NormalizeIONOSDatacenter(firstNonEmptyString(req.IONOSDatacenter, req.ProviderRegion))
 		req.ProviderRegion = req.IONOSDatacenter
+	} else {
+		req.ProviderRegion = orderRegion
 	}
 	req.StackKit = strings.TrimSpace(req.StackKit)
 	req.Services, err = normalizeManagedRuntimeRequestServices(req.Services)
@@ -633,7 +647,7 @@ func managedRuntimeContainsControl(value string) bool {
 
 func managedRuntimeProviderRegion(provider string, req managedRuntimeServerRequest, stack managedRuntimeStackRef) string {
 	if provider != providercatalog.ProviderIONOS {
-		return ""
+		return canonicalManagedRuntimeRequestRegion(req)
 	}
 	return monthlyruntime.NormalizeIONOSDatacenter(firstNonEmptyString(
 		req.IONOSDatacenter,

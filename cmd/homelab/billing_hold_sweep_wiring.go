@@ -90,11 +90,12 @@ var _ monthlyruntime.BillingHoldTenantDirectory = stackTenantBillingHoldDirector
 // at boot, before the monthly-runtime service exists, and bound to it when the
 // routes compose the service. Until it is bound a pass does nothing.
 type billingHoldExpirySweep struct {
-	directory monthlyruntime.BillingHoldTenantDirectory
-	lock      *backgroundlock.Locker
-	log       *logger.Logger
-	interval  time.Duration
-	timeout   time.Duration
+	directory  monthlyruntime.BillingHoldTenantDirectory
+	homeAccess monthlyruntime.HomeAccessReader
+	lock       *backgroundlock.Locker
+	log        *logger.Logger
+	interval   time.Duration
+	timeout    time.Duration
 
 	mu  sync.RWMutex
 	svc *monthlyruntime.Service
@@ -108,11 +109,12 @@ func newBillingHoldExpirySweep(boot *v2Boot, log *logger.Logger) *billingHoldExp
 		return nil
 	}
 	return &billingHoldExpirySweep{
-		directory: stackTenantBillingHoldDirectory{db: boot.db.DB},
-		lock:      boot.backgroundLock,
-		log:       log,
-		interval:  billingHoldSweepInterval,
-		timeout:   billingHoldSweepTickTimeout,
+		directory:  stackTenantBillingHoldDirectory{db: boot.db.DB},
+		homeAccess: postgresHomeAccess{db: boot.db.DB, defaultTenant: boot.defaultTenant},
+		lock:       boot.backgroundLock,
+		log:        log,
+		interval:   billingHoldSweepInterval,
+		timeout:    billingHoldSweepTickTimeout,
 	}
 }
 
@@ -126,6 +128,7 @@ func (s *billingHoldExpirySweep) bind(svc *monthlyruntime.Service) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	svc.BillingHoldTenants = s.directory
+	svc.HomeAccess = s.homeAccess
 	s.svc = svc
 }
 
@@ -191,6 +194,7 @@ func (s *billingHoldExpirySweep) pass(loopCtx, lockedCtx context.Context) {
 	defer cancel()
 	result, err := svc.SweepExpiredBillingHolds(passCtx, monthlyruntime.MaxBillingExportSweepLimit)
 	shuttingDown := loopCtx.Err() != nil
+	reportUnreachableHomes(s.log, result.Unreachable)
 	partial := len(result.CleanedUp) > 0 || len(result.Failures) > 0 || result.Truncated
 	if err != nil && shuttingDown && !partial {
 		// Shutdown with no partial work to record: the leases not reached are
@@ -210,6 +214,8 @@ func (s *billingHoldExpirySweep) pass(loopCtx, lockedCtx context.Context) {
 		"decommissioned", len(result.Decommissioned),
 		"backup_stores_retired", len(result.BackupStoresRetired),
 		"failures", len(result.Failures),
+		"unreachable_homes", len(result.Unreachable),
+		"homes_unread", result.HomesUnread,
 		"truncated", result.Truncated,
 	}
 	// Every completed pass logs one line, including an empty one, so the

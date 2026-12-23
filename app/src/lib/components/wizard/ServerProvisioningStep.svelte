@@ -26,6 +26,7 @@
     type ServerProvisioningMode,
     type StackConfig,
     type ManagedProviderID,
+    type RuntimeOfferingID,
   } from "#lib/wizard/index.js";
   import { tr, type MessageKey } from "#lib/i18n.svelte.js";
   import { useCreationContext } from "#lib/creation/context.js";
@@ -42,6 +43,7 @@
     selectionReady = $bindable(true),
     detailsVisible = $bindable(false),
     onmanagedproviderselect,
+    onuseredit,
     reviewMode = false,
     joinSurface = false,
     substepOffset = 0,
@@ -54,6 +56,8 @@
     reviewMode?: boolean;
     joinSurface?: boolean;
     onmanagedproviderselect?: (provider: ManagedProviderID) => void;
+    /** Reports an explicit user provisioning choice (buttons do not fire input/change). */
+    onuseredit?: () => void;
     /**
      * Sub-steps shown before this module. It is a size container, which scopes
      * CSS counters, so it cannot continue the count of the step on its own.
@@ -99,11 +103,7 @@
       $allFeatures.get("monthly_runtime_cloudkit")?.enabled === true,
   );
   const visibleManagedProviders = $derived(
-    monthlyRuntimeAvailable
-      ? managedProviders.filter(
-          (provider) => $allFeatures.get(provider.featureKey)?.enabled === true,
-        )
-      : [],
+    monthlyRuntimeAvailable ? managedProviders : [],
   );
   // A plan can hold the managed runtime features and still include no
   // server (Starter). Where a plan is sold, the account's signed budget is
@@ -116,13 +116,17 @@
         )?.value ?? visibleManagedProviders[0]?.value)
       : undefined,
   );
+  const allowanceOffering = $derived(config.runtimeOfferingId);
   let allowanceAnswer = $state<{
-    provider: string;
+    provider: ManagedProviderID;
+    offering: RuntimeOfferingID;
     answer: ManagedServerAllowance;
   } | null>(null);
-  // A check in flight keeps the last answer for the same provider.
+  // An answer for another package cannot enable this selection.
   const managedAllowance = $derived(
-    allowanceProvider && allowanceAnswer?.provider === allowanceProvider
+    allowanceProvider &&
+      allowanceAnswer?.provider === allowanceProvider &&
+      allowanceAnswer.offering === allowanceOffering
       ? allowanceAnswer.answer
       : "pending",
   );
@@ -134,8 +138,18 @@
   const noServerInPlan = $derived(
     allowanceProvider !== undefined && managedAllowance === "none",
   );
+  const verificationFailed = $derived(
+    entitlementVerificationFailed ||
+      (allowanceProvider !== undefined && managedAllowance === "unknown"),
+  );
   const managedRuntimeSelectable = $derived(
-    visibleManagedProviders.length > 0 && !noServerInPlan && !allowancePending,
+    visibleManagedProviders.length > 0 &&
+      (allowanceProvider === undefined || managedAllowance === "included"),
+  );
+  // An unavailable check for the initial provider must not hide a different
+  // eligible provider. Opening the options never grants provisioning access.
+  const canEditManaged = $derived(
+    visibleManagedProviders.length > 0 && !noServerInPlan,
   );
   const missingBaseFeatures = $derived(
     [
@@ -156,7 +170,9 @@
       (missingBaseFeatures.length > 0 || noServerInPlan),
   );
   const managedSummary = $derived(
-    entitlementVerificationFailed
+    managedAllowance === "tier_required"
+      ? tr("wizard.server.fit.reason.entitlement")
+      : verificationFailed
       ? tr("wizard.server.managed.verificationFailedCaption")
       : !$featuresReady || $featuresLoading || allowancePending
         ? tr("wizard.server.managed.checking")
@@ -165,9 +181,11 @@
           : tr("wizard.server.managed.unavailable"),
   );
   const managedUnavailableReason = $derived.by(() => {
+    if (managedAllowance === "tier_required")
+      return tr("wizard.server.managed.entitlementRequiredNote");
     if ($featuresErrorKind === "auth")
       return tr("wizard.server.managed.authFailed");
-    if (entitlementVerificationFailed)
+    if (verificationFailed)
       return tr("wizard.server.managed.verificationFailed");
     if (!$featuresReady || $featuresLoading || allowancePending)
       return tr("wizard.server.managed.checking");
@@ -176,10 +194,7 @@
         "{features}",
         missingBaseFeatures.map((feature) => feature.label).join(", "),
       );
-    return tr("wizard.server.managed.providersMissing").replace(
-      "{providers}",
-      managedProviders.map((provider) => provider.label).join(", "),
-    );
+    return tr("wizard.server.managed.unavailable");
   });
 
   let ownEntry = $state<"install-command" | "connect-remote">(
@@ -212,10 +227,13 @@
       ? ownEntry
       : config.serverProvisioning.mode,
   );
-  const pathReady = $derived(
+  let offeringReady = $state(false);
+  // Keep the choices reachable during rechecks and on a failed lookup.
+  // Only the verified, explicitly selected package can advance the wizard.
+  const showPathDetails = $derived(
     !shopping &&
       (branch === "new"
-        ? selectedEntry === "kombify-cloud" && managedRuntimeSelectable
+        ? selectedEntry === "kombify-cloud" && visibleManagedProviders.length > 0 && !planNeeded
         : selectedEntry !== "kombify-cloud"),
   );
   const choices = $derived(
@@ -233,12 +251,19 @@
   let selectionRevision = 0;
   let notifiedManagedProvider: ManagedProviderID | null = null;
 
+  const RETURN_RECHECK_DELAYS_MS = [3_000, 5_000, 8_000];
+  let returnRecheckAttempt = $state(0);
+
   onMount(() => {
-    void creation.features.load();
+    void creation.features.load(managedReturnPending);
   });
 
   async function selectMode(mode: string, reveal = true) {
-    if (mode === "kombify-cloud" && !managedRuntimeSelectable) return;
+    if (mode === "kombify-cloud" && !canEditManaged) {
+      // A plan offer is a choice to review, never a provisioning allowance.
+      if (planNeeded) shopping = false;
+      return;
+    }
     if (mode !== "partner") {
       const owned = mode === "install-command" || mode === "connect-remote";
       const runtimeMode =
@@ -271,6 +296,7 @@
   }
 
   function chooseMode(mode: string) {
+    onuseredit?.();
     endManagedReturn();
     void selectMode(mode);
   }
@@ -283,18 +309,16 @@
   }
 
   function selectBranch(value: "owned" | "new") {
-    endManagedReturn();
     if (branch === value) return;
+    onuseredit?.();
+    endManagedReturn();
     branch = value;
     if (value === "owned") void selectMode(ownEntry, false);
-    else
-      void selectMode(
-        managedRuntimeSelectable ? "kombify-cloud" : "partner",
-        false,
-      );
+    else void selectMode("kombify-cloud", false);
   }
 
   function selectSystem(system: "ubuntu" | "proxmox") {
+    onuseredit?.();
     ownSystem = system;
     applyServerProvisioningMode(
       config,
@@ -302,9 +326,16 @@
     );
   }
 
-  function selectManagedProvider(provider: ManagedProviderID) {
+  function selectManagedProvider(
+    provider: ManagedProviderID,
+    userInitiated = true,
+  ) {
     if (!visibleManagedProviders.some((item) => item.value === provider))
       return;
+    if (userInitiated) {
+      onuseredit?.();
+      config.providerChosen = true;
+    }
     config.providerId = provider;
     notifiedManagedProvider = provider;
     onmanagedproviderselect?.(provider);
@@ -312,16 +343,35 @@
       config.ionosDatacenter = normalizeIonosDatacenter(config.ionosDatacenter);
   }
 
-  // Only the latest check answers; a changed provider or a retry starts one.
+  // Only the latest check for this provider and package can answer.
   $effect(() => {
     const provider = allowanceProvider;
+    const offering = allowanceOffering;
     void allowanceRevision;
     const plan = untrack(() => creation.managedPlan);
     const check = ++allowanceCheck;
+    allowanceAnswer = null;
     if (!provider || !plan) return;
-    void plan.allowance(provider).then((answer) => {
-      if (check === allowanceCheck) allowanceAnswer = { provider, answer };
+    void plan.allowance(provider, offering).then((answer) => {
+      if (check === allowanceCheck) allowanceAnswer = { provider, offering, answer };
     });
+  });
+
+  $effect(() => {
+    if (
+      !managedReturnPending ||
+      !planNeeded ||
+      $featuresLoading ||
+      allowancePending ||
+      returnRecheckAttempt >= RETURN_RECHECK_DELAYS_MS.length
+    )
+      return;
+    const delay = RETURN_RECHECK_DELAYS_MS[returnRecheckAttempt]!;
+    const timer = setTimeout(() => {
+      returnRecheckAttempt += 1;
+      recheckManagedAccess();
+    }, delay);
+    return () => clearTimeout(timer);
   });
 
   $effect(() => {
@@ -332,21 +382,31 @@
     )
       return;
     untrack(() => {
+      branch = "new";
       endManagedReturn();
       void selectMode("kombify-cloud", false);
     });
   });
 
   $effect(() => {
-    selectionReady = pathReady;
-    detailsVisible = shopping || pathReady;
+    selectionReady = showPathDetails && (branch !== "new" ||
+      (managedRuntimeSelectable && offeringReady &&
+        (!allowanceProvider || (allowanceProvider === config.providerId &&
+          allowanceOffering === config.runtimeOfferingId))));
+    detailsVisible = shopping || showPathDetails;
+    // Never silently fall back to the terminal install command on SaaS or
+    // during a managed checkout return: the inline plan offer and explicit
+    // own-device button own that choice (platform-8f0n2.39, D-2026-11-10-02).
     if (
       config.serverProvisioning.mode === "kombify-cloud" &&
+      managedPlan === undefined &&
+      !planNeeded &&
+      !managedReturnPending &&
       shouldDowngradeManagedRuntimeSelection({
         authenticated: creation.auth.isAuthenticated,
         featuresReady: $featuresReady,
         featuresLoading: $featuresLoading || allowancePending,
-        verificationFailed: entitlementVerificationFailed,
+        verificationFailed,
         selectable: managedRuntimeSelectable,
       })
     )
@@ -354,7 +414,7 @@
     if (config.serverProvisioning.mode === "kombify-cloud" && managedRuntimeSelectable) {
       if (!visibleManagedProviders.some((item) => item.value === config.providerId)) {
         const firstProvider = visibleManagedProviders[0];
-        if (firstProvider) selectManagedProvider(firstProvider.value);
+        if (firstProvider) selectManagedProvider(firstProvider.value, false);
       } else if (notifiedManagedProvider !== config.providerId) {
         notifiedManagedProvider = config.providerId;
         onmanagedproviderselect?.(config.providerId);
@@ -442,7 +502,8 @@
       {#each choices as mode (mode.value)}
         {@const selected = shopping
           ? mode.value === "partner"
-          : selectedEntry === mode.value}
+          : (mode.value === "kombify-cloud" && planNeeded) ||
+            selectedEntry === mode.value}
         {@const unavailable =
           mode.value === "kombify-cloud" && !managedRuntimeSelectable}
         {@const tip = sourceTips[mode.value]}
@@ -455,7 +516,7 @@
           aria-describedby={unavailable
             ? "managed-runtime-availability"
             : undefined}
-          disabled={unavailable}
+          disabled={unavailable && !canEditManaged && (!planNeeded || managedReturnPending)}
           data-testid={mode.testId}
           onclick={() => chooseMode(mode.value)}
         >
@@ -532,12 +593,18 @@
         >
       {:else}
         <p>{managedUnavailableReason}</p>
-        {#if entitlementVerificationFailed}<button
+        {#if verificationFailed}<button
             type="button"
-            onclick={() => void creation.features.load(true)}
+            onclick={recheckManagedAccess}
             disabled={$featuresLoading}
             data-testid="retry-entitlement-check"
             >{tr("wizard.server.managed.retry")}</button
+          >{/if}
+        {#if $featuresReady && !$featuresLoading && !allowancePending}<button
+            type="button"
+            onclick={() => selectBranch("owned")}
+            data-testid="managed-plan-own-device"
+            >{tr("wizard.server.managed.ownDeviceFree")}</button
           >{/if}
       {/if}
     </div>
@@ -555,9 +622,9 @@
         <p>{tr("wizard.server.partner.hint")}</p>
       </div>
       <div class="partner-directory">
-        {#each managedProviders as provider (provider.value)}
+        {#each managedProviders.filter((item) => item.partner) as provider (provider.value)}
           <a href={provider.website} target="_blank" rel="noopener noreferrer"
-            ><BrandLogoScope domain={provider.domain}
+            ><BrandLogoScope domain={provider.domain} logoUrl={provider.logoUrl}
               ><BrandLogoIcon
                 class="h-9 w-9"
                 fallbackLabel={provider.label}
@@ -578,7 +645,7 @@
         /></button
       >
     </section>
-  {:else if pathReady}
+  {:else if showPathDetails}
     <section
       class="path-details"
       aria-labelledby="node-path-heading"
@@ -614,8 +681,12 @@
       {#if selectedEntry === "kombify-cloud"}
         <ManagedServerOptions
           bind:config
+          bind:offeringReady
+          allowanceVerified={managedRuntimeSelectable}
+          tierRequired={managedAllowance === "tier_required"}
           providers={visibleManagedProviders}
           onselect={selectManagedProvider}
+          onedit={onuseredit}
           {serverFit}
         />
       {:else}

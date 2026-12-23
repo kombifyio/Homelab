@@ -547,6 +547,9 @@ func (h workerRouteHandlers) rotateServerCredential(e *httpx.Event) error {
 	if credentialErr != nil {
 		return httpx.Error(e, http.StatusInternalServerError, ksapi.ErrCodeInternal, "Failed to rotate runtime agent credential", nil)
 	}
+	// The rotated credential ends the Guard's terminal relay and its sessions
+	// (identity_revoked); the Guard reconnects under the new credential.
+	h.terminalRelay.DisconnectWorker(tenantID, server.WorkerID)
 	return h.writeWorkerEnrollmentResponse(e, workerEnrollmentContext{
 		WorkerID: server.WorkerID, ServerID: server.ID, RuntimeAgentID: server.WorkerID,
 		TenantID: tenantID, OwnerID: ownerID, StackID: server.StackID,

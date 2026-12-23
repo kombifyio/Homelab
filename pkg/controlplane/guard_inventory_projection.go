@@ -39,14 +39,15 @@ type GuardInventoryServiceProjection struct {
 // the aggregate, snapshot, node, service rows, and authoritative prune as one
 // atomic write.
 type GuardInventoryProjection struct {
-	Event                  ServerEvent
-	Node                   Node
-	Services               []GuardInventoryServiceProjection
-	ManifestObserved       bool
-	DiscoveryObserved      bool
-	DiscoveryComplete      bool `json:",omitempty"`
-	DiscoveredServiceCount int
-	ServiceSource          string
+	Event                   ServerEvent
+	Node                    Node
+	Services                []GuardInventoryServiceProjection
+	ManifestObserved        bool
+	DiscoveryObserved       bool
+	DiscoveryComplete       bool `json:",omitempty"`
+	DockerDiscoveryComplete bool `json:",omitempty"`
+	DiscoveredServiceCount  int
+	ServiceSource           string
 }
 
 // GuardInventoryProjectionResult distinguishes an exact idempotent replay
@@ -59,9 +60,20 @@ type GuardInventoryProjectionResult struct {
 type guardInventoryRetainedServices struct {
 	IDs           []string
 	DiscoveredIDs []string
+	UnverifiedIDs []string
 	// absent holds the discovered IDs already recorded as absent, which a
 	// reconciling inventory leaves as they are.
 	absent map[string]bool
+}
+
+// A complete systemd scan can be the only probe on the host. A missing
+// Docker CLI, an older Guard or an unknown platform cannot prove removal.
+func (retained *guardInventoryRetainedServices) retainDiscovered(command GuardInventoryProjection, id, platform string) {
+	if platform == "systemd" || (platform == "docker" && command.DockerDiscoveryComplete) {
+		retained.DiscoveredIDs = append(retained.DiscoveredIDs, id)
+	} else {
+		retained.UnverifiedIDs = append(retained.UnverifiedIDs, id)
+	}
 }
 
 func (retained guardInventoryRetainedServices) discoveredPresentIDs() []string {
@@ -144,8 +156,9 @@ func normalizeGuardInventoryProjection(command GuardInventoryProjection) (GuardI
 	return GuardInventoryProjection{
 		Event: event, Node: node, Services: services,
 		ManifestObserved: command.ManifestObserved, DiscoveryObserved: command.DiscoveryObserved,
-		DiscoveryComplete:      command.DiscoveryComplete,
-		DiscoveredServiceCount: command.DiscoveredServiceCount, ServiceSource: serviceSource,
+		DiscoveryComplete:       command.DiscoveryComplete,
+		DockerDiscoveryComplete: command.DockerDiscoveryComplete,
+		DiscoveredServiceCount:  command.DiscoveredServiceCount, ServiceSource: serviceSource,
 	}, nil
 }
 
@@ -252,7 +265,7 @@ func normalizeGuardProjectionNodeAndSource(rawNode Node, rawServiceSource string
 
 func validateGuardProjectionBindings(event ServerEvent, node Node) error {
 	if event.Runtime.ID != event.ServerID || event.Runtime.TenantID != event.TenantID ||
-		event.Runtime.StackID == "" || event.Runtime.WorkerID != event.SourceID ||
+		event.Runtime.WorkerID != event.SourceID ||
 		(event.Runtime.NodeID != "" && event.Runtime.NodeID != event.ServerID) {
 		return fmt.Errorf("%w: Guard event runtime bindings do not match the authenticated source", ErrConflict)
 	}
@@ -299,6 +312,12 @@ func normalizeGuardProjectionServices(
 }
 
 func validateGuardProjectionSnapshotServices(event ServerEvent, services []GuardInventoryServiceProjection) error {
+	if event.Runtime.StackID == "" {
+		if len(services) != 0 {
+			return fmt.Errorf("%w: unassigned Guard server cannot project stack services", ErrConflict)
+		}
+		return nil
+	}
 	if rawServices, present := event.Inventory.Inventory["services"]; present {
 		observed, ok := rawServices.([]any)
 		if !ok || len(observed) != len(services) {
@@ -367,6 +386,7 @@ func normalizeGuardInventoryServiceProjection(
 	delete(runtime.Metadata, "inventory_revision")
 
 	if legacy.ID == "" || runtime.ID == "" || legacy.ID != runtime.ID ||
+		event.Runtime.StackID == "" ||
 		legacy.TenantID != event.TenantID || runtime.TenantID != event.TenantID ||
 		legacy.StackID != event.Runtime.StackID || runtime.StackID != event.Runtime.StackID ||
 		legacy.NodeID != node.ID || runtime.ServerID != event.ServerID ||
@@ -563,16 +583,17 @@ func guardInventoryProjectionDigest(command GuardInventoryProjection) (string, e
 
 func guardInventoryProjectionEnvelope(command GuardInventoryProjection, digest string) map[string]any {
 	return map[string]any{
-		"schema":                   guardProjectionSchema,
-		"digest":                   digest,
-		"source_epoch":             command.Event.SourceEpoch,
-		"source_sequence":          command.Event.SourceSequence,
-		"generation":               command.Event.Generation,
-		"manifest_observed":        command.ManifestObserved,
-		"discovery_observed":       command.DiscoveryObserved,
-		"discovery_complete":       command.DiscoveryComplete,
-		"discovered_service_count": command.DiscoveredServiceCount,
-		"service_source":           command.ServiceSource,
+		"schema":                    guardProjectionSchema,
+		"digest":                    digest,
+		"source_epoch":              command.Event.SourceEpoch,
+		"source_sequence":           command.Event.SourceSequence,
+		"generation":                command.Event.Generation,
+		"manifest_observed":         command.ManifestObserved,
+		"discovery_observed":        command.DiscoveryObserved,
+		"discovery_complete":        command.DiscoveryComplete,
+		"docker_discovery_complete": command.DockerDiscoveryComplete,
+		"discovered_service_count":  command.DiscoveredServiceCount,
+		"service_source":            command.ServiceSource,
 	}
 }
 
@@ -589,8 +610,48 @@ func guardInventoryServiceIDsBySource(command GuardInventoryProjection, source s
 }
 
 func guardInventoryDiscoveryCanReconcile(command GuardInventoryProjection) bool {
-	return command.DiscoveryObserved && command.DiscoveredServiceCount > 0 &&
-		len(guardInventoryServiceIDsBySource(command, serviceSourceObserved)) > 0
+	// A complete listing can have zero unmanaged rows, for example when
+	// every remaining container now matches the manifest. Partial listings
+	// only speak for the services they actually report.
+	if !command.DiscoveryObserved || !command.DiscoveryComplete {
+		return false
+	}
+	count := 0
+	for _, service := range command.Services {
+		if service.Runtime.Source == serviceSourceObserved {
+			count++
+		}
+	}
+	return count == command.DiscoveredServiceCount
+}
+
+// guardComposeEvidence binds health transitions to the same worker, server
+// generation, Compose selector and physical container. A name or an older
+// Guard's first match cannot establish continuity across observations.
+func guardComposeEvidence(command GuardInventoryProjection, service ServiceRuntime) map[string]any {
+	if !command.ManifestObserved || !command.DockerDiscoveryComplete || service.Source != serviceregistry.SourceStackKitsInventory ||
+		service.Metadata["lifecycle"] != "daemon" || service.Metadata["platform_type"] != "docker" {
+		return nil
+	}
+	identity, _ := service.Metadata["runtime_identity"].(map[string]any)
+	container := ServiceContainerIdentity(service)
+	if identity["kind"] != "docker_compose_service" || identity["measurement"] != serviceregistry.ComposeDaemonMeasurementV1 ||
+		container == "" || service.Metadata["platform_id"] != container || service.Metadata["container_id"] != container {
+		return nil
+	}
+	event := command.Event
+	fields := []string{serviceregistry.ComposeDaemonMeasurementV1, event.TenantID, event.Runtime.OwnerSubjectID,
+		event.ServerID, event.SourceID, strconv.FormatInt(event.Generation, 10), service.StackID, service.ID,
+		service.ServiceKey, stringFromMap(service.Metadata, "application_key"), container,
+		stringFromMap(identity, "project"), stringFromMap(identity, "service"), stringFromMap(identity, "file")}
+	for _, field := range fields {
+		if strings.TrimSpace(field) == "" {
+			return nil
+		}
+	}
+	encoded, _ := json.Marshal(fields)
+	digest := sha256.Sum256(encoded)
+	return map[string]any{serviceregistry.ComposeDaemonEvidenceV1: hex.EncodeToString(digest[:])}
 }
 
 func guardDiscoveredServiceAbsentEvent(command GuardInventoryProjection, serviceID string) ServiceEvent {
@@ -737,6 +798,9 @@ func validateGuardInventoryCanonicalServer(current ServerRuntime, command GuardI
 		current.WorkerID != event.SourceID || current.WorkerID != binding.WorkerID {
 		return fmt.Errorf("%w: Guard inventory does not match the canonical server authority", ErrConflict)
 	}
+	if current.StackID != binding.StackID {
+		return fmt.Errorf("%w: Guard inventory canonical server stack binding is missing or different", ErrConflict)
+	}
 	checks := []struct {
 		name         string
 		current      string
@@ -744,7 +808,6 @@ func validateGuardInventoryCanonicalServer(current ServerRuntime, command GuardI
 		requireBound bool
 	}{
 		{name: "instance", current: current.InstanceID, incoming: binding.InstanceID},
-		{name: "stack", current: current.StackID, incoming: binding.StackID, requireBound: true},
 		{name: "owner", current: current.OwnerSubjectID, incoming: binding.OwnerSubjectID, requireBound: true},
 		{name: "lease", current: current.LeaseID, incoming: binding.LeaseID},
 		{name: "node", current: current.NodeID, incoming: binding.NodeID, requireBound: true},

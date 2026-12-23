@@ -95,7 +95,9 @@ func ownApplicationCommand(req StackKitLifecycleRequest, release stackkitrelease
 	if stackkitcommand.OwnApplicationStepExecutes(o.Step) {
 		c.ApplicationOperationId = req.DurableJobID
 		c.OwnApplicationReviewDigest = o.ReviewDigest
-		c.AdvancedCapability = append([]byte(nil), capability...)
+		if stackkitcommand.OwnApplicationStepRequiresCapability(o.Step) {
+			c.AdvancedCapability = append([]byte(nil), capability...)
+		}
 		// A tag update stops, checkpoints, recreates, holds a stability
 		// window and may roll image and data back: the write budget.
 		c.TimeoutSeconds = int32(stackKitWriteCommandTimeout / time.Second)
@@ -175,6 +177,11 @@ func runOwnApplicationJob(ctx context.Context, cfg StackKitLifecycleConfig, job 
 	catalog, err := release.AdvancedOperations()
 	if err == nil {
 		err = catalog.Dispatchable("own-application." + o.Step)
+		if err != nil && o.Step == stackkitcommand.OwnApplicationRemove {
+			// Older releases without the own-application.remove catalog entry
+			// still run `stackkit app own --action remove` when review is available.
+			err = catalog.Dispatchable("own-application." + stackkitcommand.OwnApplicationReview)
+		}
 	}
 	if err != nil {
 		job.replaceResult(ownApplicationFailure(base, o.Step, "refused", "own_application_unavailable"))
@@ -189,7 +196,7 @@ func runOwnApplicationJob(ctx context.Context, cfg StackKitLifecycleConfig, job 
 			job.replaceResult(ownApplicationFailure(base, o.Step, "denied", "application_operate_denied"))
 			return NewPermanentError(fmt.Errorf("application operate authority denied: %w", err))
 		}
-		if stackkitcommand.OwnApplicationStepExecutes(o.Step) {
+		if stackkitcommand.OwnApplicationStepRequiresCapability(o.Step) {
 			issued, issueErr := issueOwnApplicationCapability(ctx, cfg.AdvancedIssuer, req)
 			if issueErr != nil {
 				job.replaceResult(ownApplicationFailure(base, o.Step, "refused", "own_application_capability_unavailable"))
@@ -264,14 +271,16 @@ func runOwnApplicationJob(ctx context.Context, cfg StackKitLifecycleConfig, job 
 // the own application's row: its recorded state, image, the observed
 // containers and the retained data checkpoint.
 type OwnApplicationStatus struct {
-	Name       string                                    `json:"name"`
-	State      string                                    `json:"state,omitempty"`
-	Image      string                                    `json:"image,omitempty"`
-	Containers []stackkitcommand.OwnApplicationContainer `json:"containers,omitempty"`
-	Observed   bool                                      `json:"observed"`
-	Checkpoint *stackkitcommand.OwnApplicationCheckpoint `json:"checkpoint,omitempty"`
-	JobID      string                                    `json:"job_id"`
-	At         time.Time                                 `json:"at"`
+	Name               string                                    `json:"name"`
+	State              string                                    `json:"state,omitempty"`
+	Image              string                                    `json:"image,omitempty"`
+	SourceImage        string                                    `json:"source_image,omitempty"`
+	IntegrationOptions *StackItIntegrationOptions                `json:"integration_options,omitempty"`
+	Containers         []stackkitcommand.OwnApplicationContainer `json:"containers,omitempty"`
+	Observed           bool                                      `json:"observed"`
+	Checkpoint         *stackkitcommand.OwnApplicationCheckpoint `json:"checkpoint,omitempty"`
+	JobID              string                                    `json:"job_id"`
+	At                 time.Time                                 `json:"at,omitzero"`
 }
 
 // ReadOwnApplicationStatus returns the projected status of a row.
@@ -287,21 +296,21 @@ func ReadOwnApplicationStatus(service *controlplane.ServiceRuntime) (OwnApplicat
 	return status, true
 }
 
-func projectOwnApplicationStatus(ctx context.Context, cfg StackKitLifecycleConfig, jobID string, req StackKitLifecycleRequest, answer stackkitcommand.OwnApplicationResult) error {
-	if answer.State == "" && answer.Checkpoint == nil && len(answer.Containers) == 0 {
-		return nil
+// MergeOwnApplicationStatus folds one node answer into the status a row
+// shows. A result with the signed record states the application's state and
+// its choices (an omitted choice is off) and takes a new time; a tag update or
+// checkpoint result changes only the checkpoint and keeps time and job.
+func MergeOwnApplicationStatus(status OwnApplicationStatus, name, step, jobID string, answer stackkitcommand.OwnApplicationResult, now time.Time) OwnApplicationStatus {
+	status.Name = name
+	// A tag update or checkpoint result carries no signed record: it changes
+	// only the checkpoint and is not a newer statement of the application's
+	// state or choices, so it keeps the time and job of the last record.
+	updateResult := answer.APIVersion == stackkitcommand.OwnApplicationUpdateResultVersion
+	if !updateResult || status.JobID == "" {
+		status.JobID = jobID
 	}
-	head, err := cfg.Services.ReadServiceEventHead(ctx, req.TenantID, req.ServiceID)
-	if err != nil {
-		return err
-	}
-	status, _ := ReadOwnApplicationStatus(head.Service)
-	status.Name, status.JobID, status.At = req.OwnApplication.Name, jobID, time.Now().UTC()
-	if answer.State != "" {
-		status.State = answer.State
-	}
-	if answer.Image != "" {
-		status.Image = answer.Image
+	if !updateResult {
+		status = mergeOwnApplicationRecord(status, answer, now)
 	}
 	if answer.Checkpoint != nil || answer.State != "" {
 		// The signed record names the checkpoint; no checkpoint means none. A
@@ -310,16 +319,50 @@ func projectOwnApplicationStatus(ctx context.Context, cfg StackKitLifecycleConfi
 		previous := status.Checkpoint
 		status.Checkpoint = answer.Checkpoint
 		if checkpoint := status.Checkpoint; checkpoint != nil && checkpoint.At == nil {
-			at := time.Now().UTC()
+			at := now
 			if previous != nil && previous.OperationID == checkpoint.OperationID && previous.At != nil {
 				at = *previous.At
 			}
 			checkpoint.At = &at
 		}
 	}
-	if req.OwnApplication.Step == stackkitcommand.OwnApplicationStatus {
+	if step == stackkitcommand.OwnApplicationStatus {
 		status.Containers, status.Observed = answer.Containers, answer.Outcome == "observed"
 	}
+	return status
+}
+
+// mergeOwnApplicationRecord takes what a result with the signed record states.
+func mergeOwnApplicationRecord(status OwnApplicationStatus, answer stackkitcommand.OwnApplicationResult, now time.Time) OwnApplicationStatus {
+	status.At = now
+	if answer.State != "" {
+		status.State = answer.State
+		// The signed record states the choices; an omitted choice is off.
+		status.IntegrationOptions = &StackItIntegrationOptions{}
+		if answer.IntegrationOptions != nil {
+			status.IntegrationOptions.SecurityObservability = answer.IntegrationOptions.SecurityObservability
+			status.IntegrationOptions.MonitoringIntegration = answer.IntegrationOptions.MonitoringIntegration
+		}
+	}
+	if answer.Image != "" {
+		status.Image = answer.Image
+	}
+	if answer.SourceImage != "" {
+		status.SourceImage = answer.SourceImage
+	}
+	return status
+}
+
+func projectOwnApplicationStatus(ctx context.Context, cfg StackKitLifecycleConfig, jobID string, req StackKitLifecycleRequest, answer stackkitcommand.OwnApplicationResult) error {
+	if answer.State == "" && answer.Checkpoint == nil && len(answer.Containers) == 0 {
+		return nil
+	}
+	head, err := cfg.Services.ReadServiceEventHead(ctx, req.TenantID, req.ServiceID)
+	if err != nil {
+		return err
+	}
+	prior, _ := ReadOwnApplicationStatus(head.Service)
+	status := MergeOwnApplicationStatus(prior, req.OwnApplication.Name, req.OwnApplication.Step, jobID, answer, time.Now().UTC())
 	metadata := map[string]any{}
 	for key, value := range head.Service.Metadata {
 		metadata[key] = value
@@ -328,6 +371,10 @@ func projectOwnApplicationStatus(ctx context.Context, cfg StackKitLifecycleConfi
 	var stored map[string]any
 	_ = json.Unmarshal(encoded, &stored)
 	metadata[OwnApplicationStatusKey] = stored
+	if status.State == ownApplicationStateRemoved {
+		// A removed application keeps no package assessment.
+		delete(metadata, controlplane.ServicePackageAssessmentKey)
+	}
 	patch := controlplane.ServiceRuntime{ManagementState: head.Service.ManagementState, Metadata: metadata}
 	_, err = cfg.Services.ApplyServiceEvent(ctx, controlplane.ServiceEvent{
 		TenantID: req.TenantID, ServiceID: req.ServiceID, ExpectedRevision: &head.Revision, Authority: controlplane.ServiceEventAuthorityControlPlane,

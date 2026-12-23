@@ -9,8 +9,10 @@ import {
   layoutRunTarget,
   type LayoutRecommendationView,
 } from "#lib/api/layout.js";
+import { prunePlatformServices } from "#lib/wizard/platformServices.js";
 import {
-  loadUseCaseCatalog,
+  loadCreationCatalog,
+  type PlatformService,
   type UseCaseCatalogView,
 } from "#lib/api/useCaseCatalog.js";
 import {
@@ -30,8 +32,14 @@ import {
   LayoutPreviewController,
   acceptedLayoutFromPreview,
   layoutPreviewView,
+  layoutSelectionKey,
   type LayoutPreviewState,
 } from "#lib/wizard/LayoutPreviewController.js";
+import {
+  cloudDataPlacements,
+  homeAskWithoutConsent,
+  withCloudDataConsent,
+} from "#lib/wizard/cloud-data-consent.js";
 import {
   creationGoals,
   type CreationStage,
@@ -79,13 +87,18 @@ import {
 } from "#lib/wizard/wizardRunRequest.js";
 import { tr } from "#lib/i18n.svelte.js";
 import { isSmartHomeApp } from "#lib/wizard/existing-apps.js";
-import { managedProviders } from "#lib/wizard/managed-providers.js";
+import { keepManagedLocation } from "#lib/wizard/managed-locations.js";
+import { isManagedProviderID, managedProviders } from "#lib/wizard/managed-providers.js";
 import {
+  isManagedLocationOpen,
+  isProviderUnavailable,
   managedCreationPauses,
   managedCreationScope,
+  managedLocationScopes,
 } from "./creation-pause.svelte";
 import type { CreationContext } from "./context";
 import { USE_CASE_ACCESS_FLAG } from "./use-case-access";
+import { MODERN_HOMELAB_FOUNDING_FLAG } from "./modern-founding";
 import {
   createCreationSession,
   creationStepIssues,
@@ -153,6 +166,8 @@ export class CreationFrame {
   readonly options: CreationFrameOptions;
   /** Where this process starts; having moved on counts as work to lose. */
   readonly #startStep: CreationStepKey;
+  /** Step opened automatically on managed checkout return (not user navigation). */
+  #autoOpenedStep: CreationStepKey | null = null;
 
   readonly accessQuestions = getEasyAccessQuestions();
   readonly audienceQuestions = getEasyAudienceQuestions();
@@ -187,13 +202,34 @@ export class CreationFrame {
    */
   goalsStage = $state<CreationStage>("pick");
 
-  recommendationState = $state<WizardPreviewState>({ phase: "idle" });
+  #recommendation = $state<WizardPreviewState>({ phase: "idle" });
+  /** The last recommendation, without proposals that would leave the chosen server location. */
+  readonly recommendationState = $derived(
+    keepManagedLocation(this.#recommendation, this.config.managedLocation),
+  );
   layoutState = $state<LayoutPreviewState>({ phase: "idle" });
+  /**
+   * "Keep {app}'s data on {server}", per placement key (recommendation,
+   * deployment, server, app); off unless set for exactly that key.
+   */
+  cloudDataConsent = $state<Record<string, boolean>>({});
+  /**
+   * The placements consented at a confirm that sent other apps home: read
+   * only by the recommendation that confirm asks for, then dropped.
+   */
+  #carriedConsent = $state<string[]>([]);
+  /** Use cases sent home at confirm because their data stays home. */
+  #layoutPins = $state<Record<string, string>>({});
+  /** The pins the pending confirm added; dropped when it does not go through. */
+  #homePins: string[] = [];
+  /** Home pins of a confirm that was sent; a server refusal of that run drops them. */
+  #sentHomePins: string[] = [];
   /**
    * Which products each use case is built from, straight from the StackKits
    * catalog. Cards render immediately, but only become selectable when this
    * pinned catalog advertises their applications.
    */
+  platformCatalog = $state<PlatformService[]>([]);
   useCaseCatalog = $state<Map<string, UseCaseCatalogView>>(new Map());
   /**
    * Loading, failed and ready are different answers. A failed read is never
@@ -240,7 +276,7 @@ export class CreationFrame {
 
     this.owner = new OwnerStepState(() => this.config);
     this.#recommendations = new WizardPreviewController((state) => {
-      this.recommendationState = state;
+      this.#recommendation = state;
       if (state.phase === "resolved") {
         this.#resolvedForServer = untrack(() => this.options.homelab?.selected);
       }
@@ -282,8 +318,24 @@ export class CreationFrame {
   #followCreationPause() {
     $effect(() => {
       const scope = this.creationScope;
-      if (scope && this.context.auth.isAuthenticated)
+      if (!scope || !this.context.auth.isAuthenticated) return;
+      return untrack(() => managedCreationPauses.watch(scope));
+    });
+    // The chosen place stays open only while enough of its providers are ready.
+    $effect(() => {
+      void this.#placeScopeKey;
+      if (!this.context.auth.isAuthenticated) return;
+      return untrack(() => {
+        const stop = this.#placeScopes.map((scope) => managedCreationPauses.watch(scope));
+        return () => stop.forEach((end) => end());
+      });
+    });
+    $effect(() => {
+      const scope = this.creationScope;
+      const onLast = this.nav.current === this.lastStep;
+      if (onLast && scope && this.context.auth.isAuthenticated) {
         untrack(() => void managedCreationPauses.refresh(scope));
+      }
     });
   }
 
@@ -396,6 +448,37 @@ export class CreationFrame {
       get existingServer() {
         return Boolean(frame.options.homelab?.selected);
       },
+      // Modern Homelab is founded only on two of the person's connected
+      // servers, so a new server never satisfies the server step.
+      get modernNeedsCloudServer() {
+        return (
+          frame.context.features.isEnabled(MODERN_HOMELAB_FOUNDING_FLAG) &&
+          frame.process.run === "found" &&
+          normalizeRunKitSlug(frame.config) === "modern-homelab"
+        );
+      },
+      get modernHomeServerValid() {
+        const homeId = frame.options.homelab?.selected ?? "";
+        return (
+          frame.options.homelab?.servers.find((server) => server.id === homeId)
+            ?.environmentClass === "local"
+        );
+      },
+      get modernCloudServerValid() {
+        const homeId = frame.options.homelab?.selected ?? "";
+        const cloudId = (
+          frame.config.serverProvisioning.modernCloudServerId ?? ""
+        ).trim();
+        const cloud = frame.options.homelab?.servers.find(
+          (server) => server.id === cloudId,
+        );
+        return (
+          Boolean(cloudId) &&
+          cloudId !== homeId &&
+          cloud?.environmentClass === "cloud" &&
+          cloud.publicAddressReady === true
+        );
+      },
       get serverMode() {
         return frame.config.serverProvisioning.mode;
       },
@@ -435,12 +518,35 @@ export class CreationFrame {
     };
   })();
 
-  /** The managed provider and region a new server would use; read again when either changes. */
-  readonly creationScope = $derived(
-    this.facts.existingServer ? null : managedCreationScope(this.config),
-  );
+  /** The managed provider, region and execution offering a new server would use; null whenever no new server is created. */
+  readonly creationScope = $derived.by(() => {
+    if (this.facts.existingServer || this.process.inactive.server) return null;
+    const serverFit =
+      this.recommendationState.phase === "resolved"
+        ? this.recommendationState.result.server_fit
+        : undefined;
+    return managedCreationScope(this.config, serverFit);
+  });
   readonly creationPause = $derived(
     managedCreationPauses.get(this.creationScope),
+  );
+  /** Every provider at a chosen place other than the default; empty otherwise. */
+  readonly #placeScopes = $derived(
+    this.creationScope && this.config.managedLocation
+      ? managedLocationScopes(this.config, this.config.managedLocation)
+      : [],
+  );
+  readonly #placeScopeKey = $derived(JSON.stringify(this.#placeScopes));
+  /** The chosen place is not offered now: fewer than two providers there are ready. */
+  readonly #placeClosed = $derived(
+    Boolean(
+      this.creationScope &&
+        this.config.managedLocation &&
+        !isManagedLocationOpen(this.config, this.config.managedLocation),
+    ),
+  );
+  readonly creationHeldByProvider = $derived(
+    managedCreationPauses.holds(this.creationScope) || this.#placeClosed,
   );
 
   #ownerField(message: string): CreationIssueField {
@@ -474,7 +580,7 @@ export class CreationFrame {
       this.nav.current === this.lastStep &&
       !this.earlierStepIncomplete &&
       this.canGoNext &&
-      !managedCreationPauses.holds(this.creationScope) &&
+      !this.creationHeldByProvider &&
       (this.facts.existingServer ||
         server.mode !== "hypervisor" ||
         isValidSubstrateGuest(server.substrate))
@@ -493,6 +599,23 @@ export class CreationFrame {
           managedProviders.find((item) => item.value === pause.provider_id)
             ?.label ?? pause.provider_id,
       });
+    if (onLast && isProviderUnavailable(pause)) {
+      const providerLabel =
+        managedProviders.find((item) => item.value === pause!.provider_id)
+          ?.label ?? pause!.provider_id;
+      const reason = pause!.provider_availability?.reason_code;
+      if (reason === "managed_runtime_create_disabled") {
+        return tr("wizard.server.managed.capacity.globalDisabledBlocked");
+      }
+      return tr(
+        reason === "provider_capacity_exhausted"
+          ? "wizard.server.managed.capacity.blocked"
+          : "wizard.server.managed.capacity.disabledBlocked",
+        { provider: providerLabel },
+      );
+    }
+    if (onLast && !this.stepIssues.length && this.#placeClosed)
+      return tr("wizard.server.managed.locations.closed");
     return (
       this.stepIssues[0]?.message ?? tr("wizard.validation.stepIncomplete")
     );
@@ -505,7 +628,9 @@ export class CreationFrame {
    */
   readonly hasUnsavedAnswers = $derived.by(
     () =>
-      (this.userEdited || this.nav.current !== this.#startStep) &&
+      (this.userEdited ||
+        (this.nav.current !== this.#startStep &&
+          this.nav.current !== this.#autoOpenedStep)) &&
       !this.options.isDeploying,
   );
 
@@ -525,14 +650,98 @@ export class CreationFrame {
           this.config,
           this.options.layoutStackId,
           this.process.layoutFlow,
+          this.#layoutPins,
         )
       : null,
   );
-  readonly layoutAcceptance = $derived.by(() =>
+  readonly #verifiedLayout = $derived.by(() =>
     this.#layoutEnabled
       ? acceptedLayoutFromPreview(this.layoutState, this.layoutSelection)
       : undefined,
   );
+  /** Cloud placements of apps that keep data in the acceptable recommendation. */
+  readonly cloudDataPlacements = $derived.by(() =>
+    this.#verifiedLayout
+      ? cloudDataPlacements(layoutPreviewView(this.layoutState))
+      : [],
+  );
+  /** Whether each shown placement keeps its data on the Cloud server. */
+  readonly cloudDataKeep = $derived.by(() =>
+    Object.fromEntries(
+      this.cloudDataPlacements.map((placement) => [
+        placement.key,
+        this.cloudDataConsent[placement.key] ??
+          this.#carriedConsent.includes(placement.placement),
+      ]),
+    ),
+  );
+  readonly layoutAcceptance = $derived.by(() =>
+    withCloudDataConsent(
+      this.#verifiedLayout,
+      this.cloudDataPlacements,
+      this.cloudDataKeep,
+    ),
+  );
+  /** The recommendation for the current question has arrived or failed. */
+  readonly layoutSettled = $derived.by(() => {
+    const state = this.layoutState;
+    const selection = this.layoutSelection;
+    if (!selection) return true;
+    return (
+      (state.phase === "resolved" || state.phase === "failed") &&
+      state.key === layoutSelectionKey(selection)
+    );
+  });
+  /** The recommendation for the current question could not be asked. */
+  readonly layoutFailed = $derived(this.layoutState.phase === "failed");
+  setCloudDataConsent = (key: string, keep: boolean) => {
+    this.cloudDataConsent = { ...this.cloudDataConsent, [key]: keep };
+  };
+  /**
+   * At confirm, every Cloud placement whose data the person keeps home goes
+   * to its Home server instead: the question is asked again with that use
+   * case pinned there ("pin"). A confirm that follows such a question never
+   * asks again: an app still on the Cloud without consent stops it
+   * ("no-home"), as does one without a Home server.
+   */
+  askCloudDataHome = (again: boolean): "none" | "pin" | "no-home" => {
+    const ask = homeAskWithoutConsent(
+      this.cloudDataPlacements,
+      this.cloudDataKeep,
+      this.#layoutPins,
+    );
+    if (ask.kind !== "pin") return ask.kind;
+    if (again) return "no-home";
+    this.#carriedConsent = this.cloudDataPlacements
+      .filter((placement) => this.cloudDataKeep[placement.key])
+      .map((placement) => placement.placement);
+    this.#homePins = Object.keys(ask.pins);
+    this.#layoutPins = { ...this.#layoutPins, ...ask.pins };
+    return "pin";
+  };
+  /**
+   * Ends a confirm. Sent: the consent it carried is not read again. Not
+   * sent: the Home pins it added go too, so the recommendation is asked as
+   * the person left it and nothing is pre-checked.
+   */
+  endCloudDataConfirm = (sent: boolean) => {
+    this.#carriedConsent = [];
+    if (!sent && this.#homePins.length > 0) {
+      const pins = { ...this.#layoutPins };
+      for (const goal of this.#homePins) delete pins[goal];
+      this.#layoutPins = pins;
+    }
+    if (sent) this.#sentHomePins = [...this.#sentHomePins, ...this.#homePins];
+    this.#homePins = [];
+  };
+  /** A refused or replaced run asks again without the Home pins its confirm added. */
+  #dropSentHomePins() {
+    if (this.#sentHomePins.length === 0) return;
+    const pins = { ...this.#layoutPins };
+    for (const goal of this.#sentHomePins) delete pins[goal];
+    this.#layoutPins = pins;
+    this.#sentHomePins = [];
+  }
   /** The deployment the accepted recommendation adds to; it may be another one of the homelab. */
   readonly layoutTarget = $derived.by(() =>
     this.layoutAcceptance
@@ -592,6 +801,11 @@ export class CreationFrame {
     if (this.interacted) this.userEdited = true;
     this.config.network.accessMode = value;
     this.config.network.accessModeSelected = true;
+  };
+
+  setModernCloudServer = (serverId: string) => {
+    if (this.interacted) this.userEdited = true;
+    this.config.serverProvisioning.modernCloudServerId = serverId.trim() || undefined;
   };
 
   setDashboardSurface = (value: DashboardSurface) => {
@@ -733,7 +947,14 @@ export class CreationFrame {
     let started = false;
     $effect(() => {
       const key = this.options.draftKey;
-      if (!key || started) return;
+      if (started) return;
+      if (!key) {
+        if (this.options.homelab?.loading) return;
+        started = true;
+        this.#openManagedReturnStep();
+        this.draftLoading = false;
+        return;
+      }
       const { isAuthenticated, modeDetected } = this.context.auth;
       if (!isAuthenticated) {
         // Without a session there is no owner to keep a draft for.
@@ -753,10 +974,25 @@ export class CreationFrame {
             this.#linkFitsDraft(draft)
           )
             this.#applyDraft(draft);
+          else this.#openManagedReturnStep();
           this.draftLoading = false;
         },
       );
     });
+  }
+
+  #openManagedReturnStep() {
+    if (
+      !this.context.managedPlan?.returned ||
+      this.userEdited ||
+      this.nav.current !== this.#startStep
+    )
+      return;
+    const active = this.session.activeSteps();
+    if (active.includes("server")) {
+      this.#autoOpenedStep = "server";
+      this.session.open("server");
+    }
   }
 
   #linkFitsDraft(draft: WizardDraft): boolean {
@@ -764,9 +1000,11 @@ export class CreationFrame {
       selectedCanonicalUseCasesFromGoals(draft.config.goals),
     );
     const linked = untrack(() => this.options.initialConfig)?.goals;
-    return selectedCanonicalUseCasesFromGoals(linked).every((goal) =>
-      kept.has(goal),
-    );
+    const requested = selectedCanonicalUseCasesFromGoals(linked);
+    // A previous draft must not add unrelated services to a paid return.
+    if (this.context.managedPlan?.returned && requested.length !== kept.size)
+      return false;
+    return requested.every((goal) => kept.has(goal));
   }
 
   #applyDraft(draft: WizardDraft) {
@@ -778,11 +1016,22 @@ export class CreationFrame {
     // person changes something, so opening it never moves the draft back.
     this.#keeping = active.includes(draft.step);
     if (active.includes(draft.furthest)) this.session.open(draft.furthest);
-    if (active.includes(draft.step)) this.session.open(draft.step);
+    if (this.context.managedPlan?.returned) {
+      if (active.includes("server")) this.session.open("server");
+    } else if (active.includes(draft.step)) this.session.open(draft.step);
     this.draftRestored = true;
   }
 
   #keepDraft() {
+    // Manual navigation away from the automatically opened managed-return step
+    // ends automatic-step suppression so returning there later counts as work.
+    $effect(() => {
+      const step = this.nav.current;
+      if (this.#autoOpenedStep !== null && step !== this.#autoOpenedStep) {
+        this.#autoOpenedStep = null;
+      }
+    });
+
     // Keep the non-secret answers while the person works. Nothing is written
     // before the kept draft was read, so opening a frame never replaces it.
     $effect(() => {
@@ -790,7 +1039,11 @@ export class CreationFrame {
       if (!draftKey || isDeploying || this.draftLoading) return;
       const answers = $state.snapshot(this.config) as StackConfig;
       const step = this.nav.current;
-      if (!this.userEdited && step === this.#startStep && !this.#keeping)
+      if (
+        !this.userEdited &&
+        (step === this.#startStep || step === this.#autoOpenedStep) &&
+        !this.#keeping
+      )
         return;
       this.#keeping = true;
       untrack(() => {
@@ -1133,8 +1386,9 @@ export class CreationFrame {
         break;
       }
       case "switch_provider":
-        if (recovery.provider_id === "ionos" || recovery.provider_id === "centron") {
+        if (isManagedProviderID(recovery.provider_id)) {
           this.config.providerId = recovery.provider_id;
+          this.config.providerChosen = true;
           this.options.onmanagedproviderselect?.(recovery.provider_id);
         }
         if (
@@ -1201,6 +1455,10 @@ export class CreationFrame {
       const replacement = this.options.layoutReplacement;
       if (!replacement) return;
       untrack(() => {
+        // A replaced recommendation is decided again from off.
+        this.cloudDataConsent = {};
+        this.endCloudDataConfirm(false);
+        this.#dropSentHomePins();
         if (this.layoutSelection)
           this.#layouts.adopt(this.layoutSelection, replacement);
       });
@@ -1210,7 +1468,12 @@ export class CreationFrame {
       const requested = this.options.layoutRefresh;
       if (requested === refreshSeen) return;
       refreshSeen = requested;
-      untrack(() => this.#layouts.retry(this.layoutSelection));
+      untrack(() => {
+        this.cloudDataConsent = {};
+        this.endCloudDataConfirm(false);
+        this.#dropSentHomePins();
+        this.#layouts.retry(this.layoutSelection);
+      });
     });
   }
 
@@ -1263,11 +1526,19 @@ export class CreationFrame {
     return normalizeRunKitSlug(this.config) === "basement-kit";
   }
 
-  /** Answers the address question at Create with the person's base domain. */
+  /**
+   * Answers the address question at Create with the person's base domain.
+   * A Modern founding hides the access step and cannot work at home only, so
+   * there the address also selects access from outside; every other flow
+   * keeps the person's access choice.
+   */
   useRemoteAddress = (domain: string) => {
     const usable = usableBaseDomain(domain);
     if (!usable) return;
     this.userEdited = true;
+    if (normalizeRunKitSlug(this.config) === "modern-homelab") {
+      this.setAccessMode("anywhere");
+    }
     this.config.network.domainBase = usable;
   };
 
@@ -1306,13 +1577,19 @@ export class CreationFrame {
 
   #loadCatalog() {
     $effect(() => {
+      if (this.catalogState === "ready" && this.config.platformServices) {
+        prunePlatformServices(this.config, this.platformCatalog);
+      }
+    });
+    $effect(() => {
       void this.#catalogAttempt;
       let cancelled = false;
       this.catalogState = "loading";
-      loadUseCaseCatalog().then(
+      loadCreationCatalog().then(
         (catalog) => {
           if (cancelled) return;
-          this.useCaseCatalog = catalog;
+          this.useCaseCatalog = catalog.views;
+          this.platformCatalog = catalog.platform;
           this.catalogState = "ready";
         },
         () => {

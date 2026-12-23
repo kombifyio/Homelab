@@ -48,6 +48,8 @@ const ROW_KEYS: Record<string, MessageKey> = {
   data_volume_replaced: "ui.stackIt.row.data_volume_replaced",
   compose_single_service_adopted: "ui.stackIt.row.compose_single_service_adopted",
   compose_project_adopted: "ui.stackIt.row.compose_project_adopted",
+  integration_security_observability: "ui.stackIt.row.integration_security_observability",
+  integration_monitoring: "ui.stackIt.row.integration_monitoring",
   refused_already_managed: "ui.stackIt.row.refused_already_managed",
   refused_compose_project: "ui.stackIt.row.refused_compose_project",
   refused_compose_too_many_services: "ui.stackIt.row.refused_compose_too_many_services",

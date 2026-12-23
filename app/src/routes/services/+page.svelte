@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { offeringPlacement } from "#lib/dashboard/homelab-model.js";
   import LoadingNote from "#lib/components/ui/LoadingNote.svelte";
   import {
     tr,
@@ -22,8 +23,11 @@
   } from "#lib/api/registry.js";
   import { getMonitoringCockpit } from "#lib/api/monitoring.js";
   import { canonicalServerAxes } from "#lib/server-card-adapter.js";
-  import { serverDetailHref } from "#lib/server-links.js";
-  import { canonicalRole } from "#lib/dashboard/homelab-model.js";
+  import {
+    addServerHref,
+    placeUseCasesHref,
+    serverDetailHref,
+  } from "#lib/server-links.js";
   import {
     applyCockpitRefreshError,
     applyCockpitRefreshSuccess,
@@ -31,11 +35,19 @@
     type CockpitRefreshState,
   } from "#lib/monitoring/cockpit-snapshot.js";
   import { getJob, type JobDetail } from "#lib/api/jobs.js";
+  import { getServerAccess, type ServerAccess } from "#lib/api/server-access.js";
+  import { containerTerminalTarget } from "#lib/services/application-access.js";
   import { parseApiError } from "#lib/api/errors.js";
   import {
     applicationMoveOutcome,
+    applicationUnwindFailureKey,
+    moveStatusActive,
+    moveStatusDisplay,
     startApplicationMove,
+    startApplicationUnwind,
+    applicationMoveRefusalKey,
     type ApplicationMoveRequest,
+    type MoveStatusDisplay,
   } from "#lib/api/applicationMove.js";
   import {
     clearExtendWizardIdempotencyKey,
@@ -46,16 +58,22 @@
     cockpitServerFor,
     ineligibleDestinationsByServer,
     placementServerKey,
-    migrationProgress,
     moveTargetsFor as moveTargetsAmong,
     serverCapacity,
     serviceAccessEnabled as serviceAccessEnabledFor,
     serviceMeta,
     unmanagedOn,
+    type PlacementCard,
     type PlacementColumn,
     type ServerCapacity,
     type UnmanagedCard,
   } from "#lib/services/placement.js";
+  import { moveIneligibleLabel } from "#lib/services/move-copy.js";
+  import {
+    applicationRemoval,
+    loadInstalledUseCases,
+    type InstalledUseCasesByStack,
+  } from "#lib/services/use-case-owner.js";
   import {
     listCanonicalServicesReport,
     listServiceApplicationsReport,
@@ -74,25 +92,29 @@
     serviceCardVersion,
     serviceIsLocked,
     serviceLockReason,
-    serviceCardPlacement as resolveServiceCardPlacement,
+    serviceOpenUrl,
     serviceCardStatus as resolveServiceCardStatus,
     serviceCardStatusMessage as resolveServiceCardStatusMessage,
     serviceHasActiveMigration,
-    serviceManagementState,
     type GovernedServiceAction,
   } from "#lib/service-card-adapter.js";
+  import { applicationReading } from "#lib/services/application-reading.js";
   import {
     ServiceActionTracker,
     actionFailed,
-    isActionActive,
+    actionState,
   } from "#lib/services/service-action-tracker.svelte.js";
   import {
     actionLabel,
+    adoptionDeniedReason,
     adoptionUnavailableReason,
+    applicationActionLines,
+    applicationActions,
     applicationCardActions,
     componentCardActions,
     runApplicationAction,
     runComponentAction,
+    type AppAction,
     type ApplicationAction,
   } from "#lib/services/application-actions.js";
   import {
@@ -100,6 +122,7 @@
     applicationOwnership,
     applicationPlacement,
     applicationVersion,
+    componentState,
     runtimePlacement,
   } from "#lib/services/application-card.js";
   import ServiceList, {
@@ -119,26 +142,36 @@
     features,
     getDefaultEnabled,
   } from "#lib/stores/features.js";
+  import {
+    terminalFactText,
+    terminalFactsShown,
+  } from "#lib/components/server-access/terminal-facts.js";
   import ServiceAdoptionDialog from "#lib/components/inventory/ServiceAdoptionDialog.svelte";
   import StackItDialog from "#lib/components/inventory/StackItDialog.svelte";
   import { confirmInApp } from "#lib/dialogs/in-app-dialog.js";
+  import ApplicationDetailSheet from "#lib/components/dashboard/ApplicationDetailSheet.svelte";
   import {
-    ServiceDetailSheet,
     type ServiceCardAction,
     type ServiceDetailTab,
-    type ServiceMigration,
     type ServicePlacement,
     type ServiceStatusKind,
   } from "@kombiverselabs/ui/service";
   import { PageHeader } from "@kombiverselabs/ui/shell";
+  import type { EntityAction, EntityIcon } from "@kombiverselabs/ui/entity";
   import Button from "#lib/components/ui/Button.svelte";
   import ErrorCallout from "#lib/components/ui/ErrorCallout.svelte";
   import LazyView from "#lib/components/ui/LazyView.svelte";
-  import { SegmentedControl } from "@kombiverselabs/ui/primitives";
+  import {
+    Button as LinkButton,
+    SegmentedControl,
+  } from "@kombiverselabs/ui/primitives";
   import {
     AlertTriangle,
+    ArrowRightLeft,
+    Info,
+    Layers,
+    Plus,
     Trash2,
-    Loader2,
   } from "@lucide/svelte";
 
   const emptyRegistry: ServiceRegistryPayload = {
@@ -161,11 +194,11 @@
   let actionError = $state<string | null>(null);
   /** Rows the client could not read; the rest of the list still renders. */
   let inventoryRejected = $state<ServiceRowRejection[]>([]);
+  /** Installed use cases per StackKit, for "Remove"; null until read. */
+  let installedUseCases = $state<InstalledUseCasesByStack | null>(null);
   const tracker = new ServiceActionTracker({
     refresh: () => refreshRegistryQuietly(),
-    observedRevision: (serviceId) =>
-      canonicalServices.find((service) => service.id === serviceId)
-        ?.inventory_revision,
+    reading: (serviceId) => applicationReading(canonicalServices, serviceId),
   });
   let servicesPageActive = false;
   let statusFilter = $state<string>("all");
@@ -245,35 +278,57 @@
     serverName: string;
     container: string;
   } | null>(null);
+  let serverAccessById = $state<
+    Record<string, ServerAccess | "loading" | "error">
+  >({});
 
-  /**
-   * The container a terminal can open into: a running service StackKits
-   * manages, with its measured container name. The server admits only the
-   * owner and only a managed container of that server.
-   */
-  function containerTerminalTarget(
-    runtime: CanonicalService,
-  ): { serverId: string; container: string } | null {
-    const container = (runtime.runtime_identity?.container_name ?? "").replace(
-      /^\//,
-      "",
-    );
-    if (
-      runtime.management_state !== "managed" ||
-      runtime.observed_state !== "running" ||
-      !runtime.server_id ||
-      !/^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$/.test(container)
-    )
-      return null;
-    return { serverId: runtime.server_id, container };
+  function ensureServerAccess(serverId: string) {
+    if (!serverId || serverAccessById[serverId]) return;
+    serverAccessById = { ...serverAccessById, [serverId]: "loading" };
+    getServerAccess(serverId)
+      .then((access) => {
+        if (!servicesPageActive) return;
+        serverAccessById = { ...serverAccessById, [serverId]: access };
+      })
+      .catch(() => {
+        if (!servicesPageActive) return;
+        serverAccessById = { ...serverAccessById, [serverId]: "error" };
+      });
   }
 
-  function openContainerTerminal(
+  async function openContainerTerminal(
     runtime: CanonicalService,
     serverName: string,
   ) {
     const target = containerTerminalTarget(runtime);
-    if (target) containerTerminal = { ...target, serverName };
+    if (!target) return;
+    const cached = serverAccessById[target.serverId];
+    let access: ServerAccess | null =
+      cached && typeof cached === "object" ? cached : null;
+    if (!access) {
+      try {
+        access = await getServerAccess(target.serverId);
+        if (servicesPageActive) {
+          serverAccessById = { ...serverAccessById, [target.serverId]: access };
+        }
+      } catch {
+        // Nothing is cached: one failed read must not turn the server's
+        // terminal off for the sheet and for the next attempt.
+        actionError = tr("ui.appSheet.terminalOpenFailed");
+        return;
+      }
+    }
+    // With the Guard terminal shown, the service's own fact decides; before,
+    // the server's application terminal.
+    const opens = terminalFactsShown($featureFlags)
+      ? access.application_terminal.available &&
+        runtime.terminal?.available === true
+      : access.application_terminal.available;
+    if (!opens) {
+      actionError = tr("ui.appSheet.terminalOpenFailed");
+      return;
+    }
+    containerTerminal = { ...target, serverName };
   }
 
   /**
@@ -289,7 +344,7 @@
     );
     url.searchParams.delete("terminal");
     replaceState(url, {});
-    if (row) openContainerTerminal(row.runtime, row.runtimeTargetName);
+    if (row) void openContainerTerminal(row.runtime, row.runtimeTargetName);
   }
 
   /** `?service=<id>&adopt=1` opens "Stack it" for an observed component. */
@@ -305,6 +360,48 @@
     if (target?.allowed_actions.includes("adopt")) {
       openAdoptionDialog(target, false);
     }
+  }
+
+  /**
+   * `?service=<id>&move=1`, `&remove=1` and `&release=1` run an action of the
+   * application sheet from another screen (Dashboard, Apps): this page hosts
+   * its dialogs and knows why one is refused.
+   */
+  function openApplicationActionFromLocation() {
+    if (!servicesPageActive) return;
+    const url = new URL(location.href);
+    const id = url.searchParams.get("service");
+    const wanted = (["move", "remove", "release"] as const).find(
+      (name) => url.searchParams.get(name) === "1",
+    );
+    if (!wanted) return;
+    for (const name of ["move", "remove", "release"]) {
+      url.searchParams.delete(name);
+    }
+    replaceState(url, {});
+    const service = registry.services.find((candidate) => candidate.id === id);
+    if (wanted === "release") {
+      const target = canonicalServices.find(
+        (candidate) =>
+          candidate.id === id && candidate.adoption?.release_available,
+      );
+      if (target) openAdoptionDialog(target, true);
+      else actionError = tr("ui.appSheet.reason.takeOut");
+      return;
+    }
+    if (!service) {
+      actionError = tr("ui.appSheet.reason.unavailable");
+      return;
+    }
+    if (wanted === "move") {
+      const reason = moveUnavailableReason(service);
+      if (reason) actionError = reason;
+      else openMigration(service);
+      return;
+    }
+    const removal = removalFor(service);
+    if (removal.disabledReason) actionError = removal.disabledReason;
+    else if (removal.href) void goto(removal.href);
   }
 
   function syncServiceSheetFromLocation() {
@@ -407,10 +504,22 @@
       onRun: (action) => void requestApplicationAction(application, action),
       onAdopt: (target) => openAdoptionDialog(target, false),
       onOpen: (url) => openServiceUrl({ url }),
-      onDetails: () =>
-        void goto(
-          `/services/${encodeURIComponent(application.application_id)}`,
-        ),
+      // The details action opens the same sheet as the board and the
+      // Dashboard; the card's name stays the link to the full page.
+      onDetails: () => {
+        // Only a component the sheet can show opens it; otherwise the click
+        // still reaches the application page.
+        const component = application.components.find(
+          (candidate) =>
+            runtimeServiceRows.some((row) => row.id === candidate.id) ||
+            registry.services.some((service) => service.id === candidate.id),
+        );
+        if (component) openServiceSheet(component.id);
+        else
+          void goto(
+            `/services/${encodeURIComponent(application.application_id)}`,
+          );
+      },
     });
   }
 
@@ -429,6 +538,11 @@
   let moveTarget = $state<RegistryServer | null>(null);
   let moveSubmitting = $state(false);
   let moveFailure = $state<string | null>(null);
+  let moveFailureKey = $state<MessageKey>("applicationMove.failed");
+  // "Start it here again" per move job: a request in flight, and the line a
+  // failed request leaves on the card until the next registry read.
+  let unwindSubmitting = $state<Record<string, boolean>>({});
+  let unwindFailures = $state<Record<string, MessageKey>>({});
   let cockpitState = $state<CockpitRefreshState>({
     snapshot: null,
     stackId: "",
@@ -455,11 +569,12 @@
     void loadServicesPage().then(() => {
       openAdoptionFromLocation();
       openTerminalFromLocation();
+      openApplicationActionFromLocation();
     });
     const interval = setInterval(() => {
       if (hasActiveMigrations()) {
         void pollBoardMoves();
-        void refreshRegistryQuietly();
+        if (!registryRefresh) void refreshRegistryQuietly();
       }
       if (tracker.hasActiveJobs() || tracker.hasConverging()) {
         void tracker.tick();
@@ -475,6 +590,8 @@
 
   interface RuntimeServiceRow extends ServiceListItem {
     runtime: CanonicalService;
+    /** Where the service opens, when it has a reachable http(s) address. */
+    accessUrl?: string;
     registry?: RegistryService;
     runtimeTargetName: string;
   }
@@ -533,7 +650,7 @@
       const server = registry.servers.find(
         (candidate) => candidate.id === runtime.server_id,
       );
-      const runtimeState = runtime.health.state || runtime.observed_state;
+      const runtimeState = componentState(runtime);
       const placement = runtimeServicePlacement(runtime, service);
       const cardPlacement: ServicePlacement = placement;
       const management = runtime.management_state;
@@ -556,6 +673,7 @@
         display_name: service?.display_name || runtime.name,
         type: service?.type || runtime.service_key,
         status: runtimeState,
+        health_reason_code: runtime.health.reason_code,
         management_state: runtime.management_state,
         server_id: runtime.server_id,
         server_name: server?.name || service?.server_name,
@@ -630,6 +748,7 @@
         lockedReason: serviceLockReason(runtime.mutation_lock),
         attention: needsAttention || migration,
         actions: cardActionsForRuntime(runtime, accessUrl),
+        accessUrl: serviceOpenUrl({ open_url: accessUrl }),
         desiredState: runtime.desired_state || undefined,
         observedState: runtime.observed_state || undefined,
         runtime,
@@ -656,6 +775,11 @@
         )
       : undefined,
   );
+  /** Every component of the opened application. */
+  const detailMembers = $derived<CanonicalService[]>(
+    detailApplication?.components ??
+      (detailRow ? [detailRow.runtime] : []),
+  );
   /** Board rows may reference registry services without a canonical row yet. */
   const detailRegistryService = $derived(
     detailServiceId
@@ -668,49 +792,14 @@
   const detailTerminal = $derived(
     detailRuntimeService ? containerTerminalTarget(detailRuntimeService) : null,
   );
+  $effect(() => {
+    if (detailOpen && detailTerminal) {
+      ensureServerAccess(detailTerminal.serverId);
+    }
+  });
   const detailOpen = $derived(
     Boolean(detailServiceId && (detailRow || detailRegistryService)),
   );
-  const detailJob = $derived(
-    detailServiceId ? tracker.jobs[detailServiceId] : undefined,
-  );
-  const detailLogState = $derived(
-    detailServiceId ? tracker.logs[detailServiceId] : undefined,
-  );
-
-  const runtimeSummary = $derived(() => {
-    const running = runtimeServiceRows.filter((service) => {
-      const state =
-        service.runtime.health.state || service.runtime.observed_state;
-      return (
-        state === "running" || state === "healthy" || state === "reachable"
-      );
-    }).length;
-    const observed = runtimeServiceRows.filter(
-      (service) => service.runtime.management_state === "observed",
-    ).length;
-    const pending = runtimeServiceRows.filter((service) =>
-      ["pending", "adopting", "starting"].includes(
-        (service.runtime.observed_state || "").toLowerCase(),
-      ),
-    ).length;
-    const error = runtimeServiceRows.filter((service) =>
-      ["error", "failed", "unhealthy", "offline"].includes(
-        (
-          service.runtime.health.state ||
-          service.runtime.observed_state ||
-          ""
-        ).toLowerCase(),
-      ),
-    ).length;
-    return {
-      running,
-      observed,
-      pending,
-      error,
-      total: runtimeServiceRows.length,
-    };
-  });
 
   const filteredRuntimeServiceRows = $derived(
     statusFilter === "all"
@@ -722,11 +811,7 @@
         : statusFilter === "running"
           ? runtimeServiceRows.filter((service) =>
               ["running", "healthy", "reachable"].includes(
-                (
-                  service.runtime.health.state ||
-                  service.runtime.observed_state ||
-                  ""
-                ).toLowerCase(),
+                componentState(service.runtime).toLowerCase(),
               ),
             )
           : statusFilter === "pending"
@@ -737,11 +822,7 @@
               )
             : runtimeServiceRows.filter((service) =>
                 ["error", "failed", "unhealthy", "offline"].includes(
-                  (
-                    service.runtime.health.state ||
-                    service.runtime.observed_state ||
-                    ""
-                  ).toLowerCase(),
+                  componentState(service.runtime).toLowerCase(),
                 ),
               ),
   );
@@ -851,9 +932,10 @@
             status !== "error"
               ? tr("ui.services.internalAddressOnlyOpenIt")
               : serviceCardVersionNotice(version),
+          // Only the exception is captioned: an app of the homelab needs no label.
           managementLabel:
             ownership === "managed"
-              ? tr("ui.services.stacked")
+              ? undefined
               : ownership === "observed"
                 ? tr("ui.services.unstacked")
                 : ownership === "mixed"
@@ -864,7 +946,6 @@
           targetLabel: server?.name || application.server_id,
           freshnessLabel:
             application.observed_at || tr("ui.serviceCards.notObserved"),
-          sourceLabel: tr("ui.services.stackkitsApplicationModel"),
           logoDomain: logo.domain,
           logoSrc: logo.src,
           version: serviceCardVersion(version),
@@ -956,64 +1037,6 @@
     };
   });
 
-  // Kept only for the Placement Board's independently loaded registry
-  // projection.  The Applications tab below deliberately renders the
-  // canonical runtime list, not these management rows.
-  const summary = $derived(() => {
-    const running = registry.services.filter(
-      (service) => service.status === "running" || service.status === "healthy",
-    ).length;
-    const observed = registry.services.filter(
-      (service) => serviceManagementState(service) === "observed",
-    ).length;
-    const pending = registry.services.filter((service) =>
-      ["pending", "adopting", "starting"].includes(service.status),
-    ).length;
-    const error = registry.services.filter((service) =>
-      ["error", "unhealthy"].includes(service.status),
-    ).length;
-    return {
-      running,
-      observed,
-      pending,
-      error,
-      total: registry.services.length,
-    };
-  });
-
-  const filteredServices = $derived(
-    statusFilter === "all"
-      ? registry.services
-      : statusFilter === "observed"
-        ? registry.services.filter(
-            (service) => serviceManagementState(service) === "observed",
-          )
-        : statusFilter === "running"
-          ? registry.services.filter((service) =>
-              ["running", "healthy"].includes(service.status),
-            )
-          : registry.services.filter(
-              (service) => service.status === statusFilter,
-            ),
-  );
-
-  const servicesByServer = $derived(() =>
-    registry.servers.map((server) => {
-      const services = filteredServices.filter(
-        (service) => service.server_id === server.id,
-      );
-      return {
-        server,
-        managed: services.filter(
-          (service) => serviceManagementState(service) === "managed",
-        ),
-        unmanaged: services.filter(
-          (service) => serviceManagementState(service) === "observed",
-        ),
-      };
-    }),
-  );
-
   $effect(() => {
     const selectedServer = registry.servers.find(
       (server) => server.id === selectedServerId,
@@ -1089,6 +1112,18 @@
       loadInventory(),
       loadCanonicalServers(),
     ]);
+    void loadUseCaseOwners();
+  }
+
+  /** Never fails the page: without it "Remove" opens the remove flow unselected. */
+  async function loadUseCaseOwners() {
+    const stackIds = [
+      ...registry.kit_deployments.map((deployment) => deployment.id),
+      ...serviceApplications.map((application) => application.kit_deployment_id),
+    ];
+    if (stackIds.length === 0) return;
+    const next = await loadInstalledUseCases(stackIds);
+    if (servicesPageActive) installedUseCases = next;
   }
 
   function canonicalFor(server: RegistryServer): CanonicalServer | undefined {
@@ -1102,11 +1137,99 @@
     );
   }
 
-  async function refreshRegistryQuietly() {
-    const registryRefresh = listServiceRegistry()
+  /** Move and unwind job ids a registry read reports pending or running. */
+  function activeMoveJobs(payload: { services: RegistryService[] }): string[] {
+    return payload.services.flatMap((service) => {
+      const status = service.move_status;
+      if (!status) return [];
+      return [
+        ...(["pending", "running"].includes(status.job_state)
+          ? [status.job_id]
+          : []),
+        ...(status.unwind_job_id &&
+        ["pending", "running"].includes(status.unwind_job_state ?? "")
+          ? [status.unwind_job_id]
+          : []),
+      ];
+    });
+  }
+
+  // Registry reads run one at a time. A trigger while one runs queues one more
+  // read after it; a local change of `registry` (registryChanges) during a
+  // read discards that read's answer, which predates the change.
+  let registryRefresh: Promise<void> | null = null;
+  let registryRefreshAgain = false;
+  let registryChanges = 0;
+
+  function refreshRegistryQuietly(): Promise<void> {
+    registryRefreshAgain = true;
+    registryRefresh ??= (async () => {
+      try {
+        while (registryRefreshAgain && servicesPageActive) {
+          registryRefreshAgain = false;
+          await readRegistryOnce();
+        }
+      } finally {
+        registryRefresh = null;
+      }
+    })();
+    return registryRefresh;
+  }
+
+  /**
+   * Once the server shows a move it is the only source for it: a move started
+   * on this page is forgotten when a read shows its job ended (an unwind
+   * then shows through move_status alone), or shows a
+   * newer move of one of its applications. A move the registry never shows
+   * (preflight_failed, a failure before any checkpoint; APPLICATION-MOVE-
+   * UNWIND.md section 10) keeps its local outcome until the next move of that
+   * application or a reload.
+   */
+  function forgetReportedBoardMoves(next: ServiceRegistryPayload) {
+    const shownBy = new Map(
+      next.services.flatMap((service) =>
+        service.id && service.move_status
+          ? [[service.id, service.move_status] as const]
+          : [],
+      ),
+    );
+    const kept = Object.fromEntries(
+      Object.entries(boardMoves).filter(([, move]) =>
+        move.serviceIds.every((id) => {
+          const shown = shownBy.get(id);
+          if (!shown) return true;
+          return (
+            shown.job_id === move.jobId &&
+            ["pending", "running"].includes(shown.job_state)
+          );
+        }),
+      ),
+    );
+    if (Object.keys(kept).length !== Object.keys(boardMoves).length) {
+      boardMoves = kept;
+    }
+  }
+
+  async function readRegistryOnce() {
+    const changesAtStart = registryChanges;
+    const registryRead = listServiceRegistry()
       .then(async (nextRegistry) => {
         if (!servicesPageActive) return;
+        if (registryChanges !== changesAtStart) {
+          registryRefreshAgain = true;
+          return;
+        }
+        const after = activeMoveJobs(nextRegistry);
+        const ended = activeMoveJobs(registry).some(
+          (job) => !after.includes(job),
+        );
         registry = nextRegistry;
+        unwindFailures = {};
+        forgetReportedBoardMoves(nextRegistry);
+        // A move or unwind job ended since the last read: read once more, so
+        // the board shows what the end changed (APPLICATION-MOVE-UNWIND.md
+        // section 10).
+        if (ended) registryRefreshAgain = true;
         if (selectedKitDeploymentId) {
           await loadCockpit(selectedKitDeploymentId);
         }
@@ -1126,7 +1249,7 @@
         ];
       })
       .catch(() => undefined);
-    await Promise.allSettled([registryRefresh, inventoryRefresh]);
+    await Promise.allSettled([registryRead, inventoryRefresh]);
     // Keep each last-known-good surface independently; the next manual load can
     // surface an error without letting a legacy registry failure hide Inventory.
   }
@@ -1170,33 +1293,6 @@
     );
   }
 
-  function serviceDeployment(service: RegistryService) {
-    return registry.kit_deployments.find(
-      (deployment) => deployment.id === service.kit_deployment_id,
-    );
-  }
-
-  function servicePlacement(service: RegistryService): ServicePlacement {
-    const deployment = serviceDeployment(service);
-    return resolveServiceCardPlacement(
-      {
-        ...service,
-        provider:
-          deployment?.provider_id ||
-          deployment?.lease_provider ||
-          deployment?.runtime_lane,
-      },
-      [
-        deployment?.server_provisioning_mode,
-        deployment?.runtime_offering_id,
-        deployment?.provider_id,
-        deployment?.lease_provider,
-      ]
-        .filter(Boolean)
-        .join(" "),
-    );
-  }
-
   function serviceCardStatus(service: RegistryService): ServiceStatusKind {
     return resolveServiceCardStatus({
       ...service,
@@ -1206,37 +1302,28 @@
     });
   }
 
-  function serviceMigration(
-    service: RegistryService,
-  ): ServiceMigration | undefined {
-    if (!isServiceMigrating(service.id)) {
-      return undefined;
-    }
-    const job = boardMoveFor(service.id)?.job;
-    return {
-      to: servicePlacement(service),
-      progress:
-        typeof job?.progress === "number"
-          ? job.progress
-          : migrationProgress(service.migration_status || "queued"),
-      message: getMigrationMessage(service.id),
-    };
-  }
-
-  function openService(service: RegistryService) {
-    const url = service.url;
-    if (!url || !serviceAccessEnabled(service)) return;
-    window.open(url, "_blank", "noopener,noreferrer");
-  }
-
   function serviceAccessEnabled(service: RegistryService): boolean {
     return serviceAccessEnabledFor(service, isServiceMigrating(service.id));
+  }
+
+  /**
+   * A new move starts only from an application without a shown move, or one
+   * whose move ended moved or aborted.
+   */
+  function moveStatusAllowsMove(service: RegistryService): boolean {
+    const status = service.move_status;
+    return (
+      !status ||
+      (!moveStatusActive(status) &&
+        ["aborted", "moved"].includes(status.outcome_state ?? ""))
+    );
   }
 
   /** The backend offers a move only where the relocation API can make it. */
   function canMoveApplication(service: RegistryService): boolean {
     return (
       Boolean(service.move?.destinations.length) &&
+      moveStatusAllowsMove(service) &&
       !isServiceMigrating(service.id) &&
       moveTargetsFor(service).length > 0
     );
@@ -1256,12 +1343,248 @@
     });
   }
 
-  function openMigration(service: RegistryService, target: RegistryServer) {
-    if (!canMoveApplication(service)) return;
+  function openMigration(service: RegistryService, target?: RegistryServer) {
+    const destination = target ?? moveTargetsFor(service)[0];
+    if (!canMoveApplication(service) || !destination) return;
     moveSource = service;
-    moveTarget = target;
+    moveTarget = destination;
     moveFailure = null;
     actionError = null;
+  }
+
+  /** One "…" menu entry; a refused one stays listed, disabled, with its reason. */
+  function rowAction(
+    id: string,
+    label: string,
+    icon: EntityIcon,
+    options: {
+      onSelect?: () => void;
+      href?: string;
+      reason?: string;
+      destructive?: boolean;
+    },
+  ): EntityAction {
+    return {
+      id,
+      icon,
+      label: options.reason
+        ? tr("ui.services.actionUnavailable", {
+            action: label,
+            reason: options.reason,
+          })
+        : label,
+      state: options.reason ? "disabled" : "ready",
+      disabledReason: options.reason,
+      onSelect: options.reason ? undefined : options.onSelect,
+      href: options.reason ? undefined : options.href,
+      destructive: options.destructive,
+    };
+  }
+
+  /** Why "Move to…" is refused for this application, in the owner's words. */
+  function moveUnavailableReason(service: RegistryService): string | undefined {
+    if (canMoveApplication(service)) return undefined;
+    if (isServiceMigrating(service.id)) return tr("applicationMove.running");
+    if (!moveStatusAllowsMove(service)) return tr("ui.services.moveFinishFirst");
+    const refusals = service.move?.ineligible_destinations ?? [];
+    if (refusals.length > 0) {
+      const codes = new Set(refusals.map((entry) => entry.code));
+      return codes.size === 1
+        ? moveIneligibleLabel(refusals[0]?.code ?? "")
+        : tr("ui.services.moveNoServerFits");
+    }
+    return registry.servers.length > 1
+      ? tr("ui.services.moveUnavailable")
+      : tr("ui.services.moveNeedsServer");
+  }
+
+  /** What "Remove" does for this application: a link, or why it cannot. */
+  function removalFor(service: RegistryService) {
+    const runtime = canonicalServices.find(
+      (candidate) => candidate.id === service.id,
+    );
+    const application = serviceApplications.find((candidate) =>
+      candidate.components.some((component) => component.id === service.id),
+    );
+    return applicationRemoval({
+      stackId: service.kit_deployment_id,
+      identities: [
+        service.move?.use_case,
+        service.move?.workload_ref,
+        service.application_key,
+        runtime?.application_key,
+        service.name,
+      ],
+      installed: installedUseCases,
+      ownApplicationHref:
+        runtime?.own_application && application
+          ? `/services/${encodeURIComponent(application.application_id)}`
+          : undefined,
+    });
+  }
+
+  /** The one action list of an application, as this page can run it. */
+  function appActionsFor(
+    members: readonly CanonicalService[],
+    service?: RegistryService,
+  ): AppAction[] {
+    const lead = members[0];
+    if (!lead) return [];
+    const removal = service ? removalFor(service) : undefined;
+    const adoptable = members.find(
+      (member) => member.allowed_actions.includes("adopt"),
+    );
+    const releasable = members.find(
+      (member) => member.adoption?.release_available,
+    );
+    const terminalMember = members.find((member) => containerTerminalTarget(member));
+    const access = terminalMember?.server_id
+      ? serverAccessById[terminalMember.server_id]
+      : undefined;
+    const terminalReason = !terminalMember
+      ? undefined
+      : access === "error"
+        ? tr("ui.serverAccessActions.terminalAccessIsUnavailable")
+        : typeof access === "object" && !access.application_terminal.available
+          ? terminalFactText(access.application_terminal.reason) ||
+            tr("ui.serverAccessActions.terminalAccessIsUnavailable")
+          : terminalFactsOn &&
+              terminalMember.terminal &&
+              !terminalMember.terminal.available
+            ? terminalFactText(terminalMember.terminal.reason) ||
+              tr("ui.serverAccessActions.terminalAccessIsUnavailable")
+            : undefined;
+    return applicationActions({
+      members,
+      tracker,
+      handlers: {
+        onResult: (failure) => (actionError = failure),
+        onCopyFailed: () => (actionError = tr("ui.nodeRow.copyFailed")),
+        terminal: terminalMember
+          ? {
+              reason: terminalReason,
+              onSelect: () =>
+                void openContainerTerminal(
+                  terminalMember,
+                  registry.servers.find(
+                    (server) => server.id === terminalMember.server_id,
+                  )?.name ?? terminalMember.server_id ?? "",
+                ),
+            }
+          : undefined,
+        move: {
+          reason: service
+            ? moveUnavailableReason(service)
+            : tr("ui.appSheet.reason.unavailable"),
+          onSelect: service
+            ? () => {
+                closeServiceSheet();
+                openMigration(service);
+              }
+            : undefined,
+        },
+        remove: {
+          reason: service
+            ? removal?.disabledReason
+            : tr("ui.appSheet.reason.unavailable"),
+          href: removal?.href,
+        },
+        add: { onSelect: () => adoptable && openAdoptionDialog(adoptable, false) },
+        takeOut: {
+          onSelect: () => releasable && openAdoptionDialog(releasable, true),
+        },
+      },
+    });
+  }
+
+  function placementCardFor(service: RegistryService): PlacementCard {
+    const canMove = canMoveApplication(service);
+    const runtime = canonicalServices.find(
+      (candidate) => candidate.id === service.id,
+    );
+    const logo = serviceCardLogo(
+      runtime?.catalog,
+      service.application_key || runtime?.application_key,
+      [
+        service.application_key,
+        service.application_name,
+        service.display_name,
+        service.name,
+      ],
+    );
+    const removal = removalFor(service);
+    const showDetails = () => {
+      if (service.id) openServiceSheet(service.id);
+    };
+    return {
+      key: service.id || `${service.kit_deployment_id}-${service.name}`,
+      service,
+      name: applicationLabel(service),
+      logoUrl: logo.src,
+      openHref: serviceAccessEnabled(service)
+        ? serviceOpenUrl({ open_url: service.url })
+        : undefined,
+      status: serviceCardStatus(service),
+      statusLabel: boardStatusLabel(service),
+      canMove,
+      moveTargetKeys: canMove
+        ? moveTargetsFor(service).map(placementServerKey)
+        : [],
+      ineligibleByServerKey: ineligibleDestinationsByServer(service),
+      migrating: isServiceMigrating(service.id),
+      migrationMessage: getMigrationMessage(service.id),
+      moveStatus: boardMoveStatus(service),
+      menu: boardMenu(service, removal, showDetails),
+      onDetails: showDetails,
+    };
+  }
+
+  /**
+   * The "…" menu of a board card: the application's one action list, Open
+   * aside (the card itself opens), with Details after the power actions.
+   */
+  function boardMenu(
+    service: RegistryService,
+    removal: ReturnType<typeof removalFor>,
+    showDetails: () => void,
+  ): EntityAction[] {
+    const runtime = canonicalServices.find(
+      (candidate) => candidate.id === service.id,
+    );
+    const members =
+      serviceApplications.find((candidate) =>
+        candidate.components.some((component) => component.id === service.id),
+      )?.components ?? (runtime ? [runtime] : []);
+    const details = rowAction("details", tr("entity.app.details"), Info, {
+      onSelect: showDetails,
+    });
+    if (members.length === 0) {
+      return [
+        rowAction("move", tr("ui.services.moveTo"), ArrowRightLeft, {
+          reason: moveUnavailableReason(service),
+          onSelect: () => openMigration(service),
+        }),
+        details,
+        rowAction("remove", tr("ui.services.remove"), Trash2, {
+          href: removal.href,
+          reason: removal.disabledReason,
+          destructive: true,
+        }),
+      ];
+    }
+    return [
+      details,
+      ...appActionsFor(members, service)
+        .filter((action) => action.id !== "open" && action.id !== "logs")
+        .map((action) =>
+          rowAction(action.id, action.label, action.icon as unknown as EntityIcon, {
+            reason: action.state === "disabled" ? action.disabledReason : undefined,
+            onSelect: action.onSelect ? () => void action.onSelect?.() : undefined,
+            href: action.href,
+            destructive: action.destructive,
+          }),
+        ),
+    ];
   }
 
   const placementColumns = $derived.by((): PlacementColumn[] =>
@@ -1270,70 +1593,99 @@
         (candidate) => candidate.id === server.kit_deployment_id,
       );
       const canonical = canonicalFor(server);
-      const cloud = Boolean(
-        deployment?.server_mode === "cloud" ||
-          deployment?.provider_id ||
-          deployment?.lease_provider,
-      );
+      // The server says where it runs; the deployment only answers when the
+      // server does not (one deployment can span a home and a cloud server).
+      const placed = offeringPlacement(canonical?.offering);
+      const cloud = placed
+        ? placed === "cloud"
+        : Boolean(
+            deployment?.server_mode === "cloud" ||
+              deployment?.provider_id ||
+              deployment?.lease_provider,
+          );
+      const unmanaged = unmanagedCardsOn(server.id);
+      const outside = new Set(unmanaged.map((card) => card.runtime.id));
       return {
         server,
-        cloud,
         axes: canonical ? canonicalServerAxes(canonical) : undefined,
         href: serverDetailHref({
           serverId: canonical?.id ?? server.id,
           deploymentId: server.kit_deployment_id,
         }),
         facts: [
-          canonical ? canonicalRole(canonical) : server.role_label,
-          canonical?.node_role === "substrate"
-            ? ""
-            : (deployment?.stackkit_foundation ?? ""),
           cloud ? tr("ui.services.cloudVps") : tr("ui.services.localNode"),
         ],
+        addUseCasesHref: placeUseCasesHref(canonical?.id ?? server.id),
         capacity: getServerCapacity(server),
         cards: registry.services
           .filter(
             (service) =>
               service.server_id === server.id &&
-              service.kit_deployment_id === server.kit_deployment_id,
+              service.kit_deployment_id === server.kit_deployment_id &&
+              !(service.id && outside.has(service.id)),
           )
-          .map((service) => {
-            const canMove = canMoveApplication(service);
-            return {
-              key: service.id || `${service.kit_deployment_id}-${service.name}`,
-              service,
-              name: applicationLabel(service),
-              meta: boardMeta(service),
-              placement: servicePlacement(service),
-              status: serviceCardStatus(service),
-              migration: serviceMigration(service),
-              canMove,
-              moveTargetKeys: canMove
-                ? moveTargetsFor(service).map(placementServerKey)
-                : [],
-              ineligibleByServerKey: ineligibleDestinationsByServer(service),
-              migrating: isServiceMigrating(service.id),
-              migrationMessage: getMigrationMessage(service.id),
-              actions: [
-                ...(serviceAccessEnabled(service)
-                  ? [
-                      {
-                        id: "open" as const,
-                        onSelect: () => openService(service),
-                      },
-                    ]
-                  : []),
-                {
-                  id: "details" as const,
-                  onSelect: () => openServiceSheet(service.id!),
-                },
-              ],
-            };
-          }),
-        unmanaged: unmanagedCardsOn(server.id),
+          .map(placementCardFor),
+        unmanaged,
       };
     }),
   );
+
+  /** Adding a server: to the one StackKit there is, else through creation. */
+  const boardAddServerHref = $derived(
+    addServerHref(
+      registry.kit_deployments.length === 1
+        ? registry.kit_deployments[0]?.id
+        : undefined,
+    ),
+  );
+
+  /**
+   * What the owner can do with the open row: the entries its "…" menu on the
+   * board lists, so the sheet and the menu never offer different things.
+   */
+  const detailActions = $derived.by((): EntityAction[] => {
+    if (!detailServiceId) return [];
+    for (const column of placementColumns) {
+      const menu =
+        column.cards.find((card) => card.service.id === detailServiceId)
+          ?.menu ??
+        column.unmanaged.find((card) => card.runtime.id === detailServiceId)
+          ?.menu;
+      if (menu) return menu.filter((action) => action.id !== "details");
+    }
+    return [];
+  });
+
+  /** The one action list of the opened application. */
+  const detailAppActions = $derived.by((): AppAction[] => {
+    if (detailMembers.length > 0) {
+      return appActionsFor(detailMembers, detailRegistryService);
+    }
+    // A registry row without a live report: the board menu's entries.
+    return detailActions.flatMap((entry): AppAction[] =>
+      entry.icon
+        ? [
+            {
+              id: entry.id as AppAction["id"],
+              label: entry.label,
+              icon: entry.icon as unknown as AppAction["icon"],
+              state: entry.state === "disabled" ? "disabled" : "ready",
+              disabledReason: entry.disabledReason,
+              href: entry.href,
+              onSelect: entry.onSelect,
+              destructive: entry.destructive,
+            },
+          ]
+        : [],
+    );
+  });
+
+  /** "Part of your homelab": yes for a managed row, not yet for a found one. */
+  function homelabMembership(state?: string): string {
+    if (state === "managed") return tr("ui.serviceSheet.fact.homelabYes");
+    if (state === "observed") return tr("ui.serviceSheet.fact.homelabNo");
+    return tr("ui.common.unknown");
+  }
 
   const featureFlags = features.allFeatures;
   /** Default off. A missing flag definition keeps today's server columns. */
@@ -1341,6 +1693,9 @@
     $featureFlags.get(PLACEMENT_BOARD_CLASSES_FLAG)?.enabled ??
       getDefaultEnabled(PLACEMENT_BOARD_CLASSES_FLAG),
   );
+  // With the Guard terminal shown, the sheet offers Open only when the
+  // service's terminal opens, and otherwise says why.
+  const terminalFactsOn = $derived(terminalFactsShown($featureFlags));
 
   function placementClassInput(runtime: CanonicalService) {
     return {
@@ -1405,15 +1760,29 @@
     };
   });
 
-  /** Card meta on the board: a localized type and the port. */
-  function boardMeta(service: RegistryService): string {
-    const meta = serviceMeta(service);
-    return service.type === "application"
-      ? meta.replace(/^application/, tr("ui.services.application"))
-      : meta;
+  /** A running unwind is labelled as such, not as a move (display row 2). */
+  function boardStatusLabel(service: RegistryService): string | undefined {
+    return moveStatusFor(service)?.row === 2
+      ? tr("applicationMove.status.unwindingBadge")
+      : undefined;
   }
 
-  /** Unmanaged containers of one Node, muted under its stacked applications. */
+  /** The card's move presentation and its "Start it here again" offer. */
+  function boardMoveStatus(service: RegistryService) {
+    const shown = moveStatusFor(service);
+    if (!shown) return undefined;
+    const jobId = service.move_status?.job_id ?? "";
+    const failure = unwindFailures[jobId];
+    return {
+      tone: shown.tone,
+      unwind: shown.unwind,
+      submitting: Boolean(unwindSubmitting[jobId]),
+      failure: failure ? tr(failure) : "",
+      onunwind: () => void startUnwind(service),
+    };
+  }
+
+  /** Containers of one server that are not part of the homelab yet. */
   function unmanagedCardsOn(serverId: string): UnmanagedCard[] {
     const ids = new Set(
       unmanagedOn(canonicalServices, serverId).map((service) => service.id),
@@ -1421,18 +1790,39 @@
     return runtimeServiceRows
       .filter((row) => ids.has(row.runtime.id))
       .map((row) => {
-        const stackState = row.runtime.adoption?.stack_it?.state;
+        const runtime = row.runtime;
+        const stacked = runtime.adoption?.stack_it?.state === "stacked";
+        const canStack = runtime.allowed_actions.includes("adopt");
+        const stackRefusal = canStack
+          ? undefined
+          : (adoptionDeniedReason(runtime) ??
+            adoptionUnavailableReason(runtime.adoption));
+        const showDetails = () => openServiceSheet(runtime.id);
         return {
-          key: row.runtime.id,
-          runtime: row.runtime,
+          key: runtime.id,
+          runtime,
           name: row.name,
-          // The column is the server: no "discovered on" line.
-          meta: "",
-          placement: row.placement,
+          logoUrl: row.logoSrc,
+          openHref: row.accessUrl,
           status: row.status,
-          canStack: row.runtime.allowed_actions.includes("adopt"),
-          stacked: stackState === "stacked",
-          actions: row.actions ?? [],
+          canStack,
+          stacked,
+          menu: [
+            // Offered when the server admits it, listed with its reason when
+            // it names one; never offered as a live action it would refuse.
+            ...(stacked || (!canStack && !stackRefusal)
+              ? []
+              : [
+                  rowAction("adopt", tr("ui.services.stackIt"), Layers, {
+                    reason: stackRefusal,
+                    onSelect: () => openAdoptionDialog(runtime, false),
+                  }),
+                ]),
+            rowAction("details", tr("entity.app.details"), Info, {
+              onSelect: showDetails,
+            }),
+          ],
+          onDetails: showDetails,
         };
       });
   }
@@ -1459,14 +1849,25 @@
     );
     if (!service || !move || !destination || moveSubmitting) return;
     const stackId = service.kit_deployment_id;
-    const request: ApplicationMoveRequest = {
-      engine: "native",
-      source_agent_id: move.source_agent_id,
-      destination_stack_id: destination.kit_deployment_id,
-      destination_agent_id: destination.agent_id,
-      workloads: [move.workload_ref],
-    };
-    const keyScope = `move:${stackId}:workload:${move.workload_ref}`;
+    const useCase = move.use_case?.trim() || "";
+    const request: ApplicationMoveRequest = useCase
+      ? {
+          engine: "native",
+          source_agent_id: move.source_agent_id,
+          destination_stack_id: destination.kit_deployment_id,
+          destination_agent_id: destination.agent_id,
+          use_case: useCase,
+        }
+      : {
+          engine: "native",
+          source_agent_id: move.source_agent_id,
+          destination_stack_id: destination.kit_deployment_id,
+          destination_agent_id: destination.agent_id,
+          workloads: [move.workload_ref],
+        };
+    const keyScope = useCase
+      ? `move:${stackId}:use_case:${useCase}`
+      : `move:${stackId}:workload:${move.workload_ref}`;
     const idempotencyKey = mintExtendWizardIdempotencyKey(
       keyScope,
       JSON.stringify(request),
@@ -1480,18 +1881,30 @@
         idempotencyKey,
       });
       clearExtendWizardIdempotencyKey(keyScope);
+      const memberWorkloadSet = new Set(move.use_case_workloads ?? []);
       const serviceIds = registry.services
         .filter(
           (candidate) =>
             candidate.kit_deployment_id === stackId &&
             candidate.server_id === service.server_id &&
-            candidate.move?.workload_ref === move.workload_ref,
+            (useCase
+              ? candidate.move?.use_case === useCase ||
+                (candidate.move?.workload_ref !== undefined &&
+                  memberWorkloadSet.has(candidate.move.workload_ref))
+              : candidate.move?.workload_ref === move.workload_ref),
         )
         .map((candidate) => candidate.id)
         .filter((id): id is string => Boolean(id));
+      const boardKey = useCase
+        ? `${stackId}\nuse_case:${useCase}`
+        : `${stackId}\n${move.workload_ref}`;
       boardMoves = {
-        ...boardMoves,
-        [`${stackId}\n${move.workload_ref}`]: {
+        ...Object.fromEntries(
+          Object.entries(boardMoves).filter(
+            ([, other]) => !other.serviceIds.some((id) => serviceIds.includes(id)),
+          ),
+        ),
+        [boardKey]: {
           stackId,
           jobId: accepted.job_id,
           serviceIds,
@@ -1502,7 +1915,9 @@
       moveTarget = null;
       void pollBoardMoves();
     } catch (cause) {
-      moveFailure = parseApiError(cause).message;
+      const parsed = parseApiError(cause);
+      moveFailure = parsed.message;
+      moveFailureKey = applicationMoveRefusalKey(parsed.details);
     } finally {
       moveSubmitting = false;
     }
@@ -1511,14 +1926,81 @@
   function isServiceMigrating(serviceId: string | undefined): boolean {
     if (!serviceId) return false;
     const service = registry.services.find((s) => s.id === serviceId);
+    const shown = moveStatusFor(service);
+    if (shown) return shown.tone === "active";
     return hasTrackedMigration(serviceId) || hasPersistedMigration(service);
   }
 
   function hasActiveMigrations(): boolean {
     return (
       Object.values(boardMoves).some((move) => !moveJobTerminal(move.job)) ||
-      registry.services.some((service) => hasPersistedMigration(service))
+      registry.services.some(
+        (service) =>
+          hasPersistedMigration(service) ||
+          (service.move_status !== undefined &&
+            moveStatusActive(service.move_status)),
+      )
     );
+  }
+
+  /** The display row of the application's shown move, if it has one. */
+  function moveStatusFor(
+    service: RegistryService | undefined,
+  ): MoveStatusDisplay | undefined {
+    return service?.move_status
+      ? moveStatusDisplay(service.move_status)
+      : undefined;
+  }
+
+  /**
+   * The accepted unwind shows at once, as the registry will report it: its
+   * job pending and no further offer. It keeps the board polling, and the
+   * next read that succeeds replaces it with the server's state.
+   */
+  function markUnwinding(jobId: string, unwindJobId: string) {
+    registryChanges += 1;
+    registry = {
+      ...registry,
+      services: registry.services.map((candidate) =>
+        candidate.move_status?.job_id === jobId
+          ? {
+              ...candidate,
+              move_status: {
+                ...candidate.move_status,
+                unwind_job_id: unwindJobId,
+                unwind_job_state: "pending",
+                can_unwind: false,
+              },
+            }
+          : candidate,
+      ),
+    };
+  }
+
+  /**
+   * "Start it here again": claims one unwind attempt of the interrupted move.
+   * A 409 means the state changed; the registry read that follows shows it.
+   */
+  async function startUnwind(service: RegistryService) {
+    const status = service.move_status;
+    if (!status?.can_unwind || unwindSubmitting[status.job_id]) return;
+    unwindSubmitting = { ...unwindSubmitting, [status.job_id]: true };
+    let failure: MessageKey | null = null;
+    try {
+      const accepted = await startApplicationUnwind({
+        sourceStackId: service.kit_deployment_id,
+        jobId: status.job_id,
+      });
+      markUnwinding(status.job_id, accepted.unwind_job_id);
+    } catch (cause) {
+      const parsed = parseApiError(cause);
+      failure = applicationUnwindFailureKey(parsed.status, parsed.details);
+    }
+    await refreshRegistryQuietly();
+    unwindSubmitting = { ...unwindSubmitting, [status.job_id]: false };
+    if (failure) {
+      unwindFailures = { ...unwindFailures, [status.job_id]: failure };
+    }
   }
 
   function moveJobTerminal(job: JobDetail | undefined): boolean {
@@ -1538,6 +2020,7 @@
     const next: Record<string, BoardMove> = {};
     let finished = false;
     for (const [key, move] of Object.entries(boardMoves)) {
+      if (!servicesPageActive) return;
       if (moveJobTerminal(move.job)) continue;
       try {
         const job = await getJob(move.jobId);
@@ -1553,12 +2036,26 @@
         next[key] = { ...move, statusUnavailable: true };
       }
     }
-    boardMoves = { ...boardMoves, ...next };
+    if (!servicesPageActive) return;
+    // Written back only where the same move is still held: an entry forgotten
+    // or replaced while this poll awaited stays so.
+    const merged = { ...boardMoves };
+    let changed = false;
+    for (const [key, polled] of Object.entries(next)) {
+      if (merged[key]?.jobId !== polled.jobId) continue;
+      merged[key] = { ...polled, serviceIds: merged[key].serviceIds };
+      changed = true;
+    }
+    if (changed) boardMoves = merged;
     if (finished) void refreshRegistryQuietly();
   }
 
   function getMigrationMessage(serviceId: string | undefined): string {
     if (!serviceId) return "";
+    const shown = moveStatusFor(
+      registry.services.find((service) => service.id === serviceId),
+    );
+    if (shown) return tr(shown.key);
     const move = boardMoveFor(serviceId);
     if (move && moveJobTerminal(move.job)) {
       const outcome = applicationMoveOutcome(move.job);
@@ -1586,6 +2083,7 @@
       saving = true;
       actionError = null;
       await deleteRegistryService(serviceId);
+      registryChanges += 1;
       registry = {
         ...registry,
         services: registry.services.filter((s) => s.id !== serviceId),
@@ -1651,21 +2149,33 @@
     </div>
   {/snippet}
 
+  <!-- The page's one primary action: the creation wizard adding use cases. -->
+  {#snippet addUseCases(testId: string)}
+    <span class="contents" data-testid={testId}>
+      <LinkButton href={placeUseCasesHref()} variant="primary">
+        <Plus class="h-4 w-4" aria-hidden="true" />
+        {tr("ui.services.addUseCases")}
+      </LinkButton>
+    </span>
+  {/snippet}
+
   {#if wide.current}
     <PageHeader title={tr("ui.services.services")}>
       {#snippet actions()}
-        <div
-          class="flex flex-wrap items-center gap-3 animate-in slide-in-from-right-4 duration-300"
-        >
+        <div class="flex flex-wrap items-center gap-3">
           {@render modeSwitch()}
-
+          {@render addUseCases("services-add-use-cases")}
         </div>
       {/snippet}
     </PageHeader>
   {:else}
-    <!-- Phone head: the switch is one row that never wraps (it scrolls
-         sideways if a language is long). -->
-    <PageHeader title={tr("ui.services.services")} />
+    <!-- Phone head: the title with the primary action, then the switch as
+         one row that never wraps (it scrolls sideways if a language is long). -->
+    <PageHeader title={tr("ui.services.services")}>
+      {#snippet actions()}
+        {@render addUseCases("services-add-use-cases")}
+      {/snippet}
+    </PageHeader>
     <div class="-mx-1 -mt-1 mb-3 overflow-x-auto whitespace-nowrap p-1">
       {@render modeSwitch()}
     </div>
@@ -1713,7 +2223,7 @@
       </section>
     {/if}
 
-    {#if !loading && !registryError}
+    {#if !loading && !registryError && applicationSummary().total > 0}
       {@const s = applicationSummary()}
       <div
         class="-mx-1 mb-4 overflow-x-auto whitespace-nowrap p-1 animate-in fade-in duration-200"
@@ -1724,7 +2234,7 @@
             { value: "all", label: `${tr("ui.services.all")} ${s.total}` },
             { value: "running", label: `${tr("ui.services.running")} ${s.running}` },
             { value: "pending", label: `${tr("ui.services.pending")} ${s.pending}` },
-            { value: "observed", label: `${tr("ui.services.observed")} ${s.observed}` },
+            { value: "observed", label: `${tr("ui.services.filterNotInHomelab")} ${s.observed}` },
             { value: "error", label: `${tr("ui.services.error")} ${s.error}` },
           ]}
           value={statusFilter}
@@ -1749,8 +2259,11 @@
           ? tr("ui.services.noApplicationsReported")
           : tr("ui.services.noApplicationsMatching", { status: statusFilter })}
         emptyBody={serviceApplications.length === 0
-          ? tr("ui.services.applicationsAppearAfterStackkitsRuntime")
+          ? tr("ui.services.noApplicationsBody")
           : tr("ui.services.clearTheFilterToShow")}
+        emptyAction={serviceApplications.length === 0
+          ? emptyAddUseCases
+          : undefined}
         testId="runtime-service-list"
         cardTestId="runtime-service-card"
       >
@@ -1759,39 +2272,39 @@
           {#if application}
             <!-- Actions live on the card's capability row; governed operations
                  (verify, move, adopt, delete) live in the detail sheet. The
-                 inline strip keeps each component's last action receipt
-                 visible (an application id is not a service id, so the jobs
-                 are looked up per component). -->
-            {#each application.components as component (component.id)}
-              {@const serviceActionJob = tracker.jobs[component.id]}
-              {#if serviceActionJob && (serviceActionJob.action !== "logs" || actionFailed(serviceActionJob))}
-                <div
-                  class="mt-1 rounded border border-border/70 bg-muted/25 p-2 text-xs"
-                  data-testid="managed-service-action-status"
-                  data-service-id={component.id}
-                  role={actionFailed(serviceActionJob) ? "alert" : "status"}
-                >
-                  <p class="font-medium text-foreground">
-                    {tr("ui.serviceCards.jobLine", {
-                      name: component.name,
-                      action: actionLabel(serviceActionJob.action),
-                      state: label(serviceActionJob.state),
-                    })}
-                    {#if serviceActionJob.converging}{tr(
-                        "ui.services.verifying",
-                      )}{/if}
-                  </p>
-                  {#if serviceActionJob.detail}<p
-                      class="mt-1 text-muted-foreground"
-                    >
-                      {serviceActionJob.detail}
-                    </p>{/if}
-                </div>
-              {/if}
+                 inline strip keeps the result of the last action visible. -->
+            {#each applicationActionLines(application, tracker, actionError) as line (line.componentId)}
+              {@const serviceActionJob = line.job}
+              <div
+                class="mt-1 rounded border border-border/70 bg-muted/25 p-2 text-xs"
+                data-testid="managed-service-action-status"
+                data-service-id={line.componentId}
+                role={actionFailed(serviceActionJob) ? "alert" : "status"}
+              >
+                <p class="font-medium text-foreground">
+                  {tr("ui.serviceCards.jobLine", {
+                    name: line.name,
+                    action: actionLabel(serviceActionJob.action),
+                    state: label(actionState(serviceActionJob)),
+                  })}
+                  {#if serviceActionJob.converging}{tr(
+                      "ui.services.verifying",
+                    )}{/if}
+                </p>
+                {#if serviceActionJob.detail}<p
+                    class="mt-1 text-muted-foreground"
+                  >
+                    {serviceActionJob.detail}
+                  </p>{/if}
+              </div>
             {/each}
           {/if}
         {/snippet}
       </ServiceList>
+
+      {#snippet emptyAddUseCases()}
+        {@render addUseCases("services-empty-add-use-cases")}
+      {/snippet}
 
       {#if systemServiceGroups.length > 0}
         <div class="mt-10">
@@ -1853,6 +2366,7 @@
       {registryError}
       {cockpitStale}
       {cockpitError}
+      addServerHref={boardAddServerHref}
       onretry={() => void loadRegistryManagement()}
       onopen={(serviceId) => openServiceSheet(serviceId)}
       onmove={openMigration}
@@ -1865,6 +2379,7 @@
       {registryError}
       {cockpitStale}
       {cockpitError}
+      addServerHref={boardAddServerHref}
       onretry={() => void loadRegistryManagement()}
       onmove={openMigration}
       onstack={(card) => openAdoptionDialog(card.runtime, false)}
@@ -1875,6 +2390,10 @@
 {#if moveSource && moveTarget}
   <ServiceMoveDialog
     applicationName={applicationLabel(moveSource)}
+    useCase={moveSource.move?.use_case}
+    memberApplications={moveSource.move?.use_case_service_names ??
+      moveSource.move?.use_case_workloads ??
+      []}
     sourceNodeName={moveSource.server_name ?? ""}
     targets={moveTargetsFor(moveSource).map((server) => ({
       server,
@@ -1891,360 +2410,101 @@
     )}
     submitting={moveSubmitting}
     failure={moveFailure}
+    failureKey={moveFailureKey}
     oncancel={cancelMigration}
     onconfirm={confirmMigration}
   />
 {/if}
 
 
+{#snippet sheetExtras()}
+  {#if detailRuntimeService && detailStackIt?.state === "stacked"}
+    <div class="py-2.5 text-sm" data-testid="stacked-original">
+      <p class="text-muted-foreground">
+        {detailStackIt.retain_until
+          ? tr("ui.services.originalKeptUntil", {
+              date: formatDate(detailStackIt.retain_until),
+            })
+          : tr("ui.services.originalKept")}
+      </p>
+      <div class="mt-2 flex flex-wrap gap-2">
+        <Button
+          variant="secondary"
+          size="sm"
+          disabled={!detailStackIt.restore_available}
+          onclick={() =>
+            openStackedOriginal(detailRuntimeService, "restore_original")}
+          testId="restore-original">{tr("ui.services.restoreOriginal")}</Button
+        >
+        <Button
+          variant="destructive"
+          size="sm"
+          disabled={!detailStackIt.release_original_available}
+          onclick={() =>
+            openStackedOriginal(detailRuntimeService, "release_original")}
+          testId="remove-original">{tr("ui.services.removeOriginal")}</Button
+        >
+      </div>
+    </div>
+  {/if}
+  {#if detailRegistryService?.status === "archived"}
+    <div class="py-2.5">
+      <Button
+        variant="destructive"
+        size="sm"
+        onclick={() => handleRemoveOld(detailRegistryService.id!)}
+        disabled={saving}
+      >
+        <Trash2 class="h-3.5 w-3.5" />
+        {tr("ui.services.removeOldCopy")}
+      </Button>
+    </div>
+  {/if}
+{/snippet}
+
 {#if detailOpen}
-  {@const detailRuntime = detailRow?.runtime}
-  {@const detailName =
-    detailRow?.name ||
-    (detailRegistryService
-      ? applicationLabel(detailRegistryService)
-      : tr("ui.services.service"))}
-  <ServiceDetailSheet
+  <ApplicationDetailSheet
     open={detailOpen}
     onclose={closeServiceSheet}
-    name={detailName}
-    meta={detailRow?.meta ||
-      (detailRegistryService ? serviceMeta(detailRegistryService) : undefined)}
+    service={detailRuntimeService}
+    members={detailMembers}
+    nodeName={detailRow?.targetLabel || detailRow?.runtimeTargetName || detailRegistryService?.server_name}
+    {tracker}
+    actions={detailAppActions}
     status={detailRow?.status ||
-      (detailRegistryService
-        ? serviceCardStatus(detailRegistryService)
-        : "unknown")}
+      (detailRegistryService ? serviceCardStatus(detailRegistryService) : undefined)}
     statusLabel={detailRow?.statusLabel}
-    locked={serviceIsLocked(detailRuntimeService?.mutation_lock)}
-    lockedReason={serviceLockReason(detailRuntimeService?.mutation_lock)}
+    operationLabel={detailRow?.workflowLabel}
     applicationHref={detailApplication
       ? `/services/${encodeURIComponent(detailApplication.application_id)}`
       : undefined}
     applicationLabel={detailApplication
       ? `${detailApplication.display_name} · ${trn("ui.services.componentCount", detailApplication.components.length)}`
       : undefined}
+    fallback={!detailRuntimeService && detailRegistryService
+      ? {
+          name: applicationLabel(detailRegistryService),
+          facts: [
+            {
+              label: tr("ui.serviceSheet.fact.status"),
+              value: stateLabel(detailRegistryService.status),
+            },
+            ...(detailRegistryService.server_name
+              ? [
+                  {
+                    label: tr("ui.serviceSheet.fact.server"),
+                    value: detailRegistryService.server_name,
+                  },
+                ]
+              : []),
+            {
+              label: tr("ui.serviceSheet.fact.homelab"),
+              value: homelabMembership(detailRegistryService.management_state),
+            },
+          ],
+        }
+      : undefined}
+    operationsExtra={sheetExtras}
     bind:tab={detailTab}
-  >
-    {#snippet overview()}
-      <div class="flex flex-col gap-4" data-testid="service-sheet-overview">
-        {#if detailRuntime}
-          <div class="grid grid-cols-3 gap-2">
-            <div class="rounded-lg bg-muted/30 px-2.5 py-2">
-              <div
-                class="text-[9px] uppercase tracking-wider text-muted-foreground"
-              >
-                {tr("ui.services.desired")}
-              </div>
-              <div class="mt-0.5 font-mono text-[12.5px] font-semibold">
-                {stateLabel(detailRuntime.desired_state)}
-              </div>
-            </div>
-            <div class="rounded-lg bg-muted/30 px-2.5 py-2">
-              <div
-                class="text-[9px] uppercase tracking-wider text-muted-foreground"
-              >
-                {tr("ui.services.observed")}
-              </div>
-              <div class="mt-0.5 font-mono text-[12.5px] font-semibold">
-                {stateLabel(detailRuntime.observed_state)}
-              </div>
-            </div>
-            <div class="rounded-lg bg-muted/30 px-2.5 py-2">
-              <div
-                class="text-[9px] uppercase tracking-wider text-muted-foreground"
-              >
-                {tr("ui.services.health")}
-              </div>
-              <div class="mt-0.5 font-mono text-[12.5px] font-semibold">
-                {stateLabel(detailRuntime.health.state)}
-              </div>
-            </div>
-          </div>
-          <div
-            class="flex flex-wrap gap-x-4 gap-y-1 text-xs text-muted-foreground"
-          >
-            <span
-              >{tr("ui.serviceSheet.ownership", {
-                value: detailRuntime.management_state,
-              })}</span
-            >
-            <span
-              >{tr("ui.services.targetValue", {
-                value:
-                  detailRow?.targetLabel || detailRow?.runtimeTargetId || "",
-              })}</span
-            >
-            <span
-              >{tr("ui.services.freshnessValue", {
-                value: detailRow?.freshnessLabel ?? "",
-              })}</span
-            >
-            {#if detailRow?.sourceLabel}<span
-                >{tr("ui.common.sourceValue", {
-                  value: detailRow.sourceLabel,
-                })}</span
-              >{/if}
-          </div>
-          {#if typeof detailRuntime.access.url === "string" && detailRuntime.access.url}
-            <div
-              class="flex items-center gap-2 rounded-lg bg-muted/30 px-2.5 py-2"
-            >
-              <span class="font-mono text-xs flex-1 truncate"
-                >{detailRuntime.access.url}</span
-              >
-              <Button
-                variant="secondary"
-                size="sm"
-                onclick={() =>
-                  openServiceUrl({ url: String(detailRuntime.access.url) })}
-                >{tr("ui.services.open")}</Button
-              >
-            </div>
-          {/if}
-          {#if detailTerminal}
-            <div
-              class="flex items-center gap-2 rounded-lg bg-muted/30 px-2.5 py-2"
-              data-testid="service-sheet-terminal"
-            >
-              <span class="font-mono text-xs flex-1 truncate"
-                >{detailTerminal.container}</span
-              >
-              <Button
-                variant="secondary"
-                size="sm"
-                onclick={() =>
-                  openContainerTerminal(
-                    detailRuntime,
-                    detailRow?.runtimeTargetName || detailTerminal.serverId,
-                  )}>{tr("ui.serverAccessActions.openTerminal")}</Button
-              >
-            </div>
-          {/if}
-        {:else if detailRegistryService}
-          <p class="text-sm text-muted-foreground">
-            {tr("ui.services.noCanonicalRuntimeObservationYet")}
-          </p>
-          <div
-            class="flex flex-wrap gap-x-4 gap-y-1 text-xs text-muted-foreground"
-          >
-            <span
-              >{tr("ui.services.statusValue", {
-                value: detailRegistryService.status || tr("ui.common.unknown"),
-              })}</span
-            >
-            {#if detailRegistryService.server_name}<span
-                >{tr("ui.serviceSheet.node", {
-                  node: detailRegistryService.server_name,
-                })}</span
-              >{/if}
-          </div>
-        {/if}
-        {#if detailApplication && detailApplication.components.length > 0}
-          <div>
-            <div
-              class="mb-2 text-[9px] uppercase tracking-wider text-muted-foreground"
-            >
-              {tr("ui.services.components")}
-            </div>
-            <div
-              class="flex flex-col gap-1.5"
-              data-testid="service-sheet-components"
-            >
-              {#each detailApplication.components as component (component.id)}
-                {@const componentHealthy = ["healthy", "running"].includes(
-                  (
-                    component.health.state ||
-                    component.observed_state ||
-                    ""
-                  ).toLowerCase(),
-                )}
-                <div
-                  class="flex items-center gap-2.5 rounded-lg bg-muted/30 px-2.5 py-2"
-                >
-                  <span
-                    class="h-2 w-2 rounded-full {componentHealthy
-                      ? 'bg-success'
-                      : 'bg-warning'}"
-                  ></span>
-                  <span class="flex-1 truncate font-mono text-[11.5px]">
-                    {component.name || component.service_key}
-                  </span>
-                  <span class="font-mono text-[10px] text-muted-foreground">
-                    {stateLabel(component.observed_state)} · {stateLabel(
-                      component.health.state,
-                    )}
-                  </span>
-                </div>
-              {/each}
-            </div>
-          </div>
-        {/if}
-      </div>
-    {/snippet}
-    {#snippet activity()}
-      <div class="flex flex-col gap-3" data-testid="service-sheet-activity">
-        {#if detailJob}
-          <div
-            class="rounded-lg border border-border/70 bg-muted/25 p-3 text-xs"
-            role={actionFailed(detailJob) ? "alert" : "status"}
-          >
-            <p class="font-medium text-foreground">
-              {actionLabel(detailJob.action)}: {label(detailJob.state)}
-              {#if detailJob.converging}{tr("ui.services.verifying")}{/if}
-            </p>
-            {#if detailJob.jobId}<p
-                class="mt-1 font-mono text-muted-foreground"
-              >
-                {tr("ui.services.jobId", { id: detailJob.jobId })}
-              </p>{/if}
-            {#if detailJob.detail}<p class="mt-1 text-muted-foreground">
-                {detailJob.detail}
-              </p>{/if}
-          </div>
-        {:else}
-          <p class="text-sm text-muted-foreground">
-            {tr("ui.services.noGovernedActionHasRun")}
-          </p>
-        {/if}
-        {#if detailRow?.workflowLabel}
-          <p class="text-xs text-muted-foreground">
-            {tr("ui.services.operationValue", {
-              value: detailRow.workflowLabel,
-            })}
-          </p>
-        {/if}
-      </div>
-    {/snippet}
-    {#snippet logs()}
-      <div class="flex flex-col gap-3" data-testid="service-sheet-logs">
-        {#if detailRuntime}
-          <div class="flex items-center gap-2">
-            <Button
-              variant="secondary"
-              size="sm"
-              disabled={isActionActive(detailJob)}
-              onclick={() => void requestServiceAction(detailRuntime, "logs")}
-            >
-              {detailLogState
-                ? tr("ui.services.refreshLogs")
-                : tr("ui.services.fetchLogs")}
-            </Button>
-            {#if detailLogState?.loading}<Loader2
-                class="h-3.5 w-3.5 animate-spin text-muted-foreground"
-              />{/if}
-          </div>
-        {/if}
-        {#if detailLogState?.error}
-          <ErrorCallout class="p-2 text-xs" message={detailLogState.error} />
-        {/if}
-        {#if detailLogState && detailLogState.entries.length > 0}
-          <ol class="max-h-72 space-y-1 overflow-auto font-mono text-[11px]">
-            {#each detailLogState.entries as entry (`${entry.timestamp}-${entry.message}`)}
-              <li class="rounded bg-background/60 p-1.5">
-                <time class="text-muted-foreground" datetime={entry.timestamp}
-                  >{entry.timestamp}</time
-                >
-                <pre
-                  class="whitespace-pre-wrap break-words text-foreground">{entry.message}</pre>
-              </li>
-            {/each}
-          </ol>
-          {#if detailLogState.nextCursor && detailRuntime}
-            <Button
-              variant="secondary"
-              size="sm"
-              disabled={isActionActive(detailJob)}
-              onclick={() => tracker.loadMoreLogs(detailRuntime)}
-              >{tr("ui.services.loadOlderLogs")}</Button
-            >
-          {/if}
-        {:else if detailLogState && !detailLogState.loading}
-          <p class="text-sm text-muted-foreground">
-            {tr("ui.services.theLastLogPageWas")}
-          </p>
-        {/if}
-      </div>
-    {/snippet}
-    {#snippet operations()}
-      <div class="flex flex-col gap-2" data-testid="service-sheet-operations">
-        {#if detailRuntime && detailStackIt?.state === "stacked"}
-          <div
-            class="rounded-lg bg-muted/30 px-2.5 py-2 text-xs"
-            data-testid="stacked-original"
-          >
-            {detailStackIt.retain_until
-              ? tr("ui.services.originalKeptUntil", {
-                  date: formatDate(detailStackIt.retain_until),
-                })
-              : tr("ui.services.originalKept")}
-          </div>
-          <div class="flex flex-wrap gap-2">
-            <Button
-              variant="secondary"
-              size="sm"
-              disabled={!detailStackIt.restore_available}
-              onclick={() =>
-                openStackedOriginal(detailRuntime, "restore_original")}
-              testId="restore-original"
-            >
-              {tr("ui.services.restoreOriginal")}
-            </Button>
-            <Button
-              variant="destructive"
-              size="sm"
-              disabled={!detailStackIt.release_original_available}
-              onclick={() =>
-                openStackedOriginal(detailRuntime, "release_original")}
-              testId="remove-original"
-            >
-              {tr("ui.services.removeOriginal")}
-            </Button>
-          </div>
-        {:else if detailRuntime?.management_state === "observed"}
-          {@const stackable = Boolean(
-            detailRuntime.adoption?.preview_available ||
-              detailRuntime.adoption?.stack_it?.available,
-          )}
-          <Button
-            variant="secondary"
-            size="sm"
-            onclick={() => openAdoptionDialog(detailRuntime, false)}
-            disabled={!stackable}
-            testId="stack-it-service"
-          >
-            {tr("ui.services.stackIt")}
-          </Button>
-          {#if !stackable}<p
-              class="text-sm text-muted-foreground"
-            >
-              {adoptionUnavailableReason(detailRuntime.adoption)}
-            </p>{/if}
-        {/if}
-        {#if detailRuntime?.adoption?.release_available}<Button
-            variant="secondary"
-            onclick={() => openAdoptionDialog(detailRuntime, true)}
-            >{tr("ui.services.releaseBinding")}</Button
-          >{/if}
-        {#if detailRegistryService?.status === "archived"}
-          <Button
-            variant="destructive"
-            size="sm"
-            onclick={() => handleRemoveOld(detailRegistryService.id!)}
-            disabled={saving}
-          >
-            <Trash2 class="h-3.5 w-3.5" />
-            {tr("ui.services.removeOldCopy")}
-          </Button>
-        {/if}
-        {#if !detailRegistryService && !detailRuntime}
-          <p class="text-sm text-muted-foreground">
-            {tr("ui.services.noOperationsAvailable")}
-          </p>
-        {/if}
-        <p class="mt-1 text-[10.5px] text-muted-foreground">
-          {tr("ui.services.mutationsRequireOwnerApprovalA")}
-        </p>
-      </div>
-    {/snippet}
-  </ServiceDetailSheet>
+  />
 {/if}

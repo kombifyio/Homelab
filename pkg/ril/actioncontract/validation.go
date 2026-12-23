@@ -28,6 +28,7 @@ var (
 	digestPattern     = regexp.MustCompile(`^sha256:[a-f0-9]{64}$`)
 	contractIDPattern = regexp.MustCompile(`^[a-z][a-z0-9-]{0,127}$`)
 	stableIDPattern   = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$`)
+	tenantIDPattern   = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._:|@-]{0,255}$`)
 	opaqueRefPattern  = regexp.MustCompile(`^[a-z][a-z0-9-]{0,31}:[A-Za-z0-9][A-Za-z0-9._/-]{0,190}$`)
 )
 
@@ -98,12 +99,15 @@ func ValidateRequestShape(request Request) error {
 	}
 	for field, value := range map[string]string{
 		"action_card_id": request.ActionCardID, "execution_id": request.ExecutionID, "trace_id": request.TraceID,
-		"tenant_id": request.TenantID, "stack_id": request.StackID, "nonce": request.Nonce,
+		"stack_id": request.StackID, "nonce": request.Nonce,
 		"idempotency_key": request.IdempotencyKey,
 	} {
 		if err := validateStableID(field, value); err != nil {
 			return err
 		}
+	}
+	if !ValidTenantID(request.TenantID) {
+		return invalid("tenant_id", "must be a canonical tenant identity")
 	}
 	if len(request.Nonce) < 16 || len(request.IdempotencyKey) < 16 {
 		return invalid("replay_identity", "nonce and idempotency_key must contain at least 16 characters")
@@ -337,6 +341,13 @@ func validateStableID(field, value string) error {
 		return invalid(field, "must be a safe opaque identifier")
 	}
 	return nil
+}
+
+// ValidTenantID is the one tenant identity check of the RIL contracts (action
+// requests and signals). A tenant id is the control plane's own identity, not a
+// slug: a personal tenant is `usr:<identity provider subject>` (`usr:auth0|...`).
+func ValidTenantID(value string) bool {
+	return tenantIDPattern.MatchString(value) && !strings.Contains(value, "://")
 }
 
 func validateContractID(field, value string) error {

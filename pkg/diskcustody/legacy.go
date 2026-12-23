@@ -1,6 +1,7 @@
 package diskcustody
 
 import (
+	"bytes"
 	"context"
 	"database/sql"
 	"errors"
@@ -263,9 +264,19 @@ func archiveVersioned(ctx context.Context, pool *sql.DB, report *ImportReport, s
 			report.ArchiveConflicts = append(report.ArchiveConflicts, source)
 			return false, nil
 		}
+		if report.verifyOnly {
+			// The stored row equals this sealed copy byte for byte, so opening
+			// the copy proves that the row opens with this key.
+			if opened, err := openContent(custodyEncryptor(), sealed); err != nil || !bytes.Equal(opened, data) {
+				report.ArchiveConflicts = append(report.ArchiveConflicts, source)
+				return false, nil
+			}
+			report.ArchiveOpened++
+		}
 		return true, nil
 	}
 	if report.verifyOnly {
+		report.Unmatched = append(report.Unmatched, source)
 		return false, nil
 	}
 	if _, err := pool.ExecContext(ctx, `INSERT INTO control_plane_disk_archive (source_path, sha256, byte_size, content)

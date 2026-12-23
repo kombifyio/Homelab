@@ -9,6 +9,7 @@ import (
 	"net"
 	"strings"
 
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/kombifyio/homelab/pkg/secrets"
 )
 
@@ -61,6 +62,11 @@ func RecordDependencyFailure(e *Event, operation string, err error) {
 		return
 	}
 	message := truncateSentryDetails(secrets.Redact(err.Error()))
+	// The driver's connect error names the login, the database and the host.
+	var connectErr *pgconn.ConnectError
+	if errors.As(err, &connectErr) {
+		message = "the database connection could not be opened"
+	}
 	if len(message) > dependencyFailureErrorMaxBytes {
 		message = message[:dependencyFailureErrorMaxBytes]
 	}

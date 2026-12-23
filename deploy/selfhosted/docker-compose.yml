@@ -1,6 +1,40 @@
+x-postgres-upgrade-lib: &upgrade-lib |
+  say() { echo "[postgres-upgrade] $$*"; }
+  psql() { command psql -XAtq -v ON_ERROR_STOP=1 "$$@"; }
+  server() { gosu postgres pg_ctl -s -w -t 86400 -D "$$@"; }
+  # Every role, row, sequence and object of the cluster, to compare both versions.
+  contents() {
+    psql -c "SELECT 'role', rolname, rolsuper, rolbypassrls, rolcanlogin, md5(rolpassword) FROM pg_authid WHERE rolname !~ '^pg_' ORDER BY rolname COLLATE \"C\""
+    dbs=$$(psql -c "SELECT datname FROM pg_database WHERE datallowconn AND datconnlimit <> -2 ORDER BY datname COLLATE \"C\"")
+    while IFS= read -r db; do
+      echo "database $$db"
+      PGDATABASE=$$db psql <<'SQL'
+  CREATE TEMP VIEW s AS SELECT oid, nspname FROM pg_namespace WHERE nspname !~ '^pg_' AND nspname <> 'information_schema';
+  SELECT format('SELECT %L, count(*), sum(hashtextextended(t::text, 0)) FROM ONLY %I.%I t', nspname || '.' || relname, nspname, relname) FROM pg_class JOIN s ON s.oid = relnamespace WHERE relkind = 'r' ORDER BY nspname COLLATE "C", relname COLLATE "C" \gexec
+  SELECT 'sequence', schemaname, sequencename, last_value FROM pg_sequences ORDER BY schemaname COLLATE "C", sequencename COLLATE "C";
+  SELECT 'row security', count(*) FILTER (WHERE relrowsecurity), count(*) FILTER (WHERE relforcerowsecurity) FROM pg_class;
+  SELECT 'large objects', count(*) FROM pg_largeobject_metadata;
+  SELECT 'policies', count(*) FROM pg_policy;
+  SELECT 'triggers', count(*) FROM pg_trigger WHERE NOT tgisinternal;
+  SELECT 'views', count(*) FROM pg_class JOIN s ON s.oid = relnamespace WHERE relkind IN ('v', 'm');
+  SELECT 'functions', count(*) FROM pg_proc JOIN s ON s.oid = pronamespace;
+  SELECT 'constraints', count(*) FROM pg_constraint JOIN s ON s.oid = connamespace WHERE contype <> 'n';
+  SELECT 'indexes', count(*) FROM pg_index JOIN pg_class c ON c.oid = indexrelid JOIN s ON s.oid = relnamespace WHERE indisvalid;
+  SQL
+    done <<<"$$dbs"
+  }
+  # On any failure keep only the untouched PostgreSQL 17 volume.
+  cleanup() {
+    rc=$$?
+    [ $$rc != 0 ] || return 0
+    server "$$1" -m immediate stop 2>/dev/null || true
+    rm -rf "$$work"
+    say "STOPPED. The PostgreSQL 17 data was not changed. See Update in the README."
+  }
+
 services:
   homelab:
-    image: ${HOMELAB_IMAGE:-ghcr.io/kombifyio/homelab-open-core}:${IMAGE_TAG:?Set IMAGE_TAG to a published vX.Y.Z tag}
+    image: &homelab-image ${HOMELAB_IMAGE:-ghcr.io/kombifyio/homelab-open-core}:${IMAGE_TAG:?Set IMAGE_TAG to a published vX.Y.Z tag}
     restart: unless-stopped
     ports:
       - "${HOMELAB_BIND:-127.0.0.1}:${HOMELAB_PORT:-5260}:5260"
@@ -11,12 +45,19 @@ services:
       HOMELAB_DATA_DIR: /data
       HOMELAB_V2_SESSION_SECRET: ${HOMELAB_V2_SESSION_SECRET:?Generate and set HOMELAB_V2_SESSION_SECRET}
       HOMELAB_ENCRYPTION_KEY: ${HOMELAB_ENCRYPTION_KEY:?Generate and retain a 32-byte HOMELAB_ENCRYPTION_KEY}
-      DATABASE_URL: postgres://homelab:${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD}@postgres:5432/homelab?sslmode=disable
+      # Signs the credentials of connected servers.
+      HOMELAB_WORKER_TOKEN_SECRET: ${HOMELAB_WORKER_TOKEN_SECRET:?Generate and set HOMELAB_WORKER_TOKEN_SECRET}
+      # The restricted login that homelab-database prepares; it cannot change the schema.
+      DATABASE_URL: postgres://homelab_local_application:${HOMELAB_DATABASE_PASSWORD:?Generate and set HOMELAB_DATABASE_PASSWORD}@postgres:5432/homelab?sslmode=disable
+      HOMELAB_DATABASE_MIGRATION_MODE: verify
+      HOMELAB_EXPECTED_DATABASE_IDENTITY: ${HOMELAB_EXPECTED_DATABASE_IDENTITY:-homelab}
       HOMELAB_PUBLIC_ORIGIN: ${HOMELAB_PUBLIC_ORIGIN:-}
       HOMELAB_CORS_ORIGINS: ${HOMELAB_CORS_ORIGINS:-}
     volumes:
       - homelab-data:/data
     depends_on:
+      homelab-database:
+        condition: service_completed_successfully
       postgres:
         condition: service_healthy
     healthcheck:
@@ -26,21 +67,178 @@ services:
       retries: 3
       start_period: 15s
 
-  postgres:
+  # Runs before Homelab on every "up" and ends: creates the restricted database
+  # login and applies the migrations of this release. Only this service gets the
+  # database superuser.
+  homelab-database:
+    image: *homelab-image
+    restart: "no"
+    user: "10001:10001"
+    entrypoint: ["/app/homelab"]
+    command: ["local-database", "provision"]
+    environment:
+      KOMBIFY_EDITION: selfhost-oss
+      DEPLOYMENT_MODE: self-hosted
+      HOMELAB_DATA_DIR: /data
+      HOMELAB_LOCAL_DATABASE_OPERATOR_URL: postgres://homelab:${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD}@postgres:5432/homelab?sslmode=disable
+      DATABASE_URL: postgres://homelab_local_application:${HOMELAB_DATABASE_PASSWORD:?Generate and set HOMELAB_DATABASE_PASSWORD}@postgres:5432/homelab?sslmode=disable
+      HOMELAB_DATABASE_MIGRATION_MODE: apply
+      HOMELAB_EXPECTED_DATABASE_IDENTITY: ${HOMELAB_EXPECTED_DATABASE_IDENTITY:-homelab}
+    tmpfs:
+      - /data
+    depends_on:
+      postgres:
+        condition: service_healthy
+
+  # Moves the data of an earlier release from PostgreSQL 17 to 18. The first
+  # service reads the old volume read-only and exports a copy of it; the second
+  # imports the export and compares every table before the database opens. A new
+  # installation and an upgraded one pass both at once.
+  postgres-17-export:
     image: postgres:17-alpine
+    restart: "no"
+    environment:
+      PGHOST: /tmp
+      PGUSER: homelab
+      PGDATABASE: postgres
+      PGTZ: UTC
+      UPGRADE_LIB: *upgrade-lib
+    volumes:
+      - homelab-postgres-data:/var/lib/postgresql/data:ro
+      - homelab-postgres-18-data:/new
+    entrypoint: ["bash", "-euo", "pipefail", "-c"]
+    command:
+      - |
+        old=/var/lib/postgresql/data new=/new work=/new/upgrade
+        eval "$$UPGRADE_LIB"
+        trap 'cleanup $$work/17' EXIT
+        if [ -z "$$(ls -A $$old)" ]; then
+          say "no PostgreSQL 17 data, nothing to upgrade"
+          exit 0
+        fi
+        if [ "$$(cat $$old/PG_VERSION)" != 17 ]; then
+          say "the existing database volume does not hold PostgreSQL 17"
+          exit 1
+        fi
+        state=$$(sha256sum <$$old/global/pg_control)
+        if [ -e $$new/18/docker ]; then
+          if [ "$$(cat $$new/upgraded-from 2>/dev/null)" = "$$state" ]; then
+            say "already upgraded to PostgreSQL 18"
+            exit 0
+          fi
+          say "PostgreSQL 18 data exists, but PostgreSQL 17 was used after the upgrade: choose which one to keep"
+          exit 1
+        fi
+        # A lock file is left by a running server or by a crash. Never copy under a running one.
+        rc=0
+        for _ in {1..30}; do
+          [ -e $$old/postmaster.pid ] || break
+          rc=0; pg_isready -q -h postgres || rc=$$?
+          [ $$rc -lt 2 ] || break
+          sleep 2
+        done
+        if [ -e $$old/postmaster.pid ] && [ $$rc -lt 2 ]; then
+          say "PostgreSQL 17 is still running: run docker compose down first"
+          exit 1
+        fi
+        say "copying the PostgreSQL 17 data"
+        umask 077
+        rm -rf $$work
+        mkdir $$work
+        cp -a $$old $$work/17
+        if [ "$$(sha256sum <$$old/global/pg_control)" != "$$state" ]; then
+          say "PostgreSQL 17 wrote to its data during the copy: run docker compose down first"
+          exit 1
+        fi
+        rm -f $$work/17/postmaster.pid
+        echo "local all all trust" >$$work/trust.conf
+        chown -R postgres: $$work
+        server $$work/17 -o "-c listen_addresses= -c unix_socket_directories=/tmp -c hba_file=$$work/trust.conf -c archive_mode=off -c max_parallel_workers_per_gather=0" start
+        psql -c "SELECT rolname FROM pg_roles WHERE oid = 10" >$$work/superuser
+        say "exporting"
+        contents >$$work/contents.17
+        pg_dumpall --quote-all-identifiers --file=$$work/dump.sql
+        server $$work/17 -m fast stop
+        mkdir $$work/conf
+        cp $$work/17/{pg_hba.conf,pg_ident.conf,postgresql.auto.conf} $$work/conf/
+        rm -rf $$work/17
+        echo "$$state" >$$work/upgraded-from
+        chown -R postgres: $$work
+        touch $$work/exported
+        say "export complete"
+
+  postgres-18-import:
+    image: postgres:18-alpine
+    restart: "no"
+    depends_on:
+      postgres-17-export:
+        condition: service_completed_successfully
+    environment:
+      PGHOST: /tmp
+      PGDATABASE: postgres
+      PGTZ: UTC
+      UPGRADE_LIB: *upgrade-lib
+    volumes:
+      - homelab-postgres-18-data:/var/lib/postgresql
+    entrypoint: ["bash", "-euo", "pipefail", "-c"]
+    command:
+      - |
+        new=/var/lib/postgresql work=/var/lib/postgresql/upgrade
+        eval "$$UPGRADE_LIB"
+        if [ -e $$new/18/docker ] || [ ! -e $$work/exported ]; then
+          rm -rf $$work
+          exit 0
+        fi
+        trap 'cleanup $$work/18' EXIT
+        umask 077
+        PGUSER=$$(cat $$work/superuser); export PGUSER
+        gosu postgres initdb -D $$work/18 --username="$$PGUSER" --auth=trust >/dev/null
+        gosu postgres cp $$work/conf/* $$work/18/
+        private="-c listen_addresses= -c unix_socket_directories=/tmp"
+        server $$work/18 -o "$$private -c hba_file=$$work/trust.conf -c archive_mode=off -c max_parallel_workers_per_gather=0 -c max_parallel_maintenance_workers=0" start
+        say "importing into PostgreSQL 18"
+        # initdb already created the first superuser; the dump sets its password and attributes.
+        line=$$(LC_ALL=C grep -nxF -m1 "CREATE ROLE \"$${PGUSER//\"/\"\"}\";" $$work/dump.sql)
+        LC_ALL=C sed "$${line%%:*}d" $$work/dump.sql | psql -o /dev/null
+        vacuumdb --all --analyze-only --quiet
+        id=$$(psql -c "SELECT system_identifier FROM pg_control_system()")
+        say "comparing every table with PostgreSQL 17"
+        contents >$$work/contents.18
+        diff $$work/contents.17 $$work/contents.18 >/dev/null || { say "the imported data differs"; exit 1; }
+        server $$work/18 -m fast stop
+        # Once more with the final settings: it must open before it becomes the database.
+        server $$work/18 -o "$$private" start
+        server $$work/18 -m fast stop
+        mv $$work/upgraded-from $$new/upgraded-from
+        mkdir -p $$new/18
+        chown postgres: $$new/18
+        sync
+        mv $$work/18 $$new/18/docker
+        sync
+        rm -rf $$work
+        say "PostgreSQL 18 is ready. The PostgreSQL 17 volume is kept unchanged."
+        say "A HOMELAB_EXPECTED_DATABASE_IDENTITY pin must now end in @$$id"
+
+  postgres:
+    image: postgres:18-alpine
     restart: unless-stopped
+    depends_on:
+      postgres-18-import:
+        condition: service_completed_successfully
     environment:
       POSTGRES_USER: homelab
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD}
       POSTGRES_DB: homelab
     volumes:
-      - homelab-postgres-data:/var/lib/postgresql/data
+      - homelab-postgres-18-data:/var/lib/postgresql
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U homelab -d homelab"]
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U homelab -d homelab"]
       interval: 5s
       timeout: 5s
       retries: 10
 
 volumes:
   homelab-data:
+  # PostgreSQL 17 data of an earlier release; empty in a new installation.
   homelab-postgres-data:
+  homelab-postgres-18-data:

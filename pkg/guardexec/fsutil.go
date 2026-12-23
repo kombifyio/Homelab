@@ -4,7 +4,6 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -126,23 +125,7 @@ func writeFileAtomic(path string, data []byte, mode os.FileMode) error {
 		_ = os.Remove(name)
 		return err
 	}
-	if err := os.Rename(name, path); err != nil {
-		_ = os.Remove(name)
-		return err
-	}
-	return syncDir(dir)
-}
-
-func syncDir(dir string) error {
-	handle, err := os.Open(dir) // #nosec G304 -- a fixed state directory.
-	if err != nil {
-		return err
-	}
-	defer func() { _ = handle.Close() }()
-	if err := handle.Sync(); err != nil && !errors.Is(err, os.ErrInvalid) {
-		return err
-	}
-	return nil
+	return publishSyncedFile(name, path)
 }
 
 func writeJSONAtomic(path string, value any, mode os.FileMode) error {
@@ -196,9 +179,5 @@ func copyExecutable(src, dst string) error {
 		_ = os.Remove(name)
 		return err
 	}
-	if err := os.Rename(name, dst); err != nil {
-		_ = os.Remove(name)
-		return err
-	}
-	return syncDir(filepath.Dir(dst))
+	return publishSyncedFile(name, dst)
 }

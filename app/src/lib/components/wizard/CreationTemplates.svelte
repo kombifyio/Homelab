@@ -12,6 +12,7 @@
   } from "#lib/api/unifier.js";
   import type { CreationGoal } from "#lib/wizard/creationGoals.js";
   import { isMessageKey, tr, type MessageKey } from "#lib/i18n.svelte.js";
+  import { managedProviderLabel } from "#lib/wizard/managed-providers.js";
 
   /**
    * The profile row above the use cases. Each profile switches its own fixed
@@ -90,11 +91,6 @@
     return isMessageKey(key) ? tr(key) : id;
   }
 
-  function providerDisplayName(providerId?: string): string {
-    if (providerId === "centron") return "Centron";
-    if (providerId === "ionos") return "IONOS";
-    return providerId || "";
-  }
 
   // Templates name their icon in data, so a new template needs no change here.
   const icons = {
@@ -220,8 +216,8 @@
                     >
                       {tr("wizard.templates.alternative.switchProvider", {
                         provider: alt.offering_sku
-                          ? `${providerDisplayName(alt.provider_id)} (${alt.offering_sku})`
-                          : providerDisplayName(alt.provider_id),
+                          ? `${managedProviderLabel(alt.provider_id)} (${alt.offering_sku})`
+                          : managedProviderLabel(alt.provider_id),
                       })}
                     </button>
                   {:else if alt.kind === "switch_offering" && alt.offering_id && (!alt.requires_confirmation || confirmedProfiles[template.id])}

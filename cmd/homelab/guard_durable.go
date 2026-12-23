@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"time"
 
 	agentpkg "github.com/kombifyio/homelab/pkg/agent"
 	"github.com/kombifyio/homelab/pkg/agent/httpguard"
@@ -15,6 +16,7 @@ import (
 	"github.com/kombifyio/homelab/pkg/api/agentpb"
 	"github.com/kombifyio/homelab/pkg/guardbinding"
 	"github.com/kombifyio/homelab/pkg/guardexec"
+	"github.com/kombifyio/homelab/pkg/stackkitcommand"
 )
 
 // enableGuardDurableOperations switches the typed command path to the
@@ -40,14 +42,26 @@ type householdObserver interface {
 	HouseholdList(ctx context.Context) (guardexec.Observation, error)
 }
 
+// identityResumer unpauses the identity runtime an interrupted recovery command
+// left paused (`stackkit break-glass resume`).
+type identityResumer interface {
+	ResumeIdentityRuntime(ctx context.Context) (guardexec.Observation, error)
+}
+
+// recoveryResumeRetry is short because nobody can sign in meanwhile.
+const recoveryResumeRetry = 15 * time.Second
+
 // stackKitReconciler is the observation oracle of the typed StackKits actions.
-// It only reads: APPLY is checked with the pinned CLI's verify, an application
+// It only reads, except that it cleans up after an interrupted recovery command
+// (reconcileOwnerRecovery) and lets an interrupted backup start its applications
+// again (interruptedBackups): an UPGRADE is settled by the home's record of its last change, APPLY is checked with the pinned CLI's verify, an application
 // connector with its verify, a home graph sync by idempotent re-issue, and the household identity mutations with the
 // household list. Every other mutating action has no safe oracle and is
 // escalated to an operator.
 type stackKitReconciler struct {
 	executor  currentStackKitCommandExecutor
 	household householdObserver
+	backups   *interruptedBackups
 }
 
 func (r stackKitReconciler) Reconcile(ctx context.Context, request httpguard.ReconcileRequest) httpguard.ReconcileOutcome {
@@ -70,6 +84,20 @@ func (r stackKitReconciler) Reconcile(ctx context.Context, request httpguard.Rec
 		// changes nothing, a removal of an absent link removes nothing, and the
 		// Guard reach reconciler delivers the current request again.
 		return httpguard.ReconcileOutcome{Resolution: guardbinding.ResolutionNotApplied, Reason: "agent_link_reissue_idempotent"}
+	case agentpb.StackKitOperation_STACKKIT_OPERATION_HOME_RESTORE_RECIPIENT.String(),
+		agentpb.StackKitOperation_STACKKIT_OPERATION_HOME_RESTORE.String():
+		// A restore begins again from the start on the same server, and refuses a
+		// server whose home is already back. A repeated command opens nothing:
+		// its one-time key is gone.
+		return httpguard.ReconcileOutcome{Resolution: guardbinding.ResolutionNotApplied, Reason: "home_restore_starts_again"}
+	case agentpb.StackKitOperation_STACKKIT_OPERATION_OWNER_RECOVERY_SETUP.String(),
+		agentpb.StackKitOperation_STACKKIT_OPERATION_OWNER_RECOVERY_ACKNOWLEDGE.String(),
+		agentpb.StackKitOperation_STACKKIT_OPERATION_OWNER_RECOVERY_WRITE.String():
+		return r.reconcileOwnerRecovery(ctx, request)
+	case agentpb.StackKitOperation_STACKKIT_OPERATION_BACKUP_RUN.String():
+		return r.backups.reconcile(ctx, request)
+	case agentpb.StackKitOperation_STACKKIT_OPERATION_UPGRADE.String():
+		return r.backups.reconcileUpgrade(ctx, request)
 	}
 
 	// Only a fresh signed observation can settle a connector operation.
@@ -87,15 +115,40 @@ func (r stackKitReconciler) Reconcile(ctx context.Context, request httpguard.Rec
 		Operation:        agentpb.StackKitOperation_STACKKIT_OPERATION_VERIFY,
 		WorkingDirectory: request.Hint.WorkingDirectory,
 		SpecPath:         request.Hint.SpecPath,
-		Release:          request.Hint.Release,
-		Offline:          request.Hint.Offline,
-		TimeoutSeconds:   300,
+		// Names the home the interrupted command was sent to.
+		StackkitInstanceId: request.Hint.InstanceID,
+		Release:            request.Hint.Release,
+		Offline:            request.Hint.Offline,
+		TimeoutSeconds:     300,
 	}
 	result := r.executor.Execute(ctx, verify)
 	if result != nil && result.Success {
 		return httpguard.ReconcileOutcome{Resolution: guardbinding.ResolutionObservedConverged, Reason: "verify_observed_desired_state"}
 	}
 	return httpguard.ReconcileOutcome{Resolution: guardbinding.ResolutionEscalated, Reason: "verify_did_not_observe_desired_state"}
+}
+
+// reconcileOwnerRecovery first unpauses what the interrupted command may have
+// left paused. Until that succeeded the outcome stays open under its own name
+// and is tried again; then nothing is sent again, because the Owner may start
+// all three commands anew. A setup without a confirmation only leaves a
+// recovery that counts as not ready, the node refuses the same setup attempt
+// twice and any setup after a confirmed one, and a confirmation opens only its
+// own setup.
+func (r stackKitReconciler) reconcileOwnerRecovery(ctx context.Context, request httpguard.ReconcileRequest) httpguard.ReconcileOutcome {
+	paused := httpguard.ReconcileOutcome{
+		Resolution: guardbinding.ResolutionEscalated, Reason: stackkitcommand.OwnerRecoveryRuntimePaused, RetryAfter: recoveryResumeRetry,
+	}
+	resumer, ok := r.household.(identityResumer)
+	if !ok {
+		return paused
+	}
+	observation, err := resumer.ResumeIdentityRuntime(ctx)
+	if err != nil || !observation.Supported || observation.ExitCode != 0 || !stackkitcommand.OwnerRecoveryResumed(observation.Stdout) ||
+		filepath.Clean(strings.TrimSpace(request.Hint.WorkingDirectory)) != observation.Workspace {
+		return paused
+	}
+	return httpguard.ReconcileOutcome{Resolution: guardbinding.ResolutionNotApplied, Reason: "owner_recovery_repeatable"}
 }
 
 // reconcileHousehold settles an interrupted household identity mutation after

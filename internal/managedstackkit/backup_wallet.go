@@ -22,17 +22,21 @@ type BackupWallet interface {
 	// Authority is the Wallet's public delivering key a node must pin before
 	// the Wallet seals to it.
 	Authority() (key, keyID string, err error)
-	// StoreBackupTarget keeps material as the stack's backup-target item in
-	// the owner's Wallet (created or versioned) and returns its item id.
-	StoreBackupTarget(ctx context.Context, owner, stackID string, material []byte) (string, error)
+	// StoreBackupTarget keeps material as one server's backup-target item in
+	// the owner's Wallet (created or versioned), which the Wallet may seal to
+	// server and to no other node, and returns its item id.
+	// nodeRef is the store's server within the stack ('' for its one server):
+	// each named node has its own item, so one server's credentials can never
+	// be sealed to the other.
+	StoreBackupTarget(ctx context.Context, owner, stackID, nodeRef string, server HostTarget, material []byte) (string, error)
 	// DeliverBackupTarget has the Wallet seal and sign the item to the node
 	// whose statement answers challenge, as backup-target-import or
 	// backup-target-rebind. The item must list the node as a host target.
 	DeliverBackupTarget(ctx context.Context, owner, itemID, operation string, target HostTarget, statement []byte, challenge string, expiresAt time.Time) ([]byte, error)
 }
 
-// HostTarget is the public host target the owner lists on the Wallet item so
-// the Wallet admits the node.
+// HostTarget is the public host target the Wallet item lists so the Wallet
+// admits the node.
 type HostTarget struct {
 	SiteRef        string
 	NodeRef        string
@@ -72,15 +76,14 @@ func (d *BackupDelivery) deliverThroughWallet(ctx context.Context, scope Deliver
 	if err := json.Unmarshal(recipient.Statement, &statement); err != nil || statement.AuthorityKeyID != keyID {
 		return nil, errors.New("the node has not pinned the kombify Wallet delivering key; its recipient statement names another or no delivering authority")
 	}
-	itemID, err := d.wallet.StoreBackupTarget(ctx, scope.OwnerID, scope.StackID, material)
+	target := HostTarget{SiteRef: recipient.SiteRef, NodeRef: recipient.NodeRef, TenantRef: stackkitcommand.DeliveryTenantRef(scope.TenantID), OwnerPublicKey: statement.OwnerPublic, PlacementRef: recipient.PlacementRef}
+	itemID, err := d.wallet.StoreBackupTarget(ctx, scope.OwnerID, scope.StackID, scope.StoreNodeRef, target, material)
 	if err != nil {
 		return nil, fmt.Errorf("store the managed backup target in the kombify Wallet: %w", err)
 	}
-	target := HostTarget{SiteRef: recipient.SiteRef, NodeRef: recipient.NodeRef, TenantRef: stackkitcommand.DeliveryTenantRef(scope.TenantID), OwnerPublicKey: statement.OwnerPublic, PlacementRef: recipient.PlacementRef}
 	envelope, err := d.wallet.DeliverBackupTarget(ctx, scope.OwnerID, itemID, operation, target, recipient.Statement, recipient.Challenge, d.now().Add(deliveryLifetime))
 	if err != nil {
-		// The host target is public; the owner lists it on the item so the
-		// Wallet admits this node.
+		// The host target is public; it shows which node the Wallet refused.
 		return nil, fmt.Errorf("the kombify Wallet did not deliver backup target item %s to this node (host target site_ref=%s node_ref=%s tenant_ref=%s owner_public_key=%s): %w",
 			itemID, target.SiteRef, target.NodeRef, target.TenantRef, target.OwnerPublicKey, err)
 	}

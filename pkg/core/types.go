@@ -518,6 +518,17 @@ type StorageVolume struct {
 	External   bool   `json:"external,omitempty" yaml:"external,omitempty"`
 }
 
+// StorageCapacityFact is the Guard-observed filesystem class, type, ownership
+// support, and free GiB of a host's container/application data root.
+type StorageCapacityFact struct {
+	SourceRef         string  `json:"sourceRef,omitempty"`
+	Path              string  `json:"path,omitempty"`
+	FreeGiB           float64 `json:"freeGiB,omitempty"`
+	FilesystemType    string  `json:"filesystemType,omitempty"`
+	FilesystemClass   string  `json:"filesystemClass,omitempty"`
+	SupportsOwnership bool    `json:"supportsOwnership,omitempty"`
+}
+
 // ExternalStoragePlacement is the one data layout for every package when the
 // internal disk cannot hold the selected use cases. The operating system stays
 // on the internal disk. Paths sit on the external mount.
@@ -1025,6 +1036,16 @@ type Worker struct {
 	ServerID string `json:"serverId,omitempty"`
 	StackID  string `json:"stackId,omitempty"`
 
+	// EnvironmentClass is the hosting class ("local", "cloud" or "unknown")
+	// of the canonical server, set only from the server record Homelab wrote
+	// at enrollment (owner-declared pairing, managed lease). It is never read
+	// from a request or from free-form worker tags.
+	EnvironmentClass string `json:"-"`
+	// PublicAddressReady reports that the canonical server's runtime record
+	// carries a globally routable public IPv4 another node can dial: the
+	// fact the servers API serves as public_address_ready.
+	PublicAddressReady bool `json:"-"`
+
 	// Availability is observed availability evidence; nil when none exists.
 	Availability *WorkerAvailability `json:"availability,omitempty"`
 
@@ -1071,6 +1092,9 @@ type WorkerCapabilities struct {
 
 	// Volumes are mounted filesystems other than the root disk.
 	Volumes []StorageVolume `json:"volumes,omitempty"`
+
+	// StorageCapacity is the observed filesystem and free GiB of the data root.
+	StorageCapacity *StorageCapacityFact `json:"storage_capacity,omitempty"`
 
 	// GPU info if available
 	GPU *GPUInfo `json:"gpu,omitempty"`

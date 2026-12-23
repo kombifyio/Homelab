@@ -153,7 +153,10 @@ func trustedObservedDirectEndpoint(endpoint workerInventoryEndpoint) bool {
 		return false
 	}
 	switch strings.ToLower(strings.TrimSpace(endpoint.Health)) {
-	case serviceHealthHealthy, "ok", serviceHealthReachable:
+	// An application that is still starting keeps the address it had: Guard
+	// measured its containers coming up, the home's router only routes to them
+	// once they are healthy.
+	case serviceHealthHealthy, "ok", serviceHealthReachable, serviceObservedStarting:
 		return true
 	default:
 		return false

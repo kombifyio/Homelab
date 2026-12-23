@@ -68,7 +68,7 @@ func (s *MemoryStore) ApplyGuardInventoryProjection(_ context.Context, command G
 		revision = result.Inventory.Revision
 	}
 	projection := guardInventoryProjectionAtRevision(prepared, revision)
-	s.persistGuardInventoryProjectionLocked(projection, retained.DiscoveredIDs, discoveredAbsences, s.now())
+	s.persistGuardInventoryProjectionLocked(projection, retained, discoveredAbsences, s.now())
 	result.Server.Metadata = cloneGuardCanonicalMap(result.Server.Metadata)
 	if result.Inventory != nil {
 		result.Inventory.Inventory = cloneGuardCanonicalMap(result.Inventory.Inventory)
@@ -152,7 +152,7 @@ func (s *MemoryStore) validateGuardInventoryProjectionBindingsLocked(command Gua
 
 func (s *MemoryStore) persistGuardInventoryProjectionLocked(
 	command GuardInventoryProjection,
-	retainedDiscoveredIDs []string,
+	retained guardInventoryRetainedServices,
 	discoveredAbsences map[string]serviceAggregateHead,
 	now time.Time,
 ) {
@@ -172,6 +172,9 @@ func (s *MemoryStore) persistGuardInventoryProjectionLocked(
 	node.UpdatedAt = now
 	node.Metadata = cloneGuardCanonicalMap(node.Metadata)
 	s.nodes[node.ID] = node
+	if command.Event.Runtime.StackID == "" {
+		return
+	}
 
 	managed := make(map[string]struct{}, len(command.Services))
 	for _, projection := range command.Services {
@@ -190,7 +193,8 @@ func (s *MemoryStore) persistGuardInventoryProjectionLocked(
 		}
 	}
 	s.persistGuardDiscoveredServiceAbsencesLocked(command, discoveredAbsences, now)
-	s.stampGuardInventoryServicesRevisionLocked(command, retainedDiscoveredIDs)
+	s.stampGuardInventoryServicesRevisionLocked(command, retained.DiscoveredIDs, guardInventoryDiscoveryCanReconcile(command))
+	s.stampGuardInventoryServicesRevisionLocked(command, retained.UnverifiedIDs, false)
 }
 
 // guardInventoryRevisionKey stamps retained rows with the accepted inventory
@@ -306,6 +310,9 @@ func (s *MemoryStore) guardInventoryRetainedServicesLocked(command GuardInventor
 		}
 	}
 	retained := guardInventoryRetainedServices{}
+	if command.Event.Runtime.StackID == "" {
+		return retained
+	}
 	for serviceID, service := range s.svcs {
 		if service.TenantID != command.Event.TenantID || service.StackID != command.Event.Runtime.StackID ||
 			service.NodeID != command.Event.ServerID {
@@ -315,7 +322,7 @@ func (s *MemoryStore) guardInventoryRetainedServicesLocked(command GuardInventor
 		if source == serviceSourceObserved {
 			if _, present := discovered[serviceID]; !present {
 				retained.IDs = append(retained.IDs, serviceID)
-				retained.DiscoveredIDs = append(retained.DiscoveredIDs, serviceID)
+				retained.retainDiscovered(command, serviceID, stringFromMap(service.Metadata, "platform_type"))
 			}
 			continue
 		}
@@ -390,17 +397,18 @@ func (s *MemoryStore) persistGuardDiscoveredServiceAbsencesLocked(
 	}
 }
 
-func (s *MemoryStore) stampGuardInventoryServicesRevisionLocked(command GuardInventoryProjection, serviceIDs []string) {
+func (s *MemoryStore) stampGuardInventoryServicesRevisionLocked(command GuardInventoryProjection, serviceIDs []string, observed bool) {
 	revision, _ := inventoryMetadataInt64(command.Node.Metadata, guardInventoryRevisionKey)
+	stamp := map[string]any{guardInventoryRevisionKey: revision, guardInventoryObservedKey: observed}
 	for _, serviceID := range serviceIDs {
 		legacy, exists := s.svcs[serviceID]
 		if !exists {
 			continue
 		}
-		legacy.Metadata = mergeMaps(legacy.Metadata, map[string]any{guardInventoryRevisionKey: revision})
+		legacy.Metadata = mergeMaps(legacy.Metadata, stamp)
 		s.svcs[serviceID] = legacy
 		if runtime, ok := s.serviceRuntime[serviceID]; ok {
-			runtime.Metadata = mergeMaps(runtime.Metadata, map[string]any{guardInventoryRevisionKey: revision})
+			runtime.Metadata = mergeMaps(runtime.Metadata, stamp)
 			s.serviceRuntime[serviceID] = runtime
 		}
 	}

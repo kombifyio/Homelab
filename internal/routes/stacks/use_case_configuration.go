@@ -12,6 +12,7 @@ import (
 	"strings"
 
 	"github.com/google/uuid"
+	"github.com/kombifyio/homelab/internal/routes/tenantguard"
 	ksapi "github.com/kombifyio/homelab/pkg/api"
 	"github.com/kombifyio/homelab/pkg/controlplane"
 	"github.com/kombifyio/homelab/pkg/httpx"
@@ -32,6 +33,9 @@ type useCaseChangeCheckpoint struct {
 	SpecHash         string                            `json:"spec_hash"`
 	WorkloadRef      string                            `json:"workload_ref"`
 	Requests         []jobs.StackKitLifecycleRequest   `json:"requests"`
+	// Modern is the one Modern rollout a change of a Modern Homelab runs as,
+	// instead of Requests.
+	Modern *jobs.ModernChange `json:"modern,omitempty"`
 }
 
 func (h wizardRunHandlers) getUseCaseConfiguration(e *httpx.Event) error {
@@ -140,6 +144,9 @@ func (h wizardRunHandlers) configureUseCase(e *httpx.Event) error {
 	if err := h.crud.refuseDuringServerMaintenance(e, stack.TenantID, stack.ID, ""); err != nil {
 		return err
 	}
+	if refusal := tenantguard.ExecutionRefusal(controlplane.RequireNoPendingSettlement(stack.Config)); refusal != nil {
+		return refusal
+	}
 	if prior != nil {
 		checkpoint, checkpointErr := loadUseCaseConfigurationCheckpoint(*prior, configuration.WorkloadSlug)
 		if checkpointErr != nil {
@@ -148,6 +155,9 @@ func (h wizardRunHandlers) configureUseCase(e *httpx.Event) error {
 		if checkpoint != nil {
 			return h.dispatchUseCaseChange(e, stack, spec, *prior, checkpoint)
 		}
+	}
+	if refused, err := h.refuseUnfinishedModernChange(e, stack); refused {
+		return err
 	}
 	if stack.Status != "running" {
 		return configurationError(e, http.StatusConflict, "configuration_busy", "The stack is not ready for configuration")
@@ -202,17 +212,27 @@ func (h wizardRunHandlers) configureUseCase(e *httpx.Event) error {
 		if err := stackkitcommand.ValidateUseCaseConfigurationModule(evidence, selection.ModuleRef); err != nil {
 			return configurationError(e, http.StatusConflict, "configuration_candidate_scope_invalid", "The compiler candidate changed unrelated module intent")
 		}
-		requests, err := h.crud.orch.PrepareWizardExtend(wikiInstallContext(e, stack.OwnerSubjectID, stack.TenantID), stack.TenantID, stack.OwnerSubjectID, stack.ID, run.ID, digest, evidence.PreviousSpec, evidence.CandidateSpec)
-		if errors.Is(err, jobs.ErrManagedWikiInstallNotAdmitted) {
-			return httpx.Reject(e, http.StatusForbidden, ksapi.ErrCodeForbidden, "Managed Wiki installation is not enabled", map[string]any{"reason_code": "managed_wiki_install_disabled", "retryable": false})
+		modern, err := h.crud.orch.IsModernStack(e.Request.Context(), stack.TenantID, stack.OwnerSubjectID, stack.ID)
+		if err != nil {
+			return configurationError(e, http.StatusServiceUnavailable, "configuration_dispatch_unavailable", "The configuration could not be prepared")
 		}
-		if err != nil || len(requests) == 0 {
-			return configurationError(e, http.StatusServiceUnavailable, "configuration_dispatch_unavailable", "The Advanced configuration operation could not be prepared")
+		if modern {
+			// A Modern Homelab runs the change as one Modern rollout.
+			checkpoint = &useCaseChangeCheckpoint{BaseDigest: wizardExtendSpecDigest(spec), CandidateSpec: evidence.CandidateSpec, PreviousSpecHash: evidence.PreviousSpecHash, SpecHash: evidence.SpecHash, WorkloadRef: configuration.WorkloadSlug,
+				Modern: &jobs.ModernChange{RunID: run.ID, RequestDigest: digest, Operation: "use_case_configure", CandidateDigest: wizardExtendSpecDigest(evidence.CandidateSpec)}}
+		} else {
+			requests, err := h.crud.orch.PrepareWizardExtend(wikiInstallContext(e, stack.OwnerSubjectID, stack.TenantID), stack.TenantID, stack.OwnerSubjectID, stack.ID, run.ID, digest, evidence.PreviousSpec, evidence.CandidateSpec)
+			if errors.Is(err, jobs.ErrManagedWikiInstallNotAdmitted) {
+				return httpx.Reject(e, http.StatusForbidden, ksapi.ErrCodeForbidden, "Managed Wiki installation is not enabled", map[string]any{"reason_code": "managed_wiki_install_disabled", "retryable": false})
+			}
+			if err != nil || len(requests) == 0 {
+				return configurationError(e, http.StatusServiceUnavailable, "configuration_dispatch_unavailable", "The Advanced configuration operation could not be prepared")
+			}
+			for i := range requests {
+				requests[i].WizardExtend.Configuration = &jobs.WizardUseCaseConfigurationBinding{WorkloadRef: configuration.WorkloadSlug, PreviousSpecHash: evidence.PreviousSpecHash, SpecHash: evidence.SpecHash}
+			}
+			checkpoint = &useCaseChangeCheckpoint{BaseDigest: wizardExtendSpecDigest(spec), CandidateSpec: evidence.CandidateSpec, PreviousSpecHash: evidence.PreviousSpecHash, SpecHash: evidence.SpecHash, WorkloadRef: configuration.WorkloadSlug, Requests: requests}
 		}
-		for i := range requests {
-			requests[i].WizardExtend.Configuration = &jobs.WizardUseCaseConfigurationBinding{WorkloadRef: configuration.WorkloadSlug, PreviousSpecHash: evidence.PreviousSpecHash, SpecHash: evidence.SpecHash}
-		}
-		checkpoint = &useCaseChangeCheckpoint{BaseDigest: wizardExtendSpecDigest(spec), CandidateSpec: evidence.CandidateSpec, PreviousSpecHash: evidence.PreviousSpecHash, SpecHash: evidence.SpecHash, WorkloadRef: configuration.WorkloadSlug, Requests: requests}
 		checkpointJSON, _ := json.Marshal(checkpoint)
 		var value map[string]any
 		_ = json.Unmarshal(checkpointJSON, &value)
@@ -268,6 +288,30 @@ func nativeConfigurationFailure(e *httpx.Event, stackID, workload, stage string,
 	}
 	return configurationError(e, http.StatusServiceUnavailable, reason, message)
 }
+
+// refuseUnfinishedModernChange answers 409 when the last change of a Modern
+// Homelab failed and its retry has not finished it yet; nil otherwise. Other
+// kits and a Modern Homelab whose first setup failed are not affected.
+func (h wizardRunHandlers) refuseUnfinishedModernChange(e *httpx.Event, stack *controlplane.Stack) (bool, error) {
+	// Also on a running stack: a StackKits update may mark it running again
+	// while the change is still unfinished.
+	if h.crud.orch == nil || stack == nil {
+		return false, nil
+	}
+	unfinished, err := h.crud.orch.ModernChangeUnfinished(e.Request.Context(), stack.TenantID, stack.OwnerSubjectID, stack.ID)
+	if err != nil {
+		return true, configurationError(e, http.StatusServiceUnavailable, "modern_change_state_unavailable", "The state of the last change could not be read")
+	}
+	if !unfinished {
+		return false, nil
+	}
+	return true, configurationError(e, http.StatusConflict, modernChangeUnfinishedReason, modernChangeUnfinishedMessage)
+}
+
+const (
+	modernChangeUnfinishedReason  = "modern_change_unfinished"
+	modernChangeUnfinishedMessage = "The last change of this homelab must be finished first. Retry it, then make this change."
+)
 
 func configurationError(e *httpx.Event, status int, reason, message string) error {
 	code := ksapi.ErrCodeUnavailable

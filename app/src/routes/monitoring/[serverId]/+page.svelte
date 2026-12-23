@@ -33,6 +33,7 @@
   import { START_PAGE_HREF } from "#lib/navigation.js";
   import { serverDetailHref } from "#lib/server-links.js";
   import MetricSparkline from "#lib/components/monitoring/MetricSparkline.svelte";
+  import ServerHomeCard from "#lib/components/server-home/ServerHomeCard.svelte";
   import StateRibbon from "#lib/components/monitoring/StateRibbon.svelte";
   import StorageForecast from "#lib/components/monitoring/StorageForecast.svelte";
   import DriveHealth from "#lib/components/monitoring/DriveHealth.svelte";
@@ -453,6 +454,12 @@
         </Button>
       {/snippet}
     </Dialog>
+
+    {#if server.home}
+      <div class="mb-4">
+        <ServerHomeCard {server} onChanged={() => load()} />
+      </div>
+    {/if}
 
     <DriveHealth
       {serverId}

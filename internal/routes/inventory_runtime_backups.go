@@ -28,19 +28,81 @@ type runtimeBackupDrill struct {
 	VerifiedAt *time.Time `json:"verified_at,omitempty"`
 }
 
-// runtimeBackupSchedule is the server's stack backup cadence. NextRunAt is
-// the slot the backup scheduler dispatches next, present only while the
-// schedule is enabled; a time in the past means that slot is due and not yet
-// dispatched. It is the scheduler's own slot, never derived from the cadence.
+// runtimeBackupRemoteCopy is the copy of the home's backup in the store that
+// comes with its owner's plan. State is not_included, pending, running,
+// present, paused or ending. Only a finished copy counts: before it, state is
+// pending or running and no copy is named.
+type runtimeBackupRemoteCopy struct {
+	State          string     `json:"state"`
+	Cadence        string     `json:"cadence,omitempty"`
+	PhotosIncluded bool       `json:"photos_included"`
+	FirstCopyAt    *time.Time `json:"first_copy_at,omitempty"`
+	LastCopyAt     *time.Time `json:"last_copy_at,omitempty"`
+	SizeBytes      *int64     `json:"size_bytes,omitempty"`
+	// HomeRecordAt is the newest copy a lost home can come back from.
+	HomeRecordAt *time.Time `json:"home_record_at,omitempty"`
+	// NextCopyAt is the next try, present while the plan includes the copy.
+	NextCopyAt *time.Time `json:"next_copy_at,omitempty"`
+	// LastFailureAt is present while the newest try failed; the reason is
+	// server_unreachable or failed.
+	LastFailureAt     *time.Time `json:"last_failure_at,omitempty"`
+	LastFailureReason string     `json:"last_failure_reason,omitempty"`
+	// WaitingForUpdate: the copies start with the server's next update.
+	WaitingForUpdate bool `json:"waiting_for_update"`
+	// KeptUntil is when the copies of an ended plan are deleted.
+	KeptUntil *time.Time `json:"kept_until,omitempty"`
+	// OwnHardware: the copies are encrypted with the server's own key.
+	// RecoveryKeyMissing then says that only that server can open them.
+	OwnHardware        bool                       `json:"own_hardware"`
+	RecoveryKeyMissing bool                       `json:"recovery_key_missing"`
+	Photos             []runtimeBackupRemotePhoto `json:"photos"`
+}
+
+// runtimeBackupRemotePhoto is the copy of one photo library. State is
+// succeeded, running, failed or waiting-for-first-copy.
+type runtimeBackupRemotePhoto struct {
+	App        string     `json:"app"`
+	Component  string     `json:"component"`
+	State      string     `json:"state"`
+	LastCopyAt *time.Time `json:"last_copy_at,omitempty"`
+	SizeBytes  int64      `json:"size_bytes"`
+}
+
+func runtimeBackupRemoteCopyFrom(fact *controlplane.RemoteCopyFact) *runtimeBackupRemoteCopy {
+	if fact == nil {
+		return nil
+	}
+	out := &runtimeBackupRemoteCopy{
+		State: fact.State, Cadence: fact.Cadence, PhotosIncluded: fact.Photos,
+		FirstCopyAt: fact.FirstCopyAt, LastCopyAt: fact.LastCopyAt, SizeBytes: fact.SizeBytes, HomeRecordAt: fact.HomeRecordAt, NextCopyAt: fact.NextCopyAt,
+		LastFailureAt: fact.FailedAt, LastFailureReason: fact.FailureReason, WaitingForUpdate: fact.WaitingForUpdate, KeptUntil: fact.KeptUntil,
+		OwnHardware: fact.OwnHardware, RecoveryKeyMissing: fact.RecoveryKeyMissing, Photos: []runtimeBackupRemotePhoto{},
+	}
+	for _, library := range fact.PhotoCopies {
+		out.Photos = append(out.Photos, runtimeBackupRemotePhoto{App: safeLabel(library.App, 128), Component: safeLabel(library.Component, 128),
+			State: safeState(library.State, "unknown"), LastCopyAt: library.LastCopyAt, SizeBytes: library.SizeBytes})
+	}
+	return out
+}
+
+// runtimeBackupSchedule is the rhythm of the remote copies while the plan
+// includes them; each one also takes a backup on the server. The server's own
+// nightly backup is not part of it. NextRunAt is the slot dispatched next; a
+// time in the past means that slot is due and not yet dispatched.
 type runtimeBackupSchedule struct {
 	Cadence   string     `json:"cadence"`
 	Enabled   bool       `json:"enabled"`
 	LastRunAt *time.Time `json:"last_run_at,omitempty"`
 	NextRunAt *time.Time `json:"next_run_at,omitempty"`
+	// RemoteCopyDeniedAt is the newest slot when admission refused it: no
+	// remote copy was made then, and LastRunAt did not move.
+	RemoteCopyDeniedAt     *time.Time `json:"remote_copy_denied_at,omitempty"`
+	RemoteCopyDeniedReason string     `json:"remote_copy_denied_reason,omitempty"`
 }
 
 type runtimeBackupServer struct {
-	ServerID string `json:"server_id"`
+	PhotoProtection []guardposture.PhotoProtection `json:"photo_protection"`
+	ServerID        string                         `json:"server_id"`
 	// State is the Guard-observed freshness of the newest snapshot: fresh,
 	// stale or unknown. A fresh snapshot never proves a restore works; the
 	// restore drill says that.
@@ -49,9 +111,11 @@ type runtimeBackupServer struct {
 	LastSnapshotAt *time.Time          `json:"last_snapshot_at,omitempty"`
 	PolicyMaxAge   string              `json:"policy_max_age,omitempty"`
 	RestoreDrill   *runtimeBackupDrill `json:"restore_drill,omitempty"`
-	// OffsiteConfigured is true when a managed off-site store is bound to the
-	// server's stack. OffsiteStoredBytes is the measured size of that whole
-	// repository, not of one run.
+	// RemoteCopy is absent while nothing is known about the home's plan.
+	RemoteCopy *runtimeBackupRemoteCopy `json:"remote_copy,omitempty"`
+	// OffsiteConfigured is true once a finished remote copy exists that can
+	// still be read. OffsiteStoredBytes is the measured size of the whole
+	// store, not of one copy.
 	OffsiteConfigured  bool                   `json:"offsite_configured"`
 	OffsiteStoredBytes *int64                 `json:"offsite_stored_bytes,omitempty"`
 	OffsiteMeasuredAt  *time.Time             `json:"offsite_measured_at,omitempty"`
@@ -77,6 +141,8 @@ type runtimeBackupServer struct {
 // on; every other status says why not, and the Apply's identity is present
 // only when a verified Apply of this server is on record.
 type runtimeBackupApply struct {
+	ApplyHash  string `json:"apply_result_hash,omitempty"`
+	workloads  map[string]bool
 	Status     string `json:"status"`
 	ReasonCode string `json:"reason_code,omitempty"`
 	// JobID identifies the Apply: the job whose verified result is on record
@@ -154,6 +220,7 @@ func (h inventoryHandlers) runtimeBackupsFor(ctx context.Context, app *inventory
 	for _, fact := range facts {
 		server := h.runtimeBackupServerFrom(fact, views, postureReadable)
 		server.VerifiedApply = runtimeBackupApplyFor(ctx, applyStore, readScope.TenantID(), scope.ownerID, fact.ServerID, server.LastSnapshotAt, now)
+		server.PhotoProtection = server.VerifiedApply.photos(views[strings.TrimSpace(fact.WorkerID)], scope.ownerID, fact.ServerID)
 		response.Servers = append(response.Servers, server)
 	}
 	return response, nil
@@ -188,10 +255,25 @@ func runtimeBackupApplyFor(ctx context.Context, store backupApplyStore, tenantID
 	return runtimeBackupApplyFrom(state, lastSnapshotAt)
 }
 
+func (a runtimeBackupApply) photos(v guardposture.View, owner, server string) []guardposture.PhotoProtection {
+	var verified time.Time
+	if a.Status == appliedStateCurrent && a.VerifiedAt != nil {
+		verified = *a.VerifiedAt
+	}
+	return v.OwnerPhotos(owner, server, a.PlanHash, a.ApplyHash, verified, a.workloads)
+}
+
 func runtimeBackupApplyFrom(state serverAppliedStateResponse, lastSnapshotAt *time.Time) runtimeBackupApply {
 	apply := runtimeBackupApply{Status: state.Status, ReasonCode: state.ReasonCode}
 	if state.VerifiedAt == nil {
 		return apply
+	}
+	apply.ApplyHash = state.ApplyResultHash
+	apply.workloads = map[string]bool{}
+	for _, workload := range state.Workloads {
+		if workload.State == "applied" {
+			apply.workloads[workload.WorkloadRef] = true
+		}
 	}
 	verifiedAt := state.VerifiedAt.UTC()
 	apply.Generation, apply.PlanHash, apply.VerifiedAt = state.ApplyGeneration, state.PlanHash, &verifiedAt
@@ -206,7 +288,7 @@ func (h inventoryHandlers) runtimeBackupServerFrom(fact controlplane.InventoryBa
 	server := runtimeBackupServer{
 		ServerID: fact.ServerID, State: guardposture.RecoveryUnknown, ReasonCode: "posture_unavailable",
 		OffsiteConfigured: fact.OffsiteConfigured, OffsiteStoredBytes: fact.StoredBytes, OffsiteMeasuredAt: fact.UsageMeasuredAt,
-		Recent: []runtimeBackupDay{},
+		RemoteCopy: runtimeBackupRemoteCopyFrom(fact.RemoteCopy), Recent: []runtimeBackupDay{},
 	}
 	switch {
 	case !postureReadable:
@@ -226,6 +308,8 @@ func (h inventoryHandlers) runtimeBackupServerFrom(fact controlplane.InventoryBa
 		server.Schedule = &runtimeBackupSchedule{
 			Cadence: fact.Schedule.Cadence, Enabled: fact.Schedule.Enabled,
 			LastRunAt: fact.Schedule.LastRunAt, NextRunAt: fact.Schedule.NextRunAt,
+			RemoteCopyDeniedAt:     fact.Schedule.RemoteCopyDeniedAt,
+			RemoteCopyDeniedReason: safeLabel(fact.Schedule.RemoteCopyDeniedReason, 128),
 		}
 	}
 	for _, day := range controlplane.SummarizeBackupRuns(fact.Runs, controlplane.BackupRunWindow) {

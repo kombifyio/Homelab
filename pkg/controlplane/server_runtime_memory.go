@@ -247,3 +247,55 @@ func (s *MemoryStore) RecordServerInventory(_ context.Context, snapshot ServerIn
 }
 
 var _ ServerRuntimeStore = (*MemoryStore)(nil)
+
+// ReleaseStackServerBinding mirrors the Postgres release: a server of this
+// tenant and owner bound to stackID becomes bare again, together with the
+// worker projection of the same binding. Anything else is left untouched.
+func (s *MemoryStore) ReleaseStackServerBinding(_ context.Context, tenantID, ownerID, stackID, serverID string) error {
+	tenantID, ownerID, stackID, serverID = strings.TrimSpace(tenantID), strings.TrimSpace(ownerID), strings.TrimSpace(stackID), strings.TrimSpace(serverID)
+	if tenantID == "" || ownerID == "" || stackID == "" || serverID == "" {
+		return fmt.Errorf("controlplane: tenant, owner, stack and server required to release a binding")
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	server, ok := s.servers[serverID]
+	if !ok || server.TenantID != tenantID || server.OwnerSubjectID != ownerID || server.StackID != stackID {
+		return nil
+	}
+	server.StackID = ""
+	server.Revision++
+	server.Metadata = withoutSpecNodeID(server.Metadata)
+	server.UpdatedAt = s.now()
+	s.servers[serverID] = server
+	s.releaseWorkerBindingLocked(tenantID, ownerID, stackID, server.WorkerID)
+	return nil
+}
+
+// withoutSpecNodeID copies server metadata without the spec node a stack
+// binding set.
+func withoutSpecNodeID(metadata map[string]any) map[string]any {
+	if len(metadata) == 0 {
+		return metadata
+	}
+	out := make(map[string]any, len(metadata))
+	for key, value := range metadata {
+		if key != "spec_node_id" {
+			out[key] = value
+		}
+	}
+	return out
+}
+
+// releaseWorkerBindingLocked clears the worker projection of a released
+// binding when it still names that stack and owner. The caller holds s.mu.
+func (s *MemoryStore) releaseWorkerBindingLocked(tenantID, ownerID, stackID, workerID string) {
+	workerID = strings.TrimSpace(workerID)
+	if workerID == "" {
+		return
+	}
+	key := workerKey(tenantID, workerID)
+	if worker, found := s.worker[key]; found && worker.StackID == stackID && worker.OwnerSubjectID == ownerID {
+		worker.StackID = ""
+		s.worker[key] = worker
+	}
+}

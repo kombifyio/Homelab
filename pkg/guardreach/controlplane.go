@@ -52,9 +52,30 @@ func (c ControlPlaneStacks) SpecDomain(ctx context.Context, tenantID, ownerSubje
 	if owner := strings.TrimSpace(stack.OwnerSubjectID); owner != "" && owner != strings.TrimSpace(ownerSubjectID) {
 		return "", errStackSpecDomain
 	}
+	spec, present, err := decodeStackSpecV2(stack)
+	if err != nil {
+		return "", err
+	}
+	if !present {
+		return "", nil
+	}
+	if _, ok := spec["network"].(map[string]any); !ok {
+		return "", errStackSpecDomain
+	}
+	base := stackSpecDomainBase(spec)
+	if base == "" {
+		return "", errStackSpecDomain
+	}
+	return base, nil
+}
+
+func decodeStackSpecV2(stack *controlplane.Stack) (map[string]any, bool, error) {
+	if stack == nil {
+		return nil, false, nil
+	}
 	raw, present := stack.Config[stackSpecConfigKey]
 	if !present || raw == nil {
-		return "", nil
+		return nil, false, nil
 	}
 	spec, ok := raw.(map[string]any)
 	if !ok {
@@ -62,15 +83,18 @@ func (c ControlPlaneStacks) SpecDomain(ctx context.Context, tenantID, ownerSubje
 		// bytes) is decoded the same way before it is read.
 		encoded, err := json.Marshal(raw)
 		if err != nil || json.Unmarshal(encoded, &spec) != nil || spec == nil {
-			return "", errStackSpecDomain
+			return nil, false, errStackSpecDomain
 		}
 	}
-	// The wizard projection always writes network.domain.base (see
-	// specv2.ApplySeedDeploymentDomain); a legacy spec may hold the domain as
-	// the network.domain string itself.
+	return spec, true, nil
+}
+
+// stackSpecDomainBase reads network.domain.base (see
+// specv2.ApplySeedDeploymentDomain) or the legacy network.domain string.
+func stackSpecDomainBase(spec map[string]any) string {
 	network, ok := spec["network"].(map[string]any)
 	if !ok {
-		return "", errStackSpecDomain
+		return ""
 	}
 	var base string
 	switch domain := network["domain"].(type) {
@@ -79,10 +103,7 @@ func (c ControlPlaneStacks) SpecDomain(ctx context.Context, tenantID, ownerSubje
 	case string:
 		base = domain
 	}
-	if base = strings.TrimSpace(base); base == "" {
-		return "", errStackSpecDomain
-	}
-	return base, nil
+	return strings.TrimSpace(base)
 }
 
 // installZoneOf returns the install zone (<base>.kombify.me) that is the

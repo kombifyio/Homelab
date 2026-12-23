@@ -178,7 +178,7 @@ func (s *MemoryStore) ListExpiredJobExecutionLeases(
 // ReclaimExpiredJobExecution terminalizes one exact expired execution. Every
 // fact the scan observed is rechecked here, so a renewed lease is refused.
 func (s *MemoryStore) ReclaimExpiredJobExecution(
-	_ context.Context,
+	ctx context.Context,
 	req ReclaimExpiredJobExecutionRequest,
 ) (*Job, error) {
 	req = normalizeReclaimExpiredJobExecutionRequest(req)
@@ -195,6 +195,12 @@ func (s *MemoryStore) ReclaimExpiredJobExecution(
 	lease, leased := s.jobLeases[req.JobID]
 	if !leased || lease.OwnerID != req.ExpectedOwnerID || lease.ExpiresAt.After(req.LeaseExpiredBefore.UTC()) {
 		return nil, ErrConflict
+	}
+	if relocationReclaim(job.Type) && s.relocationReclaimHook != nil {
+		// The hook must not call back into the store: s.mu is held.
+		if err := s.relocationReclaimHook(ctx, req.TenantID, req.JobID); err != nil {
+			return nil, err
+		}
 	}
 
 	reclaimedAt := req.ReclaimedAt.UTC()

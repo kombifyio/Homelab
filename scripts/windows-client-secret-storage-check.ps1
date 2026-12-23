@@ -30,6 +30,7 @@ foreach ($fragment in @("CredWriteW", "CredentialPersistLocalMachine", "Cryptogr
     }
 }
 foreach ($fragment in @(
+    "LocalWorkerSigningTarget",
     "LocalRuntimeSessionCredentialTarget",
     "LocalDeviceCredentialTarget",
     "WindowsCredentialStore.Read(target)",
@@ -57,6 +58,7 @@ foreach ($target in @(
     "kombify/techstack/cloud/stack/refresh-token",
     "kombify/techstack/local/runtime-session-secret",
     "kombify/techstack/local/device-session-token",
+    "kombify/techstack/local/worker-signing",
     "kombify/techstack/local/runtime-encryption-key"
 )) {
     if (!$reset.Contains($target)) {

@@ -108,6 +108,7 @@ func parseResolvedPlanListenerSet(document []byte) (resolvedPlanListenerSet, err
 
 	seenIDs := make(map[string]struct{}, len(listeners))
 	nodeRef := ""
+	multiNode := false
 	for index := range listeners {
 		listener := &listeners[index]
 		if err := normalizeResolvedPlanRuntimeListener(listener); err != nil {
@@ -120,11 +121,13 @@ func parseResolvedPlanListenerSet(document []byte) (resolvedPlanListenerSet, err
 		if nodeRef == "" {
 			nodeRef = listener.NodeRef
 		} else if listener.NodeRef != nodeRef {
-			return identity, errors.New("multi-node runtime listener admission is not supported by the single-target rollout slice")
+			multiNode = true
 		}
 	}
 	sort.Slice(listeners, func(i, j int) bool { return listeners[i].ID < listeners[j].ID })
-	identity.NodeRef = nodeRef
+	if !multiNode {
+		identity.NodeRef = nodeRef
+	}
 	identity.Listeners = listeners
 	return identity, nil
 }

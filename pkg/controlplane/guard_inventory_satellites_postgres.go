@@ -24,7 +24,7 @@ func (s *PostgresStore) ApplyGuardInventorySatellites(ctx context.Context, comma
 	if err != nil {
 		return nil, err
 	}
-	resourcesJSON, err := marshalObject(prepared.Worker.Resources)
+	resourcesJSON, err := marshalObject(withoutWorkerUpdateSetting(prepared.Worker.Resources))
 	if err != nil {
 		return nil, err
 	}

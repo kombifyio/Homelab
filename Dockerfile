@@ -1,6 +1,6 @@
 # syntax=docker/dockerfile:1.28
 
-FROM node:24.22.1-slim AS frontend
+FROM node:24.24.0-slim AS frontend
 WORKDIR /build/app
 # Corepack resolves pnpm from the packageManager field of app/package.json.
 ENV COREPACK_ENABLE_DOWNLOAD_PROMPT=0
@@ -14,7 +14,7 @@ COPY app/ .
 ENV PUBLIC_KOMBIFY_EDITION=selfhost-oss
 RUN pnpm build
 
-FROM golang:1.27.4-alpine AS backend
+FROM golang:1.27.5-alpine AS backend
 WORKDIR /build
 ENV GOTOOLCHAIN=local
 COPY go.mod go.sum ./
@@ -44,18 +44,12 @@ COPY VERSION ./VERSION
 COPY --from=backend /out/guard-release-tool /usr/local/bin/guard-release-tool
 COPY scripts/new-linux-stackkit-spec-templates.sh ./scripts/new-linux-stackkit-spec-templates.sh
 COPY docs/examples/seeds ./docs/examples/seeds
-COPY Dockerfile ./Dockerfile
-ARG STACKKIT_RELEASE_TAG="v0.64.6"
-ARG STACKKIT_RELEASE_KIT="cloud-kit"
-ARG STACKKIT_RELEASE_BOOTSTRAP_KIT="basement-kit"
-ARG STACKKIT_RELEASE_REPO="kombifyio/StackKits"
-ARG STACKKIT_RELEASE_ARCHIVE_SHA256="b8b93efe3d2aa686aae3d2f94f5708a397d19b29d0ca9cc3dc7733d43b85fcf7"
-ARG STACKKIT_RELEASE_INDEX_SHA256="2b91c0ef3fbaecd7dd89f16f1132a9687346299032541788545a7b0e9b12a829"
-ARG STACKKIT_RELEASE_COMPATIBILITY_SHA256="75052ac991af4951d515c13325a4cef22e060df24424dfd621ad78d5289ff802"
-ARG STACKKIT_RELEASE_USE_CASE_CATALOG_SHA256="34f7bcf22d209ad2e59705ec04ea5c026a9f2055220fa2a4e5a066fcb93cb2fa"
+COPY scripts/stackkits-release-env.sh ./scripts/
+COPY scripts/os-compat/depot-matrix.json ./scripts/os-compat/
 ARG GIT_COMMIT=""
 ARG HOMELAB_PRODUCT_VERSION=""
 RUN set -eu; \
+    . ./scripts/stackkits-release-env.sh; load_stackkits_release scripts/os-compat/depot-matrix.json; \
     version="${HOMELAB_PRODUCT_VERSION:-$(tr -d '[:space:]' < VERSION)}"; \
     test "$version" = "$(tr -d '[:space:]' < VERSION)"; \
     printf '%s' "$GIT_COMMIT" | grep -Eq '^[0-9a-f]{40}$'; \
@@ -68,22 +62,41 @@ RUN set -eu; \
       curl --fail --silent --show-error --location "${base}/${asset}" --output "/app/guard-release/${asset}"; \
     done; \
     guard-release-tool verify /app/guard-release --expected-source "$GIT_COMMIT" --require-runtime-bundles; \
-    jq -e --arg version "$version" --arg stackkits "$STACKKIT_RELEASE_TAG" \
-      '.version == $version and .stackkits.version == $stackkits' /app/guard-release/release-manifest.json >/dev/null; \
+    jq -e --arg version "$version" --arg tag "$STACKKIT_RELEASE_TAG" --arg archive "$STACKKIT_RELEASE_ARCHIVE_SHA256" \
+      '.version == $version and .stackkits.version == $tag and .stackkits.archiveSha256 == $archive and .stackkits.candidate == null' \
+      /app/guard-release/release-manifest.json >/dev/null; \
     tar --extract --gzip --file /app/guard-release/stackkit-runtime-linux-amd64.tar.gz --directory /app; \
-    test "$(jq -er '.version' /app/.stackkit/stackkits-release-pin.json)" = "$STACKKIT_RELEASE_TAG"
+    jq -e --slurpfile manifest /app/guard-release/release-manifest.json --arg kit "$STACKKIT_RELEASE_KIT" \
+      --arg index "$STACKKIT_RELEASE_INDEX_SHA256" --arg binary "$(sha256sum /app/.stackkit/bin/stackkit | cut -d' ' -f1)" \
+      '$manifest[0].stackkits as $runtime | .schemaVersion == "homelab.stackkit-release-pin/v2" and .kit == $kit and \
+       .platform.os == "linux" and .platform.arch == "amd64" and .version == $runtime.version and .indexSha256 == $index and \
+       .archiveSha256 == $runtime.archiveSha256 and .binarySha256 == $runtime.binarySha256 and .binarySha256 == $binary' \
+      /app/.stackkit/stackkits-release-pin.json >/dev/null; \
+    echo "$STACKKIT_RELEASE_COMPATIBILITY_SHA256  /app/.stackkit/stackkits-compatibility-v1.json" | sha256sum -c -; \
+    echo "$STACKKIT_RELEASE_USE_CASE_CATALOG_SHA256  /app/.stackkit/stackkits-use-case-catalog-v1.json" | sha256sum -c -; \
+    for record in /app/.stackkit/stackkits-compatibility-v1.json /app/.stackkit/stackkits-use-case-catalog-v1.json; do \
+      jq -e --arg tag "$STACKKIT_RELEASE_TAG" --arg source "$STACKKIT_RELEASE_SOURCE_COMMIT" --arg public "$STACKKIT_RELEASE_PUBLIC_COMMIT" \
+        '.release | .tag == $tag and .version == $tag[1:] and .sourceSha == $source and .publicSourceSha == $public' "$record" >/dev/null; \
+    done
 
 # Catalog and authoring templates belong to the controller. They never modify
 # the immutable signed archive/tree served to a Guard.
 RUN set -eu; \
+    . ./scripts/stackkits-release-env.sh; load_stackkits_release scripts/os-compat/depot-matrix.json; \
     base="https://github.com/${STACKKIT_RELEASE_REPO}/releases/download/${STACKKIT_RELEASE_TAG}"; \
     curl --fail --silent --show-error --location "${base}/stackkits-release-index-v1.json" --output /tmp/index.json; \
     echo "${STACKKIT_RELEASE_INDEX_SHA256}  /tmp/index.json" | sha256sum -c -; \
     mkdir -p /app/stackkits; \
     for kit in basement-kit cloud-kit modern-homelab; do \
-      entry="$(jq -er --arg kit "$kit" --arg version "$STACKKIT_RELEASE_TAG" \
-        '[.assets[] | select(.kit == $kit and .version == $version and .platform.os == "linux" and .platform.arch == "amd64") | .archive] | if length == 1 then .[0].name + " " + .[0].sha256 else error("ambiguous or missing archive") end' /tmp/index.json)"; \
+      entry="$(jq -er --arg kit "$kit" --arg version "$STACKKIT_RELEASE_TAG" --arg repo "$STACKKIT_RELEASE_REPO" \
+        'select(.schemaVersion == "stackkits-release-index/v1" and .release.version == $version and (.release.repository | ascii_downcase) == ($repo | ascii_downcase)) | \
+         [.assets[] | select(.kit == $kit and .platform.os == "linux" and .platform.arch == "amd64")] | \
+         if length == 1 and .[0].version == $version and .[0].channel == "stable" and .[0].archive.name == ("stackkits-" + $kit + "_" + $version[1:] + "_linux_amd64.tar.gz") \
+         then .[0].archive.name + " " + .[0].archive.sha256 else error("invalid StackKits release index entry") end' /tmp/index.json)"; \
       set -- $entry; \
+      if [ "$kit" = "$STACKKIT_RELEASE_BOOTSTRAP_KIT" ]; then \
+        test "$1" = "$STACKKIT_RELEASE_ARCHIVE"; test "$2" = "$STACKKIT_RELEASE_ARCHIVE_SHA256"; \
+      fi; \
       curl --fail --silent --show-error --location "${base}/$1" --output /tmp/catalog.tar.gz; \
       echo "$2  /tmp/catalog.tar.gz" | sha256sum -c -; \
       tar --extract --gzip --file /tmp/catalog.tar.gz --directory /app/stackkits \
@@ -92,7 +105,9 @@ RUN set -eu; \
       test -s "/app/stackkits/$kit/stackkit.yaml"; \
     done; \
     bash scripts/new-linux-stackkit-spec-templates.sh; \
-    cp -R dist/spec-templates /app/stackkits/spec-templates
+    cp -R dist/spec-templates /app/stackkits/spec-templates; \
+    # The generator writes them for its own user only; Homelab runs as 10001.
+    chmod -R a+rX /app/stackkits/spec-templates
 
 FROM alpine:3.24@sha256:f59abe656b692d901e184be3445e084786602108599d2a51d229c0f5a48c71bf
 ARG GIT_COMMIT=""

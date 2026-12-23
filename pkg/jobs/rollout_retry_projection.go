@@ -42,6 +42,19 @@ func ValidRolloutRetryCurrentSpecHash(value string) bool {
 // document, and a retry that lost its bound mode is refused instead.
 var rolloutRetryNodeInitSpecFiles = map[string]bool{"stack-spec.yaml": true, "stack-spec.v2.json": true}
 
+// nodeStackSpecFilename maps a controller-side canonical StackSpec path to the
+// node-side file name sent to Guard. Controller snapshots
+// (stack-spec.snapshot-<sha>.v2.json) are content-addressed controller files
+// and must never be written to the node or recorded as e2e_proof.stack_spec_path;
+// they land on the node under canonicalStackSpecFilename.
+func nodeStackSpecFilename(canonicalPath string) string {
+	base := filepath.Base(canonicalPath)
+	if strings.HasPrefix(base, "stack-spec.snapshot-") {
+		return canonicalStackSpecFilename
+	}
+	return base
+}
+
 // bindRolloutRetryCurrentIntent rechecks, before PLAN, that this dispatch
 // recovers exactly the node intent a failed Apply proved. "Exact" binds the
 // stack, source, lease, server, agent, StackKit and the node-side file; the
@@ -130,12 +143,40 @@ func bindRolloutRetryCurrentIntent(job *Job, request *StackKitLifecycleRequest, 
 			stringFromMap(prior, "apply_source_job_id") == stringFromMap(prior, "source_job_id") {
 			return fmt.Errorf("native retry CAS precondition has no validated partial INIT lineage")
 		}
-		request.ExpectedSpecHash = currentHash
+		// The proven hash stands; nothing is read from the node instead of it.
+		request.ExpectedSpecHash, request.inspectCurrentIntent = currentHash, false
 	} else {
 		if stringFromMap(prior, "apply_source_job_id") != "" {
 			return fmt.Errorf("partial INIT recovery requires its current normalized spec hash")
 		}
 		request.inspectCurrentIntent = true
+	}
+	return nil
+}
+
+// bindEarlierSettlements gives a settlement the choices an unfinished rollout
+// may have left on the node, in the form such a rollout sent them.
+func bindEarlierSettlements(ctx context.Context, settlements PrivilegedRouteSettlements, jobID string, request *StackKitLifecycleRequest, release stackkitrelease.Release) error {
+	if !request.privilegedRouteSettlement {
+		return nil
+	}
+	if settlements == nil {
+		return fmt.Errorf("the record of the owner's choice is not configured")
+	}
+	earlier, err := settlements.EarlierPrivilegedRouteSettlements(ctx, request.TenantID, request.StackID, jobID)
+	if err != nil {
+		return err
+	}
+	for _, spec := range earlier {
+		raw, err := json.Marshal(spec)
+		if err != nil {
+			return err
+		}
+		candidate, err := advancedGenerationCandidate(raw, release)
+		if err != nil {
+			return err
+		}
+		request.earlierSettlements = append(request.earlierSettlements, candidate)
 	}
 	return nil
 }
@@ -151,10 +192,16 @@ func materializeRolloutRetryProjection(persister *unifier.SpecPersister, job *Jo
 		}
 		return "", nil
 	}
+	// A node-bound Modern Homelab retry carries no Cloud lease so a Cloud
+	// lease never becomes the command channel; it binds to the recorded Home
+	// server and runtime agent instead (orchestrator rolloutRetryDispatchResult).
+	nodeBoundModern := stringFromMap(job.Payload, "rollout_retry_lease_id") == "" &&
+		stringFromMap(job.Payload, "runtime_agent_id") != "" &&
+		NormalizeStackKitRef(stringFromInterface(mapFromInterface(projection["kit"])["slug"])) == "modern-homelab"
 	if stringFromMap(job.Payload, "rollout_retry_kind") != "exact-existing-runtime" ||
 		stringFromMap(job.Payload, "rollout_retry_source_job_id") == "" ||
 		stringFromMap(job.Payload, "rollout_retry_key") == "" ||
-		stringFromMap(job.Payload, "rollout_retry_lease_id") == "" ||
+		(!nodeBoundModern && stringFromMap(job.Payload, "rollout_retry_lease_id") == "") ||
 		stringFromMap(job.Payload, "rollout_retry_server_id") == "" ||
 		stringFromMap(job.Payload, "rollout_retry_replacement_job_id") != job.ID {
 		return "", fmt.Errorf("native retry candidate has no exact dispatch context")

@@ -60,21 +60,60 @@ export function addServerHref(deploymentId?: string | null): string {
     : NEW_SERVER_CREATION_HREF;
 }
 
-/** Adding use cases to a homelab: the Goals step against its deployment. */
-export function addUseCasesHref(deploymentId: string): string {
-  return `/stacks/${encodeURIComponent(deploymentId.trim())}/use-cases/new`;
-}
-
 /**
- * Adding use cases anywhere in the homelab: the owner picks one of the
- * existing StackKits or enrolled servers (or a new server) first. A server
- * id preselects that server, or the StackKit it already runs.
+ * Adding use cases anywhere in the homelab (`place-on-server`): the owner
+ * picks one of the existing StackKits or enrolled servers (or a new server)
+ * first. A server id preselects that server, or the StackKit it already runs.
  */
 export function placeUseCasesHref(serverId?: string | null): string {
   const id = serverId?.trim();
   return id
     ? `/use-cases/new?server=${encodeURIComponent(id)}`
     : "/use-cases/new";
+}
+
+/**
+ * Why a launcher opens the creation wizard. Each intent has one target; the
+ * processes behind them are listed in `homelab/docs/CREATION-MODE-MAP.md`.
+ *
+ * - `start`: the first homelab (`stack`, or `place-on-server` when the person
+ *   already enrolled a server). The Server step offers the servers they have
+ *   first; without one it opens on their own server's install command.
+ * - `start-new-server`: the first homelab on a new server (`stack` with a new
+ *   server chosen on the Server step).
+ * - `add-use-cases`: more use cases (`place-on-server`); with `serverId` that
+ *   server, or the StackKit it runs, is chosen first.
+ * - `add-server`: another server (`add-server` against the deployment, or a
+ *   new server when there is none to join).
+ */
+export type CreationIntent =
+  | "start"
+  | "start-new-server"
+  | "add-use-cases"
+  | "add-server";
+
+export interface CreationTarget {
+  /** Canonical server the use cases go onto (`add-use-cases`). */
+  serverId?: string | null;
+  /** Deployment the server joins (`add-server`). */
+  deploymentId?: string | null;
+}
+
+/** The creation wizard route a launcher opens for an intent. */
+export function creationHref(
+  intent: CreationIntent,
+  target: CreationTarget = {},
+): string {
+  switch (intent) {
+    case "start":
+      return "/stacks/new";
+    case "start-new-server":
+      return NEW_SERVER_CREATION_HREF;
+    case "add-use-cases":
+      return placeUseCasesHref(target.serverId);
+    case "add-server":
+      return addServerHref(target.deploymentId);
+  }
 }
 
 /** Configure installed use cases without leaving their deployment context. */

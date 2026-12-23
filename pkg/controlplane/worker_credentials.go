@@ -88,6 +88,36 @@ func CommandAuthorityGeneration(worker Worker, boundIdentity func() (*WorkerIden
 	return 0, err == nil && WorkerProvedHostKey(worker, identity)
 }
 
+// AutomaticUpdateCredentialGeneration returns the credential generation that
+// automatic-update authority binds to, or (-1, false) when credential state is
+// unreadable or carries CAS rotation metadata without a positive generation. A
+// pairing-enrolled first-generation host legitimately stores agent_token_sha256
+// with an absent generation field and no CAS request or idempotency digests.
+func AutomaticUpdateCredentialGeneration(worker Worker) (int64, bool) {
+	state, err := WorkerCredentialStateFromWorker(worker)
+	if err != nil {
+		return -1, false
+	}
+	_, hasReq := worker.Resources[WorkerCredentialRequestSHA256ResourceKey]
+	_, hasIdem := worker.Resources[WorkerCredentialIdempotencySHA256ResourceKey]
+	if state.Generation == 0 && (hasReq || hasIdem) {
+		return -1, false
+	}
+	return state.Generation, true
+}
+
+// automaticUpdateHostKeyGenerationSQL enforces host-key binding across every
+// generation and admits generation 0 only for a key-bound unrotated host (with
+// no CAS rotation request/idempotency metadata). A pairing-enrolled
+// first-generation host legitimately carries agent_token_sha256 without a
+// credential_generation field.
+func automaticUpdateHostKeyGenerationSQL(workerAlias, generationParam, requestParam, idempotencyParam string) string {
+	return workerAlias + `.capabilities_json->>'identity_binding'='` + IdentityBindingHostKey + `'
+   AND (COALESCE(` + workerAlias + `.resources_json->>` + generationParam + `::text,'0')<>'0' OR
+       (` + GenerationZeroKeyBoundSQL(workerAlias+".tenant_id", workerAlias+".id") + `
+        AND NOT (COALESCE(` + workerAlias + `.resources_json,'{}'::jsonb) ?| ARRAY[` + requestParam + `::text,` + idempotencyParam + `::text])))`
+}
+
 // WorkerProvedHostKey reports whether the worker last authenticated with its
 // host key (identity_binding host_key in its recorded state) and that key's
 // identity is bound.

@@ -120,10 +120,13 @@ func TestProjectionExamplesValidateWithStackKitsCLI(t *testing.T) {
 				}
 				intent := foundIntent("Release Goals", "files", "photos", "vault", "smart-home")
 				intent.KitAssignment.KitSlug = kitSlug
-				// A local Basement gets lab.home; every other kit needs the
-				// owner's domain, never the seed's template address.
+				// A remote Basement without a domain keeps the kombify.me install
+				// zone of foundIntent; every other kit needs the owner's domain,
+				// never the seed's template address, and a given domain excludes
+				// an install zone.
 				if kitSlug != KitSlugBasement {
 					intent.DomainBase = "release-goals.smoke.stackkit.cc"
+					intent.InstallZone = ""
 				}
 				projection, err := projector.Project(context.Background(), seed, intent, "hl-release-goals")
 				if err != nil {
@@ -169,11 +172,12 @@ func TestWizardInstallChoicesValidateWithStackKitsCLI(t *testing.T) {
 	if err := os.Mkdir(seedDir, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	author := exec.Command(binary, "--no-log", "--chdir", seedDir, "init", KitSlugBasement, "--non-interactive",
+	// As in the image: remote access is the default, so author the local
+	// template with --local-only, and keep a template's placement admission
+	// off this host's public address.
+	author := exec.Command(binary, "--no-log", "--chdir", seedDir, "init", KitSlugBasement, "--non-interactive", "--local-only",
 		"--name", "homelab-spec-template", "--owner-source=local", "--owner-email", "owner@smoke.stackkit.cc",
 		"--owner-username", "owner", "--api-version", NativeSpecAPIVersion, "--catalog-defaults")
-	// As in the image: a template is not a host install, so Basement's
-	// placement admission must not depend on this host's public address.
 	author.Env = append(os.Environ(), "STACKKIT_NETWORK_ENV=home")
 	output, err := author.CombinedOutput()
 	if err != nil {
@@ -199,6 +203,105 @@ func TestWizardInstallChoicesValidateWithStackKitsCLI(t *testing.T) {
 	office, _ := workloads["files-office"].(map[string]any)
 	if files["alternative"] != "nextcloud" || office["alternative"] != "euro-office" ||
 		modules["stackkits-nextcloud-runtime"] == nil || modules["stackkits-euro-office-runtime"] == nil {
-		t.Fatalf("install choices missing from the StackSpec: workloads=%v modules=%v", workloads, modules)
+		t.Fatal("install choices missing from the StackSpec")
+	}
+	catalog, err := stackkitrelease.ResolveUseCaseCatalog()
+	if err != nil {
+		t.Fatal(err)
+	}
+	// A repin can add these capabilities independently. Exercise them as
+	// soon as the released catalog declares them, with that exact CLI.
+	filesCase, _ := catalog.FindUseCase("files")
+	if _, ok := filesCase.FindCapability("office"); ok {
+		archives := []string{"paperless-ngx"}
+		if capability, found := filesCase.FindCapability("archive"); found && capability.Alternative != nil && capability.Alternative.ID == "papra" {
+			archives = append(archives, "papra")
+		}
+		if len(archives) > 1 {
+			t.Run("opencloud-papra", func(t *testing.T) {
+				intent := foundIntent("Private Archive", "files")
+				intent.UseCaseSettings = map[string]map[string]any{"files": {"backend": "opencloud"}}
+				intent.UseCaseCapabilities = map[string]map[string]string{"files": {"archive": "papra"}}
+				projection, err := NewReleaseProjector(validator).Project(context.Background(), seed, intent, "hl-opencloud-papra")
+				if err != nil {
+					t.Fatal(err)
+				}
+				workloads, _ := projection.Spec["workloads"].(map[string]any)
+				for id, tool := range map[string]string{"documents": "papra", "files": "opencloud"} {
+					entry, _ := workloads[id].(map[string]any)
+					if entry["alternative"] != tool {
+						t.Fatalf("missing release binding for %s", id)
+					}
+				}
+				if err := validator.ValidateSpec(context.Background(), projection.Spec); err != nil {
+					t.Fatal(err)
+				}
+			})
+		}
+		for _, archive := range archives {
+			t.Run("files-office-"+archive, func(t *testing.T) {
+				intent := foundIntent("Document Collaboration", "files")
+				intent.UseCaseCapabilities = map[string]map[string]string{
+					"files": {"archive": archive, "storage": "nextcloud", "office": "euro-office"},
+				}
+				projection, err := NewReleaseProjector(validator).Project(context.Background(), seed, intent, "hl-office-"+archive)
+				if err != nil {
+					t.Fatal(err)
+				}
+				workloads, _ := projection.Spec["workloads"].(map[string]any)
+				for id, tool := range map[string]string{"documents": archive, "files": "nextcloud", "files-office": "euro-office"} {
+					entry, _ := workloads[id].(map[string]any)
+					if entry["alternative"] != tool {
+						t.Fatalf("missing release binding for %s", id)
+					}
+				}
+				if err := validator.ValidateSpec(context.Background(), projection.Spec); err != nil {
+					t.Fatal(err)
+				}
+			})
+		}
+	}
+	home, _ := catalog.FindUseCase("smart-home")
+	if setting, ok := home.FindSetting("matter-server"); ok && setting.Realization == "install" {
+		t.Run("home-matter", func(t *testing.T) {
+			intent := foundIntent("Local Matter", "smart-home")
+			intent.UseCaseSettings = map[string]map[string]any{
+				"smart-home": {"lan-discovery": true, "matter-server": true},
+			}
+			projection, err := NewReleaseProjector(validator).Project(context.Background(), seed, intent, "hl-matter")
+			if err != nil {
+				t.Fatal(err)
+			}
+			workloads, _ := projection.Spec["workloads"].(map[string]any)
+			entry, _ := workloads["smart-home"].(map[string]any)
+			flags, _ := entry["settings"].(map[string]any)
+			if flags["lan-discovery"] != true || flags["matter-server"] != true {
+				t.Fatal("missing explicit local Matter selection")
+			}
+			if err := validator.ValidateSpec(context.Background(), projection.Spec); err != nil {
+				t.Fatal(err)
+			}
+		})
+	}
+	if setting, ok := home.FindSetting("homekit-bridge-ip"); ok && setting.Realization == "install" {
+		t.Run("home-homekit-bridge", func(t *testing.T) {
+			intent := foundIntent("Apple Home Bridge", "smart-home")
+			intent.UseCaseSettings = map[string]map[string]any{
+				"smart-home": {"lan-discovery": true, "homekit-bridge-ip": "192.168.1.20"},
+			}
+			projection, err := NewReleaseProjector(validator).Project(context.Background(), seed, intent, "hl-homekit")
+			if err != nil {
+				t.Fatal(err)
+			}
+			workloads, _ := projection.Spec["workloads"].(map[string]any)
+			entry, _ := workloads["smart-home"].(map[string]any)
+			flags, _ := entry["settings"].(map[string]any)
+			if flags["lan-discovery"] != true || flags["homekit-bridge-ip"] != "192.168.1.20" {
+				t.Fatal("missing explicit Apple Home bridge selection")
+			}
+			if err := validator.ValidateSpec(context.Background(), projection.Spec); err != nil {
+				t.Fatal(err)
+			}
+		})
 	}
 }

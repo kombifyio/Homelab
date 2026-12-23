@@ -90,6 +90,13 @@ func DeriveServiceState(server ServerState, reportedStatus string, health map[st
 			return ServiceUnhealthy
 		}
 	}
+	// Its address speaks for the service: while that is still starting, a
+	// container that calls itself healthy cannot be used yet.
+	for _, value := range endpointHealths {
+		if isStartingServiceState(value) {
+			return ServiceStarting
+		}
+	}
 	for _, value := range values {
 		if isHealthyServiceState(value) {
 			return ServiceHealthy
@@ -105,12 +112,9 @@ func DeriveServiceState(server ServerState, reportedStatus string, health map[st
 			return ServiceStarting
 		}
 	}
-	// A container merely being "running" is not a service-health proof. Keep it
-	// in a non-green transition state until Docker health or an endpoint probe
-	// reports a result.
-	if strings.EqualFold(strings.TrimSpace(reportedStatus), "running") {
-		return ServiceStarting
-	}
+	// A container merely being "running" without a Docker health check or
+	// endpoint probe has no measured health: keep it unknown rather than
+	// claiming healthy or sticking forever in "starting".
 	return ServiceUnknown
 }
 

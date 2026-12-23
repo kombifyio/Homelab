@@ -80,6 +80,11 @@ type RegistryRouteStores struct {
 	// TransferRelayActive indicates whether the HTTPS ciphertext relay is
 	// configured for NAT-traversed native application relocations.
 	TransferRelayActive bool
+	// NativeMoveChannelFenced reports that the StackKits command channel of
+	// this installation carries the native move protocol
+	// (jobs.NativeMoveCommandChannelSupported). Without it the relocation API
+	// refuses every native move, so the registry offers no destination.
+	NativeMoveChannelFenced bool
 }
 
 func RegisterRegistryRoutesWithStores(r *httpx.Router, stores RegistryRouteStores) {
@@ -97,6 +102,7 @@ func RegisterRegistryRoutesWithStores(r *httpx.Router, stores RegistryRouteStore
 		},
 		allowLocalHomeAssistant: stores.AllowLocalHomeAssistant,
 		transferRelayActive:     stores.TransferRelayActive,
+		nativeMoveChannelFenced: stores.NativeMoveChannelFenced,
 		wallet:                  stores.Wallet,
 	}
 	r.GET("/api/v1/registry/services", h.services)
@@ -109,6 +115,7 @@ func RegisterRegistryRoutesWithStores(r *httpx.Router, stores RegistryRouteStore
 type registryRouteHandlers struct {
 	allowLocalHomeAssistant bool
 	transferRelayActive     bool
+	nativeMoveChannelFenced bool
 	wallet                  WalletSecretReferences
 	stackStore              controlplane.StackStore
 	workerStore             controlplane.WorkerStore
@@ -185,17 +192,23 @@ type registryService struct {
 	// metadata for this application (admitted destinations, blocked
 	// destinations with reasons, and pre-flight warnings).
 	Move *registryServiceMove `json:"move,omitempty"`
+	// MoveStatus is the newest unfinished native move that covers this
+	// application (APPLICATION-MOVE-UNWIND.md, section 10).
+	MoveStatus *registryMoveStatus `json:"move_status,omitempty"`
 	// moveRuntimeRef, moveRuntimeAdapter, and moveHostDeviceBound are internal
 	// runtime facts used by attachRegistryMoves; never serialized.
 	moveRuntimeRef      string
 	moveRuntimeAdapter  string
 	moveHostDeviceBound bool
-	KitDeploymentID     string `json:"kit_deployment_id"`
-	StackName           string `json:"stack_name"`
-	ServerID            string `json:"server_id"`
-	ServerName          string `json:"server_name"`
-	Port                int    `json:"port,omitempty"`
-	URL                 string `json:"url,omitempty"`
+	// statusRuntimeRef is the StackKits runtime ref of the application
+	// whatever its move eligibility, used by attachRegistryMoveStatuses.
+	statusRuntimeRef string
+	KitDeploymentID  string `json:"kit_deployment_id"`
+	StackName        string `json:"stack_name"`
+	ServerID         string `json:"server_id"`
+	ServerName       string `json:"server_name"`
+	Port             int    `json:"port,omitempty"`
+	URL              string `json:"url,omitempty"`
 	// EnvironmentClass is the hosting class of the server this service runs on,
 	// resolved through the same canonical-server match as `servers`, so a
 	// legacy node's services carry their server's class. It is omitted when the
@@ -380,7 +393,10 @@ func (h registryRouteHandlers) registryPayloadFromStore(e *httpx.Event, tenantID
 		}
 		payload.Services = append(payload.Services, stackServices...)
 	}
-	attachRegistryMoves(&payload, ownedStacks, workersByID, canonicalServers, h.transferRelayActive)
+	attachRegistryMoves(&payload, ownedStacks, workersByID, canonicalServers, h.transferRelayActive, h.nativeMoveChannelFenced)
+	if err := h.attachRegistryMoveStatuses(e, &payload, tenantID, ownerID, ownedStacks, now); err != nil {
+		return registryPayload{}, err
+	}
 
 	sort.SliceStable(payload.Servers, func(i, j int) bool {
 		if payload.Servers[i].KitDeploymentID != payload.Servers[j].KitDeploymentID {
@@ -677,7 +693,8 @@ func registryServerFromCanonical(runtime controlplane.ServerRuntime, node contro
 		role = registryFoundationRole
 	}
 	name := firstNonEmptyString(runtime.Name, node.Name, runtime.WorkerID, runtime.ID)
-	state := serverregistry.LegacyServerState(runtime.ConnectionState, runtime.HealthState)
+	health, _ := runtime.ShownHealth()
+	state := serverregistry.LegacyServerState(runtime.ConnectionState, string(health))
 	return registryServer{
 		ID:              runtime.ID,
 		KitDeploymentID: firstNonEmptyString(runtime.StackID, node.StackID),

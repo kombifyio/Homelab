@@ -1,20 +1,22 @@
 import type { Component } from "svelte";
-import type { UseCaseFirstStepKind } from "#lib/wizard/useCaseOnboarding.js";
-import FirstStepMark from "./FirstStepMark.svelte";
+import {
+  UseCaseFirstStepMark,
+  type UseCaseFirstStepKind,
+} from "@kombiverselabs/ui/usecase";
 
 type MarkProps = { size?: number };
 
 /**
  * The guided setup takes a choice icon as a component it renders with only a
- * size. This binds a first step's kind and Kubi flag to FirstStepMark and
- * passes the size through as a live getter, so the rendered mark stays the
- * shared one.
+ * size. This binds a first step's kind and Kubi flag to the shared
+ * UseCaseFirstStepMark and passes the size through as a live getter, so the
+ * "Danach" choice shows the same mark as the step list.
  */
 export function firstStepMark(
   kind: UseCaseFirstStepKind,
   agent: boolean,
 ): Component<MarkProps> {
-  const mark = FirstStepMark as unknown as (
+  const mark = UseCaseFirstStepMark as unknown as (
     anchor: unknown,
     props: { size?: number; kind: UseCaseFirstStepKind; agent: boolean },
   ) => unknown;

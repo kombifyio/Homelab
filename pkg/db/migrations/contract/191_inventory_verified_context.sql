@@ -17,7 +17,8 @@ ALTER POLICY household_inventory_read ON public.servers
 ALTER POLICY household_inventory_read ON public.stacks
  USING (tenant_id = (SELECT kombify_ctx.org_id()) OR (
    public.techstack_household_inventory_owner(tenant_id,owner_subject_id)
-   AND (kombify_ctx.has_scope('techstack.household.collection') OR EXISTS (
+   AND (kombify_ctx.has_scope('techstack.household.collection')
+     OR kombify_ctx.has_scope('homelab.household.collection') OR EXISTS (
      SELECT 1 FROM public.servers authorized_server
      WHERE authorized_server.tenant_id=stacks.tenant_id
        AND authorized_server.owner_subject_id=stacks.owner_subject_id

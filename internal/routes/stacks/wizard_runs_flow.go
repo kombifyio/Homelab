@@ -235,6 +235,7 @@ type wizardFoundOutcome struct {
 	stack           *persistedStack
 	name            string
 	serverID        string
+	cloudServerID   string
 	jobID           string
 	autoDeploy      bool
 	projection      *specv2.Projection
@@ -302,6 +303,9 @@ func (h wizardRunHandlers) finishWizardFound(e *httpx.Event, run *wizardRunState
 	}
 	if pairingJobID != "" {
 		data["pairing_job_id"] = pairingJobID
+	}
+	if strings.TrimSpace(outcome.cloudServerID) != "" {
+		data["cloud_server_id"] = strings.TrimSpace(outcome.cloudServerID)
 	}
 	if wizardRunTransport(run.request) == specv2.TransportConnectRemote {
 		if plannedID := strings.TrimSpace(outcome.serverID); plannedID != "" {
@@ -445,8 +449,26 @@ func (h wizardRunHandlers) projectAndValidate(e *httpx.Event, seed map[string]an
 			return nil, true
 		}
 	}
-	projection, projErr := h.cfg.Projector.Project(e.Request.Context(), seed, projectionIntent, run.homelabID)
+	projectCtx := e.Request.Context()
+	modernEnabled := h.modernFoundingEnabled(projectCtx, run.ownerID)
+	if modernEnabled {
+		projectCtx = specv2.WithModernPublications(projectCtx)
+	}
+	if projectionIntent.LayoutRecommendation == nil && intent.KitAssignment.Mode == specv2.KitAssignmentExtend && specv2.ModernCloudNode(seed) {
+		_ = layoutRecommendationRequired(e)
+		return nil, true
+	}
+	if projectionIntent.LayoutRecommendation != nil {
+		var handled bool
+		if projectionIntent, handled = h.applyLayoutCloudPlacement(e, run, seed, projectionIntent, modernEnabled); handled {
+			return nil, true
+		}
+	}
+	projection, projErr := h.cfg.Projector.Project(projectCtx, seed, projectionIntent, run.homelabID)
 	if projErr != nil {
+		if cloudPlacementRefusal(e, projErr) {
+			return nil, true
+		}
 		var blocked *specv2.UseCaseAccessProjectionError
 		if errors.As(projErr, &blocked) {
 			run.blockedCapabilities = blocked.Blocked
@@ -468,6 +490,10 @@ func (h wizardRunHandlers) projectAndValidate(e *httpx.Event, seed map[string]an
 		details["refusal_class"] = unifier.RefusalClassUnsupportedRuntime
 		details["choices_retained"] = true
 		details["projection_error"] = projErr.Error()
+		var publication *specv2.PublicationProjectionError
+		if errors.As(projErr, &publication) {
+			details["publication_service_id"], details["publication_refusal_code"] = publication.ServiceID, publication.Code
+		}
 		addWizardRejectedIntent(details, intent, nil, h.cfg.ReleaseVersion)
 		_ = httpx.Error(e, http.StatusBadRequest, ksapi.ErrCodeValidation,
 			"Wizard projection rejected: "+projErr.Error(), details)
@@ -921,6 +947,9 @@ func (h wizardRunHandlers) runWizardJoin(e *httpx.Event, run *wizardRunState) er
 		if errors.Is(updateErr, controlplane.ErrManagedWikiInstallNotAdmitted) {
 			return managedWikiInstallRefusal(e)
 		}
+		if refusal := tenantguard.ExecutionRefusal(updateErr); refusal != nil {
+			return refusal
+		}
 		if errors.Is(updateErr, controlplane.ErrConflict) {
 			return httpx.Error(e, http.StatusConflict, ksapi.ErrCodeConflict,
 				"The StackKit deployment changed while this Node was being added", wizardRunDetails(
@@ -1150,7 +1179,7 @@ func materializeWizardSeed(seeds specv2.SeedSource, name, targetKit, access, dom
 	// The seed carries the release's template address, never this homelab's:
 	// keep the address the legacy stack already owns.
 	if err := specv2.ApplySeedDeploymentDomain(base, targetKit, domain,
-		access == "" || access == specv2.AccessModeLocal); err != nil {
+		(specv2.AccessIntent{Mode: access}).IsLocalOnly()); err != nil {
 		return nil, httpx.NewAPIError(http.StatusConflict, ksapi.ErrCodeConflict,
 			"The homelab has no usable domain", wizardRunDetails(
 				"wizard_join_domain_unresolved", false,

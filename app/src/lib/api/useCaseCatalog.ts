@@ -44,6 +44,49 @@ export type {
   UseCaseCatalogView,
 } from "@kombiverselabs/ui/usecase";
 
+export interface PlatformOption {
+  id: string;
+  name: string;
+  note?: string;
+  realization: "install" | "recorded";
+  pending?: string;
+  activation?: "reach" | "vpn";
+  workloadRef?: string;
+}
+export interface PlatformService {
+  id: string;
+  displayName: string;
+  description: string;
+  kits: string[];
+  required: boolean;
+  enabledByDefault: boolean;
+  default: PlatformOption;
+  alternatives: PlatformOption[];
+}
+type CreationCatalogResponse = UseCaseCatalogResponse & {
+  platform_catalog?: {
+    apiVersion: string;
+    entries: Record<string, PlatformService>;
+  } | null;
+  platform_workloads?: { id: string; deliverable?: boolean }[];
+};
+
+function platformServices(data: CreationCatalogResponse): PlatformService[] {
+  const catalog = data.platform_catalog;
+  if (!catalog) return [];
+  if (catalog.apiVersion !== "stackkits-platform-catalog/v1")
+    throw new Error("Unsupported platform catalog");
+  return Object.values(catalog.entries).filter((entry) => {
+    const ref = entry.default.workloadRef;
+    return (
+      !ref ||
+      data.platform_workloads?.some(
+        (w) => w.id === ref && w.deliverable === true,
+      )
+    );
+  });
+}
+
 /** The release tag a preview may name: a StackKits release tag or "latest". */
 const PREVIEW_CATALOG_TAG = /^(latest|v\d+\.\d+\.\d+)$/;
 
@@ -55,15 +98,17 @@ const PREVIEW_CATALOG_TAG = /^(latest|v\d+\.\d+\.\d+)$/;
  */
 export async function loadPreviewUseCaseCatalog(tag = "latest"): Promise<{
   views: Map<string, UseCaseCatalogView>;
+  platform?: PlatformService[];
   release?: { tag: string; version: string };
 }> {
   if (!PREVIEW_CATALOG_TAG.test(tag)) return { views: new Map() };
   try {
     const response = await fetch(`/preview-catalogs/${tag}.json`);
     if (!response.ok) return { views: new Map() };
-    const data = (await response.json()) as UseCaseCatalogResponse;
+    const data = (await response.json()) as CreationCatalogResponse;
     return {
       views: attachOnboarding(catalogViewsFromResponse(data), data),
+      platform: platformServices(data),
       release: data.release,
     };
   } catch {
@@ -85,13 +130,18 @@ export async function loadPreviewUseCaseCatalog(tag = "latest"): Promise<{
 export async function loadUseCaseCatalog(): Promise<
   Map<string, UseCaseCatalogView>
 > {
-  const res = await fetchApi<UseCaseCatalogResponse>(
+  return (await loadCreationCatalog()).views;
+}
+
+export async function loadCreationCatalog() {
+  const res = await fetchApi<CreationCatalogResponse>(
     "/api/v1/stackkits/use-cases",
   );
-  if (res.data?.configured === false) return new Map();
+  if (res.data?.configured === false)
+    return { views: new Map<string, UseCaseCatalogView>(), platform: [] };
   const views = attachOnboarding(catalogViewsFromResponse(res.data), res.data);
   if (views.size === 0) {
     throw new Error("The StackKits release catalog lists no use cases.");
   }
-  return views;
+  return { views, platform: platformServices(res.data) };
 }

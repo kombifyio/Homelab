@@ -17,10 +17,15 @@ import (
 	"github.com/kombifyio/homelab/pkg/ril/primitives"
 )
 
+// MaxCommandTimeout is the longest command timeout any transport, the Guard
+// executor and older Guards admit; a database move has its own bound
+// (DatabaseMoveCommandTimeout).
+const MaxCommandTimeout = 2 * time.Hour
+
 // ObservedStackKitCapabilities lists every StackKit capability a Guard may report
 // in its heartbeat. The Guard reports only these and the control plane keeps only
-// these, so both sides read this one list.
-var ObservedStackKitCapabilities = []string{
+// these, so both sides read this one list. It holds all ReleaseCapabilities.
+var ObservedStackKitCapabilities = append([]string{
 	"stackkit",
 	ExpectedPlanHashCapability,
 	VerifyExpectedPlanHashCapability,
@@ -33,9 +38,29 @@ var ObservedStackKitCapabilities = []string{
 	AdvancedOperationsCapability,
 	HostInspectCapability,
 	HostOperateCapability,
-	ApplicationConnectorCapability,
-	ReviewedConnectorCapability,
-}
+	HostContainerPackagesCapability,
+	ApplicationTransferPresignedRelayCapability,
+	GuardTerminalCapability,
+	DrivesCapability,
+	// The Modern Homelab preflight reads the hand-off, link and member join
+	// capabilities from the stored heartbeat list before a rollout touches a host.
+	FederationHandoffCapability,
+	OwnerRecoveryCapability,
+}, releaseCapabilityNames()...)
+
+// GuardTerminalCapability is reported by a Guard whose daemon runs the
+// terminal relay v2 (docs/APPLICATION-TERMINAL-GUARD-EXECUTOR.md): only while
+// its privileged executor can open a container terminal session. It travels
+// with the other reported capabilities so the control plane stores it; no
+// earlier Guard reports it.
+const GuardTerminalCapability = "guard.terminal.v2"
+
+// InstalledReleaseRestartCapability is reported by a Guard that measured, in
+// the signed executable of the release installed on its server, the plan check,
+// the contract of the restart and the respect for a recorded stop. A governed
+// restart may then run with that release although Homelab itself runs a newer
+// one. The Guard measures it again before every such restart.
+const InstalledReleaseRestartCapability = "stackkit.restart.installed-release.v1"
 
 const (
 	CommandResultVersion              = "stackkit.command-result/v1"
@@ -117,7 +142,7 @@ func ValidateCommand(command *agentpb.StackKitCommand) error {
 	if !commandIDPattern.MatchString(command.CommandId) {
 		return fmt.Errorf("StackKit command_id is invalid")
 	}
-	if strings.TrimSpace(command.WorkingDirectory) == "" && !IsHostOperation(command.Operation) && !IsGuardHostOperation(command.Operation) {
+	if strings.TrimSpace(command.WorkingDirectory) == "" && !IsHostOperation(command.Operation) && !IsGuardHostOperation(command.Operation) && !IsDriveOperation(command.Operation) {
 		return fmt.Errorf("StackKit working_directory is required")
 	}
 	if command.Operation != agentpb.StackKitOperation_STACKKIT_OPERATION_HOST_UPDATE_APPLY && strings.TrimSpace(command.HostPlanDigest) != "" {
@@ -126,13 +151,20 @@ func ValidateCommand(command *agentpb.StackKitCommand) error {
 	if !IsGuardHostOperation(command.Operation) && (command.HostTarget != "" || command.HostAction != "" || command.HostListLimit != 0) {
 		return fmt.Errorf("StackKit host_target, host_action and host_list_limit are only valid for Guard host operations")
 	}
+	if !IsDriveOperation(command.Operation) && (command.DriveId != "" || command.DrivePurpose != "" || command.DriveErase) {
+		return fmt.Errorf("StackKit drive_id, drive_purpose and drive_erase are only valid for drive operations")
+	}
 	if command.Operation != agentpb.StackKitOperation_STACKKIT_OPERATION_HOST_SECURITY_REPAIR && len(command.HostSecurityControls) != 0 {
 		return fmt.Errorf("StackKit host_security_controls are only valid for host security repair")
 	}
 	if command.Operation != agentpb.StackKitOperation_STACKKIT_OPERATION_SERVICE_PILOT_LOG_SEED && command.PilotSeedId != "" {
 		return fmt.Errorf("StackKit pilot_seed_id is only valid for service pilot log seed")
 	}
-	if command.TimeoutSeconds < 0 || command.TimeoutSeconds > int32((2*time.Hour)/time.Second) {
+	if databaseMove := command.Operation == agentpb.StackKitOperation_STACKKIT_OPERATION_USE_CASE_UPGRADE && command.ApplicationComponentRef != ""; databaseMove {
+		if command.TimeoutSeconds < 0 || command.TimeoutSeconds > int32(DatabaseMoveCommandTimeout/time.Second) {
+			return fmt.Errorf("StackKit timeout_seconds of a database move must be between 0 and %d", int32(DatabaseMoveCommandTimeout/time.Second))
+		}
+	} else if command.TimeoutSeconds < 0 || command.TimeoutSeconds > int32(MaxCommandTimeout/time.Second) {
 		return fmt.Errorf("StackKit timeout_seconds must be between 0 and 7200")
 	}
 	if command.DecisionReceipt != "" || command.DecisionPrincipal != "" {
@@ -205,6 +237,9 @@ func ValidateCommand(command *agentpb.StackKitCommand) error {
 	if command.Operation != agentpb.StackKitOperation_STACKKIT_OPERATION_AGENT_LINK_INSTALL && len(command.AgentLinkRequest) != 0 {
 		return fmt.Errorf("StackKit agent_link_request is only valid for agent link install")
 	}
+	if err := validateOwnerRecoveryFields(command); err != nil {
+		return err
+	}
 	if !IsHomeGraphAdoptionOperation(command.Operation) && len(command.HomeGraphAdoptionRequest) != 0 {
 		return fmt.Errorf("home_graph_adoption_request requires home graph adoption")
 	}
@@ -228,6 +263,18 @@ func ValidateCommand(command *agentpb.StackKitCommand) error {
 	}
 	if err := ValidateUseCaseRemovalFields(command); err != nil {
 		return err
+	}
+	if command.Operation == agentpb.StackKitOperation_STACKKIT_OPERATION_USE_CASE_INSPECT_UPDATE {
+		return validateUpdateInspectionCommand(command)
+	}
+	if command.UpdateInspection != nil {
+		return fmt.Errorf("update inspection fields require their own operation")
+	}
+	if command.Operation == agentpb.StackKitOperation_STACKKIT_OPERATION_USE_CASE_OBSERVE_RELEASE {
+		return validateReleaseObservationCommand(command)
+	}
+	if command.ReleaseObservation != nil {
+		return fmt.Errorf("release observation fields require their own operation")
 	}
 	if err := validateApplicationUpdateFields(command); err != nil {
 		return err
@@ -332,6 +379,9 @@ func ValidateCommand(command *agentpb.StackKitCommand) error {
 		agentpb.StackKitOperation_STACKKIT_OPERATION_BACKUP_TARGET_IMPORT,
 		agentpb.StackKitOperation_STACKKIT_OPERATION_BACKUP_TARGET_REBIND:
 		return validateBackupTargetDeliveryCommand(command)
+	case agentpb.StackKitOperation_STACKKIT_OPERATION_HOME_RESTORE_RECIPIENT,
+		agentpb.StackKitOperation_STACKKIT_OPERATION_HOME_RESTORE:
+		return validateHomeRestoreCommand(command)
 	case agentpb.StackKitOperation_STACKKIT_OPERATION_HOST_DELIVERY_RECIPIENT,
 		agentpb.StackKitOperation_STACKKIT_OPERATION_WALLET_ITEM_IMPORT,
 		agentpb.StackKitOperation_STACKKIT_OPERATION_AI_PROVIDER_SETUP,
@@ -349,6 +399,13 @@ func ValidateCommand(command *agentpb.StackKitCommand) error {
 		}
 		return nil
 	case agentpb.StackKitOperation_STACKKIT_OPERATION_HOUSEHOLD_INVITE:
+		// stackkit user add without --app grants every app and has no "none",
+		// so an invitation always names its apps: never an open member by
+		// omission (platform-jsnuml.1). A projection add shares the identity
+		// checks but runs user project, which expresses all and none itself.
+		if !command.HouseholdAppsSet || len(command.HouseholdApps) == 0 {
+			return fmt.Errorf("StackKit household invite needs at least one named app")
+		}
 		return validateHouseholdInviteCommand(command)
 	case agentpb.StackKitOperation_STACKKIT_OPERATION_HOUSEHOLD_REMOVE:
 		return validateHouseholdRemoveCommand(command)
@@ -361,6 +418,10 @@ func ValidateCommand(command *agentpb.StackKitCommand) error {
 	case agentpb.StackKitOperation_STACKKIT_OPERATION_AGENT_LINK_INSTALL,
 		agentpb.StackKitOperation_STACKKIT_OPERATION_AGENT_LINK_REMOVE:
 		return validateAgentLinkCommand(command)
+	case agentpb.StackKitOperation_STACKKIT_OPERATION_OWNER_RECOVERY_SETUP,
+		agentpb.StackKitOperation_STACKKIT_OPERATION_OWNER_RECOVERY_ACKNOWLEDGE,
+		agentpb.StackKitOperation_STACKKIT_OPERATION_OWNER_RECOVERY_WRITE:
+		return validateOwnerRecoveryCommand(command)
 	case agentpb.StackKitOperation_STACKKIT_OPERATION_ADVANCED_CHANGE_SET_CREATE,
 		agentpb.StackKitOperation_STACKKIT_OPERATION_ADVANCED_CHANGE_SET_APPLY,
 		agentpb.StackKitOperation_STACKKIT_OPERATION_ADVANCED_DRIFT_RECONCILE,
@@ -378,8 +439,17 @@ func ValidateCommand(command *agentpb.StackKitCommand) error {
 	case agentpb.StackKitOperation_STACKKIT_OPERATION_HOST_LIST_PROCESSES,
 		agentpb.StackKitOperation_STACKKIT_OPERATION_HOST_LIST_CONTAINERS,
 		agentpb.StackKitOperation_STACKKIT_OPERATION_HOST_CONTAINER_ACTION,
-		agentpb.StackKitOperation_STACKKIT_OPERATION_HOST_SYSTEMD_ACTION:
+		agentpb.StackKitOperation_STACKKIT_OPERATION_HOST_SYSTEMD_ACTION,
+		agentpb.StackKitOperation_STACKKIT_OPERATION_HOST_CONTAINER_PACKAGES:
 		return validateGuardHostCommand(command)
+	case agentpb.StackKitOperation_STACKKIT_OPERATION_DRIVE_LIST,
+		agentpb.StackKitOperation_STACKKIT_OPERATION_DRIVE_STATUS,
+		agentpb.StackKitOperation_STACKKIT_OPERATION_DRIVE_USE,
+		agentpb.StackKitOperation_STACKKIT_OPERATION_DRIVE_SYNC,
+		agentpb.StackKitOperation_STACKKIT_OPERATION_DRIVE_STOP:
+		return validateDriveCommand(command)
+	case agentpb.StackKitOperation_STACKKIT_OPERATION_MONITORING_RECONCILE:
+		return validateMonitoringReconcileCommand(command)
 	case agentpb.StackKitOperation_STACKKIT_OPERATION_NETWORK_REBIND,
 		agentpb.StackKitOperation_STACKKIT_OPERATION_NETWORK_STATUS:
 		return validateNetworkCommand(command)
@@ -539,8 +609,8 @@ func validateHouseholdRemoveCommand(command *agentpb.StackKitCommand) error {
 func validateBackupReadOrRunCommand(command *agentpb.StackKitCommand) error {
 	instanceID := strings.TrimSpace(command.StackkitInstanceId)
 	planHash := strings.TrimSpace(command.ExpectedPlanHash)
-	if (instanceID == "") != (planHash == "") {
-		return fmt.Errorf("StackKit backup authority must bind both stackkit_instance_id and expected_plan_hash")
+	if instanceID == "" && planHash != "" {
+		return fmt.Errorf("StackKit backup expected_plan_hash requires stackkit_instance_id")
 	}
 	if planHash != "" && !specHashPattern.MatchString(planHash) {
 		return fmt.Errorf("StackKit backup expected_plan_hash is invalid")
@@ -555,8 +625,8 @@ func validateBackupRestoreCommand(command *agentpb.StackKitCommand) error {
 	if strings.TrimSpace(command.StackkitInstanceId) == "" {
 		return fmt.Errorf("StackKit backup restore requires stackkit_instance_id")
 	}
-	if !specHashPattern.MatchString(strings.TrimSpace(command.ExpectedPlanHash)) {
-		return fmt.Errorf("StackKit backup restore requires expected_plan_hash")
+	if planHash := strings.TrimSpace(command.ExpectedPlanHash); planHash != "" && !specHashPattern.MatchString(planHash) {
+		return fmt.Errorf("StackKit backup restore expected_plan_hash is invalid")
 	}
 	if !specHashPattern.MatchString(strings.TrimSpace(command.SnapshotAnchorId)) {
 		return fmt.Errorf("StackKit backup restore requires a snapshot_anchor_id")
@@ -718,6 +788,17 @@ func validateServiceMutationCommand(command *agentpb.StackKitCommand) error {
 	// (validated above).
 	if !command.OwnerApproved && command.RilExecutionProof == nil {
 		return fmt.Errorf("StackKit service mutation requires Owner approval")
+	}
+	if command.ExpectedPlanHash != "" {
+		if command.Operation != agentpb.StackKitOperation_STACKKIT_OPERATION_SERVICE_RESTART {
+			return fmt.Errorf("StackKit service expected_plan_hash is only valid for restart")
+		}
+		if !specHashPattern.MatchString(command.ExpectedPlanHash) {
+			return fmt.Errorf("StackKit service restart expected_plan_hash must be a lowercase sha256 digest")
+		}
+		if command.Release == nil || !ReleaseAtLeast(command.Release.Version, MinRestartExpectedPlanRelease) {
+			return fmt.Errorf("StackKit service restart expected_plan_hash requires StackKits %s or newer", MinRestartExpectedPlanRelease)
+		}
 	}
 	if err := validateServiceKey(command); err != nil {
 		return err
@@ -903,12 +984,12 @@ func RequiresWorkspaceInstanceBinding(command *agentpb.StackKitCommand) bool {
 	if command == nil {
 		return false
 	}
-	if IsApplicationOperation(command.Operation) || IsApplicationStackOperation(command.Operation) || IsApplicationConnectorOperation(command.Operation) || IsHomeGraphSyncOperation(command.Operation) || IsHomeGraphLoxoneImportOperation(command.Operation) || IsHomeGraphAdoptionOperation(command.Operation) || IsOwnApplicationOperation(command.Operation) {
+	if IsOwnerRecoveryOperation(command.Operation) || IsApplicationOperation(command.Operation) || IsApplicationStackOperation(command.Operation) || IsApplicationConnectorOperation(command.Operation) || IsHomeGraphSyncOperation(command.Operation) || IsHomeGraphLoxoneImportOperation(command.Operation) || IsHomeGraphAdoptionOperation(command.Operation) || IsOwnApplicationOperation(command.Operation) {
 		return true
 	}
 	switch command.Operation {
 	case agentpb.StackKitOperation_STACKKIT_OPERATION_USE_CASE_CONFIGURE, agentpb.StackKitOperation_STACKKIT_OPERATION_USE_CASE_REMOVE,
-		agentpb.StackKitOperation_STACKKIT_OPERATION_APPLICATION_TRANSFER, agentpb.StackKitOperation_STACKKIT_OPERATION_USE_CASE_UPGRADE:
+		agentpb.StackKitOperation_STACKKIT_OPERATION_APPLICATION_TRANSFER, agentpb.StackKitOperation_STACKKIT_OPERATION_USE_CASE_UPGRADE, agentpb.StackKitOperation_STACKKIT_OPERATION_USE_CASE_OBSERVE_RELEASE, agentpb.StackKitOperation_STACKKIT_OPERATION_USE_CASE_INSPECT_UPDATE:
 		return true
 	case agentpb.StackKitOperation_STACKKIT_OPERATION_PREPARE_SOURCE_GENERATION:
 		return true
@@ -956,6 +1037,25 @@ func RequiredAgentCapabilities(command *agentpb.StackKitCommand) []string {
 	if command != nil && IsOwnApplicationOperation(command.Operation) {
 		required = append(required, OwnApplicationCapability)
 	}
+	if command.GetOperation() == agentpb.StackKitOperation_STACKKIT_OPERATION_APPLICATION_TRANSFER && len(command.ApplicationTransferJson) != 0 {
+		// An undecodable request is refused by its own validation; only an
+		// admitted presigned-relay step needs the capability.
+		if request, err := DecodeApplicationTransferRequest(command.ApplicationTransferJson); err == nil && request.PresignedRelay {
+			required = append(required, ApplicationTransferPresignedRelayCapability)
+		}
+	}
+	if command.GetOperation() == agentpb.StackKitOperation_STACKKIT_OPERATION_USE_CASE_INSPECT_UPDATE {
+		required = append(required, UpdateInspectionCapability)
+	}
+	if command.GetOperation() == agentpb.StackKitOperation_STACKKIT_OPERATION_USE_CASE_OBSERVE_RELEASE {
+		required = append(required, ReleaseObservationCapability)
+	}
+	if command.GetApplicationComponentRef() != "" {
+		required = append(required, ApplicationDatabaseMoveCapability)
+	}
+	if command.GetAutomaticPolicyAuthorized() {
+		required = append(required, AutomaticApplicationUpdateCapability)
+	}
 	if command != nil && (IsApplicationConnectorOperation(command.Operation) || IsHomeGraphSyncOperation(command.Operation) || IsHomeGraphLoxoneImportOperation(command.Operation) || IsHomeGraphAdoptionOperation(command.Operation)) {
 		required = append(required, ApplicationConnectorCapability)
 		if IsApplicationConnectorOperation(command.Operation) {
@@ -969,8 +1069,11 @@ func RequiredAgentCapabilities(command *agentpb.StackKitCommand) []string {
 		required = append(required, RILExecutionProofCapability)
 		// An older Guard can execute a restart but cannot attest its receipt.
 		// Refuse delivery before it has a chance to change the service.
+		// The same holds for a Guard that does not measure the installed release
+		// before the restart. Its last heartbeat does not count: it can have been
+		// moved back to an older version since.
 		if command.Operation == agentpb.StackKitOperation_STACKKIT_OPERATION_SERVICE_RESTART {
-			required = append(required, RILRestartReceiptCapability)
+			required = append(required, RILRestartReceiptCapability, InstalledReleaseRestartCapability)
 		}
 		// A Guard host action runs in the Guard itself, not in a StackKits
 		// executable that compares a primitive hash.
@@ -990,6 +1093,9 @@ func RequiredAgentCapabilities(command *agentpb.StackKitCommand) []string {
 	if command != nil && IsAgentLinkOperation(command.Operation) {
 		required = append(required, AgentLinkCapability)
 	}
+	if command != nil && IsOwnerRecoveryOperation(command.Operation) {
+		required = append(required, OwnerRecoveryCapability)
+	}
 	if command != nil && IsAdvancedOperation(command.Operation) {
 		required = append(required, AdvancedOperationsCapability)
 	}
@@ -998,6 +1104,18 @@ func RequiredAgentCapabilities(command *agentpb.StackKitCommand) []string {
 		if IsIdentityJoinStep(command.HandoffStep) {
 			required = append(required, IdentityJoinCapability)
 		}
+		if IsIdentityAppStep(command.HandoffStep) {
+			required = append(required, IdentityJoinAppsCapability)
+		}
+		if IsFederationLinkStep(command.HandoffStep) || IsMemberRenewalStep(command.HandoffStep) || IsIdentityMemberJoinStep(command.HandoffStep) || IsMemberWorkloadRemovalStep(command.HandoffStep) {
+			required = append(required, FederationLinkCapability)
+		}
+		if IsIdentityMemberJoinStep(command.HandoffStep) {
+			required = append(required, IdentityMemberJoinCapability)
+		}
+		if IsMemberWorkloadRemovalStep(command.HandoffStep) {
+			required = append(required, MemberWorkloadRemovalCapability)
+		}
 	}
 	if command != nil && IsNetworkOperation(command.Operation) {
 		required = append(required, NetworkCapability)
@@ -1005,9 +1123,14 @@ func RequiredAgentCapabilities(command *agentpb.StackKitCommand) []string {
 	if command != nil && IsGuardHostOperation(command.Operation) {
 		if IsGuardHostMutation(command.Operation) {
 			required = append(required, HostOperateCapability)
+		} else if command.Operation == agentpb.StackKitOperation_STACKKIT_OPERATION_HOST_CONTAINER_PACKAGES {
+			required = append(required, HostContainerPackagesCapability)
 		} else {
 			required = append(required, HostInspectCapability)
 		}
+	}
+	if command != nil && IsDriveOperation(command.Operation) {
+		required = append(required, DrivesCapability)
 	}
 	if command != nil && IsHostOperation(command.Operation) {
 		if command.Operation == agentpb.StackKitOperation_STACKKIT_OPERATION_HOST_SECURITY_REPAIR {
@@ -1075,6 +1198,16 @@ func validateResult(result *agentpb.StackKitResult, command *agentpb.StackKitCom
 		}
 	}
 	if result.Success {
+		if command.Operation == agentpb.StackKitOperation_STACKKIT_OPERATION_USE_CASE_INSPECT_UPDATE {
+			if _, err := ParseUpdateInspection(result.CommandResultJson, command); err != nil {
+				return err
+			}
+		}
+		if command.Operation == agentpb.StackKitOperation_STACKKIT_OPERATION_USE_CASE_OBSERVE_RELEASE {
+			if _, err := ParseReleaseObservation(result.CommandResultJson, command); err != nil {
+				return err
+			}
+		}
 		if IsApplicationConnectorOperation(command.Operation) {
 			if _, _, err := parseApplicationConnectorEvidenceAt(command, result, connectorAsOf); err != nil {
 				return err
@@ -1115,11 +1248,17 @@ func validateResult(result *agentpb.StackKitResult, command *agentpb.StackKitCom
 				return err
 			}
 		}
+		if IsDriveOperation(command.Operation) {
+			if err := validateDriveResult(command, result); err != nil {
+				return err
+			}
+		}
 		switch command.Operation {
 		case agentpb.StackKitOperation_STACKKIT_OPERATION_HOST_LIST_PROCESSES,
 			agentpb.StackKitOperation_STACKKIT_OPERATION_HOST_LIST_CONTAINERS,
 			agentpb.StackKitOperation_STACKKIT_OPERATION_HOST_CONTAINER_ACTION,
-			agentpb.StackKitOperation_STACKKIT_OPERATION_HOST_SYSTEMD_ACTION:
+			agentpb.StackKitOperation_STACKKIT_OPERATION_HOST_SYSTEMD_ACTION,
+			agentpb.StackKitOperation_STACKKIT_OPERATION_HOST_CONTAINER_PACKAGES:
 			if _, err := decodeHostOperationData(command, result); err != nil {
 				return err
 			}
@@ -1165,6 +1304,14 @@ func validateResult(result *agentpb.StackKitResult, command *agentpb.StackKitCom
 			if _, err := ParseBackupTargetImportEvidence(command, result); err != nil {
 				return err
 			}
+		case agentpb.StackKitOperation_STACKKIT_OPERATION_HOME_RESTORE_RECIPIENT:
+			if _, err := ParseHomeRestoreRecipient(command, result); err != nil {
+				return err
+			}
+		case agentpb.StackKitOperation_STACKKIT_OPERATION_HOME_RESTORE:
+			if _, err := ParseHomeRestoreEvidence(command, result); err != nil {
+				return err
+			}
 		case agentpb.StackKitOperation_STACKKIT_OPERATION_HOST_DELIVERY_RECIPIENT,
 			agentpb.StackKitOperation_STACKKIT_OPERATION_WALLET_ITEM_IMPORT,
 			agentpb.StackKitOperation_STACKKIT_OPERATION_AI_PROVIDER_SETUP,
@@ -1197,6 +1344,10 @@ func validateResult(result *agentpb.StackKitResult, command *agentpb.StackKitCom
 	if !IsHandoffOperation(command.Operation) && len(result.HandoffDocument) != 0 {
 		return fmt.Errorf("StackKit handoff_document is only valid for federation hand-off")
 	}
+	// Only a successful step's document is checked against its evidence.
+	if !result.Success && len(result.HandoffDocument) != 0 {
+		return fmt.Errorf("failed StackKit federation hand-off must not carry a document")
+	}
 	if command.Operation != agentpb.StackKitOperation_STACKKIT_OPERATION_ADVANCED_CHANGE_SET_CREATE && result.AdvancedChangeSetSha256 != "" {
 		return fmt.Errorf("StackKit advanced_change_set_sha256 is only valid for change-set create")
 	}
@@ -1207,9 +1358,7 @@ func validateResult(result *agentpb.StackKitResult, command *agentpb.StackKitCom
 }
 
 func validateSensitiveIdentityResult(result *agentpb.StackKitResult, command *agentpb.StackKitCommand) error {
-	wantsSensitive := command.OwnerApproved && result.Success && (command.Operation == agentpb.StackKitOperation_STACKKIT_OPERATION_OWNER_ACTIVATION_ISSUE ||
-		command.Operation == agentpb.StackKitOperation_STACKKIT_OPERATION_HOUSEHOLD_INVITE ||
-		(command.Operation == agentpb.StackKitOperation_STACKKIT_OPERATION_HOUSEHOLD_PROJECT && command.HouseholdProjectionAction == "add"))
+	wantsSensitive := result.Success && CarriesTransientIdentityResult(command)
 	if !wantsSensitive {
 		if len(result.SensitiveResultJson) != 0 {
 			return fmt.Errorf("StackKit sensitive result is not allowed for this operation")
@@ -1227,6 +1376,11 @@ func validateSensitiveIdentityResult(result *agentpb.StackKitResult, command *ag
 	if json.Unmarshal(result.SensitiveResultJson, &envelope) != nil || envelope.SchemaVersion != CommandResultVersion ||
 		envelope.Command != ResultCommandName(command.Operation) || envelope.Status != "success" {
 		return fmt.Errorf("StackKit sensitive identity result is not bound to the pending command")
+	}
+	if command.Operation == agentpb.StackKitOperation_STACKKIT_OPERATION_OWNER_RECOVERY_SETUP {
+		if _, err := ParseOwnerRecoveryEnvelope(result.SensitiveResultJson); err != nil {
+			return err
+		}
 	}
 	return nil
 }
@@ -1284,6 +1438,9 @@ func validateRolloutEvents(events [][]byte) error {
 // stackkit.command-result/v1. The Agent and every accepting transport share
 // this mapping so evidence for one operation cannot satisfy another.
 func ResultCommandName(operation agentpb.StackKitOperation) string {
+	if name := driveCommandName(operation); name != "" {
+		return name
+	}
 	if name := guardHostCommandName(operation); name != "" {
 		return name
 	}
@@ -1308,6 +1465,9 @@ func ResultCommandName(operation agentpb.StackKitOperation) string {
 	if operation == agentpb.StackKitOperation_STACKKIT_OPERATION_OWN_APPLICATION_BACKUP {
 		return "stackkit backup run"
 	}
+	if operation == agentpb.StackKitOperation_STACKKIT_OPERATION_MONITORING_RECONCILE {
+		return "stackkit monitoring reconcile"
+	}
 	if name := walletItemDeliveryCommandName(operation); name != "" {
 		return name
 	}
@@ -1325,6 +1485,10 @@ func ResultCommandName(operation agentpb.StackKitOperation) string {
 		return "stackkit remove"
 	case agentpb.StackKitOperation_STACKKIT_OPERATION_USE_CASE_UPGRADE:
 		return "stackkit use-cases upgrade"
+	case agentpb.StackKitOperation_STACKKIT_OPERATION_USE_CASE_INSPECT_UPDATE:
+		return "stackkit use-cases inspect-update"
+	case agentpb.StackKitOperation_STACKKIT_OPERATION_USE_CASE_OBSERVE_RELEASE:
+		return "stackkit use-cases observe-release"
 	case agentpb.StackKitOperation_STACKKIT_OPERATION_INIT:
 		return "stackkit init"
 	case agentpb.StackKitOperation_STACKKIT_OPERATION_VALIDATE:
@@ -1373,6 +1537,10 @@ func ResultCommandName(operation agentpb.StackKitOperation) string {
 	case agentpb.StackKitOperation_STACKKIT_OPERATION_BACKUP_TARGET_IMPORT,
 		agentpb.StackKitOperation_STACKKIT_OPERATION_BACKUP_TARGET_REBIND:
 		return "stackkit backup target import"
+	case agentpb.StackKitOperation_STACKKIT_OPERATION_HOME_RESTORE_RECIPIENT:
+		return "homelab home restore recipient"
+	case agentpb.StackKitOperation_STACKKIT_OPERATION_HOME_RESTORE:
+		return "stackkit backup target restore"
 	case agentpb.StackKitOperation_STACKKIT_OPERATION_OWNER_ACTIVATION_STATUS:
 		return "stackkit user owner status"
 	case agentpb.StackKitOperation_STACKKIT_OPERATION_OWNER_ACTIVATION_ISSUE:
@@ -1421,6 +1589,12 @@ func ResultCommandName(operation agentpb.StackKitOperation) string {
 		return "stackkit identity agent-link install"
 	case agentpb.StackKitOperation_STACKKIT_OPERATION_AGENT_LINK_REMOVE:
 		return "stackkit identity agent-link remove"
+	case agentpb.StackKitOperation_STACKKIT_OPERATION_OWNER_RECOVERY_SETUP:
+		return "stackkit break-glass setup"
+	case agentpb.StackKitOperation_STACKKIT_OPERATION_OWNER_RECOVERY_ACKNOWLEDGE:
+		return "stackkit break-glass acknowledge"
+	case agentpb.StackKitOperation_STACKKIT_OPERATION_OWNER_RECOVERY_WRITE:
+		return "stackkit break-glass write"
 	default:
 		return ""
 	}
@@ -1433,6 +1607,9 @@ type BackupRunEvidence struct {
 	OperationID      string
 	OwnerRef         string
 	PlanHash         string
+	// WarningReason names what a backup made from the last finished Apply leaves
+	// open (RetainedBackupWarning).
+	WarningReason string
 }
 
 // BackupRestoreEvidence is the staged-restore identity admitted for managed
@@ -1514,6 +1691,9 @@ func ParseBackupRunEvidence(command *agentpb.StackKitCommand, result *agentpb.St
 			OwnerRef    string                 `json:"ownerRef"`
 			OperationID string                 `json:"operationId"`
 			Lineage     backupAuthorityLineage `json:"lineage"`
+			Warning     struct {
+				ReasonCode string `json:"reasonCode"`
+			} `json:"warning"`
 		} `json:"data"`
 	}
 	if err := json.Unmarshal(result.CommandResultJson, &envelope); err != nil {
@@ -1524,11 +1704,13 @@ func ParseBackupRunEvidence(command *agentpb.StackKitCommand, result *agentpb.St
 		OperationID:      strings.TrimSpace(envelope.Data.OperationID),
 		OwnerRef:         strings.TrimSpace(envelope.Data.OwnerRef),
 		PlanHash:         strings.TrimSpace(envelope.Data.Lineage.Binding.PlanHash),
+		WarningReason:    envelope.Data.Warning.ReasonCode,
 	}
 	if envelope.SchemaVersion != CommandResultVersion || envelope.Command != ResultCommandName(command.Operation) || envelope.Status != "success" ||
 		envelope.Data.APIVersion != "stackkit.local-backup-snapshot-anchor/v1" ||
-		!specHashPattern.MatchString(evidence.SnapshotAnchorID) || evidence.OwnerRef == "" ||
-		evidence.OperationID != strings.TrimSpace(command.CommandId) {
+		!specHashPattern.MatchString(evidence.SnapshotAnchorID) || !specHashPattern.MatchString(evidence.PlanHash) || evidence.OwnerRef == "" ||
+		evidence.OperationID != strings.TrimSpace(command.CommandId) ||
+		(evidence.WarningReason != "" && !RetainedBackupWarning(evidence.WarningReason)) {
 		return BackupRunEvidence{}, fmt.Errorf("StackKit backup run evidence identity is invalid")
 	}
 	if expected := strings.TrimSpace(command.ExpectedPlanHash); expected != "" && evidence.PlanHash != expected {
@@ -1591,12 +1773,19 @@ func ParseBackupRestoreEvidence(command *agentpb.StackKitCommand, result *agentp
 	expectedSnapshot := strings.TrimSpace(command.SnapshotAnchorId)
 	expectedOperation := strings.TrimSpace(command.CommandId)
 	expectedPlan := strings.TrimSpace(command.ExpectedPlanHash)
+	snapshotPlan := strings.TrimSpace(envelope.Data.SnapshotLineage.Binding.PlanHash)
+	planBound := evidence.PlanHash == expectedPlan && snapshotPlan == expectedPlan
+	if expectedPlan == "" {
+		// The content-addressed snapshot anchor names what is restored. The
+		// node authorizes it from its last signed Apply, whose plan can be
+		// newer than the one the snapshot was taken under.
+		planBound = specHashPattern.MatchString(evidence.PlanHash) && specHashPattern.MatchString(snapshotPlan)
+	}
 	if envelope.SchemaVersion != CommandResultVersion || envelope.Command != ResultCommandName(command.Operation) || envelope.Status != "success" ||
 		envelope.Data.APIVersion != "stackkit.local-backup-restore-result/v1" ||
 		!specHashPattern.MatchString(evidence.RestoreResultID) || evidence.OwnerRef == "" ||
 		evidence.SnapshotAnchorID != expectedSnapshot || evidence.OperationID != expectedOperation ||
-		evidence.PlanHash != expectedPlan || envelope.Data.Verification.PlanHash != expectedPlan ||
-		envelope.Data.SnapshotLineage.Binding.PlanHash != expectedPlan ||
+		!planBound || envelope.Data.Verification.PlanHash != evidence.PlanHash ||
 		envelope.Data.RecoveryAnchor.SnapshotAnchorID != expectedSnapshot || envelope.Data.RecoveryAnchor.OperationID != expectedOperation ||
 		envelope.Data.Request.SnapshotAnchorID != expectedSnapshot || envelope.Data.Request.OperationID != expectedOperation ||
 		envelope.Data.Receipt.OperationID != expectedOperation || !envelope.Data.Receipt.RepositoryContentVerified ||
@@ -1758,6 +1947,8 @@ func IsMutatingCommand(command *agentpb.StackKitCommand) bool {
 // new operation fails closed under the Guard execution fence.
 func IsMutatingOperation(operation agentpb.StackKitOperation) bool {
 	switch operation {
+	case agentpb.StackKitOperation_STACKKIT_OPERATION_USE_CASE_INSPECT_UPDATE, agentpb.StackKitOperation_STACKKIT_OPERATION_USE_CASE_OBSERVE_RELEASE:
+		return false
 	case agentpb.StackKitOperation_STACKKIT_OPERATION_VALIDATE,
 		agentpb.StackKitOperation_STACKKIT_OPERATION_APPLICATION_HOME_GRAPH_LOXONE_IMPORT,
 		agentpb.StackKitOperation_STACKKIT_OPERATION_VERIFY,
@@ -1770,7 +1961,10 @@ func IsMutatingOperation(operation agentpb.StackKitOperation) bool {
 		agentpb.StackKitOperation_STACKKIT_OPERATION_NETWORK_STATUS,
 		agentpb.StackKitOperation_STACKKIT_OPERATION_HOST_UPDATE_PLAN,
 		agentpb.StackKitOperation_STACKKIT_OPERATION_HOST_LIST_PROCESSES,
-		agentpb.StackKitOperation_STACKKIT_OPERATION_HOST_LIST_CONTAINERS:
+		agentpb.StackKitOperation_STACKKIT_OPERATION_HOST_LIST_CONTAINERS,
+		agentpb.StackKitOperation_STACKKIT_OPERATION_HOST_CONTAINER_PACKAGES,
+		agentpb.StackKitOperation_STACKKIT_OPERATION_DRIVE_LIST,
+		agentpb.StackKitOperation_STACKKIT_OPERATION_DRIVE_STATUS:
 		return false
 	default:
 		return true

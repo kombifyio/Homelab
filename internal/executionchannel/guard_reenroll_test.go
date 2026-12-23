@@ -27,6 +27,7 @@ import (
 	"github.com/kombifyio/homelab/pkg/api/agentpb"
 	"github.com/kombifyio/homelab/pkg/controlplane"
 	"github.com/kombifyio/homelab/pkg/guardexec"
+	"github.com/kombifyio/homelab/pkg/guardlayout"
 	"github.com/kombifyio/homelab/pkg/guardrelease"
 	"github.com/kombifyio/homelab/pkg/jobs"
 	"github.com/kombifyio/homelab/pkg/monthlyruntime"
@@ -796,4 +797,21 @@ func TestGuardReenrollEnrolledNeedsTheNewIdentitysHeartbeat(t *testing.T) {
 			t.Fatalf("got %+v, %v; want failed installer_failed", record, err)
 		}
 	})
+}
+
+// I02: a re-enrollment stops the terminal executor's socket and every running
+// terminal session's instance along with the privileged executor, so no
+// session of the old identity survives the new pairing.
+func TestGuardReenrollStopsTerminalSessions(t *testing.T) {
+	script := guardReenrollScript("https://homelab.example.test")
+	for _, want := range []string{
+		"systemctl stop " + guardlayout.TerminalSocketUnit + " 2>/dev/null || true\n",
+		"systemctl stop " + guardlayout.ExecutorSocketUnit + " " + guardlayout.RILKeysTimer + " ",
+		"systemctl disable " + guardlayout.TerminalSocketUnit,
+		"'" + guardlayout.TerminalInstancePrefix + "*.service'",
+	} {
+		if !strings.Contains(script, want) {
+			t.Errorf("the re-enrollment script lacks %q", want)
+		}
+	}
 }

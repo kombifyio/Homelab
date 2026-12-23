@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/kombifyio/homelab/internal/providercontrol"
@@ -115,8 +116,17 @@ func (o *Orchestrator) RunProviderProvisionRecovery(
 			o.log.Warn("canonical_guard_wait_recovery_failed", "error", err)
 		}
 	}
+	// A step of a restore talks to a provider, so it does not hold this loop up.
+	// A sweep that still runs makes the next one a no-op.
+	var restores sync.WaitGroup
+	defer restores.Wait()
+	runRestores := func() {
+		restores.Add(1)
+		go func() { defer restores.Done(); o.sweepHomeRestores(ctx) }()
+	}
 	run()
 	runGuard()
+	runRestores()
 	timer := time.NewTimer(delay)
 	defer timer.Stop()
 	guardTicker := time.NewTicker(durableGuardWaitRecoveryPoll)
@@ -130,6 +140,7 @@ func (o *Orchestrator) RunProviderProvisionRecovery(
 			timer.Reset(delay)
 		case <-guardTicker.C:
 			runGuard()
+			runRestores()
 		}
 	}
 }
@@ -361,10 +372,12 @@ func (o *Orchestrator) rehydrateHostedProviderProvisionWait(
 	if err := o.ensureDurablePendingJob(rehydrated, tenantID); err != nil {
 		return fmt.Errorf("rehydrate provider-provision job %s: validate durable fence: %w", persisted.ID, err)
 	}
+	guard, undo := o.registerJobPersistGuard(rehydrated.Snapshot().ID)
 	if err := o.queue.Enqueue(rehydrated); err != nil {
+		undo()
 		return fmt.Errorf("rehydrate provider-provision job %s: enqueue: %w", persisted.ID, err)
 	}
-	o.startRehydratedJobProgressSync(rehydrated.Snapshot().ID, tenantID)
+	o.startRehydratedJobProgressSync(rehydrated.Snapshot().ID, tenantID, guard)
 	return nil
 }
 

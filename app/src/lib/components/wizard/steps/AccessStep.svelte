@@ -2,6 +2,7 @@
   import { tick } from "svelte";
   import { ChevronDown, LockKeyhole, RadioTower } from "@lucide/svelte";
   import AccessRouteIllustration from "../AccessRouteIllustration.svelte";
+  import OwnerAccessGuide from "../owner/OwnerAccessGuide.svelte";
   import type {
     AccessModeValue,
     BundleChoiceDefinition,
@@ -194,8 +195,8 @@
       >
     </div>
   </section>
+  <OwnerAccessGuide route={managedCloud ? "managed" : routeDisplayMode} planning />
   </div>
-
 
   <section class="details" data-substep>
     <button

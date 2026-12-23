@@ -209,9 +209,7 @@ func (e *Engine) PutPreferences(ctx context.Context, auth0UserID string, matrix 
 	return e.do(ctx, http.MethodPut, "/v1/notifications/preferences?"+feedQuery(auth0UserID, nil), "notifications:write", matrix)
 }
 
-// DispatchProduct sends one idempotent in-app product notification. It is the
-// dispatch boundary used by Homelab's durable outbox worker.
-func (e *Engine) DispatchProduct(ctx context.Context, event ProductEvent) (*DispatchResult, error) {
+func productDispatch(event ProductEvent) map[string]any {
 	channel := strings.TrimSpace(event.Channel)
 	if channel == "" {
 		channel = "in_app"
@@ -247,10 +245,30 @@ func (e *Engine) DispatchProduct(ctx context.Context, event ProductEvent) (*Disp
 			"display_name": strings.TrimSpace(actor.DisplayName),
 		}
 	}
+	if len(event.Message) > 0 {
+		dispatch["message"] = event.Message
+	}
 	if len(event.Detail) > 0 {
 		dispatch["detail"] = event.Detail
 	}
-	body, err := json.Marshal(dispatch)
+	if event.Actionable {
+		dispatch["actionable"] = true
+	}
+	// Cloud resolves this reference in the recipient's locale. Keep an
+	// English fallback while a catalog update is in flight.
+	if event.Topic == "application.update" && event.EventKey == "application.update.rolled_back" {
+		dispatch["message"] = map[string]any{
+			"id": rollbackMessageID, "fallback_locale": "en",
+			"fallback_subject": event.Payload["subject"], "fallback_body": event.Payload["body"],
+		}
+	}
+	return dispatch
+}
+
+// DispatchProduct sends one idempotent in-app product notification. It is the
+// dispatch boundary used by Homelab's durable outbox worker.
+func (e *Engine) DispatchProduct(ctx context.Context, event ProductEvent) (*DispatchResult, error) {
+	body, err := json.Marshal(productDispatch(event))
 	if err != nil {
 		return nil, err
 	}
@@ -258,23 +276,49 @@ func (e *Engine) DispatchProduct(ctx context.Context, event ProductEvent) (*Disp
 	if err != nil {
 		return nil, err
 	}
-	if result.Status < 200 || result.Status >= 300 {
-		var envelope struct {
-			Error     string `json:"error"`
-			ErrorCode string `json:"error_code"`
-			Retryable bool   `json:"retryable"`
-		}
-		_ = json.Unmarshal(result.Body, &envelope)
-		code := envelope.ErrorCode
-		if code == "" {
-			code = envelope.Error
-		}
-		retryable := envelope.Retryable || result.Status == http.StatusTooManyRequests || result.Status >= 500
-		return nil, &DispatchError{StatusCode: result.Status, Code: code, Retryable: retryable}
+	if err := result.dispatchError(); err != nil {
+		return nil, err
 	}
 	var out DispatchResult
 	if err := json.Unmarshal(result.Body, &out); err != nil {
 		return nil, fmt.Errorf("notifications: decode dispatch response: %w", err)
 	}
 	return &out, nil
+}
+
+func (r *Result) dispatchError() error {
+	if r.Status >= 200 && r.Status < 300 {
+		return nil
+	}
+	var envelope struct {
+		Error     string `json:"error"`
+		ErrorCode string `json:"error_code"`
+		Retryable bool   `json:"retryable"`
+	}
+	_ = json.Unmarshal(r.Body, &envelope)
+	code := envelope.ErrorCode
+	if code == "" {
+		code = envelope.Error
+	}
+	retryable := envelope.Retryable || r.Status == http.StatusTooManyRequests || r.Status >= 500
+	return &DispatchError{StatusCode: r.Status, Code: code, Retryable: retryable}
+}
+
+// ResolveFeedItem closes one Feed item Homelab dispatched, because what it says
+// has ended. An item that is gone or was closed before needs nothing more.
+func (e *Engine) ResolveFeedItem(ctx context.Context, sourceApp, feedItemID, idempotencyKey string) error {
+	body, err := json.Marshal(map[string]string{
+		"source_app": sourceApp, "action_id": "resolved", "outcome": "completed", "idempotency_key": idempotencyKey,
+	})
+	if err != nil {
+		return err
+	}
+	result, err := e.do(ctx, http.MethodPost, "/v1/notifications/feed/"+url.PathEscape(feedItemID)+"/resolution", "notifications:dispatch", body)
+	if err != nil {
+		return err
+	}
+	if result.Status == http.StatusNotFound || result.Status == http.StatusConflict {
+		return nil
+	}
+	return result.dispatchError()
 }

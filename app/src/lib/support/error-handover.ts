@@ -278,6 +278,7 @@ const diagnosticCodes = new Set([
   "managed_provider_unsupported",
   "managed_runtime_budget_exhausted",
   "managed_runtime_capacity_exceeded",
+  "managed_runtime_create_disabled",
   "managed_runtime_feature_disabled",
   "method_not_allowed",
   "missing_entitlement",
@@ -305,15 +306,15 @@ const diagnosticCodes = new Set([
 ]);
 const diagnosticCapabilities = new Set([
   "homelab.managed.runtime",
-  "homelab.managed.runtime.centron",
   "homelab.managed.runtime.cloudkit",
-  "homelab.managed.runtime.ionos",
   "homelab.servers.reach.paperwork-sign-in",
   "use-case-access",
 ]);
 const diagnosticProviders = new Set([
   "centron",
   "centron-managed",
+  "gcp",
+  "gcp-managed",
   "ionos",
   "ionos-managed",
 ]);

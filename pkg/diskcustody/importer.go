@@ -102,7 +102,15 @@ type ImportReport struct {
 	ManifestSHA256   string
 	ManifestMatching bool
 	Manifest         []ManifestEntry
-	verifyOnly       bool
+
+	// ArchiveOpened counts, in a verification only, the tenant-free archive
+	// rows proven readable: the row is byte-identical to the sealed copy of the
+	// disk file, and opening that copy yields the file.
+	ArchiveOpened int
+	// Unmatched names, in a verification only, the disk files whose current
+	// bytes have no verified archive copy.
+	Unmatched  []string
+	verifyOnly bool
 }
 
 // Import copies the durable data-directory items into the runtime database.
@@ -152,6 +160,7 @@ func inspect(ctx context.Context, pool *sql.DB, dataDir string, log *slog.Logger
 		errs = append(errs, fmt.Errorf("manifest: %w", err))
 	}
 	report.Errors = len(errs)
+	sort.Strings(report.Unmatched)
 	log.Info("disk_custody_import",
 		"data_dir", dataDir,
 		"host_key_file_sha256", report.HostKeyFileSHA256,
@@ -194,6 +203,9 @@ func inspect(ctx context.Context, pool *sql.DB, dataDir string, log *slog.Logger
 		"manifest_matching", report.ManifestMatching,
 		"archive_conflicts", strings.Join(capNames(report.ArchiveConflicts), ","),
 		"verify_only", verifyOnly,
+		"archive_opened", report.ArchiveOpened,
+		"unmatched_n", len(report.Unmatched),
+		"unmatched", strings.Join(capNames(report.Unmatched), ","),
 		"archived_not_imported", report.UnownedMatching+report.LegacyMatching,
 		"complete", report.Complete(),
 	)
@@ -648,6 +660,8 @@ func importStack(ctx context.Context, pool *sql.DB, tenantID string, stack *disk
 	for rel, digest := range digests {
 		if archived[rel+"@"+digest] == digest {
 			report.StackArchiveMatch++
+		} else if report.verifyOnly {
+			report.Unmatched = append(report.Unmatched, stacksDir+"/"+stack.id+"/"+rel)
 		}
 	}
 	return nil

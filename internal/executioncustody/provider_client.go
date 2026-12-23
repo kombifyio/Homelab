@@ -73,8 +73,11 @@ func (client *Remote) ReadManagedRuntimeCleanup(ctx context.Context, tenant stri
 	return result, err
 }
 func (client *Remote) ReadCreateProtection(ctx context.Context, tenant, provider, region string) (providercontrol.CreateProtection, error) {
+	return client.ReadCreateProtectionForOffering(ctx, tenant, provider, region, "")
+}
+func (client *Remote) ReadCreateProtectionForOffering(ctx context.Context, tenant, provider, region, offeringID string) (providercontrol.CreateProtection, error) {
 	var result providercontrol.CreateProtection
-	err := client.providerCall(ctx, "protection", providerRequest{TenantID: tenant, ProviderID: provider, Region: region}, &result)
+	err := client.providerCall(ctx, "protection", providerRequest{TenantID: tenant, ProviderID: provider, Region: region, OfferingID: offeringID}, &result)
 	return result, err
 }
 func (client *Remote) HeldManagedServers(ctx context.Context, tenant, owner string) (int, error) {

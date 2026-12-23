@@ -14,7 +14,8 @@ var (
 )
 
 // hostMaintenanceFacts are the node facts a Guard heartbeat and inventory
-// report for server maintenance. Malformed values are dropped, never stored.
+// report for server maintenance. Malformed
+// values are dropped, never stored.
 type hostMaintenanceFacts struct {
 	HostBootID          string `json:"host_boot_id,omitempty"`
 	HostMachineIDSHA256 string `json:"host_machine_id_sha256,omitempty"`
@@ -51,5 +52,9 @@ func hostMaintenanceMetadataFromWorker(worker controlplane.Worker) map[string]an
 	bootID, _ := worker.Capabilities[servermaintenance.MetadataBootID].(string)
 	machine, _ := worker.Capabilities[servermaintenance.MetadataMachineIDDigest].(string)
 	capable, _ := worker.Capabilities[servermaintenance.MetadataHostMaintenance].(bool)
-	return hostMaintenanceFacts{HostBootID: bootID, HostMachineIDSHA256: machine, HostMaintenance: capable}.metadata()
+	return hostMaintenanceFacts{
+		HostBootID:          bootID,
+		HostMachineIDSHA256: machine,
+		HostMaintenance:     capable,
+	}.metadata()
 }

@@ -12,8 +12,10 @@
 package advancedissuer
 
 import (
+	"bytes"
 	"context"
 	"crypto/ed25519"
+	"encoding/base64"
 	"errors"
 	"fmt"
 	"regexp"
@@ -60,6 +62,7 @@ var (
 	ownerRefPattern     = regexp.MustCompile(`^owner/local/[0-9a-f]{32}$`)
 	deploymentIDPattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$`)
 	bundleDigestPattern = regexp.MustCompile(`^sha256:[0-9a-f]{64}$`)
+	componentRefPattern = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,62}$`)
 )
 
 // ErrUnavailable reports that no issuer is configured for this installation.
@@ -180,6 +183,9 @@ type Request struct {
 	// stands alone in a capability that allows only its own operation.
 	ApplicationRelease      *wire.ApplicationRelease      `json:"ApplicationRelease,omitempty"`
 	OwnApplicationLifecycle *wire.OwnApplicationLifecycle `json:"OwnApplicationLifecycle,omitempty"`
+	// ApplicationComponentRef turns ApplicationRelease into the move of this
+	// one database or cache of the application to another version.
+	ApplicationComponentRef string `json:"ApplicationComponentRef,omitempty"`
 	TenantID                string
 	// DeploymentID is the Homelab stack (managed deployment) id.
 	DeploymentID string
@@ -285,6 +291,21 @@ func (issuer *Issuer) issue(ctx context.Context, request Request, id uuid.UUID) 
 	if err := admitScopedOperation(request, operations, ttl); err != nil {
 		return Capability{}, err
 	}
+	// Compute the absolute limit again at signing time. Queueing or a remote
+	// issuer call can consume the time left when the caller computed its TTL.
+	if scope := request.ApplicationRelease; scope != nil && (scope.ExecuteBefore != "" || scope.ExpectedOldPlatformManifestDigest != "") {
+		before, err := time.Parse(time.RFC3339, scope.ExecuteBefore)
+		if err != nil || scope.ExpectedOldPlatformManifestDigest == "" || scope.ReleaseKind != "tested" || scope.TestFault != nil {
+			return Capability{}, errors.New("automatic application capability requires a tested target, both policy limits and no test fault")
+		}
+		before = before.UTC().Truncate(time.Second)
+		if !before.After(issuedAt) {
+			return Capability{}, errors.New("automatic application update window has closed")
+		}
+		if before.Before(expiresAt) {
+			expiresAt = before
+		}
+	}
 	document := wire.Capability{
 		BackupRenewal:     request.BackupRenewal,
 		AllowedOperations: operations,
@@ -321,8 +342,13 @@ func (issuer *Issuer) issue(ctx context.Context, request Request, id uuid.UUID) 
 	if err := document.ValidateClaims(); err != nil {
 		return Capability{}, err
 	}
-	document.Sign(issuer.key)
-	raw := document.Canonical()
+	var raw []byte
+	if request.ApplicationComponentRef == "" {
+		document.Sign(issuer.key)
+		raw = document.Canonical()
+	} else if raw, err = signComponentRelease(document, request.ApplicationComponentRef, issuer.key); err != nil {
+		return Capability{}, err
+	}
 
 	issuance := Issuance{
 		TenantID: request.TenantID, DeploymentID: request.DeploymentID, CapabilityID: document.CapabilityID,
@@ -373,11 +399,37 @@ func (issuer *Issuer) TrustBindingFor(ctx context.Context, tenantID, deploymentI
 	return issuer.recorder.LookupTrustBinding(ctx, tenantID, deploymentID)
 }
 
+// signComponentRelease signs document with applicationRelease.componentRef set
+// to ref. StackKits verifies that member, but the released contract package
+// this module pins has no field for it yet, so it is written into the package's
+// canonical bytes. RFC 8785 sorts members: componentRef is the first of
+// applicationRelease, signature stands directly before stackId. Quotes inside
+// values are escaped, so neither anchor can occur in a value.
+func signComponentRelease(document wire.Capability, ref string, key ed25519.PrivateKey) ([]byte, error) {
+	const release, stackID = `"applicationRelease":{`, `"stackId":`
+	unsigned := document.CanonicalUnsigned()
+	if bytes.Count(unsigned, []byte(release)) != 1 || bytes.Count(unsigned, []byte(stackID)) != 1 {
+		return nil, errors.New("advanced capability has no application release to bind a component to")
+	}
+	unsigned = bytes.Replace(unsigned, []byte(release), []byte(release+`"componentRef":"`+ref+`",`), 1)
+	signature := base64.RawStdEncoding.EncodeToString(ed25519.Sign(key, wire.SigningDigest(unsigned)))
+	return bytes.Replace(unsigned, []byte(stackID), []byte(`"signature":"`+signature+`",`+stackID), 1), nil
+}
+
 // admitScopedOperation keeps each scoped grant alone: an
 // application-release.update or own-application.lifecycle capability allows
 // exactly its one operation with its one scope, for at most 15 minutes, and a
-// scope never rides on another operation.
+// scope never rides on another operation. A component only narrows the release
+// an Owner approved as untested, never an automatic update.
 func admitScopedOperation(request Request, operations []string, ttl time.Duration) error {
+	if ref := request.ApplicationComponentRef; ref != "" {
+		scope := request.ApplicationRelease
+		if !componentRefPattern.MatchString(ref) || scope == nil || scope.ReleaseKind != "untested" ||
+			scope.ExecuteBefore != "" || scope.ExpectedOldPlatformManifestDigest != "" ||
+			len(operations) != 1 || operations[0] != OperationApplicationReleaseUpdate {
+			return errors.New("application component must match one approved untested release")
+		}
+	}
 	release := request.ApplicationRelease != nil || slices.Contains(operations, OperationApplicationReleaseUpdate)
 	lifecycle := request.OwnApplicationLifecycle != nil || slices.Contains(operations, OperationOwnApplicationLifecycle)
 	if !release && !lifecycle {

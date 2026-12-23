@@ -26,6 +26,40 @@ const StackKitReasonUpgradeKitUnsupported = "upgrade_kit_unsupported"
 // The node checks signed intent before dispatching the mutating operation.
 const StackKitReasonServiceStopped = "service_stopped_by_owner"
 
+// StackKitReasonRestartPlanChanged is a refusal to restart a service because
+// the applied plan on the server changed after the restart was approved.
+const StackKitReasonRestartPlanChanged = "restart_plan_changed"
+
+// StackKitReasonTargetCLINotInstalled ends an approved upgrade whose node did
+// not report the target CLI in time. The upgrade never started.
+const StackKitReasonTargetCLINotInstalled = "stackkits_target_cli_not_installed"
+
+// StackKitReasonUpgradeServiceStopped refuses an upgrade of a home with a
+// service its owner stopped, before the node's CLI is replaced: StackKits never
+// upgrades over an owner stop, and the target CLI cannot start the service on
+// the old plan.
+const StackKitReasonUpgradeServiceStopped = "stackkits_upgrade_service_stopped"
+
+// UpgradeServiceStoppedError names the services the owner starts first.
+type UpgradeServiceStoppedError struct{ Services []string }
+
+func (e *UpgradeServiceStoppedError) Error() string {
+	return "the StackKits update did not start because a service is stopped; nothing was changed; start it first: " + strings.Join(e.Services, ", ")
+}
+
+// StackKitReasonUpgradeSourceTooOld refuses an upgrade of a home whose release
+// the target cannot read. Its CLI was not replaced.
+const StackKitReasonUpgradeSourceTooOld = "stackkits_upgrade_source_too_old"
+
+// StackKitReasonUpdatesOnHold ends an upgrade that was queued before
+// controlplane.StackKitsUpdatesOnHold took effect. The node was not contacted.
+const StackKitReasonUpdatesOnHold = "stackkits_updates_on_hold"
+
+// StackKitReasonUpgradeUnfinished ends an approved upgrade that ran longer than
+// one node command may. What was downloaded stays on the node, and the next
+// approved upgrade continues the interrupted one.
+const StackKitReasonUpgradeUnfinished = "stackkits_upgrade_unfinished"
+
 const (
 	stackKitReasonPlanAdmissionFailed       = "stackkit_plan_admission_failed"
 	stackKitReasonRuntimeConvergencePending = "stackkit_runtime_convergence_pending"
@@ -53,10 +87,14 @@ func storedPlanNeedsRollout(reasonCode string) bool {
 
 // StackKitRefusedBeforeChange reports a typed StackKits refusal that the CLI
 // returns before it changes the node: an upgrade the kit's policy does not
-// support, a signed owner stop, or a saved Plan it does not accept. Such a
+// support, a signed owner stop, or a saved Plan it does not accept, or an
+// upgrade Homelab never sent because the node lacks the target CLI. Such a
 // failed job leaves the deployment as it was.
 func StackKitRefusedBeforeChange(reasonCode string) bool {
-	return reasonCode == StackKitReasonUpgradeKitUnsupported || reasonCode == StackKitReasonServiceStopped || storedPlanNeedsRollout(reasonCode)
+	return reasonCode == StackKitReasonUpgradeKitUnsupported || reasonCode == StackKitReasonServiceStopped ||
+		reasonCode == StackKitReasonRestartPlanChanged ||
+		reasonCode == StackKitReasonTargetCLINotInstalled || reasonCode == StackKitReasonUpdatesOnHold ||
+		reasonCode == StackKitReasonUpgradeSourceTooOld || reasonCode == StackKitReasonUpgradeServiceStopped || storedPlanNeedsRollout(reasonCode)
 }
 
 // storedPlanRolloutHint is the operator text for storedPlanNeedsRollout.
@@ -79,12 +117,31 @@ func (e *StackKitLifecycleFailedError) Error() string {
 	if e.Failure.ReasonCode == StackKitReasonServiceStopped {
 		return fmt.Sprintf("StackKits deferred %s to keep an owner-stopped service off (%s)", e.Operation, e.Failure.ReasonCode)
 	}
+	if e.Failure.ReasonCode == StackKitReasonRestartPlanChanged {
+		return fmt.Sprintf("StackKits refused %s because the applied plan changed after approval (%s)", e.Operation, e.Failure.ReasonCode)
+	}
 	if e.Failure.ReasonCode == stackKitReasonPrivilegedRouteOwnerDecision && len(e.Failure.AccessPolicyRefs) > 0 {
 		return fmt.Sprintf("StackKits %s stopped: %s (%s)", e.Operation, e.Failure.ReasonCode, strings.Join(e.Failure.AccessPolicyRefs, ", "))
 	}
 	if e.Failure.ReasonCode == StackKitReasonUpgradeKitUnsupported {
 		return "StackKits refused the upgrade: the StackKit's upgrade policy does not support an in-place upgrade (" +
 			StackKitReasonUpgradeKitUnsupported + ")"
+	}
+	if e.Failure.ReasonCode == StackKitReasonUpgradeSourceTooOld {
+		return ErrUpgradeSourceTooOld.Error() + " (" + StackKitReasonUpgradeSourceTooOld + ")"
+	}
+	if e.Failure.ReasonCode == StackKitReasonUpdatesOnHold {
+		return ErrStackKitsUpdatesOnHold.Error() + " (" + StackKitReasonUpdatesOnHold + ")"
+	}
+	if e.Failure.ReasonCode == StackKitReasonUpgradeServiceStopped {
+		return e.Failure.Message + " (" + StackKitReasonUpgradeServiceStopped + ")"
+	}
+	if e.Failure.ReasonCode == StackKitReasonUpgradeUnfinished {
+		return "the StackKits update is not finished yet; start it again and it continues (" + StackKitReasonUpgradeUnfinished + ")"
+	}
+	if e.Failure.ReasonCode == StackKitReasonTargetCLINotInstalled {
+		return "the StackKits update did not start: the server did not finish downloading the new StackKits command; nothing was changed, and the update can be started again (" +
+			StackKitReasonTargetCLINotInstalled + ")"
 	}
 	if storedPlanNeedsRollout(e.Failure.ReasonCode) {
 		return fmt.Sprintf("StackKits %s stopped: %s (%s)", e.Operation, storedPlanRolloutHint(e.Failure.ReasonCode), e.Failure.ReasonCode)
@@ -102,6 +159,9 @@ type typedStackKitFailure struct {
 	Retryable        bool
 	RetryAfter       time.Time
 	AccessPolicyRefs []string
+	// Message is the envelope's own redacted message; a Modern link refusal
+	// can carry its closed code only there.
+	Message string
 }
 
 var stackKitReasonCodePattern = regexp.MustCompile(`^[a-z0-9][a-z0-9_]{0,63}$`)
@@ -119,6 +179,7 @@ type stackKitFailureEnvelope struct {
 		RetryAfter       string   `json:"retryAfter"`
 		AccessPolicyRefs []string `json:"accessPolicyRefs"`
 		Output           string   `json:"output"`
+		Message          string   `json:"message"`
 	} `json:"data"`
 }
 
@@ -169,7 +230,8 @@ func typedStackKitFailureFromResult(result *agentpb.StackKitResult) typedStackKi
 	} else if envelope.Status != "failed" {
 		return typedStackKitFailure{}
 	}
-	failure := typedStackKitFailure{ReasonCode: envelope.Data.ReasonCode, Retryable: envelope.Data.Retryable != nil && *envelope.Data.Retryable}
+	failure := typedStackKitFailure{ReasonCode: envelope.Data.ReasonCode, Retryable: envelope.Data.Retryable != nil && *envelope.Data.Retryable,
+		Message: boundedFailureMessage(envelope.Data.Message)}
 	if failure.ReasonCode == StackKitReasonServiceStopped {
 		// This reason preserves the previous deployment and target. Require
 		// an explicit pre-change denial from a command that enforces the stop.
@@ -180,6 +242,13 @@ func typedStackKitFailureFromResult(result *agentpb.StackKitResult) typedStackKi
 		switch envelope.Command {
 		case "stackkit upgrade", "stackkit apply", "stackkit service restart", "stackkit service pilot-log-clear":
 		default:
+			return typedStackKitFailure{}
+		}
+	}
+	if failure.ReasonCode == StackKitReasonRestartPlanChanged {
+		if envelope.Status != "denied" || envelope.Data.Code != "stackkit_command_failed" ||
+			failure.Retryable || envelope.Data.RetryAfter != "" || envelope.Data.Output != "" ||
+			envelope.Command != "stackkit service restart" {
 			return typedStackKitFailure{}
 		}
 	}
@@ -227,4 +296,13 @@ func retryAfterValue(candidate interface{}) (time.Time, bool) {
 		return time.Time{}, false
 	}
 	return parsed.UTC(), true
+}
+
+// boundedFailureMessage keeps at most 4 KiB of an envelope message.
+func boundedFailureMessage(message string) string {
+	const limit = 4 << 10
+	if len(message) > limit {
+		return message[:limit]
+	}
+	return message
 }

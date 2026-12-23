@@ -1,14 +1,17 @@
 package stacks
 
 import (
+	"context"
 	"errors"
 	"net/http"
 	"strings"
 	"time"
 
 	"github.com/kombifyio/homelab/internal/layoutadvice"
+	"github.com/kombifyio/homelab/internal/routes/tenantguard"
 	ksapi "github.com/kombifyio/homelab/pkg/api"
 	"github.com/kombifyio/homelab/pkg/controlplane"
+	"github.com/kombifyio/homelab/pkg/features"
 	"github.com/kombifyio/homelab/pkg/httpx"
 	"github.com/kombifyio/homelab/pkg/logger"
 	"github.com/kombifyio/homelab/pkg/orchestrator"
@@ -40,7 +43,8 @@ func (h wizardRunHandlers) layoutAcceptanceHook(e *httpx.Event, run *wizardRunSt
 					"The recommendation could not be revalidated, so nothing was changed. Retry in a moment."))
 			return true
 		}
-		scope := layoutadvice.Scope{TenantID: run.tenantID, OwnerID: run.ownerID}
+		scope := layoutadvice.Scope{TenantID: run.tenantID, OwnerID: run.ownerID,
+			CloudPlacement: h.modernFoundingEnabled(e.Request.Context(), run.ownerID)}
 		flow := layoutadvice.FlowAddServer
 		if run.request.Intent.KitAssignment.Mode == wizardRunKindExtend {
 			flow = layoutadvice.FlowAddUseCase
@@ -53,6 +57,17 @@ func (h wizardRunHandlers) layoutAcceptanceHook(e *httpx.Event, run *wizardRunSt
 				"The recommended distribution is no longer current", wizardRunDetails(
 					"layout_recommendation_stale", false, "Review the distribution again",
 					"The distribution you accepted no longer matches this homelab. Nothing was changed."))
+			return true
+		case errors.Is(err, specv2.ErrLayoutSitesChanged):
+			// Checked before the record is accepted: nothing was accepted.
+			logger.Default().Warn("layout_recommendation_sites_changed", "error", err, "recommendation_id", acceptance.ID)
+			_ = httpx.Error(e, http.StatusConflict, ksapi.ErrCodeConflict, "The distribution no longer matches where your apps go",
+				wizardRunDetails("layout_recommendation_sites_changed", false, "Review the distribution again",
+					"Where an app goes changed since the distribution was shown. Nothing was changed."))
+			return true
+		case errors.Is(err, specv2.ErrLayoutInapplicable):
+			logger.Default().Warn("layout_recommendation_inapplicable", "error", err, "recommendation_id", acceptance.ID)
+			_ = layoutInapplicable(e)
 			return true
 		case errors.Is(err, layoutadvice.ErrUnverifiable):
 			_ = httpx.Error(e, http.StatusConflict, ksapi.ErrCodeConflict,
@@ -75,9 +90,7 @@ func (h wizardRunHandlers) layoutAcceptanceHook(e *httpx.Event, run *wizardRunSt
 		}
 		if err := specv2.ApplyLayoutNodeRefs(projection.Spec, result.Assignments); err != nil {
 			logger.Default().Warn("layout_recommendation_inapplicable", "error", err, "recommendation_id", acceptance.ID)
-			_ = httpx.Error(e, http.StatusUnprocessableEntity, ksapi.ErrCodeValidation, "The accepted distribution does not fit this run",
-				wizardRunDetails("layout_recommendation_inapplicable", false, "Review the distribution again",
-					"The accepted distribution does not match this run; nothing was changed."))
+			_ = layoutInapplicable(e)
 			return true
 		}
 		if result.Record != nil {
@@ -121,6 +134,16 @@ func (h wizardRunHandlers) runWizardExtend(e *httpx.Event, run *wizardRunState) 
 			"Adding use cases requires an Idempotency-Key", wizardRunDetails(
 				"wizard_projection_identity_requires_key", false, "Retry this attempt",
 				"Submit the attempt with its Idempotency-Key; nothing was changed."))
+	}
+	if refusal := tenantguard.ExecutionRefusal(controlplane.RequireNoPendingSettlement(stack.Config)); refusal != nil {
+		return refusal
+	}
+	if run.priorFailed == nil || run.priorFailed.Result[wizardExtendCheckpointKey] == nil {
+		// A failed Modern change is finished by its retry before another
+		// change starts; a new deploy would move both servers past it.
+		if refused, err := h.refuseUnfinishedModernChange(e, stack); refused {
+			return err
+		}
 	}
 	if strings.TrimSpace(stack.Status) == "running" || (run.priorFailed != nil && run.priorFailed.Result[wizardExtendCheckpointKey] != nil) {
 		return h.runWizardRunningExtend(e, run, stack, base)
@@ -174,6 +197,9 @@ func (h wizardRunHandlers) runWizardExtend(e *httpx.Event, run *wizardRunState) 
 	})
 	if errors.Is(err, controlplane.ErrManagedWikiInstallNotAdmitted) {
 		return managedWikiInstallRefusal(e)
+	}
+	if refusal := tenantguard.ExecutionRefusal(err); refusal != nil {
+		return refusal
 	}
 	if errors.Is(err, controlplane.ErrConflict) {
 		return httpx.Error(e, http.StatusConflict, ksapi.ErrCodeConflict,
@@ -235,4 +261,123 @@ func firstNonEmptyWizardJob(values ...string) string {
 		}
 	}
 	return ""
+}
+
+// modernFoundingEnabled reads the owner's modern_homelab_founding flag; an
+// unreadable flag is off.
+func (h wizardRunHandlers) modernFoundingEnabled(ctx context.Context, ownerID string) bool {
+	if h.crud.runtimeFeatures == nil {
+		return false
+	}
+	enabled, err := h.crud.runtimeFeatures.IsEnabled(ctx, features.ModernHomelabFounding, ownerID)
+	return err == nil && enabled
+}
+
+// layoutRecommendationRequired refuses an extend run of a Modern Homelab
+// with a Cloud server that names no verified layout recommendation: where a
+// use case goes, and whether its data may stay on the Cloud, is decided only
+// through one.
+func layoutRecommendationRequired(e *httpx.Event) error {
+	return httpx.Error(e, http.StatusConflict, ksapi.ErrCodeConflict, "Adding use cases here needs the recommended distribution",
+		wizardRunDetails("layout_recommendation_required", false, "Review the distribution again",
+			"This homelab has a cloud server, so use cases are added with the recommended distribution. Nothing was changed."))
+}
+
+func layoutInapplicable(e *httpx.Event) error {
+	return httpx.Error(e, http.StatusUnprocessableEntity, ksapi.ErrCodeValidation, "The accepted distribution does not fit this run",
+		wizardRunDetails("layout_recommendation_inapplicable", false, "Review the distribution again",
+			"The accepted distribution does not match this run; nothing was changed."))
+}
+
+// applyLayoutCloudPlacement authors a run with the Cloud sites of the
+// accepted layout record and admits the person's consent only for the record's
+// cloud_data assignments. The client never names a site, and consent never
+// reaches past the record. Without the modern_homelab_founding flag a record
+// with a Cloud placement is refused before anything is projected.
+func (h wizardRunHandlers) applyLayoutCloudPlacement(e *httpx.Event, run *wizardRunState, seed map[string]any, intent specv2.WizardIntent, enabled bool) (specv2.WizardIntent, bool) {
+	if h.cfg.LayoutAdvice == nil {
+		_ = httpx.Error(e, http.StatusServiceUnavailable, ksapi.ErrCodeUnavailable,
+			"The recommended distribution cannot be checked right now", wizardRunDetails(
+				"layout_recommendations_unavailable", true, "Try again",
+				"The recommendation could not be revalidated, so nothing was changed. Retry in a moment."))
+		return intent, true
+	}
+	scope := layoutadvice.Scope{TenantID: run.tenantID, OwnerID: run.ownerID, CloudPlacement: enabled}
+	view, err := h.cfg.LayoutAdvice.Get(e.Request.Context(), scope, intent.LayoutRecommendation.ID)
+	switch {
+	case errors.Is(err, actions.ErrRecommendationNotFound):
+		_ = httpx.Error(e, http.StatusConflict, ksapi.ErrCodeConflict,
+			"The recommended distribution is no longer current", wizardRunDetails(
+				"layout_recommendation_stale", false, "Review the distribution again",
+				"The distribution you accepted no longer matches this homelab. Nothing was changed."))
+		return intent, true
+	case err != nil:
+		logger.Default().Warn("layout_recommendation_read_failed", "error", err, "recommendation_id", intent.LayoutRecommendation.ID)
+		_ = httpx.Error(e, http.StatusServiceUnavailable, ksapi.ErrCodeUnavailable, "Recommendation revalidation failed", wizardRunDetails(
+			"layout_recommendation_unavailable", true, "Try again",
+			"The recommended distribution could not be revalidated, so nothing was changed."))
+		return intent, true
+	}
+	// A join run's new node is checked on the site it joins, as the
+	// projection declares it; every other node must be one the spec declares.
+	layoutSpec, err := specv2.LayoutSpec(seed, intent)
+	if err != nil {
+		logger.Default().Warn("layout_recommendation_inapplicable", "error", err, "recommendation_id", intent.LayoutRecommendation.ID)
+		_ = layoutInapplicable(e)
+		return intent, true
+	}
+	sites, err := specv2.LayoutWorkloadSites(layoutSpec, layoutadvice.ViewAssignments(view))
+	if err != nil {
+		logger.Default().Warn("layout_recommendation_inapplicable", "error", err, "recommendation_id", intent.LayoutRecommendation.ID)
+		_ = layoutInapplicable(e)
+		return intent, true
+	}
+	if len(sites) > 0 && !enabled {
+		_ = httpx.Error(e, http.StatusConflict, ksapi.ErrCodeConflict,
+			"Apps on your cloud server are not available yet", wizardRunDetails(
+				"modern_cloud_placement_unavailable", false, "Review the distribution again",
+				"This distribution puts an app on your cloud server, which is not available yet. Nothing was changed."))
+		return intent, true
+	}
+	allowed := layoutadvice.CloudDataWorkloads(view)
+	for _, id := range intent.CloudDataConsent {
+		if !enabled || !allowed[id] || sites[id] == "" {
+			details := wizardRunDetails("cloud_data_consent_unexpected", false, "Review the distribution again",
+				"Consent to keep data on your cloud server was given for an app the distribution does not put there. Nothing was changed.")
+			details["workload"] = id
+			_ = httpx.Error(e, http.StatusUnprocessableEntity, ksapi.ErrCodeValidation, "Cloud data consent does not match the distribution", details)
+			return intent, true
+		}
+	}
+	if len(sites) > 0 {
+		intent.WorkloadSites = sites
+	}
+	return intent, false
+}
+
+// cloudPlacementRefusal answers the typed refusals of a Cloud placement:
+// StackKits' missing consent, a release without the flags and a consented
+// binding that already lives on another site. Nothing was written.
+func cloudPlacementRefusal(e *httpx.Event, err error) bool {
+	var consent *specv2.CloudDataConsentRequiredError
+	var conflict *specv2.CloudDataBindingConflictError
+	switch {
+	case errors.As(err, &consent):
+		details := wizardRunDetails("cloud_data_consent_required", false, "Review the distribution again",
+			"An app would keep its data on your cloud server without your consent. Nothing was changed.")
+		details["workload"] = consent.Workload
+		_ = httpx.Error(e, http.StatusConflict, ksapi.ErrCodeConflict, "Consent to keep data on your cloud server is missing", details)
+	case errors.Is(err, specv2.ErrCloudPlacementReleaseRequired):
+		_ = httpx.Error(e, http.StatusConflict, ksapi.ErrCodeConflict, "Apps on your cloud server need a newer StackKits release", wizardRunDetails(
+			"modern_cloud_placement_release_required", false, "Review the distribution again",
+			"This Homelab's StackKits release cannot place apps on your cloud server yet. Nothing was changed."))
+	case errors.As(err, &conflict):
+		details := wizardRunDetails("cloud_data_binding_conflict", false, "Review the distribution again",
+			"This app's data is already kept on another server, so it cannot move to your cloud server here. Nothing was changed.")
+		details["binding"] = conflict.Binding
+		_ = httpx.Error(e, http.StatusConflict, ksapi.ErrCodeConflict, "The app's data already lives elsewhere", details)
+	default:
+		return false
+	}
+	return true
 }

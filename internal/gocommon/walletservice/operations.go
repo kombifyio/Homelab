@@ -88,6 +88,8 @@ type Item struct {
 	UseTargets []UseTarget     `json:"useTargets"`
 	MintPolicy json.RawMessage `json:"mintPolicy"`
 	SignPolicy json.RawMessage `json:"signPolicy"`
+	// HostTargets are the StackKits nodes the Wallet may seal the item to.
+	HostTargets []HostTarget `json:"hostTargets"`
 	// CAPublicKey is an SSH CA's public `ssh-ed25519 <base64>` line, which
 	// StackKits installs as a trusted user CA. It is not secret.
 	CAPublicKey string `json:"caPublicKey"`
@@ -223,6 +225,10 @@ type CreateInput struct {
 	UseTargets []UseTarget
 	MintPolicy json.RawMessage // parent_credential only: the owner's bound on minted children
 	SignPolicy json.RawMessage // ssh_ca only: the owner's bound on signed certificates
+	// HostTargets lists the StackKits nodes HostDeliver may seal the item to. A
+	// service names the node of an item it writes for that node here, because
+	// it cannot change the list later: only the owner can.
+	HostTargets []HostTarget
 }
 
 // Create stores a new item for the owner. The edge projects this service's `use`
@@ -249,6 +255,9 @@ func (c *Client) Create(ctx context.Context, in CreateInput) (*Receipt, error) {
 	}
 	if len(in.SignPolicy) > 0 {
 		body["signPolicy"] = in.SignPolicy
+	}
+	if len(in.HostTargets) > 0 {
+		body["hostTargets"] = in.HostTargets
 	}
 	if in.Generate != "" {
 		body["generate"] = map[string]any{"algorithm": in.Generate}
@@ -286,6 +295,9 @@ func validateCreate(in CreateInput) string {
 	}
 	if len(in.UseTargets) > 16 || !jsonObject(in.MintPolicy, 16_384) || !jsonObject(in.SignPolicy, 16_384) {
 		return "settings"
+	}
+	if len(in.HostTargets) > maxHostTargets || !validHostTargets(in.HostTargets) {
+		return "host_targets"
 	}
 	return ""
 }

@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"github.com/kombifyio/homelab/pkg/terminalrelay"
 	"net/http"
 	"os"
 	"strings"
@@ -49,18 +50,38 @@ func guardReachReusesSharedServiceSecret(secret string) bool {
 // Maintenance authority is independent of optional tunnel publication and its
 // kombify.me credential. Missing dedicated custody keeps delegated tools closed.
 func bootMaintenanceOriginGateway(log *logger.Logger) *guardreach.Gateway {
+	return bootDedicatedHomelabGateway(log, "maintenance_origin_disabled")
+}
+
+// ownerDecidesServiceActions reports a Homelab whose Owner decides a start,
+// stop or restart of one app without the kombify Gateway: it is declared
+// self-hosted and nothing of a Gateway link is set (config.OwnerDecides). A
+// hosted installation never does, whatever its Gateway answers.
+func ownerDecidesServiceActions(cfg *config.Config, log *logger.Logger) bool {
+	decides, because := cfg.OwnerDecides()
+	if !decides && cfg.DeploymentMode.IsSelfHosted() {
+		log.Info("service_actions_ask_gateway", "because", strings.Join(because, ", "))
+	}
+	return decides
+}
+
+func bootProxmoxHomeGraphGateway(log *logger.Logger) *guardreach.Gateway {
+	return bootDedicatedHomelabGateway(log, "proxmox_home_graph_disabled")
+}
+
+func bootDedicatedHomelabGateway(log *logger.Logger, disabledEvent string) *guardreach.Gateway {
 	if err := serviceauth.Check(); err != nil {
-		log.Warn("maintenance_origin_disabled", "reason", "service_auth_ed25519_invalid")
+		log.Warn(disabledEvent, "reason", "service_auth_ed25519_invalid")
 		return nil
 	}
 	secret := strings.TrimSpace(os.Getenv(guardReachSecretEnv))
 	if (secret == "" && !serviceauth.CanSign("")) || guardReachReusesSharedServiceSecret(secret) {
-		log.Warn("maintenance_origin_disabled", "reason", "dedicated_service_custody_unavailable")
+		log.Warn(disabledEvent, "reason", "dedicated_service_custody_unavailable")
 		return nil
 	}
 	gateway, err := guardreach.NewGateway(guardreach.GatewayConfig{BaseURL: os.Getenv(guardReachGatewayEnv), Secret: secret})
 	if err != nil {
-		log.Warn("maintenance_origin_disabled", "reason", "gateway_configuration_invalid")
+		log.Warn(disabledEvent, "reason", "gateway_configuration_invalid")
 		return nil
 	}
 	return gateway
@@ -71,7 +92,22 @@ func bootMaintenanceOriginGateway(log *logger.Logger) *guardreach.Gateway {
 // enable flag and one missing either credential (the service-auth secret for
 // Connect, the platform kombify.me key for the relay) run no reach at all;
 // Guard enrollment and execution are unaffected either way.
-func bootGuardReach(v2 *v2Boot, edition config.Edition, orch *orchestrator.Orchestrator, log *logger.Logger) *guardreach.Service {
+// relayRevokingAccess revokes a Guard's access and disconnects its terminal
+// relay, so a revocation through Connect ends its terminal sessions too.
+type relayRevokingAccess struct {
+	access guardreach.AccessRevoker
+	relay  *terminalrelay.Hub
+}
+
+func (a relayRevokingAccess) RevokeGuardAccess(ctx context.Context, tenantID, workerID string, now time.Time) error {
+	if err := a.access.RevokeGuardAccess(ctx, tenantID, workerID, now); err != nil {
+		return err
+	}
+	a.relay.DisconnectWorker(tenantID, workerID)
+	return nil
+}
+
+func bootGuardReach(v2 *v2Boot, edition config.Edition, orch *orchestrator.Orchestrator, relay *terminalrelay.Hub, log *logger.Logger) *guardreach.Service {
 	if !edition.IsSaaS() || !envBoolDefault(guardReachEnabledEnv, false) {
 		return nil
 	}
@@ -121,11 +157,12 @@ func bootGuardReach(v2 *v2Boot, edition config.Edition, orch *orchestrator.Orche
 	}
 	service, err := guardreach.New(guardreach.Config{
 		Store: reachStore, Me: me, Connect: gateway,
-		Identities: guardreach.ControlPlane{Workers: store, Identities: store, Servers: store}, Access: store,
+		Identities: guardreach.ControlPlane{Workers: store, Identities: store, Servers: store}, Access: relayRevokingAccess{access: store, relay: relay},
 		AgentLinks:      agentLinks,
 		AnnounceMCPHost: os.Getenv(guardReachAnnounceMCPEnv) == "true",
 		InstallZones:    kombifyme.InstallZonesEnabled(),
 		StackDomains:    guardreach.ControlPlaneStacks{Stacks: store},
+		SignInOrigins:   guardreach.ControlPlaneSignInOrigins{Stacks: store, Workers: store, Homelabs: store},
 		PaperworkRoutes: paperworkRoutes,
 		PaperworkSignIn: envBoolDefault(guardReachPaperworkSignInEnv, false),
 		RelayURL:        os.Getenv(guardReachRelayEnv),

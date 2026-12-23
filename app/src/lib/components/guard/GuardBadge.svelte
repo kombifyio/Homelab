@@ -9,16 +9,29 @@
     server: CanonicalServer | null | undefined;
     /** Worker capability map, when the caller holds it. */
     capabilities?: unknown;
+    /** The page holds a correction for settings the server no longer accepts. */
+    settingsRefused?: boolean;
     /** Makes the badge a link to the full Guard panel. */
     href?: string;
   }
 
-  let { server, capabilities, href }: Props = $props();
+  let {
+    server,
+    capabilities,
+    settingsRefused = false,
+    href,
+  }: Props = $props();
 
   // Derived from the same persisted facts as the panel, at the moment the list
   // was read; a list refresh re-derives it.
   const assessment = $derived(
-    assessGuard(collectGuardEvidence(server, capabilities), Date.now()),
+    assessGuard(
+      {
+        ...collectGuardEvidence(server, capabilities),
+        ...(settingsRefused ? { settings_refused: true } : {}),
+      },
+      Date.now(),
+    ),
   );
 
   const total = $derived(assessment.facts.length);

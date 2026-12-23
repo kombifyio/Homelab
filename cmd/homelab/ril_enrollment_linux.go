@@ -23,8 +23,7 @@ func installHostedRILBootstrap(ctx context.Context, server, enrollmentPath strin
 	if os.Geteuid() != 0 || !result.Accepted {
 		return nil
 	}
-	u, err := url.Parse(server)
-	if err != nil || result.Mode != hostidentity.ModeHostKey || u.Scheme != "https" || u.Host != "api.kombify.io" || u.User != nil || u.RawQuery != "" || u.Fragment != "" || (strings.TrimRight(u.Path, "/") != "" && strings.TrimRight(u.Path, "/") != "/v1/homelab") {
+	if result.Mode != hostidentity.ModeHostKey || !hostedEnrollmentOrigin(server) {
 		return clearHostedRILBootstrap()
 	}
 	directory, err := os.OpenRoot(filepath.Dir(enrollmentPath))
@@ -103,6 +102,18 @@ func installHostedRILBootstrap(ctx context.Context, server, enrollmentPath strin
 		return err
 	}
 	return nodeproof.RefreshPurposeKeys(ctx, "/etc/homelab")
+}
+
+// hostedEnrollmentOrigin reports whether server is a TLS address of the hosted
+// control plane: the Homelab origin every pairing command names, or the
+// Homelab routes of the kombify API.
+func hostedEnrollmentOrigin(server string) bool {
+	u, err := url.Parse(server)
+	if err != nil || u.Scheme != "https" || u.User != nil || u.RawQuery != "" || u.Fragment != "" {
+		return false
+	}
+	route := strings.TrimRight(u.Path, "/")
+	return u.Host == "homelab.kombify.io" && route == "" || u.Host == "api.kombify.io" && (route == "" || route == "/v1/homelab")
 }
 
 // A re-enrollment into a non-hosted authority removes only our own marker and

@@ -47,7 +47,7 @@ type ProStarterEvaluation = core.WizardProStarter
 // resolveManagedPackageForRequest is the single source of truth for resolving
 // the admitted managed provider package (e.g. IONOS Memory Cube S for full
 // Immich when IONOSMemoryEnabled is active, Basic Cube S for Immich Lite / Ente
-// Photos / non-Immich selections, Premium only on Centron).
+// Photos / non-Immich selections).
 // Both EvaluateServerFit and AssessWizardCapacity / InitialCapacitySelection
 // share this helper so preview, capacity advice, and rollout never disagree.
 func resolveManagedPackageForRequest(
@@ -345,8 +345,15 @@ func evaluateSelfEmployedStarter(
 		if settings["mail"] == nil {
 			settings["mail"] = map[string]any{}
 		}
+		// The pinned catalog owns the available settings; mail.hosting was
+		// removed when the mail use case became a Roundcube client by default.
+		// Never send a setting the catalog rejects.
 		if _, set := settings["mail"]["hosting"]; !set {
-			settings["mail"]["hosting"] = "existing"
+			if useCase, ok := catalog.FindUseCase("mail"); ok {
+				if _, declared := useCase.FindSetting("hosting"); declared {
+					settings["mail"]["hosting"] = "existing"
+				}
+			}
 		}
 	}
 	if len(fullGoals) == 0 {

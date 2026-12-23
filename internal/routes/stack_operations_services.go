@@ -9,6 +9,7 @@ import (
 
 	"github.com/kombifyio/homelab/pkg/controlplane"
 	"github.com/kombifyio/homelab/pkg/runtimehealth"
+	"github.com/kombifyio/homelab/pkg/serviceregistry"
 )
 
 type stackOperationService struct {
@@ -32,6 +33,9 @@ func (h stackOperationsRouteHandlers) operationServicesFromStoreWithReads(ctx co
 		return []stackOperationService{}
 	}
 	services := h.operationServicesFromRuntimeRegistryWithReads(ctx, tenantID, stack.ID, servers, reads)
+	if len(servers) == 0 {
+		return dedupeServices(services)
+	}
 	if len(services) == 0 {
 		services, _ = h.operationServicesFromRegistryWithReads(ctx, tenantID, stack.ID, servers, reads)
 	}
@@ -63,6 +67,9 @@ func (h stackOperationsRouteHandlers) operationServicesFromRuntimeRegistryWithRe
 		if runtimes, listErr := reads.listServerRuntimes(ctx, h, tenantID, stackID); listErr == nil {
 			for i := range runtimes {
 				serverRows[runtimes[i].ID] = &runtimes[i]
+				if runtimes[i].NodeID != "" {
+					serverRows[runtimes[i].NodeID] = &runtimes[i]
+				}
 			}
 		}
 	}
@@ -72,10 +79,19 @@ func (h stackOperationsRouteHandlers) operationServicesFromRuntimeRegistryWithRe
 			serverNames[server.ID] = firstNonEmptyString(server.Hostname, server.ID)
 		}
 	}
+	rows = projectDeclaredServiceControls(rows, serverRows)
 	projector := serviceRuntimeHandlers{now: func() time.Time { return time.Now().UTC() }}
 	result := make([]stackOperationService, 0, len(rows))
 	for _, row := range rows {
-		projected := projector.response(row, serverRows[row.ServerID])
+		if stringFromAnyMap(row.Metadata, serviceSupersededBy) != "" {
+			continue
+		}
+		server := serverRows[row.ServerID]
+		if serviceregistry.NormalizePlacement(row.ServerID, row.Placement).TargetKind == serviceregistry.TargetKindServer &&
+			(server == nil || controlplane.ServerHiddenFromCurrentInventory(*server)) {
+			continue
+		}
+		projected := projector.response(row, server)
 		targetName := row.ServerID
 		if name, ok := serverNames[row.ServerID]; ok {
 			targetName = name

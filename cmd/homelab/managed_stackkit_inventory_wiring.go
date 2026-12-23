@@ -23,7 +23,10 @@ type managedStackKitInventoryAdapter struct {
 func (adapter managedStackKitInventoryAdapter) Build(ctx context.Context, request jobs.ManagedStackKitInventoryRequest) ([]byte, error) {
 	nodes := make([]managedstackkit.NodeChannel, 0, len(request.Nodes))
 	for _, node := range request.Nodes {
-		nodes = append(nodes, managedstackkit.NodeChannel{ChannelRef: node.ChannelRef, SiteRef: node.SiteRef, NodeRef: node.NodeRef})
+		nodes = append(nodes, managedstackkit.NodeChannel{
+			ChannelRef: node.ChannelRef, SiteRef: node.SiteRef, NodeRef: node.NodeRef,
+			ObservedFacts: node.ObservedFacts,
+		})
 	}
 	return adapter.builder.Build(ctx, managedstackkit.RolloutInventoryRequest{
 		TenantID: request.TenantID, StackID: request.StackID, ResolvedPlan: request.ResolvedPlan, Nodes: nodes,
@@ -95,12 +98,23 @@ type managedBackupDeliveryAdapter struct {
 	delivery *managedstackkit.BackupDelivery
 }
 
+func managedBackupDeliveryScope(scope jobs.ManagedBackupDeliveryScope) managedstackkit.DeliveryScope {
+	mapped := managedstackkit.DeliveryScope{
+		TenantID: scope.TenantID, StackID: scope.StackID, OwnerID: scope.OwnerID, SiteRef: scope.SiteRef, NodeRef: scope.NodeRef,
+		StoreNodeRef: scope.StoreNodeRef,
+	}
+	if scope.RemoteCopy != nil {
+		mapped.CopyPolicy, mapped.ServerKey, mapped.OwnerKey = scope.RemoteCopy.Payload(), scope.RemoteCopy.ServerKey, scope.RemoteCopy.OwnerKey
+	}
+	return mapped
+}
+
 func (adapter managedBackupDeliveryAdapter) NewChallenge() (string, error) {
 	return adapter.delivery.NewChallenge()
 }
 
-func (adapter managedBackupDeliveryAdapter) AdmitRecipient(ctx context.Context, tenantID, stackID, challenge string, statement []byte) (jobs.ManagedBackupRecipient, error) {
-	recipient, err := adapter.delivery.AdmitRecipient(ctx, managedstackkit.DeliveryScope{TenantID: tenantID, StackID: stackID}, challenge, statement)
+func (adapter managedBackupDeliveryAdapter) AdmitRecipient(ctx context.Context, scope jobs.ManagedBackupDeliveryScope, challenge string, statement []byte) (jobs.ManagedBackupRecipient, error) {
+	recipient, err := adapter.delivery.AdmitRecipient(ctx, managedBackupDeliveryScope(scope), challenge, statement)
 	if err != nil {
 		return jobs.ManagedBackupRecipient{}, err
 	}
@@ -115,35 +129,35 @@ func (adapter managedBackupDeliveryAdapter) DeliveryAuthority() (string, string,
 	return key, keyID, err
 }
 
-func (adapter managedBackupDeliveryAdapter) Seal(ctx context.Context, tenantID, stackID, ownerID string, recipient jobs.ManagedBackupRecipient, operation string) ([]byte, error) {
+func (adapter managedBackupDeliveryAdapter) Seal(ctx context.Context, scope jobs.ManagedBackupDeliveryScope, recipient jobs.ManagedBackupRecipient, operation string) ([]byte, error) {
 	sealOperation := hostdelivery.OperationBackupTargetImport
 	if operation == jobs.StackKitLifecycleBackupTargetRebind {
 		sealOperation = hostdelivery.OperationBackupTargetRebind
 	}
-	return adapter.delivery.Seal(ctx, managedstackkit.DeliveryScope{TenantID: tenantID, StackID: stackID, OwnerID: ownerID}, managedstackkit.Recipient{
+	return adapter.delivery.Seal(ctx, managedBackupDeliveryScope(scope), managedstackkit.Recipient{
 		Public: recipient.Public, Fingerprint: recipient.Fingerprint, Generation: recipient.Generation, SiteRef: recipient.SiteRef, NodeRef: recipient.NodeRef,
 		Statement: recipient.Statement, Challenge: recipient.Challenge, PlacementRef: kombifywallet.PlacementRef(recipient.AgentID),
 	}, sealOperation)
 }
 
-func (adapter managedBackupDeliveryAdapter) RecordNodeBinding(ctx context.Context, tenantID, stackID string, binding jobs.ManagedBackupNodeBinding) error {
-	return adapter.delivery.RecordNodeBinding(ctx, managedstackkit.DeliveryScope{TenantID: tenantID, StackID: stackID}, backupstore.NodeBinding{BackupTargetRef: binding.BackupTargetRef, CustodyAttestationRef: binding.CustodyAttestationRef})
+func (adapter managedBackupDeliveryAdapter) RecordNodeBinding(ctx context.Context, tenantID, stackID, nodeRef string, binding jobs.ManagedBackupNodeBinding) error {
+	return adapter.delivery.RecordNodeBinding(ctx, managedstackkit.DeliveryScope{TenantID: tenantID, StackID: stackID, StoreNodeRef: nodeRef}, backupstore.NodeBinding{BackupTargetRef: binding.BackupTargetRef, CustodyAttestationRef: binding.CustodyAttestationRef})
 }
 
-func (adapter managedBackupDeliveryAdapter) NodeBinding(ctx context.Context, tenantID, stackID string) (jobs.ManagedBackupNodeBinding, error) {
-	binding, err := adapter.delivery.NodeBinding(ctx, managedstackkit.DeliveryScope{TenantID: tenantID, StackID: stackID})
+func (adapter managedBackupDeliveryAdapter) NodeBinding(ctx context.Context, tenantID, stackID, nodeRef string) (jobs.ManagedBackupNodeBinding, error) {
+	binding, err := adapter.delivery.NodeBinding(ctx, managedstackkit.DeliveryScope{TenantID: tenantID, StackID: stackID, StoreNodeRef: nodeRef})
 	if err != nil {
 		return jobs.ManagedBackupNodeBinding{}, err
 	}
 	return jobs.ManagedBackupNodeBinding{BackupTargetRef: binding.BackupTargetRef, CustodyAttestationRef: binding.CustodyAttestationRef}, nil
 }
 
-func (adapter managedBackupDeliveryAdapter) AttestTarget(ctx context.Context, tenantID, stackID string) (string, error) {
-	return adapter.delivery.AttestTarget(ctx, tenantID, stackID)
+func (adapter managedBackupDeliveryAdapter) AttestTarget(ctx context.Context, tenantID, stackID, nodeRef string) (string, error) {
+	return adapter.delivery.AttestTarget(ctx, tenantID, stackID, nodeRef)
 }
 
-func (adapter managedBackupDeliveryAdapter) NodeOwnerPublicKey(ctx context.Context, tenantID, stackID string) ([]byte, error) {
-	return adapter.delivery.NodeOwnerPublicKey(ctx, tenantID, stackID)
+func (adapter managedBackupDeliveryAdapter) NodeOwnerPublicKey(ctx context.Context, tenantID, stackID, nodeRef string) ([]byte, error) {
+	return adapter.delivery.NodeOwnerPublicKey(ctx, tenantID, stackID, nodeRef)
 }
 
 func (adapter managedBackupDeliveryAdapter) AdmitReplacementRecipient(ctx context.Context, scope jobs.ManagedBackupReplacementScope, challenge string, statement []byte) (jobs.ManagedBackupRecipient, error) {
@@ -152,6 +166,7 @@ func (adapter managedBackupDeliveryAdapter) AdmitReplacementRecipient(ctx contex
 		StackID:                       scope.StackID,
 		OwnerID:                       scope.OwnerID,
 		ReplacementID:                 scope.ReplacementID,
+		StoreNodeRef:                  scope.StoreNodeRef,
 		DestinationLeaseID:            scope.DestinationLeaseID,
 		DestinationServerID:           scope.DestinationServerID,
 		DestinationResourceGeneration: scope.DestinationResourceGeneration,
@@ -175,6 +190,7 @@ func (adapter managedBackupDeliveryAdapter) SealReplacement(ctx context.Context,
 		StackID:                       scope.StackID,
 		OwnerID:                       scope.OwnerID,
 		ReplacementID:                 scope.ReplacementID,
+		StoreNodeRef:                  scope.StoreNodeRef,
 		DestinationLeaseID:            scope.DestinationLeaseID,
 		DestinationServerID:           scope.DestinationServerID,
 		DestinationResourceGeneration: scope.DestinationResourceGeneration,
@@ -190,6 +206,7 @@ func (adapter managedBackupDeliveryAdapter) RecordReplacementNodeBinding(ctx con
 		StackID:                       scope.StackID,
 		OwnerID:                       scope.OwnerID,
 		ReplacementID:                 scope.ReplacementID,
+		StoreNodeRef:                  scope.StoreNodeRef,
 		DestinationLeaseID:            scope.DestinationLeaseID,
 		DestinationServerID:           scope.DestinationServerID,
 		DestinationResourceGeneration: scope.DestinationResourceGeneration,

@@ -34,6 +34,7 @@ import (
 //	os_update_plan     POST /api/v1/servers/{id}/actions {"action":"os_update_plan"}
 //	os_update          POST /api/v1/servers/{id}/actions {"action":"os_update"}
 //	re_pair            POST /api/v1/servers/{id}/binding-repair
+//	join_home          POST /api/v1/servers/{id}/home
 //
 // The three maintenance ids come from serverMaintenanceHandlers.advertisedActions
 // and are offered only when the maintenance route is wired, the node is an
@@ -150,7 +151,8 @@ func serverNodeActions(server controlplane.ServerRuntime, detachable bool) []str
 			actions = append(actions, serverActionResolveCustody)
 		}
 	}
-	if detachable && bound && controlplane.SelfOwnedServerDetachAllowed(server) {
+	// A planned server that never connected can only be taken off the list again.
+	if detachable && (bound || lifecycle == serverregistry.LifecyclePlanned) && controlplane.SelfOwnedServerDetachAllowed(server) {
 		switch lifecycle {
 		case serverregistry.LifecyclePlanned, serverregistry.LifecycleProvisioning,
 			serverregistry.LifecycleEnrolling, serverregistry.LifecycleActive,
@@ -196,16 +198,20 @@ func serverStackActions(server controlplane.ServerRuntime) []string {
 		// A node with no observed kit can be planned against, nothing more.
 		return []string{serverStackActionPlan}
 	}
-	actions := []string{
-		serverStackActionPlan, serverStackActionVerify, serverStackActionApply,
-		serverStackActionUpgrade, serverStackActionDriftDetect, serverStackActionDriftReconcile,
+	actions := []string{serverStackActionPlan, serverStackActionVerify, serverStackActionApply}
+	// A Modern Homelab has no drift check (orchestrator.ErrDriftUnsupportedForModern).
+	if jobs.NormalizeStackKitRef(stringFromAnyMap(server.Metadata, "stackkit")) != "modern-homelab" {
+		actions = append(actions, serverStackActionDriftDetect, serverStackActionDriftReconcile)
 	}
-	// The backup status only reads, so every kit admits it. Direct backup
-	// custody (restore here, run and configure in the Day-2 projection) is
-	// admitted only for Basement by the existing orchestrator. Cloud and other
-	// managed kits retain their schedule authority.
+	if !controlplane.StackKitsUpdatesOnHold {
+		actions = append(actions, serverStackActionUpgrade)
+	}
+	// The backup status only reads, so every kit admits it. A staged restore
+	// is admitted for Basement and for either server of a Modern Homelab;
+	// direct run and configure stay Basement-only in the Day-2 projection.
+	// Cloud and other managed kits retain their schedule authority.
 	actions = append(actions, serverStackActionBackupStatus)
-	if serverKitHoldsBackupCustody(server) {
+	if serverKitAdmitsStagedRestore(server) {
 		actions = append(actions, serverStackActionBackupRestore)
 	}
 	sort.Strings(actions)
@@ -220,6 +226,38 @@ func serverStackActions(server controlplane.ServerRuntime) []string {
 // are admitted.
 func serverKitHoldsBackupCustody(server controlplane.ServerRuntime) bool {
 	return jobs.NormalizeStackKitRef(stringFromAnyMap(server.Metadata, "stackkit")) == jobs.DefaultBasementKitRef
+}
+
+// serverKitAdmitsStagedRestore reports a server whose kit admits a staged
+// restore of its own applications: Basement, and either server of a Modern
+// Homelab (each node backs up its own applications). Activation is narrower
+// (see modernCloudActivationAdmitted).
+func serverKitAdmitsStagedRestore(server controlplane.ServerRuntime) bool {
+	switch jobs.NormalizeStackKitRef(stringFromAnyMap(server.Metadata, "stackkit")) {
+	case jobs.DefaultBasementKitRef, "modern-homelab":
+		return true
+	}
+	return false
+}
+
+// modernCloudActivationAdmitted reports whether this server is the Cloud
+// server of a Modern Homelab, the one server there whose staged restore may
+// be activated. The node is the one its worker's host name spells, the same
+// rule dispatch uses; without a worker read it admits nothing.
+func (h serverRuntimeHandlers) modernCloudActivationAdmitted(ctx context.Context, server controlplane.ServerRuntime) bool {
+	if jobs.NormalizeStackKitRef(stringFromAnyMap(server.Metadata, "stackkit")) != "modern-homelab" || h.workers == nil {
+		return false
+	}
+	workerID := strings.TrimSpace(server.WorkerID)
+	if workerID == "" {
+		return false
+	}
+	worker, err := h.workers.GetWorker(ctx, strings.TrimSpace(server.TenantID), workerID)
+	if err != nil || worker == nil {
+		return false
+	}
+	nodeRef, err := jobs.StackKitNodeRefForAgent("modern-homelab", worker.Hostname)
+	return err == nil && nodeRef == "cloud-edge"
 }
 
 func (h serverRuntimeHandlers) applyStackKitActions(ctx context.Context, item *serverRuntimeResponse, server controlplane.ServerRuntime) {
@@ -240,7 +278,10 @@ func (h serverRuntimeHandlers) applyStackKitActions(ctx context.Context, item *s
 	// A missing catalog leaves only the non-Advanced actions admitted by the
 	// pinned receipt. Release verification remains with its owning resolver.
 	catalog, _ := configured.AdvancedOperations()
-	item.StackActions = append(item.StackActions, stackKitDay2Actions(item, capabilities, configured.Receipt(), catalog, serverKitHoldsBackupCustody(server))...)
+	// Activation is admitted on a Basement server and on the Cloud server of
+	// a Modern Homelab; a staged restore alone never advertises it.
+	activationAdmitted := serverKitHoldsBackupCustody(server) || h.modernCloudActivationAdmitted(ctx, server)
+	item.StackActions = append(item.StackActions, stackKitDay2Actions(item, capabilities, configured.Receipt(), catalog, serverKitHoldsBackupCustody(server), activationAdmitted)...)
 	sort.Strings(item.StackActions)
 }
 
@@ -279,7 +320,7 @@ func stackActionMutates(action string) bool {
 // stackKitDay2Actions classifies already verified release and node observations.
 // It opens no database and grants no command authority: the central dispatcher
 // repeats the tenant, entitlement, release, approval and execution admission.
-func stackKitDay2Actions(item *serverRuntimeResponse, capabilities []string, configured stackkitrelease.Receipt, catalog stackkitrelease.AdvancedOperationsCatalog, backupCustody bool) []string {
+func stackKitDay2Actions(item *serverRuntimeResponse, capabilities []string, configured stackkitrelease.Receipt, catalog stackkitrelease.AdvancedOperationsCatalog, backupCustody, activationAdmitted bool) []string {
 	if item.Capabilities == nil || item.Capabilities.IdentityBinding != serverIdentityKeyBound ||
 		!slices.Contains(item.StackActions, serverStackActionApply) || !stackKitRuntimeConverged(item, configured) {
 		return nil
@@ -295,7 +336,7 @@ func stackKitDay2Actions(item *serverRuntimeResponse, capabilities []string, con
 	if backupCustody && slices.Contains(item.StackActions, serverStackActionBackupStatus) {
 		actions = append(actions, serverStackActionBackupRun, serverStackActionBackupConfigure)
 	}
-	if restoreStackActionsSupported(item, capabilities, configured) {
+	if restoreStackActionsSupported(item, capabilities, configured, activationAdmitted) {
 		actions = append(actions, serverStackActionRestoreActivate, serverStackActionRestoreRecover)
 	}
 	if slices.Contains(capabilities, stackkitcommand.AdvancedOperationsCapability) {
@@ -324,8 +365,8 @@ func advancedStackActions(catalog stackkitrelease.AdvancedOperationsCatalog) []s
 
 // This classifies already verified release and observation data. It grants no
 // mutation authority; the typed dispatcher still enforces the exact pin.
-func restoreStackActionsSupported(item *serverRuntimeResponse, capabilities []string, configured stackkitrelease.Receipt) bool {
-	if item.Capabilities == nil || item.Capabilities.IdentityBinding != serverIdentityKeyBound || !slices.Contains(item.StackActions, serverStackActionBackupRestore) ||
+func restoreStackActionsSupported(item *serverRuntimeResponse, capabilities []string, configured stackkitrelease.Receipt, activationAdmitted bool) bool {
+	if !activationAdmitted || item.Capabilities == nil || item.Capabilities.IdentityBinding != serverIdentityKeyBound || !slices.Contains(item.StackActions, serverStackActionBackupRestore) ||
 		!stackkitcommand.ReleaseAtLeast(configured.Version, stackkitcommand.MinRestoreActivationRelease) {
 		return false
 	}

@@ -2,22 +2,12 @@ package agent
 
 import (
 	"fmt"
+	"time"
 
 	"github.com/kombifyio/homelab/internal/stackkitrelease"
 	"github.com/kombifyio/homelab/pkg/api/agentpb"
 	"github.com/kombifyio/homelab/pkg/stackkitcommand"
 )
-
-// ownApplicationLifecycleAvailable reports a pinned release whose catalog
-// dispatches every own-application.* operation Homelab sends.
-func ownApplicationLifecycleAvailable(catalog stackkitrelease.AdvancedOperationsCatalog) bool {
-	for _, operation := range stackkitcommand.OwnApplicationOperations() {
-		if catalog.Dispatchable(operation) != nil {
-			return false
-		}
-	}
-	return true
-}
 
 // writeCommandCapability writes the command's scoped capability to a private
 // 0600 file in the workspace; the caller removes it after the command.
@@ -36,10 +26,11 @@ func writeCommandCapability(workDir string, command *agentpb.StackKitCommand) (s
 }
 
 // stackKitApplicationUpdateArgs renders the single-application update from
-// the pinned release's application-release.update catalog entry, with the
+// the pinned release's manual or automatic catalog entry, with the
 // application-release.update capability in a private file, or the rollback or
 // finalize of its release operation from application-release.rollback or
-// application-release.finalize, which take no capability.
+// application-release.finalize, which take no capability. A command that names
+// a component renders application-release.database-move.
 func stackKitApplicationUpdateArgs(release stackkitrelease.Release, workDir string, command *agentpb.StackKitCommand) ([]string, []string, error) {
 	if err := stackkitcommand.ValidateCommand(command); err != nil {
 		return nil, nil, err
@@ -48,7 +39,17 @@ func stackKitApplicationUpdateArgs(release stackkitrelease.Release, workDir stri
 	if err != nil {
 		return nil, nil, err
 	}
-	operation := stackkitcommand.ApplicationReleaseCatalogOperation(command.ApplicationReleaseStep)
+	operation := stackkitcommand.ApplicationForwardCatalogOperation(command.ApplicationReleaseStep, command.ApplicationComponentRef)
+	if command.AutomaticPolicyAuthorized {
+		if err := stackkitcommand.RequireAutomaticApplicationUpdate(catalog); err != nil {
+			return nil, nil, err
+		}
+		deadline, err := stackkitcommand.AutomaticApplicationUpdateDeadline(command)
+		if err != nil || !time.Now().Before(deadline) {
+			return nil, nil, fmt.Errorf("automatic application update window is invalid or expired")
+		}
+		operation = stackkitcommand.ApplicationUpdateAutomaticOperation
+	}
 	if err := catalog.Dispatchable(operation); err != nil {
 		return nil, nil, err
 	}
@@ -69,8 +70,9 @@ func stackKitApplicationUpdateArgs(release stackkitrelease.Release, workDir stri
 		var args []string
 		if args, err = catalog.RenderRequiredArgv(operation, values); err == nil {
 			// The catalog requires the flag whenever the capability names an
-			// untested release; it is the Owner's acknowledgement.
-			if command.AcceptUntested {
+			// untested release; it is the Owner's acknowledgement. A database
+			// move has no tested kind and takes no such flag.
+			if command.AcceptUntested && command.ApplicationComponentRef == "" {
 				args = append(args, "--accept-untested")
 			}
 			return args, files, nil
@@ -93,6 +95,22 @@ func stackKitOwnApplicationArgs(release stackkitrelease.Release, workDir string,
 	}
 	operation := stackkitcommand.OwnApplicationCatalogOperation(command)
 	if err := catalog.Dispatchable(operation); err != nil {
+		// Older StackKits releases (with own-application.review) already implement
+		// `stackkit app own --action remove --review-digest ... --operation-id ...
+		// --owner-approve --json` even when their catalog predates the
+		// own-application.remove entry.
+		if operation == "own-application."+stackkitcommand.OwnApplicationRemove && catalog.Dispatchable("own-application."+stackkitcommand.OwnApplicationReview) == nil {
+			args := []string{
+				"app", "own",
+				"--name", command.OwnApplicationName,
+				"--action", "remove",
+				"--review-digest", command.OwnApplicationReviewDigest,
+				"--operation-id", command.ApplicationOperationId,
+				"--owner-approve",
+				"--json",
+			}
+			return args, nil, nil
+		}
 		return nil, nil, err
 	}
 	capability, files, err := writeCommandCapability(workDir, command)

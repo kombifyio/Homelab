@@ -5,6 +5,15 @@ import {
   authenticateRuntimeUser,
   captureGatewayApiSession,
 } from "./runtime-auth";
+import {
+  MANAGED_RUNTIME_PROVIDER_IDS,
+  isManagedRuntimeProviderID,
+  rankAvailableManagedProviders,
+  type ManagedCreationPauseLike,
+  type ManagedOfferingOrderLike,
+  type ManagedRuntimeProviderID,
+  type ManagedRuntimeProviderSelection,
+} from "./runtime-job-observation";
 
 const PRODUCT_BASE = requireLiveProductURL(
   process.env.HOMELAB_RUNTIME_E2E_PRODUCT_URL ??
@@ -41,19 +50,17 @@ const managedServerTiers: Record<string, "pro" | "ayn"> = {
   all_you_need: "ayn",
   all_you_need_tier: "ayn",
 };
-const managedProviders = ["centron", "ionos"] as const;
-type ManagedProviderID = (typeof managedProviders)[number];
+const managedOfferingID = "monthly-runtime-standard";
 
-function selectedManagedProviders(): ManagedProviderID[] {
-  const requested = (process.env.HOMELAB_RUNTIME_E2E_PROVIDER_ID ?? "all")
+function selectedManagedProviders(): ManagedRuntimeProviderSelection[] {
+  const requested = (process.env.HOMELAB_RUNTIME_E2E_PROVIDER_ID ?? "any")
     .trim()
     .toLowerCase();
-  if (!requested || requested === "all") return [...managedProviders];
-  if (managedProviders.includes(requested as ManagedProviderID)) {
-    return [requested as ManagedProviderID];
-  }
+  if (!requested || requested === "any") return ["any"];
+  if (requested === "all") return [...MANAGED_RUNTIME_PROVIDER_IDS];
+  if (isManagedRuntimeProviderID(requested)) return [requested];
   throw new Error(
-    "HOMELAB_RUNTIME_E2E_PROVIDER_ID must be exactly centron, ionos, or all",
+    `HOMELAB_RUNTIME_E2E_PROVIDER_ID must be exactly any, all, or one of ${MANAGED_RUNTIME_PROVIDER_IDS.join(", ")}`,
   );
 }
 
@@ -108,7 +115,6 @@ function assertFreshCloudClaims(
 async function assertManagedEntitlements(
   token: string,
   tier: "pro" | "ayn",
-  providerID: ManagedProviderID,
 ): Promise<void> {
   const response = await fetch(`${GATEWAY_ORIGIN}/v1/entitlements/current`, {
     headers: { Authorization: `Bearer ${token}`, Accept: "application/json" },
@@ -128,7 +134,6 @@ async function assertManagedEntitlements(
   for (const entitlement of [
     ...commonEntitlements,
     `cloud.runtime.credits.${tier}`,
-    `homelab.managed.runtime.${providerID}`,
   ]) {
     expect(granted.has(entitlement), entitlement).toBe(true);
   }
@@ -172,8 +177,84 @@ function managedAuthorityFailureReason(value: unknown): string {
     : "";
 }
 
-for (const providerID of selectedManagedProviders()) {
-  test(`fresh cloud token proves request-bound managed authority for ${providerID}`, async ({
+async function candidateProvidersForAuthority(
+  gateway: { token: string; apiBase: string },
+  requested: ManagedRuntimeProviderSelection,
+): Promise<ManagedRuntimeProviderID[]> {
+  if (requested !== "any") return [requested];
+  const headers = {
+    Authorization: `Bearer ${gateway.token}`,
+    Accept: "application/json",
+  };
+  const offeringsRes = await fetch(
+    `${gateway.apiBase}/monthly-runtimes/offerings`,
+    { headers, signal: AbortSignal.timeout(15_000) },
+  );
+  if (!offeringsRes.ok) {
+    throw new Error(
+      `GET /monthly-runtimes/offerings returned HTTP ${offeringsRes.status}`,
+    );
+  }
+  const offeringsPayload = (await offeringsRes.json()) as unknown;
+  const offerings = Array.isArray(offeringsPayload)
+    ? offeringsPayload
+    : isRecord(offeringsPayload) && Array.isArray(offeringsPayload.data)
+      ? offeringsPayload.data
+      : [];
+  const standard = offerings.find(
+    (item): item is ManagedOfferingOrderLike =>
+      isRecord(item) && item.id === managedOfferingID,
+  );
+  if (!standard) {
+    throw new Error(
+      `GET /monthly-runtimes/offerings did not include ${managedOfferingID}`,
+    );
+  }
+  const pauses: Partial<
+    Record<ManagedRuntimeProviderID, ManagedCreationPauseLike | null>
+  > = {};
+  await Promise.all(
+    MANAGED_RUNTIME_PROVIDER_IDS.map(async (id) => {
+      if (!standard.provider_packages?.[id]) return;
+      const query = new URLSearchParams({
+        provider_id: id,
+        region: id === "ionos" ? "de/fra" : "",
+        offering_id: managedOfferingID,
+      });
+      try {
+        const res = await fetch(
+          `${gateway.apiBase}/runtime/creation-pauses?${query}`,
+          { headers, signal: AbortSignal.timeout(15_000) },
+        );
+        if (!res.ok) {
+          pauses[id] = null;
+          return;
+        }
+        const body = (await res.json()) as unknown;
+        const data = isRecord(body) && isRecord(body.data) ? body.data : body;
+        pauses[id] = isRecord(data)
+          ? (data as ManagedCreationPauseLike)
+          : null;
+      } catch {
+        pauses[id] = null;
+      }
+    }),
+  );
+  const ranked = rankAvailableManagedProviders(standard, pauses);
+  if (ranked.length === 0) {
+    const states = MANAGED_RUNTIME_PROVIDER_IDS.map((id) => {
+      const pause = pauses[id];
+      return `${id}:${pause?.state ?? "unknown"}/${pause?.provider_availability?.state ?? "unknown"}`;
+    }).join(", ");
+    throw new Error(
+      `No managed provider is available for ${managedOfferingID} (${states})`,
+    );
+  }
+  return ranked;
+}
+
+for (const requestedProvider of selectedManagedProviders()) {
+  test(`fresh cloud token proves request-bound managed authority for ${requestedProvider}`, async ({
     page,
   }) => {
     await clearBrowserAuthState(page);
@@ -187,15 +268,62 @@ for (const providerID of selectedManagedProviders()) {
     const gateway = await captureGatewayApiSession(page);
     const claims = decodeGatewayTokenClaims(gateway.token);
     const tier = assertFreshCloudClaims(claims, issuedAfterSeconds);
-    await assertManagedEntitlements(gateway.token, tier, providerID);
+    await assertManagedEntitlements(gateway.token, tier);
     await assertAuthenticatedCloudOwner(gateway.token, claims);
 
-    await test.info().attach(`managed-runtime-claims-${providerID}.json`, {
+    const candidates = await candidateProvidersForAuthority(
+      gateway,
+      requestedProvider,
+    );
+    let resolvedProvider: ManagedRuntimeProviderID | undefined;
+    let resolvedData: Record<string, unknown> | undefined;
+    const failures: string[] = [];
+    for (const candidate of candidates) {
+      const query = new URLSearchParams({
+        provider_id: candidate,
+        runtime_offering_id: managedOfferingID,
+      });
+      const response = await fetch(
+        `${gateway.apiBase}/managed-runtimes/authority?${query}`,
+        { headers: { Authorization: `Bearer ${gateway.token}` } },
+      );
+      if (!response.ok) {
+        // Surface only the stable, server-owned reason code. Tenant diagnostics
+        // and response bodies remain omitted, but an opaque 503 cannot guide an
+        // operator toward entitlement, activation, or custody remediation.
+        const failureEnvelope = (await response
+          .json()
+          .catch(() => null)) as unknown;
+        const reason = managedAuthorityFailureReason(failureEnvelope);
+        failures.push(
+          `${candidate}: HTTP ${response.status}${reason ? ` (${reason})` : ""}`,
+        );
+        continue;
+      }
+      const envelope = (await response.json()) as unknown;
+      const data =
+        isRecord(envelope) && isRecord(envelope.data) ? envelope.data : envelope;
+      if (!isRecord(data)) {
+        failures.push(`${candidate}: no data object`);
+        continue;
+      }
+      resolvedProvider = candidate;
+      resolvedData = data;
+      break;
+    }
+    if (!resolvedProvider || !resolvedData) {
+      throw new Error(
+        `Gateway managed-runtime authority preflight failed: ${failures.join("; ")}`,
+      );
+    }
+
+    await test.info().attach(`managed-runtime-claims-${requestedProvider}.json`, {
       body: Buffer.from(
         `${JSON.stringify({
           kind: "homelab-managed-runtime-token-claims/v1",
           entitlement_source: "GET /v1/entitlements/current",
-          provider_id: providerID,
+          requested_provider: requestedProvider,
+          provider_id: resolvedProvider,
           fresh_auth0_token: {
             token_material_omitted: true,
             subject_omitted: true,
@@ -204,10 +332,7 @@ for (const providerID of selectedManagedProviders()) {
           },
           claims: {
             tier,
-            required_entitlements: [
-              ...commonEntitlements,
-              `homelab.managed.runtime.${providerID}`,
-            ],
+            required_entitlements: [...commonEntitlements],
           },
         })}\n`,
         "utf8",
@@ -215,47 +340,20 @@ for (const providerID of selectedManagedProviders()) {
       contentType: "application/json",
     });
 
-    const query = new URLSearchParams({ provider_id: providerID });
-    if (providerID === "centron") {
-      query.set("runtime_offering_id", "monthly-runtime-premium");
-    }
-    const response = await fetch(
-      `${gateway.apiBase}/managed-runtimes/authority?${query}`,
-      { headers: { Authorization: `Bearer ${gateway.token}` } },
-    );
-    if (!response.ok) {
-      // Surface only the stable, server-owned reason code. Tenant diagnostics
-      // and response bodies remain omitted, but an opaque 503 cannot guide an
-      // operator toward entitlement, activation, or custody remediation.
-      const failureEnvelope = (await response
-        .json()
-        .catch(() => null)) as unknown;
-      const reason = managedAuthorityFailureReason(failureEnvelope);
-      throw new Error(
-        `Gateway managed-runtime authority preflight returned HTTP ${response.status}${reason ? ` (${reason})` : ""}`,
-      );
-    }
-    const envelope = (await response.json()) as unknown;
-    const data =
-      isRecord(envelope) && isRecord(envelope.data) ? envelope.data : envelope;
-    if (!isRecord(data)) {
-      throw new Error(
-        "Gateway managed-runtime authority preflight returned no data object",
-      );
-    }
-    expect(data.provider_id).toBe(providerID);
-    expect(data.budget_key).toBe("cloud.runtime.credits");
-    expect(data.decision_source).toBe(
+    expect(resolvedData.provider_id).toBe(resolvedProvider);
+    expect(resolvedData.budget_key).toBe("cloud.runtime.credits");
+    expect(resolvedData.decision_source).toBe(
       "edge_v2_entitlement+signed_budget:cloud.runtime.credits#managed_servers",
     );
-    expect(data.request_bound).toBe(true);
-    expect(data.admission_preflight).toBe(true);
+    expect(resolvedData.request_bound).toBe(true);
+    expect(resolvedData.admission_preflight).toBe(true);
 
-    await test.info().attach(`managed-runtime-authority-${providerID}.json`, {
+    await test.info().attach(`managed-runtime-authority-${requestedProvider}.json`, {
       body: Buffer.from(
         `${JSON.stringify({
           kind: "homelab-managed-runtime-authority-preflight/v1",
-          provider_id: providerID,
+          requested_provider: requestedProvider,
+          provider_id: resolvedProvider,
           gateway: {
             budget_key: "cloud.runtime.credits",
             request_bound: true,

@@ -14,7 +14,11 @@ const baseURL = process.env.PLAYWRIGHT_BASE_URL ?? "http://127.0.0.1:5261";
  */
 export default defineConfig({
   testDir: "./tests/e2e",
-  testMatch: "integration-flow.spec.ts",
+  testMatch: [
+    "integration-flow.spec.ts",
+    "creation-preview.spec.ts",
+    "modern-cloud-data-consent.spec.ts",
+  ],
   timeout: 120_000,
   expect: {
     timeout: 15_000,

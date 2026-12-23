@@ -380,6 +380,7 @@ internal sealed partial class ClientWindow : Form
     private const string LocalDeviceTokenEnv = "HOMELAB_LOCAL_DEVICE_TOKEN";
     private const string LocalRuntimeSessionCredentialTarget = "kombify/techstack/local/runtime-session-secret";
     private const string LocalDeviceCredentialTarget = "kombify/techstack/local/device-session-token";
+    private const string LocalWorkerSigningTarget = "kombify/techstack/local/worker-signing";
     private const string LocalRuntimeEncryptionKeyCredentialTarget = "kombify/techstack/local/runtime-encryption-key";
 
     private readonly ClientConfig _config;
@@ -761,6 +762,14 @@ internal sealed partial class ClientWindow : Form
         start.Environment["HOMELAB_V2_SESSION_SECRET"] = EnsureRuntimeSessionSecret();
         // Wallet, backup and StackKit custody fail closed without this key.
         start.Environment["HOMELAB_ENCRYPTION_KEY"] = EnsureRuntimeEncryptionKey();
+        // The worker routes require their own signing material before the
+        // first HTTP request. Preserve both documented operator settings.
+        if ((!start.Environment.TryGetValue("HOMELAB_WORKER_AGENT_TOKEN_SECRET", out var worker) || string.IsNullOrWhiteSpace(worker)) &&
+            (!start.Environment.TryGetValue("HOMELAB_WORKER_TOKEN_SECRET", out var alias) || string.IsNullOrWhiteSpace(alias)))
+        {
+            start.Environment["HOMELAB_WORKER_AGENT_TOKEN_SECRET"] =
+                EnsureLocalCredential(ClientConfig.CredentialTarget(LocalWorkerSigningTarget), preserveExisting: true);
+        }
         start.Environment["HOMELAB_V2_SESSION_AUDIENCE"] = "homelab-local";
         start.Environment["HOMELAB_V2_DEFAULT_TENANT_ID"] = "default";
         start.Environment["HOMELAB_ALLOW_UNSIGNED_WORKER_TOKEN"] = "1";
@@ -903,12 +912,16 @@ internal sealed partial class ClientWindow : Form
         return WindowsCredentialStore.Read(ClientConfig.CredentialTarget(LocalDeviceCredentialTarget))?.Trim() ?? "";
     }
 
-    private static string EnsureLocalCredential(string target)
+    private static string EnsureLocalCredential(string target, bool preserveExisting = false)
     {
-        var existing = WindowsCredentialStore.Read(target)?.Trim();
+        var existing = WindowsCredentialStore.Read(target, rejectEmpty: preserveExisting)?.Trim();
         if (!string.IsNullOrWhiteSpace(existing) && existing.Length >= 64)
         {
             return existing;
+        }
+        if (preserveExisting && existing is not null)
+        {
+            throw new InvalidOperationException("The saved local credential is invalid.");
         }
 
         var secret = Convert.ToHexString(RandomNumberGenerator.GetBytes(32)).ToLowerInvariant();

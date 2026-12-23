@@ -376,6 +376,7 @@ func (r *JobExecutionReclaimer) reclaimOne(
 		ResultPatch:        patch,
 		ReclaimedAt:        now,
 		ReasonCode:         reasonCode,
+		JobType:            lease.Type,
 	})
 	if err != nil {
 		if errors.Is(err, controlplane.ErrConflict) {
@@ -408,6 +409,11 @@ func (r *JobExecutionReclaimer) reclaimOne(
 		"job_id", lease.JobID, "stack_id", lease.StackID, "tenant_id", lease.TenantID,
 		"reason_code", reasonCode, "provider_effect", providerEffect,
 		"previous_owner_id", lease.OwnerID, "step", lease.Step, "silent_for", silentFor.String())
+	// A hard-stopped move or unwind job tells its owner after the committed
+	// reclaim (APPLICATION-MOVE-UNWIND.md, section 11); nothing else would.
+	if err := r.orch.emitReclaimedApplicationMoveNotice(ctx, r.store, lease); err != nil {
+		return reclaimOutcomeReclaimed, fmt.Errorf("reclaimed job %s: %w", lease.JobID, err)
+	}
 	return reclaimOutcomeReclaimed, nil
 }
 

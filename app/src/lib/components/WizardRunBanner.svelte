@@ -110,9 +110,14 @@
     if (!jobRef) {
       // A run without any job reference (e.g. failed before dispatch) cannot
       // resume on the progress page; send the user back into the wizard.
-      return run.result?.kit_assignment_mode === "join" && run.kit_deployment_id
-        ? `/stacks/${encodeURIComponent(run.kit_deployment_id)}/servers/new`
-        : NEW_SERVER_CREATION_HREF;
+      // It returns to the flow the run belongs to: adding a server, adding
+      // use cases, or founding on a new server.
+      const mode = run.result?.kit_assignment_mode;
+      if (run.kit_deployment_id && (mode === "join" || mode === "extend")) {
+        const flow = mode === "join" ? "servers" : "use-cases";
+        return `/stacks/${encodeURIComponent(run.kit_deployment_id)}/${flow}/new`;
+      }
+      return NEW_SERVER_CREATION_HREF;
     }
     const params = new URLSearchParams();
     params.set("job_id", jobRef);

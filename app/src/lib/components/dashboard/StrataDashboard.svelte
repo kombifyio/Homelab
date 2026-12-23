@@ -949,7 +949,11 @@
                     ? tr("actors.presence.online")
                     : entry.lastSeen
                       ? formatRelative(entry.lastSeen)
-                      : tr("actors.presence.offline")}
+                      : tr(
+                          entry.online === false
+                            ? "actors.presence.offline"
+                            : "actors.presence.unknown",
+                        )}
                 {:else}
                   {entry.status}
                 {/if}

@@ -242,7 +242,11 @@ func ParseSMART(raw []byte, path string, now time.Time) (Reading, error) {
 		if *exit&2 != 0 {
 			r.Status = Inaccessible
 			r.Reason = "device_open_failed"
-		} else {
+		} else if *exit&1 != 0 {
+			// The command line is fixed, so smartctl knows no way to ask this device.
+			r.Status = Unsupported
+			r.Reason = "device_unsupported"
+		} else if r.Status != Unsupported {
 			r.Status = Incomplete
 			r.Reason = "command_failed"
 		}

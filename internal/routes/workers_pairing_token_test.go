@@ -677,3 +677,211 @@ func configureArtifactAdmissionTestIndex(t *testing.T) (string, string) {
 
 	return binaryHash, runtimeHash
 }
+
+// An install-command token pasted into a Proxmox VE shell enrolls the host
+// exactly like a hypervisor pairing token: substrate class, no StackKit, no
+// stack scope and no planned stack server. Every other class mismatch is
+// refused before the owner's single-use capability is consumed.
+func TestWorkerRegisterAdmitsProxmoxHostOnOrdinaryPairingToken(t *testing.T) {
+	t.Setenv("HOMELAB_WORKER_AGENT_TOKEN_SECRET", "worker-secret")
+	cases := []struct {
+		name          string
+		tokenMetadata map[string]any
+		declaration   string
+		wantStatus    int
+	}{
+		{
+			name: "ordinary stack token on proxmox becomes substrate",
+			tokenMetadata: map[string]any{
+				"server_node_role": "worker", "stackkit_foundation": "basement-kit", "spec_node_id": "primary",
+				"requested_services": []string{"media"}, "server_remote_host": "10.0.0.9",
+			},
+			declaration: `"type":"substrate","provider":"proxmox","os":"linux"`,
+			wantStatus:  http.StatusOK,
+		},
+		{
+			name: "host tags cannot reintroduce services, ssh or lease facts on a substrate",
+			tokenMetadata: map[string]any{
+				"server_node_role": "worker", "planned_server_id": "server-planned", "stackkit_foundation": "basement-kit",
+			},
+			declaration: `"type":"substrate","provider":"proxmox","os":"linux","tags":"requested_services=media|jellyfin,server_remote_host=10.0.0.9,server_remote_user=root,lease_id=lease-victim,runtime_lease_id=lease-victim,provider_operation_id=op-1,operation_id=op-1,cloud_init_sha256=sha256:` + strings.Repeat("a", 64) + `,runtime_environment_class=managed"`,
+			wantStatus:  http.StatusOK,
+		},
+		{
+			name:          "ordinary token declared substrate by a non-proxmox host",
+			tokenMetadata: map[string]any{"server_node_role": "worker"},
+			declaration:   `"type":"substrate","provider":"other","os":"linux"`,
+			wantStatus:    http.StatusBadRequest,
+		},
+		{
+			name:          "ordinary token declared substrate by a non-linux host",
+			tokenMetadata: map[string]any{"server_node_role": "worker"},
+			declaration:   `"type":"substrate","provider":"proxmox","os":"darwin"`,
+			wantStatus:    http.StatusBadRequest,
+		},
+		{
+			name:          "managed lease token is never converted",
+			tokenMetadata: map[string]any{"server_node_role": "worker", "lease_id": "lease-1"},
+			declaration:   `"type":"substrate","provider":"proxmox","os":"linux"`,
+			wantStatus:    http.StatusBadRequest,
+		},
+		{
+			name:          "managed runtime lease token is never converted",
+			tokenMetadata: map[string]any{"server_node_role": "worker", "runtime_lease_id": "lease-1"},
+			declaration:   `"type":"substrate","provider":"proxmox","os":"linux"`,
+			wantStatus:    http.StatusBadRequest,
+		},
+		{
+			name:          "hypervisor token redeemed by an ordinary server",
+			tokenMetadata: map[string]any{"server_node_role": "substrate"},
+			declaration:   `"os":"linux"`,
+			wantStatus:    http.StatusBadRequest,
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			store := controlplane.NewMemoryStore()
+			plannedID := runtimeidentity.StackServerID("stack-1", "primary")
+			if _, err := store.UpsertServerRuntime(t.Context(), controlplane.ServerRuntime{
+				ID: plannedID, TenantID: "tenant-1", StackID: "stack-1", OwnerSubjectID: "owner-1",
+				Name: "planned", LifecycleState: "planned", ConnectionState: "pending", HealthState: "unknown",
+			}); err != nil {
+				t.Fatal(err)
+			}
+			rawToken, tokenHash, err := pairingtoken.Generate("tenant-1")
+			if err != nil {
+				t.Fatal(err)
+			}
+			expiresAt := time.Now().UTC().Add(time.Hour)
+			if _, err := store.UpsertPairingToken(t.Context(), controlplane.PairingToken{
+				ID: "pair-pve", TenantID: "tenant-1", OwnerSubjectID: "owner-1", StackID: "stack-1",
+				TokenHash: tokenHash, Status: "active", ExpiresAt: &expiresAt, Metadata: tc.tokenMetadata,
+			}); err != nil {
+				t.Fatal(err)
+			}
+			event, recorder := workerRouteTestEvent(http.MethodPost, "/api/v1/workers/register",
+				fmt.Sprintf(`{"token":%q,"hostname":"pve-1","arch":"amd64",%s}`, rawToken, tc.declaration))
+			if err := (workerRouteHandlers{wst: store, serverStore: store}).register(event); err != nil {
+				t.Fatal(err)
+			}
+			if recorder.Code != tc.wantStatus {
+				t.Fatalf("status/body = %d/%s", recorder.Code, recorder.Body.String())
+			}
+			token, err := store.GetPairingTokenByHash(t.Context(), "tenant-1", tokenHash)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if tc.wantStatus != http.StatusOK {
+				if token.Status != "active" {
+					t.Fatalf("a refused class mismatch consumed the capability: %#v", token)
+				}
+				return
+			}
+			workers, err := store.ListWorkersByTenant(t.Context(), "tenant-1")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(workers) != 1 {
+				t.Fatalf("workers = %#v", workers)
+			}
+			worker := workers[0]
+			if worker.Type != "substrate" || worker.StackID != "" || worker.Approved || worker.Status != "pending" {
+				t.Fatalf("host-declared substrate must enroll unscoped and pending like a hypervisor token: %#v", worker)
+			}
+			for _, key := range []string{"requested_services", "services", "lease_id", "provider_operation_id", "cloud_init_sha256", "runtime_environment_class"} {
+				if worker.Capabilities[key] != nil {
+					t.Fatalf("substrate capability %s = %#v", key, worker.Capabilities)
+				}
+			}
+			serverID, _ := worker.Capabilities["server_id"].(string)
+			if worker.Capabilities["server_node_role"] != "substrate" || serverID == "" || serverID == plannedID || serverID == "server-planned" ||
+				serverID == runtimeidentity.LeaseServerID("lease-victim") {
+				t.Fatalf("substrate capabilities = %#v", worker.Capabilities)
+			}
+			if worker.Resources["server_remote_host"] != nil || worker.Resources["server_remote_user"] != nil {
+				t.Fatalf("ssh provisioning metadata must not follow a substrate: %#v", worker.Resources)
+			}
+			assertNoRegistrationTagFacts(t, worker, "requested_services=", "server_remote_", "lease_id=", "runtime_lease_id=", "operation_id=", "provider_operation_id=", "cloud_init_sha256=", "runtime_environment_class=")
+			servers, err := store.ListServerRuntimesByTenant(t.Context(), "tenant-1", "")
+			if err != nil {
+				t.Fatal(err)
+			}
+			var planned, hypervisor *controlplane.ServerRuntime
+			for index := range servers {
+				switch servers[index].ID {
+				case plannedID:
+					planned = &servers[index]
+				case serverID:
+					hypervisor = &servers[index]
+				}
+			}
+			if planned == nil || planned.WorkerID != "" {
+				t.Fatalf("a hypervisor must never adopt the planned stack server: %#v", servers)
+			}
+			// GET /api/v1/substrates lists exactly the rows carrying this role.
+			if hypervisor == nil || hypervisor.StackID != "" || hypervisor.Metadata["server_node_role"] != "substrate" {
+				t.Fatalf("substrate server row = %#v", servers)
+			}
+		})
+	}
+}
+
+// assertNoRegistrationTagFacts checks the stored tags, which stack operations
+// and deploy payloads parse again, for facts a registration may not supply.
+func assertNoRegistrationTagFacts(t *testing.T, worker controlplane.Worker, prefixes ...string) {
+	t.Helper()
+	raw, _ := worker.Tags["raw"].(string)
+	for _, part := range strings.Split(raw, ",") {
+		for _, prefix := range prefixes {
+			if strings.HasPrefix(strings.TrimSpace(part), prefix) {
+				t.Fatalf("stored tags carry %q: %q", prefix, raw)
+			}
+		}
+	}
+}
+
+// Free-form registration tags never supply lease, planned-server, managed
+// bootstrap or hosting facts on an ordinary server either; only the owner's
+// minted capability carries them.
+func TestWorkerRegisterRefusesTokenOnlyFactsFromTags(t *testing.T) {
+	t.Setenv("HOMELAB_WORKER_AGENT_TOKEN_SECRET", "worker-secret")
+	store := controlplane.NewMemoryStore()
+	rawToken, tokenHash, err := pairingtoken.Generate("tenant-1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	expiresAt := time.Now().UTC().Add(time.Hour)
+	if _, err := store.UpsertPairingToken(t.Context(), controlplane.PairingToken{
+		ID: "pair-tags", TenantID: "tenant-1", OwnerSubjectID: "owner-1",
+		TokenHash: tokenHash, Status: "active", ExpiresAt: &expiresAt, Metadata: map[string]any{"server_node_role": "worker"},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	tags := "rack=a,lease_id=lease-victim,runtime_lease_id=lease-victim,planned_server_id=server-victim,spec_node_id=primary," +
+		"provider_operation_id=op-1,operation_id=op-1,cloud_init_sha256=sha256:" + strings.Repeat("a", 64) + ",runtime_environment_class=managed"
+	event, recorder := workerRouteTestEvent(http.MethodPost, "/api/v1/workers/register",
+		fmt.Sprintf(`{"token":%q,"hostname":"node-1","os":"linux","arch":"amd64","tags":%q}`, rawToken, tags))
+	if err := (workerRouteHandlers{wst: store, serverStore: store}).register(event); err != nil {
+		t.Fatal(err)
+	}
+	if recorder.Code != http.StatusOK {
+		t.Fatalf("status/body = %d/%s", recorder.Code, recorder.Body.String())
+	}
+	workers, err := store.ListWorkersByTenant(t.Context(), "tenant-1")
+	if err != nil || len(workers) != 1 {
+		t.Fatalf("workers = %#v, %v", workers, err)
+	}
+	worker := workers[0]
+	for _, key := range []string{"lease_id", "provider_operation_id", "cloud_init_sha256", "runtime_environment_class"} {
+		if worker.Capabilities[key] != nil {
+			t.Fatalf("capability %s forged from tags: %#v", key, worker.Capabilities)
+		}
+	}
+	if serverID, _ := worker.Capabilities["server_id"].(string); serverID == runtimeidentity.LeaseServerID("lease-victim") || serverID == "server-victim" {
+		t.Fatalf("server identity forged from tags: %#v", worker.Capabilities)
+	}
+	assertNoRegistrationTagFacts(t, worker, "lease_id=", "runtime_lease_id=", "planned_server_id=", "spec_node_id=", "provider_operation_id=", "operation_id=", "cloud_init_sha256=", "runtime_environment_class=")
+	if raw, _ := worker.Tags["raw"].(string); !strings.Contains(raw, "rack=a") {
+		t.Fatalf("ordinary registration tags must be kept: %q", raw)
+	}
+}

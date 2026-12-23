@@ -112,6 +112,8 @@
       {tr("ui.stacksCreatingCreationProgress.theRegistrationRequestIsReady")}
     {:else if creation.hasFailed}
       {tr("ui.stacksCreatingCreationProgress.failedSubtitle")}
+    {:else if creation.isComplete && creation.modernOutcome}
+      <!-- A finished Modern rollout waits for nothing more. -->
     {:else}
       {tr("ui.stacksCreatingCreationProgress.thisMayTakeAFew")}
     {/if}

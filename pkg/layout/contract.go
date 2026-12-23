@@ -53,6 +53,24 @@ const (
 	ManagementObserved = "observed"
 )
 
+// Site kinds of a node in a multi-site (Home plus Cloud) deployment. A node's
+// site kind is known only from how its server was enrolled (the server
+// record's environment class); a node without that evidence has no site kind.
+const (
+	SiteKindHome  = "home"
+	SiteKindCloud = "cloud"
+)
+
+// Site affinities of a workload across a multi-site deployment. Only
+// home-only is a hard constraint: it requires a node positively known to be
+// at home, and a node of unknown site kind does not qualify.
+const (
+	SiteAffinityAny         = ""
+	SiteAffinityPreferHome  = "prefer-home"
+	SiteAffinityHomeOnly    = "home-only"
+	SiteAffinityPreferCloud = "prefer-cloud"
+)
+
 // Resources is a CPU, RAM and storage vector in cores and GB.
 type Resources struct {
 	CPUCores  float64 `json:"cpuCores"`
@@ -106,6 +124,9 @@ type Node struct {
 	State       string `json:"state"`
 	// Primary marks the kit deployment's controller node.
 	Primary bool `json:"primary,omitempty"`
+	// SiteKind is SiteKindHome or SiteKindCloud when the server's enrollment
+	// states it, empty when unknown or when the deployment spans one site.
+	SiteKind string `json:"siteKind,omitempty"`
 	// Roles are the StackSpec node roles (controller, worker, storage, edge)
 	// when the node belongs to a kit deployment.
 	Roles []string `json:"roles,omitempty"`
@@ -127,8 +148,21 @@ type Node struct {
 	// Address is the node's observed site IP, handed to the verification as
 	// an inventory fact; like ObservedAt it stays outside the digest.
 	Address string `json:"address,omitempty"`
+	// StorageCapacity is the observed data-root filesystem and free GiB, handed
+	// to StackKits feasibility; like Address it stays outside the digest.
+	StorageCapacity *StorageCapacity `json:"storageCapacity,omitempty"`
 	// ObservedAt is freshness evidence and stays outside the digest.
 	ObservedAt time.Time `json:"observedAt,omitempty"`
+}
+
+// StorageCapacity is one node's observed data-root filesystem and free space.
+type StorageCapacity struct {
+	SourceRef         string  `json:"sourceRef,omitempty"`
+	Path              string  `json:"path,omitempty"`
+	FreeGiB           float64 `json:"freeGiB,omitempty"`
+	FilesystemType    string  `json:"filesystemType,omitempty"`
+	FilesystemClass   string  `json:"filesystemClass,omitempty"`
+	SupportsOwnership bool    `json:"supportsOwnership,omitempty"`
 }
 
 // Component is an existing workload on a node. Managed components count with
@@ -202,6 +236,9 @@ type Demand struct {
 	CPUUnspecified bool `json:"cpuReservationUnspecified,omitempty"`
 	// Band is the household priority band from the policy profile.
 	Band string `json:"band"`
+	// SiteAffinity is the workload's site preference in a multi-site
+	// deployment; empty everywhere else.
+	SiteAffinity string `json:"siteAffinity,omitempty"`
 	// RequiresRoles are the node roles the release-authored placement asks for.
 	RequiresRoles []string `json:"requiresRoles,omitempty"`
 	// pinReason is the reason of the problem pin on this unit, if any.

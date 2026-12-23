@@ -1,23 +1,31 @@
 package stacks
 
 import (
+	"bytes"
 	"context"
-	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/kombifyio/homelab/internal/gocommon/authsession"
+	commonedgeauth "github.com/kombifyio/homelab/internal/gocommon/edgeauth"
+	"github.com/kombifyio/homelab/internal/gocommon/edgeauth/edgeauthtest"
 	"github.com/kombifyio/homelab/internal/gocommon/identity"
 	"github.com/kombifyio/homelab/internal/readcoalesce"
+	"github.com/kombifyio/homelab/internal/routes/tenantguard"
+	"github.com/kombifyio/homelab/pkg/agentcontrol"
 	"github.com/kombifyio/homelab/pkg/api/agentpb"
 	"github.com/kombifyio/homelab/pkg/config"
 	"github.com/kombifyio/homelab/pkg/controlplane"
 	"github.com/kombifyio/homelab/pkg/httpx"
+	"github.com/kombifyio/homelab/pkg/jobs"
 	"github.com/kombifyio/homelab/pkg/middleware"
 	"github.com/kombifyio/homelab/pkg/monthlyruntime"
 	"github.com/kombifyio/homelab/pkg/orchestrator"
@@ -193,7 +201,6 @@ func TestWizardRunResumeEnforcesPersistedManagedEntitlement(t *testing.T) {
 		features := wizardRunFeatureMap{
 			monthlyruntime.FeatureHomelabManagedRuntime:         true,
 			monthlyruntime.FeatureHomelabManagedRuntimeCloudKit: true,
-			monthlyruntime.FeatureHomelabManagedRuntimeIONOS:    true,
 			"server_hardware_fit":                               true,
 		}
 		h := newSaaSHandlers(store, features)
@@ -220,7 +227,6 @@ func TestWizardRunResumeEnforcesPersistedManagedEntitlement(t *testing.T) {
 		features := wizardRunFeatureMap{
 			monthlyruntime.FeatureHomelabManagedRuntime:         true,
 			monthlyruntime.FeatureHomelabManagedRuntimeCloudKit: true,
-			monthlyruntime.FeatureHomelabManagedRuntimeIONOS:    true,
 			"server_hardware_fit":                               true,
 		}
 		h := newSaaSHandlers(store, features)
@@ -254,7 +260,6 @@ func TestWizardRunResumeEnforcesPersistedManagedEntitlement(t *testing.T) {
 		features := wizardRunFeatureMap{
 			monthlyruntime.FeatureHomelabManagedRuntime:         true,
 			monthlyruntime.FeatureHomelabManagedRuntimeCloudKit: true,
-			monthlyruntime.FeatureHomelabManagedRuntimeIONOS:    true,
 			"server_hardware_fit":                               true,
 			"ionos_standard_photo_memory":                       false,
 		}
@@ -279,12 +284,11 @@ func TestWizardRunResumeEnforcesPersistedManagedEntitlement(t *testing.T) {
 		}
 	})
 
-	t.Run("disabled IONOS base managed runtime entitlement on resume returns 403", func(t *testing.T) {
+	t.Run("disabled managed runtime entitlement on resume returns 403", func(t *testing.T) {
 		store := controlplane.NewMemoryStore()
 		features := wizardRunFeatureMap{
-			monthlyruntime.FeatureHomelabManagedRuntime:         true,
+			monthlyruntime.FeatureHomelabManagedRuntime:         false,
 			monthlyruntime.FeatureHomelabManagedRuntimeCloudKit: true,
-			monthlyruntime.FeatureHomelabManagedRuntimeIONOS:    false,
 			"server_hardware_fit":                               true,
 		}
 		h := newSaaSHandlers(store, features)
@@ -312,7 +316,6 @@ func TestWizardRunResumeEnforcesPersistedManagedEntitlement(t *testing.T) {
 		features := wizardRunFeatureMap{
 			monthlyruntime.FeatureHomelabManagedRuntime:         true,
 			monthlyruntime.FeatureHomelabManagedRuntimeCloudKit: true,
-			monthlyruntime.FeatureHomelabManagedRuntimeIONOS:    true,
 			"server_hardware_fit":                               true,
 		}
 		h := newSaaSHandlers(store, features)
@@ -424,7 +427,10 @@ func TestPrivilegedRouteDecisionIsTheOwnersAlone(t *testing.T) {
 		t.Run(test.name, func(t *testing.T) {
 			ctx := context.Background()
 			if test.claims != nil {
-				ctx = middleware.WithVerifiedStepUp(ctx, *test.claims)
+				ctx = middleware.WithVerifiedStepUp(signedInContext(t), *test.claims)
+			}
+			if test.mode.IsSelfHosted() {
+				ctx = authsession.WithClaims(ctx, &authsession.Claims{})
 			}
 			rec := httptest.NewRecorder()
 			e := &httpx.Event{Request: httptest.NewRequest(http.MethodPost, "/api/v1/stacks/s/stackkit/lifecycle", nil).WithContext(ctx), Response: rec}
@@ -440,6 +446,33 @@ func TestPrivilegedRouteDecisionIsTheOwnersAlone(t *testing.T) {
 			}
 		})
 	}
+}
+
+// signedInContext is the context of a request the Gateway signed for an Auth0
+// sign-in, which only a person's own session gets.
+func signedInContext(t *testing.T) context.Context {
+	t.Helper()
+	const secret = "0123456789abcdef0123456789abcdef" // #nosec G101 -- test fixture
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/stacks/s/retry-rollout", nil)
+	req.Header.Set("X-Kombify-Edge-Auth", "auth0-jwt")
+	req.Header.Set("X-Kombify-Edge-Service", "homelab")
+	req.Header.Set("X-Kombify-Public-Prefix", "/v1/homelab")
+	req.Header.Set("X-Forwarded-Host", "api.kombify.io")
+	req.Header.Set("X-User-ID", "owner-1")
+	req.Header.Set(commonedgeauth.HeaderRequestID, "req-privileged-route")
+	req.Header.Set(commonedgeauth.HeaderOrgID, "tenant-1")
+	req.Header.Set(commonedgeauth.HeaderPrincipalType, middleware.PrincipalTypeUser)
+	edgeauthtest.Sign(t, req, edgeauthtest.Config{Version: commonedgeauth.EdgeSignatureVersionV9, Secret: secret, KeyID: "primary",
+		At: time.Now(), Nonce: fmt.Sprintf("privileged-route-%d", time.Now().UnixNano()), SignedPath: req.URL.RequestURI()})
+	e := &httpx.Event{Request: req, Response: httptest.NewRecorder()}
+	edge := middleware.EdgeIdentityConfig{Mode: config.ModeSaaS, EdgeAuthSecret: secret}
+	if err := middleware.EdgeIdentityMiddlewareWithConfig(edge)(e); err != nil {
+		t.Fatalf("signed sign-in refused: %v", err)
+	}
+	if middleware.VerifiedEdgeEnvelopeFromContext(e.Request.Context()) == nil {
+		t.Fatal("signed sign-in carries no verified envelope")
+	}
+	return e.Request.Context()
 }
 
 func cloneTestSpec(value map[string]any) map[string]any {
@@ -503,10 +536,10 @@ func TestPreparedPrivilegedRouteDecisionIsTheExactSettlement(t *testing.T) {
 	}
 }
 
-// After the owner approved a settlement, the committed spec is that
-// settlement. A retry that replays it (no candidate, or the same one) is still
-// the owner's decision: an agent is refused, and keeping remote reach needs
-// the fresh second factor again.
+// While an approved settlement waits for the server, the stored StackSpec stays
+// the refused one and takes no other change. Repeating the settlement is still
+// the owner's decision: an agent is refused, and keeping remote reach needs the
+// fresh second factor again.
 func TestApprovedPrivilegedRouteSettlementReplayIsTheOwnersAlone(t *testing.T) {
 	committed := cloneTestSpec(map[string]any{
 		"kit":    map[string]any{"slug": "cloud-kit"},
@@ -518,23 +551,30 @@ func TestApprovedPrivilegedRouteSettlementReplayIsTheOwnersAlone(t *testing.T) {
 		t.Fatalf("decision = %+v", decision)
 	}
 	settled := cloneTestSpec(decision.Options[0].CandidateSpec)
-	raw, err := json.Marshal(settled)
+	store := controlplane.NewMemoryStore()
+	stack, err := store.CreateStack(t.Context(), controlplane.CreateStackRequest{
+		ID: "s", TenantID: "tenant-1", OwnerSubjectID: "owner-1", Config: map[string]any{"stack_spec_v2": committed},
+	})
 	if err != nil {
 		t.Fatal(err)
 	}
-	stackConfig := map[string]any{
-		"stack_spec_v2":                      settled,
-		"privileged_route_settlement_sha256": fmt.Sprintf("sha256:%x", sha256.Sum256(raw)),
+	stack, err = store.CompareAndSwapStackConfig(t.Context(), controlplane.StackConfigCAS{TenantID: "tenant-1", StackID: "s",
+		ExpectedUpdatedAt: stack.UpdatedAt, Config: stack.Config, SubmitSettlement: &controlplane.PendingSettlement{JobID: "job-1", Candidate: settled}})
+	if err != nil {
+		t.Fatal(err)
 	}
-	if !orchestrator.ApprovedPrivilegedRouteSettlement(stackConfig, nil) || !orchestrator.ApprovedPrivilegedRouteSettlement(stackConfig, settled) {
-		t.Fatal("a replay of the recorded settlement was not recognised")
+	if len(specv2.LegacyPrivilegedPolicies(StoredStackSpec(stack))) != 1 {
+		t.Fatal("the settlement replaced the stored StackSpec before the server applied it")
 	}
-	if orchestrator.ApprovedPrivilegedRouteSettlement(map[string]any{"stack_spec_v2": settled}, nil) {
-		t.Fatal("a stack without a recorded settlement counted as a replay")
+	_, err = store.CompareAndSwapStackConfig(t.Context(), controlplane.StackConfigCAS{TenantID: "tenant-1", StackID: "s",
+		ExpectedUpdatedAt: stack.UpdatedAt, Config: map[string]any{"stack_spec_v2": settled}})
+	if refusal := tenantguard.ExecutionRefusal(err); refusal == nil {
+		t.Fatalf("another change of a waiting stack = %v", err)
 	}
 	person := middleware.StepUpClaims{PrincipalType: middleware.PrincipalTypeUser}
 	freshPerson := middleware.StepUpClaims{PrincipalType: middleware.PrincipalTypeUser, ACR: middleware.ACRMultiFactor, AuthTime: time.Now().UTC()}
 	agent := middleware.StepUpClaims{PrincipalType: middleware.PrincipalTypeAgent, AgentID: "ainst-1"}
+	signedIn := signedInContext(t)
 	for _, test := range []struct {
 		name   string
 		claims middleware.StepUpClaims
@@ -546,9 +586,9 @@ func TestApprovedPrivilegedRouteSettlementReplayIsTheOwnersAlone(t *testing.T) {
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			rec := httptest.NewRecorder()
-			ctx := middleware.WithVerifiedStepUp(context.Background(), test.claims)
+			ctx := middleware.WithVerifiedStepUp(signedIn, test.claims)
 			e := &httpx.Event{Request: httptest.NewRequest(http.MethodPost, "/api/v1/stacks/s/retry-rollout", nil).WithContext(ctx), Response: rec}
-			err := (crudRouteHandlers{deploymentMode: config.ModeSaaS}).admitApprovedPrivilegedRouteSettlementReplay(e, settled)
+			err := (crudRouteHandlers{deploymentMode: config.ModeSaaS}).admitPrivilegedRouteDecision(e, StoredStackSpec(stack), settled)
 			if test.reason == "" {
 				if err != nil {
 					t.Fatalf("owner replay refused: %v (%s)", err, rec.Body.String())
@@ -607,6 +647,115 @@ func TestStackIdentityReadAuthorizationAndAvailability(t *testing.T) {
 				t.Fatalf("unconfigured identity: %s", rec.Body.String())
 			}
 		}
+	}
+}
+
+func TestWizardMemberAccessPreservesOpenEmptyAndUnknownGrants(t *testing.T) {
+	members, err := decodeHouseholdMembers([]byte(`{"data":{"users":[
+		{"username":"open","apps":"all"},
+		{"username":"revoked","apps":[]},
+		{"username":"unreported"},
+		{"username":"scoped","apps":["photos","files"]}
+	]}}`))
+	if err != nil || len(members) != 4 {
+		t.Fatalf("member readback: %v", err)
+	}
+	if !members[0].AllApps || members[1].AllApps || members[1].Apps == nil || len(members[1].Apps) != 0 ||
+		members[2].AllApps || members[2].Apps != nil || members[3].AllApps || !slices.Equal(members[3].Apps, []string{"photos", "files"}) {
+		t.Fatal("member readback changed the node's app grants")
+	}
+}
+
+func TestWizardInvitationRequiresScopedOwnerApproval(t *testing.T) {
+	store := controlplane.NewMemoryStore()
+	_, err := store.CreateHomelab(t.Context(), controlplane.CreateHomelabRequest{
+		ID: "home", Name: "Household", TenantID: "tenant", OwnerSubjectID: "owner",
+		Intent: map[string]any{"wizard": map[string]any{"household": map[string]any{
+			"profile": "shared", "planned_people": []any{map[string]any{"client_ref": "alex", "email": "alex@example.test"}},
+		}}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = store.CreateStack(t.Context(), controlplane.CreateStackRequest{ID: "stack", HomelabID: "home", TenantID: "tenant", OwnerSubjectID: "owner"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name, apps, receipt string
+		want                int
+		dispatch            bool
+	}{
+		{"missing", "", "", 400, false},
+		{"empty", "[]", "", 400, false},
+		{"null", "null", "", 400, false},
+		{"duplicate", `["photos","photos"]`, "", 400, false},
+		{"unsupported", `["files","ai"]`, "", 400, false},
+		{"owner only", `["vault"]`, "", 400, false},
+		{"unapproved", `["photos","files"]`, "", 400, false},
+		{"inactive", `["photos","files"]`, "", 409, false},
+		{"other person", `["photos","files"]`, "", 409, false},
+		{"no confirmation", `["photos","files"]`, "null", 409, true},
+		{"open", `["photos","files"]`, `"all"`, 409, true},
+		{"different", `["photos","files"]`, `["files","media"]`, 409, true},
+		{"exact", `["photos","files"]`, `["files","photos"]`, 201, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newWizardRunTestHandlers(store, &wizardRunFakeValidator{})
+			h.identitySnapshots = newIdentitySnapshotCoalescer()
+			dispatched := false
+			h.cfg.IdentityRuntime = orchestratorWizardIdentityRuntime{orch: identitySnapshotCommandRunner(func(_ context.Context, req orchestrator.StackKitIdentityCommandRequest) (*agentpb.StackKitResult, error) {
+				switch req.Operation {
+				case agentpb.StackKitOperation_STACKKIT_OPERATION_OWNER_ACTIVATION_STATUS:
+					status := "active"
+					if tc.name == "inactive" {
+						status = "pending"
+					}
+					return &agentpb.StackKitResult{CommandResultJson: []byte(fmt.Sprintf(`{"data":{"status":%q}}`, status))}, nil
+				case agentpb.StackKitOperation_STACKKIT_OPERATION_HOUSEHOLD_LIST:
+					return &agentpb.StackKitResult{CommandResultJson: []byte(`{"data":{"users":[]}}`)}, nil
+				case agentpb.StackKitOperation_STACKKIT_OPERATION_HOUSEHOLD_INVITE:
+					dispatched = true
+					if !req.OwnerApproved || !req.HouseholdAppsSet || !slices.Equal(req.HouseholdApps, []string{"photos", "files"}) {
+						t.Error("dispatched without exact grants")
+					}
+					return &agentpb.StackKitResult{SensitiveResultJson: []byte(fmt.Sprintf(`{"data":{"username":"alex","email":"alex@example.test","apps":%s,"status":"pending","setupURL":"https://id.example.test/setup"}}`, tc.receipt))}, nil
+				default:
+					return nil, errors.New("unexpected operation")
+				}
+			})}
+			body := map[string]any{"owner_approved": tc.name != "unapproved", "client_ref": "alex", "username": "alex", "email": "alex@example.test"}
+			if tc.apps != "" {
+				body["apps"] = json.RawMessage(tc.apps)
+			}
+			if tc.name == "other person" {
+				body["email"] = "other@example.test"
+			}
+			raw, err := json.Marshal(body)
+			if err != nil {
+				t.Fatal(err)
+			}
+			event, rec := stackStoreRequestEvent("owner", "tenant")
+			event.Request.SetPathValue("id", "stack")
+			event.Request.Body = io.NopCloser(bytes.NewReader(raw))
+			if err := h.createHouseholdInvitation(event); err != nil {
+				t.Fatal(err)
+			}
+			if dispatched != tc.dispatch || rec.Code != tc.want {
+				t.Fatalf("status %d, dispatched %t, want %d/%t", rec.Code, dispatched, tc.want, tc.dispatch)
+			}
+			if rec.Code != 201 && strings.Contains(rec.Body.String(), "https://id.example.test/setup") {
+				t.Fatal("unconfirmed link disclosed")
+			}
+			if rec.Code == 201 {
+				var reply struct {
+					Data struct{ Invitation struct{ Apps []string } }
+				}
+				if err := json.Unmarshal(rec.Body.Bytes(), &reply); err != nil || !slices.Equal(reply.Data.Invitation.Apps, []string{"files", "photos"}) {
+					t.Fatal("missing confirmed scope")
+				}
+			}
+		})
 	}
 }
 
@@ -714,5 +863,339 @@ func TestStackIdentityPendingReadRemainsUnavailable(t *testing.T) {
 	}
 	if wire.Data.Owner.Status != "unavailable" || wire.Data.Owner.Reason != "identity_status_pending" {
 		t.Fatalf("running snapshot became a failure: %s", rec.Body.String())
+	}
+}
+
+func TestOwnerDeviceLinksRequireCurrentIdentityAndPublicFingerprint(t *testing.T) {
+	const fp = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+	for _, prefix := range []string{"", "family-"} {
+		value := WizardOwnerActivation{Status: "active", Origin: "https://" + prefix + "id.lab.home", CompanionAddress: "https://" + prefix + "base.lab.home#okf=" + fp}
+		wire := ownerActivationWire(value, false)
+		if wire["hub_url"] != "https://"+prefix+"base.lab.home/device/" || wire["owner_key_fingerprint"] != fp || wire["companion_link"] != "https://kombify.io/app/homelab/enroll#address=https%3A%2F%2F"+prefix+"base.lab.home%23okf%3D"+fp {
+			t.Fatal("expected current origin and pinned address")
+		}
+		if ownerActivationWire(value, true)["companion_link"] != nil {
+			t.Fatal("activation must not return device links")
+		}
+		value.Status = "pending"
+		if ownerActivationWire(value, false)["companion_link"] != nil {
+			t.Fatal("pending identity returned device links")
+		}
+		value.Status = "active"
+		for _, bad := range []string{"https://base.other.test#okf=" + fp, value.CompanionAddress + "&extra=1", value.CompanionAddress[:len(value.CompanionAddress)-1]} {
+			value.CompanionAddress = bad
+			if ownerActivationWire(value, false)["companion_link"] != nil {
+				t.Fatal("unexpected enrollment address")
+			}
+		}
+	}
+}
+
+func TestOwnerDeviceLinksMatchNonDefaultPort(t *testing.T) {
+	const pin = "#okf=AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+	for _, tc := range []struct {
+		issuer, hub string
+		want        bool
+	}{
+		{":8443", ":8443", true},
+		{":8443", ":9443", false},
+		{":65536", ":65536", false},
+		{":0", ":0", false},
+		{":443", ":443", false},
+		{"", ":8443", false},
+	} {
+		value := WizardOwnerActivation{Status: "active", Origin: "https://id.lab.home" + tc.issuer, CompanionAddress: "https://base.lab.home" + tc.hub + pin}
+		wire := ownerActivationWire(value, false)
+		if (wire["companion_link"] != nil) != tc.want || (tc.want && wire["hub_url"] != "https://base.lab.home"+tc.hub+"/device/") {
+			t.Fatalf("unexpected handoff for issuer port %q and Hub port %q", tc.issuer, tc.hub)
+		}
+	}
+}
+
+// unfencedStackKitSender is a command channel without the execution fence or
+// durable command records, like the mTLS gRPC server.
+type unfencedStackKitSender struct{ sent int }
+
+func (s *unfencedStackKitSender) SendStackKitCommand(context.Context, string, *agentpb.StackKitCommand) (*agentpb.StackKitResult, error) {
+	s.sent++
+	return nil, errors.New("unexpected send")
+}
+
+// APPLICATION-MOVE-UNWIND.md section 5.3: on a command channel without the
+// execution fence, the start route refuses a native move with the existing
+// 503 and the reason code, and creates no job.
+func TestNativeMoveStartRefusesACommandChannelWithoutTheFence(t *testing.T) {
+	ctx := t.Context()
+	store := controlplane.NewMemoryStore()
+	for _, stack := range []string{"source-stack", "destination-stack"} {
+		if _, err := store.CreateStack(ctx, controlplane.CreateStackRequest{ID: stack, TenantID: "tenant-1", OwnerSubjectID: "owner-1", Name: stack, Status: "running"}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	sender := &unfencedStackKitSender{}
+	orch := orchestrator.New(&orchestrator.Config{Workers: 1, WorkDir: t.TempDir(), StackStore: store, JobStore: store}, nil)
+	orch.ConfigureStackKitCommander(sender)
+	h := crudRouteHandlers{orch: orch, stackStore: store, jobStore: store, serviceStore: store, serverStore: store}
+
+	body := `{"engine":"native","use_case":"photos","source_agent_id":"source-agent","destination_stack_id":"destination-stack","destination_agent_id":"destination-agent"}`
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/stacks/source-stack/relocations", strings.NewReader(body))
+	req.SetPathValue("id", "source-stack")
+	req.Header.Set("Idempotency-Key", "move-key-00000001")
+	req = req.WithContext(identity.NewContext(ctx, &identity.Identity{UserID: "owner-1", OrgID: "tenant-1"}))
+	rec := httptest.NewRecorder()
+	_ = h.startWorkloadRelocation(&httpx.Event{Request: req, Response: rec})
+
+	if rec.Code != http.StatusServiceUnavailable {
+		t.Fatalf("status %d, body %s", rec.Code, rec.Body.String())
+	}
+	var answer struct {
+		Error struct {
+			Message string         `json:"message"`
+			Details map[string]any `json:"details"`
+		} `json:"error"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &answer); err != nil {
+		t.Fatalf("body %s: %v", rec.Body.String(), err)
+	}
+	if answer.Error.Message != "Relocation prerequisites are unavailable" || answer.Error.Details["reason_code"] != jobs.NativeMoveCommandChannelReasonCode {
+		t.Fatalf("answer %s", rec.Body.String())
+	}
+	if listed, err := store.ListJobsByTenant(ctx, "tenant-1", 10); err != nil || len(listed) != 0 || sender.sent != 0 {
+		t.Fatalf("a refused move created %d jobs (%v) and sent %d commands", len(listed), err, sender.sent)
+	}
+}
+
+// fencedStackKitSender is a command channel with the execution fence and
+// durable command reads, like the HTTPS Hub; it records sends.
+type fencedStackKitSender struct{ unfencedStackKitSender }
+
+func (s *fencedStackKitSender) EnforcesExecutionFence() bool { return true }
+
+func (s *fencedStackKitSender) InspectStackKitCommandForTenant(context.Context, string, string) (agentcontrol.CommandInspection, error) {
+	return agentcontrol.CommandInspection{}, errors.New("unexpected read")
+}
+
+func (s *fencedStackKitSender) WithdrawQueuedStackKitCommandForTenant(context.Context, string, string) (agentcontrol.CommandWithdrawal, error) {
+	return agentcontrol.CommandWithdrawal{}, errors.New("unexpected withdrawal")
+}
+
+func (s *fencedStackKitSender) ListUnresolvedOutcomes(context.Context, string, string) ([]agentcontrol.UnresolvedOutcome, error) {
+	return nil, errors.New("unexpected read")
+}
+
+// recoveryMemoryStore gives the memory store the recovery read of the
+// Postgres store (the move with its payload).
+type recoveryMemoryStore struct{ *controlplane.MemoryStore }
+
+func (s recoveryMemoryStore) GetJobForRecovery(ctx context.Context, tenantID, jobID string) (*controlplane.Job, error) {
+	return s.GetJob(ctx, tenantID, jobID)
+}
+
+// seedUnwindRouteMove stores a native move of owner on source-stack.
+func seedUnwindRouteMove(t *testing.T, store *controlplane.MemoryStore, id, tenant, owner, jobState string, outcome map[string]any) {
+	t.Helper()
+	request := map[string]any{"tenant_id": tenant, "owner_id": owner, "engine": "native", "use_case": "photos",
+		"source": map[string]any{"stack_id": "source-stack", "agent_id": "source-agent", "node_ref": "node-src"}, "destination": map[string]any{"stack_id": "destination-stack", "agent_id": "destination-agent"}}
+	payload := map[string]any{"tenant_id": tenant, "owner_id": owner, "agent_id": "source-agent", "workload_relocation": request,
+		"execution_targets": []any{map[string]any{"stack_id": "source-stack", "agent_id": "source-agent"}, map[string]any{"stack_id": "destination-stack", "agent_id": "destination-agent"}}}
+	result := map[string]any{}
+	if outcome != nil {
+		result["workload_relocation"] = outcome
+	}
+	if _, err := store.CreateJob(t.Context(), controlplane.UpsertJobRequest{ID: id, TenantID: tenant, StackID: "source-stack", Type: "workload_relocation",
+		State: jobState, Payload: payload, Result: result}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// APPLICATION-MOVE-UNWIND.md section 10, route: the owner's unwind claims and
+// enqueues exactly one attempt; every refusal answers its code and claims,
+// creates and sends nothing.
+func TestUnwindRouteAdmitsOnlyTheOwnersInterruptedMove(t *testing.T) {
+	ctx := t.Context()
+	store := controlplane.NewMemoryStore()
+	for _, stack := range []string{"source-stack", "destination-stack"} {
+		if _, err := store.CreateStack(ctx, controlplane.CreateStackRequest{ID: stack, TenantID: "tenant-1", OwnerSubjectID: "owner-1", Name: stack, Status: "running"}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	interrupted := func(state string) map[string]any {
+		return map[string]any{"state": state, "unwind_protocol": 1, "transport": "direct", "transferring_at": time.Now().UTC().Add(-time.Hour).Format(time.RFC3339)}
+	}
+	seedUnwindRouteMove(t, store, "move-ok", "tenant-1", "owner-1", "failed", interrupted("transferring"))
+	seedUnwindRouteMove(t, store, "move-running", "tenant-1", "owner-1", "pending", nil)
+	seedUnwindRouteMove(t, store, "move-completed", "tenant-1", "owner-1", "completed", interrupted("moved"))
+	seedUnwindRouteMove(t, store, "move-exporting", "tenant-1", "owner-1", "failed", interrupted("exporting"))
+	seedUnwindRouteMove(t, store, "move-predesign", "tenant-1", "owner-1", "failed", map[string]any{"state": "transferring"})
+	seedUnwindRouteMove(t, store, "move-other-owner", "tenant-1", "owner-2", "failed", interrupted("transferring"))
+
+	sender := &fencedStackKitSender{}
+	orch := orchestrator.New(&orchestrator.Config{Workers: 1, WorkDir: t.TempDir(), StackStore: store, JobStore: recoveryMemoryStore{store}}, nil)
+	t.Cleanup(orch.Stop)
+	orch.ConfigureStackKitCommander(sender)
+	h := crudRouteHandlers{orch: orch, stackStore: store, jobStore: store, serviceStore: store, serverStore: store}
+
+	type answer struct {
+		Data  map[string]any `json:"data"`
+		Error struct {
+			Details map[string]any `json:"details"`
+		} `json:"error"`
+	}
+	call := func(h crudRouteHandlers, stack, move, body string, who *identity.Identity) (int, answer) {
+		req := httptest.NewRequest(http.MethodPost, "/api/v1/stacks/"+stack+"/relocations/"+move+"/unwind", strings.NewReader(body))
+		req.SetPathValue("id", stack)
+		req.SetPathValue("jobId", move)
+		if who != nil {
+			req = req.WithContext(identity.NewContext(ctx, who))
+		}
+		rec := httptest.NewRecorder()
+		_ = h.unwindWorkloadRelocation(&httpx.Event{Request: req, Response: rec})
+		var got answer
+		_ = json.Unmarshal(rec.Body.Bytes(), &got)
+		return rec.Code, got
+	}
+	owner := &identity.Identity{UserID: "owner-1", OrgID: "tenant-1"}
+	jobCount := func() int {
+		listed, err := store.ListJobsByTenant(ctx, "tenant-1", 100)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return len(listed)
+	}
+	before := jobCount()
+	for _, tc := range []struct {
+		name, stack, move, body string
+		who                     *identity.Identity
+		status                  int
+		reason                  string
+	}{
+		{"no identity", "source-stack", "move-ok", "", nil, http.StatusUnauthorized, ""},
+		{"another owner's move", "source-stack", "move-other-owner", "", owner, http.StatusNotFound, ""},
+		{"another owner calling", "source-stack", "move-ok", "", &identity.Identity{UserID: "owner-2", OrgID: "tenant-1"}, http.StatusNotFound, ""},
+		{"another tenant", "source-stack", "move-ok", "", &identity.Identity{UserID: "owner-1", OrgID: "tenant-2"}, http.StatusNotFound, ""},
+		{"another stack", "destination-stack", "move-ok", "", owner, http.StatusNotFound, ""},
+		{"no such move", "source-stack", "move-missing", "", owner, http.StatusNotFound, ""},
+		{"a body", "source-stack", "move-ok", "{}", owner, http.StatusBadRequest, ""},
+		{"move running", "source-stack", "move-running", "", owner, http.StatusConflict, "move_running"},
+		{"move completed", "source-stack", "move-completed", "", owner, http.StatusConflict, "move_not_unwindable"},
+		{"move exporting", "source-stack", "move-exporting", "", owner, http.StatusConflict, "move_not_unwindable"},
+		{"move before the protocol", "source-stack", "move-predesign", "", owner, http.StatusConflict, "move_not_unwindable"},
+	} {
+		code, got := call(h, tc.stack, tc.move, tc.body, tc.who)
+		if code != tc.status || (tc.reason != "" && got.Error.Details["reason_code"] != tc.reason) {
+			t.Fatalf("%s: %d %+v, want %d %s", tc.name, code, got, tc.status, tc.reason)
+		}
+		if tc.reason == "move_not_unwindable" && got.Error.Details["detail"] == "" {
+			t.Fatalf("%s: no detail: %+v", tc.name, got)
+		}
+	}
+	if after := jobCount(); after != before || sender.sent != 0 {
+		t.Fatalf("refusals created %d jobs and sent %d commands", after-before, sender.sent)
+	}
+	if move, _ := store.GetJob(ctx, "tenant-1", "move-ok"); move.Result["workload_relocation"].(map[string]any)["unwind"] != nil {
+		t.Fatalf("a refusal wrote the move: %v", move.Result)
+	}
+
+	// The command channel without the fence refuses before the claim.
+	unfenced := orchestrator.New(&orchestrator.Config{Workers: 1, WorkDir: t.TempDir(), StackStore: store, JobStore: recoveryMemoryStore{store}}, nil)
+	t.Cleanup(unfenced.Stop)
+	plain := &unfencedStackKitSender{}
+	unfenced.ConfigureStackKitCommander(plain)
+	code, got := call(crudRouteHandlers{orch: unfenced, stackStore: store, jobStore: store}, "source-stack", "move-ok", "", owner)
+	if code != http.StatusServiceUnavailable || got.Error.Details["reason_code"] != jobs.NativeMoveCommandChannelReasonCode || jobCount() != before || plain.sent != 0 {
+		t.Fatalf("unfenced channel: %d %+v, jobs %d", code, got, jobCount()-before)
+	}
+	// A store that cannot read the move with its payload cannot run the
+	// attempt and refuses before the claim.
+	noRecovery := orchestrator.New(&orchestrator.Config{Workers: 1, WorkDir: t.TempDir(), StackStore: store, JobStore: store}, nil)
+	t.Cleanup(noRecovery.Stop)
+	noRecovery.ConfigureStackKitCommander(&fencedStackKitSender{})
+	if code, got = call(crudRouteHandlers{orch: noRecovery, stackStore: store, jobStore: store}, "source-stack", "move-ok", "", owner); code != http.StatusServiceUnavailable || jobCount() != before {
+		t.Fatalf("store without the recovery read: %d %+v", code, got)
+	}
+
+	// A process that does not run unwind jobs (review of part 7, D3) refuses
+	// before the claim.
+	notOwning := orchestrator.New(&orchestrator.Config{Workers: 1, WorkDir: t.TempDir(), StackStore: store, JobStore: recoveryMemoryStore{store},
+		JobTypeFilter: func(kind jobs.JobType) bool { return kind != jobs.JobTypeWorkloadRelocationUnwind }}, nil)
+	t.Cleanup(notOwning.Stop)
+	notOwning.ConfigureStackKitCommander(&fencedStackKitSender{})
+	if code, got = call(crudRouteHandlers{orch: notOwning, stackStore: store, jobStore: store}, "source-stack", "move-ok", "", owner); code != http.StatusServiceUnavailable || jobCount() != before {
+		t.Fatalf("a process without unwind jobs: %d %+v, jobs %d", code, got, jobCount()-before)
+	}
+	if move, _ := store.GetJob(ctx, "tenant-1", "move-ok"); move.Result["workload_relocation"].(map[string]any)["unwind"] != nil {
+		t.Fatalf("a process without unwind jobs claimed: %v", move.Result)
+	}
+
+	// The owner's eligible move: 202, one pending attempt, then unwind_running.
+	code, got = call(h, "source-stack", "move-ok", "", owner)
+	if code != http.StatusAccepted || got.Data["unwind_job_id"] != "move-ok-unwind-1" || got.Data["epoch"] != float64(1) {
+		t.Fatalf("eligible move: %d %+v", code, got)
+	}
+	unwindJob, err := store.GetJob(ctx, "tenant-1", "move-ok-unwind-1")
+	if err != nil || unwindJob.Type != "workload_relocation_unwind" || unwindJob.StackID != "source-stack" || unwindJob.Payload["relocation_job_id"] != "move-ok" {
+		t.Fatalf("unwind job %+v %v", unwindJob, err)
+	}
+	if queued, ok := orch.Queue().Get("move-ok-unwind-1"); !ok || queued.Snapshot().Type != jobs.JobTypeWorkloadRelocationUnwind {
+		t.Fatalf("the claimed attempt was not enqueued")
+	}
+	if code, got = call(h, "source-stack", "move-ok", "", owner); code != http.StatusConflict || got.Error.Details["reason_code"] != "unwind_running" {
+		t.Fatalf("second click: %d %+v", code, got)
+	}
+	if jobCount() != before+1 || sender.sent != 0 {
+		t.Fatalf("jobs %d, sent %d", jobCount()-before, sender.sent)
+	}
+}
+
+// failingWakeStore claims like the memory store but cannot read the claimed
+// unwind job back, so the claim commits and its job cannot be woken.
+type failingWakeStore struct{ recoveryMemoryStore }
+
+func (s failingWakeStore) GetJobForRecovery(ctx context.Context, tenantID, jobID string) (*controlplane.Job, error) {
+	if strings.Contains(jobID, "-unwind-") {
+		return nil, controlplane.ErrConflict
+	}
+	return s.recoveryMemoryStore.GetJobForRecovery(ctx, tenantID, jobID)
+}
+
+// Review of part 7, F3: a failure after the claim committed is not a refused
+// claim. It answers the generic refusal, never move_not_unwindable or the
+// deleted source stack, and the claimed job stays pending for the next
+// claim after 60 s to cancel.
+func TestUnwindRouteReportsAFailureAfterTheClaimAsSuch(t *testing.T) {
+	ctx := t.Context()
+	store := controlplane.NewMemoryStore()
+	for _, stack := range []string{"source-stack", "destination-stack"} {
+		if _, err := store.CreateStack(ctx, controlplane.CreateStackRequest{ID: stack, TenantID: "tenant-1", OwnerSubjectID: "owner-1", Name: stack, Status: "running"}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	seedUnwindRouteMove(t, store, "move-ok", "tenant-1", "owner-1", "failed", map[string]any{"state": "transferring", "unwind_protocol": 1, "transport": "direct"})
+	orch := orchestrator.New(&orchestrator.Config{Workers: 1, WorkDir: t.TempDir(), StackStore: store, JobStore: failingWakeStore{recoveryMemoryStore{store}}}, nil)
+	t.Cleanup(orch.Stop)
+	orch.ConfigureStackKitCommander(&fencedStackKitSender{})
+	h := crudRouteHandlers{orch: orch, stackStore: store, jobStore: store}
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/stacks/source-stack/relocations/move-ok/unwind", nil)
+	req.Body = nil
+	req.SetPathValue("id", "source-stack")
+	req.SetPathValue("jobId", "move-ok")
+	req = req.WithContext(identity.NewContext(ctx, &identity.Identity{UserID: "owner-1", OrgID: "tenant-1"}))
+	rec := httptest.NewRecorder()
+	_ = h.unwindWorkloadRelocation(&httpx.Event{Request: req, Response: rec})
+	var answer struct {
+		Error struct {
+			Message string         `json:"message"`
+			Details map[string]any `json:"details"`
+		} `json:"error"`
+	}
+	_ = json.Unmarshal(rec.Body.Bytes(), &answer)
+	if rec.Code != http.StatusServiceUnavailable || answer.Error.Message != "Relocation prerequisites are unavailable" || answer.Error.Details["reason_code"] != nil {
+		t.Fatalf("a failure after the claim answered %d %s", rec.Code, rec.Body.String())
+	}
+	if job, err := store.GetJob(ctx, "tenant-1", "move-ok-unwind-1"); err != nil || job.State != "pending" {
+		t.Fatalf("the claimed job %+v %v", job, err)
+	}
+	if _, queued := orch.Queue().Get("move-ok-unwind-1"); queued {
+		t.Fatal("a job that could not be read back was enqueued")
 	}
 }

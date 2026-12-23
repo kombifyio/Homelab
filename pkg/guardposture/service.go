@@ -305,10 +305,16 @@ func (s *Service) securityRecord(report *SecurityReport, now time.Time) (Securit
 }
 
 func backupRecord(report *BackupReport, now time.Time) BackupRecord {
+	var rows []PhotoLibrary
+	if report.Status == ObservationObserved && report.ReasonCode == "" {
+		rows = ValidPhotoLibraries(report.PhotoLibraries)
+	}
 	return BackupRecord{
-		Status: report.Status, ReasonCode: report.ReasonCode, Ready: report.Ready,
+		PhotoLibraries: rows,
+		Status:         report.Status, ReasonCode: report.ReasonCode, Ready: report.Ready,
 		SnapshotState: report.SnapshotState, LastSnapshotAt: report.LastSnapshotAt,
 		RestoreState: report.RestoreState, LastRestoreAt: report.LastRestoreAt, ReportedAt: now,
+		DriveCopy: report.DriveCopy,
 	}
 }
 

@@ -77,7 +77,13 @@
 </script>
 
 <svelte:head>
-  <title>{tr("layout.addUseCases.pageTitle")}</title>
+  <title
+    >{tr(
+      entry?.process === "stack" || entry?.process === "place-on-server"
+        ? "wizard.title"
+        : "layout.addUseCases.pageTitle",
+    )}</title
+  >
 </svelte:head>
 
 <!-- The module fills the host's frame, so the wizard fits one screen and its
@@ -109,7 +115,9 @@
             existingServerId={entry.server}
             embedded
           />
-        {:else if entry.process === "stack"}
+        {:else}
+          <!-- Founding, and an entry that names no deployment or server to
+               act on: the general flow asks for the target itself. -->
           <ConfigurationFlow {initialConfig} embedded />
         {/if}
       {/key}

@@ -119,6 +119,13 @@ export interface LayoutAssignmentView {
   band: LayoutBand;
   provenance: string;
   reasons: LayoutReason[];
+  /** The kind of the site of the assigned server, where the deployment declares it. */
+  site_kind?: "home" | "cloud";
+  /**
+   * A Modern Homelab Cloud placement of an app that keeps data: it goes
+   * there only with the person's consent, otherwise the use case goes home.
+   */
+  cloud_data?: boolean;
 }
 
 export interface LayoutExistingView {
@@ -187,6 +194,8 @@ export interface LayoutRecommendationView {
 export interface LayoutRecommendationAcceptance {
   id: string;
   proposal_digest: string;
+  /** Workloads of its cloud_data assignments whose data may stay on the Cloud. */
+  cloud_data_consent?: string[];
 }
 
 /**

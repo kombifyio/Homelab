@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"sort"
+	"strings"
 )
 
 const committedStackSpecsKey = "committed_stack_spec_snapshots"
@@ -157,7 +158,13 @@ func CommittedStackSpecDigest(raw []byte) (string, error) {
 	if generation == nil {
 		generation = map[string]any{}
 	}
-	generation["target"] = "terramate"
+	target := "terramate"
+	if kit, _ := spec["kit"].(map[string]any); kit != nil {
+		if slug, _ := kit["slug"].(string); strings.TrimSpace(slug) == "modern-homelab" {
+			target = "compose"
+		}
+	}
+	generation["target"] = target
 	spec["generation"] = generation
 	canonical, err := json.Marshal(spec)
 	if err != nil {
@@ -218,8 +225,16 @@ func retainCommittedStackSpecs(stack Stack, proposed map[string]any, target *Com
 	if err != nil {
 		return nil, err
 	}
-	for _, config := range []map[string]any{stack.Config, proposed} {
-		if spec := config["stack_spec_v2"]; spec != nil {
+	specs := []any{stack.Config["stack_spec_v2"], proposed["stack_spec_v2"]}
+	if pending, err := PendingSettlementOf(proposed); err != nil {
+		return nil, err
+	} else if pending != nil {
+		// The owner approved this document; its rollout's INIT binds the
+		// native representation to it before it is the stored StackSpec.
+		specs = append(specs, pending.Candidate)
+	}
+	for _, spec := range specs {
+		if spec != nil {
 			raw, err := json.Marshal(spec)
 			if err != nil {
 				return nil, err

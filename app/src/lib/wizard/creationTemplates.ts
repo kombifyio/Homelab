@@ -86,7 +86,6 @@ export const STANDARD_STARTS: Record<
       "smart-home",
       "ai",
       "game",
-      "network",
       "automation",
       "marketplace",
     ],
@@ -267,18 +266,13 @@ export function goalTemplates(
   );
 }
 
-/** A ring (conic) or a stripe (linear) split into equal parts, one per colour. */
-export function ringGradient(
-  colors: readonly string[],
-  shape: "ring" | "stripe" = "ring",
-): string | undefined {
+/** A conic ring split into equal parts, one per colour. */
+export function ringGradient(colors: readonly string[]): string | undefined {
   if (colors.length === 0) return undefined;
   const share = 100 / colors.length;
   const stops = colors.map(
     (color, index) =>
       `${color} ${(index * share).toFixed(2)}% ${((index + 1) * share).toFixed(2)}%`,
   );
-  return shape === "ring"
-    ? `conic-gradient(${stops.join(", ")})`
-    : `linear-gradient(to bottom, ${stops.join(", ")})`;
+  return `conic-gradient(${stops.join(", ")})`;
 }

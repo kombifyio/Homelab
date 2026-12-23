@@ -17,7 +17,7 @@ const legacyDatabase = "techstack"
 // The library waits for the canonical credential while this supervisor moves
 // the persisted database identity. Intent survives a crash between SQL and
 // private-record writes; a successful restart uses only the Homelab identity.
-func (c *operatorCustody) migrateLegacyIdentity(ctx context.Context, canonicalDSN string, port uint32) error {
+func (c *operatorCustody) migrateLegacyIdentity(ctx context.Context, canonicalDSN string) error {
 	_, system, _ := strings.Cut(c.record.PhysicalIdentity, "@")
 	maintenance := func(user, password string) string {
 		u, _ := url.Parse(canonicalDSN)
@@ -77,7 +77,7 @@ func (c *operatorCustody) migrateLegacyIdentity(ctx context.Context, canonicalDS
 		if err != nil || !recognized {
 			return errors.New("legacy database is not the recognized native owner installation; nothing was renamed")
 		}
-		if _, err := ensureRuntimeOwner(ctx, u.String(), port); err != nil {
+		if _, err := ensureRuntimeOwner(ctx, u.String()); err != nil {
 			return err
 		}
 		c.record.IdentityMigration = true

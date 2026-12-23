@@ -28,12 +28,13 @@ const (
 	updateModeAdoptRequired   = "adopt_required"
 	updateModeUnavailable     = "unavailable"
 
-	versionSourceImageTag        = "image_tag"
-	versionSourceImageLabel      = "image_label"
-	versionSourceStackKit        = "stackkit"
-	versionSourceImageDigest     = "image_digest"
-	reasonCompilerReleaseUnknown = "compiler_release_unknown"
-	reasonUpdateCheckDisabled    = "update_check_disabled"
+	versionSourceImageTag               = "image_tag"
+	versionSourceImageLabel             = "image_label"
+	versionSourceStackKit               = "stackkit"
+	versionSourceImageDigest            = "image_digest"
+	reasonCompilerReleaseUnknown        = "compiler_release_unknown"
+	reasonUpdateCheckDisabled           = "update_check_disabled"
+	reasonSecurityObservabilityDisabled = "security_observability_disabled"
 )
 
 // serviceVersion is the version/update fact of one service or application.
@@ -88,6 +89,9 @@ func (v *serviceVersion) installedApplication() (string, string) {
 func (h *serviceRuntimeHandlers) serviceVersionFor(ctx context.Context, service controlplane.ServiceRuntime, server *controlplane.ServerRuntime, fresh bool) *serviceVersion {
 	image := stringFromAnyMap(service.Metadata, "image")
 	label := stringFromAnyMap(service.Metadata, "image_version")
+	if ownApplicationNameOf(service) != "" {
+		return h.ownApplicationVersionFor(ctx, service, server, image, label)
+	}
 	if serviceregistry.CanonicalManagementState(service.ManagementState) == serviceregistry.ManagementManaged {
 		// Handlers built without their own pin (the inventory and stack
 		// operations projections) use the shared one, so every read advertises
@@ -100,6 +104,7 @@ func (h *serviceRuntimeHandlers) serviceVersionFor(ctx context.Context, service 
 		version := managedVersion(ctx, service, server, image, label, pinned, fresh)
 		version.ImageDigest = serviceImageDigest(service)
 		applyApplicationReleases(ctx, version, service, server, image, label)
+		applyDatabaseFact(version, databaseFactFor(ctx, image, label, true, fresh))
 		return version
 	}
 	if appcatalog.ParseImage(image).Repo == "" && label == "" {
@@ -107,6 +112,7 @@ func (h *serviceRuntimeHandlers) serviceVersionFor(ctx context.Context, service 
 	}
 	current, source, reason := appcatalog.CurrentVersion(image, label)
 	version := &serviceVersion{Image: image, ImageDigest: serviceImageDigest(service), UpdateMode: updateModeAdoptRequired, ReasonCode: reason}
+	version.Database = databaseFactFor(ctx, image, label, false, fresh)
 	if current == "" {
 		return version
 	}
@@ -116,6 +122,61 @@ func (h *serviceRuntimeHandlers) serviceVersionFor(ctx context.Context, service 
 		return version
 	}
 	result := h.updates.Check(image, current)
+	if !result.CheckedAt.IsZero() {
+		checkedAt := result.CheckedAt.UTC()
+		version.CheckedAt = &checkedAt
+	}
+	version.ReasonCode = result.ReasonCode
+	if result.Latest != "" {
+		version.Latest, version.UpdateAvailable = result.Latest, result.Newer
+	}
+	return version
+}
+
+// ownApplicationVersionFor evaluates update and CVE metadata for a stacked own
+// application (managed by construction; never UpdateMode: "adopt_required").
+// It prefers the preserved upstream source_image over a local sha256 image ID
+// so appcatalog.UpdateChecker and appreleases query the upstream repository,
+// and gates CVE/update checks on the explicit security_observability opt-in.
+func (h *serviceRuntimeHandlers) ownApplicationVersionFor(ctx context.Context, service controlplane.ServiceRuntime, server *controlplane.ServerRuntime, observedImage, label string) *serviceVersion {
+	effectiveImage := h.ownApplicationSourceImage(ctx, service)
+	if effectiveImage == "" {
+		effectiveImage = observedImage
+	}
+	if appcatalog.ParseImage(effectiveImage).Repo == "" && label == "" {
+		return nil
+	}
+	current, source, reason := appcatalog.CurrentVersion(effectiveImage, label)
+	version := &serviceVersion{
+		Current:     current,
+		Source:      source,
+		Image:       effectiveImage,
+		ImageDigest: serviceImageDigest(service),
+		UpdateMode:  updateModeUnavailable,
+		ReasonCode:  reason,
+	}
+	opts := h.ownApplicationIntegrationOptions(ctx, service)
+	if opts == nil || !opts.SecurityObservability {
+		if version.ReasonCode == "" {
+			version.ReasonCode = reasonSecurityObservabilityDisabled
+		}
+		return version
+	}
+	// Opted-in stacked applications evaluate the verified advisory/release feed
+	// first (matching recognized catalog apps) and fall back to upstream OCI
+	// registry tag checks for custom or non-catalog images.
+	applyApplicationReleases(ctx, version, service, server, effectiveImage, label)
+	if version.Latest != "" {
+		return version
+	}
+	if version.Current == "" {
+		return version
+	}
+	if h.updates == nil {
+		version.ReasonCode = reasonUpdateCheckDisabled
+		return version
+	}
+	result := h.updates.Check(effectiveImage, version.Current)
 	if !result.CheckedAt.IsZero() {
 		checkedAt := result.CheckedAt.UTC()
 		version.CheckedAt = &checkedAt
@@ -168,7 +229,8 @@ func managedVersion(ctx context.Context, service controlplane.ServiceRuntime, se
 	}
 	installed, available := stackKitReleaseVersion(node.Installed.GetVersion()), stackKitReleaseVersion(node.UpdateAvailable)
 	if order, comparable := appcatalog.CompareVersions(available, installed); installed == "" || available == "" || !comparable || order <= 0 ||
-		available != stackKitReleaseVersion(pinned) {
+		available != stackKitReleaseVersion(pinned) || jobs.PocketID3UpgradeHeld(installed, available) ||
+		controlplane.StackKitsUpdatesOnHold || jobs.UpgradeNeedsTargetCLI(installed) {
 		return measured
 	}
 	return &serviceVersion{Current: installed, Source: versionSourceStackKit, Image: image, Latest: available,
@@ -239,7 +301,7 @@ func stackKitReleaseVersion(identity string) string {
 // only while its server admits the stack upgrade.
 func updateAllowed(service controlplane.ServiceRuntime, version *serviceVersion, server *controlplane.ServerRuntime) bool {
 	if version == nil || !version.UpdateAvailable || version.UpdateMode != updateModeStackKitUpgrade ||
-		service.MutationLock.Locked() || len(serviceGroupLockSources(service)) != 0 || server == nil || adoptedApplication(&service) {
+		service.MutationLock.Locked() || len(serviceGroupLockSources(service)) != 0 || server == nil || adoptedApplication(&service) || ownApplicationNameOf(service) != "" {
 		return false
 	}
 	for _, action := range serverStackActions(*server) {
@@ -255,7 +317,7 @@ func updateAllowed(service controlplane.ServiceRuntime, version *serviceVersion,
 // keep their backup schedule). Reading a locked service is not a mutation, and
 // neither is backing it up, so the owner guardrail does not suppress it.
 func backupAllowed(service controlplane.ServiceRuntime, server *controlplane.ServerRuntime) bool {
-	if server == nil || adoptedApplication(&service) || !serverKitHoldsBackupCustody(*server) ||
+	if server == nil || adoptedApplication(&service) || ownApplicationNameOf(service) != "" || !serverKitHoldsBackupCustody(*server) ||
 		serviceregistry.CanonicalManagementState(service.ManagementState) != serviceregistry.ManagementManaged {
 		return false
 	}
@@ -296,11 +358,15 @@ func pinnedStackKitRelease() func() string {
 }
 
 // applicationActionUnion folds per-component allowed actions into the
-// application-wide set the card offers.
+// application-wide set the card offers. Moving a database is no update of the
+// application: that `update` stays on the database component.
 func applicationActionUnion(components []serviceRuntimeResponse) []string {
 	offered := map[string]bool{}
 	for _, component := range components {
 		for _, action := range component.AllowedActions {
+			if action == serviceActionUpdate && component.Version != nil && component.Version.UpdateMode == updateModeDatabaseUpgrade {
+				continue
+			}
 			switch action {
 			case serviceActionStart, serviceActionStop, serviceActionRestart, serviceActionLogs, serviceActionUpdate, serviceActionAdopt:
 				offered[action] = true

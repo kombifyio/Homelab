@@ -2,17 +2,30 @@ package specv2
 
 import (
 	"fmt"
+	"maps"
+	"net/netip"
+	"slices"
+
+	"github.com/kombifyio/homelab/internal/stackkitrelease"
 	"github.com/kombifyio/homelab/internal/substrate"
 )
 
 func hasSmartHomeSelection(intent WizardIntent) bool {
 	s := intent.UseCaseSettings["smart-home"]
-	return s["operating-form"] != nil || s["instance-origin"] != nil
+	return s["operating-form"] != nil || s["instance-origin"] != nil || s["lan-discovery"] != nil || s["matter-server"] != nil || s["homekit-bridge-ip"] != nil
+}
+
+func validHomeKitBridgeIPv4(raw string) bool {
+	addr, err := netip.ParseAddr(raw)
+	if err != nil {
+		return false
+	}
+	return addr.Is4() && addr.IsPrivate() && addr.String() == raw
 }
 
 // proposeSmartHomeSelection changes only a newly authored proposal. Admission
 // and the pinned CLI still validate the selected release contract afterwards.
-func proposeSmartHomeSelection(seed map[string]any, intent WizardIntent, authored *GoalAuthoring) error {
+func proposeSmartHomeSelection(seed map[string]any, intent WizardIntent, authored *GoalAuthoring, catalog *stackkitrelease.UseCaseCatalog) error {
 	if !hasSmartHomeSelection(intent) {
 		return nil
 	}
@@ -41,16 +54,61 @@ func proposeSmartHomeSelection(seed map[string]any, intent WizardIntent, authore
 	} else if mode == "haos" {
 		alternative, module = "home-assistant-haos", "stackkits-home-assistant-haos-runtime"
 	}
+	original, ok := authored.Workloads["smart-home"].(map[string]any)
+	if !ok {
+		return fmt.Errorf("pinned release does not author the selected Smart Home workload")
+	}
+	flags := map[string]bool{}
+	for _, id := range []string{"lan-discovery", "matter-server"} {
+		if raw, supplied := s[id]; supplied {
+			enabled, valid := raw.(bool)
+			if !valid {
+				return fmt.Errorf("Smart Home %s requires a boolean", id)
+			}
+			flags[id] = enabled
+		}
+	}
+	homeKitIP := ""
+	if raw, supplied := s["homekit-bridge-ip"]; supplied {
+		ip, valid := raw.(string)
+		if !valid {
+			return fmt.Errorf("Smart Home homekit-bridge-ip requires a string")
+		}
+		if ip != "" && !validHomeKitBridgeIPv4(ip) {
+			return fmt.Errorf("Smart Home homekit-bridge-ip %q must be a canonical RFC 1918 IPv4 address", ip)
+		}
+		homeKitIP = ip
+	}
+	enabled := flags["lan-discovery"] || flags["matter-server"] || homeKitIP != ""
+	if flags["matter-server"] && !flags["lan-discovery"] {
+		return fmt.Errorf("local Matter Server requires explicit home network discovery permission")
+	}
+	if homeKitIP != "" && !flags["lan-discovery"] {
+		return fmt.Errorf("Apple Home bridge requires explicit home network discovery permission")
+	}
+	if original["alternative"] != "home-assistant" {
+		if enabled || module != "" {
+			return fmt.Errorf("the selected Smart Home alternative cannot use Home Assistant installation settings")
+		}
+		// Form defaults in the wizard must never replace a different hub.
+		return nil
+	}
+	if enabled && module != "" {
+		return fmt.Errorf("local discovery, Matter Server and Apple Home bridge require a new Home Assistant Container")
+	}
 	owned, _ := seed["workloads"].(map[string]any)
 	if existing, exists := owned["smart-home"]; exists {
 		entry, ok := existing.(map[string]any)
 		if !ok || entry["alternative"] != alternative {
 			return fmt.Errorf("existing Smart Home workload requires an explicit migration, not replacement during creation")
 		}
+		if enabled {
+			return fmt.Errorf("configure discovery on the existing Smart Home installation separately")
+		}
 		return nil
 	}
-	if _, supported := authored.Workloads["smart-home"]; !supported {
-		return fmt.Errorf("pinned release does not author the selected Smart Home workload")
+	if enabled {
+		return proposeSmartHomeDiscovery(seed, intent, original, flags, homeKitIP, authored, catalog)
 	}
 	if module == "" {
 		return nil
@@ -62,6 +120,71 @@ func proposeSmartHomeSelection(seed map[string]any, intent WizardIntent, authore
 		authored.ModuleProfiles = map[string]map[string]any{}
 	}
 	authored.ModuleProfiles["smart-home"] = map[string]any{module: map[string]any{"computeProfile": "standard"}}
+	return nil
+}
+
+// An opt-in companion setting is executable only when the release advertises
+// both the installing setting and the corresponding typed input on Home
+// Assistant Container.
+func proposeSmartHomeDiscovery(seed map[string]any, intent WizardIntent, entry map[string]any, flags map[string]bool, homeKitIP string, authored *GoalAuthoring, catalog *stackkitrelease.UseCaseCatalog) error {
+	kit, _ := seed["kit"].(map[string]any)
+	placement, _ := entry["placement"].(map[string]any)
+	sites, _ := placement["siteRefs"].([]any)
+	if seed["apiVersion"] != NativeSpecAPIVersion || kit["slug"] == KitSlugCloud || len(sites) != 1 || sites[0] != "home" {
+		return fmt.Errorf("Smart Home discovery requires native Home placement")
+	}
+	if homeKitIP != "" {
+		for _, pub := range intent.Access.Publications {
+			if pub.ServiceID == "smart-home" && pub.Exposure == "public" {
+				return fmt.Errorf("Apple Home bridge requires a private Home route (local or remote-private), not public exposure")
+			}
+		}
+	}
+	if catalog == nil {
+		return fmt.Errorf("Smart Home discovery requires a pinned release catalog")
+	}
+	useCase, _ := catalog.FindUseCase("smart-home")
+	var container stackkitrelease.UseCaseAlternative
+	hasContainer := false
+	for _, alt := range useCase.Alternatives {
+		if alt.ID == "home-assistant" {
+			container = alt
+			hasContainer = true
+			break
+		}
+	}
+	if !hasContainer || container.Configuration == nil {
+		return fmt.Errorf("pinned release has no Home Assistant Container configuration")
+	}
+	old, _ := entry["settings"].(map[string]any)
+	settings := map[string]any{}
+	maps.Copy(settings, old)
+	for _, id := range []string{"lan-discovery", "matter-server"} {
+		if !flags[id] {
+			continue
+		}
+		setting, declared := useCase.FindSetting(id)
+		if !declared || setting.Kind != "toggle" || setting.Realization != "install" ||
+			!slices.ContainsFunc(container.Configuration.Settings, func(input stackkitrelease.UseCaseConfigurationSetting) bool {
+				return input.Key == id && input.Type == "boolean"
+			}) {
+			return fmt.Errorf("pinned release does not support Smart Home %s", id)
+		}
+		settings[id] = true
+	}
+	if homeKitIP != "" {
+		setting, declared := useCase.FindSetting("homekit-bridge-ip")
+		if !declared || setting.Kind != "text" || setting.Realization != "install" ||
+			!slices.ContainsFunc(container.Configuration.Settings, func(input stackkitrelease.UseCaseConfigurationSetting) bool {
+				return input.Key == "homekit-bridge-ip" && input.Type == "string"
+			}) {
+			return fmt.Errorf("pinned release does not support Smart Home homekit-bridge-ip")
+		}
+		settings["homekit-bridge-ip"] = homeKitIP
+	}
+	proposal := maps.Clone(entry)
+	proposal["settings"] = settings
+	authored.Workloads["smart-home"] = proposal
 	return nil
 }
 

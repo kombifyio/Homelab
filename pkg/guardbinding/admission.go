@@ -77,7 +77,19 @@ type Posture struct {
 	// BindingPin reports whether the root pin file holds a binding signing key.
 	// It is present, absent, or unreadable, and it carries no key material.
 	BindingPin string `json:"binding_pin,omitempty"`
+	// Terminal is whether an application terminal can open through this
+	// Guard (design 9.3). Absent from Guards that predate it.
+	Terminal string `json:"terminal,omitempty"`
 }
+
+// Application terminal postures (design 9.3).
+const (
+	PostureTerminalAvailable         = "available"
+	PostureTerminalHostOff           = "host_off"
+	PostureTerminalEngineUnsupported = "engine_unsupported"
+	PostureTerminalUnitsStale        = "units_stale"
+	PostureTerminalUnsupported       = "unsupported"
+)
 
 // Normalize bounds an untrusted posture before the control plane stores it.
 func (p Posture) Normalize() Posture {
@@ -97,6 +109,12 @@ func (p Posture) Normalize() Posture {
 	case BindingPinPresent, BindingPinAbsent, BindingPinUnreadable:
 	default:
 		p.BindingPin = ""
+	}
+	switch p.Terminal {
+	case "", PostureTerminalAvailable, PostureTerminalHostOff, PostureTerminalEngineUnsupported,
+		PostureTerminalUnitsStale, PostureTerminalUnsupported:
+	default:
+		p.Terminal = PostureTerminalUnsupported
 	}
 	return p
 }

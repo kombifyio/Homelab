@@ -7,6 +7,7 @@ import (
 	"strconv"
 	"time"
 
+	"github.com/kombifyio/homelab/pkg/guardtelemetry"
 	"github.com/shirou/gopsutil/v4/cpu"
 	"github.com/shirou/gopsutil/v4/disk"
 	"github.com/shirou/gopsutil/v4/host"
@@ -102,6 +103,9 @@ func (c *SystemCollector) Collect(ctx context.Context) ([]Sample, error) {
 	partitions, err := disk.PartitionsWithContext(ctx, false)
 	if err == nil {
 		for _, p := range partitions {
+			if guardtelemetry.PackedImage(p.Fstype) {
+				continue
+			}
 			usage, err := disk.UsageWithContext(ctx, p.Mountpoint)
 			if err != nil {
 				continue

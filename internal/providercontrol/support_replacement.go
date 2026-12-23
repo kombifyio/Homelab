@@ -1215,7 +1215,7 @@ func (a *NativeAdmission) InspectSupportReplacementCapacity(
 	if err != nil {
 		return SupportReplacementCapacitySnapshot{}, err
 	}
-	held, err := countHeldManagedRuntimeCapacity(ctx, tx, tenantID, rec.OwnerSubjectID)
+	held, err := countHeldManagedRuntimeCapacity(ctx, tx, tenantID, rec.OwnerSubjectID, "")
 	if err != nil {
 		return SupportReplacementCapacitySnapshot{}, err
 	}

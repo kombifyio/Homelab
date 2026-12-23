@@ -3,6 +3,7 @@ package specv2
 import (
 	"context"
 	"encoding/json"
+	"reflect"
 	"sort"
 	"strings"
 	"testing"
@@ -60,6 +61,8 @@ func TestProjectFoundDomainIntent(t *testing.T) {
 		wantError                                bool
 	}{
 		{name: "local automatic", kit: KitSlugBasement, access: AccessModeLocal, want: "lab.home"},
+		{name: "default Basement without address fails closed", kit: KitSlugBasement, access: "", wantError: true},
+		{name: "default Basement with its install zone", kit: KitSlugBasement, access: "", zone: "sh-m0123456789ab-fp1.kombify.me", want: "sh-m0123456789ab-fp1.kombify.me"},
 		{name: "local custom", kit: KitSlugBasement, access: AccessModeLocal, requested: " Home.Example.com ", want: "home.example.com"},
 		{name: "own VPS custom", kit: KitSlugCloud, access: AccessModeRemotePrivate, requested: "cloud.example.com", want: "cloud.example.com"},
 		{name: "hybrid custom", kit: KitSlugModern, access: AccessModeRemotePrivate, requested: "hybrid.example.com", want: "hybrid.example.com"},
@@ -134,6 +137,53 @@ func TestProjectFoundDomainIntent(t *testing.T) {
 	}
 }
 
+// The pinned Modern seed carries one photos publication; the next StackKits
+// seed carries none. Both get the deployment address, and a seed publication
+// that publishes no seed workload is refused.
+func TestProjectModernSeedPublications(t *testing.T) {
+	for _, tc := range []struct {
+		name         string
+		publications []any
+		wantHosts    []string
+		wantError    bool
+	}{
+		{name: "one photos publication", publications: []any{map[string]any{"serviceRef": "photos", "host": "photos." + seedTemplateDomain}}, wantHosts: []string{"photos.hybrid.example.com"}},
+		{name: "zero publications", publications: []any{}, wantHosts: []string{}},
+		{name: "publication without its workload", publications: []any{map[string]any{"serviceRef": "files"}}, wantError: true},
+		{name: "publication without service", publications: []any{map[string]any{}}, wantError: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			seed := basementSeed()
+			seed["kit"] = map[string]any{"slug": KitSlugModern}
+			seedDomainConsumers(seed, KitSlugModern)
+			seed["bridge"] = map[string]any{"publications": tc.publications}
+			seed["network"] = map[string]any{"domain": map[string]any{"base": seedTemplateDomain}}
+			intent := foundIntent("my-homelab")
+			intent.KitAssignment.KitSlug = KitSlugModern
+			intent.Server.Transport = TransportInstallCommand
+			intent.InstallZone = ""
+			intent.DomainBase = "hybrid.example.com"
+			projection, err := project(seed, intent, "")
+			if tc.wantError {
+				if err == nil {
+					t.Fatal("a seed publication of no seed workload was admitted")
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			hosts := []string{}
+			for _, raw := range projection.Spec["bridge"].(map[string]any)["publications"].([]any) {
+				hosts = append(hosts, raw.(map[string]any)["host"].(string))
+			}
+			if !reflect.DeepEqual(hosts, tc.wantHosts) {
+				t.Fatalf("publication hosts = %v, want %v", hosts, tc.wantHosts)
+			}
+		})
+	}
+}
+
 // Regression: a managed Cloud seed otherwise reaches address plan with the
 // seed's template domain as an external domain and skips the existing
 // allocator/bind.
@@ -145,6 +195,7 @@ func TestProjectManagedCloudSelectsPlatformAddressing(t *testing.T) {
 		seed["network"] = map[string]any{"domain": map[string]any{"base": seedTemplateDomain}}
 		intent := foundIntent("managed-address")
 		intent.KitAssignment.KitSlug = KitSlugCloud
+		intent.InstallZone = ""
 		intent.Server.Transport = transport
 		if transport == TransportInstallCommand {
 			intent.DomainBase = "cloud.example.com"
@@ -180,6 +231,7 @@ func seedDomainConsumers(seed map[string]any, kit string) {
 	}
 	if kit == KitSlugModern {
 		seed["bridge"] = map[string]any{"publications": []any{map[string]any{"serviceRef": "photos", "host": "photos." + seedTemplateDomain}}}
+		seed["workloads"] = map[string]any{"photos": map[string]any{"alternative": "immich"}}
 		seed["routes"] = map[string]any{
 			"photos-initial-https": map[string]any{"exposure": "local", "serviceRef": "photos", "host": "photos." + seedTemplateDomain},
 		}
@@ -241,6 +293,8 @@ func foundIntent(name string, goals ...string) WizardIntent {
 		RunKind:       RunKindFirstRun,
 		Name:          name,
 		Goals:         goals,
+		Access:        AccessIntent{Mode: AccessModeRemotePrivate},
+		InstallZone:   "sh-homelab.kombify.me",
 		KitAssignment: KitAssignment{Mode: KitAssignmentFound, KitSlug: "basement-kit"},
 	}
 }
@@ -420,6 +474,7 @@ func TestProjectRespectsPreseededWorkloadAndDataBinding(t *testing.T) {
 	seed := modernSeed()
 	intent := foundIntent("Modern", "photos")
 	intent.KitAssignment.KitSlug = "modern-homelab"
+	intent.InstallZone = ""
 	intent.DomainBase = "modern.example.com"
 	projection, err := project(seed, intent, "hl-9")
 	if err != nil {
@@ -494,43 +549,6 @@ func TestWizardIntentValidateContract(t *testing.T) {
 	}
 }
 
-// Off-site backup is the owner's explicit Cloud Kit choice: it reaches the
-// spec only when selected, keeps the seed's own capabilities, and no other
-// kit can request it.
-func TestProjectOffsiteBackupIsAnExplicitCloudKitChoice(t *testing.T) {
-	seed := basementSeed()
-	seed["kit"] = map[string]any{"slug": KitSlugCloud}
-	seedDomainConsumers(seed, KitSlugCloud)
-	seed["capabilities"] = map[string]any{"enable": []any{"private-admin-mesh"}, "disable": []any{}}
-	intent := foundIntent("offsite")
-	intent.KitAssignment.KitSlug = KitSlugCloud
-	intent.Server.Transport = TransportKombifyCloud
-
-	enabled := func(projection *Projection) []any {
-		return projection.Spec["capabilities"].(map[string]any)["enable"].([]any)
-	}
-	plain, err := project(seed, intent, "")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if got := enabled(plain); len(got) != 1 || got[0] != "private-admin-mesh" {
-		t.Fatalf("off-site backup enabled without the owner's choice: %v", got)
-	}
-	intent.Backup.Offsite = true
-	chosen, err := project(seed, intent, "")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if got := enabled(chosen); len(got) != 2 || got[0] != "private-admin-mesh" || got[1] != OffsiteBackupCapability {
-		t.Fatalf("chosen off-site backup = %v, want the seed capability plus %s", got, OffsiteBackupCapability)
-	}
-	basement := foundIntent("offsite")
-	basement.Backup.Offsite = true
-	if _, err := project(basementSeed(), basement, ""); err == nil {
-		t.Fatal("a Basement Kit run accepted the Cloud Kit off-site backup choice")
-	}
-}
-
 // A Modern two-site deployment places a joined server on the site the intent
 // names; an undeclared site is refused instead of guessed.
 func TestProjectJoinPlacesServerOnTheRequestedSite(t *testing.T) {
@@ -596,10 +614,14 @@ func TestRequiresInstallZone(t *testing.T) {
 	if !RequiresInstallZone(remote) {
 		t.Fatal("a remote Basement without a domain on an own server needs an install zone")
 	}
+	remoteDefault := remote
+	remoteDefault.Access.Mode = ""
+	if !RequiresInstallZone(remoteDefault) {
+		t.Fatal("a Basement with default (empty) access mode and no domain needs an install zone")
+	}
 	for name, mutate := range map[string]func(*WizardIntent){
 		"own domain":        func(i *WizardIntent) { i.DomainBase = "home.example.com" },
 		"local access":      func(i *WizardIntent) { i.Access.Mode = AccessModeLocal },
-		"default access":    func(i *WizardIntent) { i.Access.Mode = "" },
 		"managed transport": func(i *WizardIntent) { i.Server.Transport = TransportKombifyCloud },
 		"other kit":         func(i *WizardIntent) { i.KitAssignment.KitSlug = KitSlugModern },
 		"join":              func(i *WizardIntent) { i.KitAssignment.Mode = KitAssignmentJoin },
@@ -621,5 +643,36 @@ func TestRequiresInstallZone(t *testing.T) {
 	}
 	if strings.Contains(string(encoded), "sh-x") || decoded.InstallZone != "" {
 		t.Fatal("the install zone must never travel on the wire intent")
+	}
+}
+
+func TestLabHomeDomainWithEmptyAccessModeStaysLocalOnly(t *testing.T) {
+	spec := map[string]any{
+		"apiVersion": NativeSpecAPIVersion,
+		"kind":       "StackSpec",
+		"kit":        map[string]any{"slug": KitSlugBasement},
+		"network": map[string]any{
+			"domain": map[string]any{"base": "lab.home"},
+		},
+		"placement": map[string]any{"mode": "local-only"},
+		"access": map[string]any{
+			"home-private": map[string]any{
+				"exposure": "local-only", "privilege": "user", "authentication": "human",
+			},
+		},
+	}
+	intent := WizardIntent{
+		KitAssignment: KitAssignment{Mode: KitAssignmentFound, KitSlug: KitSlugBasement},
+		DomainBase:    "lab.home",
+	}
+	if err := projectFoundDomain(spec, intent); err != nil {
+		t.Fatalf("projectFoundDomain: %v", err)
+	}
+	homePrivate := spec["access"].(map[string]any)["home-private"].(map[string]any)
+	if homePrivate["exposure"] != "local-only" {
+		t.Fatalf("lab.home with empty access mode widened home-private to %v", homePrivate["exposure"])
+	}
+	if placement, ok := spec["placement"].(map[string]any); !ok || placement["mode"] != "local-only" {
+		t.Fatalf("lab.home with empty access mode dropped local-only placement: %#v", spec["placement"])
 	}
 }

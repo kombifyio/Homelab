@@ -32,6 +32,18 @@ func GuidanceForCard(card *GovernedCard) *UserGuidance {
 			NextSteps: []string{"Do not treat this backup check as approval of remote administration."},
 		}
 	}
+	if has["backup-retained-apply-unfinished"] {
+		const warning = "These results describe the homelab as of its last finished change. A later change did not finish; apps it added are not in the backup yet."
+		if guidance := backupCheckGuidance(has); guidance != nil && card.Evidence.Status != "succeeded" {
+			guidance.Body += " " + warning
+			return guidance
+		}
+		return &UserGuidance{
+			Title:     "Backup of the last finished change",
+			Body:      warning,
+			NextSteps: []string{"Repeat the change that did not finish, then check the backup again."},
+		}
+	}
 	if card.Evidence.Status == "succeeded" {
 		return nil
 	}
@@ -43,6 +55,15 @@ func GuidanceForCard(card *GovernedCard) *UserGuidance {
 				"The owner can choose local-only administration: it stops answering from outside the server's own network, and nothing else changes.",
 				"Or the owner keeps it reachable from outside after a fresh second factor; every sign-in there then asks for an enrolled device and owner step-up.",
 				"Until the owner decides, every other change to this stack is refused. An agent can prepare the choice from the stack's server details; only the owner confirms it, on the stack's server page in Homelab.",
+			},
+		}
+	}
+	if has["stackkit-restart-plan-changed"] {
+		return &UserGuidance{
+			Title: "The homelab was changed in the meantime",
+			Body:  "The applied plan on the server changed after this restart was approved, so the application was not restarted.",
+			NextSteps: []string{
+				"Ask for the restart again against the current homelab state.",
 			},
 		}
 	}
@@ -59,8 +80,25 @@ func backupCheckGuidance(has map[string]bool) *UserGuidance {
 			Title: "No backup is set up on this server",
 			Body:  "The server answered that it has no backup repository, so there is no snapshot or restore receipt to check.",
 			NextSteps: []string{
-				"Basement Kit and the home server of a Modern Homelab: on the server, run `stackkit backup configure`, take a first snapshot with `stackkit backup run` and keep it current with `stackkit backup schedule enable --owner-approve`.",
-				"Cloud Kit managed by kombify: enable the backup of the stack in Homelab Runtime; its managed backup schedule creates the repository and the first snapshot. Check again after that first run.",
+				"Local backup belongs to every server, with or without a plan. Update the server and apply the stack again: current StackKits set the backup up and start its daily schedule by themselves.",
+				"If it is still missing afterwards, run `stackkit backup ensure` on the server; it repeats the setup and names the reason.",
+			},
+		}
+	case has["stackkit-invalid-stackspec"], has["stackkit-backup-retained-apply-unusable"], has["stackkit-privileged-route-owner-decision-required"]:
+		return &UserGuidance{
+			Title: "This server cannot be backed up",
+			Body:  "Its StackKits release does not accept a field in the stored description of this home, so no backup runs.",
+			NextSteps: []string{
+				"Homelab gives the server the current StackKits command by itself; that one backs the home up from its last installation. Check again after an hour.",
+				"If the check still fails, open the server's configuration: `stackkit backup status` names the field to correct. Apply the stack afterwards.",
+			},
+		}
+	case has["stackkit-stack-not-applied"]:
+		return &UserGuidance{
+			Title: "Nothing is installed on this server yet",
+			Body:  "The server answered that no StackKit installation was completed on it, so there is no backup to check.",
+			NextSteps: []string{
+				"Finish the installation of the stack in Homelab, then set up its backup and check again.",
 			},
 		}
 	case has["stackkit-backup-source-unavailable"]:

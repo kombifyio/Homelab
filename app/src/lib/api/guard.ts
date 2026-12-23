@@ -15,7 +15,10 @@ import type { CanonicalGuardReach, CanonicalServer } from "./registry";
 // ---------------------------------------------------------------------------
 
 export type GuardSecurityState =
-  "compliant" | "drifted" | "unknown" | "exception_only";
+  | "compliant"
+  | "drifted"
+  | "unknown"
+  | "exception_only";
 
 /** An approved exception, reduced to the fields a person can read. */
 export interface GuardException {
@@ -193,6 +196,24 @@ export interface GuardEvidence {
   round_trip?: GuardRoundTripEvidence;
   worker: GuardWorkerEvidence;
   extension: GuardReadModelExtension;
+  /** The server's StackKits release does not accept its stored StackSpec. */
+  settings_refused?: boolean;
+}
+
+/** Reason codes of a backup check that stopped at the stored StackSpec. */
+const SETTINGS_REFUSED_REASONS = new Set([
+  "invalid_stackspec",
+  "backup_retained_apply_unusable",
+  "privileged_route_owner_decision_required",
+]);
+
+/** Whether the server itself reported that it refuses its stored StackSpec. */
+export function serverRefusesSettings(
+  server: CanonicalServer | null | undefined,
+): boolean {
+  return SETTINGS_REFUSED_REASONS.has(
+    server?.recovery?.backup?.reason_code ?? "",
+  );
 }
 
 function record(value: unknown): Record<string, unknown> | null {
@@ -506,6 +527,7 @@ export function collectGuardEvidence(
       parseRoundTripEvidence(carried) ?? parseRoundTripEvidence(capabilities),
     worker: parseWorkerEvidence(capabilities ?? carried),
     extension: parseGuardReadModel(server),
+    ...(serverRefusesSettings(server) ? { settings_refused: true } : {}),
   };
 }
 
@@ -528,7 +550,9 @@ export interface GuardUnresolvedOutcome {
 }
 
 export type GuardOutcomeDisposition =
-  "verified_applied" | "verified_not_applied" | "accept_unknown";
+  | "verified_applied"
+  | "verified_not_applied"
+  | "accept_unknown";
 
 export interface GuardOutcomeResolution {
   command_id: string;
@@ -768,12 +792,26 @@ export interface StackKitsUpdateProposal {
   };
 }
 
+/** The weekly window in which checked application versions install. */
+export interface ApplicationUpdateWindow {
+  /** ISO weekdays, Monday is 1, in ascending order. */
+  days: number[];
+  /** Local `HH:mm` in `time_zone`; an earlier end is on the next day. */
+  start: string;
+  end: string;
+  time_zone: string;
+}
+
 export interface StackKitsUpdateView {
   worker_id: string;
   stack_id: string;
   behavior: StackKitsUpdateBehavior;
+  /** Absent while applications are not updated without a click. */
+  application_window?: ApplicationUpdateWindow;
   installed?: string;
   available?: string;
+  /** The newest release; absent when Homelab cannot say. Newer than installed without available: not offered here yet. */
+  newest?: string;
   /** The public StackKits changelog. */
   changelog_url?: string;
   proposal?: StackKitsUpdateProposal;
@@ -807,10 +845,17 @@ export async function getStackKitsUpdate(
 export async function setStackKitsUpdateBehavior(
   workerId: string,
   behavior: StackKitsUpdateBehavior,
+  applicationWindow?: ApplicationUpdateWindow,
 ): Promise<StackKitsUpdateView> {
   const res = await fetchApi<StackKitsUpdateView>(
     `/api/v1/workers/${encodeURIComponent(workerId)}/stackkits-update/behavior`,
-    { method: "PUT", body: JSON.stringify({ behavior }) },
+    {
+      method: "PUT",
+      body: JSON.stringify({
+        behavior,
+        ...(applicationWindow ? { application_window: applicationWindow } : {}),
+      }),
+    },
   );
   return res.data;
 }

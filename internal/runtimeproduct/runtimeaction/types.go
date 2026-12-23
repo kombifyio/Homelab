@@ -94,9 +94,7 @@ type NodePlatformTarget struct {
 	EnvironmentUUID string `json:"environmentUuid,omitempty"`
 }
 type NodeBootstrap struct {
-	KomodoCoreAddress   string        `json:"komodo_core_address,omitempty"`
-	KomodoOnboardingKey string        `json:"komodo_onboarding_key,omitempty"`
-	SSH                 *SSHBootstrap `json:"ssh,omitempty"`
+	SSH *SSHBootstrap `json:"ssh,omitempty"`
 }
 
 // SSHBootstrap has no key file path: platform node SSH uses inline key

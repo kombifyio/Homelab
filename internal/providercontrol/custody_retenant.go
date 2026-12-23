@@ -900,7 +900,7 @@ func (a *NativeAdmission) ReadmitArchivedManagedRuntime(ctx context.Context, req
 	if result.HostKeyPinsRebound, err = rebindRuntimeHostKeyPinsTx(ctx, tx, req, admitted.Lease); err != nil {
 		return CustodyReadmission{}, err
 	}
-	if result.HeldCapacity, err = countHeldManagedRuntimeCapacity(ctx, tx, req.ToTenantID, req.SubjectID); err != nil {
+	if result.HeldCapacity, err = countHeldManagedRuntimeCapacity(ctx, tx, req.ToTenantID, req.SubjectID, ""); err != nil {
 		return CustodyReadmission{}, err
 	}
 	result.CapacityLimit = grant.Limit

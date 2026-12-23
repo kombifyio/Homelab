@@ -2,7 +2,6 @@ package orchestrator
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"strings"
@@ -11,7 +10,6 @@ import (
 	"github.com/kombifyio/homelab/internal/stackkitrelease"
 	"github.com/kombifyio/homelab/pkg/controlplane"
 	"github.com/kombifyio/homelab/pkg/jobs"
-	"github.com/kombifyio/homelab/pkg/runtimeconvergence"
 	"github.com/kombifyio/homelab/pkg/securityupdate"
 	"github.com/kombifyio/homelab/pkg/stackkitsupdate"
 )
@@ -24,11 +22,17 @@ var ErrStackKitsUpdateUnavailable = errors.New("StackKits update management is u
 // installed and pending release, the proposal for the pending one and what
 // happened to the last update.
 type StackKitsUpdateView struct {
-	WorkerID  string `json:"worker_id"`
-	StackID   string `json:"stack_id"`
-	Behavior  string `json:"behavior"`
-	Installed string `json:"installed,omitempty"`
-	Available string `json:"available,omitempty"`
+	WorkerID              string                     `json:"worker_id"`
+	StackID               string                     `json:"stack_id"`
+	Behavior              string                     `json:"behavior"`
+	ApplicationWindow     *controlplane.UpdateWindow `json:"application_window,omitempty"`
+	NextApplicationWindow *UpdateInterval            `json:"next_application_window,omitempty"`
+	Installed             string                     `json:"installed,omitempty"`
+	Available             string                     `json:"available,omitempty"`
+	// Newest is the newest release Homelab knows. It can be newer than Installed
+	// while Available is empty: the update is not offered for this node yet. It is
+	// absent when Homelab cannot say whether Installed is the newest one.
+	Newest string `json:"newest,omitempty"`
 	// ChangelogURL is the public StackKits changelog.
 	ChangelogURL string `json:"changelog_url,omitempty"`
 	// Proposal is present while a release is available.
@@ -38,6 +42,13 @@ type StackKitsUpdateView struct {
 	// LastUpgrade is the outcome of the last governed upgrade on the node; a
 	// failed one was rolled back to Installed.
 	LastUpgrade *controlplane.WorkerStackKitsTarget `json:"last_upgrade,omitempty"`
+}
+
+// UpdateInterval previews the current or next policy slot in UTC. It does
+// not predict whether a release or installation will be eligible.
+type UpdateInterval struct {
+	Start time.Time `json:"start"`
+	End   time.Time `json:"end"`
 }
 
 func (o *Orchestrator) stackKitsUpdateStore() (controlplane.WorkerStackKitsUpdateStore, error) {
@@ -76,44 +87,63 @@ func (o *Orchestrator) StackKitsUpdate(ctx context.Context, tenantID, ownerID, w
 	return o.stackKitsUpdateView(ctx, worker), nil
 }
 
-// SetStackKitsUpdateBehavior stores the owner's update setting of a node and
-// evaluates the pending update at once, so "install automatically" starts it.
-func (o *Orchestrator) SetStackKitsUpdateBehavior(ctx context.Context, tenantID, ownerID, workerID, behavior string) (StackKitsUpdateView, error) {
-	if !controlplane.ValidStackKitsUpdateBehavior(behavior) {
-		return StackKitsUpdateView{}, fmt.Errorf("unknown update behavior %q", behavior)
+// SetStackKitsUpdateBehavior stores the owner's update setting of a node.
+// Editing the application window alone never starts a StackKits release.
+func (o *Orchestrator) SetStackKitsUpdateBehavior(ctx context.Context, tenantID, ownerID, workerID, behavior string, window *controlplane.UpdateWindow) (StackKitsUpdateView, error) {
+	if strings.TrimSpace(ownerID) == "" || !controlplane.ValidUpdateSetting(behavior, window) {
+		return StackKitsUpdateView{}, fmt.Errorf("invalid update setting or missing owner")
 	}
 	store, err := o.stackKitsUpdateStore()
 	if err != nil {
 		return StackKitsUpdateView{}, err
 	}
-	if _, err := o.ownedStackKitsWorker(ctx, tenantID, ownerID, workerID); err != nil {
+	worker, err := o.ownedStackKitsWorker(ctx, tenantID, ownerID, workerID)
+	if err != nil {
 		return StackKitsUpdateView{}, err
 	}
 	if err := store.SetWorkerStackKitsUpdateBehavior(ctx, tenantID, workerID, controlplane.WorkerStackKitsUpdateBehavior{
-		Behavior: behavior, SetBy: ownerID, SetAt: time.Now().UTC(),
+		Behavior: behavior, ApplicationWindow: window, SetBy: ownerID, SetAt: time.Now().UTC(),
 	}); err != nil {
 		return StackKitsUpdateView{}, err
 	}
-	if _, err := o.EvaluateStackKitsUpdate(ctx, tenantID, workerID); err != nil {
-		o.log.Warn("stackkits_update_evaluation_failed", "worker_id", workerID, "error", err.Error())
+	if controlplane.WorkerStackKitsUpdateBehaviorOf(worker).Behavior != behavior {
+		if _, err := o.EvaluateStackKitsUpdate(ctx, tenantID, workerID); err != nil {
+			o.log.Warn("stackkits_update_evaluation_failed", "worker_id", workerID, "error", err.Error())
+		}
 	}
 	return o.StackKitsUpdate(ctx, tenantID, ownerID, workerID)
 }
 
 func (o *Orchestrator) stackKitsUpdateView(ctx context.Context, worker *controlplane.Worker) StackKitsUpdateView {
+	setting := controlplane.WorkerStackKitsUpdateBehaviorOf(worker)
 	view := StackKitsUpdateView{
 		WorkerID: worker.ID, StackID: worker.StackID,
-		Behavior: controlplane.WorkerStackKitsUpdateBehaviorOf(worker).Behavior,
+		Behavior: setting.Behavior,
+	}
+	if setting.SetBy == worker.OwnerSubjectID && setting.SetBy != "" && !setting.SetAt.IsZero() {
+		view.ApplicationWindow = setting.ApplicationWindow
+		if start, end, ok := view.ApplicationWindow.Next(time.Now()); ok {
+			view.NextApplicationWindow = &UpdateInterval{Start: start, End: end}
+		}
 	}
 	view.Installed, view.Available = nodeStackKitsReleases(worker)
 	if attempt, ok := controlplane.WorkerStackKitsUpdateAttemptOf(worker); ok {
 		view.Started = &attempt
 	}
-	if target, ok := controlplane.WorkerStackKitsTargetOf(worker); ok && target.Source == "" {
+	if target, ok := controlplane.WorkerStackKitsTargetOf(worker); ok && target.Source != controlplane.StackKitsTargetSourceFirstRollout && target.Outcome != controlplane.StackKitsTargetApproved {
 		view.LastUpgrade = &target
 	}
 	if notes, err := stackkitrelease.PinnedReleaseNotes(); err == nil {
 		view.ChangelogURL = notes.ChangelogURL
+		newest, known := stackkitrelease.ParseReleaseVersion(notes.Version)
+		if installed, ok := stackkitrelease.ParseReleaseVersion(view.Installed); ok && known {
+			switch order := stackkitrelease.CompareReleaseVersions(newest, installed); {
+			case order == 0:
+				view.Newest = view.Installed
+			case order > 0:
+				view.Newest = notes.Version
+			}
+		}
 	}
 	if view.Available != "" {
 		proposal, _ := o.stackKitsProposal(ctx, worker, view.Installed, view.Available)
@@ -152,32 +182,69 @@ func (o *Orchestrator) stackKitsProposal(ctx context.Context, worker *controlpla
 }
 
 // nodeStackKitsReleases reads the installed and the pending release the
-// node's Guard last reported.
+// node's Guard last reported. A held release (jobs.PocketID3UpgradeHeld) is not
+// pending: it is neither offered to the owner nor started automatically.
 func nodeStackKitsReleases(worker *controlplane.Worker) (installed, available string) {
-	raw, err := json.Marshal(worker.Resources["runtime_convergence"])
-	if err != nil {
-		return "", ""
-	}
-	var snapshot runtimeconvergence.Snapshot
-	if json.Unmarshal(raw, &snapshot) != nil {
-		return "", ""
-	}
-	if snapshot, err = runtimeconvergence.Normalize(snapshot); err != nil {
-		return "", ""
-	}
-	for _, component := range snapshot.Components {
-		if component.Name != runtimeconvergence.StackKitsRuntimeComponent {
-			continue
+	installed, available = jobs.ReportedStackKitsReleases(worker)
+	if previous := controlplane.WorkerStackKitsUpgradeUnfinished(worker, installed); previous != "" {
+		// The node runs, or was to run, the CLI of an update that did not
+		// succeed; the home is still on the previous release, so the update
+		// stays offered, also while the Guard reports no release.
+		if available == "" {
+			available = installed
 		}
-		installed = component.Version
-		if component.Release != nil {
-			installed = component.Release.Version
+		if target, ok := controlplane.WorkerStackKitsTargetOf(worker); ok && available == "" {
+			available = target.Version
 		}
-		if component.UpdateAvailable != nil {
-			available = component.UpdateAvailable.Version
-		}
+		installed = previous
+	}
+	if installed != "" && jobs.UpgradeSourceTooOld(installed) {
+		available = ""
+	}
+	if controlplane.StackKitsUpdatesOnHold {
+		available = ""
+	}
+	if available != "" && jobs.PocketID3UpgradeHeld(installed, available) {
+		available = ""
 	}
 	return installed, available
+}
+
+// requireUpgradeNotHeld refuses an upgrade before a job exists when it crosses
+// the held Pocket ID step or the node reports no installed release.
+func (o *Orchestrator) requireUpgradeNotHeld(ctx context.Context, request jobs.StackKitLifecycleRequest) error {
+	if controlplane.StackKitsUpdatesOnHold {
+		return fmt.Errorf("%w: %w", ErrStackKitLifecycleUnavailable, jobs.ErrStackKitsUpdatesOnHold)
+	}
+	if o.workerStore == nil {
+		return nil // no node record exists; the dispatch check still applies
+	}
+	worker, err := o.workerStore.GetWorker(ctx, request.TenantID, request.AgentID)
+	if err != nil {
+		return fmt.Errorf("read the node's StackKits release before the upgrade: %w", err)
+	}
+	installed, unfinished := "", false
+	if worker != nil {
+		if stackKitsUpgradeSucceeded(worker, request.TargetRelease) {
+			return fmt.Errorf("%w: the homelab already runs StackKits %s", ErrStackKitLifecycleUnavailable, request.TargetRelease)
+		}
+		installed, _ = jobs.ReportedStackKitsReleases(worker)
+		// A home whose last update did not succeed is judged by the release it
+		// is on, not by the newer CLI its node already runs.
+		if previous := controlplane.WorkerStackKitsUpgradeUnfinished(worker, installed); previous != "" {
+			installed, unfinished = previous, true
+		}
+	}
+	if installed != "" && jobs.UpgradeSourceTooOld(installed) {
+		return fmt.Errorf("%w: %w", ErrStackKitLifecycleUnavailable, jobs.ErrUpgradeSourceTooOld)
+	}
+	if jobs.PocketID3UpgradeHeld(installed, request.TargetRelease) {
+		return fmt.Errorf("%w: %w", ErrStackKitLifecycleUnavailable, jobs.ErrPocketID3UpgradeHeld)
+	}
+	if installed != "" && !unfinished && jobs.UpgradeNeedsTargetCLI(installed) {
+		return o.requireNoStoppedService(ctx, request)
+	}
+	return nil
 }
 
 // EvaluateStackKitsUpdate starts a node's pending update when its setting is
@@ -274,7 +341,7 @@ func (o *Orchestrator) securityRemoteActionAdmitted(ctx context.Context, tenantI
 }
 
 // stackKitsUpdateBlocked reports what keeps an update from starting now: a
-// queued, running or waiting operation on the stack, a locked service, or a
+// queued, running or waiting operation on the stack, a locked or stopped service, or a
 // server of the stack under maintenance. The owner's Approve route refuses the
 // same; a state that cannot be read blocks.
 func (o *Orchestrator) stackKitsUpdateBlocked(ctx context.Context, tenantID, stackID, agentID string) (bool, error) {
@@ -304,6 +371,9 @@ func (o *Orchestrator) stackKitsUpdateBlocked(ctx context.Context, tenantID, sta
 		if rows[i].MutationLock.Locked() {
 			return true, nil
 		}
+	}
+	if len(ownerStoppedServices(rows)) != 0 {
+		return true, nil
 	}
 	maintenance, ok := firstStore[controlplane.ServerMaintenanceStore](candidates)
 	if !ok {

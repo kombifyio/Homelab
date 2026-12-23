@@ -70,7 +70,11 @@ function requestFor(
         target.layoutRecommendation,
       );
     case "found":
-      return buildFoundRunRequest(config, target.existingServerId);
+      return buildFoundRunRequest(
+        config,
+        target.existingServerId,
+        Boolean(process.asksPlatformServices && !process.focusGoal),
+      );
     case "none":
       throw new Error(`The process ${process.key} starts no run.`);
   }

@@ -87,6 +87,19 @@ import {
   type TaskTimeline,
 } from "#lib/wizard/index.js";
 import {
+  extractModernLinkFailure,
+  extractModernRollout,
+  modernFailureHelp,
+  modernFailureServerIds,
+  modernFailureText,
+  modernInstallLabel,
+  modernOutcome,
+  withModernFailure,
+  withModernPhase,
+  type ModernLinkFailure,
+  type ModernRollout,
+} from "#lib/wizard/modern-rollout.js";
+import {
   clearJoinWizardIdempotencyKeys,
   clearStackLifecycleRetryIdempotencyKey,
   mintStackLifecycleRetryIdempotencyKey,
@@ -144,6 +157,24 @@ let creationOperation = $state<CreationOperation>("stack");
 let registrationToken = $state("");
 let stackKitHandoff = $state<StackKitIdentityHandoff | null>(null);
 let lease = $state<LeaseSummary | null>(null);
+// A Modern Homelab rollout: its running phase and, when it stopped, its
+// closed reason with the names of the servers that reason names.
+let modernRollout = $state<ModernRollout | null>(null);
+let modernLinkFailure = $state<ModernLinkFailure | null>(null);
+let modernServerNames = $state<Record<string, string>>({});
+let modernFailureSentence = $derived.by(() => {
+  if (!modernLinkFailure) return "";
+  const ids = modernFailureServerIds(modernLinkFailure, modernRollout);
+  const names = ids.map((id) => modernServerNames[id] ?? "");
+  if (names.length === 0 || names.some((name) => !name)) return "";
+  return modernFailureText(modernLinkFailure, names);
+});
+// What is left after a verified Modern rollout, and the kit's own name for
+// its install step.
+let modernResult = $derived(modernOutcome(modernRollout));
+let groupLabels = $derived<Partial<Record<string, string>>>(
+  modernRollout ? { rollout: modernInstallLabel(modernRollout) } : {},
+);
 let runtimePhase = $state("");
 let verificationStatus = $state("");
 let runtimeProof = $state<Record<string, RuntimeProofEntry>>({});
@@ -399,19 +430,27 @@ let overallProgress = $derived(
       )
     : taskProgress,
 );
-let groupStatuses = $derived(computeGroupStatuses(tasks));
+// The failed step of a Modern rollout names its error and first step.
+let shownTasks = $derived(
+  withModernFailure(tasks, modernFailureHelp(modernLinkFailure)),
+);
+let groupStatuses = $derived(computeGroupStatuses(shownTasks, groupLabels));
 let currentPhaseIndex = $derived(
   groupStatuses.findIndex((gs) => gs.status !== "completed"),
 );
 let currentPhase = $derived(
   currentPhaseIndex >= 0 ? groupStatuses[currentPhaseIndex] : undefined,
 );
+// The account and the address a person needs to sign in. Recovery is set up
+// afterwards in the sign-in section, so its absence is not a missing hand-off.
+let hasStackKitSignIn = $derived(
+  Boolean(stackKitHandoff?.ownerUsername && stackKitHandoff?.loginGatewayUrl),
+);
 let hasStackKitIdentityHandoff = $derived(
-  Boolean(
-    stackKitHandoff?.ownerUsername &&
-    stackKitHandoff?.loginGatewayUrl &&
-    (stackKitHandoff?.recoveryRef || stackKitHandoff?.recoveryHashPresent),
-  ),
+  hasStackKitSignIn &&
+    Boolean(
+      stackKitHandoff?.recoveryRefPresent || stackKitHandoff?.recoveryHashPresent,
+    ),
 );
 let hasVerifiedRuntimeProof = $derived(
   runtimePhase === "verified" &&
@@ -455,7 +494,7 @@ let isComplete = $derived(
     !handoffMissingFailure &&
     (!agentPairingRequired || Boolean(connectedServer)),
 );
-let failedTask = $derived(tasks.find((t) => t.status === "failed"));
+let failedTask = $derived(shownTasks.find((t) => t.status === "failed"));
 let hasFailed = $derived(
   tasks.some((t) => t.status === "failed") || handoffMissingFailure,
 );
@@ -479,13 +518,19 @@ let postLeaseManagedCloudFailure = $derived(
 let stackKitArtifactOrRoutingFailure = $derived(
   postLeaseManagedCloudFailure && isStackKitArtifactOrRoutingTask(failedTaskId),
 );
+let modernRolloutRetry = $derived(
+  Boolean(modernRollout || modernLinkFailure),
+);
 let failureRetryDispatch = $derived(
-  retryDispatchFor({
-    job_id: jobId,
-    type: jobType,
-    lease_id: lease?.id,
-    retryable: jobRetryable,
-  }),
+  retryDispatchFor(
+    {
+      job_id: jobId,
+      type: jobType,
+      lease_id: lease?.id,
+      retryable: jobRetryable,
+    },
+    { modern: modernRolloutRetry },
+  ),
 );
 let connectRemoteConnectionReady = $derived(
   serverProvisioningMode === "connect-remote" &&
@@ -522,7 +567,23 @@ let failurePrimaryActionLabel = $derived(
 );
 let failurePrimaryActionDisabled = $derived(retryingRollout);
 let failurePrimaryActionAvailable = $derived(jobRetryable !== false);
-let completionTitle = $derived(
+// A verified Modern rollout says what is really left: the passkey at home,
+// or nothing.
+let modernCompletionTitle = $derived(
+  modernResult === "passkey"
+    ? tr("stack.link.done.passkeyTitle")
+    : modernResult === "done"
+      ? tr("creation.next.openHeadline")
+      : "",
+);
+let modernCompletionSubtitle = $derived(
+  modernResult === "passkey"
+    ? tr("stack.link.done.passkeyStatus")
+    : modernResult === "done"
+      ? tr("stack.link.done.status")
+      : "",
+);
+let kitCompletionTitle = $derived(
   degradedCompletion
     ? degradedCompletion.components.length > 1
       ? tr("ui.stacksCreatingCreationDegraded.titleMany", {
@@ -543,7 +604,7 @@ let completionTitle = $derived(
             ? tr("ui.stacksCreatingCreation-controller.configurationPrepared")
             : tr("ui.stacksCreatingCreation-controller.nodeConnectionReady"),
 );
-let completionSubtitle = $derived(
+let kitCompletionSubtitle = $derived(
   degradedCompletion
     ? tr("ui.stacksCreatingCreationDegraded.subtitle")
     : creationOperation === "add-server"
@@ -574,6 +635,18 @@ let completionSubtitle = $derived(
             : tr(
                 "ui.stacksCreatingCreation-controller.connectYourNodeToContinue",
               ),
+);
+// A degraded completion keeps its own guidance: a component that did not
+// finish is something left to do.
+let completionTitle = $derived(
+  degradedCompletion
+    ? kitCompletionTitle
+    : modernCompletionTitle || kitCompletionTitle,
+);
+let completionSubtitle = $derived(
+  degradedCompletion
+    ? kitCompletionSubtitle
+    : modernCompletionSubtitle || kitCompletionSubtitle,
 );
 let dashboardHref = $derived(() => {
   const params = ["phase=review"];
@@ -957,7 +1030,10 @@ async function pollJobStatus() {
 
       // Reflect the backend's reported step transitions on the visible task
       // list - never fabricate progress past what the backend has emitted.
-      tasks = withOwnerProgress(updateTasksFromJob(tasks, job), ownerProgress);
+      tasks = withOwnerProgress(
+        withModernPhase(updateTasksFromJob(tasks, job), modernRollout),
+        ownerProgress,
+      );
       persistTaskTimeline();
       void refreshOwnerProgress(polledJobId);
 
@@ -1420,6 +1496,24 @@ function copyErrorDetails() {
     });
 }
 
+// Names the servers a Modern failure sentence speaks of, once per failure.
+async function loadModernServerNames() {
+  const failure = modernLinkFailure;
+  if (!failure || !stackId) return;
+  const ids = modernFailureServerIds(failure, modernRollout);
+  if (ids.every((id) => modernServerNames[id])) return;
+  try {
+    const servers = await listCanonicalServers(stackId);
+    const names: Record<string, string> = { ...modernServerNames };
+    for (const server of servers) {
+      if (server.id && server.name) names[server.id] = server.name;
+    }
+    modernServerNames = names;
+  } catch {
+    // Without the names the failure keeps its general help.
+  }
+}
+
 function applyJobResult(result: Record<string, unknown>) {
   // A directly issued token keeps its own expiry; jobs carry only metadata.
   if (!pairingTokenIssued && (!pairingJobId || pairingJobId === jobId)) {
@@ -1432,6 +1526,9 @@ function applyJobResult(result: Record<string, unknown>) {
   runtimePhase = getString(result, ["runtime_phase"]);
   verificationStatus = getString(result, ["verification_status"]);
   stackKitHandoff = extractStackKitIdentityHandoff(result);
+  modernRollout = extractModernRollout(result);
+  modernLinkFailure = extractModernLinkFailure(result);
+  void loadModernServerNames();
   const nextLease = extractLeaseSummary(result);
   lease = nextLease;
   creationOperation =
@@ -1555,6 +1652,22 @@ async function adoptActiveWizardRun(expectedJobId = ""): Promise<boolean> {
   }
 }
 
+// A run whose setup job has finished is no longer the active run, and that job
+// does not say how the server connects. The pairing job does, so opening or
+// reloading this page still shows the command for the owner's own server.
+async function adoptPairingTransport() {
+  if (serverProvisioningMode !== "legacy" || !pairingJobId) return;
+  try {
+    const job = await getJob(pairingJobId);
+    const mode = getString(normalizeJobResult(job?.result), [
+      "server_provisioning_mode",
+    ]);
+    if (isServerProvisioningMode(mode)) serverProvisioningMode = mode;
+  } catch (error) {
+    console.warn("Pairing job lookup failed:", error);
+  }
+}
+
 function beginJobTracking() {
   if (!jobId || pageDestroyed) return;
   restoreTaskTimeline();
@@ -1671,6 +1784,8 @@ async function mount() {
   await adoptActiveWizardRun(jobId);
   if (pageDestroyed) return;
   pairingJobId = pairingJobId || params.get("pairing_job_id") || "";
+  await adoptPairingTransport();
+  if (pageDestroyed) return;
   syncTaskListForOperation();
 
   if (!jobId && !hasFailed) {
@@ -1720,7 +1835,8 @@ function unmount() {
 function goToStack() {
   const params = new URLSearchParams();
   if (stackId) params.set("stack", stackId);
-  params.set("phase", "review");
+  // A verified Modern rollout is created already; nothing is left to review.
+  if (!modernResult) params.set("phase", "review");
   goto(`/dashboard?${params.toString()}`);
 }
 
@@ -2037,7 +2153,7 @@ async function retryStackKitRollout() {
   retryError = "";
   retryingRollout = true;
   try {
-    if (!jobId || !lease?.id) {
+    if (!jobId || (!lease?.id && !modernRolloutRetry)) {
       retryError = tr(
         "ui.stacksCreatingCreation-controller.rolloutRetryRequiresTheExact",
       );
@@ -2045,7 +2161,7 @@ async function retryStackKitRollout() {
     }
     const response = await retryStackRollout(stackId, {
       source_job_id: jobId,
-      lease_id: lease.id,
+      ...(lease?.id ? { lease_id: lease.id } : {}),
     });
     await continueWithAcceptedRollout(
       response,
@@ -2315,7 +2431,7 @@ export const creation = {
     e2eProof = value;
   },
   get tasks() {
-    return tasks;
+    return shownTasks;
   },
   set tasks(value: typeof tasks) {
     tasks = value;
@@ -2645,6 +2761,9 @@ export const creation = {
   get currentPhaseLabel() {
     return currentPhase?.group.label ?? "";
   },
+  get hasStackKitSignIn() {
+    return hasStackKitSignIn;
+  },
   get hasStackKitIdentityHandoff() {
     return hasStackKitIdentityHandoff;
   },
@@ -2662,6 +2781,18 @@ export const creation = {
   },
   get failedTask() {
     return failedTask;
+  },
+  get modernRollout() {
+    return modernRollout;
+  },
+  get modernFailureSentence() {
+    return modernFailureSentence;
+  },
+  get modernOutcome() {
+    return modernResult;
+  },
+  get groupLabels() {
+    return groupLabels;
   },
   get hasFailed() {
     return hasFailed;

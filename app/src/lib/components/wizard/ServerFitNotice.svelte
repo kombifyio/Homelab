@@ -1,9 +1,12 @@
 <script lang="ts">
   import { Button } from "@kombiverselabs/ui/primitives";
+  import type { ManagedServerLocation } from "#lib/api/stacks.js";
   import type { ServerFit, ServerFitRecovery } from "#lib/api/unifier.js";
   import type { WizardPreviewState } from "#lib/wizard/WizardPreviewController.js";
-  import { formatNumber, tr, type MessageKey } from "#lib/i18n.svelte.js";
+  import { formatNumber, getLocale, tr, type MessageKey } from "#lib/i18n.svelte.js";
   import { getEasyGoalQuestions } from "#lib/wizard/index.js";
+  import { managedLocationPlace } from "#lib/wizard/managed-locations.js";
+  import { managedProviderLabel, managedProviderPlace } from "#lib/wizard/managed-providers.js";
   import { useCaseTitle } from "#lib/wizard/creationGoalText.js";
 
   export type ServerFitTarget =
@@ -14,11 +17,14 @@
   let {
     state: previewState,
     target,
+    location,
     onrecovery,
     onrecheck,
   }: {
     state?: WizardPreviewState;
     target?: ServerFitTarget;
+    /** The chosen place of a managed server; without it the package names its own. */
+    location?: ManagedServerLocation;
     onrecovery?: (recovery: ServerFitRecovery) => void;
     onrecheck?: () => void;
   } = $props();
@@ -155,12 +161,6 @@
     confirmLostFunctions = false;
   });
 
-  function providerDisplayName(providerId?: string): string {
-    if (providerId === "centron") return "Centron";
-    if (providerId === "ionos") return "IONOS";
-    return providerId || "";
-  }
-
   function recoveryLabel(recovery: ServerFitRecovery): string {
     switch (recovery.action) {
       case "use_owned_server":
@@ -169,7 +169,7 @@
         });
       case "switch_provider":
         return tr("wizard.server.fit.recovery.switchProvider", {
-          provider: providerDisplayName(recovery.provider_id),
+          provider: managedProviderLabel(recovery.provider_id),
           sku: recovery.offering_sku || recovery.offering_name || "",
         });
       case "switch_offering": {
@@ -237,7 +237,9 @@
       <p class="fit-package" data-testid="server-fit-package">
         {tr("wizard.server.fit.packageLine", {
           sku: fit.sku || fit.template || "",
-          region: fit.location,
+          region: location
+            ? managedLocationPlace(location, getLocale())
+            : managedProviderPlace(fit.provider_id, getLocale(), fit.location),
         })}
       </p>
     {/if}

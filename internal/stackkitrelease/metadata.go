@@ -107,19 +107,20 @@ func ResolveLinuxRuntimeMetadata(dir string) (Release, error) {
 	// The optional image-baked executable is authenticated by the same
 	// signed binary digest as the managed node. Older images without it remain
 	// usable, but cannot advertise capabilities requiring this proof.
-	capability, rilHashes, err := verifyCapabilitiesBinary(filepath.Join(dir, "stackkit-capability-binary"), currentRuntime.BinarySHA256)
+	binary, err := verifyCapabilitiesBinary(filepath.Join(dir, "stackkit-capability-binary"), currentRuntime.BinarySHA256)
 	if err != nil {
 		return Release{}, err
 	}
 
-	return Release{receiptPath: pinPath, advancedOperations: catalog, verifyExpectedPlan: capability, rilPrimitiveHashes: rilHashes, receipt: Receipt{
-		SchemaVersion: PinSchemaVersion, Kit: pin.Kit, Version: pin.Version,
-		Channel: channelForVersion(pin.Version), Platform: pin.Platform,
-		ArchiveSHA256: pin.ArchiveSHA256, IndexSHA256: pin.IndexSHA256,
-		// The pin's binary digest is checked above; the executable is held only
-		// by the managed node and never exposed from this metadata release.
-		VerifiedAt: manifest.IssuedAt,
-	}}, nil
+	return Release{receiptPath: pinPath, advancedOperations: catalog, verifyExpectedPlan: binary.verifyExpectedPlan,
+		restartOwnerStop: binary.restartOwnerStop, rilPrimitiveHashes: binary.rilPrimitiveHashes, receipt: Receipt{
+			SchemaVersion: PinSchemaVersion, Kit: pin.Kit, Version: pin.Version,
+			Channel: channelForVersion(pin.Version), Platform: pin.Platform,
+			ArchiveSHA256: pin.ArchiveSHA256, IndexSHA256: pin.IndexSHA256,
+			// The pin's binary digest is checked above; the executable is held only
+			// by the managed node and never exposed from this metadata release.
+			VerifiedAt: manifest.IssuedAt,
+		}}, nil
 }
 
 // admitPinnedOuterRuntimeArchive binds managed-target admission to the same

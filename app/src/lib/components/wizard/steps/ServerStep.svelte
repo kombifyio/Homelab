@@ -8,7 +8,7 @@
 <script lang="ts">
   import type { Snippet } from "svelte";
   import { SlidersHorizontal, ArrowRight, ShieldCheck } from "@lucide/svelte";
-  import { ServerRegistryPanel } from "../index";
+  import ServerRegistryPanel from "../ServerRegistryPanel.svelte";
   import ServerProvisioningStep from "../ServerProvisioningStep.svelte";
   import HomelabServerChoice from "../HomelabServerChoice.svelte";
   import ExistingAppTakeoverBanner from "../ExistingAppTakeoverBanner.svelte";
@@ -44,10 +44,16 @@
     selectionReady?: boolean;
     /** Reports the readiness of the selection to a frame that does not bind it. */
     onselectionchange?: (ready: boolean) => void;
+    /** Reports an explicit user provisioning choice to the owning frame. */
+    onuseredit?: () => void;
     /** Main wizard step number, the prefix of the sub-step rail (2.1, 2.2). */
     stepNumber?: number;
     /** The person's existing servers, offered before a new one. */
     homelab?: HomelabServerSelection;
+    /** Selects the Cloud VPS edge server (`cloud-edge`) when founding `modern-homelab`. */
+    onModernCloudServerSelect?: (serverId: string) => void;
+    /** The modern_homelab_founding flag: Modern Homelab is offered only while it is on. */
+    modernFounding?: boolean;
     /** Whether the selected use cases fit this server (advice, never a gate). */
     capacityHint?: CapacityHintModel;
     onCapacitySize?: (size: CapacitySize) => void;
@@ -74,8 +80,11 @@
     reviewMode = false,
     selectionReady = $bindable(true),
     onselectionchange,
+    onuseredit,
     stepNumber = 2,
     homelab,
+    onModernCloudServerSelect,
+    modernFounding = false,
     capacityHint,
     onCapacitySize,
     onCapacityOmit,
@@ -117,6 +126,27 @@
   });
   // A chosen existing server is a complete answer; nothing new is set up.
   const existingChosen = $derived(Boolean(homelab?.selected));
+  // A package must be selected and checked before any fit advice can
+  // describe the server. An incompatible previous size is not a target.
+  const showCapacity = $derived(
+    config.serverProvisioning.mode !== "kombify-cloud" || selectionReady,
+  );
+  const isModernFound = $derived(
+    modernFounding &&
+      !joinSurface &&
+      !lockFoundation &&
+      (config.serverProvisioning.stackkitFoundation === "modern-homelab" ||
+        config.kit === "modern-homelab"),
+  );
+  const modernCloudCandidates = $derived(
+    (homelab?.servers ?? []).filter(
+      (server) =>
+        server.state === "ready" &&
+        !server.deploymentId &&
+        server.environmentClass === "cloud" &&
+        server.id !== homelab?.selected,
+    ),
+  );
   const homelabShown = $derived(
     Boolean(
       homelab &&
@@ -167,6 +197,63 @@
     <HomelabServerChoice {homelab} />
   {/if}
 
+  {#if existingChosen && isModernFound}
+    <section
+      class="space-y-3 rounded-lg border border-border bg-card/70 p-4"
+      data-testid="modern-cloud-edge-selector"
+    >
+      <div>
+        <h3 class="text-base font-semibold text-foreground">
+          {tr("wizard.server.modern.cloudEdgeTitle")}
+        </h3>
+        <p class="text-sm text-muted-foreground">
+          {tr("wizard.server.modern.cloudEdgeDescription")}
+        </p>
+      </div>
+      {#if modernCloudCandidates.length === 0}
+        <p class="text-sm text-muted-foreground" role="note">
+          {tr("wizard.server.modern.noCloudServerAvailable")}
+        </p>
+      {:else}
+        <div class="grid gap-2 md:grid-cols-2">
+          {#each modernCloudCandidates as server (server.id)}
+            {@const chosen =
+              server.publicAddressReady === true &&
+              config.serverProvisioning.modernCloudServerId === server.id}
+            <!-- A server without a public address is never shown as chosen. -->
+            <button
+              type="button"
+              class="rounded-lg border border-border bg-background/80 p-3 text-left transition-colors hover:border-primary/60 disabled:cursor-not-allowed disabled:opacity-60 disabled:hover:border-border {chosen
+                ? 'border-primary bg-primary/5 ring-1 ring-primary/20'
+                : ''}"
+              disabled={!server.publicAddressReady}
+              aria-pressed={chosen}
+              data-testid={`modern-cloud-server-${server.id}`}
+              onclick={() => {
+                if (onModernCloudServerSelect) {
+                  onModernCloudServerSelect(server.id);
+                } else {
+                  config.serverProvisioning.modernCloudServerId = server.id;
+                  onuseredit?.();
+                }
+              }}
+            >
+              <span class="block font-medium text-foreground">{server.name}</span>
+              <span class="block text-xs text-muted-foreground">{server.id}</span>
+              {#if !server.publicAddressReady}
+                <span class="block text-xs text-muted-foreground">
+                  {tr("wizard.server.modern.noPublicAddress", {
+                    server: server.name,
+                  })}
+                </span>
+              {/if}
+            </button>
+          {/each}
+        </div>
+      {/if}
+    </section>
+  {/if}
+
   {#if existingChosen && detectedExistingApps.length > 0}
     <ExistingAppTakeoverBanner
       apps={detectedExistingApps}
@@ -187,6 +274,7 @@
         bind:selectionReady
         bind:detailsVisible
         {onmanagedproviderselect}
+        {onuseredit}
         {reviewMode}
         {joinSurface}
         substepOffset={homelabShown ? 1 : 0}
@@ -194,7 +282,7 @@
       />
     {/if}
 
-    {#if capacityHint}
+    {#if showCapacity && capacityHint}
       <CapacityHint
         hint={capacityHint}
         onsize={onCapacitySize}
@@ -202,10 +290,11 @@
       />
     {/if}
 
-    {#if fitEnabled}
+    {#if showCapacity && fitEnabled}
       <ServerFitNotice
         state={recommendationState}
         target={fitTarget}
+        location={config.managedLocation}
         onrecovery={onFitRecovery}
         onrecheck={onFitRecheck}
       />
@@ -243,6 +332,7 @@
               {joinSurface}
               {onmanagedproviderselect}
               {recommendedStackKit}
+              {modernFounding}
             />
           {/if}
         </div>

@@ -25,6 +25,14 @@ func (lease monthlyRuntimeActionEntitlementLease) GetInventory(context.Context, 
 	return &lease.record, nil
 }
 
+func (lease monthlyRuntimeActionEntitlementLease) ListInventoryByTenant(context.Context, string) ([]vmleases.LeaseInventoryRecord, error) {
+	return []vmleases.LeaseInventoryRecord{lease.record}, nil
+}
+
+type monthlyRuntimeActionReconciler struct{ DurableReconciliationEnqueuer }
+
+func (monthlyRuntimeActionReconciler) DurableReconciliationReady() bool { return true }
+
 type monthlyRuntimeActionEntitlementPower struct {
 	PowerController
 	request PowerRequest
@@ -102,6 +110,16 @@ func TestManagedRuntimeLeaseExitDoesNotDependOnEntitlement(t *testing.T) {
 			prepared, err := service.prepareAction(context.Background(), request)
 			if !errors.Is(err, testcase.wantError) {
 				t.Fatalf("prepareAction error = %v, want %v", err, testcase.wantError)
+			}
+			if testcase.legacy {
+				// An account erasure cannot tear this lease down either. Its log
+				// line needs a reason that names no lease.
+				service.Reconcile = monthlyRuntimeActionReconciler{}
+				_, err := service.DecommissionErasedSubjectLeases(context.Background(), "tenant", "owner", "service:erasure", "00000000-0000-4000-8000-000000000001")
+				var refusal *ErasureLeaseRefusal
+				if !errors.As(err, &refusal) || refusal.RefusalReason() != "execution_authority_legacy" || !errors.Is(err, ErrExecutionAuthorityInactive) {
+					t.Fatalf("erasure refusal = %v", err)
+				}
 			}
 			if !testcase.wantStop {
 				return
@@ -193,13 +211,13 @@ func TestEvaluateManagedRuntimeEntitlement(t *testing.T) {
 }
 
 // A managed lease renews only on a committed projection that grants every key
-// its provider requires (platform-2xnsxf); anything less never renews.
+// a managed server requires (platform-2xnsxf); anything less never renews.
 func TestEvaluateManagedRuntimeRenewal(t *testing.T) {
 	t.Setenv("HOMELAB_ENV", "local")
 	t.Setenv("HOMELAB_ALLOW_LOCAL_SIMULATION_GATE", "true")
 	t.Setenv("HOMELAB_ALLOW_LOCAL_MANAGED_RUNTIME_E2E", "true")
 
-	ionos := []string{"homelab.ril.read", FeatureHomelabManagedRuntime, FeatureHomelabManagedRuntimeCloudKit, FeatureHomelabManagedRuntimeIONOS}
+	granted := []string{"homelab.ril.read", FeatureHomelabManagedRuntime, FeatureHomelabManagedRuntimeCloudKit}
 	tests := []struct {
 		name        string
 		providerID  string
@@ -208,12 +226,12 @@ func TestEvaluateManagedRuntimeRenewal(t *testing.T) {
 		wantReason  string
 		wantMissing []string
 	}{
-		{name: "ionos entitled", providerID: ProviderIONOS, granted: ionos},
-		{name: "centron entitled", providerID: ProviderCentron, granted: []string{FeatureHomelabManagedRuntime, FeatureHomelabManagedRuntimeCloudKit, FeatureHomelabManagedRuntimeCentron}},
-		{name: "other provider key only", providerID: ProviderCentron, granted: ionos, wantDenied: true, wantReason: EntitlementReasonFeatureDisabled, wantMissing: []string{FeatureHomelabManagedRuntimeCentron}},
-		{name: "base key missing", providerID: ProviderIONOS, granted: []string{FeatureHomelabManagedRuntimeCloudKit, FeatureHomelabManagedRuntimeIONOS}, wantDenied: true, wantReason: EntitlementReasonFeatureDisabled, wantMissing: []string{FeatureHomelabManagedRuntime}},
-		{name: "empty projection even under the local E2E exception", providerID: ProviderIONOS, wantDenied: true, wantReason: EntitlementReasonFeatureDisabled, wantMissing: []string{FeatureHomelabManagedRuntime, FeatureHomelabManagedRuntimeCloudKit, FeatureHomelabManagedRuntimeIONOS}},
-		{name: "unknown provider", providerID: "personal-ionos", granted: ionos, wantDenied: true, wantReason: EntitlementReasonProviderUnsupported},
+		{name: "ionos entitled", providerID: ProviderIONOS, granted: granted},
+		{name: "centron entitled", providerID: ProviderCentron, granted: granted},
+		{name: "google cloud entitled", providerID: ProviderGCP, granted: granted},
+		{name: "base key missing", providerID: ProviderIONOS, granted: []string{FeatureHomelabManagedRuntimeCloudKit}, wantDenied: true, wantReason: EntitlementReasonFeatureDisabled, wantMissing: []string{FeatureHomelabManagedRuntime}},
+		{name: "empty projection even under the local E2E exception", providerID: ProviderIONOS, wantDenied: true, wantReason: EntitlementReasonFeatureDisabled, wantMissing: []string{FeatureHomelabManagedRuntime, FeatureHomelabManagedRuntimeCloudKit}},
+		{name: "unknown provider", providerID: "personal-ionos", granted: granted, wantDenied: true, wantReason: EntitlementReasonProviderUnsupported},
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
@@ -242,14 +260,12 @@ func TestEvaluateManagedRuntimeOfferingEntitlement(t *testing.T) {
 		context.Background(),
 		FeatureHomelabManagedRuntime,
 		FeatureHomelabManagedRuntimeCloudKit,
-		FeatureHomelabManagedRuntimeIONOS,
 		"cloud.runtime.credits.pro",
 	)
 	aynCtx := middleware.WithSignedEntitlements(
 		context.Background(),
 		FeatureHomelabManagedRuntime,
 		FeatureHomelabManagedRuntimeCloudKit,
-		FeatureHomelabManagedRuntimeIONOS,
 		EntitlementKeyAllYouNeedCredits,
 	)
 
@@ -273,15 +289,17 @@ func TestEvaluateManagedRuntimeOfferingEntitlement(t *testing.T) {
 		}
 	}
 
-	// 2. Centron Large is unsupported by catalog regardless of AYN.
-	if d := EvaluateManagedRuntimeOfferingEntitlement(aynCtx, "saas", ProviderCentron, "monthly-runtime-large"); !d.Denied || d.ReasonCode != EntitlementReasonOfferingUnsupported || d.RefusalClass != EntitlementRefusalClassProvider {
-		t.Fatalf("centron large must fail closed as unsupported: %+v", d)
-	}
-	if d := EvaluateManagedRuntimeOfferingEntitlement(proCtx, "saas", ProviderCentron, "monthly-runtime-standard"); !d.Denied || d.ReasonCode != EntitlementReasonCentronRequiresPremium || d.RefusalClass != EntitlementRefusalClassEntitlement || !slices.Contains(d.MissingFeatures, EntitlementKeyAllYouNeedCredits) {
-		t.Fatalf("centron standard must name Premium and the missing plan: %+v", d)
-	}
-	if d := EvaluateManagedRuntimeOfferingEntitlement(aynCtx, "saas", ProviderCentron, "monthly-runtime-standard"); !d.Denied || d.ReasonCode != EntitlementReasonCentronRequiresPremium || len(d.MissingFeatures) != 0 {
-		t.Fatalf("centron standard must still be refused on AYN without claiming the plan is missing: %+v", d)
+	// 2. A plan buys a size, never a provider: every provider answers alike.
+	for _, provider := range DefaultProviderOrder("") {
+		if d := EvaluateManagedRuntimeOfferingEntitlement(proCtx, "saas", provider, "monthly-runtime-standard"); d.Denied {
+			t.Fatalf("%s standard must be open to every plan with a server: %+v", provider, d)
+		}
+		if d := EvaluateManagedRuntimeOfferingEntitlement(proCtx, "saas", provider, "monthly-runtime-large"); !d.Denied || d.ReasonCode != EntitlementReasonOfferingTierRequired {
+			t.Fatalf("%s large must need All You Need: %+v", provider, d)
+		}
+		if d := EvaluateManagedRuntimeOfferingEntitlement(aynCtx, "saas", provider, "monthly-runtime-large"); d.Denied {
+			t.Fatalf("%s large must be open to All You Need: %+v", provider, d)
+		}
 	}
 
 	// 3. AllowedOfferingsForRequest filters to standard for Pro and all provider-supported offerings for AYN.
@@ -291,7 +309,7 @@ func TestEvaluateManagedRuntimeOfferingEntitlement(t *testing.T) {
 	if got := AllowedOfferingsForRequest(aynCtx, "saas", ProviderIONOS); !slices.Equal(got, []string{"monthly-runtime-standard", "monthly-runtime-premium", "monthly-runtime-large"}) {
 		t.Fatalf("ayn allowed ionos offerings = %v", got)
 	}
-	if got := AllowedOfferingsForRequest(aynCtx, "saas", ProviderCentron); !slices.Equal(got, []string{"monthly-runtime-premium"}) {
+	if got := AllowedOfferingsForRequest(aynCtx, "saas", ProviderCentron); !slices.Equal(got, []string{"monthly-runtime-standard", "monthly-runtime-premium", "monthly-runtime-large"}) {
 		t.Fatalf("ayn allowed centron offerings = %v", got)
 	}
 
@@ -341,9 +359,9 @@ func TestEvaluateManagedRuntimeOfferingEntitlement(t *testing.T) {
 	if len(unknownDecision.RequiredFeatures) == 0 {
 		t.Fatalf("expected RequiredFeatures on deployment_mode_unknown decision, got %+v", unknownDecision)
 	}
-	originalFirst := RequiredFeatureKeysForProvider(ProviderIONOS)[0]
+	originalFirst := RequiredFeatureKeys()[0]
 	unknownDecision.RequiredFeatures[0] = "mutated"
-	if RequiredFeatureKeysForProvider(ProviderIONOS)[0] != originalFirst {
+	if RequiredFeatureKeys()[0] != originalFirst {
 		t.Fatal("deployment_mode_unknown decision must clone RequiredFeatures instead of aliasing provider keys")
 	}
 }

@@ -24,6 +24,8 @@
     onmanagedproviderselect?: (provider: ManagedProviderID) => void;
     recommendedStackKit?: string;
     flat?: boolean;
+    /** Offer Modern Homelab (the modern_homelab_founding flag). */
+    modernFounding?: boolean;
   }
 
   let {
@@ -36,9 +38,10 @@
     onmanagedproviderselect,
     recommendedStackKit,
     flat = false,
+    modernFounding = false,
   }: Props = $props();
 
-  const foundations = getStackKitFoundationChoices();
+  const foundations = $derived(getStackKitFoundationChoices(modernFounding));
   const foundationTips: Record<StackKitFoundation, { text: MessageKey; docs: string }> =
     {
       "basement-kit": {
@@ -48,6 +51,10 @@
       "cloud-kit": {
         text: "wizard.tip.foundationCloud",
         docs: NODE_GUIDES.cloudKit,
+      },
+      "modern-homelab": {
+        text: "wizard.tip.foundationModern",
+        docs: NODE_GUIDES.modernHomelab,
       },
     };
   const roleTips: Record<RegistryNodeRole, { text: MessageKey; docs: string }> = {

@@ -104,11 +104,12 @@ func MergeSecurity(previous, next SecurityRecord) SecurityRecord {
 // to read a repository is neither evidence that it is fresh nor a reason to
 // forget how old its last snapshot was. A host that never had a receipt has
 // none to keep and stays unknown. An unsupported command clears them, as it
-// does for security evidence.
+// does for security evidence, and so does a server without a home: the receipts
+// were those of a removed one.
 func MergeBackup(previous, next BackupRecord) BackupRecord {
 	switch next.Status {
 	case ObservationFailed, ObservationUnavailable:
-		if next.SnapshotState == "" && next.LastSnapshotAt == nil && next.RestoreState == "" && next.LastRestoreAt == nil {
+		if next.ReasonCode != reasonStackNotApplied && next.SnapshotState == "" && next.LastSnapshotAt == nil && next.RestoreState == "" && next.LastRestoreAt == nil {
 			next.SnapshotState, next.LastSnapshotAt = previous.SnapshotState, previous.LastSnapshotAt
 			next.RestoreState, next.LastRestoreAt = previous.RestoreState, previous.LastRestoreAt
 		}

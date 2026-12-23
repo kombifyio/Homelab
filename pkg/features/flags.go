@@ -33,6 +33,29 @@ const PilotLogSeed = "homelab.pilot.log.seed"
 // SecurityAdvisories gates the customer security advisory page (default off).
 const SecurityAdvisories = "homelab.security.advisories"
 
+// ModernHomelabFounding gates founding Modern Homelab (a Home server and a
+// Cloud server joined by the WireGuard inter-site link) in the creation
+// wizard, its two-server founding route and its recommendation. Default off
+// in every edition until a two-host run with the pinned StackKits release
+// passes; off behaves exactly as before the flag existed.
+const ModernHomelabFounding = "modern_homelab_founding"
+
+// GuardTerminalRelay gates the application terminal through the Guard's
+// privileged executor (docs/APPLICATION-TERMINAL-GUARD-EXECUTOR.md): opening
+// a container terminal over the Guard relay, and anything that shows it.
+// Default off in every edition until the real session of the design's
+// section 13.4 has been shown; off behaves as if no Guard could relay a
+// terminal.
+const GuardTerminalRelay = "guard_terminal_relay"
+
+// HomeRestore gates bringing a home back whose managed server is lost: the
+// preview, the start and the page that shows them. Default off in every
+// edition. It may be switched on only once every replica runs a version that
+// knows an open restore and the Owner can choose to keep the key alone; off
+// means that nobody starts one. A restore that is open already is still carried
+// out by the next deploy, because an empty home would be the alternative.
+const HomeRestore = "home_restore"
+
 const (
 	CategorySecurity Category = "security"
 	CategoryBeta     Category = "beta"
@@ -158,6 +181,21 @@ var betaFeatures = map[string]FeatureDefinition{
 		RiskLevel: RiskLevelLow, Category: CategoryBeta,
 		Description: "Show the Security page: known advisories across the homelab's applications and the security-update authorization.",
 	},
+	GuardTerminalRelay: {
+		Key: GuardTerminalRelay, Name: "Application terminal through kombify Guard", DefaultValue: false,
+		RiskLevel: RiskLevelHigh, Category: CategoryBeta,
+		Description: "Open terminals into managed application containers on local, BYO and NAT servers through kombify Guard.",
+	},
+	HomeRestore: {
+		Key: HomeRestore, Name: "Bring a lost homelab back", DefaultValue: false,
+		RiskLevel: RiskLevelHigh, Category: CategoryBeta,
+		Description: "Bring a homelab back onto a new server from its remote copy when the server kombify operated is gone.",
+	},
+	ModernHomelabFounding: {
+		Key: ModernHomelabFounding, Name: "Modern Homelab founding", DefaultValue: false,
+		RiskLevel: RiskLevelMedium, Category: CategoryBeta,
+		Description: "Offer Modern Homelab in the creation wizard: one server at home and one Cloud server joined by an inter-site link.",
+	},
 	"server_hardware_fit": {
 		Key: "server_hardware_fit", Name: "Server hardware fit", DefaultValue: false,
 		RiskLevel: RiskLevelLow, Category: CategoryBeta,
@@ -228,26 +266,6 @@ var betaFeatures = map[string]FeatureDefinition{
 		RequiresAdmin:   false,
 		RiskLevel:       RiskLevelMedium,
 		Description:     "Enables subscription-based monthly server runtime orchestration.",
-		Category:        CategoryBeta,
-	},
-	"monthly_runtime_centron": {
-		Key:             serverruntime.FeatureHomelabMonthlyRuntimeCentron,
-		Name:            "Monthly Runtime: Centron",
-		DefaultValue:    false,
-		RequiresConsent: false,
-		RequiresAdmin:   false,
-		RiskLevel:       RiskLevelMedium,
-		Description:     "Enables Centron as a Homelab Runtime Monthly Runtime provider.",
-		Category:        CategoryBeta,
-	},
-	"monthly_runtime_ionos": {
-		Key:             serverruntime.FeatureHomelabMonthlyRuntimeIONOS,
-		Name:            "Monthly Runtime: IONOS",
-		DefaultValue:    false,
-		RequiresConsent: false,
-		RequiresAdmin:   false,
-		RiskLevel:       RiskLevelMedium,
-		Description:     "Enables IONOS as a Homelab Runtime Monthly Runtime provider.",
 		Category:        CategoryBeta,
 	},
 	"monthly_runtime_cloudkit": {
@@ -327,8 +345,6 @@ const (
 	edgeFlagHomelabManagedRuntime         = "homelab.managed.runtime"
 	edgeFlagHomelabManagedRuntimeCloudKit = "homelab.managed.runtime.cloudkit"
 	edgeFlagHomelabManagedRuntimeBaseKit  = "homelab.managed.runtime.basekit"
-	edgeFlagHomelabManagedRuntimeCentron  = "homelab.managed.runtime.centron"
-	edgeFlagHomelabManagedRuntimeIONOS    = "homelab.managed.runtime.ionos"
 	edgeFlagHomelabBackupConfig           = "homelab.backup.config"
 	edgeFlagHomelabBackupContent          = "homelab.backup.content"
 	edgeFlagHomelabUseCaseAccess          = "homelab.use-case-access"
@@ -345,10 +361,6 @@ var featureDefinitionAliases = map[string]string{
 	"homelab.monthly.runtime.basekit":                 "monthly_runtime_cloudkit",
 	serverruntime.FeatureHomelabMonthlyRuntimeBaseKit: "monthly_runtime_cloudkit",
 	"monthly_runtime_basekit":                         "monthly_runtime_cloudkit",
-	edgeFlagHomelabManagedRuntimeCentron:              "monthly_runtime_centron",
-	"homelab.monthly.runtime.centron":                 "monthly_runtime_centron",
-	edgeFlagHomelabManagedRuntimeIONOS:                "monthly_runtime_ionos",
-	"homelab.monthly.runtime.ionos":                   "monthly_runtime_ionos",
 }
 
 // NewService creates a new feature flag service
@@ -418,7 +430,7 @@ func (s *Service) flagDecision(ctx context.Context, def FeatureDefinition) (bool
 		return false, true
 	}
 	switch def.Key {
-	case "ionos_standard_photo_memory", edgeFlagPlacementBoardClasses, SecurityAdvisories:
+	case "ionos_standard_photo_memory", edgeFlagPlacementBoardClasses, edgeFlagHomelabDecisionReceipt, SecurityAdvisories, ModernHomelabFounding, GuardTerminalRelay, HomeRestore:
 		return false, false
 	}
 	if s.edition == config.EditionSelfHostOSS {
@@ -456,10 +468,6 @@ func signedFlagKey(key string) string {
 	switch key {
 	case serverruntime.FeatureHomelabMonthlyRuntime:
 		return edgeFlagHomelabManagedRuntime
-	case serverruntime.FeatureHomelabMonthlyRuntimeCentron:
-		return edgeFlagHomelabManagedRuntimeCentron
-	case serverruntime.FeatureHomelabMonthlyRuntimeIONOS:
-		return edgeFlagHomelabManagedRuntimeIONOS
 	default:
 		return strings.ReplaceAll(key, "_", ".")
 	}

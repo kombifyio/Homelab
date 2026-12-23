@@ -22,6 +22,7 @@ import (
 	"github.com/kombifyio/homelab/pkg/httpx"
 	"github.com/kombifyio/homelab/pkg/logger"
 	"github.com/kombifyio/homelab/pkg/orchestrator"
+	"github.com/kombifyio/homelab/pkg/serverregistry"
 	pkgusernotice "github.com/kombifyio/homelab/pkg/usernotice"
 )
 
@@ -320,7 +321,7 @@ func (s *feedDigestSource) addTenant(ctx context.Context, tenantID string, daySt
 			*order = append(*order, owner)
 		}
 		facts.ServersTotal++
-		if server.ConnectionState == "connected" && server.HealthState == "healthy" {
+		if health, _ := server.ShownHealth(); server.ConnectionState == "connected" && health == serverregistry.HealthHealthy {
 			facts.ServersOK++
 		}
 		if stack := strings.TrimSpace(server.StackID); stack != "" {

@@ -7,8 +7,10 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net/netip"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
@@ -17,6 +19,7 @@ import (
 	"github.com/kombifyio/homelab/internal/runtimeproduct/runtimeaction"
 	"github.com/kombifyio/homelab/internal/stackkitrelease"
 	"github.com/kombifyio/homelab/pkg/api/agentpb"
+	"github.com/kombifyio/homelab/pkg/core"
 	"github.com/kombifyio/homelab/pkg/originca"
 	"github.com/kombifyio/homelab/pkg/specv2"
 	"github.com/kombifyio/homelab/pkg/stackkitcommand"
@@ -43,7 +46,7 @@ func (r *deployRollout) runTypedStackKitApply(ctx context.Context) (map[string]i
 	if err != nil {
 		return nil, err
 	}
-	specPath := filepath.Base(canonical.Path)
+	specPath := nodeStackSpecFilename(canonical.Path)
 	boundSpecPath := ""
 	if r.addressPrefix != "" {
 		boundSpecPath = specPath
@@ -83,8 +86,18 @@ func (r *deployRollout) runTypedStackKitApply(ctx context.Context) (map[string]i
 		}
 		return request.SpecPath
 	}
+	if err := r.bindModernChangeHomeIntent(ctx, &baseRequest); err != nil {
+		return nil, err
+	}
 	if err := bindRolloutRetryCurrentIntent(r.job, &baseRequest, //nolint:govet // moved unchanged from deploy_handler.go
 		r.actionReq.HomelabEnrollment.LeaseID, r.actionReq.HomelabEnrollment.ServerID); err != nil {
+		return nil, err
+	}
+	if err := bindEarlierSettlements(ctx, r.cfg.StackKitLifecycle.PrivilegedRouteSettlements, r.job.ID, &baseRequest, *release); err != nil {
+		return nil, err
+	}
+	homeRestore, err := r.pendingHomeRestore(ctx, &baseRequest, release.Receipt().Version)
+	if err != nil {
 		return nil, err
 	}
 	// The bind may rebase a retry onto the node file its failed intent lives in.
@@ -103,12 +116,21 @@ func (r *deployRollout) runTypedStackKitApply(ctx context.Context) (map[string]i
 			return nil
 		}
 	}
-	if strings.EqualFold(strings.TrimSpace(r.unifiedSpec.StackKit), "modern-homelab") {
-		seam, seamErr := r.modernRolloutSeam(ctx, release.Receipt())
-		if seamErr != nil {
-			return nil, seamErr
+	if isModernRollout(r.unifiedSpec) {
+		// P0 ran before listener admission (runPortGovernedLifecycle); it is run here only
+		// when nothing ran it, and it must have judged this release.
+		if err := r.admitModernRollout(ctx); err != nil {
+			return nil, err
 		}
-		baseRequest.modern = seam
+		if r.modernSeam.StackKitsVersion != release.Receipt().Version {
+			return nil, fmt.Errorf("the Modern preflight judged StackKits %s, not the pinned %s", r.modernSeam.StackKitsVersion, release.Receipt().Version)
+		}
+		change, changeErr := ModernChangeFromPayload(r.job.Snapshot().Payload)
+		if changeErr != nil {
+			return nil, changeErr
+		}
+		r.modernSeam.Change = change
+		baseRequest.modern = r.modernSeam
 	}
 	if managedInventoryKit(r.unifiedSpec.StackKit) {
 		resolvedPlan, readErr := readManagedResolvedPlan(r.actionReq.UnifiedPath)
@@ -122,72 +144,144 @@ func (r *deployRollout) runTypedStackKitApply(ctx context.Context) (map[string]i
 		baseRequest.InventoryJSON = inventory
 		baseRequest.managedBackupDelivery = delivery
 	}
+	if baseRequest.modern == nil {
+		signIn, signInErr := r.joinedAppSignIn(ctx, baseRequest)
+		if signInErr != nil {
+			return nil, signInErr
+		}
+		baseRequest.joinedAppSignIn = signIn
+	}
 	originCertificate, originErr := r.managedOriginCertificate(*release)
 	if originErr != nil {
 		return nil, &typedStackKitOperationError{Operation: originCertificateStep, CommandID: r.job.ID + "-oca", Err: originErr}
 	}
 	baseRequest.originCertificate = originCertificate
 	started := time.Now()
+	if homeRestore != nil {
+		if err := r.restoreHome(ctx, *homeRestore, baseRequest, *release, trustAdmission); err != nil {
+			return nil, err
+		}
+	}
 	budget := managedStackKitSequenceBudget(baseRequest.modern != nil, baseRequest.originCertificate != nil)
 	result, err := runTypedStackKitApplySequenceWithBudget(ctx, r.cfg.StackKitLifecycle, r.cfg.StackKitCommander, r.job.ID, baseRequest, *release, budget, trustAdmission)
 	if err != nil {
 		r.job.mutateResult(func(jobResult map[string]interface{}) { copyRegistryOutcomes(jobResult, result) })
+		recordModernLinkFailure(r.job, err)
 		reason := "typed_stackkit_rollout_failed"
 		var operationErr *typedStackKitOperationError
 		if errors.As(err, &operationErr) {
-			reason = "typed_stackkit_" + operationErr.Operation + "_failed"
-			if operationErr.TimedOut() {
-				reason = "typed_stackkit_" + operationErr.Operation + "_timeout"
-			}
-			if operationErr.Stalled() {
-				reason = "typed_stackkit_" + operationErr.Operation + "_stalled"
-			}
+			reason = operationErr.reasonCode()
 			r.job.mutateResult(func(jobResult map[string]interface{}) {
-				failure := map[string]interface{}{
-					"status":      "failed",
-					"reason_code": reason,
-					"operation":   operationErr.Operation,
-					"command_id":  operationErr.CommandID,
-					"release":     release.Receipt().Version,
-					"elapsed_ms":  time.Since(started).Milliseconds(),
-				}
-				if operationErr.TimedOut() || operationErr.Stalled() {
-					failure["retryable"] = true
-				}
-				if operationErr.CompareAndSwapConflict() {
-					failure["cas_conflict"] = true
-				}
-				if stall := operationErr.AgentStall; stall != nil {
-					failure["last_owner"] = stall.Owner
-					failure["last_position"] = stall.Position
-					failure["last_total"] = stall.Total
-					failure["idle_seconds"] = int64(stall.Idle / time.Second)
-				}
-				if typed := operationErr.Failure; typed.ReasonCode != "" {
-					failure["stackkit_reason_code"] = typed.ReasonCode
-					failure["retryable"] = typed.Retryable || operationErr.TimedOut() || operationErr.Stalled()
-					if !typed.RetryAfter.IsZero() {
-						failure["retry_after"] = typed.RetryAfter.UTC().Format(time.RFC3339)
-					}
-				}
-				jobResult["typed_stackkit_rollout"] = failure
+				jobResult[typedStackKitRolloutFailureField] = typedStackKitRolloutFailure(operationErr, reason, release.Receipt().Version, time.Since(started))
 			})
 		}
 		r.collectRuntimeDiagnostics(ctx, nil, r.actionReq, "stackkit_rollout", reason, time.Since(started), err)
 		return result, err
+	}
+	if homeRestore != nil {
+		if err := r.cfg.StackKitLifecycle.HomeRestore.Complete(ctx, *homeRestore); err != nil {
+			return result, r.homeRestoreError(fmt.Errorf("record that the home runs again: %w", err))
+		}
 	}
 	result = specv2.WithInitialCapacityFailures(result, r.job.Snapshot().Payload)
 	// Later operator operations (verify, drift, backup, ...) must address the
 	// StackSpec and kit this rollout applied, not the CLI default path.
 	r.job.mutateResult(func(jobResult map[string]interface{}) {
 		jobResult[StackKitRolloutBindingResultField] = stackKitRolloutBindingFor(baseRequest).Map()
+		if id := stringFromInterface(result[appliedCommandResultField]); id != "" {
+			jobResult[appliedCommandResultField] = id
+		}
 		// The applied-state record names the release whose Apply it took.
 		receipt := release.Receipt()
 		jobResult[AppliedReleaseResultField] = map[string]interface{}{
 			"version": receipt.Version, "archive_sha256": receipt.ArchiveSHA256, "release_index_sha256": receipt.IndexSHA256,
 		}
 	})
+	if baseRequest.privilegedRouteSettlement {
+		// The server runs the owner's choice; from here on it is the stored
+		// StackSpec. A rollout that cannot write that has not finished.
+		if err := r.cfg.StackKitLifecycle.PrivilegedRouteSettlements.CommitPrivilegedRouteSettlement(ctx,
+			baseRequest.TenantID, baseRequest.StackID, r.job.ID, stackKitRolloutBindingFor(baseRequest)); err != nil {
+			return result, fmt.Errorf("save the settings the server applied: %w", err)
+		}
+	}
 	return result, nil
+}
+
+// joinedAppSignIn binds the deploy to the homelab's Authority on another
+// server, nil when the stack is the Authority or its homelab has none.
+func (r *deployRollout) joinedAppSignIn(ctx context.Context, base StackKitLifecycleRequest) (*joinedAppSignIn, error) {
+	resolve := r.cfg.StackKitLifecycle.JoinedAppSignIn
+	if resolve == nil {
+		return nil, nil
+	}
+	target, err := resolve(ctx, base.TenantID, base.OwnerID, base.StackID)
+	if err != nil {
+		return nil, &typedStackKitOperationError{Operation: StepJoinedAppSignIn, CommandID: r.job.ID + "-app-site", Err: fmt.Errorf("resolve the homelab's Authority: %w", err)}
+	}
+	if target == nil || target.AuthorityStackID == "" || target.AuthorityStackID == base.StackID {
+		return nil, nil
+	}
+	tenant, authority := base.TenantID, target.AuthorityStackID
+	return &joinedAppSignIn{
+		target: *target,
+		authorityRelease: func(ctx context.Context) (*stackkitrelease.Release, error) {
+			return TargetStackKitReleaseForStack(ctx, tenant, authority)
+		},
+		progress: func(message string) {
+			r.job.setStep(StepJoinedAppSignIn)
+			r.q.UpdateProgress(r.job.ID, 60, message)
+		},
+		record: func(outcome map[string]interface{}) {
+			r.job.mutateResult(func(result map[string]interface{}) { result[JoinedAppSignInResultField] = outcome })
+		},
+	}, nil
+}
+
+// typedStackKitRolloutFailureField records, on the job result, which typed
+// operation ended a rollout.
+const typedStackKitRolloutFailureField = "typed_stackkit_rollout"
+
+func (e *typedStackKitOperationError) reasonCode() string {
+	switch {
+	case e.Stalled():
+		return "typed_stackkit_" + e.Operation + "_stalled"
+	case e.TimedOut():
+		return "typed_stackkit_" + e.Operation + "_timeout"
+	default:
+		return "typed_stackkit_" + e.Operation + "_failed"
+	}
+}
+
+func typedStackKitRolloutFailure(operationErr *typedStackKitOperationError, reason, release string, elapsed time.Duration) map[string]interface{} {
+	failure := map[string]interface{}{
+		"status":      "failed",
+		"reason_code": reason,
+		"operation":   operationErr.Operation,
+		"command_id":  operationErr.CommandID,
+		"release":     release,
+		"elapsed_ms":  elapsed.Milliseconds(),
+	}
+	if operationErr.TimedOut() || operationErr.Stalled() {
+		failure["retryable"] = true
+	}
+	if operationErr.CompareAndSwapConflict() {
+		failure["cas_conflict"] = true
+	}
+	if stall := operationErr.AgentStall; stall != nil {
+		failure["last_owner"] = stall.Owner
+		failure["last_position"] = stall.Position
+		failure["last_total"] = stall.Total
+		failure["idle_seconds"] = int64(stall.Idle / time.Second)
+	}
+	if typed := operationErr.Failure; typed.ReasonCode != "" {
+		failure["stackkit_reason_code"] = typed.ReasonCode
+		failure["retryable"] = typed.Retryable || operationErr.TimedOut() || operationErr.Stalled()
+		if !typed.RetryAfter.IsZero() {
+			failure["retry_after"] = typed.RetryAfter.UTC().Format(time.RFC3339)
+		}
+	}
+	return failure
 }
 
 // managedOriginCertificate returns the origin certificate hook of a managed
@@ -276,24 +370,201 @@ func stackOwnerEmail(job *Job, ownerID string) string {
 	return ""
 }
 
-// modernRolloutSeam resolves the Cloud node's agent before any command is
-// sent, so a Modern rollout without an enrolled Cloud node fails at once and
-// leaves the Home host untouched.
+// modernRolloutSeam runs the Modern preflight (P0) before any command is
+// sent, in this order: the release gate of the link step table; each node's
+// agent, server and stored Guard capabilities; the binding issuer; the Cloud
+// server's public IPv4. The first failure ends the job and leaves both hosts
+// untouched. The per-command capability check stays the authority; this only
+// moves the refusal before Home is touched.
 func (r *deployRollout) modernRolloutSeam(ctx context.Context, receipt stackkitrelease.Receipt) (*modernRolloutSeam, error) {
+	refuse := func(err error, reason string, retryable bool, nodeRef string, servers ...string) error {
+		return &modernLinkError{Phase: modernLinkPhasePreflight, Reason: reason, Retryable: retryable, NodeRef: nodeRef, Servers: servers, Err: err}
+	}
+	if err := stackkitcommand.ModernLinkPreflight(receipt.Version, nil); err != nil {
+		return nil, refuse(err, stackkitcommand.LinkReasonStackKitsUnavailable, false, "")
+	}
 	if r.cfg.StackKitNodeAgents == nil {
-		return nil, errors.New("the Modern Cloud node cannot be resolved: no node agent authority is configured")
+		return nil, refuse(errors.New("the Modern nodes cannot be resolved: no node agent authority is configured"),
+			stackkitcommand.LinkReasonNodeUnavailable, false, "")
 	}
-	cloudAgent, err := r.cfg.StackKitNodeAgents(ctx, r.actionReq.TenantID, r.actionReq.OwnerID, r.job.TargetID, modernCloudNodeRef)
+	resolve := func(nodeRef string) (StackKitNodeAgent, error) {
+		agent, err := r.cfg.StackKitNodeAgents(ctx, r.actionReq.TenantID, r.actionReq.OwnerID, r.job.TargetID, nodeRef)
+		if err != nil {
+			return StackKitNodeAgent{}, refuse(fmt.Errorf("resolve the Modern %s node agent: %w", nodeRef, err),
+				stackkitcommand.LinkReasonNodeUnavailable, true, nodeRef)
+		}
+		if strings.TrimSpace(agent.AgentID) == "" {
+			return StackKitNodeAgent{}, refuse(fmt.Errorf("the Modern node %q has no approved agent for this stack; enroll that host first", nodeRef),
+				stackkitcommand.LinkReasonNodeUnavailable, false, nodeRef)
+		}
+		if strings.TrimSpace(agent.ServerID) == "" {
+			return StackKitNodeAgent{}, refuse(fmt.Errorf("the Modern node %q has no server binding; enroll that host again", nodeRef),
+				stackkitcommand.LinkReasonNodeUnavailable, false, nodeRef)
+		}
+		return agent, nil
+	}
+	homeAgent, err := resolve(modernHomeNodeRef)
 	if err != nil {
-		return nil, fmt.Errorf("resolve the Modern Cloud node agent: %w", err)
+		return nil, err
 	}
-	if strings.TrimSpace(cloudAgent) == "" {
-		return nil, fmt.Errorf("the Modern Cloud node %q has no approved agent for this stack; enroll the Cloud host first", modernCloudNodeRef)
+	enrollment := r.actionReq.HomelabEnrollment
+	if homeAgent.AgentID != enrollment.RuntimeAgentID || homeAgent.ServerID != strings.TrimSpace(enrollment.ServerID) {
+		return nil, refuse(fmt.Errorf("the Modern node %q is not the agent and server this rollout is enrolled on", modernHomeNodeRef),
+			stackkitcommand.LinkReasonNodeMismatch, false, modernHomeNodeRef, homeAgent.ServerID)
+	}
+	cloudAgent, err := resolve(modernCloudNodeRef)
+	if err != nil {
+		return nil, err
+	}
+	if cloudAgent.AgentID == homeAgent.AgentID || cloudAgent.ServerID == homeAgent.ServerID {
+		return nil, refuse(fmt.Errorf("the Modern node %q resolves to Home's own agent or server", modernCloudNodeRef),
+			stackkitcommand.LinkReasonNodeMismatch, false, modernCloudNodeRef, cloudAgent.ServerID)
+	}
+	nodes := []stackkitcommand.ModernLinkNode{
+		{NodeRef: modernHomeNodeRef, ServerID: homeAgent.ServerID, Capabilities: homeAgent.StackKitCapabilities},
+		{NodeRef: modernCloudNodeRef, ServerID: cloudAgent.ServerID, Capabilities: cloudAgent.StackKitCapabilities},
+	}
+	if err = stackkitcommand.ModernLinkPreflight(receipt.Version, nodes); err != nil {
+		var refusal *stackkitcommand.ModernLinkRefusal
+		if errors.As(err, &refusal) {
+			return nil, refuse(err, refusal.Reason, false, "", refusal.Servers...)
+		}
+		return nil, refuse(err, stackkitcommand.LinkReasonStackKitsUnavailable, false, "")
+	}
+	// A change that retires an application on the Cloud needs the removal
+	// capability on both Guards: Home signs the grant, the Cloud removes with
+	// it. Every outdated server is named before the first command.
+	if change, changeErr := ModernChangeFromPayload(r.job.Snapshot().Payload); changeErr != nil {
+		return nil, refuse(changeErr, stackkitcommand.LinkReasonFabricMismatch, false, "")
+	} else if change != nil && change.RetiresOnCloud() {
+		var outdated []string
+		for _, agent := range []StackKitNodeAgent{homeAgent, cloudAgent} {
+			if !slices.Contains(agent.StackKitCapabilities, stackkitcommand.MemberWorkloadRemovalCapability) {
+				outdated = append(outdated, agent.ServerID)
+			}
+		}
+		if len(outdated) > 0 {
+			return nil, refuse(fmt.Errorf("%s: the Guard on server %s must be updated to remove an application from the Cloud server", stackkitcommand.LinkReasonGuardUpdateRequired, strings.Join(outdated, ", ")),
+				stackkitcommand.LinkReasonGuardUpdateRequired, false, "", outdated...)
+		}
+	}
+	if r.cfg.FederationBindingIssuer == nil {
+		return nil, refuse(errors.New(stackkitcommand.LinkReasonIssuerUnavailable+": no inter-site link binding issuer is configured"), stackkitcommand.LinkReasonIssuerUnavailable, false, "")
+	}
+	address, ok := netip.Addr{}, false
+	if r.cfg.StackKitServerPublicIPv4 != nil {
+		if address, ok, err = r.cfg.StackKitServerPublicIPv4(ctx, r.actionReq.TenantID, r.actionReq.OwnerID, cloudAgent.ServerID); err != nil {
+			return nil, refuse(fmt.Errorf("read the Modern Cloud server's public address: %w", err),
+				stackkitcommand.LinkReasonCloudNoPublicAddress, true, modernCloudNodeRef, cloudAgent.ServerID)
+		}
+	}
+	if !ok || !stackkitcommand.ValidLinkPeerAddress(address.String()) {
+		return nil, refuse(errors.New(stackkitcommand.LinkReasonCloudNoPublicAddress+": the Cloud server has no directly routable public IPv4 address"),
+			stackkitcommand.LinkReasonCloudNoPublicAddress, false, modernCloudNodeRef, cloudAgent.ServerID)
+	}
+	cloudFacts := cloudAgent.Facts
+	if cloudFacts != nil {
+		// The plan and the link name the same address of the Cloud server.
+		copyFacts := *cloudFacts
+		copyFacts.SiteAddress = address.String()
+		cloudFacts = &copyFacts
 	}
 	return &modernRolloutSeam{
-		CloudAgentID: cloudAgent, Fabric: r.cfg.FederationFabric,
+		Home:         modernNode{NodeRef: modernHomeNodeRef, AgentID: homeAgent.AgentID, ServerID: homeAgent.ServerID},
+		Cloud:        modernNode{NodeRef: modernCloudNodeRef, AgentID: cloudAgent.AgentID, ServerID: cloudAgent.ServerID, Facts: cloudFacts},
+		CloudAddress: address.String(), Issuer: r.cfg.FederationBindingIssuer,
 		StackKitsVersion: receipt.Version, CandidateDigest: "sha256:" + receipt.ArchiveSHA256,
 	}, nil
+}
+
+// isModernRollout reports a Modern Homelab rollout.
+func isModernRollout(spec *core.UnifiedSpec) bool {
+	return spec != nil && strings.EqualFold(strings.TrimSpace(spec.StackKit), "modern-homelab")
+}
+
+// admitModernRollout runs the Modern preflight (P0) once per job against the
+// pinned release and keeps its seam. runPortGovernedLifecycle calls it before
+// it admits listeners, so a refusal leaves the host, its inventory and the
+// listener claims untouched and reserves no generation.
+func (r *deployRollout) admitModernRollout(ctx context.Context) error {
+	if r.modernSeam != nil || !isModernRollout(r.unifiedSpec) {
+		return nil
+	}
+	seam, err := r.modernPreflight(ctx)
+	if err != nil {
+		recordModernLinkFailure(r.job, err)
+		return err
+	}
+	job := r.job
+	seam.Publish = func(record map[string]interface{}) {
+		job.mutateResult(func(jobResult map[string]interface{}) { jobResult[ModernRolloutField] = record })
+	}
+	seam.Resume = modernRolloutResume(job)
+	queue := r.q
+	seam.Persist = func() error {
+		// The record reaches the job store before a pin or a link can exist
+		// on a node, so a deletion finds every link even after a crash.
+		var syncer ExecutionSnapshotSyncFunc
+		if queue != nil {
+			syncer = queue.executionSnapshotSyncer()
+		}
+		if syncer == nil {
+			return errors.New("the durable job record is not configured")
+		}
+		return syncer(ctx, job.Snapshot())
+	}
+	r.modernSeam = seam
+	return nil
+}
+
+// modernRolloutResume is the record of the failed rollout an exact retry
+// replaces. The orchestrator copied it from that validated source job of this
+// tenant, stack and lease; it is admitted only when it names that source job.
+// newModernAttempt then checks that it is the same rollout, and every carried
+// phase is checked again on the node.
+func modernRolloutResume(job *Job) *ModernRolloutCheckpoint {
+	if job == nil {
+		return nil
+	}
+	snapshot := job.Snapshot()
+	record := modernCheckpointFromValue(snapshot.Payload[ModernRolloutResumeField])
+	source := strings.TrimSpace(stringFromMap(snapshot.Payload, "rollout_retry_source_job_id"))
+	if record == nil || source == "" || record.JobID != source ||
+		stringFromMap(snapshot.Payload, "rollout_retry_kind") != "exact-existing-runtime" ||
+		stringFromMap(snapshot.Payload, "rollout_retry_replacement_job_id") != snapshot.ID {
+		return nil
+	}
+	return record
+}
+
+// modernPreflight resolves the pinned release and runs P0 against it. Every
+// failure is a modernLinkError.
+func (r *deployRollout) modernPreflight(ctx context.Context) (*modernRolloutSeam, error) {
+	refuse := func(reason string, retryable bool, err error) error {
+		return &modernLinkError{Phase: modernLinkPhasePreflight, Reason: reason, Retryable: retryable, Err: err}
+	}
+	if r.cfg == nil || r.actionReq.HomelabEnrollment == nil {
+		return nil, refuse(stackkitcommand.LinkReasonNodeUnavailable, false, errors.New("the Modern rollout has no enrolled Home node"))
+	}
+	release, err := TargetStackKitReleaseForStack(ctx, r.actionReq.TenantID, r.actionReq.StackID)
+	if err != nil {
+		return nil, refuse(stackkitcommand.LinkReasonStackKitsUnavailable, true, fmt.Errorf("resolve the pinned StackKits release: %w", err))
+	}
+	if release == nil {
+		return nil, refuse(stackkitcommand.LinkReasonStackKitsUnavailable, false, errors.New("pinned published StackKits release is not configured"))
+	}
+	return r.modernRolloutSeam(ctx, release.Receipt())
+}
+
+// recordModernLinkFailure adds modern_link to the deploy job result when a
+// Modern rollout failed in its preflight, its link phase or an Apply the link
+// classifier recognizes.
+func recordModernLinkFailure(job *Job, err error) {
+	var linkErr *modernLinkError
+	if !errors.As(err, &linkErr) {
+		return
+	}
+	job.mutateResult(func(jobResult map[string]interface{}) { jobResult["modern_link"] = linkErr.resultMap() })
 }
 
 // runTypedStackKitApplySequence preserves the StackKits lifecycle contract on
@@ -338,7 +609,20 @@ func runTypedStackKitApplySequenceWithBudget(ctx context.Context, lifecycle Stac
 	if err := ValidateManagedWikiExecution(ctx, lifecycle, baseRequest); err != nil {
 		return nil, err
 	}
-	const generationTarget = "terramate"
+	var attempt *modernAttempt
+	if seam := baseRequest.modern; seam != nil {
+		attempt = newModernAttempt(jobID, seam, release, candidate)
+		seam.attempt = attempt
+		// A later change retires its applications first, while every node
+		// still holds the plan that applied them.
+		if err := retireModernWorkloads(ctx, sender, jobID, baseRequest, release, attempt); err != nil {
+			return nil, err
+		}
+	}
+	generationTarget := advancedGenerationTarget
+	if baseRequest.modern != nil {
+		generationTarget = modernGenerationTarget
+	}
 	// Everything before apply, convergence waits and retries included, draws
 	// from ONE shared deadline: what the sequence budget leaves after the apply
 	// allowances. Apply and the Cloud node's apply run under the job context
@@ -346,9 +630,24 @@ func runTypedStackKitApplySequenceWithBudget(ctx context.Context, lifecycle Stac
 	// them; only a closer job deadline does.
 	preApplyCtx, cancel := context.WithTimeout(ctx, sequenceBudget-managedStackKitApplyAllowances(baseRequest.modern != nil))
 	defer cancel()
-	nodePlanHash, err := runTypedStackKitPreApplySequence(preApplyCtx, lifecycle, sender, jobID, baseRequest, release, admitTrust)
-	if err != nil {
-		return nil, err
+	// A Modern retry that carries Home's phase skips init, trust import,
+	// generation and the origin certificate when Home still plans exactly the
+	// plan the failed rollout recorded; otherwise every phase runs.
+	nodePlanHash, homeCarried := "", false
+	if carried := attempt.carriedRecord(); carried != nil && attempt.carries(modernPhaseHome) {
+		attempt.show(modernPhaseHome)
+		if planHash, inspectErr := inspectModernHomePlan(preApplyCtx, sender, jobID, baseRequest, release); inspectErr == nil && planHash == carried.PlanHash {
+			nodePlanHash, homeCarried = planHash, true
+		} else {
+			attempt.refuseResume(modernResumeHomePlan)
+		}
+	}
+	var err error
+	if !homeCarried {
+		attempt.begin(modernPhaseHome)
+		if nodePlanHash, err = runTypedStackKitPreApplySequence(preApplyCtx, lifecycle, sender, jobID, baseRequest, release, admitTrust); err != nil {
+			return nil, err
+		}
 	}
 	// ADR-0047: the managed kombify.me origin certificate is installed before
 	// apply, which verifies TLS on the node. The node holds the key; only a CSR
@@ -358,7 +657,7 @@ func runTypedStackKitApplySequenceWithBudget(ctx context.Context, lifecycle Stac
 	// degraded component and the automatic repair installs it on this node.
 	var originCertificate map[string]interface{}
 	var degradedComponents []interface{}
-	if baseRequest.originCertificate != nil {
+	if baseRequest.originCertificate != nil && !homeCarried {
 		originCertificate, err = baseRequest.originCertificate.run(preApplyCtx, sender, jobID, baseRequest, release)
 		if err != nil {
 			if preApplyCtx.Err() != nil {
@@ -372,71 +671,123 @@ func runTypedStackKitApplySequenceWithBudget(ctx context.Context, lifecycle Stac
 	if baseRequest.modern != nil {
 		// The Cloud member is certified by Home before Home applies, so Home
 		// never runs the Cloud node's local owners in-process.
-		if cloudNode, nodePlanHash, err = bringUpModernCloudNode(preApplyCtx, sender, jobID, baseRequest, release, nodePlanHash); err != nil {
+		if cloudNode, nodePlanHash, err = bringUpModernCloudNode(preApplyCtx, sender, jobID, baseRequest, release, nodePlanHash, attempt); err != nil {
 			return nil, err
 		}
 	}
 
-	request := baseRequest
-	request.Operation = StackKitLifecycleApply
-	request.ExpectedSpecHash = ""
-	if request.managedBackupDelivery != nil {
-		// The node's own Inventory, with the binding it issued, governs Apply.
-		request.InventoryJSON = nil
+	registryCtx := preApplyCtx
+	if signIn := baseRequest.joinedAppSignIn; signIn != nil && baseRequest.modern == nil {
+		// Nothing is applied on a joined server before the Authority
+		// registered the sign-in of its applications. The Owner's approval can
+		// take minutes, so what follows does not draw on the pre-apply deadline.
+		if err := signIn.run(ctx, sender, jobID, baseRequest, release); err != nil {
+			return nil, err
+		}
+		registryCtx = ctx
 	}
-	if request.BoundSpecPath != "" {
-		request.SpecPath = request.BoundSpecPath
-	}
-	request, err = NormalizeStackKitLifecycleRequest(request)
-	if err != nil {
-		return nil, err
-	}
-	registryOutcome := map[string]interface{}{}
-	if err := renewCustomerRegistryPull(preApplyCtx, lifecycle, jobID, request, release, registryOutcome); err != nil {
-		return registryOutcome, err
-	}
-	result, _, err := dispatchTypedStackKitOperation(ctx, sender, jobID, request, release, func(command *agentpb.StackKitCommand) {
-		command.ExpectedPlanHash = nodePlanHash
-	})
-	if result == nil {
+	applyHome := func() (map[string]interface{}, error) {
+		request := baseRequest
+		request.Operation = StackKitLifecycleApply
+		request.ExpectedSpecHash = ""
+		if request.managedBackupDelivery != nil || request.modern != nil {
+			// The node's own Inventory governs Apply: with the backup binding it
+			// issued, and on a Modern Home node with the inter-site link binding
+			// it adopted.
+			request.InventoryJSON = nil
+		}
+		if request.BoundSpecPath != "" {
+			request.SpecPath = request.BoundSpecPath
+		}
+		request, err = NormalizeStackKitLifecycleRequest(request)
 		if err != nil {
 			return nil, err
 		}
-		return nil, fmt.Errorf("typed StackKits apply result is missing")
-	}
-	normalized, normErr := normalizeStackKitLifecycleResult(request, result)
-	if normErr != nil {
+		registryOutcome := map[string]interface{}{}
+		if err := renewCustomerRegistryPull(registryCtx, lifecycle, jobID, request, release, registryOutcome); err != nil {
+			return registryOutcome, err
+		}
+		result, _, err := dispatchTypedStackKitOperation(ctx, sender, jobID, request, release, func(command *agentpb.StackKitCommand) {
+			command.ExpectedPlanHash = nodePlanHash
+		})
+		if result == nil {
+			if err != nil {
+				return nil, err
+			}
+			return nil, fmt.Errorf("typed StackKits apply result is missing")
+		}
+		normalized, normErr := normalizeStackKitLifecycleResult(request, result)
+		if normErr != nil {
+			if err != nil {
+				return nil, err
+			}
+			return nil, normErr
+		}
+		normalized[StackKitModeField] = StackKitModeAdvanced
+		normalized["generation_target"] = generationTarget
+		if originCertificate != nil {
+			normalized[OriginCertificateResultField] = originCertificate
+		}
+		err = baseRequest.joinedAppSignIn.applied(normalized, err)
+		if err != nil && strings.TrimSpace(stringFromInterface(normalized["status"])) == string(runtimeaction.StatusCompletedDegraded) {
+			// StackKits exits non-zero while a unit is incomplete, but its ledger
+			// says the core applied: the stack is usable and its degraded units are
+			// named and retryable, so the rollout completes degraded.
+			var hosts []string
+			if baseRequest.originCertificate != nil {
+				hosts = baseRequest.originCertificate.hosts
+			}
+			degradedComponents = appendApplyDegradedComponents(degradedComponents, normalized, hosts)
+			err = nil
+		}
+		if len(degradedComponents) > 0 {
+			normalized[DegradedComponentsResultField] = degradedComponents
+			if status := strings.TrimSpace(stringFromInterface(normalized["status"])); status == "" || status == string(runtimeaction.StatusApplied) {
+				normalized["status"] = string(runtimeaction.StatusCompletedDegraded)
+			}
+		}
 		if err != nil {
-			return nil, err
+			if baseRequest.modern != nil {
+				err = modernNodeFailure(err, modernLinkPhaseApply, StackKitLifecycleApply, baseRequest.modern.Home, modernFailureRecognized)
+			}
+			return normalized, err
 		}
-		return nil, normErr
+		return normalized, nil
 	}
-	normalized[StackKitModeField] = StackKitModeAdvanced
-	normalized["generation_target"] = generationTarget
-	if originCertificate != nil {
-		normalized[OriginCertificateResultField] = originCertificate
-	}
-	if err != nil && strings.TrimSpace(stringFromInterface(normalized["status"])) == string(runtimeaction.StatusCompletedDegraded) {
-		// StackKits exits non-zero while a unit is incomplete, but its ledger
-		// says the core applied: the stack is usable and its degraded units are
-		// named and retryable, so the rollout completes degraded.
-		var hosts []string
-		if baseRequest.originCertificate != nil {
-			hosts = baseRequest.originCertificate.hosts
+	var normalized map[string]interface{}
+	if carried := attempt.carriedRecord(); carried != nil && attempt.carries(modernPhaseHomeApply) &&
+		carried.HomeApplyStatus != string(runtimeaction.StatusCompletedDegraded) {
+		// The failed rollout applied Home under this same plan hash, which
+		// Home still plans: the retry resumes after it. An Apply that left a
+		// part incomplete runs again, because Verify needs its finished result.
+		attempt.carry(modernPhaseHomeApply)
+		normalized = map[string]interface{}{
+			"status": attempt.snapshot().HomeApplyStatus, "operation": StackKitLifecycleApply, "plan_hash": nodePlanHash,
+			"resumed_from_job_id": carried.JobID, StackKitModeField: StackKitModeAdvanced, "generation_target": generationTarget,
 		}
-		degradedComponents = appendApplyDegradedComponents(degradedComponents, normalized, hosts)
-		err = nil
-	}
-	if len(degradedComponents) > 0 {
-		normalized[DegradedComponentsResultField] = degradedComponents
-		if status := strings.TrimSpace(stringFromInterface(normalized["status"])); status == "" || status == string(runtimeaction.StatusApplied) {
-			normalized["status"] = string(runtimeaction.StatusCompletedDegraded)
+	} else {
+		attempt.begin(modernPhaseHomeApply)
+		if normalized, err = applyHome(); err != nil {
+			// The bound tunnel addresses collide with a route Home gained since
+			// they were chosen: the retry runs the link phase again, where Home
+			// takes the next free /30 (S2b).
+			var linkErr *modernLinkError
+			if errors.As(err, &linkErr) && linkErr.Reason == stackkitcommand.LinkReasonAddressCollision {
+				attempt.truncate(modernPhaseLink)
+			}
+			return normalized, err
 		}
+		status := stringFromInterface(normalized["status"])
+		attempt.complete(modernPhaseHomeApply, func(record *ModernRolloutCheckpoint) { record.HomeApplyStatus = status })
 	}
-	if err != nil {
-		return normalized, err
+	if cloudNode != nil && attempt.carries(modernPhaseCloudApply) {
+		// Both nodes applied this plan in the failed rollout, which failed
+		// later (Verify); the new lease is installed, Verify runs again.
+		attempt.carry(modernPhaseCloudApply)
+		cloudNode = nil
 	}
 	if cloudNode != nil {
+		attempt.begin(modernPhaseCloudApply)
 		cloudRegistryRequest := cloudNode.request
 		cloudRegistryRequest.CandidateSpecJSON = baseRequest.CandidateSpecJSON
 		cloudRegistryRequest.WikiInstallAdmission = baseRequest.WikiInstallAdmission
@@ -445,13 +796,21 @@ func runTypedStackKitApplySequenceWithBudget(ctx context.Context, lifecycle Stac
 			copyRegistryOutcomes(normalized, registryOutcome)
 			return normalized, err
 		}
+		// The record names the Cloud's Apply only now, immediately before it
+		// is sent: a rollout that stopped at the registry renewal installed
+		// nothing there, and deletion must not wait for its result.
+		attempt.note(func(record *ModernRolloutCheckpoint) { record.CloudApplyJob = record.JobID })
+		if err := persistModernRecord(baseRequest.modern, modernLinkPhaseApply); err != nil {
+			return normalized, err
+		}
 		cloudResult, cloudErr := cloudNode.apply(ctx, sender, jobID, release)
 		if cloudResult != nil {
-			normalized["modern_cloud_node_apply"] = cloudResult
+			normalized[modernCloudNodeApplyField] = cloudResult
 		}
 		if cloudErr != nil {
 			return normalized, cloudErr
 		}
+		attempt.complete(modernPhaseCloudApply, nil)
 	}
 	return normalized, nil
 }
@@ -483,6 +842,17 @@ func runTypedStackKitPreApplySequence(ctx context.Context, lifecycle StackKitLif
 			// more. It has no normalized hash to compare; INIT runs without
 			// one and StackKits replaces it only with the exact settlement of
 			// the refused policies, which the owner approved at the route.
+			baseRequest.ExpectedSpecHash = ""
+		case len(baseRequest.earlierSettlements) > 0 && nodeAnsweredStackKitCommand(err):
+			// An earlier rollout of the owner's choice may have replaced the
+			// refused intent before it ended, so the node can plan, or not plan
+			// for lack of the generation that follows. INIT decides: StackKits
+			// accepts only the refused intent, this choice, or an earlier one.
+			baseRequest.ExpectedSpecHash = ""
+		case baseRequest.modern != nil && baseRequest.modern.Change != nil && nodeAnsweredStackKitCommand(err) && err != nil:
+			// A change stopped between its INIT and its generation left an
+			// intent that does not plan. INIT decides without a hash: it accepts
+			// exactly the document the node holds and refuses any other.
 			baseRequest.ExpectedSpecHash = ""
 		case err != nil:
 			return "", err
@@ -548,6 +918,10 @@ func runTypedStackKitPreApplySequence(ctx context.Context, lifecycle StackKitLif
 		result, commandID, err := dispatchTypedStackKitOperation(ctx, sender, commandScope, request, release, func(command *agentpb.StackKitCommand) {
 			dispatched = command
 		})
+		var refused *typedStackKitOperationError
+		if operation == StackKitLifecycleInit && len(request.earlierSettlements) > 0 && errors.As(err, &refused) && refused.CompareAndSwapConflict() {
+			result, commandID, err = initOverEarlierSettlement(ctx, sender, jobID, request, release, err)
+		}
 		if err != nil {
 			return "", err
 		}
@@ -608,7 +982,9 @@ func dispatchTypedStackKitOperation(
 ) (*agentpb.StackKitResult, string, error) {
 	var lastID string
 	var lastResult *agentpb.StackKitResult
-	for attempt := 1; attempt <= typedStackKitRuntimePendingMaxAttempts; attempt++ {
+	busyUntil := time.Now().Add(stackKitServerBusyWait)
+	busyAttempts := 0
+	for attempt := 1; attempt-busyAttempts <= typedStackKitRuntimePendingMaxAttempts; attempt++ {
 		commandID := jobID + "-" + request.Operation
 		if attempt > 1 {
 			commandID = fmt.Sprintf("%s-%s-%d", jobID, request.Operation, attempt)
@@ -635,12 +1011,24 @@ func dispatchTypedStackKitOperation(
 			return result, commandID, nil
 		}
 		lastResult = result
-		if !stackKitRuntimeConvergencePending(result) || attempt == typedStackKitRuntimePendingMaxAttempts {
+		if stackKitServerBusy(result) {
+			// The server's own work, usually its scheduled backup, holds the
+			// lock the command takes before it changes anything: wait for it.
+			if time.Now().Add(stackKitServerBusyPoll).Before(busyUntil) && waitForStackKitServer(ctx) == nil {
+				busyAttempts++
+				continue
+			}
+			return result, commandID, &typedStackKitOperationError{
+				Operation: request.Operation, CommandID: commandID, ExitCode: result.ExitCode,
+				Err: fmt.Errorf("%w: StackKits %s did not start, try again later", errStackKitServerBusy, request.Operation),
+			}
+		}
+		if !stackKitRuntimeConvergencePending(result) || attempt-busyAttempts == typedStackKitRuntimePendingMaxAttempts {
 			err := fmt.Errorf("StackKits %s failed with exit code %d: %s", request.Operation, result.ExitCode, strings.TrimSpace(result.Stderr))
 			return result, commandID, &typedStackKitOperationError{
 				Operation: request.Operation, CommandID: commandID, Err: err,
 				AgentTimedOut: stackKitResultTimedOut(result), AgentStall: stackKitResultStall(result),
-				Failure: typedStackKitFailureFromResult(result),
+				Failure: typedStackKitFailureFromResult(result), ExitCode: result.ExitCode,
 			}
 		}
 		if waitErr := waitForTypedStackKitRuntimeRetry(ctx); waitErr != nil {
@@ -678,6 +1066,13 @@ func bindManagedStackKitCommandBudget(ctx context.Context, command *agentpb.Stac
 		return errors.New("typed StackKits command is required")
 	}
 	budget := managedStackKitOperationTimeout(operation)
+	if copyBudget := relayCopyBudget(command); copyBudget > 0 {
+		budget = copyBudget
+	}
+	if waitsForOwnerStepUp(command.HandoffStep) {
+		// The shared pre-apply cap ends before the Owner's five minutes do.
+		budget = identityJoinStepUpTimeout
+	}
 	if deadline, ok := ctx.Deadline(); ok {
 		remaining := time.Until(deadline) - managedStackKitResultGrace
 		if remaining <= 0 {
@@ -700,6 +1095,9 @@ type typedStackKitOperationError struct {
 	CommandID     string
 	Err           error
 	AgentTimedOut bool
+	// ExitCode is the exit code of a failed command the node returned; zero
+	// when no command result exists.
+	ExitCode int32
 	// AgentStall is set when the node ended the command because its apply
 	// stopped reporting progress. That is not a timeout: the budget was not
 	// used up, the run went silent.
@@ -831,21 +1229,98 @@ func (r *deployRollout) runTypedStackKitVerify(ctx context.Context) (map[string]
 	if err != nil {
 		return nil, err
 	}
+	return r.runTypedStackKitNodeVerify(ctx, *release, r.actionReq.HomelabEnrollment.RuntimeAgentID, PrimaryStackKitNodeRef(r.unifiedSpec.StackKit), nodeSpec, r.job.ID+"-verify")
+}
+
+// runModernVerify verifies both nodes of a Modern Homelab live, each bound to
+// the plan the rollout applied (design 5.1 step 6). Success needs the full
+// link evidence of both sides; it returns the Cloud member's sign-in state.
+func (r *deployRollout) runModernVerify(ctx context.Context, record ModernRolloutCheckpoint) (map[string]interface{}, string, error) {
+	if r == nil || r.cfg == nil || r.cfg.StackKitCommander == nil || r.modernSeam == nil || r.actionReq.HomelabEnrollment == nil {
+		return nil, "", fmt.Errorf("typed StackKits Modern verify dispatcher is not configured")
+	}
+	release, err := TargetStackKitReleaseForStack(ctx, r.actionReq.TenantID, r.actionReq.StackID)
+	if err != nil {
+		return nil, "", err
+	}
+	if release == nil {
+		return nil, "", fmt.Errorf("pinned published StackKits release is not configured")
+	}
+	if record.Binding == nil || strings.TrimSpace(record.Binding.FabricRef) == "" {
+		return nil, "", fmt.Errorf("the Modern rollout record carries no link binding to verify against")
+	}
+	planHash, fabricRef := record.PlanHash, record.Binding.FabricRef
+	nodeSpec, err := r.nodeSpecFile()
+	if err != nil {
+		return nil, "", err
+	}
+	home, _, err := r.runModernNodeVerify(ctx, *release, r.actionReq.HomelabEnrollment.RuntimeAgentID, PrimaryStackKitNodeRef(r.unifiedSpec.StackKit), nodeSpec, r.job.ID+"-verify", planHash, fabricRef, "home", r.modernSeam.Home)
+	if err != nil {
+		return home, "", err
+	}
+	cloud, identity, err := r.runModernNodeVerify(ctx, *release, r.modernSeam.Cloud.AgentID, modernCloudNodeRef, defaultStackKitSpecPath, r.job.ID+"-cloud-verify", planHash, fabricRef, "cloud", r.modernSeam.Cloud)
+	home["modern_cloud_node_verify"] = cloud
+	if err != nil {
+		return home, "", err
+	}
+	return home, identity, nil
+}
+
+func (r *deployRollout) runModernNodeVerify(ctx context.Context, release stackkitrelease.Release, agentID, nodeRef, specPath, commandID, planHash, fabricRef, siteKind string, node modernNode) (map[string]interface{}, string, error) {
+	fail := func(err error) error {
+		return modernNodeFailure(err, modernLinkPhaseVerify, StackKitLifecycleVerify, node, modernFailureRecognized)
+	}
+	request, command, err := r.typedStackKitNodeVerifyCommand(release, agentID, nodeRef, specPath, commandID)
+	if err != nil {
+		return nil, "", err
+	}
+	command.ExpectedPlanHash = planHash
+	if err := stackkitcommand.ValidateCommand(command); err != nil {
+		return nil, "", fmt.Errorf("build bound %s verify: %w", siteKind, err)
+	}
+	result, err := sendStackKitCommandBoundedForTenant(ctx, r.cfg.StackKitCommander, request.TenantID, request.AgentID, command)
+	if err != nil {
+		return nil, "", fail(fmt.Errorf("typed StackKits verify dispatch failed: %w", err))
+	}
+	normalized, err := normalizeStackKitLifecycleResult(request, result)
+	if err != nil {
+		return nil, "", fail(err)
+	}
+	evidence, err := stackkitcommand.ParseModernVerify(command, result, siteKind, fabricRef)
+	if err != nil {
+		normalized["status"] = string(runtimeaction.StatusFailed)
+		return normalized, "", fail(err)
+	}
+	// What the strict check proved, not a default.
+	normalized["status"] = string(runtimeaction.StatusVerified)
+	normalized["expected_plan_hash"] = planHash
+	return normalized, evidence.MemberIdentity, nil
+}
+
+func (r *deployRollout) typedStackKitNodeVerifyCommand(release stackkitrelease.Release, agentID, nodeRef, specPath, commandID string) (StackKitLifecycleRequest, *agentpb.StackKitCommand, error) {
 	request, err := NormalizeStackKitLifecycleRequest(StackKitLifecycleRequest{
 		StackID:          r.job.TargetID,
 		TenantID:         r.actionReq.TenantID,
 		OwnerID:          r.actionReq.OwnerID,
-		AgentID:          r.actionReq.HomelabEnrollment.RuntimeAgentID,
-		NodeRef:          PrimaryStackKitNodeRef(r.unifiedSpec.StackKit),
+		AgentID:          agentID,
+		NodeRef:          nodeRef,
 		Operation:        StackKitLifecycleVerify,
 		WorkingDirectory: defaultStackKitNodeWorkspace,
-		SpecPath:         nodeSpec,
+		SpecPath:         specPath,
 		StackKit:         r.unifiedSpec.StackKit,
 	})
 	if err != nil {
-		return nil, err
+		return StackKitLifecycleRequest{}, nil, err
 	}
-	command, err := stackKitLifecycleCommand(r.job.ID+"-verify", request, *release)
+	command, err := stackKitLifecycleCommand(commandID, request, release)
+	if err != nil {
+		return StackKitLifecycleRequest{}, nil, err
+	}
+	return request, command, nil
+}
+
+func (r *deployRollout) runTypedStackKitNodeVerify(ctx context.Context, release stackkitrelease.Release, agentID, nodeRef, specPath, commandID string) (map[string]interface{}, error) {
+	request, command, err := r.typedStackKitNodeVerifyCommand(release, agentID, nodeRef, specPath, commandID)
 	if err != nil {
 		return nil, err
 	}
@@ -896,6 +1371,41 @@ func stackKitInitFacts(specPath string) (string, string, []byte, error) {
 		return "", "", nil, fmt.Errorf("canonical StackSpec metadata.name is required for init")
 	}
 	return name, domain, canonical, nil
+}
+
+// nodeAnsweredStackKitCommand reports a command the node ran to an end, with
+// or without success. A node that was not reached proves nothing about its
+// StackSpec.
+func nodeAnsweredStackKitCommand(err error) bool {
+	var failed *typedStackKitOperationError
+	return err == nil || (errors.As(err, &failed) && failed.ExitCode != 0)
+}
+
+// initOverEarlierSettlement repeats a settlement's INIT on a node that already
+// holds another choice: an earlier rollout ended after its INIT. StackKits
+// replaces a document only by its current hash, and it accepts a repeated INIT
+// of exactly the document it holds. So each choice sent before is offered until
+// the node recognizes its own, whose revision then lets the new one replace it. A
+// node that holds none of them keeps what it has.
+func initOverEarlierSettlement(ctx context.Context, sender StackKitCommandSender, jobID string, request StackKitLifecycleRequest, release stackkitrelease.Release, refused error) (*agentpb.StackKitResult, string, error) {
+	for index := len(request.earlierSettlements) - 1; index >= 0; index-- {
+		held := request
+		held.CandidateSpecJSON = request.earlierSettlements[index]
+		result, _, err := dispatchTypedStackKitOperation(ctx, sender, fmt.Sprintf("%s-earlier-choice-%d", jobID, index+1), held, release, nil)
+		if err != nil {
+			var failed *typedStackKitOperationError
+			if errors.As(err, &failed) && failed.CompareAndSwapConflict() {
+				continue
+			}
+			return nil, jobID + "-" + StackKitLifecycleInit, err
+		}
+		request.ExpectedSpecHash = strings.TrimSpace(result.GetWorkspaceRevision())
+		if !ValidRolloutRetryCurrentSpecHash(request.ExpectedSpecHash) {
+			break
+		}
+		return dispatchTypedStackKitOperation(ctx, sender, jobID+"-over-earlier-choice", request, release, nil)
+	}
+	return nil, jobID + "-" + StackKitLifecycleInit, refused
 }
 
 // currentIntentAwaitsPrivilegedRouteSettlement reports a current-intent plan

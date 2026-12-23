@@ -68,31 +68,17 @@ export interface PlacementPartition {
 
 /**
  * Curated Managed Apps selection on shared hosting.
- * Only apps in CURATED_MANAGED_APP_KEYS are currently eligible for Managed Apps;
- * UPCOMING_MANAGED_APP_KEYS lists queued profiles (e.g., Cloudreve R2).
+ * Only apps in CURATED_MANAGED_APP_KEYS are eligible for Managed Apps.
  */
-export const CURATED_MANAGED_APP_KEYS = ["vaultwarden"] as const;
-export const UPCOMING_MANAGED_APP_KEYS = ["cloudreve"] as const;
+const CURATED_MANAGED_APP_KEYS = ["vaultwarden"] as const;
 
-export type CuratedManagedAppStatus = "supported" | "upcoming";
-
-export interface CuratedManagedAppSpec {
+interface CuratedManagedAppSpec {
   appKey: string;
   displayName: string;
-  status: CuratedManagedAppStatus;
 }
 
 export const CURATED_MANAGED_APPS: readonly CuratedManagedAppSpec[] = [
-  {
-    appKey: "vaultwarden",
-    displayName: "Vaultwarden",
-    status: "supported",
-  },
-  {
-    appKey: "cloudreve",
-    displayName: "Files (Cloudreve R2)",
-    status: "upcoming",
-  },
+  { appKey: "vaultwarden", displayName: "Vaultwarden" },
 ] as const;
 
 /**
@@ -120,14 +106,6 @@ function token(value: string | undefined): string {
 export function isCuratedManagedAppKey(key: string | undefined): boolean {
   const normalized = token(key);
   return (CURATED_MANAGED_APP_KEYS as readonly string[]).includes(normalized);
-}
-
-export function isUpcomingManagedAppKey(key: string | undefined): boolean {
-  const normalized = token(key);
-  return (
-    normalized === "cloudreve-r2" ||
-    (UPCOMING_MANAGED_APP_KEYS as readonly string[]).includes(normalized)
-  );
 }
 
 export function isNativeKombifyApp(input: PlacementClassInput): boolean {

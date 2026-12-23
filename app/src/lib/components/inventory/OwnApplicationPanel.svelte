@@ -22,6 +22,7 @@
     runOwnApplicationBackup,
     runOwnApplicationCheckpoint,
     runOwnApplicationPower,
+    runOwnApplicationRemove,
   } from "#lib/services/own-application.js";
   import { byteSize } from "#lib/services/stack-it-plan.js";
 
@@ -38,11 +39,61 @@
 
   const own = $derived(component.own_application);
   const status = $derived(own?.status);
+  const security = $derived(own?.security);
+  const monitoring = $derived(own?.monitoring);
+  const securityLine = $derived(securityText());
   const checkpoint = $derived(status?.checkpoint);
   const health = $derived(ownApplicationHealth(component));
   const showCheckpoint = $derived(
     checkpoint && checkpoint.state !== "discarded" && checkpoint.state !== "planned",
   );
+
+  const NOT_ASSESSABLE_KEYS: Record<string, MessageKey> = {
+    rpm_not_supported: "ui.ownApp.security.reason.rpm",
+    no_package_database: "ui.ownApp.security.reason.noPackages",
+    unsupported_os: "ui.ownApp.security.reason.unsupported",
+    release_not_indexed: "ui.ownApp.security.reason.release",
+    package_database_unreadable: "ui.ownApp.security.reason.unreadable",
+    package_set_truncated: "ui.ownApp.security.reason.unreadable",
+    guard_read_failed: "ui.ownApp.security.reason.unreadable",
+    agent_capability_missing: "ui.ownApp.security.reason.guard",
+  };
+  const MONITORING_KEYS: Record<string, MessageKey> = {
+    pending: "ui.ownApp.monitoring.pending",
+    monitoring_not_reported: "ui.ownApp.monitoring.pending",
+    monitoring_not_active: "ui.ownApp.monitoring.notActive",
+    monitoring_auth_required: "ui.ownApp.monitoring.authRequired",
+    monitoring_unreachable: "ui.ownApp.monitoring.unreachable",
+    monitoring_failed: "ui.ownApp.monitoring.unreachable",
+    monitoring_ambiguous: "ui.ownApp.monitoring.ambiguous",
+    monitoring_release_unavailable: "ui.ownApp.monitoring.release",
+  };
+
+  // The assessment line: coverage always travels with "no known
+  // vulnerabilities"; a container that could not be read is never clean.
+  function securityText(): string {
+    if (!security || security.status === "pending") return tr("ui.ownApp.security.pending");
+    if (security.status === "unavailable") return tr("ui.ownApp.security.unavailable");
+    if (security.status === "not_assessable") {
+      const key = NOT_ASSESSABLE_KEYS[security.reason_code ?? ""] ?? "ui.ownApp.security.reason.guard";
+      return tr("ui.ownApp.security.notAssessable", { reason: tr(key) });
+    }
+    const sets = security.coverage?.assessed ?? [];
+    const count = sets.reduce((sum, set) => sum + set.packages, 0);
+    const ecosystem = sets.map((set) => set.ecosystem).join(", ");
+    const counts = security.counts ?? { total: 0, high: 0, unrated: 0 };
+    let line =
+      counts.total === 0
+        ? tr("ui.ownApp.security.clean", { count, ecosystem })
+        : tr("ui.ownApp.security.found", { total: counts.total, count, ecosystem, high: counts.high });
+    if (counts.unrated > 0) line += " · " + tr("ui.ownApp.security.unrated", { unrated: counts.unrated });
+    return line;
+  }
+
+  function monitoringText(): string {
+    if (monitoring?.registered) return tr("ui.ownApp.monitoring.registered");
+    return tr(MONITORING_KEYS[monitoring?.reason_code ?? "pending"] ?? "ui.ownApp.monitoring.unreachable");
+  }
 
   async function act(run: () => Promise<string | null>) {
     busy = true;
@@ -115,10 +166,40 @@
             · {formatDateTime(status.at)}</span
           >{/if}
       </dd>
-      {#if status?.image}
+      {#if status?.source_image || status?.image}
         <dt class="text-muted-foreground">{tr("ui.ownApp.image")}</dt>
-        <dd class="break-all font-mono text-xs">{status.image}</dd>
+        <dd class="break-all font-mono text-xs">
+          {status?.source_image || status?.image}
+        </dd>
       {/if}
+      <dt class="text-muted-foreground">
+        {tr("ui.ownApp.securityObservability")}
+      </dt>
+      <dd data-testid="own-app-security-observability">
+        {#if security}
+          {securityLine}
+          {#if security?.findings?.some((finding) => finding.high)}
+            <ul class="mt-1 space-y-0.5 text-xs" data-testid="own-app-security-findings">
+              {#each security.findings.filter((finding) => finding.high) as finding (finding.id)}
+                <li>
+                  <a class="font-mono underline" href={finding.url} target="_blank" rel="noopener noreferrer">{finding.id}</a>
+                  · {finding.package} {finding.installed}{#if finding.cvss !== undefined}
+                    · CVSS {finding.cvss}{/if}{#if finding.fixed_version}
+                    · {tr("ui.ownApp.security.fixed", { version: finding.fixed_version })}{/if}
+                </li>
+              {/each}
+            </ul>
+          {/if}
+        {:else}
+          {tr("ui.ownApp.integration.disabled")}
+        {/if}
+      </dd>
+      <dt class="text-muted-foreground">
+        {tr("ui.ownApp.monitoringIntegration")}
+      </dt>
+      <dd data-testid="own-app-monitoring-integration">
+        {monitoring ? monitoringText() : tr("ui.ownApp.integration.disabled")}
+      </dd>
     </dl>
 
     {#if showCheckpoint && checkpoint}
@@ -176,6 +257,15 @@
           disabled={busy}
           onclick={() => act(() => runOwnApplicationBackup(component))}
           testId="own-app-backup">{tr("ui.ownApp.backup")}</Button
+        >
+      {/if}
+      {#if ownApplicationGrants(component, "remove")}
+        <Button
+          variant="destructive"
+          size="sm"
+          disabled={busy}
+          onclick={() => act(() => runOwnApplicationRemove(component))}
+          testId="own-app-remove">{tr("ui.ownApp.remove.button")}</Button
         >
       {/if}
     </div>

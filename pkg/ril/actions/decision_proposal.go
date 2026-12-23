@@ -29,6 +29,14 @@ type DecisionProposal struct {
 	ServerRevision     int64             `json:"serverRevision"`
 }
 
+// frozenProposal is the stored proposal with the heads it was prepared on. The
+// Gateway receives only the proposal.
+type frozenProposal struct {
+	DecisionProposal
+	InventoryRevision int64 `json:"inventoryRevision"`
+	ServerGeneration  int64 `json:"serverGeneration"`
+}
+
 // Decode the integer directly, before the general effect map converts JSON
 // numbers to float64. Both first use and resume must match the locked row.
 func proposalMatchesRevision(raw string, revision int64) bool {
@@ -42,6 +50,10 @@ func proposalMatchesRevision(raw string, revision int64) bool {
 
 // PrepareDecision freezes a server-derived effect and the current lifecycle
 // authority heads (LifecycleAuthority) before the card's one Gateway Decision.
+// The Gateway reads the card again for each of its steps while the Guard keeps
+// reporting, so the server revision may move forward under a frozen proposal.
+// A changed inventory or worker needs a new card. Only an automatic restart may
+// go on: its authority is the same failure, measured again under these locks.
 // An owner-operated server's lifecycle window is bounded, not a lease, so a
 // re-prepared proposal of an unchanged server and generation carries the
 // fresh bound; a VM lease's window is the lease's and stays frozen.
@@ -64,14 +76,23 @@ func (s *PostgresAuthority) PrepareDecision(ctx context.Context, tenant, owner, 
 		if err = tx.QueryRowContext(ctx, `SELECT decision_card_revision, COALESCE(decision_proposal_json::text,'') FROM ril_action_cards WHERE tenant_id=$1 AND owner_subject_id=$2 AND id=$3`, tenant, owner, cardID).Scan(&revision, &stored); err != nil {
 			return err
 		}
-		authority, err := LockLifecycleAuthorityTx(ctx, tx, tenant, owner, card.ServerID, card.Template.StackID, time.Now().UTC())
+		var authority LifecycleAuthority
+		if IsManagedRestart(cardID) {
+			begin := ManagedRestartExecution(tenant, owner, strings.TrimPrefix(cardID, "ril-action-card:"), time.Now().UTC())
+			authority, err = lockDecisionAuthorityTx(ctx, tx, card, begin)
+		} else {
+			authority, err = LockLifecycleAuthorityTx(ctx, tx, tenant, owner, card.ServerID, card.Template.StackID, time.Now().UTC())
+		}
 		if err != nil || revision < 1 {
 			return fmt.Errorf("%w: current lifecycle unavailable", ErrExecutionAdmission)
 		}
 		expires := authority.ValidUntil.Unix()
 		if stored != "" {
-			var existing DecisionProposal
-			if json.Unmarshal([]byte(stored), &existing) != nil || existing.Requester != requester || existing.LifecycleRevision != authority.Revision || existing.ServerRevision != authority.ServerRevision || existing.LifecycleExpiresAt > expires {
+			var existing frozenProposal
+			if json.Unmarshal([]byte(stored), &existing) != nil || existing.Requester != requester || existing.LifecycleRevision != authority.Revision || existing.ServerRevision > authority.ServerRevision || existing.LifecycleExpiresAt > expires {
+				return ErrCardConflict
+			}
+			if !IsManagedRestart(cardID) && (existing.InventoryRevision != authority.InventoryRevision || existing.ServerGeneration != authority.ServerGeneration) {
 				return ErrCardConflict
 			}
 			if authority.Kind == LifecycleAuthorityOwnerServer && existing.LifecycleExpiresAt != expires {
@@ -84,7 +105,7 @@ func (s *PostgresAuthority) PrepareDecision(ctx context.Context, tenant, owner, 
 					return err
 				}
 			}
-			result = &existing
+			result = &existing.DecisionProposal
 			return nil
 		}
 		targetRaw, err := json.Marshal(card.Template.Target)
@@ -118,7 +139,7 @@ func (s *PostgresAuthority) PrepareDecision(ctx context.Context, tenant, owner, 
 		}
 		digest := sha256.Sum256(append(append([]byte("kombify.ril-effect.v1\n"), canonical...), '\n'))
 		proposal := DecisionProposal{OperationID: op, Requester: requester, Effect: effect, EffectDigest: "sha256:" + hex.EncodeToString(digest[:]), LifecycleRevision: authority.Revision, LifecycleExpiresAt: expires, ServerRevision: authority.ServerRevision}
-		raw, err = json.Marshal(proposal)
+		raw, err = json.Marshal(frozenProposal{DecisionProposal: proposal, InventoryRevision: authority.InventoryRevision, ServerGeneration: authority.ServerGeneration})
 		if err != nil {
 			return err
 		}

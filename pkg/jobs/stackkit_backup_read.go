@@ -43,12 +43,15 @@ func (e *BackupNotReadableError) Guidance() (title, body string, nextSteps []str
 }
 
 // RequireBackupReadable refuses a backup read addressed to a node of a
-// multi-node kit other than the one whose backup runtime makes the kit's
-// backup. Today that is the Cloud edge of Modern Homelab: the backup runtime
-// and its repository (local-backup-runtime, the required basement-core) belong
-// to the home server, the kit's authority node.
+// multi-node kit that makes no backup of its own. A Modern Homelab's two
+// nodes each back up their own applications: Home (the authority node) with
+// its local backup, the Cloud member with its local backup and the attached
+// remote copy. Both are readable; every other multi-node address is not.
 func RequireBackupReadable(stackKit, nodeRef string) error {
 	if IsStackKitAuthorityNode(stackKit, nodeRef) {
+		return nil
+	}
+	if NormalizeStackKitRef(stackKit) == "modern-homelab" && strings.TrimSpace(nodeRef) == modernCloudNodeRef {
 		return nil
 	}
 	return &BackupNotReadableError{StackKit: stackKit, NodeRef: strings.TrimSpace(nodeRef), HoldingNodeRef: PrimaryStackKitNodeRef(stackKit)}

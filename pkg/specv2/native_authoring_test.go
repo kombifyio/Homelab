@@ -18,7 +18,7 @@ func (nativeDocumentAuthor) AuthorGoals(context.Context, string, string, string,
 "access":{"files-access":{"authentication":"human+device"},"vault-access":{"authentication":"human+device","privilege":"vault","ownerStepUpRequired":true}},
 "data":{"bindings":{"vault-store":{"classes":["secret"],"primarySiteRef":"home"},"files":{"classes":["personal"],"primarySiteRef":"home"},"scratch":{"classes":["secret"],"primarySiteRef":"scratch-owner"}}},
 "owner":{"email":"scratch-owner@example.invalid"}
-}`), KitSlugBasement, []string{"files", "vault"}, nil, map[string]bool{"files": true, "vault": true}, map[string]workloadModuleBinding{"files": {AlternativeRef: "cloudreve", ModuleRef: "stackkits-cloudreve-runtime"}, "vault": {AlternativeRef: "vaultwarden", ModuleRef: "stackkits-vaultwarden-runtime"}})
+}`), KitSlugBasement, []string{"files", "vault"}, nil, map[string]bool{"files": true, "vault": true}, map[string]workloadModuleBinding{"files": {AlternativeRef: "cloudreve", ModuleRef: "stackkits-cloudreve-runtime"}, "vault": {AlternativeRef: "vaultwarden", ModuleRef: "stackkits-vaultwarden-runtime"}}, nil)
 }
 
 func TestProjectNativeWorkloadsPreservesModuleCustody(t *testing.T) {

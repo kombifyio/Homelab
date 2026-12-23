@@ -5,11 +5,9 @@ import type {
   ServiceStatusKind,
   ServiceUpdate,
 } from "@kombiverselabs/ui/service";
+import type { RegistryManagementState } from "#lib/api/registry.js";
 import {
-  ManagementStateContractError,
-  type RegistryManagementState,
-} from "#lib/api/registry.js";
-import {
+  type ApplicationRecommendation,
   parsePlacementClass,
   type ServiceCatalogRef,
   type ServiceVersionInfo,
@@ -25,13 +23,19 @@ import {
 } from "#lib/app-logo-overrides.svelte.js";
 import { logoTheme } from "#lib/stores/logo-theme.svelte.js";
 
-import { tr, type MessageKey } from "#lib/i18n.svelte.js";
-export type HomelabServiceCardSource = {
+import {
+  formatDate,
+  stateLabel,
+  tr,
+  type MessageKey,
+} from "#lib/i18n.svelte.js";
+type HomelabServiceCardSource = {
   id?: string;
   name?: string;
   display_name?: string;
   type?: string;
   status?: string;
+  health_reason_code?: string;
   url?: string;
   port?: number | string;
   target_server?: string;
@@ -41,13 +45,10 @@ export type HomelabServiceCardSource = {
   server_name?: string;
   server_id?: string;
   /**
-   * Optional HERE ONLY because this adapter also renders sources that have no
+   * Optional because this adapter also renders sources that have no
    * ownership dimension at all (the monitoring cockpit's
-   * `StackOperationService`). Sources that DO model ownership must use
-   * `CanonicalServiceCardSource`, where it is required.
-   *
-   * Never compare this field directly — a missing value is NOT "observed" and
-   * NOT "not managed". Go through `serviceManagementState`.
+   * `StackOperationService`). A missing value is NOT "observed" and NOT
+   * "not managed".
    */
   management_state?: string;
   /**
@@ -70,59 +71,18 @@ export type HomelabServiceCardSource = {
   migration_status?: string;
 };
 
-/**
- * A card source coming from a read model that guarantees the ownership
- * dimension: the canonical service aggregate (`/api/v1/services`), the
- * canonical inventory (`/api/v1/inventory/services`), and the registry BFF
- * (`/api/v1/registry/services`) all emit `management_state` non-optionally.
- */
-export type CanonicalServiceCardSource = HomelabServiceCardSource & {
-  management_state: RegistryManagementState;
-};
-
 /** Ownership as the UI may reason about it. `unknown` is a real answer. */
-export type ServiceManagementState = RegistryManagementState | "unknown";
-
-/**
- * Resolve the ownership dimension of a card source.
- *
- * A missing or unrecognized value resolves to `unknown` — never to `observed`
- * and never to "not managed". Collapsing the three cases into two is what let a
- * dropped field silently strip every managed-only control from a managed
- * application while the card still looked correct.
- */
-export function serviceManagementState(
-  service: HomelabServiceCardSource,
-): ServiceManagementState {
-  const value = (service.management_state ?? "").trim().toLowerCase();
-  if (value === "managed" || value === "observed") return value;
-  return "unknown";
-}
-
-/**
- * Resolve the ownership dimension, refusing to continue when the source was
- * supposed to carry it. Use at boundaries fed by a canonical read model.
- */
-export function requireServiceManagementState(
-  service: HomelabServiceCardSource,
-  context = "service-card",
-): RegistryManagementState {
-  const state = serviceManagementState(service);
-  if (state === "unknown") {
-    throw new ManagementStateContractError(context, service.management_state);
-  }
-  return state;
-}
+type ServiceManagementState = RegistryManagementState | "unknown";
 
 export function serviceCardName(service: HomelabServiceCardSource): string {
   return service.display_name || service.name || tr("ui.services.service");
 }
 
-export function serviceTypeLabel(service: HomelabServiceCardSource): string {
+function serviceTypeLabel(service: HomelabServiceCardSource): string {
   return (service.type || "service").replace(/[-_]/g, " ");
 }
 
-export function serviceTargetLabel(
+function serviceTargetLabel(
   service: HomelabServiceCardSource,
 ): string | undefined {
   return (
@@ -283,6 +243,9 @@ export function serviceCardStatusMessage(
   if (service.status === "reachable") {
     return tr("ui.serviceCardAdapter.endpointIsReachableButProtected");
   }
+  if (service.health_reason_code === "health_not_measured") {
+    return tr("ui.serviceCardAdapter.healthNotMeasured");
+  }
   if (service.status === "pending") {
     return tr("ui.serviceCardAdapter.waitingForPlacement");
   }
@@ -290,6 +253,31 @@ export function serviceCardStatusMessage(
     return tr("ui.serviceCardAdapter.observedOnlyAdoptToManage");
   }
   return undefined;
+}
+
+const UNMEASURED_HEALTH_STATES = new Set(["", "unknown", "not-required"]);
+
+/**
+ * Plain health word for one service component. Never calls an unmeasured
+ * running service healthy or starting: when health is absent on a running
+ * component it says "not measured".
+ */
+export function serviceHealthLabel(
+  health?: { state?: string; reason_code?: string } | null,
+  observedState?: string,
+): string {
+  const state = (health?.state ?? "").trim().toLowerCase();
+  if (!UNMEASURED_HEALTH_STATES.has(state)) {
+    return stateLabel(state);
+  }
+  const observed = (observedState ?? "").trim().toLowerCase();
+  if (
+    health?.reason_code === "health_not_measured" ||
+    observed === "running"
+  ) {
+    return stateLabel("not_measured");
+  }
+  return stateLabel(state || "unknown");
 }
 
 /** Managed-service actions the governed endpoint executes today. */
@@ -326,7 +314,7 @@ const APPROVAL_ACTIONS: ReadonlySet<GovernedServiceAction> = new Set([
   "unfreeze",
 ]);
 
-export interface ServiceCardActionContext {
+interface ServiceCardActionContext {
   /** The backend capability grant (`ServiceRuntime.allowed_actions`). */
   allowedActions: readonly string[];
   /**
@@ -505,26 +493,29 @@ export function serviceCardUpdate(
 
 /**
  * The short qualifier of an update on the card strip, so "1.119.1 available ·
- * checked" fits a phone card: a security fix first, then a version arriving
- * with a StackKits release, then whether kombify checked it.
+ * recommended" fits a phone card: a security fix first, then a version arriving
+ * with a StackKits release, then kombify's recommendation.
  */
-export function serviceCardUpdateNote(
+function serviceCardUpdateNote(
   version: ServiceVersionInfo,
 ): string | undefined {
   if (version.security_fix) return tr("ui.serviceCards.update.short.security");
   if (version.update_mode === "bundled") {
     return tr("ui.serviceCards.update.short.bundled");
   }
-  if (version.update_mode === "application_update") {
-    return version.tested
-      ? tr("ui.serviceCards.update.short.checked")
-      : tr("ui.serviceCards.update.short.unchecked");
+  if (
+    version.update_mode === "application_update" ||
+    version.update_mode === "database_upgrade"
+  ) {
+    return version.recommendation?.verdict === "recommended"
+      ? tr("ui.serviceCards.update.short.recommended")
+      : tr("ui.serviceCards.update.short.wait");
   }
   return undefined;
 }
 
 /** The strip tone: a security fix is not an ordinary update. */
-export function serviceCardUpdateTone(
+function serviceCardUpdateTone(
   version?: ServiceVersionInfo | null,
 ): "security" | undefined {
   return version?.update_available && version.security_fix
@@ -559,6 +550,8 @@ export function serviceCardLabels(): Partial<ServiceLabels> {
       managed: tr("ui.serviceCards.placement.managed"),
       unknown: tr("ui.serviceCards.placement.unknown"),
     },
+    serviceError: tr("ui.serviceCardAdapter.serviceReportedAnError"),
+    serviceDegraded: tr("ui.serviceCards.status.degraded"),
     updateAvailable: (from: string, to: string, message?: string) =>
       message
         ? tr("ui.serviceCards.update.strip", { to, note: message })
@@ -566,10 +559,92 @@ export function serviceCardLabels(): Partial<ServiceLabels> {
   };
 }
 
+const RECOMMENDATION_KEYS: Record<string, MessageKey> = {
+  checked: "ui.serviceCards.recommend.checked",
+  security_fix: "ui.serviceCards.recommend.securityFix",
+  settled: "ui.serviceCards.recommend.settled",
+  too_new: "ui.serviceCards.recommend.tooNew",
+  age_unknown: "ui.serviceCards.recommend.ageUnknown",
+  major: "ui.serviceCards.recommend.major",
+  pre_release: "ui.serviceCards.recommend.preRelease",
+  vulnerable: "ui.serviceCards.recommend.vulnerable",
+  end_of_support: "ui.serviceCards.recommend.endOfSupport",
+};
+
+const LATEST_UNKNOWN_KEYS: Record<string, MessageKey> = {
+  floating_tag: "ui.serviceDetail.version.latestNoNumber",
+  unparsed_tag: "ui.serviceDetail.version.latestNoNumber",
+  digest_pinned: "ui.serviceDetail.version.latestNoNumber",
+  no_comparable_tags: "ui.serviceDetail.version.latestNoNumber",
+  installed_version_unknown: "ui.serviceDetail.version.latestNoNumber",
+  update_check_disabled: "ui.serviceDetail.version.latestNotSearched",
+  security_observability_disabled: "ui.serviceDetail.version.latestNotSearched",
+  feed_disabled: "ui.serviceDetail.version.latestNotSearched",
+  registry_unreachable: "ui.serviceDetail.version.latestUnread",
+  registry_denied: "ui.serviceDetail.version.latestUnread",
+  registry_unsupported: "ui.serviceDetail.version.latestUnread",
+  feed_unreachable: "ui.serviceDetail.version.latestUnread",
+  feed_invalid: "ui.serviceDetail.version.latestUnread",
+  feed_stale: "ui.serviceDetail.version.latestUnread",
+  receipt_mismatch: "ui.serviceDetail.version.latestUnread",
+  advisory_feed_unverified: "ui.serviceDetail.version.latestUnread",
+  upstream_unverified: "ui.serviceDetail.version.latestUnread",
+};
+
+/** Why no newer version can be named, in one sentence. */
+export function latestVersionUnknownText(reasonCode?: string): string {
+  return tr(
+    LATEST_UNKNOWN_KEYS[reasonCode ?? ""] ??
+      "ui.serviceDetail.version.latestUnknown",
+  );
+}
+
+const UPDATE_PATH_KEYS: Record<string, MessageKey> = {
+  stackkit_upgrade: "ui.serviceCards.update.withStackKitsRelease",
+  bundled: "ui.serviceCards.update.withStackKitsRelease",
+  application_update: "ui.serviceDetail.version.pathThisApp",
+  database_upgrade: "ui.serviceDetail.version.pathThisApp",
+  adopt_required: "ui.serviceDetail.version.pathAfterAdding",
+  unavailable: "ui.serviceDetail.version.pathNone",
+};
+
+/** How an update of this application arrives. */
+export function updatePathText(mode: string): string {
+  return tr(UPDATE_PATH_KEYS[mode] ?? "ui.serviceDetail.version.valueUnknown");
+}
+
+const VERSION_SOURCE_KEYS: Record<string, MessageKey> = {
+  image_tag: "ui.serviceDetail.version.sourceApp",
+  image_label: "ui.serviceDetail.version.sourceApp",
+  image_digest: "ui.serviceDetail.version.sourceKombify",
+};
+
+/** Where the installed version was read. */
+export function versionSourceText(source: string): string {
+  return source === "stackkit"
+    ? "StackKits"
+    : tr(
+        VERSION_SOURCE_KEYS[source] ?? "ui.serviceDetail.version.valueUnknown",
+      );
+}
+
+/** kombify's opinion on a version with its reason, in one line. */
+export function recommendationText(
+  recommendation?: ApplicationRecommendation,
+): string | undefined {
+  const key = recommendation && RECOMMENDATION_KEYS[recommendation.reason];
+  if (!key) return undefined;
+  const date = (value?: string) => (value ? formatDate(value) : "");
+  return tr(key, {
+    since: date(recommendation.available_since),
+    settled: date(recommendation.settled_at),
+  });
+}
+
 /**
  * The full explanation of an application update for the detail page: a
- * security fix with its highest severity, whether kombify checked the
- * version, or that it arrives with a StackKits release.
+ * security fix with its highest severity, kombify's recommendation with its
+ * reason, or that it arrives with a StackKits release.
  */
 export function serviceCardUpdateDetail(
   version: ServiceVersionInfo,
@@ -587,24 +662,28 @@ export function serviceCardUpdateDetail(
   }
   if (version.update_mode === "bundled") {
     parts.push(tr("ui.serviceCards.update.withStackKitsRelease"));
-  } else if (version.update_mode === "application_update") {
-    parts.push(
-      version.tested
-        ? tr("ui.serviceCards.update.checked")
-        : tr("ui.serviceCards.update.unchecked"),
-    );
+  } else if (
+    version.update_mode === "application_update" ||
+    version.update_mode === "database_upgrade"
+  ) {
+    const opinion = version.security_fix
+      ? undefined
+      : recommendationText(version.recommendation);
+    if (opinion) parts.push(opinion);
   }
   return parts.length ? parts.join(" · ") : undefined;
 }
 
 /**
- * The card's neutral note when application facts exist but no update strip
- * does: an advisory without an offered fix, or facts that are not verified.
+ * The card's neutral note beside the update strip: an advisory without an
+ * offered fix, or facts that are not verified.
  */
 export function serviceCardVersionNotice(
   version?: ServiceVersionInfo | null,
 ): string | undefined {
-  if (!version || version.update_available) return undefined;
+  if (!version || (version.update_available && version.security_fix)) {
+    return undefined;
+  }
   const affecting = version.advisories?.filter(
     (advisory) => advisory.affects === "installed",
   );
@@ -622,7 +701,7 @@ export function serviceCardVersionNotice(
 
 const SEVERITY_ORDER = ["critical", "high", "medium", "low", "unknown"];
 
-export function highestAdvisorySeverity(
+function highestAdvisorySeverity(
   advisories?: ServiceVersionInfo["advisories"],
 ): string | undefined {
   if (!advisories?.length) return undefined;

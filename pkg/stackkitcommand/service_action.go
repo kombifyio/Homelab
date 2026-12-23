@@ -9,6 +9,11 @@ import (
 	"github.com/kombifyio/homelab/pkg/api/agentpb"
 )
 
+// MinRestartExpectedPlanRelease is the first StackKits release whose
+// `stackkit service restart` accepts `--expected-plan-hash` and refuses under
+// its lifecycle lock when the applied plan differs from the approved plan.
+const MinRestartExpectedPlanRelease = "v0.69.17"
+
 // ServiceActionEvidence consumes the pinned CLI's existing service-control
 // result. Its observation is taken by that controller after the action.
 type ServiceActionEvidence struct {
@@ -26,7 +31,34 @@ type ServiceActionEvidence struct {
 	} `json:"checks"`
 }
 
+// ParseServiceActionEvidence accepts the pinned CLI's receipt of one dispatched
+// start, stop or restart. A restart needs the Guard's attestation too.
 func ParseServiceActionEvidence(command *agentpb.StackKitCommand, result *agentpb.StackKitResult) (ServiceActionEvidence, error) {
+	evidence, err := parseServiceActionEvidence(command, result)
+	if err != nil || command.Operation != agentpb.StackKitOperation_STACKKIT_OPERATION_SERVICE_RESTART {
+		return evidence, err
+	}
+	if err := requirePinnedCLIEvidenceAttestation(result); err != nil {
+		return ServiceActionEvidence{}, err
+	}
+	return evidence, nil
+}
+
+// ParseOwnerRestartEvidence accepts the receipt of a restart the Owner approved
+// on their own Homelab. The Guard attests a restart only for a Gateway proof,
+// which such a command does not carry. The receipt still has to match its own
+// evidence reference and the dispatched service, and the caller still compares
+// the attested plan checks before and after the restart.
+func ParseOwnerRestartEvidence(command *agentpb.StackKitCommand, result *agentpb.StackKitResult) (ServiceActionEvidence, error) {
+	if command == nil || command.Operation != agentpb.StackKitOperation_STACKKIT_OPERATION_SERVICE_RESTART ||
+		!command.OwnerApproved || command.RilExecutionProof != nil {
+		return ServiceActionEvidence{}, fmt.Errorf("a restart approved by the Owner without a Gateway proof is required")
+	}
+	return parseServiceActionEvidence(command, result)
+}
+
+//nolint:gocyclo // One receipt, checked field by field.
+func parseServiceActionEvidence(command *agentpb.StackKitCommand, result *agentpb.StackKitResult) (ServiceActionEvidence, error) {
 	var evidence ServiceActionEvidence
 	if err := ValidateCommand(command); err != nil {
 		return evidence, err
@@ -42,9 +74,6 @@ func ParseServiceActionEvidence(command *agentpb.StackKitCommand, result *agentp
 		action = "stop"
 	case agentpb.StackKitOperation_STACKKIT_OPERATION_SERVICE_RESTART:
 		action = "restart"
-		if err := requirePinnedCLIEvidenceAttestation(result); err != nil {
-			return evidence, err
-		}
 	default:
 		return evidence, fmt.Errorf("service mutation command is required")
 	}

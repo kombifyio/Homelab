@@ -25,4 +25,7 @@ const (
 	// DefaultOperationsSocket is where the daemon serves StackKits operations
 	// requests to the operations executable, so the credential never leaves it.
 	DefaultOperationsSocket = guardlayout.RuntimeDir + "/operations.sock"
+	// DefaultCommandDir receives a link to each host command the StackKits
+	// runtime tree carries, such as kombify-connect (Linux only).
+	DefaultCommandDir = "/usr/local/bin"
 )

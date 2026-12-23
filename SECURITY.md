@@ -36,8 +36,10 @@ which have their own reporting path on [kombify.io](https://kombify.io).
 ## Release integrity
 
 Every release lists SHA-256 checksums for its assets. Windows installers are
-intentionally unsigned on every release and ship with
-`UNSIGNED-WINDOWS-RELEASE.txt`; verify the checksum before you install it.
+built from this repository and signed by
+`MARCEL KOMBAECHER, Softwaredevelopkment`. A release that carries
+`UNSIGNED-WINDOWS-RELEASE.txt` is not signed; verify its checksum before you
+install it.
 
 ## Disclosure
 

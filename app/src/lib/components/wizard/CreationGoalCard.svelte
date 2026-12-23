@@ -2,11 +2,13 @@
   import { tick } from "svelte";
   import { Check, ArrowUpRight, House } from "@lucide/svelte";
   import {
+    applicableFirstSteps,
     experienceLevel,
     resolveSetup,
     setupAnswersFor,
     setupChanges,
     setupFlowFromCatalog,
+    useCaseCopyText,
     useCaseSetupLabels,
     UseCaseArt,
     UseCaseCardCompact,
@@ -30,7 +32,7 @@
     WORKLOAD_BOOTSTRAP_LEVELS,
     type WorkloadBootstrapLevel,
   } from "#lib/wizard/types.js";
-  import { goalDescription, goalTitle } from "#lib/wizard/creationGoalText.js";
+  import { goalDescription, goalTitle, mediaSettingText } from "#lib/wizard/creationGoalText.js";
   import type { GoalConfigKey } from "#lib/wizard/index.js";
   import {
     installsService,
@@ -51,8 +53,6 @@
   import {
     FIRST_STEPS_QUESTION,
     TEMPLATE_ANSWER,
-    applicableFirstSteps,
-    copyText,
     defaultFirstStepIds,
     firstStepsFor,
     useCaseOnboarding,
@@ -67,7 +67,7 @@
 
   /**
    * The large card of one use case: its painting, the application choice and
-   * the guided setup, at a fixed size. Step 1 shows it on the configuration
+   * the guided setup, sized to its content. Step 1 shows it on the configuration
    * stage beside the list of chosen use cases, so opening it moves nothing.
    */
   let {
@@ -119,12 +119,15 @@
     !!card.question && config.goals?.[card.question.configKey] === true,
   );
   const values = $derived(config.useCaseSettings?.[card.id] ?? {});
-  const catalogView = $derived(
-    reviewMode ? card.catalog : runtimeCatalog.get(card.id),
-  );
+  const catalogView = $derived.by(() => {
+    const view = reviewMode ? card.catalog : runtimeCatalog.get(card.id);
+    if (card.id !== "media" || !view) return view;
+    return { ...view, settings: view.settings.map(mediaSettingText) };
+  });
   /** Templates and first steps the pinned release declares for this use
    * case; empty for a release from before them. */
   const onboarding = $derived(useCaseOnboarding(catalogView));
+  const declaredFirstSteps = $derived(catalogView?.firstSteps ?? []);
   /** The backend the card installs now: the person's choice or the default. */
   const backendId = $derived(
     typeof values.backend === "string"
@@ -139,7 +142,7 @@
    * recommended one; a step Kubi can do carries the Kubi chip. */
   const firstStepsQuestion = $derived.by(
     (): UseCaseSetupFlow["questions"][number] | undefined => {
-      const steps = applicableFirstSteps(onboarding, backendId);
+      const steps = applicableFirstSteps(declaredFirstSteps, backendId);
       if (steps.length === 0) return undefined;
       const locale = getLocale();
       return {
@@ -149,11 +152,16 @@
         title: tr("wizard.firstSteps.title"),
         help: tr("wizard.firstSteps.help", { useCase: title }),
         kind: "multi",
-        default: defaultFirstStepIds(onboarding, backendId, chosenTemplate),
+        default: defaultFirstStepIds(
+          onboarding,
+          declaredFirstSteps,
+          backendId,
+          chosenTemplate,
+        ),
         choices: steps.map((step) => ({
           id: step.id,
-          label: copyText(step.label, locale),
-          description: copyText(step.summary, locale),
+          label: useCaseCopyText(step.label, locale),
+          description: useCaseCopyText(step.summary, locale),
           icon: firstStepMark(step.kind, step.agent),
         })),
       };
@@ -251,7 +259,7 @@
       backend: [template.alternative],
       [TEMPLATE_ANSWER]: [template.id],
       [FIRST_STEPS_QUESTION]: firstStepsFor(
-        onboarding,
+        declaredFirstSteps,
         template.alternative,
         template.firstSteps,
       ).map((step) => step.id),
@@ -510,12 +518,12 @@
                   onclick={() => applyTemplate(template)}
                 >
                   <strong
-                    >{copyText(template.label, getLocale())}
+                    >{useCaseCopyText(template.label, getLocale())}
                     {#if template.recommended}<span class="template-chip"
                         >{tr("wizard.templates.recommended")}</span
                       >{/if}</strong
                   >
-                  <small>{copyText(template.summary, getLocale())}</small>
+                  <small>{useCaseCopyText(template.summary, getLocale())}</small>
                 </button>
               {/each}
             </div>
@@ -691,23 +699,28 @@
     min-width: 0;
     --goal-art-height: 200px;
   }
+  .goal-card :global(.kf-uc-enhanced) {
+    height: auto;
+    overflow: visible;
+  }
   .goal-card :global(.kf-uc-enhanced-main) {
-    gap: 8px 12px;
-    padding: 14px;
+    gap: 16px;
+    padding: 18px 20px;
   }
   .goal-card :global(.kf-uc-enhanced-visual) {
     min-height: var(--goal-art-height);
     height: var(--goal-art-height);
     border: 0;
     border-radius: 9px;
+    overflow: hidden;
   }
   /* The title lies on the artwork. */
   .goal-card :global(.kf-uc-enhanced-name) {
     position: absolute;
     z-index: 3;
-    top: calc(14px + var(--goal-art-height) - 10px);
-    left: 26px;
-    width: calc(100% - 82px);
+    top: calc(18px + var(--goal-art-height) - 10px);
+    left: 32px;
+    width: calc(100% - 94px);
     transform: translateY(-100%);
     color: white;
     font-size: 30px;
@@ -727,8 +740,8 @@
     grid-area: auto;
     position: absolute;
     z-index: 3;
-    top: 24px;
-    right: 24px;
+    top: 28px;
+    right: 30px;
   }
   .goal-card :global(.kf-uc-select) {
     color: white;
@@ -791,8 +804,12 @@
   .goal-details {
     display: grid;
     grid-template-columns: minmax(0, 1fr);
-    gap: 26px;
-    padding-block: 8px 22px;
+    gap: 16px;
+    padding-block: 8px 4px;
+  }
+  .goal-card :global(.kf-uc-enhanced-details) {
+    padding-inline: 20px;
+    padding-bottom: 18px;
   }
   .detail-story > p:not(.eyebrow) {
     font-size: 14px;
@@ -814,7 +831,11 @@
   .goal-details :global(.goal-level-choice) {
     flex-wrap: wrap;
   }
-  .goal-card.guided .goal-details :global(.goal-level),
+  .goal-details :global(.goal-level) {
+    border-top: 1px solid var(--border);
+    padding-top: 14px;
+    margin-top: 4px;
+  }
   .goal-card.guided .goal-details > .detail-tip {
     margin-top: 18px;
   }
@@ -869,30 +890,27 @@
   .goal-card.guided .detail-story:not(:has(a)) {
     display: none;
   }
-  .goal-card.guided .goal-details {
-    gap: 0;
-  }
   .goal-card.guided :global(.kf-uc-setup) {
-    gap: 10px;
+    gap: 16px;
   }
   .goal-card.guided :global(.kf-uc-setup-choices) {
-    grid-template-columns: repeat(auto-fit, minmax(min(100%, 160px), 1fr));
-    gap: 7px;
-    margin-top: 8px;
+    grid-template-columns: repeat(auto-fit, minmax(min(100%, 240px), 1fr));
+    gap: 10px;
+    margin-top: 12px;
   }
   .goal-card.guided :global(.kf-uc-setup-choice) {
-    gap: 8px;
-    padding: 8px 10px;
+    gap: 10px;
+    padding: 14px 16px;
   }
   .goal-card.guided :global(.kf-uc-setup-choice-copy) {
-    gap: 2px;
+    gap: 6px;
   }
   /* The check sits in the choice's corner, so the title, its chips and the
      description get the whole choice width. */
   .goal-card.guided :global(.kf-uc-setup-choice-mark) {
     position: absolute;
-    top: 8px;
-    inset-inline-end: 8px;
+    top: 14px;
+    inset-inline-end: 14px;
     width: 18px;
     height: 18px;
   }
@@ -901,8 +919,8 @@
     padding-inline-end: 20px;
   }
   .goal-card.guided :global(.kf-uc-setup-choice small) {
-    font-size: 11px;
-    line-height: 1.38;
+    font-size: 12px;
+    line-height: 1.5;
   }
   .goal-card.guided :global(.kf-uc-setup-choice-mark svg) {
     width: 11px;
@@ -917,25 +935,21 @@
     margin-top: 3px;
   }
 
-  /* Wide enough, the card has one fixed size: a short artwork band on top,
-     below it the description left and the application choice right. With a
-     guided setup the setup takes the full width below the choice. Nothing
-     inside makes the card grow. */
+  /* Wide cards keep a short artwork band. Every content row grows naturally;
+     the page or hosted step owns scrolling. */
   @container goal-card (min-width: 560px) {
     .goal-card :global(.kf-uc-enhanced) {
       --goal-art-height: clamp(120px, 24cqi, 172px);
       display: grid;
-      height: var(--goal-card-height, 620px);
       grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
-      grid-template-rows: var(--goal-art-height) minmax(0, 1fr) auto auto;
+      grid-template-rows: var(--goal-art-height) auto auto auto;
       grid-template-areas:
         "visual visual"
         "details controls"
         "foot foot"
         "advanced advanced";
-      gap: 14px 28px;
-      padding: 14px;
-      overflow: hidden;
+      gap: 16px 28px;
+      padding: 18px 20px;
     }
     .goal-card :global(.kf-uc-enhanced-main),
     .goal-card :global(.kf-uc-enhanced-details) {
@@ -943,12 +957,7 @@
     }
     .goal-card :global(.kf-uc-enhanced-controls),
     .goal-card .detail-content {
-      min-height: 0;
-      overflow-y: auto;
-      overscroll-behavior: contain;
-      scrollbar-width: thin;
-      scrollbar-color: color-mix(in oklch, var(--foreground) 22%, transparent)
-        transparent;
+      overflow: visible;
     }
     .goal-card .detail-content {
       grid-area: details;
@@ -956,20 +965,20 @@
       border-top: 0;
     }
     .goal-card .goal-details {
-      gap: 20px;
+      gap: 16px;
       padding-block: 8px 4px;
     }
     .goal-card.guided :global(.kf-uc-enhanced) {
       --goal-art-height: clamp(76px, 16cqi, 116px);
       grid-template-columns: minmax(0, 1fr);
-      grid-template-rows: var(--goal-art-height) auto minmax(0, 1fr) auto auto;
+      grid-template-rows: var(--goal-art-height) auto auto auto auto;
       grid-template-areas:
         "visual"
         "controls"
         "details"
         "foot"
         "advanced";
-      gap: 10px;
+      gap: 16px;
     }
     /* The artwork carries the plan button, so the footer would repeat it. */
     .goal-card.guided :global(.kf-uc-enhanced-foot) {
@@ -979,23 +988,20 @@
     .goal-card.guided .maturity-chip {
       position: absolute;
       z-index: 3;
-      top: 24px;
-      left: 24px;
+      top: 28px;
+      left: 30px;
       background: color-mix(in oklab, var(--warning, #d97706) 30%, var(--card));
     }
     /* The rail names the current step. */
     .goal-card.guided :global(.kf-uc-setup-question .kf-uc-setup-step) {
       display: none;
     }
-    .goal-card.guided :global(.kf-uc-enhanced-controls) {
-      overflow: visible;
-    }
     /* The guide link rides on the artwork, beside the plan button. */
     .goal-card.guided .detail-story {
       position: absolute;
       z-index: 3;
-      top: 24px;
-      right: 66px;
+      top: 28px;
+      right: 72px;
     }
     .goal-card.guided .detail-story a {
       box-sizing: border-box;
@@ -1009,52 +1015,23 @@
       backdrop-filter: blur(8px);
     }
     .goal-card.guided :global(.kf-uc-setup-row) {
-      padding-block: 6px;
+      padding-block: 10px;
     }
-    /* The rail and the Back/Next row always stay in view; only a step with
-       many long choices lets its choices scroll. */
     .goal-card.guided .detail-content,
     .goal-card.guided .goal-details {
       display: grid;
-      min-height: 0;
-      overflow: hidden;
+      overflow: visible;
       padding-block: 0;
-    }
-    /* Only the setup gives way: the templates, a smart-home note and the
-       setup depth keep their height and the setup's choices scroll. */
-    .goal-card.guided .goal-details {
-      display: flex;
-      flex-direction: column;
-    }
-    .goal-card.guided .goal-details > * {
-      flex: none;
-    }
-    .goal-card.guided .goal-details > :global(.goal-setup) {
-      flex: 1 1 auto;
-      min-height: 0;
-    }
-    .goal-card.guided .goal-details:has(.goal-templates) {
-      gap: 10px;
-    }
-    .goal-card.guided :global(.kf-uc-setup) {
-      grid-template-rows: auto minmax(0, 1fr) auto;
-      min-height: 0;
-    }
-    .goal-card.guided :global(.kf-uc-setup-body) {
-      min-height: 0;
-      overflow-y: auto;
-      overscroll-behavior: contain;
-      scrollbar-width: thin;
     }
   }
   /* The settings drawer replaces the body while open. */
   .goal-card.advanced-open :global(.kf-uc-enhanced) {
     display: grid;
     grid-template-columns: minmax(0, 1fr);
-    grid-template-rows: var(--goal-art-height) minmax(0, 1fr);
+    grid-template-rows: var(--goal-art-height) auto;
     grid-template-areas: "visual" "advanced";
-    gap: 12px;
-    padding: 14px;
+    gap: 16px;
+    padding: 18px 20px;
   }
   .goal-card.advanced-open :global(.kf-uc-enhanced-main),
   .goal-card.advanced-open :global(.kf-uc-enhanced-details) {
@@ -1065,25 +1042,32 @@
   .goal-card.advanced-open .detail-content {
     display: none;
   }
-  /* Templates sit above the setup rail: one row of at most four. */
+  .goal-card.advanced-open :global(.kf-uc-adv) {
+    height: auto;
+  }
+  .goal-card.advanced-open :global(.kf-uc-adv-tabs) {
+    flex: none;
+    overflow: visible;
+  }
+  /* Templates sit above the setup rail and wrap to the available card width. */
   .goal-templates {
     display: grid;
-    gap: 6px;
+    gap: 8px;
   }
   .goal-templates .eyebrow {
     margin: 0;
   }
   .goal-template-row {
     display: grid;
-    grid-template-columns: repeat(auto-fit, minmax(min(100%, 130px), 1fr));
-    gap: 6px;
+    grid-template-columns: repeat(auto-fit, minmax(min(100%, 165px), 1fr));
+    gap: 8px;
   }
   .goal-template {
     display: grid;
     align-content: start;
-    gap: 3px;
+    gap: 8px;
     min-width: 0;
-    padding: 8px 10px;
+    padding: 12px 14px;
     border: 0;
     border-radius: 10px;
     font: inherit;
@@ -1112,13 +1096,8 @@
     font-weight: 650;
   }
   .goal-template small {
-    display: -webkit-box;
-    overflow: hidden;
-    -webkit-box-orient: vertical;
-    -webkit-line-clamp: 2;
-    line-clamp: 2;
-    font-size: 11px;
-    line-height: 1.35;
+    font-size: 12px;
+    line-height: 1.5;
     color: var(--muted-foreground);
   }
   .template-chip {
@@ -1138,19 +1117,19 @@
   }
   /* A first step Kubi can do carries the Kubi chip beside its name; its
      icon sits at the start of the choice instead of the corner check. */
-  .goal-card :global(.kf-uc-setup-choice:has(.first-step-mark)) {
+  .goal-card :global(.kf-uc-setup-choice:has(.kf-uc-fs-mark)) {
     padding-inline-start: 44px;
   }
-  .goal-card :global(.kf-uc-setup-choice:has(.first-step-mark) .kf-uc-setup-choice-mark) {
+  .goal-card :global(.kf-uc-setup-choice:has(.kf-uc-fs-mark) .kf-uc-setup-choice-mark) {
     position: absolute;
-    top: 9px;
-    inset-inline-start: 10px;
+    top: 14px;
+    inset-inline-start: 12px;
     inset-inline-end: auto;
     width: 26px;
     height: 26px;
     border-radius: 8px;
   }
-  .goal-card :global(.kf-uc-setup-choice:has(.first-step-mark[data-kubi]) .kf-uc-setup-choice-head::after) {
+  .goal-card :global(.kf-uc-setup-choice:has(.kf-uc-fs-mark[data-kubi]) .kf-uc-setup-choice-head::after) {
     content: "Kubi";
     padding: 0 5px;
     border-radius: 999px;
@@ -1161,7 +1140,7 @@
     color: var(--primary-foreground, #fff);
     background: var(--primary);
   }
-  .goal-card :global(.kf-uc-setup-choice[data-on="true"]:has(.first-step-mark) .kf-uc-setup-choice-mark) {
+  .goal-card :global(.kf-uc-setup-choice[data-on="true"]:has(.kf-uc-fs-mark) .kf-uc-setup-choice-mark) {
     color: var(--primary-foreground, #fff);
     background: var(--primary);
   }

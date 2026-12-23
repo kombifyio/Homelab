@@ -21,9 +21,11 @@
   import {
     detachSelfOwnedServer,
     getCanonicalServer,
+    heldByOwnHome,
     type CanonicalServer,
   } from "#lib/api/registry.js";
   import GuardBindingRepair from "#lib/components/guard/GuardBindingRepair.svelte";
+  import ServerHomeCard from "#lib/components/server-home/ServerHomeCard.svelte";
 
   import {
     decommissionMonthlyRuntime,
@@ -72,15 +74,22 @@
     serverHistoryHref,
   } from "#lib/server-links.js";
   import ServerAccessActions from "#lib/components/server-access/ServerAccessActions.svelte";
+  import ServerTerminalAccessSetting from "#lib/components/server-access/ServerTerminalAccessSetting.svelte";
+  import { terminalFactsShown } from "#lib/components/server-access/terminal-facts.js";
+  import { features } from "#lib/stores/features.js";
+  import { fromStore } from "svelte/store";
   import ManagedRuntimeRecreatePanel from "#lib/components/managed-runtime/ManagedRuntimeRecreatePanel.svelte";
+  import { serverRefusesSettings } from "#lib/api/guard.js";
   import GuardPanel from "#lib/components/guard/GuardPanel.svelte";
   import GuardBadge from "#lib/components/guard/GuardBadge.svelte";
   import ServerNetworkCard from "#lib/components/server-network/ServerNetworkCard.svelte";
   import ServerAvailabilityCard from "#lib/components/server-availability/ServerAvailabilityCard.svelte";
   import StackKitOperatorPanel from "#lib/components/stackkit/StackKitOperatorPanel.svelte";
-  import PrivilegedRouteDecision from "#lib/components/stackkit/PrivilegedRouteDecision.svelte";
+  import PrivilegedRouteDecision, { preselectedOption } from "#lib/components/stackkit/PrivilegedRouteDecision.svelte";
   import ServerMaintenanceCard from "#lib/components/server-maintenance/ServerMaintenanceCard.svelte";
   import DriveHealth from "#lib/components/monitoring/DriveHealth.svelte";
+  import CopyKey from "#lib/components/server-drives/CopyKey.svelte";
+  import ServerDrives from "#lib/components/server-drives/ServerDrives.svelte";
   import {
     Activity,
     ArrowLeft,
@@ -107,6 +116,12 @@
   let canonicalServer = $state<CanonicalServer | null>(null);
   const bindingRepair = $derived(
     canonicalServer?.capabilities?.binding_repair?.required === true,
+  );
+  // The stored StackSpec holds settings this server's release refuses: either
+  // Homelab prepared their correction or the server itself reported it.
+  const settingsRefused = $derived(
+    Boolean(details?.privileged_route_decision) ||
+      serverRefusesSettings(canonicalServer),
   );
   let portInventory = $state<ServerPortInventory | null>(null);
   let portInventoryError = $state<string | null>(null);
@@ -138,6 +153,9 @@
   ] as const;
   type ServerTab = (typeof SERVER_TABS)[number];
   let activeTab = $state<ServerTab>("overview");
+  // The owner's terminal switch is shown with the Guard terminal only.
+  const featureFlags = fromStore(features.allFeatures);
+  const terminalSettingShown = $derived(terminalFactsShown(featureFlags.current));
   const serverTabs = $derived<TabItem[]>(
     SERVER_TABS.map((id) => ({ id, label: tr(`serverPage.tab.${id}`) })),
   );
@@ -666,7 +684,7 @@
         },
       );
     }
-    if (canonicalServer?.id) {
+    if (canonicalServer?.id && !heldByOwnHome(canonicalServer)) {
       items.push({
         id: "add-use-cases",
         label: tr("layout.addUseCases.entry"),
@@ -764,6 +782,7 @@
                       {details.server.assignment}
                     </span>
                     <GuardBadge
+                      {settingsRefused}
                       server={canonicalServer}
                       capabilities={details.server.capabilities}
                     />
@@ -786,6 +805,14 @@
                     {serverOSLabel()}
                     - {details.server.ip || tr("serverPage.noIp")}
                   </p>
+                  {#if canonicalServer?.health.reason_code === "application_down"}
+                    <a
+                      class="mt-2 inline-block text-sm text-foreground underline underline-offset-4"
+                      href="/services"
+                      data-testid="server-application-down"
+                      >{tr("ui.serverDetail.applicationDown")}</a
+                    >
+                  {/if}
                 </div>
               </div>
             </header>
@@ -793,6 +820,26 @@
             {#if bindingRepair && canonicalServer}
               <div class="mb-6">
                 <GuardBindingRepair serverId={canonicalServer.id} />
+              </div>
+            {/if}
+
+            {#if settingsRefused}
+              <div class="mb-6">
+                <PrivilegedRouteDecision
+                  stackId={stackId || ""}
+                  leaseId={managedLeaseId()}
+                  decision={details.privileged_route_decision}
+                  onChanged={() => load()}
+                />
+              </div>
+            {/if}
+
+            {#if canonicalServer?.home}
+              <div class="mb-6">
+                <ServerHomeCard
+                  server={canonicalServer}
+                  onChanged={() => load()}
+                />
               </div>
             {/if}
 
@@ -847,6 +894,12 @@
               disconnected={canonicalServer?.connection.state === "offline" ||
                 canonicalServer?.connection.state === "revoked"}
             />
+            <ServerDrives
+              serverId={serverId || ""}
+              stackId={stackId || ""}
+              refreshKey={driveRefreshKey}
+            />
+            <CopyKey stackId={stackId || ""} refreshKey={driveRefreshKey} />
             <GuardPanel
               server={canonicalServer}
               capabilities={details.server.capabilities}
@@ -854,6 +907,7 @@
               stackId={stackId}
               agentId={details.server.agent_id}
               canDetach={canDetachSelfOwnedServer}
+              {settingsRefused}
               onChanged={() => load()}
               onDetached={() => goto("/dashboard")}
             />
@@ -989,11 +1043,7 @@
                 </dl>
               </div>
 
-              {#if details.privileged_route_decision && managedLeaseId()}
-                <PrivilegedRouteDecision stackId={stackId || ""} leaseId={managedLeaseId()} decision={details.privileged_route_decision} onChanged={() => load()} />
-              {/if}
-
-              <StackKitOperatorPanel server={canonicalServer} stackId={stackId || ""} agentId={details.server.agent_id || ""} disabled={actionLoading !== null} onBusy={(busy) => lifecycleBusy = busy} onChanged={() => load()} />
+              <StackKitOperatorPanel server={canonicalServer} stackId={stackId || ""} agentId={details.server.agent_id || ""} storedSpec={details.stack_spec} correctedSpec={preselectedOption(details.privileged_route_decision)?.candidate_spec} disabled={actionLoading !== null} onBusy={(busy) => lifecycleBusy = busy} onChanged={() => load()} />
 
               <div data-kx="plate" class="p-5" data-testid="server-stackkit-details">
                 <div class="mb-4 flex items-center justify-between gap-2">
@@ -1470,6 +1520,13 @@
                   {tr("ui.stacksIdServersServerId.manageSettingsThatAffectThis")}
                 </p>
               </div>
+
+              {#if serverId}
+                <ServerTerminalAccessSetting
+                  {serverId}
+                  factsShown={terminalSettingShown}
+                />
+              {/if}
 
               {#if isManagedRuntimeCleanupStarted && managedLeaseId()}
                 <ManagedRuntimeRecreatePanel

@@ -1,9 +1,21 @@
 import { isAppIconUrl } from "../brand-logo";
 import { fetchApi } from "./client";
 import { parseManagementState, type RegistryManagementState } from "./registry";
+import type { TerminalFact } from "./server-access";
 
 export type ManagedServiceAction =
-  "start" | "stop" | "restart" | "logs" | "freeze" | "unfreeze" | "update" | "backup";
+  | "start"
+  | "stop"
+  | "restart"
+  | "logs"
+  | "freeze"
+  | "unfreeze"
+  | "update"
+  /** Keep the update: the data retained from before it is removed. */
+  | "accept_update"
+  /** Return to the release and data from before the update. */
+  | "rollback_update"
+  | "backup";
 
 /**
  * Guardrail actions are applied synchronously by the control plane: no job is
@@ -24,6 +36,11 @@ export interface CanonicalServiceHealth {
   state: string;
   observed_at?: string;
   reason_code?: string;
+  /**
+   * Why kombify does not repair an unhealthy service any further: the repair
+   * was never allowed, or every attempt was used up.
+   */
+  repair_refusal?: "permission" | "failed" | string;
 }
 
 export interface CanonicalPlacementFreshness {
@@ -137,6 +154,7 @@ export interface ServiceVersionInfo {
     | "unavailable"
     | "application_update"
     | "bundled"
+    | "database_upgrade"
     | string;
   reason_code?: string;
   /**
@@ -152,9 +170,26 @@ export interface ServiceVersionInfo {
   /** The offered version is checked (tested) by kombify. */
   tested?: boolean;
   release_notes_url?: string;
+  /** kombify's opinion on the offered version. */
+  recommendation?: ApplicationRecommendation;
   newer_versions?: ApplicationVersionOffer[];
   advisories?: ApplicationAdvisory[];
   security_fix?: ApplicationVersionOffer & { advisories: string[] };
+  /** Set when this service is a database kombify knows the lines of. */
+  database?: DatabaseVersionFact;
+}
+
+/** How long a running database is maintained and which version comes next. */
+export interface DatabaseVersionFact {
+  name: string;
+  /** The product of the image, for example `postgresql`. */
+  product?: string;
+  /** StackKits can move the data of this product to another version. */
+  guided_move?: boolean;
+  current: string;
+  /** End of support of the running release line; absent when unknown. */
+  supported_until?: string;
+  newer_versions?: ApplicationVersionOffer[];
 }
 
 export interface ApplicationVersionOffer {
@@ -163,6 +198,27 @@ export interface ApplicationVersionOffer {
   tested: boolean;
   release_notes_url?: string;
   published_at?: string;
+  recommendation?: ApplicationRecommendation;
+}
+
+/** kombify's opinion on moving the installed application to one version. */
+export interface ApplicationRecommendation {
+  verdict: "recommended" | "wait" | "not_recommended" | string;
+  reason:
+    | "checked"
+    | "security_fix"
+    | "settled"
+    | "too_new"
+    | "age_unknown"
+    | "major"
+    | "pre_release"
+    | "vulnerable"
+    | "end_of_support"
+    | string;
+  step: "patch" | "minor" | "major" | string;
+  available_since?: string;
+  /** When a version that is too new is recommended. */
+  settled_at?: string;
 }
 
 export interface ApplicationAdvisory {
@@ -227,6 +283,8 @@ export interface CanonicalService {
   evidence_ref?: string;
   source: string;
   provenance: Record<string, unknown>;
+  /** The owner's application terminal into this service's container. */
+  terminal?: TerminalFact;
   created_at: string;
   updated_at: string;
 }
@@ -347,6 +405,11 @@ export async function submitLocalConnectorReview(
   return data.job_id;
 }
 
+export interface StackItIntegrationOptions {
+  security_observability: boolean;
+  monitoring_integration: boolean;
+}
+
 export interface StackItAvailability {
   available: boolean;
   reason_code?: string;
@@ -355,6 +418,7 @@ export interface StackItAvailability {
   retain_until?: string;
   restore_available: boolean;
   release_original_available: boolean;
+  integration_options?: StackItIntegrationOptions;
 }
 
 export interface StackItPlanRow {
@@ -386,6 +450,12 @@ export interface StackItPlan {
   hiddenKeys: string[];
   secretKeys: string[];
   publishedPorts: StackItPublishedPort[];
+  sourceImage?: string;
+  sourceImages?: Record<string, string>;
+  integrationOptions?: {
+    securityObservability?: boolean;
+    monitoringIntegration?: boolean;
+  };
   data?: {
     source: string;
     mountPath: string;
@@ -406,6 +476,8 @@ export interface StackItPlanOverrides {
   cpus?: number;
   adopt_compose_project?: boolean;
   http_service?: string;
+  security_observability?: boolean;
+  monitoring_integration?: boolean;
 }
 
 export interface ServiceEnrichment {
@@ -479,8 +551,44 @@ export type OwnApplicationAction =
   | "restart"
   | "update"
   | "rollback"
+  | "remove"
   | "checkpoint_rollback"
   | "checkpoint_discard";
+
+/** One known vulnerability of an installed operating-system package. */
+export interface OwnApplicationFinding {
+  id: string;
+  advisory_id: string;
+  package: string;
+  installed: string;
+  fixed_version?: string;
+  severity: string;
+  cvss?: number;
+  high: boolean;
+  url: string;
+}
+
+/** The package assessment of a stacked application (security observability). */
+export interface OwnApplicationSecurity {
+  status: "pending" | "assessed" | "not_assessable" | "unavailable";
+  reason_code?: string;
+  coverage?: {
+    os?: string;
+    assessed: { manager: string; ecosystem: string; packages: number }[];
+    not_assessed?: string[];
+  };
+  counts?: { total: number; high: number; unrated: number };
+  findings?: OwnApplicationFinding[];
+  assessed_at?: string;
+}
+
+/** The registration of a stacked application in the node's monitoring. */
+export interface OwnApplicationMonitoring {
+  registered: boolean;
+  monitoring?: string;
+  reason_code?: string;
+  at?: string;
+}
 
 /** An application StackKits runs as an own application (adopted with Stack it). */
 export interface OwnApplicationProjection {
@@ -488,10 +596,15 @@ export interface OwnApplicationProjection {
   name?: string;
   actions: OwnApplicationAction[];
   reason_code?: string;
+  integration_options?: StackItIntegrationOptions;
+  security?: OwnApplicationSecurity;
+  monitoring?: OwnApplicationMonitoring;
   status?: {
     name: string;
     state?: string;
     image?: string;
+    source_image?: string;
+    integration_options?: StackItIntegrationOptions;
     observed: boolean;
     containers?: { service: string; state: string; health?: string }[];
     checkpoint?: OwnApplicationCheckpoint;
@@ -511,7 +624,7 @@ export type OwnApplicationOperation =
 
 export interface OwnApplicationOperationRequest {
   operation: OwnApplicationOperation;
-  action?: "start" | "stop" | "restart" | "rollback";
+  action?: "start" | "stop" | "restart" | "rollback" | "remove";
   image_tag?: string;
   allow_major?: boolean;
   checkpoint?: string;
@@ -527,6 +640,8 @@ export interface OwnApplicationAnswer {
   reviewed_action?: string;
   state?: string;
   image?: string;
+  source_image?: string;
+  integration_options?: StackItIntegrationOptions;
   logs?: string;
   allow_major?: boolean;
   target_check?: string;
@@ -627,6 +742,12 @@ export async function prepareApplicationAdoption(
     }
     if (overrides.http_service?.trim()) {
       payload.http_service = overrides.http_service.trim();
+    }
+    if (overrides.security_observability) {
+      payload.security_observability = true;
+    }
+    if (overrides.monitoring_integration) {
+      payload.monitoring_integration = true;
     }
   }
   const response = await fetchApi<ManagedServiceActionResponse>(
@@ -895,18 +1016,37 @@ function normalizeVersionInfo(value: unknown): ServiceVersionInfo | undefined {
     latest_digest: textField(record, "latest_digest"),
     tested: typeof record.tested === "boolean" ? record.tested : undefined,
     release_notes_url: httpsField(record, "release_notes_url"),
+    recommendation: recommendationOf(record.recommendation),
     newer_versions: offerList(record.newer_versions),
     advisories: advisoryList(record.advisories),
     security_fix: securityFix(record.security_fix),
+    database: databaseFact(record.database),
   };
   // A version block with nothing measured carries no information.
   return version.current ||
     version.latest ||
     version.image ||
     version.reason_code ||
-    version.evidence_status
+    version.evidence_status ||
+    version.database
     ? version
     : undefined;
+}
+
+function databaseFact(value: unknown): DatabaseVersionFact | undefined {
+  if (!value || typeof value !== "object") return undefined;
+  const record = value as Record<string, unknown>;
+  const name = textField(record, "name");
+  const current = textField(record, "current");
+  if (!name || !current) return undefined;
+  return {
+    name,
+    product: textField(record, "product"),
+    guided_move: record.guided_move === true,
+    current,
+    supported_until: textField(record, "supported_until"),
+    newer_versions: offerList(record.newer_versions),
+  };
 }
 
 function httpsField(
@@ -928,6 +1068,25 @@ function offerOf(value: unknown): ApplicationVersionOffer | undefined {
     tested: record.tested === true,
     release_notes_url: httpsField(record, "release_notes_url"),
     published_at: textField(record, "published_at"),
+    recommendation: recommendationOf(record.recommendation),
+  };
+}
+
+function recommendationOf(
+  value: unknown,
+): ApplicationRecommendation | undefined {
+  if (!value || typeof value !== "object") return undefined;
+  const record = value as Record<string, unknown>;
+  const verdict = textField(record, "verdict");
+  const reason = textField(record, "reason");
+  const step = textField(record, "step");
+  if (!verdict || !reason || !step) return undefined;
+  return {
+    verdict,
+    reason,
+    step,
+    available_since: textField(record, "available_since"),
+    settled_at: textField(record, "settled_at"),
   };
 }
 
@@ -1194,6 +1353,43 @@ export async function listCanonicalServices(
   return (await listCanonicalServicesReport(kitDeploymentId)).items;
 }
 
+export interface AutomaticUpdateHold {
+  claim_id: string;
+  version: string;
+  digest: string;
+  status: "rolled_back" | "rollback_failed" | "outcome_unknown";
+}
+
+function automaticHoldPath(serviceId: string): string {
+  return `/api/v1/services/${encodeURIComponent(serviceId)}/automatic-update-holds`;
+}
+
+export async function getAutomaticUpdateHolds(
+  serviceId: string,
+): Promise<AutomaticUpdateHold[]> {
+  const { data } = await fetchApi<AutomaticUpdateHold[]>(
+    automaticHoldPath(serviceId),
+    { cache: "no-store" },
+  );
+  if (!Array.isArray(data)) throw new Error("Missing update history");
+  return data;
+}
+
+export async function releaseAutomaticUpdateHold(
+  serviceId: string,
+  hold: AutomaticUpdateHold,
+): Promise<void> {
+  const { data } = await fetchApi<{ released: boolean }>(
+    `${automaticHoldPath(serviceId)}/release`,
+    {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ claim_id: hold.claim_id, digest: hold.digest }),
+    },
+  );
+  if (data?.released !== true) throw new Error("Unconfirmed hold release");
+}
+
 /** Read one canonical service aggregate. */
 export async function getCanonicalService(
   serviceId: string,
@@ -1222,6 +1418,8 @@ export interface GovernedActionCard {
   error_code?: string;
   created_at: string;
   updated_at: string;
+  /** The server has measured its services after it had finished this action. */
+  server_reported?: boolean;
   evidence?: {
     status?: string;
     summary_codes?: string[];
@@ -1285,12 +1483,35 @@ export interface ApplicationUpdateSelection {
   advisory_id?: string;
 }
 
-/** Outcome of one application update, from its job result. */
+/** Outcome of one application or database update, from its job result. */
 export interface ApplicationUpdateOutcome {
-  result: "updated" | "rolled_back" | "rollback_failed" | "refused" | string;
+  result:
+    | "updated"
+    | "rolled_back"
+    | "rollback_failed"
+    | "refused"
+    | "finalized"
+    | "finalize_failed"
+    | string;
   reason_code?: string;
   prior?: { version: string; digest?: string };
   target?: { version: string; digest?: string };
+  /** The release operation; the prior data is kept until it is closed. */
+  operation_id?: string;
+  operation_state?: string;
+  /** A refused update names the operation that is still open. */
+  open_operation_id?: string;
+  /** What closes the operation: `accept_update`, `rollback_update`. */
+  next_actions?: string[];
+  component_ref?: string;
+  database_product?: string;
+  /** What the node found equal in the prior and the new database. */
+  database_verification?: {
+    databases?: number;
+    tables?: number;
+    rows?: number;
+    summary?: string;
+  };
 }
 
 export async function runManagedServiceAction(
@@ -1300,6 +1521,7 @@ export async function runManagedServiceAction(
   idempotencyKey: string,
   logOptions?: ManagedServiceLogOptions,
   update?: ApplicationUpdateSelection,
+  operationId?: string,
 ): Promise<ManagedServiceActionResponse> {
   if (action === "logs") {
     // A log read is its own read operation, never a service action.
@@ -1337,6 +1559,7 @@ export async function runManagedServiceAction(
     if (update.acknowledge_untested) body.acknowledge_untested = true;
     if (update.advisory_id) body.advisory_id = update.advisory_id;
   }
+  if (operationId) body.operation_id = operationId;
   const response = await fetchApi<ManagedServiceActionResponse>(
     `/api/v1/registry/services/${encodeURIComponent(serviceId)}/actions`,
     {

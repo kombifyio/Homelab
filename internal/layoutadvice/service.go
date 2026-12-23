@@ -132,6 +132,10 @@ type Scope struct {
 	// WikiAdmitted is the owner's current managed Wiki installation
 	// decision. Without it a preview never recommends a new Wiki.
 	WikiAdmitted bool
+	// CloudPlacement is the owner's modern_homelab_founding decision.
+	// Without it a layout that places a workload on a Modern Cloud site is
+	// never verified, so it cannot be accepted.
+	CloudPlacement bool
 }
 
 // Selection is the owner's question, stored with the record so acceptance
@@ -146,8 +150,9 @@ type Selection struct {
 	// PlannedNode is the node an add-server run brings, when its size is
 	// known before it enrolls (a managed offering or a hypervisor guest).
 	PlannedNode *PlannedNode `json:"planned_node,omitempty"`
-	// Pins are the owner's "Choose another server" choices of an add-use-case
-	// selection: use case id to server id. The planner re-solves with them and
+	// Pins are the owner's "Choose another server" choices: use case id to
+	// server id. An add-server selection pins only to the deployment the
+	// server joins (an app whose data stays home goes to its Home server). The planner re-solves with them and
 	// StackKits verifies the result before it can be accepted.
 	Pins map[string]string `json:"pins,omitempty"`
 }
@@ -221,6 +226,13 @@ type AssignmentView struct {
 	Band        string          `json:"band"`
 	Provenance  string          `json:"provenance"`
 	Reasons     []layout.Reason `json:"reasons"`
+	// SiteKind is the kind of the site of the assigned node (home or cloud)
+	// where the deployment declares it.
+	SiteKind string `json:"site_kind,omitempty"`
+	// CloudData marks a Modern Cloud placement of a workload that keeps
+	// data: it goes there only with the person's consent ("Keep {app}'s
+	// data on {server}"); without it the use case is placed home.
+	CloudData bool `json:"cloud_data"`
 }
 
 // ServerChoice is one server of the owner's deployments a use case can be
@@ -344,7 +356,11 @@ func (s *Service) AcceptForRun(ctx context.Context, scope Scope, acceptance spec
 		// A same-key retry of the run that accepted it: its workloads may
 		// already be saved, so re-planning would find nothing to place. It
 		// carries out exactly what it accepted.
-		return RunAcceptance{Assignments: assignmentsFromView(payload.View), Record: record}, nil
+		assignments := assignmentsFromView(payload.View)
+		if sitesErr := specv2.RequireLayoutSites(projection.Spec, assignments); sitesErr != nil {
+			return RunAcceptance{}, sitesErr
+		}
+		return RunAcceptance{Assignments: assignments, Record: record}, nil
 	}
 	_, spec, err := s.ownedSpec(ctx, scope, stackID)
 	if err != nil {
@@ -383,6 +399,13 @@ func (s *Service) AcceptForRun(ctx context.Context, scope Scope, acceptance spec
 				return RunAcceptance{}, fmt.Errorf("%w: %s was not part of the recommendation", ErrSelectionMismatch, workload)
 			}
 		}
+		if fresh.material == record.MaterialDigest {
+			// What authoring wrote must put each workload on the site of its
+			// node before anything is accepted; a refusal accepts nothing.
+			if sitesErr := specv2.RequireLayoutSites(projection.Spec, fresh.assignments); sitesErr != nil {
+				return RunAcceptance{}, sitesErr
+			}
+		}
 	}
 	freshProposal := s.proposal(scope, payload.Selection, fresh)
 	outcome, err := s.Records.Accept(ctx, actions.AcceptRecommendation{
@@ -402,6 +425,9 @@ func (s *Service) AcceptForRun(ctx context.Context, scope Scope, acceptance spec
 	assignments := fresh.assignments
 	if outcome.Replayed {
 		assignments = assignmentsFromView(payload.View)
+		if sitesErr := specv2.RequireLayoutSites(projection.Spec, assignments); sitesErr != nil {
+			return RunAcceptance{}, sitesErr
+		}
 	}
 	return RunAcceptance{Assignments: assignments, Record: outcome.Accepted}, nil
 }
@@ -555,6 +581,12 @@ func (s *Service) ownedSpec(ctx context.Context, scope Scope, stackID string) (*
 
 // project runs the same release projection a wizard run performs.
 func (s *Service) project(ctx context.Context, stack *controlplane.Stack, spec map[string]any, selection Selection) (*specv2.Projection, error) {
+	return s.projectWithSites(ctx, stack, spec, selection, nil, nil)
+}
+
+// projectWithSites projects with the Cloud sites of a layout and a consent
+// assumed only to verify that layout; neither is ever stored.
+func (s *Service) projectWithSites(ctx context.Context, stack *controlplane.Stack, spec map[string]any, selection Selection, sites map[string]string, consent []string) (*specv2.Projection, error) {
 	metadata, _ := spec["metadata"].(map[string]any)
 	name, _ := metadata["name"].(string)
 	intent := specv2.WizardIntent{
@@ -573,6 +605,9 @@ func (s *Service) project(ctx context.Context, stack *controlplane.Stack, spec m
 	}
 	if len(intent.UseCaseCapabilities) == 0 {
 		intent.UseCaseCapabilities = nil
+	}
+	if len(sites) > 0 {
+		intent.WorkloadSites, intent.CloudDataConsent = sites, consent
 	}
 	return s.Projector.Project(ctx, spec, intent, stack.HomelabID)
 }
@@ -638,6 +673,37 @@ func (s *Service) evaluate(ctx context.Context, scope Scope, origin *controlplan
 		out.view.Verification = Verification{Status: VerificationSkipped}
 		return out, nil
 	}
+	sites, err := specv2.LayoutWorkloadSites(projection.Spec, out.assignments)
+	if err != nil {
+		return computed{}, fmt.Errorf("%w: %v", ErrSelectionMismatch, err)
+	}
+	marked := sites
+	if !scope.CloudPlacement {
+		marked = nil // a dormant Cloud placement is never offered for consent
+	}
+	markSites(out.view.Assignments, specv2.NodeSiteKinds(projection.Spec), marked, projection.DataBindingRefs)
+	if len(sites) > 0 {
+		// A Modern Cloud placement is verified as the run authors it: with
+		// its sites and, for every workload that keeps data, the consent the
+		// person gives at confirm. The consent assumed here stays here.
+		if !scope.CloudPlacement {
+			out.view.Verification = cloudPlacementUnverified(reasonCloudPlacementUnavailable,
+				"Apps on your cloud server are not available yet, so this distribution was not checked.")
+			return out, nil
+		}
+		reprojected, projectErr := s.projectWithSites(ctx, chosen.deployment.stack, chosen.deployment.spec, selection, sites, assumedCloudConsent(sites, projection.DataBindingRefs))
+		if errors.Is(projectErr, specv2.ErrCloudPlacementReleaseRequired) {
+			out.view.Verification = cloudPlacementUnverified(reasonCloudPlacementRelease,
+				"This Homelab's StackKits release cannot place apps on your cloud server yet, so this distribution was not checked.")
+			return out, nil
+		}
+		if projectErr != nil {
+			out.view.Verification = cloudPlacementUnverified(reasonCloudPlacementFailed,
+				"The distribution with apps on your cloud server could not be checked: "+projectErr.Error())
+			return out, nil
+		}
+		projection = reprojected
+	}
 	proposal, err := proposalSpec(projection.Spec, out.assignments)
 	if err != nil {
 		// The projection does not carry what the plan places: the run and
@@ -681,6 +747,61 @@ const reasonDataBudgetUnset = "data_budget_unset"
 
 func dataBudgetUnsetText(node string) string {
 	return "How much space your data needs on " + node + " isn't set yet, so free disk space was not checked for it."
+}
+
+// Reasons a layout with a Modern Cloud placement was not verified.
+const (
+	reasonCloudPlacementUnavailable = "modern_cloud_placement_unavailable"
+	reasonCloudPlacementRelease     = "modern_cloud_placement_release_required"
+	reasonCloudPlacementFailed      = "cloud_placement_projection_failed"
+)
+
+func cloudPlacementUnverified(code, text string) Verification {
+	return Verification{Status: VerificationUnavailable, Reasons: []layout.Reason{{Code: code, Text: text}}}
+}
+
+// assumedCloudConsent is every Cloud-placed workload that keeps data.
+func assumedCloudConsent(sites map[string]string, dataRefs map[string][]string) []string {
+	var consent []string
+	for workload := range sites {
+		if len(dataRefs[workload]) > 0 {
+			consent = append(consent, workload)
+		}
+	}
+	sort.Strings(consent)
+	return consent
+}
+
+// markSites states each assignment's site kind and whether it is a Cloud
+// placement that keeps data.
+func markSites(assignments []AssignmentView, nodeKinds, sites map[string]string, dataRefs map[string][]string) {
+	for i := range assignments {
+		assignment := &assignments[i]
+		assignment.SiteKind = nodeKinds[assignment.SpecNodeRef]
+		for _, workload := range assignmentWorkloads(assignment.Workload, assignment.Workloads) {
+			if _, cloud := sites[workload]; cloud && len(dataRefs[workload]) > 0 {
+				assignment.CloudData = true
+			}
+		}
+	}
+}
+
+// ViewAssignments maps each workload a shown recommendation places to its
+// StackSpec node.
+func ViewAssignments(view View) map[string]string {
+	return assignmentsFromView(view)
+}
+
+// CloudDataWorkloads are the placed units of a shown recommendation whose
+// Cloud placement keeps data: the IDs a run may name in cloud_data_consent.
+func CloudDataWorkloads(view View) map[string]bool {
+	out := map[string]bool{}
+	for _, assignment := range view.Assignments {
+		if assignment.CloudData {
+			out[assignment.Workload] = true
+		}
+	}
+	return out
 }
 
 func proposalSpec(projected map[string]any, assignments map[string]string) (map[string]any, error) {
@@ -1004,6 +1125,16 @@ func inventoryDocument(snapshot layout.Snapshot) specv2.InventoryDocument {
 		}
 		if node.Accelerator != nil && node.Accelerator.Vendor != "" {
 			fact.Accelerators = []specv2.InventoryAccelerator{{Vendor: node.Accelerator.Vendor}}
+		}
+		if sc := node.StorageCapacity; sc != nil && sc.FilesystemClass != "" {
+			fact.StorageCapacity = &specv2.InventoryStorageCapacity{
+				SourceRef:         sc.SourceRef,
+				Path:              sc.Path,
+				FreeGiB:           sc.FreeGiB,
+				FilesystemType:    sc.FilesystemType,
+				FilesystemClass:   sc.FilesystemClass,
+				SupportsOwnership: sc.SupportsOwnership,
+			}
 		}
 		document.Nodes[node.SpecNodeRef] = fact
 	}

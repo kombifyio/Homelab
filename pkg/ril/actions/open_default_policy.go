@@ -180,8 +180,7 @@ func validateNativeRestart(card, observed *GovernedCard, frozen *rilaction.Reque
 	}
 	profile, ok := primitives.For(card.Template.Primitive)
 	approval := card.Approval
-	if !ok || approval == nil || approval.Class != rilaction.ApprovalClassAgentEquipment ||
-		approval.ActorSubjectID != profile.EquipmentPolicyID() || strings.TrimSpace(approval.AuditCorrelation) == "" ||
+	if !ok || approval == nil || !restartApprovedBy(card, approval, profile) || strings.TrimSpace(approval.AuditCorrelation) == "" ||
 		approval.binding() != frozen.Approval {
 		return ErrCardConflict
 	}
@@ -202,4 +201,18 @@ func validateNativeRestart(card, observed *GovernedCard, frozen *rilaction.Reque
 		return ErrCardConflict
 	}
 	return nil
+}
+
+// restartApprovedBy accepts the equipment answer the Gateway issued, or the
+// Owner of the card who approved it on their own self-hosted Homelab. An
+// automatic restart has no person, so the second never holds for it.
+func restartApprovedBy(card *GovernedCard, approval *ApprovalRecord, profile primitives.Profile) bool {
+	switch approval.Class {
+	case rilaction.ApprovalClassAgentEquipment:
+		return approval.ActorSubjectID == profile.EquipmentPolicyID()
+	case rilaction.ApprovalClassOwnerStepUp:
+		return card.OwnerSubjectID != "" && approval.ActorSubjectID == card.OwnerSubjectID && !IsManagedRestart(card.ID)
+	default:
+		return false
+	}
 }

@@ -5,13 +5,13 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"strings"
 	"time"
 
 	"google.golang.org/protobuf/encoding/protojson"
 
 	"github.com/kombifyio/homelab/pkg/api/agentpb"
+	"github.com/kombifyio/homelab/pkg/controlplane"
 	"github.com/kombifyio/homelab/pkg/guardbinding"
 	"github.com/kombifyio/homelab/pkg/guardcompat"
 	"github.com/kombifyio/homelab/pkg/stackkitcommand"
@@ -38,9 +38,13 @@ func stackKitWakeKey(tenantID, agentID string) string {
 
 // PollOptions describes one Guard poll.
 type PollOptions struct {
-	TenantID     string
-	AgentID      string
-	Capabilities []string
+	skipApplicationReads bool
+	// AutomaticServerID comes only from a key-bound poll with a known
+	// credential generation. Ordinary reads and legacy polls do not need it.
+	AutomaticServerID string
+	TenantID          string
+	AgentID           string
+	Capabilities      []string
 	// CurrentGeneration is the credential generation the Guard authenticated
 	// with; dispatch binds the command to it.
 	CurrentGeneration int64
@@ -63,9 +67,11 @@ type Offer struct {
 
 // ReportRequest is one outcome revision delivered by a Guard.
 type ReportRequest struct {
-	TenantID  string
-	AgentID   string
-	CommandID string
+	// AutomaticServerID is supplied only by the authenticated host key route.
+	AutomaticServerID string
+	TenantID          string
+	AgentID           string
+	CommandID         string
 	// Generation is the credential generation that authenticated the report.
 	Generation int64
 	// GenerationUnknown marks a report whose worker credential state could not
@@ -138,6 +144,7 @@ func (h *Hub) PollBoundForTenant(ctx context.Context, opts PollOptions) (*Offer,
 		wake := h.notifyChannelLocked(key)
 		h.mu.Unlock()
 		offer, err := h.pollBoundWithRetries(ctx, opts, bound)
+		opts.skipApplicationReads = true // at most one application read lookup per long poll
 		if err != nil {
 			if ctx.Err() != nil && offer == nil {
 				return nil, false, nil
@@ -241,6 +248,18 @@ func (h *Hub) pollBoundOnce(ctx context.Context, opts PollOptions, bound bool) (
 		if err := protojson.Unmarshal(c.payload, command); err != nil {
 			return nil, false, err
 		}
+		if command.UpdateInspection != nil || command.Operation == agentpb.StackKitOperation_STACKKIT_OPERATION_USE_CASE_INSPECT_UPDATE {
+			// Inspections originate only from an authenticated idle poll. Retire
+			// an invalid queued row without blocking unrelated work on this host.
+			if _, err := tx.ExecContext(ctx, `
+				UPDATE typed_agent_commands SET state = 'failed', completed_at = now(),
+				    error = 'inspection cannot be sent from a generic queue',
+				    ril_proof_ciphertext = NULL, ril_proof_expires_at = NULL
+				WHERE command_id = $1 AND state = 'queued'`, c.id); err != nil {
+				return nil, false, err
+			}
+			continue
+		}
 		if placeholder := command.RilExecutionProof; placeholder != nil {
 			if !bound || opts.ObserveOnly || !containsCapability(opts.Capabilities, stackkitcommand.RILExecutionProofCapability) || !c.proofExpiry.Valid || len(c.ciphertext) == 0 {
 				continue
@@ -262,9 +281,18 @@ func (h *Hub) pollBoundOnce(ctx context.Context, opts PollOptions, bound bool) (
 
 		for _, capability := range stackkitcommand.RequiredAgentCapabilities(command) {
 			if !containsCapability(opts.Capabilities, capability) {
-				message := fmt.Sprintf("agent %q does not advertise %s", opts.AgentID, capability)
-				_, _ = tx.ExecContext(ctx, `UPDATE typed_agent_commands SET state = 'failed', error = $2, completed_at = now(), ril_proof_ciphertext = NULL, ril_proof_expires_at = NULL WHERE command_id = $1`, c.id, message)
-				_ = tx.Commit()
+				// Stored in the one form readDurableOutcome reads back as a
+				// *MissingCapabilityError (stackkitcommand.FormatMissingCapability).
+				message := stackkitcommand.FormatMissingCapability(opts.AgentID, capability)
+				if command.AutomaticPolicyAuthorized {
+					message = cancelledBeforeDispatchPrefix + message
+				}
+				if _, err := tx.ExecContext(ctx, `UPDATE typed_agent_commands SET state = 'failed', error = $2, completed_at = now(), ril_proof_ciphertext = NULL, ril_proof_expires_at = NULL WHERE command_id = $1`, c.id, message); err != nil {
+					return nil, false, err
+				}
+				if err := tx.Commit(); err != nil {
+					return nil, false, err
+				}
 				return nil, false, errors.New(message)
 			}
 		}
@@ -319,6 +347,39 @@ func (h *Hub) pollBoundOnce(ctx context.Context, opts PollOptions, bound bool) (
 		if bound {
 			contract = guardbinding.ContractVersion
 		}
+		if command.AutomaticPolicyAuthorized {
+			if !bound || opts.ObserveOnly || opts.AutomaticServerID == "" {
+				continue
+			}
+			var checkErr error
+			if command.CommandId != c.id || stackkitcommand.ValidateCommand(command) != nil {
+				checkErr = controlplane.ErrAutomaticDispatchMismatch
+			} else {
+				_, checkErr = controlplane.BindAutomaticUpdateTx(ctx, tx, opts.TenantID, opts.AgentID, command, &controlplane.AutomaticOffer{
+					ServerID: opts.AutomaticServerID, Generation: opts.CurrentGeneration, AuthorityExpiresAt: c.expires,
+				})
+			}
+			if checkErr != nil {
+				// Contradictory evidence is not proof of nonexecution. Leave the
+				// policy hold to the outcome handler, without blocking other polls.
+				message := "automatic update binding unavailable"
+				switch {
+				case errors.Is(checkErr, controlplane.ErrAutomaticReleaseSuperseded):
+					// This queued row is locked and was never offered.
+					message = cancelledBeforeDispatchPrefix + checkErr.Error()
+				case !errors.Is(checkErr, sql.ErrNoRows) && !errors.Is(checkErr, controlplane.ErrAutomaticDispatchMismatch):
+					return nil, false, checkErr
+				}
+				if _, err := tx.ExecContext(ctx, `UPDATE typed_agent_commands SET state='failed',error=$4,completed_at=clock_timestamp()
+     WHERE tenant_id=$1 AND agent_id=$2 AND command_id=$3 AND state='queued'`, opts.TenantID, opts.AgentID, c.id, message); err != nil {
+					return nil, false, err
+				}
+				if err := tx.Commit(); err != nil {
+					return nil, false, err
+				}
+				return nil, true, nil
+			}
+		}
 		if _, err := tx.ExecContext(ctx, `
 			UPDATE typed_agent_commands
 			SET state = 'dispatched', dispatched_at = now(), last_offered_at = now(),
@@ -342,17 +403,74 @@ func (h *Hub) pollBoundOnce(ctx context.Context, opts PollOptions, bound bool) (
 		}
 		return offer, false, nil
 	}
+	if bound && !opts.ObserveOnly && !opts.skipApplicationReads && opts.AutomaticServerID != "" &&
+		containsCapability(opts.Capabilities, stackkitcommand.WorkspaceInstanceCapability) {
+		read, err := offerApplicationRead(ctx, tx, opts)
+		if err != nil {
+			return nil, false, err
+		}
+		if read != nil {
+			if err := tx.Commit(); err != nil {
+				return nil, false, err
+			}
+			return read, false, nil
+		}
+	}
 	if err := tx.Commit(); err != nil {
 		return nil, false, err
 	}
 	return nil, false, nil
 }
 
+// A read is created only for an authenticated compatible poll. The issued
+// attempt and its binding commit together, before the route signs a response.
+// No arbitrary typed sender can queue an observation.
+func offerApplicationRead(ctx context.Context, tx *sql.Tx, opts PollOptions) (*Offer, error) {
+	var cmd *agentpb.StackKitCommand
+	var expires time.Time
+	var err error
+	// Resolving an uncertain prior operation takes precedence over a fresh read.
+	if containsCapability(opts.Capabilities, stackkitcommand.ReleaseObservationCapability) {
+		cmd, expires, err = controlplane.OfferReleaseReadTx(ctx, tx, opts.TenantID, opts.AgentID, opts.AutomaticServerID, opts.CurrentGeneration)
+	}
+	if err == nil && cmd == nil && containsCapability(opts.Capabilities, stackkitcommand.UpdateInspectionCapability) {
+		cmd, expires, err = controlplane.OfferUpdateInspectionTx(ctx, tx, opts.TenantID, opts.AgentID, opts.AutomaticServerID, opts.CurrentGeneration)
+	}
+	if err != nil || cmd == nil {
+		return nil, err
+	}
+	raw, err := protojson.Marshal(cmd)
+	if err != nil {
+		return nil, err
+	}
+	digest, err := guardbinding.DigestOf(cmd)
+	if err != nil {
+		return nil, err
+	}
+	b := &guardbinding.Binding{
+		CommandID: cmd.CommandId, TenantID: opts.TenantID, WorkerID: opts.AgentID, ServerID: opts.AutomaticServerID,
+		Operation: cmd.Operation.String(), PayloadDigest: digest, WorkerGeneration: opts.CurrentGeneration,
+		CurrentGeneration: opts.CurrentGeneration, AuthorityExpiresAt: expires.UTC(), ContractVersion: guardbinding.ContractVersion,
+	}
+	_, err = tx.ExecContext(ctx, `INSERT INTO typed_agent_commands
+  (command_id,tenant_id,agent_id,command_json,state,dispatched_at,last_offered_at,expires_at,authority_expires_at,
+   worker_generation,payload_digest,contract_version,mutating)
+  VALUES($1,$2,$3,$4::jsonb,'dispatched',clock_timestamp(),clock_timestamp(),$5,$5,$6,$7,$8,false)`,
+		cmd.CommandId, opts.TenantID, opts.AgentID, raw, expires, opts.CurrentGeneration, digest, guardbinding.ContractVersion)
+	if err != nil {
+		return nil, err
+	}
+	return &Offer{Command: cmd, Binding: b}, nil
+}
+
 // reofferUnknownDispatched handles a command dispatched to this worker that the
 // Guard does not hold in its journal. The Guard persists intent before any
 // effect, so nothing can have started: within its authority it is offered again
 // under the same identity, after it the command fails without an effect. The
-// retry result tells the caller to look again after a state change.
+// retry result tells the caller to look again after a state change. Automatic
+// updates are single use. A replacement Guard with an empty journal cannot
+// establish that the previous Guard did nothing. Keep the original dispatch
+// available for its result and never offer it again.
 func (h *Hub) reofferUnknownDispatched(ctx context.Context, tx *sql.Tx, opts PollOptions) (*Offer, bool, error) {
 	known, err := json.Marshal(append([]string{}, opts.KnownCommands...))
 	if err != nil {
@@ -366,7 +484,10 @@ func (h *Hub) reofferUnknownDispatched(ctx context.Context, tx *sql.Tx, opts Pol
 		FROM typed_agent_commands
 		WHERE tenant_id = $1 AND agent_id = $2 AND command_family = 'stackkit' AND state = 'dispatched'
 		  AND contract_version = $3 AND authority_expires_at IS NOT NULL
-          AND NOT (command_json ? 'rilExecutionProof')
+		  AND NOT (command_json ? 'rilExecutionProof')
+		  AND NOT (command_json ? 'automaticPolicyAuthorized')
+    AND NOT (command_json ? 'releaseObservation')
+    AND NOT (command_json ? 'updateInspection')
 		  AND NOT (command_id = ANY(SELECT jsonb_array_elements_text($4::jsonb)))
 		  AND COALESCE(last_offered_at, dispatched_at) < now() - make_interval(secs => $5)
 		ORDER BY created_at
@@ -541,13 +662,54 @@ func (h *Hub) submitReportDurable(ctx context.Context, req ReportRequest) (guard
 	var resultPayload []byte
 	rejectedResult := ""
 	if report.State == guardbinding.ReportTerminal {
-		if validateErr := stackkitcommand.ValidateResult(result, command); validateErr != nil {
+		if validateErr := validateReceivedResult(result, command); validateErr != nil {
 			rejectedResult = "typed StackKits result rejected: " + validateErr.Error()
-		} else if resultPayload, err = protojson.Marshal(durableStackKitResult(result)); err != nil {
-			return guardbinding.Acknowledgement{}, err
+		} else {
+			result = receivedStackKitResult(command, result)
+			if resultPayload, err = protojson.Marshal(durableStackKitResult(result)); err != nil {
+				return guardbinding.Acknowledgement{}, err
+			}
+		}
+	}
+	if stackkitcommand.IsOwnerRecoveryOperation(command.Operation) {
+		// The revision keeps the digest of what the Guard sent, not its words.
+		report.Reason, report.Resolution = ownerRecoveryReason(report.Reason), ownerRecoveryResolution(report.Resolution)
+		if report.Revision == 1 {
+			// A first outcome supersedes nothing; a later one was compared above.
+			report.PriorDigest = ""
 		}
 	}
 
+	if command.UpdateInspection != nil {
+		if req.AutomaticServerID == "" || req.GenerationUnknown || req.PredecessorAgentID != "" || !dispatchGeneration.Valid || req.Generation != dispatchGeneration.Int64 {
+			return guardbinding.Acknowledgement{}, guardbinding.Denyf(guardbinding.CodeBindingMismatch, "inspection requires the authenticated host")
+		}
+		// The revision keeps the digest. Only the closed projection is persisted,
+		// never stdout, stderr or arbitrary extra result fields.
+		resultPayload = nil
+		if rejectedResult == "" && result.GetSuccess() {
+			readErr := controlplane.RecordUpdateInspectionTx(ctx, tx, req.TenantID, req.AgentID, req.AutomaticServerID, req.Generation, command, report, result)
+			if errors.Is(readErr, controlplane.ErrInspectionMismatch) {
+				rejectedResult = "application inspection no longer matches the verified installation"
+			} else if readErr != nil {
+				return guardbinding.Acknowledgement{}, readErr
+			}
+		}
+	}
+	if command.ReleaseObservation != nil {
+		if req.AutomaticServerID == "" || req.GenerationUnknown || req.PredecessorAgentID != "" {
+			return guardbinding.Acknowledgement{}, guardbinding.Denyf(guardbinding.CodeBindingMismatch, "observation requires the authenticated host")
+		}
+		if rejectedResult == "" && result.GetSuccess() {
+			readErr := controlplane.RecordReleaseReadTx(ctx, tx, req.TenantID, req.AgentID, req.AutomaticServerID, req.Generation, command, report, result)
+			if errors.Is(readErr, controlplane.ErrAutomaticDispatchMismatch) {
+				rejectedResult = "release observation does not match the held update"
+				resultPayload = nil
+			} else if readErr != nil {
+				return guardbinding.Acknowledgement{}, readErr
+			}
+		}
+	}
 	next, nextError := nextCommandState(report, rejectedResult)
 	if _, err := tx.ExecContext(ctx, `
 		INSERT INTO typed_agent_command_revisions

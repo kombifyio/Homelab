@@ -71,6 +71,9 @@ type UseCaseModule struct {
 	ComputeProfiles         []string                           `json:"computeProfiles,omitempty"`
 	ComputeProfileFacts     map[string]UseCaseProfileFacts     `json:"computeProfileFacts,omitempty"`
 	AcceleratorProfileFacts map[string]UseCaseAcceleratorFacts `json:"acceleratorProfileFacts,omitempty"`
+	// CloudEligible is StackKits' verdict that the module may run on a Cloud
+	// site of a multi-site kit. Absent means false.
+	CloudEligible bool `json:"cloudEligible,omitempty"`
 }
 
 // UseCaseAlternative is one Architecture v2 alternative of a workload.
@@ -94,6 +97,7 @@ type UseCaseAlternative struct {
 // UseCaseAddOn is an optional application workload of a use case. Its ID is
 // the workload ID an installing setting names in workloadRef.
 type UseCaseAddOn struct {
+	ExclusiveNode      bool                 `json:"exclusiveNode,omitempty"`
 	ID                 string               `json:"id"`
 	DefaultAlternative string               `json:"defaultAlternative"`
 	Alternatives       []UseCaseAlternative `json:"alternatives,omitempty"`
@@ -326,6 +330,7 @@ func (useCase UseCase) FindCapability(id string) (UseCaseCapability, bool) {
 type UseCase struct {
 	WorkloadRef  string                        `json:"workloadRef,omitempty"`
 	ID           string                        `json:"id"`
+	Layer        string                        `json:"layer,omitempty"`
 	Title        string                        `json:"title"`
 	Description  string                        `json:"description"`
 	Components   []UseCaseComponent            `json:"components"`
@@ -458,13 +463,25 @@ func (useCase UseCase) InstallingAlternative(id string) (UseCaseAlternative, boo
 // a workload the catalog declares, either a use case or an add-on. It is the
 // release-owned binding an installing setting's workloadRef selects.
 func (catalog UseCaseCatalog) DefaultWorkloadBinding(workloadID string) (UseCaseAlternative, bool) {
+	return catalog.WorkloadBinding(workloadID, "")
+}
+
+// WorkloadBinding resolves only a declared, single-module application or
+// add-on. An empty alternative selects the release default.
+func (catalog UseCaseCatalog) WorkloadBinding(workloadID, alternative string) (UseCaseAlternative, bool) {
+	resolve := func(options []UseCaseAlternative, fallback string) (UseCaseAlternative, bool) {
+		if alternative != "" {
+			return singleModuleAlternative(options, alternative)
+		}
+		return singleModuleAlternative(options, fallback)
+	}
 	for _, useCase := range catalog.UseCases {
 		if useCase.ID == workloadID {
-			return singleModuleAlternative(useCase.Alternatives, useCase.DefaultAlternative)
+			return resolve(useCase.Alternatives, useCase.DefaultAlternative)
 		}
 		for _, addOn := range useCase.AddOns {
 			if addOn.ID == workloadID {
-				return singleModuleAlternative(addOn.Alternatives, addOn.DefaultAlternative)
+				return resolve(addOn.Alternatives, addOn.DefaultAlternative)
 			}
 		}
 	}
@@ -492,6 +509,33 @@ func (catalog UseCaseCatalog) UseCasesForModule(moduleID string) []string {
 		}
 	}
 	return slugs
+}
+
+// ModuleCloudEligible reports whether every catalog entry of moduleID is
+// declared Cloud-eligible. An unknown or empty module is not eligible.
+func (catalog UseCaseCatalog) ModuleCloudEligible(moduleID string) bool {
+	if strings.TrimSpace(moduleID) == "" {
+		return false
+	}
+	found := false
+	for _, useCase := range catalog.UseCases {
+		alternatives := append([]UseCaseAlternative(nil), useCase.Alternatives...)
+		for _, addOn := range useCase.AddOns {
+			alternatives = append(alternatives, addOn.Alternatives...)
+		}
+		for _, alternative := range alternatives {
+			for _, module := range alternative.Modules {
+				if module.ID != moduleID {
+					continue
+				}
+				if !module.CloudEligible {
+					return false
+				}
+				found = true
+			}
+		}
+	}
+	return found
 }
 
 func singleModuleAlternative(alternatives []UseCaseAlternative, id string) (UseCaseAlternative, bool) {
@@ -597,6 +641,7 @@ type UseCaseCatalogRelease struct {
 
 // UseCaseCatalog is the decoded release projection.
 type UseCaseCatalog struct {
+	PlatformCatalog           *PlatformCatalog                         `json:"platformCatalog,omitempty"`
 	RawSHA256                 string                                   `json:"-"`
 	Candidate                 *guardrelease.PreviewCandidateProvenance `json:"candidate,omitempty"`
 	RetainedRemovalCandidates bool                                     `json:"retained_removal_candidates"`
@@ -611,7 +656,8 @@ type useCaseCatalogDocument struct {
 		Authoring struct {
 			RetainedRemovalCandidates bool `json:"retainedRemovalCandidates"`
 		} `json:"authoring"`
-		UseCases []UseCase `json:"useCases"`
+		PlatformCatalog *PlatformCatalog `json:"platformCatalog"`
+		UseCases        []UseCase        `json:"useCases"`
 	} `json:"catalog"`
 }
 
@@ -731,12 +777,19 @@ func DecodeUseCaseCatalog(data []byte) (UseCaseCatalog, error) {
 
 func projectUseCaseCatalog(document useCaseCatalogDocument) (UseCaseCatalog, error) {
 	catalog := UseCaseCatalog{Release: document.Release, RetainedRemovalCandidates: document.Catalog.Authoring.RetainedRemovalCandidates}
+	if platform := document.Catalog.PlatformCatalog; platform != nil {
+		if platform.APIVersion != PlatformSchema || len(platform.Entries) == 0 {
+			return UseCaseCatalog{}, fmt.Errorf("unsupported or empty platform catalog")
+		}
+		catalog.PlatformCatalog = platform
+	}
 	for _, useCase := range document.Catalog.UseCases {
 		id := strings.TrimSpace(useCase.ID)
 		if id == "" {
 			continue
 		}
 		entry := UseCase{
+			Layer:       useCase.Layer,
 			ID:          id,
 			WorkloadRef: strings.TrimSpace(useCase.WorkloadRef),
 			Title:       strings.TrimSpace(useCase.Title),

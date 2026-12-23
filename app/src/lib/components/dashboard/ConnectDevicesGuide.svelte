@@ -2,22 +2,33 @@
   import { Check, Copy } from "@lucide/svelte";
   import { encode } from "uqr";
   import { tr } from "#lib/i18n.svelte.js";
+  import type { ConnectDeviceHint } from "#lib/services/application-access.js";
 
   /*
-   * How to use a private AI application from the user's other devices: the
-   * phone scans the address, editors and Home Assistant talk to its
-   * OpenAI-compatible endpoint. Shown in the application sheet of a chat app
-   * (Open WebUI); `apiBase` is the router's endpoint when one is installed,
-   * otherwise the chat app's own.
+   * How to use any self-hosted application from the user's other devices:
+   * the phone scans the QR code or copies the service address; AI apps also
+   * surface their OpenAI-compatible API endpoint, and apps with official
+   * clients or WebDAV/API endpoints surface copyable connection hints.
    */
   interface Props {
     url: string;
-    apiBase: string;
-    /** The key comes from the router (owner custody), not the chat app. */
+    /** Optional OpenAI-compatible API endpoint (e.g., Open WebUI or LiteLLM). */
+    apiBase?: string;
+    /** The API key comes from the router (owner custody), not the chat app. */
     routerKey?: boolean;
+    /** Show Home Assistant AI conversation setup hint for AI chat/router apps. */
+    showHomeAssistantHint?: boolean;
+    /** Optional app-specific client/API endpoint hints. */
+    clientHints?: ConnectDeviceHint[];
   }
 
-  let { url, apiBase, routerKey = false }: Props = $props();
+  let {
+    url,
+    apiBase,
+    routerKey = false,
+    showHomeAssistantHint = false,
+    clientHints = [],
+  }: Props = $props();
 
   // The code is black on white whatever the theme, so every phone camera
   // reads it.
@@ -86,26 +97,42 @@
     </div>
   </div>
 
-  <div class="text-sm">
-    <p class="font-medium">{tr("ui.connectDevices.editor")}</p>
-    <p class="mt-0.5 text-xs text-muted-foreground">
-      {tr("ui.connectDevices.editorSteps")}
-    </p>
-    {@render field(apiBase)}
-  </div>
+  {#if apiBase}
+    <div class="text-sm">
+      <p class="font-medium">{tr("ui.connectDevices.editor")}</p>
+      <p class="mt-0.5 text-xs text-muted-foreground">
+        {tr("ui.connectDevices.editorSteps")}
+      </p>
+      {@render field(apiBase)}
+    </div>
 
-  <div class="text-sm">
-    <p class="font-medium">{tr("ui.connectDevices.homeAssistant")}</p>
-    <p class="mt-0.5 text-xs text-muted-foreground">
-      {tr("ui.connectDevices.homeAssistantSteps")}
-    </p>
-  </div>
+    {#if showHomeAssistantHint}
+      <div class="text-sm">
+        <p class="font-medium">{tr("ui.connectDevices.homeAssistant")}</p>
+        <p class="mt-0.5 text-xs text-muted-foreground">
+          {tr("ui.connectDevices.homeAssistantSteps")}
+        </p>
+      </div>
+    {/if}
 
-  <p class="text-xs text-muted-foreground">
-    {tr(
-      routerKey
-        ? "ui.connectDevices.keyRouter"
-        : "ui.connectDevices.keyChat",
-    )}
-  </p>
+    <p class="text-xs text-muted-foreground">
+      {tr(
+        routerKey
+          ? "ui.connectDevices.keyRouter"
+          : "ui.connectDevices.keyChat",
+      )}
+    </p>
+  {/if}
+
+  {#each clientHints as hint (hint.id)}
+    <div class="text-sm" data-testid="connect-devices-hint">
+      <p class="font-medium">{hint.label}</p>
+      {#if hint.description}
+        <p class="mt-0.5 text-xs text-muted-foreground">{hint.description}</p>
+      {/if}
+      {#if hint.value}
+        {@render field(hint.value)}
+      {/if}
+    </div>
+  {/each}
 </section>

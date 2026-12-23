@@ -30,7 +30,15 @@ type ItemSpec struct {
 	Scope string
 	// Value is sealed to the Wallet's capture key. The caller owns the slice.
 	Value []byte
+	// Server is the one node the Wallet may seal the item to, for an item
+	// Homelab writes for that server (HostDeliver). It belongs to the item's
+	// identity: the Wallet takes it only when the item is created, and
+	// afterwards only the owner changes it, so another server gets another item.
+	Server *HostTarget
 }
+
+// HostTarget names the node an item may be sealed to; nothing in it is secret.
+type HostTarget = walletservice.HostTarget
 
 // EnsureResult says what Ensure did.
 type EnsureResult struct {
@@ -56,9 +64,14 @@ func (c *Client) Create(ctx context.Context, owner string, spec ItemSpec) (strin
 }
 
 func createInput(owner string, spec ItemSpec) walletservice.CreateInput {
+	var servers []HostTarget
+	if spec.Server != nil {
+		servers = []HostTarget{*spec.Server}
+	}
 	return walletservice.CreateInput{
 		Owner: owner, ItemType: spec.Type, DisplayName: spec.DisplayName, Description: spec.Description,
 		Name: spec.Name, Scope: spec.Scope, Value: spec.Value,
+		HostTargets: servers,
 	}
 }
 
@@ -97,10 +110,14 @@ func (c *Client) Ensure(ctx context.Context, owner string, spec ItemSpec) (Ensur
 	return EnsureResult{ItemID: existing.ItemID, Versioned: true}, nil
 }
 
-// findItem returns the active item with the spec's identity.
+// findItem returns the active item with the spec's identity; an item for one
+// server is that item only while it lists that server and no other.
 func findItem(items []walletservice.Item, spec ItemSpec) *walletservice.Item {
 	index := slices.IndexFunc(items, func(item walletservice.Item) bool {
 		if item.ItemType != spec.Type || item.Scope != spec.Scope || (item.State != "" && item.State != "active") {
+			return false
+		}
+		if spec.Server != nil && !slices.Equal(item.HostTargets, []HostTarget{*spec.Server}) {
 			return false
 		}
 		if spec.Name != "" {

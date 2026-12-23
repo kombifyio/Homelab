@@ -1,9 +1,14 @@
 <script lang="ts">
   import { tr, stateLabel } from "#lib/i18n.svelte.js";
+  import { untrack } from "svelte";
+  import { fromStore } from "svelte/store";
   import { Clipboard, TerminalSquare } from "@lucide/svelte";
+  import { features } from "#lib/stores/features.js";
+  import { terminalFactText, terminalFactsShown } from "./terminal-facts.js";
   import Button from "#lib/components/ui/Button.svelte";
   import {
     authorizeServerSSHKey,
+    keyInstallThroughGateway,
     getServerAccess,
     type ServerAccess,
   } from "#lib/api/server-access.js";
@@ -14,6 +19,7 @@
   import { localSecretsHref } from "#lib/settings/tabs.js";
   import LazyView from "#lib/components/ui/LazyView.svelte";
   import { isEmbeddedWindow } from "#lib/auth/embedded-session.js";
+  import { startGatewayStepUp } from "#lib/auth/gateway-auth.js";
   import {
     isStepUpRefusal,
     redirectToStepUp,
@@ -61,27 +67,64 @@
   // Hosted Homelab picks a server access item of the person's kombify Wallet
   // instead of a key of the built-in one.
   const useWallet = $derived(authStore.walletSource === "kombify");
+  // With the Guard terminal shown, the server's two terminal facts are read
+  // at once: the server shell is offered only when it opens, and each fact
+  // that keeps a terminal closed says why.
+  const featureFlags = fromStore(features.allFeatures);
+  const factsShown = $derived(terminalFactsShown(featureFlags.current));
+  const hostTerminalOffered = $derived(
+    !factsShown || access?.host_terminal.available === true,
+  );
+  const terminalFacts = $derived.by(() => {
+    if (!factsShown || !access || unavailable) return [];
+    const texts = [access.host_terminal, access.application_terminal]
+      .filter((fact) => !fact.available)
+      .map((fact) => terminalFactText(fact.reason))
+      .filter(Boolean);
+    return [...new Set(texts)];
+  });
+  // With the Guard terminal shown, the facts are the server's own: another
+  // server's answer is dropped and read again for the new one.
+  let accessFor = "";
+  let generation = 0;
+  $effect(() => {
+    const id = serverId;
+    if (!factsShown) return;
+    untrack(() => {
+      if (accessFor !== id) {
+        generation++;
+        access = null;
+        error = null;
+        accessFor = id;
+      }
+      void resolveAccess();
+    });
+  });
 
   async function resolveAccess(): Promise<ServerAccess | null> {
     if (access) return access;
+    const mine = ++generation;
+    const id = serverId;
     loading = true;
     error = null;
     try {
-      access = await getServerAccess(serverId);
+      const next = await getServerAccess(id);
+      if (mine !== generation) return null;
+      access = next;
       return access;
     } catch (cause) {
-      error = parseApiError(cause).message;
+      if (mine === generation) error = parseApiError(cause).message;
       return null;
     } finally {
-      loading = false;
+      if (mine === generation) loading = false;
     }
   }
 
   async function openTerminal() {
     const resolved = await resolveAccess();
-    if (!resolved?.terminal_enabled) {
+    if (!resolved?.host_terminal.available) {
       error =
-        (resolved?.reason ? stateLabel(resolved.reason) : "") ||
+        (resolved?.host_terminal.reason ? stateLabel(resolved.host_terminal.reason) : "") ||
         tr("ui.serverAccessActions.terminalAccessIsUnavailable");
       return;
     }
@@ -92,7 +135,7 @@
     const resolved = await resolveAccess();
     if (!resolved?.ssh_command) {
       error =
-        (resolved?.reason ? stateLabel(resolved.reason) : "") ||
+        (resolved?.host_terminal.reason ? stateLabel(resolved.host_terminal.reason) : "") ||
         tr("ui.serverAccessActions.sshCommandIsUnavailable");
       return;
     }
@@ -151,11 +194,22 @@
     } catch (cause) {
       const parsed = parseApiError(cause);
       const stepUp = isStepUpRefusal(parsed, SERVER_ACCESS_STEP_UP_REASON);
-      if (stepUp && isEmbeddedWindow()) {
+      const throughGateway = keyInstallThroughGateway(serverId);
+      if (stepUp && isEmbeddedWindow() && !throughGateway) {
         keyStepUp = true;
       } else {
         error = denialMessage(parsed);
-        if (stepUp) redirectToStepUp(serverStepUp(serverId));
+        if (stepUp && throughGateway) {
+          // As for the terminal: the fresh sign-in is the API token's own
+          // auth_time, which a Homelab cookie confirmation cannot refresh.
+          const returnTo = `${window.location.pathname}${window.location.search}${window.location.hash}`;
+          const started = await startGatewayStepUp({ returnTo }).catch(
+            () => false,
+          );
+          if (!started) error = tr("ui.privilegedRoute.stepUpUnavailable");
+        } else if (stepUp) {
+          redirectToStepUp(serverStepUp(serverId));
+        }
       }
     } finally {
       loading = false;
@@ -169,15 +223,17 @@
     : "flex flex-wrap items-center gap-2"}
   data-testid="server-access-actions"
 >
-  <Button
-    variant="secondary"
-    size="sm"
-    disabled={unavailable || loading}
-    class={buttonClass}
-    onclick={() => void openTerminal()}
-  >
-    <TerminalSquare class="h-4 w-4" /> {tr("ui.serverAccessActions.openTerminal")}
-  </Button>
+  {#if hostTerminalOffered}
+    <Button
+      variant="secondary"
+      size="sm"
+      disabled={unavailable || loading}
+      class={buttonClass}
+      onclick={() => void openTerminal()}
+    >
+      <TerminalSquare class="h-4 w-4" /> {tr("ui.serverAccessActions.openTerminal")}
+    </Button>
+  {/if}
   <Button
     variant="secondary"
     size="sm"
@@ -188,7 +244,7 @@
     <Clipboard class="h-4 w-4" />
     {copied ? "Copied" : tr("ui.serverAccessActions.copySshCommand")}
   </Button>
-  {#if (unavailable && unavailableReason) || error || (access && !access.connect_ready)}
+  {#if (unavailable && unavailableReason) || error || (access && access.manual_command_available && !access.connect_ready)}
     <span
       class="basis-full text-xs text-muted-foreground"
       role={error ? "alert" : "status"}
@@ -198,7 +254,16 @@
         tr("ui.serverAccessActions.thisCommandRequiresOneOf")}
     </span>
   {/if}
-  {#if access && !access.connect_ready && !unavailable}
+  {#if terminalFacts.length > 0}
+    <p
+      class="basis-full text-xs text-muted-foreground"
+      role="status"
+      data-testid="server-terminal-facts"
+    >
+      {terminalFacts.join(" ")}
+    </p>
+  {/if}
+  {#if access && access.manual_command_available && !access.connect_ready && !unavailable}
     <Button
       variant="secondary"
       size="sm"

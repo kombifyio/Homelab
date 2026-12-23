@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"log/slog"
 	"sort"
 	"strings"
 	"time"
@@ -16,9 +17,12 @@ import (
 	"github.com/kombifyio/homelab/pkg/controlplane"
 	"github.com/kombifyio/homelab/pkg/grpcserver"
 	"github.com/kombifyio/homelab/pkg/guardreach"
+	"github.com/kombifyio/homelab/pkg/httpx"
 	"github.com/kombifyio/homelab/pkg/jobs"
 	"github.com/kombifyio/homelab/pkg/ril/actioncontract"
+	"github.com/kombifyio/homelab/pkg/ril/actions"
 	"github.com/kombifyio/homelab/pkg/ril/primitives"
+	"github.com/kombifyio/homelab/pkg/secrets"
 	"github.com/kombifyio/homelab/pkg/stackkitcommand"
 	"google.golang.org/protobuf/proto"
 )
@@ -36,6 +40,12 @@ const (
 	// reattachGrace bounds the wait for an already dispatched command's
 	// durable outcome beyond its own timeout.
 	reattachGrace = 2 * time.Minute
+	// restartWait is how long after its admission a restart may wait for its
+	// home before it takes the 30-second Gateway claim, so it reaches the home
+	// within two minutes or not at all.
+	restartWait = 90 * time.Second
+	// restartIdlePoll is the interval of that wait.
+	restartIdlePoll = time.Second
 )
 
 // StackKitDispatcherConfig binds the executor-bound primitives to the typed
@@ -54,6 +64,11 @@ type StackKitDispatcherConfig struct {
 	// StackKitsTargets records an update's outcome as the node's StackKits
 	// target, as the managed upgrade job does.
 	StackKitsTargets controlplane.WorkerStackKitsTargetRecorder
+	// OwnerDecides sends the start, stop or restart its Owner approved on a
+	// self-hosted Homelab without the Gateway. The server then admits it as it
+	// admits every other command of its own Homelab: signed with the key it
+	// pinned at pairing, owner-approved and used once.
+	OwnerDecides bool
 }
 
 // LifecyclePreparer binds a lifecycle request to canonical authority without
@@ -74,6 +89,7 @@ type StackKitDispatcher struct {
 	proofGateway ProofGateway
 	lifecycle    LifecyclePreparer
 	targets      controlplane.WorkerStackKitsTargetRecorder
+	ownerDecides bool
 }
 
 func NewStackKitDispatcher(config StackKitDispatcherConfig) (*StackKitDispatcher, error) {
@@ -83,7 +99,7 @@ func NewStackKitDispatcher(config StackKitDispatcherConfig) (*StackKitDispatcher
 	if config.Now == nil {
 		config.Now = func() time.Time { return time.Now().UTC() }
 	}
-	return &StackKitDispatcher{sender: config.Sender, now: config.Now, authority: config.Authority, proofGateway: config.ProofGateway, lifecycle: config.Lifecycle, targets: config.StackKitsTargets}, nil
+	return &StackKitDispatcher{sender: config.Sender, now: config.Now, authority: config.Authority, proofGateway: config.ProofGateway, lifecycle: config.Lifecycle, targets: config.StackKitsTargets, ownerDecides: config.OwnerDecides}, nil
 }
 
 // DispatchAuthority re-checks and binds the approved owner/server/lifecycle
@@ -93,6 +109,10 @@ type DispatchAuthority interface {
 	OwnerFor(context.Context, rilaction.Request, string) (string, error)
 	IssuedLease(context.Context, rilaction.Request, string) (guardreach.RILAuthorityResult, error)
 	WithWorker(context.Context, rilaction.Request, string, *agentpb.RILExecutionProof, func(context.Context, string) error) error
+	// RestartTurn reports whether every action before this restart is over.
+	RestartTurn(context.Context, rilaction.Request) (bool, error)
+	// ReadmitRestart admits the target again on the current inventory.
+	ReadmitRestart(ctx context.Context, request rilaction.Request, owner string) error
 }
 type ProofGateway interface {
 	RILAuthority(context.Context, string, string, string, string, string, string, string) (guardreach.RILAuthorityResult, error)
@@ -106,7 +126,35 @@ type tenantCommandAwaiter interface {
 	AwaitStackKitCommandForTenant(context.Context, string, string) (*agentpb.StackKitResult, error)
 }
 
-// dispatch is what one proof-bearing send produced.
+type hostActivityReader interface {
+	HostActivitySinceForTenant(ctx context.Context, tenantID, agentID, observationID string) (agentcontrol.HostActivity, error)
+}
+
+// restartCheck is the plan check a restart passed before its claim.
+type restartCheck struct {
+	worker   string
+	release  *agentpb.StackKitReleasePin
+	command  string
+	evidence stackkitcommand.VerifyPlanEvidence
+}
+
+// waitsForHome reports a restart that waits for its home before it takes its
+// claim. An automatic restart does not: it is bound to one measurement of the
+// failure, which would be outdated after the wait.
+func waitsForHome(request rilaction.Request) bool {
+	profile, ok := primitives.For(request.Primitive)
+	return ok && !actions.IsManagedRestart(request.ActionCardID) &&
+		profile.GuardOperationFor(request.Inputs) == agentpb.StackKitOperation_STACKKIT_OPERATION_SERVICE_RESTART
+}
+
+// ownerDecided reports a request its Owner approved on this Homelab instead of
+// the Gateway (actions.ConfigureOwnerDecision): no lease, claim or proof exists.
+func ownerDecided(request rilaction.Request) bool {
+	return request.Approval.Class == rilaction.ApprovalClassOwnerStepUp && actions.OwnerDecidesPrimitive(request.Primitive.ID) &&
+		!actions.IsManagedRestart(request.ActionCardID)
+}
+
+// dispatch is what one send produced.
 type dispatch struct {
 	command  *agentpb.StackKitCommand
 	request  jobs.StackKitLifecycleRequest
@@ -134,7 +182,14 @@ type outcome struct {
 // Execute sends the primitive's one typed command only after the exact
 // release qualifies that primitive and the admitted lifecycle authority still
 // authorizes the current worker.
-func (d *StackKitDispatcher) Execute(ctx context.Context, request rilaction.Request, admissionDigest string) (rilaction.Evidence, error) {
+func (d *StackKitDispatcher) Execute(ctx context.Context, request rilaction.Request, admissionDigest string) (evidence rilaction.Evidence, err error) {
+	defer func() {
+		// The card carries closed codes only; the reason stays in the log.
+		if err != nil {
+			slog.Warn("ril_action_failed", "action_card_id", request.ActionCardID, "primitive", request.Primitive.ID,
+				"stack_id", request.StackID, "error", loggedCause(err))
+		}
+	}()
 	profile, ok := primitives.For(request.Primitive)
 	if !ok || !profile.Admits(request.Target, request.Inputs) {
 		return rilaction.Evidence{}, fmt.Errorf("rilactionexecution: unsupported governed primitive profile")
@@ -146,57 +201,74 @@ func (d *StackKitDispatcher) Execute(ctx context.Context, request rilaction.Requ
 	if !ok {
 		return d.failedEvidence(request, profile, executedAt, fmt.Errorf("RIL execution requires tenant-scoped transient Guard transport"))
 	}
-	if err := agentcontrol.ValidateRILQueueCustody(); err != nil {
-		return d.failedEvidence(request, profile, executedAt, err)
+	byOwner := ownerDecided(request)
+	if byOwner && !d.ownerDecides {
+		return d.failedEvidence(request, profile, executedAt, fmt.Errorf("this installation takes only the Gateway's decision"))
+	}
+	if !byOwner {
+		if err := agentcontrol.ValidateRILQueueCustody(); err != nil { //nolint:govet // moved unchanged
+			return d.failedEvidence(request, profile, executedAt, err)
+		}
 	}
 	owner, err := d.authority.OwnerFor(ctx, request, admissionDigest)
 	if err != nil {
 		return d.failedEvidence(request, profile, executedAt, err)
 	}
-	issued, err := d.authority.IssuedLease(ctx, request, admissionDigest)
-	if err != nil || !issued.Allowed || issued.Lease == "" || len(issued.Receipt) == 0 || len(issued.Effect) == 0 {
-		return d.failedEvidence(request, profile, executedAt, fmt.Errorf("gateway issue denied or unavailable: %v", err))
+	// The claim lasts 30 seconds and is spent once, so a restart takes it only
+	// when it is its turn, the home is idle and its plan was just checked.
+	sendCtx := ctx
+	if byOwner {
+		// No Gateway claim ends these commands, so the approval itself does:
+		// the request never outlives it.
+		validUntil, parseErr := time.Parse(time.RFC3339Nano, request.ValidUntil)
+		if parseErr != nil {
+			return d.failedEvidence(request, profile, executedAt, parseErr)
+		}
+		bounded, cancel := context.WithDeadline(ctx, validUntil)
+		defer cancel()
+		sendCtx = agentcontrol.WithAuthorityDeadline(bounded)
 	}
-	claimed, err := d.proofGateway.RILAuthority(ctx, owner, request.TenantID, "claim", request.ActionCardID, issued.Lease, request.ExecutionID, admissionDigest)
-	if err != nil || !claimed.Allowed || claimed.Claim == "" || claimed.ExecutionID != request.ExecutionID || claimed.Fence != admissionDigest || claimed.LeaseID == "" {
-		return d.failedEvidence(request, profile, executedAt, fmt.Errorf("gateway claim denied or mismatched: %v", err))
+	waits, claimCtx := waitsForHome(request), sendCtx
+	var checked restartCheck
+	if waits {
+		admittedAt, err := time.Parse(time.RFC3339Nano, request.IssuedAt)
+		if err != nil {
+			return d.failedEvidence(request, profile, executedAt, err)
+		}
+		var cancel context.CancelFunc
+		claimCtx, cancel = context.WithDeadline(sendCtx, admittedAt.Add(restartWait))
+		defer cancel()
+		if checked, err = d.checkRestart(claimCtx, request, profile, owner); err != nil {
+			return d.failedEvidence(request, profile, executedAt, fmt.Errorf("restart not started: %w", err))
+		}
 	}
-	proof := &agentpb.RILExecutionProof{LeaseJws: issued.Lease, ClaimJws: claimed.Claim, ReceiptJson: issued.Receipt, EffectJson: issued.Effect}
-	proof.ProofDigest, err = stackkitcommand.RILProofDigest(proof)
-	if err != nil {
-		return d.failedEvidence(request, profile, executedAt, err)
+	var proof *agentpb.RILExecutionProof
+	if !byOwner {
+		if proof, err = d.gatewayProof(claimCtx, request, owner, admissionDigest); err != nil {
+			return d.failedEvidence(request, profile, executedAt, err)
+		}
 	}
 	var sent dispatch
-	err = d.authority.WithWorker(ctx, request, admissionDigest, proof, func(ctx context.Context, worker string) error {
-		release, err := jobs.TargetStackKitReleaseForStack(ctx, request.TenantID, request.StackID)
-		if err != nil {
-			return err
-		}
-		if release == nil {
-			return fmt.Errorf("StackKits release unavailable")
-		}
-		if !release.RILPrimitiveSupported(profile.ID) || release.RILPrimitiveHash(profile.ID) != request.Primitive.ContractHash {
-			return fmt.Errorf("pinned StackKits release lacks the qualified %s primitive", profile.ID)
-		}
-		prepared, err := d.command(ctx, request, profile, owner, worker, *release)
+	err = d.authority.WithWorker(sendCtx, request, admissionDigest, proof, func(ctx context.Context, worker string) error {
+		prepared, err := d.addressed(ctx, request, profile, owner, worker, proof)
 		if err != nil {
 			return err
 		}
 		command := prepared.command
-		command.RilExecutionProof = proof
-		if err := jobs.AddressNodeStackKitRelease(ctx, request.TenantID, worker, command); err != nil {
-			return err
-		}
 		if err := stackkitcommand.ValidateCommand(command); err != nil {
 			return err
 		}
-		if command.Operation == agentpb.StackKitOperation_STACKKIT_OPERATION_SERVICE_RESTART {
-			// A stack's approved plan can differ from the plan installed on
-			// this node. Read the local apply evidence before any mutation.
-			if !release.VerifyExpectedPlanSupported() || !proto.Equal(command.Release, grpcserver.StackKitReleasePinFor(*release)) {
-				return fmt.Errorf("restart requires the qualified release with plan verification")
+		switch {
+		case waits:
+			if checked.worker != worker || !proto.Equal(checked.release, command.Release) {
+				return fmt.Errorf("the addressed node changed since its plan was checked")
 			}
-			before, ok := d.verifyService(ctx, prepared, request.ResolvedPlanHash, true)
+			prepared.beforeRestart = checked.evidence
+			ctx = agentcontrol.WithUnchangedSince(ctx, checked.command)
+		case command.Operation == agentpb.StackKitOperation_STACKKIT_OPERATION_SERVICE_RESTART:
+			// The applied plan can have changed since the approval. Read the
+			// node's own apply evidence before any mutation.
+			before, ok := d.verifyService(ctx, prepared, request.ResolvedPlanHash, "-verify-before", true)
 			if !ok || ctx.Err() != nil {
 				return fmt.Errorf("restart requires the approved plan on the addressed node")
 			}
@@ -207,6 +279,9 @@ func (d *StackKitDispatcher) Execute(ctx context.Context, request rilaction.Requ
 		sent.result, err = scoped.SendStackKitCommandForTenant(ctx, request.TenantID, worker, command)
 		return err
 	})
+	if err != nil && waits && (!sent.enqueued || errors.Is(err, agentcontrol.ErrCommandCancelledBeforeDispatch)) {
+		return d.failedEvidence(request, profile, executedAt, err)
+	}
 	if err != nil && sent.enqueued && sent.result == nil && errors.Is(err, context.DeadlineExceeded) && ctx.Err() == nil {
 		// The admitted authority window bounds the dispatch, not a running
 		// effect: a command a Guard already received keeps running, and its
@@ -226,6 +301,122 @@ func (d *StackKitDispatcher) Execute(ctx context.Context, request rilaction.Requ
 		err = fmt.Errorf("StackKits %s did not succeed", profile.ID)
 	}
 	return evidence, err
+}
+
+// gatewayProof takes the Gateway's one-use claim of the issued lease and builds
+// the proof the node verifies again.
+func (d *StackKitDispatcher) gatewayProof(ctx context.Context, request rilaction.Request, owner, admissionDigest string) (*agentpb.RILExecutionProof, error) {
+	issued, err := d.authority.IssuedLease(ctx, request, admissionDigest)
+	if err != nil || !issued.Allowed || issued.Lease == "" || len(issued.Receipt) == 0 || len(issued.Effect) == 0 {
+		return nil, fmt.Errorf("gateway issue denied or unavailable: %v", err)
+	}
+	claimed, err := d.proofGateway.RILAuthority(ctx, owner, request.TenantID, "claim", request.ActionCardID, issued.Lease, request.ExecutionID, admissionDigest)
+	if err != nil || !claimed.Allowed || claimed.Claim == "" || claimed.ExecutionID != request.ExecutionID || claimed.Fence != admissionDigest || claimed.LeaseID == "" {
+		return nil, fmt.Errorf("gateway claim denied or mismatched: %v", err)
+	}
+	proof := &agentpb.RILExecutionProof{LeaseJws: issued.Lease, ClaimJws: claimed.Claim, ReceiptJson: issued.Receipt, EffectJson: issued.Effect}
+	proof.ProofDigest, err = stackkitcommand.RILProofDigest(proof)
+	return proof, err
+}
+
+// addressed prepares the primitive's one typed command for the release the
+// worker's home has installed. It sends nothing.
+func (d *StackKitDispatcher) addressed(ctx context.Context, request rilaction.Request, profile primitives.Profile, owner, worker string, proof *agentpb.RILExecutionProof) (dispatch, error) {
+	release, err := jobs.TargetStackKitReleaseForStack(ctx, request.TenantID, request.StackID)
+	if err != nil {
+		return dispatch{}, err
+	}
+	if release == nil {
+		return dispatch{}, fmt.Errorf("StackKits release unavailable")
+	}
+	if !release.RILPrimitiveSupported(profile.ID) || release.RILPrimitiveHash(profile.ID) != request.Primitive.ContractHash {
+		return dispatch{}, fmt.Errorf("pinned StackKits release lacks the qualified %s primitive", profile.ID)
+	}
+	prepared, err := d.command(ctx, request, profile, owner, worker, *release)
+	if err != nil {
+		return dispatch{}, err
+	}
+	command := prepared.command
+	command.RilExecutionProof = proof
+	if err := jobs.AddressNodeStackKitRelease(ctx, request.TenantID, worker, command); err != nil {
+		return dispatch{}, err
+	}
+	// A home keeps the release it was installed with until its owner
+	// approves an update, so addressing can select an older one than
+	// Homelab's own. A restart runs with it only when the Guard measured
+	// the plan check, the restart contract and the respect for a recorded
+	// stop in that release's signed executable.
+	restart := command.Operation == agentpb.StackKitOperation_STACKKIT_OPERATION_SERVICE_RESTART
+	pinned := proto.Equal(command.Release, grpcserver.StackKitReleasePinFor(*release))
+	installed := restart && !pinned && jobs.NodeQualifiesRestartRelease(ctx, request.TenantID, worker, command.Release)
+	if actions.IsManagedRestart(request.ActionCardID) && (profile.ID != "restart-service" ||
+		!release.ManagedRestartSupported() || !pinned && !installed) {
+		return dispatch{}, fmt.Errorf("automatic restart requires a release on the addressed node that is qualified to respect a stop")
+	}
+	if restart && (!release.VerifyExpectedPlanSupported() || !pinned && !installed) {
+		return dispatch{}, fmt.Errorf("restart requires a release on the addressed node that is qualified to verify the plan")
+	}
+	if restart && command.Release != nil && request.ResolvedPlanHash != "" &&
+		stackkitcommand.ReleaseAtLeast(command.Release.Version, stackkitcommand.MinRestartExpectedPlanRelease) {
+		command.ExpectedPlanHash = request.ResolvedPlanHash
+	}
+	return prepared, nil
+}
+
+// checkRestart waits until it is this restart's turn and its home is idle, and
+// then has the home check its applied plan. The check holds only while nothing
+// that can change the home was queued since; otherwise it is repeated. The
+// deadline of ctx ends the wait. Nothing on the home is changed.
+func (d *StackKitDispatcher) checkRestart(ctx context.Context, request rilaction.Request, profile primitives.Profile, owner string) (restartCheck, error) {
+	checked := restartCheck{worker: request.Target.RuntimeInstanceRef}
+	queue, ok := d.sender.(hostActivityReader)
+	if !ok {
+		return checked, fmt.Errorf("the transport does not report what else its node does")
+	}
+	prepared, err := d.addressed(ctx, request, profile, owner, checked.worker, nil)
+	if err != nil {
+		return checked, err
+	}
+	checked.release = prepared.command.Release
+	for attempt := 1; ; {
+		turn, err := d.authority.RestartTurn(ctx, request)
+		if err != nil {
+			return checked, err
+		}
+		host, err := queue.HostActivitySinceForTenant(ctx, request.TenantID, checked.worker, checked.command)
+		if err != nil {
+			return checked, err
+		}
+		if !turn || host.Pending {
+			select {
+			case <-ctx.Done():
+				return checked, fmt.Errorf("the node stayed busy: %w", ctx.Err())
+			case <-time.After(restartIdlePoll):
+			}
+			continue
+		}
+		if checked.command != "" && !host.Changing {
+			return checked, d.authority.ReadmitRestart(ctx, request, owner)
+		}
+		suffix := fmt.Sprintf("-verify-before-%d", attempt)
+		attempt++
+		if checked.evidence, ok = d.verifyService(ctx, prepared, request.ResolvedPlanHash, suffix, true); !ok {
+			if ctx.Err() != nil {
+				return checked, fmt.Errorf("the node did not answer the plan check: %w", ctx.Err())
+			}
+			return checked, fmt.Errorf("the node does not run the approved plan")
+		}
+		checked.command = prepared.command.CommandId + suffix
+	}
+}
+
+// loggedCause is the text of a failure for the log. A driver's connection
+// error names the login and the host, so only its class is given.
+func loggedCause(err error) string {
+	if class := httpx.DependencyFailureClass(err); class == "connection" {
+		return class
+	}
+	return secrets.Redact(err.Error())
 }
 
 // command builds the primitive's one typed command. The verifier keeps its
@@ -249,9 +440,20 @@ func (d *StackKitDispatcher) command(ctx context.Context, request rilaction.Requ
 		if !release.VerifyExpectedPlanSupported() {
 			return out, fmt.Errorf("pinned StackKits release lacks the qualified plan verifier")
 		}
+		// The verifier reads the home where the stack's binding says it lives.
+		home, err := d.lifecycle.PrepareStackKitLifecycleCommand(ctx, jobs.StackKitLifecycleRequest{
+			StackID: request.StackID, TenantID: request.TenantID, OwnerID: owner, AgentID: worker, Operation: jobs.StackKitLifecycleVerify,
+		})
+		if err != nil {
+			return out, err
+		}
+		if home.AgentID != worker || home.StackID != request.StackID {
+			return out, fmt.Errorf("prepared lifecycle request addresses another agent or stack")
+		}
 		out.command = &agentpb.StackKitCommand{CommandId: request.ExecutionID, Operation: agentpb.StackKitOperation_STACKKIT_OPERATION_VERIFY,
-			WorkingDirectory: "/opt/stackkit", SpecPath: "stack-spec.yaml", OutputDirectory: "deploy", TimeoutSeconds: 240,
-			Release: grpcserver.StackKitReleasePinFor(release), Offline: true, ExpectedPlanHash: request.ResolvedPlanHash}
+			WorkingDirectory: home.WorkingDirectory, SpecPath: "stack-spec.yaml", OutputDirectory: "deploy", TimeoutSeconds: 240,
+			StackkitInstanceId: home.StackKitInstanceID,
+			Release:            grpcserver.StackKitReleasePinFor(release), Offline: true, ExpectedPlanHash: request.ResolvedPlanHash}
 		return out, nil
 	}
 	out.effects = d.lifecycle.RILLifecycleEffects()
@@ -328,10 +530,6 @@ func (d *StackKitDispatcher) command(ctx context.Context, request rilaction.Requ
 	}
 	if err != nil {
 		return out, err
-	}
-	if operation == agentpb.StackKitOperation_STACKKIT_OPERATION_BACKUP_STATUS || operation == agentpb.StackKitOperation_STACKKIT_OPERATION_BACKUP_RUN {
-		// The backup read and run bind the card's exact resolved plan.
-		out.command.ExpectedPlanHash = request.ResolvedPlanHash
 	}
 	return out, nil
 }
@@ -413,8 +611,11 @@ func backupStatusOutcome(sent dispatch, ok, observed bool, reason string) outcom
 		return closedOutcome(false, true, "backup-status", "backup-check", "", none)
 	}
 	codes := []string{"backup-snapshot-" + status.Snapshot, "backup-restore-" + status.StagedRestore}
-	if status.WarningReason == stackkitcommand.PrivilegedRouteOwnerDecision {
+	switch status.WarningReason {
+	case stackkitcommand.PrivilegedRouteOwnerDecision:
 		codes = append(codes, "backup-retained-privileged-route-owner-decision-required")
+	case stackkitcommand.BackupApplyUnfinished:
+		codes = append(codes, "backup-retained-apply-unfinished")
 	}
 	if !status.RepositoryReady {
 		return withCodes(outcome{observed: true, recovery: none, checks: []rilaction.VerificationCheck{{ID: "backup-status", Status: "failed"}}},
@@ -513,11 +714,20 @@ func (d *StackKitDispatcher) serviceOutcome(ctx context.Context, request rilacti
 	action := "service-" + profile.ApplicationAction
 	failed := rilaction.RecoveryEvidence{Kind: "manual", Status: "manual-required"}
 	if !ok {
-		return closedOutcome(false, observed, action, action, reason, failed)
+		recovery := failed
+		if jobs.StackKitRefusedBeforeChange(reason) {
+			// A pre-change refusal left the service untouched.
+			recovery = rilaction.RecoveryEvidence{Kind: "none", Status: "not-required"}
+		}
+		return closedOutcome(false, observed, action, action, reason, recovery)
 	}
 	restart := sent.command.Operation == agentpb.StackKitOperation_STACKKIT_OPERATION_SERVICE_RESTART
 	if restart {
-		if _, err := stackkitcommand.ParseServiceActionEvidence(sent.command, sent.result); err != nil {
+		parse := stackkitcommand.ParseServiceActionEvidence
+		if sent.command.RilExecutionProof == nil {
+			parse = stackkitcommand.ParseOwnerRestartEvidence
+		}
+		if _, err := parse(sent.command, sent.result); err != nil {
 			return closedOutcome(false, false, action, action, "restart_receipt_invalid", failed)
 		}
 	}
@@ -525,7 +735,7 @@ func (d *StackKitDispatcher) serviceOutcome(ctx context.Context, request rilacti
 	codes := []string{action + "-succeeded"}
 	succeeded := true
 	if sent.command.Operation != agentpb.StackKitOperation_STACKKIT_OPERATION_SERVICE_STOP {
-		after, verified := d.verifyService(ctx, sent, request.ResolvedPlanHash, false)
+		after, verified := d.verifyService(ctx, sent, request.ResolvedPlanHash, "-verify", false)
 		if restart {
 			before := sent.beforeRestart
 			verified = verified && before.Offline && !after.Offline &&
@@ -566,7 +776,12 @@ func (d *StackKitDispatcher) applicationOutcome(ctx context.Context, request ril
 	action := "application-" + profile.ApplicationAction
 	failed := rilaction.RecoveryEvidence{Kind: "manual", Status: "manual-required"}
 	if !ok {
-		return closedOutcome(false, observed, action, action, reason, failed)
+		recovery := failed
+		if jobs.StackKitRefusedBeforeChange(reason) {
+			// A pre-change refusal left the service untouched.
+			recovery = rilaction.RecoveryEvidence{Kind: "none", Status: "not-required"}
+		}
+		return closedOutcome(false, observed, action, action, reason, recovery)
 	}
 	projected := sent.effects.ProjectApplicationControl(ctx, request.ExecutionID, sent.request, sent.command, sent.result) == nil
 	result := outcome{succeeded: projected, observed: true, recovery: rilaction.RecoveryEvidence{Kind: "none", Status: "not-required"},
@@ -579,23 +794,19 @@ func (d *StackKitDispatcher) applicationOutcome(ctx context.Context, request ril
 	return withCodes(result, codes)
 }
 
-func (d *StackKitDispatcher) verifyService(ctx context.Context, sent dispatch, planHash string, beforeRestart bool) (stackkitcommand.VerifyPlanEvidence, bool) {
+func (d *StackKitDispatcher) verifyService(ctx context.Context, sent dispatch, planHash, suffix string, beforeRestart bool) (stackkitcommand.VerifyPlanEvidence, bool) {
 	var empty stackkitcommand.VerifyPlanEvidence
 	verifyRequest := sent.request
 	verifyRequest.Operation = jobs.StackKitLifecycleVerify
 	verifyRequest.OwnerApproved = false
 	verifyRequest.ServiceID, verifyRequest.DurableJobID, verifyRequest.ServiceActionDigest = "", "", ""
 	restart := sent.command.Operation == agentpb.StackKitOperation_STACKKIT_OPERATION_SERVICE_RESTART
-	suffix := "-verify"
 	if restart {
 		if planHash == "" {
 			return empty, false
 		}
 		verifyRequest.ServiceKey = ""
 		verifyRequest.Offline = beforeRestart
-		if beforeRestart {
-			suffix = "-verify-before"
-		}
 	}
 	command, err := jobs.StackKitLifecycleCommand(sent.command.CommandId+suffix, verifyRequest, sent.release)
 	if err != nil {
@@ -603,6 +814,10 @@ func (d *StackKitDispatcher) verifyService(ctx context.Context, sent dispatch, p
 	}
 	if restart {
 		command.ExpectedPlanHash = planHash
+		if deadline, ok := ctx.Deadline(); ok && beforeRestart {
+			// A check nobody waits for any more must not hold the home.
+			command.TimeoutSeconds = min(command.TimeoutSeconds, int32(time.Until(deadline)/time.Second)+1)
+		}
 		if err := stackkitcommand.ValidateCommand(command); err != nil {
 			return empty, false
 		}

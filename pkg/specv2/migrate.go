@@ -23,12 +23,13 @@ const (
 )
 
 // SpecMigrator is the governed StackSpec migration boundary (v1-to-v2
-// completion and v2-to-v2 bootstrap-level cutover). Implementations must return
-// a canonical spec only after the pinned StackKits authority has completed and
-// validated it.
+// completion and v2-to-v2 cutovers: bootstrap-level and admin-console
+// privilege). Implementations must return a canonical spec only after the
+// pinned StackKits authority has completed and validated it.
 type SpecMigrator interface {
 	CompleteMigration(ctx context.Context, legacy, candidate map[string]any, targetKit string) (*MigrationResult, error)
 	MigrateBootstrapLevel(ctx context.Context, stored map[string]any) (*BootstrapLevelMigrationResult, error)
+	MigrateAdminConsolePolicies(ctx context.Context, stored map[string]any) (*AdminConsolePolicyMigrationResult, error)
 }
 
 type MigrationBlocker struct {

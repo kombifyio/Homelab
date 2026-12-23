@@ -18,7 +18,8 @@ func (s *PostgresStore) ReconcileDeletedStackBindings(ctx context.Context, tenan
 	if tenantID == "" || limit < 1 || limit > 100 {
 		return fmt.Errorf("controlplane: tenant and binding reconciliation limit from 1 to 100 required")
 	}
-	return s.withTenant(ctx, tenantID, func(tx *sql.Tx) error {
+	var ended []*ServerEventResult
+	err := s.withTenant(ctx, tenantID, func(tx *sql.Tx) error {
 		rows, err := tx.QueryContext(ctx, `
             SELECT s.id FROM stacks s
             WHERE s.tenant_id = $1 AND s.deleted_at IS NOT NULL
@@ -47,10 +48,54 @@ func (s *PostgresStore) ReconcileDeletedStackBindings(ctx context.Context, tenan
 			return err
 		}
 		for _, id := range ids {
-			if err := releaseDeletedStackBindingsTx(ctx, tx, tenantID, id); err != nil {
+			events, err := releaseDeletedStackBindingsTx(ctx, tx, tenantID, id, s.serverEventProjector)
+			if err != nil {
 				return err
 			}
+			ended = append(ended, events...)
 		}
 		return nil
+	})
+	if err == nil {
+		s.announceServerEvents(ended...)
+	}
+	return err
+}
+
+// ServerBindingReleaser returns one server a founding run bound to a stack to
+// its owner as a bare server. Every implementation scopes the release to the
+// tenant, the owner, the stack and the server; anything else is left alone.
+type ServerBindingReleaser interface {
+	ReleaseStackServerBinding(ctx context.Context, tenantID, ownerID, stackID, serverID string) error
+}
+
+// ReleaseStackServerBinding undoes one canonical assignment of a server to a
+// stack that has not rolled out: the server binding and its spec node, and the
+// worker projection of the same binding. A server bound to another stack, or
+// to none, is left untouched. Tenant, owner, Guard enrollment and host custody
+// stay, exactly as when a stack is deleted.
+func (s *PostgresStore) ReleaseStackServerBinding(ctx context.Context, tenantID, ownerID, stackID, serverID string) error {
+	if s == nil || s.db == nil {
+		return fmt.Errorf("controlplane: database not configured")
+	}
+	tenantID, ownerID, stackID, serverID = strings.TrimSpace(tenantID), strings.TrimSpace(ownerID), strings.TrimSpace(stackID), strings.TrimSpace(serverID)
+	if tenantID == "" || ownerID == "" || stackID == "" || serverID == "" {
+		return fmt.Errorf("controlplane: tenant, owner, stack and server required to release a binding")
+	}
+	return s.withTenant(ctx, tenantID, func(tx *sql.Tx) error {
+		var workerID sql.NullString
+		err := tx.QueryRowContext(ctx, `UPDATE servers SET stack_id = NULL, revision = revision + 1, metadata_json = metadata_json - 'spec_node_id', updated_at = now()
+			WHERE tenant_id = $1 AND stack_id = $2 AND id = $3 AND owner_subject_id = $4 RETURNING worker_id`, tenantID, stackID, serverID, ownerID).Scan(&workerID)
+		if err == sql.ErrNoRows {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		if !workerID.Valid || strings.TrimSpace(workerID.String) == "" {
+			return nil
+		}
+		_, err = tx.ExecContext(ctx, `UPDATE workers SET stack_id = NULL WHERE tenant_id = $1 AND stack_id = $2 AND id = $3 AND owner_subject_id = $4`, tenantID, stackID, workerID.String, ownerID)
+		return err
 	})
 }

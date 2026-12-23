@@ -210,6 +210,34 @@ const appConfig = async ({ command }: { command: string }) =>
       ...(command === "serve" && process.env.HOMELAB_CONNECTOR_LOOK === "1"
         ? [(await import("./scripts/connector-look.js")).connectorLook()]
         : []),
+      ...(command === "serve" && process.env.HOMELAB_MODERN_LOOK === "1"
+        ? [(await import("./scripts/modern-look.js")).modernLook(devBackendTarget)]
+        : []),
+      ...(command === "serve" &&
+      (process.env.HOMELAB_MOVE_LOOK === "1" ||
+        process.env.HOMELAB_MOVE_LOOK === "unfenced")
+        ? [
+            (await import("./scripts/move-look.js")).moveLook(
+              process.env.HOMELAB_MOVE_LOOK === "1",
+            ),
+          ]
+        : []),
+      ...(command === "serve" && process.env.HOMELAB_MANAGED_LOOK === "1"
+        ? [(await import("./scripts/managed-look.js")).managedLook(devBackendTarget)]
+        : []),
+      ...(command === "serve" && process.env.HOMELAB_HOMELAB_LOOK === "1"
+        ? [(await import("./scripts/homelab-look.js")).homelabLook()]
+        : []),
+      ...(command === "serve" &&
+      (process.env.HOMELAB_TERMINAL_LOOK === "1" ||
+        process.env.HOMELAB_TERMINAL_LOOK === "flag-off")
+        ? [
+            (await import("./scripts/terminal-look.js")).terminalLook(
+              devBackendTarget,
+              process.env.HOMELAB_TERMINAL_LOOK === "1",
+            ),
+          ]
+        : []),
       paraglideVitePlugin({
         project: "./project.inlang",
       }),

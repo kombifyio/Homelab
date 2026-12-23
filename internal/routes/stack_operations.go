@@ -18,12 +18,14 @@ import (
 	"time"
 
 	"github.com/kombifyio/homelab/internal/readcoalesce"
+	"github.com/kombifyio/homelab/internal/routes/stacks"
 	"github.com/kombifyio/homelab/internal/routes/tenantguard"
 	ksapi "github.com/kombifyio/homelab/pkg/api"
 	"github.com/kombifyio/homelab/pkg/controlplane"
 	"github.com/kombifyio/homelab/pkg/httpx"
 	"github.com/kombifyio/homelab/pkg/monitoring"
 	"github.com/kombifyio/homelab/pkg/nodehandoff"
+	"github.com/kombifyio/homelab/pkg/nodehome"
 	"github.com/kombifyio/homelab/pkg/outcome"
 	"github.com/kombifyio/homelab/pkg/runtimehealth"
 	"github.com/kombifyio/homelab/pkg/runtimeidentity"
@@ -326,6 +328,9 @@ type stackServerDetailsPayload struct {
 	// PrivilegedRouteDecision is the prepared settlement of a StackSpec saved
 	// before the owner opt-in rule for privileged routes; absent otherwise.
 	PrivilegedRouteDecision *specv2.PrivilegedRouteDecision `json:"privileged_route_decision,omitempty"`
+	// StackSpec is the stored StackSpec v2 a change set starts from; absent for
+	// a stack without one.
+	StackSpec map[string]any `json:"stack_spec,omitempty"`
 }
 
 func (h stackOperationsRouteHandlers) operations(e *httpx.Event) error {
@@ -736,19 +741,9 @@ func (h stackOperationsRouteHandlers) serverDetailsFromStore(e *httpx.Event) err
 		Health:     server.Health,
 		Monitoring: h.monitoringSummary(ctx),
 
-		PrivilegedRouteDecision: privilegedRouteDecisionForStack(stack),
+		PrivilegedRouteDecision: stacks.PrivilegedRouteDecisionForStack(ctx, stack, h.jobStore),
+		StackSpec:               stacks.StoredStackSpec(stack),
 	})
-}
-
-// privilegedRouteDecisionForStack prepares the owner's decision for a stack
-// whose committed StackSpec keeps a privileged route reachable without the
-// owner opt-in.
-func privilegedRouteDecisionForStack(stack *controlplane.Stack) *specv2.PrivilegedRouteDecision {
-	if stack == nil {
-		return nil
-	}
-	committed, _ := stack.Config["stack_spec_v2"].(map[string]any)
-	return specv2.PreparePrivilegedRouteDecision(committed)
 }
 
 func (h stackOperationsRouteHandlers) assignWorker(e *httpx.Event) error {
@@ -814,6 +809,13 @@ func (h stackOperationsRouteHandlers) assignWorkerFromStore(e *httpx.Event) erro
 		return httpx.Error(e, http.StatusConflict, ksapi.ErrCodeConflict, "Worker is already assigned to another stack", map[string]any{
 			"worker_id": worker.ID,
 			"stack_id":  currentStackID,
+		})
+	}
+
+	if _, own := nodehome.StackTakeover(stack.Config); !own && serverCapabilitiesFromWorker(*worker).holdsOwnHome() {
+		return httpx.Error(e, http.StatusConflict, ksapi.ErrCodeConflict, "This server already runs a home of its own; let that home join on the server's page", map[string]any{
+			"worker_id":   worker.ID,
+			"reason_code": "server_holds_own_home",
 		})
 	}
 
@@ -2018,7 +2020,9 @@ func (h stackOperationsRouteHandlers) canonicalOperationServersWithReads(ctx con
 		// connection/health write through ApplyServerEvent, so the cockpit,
 		// /api/v1/servers, the transitions log, and the aggregate head all
 		// report the same state (kombify-Techstack-nzy1.4, builds on #577).
-		connection, health := runtime.ConnectionState, runtime.HealthState
+		connection := runtime.ConnectionState
+		shownHealth, _ := runtime.ShownHealth()
+		health := string(shownHealth)
 		lastSeen := ""
 		var heartbeatAt *time.Time
 		if runtime.LastHeartbeatAt != nil {

@@ -102,6 +102,10 @@ func ReleaseManagedAppSlotTx(ctx context.Context, tx *sql.Tx, identity ManagedAp
 type ManagedAppRefusal struct{ Code, Repair string }
 
 func (e *ManagedAppRefusal) Error() string { return "managed-app: " + e.Code + ": " + e.Repair }
+
+// RefusalReason is the fixed code, without any identifier, for logs.
+func (e *ManagedAppRefusal) RefusalReason() string { return e.Code }
+
 func managedAppRefuse(code, repair string) error {
 	return &ManagedAppRefusal{Code: code, Repair: repair}
 }

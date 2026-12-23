@@ -109,6 +109,25 @@ func publicRegistryEndpoints(registry string) (registryEndpoints, bool) {
 			api:      "https://ghcr.io",
 			tokenURL: "https://ghcr.io/token?service=ghcr.io&scope=repository:%s:pull",
 		}, true
+	case "quay.io":
+		return registryEndpoints{
+			api:      "https://quay.io",
+			tokenURL: "https://quay.io/v2/auth?service=quay.io&scope=repository:%s:pull",
+		}, true
+	case "gcr.io":
+		return registryEndpoints{
+			api:      "https://gcr.io",
+			tokenURL: "https://gcr.io/v2/token?service=gcr.io&scope=repository:%s:pull",
+		}, true
+	case "registry.k8s.io":
+		return registryEndpoints{
+			api: "https://registry.k8s.io",
+		}, true
+	case "public.ecr.aws":
+		return registryEndpoints{
+			api:      "https://public.ecr.aws",
+			tokenURL: "https://public.ecr.aws/token/",
+		}, true
 	default:
 		return registryEndpoints{}, false
 	}
@@ -207,16 +226,9 @@ func (c *UpdateChecker) fetchTags(ctx context.Context, registry, repo string) ([
 	if err != nil {
 		return nil, err
 	}
-	var token struct {
-		Token       string `json:"token"`
-		AccessToken string `json:"access_token"`
-	}
-	if err := c.getJSON(ctx, fmt.Sprintf(endpoints.tokenURL, url.QueryEscape(repo)), "", &token, nil); err != nil {
-		return nil, fmt.Errorf("registry token: %w", err)
-	}
-	bearer := token.Token
-	if bearer == "" {
-		bearer = token.AccessToken
+	bearer, err := c.pullToken(ctx, endpoints, repo)
+	if err != nil {
+		return nil, err
 	}
 	// Only version-looking tags are kept: a repository can hold tens of
 	// thousands of "git-<sha>" tags that can never be an update candidate.
@@ -238,6 +250,30 @@ func (c *UpdateChecker) fetchTags(ctx context.Context, registry, repo string) ([
 		next = nextPageURL(api, link)
 	}
 	return tags, nil
+}
+
+// pullToken returns the anonymous pull token of one repository, or "" for a
+// registry that needs none.
+func (c *UpdateChecker) pullToken(ctx context.Context, endpoints registryEndpoints, repo string) (string, error) {
+	bearer := ""
+	if endpoints.tokenURL != "" {
+		var token struct {
+			Token       string `json:"token"`
+			AccessToken string `json:"access_token"`
+		}
+		tokenEndpoint := endpoints.tokenURL
+		if strings.Contains(tokenEndpoint, "%s") {
+			tokenEndpoint = fmt.Sprintf(tokenEndpoint, url.QueryEscape(repo))
+		}
+		if err := c.getJSON(ctx, tokenEndpoint, "", &token, nil); err != nil {
+			return "", fmt.Errorf("registry token: %w", err)
+		}
+		bearer = token.Token
+		if bearer == "" {
+			bearer = token.AccessToken
+		}
+	}
+	return bearer, nil
 }
 
 func (c *UpdateChecker) getJSON(ctx context.Context, rawURL, bearer string, out any, linkHeader *string) error {

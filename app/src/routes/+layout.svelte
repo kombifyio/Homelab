@@ -665,7 +665,6 @@
           {#if !$isSaaSEmbedded && footerInFlow}
             <FooterModern
               class="launcher-clear-side shrink-0"
-              variant="compact"
               apiVersion={productIdentity}
               showLegal={authStore.deploymentMode === "saas"}
             />
@@ -674,7 +673,6 @@
         {#if !$isSaaSEmbedded && !footerInFlow}
           <FooterModern
             class="launcher-clear-side shrink-0"
-            variant="compact"
             apiVersion={productIdentity}
             showLegal={authStore.deploymentMode === "saas"}
             revealOnEdge={true}

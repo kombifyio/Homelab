@@ -20,6 +20,7 @@ import (
 	"net/http"
 	"os"
 	"regexp"
+	"strconv"
 	"strings"
 	"time"
 
@@ -156,11 +157,82 @@ var bucketNameSanitizer = regexp.MustCompile(`[^a-z0-9-]`)
 // BucketName derives the managed bucket name for a stack. R2 bucket names
 // are lowercase alphanumerics and dashes, max 63 characters.
 func BucketName(stackID string) string {
-	name := bucketPrefix + bucketNameSanitizer.ReplaceAllString(strings.ToLower(strings.TrimSpace(stackID)), "-")
-	if len(name) > 63 {
-		name = name[:63]
+	return BucketNameFor(stackID, "")
+}
+
+// BucketNameFor derives the managed bucket name for one server's store of a
+// stack. The empty node is the stack's one server and keeps the original
+// name. A named node gets "<prefix><shortened stack>-<8 hex>-<node>": the
+// hash of stack id and node keeps two servers of one stack on different
+// buckets however long the stack id is (the stack part alone is shortened,
+// never the node part), at most 63 characters. No named bucket exists yet,
+// so the scheme is free to be exact.
+func BucketNameFor(stackID, nodeRef string) string {
+	node := bucketNameSanitizer.ReplaceAllString(strings.ToLower(strings.TrimSpace(nodeRef)), "-")
+	stack := bucketNameSanitizer.ReplaceAllString(strings.ToLower(strings.TrimSpace(stackID)), "-")
+	if node == "" {
+		name := bucketPrefix + stack
+		if len(name) > 63 {
+			name = name[:63]
+		}
+		return strings.TrimRight(name, "-")
 	}
-	return strings.TrimRight(name, "-")
+	digest := sha256.Sum256([]byte(strings.TrimSpace(stackID) + "/" + node))
+	suffix := "-" + hex.EncodeToString(digest[:4]) + "-" + node
+	budget := 63 - len(bucketPrefix) - len(suffix)
+	if budget < 0 {
+		budget = 0
+	}
+	if len(stack) > budget {
+		stack = strings.TrimRight(stack[:budget], "-")
+	}
+	return bucketPrefix + stack + suffix
+}
+
+// SplitStackTarget splits a maintenance-enumeration target back into the
+// stack id and store node it was projected from (migration 254): stack ids
+// carry no '/', so the first '/' separates the node. An unsuffixed target is
+// the stack's one server.
+func SplitStackTarget(target string) (stackID, nodeRef string) {
+	if i := strings.Index(target, "/"); i >= 0 {
+		return target[:i], target[i+1:]
+	}
+	return target, ""
+}
+
+// StoreRef names one of the stores a home had. The first one is named after the
+// stack itself; every new server of a restored home gets a store of its own, so
+// what the lost server wrote is never touched by the new one.
+func StoreRef(stackID string, generation int) string {
+	stackID = strings.TrimSpace(stackID)
+	if generation <= 0 {
+		return stackID
+	}
+	suffix := fmt.Sprintf("-r%d", generation)
+	if room := 63 - len(bucketPrefix) - len(suffix); len(stackID) > room {
+		stackID = stackID[:room]
+	}
+	return stackID + suffix
+}
+
+// isBucketOf reports whether bucket is one of the stores of a server of a stack.
+// Only the one server of a stack (its node is empty) has more than one.
+func isBucketOf(bucket, stackID, nodeRef string) bool {
+	if !strings.HasPrefix(bucket, bucketPrefix) {
+		return false
+	}
+	if bucket == BucketNameFor(stackID, nodeRef) {
+		return true
+	}
+	if strings.TrimSpace(nodeRef) != "" {
+		return false
+	}
+	at := strings.LastIndex(bucket, "-r")
+	if at < 0 {
+		return false
+	}
+	generation, err := strconv.Atoi(bucket[at+len("-r"):])
+	return err == nil && generation > 0 && bucket == BucketName(StoreRef(stackID, generation))
 }
 
 // S3Endpoint returns the account's S3-compatible R2 endpoint in the client's
@@ -175,11 +247,11 @@ func (c *Client) S3Endpoint() string {
 	return endpoint
 }
 
-// Provision ensures the stack's bucket exists and mints a fresh bucket-scoped
-// token. Re-provisioning issues a new token; callers revoke the previous one
+// Provision ensures the bucket of one store (StoreRef) exists and mints a fresh
+// bucket-scoped token. Re-provisioning issues a new token; callers revoke the previous one
 // via its persisted TokenID when rotating.
-func (c *Client) Provision(ctx context.Context, stackID string) (*Store, error) {
-	bucket := BucketName(stackID)
+func (c *Client) Provision(ctx context.Context, storeRef, nodeRef string) (*Store, error) {
+	bucket := BucketNameFor(storeRef, nodeRef)
 	if err := c.ensureBucket(ctx, bucket); err != nil {
 		return nil, err
 	}
@@ -213,11 +285,11 @@ func (c *Client) RevokeToken(ctx context.Context, tokenID string) error {
 	return c.deleteToken(ctx, tokenID)
 }
 
-// Wipe destroys the control-plane side of a stack's backup store: all
+// Wipe destroys the control-plane side of one backup store (StoreRef): all
 // objects (via the purger), the bucket, and the scoped token. It runs LAST
 // in the deletion sequence so it also covers the VM-already-gone case.
-func (c *Client) Wipe(ctx context.Context, stackID, tokenID string, purger ObjectPurger) error {
-	bucket := BucketName(stackID)
+func (c *Client) Wipe(ctx context.Context, storeRef, nodeRef, tokenID string, purger ObjectPurger) error {
+	bucket := BucketNameFor(storeRef, nodeRef)
 	if purger != nil {
 		if err := purger.PurgeBucket(ctx, bucket); err != nil {
 			return fmt.Errorf("purge objects in %s: %w", bucket, err)
@@ -360,19 +432,29 @@ func (c *Client) resolvePermissionGroups(ctx context.Context) (readID, writeID s
 }
 
 func (c *Client) createBucketToken(ctx context.Context, bucket, readID, writeID string) (tokenID, tokenValue string, err error) {
+	return c.createScopedToken(ctx, "homelab-backup-"+bucket, c.cfg.Jurisdiction, bucket, []string{readID, writeID}, time.Time{})
+}
+
+// createScopedToken mints a token for one bucket. With expires the provider
+// itself ends the token at that time.
+func (c *Client) createScopedToken(ctx context.Context, name, jurisdiction, bucket string, groupIDs []string, expires time.Time) (tokenID, tokenValue string, err error) {
 	// Bucket resource shape per developers.cloudflare.com/r2/api/tokens:
 	// com.cloudflare.edge.r2.bucket.<ACCOUNT_ID>_<JURISDICTION>_<BUCKET>.
-	resource := fmt.Sprintf("com.cloudflare.edge.r2.bucket.%s_%s_%s", c.cfg.AccountID, c.cfg.Jurisdiction, bucket)
+	resource := fmt.Sprintf("com.cloudflare.edge.r2.bucket.%s_%s_%s", c.cfg.AccountID, jurisdiction, bucket)
+	groups := make([]map[string]string, 0, len(groupIDs))
+	for _, id := range groupIDs {
+		groups = append(groups, map[string]string{"id": id})
+	}
 	payload := map[string]any{
-		"name": "homelab-backup-" + bucket,
+		"name": name,
 		"policies": []map[string]any{{
-			"effect":    "allow",
-			"resources": map[string]string{resource: "*"},
-			"permission_groups": []map[string]string{
-				{"id": readID},
-				{"id": writeID},
-			},
+			"effect":            "allow",
+			"resources":         map[string]string{resource: "*"},
+			"permission_groups": groups,
 		}},
+	}
+	if !expires.IsZero() {
+		payload["expires_on"] = expires.UTC().Truncate(time.Second).Format(time.RFC3339)
 	}
 	envelope, status, err := c.do(ctx, http.MethodPost,
 		fmt.Sprintf("/accounts/%s/tokens", c.cfg.AccountID), payload)

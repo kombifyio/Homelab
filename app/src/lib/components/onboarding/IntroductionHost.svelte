@@ -30,6 +30,7 @@
   import { onboardingStore } from "#lib/onboarding/store.svelte.js";
   import { authStore } from "#lib/stores/auth.svelte.js";
   import LazyView from "#lib/components/ui/LazyView.svelte";
+  import { creationHref } from "#lib/server-links.js";
 
   // The setup (with the AI SDK behind its notice) is only needed by a person
   // who has not been through it: its own chunk, fetched when one starts.
@@ -56,7 +57,7 @@
   }
 
   async function beginCreation(): Promise<void> {
-    await goto("/stacks/new");
+    await goto(creationHref("start"));
     finish();
   }
 

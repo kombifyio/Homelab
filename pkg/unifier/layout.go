@@ -42,7 +42,15 @@ type LayoutInput struct {
 	Settings       map[string]map[string]any
 	Capabilities   map[string]map[string]string
 	WorkBudget     int
+	// MultiSite marks a deployment that spans a Home and a Cloud site
+	// (Modern Homelab). Only then do nodes carry their enrolled site kind and
+	// workloads their site affinity; every other plan is site-agnostic.
+	MultiSite bool
 }
+
+// goalSmartHome is the Smart Home use case, which needs the home network for
+// device passthrough and LAN discovery.
+const goalSmartHome = "smart-home"
 
 // LayoutComputation is the complete, digest-bound answer for one input.
 type LayoutComputation struct {
@@ -82,13 +90,27 @@ func ComputeLayout(ctx context.Context, catalog stackkitrelease.UseCaseCatalog, 
 		for _, workload := range demand.Workloads {
 			demand.RequiresRoles = appendMissing(demand.RequiresRoles, input.RequiresRoles[workload]...)
 		}
+		cloudEligible := false
+		if input.MultiSite {
+			demand.SiteAffinity = layout.DefaultSiteAffinity(demand.Goal)
+			cloudEligible = demandCloudEligible(catalog, demand)
+			if !cloudEligible {
+				demand.SiteAffinity = layout.SiteAffinityHomeOnly
+			}
+			// Device passthrough and LAN discovery need the home network.
+			if settings := input.Settings[demand.Goal]; demand.Goal == goalSmartHome &&
+				(settings["device-passthrough"] == true || settings["lan-discovery"] == true) {
+				demand.SiteAffinity = layout.SiteAffinityHomeOnly
+				cloudEligible = false
+			}
+		}
 		switch node := existingNode[demand.Goal]; {
 		case node != "":
 			// An add-on joins its use case on the node that already runs it.
 			pins = append(pins, layout.Pin{Workload: demand.Workload, NodeID: node, Reason: "with_use_case"})
 		case strings.TrimSpace(input.Pins[demand.Goal]) != "":
 			pins = append(pins, layout.Pin{Workload: demand.Workload, NodeID: strings.TrimSpace(input.Pins[demand.Goal]), Reason: layout.PinOwnerChoice})
-		case demand.Provenance != "measured" && primary != "":
+		case demand.Provenance != "measured" && primary != "" && !cloudEligible:
 			pins = append(pins, layout.Pin{Workload: demand.Workload, NodeID: primary, Reason: "profile_not_measured"})
 		}
 		planned = append(planned, demand)
@@ -115,6 +137,20 @@ func ComputeLayout(ctx context.Context, catalog stackkitrelease.UseCaseCatalog, 
 	return LayoutComputation{Snapshot: snapshot, Problem: problem, Result: result}, nil
 }
 
+// demandCloudEligible: a use case may go to the Cloud only if StackKits
+// declares every one of its modules Cloud-eligible.
+func demandCloudEligible(catalog stackkitrelease.UseCaseCatalog, demand layout.Demand) bool {
+	if len(demand.Modules) == 0 {
+		return false
+	}
+	for _, module := range demand.Modules {
+		if !catalog.ModuleCloudEligible(module) {
+			return false
+		}
+	}
+	return true
+}
+
 func primaryNodeID(snapshot layout.Snapshot) string {
 	for _, node := range snapshot.Nodes {
 		if node.Primary {
@@ -131,6 +167,9 @@ func layoutSnapshot(input LayoutInput) layout.Snapshot {
 		node.Primary = input.PrimaryServerID != "" && node.ID == input.PrimaryServerID
 		node.SpecNodeRef = input.SpecNodeRefs[node.ID]
 		node.Roles = append([]string(nil), input.NodeRoles[node.ID]...)
+		if input.MultiSite {
+			node.SiteKind = workerSiteKind(worker)
+		}
 		node.Address = strings.TrimSpace(worker.Tags["ip"])
 		snapshot.Nodes = append(snapshot.Nodes, node)
 	}
@@ -193,6 +232,16 @@ func layoutNodeFromWorker(worker core.Worker, index int, ownerID string) layout.
 	node.Media = layoutFact(worker.Capabilities.Media)
 	node.DiskClass = layoutFact(worker.Capabilities.DiskClass)
 	node.PowerClass = layoutFact(worker.Capabilities.PowerClass)
+	if sc := worker.Capabilities.StorageCapacity; sc != nil && sc.FilesystemClass != "" {
+		node.StorageCapacity = &layout.StorageCapacity{
+			SourceRef:         sc.SourceRef,
+			Path:              sc.Path,
+			FreeGiB:           sc.FreeGiB,
+			FilesystemType:    sc.FilesystemType,
+			FilesystemClass:   sc.FilesystemClass,
+			SupportsOwnership: sc.SupportsOwnership,
+		}
+	}
 	if availability := worker.Availability; availability != nil && availability.Class != "" {
 		node.Availability = layout.Availability{Class: availability.Class, Source: availability.Source, Confirmed: availability.Confirmed}
 		if ratio := availability.UptimeRatio; ratio != nil {

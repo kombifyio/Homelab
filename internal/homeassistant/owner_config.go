@@ -84,7 +84,7 @@ func LoadLocalOwnerBindings(ctx context.Context, db *sql.DB, path string) ([]Own
 				if err != nil {
 					return nil, err
 				}
-				credentials, err := store.Get(ctx, cfg.TenantID, cfg.BackupStackID)
+				credentials, err := store.Get(ctx, cfg.TenantID, cfg.BackupStackID, "")
 				if err != nil {
 					return nil, err
 				}

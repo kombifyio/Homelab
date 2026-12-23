@@ -96,8 +96,8 @@ func (s *PostgresAlertStateStore) pageTenantDirectory(ctx context.Context, query
 	return tenants, nil
 }
 
-// LoadActiveStatesForTenant loads all active (pending or firing) alert states
-// belonging to tenantID inside an RLS-bound transaction.
+// LoadActiveStatesForTenant also restores inactive states awaiting an outbox
+// acknowledgement. A restart must not discard an undelivered resolution.
 func (s *PostgresAlertStateStore) LoadActiveStatesForTenant(ctx context.Context, tenantID string) ([]AlertState, error) {
 	if s == nil || s.pool == nil {
 		return nil, nil
@@ -113,11 +113,22 @@ func (s *PostgresAlertStateStore) LoadActiveStatesForTenant(ctx context.Context,
 	}
 	defer func() { _ = tx.Rollback() }()
 
+	// Retire legacy server-wide container timers and old inactive rows on
+	// hydration after the default 15-day metrics window. Never prune a queue.
+	if _, err := tx.ExecContext(ctx, `
+		DELETE FROM monitoring_alert_states
+		WHERE tenant_id=$1 AND pending_deliveries='{}'::jsonb
+		  AND ((NOT active AND (rule_name='ContainerDown' OR rule_name LIKE 'ContainerDown/%'))
+		       OR (rule_name='ContainerDown' AND labels->>'container_name' ~ '^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,254}$'))
+		  AND updated_at < now() - interval '15 days'`, tenantID); err != nil {
+		return nil, fmt.Errorf("retire historical container alerts: %w", err)
+	}
 	rows, err := tx.QueryContext(ctx, `
 		SELECT tenant_id, server_id, rule_name, severity, message,
-		       active, value, labels, active_since, fired_at, last_eval
+		       active, value, labels, active_since, fired_at, last_eval,
+		       pending_deliveries, delivery_revision
 		FROM monitoring_alert_states
-		WHERE tenant_id = $1 AND active = true
+		WHERE tenant_id = $1 AND (active OR pending_deliveries <> '{}'::jsonb)
 		ORDER BY server_id, rule_name
 	`, tenantID)
 	if err != nil {
@@ -133,6 +144,7 @@ func (s *PostgresAlertStateStore) LoadActiveStatesForTenant(ctx context.Context,
 			severity    string
 			message     string
 			rawLabels   []byte
+			pending     []byte
 			activeSince sql.NullTime
 			firedAt     sql.NullTime
 		)
@@ -148,6 +160,8 @@ func (s *PostgresAlertStateStore) LoadActiveStatesForTenant(ctx context.Context,
 			&activeSince,
 			&firedAt,
 			&state.LastEval,
+			&pending,
+			&state.revision,
 		); err != nil {
 			return nil, fmt.Errorf("scan monitoring alert state: %w", err)
 		}
@@ -172,6 +186,9 @@ func (s *PostgresAlertStateStore) LoadActiveStatesForTenant(ctx context.Context,
 		// hydrate it into a named incident or trust a mismatched label.
 		if state.Key().storedRuleName() != ruleName {
 			continue
+		}
+		if err := json.Unmarshal(pending, &state.pending); err != nil {
+			return nil, fmt.Errorf("read pending alert deliveries: %w", err)
 		}
 		if activeSince.Valid {
 			t := activeSince.Time.UTC()
@@ -228,11 +245,24 @@ func (s *PostgresAlertStateStore) UpsertState(ctx context.Context, state AlertSt
 	}
 	defer func() { _ = tx.Rollback() }()
 
-	_, err = tx.ExecContext(ctx, `
+	if state.pending == nil {
+		state.pending = map[string][]Alert{}
+	}
+	pending, err := json.Marshal(state.pending)
+	if err != nil {
+		return fmt.Errorf("marshal pending alert deliveries: %w", err)
+	}
+	// A stale process cannot clear another writer's pending deliveries.
+	result, err := tx.ExecContext(ctx, `
 		INSERT INTO monitoring_alert_states (
 			tenant_id, server_id, rule_name, severity, message,
-			active, value, labels, active_since, fired_at, last_eval, updated_at
-		) VALUES ($1, $2, $3, $4, $5, $6, $7, $8::jsonb, $9, $10, $11, now())
+			active, value, labels, active_since, fired_at, last_eval, updated_at,
+			pending_deliveries, delivery_revision
+		) SELECT $1, $2, $3, $4, $5, $6, $7, $8::jsonb, $9, $10, $11, now(), $12::jsonb, $14
+		WHERE $13::bigint=0 OR EXISTS (
+			SELECT 1 FROM monitoring_alert_states
+			WHERE tenant_id=$1 AND server_id=$2 AND rule_name=$3 AND delivery_revision=$13 FOR UPDATE
+		)
 		ON CONFLICT (tenant_id, server_id, rule_name) DO UPDATE SET
 			severity     = EXCLUDED.severity,
 			message      = EXCLUDED.message,
@@ -242,7 +272,11 @@ func (s *PostgresAlertStateStore) UpsertState(ctx context.Context, state AlertSt
 			active_since = EXCLUDED.active_since,
 			fired_at     = EXCLUDED.fired_at,
 			last_eval    = EXCLUDED.last_eval,
-			updated_at   = now()
+			updated_at   = now(),
+			pending_deliveries = EXCLUDED.pending_deliveries,
+			delivery_revision = EXCLUDED.delivery_revision
+		WHERE monitoring_alert_states.delivery_revision=$13
+		   OR ($13=0 AND NOT monitoring_alert_states.active AND monitoring_alert_states.pending_deliveries='{}'::jsonb)
 	`,
 		tenantID,
 		strings.TrimSpace(state.ServerID),
@@ -255,9 +289,27 @@ func (s *PostgresAlertStateStore) UpsertState(ctx context.Context, state AlertSt
 		nullableTime(state.ActiveSince),
 		nullableTime(state.FiredAt),
 		lastEval,
+		string(pending),
+		state.revision,
+		state.nextRevision(),
 	)
 	if err != nil {
 		return fmt.Errorf("upsert monitoring alert state: %w", err)
+	}
+	if n, err := result.RowsAffected(); err != nil || n != 1 {
+		return fmt.Errorf("monitoring alert state changed concurrently")
+	}
+	// These are timers, not an incident archive. After the last delivery
+	// there is no reason to retain a row for every past container name.
+	if state.Rule.Name == containerDownRule && !state.Active && len(state.pending) == 0 {
+		retired, err := tx.ExecContext(ctx, `DELETE FROM monitoring_alert_states
+			WHERE tenant_id=$1 AND server_id=$2 AND rule_name=$3`, tenantID, state.ServerID, ruleName)
+		if err != nil {
+			return fmt.Errorf("retire resolved container timer: %w", err)
+		}
+		if n, err := retired.RowsAffected(); err != nil || n != 1 {
+			return fmt.Errorf("resolved container timer was not retired")
+		}
 	}
 	return tx.Commit()
 }

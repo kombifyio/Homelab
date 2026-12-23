@@ -212,7 +212,21 @@ func (o *Orchestrator) EnqueueWorkloadRelocation(ctx context.Context, tenant, ow
 	} else if !errors.Is(err, controlplane.ErrNotFound) {
 		return "", err
 	}
+	for _, stackID := range []string{input.SourceStackID, input.DestinationStackID} {
+		stack, err := o.findStackForJob(ctx, stackID, ProvisionStackOptions{RequestContext: ctx, TenantID: tenant, OwnerID: owner})
+		if err != nil {
+			return "", err
+		}
+		if err := controlplane.RequireNoPendingSettlement(stack.config); err != nil {
+			return "", err
+		}
+	}
 	isNative := input.Engine == jobs.RelocationEngineNative
+	if isNative && !jobs.NativeMoveCommandChannelSupported(o.StackKitCommander()) {
+		// The move protocol needs the fenced, durable command channel
+		// (APPLICATION-MOVE-UNWIND.md, section 5.3): refused before a job exists.
+		return "", jobs.ErrNativeMoveCommandChannelUnfenced
+	}
 	source, address, err := o.relocationNode(ctx, tenant, owner, input.SourceStackID, input.SourceAgentID, true, isNative)
 	if err != nil {
 		return "", err

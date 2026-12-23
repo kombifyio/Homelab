@@ -258,7 +258,7 @@ func (s *MemoryStore) CancelPendingStackOperations(
 	var cancelled []string
 	for id, job := range s.jobs {
 		if job.TenantID != tenantID || job.StackID != stackID || job.State != jobStatePending ||
-			(job.Type != jobTypeProvision && job.Type != jobTypeDeploy && job.Type != jobTypeDestroy) {
+			(job.Type != jobTypeProvision && job.Type != jobTypeDeploy && job.Type != jobTypeDestroy && job.Type != "modern_link_renew") {
 			continue
 		}
 		if job.Result == nil {
@@ -510,7 +510,7 @@ func (s *MemoryStore) ListJobsByTenant(_ context.Context, tenantID string, limit
 
 	out := make([]Job, 0)
 	for _, job := range s.jobs {
-		if job.TenantID == tenantID {
+		if job.TenantID == tenantID && !finishedLinkRenewal(job) {
 			out = append(out, *cloneJob(job))
 		}
 	}
@@ -600,11 +600,24 @@ func (s *MemoryStore) ListJobsByStack(_ context.Context, tenantID, stackID strin
 
 	out := make([]Job, 0)
 	for _, job := range s.jobs {
-		if job.TenantID == tenantID && job.StackID == stackID {
+		if job.TenantID == tenantID && job.StackID == stackID && !finishedLinkRenewal(job) {
 			out = append(out, *cloneJob(job))
 		}
 	}
 	return limitJobs(out, limit), nil
+}
+
+// finishedLinkRenewal mirrors the Postgres ListJobsByStack and ListJobsByTenant filter: a finished
+// Modern link renewal is not stack history.
+func finishedLinkRenewal(job Job) bool {
+	if job.Type != "modern_link_renew" {
+		return false
+	}
+	switch job.State {
+	case jobStatePending, jobStateWaiting, jobStateRunning:
+		return false
+	}
+	return true
 }
 
 func (s *MemoryStore) ListPendingJobs(_ context.Context, tenantID string, limit int) ([]Job, error) {
@@ -690,8 +703,12 @@ func (s *MemoryStore) StartJob(_ context.Context, tenantID, jobID string, at tim
 	if err != nil {
 		return nil, err
 	}
+	exempt := unwindExemptRelocationID(job)
 	for candidateID, candidate := range s.jobs {
-		if candidateID == jobID || candidate.TenantID != tenantID || (candidate.State != jobStateRunning && !relocationHoldsExecution(candidate)) {
+		if candidateID == jobID || candidate.TenantID != tenantID || (candidate.State != jobStateRunning && !relocationFencesExecution(candidate)) {
+			continue
+		}
+		if exempt != "" && candidateID == exempt && relocationJobTerminal(candidate.State) {
 			continue
 		}
 		other := existingJobExecutionTargets(candidate)

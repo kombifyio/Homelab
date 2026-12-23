@@ -343,7 +343,15 @@ func (executor *StackKitExecutor) InstallRuntimeBundleCheckedContext(ctx context
 		}
 		return ctx.Err()
 	}
-	if err := installStackKitRuntimeBundleChecked(bundlePath, runtimeRoot, digest, prepare, executor.validate); err != nil {
+	// The host commands follow the tree only once it is in place and valid; a
+	// link failure rolls the tree back, so the next convergence retries both.
+	validate := func() error {
+		if err := executor.validate(); err != nil {
+			return err
+		}
+		return executor.linkRuntimeCommands(runtimeRoot)
+	}
+	if err := installStackKitRuntimeBundleChecked(bundlePath, runtimeRoot, digest, prepare, validate); err != nil {
 		return StackKitRuntimeConvergenceResult{}, err
 	}
 	return executor.currentStackKitRuntimeEvidence()

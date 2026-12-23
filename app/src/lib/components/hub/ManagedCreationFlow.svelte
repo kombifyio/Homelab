@@ -23,6 +23,7 @@
   import InfoTip from "#lib/components/wizard/InfoTip.svelte";
   import { NODE_GUIDES } from "#lib/docs-links.js";
   import { tr } from "#lib/i18n.svelte.js";
+  import { START_PAGE_HREF } from "#lib/navigation.js";
   import {
     applyServerProvisioningMode,
     createExpansionConfig,
@@ -30,7 +31,8 @@
     readRuntimeOfferingID,
     type StackConfig,
   } from "#lib/wizard/index.js";
-  import { CreationPageFrame } from "#lib/components/wizard/index.js";
+  import { isManagedProviderID } from "#lib/wizard/managed-providers.js";
+  import CreationPageFrame from "#lib/components/wizard/CreationPageFrame.svelte";
 
   interface Props {
     stackId: string;
@@ -123,10 +125,7 @@
     }
     if (isManagedRuntimeDeployment(deployment)) {
       applyServerProvisioningMode(config, "kombify-cloud");
-      if (
-        deployment.provider_id === "centron" ||
-        deployment.provider_id === "ionos"
-      ) {
+      if (isManagedProviderID(deployment.provider_id)) {
         config.providerId = deployment.provider_id;
         requiresProviderReselection = false;
       } else {
@@ -137,6 +136,21 @@
       config.ionosDatacenter = normalizeIonosDatacenter(
         deployment.ionos_datacenter || deployment.provider_region,
       );
+      // Another server starts where the home already stands. The offering names
+      // the place and drops a region it does not offer. Every German region of
+      // IONOS is the default place.
+      if (
+        deployment.provider_region &&
+        !(config.providerId === "ionos" && deployment.provider_region.startsWith("de/"))
+      ) {
+        config.managedLocation = {
+          id: "",
+          country_code: "",
+          place: deployment.provider_region,
+          eu: false,
+          provider_regions: { [config.providerId]: deployment.provider_region },
+        };
+      }
       try {
         config.runtimeOfferingId = readRuntimeOfferingID(
           deployment.runtime_offering_id,
@@ -228,7 +242,7 @@
         }
         if (requiresProviderReselection) {
           throw new Error(
-            tr("ui.managedCreationFlow.selectCentronOrIonosExplicitly"),
+            tr("ui.managedCreationFlow.selectProviderExplicitly"),
           );
         }
       }
@@ -293,11 +307,16 @@
   {#if loading}
     <LoadingNote label={tr("common.loading")} />
   {:else if error && !deployment}
-    <div
-      class="rounded-lg border border-destructive/30 bg-destructive/10 p-4 text-destructive"
-    >
-      {error}
-    </div>
+    <ErrorCallout
+      message={error}
+      onRetry={() => void load()}
+      testId="add-server-load-error"
+    />
+    {#if !embedded}
+      <a class="mt-4 inline-block text-sm underline" href={START_PAGE_HREF}>
+        {tr("layout.addUseCases.backToHomelab")}
+      </a>
+    {/if}
   {:else}
     {#if error}
       <div

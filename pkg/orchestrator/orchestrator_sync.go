@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"reflect"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/kombifyio/homelab/internal/walletsync"
@@ -32,18 +33,21 @@ func (o *Orchestrator) enqueueWithSync(job *jobs.Job, tenantID string) error {
 // enqueueReservedJob wakes an already durable job. It never writes a
 // second reservation or overwrites the payload of a racing worker.
 func (o *Orchestrator) enqueueReservedJob(job *jobs.Job, tenantID string) error {
+	// The job's persist guard exists before a worker can run it, so a
+	// handler's own save right after Enqueue is ordered with the progress
+	// loop's writes.
+	guard, undo := o.registerJobPersistGuard(job.Snapshot().ID)
 	// Enqueue first to ensure job exists before sync starts
 	if err := o.queue.Enqueue(job); err != nil {
+		undo()
 		return err
 	}
-
-	jobID := job.Snapshot().ID
 
 	// Start progress sync goroutine with proper tracking
 	o.wg.Add(1)
 	go func() {
 		defer o.wg.Done()
-		o.syncJobProgress(jobID, strings.TrimSpace(tenantID))
+		o.syncJobProgress(job, strings.TrimSpace(tenantID), guard)
 	}()
 
 	return nil
@@ -122,9 +126,19 @@ const (
 )
 
 // syncJobProgress periodically syncs job progress to the canonical job store.
-func (o *Orchestrator) syncJobProgress(jobID, tenantID string) {
+// It binds to the exact queued *jobs.Job instance so a fast replacement of a
+// PersistenceSuppressed entry never leaves two sync goroutines racing on one ID.
+func (o *Orchestrator) syncJobProgress(tracked *jobs.Job, tenantID string, guard *jobPersistGuard) {
+	if tracked == nil {
+		return
+	}
+	jobID := tracked.Snapshot().ID
 	ticker := time.NewTicker(jobProgressSyncInterval)
 	defer ticker.Stop()
+	// The guard of this job instance lives as long as its projection; a
+	// later instance of the same id registered its own, which this loop never
+	// removes.
+	defer o.releaseJobPersistGuard(jobID, guard)
 	var lastPersisted jobs.JobSnapshot
 	var lastPersistedAt time.Time
 	hasPersisted := false
@@ -140,11 +154,11 @@ func (o *Orchestrator) syncJobProgress(jobID, tenantID string) {
 			// row would then stay "running" forever, holding the per-stack
 			// execution claim and stranding the stack with no error to show for
 			// it. Take one last detached write on the way out.
-			o.flushTerminalJobStateAfterShutdown(jobID, tenantID)
+			o.flushTerminalJobStateAfterShutdown(tracked, tenantID)
 			return
 		case <-ticker.C:
 			job, ok := o.queue.Get(jobID)
-			if !ok {
+			if !ok || job != tracked {
 				return
 			}
 			snapshot := job.Snapshot()
@@ -165,7 +179,7 @@ func (o *Orchestrator) syncJobProgress(jobID, tenantID string) {
 				// promptly, but do not rewrite the same JSON payload and logs on
 				// every observation. The one-second floor still renews a live job
 				// three times within the managed-decommission stale-running grace.
-				unchanged := hasPersisted && reflect.DeepEqual(lastPersisted, snapshot)
+				unchanged := hasPersisted && sameJobSnapshot(lastPersisted, snapshot)
 				if unchanged && time.Since(lastPersistedAt) < unchangedJobHeartbeatPeriod {
 					continue
 				}
@@ -226,6 +240,12 @@ func (o *Orchestrator) syncJobProgress(jobID, tenantID string) {
 	}
 }
 
+// sameJobSnapshot compares two snapshots without their sequence numbers.
+func sameJobSnapshot(left, right jobs.JobSnapshot) bool {
+	left.Seq, right.Seq = 0, 0
+	return reflect.DeepEqual(left, right)
+}
+
 func jobSnapshotFenceAdvanced(observed, current jobs.JobSnapshot) bool {
 	if observed.Type != current.Type || observed.State != current.State {
 		return true
@@ -249,12 +269,13 @@ const terminalFlushTimeout = 3 * time.Second
 // is the whole reason this function exists. A job left mid-flight is not
 // terminal and is left alone -- reclaiming genuinely unknown work is a separate
 // decision with provider-side-effect safety attached to it.
-func (o *Orchestrator) flushTerminalJobStateAfterShutdown(jobID, tenantID string) {
-	if o.queue == nil || o.jobStore == nil || strings.TrimSpace(tenantID) == "" {
+func (o *Orchestrator) flushTerminalJobStateAfterShutdown(tracked *jobs.Job, tenantID string) {
+	if o.queue == nil || o.jobStore == nil || tracked == nil || strings.TrimSpace(tenantID) == "" {
 		return
 	}
+	jobID := tracked.Snapshot().ID
 	job, ok := o.queue.Get(jobID)
-	if !ok {
+	if !ok || job != tracked {
 		return
 	}
 	snapshot := job.Snapshot()
@@ -270,6 +291,13 @@ func (o *Orchestrator) flushTerminalJobStateAfterShutdown(jobID, tenantID string
 			"job_id", snapshot.ID, "tenant_id", tenantID,
 			"state", string(snapshot.State), "step", snapshot.Step, "error", err)
 		return
+	}
+	if snapshot.Type == jobs.JobTypeWorkloadRelocation {
+		// No later sync of this process projects the move's stack status; a
+		// move that holds the source must not leave its stack running.
+		if status := stackStatusForJob(snapshot); status != "" {
+			o.updateControlPlaneStackStatusContext(ctx, snapshot, status)
+		}
 	}
 	if err := o.observeTerminalJob(ctx, snapshot); err != nil {
 		o.log.Error("terminal_job_observer_failed_on_shutdown",
@@ -308,7 +336,68 @@ func (o *Orchestrator) syncControlPlaneJobSnapshotContext(ctx context.Context, j
 	return o.persistControlPlaneJobSnapshotContext(ctx, job, tenantID)
 }
 
+// jobPersistGuard serializes this process's durable writes of one job and
+// remembers the newest snapshot it wrote. Each enqueued instance of a job gets
+// its own, registered before Enqueue and removed by its own progress loop (or
+// at a failed Enqueue), so no guard outlives its instance and a replaced
+// instance never removes its successor's. The progress loop and a handler's
+// own save (the execution snapshot syncer) both write the job: without it, a
+// snapshot the loop took before the handler's save could land after it and
+// erase what the handler recorded (a Modern rollout or teardown record).
+type jobPersistGuard struct {
+	mu      sync.Mutex
+	written uint64
+}
+
+// registerJobPersistGuard stores a fresh guard for the job instance about to
+// be enqueued, in place of an earlier instance's. undo puts the earlier one
+// back when the Enqueue fails (that instance may still be live).
+func (o *Orchestrator) registerJobPersistGuard(jobID string) (guard *jobPersistGuard, undo func()) {
+	guard = &jobPersistGuard{}
+	previous, replaced := o.jobPersistGuards.Swap(jobID, guard)
+	return guard, func() {
+		if replaced {
+			o.jobPersistGuards.CompareAndSwap(jobID, guard, previous)
+			return
+		}
+		o.jobPersistGuards.CompareAndDelete(jobID, guard)
+	}
+}
+
+// releaseJobPersistGuard removes guard if it is still the job's current one.
+func (o *Orchestrator) releaseJobPersistGuard(jobID string, guard *jobPersistGuard) {
+	if guard != nil {
+		o.jobPersistGuards.CompareAndDelete(jobID, guard)
+	}
+}
+
+// persistControlPlaneJobSnapshotContext writes one snapshot of the job. A
+// snapshot taken before the newest one this process already wrote is dropped:
+// the durable row holds everything it holds. Only a successful write moves the
+// mark, so a failed newer write never hides an older one that can still land.
+// The lock is per job and taken without any queue or job lock held, so it
+// orders only the writers of the same job.
 func (o *Orchestrator) persistControlPlaneJobSnapshotContext(ctx context.Context, job jobs.JobSnapshot, tenantID string) error {
+	registered, tracked := o.jobPersistGuards.Load(job.ID)
+	if job.Seq == 0 || !tracked {
+		// No progress loop projects this job (yet or any more): its writer
+		// is the only one.
+		return o.writeControlPlaneJobSnapshotContext(ctx, job, tenantID)
+	}
+	guard := registered.(*jobPersistGuard)
+	guard.mu.Lock()
+	defer guard.mu.Unlock()
+	if job.Seq <= guard.written {
+		return nil
+	}
+	if err := o.writeControlPlaneJobSnapshotContext(ctx, job, tenantID); err != nil {
+		return err
+	}
+	guard.written = job.Seq
+	return nil
+}
+
+func (o *Orchestrator) writeControlPlaneJobSnapshotContext(ctx context.Context, job jobs.JobSnapshot, tenantID string) error {
 	message := job.Message
 	if message == "" && len(job.Logs) > 0 {
 		message = job.Logs[len(job.Logs)-1].Message
@@ -498,6 +587,8 @@ func (o *Orchestrator) updateStackStatusSnapshot(job jobs.JobSnapshot) {
 		}
 	}
 	if tenantID := firstNonEmptyJobString(job, stackTenantIDField); tenantID != "" {
+		o.projectHomeTakeover(tenantID, job)
+		o.projectAppliedPlan(tenantID, job)
 		o.projectPublicTLSRepair(tenantID, job)
 	}
 	newStatus := stackStatusForJob(job)
@@ -556,8 +647,29 @@ func noWorkspaceDestroyProjectionReconciled(job jobs.JobSnapshot) bool {
 }
 
 func stackStatusForJob(job jobs.JobSnapshot) string {
+	if isHomeTakeover(job) {
+		// The stack of a confirmed home runs once the takeover applied and
+		// checked it. Until then nothing manages the home, so every other end
+		// of the job shows as an error the owner can confirm again.
+		switch {
+		case completedHomeTakeover(job):
+			return persistentStateRunning
+		case job.State == jobs.JobStateFailed, job.State == jobs.JobStateCancelled, job.State == jobs.JobStateCompleted:
+			return persistentStateError
+		default:
+			return ""
+		}
+	}
 	switch job.State {
 	case jobs.JobStateCompleted:
+		if job.Type == jobs.JobTypeWorkloadRelocationUnwind {
+			// Only an unwind that resumed the source runs the stack again; a
+			// superseded unwind completes without touching anything.
+			if stringResult(job.Result[jobs.WorkloadRelocationUnwindStateField]) == "done" {
+				return persistentStateRunning
+			}
+			return ""
+		}
 		return completedStackStatusForJobType(job.Type)
 	case jobs.JobStateFailed:
 		// A failed observation (a drift check, a verify) says the check could
@@ -575,10 +687,33 @@ func stackStatusForJob(job jobs.JobSnapshot) string {
 		// Cancellation stops a job, not the stack. In particular an enrollment
 		// source superseded by an exact replacement and a deploy canceled for a
 		// queued destroy must not overwrite the newer lifecycle status.
+		// A move stopped or cancelled after it held the source is the
+		// exception: the source application is stopped, as after a failed move
+		// (APPLICATION-MOVE-UNWIND.md, Appendix A item 34).
+		if cancelledMoveHoldsSource(job) {
+			return "error"
+		}
 		return ""
 	default:
 		return ""
 	}
+}
+
+// cancelledMoveHoldsSource reports a cancelled native move whose outcome
+// holds the source application stopped: any recorded outcome state except one
+// that leaves the source running (refused before the export, or unwound).
+func cancelledMoveHoldsSource(job jobs.JobSnapshot) bool {
+	if job.Type != jobs.JobTypeWorkloadRelocation {
+		return false
+	}
+	outcome, _ := job.Result[jobs.WorkloadRelocationResultField].(map[string]any)
+	if stringResult(outcome["engine"]) != jobs.RelocationEngineNative {
+		return false
+	}
+	state := stringResult(outcome["state"])
+	// A cancellation that raced the end of a completed move leaves a move
+	// that ran to its end: the source was retired, not held.
+	return state != "" && state != jobs.RelocationStateMoved && !jobLeftStackUnchanged(job)
 }
 
 // jobLeftStackUnchanged reports a failed job that did not change the
@@ -589,12 +724,34 @@ func jobLeftStackUnchanged(job jobs.JobSnapshot) bool {
 	switch job.Type {
 	case jobs.JobTypeDriftCheck:
 		return true
+	case jobs.JobTypeModernLinkRenew:
+		// A renewal never changes what runs on the stack; its row carries
+		// the outcome (S7).
+		return true
+	case jobs.JobTypeHomelabIdentityJoin:
+		// A join installs sign-in trust and never stops an application. The
+		// usual failure is an approval the person did not give, and a later
+		// join would not set the status back.
+		return true
+	case jobs.JobTypeWorkloadRelocationUnwind:
+		// A failed unwind leaves the interrupted move's fence and the paused
+		// source as they were; the move row carries the outcome.
+		return true
+	case jobs.JobTypeWorkloadRelocation:
+		// A move refused before its export, or one that unwound itself in the
+		// run, leaves the source running as before (APPLICATION-MOVE-UNWIND.md,
+		// section 5.3).
+		outcome, _ := job.Result[jobs.WorkloadRelocationResultField].(map[string]any)
+		state := stringResult(outcome["state"])
+		return state == jobs.RelocationStatePreflightFailed || state == jobs.RelocationStateAborted
 	case jobs.JobTypeStackKitLifecycle:
 		return jobs.IsStackKitObservationOperation(stringResult(job.Payload["operation"])) ||
 			strings.EqualFold(stringResult(job.Payload["operation"]), jobs.StackKitLifecyclePaperworkMove) ||
 			strings.EqualFold(stringResult(job.Payload["operation"]), jobs.StackKitLifecycleServicePilotLogSeed) ||
 			boolResult(job.Payload["dry_run"]) ||
-			jobs.StackKitRefusedBeforeChange(stringResult(job.Result["reason_code"]))
+			jobs.StackKitRefusedBeforeChange(stringResult(job.Result["reason_code"])) ||
+			// The next approved update continues it; the job says so.
+			stringResult(job.Result["reason_code"]) == jobs.StackKitReasonUpgradeUnfinished
 	default:
 		return false
 	}
@@ -615,6 +772,10 @@ func completedStackStatusForJobType(jobType jobs.JobType) string {
 }
 
 func (o *Orchestrator) updateControlPlaneStackStatus(job jobs.JobSnapshot, newStatus string) {
+	o.updateControlPlaneStackStatusContext(o.ctx, job, newStatus)
+}
+
+func (o *Orchestrator) updateControlPlaneStackStatusContext(ctx context.Context, job jobs.JobSnapshot, newStatus string) {
 	store := o.effectiveStackStore()
 	if store == nil {
 		return
@@ -627,12 +788,28 @@ func (o *Orchestrator) updateControlPlaneStackStatus(job jobs.JobSnapshot, newSt
 	for key, value := range job.Result {
 		runtimeSummary[key] = value
 	}
-	if _, provided := job.Result[jobs.StackKitRolloutBindingResultField]; !provided {
-		current, err := store.GetStack(o.ctx, tenantID, job.TargetID)
-		if err != nil {
+	if plan := appliedPlanOf(job); plan != "" {
+		runtimeSummary[jobs.AppliedPlanHashResultField] = plan
+	}
+	_, signInProvided := job.Result[jobs.JoinedAppSignInResultField]
+	_, bindingProvided := job.Result[jobs.StackKitRolloutBindingResultField]
+	var current *controlplane.Stack
+	if !signInProvided || !bindingProvided {
+		var err error
+		if current, err = store.GetStack(ctx, tenantID, job.TargetID); err != nil && !bindingProvided {
 			o.log.Error("failed_to_read_current_stack_runtime_binding", "stack_id", job.TargetID, "error", err)
 			return
 		}
+	}
+	if !signInProvided && current != nil {
+		// The sign-in a joined server bound stays recorded until a rollout
+		// reports it again: the next rollout compares against it, and a lost
+		// record only asks the Owner once more.
+		if recorded, ok := current.RuntimeSummary[jobs.JoinedAppSignInResultField]; ok {
+			runtimeSummary[jobs.JoinedAppSignInResultField] = recorded
+		}
+	}
+	if !bindingProvided {
 		// Generate, plan and service jobs replace the transient summary but
 		// do not replace the document the last successful Apply owns.
 		if binding, ok := jobs.DecodeStackKitRolloutBinding(current.RuntimeSummary[jobs.StackKitRolloutBindingResultField]); ok {
@@ -645,8 +822,18 @@ func (o *Orchestrator) updateControlPlaneStackStatus(job jobs.JobSnapshot, newSt
 				runtimeSummary[jobs.DegradedComponentsResultField] = components
 			}
 		}
+		// So do the plan of the reserved ports and the applied plan: a job that
+		// failed or only prepared something left the node as it was. A governed
+		// action names the applied one and the node refuses the action when it
+		// runs another one by now.
+		for _, key := range []string{jobs.RuntimeListenerPlanHashResultField, jobs.AppliedPlanHashResultField} {
+			plan, ok := current.RuntimeSummary[key]
+			if _, provided := runtimeSummary[key]; ok && !provided && newStatus != "stopped" {
+				runtimeSummary[key] = plan
+			}
+		}
 	}
-	if _, err := store.UpdateStackRuntime(o.ctx, tenantID, job.TargetID, controlplane.RuntimeUpdate{
+	if _, err := store.UpdateStackRuntime(ctx, tenantID, job.TargetID, controlplane.RuntimeUpdate{
 		Status:         newStatus,
 		RuntimeSummary: runtimeSummary,
 	}); err != nil {

@@ -68,10 +68,10 @@ func signedFixture(t *testing.T, now time.Time, sequence int64, store FeedWaterm
 	}
 	pointerBytes, _ := json.Marshal(pointer)
 	transport := testTransport{
-		"/pointer":                                  pointerBytes,
-		"/generations/feed.json":                    feedBytes,
-		"/generations/feed.intoto.jsonl":            feedBundle,
-		"/generations/qualification-index-v1.json":  indexBytes,
+		"/pointer":                                         pointerBytes,
+		"/generations/feed.json":                           feedBytes,
+		"/generations/feed.intoto.jsonl":                   feedBundle,
+		"/generations/qualification-index-v1.json":         indexBytes,
 		"/generations/qualification-index-v1.intoto.jsonl": indexBundle,
 	}
 	reader := &Reader{
@@ -229,6 +229,39 @@ func TestQualificationIsNodeSpecificAndModeScoped(t *testing.T) {
 	if got := status.EvaluateWithQualification("ghcr.io/dani-garcia/vaultwarden@"+old, "1.37.2", autoAMD64); got.LatestTested != nil {
 		t.Fatal("advanced_guard incorrectly accepted standard receipt")
 	}
+
+	now := time.Now().UTC()
+	status.feed.GeneratedAt = now
+	index := status.qualification
+	index.Sequence, index.GeneratedAt, index.verifiedDigest = 7, now, digest([]byte("index"))
+	image := "ghcr.io/dani-garcia/vaultwarden@" + old
+	if _, ok := status.AutomaticUpdate(image, "1.37.2", autoAMD64, now); ok {
+		t.Fatal("a standard receipt cannot authorize an automatic update")
+	}
+	receipt := &index.Entries[0]
+	receipt.Mode, receipt.GuardVersion, receipt.ReceiptSHA256 = "advanced_guard", autoAMD64.GuardVersion, digest([]byte("receipt"))
+	got, ok := status.AutomaticUpdate(image, "1.37.2", autoAMD64, now)
+	if !ok || !got.Offer.Tested || got.Offer.Digest != indexDigest || got.Receipt != *receipt ||
+		got.Watermark.IndexSHA256 != index.verifiedDigest || got.Watermark.Sequence != 7 || !got.ValidUntil.Equal(receipt.ExpiresAt) {
+		t.Fatal("the selected offer must carry the exact node receipt, generation and expiry")
+	}
+	for _, field := range []*string{&receipt.Module, &receipt.GuardVersion, &receipt.Kit, &receipt.OSPin, &receipt.PlatformArch,
+		&receipt.OldPlatformManifestDigest, &receipt.NewPlatformManifestDigest, &receipt.TargetIndexDigest, &receipt.ReceiptSHA256, &index.verifiedDigest} {
+		prev := *field
+		*field = ""
+		if _, ok := status.AutomaticUpdate(image, "1.37.2", autoAMD64, now); ok {
+			t.Fatal("an incomplete or mismatched qualification was admitted")
+		}
+		*field = prev
+	}
+	if _, ok := status.AutomaticUpdate(image, "1.37.2", autoAMD64, receipt.ExpiresAt); ok {
+		t.Fatal("an expired receipt was accepted")
+	}
+	index.GeneratedAt = now.Add(-MaxFeedAge)
+	if _, ok := status.AutomaticUpdate(image, "1.37.2", autoAMD64, now); ok {
+		t.Fatal("a cached status cannot outlive its qualification index")
+	}
+	receipt.Mode, receipt.GuardVersion = "standard", ""
 
 	// Expired receipt is rejected.
 	status.qualification.Entries[0].ExpiresAt = time.Now().Add(-time.Minute)

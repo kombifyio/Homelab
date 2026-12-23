@@ -32,6 +32,7 @@ func (s *MemoryStore) upsertWorkerHeartbeatLocked(worker Worker) *Worker {
 		worker.Resources = preserveWorkerCredentialResources(existing.Resources, worker.Resources)
 	} else {
 		worker.CreatedAt = now
+		worker.Resources = withoutWorkerUpdateSetting(worker.Resources)
 	}
 	for _, server := range s.servers {
 		if server.TenantID == worker.TenantID && server.WorkerID == worker.ID {

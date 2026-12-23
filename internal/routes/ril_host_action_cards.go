@@ -15,7 +15,6 @@ import (
 	"github.com/kombifyio/homelab/pkg/controlplane"
 	"github.com/kombifyio/homelab/pkg/demoguard"
 	"github.com/kombifyio/homelab/pkg/httpx"
-	"github.com/kombifyio/homelab/pkg/jobs"
 	rilaction "github.com/kombifyio/homelab/pkg/ril/actioncontract"
 	"github.com/kombifyio/homelab/pkg/ril/actions"
 	"github.com/kombifyio/homelab/pkg/ril/primitives"
@@ -124,11 +123,11 @@ func (h *serviceRuntimeHandlers) deriveHostTarget(ctx context.Context, card acti
 		return rilaction.TargetBinding{}, nil, err
 	}
 	return rilaction.TargetBinding{
-			Scope: rilaction.TargetScopeRuntimeInstance, SiteRef: server.ID, NodeRef: nodeRef,
-			RuntimeInstanceRef: server.WorkerID, ExecutionChannelRef: server.WorkerID,
-		}, []rilaction.Input{
-			primitives.Input(card.Profile.HostInput(), object),
-		}, nil
+		Scope: rilaction.TargetScopeRuntimeInstance, SiteRef: server.ID, NodeRef: nodeRef,
+		RuntimeInstanceRef: server.WorkerID, ExecutionChannelRef: server.WorkerID,
+	}, []rilaction.Input{
+		primitives.Input(card.Profile.HostInput(), object),
+	}, nil
 }
 
 // admitHostTarget validates a host card's target and input against fresh
@@ -148,11 +147,14 @@ func (h *serviceRuntimeHandlers) admitHostTarget(ctx context.Context, card actio
 		return err
 	}
 	nodeRef, err := h.serviceActionNodeRef(ctx, card.TenantID, card.OwnerSubjectID, card.Template.StackID, server.WorkerID)
-	if err != nil || nodeRef != target.NodeRef {
+	if err != nil {
+		return fmt.Errorf("runtime target node is unavailable: %w", err)
+	}
+	if nodeRef != target.NodeRef {
 		return fmt.Errorf("runtime target node is not the node the agent owns")
 	}
 	if conflictID, err := h.activeServiceMutationCard(ctx, card.TenantID, card.Template.StackID, "", card.CardID); err != nil || conflictID != "" {
-		return fmt.Errorf("a service action is already active")
+		return refuseActiveServiceAction(err)
 	}
 	return h.refuseExecutorBoundMaintenance(ctx, card.TenantID, server)
 }
@@ -160,7 +162,7 @@ func (h *serviceRuntimeHandlers) admitHostTarget(ctx context.Context, card actio
 func (h *serviceRuntimeHandlers) hostEligible(ctx context.Context, server *controlplane.ServerRuntime) error {
 	reason, err := h.hostEligibility.Reason(ctx, *server, h.now().UTC(), stackkitcommand.HostOperateCapability)
 	if err != nil {
-		return fmt.Errorf("host operation eligibility is unavailable")
+		return fmt.Errorf("%w: host operation eligibility: %w", actions.ErrAdmissionUnavailable, err)
 	}
 	if reason != "" {
 		return fmt.Errorf("host operations are not available on this server: %s", reason)
@@ -216,7 +218,14 @@ func (h serverRuntimeHandlers) executeHostActionCard(e *httpx.Event, target *hos
 		if stackErr != nil || stack == nil {
 			return httpx.Error(e, http.StatusConflict, ksapi.ErrCodeConflict, "This server has no stack to govern a host action", map[string]any{"reason_code": "host_action_stack_unavailable"})
 		}
-		plan := stringFromAnyMap(stack.RuntimeSummary, jobs.RuntimeListenerPlanHashResultField)
+		if cards.Lifecycle == nil {
+			return httpx.Error(e, http.StatusServiceUnavailable, ksapi.ErrCodeUnavailable, "Governed host actions are unavailable", map[string]any{"reason_code": hostOpsReasonUnavailable})
+		}
+		plan, planErr := cards.Lifecycle.AppliedPlanHash(ctx, stack, server.WorkerID)
+		if planErr != nil {
+			httpx.RecordDependencyFailure(e, "servers.host_action.applied_plan", planErr)
+			return httpx.Error(e, http.StatusServiceUnavailable, ksapi.ErrCodeUnavailable, "Failed to read the plan this server runs", nil)
+		}
 		if !resolvedPlanHashPattern.MatchString(plan) {
 			return httpx.Error(e, http.StatusConflict, ksapi.ErrCodeConflict, "This server's stack has no applied plan to govern a host action", map[string]any{"reason_code": "host_action_plan_unavailable"})
 		}

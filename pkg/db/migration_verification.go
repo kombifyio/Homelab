@@ -20,7 +20,21 @@ const EnvDatabaseMigrationMode = "HOMELAB_DATABASE_MIGRATION_MODE"
 // tech_affinity, so the two-axis UI is served only after write_v2 committed.
 // Migration 225 adds Journey D's fresh-tenant Guard admission, which the
 // reader route serves as soon as the row exists.
-const SchemaFloor = 225
+// Migration 232 stores unacknowledged alert deliveries with the transition.
+// Migration 236 stores the latest Guard photo evidence with its backup observation.
+// Migration 241 scopes pre-234 automatic-update failures by tenant, server,
+// workload and failed digest in app_update_release_held and widens
+// app_update_hold_clear so those holds can be owner-released; this binary
+// never trips a tenant-wide breaker, so it must not run against the
+// pre-241 predicate, which would silently re-admit a legacy failed release.
+// Migration 244 records a refused remote copy, which the backup dispatch writes.
+// Migrations 246 and 247 hold a Modern Homelab's link and admit its renewal
+// job, which the terminal-job observer and the renewal sweeper write.
+// Migration 249 holds the plan terms and results of a home's remote copy.
+// Migration 255 holds the restore of a lost home and the store of its server.
+// Migration 256 says of every store of its copies who can open it and whether it
+// was given up, and holds the one access an Owner has to them.
+const SchemaFloor = 256
 
 // PlatformProjectionSchemaFloor is what the private platform projection process
 // of the same binary needs: the role, grants and policies of migration 173. The

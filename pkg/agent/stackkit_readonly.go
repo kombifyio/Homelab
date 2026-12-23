@@ -119,6 +119,30 @@ func (executor *StackKitExecutor) RunReadOnly(ctx context.Context, run ReadOnlyR
 	return result, nil
 }
 
+var (
+	driveUseHelpLine  = regexp.MustCompile(`(?m)^\s+use\s`)
+	driveSyncHelpLine = regexp.MustCompile(`(?m)^\s+sync\s`)
+)
+
+// drivesSupported reports whether the pinned release ships `stackkit drive`,
+// decided by the CLI's own command list, never by a version guess. Capabilities
+// are restated with every control poll, so one answer per release is kept; a
+// probe that could not run is not an answer.
+func (executor *StackKitExecutor) drivesSupported(release string) bool {
+	if known, ok := executor.driveSupport.Load(release); ok {
+		return known.(bool)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), hostSecurityHelpTimeout)
+	defer cancel()
+	result, err := executor.RunReadOnly(ctx, ReadOnlyRun{Args: []string{"drive", "--help"}, Timeout: hostSecurityHelpTimeout})
+	if err != nil {
+		return false
+	}
+	supported := result.ExitCode == 0 && driveUseHelpLine.Match(result.Stdout) && driveSyncHelpLine.Match(result.Stdout)
+	executor.driveSupport.Store(release, supported)
+	return supported
+}
+
 var hostSecurityHelpLine = regexp.MustCompile(`(?m)^\s+security\s`)
 
 // HostSecuritySupported reports whether the pinned StackKits release ships
@@ -128,4 +152,14 @@ var hostSecurityHelpLine = regexp.MustCompile(`(?m)^\s+security\s`)
 func (executor *StackKitExecutor) HostSecuritySupported(ctx context.Context) bool {
 	result, err := executor.RunReadOnly(ctx, ReadOnlyRun{Args: []string{"host", "--help"}, Timeout: hostSecurityHelpTimeout})
 	return err == nil && result.ExitCode == 0 && hostSecurityHelpLine.Match(result.Stdout)
+}
+
+var backupEnsureHelpLine = regexp.MustCompile(`(?m)^\s+ensure\s`)
+
+// BackupEnsureSupported reports whether the pinned StackKits release ships
+// `stackkit backup ensure`. Older releases know the backup but not
+// this command, which is no failed setup.
+func (executor *StackKitExecutor) BackupEnsureSupported(ctx context.Context) bool {
+	result, err := executor.RunReadOnly(ctx, ReadOnlyRun{Args: []string{"backup", "--help"}, Timeout: hostSecurityHelpTimeout})
+	return err == nil && result.ExitCode == 0 && backupEnsureHelpLine.Match(result.Stdout)
 }

@@ -124,6 +124,7 @@ func (s *MemoryStore) ClaimWorkerEnrollment(_ context.Context, claim WorkerEnrol
 	worker.Tags = cloneMap(worker.Tags)
 	worker.Capabilities = cloneMap(worker.Capabilities)
 	worker.Resources = cloneMap(worker.Resources)
+	delete(worker.Resources, WorkerStackKitsUpdateBehaviorResourceKey)
 	s.worker[key] = worker
 	return &WorkerEnrollmentClaimResult{Worker: cloneWorker(worker), Created: true}, nil
 }
@@ -144,7 +145,7 @@ func (s *PostgresStore) ClaimWorkerEnrollment(ctx context.Context, claim WorkerE
 	if err != nil {
 		return nil, err
 	}
-	resourcesJSON, err := marshalObject(prepared.Worker.Resources)
+	resourcesJSON, err := marshalObject(withoutWorkerUpdateSetting(prepared.Worker.Resources))
 	if err != nil {
 		return nil, err
 	}

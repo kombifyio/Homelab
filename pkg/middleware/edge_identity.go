@@ -3,6 +3,8 @@ package middleware
 import (
 	"bytes"
 	"context"
+	"crypto/rand"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -52,8 +54,54 @@ func IsEdgeAuthenticated(ctx context.Context) bool {
 	return edgeAuthenticated
 }
 
+const edgeNonceTable = "homelab_edge_nonces"
+
+// NewEdgeReplayGuard verifies the actual atomic claim before serving traffic.
+// The constructor alone does not touch PostgreSQL. A random startup nonce
+// exercises schema, permissions and row security without consuming a request.
+func NewEdgeReplayGuard(ctx context.Context, db *sql.DB, signatureWindow time.Duration) (commonedgeauth.ReplayGuard, error) {
+	if db == nil {
+		return nil, errors.New("PostgreSQL is required for edge replay protection")
+	}
+	// A future-dated envelope can remain valid for twice the accepted skew.
+	// Zero selects edgeauth's matching default (2 × 5 minutes).
+	guard, err := commonedgeauth.NewSQLReplayGuard(db, edgeNonceTable, 2*signatureWindow)
+	if err != nil {
+		return nil, err
+	}
+	probe, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	if guard.Seen(probe, "startup", rand.Text()) {
+		return nil, errors.New("edge nonce claim failed: check PostgreSQL and apply 237_homelab_edge_nonces.sql with runtime grants")
+	}
+	return guard, nil
+}
+
+// PruneEdgeNonces removes expired keys that never recur. Reclaiming a
+// repeated key is atomic in SQLReplayGuard and independent of this cleanup.
+func PruneEdgeNonces(ctx context.Context, db *sql.DB) {
+	tick := time.NewTicker(time.Minute)
+	defer tick.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-tick.C:
+			prune, cancel := context.WithTimeout(ctx, 10*time.Second)
+			_, err := db.ExecContext(prune, "DELETE FROM "+edgeNonceTable+" WHERE expires_at <= statement_timestamp()")
+			cancel()
+			if err != nil && ctx.Err() == nil {
+				slog.Warn("edge nonce cleanup failed", "table", edgeNonceTable, "error", err)
+			}
+		}
+	}
+}
+
 // EdgeIdentityConfig holds configuration for Edge identity extraction.
 type EdgeIdentityConfig struct {
+	// replayGuard is consumed only on the first verification, never on the
+	// decision-header recheck of the same authenticated envelope.
+	replayGuard commonedgeauth.ReplayGuard
 	// Mode is the deployment mode (self-hosted or saas).
 	Mode config.DeploymentMode
 	// EdgeAuthSecret verifies HMAC-signed Cloudflare edge identity headers.
@@ -78,14 +126,25 @@ type EdgeIdentityConfig struct {
 	EdgeSignatureWindow time.Duration
 }
 
-// EdgeIdentityMiddlewareFromConfig binds the runtime identity and decision
-// keyrings to the signed Gateway admission boundary.
+// EdgeIdentityMiddlewareFromConfig is for standalone verifiers without a
+// database handle. Hosted HTTP startup supplies its own shared guard.
 func EdgeIdentityMiddlewareFromConfig(cfg *config.Config) func(*httpx.Event) error {
-	if cfg == nil {
-		return EdgeIdentityMiddlewareWithConfig(EdgeIdentityConfig{})
+	return EdgeIdentityMiddlewareWithReplayGuard(cfg, localEdgeReplayGuard)
+}
+
+// EdgeIdentityMiddlewareWithReplayGuard binds the runtime keyrings and guard.
+// A missing hosted guard must never select process-local replay protection.
+func EdgeIdentityMiddlewareWithReplayGuard(cfg *config.Config, guard commonedgeauth.ReplayGuard) func(*httpx.Event) error {
+	if guard == nil {
+		panic("Homelab edge identity requires a replay guard")
 	}
-	return EdgeIdentityMiddlewareWithConfig(EdgeIdentityConfig{
+	if cfg == nil {
+		return edgeIdentityMiddleware(EdgeIdentityConfig{replayGuard: guard})
+	}
+	return edgeIdentityMiddleware(EdgeIdentityConfig{
+		replayGuard:         guard,
 		Mode:                cfg.DeploymentMode,
+		EdgeSignatureWindow: cfg.EdgeSignatureWindow,
 		EdgeAuthSecret:      cfg.EdgeAuthSecret,
 		EdgeAuthNextSecret:  cfg.EdgeAuthNextSecret,
 		EdgeAuthKeyID:       cfg.EdgeAuthKeyID,
@@ -142,12 +201,18 @@ const (
 	defaultEdgeNextKeyID = "next"
 )
 
-// EdgeIdentityMiddlewareWithConfig creates identity middleware with full config.
+// EdgeIdentityMiddlewareWithConfig creates standalone identity middleware
+// for a verifier without a database handle.
 //
 // Gateway requests require a signed identity; a flag envelope, when present,
 // must verify, and without one no flag-gated feature is granted.
 // Self-hosted requests retain local identity; connected requests also verify flags.
 func EdgeIdentityMiddlewareWithConfig(cfg EdgeIdentityConfig) func(*httpx.Event) error {
+	cfg.replayGuard = localEdgeReplayGuard
+	return edgeIdentityMiddleware(cfg)
+}
+
+func edgeIdentityMiddleware(cfg EdgeIdentityConfig) func(*httpx.Event) error {
 	return func(e *httpx.Event) error {
 		if !cfg.Mode.IsSaaS() {
 			if e.Request.Header.Get(headerEdgeAuth) == "" && e.Request.Header.Get(commonedgeauth.HeaderFlags) == "" && e.Request.Header.Get(commonedgeauth.HeaderFlagsSignature) == "" {
@@ -403,7 +468,7 @@ func edgeIdentityCommonConfig(cfg EdgeIdentityConfig, withMiddleware bool) commo
 	if withMiddleware {
 		out.Enabled = true
 		out.RequireEdgeAuth = true
-		out.ReplayGuard = edgeReplayGuard
+		out.ReplayGuard = cfg.replayGuard
 	}
 	return out
 }
@@ -468,12 +533,9 @@ var edgeExpectedServices = []string{
 	"capability-activations", "connector-vault", "harness-policy", "ril",
 }
 
-// edgeReplayGuard is the single process-wide nonce guard (2x the default 5m
-// signature window). It is set only on verifyEdgeSignature's Middleware call,
-// the one verification per request that consumes the nonce; the decision-header
-// identity verification in attachEdgeFlags re-checks the same envelope and must
-// not carry it.
-var edgeReplayGuard = commonedgeauth.NewMemoryReplayGuard(10*time.Minute, 0)
+// The standalone, no-database verifier is also used to recheck forwarded
+// envelopes. Keep one guard across those calls, not one per request.
+var localEdgeReplayGuard = commonedgeauth.NewMemoryReplayGuard(10*time.Minute, 0)
 
 // Canonical header keys that go-common edgeauth.Middleware may delete on
 // sub-v9/sub-v7 envelopes. Saving and restoring just these 4 keys avoids a

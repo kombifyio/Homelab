@@ -43,7 +43,7 @@ func (a applicationAccessAuthor) AuthorGoals(context.Context, string, string, st
 		goal, module, alternative = "documents", "stackkits-paperless-runtime", "paperless-ngx"
 	}
 	return goalAuthoringFromDocument(raw, KitSlugBasement, []string{goal}, nil, map[string]bool{goal: true},
-		map[string]workloadModuleBinding{goal: {AlternativeRef: alternative, ModuleRef: module}})
+		map[string]workloadModuleBinding{goal: {AlternativeRef: alternative, ModuleRef: module}}, nil)
 }
 
 func accessProjector(document map[string]any) *ReleaseProjector {

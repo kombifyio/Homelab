@@ -29,6 +29,15 @@ func TestMemoryStoreRejectsCrossTenantLeaseIDCollision(t *testing.T) {
 		t.Fatalf("cross-tenant Get error = %v, want ErrNotFound", err)
 	}
 
+	service := NewService(store, ServiceConfig{Now: func() time.Time { return now }})
+	if _, err := service.GetInventory(t.Context(), "org-2", tenantA.ID); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("cross-tenant inventory error = %v, want ErrNotFound", err)
+	}
+	record, err := service.GetInventory(t.Context(), "org-1", tenantA.ID)
+	if err != nil || record.Lease.ID != tenantA.ID || record.NativeActive() {
+		t.Fatalf("exact unbound inventory = %+v, %v", record, err)
+	}
+
 	stored, err := store.Get(t.Context(), "org-1", tenantA.ID)
 	if err != nil {
 		t.Fatalf("Get tenant A: %v", err)

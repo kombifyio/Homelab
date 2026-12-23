@@ -23,19 +23,19 @@ type fakeDeliveryCustody struct {
 	status  map[string]string
 }
 
-func (*fakeDeliveryCustody) Ensure(context.Context, string, string) (backupstore.CustodyEvidence, error) {
+func (*fakeDeliveryCustody) Ensure(context.Context, string, string, string) (backupstore.CustodyEvidence, error) {
 	return backupstore.CustodyEvidence{BindingEvidence: []byte("b"), TargetEvidence: []byte("t"), ObservedAt: time.Now()}, nil
 }
 
-func (*fakeDeliveryCustody) Get(context.Context, string, string) (backupstore.Credentials, error) {
+func (*fakeDeliveryCustody) Get(context.Context, string, string, string) (backupstore.Credentials, error) {
 	return backupstore.Credentials{TenantID: "tenant-a", StackID: "stack-a", Bucket: "skbk-stack-a", Endpoint: "https://acct.r2.cloudflarestorage.com", TokenID: "token-a", AccessKeyID: "access-a", SecretAccessKey: "SECRET-ACCESS-KEY", RepositoryPassword: "REPO-PASSPHRASE"}, nil
 }
 
-func (*fakeDeliveryCustody) Evidence(context.Context, string, string) (backupstore.CustodyEvidence, error) {
+func (*fakeDeliveryCustody) Evidence(context.Context, string, string, string) (backupstore.CustodyEvidence, error) {
 	return backupstore.CustodyEvidence{BindingEvidence: []byte("b"), TargetEvidence: []byte("t")}, nil
 }
 
-func (*fakeDeliveryCustody) RecordAttestation(_ context.Context, _, _ string, evidence backupstore.CustodyEvidence) (backupstore.CustodyEvidence, error) {
+func (*fakeDeliveryCustody) RecordAttestation(_ context.Context, _, _, _ string, evidence backupstore.CustodyEvidence) (backupstore.CustodyEvidence, error) {
 	return evidence, nil
 }
 
@@ -47,19 +47,19 @@ func (f *fakeDeliveryCustody) PinRecipient(_ context.Context, pin backupstore.Re
 	return nil
 }
 
-func (f *fakeDeliveryCustody) Recipient(context.Context, string, string) (backupstore.RecipientPin, bool, error) {
+func (f *fakeDeliveryCustody) Recipient(context.Context, string, string, string) (backupstore.RecipientPin, bool, error) {
 	if f.pin == nil {
 		return backupstore.RecipientPin{}, false, nil
 	}
 	return *f.pin, true, nil
 }
 
-func (f *fakeDeliveryCustody) RecordNodeBinding(_ context.Context, _, _ string, binding backupstore.NodeBinding) error {
+func (f *fakeDeliveryCustody) RecordNodeBinding(_ context.Context, _, _, _ string, binding backupstore.NodeBinding) error {
 	f.binding = &binding
 	return nil
 }
 
-func (f *fakeDeliveryCustody) NodeBinding(context.Context, string, string) (backupstore.NodeBinding, error) {
+func (f *fakeDeliveryCustody) NodeBinding(context.Context, string, string, string) (backupstore.NodeBinding, error) {
 	if f.binding == nil {
 		return backupstore.NodeBinding{}, backupstore.ErrNodeBindingMissing
 	}
@@ -169,9 +169,15 @@ func newNode(t *testing.T) node {
 
 func (n node) statement(t *testing.T, challenge string, issuedAt time.Time) []byte {
 	t.Helper()
+	return n.statementNamed(t, challenge, issuedAt, cloudOperationsSite, hostdelivery.NodeIdentityRef(cloudOperationsNode, n.owner.Public().(ed25519.PublicKey)))
+}
+
+// statementNamed is a validly signed statement under any Site and node name.
+func (n node) statementNamed(t *testing.T, challenge string, issuedAt time.Time, siteRef, nodeRef string) []byte {
+	t.Helper()
 	public := n.recipient.PublicKey().Bytes()
 	statement := hostdelivery.Statement{
-		APIVersion: hostdelivery.StatementAPIVersion, SiteRef: cloudOperationsSite, NodeRef: cloudOperationsNode,
+		APIVersion: hostdelivery.StatementAPIVersion, SiteRef: siteRef, NodeRef: nodeRef,
 		RecipientKey: base64.RawStdEncoding.EncodeToString(public), Fingerprint: hostdelivery.Fingerprint(public), Generation: 1,
 		Challenge: challenge, IssuedAt: issuedAt.UTC().Format(time.RFC3339Nano), OwnerKeyID: "owner-1",
 		OwnerPublic: base64.RawStdEncoding.EncodeToString(n.owner.Public().(ed25519.PublicKey)),

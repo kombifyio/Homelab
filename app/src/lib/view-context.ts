@@ -186,7 +186,7 @@ const ROUTE_TITLES: ReadonlyArray<readonly [RegExp, string]> = [
   [/^\/services\/[^/]+$/, "Service detail"],
   [/^\/monitoring$/, "Monitoring"],
   [/^\/monitoring\/[^/]+$/, "Server monitoring"],
-  [/^\/actors$/, "Team"],
+  [/^\/actors$/, "People & devices"],
   [/^\/wallet$/, "Wallet"],
   [/^\/settings$/, "Settings"],
   [/^\/notifications$/, "Notifications"],

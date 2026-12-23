@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log/slog"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/kombifyio/homelab/pkg/outcome"
@@ -14,7 +15,7 @@ import (
 
 const (
 	// DefaultSweepInterval is how often the observation sweeper demotes stale
-	// Guard evidence and prunes outbox history.
+	// Guard evidence and prunes outbox and inventory history.
 	DefaultSweepInterval = 30 * time.Second
 	// DefaultOutboxRetention bounds server_registry_outbox history. The future
 	// K6 central projector bootstraps via full aggregate resync, not by
@@ -76,6 +77,13 @@ type OutboxMaintenanceStore interface {
 	ServerRegistryOutboxStats(ctx context.Context) (OutboxStats, error)
 }
 
+// InventoryMaintenanceStore includes dormant tenants, even after their last
+// heartbeat and outbox wake-ups have been compacted.
+type InventoryMaintenanceStore interface {
+	ListServerProjectionTenants(context.Context, string, int) ([]string, error)
+	PruneServerInventory(ctx context.Context, tenantID string) (observations, snapshots int64, err error)
+}
+
 // SweeperConfig wires the observation sweeper.
 type SweeperConfig struct {
 	Registry SweepStore
@@ -106,6 +114,8 @@ type SweeperConfig struct {
 // fenced; losers surface as benign CAS conflicts.
 type Sweeper struct {
 	registry          SweepStore
+	inventoryMu       sync.Mutex
+	inventoryAfter    string
 	outbox            OutboxMaintenanceStore
 	interval          time.Duration
 	outboxRetention   time.Duration
@@ -121,10 +131,12 @@ type Sweeper struct {
 
 // SweepResult reports one demotion/prune pass for logging and tests.
 type SweepResult struct {
-	TenantsSwept    int
-	Demotions       int
-	BenignConflicts int
-	OutboxPruned    int64
+	TenantsSwept       int
+	Demotions          int
+	BenignConflicts    int
+	OutboxPruned       int64
+	ObservationsPruned int64
+	SnapshotsPruned    int64
 }
 
 func NewSweeper(cfg SweeperConfig) (*Sweeper, error) {
@@ -197,17 +209,19 @@ func (s *Sweeper) runPass(ctx context.Context) {
 	if err != nil && !errors.Is(err, context.Canceled) {
 		s.reportError(err)
 	}
-	if result.Demotions > 0 || result.OutboxPruned > 0 {
+	if result.Demotions > 0 || result.OutboxPruned > 0 || result.ObservationsPruned > 0 || result.SnapshotsPruned > 0 {
 		s.logger.Info("server_registry_sweep",
 			"tenants", result.TenantsSwept,
 			"demotions", result.Demotions,
 			"benign_conflicts", result.BenignConflicts,
 			"outbox_pruned", result.OutboxPruned,
+			"observations_pruned", result.ObservationsPruned,
+			"snapshots_pruned", result.SnapshotsPruned,
 		)
 	}
 }
 
-// SweepOnce runs one full demotion plus outbox-maintenance pass.
+// SweepOnce runs one demotion and retention pass.
 func (s *Sweeper) SweepOnce(ctx context.Context) (SweepResult, error) {
 	var result SweepResult
 	if s == nil || s.registry == nil {
@@ -215,7 +229,44 @@ func (s *Sweeper) SweepOnce(ctx context.Context) (SweepResult, error) {
 	}
 	demotionErr := s.sweepObservations(ctx, &result)
 	outboxErr := s.maintainOutbox(ctx, &result)
-	return result, errors.Join(demotionErr, outboxErr)
+	inventoryErr := s.maintainInventory(ctx, &result)
+	return result, errors.Join(demotionErr, outboxErr, inventoryErr)
+}
+
+// Rotate through a bounded page each tick. A tenant with a backlog or an
+// unavailable database must not monopolize heartbeat maintenance.
+func (s *Sweeper) maintainInventory(ctx context.Context, result *SweepResult) error {
+	store, ok := s.registry.(InventoryMaintenanceStore)
+	if !ok {
+		return nil
+	}
+	s.inventoryMu.Lock()
+	defer s.inventoryMu.Unlock()
+	limit := min(10, s.tenantPageSize, s.maxTenantsPerRun)
+	tenants, err := store.ListServerProjectionTenants(ctx, s.inventoryAfter, limit)
+	if err != nil {
+		return fmt.Errorf("serverregistry: list inventory tenants: %w", err)
+	}
+	for _, tenant := range tenants {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		s.inventoryAfter = tenant
+		observations, snapshots, err := store.PruneServerInventory(ctx, tenant)
+		if err != nil {
+			if ctx.Err() != nil {
+				return ctx.Err()
+			}
+			s.reportError(fmt.Errorf("serverregistry: prune inventory tenant %s: %w", tenant, err))
+			continue
+		}
+		result.ObservationsPruned += observations
+		result.SnapshotsPruned += snapshots
+	}
+	if len(tenants) < limit {
+		s.inventoryAfter = ""
+	}
+	return nil
 }
 
 func (s *Sweeper) sweepObservations(ctx context.Context, result *SweepResult) error {

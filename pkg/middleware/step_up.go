@@ -66,6 +66,18 @@ func VerifiedStepUpFromContext(ctx context.Context) (StepUpClaims, bool) {
 	return claims, ok
 }
 
+// OwnerInPerson reports a request the Gateway signed for a person's own
+// sign-in: no agent, no on-behalf-of token and no tool key, which is signed as
+// a user too but is not an Auth0 session.
+func OwnerInPerson(ctx context.Context) bool {
+	claims, verified := VerifiedStepUpFromContext(ctx)
+	if !verified || strings.TrimSpace(claims.PrincipalType) != PrincipalTypeUser || strings.TrimSpace(claims.AgentID) != "" {
+		return false
+	}
+	envelope := VerifiedEdgeEnvelopeFromContext(ctx)
+	return envelope != nil && strings.EqualFold(strings.TrimSpace(envelope.Header.Get(headerEdgeAuth)), edgeAuthValueJWT)
+}
+
 // FreshMultiFactor reports a multi-factor authentication (amr contains "mfa"
 // or acr is the PAPE multi-factor policy) no older than maxAge at now, by a
 // principal signed as a human user.

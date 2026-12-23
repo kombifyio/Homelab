@@ -24,7 +24,7 @@ import (
 // start of an update Homelab runs without a click.
 type WorkerStackKitsUpdates interface {
 	StackKitsUpdate(ctx context.Context, tenantID, ownerID, workerID string) (orchestrator.StackKitsUpdateView, error)
-	SetStackKitsUpdateBehavior(ctx context.Context, tenantID, ownerID, workerID, behavior string) (orchestrator.StackKitsUpdateView, error)
+	SetStackKitsUpdateBehavior(ctx context.Context, tenantID, ownerID, workerID, behavior string, window *controlplane.UpdateWindow) (orchestrator.StackKitsUpdateView, error)
 	EvaluateStackKitsUpdate(ctx context.Context, tenantID, workerID string) (string, error)
 }
 
@@ -69,11 +69,11 @@ func (h workerRouteHandlers) stackKitsUpdate(e *httpx.Event) error {
 }
 
 type stackKitsUpdateBehaviorRequest struct {
-	Behavior string `json:"behavior"`
+	Behavior          string                     `json:"behavior"`
+	ApplicationWindow *controlplane.UpdateWindow `json:"application_window,omitempty"`
 }
 
-// setStackKitsUpdateBehavior stores the node's update setting: approve each
-// update (the default) or install updates automatically.
+// setStackKitsUpdateBehavior replaces the owner's setting and window together.
 func (h workerRouteHandlers) setStackKitsUpdateBehavior(e *httpx.Event) error {
 	ownerID, tenantID, workerID, err := h.ownedWorkerForStackKitsUpdate(e, "homelab.workers.stackkits_update.behavior")
 	if err != nil || ownerID == "" {
@@ -83,11 +83,11 @@ func (h workerRouteHandlers) setStackKitsUpdateBehavior(e *httpx.Event) error {
 	var request stackKitsUpdateBehaviorRequest
 	decoder := json.NewDecoder(strings.NewReader(string(raw)))
 	decoder.DisallowUnknownFields()
-	if readErr != nil || len(raw) > 1024 || decoder.Decode(&request) != nil ||
-		!controlplane.ValidStackKitsUpdateBehavior(request.Behavior) {
-		return httpx.BadRequest(e, "behavior must be ask, automatic or with_stackkits_releases", nil)
+	if readErr != nil || len(raw) > 1024 || decoder.Decode(&request) != nil || decoder.Decode(new(any)) != io.EOF ||
+		!controlplane.ValidUpdateSetting(request.Behavior, request.ApplicationWindow) {
+		return httpx.BadRequest(e, "Use ask, automatic or with_stackkits_releases. Only automatic accepts an application_window with sorted ISO days, distinct HH:mm times and an IANA time zone.", nil)
 	}
-	view, err := h.stackKitsUpdates.SetStackKitsUpdateBehavior(e.Request.Context(), tenantID, ownerID, workerID, request.Behavior)
+	view, err := h.stackKitsUpdates.SetStackKitsUpdateBehavior(e.Request.Context(), tenantID, ownerID, workerID, request.Behavior, request.ApplicationWindow)
 	if err != nil {
 		return stackKitsUpdateFailure(e, err)
 	}

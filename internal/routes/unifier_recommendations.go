@@ -67,9 +67,13 @@ func (api *UnifierAPI) handleRecommendations(e *httpx.Event) error {
 	request.AvailableGoals = slices.DeleteFunc(slices.Clone(request.AvailableGoals), func(goal string) bool {
 		return slices.Contains(unoffered, strings.ToLower(strings.TrimSpace(goal)))
 	})
+	modernFounding := false
 	if api.features != nil {
 		if memoryEnabled, flagErr := api.features.IsEnabled(e.Request.Context(), "ionos_standard_photo_memory", ownerID); flagErr == nil {
 			request.IONOSMemoryEnabled = memoryEnabled
+		}
+		if enabled, flagErr := api.features.IsEnabled(e.Request.Context(), features.ModernHomelabFounding, ownerID); flagErr == nil {
+			modernFounding = enabled
 		}
 	}
 	existingServerID := strings.TrimSpace(request.ExistingServerID)
@@ -116,12 +120,12 @@ func (api *UnifierAPI) handleRecommendations(e *httpx.Event) error {
 	request.OfferingEntitlementChecked = true
 	request.AllYouNeedEntitled = slices.Contains(allowedOfferings, "monthly-runtime-premium")
 	if serverLane == monthlyruntime.DeploymentLaneSaaS {
-		admitted := make([]string, 0, 2)
+		admitted := make([]string, 0, 3)
 		var featureChecker monthlyruntime.FeatureChecker
 		if api.features != nil {
 			featureChecker = api.features
 		}
-		for _, pid := range []string{monthlyruntime.ProviderIONOS, monthlyruntime.ProviderCentron} {
+		for _, pid := range monthlyruntime.DefaultProviderOrder("") {
 			if decision := monthlyruntime.EvaluateManagedRuntimeEntitlement(e.Request.Context(), featureChecker, ownerID, pid); !decision.Denied {
 				admitted = append(admitted, pid)
 			}
@@ -156,6 +160,7 @@ func (api *UnifierAPI) handleRecommendations(e *httpx.Event) error {
 		Inventory:               inventory,
 		SelfDisclosure:          disclosure,
 		SelfDisclosureUpdatedAt: disclosureUpdatedAt,
+		ModernFoundingEnabled:   modernFounding,
 	})
 	if !showHardwareFit && response.ServerFit != nil && response.ServerFit.RefusalClass != unifier.RefusalClassEntitlement {
 		response.ServerFit = nil

@@ -163,6 +163,7 @@ func resolveLinuxRuntimeBundleReader(bundlePath string, input io.Reader, admit f
 		useCaseCatalog:     useCases,
 		advancedOperations: catalog,
 		verifyExpectedPlan: binary.verifyExpectedPlan,
+		restartOwnerStop:   binary.restartOwnerStop,
 		rilPrimitiveHashes: binary.rilPrimitiveHashes,
 		binaryPath:         linuxRuntimeBinaryPath,
 		receiptPath:        bundlePath,

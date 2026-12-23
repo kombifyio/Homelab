@@ -11,10 +11,13 @@
   let {
     pause,
     provider,
+    everywhere = false,
     onrefresh,
   }: {
     pause: ManagedCreationPause;
     provider: string;
+    /** No provider can take a server, so naming another one would not help. */
+    everywhere?: boolean;
     onrefresh: () => Promise<void>;
   } = $props();
 
@@ -38,6 +41,40 @@
   const time = (value: string) =>
     formatDateTime(value, { timeStyle: "short" });
 
+  const capacityHold = $derived(
+    pause.state === "ready" &&
+      pause.provider_availability?.state === "unavailable",
+  );
+  const capacityReason = $derived(
+    pause.provider_availability?.reason_code ?? "",
+  );
+  const capacityExhausted = $derived(
+    capacityReason === "provider_capacity_exhausted",
+  );
+  const globalCreateDisabled = $derived(
+    capacityReason === "managed_runtime_create_disabled",
+  );
+  const titleKey = $derived<MessageKey>(
+    capacityHold
+      ? globalCreateDisabled
+        ? "wizard.server.managed.capacity.title.globalDisabled"
+        : everywhere
+          ? "wizard.server.managed.capacity.title.everywhere"
+          : capacityExhausted
+            ? "wizard.server.managed.capacity.title.exhausted"
+            : "wizard.server.managed.capacity.title.unavailable"
+      : (TITLES[pause.state] ?? PAUSED_TITLE),
+  );
+  const capacityBodyKey = $derived<MessageKey>(
+    globalCreateDisabled
+      ? "wizard.server.managed.capacity.body.globalDisabled"
+      : everywhere
+        ? "wizard.server.managed.capacity.body.everywhere"
+        : capacityExhausted
+          ? "wizard.server.managed.capacity.body.exhausted"
+          : "wizard.server.managed.capacity.body.unavailable",
+  );
+
   let refreshing = $state(false);
   async function refresh() {
     refreshing = true;
@@ -53,12 +90,13 @@
   class="pause"
   role="status"
   data-testid="managed-creation-pause"
-  data-state={pause.state}
+  data-state={capacityHold ? "provider_unavailable" : pause.state}
+  data-availability-reason={capacityHold ? capacityReason : undefined}
 >
   <header>
     <CirclePause size={18} aria-hidden="true" />
     <h4>
-      {tr(TITLES[pause.state] ?? PAUSED_TITLE, { provider })}
+      {tr(titleKey, { provider })}
     </h4>
     <button
       type="button"
@@ -70,44 +108,50 @@
       )}</button
     >
   </header>
-  <p>{tr("wizard.server.managed.pause.lead")}</p>
-  <dl>
-    {#if pause.consecutive_failures > 0}
-      <div data-testid="managed-creation-pause-failures">
-        <dt>{tr("wizard.server.managed.pause.failures")}</dt>
-        <dd>{pause.consecutive_failures}</dd>
-        <small
-          >{tr("wizard.server.managed.pause.failuresCaption", {
-            threshold: pause.policy.threshold,
-            minutes: Math.round(pause.policy.window_seconds / 60),
-          })}</small
-        >
-      </div>
-    {/if}
-    {#if pause.last_failure}
-      <div data-testid="managed-creation-pause-last-failure">
-        <dt>{tr("wizard.server.managed.pause.lastFailure")}</dt>
-        <dd>
-          {tr(
-            FAILURES[pause.last_failure.code] ??
-              "wizard.server.managed.pause.failure.other",
-          )}
-        </dd>
-        <small>{time(pause.last_failure.at)}</small>
-      </div>
-    {/if}
-    <div data-testid="managed-creation-pause-recovery">
-      <dt>{tr("wizard.server.managed.pause.resumes")}</dt>
-      {#if pause.state === "paused" && pause.retry_at}
-        <dd>{time(pause.retry_at)}</dd>
-        <small>{tr("wizard.server.managed.pause.resumesCaption")}</small>
-      {:else if pause.recovery === "reconcile_existing_create"}
-        <dd>{tr("wizard.server.managed.pause.recovery.reconcile")}</dd>
-      {:else}
-        <dd>{tr("wizard.server.managed.pause.recovery.wait")}</dd>
+  {#if capacityHold}
+    <p data-testid="managed-creation-capacity-body">
+      {tr(capacityBodyKey, { provider })}
+    </p>
+  {:else}
+    <p>{tr("wizard.server.managed.pause.lead")}</p>
+    <dl>
+      {#if pause.consecutive_failures > 0}
+        <div data-testid="managed-creation-pause-failures">
+          <dt>{tr("wizard.server.managed.pause.failures")}</dt>
+          <dd>{pause.consecutive_failures}</dd>
+          <small
+            >{tr("wizard.server.managed.pause.failuresCaption", {
+              threshold: pause.policy.threshold,
+              minutes: Math.round(pause.policy.window_seconds / 60),
+            })}</small
+          >
+        </div>
       {/if}
-    </div>
-  </dl>
+      {#if pause.last_failure}
+        <div data-testid="managed-creation-pause-last-failure">
+          <dt>{tr("wizard.server.managed.pause.lastFailure")}</dt>
+          <dd>
+            {tr(
+              FAILURES[pause.last_failure.code] ??
+                "wizard.server.managed.pause.failure.other",
+            )}
+          </dd>
+          <small>{time(pause.last_failure.at)}</small>
+        </div>
+      {/if}
+      <div data-testid="managed-creation-pause-recovery">
+        <dt>{tr("wizard.server.managed.pause.resumes")}</dt>
+        {#if pause.state === "paused" && pause.retry_at}
+          <dd>{time(pause.retry_at)}</dd>
+          <small>{tr("wizard.server.managed.pause.resumesCaption")}</small>
+        {:else if pause.recovery === "reconcile_existing_create"}
+          <dd>{tr("wizard.server.managed.pause.recovery.reconcile")}</dd>
+        {:else}
+          <dd>{tr("wizard.server.managed.pause.recovery.wait")}</dd>
+        {/if}
+      </div>
+    </dl>
+  {/if}
 </section>
 
 <style>

@@ -34,6 +34,7 @@ func (s *MemoryStore) ApplyGuardInventorySatellites(_ context.Context, command G
 		worker.Resources = preserveWorkerCredentialResources(existing.Resources, worker.Resources)
 	} else {
 		worker.CreatedAt = now
+		worker.Resources = withoutWorkerUpdateSetting(worker.Resources)
 	}
 	if worker.LastSeenAt == nil {
 		worker.LastSeenAt = &now

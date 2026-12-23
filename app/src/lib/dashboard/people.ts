@@ -1,11 +1,14 @@
 /**
- * Devices and people for the dashboards. Two independent sources, each with
- * its own honest state, so one outage never renders as "nobody is here":
+ * People and devices of the homelab, for the Dashboard panel and the People &
+ * devices page. Two independent sources, each with its own honest state, so
+ * one outage never renders as "nobody is here":
  *   - people: owner activation and the household list from the homelab's
  *     Pocket ID / TinyAuth, read through the Guard
  *     (`GET /api/v1/stacks/{id}/identity`)
- *   - devices: the owner's kombify clients from kombify Connect
- *     (`GET /v1/connect/devices` on the Gateway)
+ *   - devices: the caller's kombify clients from kombify Connect
+ *     (`GET /v1/connect/devices`) and edge devices (kombify Box, kombify
+ *     Watch, `GET /v1/connect/edge-devices`), both on the Gateway
+ * Everything is read, never copied; roles and access are what the sources say.
  */
 import {
   getHomelabIdentity,
@@ -20,7 +23,8 @@ import {
 
 import type { HomelabIdentityAuthority } from "#lib/api/homelab.js";
 
-import { tr, trn } from "#lib/i18n.svelte.js";
+import { getLocale, stateLabel, tr, trn } from "#lib/i18n.svelte.js";
+import { householdAppLabel } from "#lib/components/wizard/owner/household-app-label.js";
 import { Box, Laptop, Monitor, Smartphone, Watch } from "@lucide/svelte";
 import { listEdgeDevices, type EdgeDevice } from "#lib/api/edgeDevices.js";
 export type Audience = "owner" | "household";
@@ -44,6 +48,8 @@ export interface PersonEntry {
   name: string;
   detail: string;
   status: string;
+  /** What the person can use, as the identity source reports it; empty when it says nothing. */
+  access: string;
   online: boolean | null;
 }
 
@@ -55,6 +61,8 @@ export interface DeviceEntry {
   detail: string;
   platform: string;
   clients: string[];
+  /** The person the device belongs to, when the source says so. */
+  owner?: string;
   lastSeen?: string;
   online: boolean | null;
   source: ConnectDevice | EdgeDevice;
@@ -71,15 +79,86 @@ export function deviceGlyph(entry: DeviceEntry) {
   return Laptop;
 }
 
+/** The quiet second line of a device row: what the device is and runs. */
+export function deviceSummary(entry: DeviceEntry): string {
+  if (entry.edge) {
+    const firmware = entry.edge.firmware_version;
+    return [
+      entry.edge.board,
+      firmware && (/^v/i.test(firmware) ? firmware : `v${firmware}`),
+    ]
+      .filter(Boolean)
+      .join(" · ");
+  }
+  return [platformLabel(entry.platform), entry.clients.join(", ")]
+    .filter(Boolean)
+    .join(" · ");
+}
+
+/** Devices that answered recently first, then the most recently seen, then by name. */
+export function sortDevices(entries: readonly DeviceEntry[]): DeviceEntry[] {
+  const seenAt = (entry: DeviceEntry) =>
+    entry.lastSeen ? Date.parse(entry.lastSeen) || 0 : 0;
+  return [...entries].sort(
+    (left, right) =>
+      Number(right.online === true) - Number(left.online === true) ||
+      seenAt(right) - seenAt(left) ||
+      left.name.localeCompare(right.name),
+  );
+}
+
 export const connectUnavailableMessage = () =>
   tr("ui.people.connectedClientsAppearHereOnce");
 export const connectErrorMessage = () => tr("ui.people.deviceListUnavailable");
 export const householdUnavailableMessage = () =>
   tr("ui.people.liveStatusNotReporting");
 export const identityNotReadyMessage = () => tr("ui.people.liveStatusPending");
-export const noHomelabPeopleMessage = () =>
-  tr("ui.people.ownerAndHouseholdAppearOnce");
+export const noHomelabPeopleMessage = () => tr("actors.noHomelab");
 export const edgeLoadErrorMessage = () => tr("box.loadError");
+
+/**
+ * A member's or installation's state in plain words, through message ids. A
+ * value the product does not know says "Not known yet", never the raw word.
+ */
+export function accountStateLabel(status: string | undefined): string {
+  switch (status?.trim().toLowerCase()) {
+    case "active":
+      return tr("actors.state.active");
+    case "pending":
+    case "invited":
+      return tr("actors.state.invited");
+    case "suspended":
+      return tr("actors.state.suspended");
+    case "disabled":
+      return tr("actors.state.disabled");
+    case "inactive":
+      return tr("actors.state.inactive");
+    case "locked":
+      return tr("actors.state.locked");
+    case "expired":
+      return tr("actors.state.expired");
+    case "revoked":
+    case "removed":
+    case "deleted":
+      return tr("actors.state.revoked");
+    default:
+      // A status this list does not know is still the reported one.
+      return status?.trim() ? stateLabel(status) : tr("actors.state.unknown");
+  }
+}
+
+/** The apps a household member may use, as the homelab's sign-in reports them. */
+function memberAccess(member: {
+  apps: string[] | null;
+  all_apps?: boolean;
+}): string {
+  if (member.all_apps) return tr("actors.access.allApps");
+  if (!member.apps) return "";
+  if (member.apps.length === 0) return tr("actors.access.none");
+  return new Intl.ListFormat(getLocale()).format(
+    member.apps.map(householdAppLabel),
+  );
+}
 
 /** A device counts as online when it reported within this window. */
 const ONLINE_WINDOW_MS = 10 * 60 * 1000;
@@ -201,6 +280,7 @@ export function deviceApps(device: ConnectDevice): string[] {
 export function devicesFromConnect(
   result: ConnectDeviceListResult,
   now = Date.now(),
+  ownerName?: string,
 ): SectionState<DeviceEntry> {
   if (result.state === "unavailable") {
     return { state: "unavailable", message: connectUnavailableMessage() };
@@ -229,6 +309,7 @@ export function devicesFromConnect(
           .join(" · "),
         platform: device.platform,
         clients,
+        owner: ownerName || undefined,
         lastSeen: device.last_seen_at,
         online: onlineFrom(device.last_seen_at, now),
         source: device,
@@ -322,7 +403,8 @@ export function peopleFromIdentity(
       status:
         owner.reason_code === "identity_not_configured"
           ? tr("ui.people.homelabOwner")
-          : (OWNER_STATUS[owner.status] ?? owner.status),
+          : (OWNER_STATUS[owner.status] ?? accountStateLabel(owner.status)),
+      access: tr("ui.peoplePanel.canManageTheHomelab"),
       online: null,
     },
   ];
@@ -337,7 +419,8 @@ export function peopleFromIdentity(
         audience: "household",
         name: member.display_name?.trim() || member.username,
         detail: member.email?.trim() || member.username,
-        status: member.status?.trim() || tr("ui.people.member"),
+        status: accountStateLabel(member.status),
+        access: memberAccess(member),
         online: null,
       });
     }
@@ -371,6 +454,7 @@ export function peopleFromIdentity(
           tr("ui.people.plannedMember"),
         detail: planned.email?.trim() || tr("ui.people.plannedInTheWizard"),
         status: plannedStatus,
+        access: "",
         online: null,
       });
     }
@@ -401,12 +485,18 @@ export async function loadPeople(
   return peopleFromIdentity(results, ownerName);
 }
 
-export async function loadDevices(): Promise<SectionState<DeviceEntry>> {
+/**
+ * `ownerName` names the signed-in person on their Connect devices: Connect
+ * lists only the caller's own devices. Edge devices carry no owner.
+ */
+export async function loadDevices(
+  ownerName?: string,
+): Promise<SectionState<DeviceEntry>> {
   const [clients, edges] = await Promise.all([
     listConnectDevices(),
     listEdgeDevices(),
   ]);
-  const clientState = devicesFromConnect(clients);
+  const clientState = devicesFromConnect(clients, Date.now(), ownerName);
   const edgeMessage = edges.state === "error" ? edgeLoadErrorMessage() : "";
   if (clientState.state !== "ready" && edges.state !== "ready") {
     return {

@@ -5,13 +5,17 @@ import (
 	"errors"
 	"log/slog"
 	"os"
+	"path/filepath"
 	"runtime"
+	"sync"
 	"time"
 
 	agentpkg "github.com/kombifyio/homelab/pkg/agent"
 	"github.com/kombifyio/homelab/pkg/api/agentpb"
 	"github.com/kombifyio/homelab/pkg/guardbinding"
 	"github.com/kombifyio/homelab/pkg/guardexec"
+	"github.com/kombifyio/homelab/pkg/nodehome"
+	"github.com/kombifyio/homelab/pkg/stackkitcommand"
 )
 
 // Guard execution modes.
@@ -33,7 +37,14 @@ type guardRuntime interface {
 	runtimePackageConverger
 	HostMaintenanceCapabilities() []string
 	ApplicationCapabilities() []string
+	InstalledUpdateSupport(context.Context) (*stackkitcommand.InstalledUpdateSupport, error)
 }
+
+// executorProbeTimeout is how long a starting Guard waits for its executor. The
+// choice holds until the next start, and after a power cut every program of the
+// server starts at once: the first answer then takes far longer than usual. A
+// missing or refusing executor fails at once. The unit's watchdog allows more.
+const executorProbeTimeout = time.Minute
 
 type guardExecution struct {
 	mode    string
@@ -57,7 +68,7 @@ func handoffDir() string {
 func selectGuardExecution(ctx context.Context, log *slog.Logger) guardExecution {
 	if runtime.GOOS == "linux" {
 		remote := guardexec.NewRemote(executorSocket(), handoffDir())
-		probe, cancel := context.WithTimeout(ctx, 5*time.Second)
+		probe, cancel := context.WithTimeout(ctx, executorProbeTimeout)
 		ready := remote.Available(probe)
 		cancel()
 		if ready {
@@ -110,6 +121,10 @@ func (unavailableRuntime) EnsureRuntimeEvidence(context.Context, agentpkg.StackK
 func (unavailableRuntime) HostMaintenanceCapabilities() []string { return nil }
 func (unavailableRuntime) ApplicationCapabilities() []string     { return nil }
 
+func (unavailableRuntime) InstalledUpdateSupport(context.Context) (*stackkitcommand.InstalledUpdateSupport, error) {
+	return nil, errExecutorUnavailable
+}
+
 // manifestReader reads an access manifest directly and, when the daemon may not
 // see it (a root-only path, or a home hidden from the unit), through the
 // privileged executor.
@@ -136,6 +151,57 @@ func (e guardExecution) manifestReader() func(string) ([]byte, error) {
 	}
 }
 
+// homeReporter observes the StackKits home installed on this host for the
+// heartbeat and names its access manifest for the inventory.
+type homeReporter struct {
+	observe func(context.Context) (nodehome.Observation, error)
+	mu      sync.Mutex
+	at      time.Time
+	last    *nodehome.Observation
+}
+
+// home returns the reporter of this Guard; without an executor it reports none.
+func (e guardExecution) home() *homeReporter {
+	switch {
+	case e.remote != nil:
+		return &homeReporter{observe: e.remote.ObserveHome}
+	case e.mode == guardModeLegacyRoot:
+		return &homeReporter{observe: func(ctx context.Context) (nodehome.Observation, error) {
+			return agentpkg.ObserveStackKitHome(ctx), nil
+		}}
+	default:
+		return &homeReporter{observe: func(context.Context) (nodehome.Observation, error) {
+			return nodehome.Observation{}, errExecutorUnavailable
+		}}
+	}
+}
+
+func (r *homeReporter) report(ctx context.Context) *nodehome.Observation {
+	ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
+	defer cancel()
+	home, err := r.observe(ctx)
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.at, r.last = time.Now(), nil
+	if normalized, ok := home.Normalize(); err == nil && ok {
+		r.last = &normalized
+	}
+	return r.last
+}
+
+func (r *homeReporter) accessManifest(ctx context.Context) string {
+	r.mu.Lock()
+	home, fresh := r.last, !r.at.IsZero() && time.Since(r.at) < time.Minute
+	r.mu.Unlock()
+	if !fresh {
+		home = r.report(ctx)
+	}
+	if home == nil || home.Workspace == "" {
+		return ""
+	}
+	return filepath.Join(home.Workspace, filepath.FromSlash(nodehome.AccessManifest))
+}
+
 // dockerProbe routes container probes through the executor in split mode.
 func (e guardExecution) dockerProbe() func(context.Context, string, ...string) ([]byte, error) {
 	if e.remote == nil {
@@ -144,12 +210,37 @@ func (e guardExecution) dockerProbe() func(context.Context, string, ...string) (
 	return e.remote.ProbeDocker
 }
 
+// terminalEligibilityProbe reads the per-container terminal fact through the
+// executor. Only the split layout has one; nil elsewhere reports none.
+func (e guardExecution) terminalEligibilityProbe() func(context.Context) ([]byte, error) {
+	if e.remote == nil {
+		return nil
+	}
+	return func(ctx context.Context) ([]byte, error) {
+		return e.remote.ProbeDockerKind(ctx, guardexec.DockerProbeTerminal)
+	}
+}
+
+// containerStartsProbe reads when the running containers started and whether
+// their restart policy started them.
+func (e guardExecution) containerStartsProbe() func(context.Context) ([]byte, error) {
+	if e.remote == nil {
+		return guardexec.ContainerStarts
+	}
+	return func(ctx context.Context) ([]byte, error) {
+		return e.remote.ProbeDockerKind(ctx, guardexec.DockerProbeStarts)
+	}
+}
+
 // posture projects how this Guard is isolated and how its latest update went.
 func (e guardExecution) posture() *guardbinding.Posture {
-	posture := &guardbinding.Posture{Mode: guardbinding.PostureLegacyRoot}
+	posture := &guardbinding.Posture{Mode: guardbinding.PostureLegacyRoot, Terminal: guardbinding.PostureTerminalUnsupported}
 	switch e.mode {
 	case guardModeSplit:
 		posture.Mode = guardbinding.PostureSplit
+		if e.remote != nil {
+			posture.Terminal = e.remote.TerminalPosture()
+		}
 		status := guardexec.ReadUpdateStatus(e.handoffDir)
 		posture.UpdateState, posture.UpdateVersion, posture.UpdateReason = status.State, status.Version, status.Reason
 		posture.DenyMutations = status.State == guardexec.StateRecoveryNeeded

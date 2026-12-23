@@ -12,6 +12,7 @@
     type ServiceStatusKind,
     type ServiceUpdate,
   } from "@kombiverselabs/ui/service";
+  import { EmptyState } from "@kombiverselabs/ui/states";
   import BrandLogoIcon from "#lib/components/BrandLogoIcon.svelte";
   import BrandLogoScope from "#lib/components/BrandLogoScope.svelte";
   import { serviceCardLabels } from "#lib/service-card-adapter.js";
@@ -80,6 +81,8 @@
     countLabel?: string;
     emptyTitle: string;
     emptyBody: string;
+    /** The empty state's next step, e.g. adding use cases. */
+    emptyAction?: Snippet;
     display?: "detailed" | "adaptive";
     testId?: string;
     cardTestId?: string;
@@ -92,6 +95,7 @@
     countLabel,
     emptyTitle,
     emptyBody,
+    emptyAction,
     display = "detailed",
     testId = "runtime-service-list",
     cardTestId = "runtime-service-card",
@@ -180,22 +184,22 @@
 <!-- Boxless section (operator direction 2026-08-19): heading and service
      tiles directly on the page ground — no wrapper container card. -->
 <section data-testid={testId} aria-label={title}>
-  <div class="mb-4 flex items-center justify-between gap-3">
-    <div>
-      <h2 class="font-semibold text-foreground">{title}</h2>
+  <!-- An empty list says so once: its heading and count would repeat it. -->
+  {#if total > 0}
+    <div class="mb-4">
+      <h2 class="text-base font-semibold text-foreground">{title}</h2>
       <p class="mt-1 text-xs text-muted-foreground">
         {countLabel || trn("ui.inventory.serviceCount", total)}
       </p>
     </div>
-  </div>
+  {/if}
 
   {#if total === 0}
-    <div
-      class="rounded-lg border border-dashed border-border bg-background/40 p-6 text-center"
-    >
-      <p class="font-medium text-foreground">{emptyTitle}</p>
-      <p class="mt-1 text-sm text-muted-foreground">{emptyBody}</p>
-    </div>
+    <EmptyState
+      title={emptyTitle}
+      description={emptyBody}
+      actions={emptyAction}
+    />
   {:else}
     <div class="space-y-4">
       {#each groups as group (group.id)}

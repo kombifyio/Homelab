@@ -646,7 +646,7 @@ WHERE tenant_id = $1
   AND valid_until > clock_timestamp()
   AND custody_hash IS NOT NULL
   AND connection_hash IS NOT NULL
-ORDER BY handle_id, handle_version
+ORDER BY handle_version DESC, handle_id
 LIMIT 2`, tenantID, selection.ProviderID, string(credentialMode), selection.SubjectKind, selection.SubjectID)
 	if err != nil {
 		return credentialHandleRow{}, unavailableProfile("credential handle lookup failed", err)
@@ -680,6 +680,11 @@ LIMIT 2`, tenantID, selection.ProviderID, string(credentialMode), selection.Subj
 	}
 	if err := rows.Err(); err != nil {
 		return credentialHandleRow{}, unavailableProfile("credential handle read failed", err)
+	}
+	// A renewed platform credential leaves the handle of the previous one valid
+	// until that one expires. The version is the expiry, so the newest counts.
+	if len(handles) == 2 && credentialMode == CredentialModeManaged && handles[0].HandleVersion > handles[1].HandleVersion {
+		handles = handles[:1]
 	}
 	if len(handles) != 1 {
 		return credentialHandleRow{}, unavailableProfile("exactly one unrevoked credential handle is required", nil)

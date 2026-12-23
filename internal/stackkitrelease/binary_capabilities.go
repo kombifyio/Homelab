@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"regexp"
+	"strings"
 
 	"github.com/kombifyio/homelab/pkg/ril/primitives"
 )
@@ -18,17 +19,25 @@ const verifyPlanManifest = `stackkit.binary-capabilities/v1:{"capabilities":["st
 // refuses a different --expected-ril-primitive-hash for its own primitive.
 const rilPrimitiveManifest = `stackkit.binary-capabilities/v1:{"capabilities":["stackkit.ril-primitive-hash.v2"]}:end-stackkit.binary-capabilities`
 
+// The service entry point can resolve to either controller on the node.
+// Neither the release version nor a matching primitive hash proves that
+// both paths honor a stop recorded after the server last saw inventory.
+const serviceOwnerStopManifest = `stackkit.binary-capabilities/v1:{"capabilities":["stackkit.service.restart-respects-stop.v1"]}:end-stackkit.binary-capabilities`
+const adoptedOwnerStopManifest = `stackkit.binary-capabilities/v1:{"capabilities":["stackkit.adoption.restart-respects-stop.v1"]}:end-stackkit.binary-capabilities`
+
 // One marker per executor-bound primitive carries its catalog contract hash.
 var rilPrimitiveHashPattern = regexp.MustCompile(`stackkit\.ril-primitive-contract/v2:([a-z0-9][a-z0-9-]{0,63}):(sha256:[a-f0-9]{64}):end-stackkit\.ril-primitive-contract`)
 
 const rilPrimitiveHashMarkerMaxLength = len("stackkit.ril-primitive-contract/v2:") + 64 + len(":sha256:") + 64 + len(":end-stackkit.ril-primitive-contract")
 
 type capabilityScanner struct {
-	tail       []byte
-	matches    int
-	rilMatches int
-	rilCounts  map[string]int
-	rilHashes  map[string]string
+	tail         []byte
+	matches      int
+	rilMatches   int
+	serviceStops int
+	adoptedStops int
+	rilCounts    map[string]int
+	rilHashes    map[string]string
 }
 
 func (s *capabilityScanner) Write(p []byte) (int, error) {
@@ -51,6 +60,8 @@ func (s *capabilityScanner) Write(p []byte) (int, error) {
 	}
 	s.matches += countNew([]byte(verifyPlanManifest))
 	s.rilMatches += countNew([]byte(rilPrimitiveManifest))
+	s.serviceStops += countNew([]byte(serviceOwnerStopManifest))
+	s.adoptedStops += countNew([]byte(adoptedOwnerStopManifest))
 	for _, loc := range rilPrimitiveHashPattern.FindAllSubmatchIndex(data, -1) {
 		if loc[1] > len(s.tail) {
 			if s.rilCounts == nil {
@@ -61,13 +72,8 @@ func (s *capabilityScanner) Write(p []byte) (int, error) {
 			s.rilHashes[id] = string(data[loc[4]:loc[5]])
 		}
 	}
-	keep := len(verifyPlanManifest) - 1
-	if n := len(rilPrimitiveManifest) - 1; n > keep {
-		keep = n
-	}
-	if n := rilPrimitiveHashMarkerMaxLength - 1; n > keep {
-		keep = n
-	}
+	keep := max(len(verifyPlanManifest), len(rilPrimitiveManifest), len(serviceOwnerStopManifest),
+		len(adoptedOwnerStopManifest), rilPrimitiveHashMarkerMaxLength) - 1
 	if len(data) > keep {
 		data = data[len(data)-keep:]
 	}
@@ -93,12 +99,23 @@ func (s *capabilityScanner) qualifiedRILHashes() map[string]string {
 }
 
 func (s *capabilityScanner) fileDigest(sum []byte, size int64) fileDigest {
-	return fileDigest{sha256: hex.EncodeToString(sum), size: size, verifyExpectedPlan: s.matches == 1, rilPrimitiveHashes: s.qualifiedRILHashes()}
+	return fileDigest{
+		sha256: hex.EncodeToString(sum), size: size, verifyExpectedPlan: s.matches == 1,
+		restartOwnerStop:   s.serviceStops == 1 && s.adoptedStops == 1,
+		rilPrimitiveHashes: s.qualifiedRILHashes(),
+	}
 }
 
 // VerifyExpectedPlanSupported is true only when authenticated executable bytes
 // from this resolved release carry the source-bound capability declaration.
 func (release Release) VerifyExpectedPlanSupported() bool { return release.verifyExpectedPlan }
+
+// ManagedRestartSupported is deliberately stricter than explicit service
+// control. Only the authenticated executable supplies these declarations.
+func (release Release) ManagedRestartSupported() bool {
+	hash, ok := strings.CutPrefix(release.RILPrimitiveHash("restart-service"), "sha256:")
+	return ok && sha256Pattern.MatchString(hash) && release.verifyExpectedPlan && release.restartOwnerStop
+}
 
 // RILPrimitiveHash is the contract hash the authenticated executable declares
 // for one executor-bound primitive, or "" unless it is qualified.
@@ -117,21 +134,16 @@ func (release Release) RILPrimitiveSupported(id string) bool {
 
 // verifyCapabilitiesBinary accepts only bytes matching the authenticated Guard
 // release identity; absent image data never grants the capability.
-func verifyCapabilitiesBinary(path, signedDigest string) (bool, map[string]string, error) {
+func verifyCapabilitiesBinary(path, signedDigest string) (fileDigest, error) {
 	binary, err := digestRegularFile(path, maxExecutableBytes)
 	if os.IsNotExist(err) {
-		return false, nil, nil
+		return fileDigest{}, nil
 	}
 	if err != nil {
-		return false, nil, fmt.Errorf("verify capability binary: %w", err)
+		return fileDigest{}, fmt.Errorf("verify capability binary: %w", err)
 	}
 	if binary.sha256 != signedDigest {
-		return false, nil, fmt.Errorf("capability binary differs from signed managed runtime")
+		return fileDigest{}, fmt.Errorf("capability binary differs from signed managed runtime")
 	}
-	return binary.verifyExpectedPlan, binary.rilPrimitiveHashes, nil
-}
-
-func verifyCapabilityBinary(path, signedDigest string) (bool, error) {
-	plan, _, err := verifyCapabilitiesBinary(path, signedDigest)
-	return plan, err
+	return binary, nil
 }

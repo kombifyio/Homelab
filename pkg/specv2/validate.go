@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -326,10 +327,17 @@ func (v *CLIValidator) AuthorGoals(ctx context.Context, kitSlug, name, domainBas
 		return GoalAuthoring{}, fmt.Errorf("unsupported StackKits authoring API version %q", apiVersion)
 	}
 	mappedGoals, unmapped, workloadIDs := selectGoalWorkloads(selection.Goals, v.goalWorkloads)
-	if len(mappedGoals) == 0 {
+	if len(mappedGoals) == 0 && len(selection.PlatformServices) == 0 {
 		return GoalAuthoring{UnmappedGoals: unmapped}, nil
 	}
+	if selection.Dedicated != nil && kitSlug != KitSlugCloud {
+		return GoalAuthoring{}, fmt.Errorf("specv2: %s needs a dedicated Cloud Kit with a fixed public IPv4", selection.Dedicated.Workload)
+	}
 	useCases, choiceArgs, bindings, err := v.installChoices(apiVersion, mappedGoals, workloadIDs, selection)
+	if err != nil {
+		return GoalAuthoring{}, err
+	}
+	cloudArgs, err := selection.cloudPlacementArgs(v.ReleaseVersion)
 	if err != nil {
 		return GoalAuthoring{}, err
 	}
@@ -361,10 +369,17 @@ func (v *CLIValidator) AuthorGoals(ctx context.Context, kitSlug, name, domainBas
 		// entries and their declared access/data intent leave this workspace.
 		"--owner-email", authoringOwnerEmail,
 		"--owner-username", "owner",
-		"--use-case", strings.Join(useCases, ","),
+
 		"--api-version", apiVersion,
 	}
+	if len(useCases) > 0 {
+		args = append(args, "--use-case", strings.Join(useCases, ","))
+	}
+	for _, id := range slices.Sorted(maps.Keys(selection.PlatformServices)) {
+		args = append(args, "--platform-service", id+"="+selection.PlatformServices[id])
+	}
 	args = append(args, choiceArgs...)
+	args = append(args, cloudArgs...)
 	if apiVersion == NativeSpecAPIVersion {
 		args = append(args, "--catalog-defaults")
 	} else {
@@ -382,13 +397,13 @@ func (v *CLIValidator) AuthorGoals(ctx context.Context, kitSlug, name, domainBas
 	if authorDomain != "" {
 		args = append(args, "--domain", authorDomain)
 	}
-	cmd := exec.CommandContext(runCtx, v.Binary, args...) // #nosec G204 -- binary is release-admitted and arguments are closed validated IDs.
-	cmd.Dir = workDir
-	cmd.Env = os.Environ()
-	output, err := cmd.CombinedOutput()
+	output, err := v.runAuthoring(runCtx, args, workDir)
 	if err != nil {
 		if runCtx.Err() != nil {
 			return GoalAuthoring{}, fmt.Errorf("StackKits CLI goal authoring timed out after %s: %w", timeout, runCtx.Err())
+		}
+		if refusal := cloudDataConsentRefusal(output); refusal != nil {
+			return GoalAuthoring{}, refusal
 		}
 		return GoalAuthoring{}, fmt.Errorf("StackKits CLI goal authoring failed: %w: %s", err, tailText(output, validateOutputTail))
 	}
@@ -396,11 +411,14 @@ func (v *CLIValidator) AuthorGoals(ctx context.Context, kitSlug, name, domainBas
 	if err != nil {
 		return GoalAuthoring{}, fmt.Errorf("read StackKits-authored spec: %w", err)
 	}
-	authored, err := goalAuthoringFromDocument(document, kitSlug, mappedGoals, unmapped, workloadIDs, bindings)
+	authored, err := goalAuthoringFromDocument(document, kitSlug, mappedGoals, unmapped, workloadIDs, bindings, selection.capabilityBindings)
 	if err == nil {
 		authored.GoalWorkloads = make(map[string]string, len(mappedGoals))
 		for _, goal := range mappedGoals {
 			authored.GoalWorkloads[goal] = v.goalWorkloads[goal]
+			if dedicated := selection.Dedicated; dedicated != nil && dedicated.Goal == goal {
+				authored.GoalWorkloads[goal] = dedicated.Workload
+			}
 		}
 	}
 	if err != nil || authorDomain == domainBase {
@@ -410,6 +428,16 @@ func (v *CLIValidator) AuthorGoals(ctx context.Context, kitSlug, name, domainBas
 		return GoalAuthoring{}, err
 	}
 	return authored, nil
+}
+
+func (v *CLIValidator) runAuthoring(ctx context.Context, args []string, workDir string) ([]byte, error) {
+	if v.commandRunner != nil {
+		return v.commandRunner(ctx, v.Binary, append([]string(nil), args...), workDir)
+	}
+	cmd := exec.CommandContext(ctx, v.Binary, args...) // #nosec G204 -- binary is release-admitted and arguments are closed validated IDs.
+	cmd.Dir = workDir
+	cmd.Env = os.Environ()
+	return cmd.CombinedOutput()
 }
 
 // rebaseAuthoredRoutes moves the hosts of routes authored under a stand-in
@@ -463,6 +491,14 @@ func (v *CLIValidator) installChoices(apiVersion string, mappedGoals []string, w
 		bindings[v.goalWorkloads[goal]] = workloadModuleBinding{AlternativeRef: choice.Alternative, ModuleRef: choice.Module}
 	}
 	args = append(args, selection.capabilityArgs(mappedGoals)...)
+	if dedicated := selection.Dedicated; dedicated != nil {
+		if len(mappedGoals) != 1 || mappedGoals[0] != dedicated.Goal || len(selection.ExistingPlatforms) != 0 {
+			return nil, nil, nil, fmt.Errorf("specv2: %s requires a dedicated node", dedicated.Workload)
+		}
+		delete(workloadIDs, v.goalWorkloads[dedicated.Goal])
+		workloadIDs[dedicated.Workload] = true
+		bindings[dedicated.Workload] = workloadModuleBinding{AlternativeRef: dedicated.Alternative, ModuleRef: dedicated.Module}
+	}
 	for _, platform := range selection.ExistingPlatforms {
 		if slices.Contains(useCases, platform.Workload) {
 			continue
@@ -509,7 +545,7 @@ func selectGoalWorkloads(goals []string, goalWorkloads map[string]string) ([]str
 	return mappedGoals, unmapped, workloadIDs
 }
 
-func goalAuthoringFromDocument(document []byte, kitSlug string, mappedGoals, unmapped []string, workloadIDs map[string]bool, bindings map[string]workloadModuleBinding) (GoalAuthoring, error) {
+func goalAuthoringFromDocument(document []byte, kitSlug string, mappedGoals, unmapped []string, workloadIDs map[string]bool, bindings map[string]workloadModuleBinding, selectedCapabilities []capabilityBinding) (GoalAuthoring, error) {
 	var authoredSpec map[string]any
 	if err := yaml.Unmarshal(document, &authoredSpec); err != nil {
 		return GoalAuthoring{}, fmt.Errorf("decode StackKits-authored spec: %w", err)
@@ -522,6 +558,20 @@ func goalAuthoringFromDocument(document []byte, kitSlug string, mappedGoals, unm
 		return GoalAuthoring{}, fmt.Errorf("StackKits CLI authored kit %q, want %q", authoredKit, kitSlug)
 	}
 	authoredWorkloads, _ := authoredSpec["workloads"].(map[string]any)
+	for _, capability := range selectedCapabilities {
+		if !slices.Contains(mappedGoals, capability.goal) {
+			continue
+		}
+		workload := capability.workload
+		entry, _ := authoredWorkloads[workload].(map[string]any)
+		alternative, _ := entry["alternative"].(string)
+		module := capability.modules[alternative]
+		if module == "" || entry["enabled"] == false {
+			return GoalAuthoring{}, fmt.Errorf("StackKits CLI omitted or changed the selected %s capability workload %q", capability.goal, workload)
+		}
+		workloadIDs[workload] = true
+		bindings[workload] = workloadModuleBinding{AlternativeRef: alternative, ModuleRef: module}
+	}
 	selected := make(map[string]any, len(workloadIDs))
 	modules, _ := authoredSpec["modules"].(map[string]any)
 	profiles := map[string]map[string]any{}
@@ -591,16 +641,18 @@ func goalAuthoringFromDocument(document []byte, kitSlug string, mappedGoals, unm
 			}
 		}
 	}
+	services, _ := authoredSpec["platformServices"].(map[string]any)
 	return GoalAuthoring{
-		TLSMinVersion:  minimumTLS,
-		Capabilities:   capabilities,
-		UseCases:       authoredUseCases(authoredSpec, mappedGoals),
-		Workloads:      selected,
-		ModuleProfiles: profiles,
-		Routes:         routes,
-		AccessPolicies: policies,
-		DataBindings:   selectedData,
-		UnmappedGoals:  unmapped,
+		PlatformServices: services,
+		TLSMinVersion:    minimumTLS,
+		Capabilities:     capabilities,
+		UseCases:         authoredUseCases(authoredSpec, mappedGoals),
+		Workloads:        selected,
+		ModuleProfiles:   profiles,
+		Routes:           routes,
+		AccessPolicies:   policies,
+		DataBindings:     selectedData,
+		UnmappedGoals:    unmapped,
 	}, nil
 }
 

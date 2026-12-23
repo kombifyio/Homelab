@@ -19,9 +19,12 @@ import (
 	"github.com/kombifyio/homelab/pkg/guardpower"
 	"github.com/kombifyio/homelab/pkg/guardreach"
 	"github.com/kombifyio/homelab/pkg/httpx"
+	"github.com/kombifyio/homelab/pkg/jobs"
 	"github.com/kombifyio/homelab/pkg/kombifywallet"
+	"github.com/kombifyio/homelab/pkg/middleware"
 	"github.com/kombifyio/homelab/pkg/outcome"
 	"github.com/kombifyio/homelab/pkg/serverregistry"
+	"github.com/kombifyio/homelab/pkg/terminalrelay"
 )
 
 type ServerRuntimeRouteConfig struct {
@@ -30,7 +33,9 @@ type ServerRuntimeRouteConfig struct {
 	Detacher        controlplane.SelfOwnedServerDetacher
 	Policy          InventoryPolicy
 	AgentDisconnect func(string) error
-	Now             func() time.Time
+	// TerminalRelay is ended for a detached server's Guard; nil has none.
+	TerminalRelay *terminalrelay.Hub
+	Now           func() time.Time
 	// WalletWithdraw tells the owner's kombify Wallet that a detached server
 	// is gone, so the Wallet stops delivering to its node and marks the items
 	// it held for rotation. Nil (no Wallet) leaves the detach answer without
@@ -70,9 +75,15 @@ type ServerRuntimeRouteConfig struct {
 	// HostOperations serves the owner's host inspection and action routes
 	// under /api/v1/servers/{serverId}/host/. Nil leaves them unregistered.
 	HostOperations *ServerHostOperationsRouteConfig
+	// Drives serves GET and POST /api/v1/servers/{serverId}/drives. Nil leaves
+	// them unregistered.
+	Drives *ServerDriveRouteConfig
 	// BindingRepair registers POST /api/v1/servers/{serverId}/binding-repair
 	// and advertises re_pair. Nil leaves both absent.
 	BindingRepair BindingRepairMinter
+	// Home serves the StackKits home a server reports and registers
+	// POST /api/v1/servers/{serverId}/home. Nil leaves both absent.
+	Home *ServerHomeRouteConfig
 }
 
 // ServerWalletWithdrawer withdraws a detached server's node from the owner's
@@ -114,6 +125,7 @@ type serverRuntimeHandlers struct {
 	detacher        controlplane.SelfOwnedServerDetacher
 	policy          InventoryPolicy
 	agentDisconnect func(string) error
+	terminalRelay   *terminalrelay.Hub
 	now             func() time.Time
 	maintenance     *serverMaintenanceHandlers
 	reach           ServerReachReader
@@ -127,12 +139,18 @@ type serverRuntimeHandlers struct {
 	currentMTLSCapabilities func(controlplane.ServerRuntime) ([]string, bool)
 	network                 *ServerNetworkRouteConfig
 	hostOps                 *serverHostOperationsHandlers
+	drives                  *ServerDriveRouteConfig
 	// availabilityReader and availabilityConfirmer back the node availability
 	// routes. They are the canonical server store itself; a store that cannot
 	// serve a windowed transition read or the confirmation write leaves the
 	// routes unregistered.
 	availabilityReader    serverTransitionWindowReader
 	availabilityConfirmer controlplane.ServerAvailabilityConfirmer
+	// maintenanceWindows writes the owner's maintenance window; offsite tells
+	// which servers hold a finished remote copy. Both are the canonical
+	// server store itself and optional.
+	maintenanceWindows controlplane.ServerMaintenanceWindowWriter
+	offsite            controlplane.OffsiteBackupServerReader
 	// bindingRepair mints the one-time install command that pairs this server
 	// again. Nil leaves the route unregistered and re_pair unadvertised.
 	bindingRepair BindingRepairMinter
@@ -140,6 +158,8 @@ type serverRuntimeHandlers struct {
 	// the canonical server store itself; a store without the applied-state
 	// record leaves the route unregistered.
 	appliedStates controlplane.AppliedStateReader
+	// home backs the home projection and its confirmation route.
+	home *ServerHomeRouteConfig
 }
 
 type serverRuntimeResponse struct {
@@ -175,6 +195,10 @@ type serverRuntimeResponse struct {
 	TargetEvidence    serverRuntimeTargetEvidence `json:"target_evidence"`
 	LastOutcome       *outcome.Decision           `json:"last_outcome,omitempty"`
 	MutationsAllowed  bool                        `json:"mutations_allowed"`
+	// PublicAddressReady reports that the runtime record carries a globally
+	// routable public IPv4 another node can dial; the address itself is not
+	// served.
+	PublicAddressReady bool `json:"public_address_ready"`
 	// AllowedActions is the node-scoped capability contract: exactly the
 	// operations this server's own state admits, each backed by an endpoint that
 	// exists. StackActions is the separate StackKit-deployment scope. They are
@@ -182,6 +206,14 @@ type serverRuntimeResponse struct {
 	// radius, different authority and different failure modes.
 	AllowedActions []string `json:"allowed_actions"`
 	StackActions   []string `json:"stack_actions"`
+	// Maintenance is the owner's maintenance window of this machine. Inside an
+	// active window the machine's absence is planned: it counts as planned time
+	// in availability and raises no unreachable notification or runtime alert.
+	Maintenance serverRuntimeMaintenance `json:"maintenance"`
+	// OffsiteBackup is true once a finished copy of the home's backup lies in
+	// the store of its owner's plan and can still be read. It is absent when
+	// the store cannot say. No server holds another server's backup copy.
+	OffsiteBackup *bool `json:"offsite_backup,omitempty"`
 	// Reach is the persisted kombify Guard reach state: whether kombify.me
 	// answers for this server and whether Connect lists it. It is never derived
 	// client-side, and it never blocks or changes Guard enrollment.
@@ -199,8 +231,29 @@ type serverRuntimeResponse struct {
 	// Capabilities are the Guard facts the control plane persisted for this
 	// server's worker; see serverRuntimeCapabilities.
 	Capabilities *serverRuntimeCapabilities `json:"capabilities,omitempty"`
-	CreatedAt    time.Time                  `json:"created_at"`
-	UpdatedAt    time.Time                  `json:"updated_at"`
+	// Home is the StackKits home the owner installed on this server
+	// themselves; see serverHome.
+	Home      *serverHome `json:"home,omitempty"`
+	CreatedAt time.Time   `json:"created_at"`
+	UpdatedAt time.Time   `json:"updated_at"`
+}
+
+// serverRuntimeMaintenance is the maintenance window read model. StartsAt,
+// EndsAt and Reason are present only while Active.
+type serverRuntimeMaintenance struct {
+	Active   bool       `json:"active"`
+	StartsAt *time.Time `json:"starts_at,omitempty"`
+	EndsAt   *time.Time `json:"ends_at,omitempty"`
+	Reason   string     `json:"reason,omitempty"`
+}
+
+func serverMaintenanceView(server controlplane.ServerRuntime, now time.Time) serverRuntimeMaintenance {
+	window, active := controlplane.ServerMaintenanceWindowOf(server, now)
+	if !active {
+		return serverRuntimeMaintenance{}
+	}
+	starts, ends := window.StartsAt, window.EndsAt
+	return serverRuntimeMaintenance{Active: true, StartsAt: &starts, EndsAt: &ends, Reason: window.Reason}
 }
 
 type serverRuntimeLifecycle struct {
@@ -220,6 +273,10 @@ type serverRuntimeConnection struct {
 type serverRuntimeHealth struct {
 	State      string     `json:"state"`
 	ObservedAt *time.Time `json:"observed_at,omitempty"`
+	// ReasonCode is application_down when the server itself is healthy and one
+	// of its applications is not. Such a server still takes connections and
+	// rollouts.
+	ReasonCode string `json:"reason_code,omitempty"`
 }
 
 type serverRuntimeProvider struct {
@@ -256,12 +313,12 @@ func RegisterServerRuntimeRoutes(r *httpx.Router, cfg ServerRuntimeRouteConfig) 
 		cfg.Now = func() time.Time { return time.Now().UTC() }
 	}
 	_, reachControl := cfg.Reach.(ServerReachControl)
-	if (cfg.Detacher != nil || cfg.Maintenance != nil || cfg.Posture != nil || reachControl || cfg.Network != nil || cfg.HostOperations != nil) && cfg.Policy == nil {
+	if (cfg.Detacher != nil || cfg.Maintenance != nil || cfg.Posture != nil || reachControl || cfg.Network != nil || cfg.HostOperations != nil || cfg.Drives != nil || cfg.Home != nil) && cfg.Policy == nil {
 		panic("RegisterServerRuntimeRoutes: inventory policy required for server detach, maintenance, security repair and reach")
 	}
 	h := serverRuntimeHandlers{
 		store: cfg.Store, ports: cfg.PortInventory, detacher: cfg.Detacher, policy: cfg.Policy,
-		agentDisconnect: cfg.AgentDisconnect, now: cfg.Now, maintenance: newServerMaintenanceHandlers(cfg.Maintenance),
+		agentDisconnect: cfg.AgentDisconnect, terminalRelay: cfg.TerminalRelay, now: cfg.Now, maintenance: newServerMaintenanceHandlers(cfg.Maintenance),
 		reach: cfg.Reach, posture: cfg.Posture, postureEntitlements: cfg.PostureEntitlements, workers: cfg.Workers,
 		roundTrips:              cfg.RoundTrips,
 		currentMTLSIdentity:     cfg.CurrentMTLSIdentity,
@@ -270,6 +327,8 @@ func RegisterServerRuntimeRoutes(r *httpx.Router, cfg ServerRuntimeRouteConfig) 
 		currentMTLSCapabilities: cfg.CurrentMTLSCapabilities,
 		walletWithdraw:          cfg.WalletWithdraw,
 		bindingRepair:           cfg.BindingRepair,
+		drives:                  cfg.Drives,
+		home:                    cfg.Home,
 	}
 	r.GET("/api/v1/servers", h.list)
 	r.GET("/api/v1/servers/{serverId}", h.get)
@@ -281,6 +340,12 @@ func RegisterServerRuntimeRoutes(r *httpx.Router, cfg ServerRuntimeRouteConfig) 
 		r.GET("/api/v1/servers/{serverId}/applied-state", h.appliedState)
 	}
 	h.availabilityConfirmer, _ = cfg.Store.(controlplane.ServerAvailabilityConfirmer)
+	h.maintenanceWindows, _ = cfg.Store.(controlplane.ServerMaintenanceWindowWriter)
+	h.offsite, _ = cfg.Store.(controlplane.OffsiteBackupServerReader)
+	if h.maintenanceWindows != nil {
+		r.PUT("/api/v1/servers/{serverId}/maintenance-window", h.maintenanceWindowSet)
+		r.DELETE("/api/v1/servers/{serverId}/maintenance-window", h.maintenanceWindowEnd)
+	}
 	if h.availabilityReader != nil {
 		r.GET("/api/v1/servers/{serverId}/availability", h.availabilityRead)
 		if h.availabilityConfirmer != nil {
@@ -292,6 +357,13 @@ func RegisterServerRuntimeRoutes(r *httpx.Router, cfg ServerRuntimeRouteConfig) 
 	}
 	if h.bindingRepair != nil {
 		r.POST("/api/v1/servers/{serverId}/binding-repair", h.bindingRepairPair)
+	}
+	if h.home != nil {
+		r.POST("/api/v1/servers/{serverId}/home", h.confirmHome)
+	}
+	if h.drives != nil {
+		r.GET("/api/v1/servers/{serverId}/drives", h.serverDrives)
+		r.POST("/api/v1/servers/{serverId}/drives", h.serverDriveAction)
 	}
 	if _, ok := h.reach.(ServerReachControl); ok {
 		r.PUT("/api/v1/servers/{serverId}/reach", h.reachSetPublic)
@@ -344,8 +416,14 @@ func (h serverRuntimeHandlers) detach(e *httpx.Event) error {
 	if serverID == "" {
 		return httpx.BadRequest(e, "Server ID is required", nil)
 	}
-	if err := authorizeOwnerServerOperate(e.Request.Context(), h.policy, h.store, inventoryScope{tenantID: tenantID, ownerID: ownerID}, serverID); err != nil {
-		return writeInventoryHTTPError(e, err)
+	// The owner in person may always take their own server out again: the store
+	// below refuses anyone but the recorded owner. The operate entitlement is
+	// part of the paid plans only, so a Free owner could connect a server and
+	// never disconnect it. An agent, a delegated token or a tool key still needs it.
+	if !middleware.OwnerInPerson(e.Request.Context()) {
+		if err := authorizeOwnerServerOperate(e.Request.Context(), h.policy, h.store, inventoryScope{tenantID: tenantID, ownerID: ownerID}, serverID); err != nil {
+			return writeInventoryHTTPError(e, err)
+		}
 	}
 	var body selfOwnedServerDetachBody
 	decoder := json.NewDecoder(io.LimitReader(e.Request.Body, 4096))
@@ -372,9 +450,15 @@ func (h serverRuntimeHandlers) detach(e *httpx.Event) error {
 	case err != nil:
 		return httpx.Error(e, http.StatusServiceUnavailable, ksapi.ErrCodeUnavailable, "Server detach is unavailable", nil)
 	default:
+		if receipt.AgentID == "" {
+			// A planned server never had an agent: nothing to disconnect.
+			return httpx.Success(e, http.StatusOK, selfOwnedServerDetachResponse{SelfOwnedServerDetachReceipt: receipt})
+		}
 		if h.agentDisconnect != nil {
 			_ = h.agentDisconnect(receipt.AgentID)
 		}
+		// Detach ends the Guard's terminal relay and its sessions.
+		h.terminalRelay.DisconnectWorker(tenantID, receipt.AgentID)
 		return httpx.Success(e, http.StatusOK, selfOwnedServerDetachResponse{
 			SelfOwnedServerDetachReceipt: receipt,
 			WalletWithdrawal:             h.withdrawFromWallet(e.Request.Context(), ownerID, receipt.AgentID),
@@ -433,6 +517,8 @@ func (h serverRuntimeHandlers) list(e *httpx.Event) error {
 	reach := h.reachByWorker(e.Request.Context(), tenantID)
 	postureViews := h.postureViews(e.Request.Context(), tenantID)
 	capabilities := h.capabilitiesByWorker(e.Request.Context(), tenantID)
+	offsite := h.offsiteStacks(e.Request.Context(), tenantID)
+	stackOf := h.listedStacks(e.Request.Context(), tenantID)
 	items := make([]serverRuntimeResponse, 0, len(rows))
 	for _, row := range rows {
 		if !serverRuntimeOwnedBy(row, ownerID) || controlplane.ServerHiddenFromCurrentInventory(row) {
@@ -442,8 +528,10 @@ func (h serverRuntimeHandlers) list(e *httpx.Event) error {
 		item.Reach = reach[strings.TrimSpace(row.WorkerID)]
 		h.applyPosture(&item, row.WorkerID, postureViews)
 		item.Capabilities = capabilities[strings.TrimSpace(row.WorkerID)]
+		applyOffsiteBackup(&item, row, offsite)
 		h.applyStackKitActions(e.Request.Context(), &item, row)
 		h.applyBindingRepair(&item)
+		h.applyHome(e.Request.Context(), &item, row, stackOf)
 		items = append(items, item)
 	}
 	qualifyServerRuntimeDisplayNames(items)
@@ -523,9 +611,32 @@ func (h serverRuntimeHandlers) get(e *httpx.Event) error {
 	item.Reach = h.reachByWorker(e.Request.Context(), server.TenantID)[strings.TrimSpace(server.WorkerID)]
 	h.applyPosture(&item, server.WorkerID, h.postureViews(e.Request.Context(), server.TenantID))
 	item.Capabilities = h.capabilitiesForWorker(e.Request.Context(), server.TenantID, server.WorkerID)
+	applyOffsiteBackup(&item, *server, h.offsiteStacks(e.Request.Context(), server.TenantID))
 	h.applyStackKitActions(e.Request.Context(), &item, *server)
 	h.applyBindingRepair(&item)
+	h.applyHome(e.Request.Context(), &item, *server, h.stackReader(e.Request.Context(), server.TenantID))
 	return httpx.ConditionalSuccess(e, item, item.withoutElapsedCounters())
+}
+
+// offsiteStacks reads the servers holding a finished remote copy once. A
+// failed read leaves offsite_backup absent instead of failing the inventory.
+func (h serverRuntimeHandlers) offsiteStacks(ctx context.Context, tenantID string) map[string]bool {
+	if h.offsite == nil {
+		return nil
+	}
+	servers, err := h.offsite.OffsiteBackupServerIDs(ctx, tenantID)
+	if err != nil {
+		return nil
+	}
+	return servers
+}
+
+func applyOffsiteBackup(item *serverRuntimeResponse, server controlplane.ServerRuntime, servers map[string]bool) {
+	if servers == nil {
+		return
+	}
+	bound := servers[strings.TrimSpace(server.ID)]
+	item.OffsiteBackup = &bound
 }
 
 // reachByWorker reads the tenant's reach rows once. A read failure leaves the
@@ -635,6 +746,8 @@ func (h serverRuntimeHandlers) response(server controlplane.ServerRuntime) serve
 			server.ConnectionState = connection
 		}
 	}
+	shownHealth, healthReason := server.ShownHealth()
+	health = string(shownHealth)
 	var staleness *int64
 	if server.LastHeartbeatAt != nil {
 		seconds := int64(now.Sub(server.LastHeartbeatAt.UTC()).Seconds())
@@ -658,7 +771,7 @@ func (h serverRuntimeHandlers) response(server controlplane.ServerRuntime) serve
 		NodeRole:   stringFromAnyMap(server.Metadata, "server_node_role"),
 		Lifecycle:  serverRuntimeLifecycle{State: server.LifecycleState, DesiredState: server.DesiredState, EndedAt: server.DecommissionedAt},
 		Connection: serverRuntimeConnection{State: connection, ReasonCode: server.ReasonCode, ChangedAt: server.ConnectionChangedAt, LastHeartbeatAt: server.LastHeartbeatAt, StalenessSeconds: staleness},
-		Health:     serverRuntimeHealth{State: health, ObservedAt: server.LastHeartbeatAt},
+		Health:     serverRuntimeHealth{State: health, ObservedAt: server.LastHeartbeatAt, ReasonCode: healthReason},
 		Channels:   server.Channels, InventoryRevision: server.InventoryRevision,
 		Provider:         serverRuntimeProvider{LeaseID: server.LeaseID, Ref: server.ProviderRef},
 		EnvironmentClass: string(target.EnvironmentClass), Offering: string(target.Offering),
@@ -672,7 +785,14 @@ func (h serverRuntimeHandlers) response(server controlplane.ServerRuntime) serve
 		AllowedActions:   h.allowedNodeActions(server),
 		StackActions:     serverStackActions(server),
 		CreatedAt:        server.CreatedAt, UpdatedAt: server.UpdatedAt,
+		PublicAddressReady: publicAddressReady(server.Metadata),
+		Maintenance:        serverMaintenanceView(server, now),
 	}
+}
+
+func publicAddressReady(metadata map[string]any) bool {
+	_, ok := jobs.ServerPublicIPv4(metadata)
+	return ok
 }
 
 // servedRuntimeTarget is the hosting classification every read surface serves

@@ -46,7 +46,10 @@ func composeWikiBaseline(server controlplane.ServerRuntime, services []wikisourc
 	}
 	config := wikibaseline.Config{UseCases: map[string]string{}, Vars: map[string]string{}}
 	deployment := safeAnyMap(server.Metadata["deployment"])
-	if kitID := strings.ToLower(firstNonEmptyString(stringFromAnyMap(server.Metadata, "stackkit"), stringFromAnyMap(deployment, "stackkit"))); kitID != "" {
+	if isSubstrateNode(server) {
+		// A hypervisor node is not a kit target: core plus its substrate guidance.
+		config.Substrate = wikisource.SubstrateProxmox
+	} else if kitID := wikiServerKitID(server); kitID != "" {
 		supported, err := wikibaseline.SupportedKitID(kitID)
 		if err != nil {
 			return nil, err
@@ -59,6 +62,7 @@ func composeWikiBaseline(server controlplane.ServerRuntime, services []wikisourc
 	setWikiBaselineVar(config.Vars, "domain", firstNonEmptyString(stringFromAnyMap(server.Metadata, "domain"), stringFromAnyMap(deployment, "domain")))
 
 	if config.KitID != "" {
+		config.UseCases = wikiServerUseCases(server.ID, services)
 		sorted := slices.Clone(services)
 		slices.SortFunc(sorted, func(left, right wikisource.Service) int {
 			return cmp.Or(cmp.Compare(left.ID, right.ID), cmp.Compare(left.BaselineSelection, right.BaselineSelection),
@@ -67,9 +71,6 @@ func composeWikiBaseline(server controlplane.ServerRuntime, services []wikisourc
 		for _, service := range sorted {
 			if service.ServerID != server.ID || service.ManagementState != string(serviceregistry.ManagementManaged) || service.BaselineUseCase == "" {
 				continue
-			}
-			if prior, exists := config.UseCases[service.BaselineUseCase]; !exists || prior == "" {
-				config.UseCases[service.BaselineUseCase] = service.BaselineSelection
 			}
 			if config.Vars["service_url"] == "" {
 				setWikiBaselineVar(config.Vars, "service_url", service.BaselineOrigin)

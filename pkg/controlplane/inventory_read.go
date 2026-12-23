@@ -3,9 +3,12 @@ package controlplane
 import (
 	"context"
 	"errors"
+	"path"
 	"sort"
 	"strings"
 	"time"
+
+	"github.com/kombifyio/homelab/pkg/serviceregistry"
 )
 
 const (
@@ -420,7 +423,7 @@ func (s *MemoryStore) inventoryServicesLocked(scope InventoryReadScope, serverID
 	}
 	pending := s.inventoryServiceProjectionPendingLocked(scope, serverID, projectedCounts)
 	if len(pending) == 0 {
-		return rows, nil, nil
+		return filterSupersededInventoryServices(rows), nil, nil
 	}
 	if serverID != "" || inventoryScopeBoundServerID(scope) != "" {
 		return nil, nil, ErrInventoryProjectionPending
@@ -435,7 +438,76 @@ func (s *MemoryStore) inventoryServicesLocked(scope InventoryReadScope, serverID
 			current = append(current, row)
 		}
 	}
-	return current, pending, nil
+	return filterSupersededInventoryServices(current), pending, nil
+}
+
+func filterSupersededInventoryServices(rows []ServiceRuntime) []ServiceRuntime {
+	filtered := make([]ServiceRuntime, 0, len(rows))
+	for _, row := range rows {
+		if inventoryServiceSupersededByDeclared(row, rows) {
+			continue
+		}
+		filtered = append(filtered, row)
+	}
+	return filtered
+}
+
+func inventoryServiceSupersededByDeclared(row ServiceRuntime, all []ServiceRuntime) bool {
+	if !strings.EqualFold(strings.TrimSpace(row.Source), serviceregistry.SourceObserved) ||
+		row.ObservedState != string(serviceregistry.ObservedStopped) ||
+		stringFromMap(row.Access, guardServiceAccessReasonKey) != guardServiceDiscoveryAbsentReason {
+		return false
+	}
+	oldIdentity := stringMapFromAnyMap(row.Metadata["runtime_identity"])
+	if oldIdentity["kind"] != "docker_compose_service" || oldIdentity["project"] == "" || oldIdentity["service"] == "" || oldIdentity["file"] == "" {
+		return false
+	}
+	rowRev, ok := inventoryMetadataInt64(row.Metadata, "inventory_revision")
+	if !ok || rowRev <= 0 {
+		return false
+	}
+	oldName := strings.TrimPrefix(row.Name, "/")
+	oldFile := path.Clean(strings.ReplaceAll(oldIdentity["file"], "\\", "/"))
+	for _, candidate := range all {
+		if !strings.EqualFold(strings.TrimSpace(candidate.Source), serviceregistry.SourceStackKitsInventory) ||
+			candidate.TenantID != row.TenantID || candidate.StackID != row.StackID || candidate.ServerID != row.ServerID ||
+			candidate.ObservedAt == nil {
+			continue
+		}
+		candRev, ok := inventoryMetadataInt64(candidate.Metadata, "inventory_revision")
+		if !ok || candRev != rowRev {
+			continue
+		}
+		identity := stringMapFromAnyMap(candidate.Metadata["runtime_identity"])
+		if identity["container_name"] == "" || oldName != identity["container_name"] ||
+			identity["kind"] != "docker_compose_service" ||
+			identity["project"] != oldIdentity["project"] || identity["service"] != oldIdentity["service"] {
+			continue
+		}
+		file := path.Clean(strings.ReplaceAll(identity["file"], "\\", "/"))
+		if file != "." && oldFile != "." && (oldFile == file || strings.HasSuffix(oldFile, "/"+file)) {
+			return true
+		}
+	}
+	return false
+}
+
+func stringMapFromAnyMap(value any) map[string]string {
+	out := map[string]string{}
+	if direct, ok := value.(map[string]string); ok {
+		for k, v := range direct {
+			out[k] = v
+		}
+		return out
+	}
+	if mapped, ok := value.(map[string]any); ok {
+		for k, v := range mapped {
+			if s, ok := v.(string); ok {
+				out[k] = s
+			}
+		}
+	}
+	return out
 }
 
 func (s *MemoryStore) visibleInventoryServiceLocked(scope InventoryReadScope, filterServerID string, service ServiceRuntime) (*ServiceRuntime, bool) {

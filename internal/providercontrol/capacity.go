@@ -161,10 +161,13 @@ func lockManagedRuntimeCapacityTx(ctx context.Context, tx *sql.Tx, tenantID stri
 	return nil
 }
 
+// requireManagedRuntimeCapacityTx counts what the owner holds and created
+// beside the lease that gives way, if one is named, against the grant and the
+// abuse guardrails.
 func requireManagedRuntimeCapacityTx(
 	ctx context.Context,
 	tx *sql.Tx,
-	tenantID string,
+	tenantID, givesWay string,
 	grant normalizedCapacityGrant,
 	guardrails AbuseGuardrails,
 ) error {
@@ -177,7 +180,7 @@ func requireManagedRuntimeCapacityTx(
 	if grant.Mode == CapacityModeUnlimited && !commercial {
 		return nil
 	}
-	held, err := countHeldManagedRuntimeCapacity(ctx, tx, tenantID, grant.ScopeID)
+	held, err := countHeldManagedRuntimeCapacity(ctx, tx, tenantID, grant.ScopeID, givesWay)
 	if err != nil {
 		return err
 	}
@@ -190,7 +193,7 @@ func requireManagedRuntimeCapacityTx(
 	if !commercial {
 		return nil
 	}
-	return requireManagedRuntimeAbuseGuardrailsTx(ctx, tx, tenantID, grant, guardrails, held)
+	return requireManagedRuntimeAbuseGuardrailsTx(ctx, tx, tenantID, givesWay, grant, guardrails, held)
 }
 
 // HeldManagedRuntimeCapacity reports how many managed-server slots the owner
@@ -206,19 +209,20 @@ func HeldManagedRuntimeCapacity(ctx context.Context, database *sql.DB, tenantID,
 	var held int
 	err := withTenantDatabase(ctx, database, tenantID, func(tx *sql.Tx) error {
 		var countErr error
-		held, countErr = countHeldManagedRuntimeCapacity(ctx, tx, strings.TrimSpace(tenantID), ownerSubjectID)
+		held, countErr = countHeldManagedRuntimeCapacity(ctx, tx, strings.TrimSpace(tenantID), ownerSubjectID, "")
 		return countErr
 	})
 	return held, err
 }
 
-func countHeldManagedRuntimeCapacity(ctx context.Context, tx *sql.Tx, tenantID, ownerSubjectID string) (int, error) {
+func countHeldManagedRuntimeCapacity(ctx context.Context, tx *sql.Tx, tenantID, ownerSubjectID, exceptLeaseID string) (int, error) {
 	var held int
 	if err := tx.QueryRowContext(ctx, `
 		SELECT count(*)
 		FROM managed_runtime_capacity_reservations AS reservation
 		WHERE reservation.tenant_id = $1
 		  AND reservation.owner_subject_id = $2
+		  AND reservation.lease_id <> $3
 		  AND NOT EXISTS (
 		      SELECT 1
 		      FROM managed_runtime_capacity_release_facts AS release
@@ -247,7 +251,7 @@ func countHeldManagedRuntimeCapacity(ctx context.Context, tx *sql.Tx, tenantID, 
 		            AND sr.destination_resource_generation_id = reservation.resource_generation_id::text
 		      )
 		  )
-	`, tenantID, ownerSubjectID).Scan(&held); err != nil {
+	`, tenantID, ownerSubjectID, exceptLeaseID).Scan(&held); err != nil {
 		return 0, fmt.Errorf("providercontrol: count managed runtime capacity: %w", err)
 	}
 	return held, nil

@@ -42,7 +42,7 @@ func TestDocumentsMediaFitsIncludedProStandardVPSWithoutSurcharge(t *testing.T) 
 		t.Fatalf("InitialCapacitySelection must keep all 3 workloads on Memory Cube S: kept=%v failures=%v err=%v", kept, failures, err)
 	}
 
-	// 2. A Centron Standard selection is not an available package.
+	// 2. Centron Standard carries the same workloads.
 	centronReq := core.WizardRecommendationRequest{
 		KitSlug:           "cloud-kit",
 		DeploymentLane:    "saas",
@@ -57,13 +57,11 @@ func TestDocumentsMediaFitsIncludedProStandardVPSWithoutSurcharge(t *testing.T) 
 		},
 	}
 	centronFit := EvaluateServerFit(centronReq, WizardRecommendationInventory{})
-	if centronFit == nil || centronFit.Status != FitStatusDoesNotFit || centronFit.Specs.MemoryMB != 0 {
-		t.Fatalf("Centron Standard must not resolve a package: %+v", centronFit)
+	if centronFit == nil || centronFit.Status != FitStatusFits || centronFit.Specs.MemoryMB != 8192 {
+		t.Fatalf("Centron Standard must carry the selection on 8 GiB: %+v", centronFit)
 	}
-	centronCap := AssessWizardCapacity(centronReq)
-	if centronCap.Status != "unknown" || centronCap.AvailableRAMMB != 0 || centronCap.SuggestedOfferingID != "" ||
-		len(centronCap.Reasons) != 1 || centronCap.Reasons[0].Code != monthlyruntime.EntitlementReasonCentronRequiresPremium {
-		t.Fatalf("Centron Standard capacity advice must explain the refusal without substituting another package: %+v", centronCap)
+	if centronCap := AssessWizardCapacity(centronReq); centronCap.AvailableRAMMB != 8192 {
+		t.Fatalf("Centron Standard capacity advice must use its own package: %+v", centronCap)
 	}
 
 	// 3. EvaluateProStarter preserves full Immich (never downgrades to immich-lite)
@@ -142,23 +140,28 @@ func TestExplicitProStartersFamilyAndSelfEmployed(t *testing.T) {
 	}
 
 	// Going self-employed on IONOS Standard Basic Cube S (4 GiB): files + vault +
-	// existing mail + automation (proven by catalog+fit!), local AI deferred.
+	// mail (Roundcube, the catalog's existing-mailbox default); automation and
+	// local AI deferred.
 	selfEmp := EvaluateProStarter(ProStarterSelfEmployed, ionosBasicReq, WizardRecommendationInventory{}, false)
 	if selfEmp.Fit == nil || selfEmp.Fit.Status != FitStatusFits {
 		t.Fatalf("Going self-employed Pro starter must fit Basic Cube S: %+v", selfEmp)
 	}
-	if selfEmp.DefaultSettings["mail"]["hosting"] != "existing" {
-		t.Fatalf("Going self-employed must default mail to existing access: %+v", selfEmp.DefaultSettings)
+	// The pinned catalog no longer declares mail.hosting; the starter must not
+	// send a setting the release rejects.
+	if _, set := selfEmp.DefaultSettings["mail"]["hosting"]; set {
+		t.Fatalf("Going self-employed must not pass the removed mail.hosting setting: %+v", selfEmp.DefaultSettings)
 	}
-	if !slices.Contains(selfEmp.StartsWith, "automation") {
-		t.Fatalf("Going self-employed should include automation when catalog+fit prove it fits: %v", selfEmp.StartsWith)
+	// The automation use case has no installable alternative since the v0.62.7 pin, so it is deferred.
+	if slices.Contains(selfEmp.StartsWith, "automation") {
+		t.Fatalf("Going self-employed must not start automation without an installable alternative: %v", selfEmp.StartsWith)
 	}
-	if !slices.Equal(selfEmp.DeferredGoals, []string{"ai"}) {
-		t.Fatalf("Going self-employed must defer local AI on 4 GiB host: %v", selfEmp.DeferredGoals)
+	if !slices.Equal(selfEmp.DeferredGoals, []string{"automation", "ai"}) {
+		t.Fatalf("Going self-employed must defer automation and local AI on 4 GiB host: %v", selfEmp.DeferredGoals)
 	}
 
-	// Going self-employed on a suitable host (16 GiB / 4 vCPU): recommends full
-	// choice including local AI first!
+	// Going self-employed on a suitable host (16 GiB / 4 vCPU): the full choice
+	// cannot be proven while automation is not installable, and local AI is
+	// deferred too although it would fit here.
 	aiHostReq := core.WizardRecommendationRequest{
 		KitSlug:        "basement-kit",
 		DeploymentLane: "self-hosted",
@@ -170,8 +173,11 @@ func TestExplicitProStartersFamilyAndSelfEmployed(t *testing.T) {
 		},
 	}
 	selfEmpFull := EvaluateProStarter(ProStarterSelfEmployed, aiHostReq, WizardRecommendationInventory{}, false)
-	if !selfEmpFull.RecommendedFull || !slices.Contains(selfEmpFull.StartsWith, "ai") || len(selfEmpFull.DeferredGoals) != 0 {
-		t.Fatalf("Going self-employed on 16 GiB host must recommend full choice including AI: %+v", selfEmpFull)
+	// The automation use case has no installable alternative since the v0.62.7 pin, so it is deferred.
+	// Local AI is deferred as well although it fits this host: evaluateSelfEmployedStarter defers "ai"
+	// unconditionally once the five-goal check fails. The fix belongs to platform-mskb5k.
+	if selfEmpFull.RecommendedFull || !slices.Equal(selfEmpFull.DeferredGoals, []string{"automation", "ai"}) {
+		t.Fatalf("Going self-employed on 16 GiB host defers automation it cannot install and, today, local AI that would fit (platform-mskb5k): %+v", selfEmpFull)
 	}
 
 	// ValidateWizardIntent admits Family deferred smart-home expansion.
@@ -287,13 +293,14 @@ func TestWizardRecommendationAuthorityEvaluatesProStartersEndToEnd(t *testing.T)
 	if !lanResp.ProStarters[ProStarterFamily].RecommendedFull || !slices.Contains(lanResp.ProStarters[ProStarterFamily].StartsWith, "smart-home") {
 		t.Fatalf("expected full family starter recommended first on LAN-reachable 16 GiB host: %+v", lanResp.ProStarters[ProStarterFamily])
 	}
-	if !lanResp.ProStarters[ProStarterSelfEmployed].RecommendedFull {
-		t.Fatalf("expected full self-employed starter recommended first on 16 GiB host: %+v", lanResp.ProStarters[ProStarterSelfEmployed])
+	// The automation use case has no installable alternative since the v0.62.7 pin, so it is deferred.
+	if selfEmp := lanResp.ProStarters[ProStarterSelfEmployed]; selfEmp.RecommendedFull || !slices.Contains(selfEmp.DeferredGoals, "automation") {
+		t.Fatalf("expected the self-employed starter to defer automation on 16 GiB host: %+v", selfEmp)
 	}
 }
 
 func TestProStartersDocumentsMediaConfirmationAlternativesAndExcludeServerID(t *testing.T) {
-	// 1. Centron admission does not create a no-surcharge Standard alternative.
+	// 1. Another provider with 8 GiB at the same size is an alternative without a surcharge.
 	centronReq := core.WizardRecommendationRequest{
 		KitSlug:                  "cloud-kit",
 		DeploymentLane:           "saas",
@@ -315,10 +322,10 @@ func TestProStartersDocumentsMediaConfirmationAlternativesAndExcludeServerID(t *
 	if !slices.Contains(dmCentron.ConfirmationReasons, "documents_media_host_insufficient") {
 		t.Fatalf("expected documents_media_host_insufficient reason, got %v", dmCentron.ConfirmationReasons)
 	}
-	for _, alt := range dmCentron.Alternatives {
-		if alt.Kind == "switch_provider" && alt.ProviderID == monthlyruntime.ProviderCentron && alt.OfferingID == "monthly-runtime-standard" {
-			t.Fatalf("Centron Standard is not a valid alternative: %+v", alt)
-		}
+	if !slices.ContainsFunc(dmCentron.Alternatives, func(alt ProStarterAlternative) bool {
+		return alt.Kind == "switch_provider" && alt.ProviderID == monthlyruntime.ProviderCentron && alt.OfferingID == "monthly-runtime-standard"
+	}) {
+		t.Fatalf("expected Centron Standard as an alternative: %+v", dmCentron.Alternatives)
 	}
 
 	// 2. Basic Cube S (4 GiB) without Centron, with a capable 16 GiB owned server:

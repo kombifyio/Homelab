@@ -34,6 +34,8 @@
     onRetry?: (() => void) | null;
     retryLabel?: string;
     retrying?: boolean;
+    /** A way out on another page; on a phone it stands below the text. */
+    action?: { href: string; label: string } | null;
     /** Seconds until the page tries again on its own; null hides the line. */
     retryInSeconds?: number | null;
     testId?: string;
@@ -50,6 +52,7 @@
     onRetry = null,
     retryLabel,
     retrying = false,
+    action = null,
     retryInSeconds = null,
     testId,
     class: className = "",
@@ -81,6 +84,7 @@
     class={cn(
       "relative flex w-full items-start gap-3 rounded-xl border p-4",
       alertClasses[tone],
+      action && "max-sm:flex-wrap",
       className,
     )}
   >
@@ -88,7 +92,12 @@
       {@render children()}
     {:else}
       <Icon class="mt-0.5 size-4 shrink-0" aria-hidden="true" />
-      <div class="min-w-0 flex-1 space-y-1">
+      <div
+        class={cn(
+          "min-w-0 flex-1 space-y-1",
+          action && "max-sm:basis-[calc(100%-1.75rem)]",
+        )}
+      >
         {#if title}
           <p class="font-semibold text-foreground">{title}</p>
         {/if}
@@ -131,6 +140,15 @@
           ? tr("errorCallout.retrying")
           : (retryLabel ?? tr("errorCallout.retry"))}
       </button>
+    {/if}
+    {#if action}
+      <a
+        href={action.href}
+        data-kx="control"
+        class="inline-flex shrink-0 items-center rounded-lg px-3 py-1.5 text-sm text-foreground max-sm:ms-7"
+      >
+        {action.label}
+      </a>
     {/if}
     {#if tone === "error" && aiHandoverContext}
       <ErrorAiHandoverButton context={aiHandoverContext} />

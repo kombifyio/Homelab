@@ -1,8 +1,14 @@
 <script lang="ts" module>
-  /** Default rows of app tiles per server card. */
+  /** Default rows of app lines per server. */
   const TILE_ROWS = 3;
 </script>
 
+<!--
+  One server of the Dashboard, drawn on the surface and not as a plate: its
+  name (wrapping, never cut), its status in words, where it runs, and CPU,
+  RAM and disk as quiet meters; under it its apps as package ApplicationCard
+  lines separated by hairlines. Servers are separated by one hairline.
+-->
 <script lang="ts">
   import { tr } from "#lib/i18n.svelte.js";
   import type { Snippet } from "svelte";
@@ -12,8 +18,12 @@
   import NodeMessageLine from "#lib/components/dashboard/NodeMessageLine.svelte";
   import OverlayPanel from "#lib/components/ui/OverlayPanel.svelte";
   import GuardBadge from "#lib/components/guard/GuardBadge.svelte";
-  import ServerIdentity from "#lib/components/ui/ServerIdentity.svelte";
-  import { meterTone, type NodeView } from "#lib/dashboard/homelab-model.js";
+  import {
+    meterTone,
+    nodeStatusSummary,
+    type NodeStatusTone,
+    type NodeView,
+  } from "#lib/dashboard/homelab-model.js";
   import type { NodeMessage } from "#lib/dashboard/node-messages.js";
 
   interface Props {
@@ -27,7 +37,7 @@
     /** Node-scoped controls (assign, managed-runtime actions); opened from the menu. */
     actions?: Snippet;
     /**
-     * Rows of app tiles before the rest folds behind "+ N more".
+     * Rows of app lines before the rest folds behind "+ N more".
      * `Infinity` lists every app (a single-server homelab, where the
      * Dashboard is the app launcher).
      */
@@ -44,16 +54,15 @@
     tileRows = TILE_ROWS,
   }: Props = $props();
 
-  // A card is only as tall as its content: the app tiles grow to at most
-  // `tileRows` rows (three by default) beside the server facts, so many
-  // servers fit on one page. A server whose apps would need more than two
-  // rows of full tiles shows them as a compact launcher grid of app icons
-  // instead, at most two rows of them. When the apps do not fit, the last
-  // cell expands the card in place to list the rest. Platform services stay
-  // on the server's own service list.
-  const TILE_MIN_REM = 13;
+  // The apps grow to at most `tileRows` rows (three by default). A server
+  // whose apps would need more than two rows of lines shows them as a compact
+  // launcher grid of app icons instead, at most two rows of them. When the
+  // apps do not fit, the last cell expands the list in place. Platform
+  // services stay on the server's own service list.
+  const TILE_MIN_REM = 15;
   const ICON_MIN_REM = 5.5;
-  const TILE_GAP_PX = 6;
+  const TILE_GAP_PX = 24;
+  const ICON_GAP_PX = 2;
   const FULL_TILE_ROWS = 2;
   const ICON_ROWS = 2;
   let tileAreaWidth = $state(0);
@@ -61,20 +70,17 @@
   let menuAnchor = $state<HTMLButtonElement | null>(null);
   let showMenu = $state(false);
 
-  function columnsFor(minRem: number, fallback: number): number {
+  function columnsFor(minRem: number, gapPx: number, fallback: number): number {
     if (tileAreaWidth <= 0) return fallback;
     const rem =
       parseFloat(getComputedStyle(document.documentElement).fontSize) || 16;
     const tile = minRem * rem;
-    return Math.max(
-      1,
-      Math.floor((tileAreaWidth + TILE_GAP_PX) / (tile + TILE_GAP_PX)),
-    );
+    return Math.max(1, Math.floor((tileAreaWidth + gapPx) / (tile + gapPx)));
   }
-  const tileColumns = $derived(columnsFor(TILE_MIN_REM, 2));
+  const tileColumns = $derived(columnsFor(TILE_MIN_REM, TILE_GAP_PX, 2));
   const compact = $derived(node.apps.length > tileColumns * FULL_TILE_ROWS);
   const columns = $derived(
-    compact ? columnsFor(ICON_MIN_REM, 6) : tileColumns,
+    compact ? columnsFor(ICON_MIN_REM, ICON_GAP_PX, 6) : tileColumns,
   );
   const rows = $derived(
     compact ? Math.min(ICON_ROWS, Math.max(1, tileRows)) : tileRows,
@@ -102,61 +108,108 @@
     error: "bg-destructive",
     off: "bg-muted-foreground/40",
   };
+  const LAMP: Record<NodeStatusTone, string> = {
+    ok: "bg-success",
+    warn: "bg-warning",
+    error: "bg-destructive",
+    info: "bg-info",
+    off: "bg-muted-foreground/40",
+  };
+  const TEXT: Record<NodeStatusTone, string> = {
+    ok: "text-success",
+    warn: "text-warning",
+    error: "text-destructive",
+    info: "text-info",
+    off: "text-muted-foreground",
+  };
+  const summary = $derived(nodeStatusSummary(node.axes));
+  const factLine = $derived(
+    [node.role, node.kit, node.placement].filter(Boolean).join(" · "),
+  );
+  const shownAddress = $derived(
+    node.address && node.address !== "not reported" ? node.address : "",
+  );
 </script>
 
 {#snippet noDetails()}{/snippet}
 
-{#snippet menuToggle()}
-  <button
-    bind:this={menuAnchor}
-    type="button"
-    class="-my-1 -mr-1.5 inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-muted hover:text-foreground focus-visible:outline-2 focus-visible:outline-primary"
-    aria-haspopup="true"
-    aria-expanded={showMenu}
-    aria-label={tr("ui.nodeActions.menu", { node: node.name })}
-    title={tr("ui.nodeActions.menu", { node: node.name })}
-    data-testid="node-actions-toggle"
-    onclick={() => (showMenu = !showMenu)}
-  >
-    <Ellipsis class="h-4 w-4" aria-hidden="true" />
-  </button>
-{/snippet}
-
-<article
-  data-kx="plate"
-  class="grid shrink-0 overflow-hidden md:grid-cols-[17.5rem_minmax(0,1fr)]"
+<section
+  class="flex shrink-0 flex-col gap-2.5 border-b border-border/60 pb-4 last:border-b-0"
   data-testid="node-row"
   data-node-id={node.nodeId}
+  aria-label={node.name}
 >
-  <div
-    class="flex min-w-0 flex-col gap-1.5 border-b border-border bg-muted/20 px-3.5 py-2.5 md:border-r md:border-b-0"
-  >
-    <ServerIdentity
-      size="md"
-      testId="node-row"
-      name={node.name}
-      href={detailsHref}
-      axes={node.axes}
-      facts={[node.role, node.kit, node.placement]}
-      address={node.address}
-      trailing={actions ? menuToggle : undefined}
-    />
-    <div class="-mt-0.5 flex h-[22px] items-center">
-      {#if node.canonical}
-        <GuardBadge
-          server={node.canonical}
-          capabilities={node.server?.capabilities}
+  <div class="flex flex-wrap items-start justify-between gap-x-8 gap-y-3">
+    <div class="flex min-w-0 flex-1 basis-64 flex-col gap-1">
+      <div class="flex min-w-0 items-start gap-2">
+        <a
           href={detailsHref}
-        />
+          draggable={false}
+          class="min-w-0 flex-1 text-[17px] leading-snug font-bold tracking-tight [overflow-wrap:anywhere] text-foreground hover:text-primary focus-visible:outline-2 focus-visible:outline-primary"
+          data-testid="node-row-name">{node.name}</a
+        >
+        {#if actions}
+          <button
+            bind:this={menuAnchor}
+            type="button"
+            class="-mt-1 -mr-1.5 inline-flex h-11 w-11 shrink-0 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-muted hover:text-foreground focus-visible:outline-2 focus-visible:outline-primary md:h-8 md:w-8"
+            aria-haspopup="true"
+            aria-expanded={showMenu}
+            aria-label={tr("ui.nodeActions.menu", { node: node.name })}
+            title={tr("ui.nodeActions.menu", { node: node.name })}
+            data-testid="node-actions-toggle"
+            onclick={() => (showMenu = !showMenu)}
+          >
+            <Ellipsis class="h-4 w-4" aria-hidden="true" />
+          </button>
+        {/if}
+      </div>
+      <span
+        class="inline-flex items-center gap-1.5 text-xs font-medium {TEXT[
+          summary.tone
+        ]}"
+        title={summary.detail}
+        data-testid="node-row-status"
+      >
+        <span class="h-2 w-2 shrink-0 rounded-full {LAMP[summary.tone]}"></span>
+        {summary.label}
+        <span class="sr-only">({summary.detail})</span>
+      </span>
+      {#if factLine || shownAddress}
+        <p
+          class="text-xs text-muted-foreground [overflow-wrap:anywhere]"
+          data-testid="node-row-facts"
+        >
+          {factLine}{#if shownAddress}<span
+              class="font-mono text-[11px] text-muted-foreground/80"
+              >{factLine ? " · " : ""}{shownAddress}</span
+            >{/if}
+        </p>
+      {/if}
+      {#if node.canonical}
+        <div class="mt-0.5 flex min-h-[22px] items-center">
+          <GuardBadge
+            server={node.canonical}
+            capabilities={node.server?.capabilities}
+            href={detailsHref}
+          />
+        </div>
       {/if}
     </div>
-    <div class="grid grid-cols-3 gap-2">
+
+    <div class="grid w-full grid-cols-3 gap-4 sm:w-72">
       {#each meters as meter (meter.label)}
         {@const tone = meterTone(meter.value)}
         <div class="flex min-w-0 flex-col gap-1">
           <span class="text-[11px] text-muted-foreground">
             {meter.label}
-            {meter.value === null ? "n/a" : `${Number(meter.value.toFixed(1))}%`}
+            {#if meter.value === null}
+              <span aria-hidden="true">–</span><span class="sr-only"
+                >{tr("actors.state.unknown")}</span
+              >
+            {:else}
+              {Number(meter.value.toFixed(1))}%
+            {/if}
           </span>
           <span class="h-1 overflow-hidden rounded-full bg-muted">
             <span
@@ -169,11 +222,11 @@
     </div>
   </div>
 
-  <div class="flex min-w-0 flex-col overflow-hidden p-2">
+  <div class="flex min-w-0 flex-col">
     <div
       id={tilesId}
-      class="grid content-start {compact ? 'gap-0.5' : 'gap-1.5'} {node.apps
-        .length === 0
+      class="grid content-start {compact ? 'gap-0.5' : 'gap-x-6 gap-y-0'} {node
+        .apps.length === 0
         ? 'hidden'
         : ''}"
       style:grid-template-columns="repeat({columns}, minmax(0, 1fr))"
@@ -192,8 +245,8 @@
         <button
           type="button"
           class="flex {compact
-            ? 'm-1 min-h-[3.75rem] flex-col gap-0.5 text-[11px]'
-            : 'h-[3.25rem] text-xs'} items-center justify-center rounded-lg border border-dashed border-border font-medium text-primary hover:border-primary/40 hover:bg-muted/40 focus-visible:outline-2 focus-visible:outline-primary"
+            ? 'min-h-[3.75rem] flex-col gap-0.5 text-[11px]'
+            : 'min-h-11 text-xs'} items-center justify-center rounded-lg font-medium text-primary hover:bg-muted/40 focus-visible:outline-2 focus-visible:outline-primary"
           aria-expanded={expanded}
           aria-controls={tilesId}
           data-testid="node-row-more"
@@ -207,7 +260,7 @@
     </div>
     {#if node.apps.length === 0}
       <p
-        class="flex flex-1 items-center text-sm text-muted-foreground"
+        class="text-sm text-muted-foreground"
         data-testid="node-row-no-apps"
       >
         {tr("ui.node.noApps")}
@@ -218,13 +271,12 @@
   <!-- Only a Node with something to say spends a line on it. -->
   {#if messages.length > 0}
     <NodeMessageLine
-      class="md:col-span-2"
       {messages}
       details={messageDetails ?? noDetails}
       label={tr("ui.nodeMessage.panel", { node: node.name })}
     />
   {/if}
-</article>
+</section>
 
 {#if showMenu && actions}
   <OverlayPanel

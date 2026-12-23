@@ -185,12 +185,20 @@ func (h *serverTerminalHandlers) serveGatewayAccess(w http.ResponseWriter, reque
 		writeServerAccessRefusal(w, http.StatusServiceUnavailable, "server_inventory_unavailable")
 		return
 	}
+	// The Gateway observe route only serves managed remote SSH targets (never
+	// Guard-relayed local/BYO servers without a managed SSH lease).
+	if strings.TrimSpace(server.LeaseID) == "" {
+		writeServerAccessRefusal(w, http.StatusConflict, "managed_access_unavailable")
+		return
+	}
 	// The owner route's own resolution and its fail-closed reasons, reused as
 	// they are: connection freshness, the managed lease, the shell identity,
 	// a confirmed host key and SSH custody all refuse here identically.
-	access := h.resolveAccess(request.Context(), *server, owner)
-	if !access.TerminalEnabled {
-		writeServerAccessRefusal(w, http.StatusConflict, serverAccessReason(access.Reason))
+	// The owner's browser terminal switch is not part of it: it governs the
+	// browser terminals only (design 6.9).
+	var access serverAccessResponse
+	if reason := h.resolveManagedSSH(request.Context(), *server, owner, &access); reason != "" {
+		writeServerAccessRefusal(w, http.StatusConflict, serverAccessReason(reason))
 		return
 	}
 	if access.Port < 1 || access.Port > 65535 || strings.TrimSpace(access.HostKeyFingerprint) == "" {

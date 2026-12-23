@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"time"
 
+	"github.com/kombifyio/homelab/internal/routes/tenantguard"
 	ksapi "github.com/kombifyio/homelab/pkg/api"
 	"github.com/kombifyio/homelab/pkg/controlplane"
 	"github.com/kombifyio/homelab/pkg/httpx"
@@ -23,7 +24,10 @@ func loadUseCaseConfigurationCheckpoint(run controlplane.WizardRun, workload str
 		return nil, err
 	}
 	var checkpoint useCaseChangeCheckpoint
-	if json.Unmarshal(raw, &checkpoint) != nil || checkpoint.Removal != nil || checkpoint.WorkloadRef != workload || checkpoint.BaseDigest == "" || len(checkpoint.Requests) == 0 || specv2.RequireCanonicalV2(checkpoint.CandidateSpec) != nil {
+	if json.Unmarshal(raw, &checkpoint) != nil || checkpoint.Removal != nil || checkpoint.WorkloadRef != workload || checkpoint.BaseDigest == "" || (len(checkpoint.Requests) == 0) == (checkpoint.Modern == nil) || specv2.RequireCanonicalV2(checkpoint.CandidateSpec) != nil {
+		return nil, controlplane.ErrConflict
+	}
+	if modern := checkpoint.Modern; modern != nil && (modern.Validate() != nil || modern.RunID != run.ID || modern.RequestDigest != run.RequestSHA256 || modern.Operation != "use_case_configure") {
 		return nil, controlplane.ErrConflict
 	}
 	for _, request := range checkpoint.Requests {
@@ -51,8 +55,19 @@ func (h wizardRunHandlers) dispatchUseCaseChange(e *httpx.Event, stack *controlp
 		if h.crud.jobStore == nil {
 			return configurationError(e, http.StatusServiceUnavailable, reasonPrefix+"_ledger_unavailable", "The original change jobs could not be inspected")
 		}
+		jobIDs := make([]string, 0, len(checkpoint.Requests)+1)
 		for _, request := range checkpoint.Requests {
-			_, err := h.crud.jobStore.GetJob(e.Request.Context(), run.TenantID, jobs.WizardExtendJobID(request))
+			jobIDs = append(jobIDs, jobs.WizardExtendJobID(request))
+		}
+		if checkpoint.Modern != nil {
+			id, err := h.crud.orch.ModernChangeJobID(e.Request.Context(), run.TenantID, run.OwnerSubjectID, stack.ID, checkpoint.Modern.RunID)
+			if err != nil {
+				return configurationError(e, http.StatusServiceUnavailable, reasonPrefix+"_ledger_unavailable", "The original change jobs could not be inspected")
+			}
+			jobIDs = append(jobIDs, id)
+		}
+		for _, jobID := range jobIDs {
+			_, err := h.crud.jobStore.GetJob(e.Request.Context(), run.TenantID, jobID)
 			if err == nil {
 				return configurationError(e, http.StatusConflict, reasonPrefix+"_baseline_changed", "A later configuration superseded this accepted change")
 			}
@@ -62,9 +77,24 @@ func (h wizardRunHandlers) dispatchUseCaseChange(e *httpx.Event, stack *controlp
 		}
 		config := cloneConfigurationResult(stack.Config)
 		config[stackConfigKeySpecV2] = checkpoint.CandidateSpec
-		_, err := h.crud.stackStore.CompareAndSwapStackConfig(e.Request.Context(), controlplane.StackConfigCAS{TenantID: run.TenantID, StackID: stack.ID, ExpectedUpdatedAt: stack.UpdatedAt, Config: config, ManagedWikiCommit: controlplane.ManagedWikiCommitProof{Admission: checkpoint.Requests[0].WikiInstallAdmission, ExplicitRemoval: checkpoint.Removal != nil}})
+		proof := controlplane.ManagedWikiCommitProof{ExplicitRemoval: checkpoint.Removal != nil}
+		if len(checkpoint.Requests) > 0 {
+			proof.Admission = checkpoint.Requests[0].WikiInstallAdmission
+		} else if checkpoint.Modern != nil {
+			// A Modern change has no Advanced request to carry the managed
+			// Wiki admission; it is issued for this exact commit, as the
+			// wizard's first-rollout commit does.
+			var proofErr error
+			if proof, proofErr = managedWikiCommitProof(e, run.TenantID, run.OwnerSubjectID, stack.ID, current, checkpoint.CandidateSpec, checkpoint.Removal != nil); proofErr != nil {
+				return proofErr
+			}
+		}
+		_, err := h.crud.stackStore.CompareAndSwapStackConfig(e.Request.Context(), controlplane.StackConfigCAS{TenantID: run.TenantID, StackID: stack.ID, ExpectedUpdatedAt: stack.UpdatedAt, Config: config, ManagedWikiCommit: proof})
 		if errors.Is(err, jobs.ErrManagedWikiInstallNotAdmitted) {
 			return managedWikiInstallRefusal(e)
+		}
+		if refusal := tenantguard.ExecutionRefusal(err); refusal != nil {
+			return refusal
 		}
 		if errors.Is(err, controlplane.ErrConflict) {
 			// A concurrent retry may have committed this exact accepted candidate.
@@ -83,6 +113,16 @@ func (h wizardRunHandlers) dispatchUseCaseChange(e *httpx.Event, stack *controlp
 	jobIDs := make([]string, 0, len(checkpoint.Requests))
 	for _, request := range checkpoint.Requests {
 		id, err := h.crud.orch.EnqueueStackKitLifecycle(e.Request.Context(), request)
+		if errors.Is(err, jobs.ErrManagedWikiInstallNotAdmitted) {
+			return managedWikiInstallRefusal(e)
+		}
+		if err != nil {
+			return configurationError(e, http.StatusServiceUnavailable, reasonPrefix+"_dispatch_unavailable", "The accepted change could not be dispatched; retry with the same Idempotency-Key")
+		}
+		jobIDs = append(jobIDs, id)
+	}
+	if checkpoint.Modern != nil {
+		id, err := h.crud.orch.DispatchModernChange(e.Request.Context(), run.TenantID, run.OwnerSubjectID, stack.ID, *checkpoint.Modern)
 		if errors.Is(err, jobs.ErrManagedWikiInstallNotAdmitted) {
 			return managedWikiInstallRefusal(e)
 		}

@@ -9,6 +9,8 @@ import (
 	"strings"
 
 	"github.com/jackc/pgx/v5/pgconn"
+
+	"github.com/kombifyio/homelab/internal/runtimeproduct/vmlease"
 )
 
 func (s *PostgresStore) CreateStack(ctx context.Context, req CreateStackRequest) (*Stack, error) {
@@ -199,7 +201,8 @@ func (s *PostgresStore) SoftDeleteStack(ctx context.Context, tenantID, stackID s
 		return fmt.Errorf("controlplane: tenant id required")
 	}
 
-	return s.withTenant(ctx, tenantID, func(tx *sql.Tx) error {
+	var ended []*ServerEventResult
+	err := s.withTenant(ctx, tenantID, func(tx *sql.Tx) error {
 		res, err := tx.ExecContext(ctx, `
 			UPDATE stacks
 			SET deleted_at = now(), status = 'stopped', updated_at = now()
@@ -215,8 +218,16 @@ func (s *PostgresStore) SoftDeleteStack(ctx context.Context, tenantID, stackID s
 		if err := purgeDeletedStackContentTx(ctx, tx, tenantID, stackID); err != nil {
 			return err
 		}
-		return releaseDeletedStackBindingsTx(ctx, tx, tenantID, stackID)
+		if err := refuseWithOrderedServerTx(ctx, tx, tenantID, stackID); err != nil {
+			return err
+		}
+		ended, err = releaseDeletedStackBindingsTx(ctx, tx, tenantID, stackID, s.serverEventProjector)
+		return err
 	})
+	if err == nil {
+		s.announceServerEvents(ended...)
+	}
+	return err
 }
 
 // stackContentLockKey names the transaction-scoped advisory lock that
@@ -229,19 +240,27 @@ func stackContentLockKey(tenantID, stackID string) string {
 	return fmt.Sprintf("stack-content:%d:%s:%s", len(tenantID), tenantID, stackID)
 }
 
+// LockStackJobsTx holds back every new job of a stack until the transaction
+// ends and waits for the ones being written: the exclusive side of the stack
+// content lock. It locks no row, so other transactions may work on the stack.
+func LockStackJobsTx(ctx context.Context, tx *sql.Tx, tenantID, stackID string) error {
+	_, err := tx.ExecContext(ctx, `SELECT pg_advisory_xact_lock(hashtextextended($1, 0))`, stackContentLockKey(tenantID, stackID))
+	return err
+}
+
 // purgeDeletedStackContentTx removes retained secrets while the stack row is locked.
 func purgeDeletedStackContentTx(ctx context.Context, tx *sql.Tx, tenantID, stackID string) error {
 	// The exclusive stack content lock waits for every in-flight job payload
 	// write of this stack, so the jobs statement below sees the rows it must
 	// strip; a writer that arrives after the deletion commits is refused by
 	// lockLiveStackTx instead.
-	if _, err := tx.ExecContext(ctx, `SELECT pg_advisory_xact_lock(hashtextextended($1, 0))`, stackContentLockKey(tenantID, stackID)); err != nil {
+	if err := LockStackJobsTx(ctx, tx, tenantID, stackID); err != nil {
 		return err
 	}
 	for _, statement := range []string{
 		`DELETE FROM stack_spec_files WHERE tenant_id = $1 AND stack_id = $2`,
 		`DELETE FROM stack_disk_archive WHERE tenant_id = $1 AND stack_id = $2`,
-		`UPDATE stacks SET runtime_summary_json = '{}'::jsonb, config_json = config_json - 'user_config' - 'user_config_raw' - 'stack_spec_v2' WHERE tenant_id = $1 AND id = $2`,
+		`UPDATE stacks SET runtime_summary_json = '{}'::jsonb, config_json = config_json - 'user_config' - 'user_config_raw' - 'stack_spec_v2' - 'privileged_route_settlement_pending' WHERE tenant_id = $1 AND id = $2`,
 		`UPDATE jobs SET payload_json = payload_json - 'spec' - 'stack_spec_v2' WHERE tenant_id = $1 AND stack_id = $2`,
 	} {
 		if _, err := tx.ExecContext(ctx, statement, tenantID, stackID); err != nil {
@@ -251,11 +270,35 @@ func purgeDeletedStackContentTx(ctx context.Context, tx *sql.Tx, tenantID, stack
 	return nil
 }
 
+// refuseWithOrderedServerTx keeps a home that still has a server its restore
+// ordered. The content lock is held here, so an order that was under way when
+// the removal began is in by now. The removal of the home by its Owner gives the
+// server back first; whoever removes only the record tries again.
+func refuseWithOrderedServerTx(ctx context.Context, tx *sql.Tx, tenantID, stackID string) error {
+	var ordered bool
+	if err := tx.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM servers v
+		JOIN techstack_vm_leases l ON l.tenant_id = v.tenant_id AND l.id = v.lease_id
+		WHERE v.tenant_id = $1 AND v.stack_id = $2 AND l.cancelled_at IS NULL AND l.desired_state <> 'absent'
+			AND COALESCE(l.lease_json #>> ARRAY['metadata', $3::text], '') <> '')
+	`, tenantID, stackID, vmlease.MetadataHomeRestoreID).Scan(&ordered); err != nil {
+		return fmt.Errorf("controlplane: read the servers of a removed home: %w", err)
+	}
+	if ordered {
+		return fmt.Errorf("%w: the home has a server that its restore ordered", ErrConflict)
+	}
+	return nil
+}
+
 // releaseDeletedStackBindingsTx leaves the servers and workers of a destroyed
 // stack owned and stackless (not detached): tenant, owner and worker stay. The
 // stack's routing and domain-monitoring rows reference the server by its stack
-// id and go first. Guard enrollment and host custody remain intact.
-func releaseDeletedStackBindingsTx(ctx context.Context, tx *sql.Tx, tenantID, stackID string) error {
+// id and go first. Guard enrollment and host custody remain intact. A server
+// that was only planned for the stack ends with it.
+func releaseDeletedStackBindingsTx(ctx context.Context, tx *sql.Tx, tenantID, stackID string, projector ServerEventProjector) ([]*ServerEventResult, error) {
+	ended, err := endNeverConnectedServersTx(ctx, tx, tenantID, stackID, projector)
+	if err != nil {
+		return nil, err
+	}
 	for _, statement := range []string{
 		`DELETE FROM stack_routing_desired WHERE tenant_id = $1 AND stack_id = $2`,
 		`DELETE FROM stack_domain_monitoring WHERE tenant_id = $1 AND stack_id = $2`,
@@ -265,10 +308,10 @@ func releaseDeletedStackBindingsTx(ctx context.Context, tx *sql.Tx, tenantID, st
 		`UPDATE nodes SET stack_id = NULL, updated_at = now() WHERE tenant_id = $1 AND stack_id = $2`,
 	} {
 		if _, err := tx.ExecContext(ctx, statement, tenantID, stackID); err != nil {
-			return err
+			return nil, err
 		}
 	}
-	return nil
+	return ended, nil
 }
 
 func (s *PostgresStore) UpdateStackRuntime(ctx context.Context, tenantID, stackID string, runtime RuntimeUpdate) (*Stack, error) {
@@ -345,7 +388,11 @@ func compareAndSwapStackConfigTx(ctx context.Context, tx *sql.Tx, prepared Stack
 	if err != nil {
 		return nil, err
 	}
-	config, err := retainCommittedStackSpecs(*current, prepared.Config, prepared.CommittedSpecTarget, prepared.CommittedSpecCanonical, prepared.ManagedWikiCommit)
+	config, err := settlePendingStackSpec(current.Config, prepared)
+	if err != nil {
+		return nil, err
+	}
+	config, err = retainCommittedStackSpecs(*current, config, prepared.CommittedSpecTarget, prepared.CommittedSpecCanonical, prepared.ManagedWikiCommit)
 	if err != nil {
 		return nil, err
 	}
@@ -492,6 +539,7 @@ func scanStack(row rowScanner) (*Stack, error) {
 		return nil, err
 	}
 	stack.RuntimeSummary = runtimeSummaryForRead(stack.RuntimeSummary)
+	stack.StackKitInstanceID = boundStackKitInstanceID(stack.StackKitInstanceID, stack.Config)
 	return &stack, nil
 }
 

@@ -18,7 +18,7 @@ import (
 // it every managed rollout fails closed at the trust-import step, because a
 // Homelab rollout without Advanced Mode is a defect; the boot continues so
 // the rest of the control plane stays available.
-func advancedCapabilityIssuer(ctx context.Context, boot *v2Boot, log *logger.Logger) jobs.AdvancedIssuer {
+func advancedCapabilityIssuer(ctx context.Context, cfg *config.Config, boot *v2Boot, log *logger.Logger) jobs.AdvancedIssuer {
 	if boot == nil || boot.db == nil {
 		return nil
 	}
@@ -38,8 +38,9 @@ func advancedCapabilityIssuer(ctx context.Context, boot *v2Boot, log *logger.Log
 		return nil
 	}
 	if mode == advancedIssuerCustodyApplication {
-		// Bridge until the production purpose bindings exist (ix4h.1): the
-		// issuer keeps its key in the application pool, as before #3230.
+		// A self-hosted installation serves and signs through its one database
+		// login; its preparation grants that login the key. For a hosted runtime
+		// this is the bridge until its purpose bindings exist (ix4h.1).
 		issuer, err := advancedissuer.Open(ctx, boot.db, auth.GetEncryptor())
 		if err != nil {
 			if log != nil {
@@ -47,7 +48,9 @@ func advancedCapabilityIssuer(ctx context.Context, boot *v2Boot, log *logger.Log
 			}
 			return nil
 		}
-		if log != nil {
+		if log != nil && !hostedRuntime(cfg) {
+			log.Info("advanced_issuer_ready", "issuer_id", issuer.IssuerID(), "key_id", issuer.KeyID(), "custody", "application")
+		} else if log != nil {
 			log.Warn("advanced_issuer_application_custody", "issuer_id", issuer.IssuerID(), "key_id", issuer.KeyID(),
 				"reason", "no signing custody binding; set "+envAdvancedIssuerCustody+"=bound after governed preparation")
 		}
@@ -115,6 +118,13 @@ func advancedIssuerCustodyMode() (string, error) {
 	default:
 		return "", fmt.Errorf("%s must be bound, application or remote", envAdvancedIssuerCustody)
 	}
+}
+
+// applicationHoldsIssuerKey reports whether a self-hosted installation signs
+// through its one application login, the default without a signing binding.
+func applicationHoldsIssuerKey() (bool, error) {
+	mode, err := advancedIssuerCustodyMode()
+	return mode == advancedIssuerCustodyApplication, err
 }
 
 func checkAdvancedIssuerProcessCustody() error {

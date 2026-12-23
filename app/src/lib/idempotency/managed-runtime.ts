@@ -51,6 +51,8 @@ function canonicalProvider(value: string): string {
   switch (trimmed.toLowerCase()) {
     case "centron":
       return "centron";
+    case "gcp":
+      return "gcp";
     case "ionos":
       return "ionos";
     default:
@@ -80,6 +82,8 @@ function canonicalIonosRegion(value: string | undefined): string {
     case "ewr":
     case "newark":
       return "us/ewr";
+    case "us/mci":
+      return "us/mci";
     case "us/las":
     case "us-las":
     case "las":
@@ -165,7 +169,9 @@ export function canonicalizeManagedRuntimeIntent(
     stack_id: stackId.trim(),
     provider_id: provider,
     provider_region:
-      provider === "ionos" ? canonicalIonosRegion(requestedRegion) : "",
+      provider === "ionos"
+        ? canonicalIonosRegion(requestedRegion)
+        : normalizedLower(requestedRegion),
     node_role: canonicalNodeRole(request.node_role),
     runtime_offering_id: canonicalOffering(request.runtime_offering_id),
     stackkit: canonicalStackKit(request.stackkit),

@@ -10,7 +10,10 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/kombifyio/homelab/pkg/controlplane"
+	"github.com/kombifyio/homelab/pkg/nodehandoff"
 	rilaction "github.com/kombifyio/homelab/pkg/ril/actioncontract"
+	"github.com/kombifyio/homelab/pkg/serverregistry"
 	"github.com/kombifyio/stackkits/contracts/runtimelease"
 )
 
@@ -32,9 +35,11 @@ var ownerServerGenerationNamespace = uuid.NewSHA1(uuid.NameSpaceURL, []byte("htt
 
 // LifecycleAuthority is a server's one admitted runtime authority. A leased
 // offering (substrate_vm, managed_vps) is admitted by its running, uncancelled,
-// currently valid VM lease; an owner-operated offering (self_owned_device,
-// external_vps) without a lease is admitted by the owner's own admitted server
-// for a bounded window. Every other combination refuses.
+// currently valid VM lease; an owner-operated server without a lease is
+// admitted by the owner's own admitted server for a bounded window. Such a
+// server is classified (self_owned_device, external_vps) or was enrolled by its
+// owner without a classification (controlplane.OwnerEnrolledServer). Every
+// other combination refuses.
 type LifecycleAuthority struct {
 	Kind              LifecycleAuthorityKind
 	ServerID          string
@@ -70,6 +75,12 @@ func ownerServerGenerationRef(serverID string, generation int64) string {
 // returns the one admitted runtime authority at now. The caller's transaction
 // must carry the tenant scope.
 func LockLifecycleAuthorityTx(ctx context.Context, tx *sql.Tx, tenantID, ownerID, serverID, stackID string, now time.Time) (LifecycleAuthority, error) {
+	return lockLifecycleAuthorityTx(ctx, tx, tenantID, ownerID, serverID, stackID, now, false)
+}
+
+// Only the managed failure checks can use a degraded connection. They
+// must prove the current critical daemon failure under the same server lock.
+func lockLifecycleAuthorityTx(ctx context.Context, tx *sql.Tx, tenantID, ownerID, serverID, stackID string, now time.Time, managedRestart bool) (LifecycleAuthority, error) {
 	if tx == nil || tenantID == "" || ownerID == "" || serverID == "" || stackID == "" {
 		return LifecycleAuthority{}, fmt.Errorf("%w: lifecycle authority binding incomplete", ErrExecutionAdmission)
 	}
@@ -77,17 +88,24 @@ func LockLifecycleAuthorityTx(ctx context.Context, tx *sql.Tx, tenantID, ownerID
 		authority                     = LifecycleAuthority{ServerID: serverID}
 		lifecycle, desired, connected string
 		offering, leaseID, evidence   string
+		target                        serverregistry.RuntimeTarget
+		role                          string
 	)
 	err := tx.QueryRowContext(ctx, `
 		SELECT inventory_revision, revision, generation, COALESCE(worker_id, ''),
 		       lifecycle_state, desired_state, connection_state,
-		       COALESCE(offering, ''), COALESCE(lease_id, ''), COALESCE(runtime_target_evidence_ref, '')
+		       COALESCE(offering, ''), COALESCE(lease_id, ''), COALESCE(runtime_target_evidence_ref, ''),
+		       environment_class, COALESCE(provider_id, ''), COALESCE(provider_target_ref, ''),
+		       COALESCE(availability_owner, ''), COALESCE(operations_owner, ''), runtime_target_observed_at,
+		       COALESCE(metadata_json->>$5, '')
 		FROM servers
 		WHERE tenant_id = $1 AND owner_subject_id = $2 AND id = $3 AND stack_id = $4
 		FOR UPDATE
-	`, tenantID, ownerID, serverID, stackID).Scan(
+	`, tenantID, ownerID, serverID, stackID, nodehandoff.KeyServerNodeRole).Scan(
 		&authority.InventoryRevision, &authority.ServerRevision, &authority.ServerGeneration, &authority.WorkerID,
 		&lifecycle, &desired, &connected, &offering, &leaseID, &evidence,
+		&target.EnvironmentClass, &target.ProviderID, &target.ProviderTargetRef,
+		&target.AvailabilityOwner, &target.OperationsOwner, &target.ObservedAt, &role,
 	)
 	if errors.Is(err, sql.ErrNoRows) {
 		return LifecycleAuthority{}, fmt.Errorf("%w: current inventory binding not found", ErrExecutionAdmission)
@@ -98,13 +116,16 @@ func LockLifecycleAuthorityTx(ctx context.Context, tx *sql.Tx, tenantID, ownerID
 	if authority.InventoryRevision < 1 || authority.ServerRevision < 1 || authority.ServerGeneration < 1 {
 		return LifecycleAuthority{}, fmt.Errorf("%w: current inventory or server revision is missing", ErrExecutionAdmission)
 	}
-	if lifecycle != "active" || desired != "running" || connected != "connected" || strings.TrimSpace(authority.WorkerID) == "" {
+	reachable := connected == "connected" || managedRestart && connected == "degraded"
+	if lifecycle != "active" || desired != "running" || !reachable || strings.TrimSpace(authority.WorkerID) == "" {
 		return LifecycleAuthority{}, fmt.Errorf("%w: runtime server is not active, desired-running, and connected", ErrExecutionAdmission)
 	}
+	target.Offering, target.EvidenceRef = serverregistry.Offering(offering), evidence
 	switch {
 	case (offering == "substrate_vm" || offering == "managed_vps") && leaseID != "":
 		return lockVMLeaseAuthority(ctx, tx, tenantID, ownerID, leaseID, authority, now)
-	case (offering == "self_owned_device" || offering == "external_vps") && leaseID == "" && evidence != "":
+	case (offering == "self_owned_device" || offering == "external_vps") && leaseID == "" && evidence != "",
+		controlplane.OwnerEnrolledServer(target, leaseID, role):
 		authority.Kind = LifecycleAuthorityOwnerServer
 		authority.ID = "server:" + serverID
 		authority.Revision = authority.ServerGeneration
@@ -166,10 +187,20 @@ func lockVMLeaseAuthority(ctx context.Context, tx *sql.Tx, tenantID, ownerID, le
 	return authority, nil
 }
 
-// MatchesAdmission reports whether this authority is still exactly the one an
-// execution was admitted under.
+// MatchesAdmission reports whether this authority is still the one an execution
+// was admitted under. The inventory revision, which moves with every material
+// change, the generation and the authority itself must be the same. The server
+// revision counts every accepted heartbeat, so it may only have moved forward.
 func (a LifecycleAuthority) MatchesAdmission(admission ExecutionAdmission) bool {
-	return a.InventoryRevision == admission.InventoryRevision && a.ServerRevision == admission.ServerRevision &&
+	return a.InventoryRevision == admission.InventoryRevision && a.ServerRevision >= admission.ServerRevision &&
 		a.ServerGeneration == admission.ServerGeneration && a.ID == admission.LifecycleAuthorityID &&
 		a.Revision == admission.LifecycleRevision && a.GenerationID == admission.LifecycleGenerationID
+}
+
+// ContinuesAdmission is MatchesAdmission for a restart that waited for its
+// home: the inventory may have moved forward too. The caller admits the target
+// again on that inventory (ReadmitRestart).
+func (a LifecycleAuthority) ContinuesAdmission(admission ExecutionAdmission) bool {
+	admission.InventoryRevision = max(admission.InventoryRevision, a.InventoryRevision)
+	return a.MatchesAdmission(admission)
 }

@@ -22,6 +22,7 @@ const (
 	metadataKeyKombifyMeAddressLayout = "kombify_me_address_layout"
 	metadataKeyKombifyMeAddressZone   = "kombify_me_address_zone"
 	metadataKeyKombifyMeLoginHost     = "kombify_me_login_host"
+	metadataKeyKombifyMeHubHost       = "kombify_me_hub_host"
 	// metadataKeyKombifyMeRouteHosts lists the registered route hostnames
 	// (comma separated, sorted) the managed origin certificate covers.
 	metadataKeyKombifyMeRouteHosts = "kombify_me_route_hosts"

@@ -8,6 +8,8 @@ import (
 	"maps"
 	"slices"
 	"strings"
+
+	"github.com/kombifyio/homelab/pkg/controlplane"
 )
 
 // The owner's two choices for a privileged access policy that a StackSpec
@@ -25,30 +27,10 @@ const (
 	PrivilegedRouteKeepRemote = "keep-remote"
 )
 
-// privilegedAccess reports whether a policy guards a LAN-bound privilege:
-// every privilege except an ordinary user route and the sign-in surface
-// (StackKits foundation #AccessLANBoundPrivilegesV2).
-func privilegedAccess(policy map[string]any) bool {
-	privilege, _ := policy["privilege"].(string)
-	return privilege != "" && privilege != "user" && privilege != "sign-in"
-}
-
 // LegacyPrivilegedPolicies returns the access policies of a committed
-// StackSpec that the current contract refuses: privileged, not local-only and
-// without ownerRemoteOptIn true. Sorted.
+// StackSpec that the current contract refuses. Sorted.
 func LegacyPrivilegedPolicies(spec map[string]any) []string {
-	access, _ := spec["access"].(map[string]any)
-	var refs []string
-	for ref, raw := range access {
-		policy, _ := raw.(map[string]any)
-		exposure, _ := policy["exposure"].(string)
-		if !privilegedAccess(policy) || exposure == "" || exposure == "local-only" || policy["ownerRemoteOptIn"] == true {
-			continue
-		}
-		refs = append(refs, ref)
-	}
-	slices.Sort(refs)
-	return refs
+	return controlplane.RefusedPrivilegedPolicies(spec)
 }
 
 // PrivilegedRouteChoices returns the choices the StackSpec's kit admits. A
@@ -85,7 +67,10 @@ type PrivilegedRouteNoticeRoute struct {
 
 // SettlePrivilegedRoutes returns a copy of the committed StackSpec with every
 // refused privileged policy settled by the owner's choice, and the notice per
-// policy. choices must name exactly the refused policies.
+// policy. choices must name exactly the refused policies. The release that
+// brought the opt-in also retired access.<policy>.lanStepDown: a StackSpec
+// that still stores it is refused whatever its value, so the settlement drops
+// it from every policy.
 func SettlePrivilegedRoutes(committed map[string]any, choices map[string]string) (map[string]any, []PrivilegedRouteNotice, error) {
 	refs := LegacyPrivilegedPolicies(committed)
 	if len(refs) == 0 {
@@ -117,6 +102,11 @@ func SettlePrivilegedRoutes(committed map[string]any, choices map[string]string)
 		}
 		access[ref] = policy
 		notices = append(notices, privilegedRouteNotice(committed, ref, choice))
+	}
+	for _, raw := range access {
+		if policy, ok := raw.(map[string]any); ok {
+			delete(policy, retiredLANStepDownField)
+		}
 	}
 	return candidate, notices, nil
 }
@@ -261,8 +251,35 @@ func cloneSpecValue(value any) any {
 // read the stack, an agent included, can prepare it; only the owner submits
 // one option through the exact rollout retry.
 type PrivilegedRouteDecision struct {
-	AccessPolicyRefs []string                `json:"access_policy_refs"`
-	Options          []PrivilegedRouteOption `json:"options"`
+	AccessPolicyRefs []string `json:"access_policy_refs"`
+	// RefusedFields names every stored setting the current release does not
+	// accept, for example access.cloud-public-admin.exposure. Sorted.
+	RefusedFields []string                `json:"refused_fields"`
+	Options       []PrivilegedRouteOption `json:"options"`
+	// Attempt is set once a choice was sent to the server and the server has
+	// not applied it yet: "running" while its rollout can still finish, else
+	// "failed". After a failed one the choice can be repeated or changed.
+	Attempt string `json:"attempt,omitempty"`
+}
+
+const (
+	PrivilegedRouteAttemptRunning = "running"
+	PrivilegedRouteAttemptFailed  = "failed"
+)
+
+// WithAttempt returns the decision with the state of the choice already sent.
+// The release confirmed that choice when it was sent, so it can be repeated.
+func (d *PrivilegedRouteDecision) WithAttempt(attempt string, sent map[string]any) *PrivilegedRouteDecision {
+	if d == nil {
+		return nil
+	}
+	copied := *d
+	copied.Attempt = attempt
+	chosen, known := d.PreparedOption(sent)
+	if !known {
+		return &copied
+	}
+	return copied.withCorrection(CorrectionReady, func(option PrivilegedRouteOption) bool { return option.Choice == chosen.Choice })
 }
 
 // PrivilegedRouteOption is one choice applied to every refused policy.
@@ -273,6 +290,12 @@ type PrivilegedRouteOption struct {
 	// FreshSecondFactor is true when submitting it needs a multi-factor
 	// sign-in from the last five minutes.
 	FreshSecondFactor bool `json:"fresh_second_factor"`
+	// Changes lists each setting the candidate corrects, with its stored and
+	// its proposed value.
+	Changes []StackSpecFieldChange `json:"changes"`
+	// Correction tells whether the pinned StackKits release replaces the
+	// stored StackSpec with this candidate: one of the Correction values.
+	Correction string `json:"correction"`
 }
 
 // PreparePrivilegedRouteDecision returns the decision a committed StackSpec
@@ -282,7 +305,7 @@ func PreparePrivilegedRouteDecision(committed map[string]any) *PrivilegedRouteDe
 	if len(refs) == 0 {
 		return nil
 	}
-	decision := &PrivilegedRouteDecision{AccessPolicyRefs: refs}
+	decision := &PrivilegedRouteDecision{AccessPolicyRefs: refs, RefusedFields: refusedStackSpecFields(committed, refs)}
 	for _, choice := range PrivilegedRouteChoices(committed) {
 		choices := make(map[string]string, len(refs))
 		for _, ref := range refs {
@@ -295,27 +318,12 @@ func PreparePrivilegedRouteDecision(committed map[string]any) *PrivilegedRouteDe
 		decision.Options = append(decision.Options, PrivilegedRouteOption{
 			Choice: choice, CandidateSpec: candidate, Notices: notices,
 			FreshSecondFactor: choice == PrivilegedRouteKeepRemote,
+			Changes:           stackSpecFieldChanges(committed, candidate),
+			Correction:        CorrectionUnverified,
 		})
 	}
 	if len(decision.Options) == 0 {
 		return nil
 	}
 	return decision
-}
-
-// SettledPrivilegedRouteChoices returns keep-remote for every privileged
-// access policy of a StackSpec that is reachable from outside with the owner
-// opt-in. A replay of an approved settlement needs the same fresh second
-// factor for them as the decision itself; a local-only settlement names none.
-func SettledPrivilegedRouteChoices(spec map[string]any) map[string]string {
-	access, _ := spec["access"].(map[string]any)
-	choices := map[string]string{}
-	for ref, raw := range access {
-		policy, _ := raw.(map[string]any)
-		exposure, _ := policy["exposure"].(string)
-		if privilegedAccess(policy) && exposure != "" && exposure != "local-only" && policy["ownerRemoteOptIn"] == true {
-			choices[ref] = PrivilegedRouteKeepRemote
-		}
-	}
-	return choices
 }

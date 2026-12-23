@@ -78,7 +78,6 @@
     <div class="detail-copy">
       <h3>{tr("wizard.login.signin.title")}</h3>
       <p>{tr("wizard.login.signin.description")}</p>
-      <p>{tr("wizard.login.signin.noTransfer")}</p>
     </div>
     {#if config.owner.source === "local" && !owner.bootstrapSkipped}
       <label class="username-field" for="owner-username"
@@ -136,6 +135,7 @@
     </div>
     <h3 id="passkey-title">{tr("wizard.login.passkey.title")}</h3>
     <p>{tr("wizard.login.passkey.description")}</p>
+    <p>{tr("wizard.login.signin.noTransfer")}</p>
     <div class="next-step">
       <CircleCheck size={16} aria-hidden="true" /><strong
         >{tr("wizard.login.passkey.afterSetup")}</strong

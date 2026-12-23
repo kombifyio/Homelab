@@ -1,6 +1,11 @@
 package providercontrol
 
-import "testing"
+import (
+	"testing"
+	"time"
+
+	"github.com/kombifyio/homelab/internal/runtimeproduct/vmlease"
+)
 
 // A handle minted for the wrong provider would attest custody the platform does
 // not hold, so a mis-keyed registration must read as absent rather than as the
@@ -42,5 +47,35 @@ func TestManagedCredentialAuthoritySetIsPerProvider(t *testing.T) {
 	}
 	if _, ok := ManagedCredentialAuthoritySet(nil).Authority("ionos"); ok {
 		t.Fatal("nil set resolved an authority")
+	}
+}
+
+// An adapter that tells its own commands apart by connection must accept the
+// reference the handle really carries, and only that one.
+func TestManagedCredentialAuthorityRecognizesIssuedConnection(t *testing.T) {
+	now := time.Date(2026, 12, 22, 0, 0, 0, 0, time.UTC)
+	authority := ManagedCredentialAuthority{
+		ProviderID: "gcp", Version: "compute-v1", GrantID: "managed-vps", Scope: "compute",
+		CustodyRef:    "custody://render/gcp/provider-bundle",
+		ConnectionRef: "provider-connection://gcp/compute/project-a/europe-west3",
+		ValidUntil:    now.Add(time.Hour),
+	}
+	lease := vmlease.Lease{Subject: vmlease.Subject{Kind: "user", ID: "auth0|owner"}}
+	handle, err := managedCredentialHandle("tenant-1", lease, now, authority)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !authority.IssuedConnection(handle.ConnectionRef) {
+		t.Fatalf("issued connection %q was not recognized", handle.ConnectionRef)
+	}
+	for _, project := range []string{"project-b", "project-a/europe-west3-extra"} {
+		other := authority
+		other.ConnectionRef = "provider-connection://gcp/compute/" + project
+		if other.IssuedConnection(handle.ConnectionRef) {
+			t.Fatalf("connection of %q recognized a foreign reference", project)
+		}
+	}
+	if (ManagedCredentialAuthority{}).IssuedConnection(handle.ConnectionRef) {
+		t.Fatal("an empty authority recognized a connection")
 	}
 }

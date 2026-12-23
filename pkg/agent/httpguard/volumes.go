@@ -2,6 +2,7 @@ package httpguard
 
 import (
 	"context"
+	"math"
 	"os"
 	"path"
 	"path/filepath"
@@ -31,6 +32,135 @@ type HostVolume struct {
 	Filesystem string `json:"filesystem,omitempty"`
 	Label      string `json:"label,omitempty"`
 	External   bool   `json:"external,omitempty"`
+}
+
+// HostStorageCapacity is the observed filesystem and free space of the host's
+// container/application data root, matching StackKits Inventory storageCapacity.
+type HostStorageCapacity struct {
+	SourceRef         string  `json:"source_ref,omitempty"`
+	Path              string  `json:"path,omitempty"`
+	FreeGiB           float64 `json:"free_gib,omitempty"`
+	FilesystemType    string  `json:"filesystem_type,omitempty"`
+	FilesystemClass   string  `json:"filesystem_class,omitempty"`
+	SupportsOwnership bool    `json:"supports_ownership,omitempty"`
+}
+
+// ObserveDataRootStorageCapacity observes the filesystem class, type, POSIX
+// ownership capability, and free GiB of /var/lib/docker (or / when absent) on
+// Linux so StackKits feasibility can verify storageFilesystem requirements.
+func ObserveDataRootStorageCapacity(ctx context.Context) *HostStorageCapacity {
+	if runtime.GOOS != "linux" {
+		return nil
+	}
+	sourceRef := "system.container.dataRoot"
+	target := "/var/lib/docker"
+	if info, err := os.Stat(target); err != nil || !info.IsDir() {
+		sourceRef = "storage.dataRoot"
+		target = "/"
+	}
+	resolved, err := filepath.EvalSymlinks(target)
+	if err != nil {
+		return nil
+	}
+	resolved = path.Clean(resolved)
+	partitions, err := disk.PartitionsWithContext(ctx, true)
+	if err != nil {
+		return nil
+	}
+	var bestMount, bestFstype, bestDevice string
+	ambiguous := false
+	for _, p := range partitions {
+		mp := path.Clean(strings.TrimSpace(p.Mountpoint))
+		if mp == "" || !strings.HasPrefix(mp, "/") {
+			continue
+		}
+		if mp != "/" && resolved != mp && !strings.HasPrefix(resolved, mp+"/") {
+			continue
+		}
+		fstype := strings.ToLower(strings.TrimSpace(p.Fstype))
+		if len(mp) > len(bestMount) {
+			bestMount, bestFstype, bestDevice, ambiguous = mp, fstype, strings.TrimSpace(p.Device), false
+		} else if len(mp) == len(bestMount) && mp == bestMount && bestMount != "" {
+			if fstype != bestFstype || strings.TrimSpace(p.Device) != bestDevice {
+				ambiguous = true
+			}
+		}
+	}
+	if bestMount == "" || bestFstype == "" {
+		return nil
+	}
+	usage, err := disk.UsageWithContext(ctx, resolved)
+	if err != nil || usage == nil {
+		return nil
+	}
+	fsClass, supportsOwnership := "unknown", false
+	if !ambiguous {
+		fsClass, supportsOwnership = classifyDataRootFilesystem(bestFstype, bestDevice)
+	}
+	return SanitizeHostStorageCapacity(&HostStorageCapacity{
+		SourceRef:         sourceRef,
+		Path:              target,
+		FreeGiB:           math.Floor(float64(usage.Free) / float64(hostVolumeMinBytes)),
+		FilesystemType:    bestFstype,
+		FilesystemClass:   fsClass,
+		SupportsOwnership: supportsOwnership,
+	})
+}
+
+func classifyDataRootFilesystem(fstype, device string) (string, bool) {
+	switch strings.ToLower(strings.TrimSpace(fstype)) {
+	case "ext2", "ext3", "ext4", "xfs", "btrfs", "zfs":
+		return "local-posix", true
+	case "9p", "afs", "ceph", "cifs", "fuse.sshfs", "glusterfs", "nfs", "nfs4", "smb3", "sshfs":
+		return "network", false
+	case "exfat", "fat", "hfs", "hfsplus", "iso9660", "msdos", "ntfs", "ntfs3", "udf", "vfat":
+		return "non-posix", false
+	case "aufs", "devtmpfs", "overlay", "ramfs", "squashfs", "tmpfs":
+		return "ephemeral", false
+	}
+	dev := strings.ToLower(strings.TrimSpace(device))
+	if strings.HasPrefix(dev, "//") || strings.HasPrefix(dev, "nfs:") || strings.HasPrefix(dev, "cifs:") {
+		return "network", false
+	}
+	return "unknown", false
+}
+
+// SanitizeHostStorageCapacity validates a Guard-reported data-root storage
+// observation against the closed StackKits storageCapacity contract.
+func SanitizeHostStorageCapacity(cap *HostStorageCapacity) *HostStorageCapacity {
+	if cap == nil {
+		return nil
+	}
+	sourceRef := strings.TrimSpace(cap.SourceRef)
+	if sourceRef != "system.container.dataRoot" && sourceRef != "storage.dataRoot" {
+		return nil
+	}
+	cleanPath := strings.TrimSpace(cap.Path)
+	if cleanPath == "" || !strings.HasPrefix(cleanPath, "/") || strings.Contains(cleanPath, "..") {
+		return nil
+	}
+	cleanPath = path.Clean(cleanPath)
+	if math.IsNaN(cap.FreeGiB) || math.IsInf(cap.FreeGiB, 0) || cap.FreeGiB < 0 {
+		return nil
+	}
+	fsClass := strings.ToLower(strings.TrimSpace(cap.FilesystemClass))
+	switch fsClass {
+	case "local-posix", "network", "non-posix", "ephemeral", "unknown":
+	default:
+		return nil
+	}
+	fsType := strings.ToLower(strings.TrimSpace(cap.FilesystemType))
+	if len(fsType) > 64 {
+		return nil
+	}
+	return &HostStorageCapacity{
+		SourceRef:         sourceRef,
+		Path:              cleanPath,
+		FreeGiB:           math.Floor(cap.FreeGiB),
+		FilesystemType:    fsType,
+		FilesystemClass:   fsClass,
+		SupportsOwnership: cap.SupportsOwnership && fsClass == "local-posix",
+	}
 }
 
 // ObserveDataVolumes lists filesystems a customer can use for package data.

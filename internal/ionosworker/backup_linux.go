@@ -135,6 +135,32 @@ func (store *BackupStore) read(ctx context.Context, manifest providercontrol.ION
 	return nil
 }
 
+// purge deletes every backup of one generation. A restore accepts only the
+// generation that wrote the backup, so none is of use once that is removed. The
+// prefix is safe: the handler admits only the spec the worker derives itself.
+func (store *BackupStore) purge(ctx context.Context, spec providercontrol.IONOSSharedPoolSpec) error {
+	if spec.VolumePrefix == "" {
+		return errors.New("worker R2 prefix refused")
+	}
+	ctx, cancel := context.WithTimeout(ctx, 2*time.Minute)
+	defer cancel()
+	pages := s3.NewListObjectsV2Paginator(store.client, &s3.ListObjectsV2Input{
+		Bucket: aws.String(store.bucket), Prefix: aws.String(spec.VolumePrefix + "backups/"),
+	})
+	for pages.HasMorePages() {
+		page, err := pages.NextPage(ctx)
+		if err != nil {
+			return errors.New("worker R2 list failed")
+		}
+		for _, object := range page.Contents {
+			if _, err := store.client.DeleteObject(ctx, &s3.DeleteObjectInput{Bucket: aws.String(store.bucket), Key: object.Key}); err != nil {
+				return errors.New("worker R2 delete failed")
+			}
+		}
+	}
+	return nil
+}
+
 func (store *BackupStore) restore(ctx context.Context, spec providercontrol.IONOSSharedPoolSpec, volume string, manifest *providercontrol.IONOSSharedPoolBackupManifest) error {
 	ctx, cancel := context.WithTimeout(ctx, 6*time.Minute)
 	defer cancel()

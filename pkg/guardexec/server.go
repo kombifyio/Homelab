@@ -17,6 +17,7 @@ import (
 
 	"google.golang.org/protobuf/encoding/protojson"
 
+	agentpkg "github.com/kombifyio/homelab/pkg/agent"
 	"github.com/kombifyio/homelab/pkg/api/agentpb"
 	"github.com/kombifyio/homelab/pkg/drivehealth"
 	"github.com/kombifyio/homelab/pkg/guardbinding"
@@ -160,6 +161,25 @@ func (s *Server) logDenial(op string, denial *Denial) {
 	s.log().Log(context.Background(), level, "guard_executor_request_denied", "op", op, "code", denial.Code, "reason", denial.Message)
 }
 
+// runsBesideHostedProfile lists the governed operations that never apply a
+// StackKit, so they can hold the shared applied-profile lock while they run.
+func runsBesideHostedProfile(operation agentpb.StackKitOperation) bool {
+	switch operation {
+	case agentpb.StackKitOperation_STACKKIT_OPERATION_VERIFY,
+		agentpb.StackKitOperation_STACKKIT_OPERATION_SERVICE_START,
+		agentpb.StackKitOperation_STACKKIT_OPERATION_SERVICE_STOP,
+		agentpb.StackKitOperation_STACKKIT_OPERATION_SERVICE_RESTART,
+		agentpb.StackKitOperation_STACKKIT_OPERATION_APPLICATION_CONTROL,
+		agentpb.StackKitOperation_STACKKIT_OPERATION_HOST_CONTAINER_ACTION,
+		agentpb.StackKitOperation_STACKKIT_OPERATION_HOST_SYSTEMD_ACTION,
+		agentpb.StackKitOperation_STACKKIT_OPERATION_BACKUP_STATUS,
+		agentpb.StackKitOperation_STACKKIT_OPERATION_BACKUP_RUN:
+		return true
+	default:
+		return false
+	}
+}
+
 func (s *Server) dispatch(ctx context.Context, request Request, out *frameWriter) *Denial {
 	switch request.Op {
 	case OpStackKitExecute:
@@ -171,7 +191,24 @@ func (s *Server) dispatch(ctx context.Context, request Request, out *frameWriter
 				return name == stackkitcommand.ReviewedConnectorCapability
 			})
 		}
-		return out.result(map[string][]string{"capabilities": capabilities})
+		answer := CapabilitiesAnswer{Capabilities: capabilities}
+		if observer, ok := s.Backend.(TerminalObserver); ok {
+			observation := observer.TerminalObservation(ctx)
+			answer.Terminal = &observation
+			if observation.Available() {
+				answer.Capabilities = append(slices.Clone(capabilities), TerminalContainerCapability)
+			}
+		}
+		return out.result(answer)
+	case OpInstalledUpdateSupport:
+		backend, ok := s.Backend.(interface {
+			InstalledUpdateSupport(context.Context) (*stackkitcommand.InstalledUpdateSupport, error)
+		})
+		if !ok {
+			return deny(CodeUnavailable, "installed update support unavailable")
+		}
+		result, err := backend.InstalledUpdateSupport(ctx)
+		return resultOrFailure(out, result, err)
 	case OpRuntimeDescribe:
 		description, err := s.Backend.RuntimeDescribe(ctx)
 		if err != nil {
@@ -217,7 +254,7 @@ func (s *Server) dispatch(ctx context.Context, request Request, out *frameWriter
 			return deny(CodeInvalidRequest, "%v", err)
 		}
 		switch params.Kind {
-		case DockerProbeVersion, DockerProbeContainers, DockerProbeStats:
+		case DockerProbeVersion, DockerProbeContainers, DockerProbeStats, DockerProbeStarts, DockerProbeTerminal:
 		default:
 			return deny(CodeNotAllowed, "unknown container probe %q", params.Kind)
 		}
@@ -264,6 +301,45 @@ func (s *Server) dispatch(ctx context.Context, request Request, out *frameWriter
 		}
 		observation, err := s.Backend.HouseholdList(ctx)
 		return resultOrFailure(out, observation, err)
+	case OpHomeObserve:
+		if len(request.Params) > 0 {
+			return deny(CodeInvalidRequest, "%s takes no parameters", OpHomeObserve)
+		}
+		return out.result(agentpkg.ObserveStackKitHome(ctx))
+	case OpRecoveryResume:
+		if len(request.Params) > 0 {
+			return deny(CodeInvalidRequest, "%s takes no parameters", OpRecoveryResume)
+		}
+		// Admitted on a host in Guard recovery too: it only lets people sign
+		// in again.
+		backend, ok := s.Backend.(interface {
+			ResumeIdentityRuntime(context.Context) (Observation, error)
+		})
+		if !ok {
+			return deny(CodeUnavailable, "the recovery cleanup is unavailable on this executor")
+		}
+		observation, err := backend.ResumeIdentityRuntime(ctx)
+		return resultOrFailure(out, observation, err)
+	case OpBackupInterrupted, OpBackupResume:
+		var params BackupOperationParams
+		if err := decodeStrict(request.Params, &params); err != nil {
+			return deny(CodeInvalidRequest, "%v", err)
+		}
+		// Admitted on a host in Guard recovery too: it only starts again what
+		// an interrupted backup stopped.
+		backend, ok := s.Backend.(interface {
+			InterruptedBackups(context.Context, string) (BackupInterruption, error)
+			ResumeBackup(context.Context, string) (BackupInterruption, error)
+		})
+		if !ok {
+			return deny(CodeUnavailable, "interrupted backups are not observable on this executor")
+		}
+		read := backend.InterruptedBackups
+		if request.Op == OpBackupResume {
+			read = backend.ResumeBackup
+		}
+		result, err := read(ctx, params.OperationID)
+		return resultOrFailure(out, result, err)
 	case OpPowerApplicationsStop:
 		var params PowerApplicationsParams
 		if err := decodeStrict(request.Params, &params); err != nil {
@@ -285,6 +361,16 @@ func (s *Server) dispatch(ctx context.Context, request Request, out *frameWriter
 			return deny(CodeUnavailable, "power protection is not enabled on this executor")
 		}
 		result, err := backend.PowerStorageQuiesce(ctx, params.Units)
+		return resultOrFailure(out, result, err)
+	case OpTerminalUnitsConverge:
+		if len(request.Params) > 0 {
+			return deny(CodeInvalidRequest, "%s takes no parameters", OpTerminalUnitsConverge)
+		}
+		backend, ok := s.Backend.(TerminalUnitsBackend)
+		if !ok {
+			return deny(CodeUnknownOperation, "this executor does not converge terminal units")
+		}
+		result, err := backend.ConvergeTerminalUnits(ctx)
 		return resultOrFailure(out, result, err)
 	case OpPowerOff:
 		if len(request.Params) > 0 {
@@ -383,6 +469,9 @@ func (s *Server) execute(ctx context.Context, raw json.RawMessage, out *frameWri
 	if err := (protojson.UnmarshalOptions{}).Unmarshal(params.Command, command); err != nil {
 		return deny(CodeInvalidRequest, "the command is not a typed StackKits command")
 	}
+	if params.RequireSignedRuntime != (command.AutomaticPolicyAuthorized || command.GetUpdateInspection() != nil) {
+		return deny(CodeBindingMismatch, "the runtime proof requirement differs from the admitted update policy")
+	}
 	if err := stackkitcommand.ValidateCommand(command); err != nil {
 		return deny(CodeInvalidRequest, "%v", err)
 	}
@@ -392,6 +481,25 @@ func (s *Server) execute(ctx context.Context, raw json.RawMessage, out *frameWri
 	}
 	mutating := stackkitcommand.IsMutatingCommand(command)
 	isRIL := command.RilExecutionProof != nil
+	observation := command.GetReleaseObservation() != nil
+	inspection := command.GetUpdateInspection() != nil
+	if observation && (s.Pins == nil || binding.ContractVersion != guardbinding.ContractVersion || binding.TenantID == "" || binding.ServerID == "" || binding.WorkerID == "") {
+		return deny(CodeBindingMismatch, "release observation requires a signed server binding")
+	}
+	if inspection {
+		read := command.GetUpdateInspection()
+		now := s.now().Unix()
+		if s.Pins == nil || binding.ContractVersion != guardbinding.ContractVersion || binding.TenantID == "" || binding.ServerID == "" || binding.WorkerID == "" || binding.Signature == "" || read.IssuedAtUnix <= 0 || read.IssuedAtUnix > now || read.ExpiresAtUnix <= now || read.ExpiresAtUnix <= read.IssuedAtUnix || read.ExpiresAtUnix-read.IssuedAtUnix > 90 || time.Unix(read.ExpiresAtUnix, 0).After(binding.AuthorityExpiresAt) {
+			return deny(CodeBindingMismatch, "inspection requires a current signed server binding and short-lived authority")
+		}
+		if s.RILIdentity == nil {
+			return deny(CodeUnavailable, "inspection enrolled identity unavailable")
+		}
+		identity, err := s.RILIdentity()
+		if err != nil || identity.TenantID != binding.TenantID || identity.ServerID != binding.ServerID {
+			return deny(CodeBindingMismatch, "inspection differs from enrolled host identity")
+		}
+	}
 	connector := stackkitcommand.IsApplicationConnectorOperation(command.Operation)
 	local := binding.ContractVersion == guardbinding.LocalRepairContractVersion
 	if params.LocalGrant != nil && !local {
@@ -411,9 +519,13 @@ func (s *Server) execute(ctx context.Context, raw json.RawMessage, out *frameWri
 		if mutating {
 			return deny(CodeBindingMismatch, "a mutating command needs a control-plane binding")
 		}
+		if !agentpkg.ObservationFolder(ctx, command.GetWorkingDirectory()) {
+			return deny(CodeBindingMismatch, "a folder other than this server's home needs a control-plane binding")
+		}
 	default:
 		return deny(CodeBindingMismatch, "binding contract %q is not supported", binding.ContractVersion)
 	}
+	signed := false
 	if s.Pins != nil && !local {
 		pins, pinErr := s.Pins()
 		if pinErr != nil {
@@ -422,12 +534,13 @@ func (s *Server) execute(ctx context.Context, raw json.RawMessage, out *frameWri
 		// Without a pinned key an unsigned binding verifies, so a process
 		// that can reach the socket could forge one. Observations stay
 		// admissible; a mutation needs a pinned control-plane key.
-		if (mutating || isRIL || connector) && len(pins) == 0 {
+		if (mutating || isRIL || observation || inspection || connector) && len(pins) == 0 {
 			return deny(CodeBindingMismatch, "this host pinned no binding signing key; re-pair kombify Guard before running mutating commands")
 		}
 		if denial := binding.VerifySignature(pins); denial != nil {
 			return deny(CodeBindingMismatch, "%s", denial.Message)
 		}
+		signed = len(pins) > 0 && binding.ContractVersion == guardbinding.ContractVersion
 	}
 	if connector {
 		if denial := s.checkConnectorBinding(binding, command); denial != nil {
@@ -446,9 +559,6 @@ func (s *Server) execute(ctx context.Context, raw json.RawMessage, out *frameWri
 			return deny(CodeBindingMismatch, "RIL command differs from enrolled host identity")
 		}
 		ctx = nodeproof.WithIdentity(ctx, local)
-		var cancel context.CancelFunc
-		ctx, cancel = context.WithDeadline(ctx, binding.AuthorityExpiresAt)
-		defer cancel()
 	}
 	if binding.WorkerGeneration > binding.CurrentGeneration {
 		return deny(CodeBindingMismatch, "the binding generation is newer than the credential generation")
@@ -457,13 +567,19 @@ func (s *Server) execute(ctx context.Context, raw json.RawMessage, out *frameWri
 		return deny(CodeAuthorityExpired, "the authority to run this command expired")
 	}
 	if isRIL {
-		// RIL admission is Verify-only. Holding the shared applied-profile lock
-		// through this bounded subprocess prevents cached proofs surviving a
-		// Full Local activation; Apply takes the exclusive side of this lock.
-		if command.Operation != agentpb.StackKitOperation_STACKKIT_OPERATION_VERIFY {
-			return deny(CodeNotAllowed, "RIL authority admits Verify only")
+		// Holding the shared applied-profile lock through this bounded
+		// subprocess prevents cached proofs surviving a Full Local activation;
+		// Apply takes the exclusive side of this lock. An operation that applies
+		// would therefore wait for itself and is not admitted here. The proof
+		// itself is verified by the executor right before the command starts.
+		// The short claim bounds only the wait for the lock. A started command
+		// runs under its own timeout: a restart outlives a 30 second claim.
+		if !runsBesideHostedProfile(command.Operation) {
+			return deny(CodeNotAllowed, "RIL authority does not admit this operation on the privileged executor")
 		}
-		release, err := nodeproof.AcquireHostedProfile(ctx)
+		lockCtx, cancel := context.WithDeadline(ctx, binding.AuthorityExpiresAt)
+		release, err := nodeproof.AcquireHostedProfile(lockCtx)
+		cancel()
 		if err != nil {
 			return deny(CodeUnavailable, "RIL applied profile unavailable")
 		}
@@ -483,6 +599,9 @@ func (s *Server) execute(ctx context.Context, raw json.RawMessage, out *frameWri
 		if !fresh {
 			return deny(CodeReplayed, "command %s was already admitted on this host", binding.CommandID)
 		}
+	}
+	if signed && !isRIL {
+		ctx = context.WithValue(ctx, controlPlaneCommand{}, true)
 	}
 	result := s.Backend.Execute(ctx, command,
 		func(ref ProcessRef) { _ = out.frame(Frame{Type: FrameProcess, Process: &ref}) },
@@ -515,15 +634,39 @@ func drainRefused(conn net.Conn) {
 type frameWriter struct {
 	mu sync.Mutex
 	w  io.Writer
+	// closed is set once a terminal session wrote its result (final);
+	// nothing is written after it.
+	closed bool
 }
 
 func (f *frameWriter) frame(frame Frame) *Denial {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	return f.frameLocked(frame)
+}
+
+func (f *frameWriter) frameLocked(frame Frame) *Denial {
+	if f.closed {
+		return deny(CodeUnavailable, "the session already delivered its result")
+	}
 	if err := writeRecord(f.w, frame); err != nil {
 		return deny(CodeUnavailable, "the daemon went away: %v", err)
 	}
 	return nil
+}
+
+// final writes a terminal session's result as its last frame: every later
+// frame is refused, whether or not this one was delivered.
+func (f *frameWriter) final(value any) *Denial {
+	payload, err := json.Marshal(value)
+	if err != nil {
+		return deny(CodeFailed, "the result cannot be encoded")
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	denial := f.frameLocked(Frame{Type: FrameResult, Payload: payload})
+	f.closed = true
+	return denial
 }
 
 func (f *frameWriter) result(value any) *Denial {

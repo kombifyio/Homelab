@@ -1,5 +1,99 @@
 export type JobObservationPhase = "preparation" | "rollout" | "verification";
 
+export const MANAGED_RUNTIME_PROVIDER_IDS = ["ionos", "centron", "gcp"] as const;
+export type ManagedRuntimeProviderID =
+  (typeof MANAGED_RUNTIME_PROVIDER_IDS)[number];
+export type ManagedRuntimeProviderSelection = ManagedRuntimeProviderID | "any";
+export const MANAGED_RUNTIME_PROVIDER_SELECTIONS = [
+  "any",
+  ...MANAGED_RUNTIME_PROVIDER_IDS,
+] as const;
+
+export type ManagedPaidJourneyID = "B4" | "B5" | "B6" | "B7";
+
+export function isManagedRuntimeProviderID(
+  value: unknown,
+): value is ManagedRuntimeProviderID {
+  return (
+    typeof value === "string" &&
+    (MANAGED_RUNTIME_PROVIDER_IDS as readonly string[]).includes(value)
+  );
+}
+
+export function isManagedRuntimeProviderSelection(
+  value: unknown,
+): value is ManagedRuntimeProviderSelection {
+  return value === "any" || isManagedRuntimeProviderID(value);
+}
+
+export function managedJourneyIdForProvider(
+  provider: ManagedRuntimeProviderSelection,
+): ManagedPaidJourneyID {
+  switch (provider) {
+    case "ionos":
+      return "B4";
+    case "centron":
+      return "B5";
+    case "gcp":
+      return "B6";
+    case "any":
+      return "B7";
+  }
+}
+
+export function managedProvisionTimeoutMs(providerId?: string): number {
+  const normalized = String(providerId ?? "").trim().toLowerCase();
+  return normalized === "ionos" || normalized === "any" ? 900_000 : 540_000;
+}
+
+export interface ManagedProviderAvailabilityLike {
+  state?: string;
+  reason_code?: string;
+}
+
+export interface ManagedCreationPauseLike {
+  state?: string;
+  reason_code?: string;
+  provider_availability?: ManagedProviderAvailabilityLike;
+}
+
+export interface ManagedOfferingOrderLike {
+  id?: string;
+  provider_order?: readonly string[];
+  provider_packages?: Record<string, unknown>;
+}
+
+/**
+ * Mirrors ManagedProviderChoice (app/src/lib/creation/managed-provider-choice.svelte.ts):
+ * keeps providers the offering carries in provider_order, drops held or unavailable
+ * ones, and ranks confirmed available providers ahead of unanswered/unknown ones.
+ */
+export function rankAvailableManagedProviders(
+  offering: ManagedOfferingOrderLike | undefined,
+  pauses: Partial<Record<ManagedRuntimeProviderID, ManagedCreationPauseLike | null>>,
+): ManagedRuntimeProviderID[] {
+  const packages = offering?.provider_packages ?? {};
+  const order = Array.isArray(offering?.provider_order)
+    ? offering.provider_order
+    : [];
+  const rank = (value: string) =>
+    order.includes(value) ? order.indexOf(value) : order.length;
+  const candidates = MANAGED_RUNTIME_PROVIDER_IDS.filter((id) =>
+    Boolean(packages[id]),
+  ).toSorted((left, right) => rank(left) - rank(right));
+  const isHeld = (pause: ManagedCreationPauseLike | null | undefined) =>
+    pause != null &&
+    (pause.state !== "ready" ||
+      pause.provider_availability?.state === "unavailable");
+  const isAvailable = (pause: ManagedCreationPauseLike | null | undefined) =>
+    pause?.provider_availability?.state === "available";
+  const free = candidates.filter((id) => !isHeld(pauses[id]));
+  return [
+    ...free.filter((id) => isAvailable(pauses[id])),
+    ...free.filter((id) => !isAvailable(pauses[id])),
+  ];
+}
+
 export interface JobObservationSnapshot {
   phase: JobObservationPhase;
   deadline_ms: number;
@@ -19,11 +113,16 @@ export interface JobObservation {
 
 export interface ManagedRuntimeObservationBudgets {
   setupMs: number;
+  createMs: number;
   preparationMs: number;
   rolloutMs: number;
   backendVerificationMs: number;
   verificationMs: number;
+  day2Ms: number;
+  kombifyMeMs: number;
+  lifecycleMs: number;
   cleanupMs: number;
+  deadlineMs?: number;
   totalMs: number;
 }
 
@@ -78,6 +177,7 @@ export function createJobObservation(
   rolloutTimeoutMs?: number,
   startedAtMs = Date.now(),
   verificationTimeoutMs?: number,
+  hardDeadlineMs?: number,
 ): JobObservation {
   const preparationTimeout = requirePositiveTimeout(
     preparationTimeoutMs,
@@ -92,9 +192,15 @@ export function createJobObservation(
     verificationTimeoutMs === undefined
       ? undefined
       : requirePositiveTimeout(verificationTimeoutMs, "verificationTimeoutMs");
+  const hardDeadline =
+    hardDeadlineMs === undefined
+      ? undefined
+      : requireFiniteTime(hardDeadlineMs, "hardDeadlineMs");
+  const clampDeadline = (candidateMs: number) =>
+    hardDeadline === undefined ? candidateMs : Math.min(candidateMs, hardDeadline);
 
   let phase: JobObservationPhase = "preparation";
-  let deadlineMs = startedAt + preparationTimeout;
+  let deadlineMs = clampDeadline(startedAt + preparationTimeout);
   let expired = false;
   let terminalObserved = false;
   let lastJob: Record<string, unknown> | undefined;
@@ -150,7 +256,7 @@ export function createJobObservation(
       // neither repeated steps nor a backstep may renew this deadline.
       phase = "verification";
       verificationStartedAtMs = now;
-      deadlineMs = now + verificationTimeout;
+      deadlineMs = clampDeadline(now + verificationTimeout);
     } else if (
       !expired &&
       phase === "preparation" &&
@@ -160,7 +266,7 @@ export function createJobObservation(
     ) {
       phase = "rollout";
       rolloutStartedAtMs = now;
-      deadlineMs = now + rolloutTimeout;
+      deadlineMs = clampDeadline(now + rolloutTimeout);
     } else {
       markExpired(now);
     }
@@ -176,42 +282,40 @@ export function createJobObservation(
 export function managedRuntimeObservationBudgets(
   env: Record<string, string | undefined> = process.env,
 ): ManagedRuntimeObservationBudgets {
-  const setupMs = 420_000;
-  // IONOS datacenter creates have taken about 75 minutes (2026-09-23); a
-  // shorter preparation window expires before Guard can enroll and the
-  // cleanup then races the still-running provision.
+  // Routine paid B4-B7 budget: max 30 min end-to-end including admission and
+  // cleanup. Stop new work once only the cleanup reserve remains.
+  const setupMs = 120_000;
+  const createMs = 180_000;
   const preparationMs = boundedPositiveInteger(
     env.HOMELAB_RUNTIME_E2E_MANAGED_PROVISION_TIMEOUT_MS,
-    570_000,
-    5_400_000,
+    managedProvisionTimeoutMs(env.HOMELAB_RUNTIME_E2E_PROVIDER_ID),
+    900_000,
   );
-  // The product's own limit for a managed Cloud Kit rollout
-  // (pkg/jobs/stackkit_lifecycle.go managedStackKitSequenceBudget): pre-apply
-  // 275 s, the modern Cloud bring-up 550 s, two applies of 730 s and the
-  // origin certificate 80 s, 2365 s in all. A shorter observation gives up on
-  // a rollout the product still runs (window m04-20261031-y, B4 on IONOS).
-  const rolloutMs = 2_400_000;
-  // Existing typed product limits after Apply: Verify (300 + 30 grace),
-  // node Plan (300 + 30), backup configure (900 + 30), Advanced restore
-  // drill (900 + 30), plus 30 seconds for polling and result persistence.
-  // See pkg/jobs/stackkit_lifecycle.go and deploy_handler.go's native drill.
-  // This is separate from the UI/evidence checks after the job is terminal.
-  const backendVerificationMs = (300 + 300 + 900 + 900 + 4 * 30 + 30) * 1_000;
-  const verificationMs = 840_000;
-  const cleanupMs = 450_000;
+  const rolloutMs = 900_000;
+  const backendVerificationMs = 600_000;
+  const verificationMs = 120_000;
+  const day2Ms = 0;
+  const kombifyMeMs = 90_000;
+  const lifecycleMs = 0;
+  const cleanupMs = 360_000;
+  const rawDeadline = env.HOMELAB_RUNTIME_E2E_MANAGED_DEADLINE_MS;
+  const deadlineMs = rawDeadline === undefined ? undefined : Number(rawDeadline);
+  if (deadlineMs !== undefined && (!Number.isSafeInteger(deadlineMs) || deadlineMs <= 0)) {
+    throw new Error("Invalid managed runtime deadline");
+  }
+  const fullRunMs = 24 * 60_000;
   return {
     setupMs,
+    createMs,
     preparationMs,
     rolloutMs,
     backendVerificationMs,
     verificationMs,
+    day2Ms,
+    kombifyMeMs,
+    lifecycleMs,
     cleanupMs,
-    totalMs:
-      setupMs +
-      preparationMs +
-      rolloutMs +
-      backendVerificationMs +
-      verificationMs +
-      cleanupMs,
+    deadlineMs,
+    totalMs: deadlineMs === undefined ? fullRunMs : Math.max(0, Math.min(fullRunMs, deadlineMs - Date.now())),
   };
 }

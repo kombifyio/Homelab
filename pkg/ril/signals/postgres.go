@@ -37,6 +37,9 @@ type Claim struct {
 type PostgresOutbox struct {
 	db          *sql.DB
 	remediation RemediationPolicy
+	// Unrepaired tells the owner that automatic repair ended without the service
+	// running again. It writes in the transaction that ends the delivery.
+	Unrepaired UnrepairedProjector
 }
 
 // NewPostgresOutbox uses Homelab's DefaultRemediationPolicy.
@@ -136,6 +139,12 @@ func (o *PostgresOutbox) emitTx(ctx context.Context, tx *sql.Tx, input Observati
 	var record Record
 	var storedPayload []byte
 	var inserted bool
+	// Only the Guard projector supplies managed failures. Use its persisted
+	// observation as a lower bound for claims. Ordinary signals remain due now.
+	var notBefore *time.Time
+	if envelope.ManagedFailure != nil {
+		notBefore = &input.ReceivedAt
+	}
 	err = tx.QueryRowContext(ctx, `
 		WITH authorized_server AS (
 			SELECT id FROM servers
@@ -143,9 +152,9 @@ func (o *PostgresOutbox) emitTx(ctx context.Context, tx *sql.Tx, input Observati
 		), inserted AS (
 			INSERT INTO ril_signal_outbox (
 				tenant_id, signal_id, dedupe_key, server_id, source, severity,
-				priority, trace_id, audit_id, envelope_json, action_card_id
+				priority, trace_id, audit_id, envelope_json, action_card_id, available_at
 			)
-			SELECT $1,$3,$4,$2,$5,$6,$7,$8,$9,$10::jsonb,$11
+			SELECT $1,$3,$4,$2,$5,$6,$7,$8,$9,$10::jsonb,$11,GREATEST(clock_timestamp(),$13::timestamptz)
 			FROM authorized_server
 			ON CONFLICT (tenant_id, dedupe_key) DO NOTHING
 			RETURNING sequence_id, envelope_json, attempts, created_at, true AS inserted
@@ -159,7 +168,7 @@ func (o *PostgresOutbox) emitTx(ctx context.Context, tx *sql.Tx, input Observati
 		LIMIT 1
 	`, input.TenantID, input.ServerID, input.SignalID, input.DedupeKey,
 		input.Source, input.Severity, envelope.Priority, input.TraceID, input.AuditID,
-		payload, envelope.ActionCardID, input.UserID).
+		payload, envelope.ActionCardID, input.UserID, notBefore).
 		Scan(&record.SequenceID, &storedPayload, &record.Attempts, &record.CreatedAt, &inserted)
 	if errors.Is(err, sql.ErrNoRows) {
 		return Record{}, false, ErrServerUnauthorized
@@ -380,9 +389,21 @@ func (o *PostgresOutbox) RetireTenantIfIdle(ctx context.Context, tenantID string
 }
 
 func (o *PostgresOutbox) Complete(ctx context.Context, claim Claim) error {
-	return o.mutateClaim(ctx, claim, func(tx *sql.Tx) (sql.Result, error) {
+	_, err := o.complete(ctx, claim, false)
+	return err
+}
+
+// complete ends the delivery. An unrepaired episode that is still open is told
+// to its owner with it.
+func (o *PostgresOutbox) complete(ctx context.Context, claim Claim, unrepaired bool) (told bool, err error) {
+	err = o.mutateClaim(ctx, claim, func(tx *sql.Tx) (sql.Result, error) {
 		if err := retireManagedTx(ctx, tx, claim); err != nil {
 			return nil, err
+		}
+		if unrepaired {
+			if told, err = o.tellUnrepairedTx(ctx, tx, claim); err != nil {
+				return nil, err
+			}
 		}
 		return tx.ExecContext(ctx, `
 			UPDATE ril_signal_outbox
@@ -395,9 +416,17 @@ func (o *PostgresOutbox) Complete(ctx context.Context, claim Claim) error {
 		`, claim.Envelope.TenantID, claim.SequenceID, claim.Envelope.SignalID,
 			claim.Generation, claim.Owner, claimDigest(claim.Token))
 	})
+	return told && err == nil, err
 }
 
 func (o *PostgresOutbox) Retry(ctx context.Context, claim Claim, cause error) error {
+	_, err := o.retry(ctx, claim, cause)
+	return err
+}
+
+// retry schedules the next attempt. The last one ends the delivery and tells the
+// owner of a managed episode that is still open.
+func (o *PostgresOutbox) retry(ctx context.Context, claim Claim, cause error) (told bool, err error) {
 	message := "delivery failed"
 	if cause != nil {
 		message = cause.Error()
@@ -407,9 +436,12 @@ func (o *PostgresOutbox) Retry(ctx context.Context, claim Claim, cause error) er
 	}
 	terminal := claim.Attempts >= maxDeliveryAttempts
 	delay := RetryDelay(claim.Attempts)
-	return o.mutateClaim(ctx, claim, func(tx *sql.Tx) (sql.Result, error) {
+	err = o.mutateClaim(ctx, claim, func(tx *sql.Tx) (sql.Result, error) {
 		if terminal {
 			if err := retireManagedTx(ctx, tx, claim); err != nil {
+				return nil, err
+			}
+			if told, err = o.tellUnrepairedTx(ctx, tx, claim); err != nil {
 				return nil, err
 			}
 		}
@@ -427,6 +459,7 @@ func (o *PostgresOutbox) Retry(ctx context.Context, claim Claim, cause error) er
 			claim.Generation, claim.Owner, claimDigest(claim.Token), terminal,
 			int64(delay/time.Second), message)
 	})
+	return told && err == nil, err
 }
 
 func (o *PostgresOutbox) mutateClaim(ctx context.Context, claim Claim, mutation func(*sql.Tx) (sql.Result, error)) error {
@@ -486,11 +519,14 @@ type Worker struct {
 	Outbox    *PostgresOutbox
 	Publisher Publisher
 	Recover   func(context.Context, Claim) error
-	managed   bool
-	Owner     string
-	Lease     time.Duration
-	Poll      time.Duration
-	OnError   func(error)
+	// OnUnrepaired reports why an episode ended unrepaired, once, with the cause
+	// Recover named.
+	OnUnrepaired func(Claim, error)
+	managed      bool
+	Owner        string
+	Lease        time.Duration
+	Poll         time.Duration
+	OnError      func(error)
 }
 
 func (w Worker) ProcessOne(ctx context.Context, tenantID string) error {
@@ -506,21 +542,9 @@ func (w Worker) ProcessOne(ctx context.Context, tenantID string) error {
 		return err
 	}
 	if w.managed {
-		if w.Recover == nil || claim.Envelope.ManagedFailure == nil || claim.Attempts > maxDeliveryAttempts {
-			err = ErrInvalidSignal
-		} else {
-			run, cancel := context.WithTimeout(ctx, lease-10*time.Second)
-			err = w.Recover(run, claim)
-			cancel()
-		}
-		if err != nil {
-			// A Gateway or runtime error may carry private service details.
-			err = errors.New("ril signals: managed restart delivery failed")
-		}
-	} else {
-		err = w.Publisher.Publish(ctx, claim.Envelope)
+		return w.recoverClaim(ctx, claim, lease)
 	}
-	if err != nil {
+	if err := w.Publisher.Publish(ctx, claim.Envelope); err != nil {
 		if retryErr := w.Outbox.Retry(ctx, claim, err); retryErr != nil {
 			return errors.Join(err, retryErr)
 		}

@@ -6,6 +6,7 @@
   import ErrorCallout from "#lib/components/ui/ErrorCallout.svelte";
   import { Info } from "@lucide/svelte";
   import { onMount } from "svelte";
+  import { page } from "$app/state";
   import { operatorExperience } from "#lib/stores/operatorExperience.svelte.js";
   import CreationFailure from "./CreationFailure.svelte";
 
@@ -15,6 +16,18 @@
   }
 
   let { focused = false }: Props = $props();
+
+  // A run that cannot be loaded restarts in the flow it belongs to: the
+  // address still names the operation and the deployment.
+  const restartHref = $derived.by(() => {
+    const operation = page.url.searchParams.get("operation");
+    const stack = page.url.searchParams.get("stack_id");
+    if (stack && (operation === "add-server" || operation === "add-use-case")) {
+      const flow = operation === "add-server" ? "servers" : "use-cases";
+      return `/stacks/${encodeURIComponent(stack)}/${flow}/new`;
+    }
+    return NEW_SERVER_CREATION_HREF;
+  });
 
   // The waiting and pairing cards carry their own status; the reel only
   // details ordinary running steps, or the failure inside the failed phase.
@@ -99,7 +112,7 @@
         testId="init-error"
       />
       <a
-        href={NEW_SERVER_CREATION_HREF}
+        href={restartHref}
         class="mt-3 inline-block text-sm text-primary hover:text-primary/80 underline"
       >
         {tr("ui.stacksCreatingCreationProgress.backToSetupWizard")}
@@ -179,6 +192,7 @@
   <!-- Phase-grouped task list -->
   <GroupedTaskList
     tasks={creation.tasks}
+    groupLabels={creation.groupLabels}
     timeline={creation.taskTimeline}
     now={creation.progressClock}
     {focused}

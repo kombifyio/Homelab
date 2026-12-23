@@ -326,6 +326,7 @@ func TestSupportReplacementProviderControlLifecycleIntegration(t *testing.T) {
 	srcQueue := &queueExecutor{
 		results: []providerexecutor.ExecutionResult{
 			{Status: providerexecutor.StatusPending, Phase: providerexecutor.PhaseResourcesBound, Resources: srcResources},
+			{Status: providerexecutor.StatusPending, Phase: providerexecutor.PhaseResourcesBound, Resources: srcResources},
 			{Status: providerexecutor.StatusSucceeded, Phase: providerexecutor.PhasePresent, Resources: srcResources},
 		},
 	}
@@ -392,10 +393,29 @@ func TestSupportReplacementProviderControlLifecycleIntegration(t *testing.T) {
 	}); !errors.Is(err, ErrNativeAdmissionConflict) {
 		t.Fatalf("expected non-active/non-succeeded source to be rejected, got %v", err)
 	}
-	for step := 1; step <= 3; step++ {
-		if _, _, advErr := coordinator.Advance(ctx, "tenant-1", srcResult.Operation.Command.OperationID); advErr != nil {
+	operationID := srcResult.Operation.Command.OperationID
+	for step := 1; step <= 2; step++ {
+		if _, _, advErr := coordinator.Advance(ctx, "tenant-1", operationID); advErr != nil {
 			t.Fatalf("coordinator.Advance source step %d: %v", step, advErr)
 		}
+	}
+	// The consumed dispatch claim must not delay a new receipt. A poll
+	// returning the same bindings must yield its scheduler slot, including
+	// for another worker reading the database immediately after release.
+	runnable, err := ledger.ListRunnableOperations(ctx, "tenant-1", 1)
+	if err != nil || len(runnable) != 1 || runnable[0].OperationID != operationID {
+		t.Fatalf("new receipt should be runnable: %v, %v", runnable, err)
+	}
+	if _, advanced, err := coordinator.Advance(ctx, "tenant-1", operationID); err != nil || advanced {
+		t.Fatalf("unchanged provider poll: advanced=%v, err=%v", advanced, err)
+	}
+	runnable, err = ledger.ListRunnableOperations(ctx, "tenant-1", 1)
+	if err != nil || len(runnable) != 0 {
+		t.Fatalf("released receipt should be backing off: %v, %v", runnable, err)
+	}
+	// Backoff applies only to discovery. An explicit poll may still converge.
+	if _, advanced, err := coordinator.Advance(ctx, "tenant-1", operationID); err != nil || !advanced {
+		t.Fatalf("source did not converge: advanced=%v, err=%v", advanced, err)
 	}
 	ownerExec("tenant-1", `
 		UPDATE servers SET lifecycle_state = 'active', connection_state = 'connected'
@@ -695,4 +715,159 @@ func TestSupportReplacementProviderControlLifecycleIntegration(t *testing.T) {
 		t.Fatalf("ReconcileSupportReplacementConflict -> completed failed: %v rec=%+v", err, reconciledDone)
 	}
 	_ = sql.ErrNoRows
+}
+
+// D-2026-12-21-03: operator-named accounts get a bounded higher daily create
+// limit; every other account, the kill switch and the new-account ramp stay.
+func TestManagedDailyCreateExceptionsConfiguration(t *testing.T) {
+	for _, raw := range []string{"", "  ", "[]"} {
+		got, err := ParseManagedDailyCreateExceptions(raw)
+		if err != nil || got != nil {
+			t.Fatalf("ParseManagedDailyCreateExceptions(%q) = %#v, %v; want no exception", raw, got, err)
+		}
+	}
+	got, err := ParseManagedDailyCreateExceptions(`[{"tenant_id":"tenant-1","owner_subject_id":"auth0|owner-1","daily_create_limit":2},
+		{"tenant_id":"tenant-2", "owner_subject_id":"auth0|owner-2&<x>", "daily_create_limit":4}]`)
+	if err != nil || len(got) != 2 || got[0] != (ManagedDailyCreateException{TenantID: "tenant-1", OwnerSubjectID: "auth0|owner-1", DailyCreateLimit: 2}) {
+		t.Fatalf("valid exceptions = %#v, %v", got, err)
+	}
+	for name, raw := range map[string]string{
+		"not json":          `tenant-1/owner-1=2`,
+		"object":            `{"tenant_id":"tenant-1","owner_subject_id":"owner-1","daily_create_limit":2}`,
+		"null":              `null`,
+		"trailing value":    `[] []`,
+		"unknown field":     `[{"tenant_id":"tenant-1","owner_subject_id":"owner-1","daily_create_limit":2,"role":"admin"}]`,
+		"missing owner":     `[{"tenant_id":"tenant-1","daily_create_limit":2}]`,
+		"empty tenant":      `[{"tenant_id":"","owner_subject_id":"owner-1","daily_create_limit":2}]`,
+		"padded owner":      `[{"tenant_id":"tenant-1","owner_subject_id":" owner-1","daily_create_limit":2}]`,
+		"inner space":       `[{"tenant_id":"tenant 1","owner_subject_id":"owner-1","daily_create_limit":2}]`,
+		"wildcard-like":     `[{"tenant_id":"tenant-1","owner_subject_id":"owner-1","daily_create_limit":"unlimited"}]`,
+		"limit one":         `[{"tenant_id":"tenant-1","owner_subject_id":"owner-1","daily_create_limit":1}]`,
+		"limit zero":        `[{"tenant_id":"tenant-1","owner_subject_id":"owner-1","daily_create_limit":0}]`,
+		"limit above bound": `[{"tenant_id":"tenant-1","owner_subject_id":"owner-1","daily_create_limit":5}]`,
+		"duplicate key":     `[{"tenant_id":"tenant-1","tenant_id":"tenant-2","owner_subject_id":"owner-1","daily_create_limit":2}]`,
+		"case-variant key":  `[{"Tenant_ID":"tenant-1","owner_subject_id":"owner-1","daily_create_limit":2}]`,
+		"key order":         `[{"owner_subject_id":"owner-1","tenant_id":"tenant-1","daily_create_limit":2}]`,
+		"escaped id":        `[{"tenant_id":"tenant\u002d1","owner_subject_id":"owner-1","daily_create_limit":2}]`,
+		"float limit":       `[{"tenant_id":"tenant-1","owner_subject_id":"owner-1","daily_create_limit":2.0}]`,
+		"no-break space":    "[{\"tenant_id\":\"tenant-1\",\"owner_subject_id\":\"owner\u00a01\",\"daily_create_limit\":2}]",
+		"zero-width space":  "[{\"tenant_id\":\"tenant-1\",\"owner_subject_id\":\"owner\u200b1\",\"daily_create_limit\":2}]",
+		"line separator":    "[{\"tenant_id\":\"tenant\u20281\",\"owner_subject_id\":\"owner-1\",\"daily_create_limit\":2}]",
+		"C1 control":        "[{\"tenant_id\":\"tenant\u00851\",\"owner_subject_id\":\"owner-1\",\"daily_create_limit\":2}]",
+		"duplicate":         `[{"tenant_id":"t","owner_subject_id":"o","daily_create_limit":2},{"tenant_id":"t","owner_subject_id":"o","daily_create_limit":3}]`,
+		"too many": `[{"tenant_id":"t","owner_subject_id":"o1","daily_create_limit":2},{"tenant_id":"t","owner_subject_id":"o2","daily_create_limit":2},
+			{"tenant_id":"t","owner_subject_id":"o3","daily_create_limit":2},{"tenant_id":"t","owner_subject_id":"o4","daily_create_limit":2},
+			{"tenant_id":"t","owner_subject_id":"o5","daily_create_limit":2}]`,
+	} {
+		if got, err := ParseManagedDailyCreateExceptions(raw); err == nil || got != nil || !errors.Is(err, ErrInvalidRequest) {
+			t.Fatalf("%s: ParseManagedDailyCreateExceptions = %#v, %v; want ErrInvalidRequest", name, got, err)
+		}
+	}
+	if _, err := (AbuseGuardrails{DailyCreateLimit: 1, DailyCreateExceptions: []ManagedDailyCreateException{
+		{TenantID: "tenant-1", OwnerSubjectID: "owner-1", DailyCreateLimit: 100},
+	}}).normalize(); !errors.Is(err, ErrInvalidRequest) {
+		t.Fatalf("normalize accepted an unbounded exception: %v", err)
+	}
+
+	named := DefaultAbuseGuardrails()
+	named.DailyCreateExceptions = []ManagedDailyCreateException{{TenantID: "tenant-1", OwnerSubjectID: "owner-1", DailyCreateLimit: 2}}
+	for _, tc := range []struct {
+		name, tenant, owner string
+		guardrails          AbuseGuardrails
+		want                int
+	}{
+		{"named account", "tenant-1", "owner-1", named, 2},
+		{"other owner in the same tenant", "tenant-1", "owner-2", named, 1},
+		{"same owner subject in another tenant", "tenant-2", "owner-1", named, 1},
+		{"case differs", "Tenant-1", "owner-1", named, 1},
+		{"no configuration", "tenant-1", "owner-1", DefaultAbuseGuardrails(), 1},
+		{"global limit disabled stays disabled", "tenant-1", "owner-1", AbuseGuardrails{DailyCreateExceptions: named.DailyCreateExceptions}, 0},
+		{"exception never lowers the global limit", "tenant-1", "owner-1", AbuseGuardrails{DailyCreateLimit: 3, DailyCreateExceptions: named.DailyCreateExceptions}, 3},
+	} {
+		if got := tc.guardrails.dailyCreateLimitFor(tc.tenant, tc.owner); got != tc.want {
+			t.Fatalf("%s: daily create limit = %d, want %d", tc.name, got, tc.want)
+		}
+	}
+}
+
+func TestNativeAdmissionIntegrationDailyCreateExceptions(t *testing.T) {
+	named := func(tenantID, ownerID string, limit int) []ManagedDailyCreateException {
+		return []ManagedDailyCreateException{{TenantID: tenantID, OwnerSubjectID: ownerID, DailyCreateLimit: limit}}
+	}
+	noRamp := func(exceptions []ManagedDailyCreateException) AbuseGuardrails {
+		guardrails := DefaultAbuseGuardrails()
+		guardrails.NewAccountRampWindow = 0
+		guardrails.DailyCreateExceptions = exceptions
+		return guardrails
+	}
+	withRamp := DefaultAbuseGuardrails()
+	withRamp.DailyCreateExceptions = named("tenant-1", "owner-1", 2)
+	killSwitch := noRamp(named("tenant-1", "owner-1", 2))
+	killSwitch.CreateDisabled = true
+
+	for _, tc := range []struct {
+		name       string
+		guardrails AbuseGuardrails
+		admitted   int
+		guardrail  string
+		limit      int
+	}{
+		{"named account admits up to its limit", noRamp(named("tenant-1", "owner-1", 2)), 2, abuseGuardrailDaily, 2},
+		{"other owner in the same tenant is named", noRamp(named("tenant-1", "owner-2", 4)), 1, abuseGuardrailDaily, 1},
+		{"same owner subject in another tenant is named", noRamp(named("tenant-2", "owner-1", 4)), 1, abuseGuardrailDaily, 1},
+		{"empty configuration", noRamp(nil), 1, abuseGuardrailDaily, 1},
+		{"kill switch denies the named account", killSwitch, 0, abuseGuardrailKillSwitch, 0},
+		{"new-account ramp still applies to the named account", withRamp, 1, abuseGuardrailNewAccount, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			adminDatabase := openNativeAdmissionIntegrationDB(t)
+			seedNativeAdmissionCredentialHandle(t, adminDatabase)
+			runtimeDatabase := openRestrictedNativeAdmissionRuntimeDB(t, adminDatabase)
+			profiles, err := NewPostgresCatalogExecutionProfileResolver(runtimeDatabase)
+			if err != nil {
+				t.Fatalf("create restricted catalog resolver: %v", err)
+			}
+			admission, _ := newNativeAdmissionIntegrationServiceWithResolver(
+				t, runtimeDatabase, profiles, perOwnerLimitedCapacityPolicy{limit: 100},
+			)
+			if admission.guardrails, err = tc.guardrails.normalize(); err != nil {
+				t.Fatalf("normalize guardrails: %v", err)
+			}
+			request := func(slot string) NativeProvisionAdmissionRequest {
+				req := nativeProvisionAdmissionFixture()
+				req.Lease.Subject.ID = req.TenantID
+				req.Lease.Metadata = map[string]string{runtimeOfferingMetadataKey: "monthly-runtime-standard"}
+				if slot != "" {
+					req.RuntimeSlotKey = slot
+					req.RuntimeSlotID = DeriveManagedRuntimeSlotID(req.TenantID, req.Server.StackID, slot)
+					req.RuntimeServerID = "server-" + slot
+					req.Lease.ID = vmlease.LeaseID("lease-" + slot)
+					req.IdempotencyKey = "idem-" + slot
+					req.DesiredSpecRef = "desired-spec://homelab/leases/lease-" + slot + "/revisions/1"
+					req.Server.Name = "native-runtime-" + slot
+				}
+				return req
+			}
+			slots := []string{"", "secondary", "third", "fourth", "fifth"}
+			for index := 0; index < tc.admitted; index++ {
+				if _, err := admission.AdmitProvision(t.Context(), request(slots[index])); err != nil {
+					t.Fatalf("admission %d: %v", index+1, err)
+				}
+				// The exact idempotency replay neither counts nor is denied.
+				if _, err := admission.AdmitProvision(t.Context(), request(slots[index])); err != nil {
+					t.Fatalf("replay of admission %d: %v", index+1, err)
+				}
+			}
+			_, err = admission.AdmitProvision(t.Context(), request(slots[tc.admitted]))
+			var denial *ManagedRuntimeAbuseGuardrailError
+			if !errors.As(err, &denial) || denial.Guardrail != tc.guardrail || denial.Limit != tc.limit {
+				t.Fatalf("admission %d = %v (%#v); want %s denial with limit %d", tc.admitted+1, err, denial, tc.guardrail, tc.limit)
+			}
+			if tc.admitted > 0 {
+				if _, err := admission.AdmitProvision(t.Context(), request(slots[0])); err != nil {
+					t.Fatalf("replay after the denial: %v", err)
+				}
+			}
+		})
+	}
 }

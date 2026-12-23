@@ -159,7 +159,7 @@ export async function kombifyMeRegistrationEvidence(
       if (status === 200) break;
     }
     if (last.http_status === 200 || left() <= 1_000) break;
-    await delay(Math.min(15_000, left()));
+    await delay(Math.min(5_000, left()));
   }
   evidence.host = {
     fqdn: last.fqdn,
@@ -194,8 +194,8 @@ export async function kombifyMeReleaseEvidence(
   // The destroy job deregisters before it completes; two short rereads cover a lagging registry.
   for (let attempt = 0; attempt < 3; attempt += 1) {
     if (attempt) {
-      if (left() < 15_000) break;
-      await delay(10_000);
+      if (left() < 8_000) break;
+      await delay(5_000);
     }
     if (left() < 3_000) break;
     try {

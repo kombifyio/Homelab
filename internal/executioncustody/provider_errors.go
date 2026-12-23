@@ -23,6 +23,7 @@ var providerErrorKinds = []struct {
 	{"capacity-authority-unavailable", monthlyruntime.ErrCapacityPolicyAuthorityUnavailable},
 	{"capacity-exceeded", providercontrol.ErrManagedRuntimeCapacityExceeded},
 	{"provider-create-blocked", providercontrol.ErrProviderCreateBlocked},
+	{"profile-unavailable", providercontrol.ErrProfileUnavailable},
 	{"admission-conflict", providercontrol.ErrNativeAdmissionConflict},
 	{"unclassified-custody", providercontrol.ErrManagedRuntimeUnclassifiedCustody},
 	{"operation-not-found", providercontrol.ErrOperationNotFound},
@@ -40,6 +41,7 @@ var providerErrorKinds = []struct {
 func encodeProviderError(reply *providerReply, err error) {
 	var pending *providercontroljobs.NativeDecommissionPendingError
 	var wait *jobs.JobWaitError
+	var exhausted *providercontroljobs.NativeDecommissionExhaustedError
 	var denied *monthlyruntime.CapacityPolicyDenialError
 	var exceeded *providercontrol.ManagedRuntimeCapacityExceededError
 	var abuse *providercontrol.ManagedRuntimeAbuseGuardrailError
@@ -56,6 +58,9 @@ func encodeProviderError(reply *providerReply, err error) {
 		reply.Kind = "wait"
 		reply.WaitReason = wait.Reason
 		reply.ResumeAfter = wait.ResumeAfter
+	case errors.As(err, &exhausted) && exhausted != nil:
+		reply.Kind = "decommission-exhausted"
+		reply.Domain, _ = json.Marshal(exhausted)
 	case errors.As(err, &denied):
 		reply.Kind = "capacity-denied"
 		reply.Domain, _ = json.Marshal(denied)
@@ -97,6 +102,11 @@ func decodeProviderError(reply providerReply) error {
 		return &providercontroljobs.NativeDecommissionPendingError{Wait: wait}
 	case "wait":
 		return wait
+	case "decommission-exhausted":
+		var value providercontroljobs.NativeDecommissionExhaustedError
+		if json.Unmarshal(reply.Domain, &value) == nil {
+			return &value
+		}
 	case "capacity-denied":
 		var value monthlyruntime.CapacityPolicyDenialError
 		if json.Unmarshal(reply.Domain, &value) == nil {

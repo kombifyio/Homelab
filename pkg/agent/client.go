@@ -281,6 +281,8 @@ func (c *Client) Register(ctx context.Context) error {
 			stackkitcommand.AdvancedOperationsCapability,
 			stackkitcommand.FederationHandoffCapability,
 			stackkitcommand.IdentityJoinCapability,
+			stackkitcommand.IdentityJoinAppsCapability,
+			stackkitcommand.ApplicationTransferPresignedRelayCapability,
 		)
 		// Host maintenance is not advertised on the mTLS registration path:
 		// its heartbeat does not report host_boot_id or the machine-id

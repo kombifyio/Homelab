@@ -12,6 +12,7 @@ import (
 	"strings"
 
 	"github.com/google/uuid"
+	"github.com/kombifyio/homelab/internal/routes/tenantguard"
 	"github.com/kombifyio/homelab/internal/stackkitrelease"
 	ksapi "github.com/kombifyio/homelab/pkg/api"
 	"github.com/kombifyio/homelab/pkg/controlplane"
@@ -89,7 +90,7 @@ func loadUseCaseRemovalCheckpoint(run controlplane.WizardRun, request useCaseRem
 		return nil, err
 	}
 	var checkpoint useCaseChangeCheckpoint
-	if json.Unmarshal(raw, &checkpoint) != nil || checkpoint.Removal == nil || checkpoint.BaseDigest == "" || len(checkpoint.Requests) == 0 || specv2.RequireCanonicalV2(checkpoint.CandidateSpec) != nil {
+	if json.Unmarshal(raw, &checkpoint) != nil || checkpoint.Removal == nil || checkpoint.BaseDigest == "" || (len(checkpoint.Requests) == 0) == (checkpoint.Modern == nil) || specv2.RequireCanonicalV2(checkpoint.CandidateSpec) != nil {
 		return nil, controlplane.ErrConflict
 	}
 	removal := checkpoint.Removal
@@ -101,6 +102,9 @@ func loadUseCaseRemovalCheckpoint(run controlplane.WizardRun, request useCaseRem
 		if job.TenantID != run.TenantID || job.OwnerID != run.OwnerSubjectID || job.StackID != run.StackID || binding == nil || binding.RunID != run.ID || binding.RequestDigest != run.RequestSHA256 || binding.Configuration != nil || !reflect.DeepEqual(binding.Removal, removal) {
 			return nil, controlplane.ErrConflict
 		}
+	}
+	if modern := checkpoint.Modern; modern != nil && (modern.Validate() != nil || modern.RunID != run.ID || modern.RequestDigest != run.RequestSHA256 || modern.Operation != "use_case_remove") {
+		return nil, controlplane.ErrConflict
 	}
 	return &checkpoint, nil
 }
@@ -155,6 +159,9 @@ func (h wizardRunHandlers) removeUseCase(e *httpx.Event) error {
 	if err := h.crud.refuseDuringServerMaintenance(e, stack.TenantID, stack.ID, ""); err != nil {
 		return err
 	}
+	if refusal := tenantguard.ExecutionRefusal(controlplane.RequireNoPendingSettlement(stack.Config)); refusal != nil {
+		return refusal
+	}
 	if prior != nil {
 		checkpoint, err := loadUseCaseRemovalCheckpoint(*prior, request)
 		if err != nil {
@@ -163,6 +170,9 @@ func (h wizardRunHandlers) removeUseCase(e *httpx.Event) error {
 		if checkpoint != nil {
 			return h.dispatchUseCaseChange(e, stack, spec, *prior, checkpoint)
 		}
+	}
+	if refused, err := h.refuseUnfinishedModernChange(e, stack); refused {
+		return err
 	}
 	if stack.Status != "running" {
 		return configurationError(e, http.StatusConflict, "removal_busy", "The stack is not ready for removal")
@@ -207,6 +217,25 @@ func (h wizardRunHandlers) removeUseCase(e *httpx.Event) error {
 		if !reflect.DeepEqual(spec, evidence.PreviousSpec) {
 			return configurationError(e, http.StatusConflict, "removal_desired_runtime_mismatch", "Desired intent differs from the installed native baseline")
 		}
+		modern, err := h.crud.orch.IsModernStack(e.Request.Context(), stack.TenantID, stack.OwnerSubjectID, stack.ID)
+		if err != nil {
+			return configurationError(e, http.StatusServiceUnavailable, "removal_dispatch_unavailable", "The removal could not be prepared")
+		}
+		if modern {
+			// A Modern Homelab runs the change as one Modern rollout that
+			// retires the applications on the node each ran on.
+			retirements, err := jobs.ModernRetirementsFromSpec(evidence.PreviousSpec, evidence.CandidateSpec, removal.WorkloadRefs())
+			if err != nil {
+				return httpx.BadRequest(e, err.Error())
+			}
+			binding := &jobs.WizardUseCaseRemovalBinding{Intent: removal, SpecHash: evidence.SpecHash}
+			checkpoint = &useCaseChangeCheckpoint{BaseDigest: wizardExtendSpecDigest(spec), CandidateSpec: evidence.CandidateSpec, PreviousSpecHash: evidence.PreviousSpecHash, SpecHash: evidence.SpecHash, Removal: binding,
+				Modern: &jobs.ModernChange{RunID: run.ID, RequestDigest: digest, Operation: "use_case_remove", CandidateDigest: wizardExtendSpecDigest(evidence.CandidateSpec), Retirements: retirements}}
+			if err := checkpoint.Modern.Validate(); err != nil {
+				return httpx.BadRequest(e, err.Error())
+			}
+			return h.saveUseCaseRemovalCheckpoint(e, stack, spec, run, checkpoint)
+		}
 		requests, err := h.crud.orch.PrepareWizardUseCaseRemoval(wikiInstallContext(e, stack.OwnerSubjectID, stack.TenantID), stack.TenantID, stack.OwnerSubjectID, stack.ID, run.ID, digest, evidence.PreviousSpec, evidence.CandidateSpec, removal)
 		if errors.Is(err, jobs.ErrManagedWikiInstallNotAdmitted) {
 			return httpx.Reject(e, http.StatusForbidden, ksapi.ErrCodeForbidden, "Managed Wiki installation is not enabled", map[string]any{"reason_code": "managed_wiki_install_disabled", "retryable": false})
@@ -219,15 +248,21 @@ func (h wizardRunHandlers) removeUseCase(e *httpx.Event) error {
 			requests[i].WizardExtend.Removal = binding
 		}
 		checkpoint = &useCaseChangeCheckpoint{BaseDigest: wizardExtendSpecDigest(spec), CandidateSpec: evidence.CandidateSpec, PreviousSpecHash: evidence.PreviousSpecHash, SpecHash: evidence.SpecHash, Requests: requests, Removal: binding}
-		checkpointJSON, _ := json.Marshal(checkpoint)
-		var value map[string]any
-		_ = json.Unmarshal(checkpointJSON, &value)
-		run.Result = map[string]any{useCaseRemovalCheckpointKey: value}
-		saved, err := h.wizardRuns.UpsertWizardRun(e.Request.Context(), run)
-		if err != nil {
-			return configurationError(e, http.StatusServiceUnavailable, "removal_checkpoint_unavailable", "The accepted removal could not be recorded; retry with the same Idempotency-Key")
-		}
-		run = *saved
+		return h.saveUseCaseRemovalCheckpoint(e, stack, spec, run, checkpoint)
 	}
 	return h.dispatchUseCaseChange(e, stack, spec, run, checkpoint)
+}
+
+// saveUseCaseRemovalCheckpoint records the accepted removal in the wizard run
+// before anything is dispatched, then dispatches it.
+func (h wizardRunHandlers) saveUseCaseRemovalCheckpoint(e *httpx.Event, stack *controlplane.Stack, spec map[string]any, run controlplane.WizardRun, checkpoint *useCaseChangeCheckpoint) error {
+	checkpointJSON, _ := json.Marshal(checkpoint)
+	var value map[string]any
+	_ = json.Unmarshal(checkpointJSON, &value)
+	run.Result = map[string]any{useCaseRemovalCheckpointKey: value}
+	saved, err := h.wizardRuns.UpsertWizardRun(e.Request.Context(), run)
+	if err != nil {
+		return configurationError(e, http.StatusServiceUnavailable, "removal_checkpoint_unavailable", "The accepted removal could not be recorded; retry with the same Idempotency-Key")
+	}
+	return h.dispatchUseCaseChange(e, stack, spec, *saved, checkpoint)
 }

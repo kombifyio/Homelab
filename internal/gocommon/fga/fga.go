@@ -1,9 +1,9 @@
 // Package fga provides a fail-closed fine-grained authorization client for the
 // kombify platform (ADR 0030). It is the Go twin of @kombify/fga (TypeScript)
-// in kombify-Gateway/packages/fga — same API surface, same env-var contract.
+// in kombify-Gateway/packages/fga with the same env-var contract.
 //
 // Backend: managed Auth0 FGA (prod) or self-hosted OpenFGA (CI/shadow).
-// Legacy checks resolve errors to DENY. CheckStrict preserves dependency errors
+// Checks deny on failure and preserve dependency errors
 // for HTTP boundaries that must distinguish a definitive deny from an outage,
 // while DeleteTuplesIdempotent provides a write-authoritative revocation path.
 //
@@ -23,6 +23,7 @@ package fga
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"sync"
@@ -171,8 +172,7 @@ func firstNonEmpty(ss ...string) string {
 
 // --- Client ----------------------------------------------------------------
 
-// KombifyFga is the FGA client. Legacy Check methods collapse dependency errors
-// to a false decision; strict methods preserve errors for application policy.
+// KombifyFga is the FGA client.
 type KombifyFga struct {
 	backend *client.OpenFgaClient
 }
@@ -201,17 +201,6 @@ func (f *KombifyFga) CheckStrict(ctx context.Context, user, relation, object str
 	return res.GetAllowed(), nil
 }
 
-// Check performs a single relationship check. It retains the original
-// fail-closed compatibility contract: any strict-check error becomes a false
-// decision with no error. New application boundaries should call CheckStrict.
-func (f *KombifyFga) Check(ctx context.Context, user, relation, object string) (bool, error) {
-	allowed, err := f.CheckStrict(ctx, user, relation, object)
-	if err != nil {
-		return false, nil //nolint:nilerr // compatibility fail-closed behavior
-	}
-	return allowed, nil
-}
-
 const (
 	batchCheckMaxConcurrency        = 8
 	batchCheckProcessMaxConcurrency = 16
@@ -220,17 +209,12 @@ const (
 var fgaBatchCheckSem = make(chan struct{}, batchCheckProcessMaxConcurrency)
 
 // BatchCheck checks one principal against many objects. Returns a map keyed by
-// object → allowed. Uses bounded concurrent Check calls with object
-// deduplication and a process-wide concurrency cap. FAIL-CLOSED: any error →
-// false for that object.
+// object → allowed. Uses bounded concurrent CheckStrict calls with object
+// deduplication and a process-wide concurrency cap. On failure the entire
+// batch is denied and the underlying errors are returned.
 func (f *KombifyFga) BatchCheck(ctx context.Context, user, relation string, objects []string) (map[string]bool, error) {
 	result := make(map[string]bool, len(objects))
 	if len(objects) == 0 {
-		return result, nil
-	}
-	if len(objects) == 1 {
-		allowed, _ := f.Check(ctx, user, relation, objects[0])
-		result[objects[0]] = allowed
 		return result, nil
 	}
 	unique := make([]string, 0, len(objects))
@@ -240,11 +224,7 @@ func (f *KombifyFga) BatchCheck(ctx context.Context, user, relation string, obje
 			unique = append(unique, o)
 		}
 	}
-	if len(unique) == 1 {
-		allowed, _ := f.Check(ctx, user, relation, unique[0])
-		result[unique[0]] = allowed
-		return result, nil
-	}
+	failures := make([]error, len(unique))
 	outcomes := make([]bool, len(unique))
 	workers := min(len(unique), batchCheckMaxConcurrency)
 	var nextIdx atomic.Int64
@@ -261,15 +241,18 @@ func (f *KombifyFga) BatchCheck(ctx context.Context, user, relation string, obje
 				select {
 				case fgaBatchCheckSem <- struct{}{}:
 				case <-ctx.Done():
+					failures[i] = ctx.Err()
 					return
 				}
-				allowed, _ := f.Check(ctx, user, relation, unique[i])
+				outcomes[i], failures[i] = f.CheckStrict(ctx, user, relation, unique[i])
 				<-fgaBatchCheckSem
-				outcomes[i] = allowed
 			}
 		}()
 	}
 	wg.Wait()
+	if err := errors.Join(failures...); err != nil {
+		return result, err
+	}
 	for i, o := range unique {
 		result[o] = outcomes[i]
 	}
@@ -280,18 +263,20 @@ func (f *KombifyFga) BatchCheck(ctx context.Context, user, relation string, obje
 // when BOTH the user principal AND the agent-class principal have the relation
 // (intersection, not union). FAIL-CLOSED on any error.
 func (f *KombifyFga) CheckObo(ctx context.Context, userSub, agentClass, relation, object string) (bool, error) {
-	userOK, _ := f.Check(ctx, UserPrincipal(userSub), relation, object)
-	if !userOK {
-		return false, nil
+	userOK, err := f.CheckStrict(ctx, UserPrincipal(userSub), relation, object)
+	if err != nil || !userOK {
+		return false, err
 	}
-	agentOK, _ := f.Check(ctx, AgentClassPrincipal(agentClass), relation, object)
-	return agentOK, nil
+	return f.CheckStrict(ctx, AgentClassPrincipal(agentClass), relation, object)
 }
 
 // BatchCheckObo performs OBO batch check. An object is allowed only if BOTH
 // principals are allowed (intersection). FAIL-CLOSED on any error.
 func (f *KombifyFga) BatchCheckObo(ctx context.Context, userSub, agentClass, relation string, objects []string) (map[string]bool, error) {
-	userMap, _ := f.BatchCheck(ctx, UserPrincipal(userSub), relation, objects)
+	userMap, err := f.BatchCheck(ctx, UserPrincipal(userSub), relation, objects)
+	if err != nil {
+		return userMap, err
+	}
 	result := make(map[string]bool, len(objects))
 	allowedByUser := make([]string, 0, len(userMap))
 	for o, ok := range userMap {
@@ -303,7 +288,10 @@ func (f *KombifyFga) BatchCheckObo(ctx context.Context, userSub, agentClass, rel
 	if len(allowedByUser) == 0 {
 		return result, nil
 	}
-	agentMap, _ := f.BatchCheck(ctx, AgentClassPrincipal(agentClass), relation, allowedByUser)
+	agentMap, err := f.BatchCheck(ctx, AgentClassPrincipal(agentClass), relation, allowedByUser)
+	if err != nil {
+		return result, err
+	}
 	for _, o := range allowedByUser {
 		result[o] = agentMap[o]
 	}

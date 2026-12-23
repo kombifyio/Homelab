@@ -267,22 +267,27 @@ func (s *PostgresStore) ListInventoryBackupFacts(ctx context.Context, scope Inve
 	}
 	serverID = strings.TrimSpace(serverID)
 	var facts []InventoryBackupFacts
+	var serverNodes []string
 	err = s.withTenantInventorySnapshot(ctx, tenantID, func(tx *sql.Tx) error {
 		rows, queryErr := tx.QueryContext(ctx, `
 			SELECT v.id, COALESCE(v.stack_id, ''), COALESCE(v.worker_id, ''),
-				EXISTS (
-					SELECT 1 FROM stack_backup_stores b
-					WHERE b.tenant_id = $1 AND b.stack_id = v.stack_id
-						AND b.token_revoked_at IS NULL AND b.wiped_at IS NULL
-				),
 				u.stored_bytes, u.measured_at,
-				sch.cadence, sch.enabled, sch.last_run_at, sch.next_due_at
+				sch.cadence, sch.enabled, sch.last_run_at, sch.next_due_at,
+				sch.remote_copy_denied_at, sch.remote_copy_denied_reason,
+				`+remoteCopyColumns+`,
+				COALESCE(w.hostname, ''), COALESCE(st.config_json #>> ARRAY[$5, 'stackkit'], '')
 			FROM (`+monitoringVisibleServers+` AND ($4 = '' OR servers.id = $4)
 				ORDER BY servers.created_at, servers.id LIMIT $3) v
+			LEFT JOIN workers w ON w.id = v.worker_id
+			LEFT JOIN stacks st ON st.tenant_id = $1 AND st.id = v.stack_id
 			LEFT JOIN stack_backup_usage u ON u.tenant_id = $1 AND u.stack_id = v.stack_id
+				AND u.node_ref = CASE WHEN COALESCE(st.config_json #>> ARRAY[$5, 'stackkit'], '') = 'modern-homelab'
+					THEN COALESCE(w.hostname, '') ELSE '' END
 			LEFT JOIN stack_backup_schedules sch ON sch.tenant_id = $1 AND sch.stack_id = v.stack_id
+				AND sch.node_ref = CASE WHEN COALESCE(st.config_json #>> ARRAY[$5, 'stackkit'], '') = 'modern-homelab'
+					THEN COALESCE(w.hostname, '') ELSE '' END
 			ORDER BY v.created_at, v.id
-		`, tenantID, ownerID, InventoryMonitoringServerLimit, serverID)
+		`, tenantID, ownerID, InventoryMonitoringServerLimit, serverID, StackKitRolloutBindingKey)
 		if queryErr != nil {
 			return queryErr
 		}
@@ -290,12 +295,22 @@ func (s *PostgresStore) ListInventoryBackupFacts(ctx context.Context, scope Inve
 		for rows.Next() {
 			var fact InventoryBackupFacts
 			var storedBytes sql.NullInt64
-			var measuredAt, lastRunAt, nextDueAt sql.NullTime
-			var cadence sql.NullString
+			var measuredAt, lastRunAt, nextDueAt, deniedAt sql.NullTime
+			var cadence, deniedReason sql.NullString
 			var enabled sql.NullBool
-			if scanErr := rows.Scan(&fact.ServerID, &fact.StackID, &fact.WorkerID, &fact.OffsiteConfigured,
-				&storedBytes, &measuredAt, &cadence, &enabled, &lastRunAt, &nextDueAt); scanErr != nil {
+			var remote remoteCopyRow
+			var hostname, kit string
+			if scanErr := rows.Scan(append([]any{&fact.ServerID, &fact.StackID, &fact.WorkerID,
+				&storedBytes, &measuredAt, &cadence, &enabled, &lastRunAt, &nextDueAt,
+				&deniedAt, &deniedReason}, append(remote.columns(), &hostname, &kit)...)...); scanErr != nil {
 				return scanErr
+			}
+			// The joins above already matched this server's own store node:
+			// each server reports only its own copy, schedule and bytes.
+			serverNodes = append(serverNodes, serverStoreNodeRef(kit, hostname))
+			fact.OffsiteConfigured = remote.hasCopy
+			if fact.RemoteCopy, queryErr = remote.fact(cadence.String, nextDueAt); queryErr != nil {
+				return queryErr
 			}
 			if storedBytes.Valid {
 				value := storedBytes.Int64
@@ -305,16 +320,21 @@ func (s *PostgresStore) ListInventoryBackupFacts(ctx context.Context, scope Inve
 				value := measuredAt.Time.UTC()
 				fact.UsageMeasuredAt = &value
 			}
-			if cadence.Valid {
+			if enabled.Bool {
 				schedule := BackupScheduleFact{Cadence: cadence.String, Enabled: enabled.Bool}
 				if lastRunAt.Valid {
 					value := lastRunAt.Time.UTC()
 					schedule.LastRunAt = &value
 				}
-				// A disabled schedule dispatches nothing: it has no next run.
-				if schedule.Enabled && nextDueAt.Valid {
+				if nextDueAt.Valid {
 					value := nextDueAt.Time.UTC()
 					schedule.NextRunAt = &value
+				}
+				// A run after the refusal ends it, also one a worker of the
+				// previous release recorded without clearing it.
+				if deniedAt.Valid && !(lastRunAt.Valid && lastRunAt.Time.After(deniedAt.Time)) {
+					value := deniedAt.Time.UTC()
+					schedule.RemoteCopyDeniedAt, schedule.RemoteCopyDeniedReason = &value, deniedReason.String
 				}
 				fact.Schedule = &schedule
 			}
@@ -329,7 +349,7 @@ func (s *PostgresStore) ListInventoryBackupFacts(ctx context.Context, scope Inve
 			return runsErr
 		}
 		for i := range facts {
-			facts[i].Runs = runs[facts[i].StackID]
+			facts[i].Runs = runs[facts[i].StackID+"\x00"+serverNodes[i]]
 		}
 		return nil
 	})
@@ -345,11 +365,14 @@ func (s *PostgresStore) ListInventoryBackupFacts(ctx context.Context, scope Inve
 func backupRunsByStackTx(ctx context.Context, tx *sql.Tx, tenantID, ownerID, serverID string, now time.Time) (map[string][]BackupRunFact, error) {
 	runs := map[string][]BackupRunFact{}
 	rows, err := tx.QueryContext(ctx, `
-		SELECT j.stack_id, j.state, j.completed_at, j.id, COALESCE(j.step, ''), COALESCE(j.error, '')
+		SELECT j.stack_id, CASE WHEN j.type = 'backup' THEN j.result_json #>> '{remote_copy,backup}' ELSE j.state END, j.completed_at, j.id, COALESCE(j.step, ''), COALESCE(j.error, ''), COALESCE(j.payload_json->>'node_ref', ''), COALESCE(j.payload_json->>'stackkit', ''), j.type
 		FROM jobs j
 		WHERE j.tenant_id = $1
 			AND (j.type = 'backup' OR (j.type = 'stackkit_lifecycle' AND j.payload_json->>'operation' = 'backup_run'))
 			AND j.state IN ('completed', 'failed')
+			-- A backup job brings the remote copy. It counts as a backup only when
+			-- the server took one for it: a copy that failed is not a failed backup.
+			AND (j.type <> 'backup' OR j.result_json #>> '{remote_copy,backup}' IN ('completed', 'failed'))
 			AND j.completed_at IS NOT NULL AND j.completed_at >= $4
 			AND j.stack_id IN (
 				SELECT v.stack_id FROM (`+monitoringVisibleServers+` AND ($5 = '' OR servers.id = $5)
@@ -364,12 +387,20 @@ func backupRunsByStackTx(ctx context.Context, tx *sql.Tx, tenantID, ownerID, ser
 	}
 	defer func() { _ = rows.Close() }()
 	for rows.Next() {
-		var stackID, state, jobID, step, jobError string
+		var stackID, state, jobID, step, jobError, nodeRef, kit, jobType string
 		var completedAt time.Time
-		if scanErr := rows.Scan(&stackID, &state, &completedAt, &jobID, &step, &jobError); scanErr != nil {
+		if scanErr := rows.Scan(&stackID, &state, &completedAt, &jobID, &step, &jobError, &nodeRef, &kit, &jobType); scanErr != nil {
 			return nil, scanErr
 		}
-		runs[stackID] = append(runs[stackID], BackupRunFact{At: completedAt.UTC(), State: state, JobID: jobID, Step: step, Error: jobError})
+		// Key the run with the same rule as the servers: a scheduled backup
+		// job's payload node_ref is already the store node; an owner-started
+		// lifecycle job carries its agent's host name, which serverStoreNodeRef
+		// maps by kit ('' for a one-server home, its node for a Modern one).
+		storeNode := nodeRef
+		if jobType != "backup" {
+			storeNode = serverStoreNodeRef(kit, nodeRef)
+		}
+		runs[stackID+"\x00"+storeNode] = append(runs[stackID+"\x00"+storeNode], BackupRunFact{At: completedAt.UTC(), State: state, JobID: jobID, Step: step, Error: jobError})
 	}
 	return runs, rows.Err()
 }

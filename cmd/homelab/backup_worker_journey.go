@@ -28,6 +28,10 @@ import (
 	"google.golang.org/protobuf/encoding/protojson"
 )
 
+// backupSchedulePolicySQL is a schedule row without what its runs record.
+const backupSchedulePolicySQL = `(to_jsonb(b) - ARRAY['next_due_at','last_run_at','updated_at','remote_copy_denied_at','remote_copy_denied_reason','terms_checked_at',
+	'copy_job_id','copy_running_since','first_copy_at','last_copy_at','last_copy_bytes','copy_failed_at','copy_error','copy_photos','recovery_key'])::text`
+
 // This probe never starts a scanner, enqueues a job, claims a lease or submits
 // a Guard result. The separately running private process must perform them.
 // It changes only the due time of an existing owned test schedule and restores
@@ -151,9 +155,9 @@ func runBackupWorkerJourney(parent context.Context) (returnErr error) {
 	var schedule backupjobs.Schedule
 	var cadence, agent string
 	// Already-due schedules and active jobs are customer work, never a fixture.
-	err = tx.QueryRowContext(ctx, `SELECT b.next_due_at,b.last_run_at,(to_jsonb(b)-'next_due_at'-'last_run_at'-'updated_at')::text,
+	err = tx.QueryRowContext(ctx, `SELECT b.next_due_at,b.last_run_at,`+backupSchedulePolicySQL+`,
 	 b.cadence,b.hour_utc,b.minute_utc,b.weekday_utc FROM stack_backup_schedules b JOIN stacks s ON s.id=b.stack_id AND s.tenant_id=b.tenant_id
-	 WHERE b.tenant_id=$1 AND b.stack_id=$2 AND b.owner_id=$3 AND s.owner_subject_id=$3 AND b.enabled
+	 WHERE b.tenant_id=$1 AND b.stack_id=$2 AND b.node_ref='' AND b.owner_id=$3 AND s.owner_subject_id=$3 AND b.enabled
 	 AND b.next_due_at>statement_timestamp()+interval '5 minutes'
 	 AND NOT EXISTS (SELECT 1 FROM jobs j WHERE j.tenant_id=b.tenant_id AND j.stack_id=b.stack_id AND j.state IN ('pending','running'))
 	 FOR UPDATE OF b`, grant.TenantID, input.StackID, grant.OwnerID).Scan(&originalNext, &originalLast, &policy, &cadence, &schedule.HourUTC, &schedule.MinuteUTC, &schedule.WeekdayUTC)
@@ -170,7 +174,7 @@ func runBackupWorkerJourney(parent context.Context) (returnErr error) {
 	if tx.QueryRowContext(ctx, `SELECT date_trunc('microseconds',statement_timestamp())`).Scan(&slot) != nil {
 		return fail("CLOCK")
 	}
-	if _, err = tx.ExecContext(ctx, `UPDATE stack_backup_schedules SET next_due_at=$3 WHERE tenant_id=$1 AND stack_id=$2`, grant.TenantID, input.StackID, slot); err != nil {
+	if _, err = tx.ExecContext(ctx, `UPDATE stack_backup_schedules SET next_due_at=$3 WHERE tenant_id=$1 AND stack_id=$2 AND node_ref=''`, grant.TenantID, input.StackID, slot); err != nil {
 		return fail("SCHEDULE")
 	}
 	digest := sha256.Sum256([]byte(fmt.Sprintf("backup.schedule/v1:%d:%s%d:%s:%s", len(grant.TenantID), grant.TenantID, len(input.StackID), input.StackID, slot.UTC().Format(time.RFC3339Nano))))
@@ -192,7 +196,7 @@ func runBackupWorkerJourney(parent context.Context) (returnErr error) {
 		var next time.Time
 		var last sql.NullTime
 		var currentPolicy string
-		if cleanup.QueryRowContext(cleanupContext, `SELECT next_due_at,last_run_at,(to_jsonb(b)-'next_due_at'-'last_run_at'-'updated_at')::text FROM stack_backup_schedules b WHERE tenant_id=$1 AND stack_id=$2 FOR UPDATE`, grant.TenantID, input.StackID).Scan(&next, &last, &currentPolicy) != nil || currentPolicy != policy {
+		if cleanup.QueryRowContext(cleanupContext, `SELECT next_due_at,last_run_at,`+backupSchedulePolicySQL+` FROM stack_backup_schedules b WHERE tenant_id=$1 AND stack_id=$2 AND node_ref='' FOR UPDATE`, grant.TenantID, input.StackID).Scan(&next, &last, &currentPolicy) != nil || currentPolicy != policy {
 			return fail("RESTORE_CONCURRENT_CHANGE")
 		}
 		untouched := next.Equal(slot) && sameLast(last, originalLast)
@@ -201,7 +205,7 @@ func runBackupWorkerJourney(parent context.Context) (returnErr error) {
 		if !untouched && !advanced && !already {
 			return fail("RESTORE_CONCURRENT_CHANGE")
 		}
-		if _, e = cleanup.ExecContext(cleanupContext, `UPDATE stack_backup_schedules SET next_due_at=$3,last_run_at=$4 WHERE tenant_id=$1 AND stack_id=$2`, grant.TenantID, input.StackID, originalNext, originalLast); e != nil {
+		if _, e = cleanup.ExecContext(cleanupContext, `UPDATE stack_backup_schedules SET next_due_at=$3,last_run_at=$4 WHERE tenant_id=$1 AND stack_id=$2 AND node_ref=''`, grant.TenantID, input.StackID, originalNext, originalLast); e != nil {
 			return fail("RESTORE_WRITE")
 		}
 		if e = cleanup.Commit(); e != nil {
@@ -212,7 +216,7 @@ func runBackupWorkerJourney(parent context.Context) (returnErr error) {
 			return fail("RESTORE_READBACK")
 		}
 		defer readback.Rollback()
-		if readback.QueryRowContext(cleanupContext, `SELECT next_due_at,last_run_at,(to_jsonb(b)-'next_due_at'-'last_run_at'-'updated_at')::text FROM stack_backup_schedules b WHERE tenant_id=$1 AND stack_id=$2`, grant.TenantID, input.StackID).Scan(&next, &last, &currentPolicy) != nil || !next.Equal(originalNext) || !sameLast(last, originalLast) || currentPolicy != policy {
+		if readback.QueryRowContext(cleanupContext, `SELECT next_due_at,last_run_at,`+backupSchedulePolicySQL+` FROM stack_backup_schedules b WHERE tenant_id=$1 AND stack_id=$2 AND node_ref=''`, grant.TenantID, input.StackID).Scan(&next, &last, &currentPolicy) != nil || !next.Equal(originalNext) || !sameLast(last, originalLast) || currentPolicy != policy {
 			return fail("RESTORE_READBACK")
 		}
 		restored = true

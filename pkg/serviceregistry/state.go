@@ -75,6 +75,10 @@ const (
 	// SourceStackKitsInventory is an authenticated Guard runtime observation of
 	// a StackKits-deployed service.
 	SourceStackKitsInventory = "stackkits-inventory"
+	// ComposeDaemonMeasurementV1 means Guard matched one regular container
+	// to one daemon declaration in a complete Docker listing.
+	ComposeDaemonMeasurementV1 = "compose-daemon/v1"
+	ComposeDaemonEvidenceV1    = "compose_daemon_v1"
 	// SourceStackKitOutputs is the StackKits apply/job output projection.
 	SourceStackKitOutputs = "stackkit_outputs"
 	// SourceHomelabRegistry is a user-declared service target created through
@@ -283,17 +287,18 @@ func CanonicalObservedState(value string) ObservedState {
 // CanonicalHealthState projects measured health evidence onto the StackKits
 // health vocabulary.
 //
-// runtimehealth reports `reachable` when a service answers without a health
-// probe having passed, and it already returns `starting` for the equivalent
-// "running but unproven" case. The canonical projection keeps that meaning
-// instead of inventing a value or claiming healthy.
+// runtimehealth reports `reachable` when a service endpoint answers (for
+// example with a redirect or login gate) without a health probe having passed.
+// That proves reachability, not health and not startup, so it projects to
+// `unknown` (health not measured) instead of claiming healthy or staying
+// permanently in `starting`.
 func CanonicalHealthState(value string) HealthState {
 	switch normalize(value) {
 	case "healthy", "ok", "pass", "passing", "up":
 		return HealthHealthy
 	case "unhealthy", "error", "failed", "critical", "down":
 		return HealthUnhealthy
-	case "starting", "reachable", "created", "restarting", "pending", "initializing", "deploying":
+	case "starting", "created", "restarting", "pending", "initializing", "deploying":
 		return HealthStarting
 	case "not-required", "not_required", "none", "disabled", "n/a":
 		return HealthNotRequired

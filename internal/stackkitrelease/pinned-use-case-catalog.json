@@ -1,15 +1,248 @@
 {
   "schemaVersion": "stackkits-use-case-catalog/v1",
   "release": {
-    "tag": "v0.64.6",
-    "version": "0.64.6",
-    "sourceSha": "713a0df852b5683ceba7c1e533c3d337aace32a3",
-    "publicSourceSha": "5514d12ab1f08e260bf19794f0fbb330e1318305",
-    "releaseUrl": "https://github.com/kombifyio/StackKits/releases/tag/v0.64.6"
+    "tag": "v0.69.17",
+    "version": "0.69.17",
+    "sourceSha": "52b56357e12049c89390cdb133ac5d6e055bc4fd",
+    "publicSourceSha": "bb385986c92d9022a4eb4e3f64fb02ea3cd0f315",
+    "releaseUrl": "https://github.com/kombifyio/StackKits/releases/tag/v0.69.17"
   },
-  "generatedAt": "2026-12-11T00:11:23Z",
-  "generatorVersion": "0.64.6",
+  "generatedAt": "2026-12-23T12:51:20Z",
+  "generatorVersion": "0.69.17",
   "catalog": {
+    "platformCatalog": {
+      "apiVersion": "stackkits-platform-catalog/v1",
+      "entries": {
+        "backup": {
+          "id": "backup",
+          "displayName": "Backup \u0026 Recovery Engine",
+          "description": "Node-custodied Kopia encrypted snapshots, staged restore and 3-2-1 off-site targets.",
+          "layer": "foundation",
+          "required": true,
+          "enabledByDefault": true,
+          "kits": [
+            "basement-kit",
+            "cloud-kit",
+            "modern-homelab"
+          ],
+          "default": {
+            "id": "kopia",
+            "name": "Kopia",
+            "note": "Encrypted deduplicated backup engine under StackKits node custody (`addons/backup`).",
+            "realization": "install",
+            "addonRef": "backup"
+          },
+          "alternatives": []
+        },
+        "dns-filter": {
+          "id": "dns-filter",
+          "displayName": "DNS Filtering",
+          "description": "Filter DNS for selected clients without changing the existing LAN resolver or DHCP.",
+          "layer": "platform",
+          "required": false,
+          "enabledByDefault": false,
+          "kits": [
+            "basement-kit"
+          ],
+          "default": {
+            "id": "adguard-home",
+            "name": "AdGuard Home",
+            "note": "Set a DNS policy with selected clients, a local resolver and blocked domains before generation. Query logs stay off.",
+            "realization": "install",
+            "workloadRef": "network",
+            "moduleRef": "adguard-home"
+          },
+          "alternatives": [
+            {
+              "id": "pihole",
+              "name": "Pi-hole",
+              "note": "Manage filter lists in the private admin interface. LAN DNS on port 53535 requires explicit opt-in.",
+              "realization": "install",
+              "workloadRef": "network",
+              "moduleRef": "pihole"
+            }
+          ],
+          "docs": "/guides/stackkits/use-cases/network"
+        },
+        "identity": {
+          "id": "identity",
+          "displayName": "Identity \u0026 Access Gate",
+          "description": "Passkey-first Pocket ID OIDC provider, StackKits Access Gate and TinyAuth LAN forward-auth.",
+          "layer": "platform",
+          "required": true,
+          "enabledByDefault": true,
+          "kits": [
+            "basement-kit",
+            "cloud-kit",
+            "modern-homelab"
+          ],
+          "default": {
+            "id": "pocketid",
+            "name": "Pocket ID \u0026 Access Gate",
+            "note": "Default passkey OIDC provider with device-enrolled Access Gate enforcement.",
+            "realization": "install",
+            "moduleRef": "pocketid"
+          },
+          "alternatives": []
+        },
+        "it-wiki": {
+          "id": "it-wiki",
+          "displayName": "Personal IT Wiki",
+          "description": "Keep personal IT documentation on this server with a private reader.",
+          "layer": "platform",
+          "required": false,
+          "enabledByDefault": false,
+          "kits": [
+            "basement-kit",
+            "modern-homelab"
+          ],
+          "default": {
+            "id": "wiki",
+            "name": "kombify Wiki",
+            "note": "Local SQLite IT Wiki (`kombify.wiki.v1`) with private HTTPS reader and native `/mcp`.",
+            "realization": "install",
+            "workloadRef": "wiki"
+          },
+          "alternatives": [
+            {
+              "id": "dokuwiki",
+              "name": "DokuWiki",
+              "note": "Edit pages and restore file revisions in a browser. Native kombify Wiki MCP and replication are unavailable.",
+              "realization": "install",
+              "workloadRef": "wiki",
+              "moduleRef": "dokuwiki"
+            }
+          ],
+          "docs": "/guides/stackkits/use-cases/wiki"
+        },
+        "monitoring": {
+          "id": "monitoring",
+          "displayName": "Health \u0026 Resource Monitoring",
+          "description": "Continuous service health checks and lightweight host/container metrics.",
+          "layer": "platform",
+          "required": true,
+          "enabledByDefault": true,
+          "kits": [
+            "basement-kit",
+            "cloud-kit",
+            "modern-homelab"
+          ],
+          "default": {
+            "id": "uptime-kuma",
+            "name": "Uptime Kuma",
+            "note": "Default health monitor wired to every installed workload health probe.",
+            "realization": "install",
+            "moduleRef": "uptime-kuma"
+          },
+          "alternatives": [
+            {
+              "id": "beszel",
+              "name": "Beszel",
+              "note": "Lightweight host and container resource monitoring alternative.",
+              "realization": "recorded",
+              "pending": "waiting for Layer-2 Beszel platform module admission"
+            }
+          ]
+        },
+        "remote-access": {
+          "id": "remote-access",
+          "displayName": "Remote Access, Tunnels \u0026 VPN",
+          "description": "Default remote-private access across Basement Kit, Cloud Kit and Modern Homelab: publicly trusted TLS certificates, Pocket ID passkey sign-in and enrolled-device verification via kombify.me or an own domain with zero VPN app. Explicit local-only mode (lab.home) and VPN add-ons remain optional special modes; unauthenticated public access is never default.",
+          "layer": "platform",
+          "required": false,
+          "enabledByDefault": true,
+          "kits": [
+            "basement-kit",
+            "cloud-kit",
+            "modern-homelab"
+          ],
+          "default": {
+            "id": "kombify-me",
+            "name": "kombify.me",
+            "note": "Default remote-private reachability across all kits with publicly trusted TLS certificates, Pocket ID passkeys and enrolled-device verification — zero VPN app and no home router ports opened. Opt out only for explicit local-only mode.",
+            "realization": "install",
+            "activation": "reach"
+          },
+          "alternatives": [
+            {
+              "id": "cloudflare-tunnel",
+              "name": "Cloudflare Tunnel",
+              "note": "Outbound-only tunnel using the owner's own Cloudflare account and domain.",
+              "realization": "install",
+              "activation": "reach"
+            },
+            {
+              "id": "pangolin",
+              "name": "Pangolin",
+              "note": "Outbound Newt connector to an external Pangolin server via addons/vpn. Kit ingress stays on Traefik.",
+              "realization": "install",
+              "addonRef": "vpn",
+              "activation": "vpn"
+            },
+            {
+              "id": "wireguard",
+              "name": "WireGuard",
+              "note": "Direct host WireGuard peer network for enrolled devices via addons/vpn.",
+              "realization": "install",
+              "addonRef": "vpn",
+              "activation": "vpn"
+            },
+            {
+              "id": "headscale",
+              "name": "Headscale",
+              "note": "Self-hosted Tailscale-compatible coordination mesh via addons/vpn.",
+              "realization": "install",
+              "addonRef": "vpn",
+              "activation": "vpn"
+            },
+            {
+              "id": "tailscale",
+              "name": "Tailscale",
+              "note": "Managed WireGuard mesh integration via addons/vpn.",
+              "realization": "install",
+              "addonRef": "vpn",
+              "activation": "vpn"
+            }
+          ]
+        },
+        "reverse-proxy": {
+          "id": "reverse-proxy",
+          "displayName": "Reverse Proxy \u0026 Ingress",
+          "description": "Owns host ports 80/443, TLS termination and Access Gate forward-auth routing for every installed service.",
+          "layer": "platform",
+          "required": true,
+          "enabledByDefault": true,
+          "kits": [
+            "basement-kit",
+            "cloud-kit",
+            "modern-homelab"
+          ],
+          "default": {
+            "id": "traefik",
+            "name": "Traefik",
+            "note": "Default Kit reverse proxy with automatic step-ca/ACME TLS and Access Gate integration.",
+            "realization": "install",
+            "moduleRef": "traefik"
+          },
+          "alternatives": [
+            {
+              "id": "caddy",
+              "name": "Caddy",
+              "note": "Lightweight automatic-TLS reverse proxy alternative.",
+              "realization": "recorded",
+              "pending": "waiting for Layer-2 Caddy ingress module and Access Gate forward-auth parity"
+            },
+            {
+              "id": "nginx-proxy-manager",
+              "name": "Nginx Proxy Manager",
+              "note": "UI-driven reverse proxy alternative.",
+              "realization": "recorded",
+              "pending": "waiting for Layer-2 Nginx Proxy Manager ingress module and Access Gate forward-auth parity"
+            }
+          ]
+        }
+      }
+    },
     "authoring": {
       "retainedRemovalCandidates": true
     },
@@ -17,6 +250,7 @@
       {
         "workloadRef": "ai",
         "id": "ai",
+        "layer": "application",
         "title": "Private AI",
         "description": "Private AI at home: run language models on your own hardware and use them through chat and other AI tools.",
         "components": [
@@ -46,6 +280,12 @@
             "kind": "application"
           },
           {
+            "id": "litellm",
+            "name": "LiteLLM",
+            "role": "supporting",
+            "kind": "application"
+          },
+          {
             "id": "ollama",
             "name": "Ollama",
             "role": "primary",
@@ -54,6 +294,12 @@
           {
             "id": "open-webui",
             "name": "Open WebUI",
+            "role": "supporting",
+            "kind": "application"
+          },
+          {
+            "id": "paperclip",
+            "name": "Paperclip",
             "role": "supporting",
             "kind": "application"
           },
@@ -417,31 +663,6 @@
             }
           },
           {
-            "id": "agent-harness",
-            "name": "Agent harness",
-            "help": "Task and coding agents that run only inside isolated workspaces.",
-            "required": false,
-            "enabledByDefault": false,
-            "requires": [
-              "inference"
-            ],
-            "requiresAccelerator": false,
-            "default": {
-              "id": "openhands",
-              "name": "OpenHands",
-              "note": "Runs in a gVisor sandbox; the host needs the runsc runtime",
-              "realization": "install",
-              "workloadRef": "ai-harness",
-              "alternativeRef": "openhands"
-            },
-            "alternative": {
-              "id": "goose",
-              "name": "Goose",
-              "note": "Desktop app and CLI; no self-hostable web surface yet",
-              "realization": "recorded"
-            }
-          },
-          {
             "id": "agent-control-plane",
             "name": "Agent control plane",
             "help": "Organizes agents, their budgets and approvals.",
@@ -548,7 +769,8 @@
             "capabilities": [
               "chat",
               "web-search",
-              "document-parsing"
+              "document-parsing",
+              "vectors"
             ],
             "defaults": [
               "chat"
@@ -601,6 +823,26 @@
             "advanced": true,
             "recommendsAccelerator": false,
             "requiresSandbox": false
+          },
+          {
+            "id": "agent-teams",
+            "name": "Agent control plane",
+            "help": "Organise your personal agents, budgets, approvals and tasks in a gVisor-isolated control plane.",
+            "examples": [
+              "Assign bounded tasks and budgets to Hermes",
+              "Review and approve agent actions in one place"
+            ],
+            "capabilities": [
+              "agent-control-plane"
+            ],
+            "defaults": [
+              "agent-control-plane"
+            ],
+            "required": false,
+            "enabledByDefault": false,
+            "advanced": true,
+            "recommendsAccelerator": false,
+            "requiresSandbox": true
           }
         ],
         "docs": "/guides/stackkits/use-cases/personal-ai",
@@ -1241,95 +1483,6 @@
             ]
           },
           {
-            "id": "ai-harness",
-            "defaultAlternative": "openhands",
-            "alternatives": [
-              {
-                "configuration": {
-                  "settings": [],
-                  "secretRefs": []
-                },
-                "id": "openhands",
-                "name": "openhands",
-                "modules": [
-                  {
-                    "id": "stackkits-openhands-runtime",
-                    "computeProfiles": [
-                      "high",
-                      "standard"
-                    ],
-                    "computeProfileFacts": {
-                      "high": {
-                        "maturity": "beta",
-                        "executable": true,
-                        "realization": "apply-ready",
-                        "hostFloor": {
-                          "minCpuCores": 4,
-                          "minRamGB": 8,
-                          "minStorageGB": 40
-                        },
-                        "reservation": {
-                          "ramGB": 1
-                        },
-                        "recommended": {
-                          "cpuCores": 8,
-                          "ramGB": 16,
-                          "storageGB": 100
-                        },
-                        "provenance": {
-                          "hostFloor": {
-                            "ref": "Kombify host floor support policy",
-                            "source": "policy"
-                          },
-                          "recommended": {
-                            "ref": "Kombify recommended sizing policy",
-                            "source": "policy"
-                          },
-                          "reservation": {
-                            "ref": "Sum of pinned Compose component memoryReservation limits in foundation/architecture_v2_catalog.cue",
-                            "source": "policy"
-                          }
-                        }
-                      },
-                      "standard": {
-                        "maturity": "beta",
-                        "executable": true,
-                        "realization": "apply-ready",
-                        "hostFloor": {
-                          "minCpuCores": 4,
-                          "minRamGB": 8,
-                          "minStorageGB": 40
-                        },
-                        "reservation": {
-                          "ramGB": 1
-                        },
-                        "recommended": {
-                          "cpuCores": 8,
-                          "ramGB": 16,
-                          "storageGB": 100
-                        },
-                        "provenance": {
-                          "hostFloor": {
-                            "ref": "Kombify host floor support policy",
-                            "source": "policy"
-                          },
-                          "recommended": {
-                            "ref": "Kombify recommended sizing policy",
-                            "source": "policy"
-                          },
-                          "reservation": {
-                            "ref": "Sum of pinned Compose component memoryReservation limits in foundation/architecture_v2_catalog.cue",
-                            "source": "policy"
-                          }
-                        }
-                      }
-                    }
-                  }
-                ]
-              }
-            ]
-          },
-          {
             "id": "ai-image-video",
             "defaultAlternative": "comfyui",
             "alternatives": [
@@ -1664,13 +1817,26 @@
       },
       {
         "id": "automation",
+        "layer": "application",
         "title": "Automation",
-        "description": "Explicit live notifications for connected clients on your own node through a private ntfy relay. Runs without a kombify plan.",
+        "description": "Self-hosted visual workflows with n8n (owner home hardware default, Sustainable Use License) or Activepieces Community Edition (MIT core, home and cloud) plus optional live notifications through a private ntfy relay. Runs without a kombify plan.",
         "components": [
+          {
+            "id": "activepieces",
+            "name": "Activepieces",
+            "role": "supporting",
+            "kind": "application"
+          },
+          {
+            "id": "n8n",
+            "name": "n8n",
+            "role": "primary",
+            "kind": "application"
+          },
           {
             "id": "ntfy-live",
             "name": "ntfy live relay",
-            "role": "primary",
+            "role": "supporting",
             "kind": "application"
           }
         ],
@@ -1680,26 +1846,43 @@
         },
         "computeTiers": {
           "high": {
-            "included": false,
-            "reason": "No named measured high capability; standard is not copied as high."
-          },
-          "low": {
-            "included": false,
-            "reason": "No independently measured low variant."
-          },
-          "standard": {
             "included": true,
             "functions": [
-              "live-notifications"
+              "visual-workflows",
+              "workflow-editor",
+              "scheduled-automation",
+              "webhook-automation"
             ],
             "load": {
               "residency": "always-on",
               "baseline": "idle-resident",
               "burst": "interactive"
             },
-            "moduleSlug": "ntfy-live",
+            "moduleSlug": "n8n",
             "notes": [
-              "Connected-client live relay only; resource reservations are configured policy."
+              "Same application and reservation as standard."
+            ]
+          },
+          "low": {
+            "included": false,
+            "reason": "n8n and its PostgreSQL database require the standard 4 GiB host floor."
+          },
+          "standard": {
+            "included": true,
+            "functions": [
+              "visual-workflows",
+              "workflow-editor",
+              "scheduled-automation",
+              "webhook-automation"
+            ],
+            "load": {
+              "residency": "always-on",
+              "baseline": "idle-resident",
+              "burst": "interactive"
+            },
+            "moduleSlug": "n8n",
+            "notes": [
+              "Self-hosted n8n and PostgreSQL 18; resource reservations are configured policy."
             ]
           }
         },
@@ -1751,15 +1934,171 @@
                 ]
               }
             ]
+          },
+          {
+            "id": "automation-workflows",
+            "defaultAlternative": "n8n",
+            "alternatives": [
+              {
+                "configuration": {
+                  "settings": [],
+                  "secretRefs": [
+                    "database-password",
+                    "encryption-key",
+                    "jwt-secret"
+                  ]
+                },
+                "id": "activepieces",
+                "name": "activepieces",
+                "modules": [
+                  {
+                    "id": "stackkits-activepieces-runtime",
+                    "computeProfiles": [
+                      "high",
+                      "standard"
+                    ],
+                    "computeProfileFacts": {
+                      "high": {
+                        "maturity": "experimental",
+                        "executable": true,
+                        "realization": "apply-ready",
+                        "hostFloor": {
+                          "minCpuCores": 2,
+                          "minRamGB": 4,
+                          "minStorageGB": 20
+                        },
+                        "reservation": {
+                          "ramGB": 1
+                        },
+                        "provenance": {
+                          "hostFloor": {
+                            "ref": "Kombify host floor support policy",
+                            "source": "policy"
+                          },
+                          "reservation": {
+                            "ref": "Kombify reservation policy; declared, not a sum of component limits",
+                            "source": "policy"
+                          }
+                        }
+                      },
+                      "standard": {
+                        "maturity": "experimental",
+                        "executable": true,
+                        "realization": "apply-ready",
+                        "hostFloor": {
+                          "minCpuCores": 2,
+                          "minRamGB": 4,
+                          "minStorageGB": 20
+                        },
+                        "reservation": {
+                          "ramGB": 1
+                        },
+                        "provenance": {
+                          "hostFloor": {
+                            "ref": "Kombify host floor support policy",
+                            "source": "policy"
+                          },
+                          "reservation": {
+                            "ref": "Kombify reservation policy; declared, not a sum of component limits",
+                            "source": "policy"
+                          }
+                        }
+                      }
+                    }
+                  }
+                ]
+              },
+              {
+                "configuration": {
+                  "settings": [],
+                  "secretRefs": [
+                    "database-password",
+                    "encryption-key"
+                  ]
+                },
+                "id": "n8n",
+                "name": "n8n",
+                "modules": [
+                  {
+                    "id": "stackkits-n8n-runtime",
+                    "computeProfiles": [
+                      "high",
+                      "standard"
+                    ],
+                    "computeProfileFacts": {
+                      "high": {
+                        "maturity": "experimental",
+                        "executable": true,
+                        "realization": "apply-ready",
+                        "hostFloor": {
+                          "minCpuCores": 2,
+                          "minRamGB": 4,
+                          "minStorageGB": 20
+                        },
+                        "reservation": {
+                          "ramGB": 0.75
+                        },
+                        "provenance": {
+                          "hostFloor": {
+                            "ref": "Kombify host floor support policy",
+                            "source": "policy"
+                          },
+                          "reservation": {
+                            "ref": "Kombify reservation policy; declared, not a sum of component limits",
+                            "source": "policy"
+                          }
+                        }
+                      },
+                      "standard": {
+                        "maturity": "experimental",
+                        "executable": true,
+                        "realization": "apply-ready",
+                        "hostFloor": {
+                          "minCpuCores": 2,
+                          "minRamGB": 4,
+                          "minStorageGB": 20
+                        },
+                        "reservation": {
+                          "ramGB": 0.75
+                        },
+                        "provenance": {
+                          "hostFloor": {
+                            "ref": "Kombify host floor support policy",
+                            "source": "policy"
+                          },
+                          "reservation": {
+                            "ref": "Kombify reservation policy; declared, not a sum of component limits",
+                            "source": "policy"
+                          }
+                        }
+                      }
+                    }
+                  }
+                ]
+              }
+            ]
           }
         ]
       },
       {
         "workloadRef": "dev",
         "id": "dev",
+        "layer": "application",
         "title": "Developer Platform",
-        "description": "Private source control and developer collaboration, plus optional agent and build tooling.",
+        "description": "Agent-first software engineering: private Git hosting, CI/CD workflows, coding agent orchestrators and sandboxed harnesses, and KVM-gated test emulators.",
         "components": [
+          {
+            "id": "browserless",
+            "name": "Browserless / Playwright",
+            "role": "supporting",
+            "kind": "application"
+          },
+          {
+            "id": "dockur-windows",
+            "name": "Windows Test VM (dockur/windows)",
+            "role": "supporting",
+            "kind": "application"
+          },
           {
             "id": "forgejo",
             "name": "Forgejo",
@@ -1768,14 +2107,44 @@
             "realization": "install"
           },
           {
+            "id": "forgejo-runner",
+            "name": "Forgejo Actions Runner",
+            "role": "supporting",
+            "kind": "application"
+          },
+          {
             "id": "gitea",
             "name": "Gitea",
             "role": "primary",
             "kind": "application"
           },
           {
+            "id": "opencode",
+            "name": "OpenCode Server",
+            "role": "supporting",
+            "kind": "application"
+          },
+          {
+            "id": "openhands",
+            "name": "OpenHands",
+            "role": "supporting",
+            "kind": "application"
+          },
+          {
+            "id": "redroid",
+            "name": "Redroid (Android)",
+            "role": "supporting",
+            "kind": "application"
+          },
+          {
+            "id": "woodpecker",
+            "name": "Woodpecker CI",
+            "role": "supporting",
+            "kind": "application"
+          },
+          {
             "id": "workbench-host",
-            "name": "Workbench host",
+            "name": "Workbench host (T3 Code)",
             "role": "supporting",
             "kind": "application"
           }
@@ -1827,24 +2196,221 @@
         "settings": [
           {
             "id": "workbench-host",
-            "name": "Workbench host",
+            "name": "Workbench host (T3 Code)",
             "kind": "toggle",
             "group": "features",
             "depth": "summary",
-            "help": "Run agent work through Connect with the Desktop switched off.",
+            "help": "Run coding agent orchestration through Connect with the Desktop switched off.",
             "default": false,
             "realization": "install",
             "workloadRef": "dev-workbench"
+          }
+        ],
+        "capabilities": [
+          {
+            "id": "git",
+            "name": "Source control",
+            "help": "Self-hosted private Git forge with HTTPS custody.",
+            "required": true,
+            "enabledByDefault": true,
+            "requires": [],
+            "requiresAccelerator": false,
+            "default": {
+              "id": "gitea",
+              "name": "Gitea",
+              "realization": "install",
+              "workloadRef": "dev",
+              "alternativeRef": "gitea"
+            },
+            "alternative": {
+              "id": "forgejo",
+              "name": "Forgejo",
+              "note": "Community-governed Git forge alternative",
+              "realization": "install",
+              "workloadRef": "dev",
+              "alternativeRef": "forgejo"
+            }
           },
           {
-            "id": "ci-runners",
-            "name": "CI runners",
-            "kind": "toggle",
-            "group": "features",
-            "depth": "summary",
-            "help": "Run build and test pipelines on this Node.",
-            "default": false,
-            "realization": "recorded"
+            "id": "agent-orchestrator",
+            "name": "Agent orchestrator",
+            "help": "Headless coding agent CLI and session orchestrator (T3 Code / Workbench host by default, OpenCode selectable; D-2026-11-13-10, D-2026-12-16-02).",
+            "required": false,
+            "enabledByDefault": false,
+            "requires": [],
+            "requiresAccelerator": false,
+            "default": {
+              "id": "workbench-host",
+              "name": "T3 Code / Workbench host",
+              "note": "Pinned headless Workbench Cloud Linux host (`t3 serve`)",
+              "realization": "install",
+              "workloadRef": "dev-workbench",
+              "alternativeRef": "workbench-host"
+            },
+            "alternative": {
+              "id": "opencode",
+              "name": "OpenCode Server",
+              "note": "Model-agnostic open-source coding agent server (`opencode serve`) running under gVisor (`runsc`)",
+              "realization": "install",
+              "workloadRef": "dev-workbench",
+              "alternativeRef": "opencode"
+            }
+          },
+          {
+            "id": "agent-harness",
+            "name": "Sandboxed coding harness",
+            "help": "Autonomous coding agent running inside an isolated workspace with no host Docker socket.",
+            "required": false,
+            "enabledByDefault": false,
+            "requires": [],
+            "requiresAccelerator": false,
+            "default": {
+              "id": "openhands",
+              "name": "OpenHands",
+              "note": "Runs in a gVisor sandbox; the host needs the runsc runtime",
+              "realization": "install",
+              "workloadRef": "ai-harness",
+              "alternativeRef": "openhands"
+            },
+            "alternative": {
+              "id": "goose",
+              "name": "Goose",
+              "note": "CLI and companion server; no self-hostable multi-user web surface yet",
+              "realization": "recorded",
+              "pending": "waiting for self-hostable container release"
+            }
+          },
+          {
+            "id": "ci-workflows",
+            "name": "Self-hosted CI/CD",
+            "help": "Host-Docker-socket-free build and test pipelines isolated under gVisor (`runsc`).",
+            "required": false,
+            "enabledByDefault": false,
+            "requires": [],
+            "requiresAccelerator": false,
+            "default": {
+              "id": "woodpecker",
+              "name": "Woodpecker CI",
+              "note": "Woodpecker CI v3 control plane paired with a gVisor-isolated local-backend agent (no host Docker socket)",
+              "realization": "install",
+              "workloadRef": "dev-ci",
+              "alternativeRef": "woodpecker"
+            },
+            "alternative": {
+              "id": "forgejo-runner",
+              "name": "Forgejo Actions Runner",
+              "note": "GitHub Actions-compatible runner executing in gVisor host mode (`docker_host: \"-\"`, no host Docker socket)",
+              "realization": "install",
+              "workloadRef": "dev-ci",
+              "alternativeRef": "forgejo-runner"
+            }
+          },
+          {
+            "id": "test-devices",
+            "name": "Windows \u0026 Android test emulators",
+            "help": "Ephemeral KVM-accelerated OS and device emulators with non-backed-up disks on Linux hosts with verified /dev/kvm.",
+            "required": false,
+            "enabledByDefault": false,
+            "requires": [],
+            "requiresAccelerator": false,
+            "default": {
+              "id": "redroid",
+              "name": "Redroid (Android)",
+              "note": "Ephemeral Android 16 container over private ADB; fails closed without Linux /dev/kvm and binder/ashmem",
+              "realization": "install",
+              "workloadRef": "dev-test-devices",
+              "alternativeRef": "redroid"
+            },
+            "alternative": {
+              "id": "dockur-windows",
+              "name": "Windows Test VM (dockur/windows)",
+              "note": "Ephemeral KVM Windows VM with built-in Web-VNC behind forward-auth; fails closed without Linux /dev/kvm",
+              "realization": "install",
+              "workloadRef": "dev-test-devices",
+              "alternativeRef": "dockur-windows"
+            }
+          },
+          {
+            "id": "browser-testing",
+            "name": "Headless browser test grid",
+            "help": "Isolated Chromium/Playwright browser pool for CI and agent verification (standard container, no /dev/kvm required).",
+            "required": false,
+            "enabledByDefault": false,
+            "requires": [],
+            "requiresAccelerator": false,
+            "default": {
+              "id": "browserless",
+              "name": "Browserless / Playwright",
+              "note": "Stateless headless Chromium grid reachable over private HTTPS/WebSocket with custody token auth",
+              "realization": "install",
+              "workloadRef": "dev-browser-testing",
+              "alternativeRef": "browserless"
+            }
+          }
+        ],
+        "bundles": [
+          {
+            "id": "source-control",
+            "name": "Private Git",
+            "help": "Host private Git repositories on your own node with Gitea or Forgejo.",
+            "examples": [
+              "Keep private repositories and LFS data under local custody",
+              "Optionally deploy Git repos through Marketplace (Coolify)"
+            ],
+            "capabilities": [
+              "git"
+            ],
+            "defaults": [
+              "git"
+            ],
+            "required": true,
+            "enabledByDefault": true,
+            "advanced": false,
+            "recommendsAccelerator": false,
+            "requiresSandbox": false
+          },
+          {
+            "id": "agentic-dev",
+            "name": "Agent CLIs \u0026 Orchestrators",
+            "help": "Run coding agent orchestrators and sandboxed harnesses beside your repositories.",
+            "examples": [
+              "Drive multi-agent coding sessions through T3 Code / Workbench host or sandboxed OpenCode Server",
+              "Run autonomous coding tasks inside a gVisor-isolated OpenHands sandbox"
+            ],
+            "capabilities": [
+              "agent-orchestrator",
+              "agent-harness"
+            ],
+            "defaults": [
+              "agent-orchestrator"
+            ],
+            "required": false,
+            "enabledByDefault": false,
+            "advanced": false,
+            "recommendsAccelerator": false,
+            "requiresSandbox": true
+          },
+          {
+            "id": "ci-and-testing",
+            "name": "CI/CD \u0026 Test Emulators",
+            "help": "Self-hosted build pipelines and ephemeral Windows, Android and browser test targets.",
+            "examples": [
+              "Run host-Docker-socket-free CI workflows with Woodpecker CI or Forgejo Actions Runner",
+              "Verify mobile, desktop and web apps on Linux KVM-hosted test emulators and Browserless"
+            ],
+            "capabilities": [
+              "ci-workflows",
+              "test-devices",
+              "browser-testing"
+            ],
+            "defaults": [
+              "ci-workflows"
+            ],
+            "required": false,
+            "enabledByDefault": false,
+            "advanced": true,
+            "recommendsAccelerator": false,
+            "requiresSandbox": false
           }
         ],
         "docs": "/guides/stackkits/use-cases/development",
@@ -1987,9 +2553,514 @@
         ],
         "addOns": [
           {
+            "id": "ai-harness",
+            "defaultAlternative": "openhands",
+            "alternatives": [
+              {
+                "configuration": {
+                  "settings": [],
+                  "secretRefs": []
+                },
+                "id": "openhands",
+                "name": "openhands",
+                "modules": [
+                  {
+                    "id": "stackkits-openhands-runtime",
+                    "computeProfiles": [
+                      "high",
+                      "standard"
+                    ],
+                    "computeProfileFacts": {
+                      "high": {
+                        "maturity": "beta",
+                        "executable": true,
+                        "realization": "apply-ready",
+                        "hostFloor": {
+                          "minCpuCores": 4,
+                          "minRamGB": 8,
+                          "minStorageGB": 40
+                        },
+                        "reservation": {
+                          "ramGB": 1
+                        },
+                        "recommended": {
+                          "cpuCores": 8,
+                          "ramGB": 16,
+                          "storageGB": 100
+                        },
+                        "provenance": {
+                          "hostFloor": {
+                            "ref": "Kombify host floor support policy",
+                            "source": "policy"
+                          },
+                          "recommended": {
+                            "ref": "Kombify recommended sizing policy",
+                            "source": "policy"
+                          },
+                          "reservation": {
+                            "ref": "Sum of pinned Compose component memoryReservation limits in foundation/architecture_v2_catalog.cue",
+                            "source": "policy"
+                          }
+                        }
+                      },
+                      "standard": {
+                        "maturity": "beta",
+                        "executable": true,
+                        "realization": "apply-ready",
+                        "hostFloor": {
+                          "minCpuCores": 4,
+                          "minRamGB": 8,
+                          "minStorageGB": 40
+                        },
+                        "reservation": {
+                          "ramGB": 1
+                        },
+                        "recommended": {
+                          "cpuCores": 8,
+                          "ramGB": 16,
+                          "storageGB": 100
+                        },
+                        "provenance": {
+                          "hostFloor": {
+                            "ref": "Kombify host floor support policy",
+                            "source": "policy"
+                          },
+                          "recommended": {
+                            "ref": "Kombify recommended sizing policy",
+                            "source": "policy"
+                          },
+                          "reservation": {
+                            "ref": "Sum of pinned Compose component memoryReservation limits in foundation/architecture_v2_catalog.cue",
+                            "source": "policy"
+                          }
+                        }
+                      }
+                    }
+                  }
+                ]
+              }
+            ]
+          },
+          {
+            "id": "dev-browser-testing",
+            "defaultAlternative": "browserless",
+            "alternatives": [
+              {
+                "configuration": {
+                  "settings": [],
+                  "secretRefs": [
+                    "token"
+                  ]
+                },
+                "id": "browserless",
+                "name": "browserless",
+                "modules": [
+                  {
+                    "id": "stackkits-browserless-runtime",
+                    "computeProfiles": [
+                      "high",
+                      "standard"
+                    ],
+                    "computeProfileFacts": {
+                      "high": {
+                        "maturity": "experimental",
+                        "executable": true,
+                        "realization": "apply-ready",
+                        "hostFloor": {
+                          "minCpuCores": 2,
+                          "minRamGB": 4,
+                          "minStorageGB": 20
+                        },
+                        "reservation": {
+                          "ramGB": 1
+                        },
+                        "provenance": {
+                          "hostFloor": {
+                            "ref": "Kombify host floor support policy",
+                            "source": "policy"
+                          },
+                          "reservation": {
+                            "ref": "Kombify reservation policy; declared, not a sum of component limits",
+                            "source": "policy"
+                          }
+                        }
+                      },
+                      "standard": {
+                        "maturity": "experimental",
+                        "executable": true,
+                        "realization": "apply-ready",
+                        "hostFloor": {
+                          "minCpuCores": 2,
+                          "minRamGB": 4,
+                          "minStorageGB": 20
+                        },
+                        "reservation": {
+                          "ramGB": 1
+                        },
+                        "provenance": {
+                          "hostFloor": {
+                            "ref": "Kombify host floor support policy",
+                            "source": "policy"
+                          },
+                          "reservation": {
+                            "ref": "Kombify reservation policy; declared, not a sum of component limits",
+                            "source": "policy"
+                          }
+                        }
+                      }
+                    }
+                  }
+                ]
+              }
+            ]
+          },
+          {
+            "id": "dev-ci",
+            "defaultAlternative": "woodpecker",
+            "alternatives": [
+              {
+                "configuration": {
+                  "settings": [],
+                  "secretRefs": [
+                    "registration-token"
+                  ]
+                },
+                "id": "forgejo-runner",
+                "name": "forgejo-runner",
+                "modules": [
+                  {
+                    "id": "stackkits-forgejo-runner-runtime",
+                    "computeProfiles": [
+                      "high",
+                      "standard"
+                    ],
+                    "computeProfileFacts": {
+                      "high": {
+                        "maturity": "experimental",
+                        "executable": true,
+                        "realization": "apply-ready",
+                        "hostFloor": {
+                          "minCpuCores": 2,
+                          "minRamGB": 4,
+                          "minStorageGB": 20
+                        },
+                        "reservation": {
+                          "ramGB": 0.5
+                        },
+                        "provenance": {
+                          "hostFloor": {
+                            "ref": "Kombify host floor support policy",
+                            "source": "policy"
+                          },
+                          "reservation": {
+                            "ref": "Kombify reservation policy; declared, not a sum of component limits",
+                            "source": "policy"
+                          }
+                        }
+                      },
+                      "standard": {
+                        "maturity": "experimental",
+                        "executable": true,
+                        "realization": "apply-ready",
+                        "hostFloor": {
+                          "minCpuCores": 2,
+                          "minRamGB": 4,
+                          "minStorageGB": 20
+                        },
+                        "reservation": {
+                          "ramGB": 0.5
+                        },
+                        "provenance": {
+                          "hostFloor": {
+                            "ref": "Kombify host floor support policy",
+                            "source": "policy"
+                          },
+                          "reservation": {
+                            "ref": "Kombify reservation policy; declared, not a sum of component limits",
+                            "source": "policy"
+                          }
+                        }
+                      }
+                    }
+                  }
+                ]
+              },
+              {
+                "configuration": {
+                  "settings": [],
+                  "secretRefs": [
+                    "agent-secret",
+                    "forge-client",
+                    "forge-secret"
+                  ]
+                },
+                "id": "woodpecker",
+                "name": "woodpecker",
+                "modules": [
+                  {
+                    "id": "stackkits-woodpecker-runtime",
+                    "computeProfiles": [
+                      "high",
+                      "standard"
+                    ],
+                    "computeProfileFacts": {
+                      "high": {
+                        "maturity": "experimental",
+                        "executable": true,
+                        "realization": "apply-ready",
+                        "hostFloor": {
+                          "minCpuCores": 2,
+                          "minRamGB": 4,
+                          "minStorageGB": 20
+                        },
+                        "reservation": {
+                          "ramGB": 0.75
+                        },
+                        "provenance": {
+                          "hostFloor": {
+                            "ref": "Kombify host floor support policy",
+                            "source": "policy"
+                          },
+                          "reservation": {
+                            "ref": "Kombify reservation policy; declared, not a sum of component limits",
+                            "source": "policy"
+                          }
+                        }
+                      },
+                      "standard": {
+                        "maturity": "experimental",
+                        "executable": true,
+                        "realization": "apply-ready",
+                        "hostFloor": {
+                          "minCpuCores": 2,
+                          "minRamGB": 4,
+                          "minStorageGB": 20
+                        },
+                        "reservation": {
+                          "ramGB": 0.75
+                        },
+                        "provenance": {
+                          "hostFloor": {
+                            "ref": "Kombify host floor support policy",
+                            "source": "policy"
+                          },
+                          "reservation": {
+                            "ref": "Kombify reservation policy; declared, not a sum of component limits",
+                            "source": "policy"
+                          }
+                        }
+                      }
+                    }
+                  }
+                ]
+              }
+            ]
+          },
+          {
+            "id": "dev-test-devices",
+            "defaultAlternative": "redroid",
+            "alternatives": [
+              {
+                "configuration": {
+                  "settings": [],
+                  "secretRefs": []
+                },
+                "id": "dockur-windows",
+                "name": "dockur-windows",
+                "modules": [
+                  {
+                    "id": "stackkits-dockur-windows-runtime",
+                    "computeProfiles": [
+                      "high",
+                      "standard"
+                    ],
+                    "computeProfileFacts": {
+                      "high": {
+                        "maturity": "experimental",
+                        "executable": true,
+                        "realization": "apply-ready",
+                        "hostFloor": {
+                          "minCpuCores": 2,
+                          "minRamGB": 4,
+                          "minStorageGB": 20
+                        },
+                        "reservation": {
+                          "ramGB": 4
+                        },
+                        "provenance": {
+                          "hostFloor": {
+                            "ref": "Kombify host floor support policy",
+                            "source": "policy"
+                          },
+                          "reservation": {
+                            "ref": "Kombify reservation policy; declared, not a sum of component limits",
+                            "source": "policy"
+                          }
+                        }
+                      },
+                      "standard": {
+                        "maturity": "experimental",
+                        "executable": true,
+                        "realization": "apply-ready",
+                        "hostFloor": {
+                          "minCpuCores": 2,
+                          "minRamGB": 4,
+                          "minStorageGB": 20
+                        },
+                        "reservation": {
+                          "ramGB": 4
+                        },
+                        "provenance": {
+                          "hostFloor": {
+                            "ref": "Kombify host floor support policy",
+                            "source": "policy"
+                          },
+                          "reservation": {
+                            "ref": "Kombify reservation policy; declared, not a sum of component limits",
+                            "source": "policy"
+                          }
+                        }
+                      }
+                    }
+                  }
+                ]
+              },
+              {
+                "configuration": {
+                  "settings": [],
+                  "secretRefs": []
+                },
+                "id": "redroid",
+                "name": "redroid",
+                "modules": [
+                  {
+                    "id": "stackkits-redroid-runtime",
+                    "computeProfiles": [
+                      "high",
+                      "standard"
+                    ],
+                    "computeProfileFacts": {
+                      "high": {
+                        "maturity": "experimental",
+                        "executable": true,
+                        "realization": "apply-ready",
+                        "hostFloor": {
+                          "minCpuCores": 2,
+                          "minRamGB": 4,
+                          "minStorageGB": 20
+                        },
+                        "reservation": {
+                          "ramGB": 2
+                        },
+                        "provenance": {
+                          "hostFloor": {
+                            "ref": "Kombify host floor support policy",
+                            "source": "policy"
+                          },
+                          "reservation": {
+                            "ref": "Kombify reservation policy; declared, not a sum of component limits",
+                            "source": "policy"
+                          }
+                        }
+                      },
+                      "standard": {
+                        "maturity": "experimental",
+                        "executable": true,
+                        "realization": "apply-ready",
+                        "hostFloor": {
+                          "minCpuCores": 2,
+                          "minRamGB": 4,
+                          "minStorageGB": 20
+                        },
+                        "reservation": {
+                          "ramGB": 2
+                        },
+                        "provenance": {
+                          "hostFloor": {
+                            "ref": "Kombify host floor support policy",
+                            "source": "policy"
+                          },
+                          "reservation": {
+                            "ref": "Kombify reservation policy; declared, not a sum of component limits",
+                            "source": "policy"
+                          }
+                        }
+                      }
+                    }
+                  }
+                ]
+              }
+            ]
+          },
+          {
             "id": "dev-workbench",
             "defaultAlternative": "workbench-host",
             "alternatives": [
+              {
+                "configuration": {
+                  "settings": [],
+                  "secretRefs": []
+                },
+                "id": "opencode",
+                "name": "opencode",
+                "modules": [
+                  {
+                    "id": "stackkits-opencode-runtime",
+                    "computeProfiles": [
+                      "high",
+                      "standard"
+                    ],
+                    "computeProfileFacts": {
+                      "high": {
+                        "maturity": "experimental",
+                        "executable": true,
+                        "realization": "apply-ready",
+                        "hostFloor": {
+                          "minCpuCores": 2,
+                          "minRamGB": 4,
+                          "minStorageGB": 20
+                        },
+                        "reservation": {
+                          "ramGB": 0.5
+                        },
+                        "provenance": {
+                          "hostFloor": {
+                            "ref": "Kombify host floor support policy",
+                            "source": "policy"
+                          },
+                          "reservation": {
+                            "ref": "Kombify reservation policy; declared, not a sum of component limits",
+                            "source": "policy"
+                          }
+                        }
+                      },
+                      "standard": {
+                        "maturity": "experimental",
+                        "executable": true,
+                        "realization": "apply-ready",
+                        "hostFloor": {
+                          "minCpuCores": 2,
+                          "minRamGB": 4,
+                          "minStorageGB": 20
+                        },
+                        "reservation": {
+                          "ramGB": 0.5
+                        },
+                        "provenance": {
+                          "hostFloor": {
+                            "ref": "Kombify host floor support policy",
+                            "source": "policy"
+                          },
+                          "reservation": {
+                            "ref": "Kombify reservation policy; declared, not a sum of component limits",
+                            "source": "policy"
+                          }
+                        }
+                      }
+                    }
+                  }
+                ]
+              },
               {
                 "configuration": {
                   "settings": [],
@@ -2041,143 +3112,11 @@
         ]
       },
       {
-        "workloadRef": "documents",
-        "id": "documents",
-        "title": "Documents",
-        "description": "Private document archive with Paperless-ngx: upload or scan documents, read their text (OCR) and search them.",
-        "components": [
-          {
-            "id": "paperless-ngx",
-            "name": "Paperless-ngx",
-            "role": "primary",
-            "kind": "application"
-          }
-        ],
-        "mainUseCase": {
-          "id": "documents-files",
-          "title": "Documents \u0026 Files"
-        },
-        "computeTiers": {
-          "high": {
-            "included": true,
-            "functions": [
-              "document-ingestion",
-              "ocr",
-              "document-search",
-              "document-management"
-            ],
-            "load": {
-              "residency": "always-on",
-              "baseline": "idle-resident",
-              "burst": "ingest"
-            },
-            "moduleSlug": "paperless-ngx",
-            "notes": [
-              "Same upstream service graph as standard."
-            ]
-          },
-          "low": {
-            "included": false,
-            "reason": "The first Paperless-ngx path uses the standard profile."
-          },
-          "standard": {
-            "included": true,
-            "functions": [
-              "document-ingestion",
-              "ocr",
-              "document-search",
-              "document-management"
-            ],
-            "load": {
-              "residency": "always-on",
-              "baseline": "idle-resident",
-              "burst": "ingest"
-            },
-            "moduleSlug": "paperless-ngx",
-            "notes": [
-              "Document and database growth require a separate storage budget."
-            ]
-          }
-        },
-        "docs": "/guides/stackkits/use-cases/documents-and-files",
-        "defaultAlternative": "paperless-ngx",
-        "alternatives": [
-          {
-            "configuration": {
-              "settings": [],
-              "secretRefs": [
-                "database-password",
-                "owner-password",
-                "session-key"
-              ]
-            },
-            "id": "paperless-ngx",
-            "name": "paperless-ngx",
-            "modules": [
-              {
-                "id": "stackkits-paperless-runtime",
-                "computeProfiles": [
-                  "high",
-                  "standard"
-                ],
-                "computeProfileFacts": {
-                  "high": {
-                    "maturity": "beta",
-                    "executable": true,
-                    "realization": "apply-ready",
-                    "hostFloor": {
-                      "minCpuCores": 2,
-                      "minRamGB": 4,
-                      "minStorageGB": 20
-                    },
-                    "reservation": {
-                      "ramGB": 1.25
-                    },
-                    "provenance": {
-                      "hostFloor": {
-                        "ref": "Kombify host floor support policy",
-                        "source": "policy"
-                      },
-                      "reservation": {
-                        "ref": "Sum of pinned Compose component memoryReservation limits in foundation/architecture_v2_catalog.cue",
-                        "source": "policy"
-                      }
-                    }
-                  },
-                  "standard": {
-                    "maturity": "beta",
-                    "executable": true,
-                    "realization": "apply-ready",
-                    "hostFloor": {
-                      "minCpuCores": 2,
-                      "minRamGB": 4,
-                      "minStorageGB": 20
-                    },
-                    "reservation": {
-                      "ramGB": 1.25
-                    },
-                    "provenance": {
-                      "hostFloor": {
-                        "ref": "Kombify host floor support policy",
-                        "source": "policy"
-                      },
-                      "reservation": {
-                        "ref": "Sum of pinned Compose component memoryReservation limits in foundation/architecture_v2_catalog.cue",
-                        "source": "policy"
-                      }
-                    }
-                  }
-                }
-              }
-            ]
-          }
-        ]
-      },
-      {
         "workloadRef": "files",
         "id": "files",
+        "layer": "application",
         "title": "File Storage and Documents",
-        "description": "Private file storage and sharing: Cloudreve by default, Nextcloud or kombify Paperwork as alternatives, with optional office editing and a document archive.",
+        "description": "We recommend Cloudreve for file sharing, Nextcloud with Euro-Office for collaborative editing and Paperless-ngx for OCR. Choose OpenCloud for filesystem storage or Papra for a lightweight archive.",
         "components": [
           {
             "id": "cloudreve",
@@ -2217,10 +3156,16 @@
             "role": "alternative",
             "kind": "connector",
             "realization": "recorded"
+          },
+          {
+            "id": "papra",
+            "name": "Papra",
+            "role": "supporting",
+            "kind": "application"
           }
         ],
         "mainUseCase": {
-          "id": "documents-files",
+          "id": "files",
           "title": "Documents \u0026 Files"
         },
         "computeTiers": {
@@ -2272,7 +3217,7 @@
             },
             "moduleSlug": "cloudreve",
             "notes": [
-              "Nextcloud, kombify Paperwork, Euro-Office and Paperless-ngx are selectable catalog choices; the release installs Cloudreve."
+              "Cloudreve remains the default. Choose Nextcloud and Euro-Office for collaborative editing, OpenCloud for file-native storage, or add an independent archive."
             ]
           }
         },
@@ -2294,7 +3239,7 @@
             "kind": "toggle",
             "group": "features",
             "depth": "summary",
-            "help": "Add Euro-Office to edit documents, spreadsheets and presentations in the browser. It connects to Nextcloud through the Euro-Office app.",
+            "help": "Add Euro-Office to edit documents, spreadsheets and presentations in the browser. Requires Nextcloud (files=nextcloud) on the same node and connects through the eurooffice app with custodied JWT.",
             "default": false,
             "realization": "install",
             "workloadRef": "files-office"
@@ -2320,6 +3265,75 @@
             ],
             "default": "kit-storage",
             "realization": "recorded"
+          }
+        ],
+        "capabilities": [
+          {
+            "id": "storage",
+            "name": "File storage",
+            "help": "Store and share files with Cloudreve or choose Nextcloud to use Euro-Office.",
+            "required": true,
+            "enabledByDefault": true,
+            "requires": [],
+            "requiresAccelerator": false,
+            "default": {
+              "id": "cloudreve",
+              "name": "Cloudreve",
+              "realization": "install",
+              "workloadRef": "files",
+              "alternativeRef": "cloudreve"
+            },
+            "alternative": {
+              "id": "nextcloud",
+              "name": "Nextcloud",
+              "note": "Select Nextcloud for editing in the browser. OpenCloud is available through --use-case-alternative files=opencloud",
+              "realization": "install",
+              "workloadRef": "files",
+              "alternativeRef": "nextcloud"
+            }
+          },
+          {
+            "id": "office",
+            "name": "Browser office editing",
+            "help": "Connect Euro-Office to Nextcloud on the same node and verify the editor connection.",
+            "required": false,
+            "enabledByDefault": false,
+            "requires": [
+              "storage"
+            ],
+            "requiresAccelerator": false,
+            "default": {
+              "id": "euro-office",
+              "name": "Euro-Office",
+              "note": "Requires files.storage=nextcloud on the same node. The editor uses a private network and signed requests.",
+              "realization": "install",
+              "workloadRef": "files-office",
+              "alternativeRef": "euro-office"
+            }
+          },
+          {
+            "id": "archive",
+            "name": "Document archive",
+            "help": "Add an independent archive for scanned documents. We recommend Paperless-ngx for OCR and search. Choose Papra to run one container with SQLite.",
+            "required": false,
+            "enabledByDefault": false,
+            "requires": [],
+            "requiresAccelerator": false,
+            "default": {
+              "id": "paperless-ngx",
+              "name": "Paperless-ngx",
+              "realization": "install",
+              "workloadRef": "documents",
+              "alternativeRef": "paperless-ngx"
+            },
+            "alternative": {
+              "id": "papra",
+              "name": "Papra",
+              "note": "Local document storage and full-text search on a private route.",
+              "realization": "install",
+              "workloadRef": "documents",
+              "alternativeRef": "papra"
+            }
           }
         ],
         "docs": "/guides/stackkits/use-cases/documents-and-files",
@@ -2579,6 +3593,124 @@
         ],
         "addOns": [
           {
+            "id": "documents",
+            "defaultAlternative": "paperless-ngx",
+            "alternatives": [
+              {
+                "configuration": {
+                  "settings": [],
+                  "secretRefs": [
+                    "database-password",
+                    "owner-password",
+                    "session-key"
+                  ]
+                },
+                "id": "paperless-ngx",
+                "name": "paperless-ngx",
+                "modules": [
+                  {
+                    "id": "stackkits-paperless-runtime",
+                    "computeProfiles": [
+                      "high",
+                      "standard"
+                    ],
+                    "computeProfileFacts": {
+                      "high": {
+                        "maturity": "beta",
+                        "executable": true,
+                        "realization": "apply-ready",
+                        "hostFloor": {
+                          "minCpuCores": 2,
+                          "minRamGB": 4,
+                          "minStorageGB": 20
+                        },
+                        "reservation": {
+                          "ramGB": 1.25
+                        },
+                        "provenance": {
+                          "hostFloor": {
+                            "ref": "Kombify host floor support policy",
+                            "source": "policy"
+                          },
+                          "reservation": {
+                            "ref": "Sum of pinned Compose component memoryReservation limits in foundation/architecture_v2_catalog.cue",
+                            "source": "policy"
+                          }
+                        }
+                      },
+                      "standard": {
+                        "maturity": "beta",
+                        "executable": true,
+                        "realization": "apply-ready",
+                        "hostFloor": {
+                          "minCpuCores": 2,
+                          "minRamGB": 4,
+                          "minStorageGB": 20
+                        },
+                        "reservation": {
+                          "ramGB": 1.25
+                        },
+                        "provenance": {
+                          "hostFloor": {
+                            "ref": "Kombify host floor support policy",
+                            "source": "policy"
+                          },
+                          "reservation": {
+                            "ref": "Sum of pinned Compose component memoryReservation limits in foundation/architecture_v2_catalog.cue",
+                            "source": "policy"
+                          }
+                        }
+                      }
+                    }
+                  }
+                ]
+              },
+              {
+                "configuration": {
+                  "settings": [],
+                  "secretRefs": [
+                    "session-key"
+                  ]
+                },
+                "id": "papra",
+                "name": "papra",
+                "modules": [
+                  {
+                    "id": "stackkits-papra-runtime",
+                    "computeProfiles": [
+                      "standard"
+                    ],
+                    "computeProfileFacts": {
+                      "standard": {
+                        "maturity": "experimental",
+                        "executable": true,
+                        "realization": "apply-ready",
+                        "hostFloor": {
+                          "minCpuCores": 2,
+                          "minRamGB": 4,
+                          "minStorageGB": 20
+                        },
+                        "reservation": {
+                          "ramGB": 0.25
+                        },
+                        "provenance": {
+                          "hostFloor": {
+                            "ref": "Kombify host floor support policy",
+                            "source": "policy"
+                          },
+                          "reservation": {
+                            "ref": "Kombify reservation policy; declared, not a sum of component limits",
+                            "source": "policy"
+                          }
+                        }
+                      }
+                    }
+                  }
+                ]
+              }
+            ]
+          },
+          {
             "id": "files-office",
             "defaultAlternative": "euro-office",
             "alternatives": [
@@ -2656,21 +3788,15 @@
       {
         "workloadRef": "game",
         "id": "game",
+        "layer": "application",
         "title": "Game Server",
-        "description": "Self-hosted game servers for friends and family through Calagopus (or Pelican or Pterodactyl), with curated Minecraft Java, Paper and Bedrock, Terraria and Valheim profiles.",
+        "description": "Self-hosted game servers for friends and family through Calagopus (or Pterodactyl), with curated Minecraft Java, Paper and Bedrock, Terraria and Valheim profiles.",
         "components": [
           {
             "id": "calagopus",
             "name": "Calagopus Panel",
             "role": "primary",
             "kind": "application"
-          },
-          {
-            "id": "pelican",
-            "name": "Pelican Panel",
-            "role": "alternative",
-            "kind": "application",
-            "realization": "install"
           },
           {
             "id": "pterodactyl",
@@ -2827,76 +3953,6 @@
                 "app-key",
                 "application-api-key",
                 "client-api-key",
-                "owner-password"
-              ]
-            },
-            "id": "pelican",
-            "name": "pelican",
-            "modules": [
-              {
-                "id": "stackkits-pelican-runtime",
-                "computeProfiles": [
-                  "high",
-                  "standard"
-                ],
-                "computeProfileFacts": {
-                  "high": {
-                    "maturity": "experimental",
-                    "executable": true,
-                    "realization": "apply-ready",
-                    "hostFloor": {
-                      "minCpuCores": 2,
-                      "minRamGB": 4,
-                      "minStorageGB": 20
-                    },
-                    "reservation": {
-                      "ramGB": 0.5
-                    },
-                    "provenance": {
-                      "hostFloor": {
-                        "ref": "Kombify host floor support policy",
-                        "source": "policy"
-                      },
-                      "reservation": {
-                        "ref": "Kombify reservation policy; declared, not a sum of component limits",
-                        "source": "policy"
-                      }
-                    }
-                  },
-                  "standard": {
-                    "maturity": "experimental",
-                    "executable": true,
-                    "realization": "apply-ready",
-                    "hostFloor": {
-                      "minCpuCores": 2,
-                      "minRamGB": 4,
-                      "minStorageGB": 20
-                    },
-                    "reservation": {
-                      "ramGB": 0.5
-                    },
-                    "provenance": {
-                      "hostFloor": {
-                        "ref": "Kombify host floor support policy",
-                        "source": "policy"
-                      },
-                      "reservation": {
-                        "ref": "Kombify reservation policy; declared, not a sum of component limits",
-                        "source": "policy"
-                      }
-                    }
-                  }
-                }
-              }
-            ]
-          },
-          {
-            "configuration": {
-              "settings": [],
-              "secretRefs": [
-                "app-key",
-                "application-api-key",
-                "client-api-key",
                 "database-password",
                 "database-root-password",
                 "hashids-salt",
@@ -2968,8 +4024,9 @@
       {
         "workloadRef": "mail",
         "id": "mail",
+        "layer": "application",
         "title": "Private Mail",
-        "description": "Private webmail through Roundcube for a mailbox you already have at another provider. It sets up no mail server and changes no DNS or MX records (the settings that route your domain's mail).",
+        "description": "We recommend Roundcube for a private webmail client with device setup for your existing mailbox. Choose SnappyMail for a lighter, mobile-friendly interface with built-in PGP, or kombify Paperwork with kombify Cloud. To host mail too, add Stalwart on a dedicated Cloud node (D-2026-12-16-02).",
         "components": [
           {
             "id": "paperwork",
@@ -2982,6 +4039,19 @@
             "id": "roundcube",
             "name": "Roundcube Webmail",
             "role": "primary",
+            "kind": "application"
+          },
+          {
+            "id": "snappymail",
+            "name": "SnappyMail",
+            "role": "alternative",
+            "kind": "application",
+            "realization": "install"
+          },
+          {
+            "id": "stalwart",
+            "name": "Stalwart Mail Server",
+            "role": "supporting",
             "kind": "application"
           }
         ],
@@ -3044,33 +4114,6 @@
         },
         "settings": [
           {
-            "id": "hosting",
-            "name": "Mail hosting",
-            "kind": "choice",
-            "group": "backend",
-            "depth": "summary",
-            "help": "Keep your mailbox at your current provider, or run your own mail server on a dedicated Cloud node.",
-            "options": [
-              {
-                "id": "existing",
-                "name": "Existing provider",
-                "note": "No mail server and no DNS or MX changes"
-              },
-              {
-                "id": "stalwart",
-                "name": "Stalwart",
-                "note": "Own mail server: SMTP, IMAP and JMAP in one service"
-              },
-              {
-                "id": "mailcow",
-                "name": "mailcow",
-                "note": "Own mail suite with SOGo webmail, calendar and contacts"
-              }
-            ],
-            "default": "existing",
-            "realization": "recorded"
-          },
-          {
             "id": "mail-domain",
             "name": "Mail domain",
             "kind": "text",
@@ -3080,6 +4123,32 @@
             "default": "",
             "placeholder": "example.com",
             "realization": "recorded"
+          }
+        ],
+        "capabilities": [
+          {
+            "id": "node-role",
+            "name": "Mail on this node",
+            "help": "Choose Roundcube for an existing mailbox, or SnappyMail through --use-case-alternative mail=snappymail. To host mail too, create a separate Cloud Kit on a dedicated node with a fixed public IPv4 and select Stalwart there. Publish the DNS records after setup.",
+            "required": true,
+            "enabledByDefault": true,
+            "requires": [],
+            "requiresAccelerator": false,
+            "default": {
+              "id": "roundcube",
+              "name": "Roundcube Webmail",
+              "realization": "install",
+              "workloadRef": "mail",
+              "alternativeRef": "roundcube"
+            },
+            "alternative": {
+              "id": "stalwart",
+              "name": "Stalwart Mail Server",
+              "note": "Dedicated Cloud node only. Keep the webmail client on another node.",
+              "realization": "install",
+              "workloadRef": "mail-server",
+              "alternativeRef": "stalwart"
+            }
           }
         ],
         "docs": "/guides/stackkits/use-cases/mail",
@@ -3175,158 +4244,23 @@
                 }
               }
             ]
-          }
-        ]
-      },
-      {
-        "workloadRef": "mail-server",
-        "id": "mail-server",
-        "title": "Own Mail Server",
-        "description": "Your own mail server on a dedicated Cloud node through Stalwart: mailboxes for your domain, with sending (SMTP) and mailbox access (IMAP). StackKits shows you the DNS records to publish; it never changes DNS.",
-        "components": [
-          {
-            "id": "mailcow",
-            "name": "mailcow",
-            "role": "alternative",
-            "kind": "application",
-            "realization": "recorded"
           },
-          {
-            "id": "stalwart",
-            "name": "Stalwart Mail Server",
-            "role": "primary",
-            "kind": "application"
-          }
-        ],
-        "mainUseCase": {
-          "id": "mail",
-          "title": "Mail"
-        },
-        "computeTiers": {
-          "high": {
-            "included": true,
-            "functions": [
-              "mail-server",
-              "mailbox-hosting",
-              "smtp-delivery",
-              "imap-access"
-            ],
-            "load": {
-              "residency": "always-on",
-              "baseline": "idle-resident",
-              "burst": "interactive"
-            },
-            "moduleSlug": "stalwart",
-            "notes": [
-              "Same application and reservation as standard."
-            ]
-          },
-          "low": {
-            "included": true,
-            "functions": [
-              "mail-server",
-              "mailbox-hosting",
-              "smtp-delivery",
-              "imap-access"
-            ],
-            "load": {
-              "residency": "always-on",
-              "baseline": "idle-resident",
-              "burst": "interactive"
-            },
-            "moduleSlug": "stalwart",
-            "notes": [
-              "Stalwart reserves 512 MiB for RocksDB caches and spam filtering and is idle between deliveries."
-            ]
-          },
-          "standard": {
-            "included": true,
-            "functions": [
-              "mail-server",
-              "mailbox-hosting",
-              "smtp-delivery",
-              "imap-access"
-            ],
-            "load": {
-              "residency": "always-on",
-              "baseline": "idle-resident",
-              "burst": "interactive"
-            },
-            "moduleSlug": "stalwart",
-            "notes": [
-              "Same application and reservation as low."
-            ]
-          }
-        },
-        "docs": "/guides/stackkits/use-cases/mail",
-        "defaultAlternative": "stalwart",
-        "alternatives": [
           {
             "configuration": {
               "settings": [],
-              "secretRefs": [
-                "admin-password"
-              ]
+              "secretRefs": []
             },
-            "id": "stalwart",
-            "name": "stalwart",
+            "id": "snappymail",
+            "name": "snappymail",
             "modules": [
               {
-                "id": "stackkits-stalwart-runtime",
+                "id": "stackkits-snappymail-runtime",
                 "computeProfiles": [
-                  "high",
-                  "low",
                   "standard"
                 ],
                 "computeProfileFacts": {
-                  "high": {
-                    "maturity": "beta",
-                    "executable": true,
-                    "realization": "apply-ready",
-                    "hostFloor": {
-                      "minCpuCores": 2,
-                      "minRamGB": 4,
-                      "minStorageGB": 20
-                    },
-                    "reservation": {
-                      "ramGB": 0.5
-                    },
-                    "provenance": {
-                      "hostFloor": {
-                        "ref": "Kombify host floor support policy",
-                        "source": "policy"
-                      },
-                      "reservation": {
-                        "ref": "Sum of pinned Compose component memoryReservation limits in foundation/architecture_v2_catalog.cue",
-                        "source": "policy"
-                      }
-                    }
-                  },
-                  "low": {
-                    "maturity": "beta",
-                    "executable": true,
-                    "realization": "apply-ready",
-                    "hostFloor": {
-                      "minCpuCores": 2,
-                      "minRamGB": 2,
-                      "minStorageGB": 10
-                    },
-                    "reservation": {
-                      "ramGB": 0.5
-                    },
-                    "provenance": {
-                      "hostFloor": {
-                        "ref": "Kombify host floor support policy",
-                        "source": "policy"
-                      },
-                      "reservation": {
-                        "ref": "Sum of pinned Compose component memoryReservation limits in foundation/architecture_v2_catalog.cue",
-                        "source": "policy"
-                      }
-                    }
-                  },
                   "standard": {
-                    "maturity": "beta",
+                    "maturity": "experimental",
                     "executable": true,
                     "realization": "apply-ready",
                     "hostFloor": {
@@ -3335,7 +4269,7 @@
                       "minStorageGB": 20
                     },
                     "reservation": {
-                      "ramGB": 0.5
+                      "ramGB": 0.125
                     },
                     "provenance": {
                       "hostFloor": {
@@ -3343,7 +4277,7 @@
                         "source": "policy"
                       },
                       "reservation": {
-                        "ref": "Sum of pinned Compose component memoryReservation limits in foundation/architecture_v2_catalog.cue",
+                        "ref": "Kombify reservation policy; declared, not a sum of component limits",
                         "source": "policy"
                       }
                     }
@@ -3352,26 +4286,120 @@
               }
             ]
           }
+        ],
+        "addOns": [
+          {
+            "exclusiveNode": true,
+            "id": "mail-server",
+            "defaultAlternative": "stalwart",
+            "alternatives": [
+              {
+                "configuration": {
+                  "settings": [],
+                  "secretRefs": [
+                    "admin-password"
+                  ]
+                },
+                "id": "stalwart",
+                "name": "stalwart",
+                "modules": [
+                  {
+                    "id": "stackkits-stalwart-runtime",
+                    "computeProfiles": [
+                      "high",
+                      "low",
+                      "standard"
+                    ],
+                    "computeProfileFacts": {
+                      "high": {
+                        "maturity": "beta",
+                        "executable": true,
+                        "realization": "apply-ready",
+                        "hostFloor": {
+                          "minCpuCores": 2,
+                          "minRamGB": 4,
+                          "minStorageGB": 20
+                        },
+                        "reservation": {
+                          "ramGB": 0.5
+                        },
+                        "provenance": {
+                          "hostFloor": {
+                            "ref": "Kombify host floor support policy",
+                            "source": "policy"
+                          },
+                          "reservation": {
+                            "ref": "Sum of pinned Compose component memoryReservation limits in foundation/architecture_v2_catalog.cue",
+                            "source": "policy"
+                          }
+                        }
+                      },
+                      "low": {
+                        "maturity": "beta",
+                        "executable": true,
+                        "realization": "apply-ready",
+                        "hostFloor": {
+                          "minCpuCores": 2,
+                          "minRamGB": 2,
+                          "minStorageGB": 10
+                        },
+                        "reservation": {
+                          "ramGB": 0.5
+                        },
+                        "provenance": {
+                          "hostFloor": {
+                            "ref": "Kombify host floor support policy",
+                            "source": "policy"
+                          },
+                          "reservation": {
+                            "ref": "Sum of pinned Compose component memoryReservation limits in foundation/architecture_v2_catalog.cue",
+                            "source": "policy"
+                          }
+                        }
+                      },
+                      "standard": {
+                        "maturity": "beta",
+                        "executable": true,
+                        "realization": "apply-ready",
+                        "hostFloor": {
+                          "minCpuCores": 2,
+                          "minRamGB": 4,
+                          "minStorageGB": 20
+                        },
+                        "reservation": {
+                          "ramGB": 0.5
+                        },
+                        "provenance": {
+                          "hostFloor": {
+                            "ref": "Kombify host floor support policy",
+                            "source": "policy"
+                          },
+                          "reservation": {
+                            "ref": "Sum of pinned Compose component memoryReservation limits in foundation/architecture_v2_catalog.cue",
+                            "source": "policy"
+                          }
+                        }
+                      }
+                    }
+                  }
+                ]
+              }
+            ]
+          }
         ]
       },
       {
         "workloadRef": "marketplace",
         "id": "marketplace",
+        "layer": "application",
         "title": "Marketplace",
-        "description": "Your own app store for applications you run on your homelab, at home and in the cloud.",
+        "description": "Your own app store for applications you run on your homelab, at home and in the cloud (Coolify 4.7.5+).",
         "components": [
           {
             "id": "coolify",
             "name": "Coolify",
             "role": "primary",
             "kind": "application"
-          },
-          {
-            "id": "runtipi",
-            "name": "Runtipi",
-            "role": "alternative",
-            "kind": "application",
-            "realization": "install"
           }
         ],
         "mainUseCase": {
@@ -3380,19 +4408,45 @@
         },
         "computeTiers": {
           "high": {
-            "included": false,
-            "reason": "The pinned Marketplace application and lifecycle have no current-pin runtime receipt."
+            "included": true,
+            "functions": [
+              "self-hosted-app-store",
+              "custom-apps",
+              "git-deploy"
+            ],
+            "load": {
+              "residency": "always-on",
+              "baseline": "idle-resident",
+              "burst": "interactive"
+            },
+            "moduleSlug": "coolify",
+            "notes": [
+              "Same Coolify installation graph as standard; additional host resources remain available for user-deployed store apps. No measured capacity guarantee."
+            ]
           },
           "low": {
             "included": false,
-            "reason": "The pinned Marketplace application and lifecycle have no current-pin runtime receipt."
+            "reason": "Marketplace requires the standard node envelope (host floor 2 CPU, 4 GB RAM, 20 GB storage; 2.25 GB RAM reservation)."
           },
           "standard": {
-            "included": false,
-            "reason": "The pinned Marketplace application and lifecycle have no current-pin runtime receipt."
+            "included": true,
+            "functions": [
+              "self-hosted-app-store",
+              "custom-apps",
+              "git-deploy"
+            ],
+            "load": {
+              "residency": "always-on",
+              "baseline": "idle-resident",
+              "burst": "interactive"
+            },
+            "moduleSlug": "coolify",
+            "notes": [
+              "Declared policy envelope for Coolify, PostgreSQL 15 and Redis 7 (not a measured capacity claim). Each user-deployed store app requires its own host CPU, RAM and disk budget. Current-pin runtime acceptance remains separate."
+            ]
           }
         },
-        "docs": "/guides/stackkits/application-delivery",
+        "docs": "/guides/stackkits/use-cases/marketplace",
         "defaultAlternative": "coolify",
         "alternatives": [
           {
@@ -3478,98 +4532,15 @@
               }
             ],
             "providesRuntimeAdapterRef": "coolify"
-          },
-          {
-            "configuration": {
-              "settings": [],
-              "secretRefs": []
-            },
-            "id": "runtipi",
-            "name": "runtipi",
-            "modules": [
-              {
-                "id": "stackkits-marketplace-runtipi-runtime",
-                "computeProfiles": [
-                  "high",
-                  "standard"
-                ],
-                "computeProfileFacts": {
-                  "high": {
-                    "maturity": "beta",
-                    "executable": true,
-                    "realization": "apply-ready",
-                    "hostFloor": {
-                      "minCpuCores": 2,
-                      "minRamGB": 4,
-                      "minStorageGB": 20
-                    },
-                    "reservation": {
-                      "cpuCores": 0.5,
-                      "ramGB": 2.25
-                    },
-                    "recommended": {
-                      "cpuCores": 2,
-                      "ramGB": 4
-                    },
-                    "provenance": {
-                      "hostFloor": {
-                        "ref": "Kombify host floor support policy",
-                        "source": "policy"
-                      },
-                      "recommended": {
-                        "ref": "Kombify recommended sizing policy",
-                        "source": "policy"
-                      },
-                      "reservation": {
-                        "ref": "Kombify reservation policy; declared, not a sum of component limits",
-                        "source": "policy"
-                      }
-                    }
-                  },
-                  "standard": {
-                    "maturity": "beta",
-                    "executable": true,
-                    "realization": "apply-ready",
-                    "hostFloor": {
-                      "minCpuCores": 2,
-                      "minRamGB": 4,
-                      "minStorageGB": 20
-                    },
-                    "reservation": {
-                      "cpuCores": 0.5,
-                      "ramGB": 2.25
-                    },
-                    "recommended": {
-                      "cpuCores": 2,
-                      "ramGB": 4
-                    },
-                    "provenance": {
-                      "hostFloor": {
-                        "ref": "Kombify host floor support policy",
-                        "source": "policy"
-                      },
-                      "recommended": {
-                        "ref": "Kombify recommended sizing policy",
-                        "source": "policy"
-                      },
-                      "reservation": {
-                        "ref": "Kombify reservation policy; declared, not a sum of component limits",
-                        "source": "policy"
-                      }
-                    }
-                  }
-                }
-              }
-            ],
-            "providesRuntimeAdapterRef": "runtipi"
           }
         ]
       },
       {
         "workloadRef": "media",
         "id": "media",
+        "layer": "application",
         "title": "Media Library",
-        "description": "Private media library and streaming for your household's own collection.",
+        "description": "Private media library and streaming for your household's own collection. We recommend Jellyfin: StackKits prepares its administrator and it stays fully open source. Choose Emby for its own TV and mobile apps; you complete Emby's first-run wizard yourself and some client features need an Emby Premiere licence.",
         "components": [
           {
             "id": "audiobookshelf",
@@ -3620,7 +4591,7 @@
           },
           "low": {
             "included": false,
-            "reason": "Jellyfin library + transcode is not on the Basement low graph. Needs a lite substitution before it can be included."
+            "reason": "Jellyfin library and transcode are not on the Basement low graph. A lite substitution is needed before inclusion."
           },
           "standard": {
             "included": true,
@@ -3635,7 +4606,7 @@
             },
             "moduleSlug": "jellyfin",
             "notes": [
-              "Library waits; playback and transcode are the spike. Catalog alternative jellyfin on standard/high."
+              "Library waits while playback and transcode drive bursts. Catalog alternative jellyfin runs on standard and high."
             ]
           }
         },
@@ -4012,19 +4983,27 @@
       {
         "workloadRef": "network",
         "id": "network",
-        "title": "Network",
-        "description": "DNS filtering with AdGuard Home (blocks unwanted domains) for the devices you choose. Your existing home DNS setup and each device's own DNS choice stay as they are.",
+        "layer": "platform",
+        "title": "DNS Filtering (Platform)",
+        "description": "Filter DNS for selected clients without changing the existing LAN resolver or DHCP.",
         "components": [
           {
             "id": "adguard-home",
             "name": "AdGuard Home",
             "role": "primary",
             "kind": "application"
+          },
+          {
+            "id": "pihole",
+            "name": "Pi-hole",
+            "role": "alternative",
+            "kind": "application",
+            "realization": "install"
           }
         ],
         "mainUseCase": {
-          "id": "network",
-          "title": "Network"
+          "id": "platform",
+          "title": "Platform Services (L1/L2)"
         },
         "computeTiers": {
           "high": {
@@ -4220,12 +5199,56 @@
                 }
               }
             ]
+          },
+          {
+            "configuration": {
+              "settings": [],
+              "secretRefs": [
+                "owner-password"
+              ]
+            },
+            "id": "pihole",
+            "name": "pihole",
+            "modules": [
+              {
+                "id": "stackkits-pihole-runtime",
+                "computeProfiles": [
+                  "standard"
+                ],
+                "computeProfileFacts": {
+                  "standard": {
+                    "maturity": "experimental",
+                    "executable": true,
+                    "realization": "apply-ready",
+                    "hostFloor": {
+                      "minCpuCores": 2,
+                      "minRamGB": 4,
+                      "minStorageGB": 20
+                    },
+                    "reservation": {
+                      "ramGB": 0.125
+                    },
+                    "provenance": {
+                      "hostFloor": {
+                        "ref": "Kombify host floor support policy",
+                        "source": "policy"
+                      },
+                      "reservation": {
+                        "ref": "Kombify reservation policy; declared, not a sum of component limits",
+                        "source": "policy"
+                      }
+                    }
+                  }
+                }
+              }
+            ]
           }
         ]
       },
       {
         "workloadRef": "photos",
         "id": "photos",
+        "layer": "application",
         "title": "Photos and Memories",
         "description": "Family photo and video vault with mobile backup, search, and shared memories.",
         "components": [
@@ -4555,7 +5578,13 @@
         "alternatives": [
           {
             "configuration": {
-              "settings": [],
+              "settings": [
+                {
+                  "key": "disable-registration",
+                  "type": "boolean",
+                  "label": "Disable new account registration"
+                }
+              ],
               "secretRefs": [
                 "database-password",
                 "encryption-key",
@@ -5038,224 +6067,11 @@
         ]
       },
       {
-        "workloadRef": "remote",
-        "id": "remote",
-        "title": "Remote Desktop",
-        "description": "Private remote desktop you can open in a web browser.",
-        "components": [
-          {
-            "id": "guacamole",
-            "name": "Apache Guacamole",
-            "role": "primary",
-            "kind": "application"
-          }
-        ],
-        "mainUseCase": {
-          "id": "dev",
-          "title": "Dev"
-        },
-        "computeTiers": {
-          "high": {
-            "included": true,
-            "functions": [
-              "browser-remote-access",
-              "remote-session"
-            ],
-            "load": {
-              "residency": "always-on",
-              "baseline": "idle-resident",
-              "burst": "interactive"
-            },
-            "moduleSlug": "guacamole",
-            "notes": [
-              "Same normal remote-session recipe with a larger aggregate policy envelope. Faster container-cold startup than Low was observed on one development host; client capacity, physical/V1 support and whole-case qualification remain pending."
-            ]
-          },
-          "low": {
-            "included": true,
-            "functions": [
-              "browser-remote-access",
-              "remote-session"
-            ],
-            "load": {
-              "residency": "always-on",
-              "baseline": "idle-resident",
-              "burst": "interactive"
-            },
-            "moduleSlug": "guacamole",
-            "notes": [
-              "Same normal remote-session recipe with a smaller aggregate policy envelope. Physical small-device and whole-case acceptance remain pending."
-            ]
-          },
-          "standard": {
-            "included": true,
-            "functions": [
-              "browser-remote-access",
-              "remote-session"
-            ],
-            "load": {
-              "residency": "always-on",
-              "baseline": "idle-resident",
-              "burst": "interactive"
-            },
-            "moduleSlug": "guacamole",
-            "notes": [
-              "Aggregate Guacamole/guacd demand is measured; declared allocation remains separate. Destination/browser resources belong to the destination/client."
-            ]
-          }
-        },
-        "docs": "/guides/stackkits/use-cases/development",
-        "defaultAlternative": "guacamole",
-        "alternatives": [
-          {
-            "configuration": {
-              "settings": [],
-              "secretRefs": [
-                "owner-password"
-              ]
-            },
-            "id": "guacamole",
-            "name": "guacamole",
-            "modules": [
-              {
-                "id": "stackkits-guacamole-runtime",
-                "computeProfiles": [
-                  "high",
-                  "low",
-                  "standard"
-                ],
-                "computeProfileFacts": {
-                  "high": {
-                    "maturity": "experimental",
-                    "executable": true,
-                    "realization": "apply-ready",
-                    "hostFloor": {
-                      "minCpuCores": 2,
-                      "minRamGB": 4,
-                      "minStorageGB": 20
-                    },
-                    "reservation": {
-                      "cpuCores": 0.2,
-                      "ramGB": 0.3125
-                    },
-                    "recommended": {
-                      "cpuCores": 1.25,
-                      "ramGB": 0.25
-                    },
-                    "headroom": {
-                      "cpuCores": 1.8,
-                      "ramGB": 1.1875
-                    },
-                    "provenance": {
-                      "headroom": {
-                        "ref": "Kombify reservation policy; declared, not a sum of component limits",
-                        "source": "policy"
-                      },
-                      "hostFloor": {
-                        "ref": "Kombify host floor support policy",
-                        "source": "policy"
-                      },
-                      "recommended": {
-                        "ref": "docs/data/resource-evidence/stackkits-guacamole-runtime/high.json",
-                        "source": "measured"
-                      },
-                      "reservation": {
-                        "ref": "docs/data/resource-evidence/stackkits-guacamole-runtime/high.json",
-                        "source": "measured"
-                      }
-                    }
-                  },
-                  "low": {
-                    "maturity": "experimental",
-                    "executable": true,
-                    "realization": "apply-ready",
-                    "hostFloor": {
-                      "minCpuCores": 2,
-                      "minRamGB": 4,
-                      "minStorageGB": 20
-                    },
-                    "reservation": {
-                      "cpuCores": 0.1,
-                      "ramGB": 0.3125
-                    },
-                    "recommended": {
-                      "cpuCores": 0.5,
-                      "ramGB": 0.25
-                    },
-                    "headroom": {
-                      "cpuCores": 0.4,
-                      "ramGB": 0.1875
-                    },
-                    "provenance": {
-                      "headroom": {
-                        "ref": "Kombify reservation policy; declared, not a sum of component limits",
-                        "source": "policy"
-                      },
-                      "hostFloor": {
-                        "ref": "Kombify host floor support policy",
-                        "source": "policy"
-                      },
-                      "recommended": {
-                        "ref": "docs/data/resource-evidence/stackkits-guacamole-runtime/low.json",
-                        "source": "measured"
-                      },
-                      "reservation": {
-                        "ref": "docs/data/resource-evidence/stackkits-guacamole-runtime/low.json",
-                        "source": "measured"
-                      }
-                    }
-                  },
-                  "standard": {
-                    "maturity": "experimental",
-                    "executable": true,
-                    "realization": "apply-ready",
-                    "hostFloor": {
-                      "minCpuCores": 2,
-                      "minRamGB": 4,
-                      "minStorageGB": 20
-                    },
-                    "reservation": {
-                      "cpuCores": 0.05,
-                      "ramGB": 0.3125
-                    },
-                    "recommended": {
-                      "cpuCores": 0.5,
-                      "ramGB": 0.375
-                    },
-                    "headroom": {
-                      "cpuCores": 0.95,
-                      "ramGB": 0.4375
-                    },
-                    "provenance": {
-                      "headroom": {
-                        "ref": "Kombify reservation policy; declared, not a sum of component limits",
-                        "source": "policy"
-                      },
-                      "hostFloor": {
-                        "ref": "Kombify host floor support policy",
-                        "source": "policy"
-                      },
-                      "recommended": {
-                        "ref": "docs/data/resource-evidence/stackkits-guacamole-runtime/standard.json",
-                        "source": "measured"
-                      },
-                      "reservation": {
-                        "ref": "docs/data/resource-evidence/stackkits-guacamole-runtime/standard.json",
-                        "source": "measured"
-                      }
-                    }
-                  }
-                }
-              }
-            ]
-          }
-        ]
-      },
-      {
         "workloadRef": "smart-home",
         "id": "smart-home",
+        "layer": "application",
         "title": "Smart Home",
-        "description": "Home automation built around Home Assistant and its own apps and interface. Optional add-ons connect Zigbee, MQTT and ESPHome devices.",
+        "description": "We recommend Home Assistant for guided device setup and Assist. Choose openHAB for its bindings and rules. Both run on a private route.",
         "components": [
           {
             "id": "esphome",
@@ -5274,6 +6090,13 @@
             "name": "Eclipse Mosquitto",
             "role": "supporting",
             "kind": "service"
+          },
+          {
+            "id": "openhab",
+            "name": "openHAB",
+            "role": "alternative",
+            "kind": "application",
+            "realization": "install"
           },
           {
             "id": "zigbee2mqtt",
@@ -5392,14 +6215,35 @@
             "realization": "recorded"
           },
           {
-            "id": "network-discovery",
-            "name": "Find devices on your network",
+            "id": "lan-discovery",
+            "name": "Allow discovery on the home network",
             "kind": "toggle",
             "group": "access",
             "depth": "advanced",
-            "help": "Discover lights, speakers and hubs on the home network automatically.",
-            "default": true,
-            "realization": "recorded"
+            "help": "Allow local discovery for the selected Matter Server or Apple Home bridge on this home node. Home Assistant stays on its private bridge.",
+            "default": false,
+            "realization": "install"
+          },
+          {
+            "id": "matter-server",
+            "name": "Local Matter Server",
+            "kind": "toggle",
+            "group": "features",
+            "depth": "advanced",
+            "help": "Add Matter Server to a new Home Assistant Container on a home node. Enable home network discovery first, then pair devices in Home Assistant.",
+            "default": false,
+            "realization": "install"
+          },
+          {
+            "id": "homekit-bridge-ip",
+            "name": "Apple Home bridge address",
+            "kind": "text",
+            "group": "access",
+            "depth": "advanced",
+            "help": "Leave blank to keep the bridge off. With home discovery enabled, enter this node’s private IPv4 address to announce the bridge on that interface and accept Apple Home connections on TCP 21064.",
+            "default": "",
+            "placeholder": "192.168.1.20",
+            "realization": "install"
           },
           {
             "id": "mqtt-broker",
@@ -5433,6 +6277,16 @@
             "default": false,
             "realization": "install",
             "workloadRef": "smart-home-esphome"
+          },
+          {
+            "id": "kombify-notify",
+            "name": "Companion Feed notices",
+            "kind": "toggle",
+            "group": "features",
+            "depth": "advanced",
+            "help": "Add the opt-in notify.kombify action so Home Assistant automations can send short notices through the local node agent.",
+            "default": false,
+            "realization": "install"
           }
         ],
         "docs": "/guides/stackkits/use-cases/smart-home",
@@ -5440,7 +6294,23 @@
         "alternatives": [
           {
             "configuration": {
-              "settings": [],
+              "settings": [
+                {
+                  "key": "homekit-bridge-ip",
+                  "type": "string",
+                  "label": "Private IPv4 address for Apple Home"
+                },
+                {
+                  "key": "lan-discovery",
+                  "type": "boolean",
+                  "label": "Home LAN discovery"
+                },
+                {
+                  "key": "matter-server",
+                  "type": "boolean",
+                  "label": "Matter Server"
+                }
+              ],
               "secretRefs": []
             },
             "id": "home-assistant",
@@ -5618,6 +6488,47 @@
                     "maturity": "beta",
                     "executable": true,
                     "realization": "apply-ready"
+                  }
+                }
+              }
+            ]
+          },
+          {
+            "configuration": {
+              "settings": [],
+              "secretRefs": []
+            },
+            "id": "openhab",
+            "name": "openhab",
+            "modules": [
+              {
+                "id": "stackkits-openhab-runtime",
+                "computeProfiles": [
+                  "standard"
+                ],
+                "computeProfileFacts": {
+                  "standard": {
+                    "maturity": "experimental",
+                    "executable": true,
+                    "realization": "apply-ready",
+                    "hostFloor": {
+                      "minCpuCores": 2,
+                      "minRamGB": 4,
+                      "minStorageGB": 20
+                    },
+                    "reservation": {
+                      "ramGB": 0.5
+                    },
+                    "provenance": {
+                      "hostFloor": {
+                        "ref": "Kombify host floor support policy",
+                        "source": "policy"
+                      },
+                      "reservation": {
+                        "ref": "Kombify reservation policy; declared, not a sum of component limits",
+                        "source": "policy"
+                      }
+                    }
                   }
                 }
               }
@@ -5904,8 +6815,9 @@
       {
         "workloadRef": "vault",
         "id": "vault",
+        "layer": "application",
         "title": "Password Vault",
-        "description": "Private password and secure-note vault. You stay in control of its updates and recovery.",
+        "description": "Private password and secure-note vault. You stay in control of its updates and recovery. We recommend Vaultwarden for a personal vault with official Bitwarden clients. Choose Passbolt CE when a household shares secrets as a team; you complete Passbolt's own first-administrator registration in its browser extension.",
         "components": [
           {
             "id": "passbolt",
@@ -6181,9 +7093,17 @@
       {
         "workloadRef": "wiki",
         "id": "wiki",
-        "title": "Personal IT Wiki",
-        "description": "The source of truth for personal IT, on this server as one SQLite Wiki file.",
+        "layer": "platform",
+        "title": "Personal IT Wiki (Platform)",
+        "description": "Keep personal IT documentation on this server with a private reader.",
         "components": [
+          {
+            "id": "dokuwiki",
+            "name": "DokuWiki",
+            "role": "alternative",
+            "kind": "application",
+            "realization": "install"
+          },
           {
             "id": "wiki",
             "name": "kombify Wiki",
@@ -6192,8 +7112,8 @@
           }
         ],
         "mainUseCase": {
-          "id": "wiki",
-          "title": "Wiki"
+          "id": "platform",
+          "title": "Platform Services (L1/L2)"
         },
         "computeTiers": {
           "high": {
@@ -6225,6 +7145,48 @@
         "docs": "/guides/stackkits/use-cases/wiki",
         "defaultAlternative": "wiki",
         "alternatives": [
+          {
+            "configuration": {
+              "settings": [],
+              "secretRefs": []
+            },
+            "id": "dokuwiki",
+            "name": "dokuwiki",
+            "modules": [
+              {
+                "id": "stackkits-dokuwiki-runtime",
+                "computeProfiles": [
+                  "standard"
+                ],
+                "computeProfileFacts": {
+                  "standard": {
+                    "maturity": "experimental",
+                    "executable": true,
+                    "realization": "apply-ready",
+                    "hostFloor": {
+                      "minCpuCores": 2,
+                      "minRamGB": 4,
+                      "minStorageGB": 20
+                    },
+                    "reservation": {
+                      "ramGB": 0.125
+                    },
+                    "provenance": {
+                      "hostFloor": {
+                        "ref": "Kombify host floor support policy",
+                        "source": "policy"
+                      },
+                      "reservation": {
+                        "ref": "Kombify reservation policy; declared, not a sum of component limits",
+                        "source": "policy"
+                      }
+                    }
+                  }
+                },
+                "cloudEligible": true
+              }
+            ]
+          },
           {
             "configuration": {
               "settings": [],
@@ -6282,75 +7244,6 @@
         "id": "basement-core",
         "defaultAlternative": "standalone-compose",
         "alternatives": [
-          {
-            "configuration": {
-              "settings": [],
-              "secretRefs": []
-            },
-            "id": "standalone",
-            "name": "standalone",
-            "modules": [
-              {
-                "id": "stackkits-basement-core-runtime",
-                "computeProfiles": [
-                  "high",
-                  "standard"
-                ],
-                "computeProfileFacts": {
-                  "high": {
-                    "maturity": "supported",
-                    "executable": true,
-                    "realization": "apply-ready",
-                    "hostFloor": {
-                      "minCpuCores": 2,
-                      "minRamGB": 4,
-                      "minStorageGB": 20
-                    },
-                    "recommended": {
-                      "cpuCores": 4,
-                      "ramGB": 4,
-                      "storageGB": 20
-                    },
-                    "provenance": {
-                      "hostFloor": {
-                        "ref": "Kombify host floor support policy",
-                        "source": "policy"
-                      },
-                      "recommended": {
-                        "ref": "Kombify recommended sizing policy",
-                        "source": "policy"
-                      }
-                    }
-                  },
-                  "standard": {
-                    "maturity": "supported",
-                    "executable": true,
-                    "realization": "apply-ready",
-                    "hostFloor": {
-                      "minCpuCores": 2,
-                      "minRamGB": 4,
-                      "minStorageGB": 20
-                    },
-                    "recommended": {
-                      "cpuCores": 4,
-                      "ramGB": 4,
-                      "storageGB": 20
-                    },
-                    "provenance": {
-                      "hostFloor": {
-                        "ref": "Kombify host floor support policy",
-                        "source": "policy"
-                      },
-                      "recommended": {
-                        "ref": "Kombify recommended sizing policy",
-                        "source": "policy"
-                      }
-                    }
-                  }
-                }
-              }
-            ]
-          },
           {
             "configuration": {
               "settings": [],
@@ -6552,54 +7445,28 @@
               "settings": [],
               "secretRefs": []
             },
-            "id": "standalone",
-            "name": "standalone",
+            "id": "joined",
+            "name": "joined",
             "modules": [
               {
-                "id": "stackkits-cloud-core-runtime",
+                "id": "stackkits-cloud-core-joined-runtime",
                 "computeProfiles": [
-                  "high",
                   "standard"
                 ],
                 "computeProfileFacts": {
-                  "high": {
-                    "maturity": "supported",
-                    "executable": true,
-                    "realization": "apply-ready",
-                    "hostFloor": {
-                      "minCpuCores": 2,
-                      "minRamGB": 4,
-                      "minStorageGB": 20
-                    },
-                    "recommended": {
-                      "cpuCores": 4,
-                      "ramGB": 4,
-                      "storageGB": 20
-                    },
-                    "provenance": {
-                      "hostFloor": {
-                        "ref": "Kombify host floor support policy",
-                        "source": "policy"
-                      },
-                      "recommended": {
-                        "ref": "Kombify recommended sizing policy",
-                        "source": "policy"
-                      }
-                    }
-                  },
                   "standard": {
-                    "maturity": "supported",
+                    "maturity": "experimental",
                     "executable": true,
                     "realization": "apply-ready",
                     "hostFloor": {
-                      "minCpuCores": 2,
-                      "minRamGB": 4,
-                      "minStorageGB": 20
+                      "minCpuCores": 1,
+                      "minRamGB": 1,
+                      "minStorageGB": 10
                     },
                     "recommended": {
-                      "cpuCores": 4,
-                      "ramGB": 4,
-                      "storageGB": 20
+                      "cpuCores": 1,
+                      "ramGB": 1,
+                      "storageGB": 10
                     },
                     "provenance": {
                       "hostFloor": {
@@ -6689,5 +7556,5 @@
       }
     ]
   },
-  "contentDigest": "sha256:1d8c66cc02f5c51ae7f36f8c6650302f53d1018b586803123456fa86cd86ceda"
+  "contentDigest": "sha256:28bcec978f1a633b09630b82e76717ad58cd5d1ff427fd8e985114956dc424ca"
 }

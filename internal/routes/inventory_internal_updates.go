@@ -14,6 +14,7 @@ import (
 	"github.com/kombifyio/homelab/pkg/controlplane"
 	"github.com/kombifyio/homelab/pkg/guardposture"
 	"github.com/kombifyio/homelab/pkg/httpx"
+	"github.com/kombifyio/homelab/pkg/serviceregistry"
 )
 
 // ---------------------------------------------------------------------------
@@ -62,25 +63,31 @@ type runtimeUpdatesOS struct {
 // For a StackKits-managed application the facts of the verified application
 // release feed ride along (D-2026-11-12-06): `application_update` is a newer
 // application version independent of a StackKits release (a security fix in
-// every setting, else the newest checked version), `bundled` one that arrives
-// with a StackKits release. This read only reports the offer, with every newer
-// in-track release and its exact digest (`newer_versions`): the service's
-// `update` action with one of them applies it as one lifecycle job
-// (application_update_action.go). Installed lists the measured installed
-// version of every service, also when no update is pending.
+// every setting, else the version kombify recommends most), `bundled` one that
+// arrives with a StackKits release. This read only reports the offer, with
+// every newer release, its recommendation and its exact digest
+// (`newer_versions`; a major version of an application has none): the
+// service's `update` action with one of them applies it as one lifecycle job
+// (application_update_action.go). `database_upgrade` is a database or cache
+// with a newer version its data can move to, applied by the same action
+// (database_move.go); SupportedUntil is then the end of support of the running
+// line. Installed lists the measured installed version of every service, also
+// when no update is pending.
 type runtimeServiceUpdate struct {
-	ServiceID     string                     `json:"service_id"`
-	Name          string                     `json:"name"`
-	Current       string                     `json:"current,omitempty"`
-	Latest        string                     `json:"latest"`
-	Source        string                     `json:"source,omitempty"`
-	UpdateMode    string                     `json:"update_mode"`
-	UpdateSetting string                     `json:"update_setting,omitempty"`
-	Tested        *bool                      `json:"tested,omitempty"`
-	LatestDigest  string                     `json:"latest_digest,omitempty"`
-	NewerVersions []appreleases.Offer        `json:"newer_versions,omitempty"`
-	Advisories    []appreleases.AdvisoryFact `json:"advisories,omitempty"`
-	SecurityFix   *appreleases.SecurityFix   `json:"security_fix,omitempty"`
+	ServiceID      string                      `json:"service_id"`
+	Name           string                      `json:"name"`
+	Current        string                      `json:"current,omitempty"`
+	Latest         string                      `json:"latest"`
+	Source         string                      `json:"source,omitempty"`
+	UpdateMode     string                      `json:"update_mode"`
+	UpdateSetting  string                      `json:"update_setting,omitempty"`
+	Tested         *bool                       `json:"tested,omitempty"`
+	LatestDigest   string                      `json:"latest_digest,omitempty"`
+	Recommendation *appreleases.Recommendation `json:"recommendation,omitempty"`
+	NewerVersions  []appreleases.Offer         `json:"newer_versions,omitempty"`
+	SupportedUntil *time.Time                  `json:"supported_until,omitempty"`
+	Advisories     []appreleases.AdvisoryFact  `json:"advisories,omitempty"`
+	SecurityFix    *appreleases.SecurityFix    `json:"security_fix,omitempty"`
 }
 
 // runtimeServiceInstalled is the measured installed version of one service.
@@ -258,13 +265,18 @@ func (h inventoryHandlers) runtimeUpdatesFor(ctx context.Context, app *inventory
 			Services: serviceFacts,
 		})
 	}
+	ctx = withOwnApplicationNames(ctx, services)
 	for _, service := range services {
 		position, ok := index[service.ServerID]
 		if !ok {
 			continue
 		}
 		summary := &response.Servers[position].Services
-		version := versions.serviceVersionFor(ctx, service, &servers[position], false)
+		versionService := service
+		if ownApplicationNameOf(versionService) != "" {
+			versionService.ManagementState = string(serviceregistry.ManagementManaged)
+		}
+		version := versions.serviceVersionFor(ctx, versionService, &servers[position], false)
 		if version != nil && version.EvidenceStatus == appreleases.EvidenceNotVerified {
 			summary.NotVerified++
 		}
@@ -288,12 +300,17 @@ func (h inventoryHandlers) runtimeUpdatesFor(ctx context.Context, app *inventory
 		}
 		summary.Compared++
 		if version.UpdateAvailable {
+			var supportedUntil *time.Time
+			if version.Database != nil {
+				supportedUntil = version.Database.SupportedUntil
+			}
 			summary.Available = append(summary.Available, runtimeServiceUpdate{
 				ServiceID: safeLabel(service.ID, 256), Name: safeLabel(service.Name, 256),
 				Current: safeLabel(version.Current, 128), Latest: safeLabel(version.Latest, 128),
 				Source: version.Source, UpdateMode: version.UpdateMode, UpdateSetting: version.UpdateSetting,
-				Tested: version.Tested, LatestDigest: version.LatestDigest, NewerVersions: version.NewerVersions,
-				Advisories: version.Advisories, SecurityFix: version.SecurityFix,
+				Tested: version.Tested, LatestDigest: version.LatestDigest, Recommendation: version.Recommendation, NewerVersions: version.NewerVersions,
+				SupportedUntil: supportedUntil,
+				Advisories:     version.Advisories, SecurityFix: version.SecurityFix,
 			})
 		}
 	}

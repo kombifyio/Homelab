@@ -38,12 +38,17 @@ const (
 const ExecutorInstancePrefix = "homelab-guard-executor@"
 
 // IsExecutorInstance reports whether a systemd unit name is one per-connection
-// executor instance. Such an instance is Guard plumbing that lives for one
-// command, never a service of the host.
+// instance of the privileged executor or of the terminal executor. Such an
+// instance is Guard plumbing that lives for one command or one terminal
+// session, never a service of the host.
 func IsExecutorInstance(unit string) bool {
 	unit = strings.ToLower(strings.TrimSpace(unit))
-	return strings.HasPrefix(unit, ExecutorInstancePrefix) && strings.HasSuffix(unit, ".service") &&
-		len(unit) > len(ExecutorInstancePrefix)+len(".service")
+	for _, prefix := range []string{ExecutorInstancePrefix, TerminalInstancePrefix} {
+		if strings.HasPrefix(unit, prefix) && strings.HasSuffix(unit, ".service") && len(unit) > len(prefix)+len(".service") {
+			return true
+		}
+	}
+	return false
 }
 
 // UnitParams parameterize the embedded units.
@@ -228,7 +233,8 @@ HOMELAB_GUARD_USER=%[3]s
 }
 
 // The root-only refresh can bootstrap a previously paired host; it checks the
-// current applied profile at the network dial and fails closed if unknown.
+// current applied profile at the network dial and fails closed if unknown. The
+// evidence of that profile can lie in a person's own home folder.
 func RILKeysUnitText(p UnitParams) string {
 	return strings.TrimLeft(fmt.Sprintf(`
 [Unit]
@@ -240,7 +246,7 @@ User=root
 ExecStart=%s guard-executor ril-keys-refresh
 NoNewPrivileges=yes
 PrivateTmp=yes
-ProtectHome=yes
+ProtectHome=read-only
 ProtectSystem=strict
 ReadWritePaths=/etc/homelab /var/lib/homelab-guard-executor /run
 `, p.BinaryPath), "\n")

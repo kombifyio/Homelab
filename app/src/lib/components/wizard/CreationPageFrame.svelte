@@ -22,6 +22,7 @@
 -->
 <script lang="ts">
   import { protectSessionDraft } from "#lib/auth/session-navigation.js";
+  import { managedCreationPauses } from "#lib/creation/creation-pause.svelte.js";
   import { tick, untrack, type Snippet } from "svelte";
   import {
     beforeNavigate,
@@ -30,7 +31,8 @@
     replaceState,
   } from "$app/navigation";
   import { page } from "$app/state";
-  import { Stepper } from "./index";
+  import PlatformStep from "./steps/PlatformStep.svelte";
+  import Stepper from "./Stepper.svelte";
   import {
     ACTIVE_STANDARD_BUNDLE,
     EASY_STEPS,
@@ -43,6 +45,8 @@
     LayoutRunTarget,
   } from "#lib/api/layout.js";
   import { tr } from "#lib/i18n.svelte.js";
+  import CloudDataConsent from "./CloudDataConsent.svelte";
+  import ErrorCallout from "#lib/components/ui/ErrorCallout.svelte";
   import {
     creationGoals,
     creationGoalContextFacts,
@@ -160,7 +164,13 @@
       : requestedProcess,
   );
 
-  const creation = appCreationContext(() => layoutStackId);
+  const creation = appCreationContext(
+    () => layoutStackId,
+    // A blank wizard's suggested Files card is not a household choice.
+    () => initialConfig || frame.draftRestored || frame.userEdited
+      ? frame.config.goals
+      : undefined,
+  );
   provideCreationContext(creation);
   const frame = new CreationFrame(creation, {
     get process() {
@@ -213,6 +223,7 @@
         id: index + 1,
         key,
         get label() {
+          if (key === "access" && hasPlatform && platformOpen) return tr("wizard.platform.title");
           return focusLabel ? tr("wizard.step.useCase") : (step?.label ?? key);
         },
         labelKey: focusLabel ? "wizard.step.useCase" : step?.labelKey,
@@ -432,7 +443,21 @@
     });
   });
 
+  // Like Goals / Configure, this is a separate page within the persisted
+  // step. Keep inherited deployments and releases without the contract out.
+  let platformOpen = $state(false);
+  const hasPlatform = $derived(
+    frame.current === "access" && process.asksPlatformServices &&
+    !process.focusGoal && frame.platformCatalog.length > 0,
+  );
+  $effect(() => { if (!hasPlatform) platformOpen = false; });
+
   async function goNext() {
+    if (hasPlatform && !platformOpen && frame.canGoNext) {
+      platformOpen = true;
+      await revealStep();
+      return;
+    }
     // Step 1 first leaves its choice for the configuration of the chosen
     // use cases; an empty choice falls through to the usual validation.
     if (frame.goalsPicking) {
@@ -455,6 +480,11 @@
   }
 
   async function goPrev() {
+    if (hasPlatform && platformOpen) {
+      platformOpen = false;
+      await revealStep();
+      return;
+    }
     if (frame.goalsConfiguring) {
       frame.goalsStage = "pick";
       await revealStep();
@@ -462,6 +492,7 @@
     }
     const move = session.prev();
     if (move.kind !== "moved") return;
+    if (move.step === "access" && process.asksPlatformServices) platformOpen = true;
     writeStep(move.step, false);
     frame.attempted = false;
     await revealStep();
@@ -508,8 +539,25 @@
     });
   }
 
-  // Handle create
-  async function handleCreate() {
+  let confirmingCreate = false;
+
+  // Handle create. `afterHomeAsk` is the confirm that follows the Home
+  // re-ask of apps whose data stays home: it never asks again.
+  async function handleCreate(afterHomeAsk = false) {
+    if (confirmAfterLayout || confirmingCreate) return;
+    confirmingCreate = true;
+    cloudDataNotice = null;
+    let sent = false;
+    try {
+      sent = await confirmCreate(afterHomeAsk);
+    } finally {
+      confirmingCreate = false;
+      if (!confirmAfterLayout) frame.endCloudDataConfirm(sent);
+    }
+  }
+
+  /** True when the run was handed on. */
+  async function confirmCreate(afterHomeAsk: boolean): Promise<boolean> {
     frame.attempted = true;
     frame.enforceExistingOwnerReuse();
     // A step changed after it was passed opens again with what is missing.
@@ -518,31 +566,87 @@
       session.open(incomplete);
       writeStep(incomplete, false);
       await revealIssues();
-      return;
+      return false;
     }
     if (!frame.canDeploy) {
-      if (frame.stepIssues.length > 0) await revealIssues();
-      return;
+      if (frame.stepIssues.length > 0) {
+        await revealIssues();
+      } else if (frame.creationHeldByProvider && !frame.process.inactive.server) {
+        session.open("server");
+        writeStep("server", false);
+      }
+      return false;
     }
     // Access from home and on the go needs an address on any server but a
     // kombify VPS: ask here, before the run is refused for it.
     if (frame.remoteAccessNeedsAddress) {
       addressAsked = true;
       await revealAddressPrompt();
-      return;
+      return false;
     }
 
     const recoveryReady = await frame.owner.syncRecoveryHash();
     if (!recoveryReady || !frame.owner.adminIsValid()) {
       await revealIssues();
-      return;
+      return false;
     }
 
+    // An app whose data the person keeps home goes to the Home server: ask
+    // again with that choice and confirm once the new recommendation is
+    // verified. Without one, nothing is sent.
+    if (afterHomeAsk && !frame.layoutAcceptance) {
+      cloudDataNotice = frame.layoutFailed ? "unavailable" : "home-unfit";
+      return false;
+    }
+    switch (frame.askCloudDataHome(afterHomeAsk)) {
+      case "pin":
+        confirmAfterLayout = true;
+        return false;
+      case "no-home":
+        cloudDataNotice = "home-unfit";
+        return false;
+    }
+    if (frame.context.auth.isAuthenticated) {
+      const scopeTag = (s: typeof frame.creationScope) =>
+        s ? `${s.providerId}\u0000${s.region}\u0000${s.offeringId}` : "";
+      let verifiedScope = false;
+      for (let attempt = 0; attempt < 3; attempt++) {
+        const currentScope = frame.creationScope;
+        if (!currentScope) {
+          verifiedScope = true;
+          break;
+        }
+        await managedCreationPauses.refresh(currentScope);
+        if (!frame.canDeploy) {
+          if (frame.creationHeldByProvider && !frame.process.inactive.server) {
+            session.open("server");
+            writeStep("server", false);
+          } else if (frame.stepIssues.length > 0) {
+            await revealIssues();
+          }
+          return false;
+        }
+        if (scopeTag(frame.creationScope) === scopeTag(currentScope)) {
+          verifiedScope = true;
+          break;
+        }
+      }
+      if (!verifiedScope || !frame.canDeploy) return false;
+    }
     oncreate?.(frame.finalizedConfig(), {
       layoutRecommendation: frame.layoutAcceptance,
       layoutTarget: frame.layoutTarget,
     });
+    return true;
   }
+
+  let confirmAfterLayout = $state(false);
+  let cloudDataNotice = $state<"home-unfit" | "unavailable" | null>(null);
+  $effect(() => {
+    if (!confirmAfterLayout || !frame.layoutSettled) return;
+    confirmAfterLayout = false;
+    untrack(() => void handleCreate(true));
+  });
 
   /*
    * The Goals step emits raw disclosure observations (§3 rule 5), and nothing
@@ -638,10 +742,10 @@
     deployingLabel={submittingLabel}
     blockedReason={nodeAlternative ? "" : frame.blockedReason}
     innerBack={frame.goalsConfiguring}
-    innerForward={frame.goalsPicking}
+    innerForward={frame.goalsPicking || Boolean(hasPlatform && !platformOpen)}
     onprev={goPrev}
     onnext={goNext}
-    ondeploy={handleCreate}
+    ondeploy={() => handleCreate()}
     {reachableSteps}
     {stepSummaries}
     onselect={goTo}
@@ -659,11 +763,38 @@
       : 'max-w-4xl'}"
   >
     {#if !process.inactive[frame.current]}
-      <currentModule.Component {...currentModule.props(frame)} />
+      {#if hasPlatform && platformOpen}
+        <PlatformStep bind:config={frame.config} services={frame.platformCatalog} />
+      {:else}
+        <currentModule.Component {...currentModule.props(frame)} />
+      {/if}
     {/if}
 
     {#if frame.current === frame.lastStep}
       <div class="mt-6">
+        {#if frame.cloudDataPlacements.length > 0}
+          <div class="mb-6">
+            <CloudDataConsent
+              placements={frame.cloudDataPlacements}
+              consent={frame.cloudDataKeep}
+              onchange={frame.setCloudDataConsent}
+            />
+          </div>
+        {/if}
+        {#if cloudDataNotice}
+          <div class="mb-6">
+            <ErrorCallout
+              tone={cloudDataNotice === "unavailable" ? "info" : "warning"}
+              title={cloudDataNotice === "unavailable"
+                ? tr("layout.addUseCases.unavailable.title")
+                : tr("placement.cloudData.homeUnfit.title")}
+              message={cloudDataNotice === "unavailable"
+                ? tr("layout.addUseCases.unavailable.body")
+                : tr("placement.cloudData.homeUnfit.body")}
+              testId="cloud-data-notice"
+            />
+          </div>
+        {/if}
         <WizardHintZone
           state={frame.recommendationState}
           onopen={() => openServerStep()}
@@ -733,10 +864,10 @@
     deployingLabel={submittingLabel}
     blockedReason={nodeAlternative ? "" : frame.blockedReason}
     innerBack={frame.goalsConfiguring}
-    innerForward={frame.goalsPicking}
+    innerForward={frame.goalsPicking || Boolean(hasPlatform && !platformOpen)}
     onprev={goPrev}
     onnext={goNext}
-    ondeploy={handleCreate}
+    ondeploy={() => handleCreate()}
   />
   {/if}
   {/if}

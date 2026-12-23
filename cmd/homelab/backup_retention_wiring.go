@@ -9,6 +9,7 @@ import (
 
 	storageauth "github.com/kombifyio/homelab/pkg/auth"
 	"github.com/kombifyio/homelab/pkg/backupstore"
+	"github.com/kombifyio/homelab/pkg/db/backgroundlock"
 	"github.com/kombifyio/homelab/pkg/jobs"
 	"github.com/kombifyio/homelab/pkg/logger"
 	"github.com/kombifyio/homelab/pkg/monthlyruntime"
@@ -27,6 +28,7 @@ type backupRetention struct {
 	retention     func(tenantID string) time.Duration
 	log           *logger.Logger
 	sweepInterval time.Duration
+	lock          *backgroundlock.Locker
 }
 
 // composeBackupRetention returns nil when no managed backup provider or
@@ -67,6 +69,7 @@ func composeBackupRetention(boot *v2Boot, log *logger.Logger) *backupRetention {
 		retention:     func(tenantID string) time.Duration { return backupRetentionFor(tenantID, e2eTenant) },
 		log:           log,
 		sweepInterval: backupWipeSweepInterval,
+		lock:          boot.backgroundLock,
 	}
 }
 
@@ -88,7 +91,7 @@ func (b *backupRetention) decommissioner() jobs.BackupDecommissioner {
 		return nil
 	}
 	return func(ctx context.Context, tenantID, stackID string) error {
-		return b.retirer.Decommission(ctx, tenantID, stackID, b.retention(tenantID))
+		return b.retirer.DecommissionStack(ctx, tenantID, stackID, b.retention(tenantID))
 	}
 }
 
@@ -97,7 +100,7 @@ func (b *backupRetention) Run(ctx context.Context) {
 	if b == nil {
 		return
 	}
-	b.retirer.Run(ctx, b.sweepInterval, func(err error) {
+	b.retirer.Run(ctx, b.sweepInterval, b.lock, func(err error) {
 		if b.log != nil {
 			b.log.Warn("backup_wipe_sweep_blocked", "error", err)
 		}
@@ -107,6 +110,14 @@ func (b *backupRetention) Run(ctx context.Context) {
 // backupStoreReadback serves the cleanup readback's backup-store fact. Without
 // encrypted custody it returns nil, and the readback never reports absence.
 func backupStoreReadback(deps routeDeps) monthlyruntime.BackupStoreReadback {
+	if custody := backupCustody(deps); custody != nil {
+		return custody
+	}
+	return nil
+}
+
+// backupCustody is nil without a database or its encryption key.
+func backupCustody(deps routeDeps) *backupstore.PostgresCustodyStore {
 	if deps.v2 == nil || deps.v2.db == nil || deps.v2.db.DB == nil {
 		return nil
 	}

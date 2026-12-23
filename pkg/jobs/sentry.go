@@ -92,7 +92,9 @@ func withJobSentryScope(ctx context.Context, job *Job) (context.Context, func(er
 		}
 		// A recurring job that fails on every run reports once per tenant and
 		// hour: the shared error budget (tenant_id tag) deduplicates repeats.
-		if err != nil && !isOwnerHostRefusal(err) {
+		// A canceled job is no failure, a panic always is.
+		var panicked *jobPanicError
+		if err != nil && !isOwnerHostRefusal(err) && (!isJobContextCanceled(ctx) || errors.As(err, &panicked)) {
 			hub.WithScope(func(scope *sentry.Scope) {
 				scope.SetContext("job", jobSentryContext(job))
 				applyJobErrorContext(scope, err)
@@ -141,7 +143,7 @@ func breadcrumbStep(ctx context.Context, stepID, message string, data map[string
 // (e.g. a lease resolver error during a wait loop) that should be visible in
 // Sentry even when the step ultimately recovers and continues.
 func captureJobError(ctx context.Context, err error, extra map[string]interface{}) {
-	if err == nil || isOwnerHostRefusal(err) {
+	if err == nil || isOwnerHostRefusal(err) || isJobContextCanceled(ctx) {
 		return
 	}
 	hub := sentry.GetHubFromContext(ctx)
@@ -166,6 +168,13 @@ func captureJobError(ctx context.Context, err error, extra map[string]interface{
 		hub.CaptureException(errors.New(safeSentryText(err.Error())))
 	})
 	flushSentryHub(hub)
+}
+
+// isJobContextCanceled reports whether the job itself was canceled, for example
+// because its home is deleted or Homelab stops. A timeout, or a cancellation
+// further down while the job is live, stays reportable.
+func isJobContextCanceled(ctx context.Context) bool {
+	return ctx != nil && errors.Is(ctx.Err(), context.Canceled)
 }
 
 // applyJobErrorContext adds the redacted step, message and details a JobError

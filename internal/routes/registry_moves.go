@@ -23,18 +23,26 @@ const (
 	moveCodeSameStackDeployment       = "same_stack_deployment"
 	moveCodeDestinationNotRelocatable = "destination_not_relocatable"
 	moveCodeServerNotReady            = "server_not_ready"
-	moveWarnDirectTransferNetworkReq  = "direct_transfer_network_required"
-	moveWarnEncryptedRelayTransport   = "encrypted_relay_transport"
-	moveAdapterApplicationCompose     = "application-compose"
-	moveAdapterStandaloneCompose      = "standalone-compose"
+	// moveCodeCommandChannelUnfenced is the code the relocation API answers
+	// when it refuses the same move (jobs.NativeMoveCommandChannelReasonCode).
+	moveCodeCommandChannelUnfenced   = jobs.NativeMoveCommandChannelReasonCode
+	moveWarnDirectTransferNetworkReq = "direct_transfer_network_required"
+	moveWarnEncryptedRelayTransport  = "encrypted_relay_transport"
+	moveAdapterApplicationCompose    = "application-compose"
+	moveAdapterStandaloneCompose     = "standalone-compose"
 )
 
-// registryServiceMove is the Placement Board's move of one application: the
-// exact body identities of POST /api/v1/stacks/{kit_deployment_id}/relocations
-// with engine native and `workloads: [workload_ref]`, plus pre-drop
-// eligibility gating metadata for blocked destinations and pre-flight warnings.
+// registryServiceMove is the Placement Board's move of one application or a
+// multi-app use case: the exact body identities of
+// POST /api/v1/stacks/{kit_deployment_id}/relocations with engine native and
+// either `workloads: [workload_ref]` (single app) or `use_case: <id>`
+// (multi-app use case moved as a coherent unit), plus pre-drop eligibility
+// gating metadata for blocked destinations and pre-flight warnings.
 type registryServiceMove struct {
 	WorkloadRef            string                              `json:"workload_ref"`
+	UseCase                string                              `json:"use_case,omitempty"`
+	UseCaseWorkloads       []string                            `json:"use_case_workloads,omitempty"`
+	UseCaseServiceNames    []string                            `json:"use_case_service_names,omitempty"`
 	SourceAgentID          string                              `json:"source_agent_id"`
 	Destinations           []registryMoveDestination           `json:"destinations"`
 	IneligibleDestinations []registryMoveIneligibleDestination `json:"ineligible_destinations,omitempty"`
@@ -95,6 +103,18 @@ func registryApplicationMoveMeta(row controlplane.ServiceRuntime, managementStat
 		row.MutationLock.Locked() || strings.TrimSpace(row.ServerID) == "" {
 		return "", "", false
 	}
+	identity := registryRuntimeIdentity(row)
+	adapter := strings.TrimSpace(identity["adapter"])
+	runtimeRef := strings.TrimSpace(identity["runtime_ref"])
+	switch adapter {
+	case moveAdapterApplicationCompose, moveAdapterStandaloneCompose, "komodo", "coolify":
+		return runtimeRef, adapter, metadataIndicatesHostHardware(row.Metadata)
+	default:
+		return "", "", false
+	}
+}
+
+func registryRuntimeIdentity(row controlplane.ServiceRuntime) map[string]string {
 	identity := map[string]string{}
 	switch raw := row.Metadata["runtime_identity"].(type) {
 	case map[string]string:
@@ -106,14 +126,17 @@ func registryApplicationMoveMeta(row controlplane.ServiceRuntime, managementStat
 			}
 		}
 	}
-	adapter := strings.TrimSpace(identity["adapter"])
-	runtimeRef := strings.TrimSpace(identity["runtime_ref"])
-	switch adapter {
-	case moveAdapterApplicationCompose, moveAdapterStandaloneCompose, "komodo", "coolify":
-		return runtimeRef, adapter, metadataIndicatesHostHardware(row.Metadata)
-	default:
-		return "", "", false
+	return identity
+}
+
+// registryRuntimeRef is the runtime ref of a StackKits-managed application
+// regardless of its lock and management state: a move holds its application
+// paused, and the owner still has to find the move on it.
+func registryRuntimeRef(row controlplane.ServiceRuntime) string {
+	if row.Source != serviceregistry.SourceStackKitsInventory {
+		return ""
 	}
+	return strings.TrimSpace(registryRuntimeIdentity(row)["runtime_ref"])
 }
 
 // metadataIndicatesHostHardware inspects observed service metadata for host
@@ -221,6 +244,20 @@ func registryServerMoveAgent(server registryServer, workersByID map[string]contr
 	return agent, agent.agentID != "" && agent.nodeRef != ""
 }
 
+func workloadPlacedOnNode(entry map[string]any, nodeRef string, totalNodes int) bool {
+	placementMap, _ := entry["placement"].(map[string]any)
+	refs, _ := placementMap["nodeRefs"].([]any)
+	if len(refs) == 0 && totalNodes == 1 {
+		return true
+	}
+	for _, ref := range refs {
+		if text, ok := ref.(string); ok && strings.EqualFold(text, nodeRef) {
+			return true
+		}
+	}
+	return false
+}
+
 // registryInstalledWorkload resolves the runtime ref of an application
 // control to the one installed workload of the StackKit's persisted desired
 // spec that StackKits placed on nodeRef. Anything other than exactly one
@@ -236,15 +273,7 @@ func registryInstalledWorkload(stack controlplane.Stack, nodeRef, runtimeRef str
 			continue
 		}
 		entry, _ := raw.(map[string]any)
-		placementMap, _ := entry["placement"].(map[string]any)
-		refs, _ := placementMap["nodeRefs"].([]any)
-		placed := len(refs) == 0 && len(nodes) == 1
-		for _, ref := range refs {
-			if text, ok := ref.(string); ok && strings.EqualFold(text, nodeRef) {
-				placed = true
-			}
-		}
-		if !placed {
+		if !workloadPlacedOnNode(entry, nodeRef, len(nodes)) {
 			continue
 		}
 		if match != "" {
@@ -283,54 +312,101 @@ func unsupportedAdapterReason(serviceAdapter string, workloadEntry map[string]an
 	return "", false
 }
 
-// multiAppUseCaseForWorkload returns the shared use-case name if single-app
-// native transfer would be rejected because multiple workloads in this stack
-// belong to the same use case.
-func multiAppUseCaseForWorkload(stack controlplane.Stack, workloadRef string, workloadEntry map[string]any, catalog *stackkitrelease.UseCaseCatalog) (string, bool) {
-	spec, _ := stack.Config["stack_spec_v2"].(map[string]any)
-	workloads, _ := spec["workloads"].(map[string]any)
-	if len(workloads) < 2 {
-		return "", false
-	}
+type useCaseMoveMembership struct {
+	useCaseID    string
+	workloads    []string
+	entries      map[string]map[string]any
+	allOnNode    bool
+	validUseCase bool
+}
 
-	useCaseFor := func(ref string, entry map[string]any) string {
-		if explicit := firstNonEmptyString(
-			stringFromAnyMap(entry, "useCase"),
-			stringFromAnyMap(entry, "use_case"),
-			stringFromAnyMap(entry, "goal"),
-		); explicit != "" {
-			return explicit
-		}
-		if catalog != nil {
-			for _, uc := range catalog.UseCases {
-				if strings.EqualFold(uc.ID, ref) {
+// registryWorkloadUseCase is the use case a workload of a StackKit's spec
+// belongs to: its explicit marker, else the pinned catalog's use case that
+// is or configures it.
+func registryWorkloadUseCase(ref string, entry map[string]any, catalog *stackkitrelease.UseCaseCatalog) string {
+	if explicit := firstNonEmptyString(
+		stringFromAnyMap(entry, "useCase"),
+		stringFromAnyMap(entry, "use_case"),
+		stringFromAnyMap(entry, "goal"),
+	); explicit != "" {
+		return explicit
+	}
+	if catalog != nil {
+		for _, uc := range catalog.UseCases {
+			if strings.EqualFold(uc.ID, ref) {
+				return uc.ID
+			}
+			for _, setting := range uc.Settings {
+				if strings.EqualFold(strings.TrimSpace(setting.WorkloadRef), ref) {
 					return uc.ID
-				}
-				for _, setting := range uc.Settings {
-					if strings.EqualFold(strings.TrimSpace(setting.WorkloadRef), ref) {
-						return uc.ID
-					}
 				}
 			}
 		}
-		return ""
+	}
+	return ""
+}
+
+// useCaseMembershipForWorkload returns the multi-app use-case membership when
+// multiple workloads in this stack belong to the same use case, so the
+// Placement Board can move the whole use case coherently via --use-case.
+func useCaseMembershipForWorkload(
+	stack controlplane.Stack,
+	nodeRef string,
+	workloadRef string,
+	workloadEntry map[string]any,
+	catalog *stackkitrelease.UseCaseCatalog,
+) (useCaseMoveMembership, bool) {
+	spec, _ := stack.Config["stack_spec_v2"].(map[string]any)
+	workloads, _ := spec["workloads"].(map[string]any)
+	nodes, _ := spec["nodes"].([]any)
+	if len(workloads) < 2 {
+		return useCaseMoveMembership{}, false
+	}
+
+	useCaseFor := func(ref string, entry map[string]any) string {
+		return registryWorkloadUseCase(ref, entry, catalog)
 	}
 
 	targetUseCase := useCaseFor(workloadRef, workloadEntry)
 	if targetUseCase == "" {
-		return "", false
+		return useCaseMoveMembership{}, false
 	}
-	count := 0
+	members := make([]string, 0, len(workloads))
+	entries := make(map[string]map[string]any, len(workloads))
+	allOnNode := true
 	for ref, raw := range workloads {
 		entry, _ := raw.(map[string]any)
 		if strings.EqualFold(useCaseFor(ref, entry), targetUseCase) {
-			count++
+			members = append(members, ref)
+			entries[ref] = entry
+			if !workloadPlacedOnNode(entry, nodeRef, len(nodes)) {
+				allOnNode = false
+			}
 		}
 	}
-	if count > 1 {
-		return targetUseCase, true
+	if len(members) <= 1 {
+		return useCaseMoveMembership{}, false
 	}
-	return "", false
+	sort.Strings(members)
+	return useCaseMoveMembership{
+		useCaseID:    targetUseCase,
+		workloads:    members,
+		entries:      entries,
+		allOnNode:    allOnNode,
+		validUseCase: stackkitcommand.ValidateApplicationTransferSelection(targetUseCase, nil) == nil,
+	}, true
+}
+
+func combineResourceMinimums(base, extra placement.ServiceResourceMinimums) placement.ServiceResourceMinimums {
+	base.RAMMiB += extra.RAMMiB
+	base.DiskGiB += extra.DiskGiB
+	if extra.HostMinRAMGB > base.HostMinRAMGB {
+		base.HostMinRAMGB = extra.HostMinRAMGB
+	}
+	if extra.HostMinDiskGB > base.HostMinDiskGB {
+		base.HostMinDiskGB = extra.HostMinDiskGB
+	}
+	return base
 }
 
 func isLocalHardwareBoundWorkload(service *registryService, workloadRef string, workloadEntry map[string]any) bool {
@@ -487,12 +563,16 @@ func capacityIneligibilityReason(dest registryServerMoveFacts, need placement.Se
 // attachRegistryMoves gives each movable application card its native move:
 // the installed workload, its source agent, admitted destinations, structured
 // ineligible destinations with reasons, and pre-flight warnings.
+// commandChannelFenced is false on an installation whose StackKits command
+// channel cannot carry the move protocol: every destination is then reported
+// ineligible with the code the relocation API would answer.
 func attachRegistryMoves(
 	payload *registryPayload,
 	stacks []controlplane.Stack,
 	workersByID map[string]controlplane.Worker,
 	canonicalServers map[string][]controlplane.ServerRuntime,
 	transferRelayActive bool,
+	commandChannelFenced bool,
 ) {
 	relocatable := map[string]controlplane.Stack{}
 	for _, stack := range stacks {
@@ -530,6 +610,15 @@ func attachRegistryMoves(
 		catalogPtr = &resolved
 	}
 
+	type resolvedServiceWorkload struct {
+		service       *registryService
+		workloadRef   string
+		workloadEntry map[string]any
+		sourceFacts   registryServerMoveFacts
+		stack         controlplane.Stack
+	}
+	resolvedByIndex := make(map[int]resolvedServiceWorkload, len(payload.Services))
+	servicesByNodeWorkload := make(map[string]*registryService, len(payload.Services))
 	for index := range payload.Services {
 		service := &payload.Services[index]
 		stack, ok := relocatable[service.KitDeploymentID]
@@ -544,9 +633,29 @@ func attachRegistryMoves(
 		if !ok {
 			continue
 		}
+		resolvedByIndex[index] = resolvedServiceWorkload{
+			service:       service,
+			workloadRef:   workloadRef,
+			workloadEntry: workloadEntry,
+			sourceFacts:   sourceFacts,
+			stack:         stack,
+		}
+		servicesByNodeWorkload[service.KitDeploymentID+"\x00"+service.ServerID+"\x00"+workloadRef] = service
+	}
+
+	for index := range payload.Services {
+		resolved, ok := resolvedByIndex[index]
+		if !ok {
+			continue
+		}
+		service := resolved.service
+		stack := resolved.stack
+		sourceFacts := resolved.sourceFacts
+		workloadRef := resolved.workloadRef
+		workloadEntry := resolved.workloadEntry
 
 		adapterReason, adapterBlocked := unsupportedAdapterReason(service.moveRuntimeAdapter, workloadEntry)
-		multiUseCase, isMultiApp := multiAppUseCaseForWorkload(stack, workloadRef, workloadEntry, catalogPtr)
+		membership, isMultiApp := useCaseMembershipForWorkload(stack, sourceFacts.agent.nodeRef, workloadRef, workloadEntry, catalogPtr)
 		hardwareBound := isLocalHardwareBoundWorkload(service, workloadRef, workloadEntry)
 		need := placement.EstimateServiceResourceMinimums(workloadRef, service.Type)
 
@@ -556,10 +665,66 @@ func attachRegistryMoves(
 			Destinations:  []registryMoveDestination{},
 		}
 
+		multiAppBlocked := false
+		multiAppBlockedReason := ""
+		if isMultiApp {
+			if !membership.validUseCase || !membership.allOnNode {
+				multiAppBlocked = true
+				if !membership.allOnNode {
+					multiAppBlockedReason = fmt.Sprintf("Use case %q spans multiple nodes in this StackKit deployment and cannot move as one unit from this node.", membership.useCaseID)
+				} else {
+					multiAppBlockedReason = fmt.Sprintf("Use case %q is not a transferable native use-case selection.", membership.useCaseID)
+				}
+			} else {
+				move.UseCase = membership.useCaseID
+				move.UseCaseWorkloads = append([]string(nil), membership.workloads...)
+				memberNames := make([]string, 0, len(membership.workloads))
+				need = placement.ServiceResourceMinimums{}
+				for _, memberRef := range membership.workloads {
+					memberEntry := membership.entries[memberRef]
+					memberSvc := servicesByNodeWorkload[service.KitDeploymentID+"\x00"+service.ServerID+"\x00"+memberRef]
+					memberType := ""
+					memberAdapter := ""
+					displayName := memberRef
+					if memberSvc != nil {
+						memberType = memberSvc.Type
+						memberAdapter = memberSvc.moveRuntimeAdapter
+						displayName = firstNonEmptyString(memberSvc.DisplayName, memberSvc.ApplicationName, memberSvc.Name, memberRef)
+						if isLocalHardwareBoundWorkload(memberSvc, memberRef, memberEntry) {
+							hardwareBound = true
+						}
+					} else if isLocalHardwareBoundWorkload(&registryService{Name: memberRef}, memberRef, memberEntry) {
+						hardwareBound = true
+					}
+					if !adapterBlocked {
+						if reason, blocked := unsupportedAdapterReason(memberAdapter, memberEntry); blocked {
+							adapterBlocked = true
+							adapterReason = reason
+						}
+					}
+					need = combineResourceMinimums(need, placement.EstimateServiceResourceMinimums(memberRef, memberType))
+					memberNames = append(memberNames, displayName)
+				}
+				move.UseCaseServiceNames = memberNames
+			}
+		}
+
 		sourceLacksPublicIP := !sourceFacts.hasRoutableIP
 
 		for _, dest := range serverFacts {
 			if dest.server.KitDeploymentID == service.KitDeploymentID && dest.server.ID == service.ServerID {
+				continue
+			}
+			if !commandChannelFenced {
+				// The relocation API refuses every native move of this
+				// installation before a job exists (APPLICATION-MOVE-UNWIND.md,
+				// section 5.3), so no server is offered as a destination.
+				move.IneligibleDestinations = append(move.IneligibleDestinations, registryMoveIneligibleDestination{
+					KitDeploymentID: dest.server.KitDeploymentID,
+					ServerID:        dest.server.ID,
+					Code:            moveCodeCommandChannelUnfenced,
+					Reason:          "This installation's StackKits command channel does not enforce the execution fence a native move needs; no application can move yet.",
+				})
 				continue
 			}
 			if dest.server.KitDeploymentID == service.KitDeploymentID {
@@ -598,12 +763,12 @@ func attachRegistryMoves(
 				})
 				continue
 			}
-			if isMultiApp {
+			if multiAppBlocked {
 				move.IneligibleDestinations = append(move.IneligibleDestinations, registryMoveIneligibleDestination{
 					KitDeploymentID: dest.server.KitDeploymentID,
 					ServerID:        dest.server.ID,
 					Code:            moveCodeMultiAppUseCase,
-					Reason:          fmt.Sprintf("Belongs to the %q multi-application use case; single-application transfer is blocked until the whole use case is moved together.", multiUseCase),
+					Reason:          multiAppBlockedReason,
 				})
 				continue
 			}

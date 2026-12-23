@@ -25,10 +25,15 @@ func configureStackKitProcess(cmd *exec.Cmd) {
 	cmd.WaitDelay = time.Second
 }
 
-// The move CLI handles TERM by cancelling its pipe protocol and removing its
-// exactly owned daemon container. Killing its process group immediately would
-// prevent that cleanup; WaitDelay still bounds an unresponsive CLI.
-func configurePaperworkMoveProcess(cmd *exec.Cmd) {
+// Two commands undo something on TERM: the move CLI cancels its pipe protocol
+// and removes its exactly owned daemon container, and an owner recovery set
+// unpauses the identity runtime it paused for the snapshot. Killing the process
+// group immediately would prevent that; WaitDelay still bounds an unresponsive
+// CLI.
+func configureTerminatingStackKitProcess(cmd *exec.Cmd) {
 	cmd.Cancel = func() error { return cmd.Process.Signal(syscall.SIGTERM) }
 	cmd.WaitDelay = 20 * time.Second
 }
+
+// endStackKitProcessGroup ends the children a killed CLI left behind.
+func endStackKitProcessGroup(cmd *exec.Cmd) { _ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL) }

@@ -750,7 +750,7 @@ func managedRuntimeRequestFromEffectiveIntent(effective managedRuntimeEffectiveI
 		RuntimeOfferingID:       effective.RuntimeOfferingID,
 		ProviderID:              effective.ProviderID,
 		ProviderRegion:          effective.ProviderRegion,
-		IONOSDatacenter:         effective.ProviderRegion,
+		IONOSDatacenter:         effective.ionosDatacenter(),
 		StackKit:                effective.StackKit,
 		RuntimeSlotKey:          effective.RuntimeSlotKey,
 		Services:                append([]string(nil), effective.Services...),
@@ -950,7 +950,7 @@ func managedRuntimePreflightDetails(
 		"reason_code":       reasonCode,
 		"capability":        monthlyruntime.ManagedRuntimeCapability,
 		"provider_id":       effective.ProviderID,
-		"required_features": monthlyruntime.RequiredFeatureKeysForProvider(effective.ProviderID),
+		"required_features": monthlyruntime.RequiredFeatureKeys(),
 		"missing_features":  []string{},
 		"retryable":         retryable,
 		"stack_id":          effective.StackID,
@@ -1059,7 +1059,7 @@ func managedRuntimeResponseFromAdmission(jobID string, effective managedRuntimeE
 		LeaseID: admission.LeaseID, RuntimeServerID: admission.RuntimeServerID,
 		ResourceGenerationID: admission.ResourceGenerationID, OperationID: admission.OperationID,
 		ProviderID: admission.Provider, ProviderRegion: effective.ProviderRegion,
-		IONOSDatacenter: effective.ProviderRegion, NodeRole: effective.NodeRole,
+		IONOSDatacenter: effective.ionosDatacenter(), NodeRole: effective.NodeRole,
 		RuntimeOfferingID: effective.RuntimeOfferingID,
 		EnrollmentStatus:  monthlyRuntimeEnrollmentStatusPending,
 		RuntimePhase:      string(admission.Phase), IdempotentReplay: replay,
@@ -1138,9 +1138,21 @@ func writeManagedRuntimeIdempotencyError(e *httpx.Event, stackID, jobID string, 
 		"Managed runtime replay state is incomplete and requires reconciliation", details)
 }
 
+// ionosDatacenter is the region under the name only IONOS servers carry.
+func (i managedRuntimeEffectiveIntent) ionosDatacenter() string {
+	if i.ProviderID != providercatalog.ProviderIONOS {
+		return ""
+	}
+	return i.ProviderRegion
+}
+
+// canonicalManagedRuntimeRequestRegion is empty for the default location of a
+// provider other than IONOS, as in every request before the location choice.
 func canonicalManagedRuntimeRequestRegion(request managedRuntimeServerRequest) string {
 	if request.ProviderID != providercatalog.ProviderIONOS {
-		return ""
+		// normalizeManagedRuntimeServerRequest refused every region that is not valid.
+		region, _ := monthlyruntime.CanonicalOrderRegion(request.ProviderID, request.ProviderRegion)
+		return region
 	}
 	return strings.TrimSpace(firstNonEmptyString(request.IONOSDatacenter, request.ProviderRegion))
 }

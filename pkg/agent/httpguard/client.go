@@ -27,9 +27,11 @@ import (
 	"github.com/kombifyio/homelab/pkg/guardbinding"
 	"github.com/kombifyio/homelab/pkg/guardcompat"
 	"github.com/kombifyio/homelab/pkg/guardidentity"
+	"github.com/kombifyio/homelab/pkg/nodehome"
 	"github.com/kombifyio/homelab/pkg/ril/nodeproof"
 	"github.com/kombifyio/homelab/pkg/runtimeconvergence"
 	"github.com/kombifyio/homelab/pkg/stackkitcommand"
+	"github.com/kombifyio/homelab/pkg/terminalrelay"
 )
 
 const (
@@ -105,8 +107,17 @@ type Config struct {
 	// advertises nothing.
 	HostMaintenanceCapabilities func() []string
 	ApplicationCapabilities     func() []string
+	InstalledUpdateSupport      func(context.Context) (*stackkitcommand.InstalledUpdateSupport, error)
+	// TerminalRelayCapable reports, at each request, whether this Guard runs
+	// the terminal relay (guard.terminal.v2): only while the privileged
+	// executor advertises the container terminal. Nil advertises nothing.
+	TerminalRelayCapable func() bool
 	// Posture reports the Guard's isolation and update state; nil omits it.
-	Posture          func() *guardbinding.Posture
+	Posture func() *guardbinding.Posture
+	// StackKitHome reports the StackKits home installed on this host. Nil, and
+	// an observation that failed, send none: the control plane then keeps no
+	// home for this server.
+	StackKitHome     func(context.Context) *nodehome.Observation
 	OnFirstHeartbeat func()
 	// OnProgress is called whenever the publish loop advances: each cycle,
 	// each request attempt and each wait tick. A service watchdog uses it to
@@ -158,13 +169,18 @@ type Client struct {
 	inventoryRequestMu    sync.Mutex
 	lastInventoryRequest  string
 	forceInventoryPublish atomic.Bool
-	lastInventoryDigest   [32]byte
-	hasInventoryDigest    bool
-	lastInventorySentAt   time.Time
-	lastInventoryFreshAt  time.Time
-	unchangedUnsupported  bool
+	// finishedCommands are the latest changing commands that ended here, oldest
+	// first; guarded by inventoryRequestMu.
+	finishedCommands     []string
+	lastInventoryDigest  [32]byte
+	hasInventoryDigest   bool
+	lastInventorySentAt  time.Time
+	lastInventoryFreshAt time.Time
+	unchangedUnsupported bool
 	// workerGate is held while a provider command runs (HoldWorker).
 	workerGate chan struct{}
+	// commandGate is held while a typed command is claimed and run (HoldCommands).
+	commandGate chan struct{}
 	// durable is set by EnableDurableOperations and selects the journaled typed
 	// command path.
 	durable *durableOps
@@ -281,7 +297,7 @@ func New(cfg Config) (*Client, error) {
 	}
 	return &Client{
 		cfg: cfg, httpClient: client, log: logger.With("component", "http-guard"),
-		sourceEpoch: cfg.SourceEpoch, workerGate: make(chan struct{}, 1), inventoryWake: make(chan struct{}, 1),
+		sourceEpoch: cfg.SourceEpoch, workerGate: make(chan struct{}, 1), commandGate: make(chan struct{}, 1), inventoryWake: make(chan struct{}, 1),
 	}, nil
 }
 
@@ -403,6 +419,7 @@ func (c *Client) runControlLoop(ctx context.Context) {
 		} else {
 			result = c.cfg.CommandExecutor.Execute(commandCtx, command)
 		}
+		c.commandFinished(command)
 		if result == nil {
 			result = &agentpb.StackKitResult{CommandId: command.GetCommandId(), Success: false, Stderr: "typed command executor returned no result"}
 		}
@@ -419,6 +436,9 @@ func (c *Client) controlIdentity() controlRequest {
 	capabilities := c.hostMaintenanceCapabilities()
 	if c.cfg.ApplicationCapabilities != nil {
 		capabilities = append(capabilities, c.cfg.ApplicationCapabilities()...)
+	}
+	if c.terminalRelayCapable() {
+		capabilities = append(capabilities, terminalrelay.Capability)
 	}
 	return controlRequest{
 		RuntimeAgentID: c.cfg.RuntimeAgentID, TenantID: c.cfg.TenantID, OwnerID: c.cfg.OwnerID,
@@ -439,8 +459,14 @@ func (c *Client) controlIdentity() controlRequest {
 			stackkitcommand.AdvancedOperationsCapability,
 			stackkitcommand.FederationHandoffCapability,
 			stackkitcommand.IdentityJoinCapability,
+			stackkitcommand.IdentityJoinAppsCapability,
+			stackkitcommand.ApplicationTransferPresignedRelayCapability,
 		}, capabilities...),
 	}
+}
+
+func (c *Client) terminalRelayCapable() bool {
+	return c != nil && c.cfg.TerminalRelayCapable != nil && c.cfg.TerminalRelayCapable()
 }
 
 func (c *Client) hostMaintenanceCapabilities() []string {
@@ -491,6 +517,30 @@ func (c *Client) requestInventoryRefresh(requestID string) {
 	case c.inventoryWake <- struct{}{}:
 	default:
 	}
+}
+
+// commandFinished remembers a command that may have changed this host and asks
+// for a measurement. The next report names it (measured_after_commands): that
+// a measurement began after a command had ended is known here for certain, and
+// from two clocks only by comparison.
+func (c *Client) commandFinished(command *agentpb.StackKitCommand) {
+	if !stackkitcommand.IsMutatingCommand(command) {
+		return
+	}
+	c.inventoryRequestMu.Lock()
+	c.finishedCommands = append(slices.Clone(c.finishedCommands), command.GetCommandId())
+	c.finishedCommands = c.finishedCommands[max(0, len(c.finishedCommands)-MaxMeasuredAfterCommands):]
+	c.inventoryRequestMu.Unlock()
+	select {
+	case c.inventoryWake <- struct{}{}:
+	default:
+	}
+}
+
+func (c *Client) finishedCommandIDs() []string {
+	c.inventoryRequestMu.Lock()
+	defer c.inventoryRequestMu.Unlock()
+	return c.finishedCommands
 }
 
 func (c *Client) submitTypedResult(ctx context.Context, result *agentpb.StackKitResult) error {
@@ -575,7 +625,7 @@ func (c *Client) sendCycle(ctx context.Context) error {
 			return fmt.Errorf("collect host heartbeat: %w", err)
 		}
 		c.prepareObservation(&snapshot)
-		if publishErr := c.postHeartbeat(ctx, c.heartbeat(snapshot)); publishErr != nil {
+		if publishErr := c.postHeartbeat(ctx, c.heartbeat(ctx, snapshot)); publishErr != nil {
 			return fmt.Errorf("publish heartbeat: %w", publishErr)
 		}
 		c.firstHeartbeat.Do(func() {
@@ -583,10 +633,12 @@ func (c *Client) sendCycle(ctx context.Context) error {
 				c.cfg.OnFirstHeartbeat()
 			}
 		})
+		finished := c.finishedCommandIDs()
 		snapshot, err = collector.CollectInventory(ctx, snapshot)
 		if err != nil {
 			return fmt.Errorf("collect service inventory after heartbeat: %w", err)
 		}
+		snapshot.MeasuredAfterCommands = finished
 		c.prepareObservation(&snapshot)
 		if publishErr := c.publishInventoryIfChanged(ctx, snapshot); publishErr != nil {
 			return fmt.Errorf("publish inventory: %w", publishErr)
@@ -594,12 +646,14 @@ func (c *Client) sendCycle(ctx context.Context) error {
 		return nil
 	}
 
+	finished := c.finishedCommandIDs()
 	snapshot, err := c.cfg.Collector.Collect(ctx)
 	if err != nil {
 		return fmt.Errorf("collect inventory: %w", err)
 	}
+	snapshot.MeasuredAfterCommands = finished
 	c.prepareObservation(&snapshot)
-	if publishErr := c.postHeartbeat(ctx, c.heartbeat(snapshot)); publishErr != nil {
+	if publishErr := c.postHeartbeat(ctx, c.heartbeat(ctx, snapshot)); publishErr != nil {
 		return fmt.Errorf("publish heartbeat: %w", publishErr)
 	}
 	c.firstHeartbeat.Do(func() {

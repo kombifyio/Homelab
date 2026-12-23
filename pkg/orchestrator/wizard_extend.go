@@ -53,6 +53,9 @@ func (o *Orchestrator) prepareWizardUseCaseChange(ctx context.Context, tenantID,
 	if err != nil {
 		return nil, err
 	}
+	if err := admitHomeOperation(stack, ""); err != nil {
+		return nil, err
+	}
 	bindings, err := o.approvedStackKitLifecycleAgentBindings(ctx, stack)
 	if err != nil {
 		return nil, err

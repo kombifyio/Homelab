@@ -31,6 +31,7 @@ type Config struct {
 	ProviderCatalog     ProviderCatalogConfig `yaml:"provider_catalog"`
 	EdgeAuthSecret      string                `yaml:"edge_auth_secret"`       // Primary Edge identity secret (HOMELAB_EDGE_AUTH_SECRET).
 	EdgeAuthNextSecret  string                `yaml:"edge_auth_secret_next"`  // Rotation successor (HOMELAB_EDGE_AUTH_SECRET_NEXT).
+	EdgeSignatureWindow time.Duration         `yaml:"-"`                      // Shared verifier skew and replay retention input. Zero uses the edgeauth default.
 	EdgeAuthKeyID       string                `yaml:"edge_auth_key_id"`       // Primary identity key ID (HOMELAB_EDGE_AUTH_KEY_ID).
 	EdgeAuthNextKeyID   string                `yaml:"edge_auth_key_id_next"`  // Rotation identity key ID (HOMELAB_EDGE_AUTH_KEY_ID_NEXT).
 	EdgeFlagsSecret     string                `yaml:"edge_flags_secret"`      // Request-decision secret (HOMELAB_EDGE_FLAGS_SECRET).

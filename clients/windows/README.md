@@ -33,10 +33,12 @@ source but has no Companion switch in its settings yet.
   Manager; none is written into the runtime data directory. A present but
   malformed encryption key stops the start instead of being replaced, because
   a new key could not read the retained encrypted data.
+- On first local start the shell creates independent worker signing material in Windows Credential Manager for the installation. Subsequent starts reuse it. A malformed stored value stops startup. The two documented [worker settings](../../docs/CONFIGURATION.md#worker-secrets-proxies-body-bounds) take precedence when explicitly supplied. The offline first-start check expects a fresh profile without either setting. Reset removes the scoped entry with the other local credentials.
 - `mode=local` starts the bundled `homelab.exe` when the local runtime is
   not already reachable, then opens `/client/local?client=windows`. That route
-  uses the device session bootstrapped by the shell and opens the operator UI
-  directly, without a mode picker, account creation or interactive login.
+  asks where to start on a fresh profile. Choosing this computer uses the
+  shell's device session without account creation or interactive login and can
+  open the stack creation wizard. Returning local users go to the dashboard.
   Existing configurations pointing at the former default mode picker migrate
   to this local entry. Explicit Cloud and server configurations are preserved.
 - Local mode runs the real Postgres-backed control plane against an embedded
@@ -189,6 +191,17 @@ refuses override paths outside that root. Normal installations keep the stable
 default state and credential targets. The smoke refuses the normal product
 state and installation without an override.
 
+### Windows device lane (B2)
+
+The `windows-device` lane of `.github/workflows/homelab-node-run-selfhosted.yml`
+(`scripts/os-compat/windows-device-lane.sh` + `.ps1`) downloads the signed
+`kombify-Homelab-Setup.exe` of one Delivery release `homelab-vX.Y.Z`, checks its
+`SHA256SUMS.txt` digest, and runs `scripts/windows-client-installed-smoke.ps1`
+with `-RequireSigned` and `-OfflineFirewallGroup` in the logged-on desktop session on
+the owned Windows test device, without administrator rights. It checks Authenticode validity on setup, client
+and runtime, offline local owner first start, retained identity and encrypted
+Wallet state across restart, uninstall and clean residue readback.
+
 Installed local smoke:
 
 The focused PostgreSQL artifact probe is `mise run test:windows:postgres:offline`.
@@ -201,15 +214,14 @@ written by a newer PostgreSQL major to be refused with its files unchanged.
 This probe does not establish full installed-client acceptance.
 
 ```powershell
-node app/scripts/install-deps.mjs --frozen-lockfile
 .\scripts\windows-client-installed-smoke.ps1
 ```
 
 The smoke packages the client, installs it (`-Installer portable`, the
 default, into isolated user directories; `-Installer setup` through the shipped
 `kombify-Homelab-Setup.exe` into its product location) and starts the
-installed EXE. `-BlockOutbound` (elevated, disposable hosts only) blocks all
-non-loopback traffic of the client, runtime and WebView2 for the whole run. It verifies the runtime version, full source revision
+installed EXE. `-OfflineFirewallGroup` names the firewall group with which the caller
+blocks all non-loopback traffic of the client, runtime and WebView2 for the whole run. It verifies the runtime version, full source revision
 and PostgreSQL backend, then attaches to the actual installed WebView through
 a temporary loopback debugging port (`LocalPort + 10`). The native shell must
 open the dashboard using its own device session, without test-injected cookies
@@ -223,10 +235,11 @@ the runtime and PostgreSQL logs before the isolated state is discarded.
 
 `-SkipPackage` reuses the existing stage; `-ExpectedRevision` and `-Version`
 bind it to the artifact being exercised (both otherwise resolve from `HEAD`).
-`-SpecTemplatesPath` passes same-release CI templates to the existing packager.
-Provider lifecycle, signed updates and backup/restore remain separate evidence.
-The local debugging setting exists only in the smoke process environment and
-is restored during cleanup. See the [official WebView2 integration](https://playwright.dev/docs/webview2).
+`-RequireSigned` enforces valid Authenticode signatures on setup, client and
+runtime. `-SpecTemplatesPath` passes same-release CI templates to the existing
+packager. Provider lifecycle, signed updates and backup/restore remain separate
+evidence. The local debugging setting exists only in the smoke process
+environment and is restored during cleanup.
 
 Client contracts (both editions, no installer is copied or run):
 
@@ -319,11 +332,10 @@ Signed updates (DESKTOP-FOUNDATION-STANDARD.md §5.7):
   WebView creation alone, an error response or an unavailable service does not
   acknowledge it. A failed WebView process or startup enters signed recovery.
   Portable Connected installations still opt out, and saved opt-out choices remain.
-- Connected feed publication and installed update/rollback acceptance are separate
-  release evidence. Source/module checks do not establish them. Delivery
-  publishes the Connected installer (below) but no signed
-  `kombify-homelab-windows-cloud-beta.json` feed yet, so installed Connected
-  clients do not update themselves until that feed is published.
+- Delivery signs `kombify-homelab-windows-cloud-beta.json` for the per-user Connected setup and
+  publishes it with the exact `windows-cloud-v<VERSION>` release (recovery) and last on the
+  rolling `windows-cloud-beta` release (the feed installed clients read). Installed
+  update/rollback acceptance is separate release evidence.
 
 Private Delivery (`.github/workflows/delivery-windows.yml`, group
 `homelab-windows`) Authenticode-signs the Standalone client and runtime

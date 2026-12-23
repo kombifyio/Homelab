@@ -2,15 +2,13 @@
 package monthlyruntime
 
 import (
-	"errors"
 	"fmt"
+	"slices"
 	"strings"
 
 	"github.com/kombifyio/homelab/internal/providercatalog"
 	"github.com/kombifyio/homelab/internal/runtimeproduct/serverruntime"
 )
-
-var ErrCentronRequiresPremium = errors.New("managed servers on Centron require Premium and the All You Need plan")
 
 const (
 	MetadataKeyRuntimeLane                 = "runtime_lane"
@@ -30,6 +28,7 @@ const (
 
 	ServerModeManagedCloud = "managed-cloud"
 	ProviderCentron        = providercatalog.ProviderCentron
+	ProviderGCP            = providercatalog.ProviderGCP
 	ProviderIONOS          = providercatalog.ProviderIONOS
 	DefaultIONOSDatacenter = "de/fra"
 	NodeLifecyclePVM       = "pvm"
@@ -43,6 +42,10 @@ type Offering struct {
 	BillingCadence   serverruntime.BillingCadence    `json:"billing_cadence"`
 	Image            string                          `json:"image"`
 	ProviderPackages map[string]OfferingPackage      `json:"provider_packages,omitempty"`
+	// ProviderOrder is the default order a new server of this offering tries.
+	ProviderOrder []string `json:"provider_order,omitempty"`
+	// Locations are the places the offering can be ordered in.
+	Locations []Location `json:"locations,omitempty"`
 }
 
 // OfferingPackage is the actual machine advertised for a chosen provider.
@@ -53,7 +56,8 @@ type OfferingPackage struct {
 	VCPUs    int    `json:"vcpus"`
 	MemoryMB int    `json:"memory_mb"`
 	DiskGB   int    `json:"disk_gb"`
-	Region   string `json:"region"`
+	// Region is the provider's region in the default location.
+	Region string `json:"region"`
 }
 
 func Catalog() []Offering {
@@ -86,8 +90,8 @@ type ProviderPackage struct {
 	ProviderID string
 	OfferingID serverruntime.RuntimeOfferingID
 	Template   string
-	// Location pins where the package can be created; empty means the lease's
-	// region.
+	// Location is the provider's region in the default location. Locations
+	// lists the others.
 	Location     string
 	VCPUs        int
 	MemoryMB     int
@@ -104,8 +108,11 @@ func (p ProviderPackage) DisplaySKU() string {
 	}
 	if p.VCPUs > 0 && p.MemoryMB > 0 && p.DiskGB > 0 {
 		providerLabel := strings.TrimSpace(p.ProviderID)
-		if providerLabel == ProviderCentron {
+		switch providerLabel {
+		case ProviderCentron:
 			providerLabel = "Centron"
+		case ProviderGCP:
+			providerLabel = "Google Cloud"
 		}
 		return fmt.Sprintf("%s %d vCPU / %d GiB / %d GB", providerLabel, p.VCPUs, p.MemoryMB/1024, p.DiskGB)
 	}
@@ -118,6 +125,10 @@ func (p ProviderPackage) DisplaySKU() string {
 // (frankfurt-east) lists "cube" in GET /locations (verified 2026-09-24).
 const IONOSCubeDatacenter = "de/fra/2"
 
+// providerPackages lists, for every managed provider, the machine it creates
+// for every offering. No provider is left out of an offering: a plan buys a
+// size, never a provider (D-2026-12-21-13). Which provider a new server gets
+// first is DefaultProviderOrder.
 var providerPackages = map[string]map[serverruntime.RuntimeOfferingID][]ProviderPackage{
 	ProviderIONOS: {
 		serverruntime.RuntimeOfferingStandard: {
@@ -131,11 +142,51 @@ var providerPackages = map[string]map[serverruntime.RuntimeOfferingID][]Provider
 			{Template: "Basic Cube L", Location: IONOSCubeDatacenter, VCPUs: 8, MemoryMB: 16384, DiskGB: 480, Architecture: "amd64", AMD64Level: 2},
 		},
 	},
+	// Centron and Google Cloud build Standard with 8 GiB, so one package carries
+	// every workload a Standard server admits, including full Immich.
 	ProviderCentron: {
+		serverruntime.RuntimeOfferingStandard: {
+			{Location: "de-fra", VCPUs: 2, MemoryMB: 8192, DiskGB: 120, Architecture: "amd64", AMD64Level: 2},
+		},
 		serverruntime.RuntimeOfferingPremium: {
 			{Location: "de-fra", VCPUs: 4, MemoryMB: 8192, DiskGB: 320, Architecture: "amd64", AMD64Level: 2},
 		},
+		serverruntime.RuntimeOfferingLarge: {
+			{Location: "de-fra", VCPUs: 8, MemoryMB: 16384, DiskGB: 480, Architecture: "amd64", AMD64Level: 2},
+		},
 	},
+	// Template is the exact Compute Engine machine type.
+	ProviderGCP: {
+		serverruntime.RuntimeOfferingStandard: {
+			{Template: "e2-standard-2", Location: GCPRegion, VCPUs: 2, MemoryMB: 8192, DiskGB: 120, Architecture: "amd64", AMD64Level: 2},
+		},
+		serverruntime.RuntimeOfferingPremium: {
+			{Template: "e2-custom-4-8192", Location: GCPRegion, VCPUs: 4, MemoryMB: 8192, DiskGB: 240, Architecture: "amd64", AMD64Level: 2},
+		},
+		serverruntime.RuntimeOfferingLarge: {
+			{Template: "e2-custom-8-16384", Location: GCPRegion, VCPUs: 8, MemoryMB: 16384, DiskGB: 480, Architecture: "amd64", AMD64Level: 2},
+		},
+	},
+}
+
+// defaultProviderOrder is the one place that sets which provider a new managed
+// server gets. The first provider with free capacity wins; the others stay
+// selectable. Premium starts at Centron, every other size at IONOS.
+var defaultProviderOrder = map[serverruntime.RuntimeOfferingID][]string{
+	serverruntime.RuntimeOfferingStandard: {ProviderIONOS, ProviderGCP, ProviderCentron},
+	serverruntime.RuntimeOfferingPremium:  {ProviderCentron, ProviderIONOS, ProviderGCP},
+	serverruntime.RuntimeOfferingLarge:    {ProviderIONOS, ProviderGCP, ProviderCentron},
+}
+
+// DefaultProviderOrder returns every managed provider in the order a new
+// server of the offering tries them. An unknown offering uses the Standard
+// order.
+func DefaultProviderOrder(offeringID string) []string {
+	order, ok := defaultProviderOrder[serverruntime.RuntimeOfferingID(strings.TrimSpace(offeringID))]
+	if !ok {
+		order = defaultProviderOrder[serverruntime.RuntimeOfferingStandard]
+	}
+	return slices.Clone(order)
 }
 
 func ValidateProviderCatalog() error {
@@ -152,6 +203,39 @@ func validateProviderPackages(catalog map[string]map[serverruntime.RuntimeOfferi
 			}
 		}
 	}
+	for _, offering := range Catalog() {
+		order := defaultProviderOrder[offering.ID]
+		if len(order) != len(catalog) {
+			return fmt.Errorf("monthlyruntime: %s default provider order must name every managed provider", offering.ID)
+		}
+		for _, providerID := range order {
+			if len(catalog[providerID][offering.ID]) == 0 {
+				return fmt.Errorf("monthlyruntime: %s has no %s package", providerID, offering.ID)
+			}
+		}
+	}
+	if len(locations) == 0 || !locations[0].Default {
+		return fmt.Errorf("monthlyruntime: the default location comes first")
+	}
+	for index, location := range locations {
+		if index > 0 && location.Default {
+			return fmt.Errorf("monthlyruntime: %s is a second default location", location.ID)
+		}
+		for providerID := range location.ProviderRegions {
+			if len(catalog[providerID]) == 0 {
+				return fmt.Errorf("monthlyruntime: location %s names unknown provider %s", location.ID, providerID)
+			}
+		}
+	}
+	for providerID, offerings := range catalog {
+		for _, packages := range offerings {
+			for _, pkg := range packages {
+				if pkg.Location != locations[0].ProviderRegions[providerID] {
+					return fmt.Errorf("monthlyruntime: %s package is outside the default location", providerID)
+				}
+			}
+		}
+	}
 	return nil
 }
 
@@ -163,9 +247,6 @@ func PackageForRecordedSKU(providerID, offeringID, sku string) (ProviderPackage,
 		return ProviderPackage{}, err
 	}
 	providerID = strings.TrimSpace(providerID)
-	if providerID == ProviderCentron && offering.ID == serverruntime.RuntimeOfferingStandard {
-		return ProviderPackage{}, ErrCentronRequiresPremium
-	}
 	for _, pkg := range providerPackages[providerID][offering.ID] {
 		pkg.ProviderID, pkg.OfferingID = providerID, offering.ID
 		if sku == "" || sku == pkg.DisplaySKU() {
@@ -281,10 +362,7 @@ func NormalizeFreshMetadata(metadata map[string]string, offeringID serverruntime
 }
 
 func NormalizeIONOSDatacenter(value string) string {
-	normalized := strings.ToLower(strings.TrimSpace(value))
-	normalized = strings.ReplaceAll(normalized, "\\", "/")
-	normalized = strings.ReplaceAll(normalized, "_", "/")
-	switch normalized {
+	switch regionSpelling(ProviderIONOS, value) {
 	case "", "default", "de/fra", "de-fra", "fra", "frankfurt":
 		return DefaultIONOSDatacenter
 	case "de/txl", "de-txl", "txl", "berlin":
@@ -293,6 +371,8 @@ func NormalizeIONOSDatacenter(value string) string {
 		return "us/ewr"
 	case "us/las", "us-las", "las", "las-vegas":
 		return "us/las"
+	case IONOSRegionAmerica:
+		return IONOSRegionAmerica
 	case "de/fra/2", "de-fra-2", "fra2", "frankfurt-2":
 		return "de/fra/2"
 	default:

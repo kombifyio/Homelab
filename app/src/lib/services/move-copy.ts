@@ -25,6 +25,8 @@ export function moveIneligibleLabel(code: RegistryMoveIneligibleCode): string {
       return tr("applicationMove.ineligible.destination_not_relocatable");
     case "server_not_ready":
       return tr("applicationMove.ineligible.server_not_ready");
+    case "command_channel_unfenced":
+      return tr("applicationMove.ineligible.command_channel_unfenced");
     default:
       return tr("applicationMove.ineligible.generic");
   }

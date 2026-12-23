@@ -10,9 +10,36 @@ export interface HomelabOwnerActivation {
     | "not-bound"
     | "reenrollment-required";
   origin?: string;
+  hub_url?: string;
+  companion_link?: string;
+  owner_key_fingerprint?: string;
+  recovery_ready?: boolean;
+  /** Absent while the installed StackKits does not report it. */
+  recovery?: {
+    /** What the owner can do here; absent when nothing is due or possible. */
+    action?: "setup" | "write" | "acknowledge";
+    acknowledged: boolean;
+    verified: boolean;
+    off_server_copy: boolean;
+    /** The backups in another location still open with the key before this one. */
+    copies_need_former_key?: boolean;
+    /** The server that holds the recovery; absent when unknown. */
+    server_id?: string;
+  };
+  owner_device_ready?: boolean;
+  /** Absent when the server has no remote access of its own to report. */
+  remote_reach?: "off" | "connected" | "disconnected" | "unknown";
   expires_at?: string;
   reason_code?: string;
 }
+export const householdApps = [
+  "photos",
+  "files",
+  "media",
+  "smart-home",
+] as const;
+export type HouseholdApp = (typeof householdApps)[number];
+
 export interface HouseholdPlannedPerson {
   client_ref: string;
   name?: string;
@@ -25,6 +52,8 @@ export interface HomelabIdentityStatus {
     planned_people?: HouseholdPlannedPerson[];
     members: {
       username: string;
+      apps: string[] | null;
+      all_apps?: boolean;
       email?: string;
       display_name?: string;
       status?: string;
@@ -37,11 +66,15 @@ export interface HomelabIdentityActivation extends HomelabOwnerActivation {
 const identityPath = (deploymentId: string) =>
   `/api/v1/stacks/${encodeURIComponent(deploymentId)}/identity`;
 
-async function identityRequest<T>(path: string, body?: unknown): Promise<T> {
+async function identityRequest<T>(
+  path: string,
+  body?: unknown,
+  timeoutMs = 45_000,
+): Promise<T> {
   const response = await fetchApi<T>(path, {
     method: body === undefined ? "GET" : "POST",
     body: body === undefined ? undefined : JSON.stringify(body),
-    timeoutMs: 45_000,
+    timeoutMs,
   });
   return response.data;
 }
@@ -56,17 +89,73 @@ export async function activateHomelabOwner(deploymentId: string) {
   );
   return result.owner;
 }
+/** The recovery key and code, readable only by the browser that asked. */
+export interface RecoveryEnvelope {
+  schema: string;
+  algorithm: string;
+  setup_id: string;
+  ephemeral_key: string;
+  nonce: string;
+  ciphertext: string;
+}
+// The server copies, encrypts and checks the identity databases first; Homelab
+// answers after 95 seconds at the latest.
+const recoveryTimeoutMs = 105_000;
+
+export async function setupHomelabRecovery(
+  deploymentId: string,
+  envelopeKey: string,
+  attemptId: string,
+) {
+  const result = await identityRequest<{ envelope: RecoveryEnvelope }>(
+    `${identityPath(deploymentId)}/recovery/setup`,
+    {
+      owner_approved: true,
+      envelope_key: envelopeKey,
+      attempt_id: attemptId,
+    },
+    recoveryTimeoutMs,
+  );
+  return result.envelope;
+}
+export function acknowledgeHomelabRecovery(
+  deploymentId: string,
+  sealed?: { setupId: string; confirmation: string },
+) {
+  return identityRequest(
+    `${identityPath(deploymentId)}/recovery/acknowledge`,
+    {
+      owner_approved: true,
+      setup_id: sealed?.setupId,
+      confirmation: sealed?.confirmation,
+    },
+    recoveryTimeoutMs,
+  );
+}
+export function writeHomelabRecoverySet(deploymentId: string) {
+  return identityRequest(
+    `${identityPath(deploymentId)}/recovery/set`,
+    { owner_approved: true },
+    recoveryTimeoutMs,
+  );
+}
 export async function inviteHomelabMember(
   deploymentId: string,
-  person: HouseholdPlannedPerson & { username: string },
+  person: HouseholdPlannedPerson & { username: string; apps: HouseholdApp[] },
 ) {
   const result = await identityRequest<{
-    invitation: HomelabIdentityActivation;
+    invitation: HomelabIdentityActivation & {
+      username: string;
+      client_ref: string;
+      email: string;
+      apps: HouseholdApp[];
+    };
   }>(`${identityPath(deploymentId)}/household-invitations`, {
     client_ref: person.client_ref,
     username: person.username,
     email: person.email,
     display_name: person.name,
+    apps: person.apps,
     owner_approved: true,
   });
   return result.invitation;

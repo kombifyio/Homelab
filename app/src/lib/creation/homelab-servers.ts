@@ -6,6 +6,7 @@
  * first StackKit.
  */
 import {
+  heldByOwnHome,
   isCurrentCanonicalServer,
   type CanonicalServer,
 } from "#lib/api/registry.js";
@@ -19,6 +20,8 @@ export type HomelabServerState =
   | "disconnected"
   /** A managed server that must keep its current provider binding. */
   | "leased"
+  /** Runs a homelab the person installed themselves and has not added yet. */
+  | "own-home"
   /** Changes on this server are not allowed. */
   | "restricted";
 
@@ -30,6 +33,10 @@ export interface HomelabServerChoice {
   /** The StackKit it runs, as the catalog names it. */
   stackkit?: string;
   state: HomelabServerState;
+  /** Where the server is, as its enrollment recorded it: "local", "cloud" or "unknown". */
+  environmentClass?: string;
+  /** The server has a public IPv4 another node can dial. */
+  publicAddressReady?: boolean;
 }
 
 /** A deployment a connected server without a StackKit can join as a node. */
@@ -67,6 +74,7 @@ const KIT_ALIASES: Record<string, string> = {
   cloud: "cloud-kit",
   cloudkit: "cloud-kit",
   "kombify-cloud-kit": "cloud-kit",
+  modern: "modern-homelab",
   "modern-kit": "modern-homelab",
   "homelab-advanced": "modern-homelab",
 };
@@ -103,6 +111,7 @@ export function homelabJoinTargets(
 
 function stateOf(server: CanonicalServer): HomelabServerState {
   if (!server.mutations_allowed) return "restricted";
+  if (heldByOwnHome(server)) return "own-home";
   if (server.kit_deployment_id) return "ready";
   if (server.provider.lease_id) return "leased";
   return server.connection.state === "connected" ? "ready" : "disconnected";
@@ -131,6 +140,8 @@ export function homelabServerChoices(
         ? stackkitOf(server.kit_deployment_id)
         : undefined,
       state: stateOf(server),
+      environmentClass: server.environment_class,
+      publicAddressReady: server.public_address_ready === true,
     }))
     .sort(
       (a, b) =>

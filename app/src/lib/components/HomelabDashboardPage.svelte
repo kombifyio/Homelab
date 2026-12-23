@@ -2,30 +2,21 @@
   import LoadingNote from "#lib/components/ui/LoadingNote.svelte";
   import { tr, trn, type MessageKey } from "#lib/i18n.svelte.js";
   import { onMount } from "svelte";
+  import type { ServiceDetailTab } from "@kombiverselabs/ui/service";
   import { createAppQuickActions } from "#lib/services/app-quick-actions.svelte.js";
   import {
     readSectionCache,
     writeSectionCache,
   } from "#lib/data/sectionCache.js";
 
-  const CACHE_WORKERS = "stacks:workers";
   const CACHE_HOMELAB = "stacks:homelab";
   const CACHE_OPERATIONS = "stacks:operations";
   import { isCancelledRequestError, parseApiError } from "#lib/api/errors.js";
   import { onHostRefresh } from "#lib/stores/postMessageBridge.js";
   import { useViewContextOverlay } from "#lib/stores/viewContext.svelte.js";
   import type { ViewContextDetails } from "#lib/view-context.js";
-  import { getWorkerRegistryUrl } from "#lib/api/tunnel.js";
-  import { getGuardBinaryPins } from "#lib/api/workers.js";
-  import { listWorkers, type Worker } from "#lib/api/workers.js";
   import { goto, pushState } from "$app/navigation";
   import { page } from "$app/state";
-  // The module itself, not the `wizard` barrel: the barrel re-exports the
-  // standard bundle and the run request, which the dashboard never uses.
-  import {
-    type DeploymentRequirements,
-    generatePinnedConnectCommand,
-  } from "#lib/wizard/requirements.js";
   import { authHandler } from "#lib/stores/authHandler.svelte.js";
   import { authStore } from "#lib/stores/auth.svelte.js";
   import SessionRenewalPanel from "#lib/components/SessionRenewalPanel.svelte";
@@ -39,14 +30,14 @@
     resolveMonthlyRuntimeCustody,
     resumeRemoteEnrollment,
     retryStackRollout,
+    confirmCloudServerAtHome,
+    isModernDeployment,
     type MonthlyRuntimeStatus,
     type KitDeployment,
     type StackOperationServer,
     type StackCustodyLease,
     type StackOperationsPayload,
   } from "#lib/api/stacks.js";
-  import { renewNodePairing } from "#lib/api/pairing.js";
-  import { listJobs, getLatestKitDeploymentProvisionJob } from "#lib/api/jobs.js";
   import {
     getHomelab,
     chosenHomelabName,
@@ -59,6 +50,8 @@
     usePageBanner,
   } from "#lib/stores/pageBanner.svelte.js";
   import HomelabTitle from "#lib/components/dashboard/HomelabTitle.svelte";
+  import { StatusState } from "@kombiverselabs/ui/states";
+  import { modernHeaderLines } from "#lib/dashboard/modern-link.js";
   import { dashboardGreeting } from "#lib/dashboard/greeting.js";
   import {
     getActiveWizardRun,
@@ -82,9 +75,9 @@
   import CompleteDashboard from "#lib/components/dashboard/CompleteDashboard.svelte";
   import StrataDashboard from "#lib/components/dashboard/StrataDashboard.svelte";
   import NodeActions from "#lib/components/dashboard/NodeActions.svelte";
-  import DashboardServiceSheet from "#lib/components/dashboard/DashboardServiceSheet.svelte";
-  import WorkerRegistrationCard from "#lib/components/dashboard/WorkerRegistrationCard.svelte";
+  import ApplicationDetailSheet from "#lib/components/dashboard/ApplicationDetailSheet.svelte";
   import CustodyLeasesPanel from "#lib/components/dashboard/CustodyLeasesPanel.svelte";
+  import HomeRestore from "#lib/components/home-restore/HomeRestore.svelte";
   import {
     buildNodeViews,
     primaryWorkloadKeys,
@@ -100,15 +93,10 @@
   } from "#lib/dashboard/people.js";
   import type { StatusFacts } from "#lib/dashboard/strata.js";
   import { dashboardPreset } from "#lib/stores/dashboardPreset.svelte.js";
-  import { EmptyState } from "@kombiverselabs/ui/states";
+  import { SettingsRow, SettingsSection } from "@kombiverselabs/ui/settings";
   import Button from "#lib/components/ui/Button.svelte";
   import ErrorCallout from "#lib/components/ui/ErrorCallout.svelte";
-  import {
-    addServerHref as addServerRoute,
-    addUseCasesHref,
-    placeUseCasesHref,
-    serverDetailHref,
-  } from "#lib/server-links.js";
+  import { creationHref, serverDetailHref } from "#lib/server-links.js";
   import type { QuickAction } from "#lib/components/dashboard/KpiQuickAdd.svelte";
   import {
     AlertTriangle,
@@ -122,12 +110,14 @@
   } from "@lucide/svelte";
   import GuidancePanel from "#lib/components/hub/GuidancePanel.svelte";
   import FailureNotice from "#lib/components/dashboard/FailureNotice.svelte";
+  import ServerHomeCard from "#lib/components/server-home/ServerHomeCard.svelte";
   import {
     outcomeFromLatestFailure,
     resolveGuidance,
     retryDispatchFor,
     type ServerOutcome,
   } from "#lib/support/server-outcome.js";
+  import { isProviderDeletionPending } from "#lib/wizard/provider-errors.js";
   import { isManagedRuntimeServer } from "#lib/managed-runtime-server.js";
   import {
     getOrCreateStackActionIdempotency,
@@ -151,13 +141,9 @@
   // section still waited for the slowest before it could appear at all: the
   // requests ran in parallel but the PAINT did not, so splitting the fetches
   // changed nothing on screen. Each section now reveals itself when its own
-  // evidence lands. `homelabResolved` further down is the third of these.
-  //
-  // What the old latch protected is still protected: the registration
-  // fallback panels must not flash before operations have been consulted, so
-  // they wait on these two rather than on the page as a whole.
+  // evidence lands. `homelabResolved` further down is the other one; the
+  // top wizard-run notice waits on both instead of flashing above the Nodes.
   let operationsResolved = $state(false);
-  let stackContextResolved = $state(false);
   let error = $state<string | null>(null);
   /** Last verified data is on screen but the refresh behind it failed. */
   let dataStale = $state(false);
@@ -284,7 +270,7 @@
   usePageBanner(() => ({
     title: homelabTitle,
     action:
-      deployments.length > 0 && homelabResolved
+      deployments.length > 0 && homelabResolved && !restoreLeads
         ? {
             label: tr("ui.homelab.newNode"),
             icon: Plus,
@@ -295,62 +281,8 @@
         : undefined,
   }));
 
-  // Worker registration state
-  let workers = $state<Worker[]>([]);
-  let requirements = $state<DeploymentRequirements | null>(null);
-  let registrationToken = $state("");
-  let pairingExpiresAt = $state("");
-  let pairingDeploymentId = "";
-  let pairingBusy = $state(false);
-  let pairingError = $state("");
-  let registryConnectCommand = $state("");
-
-  async function renewDashboardPairing() {
-    if (!singleDeployment || pairingBusy) return;
-    const deploymentId = singleDeployment.id;
-    pairingBusy = true;
-    pairingError = "";
-    try {
-      const [jobs] = await Promise.all([
-        listJobs({ kitDeploymentId: deploymentId, perPage: 100 }),
-        refreshWorkerRegistryUrl(),
-      ]);
-      const metadata = jobs.items.map(job => job.result).find(result =>
-        result && typeof result === "object" &&
-        (result.server_provisioning_mode === "install-command" || result.server_provisioning_mode === "connect-remote") &&
-        typeof result.server_node_role === "string" && typeof result.stackkit_foundation === "string",
-      );
-      if (!metadata || typeof metadata !== "object") throw new Error("Missing node configuration");
-      const pairing = await renewNodePairing(deploymentId, metadata);
-      if (singleDeployment?.id !== deploymentId) return;
-      registrationToken = pairing.token;
-      pairingExpiresAt = pairing.expires_at;
-    } catch {
-      pairingError = tr("connect.unavailable");
-    } finally {
-      pairingBusy = false;
-    }
-  }
-  let serverUrl = $state("");
-  let registryMode = $state<string>("");
-  // The private-LAN bridge pin applies only while serverUrl is that bridge.
-  let lanBridge = $state<{ url: string; pin: string } | null>(null);
-  let registryUrlError = $state<string | null>(null);
-  // The Guard binary pin set the install command carries. Without a trusted
-  // digest there is no command, only the reason (fail closed).
-  let binaryPin = $state("");
-  let binaryPinResolved = $state(false);
-  let installCommand = $derived(
-    lanBridge && lanBridge.url === serverUrl
-      ? generatePinnedConnectCommand(serverUrl, lanBridge.pin, binaryPin)
-      : registryConnectCommand,
-  );
-  // Connection and rollout authority comes exclusively from the canonical
-  // operations readiness projection. Approval is admission, not a heartbeat.
-  let connectedWorkers = $derived(
-    operations?.readiness?.connected_servers ?? 0,
-  );
-  // Mutation authority. A cached snapshot is explicitly not fresh: it may
+  // Mutation authority comes exclusively from the canonical operations
+  // readiness projection. A cached snapshot is explicitly not fresh: it may
   // describe a rollout that has since finished or failed, so every control
   // that changes server state stays disabled until this load reconfirms it.
   let operationsEvidenceFresh = $derived(
@@ -375,14 +307,6 @@
       (operations?.readiness?.can_start === true || failedRolloutRestartable),
   );
 
-  let approvedWorkers = $derived(
-    workers.filter(
-      (worker) =>
-        worker.approved &&
-        (!worker.kit_deployment_id ||
-          deploymentIds.has(worker.kit_deployment_id)),
-    ),
-  );
   let operationServers = $derived<DashboardServer[]>(operations?.servers ?? []);
   let operationDashboardServers = $derived(
     operationServers.filter(isDashboardServer),
@@ -528,24 +452,72 @@
     if (jobState) return ["pending", "running"].includes(jobState);
     return ["pending", "running"].includes(currentRuntimePhase?.status ?? "");
   });
-  let isManagedOperationsStack = $derived(
-    deployments.some(
+  function isManagedDeployment(deployment: StackDashboardItem): boolean {
+    return (
+      deployment.server_provisioning_mode === "kombify-cloud" ||
+      deployment.server_mode === "monthly-runtime" ||
+      deployment.runtime_lane === "monthly-runtime" ||
+      Boolean(deployment.lease_id)
+    );
+  }
+  // Bringing a managed home back whose server is gone. Homelab knows which
+  // homes that concerns; a link names one, and that one always gets an answer.
+  let askedRestoreId = $derived(page.url.searchParams.get("restore") ?? "");
+  let restorableDeployments = $derived(
+    deployments.filter(
       (deployment) =>
-        deployment.server_provisioning_mode === "kombify-cloud" ||
-        deployment.server_mode === "monthly-runtime" ||
-        deployment.runtime_lane === "monthly-runtime" ||
-        Boolean(deployment.lease_id),
+        isManagedDeployment(deployment) || deployment.id === askedRestoreId,
     ),
   );
-  let showReviewStart = $derived(
-    Boolean(
-      singleDeployment &&
-      operations?.readiness?.review_required &&
-      !isManagedOperationsStack,
+  let restoreStates = $state<Record<string, string>>({});
+  // Its one action stands alone: another server is not the next step then.
+  let restoreLeads = $derived(
+    Object.values(restoreStates).some((state) =>
+      ["offer", "running"].includes(state),
     ),
   );
+  // While a home comes back, its restore tells the story of the rollout, its
+  // failure and the old server's removal. Nothing else on the page repeats it.
+  let restoreCoversRollout = $derived.by(() => {
+    const id =
+      (showRuntimeProgress ? operations?.currentJob?.kit_deployment_id : "") ||
+      operations?.latestFailure?.kit_deployment_id ||
+      singleDeployment?.id;
+    return Boolean(id && restoreStates[id] === "running");
+  });
+  function rolloutFailedAt(deploymentId: string): string | null {
+    const failure = operations?.latestFailure;
+    if (failure?.kit_deployment_id !== deploymentId || showRuntimeProgress) {
+      return null;
+    }
+    const type = failure.type.trim().toLowerCase();
+    if (type === "destroy" || type === "decommission") return null;
+    return failure.updated_at ?? failure.created_at ?? null;
+  }
+  // The home whose own server has checked in and still waits for its first
+  // rollout. Each home answers for itself, so a second home can start too.
+  let reviewStartDeployment = $derived.by<StackDashboardItem | null>(() => {
+    if (!operations || !operationsEvidenceFresh) return null;
+    if (singleDeployment) {
+      return operations.readiness?.review_required &&
+        canRollout &&
+        !isManagedDeployment(singleDeployment)
+        ? singleDeployment
+        : null;
+    }
+    return (
+      deployments.find((deployment) => {
+        const readiness = operationsByDeployment.get(deployment.id)?.readiness;
+        return (
+          !isManagedDeployment(deployment) &&
+          readiness?.review_required === true &&
+          readiness.can_start === true
+        );
+      }) ?? null
+    );
+  });
 
-  // Auto-refresh worker status every 15s (graceful degradation)
+  // Auto-refresh the operations evidence (see the polling effect below)
   let refreshInterval: ReturnType<typeof setInterval> | null = null;
   let refreshInFlight = false;
 
@@ -586,32 +558,6 @@
       created: raw.created || item.created_at || "",
       updated: raw.updated || item.updated_at || "",
     };
-  }
-
-  async function loadStackContext(currentStack: StackDashboardItem | null) {
-    if (!currentStack) {
-      registrationToken = "";
-      pairingExpiresAt = "";
-      pairingDeploymentId = "";
-      requirements = null;
-      return;
-    }
-
-    if (pairingDeploymentId !== currentStack.id) {
-      pairingDeploymentId = currentStack.id;
-      registrationToken = "";
-      pairingExpiresAt = "";
-    }
-    // Pairings are minted only by the explicit renewal action; job projections
-    // supply node configuration and requirements, never a reusable secret.
-    try {
-      const job = await getLatestKitDeploymentProvisionJob(currentStack.id);
-      const result = job?.result;
-      const req = result && typeof result === "object" ? result.requirements : null;
-      requirements = req ? req as DeploymentRequirements : null;
-    } catch {
-      requirements = null;
-    }
   }
 
   // Callers pass fields straight off the wire, so an absent status has to be
@@ -909,7 +855,20 @@
       canonicalServers = serverResult.value.filter(isCurrentCanonicalServer);
     }
     if (serviceResult.status === "fulfilled") {
-      canonicalServices = serviceResult.value;
+      if (serverResult.status === "fulfilled") {
+        const currentServerIds = new Set(
+          canonicalServers.map((server) => server.id),
+        );
+        canonicalServices = serviceResult.value.filter(
+          (service) =>
+            service.target_kind !== "server" ||
+            (typeof service.server_id === "string" &&
+              service.server_id.length > 0 &&
+              currentServerIds.has(service.server_id)),
+        );
+      } else {
+        canonicalServices = serviceResult.value;
+      }
     }
   }
 
@@ -945,7 +904,7 @@
     if (!failure || !operationsEvidenceFresh || showRuntimeProgress) {
       return null;
     }
-    if (retryDispatchFor(failure) === null) return null;
+    if (retryDispatchForFailure(failure) === null) return null;
     return (
       latestFailureOutcome?.userGuidance?.nextSteps.find(
         (step) => step.kind === "retry",
@@ -1090,6 +1049,43 @@
     return !["error", "failed", "degraded"].includes(status);
   });
 
+  // The API's readiness message is English log text. The page says the next
+  // step in the reader's language, and says nothing when there is none.
+  let homepageReadinessText = $derived.by(() => {
+    const status = (operations?.readiness?.status || "").trim().toLowerCase();
+    switch (status) {
+      case "waiting_for_servers":
+        return tr("ui.homelab.readinessConnectServers");
+      case "waiting_for_server":
+        // The server counts right below read the inventory, which can already
+        // show a connected server that is not assigned to this deployment.
+        return dashboardConnectedServerCount > 0
+          ? ""
+          : tr("ui.homelab.readinessNoServer");
+      case "waiting_for_home":
+        return tr("ui.homelab.readinessFinishHome");
+      case "waiting_for_managed_runtime":
+        return tr("ui.homelab.readinessCloudServerStarting");
+      case "waiting_for_assignment":
+        return tr("ui.homelab.readinessAssignServer");
+      case "busy":
+        return tr("ui.homelab.readinessBusy");
+      case "ready":
+        return operations?.readiness?.can_start
+          ? tr("ui.homelab.readinessReview")
+          : "";
+      default:
+        return "";
+    }
+  });
+
+  // Homelab sends this deletion again by itself, so the owner gets no button.
+  let deletionRetriesByItself = $derived(
+    isProviderDeletionPending(
+      `${operations?.latestFailure?.message ?? ""} ${operations?.latestFailure?.error ?? ""}`,
+    ),
+  );
+
   // One-line header for the collapsed failure panel below the server list.
   let latestFailureSummary = $derived.by(() => {
     const failure = operations?.latestFailure;
@@ -1100,6 +1096,9 @@
       failure.reason ||
       failure.step ||
       failure.job_id;
+    if (deletionRetriesByItself) {
+      return tr("ui.providerErrors.serverNotDeletedYet");
+    }
     const type = (failure.type || "").trim().toLowerCase();
     if (type === "remote_enrollment") {
       return tr("ui.homelab.sshFailed", { detail });
@@ -1161,6 +1160,15 @@
     }
   }
 
+  function retryDispatchForFailure(failure: DashboardFailure) {
+    const deployment = deployments.find(
+      (item) => item.id === failure.kit_deployment_id,
+    );
+    return retryDispatchFor(failure, {
+      modern: deployment ? isModernDeployment(deployment) : false,
+    });
+  }
+
   async function retryOperations() {
     if (retryingOperations) return;
     retryingOperations = true;
@@ -1178,12 +1186,12 @@
         }
         // Same authority the guidance panel uses to decide whether to offer
         // the retry step at all, so a rendered button always has a call.
-        const dispatch = retryDispatchFor(failure);
+        const dispatch = retryDispatchForFailure(failure);
         const result =
           dispatch?.kind === "rollout"
             ? await retryStackRollout(targetDeployment.id, {
                 source_job_id: dispatch.sourceJobId,
-                lease_id: dispatch.leaseId,
+                ...(dispatch.leaseId ? { lease_id: dispatch.leaseId } : {}),
               })
             : dispatch?.kind === "provision"
               ? await runKeyedStackAction(
@@ -1236,13 +1244,9 @@
     if (refreshInFlight) return;
     refreshInFlight = true;
     try {
-      // The canonical operations projection is mutation authority. Refresh it
-      // independently from the legacy worker list so an unrelated worker-list
-      // outage cannot leave an old can_start snapshot trusted indefinitely.
+      // The canonical operations projection is mutation authority; each read
+      // settles on its own so one outage never keeps another section stale.
       await Promise.allSettled([
-        listWorkers().then((workersList) => {
-          workers = workersList;
-        }),
         loadOperationsContext(deployments),
         loadCanonicalInventoryContext(),
         getActiveWizardRun()
@@ -1257,10 +1261,10 @@
   }
 
   $effect(() => {
-    // Keep operations fresh even for managed-runtime stacks without worker
-    // rows. An active wizard run keeps the timer alive too: the banner must
-    // update while the first deployment has no stack row yet.
-    if (workers.length > 0 || deployments.length > 0 || activeWizardRun) {
+    // Keep operations fresh for every deployment. An active wizard run keeps
+    // the timer alive too: the banner must update while the first deployment
+    // has no stack row yet.
+    if (deployments.length > 0 || activeWizardRun) {
       // A rollout started elsewhere (API, Companion agent) is queued or
       // running: follow it closely, one overlap-guarded refresh at a time.
       // Otherwise the slow cadence applies. A hidden tab never polls; it
@@ -1329,11 +1333,6 @@
 
     try {
       const timeoutMs = 8_000;
-      const workersPromise = withTimeout(
-        listWorkers(),
-        timeoutMs,
-        "workers list",
-      );
       const homelabPromise = withTimeout(getHomelab(), timeoutMs, "homelab");
       const activeRunPromise = withTimeout(
         getActiveWizardRun(),
@@ -1344,13 +1343,6 @@
       // Publish each section the moment ITS request settles, so a fast list
       // is on screen while a slow one is still travelling. The awaited
       // allSettled below only drives the SHARED auth decision.
-      void workersPromise.then(
-        (value) => {
-          workers = value;
-          writeSectionCache(CACHE_WORKERS, value);
-        },
-        () => {},
-      );
       void homelabPromise.then(
         (value) => {
           homelabResolved = true;
@@ -1363,15 +1355,14 @@
         () => {},
       );
 
-      const [workersRes, homelabRes, activeRunRes] = await Promise.allSettled([
-        workersPromise,
+      const [homelabRes, activeRunRes] = await Promise.allSettled([
         homelabPromise,
         activeRunPromise,
       ]);
 
       // The loaders share one credential path; recover the session once
       // instead of surfacing several copies of the same auth failure.
-      const rejections = [workersRes, homelabRes, activeRunRes].filter(
+      const rejections = [homelabRes, activeRunRes].filter(
         (result): result is PromiseRejectedResult =>
           result.status === "rejected",
       );
@@ -1396,20 +1387,7 @@
         return;
       }
 
-      if (workersRes.status === "rejected") {
-        const parsed = parseApiError(workersRes.reason);
-        // Keep the last verified list (cache-hydrated or from a previous
-        // load) and say it is stale. Emptying it made every deploy-cutover
-        // 502 look like a wiped fleet.
-        if (workers.length === 0) {
-          if (!error) error = parsed.message;
-        } else {
-          dataStale = true;
-        }
-      } else {
-        dataStale = false;
-      }
-
+      dataStale = false;
       if (homelabRes.status === "rejected") {
         const parsed = parseApiError(homelabRes.reason);
         if (homelabResolved) {
@@ -1430,14 +1408,8 @@
       activeWizardRun =
         activeRunRes.status === "fulfilled" ? activeRunRes.value : null;
 
-      // Three independent reads. loadStackContext used to run sequentially in
-      // front of the other two, which put a whole extra round trip between the
-      // homelab landing and the server cards appearing — it needs the homelab,
-      // nothing else needs it.
+      // Two independent reads, both behind the homelab.
       await Promise.all([
-        loadStackContext(singleDeployment).finally(() => {
-          stackContextResolved = true;
-        }),
         loadOperationsContext(deployments).finally(() => {
           operationsResolved = true;
         }),
@@ -1484,48 +1456,12 @@
     }, delayMs);
   }
 
-  async function refreshBinaryPins() {
-    try {
-      binaryPin = await getGuardBinaryPins();
-    } catch {
-      binaryPin = "";
-    } finally {
-      binaryPinResolved = true;
-    }
-  }
-
-  async function refreshWorkerRegistryUrl() {
-    void refreshBinaryPins();
-    registryUrlError = null;
-    try {
-      const res = await getWorkerRegistryUrl();
-      if (res?.url) {
-        serverUrl = res.url;
-        registryConnectCommand = res.connect_command;
-        registryMode = String(res.mode || "");
-        lanBridge = res.lan_pin ? { url: res.url, pin: res.lan_pin } : null;
-      }
-    } catch (err) {
-      // Non-blocking: fall back to best-effort origin-based URL.
-      const parsed = parseApiError(err);
-      registryUrlError = parsed.message;
-    }
-  }
-
   onMount(startQuickActions);
 
   onMount(() => {
-    // Best-effort fallback (must be in onMount for SSR)
-    serverUrl = "";
-
-    // Try to resolve a worker-reachable URL (LAN IP / tunnel / tailscale / custom).
-    void refreshWorkerRegistryUrl();
-
     // Paint what we last saw before the network is even asked. Cached values
     // are a render accelerator, never an authority: load() revalidates them
     // immediately and overwrites whatever came back.
-    const cachedWorkers = readSectionCache<typeof workers>(CACHE_WORKERS);
-    if (cachedWorkers) workers = cachedWorkers;
     const cachedHomelab = readSectionCache<typeof homelab>(CACHE_HOMELAB);
     if (cachedHomelab) {
       homelab = cachedHomelab;
@@ -1584,7 +1520,7 @@
   async function startRollout(deploymentId = singleDeployment?.id) {
     const deployment = deployments.find((item) => item.id === deploymentId);
     if (!deployment) return;
-    if (!canRollout) {
+    if (!canRollout && deployment.id !== reviewStartDeployment?.id) {
       error =
         operationsError ||
         operations?.readiness?.message ||
@@ -1809,12 +1745,11 @@
   }
 
   function addServerHref(): string {
-    return addServerRoute(singleDeployment?.id);
+    return creationHref("add-server", { deploymentId: singleDeployment?.id });
   }
 
   // The "+" behind each Strata figure: the quickest way from the overview to
-  // the form that grows it. Apps follow the Apps page: the one deployment's
-  // use cases, else the placement step.
+  // the form that grows it.
   let strataQuickActions = $derived.by(
     (): Partial<Record<"servers" | "services" | "devices", QuickAction[]>> | undefined => {
       if (deployments.length === 0 || !homelabResolved || bannerHosted)
@@ -1836,9 +1771,7 @@
           {
             id: "add-apps",
             label: tr("ui.strata.addApps"),
-            href: singleDeployment
-              ? addUseCasesHref(singleDeployment.id)
-              : placeUseCasesHref(),
+            href: creationHref("add-use-cases"),
             testId: "strata-add-apps",
           },
         ],
@@ -1904,6 +1837,63 @@
   let devicesState = $state<SectionState<DeviceEntry>>({ state: "loading" });
   let peopleLoadKey = "";
 
+  // The connection of each Modern Homelab between home and cloud, decided by
+  // the server (S7). Other kits carry no link and show nothing.
+  let linkLines = $derived(
+    deployments.flatMap((deployment) =>
+      modernHeaderLines(deployment.federation_link).map((line, index) => ({
+        id: `${deployment.id}:${index}`,
+        deploymentId: deployment.id,
+        ...line,
+      })),
+    ),
+  );
+  // The Cloud server's confirmation at home (S6a2): one start at a time, and
+  // the header follows it closely while the home server waits.
+  let confirmStarting = $state<string | null>(null);
+  let confirmError = $state<string | null>(null);
+  let memberConfirmationOpen = $derived(
+    deployments.some((deployment) =>
+      ["awaiting_approval", "confirming", "installed"].includes(
+        deployment.federation_link?.member?.state ?? "",
+      ),
+    ),
+  );
+  async function refreshHomelabDeployments() {
+    try {
+      const value = await getHomelab();
+      homelab = value;
+      deployments = (value?.kit_deployments ?? []).map(
+        normalizeStackDashboardItem,
+      );
+    } catch {
+      // The next refresh tries again; the header keeps what it showed.
+    }
+  }
+  async function startConfirmAtHome(deploymentId: string) {
+    if (confirmStarting) return;
+    confirmStarting = deploymentId;
+    confirmError = null;
+    try {
+      await confirmCloudServerAtHome(deploymentId);
+      await refreshHomelabDeployments();
+    } catch {
+      // Another tab or a running deploy may already be asking at home.
+      await refreshHomelabDeployments();
+      if (!memberConfirmationOpen)
+        confirmError = tr("stack.link.confirm.failed");
+    } finally {
+      confirmStarting = null;
+    }
+  }
+  $effect(() => {
+    if (!memberConfirmationOpen) return;
+    const timer = setInterval(() => {
+      if (document.visibilityState === "hidden") return;
+      void refreshHomelabDeployments();
+    }, 5_000);
+    return () => clearInterval(timer);
+  });
   let showStrata = $derived(
     dashboardPreset.current === "strata" &&
       deployments.length > 0 &&
@@ -1976,7 +1966,7 @@
     }
     const server = node.server;
     if (server) {
-      if (isSameServer(runtimeJobServer, server)) {
+      if (!restoreCoversRollout && isSameServer(runtimeJobServer, server)) {
         messages.push({
           id: "rollout",
           kind: "rollout",
@@ -1987,7 +1977,7 @@
             tr("ui.homelab.runtimeRollout"),
         });
       }
-      if (nodeShowsFailure(server)) {
+      if (!restoreCoversRollout && nodeShowsFailure(server)) {
         messages.push({
           id: "latest-failure",
           kind: "latest-failure",
@@ -2009,6 +1999,18 @@
         kind: "telemetry",
         tone: "warning",
         summary: tr("ui.node.noTelemetry"),
+      });
+    }
+    const home = node.canonical?.home;
+    if (home && home.state !== "joined") {
+      messages.push({
+        id: "own-home",
+        kind: "own-home",
+        tone:
+          home.state === "failed" || home.state === "blocked"
+            ? "warning"
+            : "info",
+        summary: tr(`serverHome.notice.${home.state}`),
       });
     }
     const outcome = actionableServerOutcome(node.server, node.canonical);
@@ -2078,7 +2080,7 @@
             tr("ui.homelab.evidenceStale"),
         });
       }
-      if (showReviewStart && canRollout) {
+      if (reviewStartDeployment) {
         messages.push({
           id: "rollout-ready",
           kind: "rollout-ready",
@@ -2157,7 +2159,7 @@
     failureNode: nodeNameFor(failureServer),
   });
   let strataRollout = $derived(
-    runtimeJobServer
+    runtimeJobServer && !restoreCoversRollout
       ? {
           nodeKey: `${runtimeJobServer.kit_deployment_id}:${runtimeJobServer.id}`,
           label:
@@ -2194,7 +2196,7 @@
     }
     const [people, devices] = await Promise.all([
       loadPeople(ids, ownerName, homelab?.homelab?.identity_authority),
-      loadDevices(),
+      loadDevices(ownerName),
     ]);
     peopleState = people;
     devicesState = devices;
@@ -2219,7 +2221,23 @@
       : undefined,
   );
 
+  /** Every component of the opened application on the same server. */
+  let detailMembers = $derived.by(() => {
+    const lead = detailService;
+    if (!lead) return [];
+    const key = lead.application_key?.trim().toLowerCase();
+    if (!key) return [lead];
+    const group = canonicalServices.filter(
+      (service) =>
+        service.server_id === lead.server_id &&
+        service.application_key?.trim().toLowerCase() === key,
+    );
+    return group.includes(lead) ? group : [lead, ...group];
+  });
+  let detailTab = $state<ServiceDetailTab>("overview");
+
   function openServiceSheet(serviceId: string) {
+    detailTab = "overview";
     detailServiceId = serviceId;
     const url = new URL(page.url.href);
     url.searchParams.set("service", serviceId);
@@ -2330,7 +2348,7 @@
 
   {#snippet latestFailureGuidance(surface: string)}
     {#if latestFailureOutcome}
-      {#if failedCleanupAction && ["destroy", "decommission"].includes(operations?.latestFailure?.type?.toLowerCase() ?? "")}
+      {#if failedCleanupAction && !deletionRetriesByItself && ["destroy", "decommission"].includes(operations?.latestFailure?.type?.toLowerCase() ?? "")}
         <Button
           variant="destructive"
           size="sm"
@@ -2375,6 +2393,8 @@
       {@render latestFailureGuidance("stacks.hub.server")}
     {:else if message.kind === "precheck"}
       <p class="text-sm text-foreground/90">{tr("ui.node.precheckFailed")}</p>
+    {:else if message.kind === "own-home" && node.canonical}
+      <ServerHomeCard server={node.canonical} onChanged={() => load()} plain />
     {:else if message.kind === "telemetry"}
       <p class="text-sm text-foreground/90">{tr("ui.node.noTelemetry")}</p>
     {:else if message.kind === "outcome"}
@@ -2460,7 +2480,7 @@
          changes live on Apps and on each server, transfer in the homelab
          settings, review + start in the rollout notice, and a retry only
          where loading failed or the data is stale. -->
-    {#if deployments.length > 0 && homelabResolved && !bannerHosted}
+    {#if deployments.length > 0 && homelabResolved && !bannerHosted && !restoreLeads}
       <div
         class="flex flex-wrap items-center gap-2"
         data-testid="stack-action-bar"
@@ -2483,8 +2503,8 @@
       variant="primary"
       size="sm"
       testId="review-start-button"
-      onclick={() => startRollout()}
-      disabled={!canRollout || rolloutLoading}
+      onclick={() => startRollout(reviewStartDeployment?.id)}
+      disabled={!reviewStartDeployment || rolloutLoading}
     >
       <Play class="h-4 w-4" />
       {rolloutLoading ? tr("ui.homelabDashboardPage.starting") : tr("ui.homelabDashboardPage.reviewStart")}
@@ -2519,6 +2539,17 @@
       isSameServer(failureServer, node.server)
         ? failureRetryLabel
         : undefined}
+      broughtAlongRetry={Boolean(
+        node.server &&
+          !isManagedRuntimeServer(node.server) &&
+          failureRetryLabel &&
+          isSameServer(failureServer, node.server) &&
+          deployments.some(
+            (deployment) =>
+              deployment.id === node.server?.kit_deployment_id &&
+              isModernDeployment(deployment),
+          ),
+      )}
       retrying={retryingOperations}
       canReconnect={node.server ? canReconnectManagedRuntime(node.server) : false}
       onAssign={() =>
@@ -2561,10 +2592,71 @@
     </div>
   {/if}
 
+  {#if linkLines.length > 0}
+    <div class="mb-3 shrink-0" data-testid="homelab-link-status">
+      {#each linkLines as line (line.id)}
+        {#if line.action}
+          <StatusState
+            size="inline"
+            kind={line.kind}
+            title={line.title}
+            description={line.description}
+          >
+            {#snippet actions()}
+              <Button
+                variant="secondary"
+                size="sm"
+                testId="homelab-confirm-at-home"
+                disabled={confirmStarting !== null}
+                onclick={() => startConfirmAtHome(line.deploymentId)}
+              >
+                {line.action}
+              </Button>
+            {/snippet}
+          </StatusState>
+        {:else}
+          <StatusState
+            size="inline"
+            kind={line.kind}
+            title={line.title}
+            description={line.description}
+          />
+        {/if}
+      {/each}
+      {#if confirmError}
+        <StatusState size="inline" kind="error" title={confirmError} />
+      {/if}
+    </div>
+  {/if}
+
   <!-- Under the title only what no server card can hold: a rollout or a
-       failure without a server. The servers come next; the figures follow
-       them (stack-kpi-strip below the list). -->
-  {#if deployments.length > 0 && operations && ((showRuntimeProgress && !runtimeJobServer) || (showLatestFailurePanel && latestFailureOutcome && !failureServer))}
+       failure without a server. The overview figures come next
+       (stack-kpi-strip), then the server rows. -->
+  {#if restorableDeployments.length > 0}
+    <!-- Takes no room while the server of every managed home answers. -->
+    <div class="shrink-0 space-y-3 has-[section]:mb-4">
+      {#each restorableDeployments as deployment (deployment.id)}
+        <HomeRestore
+          stackId={deployment.id}
+          name={deployments.length > 1 ? deploymentName(deployment.id) : ""}
+          serverGone={canonicalInventoryAuthoritative &&
+            !canonicalServers.some(
+              (server) => server.kit_deployment_id === deployment.id,
+            )}
+          asked={deployment.id === askedRestoreId}
+          failedAt={rolloutFailedAt(deployment.id)}
+          onState={(state) => (restoreStates[deployment.id] = state)}
+          onChanged={refreshDashboardContext}
+        >
+          {#snippet failureHelp()}
+            {@render latestFailureGuidance("stacks.hub")}
+          {/snippet}
+        </HomeRestore>
+      {/each}
+    </div>
+  {/if}
+
+  {#if deployments.length > 0 && operations && !restoreCoversRollout && ((showRuntimeProgress && !runtimeJobServer) || (showLatestFailurePanel && latestFailureOutcome && !failureServer))}
     <div
       class="{hasServerInventory ? 'mb-3' : 'mb-6'} space-y-3"
       data-testid="homelab-health"
@@ -2683,7 +2775,7 @@
         />
       {/if}
 
-      {#if showReviewStart && canRollout && !completeListShown}
+      {#if reviewStartDeployment && !completeListShown}
         <section
           class="rounded-lg border border-primary/40 bg-primary/10 p-4"
           data-testid="stackkit-rollout-guidance"
@@ -2701,16 +2793,14 @@
 
       <!-- Review/waiting guidance can sit under the title. A failed job must
            not: that belongs in history and on the Node or service card. -->
-      {#if !showStrata && showHomepageReadinessLine && (operations.readiness.message || !hasServerInventory)}
+      {#if !showStrata && showHomepageReadinessLine && !restoreCoversRollout && (homepageReadinessText || !hasServerInventory)}
         <div
           class="flex min-w-0 flex-wrap items-center gap-2 text-sm"
           data-testid="stack-readiness-line"
         >
-          {#if operations.readiness.message}
-            <span class="text-muted-foreground"
-              >{operations.readiness.message}</span
-            >
-          {:else if !hasServerInventory}
+          {#if homepageReadinessText}
+            <span class="text-muted-foreground">{homepageReadinessText}</span>
+          {:else}
             <span class="text-muted-foreground">
               {tr("ui.homelab.noInventory")}
             </span>
@@ -2749,7 +2839,17 @@
             devices={devicesState}
             nodeMessages={(node) =>
               nodeMessages(node).filter(
-                (message) => message.kind === "wizard-run",
+                (message) =>
+                  message.kind === "wizard-run" ||
+                  // A stopped change of a Modern Homelab blocks every other
+                  // change until it is restarted here.
+                  (message.kind === "latest-failure" &&
+                    Boolean(failureRetryLabel) &&
+                    deployments.some(
+                      (deployment) =>
+                        deployment.id === node.server?.kit_deployment_id &&
+                        isModernDeployment(deployment),
+                    )),
               )}
           >
             {#snippet actions()}
@@ -2760,28 +2860,8 @@
             {/snippet}
           </StrataDashboard>
         {:else}
-          <CompleteDashboard
-            nodes={nodeViews}
-            {deploymentName}
-            {nodeHref}
-            onOpenService={openServiceSheet}
-            people={peopleState}
-            devices={devicesState}
-            {canonicalInventoryUnavailable}
-            {nodeMessages}
-            {listMessages}
-          >
-            {#snippet nodeMessageDetails(node, message)}
-              {@render nodeMessageDetail(node, message)}
-            {/snippet}
-            {#snippet nodeActions(node)}
-              {@render nodeControls(node)}
-            {/snippet}
-            {#snippet listMessageDetails(message)}
-              {@render listMessageDetail(message)}
-            {/snippet}
-          </CompleteDashboard>
-          <!-- The figures follow the servers; each one links on to its page. -->
+          <!-- The overview figures read before the server rows; each one
+               links on to its page. -->
           <div
             data-kx="plate"
             class="grid shrink-0 grid-cols-2 overflow-hidden text-sm sm:flex sm:divide-x sm:divide-border"
@@ -2858,6 +2938,27 @@
               </span>
             </a>
           </div>
+          <CompleteDashboard
+            nodes={nodeViews}
+            {deploymentName}
+            {nodeHref}
+            onOpenService={openServiceSheet}
+            people={peopleState}
+            devices={devicesState}
+            {canonicalInventoryUnavailable}
+            {nodeMessages}
+            {listMessages}
+          >
+            {#snippet nodeMessageDetails(node, message)}
+              {@render nodeMessageDetail(node, message)}
+            {/snippet}
+            {#snippet nodeActions(node)}
+              {@render nodeControls(node)}
+            {/snippet}
+            {#snippet listMessageDetails(message)}
+              {@render listMessageDetail(message)}
+            {/snippet}
+          </CompleteDashboard>
         {/if}
         {#if showStrata}
           {@render reconnectOutcomeBanner()}
@@ -2867,7 +2968,7 @@
         {/if}
       {/if}
 
-      {#if custodyLeases.length > 0}
+      {#if custodyLeases.length > 0 && !restoreCoversRollout}
         <CustodyLeasesPanel
           {custodyLeases}
           {cleaningCustodyLeaseId}
@@ -3003,55 +3104,56 @@
     </div>
   {/if}
 
-  <!-- Legacy registration: a single deployment with a registration token
-       and no operations evidence yet. -->
-  {#if operationsResolved && stackContextResolved && singleDeployment && !operations && !operationsError}
-    <div class={singleDeployment.state === "running" ? "mb-6" : "mb-8"}>
-      <WorkerRegistrationCard
-        variant={singleDeployment.state === "running" ? "running" : "connect"}
-        {connectedWorkers}
-        {requirements}
-        {approvedWorkers}
-        {serverUrl}
-        {registryMode}
-        {registryUrlError}
-        {installCommand}
-        pairing={registrationToken}
-        expiresAt={pairingExpiresAt}
-        busy={pairingBusy}
-        error={pairingError}
-        onRenew={renewDashboardPairing}
-        {canRollout}
-        {rolloutLoading}
-        onDeploy={() => startRollout()}
-      />
-    </div>
-  {/if}
-
   {#if !loading && homelabResolved && deployments.length === 0}
-    <!-- First Start Section -->
-    <div data-testid="legacy-stacks-empty-state">
-      <EmptyState
-        class="mb-8"
+    <!-- The first screen of an empty homelab: the two real ways to start,
+         each opening the creation wizard in its mode. -->
+    <div class="max-w-3xl" data-testid="homelab-start">
+      <SettingsSection
+        id="homelab-start"
         title={tr("ui.homelab.start")}
-        description={tr("ui.homelab.firstServerHint")}
+        lead={tr("ui.homelab.startLead")}
       >
-        {#snippet actions()}
+        <SettingsRow
+          label={tr("ui.homelab.startConnect")}
+          description={tr("ui.homelab.startConnectHint")}
+        >
           <Button
             variant="primary"
-            onclick={() => goto("/stacks/new")}
+            testId="homelab-start-connect"
             anchor="homelab-wizard-entry"
+            onclick={() => goto(creationHref("start"))}
           >
-            {tr("ui.homelab.getStarted")}
+            <Server class="h-4 w-4" />
+            {tr("ui.homelab.startConnectAction")}
           </Button>
-        {/snippet}
-      </EmptyState>
+        </SettingsRow>
+        <SettingsRow
+          label={tr("ui.homelab.startNew")}
+          description={tr("ui.homelab.startNewHint")}
+        >
+          <Button
+            variant="secondary"
+            testId="homelab-start-new"
+            onclick={() => goto(creationHref("start-new-server"))}
+          >
+            <Plus class="h-4 w-4" />
+            {tr("ui.homelab.startNewAction")}
+          </Button>
+        </SettingsRow>
+      </SettingsSection>
     </div>
   {/if}
 </div>
 
-<DashboardServiceSheet
-  service={detailService}
-  nodeName={detailNodeName}
-  onclose={closeServiceSheet}
-/>
+{#if detailService}
+  <ApplicationDetailSheet
+    open
+    onclose={closeServiceSheet}
+    service={detailService}
+    members={detailMembers}
+    nodeName={detailNodeName}
+    tracker={quickActions.tracker}
+    actions={quickActions.sheetActionsFor(detailMembers)}
+    bind:tab={detailTab}
+  />
+{/if}

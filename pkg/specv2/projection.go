@@ -3,6 +3,7 @@ package specv2
 import (
 	"context"
 	"fmt"
+	"maps"
 	"reflect"
 	"regexp"
 	"slices"
@@ -18,8 +19,9 @@ import (
 // CLI-authored useCases stay off the operational spec: #KitSpecBinding
 // rejects value.spec.useCases.
 type GoalAuthoring struct {
-	UseCases  []string
-	Workloads map[string]any
+	PlatformServices map[string]any
+	UseCases         []string
+	Workloads        map[string]any
 	// ModuleProfiles associates each newly authored workload with its
 	// release-owned module profile intent. Seed-owned workloads remain intact.
 	ModuleProfiles map[string]map[string]any
@@ -78,6 +80,10 @@ type Projection struct {
 	// UnmappedPurpose is set when the server purpose (e.g. "backup") has no
 	// shipped v2 capability yet and was therefore recorded as intent only.
 	UnmappedPurpose string
+	// DataBindingRefs lists, per newly authored workload, the data binding
+	// refs the release authored for it. A workload with at least one keeps
+	// data, so a Cloud placement of it needs the person's consent.
+	DataBindingRefs map[string][]string
 }
 
 // Project applies the wizard intent onto a materialized kit seed. The seed is
@@ -91,7 +97,7 @@ func (p *ReleaseProjector) Project(ctx context.Context, seed map[string]any, int
 	if len(intent.PendingUseCaseAccess()) > 0 {
 		return nil, blockedUseCaseAccess(intent, intent.PendingUseCaseAccess(), "the pinned release supports only local owner or household access for Photos and Documents")
 	}
-	if len(intent.Access.Publications) > 0 {
+	if len(intent.Access.Publications) > 0 && (seedKitSlug(seed) != KitSlugModern || !modernPublicationsAdmitted(ctx)) {
 		return nil, fmt.Errorf("specv2: explicit public service publication is unavailable in the pinned StackKits release")
 	}
 	if err := RequireCanonicalV2(seed); err != nil {
@@ -147,16 +153,16 @@ func (p *ReleaseProjector) Project(ctx context.Context, seed map[string]any, int
 		}
 	}
 
-	if len(intent.Goals) > 0 {
+	if len(intent.Goals) > 0 || len(intent.PlatformServices) > 0 {
 		if err := applyJoinOrFoundGoals(ctx, p, spec, intent, result); err != nil {
 			return nil, err
 		}
 	}
-	if err := projectUseCaseAccess(spec, intent); err != nil {
+	if err := admitModernPublications(spec, intent); err != nil {
 		return nil, err
 	}
-	if intent.Backup.Offsite {
-		enableCapability(spec, OffsiteBackupCapability)
+	if err := projectUseCaseAccess(spec, intent); err != nil {
+		return nil, err
 	}
 	DropBindingRejectedFields(spec)
 	if err := RequireCanonicalV2(spec); err != nil {
@@ -203,8 +209,26 @@ func projectFoundDomain(spec map[string]any, intent WizardIntent) error {
 		}
 		requested = zone
 	}
-	return ApplySeedDeploymentDomain(spec, intent.KitAssignment.KitSlug, requested,
-		intent.Access.Mode == "" || intent.Access.Mode == AccessModeLocal)
+	localAccess := intent.Access.IsLocalOnly()
+	if err := ApplySeedDeploymentDomain(spec, intent.KitAssignment.KitSlug, requested, localAccess); err != nil {
+		return err
+	}
+	effectiveBase, _ := domain["base"].(string)
+	isLocalDomain := strings.EqualFold(strings.TrimSuffix(strings.TrimSpace(effectiveBase), "."), "lab.home")
+	if !localAccess && !isLocalDomain && intent.KitAssignment.KitSlug == KitSlugBasement && spec["dataProfile"] != "full-local" {
+		if placement, ok := spec["placement"].(map[string]any); ok && placement["mode"] == "local-only" {
+			delete(spec, "placement")
+		}
+		if access, ok := spec["access"].(map[string]any); ok {
+			if homePrivate, ok := access["home-private"].(map[string]any); ok &&
+				homePrivate["privilege"] == "user" && homePrivate["exposure"] == "local-only" {
+				homePrivate["exposure"] = "remote-private"
+				homePrivate["authentication"] = "human+device"
+				homePrivate["enrolledDeviceRequired"] = true
+			}
+		}
+	}
+	return nil
 }
 
 // ApplySeedDeploymentDomain gives a spec materialized from a kit seed its
@@ -223,7 +247,7 @@ func ApplySeedDeploymentDomain(spec map[string]any, kitSlug, domainBase string, 
 	}
 	if requested == "" {
 		if kitSlug != KitSlugBasement || !localAccess {
-			return fmt.Errorf("specv2: choose a domain for remote access before creating this StackKit")
+			return fmt.Errorf("specv2: remote access is the default and requires a domain or kombify.me install zone before creating this StackKit (choose access.mode=%q explicitly for local-only lab.home)", AccessModeLocal)
 		}
 		// StackKits Basement's canonical LAN domain (stackfile.cue), the
 		// local-only identity origin. Its internal TLS and LAN DNS owners
@@ -258,16 +282,28 @@ func projectFoundDomainConsumers(spec map[string]any, kitSlug, domainBase string
 			route["host"] = service + "." + domainBase
 		}
 	case KitSlugModern:
+		// A seed may carry no publication. Each publication it carries is
+		// served under its service name and must be one of its workloads.
 		bridge, _ := spec["bridge"].(map[string]any)
-		publications, _ := bridge["publications"].([]any)
-		if len(publications) != 1 {
-			return fmt.Errorf("specv2: Modern seed has no single default publication")
+		if bridge == nil {
+			return fmt.Errorf("specv2: Modern seed has no bridge")
 		}
-		publication, _ := publications[0].(map[string]any)
-		if publication == nil || publication["serviceRef"] != "photos" {
-			return fmt.Errorf("specv2: Modern seed has no default photos publication")
+		publications, isList := bridge["publications"].([]any)
+		if bridge["publications"] != nil && !isList {
+			return fmt.Errorf("specv2: Modern seed bridge publications are not a list")
 		}
-		publication["host"] = "photos." + domainBase
+		workloads, _ := spec["workloads"].(map[string]any)
+		for index, raw := range publications {
+			publication, _ := raw.(map[string]any)
+			if publication == nil {
+				return fmt.Errorf("specv2: Modern seed publication %d is not an object", index)
+			}
+			service, _ := publication["serviceRef"].(string)
+			if strings.TrimSpace(service) == "" || workloads[service] == nil {
+				return fmt.Errorf("specv2: Modern seed publication %d does not publish a selected workload", index)
+			}
+			publication["host"] = service + "." + domainBase
+		}
 		if routes, ok := spec["routes"].(map[string]any); ok {
 			for id, raw := range routes {
 				route, ok := raw.(map[string]any)
@@ -314,19 +350,30 @@ func applyJoinOrFoundGoals(ctx context.Context, p *ReleaseProjector, spec map[st
 	domain, _ := network["domain"].(map[string]any)
 	domainBase, _ := domain["base"].(string)
 	apiVersion, _ := spec["apiVersion"].(string)
-	selection := GoalSelection{Goals: intent.Goals}
-	var aiCatalog *stackkitrelease.UseCaseCatalog
+	selection := GoalSelection{Goals: intent.Goals, WorkloadSites: intent.WorkloadSites, CloudDataConsent: intent.CloudDataConsent}
+	if p.catalog == nil && len(intent.PlatformServices) > 0 {
+		return fmt.Errorf("platform services require a pinned release catalog")
+	}
+	var releaseCatalog *stackkitrelease.UseCaseCatalog
 	if p.catalog != nil {
 		catalog, err := p.catalog()
 		if err != nil {
 			return fmt.Errorf("specv2: read the release use-case catalog for the selected settings: %w", err)
 		}
-		aiCatalog = &catalog
+		releaseCatalog = &catalog
 		if selection, err = goalSelectionFromIntent(intent, catalog); err != nil {
 			return err
 		}
 		if err := requireNoAlternativeReplacement(spec, selection); err != nil {
 			return err
+		}
+		if dedicated := selection.Dedicated; dedicated != nil {
+			if kitSlug != KitSlugCloud || intent.KitAssignment.Mode != KitAssignmentFound {
+				return fmt.Errorf("specv2: create a separate Cloud Kit on a dedicated node with a fixed public IPv4 for %s", dedicated.Workload)
+			}
+			if owned, _ := spec["workloads"].(map[string]any); owned[dedicated.Workload] != nil {
+				return fmt.Errorf("specv2: %s already has a node. Use relocation to move it", dedicated.Workload)
+			}
 		}
 		selection.ExistingPlatforms = installedPlatformContext(spec, catalog, result.NodeID)
 	}
@@ -341,26 +388,56 @@ func applyJoinOrFoundGoals(ctx context.Context, p *ReleaseProjector, spec map[st
 	if err != nil {
 		return fmt.Errorf("specv2: the selected installation needs release authoring: %w", err)
 	}
-	if intent.RunKind == RunKindFirstRun && aiCatalog != nil {
-		if err := projectInitialPlatformTLS(spec, authored, *aiCatalog); err != nil {
+	if intent.RunKind == RunKindFirstRun && releaseCatalog != nil {
+		if err := projectInitialPlatformTLS(spec, authored, *releaseCatalog); err != nil {
 			return err
 		}
 	}
-	if err := proposeSmartHomeSelection(spec, intent, &authored); err != nil {
+	if err := proposeSmartHomeSelection(spec, intent, &authored, releaseCatalog); err != nil {
 		return err
 	}
-	if aiCatalog == nil && slices.Contains(intent.Goals, privateAIUseCase) && p.catalog != nil {
-		// Untouched AI settings still install their release defaults; without
-		// a readable catalog nothing is claimed, exactly as before.
-		if catalog, err := p.catalog(); err == nil {
-			aiCatalog = &catalog
+	if releaseCatalog != nil {
+		proposePrivateAISettings(intent, *releaseCatalog, &authored)
+	}
+	// A new named Basement does not inherit lab.home's local-only placement.
+	// Only the release-authorized reach choice can remove that seed default.
+	for id, value := range intent.PlatformServices {
+		option, _ := releaseCatalog.PlatformOption(kitSlug, id, value)
+		if option.WorkloadRef != "" {
+			if w, ok := authored.Workloads[option.WorkloadRef].(map[string]any); !ok || w["alternative"] != value {
+				return fmt.Errorf("platform workload %q is unavailable in this release", option.WorkloadRef)
+			}
+			continue
+		}
+		if authored.PlatformServices[id] != value {
+			return fmt.Errorf("pinned CLI omitted platform service %q", id)
+		}
+		if option.Activation == "reach" && kitSlug == KitSlugBasement && intent.KitAssignment.Mode == KitAssignmentFound && spec["dataProfile"] != "full-local" {
+			placement, _ := spec["placement"].(map[string]any)
+			if len(placement) == 3 && placement["mode"] == "local-only" && placement["coupling"] == "cloudless" && placement["exposure"] == "private" {
+				delete(spec, "placement")
+			}
 		}
 	}
-	if aiCatalog != nil {
-		proposePrivateAISettings(intent, *aiCatalog, &authored)
+	if len(authored.PlatformServices) > 0 {
+		spec["platformServices"] = authored.PlatformServices
 	}
-	if err := applyAuthoredWorkloads(spec, authored); err != nil {
+	dataRefs, err := applyAuthoredWorkloads(spec, authored, consentedCloudWorkloads(intent))
+	if err != nil {
 		return err
+	}
+	if len(dataRefs) > 0 {
+		result.DataBindingRefs = dataRefs
+	}
+	if dedicated := selection.Dedicated; dedicated != nil {
+		if err := ApplyLayoutNodeRefs(spec, map[string]string{dedicated.Workload: result.NodeID}); err != nil {
+			return err
+		}
+	}
+	if releaseCatalog != nil {
+		if err := requireExclusivePlacement(spec, *releaseCatalog); err != nil {
+			return err
+		}
 	}
 	if err := projectWorkloadBootstrapLevels(spec, intent, authored); err != nil {
 		return err
@@ -536,10 +613,27 @@ func specDeclaresSite(spec map[string]any, id string) bool {
 	return false
 }
 
+// consentedCloudWorkloads are the workloads placed on a Cloud site whose data
+// the person consented to keep there.
+func consentedCloudWorkloads(intent WizardIntent) map[string]bool {
+	out := map[string]bool{}
+	for _, id := range intent.CloudDataConsent {
+		if _, placed := intent.WorkloadSites[id]; placed {
+			out[id] = true
+		}
+	}
+	return out
+}
+
 // applyAuthoredWorkloads adds release-authored workload selections that the
 // seed does not already carry (a seed-owned entry wins). Secret references stay
 // release-owned so the CLI can establish local owner-bound custody at init.
-func applyAuthoredWorkloads(spec map[string]any, authored GoalAuthoring) error {
+// It returns the data binding refs of each newly authored workload. An
+// existing binding wins, except over a consented Cloud workload's binding
+// with another primary site: that is refused, never silently kept home.
+//
+//nolint:gocyclo // One closed merge of workloads, modules, access, data and capabilities (already above the limit before S11).
+func applyAuthoredWorkloads(spec map[string]any, authored GoalAuthoring, consentedCloud map[string]bool) (map[string][]string, error) {
 	accessIntent := map[string]any{}
 	for _, section := range []string{"routes", "access", "data"} {
 		if value, found := spec[section]; found {
@@ -562,51 +656,41 @@ func applyAuthoredWorkloads(spec map[string]any, authored GoalAuthoring) error {
 	}
 	sort.Strings(ids)
 	routed := false
+	dataRefs := map[string][]string{}
 	for _, id := range ids {
 		if existing, exists := workloads[id]; exists {
 			entry, ok := existing.(map[string]any)
 			if !ok {
-				return fmt.Errorf("specv2: release-authored seed contains invalid workload %q", id)
+				return nil, fmt.Errorf("specv2: release-authored seed contains invalid workload %q", id)
 			}
 			if err := validateSecretCustodyHandles(entry, id); err != nil {
-				return err
+				return nil, err
 			}
 			continue
 		}
 		entry, ok := deepCopyValue(authored.Workloads[id]).(map[string]any)
 		if !ok || len(entry) == 0 {
-			return fmt.Errorf("specv2: pinned StackKits release authored invalid workload %q", id)
+			return nil, fmt.Errorf("specv2: pinned StackKits release authored invalid workload %q", id)
 		}
 		if err := validateSecretCustodyHandles(entry, id); err != nil {
-			return err
+			return nil, err
 		}
 		for moduleID, profile := range authored.ModuleProfiles[id] {
 			if existing, exists := modules[moduleID]; exists && !reflect.DeepEqual(existing, profile) {
-				return fmt.Errorf("specv2: authored workload %q conflicts with existing module profile %q", id, moduleID)
+				return nil, fmt.Errorf("specv2: authored workload %q conflicts with existing module profile %q", id, moduleID)
 			}
 			modules[moduleID] = deepCopyValue(profile)
 		}
 		if err := mergeAuthoredWorkloadAccess(accessIntent, id, authored); err != nil {
-			return err
+			return nil, err
 		}
 		routed = routed || len(authored.Routes[id]) > 0
 		if len(authored.DataBindings[id]) > 0 {
-			data, _ := accessIntent["data"].(map[string]any)
-			if data == nil {
-				data = map[string]any{}
-				accessIntent["data"] = data
+			refs, err := mergeAuthoredDataBindings(accessIntent, authored.DataBindings[id], consentedCloud[id])
+			if err != nil {
+				return nil, err
 			}
-			bindings, _ := data["bindings"].(map[string]any)
-			if bindings == nil {
-				bindings = map[string]any{}
-				data["bindings"] = bindings
-			}
-			for ref, binding := range authored.DataBindings[id] {
-				// Existing placement/classification remains customer intent.
-				if _, owned := bindings[ref]; !owned {
-					bindings[ref] = deepCopyValue(binding)
-				}
-			}
+			dataRefs[id] = refs
 		}
 		workloads[id] = entry
 	}
@@ -626,7 +710,42 @@ func applyAuthoredWorkloads(spec map[string]any, authored GoalAuthoring) error {
 			enableCapability(spec, capability)
 		}
 	}
-	return nil
+	return dataRefs, nil
+}
+
+// mergeAuthoredDataBindings adds a workload's authored data bindings the
+// spec does not carry yet and returns their refs. Existing placement and
+// classification remain customer intent, unless they would keep consented
+// Cloud data on another site.
+func mergeAuthoredDataBindings(accessIntent map[string]any, authored map[string]any, consentedCloud bool) ([]string, error) {
+	data, _ := accessIntent["data"].(map[string]any)
+	if data == nil {
+		data = map[string]any{}
+		accessIntent["data"] = data
+	}
+	bindings, _ := data["bindings"].(map[string]any)
+	if bindings == nil {
+		bindings = map[string]any{}
+		data["bindings"] = bindings
+	}
+	refs := slices.Sorted(maps.Keys(authored))
+	for _, ref := range refs {
+		existing, owned := bindings[ref]
+		if !owned {
+			bindings[ref] = deepCopyValue(authored[ref])
+			continue
+		}
+		if consentedCloud && primarySiteRef(existing) != primarySiteRef(authored[ref]) {
+			return nil, &CloudDataBindingConflictError{Binding: ref}
+		}
+	}
+	return refs, nil
+}
+
+func primarySiteRef(binding any) string {
+	entry, _ := binding.(map[string]any)
+	site, _ := entry["primarySiteRef"].(string)
+	return strings.TrimSpace(site)
 }
 
 func mergeAuthoredWorkloadAccess(spec map[string]any, workload string, authored GoalAuthoring) error {
@@ -657,6 +776,9 @@ func validateSecretCustodyHandles(workload map[string]any, workloadID string) er
 	for key, raw := range refs {
 		value, ok := raw.(string)
 		releaseHandle := fmt.Sprintf("secret://workloads/%s/%s", workloadID, key)
+		if workloadID == "wiki" && key == "registry-auth" {
+			releaseHandle = stackkitrelease.RegistryCustodyRef(workloadID)
+		}
 		if !ok || value != releaseHandle {
 			return fmt.Errorf("specv2: pinned StackKits workload %q secret %q has non-canonical custody ref", workloadID, key)
 		}
@@ -789,4 +911,121 @@ func enableCapability(spec map[string]any, capability string) {
 		}
 	}
 	capabilities["enable"] = append(enabled, capability)
+}
+
+type modernPublicationsKey struct{}
+
+// WithModernPublications marks a projection the owner's modern_homelab_founding
+// flag admits Modern publications for. Without it every explicit publication
+// is refused, Modern included, exactly as before the flag existed.
+func WithModernPublications(ctx context.Context) context.Context {
+	return context.WithValue(ctx, modernPublicationsKey{}, true)
+}
+
+func modernPublicationsAdmitted(ctx context.Context) bool {
+	admitted, _ := ctx.Value(modernPublicationsKey{}).(bool)
+	return admitted
+}
+
+// Reason codes of a refused Modern Homelab service publication.
+const (
+	PublicationRefusedServiceID       = "publication_service_id_invalid"
+	PublicationRefusedNotSelected     = "publication_service_not_selected"
+	PublicationRefusedContractMissing = "publication_contract_missing"
+	PublicationRefusedReadOnlyFlow    = "publication_contract_read_only"
+)
+
+// PublicationProjectionError refuses one requested service publication with
+// its reason code.
+type PublicationProjectionError struct {
+	ServiceID string
+	Code      string
+	Reason    string
+}
+
+func (e *PublicationProjectionError) Error() string {
+	return fmt.Sprintf("specv2: public publication of %q is refused (%s): %s", e.ServiceID, e.Code, e.Reason)
+}
+
+// publicationServiceIDPattern is one DNS label: a service id becomes the
+// first label of its public host name.
+var publicationServiceIDPattern = regexp.MustCompile(`^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$`)
+
+// seedKitSlug is the kit a seed or a stored spec names.
+func seedKitSlug(seed map[string]any) string {
+	kit, _ := seed["kit"].(map[string]any)
+	slug, _ := kit["slug"].(string)
+	return strings.TrimSpace(slug)
+}
+
+// admitModernPublications admits an explicit public publication only where
+// the pinned Modern Homelab contract already defines it: the service is a
+// DNS label, a selected workload of this stack, and the release's bridge
+// carries both its edge publication and an allowed Cloud-to-Home flow with
+// ports and methods. Homelab never authors a publication, port or flow; what
+// the contract does not provide is refused with a reason code. The admitted
+// publication stays exactly as the contract states it (default closed behind
+// the owner-device policy).
+func admitModernPublications(spec map[string]any, intent WizardIntent) error {
+	if len(intent.Access.Publications) == 0 {
+		return nil
+	}
+	if seedKitSlug(spec) != KitSlugModern {
+		return fmt.Errorf("specv2: explicit public service publication is unavailable in the pinned StackKits release")
+	}
+	workloads, _ := spec["workloads"].(map[string]any)
+	bridge, _ := spec["bridge"].(map[string]any)
+	publications, _ := bridge["publications"].([]any)
+	policy, _ := bridge["policy"].(map[string]any)
+	flows, _ := policy["allowedFlows"].([]any)
+	for _, request := range intent.Access.Publications {
+		id := request.ServiceID
+		switch {
+		case !publicationServiceIDPattern.MatchString(id):
+			return &PublicationProjectionError{ServiceID: id, Code: PublicationRefusedServiceID, Reason: "a service id is one lowercase DNS label"}
+		case workloads[id] == nil:
+			return &PublicationProjectionError{ServiceID: id, Code: PublicationRefusedNotSelected, Reason: "the service is not a selected workload of this stack"}
+		case !bridgeDefinesPublication(publications, id) || bridgeFlowMethods(flows, id) == nil:
+			return &PublicationProjectionError{ServiceID: id, Code: PublicationRefusedContractMissing,
+				Reason: "the pinned Modern Homelab release defines no edge publication with an allowed flow for this service"}
+		case !slices.Contains(bridgeFlowMethods(flows, id), "POST"):
+			// A read-only flow cannot carry a sign-in or an upload: publishing
+			// it would show a page nobody can use.
+			return &PublicationProjectionError{ServiceID: id, Code: PublicationRefusedReadOnlyFlow,
+				Reason: "the pinned Modern Homelab release admits only read requests for this service, so it could not sign in or upload"}
+		}
+	}
+	return nil
+}
+
+func bridgeDefinesPublication(publications []any, serviceID string) bool {
+	for _, raw := range publications {
+		if publication, ok := raw.(map[string]any); ok && publication["serviceRef"] == serviceID {
+			return true
+		}
+	}
+	return false
+}
+
+// bridgeFlowMethods returns the methods the contract admits from the Cloud
+// edge to the service, nil when no flow with ports and methods exists.
+func bridgeFlowMethods(flows []any, serviceID string) []string {
+	var methods []string
+	for _, raw := range flows {
+		flow, ok := raw.(map[string]any)
+		if !ok || flow["serviceRef"] != serviceID {
+			continue
+		}
+		ports, _ := flow["ports"].([]any)
+		admitted, _ := flow["methods"].([]any)
+		if len(ports) == 0 {
+			continue
+		}
+		for _, method := range admitted {
+			if name, ok := method.(string); ok && name != "" {
+				methods = append(methods, name)
+			}
+		}
+	}
+	return methods
 }

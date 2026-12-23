@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"slices"
 	"strconv"
 	"testing"
 	"time"
@@ -234,8 +235,6 @@ func signedCapacityContext(t *testing.T, providerID string, budget json.RawMessa
 		Flags: map[string]bool{
 			FeatureHomelabManagedRuntime:         true,
 			FeatureHomelabManagedRuntimeCloudKit: true,
-			FeatureHomelabManagedRuntimeIONOS:    providerID == ProviderIONOS,
-			FeatureHomelabManagedRuntimeCentron:  providerID == ProviderCentron,
 		},
 		Budgets: map[string]any{CapacityBudgetCloudRuntimeCredits: budget},
 	})
@@ -281,10 +280,12 @@ func TestManagedRuntimeOfferingsAdvertiseActualProviderPackages(t *testing.T) {
 				t.Fatalf("Standard must advertise IONOS Basic Cube S: %+v", offering)
 			}
 		}
-		centron, exists := offering.ProviderPackages[ProviderCentron]
-		if exists != (offering.ID == serverruntime.RuntimeOfferingPremium) || (exists && (centron.VCPUs != 4 || centron.MemoryMB != 8192 || centron.DiskGB != 320)) {
-			t.Fatalf("Centron must advertise only its exact Premium package: %+v", offering)
+		if len(offering.ProviderPackages) != 3 || !slices.Equal(offering.ProviderOrder, DefaultProviderOrder(string(offering.ID))) {
+			t.Fatalf("every provider must carry every size: %+v", offering)
 		}
+	}
+	if DefaultProviderOrder("monthly-runtime-premium")[0] != ProviderCentron || DefaultProviderOrder("monthly-runtime-standard")[0] != ProviderIONOS {
+		t.Fatal("Premium starts at Centron and Standard at IONOS")
 	}
 }
 
@@ -299,5 +300,86 @@ func TestProviderCatalogRejectsStandardAtPremiumCompute(t *testing.T) {
 		if err := validateProviderPackages(catalog); err == nil {
 			t.Fatalf("validator accepted Standard package %+v", pkg)
 		}
+	}
+}
+
+func TestManagedServerLocations(t *testing.T) {
+	served := Locations(false)
+	if len(served) != 3 || !served[0].Default || served[0].ProviderRegions[ProviderIONOS] == "" {
+		t.Fatalf("locations=%#v, want three with Europe as the default", served)
+	}
+	for index, providers := range [][]string{{ProviderIONOS, ProviderGCP}, {ProviderGCP}} {
+		location := served[index+1]
+		if location.EU || len(location.ProviderRegions) != len(providers) {
+			t.Fatalf("location=%#v, want %v and outside the EU", location, providers)
+		}
+		for _, provider := range providers {
+			if location.ProviderRegions[provider] == "" {
+				t.Fatalf("location=%#v, want %v", location, providers)
+			}
+		}
+	}
+	if inEU := Locations(true); len(inEU) != 1 || !inEU[0].EU {
+		t.Fatalf("EU locations=%#v, want Europe only", inEU)
+	}
+	for _, order := range []struct {
+		provider, region string
+		euOnly           bool
+		want             string
+		refused          bool
+	}{
+		{ProviderGCP, "", true, "", false},
+		{ProviderGCP, GCPRegion, true, "", false},
+		{ProviderGCP, "US-Central1 ", false, GCPRegionAmerica, false},
+		{ProviderGCP, GCPRegionAsia, false, GCPRegionAsia, false},
+		{ProviderGCP, GCPRegionAsia, true, "", true},
+		{ProviderGCP, "europe-west1", false, "", true},
+		{ProviderIONOS, GCPRegionAmerica, false, "", true},
+		{ProviderIONOS, IONOSCubeDatacenter, true, "", false},
+		{ProviderIONOS, DefaultIONOSDatacenter, true, "", false},
+		{ProviderIONOS, "US_MCI", false, IONOSRegionAmerica, false},
+		{ProviderIONOS, "US\\mci", true, "", true},
+		{ProviderIONOS, GCPRegionAsia, false, "", true},
+	} {
+		region, err := AdmitOrderRegion(order.provider, order.region, order.euOnly)
+		if region != order.want || (err != nil) != order.refused {
+			t.Errorf("%+v: region=%q error=%v", order, region, err)
+		}
+	}
+	for _, order := range []struct {
+		region, datacenter string
+		euOnly             bool
+		want               string
+		refused            bool
+	}{
+		{"de/fra", "de/fra/2", true, "", false},
+		{"", "us/mci", false, IONOSRegionAmerica, false},
+		{"", "us/mci", true, "", true},
+		{"us/mci", "de/fra", false, "", true},
+	} {
+		region, err := AdmitOrder(ProviderIONOS, order.region, order.datacenter, order.euOnly)
+		if region != order.want || (err != nil) != order.refused {
+			t.Errorf("%+v: region=%q error=%v", order, region, err)
+		}
+	}
+	for _, spelling := range []string{"us/mci", "US\\MCI", "us_mci"} {
+		if region := NormalizeIONOSDatacenter(spelling); region != IONOSRegionAmerica {
+			t.Errorf("%q is stored as %q", spelling, region)
+		}
+	}
+	if region, ok := RegionBesides(ProviderIONOS, IONOSRegionAmerica, ProviderGCP); !ok || region != GCPRegionAmerica {
+		t.Errorf("region=%q ok=%t, want America at Google Cloud", region, ok)
+	}
+	if region, ok := RegionBesides(ProviderGCP, GCPRegionAmerica, ProviderIONOS); !ok || region != IONOSRegionAmerica {
+		t.Errorf("region=%q ok=%t, want America at IONOS", region, ok)
+	}
+	if _, ok := RegionBesides(ProviderIONOS, IONOSRegionAmerica, ProviderCentron); ok {
+		t.Error("an order for America must not move to a provider in Germany")
+	}
+	if _, ok := RegionBesides(ProviderGCP, GCPRegionAsia, ProviderIONOS); ok {
+		t.Error("an order for Singapore must not move to a provider in Frankfurt")
+	}
+	if region, ok := RegionBesides(ProviderIONOS, IONOSCubeDatacenter, ProviderGCP); !ok || region != "" {
+		t.Errorf("region=%q ok=%t, want the default of Google Cloud", region, ok)
 	}
 }

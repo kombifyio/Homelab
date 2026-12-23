@@ -10,6 +10,7 @@
 package sessionpolicy
 
 import (
+	"context"
 	"errors"
 	"net/http"
 	"strings"
@@ -121,6 +122,25 @@ func (b *Browser) VerifyTransfer(r *http.Request) (Transfer, error) {
 		return Transfer{}, errors.New("browser session anchor invalid")
 	}
 	return Transfer{Claims: *claims, SessionExpiry: claims.Expires, OriginExpiry: anchor.Expires, DeviceID: VerifiedDeviceID(c.Value)}, nil
+}
+
+type signInKey struct{}
+
+// WithSignIn marks ctx when the request carries the cookie pair a sign-in set,
+// both halves for the same person and still valid. A session token alone, moved
+// from an Authorization header or a log into the cookie, lacks the second half
+// and is not marked.
+func (b *Browser) WithSignIn(ctx context.Context, r *http.Request) context.Context {
+	if _, err := b.VerifyTransfer(r); err != nil {
+		return ctx
+	}
+	return context.WithValue(ctx, signInKey{}, true)
+}
+
+// FromSignIn reports a request WithSignIn marked.
+func FromSignIn(ctx context.Context) bool {
+	marked, _ := ctx.Value(signInKey{}).(bool)
+	return marked
 }
 
 // IssueTransfer signs a new cookie pair inside the transferred idle window;

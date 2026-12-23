@@ -56,6 +56,15 @@ const (
 // which fronts PocketID ("id") as the StackKit login gateway.
 const managedLoginGatewayServiceKey = "auth"
 
+// managedHubServiceKey is the address plan service key of the home's Hub
+// (serviceRef "base"). The Hub is where a person connects a browser and opens
+// the apps, so it is the address people are sent to. The login gateway alone
+// shows a signed-in person nothing but "Logout".
+const (
+	managedHubServiceKey = "base"
+	managedHubPath       = "/device/"
+)
+
 // allocateManagedAddressPlan registers the stack's managed kombify.me
 // addresses with the platform identity. Every route is bound to the stack's
 // owner and ID; kombify.me refuses to hand a route bound to anyone else to

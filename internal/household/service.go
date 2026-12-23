@@ -295,6 +295,14 @@ func (s *Service) add(ctx context.Context, tenantID, owner string, member Member
 		strings.ContainsAny(member.Email, "\r\n") || len(member.DisplayName) > 128 || strings.ContainsAny(member.DisplayName, "\r\n") {
 		return ProjectionResult{}, ErrMemberInvalid
 	}
+	// An invitation names the apps the member may sign into (platform-jsnuml.1).
+	// StackKits user add without --app opens every app and cannot express
+	// "none", so an unset or empty grant is refused before any node call
+	// instead of creating an open member first; revisioned projections carry
+	// both through user project.
+	if !apps.Set || len(apps.Apps) == 0 {
+		return ProjectionResult{}, fmt.Errorf("%w: an invitation needs at least one named app", ErrAppInvalid)
+	}
 	homelab, err := s.Homelabs.GetHomelabByOwner(ctx, tenantID, owner)
 	if errors.Is(err, controlplane.ErrNotFound) || (err == nil && homelab == nil) {
 		return ProjectionResult{Status: StatusNone}, nil
@@ -321,18 +329,6 @@ func (s *Service) add(ctx context.Context, tenantID, owner string, member Member
 		if inviteErr != nil {
 			lastErr = inviteErr
 			continue
-		}
-		if apps.Set && len(apps.Apps) == 0 {
-			// The invite command cannot express "none"; close the member's
-			// apps right after the invite. A failure is retried by Cloud.
-			granted := strings.TrimSpace(invitation.Username)
-			if granted == "" {
-				granted = username
-			}
-			if noneErr := s.Identity.UpdateApps(ctx, target, granted, apps); noneErr != nil {
-				lastErr = noneErr
-				continue
-			}
 		}
 		if strings.TrimSpace(invitation.Username) != "" {
 			username = strings.TrimSpace(invitation.Username)

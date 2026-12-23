@@ -294,7 +294,7 @@ export function toAiHandoverContext(
  * lease it already paid for. A failed teardown or update has no retry at all.
  */
 export type RetryDispatch =
-  | { kind: "rollout"; sourceJobId: string; leaseId: string }
+  | { kind: "rollout"; sourceJobId: string; leaseId?: string }
   | { kind: "provision" }
   | { kind: "deploy" }
   | { kind: "remote_enrollment" };
@@ -311,14 +311,18 @@ export type RetryDispatchSource = Pick<
 
 export function retryDispatchFor(
   failure: RetryDispatchSource,
+  options?: { modern?: boolean },
 ): RetryDispatch | null {
   if (failure.retryable === false) return null;
   const type = (failure.type ?? "").trim().toLowerCase();
-  const leaseId = failure.lease_id?.trim();
+  const leaseId = failure.lease_id?.trim() || undefined;
   if (type === "deploy") {
-    return leaseId
-      ? { kind: "rollout", sourceJobId: failure.job_id, leaseId }
-      : { kind: "deploy" };
+    // A Modern deploy retries on the recorded servers even when neither of
+    // them was rented, so the call is retry-rollout and not a fresh deploy.
+    if (leaseId || options?.modern) {
+      return { kind: "rollout", sourceJobId: failure.job_id, leaseId };
+    }
+    return { kind: "deploy" };
   }
   if (type === "provision" && !leaseId) return { kind: "provision" };
   if (type === "remote_enrollment") return { kind: "remote_enrollment" };

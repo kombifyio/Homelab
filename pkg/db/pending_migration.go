@@ -84,7 +84,18 @@ func executePendingMigration(ctx context.Context, tx *sql.Tx, version string, bo
 		}
 		body = corrected
 	}
-	_, err := tx.ExecContext(ctx, string(body))
+	// A body may pin search_path with SET LOCAL for its own statements (242
+	// does). Restore the caller's value afterwards so a later file in the same
+	// transaction and the in-transaction control-plane verification resolve
+	// current_schema() exactly as before this body ran.
+	var searchPath string
+	if err := tx.QueryRowContext(ctx, "SELECT pg_catalog.current_setting('search_path')").Scan(&searchPath); err != nil {
+		return err
+	}
+	if _, err := tx.ExecContext(ctx, string(body)); err != nil {
+		return err
+	}
+	_, err := tx.ExecContext(ctx, "SELECT pg_catalog.set_config('search_path', $1, true)", searchPath)
 	return err
 }
 
