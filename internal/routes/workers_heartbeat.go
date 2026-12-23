@@ -16,9 +16,33 @@ import (
 	"github.com/kombifyio/homelab/pkg/guardidentity"
 	"github.com/kombifyio/homelab/pkg/httpx"
 	"github.com/kombifyio/homelab/pkg/monitoring"
+	"github.com/kombifyio/homelab/pkg/nodehome"
 	"github.com/kombifyio/homelab/pkg/runtimeconvergence"
+	"github.com/kombifyio/homelab/pkg/runtimehealth"
 	"github.com/kombifyio/homelab/pkg/stackkitcommand"
 )
+
+func recordInstalledUpdateSupport(m map[string]any, authCtx runtimeAgentAuthContext, caps []string, proof *stackkitcommand.InstalledUpdateSupport, now time.Time) {
+	m["stackkit_capabilities"] = caps
+	delete(m, "automatic_update_support")
+	if !proof.Valid() || authCtx.IdentityBinding != controlplane.IdentityBindingHostKey ||
+		authCtx.ProofThumbprint == "" || authCtx.ServerID == "" || !slices.Contains(caps, stackkitcommand.AutomaticApplicationUpdateCapability) ||
+		!slices.Contains(caps, stackkitcommand.UpdateInspectionCapability) {
+		return
+	}
+	if authCtx.Worker == nil {
+		return
+	}
+	generation, ok := controlplane.AutomaticUpdateCredentialGeneration(*authCtx.Worker)
+	if !ok || proof.MeasuredAt.After(now) ||
+		now.Sub(proof.MeasuredAt) >= runtimehealth.FreshHeartbeatWindow {
+		return
+	}
+	m["automatic_update_support"] = map[string]any{
+		"schema": "homelab.guard-update-support/v1", "server": authCtx.ServerID, "host": authCtx.ProofThumbprint,
+		"generation": generation, "observed_at": now, "proof": proof,
+	}
+}
 
 func (h workerRouteHandlers) heartbeat(e *httpx.Event) error {
 	id := strings.TrimSpace(e.Request.PathValue("id"))
@@ -99,7 +123,8 @@ func (h workerRouteHandlers) heartbeatWithRuntimeAgent(e *httpx.Event, id string
 	worker.Capabilities = mergeAnyMaps(worker.Capabilities, req.metadata())
 	// Every authenticated heartbeat replaces this observation. Absence on an
 	// older or downgraded Guard removes its grant instead of retaining it.
-	worker.Capabilities["stackkit_capabilities"] = capabilities
+	recordInstalledUpdateSupport(worker.Capabilities, authCtx, capabilities, req.InstalledUpdateSupport, now)
+	nodehome.RecordWorkerReport(worker.Capabilities, req.StackKitHome, position.ObservedAt, now)
 	if authCtx.IdentityBinding != "" {
 		worker.Capabilities = mergeAnyMaps(worker.Capabilities, map[string]any{workerCapabilityIdentityBinding: authCtx.IdentityBinding})
 	}
@@ -150,9 +175,10 @@ func (h workerRouteHandlers) heartbeatWithRuntimeAgent(e *httpx.Event, id string
 	return httpx.Success(e, http.StatusOK, response)
 }
 
-// maxReportedStackKitCapabilities bounds a report; a Guard sends at most the
-// observed list, so a longer one is malformed rather than newer.
-const maxReportedStackKitCapabilities = 32
+// maxReportedStackKitCapabilities bounds a report. A Guard sends at most the
+// observed list, with room for a newer Guard that knows more: one above the
+// bound loses its whole heartbeat.
+const maxReportedStackKitCapabilities = 64
 
 // normalizeObservedStackKitCapabilities keeps the reported capabilities this
 // control plane knows (stackkitcommand.ObservedStackKitCapabilities, the list the
@@ -208,6 +234,9 @@ func guardPostureProjection(posture *guardbinding.Posture) map[string]any {
 	out := map[string]any{"mode": normalized.Mode, "reported": true, "deny_mutations": normalized.DenyMutations}
 	if normalized.BindingPin != "" {
 		out["binding_pin"] = normalized.BindingPin
+	}
+	if normalized.Terminal != "" {
+		out["terminal"] = normalized.Terminal
 	}
 	if normalized.UpdateState != "" {
 		out["update_state"] = normalized.UpdateState

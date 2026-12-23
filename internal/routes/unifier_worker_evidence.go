@@ -11,6 +11,7 @@ import (
 	"github.com/kombifyio/homelab/pkg/availability"
 	"github.com/kombifyio/homelab/pkg/controlplane"
 	kscore "github.com/kombifyio/homelab/pkg/core"
+	"github.com/kombifyio/homelab/pkg/serverregistry"
 )
 
 // Provenance of a worker's availability class.
@@ -70,6 +71,7 @@ func unifierWorkerFromRecordAt(record controlplane.Worker, now time.Time) kscore
 		applyHardwareFacts(&worker.Capabilities, hardware)
 	}
 	worker.Capabilities.Volumes = storageVolumesFromHost(host)
+	worker.Capabilities.StorageCapacity = storageCapacityFromHost(host)
 	if record.LastSeenAt != nil && now.Sub(record.LastSeenAt.UTC()) <= unifierUsageFreshness {
 		worker.Usage, worker.UsageObserved = workerUsageFromHost(host, worker.Capabilities)
 	}
@@ -84,6 +86,45 @@ func unifierWorkerFromRecordAt(record controlplane.Worker, now time.Time) kscore
 
 // storageVolumesFromHost reads the Guard's data volumes back out of the stored
 // host map. Sanitize drops anything that is not a customer data filesystem.
+func storageCapacityFromHost(host map[string]any) *kscore.StorageCapacityFact {
+	if host == nil {
+		return nil
+	}
+	row, ok := host["storage_capacity"].(map[string]any)
+	if !ok || len(row) == 0 {
+		return nil
+	}
+	freeGiB := 0.0
+	switch v := row["free_gib"].(type) {
+	case float64:
+		freeGiB = v
+	case int:
+		freeGiB = float64(v)
+	case int64:
+		freeGiB = float64(v)
+	}
+	supportsOwnership, _ := row["supports_ownership"].(bool)
+	clean := httpguard.SanitizeHostStorageCapacity(&httpguard.HostStorageCapacity{
+		SourceRef:         stringFromAny(row["source_ref"]),
+		Path:              stringFromAny(row["path"]),
+		FreeGiB:           freeGiB,
+		FilesystemType:    stringFromAny(row["filesystem_type"]),
+		FilesystemClass:   stringFromAny(row["filesystem_class"]),
+		SupportsOwnership: supportsOwnership,
+	})
+	if clean == nil {
+		return nil
+	}
+	return &kscore.StorageCapacityFact{
+		SourceRef:         clean.SourceRef,
+		Path:              clean.Path,
+		FreeGiB:           clean.FreeGiB,
+		FilesystemType:    clean.FilesystemType,
+		FilesystemClass:   clean.FilesystemClass,
+		SupportsOwnership: clean.SupportsOwnership,
+	}
+}
+
 func storageVolumesFromHost(host map[string]any) []kscore.StorageVolume {
 	if host == nil {
 		return nil
@@ -247,6 +288,10 @@ func (e unifierServerEvidence) apply(worker *kscore.Worker, record controlplane.
 		return
 	}
 	worker.ServerID = server.ID
+	// The site of a server is what its enrollment recorded (owner-declared
+	// pairing or a managed lease), never a provider name or a worker tag.
+	worker.EnvironmentClass = string(serverregistry.NormalizeRuntimeTarget(server.RuntimeTarget).EnvironmentClass)
+	worker.PublicAddressReady = publicAddressReady(server.Metadata)
 	if stack := strings.TrimSpace(server.StackID); stack != "" {
 		worker.StackID = stack
 		if worker.Tags == nil {

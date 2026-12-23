@@ -76,6 +76,9 @@ type currentStackKitCommandExecutor struct {
 	// upgraded runs after the owner-approved governed upgrade succeeded on the
 	// installed release it names.
 	upgraded func(context.Context, string)
+	// failed runs after every command that did not succeed: one that was killed
+	// may have left applications stopped.
+	failed func()
 }
 
 func (executor currentStackKitCommandExecutor) Execute(ctx context.Context, command *agentpb.StackKitCommand) *agentpb.StackKitResult {
@@ -83,7 +86,11 @@ func (executor currentStackKitCommandExecutor) Execute(ctx context.Context, comm
 }
 
 func (executor currentStackKitCommandExecutor) ExecuteStreaming(ctx context.Context, command *agentpb.StackKitCommand, sink func(*agentpb.LogEntry)) *agentpb.StackKitResult {
-	if executor.ready != nil && !executor.ready() {
+	// A host read is Guard code with fixed arguments: a fresh server answers it
+	// while its StackKits runtime is still being installed.
+	hostRead := command != nil && stackkitcommand.IsGuardHostOperation(command.Operation) &&
+		!stackkitcommand.IsGuardHostMutation(command.Operation)
+	if executor.ready != nil && !hostRead && !executor.ready() {
 		return executor.runtime.FailureResult(command, errors.New("runtime convergence is pending; retry after the Guard reports runtime readiness"))
 	}
 	if command == nil || !stackkitcommand.IsGuardHostOperation(command.Operation) {
@@ -106,6 +113,9 @@ func (executor currentStackKitCommandExecutor) ExecuteStreaming(ctx context.Cont
 	}
 	if executor.upgraded != nil && approvedStackKitsUpgrade(command, result) {
 		executor.upgraded(ctx, command.GetRelease().GetVersion())
+	}
+	if executor.failed != nil && !result.GetSuccess() {
+		executor.failed()
 	}
 	return result
 }
@@ -369,8 +379,13 @@ func runEnrolledHTTPAgentMode(runCtx context.Context, stop context.CancelFunc, c
 	// Signed layout migration is package convergence. Start it after the first
 	// authenticated heartbeat, with the existing convergence readiness fence.
 	manifestPaths := splitNonEmpty(cfg.accessManifest)
+	// terminalRelayCapable is whether the terminal relay runs: it is
+	// advertised as guard.terminal.v2 only then.
+	terminalRelayCapable := &atomic.Bool{}
+	home := execution.home()
 	collector := httpguard.NewSystemCollector(httpguard.SystemCollectorConfig{
 		AccessManifestFiles: manifestPaths,
+		HomeAccessManifest:  home.accessManifest,
 		ReadManifest:        execution.manifestReader(),
 		// The machine's own hardware (CPU level, GPU, disk, chassis) is read from
 		// procfs and sysfs and repeated only every half hour in the background.
@@ -386,6 +401,8 @@ func runEnrolledHTTPAgentMode(runCtx context.Context, stop context.CancelFunc, c
 			Disabled:           !envBoolDefault("HOMELAB_AGENT_SERVICE_DISCOVERY", true),
 			DisableFingerprint: !envBoolDefault("HOMELAB_AGENT_SERVICE_FINGERPRINT", true),
 			Probe:              execution.dockerProbe(),
+			TerminalProbe:      execution.terminalEligibilityProbe(),
+			StartsProbe:        execution.containerStartsProbe(),
 		},
 	})
 	interval := cfg.heartbeatInterval
@@ -407,8 +424,11 @@ func runEnrolledHTTPAgentMode(runCtx context.Context, stop context.CancelFunc, c
 	stackKitRuntimeConfig := agentpkg.StackKitRuntimeBootstrapConfig{
 		URL: stackKitReleaseURL, AgentToken: enrollment.AgentToken,
 		RuntimeAgentID: enrollment.RuntimeAgentID, TenantID: enrollment.TenantID,
-		HTTPClient: downloadHTTP,
+		// The StackKits runtime is hundreds of MB; five minutes fail a slow line.
+		HTTPClient: identity.httpClient(30 * time.Minute),
 	}
+	backups := execution.interruptedBackups(log)
+	updateJobs := &guardUpdateJobs{log: log}
 	var runtimeReady atomic.Bool
 	runtimeConvergence := runtimeconvergence.NewTracker(time.Now().UTC())
 	relay, err := newAgentRelayLifecycle(execCtx, cfg, enrollment.RuntimeAgentID, log)
@@ -441,6 +461,8 @@ func runEnrolledHTTPAgentMode(runCtx context.Context, stop context.CancelFunc, c
 		// StackKits ships `stackkit host` advertises host maintenance.
 		HostMaintenanceCapabilities: stackKitExecutor.HostMaintenanceCapabilities,
 		ApplicationCapabilities:     stackKitExecutor.ApplicationCapabilities,
+		InstalledUpdateSupport:      stackKitExecutor.InstalledUpdateSupport,
+		TerminalRelayCapable:        terminalRelayCapable.Load,
 		CommandExecutor: currentStackKitCommandExecutor{
 			runtime: stackKitExecutor,
 			cfg:     stackKitRuntimeConfig,
@@ -448,8 +470,10 @@ func runEnrolledHTTPAgentMode(runCtx context.Context, stop context.CancelFunc, c
 			upgraded: func(_ context.Context, installed string) {
 				go publishStackKitsRuntimeAfterUpgrade(execCtx, stackKitExecutor, stackKitRuntimeConfig, runtimeConvergence, log, installed)
 			},
+			failed: backups.check,
 		},
 		RuntimeConvergence: runtimeConvergence.Snapshot,
+		StackKitHome:       home.report,
 		Posture: func() *guardbinding.Posture {
 			posture := execution.posture()
 			// An enrollment that carried no signing key cannot have written a
@@ -457,6 +481,7 @@ func runEnrolledHTTPAgentMode(runCtx context.Context, stop context.CancelFunc, c
 			if posture != nil && posture.BindingPin == "" && len(enrollment.BindingSigningKeys) == 0 {
 				posture.BindingPin = guardbinding.BindingPinAbsent
 			}
+			updateJobs.report(posture)
 			return posture
 		},
 		OnFirstHeartbeat: func() {
@@ -464,6 +489,7 @@ func runEnrolledHTTPAgentMode(runCtx context.Context, stop context.CancelFunc, c
 			relay.Start()
 			startGuardReach(execCtx, cfg, enrollment, identity, manager, execution, log)
 			startGuardTelemetry(execCtx, cfg, custodyRoot, enrollment, identity, execution, log)
+			startGuardTerminalRelay(execCtx, enrollment, identity, manager, execution, terminalRelayCapable, log)
 			if forwarder := newHTTPSNoticeForwarder(enrollment, identity); forwarder != nil {
 				startUserNotificationListener(execCtx, cfg, forwarder, log)
 			}
@@ -477,6 +503,9 @@ func runEnrolledHTTPAgentMode(runCtx context.Context, stop context.CancelFunc, c
 	if err != nil {
 		return fmt.Errorf("configure HTTPS guard: %w", err)
 	}
+	homelabRuntimeConfig.HoldJobs = func(ctx context.Context) (func(), error) {
+		return updateJobs.hold(ctx, client.HoldCommands, backups.hold)
+	}
 	if execution.mode == guardModeSplit {
 		// The privileged side reaches the control plane through this daemon only.
 		opsHTTP := identity.httpClient(2 * time.Minute)
@@ -488,7 +517,10 @@ func runEnrolledHTTPAgentMode(runCtx context.Context, stop context.CancelFunc, c
 	}
 	enableGuardDurableOperations(custodyRoot, client, stackKitReconciler{executor: currentStackKitCommandExecutor{
 		runtime: stackKitExecutor, cfg: stackKitRuntimeConfig, ready: runtimeReady.Load,
-	}, household: execution.householdObserver()}, log)
+	}, household: execution.householdObserver(), backups: backups}, log)
+	// Applications an interrupted backup left stopped do not wait for the
+	// control plane either: the home may be offline after a power cut.
+	go backups.run(execCtx)
 	// Posture does not wait for a first heartbeat: a Guard that boots while the
 	// control plane is unreachable still observes the host and, without a held
 	// grant, records that it only observes (G07).

@@ -16,11 +16,14 @@ import (
 )
 
 const PurposeKeysFile = "ril-purpose-keys.json"
+
+// authorityDirectory is the executor's root-owned custody.
+const authorityDirectory = "/var/lib/homelab-guard-executor"
 const purposeKeysOrigin = "https://api.kombify.io/.well-known/kombify-ril-purpose-keys"
 
 // RequireHostedProfile rechecks the root-owned current applied-profile
 // authority. Callers must invoke it immediately at their actual network dial.
-func RequireHostedProfile() error { return admitHostedProfile("/var/lib/homelab-guard-executor") }
+func RequireHostedProfile() error { return admitHostedProfile(authorityDirectory) }
 
 // RefreshPurposeKeys is invoked by the privileged installer/refresh unit, never
 // by a command. The immutable Gateway origin and TLS authenticate the public

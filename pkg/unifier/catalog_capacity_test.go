@@ -68,3 +68,36 @@ func TestRepinnedModuleFloorChangesWizardCapacityDecision(t *testing.T) {
 		t.Fatal("repinned CPU floor was ignored by central capacity guidance")
 	}
 }
+
+// A server-role choice replaces the webmail footprint for this node. A client
+// module that has no capacity data here must never enter the estimate.
+func TestDedicatedMailSizesOnlyStalwart(t *testing.T) {
+	server := stackkitrelease.UseCaseModule{
+		ID: "stackkits-stalwart-runtime",
+		ComputeProfileFacts: map[string]stackkitrelease.UseCaseProfileFacts{
+			"standard": {
+				Executable:  true,
+				HostFloor:   &stackkitrelease.UseCaseHostFloor{MinCPUCores: 1, MinRAMGB: 2, MinStorageGB: 8},
+				Reservation: &stackkitrelease.UseCaseResources{CPUCores: 1, RAMGB: 1, StorageGB: 4},
+			},
+		},
+	}
+	catalog := stackkitrelease.UseCaseCatalog{UseCases: []stackkitrelease.UseCase{{
+		ID: "mail", DefaultAlternative: "roundcube",
+		Capabilities: []stackkitrelease.UseCaseCapability{{
+			ID: "node-role", Required: true, Default: stackkitrelease.UseCaseCapabilityOption{ID: "roundcube", WorkloadRef: "mail", AlternativeRef: "roundcube", Realization: "install"},
+			Alternative: &stackkitrelease.UseCaseCapabilityOption{ID: "stalwart", WorkloadRef: "mail-server", AlternativeRef: "stalwart", Realization: "install"},
+		}},
+		AddOns: []stackkitrelease.UseCaseAddOn{{
+			ID: "mail-server", ExclusiveNode: true, DefaultAlternative: "stalwart",
+			Alternatives: []stackkitrelease.UseCaseAlternative{{ID: "stalwart", Modules: []stackkitrelease.UseCaseModule{server}}},
+		}},
+	}}}
+	footprints, err := selectedFootprints(catalog, []string{"mail"}, "standard", nil, map[string]map[string]string{"mail": {"node-role": "stalwart"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(footprints) != 1 || footprints[0].Module != server.ID {
+		t.Fatalf("expected just the mail server: %+v", footprints)
+	}
+}

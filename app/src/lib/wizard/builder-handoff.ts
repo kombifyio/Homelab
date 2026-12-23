@@ -3,22 +3,8 @@ import {
   type CanonicalUseCaseGoalKey,
 } from "./standardBundle.js";
 import { createDefaultConfig } from "./types.js";
+import { BUILDER_GOALS } from "./builder-goals.js";
 
-/** The Cloud Builder sends preferences, not deployment instructions. */
-export const BUILDER_GOALS = {
-  photos: "photos",
-  media: "media",
-  documents: "files",
-  passwords: "vault",
-  "smart-home": "smart-home",
-  games: "game",
-  mail: "mail",
-  network: null,
-  automation: null,
-  ai: "ai",
-  development: "dev",
-  website: null,
-} satisfies Record<string, CanonicalUseCaseGoalKey | null>;
 export type BuilderIdea = keyof typeof BUILDER_GOALS;
 export const BUILDER_PLACEMENTS = ["local", "cloud", "managed"] as const;
 export type BuilderPlacement = (typeof BUILDER_PLACEMENTS)[number];
@@ -49,12 +35,19 @@ export function readBuilderPlan(value: string | null): BuilderChoice[] | null {
 }
 
 export function builderWizardConfig(choices: BuilderChoice[]) {
+  return setupGoalsConfig(
+    choices.flatMap((choice) => {
+      const goal = BUILDER_GOALS[choice.idea];
+      return goal && choice.included ? [goal] : [];
+    }),
+  );
+}
+
+export function setupGoalsConfig(goals: CanonicalUseCaseGoalKey[]) {
   const config = createDefaultConfig();
   if (config.goals) {
     for (const goal of CANONICAL_USE_CASE_GOALS)
-      config.goals[goal] = choices.some(
-        (choice) => choice.included && BUILDER_GOALS[choice.idea] === goal,
-      );
+      config.goals[goal] = goals.includes(goal);
     config.goals.everything = false;
   }
   return config;

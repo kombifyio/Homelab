@@ -122,6 +122,19 @@ value fails boot. Denials map to HTTP 429, 403 and 503 with `reason_code`
 `managed_runtime_create_disabled`. Homelab has no Managed VPS resize endpoint
 yet; add the seven-day gate there when one exists.
 
+Operator-named exceptions (D-2026-12-21-03, amending section 6.1) raise only the
+daily creation limit, and only for exact accounts: tenant ID and owner subject
+ID, both matched literally. `HOMELAB_MANAGED_DAILY_CREATE_EXCEPTIONS` holds a
+JSON array of at most four objects with exactly `tenant_id`, `owner_subject_id`
+and `daily_create_limit` (2 to 4: the IONOS and Centron go-live journeys plus
+one retry each on one shared account). It is read once at composition from
+Company custody, never from a request, role, plan or email; empty means no
+exception, and a malformed, duplicate or out-of-range entry fails boot. A named
+account still counts creations in the same rolling window, a disabled global
+limit stays disabled, and the kill switch and the new-account ramp apply to it
+unchanged: on one account, the next creation needs the previous server torn
+down first. A denial reports the account's effective limit.
+
 Mutation authorization points are deliberately separate:
 
 1. Deploy the reviewed full SHA and repeat the read-only preflight.

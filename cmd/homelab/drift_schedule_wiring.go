@@ -35,3 +35,32 @@ func bootDriftScheduler(boot *v2Boot, cfg *config.Config, orch *orchestrator.Orc
 	}
 	return scheduler
 }
+
+// bootLinkRenewalSweeper composes the renewal of Modern Homelab links (S7)
+// over the same tenant directory. It returns nil without the control-plane
+// database; a pass does nothing while the link contract is unreleased.
+func bootLinkRenewalSweeper(boot *v2Boot, orch *orchestrator.Orchestrator, log *logger.Logger) *orchestrator.LinkRenewalSweeper {
+	if orch == nil {
+		return nil
+	}
+	store := controlPlanePostgresStore(boot)
+	if store == nil {
+		return nil
+	}
+	sweeper, err := orch.NewLinkRenewalSweeper(orchestrator.LinkRenewalSweeperConfig{
+		Directory: store,
+		Lock:      boot.backgroundLock,
+		OnError: func(err error) {
+			if log != nil {
+				log.Warn("link_renewal_pass_error", "error", err)
+			}
+		},
+	})
+	if err != nil {
+		if log != nil {
+			log.Warn("link_renewal_unavailable", "error", err)
+		}
+		return nil
+	}
+	return sweeper
+}

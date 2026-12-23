@@ -67,6 +67,14 @@ func CheckOwnerServerAbsentEligible(server ServerRuntime, now time.Time) error {
 	return nil
 }
 
+// OwnerServerCustodyEnded reports whether a detach or an earlier absent-server
+// retirement of this server already completed, so ending its custody again only
+// replays the recorded receipt.
+func OwnerServerCustodyEnded(server ServerRuntime) bool {
+	return server.LifecycleState == string(serverregistry.LifecycleDecommissioned) &&
+		server.DesiredState == string(serverregistry.DesiredAbsent) && server.DecommissionedAt != nil
+}
+
 // RetireAbsentOwnerServer atomically revokes the exact Guard custody (worker
 // credential, host-key identity, reach, and the gRPC enrollment when one
 // exists) of a server the owner confirmed gone and advances it to the terminal

@@ -240,6 +240,9 @@ func (h crudRouteHandlers) startStackKitLifecycle(e *httpx.Event) error {
 		if stackErr != nil {
 			return stackErr
 		}
+		if refusal := refuseRefusedStackSpecChange(e, stack); refusal != nil {
+			return refusal
+		}
 		var migrateErr error
 		stack, migrateErr = h.ensureStoredStackSpecBootstrapLevel(e.Request.Context(), stack)
 		if migrateErr != nil {
@@ -329,22 +332,31 @@ func (h crudRouteHandlers) startStackKitLifecycle(e *httpx.Event) error {
 					},
 				})
 		}
-		var denied *orchestrator.ManagedBackupDeniedError
-		if errors.As(err, &denied) {
-			return httpx.Error(e, http.StatusForbidden, ksapi.ErrCodeForbidden, "Managed restore drill backup admission denied", denied.Details)
-		}
 		if errors.Is(err, orchestrator.ErrStackKitBackupCustodyManaged) {
 			return httpx.Error(e, http.StatusForbidden, ksapi.ErrCodeForbidden,
-				"Backups for this StackKit run through the managed backup schedule",
+				"This server backs itself up every night",
 				map[string]interface{}{
 					"reason_code": "managed_backup_custody",
 					"retryable":   false,
 					"user_guidance": map[string]interface{}{
-						"title": "Backups for this stack are managed",
-						"body":  "This StackKit keeps its backups in kombify-managed storage, so they run on the stack's backup schedule under your plan's backup entitlement.",
-						"next_steps": []string{
-							"Use the stack's backup schedule to run managed backups.",
-						},
+						"title":      "This server backs itself up",
+						"body":       "It makes a backup every night by itself, so there is nothing to start here.",
+						"next_steps": []string{"See the backups of this server for its newest one."},
+					},
+				})
+		}
+		var stopped *jobs.UpgradeServiceStoppedError
+		if errors.As(err, &stopped) {
+			services := strings.Join(stopped.Services, ", ")
+			return httpx.Error(e, http.StatusConflict, ksapi.ErrCodeConflict,
+				"Start the stopped service first",
+				map[string]interface{}{
+					"reason_code": jobs.StackKitReasonUpgradeServiceStopped,
+					"retryable":   false,
+					"user_guidance": map[string]interface{}{
+						"title":      "Start the stopped service first",
+						"body":       "The StackKits update needs every service running. Nothing was changed. Stopped: " + services + ".",
+						"next_steps": []string{"Start " + services + ", then start the update again."},
 					},
 				})
 		}

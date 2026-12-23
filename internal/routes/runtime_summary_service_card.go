@@ -9,7 +9,6 @@ import (
 	"github.com/kombifyio/homelab/internal/stackkitrelease"
 	"github.com/kombifyio/homelab/pkg/appcatalog"
 	"github.com/kombifyio/homelab/pkg/controlplane"
-	"github.com/kombifyio/homelab/pkg/serverregistry"
 	"github.com/kombifyio/homelab/pkg/serviceregistry"
 )
 
@@ -34,10 +33,13 @@ type runtimeSummaryServiceCard struct {
 
 // runtimeSummaryTerminal says whether the signed owner can open a terminal
 // into this service's container, and where: Href is the Homelab app path of
-// the service sheet that opens it, empty while unavailable.
+// the service sheet that opens it, empty while unavailable. Reason is the
+// closed reason while unavailable (design 9.2): the service's own, or the
+// server's application terminal reason.
 type runtimeSummaryTerminal struct {
 	Available bool   `json:"available"`
 	Href      string `json:"href"`
+	Reason    string `json:"reason,omitempty"`
 }
 
 const (
@@ -70,7 +72,7 @@ func serviceContainerName(service controlplane.ServiceRuntime) string {
 // owns, with a measured container name. The terminal session route checks the
 // same predicate against the live rows.
 func serviceTerminalTarget(service controlplane.ServiceRuntime, server *controlplane.ServerRuntime, ownerID string) (string, bool) {
-	if server == nil || !serverRuntimeOwnedBy(*server, ownerID) || strings.TrimSpace(service.ServerID) != strings.TrimSpace(server.ID) {
+	if !serviceOnOwnedServer(service, server, ownerID) {
 		return "", false
 	}
 	if serviceregistry.CanonicalManagementState(service.ManagementState) != serviceregistry.ManagementManaged {
@@ -78,6 +80,11 @@ func serviceTerminalTarget(service controlplane.ServiceRuntime, server *controlp
 	}
 	container := serviceContainerName(service)
 	return container, container != ""
+}
+
+// serviceOnOwnedServer reports a service placed on a server the owner owns.
+func serviceOnOwnedServer(service controlplane.ServiceRuntime, server *controlplane.ServerRuntime, ownerID string) bool {
+	return server != nil && serverRuntimeOwnedBy(*server, ownerID) && strings.TrimSpace(service.ServerID) == strings.TrimSpace(server.ID)
 }
 
 // serviceTerminalHref is the Homelab app path that opens the container
@@ -88,13 +95,15 @@ func serviceTerminalHref(serviceID string) string {
 }
 
 // runtimeSummaryServices adds the card facts to the projected services. The
-// terminal is available only to the server's owner, for a managed service
-// whose container runs on a connected server by fresh evidence (an operate
-// surface, fail-closed like the access links), and never to the demo account.
-func runtimeSummaryServices(ctx context.Context, list inventoryServiceList, sources []inventoryServiceRow, scope inventoryScope) runtimeSummaryServiceList {
+// terminal is offered only to the server's owner, never to the demo account,
+// for a managed service whose container runs by fresh evidence on a server
+// whose application terminal is available (serviceTerminalFact).
+func runtimeSummaryServices(ctx context.Context, list inventoryServiceList, sources []inventoryServiceRow, scope inventoryScope, facts *ServerTerminalFacts) runtimeSummaryServiceList {
 	result := runtimeSummaryServiceList{inventoryServiceList: list, Services: make([]runtimeSummaryServiceCard, 0, len(list.Services))}
 	result.inventoryServiceList.Services = nil
 	demo := serverTerminalDemoRestricted(ctx, scope.tenantID, scope.ownerID)
+	servers := &serverTerminalFactCache{ctx: ctx, facts: facts, ownerID: scope.ownerID}
+	shown := facts.shown(ctx, scope.ownerID)
 	for index, service := range list.Services {
 		card := runtimeSummaryServiceCard{inventoryService: service}
 		if index < len(sources) {
@@ -103,10 +112,14 @@ func runtimeSummaryServices(ctx context.Context, list inventoryServiceList, sour
 			if card.Catalog != nil && card.Catalog.Embed != stackkitrelease.ApplicationEmbedAllowed {
 				card.Catalog.Embed = embedBlocked
 			}
-			_, terminal := serviceTerminalTarget(source.row, source.server, scope.ownerID)
-			if terminal && !demo && serverTerminalReachable(source.server) && service.Freshness.State == inventoryFresh &&
-				canonicalServiceObservedState(source.row.ObservedState) == string(serviceregistry.ObservedRunning) {
-				card.Terminal = runtimeSummaryTerminal{Available: true, Href: serviceTerminalHref(service.ID)}
+			if !shown {
+				card.Terminal = runtimeSummaryTerminalBase(source, scope.ownerID, demo, service)
+			} else if serviceOnOwnedServer(source.row, source.server, scope.ownerID) && !demo {
+				fact := serviceTerminalFact(source.row, source.server, servers.of(*source.server), service.Freshness.State == inventoryFresh)
+				card.Terminal = runtimeSummaryTerminal{Available: fact.Available, Reason: fact.Reason}
+				if fact.Available {
+					card.Terminal.Href = serviceTerminalHref(service.ID)
+				}
 			}
 		}
 		result.Services = append(result.Services, card)
@@ -114,12 +127,16 @@ func runtimeSummaryServices(ctx context.Context, list inventoryServiceList, sour
 	return result
 }
 
-// serverTerminalReachable mirrors the connection precondition of the browser
-// terminal (resolveAccess): only a connected or degraded server answers.
-func serverTerminalReachable(server *controlplane.ServerRuntime) bool {
-	if server == nil {
-		return false
+// runtimeSummaryTerminalBase is the card's terminal without the
+// guard_terminal_relay flag, as before the Guard terminal existed: a running
+// managed container on a reachable server with a managed SSH lease, by fresh
+// evidence; no reason. A stored off holds without the flag as every open
+// honors it, so the card never offers what the session route refuses.
+func runtimeSummaryTerminalBase(source inventoryServiceRow, ownerID string, demo bool, service inventoryService) runtimeSummaryTerminal {
+	_, managed := serviceTerminalTarget(source.row, source.server, ownerID)
+	if !managed || demo || source.server == nil || storedTurnedOff(*source.server) || !terminalServerConnected(*source.server) || strings.TrimSpace(source.server.LeaseID) == "" ||
+		service.Freshness.State != inventoryFresh || canonicalServiceObservedState(source.row.ObservedState) != string(serviceregistry.ObservedRunning) {
+		return runtimeSummaryTerminal{}
 	}
-	connection := strings.ToLower(strings.TrimSpace(server.ConnectionState))
-	return connection == string(serverregistry.ConnectionConnected) || connection == string(serverregistry.ConnectionDegraded)
+	return runtimeSummaryTerminal{Available: true, Href: serviceTerminalHref(service.ID)}
 }

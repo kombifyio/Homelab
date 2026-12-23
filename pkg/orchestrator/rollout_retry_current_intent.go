@@ -153,7 +153,7 @@ func (o *Orchestrator) validatePendingPartialInitRetry(ctx context.Context, row 
 	if err := normalizeRolloutRetryRequest(&req); err != nil {
 		return err
 	}
-	stack, opts, serverID, err := o.prepareRolloutRetry(ctx, req)
+	stack, opts, serverID, err := o.prepareRolloutRetry(ctx, &req)
 	if err != nil {
 		return err
 	}

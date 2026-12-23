@@ -23,10 +23,8 @@ import (
 )
 
 const (
-	DefaultMonthlyRuntimeProvider = providercatalog.ProviderCentron
-	DefaultManagedLeaseProvider   = DefaultMonthlyRuntimeProvider
-	DefaultBasementKitRef         = "basement-kit"
-	DefaultCloudKitRef            = "cloud-kit"
+	DefaultBasementKitRef = "basement-kit"
+	DefaultCloudKitRef    = "cloud-kit"
 
 	providerLocal = "local"
 	providerCloud = "cloud"
@@ -134,6 +132,13 @@ type ManagedLeaseRequest struct {
 	NodeRole              string            `json:"node_role"`
 	Services              []string          `json:"services"`
 	Metadata              map[string]string `json:"metadata"`
+	// OwnOrder marks an order Homelab sends itself: no request of the owner,
+	// which would carry the signed plan, stands behind it. The process that
+	// admits the order reads the owner's plan at its source.
+	OwnOrder bool `json:"own_order,omitempty"`
+	// Replaces names the lease that gives way to the order. A preflight counts
+	// without it; an admission counts what is held then.
+	Replaces string `json:"replaces,omitempty"`
 }
 
 func ManagedLeaseRequestPayload(req ManagedLeaseRequest) map[string]interface{} {
@@ -509,6 +514,12 @@ type RuntimeActions struct {
 	StackKitGenerator     StackKitArtifactGenerator
 	SimulationGate        RuntimeActionRunner
 	DiagnosticsCollector  RuntimeDiagnosticsCollector
+	// NextManagedProvider names the provider that can take a server of the
+	// offering now, or "" when none is left beside the ones already tried.
+	NextManagedProvider func(ctx context.Context, tenantID, offeringID, orderedProvider, orderedRegion string, tried []string) string
+	// NotifyOrderRefused tells the customer that an order ended because its
+	// provider refused it and no other one takes it.
+	NotifyOrderRefused func(ctx context.Context, request ManagedLeaseRequest, refused *ManagedProvisionRefusedError)
 	// HostKeyPins keeps the managed-target SSH host-key pins in the
 	// control-plane database. When nil, the data-directory file holds them.
 	HostKeyPins RuntimeHostKeyPinBackend

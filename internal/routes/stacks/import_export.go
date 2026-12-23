@@ -146,6 +146,9 @@ func (h importExportRouteHandlers) importStack(e *httpx.Event) error {
 	if msg != "" {
 		return httpx.BadRequest(e, msg)
 	}
+	if requestsModernHomelab(normalized) {
+		return refuseModernOutsideWizard(e)
+	}
 	if laneMsg := validateDeploymentLane(normalized, h.create.deploymentMode); laneMsg != "" {
 		return httpx.BadRequest(e, laneMsg)
 	}

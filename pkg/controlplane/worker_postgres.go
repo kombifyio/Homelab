@@ -47,7 +47,7 @@ func upsertWorkerHeartbeatTx(ctx context.Context, tx *sql.Tx, worker Worker) (*W
 	if err != nil {
 		return nil, err
 	}
-	resourcesJSON, err := marshalObject(worker.Resources)
+	resourcesJSON, err := marshalObject(withoutWorkerUpdateSetting(worker.Resources))
 	if err != nil {
 		return nil, err
 	}

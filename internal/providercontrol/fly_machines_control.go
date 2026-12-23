@@ -249,6 +249,10 @@ func (c *FlyMachinesControl) Status() FlyMachinesStatus {
 }
 
 func (c *FlyMachinesControl) Execute(ctx context.Context, identity FlyMachinesIdentity, request FlyMachinesRequest) (FlyMachineCommandResult, error) {
+	return c.execute(ctx, identity, request, c.admit)
+}
+
+func (c *FlyMachinesControl) execute(ctx context.Context, identity FlyMachinesIdentity, request FlyMachinesRequest, admit FlyMachinesAdmission) (FlyMachineCommandResult, error) {
 	ctx, cancel := context.WithTimeout(ctx, FlyMachinesSynchronousBudget)
 	defer cancel()
 	if identity.TenantID == "" || strings.TrimSpace(identity.TenantID) != identity.TenantID || len(identity.TenantID) > 256 || strings.ContainsAny(identity.TenantID, "\x00\r\n") ||
@@ -260,8 +264,10 @@ func (c *FlyMachinesControl) Execute(ctx context.Context, identity FlyMachinesId
 	if !ok {
 		return FlyMachineCommandResult{}, managedAppRefuse("tenant_isolation_unavailable", "provision a dedicated tenant-isolated Fly app and network before dispatching Fly Machine workloads")
 	}
+	// A removal works from the persisted generation: an app that left the catalog
+	// must stay removable.
 	app, ok := c.apps[request.AppID]
-	if !ok {
+	if !ok && request.Action != FlyMachineActionDecommission {
 		return FlyMachineCommandResult{}, managedAppRefuse("catalog_refused", "select a curated lightweight application")
 	}
 	switch request.Action {
@@ -298,7 +304,7 @@ func (c *FlyMachinesControl) Execute(ctx context.Context, identity FlyMachinesId
 		return FlyMachineCommandResult{}, err
 	}
 	// Authorize before acquiring a per-generation database connection and lock.
-	budget, err := c.admit(ctx, identity, request)
+	budget, err := admit(ctx, identity, request)
 	if err != nil {
 		return FlyMachineCommandResult{}, err
 	}

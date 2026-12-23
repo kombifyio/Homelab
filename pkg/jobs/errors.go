@@ -373,6 +373,19 @@ func wrapProvisionError(step, message, details string) error {
 	}
 }
 
+// ErrProviderDeletionPending means the provider has not deleted a managed server
+// yet and Homelab sends the deletion again by itself.
+var ErrProviderDeletionPending = errors.New("the provider has not deleted the managed server yet")
+
+// managedServerDeletionDetails tells the owner what happens next: the true state
+// while Homelab keeps trying, otherwise the caller's own text.
+func managedServerDeletionDetails(err error, otherwise string) string {
+	if errors.Is(err, ErrProviderDeletionPending) {
+		return "The provider has not removed the server yet. Homelab keeps trying by itself. Until then the server may still be running at the provider."
+	}
+	return otherwise
+}
+
 func wrapProvisionCause(step string, cause error, details string) error {
 	if cause == nil {
 		return wrapProvisionError(step, "provision failed", details)

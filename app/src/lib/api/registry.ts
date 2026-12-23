@@ -60,6 +60,11 @@ export interface CanonicalServerConnection {
 
 export interface CanonicalServerHealth {
   state: CanonicalHealthState;
+  /**
+   * Why a healthy, connected machine does not count as healthy:
+   * `application_down` when an application of this server is down.
+   */
+  reason_code?: "application_down" | string;
   observed_at?: string;
 }
 
@@ -311,6 +316,39 @@ export interface SecurityFindingRecord {
   resolved_at?: string;
 }
 
+/**
+ * The homelab a person installed on this server themselves. Absent when there
+ * is none and when kombify installed it.
+ */
+export interface CanonicalServerHome {
+  state: "found" | "joining" | "failed" | "joined" | "blocked";
+  /** Why it cannot join, or cannot join yet. */
+  reason?: string;
+  folder?: string;
+  name?: string;
+  instance_id?: string;
+  stackkit?: string;
+  version?: string;
+  target_version?: string;
+  job_id?: string;
+}
+
+/** The folder kombify installs a homelab in. */
+const KOMBIFY_HOME_FOLDER = "/opt/stackkit";
+
+/**
+ * The person's own homelab keeps this server until it joined: kombify installs
+ * nothing beside it, so use cases are not offered there yet.
+ */
+export function heldByOwnHome(
+  server: CanonicalServer | null | undefined,
+): boolean {
+  const home = server?.home;
+  return Boolean(
+    home && home.state !== "joined" && home.folder !== KOMBIFY_HOME_FOLDER,
+  );
+}
+
 export interface CanonicalServer {
   node_role?: string;
   id: string;
@@ -333,6 +371,8 @@ export interface CanonicalServer {
   target_evidence?: CanonicalRuntimeTargetEvidence;
   last_outcome?: ServerOutcome;
   mutations_allowed: boolean;
+  /** The runtime record carries a public IPv4 another node can dial. */
+  public_address_ready?: boolean;
   /**
    * Node-scoped capability contract: exactly what this server's own state
    * admits right now, each id backed by an endpoint that exists. Absent on a
@@ -342,6 +382,7 @@ export interface CanonicalServer {
   allowed_actions?: string[];
   /** StackKit-deployment scope, kept separate from the node scope. */
   stack_actions?: string[];
+  home?: CanonicalServerHome;
   reach?: CanonicalGuardReach;
   security?: CanonicalServerSecurity;
   recovery?: CanonicalServerRecovery;
@@ -402,13 +443,27 @@ export function legacyServerState(
 }
 
 /**
+ * Whether the machine itself is connected and healthy. An application that is
+ * down shows on the server (`application_down`) but does not stop the machine
+ * from taking a rollout, which may be the very thing that repairs it.
+ */
+export function serverMachineHealthy(
+  server: Pick<CanonicalServer, "connection" | "health">,
+): boolean {
+  const health =
+    server.health.reason_code === "application_down"
+      ? "healthy"
+      : server.health.state;
+  return legacyServerState(server.connection.state, health) === "healthy";
+}
+
+/**
  * Client mirror of `pkg/serverregistry.LegacyRolloutReady`. Deliberately
  * stricter than `mutations_allowed`, which also permits a degraded connection.
  */
 export function serverRolloutReady(server: CanonicalServer): boolean {
   return (
-    legacyServerState(server.connection.state, server.health.state) ===
-      "healthy" && server.lifecycle.state.trim() === "active"
+    serverMachineHealthy(server) && server.lifecycle.state.trim() === "active"
   );
 }
 
@@ -489,6 +544,24 @@ type RegistryServiceWire = Omit<RegistryService, "management_state"> & {
   management_state: unknown;
 };
 
+/**
+ * The newest native move of this application that is still shown
+ * (homelab/docs/APPLICATION-MOVE-UNWIND.md, section 10): the Placement Board
+ * hydrates from it after a reload or a deploy.
+ */
+export interface RegistryMoveStatus {
+  job_id: string;
+  job_state: string;
+  outcome_state?: string;
+  unwind_protocol: number;
+  unwind_state?: string;
+  unwind_reason_code?: string;
+  unwind_job_id?: string;
+  unwind_job_state?: string;
+  /** The owner may start the application on its source server again now. */
+  can_unwind: boolean;
+}
+
 function normalizeRegistryService(
   service: RegistryServiceWire,
   context: string,
@@ -558,6 +631,7 @@ export type RegistryMoveIneligibleCode =
   | "same_stack_deployment"
   | "destination_not_relocatable"
   | "server_not_ready"
+  | "command_channel_unfenced"
   // `string & {}` keeps the known literals visible while admitting codes a
   // newer backend adds; callers fall back to generic copy for those.
   // eslint-disable-next-line @typescript-eslint/no-empty-object-type
@@ -584,9 +658,15 @@ export interface RegistryMoveWarning {
   server_id?: string;
 }
 
-/** The native move of one installed application, as the backend admits it. */
+/** The native move of one installed application or multi-app use case, as the backend admits it. */
 export interface RegistryServiceMove {
   workload_ref: string;
+  /** Present when moving this service moves its whole multi-app use case as one coherent unit. */
+  use_case?: string;
+  /** All member workload refs moved together when `use_case` is set. */
+  use_case_workloads?: string[];
+  /** Human-readable member application names moved together when `use_case` is set. */
+  use_case_service_names?: string[];
   source_agent_id: string;
   destinations: RegistryMoveDestination[];
   ineligible_destinations?: RegistryMoveIneligibleDestination[];
@@ -609,6 +689,8 @@ export interface RegistryService {
   placement_scope?: "stack";
   /** Present only when this one application can be moved now. */
   move?: RegistryServiceMove;
+  /** The application's shown native move, if one is. */
+  move_status?: RegistryMoveStatus;
   kit_deployment_id: string;
   stack_name: string;
   server_id: string;
@@ -661,6 +743,24 @@ export interface SelfOwnedServerDetachReceipt {
   generation: number;
   detached_at: string;
   replay: boolean;
+}
+
+/** Add the homelab this server reports to the signed-in owner's account. */
+export async function confirmServerHome(
+  serverId: string,
+  home: CanonicalServerHome,
+): Promise<CanonicalServerHome> {
+  const res = await fetchApi<{ home: CanonicalServerHome }>(
+    `/api/v1/servers/${encodeURIComponent(serverId)}/home`,
+    {
+      method: "POST",
+      body: JSON.stringify({
+        folder: home.folder ?? "",
+        instance_id: home.instance_id ?? "",
+      }),
+    },
+  );
+  return res.data.home;
 }
 
 /** Revoke one exact BYO Agent and retain its terminal canonical server receipt. */

@@ -39,8 +39,6 @@ const (
 	ManagedRuntimeCapability               = FeatureHomelabManagedRuntime
 	FeatureHomelabManagedRuntime           = "homelab.managed.runtime"
 	FeatureHomelabManagedRuntimeCloudKit   = "homelab.managed.runtime.cloudkit"
-	FeatureHomelabManagedRuntimeCentron    = "homelab.managed.runtime.centron"
-	FeatureHomelabManagedRuntimeIONOS      = "homelab.managed.runtime.ionos"
 	EntitlementReasonCheckerUnavailable    = "feature_checker_unavailable"
 	EntitlementReasonFeatureDisabled       = "required_feature_disabled"
 	EntitlementReasonFeatureCheckFailed    = "feature_check_failed"
@@ -188,6 +186,9 @@ type Service struct {
 	// BillingHoldTenants enumerates the tenants the day-30 sweep visits.
 	// When nil SweepExpiredBillingHolds fails closed before any change.
 	BillingHoldTenants BillingHoldTenantDirectory
+	// HomeAccess lets the same sweep report managed servers whose homelab
+	// nobody can open. When nil the sweep reports none.
+	HomeAccess HomeAccessReader
 	// Addresses removes the managed kombify.me addresses that route to a
 	// runtime before its provider teardown is admitted. When nil (self-hosted
 	// without the platform identity) no managed addresses exist to remove.
@@ -197,17 +198,14 @@ type Service struct {
 	SupportReplacementFence SupportReplacementFenceChecker
 }
 
-func RequiredFeatureKeysForProvider(providerID string) []string {
-	featureKeys := []string{
+// RequiredFeatureKeys are the grants a managed server needs. They name no
+// provider: a plan buys a server size, and every managed provider may carry it
+// (D-2026-12-21-13).
+func RequiredFeatureKeys() []string {
+	return []string{
 		FeatureHomelabManagedRuntime,
 		FeatureHomelabManagedRuntimeCloudKit,
 	}
-	if providerID == ProviderIONOS {
-		featureKeys = append(featureKeys, FeatureHomelabManagedRuntimeIONOS)
-	} else {
-		featureKeys = append(featureKeys, FeatureHomelabManagedRuntimeCentron)
-	}
-	return featureKeys
 }
 
 func ManagedRuntimeEntitlementDenialDetails(providerID, reasonCode string, requiredFeatures, missingFeatures []string) map[string]any {
@@ -219,7 +217,7 @@ func ManagedRuntimeEntitlementDenialDetails(providerID, reasonCode string, requi
 	requiredFeatures = compactStringSlice(requiredFeatures)
 	missingFeatures = compactStringSlice(missingFeatures)
 	if len(requiredFeatures) == 0 && reasonCode != EntitlementReasonProviderUnsupported {
-		requiredFeatures = RequiredFeatureKeysForProvider(providerID)
+		requiredFeatures = RequiredFeatureKeys()
 	}
 	if len(missingFeatures) == 0 && reasonCode != EntitlementReasonCheckerUnavailable && reasonCode != EntitlementReasonProviderUnsupported {
 		missingFeatures = requiredFeatures
@@ -234,14 +232,14 @@ func ManagedRuntimeEntitlementDenialDetails(providerID, reasonCode string, requi
 		requiredFeatures: requiredFeatures, missingFeatures: missingFeatures,
 		guidance: map[string]any{
 			"title": "Managed server is not active for this account",
-			"body":  "This account is not currently entitled to provision kombify-managed monthly runtime servers for this provider.",
+			"body":  "This account is not currently entitled to provision kombify-managed monthly runtime servers.",
 			"next_steps": []string{
 				"Use a user-owned server connection instead.",
-				"Ask a workspace admin or kombify support to enable the monthly runtime and provider entitlement.",
+				"Ask a workspace admin or kombify support to enable the monthly runtime entitlement.",
 			},
 		},
 	}, map[string]any{
-		"remediation": "Use a user-owned server connection, or enable the required monthly runtime entitlement and provider feature for this account.",
+		"remediation": "Use a user-owned server connection, or enable the required monthly runtime entitlement for this account.",
 	})
 }
 
@@ -332,6 +330,8 @@ func (s *Service) Offerings() []Offering {
 	offerings := Catalog()
 	for i := range offerings {
 		offering := &offerings[i]
+		offering.ProviderOrder = DefaultProviderOrder(string(offering.ID))
+		offering.Locations = Locations(false)
 		offering.ProviderPackages = map[string]OfferingPackage{}
 		for provider := range providerPackages {
 			pkg, err := PackageForProvider(provider, string(offering.ID))
@@ -1031,7 +1031,7 @@ func (s *Service) ensureFeatures(ctx context.Context, userID string, lease vmlea
 		providerID = ProviderFromMetadata(lease.Metadata)
 	}
 	featureCtx := monthlyRuntimeFeatureContext(ctx, userID, lease)
-	for _, featureKey := range RequiredFeatureKeysForProvider(providerID) {
+	for _, featureKey := range RequiredFeatureKeys() {
 		enabled, err := s.Features.IsEnabled(featureCtx, featureKey, userID)
 		if err != nil {
 			return err

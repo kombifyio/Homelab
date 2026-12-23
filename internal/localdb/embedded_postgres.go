@@ -145,13 +145,15 @@ func StartEmbeddedPostgresWithAdoption(dataDir, adoptIdentity string) (*Embedded
 		StartParameters(loopback.startParameters(custody.startupNonce)).
 		Logger(logFile)
 
-	if runtime.GOOS == "windows" {
-		// initdb takes the Windows code page otherwise (WIN1252 on a German
-		// Windows), and migrations that use characters outside it (199 builds
-		// Go's whitespace set with chr()) fail on a fresh cluster. UTF8 needs a
-		// locale that admits it; C does on every Windows. Only a new cluster is
-		// initialised; an existing data directory keeps its encoding.
-		cfg = cfg.Encoding("UTF8").Locale("C")
+	// Every new cluster is UTF8. initdb otherwise derives the encoding from the
+	// host locale: the Windows code page (WIN1252 on a German Windows) or, on a
+	// Linux host or service without a UTF-8 locale, SQL_ASCII. Migrations that
+	// use characters outside it (199 builds Go's whitespace set with chr()) then
+	// fail on a fresh cluster. Only a new cluster is initialised; an existing
+	// data directory keeps its encoding.
+	cfg = cfg.Encoding("UTF8")
+	if locale := initdbLocale(runtime.GOOS, os.Getenv); locale != "" {
+		cfg = cfg.Locale(locale)
 	}
 	if repoURL := strings.TrimSpace(os.Getenv(EnvEmbeddedPostgresRepositoryURL)); repoURL != "" {
 		cfg = cfg.BinaryRepositoryURL(repoURL)
@@ -183,7 +185,7 @@ func StartEmbeddedPostgresWithAdoption(dataDir, adoptIdentity string) (*Embedded
 		qualification = result
 		go func() {
 			if strings.HasPrefix(custody.record.PhysicalIdentity, legacyDatabase+"@") {
-				result <- custody.migrateLegacyIdentity(qualificationContext, started.adminDSN, port)
+				result <- custody.migrateLegacyIdentity(qualificationContext, started.adminDSN)
 				return
 			}
 			result <- custody.qualify(qualificationContext, started.adminDSN, legacyDSN)
@@ -215,7 +217,7 @@ func StartEmbeddedPostgresWithAdoption(dataDir, adoptIdentity string) (*Embedded
 			return nil, err
 		}
 	}
-	dsn, err := ensureRuntimeOwner(ctx, started.adminDSN, port)
+	dsn, err := ensureRuntimeOwner(ctx, started.adminDSN)
 	if err != nil {
 		_ = started.Stop()
 		return nil, fmt.Errorf("prepare embedded postgres runtime owner: %w", err)
@@ -269,6 +271,46 @@ func (pg *EmbeddedPostgres) PhysicalIdentity() string {
 		return ""
 	}
 	return pg.custody.record.PhysicalIdentity
+}
+
+// initdbLocale names the locale a new UTF8 cluster is initialised with, or ""
+// to keep the host locale. initdb refuses an encoding that its LC_CTYPE or
+// LC_COLLATE does not admit, so UTF8 alone would fail on a legacy code set. A
+// host whose collation and character class locales already name UTF-8 keeps
+// them; every other host (no locale, C/POSIX, a legacy code set) and every
+// Windows host gets C, which admits UTF8 everywhere. A UTF-8 locale named in
+// the environment but not installed still fails initdb, as it did before.
+func initdbLocale(goos string, getenv func(string) string) string {
+	if goos == "windows" {
+		return "C"
+	}
+	for _, category := range []string{"LC_COLLATE", "LC_CTYPE"} {
+		if !namesUTF8(effectiveLocale(category, getenv)) {
+			return "C"
+		}
+	}
+	return ""
+}
+
+// effectiveLocale resolves one locale category in POSIX precedence: LC_ALL,
+// then the category itself, then LANG.
+func effectiveLocale(category string, getenv func(string) string) string {
+	for _, key := range []string{"LC_ALL", category, "LANG"} {
+		if value := strings.TrimSpace(getenv(key)); value != "" {
+			return value
+		}
+	}
+	return ""
+}
+
+func namesUTF8(locale string) bool {
+	codeset, _, _ := strings.Cut(locale, "@")
+	_, codeset, found := strings.Cut(codeset, ".")
+	if !found {
+		return false
+	}
+	codeset = strings.ToLower(codeset)
+	return codeset == "utf-8" || codeset == "utf8"
 }
 
 func embeddedPostgresPort() (uint32, error) {

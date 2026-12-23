@@ -19,6 +19,7 @@ import (
 	"github.com/kombifyio/homelab/internal/gocommon/authsession"
 	"github.com/kombifyio/homelab/internal/gocommon/edgeauth"
 
+	"github.com/kombifyio/homelab/internal/appupdateauthority"
 	"github.com/kombifyio/homelab/internal/breakglass"
 	"github.com/kombifyio/homelab/internal/executionchannel"
 	"github.com/kombifyio/homelab/internal/executioncustody"
@@ -53,10 +54,12 @@ import (
 	"github.com/kombifyio/homelab/pkg/logger"
 	"github.com/kombifyio/homelab/pkg/monitoring"
 	"github.com/kombifyio/homelab/pkg/monthlyruntime"
+	"github.com/kombifyio/homelab/pkg/releasechannel"
 	"github.com/kombifyio/homelab/pkg/ril/actions"
 	"github.com/kombifyio/homelab/pkg/ril/activities"
 	"github.com/kombifyio/homelab/pkg/ril/journal"
 	"github.com/kombifyio/homelab/pkg/ril/primitives"
+	"github.com/kombifyio/homelab/pkg/ril/signals"
 	"github.com/kombifyio/homelab/pkg/ril/workflow"
 	"github.com/kombifyio/homelab/pkg/runtimeidentity"
 	"github.com/kombifyio/homelab/pkg/servermaintenance"
@@ -185,9 +188,6 @@ func registerCoreRoutes(router *httpx.Router, deps routeDeps, managedLeases jobs
 	if deps.v2 != nil {
 		database = deps.v2.db
 	}
-	if database != nil {
-		routes.ConfigureApplicationReleases(database.DB)
-	}
 	healthDeps := coreHealthDependencies(cfg, grpcSrv, database)
 	healthDeps.IONOSSharedPool = registerIONOSSharedPool(router, deps)
 	healthDeps.FlyMachines = registerFlyMachines(router, deps)
@@ -215,8 +215,9 @@ func registerCoreRoutes(router *httpx.Router, deps routeDeps, managedLeases jobs
 	stores := stackControlPlaneStores(deps.v2)
 	stackroutes.ConfigureControlPlaneStores(stores)
 	jobStores := routes.JobRouteStores{
-		Stacks: stores.Stacks,
-		Jobs:   stores.Jobs,
+		Stacks:   stores.Stacks,
+		Jobs:     stores.Jobs,
+		Services: serviceRuntimeControlPlaneStore(deps.v2),
 	}
 	stackKitCommander := stackKitCommanderForDeployment(cfg.DeploymentMode, cfg.Server.Environment, deps.typedControl, grpcSrv)
 	transferRelay := deps.transferRelay
@@ -225,10 +226,11 @@ func registerCoreRoutes(router *httpx.Router, deps routeDeps, managedLeases jobs
 		deps.orch.ConfigureTransferRelay(transferRelay)
 	}
 	deps.orch.ConfigureManagedStackKitInventory(managedStackKitInventoryBuilder(deps))
-	deps.orch.ConfigureFederationFabric(federationFabric())
+	deps.orch.ConfigureFederationBindingIssuer(federationBindingIssuer())
 	if deps.guardReach != nil {
 		deps.orch.ConfigureCustomerRegistryIssuer(deps.guardReach.IssueCustomerRegistryGrant)
 	}
+	deps.orch.ConfigureHomeRestore(homeRestoreAuthority(deps.homeRestore))
 	deps.orch.ConfigureStackKitCommander(stackKitCommander)
 	notificationOutbox := applicationNotices(deps)
 	stackroutes.RegisterRuntimeRoutesWithModeAndFeatures(router, runtimeAuthStore(deps), deps.orch, cfg.DeploymentMode, deps.featureSvc, managedLeases, notificationOutbox)
@@ -272,6 +274,8 @@ func registerCoreRoutes(router *httpx.Router, deps routeDeps, managedLeases jobs
 		Servers:             serverRuntimeControlPlaneStore(deps.v2),
 		Wallet:              walletSecretReferences(deps),
 		TransferRelayActive: transferRelay != nil,
+		// The board offers a move only on a channel the relocation API accepts.
+		NativeMoveChannelFenced: jobs.NativeMoveCommandChannelSupported(stackKitCommander),
 	})
 	if deps.wallet != nil {
 		routes.RegisterSystemAccountRefusal(router)
@@ -388,7 +392,7 @@ func bootstrapCanonicalAuth(ctx context.Context, deps routeDeps) error {
 // other clients. A local Windows controller also uses HTTPS because its Guard
 // enrollment is exposed through the private-LAN bridge while gRPC deliberately
 // remains loopback-only. Other self-hosted installations retain their mTLS
-// gRPC preference when they run that listener. The server is converted to the
+// gRPC preference when that listener has its certificates. The server is converted to the
 // interface only when it exists: a nil *grpcserver.Server in the interface
 // would pass every nil check downstream and route commands to no listener.
 func stackKitCommanderForDeployment(mode config.DeploymentMode, environment string, https jobs.StackKitCommandSender, grpcSrv *grpcserver.Server) jobs.StackKitCommandSender {
@@ -446,6 +450,7 @@ func controlPlanePostgresStore(boot *v2Boot) *controlplane.PostgresStore {
 	}
 	return controlplane.NewPostgresStore(boot.db.DB, controlplane.WithServerEventProjector(boot.serverEventProjector),
 		controlplane.WithGuardFailureProjector(boot.guardFailureProjector),
+		controlplane.WithApplicationHealth(),
 		controlplane.WithFailureTelemetry(boot.failureTelemetry))
 }
 
@@ -518,6 +523,16 @@ func hostOperationsRouteConfig(deps routeDeps, workers controlplane.WorkerStore,
 		ControlPlaneMachineIDDigest: servermaintenance.LocalMachineIDDigest(""),
 		ActionCards:                 actionCards, Stacks: stacks,
 	}
+}
+
+// driveRouteConfig wires the connected-drive routes. Without a typed command
+// channel it returns nil and the routes stay unregistered.
+func driveRouteConfig(deps routeDeps, workers controlplane.WorkerStore, stacks routes.DriveStackReader, jobStore jobs.MediaFolderJobs) *routes.ServerDriveRouteConfig {
+	dispatcher := jobs.NewDriveOperationsDispatcher(deps.orch.StackKitCommander())
+	if dispatcher == nil || workers == nil {
+		return nil
+	}
+	return &routes.ServerDriveRouteConfig{Dispatcher: dispatcher, Workers: workers, Stacks: stacks, Jobs: jobStore}
 }
 
 func serverRuntimeControlPlaneStore(boot *v2Boot) serverRuntimeControlPlaneAuthority {
@@ -672,13 +687,16 @@ func registerRuntimeInventoryRoutes(router *httpx.Router, deps routeDeps, state 
 	deps.orch.ConfigureOfflineServerDisconnect(agentDisconnect)
 	maintenanceRoutes := routes.RegisterServerRuntimeRoutes(router, routes.ServerRuntimeRouteConfig{
 		Store: serverRuntimeStore, PortInventory: deps.portInventory, Detacher: serverRuntimeStore,
-		Policy: inventoryPolicy, AgentDisconnect: agentDisconnect,
+		Policy: inventoryPolicy, AgentDisconnect: agentDisconnect, TerminalRelay: state.terminalRelay,
 		WalletWithdraw: serverWalletWithdrawer(deps.wallet),
 		Reach:          serverReachReader(deps),
 		Posture:        serverPosture(deps), Workers: workerStore, RoundTrips: serverRoundTripReader(deps.typedControl), PostureEntitlements: routes.EntitlementGateForDeployment(deps.startup.cfg.DeploymentMode.IsSaaS()),
 		BindingRepair: routes.NewBindingRepairAuthority(trust.RouteStores{
 			Stacks: stackStores.Stacks, Workers: workerStore, Jobs: stackStores.Jobs,
 		}),
+		Home: &routes.ServerHomeRouteConfig{
+			Stacks: stackStores.Stacks, Homelabs: stackStores.Homelabs, Workers: workerStore, Jobs: stackStores.Jobs, Takeover: deps.orch,
+		},
 		CurrentMTLSCapabilities: currentMTLSStackKitCapabilities(deps.grpc),
 		CurrentMTLSIdentity:     currentMTLSIdentity(deps.grpc),
 		Network: &routes.ServerNetworkRouteConfig{
@@ -690,6 +708,7 @@ func registerRuntimeInventoryRoutes(router *httpx.Router, deps routeDeps, state 
 		// stackkit.host-inspect.v1 or stackkit.host-operate.v1; without a
 		// commander the routes are not registered.
 		HostOperations: hostOperationsRouteConfig(deps, workerStore, stackStores.Stacks, actionCards),
+		Drives:         driveRouteConfig(deps, workerStore, stackStores.Stacks, stackStores.Jobs),
 		// The dispatcher runs `stackkit host` on agents that advertise
 		// stackkit.host-maintenance.v1; without a commander it is nil and
 		// maintenance stays inert.
@@ -724,20 +743,36 @@ func registerRuntimeInventoryRoutes(router *httpx.Router, deps routeDeps, state 
 	if transitionWindows, ok := serverRuntimeStore.(interface {
 		ListServerTransitionsSince(context.Context, string, string, time.Time, int) ([]controlplane.ServerStateTransition, error)
 	}); ok {
+		serviceTransitions, _ := any(serviceRuntimeStore).(routes.ServiceTransitionWindowReader)
 		routes.RegisterAvailabilityRoutes(router, routes.AvailabilityRouteConfig{
 			Store: serverRuntimeStore, Transitions: transitionWindows,
+			Services: serviceRuntimeStore, ServiceTransitions: serviceTransitions,
 		})
+	}
+	if engine := monitorAlertEngine(deps); engine != nil && serverRuntimeStore != nil {
+		engine.SetSuppression(maintenanceAlertSuppression(serverRuntimeStore))
 	}
 	var managedPoolExecutor routes.ManagedPoolExecutor
 	if deps.startup != nil {
 		managedPoolExecutor = deps.startup.managedPoolExecutor
 	}
+	var holds appupdateauthority.PostgresStore
+	if deps.v2 != nil && deps.v2.db != nil {
+		holds.DB = deps.v2.db.DB
+	}
+	var repairRefusals func(context.Context, string, string) (map[string]string, error)
+	if deps.v2 != nil && deps.v2.db != nil {
+		repairRefusals = signals.NewPostgresOutbox(deps.v2.db.DB).ManagedRepairRefusals
+	}
 	routes.RegisterServiceRuntimeRoutes(router, routes.ServiceRuntimeRouteConfig{
-		Metrics: deps.monitor.queryBackend,
-		Policy:  inventoryPolicy,
-		Store:   serviceRuntimeStore, Stacks: stackStores.Stacks, Servers: serverRuntimeStore, Jobs: stackStores.Jobs, Orchestrator: deps.orch,
+		UpdateHolds: holds,
+		Metrics:     deps.monitor.queryBackend,
+		Policy:      inventoryPolicy,
+		Store:       serviceRuntimeStore, Stacks: stackStores.Stacks, Servers: serverRuntimeStore, Jobs: stackStores.Jobs, Orchestrator: deps.orch,
 		ActionCards:         actionCards,
 		ManagedPoolExecutor: managedPoolExecutor,
+		TerminalFacts:       state.terminalFacts,
+		RepairRefusals:      repairRefusals,
 	})
 	inventoryReadStore, ok := serverRuntimeStore.(controlplane.InventoryReadStore)
 	if !ok {
@@ -745,13 +780,16 @@ func registerRuntimeInventoryRoutes(router *httpx.Router, deps routeDeps, state 
 	}
 	ownerStackSpecs, _ := stackStores.Stacks.(controlplane.OwnerStackSpecReader)
 	var wikiCards routes.WikiCardReader
+	var serviceRepairs *actions.PostgresAuthority
 	if actionCards != nil {
 		if authority, ok := actionCards.Authority.(*actions.PostgresAuthority); ok && authority != nil {
 			wikiCards = authority
+			serviceRepairs = authority
 		}
 	}
 	reporter := routes.RegisterInventoryRoutes(router, routes.InventoryRouteConfig{
 		ReadStore:             inventoryReadStore,
+		TerminalFacts:         state.terminalFacts,
 		JourneyJournal:        journal.New(deps.v2.db.DB, nil, journal.Options{Revision: deps.revision}),
 		PortInventory:         deps.portInventory,
 		Policy:                inventoryPolicy,
@@ -767,6 +805,15 @@ func registerRuntimeInventoryRoutes(router *httpx.Router, deps routeDeps, state 
 			}
 			return runtime.ReadCreateProtection(ctx, tenant, provider, region)
 		},
+		CreateProtectionForOffering: func(ctx context.Context, tenant, provider, region, offeringID string) (providercontrol.CreateProtection, error) {
+			runtime, ok := deps.providerResolution.(interface {
+				ReadCreateProtectionForOffering(context.Context, string, string, string, string) (providercontrol.CreateProtection, error)
+			})
+			if !ok || runtime == nil {
+				return providercontrol.CreateProtection{}, providercontrol.ErrProfileUnavailable
+			}
+			return runtime.ReadCreateProtectionForOffering(ctx, tenant, provider, region, offeringID)
+		},
 		Posture:           serverPosture(deps),
 		Alerts:            monitorAlertEngine(deps),
 		Domains:           monitorDomains(deps),
@@ -779,6 +826,7 @@ func registerRuntimeInventoryRoutes(router *httpx.Router, deps routeDeps, state 
 		MaintenanceAction: maintenanceRoutes.Action,
 		MaintenanceImpact: maintenanceRoutes.Impact,
 		WikiCards:         wikiCards,
+		ServiceRepairs:    serviceRepairs,
 		Wiki: routes.WikiSourceConfig{
 			Origin: os.Getenv("HOMELAB_WIKI_AGENT_ORIGIN"),
 		},
@@ -816,6 +864,7 @@ func registerRuntimeInventoryRoutes(router *httpx.Router, deps routeDeps, state 
 		ManagedRuntimeLeases: state.leaseSvc,
 		Store:                workerStore,
 		Servers:              serverRuntimeStore,
+		Services:             serviceRuntimeStore,
 		Registry:             registryControlPlaneStore(deps.v2),
 		RIL:                  rilControlPlaneStore(deps.v2),
 		AgentIdentityIssuer:  workerAgentIdentityIssuer(deps),
@@ -832,7 +881,12 @@ func registerRuntimeInventoryRoutes(router *httpx.Router, deps routeDeps, state 
 		UserNotices:          userNoticeSink(deps),
 		StackKitsUpdates:     deps.orch,
 		ApplicationNotices:   applicationNotices(deps),
+		TerminalRelay:        state.terminalRelay,
 		SystemContext:        deps.v2.systemContext,
+		ContainerPackages:    containerPackageReader(deps),
+		MonitoringReconciler: deps.orch,
+		Stacks:               stackStores.Stacks,
+		ProxmoxHomeGraph:     deps.proxmoxHomeGraph,
 	})
 	routes.RegisterStackOperationsRoutesWithStores(router, deps.monitor.queryBackend, deps.monitor.status, deps.monitor.alertEngine, deps.grpc.server, routes.StackOperationsRouteStores{
 		Stacks:   stackStores.Stacks,
@@ -986,7 +1040,7 @@ func registerVMLeaseRoutes(router *httpx.Router, deps routeDeps) (runtimeRouteSt
 	deps.orch.ConfigureRuntimeActions(runtimeActions)
 	routes.RegisterVMLeaseRoutes(router, vmleases.NewHandler(leaseSvc, vmleases.HandlerConfig{}))
 	deps.log.Info("vm_lease_routes_registered", "store", storeBackend, "provider_source", providerSource)
-	return runtimeRouteState{leaseSvc: leaseSvc, runtimeActions: runtimeActions}, nil
+	return runtimeRouteState{leaseSvc: leaseSvc, runtimeActions: runtimeActions, terminalRelay: deps.terminalRelay, terminalFacts: &routes.ServerTerminalFacts{}}, nil
 }
 
 func vmLeaseStore(boot *v2Boot) (vmleases.Store, string) {
@@ -1021,6 +1075,10 @@ func registerRILRoutes(router *httpx.Router, deps routeDeps, inventoryPolicy rou
 		}
 	})
 	authority.ConfigureRILDecisionGateway(bootMaintenanceOriginGateway(deps.log))
+	ownerDecides := ownerDecidesServiceActions(deps.startup.cfg, deps.log)
+	if ownerDecides {
+		authority.ConfigureOwnerDecision()
+	}
 	// The StackKits decision receipt path files with the same Gateway client,
 	// service identity and key; without that custody it stays refused.
 	if ledger := bootMaintenanceOriginGateway(deps.log); ledger != nil {
@@ -1036,8 +1094,8 @@ func registerRILRoutes(router *httpx.Router, deps routeDeps, inventoryPolicy rou
 	}
 	authorizeRecovery := managedRecoveryAuthorization(deps, inventoryPolicy)
 	dispatcher, err := rilactionexecution.NewStackKitDispatcher(rilactionexecution.StackKitDispatcherConfig{
-		Sender: deps.orch.StackKitCommander(), Authority: rilactionexecution.PostgresDispatchAuthority{DB: deps.v2.db.DB, AuthorizeRecovery: authorizeRecovery},
-		ProofGateway: bootMaintenanceOriginGateway(deps.log), Lifecycle: deps.orch, StackKitsTargets: targets,
+		Sender: deps.orch.StackKitCommander(), Authority: rilactionexecution.PostgresDispatchAuthority{DB: deps.v2.db.DB, AuthorizeRecovery: authorizeRecovery, ReadmitCard: authority.ReadmitRestart, OwnerDecides: ownerDecides},
+		ProofGateway: bootMaintenanceOriginGateway(deps.log), Lifecycle: deps.orch, StackKitsTargets: targets, OwnerDecides: ownerDecides,
 	})
 	if err != nil {
 		panic(fmt.Sprintf("registerRILRoutes: %v", err))
@@ -1054,7 +1112,7 @@ func registerRILRoutes(router *httpx.Router, deps routeDeps, inventoryPolicy rou
 		panic(fmt.Sprintf("registerRILRoutes: %v", err))
 	}
 	launcher := &activities.RemediationLauncher{Engine: deps.workflowEngine, Authority: authority}
-	cards := &routes.ServiceActionCards{Authority: authority, Launcher: launcher, Lifecycle: deps.orch, Background: deps.v2.systemContext}
+	cards := &routes.ServiceActionCards{Authority: authority, Launcher: launcher, Lifecycle: deps.orch, Background: deps.v2.systemContext, OwnerDecides: ownerDecides}
 	// An executor-bound card is admitted against the exact release capability
 	// of its primitive and against fresh inventory, on both entries.
 	inventory := controlPlanePostgresStore(deps.v2)
@@ -1066,23 +1124,36 @@ func registerRILRoutes(router *httpx.Router, deps routeDeps, inventoryPolicy rou
 		},
 	})
 	authority.ConfigureExecutorBoundAdmission(actions.ExecutorBoundAdmission{
-		ContractHash: func(ctx context.Context, tenant, stack, primitiveID string) (string, error) {
-			release, err := jobs.TargetStackKitReleaseForStack(ctx, tenant, stack)
+		ContractHash: func(ctx context.Context, target actions.ExecutorBoundTarget) (string, error) {
+			primitiveID := target.Profile.ID
+			release, err := jobs.TargetStackKitReleaseForStack(ctx, target.TenantID, target.Template.StackID)
+			if errors.Is(err, controlplane.ErrNotFound) || errors.Is(err, releasechannel.ErrTenantNotOwned) {
+				return "", fmt.Errorf("%w: %w", actions.ErrExecutionAdmission, err)
+			}
 			if err != nil {
 				return "", err
 			}
 			if release == nil || !release.RILPrimitiveSupported(primitiveID) {
-				return "", fmt.Errorf("exact StackKits release lacks the authenticated %s primitive capability", primitiveID)
+				return "", fmt.Errorf("%w: exact StackKits release lacks the authenticated %s primitive capability", actions.ErrExecutionAdmission, primitiveID)
+			}
+			// Creation has no CardID yet. The authority derives ManagedRestart
+			// from the reserved card identity on both creation and execution.
+			if target.ManagedRestart && !release.ManagedRestartSupported() {
+				return "", fmt.Errorf("%w: automatic restart requires a StackKits release that honors local stops", actions.ErrExecutionAdmission)
 			}
 			if profile, _ := primitives.Lookup(primitiveID); profile.GuardOperation == agentpb.StackKitOperation_STACKKIT_OPERATION_VERIFY && !release.VerifyExpectedPlanSupported() {
-				return "", fmt.Errorf("exact StackKits release lacks the qualified plan verifier")
+				return "", fmt.Errorf("%w: exact StackKits release lacks the qualified plan verifier", actions.ErrExecutionAdmission)
 			}
 			return release.RILPrimitiveHash(primitiveID), nil
 		},
 		Derive: deriveTarget,
 		Target: func(ctx context.Context, target actions.ExecutorBoundTarget) error {
 			if actions.IsManagedRestart(target.CardID) {
-				if err := authorizeRecovery(ctx, target.TenantID, target.OwnerSubjectID, target.ServerID); err != nil {
+				err := authorizeRecovery(ctx, target.TenantID, target.OwnerSubjectID, target.ServerID)
+				if err != nil && !errors.Is(err, routes.ErrInventoryAccessDenied) {
+					return fmt.Errorf("%w: %w", actions.ErrAdmissionUnavailable, err)
+				}
+				if err != nil {
 					return err
 				}
 			}
@@ -1157,6 +1228,9 @@ func registerWizardRoutes(router *httpx.Router, deps routeDeps, featureSvc *feat
 		Services:        stores.Services,
 		Stacks:          stores.Stacks,
 	}
+	if featureSvc != nil {
+		cfg.Features = featureSvc
+	}
 	// Without HOMELAB_STACKKIT_SPEC_TEMPLATES the source is nil; leave the
 	// interface unset so the wizard answers its precise "templates unavailable".
 	if seeds := specv2.NewTemplateSeedSourceFromEnv(); seeds != nil {
@@ -1176,7 +1250,11 @@ func registerWizardRoutes(router *httpx.Router, deps routeDeps, featureSvc *feat
 	routes.RegisterWizardRoutes(router, cfg)
 	multiNodeJoin := newMultiNodeJoinGate()
 	layoutAdvice := newLayoutAdvice(deps, stores, cfg.Projector, validator, multiNodeJoin)
-	routes.RegisterLayoutRecommendationRoutes(router, routes.LayoutRecommendationRouteConfig{Service: layoutAdvice})
+	layoutRoutes := routes.LayoutRecommendationRouteConfig{Service: layoutAdvice}
+	if featureSvc != nil {
+		layoutRoutes.Features = featureSvc
+	}
+	routes.RegisterLayoutRecommendationRoutes(router, layoutRoutes)
 
 	notificationOutbox := applicationNotices(deps)
 	wizardRunConfig := stackroutes.WizardRunRouteConfig{
@@ -1335,8 +1413,18 @@ func registerFeatureRoutes(router *httpx.Router, deps routeDeps, state runtimeRo
 			return runJournal.ObserveGuardCleanup(ctx, cleanup.TenantID, cleanup.OwnerID, runtimeidentity.LeaseServerID(cleanup.LeaseID), cleanup.AbsenceEvidenceRef)
 		}
 	}
-	routes.RegisterMonthlyRuntimeRoutes(router, monthlyRuntimeSvc, state.managedRuntimeExpansion)
-	deps.governedDecommission.bind(monthlyRuntimeSvc)
+	routes.RegisterMonthlyRuntimeRoutes(router, deps.startup.cfg.DeploymentMode, monthlyRuntimeSvc, state.managedRuntimeExpansion)
+	deps.governedDecommission.bind(monthlyRuntimeSvc, backupCustody(deps))
+	homeRestoreRoutes := stackroutes.HomeRestoreRouteConfig{DeploymentMode: deps.startup.cfg.DeploymentMode, Orch: deps.orch}
+	if deps.homeRestore != nil {
+		restorer := deps.homeRestore.WithRuntime(monthlyRuntimeSvc, homeRestoreRelease, homeRestoreOrders(deps, state.runtimeActions))
+		homeRestoreRoutes.Restorer, homeRestoreRoutes.CopyKeys = restorer, restorer
+		deps.orch.ConfigureHomeRestoreSweep(restorer.Sweep)
+	}
+	if featureSvc != nil {
+		homeRestoreRoutes.Flags = featureSvc
+	}
+	stackroutes.RegisterHomeRestoreRoutes(router, homeRestoreRoutes)
 	state.runtimeActions.RuntimeTargetResolver = monthlyRuntimeTargetResolver(
 		monthlyRuntimeSvc,
 		serverRuntimeControlPlaneStore(deps.v2),
@@ -1415,10 +1503,24 @@ func registerFeatureRoutes(router *httpx.Router, deps routeDeps, state runtimeRo
 		})
 	}
 	activityStore, _ := any(serverStore).(controlplane.ActivityStore)
+	var terminalBindingSigner routes.WorkerBindingSignerFactory
+	if remote, ok := deps.providerActions.LeaseManager.(*executioncustody.Remote); ok {
+		terminalBindingSigner = func(ctx context.Context, tenant, worker string) (routes.WorkerBindingSigner, error) {
+			return remote.WorkerBindingSigner(ctx, tenant, worker)
+		}
+	}
+	terminalWorkers := workerControlPlaneStore(deps.v2)
+	terminalIdentities, _ := terminalWorkers.(routes.ServerTerminalIdentityReader)
 	routes.RegisterServerTerminalRoutes(router, routes.ServerTerminalRouteConfig{
 		Servers: serverStore, Services: serviceRuntimeControlPlaneStore(deps.v2), Targets: state.runtimeActions.RuntimeTargetResolver,
-		Wallet: walletControlPlaneStore(deps.v2), Activity: activityStore, KombifyWallet: deps.wallet,
+		Relay: state.terminalRelay, Wallet: walletControlPlaneStore(deps.v2), Activity: activityStore, KombifyWallet: deps.wallet,
 		Posture: deps.guardPosture, Jobs: stackControlPlaneStores(deps.v2).Jobs,
+		Features: deps.sharedFeatureService(), Workers: terminalWorkers, Identities: terminalIdentities, BindingSigner: terminalBindingSigner,
+		Facts: state.terminalFacts,
+		// Hosted: a terminal created through the Gateway attaches through it
+		// from the app's own origin; self-hosted keeps its own origin.
+		GatewayStreamBase: saasOnly(deps.startup.cfg.DeploymentMode.IsSaaS(), terminalGatewayStreamBase),
+		AppOrigin:         saasOnly(deps.startup.cfg.DeploymentMode.IsSaaS(), config.PublicOriginFromEnv()),
 	})
 	deps.orch.ConfigureRuntimeActions(state.runtimeActions)
 	deps.log.Info("monthly_runtime_routes_registered", "runtime_authority", "homelab_provider_control")
@@ -1877,4 +1979,42 @@ func serverWalletWithdrawer(wallet *kombifywallet.Client) routes.ServerWalletWit
 		return nil
 	}
 	return wallet
+}
+
+// containerPackageReader reads a stacked application's package inventory
+// through the typed Guard command channel; nil without one.
+func containerPackageReader(deps routeDeps) routes.ContainerPackageReader {
+	if dispatcher := jobs.NewHostOperationsDispatcher(deps.orch.StackKitCommander()); dispatcher != nil {
+		return dispatcher
+	}
+	return nil
+}
+
+// terminalGatewayStreamBase is the public Gateway base of the Homelab API
+// for the browser terminal's stream (the Gateway route /v1/homelab and its
+// one WebSocket path, the terminal stream).
+const terminalGatewayStreamBase = "wss://api.kombify.io/v1/homelab"
+
+// saasOnly answers value in the hosted product and nothing otherwise.
+func saasOnly(saas bool, value string) string {
+	if !saas {
+		return ""
+	}
+	return value
+}
+
+// maintenanceAlertSuppression freezes the runtime alerts of a server while the
+// owner's maintenance window is active. A server that cannot be read is not
+// suppressed: an alert is never silenced by a failed lookup.
+func maintenanceAlertSuppression(servers interface {
+	GetServerRuntime(ctx context.Context, tenantID, serverID string) (*controlplane.ServerRuntime, error)
+}) func(ctx context.Context, tenantID, serverID string, at time.Time) bool {
+	return func(ctx context.Context, tenantID, serverID string, at time.Time) bool {
+		server, err := servers.GetServerRuntime(ctx, tenantID, serverID)
+		if err != nil || server == nil {
+			return false
+		}
+		_, active := controlplane.ServerMaintenanceWindowOf(*server, at)
+		return active
+	}
 }

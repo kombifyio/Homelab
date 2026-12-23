@@ -14,8 +14,6 @@ const BillingCadenceMonthly BillingCadence = "monthly"
 const (
 	RuntimeLaneMonthly                  = "monthly-runtime"
 	FeatureHomelabMonthlyRuntime        = "homelab_monthly_runtime"
-	FeatureHomelabMonthlyRuntimeCentron = "homelab_monthly_runtime_centron"
-	FeatureHomelabMonthlyRuntimeIONOS   = "homelab_monthly_runtime_ionos"
 	FeatureHomelabMonthlyRuntimeBaseKit = "homelab_monthly_runtime_basekit"
 )
 
@@ -45,6 +43,8 @@ func MonthlyRuntimeProfileForProvider(providerID string) (RuntimeProfile, bool) 
 	switch providerID {
 	case "centron-managed":
 		return RuntimeProfile{ProfileID: "centron-managed-pvm-monthly", ProviderID: providerID}, true
+	case "gcp-managed":
+		return RuntimeProfile{ProfileID: "gcp-managed-pvm-monthly", ProviderID: providerID}, true
 	case "ionos-managed":
 		return RuntimeProfile{ProfileID: "ionos-managed-pvm-monthly", ProviderID: providerID}, true
 	default:

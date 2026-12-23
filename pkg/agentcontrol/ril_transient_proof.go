@@ -134,8 +134,8 @@ func openRILProof(key []byte, tenant, worker, id, digest string, expires int64, 
 // replica cannot encrypt proof material for its peers.
 func ValidateRILQueueCustody() error { key, err := rilQueueKey(); clear(key); return err }
 
-// scheduleRILProofExpiry clears ciphertext under the same tenant RLS when the
-// sender remains alive. A later worker poll also clears expired envelopes.
+// scheduleRILProofExpiry retires the envelope under the same tenant RLS when
+// the sender remains alive. A later worker poll also clears expired ciphertext.
 func (h *Hub) scheduleRILProofExpiry(tenant, id string, expires int64) {
 	delay := time.Until(time.Unix(expires, 0)) + time.Second
 	if delay < 0 {
@@ -156,6 +156,15 @@ func (h *Hub) clearExpiredRILProof(ctx context.Context, tenant, id string) error
 		return err
 	}
 	defer tx.Rollback()
+	// No Guard can receive a queued command after its authority has ended, so
+	// its sender learns that now. Left queued, the action would show as running
+	// and refuse a second one until its whole execution window has passed. The
+	// row's own expires_at decides, because a worker poll can already have
+	// cleared the proof columns; a dispatched command is never touched.
+	if _, err = tx.ExecContext(ctx, `UPDATE typed_agent_commands SET state='failed', error=$3, completed_at=now(), ril_proof_ciphertext=NULL, ril_proof_expires_at=NULL WHERE tenant_id=$1 AND command_id=$2 AND state='queued' AND expires_at<=clock_timestamp()`,
+		tenant, id, cancelledBeforeDispatchPrefix+"RIL authority expired while the command waited for its agent"); err != nil {
+		return err
+	}
 	if _, err = tx.ExecContext(ctx, `UPDATE typed_agent_commands SET ril_proof_ciphertext=NULL, ril_proof_expires_at=NULL WHERE tenant_id=$1 AND command_id=$2 AND ril_proof_expires_at<=clock_timestamp()`, tenant, id); err != nil {
 		return err
 	}

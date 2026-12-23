@@ -89,7 +89,7 @@ func goalWorkloadsPresent(spec map[string]any, binding map[string]string) bool {
 // Record only explicit mapped goals and the exact deterministic group. This
 // record is an observation to reconcile, not evidence of success.
 func (h wizardRunHandlers) recordProfileExpansionAttempt(ctx context.Context, run *wizardRunState, stackID string, checkpoint *wizardExtendCheckpoint) error {
-	if len(checkpoint.Requests) == 0 || len(run.explicitIntent.Goals) == 0 {
+	if (len(checkpoint.Requests) == 0 && checkpoint.Modern == nil) || len(run.explicitIntent.Goals) == 0 {
 		return nil
 	}
 	if run.homelab == nil {
@@ -121,17 +121,30 @@ func (h wizardRunHandlers) recordProfileExpansionAttempt(ctx context.Context, ru
 	} // Keep wishes pending when the pinned catalog cannot be read.
 	goalBindings := goalWorkloadBindings(catalog, checkpoint.Projection.Spec, run.explicitIntent.Goals)
 	specDigest := wizardExtendSpecDigest(checkpoint.Projection.Spec)
-	candidate := checkpoint.Requests[0].WizardExtend
-	if candidate == nil {
-		return errors.New("extension job lacks its candidate binding")
-	}
-	candidateDigest := candidate.CandidateDigest
+	var candidateDigest string
 	var ids []string
-	for _, request := range checkpoint.Requests {
-		if request.WizardExtend == nil || request.WizardExtend.RunID != run.runID || request.WizardExtend.CandidateDigest != candidateDigest || request.DurableJobID == "" {
+	if change := checkpoint.Modern; change != nil {
+		// A Modern change is one rollout job; its receipt names that group.
+		if change.RunID != run.runID || change.CandidateDigest == "" {
 			return errors.New("extension job lacks its candidate binding")
 		}
-		ids = append(ids, request.DurableJobID)
+		jobID, err := h.crud.orch.ModernChangeJobID(ctx, run.tenantID, run.ownerID, stackID, change.RunID)
+		if err != nil {
+			return err
+		}
+		candidateDigest, ids = change.CandidateDigest, []string{jobID}
+	} else {
+		candidate := checkpoint.Requests[0].WizardExtend
+		if candidate == nil {
+			return errors.New("extension job lacks its candidate binding")
+		}
+		candidateDigest = candidate.CandidateDigest
+		for _, request := range checkpoint.Requests {
+			if request.WizardExtend == nil || request.WizardExtend.RunID != run.runID || request.WizardExtend.CandidateDigest != candidateDigest || request.DurableJobID == "" {
+				return errors.New("extension job lacks its candidate binding")
+			}
+			ids = append(ids, request.DurableJobID)
+		}
 	}
 	_, err = store.MutateHomelabIntent(ctx, run.tenantID, run.homelab.ID, func(intent map[string]any) error {
 		wizard, _ := intent["wizard"].(map[string]any)
@@ -206,6 +219,10 @@ func (h crudRouteHandlers) reconcileProfileExpansions(ctx context.Context, tenan
 		valid := true
 		for _, id := range attempt.JobIDs {
 			job, err := h.jobStore.GetJob(ctx, tenantID, id)
+			// A retried Modern change completes in the job that superseded it.
+			if err == nil {
+				job = latestSupersedingJob(ctx, h.jobStore, tenantID, job)
+			}
 			if err != nil || job == nil || job.StackID != attempt.StackID || !strings.EqualFold(job.State, "completed") {
 				valid = false
 				break

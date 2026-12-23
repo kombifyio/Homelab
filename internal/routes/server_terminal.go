@@ -9,6 +9,7 @@ import (
 	"net/netip"
 	"net/url"
 	"regexp"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -19,6 +20,7 @@ import (
 	"github.com/kombifyio/homelab/internal/executionchannel"
 	"github.com/kombifyio/homelab/internal/routes/tenantguard"
 	ksapi "github.com/kombifyio/homelab/pkg/api"
+	"github.com/kombifyio/homelab/pkg/config"
 	"github.com/kombifyio/homelab/pkg/controlplane"
 	"github.com/kombifyio/homelab/pkg/demoguard"
 	"github.com/kombifyio/homelab/pkg/guardposture"
@@ -26,14 +28,20 @@ import (
 	"github.com/kombifyio/homelab/pkg/jobs"
 	"github.com/kombifyio/homelab/pkg/kombifywallet"
 	"github.com/kombifyio/homelab/pkg/middleware"
-	"github.com/kombifyio/homelab/pkg/serverregistry"
+	"github.com/kombifyio/homelab/pkg/terminalrelay"
 	"golang.org/x/crypto/ssh"
 )
 
 const (
-	terminalIdleLimit     = 10 * time.Minute
-	terminalHardLimit     = 60 * time.Minute
-	terminalReauthPurpose = "kombify.cloud.server-terminal.v1"
+	terminalIdleLimit           = 10 * time.Minute
+	terminalHardLimit           = 60 * time.Minute
+	terminalReauthPurpose       = "kombify.cloud.server-terminal.v1"
+	terminalTransportSSH        = "ssh"
+	terminalTransportGuardRelay = "guard_relay"
+	// terminalSubprotocol is the stream's WebSocket subprotocol. The browser
+	// offers it, through the Gateway beside its `bearer.<jwt>`, which the
+	// Gateway lifts and strips; the upgrader echoes only this one.
+	terminalSubprotocol = "kombify.terminal.v1"
 )
 
 var shellIdentityPattern = regexp.MustCompile(`^[A-Za-z0-9._:@\[\]-]+$`)
@@ -58,6 +66,39 @@ type ServerTerminalRouteConfig struct {
 	// answers with. Nil uses the process resolver. The Gateway access tuple
 	// route refuses a host whose answer is not publicly routable.
 	ResolveHost func(ctx context.Context, host string) ([]netip.Addr, error)
+	// Relay holds live outbound Guard terminal relay WebSockets for local, BYO,
+	// and NAT servers that have no managed SSH lease.
+	Relay *terminalrelay.Hub
+	// Features decides the owner's guard_terminal_relay flag; nil keeps the
+	// Guard relay off.
+	Features terminalFeatures
+	// Workers and Identities are read when a relayed stream attaches: the
+	// worker must still be active and key-bound at the generation the session
+	// was created under.
+	Workers    controlplane.WorkerStore
+	Identities ServerTerminalIdentityReader
+	// BindingSigner signs the open with the worker's own binding key, as for
+	// every other binding. Nil derives it from the encryption key base.
+	BindingSigner WorkerBindingSignerFactory
+	// Facts, when set, is bound to these routes so the runtime summary reads
+	// the same application terminal fact.
+	Facts *ServerTerminalFacts
+	// GatewayStreamBase is the public Gateway base of the Homelab API as a
+	// wss:// URL (SaaS: wss://api.kombify.io/v1/homelab). A session created
+	// through the Gateway answers its stream there, so the upgrade carries the
+	// same signed identity and flag decision. Empty, or a self-hosted
+	// edition, answers the request's own origin.
+	GatewayStreamBase string
+	// AppOrigin is the hosted app's browser origin (SaaS:
+	// https://homelab.kombify.io). Its upgrade through the Gateway is
+	// cross-origin and admitted only on a verified edge hop; empty admits no
+	// cross-origin upgrade.
+	AppOrigin string
+}
+
+// ServerTerminalIdentityReader reads a worker's host-key identity.
+type ServerTerminalIdentityReader interface {
+	GetWorkerIdentity(ctx context.Context, tenantID, workerID string) (*controlplane.WorkerIdentity, error)
 }
 
 type serverTerminalHandlers struct {
@@ -66,6 +107,11 @@ type serverTerminalHandlers struct {
 	servers     controlplane.ServerRuntimeStore
 	services    controlplane.ServiceRuntimeStore
 	targets     jobs.ManagedRuntimeTargetResolver
+	relay       *terminalrelay.Hub
+	features    terminalFeatures
+	workers     controlplane.WorkerStore
+	identities  ServerTerminalIdentityReader
+	signer      WorkerBindingSignerFactory
 	wallet      controlplane.WalletStore
 	kombify     *kombifywallet.Client
 	activity    controlplane.ActivityStore
@@ -76,18 +122,49 @@ type serverTerminalHandlers struct {
 	mu          sync.Mutex
 	sessions    map[string]*serverTerminalSession
 	active      map[string]string
+	// recheckEvery is how often a live managed SSH session rereads the
+	// stored switch, as the hub rechecks relayed sessions.
+	recheckEvery time.Duration
+	// storeReadTimeout bounds each read of the stored switch; zero means
+	// terminalrelay.BindingCheckTimeout.
+	storeReadTimeout time.Duration
+	// gatewayStreamBase and appOrigin: ServerTerminalRouteConfig.
+	gatewayStreamBase, appOrigin string
 }
 
 // serverTerminalSession is one browser terminal. container names the managed
 // service container the session execs into; empty is the host shell.
 type serverTerminalSession struct {
 	id, tenantID, ownerID, serverID, stackID string
+	workerID                                 string
+	transport                                string
 	container                                string
 	target                                   *jobs.ManagedRuntimeTarget
 	hostKeyFingerprint                       string
 	createdAt, expiresAt                     time.Time
-	attached                                 bool
-	bytesIn, bytesOut                        atomic.Int64
+	// attachBy is when an unattached relayed session expires (2 minutes after
+	// its step-up); zero keeps the managed SSH session's hard limit.
+	attachBy time.Time
+	// auditRef is the started event's ID, carried in the signed open; and
+	// workerGeneration the credential generation the session was created at.
+	auditRef          string
+	workerGeneration  int64
+	hostCleanup       string
+	attached          bool
+	bytesIn, bytesOut atomic.Int64
+	// stop ends a managed SSH session from outside its stream with a reason
+	// (the owner turned terminal access off); relayed sessions end through
+	// the hub.
+	stop chan string
+}
+
+// live reports whether the session still holds its owner + target slot: an
+// unattached relayed session only until its attach window ends.
+func (s *serverTerminalSession) live(now time.Time) bool {
+	if !s.attached && !s.attachBy.IsZero() {
+		return now.Before(s.attachBy)
+	}
+	return now.Before(s.expiresAt)
 }
 
 type serverAccessResponse struct {
@@ -98,15 +175,29 @@ type serverAccessResponse struct {
 	HostKeyFingerprint     string `json:"host_key_fingerprint,omitempty"`
 	UserKeyFingerprint     string `json:"user_key_fingerprint,omitempty"`
 	SSHCommand             string `json:"ssh_command,omitempty"`
-	TerminalEnabled        bool   `json:"terminal_enabled"`
 	ManualCommandAvailable bool   `json:"manual_command_available"`
 	ConnectReady           bool   `json:"connect_ready"`
 	// OwnerSSHAccess is the generation-bound owner SSH grant: "enabled" or
 	// "disabled". Disabled revokes direct owner SSH; the Kombify-mediated
 	// browser terminal is governed separately by fresh re-authentication.
 	OwnerSSHAccess string `json:"owner_ssh_access"`
-	Reason         string `json:"reason,omitempty"`
+	// HostTerminal is the server shell, offered only over managed SSH;
+	// ApplicationTerminal is a shell inside one of the server's managed
+	// application containers (design 9.2).
+	HostTerminal        terminalFact `json:"host_terminal"`
+	ApplicationTerminal terminalFact `json:"application_terminal"`
 }
+
+// terminalFact is one availability fact of a server's browser terminals:
+// whether it opens now, and the closed reason when it does not.
+type terminalFact struct {
+	Available bool   `json:"available"`
+	Reason    string `json:"reason"`
+}
+
+func availableTerminal() terminalFact { return terminalFact{Available: true} }
+
+func refusedTerminal(reason string) terminalFact { return terminalFact{Reason: reason} }
 
 type createTerminalSessionRequest struct {
 	ReauthTimestamp string `json:"reauth_timestamp"`
@@ -139,20 +230,27 @@ type terminalWireMessage struct {
 }
 
 func RegisterServerTerminalRoutes(r *httpx.Router, cfg ServerTerminalRouteConfig) {
-	if cfg.Servers == nil || cfg.Targets == nil {
+	if cfg.Servers == nil || (cfg.Targets == nil && cfg.Relay == nil) {
 		return
 	}
 	if cfg.Now == nil {
 		cfg.Now = func() time.Time { return time.Now().UTC() }
 	}
 	h := &serverTerminalHandlers{
-		posture: cfg.Posture, jobs: cfg.Jobs, servers: cfg.Servers, services: cfg.Services, targets: cfg.Targets, wallet: cfg.Wallet, kombify: cfg.KombifyWallet, activity: cfg.Activity, now: cfg.Now,
+		posture: cfg.Posture, jobs: cfg.Jobs, servers: cfg.Servers, services: cfg.Services, targets: cfg.Targets, relay: cfg.Relay, wallet: cfg.Wallet, kombify: cfg.KombifyWallet, activity: cfg.Activity, now: cfg.Now,
+		features: cfg.Features, workers: cfg.Workers, identities: cfg.Identities, signer: terminalBindingSigner(cfg.BindingSigner),
+		gatewayStreamBase: terminalGatewayStreamBase(cfg.GatewayStreamBase), appOrigin: config.SanitizeOrigin(cfg.AppOrigin),
 		resolveHost: cfg.ResolveHost,
 		installKey:  installAuthorizedKey,
 		channel:     &executionchannel.Channel{Servers: cfg.Servers, Targets: cfg.Targets, Now: cfg.Now},
 		sessions:    map[string]*serverTerminalSession{}, active: map[string]string{},
+		recheckEvery: terminalrelay.BindingCheckInterval,
+	}
+	if cfg.Facts != nil {
+		cfg.Facts.handlers.Store(h)
 	}
 	r.GET("/api/v1/servers/{serverId}/access", h.access)
+	r.PUT("/api/v1/servers/{serverId}/terminal-access", h.setTerminalAccess)
 	r.POST("/api/v1/servers/{serverId}/access/authorized-key", h.authorizeUserKey)
 	r.POST("/api/v1/servers/{serverId}/terminal-sessions", h.createSession)
 	r.GET("/api/v1/terminal-sessions/{sessionId}/stream", h.stream)
@@ -186,13 +284,43 @@ func (h *serverTerminalHandlers) createSession(e *httpx.Event) error {
 	container := strings.TrimSpace(request.Container)
 	timestamp := firstNonEmptyWallet(request.ReauthTimestamp, e.Request.Header.Get("X-Kombify-Reauth-Timestamp"), e.Request.Header.Get("X-Homelab-Reauth-Timestamp"))
 	signature := firstNonEmptyWallet(request.ReauthSignature, e.Request.Header.Get("X-Kombify-Reauth-Signature"), e.Request.Header.Get("X-Homelab-Reauth-Signature"))
-	if !h.validReauth(e.Request.Context(), ownerID, server.ID, timestamp, signature) {
+	// A request that arrived through the Gateway is decided by its signed
+	// sign-in time alone. An HMAC or session proof never stands in for it, or
+	// an agent, a delegated user, a v2 envelope or an old sign-in could open
+	// a terminal with an assertion the hop carried along.
+	reauthenticated := false
+	if middleware.IsEdgeAuthenticated(e.Request.Context()) {
+		reauthenticated = h.edgeSignInFresh(e, *server, ownerID)
+	} else {
+		reauthenticated = h.validReauth(e.Request.Context(), ownerID, server.ID, timestamp, signature)
+	}
+	if !reauthenticated {
 		h.audit(e.Request.Context(), *server, ownerID, "server_terminal_denied", "warning", terminalAuditDetails(auditContainer(container), map[string]any{"error_class": "reauth_required"}))
 		return stepUpRequired(e, "Fresh server-terminal re-authentication required", serverAccessStepUpReason)
 	}
+	// The host shell opens by its fact, a container shell by the application
+	// terminal fact (design 9.2). A server without a lease opens a container
+	// shell only through its Guard, and only with the guard_terminal_relay
+	// flag on; it never opens a host shell (row A29).
+	leased := strings.TrimSpace(server.LeaseID) != ""
 	access := h.resolveAccess(e.Request.Context(), *server, ownerID)
-	if !access.TerminalEnabled {
-		return httpx.Error(e, http.StatusConflict, ksapi.ErrCodeConflict, "Browser terminal is unavailable", map[string]any{"reason": access.Reason})
+	fact := access.HostTerminal
+	if container != "" {
+		fact = access.ApplicationTerminal
+	}
+	if !fact.Available {
+		if fact.Reason == terminalReasonTurnedOff || (!leased && h.relayEnabled(e.Request.Context(), ownerID)) {
+			transport := terminalTransportSSH
+			if !leased {
+				transport = terminalTransportGuardRelay
+			}
+			details := map[string]any{"error_class": fact.Reason, "transport": transport}
+			if containerNamePattern.MatchString(container) {
+				details = terminalAuditDetails(container, details)
+			}
+			h.audit(e.Request.Context(), *server, ownerID, "server_terminal_denied", "warning", details)
+		}
+		return httpx.Error(e, http.StatusConflict, ksapi.ErrCodeConflict, "Browser terminal is unavailable", map[string]any{terminalDetailReason: fact.Reason})
 	}
 	if container != "" && !h.managedContainer(e.Request.Context(), *server, ownerID, container) {
 		// A name outside Docker's grammar is never echoed into the audit.
@@ -203,15 +331,32 @@ func (h *serverTerminalHandlers) createSession(e *httpx.Event) error {
 		}
 		return httpx.NotFound(e, "Managed service container not found on this server")
 	}
-	target, resolveErr := h.resolveTarget(e.Request.Context(), *server, ownerID)
-	if resolveErr != nil {
-		return httpx.Error(e, http.StatusServiceUnavailable, ksapi.ErrCodeUnavailable, "Managed server access is unavailable", nil)
+	var (
+		transport       = terminalTransportSSH
+		target          *jobs.ManagedRuntimeTarget
+		relayGeneration int64
+	)
+	if leased {
+		resolvedTarget, resolveErr := h.resolveTarget(e.Request.Context(), *server, ownerID)
+		if resolveErr != nil {
+			return httpx.Error(e, http.StatusServiceUnavailable, ksapi.ErrCodeUnavailable, "Managed server access is unavailable", nil)
+		}
+		target = resolvedTarget
+	} else {
+		// Only a container shell gets here: the host fact of a server
+		// without a lease is never available.
+		transport = terminalTransportGuardRelay
+		generation, admitted := h.relayWorkerGeneration(e.Request.Context(), *server)
+		if !admitted {
+			return httpx.Error(e, http.StatusConflict, ksapi.ErrCodeConflict, "Browser terminal is unavailable", map[string]any{terminalDetailReason: terminalReasonRepairRequired})
+		}
+		relayGeneration = generation
 	}
 	now := h.now().UTC()
 	key := terminalSessionKey(ownerID, server.ID, container)
 	h.mu.Lock()
 	if existingID := h.active[key]; existingID != "" {
-		if existing := h.sessions[existingID]; existing != nil && now.Before(existing.expiresAt) {
+		if existing := h.sessions[existingID]; existing != nil && existing.live(now) {
 			h.mu.Unlock()
 			return httpx.Error(e, http.StatusConflict, ksapi.ErrCodeConflict, "A terminal session is already active for this server", nil)
 		}
@@ -219,14 +364,42 @@ func (h *serverTerminalHandlers) createSession(e *httpx.Event) error {
 	}
 	session := &serverTerminalSession{
 		id: uuid.NewString(), tenantID: server.TenantID, ownerID: ownerID, serverID: server.ID, stackID: server.StackID,
+		workerID: server.WorkerID, transport: transport,
 		container: container, target: target, hostKeyFingerprint: access.HostKeyFingerprint, createdAt: now, expiresAt: now.Add(terminalHardLimit),
+	}
+	if transport == terminalTransportGuardRelay {
+		session.attachBy = now.Add(terminalRelayAttachWindow)
+		session.workerGeneration = relayGeneration
+	} else {
+		session.stop = make(chan string, 1)
 	}
 	h.sessions[session.id], h.active[key] = session, session.id
 	h.mu.Unlock()
-	time.AfterFunc(terminalHardLimit, func() { h.expireUnattached(session.id) })
-	h.audit(e.Request.Context(), *server, ownerID, "server_terminal_started", "info", terminalAuditDetails(container, nil))
+	// Registered where the owner switch ends sessions: a switch turned off
+	// since the facts were read either ended this session or is seen now.
+	if h.storedOff(e.Request.Context(), server.TenantID, server.ID) {
+		h.mu.Lock()
+		delete(h.sessions, session.id)
+		delete(h.active, key)
+		h.mu.Unlock()
+		h.audit(e.Request.Context(), *server, ownerID, "server_terminal_denied", "warning", terminalAuditDetails(auditContainer(container), map[string]any{"error_class": terminalReasonTurnedOff, "transport": transport}))
+		return httpx.Error(e, http.StatusConflict, ksapi.ErrCodeConflict, "Browser terminal is unavailable", map[string]any{terminalDetailReason: terminalReasonTurnedOff})
+	}
+	time.AfterFunc(firstPositiveDuration(session.attachBy.Sub(now), terminalHardLimit), func() { h.expireUnattached(session.id) })
+	auditRef := h.audit(e.Request.Context(), *server, ownerID, "server_terminal_started", "info", terminalAuditDetails(container, map[string]any{"transport": transport}))
+	if transport == terminalTransportGuardRelay {
+		// The signed open names the started event; without one no open is
+		// minted.
+		h.mu.Lock()
+		session.auditRef = auditRef
+		h.mu.Unlock()
+		if auditRef == "" {
+			h.finish(session, "audit_unavailable")
+			return httpx.Error(e, http.StatusServiceUnavailable, ksapi.ErrCodeUnavailable, "Browser terminal is unavailable", nil)
+		}
+	}
 	return httpx.Success(e, http.StatusCreated, createTerminalSessionResponse{
-		SessionID: session.id, StreamURL: terminalStreamURL(e.Request, session.id),
+		SessionID: session.id, StreamURL: h.streamURL(e.Request, session.id),
 		ExpiresAt: session.expiresAt, IdleLimitSeconds: int64(terminalIdleLimit.Seconds()),
 	})
 }
@@ -252,7 +425,15 @@ func (h *serverTerminalHandlers) authorizeUserKey(e *httpx.Event) error {
 	}
 	timestamp := firstNonEmptyWallet(request.ReauthTimestamp, e.Request.Header.Get("X-Kombify-Reauth-Timestamp"), e.Request.Header.Get("X-Homelab-Reauth-Timestamp"))
 	signature := firstNonEmptyWallet(request.ReauthSignature, e.Request.Header.Get("X-Kombify-Reauth-Signature"), e.Request.Header.Get("X-Homelab-Reauth-Signature"))
-	if !h.validReauth(e.Request.Context(), ownerID, server.ID, timestamp, signature) {
+	// The same rule as opening a terminal: through the Gateway the signed
+	// sign-in time alone decides, and no HMAC or session proof stands in.
+	reauthenticated := false
+	if middleware.IsEdgeAuthenticated(e.Request.Context()) {
+		reauthenticated = h.edgeSignInFresh(e, *server, ownerID)
+	} else {
+		reauthenticated = h.validReauth(e.Request.Context(), ownerID, server.ID, timestamp, signature)
+	}
+	if !reauthenticated {
 		h.audit(e.Request.Context(), *server, ownerID, "server_ssh_key_denied", "warning", map[string]any{"error_class": "reauth_required"})
 		return stepUpRequired(e, "Fresh server-access re-authentication required", serverAccessStepUpReason)
 	}
@@ -379,6 +560,60 @@ func (h *serverTerminalHandlers) validReauth(ctx context.Context, ownerID, resou
 		verifyWalletSignature(ownerID, resourceID, timestamp, signature, secret, walletPlatformReauthAssertionPurpose, h.now()) == nil
 }
 
+// edgeSignInFresh is the re-authentication of a terminal opened through the
+// Gateway (blocker (a)): the person's own sign-in time (Auth0 auth_time) that
+// the edge signed into a v7 or v9 envelope, no older than the same window as
+// the session's own re-authentication, from the server's owner as a person
+// in the server's tenant. Agents, delegated users, demo and machine
+// principals, a v2 envelope and any unsigned header never qualify.
+func (h *serverTerminalHandlers) edgeSignInFresh(e *httpx.Event, server controlplane.ServerRuntime, ownerID string) bool {
+	caller := terminalSwitchCallerOf(e, server, ownerID)
+	if !caller.edge || !caller.ownerBrowserSession(server.TenantID) || caller.stepUp.AuthTime.IsZero() {
+		return false
+	}
+	// A device sign-in family renews with no person present, and its renewed
+	// token can carry the exchange as auth_time: that is no sign-in here.
+	if slices.Contains(caller.stepUp.AMR, "custom_authentication") {
+		return false
+	}
+	age := h.now().UTC().Sub(caller.stepUp.AuthTime.UTC())
+	return age >= -sessionReauthSkew && age <= walletReauthWindow
+}
+
+// terminalStreamCallerAllowed admits the stream's caller (blocker (d)).
+// Through the Gateway only the edge-signed person may attach: the session's
+// tenant, a user principal without an agent (ownerBrowserSession); the
+// session's owner is checked by the caller. On the Homelab itself a browser
+// cannot send a bearer token, so a bearer or MCP caller is refused, and a
+// caller that names a tenant must name the session's.
+func terminalStreamCallerAllowed(e *httpx.Event, session *serverTerminalSession) bool {
+	caller := terminalSwitchCallerOf(e, controlplane.ServerRuntime{TenantID: session.tenantID}, session.ownerID)
+	if caller.edge {
+		return caller.ownerBrowserSession(session.tenantID)
+	}
+	return !caller.bearer && !caller.mcpOrigin && (caller.tenant == "" || caller.tenant == session.tenantID)
+}
+
+// terminalGatewayStreamBase keeps a configured Gateway stream base only as a
+// wss:// URL without query or fragment.
+func terminalGatewayStreamBase(raw string) string {
+	parsed, err := url.Parse(strings.TrimSpace(raw))
+	if err != nil || parsed.Scheme != "wss" || parsed.Host == "" || parsed.RawQuery != "" || parsed.Fragment != "" || parsed.User != nil {
+		return ""
+	}
+	return strings.TrimRight(parsed.String(), "/")
+}
+
+// streamURL answers where the browser attaches (blocker (b)): a session
+// created through the Gateway attaches through it, so the upgrade carries
+// the signed identity and decision; any other request keeps its own origin.
+func (h *serverTerminalHandlers) streamURL(request *http.Request, sessionID string) string {
+	if h.gatewayStreamBase != "" && middleware.IsEdgeAuthenticated(request.Context()) {
+		return h.gatewayStreamBase + "/terminal-sessions/" + url.PathEscape(sessionID) + "/stream"
+	}
+	return terminalStreamURL(request, sessionID)
+}
+
 func terminalStreamURL(request *http.Request, sessionID string) string {
 	host := firstNonEmptyString(strings.TrimSpace(request.Header.Get("X-Forwarded-Host")), request.Host)
 	defaultProto := "http"
@@ -409,13 +644,19 @@ func (h *serverTerminalHandlers) stream(e *httpx.Event) error {
 	sessionID := strings.TrimSpace(e.Request.PathValue("sessionId"))
 	h.mu.Lock()
 	session := h.sessions[sessionID]
-	if session == nil || session.ownerID != ownerID || session.attached || !h.now().Before(session.expiresAt) {
+	if session == nil || session.ownerID != ownerID || session.attached || !session.live(h.now()) {
 		h.mu.Unlock()
 		return httpx.NotFound(e, "Terminal session not found")
 	}
+	// Refused before the session is taken: the owner's own browser can still
+	// attach it within its window.
+	if !terminalStreamCallerAllowed(e, session) {
+		h.mu.Unlock()
+		return httpx.Error(e, http.StatusForbidden, ksapi.ErrCodeForbidden, "The terminal opens only in the owner's browser", map[string]any{terminalDetailReason: terminalReasonOwnerSessionRequired})
+	}
 	session.attached = true
 	h.mu.Unlock()
-	upgrader := websocket.Upgrader{CheckOrigin: terminalOriginAllowed, EnableCompression: false}
+	upgrader := websocket.Upgrader{CheckOrigin: h.originAllowed, Subprotocols: []string{terminalSubprotocol}, EnableCompression: false}
 	e.MarkResponseStreamed()
 	conn, err := upgrader.Upgrade(e.Response, e.Request, nil)
 	if err != nil {
@@ -429,27 +670,61 @@ func (h *serverTerminalHandlers) stream(e *httpx.Event) error {
 }
 
 func (h *serverTerminalHandlers) runTerminal(ctx context.Context, conn *websocket.Conn, terminal *serverTerminalSession) string {
+	if terminal.transport == terminalTransportGuardRelay {
+		return h.runGuardRelayedTerminal(ctx, conn, terminal)
+	}
+	// say sends the browser the message that ends the stream, bounded so a
+	// browser that accepts nothing never holds the end.
+	say := func(message terminalWireMessage) string {
+		_ = conn.SetWriteDeadline(time.Now().Add(terminalBrowserControlTimeout))
+		_ = conn.WriteJSON(message)
+		return message.Reason
+	}
+	// Turned off before the stream attached: no SSH connection is made. The
+	// row is read again, and a row that cannot be read opens nothing.
+	select {
+	case reason := <-terminal.stop:
+		return say(terminalWireMessage{Type: terminalMessageError, Reason: reason})
+	default:
+	}
+	if h.storedOff(ctx, terminal.tenantID, terminal.serverID) {
+		return say(terminalWireMessage{Type: terminalMessageError, Reason: terminalReasonTurnedOff})
+	}
 	client, sshSession, stdin, stdout, err := openPinnedSSH(ctx, terminal.target, terminal.hostKeyFingerprint)
 	if err != nil {
-		_ = conn.WriteJSON(terminalWireMessage{Type: "error", Reason: "ssh_connection_failed"})
-		return "ssh_connection_failed"
+		return say(terminalWireMessage{Type: terminalMessageError, Reason: "ssh_connection_failed"})
 	}
 	defer client.Close()
 	defer sshSession.Close()
+	// end closes the SSH session first, then tells the browser: a stalled
+	// browser never keeps the remote shell alive.
+	end := func(message terminalWireMessage) string {
+		_ = sshSession.Close()
+		_ = client.Close()
+		return say(message)
+	}
 	if err := sshSession.RequestPty("xterm-256color", 40, 120, ssh.TerminalModes{ssh.ECHO: 1}); err != nil {
-		_ = conn.WriteJSON(terminalWireMessage{Type: "error", Reason: "pty_unavailable"})
-		return "pty_unavailable"
+		return end(terminalWireMessage{Type: terminalMessageError, Reason: "pty_unavailable"})
 	}
 	if terminal.container != "" {
 		// The container name matched a managed service of this server and
 		// Docker's name grammar before the session existed.
 		if err := sshSession.Start(containerShellCommand(terminal.container)); err != nil {
-			_ = conn.WriteJSON(terminalWireMessage{Type: "error", Reason: "container_shell_unavailable"})
-			return "container_shell_unavailable"
+			return end(terminalWireMessage{Type: terminalMessageError, Reason: "container_shell_unavailable"})
 		}
 	} else if err := sshSession.Shell(); err != nil {
-		_ = conn.WriteJSON(terminalWireMessage{Type: "error", Reason: "shell_unavailable"})
-		return "shell_unavailable"
+		return end(terminalWireMessage{Type: terminalMessageError, Reason: "shell_unavailable"})
+	}
+	// Dialing and starting the shell take up to the dial timeout; an off
+	// stored meanwhile, here or through another replica, ends the session
+	// before it is reported connected.
+	select {
+	case reason := <-terminal.stop:
+		return end(terminalWireMessage{Type: terminalMessageError, Reason: reason})
+	default:
+	}
+	if h.storedOff(ctx, terminal.tenantID, terminal.serverID) {
+		return end(terminalWireMessage{Type: terminalMessageError, Reason: terminalReasonTurnedOff})
 	}
 	_ = conn.WriteJSON(terminalWireMessage{Type: "status", Data: "connected"})
 	incoming := make(chan terminalWireMessage, 8)
@@ -493,16 +768,42 @@ func (h *serverTerminalHandlers) runTerminal(ctx context.Context, conn *websocke
 		}
 		idle.Reset(terminalIdleLimit)
 	}
+	// The stored switch is reread as the hub rechecks relayed sessions: an
+	// off stored through another replica ends this session at the next tick
+	// (turned_off), a server that is gone at once (identity_revoked), and the
+	// third consecutive read that fails as an outage (control_plane_gone).
+	// Each read is bounded, so a hanging store holds this loop for one
+	// timeout at most.
+	recheck := time.NewTicker(firstPositiveDuration(h.recheckEvery, terminalrelay.BindingCheckInterval))
+	defer recheck.Stop()
+	readFailures := 0
 	for {
 		select {
+		case <-recheck.C:
+			off, err := h.readStoredSwitch(ctx, terminal.tenantID, terminal.serverID)
+			switch {
+			case errors.Is(err, controlplane.ErrNotFound):
+				// The server is gone or bound to another tenant, as the hub
+				// reads an unbound relayed session.
+				return end(terminalWireMessage{Type: terminalMessageStatus, Data: terminalStatusClosed, Reason: terminalrelay.EndIdentityRevoked})
+			case err != nil:
+				readFailures++
+				if readFailures < terminalrelay.BindingCheckFailures {
+					continue
+				}
+				// The switch could not be confirmed: an outage, not the
+				// owner's off.
+				return end(terminalWireMessage{Type: terminalMessageStatus, Data: terminalStatusClosed, Reason: terminalrelay.EndControlPlaneGone})
+			case off:
+				return end(terminalWireMessage{Type: terminalMessageStatus, Data: terminalStatusClosed, Reason: terminalReasonTurnedOff})
+			}
+			readFailures = 0
 		case <-ctx.Done():
 			return "request_cancelled"
 		case <-hard.C:
-			_ = conn.WriteJSON(terminalWireMessage{Type: "status", Data: "closed", Reason: "hard_limit"})
-			return "hard_limit"
+			return end(terminalWireMessage{Type: terminalMessageStatus, Data: terminalStatusClosed, Reason: "hard_limit"})
 		case <-idle.C:
-			_ = conn.WriteJSON(terminalWireMessage{Type: "status", Data: "closed", Reason: "idle_limit"})
-			return "idle_limit"
+			return end(terminalWireMessage{Type: terminalMessageStatus, Data: terminalStatusClosed, Reason: "idle_limit"})
 		case message := <-incoming:
 			resetIdle()
 			switch message.Type {
@@ -529,26 +830,54 @@ func (h *serverTerminalHandlers) runTerminal(ctx context.Context, conn *websocke
 			return "websocket_closed"
 		case <-outputErr:
 			return "ssh_closed"
+		case reason := <-terminal.stop:
+			return end(terminalWireMessage{Type: terminalMessageStatus, Data: terminalStatusClosed, Reason: reason})
 		}
 	}
 }
 
+// resolveAccess answers the managed SSH identity of a server and its two
+// terminal facts (design 9.2).
 func (h *serverTerminalHandlers) resolveAccess(ctx context.Context, server controlplane.ServerRuntime, ownerID string) serverAccessResponse {
 	result := serverAccessResponse{ServerID: server.ID}
-	connection := strings.ToLower(strings.TrimSpace(server.ConnectionState))
-	if connection != string(serverregistry.ConnectionConnected) && connection != string(serverregistry.ConnectionDegraded) {
-		result.Reason = "server_" + firstNonEmptyString(connection, "unavailable")
+	sshReason := h.resolveManagedSSH(ctx, server, ownerID, &result)
+	if !h.relayEnabled(ctx, ownerID) {
+		// Flag off: one fact, exactly as before the Guard terminal existed.
+		// A stored off (written only with the flag on) still holds: every
+		// open honors it whatever the flag reads.
+		result.HostTerminal = baseTerminalFact(sshReason)
+		if storedTurnedOff(server) {
+			result.HostTerminal = refusedTerminal(terminalReasonTurnedOff)
+		}
+		result.ApplicationTerminal = result.HostTerminal
 		return result
+	}
+	result.HostTerminal = hostTerminalFact(server, storedTurnedOff(server), sshReason)
+	result.ApplicationTerminal = h.applicationTerminalFact(ctx, server, func() string { return sshReason })
+	return result
+}
+
+// resolveManagedSSH fills the managed SSH identity of a leased server and
+// returns why its SSH terminal cannot open, empty when it can.
+func (h *serverTerminalHandlers) resolveManagedSSH(ctx context.Context, server controlplane.ServerRuntime, ownerID string, result *serverAccessResponse) string {
+	connection := strings.ToLower(strings.TrimSpace(server.ConnectionState))
+	if !terminalServerConnected(server) {
+		return "server_" + firstNonEmptyString(connection, "unavailable")
+	}
+	if strings.TrimSpace(server.LeaseID) == "" {
+		result.OwnerSSHAccess = executionchannel.OwnerSSHAccessDisabled
+		if strings.TrimSpace(server.WorkerID) != "" {
+			return terminalReasonGuardUnavailable
+		}
+		return "managed_access_unavailable"
 	}
 	target, err := h.resolveTarget(ctx, server, ownerID)
 	if err != nil {
-		result.Reason = "managed_access_unavailable"
-		return result
+		return "managed_access_unavailable"
 	}
 	result.Host, result.User, result.Port = safeShellIdentity(target.Host), safeShellIdentity(target.SSHUser), target.SSHPort
 	if result.Host == "" || result.User == "" {
-		result.Reason = "invalid_access_identity"
-		return result
+		return "invalid_access_identity"
 	}
 	commandHost := result.Host
 	if strings.Contains(commandHost, ":") && !strings.HasPrefix(commandHost, "[") {
@@ -566,16 +895,13 @@ func (h *serverTerminalHandlers) resolveAccess(ctx context.Context, server contr
 	}
 	fingerprint, _, _, keyErr := executionchannel.PinnedHostKey(target.SSHHostKey)
 	if keyErr != nil {
-		result.Reason = "confirmed_host_key_required"
-		return result
+		return "confirmed_host_key_required"
 	}
 	result.HostKeyFingerprint = fingerprint
 	if !executionchannel.HasCredential(target) {
-		result.Reason = "managed_ssh_custody_unavailable"
-		return result
+		return "managed_ssh_custody_unavailable"
 	}
-	result.TerminalEnabled = true
-	return result
+	return ""
 }
 
 func (h *serverTerminalHandlers) resolveTarget(ctx context.Context, server controlplane.ServerRuntime, ownerID string) (*jobs.ManagedRuntimeTarget, error) {
@@ -621,10 +947,19 @@ func (h *serverTerminalHandlers) finish(session *serverTerminalSession, reason s
 	delete(h.sessions, session.id)
 	delete(h.active, terminalSessionKey(session.ownerID, session.serverID, session.container))
 	h.mu.Unlock()
-	h.audit(context.Background(), controlplane.ServerRuntime{ID: session.serverID, TenantID: session.tenantID, StackID: session.stackID}, session.ownerID, "server_terminal_ended", "info", terminalAuditDetails(session.container, map[string]any{
+	h.audit(context.Background(), controlplane.ServerRuntime{ID: session.serverID, TenantID: session.tenantID, StackID: session.stackID}, session.ownerID, "server_terminal_ended", "info", terminalAuditDetails(session.container, withHostCleanup(map[string]any{
+		"transport":        firstNonEmptyString(session.transport, terminalTransportSSH),
 		"duration_seconds": int64(h.now().Sub(session.createdAt).Seconds()),
 		"bytes_in":         session.bytesIn.Load(), "bytes_out": session.bytesOut.Load(), "error_class": reason,
-	}))
+	}, session.hostCleanup)))
+}
+
+// withHostCleanup adds the host's cleanup verdict of a relayed session.
+func withHostCleanup(details map[string]any, cleanup string) map[string]any {
+	if cleanup != "" {
+		details["host_cleanup"] = cleanup
+	}
+	return details
 }
 
 // terminalSessionKey admits one live session per owner and target: the host
@@ -684,25 +1019,36 @@ func (h *serverTerminalHandlers) expireUnattached(sessionID string) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	session := h.sessions[sessionID]
-	if session == nil || session.attached || h.now().Before(session.expiresAt) {
+	if session == nil || session.attached || session.live(h.now()) {
 		return
 	}
 	delete(h.sessions, sessionID)
 	delete(h.active, terminalSessionKey(session.ownerID, session.serverID, session.container))
 }
 
-func (h *serverTerminalHandlers) audit(ctx context.Context, server controlplane.ServerRuntime, ownerID, action, severity string, details map[string]any) {
+// audit appends one content-free activity event and returns its ID, empty
+// when it was not recorded.
+func (h *serverTerminalHandlers) audit(ctx context.Context, server controlplane.ServerRuntime, ownerID, action, severity string, details map[string]any) string {
 	if h.activity == nil {
-		return
+		return ""
 	}
-	_, _ = h.activity.AppendActivity(ctx, controlplane.ActivityEvent{
-		ID: uuid.NewString(), TenantID: server.TenantID, StackID: server.StackID, ServerScopeKey: server.ID,
+	id := uuid.NewString()
+	if _, err := h.activity.AppendActivity(ctx, controlplane.ActivityEvent{
+		ID: id, TenantID: server.TenantID, StackID: server.StackID, ServerScopeKey: server.ID,
 		ActorSubjectID: ownerID, Action: action, Category: "server_access", Severity: severity,
 		Message: strings.ReplaceAll(action, "_", " "), Details: details, CreatedAt: h.now().UTC(),
-	})
+	}); err != nil {
+		return ""
+	}
+	return id
 }
 
-func terminalOriginAllowed(request *http.Request) bool {
+// originAllowed is the stream's Origin check (blocker (e)). An upgrade that
+// arrived through the Gateway (a verified edge hop) is cross-origin by
+// design: only the configured hosted app origin is admitted there, never
+// a raw Origin and X-Forwarded-Host pair. Any other upgrade must come from
+// the page on its own host.
+func (h *serverTerminalHandlers) originAllowed(request *http.Request) bool {
 	origin := strings.TrimSpace(request.Header.Get("Origin"))
 	if origin == "" {
 		return false
@@ -710,6 +1056,12 @@ func terminalOriginAllowed(request *http.Request) bool {
 	parsed, err := url.Parse(origin)
 	if err != nil || (parsed.Scheme != "https" && parsed.Scheme != "http") {
 		return false
+	}
+	if middleware.IsEdgeAuthenticated(request.Context()) {
+		// Only the canonical origin itself: no path, query, fragment or user.
+		canonical := config.SanitizeOrigin(origin)
+		return h.appOrigin != "" && canonical != "" && strings.EqualFold(origin, canonical) &&
+			strings.EqualFold(canonical, h.appOrigin)
 	}
 	host := firstNonEmptyString(strings.TrimSpace(request.Header.Get("X-Forwarded-Host")), request.Host)
 	return strings.EqualFold(parsed.Host, host)

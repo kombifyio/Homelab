@@ -316,10 +316,12 @@ func (o *Orchestrator) rehydrateDueProviderDecommissionJob(
 	if err := o.ensureDurablePendingJob(rehydrated, tenantID); err != nil {
 		return fmt.Errorf("rehydrate provider-decommission job %s: validate durable fence: %w", persisted.ID, err)
 	}
+	guard, undo := o.registerJobPersistGuard(rehydrated.Snapshot().ID)
 	if err := o.queue.Enqueue(rehydrated); err != nil {
+		undo()
 		return fmt.Errorf("rehydrate provider-decommission job %s: enqueue: %w", persisted.ID, err)
 	}
-	o.startRehydratedJobProgressSync(rehydrated.Snapshot().ID, tenantID)
+	o.startRehydratedJobProgressSync(rehydrated.Snapshot().ID, tenantID, guard)
 	return nil
 }
 
@@ -327,10 +329,13 @@ func (o *Orchestrator) rehydrateDueProviderDecommissionJob(
 // until a local worker has won StartJob. A generic initial pending snapshot
 // would erase job_wait before the durable execution fence, recreating the
 // stranded-job failure if the process died in that window.
-func (o *Orchestrator) startRehydratedJobProgressSync(jobID, tenantID string) {
+func (o *Orchestrator) startRehydratedJobProgressSync(jobID, tenantID string, guard *jobPersistGuard) {
 	o.wg.Add(1)
 	go func() {
 		defer o.wg.Done()
+		// A loop that ends before the progress loop takes over removes the
+		// job instance's guard itself.
+		defer o.releaseJobPersistGuard(jobID, guard)
 		ticker := time.NewTicker(10 * time.Millisecond)
 		defer ticker.Stop()
 		for {
@@ -350,7 +355,7 @@ func (o *Orchestrator) startRehydratedJobProgressSync(jobID, tenantID string) {
 			if snapshot.State == jobs.JobStatePending && snapshot.StartedAt == nil {
 				continue
 			}
-			o.syncJobProgress(jobID, tenantID)
+			o.syncJobProgress(job, tenantID, guard)
 			return
 		}
 	}()

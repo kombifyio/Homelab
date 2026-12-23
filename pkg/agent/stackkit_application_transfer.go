@@ -105,21 +105,39 @@ func stackKitApplicationTransferArgs(workDir string, command *agentpb.StackKitCo
 		}
 		args = []string{"backup", "transfer-serve", "--target", exportDir, "--peer", peer, "--port", strconv.Itoa(stackkitcommand.ApplicationTransferPort), "--open-firewall", "--ttl", "10m"}
 	case stackkitcommand.TransferStepPush:
-		tokenPath, tokenErr := write("relay-upload-token", []byte(request.RelayToken))
-		if tokenErr != nil {
-			return fail(tokenErr)
+		args = []string{"backup", "transfer-push", "--target", exportDir, "--to", request.RelayURL}
+		// A presigned URL carries its own authorization; the object store
+		// refuses a second mechanism, so no bearer token reaches the CLI.
+		if !request.PresignedRelay {
+			tokenPath, tokenErr := write("relay-upload-token", []byte(request.RelayToken))
+			if tokenErr != nil {
+				return fail(tokenErr)
+			}
+			args = append(args, "--token-file", tokenPath)
 		}
-		args = []string{"backup", "transfer-push", "--target", exportDir, "--to", request.RelayURL, "--token-file", tokenPath, "--ttl", "10m"}
+		pushTTL := stackkitcommand.ApplicationTransferBearerPushTTL
+		if request.PresignedRelay {
+			pushTTL = stackkitcommand.ApplicationTransferPresignedPushTTL
+		}
+		args = append(args, "--ttl", pushTTL.String())
 		if request.AllowInsecureLoopback {
 			args = append(args, "--allow-insecure-loopback")
 		}
 	case stackkitcommand.TransferStepFetch:
 		if request.RelayURL != "" {
-			tokenPath, tokenErr := write("relay-download-token", []byte(request.RelayToken))
-			if tokenErr != nil {
-				return fail(tokenErr)
+			args = []string{"backup", "transfer-fetch", "--from-url", request.RelayURL}
+			if !request.PresignedRelay {
+				tokenPath, tokenErr := write("relay-download-token", []byte(request.RelayToken))
+				if tokenErr != nil {
+					return fail(tokenErr)
+				}
+				args = append(args, "--token-file", tokenPath)
 			}
-			args = []string{"backup", "transfer-fetch", "--from-url", request.RelayURL, "--token-file", tokenPath, "--archive-sha256", request.ArchiveSHA256, "--wait", "5m"}
+			fetchWait := stackkitcommand.ApplicationTransferBearerFetchWait
+			if request.PresignedRelay {
+				fetchWait = stackkitcommand.ApplicationTransferPresignedFetchWait
+			}
+			args = append(args, "--archive-sha256", request.ArchiveSHA256, "--wait", fetchWait.String())
 			if request.AllowInsecureLoopback {
 				args = append(args, "--allow-insecure-loopback")
 			}

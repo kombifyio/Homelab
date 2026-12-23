@@ -4,11 +4,13 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
 	"strings"
 	"time"
 
 	"github.com/kombifyio/homelab/pkg/core"
 	"github.com/kombifyio/homelab/pkg/runtimeidentity"
+	"github.com/kombifyio/homelab/pkg/specv2"
 	"github.com/kombifyio/homelab/pkg/unifier"
 )
 
@@ -97,6 +99,9 @@ func DeployHandler(cfg *ProvisionConfig) JobHandler {
 		if err := rollout.runRestoreDrill(ctx); err != nil {
 			return err
 		}
+		// A Modern Homelab whose Cloud server is not confirmed at home yet
+		// asks the person now (S6a2). The homelab is ready either way.
+		rollout.confirmModernMember(ctx)
 
 		return rollout.finalize(ctx, prep, art)
 	}
@@ -229,7 +234,38 @@ func rematerializeDeployProjection(persister *unifier.SpecPersister, job *Job) e
 	if strings.TrimSpace(path) == "" {
 		return fmt.Errorf("native-v2 deploy snapshot has no %s projection", payloadKeyStackSpecV2)
 	}
+	// When stack-spec.yaml already holds a canonical v2 document from an
+	// earlier rollout (e.g. founding of a Modern Homelab), canonicalStackSpecFor
+	// executes it directly instead of reading stack-spec.projected.v2.json.
+	// Refresh it from this dispatch's stack_spec_v2 snapshot so later changes
+	// never replay the earlier document.
+	if existingStackSpecIsCanonicalV2(persister) {
+		stackSpecBytes, specErr := stackKitSpecBytesForPayload(job.Payload)
+		if specErr != nil {
+			return fmt.Errorf("serialize canonical StackSpec handoff: %w", specErr)
+		}
+		if len(stackSpecBytes) > 0 {
+			if _, _, saveErr := persister.SaveStackSpecBytes(stackSpecBytes); saveErr != nil {
+				return fmt.Errorf("refresh canonical StackSpec handoff: %w", saveErr)
+			}
+		}
+	}
 	return nil
+}
+
+func existingStackSpecIsCanonicalV2(persister *unifier.SpecPersister) bool {
+	if persister == nil || !persister.StackSpecExists() {
+		return false
+	}
+	data, err := os.ReadFile(persister.GetStackSpecPath()) // #nosec G304 -- path is the stack's own persisted handoff from SpecPersister.
+	if err != nil {
+		return false
+	}
+	document, err := decodeStackSpecDocument(data)
+	if err != nil {
+		return false
+	}
+	return specv2.RequireCanonicalV2(document) == nil
 }
 
 // deployResolveManagedTarget resolves the managed VM lease runtime target,

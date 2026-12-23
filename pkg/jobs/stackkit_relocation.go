@@ -21,6 +21,15 @@ import (
 // secret to both.
 const JobTypeWorkloadRelocation JobType = "workload_relocation"
 
+// JobTypeWorkloadRelocationUnwind stops the destination of an interrupted
+// move and resumes its source (homelab/docs/APPLICATION-MOVE-UNWIND.md). The
+// owner's unwind route claims and enqueues it.
+const JobTypeWorkloadRelocationUnwind JobType = "workload_relocation_unwind"
+
+// WorkloadRelocationUnwindStateField is the unwind job's own result field
+// naming how its attempt ended; "done" means the source runs again.
+const WorkloadRelocationUnwindStateField = "unwind_state"
+
 // WorkloadRelocationResultField holds the secret-free outcome of a move.
 const WorkloadRelocationResultField = "workload_relocation"
 
@@ -368,7 +377,7 @@ func runWorkloadRelocation(ctx context.Context, cfg StackKitLifecycleConfig, job
 		base.RelocationTransferID = "" // Delivery has its own operation-bound command vocabulary.
 		base.WalletItemID, base.WalletItemRotate = req.WalletItemID, req.WalletItemRotate
 		delivered := map[string]interface{}{}
-		target, version, err := deliverWalletItem(ctx, cfg, job, q, base, release, delivered)
+		target, version, err := deliverWalletItem(ctx, cfg, job, q, base, release, delivered, nil)
 		outcome[side.name+"_wallet_delivery"] = delivered
 		if err != nil {
 			return finish(fmt.Errorf("the move's Wallet item did not reach the %s server: %w", side.name, err))

@@ -1,6 +1,6 @@
 {
-  "sourceSha": "713a0df852b5683ceba7c1e533c3d337aace32a3",
-  "catalogSha256": "34f7bcf22d209ad2e59705ec04ea5c026a9f2055220fa2a4e5a066fcb93cb2fa",
+  "sourceSha": "52b56357e12049c89390cdb133ac5d6e055bc4fd",
+  "catalogSha256": "a27723a88c4d9d0a7be7b926643a0ac6b8afa300d3e11a4234b40fb8b616d82f",
   "peaksMiB": {
     "stackkits-adguard-home-runtime/high": {
       "peakMiB": 29.55,
@@ -21,26 +21,6 @@
     "stackkits-cloudreve-runtime/standard": {
       "peakMiB": 108.9,
       "evidenceSha256": "a48ffe116e42395439205a30136b97f7fdc2ffcdbc3d7679f344fbc87feaaff8"
-    },
-    "stackkits-guacamole-runtime/high": {
-      "peakMiB": 193.16,
-      "evidenceSha256": "9a92ed2e7792bde621d1119a5e19088215a6da3aa6ac8e9e3f8905b6ec660ece"
-    },
-    "stackkits-guacamole-runtime/low": {
-      "peakMiB": 204.21,
-      "evidenceSha256": "515612537531482727b82006a721a867c098b3200b32d1c29d2af158318ced29"
-    },
-    "stackkits-guacamole-runtime/standard": {
-      "peakMiB": 271.1,
-      "evidenceSha256": "6981941eeb3f04dc8118495518c71f3bab5ea9640968d5079c098e0ca69724ff"
-    },
-    "stackkits-home-assistant-runtime/low": {
-      "peakMiB": 436.9,
-      "evidenceSha256": "f0c5b8c56b61050a74b90b7629ec9932e38cc4bacca1b49fbcf4c6339f968018"
-    },
-    "stackkits-home-assistant-runtime/standard": {
-      "peakMiB": 425.2,
-      "evidenceSha256": "2ffbb118319b37a2128ace460ad11e824961bc56e8543aa840c29d338e1a078b"
     },
     "stackkits-immich-lite-runtime/low": {
       "peakMiB": 1123.32,

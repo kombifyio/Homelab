@@ -51,11 +51,21 @@ func (h inventoryHandlers) httpCreateProtection(e *httpx.Event) error {
 		return tenantErr
 	}
 	unavailable := map[string]any{"reason_code": "create_protection_unavailable", "retryable": true}
-	if h.createProtection == nil {
+	if h.createProtectionForOffering == nil && h.createProtection == nil {
 		return httpx.Error(e, http.StatusServiceUnavailable, ksapi.ErrCodeUnavailable, createProtectionSurface.title, unavailable)
 	}
 	query := e.Request.URL.Query()
-	protection, err := h.createProtection(e.Request.Context(), tenantID, query.Get("provider_id"), query.Get("region"))
+	var (
+		protection providercontrol.CreateProtection
+		err        error
+	)
+	if h.createProtectionForOffering != nil {
+		protection, err = h.createProtectionForOffering(
+			e.Request.Context(), tenantID, query.Get("provider_id"), query.Get("region"), query.Get("offering_id"),
+		)
+	} else {
+		protection, err = h.createProtection(e.Request.Context(), tenantID, query.Get("provider_id"), query.Get("region"))
+	}
 	if errors.Is(err, providercontrol.ErrInvalidRequest) {
 		return httpx.BadRequest(e, "Select a provider and region, then refresh the protection state.",
 			map[string]any{"reason_code": "invalid_create_scope"})

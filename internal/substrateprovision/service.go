@@ -37,12 +37,28 @@ type Result struct {
 	GuestID     int    `json:"guest_id"`
 	ProfileID   string `json:"profile_id"`
 }
+type HomeGraphProjector interface {
+	Trigger(tenantID, ownerSubjectID, substrateServerID string)
+}
+
 type Service struct {
 	db        *sql.DB
 	admission Admission
+	projector HomeGraphProjector
 }
 
-func New(database *sql.DB, admission Admission) *Service { return &Service{database, admission} }
+func New(database *sql.DB, admission Admission) *Service {
+	return &Service{db: database, admission: admission}
+}
+
+// WithHomeGraphProjector attaches a best-effort Home Graph projector invoked
+// after a managed Proxmox VM lease is admitted (platform-184qg0.6).
+func (s *Service) WithHomeGraphProjector(projector HomeGraphProjector) *Service {
+	if s != nil {
+		s.projector = projector
+	}
+	return s
+}
 
 // Get returns the immutable reservation. Readiness is owned by the referenced
 // provider operation; a reserved guest is not evidence of a running appliance.
@@ -174,6 +190,10 @@ func (s *Service) Prepare(ctx context.Context, r Request) (Result, error) {
 	if err = ValidatePlacement(r.Placement, observed.Inventory); err != nil {
 		return Result{}, err
 	}
+	importStorage, err := ResolveImportStorage(r.Placement, observed.Inventory)
+	if err != nil {
+		return Result{}, err
+	}
 	image, ok := bound.Images[r.Placement.ProfileID]
 	if !ok || image != observed.Images[r.Placement.ProfileID] {
 		return Result{}, errors.New("profile image pin unavailable")
@@ -212,7 +232,7 @@ func (s *Service) Prepare(ctx context.Context, r Request) (Result, error) {
 	if err = tx.Commit(); err != nil {
 		return Result{}, err
 	}
-	guest := substrate.GuestSpec{GuestIdentity: substrate.GuestIdentity{ID: guestID, Name: "kombify-" + hex.EncodeToString(identity[:8]), OperationTag: "kombify-op-" + hex.EncodeToString(identity[:])}, ProfileID: r.Placement.ProfileID, CPU: r.Placement.CPU, MemoryMiB: r.Placement.MemoryMiB, DiskGiB: r.Placement.DiskGiB, Storage: r.Placement.Storage, Bridge: r.Placement.Bridge, Isolated: r.Placement.Isolated, ImageImport: substrate.ImageImport{Image: image, Storage: r.Placement.Storage}, Enrollment: substrate.IsUbuntuProfile(r.Placement.ProfileID), Accelerator: r.Placement.Accelerator}
+	guest := substrate.GuestSpec{GuestIdentity: substrate.GuestIdentity{ID: guestID, Name: "kombify-" + hex.EncodeToString(identity[:8]), OperationTag: "kombify-op-" + hex.EncodeToString(identity[:])}, ProfileID: r.Placement.ProfileID, CPU: r.Placement.CPU, MemoryMiB: r.Placement.MemoryMiB, DiskGiB: r.Placement.DiskGiB, Storage: r.Placement.Storage, Bridge: r.Placement.Bridge, Isolated: r.Placement.Isolated, ImageImport: substrate.ImageImport{Image: image, Storage: importStorage}, Enrollment: substrate.IsUbuntuProfile(r.Placement.ProfileID), Accelerator: r.Placement.Accelerator}
 	desired, err := json.Marshal(substrate.ExecutionSpec{Action: "provision", Guest: guest})
 	if err != nil {
 		return Result{}, err
@@ -227,6 +247,9 @@ func (s *Service) Prepare(ctx context.Context, r Request) (Result, error) {
 	})
 	if err != nil {
 		return Result{}, err
+	}
+	if s.projector != nil {
+		s.projector.Trigger(r.TenantID, r.OwnerID, r.Placement.ServerID)
 	}
 	return Result{LeaseID: result.LeaseID, ServerID: result.RuntimeServerID, OperationID: result.Operation.Command.OperationID, GuestID: guestID, ProfileID: r.Placement.ProfileID}, nil
 }

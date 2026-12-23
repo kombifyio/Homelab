@@ -10,7 +10,10 @@ import (
 )
 
 type CustomerRegistryIssuer func(ctx context.Context, tenantID, ownerID, stackID, workerID, product string) ([]byte, error)
-type CustomerRegistryRenewal func(context.Context, StackKitLifecycleRequest, string) (string, error)
+
+// CustomerRegistryRenewal writes a fresh pull grant of product for server into
+// the owner's Wallet and returns its item id.
+type CustomerRegistryRenewal func(ctx context.Context, req StackKitLifecycleRequest, product string, server WalletHostTarget) (string, error)
 
 func copyRegistryOutcomes(destination, source map[string]interface{}) {
 	for _, key := range []string{"wiki_registry", "paperwork_registry"} {
@@ -21,8 +24,9 @@ func copyRegistryOutcomes(destination, source map[string]interface{}) {
 }
 
 type registryWorkload struct {
-	Enabled   *bool `json:"enabled"`
-	Placement struct {
+	Alternative string `json:"alternative"`
+	Enabled     *bool  `json:"enabled"`
+	Placement   struct {
 		NodeRefs []string `json:"nodeRefs"`
 		SiteRefs []string `json:"siteRefs"`
 	} `json:"placement"`
@@ -75,11 +79,11 @@ func renewCustomerRegistryPull(ctx context.Context, cfg StackKitLifecycleConfig,
 		if req.Operation == StackKitLifecycleApplicationUpdate && req.UseCase != product {
 			continue
 		}
-		needed, err := customerRegistrySelected(raw, nodeRef, product)
+		selection, err := customerRegistrySelected(raw, nodeRef, product)
 		if err != nil {
 			return err
 		}
-		if !needed {
+		if selection == registryAbsent {
 			if req.UseCase == product {
 				return errors.New(product + " is not selected on this server")
 			}
@@ -87,41 +91,68 @@ func renewCustomerRegistryPull(ctx context.Context, cfg StackKitLifecycleConfig,
 		}
 		// The Wiki digest above was checked against committed authority,
 		// rather than treating this candidate as its own admission.
-		if req.Offline {
+		if req.Offline || selection == registryPublicImage {
 			continue
 		}
 		if cfg.CustomerRegistryRenew == nil || cfg.WalletHostDelivery == nil {
 			return errors.New(product + " registry renewal requires the connected server and Wallet host delivery")
 		}
-		itemID, err := cfg.CustomerRegistryRenew(ctx, req, product)
-		if err != nil {
-			return err
-		}
-		productOutcome := map[string]interface{}{"wallet_item_id": itemID}
-		outcome[product+"_registry"] = productOutcome
+		productOutcome := map[string]interface{}{}
 		delivery := req
-		delivery.WalletItemID, delivery.registryItem, delivery.registryProduct, delivery.WalletItemRotate = itemID, itemID, product, false
-		if _, _, err := deliverWalletItemToNode(ctx, cfg, jobID+"-"+product+"-registry", delivery, release, productOutcome, func(string, int, string) {}); err != nil {
+		delivery.registryProduct = product
+		renew := func(server WalletHostTarget) (string, bool, error) {
+			itemID, err := cfg.CustomerRegistryRenew(ctx, req, product, server)
+			if err == nil {
+				productOutcome["wallet_item_id"] = itemID
+			}
+			return itemID, false, err
+		}
+		_, _, err = deliverWalletItemToNode(ctx, cfg, jobID+"-"+product+"-registry", delivery, release, productOutcome, func(string, int, string) {}, renew)
+		if len(productOutcome) > 0 {
+			outcome[product+"_registry"] = productOutcome
+		}
+		if err != nil {
 			return err
 		}
 	}
 	return nil
 }
 
-func customerRegistrySelected(raw []byte, nodeRef, product string) (bool, error) {
+type registrySelection int
+
+const (
+	registryAbsent registrySelection = iota
+	registryPublicImage
+	registryCustomerImage
+)
+
+func customerRegistrySelected(raw []byte, nodeRef, product string) (registrySelection, error) {
 	var spec registrySelectionSpec
 	if err := json.Unmarshal(raw, &spec); err != nil {
-		return false, errors.New("customer registry could not read the approved workload selection")
+		return registryAbsent, errors.New("customer registry could not read the approved workload selection")
 	}
 	if len(spec.Workloads[product]) == 0 {
-		return false, nil
+		return registryAbsent, nil
 	}
 	var workload registryWorkload
 	if err := json.Unmarshal(spec.Workloads[product], &workload); err != nil {
-		return false, errors.New(product + " registry could not read the selected workload placement")
+		return registryAbsent, errors.New(product + " registry could not read the selected workload placement")
 	}
 	if workload.Enabled != nil && !*workload.Enabled {
-		return false, nil
+		return registryAbsent, nil
+	}
+	selection := registryCustomerImage
+	if product == ManagedWikiWorkload {
+		module, err := ManagedWikiRuntime(workload.Alternative)
+		if err != nil {
+			return registryAbsent, err
+		}
+		if module == DokuWikiModule {
+			if len(workload.SecretRefs) != 0 {
+				return registryAbsent, errors.New("DokuWiki does not accept registry or workload credentials")
+			}
+			selection = registryPublicImage
+		}
 	}
 	if len(workload.Placement.NodeRefs) == 0 {
 		for _, node := range spec.Nodes {
@@ -129,15 +160,18 @@ func customerRegistrySelected(raw []byte, nodeRef, product string) (bool, error)
 				workload.Placement.NodeRefs = append(workload.Placement.NodeRefs, node.ID)
 			}
 		}
-		if len(workload.Placement.NodeRefs) != 1 {
-			return false, errors.New(product + " registry requires an explicit workload node placement when its site does not resolve to one node")
+		if selection == registryCustomerImage && len(workload.Placement.NodeRefs) != 1 {
+			return registryAbsent, errors.New(product + " registry requires an explicit workload node placement when its site does not resolve to one node")
 		}
 	}
 	if !slices.Contains(workload.Placement.NodeRefs, nodeRef) {
-		return false, nil
+		return registryAbsent, nil
 	}
-	if workload.SecretRefs["registry-auth"] != "secret://stackkits/"+product+"/registry-auth" {
-		return false, errors.New(product + " registry-auth must use its fixed encrypted node custody slot")
+	if selection == registryPublicImage {
+		return selection, nil
 	}
-	return true, nil
+	if workload.SecretRefs["registry-auth"] != stackkitrelease.RegistryCustodyRef(product) {
+		return registryAbsent, errors.New(product + " registry-auth must use its fixed encrypted node custody slot")
+	}
+	return registryCustomerImage, nil
 }

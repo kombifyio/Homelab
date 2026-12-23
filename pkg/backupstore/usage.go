@@ -47,7 +47,7 @@ type BucketMeter struct {
 // The jurisdiction must match the one the buckets were created in: a meter
 // pointed at the wrong jurisdiction lists nothing and would report every
 // tenant as using zero bytes, admitting every over-quota account.
-func BucketMeterFromEnv(accountID, jurisdiction string) (*BucketMeter, error) {
+func BucketMeterFromEnv(ctx context.Context, accountID, jurisdiction string) (*BucketMeter, error) {
 	accessKey := strings.TrimSpace(os.Getenv("R2_ACCESS_KEY_ID"))
 	secretKey := strings.TrimSpace(os.Getenv("R2_SECRET_ACCESS_KEY"))
 	if accessKey == "" || secretKey == "" {
@@ -59,18 +59,18 @@ func BucketMeterFromEnv(accountID, jurisdiction string) (*BucketMeter, error) {
 	}
 	endpoint := strings.TrimSpace(os.Getenv("R2_ENDPOINT"))
 	if endpoint == "" {
-		return NewBucketMeter(expected, accessKey, secretKey)
+		return NewBucketMeter(ctx, expected, accessKey, secretKey)
 	}
 	if !sameS3Host(endpoint, expected) {
 		return nil, fmt.Errorf(
 			"backupstore usage: R2_ENDPOINT addresses a different R2 jurisdiction than %q; unset it or align it with the configured jurisdiction",
 			jurisdiction)
 	}
-	return NewBucketMeter(endpoint, accessKey, secretKey)
+	return NewBucketMeter(ctx, endpoint, accessKey, secretKey)
 }
 
-func NewBucketMeter(endpoint, accessKey, secretKey string) (*BucketMeter, error) {
-	awsCfg, err := config.LoadDefaultConfig(context.Background(),
+func NewBucketMeter(ctx context.Context, endpoint, accessKey, secretKey string) (*BucketMeter, error) {
+	awsCfg, err := config.LoadDefaultConfig(ctx,
 		config.WithCredentialsProvider(credentials.NewStaticCredentialsProvider(accessKey, secretKey, "")),
 		config.WithRegion("auto"),
 	)
@@ -113,6 +113,7 @@ func (m *BucketMeter) Measure(ctx context.Context, bucket string) (BucketUsage, 
 type StoredUsage struct {
 	TenantID    string
 	StackID     string
+	NodeRef     string
 	Bucket      string
 	StoredBytes int64
 	ObjectCount int64
@@ -136,8 +137,20 @@ func NewPostgresUsageStore(db *sql.DB) (*PostgresUsageStore, error) {
 }
 
 // Record persists one measurement, replacing the previous one for the stack.
-func (s *PostgresUsageStore) Record(ctx context.Context, tenantID, stackID string, usage BucketUsage) (StoredUsage, error) {
-	tenantID, stackID = strings.TrimSpace(tenantID), strings.TrimSpace(stackID)
+func (s *PostgresUsageStore) Record(ctx context.Context, tenantID, stackID, nodeRef string, usage BucketUsage) (StoredUsage, error) {
+	// While the old (tenant, stack) key stands, no usage row with a node_ref
+	// may be written (see Custodian.Ensure): a named node's measurement is
+	// not available yet, and admission simply goes on without it.
+	if strings.TrimSpace(nodeRef) != "" {
+		legacy, err := LegacyStackKeyStands(ctx, s.db, "stack_backup_usage")
+		if err != nil {
+			return StoredUsage{}, err
+		}
+		if legacy {
+			return StoredUsage{}, ErrStoreNotYetAvailable
+		}
+	}
+	tenantID, stackID, nodeRef = strings.TrimSpace(tenantID), strings.TrimSpace(stackID), strings.TrimSpace(nodeRef)
 	bucket := strings.TrimSpace(usage.Bucket)
 	if tenantID == "" || stackID == "" || bucket == "" {
 		return StoredUsage{}, fmt.Errorf("managed backup usage requires exact tenant, stack and bucket identity")
@@ -145,20 +158,20 @@ func (s *PostgresUsageStore) Record(ctx context.Context, tenantID, stackID strin
 	if usage.StoredBytes < 0 || usage.ObjectCount < 0 {
 		return StoredUsage{}, fmt.Errorf("managed backup usage cannot be negative")
 	}
-	stored := StoredUsage{TenantID: tenantID, StackID: stackID}
+	stored := StoredUsage{TenantID: tenantID, StackID: stackID, NodeRef: nodeRef}
 	err := s.withTenant(ctx, tenantID, func(tx *sql.Tx) error {
 		return tx.QueryRowContext(ctx, `
 			INSERT INTO stack_backup_usage (
-				tenant_id, stack_id, bucket, stored_bytes, object_count, measured_at
-			) VALUES ($1, $2, $3, $4, $5, now())
-			ON CONFLICT (tenant_id, stack_id) DO UPDATE SET
+				tenant_id, stack_id, node_ref, bucket, stored_bytes, object_count, measured_at
+			) VALUES ($1, $2, $3, $4, $5, $6, now())
+			ON CONFLICT (tenant_id, stack_id, node_ref) DO UPDATE SET
 				bucket = EXCLUDED.bucket,
 				stored_bytes = EXCLUDED.stored_bytes,
 				object_count = EXCLUDED.object_count,
 				measured_at = now(),
 				updated_at = now()
 			RETURNING bucket, stored_bytes, object_count, measured_at
-		`, tenantID, stackID, bucket, usage.StoredBytes, usage.ObjectCount).Scan(
+		`, tenantID, stackID, nodeRef, bucket, usage.StoredBytes, usage.ObjectCount).Scan(
 			&stored.Bucket, &stored.StoredBytes, &stored.ObjectCount, &stored.MeasuredAt)
 	})
 	if err != nil {
@@ -168,18 +181,18 @@ func (s *PostgresUsageStore) Record(ctx context.Context, tenantID, stackID strin
 }
 
 // Usage loads the last measurement for a stack.
-func (s *PostgresUsageStore) Usage(ctx context.Context, tenantID, stackID string) (StoredUsage, error) {
-	tenantID, stackID = strings.TrimSpace(tenantID), strings.TrimSpace(stackID)
+func (s *PostgresUsageStore) Usage(ctx context.Context, tenantID, stackID, nodeRef string) (StoredUsage, error) {
+	tenantID, stackID, nodeRef = strings.TrimSpace(tenantID), strings.TrimSpace(stackID), strings.TrimSpace(nodeRef)
 	if tenantID == "" || stackID == "" {
 		return StoredUsage{}, fmt.Errorf("managed backup usage requires exact tenant and stack identity")
 	}
-	stored := StoredUsage{TenantID: tenantID, StackID: stackID}
+	stored := StoredUsage{TenantID: tenantID, StackID: stackID, NodeRef: nodeRef}
 	err := s.withTenant(ctx, tenantID, func(tx *sql.Tx) error {
 		return tx.QueryRowContext(ctx, `
 			SELECT bucket, stored_bytes, object_count, measured_at
 			FROM stack_backup_usage
-			WHERE tenant_id = $1 AND stack_id = $2
-		`, tenantID, stackID).Scan(
+			WHERE tenant_id = $1 AND stack_id = $2 AND node_ref = $3
+		`, tenantID, stackID, nodeRef).Scan(
 			&stored.Bucket, &stored.StoredBytes, &stored.ObjectCount, &stored.MeasuredAt)
 	})
 	if errors.Is(err, sql.ErrNoRows) {
@@ -219,6 +232,7 @@ func (s *PostgresUsageStore) withTenant(ctx context.Context, tenantID string, fn
 type UsageTarget struct {
 	TenantID string
 	StackID  string
+	NodeRef  string
 	Bucket   string
 }
 
@@ -253,7 +267,7 @@ func Sweep(ctx context.Context, meter *BucketMeter, store *PostgresUsageStore, t
 			continue
 		}
 		usage.Bucket = target.Bucket
-		recorded, err := store.Record(ctx, target.TenantID, target.StackID, usage)
+		recorded, err := store.Record(ctx, target.TenantID, target.StackID, target.NodeRef, usage)
 		if err != nil {
 			outcome.Err = err
 			outcomes = append(outcomes, outcome)

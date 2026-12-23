@@ -15,3 +15,7 @@ func WithHostedProfileDial(context.Context, string, string, func(context.Context
 func AcquireHostedProfile(context.Context) (func(), error) {
 	return nil, errors.New("RIL applied profile locking requires Linux")
 }
+
+func changeActivation(context.Context) (func(), error) {
+	return nil, errors.New("RIL applied profile locking requires Linux")
+}

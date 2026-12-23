@@ -31,10 +31,17 @@ type serverMaintenanceJobView struct {
 	Failure      *serverMaintenanceFailure    `json:"failure,omitempty"`
 	Result       map[string]any               `json:"result"`
 	Reboot       *serverMaintenanceRebootView `json:"reboot,omitempty"`
-	DeadlineAt   *time.Time                   `json:"deadline_at,omitempty"`
-	CreatedAt    time.Time                    `json:"created_at"`
-	UpdatedAt    time.Time                    `json:"updated_at"`
-	CompletedAt  *time.Time                   `json:"completed_at,omitempty"`
+	// Progress, Phases and CurrentPhase project the job state onto the
+	// maintenance timeline (requested, acknowledged or applying, returned or
+	// applied). They are a projection of the ledger state, never a measurement
+	// of the node, and there is no estimate.
+	Progress     int            `json:"progress"`
+	Phases       []jobPhaseView `json:"phases"`
+	CurrentPhase string         `json:"current_phase,omitempty"`
+	DeadlineAt   *time.Time     `json:"deadline_at,omitempty"`
+	CreatedAt    time.Time      `json:"created_at"`
+	UpdatedAt    time.Time      `json:"updated_at"`
+	CompletedAt  *time.Time     `json:"completed_at,omitempty"`
 }
 
 type serverMaintenanceFailure struct {
@@ -107,6 +114,7 @@ func serverMaintenanceJobResponse(job controlplane.ServerMaintenanceJob, server 
 		Result: map[string]any{}, DeadlineAt: job.DeadlineAt,
 		CreatedAt: job.CreatedAt, UpdatedAt: job.UpdatedAt, CompletedAt: job.CompletedAt,
 	}
+	view.Progress, view.Phases, view.CurrentPhase = serverMaintenanceProgress(job)
 	view.ImpactDigest, _ = job.Result[controlplane.ServerMaintenanceImpactDigestKey].(string)
 	for _, key := range serverMaintenanceResultKeys {
 		if value, ok := job.Result[key]; ok {
@@ -242,4 +250,57 @@ func serverMaintenanceFailureFor(code string) *serverMaintenanceFailure {
 		Code: code, Retryable: guidance.retryable,
 		UserGuidance: denial.UserGuidance{Title: guidance.title, Body: guidance.body, NextSteps: guidance.steps},
 	}
+}
+
+// serverMaintenanceProgress projects a maintenance job onto its timeline. A
+// reboot runs requested, acknowledged, node_returned; an OS update plan or
+// update runs requested, applying, applied.
+func serverMaintenanceProgress(job controlplane.ServerMaintenanceJob) (int, []jobPhaseView, string) {
+	ids := []string{"requested", "applying", "applied"}
+	if job.Action == controlplane.ServerMaintenanceActionReboot {
+		ids = []string{"requested", "acknowledged", "node_returned"}
+	}
+	var current int // index of the phase the job is in
+	var progress int
+	switch job.State {
+	case controlplane.ServerMaintenanceStateQueued:
+		current, progress = 0, 5
+	case controlplane.ServerMaintenanceStateRunning:
+		current, progress = 1, 35
+	case controlplane.ServerMaintenanceStateWaiting:
+		current, progress = 1, 60
+	case controlplane.ServerMaintenanceStateAwaitingNodeReturn:
+		current, progress = 2, 66
+	case controlplane.ServerMaintenanceStateCompleted:
+		current, progress = len(ids), 100
+	default: // failed, cancelled
+		current, progress = 1, 35
+		if job.Action == controlplane.ServerMaintenanceActionReboot && stringFromAnyMap(job.Result, "boot_id_before") != "" {
+			current, progress = 2, 66
+		}
+	}
+	failed := job.State == controlplane.ServerMaintenanceStateFailed || job.State == controlplane.ServerMaintenanceStateCancelled
+	phases := make([]jobPhaseView, len(ids))
+	currentID := ""
+	for i, id := range ids {
+		phase := jobPhaseView{ID: id, Status: "pending"}
+		switch {
+		case i < current:
+			phase.Status = "completed"
+			phase.ObservedAt = job.UpdatedAt.UTC().Format(time.RFC3339)
+			if i == 0 {
+				phase.ObservedAt = job.CreatedAt.UTC().Format(time.RFC3339)
+			}
+		case i == current && failed:
+			phase.Status, phase.Message = "failed", job.ReasonCode
+			phase.ObservedAt = job.UpdatedAt.UTC().Format(time.RFC3339)
+			currentID = id
+		case i == current:
+			phase.Status = "running"
+			phase.ObservedAt = job.UpdatedAt.UTC().Format(time.RFC3339)
+			currentID = id
+		}
+		phases[i] = phase
+	}
+	return progress, phases, currentID
 }

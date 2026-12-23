@@ -185,7 +185,7 @@ func (s *MemoryStore) activeNodeJobLocked(tenantID, agentID, stackID string) *Jo
 	agentID, stackID = strings.TrimSpace(agentID), strings.TrimSpace(stackID)
 	var oldest *Job
 	for _, job := range s.jobs {
-		if job.TenantID != tenantID || (!nodeJobActive(job.State) && !relocationHoldsExecution(job)) {
+		if job.TenantID != tenantID || (!nodeJobActive(job.State) && !relocationFencesExecution(job)) {
 			continue
 		}
 		targets := existingJobExecutionTargets(job)

@@ -42,6 +42,11 @@ func (p nodeLifecycleNotificationProjector) ProjectServerEvent(ctx context.Conte
 		return nil
 	}
 	for _, transition := range result.Transitions {
+		// A transition inside the owner's maintenance window is planned: it
+		// raises neither node.unreachable nor node.recovered.
+		if controlplane.ServerMaintenanceActiveAt(*server, transition.ObservedAt) {
+			continue
+		}
 		event, ok := nodeLifecycleProductEvent(*server, transition)
 		if !ok {
 			continue
@@ -56,6 +61,12 @@ func (p nodeLifecycleNotificationProjector) ProjectServerEvent(ctx context.Conte
 		}
 	}
 	return nil
+}
+
+// nodeNoticeKey identifies the notice about one connection transition; the
+// projector adds the channel.
+func nodeNoticeKey(nodeID string, transitionID int64, eventKey string) string {
+	return fmt.Sprintf("homelab:node:%s:transition:%d:%s", strings.TrimSpace(nodeID), transitionID, eventKey)
 }
 
 func nodeLifecycleProductEvent(server controlplane.ServerRuntime, transition controlplane.ServerStateTransition) (productnotifications.ProductEvent, bool) {
@@ -88,7 +99,7 @@ func nodeLifecycleProductEvent(server controlplane.ServerRuntime, transition con
 		Topic:          topic,
 		Auth0UserID:    strings.TrimSpace(server.OwnerSubjectID),
 		TenantID:       strings.TrimSpace(server.TenantID),
-		IdempotencyKey: fmt.Sprintf("homelab:node:%s:transition:%d:%s", strings.TrimSpace(server.NodeID), transition.ID, eventKey),
+		IdempotencyKey: nodeNoticeKey(server.NodeID, transition.ID, eventKey),
 		SourceApp:      notificationSourceApp,
 		EventKey:       eventKey,
 		SubjectRef:     "node:" + strings.TrimSpace(server.NodeID),

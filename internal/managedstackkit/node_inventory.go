@@ -7,11 +7,14 @@ import (
 	"sort"
 )
 
-// NodeChannel is the execution channel one node of a multi-node kit owns.
+// NodeChannel is the execution channel one node of a multi-node kit owns,
+// plus optional Guard-observed node inventory facts for remote Fleet members
+// that cannot locally probe themselves during generation.
 type NodeChannel struct {
-	ChannelRef string
-	SiteRef    string
-	NodeRef    string
+	ChannelRef    string
+	SiteRef       string
+	NodeRef       string
+	ObservedFacts map[string]any
 }
 
 // BuildNodeInventory binds every node of a multi-node kit to the enrolled
@@ -63,7 +66,17 @@ func BuildNodeInventory(resolvedPlan []byte, nodes []NodeChannel, executableSHA2
 			"operationsProcess": map[string]any{"executable": process.Executable, "executableSha256": process.ExecutableSHA256},
 		}
 	}
-	encoded, err := json.Marshal(map[string]any{"schemaVersion": "stackkit.inventory/v1", "executionChannels": channels})
+	document := map[string]any{"schemaVersion": "stackkit.inventory/v1", "executionChannels": channels}
+	observedNodes := make(map[string]any)
+	for _, node := range nodes {
+		if len(node.ObservedFacts) > 0 {
+			observedNodes[node.NodeRef] = node.ObservedFacts
+		}
+	}
+	if len(observedNodes) > 0 {
+		document["nodes"] = observedNodes
+	}
+	encoded, err := json.Marshal(document)
 	if err != nil {
 		return nil, fmt.Errorf("encode managed StackKits Inventory: %w", err)
 	}

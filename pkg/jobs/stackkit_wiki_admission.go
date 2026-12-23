@@ -16,6 +16,7 @@ import (
 
 const ManagedWikiWorkload = "wiki"
 const ManagedWikiModule = "stackkits-wiki-runtime"
+const DokuWikiModule = "stackkits-dokuwiki-runtime"
 const ManagedWikiInstallAdmissionKey = "managed_wiki_install_admission"
 
 var ErrManagedWikiInstallNotAdmitted = controlplane.ErrManagedWikiInstallNotAdmitted
@@ -55,7 +56,7 @@ func UnofferedUseCases(catalog stackkitrelease.UseCaseCatalog, wikiAdmitted bool
 	if wikiAdmitted {
 		return nil
 	}
-	return append(catalog.UseCasesForModule(ManagedWikiModule), ManagedWikiWorkload)
+	return append(slices.Concat(catalog.UseCasesForModule(ManagedWikiModule), catalog.UseCasesForModule(DokuWikiModule)), ManagedWikiWorkload)
 }
 
 // OfferedUseCaseCatalog is the catalog without UnofferedUseCases.
@@ -199,6 +200,18 @@ func SameManagedWikiSelection(left, right []byte) (bool, error) {
 	return a == b, err
 }
 
+// ManagedWikiRuntime binds admission and preservation to the selected backend.
+func ManagedWikiRuntime(alternative string) (string, error) {
+	switch alternative {
+	case "", "wiki":
+		return ManagedWikiModule, nil
+	case "dokuwiki":
+		return DokuWikiModule, nil
+	default:
+		return "", errors.New("unknown managed Wiki alternative")
+	}
+}
+
 func managedWikiInstallDigest(raw []byte) (string, error) {
 	if len(raw) == 0 {
 		return "", nil
@@ -251,11 +264,15 @@ func managedWikiInstallDigest(raw []byte) (string, error) {
 			}
 		}
 	}
+	module, err := ManagedWikiRuntime(workload.Alternative)
+	if err != nil {
+		return "", err
+	}
 	canonical, err := json.Marshal(struct {
 		Workload map[string]any
 		Module   any
 		Nodes    []map[string]any
-	}{contract, document.Modules[ManagedWikiModule], selectedDefinitions})
+	}{contract, document.Modules[module], selectedDefinitions})
 	if err != nil {
 		return "", err
 	}

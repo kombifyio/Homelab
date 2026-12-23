@@ -5,10 +5,11 @@
   import UseCasePlacement from "#lib/components/hub/UseCasePlacement.svelte";
   import ConfigurationFlow from "#lib/components/hub/ConfigurationFlow.svelte";
   import { tr } from "#lib/i18n.svelte.js";
+  import { BUILDER_GOALS, managedSetupGoals } from "#lib/wizard/builder-goals.js";
   import {
-    BUILDER_GOALS,
     BUILDER_PLACEMENTS,
     readBuilderPlan,
+    setupGoalsConfig,
     builderWizardConfig,
   } from "#lib/wizard/builder-handoff.js";
   import { loadWizardDraft, saveWizardDraft } from "#lib/wizard/draft-storage.js";
@@ -93,8 +94,20 @@
   const creationUseCase = $derived(
     creationUseCaseHandoffKey(page.url.searchParams),
   );
+  const managedGoals = $derived(managedSetupGoals(page.url.searchParams));
+  // Capture handed-over goals before clearHandoffParams strips them from the URL.
+  const handedInitialConfig = untrack(() => {
+    const useCaseConfig = creationUseCaseWizardConfig(page.url.searchParams);
+    if (useCaseConfig) return useCaseConfig;
+    const initialManagedGoals = managedSetupGoals(page.url.searchParams);
+    return initialManagedGoals.length
+      ? setupGoalsConfig(initialManagedGoals)
+      : undefined;
+  });
   const initialConfig = $derived(
-    creationUseCaseWizardConfig(page.url.searchParams),
+    creationUseCaseWizardConfig(page.url.searchParams) ??
+      (managedGoals.length ? setupGoalsConfig(managedGoals) : undefined) ??
+      handedInitialConfig,
   );
 
   function clearHandoffParams() {
@@ -193,8 +206,8 @@
         draftScope={`stack-builder-${builderSession}`}
       />
     {:else if creationUseCase && initialConfig}
-      <!-- A link for one use case (the dashboard, Cloud's first setup): the
-           server comes first, then that use case alone. -->
+      <!-- Existing servers offer the focused use case; a first homelab keeps
+           the full selection with this use case preselected. -->
       <UseCasePlacement
         {initialConfig}
         focusGoal={creationUseCase}
@@ -209,7 +222,7 @@
       />
     {:else}
       <!-- The owner's existing servers are offered on the Server step. -->
-      <UseCasePlacement />
+      <UseCasePlacement {initialConfig} />
     {/if}
   {/key}
 {/if}

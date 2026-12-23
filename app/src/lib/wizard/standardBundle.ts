@@ -50,11 +50,14 @@ export const ADVANCED_USE_CASE_GOALS = [
 export type AudienceConfigKey = "onlyMe" | "familyFriends" | "public";
 export type AccessModeValue = "home" | "anywhere";
 export type VpnValue = "headscale" | "wireguard" | "none";
-export type StackKitFoundationValue = "basement-kit" | "cloud-kit";
+export type StackKitFoundationValue =
+  | "basement-kit"
+  | "cloud-kit"
+  | "modern-homelab";
 export type RegistryNodeRoleValue = "foundation" | "worker" | "storage";
 export type ServerProvisioningModeValue =
   "kombify-cloud" | "connect-remote" | "install-command" | "hypervisor";
-export type ManagedProviderIDValue = "centron" | "ionos";
+export type ManagedProviderIDValue = "centron" | "ionos" | "gcp";
 export type IonosDatacenterValue = "de/fra" | "de/txl" | "us/ewr";
 
 export type StandardBundleServiceKey =
@@ -208,6 +211,7 @@ export interface StandardBundleDefinition {
 
 export const USER_OWNED_STACKKIT_REF = "basement-kit";
 export const CLOUD_STACKKIT_REF = "cloud-kit";
+export const MODERN_STACKKIT_REF = "modern-homelab";
 
 export function normalizeInstallableKitSlug(
   raw: string,
@@ -637,6 +641,14 @@ export const ACTIVE_STANDARD_BUNDLE: StandardBundleDefinition = {
         },
         testId: "foundation-cloud-kit",
       },
+      {
+        value: "modern-homelab",
+        label: "Modern Homelab",
+        get description() {
+          return tr("ui.standardBundle.federatedHomeAndCloud");
+        },
+        testId: "foundation-modern-homelab",
+      },
     ],
     nodeRoles: [
       {
@@ -827,8 +839,13 @@ export function getIonosDatacenterChoices(): BundleRegistryChoiceDefinition<Iono
   return ACTIVE_STANDARD_BUNDLE.wizard.ionosDatacenters;
 }
 
-export function getStackKitFoundationChoices(): BundleRegistryChoiceDefinition<StackKitFoundationValue>[] {
-  return ACTIVE_STANDARD_BUNDLE.wizard.stackkitFoundations;
+/** Modern Homelab is offered only while the modern_homelab_founding flag is on. */
+export function getStackKitFoundationChoices(
+  modernFounding = false,
+): BundleRegistryChoiceDefinition<StackKitFoundationValue>[] {
+  return ACTIVE_STANDARD_BUNDLE.wizard.stackkitFoundations.filter(
+    (choice) => modernFounding || choice.value !== MODERN_STACKKIT_REF,
+  );
 }
 
 export function getRegistryNodeRoleChoices(): BundleRegistryChoiceDefinition<RegistryNodeRoleValue>[] {

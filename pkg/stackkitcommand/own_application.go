@@ -47,6 +47,7 @@ const (
 	OwnApplicationRestart                  = "restart"
 	OwnApplicationUpdate                   = "update"
 	OwnApplicationRollback                 = "rollback"
+	OwnApplicationRemove                   = "remove"
 	OwnApplicationCheckpointRollback       = "checkpoint-rollback"
 	OwnApplicationCheckpointDiscard        = "checkpoint-discard"
 	OwnApplicationBackup                   = "backup"
@@ -55,7 +56,7 @@ const (
 // ownApplicationReviewOf maps each execution to the dry run that reviews it.
 var ownApplicationReviewOf = map[string]string{
 	OwnApplicationStart: OwnApplicationReview, OwnApplicationStop: OwnApplicationReview, OwnApplicationRestart: OwnApplicationReview,
-	OwnApplicationRollback: OwnApplicationReview, OwnApplicationUpdate: OwnApplicationUpdateReview,
+	OwnApplicationRollback: OwnApplicationReview, OwnApplicationRemove: OwnApplicationReview, OwnApplicationUpdate: OwnApplicationUpdateReview,
 	OwnApplicationCheckpointRollback: OwnApplicationCheckpointRollbackReview, OwnApplicationCheckpointDiscard: OwnApplicationCheckpointDiscardReview,
 }
 
@@ -90,9 +91,18 @@ func IsOwnApplicationOperation(op agentpb.StackKitOperation) bool {
 }
 
 // OwnApplicationStepExecutes reports an execution that needs a reviewed dry
-// run and the own-application.lifecycle capability.
+// run (and for lifecycle power/image steps, the own-application.lifecycle
+// capability).
 func OwnApplicationStepExecutes(step string) bool {
 	_, ok := ownApplicationReviewOf[step]
+	return ok
+}
+
+// OwnApplicationStepRequiresCapability reports whether an execution step takes
+// an own-application.lifecycle capability. Remove keeps owner review +
+// approval (no capability) per StackKits own_application_lifecycle.go.
+func OwnApplicationStepRequiresCapability(step string) bool {
+	_, ok := ownApplicationCapabilityAction[step]
 	return ok
 }
 
@@ -147,7 +157,8 @@ func validateOwnApplicationCommand(c *agentpb.StackKitCommand) error {
 		return nil
 	}
 	step := ownApplicationStep(c)
-	if !slices.Contains(OwnApplicationOperations(), c.OwnApplicationOperation) || step == OwnApplicationBackup {
+	allowedOp := slices.Contains(OwnApplicationOperations(), c.OwnApplicationOperation) || step == OwnApplicationRemove
+	if !allowedOp || step == OwnApplicationBackup {
 		return fmt.Errorf("own application operation %q is not dispatched", c.OwnApplicationOperation)
 	}
 	wantsTag := step == OwnApplicationUpdate || step == OwnApplicationUpdateReview
@@ -158,8 +169,8 @@ func validateOwnApplicationCommand(c *agentpb.StackKitCommand) error {
 	if wantsCheckpoint != (c.OwnApplicationCheckpoint != "") || (c.OwnApplicationCheckpoint != "" && !ValidOwnApplicationOperationID(c.OwnApplicationCheckpoint)) {
 		return fmt.Errorf("own application checkpoint operations require exactly the checkpoint operation ID")
 	}
-	if (step == OwnApplicationReview) != (c.OwnApplicationAction != "") || (step == OwnApplicationReview && !slices.Contains([]string{"start", "stop", "restart", "rollback"}, c.OwnApplicationAction)) {
-		return fmt.Errorf("own application review names exactly one of start, stop, restart or rollback")
+	if (step == OwnApplicationReview) != (c.OwnApplicationAction != "") || (step == OwnApplicationReview && !slices.Contains([]string{"start", "stop", "restart", "rollback", "remove"}, c.OwnApplicationAction)) {
+		return fmt.Errorf("own application review names exactly one of start, stop, restart, rollback or remove")
 	}
 	if (step == OwnApplicationUpdate) != (c.OwnApplicationResolvedImage != "") || (c.OwnApplicationResolvedImage != "" && !ownApplicationImagePattern.MatchString(c.OwnApplicationResolvedImage)) {
 		return fmt.Errorf("own application update requires the reviewed digest reference")
@@ -173,8 +184,12 @@ func validateOwnApplicationCommand(c *agentpb.StackKitCommand) error {
 	if !c.OwnerApproved || !ValidOwnApplicationOperationID(c.ApplicationOperationId) || !specHashPattern.MatchString(c.OwnApplicationReviewDigest) {
 		return fmt.Errorf("own application execution requires Owner approval, its operation ID and the reviewed digest")
 	}
-	if len(c.AdvancedCapability) == 0 || len(c.AdvancedCapability) > MaxAdvancedCapabilityBytes {
-		return fmt.Errorf("own application execution requires its own-application.lifecycle capability within %d bytes", MaxAdvancedCapabilityBytes)
+	if OwnApplicationStepRequiresCapability(step) {
+		if len(c.AdvancedCapability) == 0 || len(c.AdvancedCapability) > MaxAdvancedCapabilityBytes {
+			return fmt.Errorf("own application execution requires its own-application.lifecycle capability within %d bytes", MaxAdvancedCapabilityBytes)
+		}
+	} else if len(c.AdvancedCapability) != 0 {
+		return fmt.Errorf("own application %s does not accept an own-application.lifecycle capability", step)
 	}
 	return nil
 }
@@ -229,23 +244,25 @@ type OwnApplicationCheckpoint struct {
 // OwnApplicationResult is the secret-free projection Homelab keeps of a
 // stackkit.own-application-result/v1 or stackkit.own-application-update/v1.
 type OwnApplicationResult struct {
-	APIVersion         string                    `json:"api_version"`
-	Operation          string                    `json:"operation"`
-	Outcome            string                    `json:"outcome"`
-	ReasonCode         string                    `json:"reason_code,omitempty"`
-	ReviewDigest       string                    `json:"review_digest,omitempty"`
-	ReviewedAction     string                    `json:"reviewed_action,omitempty"`
-	State              string                    `json:"state,omitempty"`
-	Image              string                    `json:"image,omitempty"`
-	Containers         []OwnApplicationContainer `json:"containers,omitempty"`
-	Logs               string                    `json:"logs,omitempty"`
-	AllowMajor         bool                      `json:"allow_major,omitempty"`
-	TargetCheck        string                    `json:"target_check,omitempty"`
-	Prior              *OwnApplicationImage      `json:"prior,omitempty"`
-	Target             *OwnApplicationImage      `json:"target,omitempty"`
-	Checkpoint         *OwnApplicationCheckpoint `json:"checkpoint,omitempty"`
-	ReplacesCheckpoint *OwnApplicationCheckpoint `json:"replaces_checkpoint,omitempty"`
-	SnapshotID         string                    `json:"snapshot_id,omitempty"`
+	APIVersion         string                              `json:"api_version"`
+	Operation          string                              `json:"operation"`
+	Outcome            string                              `json:"outcome"`
+	ReasonCode         string                              `json:"reason_code,omitempty"`
+	ReviewDigest       string                              `json:"review_digest,omitempty"`
+	ReviewedAction     string                              `json:"reviewed_action,omitempty"`
+	State              string                              `json:"state,omitempty"`
+	Image              string                              `json:"image,omitempty"`
+	SourceImage        string                              `json:"source_image,omitempty"`
+	IntegrationOptions *ApplicationStackIntegrationOptions `json:"integration_options,omitempty"`
+	Containers         []OwnApplicationContainer           `json:"containers,omitempty"`
+	Logs               string                              `json:"logs,omitempty"`
+	AllowMajor         bool                                `json:"allow_major,omitempty"`
+	TargetCheck        string                              `json:"target_check,omitempty"`
+	Prior              *OwnApplicationImage                `json:"prior,omitempty"`
+	Target             *OwnApplicationImage                `json:"target,omitempty"`
+	Checkpoint         *OwnApplicationCheckpoint           `json:"checkpoint,omitempty"`
+	ReplacesCheckpoint *OwnApplicationCheckpoint           `json:"replaces_checkpoint,omitempty"`
+	SnapshotID         string                              `json:"snapshot_id,omitempty"`
 }
 
 type rawOwnApplicationCheckpoint struct {
@@ -301,8 +318,12 @@ type rawOwnApplicationResult struct {
 		State  string `json:"state"`
 		Bundle struct {
 			Application struct {
-				Name  string `json:"name"`
-				Image string `json:"image"`
+				Name        string `json:"name"`
+				Image       string `json:"image"`
+				AdoptedFrom *struct {
+					SourceImage string `json:"sourceImage"`
+				} `json:"adoptedFrom"`
+				IntegrationOptions *ApplicationStackIntegrationOptions `json:"integrationOptions"`
 			} `json:"application"`
 		} `json:"bundle"`
 		Checkpoint *rawOwnApplicationCheckpoint `json:"checkpoint"`
@@ -315,7 +336,7 @@ type rawOwnApplicationResult struct {
 	ReplacesCheckpoint *rawOwnApplicationCheckpoint `json:"replacesCheckpoint"`
 }
 
-var ownApplicationOutcomes = []string{"reviewed", "observed", "observation_unavailable", "started", "stopped", "restarted", "updated", "rolled_back", "rollback_failed", "discarded", "refused", "pending", "denied"}
+var ownApplicationOutcomes = []string{"reviewed", "observed", "observation_unavailable", "started", "stopped", "restarted", "updated", "rolled_back", "rollback_failed", "removed", "discarded", "refused", "pending", "denied"}
 
 // ParseOwnApplicationResult reads the raw own-application result the Guard
 // wrapped as data.output, for a successful and a failed run alike: a refused,
@@ -373,6 +394,10 @@ func ParseOwnApplicationResult(c *agentpb.StackKitCommand, r *agentpb.StackKitRe
 	}
 	out.APIVersion, out.Outcome, out.ReasonCode, out.ReviewDigest = raw.APIVersion, raw.Outcome, raw.ReasonCode, raw.ReviewDigest
 	out.State, out.Image = raw.Record.State, raw.Record.Bundle.Application.Image
+	if raw.Record.Bundle.Application.AdoptedFrom != nil {
+		out.SourceImage = strings.TrimSpace(raw.Record.Bundle.Application.AdoptedFrom.SourceImage)
+	}
+	out.IntegrationOptions = raw.Record.Bundle.Application.IntegrationOptions
 	if step == OwnApplicationReview {
 		out.ReviewedAction = c.OwnApplicationAction
 	}

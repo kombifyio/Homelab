@@ -77,7 +77,7 @@ public static class WindowsCredentialStore
         }
     }
 
-    public static string? Read(string targetName)
+    public static string? Read(string targetName, bool rejectEmpty = false)
     {
         if (!OperatingSystem.IsWindows())
         {
@@ -105,6 +105,10 @@ public static class WindowsCredentialStore
             var credential = Marshal.PtrToStructure<NativeCredential>(credentialPointer);
             if (credential.CredentialBlob == IntPtr.Zero || credential.CredentialBlobSize == 0)
             {
+                if (rejectEmpty)
+                {
+                    throw new InvalidOperationException("The saved local credential is empty.");
+                }
                 return null;
             }
             secretBytes = new byte[credential.CredentialBlobSize];

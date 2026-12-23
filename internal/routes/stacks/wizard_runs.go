@@ -49,9 +49,11 @@ import (
 	"github.com/kombifyio/homelab/pkg/config"
 	"github.com/kombifyio/homelab/pkg/controlplane"
 	"github.com/kombifyio/homelab/pkg/core"
+	"github.com/kombifyio/homelab/pkg/features"
 	"github.com/kombifyio/homelab/pkg/httpx"
 	"github.com/kombifyio/homelab/pkg/jobs"
 	"github.com/kombifyio/homelab/pkg/kombifywallet"
+	"github.com/kombifyio/homelab/pkg/middleware"
 	"github.com/kombifyio/homelab/pkg/monthlyruntime"
 	"github.com/kombifyio/homelab/pkg/orchestrator"
 	"github.com/kombifyio/homelab/pkg/specv2"
@@ -194,6 +196,8 @@ func RegisterWizardRunRoutes(r *httpx.Router, cfg WizardRunRouteConfig) {
 	r.GET("/api/v1/stacks/{id}/use-cases/configuration", h.getUseCaseConfiguration)
 	r.POST("/api/v1/stacks/{id}/use-cases/{workload}/configure", h.configureUseCase)
 	r.POST("/api/v1/stacks/{id}/use-cases/remove", h.removeUseCase)
+	r.GET("/api/v1/stacks/{id}/media-folder", h.getMediaFolder)
+	r.POST("/api/v1/stacks/{id}/media-folder", h.changeMediaFolder)
 	// GET /api/v1/wizard/runs/active - the owner's latest run with a live job
 	// snapshot; the dashboard banner and the creating page's resume use it.
 	r.GET("/api/v1/wizard/runs/active", h.getActiveWizardRun)
@@ -205,6 +209,9 @@ func RegisterWizardRunRoutes(r *httpx.Router, cfg WizardRunRouteConfig) {
 	r.POST("/api/v1/stacks/{id}/resume-remote-enrollment", h.resumeRemoteEnrollment)
 	r.GET("/api/v1/stacks/{id}/identity", h.getStackIdentity)
 	r.POST("/api/v1/stacks/{id}/identity/owner-activation", h.issueOwnerActivation)
+	r.POST("/api/v1/stacks/{id}/identity/recovery/setup", h.setupOwnerRecovery)
+	r.POST("/api/v1/stacks/{id}/identity/recovery/acknowledge", h.acknowledgeOwnerRecovery)
+	r.POST("/api/v1/stacks/{id}/identity/recovery/set", h.writeOwnerRecoverySet)
 	r.POST("/api/v1/stacks/{id}/identity/household-invitations", h.createHouseholdInvitation)
 }
 
@@ -227,6 +234,7 @@ func newWizardRunHandlers(cfg WizardRunRouteConfig) wizardRunHandlers {
 			walletStore:        stores.Wallet,
 			activityStore:      stores.Activity,
 			serverStore:        stores.Servers,
+			serviceStore:       stores.Services,
 			routingStore:       stores.Routing,
 			runtimeFeatures:    cfg.Features,
 			managedLeases:      cfg.ManagedLeases,
@@ -313,6 +321,9 @@ func (h wizardRunHandlers) createWizardRun(e *httpx.Event) error {
 	if !ok {
 		return nil
 	}
+	if handled := h.admitModernFounding(e, ownerID, request); handled {
+		return nil
+	}
 	// The connect-remote target of an agent's request is one a model named,
 	// not one the person entered: nothing is stored, queued or connected
 	// (platform-x21l30). The person enters it in the wizard; the other
@@ -356,8 +367,12 @@ func (h wizardRunHandlers) createWizardRun(e *httpx.Event) error {
 	if handled := h.prepareWizardRun(e, &run); handled {
 		return nil
 	}
+	if refuseModernLocalOnly(e, run.request) {
+		return nil
+	}
 	storedProviderID := ""
 	storedOfferingID := ""
+	storedProviderRegion := ""
 	if run.resumeStack != nil && run.request.Intent.KitAssignment.Mode == wizardRunKindFound {
 		storedProviderID = firstNonEmpty(
 			fieldString(run.resumeStack.RuntimeSummary, "provider_id"),
@@ -368,6 +383,11 @@ func (h wizardRunHandlers) createWizardRun(e *httpx.Event) error {
 			fieldString(run.resumeStack.RuntimeSummary, "runtime_offering_id"),
 			fieldString(run.resumeStack.Config, "runtime_offering_id"),
 			runtimeStringFromConfig(run.resumeStack.Config, "runtime_offering_id"),
+		)
+		storedProviderRegion = firstNonEmpty(
+			fieldString(run.resumeStack.RuntimeSummary, "provider_region"),
+			fieldString(run.resumeStack.Config, "provider_region"),
+			runtimeStringFromConfig(run.resumeStack.Config, "provider_region"),
 		)
 		if storedOfferingID == "" && storedProviderID != "" {
 			storedOfferingID = string(monthlyruntime.DefaultOfferingID())
@@ -409,15 +429,24 @@ func (h wizardRunHandlers) createWizardRun(e *httpx.Event) error {
 			}
 			managed.ProviderID = storedProviderID
 			managed.RuntimeOfferingID = storedOfferingID
+			if managed.ProviderRegion == "" {
+				managed.ProviderRegion = storedProviderRegion
+			}
+			requested, requestedErr := monthlyruntime.CanonicalOrderRegion(storedProviderID, managed.ProviderRegion)
+			stored, storedErr := monthlyruntime.CanonicalOrderRegion(storedProviderID, storedProviderRegion)
+			if requestedErr == nil && storedErr == nil && requested != stored {
+				return httpx.Error(e, http.StatusConflict, ksapi.ErrCodeConflict,
+					"Resumed managed deployment cannot change location", wizardRunDetails(
+						"wizard_resume_managed_conflict", false,
+						"Deployment location mismatch",
+						"Retry with the same location as the existing deployment.",
+					))
+			}
 		} else {
 			run.request.Managed = &wizardRunManagedParams{
 				ProviderID:        storedProviderID,
 				RuntimeOfferingID: storedOfferingID,
-				ProviderRegion: firstNonEmpty(
-					fieldString(run.resumeStack.RuntimeSummary, "provider_region"),
-					fieldString(run.resumeStack.Config, "provider_region"),
-					runtimeStringFromConfig(run.resumeStack.Config, "provider_region"),
-				),
+				ProviderRegion:    storedProviderRegion,
 				IONOSDatacenter: firstNonEmpty(
 					fieldString(run.resumeStack.RuntimeSummary, "ionos_datacenter"),
 					fieldString(run.resumeStack.Config, "ionos_datacenter"),
@@ -434,6 +463,24 @@ func (h wizardRunHandlers) createWizardRun(e *httpx.Event) error {
 				"Select a managed provider",
 				"Choose a managed provider before starting this managed deployment.",
 			))
+	}
+	if managed := run.request.Managed; managed != nil {
+		region, err := monthlyruntime.AdmitOrder(managed.ProviderID, managed.ProviderRegion, managed.IONOSDatacenter,
+			middleware.EUResidencyOnly(e.Request.Context(), !h.cfg.DeploymentMode.IsSaaS()))
+		if errors.Is(err, monthlyruntime.ErrOrderOutsideEU) {
+			return httpx.Error(e, http.StatusForbidden, ksapi.ErrCodeForbidden,
+				"This account can only have servers inside the European Union", wizardRunDetails(
+					monthlyruntime.OrderOutsideEUReason, false,
+					"Choose a location in the EU",
+					"The data protection settings of this account keep servers inside the European Union.",
+				))
+		}
+		if err != nil {
+			return httpx.BadRequest(e, "The provider creates no managed servers in the selected location")
+		}
+		if managed.ProviderID != monthlyruntime.ProviderIONOS {
+			managed.ProviderRegion = region
+		}
 	}
 	if managed := run.request.Managed; managed != nil && strings.TrimSpace(managed.RuntimeOfferingID) == "" {
 		managed.RuntimeOfferingID = string(monthlyruntime.DefaultOfferingID())
@@ -636,10 +683,6 @@ func (h wizardRunHandlers) getActiveWizardRun(e *httpx.Event) error {
 	return httpx.Success(e, http.StatusOK, map[string]any{"run": payload})
 }
 
-// wizardRunSupersessionHops bounds how far a run follows recovery
-// replacements of its creation job.
-const wizardRunSupersessionHops = 4
-
 // wizardRunJob reads the run's provision job (nil when the run has no job or
 // the job store cannot serve it). The ledger keeps the job the run dispatched;
 // when recovery handed that job over to a deterministic replacement, the
@@ -652,13 +695,24 @@ func (h wizardRunHandlers) wizardRunJob(ctx context.Context, tenantID, jobID str
 	if err != nil {
 		return nil
 	}
-	for hop := 0; hop < wizardRunSupersessionHops; hop++ {
+	return latestSupersedingJob(ctx, h.crud.jobStore, tenantID, job)
+}
+
+// latestSupersedingJob follows the recovery replacements of job, every retry
+// of a retry, to the last one of the same stack. A replacement that cannot be
+// read ends the walk there; a job seen twice ends it, so a cycle cannot loop.
+func latestSupersedingJob(ctx context.Context, store interface {
+	GetJob(ctx context.Context, tenantID, jobID string) (*controlplane.Job, error)
+}, tenantID string, job *controlplane.Job) *controlplane.Job {
+	seen := map[string]bool{}
+	for job != nil && !seen[job.ID] {
+		seen[job.ID] = true
 		replacementID := jobs.SupersededByJobID(job.ID, job.Result)
-		if replacementID == "" {
+		if replacementID == "" || seen[replacementID] {
 			break
 		}
-		replacement, replacementErr := h.crud.jobStore.GetJob(ctx, tenantID, replacementID)
-		if replacementErr != nil || replacement.StackID != job.StackID {
+		replacement, err := store.GetJob(ctx, tenantID, replacementID)
+		if err != nil || replacement == nil || replacement.StackID != job.StackID {
 			break
 		}
 		job = replacement
@@ -748,6 +802,24 @@ func (run *wizardRunState) coerced() bool {
 	return run.effectiveKind != run.request.Intent.RunKind
 }
 
+// BindWizardPlatformWorkloads applies release admission before both preview
+// and run check tenant-specific Wiki eligibility and capacity.
+func BindWizardPlatformWorkloads(e *httpx.Event, intent *specv2.WizardIntent) bool {
+	if len(intent.PlatformServices) == 0 {
+		return true
+	}
+	catalog, err := stackkitrelease.ResolveUseCaseCatalog()
+	if err != nil {
+		_ = httpx.Error(e, http.StatusServiceUnavailable, ksapi.ErrCodeUnavailable, "The platform catalog is unavailable", nil)
+		return false
+	}
+	if err := intent.BindPlatformWorkloads(catalog); err != nil {
+		_ = httpx.Error(e, http.StatusBadRequest, ksapi.ErrCodeValidation, err.Error(), nil)
+		return false
+	}
+	return true
+}
+
 // decodeWizardRun reads and validates the closed request contract. It returns
 // ok == false after writing the error response.
 func (h wizardRunHandlers) decodeWizardRun(e *httpx.Event) (wizardRunRequest, specv2.WizardIntent, []specv2.IntentAdjustment, bool) {
@@ -783,6 +855,9 @@ func (h wizardRunHandlers) decodeWizardRun(e *httpx.Event) (wizardRunRequest, sp
 				"Intent rejected",
 				"The wizard intent failed the closed contract validation.",
 			))
+		return request, requestedIntent, intentAdjustments, false
+	}
+	if !BindWizardPlatformWorkloads(e, &request.Intent) {
 		return request, requestedIntent, intentAdjustments, false
 	}
 	if !h.validateWizardGuestRequest(e, request) {
@@ -1166,4 +1241,60 @@ func wizardRunConflictDetails(stored *controlplane.WizardRun) map[string]any {
 		details["pairing_job_id"] = stored.PairingJobID
 	}
 	return details
+}
+
+// admitModernFounding gates founding Modern Homelab. While the owner's
+// modern_homelab_founding flag is off no Modern deployment is founded on any
+// transport. With it on, a founding names exactly two of the owner's enrolled
+// servers: the Home server (existing_server_id) and the Cloud server
+// (cloud_server_id); a new, managed or single server is refused.
+func (h wizardRunHandlers) admitModernFounding(e *httpx.Event, ownerID string, request wizardRunRequest) bool {
+	intent := request.Intent
+	if intent.KitAssignment.Mode != wizardRunKindFound || intent.KitAssignment.KitSlug != specv2.KitSlugModern {
+		return false
+	}
+	enabled := false
+	if h.crud.runtimeFeatures != nil {
+		if on, err := h.crud.runtimeFeatures.IsEnabled(e.Request.Context(), features.ModernHomelabFounding, ownerID); err == nil {
+			enabled = on
+		}
+	}
+	if !enabled {
+		_ = httpx.Error(e, http.StatusConflict, ksapi.ErrCodeConflict,
+			"Modern Homelab cannot be founded yet", wizardRunDetails(
+				"wizard_modern_homelab_unavailable", false,
+				"Modern Homelab is not available yet",
+				"Choose Basement Kit or Cloud Kit for this homelab.",
+			))
+		return true
+	}
+	home, cloud := strings.TrimSpace(intent.Server.ExistingServerID), strings.TrimSpace(intent.Server.CloudServerID)
+	if home == "" || cloud == "" || home == cloud || request.Managed != nil || request.Remote != nil || request.Substrate != nil {
+		_ = httpx.Error(e, http.StatusBadRequest, ksapi.ErrCodeValidation,
+			"Modern Homelab needs one connected server at home and one connected Cloud server", wizardRunDetails(
+				"wizard_modern_two_servers_required", false,
+				"Choose a server at home and a Cloud server",
+				"Modern Homelab joins one of your servers at home with one of your Cloud servers. Choose both before you continue.",
+			))
+		return true
+	}
+	return false
+}
+
+// refuseModernLocalOnly decides on the intent the run really uses, after the
+// stored goals and access are loaded: Cloud applications sign in through the
+// home server, so a Modern founding with access only at home is refused,
+// whether that mode was sent or inherited.
+func refuseModernLocalOnly(e *httpx.Event, request wizardRunRequest) bool {
+	intent := request.Intent
+	if intent.KitAssignment.Mode != wizardRunKindFound || intent.KitAssignment.KitSlug != specv2.KitSlugModern || !intent.Access.IsLocalOnly() {
+		return false
+	}
+	_ = httpx.Error(e, http.StatusConflict, ksapi.ErrCodeConflict,
+		"Modern Homelab needs your home server reachable from outside", wizardRunDetails(
+			"modern_local_only_unavailable", false,
+			"Modern Homelab needs your home server reachable from outside",
+			"Choose access from outside for this homelab.",
+		))
+	return true
 }

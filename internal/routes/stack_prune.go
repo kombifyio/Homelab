@@ -30,7 +30,7 @@ const (
 
 var (
 	e2eProjectionNamePattern = regexp.MustCompile(`^e2e-[a-z0-9][a-z0-9._-]{0,126}$`)
-	runtimeCloudNamePattern  = regexp.MustCompile(`^runtime-cloud-(ionos|centron)-([0-9]{14})$`)
+	runtimeCloudNamePattern  = regexp.MustCompile(`^runtime-cloud-(ionos|centron|gcp)-([0-9]{14})$`)
 )
 
 type stackPruneRequest struct {

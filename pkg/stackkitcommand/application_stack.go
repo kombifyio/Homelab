@@ -154,7 +154,7 @@ func validateApplicationStackCommand(c *agentpb.StackKitCommand) error {
 	if !sha256Pattern.MatchString(c.ApplicationContainerId) || !ValidOwnApplicationName(c.OwnApplicationName) {
 		return fmt.Errorf("stack it requires a full container ID and a valid own application name")
 	}
-	hasOverrides := c.StackItHttpPort != 0 || c.StackItNoOutbound || c.StackItMemoryMib != 0 || c.StackItCpus != "" || c.StackItAdoptComposeProject || c.StackItHttpService != ""
+	hasOverrides := c.StackItHttpPort != 0 || c.StackItNoOutbound || c.StackItMemoryMib != 0 || c.StackItCpus != "" || c.StackItAdoptComposeProject || c.StackItHttpService != "" || c.StackItSecurityObservability || c.StackItMonitoringIntegration
 	if c.Operation != agentpb.StackKitOperation_STACKKIT_OPERATION_APPLICATION_STACK_PLAN && c.Operation != agentpb.StackKitOperation_STACKKIT_OPERATION_APPLICATION_STACK {
 		if hasOverrides {
 			return fmt.Errorf("stack it overrides are only valid for plan and adopt")
@@ -223,30 +223,40 @@ type ApplicationStackData struct {
 	FreeBytes int64  `json:"freeBytes,omitempty"`
 }
 
+// ApplicationStackIntegrationOptions carries the explicit opt-in integration
+// toggles recorded on a Stack it plan or adoption result.
+type ApplicationStackIntegrationOptions struct {
+	SecurityObservability bool `json:"securityObservability,omitempty"`
+	MonitoringIntegration bool `json:"monitoringIntegration,omitempty"`
+}
+
 // ApplicationStackResult is the secret-free projection of
 // stackkit.own-application-adoption/v1. Environment values, secret values and
 // command arguments never appear in the producer document; Homelab keeps
 // only these fields.
 type ApplicationStackResult struct {
-	APIVersion       string                 `json:"apiVersion"`
-	Phase            string                 `json:"phase"`
-	Outcome          string                 `json:"outcome"`
-	ContainerID      string                 `json:"containerId"`
-	ContainerName    string                 `json:"containerName"`
-	Name             string                 `json:"name,omitempty"`
-	Admissible       bool                   `json:"admissible"`
-	PlanDigest       string                 `json:"planDigest,omitempty"`
-	Rows             []ApplicationStackRow  `json:"rows"`
-	HiddenKeys       []string               `json:"hiddenKeys"`
-	SecretKeys       []string               `json:"secretKeys"`
-	OutboundInternet bool                   `json:"outboundInternet"`
-	PublishedPorts   []ApplicationStackPort `json:"publishedPorts"`
-	Data             *ApplicationStackData  `json:"data,omitempty"`
-	ServiceData      []ApplicationStackData `json:"serviceData,omitempty"`
-	DowntimeSeconds  int64                  `json:"downtimeSeconds,omitempty"`
-	RetainUntil      *time.Time             `json:"retainUntil,omitempty"`
-	OriginalState    string                 `json:"originalState,omitempty"`
-	Notice           string                 `json:"notice"`
+	APIVersion         string                              `json:"apiVersion"`
+	Phase              string                              `json:"phase"`
+	Outcome            string                              `json:"outcome"`
+	ContainerID        string                              `json:"containerId"`
+	ContainerName      string                              `json:"containerName"`
+	Name               string                              `json:"name,omitempty"`
+	Admissible         bool                                `json:"admissible"`
+	PlanDigest         string                              `json:"planDigest,omitempty"`
+	Rows               []ApplicationStackRow               `json:"rows"`
+	HiddenKeys         []string                            `json:"hiddenKeys"`
+	SecretKeys         []string                            `json:"secretKeys"`
+	OutboundInternet   bool                                `json:"outboundInternet"`
+	PublishedPorts     []ApplicationStackPort              `json:"publishedPorts"`
+	SourceImage        string                              `json:"sourceImage,omitempty"`
+	SourceImages       map[string]string                   `json:"sourceImages,omitempty"`
+	IntegrationOptions *ApplicationStackIntegrationOptions `json:"integrationOptions,omitempty"`
+	Data               *ApplicationStackData               `json:"data,omitempty"`
+	ServiceData        []ApplicationStackData              `json:"serviceData,omitempty"`
+	DowntimeSeconds    int64                               `json:"downtimeSeconds,omitempty"`
+	RetainUntil        *time.Time                          `json:"retainUntil,omitempty"`
+	OriginalState      string                              `json:"originalState,omitempty"`
+	Notice             string                              `json:"notice"`
 }
 
 var applicationStackPhase = map[agentpb.StackKitOperation]string{

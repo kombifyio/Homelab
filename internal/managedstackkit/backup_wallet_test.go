@@ -40,9 +40,10 @@ func (w *fakeWallet) Authority() (string, string, error) {
 	return base64.RawStdEncoding.EncodeToString(w.public()), w.keyID, nil
 }
 
-func (w *fakeWallet) StoreBackupTarget(_ context.Context, _, _ string, material []byte) (string, error) {
+func (w *fakeWallet) StoreBackupTarget(_ context.Context, _, _, _ string, server HostTarget, material []byte) (string, error) {
 	itemID := "itm_" + strings.Repeat("a", 26)
 	w.stored[itemID] = append([]byte(nil), material...)
+	w.targets[itemID] = server
 	return itemID, nil
 }
 
@@ -102,7 +103,7 @@ func (n node) pinnedStatement(t *testing.T, challenge string, authority ed25519.
 // pinned its key.
 func TestWalletModeDeliversTheBackupTargetOnlyThroughTheWallet(t *testing.T) {
 	ctx := context.Background()
-	scope := DeliveryScope{TenantID: "tenant-a", StackID: "stack-a", OwnerID: "auth0|synthetic-owner"}
+	scope := DeliveryScope{TenantID: "tenant-a", StackID: "stack-a", OwnerID: "auth0|synthetic-owner", SiteRef: cloudOperationsSite, NodeRef: cloudOperationsNode}
 	wallet := newFakeWallet(t)
 	custody := &fakeDeliveryCustody{}
 	delivery, err := NewBackupDelivery(custody, custody, WithWallet(wallet))
@@ -115,10 +116,24 @@ func TestWalletModeDeliversTheBackupTargetOnlyThroughTheWallet(t *testing.T) {
 	}
 	node := newNode(t)
 	nodeOwner := base64.RawStdEncoding.EncodeToString(node.owner.Public().(ed25519.PublicKey))
-	wallet.targets["itm_"+strings.Repeat("a", 26)] = HostTarget{SiteRef: cloudOperationsSite, NodeRef: cloudOperationsNode, TenantRef: stackkitcommand.DeliveryTenantRef(scope.TenantID), OwnerPublicKey: nodeOwner}
+	server := HostTarget{SiteRef: cloudOperationsSite, NodeRef: hostdelivery.NodeIdentityRef(cloudOperationsNode, node.owner.Public().(ed25519.PublicKey)), TenantRef: stackkitcommand.DeliveryTenantRef(scope.TenantID), OwnerPublicKey: nodeOwner}
+
+	// A signed statement under any other name is refused and pins nothing: the
+	// plain node name, the name of another owner key, another Site.
+	challenge, _ := delivery.NewChallenge()
+	ownName := hostdelivery.NodeIdentityRef(cloudOperationsNode, node.owner.Public().(ed25519.PublicKey))
+	for _, name := range [][2]string{
+		{cloudOperationsSite, cloudOperationsNode},
+		{cloudOperationsSite, hostdelivery.NodeIdentityRef(cloudOperationsNode, newNode(t).owner.Public().(ed25519.PublicKey))},
+		{"home", ownName},
+	} {
+		if _, err := delivery.AdmitRecipient(ctx, scope, challenge, node.statementNamed(t, challenge, time.Now(), name[0], name[1])); err == nil || custody.pin != nil {
+			t.Fatalf("a statement for Site %q and node %q was admitted: %v", name[0], name[1], err)
+		}
+	}
 
 	// A node that has not pinned the Wallet's key gets nothing, and nothing is stored.
-	challenge, _ := delivery.NewChallenge()
+	challenge, _ = delivery.NewChallenge()
 	unpinned, err := delivery.AdmitRecipient(ctx, scope, challenge, node.statement(t, challenge, time.Now()))
 	if err != nil {
 		t.Fatal(err)
@@ -148,6 +163,10 @@ func TestWalletModeDeliversTheBackupTargetOnlyThroughTheWallet(t *testing.T) {
 			t.Fatalf("%s did not open on the node to the backup target: %v", operation, err)
 		}
 	}
+	// The item is written for exactly this server, so the Wallet admits it without the owner listing anything.
+	if listed := wallet.targets["itm_"+strings.Repeat("a", 26)]; listed != server {
+		t.Fatalf("the backup target item names %+v, want %+v", listed, server)
+	}
 
 	// Wallet mode without a configured Wallet fails closed instead of sealing.
 	unconfigured, err := NewBackupDelivery(custody, custody, WithWallet(nil))
@@ -161,7 +180,7 @@ func TestWalletModeDeliversTheBackupTargetOnlyThroughTheWallet(t *testing.T) {
 
 func TestBackupDeliveryReplacementRecipientHandoffPreservesSourceAndEnforcesStrictNonReplacement(t *testing.T) {
 	ctx := context.Background()
-	scope := DeliveryScope{TenantID: "tenant-a", StackID: "stack-a", OwnerID: "owner-1"}
+	scope := DeliveryScope{TenantID: "tenant-a", StackID: "stack-a", OwnerID: "owner-1", SiteRef: cloudOperationsSite, NodeRef: cloudOperationsNode}
 	custody := &fakeDeliveryCustody{}
 	delivery, err := NewBackupDelivery(custody, custody)
 	if err != nil {

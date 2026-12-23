@@ -62,6 +62,9 @@
   let cpusText = $state("");
   let adoptComposeProject = $state(false);
   let httpServiceText = $state("");
+  // Explicit opt-in integrations at Stack-it time (both default to false).
+  let securityObservability = $state(false);
+  let monitoringIntegration = $state(false);
   let plannedSignature = $state("");
   let executeKey = $state(crypto.randomUUID());
 
@@ -92,6 +95,8 @@
       cpusText: cpusText.trim(),
       adoptComposeProject,
       httpServiceText: httpServiceText.trim(),
+      securityObservability,
+      monitoringIntegration,
     }),
   );
   const overridesDirty = $derived(
@@ -207,6 +212,12 @@
         return { valid: false };
       }
       overrides.http_service = trimmedHttpService;
+    }
+    if (securityObservability) {
+      overrides.security_observability = true;
+    }
+    if (monitoringIntegration) {
+      overrides.monitoring_integration = true;
     }
     return {
       overrides: Object.keys(overrides).length > 0 ? overrides : undefined,
@@ -507,6 +518,67 @@
       {/if}
 
       {#if phase === "review"}
+        <div
+          class="space-y-2.5 rounded-lg border border-border/70 bg-muted/10 p-3"
+          data-testid="stack-it-integrations"
+        >
+          <p class="text-xs font-medium text-foreground">
+            {tr("ui.services.stackItIntegrations")}
+          </p>
+          <p class="text-xs text-muted-foreground">
+            {tr("ui.services.stackItIntegrationsHint")}
+          </p>
+          <label class="flex items-start gap-2 text-xs text-foreground">
+            <input
+              type="checkbox"
+              bind:checked={securityObservability}
+              disabled={busy}
+              data-testid="stack-it-input-security-observability"
+              class="mt-0.5 h-4 w-4 rounded border-border"
+            />
+            <span>
+              <span class="font-medium"
+                >{tr("ui.services.stackItSecurityObservability")}</span
+              >
+              <span class="block text-muted-foreground"
+                >{tr("ui.services.stackItSecurityObservabilityHint")}</span
+              >
+            </span>
+          </label>
+          <label class="flex items-start gap-2 text-xs text-foreground">
+            <input
+              type="checkbox"
+              bind:checked={monitoringIntegration}
+              disabled={busy}
+              data-testid="stack-it-input-monitoring-integration"
+              class="mt-0.5 h-4 w-4 rounded border-border"
+            />
+            <span>
+              <span class="font-medium"
+                >{tr("ui.services.stackItMonitoringIntegration")}</span
+              >
+              <span class="block text-muted-foreground"
+                >{tr("ui.services.stackItMonitoringIntegrationHint")}</span
+              >
+            </span>
+          </label>
+          {#if overridesDirty && !customizeOpen}
+            <div class="flex flex-wrap items-center justify-between gap-2 pt-1">
+              <p class="text-xs text-warning" role="status">
+                {tr("ui.services.stackItOverridesChanged")}
+              </p>
+              <Button
+                variant="secondary"
+                size="sm"
+                onclick={prepare}
+                disabled={busy}
+                testId="replan-stack-it-integrations"
+                >{tr("ui.services.stackItReplan")}</Button
+              >
+            </div>
+          {/if}
+        </div>
+
         <div
           class="rounded-lg border border-border/70"
           data-testid="stack-it-customize"

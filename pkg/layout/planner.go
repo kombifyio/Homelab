@@ -291,7 +291,11 @@ func rankCandidates(states []*nodeState, demand Demand, pins map[string]string) 
 	return candidates
 }
 
+// decisiveFit labels the remaining-capacity keys of a ranking.
+const decisiveFit = "fit"
+
 func rankedCandidate(index int, state *nodeState, demand Demand, unknown []string) candidate {
+	siteRank := float64(siteAffinityRank(demand.SiteAffinity, state.node.SiteKind))
 	availability := float64(availabilityRank(state.node.Availability.Class))
 	isolation := 0.0
 	if state.important > 0 {
@@ -307,11 +311,11 @@ func rankedCandidate(index int, state *nodeState, demand Demand, unknown []strin
 	left, cpuLeft = math.Round(left*1000)/1000, math.Round(cpuLeft*1000)/1000
 	switch demand.Band {
 	case BandImportant:
-		return candidate{index: index, unknown: unknown, keys: []float64{availability, verified, left, cpuLeft}, labels: []string{"availability", "verified", "fit", "fit"}}
+		return candidate{index: index, unknown: unknown, keys: []float64{siteRank, availability, verified, left, cpuLeft}, labels: []string{"site_affinity", "availability", "verified", decisiveFit, decisiveFit}}
 	case BandStandard:
-		return candidate{index: index, unknown: unknown, keys: []float64{availability, isolation, verified, left, cpuLeft}, labels: []string{"availability", "isolation", "verified", "fit", "fit"}}
+		return candidate{index: index, unknown: unknown, keys: []float64{siteRank, availability, isolation, verified, left, cpuLeft}, labels: []string{"site_affinity", "availability", "isolation", "verified", decisiveFit, decisiveFit}}
 	default:
-		return candidate{index: index, unknown: unknown, keys: []float64{isolation, verified, left, cpuLeft}, labels: []string{"isolation", "verified", "fit", "fit"}}
+		return candidate{index: index, unknown: unknown, keys: []float64{siteRank, isolation, verified, left, cpuLeft}, labels: []string{"site_affinity", "isolation", "verified", decisiveFit, decisiveFit}}
 	}
 }
 
@@ -345,6 +349,11 @@ func fits(demand Demand, state *nodeState) (shortfall, unknown []string) {
 	check("storage", capacity.StorageGB, state.load.StorageGB, floor.StorageGB, demand.Reservation.StorageGB)
 	if demand.CPUUnspecified {
 		unknown = append(unknown, "cpu_reservation")
+	}
+	// Home-only is a hard site constraint: only a node positively known to be
+	// at home qualifies. An unknown site is a shortfall, never a guess.
+	if demand.SiteAffinity == SiteAffinityHomeOnly && state.node.SiteKind != SiteKindHome {
+		shortfall = append(shortfall, "site_affinity")
 	}
 	for _, role := range demand.RequiresRoles {
 		if len(state.node.Roles) == 0 {
@@ -474,6 +483,17 @@ func shortfallReasons(demand Demand, states []*nodeState, pinned string) []Reaso
 		}
 		if !has {
 			reasons = append(reasons, reason("missing_accelerator", merge(params, map[string]string{"vendor": demand.Accelerator.Vendor})))
+		}
+	}
+	if demand.SiteAffinity == SiteAffinityHomeOnly {
+		home := false
+		for _, state := range states {
+			if (pinned == "" || state.node.ID == pinned) && state.node.SiteKind == SiteKindHome {
+				home = true
+			}
+		}
+		if !home {
+			reasons = append(reasons, reason("site_affinity_home_required", params))
 		}
 	}
 	switch {

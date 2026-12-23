@@ -24,6 +24,11 @@ import (
 // LayoutRecommendationRouteConfig wires the layout recommendation routes.
 type LayoutRecommendationRouteConfig struct {
 	Service *layoutadvice.Service
+	// Features reads the owner's modern_homelab_founding flag; without it a
+	// layout with a Modern Cloud placement is never verified.
+	Features interface {
+		IsEnabled(ctx context.Context, featureKey string, userID string) (bool, error)
+	}
 }
 
 // NewLayoutWorkerInventory exposes the Unifier's owner-scoped worker
@@ -44,7 +49,7 @@ func NewLayoutWorkerInventory(workers controlplane.WorkerStore) (layoutadvice.Wo
 // layouts. Acceptance happens inside the wizard run that carries it out, so
 // the advice and its execution share one revalidation (owner decision D2).
 func RegisterLayoutRecommendationRoutes(r *httpx.Router, cfg LayoutRecommendationRouteConfig) {
-	h := layoutRecommendationHandlers{service: cfg.Service}
+	h := layoutRecommendationHandlers{service: cfg.Service, features: cfg.Features}
 	r.POST("/api/v1/unifier/layout/recommendations", h.preview)
 	r.GET("/api/v1/unifier/layout/recommendations", h.list)
 	r.GET("/api/v1/unifier/layout/recommendations/{id}", h.get)
@@ -53,7 +58,10 @@ func RegisterLayoutRecommendationRoutes(r *httpx.Router, cfg LayoutRecommendatio
 }
 
 type layoutRecommendationHandlers struct {
-	service *layoutadvice.Service
+	service  *layoutadvice.Service
+	features interface {
+		IsEnabled(ctx context.Context, featureKey string, userID string) (bool, error)
+	}
 }
 
 func (h layoutRecommendationHandlers) scope(e *httpx.Event) (layoutadvice.Scope, error) {
@@ -69,7 +77,13 @@ func (h layoutRecommendationHandlers) scope(e *httpx.Event) (layoutadvice.Scope,
 		return layoutadvice.Scope{}, httpx.Error(e, http.StatusServiceUnavailable, ksapi.ErrCodeUnavailable,
 			"Layout recommendations are unavailable", map[string]any{"reason_code": "layout_recommendations_unavailable", "retryable": true})
 	}
-	return layoutadvice.Scope{TenantID: tenantID, OwnerID: ownerID, WikiAdmitted: features.ManagedWikiInstallEnabled(e.Request.Context(), ownerID, tenantID)}, nil
+	cloudPlacement := false
+	if h.features != nil {
+		enabled, flagErr := h.features.IsEnabled(e.Request.Context(), features.ModernHomelabFounding, ownerID)
+		cloudPlacement = flagErr == nil && enabled
+	}
+	return layoutadvice.Scope{TenantID: tenantID, OwnerID: ownerID, CloudPlacement: cloudPlacement,
+		WikiAdmitted: features.ManagedWikiInstallEnabled(e.Request.Context(), ownerID, tenantID)}, nil
 }
 
 func (h layoutRecommendationHandlers) preview(e *httpx.Event) error {

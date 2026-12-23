@@ -37,12 +37,32 @@ const (
 	ClassUp
 	// ClassDown is absent or unconfirmable service.
 	ClassDown
+	// ClassMaintenance is planned time inside an owner-declared maintenance
+	// window. It is neither up nor down and leaves the denominator, so a
+	// reboot the owner announced never counts against availability.
+	ClassMaintenance
+)
+
+// StateMaintenance is the segment and day state of planned time.
+const StateMaintenance = "maintenance"
+
+// Kind selects the state vocabulary a fold reads.
+type Kind string
+
+const (
+	// KindServer folds the server connection dimension (the default).
+	KindServer Kind = "server"
+	// KindService folds the service observed dimension.
+	KindService Kind = "service"
 )
 
 // Classify maps a connection state onto its availability class. An unknown
 // state is unobserved rather than up: a vocabulary we do not recognise must
 // never silently improve the number.
 func Classify(state string) Class {
+	if strings.EqualFold(strings.TrimSpace(state), StateMaintenance) {
+		return ClassMaintenance
+	}
 	switch serverregistry.ConnectionState(strings.ToLower(strings.TrimSpace(state))) {
 	case serverregistry.ConnectionConnected, serverregistry.ConnectionDegraded:
 		return ClassUp
@@ -53,19 +73,56 @@ func Classify(state string) Class {
 	}
 }
 
+// ClassifyService maps a service observed state onto its availability class.
+// A running service is up; a stopped or errored one is down; starting and
+// unknown carry no signal. A service the owner stopped on purpose is not told
+// apart from a crash here: the fold reads the observed dimension only.
+func ClassifyService(state string) Class {
+	switch strings.ToLower(strings.TrimSpace(state)) {
+	case StateMaintenance:
+		return ClassMaintenance
+	case "running":
+		return ClassUp
+	case "stopped", "error":
+		return ClassDown
+	default:
+		return ClassUnobserved
+	}
+}
+
+func serviceSeverity(state string) int {
+	switch strings.ToLower(strings.TrimSpace(state)) {
+	case "running":
+		return 1
+	case StateMaintenance:
+		return 2
+	case "starting":
+		return 3
+	case "stopped":
+		return 4
+	case "error":
+		return 5
+	default:
+		return 0
+	}
+}
+
 // severity orders states for the daily bucket, where the worst state observed
 // in a day is the one the day shows. A day that was briefly offline is an
 // offline day; anything else lets an outage hide behind the hours around it.
 func severity(state string) int {
+	if strings.EqualFold(strings.TrimSpace(state), StateMaintenance) {
+		return 2
+	}
 	switch serverregistry.ConnectionState(strings.ToLower(strings.TrimSpace(state))) {
 	case serverregistry.ConnectionConnected:
 		return 1
 	case serverregistry.ConnectionDegraded:
-		return 2
-	case serverregistry.ConnectionStale:
 		return 3
-	case serverregistry.ConnectionOffline, serverregistry.ConnectionRevoked:
+	case serverregistry.ConnectionStale:
 		return 4
+	case serverregistry.ConnectionOffline, serverregistry.ConnectionRevoked:
+		return 5
 	default:
 		return 0
 	}
@@ -91,8 +148,10 @@ func (s Segment) Duration() time.Duration { return s.To.Sub(s.From) }
 // entered and left it. Trigger and recovery carry the recorded reason and the
 // authority that wrote it - never an inferred cause.
 type Episode struct {
-	ServerID       string     `json:"server_id"`
-	ServerName     string     `json:"server_name,omitempty"`
+	ServerID   string `json:"server_id"`
+	ServerName string `json:"server_name,omitempty"`
+	// ServiceID is set on a service episode; ServerID is then the host.
+	ServiceID      string     `json:"service_id,omitempty"`
 	StartedAt      time.Time  `json:"started_at"`
 	EndedAt        *time.Time `json:"ended_at,omitempty"`
 	Seconds        int64      `json:"seconds"`
@@ -119,11 +178,34 @@ type ServerReport struct {
 	// UptimeRatio is up / (up + down) over observed time only. It is nil when
 	// the window contains no observed time, because 0 % and "no evidence" are
 	// different statements and a surface must be able to tell them apart.
-	UptimeRatio     *float64    `json:"uptime_ratio"`
-	ObservedSeconds int64       `json:"observed_seconds"`
-	DownSeconds     int64       `json:"down_seconds"`
-	Episodes        []Episode   `json:"episodes"`
-	Days            []DayBucket `json:"days"`
+	UptimeRatio     *float64 `json:"uptime_ratio"`
+	ObservedSeconds int64    `json:"observed_seconds"`
+	DownSeconds     int64    `json:"down_seconds"`
+	// MaintenanceSeconds is planned time inside the owner's maintenance
+	// windows. It is outside observed_seconds and down_seconds.
+	MaintenanceSeconds int64       `json:"maintenance_seconds"`
+	Episodes           []Episode   `json:"episodes"`
+	Days               []DayBucket `json:"days"`
+}
+
+// ServiceReport is one service's availability over the window, folded from its
+// observed-state transitions with the same fold as a server.
+type ServiceReport struct {
+	ServiceID          string      `json:"service_id"`
+	Name               string      `json:"name,omitempty"`
+	ServerID           string      `json:"server_id"`
+	UptimeRatio        *float64    `json:"uptime_ratio"`
+	ObservedSeconds    int64       `json:"observed_seconds"`
+	DownSeconds        int64       `json:"down_seconds"`
+	MaintenanceSeconds int64       `json:"maintenance_seconds"`
+	Episodes           []Episode   `json:"episodes"`
+	Days               []DayBucket `json:"days"`
+}
+
+// Interval is a closed time range of planned maintenance.
+type Interval struct {
+	Start time.Time
+	End   time.Time
 }
 
 // CauseTotal groups downtime by the reason code that opened each episode.
@@ -140,6 +222,8 @@ type FleetReport struct {
 	UptimeRatio     *float64  `json:"uptime_ratio"`
 	ObservedSeconds int64     `json:"observed_seconds"`
 	DownSeconds     int64     `json:"down_seconds"`
+	// MaintenanceSeconds is the planned time of all servers in the window.
+	MaintenanceSeconds int64 `json:"maintenance_seconds"`
 	// MTTRSeconds is the mean duration of episodes that actually ended. An
 	// ongoing outage has no recovery time yet and must not shorten the mean.
 	MTTRSeconds    *int64         `json:"mttr_seconds"`
@@ -156,6 +240,34 @@ type Input struct {
 	EnrolledAt   time.Time
 	CurrentState string
 	Transitions  []serverregistry.Transition
+	// Kind selects the vocabulary; empty is KindServer. For KindService
+	// ServerID is the host server, ServiceID the service and the transitions
+	// are the service observed dimension.
+	Kind      Kind
+	ServiceID string
+	// Maintenance is planned time of the server (for a service, its host).
+	Maintenance []Interval
+}
+
+func (in Input) classify(state string) Class {
+	if in.Kind == KindService {
+		return ClassifyService(state)
+	}
+	return Classify(state)
+}
+
+func (in Input) severity(state string) int {
+	if in.Kind == KindService {
+		return serviceSeverity(state)
+	}
+	return severity(state)
+}
+
+func (in Input) dimension() string {
+	if in.Kind == KindService {
+		return "observed"
+	}
+	return "connection"
 }
 
 // BuildServerReport folds one server's transitions into segments, episodes and
@@ -174,19 +286,22 @@ func BuildServerReport(window Window, in Input) ServerReport {
 		return report
 	}
 
-	transitions := connectionTransitions(window, in.Transitions)
-	segments := buildSegments(window, in, transitions)
+	transitions := dimensionTransitions(window, in.dimension(), in.Transitions)
+	segments := applyMaintenance(buildSegments(window, in, transitions), in.Maintenance)
 
-	var up, down time.Duration
+	var up, down, planned time.Duration
 	for _, segment := range segments {
-		switch Classify(segment.State) {
+		switch in.classify(segment.State) {
 		case ClassUp:
 			up += segment.Duration()
 		case ClassDown:
 			down += segment.Duration()
+		case ClassMaintenance:
+			planned += segment.Duration()
 		case ClassUnobserved:
 		}
 	}
+	report.MaintenanceSeconds = int64(planned.Seconds())
 	observed := up + down
 	report.ObservedSeconds = int64(observed.Seconds())
 	report.DownSeconds = int64(down.Seconds())
@@ -196,17 +311,75 @@ func BuildServerReport(window Window, in Input) ServerReport {
 	}
 
 	report.Episodes = buildEpisodes(in, segments, transitions, window)
-	report.Days = buildDays(window, segments)
+	report.Days = buildDays(window, in, segments)
 	return report
 }
 
-// connectionTransitions keeps only the connection dimension inside the window,
+// BuildServiceReport folds one service's observed transitions; the service's
+// host maintenance windows count as planned time.
+func BuildServiceReport(window Window, in Input) ServiceReport {
+	in.Kind = KindService
+	folded := BuildServerReport(window, in)
+	for i := range folded.Episodes {
+		folded.Episodes[i].ServerName = ""
+	}
+	return ServiceReport{
+		ServiceID: in.ServiceID, Name: in.Name, ServerID: in.ServerID,
+		UptimeRatio: folded.UptimeRatio, ObservedSeconds: folded.ObservedSeconds,
+		DownSeconds: folded.DownSeconds, MaintenanceSeconds: folded.MaintenanceSeconds,
+		Episodes: folded.Episodes, Days: folded.Days,
+	}
+}
+
+// applyMaintenance cuts the maintenance intervals out of the segments and
+// replaces the cut parts with the maintenance state. Segments never overlap
+// and stay in time order.
+func applyMaintenance(segments []Segment, intervals []Interval) []Segment {
+	if len(intervals) == 0 || len(segments) == 0 {
+		return segments
+	}
+	out := make([]Segment, 0, len(segments)+2*len(intervals))
+	for _, segment := range segments {
+		cursor := segment.From
+		cuts := make([]Interval, 0, len(intervals))
+		for _, interval := range intervals {
+			start, end := interval.Start.UTC(), interval.End.UTC()
+			if start.Before(segment.From) {
+				start = segment.From
+			}
+			if end.After(segment.To) {
+				end = segment.To
+			}
+			if end.After(start) {
+				cuts = append(cuts, Interval{Start: start, End: end})
+			}
+		}
+		sort.Slice(cuts, func(i, j int) bool { return cuts[i].Start.Before(cuts[j].Start) })
+		for _, cut := range cuts {
+			if !cut.End.After(cursor) {
+				continue
+			}
+			if cut.Start.After(cursor) {
+				out = append(out, Segment{State: segment.State, From: cursor, To: cut.Start})
+				cursor = cut.Start
+			}
+			out = append(out, Segment{State: StateMaintenance, From: cursor, To: cut.End})
+			cursor = cut.End
+		}
+		if segment.To.After(cursor) {
+			out = append(out, Segment{State: segment.State, From: cursor, To: segment.To})
+		}
+	}
+	return out
+}
+
+// dimensionTransitions keeps only the folded dimension inside the window,
 // oldest first. The other dimensions answer different questions and must not
 // enter an availability fold.
-func connectionTransitions(window Window, all []serverregistry.Transition) []serverregistry.Transition {
+func dimensionTransitions(window Window, dimension string, all []serverregistry.Transition) []serverregistry.Transition {
 	out := make([]serverregistry.Transition, 0, len(all))
 	for _, transition := range all {
-		if !strings.EqualFold(strings.TrimSpace(transition.Dimension), "connection") {
+		if !strings.EqualFold(strings.TrimSpace(transition.Dimension), dimension) {
 			continue
 		}
 		at := transition.ObservedAt.UTC()
@@ -273,10 +446,10 @@ func buildEpisodes(
 	}
 
 	for _, segment := range segments {
-		if Classify(segment.State) == ClassDown {
+		if in.classify(segment.State) == ClassDown {
 			if current == nil {
 				episode := Episode{
-					ServerID: in.ServerID, ServerName: in.Name,
+					ServerID: in.ServerID, ServerName: in.Name, ServiceID: in.ServiceID,
 					StartedAt: segment.From, State: segment.State,
 				}
 				if transition, ok := entering[segment.From]; ok {
@@ -288,7 +461,7 @@ func buildEpisodes(
 			}
 			// A run that deepens (stale, then offline) keeps the reason it
 			// opened with and reports the worst state it reached.
-			if severity(segment.State) > severity(current.State) {
+			if in.severity(segment.State) > in.severity(current.State) {
 				current.State = segment.State
 			}
 			continue
@@ -333,13 +506,13 @@ func evidenceRef(transition serverregistry.Transition) string {
 
 // buildDays reports the worst state observed on each UTC day of the window. A
 // day with no segment stays empty rather than defaulting to healthy.
-func buildDays(window Window, segments []Segment) []DayBucket {
+func buildDays(window Window, in Input, segments []Segment) []DayBucket {
 	worst := map[string]string{}
 	for _, segment := range segments {
 		day := segment.From.UTC().Truncate(24 * time.Hour)
 		for ; day.Before(segment.To.UTC()); day = day.Add(24 * time.Hour) {
 			key := day.Format("2006-01-02")
-			if severity(segment.State) > severity(worst[key]) {
+			if in.severity(segment.State) > in.severity(worst[key]) {
 				worst[key] = segment.State
 			}
 		}
@@ -364,7 +537,7 @@ func BuildFleetReport(window Window, inputs []Input) FleetReport {
 	}
 
 	causes := map[string]*CauseTotal{}
-	var observed, down, closedTotal int64
+	var observed, down, planned, closedTotal int64
 	closedCount := 0
 
 	for _, in := range inputs {
@@ -372,6 +545,7 @@ func BuildFleetReport(window Window, inputs []Input) FleetReport {
 		report.Servers = append(report.Servers, server)
 		observed += server.ObservedSeconds
 		down += server.DownSeconds
+		planned += server.MaintenanceSeconds
 
 		for _, episode := range server.Episodes {
 			reason := strings.TrimSpace(episode.TriggerReason)
@@ -395,6 +569,7 @@ func BuildFleetReport(window Window, inputs []Input) FleetReport {
 
 	report.ObservedSeconds = observed
 	report.DownSeconds = down
+	report.MaintenanceSeconds = planned
 	if observed > 0 {
 		ratio := float64(observed-down) / float64(observed)
 		report.UptimeRatio = &ratio

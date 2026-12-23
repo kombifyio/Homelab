@@ -6,6 +6,8 @@ import (
 	"fmt"
 	"strings"
 	"time"
+
+	"github.com/kombifyio/homelab/pkg/stackkitcommand"
 )
 
 // Finding scopes: each report reconciles the findings of the scope it observed
@@ -19,11 +21,37 @@ const (
 // Finding keys outside the per-control ones.
 const (
 	keyBackupStale       = "recovery:backup"
+	keyBackupBlocked     = "recovery:backup_blocked"
+	keyBackupMissing     = "recovery:backup_missing"
+	keyBackupDrive       = "recovery:backup_drive"
 	keyDrillStale        = "recovery:restore_drill"
 	keyUpdateRolledBack  = "guard:update_rolled_back"
 	keyRecoveryNeeded    = "guard:recovery_needed"
 	keyOutcomeNeedsOpRaw = "guard:outcome_needs_operator"
 )
+
+// Reason codes of `stackkit backup status`. Only backup_not_configured says that
+// an applied home has no backup. The others say that this server is not one that
+// makes a backup of its own: no home is installed (any more), its kit core owns
+// no backup source, or it is the Cloud server of a Modern Homelab. Every other reason
+// (an unreadable workspace or runtime, a failed read) tells nothing either way.
+const (
+	reasonBackupNotConfigured = "backup_not_configured"
+	reasonStackNotApplied     = "stack_not_applied"
+	reasonBackupSourceAbsent  = "backup_source_unavailable"
+	reasonModernCloudNoBackup = "modern_cloud_backup_not_available"
+)
+
+// Episode states of the drive copy; they select its text.
+const (
+	driveCopyStateDisconnected = "disconnected"
+	driveCopyStateOutdated     = "outdated"
+)
+
+// backupBlockedAlertAfter gives a server one daily backup to fetch the StackKits
+// command that reads its home, or to set its schedule up, before the owner is
+// told.
+const backupBlockedAlertAfter = 24 * time.Hour
 
 func controlKey(id string) string { return "control:" + id }
 
@@ -67,20 +95,24 @@ type Desired struct {
 }
 
 // Reconciliation is one scope's observation: the facts that are wrong, and the
-// keys that were positively observed right and so may be closed. A key in
-// neither set was not observed and stays as it is.
+// keys that were positively observed right and so may be closed. A dropped key
+// no longer applies: its episode closes without a resolution notice, because
+// nothing became right. A key in none of the sets was not observed and stays.
 type Reconciliation struct {
 	Scope   string
 	Desired map[string]Desired
 	Clear   map[string]bool
+	Drop    map[string]bool
 }
 
 func newReconciliation(scope string) Reconciliation {
-	return Reconciliation{Scope: scope, Desired: map[string]Desired{}, Clear: map[string]bool{}}
+	return Reconciliation{Scope: scope, Desired: map[string]Desired{}, Clear: map[string]bool{}, Drop: map[string]bool{}}
 }
 
 // Empty reports whether the observation says nothing either way.
-func (r Reconciliation) Empty() bool { return len(r.Desired) == 0 && len(r.Clear) == 0 }
+func (r Reconciliation) Empty() bool {
+	return len(r.Desired) == 0 && len(r.Clear) == 0 && len(r.Drop) == 0
+}
 
 // SecurityReconciliation derives the control findings of fresh evidence. Stale
 // evidence decides nothing: an old drift stays open until a fresh observation
@@ -113,17 +145,53 @@ func (p Policy) SecurityReconciliation(evidence *Evidence, now time.Time) Reconc
 	return r
 }
 
-// RecoveryReconciliation derives the stale-backup and stale-drill findings. A
-// missing or unverified receipt is unknown, not stale: a server that never
-// configured backups is not alerted for not having one. A failed observation
+// RecoveryReconciliation derives the backup findings. A backup is part of every
+// homelab (D-2026-12-21-17), so an applied home without any backup receipt is a
+// finding of its own (reconcileMissingBackup); a server that only is connected,
+// or whose state cannot be told apart from that, raises nothing. An unverified
+// receipt is never read as stale. A failed observation
 // carries the last receipts (MergeBackup), so a repository that stays unreadable
 // turns stale when its last receipt passes the bound, measured from that
-// receipt; it never clears a finding.
+// receipt; it never clears a finding. A server that refuses its own description
+// makes no backup at all, with or without an earlier receipt, so that is a
+// finding of its own until the backup answers again. The same finding says that
+// a server makes no new backup because its schedule could not be set up again.
 func (p Policy) RecoveryReconciliation(record BackupRecord, now time.Time) Reconciliation {
 	r := newReconciliation(ScopeRecovery)
 	observed := record.Status == ObservationObserved
 	if !observed && record.Status != ObservationFailed && record.Status != ObservationUnavailable {
 		return r
+	}
+	if !observed && record.ReasonCode == reasonStackNotApplied {
+		// No home, so nothing to back up: every backup finding ends silently.
+		for _, key := range []string{keyBackupMissing, keyBackupStale, keyBackupBlocked, keyBackupDrive, keyDrillStale} {
+			r.Drop[key] = true
+		}
+		return r
+	}
+	if observed {
+		r.Clear[keyBackupBlocked] = true
+	} else if record.ReasonCode == stackkitcommand.BackupConfigurationStale {
+		// The server takes no backup by itself, and the Guard could not set that up
+		// again. An old snapshot is the stale finding, so this one speaks only for a
+		// server without any.
+		if state, _, _ := receiptState(record.SnapshotState, record.LastSnapshotAt, now, p.BackupMaxAge, BackupFresh, BackupStale); state == RecoveryUnknown {
+			r.Desired[keyBackupBlocked] = Desired{
+				Key: keyBackupBlocked, Severity: "high", State: "blocked", Expected: "the server backs itself up",
+				Observed: "no backup runs by itself and setting it up again failed", ReasonCode: record.ReasonCode,
+				Capability: RemediationManual, AlertAfter: backupBlockedAlertAfter,
+			}
+		}
+	} else if stackkitcommand.BackupBlockedByDescription(record.ReasonCode) {
+		r.Desired[keyBackupBlocked] = Desired{
+			Key: keyBackupBlocked, Severity: "high", State: "blocked", Expected: "the server can be backed up",
+			Observed: "no backup runs because StackKits cannot read the description of this home", ReasonCode: record.ReasonCode,
+			Capability: RemediationManual, AlertAfter: backupBlockedAlertAfter,
+		}
+	}
+	reconcileMissingBackup(&r, record, observed, p.NoBackupAlertAfter)
+	if observed {
+		p.reconcileDriveCopy(&r, record.DriveCopy, now)
 	}
 	for _, fact := range []struct {
 		key, state, expectedPrefix string
@@ -150,6 +218,71 @@ func (p Policy) RecoveryReconciliation(record BackupRecord, now time.Time) Recon
 		}
 	}
 	return r
+}
+
+// reconcileMissingBackup judges whether an applied home has any backup. A
+// recorded receipt, carried over or just read, proves that it had one; its age
+// is the stale finding's business.
+func reconcileMissingBackup(r *Reconciliation, record BackupRecord, observed bool, alertAfter time.Duration) {
+	recorded := record.SnapshotState == "recorded" && record.LastSnapshotAt != nil
+	missing := func(reason string) {
+		r.Desired[keyBackupMissing] = Desired{
+			Key: keyBackupMissing, Severity: "high", State: "missing", Expected: "a backup of this home",
+			Observed: "no authenticated snapshot receipt", ReasonCode: reason, Capability: RemediationManual, AlertAfter: alertAfter,
+		}
+	}
+	switch {
+	case observed && (recorded || record.SnapshotState == "clock-skew"):
+		// A receipt from the future is one as well.
+		r.Clear[keyBackupMissing] = true
+	case observed:
+		// StackKits answers a read only for an applied home. Receipts it cannot
+		// read count as none: the next backup leaves a readable one.
+		if record.SnapshotState == "unverified" {
+			missing("")
+		}
+	case recorded:
+	case record.ReasonCode == reasonBackupNotConfigured:
+		missing(record.ReasonCode)
+	case record.ReasonCode == reasonBackupSourceAbsent, record.ReasonCode == reasonModernCloudNoBackup:
+		r.Drop[keyBackupMissing], r.Drop[keyBackupDrive] = true, true
+	}
+}
+
+// reconcileDriveCopy judges the second copy on the backup drive by the age of
+// the last completed copy, connected or not: a drive kept elsewhere between
+// copies is normal. A report without the field (an older Guard or StackKits), a
+// copy that is being written and a copy dated in the future decide nothing.
+func (p Policy) reconcileDriveCopy(r *Reconciliation, status *DriveCopy, now time.Time) {
+	if status == nil || status.Running {
+		return
+	}
+	if status.State == DriveCopyNotSelected {
+		r.Drop[keyBackupDrive] = true
+		return
+	}
+	last := status.LastCopyAt
+	if last != nil && last.After(now.Add(maxClockSkew)) {
+		return
+	}
+	if last != nil && now.Sub(*last) <= p.DriveCopyMaxAge {
+		r.Clear[keyBackupDrive] = true
+		return
+	}
+	want := Desired{
+		Key: keyBackupDrive, Severity: "medium", State: driveCopyStateDisconnected,
+		Expected: "a drive copy newer than " + isoDuration(p.DriveCopyMaxAge), Capability: RemediationManual,
+	}
+	if status.Connected {
+		want.State = driveCopyStateOutdated
+	}
+	if last == nil {
+		// No copy yet: nobody knows since when, so the episode itself ages.
+		want.Observed, want.AlertAfter = "no copy yet", p.DriveCopyMaxAge
+	} else {
+		want.Observed = "last copy " + last.UTC().Format(time.RFC3339)
+	}
+	r.Desired[keyBackupDrive] = want
 }
 
 // GuardObservation is what the heartbeat reports about the Guard itself.
@@ -242,13 +375,13 @@ func planReconciliation(rec Reconciliation, open []FindingRecord, ident Identity
 		delete(openByKey, key)
 	}
 	for key, current := range openByKey {
-		if !rec.Clear[key] {
+		if !rec.Clear[key] && !rec.Drop[key] {
 			continue
 		}
 		at := now
 		current.ResolvedAt = &at
 		out.close = append(out.close, current)
-		if current.AlertedAt != nil {
+		if current.AlertedAt != nil && rec.Clear[key] {
 			out.alerts = append(out.alerts, alertFor(current, true, now))
 		}
 	}
@@ -271,7 +404,17 @@ type AlertEvent struct {
 	ReasonCode     string
 	Subject        string
 	Body           string
-	OccurredAt     time.Time
+	// MessageID and Params name the catalog text of a plain-language notice.
+	// MessageID is empty for an English-only notice and when the server name a
+	// catalog title needs is unknown.
+	MessageID string
+	Params    map[string]string
+	// State, Expected and Observed are the technical detail; they never stand
+	// in a plain-language title or text.
+	State      string
+	Expected   string
+	Observed   string
+	OccurredAt time.Time
 }
 
 // AlertSink records an alert inside the transaction that changed the ledger, so
@@ -287,19 +430,25 @@ func alertFor(record FindingRecord, resolved bool, now time.Time) AlertEvent {
 		subject = "Resolved: " + subject
 		body = "This finding is no longer observed. " + body
 	}
-	return AlertEvent{
+	event := AlertEvent{
 		Resolved: resolved, FindingID: record.ID, TenantID: record.TenantID, WorkerID: record.WorkerID,
 		ServerID: record.ServerID, OwnerSubjectID: record.OwnerSubjectID, DisplayName: record.DisplayName,
 		Key: record.Key, EventKey: eventKey, Severity: record.Severity, ReasonCode: record.ReasonCode,
 		Subject: subject, Body: body, OccurredAt: now.UTC(),
+		State: record.State, Expected: record.Expected, Observed: record.Observed,
 	}
+	return event.Named(record.DisplayName)
 }
 
 // alertCopy names the event and describes it in English; the stable event key,
-// control and reason code let a client localize it.
+// control and reason code let a client localize it. The backup notices get
+// their title and text from Named instead.
 func alertCopy(record FindingRecord) (eventKey, subject, body string) {
 	where := firstNonEmpty(record.DisplayName, "your server")
 	detail := fmt.Sprintf("Expected %s; observed %s.", record.Expected, record.Observed)
+	if event, ok := backupEventKeys[record.Key]; ok {
+		return event, "", ""
+	}
 	switch record.Key {
 	case controlKey(ControlSSHPassword):
 		return "guard.ssh_password_auth_enabled", "SSH password login is enabled on " + where, detail
@@ -311,10 +460,6 @@ func alertCopy(record FindingRecord) (eventKey, subject, body string) {
 		return "guard.reboot_pending", where + " has needed a reboot for too long", detail
 	case controlKey(ControlCertificateExpiry):
 		return "guard.certificate_expiring", "A certificate on " + where + " is expiring", detail
-	case keyBackupStale:
-		return "guard.backup_stale", "The newest backup of " + where + " is out of date", detail
-	case keyDrillStale:
-		return "guard.restore_drill_stale", "The last verified restore drill of " + where + " is out of date", detail
 	case keyUpdateRolledBack:
 		return "guard.update_rolled_back", "A kombify Guard update was rolled back on " + where, detail
 	case keyRecoveryNeeded:

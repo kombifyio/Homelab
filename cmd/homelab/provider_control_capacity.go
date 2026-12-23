@@ -49,6 +49,9 @@ func (p providerControlCapacityPolicy) ResolveCapacity(
 	if p.policy == nil {
 		return providercontrol.CapacityGrant{}, monthlyruntime.ErrCapacityPolicyInvalidConfiguration
 	}
+	if plan, ok := ctx.Value(ownOrderPlanKey{}).(ownOrderPlan); ok {
+		return plan.capacity(request)
+	}
 	grant, err := p.policy.ResolveCapacity(ctx, monthlyruntime.CapacityPolicyRequest{
 		TenantID: request.TenantID, OwnerSubjectID: request.OwnerSubjectID, ProviderID: request.ProviderID,
 	})
@@ -65,11 +68,12 @@ func (p providerControlCapacityPolicy) ResolveCapacity(
 var _ providercontrol.CapacityPolicyResolver = providerControlCapacityPolicy{}
 
 const (
-	envManagedDailyCreateLimit     = "HOMELAB_MANAGED_DAILY_CREATE_LIMIT"
-	envManagedNewAccountRampHours  = "HOMELAB_MANAGED_NEW_ACCOUNT_RAMP_HOURS"
-	envManagedCreateDisabled       = "HOMELAB_MANAGED_CREATE_DISABLED"
-	managedDailyCreateLimitCeiling = 1000
-	managedNewAccountRampMaxHours  = 24 * 365
+	envManagedDailyCreateLimit      = "HOMELAB_MANAGED_DAILY_CREATE_LIMIT"
+	envManagedNewAccountRampHours   = "HOMELAB_MANAGED_NEW_ACCOUNT_RAMP_HOURS"
+	envManagedCreateDisabled        = "HOMELAB_MANAGED_CREATE_DISABLED"
+	envManagedDailyCreateExceptions = "HOMELAB_MANAGED_DAILY_CREATE_EXCEPTIONS"
+	managedDailyCreateLimitCeiling  = 1000
+	managedNewAccountRampMaxHours   = 24 * 365
 )
 
 // newProviderControlAbuseGuardrails composes the section 6.1 Managed VPS abuse
@@ -78,8 +82,10 @@ const (
 // new-account ramp; a limit of 0 or a ramp of 0 hours is an explicit operator
 // opt-out. HOMELAB_MANAGED_CREATE_DISABLED=true is the panic switch for fresh
 // creates: it needs a process restart but no code deploy. Any malformed value
-// fails composition instead of silently weakening the policy. selfhost-oss
-// has no commercial abuse surface and gets none.
+// fails composition instead of silently weakening the policy.
+// HOMELAB_MANAGED_DAILY_CREATE_EXCEPTIONS names exact accounts (tenant and
+// owner subject) with a bounded higher daily limit (D-2026-12-21-03); empty
+// means none. selfhost-oss has no commercial abuse surface and gets none.
 func newProviderControlAbuseGuardrails(edition config.Edition, getenv func(string) string) (providercontrol.AbuseGuardrails, error) {
 	switch edition {
 	case config.EditionSelfHostOSS:
@@ -110,5 +116,10 @@ func newProviderControlAbuseGuardrails(edition config.Edition, getenv func(strin
 		}
 		guardrails.CreateDisabled = disabled
 	}
+	exceptions, err := providercontrol.ParseManagedDailyCreateExceptions(getenv(envManagedDailyCreateExceptions))
+	if err != nil {
+		return providercontrol.AbuseGuardrails{}, fmt.Errorf("compose managed runtime abuse guardrails: %s: %w", envManagedDailyCreateExceptions, err)
+	}
+	guardrails.DailyCreateExceptions = exceptions
 	return guardrails, nil
 }

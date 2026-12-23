@@ -33,6 +33,18 @@
   );
   const needsAttention = $derived(ids.some((id) => failed(jobs[id])));
 
+  // The change waits for the server's own work, or did not start because that
+  // took too long (Core steps StepServerBusy and StepServerStayedBusy). A job
+  // that was cut off while it waited shows its own reason.
+  const cutOff = (job: JobDetail | undefined) =>
+    failed(job) && job?.step === "server_busy";
+  const busyText = (job: JobDetail | undefined) =>
+    job?.step === "server_stayed_busy" && job.state === "failed"
+      ? "useCaseRun.serverStayedBusy"
+      : job?.step === "server_busy" && !failed(job)
+        ? "useCaseRun.serverBusy"
+        : undefined;
+
   // The host hears the same state this view shows, once per change.
   const phase = $derived(
     ids.map((id) => jobs[id]?.step || jobs[id]?.state).find(Boolean) ?? "",
@@ -104,6 +116,7 @@
   <ul class="space-y-2">
     {#each ids as id (id)}
       {@const job = jobs[id]}
+      {@const busy = busyText(job)}
       <li
         class="text-sm"
         data-testid="use-case-run-job"
@@ -119,10 +132,16 @@
                 : "useCaseRun.pending",
           )}</span
         >
-        {#if job?.message || job?.step}<span class="text-muted-foreground">
+        {#if busy}<span class="text-muted-foreground">
+            — {tr(busy)}</span
+          >{:else if !cutOff(job) && (job?.message || job?.step)}<span
+            class="text-muted-foreground"
+          >
             — {job.message || job.step}</span
           >{/if}
-        {#if failed(job) && job?.error}<p class="mt-1 text-destructive">
+        {#if failed(job) && job?.error && !busy}<p
+            class="mt-1 text-destructive"
+          >
             {job.error}
           </p>{/if}
       </li>

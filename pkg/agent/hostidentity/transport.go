@@ -2,6 +2,7 @@ package hostidentity
 
 import (
 	"bytes"
+	"context"
 	"io"
 	"net/http"
 	"strings"
@@ -9,6 +10,29 @@ import (
 
 	"github.com/kombifyio/homelab/pkg/guardidentity"
 )
+
+// AuthorizeHeaders returns the key-bound DPoP authorization headers for a
+// control-plane request (such as an outbound WebSocket handshake that bypasses
+// http.RoundTripper). Returns (nil, nil) when the client is not in ModeHostKey.
+func (c *Client) AuthorizeHeaders(ctx context.Context, method, rawURL string, forceRefresh bool) (http.Header, error) {
+	if c == nil || c.Mode() != ModeHostKey {
+		return nil, nil
+	}
+	token, err := c.accessToken(ctx, forceRefresh)
+	if err != nil {
+		return nil, err
+	}
+	proof, err := guardidentity.SignProof(c.cfg.Manager.Key(), guardidentity.ProofInput{
+		Method: method, URL: rawURL, AccessToken: token, Now: c.cfg.Now(),
+	})
+	if err != nil {
+		return nil, err
+	}
+	headers := http.Header{}
+	headers.Set("Authorization", guardidentity.TokenType+" "+token)
+	headers.Set(guardidentity.ProofHeader, proof)
+	return headers, nil
+}
 
 // Transport wraps base so every request to the control plane carries a
 // key-bound access token and a fresh proof of possession instead of the bearer

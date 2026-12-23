@@ -40,8 +40,8 @@ func (h crudRouteHandlers) startHomelabIdentityJoin(e *httpx.Event) error {
 	if err := decodeStrictJSONBody(e.Request.Body, &body); err != nil {
 		return httpx.BadRequest(e, "Invalid identity join request")
 	}
-	if !body.OwnerApproved || strings.TrimSpace(body.AuthorityRoot) == "" {
-		return httpx.BadRequest(e, "The Authority's root fingerprint and explicit Owner approval are required")
+	if !body.OwnerApproved {
+		return httpx.BadRequest(e, "Explicit Owner approval is required")
 	}
 	if len(e.Request.Header.Values("Idempotency-Key")) != 1 {
 		return httpx.BadRequest(e, "Exactly one Idempotency-Key is required")
@@ -66,7 +66,22 @@ func (h crudRouteHandlers) startHomelabIdentityJoin(e *httpx.Event) error {
 		return httpx.NotFound(e, "Kit deployment not found in this homelab")
 	}
 	if joining.ID == pointer.StackID {
-		return httpx.Error(e, http.StatusConflict, ksapi.ErrCodeConflict, "The homelab's Authority does not join itself", nil)
+		// A Modern Homelab's Authority is its Home server; its Cloud server
+		// is the member the person confirms at home (S6a2). Every other
+		// Authority does not join itself.
+		if _, modern := h.activeFederationLinks(ctx, tenant)[joining.ID]; !modern {
+			return httpx.Error(e, http.StatusConflict, ksapi.ErrCodeConflict, "The homelab's Authority does not join itself", nil)
+		}
+		if strings.TrimSpace(body.AuthorityRoot) != "" || len(body.Hostnames) != 0 {
+			return httpx.BadRequest(e, "The Cloud server of a Modern Homelab takes no root fingerprint or hostnames: the home server derives them")
+		}
+		return h.enqueueHomelabIdentityJoin(e, tenant, owner, joining.ID, pointer.StackID, orchestrator.HomelabIdentityJoinInput{
+			HomelabID: homelab.ID, AuthorityStackID: pointer.StackID, AuthorityServerID: pointer.ServerID, JoiningStackID: joining.ID,
+			OwnerApproved: body.OwnerApproved, Member: true,
+		})
+	}
+	if strings.TrimSpace(body.AuthorityRoot) == "" {
+		return httpx.BadRequest(e, "The Authority's root fingerprint and explicit Owner approval are required")
 	}
 	stacks, err := h.stackStore.ListStacksByTenant(ctx, tenant)
 	if err != nil {
@@ -82,7 +97,11 @@ func (h crudRouteHandlers) startHomelabIdentityJoin(e *httpx.Event) error {
 		HomelabID: homelab.ID, AuthorityStackID: pointer.StackID, AuthorityServerID: pointer.ServerID, JoiningStackID: joining.ID,
 		OtherStackIDs: others, AuthorityRoot: body.AuthorityRoot, Hostnames: body.Hostnames, OwnerApproved: body.OwnerApproved,
 	}
-	id, err := h.orch.EnqueueHomelabIdentityJoin(ctx, tenant, owner, e.Request.Header.Get("Idempotency-Key"), input)
+	return h.enqueueHomelabIdentityJoin(e, tenant, owner, joining.ID, pointer.StackID, input)
+}
+
+func (h crudRouteHandlers) enqueueHomelabIdentityJoin(e *httpx.Event, tenant, owner, joiningID, authorityID string, input orchestrator.HomelabIdentityJoinInput) error {
+	id, err := h.orch.EnqueueHomelabIdentityJoin(e.Request.Context(), tenant, owner, e.Request.Header.Get("Idempotency-Key"), input)
 	switch {
 	case errors.Is(err, controlplane.ErrNotFound):
 		return httpx.NotFound(e, "Kit deployment not found in this homelab")
@@ -92,6 +111,6 @@ func (h crudRouteHandlers) startHomelabIdentityJoin(e *httpx.Event) error {
 		return httpx.Error(e, http.StatusServiceUnavailable, ksapi.ErrCodeUnavailable, "Identity join prerequisites are unavailable", map[string]any{"reason": err.Error()})
 	}
 	return httpx.Success(e, http.StatusAccepted, map[string]any{
-		"job_id": id, "kit_deployment_id": joining.ID, "authority_kit_deployment_id": pointer.StackID, "operation": "homelab_identity_join",
+		"job_id": id, "kit_deployment_id": joiningID, "authority_kit_deployment_id": authorityID, "operation": "homelab_identity_join",
 	})
 }

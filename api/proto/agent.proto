@@ -326,8 +326,10 @@ enum StackKitOperation {
   // application's data, moves only that application and rolls it back
   // automatically when generate, apply or verify fails; the result names
   // update_outcome (updated, rolled_back, rollback_failed, refused). Requires
-  // owner_approved and the application-release.update capability
-  // (advanced_capability) of exactly this use case, release, digest and kind.
+  // the application-release.update capability (advanced_capability) of
+  // exactly this use case, release, digest and kind for a forward update.
+  // Automatic policy uses --automatic in place of --owner-approve and
+  // requires the application-release.update.automatic catalog entry.
   STACKKIT_OPERATION_USE_CASE_UPGRADE = 77;
   // "Stack it" (StackKits application.stack.*, agent capability
   // stackkit.application-stack.v1): one existing single container StackKits did
@@ -372,6 +374,57 @@ enum StackKitOperation {
   // Reachable only behind the homelab.pilot.log.seed feature flag.
   STACKKIT_OPERATION_SERVICE_PILOT_LOG_SEED = 87;
   STACKKIT_OPERATION_SERVICE_PILOT_LOG_CLEAR = 88;
+  // Read the current application image after a lost update reply. No mutation.
+  STACKKIT_OPERATION_USE_CASE_OBSERVE_RELEASE = 89;
+  STACKKIT_OPERATION_USE_CASE_INSPECT_UPDATE = 90;
+  // Guard host operation (agent capability stackkit.host-container-packages.v1),
+  // read-only: the operating-system package inventory of one running container
+  // named by its full 64-hex ID in host_target. The Guard admits only a
+  // container of a stacked own application whose owner chose security
+  // observability in the node's signed StackKits custody, copies a fixed set of
+  // files out of it (os-release, the dpkg and apk databases) without executing
+  // anything inside it, and returns their bounded parsed projection.
+  STACKKIT_OPERATION_HOST_CONTAINER_PACKAGES = 91;
+  // `stackkit monitoring reconcile --json` (catalog operation
+  // monitoring.reconcile): converge the node's Uptime Kuma to the stacked own
+  // applications that chose the monitoring integration. No parameters: names,
+  // URLs and the Kuma endpoint are derived on the node.
+  STACKKIT_OPERATION_MONITORING_RECONCILE = 92;
+  // Guard drive operations: fixed `stackkit drive ... --json` argv in the
+  // node's own workspace, so a household can use a connected drive for the
+  // backup copy or for media. The only inputs are drive_id, drive_purpose and
+  // drive_erase below.
+  STACKKIT_OPERATION_DRIVE_LIST = 93;
+  STACKKIT_OPERATION_DRIVE_STATUS = 94;
+  STACKKIT_OPERATION_DRIVE_USE = 95;
+  STACKKIT_OPERATION_DRIVE_SYNC = 96;
+  STACKKIT_OPERATION_DRIVE_STOP = 97;
+  // Recovery of the homelab identity for an Owner without a terminal (agent
+  // capability stackkit.owner-recovery.v1). `stackkit break-glass setup
+  // --seal-to` creates the recovery key and code and returns both only
+  // encrypted to owner_recovery_envelope_key, the public key the Owner's
+  // browser made for this one setup. The envelope travels in
+  // sensitive_result_json and is never stored; Guard and Core cannot open it.
+  STACKKIT_OPERATION_OWNER_RECOVERY_SETUP = 98;
+  // `stackkit break-glass acknowledge`: the Owner stored key and code offline.
+  // A sealed setup is confirmed only with its owner_recovery_setup_id and the
+  // owner_recovery_confirmation from its envelope.
+  STACKKIT_OPERATION_OWNER_RECOVERY_ACKNOWLEDGE = 99;
+  // `stackkit break-glass write`: a new recovery set for the present key.
+  STACKKIT_OPERATION_OWNER_RECOVERY_WRITE = 100;
+  // First half of a home restore on a new, empty server: the Guard itself makes
+  // a one-time recipient key that lives only in the memory-backed /run of this
+  // server for at most 15 minutes, and answers with the public half and
+  // recipient_challenge. An empty server has no Owner key yet, so it cannot
+  // give the signed statement of BACKUP_TARGET_RECIPIENT; the authenticated
+  // Guard channel of this one worker says whose key it is.
+  STACKKIT_OPERATION_HOME_RESTORE_RECIPIENT = 101;
+  // `stackkit backup target restore --owner-approve`: build the home again from
+  // its copy in another location. sealed_delivery holds read-only access to
+  // that one store, sealed to the key of HOME_RESTORE_RECIPIENT. The Guard
+  // deletes that key before it opens the envelope and hands the content to the
+  // pinned CLI on stdin only. recipient_challenge names the same key.
+  STACKKIT_OPERATION_HOME_RESTORE = 102;
 }
 
 enum StackKitDriftMode {
@@ -713,7 +766,7 @@ message StackKitCommand {
   string application_operation_id = 44;
   // APPLICATION_CONTROL only: start, stop, or restart.
   string application_action = 45;
-  // BACKUP_TARGET_IMPORT and BACKUP_TARGET_REBIND only: one sealed
+  // BACKUP_TARGET_IMPORT, BACKUP_TARGET_REBIND and HOME_RESTORE only: one sealed
   // stackkit.sealed-host-delivery/v1 envelope (ciphertext only, at most
   // 64 KiB, short-lived and single-use). It is bound to the tenant, node,
   // binding generation, operation, recipient key and expiry; only the node's
@@ -722,15 +775,21 @@ message StackKitCommand {
   // The tenant a sealed delivery is addressed to (non-secret).
   string delivery_tenant_ref = 47;
   // BACKUP_TARGET_RECIPIENT only: the fresh value the node must echo in its
-  // signed recipient statement (non-secret, at most 128 bytes).
+  // signed recipient statement (non-secret, at most 128 bytes). A home restore
+  // names its one-time key with it.
   string recipient_challenge = 48;
   // FEDERATION_HANDOFF only. handoff_step is one of member-admit, member-join,
   // member-certify, member-import, peer-request, peer-enroll, peer-install,
-  // binding-adopt, link-requirement, link-bind. handoff_ref and handoff_ref2 are the step's
-  // references (node, peer, Home key id, origin server name or Home root
-  // digest); each is empty unless the step takes it. handoff_document is the
-  // public JSON the previous step produced (at most 128 KiB); it never carries
-  // a private key or custody directory content.
+  // binding-adopt, link-requirement, the identity join steps, and the
+  // inter-site link steps link-key-home, link-key-cloud, link-bind-home,
+  // link-bind-cloud, link-lease-sign, link-lease-install, link-remove,
+  // member-revoke and member-update-plan. handoff_ref and handoff_ref2 are the
+  // step's references (node, peer, Home key id, origin server name, Home root
+  // digest, tunnel addresses, the Cloud's public IPv4 or a fabric reference);
+  // each is empty unless the step takes it. handoff_document is the public
+  // JSON the previous step produced (at most 128 KiB): an admission, a
+  // certificate, a binding, a signed link key statement or a link lease; it
+  // never carries a private key or custody directory content.
   string handoff_step = 49;
   string handoff_ref = 50;
   bytes handoff_document = 51;
@@ -815,8 +874,9 @@ message StackKitCommand {
   // structure only; no credential. The Guard writes it to a private
   // workspace file.
   bytes home_graph_sync_request = 81;
-  // HOST_CONTAINER_ACTION (container name or id) and HOST_SYSTEMD_ACTION (unit
-  // name) only: the one object of the action.
+  // HOST_CONTAINER_ACTION (container name or id), HOST_SYSTEMD_ACTION (unit
+  // name) and HOST_CONTAINER_PACKAGES (full container ID) only: the one object
+  // of the operation.
   string host_target = 82;
   // HOST_CONTAINER_ACTION and HOST_SYSTEMD_ACTION only: start, stop or restart.
   string host_action = 83;
@@ -880,6 +940,42 @@ message StackKitCommand {
   // Both take use_case and Owner approval, no capability, version or digest.
   string application_release_step = 108;
   string application_release_operation_id = 109;
+  // USE_CASE_UPGRADE only. Select the automatic forward operation, never
+  // owner_approved. The signed capability carries the deadline and expected
+  // installed platform manifest digest. This flag grants no authority.
+  bool automatic_policy_authorized = 110;
+  // USE_CASE_OBSERVE_RELEASE only, with a new command ID and deadline.
+  StackKitReleaseObservation release_observation = 111;
+  StackKitUpdateInspection update_inspection = 112;
+  // APPLICATION_STACK_PLAN and APPLICATION_STACK only: explicit opt-in
+  // integration toggles (--enable-security-observability,
+  // --enable-monitoring-integration). Both default to false.
+  bool stack_it_security_observability = 113;
+  bool stack_it_monitoring_integration = 114;
+  // DRIVE_USE and DRIVE_STOP only: a filesystem UUID or a /dev path.
+  string drive_id = 115;
+  // DRIVE_USE and DRIVE_STOP only: "backup" or "media".
+  string drive_purpose = 116;
+  // DRIVE_USE only: format an empty drive first.
+  bool drive_erase = 117;
+  // OWNER_RECOVERY_SETUP only: raw uncompressed P-256 public key, base64url.
+  string owner_recovery_envelope_key = 118;
+  // OWNER_RECOVERY_ACKNOWLEDGE only: "sha256:<hex>" of the sealed setup, or
+  // empty to confirm a recovery that was set up at the console.
+  string owner_recovery_setup_id = 119;
+  // OWNER_RECOVERY_SETUP only: single-use ID the browser made for this setup.
+  // The node refuses a repeated one and leaves the present recovery alone.
+  string owner_recovery_attempt_id = 120;
+  // OWNER_RECOVERY_ACKNOWLEDGE only, together with owner_recovery_setup_id:
+  // the random value from the opened envelope. It proves that the confirming
+  // browser could read the key and code; it opens nothing.
+  string owner_recovery_confirmation = 121;
+  // USE_CASE_UPGRADE only, for the forward step: the component ID of the
+  // database or cache of use_case whose data moves to application_version
+  // (catalog application-release.database-move). Empty updates the application
+  // itself. Always Owner-approved, never with automatic_policy_authorized; the
+  // capability of the command names the same component.
+  string application_component_ref = 122;
 }
 
 // Public, bounded Gateway proofs. No key material or authority URLs travel here.
@@ -923,7 +1019,10 @@ message StackKitResult {
   // and Advanced reconcile pin these exact bytes with --expect-sha256.
   string advanced_change_set_sha256 = 15;
   // FEDERATION_HANDOFF only: the public document the step produced for the
-  // other node, read by the Agent from the pinned CLI's own output.
+  // other node (for a link step a signed link key statement, a link lease or
+  // an evidence-key request), read by the Agent from the pinned CLI's own
+  // output. Its digest and a link step's projected facts are pinned in
+  // command_result_json.
   bytes handoff_document = 16;
   // PLAN and ADVANCED_CHANGE_SET_CREATE only: sha256:<64 hex> of the bytes of
   // the workspace StackSpec (working_directory/spec_path) the command ran
@@ -1170,4 +1269,22 @@ message UserNotificationAck {
   string refusal_code = 3;         // text_too_long, rate_limited, audience_invalid, no_recipients, ...
   int32 retry_after_seconds = 4;   // Set with rate_limited
   int32 recipients = 5;            // Number of Feed recipients dispatched
+}
+
+// A read refers to a previous dispatch by identity and digest only.
+// It carries neither the original signed capability nor approval to execute.
+message StackKitReleaseObservation {
+  string original_command_id = 1;
+  string capability_sha256 = 2;
+  string use_case = 3;
+}
+
+message StackKitUpdateInspection {
+  string use_case = 1;
+  string stack_id = 2;
+  string workload_ref = 3;
+  string module = 4;
+  reserved 5;
+  int64 issued_at_unix = 6;
+  int64 expires_at_unix = 7;
 }

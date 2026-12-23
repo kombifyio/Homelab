@@ -1,5 +1,5 @@
 export type HomelabTestUserRole =
-  "admin" | "superuser" | "developer" | "oneliner" | "remote" | "cloud";
+  "admin" | "superuser" | "developer" | "oneliner" | "remote" | "cloud" | "free";
 
 export interface HomelabTestUser {
   email: string;
@@ -134,17 +134,25 @@ const ROLE_SECRET_CANDIDATES: Record<
       password: "HOMELAB_E2E_CLOUD_PASSWORD",
     },
   ],
+  free: [
+    {
+      email: "TEST_FREE_USER_EMAIL",
+      password: "TEST_FREE_USER_PASSWORD",
+    },
+  ],
 };
 
-// The explicit Centron lifecycle, and a lane that names it with
-// HOMELAB_RUNTIME_E2E_CLOUD_OWNER=all-you-need (the paid journeys: the RIL Pro
-// slot holds its persistent IONOS Cloud Kit), use the canonical ephemeral managed
-// owner. Other cloud duties retain their existing Pro fixture and fallback contract.
+// The explicit Centron, GCP or any-provider lifecycle, and a lane that names it
+// with HOMELAB_RUNTIME_E2E_CLOUD_OWNER=all-you-need (the paid journeys: the RIL
+// Pro slot holds its persistent IONOS Cloud Kit), use the canonical ephemeral
+// managed owner. Other cloud duties retain their existing Pro fixture and
+// fallback contract.
 export function getHomelabTestUserSecretCandidates(
   role: HomelabTestUserRole,
   env: EnvSource = process.env,
 ): { email: string; password: string }[] {
-  if (role === "cloud" && (env.HOMELAB_RUNTIME_E2E_PROVIDER_ID?.trim().toLowerCase() === "centron" ||
+  const provider = env.HOMELAB_RUNTIME_E2E_PROVIDER_ID?.trim().toLowerCase() ?? "";
+  if (role === "cloud" && (provider === "centron" || provider === "gcp" || provider === "any" ||
       env.HOMELAB_RUNTIME_E2E_CLOUD_OWNER?.trim() === "all-you-need")) {
     return [{
       email: "TEST_ALL_YOU_NEED_USER_EMAIL",

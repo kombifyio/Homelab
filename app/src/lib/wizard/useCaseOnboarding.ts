@@ -1,22 +1,21 @@
 /**
- * A use case's onboarding as the pinned StackKits release declares it:
- * templates (ready-made starts) and first steps (what gets the use case into
- * real use after the rollout). Both come from the release catalog
- * (`templates`, `first_steps` on GET /api/v1/stackkits/use-cases). A release
- * from before StackKits declared them has neither, and every reader here
- * treats that as "no onboarding", never as an error.
+ * A use case's Homelab onboarding as the pinned StackKits release declares
+ * it: templates (ready-made starts) and the official clients of its
+ * applications. Both come from the release catalog (`templates`,
+ * `applications` on GET /api/v1/stackkits/use-cases). The first steps (what
+ * gets the use case into real use after the rollout) are the shared package's
+ * `view.firstSteps`, parsed once by `catalogViewsFromResponse`. A release
+ * from before StackKits declared them has none, and every reader here treats
+ * that as "no onboarding", never as an error.
  */
-import type {
-  UseCaseCatalogResponse,
-  UseCaseCatalogView,
+import {
+  applicableFirstSteps,
+  type UseCaseCatalogResponse,
+  type UseCaseCatalogView,
+  type UseCaseCopy,
+  type UseCaseFirstStep,
 } from "@kombiverselabs/ui/usecase";
 import type { ServiceClient } from "#lib/api/services.js";
-
-/** Copy in both product languages; other locales read `en`. */
-export interface UseCaseCopy {
-  de: string;
-  en: string;
-}
 
 export interface UseCaseTemplate {
   id: string;
@@ -31,33 +30,8 @@ export interface UseCaseTemplate {
   recommended: boolean;
 }
 
-export const FIRST_STEP_KINDS = [
-  "install_client",
-  "connect_backup",
-  "import_from",
-  "invite_household",
-  "show_on_screen",
-] as const;
-export type UseCaseFirstStepKind = (typeof FIRST_STEP_KINDS)[number];
-
-export interface UseCaseFirstStep {
-  id: string;
-  kind: UseCaseFirstStepKind;
-  label: UseCaseCopy;
-  summary: UseCaseCopy;
-  /** Backends (component ids) the step applies to. */
-  alternatives: string[];
-  /** Kubi can do it through the use case's admitted operations. */
-  agent: boolean;
-  optional: boolean;
-  /** The derived predicate that ticks it off. */
-  completion: string;
-  source?: string;
-}
-
 export interface UseCaseOnboarding {
   templates: UseCaseTemplate[];
-  firstSteps: UseCaseFirstStep[];
   /** Official clients per application id, from the same release. */
   clients: Record<string, ServiceClient[]>;
 }
@@ -67,7 +41,7 @@ export const FIRST_STEPS_QUESTION = "first-steps";
 /** The setup answer that remembers the template the person picked. */
 export const TEMPLATE_ANSWER = "template";
 
-const EMPTY: UseCaseOnboarding = { templates: [], firstSteps: [], clients: {} };
+const EMPTY: UseCaseOnboarding = { templates: [], clients: {} };
 const ID = /^[a-z][a-z0-9-]+$/;
 const CLIENT_PLATFORMS = ["android", "ios", "windows", "macos", "linux"];
 
@@ -82,31 +56,14 @@ export function useCaseOnboarding(
   return (view as OnboardingCarrier | undefined)?.onboarding ?? EMPTY;
 }
 
-/** Text of a copy pair for the page locale, `en` for every other locale. */
-export function copyText(copy: UseCaseCopy, locale: string): string {
-  return locale.toLowerCase().startsWith("de") ? copy.de : copy.en;
-}
-
 /** The given step ids that apply to `alternative`, in catalog order. */
 export function firstStepsFor(
-  onboarding: UseCaseOnboarding,
+  steps: readonly UseCaseFirstStep[],
   alternative: string | undefined,
   ids: readonly string[],
 ): UseCaseFirstStep[] {
-  if (!alternative) return [];
-  return onboarding.firstSteps.filter(
-    (step) => ids.includes(step.id) && step.alternatives.includes(alternative),
-  );
-}
-
-/** Every step that applies to `alternative`. */
-export function applicableFirstSteps(
-  onboarding: UseCaseOnboarding,
-  alternative: string | undefined,
-): UseCaseFirstStep[] {
-  if (!alternative) return [];
-  return onboarding.firstSteps.filter((step) =>
-    step.alternatives.includes(alternative),
+  return applicableFirstSteps(steps, alternative).filter((step) =>
+    ids.includes(step.id),
   );
 }
 
@@ -118,6 +75,7 @@ export function applicableFirstSteps(
  */
 export function defaultFirstStepIds(
   onboarding: UseCaseOnboarding,
+  steps: readonly UseCaseFirstStep[],
   alternative: string | undefined,
   templateId?: string,
 ): string[] {
@@ -128,10 +86,10 @@ export function defaultFirstStepIds(
     onboarding.templates.find(
       (entry) => entry.recommended && entry.alternative === alternative,
     );
-  const steps = template
-    ? firstStepsFor(onboarding, alternative, template.firstSteps)
-    : applicableFirstSteps(onboarding, alternative);
-  return steps.map((step) => step.id);
+  const chosen = template
+    ? firstStepsFor(steps, alternative, template.firstSteps)
+    : applicableFirstSteps(steps, alternative);
+  return chosen.map((step) => step.id);
 }
 
 /** Attach the onboarding facts of a catalog response to its views. */
@@ -144,14 +102,8 @@ export function attachOnboarding(
   const entries = Array.isArray(raw.use_cases) ? raw.use_cases : [];
   for (const entry of entries) {
     const record = (entry ?? {}) as Record<string, unknown>;
-    const view = views.get(text(record.id)) as
-      | OnboardingCarrier
-      | undefined;
+    const view = views.get(text(record.id)) as OnboardingCarrier | undefined;
     if (!view) continue;
-    const firstSteps = list(record.first_steps)
-      .map(firstStep)
-      .filter((step): step is UseCaseFirstStep => step !== undefined)
-      .slice(0, 4);
     const templates = list(record.templates)
       .map(template)
       .filter((entry): entry is UseCaseTemplate => entry !== undefined);
@@ -164,7 +116,6 @@ export function attachOnboarding(
     );
     view.onboarding = {
       templates: templates.filter((entry) => backends.has(entry.alternative)),
-      firstSteps,
       clients: Object.fromEntries(
         Object.entries(clients).filter(([id]) => backends.has(id)),
       ),
@@ -219,28 +170,6 @@ function template(value: unknown): UseCaseTemplate | undefined {
   };
 }
 
-function firstStep(value: unknown): UseCaseFirstStep | undefined {
-  const record = (value ?? {}) as Record<string, unknown>;
-  const label = copy(record.label);
-  const summary = copy(record.summary);
-  const id = text(record.id);
-  const kind = FIRST_STEP_KINDS.find((entry) => entry === record.kind);
-  const alternatives = ids(record.alternatives);
-  if (!label || !summary || !ID.test(id) || !kind || alternatives.length === 0)
-    return undefined;
-  return {
-    id,
-    kind,
-    label,
-    summary,
-    alternatives,
-    agent: record.agent === true,
-    optional: record.optional !== false,
-    completion: typeof record.completion === "string" ? record.completion : "",
-    source: typeof record.source === "string" ? record.source : undefined,
-  };
-}
-
 function applicationClients(value: unknown): Record<string, ServiceClient[]> {
   const result: Record<string, ServiceClient[]> = {};
   for (const entry of list(value)) {
@@ -255,7 +184,9 @@ function applicationClients(value: unknown): Record<string, ServiceClient[]> {
         (item.kind !== "store" && item.kind !== "download")
       )
         return [];
-      return [{ platform: item.platform, kind: item.kind, url } as ServiceClient];
+      return [
+        { platform: item.platform, kind: item.kind, url } as ServiceClient,
+      ];
     });
     if (id && clients.length > 0) result[id] = clients;
   }

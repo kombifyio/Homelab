@@ -143,6 +143,9 @@ type TLSEvidence struct {
 	Issuer            string `json:"issuer,omitempty"`
 	FingerprintSHA256 string `json:"fingerprint_sha256,omitempty"`
 	Valid             *bool  `json:"valid,omitempty"`
+	// RenewedAt is when the collector last observed a new certificate (another
+	// fingerprint) that expires later than the one stored before it.
+	RenewedAt *time.Time `json:"renewed_at,omitempty"`
 }
 type EvidenceDifference struct {
 	Field      string   `json:"field"`
@@ -292,6 +295,13 @@ func EvaluateDomain(row DomainRow, previous *DomainRow, now time.Time) DomainRow
 			old[c.Kind] = c
 		}
 		row.Registration = retainExpiry(row.Registration, previous.Registration)
+		row.TLS.RenewedAt = previous.TLS.RenewedAt
+		if row.TLS.ObservedAt != nil && row.TLS.ExpiresAt != nil && previous.TLS.ExpiresAt != nil &&
+			row.TLS.FingerprintSHA256 != "" && previous.TLS.FingerprintSHA256 != "" &&
+			row.TLS.FingerprintSHA256 != previous.TLS.FingerprintSHA256 && row.TLS.ExpiresAt.After(*previous.TLS.ExpiresAt) {
+			renewed := row.TLS.ObservedAt.UTC()
+			row.TLS.RenewedAt = &renewed
+		}
 		if row.TLS.ObservedAt == nil {
 			row.TLS.ExpiryEvidence = retainExpiry(row.TLS.ExpiryEvidence, previous.TLS.ExpiryEvidence)
 			row.TLS.Subject = previous.TLS.Subject

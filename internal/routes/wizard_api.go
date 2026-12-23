@@ -1,6 +1,7 @@
 package routes
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"net/http"
@@ -51,6 +52,10 @@ type WizardRouteConfig struct {
 	Stacks interface {
 		stacks.StackReader
 		WizardRemoteTargetStacks
+	}
+	// Features decides the owner's modern_homelab_founding flag; nil keeps it off.
+	Features interface {
+		IsEnabled(ctx context.Context, featureKey, userID string) (bool, error)
 	}
 }
 
@@ -155,7 +160,13 @@ func (h wizardRouteHandlers) preview(e *httpx.Event) error {
 	if installZonePending {
 		request.Intent.InstallZone = specv2.InstallZonePreview
 	}
-	projection, projectErr := h.cfg.Projector.Project(e.Request.Context(), seed, request.Intent, request.Intent.HomelabID)
+	projectCtx := e.Request.Context()
+	if h.cfg.Features != nil {
+		if enabled, flagErr := h.cfg.Features.IsEnabled(projectCtx, features.ModernHomelabFounding, ownerID); flagErr == nil && enabled {
+			projectCtx = specv2.WithModernPublications(projectCtx)
+		}
+	}
+	projection, projectErr := h.cfg.Projector.Project(projectCtx, seed, request.Intent, request.Intent.HomelabID)
 	if projectErr != nil {
 		var blocked *specv2.UseCaseAccessProjectionError
 		if errors.As(projectErr, &blocked) {
@@ -165,10 +176,15 @@ func (h wizardRouteHandlers) preview(e *httpx.Event) error {
 				"intent_projection_status":        "blocked", "blocked_capabilities": blocked.Blocked,
 			})
 		}
-		return httpx.Error(e, http.StatusBadRequest, ksapi.ErrCodeValidation, projectErr.Error(), map[string]any{
+		details := map[string]any{
 			inventoryReasonCodeField:          "wizard_projection_rejected",
 			managedRuntimeDetailsRetryableKey: false,
-		})
+		}
+		var publication *specv2.PublicationProjectionError
+		if errors.As(projectErr, &publication) {
+			details["publication_service_id"], details["publication_refusal_code"] = publication.ServiceID, publication.Code
+		}
+		return httpx.Error(e, http.StatusBadRequest, ksapi.ErrCodeValidation, projectErr.Error(), details)
 	}
 	if h.cfg.Validator == nil {
 		return httpx.Error(e, http.StatusServiceUnavailable, ksapi.ErrCodeUnavailable, "StackKits validator is not configured", map[string]any{
@@ -265,7 +281,7 @@ func (h wizardRouteHandlers) decodeWizardPreview(e *httpx.Event) (wizardPreviewR
 		})
 		return request, true
 	}
-	return request, false
+	return request, !stacks.BindWizardPlatformWorkloads(e, &request.Intent)
 }
 
 func (h wizardRouteHandlers) previewSeed(e *httpx.Event, request wizardPreviewRequest) (map[string]any, error) {

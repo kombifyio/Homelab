@@ -10,6 +10,20 @@
   ],
   "structs": [
     {
+      "go": "internal/routes/server_terminal.go",
+      "struct": "serverAccessResponse",
+      "schemaPath": [
+        "ServerAccess"
+      ]
+    },
+    {
+      "go": "internal/routes/server_terminal.go",
+      "struct": "terminalFact",
+      "schemaPath": [
+        "ServerTerminalFact"
+      ]
+    },
+    {
       "go": "internal/routes/service_adoption.go",
       "struct": "adoptionRequest",
       "schemaPath": [
@@ -115,6 +129,15 @@
         "warnings",
         "items"
       ]
+    },
+    {
+      "go": "internal/routes/registry_move_status.go",
+      "struct": "registryMoveStatus",
+      "schemaPath": [
+        "RegistryService",
+        "properties",
+        "move_status"
+      ]
     }
   ],
   "undocumentedRoutes": [
@@ -143,7 +166,6 @@
     "GET /api/v1/provider-incidents/{key}",
     "GET /api/v1/ril/heal/audit",
     "GET /api/v1/runtime/logs/stream",
-    "GET /api/v1/servers/{serverId}/access",
     "GET /api/v1/service-applications",
     "GET /api/v1/service-applications/{applicationId}",
     "GET /api/v1/services/{serviceId}/managed-migration/eligibility",
@@ -152,10 +174,6 @@
     "GET /api/v1/stacks/{id}/identity",
     "GET /api/v1/stacks/{id}/relocations/{jobId}",
     "GET /api/v1/stacks/{id}/servers/{serverId}",
-    "GET /api/v1/substrates",
-    "GET /api/v1/substrates/profiles",
-    "GET /api/v1/substrates/{id}/appliances/{lease}",
-    "GET /api/v1/substrates/{id}/inventory",
     "GET /api/v1/terminal-sessions/{sessionId}/stream",
     "GET /api/v1/tool-manifest.json",
     "GET /api/v1/unifier/layout/recommendations",

@@ -13,7 +13,7 @@
   import { onMount, untrack } from "svelte";
   import ErrorCallout from "#lib/components/ui/ErrorCallout.svelte";
   import LoadingNote from "#lib/components/ui/LoadingNote.svelte";
-  import { CreationPageFrame } from "#lib/components/wizard/index.js";
+  import CreationPageFrame from "#lib/components/wizard/CreationPageFrame.svelte";
   import { getKitDeployment } from "#lib/api/stacks.js";
   import { getHomelab } from "#lib/api/homelab.js";
   import { CANONICAL_USE_CASE_GOALS } from "#lib/wizard/standardBundle.js";
@@ -27,6 +27,7 @@
   import { clearWizardDraft } from "#lib/wizard/draft-storage.js";
   import { createExpansionConfig, type StackConfig } from "#lib/wizard/index.js";
   import { tr } from "#lib/i18n.svelte.js";
+  import { START_PAGE_HREF } from "#lib/navigation.js";
   import UseCasesAddedResult from "./UseCasesAddedResult.svelte";
 
   interface Props {
@@ -135,7 +136,16 @@
   {#if loading}
     <LoadingNote label={tr("common.loading")} />
   {:else if loadError}
-    <ErrorCallout message={loadError} testId="add-use-cases-error" />
+    <ErrorCallout
+      message={loadError}
+      onRetry={() => void load()}
+      testId="add-use-cases-error"
+    />
+    {#if !embedded}
+      <a class="mt-4 inline-block text-sm underline" href={START_PAGE_HREF}>
+        {tr("layout.addUseCases.backToHomelab")}
+      </a>
+    {/if}
   {:else if run.result}
     <UseCasesAddedResult
       result={run.result}
@@ -190,6 +200,7 @@
             title={run.notice.title}
             message={run.notice.body}
             details={run.notice.details ?? null}
+            action={run.notice.action ?? null}
             testId="add-use-cases-notice"
           />
         {/if}

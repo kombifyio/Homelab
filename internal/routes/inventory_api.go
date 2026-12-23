@@ -9,6 +9,7 @@ import (
 	"net/url"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 	"unicode"
 
@@ -21,6 +22,7 @@ import (
 	"github.com/kombifyio/homelab/pkg/controlplane"
 	"github.com/kombifyio/homelab/pkg/httpx"
 	"github.com/kombifyio/homelab/pkg/monitoring"
+	"github.com/kombifyio/homelab/pkg/ril/actions"
 	"github.com/kombifyio/homelab/pkg/ril/journal"
 	"github.com/kombifyio/homelab/pkg/runtimehealth"
 	"github.com/kombifyio/homelab/pkg/serverregistry"
@@ -42,6 +44,10 @@ const (
 
 type InventoryRouteConfig struct {
 	ReadStore controlplane.InventoryReadStore
+	// TerminalFacts is the server-level application terminal fact the
+	// runtime summary's service cards read (design 9.2); nil reads every
+	// application terminal as not connected.
+	TerminalFacts *ServerTerminalFacts
 	// JourneyJournal records the Journey D correlation a fresh paid person's
 	// own request declares, so the product's reader signs its own execution and
 	// verification after Cloud deleted that customer. Nil records nothing.
@@ -57,8 +63,9 @@ type InventoryRouteConfig struct {
 	RuntimeSummaryContext func(context.Context, string, string) (context.Context, string, error)
 	// ManagedServersHeld backs the private Cloud budget-usage read. Nil makes
 	// that route answer 503 rather than report an unknown count as zero.
-	ManagedServersHeld ManagedServersHeldFunc
-	CreateProtection   func(context.Context, string, string, string) (providercontrol.CreateProtection, error)
+	ManagedServersHeld          ManagedServersHeldFunc
+	CreateProtection            func(context.Context, string, string, string) (providercontrol.CreateProtection, error)
+	CreateProtectionForOffering func(context.Context, string, string, string, string) (providercontrol.CreateProtection, error)
 	// Posture joins the Guard-observed backup freshness into the private Cloud
 	// backup read. Nil leaves each server's backup state unknown with reason
 	// posture_unavailable; it never reports a missing source as a good one.
@@ -86,32 +93,36 @@ type InventoryRouteConfig struct {
 	MaintenanceImpact httpx.HandlerFunc
 	// Wiki configures the source document's report route (platform-m09kf.5.11);
 	// an empty origin or space keeps POST /api/v1/wiki/report fail-closed.
-	Wiki      WikiSourceConfig
-	WikiCards WikiCardReader
+	Wiki           WikiSourceConfig
+	WikiCards      WikiCardReader
+	ServiceRepairs *actions.PostgresAuthority
 }
 
 type inventoryHandlers struct {
-	app                   *inventoryApplication
-	version               string
-	runtimeSummaryContext func(context.Context, string, string) (context.Context, string, error)
-	managedServersHeld    ManagedServersHeldFunc
-	createProtection      func(context.Context, string, string, string) (providercontrol.CreateProtection, error)
-	posture               ServerPosture
-	updates               *appcatalog.UpdateChecker
-	alerts                *monitoring.AlertEngine
-	domains               *stackrouting.DomainMonitor
-	driveHealth           *monitoring.DriveHealthService
-	maintenanceOrigin     MaintenanceOriginConfig
-	maintenanceAction     httpx.HandlerFunc
-	maintenanceImpact     httpx.HandlerFunc
-	wizardRuns            controlplane.WizardRunStore
-	jobs                  controlplane.JobStore
-	ownerStackSpecs       controlplane.OwnerStackSpecReader
-	wiki                  WikiReporter
-	journey               *journal.Store
+	app                         *inventoryApplication
+	terminalFacts               *ServerTerminalFacts
+	version                     string
+	runtimeSummaryContext       func(context.Context, string, string) (context.Context, string, error)
+	managedServersHeld          ManagedServersHeldFunc
+	createProtection            func(context.Context, string, string, string) (providercontrol.CreateProtection, error)
+	createProtectionForOffering func(context.Context, string, string, string, string) (providercontrol.CreateProtection, error)
+	posture                     ServerPosture
+	updates                     *appcatalog.UpdateChecker
+	alerts                      *monitoring.AlertEngine
+	domains                     *stackrouting.DomainMonitor
+	driveHealth                 *monitoring.DriveHealthService
+	maintenanceOrigin           MaintenanceOriginConfig
+	maintenanceAction           httpx.HandlerFunc
+	maintenanceImpact           httpx.HandlerFunc
+	wizardRuns                  controlplane.WizardRunStore
+	jobs                        controlplane.JobStore
+	ownerStackSpecs             controlplane.OwnerStackSpecReader
+	wiki                        WikiReporter
+	journey                     *journal.Store
 }
 
 type inventoryApplication struct {
+	repairs  *actions.PostgresAuthority
 	read     controlplane.InventoryReadStore
 	renamer  controlplane.InventoryServerRenamer
 	homelabs controlplane.HomelabStore
@@ -184,11 +195,16 @@ type inventoryServerHealth = runtimeinventory.ServerHealth
 
 type inventoryServiceLink = runtimeinventory.ServiceLink
 
-// inventoryService is the neutral contract service projection plus the
-// Homelab-owned management dimension.
-type inventoryService = runtimeinventory.Service
+// Keep the neutral inventory contract independent of Homelab-only RIL.
+type inventoryService struct {
+	runtimeinventory.Service
+	RepairResult *actions.ServiceRepair `json:"repair_result,omitempty"`
+}
 
-type inventoryServiceList = runtimeinventory.ServiceList
+type inventoryServiceList struct {
+	runtimeinventory.ServiceList
+	Services []inventoryService `json:"services"`
+}
 
 type inventoryChannel = runtimeinventory.Channel
 
@@ -216,25 +232,27 @@ func RegisterInventoryRoutes(r *httpx.Router, cfg InventoryRouteConfig) WikiRepo
 	renamer, _ := cfg.ReadStore.(controlplane.InventoryServerRenamer)
 	h := inventoryHandlers{
 		app: &inventoryApplication{
-			read: cfg.ReadStore, renamer: renamer, homelabs: cfg.Homelabs,
+			repairs: cfg.ServiceRepairs, read: cfg.ReadStore, renamer: renamer, homelabs: cfg.Homelabs,
 			ports: cfg.PortInventory, policy: cfg.Policy, now: cfg.Now,
 		},
-		version:               cfg.Version,
-		runtimeSummaryContext: cfg.RuntimeSummaryContext,
-		managedServersHeld:    cfg.ManagedServersHeld,
-		createProtection:      cfg.CreateProtection,
-		posture:               cfg.Posture,
-		updates:               cfg.UpdateChecker,
-		alerts:                cfg.Alerts,
-		domains:               cfg.Domains,
-		driveHealth:           cfg.DriveHealth,
-		maintenanceOrigin:     cfg.MaintenanceOrigin,
-		maintenanceAction:     cfg.MaintenanceAction,
-		maintenanceImpact:     cfg.MaintenanceImpact,
-		wizardRuns:            cfg.WizardRuns,
-		jobs:                  cfg.Jobs,
-		ownerStackSpecs:       cfg.OwnerStackSpecs,
-		journey:               cfg.JourneyJournal,
+		version:                     cfg.Version,
+		runtimeSummaryContext:       cfg.RuntimeSummaryContext,
+		terminalFacts:               cfg.TerminalFacts,
+		managedServersHeld:          cfg.ManagedServersHeld,
+		createProtection:            cfg.CreateProtection,
+		createProtectionForOffering: cfg.CreateProtectionForOffering,
+		posture:                     cfg.Posture,
+		updates:                     cfg.UpdateChecker,
+		alerts:                      cfg.Alerts,
+		domains:                     cfg.Domains,
+		driveHealth:                 cfg.DriveHealth,
+		maintenanceOrigin:           cfg.MaintenanceOrigin,
+		maintenanceAction:           cfg.MaintenanceAction,
+		maintenanceImpact:           cfg.MaintenanceImpact,
+		wizardRuns:                  cfg.WizardRuns,
+		jobs:                        cfg.Jobs,
+		ownerStackSpecs:             cfg.OwnerStackSpecs,
+		journey:                     cfg.JourneyJournal,
 	}
 	h.wiki = newWikiReporter(cfg.Wiki, h.app, cfg.Posture, cfg.WikiCards)
 	r.GET("/api/v1/inventory/servers", h.httpListServers)
@@ -249,6 +267,11 @@ func RegisterInventoryRoutes(r *httpx.Router, cfg InventoryRouteConfig) WikiRepo
 	r.GET("/api/v1/inventory/services", h.httpListServices)
 	r.GET("/api/v1/inventory/backups", h.httpInventoryBackups)
 	r.GET("/api/v1/inventory/updates", h.httpInventoryUpdates)
+	// Owner monitoring reads of the Companion Monitoring page; see
+	// monitor_owner.go.
+	r.GET("/api/v1/monitor/history", h.httpMonitorHistory)
+	r.GET("/api/v1/monitor/events", h.httpMonitorEvents)
+	r.GET("/api/v1/monitor/backups", h.httpMonitorBackups)
 	r.GET("/api/v1/inventory/servers/{serverId}/access-context", h.httpServerAccessContext)
 	// Owner-scoped source document and its report to the person's Wiki
 	// (platform-m09kf.5.11); see inventory_wiki.go.
@@ -677,6 +700,7 @@ func (a *inventoryApplication) listServiceSourcesWithheld(ctx context.Context, s
 	services := make([]inventoryService, 0, len(page.Services))
 	sources := make([]inventoryServiceRow, 0, len(page.Services))
 	reads := newInventoryRowReads(a.read)
+	projectCtx := a.withScopedStackRows(ctx, readScope)
 	for _, row := range page.Services {
 		rowScope, scopeErr := readScope.RestrictToServer(row.ServerID)
 		if scopeErr != nil {
@@ -689,15 +713,30 @@ func (a *inventoryApplication) listServiceSourcesWithheld(ctx context.Context, s
 		if serverErr != nil {
 			return inventoryServiceList{}, nil, nil, inventoryStoreError(serverErr)
 		}
-		services = append(services, a.projectService(row, server, now))
+		services = append(services, a.projectService(projectCtx, row, server, now))
 		sources = append(sources, inventoryServiceRow{row: row, server: server})
+	}
+	if a.repairs != nil && scope.householdOwnerID == "" && len(sources) > 0 {
+		observations := make([]actions.ServiceObservation, 0, len(sources))
+		for _, src := range sources {
+			observations = append(observations, actions.ServiceObservation{Server: src.server, Service: src.row})
+		}
+		repairs, err := a.repairs.ListServiceRepairs(ctx, scope.tenantID, scope.ownerID, observations, now)
+		if err != nil {
+			return inventoryServiceList{}, nil, nil, inventoryStoreError(err)
+		}
+		for i, src := range sources {
+			if fact, ok := repairs[src.row.ID]; ok {
+				services[i].RepairResult = &fact
+			}
+		}
 	}
 	freshness, revision := aggregateServiceFreshness(services)
 	freshness = withheldServiceFreshness(freshness, page.ProjectionPendingServerIDs)
-	return inventoryServiceList{
+	return inventoryServiceList{ServiceList: runtimeinventory.ServiceList{
 		ObservedAt: now, Freshness: freshness, InventoryRevision: revision,
 		CollectionCursor: encodeInventoryCursor("services", cursorScope, page.Watermark, nil, withheld),
-		NextCursor:       encodeInventoryNextCursor("services", cursorScope, page.Watermark, page.Next, withheld), PageSize: len(services), Services: services,
+		NextCursor:       encodeInventoryNextCursor("services", cursorScope, page.Watermark, page.Next, withheld), PageSize: len(services)}, Services: services,
 	}, sources, append([]string{}, page.ProjectionPendingServerIDs...), nil
 }
 
@@ -761,6 +800,7 @@ func (a *inventoryApplication) allServicesForServer(ctx context.Context, readSco
 	request := controlplane.InventoryPageRequest{Limit: controlplane.MaxInventoryPageSize}
 	result := make([]inventoryService, 0)
 	reads := newInventoryRowReads(a.read)
+	projectCtx := a.withScopedStackRows(ctx, readScope)
 	for {
 		page, err := a.read.ListInventoryServices(ctx, readScope, serverID, request)
 		if err != nil {
@@ -775,7 +815,7 @@ func (a *inventoryApplication) allServicesForServer(ctx context.Context, readSco
 			if serverErr != nil {
 				return nil, inventoryStoreError(serverErr)
 			}
-			result = append(result, a.projectService(row, server, now))
+			result = append(result, a.projectService(projectCtx, row, server, now))
 		}
 		if page.Next == nil {
 			return result, nil
@@ -900,6 +940,9 @@ func (a *inventoryApplication) projectServer(server controlplane.ServerRuntime, 
 	healthReason := safeReasonToken(server.HealthReasonCode)
 	if healthReason == "" && server.SourceAuthority == controlplane.ServerEventAuthorityGuard {
 		healthReason = safeReasonToken(server.ReasonCode)
+	}
+	if base.Health.ReasonCode != "" {
+		healthReason = base.Health.ReasonCode
 	}
 	if base.Health.State == string(serverregistry.HealthUnknown) {
 		healthReason = firstNonEmptyString(freshness.ReasonCode, connectionReason, "health_unknown")
@@ -1037,9 +1080,33 @@ func inventoryMetadataTime(metadata map[string]any, key string) *time.Time {
 	return &parsed
 }
 
-func (a *inventoryApplication) projectService(service controlplane.ServiceRuntime, server *controlplane.ServerRuntime, now time.Time) inventoryService {
+// withScopedStackRows lets the projection of one row see the other services of
+// its stack the reader may see, which a page need not carry: a database's
+// update depends on the application it belongs to. Nothing is read until a row
+// asks.
+func (a *inventoryApplication) withScopedStackRows(ctx context.Context, scope controlplane.InventoryReadScope) context.Context {
+	all := sync.OnceValues(func() ([]controlplane.ServiceRuntime, error) {
+		rows, _, err := allInventoryServiceRows(ctx, a.read, scope)
+		return rows, err
+	})
+	return withStackedResolver(ctx, &stackedResolver{rows: func(_ context.Context, tenantID, stackID string) ([]controlplane.ServiceRuntime, error) {
+		rows, err := all()
+		if err != nil {
+			return nil, err
+		}
+		stack := make([]controlplane.ServiceRuntime, 0, len(rows))
+		for i := range rows {
+			if rows[i].TenantID == tenantID && rows[i].StackID == stackID {
+				stack = append(stack, rows[i])
+			}
+		}
+		return stack, nil
+	}})
+}
+
+func (a *inventoryApplication) projectService(ctx context.Context, service controlplane.ServiceRuntime, server *controlplane.ServerRuntime, now time.Time) inventoryService {
 	projector := serviceRuntimeHandlers{now: func() time.Time { return now }}
-	base := projector.response(service, server)
+	base := projector.responseWithAdmission(ctx, service, server, projector.readAdmission())
 	freshness := inventoryFreshnessAt(now, service.ObservedAt)
 	if strings.HasPrefix(base.Health.ReasonCode, "server_connection_") {
 		freshness.State, freshness.ReasonCode = inventoryUnavailable, safeReasonToken(base.Health.ReasonCode)
@@ -1061,10 +1128,12 @@ func (a *inventoryApplication) projectService(service controlplane.ServiceRuntim
 		revision = maxInt64(server.InventoryRevision, 0)
 	}
 	reason := safeReasonToken(base.Health.ReasonCode)
-	if reason == "" && base.Health.State == monitoringStatusUnknown {
+	if freshness.State != inventoryFresh && freshness.ReasonCode != "" && base.Health.State == monitoringStatusUnknown {
+		reason = freshness.ReasonCode
+	} else if reason == "" && base.Health.State == monitoringStatusUnknown {
 		reason = firstNonEmptyString(freshness.ReasonCode, "health_unknown")
 	}
-	return inventoryService{
+	return inventoryService{Service: runtimeinventory.Service{
 		ID: safeLabel(service.ID, 256), StackID: safeLabel(service.StackID, 256), ServerID: safeLabel(service.ServerID, 256), Key: safeLabel(service.ServiceKey, 128), Name: safeLabel(firstNonEmptyString(service.Name, service.ServiceKey, service.ID), 256),
 		DesiredState:  safeState(base.DesiredState, monitoringStatusUnknown),
 		ObservedState: safeState(base.ObservedState, monitoringStatusUnknown), ObservedAt: service.ObservedAt, Freshness: freshness, InventoryRevision: revision,
@@ -1074,7 +1143,7 @@ func (a *inventoryApplication) projectService(service controlplane.ServiceRuntim
 		// Read straight from the persisted aggregate dimension. Nothing here
 		// re-derives ownership from source, status, or service type.
 		ManagementState: base.ManagementState,
-	}
+	}}
 }
 
 func safeEvidenceRef(value string) string {

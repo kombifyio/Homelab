@@ -9,8 +9,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/kombifyio/homelab/internal/runtimeproduct/serverruntime"
-	"github.com/kombifyio/homelab/pkg/monthlyruntime"
 	"github.com/kombifyio/stackkits/contracts/providerexecutor/v1beta1"
 )
 
@@ -21,15 +19,16 @@ const createPauseDuration = 15 * time.Minute
 // CreateProtection is a secret-free projection of existing native custody.
 // It is never a permit; admission reads it again under the scope lock.
 type CreateProtection struct {
-	ProviderID          string                 `json:"provider_id"`
-	Region              string                 `json:"region"`
-	State               string                 `json:"state"`
-	ReasonCode          string                 `json:"reason_code"`
-	ConsecutiveFailures int                    `json:"consecutive_failures"`
-	RetryAt             *time.Time             `json:"retry_at,omitempty"`
-	LastFailure         *CreateFailure         `json:"last_failure,omitempty"`
-	Recovery            string                 `json:"recovery"`
-	Policy              CreateProtectionPolicy `json:"policy"`
+	ProviderID           string                 `json:"provider_id"`
+	Region               string                 `json:"region"`
+	State                string                 `json:"state"`
+	ReasonCode           string                 `json:"reason_code"`
+	ConsecutiveFailures  int                    `json:"consecutive_failures"`
+	RetryAt              *time.Time             `json:"retry_at,omitempty"`
+	LastFailure          *CreateFailure         `json:"last_failure,omitempty"`
+	Recovery             string                 `json:"recovery"`
+	Policy               CreateProtectionPolicy `json:"policy"`
+	ProviderAvailability *ProviderAvailability  `json:"provider_availability,omitempty"`
 }
 
 type CreateProtectionPolicy struct {
@@ -71,34 +70,7 @@ func (r *Registry) CanonicalCreateRegion(provider, offering, requested string) (
 }
 
 func (r *Runtime) ReadCreateProtection(ctx context.Context, tenant, provider, region string) (CreateProtection, error) {
-	if r == nil || r.ledger == nil {
-		return CreateProtection{}, ErrAdapterNotRegistered
-	}
-	_, provider, region, err := canonicalCreateScope(tenant, provider, region)
-	if err != nil {
-		return CreateProtection{}, err
-	}
-	r.registry.mu.RLock()
-	configured := false
-	for _, adapter := range r.registry.adapters {
-		if adapter.providerID == provider && adapter.createRegion != nil {
-			configured = true
-			break
-		}
-	}
-	r.registry.mu.RUnlock()
-	if !configured {
-		return CreateProtection{}, ErrProfileUnavailable
-	}
-	offering := serverruntime.RuntimeOfferingStandard
-	if provider == monthlyruntime.ProviderCentron {
-		offering = serverruntime.RuntimeOfferingPremium
-	}
-	region, err = r.registry.CanonicalCreateRegion(provider, string(offering), region)
-	if err != nil {
-		return CreateProtection{}, err
-	}
-	return ReadCreateProtection(ctx, r.ledger.db, tenant, provider, region)
+	return r.ReadCreateProtectionForOffering(ctx, tenant, provider, region, "")
 }
 
 type createOutcome struct {

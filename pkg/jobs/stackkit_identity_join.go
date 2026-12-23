@@ -86,13 +86,18 @@ type HomelabIdentityJoinRequest struct {
 	AuthorityRoot string                    `json:"authority_root"`
 	Hostnames     []string                  `json:"hostnames,omitempty"`
 	OwnerApproved bool                      `json:"owner_approved"`
+	// Member is the Modern Homelab variant (brief S6a2): Authority and
+	// joining server are the Home and Cloud nodes of one stack, the Cloud is
+	// the certified member, and Home derives the hostnames and its key was
+	// pinned at fleet join, so neither a root nor hostnames are given.
+	Member bool `json:"member,omitempty"`
 }
 
 // HomelabIdentityJoinWallet is the homelab's Wallet as the join sees it: it
 // stores the joined server's client secret as an item of that server's
 // deployment and seals it to the server (WalletHostDelivery).
 type HomelabIdentityJoinWallet interface {
-	StoreIdentityClientSecret(ctx context.Context, owner, stackID, clientID string, secret []byte) (itemID string, versioned bool, err error)
+	StoreIdentityClientSecret(ctx context.Context, owner, stackID, clientID string, server WalletHostTarget, secret []byte) (itemID string, versioned bool, err error)
 }
 
 // NormalizeHomelabIdentityJoinRequest admits a join: three distinct roles,
@@ -105,6 +110,9 @@ func NormalizeHomelabIdentityJoinRequest(req HomelabIdentityJoinRequest) (Homela
 	}
 	if req.TenantID == "" || req.OwnerID == "" || req.HomelabID == "" {
 		return req, fmt.Errorf("tenant, Owner and homelab are required")
+	}
+	if req.Member {
+		return normalizeHomelabMemberJoinRequest(req)
 	}
 	if _, err := stackkitcommand.ParseIdentityJoinRequestInput(identityJoinInput(req.AuthorityRoot, normalizedJoinHostnames(req.Hostnames, "a.invalid"))); err != nil {
 		return req, err
@@ -177,6 +185,17 @@ func homelabIdentityJoinRequestFromJob(job *Job) (HomelabIdentityJoinRequest, er
 
 // RegisterHomelabIdentityJoinHandler registers the join with the lifecycle
 // configuration: its sender, the nodes' releases and Wallet host delivery.
+// waitsForOwnerStepUp reports a hand-off step in which the CLI waits up to five
+// minutes for the Owner's passkey step-up in the Authority's Hub.
+func waitsForOwnerStepUp(step string) bool {
+	switch step {
+	case stackkitcommand.HandoffIdentityJoinApprove, stackkitcommand.HandoffIdentityClientRegister, stackkitcommand.HandoffIdentityAppRegister,
+		stackkitcommand.HandoffIdentityMemberJoinApprove:
+		return true
+	}
+	return false
+}
+
 func RegisterHomelabIdentityJoinHandler(q *Queue, cfg StackKitLifecycleConfig) {
 	q.RegisterHandler(JobTypeHomelabIdentityJoin, HomelabIdentityJoinHandler(cfg))
 }
@@ -195,6 +214,9 @@ func HomelabIdentityJoinHandler(cfg StackKitLifecycleConfig) JobHandler {
 		}
 		if err != nil {
 			return NewPermanentError(err)
+		}
+		if req.Member {
+			return runHomelabMemberJoin(ctx, cfg, job, q, req)
 		}
 		outcome := map[string]interface{}{
 			"homelab_id": req.HomelabID, "authority_stack_id": req.Authority.StackID, "joining_stack_id": req.Joining.StackID,
@@ -408,15 +430,19 @@ func (r *identityJoinRun) client(serverRef, tinyAuthHost, issuer string, q *Queu
 		return "", "", err
 	}
 	defer clear(secret)
-	itemID, versioned, err := r.cfg.IdentityJoinWallet.StoreIdentityClientSecret(r.ctx, r.req.OwnerID, r.req.Joining.StackID, client.ClientID, secret)
-	if err != nil {
-		return "", "", fmt.Errorf("the homelab's Wallet did not store the joined server's client secret: %w", err)
-	}
 	base := r.node(r.req.Joining, "", nil)
 	base.Operation, base.HandoffStep, base.HandoffDocument = "", "", nil
-	base.WalletItemID, base.WalletItemRotate = itemID, versioned
+	var itemID string
+	store := func(server WalletHostTarget) (string, bool, error) {
+		stored, versioned, err := r.cfg.IdentityJoinWallet.StoreIdentityClientSecret(r.ctx, r.req.OwnerID, r.req.Joining.StackID, client.ClientID, server, secret)
+		if err != nil {
+			return "", false, fmt.Errorf("the homelab's Wallet did not store the joined server's client secret: %w", err)
+		}
+		itemID = stored
+		return stored, versioned, nil
+	}
 	delivered := map[string]interface{}{}
-	target, version, err := deliverWalletItem(r.ctx, r.cfg, r.job, q, base, r.release[r.req.Joining.StackID], delivered)
+	target, version, err := deliverWalletItem(r.ctx, r.cfg, r.job, q, base, r.release[r.req.Joining.StackID], delivered, store)
 	outcome["wallet_delivery"] = delivered
 	if err != nil {
 		return "", "", fmt.Errorf("the client secret did not reach the joined server through the Wallet: %w", err)

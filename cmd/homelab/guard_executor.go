@@ -8,7 +8,9 @@ import (
 	"fmt"
 	"log/slog"
 	"os"
+	"os/signal"
 	"runtime"
+	"syscall"
 	"time"
 
 	agentpkg "github.com/kombifyio/homelab/pkg/agent"
@@ -23,6 +25,10 @@ func isGuardExecutorMode(args []string) bool { return len(args) > 1 && args[1] =
 // runGuardExecutor runs one of the privileged executor's subcommands:
 //
 //	serve    handle one connection from the socket unit (stdin is the socket)
+//	terminal-serve  handle one container terminal session from the terminal
+//	         socket unit (stdin is the socket)
+//	terminal-reap  the terminal unit's ExecStopPost hook: end the exec a killed
+//	         instance left
 //	trial    supervise the first run of an updated Guard (--resume: take over a
 //	         trial whose supervisor is gone)
 //	trial-recover  the Guard service's recovery hook while an update trial is open
@@ -37,7 +43,7 @@ func runGuardExecutor(ctx context.Context, args []string) error {
 		return errors.New("the privileged executor is only available on Linux")
 	}
 	if len(args) == 0 {
-		return errors.New("usage: homelab guard-executor serve|trial|trial-recover|recover|status|admission-check|migrate-stackkit-pin")
+		return errors.New("usage: homelab guard-executor serve|terminal-serve|terminal-reap|trial|trial-recover|recover|status|admission-check|migrate-stackkit-pin")
 	}
 	flags := flag.NewFlagSet("homelab guard-executor "+args[0], flag.ContinueOnError)
 	opts := guardexec.Options{Version: version}
@@ -82,6 +88,24 @@ func runGuardExecutor(ctx context.Context, args []string) error {
 			return err
 		}
 		return guardexec.ServeConnection(ctx, conn, opts)
+	case "terminal-serve":
+		conn, err := guardexec.ConnFromStdin()
+		if err != nil {
+			return err
+		}
+		// SIGTERM is a stop of the unit (the daemon stopped or restarted);
+		// SIGUSR1 is `homelab guard terminal off`.
+		stopCtx, stop := signal.NotifyContext(ctx, syscall.SIGTERM)
+		defer stop()
+		terminalOff := make(chan os.Signal, 1)
+		signal.Notify(terminalOff, guardexec.TerminalOffSignal)
+		defer signal.Stop(terminalOff)
+		return guardexec.ServeTerminalConnection(stopCtx, conn, opts, os.Getenv(guardexec.TerminalInstanceEnv), terminalOff)
+	case "terminal-reap":
+		if err := guardexec.QuietStdio(); err != nil {
+			return err
+		}
+		return guardexec.RunTerminalReap(ctx, os.Getenv(guardexec.TerminalInstanceEnv), guardexec.TerminalRecordDir, opts.Log)
 	case "trial":
 		if *trialID == "" {
 			return errors.New("--id is required")

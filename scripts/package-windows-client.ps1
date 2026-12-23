@@ -265,9 +265,20 @@ if ($signedGuardDirectory -ne "") {
         if ($LASTEXITCODE -ne 0) { throw "Could not read the verified runtime catalogs." }
         $linuxPin = Get-Content -Raw -LiteralPath (Join-Path $metadataDirectory ".stackkit\stackkits-release-pin.json") | ConvertFrom-Json
         $controllerPlanner = Get-Content -Raw -LiteralPath (Join-Path $bundleArgs.ControllerCatalogOutputPath "stackkits-controller-address-planner.json") | ConvertFrom-Json
-        if ($linuxPin.indexSha256 -ne $controllerPlanner.controller.indexSha256) {
-            throw "The signed Guard and native controller pin different release indexes."
+        $lock = (Get-Content -Raw -LiteralPath (Join-Path $PSScriptRoot "os-compat/depot-matrix.json") | ConvertFrom-Json).stackkits
+        if ($linuxPin.schemaVersion -cne "homelab.stackkit-release-pin/v2" -or $linuxPin.platform.os -cne "linux" -or
+            $linuxPin.platform.arch -cne "amd64" -or $linuxPin.kit -cne $lock.runtimeKit -or
+            $linuxPin.kit -cne $controllerPlanner.controller.kit -or
+            $controllerPlanner.controller.platform.os -cne "windows" -or $controllerPlanner.controller.platform.arch -cne "amd64" -or
+            $controllerPlanner.controller.archiveSha256 -cne $lock.windowsArchiveSha256 -or
+            $linuxPin.version -cne $controllerPlanner.controller.version -or $linuxPin.version -cne $lock.release -or
+            $linuxPin.archiveSha256 -cne $controllerPlanner.linuxArchiveSha256 -or $linuxPin.archiveSha256 -cne $lock.archiveSha256 -or
+            $linuxPin.binarySha256 -cne $signedManifest.stackkits.binarySha256 -or
+            $linuxPin.indexSha256 -cne $controllerPlanner.controller.indexSha256 -or $linuxPin.indexSha256 -cne $lock.indexSha256) {
+            throw "The signed Guard and native controller pin different StackKits releases."
         }
+        $catalogHash = (Get-FileHash -Algorithm SHA256 -LiteralPath (Join-Path $metadataDirectory ".stackkit\stackkits-use-case-catalog-v1.json")).Hash.ToLowerInvariant()
+        if ($catalogHash -cne $lock.useCaseCatalogSha256) { throw "The signed Guard catalog differs from the release lock." }
         foreach ($catalog in @("stackkits-use-case-catalog-v1.json", "stackkits-advanced-operations-v1.json")) {
             Copy-Item -Force -LiteralPath (Join-Path $metadataDirectory ".stackkit\$catalog") -Destination (Join-Path $bundleArgs.ControllerCatalogOutputPath $catalog)
         }
@@ -444,10 +455,9 @@ if ($runChecksums) {
         @"
 kombify Homelab $desktopEditionName Windows release $Version
 
-The Windows MSI and Burn setup.exe in this release are intentionally
-unsigned on every release channel, including stable. No Authenticode
-certificate is required. Verify the downloaded assets against SHA256SUMS.txt before
-installing.
+The Windows MSI and Burn setup.exe in this release are not signed, so Windows
+names their publisher as unknown. Verify the downloaded assets against
+SHA256SUMS.txt before installing.
 
 Assets:
 - $(Split-Path -Leaf $setupPath) (installer for your Windows account, no administrator rights)

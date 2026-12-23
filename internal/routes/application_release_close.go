@@ -30,7 +30,8 @@ import (
 // Homelab has no acceptance deadline for a managed application update, so
 // nothing is finalized on a timer: the retained copy stays until the person,
 // an agent acting for them or the next update closes it, exactly like the
-// data checkpoint of an own-application tag update. Both actions are
+// data checkpoint of an own-application tag update. A guided database move
+// closes the same way on the database component. Both actions are
 // owner-scoped like every service action, run as owner-approved lifecycle
 // jobs on the service's node (no approval card: they are reversible changes
 // inside the person's own office, D-2026-11-20-06), and are admitted only
@@ -40,6 +41,11 @@ const (
 	serviceActionAcceptUpdate   = "accept_update"
 
 	reasonApplicationReleaseOperationInvalid = "application_release_operation_invalid"
+
+	// applicationReleaseOwnerScan bounds the stack's job history read for the
+	// update a release operation belongs to. An update waits for its owner
+	// without a deadline, so the read reaches far back.
+	applicationReleaseOwnerScan = 1000
 )
 
 // applicationReleaseCloseStep maps the two closing actions to their release
@@ -58,7 +64,9 @@ func applicationReleaseCloseStep(action string) string {
 // operation an update of this service returned, along the managed job path
 // of applicationUpdate: replay from the durable receipt, the owner
 // guardrails, a fresh target, maintenance, the catalog, one active action per
-// service. The node refuses an operation of another use case.
+// service. Components of one application share its use case, so an operation
+// recorded for another service is refused here; the node refuses an operation
+// of another use case.
 func (h *serviceRuntimeHandlers) applicationReleaseClose(e *httpx.Event, tenantID, ownerID, idempotencyKey string, service *controlplane.ServiceRuntime, stack *controlplane.Stack, request serviceActionRequest) error {
 	step := applicationReleaseCloseStep(request.Action)
 	if serviceregistry.CanonicalManagementState(service.ManagementState) != serviceregistry.ManagementManaged || adoptedApplication(service) {
@@ -87,7 +95,22 @@ func (h *serviceRuntimeHandlers) applicationReleaseClose(e *httpx.Event, tenantI
 			"reason": "service_locked", "mutation_lock": serviceMutationLockResponse(service.MutationLock), "unlock_required_action": serviceActionUnfreeze,
 		})
 	}
-	if sources := serviceGroupLockSources(*service); len(sources) != 0 {
+	sources := serviceGroupLockSources(*service)
+	if len(sources) == 0 {
+		// Closing changes the application's data on the node, so a lock on any
+		// of its components refuses it. An unreadable lock state refuses too.
+		rows, rowsErr := h.store.ListServiceRuntimes(e.Request.Context(), tenantID, stack.ID, "")
+		if rowsErr != nil {
+			return httpx.Error(e, http.StatusServiceUnavailable, ksapi.ErrCodeUnavailable, "Failed to read service lock state", nil)
+		}
+		components := applicationComponents(*service, rows)
+		for i := range components {
+			if components[i].MutationLock.Locked() {
+				sources = append(sources, components[i].ID)
+			}
+		}
+	}
+	if len(sources) != 0 {
 		return httpx.Error(e, http.StatusConflict, ksapi.ErrCodeConflict, "Application control is locked", map[string]any{
 			"reason_code": "application_control_locked", "unlock_required_action": serviceActionUnfreeze, "unlock_service_ids": sources,
 		})
@@ -109,17 +132,42 @@ func (h *serviceRuntimeHandlers) applicationReleaseClose(e *httpx.Event, tenantI
 			return lockedErr
 		}
 	}
-	useCase := applicationUpdateUseCase(stringFromAnyMap(service.Metadata, "image"))
+	useCase := h.closingUseCase(e.Request.Context(), *service)
 	if useCase == "" {
 		return applicationUpdateRefusal(e, reasonApplicationUseCaseUnresolved)
 	}
 	if !h.catalogDispatches(e.Request.Context(), tenantID, stack.ID, stackkitcommand.ApplicationReleaseCatalogOperation(step)) {
 		return applicationUpdateRefusal(e, reasonApplicationUpdateReleaseTooOld)
 	}
+	history, historyErr := h.jobs.ListJobsByStack(e.Request.Context(), tenantID, stack.ID, applicationReleaseOwnerScan)
+	if historyErr != nil {
+		return httpx.Error(e, http.StatusServiceUnavailable, ksapi.ErrCodeUnavailable, "Failed to inspect the release operation", nil)
+	}
+	if owner := applicationReleaseOwner(history, request.OperationID); owner != "" && owner != service.ID {
+		return applicationUpdateRefusal(e, reasonApplicationReleaseOperationInvalid)
+	}
 	lifecycleRequest.AgentID = target.server.WorkerID
 	lifecycleRequest.StackKit = target.stackKit
 	lifecycleRequest.UseCase = useCase
 	return h.enqueueServiceAction(e, tenantID, stack.ID, service, request.Action, lifecycleRequest)
+}
+
+// applicationReleaseOwner is the service whose recorded update or database move
+// returned a release operation, or "" when no recorded job names it. A job
+// that closes an operation, or was refused by an open one, does not own it.
+func applicationReleaseOwner(history []controlplane.Job, operationID string) string {
+	for i := range history {
+		receipt, _ := history[i].Result["service_action_receipt"].(map[string]any)
+		outcome, _ := history[i].Result[jobs.ApplicationUpdateResultField].(map[string]any)
+		if stringFromAnyMap(receipt, "action") != jobs.StackKitLifecycleApplicationUpdate || stringFromAnyMap(receipt, "release_step") != "" ||
+			stringFromAnyMap(outcome, "operation_id") != operationID {
+			continue
+		}
+		if owner := stringFromAnyMap(receipt, "service_id"); owner != "" {
+			return owner
+		}
+	}
+	return ""
 }
 
 // One Idempotency-Key names one operation (platform-po08g7). A service action

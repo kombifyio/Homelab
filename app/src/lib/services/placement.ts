@@ -8,14 +8,11 @@ import type {
 } from "#lib/api/registry.js";
 import type { StackOperationServer } from "#lib/api/stacks.js";
 import type { ServerStatusAxes } from "@kombiverselabs/ui/server";
-import type {
-  ServiceCardAction,
-  ServiceMigration,
-  ServicePlacement,
-  ServiceStatusKind,
-} from "@kombiverselabs/ui/service";
+import type { ApplicationStatus, EntityAction } from "@kombiverselabs/ui/entity";
+import type { ServiceStatusKind } from "@kombiverselabs/ui/service";
+import { tr } from "#lib/i18n.svelte.js";
 
-/** Capacity of one Node for the Placement board, from the cockpit snapshot. */
+/** Capacity of one server for the Placement board, from the cockpit snapshot. */
 export interface ServerCapacity {
   storageFree?: number;
   storageTotal?: number;
@@ -73,7 +70,7 @@ export function serverCapacity(
   };
 }
 
-export function serviceTypeLabel(
+function serviceTypeLabel(
   service: RegistryCatalogService | RegistryService,
 ): string {
   return service.type.replace(/[-_]/g, " ");
@@ -179,24 +176,44 @@ export function serviceAccessEnabled(
   return !CLOSED_STATUSES.includes(service.status.toLowerCase());
 }
 
-/** Progress shown on a moving card, by the phase the backend reports. */
-export function migrationProgress(phase: string | undefined): number {
-  return phase === "pending_verification"
-    ? 95
-    : phase === "deploying"
-      ? 75
-      : 45;
+const STATUS_TONE: Partial<
+  Record<ServiceStatusKind, ApplicationStatus["tone"]>
+> = {
+  running: "ok",
+  degraded: "warn",
+  pending: "warn",
+  migrating: "warn",
+  update: "warn",
+  error: "error",
+  stopped: "off",
+  frozen: "off",
+};
+
+/**
+ * The lamp and word of a board row. An unknown status has no tone: the row
+ * draws a hollow lamp instead of claiming a state.
+ */
+export function placementRowStatus(
+  status: ServiceStatusKind,
+  label?: string,
+): ApplicationStatus | undefined {
+  const tone = STATUS_TONE[status];
+  if (!tone) return undefined;
+  return { tone, label: label ?? tr(`ui.serviceCards.status.${status}`) };
 }
 
-/** One application card on the Placement board, resolved by the page. */
+/** One application row on the Placement board, resolved by the page. */
 export interface PlacementCard {
   key: string;
   service: RegistryService;
   name: string;
-  meta: string;
-  placement: ServicePlacement;
+  /** The application's logo; without it the row draws its monogram. */
+  logoUrl?: string;
+  /** Where the application opens, when it has a reachable address. */
+  openHref?: string;
   status: ServiceStatusKind;
-  migration?: ServiceMigration;
+  /** Status word in place of the status's own, e.g. a running unwind. */
+  statusLabel?: string;
   canMove: boolean;
   /** Deployment/server keys this card may be dropped on; empty when it cannot move. */
   moveTargetKeys: string[];
@@ -204,45 +221,63 @@ export interface PlacementCard {
   ineligibleByServerKey?: Record<string, RegistryMoveIneligibleDestination>;
   migrating: boolean;
   migrationMessage: string;
-  actions: ServiceCardAction[];
+  /** The application's shown move (registry move_status), if it has one. */
+  moveStatus?: PlacementMoveStatus;
+  /** The row's "…" menu: Move to…, Details, Remove, each enabled or with its reason. */
+  menu: EntityAction[];
+  onDetails: () => void;
 }
 
-/** One Node column on the Placement board. */
+/** How a card shows its move, and the "Start it here again" offer. */
+export interface PlacementMoveStatus {
+  tone: "active" | "outcome" | "unwindable" | "support";
+  /** The backend reports can_unwind for this move. */
+  unwind: boolean;
+  submitting: boolean;
+  /** A failed "Start it here again", until the next registry read. */
+  failure: string;
+  onunwind: () => void;
+}
+
+/** One server column on the Placement board. */
 export interface PlacementColumn {
   server: RegistryServer;
-  /** The Node is a cloud VPS rather than local hardware. */
-  cloud: boolean;
   capacity: ServerCapacity;
   cards: PlacementCard[];
-  /** Unmanaged containers observed on this Node. */
+  /** Containers on this server that are not part of the homelab yet. */
   unmanaged: UnmanagedCard[];
-  /** The canonical status axes, when the server registry knows the Node. */
+  /** The canonical status axes, when the server registry knows the server. */
   axes?: ServerStatusAxes;
-  /** The Node's detail route. */
+  /** The server's detail route. */
   href?: string;
-  /** Role, StackKit and placement, in that order. */
+  /** Where the server runs, in the owner's words. */
   facts?: string[];
+  /** The creation wizard adding use cases to this server. */
+  addUseCasesHref: string;
 }
 
 /**
- * One unmanaged container on its Node, running outside any stack. Dropping it
- * on the stacked area of its own Node opens "Stack it"; it moves once stacked.
+ * One container on its server that is not part of the homelab yet. Dropping
+ * it on the homelab area of its own server, or "Add to my homelab" in its
+ * menu, opens the adoption flow; it can move once it is part of the homelab.
  */
 export interface UnmanagedCard {
   key: string;
   runtime: CanonicalService;
   name: string;
-  meta: string;
-  placement: ServicePlacement;
+  logoUrl?: string;
+  openHref?: string;
   status: ServiceStatusKind;
-  /** The backend admits Stack it for this container now. */
+  /** The backend admits adding this container to the homelab now. */
   canStack: boolean;
-  /** Already stacked; the stopped original is kept until its retention ends. */
+  /** Already added; the stopped original is kept until its retention ends. */
   stacked: boolean;
-  actions: ServiceCardAction[];
+  /** "Add to my homelab" and Details, each enabled or with its reason. */
+  menu: EntityAction[];
+  onDetails: () => void;
 }
 
-/** Unmanaged containers of one Node; StackKits-run own applications excluded. */
+/** Containers of one server outside the homelab; own applications excluded. */
 export function unmanagedOn(
   services: CanonicalService[],
   serverId: string,

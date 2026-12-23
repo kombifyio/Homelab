@@ -41,6 +41,9 @@ type JobProgress struct {
 type JobRouteStores struct {
 	Stacks controlplane.StackStore
 	Jobs   controlplane.JobStore
+	// Services names the service a job acts on; nil leaves service_name to the
+	// receipt's service_key.
+	Services controlplane.ServiceRuntimeStore
 }
 
 // RegisterJobsSSERoutes adds the SSE endpoint for job progress streaming.
@@ -59,7 +62,14 @@ func RegisterJobsSSERoutes(r *httpx.Router, stores JobRouteStores) {
 		if err != nil {
 			return err
 		}
-		payload, err := listOwnedJobsFromStore(e, stores, tenantID, ownerID, parseJobListQuery(e.Request))
+		enrichment := newJobEnrichment(e.Request.Context(), tenantID, stores.Services, func() []controlplane.Job {
+			recent, listErr := stores.Jobs.ListJobsByTenant(e.Request.Context(), tenantID, 1000)
+			if listErr != nil {
+				return nil
+			}
+			return recent
+		})
+		payload, err := listOwnedJobsFromStore(e, stores, tenantID, ownerID, parseJobListQuery(e.Request), enrichment)
 		if err != nil {
 			return err
 		}
@@ -82,7 +92,15 @@ func RegisterJobsSSERoutes(r *httpx.Router, stores JobRouteStores) {
 		if err != nil || job == nil {
 			return err
 		}
-		return httpx.Success(e, http.StatusOK, jobDetailsFromStore(*job))
+		details := jobDetailsFromStore(*job)
+		newJobEnrichment(e.Request.Context(), tenantID, stores.Services, func() []controlplane.Job {
+			recent, listErr := stores.Jobs.ListJobsByStack(e.Request.Context(), tenantID, job.StackID, jobETASampleScan)
+			if listErr != nil {
+				return nil
+			}
+			return recent
+		}).apply(details, *job)
+		return httpx.Success(e, http.StatusOK, details)
 	})
 
 	// GET /api/v1/jobs/{id}/stream - Stream job progress updates via SSE
@@ -372,7 +390,7 @@ func parseBoundedPositiveInt(raw string, min, max, fallback int) int {
 	return value
 }
 
-func listOwnedJobsFromStore(e *httpx.Event, stores JobRouteStores, tenantID, ownerID string, query jobListQuery) (jobListPayload, error) {
+func listOwnedJobsFromStore(e *httpx.Event, stores JobRouteStores, tenantID, ownerID string, query jobListQuery, enrichment *jobEnrichment) (jobListPayload, error) {
 	var jobs []controlplane.Job
 	var err error
 	if query.StackID != "" {
@@ -431,7 +449,7 @@ func listOwnedJobsFromStore(e *httpx.Event, stores JobRouteStores, tenantID, own
 		}
 		filtered = append(filtered, job)
 	}
-	return jobListResponseFromStore(filtered, query), nil
+	return jobListResponseFromStore(filtered, query, enrichment), nil
 }
 
 func jobTargetsService(job controlplane.Job, serviceID string) bool {
@@ -455,7 +473,7 @@ func jobMatchesSearchFromStore(job controlplane.Job, search string) bool {
 	return strings.Contains(haystack, search)
 }
 
-func jobListResponseFromStore(jobs []controlplane.Job, query jobListQuery) jobListPayload {
+func jobListResponseFromStore(jobs []controlplane.Job, query jobListQuery, enrichment *jobEnrichment) jobListPayload {
 	totalItems := len(jobs)
 	totalPages := 0
 	if totalItems > 0 {
@@ -472,7 +490,9 @@ func jobListResponseFromStore(jobs []controlplane.Job, query jobListQuery) jobLi
 
 	items := make([]map[string]any, 0, end-start)
 	for _, job := range jobs[start:end] {
-		items = append(items, jobDetailsFromStore(job))
+		details := jobDetailsFromStore(job)
+		enrichment.apply(details, job)
+		items = append(items, details)
 	}
 	return jobListPayload{
 		Items:      items,

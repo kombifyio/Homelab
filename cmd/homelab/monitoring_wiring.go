@@ -29,7 +29,10 @@ func bootMonitoring(cfg *config.Config, grpcSrv *grpcserver.Server, log *logger.
 	}
 	boot.tsdb = newMonitorTSDB(cfg, grpcSrv, log)
 	boot.notifyOutbox = notificationOutbox
-	boot.alertNotifier = buildAlertNotifier(notificationOutbox, rilSignalOutbox)
+	outboxes, optional := buildAlertNotifiers(notificationOutbox, rilSignalOutbox)
+	// Drive health sends directly. The alert engine stages the two outboxes
+	// with its own transitions and sends the optional channels only once.
+	boot.alertNotifier = combinedNotifier(append(outboxes, optional...))
 	// A failed TSDB is nil; wrapping that nil pointer in the interface would make
 	// every query dereference it and crash the process, so leave the backend unset.
 	if boot.tsdb != nil {
@@ -45,7 +48,8 @@ func bootMonitoring(cfg *config.Config, grpcSrv *grpcserver.Server, log *logger.
 		if dbPool != nil {
 			alertStore = monitoring.NewPostgresAlertStateStore(dbPool)
 		}
-		boot.alertEngine = monitoring.NewAlertEngine(boot.queryBackend, boot.alertNotifier, monitoring.DefaultAlertRules(), monitoring.AlertEngineConfig{
+		boot.alertEngine = monitoring.NewAlertEngine(boot.queryBackend, combinedNotifier(optional), monitoring.DefaultAlertRules(), monitoring.AlertEngineConfig{
+			Outboxes: outboxes,
 			Interval: cfg.Monitoring.AlertIntervalDuration(),
 			Logger:   log.Logger,
 			Store:    alertStore,
@@ -88,22 +92,25 @@ func configureRemoteMonitoringBackend(cfg *config.Config, log *logger.Logger, bo
 	log.Info("monitor_query_backend_remote", "url", remote.RedactedBaseURL())
 }
 
-func buildAlertNotifier(notificationOutbox *productnotifications.Outbox, rilSignalOutbox *signals.PostgresOutbox) monitoring.Notifier {
-	var notifiers []monitoring.Notifier
+func buildAlertNotifiers(notificationOutbox *productnotifications.Outbox, rilSignalOutbox *signals.PostgresOutbox) (outboxes, optional []monitoring.Notifier) {
 	if notificationOutbox != nil {
-		notifiers = append(notifiers, &productAlertNotifier{outbox: notificationOutbox})
+		outboxes = append(outboxes, &productAlertNotifier{outbox: notificationOutbox})
 	}
 	if rilSignalOutbox != nil {
-		notifiers = append(notifiers, &rilSignalAlertNotifier{outbox: rilSignalOutbox})
+		outboxes = append(outboxes, &rilSignalAlertNotifier{outbox: rilSignalOutbox})
 	}
 	if tgToken := os.Getenv("HOMELAB_ALERT_TELEGRAM_TOKEN"); tgToken != "" {
 		if chatID := os.Getenv("HOMELAB_ALERT_TELEGRAM_CHAT_ID"); chatID != "" {
-			notifiers = append(notifiers, monitoring.NewTelegramNotifier(tgToken, chatID))
+			optional = append(optional, monitoring.NewTelegramNotifier(tgToken, chatID))
 		}
 	}
 	if webhookURL := os.Getenv("HOMELAB_ALERT_WEBHOOK_URL"); webhookURL != "" {
-		notifiers = append(notifiers, monitoring.NewWebhookNotifier(webhookURL))
+		optional = append(optional, monitoring.NewWebhookNotifier(webhookURL))
 	}
+	return outboxes, optional
+}
+
+func combinedNotifier(notifiers []monitoring.Notifier) monitoring.Notifier {
 	if len(notifiers) == 0 {
 		return nil
 	}

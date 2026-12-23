@@ -65,6 +65,9 @@ type NativeProvisionAdmissionRequest struct {
 	DesiredSpecRef       string
 	DesiredSpec          json.RawMessage
 	SupportReplacementID string
+	// Replaces names the lease that gives way to this order. PreflightProvision
+	// counts the owner's servers without it. AdmitProvision ignores it.
+	Replaces string
 }
 
 // NativeProvisionAdmissionResult identifies the exact lease/server/generation
@@ -222,7 +225,7 @@ func (a *NativeAdmission) PreflightProvision(
 	if protection.State != "ready" {
 		return CreateProtectionError{protection}
 	}
-	if capacityErr := requireManagedRuntimeCapacityTx(ctx, tx, normalized.TenantID, capacity, a.guardrails); capacityErr != nil {
+	if capacityErr := requireManagedRuntimeCapacityTx(ctx, tx, normalized.TenantID, strings.TrimSpace(normalized.Replaces), capacity, a.guardrails); capacityErr != nil {
 		return capacityErr
 	}
 	if commitErr := tx.Commit(); commitErr != nil {
@@ -347,7 +350,7 @@ func (a *NativeAdmission) requireNativeAdmissionCreateTx(
 	if err := lockManagedRuntimeCapacityTx(ctx, tx, request.TenantID, capacity); err != nil {
 		return normalizedCapacityGrant{}, err
 	}
-	if err := requireManagedRuntimeCapacityTx(ctx, tx, request.TenantID, capacity, a.guardrails); err != nil {
+	if err := requireManagedRuntimeCapacityTx(ctx, tx, request.TenantID, "", capacity, a.guardrails); err != nil {
 		return normalizedCapacityGrant{}, err
 	}
 	return capacity, nil

@@ -7,7 +7,10 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
+	"slices"
 	"sort"
+	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5/pgconn"
@@ -18,7 +21,8 @@ import (
 // Blocked reasons of the executor. They are stable: Cloud shows them to the
 // operator and the person.
 const (
-	// ReasonLiveResources: an active lease or a provisioned server still exists.
+	// ReasonLiveResources: an active lease, a provisioned server or an app
+	// workload at a provider still exists.
 	// Homelab decommissions provider resources first (an erase admits the
 	// governed decommission of the subject's managed leases and stays blocked
 	// until provider absence is proven); erasure never deletes the rows that
@@ -33,6 +37,19 @@ const (
 	// its migration is not applied), so refs cannot be resolved and Homelab
 	// refuses to claim that it holds nothing.
 	ReasonDirectoryUnwired = "homelab_subject_directory_unwired"
+)
+
+// reasonTenantReferenced is the retained reason of a tenant that other rows
+// still need although nobody else is known in it.
+const reasonTenantReferenced = "tenant_still_referenced"
+
+// reasonTenantRecord is the retained reason of records in a tenant of others
+// that name the person as who acted, for example who approved a change. They
+// are the tenant's history. datasetRetained reports how many there are, because
+// contract.Retained has no count.
+const (
+	reasonTenantRecord = "shared_tenant_record"
+	datasetRetained    = "retained"
 )
 
 const (
@@ -54,6 +71,45 @@ func SubjectRefFor(sub string) string {
 	return refPrefix + base64.RawURLEncoding.EncodeToString(sum[:])
 }
 
+// IncompleteError is a blocked erasure (ReasonEraseIncomplete) that names each
+// table still holding the subject's rows and why, as "<table>:<cause>". It
+// carries no row value, tenant or subject, so it may be logged and reported.
+type IncompleteError struct{ Tables []string }
+
+func (e *IncompleteError) Error() string {
+	return "datasubject: blocked: " + ReasonEraseIncomplete + " (" + strings.Join(e.Tables, ",") + ")"
+}
+
+// Unwrap makes errors.As find the BlockedError, so the receipt stays blocked.
+func (e *IncompleteError) Unwrap() error { return BlockedError{Reason: ReasonEraseIncomplete} }
+
+// Execution stages, reported with a failure so the receipt and the log name
+// where it happened.
+const (
+	stageProcessorBinding = "processor_binding"
+	stageSubjectLookup    = "subject_lookup"
+	stageInventory        = "inventory"
+	stageDelete           = "delete"
+	stageReset            = "reset"
+)
+
+// stageError records the stage of an executor error. It unwraps, so
+// ErrNothingHeld and BlockedError keep their meaning.
+type stageError struct {
+	stage string
+	err   error
+}
+
+func (e *stageError) Error() string { return e.stage + ": " + e.err.Error() }
+func (e *stageError) Unwrap() error { return e.err }
+
+func atStage(stage string, err error) error {
+	if err == nil {
+		return nil
+	}
+	return &stageError{stage: stage, err: err}
+}
+
 // Principal is one tenant-scoped holder of a subject's data.
 type Principal struct {
 	TenantID string
@@ -73,24 +129,44 @@ type TableRows struct {
 	Rows  int64
 	// Evidence marks provider execution evidence that is retained, not erased.
 	Evidence bool
-	// Binding marks account binding and audit rows that a reset keeps.
+	// Binding marks account binding and audit rows that a reset keeps. Household
+	// projection bindings are binding too: a reset keeps them, and an erase
+	// blocks while any live row or tombstone remains (the store returns
+	// IncompleteError rather than reporting them erased).
 	Binding bool
 }
 
 // Inventory is what the store holds for one principal.
 type Inventory struct {
 	Tables []TableRows
-	// LiveResources counts active leases and provisioned servers.
+	// LiveResources counts active leases, provisioned servers, app workloads at
+	// a provider and the stores of lost servers that are not emptied yet.
 	LiveResources int64
+}
+
+// Erased is what one finished erasure did.
+type Erased struct {
+	// Deleted holds the deleted rows per table.
+	Deleted map[string]int64
+	// TenantKept is set when nobody else is known in the tenant but it had to
+	// stay. TenantHolders names every table that keeps it and why, as
+	// "<table>:<cause>" without any row value.
+	TenantKept    bool
+	TenantHolders []string
+	// Records holds, per table, how many records of a tenant with other people
+	// still name the person. They stay unchanged. Zero is a table that could not
+	// be read.
+	Records map[string]int64
 }
 
 // Store is the Postgres seam of the executor.
 type Store interface {
 	Inventory(ctx context.Context, p Principal) (Inventory, error)
 	// Erase deletes every non-evidence row of the principal in one
-	// transaction and returns the deleted rows per table. It returns
-	// BlockedError{ReasonEraseIncomplete} and deletes nothing when rows remain.
-	Erase(ctx context.Context, p Principal) (map[string]int64, error)
+	// transaction. It returns an *IncompleteError (a
+	// BlockedError{ReasonEraseIncomplete}) naming the tables and deletes
+	// nothing when rows remain.
+	Erase(ctx context.Context, p Principal) (Erased, error)
 	// Reset deletes every row of the principal except evidence and account
 	// binding rows and keeps the subject directory entry.
 	Reset(ctx context.Context, p Principal) (map[string]int64, error)
@@ -134,7 +210,7 @@ func (e *StoreExecutor) resolve(ctx context.Context, ref string) ([]Principal, e
 	for _, adapter := range []any{e.Directory, e.Store} {
 		if binding, ok := adapter.(interface{ processorBinding(context.Context) error }); ok {
 			if err := binding.processorBinding(ctx); err != nil {
-				return nil, err
+				return nil, atStage(stageProcessorBinding, err)
 			}
 		}
 	}
@@ -144,7 +220,7 @@ func (e *StoreExecutor) resolve(ctx context.Context, ref string) ([]Principal, e
 		if errors.As(err, &pgErr) && pgErr.Code == pgUndefinedFunction {
 			return nil, BlockedError{Reason: ReasonDirectoryUnwired}
 		}
-		return nil, fmt.Errorf("subject directory: %w", err)
+		return nil, atStage(stageSubjectLookup, fmt.Errorf("subject directory: %w", err))
 	}
 	var out []Principal
 	for _, p := range all {
@@ -166,7 +242,7 @@ func (e *StoreExecutor) Export(ctx context.Context, subjectRef string) (Outcome,
 	for _, p := range principals {
 		inv, err := e.Store.Inventory(ctx, p)
 		if err != nil {
-			return Outcome{}, err
+			return Outcome{}, atStage(stageInventory, err)
 		}
 		for _, t := range inv.Tables {
 			if t.Rows > 0 {
@@ -187,7 +263,10 @@ func (e *StoreExecutor) Export(ctx context.Context, subjectRef string) (Outcome,
 // evidence are reported as retained with retained_until, never as erased.
 // Redelivery is safe: a finished erasure leaves no erasable row and resolves
 // to nothing held, and a lease already handed to provider control is not
-// admitted again.
+// admitted again. A tenant that stays although nobody else is known in it is
+// reported as retained, because the id of a personal tenant embeds the subject,
+// and the log names the tables that keep it. Records of a tenant with other
+// people are reported as retained, with their number as a dataset.
 func (e *StoreExecutor) Erase(ctx context.Context, subjectRef, requestID string) (Outcome, error) {
 	if e.EvidenceRetention <= 0 {
 		return Outcome{}, BlockedError{Reason: ReasonEvidenceRetention}
@@ -205,7 +284,7 @@ func (e *StoreExecutor) Erase(ctx context.Context, subjectRef, requestID string)
 	for _, p := range principals {
 		inv, err := e.Store.Inventory(ctx, p)
 		if err != nil {
-			return Outcome{}, err
+			return Outcome{}, atStage(stageInventory, err)
 		}
 		if inv.LiveResources > 0 {
 			live = append(live, p)
@@ -221,26 +300,36 @@ func (e *StoreExecutor) Erase(ctx context.Context, subjectRef, requestID string)
 	var out Outcome
 	now := e.now().UTC()
 	evidence := map[string]bool{}
-	erasable := false
 	for _, h := range all {
 		for _, t := range h.inv.Tables {
 			if t.Evidence {
 				evidence[t.Table] = true
-			} else {
-				erasable = true
 			}
 		}
 	}
-	if erasable {
-		for _, h := range all {
-			deleted, err := e.Store.Erase(ctx, h.p)
-			if err != nil {
-				return Outcome{}, err
-			}
-			for _, t := range h.inv.Tables {
-				if n := deleted[t.Table]; n > 0 {
-					out.Datasets = append(out.Datasets, contract.Dataset{ID: t.Table, Action: "deleted", Rows: n, Store: "postgres:kombify_runtime"})
-				}
+	// Also without a row in the inventory: the directory entry that led here
+	// says the tenant may still have to go, or why it stays.
+	tenantKept := false
+	records := map[string]int64{}
+	for i, h := range all {
+		erased, err := e.Store.Erase(ctx, h.p)
+		if err != nil {
+			return Outcome{}, atStage(stageDelete, err)
+		}
+		if erased.TenantKept {
+			tenantKept = true
+			// As in decommissionLive: never the tenant id.
+			slog.Warn("datasubject_erase_tenant_kept",
+				"request_id", requestID, "principal", i, "tables", strings.Join(erased.TenantHolders, ","))
+		}
+		for table, n := range erased.Records {
+			records[table] += n
+		}
+		// Not only the tables of the inventory: a deleted tenant takes rows
+		// along that do not name the subject.
+		for _, table := range slices.Sorted(maps.Keys(erased.Deleted)) {
+			if n := erased.Deleted[table]; n > 0 {
+				out.Datasets = append(out.Datasets, contract.Dataset{ID: table, Action: "deleted", Rows: n, Store: "postgres:kombify_runtime"})
 			}
 		}
 	}
@@ -249,8 +338,25 @@ func (e *StoreExecutor) Erase(ctx context.Context, subjectRef, requestID string)
 			ID: table, Reason: "provider_execution_evidence", RetainedUntil: now.Add(e.EvidenceRetention),
 		})
 	}
+	if tenantKept {
+		// The contract needs an instant, and no other end is known than that of
+		// the provider evidence. Nothing deletes the tenant by itself then: its
+		// directory entry stays, so the next erasure request takes it up again.
+		out.Retained = append(out.Retained, contract.Retained{
+			ID: tenantTable, Reason: reasonTenantReferenced, RetainedUntil: now.Add(e.EvidenceRetention),
+		})
+	}
+	didDelete := len(out.Datasets) > 0
+	for _, table := range slices.Sorted(maps.Keys(records)) {
+		out.Datasets = append(out.Datasets, contract.Dataset{ID: table, Action: datasetRetained, Rows: records[table], Store: "postgres:kombify_runtime"})
+		// The contract needs an instant. As for the tenant above, nothing
+		// deletes these records by itself then.
+		out.Retained = append(out.Retained, contract.Retained{
+			ID: table, Reason: reasonTenantRecord, RetainedUntil: now.Add(e.EvidenceRetention),
+		})
+	}
 	sort.Slice(out.Retained, func(i, j int) bool { return out.Retained[i].ID < out.Retained[j].ID })
-	if len(out.Datasets) == 0 && len(evidence) == 0 {
+	if len(out.Datasets) == 0 && len(out.Retained) == 0 {
 		return Outcome{}, ErrNothingHeld
 	}
 	// Backups and logs hold copies until they age out; they are retained, not erased.
@@ -258,7 +364,7 @@ func (e *StoreExecutor) Erase(ctx context.Context, subjectRef, requestID string)
 		contract.Retained{ID: "postgres_backups", Reason: "backup_aging", RetainedUntil: now.Add(backupRetention)},
 		contract.Retained{ID: "logs_and_error_telemetry", Reason: "log_retention", RetainedUntil: now.Add(logRetention)},
 	)
-	if len(out.Datasets) == 0 {
+	if !didDelete {
 		return out, ErrNothingHeld
 	}
 	return out, nil
@@ -271,15 +377,19 @@ func (e *StoreExecutor) decommissionLive(ctx context.Context, live []Principal, 
 	if e.Decommissioner == nil {
 		return
 	}
-	for _, p := range live {
+	for i, p := range live {
 		admitted, err := e.Decommissioner.DecommissionErasedSubject(ctx, p, requestID)
 		if err != nil {
+			// The tenant id of a personal tenant embeds the subject, so it is
+			// never logged; the request id and the principal's position in
+			// the directory order correlate.
 			slog.Error("datasubject_erase_decommission_refused",
-				"request_id", requestID, "tenant_id", p.TenantID, "admitted", len(admitted), "error", err)
+				"request_id", requestID, "principal", i, "admitted", len(admitted),
+				"refusals", refusalReasons(err), "error_class", failureClass(err))
 			continue
 		}
 		slog.Info("datasubject_erase_decommission_admitted",
-			"request_id", requestID, "tenant_id", p.TenantID, "admitted", len(admitted))
+			"request_id", requestID, "principal", i, "admitted", len(admitted))
 	}
 }
 
@@ -307,7 +417,7 @@ func (e *StoreExecutor) Reset(ctx context.Context, subjectRef, requestID string)
 	for _, p := range principals {
 		inv, err := e.Store.Inventory(ctx, p)
 		if err != nil {
-			return Outcome{}, err
+			return Outcome{}, atStage(stageInventory, err)
 		}
 		if inv.LiveResources > 0 {
 			live = append(live, p)
@@ -344,7 +454,7 @@ func (e *StoreExecutor) Reset(ctx context.Context, subjectRef, requestID string)
 		for _, h := range all {
 			deleted, err := e.Store.Reset(ctx, h.p)
 			if err != nil {
-				return Outcome{}, err
+				return Outcome{}, atStage(stageReset, err)
 			}
 			for _, t := range h.inv.Tables {
 				if n := deleted[t.Table]; n > 0 {

@@ -50,7 +50,7 @@ func logAdapterExecution(
 
 const terminalFailureObservationEvent = "provider_operation_terminal_failure"
 
-type TerminalFailureObserver func(providerexecutor.Command, providerexecutor.Receipt, providerexecutor.Receipt)
+type TerminalFailureObserver func(record OperationRecord, next providerexecutor.Receipt)
 
 func logTerminalFailureObservation(command providerexecutor.Command, previous, next providerexecutor.Receipt) {
 	logger.Get().Info(
@@ -191,8 +191,8 @@ func NewCoordinator(cfg CoordinatorConfig) (*Coordinator, error) {
 		ledger.createRegions = cfg.Registry
 	}
 	if terminalFailureObserver == nil {
-		terminalFailureObserver = func(command providerexecutor.Command, previous, next providerexecutor.Receipt) {
-			logTerminalFailureObservation(command, previous, next)
+		terminalFailureObserver = func(record OperationRecord, next providerexecutor.Receipt) {
+			logTerminalFailureObservation(record.Command, record.Head, next)
 		}
 	}
 	return &Coordinator{
@@ -541,6 +541,7 @@ func (c *Coordinator) Advance(ctx context.Context, tenantID, operationID string)
 			ProvisionDispatch:       record.ProvisionDispatch,
 			AutomationState:         OperationAutomationRunnable,
 			RuntimeServerGeneration: record.RuntimeServerGeneration,
+			CreateRegion:            record.CreateRegion,
 			Command:                 record.Command,
 			Head:                    next,
 		}, true, nil
@@ -850,7 +851,7 @@ func (c *Coordinator) advanceWithClaim(
 	}
 	consumed = true
 	if shouldObserveTerminalProvisionFailure(record.Command, record.Head, next) {
-		c.terminalFailureObserver(record.Command, record.Head, next)
+		c.terminalFailureObserver(record, next)
 	}
 	return OperationRecord{
 		ExecutionAuthority:      record.ExecutionAuthority,
@@ -861,6 +862,7 @@ func (c *Coordinator) advanceWithClaim(
 		RuntimeServerGeneration: record.RuntimeServerGeneration,
 		Command:                 record.Command,
 		Head:                    next,
+		CreateRegion:            record.CreateRegion,
 	}, true, nil
 }
 

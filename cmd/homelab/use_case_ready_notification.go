@@ -51,6 +51,13 @@ func (n useCaseReadyNotifier) ObserveTerminalJob(ctx context.Context, job jobs.J
 		if useCaseReadyDegraded(job.Result[jobs.DegradedComponentsResultField]) {
 			return nil
 		}
+		// A Modern change job carries its wizard run; announce only that run.
+		if receipt, _ := job.Result[jobs.WizardExtendReceiptKey].(map[string]any); receipt != nil {
+			if receipt["tenant_id"] != tenantID || receipt["owner_id"] != ownerID || receipt["stack_id"] != stackID {
+				return nil
+			}
+			runID, _ = receipt["run_id"].(string)
+		}
 	case jobs.JobTypeStackKitLifecycle:
 		receipt, _ := job.Result[jobs.WizardExtendReceiptKey].(map[string]any)
 		if receipt == nil || receipt["tenant_id"] != tenantID || receipt["owner_id"] != ownerID || receipt["stack_id"] != stackID {

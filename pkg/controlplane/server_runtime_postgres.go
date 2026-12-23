@@ -13,7 +13,20 @@ import (
 	"github.com/kombifyio/homelab/pkg/serverregistry"
 )
 
-const serverRuntimeColumns = `id, tenant_id, instance_id, stack_id, owner_subject_id, worker_id, node_id,
+// serverApplicationDownSQL answers whether an application of the server is down, by
+// the rule the application pages use for their status. An application the owner
+// stopped or removed is not down. The answer belongs to the services table and is
+// never written on the server. Only a store built with WithApplicationHealth reads it.
+const serverApplicationDownSQL = `EXISTS (
+		SELECT 1 FROM services app
+		WHERE app.tenant_id = servers.tenant_id AND app.server_id IN (servers.id, servers.node_id)
+			-- A unit of the operating system that belongs to no application does not count.
+			AND NOT (left(app.service_key, 8) = 'systemd/'
+				AND COALESCE(app.metadata_json->>'application_key', '') IN ('', 'system'))
+			AND COALESCE(app.desired_state, '') NOT IN ('stopped', 'absent')
+			AND (app.health_state IN ('unhealthy', 'failed', 'error') OR app.observed_state IN ('unhealthy', 'failed', 'error')))`
+
+const serverFactColumns = `id, tenant_id, instance_id, stack_id, owner_subject_id, worker_id, node_id,
 	lease_id, provider_ref, environment_class, offering, provider_id, provider_target_ref,
 	availability_owner, operations_owner, runtime_target_evidence_ref, runtime_target_observed_at,
 	name, lifecycle_state, desired_state, connection_state,
@@ -23,6 +36,20 @@ const serverRuntimeColumns = `id, tenant_id, instance_id, stack_id, owner_subjec
 	last_outcome_json::text, outcome_changed_at, decommissioned_at, lifecycle_reason_code, desired_reason_code,
 	connection_reason_code, health_reason_code, lifecycle_changed_at,
 	desired_changed_at, health_changed_at, created_at, updated_at, display_name`
+
+// serverRuntimeColumns read the servers table and nothing else. The logins of
+// provider control and of the backup worker have no right to read services, and
+// every server event of a managed server is written with them.
+const serverRuntimeColumns = serverFactColumns + `, false`
+
+// serverColumns are the columns of a read whose answer a person may see.
+func (s *PostgresStore) serverColumns() string {
+	if s != nil && s.applicationHealth {
+		return serverFactColumns + `,
+	` + serverApplicationDownSQL
+	}
+	return serverRuntimeColumns
+}
 
 func (s *PostgresStore) UpsertServerRuntime(ctx context.Context, server ServerRuntime) (*ServerRuntime, error) {
 	if s == nil || s.db == nil {
@@ -245,12 +272,12 @@ func (s *PostgresStore) GetServerRuntime(ctx context.Context, tenantID, serverID
 	if strings.TrimSpace(serverID) == "" {
 		return nil, ErrNotFound
 	}
-	return queryOneTenantRow(ctx, s, tenantID, `SELECT `+serverRuntimeColumns+`
+	return queryOneTenantRow(ctx, s, tenantID, `SELECT `+s.serverColumns()+`
 		FROM servers WHERE tenant_id = $1 AND id = $2`, scanServerRuntime, serverID)
 }
 
 func (s *PostgresStore) ListServerRuntimesByTenant(ctx context.Context, tenantID, stackID string) ([]ServerRuntime, error) {
-	query := `SELECT ` + serverRuntimeColumns + ` FROM servers WHERE tenant_id = $1`
+	query := `SELECT ` + s.serverColumns() + ` FROM servers WHERE tenant_id = $1`
 	args := []any{}
 	if strings.TrimSpace(stackID) != "" {
 		query += ` AND stack_id = $2`
@@ -407,7 +434,7 @@ func scanServerRuntime(row rowScanner) (*ServerRuntime, error) {
 		&decommissionedAt, &lifecycleReasonCode, &desiredReasonCode,
 		&connectionReasonCode, &healthReasonCode, &server.LifecycleChangedAt,
 		&server.DesiredChangedAt, &server.HealthChangedAt, &server.CreatedAt, &server.UpdatedAt,
-		&displayName,
+		&displayName, &server.ApplicationDown,
 	); err != nil {
 		return nil, err
 	}

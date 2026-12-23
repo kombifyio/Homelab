@@ -166,6 +166,8 @@ func (h workerRouteHandlers) identityUpgradeReject(e *httpx.Event) error {
 		return httpx.Error(e, http.StatusInternalServerError, ksapi.ErrCodeInternal, "Failed to reject the server key", nil)
 	}
 	slog.Warn("guard_identity_upgrade_rejected", "tenant_id", tenantID, "worker_id", workerID, "actor", ownerID)
+	// A rejected host key ends the Guard's terminal relay and its sessions.
+	h.terminalRelay.DisconnectWorker(tenantID, workerID)
 	identity, err := h.identityStore.GetWorkerIdentity(e.Request.Context(), tenantID, workerID)
 	if err != nil {
 		identity = nil

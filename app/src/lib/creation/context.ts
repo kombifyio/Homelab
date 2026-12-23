@@ -12,7 +12,11 @@ import type {
   SelfDisclosureExperience,
   SelfDisclosureSetupAutonomy,
 } from "#lib/api/operatorProfile.js";
-import type { WizardDeploymentLane } from "#lib/wizard/types.js";
+import type {
+  ManagedProviderID,
+  RuntimeOfferingID,
+  WizardDeploymentLane,
+} from "#lib/wizard/types.js";
 import type { SignedInOwnerAccount } from "#lib/wizard/session-owner.js";
 import type { HomelabAccessFacts } from "./use-case-access";
 
@@ -43,8 +47,11 @@ export interface CreationContext {
      * then keeps that choice.
      */
     endReturn(): void;
-    /** Whether the account's plan includes a managed server at this provider. */
-    allowance(providerId: string): Promise<ManagedServerAllowance>;
+    /** Checks the signed budget for this provider and package without reserving it. */
+    allowance(
+      providerId: ManagedProviderID,
+      offeringId: RuntimeOfferingID,
+    ): Promise<ManagedServerAllowance>;
   };
   features: {
     all: Readable<Map<string, FeatureFlag>>;

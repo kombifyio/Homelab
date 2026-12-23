@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/kombifyio/homelab/internal/privatefs"
+	"github.com/kombifyio/homelab/pkg/nodehome"
 )
 
 const ProfileAuthorityFile = "ril-applied-profile.json"
@@ -34,6 +35,10 @@ type profileAuthority struct {
 	ResultHash string            `json:"resultHash"`
 	ExpiresAt  string            `json:"expiresAt,omitempty"`
 	Evidence   []profileEvidence `json:"evidence"`
+	// PersonalHome marks a home in the folder of a person who administers this
+	// server. This root-owned record binds its evidence by digest alone; the
+	// folder itself is that person's.
+	PersonalHome bool `json:"personalHome,omitempty"`
 }
 
 // openTrustedDirectory validates every ancestor through descriptor-relative,
@@ -116,12 +121,7 @@ func admitHostedProfile(dir string) error {
 			return errors.New("invalid RIL evidence binding")
 		}
 		seen[e.Path] = true
-		parent, err := openTrustedDirectory(filepath.Dir(e.Path))
-		if err != nil {
-			return err
-		}
-		data, err := privatefs.ReadFile(parent, filepath.Base(e.Path))
-		parent.Close()
+		data, err := readEvidence(profile, rel)
 		if err != nil {
 			return err
 		}
@@ -131,4 +131,22 @@ func admitHostedProfile(dir string) error {
 		}
 	}
 	return nil
+}
+
+func readEvidence(profile profileAuthority, relative string) ([]byte, error) {
+	if profile.PersonalHome {
+		home, err := nodehome.OpenFolder(profile.Workspace)
+		if err != nil {
+			return nil, err
+		}
+		defer home.Close()
+		return nodehome.ReadFileIn(home, relative, nodehome.MaxRecordBytes)
+	}
+	name := filepath.Join(profile.Workspace, relative)
+	parent, err := openTrustedDirectory(filepath.Dir(name))
+	if err != nil {
+		return nil, err
+	}
+	defer parent.Close()
+	return privatefs.ReadFile(parent, filepath.Base(name))
 }

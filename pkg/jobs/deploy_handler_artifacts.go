@@ -79,12 +79,25 @@ func deployGenerateArtifacts(ctx context.Context, cfg *ProvisionConfig, job *Job
 		}
 	}
 	artifactMetadata := map[string]string{}
-	if prep.retrySpecPath != "" {
+	dispatchSpecPath := prep.retrySpecPath
+	if dispatchSpecPath == "" {
+		// A later Modern change replaces the document the earlier rollout bound
+		// to its addresses. It is prepared in its own workspace, like a retry:
+		// StackKits refuses to bind over a different document.
+		change, changeErr := ModernChangeFromPayload(job.Snapshot().Payload)
+		if changeErr != nil {
+			return nil, wrapProvisionCause(StepGenerateIaC, changeErr, "Could not read the saved change of this homelab.")
+		}
+		if change != nil {
+			dispatchSpecPath = filepath.Join(filepath.Dir(prep.persister.GetStackSpecPath()), projectedStackSpecFilename)
+		}
+	}
+	if dispatchSpecPath != "" {
 		// The verified native intent cannot be shadowed by a cached handoff.
 		// Apply the same managed target transformation used by node INIT before
 		// controller rendering, retaining both snapshots outside that handoff.
 		var retryErr error
-		stackSpecPath, retryErr = managedRolloutRetryProjectionForStack(ctx, managedRuntimeTenantID(job, prep.kombSpec), job.TargetID, prep.persister, prep.retrySpecPath, job.ID)
+		stackSpecPath, retryErr = managedRolloutRetryProjectionForStack(ctx, managedRuntimeTenantID(job, prep.kombSpec), job.TargetID, prep.persister, dispatchSpecPath, job.ID)
 		if retryErr != nil {
 			return nil, wrapProvisionCause(StepGenerateIaC, retryErr, "Could not prepare the exact retry configuration for Advanced Mode.")
 		}

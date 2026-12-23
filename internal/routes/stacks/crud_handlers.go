@@ -18,6 +18,7 @@ import (
 	"github.com/google/uuid"
 
 	productnotifications "github.com/kombifyio/homelab/internal/notifications"
+	"github.com/kombifyio/homelab/internal/providercatalog"
 	"github.com/kombifyio/homelab/internal/providercontrol"
 	"github.com/kombifyio/homelab/internal/routes/tenantguard"
 	"github.com/kombifyio/homelab/internal/runtimeproduct/vmlease"
@@ -28,6 +29,7 @@ import (
 	"github.com/kombifyio/homelab/pkg/jobs"
 	"github.com/kombifyio/homelab/pkg/kombifywallet"
 	"github.com/kombifyio/homelab/pkg/logger"
+	"github.com/kombifyio/homelab/pkg/middleware"
 	"github.com/kombifyio/homelab/pkg/monthlyruntime"
 	"github.com/kombifyio/homelab/pkg/orchestrator"
 	"github.com/kombifyio/homelab/pkg/specv2"
@@ -206,6 +208,9 @@ func (h crudRouteHandlers) createStack(e *httpx.Event) error {
 	if msg != "" {
 		return httpx.BadRequest(e, msg)
 	}
+	if requestsModernHomelab(normalized) {
+		return refuseModernOutsideWizard(e)
+	}
 	if laneMsg := validateDeploymentLane(normalized, h.deploymentMode); laneMsg != "" {
 		return httpx.BadRequest(e, laneMsg)
 	}
@@ -222,6 +227,59 @@ func (h crudRouteHandlers) createStack(e *httpx.Event) error {
 // ownerBootstrapContextForCreate builds the resolve context for the create
 // flow, attaching only the server-side profile authority selected by the
 // request. Neither source accepts identity fields from request JSON.
+// requestsModernHomelab reports whether a create or import request names
+// Modern Homelab in any of its kit fields, the raw user config included.
+func requestsModernHomelab(normalized normalizedCreateStackRequest) bool {
+	sources := []map[string]interface{}{normalized.Options}
+	configs := []map[string]interface{}{normalized.UserConfig}
+	if raw, ok := parseRawUserConfigMap(normalized.UserConfigRaw); ok {
+		configs = append(configs, raw)
+	}
+	for _, config := range configs {
+		if config == nil {
+			continue
+		}
+		sources = append(sources, config)
+		for _, key := range []string{"metadata", "options"} {
+			if nested, ok := config[key].(map[string]interface{}); ok {
+				sources = append(sources, nested)
+			}
+		}
+	}
+	// Judged on the value later code resolves: a kit reference may carry an
+	// @version suffix (stackkit@1.1.0).
+	modern := func(value string) bool {
+		value, _, _ = strings.Cut(strings.TrimSpace(value), "@")
+		return strings.TrimSpace(value) != "" && unifier.CanonicalStackKitName(value) == unifier.StackKitModernHomelab
+	}
+	for _, source := range sources {
+		for _, key := range []string{"kit", "stackkit", "stackkit_foundation", "stackkit_catalog_ref"} {
+			if value, _ := source[key].(string); modern(value) {
+				return true
+			}
+		}
+		// A StackSpec v2 names its kit as kit.slug.
+		if kit, ok := source["kit"].(map[string]interface{}); ok {
+			if slug, _ := kit["slug"].(string); modern(slug) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// refuseModernOutsideWizard: Modern Homelab is founded only through the
+// wizard run, which binds a home server and a cloud server and admits the
+// founding; a create or import request cannot name either server.
+func refuseModernOutsideWizard(e *httpx.Event) error {
+	return httpx.Error(e, http.StatusConflict, ksapi.ErrCodeConflict,
+		"Modern Homelab is founded through the wizard run", wizardRunDetails(
+			"modern_homelab_wizard_run_required", false,
+			"Found Modern Homelab in the wizard",
+			"Modern Homelab joins a home server and a cloud server; choose both in the creation wizard.",
+		))
+}
+
 func (h crudRouteHandlers) ownerBootstrapContextForCreate(e *httpx.Event, ownerID string, normalized normalizedCreateStackRequest) ownerBootstrapContext {
 	ctx := ownerBootstrapContextFromRequest(e)
 	if requestsCloudLinkedOwner(normalized) {
@@ -243,6 +301,20 @@ func (h crudRouteHandlers) rejectUnauthorizedManagedRuntime(e *httpx.Event, owne
 		details["refusal_class"] = refusalClass
 		details["choices_retained"] = true
 		return true, httpx.Error(e, http.StatusForbidden, ksapi.ErrCodeForbidden, decision.Message, details)
+	}
+	fields := runtimeFieldsFromConfig(runtimePolicyConfigFromRequest(normalized))
+	_, regionErr := monthlyruntime.AdmitOrderRegion(
+		fieldString(fields, providercatalog.ProviderIDField), fieldString(fields, "provider_region"),
+		middleware.EUResidencyOnly(e.Request.Context(), !h.deploymentMode.IsSaaS()),
+	)
+	if errors.Is(regionErr, monthlyruntime.ErrOrderOutsideEU) {
+		return true, httpx.Error(e, http.StatusForbidden, ksapi.ErrCodeForbidden,
+			"This account can only have servers inside the European Union", map[string]any{
+				"reason_code": monthlyruntime.OrderOutsideEUReason, "retryable": false,
+			})
+	}
+	if regionErr != nil {
+		return true, httpx.BadRequest(e, "The provider creates no managed servers in the selected location")
 	}
 	return false, nil
 }
@@ -792,8 +864,13 @@ func (h crudRouteHandlers) deployStack(e *httpx.Event) error {
 		return deployOrchestratorUnavailable(e, stackID)
 	}
 	if !isIdempotencyReplay {
-		var migrateErr error
-		stack, migrateErr = h.ensureStoredStackSpecBootstrapLevel(e.Request.Context(), stack)
+		pending, migrateErr := controlplane.PendingSettlementOf(stack.Config)
+		// While the owner's choice waits there is nothing to migrate: the
+		// orchestrator refuses the deploy, or starts it with the choice when the
+		// server the choice was sent to was given up.
+		if migrateErr == nil && pending == nil {
+			stack, migrateErr = h.ensureStoredStackSpecBootstrapLevel(e.Request.Context(), stack)
+		}
 		if migrateErr != nil {
 			return httpx.Reject(e, http.StatusServiceUnavailable, ksapi.ErrCodeUnavailable, "Stored StackSpec migration failed", map[string]any{"cause": migrateErr.Error()})
 		}
@@ -836,6 +913,11 @@ func (h crudRouteHandlers) deployStartError(e *httpx.Event, stackID string, depl
 	}
 	if refusal := tenantguard.ExecutionRefusal(deployErr); refusal != nil {
 		return refusal
+	}
+	if errors.Is(deployErr, orchestrator.ErrModernChangeUnfinished) {
+		return httpx.Error(e, http.StatusConflict, ksapi.ErrCodeConflict, modernChangeUnfinishedMessage, map[string]any{
+			"reason_code": modernChangeUnfinishedReason, "retryable": true, "stack_id": stackID,
+		})
 	}
 	if errors.Is(deployErr, orchestrator.ErrDeployIdempotencyConflict) {
 		return httpx.Error(e, http.StatusConflict, ksapi.ErrCodeConflict,
@@ -887,17 +969,18 @@ func (h crudRouteHandlers) destroyStack(e *httpx.Event) error {
 		return httpx.Error(e, http.StatusForbidden, ksapi.ErrCodeForbidden,
 			"The protected kombify demo anchor cannot be destroyed", demoRestrictedStackDetails("stack_destroy"))
 	}
-	offlineRemoval, bodyErr := readDestroyStackRequest(e.Request)
+	destroyInput, bodyErr := readDestroyStackRequest(e.Request)
 	if bodyErr != nil {
 		return httpx.Error(e, http.StatusBadRequest, ksapi.ErrCodeBadRequest, bodyErr.Error(), nil)
 	}
 	if h.orch != nil {
 		jobID, destroyErr := h.orch.DestroyStackWithOptions(stackID, orchestrator.ProvisionStackOptions{
-			RequestContext: e.Request.Context(),
-			TenantID:       stack.TenantID,
-			OwnerID:        stack.OwnerSubjectID,
-			StackName:      stack.Name,
-			OfflineRemoval: offlineRemoval,
+			RequestContext:    e.Request.Context(),
+			TenantID:          stack.TenantID,
+			OwnerID:           stack.OwnerSubjectID,
+			StackName:         stack.Name,
+			OfflineRemoval:    destroyInput.offlineRemoval,
+			ServerDisposition: destroyInput.serverDisposition,
 		})
 		if destroyErr != nil {
 			if refusal := tenantguard.ExecutionRefusal(destroyErr); refusal != nil {

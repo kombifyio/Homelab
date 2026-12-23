@@ -36,6 +36,7 @@ import {
 
 import { profileExpansionGoals } from "./creationTemplates.js";
 import { tr } from "#lib/i18n.svelte.js";
+import { managedOrderRegion } from "./managed-locations.js";
 import { remoteSshKeyLabel } from "./remote-credential";
 import { useCaseTitle } from "./creationGoalText";
 import { FIRST_STEPS_QUESTION } from "./useCaseOnboarding.js";
@@ -304,7 +305,12 @@ function buildRunManagedParams(
     provider_id: config.providerId || "",
   };
   managed.runtime_offering_id = readRuntimeOfferingID(config.runtimeOfferingId);
-  if (config.providerId === "ionos" && config.ionosDatacenter) {
+  if (config.managedLocation) {
+    managed.provider_region = managedOrderRegion(
+      config.managedLocation,
+      managed.provider_id,
+    );
+  } else if (config.providerId === "ionos" && config.ionosDatacenter) {
     managed.ionos_datacenter = config.ionosDatacenter;
     managed.provider_region = config.ionosDatacenter;
   }
@@ -405,13 +411,27 @@ function buildRunSubstrateParams(
 export function buildFoundRunRequest(
   config: StackConfig,
   existingServerId?: string,
+  asksPlatformServices = false,
 ): WizardRunRequest {
   if (config.network.publicAccess) {
     throw new WizardInputError(tr("wizard.users.public.pending"));
   }
+  const kitSlug = normalizeRunKitSlug(config);
+  const cloudServerId =
+    kitSlug === "modern-homelab"
+      ? (config.serverProvisioning.modernCloudServerId || "").trim()
+      : "";
+  if (kitSlug === "modern-homelab" && existingServerId) {
+    if (!cloudServerId || cloudServerId === existingServerId) {
+      throw new WizardInputError(tr("wizard.validation.modernCloudServerRequired"));
+    }
+  }
   const intent: WizardIntent = {
     schema: WIZARD_INTENT_SCHEMA,
     run_kind: "first-run",
+    ...(asksPlatformServices && config.platformServices && Object.keys(config.platformServices).length
+      ? { platform_services: config.platformServices }
+      : {}),
     name: (config.name || "").trim() || DEFAULT_RUN_NAME,
     ...(config.network.domainBase?.trim() && !managedCloudAddress(config)
       ? { domain_base: config.network.domainBase.trim().toLowerCase() }
@@ -446,11 +466,14 @@ export function buildFoundRunRequest(
       : {}),
     goals: selectedCanonicalUseCasesFromGoals(config.goals),
     server: existingServerId
-      ? { existing_server_id: existingServerId }
+      ? {
+          existing_server_id: existingServerId,
+          ...(cloudServerId ? { cloud_server_id: cloudServerId } : {}),
+        }
       : runServer(config),
     kit_assignment: {
       mode: "found",
-      kit_slug: normalizeRunKitSlug(config),
+      kit_slug: kitSlug,
     },
   };
   intent.profile_expansions = profileExpansions(config, intent.goals ?? []);
@@ -600,6 +623,8 @@ function applyLayoutAcceptance(
     id: acceptance.id,
     proposal_digest: acceptance.proposal_digest,
   };
+  if (acceptance.cloud_data_consent?.length)
+    intent.cloud_data_consent = [...acceptance.cloud_data_consent].sort();
 }
 
 /** The server a hypervisor guest will become, sized as the owner configured it. */
@@ -623,9 +648,10 @@ function plannedGuestNode(config: StackConfig): LayoutPlannedNode | undefined {
  * The question for the layout recommendation: the selection the run would
  * send, or null while nothing is selected (nothing to distribute). An
  * add-server run with a hypervisor guest names the guest's sizing as the
- * planned node; every other server is distributed as it enrolls. An
- * add-use-case question carries the owner's server choices ("Choose another
- * server") for the selected use cases; the run itself sends only the accepted
+ * planned node; every other server is distributed as it enrolls. The
+ * question carries the owner's server choices for the selected use cases
+ * ("Choose another server", or Home for an app whose data stays home); the
+ * run itself sends only the accepted
  * recommendation, whose nodeRefs the server writes into the StackSpec.
  */
 export function buildLayoutSelection(
@@ -646,7 +672,9 @@ export function buildLayoutSelection(
     const planned = plannedGuestNode(config);
     if (planned) selection.planned_node = planned;
   }
-  if (flow === "add-use-case") {
+  {
+    // A use case sent to a Home server: chosen by the owner (add-use-case)
+    // or by keeping its data home (both flows).
     const chosen = Object.fromEntries(
       Object.entries(pins).filter(
         ([goal, server]) =>

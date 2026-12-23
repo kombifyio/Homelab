@@ -1186,6 +1186,48 @@ func (o *DefaultSupportReplacementStepOps) EnsureDestinationGuardEnrolled(ctx co
 	return strings.TrimSpace(workerID.String), nil
 }
 
+// modernHomeAgentID resolves the approved agent of a Modern Homelab's home
+// server (the worker whose host name spells home-main), which countersigns
+// the Cloud destination's recipient statement. No agent or two agents
+// refuses the replacement delivery with the reason named.
+func (o *DefaultSupportReplacementStepOps) modernHomeAgentID(ctx context.Context, tenantID, ownerID, stackID string) (string, error) {
+	if o.ControlPlaneDB == nil {
+		return "", fmt.Errorf("support replacement of a Modern Cloud server needs the home server agent to countersign its backup delivery, but no control-plane database is configured")
+	}
+	var agents []string
+	err := o.withControlPlaneTenantTx(ctx, tenantID, true, func(tx *sql.Tx) error {
+		rows, err := tx.QueryContext(ctx, `
+			SELECT id, COALESCE(capabilities_json->>'runtime_agent_id', '')
+			FROM workers
+			WHERE tenant_id = $1 AND stack_id = $2 AND owner_subject_id = $3 AND hostname = 'home-main'
+				AND approved AND status NOT IN ('revoked', 'rejected')
+		`, tenantID, stackID, ownerID)
+		if err != nil {
+			return err
+		}
+		defer func() { _ = rows.Close() }()
+		for rows.Next() {
+			var id, runtimeAgent string
+			if err := rows.Scan(&id, &runtimeAgent); err != nil {
+				return err
+			}
+			agent := runtimeAgent
+			if agent == "" {
+				agent = id
+			}
+			agents = append(agents, agent)
+		}
+		return rows.Err()
+	})
+	if err != nil {
+		return "", fmt.Errorf("resolve the home server agent for the Modern Cloud backup countersign: %w", err)
+	}
+	if len(agents) != 1 {
+		return "", fmt.Errorf("support replacement of a Modern Cloud server needs exactly one approved home server agent to countersign its backup delivery, found %d", len(agents))
+	}
+	return agents[0], nil
+}
+
 func (o *DefaultSupportReplacementStepOps) ProveAndDeliverWalletCustody(ctx context.Context, state SupportReplacementState, destAgentID string) error {
 	if o == nil || o.Sender == nil {
 		return fmt.Errorf("StackKitCommandSender is not configured")
@@ -1225,6 +1267,16 @@ func (o *DefaultSupportReplacementStepOps) ProveAndDeliverWalletCustody(ctx cont
 		return fmt.Errorf("support replacement requires committed stack_spec_v2 candidate for stack %q", state.StackID)
 	}
 
+	// A Modern Cloud destination's recipient statement is countersigned by
+	// Home before anything is sealed to it: resolve Home's agent now, or
+	// refuse the replacement here with the reason named.
+	homeAgentID := ""
+	if storageNodeRefFor(execCtx.StackKit, execCtx.LocalBinding.NodeRef) == modernCloudNodeRef {
+		homeAgentID, err = o.modernHomeAgentID(ctx, state.TenantID, state.OwnerSubjectID, state.StackID)
+		if err != nil {
+			return err
+		}
+	}
 	initSpecPath := execCtx.SpecPath
 	boundSpecPath := execCtx.BoundSpecPath
 	if execCtx.AddressPrefix != "" && boundSpecPath != "" {
@@ -1247,6 +1299,7 @@ func (o *DefaultSupportReplacementStepOps) ProveAndDeliverWalletCustody(ctx cont
 		CandidateSpecJSON:     execCtx.CandidateSpecJSON,
 		AdvancedTrustBundle:   trustBundle,
 		managedBackupDelivery: o.BackupDelivery,
+		ModernHomeAgentID:     homeAgentID,
 		replacementBackupCustody: &ManagedBackupReplacementScope{
 			TenantID:                      state.TenantID,
 			StackID:                       state.StackID,
@@ -1255,6 +1308,7 @@ func (o *DefaultSupportReplacementStepOps) ProveAndDeliverWalletCustody(ctx cont
 			DestinationLeaseID:            state.DestinationLeaseID,
 			DestinationServerID:           state.DestinationServerID,
 			DestinationResourceGeneration: state.DestinationResourceGeneration,
+			StoreNodeRef:                  storageNodeRefFor(execCtx.StackKit, execCtx.LocalBinding.NodeRef),
 		},
 	}
 
@@ -1958,15 +2012,15 @@ func (o *DefaultSupportReplacementStepOps) VerifyLiveCutover(ctx context.Context
 		if repDelivery, ok := o.BackupDelivery.(ManagedBackupReplacementDelivery); ok {
 			binding, bindErr = repDelivery.ReplacementNodeBinding(ctx, state.TenantID, state.StackID, state.ReplacementID)
 			if bindErr != nil {
-				binding, bindErr = o.BackupDelivery.NodeBinding(ctx, state.TenantID, state.StackID)
+				binding, bindErr = o.BackupDelivery.NodeBinding(ctx, state.TenantID, state.StackID, storageNodeRefFor(execCtx.StackKit, execCtx.LocalBinding.NodeRef))
 			}
 		} else {
-			binding, bindErr = o.BackupDelivery.NodeBinding(ctx, state.TenantID, state.StackID)
+			binding, bindErr = o.BackupDelivery.NodeBinding(ctx, state.TenantID, state.StackID, storageNodeRefFor(execCtx.StackKit, execCtx.LocalBinding.NodeRef))
 		}
 		if bindErr != nil || strings.TrimSpace(binding.BackupTargetRef) == "" || strings.TrimSpace(binding.CustodyAttestationRef) == "" {
 			return fmt.Errorf("live cutover backup custody binding check failed: %v", bindErr)
 		}
-		if _, err := o.BackupDelivery.AttestTarget(ctx, state.TenantID, state.StackID); err != nil {
+		if _, err := o.BackupDelivery.AttestTarget(ctx, state.TenantID, state.StackID, storageNodeRefFor(execCtx.StackKit, execCtx.LocalBinding.NodeRef)); err != nil {
 			return fmt.Errorf("live cutover backup target attestation failed: %w", err)
 		}
 	}
@@ -2021,7 +2075,7 @@ func (o *DefaultSupportReplacementStepOps) FinalizeCutoverCustody(ctx context.Co
 		if err := repDelivery.CommitReplacementCustody(ctx, state.TenantID, state.StackID, state.ReplacementID); err != nil {
 			return fmt.Errorf("commit replacement backup custody: %w", err)
 		}
-		binding, bindErr := o.BackupDelivery.NodeBinding(ctx, state.TenantID, state.StackID)
+		binding, bindErr := o.BackupDelivery.NodeBinding(ctx, state.TenantID, state.StackID, storageNodeRefFor(cp.StackKit, cp.LocalNodeRef))
 		if bindErr != nil || strings.TrimSpace(binding.BackupTargetRef) == "" || strings.TrimSpace(binding.CustodyAttestationRef) == "" {
 			return fmt.Errorf("verify committed backup custody binding: %v", bindErr)
 		}
@@ -2073,13 +2127,13 @@ func (o *DefaultSupportReplacementStepOps) VerifyNoDestinationWrites(ctx context
 	if o.ControlPlaneDB != nil {
 		var observedWrite bool
 		err = o.withControlPlaneTenantTx(ctx, state.TenantID, true, func(tx *sql.Tx) error {
-			var handoffStatus string
+			var handoffStatus, storeNodeRef string
 			var stagedTargetRef sql.NullString
 			hErr := tx.QueryRowContext(ctx, `
-				SELECT status, node_backup_target_ref
+				SELECT status, node_backup_target_ref, node_ref
 				FROM stack_backup_replacement_handoffs
 				WHERE tenant_id = $1 AND stack_id = $2 AND replacement_id = $3
-			`, state.TenantID, state.StackID, state.ReplacementID).Scan(&handoffStatus, &stagedTargetRef)
+			`, state.TenantID, state.StackID, state.ReplacementID).Scan(&handoffStatus, &stagedTargetRef, &storeNodeRef)
 			if hErr != nil && !errors.Is(hErr, sql.ErrNoRows) {
 				return fmt.Errorf("inspect backup replacement handoff: %w", hErr)
 			}
@@ -2093,8 +2147,8 @@ func (o *DefaultSupportReplacementStepOps) VerifyNoDestinationWrites(ctx context
 					if bErr := tx.QueryRowContext(ctx, `
 						SELECT node_backup_target_ref
 						FROM stack_backup_stores
-						WHERE tenant_id = $1 AND stack_id = $2 AND token_revoked_at IS NULL
-					`, state.TenantID, state.StackID).Scan(&activeTargetRef); bErr != nil && !errors.Is(bErr, sql.ErrNoRows) {
+						WHERE tenant_id = $1 AND stack_id = $2 AND node_ref = $3 AND token_revoked_at IS NULL
+					`, state.TenantID, state.StackID, storeNodeRef).Scan(&activeTargetRef); bErr != nil && !errors.Is(bErr, sql.ErrNoRows) {
 						return fmt.Errorf("inspect active backup store binding: %w", bErr)
 					}
 					if activeTargetRef.Valid && activeTargetRef.String == stagedTargetRef.String {

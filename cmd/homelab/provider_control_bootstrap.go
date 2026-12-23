@@ -377,20 +377,30 @@ func providerControlRuntimeBaseGrantStatementsTx(
 }
 
 func providerControlApplicationSchemaRevocationsTx(ctx context.Context, tx *sql.Tx, quotedRole string) ([]string, error) {
+	// The migration login does not own the homelab_datasubject_definer routines,
+	// and ALL FUNCTIONS IN SCHEMA fails with 42501 on the first one. Migration 242
+	// closed them to PUBLIC; the runtime posture check still refuses any grant.
 	rows, err := tx.QueryContext(ctx, `
-		SELECT nspname
-		FROM pg_catalog.pg_namespace
-		WHERE nspname <> 'information_schema'
-		  AND nspname NOT LIKE 'pg_%'
-		ORDER BY nspname
-	`)
+		SELECT n.nspname, COALESCE((
+			SELECT pg_catalog.string_agg(pg_catalog.format('%I.%I(%s)', n.nspname, f.proname,
+				pg_catalog.oidvectortypes(f.proargtypes)), ',' ORDER BY f.oid)
+			FROM pg_catalog.pg_proc AS f
+			WHERE f.pronamespace = n.oid
+			  AND f.prokind IN ('f', 'a', 'w')
+			  AND pg_catalog.pg_get_userbyid(f.proowner) <> $1
+		), '')
+		FROM pg_catalog.pg_namespace AS n
+		WHERE n.nspname <> 'information_schema'
+		  AND n.nspname NOT LIKE 'pg_%'
+		ORDER BY n.nspname
+	`, db.DatasubjectDefinerRole)
 	if err != nil {
 		return nil, fmt.Errorf("provider-control runtime bootstrap list application schemas: %w", err)
 	}
 	var statements []string
 	for rows.Next() {
-		var applicationSchema string
-		if err := rows.Scan(&applicationSchema); err != nil {
+		var applicationSchema, functions string
+		if err := rows.Scan(&applicationSchema, &functions); err != nil {
 			_ = rows.Close()
 			return nil, fmt.Errorf("provider-control runtime bootstrap scan application schema: %w", err)
 		}
@@ -402,9 +412,13 @@ func providerControlApplicationSchemaRevocationsTx(ctx context.Context, tx *sql.
 			"REVOKE ALL ON ALL TABLES IN SCHEMA "+quotedApplicationSchema+" FROM "+quotedRole,
 			"REVOKE ALL ON ALL SEQUENCES IN SCHEMA "+quotedApplicationSchema+" FROM PUBLIC",
 			"REVOKE ALL ON ALL SEQUENCES IN SCHEMA "+quotedApplicationSchema+" FROM "+quotedRole,
-			"REVOKE ALL ON ALL FUNCTIONS IN SCHEMA "+quotedApplicationSchema+" FROM "+quotedRole,
-			"REVOKE EXECUTE ON ALL FUNCTIONS IN SCHEMA "+quotedApplicationSchema+" FROM PUBLIC",
 		)
+		if functions != "" {
+			statements = append(statements,
+				"REVOKE ALL ON FUNCTION "+functions+" FROM "+quotedRole,
+				"REVOKE EXECUTE ON FUNCTION "+functions+" FROM PUBLIC",
+			)
+		}
 	}
 	if err := rows.Close(); err != nil {
 		return nil, fmt.Errorf("provider-control runtime bootstrap close schema rows: %w", err)

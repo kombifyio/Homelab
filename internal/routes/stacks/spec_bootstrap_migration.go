@@ -36,7 +36,9 @@ func (h crudRouteHandlers) ensureStoredStackSpecBootstrapLevel(ctx context.Conte
 		return stack, nil
 	}
 	stored, ok := stackSpecMapFromValue(stack.Config[stackConfigKeySpecV2])
-	if !ok || !specv2.NeedsBootstrapLevelMigration(stored) {
+	needsBootstrap := ok && specv2.NeedsBootstrapLevelMigration(stored)
+	needsAdminConsole := ok && specv2.NeedsAdminConsolePoliciesMigration(stored)
+	if !ok || (!needsBootstrap && !needsAdminConsole) {
 		return stack, nil
 	}
 	migrator := h.specMigrator
@@ -44,14 +46,25 @@ func (h crudRouteHandlers) ensureStoredStackSpecBootstrapLevel(ctx context.Conte
 		migrator = currentSpecMigrator()
 	}
 	if migrator == nil {
-		return nil, fmt.Errorf("StackKits bootstrap-level spec migration authority is unavailable")
+		return nil, fmt.Errorf("StackKits spec migration authority is unavailable")
 	}
-	result, err := migrator.MigrateBootstrapLevel(ctx, stored)
-	if err != nil {
-		return nil, err
+	currentSpec := stored
+	if needsBootstrap {
+		result, err := migrator.MigrateBootstrapLevel(ctx, currentSpec)
+		if err != nil {
+			return nil, err
+		}
+		currentSpec = result.CanonicalSpec
+	}
+	if specv2.NeedsAdminConsolePoliciesMigration(currentSpec) {
+		result, err := migrator.MigrateAdminConsolePolicies(ctx, currentSpec)
+		if err != nil {
+			return nil, err
+		}
+		currentSpec = result.CanonicalSpec
 	}
 	nextConfig := cloneMapForMutation(stack.Config)
-	nextConfig[stackConfigKeySpecV2] = cloneMapForMutation(result.CanonicalSpec)
+	nextConfig[stackConfigKeySpecV2] = cloneMapForMutation(currentSpec)
 	if h.stackStore == nil {
 		updated := *stack
 		updated.Config = nextConfig

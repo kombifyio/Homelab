@@ -19,16 +19,20 @@ import (
 
 	commonauthflow "github.com/kombifyio/homelab/internal/gocommon/authflow"
 	"github.com/kombifyio/homelab/internal/gocommon/authsession"
+	"github.com/kombifyio/homelab/internal/gocommon/edgeauth"
 	"github.com/kombifyio/homelab/internal/gocommon/identity"
 	commonobservability "github.com/kombifyio/homelab/internal/gocommon/observability"
 	"github.com/kombifyio/homelab/internal/gocommon/oidcclient"
 	"github.com/kombifyio/homelab/internal/gocommon/tenantdb"
 
+	"github.com/kombifyio/homelab/internal/appupdateauthority"
 	"github.com/kombifyio/homelab/internal/frontend"
+	"github.com/kombifyio/homelab/internal/homerestore"
 	"github.com/kombifyio/homelab/internal/ionospooltunnel"
 	"github.com/kombifyio/homelab/internal/notifications"
 	"github.com/kombifyio/homelab/internal/portinventory"
 	"github.com/kombifyio/homelab/internal/providercontrol"
+	"github.com/kombifyio/homelab/internal/proxmoxhomegraph"
 	"github.com/kombifyio/homelab/internal/routes"
 	"github.com/kombifyio/homelab/internal/routes/sessionreauth"
 	stackroutes "github.com/kombifyio/homelab/internal/routes/stacks"
@@ -37,6 +41,7 @@ import (
 	"github.com/kombifyio/homelab/internal/systemwallet"
 	"github.com/kombifyio/homelab/pkg/agentcontrol"
 	ksapi "github.com/kombifyio/homelab/pkg/api"
+	"github.com/kombifyio/homelab/pkg/artifactdelivery"
 	"github.com/kombifyio/homelab/pkg/auth"
 	"github.com/kombifyio/homelab/pkg/auth/operatortenant"
 	"github.com/kombifyio/homelab/pkg/auth/sessionpolicy"
@@ -70,6 +75,7 @@ import (
 	"github.com/kombifyio/homelab/pkg/serviceauth"
 	"github.com/kombifyio/homelab/pkg/stackrouting"
 	"github.com/kombifyio/homelab/pkg/telemetry"
+	"github.com/kombifyio/homelab/pkg/terminalrelay"
 	"github.com/kombifyio/homelab/pkg/tunnel"
 	v2 "github.com/kombifyio/homelab/pkg/v2"
 	"github.com/kombifyio/homelab/pkg/v2/auth/providers"
@@ -87,7 +93,8 @@ type startupContext struct {
 }
 
 type v2Boot struct {
-	db *db.DB
+	db              *db.DB
+	edgeReplayGuard edgeauth.ReplayGuard
 	// dbRefusal is why db stayed nil; boot reports it instead of a generic
 	// "database required", which hid the real refusal behind stdout logs.
 	dbRefusal error
@@ -133,6 +140,8 @@ type monitoringBoot struct {
 }
 
 type routeDeps struct {
+	// terminalRelay is the process's Guard terminal relay hub.
+	terminalRelay           *terminalrelay.Hub
 	rilSignalWorker         *signals.Worker
 	startup                 *startupContext
 	orch                    *orchestrator.Orchestrator
@@ -158,6 +167,9 @@ type routeDeps struct {
 	// guardReach is nil unless kombify Guard reach is enabled for a connected
 	// edition.
 	guardReach *guardreach.Service
+	// proxmoxHomeGraph projects Proxmox hypervisor hosts and VMs into Cloud
+	// Home Graph via Gateway on substrate connect and VM rollout.
+	proxmoxHomeGraph *proxmoxhomegraph.Projector
 	// guardPosture is nil when posture is switched off.
 	guardPosture *guardposture.Service
 	// feed is nil without the Postgres control plane.
@@ -170,6 +182,9 @@ type routeDeps struct {
 	// governedDecommission hands the monthly-runtime service to the
 	// data-subject participant, which is registered before the service exists.
 	governedDecommission *governedDecommissionBinding
+	// homeRestore is the authority for homes that come back after their managed
+	// server is lost; nil on an installation without remote copies.
+	homeRestore *homerestore.Service
 	// billingHoldSweep schedules the day-30 billing export expiry once the
 	// monthly-runtime service is composed; nil outside the hosted edition.
 	billingHoldSweep *billingHoldExpirySweep
@@ -190,12 +205,18 @@ type runtimeRouteState struct {
 	leaseSvc                *vmleases.Service
 	runtimeActions          jobs.RuntimeActions
 	managedRuntimeExpansion *routes.ManagedRuntimeExpansion
+	terminalRelay           *terminalrelay.Hub
+	// terminalFacts carries the server terminal routes' application terminal
+	// fact to the service reads and the runtime summary.
+	terminalFacts *routes.ServerTerminalFacts
 }
 
 type shutdownHandles struct {
 	background      *backgroundRuntimeLifecycle
 	providerControl *providerControlLifecycle
-	transferRelay   *routes.TransferRelayStore
+	// automaticUpdates enqueues application updates; nil without a release feed.
+	automaticUpdates *backgroundRuntimeLifecycle
+	transferRelay    *routes.TransferRelayStore
 }
 
 type providerRuntimeState struct {
@@ -254,6 +275,9 @@ func runHomelab(ctx context.Context) error {
 	}
 	if isGuardLayoutMode(os.Args) {
 		return runGuardLayout(ctx, os.Args[3:])
+	}
+	if isGuardTerminalMode(os.Args) {
+		return runGuardTerminal(os.Args[3:])
 	}
 	if isGuardHostBaselineMode(os.Args) {
 		return runGuardHostBaseline(ctx, os.Args[3:])
@@ -369,6 +393,13 @@ func runHomelab(ctx context.Context) error {
 		}
 		return fmt.Errorf("control-plane database is required: set %s with a Postgres DSN (PocketBase control-plane fallback removed)", db.EnvDatabaseURL)
 	}
+	if hostedRuntime(startup.cfg) {
+		guard, err := middleware.NewEdgeReplayGuard(ctx, v2Boot.db.DB, startup.cfg.EdgeSignatureWindow)
+		if err != nil {
+			return fmt.Errorf("hosted edge replay protection: %w", err)
+		}
+		v2Boot.edgeReplayGuard = guard
+	}
 	if err := bootRuntimeSystemDatabase(ctx, startup.cfg, v2Boot); err != nil {
 		log.Error("runtime_system_database_refused", "error", err)
 		return fmt.Errorf("runtime system database: %w", err)
@@ -387,8 +418,12 @@ func runHomelab(ctx context.Context) error {
 	}
 
 	controlStores := stackControlPlaneStores(v2Boot)
+	applicationReleases := routes.ConfigureApplicationReleases(v2Boot.db.DB)
 	orchCfg := orchestrator.DefaultConfig()
 	orchCfg.BaseContext = ctx
+	if applicationReleases != nil {
+		orchCfg.AutomaticUpdates = appupdateauthority.NewPostgresStore(v2Boot.db.DB, controlplane.NewPostgresStore(v2Boot.db.DB), applicationReleases)
+	}
 	if scheduledBackupOwner(startup.cfg) == backupOwnerPrivateWorker {
 		orchCfg.JobTypeFilter = func(kind jobs.JobType) bool { return kind != jobs.JobTypeBackup }
 	}
@@ -409,6 +444,7 @@ func runHomelab(ctx context.Context) error {
 	// Spec-file custody runs detached from any request: it is system work.
 	orchCfg.SpecFiles = diskcustody.SpecFiles{DB: tenantcontext.Database(ctx, v2Boot.db.DB)}
 	startDiskCustodyImport(ctx, v2Boot.db.DB, log)
+	startLeftoverDiskVerify(ctx, startup.cfg, v2Boot.db.DB, log)
 	startDiskCustodyReseal(ctx, v2Boot.db.DB, log)
 	portInventory := portinventory.NewPostgresAuthority(v2Boot.db.DB)
 	orchCfg.PortInventory = portInventory
@@ -417,10 +453,12 @@ func runHomelab(ctx context.Context) error {
 	if serverStore := controlPlanePostgresStore(v2Boot); serverStore != nil {
 		orchCfg.OfflineServers = serverStore
 	}
-	orchCfg.BackupScheduleProjector = backupScheduleProjector(v2Boot, log)
+	if ledger := remoteCopyLedger(v2Boot, log); ledger != nil {
+		orchCfg.RemoteCopies = ledger
+	}
 	backupRetention := composeBackupRetention(v2Boot, log)
 	orchCfg.BackupDecommissioner = backupRetention.decommissioner()
-	orchCfg.AdvancedIssuer = advancedCapabilityIssuer(ctx, v2Boot, log)
+	orchCfg.AdvancedIssuer = advancedCapabilityIssuer(ctx, startup.cfg, v2Boot, log)
 	orchCfg.OriginCertificates = composeOriginCertificates(v2Boot, log)
 	orch := orchestrator.New(orchCfg, log)
 	typedControl := agentcontrol.NewHub(v2Boot.db.DB)
@@ -474,6 +512,9 @@ func runHomelab(ctx context.Context) error {
 		// they are best-effort and fire only after the change is committed.
 		changeHints = notifications.NewHintAnnouncer(notifications.NewEngineFromEnv(), log.Logger)
 		orch.AddTerminalJobObserver(stackKitLifecycleNotifier{outbox: notificationOutbox})
+		// The owner's application move notices (topic application.move,
+		// APPLICATION-MOVE-UNWIND.md section 11): terminal observer and reclaimer.
+		orch.ConfigureApplicationMoveNotices(notificationOutbox)
 		orch.AddTerminalJobObserver(destroyJobFailureNotifier{outbox: notificationOutbox})
 		orch.AddTerminalJobObserver(terminalJobHintObserver{hints: changeHints})
 	}
@@ -497,11 +538,16 @@ func runHomelab(ctx context.Context) error {
 	if rilSignalWorker != nil {
 		v2Boot.guardFailureProjector = rilSignalOutbox
 	}
-	guardReach := bootGuardReach(v2Boot, startup.cfg.Edition, orch, log)
+	// One terminal relay hub for the process: the routes relay sessions
+	// through it, and every path that revokes a Guard, the reach
+	// reconciler's included, disconnects that Guard's relay.
+	terminalRelay := terminalrelay.NewHub()
+	guardReach := bootGuardReach(v2Boot, startup.cfg.Edition, orch, terminalRelay, log)
 	guardPosture := stableBootComponent(func() *guardposture.Service { return bootGuardPosture(ctx, v2Boot, orch, notificationOutbox, log) })
 	if config.RunsSharedWork() {
 		routes.StartGuardReleaseRefresher(ctx)
 	}
+	householdWorker := bootHouseholdWorkerProcess(v2Boot, startup.cfg.Edition, log)
 	monitorState := stableBootComponent(func() *monitoringBoot {
 		var dbPool *sql.DB
 		if v2Boot != nil && v2Boot.db != nil {
@@ -544,14 +590,15 @@ func runHomelab(ctx context.Context) error {
 			startup.poolTunnel.Close()
 		}
 	}()
-	transferRelayBaseURL := strings.TrimSpace(os.Getenv("HOMELAB_TRANSFER_RELAY_BASE_URL"))
-	if transferRelayBaseURL == "" {
-		transferRelayBaseURL = config.PublicOriginFromEnv()
-	}
-	var transferRelay *routes.TransferRelayStore
-	if transferRelayBaseURL != "" {
-		transferRelay = routes.NewTransferRelayStore(routes.TransferRelayConfig{BaseURL: transferRelayBaseURL})
+	transferRelay := bootTransferRelay(log)
+	if transferRelay != nil {
 		defer transferRelay.Close()
+	}
+	var proxmoxHomeGraph *proxmoxhomegraph.Projector
+	if v2Boot != nil && v2Boot.db != nil && startup.cfg.Edition.IsSaaS() {
+		if gw := bootProxmoxHomeGraphGateway(log); gw != nil {
+			proxmoxHomeGraph = proxmoxhomegraph.New(v2Boot.db.DB, gw, v2Boot.systemContext, log)
+		}
 	}
 	deps := routeDeps{
 		rilSignalWorker:         rilSignalWorker,
@@ -574,6 +621,8 @@ func runHomelab(ctx context.Context) error {
 		typedControl:            typedControl,
 		portInventory:           portInventory,
 		guardReach:              guardReach,
+		proxmoxHomeGraph:        proxmoxHomeGraph,
+		terminalRelay:           terminalRelay,
 		guardPosture:            guardPosture,
 		feed:                    feed,
 		wallet:                  walletClient,
@@ -617,22 +666,46 @@ func runHomelab(ctx context.Context) error {
 	if observer := jobExecutionDeferObserver(monitorState); observer != nil {
 		orch.Queue().SetExecutionDeferObserver(observer)
 	}
-	backupScanner := composeBackupScanner(&deps, auth.GetEncryptor())
+	backupScanner := composeBackupScanner(&deps)
 	serverMaintenance := bootServerMaintenanceLoop(v2Boot, orch, log)
 	driftScheduler := bootDriftScheduler(v2Boot, startup.cfg, orch, log)
 	handles := startRuntimeLifecycle(ctx, startup.cfg, orch, grpcState, monitorState, workflowEngine, rilSignalWorker, guardReach, providerState.runner, registrySweeper, jobReclaimer, backupScanner, backupRetention, serverMaintenance, driftScheduler, log, secondaryExecution)
 	handles.transferRelay = transferRelay
 	deps.wiki.start(handles.background, orch)
+	if remoteCopies := composeRemoteCopyReconciler(v2Boot, log); remoteCopies != nil {
+		handles.background.run(remoteCopies.Run)
+	}
+	if sweeper := bootLinkRenewalSweeper(v2Boot, orch, log); sweeper != nil {
+		handles.background.run(sweeper.Run)
+	}
 	if deps.billingHoldSweep != nil {
 		handles.background.run(deps.billingHoldSweep.Run)
 	}
 	if config.RunsSharedWork() && v2Boot.db != nil && v2Boot.db.DB != nil {
+		if v2Boot.edgeReplayGuard != nil {
+			handles.background.run(func(ctx context.Context) {
+				middleware.PruneEdgeNonces(ctx, v2Boot.db.DB)
+			})
+		}
 		handles.background.run(func(ctx context.Context) {
 			actions.RunIssuedLeaseReaper(ctx, v2Boot.db.DB, v2Boot.backgroundLock)
 		})
 		handles.background.run(func(ctx context.Context) {
 			runDeletedStackBindingReconciliation(ctx, controlPlanePostgresStore(v2Boot), v2Boot.backgroundLock, log)
 		})
+		// Without a release feed or a capability issuer there is nothing this
+		// installation may update by itself.
+		if orchCfg.AutomaticUpdates != nil && orchCfg.AdvancedIssuer != nil {
+			handles.automaticUpdates = newBackgroundRuntimeLifecycle(ctx)
+			handles.automaticUpdates.run(func(ctx context.Context) {
+				if err := orch.RunAutomaticApplicationUpdates(ctx, v2Boot.backgroundLock); err != nil && !errors.Is(err, context.Canceled) {
+					log.Warn("automatic_application_updates_unavailable", "error", err)
+				}
+			})
+		}
+	}
+	if householdWorker != nil {
+		handles.background.run(householdWorker.Run)
 	}
 	if serverOwnerFGAProjector != nil {
 		handles.background.run(serverOwnerFGAProjector.Run)
@@ -1123,6 +1196,7 @@ func openV2DB(ctx context.Context, cfg *config.Config, log *logger.Logger) (*db.
 	}
 	if hostedRuntime(cfg) {
 		posture = db.RuntimeRoleHosted
+		dbCfg = db.ApplyHostedApplicationPoolLimits(dbCfg)
 	}
 	opened, err := db.Open(dbCfg)
 	if err != nil {
@@ -1556,6 +1630,7 @@ func buildRouter(deps routeDeps) (*httpx.Router, error) {
 	}
 	router := httpx.NewRouter()
 	deps.governedDecommission = &governedDecommissionBinding{}
+	deps.homeRestore = composeHomeRestore(deps)
 	// One discovery record serves the discovery routes and device readiness:
 	// an agent's pre-enrollment SSH reaches only a device the person's own scan
 	// found (platform-x21l30).
@@ -1648,7 +1723,12 @@ func bindGlobalMiddleware(router *httpx.Router, deps routeDeps) {
 			return e.Next()
 		})
 	}
-	router.BindFunc(middleware.EdgeIdentityMiddlewareFromConfig(cfg))
+	if hostedRuntime(cfg) && deps.v2 != nil && deps.v2.db != nil {
+		router.BindFunc(middleware.EdgeIdentityMiddlewareWithReplayGuard(cfg, deps.v2.edgeReplayGuard))
+	} else {
+		// Native installations and isolated routers without a database.
+		router.BindFunc(middleware.EdgeIdentityMiddlewareFromConfig(cfg))
+	}
 	router.BindFunc(runtimeSystemRouteAdmission(deps.v2))
 	router.BindFunc(secondaryTransportAdmission)
 	router.BindFunc(v2SessionIdentityMiddleware(deps.v2))
@@ -1747,6 +1827,9 @@ func v2SessionIdentityMiddleware(boot *v2Boot) func(*httpx.Event) error {
 		boot.browserSessions.Renew(e.Response, e.Request)
 		ctx := identity.NewContext(e.Request.Context(), id)
 		ctx = authsession.WithClaims(ctx, claims)
+		if v2SessionTokenFromCookie(e.Request) {
+			ctx = boot.browserSessions.WithSignIn(ctx, e.Request)
+		}
 		ctx = contextWithMembershipAuthorization(ctx, membership)
 		e.Request = e.Request.WithContext(ctx)
 		return e.Next()
@@ -2503,6 +2586,78 @@ func rateLimitBypassEligible(r *http.Request) bool {
 
 func portalExchangeRequest(r *http.Request) bool {
 	return r != nil && r.Method == http.MethodPost && r.URL.Path == "/api/v1/auth/portal-verify"
+}
+
+// bootTransferRelay wires the single-use encrypted ciphertext transfer relay.
+// On Render (Render Download Prohibition, CI-CD-PLATFORM-STANDARD.md), local
+// in-process relay is never activated and HOMELAB_TRANSFER_RELAY_BASE_URL never
+// defaults to HOMELAB_PUBLIC_ORIGIN: the relay stays inactive until an external
+// non-Render relay (such as https://api.kombify.io/v1/internal/transfer-relay)
+// and dedicated Homelab->Gateway service auth are configured. Off Render
+// (local/self-hosted), empty HOMELAB_TRANSFER_RELAY_BASE_URL keeps defaulting
+// to HOMELAB_PUBLIC_ORIGIN for the in-process relay.
+func bootTransferRelay(log *logger.Logger) *routes.TransferRelayStore {
+	explicitURL := strings.TrimSpace(os.Getenv("HOMELAB_TRANSFER_RELAY_BASE_URL"))
+	publicOrigin := config.PublicOriginFromEnv()
+	dedicatedSecret := strings.TrimSpace(os.Getenv(guardReachSecretEnv))
+
+	if artifactdelivery.OnRender() {
+		if explicitURL == "" {
+			if log != nil {
+				log.Warn(
+					"transfer_relay_disabled",
+					"reason", "render_downloads_forbidden_external_relay_unconfigured",
+					"hint", "set HOMELAB_TRANSFER_RELAY_BASE_URL to a non-Render relay such as https://api.kombify.io/v1/internal/transfer-relay",
+				)
+			}
+			return nil
+		}
+		if routes.TransferRelayPointsToRender(explicitURL, publicOrigin) {
+			if log != nil {
+				log.Warn(
+					"transfer_relay_disabled",
+					"reason", "render_downloads_forbidden_self_origin",
+				)
+			}
+			return nil
+		}
+		relay := routes.NewTransferRelayStore(routes.TransferRelayConfig{
+			BaseURL:       explicitURL,
+			Remote:        true,
+			ServiceSecret: dedicatedSecret,
+		})
+		if relay == nil && log != nil {
+			log.Warn(
+				"transfer_relay_disabled",
+				"reason", "remote_relay_configuration_or_service_auth_invalid",
+			)
+		}
+		return relay
+	}
+
+	if explicitURL != "" && routes.IsRemoteTransferRelayURL(explicitURL) {
+		relay := routes.NewTransferRelayStore(routes.TransferRelayConfig{
+			BaseURL:       explicitURL,
+			Remote:        true,
+			ServiceSecret: dedicatedSecret,
+		})
+		if relay == nil && log != nil {
+			log.Warn(
+				"transfer_relay_disabled",
+				"reason", "remote_relay_configuration_or_service_auth_invalid",
+			)
+		}
+		return relay
+	}
+
+	baseURL := explicitURL
+	if baseURL == "" {
+		baseURL = publicOrigin
+	}
+	if baseURL == "" {
+		return nil
+	}
+	return routes.NewTransferRelayStore(routes.TransferRelayConfig{BaseURL: baseURL})
 }
 
 func printStartup(addr string, deps routeDeps) {

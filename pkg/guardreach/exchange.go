@@ -103,12 +103,15 @@ func (s *Service) Exchange(ctx context.Context, tenantID, workerID string, req E
 			return nil, err
 		}
 	}
+	var resolvedSignIn *signInOriginDecision
 	for _, submission := range req.Proofs {
 		if submission.Audience != guardidentity.AudienceConnect || submission.Generation != row.Generation {
 			continue
 		}
-		if err := s.registerConnect(ctx, tenantID, workerID, submission.Proof); err != nil {
-			s.log.Warn("guard_reach_connect_registration_failed", "worker_id", workerID, "error", err.Error())
+		var regErr error
+		resolvedSignIn, regErr = s.registerConnect(ctx, tenantID, workerID, submission.Proof)
+		if regErr != nil {
+			s.log.Warn("guard_reach_connect_registration_failed", "worker_id", workerID, "error", regErr.Error())
 		}
 		break
 	}
@@ -117,14 +120,14 @@ func (s *Service) Exchange(ctx context.Context, tenantID, workerID string, req E
 		return nil, err
 	}
 	if req.PaperworkSignIn == nil {
-		return s.document(*row, now), nil
+		return s.document(ctx, *row, resolvedSignIn, now), nil
 	}
 	delivery := s.advancePaperworkSignIn(ctx, *row, req.PaperworkSignIn)
 	row, err = s.cfg.Store.Get(ctx, tenantID, workerID)
 	if err != nil {
 		return nil, err
 	}
-	doc := s.document(*row, now)
+	doc := s.document(ctx, *row, resolvedSignIn, now)
 	if delivery != nil && doc.PaperworkSignIn != nil && doc.PaperworkSignIn.Reservation == delivery.Reservation && doc.PaperworkSignIn.Kind == "read" {
 		doc.PaperworkSignIn = delivery
 	}
@@ -144,7 +147,7 @@ func applyRelayReport(r *Row, report RelayStatus, now time.Time) bool {
 	return true
 }
 
-func (s *Service) document(row Row, now time.Time) *Document {
+func (s *Service) document(ctx context.Context, row Row, resolvedSignIn *signInOriginDecision, now time.Time) *Document {
 	doc := &Document{State: Summary(row), Generation: row.Generation}
 	if row.Desired == DesiredRevoked || row.Generation < 1 {
 		return doc
@@ -156,7 +159,17 @@ func (s *Service) document(row Row, now time.Time) *Document {
 			TargetPort: row.Public.Port,
 		}
 	}
-	if row.ProofWanted(now) || (s.cfg.AgentLinks != nil && row.agentKeyRefreshWanted(now)) || s.paperworkOriginRefresh(row) {
+	needProof := row.ProofWanted(now) || (s.cfg.AgentLinks != nil && row.agentKeyRefreshWanted(now)) || s.paperworkOriginRefresh(row)
+	if !needProof && s.signInOriginEligible(row, now) {
+		var want signInOriginDecision
+		if resolvedSignIn != nil {
+			want = *resolvedSignIn
+		} else {
+			want = s.signInOriginOf(ctx, row)
+		}
+		needProof = s.signInOriginRefresh(row, want, now)
+	}
+	if needProof {
 		doc.ProofRequests = []ProofRequest{{
 			Audience: guardidentity.AudienceConnect, TenantID: row.ConnectTenantID, ServerID: row.ServerID,
 			WorkerID: row.WorkerID, Generation: row.Generation,

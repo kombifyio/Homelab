@@ -145,6 +145,10 @@ func (s guardPostureAlertSink) EnqueueAlert(ctx context.Context, tx *sql.Tx, ale
 	if alert.Resolved {
 		payloadSeverity = "info"
 	}
+	alert, err := s.underServerName(ctx, tx, alert)
+	if err != nil {
+		return err
+	}
 	deepLink := "/monitoring/" + url.PathEscape(strings.TrimSpace(alert.ServerID))
 	base := productnotifications.ProductEvent{
 		Topic: topic, Auth0UserID: strings.TrimSpace(alert.OwnerSubjectID), TenantID: strings.TrimSpace(alert.TenantID),
@@ -157,6 +161,15 @@ func (s guardPostureAlertSink) EnqueueAlert(ctx context.Context, tx *sql.Tx, ale
 			"event_key": alert.EventKey, "link_url": deepLink,
 		},
 	}
+	if alert.Expected != "" || alert.Observed != "" {
+		base.Payload["expected"], base.Payload["observed"] = alert.Expected, alert.Observed
+	}
+	if alert.MessageID != "" {
+		base.Message = map[string]any{
+			"id": alert.MessageID, "params": alert.Params, "fallback_locale": "en",
+			"fallback_subject": alert.Subject, "fallback_body": alert.Body,
+		}
+	}
 	for _, channel := range []string{"in_app", "push"} {
 		event := base
 		event.Channel = channel
@@ -166,4 +179,24 @@ func (s guardPostureAlertSink) EnqueueAlert(ctx context.Context, tx *sql.Tx, ale
 		}
 	}
 	return nil
+}
+
+// underServerName puts the name the person gave the server into a backup
+// notice; the Guard itself only knows the host name. It reads in the transaction
+// that records the finding, so a report never waits for a second connection.
+func (s guardPostureAlertSink) underServerName(ctx context.Context, tx *sql.Tx, alert guardposture.AlertEvent) (guardposture.AlertEvent, error) {
+	names, ok := s.outbox.(interface {
+		ServerNameTx(ctx context.Context, tx *sql.Tx, tenantID, serverID string) (string, error)
+	})
+	if !ok {
+		return alert, nil
+	}
+	name, err := names.ServerNameTx(ctx, tx, strings.TrimSpace(alert.TenantID), strings.TrimSpace(alert.ServerID))
+	if err != nil {
+		return alert, fmt.Errorf("read the server name of a notice: %w", err)
+	}
+	if strings.TrimSpace(name) == "" {
+		return alert, nil
+	}
+	return alert.Named(name), nil
 }

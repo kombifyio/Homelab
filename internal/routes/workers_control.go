@@ -166,12 +166,7 @@ func (h workerRouteHandlers) nextTypedCommand(e *httpx.Event) error {
 	var err error
 	if bound, ok := h.typedControl.(boundTenantWorkerTypedControl); ok {
 		var offer *agentcontrol.Offer
-		offer, found, err = bound.PollBoundForTenant(pollCtx, agentcontrol.PollOptions{
-			TenantID: authCtx.TenantID, AgentID: authCtx.RuntimeAgentID, Capabilities: request.Capabilities,
-			CurrentGeneration: credentialGeneration(authCtx), KnownCommands: request.KnownCommands,
-			// A bearer-only worker may observe but is sent no mutating command.
-			ObserveOnly: authCtx.IdentityBinding != controlplane.IdentityBindingHostKey,
-		})
+		offer, found, err = bound.PollBoundForTenant(pollCtx, workerPollOptions(authCtx, request))
 		if found {
 			command, binding = offer.Command, offer.Binding
 			if offer.Legacy {
@@ -223,19 +218,63 @@ func (h workerRouteHandlers) nextTypedCommand(e *httpx.Event) error {
 	if refreshID != "" {
 		payload["inventory_refresh"] = refreshID
 	}
+	if err := h.signWorkerOffer(e.Request.Context(), authCtx, command, binding); err != nil {
+		slog.Error("guard_binding_unsigned", "tenant_id", authCtx.TenantID, "runtime_agent_id", authCtx.RuntimeAgentID, "error", err)
+		return httpx.Error(e, http.StatusServiceUnavailable, "BINDING_UNSIGNED", "The command binding could not be signed", nil)
+	}
 	if binding != nil {
-		binding.ServerID = authCtx.ServerID
-		signer, err := h.bindingSignerFor(e.Request.Context(), authCtx.TenantID, authCtx.RuntimeAgentID)
-		if err == nil && signer != nil {
-			err = signer.Sign(binding)
-		}
-		if err != nil {
-			slog.Error("guard_binding_unsigned", "tenant_id", authCtx.TenantID, "runtime_agent_id", authCtx.RuntimeAgentID, "error", err)
-			return httpx.Error(e, http.StatusServiceUnavailable, "BINDING_UNSIGNED", "The command binding could not be signed", nil)
-		}
 		payload["binding"] = binding
 	}
 	return httpx.Success(e, http.StatusOK, payload)
+}
+
+func workerPollOptions(auth runtimeAgentAuthContext, request workerControlRequest) agentcontrol.PollOptions {
+	generation := knownCredentialGeneration(auth)
+	opts := agentcontrol.PollOptions{
+		TenantID: auth.TenantID, AgentID: auth.RuntimeAgentID, Capabilities: request.Capabilities, KnownCommands: request.KnownCommands,
+		CurrentGeneration: max(0, generation), ObserveOnly: auth.IdentityBinding != controlplane.IdentityBindingHostKey,
+	}
+	if !opts.ObserveOnly && auth.Worker != nil {
+		if _, ok := controlplane.AutomaticUpdateCredentialGeneration(*auth.Worker); ok {
+			opts.AutomaticServerID = auth.ServerID
+		}
+	}
+	return opts
+}
+
+// A dispatch is already durable here. If signing fails, withhold the
+// automatic command and leave its original correlation intact for recovery.
+func (h workerRouteHandlers) signWorkerOffer(ctx context.Context, auth runtimeAgentAuthContext, cmd *agentpb.StackKitCommand, binding *guardbinding.Binding) error {
+	automatic := cmd.GetAutomaticPolicyAuthorized() || cmd.GetReleaseObservation() != nil || cmd.GetUpdateInspection() != nil
+	if automatic && (binding == nil || binding.CommandID != cmd.CommandId || binding.TenantID != auth.TenantID ||
+		binding.WorkerID != auth.RuntimeAgentID || (binding.ServerID != "" && binding.ServerID != auth.ServerID) || auth.ServerID == "" || auth.IdentityBinding != controlplane.IdentityBindingHostKey ||
+		binding.WorkerGeneration < 0 || binding.WorkerGeneration != knownCredentialGeneration(auth)) {
+		return errors.New("automatic command requires the authenticated Guard binding")
+	}
+	if binding == nil {
+		return nil
+	}
+	binding.ServerID = auth.ServerID
+	signer, err := h.bindingSignerFor(ctx, auth.TenantID, auth.RuntimeAgentID)
+	if err != nil {
+		return err
+	}
+	if signer == nil {
+		if automatic {
+			return errors.New("automatic command requires a Guard signer")
+		}
+		return nil
+	}
+	if err = signer.Sign(binding); err != nil {
+		return err
+	}
+	if automatic {
+		pins := signer.PublicKeys()
+		if len(pins) == 0 || binding.VerifySignature(pins) != nil {
+			return errors.New("automatic command signature could not be verified")
+		}
+	}
+	return nil
 }
 
 func (h workerRouteHandlers) pendingInventoryRefresh(ctx context.Context, authCtx runtimeAgentAuthContext) string {
@@ -321,6 +360,7 @@ func (h workerRouteHandlers) submitTypedReport(e *httpx.Event, control boundTena
 		TenantID: authCtx.TenantID, AgentID: authCtx.RuntimeAgentID, CommandID: commandID,
 		Generation: credentialGeneration(authCtx), Report: *request.Report, Result: request.Result,
 		GenerationUnknown:  knownCredentialGeneration(authCtx) < 0,
+		AutomaticServerID:  workerPollOptions(authCtx, workerControlRequest{}).AutomaticServerID,
 		PredecessorAgentID: predecessor,
 	})
 	if err == nil && predecessor != "" {

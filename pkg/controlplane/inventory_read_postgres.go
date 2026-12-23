@@ -16,7 +16,7 @@ func (s *PostgresStore) GetInventoryServer(ctx context.Context, scope InventoryR
 		return nil, ErrInvalidInventoryReadScope
 	}
 	return queryOneInventoryRow(ctx, s, scope.tenantID, `
-		SELECT `+serverRuntimeColumns+`
+		SELECT `+s.serverColumns()+`
 		FROM servers
 		WHERE tenant_id = $1 AND ($2 = '' OR owner_subject_id = $2) AND id = $3
 			AND (NULLIF(btrim(stack_id), '') IS NULL OR EXISTS (
@@ -88,7 +88,7 @@ func (s *PostgresStore) ListInventoryServers(ctx context.Context, scope Inventor
 				result.Watermark = inventoryPageKey(key.CreatedAt, key.ID)
 			}
 		}
-		query := `SELECT ` + serverRuntimeColumns + visible + `
+		query := `SELECT ` + s.serverColumns() + visible + `
 			AND (created_at, id) <= ($3, $4)`
 		args := []any{scope.tenantID, scope.ownerSubjectID, result.Watermark.CreatedAt, result.Watermark.ID}
 		if !page.After.IsZero() {
@@ -174,6 +174,35 @@ var inventoryServiceReadCTE = `
 			))
 			AND ` + serverInCurrentInventorySQL("owned_server") + `
 			AND NOT (` + inventoryServerProjectionPendingSQL + `)
+			AND NOT (
+				lower(btrim(measured.source)) = 'observed'
+				AND measured.observed_state = 'stopped'
+				AND measured.access_json->>'reason_code' = 'discovery_service_absent'
+				AND measured.metadata_json#>>'{runtime_identity,kind}' = 'docker_compose_service'
+				AND COALESCE(measured.metadata_json#>>'{runtime_identity,project}', '') <> ''
+				AND COALESCE(measured.metadata_json#>>'{runtime_identity,service}', '') <> ''
+				AND COALESCE(measured.metadata_json#>>'{runtime_identity,file}', '') <> ''
+				AND EXISTS (
+					SELECT 1 FROM services declared
+					WHERE declared.tenant_id = measured.tenant_id
+						AND declared.stack_id = measured.stack_id
+						AND declared.server_id = measured.server_id
+						AND lower(btrim(declared.source)) = 'stackkits-inventory'
+						AND declared.observed_at IS NOT NULL
+						AND declared.metadata_json->>'inventory_revision' = measured.metadata_json->>'inventory_revision'
+						AND COALESCE(declared.metadata_json#>>'{runtime_identity,container_name}', '') <> ''
+						AND ltrim(measured.name, '/') = declared.metadata_json#>>'{runtime_identity,container_name}'
+						AND declared.metadata_json#>>'{runtime_identity,kind}' = 'docker_compose_service'
+						AND declared.metadata_json#>>'{runtime_identity,project}' = measured.metadata_json#>>'{runtime_identity,project}'
+						AND declared.metadata_json#>>'{runtime_identity,service}' = measured.metadata_json#>>'{runtime_identity,service}'
+						AND COALESCE(declared.metadata_json#>>'{runtime_identity,file}', '') <> ''
+						AND (
+							measured.metadata_json#>>'{runtime_identity,file}' = declared.metadata_json#>>'{runtime_identity,file}'
+							OR right(measured.metadata_json#>>'{runtime_identity,file}', 1 + length(declared.metadata_json#>>'{runtime_identity,file}'))
+								= '/' || (declared.metadata_json#>>'{runtime_identity,file}')
+						)
+				)
+			)
 	)
 `
 

@@ -37,6 +37,18 @@ type HomelabRuntimeConvergenceConfig struct {
 	// StageDir is where an unprivileged Guard writes a downloaded artifact; empty
 	// stages next to AgentPath, which only a privileged process can write.
 	StageDir string
+	// HoldJobs waits until no StackKits job runs on this host and admits no
+	// further one until release is called. Switching the executable restarts the
+	// Guard, which ends whatever its executor runs. Nil switches at once.
+	HoldJobs func(ctx context.Context) (release func(), err error)
+}
+
+// Hold calls HoldJobs, or holds nothing without one.
+func (cfg HomelabRuntimeConvergenceConfig) Hold(ctx context.Context) (release func(), err error) {
+	if cfg.HoldJobs == nil {
+		return func() {}, nil
+	}
+	return cfg.HoldJobs(ctx)
 }
 
 type HomelabRuntimeConvergenceResult struct {

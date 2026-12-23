@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"runtime/debug"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -12,6 +13,7 @@ import (
 	"github.com/kombifyio/homelab/internal/portinventory"
 	"github.com/kombifyio/homelab/pkg/controlplane"
 	"github.com/kombifyio/homelab/pkg/jobs"
+	"github.com/kombifyio/homelab/pkg/serverregistry"
 )
 
 // Reason codes of a refused offline removal. They are the contract callers
@@ -31,8 +33,8 @@ const (
 	// ReasonOfflineRemovalProviderOperated: a confirmed server is leased or
 	// operated by kombify or a provider; provider read-back proves its absence.
 	ReasonOfflineRemovalProviderOperated = "offline_removal_provider_operated"
-	// ReasonOfflineRemovalNoCustody: the server has no approved agent of this
-	// stack whose custody could end.
+	// ReasonOfflineRemovalNoCustody: no approved agent of this stack holds the
+	// server, and it was not detached or another agent is still connected.
 	ReasonOfflineRemovalNoCustody = "offline_removal_server_not_bound"
 	// ReasonOfflineRemovalUnavailable: the server authority is not configured.
 	ReasonOfflineRemovalUnavailable = "offline_removal_unavailable"
@@ -105,8 +107,23 @@ func offlineRemovalServerIDs(snapshot portinventory.TeardownSnapshot) []string {
 // offline candidate without the owner's exact confirmation refuses the destroy
 // with the servers to confirm; a confirmation naming any other server refuses
 // it too. The returned evidence is nil when no server is offline.
-func (o *Orchestrator) offlineRemovalEvidence(ctx context.Context, stack *orchestratorStack, snapshot portinventory.TeardownSnapshot, request *OfflineRemovalRequest) (*jobs.OfflineRemovalEvidence, error) {
+//
+// modern is a Modern Homelab's teardown, nil for every other kit: its bound
+// nodes are classified too when they hold no port claims, and a node whose
+// custody already ended needs no confirmation.
+//
+// carried is the evidence an earlier admission of the same deletion recorded
+// (nil at the request): a server it confirmed whose custody has ended since,
+// because that deletion retired it, has no approved agent left and stays
+// confirmed with the agent the evidence names.
+func (o *Orchestrator) offlineRemovalEvidence(ctx context.Context, stack *orchestratorStack, snapshot portinventory.TeardownSnapshot, request *OfflineRemovalRequest, carried *jobs.OfflineRemovalEvidence, modern *modernTeardown) (*jobs.OfflineRemovalEvidence, error) {
 	serverIDs := offlineRemovalServerIDs(snapshot)
+	for _, serverID := range modern.serverIDs() {
+		if !slices.Contains(serverIDs, serverID) {
+			serverIDs = append(serverIDs, serverID)
+		}
+	}
+	sort.Strings(serverIDs)
 	if o.offlineServers == nil {
 		if request != nil {
 			return nil, &OfflineRemovalError{Code: ReasonOfflineRemovalUnavailable,
@@ -125,6 +142,7 @@ func (o *Orchestrator) offlineRemovalEvidence(ctx context.Context, stack *orches
 		evidence jobs.OfflineRemovalServerEvidence
 	}
 	offline := map[string]classified{}
+	retired := map[string]classified{}
 	providerOperated := map[string]struct{}{}
 	online := map[string]struct{}{}
 	for _, serverID := range serverIDs {
@@ -138,7 +156,40 @@ func (o *Orchestrator) offlineRemovalEvidence(ctx context.Context, stack *orches
 		switch checkErr := controlplane.CheckOwnerServerAbsentEligible(*server, now); {
 		case checkErr == nil:
 			agentID := strings.TrimSpace(server.WorkerID)
-			if !stackOwnsServerAgent(approved, serverID, agentID) {
+			if evidence, ok := carriedRetiredServer(carried, *server); ok {
+				retired[serverID] = classified{summary: summarizeOfflineServer(*server, now), evidence: evidence}
+				continue
+			}
+			owned := stackOwnsServerAgent(approved, serverID, agentID)
+			if modern != nil && !owned && serverCustodyEnded(*server) && agentID != "" {
+				// A Modern Homelab's other node may still be connected; any
+				// other agent of the stack may be this machine, enrolled again.
+				if hasAgentOutside(approved, serverIDs) {
+					return nil, errAnotherServerConnected()
+				}
+				// Its custody already ended (the owner detached it, or an
+				// earlier deletion retired it): nothing can reach it any
+				// more, so it needs no confirmation and its retirement only
+				// replays.
+				item := classified{summary: summarizeOfflineServer(*server, now)}
+				item.evidence = jobs.OfflineRemovalServerEvidence{
+					ServerID: serverID, AgentID: agentID, ConnectionState: strings.TrimSpace(server.ConnectionState),
+					LastHeartbeatAt: server.LastHeartbeatAt, HeartbeatAgeSeconds: item.summary.HeartbeatAgeSeconds,
+					ServerRevision: server.Revision,
+				}
+				retired[serverID] = item
+				continue
+			}
+			// A detach revokes the agent, so a detached server has no approved
+			// agent and no custody left to end; its port claims still name it. It
+			// counts as gone only while no agent of the stack is left: a connected
+			// one may be the same machine, enrolled again and still running the
+			// workloads.
+			detached := agentID != "" && controlplane.OwnerServerCustodyEnded(*server)
+			if detached && len(approved) > 0 {
+				return nil, errAnotherServerConnected()
+			}
+			if !detached && !owned {
 				return nil, &OfflineRemovalError{Code: ReasonOfflineRemovalNoCustody,
 					Servers: []OfflineServerSummary{summarizeOfflineServer(*server, now)},
 					Message: "no approved agent of this stack holds the server, so its custody cannot end"}
@@ -159,7 +210,10 @@ func (o *Orchestrator) offlineRemovalEvidence(ctx context.Context, stack *orches
 
 	if request == nil {
 		if len(offline) == 0 {
-			return nil, nil
+			return retiredOnlyEvidence(stack, now, serverIDs, func(serverID string) (jobs.OfflineRemovalServerEvidence, bool) {
+				item, ok := retired[serverID]
+				return item.evidence, ok
+			})
 		}
 		summaries := make([]OfflineServerSummary, 0, len(offline))
 		for _, serverID := range serverIDs {
@@ -205,6 +259,10 @@ func (o *Orchestrator) offlineRemovalEvidence(ctx context.Context, stack *orches
 	missing := make([]OfflineServerSummary, 0)
 	servers := make([]jobs.OfflineRemovalServerEvidence, 0, len(offline))
 	for _, serverID := range serverIDs {
+		if item, exists := retired[serverID]; exists {
+			servers = append(servers, item.evidence)
+			continue
+		}
 		item, exists := offline[serverID]
 		if !exists {
 			continue
@@ -232,7 +290,7 @@ func (o *Orchestrator) offlineRemovalEvidence(ctx context.Context, stack *orches
 // a refused request leaves every job as it was; the same classification runs
 // again on the authoritative snapshot once the stack is quiet. A confirmation
 // that has no server to apply to is refused too, never silently ignored.
-func (o *Orchestrator) precheckOfflineRemoval(ctx context.Context, stack *orchestratorStack, managed bool, request *OfflineRemovalRequest) error {
+func (o *Orchestrator) precheckOfflineRemoval(ctx context.Context, stack *orchestratorStack, managed bool, request *OfflineRemovalRequest, busy bool) error {
 	nothingToConfirm := func(message string) error {
 		return &OfflineRemovalError{Code: ReasonOfflineRemovalInvalid, Message: message}
 	}
@@ -252,18 +310,102 @@ func (o *Orchestrator) precheckOfflineRemoval(ctx context.Context, stack *orches
 		// The authoritative snapshot below reports it.
 		return nil
 	}
-	if len(snapshot.Generations) == 0 {
+	modern, modernErr := o.modernTeardownAdmission(ctx, stack, snapshot)
+	var modernRefusal *ModernTeardownRefusal
+	if errors.As(modernErr, &modernRefusal) && !busy {
+		return modernErr
+	}
+	if modernErr != nil {
+		// The authoritative admission reports it: below, or, while another
+		// operation of the stack runs, the job's own when it holds the stack.
+		modern = nil
+	}
+	if len(snapshot.Generations) == 0 && modern == nil {
 		if request != nil {
 			return nothingToConfirm("no server of this stack holds port claims, so there is nothing to confirm")
 		}
 		return nil
 	}
-	_, classifyErr := o.offlineRemovalEvidence(ctx, stack, snapshot, request)
+	offline, classifyErr := o.offlineRemovalEvidence(ctx, stack, snapshot, request, nil, modern)
 	var refusal *OfflineRemovalError
 	if errors.As(classifyErr, &refusal) {
 		return classifyErr
 	}
+	if classifyErr == nil && !busy {
+		if guardErr := o.refuseOutdatedGuards(ctx, stack, modern, offlineGone(offline)); errors.As(guardErr, &modernRefusal) {
+			return guardErr
+		}
+		if applyErr := refuseUnrecordedCloudApply(modern, offlineGone(offline)); applyErr != nil {
+			return applyErr
+		}
+	}
 	return nil
+}
+
+// errAnotherServerConnected refuses a deletion that would count a detached
+// server as gone while another agent of the stack is still connected.
+func errAnotherServerConnected() error {
+	return &OfflineRemovalError{Code: ReasonOfflineRemovalNoCustody,
+		Message: "Another server still belongs to this home. Detach it first, then delete the home."}
+}
+
+// hasAgentOutside reports an approved agent on a server not in serverIDs.
+func hasAgentOutside(approved []stackKitLifecycleAgentBinding, serverIDs []string) bool {
+	return slices.ContainsFunc(approved, func(binding stackKitLifecycleAgentBinding) bool {
+		return !slices.Contains(serverIDs, binding.ServerID)
+	})
+}
+
+// retiredOnlyEvidence is the evidence of a deletion none of whose servers
+// needs the owner's confirmation: only servers whose custody already ended.
+func retiredOnlyEvidence(stack *orchestratorStack, now time.Time, serverIDs []string, retired func(string) (jobs.OfflineRemovalServerEvidence, bool)) (*jobs.OfflineRemovalEvidence, error) {
+	servers := make([]jobs.OfflineRemovalServerEvidence, 0)
+	for _, serverID := range serverIDs {
+		if evidence, ok := retired(serverID); ok {
+			servers = append(servers, evidence)
+		}
+	}
+	if len(servers) == 0 {
+		return nil, nil
+	}
+	evidence, err := jobs.NewOfflineRemovalEvidence(stack.id, stack.tenantID, stack.ownerID, now, servers)
+	if err != nil {
+		return nil, err
+	}
+	return &evidence, nil
+}
+
+// carriedRetiredServer is the carried evidence of a server whose custody
+// ended after the earlier admission confirmed it gone.
+func carriedRetiredServer(carried *jobs.OfflineRemovalEvidence, server controlplane.ServerRuntime) (jobs.OfflineRemovalServerEvidence, bool) {
+	if carried == nil || !serverCustodyEnded(server) {
+		return jobs.OfflineRemovalServerEvidence{}, false
+	}
+	for _, item := range carried.Servers {
+		if item.ServerID == server.ID {
+			return item, true
+		}
+	}
+	return jobs.OfflineRemovalServerEvidence{}, false
+}
+
+// serverCustodyEnded reports a server whose Guard custody is over: retired
+// after a confirmed absence, detached by its owner or being decommissioned.
+// Nothing can be sent to it any more.
+func serverCustodyEnded(server controlplane.ServerRuntime) bool {
+	return serverregistry.HasDecommissionIntent(serverregistry.LifecycleState(strings.TrimSpace(server.LifecycleState))) ||
+		serverregistry.ConnectionState(strings.TrimSpace(server.ConnectionState)) == serverregistry.ConnectionRevoked
+}
+
+// offlineGone is the set of servers the evidence confirms gone.
+func offlineGone(evidence *jobs.OfflineRemovalEvidence) map[string]struct{} {
+	gone := map[string]struct{}{}
+	if evidence != nil {
+		for _, server := range evidence.Servers {
+			gone[server.ServerID] = struct{}{}
+		}
+	}
+	return gone
 }
 
 // disconnectAgentBestEffort never lets the hub's removal of an agent take the

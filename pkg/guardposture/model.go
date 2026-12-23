@@ -23,6 +23,7 @@ type SecurityRecord struct {
 
 // BackupRecord is the latest backup and restore-drill observation of one Guard.
 type BackupRecord struct {
+	PhotoLibraries []PhotoLibrary
 	Status         string
 	ReasonCode     string
 	Ready          bool
@@ -31,6 +32,9 @@ type BackupRecord struct {
 	RestoreState   string
 	LastRestoreAt  *time.Time
 	ReportedAt     time.Time
+	// DriveCopy is the second copy as this observation read it. It only feeds
+	// the findings of its own report and is not persisted by PostgresStore.
+	DriveCopy *DriveCopy
 }
 
 // Posture is the persisted posture of one Guard: the latest of each observation,

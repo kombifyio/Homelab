@@ -18,6 +18,7 @@ import {
   type ServerProvisioningModeValue,
   type StackKitFoundationValue,
 } from "./standardBundle";
+import type { ManagedServerLocation } from "#lib/api/stacks.js";
 import type { SubstrateAccelerator } from "#lib/api/substrates.js";
 import type { HouseholdDraft } from "./household-draft";
 import type { WizardIntent } from "#lib/api/wizardRuns.js";
@@ -149,7 +150,7 @@ export type ServerMode =
   // Legacy persisted wizard sessions used this value for user-owned rollout
   // targets. New SaaS wizard output must use "user-owned".
   | "self-hosted";
-export type ManagedProviderID = "centron" | "ionos";
+export type ManagedProviderID = "centron" | "ionos" | "gcp";
 export type RuntimeOfferingID =
   | "monthly-runtime-standard"
   | "monthly-runtime-premium"
@@ -258,6 +259,8 @@ export interface ServerProvisioningConfig {
   connectionMode: ServerConnectionMode;
   stackkitFoundation: StackKitFoundation;
   nodeRole: RegistryNodeRole;
+  /** Bound Cloud VPS edge server id (`cloud-edge`) for founding `modern-homelab`. */
+  modernCloudServerId?: string;
   remote: RemoteServerConfig;
   substrate?: SubstrateGuestConfig;
 }
@@ -379,6 +382,10 @@ export interface StackConfig {
   serverMode: ServerMode;
   runtimeOfferingId: RuntimeOfferingID;
   providerId: ManagedProviderID;
+  /** The person picked this provider; without it the offering's default order decides. */
+  providerChosen?: boolean;
+  /** The chosen place of a managed server; without it the default one. */
+  managedLocation?: ManagedServerLocation;
   ionosDatacenter: IonosDatacenter;
   verificationStatus: "pending" | "verified" | "failed";
   serverProvisioning: ServerProvisioningConfig;
@@ -425,6 +432,7 @@ export interface StackConfig {
   services: ServicesConfig;
 
   // Access & Network
+  platformServices?: Record<string, string>;
   network: NetworkConfig;
   /** Where the homelab is managed; the lane default until the person chooses. */
   dashboardSurface?: DashboardSurface;

@@ -4,22 +4,58 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"path/filepath"
+	"slices"
 	"strings"
+	"time"
 
 	"github.com/kombifyio/homelab/pkg/controlplane"
 	"github.com/kombifyio/homelab/pkg/jobs"
 	"github.com/kombifyio/homelab/pkg/runtimeidentity"
 	"github.com/kombifyio/homelab/pkg/specv2"
+	"github.com/kombifyio/homelab/pkg/stackrouting"
 )
 
 const rolloutRetryCandidateField = jobs.RolloutRetryCandidateSHA256Field
 
-// rolloutRetrySettlementField records the digest of the candidate the owner
-// approved as a privileged route settlement, so a retry after a failure before
-// dispatch replays the same settlement although the committed spec moved.
-const rolloutRetrySettlementField = "privileged_route_settlement_sha256"
+// maxPrivilegedRouteSettlementAttempts bounds the walk over one choice's failed
+// rollouts.
+const maxPrivilegedRouteSettlementAttempts = 100
+
+// nextPrivilegedRouteSettlementSource returns the source of the owner's next
+// attempt at a settlement. A choice sent once keeps its source, so a repeated
+// request finds the same job. After that rollout ended while the choice is still
+// open, the next attempt gets a source of its own.
+func (o *Orchestrator) nextPrivilegedRouteSettlementSource(ctx context.Context, req RolloutRetryRequest, candidateSHA string) (string, error) {
+	base := privilegedRouteSettlementSourceRef(candidateSHA)
+	source := base
+	now := time.Now().UTC()
+	if o.now != nil {
+		now = o.now()
+	}
+	for range maxPrivilegedRouteSettlementAttempts {
+		attempt, err := o.jobStore.GetJob(ctx, req.TenantID, exactRolloutRetryJobID(exactRolloutRetryKey(req.StackID, source, req.LeaseID)))
+		if errors.Is(err, controlplane.ErrNotFound) {
+			return source, nil
+		}
+		if err != nil {
+			return "", fmt.Errorf("%w: load the earlier attempt of a privileged route settlement: %v", ErrRolloutRetryUnavailable, err)
+		}
+		switch canonicalEnrollmentJobState(attempt.State) {
+		case string(jobs.JobStateFailed), string(jobs.JobStateCancelled):
+			if retryAfter, limited := jobs.JobResultRetryAfter(attempt.Result); limited && now.Before(retryAfter) {
+				return "", &RolloutRetryNotYetError{RetryAfter: retryAfter}
+			}
+		case string(jobs.JobStateCompleted):
+		default:
+			return source, nil
+		}
+		source = base + "-after-" + attempt.ID
+	}
+	return "", fmt.Errorf("%w: too many attempts at this privileged route settlement", ErrRolloutRetryInvalid)
+}
 
 // privilegedRouteSettlementSourcePrefix names the source of a privileged
 // route settlement that runs without a failed deploy job: the settlement
@@ -40,10 +76,8 @@ func isPrivilegedRouteSettlementSourceRef(sourceJobID string) bool {
 // for exactly this owner decision, and INIT then replaces that same file. A
 // settlement never writes a document of its own beside the node's intent.
 func privilegedRouteSettlementIntent(config map[string]any, req RolloutRetryRequest, serverID string) (map[string]any, error) {
-	binding, applied := jobs.DecodeStackKitRolloutBinding(config[jobs.StackKitRolloutBindingResultField])
-	specBase := filepath.Base(binding.SpecPath)
-	if !applied || binding.BoundSpecPath != "" || binding.InitSpecPath != "" || strings.TrimSpace(binding.StackKit) == "" ||
-		(specBase != "stack-spec.yaml" && specBase != "stack-spec.v2.json") {
+	binding, applied := appliedSingleNodeStackSpec(config)
+	if !applied {
 		return nil, fmt.Errorf("%w: a privileged route settlement needs the stack's applied single node StackSpec", ErrRolloutRetryInvalid)
 	}
 	agentID := runtimeidentity.LeaseRuntimeAgentID(req.TenantID, req.LeaseID)
@@ -52,38 +86,82 @@ func privilegedRouteSettlementIntent(config map[string]any, req RolloutRetryRequ
 	}
 	return map[string]any{
 		"source_job_id": req.SourceJobID, "lease_id": req.LeaseID, "server_id": serverID,
-		"agent_id": agentID, "stackkit": jobs.NormalizeStackKitRef(binding.StackKit), "spec_path": specBase,
+		"agent_id": agentID, "stackkit": jobs.NormalizeStackKitRef(binding.StackKit), "spec_path": filepath.Base(binding.SpecPath),
 	}, nil
 }
 
-// ApprovedPrivilegedRouteSettlement reports whether a retry would replay the
-// settlement the owner already approved for this stack: its candidate, or the
-// committed spec when it carries none, is the recorded settlement. The route
-// asks the owner again before such a replay can start a rollout.
-func ApprovedPrivilegedRouteSettlement(config map[string]any, candidate map[string]any) bool {
-	if len(candidate) == 0 {
-		candidate, _ = providerIdentityMap(config["stack_spec_v2"])
-	}
-	sha, err := rolloutCandidateDigest(candidate)
-	recorded := strings.TrimSpace(stringFromAny(config[rolloutRetrySettlementField]))
-	return err == nil && sha != "" && recorded == sha
+// HasAppliedStackSpec reports whether the stack records the single node
+// StackSpec its last applied rollout wrote, which a settlement replaces.
+func HasAppliedStackSpec(config map[string]any) bool {
+	_, ok := appliedSingleNodeStackSpec(config)
+	return ok
 }
 
-func isPrivilegedRouteSettlementWithoutSource(opts ProvisionStackOptions) bool {
-	return opts.rolloutRetrySettlement && isPrivilegedRouteSettlementSourceRef(opts.rolloutRetryJobID)
+func appliedSingleNodeStackSpec(config map[string]any) (jobs.StackKitRolloutBinding, bool) {
+	binding, applied := jobs.DecodeStackKitRolloutBinding(config[jobs.StackKitRolloutBindingResultField])
+	specBase := filepath.Base(binding.SpecPath)
+	return binding, applied && binding.BoundSpecPath == "" && binding.InitSpecPath == "" && strings.TrimSpace(binding.StackKit) != "" &&
+		(specBase == "stack-spec.yaml" || specBase == "stack-spec.v2.json")
 }
 
 // privilegedRouteSettlementRetry reports whether a retry carries the owner's
 // settlement of a stack saved before the owner opt-in rule: the candidate is
-// exactly Homelab's settlement of the committed spec, or it is the settlement
-// this stack already recorded.
-func privilegedRouteSettlementRetry(config map[string]any, candidate map[string]any, candidateSHA string) bool {
-	if candidateSHA != "" && stringFromAny(config[rolloutRetrySettlementField]) == candidateSHA {
-		return true
+// the choice this stack still waits for, exactly Homelab's settlement of the
+// stored spec, or the settlement the pinned CLI completed for its other retired
+// settings. With the pinned release at hand only a prepared settlement it
+// confirmed in place of the stored document passes. While a choice waits,
+// nothing else rolls out.
+func (o *Orchestrator) privilegedRouteSettlementRetry(ctx context.Context, config map[string]any, candidate map[string]any, candidateSHA string) (bool, error) {
+	pending, err := controlplane.PendingSettlementOf(config)
+	if err != nil {
+		return false, err
 	}
-	committed, _ := config["stack_spec_v2"].(map[string]any)
+	if pending != nil {
+		if sha, digestErr := rolloutCandidateDigest(pending.Candidate); digestErr == nil && sha == candidateSHA {
+			return true, nil
+		}
+	}
+	committed, _ := providerIdentityMap(config["stack_spec_v2"])
+	if len(specv2.LegacyPrivilegedPolicies(committed)) == 0 || len(specv2.ClassifyPrivilegedRouteSettlement(committed, candidate)) == 0 {
+		if pending != nil {
+			return false, controlplane.ErrSettlementPending
+		}
+		return false, nil
+	}
 	_, settlement := specv2.IsPrivilegedRouteSettlement(committed, candidate)
-	return settlement
+	corrector := o.privilegedRouteCorrector()
+	if corrector == nil {
+		if !settlement && pending != nil {
+			return false, controlplane.ErrSettlementPending
+		}
+		return settlement, nil
+	}
+	option, prepared := corrector.CorrectPrivilegedRoutes(ctx, committed).PreparedOption(candidate)
+	switch {
+	case prepared && option.Correction == specv2.CorrectionReady:
+		return true, nil
+	case prepared && option.Correction == specv2.CorrectionNotSupported:
+		return false, fmt.Errorf("%w: the installed StackKits release does not replace this server's stored StackSpec with the correction", ErrRolloutRetryInvalid)
+	case prepared:
+		return false, fmt.Errorf("%w: the installed StackKits release could not confirm the correction of this server's stored StackSpec", ErrRolloutRetryUnavailable)
+	case settlement:
+		return false, fmt.Errorf("%w: the candidate is not a prepared correction of this server's stored StackSpec", ErrRolloutRetryInvalid)
+	case pending != nil:
+		return false, controlplane.ErrSettlementPending
+	}
+	return false, nil
+}
+
+func (o *Orchestrator) privilegedRouteCorrector() specv2.PrivilegedRouteCorrector {
+	if configured := o.cfg.RolloutRetrySpecValidator; configured != nil {
+		corrector, _ := configured.(specv2.PrivilegedRouteCorrector)
+		return corrector
+	}
+	cli, err := specv2.NewCLIValidatorFromEnv()
+	if err != nil || cli == nil {
+		return nil
+	}
+	return cli
 }
 
 func (o *Orchestrator) repairRolloutCandidate(ctx context.Context, req RolloutRetryRequest, stack *orchestratorStack, opts ProvisionStackOptions) error {
@@ -104,7 +182,7 @@ func (o *Orchestrator) repairRolloutCandidate(ctx context.Context, req RolloutRe
 	if current.Status != stack.status {
 		return fmt.Errorf("%w: canonical repair stack state changed", ErrRolloutRetryInvalid)
 	}
-	if bound := stringFromAny(current.Config[rolloutRetryCandidateField]); bound != "" && bound != opts.rolloutRetryCandidateSHA {
+	if bound := stringFromAny(current.Config[rolloutRetryCandidateField]); bound != "" && bound != opts.rolloutRetryCandidateSHA && !opts.rolloutRetrySettlement {
 		return fmt.Errorf("%w: canonical repair candidate is already bound", ErrRolloutRetryInvalid)
 	}
 	baseline, _ := current.Config["stack_spec_v2"].(map[string]any)
@@ -134,6 +212,9 @@ func (o *Orchestrator) repairRolloutCandidate(ctx context.Context, req RolloutRe
 	if err := o.requireExactManagedRuntimeDeploy(ctx, stack, req.LeaseID, opts.RequiredServerID); err != nil {
 		return err
 	}
+	if opts.rolloutRetrySettlement {
+		return o.submitPrivilegedRouteSettlement(ctx, stack, current, opts)
+	}
 	committedWiki, err := registrySpecJSON(baseline)
 	if err != nil {
 		return err
@@ -149,9 +230,6 @@ func (o *Orchestrator) repairRolloutCandidate(ctx context.Context, req RolloutRe
 	config := cloneProvisionSpec(current.Config)
 	config["stack_spec_v2"] = req.CandidateSpec
 	config[rolloutRetryCandidateField] = opts.rolloutRetryCandidateSHA
-	if opts.rolloutRetrySettlement {
-		config[rolloutRetrySettlementField] = opts.rolloutRetryCandidateSHA
-	}
 	updated, err := store.CompareAndSwapStackConfig(ctx, controlplane.StackConfigCAS{
 		TenantID: req.TenantID, StackID: req.StackID, ExpectedUpdatedAt: current.UpdatedAt, Config: config, ManagedWikiCommit: controlplane.ManagedWikiCommitProof{Admission: admission},
 	})
@@ -160,6 +238,230 @@ func (o *Orchestrator) repairRolloutCandidate(ctx context.Context, req RolloutRe
 	}
 	stack.config = updated.Config
 	return nil
+}
+
+// submitPrivilegedRouteSettlement records the owner's choice beside the stored
+// StackSpec, bound to the one rollout that may apply it. The stored StackSpec
+// changes only once that rollout applied the choice on the server.
+func (o *Orchestrator) submitPrivilegedRouteSettlement(ctx context.Context, stack *orchestratorStack, current *controlplane.Stack, opts ProvisionStackOptions) error {
+	// The deploy that follows refuses this too; recorded first, the choice and
+	// the unfinished change would block each other.
+	if err := o.refuseOtherDeployDuringModernChange(ctx, stack, opts); err != nil {
+		return fmt.Errorf("%w: %w", ErrRolloutRetryInvalid, err)
+	}
+	pending, err := controlplane.PendingSettlementOf(current.Config)
+	if err != nil {
+		return err
+	}
+	record := &controlplane.PendingSettlement{
+		JobID: opts.rolloutRetryNewID, Candidate: opts.rolloutRetryCandidate,
+		LeaseID: opts.RequiredLeaseID, ServerID: firstNonEmptyString(opts.RequiredServerID, opts.rolloutRetryHomeServer),
+	}
+	if pending != nil {
+		if pending.JobID == record.JobID {
+			stack.config = current.Config
+			return nil
+		}
+		// Another process may have sent the choice on record a moment ago.
+		inFlight, jobErr := o.settlementInFlight(ctx, current.TenantID, pending)
+		if jobErr != nil {
+			return fmt.Errorf("%w: load the choice already sent: %v", ErrRolloutRetryUnavailable, jobErr)
+		}
+		if inFlight {
+			return fmt.Errorf("%w: another choice for this stack is already in flight", ErrRolloutRetryInvalid)
+		}
+	}
+	updated, err := o.effectiveStackStore().CompareAndSwapStackConfig(ctx, controlplane.StackConfigCAS{
+		TenantID: current.TenantID, StackID: current.ID, ExpectedUpdatedAt: current.UpdatedAt, Config: current.Config, SubmitSettlement: record,
+	})
+	if errors.Is(err, controlplane.ErrConflict) {
+		return fmt.Errorf("%w: the stack changed while the choice was sent; repeat it", ErrRolloutRetryInvalid)
+	}
+	if err != nil {
+		return fmt.Errorf("%w: record the owner's choice: %v", ErrRolloutRetryUnavailable, err)
+	}
+	stack.config = updated.Config
+	return nil
+}
+
+func (o *Orchestrator) settlementInFlight(ctx context.Context, tenantID string, pending *controlplane.PendingSettlement) (bool, error) {
+	sent, err := o.jobStore.GetJob(ctx, tenantID, pending.JobID)
+	if errors.Is(err, controlplane.ErrNotFound) {
+		return false, nil
+	}
+	return err == nil && JobStateInFlight(sent.State), err
+}
+
+// settleBeforeRollout stands before every provision and deploy. While the
+// server of the owner's choice is there, only the rollout of that choice may
+// change it. Once that server was given up nothing is left to settle on it: the
+// choice becomes the stored StackSpec, and the next server starts with it; that
+// is reported.
+func (o *Orchestrator) settleBeforeRollout(ctx context.Context, stack *orchestratorStack) (bool, error) {
+	pending, err := controlplane.PendingSettlementOf(stack.config)
+	if err != nil || pending == nil {
+		return false, err
+	}
+	inFlight, err := o.settlementInFlight(ctx, stack.tenantID, pending)
+	if err != nil {
+		return false, err
+	}
+	if inFlight {
+		return false, controlplane.ErrSettlementPending
+	}
+	there, err := o.settlementServerThere(ctx, stack, pending)
+	if err != nil {
+		return false, err
+	}
+	if there {
+		return false, controlplane.ErrSettlementPending
+	}
+	store := o.effectiveStackStore()
+	current, err := store.GetStack(ctx, stack.tenantID, stack.id)
+	if err != nil {
+		return false, err
+	}
+	config := cloneProvisionSpec(current.Config)
+	delete(config, rolloutRetryCandidateField)
+	updated, err := store.CompareAndSwapStackConfig(ctx, controlplane.StackConfigCAS{
+		TenantID: stack.tenantID, StackID: stack.id, ExpectedUpdatedAt: current.UpdatedAt, Config: config, ApplySettlementJobID: pending.JobID,
+	})
+	if err != nil {
+		return false, err
+	}
+	stack.config = updated.Config
+	return true, nil
+}
+
+// settlementServerThere reports whether the choice can still reach the server it
+// was sent to: the server belongs to the stack and its lease is active.
+func (o *Orchestrator) settlementServerThere(ctx context.Context, stack *orchestratorStack, pending *controlplane.PendingSettlement) (bool, error) {
+	if pending.ServerID == "" {
+		return true, nil
+	}
+	runtimes, _, err := o.canonicalDeployRuntimeEvidence(ctx, stack.id, stack)
+	if err != nil {
+		return false, err
+	}
+	if !slices.ContainsFunc(runtimes, func(runtime controlplane.ServerRuntime) bool {
+		return runtime.ID == pending.ServerID && runtime.DecommissionedAt == nil
+	}) {
+		return false, nil
+	}
+	if pending.LeaseID == "" {
+		return true, nil
+	}
+	lease, err := o.exactManagedRuntimeLeaseForStack(ctx, stack, pending.LeaseID)
+	if errors.Is(err, stackrouting.ErrInvalid) {
+		return false, nil
+	}
+	return lease != nil, err
+}
+
+// EarlierPrivilegedRouteSettlements returns the choices sent before the one the
+// given rollout carries. It refuses a rollout whose choice is not the recorded
+// one.
+func (o *Orchestrator) EarlierPrivilegedRouteSettlements(ctx context.Context, tenantID, stackID, jobID string) ([]map[string]any, error) {
+	stack, err := o.effectiveStackStore().GetStack(ctx, tenantID, stackID)
+	if err != nil {
+		return nil, err
+	}
+	pending, err := controlplane.PendingSettlementOf(stack.Config)
+	if err != nil {
+		return nil, err
+	}
+	if pending == nil || pending.JobID != jobID {
+		return nil, controlplane.ErrSettlementPending
+	}
+	return pending.Earlier, nil
+}
+
+// settlementCommitTimeout bounds the write that closes an applied choice. The
+// server already runs it, so a shutdown does not cut this write off.
+const settlementCommitTimeout = 15 * time.Second
+
+// CommitPrivilegedRouteSettlement closes the owner's choice after its rollout
+// applied it on the server: one write makes it the stored StackSpec, records the
+// rollout and removes the pending record. Without that write the choice stays
+// open and the rollout failed.
+func (o *Orchestrator) CommitPrivilegedRouteSettlement(ctx context.Context, tenantID, stackID, jobID string, binding jobs.StackKitRolloutBinding) error {
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), settlementCommitTimeout)
+	defer cancel()
+	store := o.effectiveStackStore()
+	for range 3 {
+		stack, err := store.GetStack(ctx, tenantID, stackID)
+		if err != nil {
+			return err
+		}
+		config := stackConfigWithRolloutBinding(stack.Config, binding)
+		delete(config, rolloutRetryCandidateField)
+		_, err = store.CompareAndSwapStackConfig(ctx, controlplane.StackConfigCAS{
+			TenantID: tenantID, StackID: stackID, ExpectedUpdatedAt: stack.UpdatedAt, Config: config, ApplySettlementJobID: jobID,
+		})
+		if !errors.Is(err, controlplane.ErrConflict) {
+			return err
+		}
+	}
+	return controlplane.ErrConflict
+}
+
+// admitJobBesideSettlement is asked when a job starts on this process. Between
+// its enqueue and now the owner may have sent a choice, from another process
+// too: then only the rollout of that choice may change the home. A job that
+// changes several homes, as a move does, waits for the choice on each of them.
+func (o *Orchestrator) admitJobBesideSettlement(ctx context.Context, job jobs.JobSnapshot) error {
+	settlement := job.Type == jobs.JobTypeDeploy && job.Payload[jobs.RolloutRetryPrivilegedRouteSettlementField] == true
+	if !settlement && !settlementHoldsJob(job) {
+		return nil
+	}
+	tenantID, store := firstNonEmptyJobString(job, "tenant_id"), o.effectiveStackStore()
+	if store == nil || tenantID == "" || job.TargetID == "" {
+		return nil
+	}
+	if settlement {
+		_, err := o.EarlierPrivilegedRouteSettlements(ctx, tenantID, job.TargetID, job.ID)
+		if errors.Is(err, controlplane.ErrSettlementPending) {
+			return jobs.NewPermanentError(fmt.Errorf("%w: another choice replaced this one", err))
+		}
+		return err
+	}
+	for _, stackID := range controlplane.JobStackIDs(controlplane.Job{Type: string(job.Type), StackID: job.TargetID, Payload: job.Payload}) {
+		stack, err := store.GetStack(ctx, tenantID, stackID)
+		if errors.Is(err, controlplane.ErrNotFound) {
+			continue
+		}
+		if err != nil {
+			return err
+		}
+		if err := controlplane.RequireNoPendingSettlement(stack.Config); err != nil {
+			return jobs.NewPermanentError(err)
+		}
+	}
+	return nil
+}
+
+// settlementHoldsJob reports the jobs that change what a home runs or how it is
+// set up. Reading it, backing it up and removing it stay possible.
+func settlementHoldsJob(job jobs.JobSnapshot) bool {
+	switch job.Type {
+	case jobs.JobTypeProvision, jobs.JobTypeDeploy, jobs.JobTypeDriftResolve, jobs.JobTypeWorkloadRelocation, jobs.JobTypeSupportIONOSMemoryReplacement:
+		return true
+	case jobs.JobTypeStackKitLifecycle:
+		return settlementHoldsOperation(stringResult(job.Payload["operation"]), boolResult(job.Payload["dry_run"]))
+	default:
+		return false
+	}
+}
+
+func settlementHoldsOperation(operation string, dryRun bool) bool {
+	switch operation {
+	case jobs.StackKitLifecycleBackupRun, jobs.StackKitLifecycleApplicationInspect, jobs.StackKitLifecycleApplicationVerify,
+		jobs.StackKitLifecycleApplicationConnectorVerify, jobs.StackKitLifecycleApplicationHomeGraphSync,
+		jobs.StackKitLifecycleApplicationStackPlan, jobs.StackKitLifecycleApplicationStackVerify:
+		return false
+	default:
+		return !dryRun && !jobs.IsStackKitObservationOperation(operation)
+	}
 }
 
 func rolloutCandidateDigest(candidate map[string]any) (string, error) {

@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/user"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"time"
@@ -31,6 +32,9 @@ type Options struct {
 	// UpdaterConfig.GuardOnly).
 	GuardOnly bool
 	GuardUser string
+	// CommandDir receives the links to the host commands the StackKits runtime
+	// tree carries; it defaults to DefaultCommandDir on Linux.
+	CommandDir string
 	// Version is the version of the running executable.
 	Version string
 	Log     *slog.Logger
@@ -54,6 +58,9 @@ func (o *Options) defaults() {
 	}
 	if o.GuardUser == "" {
 		o.GuardUser = GuardUser
+	}
+	if o.CommandDir == "" && runtime.GOOS == "linux" {
+		o.CommandDir = DefaultCommandDir
 	}
 	if o.Getenv == nil {
 		o.Getenv = os.Getenv
@@ -113,7 +120,8 @@ func ServeConnection(ctx context.Context, conn net.Conn, opts Options) error {
 	}
 	host, err := NewHost(HostConfig{
 		StackKit: agentpkg.NewStackKitExecutorFromConfig(opts.Getenv("HOMELAB_STACKKIT_RELEASE_PIN"), opts.Getenv("HOMELAB_STACKKIT_RELEASE_CACHE")), Updater: updater,
-		StateDir: opts.StateDir, HandoffDir: opts.HandoffDir, ManifestPaths: manifests,
+		StateDir: opts.StateDir, HandoffDir: opts.HandoffDir, ManifestPaths: manifests, GuardUser: opts.GuardUser,
+		CommandDir: opts.CommandDir,
 	})
 	if err != nil {
 		return err

@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"reflect"
 	"strings"
+	"sync/atomic"
 	"time"
 )
 
@@ -35,7 +36,18 @@ type JobSnapshot struct {
 	NextResumeAt          *time.Time
 	PersistenceSuppressed bool
 	ExecutionClaimPending bool
+	// Seq orders the snapshots this process took: a snapshot with a higher
+	// Seq was taken later and holds every change an earlier one holds. It is
+	// process-wide, so a job re-enqueued as a new instance keeps counting up.
+	// The durable projection never writes a snapshot over a later one it
+	// already wrote (Orchestrator.persistControlPlaneJobSnapshotContext).
+	Seq uint64
 }
+
+// snapshotSeq is the process-wide counter behind JobSnapshot.Seq. It is taken
+// under the job's read lock: no change happens while any read lock is held,
+// so a higher number never carries an older state.
+var snapshotSeq atomic.Uint64
 
 // Snapshot returns a read-only point-in-time copy of all job fields used by
 // persistence and API projections.
@@ -72,7 +84,20 @@ func (j *Job) Snapshot() JobSnapshot {
 		NextResumeAt:          cloneTimePointer(j.NextResumeAt),
 		PersistenceSuppressed: j.suppressPersistence,
 		ExecutionClaimPending: j.executionClaimPending,
+		Seq:                   snapshotSeq.Add(1),
 	}
+}
+
+// CancellationInfo reports whether this process asked the running job to
+// stop and why: a user cancellation, a shutdown, or a lost execution. It only
+// reads; Cancel, Stop and DetachFencedExecution set it.
+func (j *Job) CancellationInfo() (requested bool, reason string) {
+	if j == nil {
+		return false, ""
+	}
+	j.mu.RLock()
+	defer j.mu.RUnlock()
+	return j.cancellationRequested, j.cancellationReason
 }
 
 // DetachedCopy preserves the existing pointer-shaped read API while ensuring

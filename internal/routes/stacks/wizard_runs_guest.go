@@ -17,14 +17,15 @@ import (
 // WizardSubstrateParams is provisioning intent, never part of the StackKit spec.
 // Credentials, provider VM handles and image transport remain with the adapter.
 type WizardSubstrateParams struct {
-	ServerID  string                 `json:"server_id"`
-	ProfileID string                 `json:"profile_id"`
-	Storage   string                 `json:"storage"`
-	Bridge    string                 `json:"bridge"`
-	CPU       int                    `json:"cpu"`
-	MemoryMiB int                    `json:"memory_mib"`
-	DiskGiB   int                    `json:"disk_gib"`
-	Appliance *WizardApplianceParams `json:"appliance,omitempty"`
+	ServerID      string                 `json:"server_id"`
+	ProfileID     string                 `json:"profile_id"`
+	Storage       string                 `json:"storage"`
+	ImportStorage string                 `json:"import_storage,omitempty"`
+	Bridge        string                 `json:"bridge"`
+	CPU           int                    `json:"cpu"`
+	MemoryMiB     int                    `json:"memory_mib"`
+	DiskGiB       int                    `json:"disk_gib"`
+	Appliance     *WizardApplianceParams `json:"appliance,omitempty"`
 	// Accelerator is the GPU on the substrate the guest receives, as the
 	// node's readiness report found it.
 	Accelerator *substrate.PCIPassthrough `json:"accelerator,omitempty"`
@@ -34,12 +35,13 @@ type WizardSubstrateParams struct {
 }
 
 type WizardApplianceParams struct {
-	ProfileID string `json:"profile_id"`
-	Storage   string `json:"storage"`
-	Bridge    string `json:"bridge"`
-	CPU       int    `json:"cpu"`
-	MemoryMiB int    `json:"memory_mib"`
-	DiskGiB   int    `json:"disk_gib"`
+	ProfileID     string `json:"profile_id"`
+	Storage       string `json:"storage"`
+	ImportStorage string `json:"import_storage,omitempty"`
+	Bridge        string `json:"bridge"`
+	CPU           int    `json:"cpu"`
+	MemoryMiB     int    `json:"memory_mib"`
+	DiskGiB       int    `json:"disk_gib"`
 }
 
 func wizardRequestsNewHAOS(request wizardRunRequest) bool {

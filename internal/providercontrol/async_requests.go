@@ -17,6 +17,10 @@ type AsyncRequest struct {
 	CreatedAt, UpdatedAt                  time.Time
 }
 
+// RefusedByProvider reports that the provider's own status of the request says
+// it is over and made no server.
+func (r AsyncRequest) RefusedByProvider() bool { return r.State == "FAILED" }
+
 // AsyncRequestStore persists the request identity before an adapter returns
 // control to the durable provider-operation worker.
 type AsyncRequestStore struct{ database *sql.DB }

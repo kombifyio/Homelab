@@ -92,6 +92,9 @@ func applyServiceEventTx(
 	now time.Time,
 ) (*ServiceEventResult, error) {
 	tenantID := strings.TrimSpace(event.TenantID)
+	if err := lockUpdateGroupWriterTx(ctx, tx, tenantID); err != nil {
+		return nil, err
+	}
 	serviceID := strings.TrimSpace(event.ServiceID)
 	current, rowErr := scanServiceAggregateHead(tx.QueryRowContext(ctx, `
 		SELECT `+serviceAggregateColumns+` FROM services
@@ -437,4 +440,26 @@ func scanServiceAggregateHead(row rowScanner) (*serviceAggregateHead, error) {
 		return nil, err
 	}
 	return &head, nil
+}
+
+// ListServiceTransitionsSince returns every transition of one dimension for a
+// tenant inside a window, oldest first - the input the service availability
+// projection folds. Like ListServerTransitionsSince it keeps the OLDEST rows
+// when the cap truncates, so the window start state stays established.
+func (s *PostgresStore) ListServiceTransitionsSince(
+	ctx context.Context,
+	tenantID, dimension string,
+	since time.Time,
+	limit int,
+) ([]ServiceStateTransition, error) {
+	if limit <= 0 || limit > 20000 {
+		limit = 20000
+	}
+	return queryTenantRows(ctx, s, tenantID, `
+		SELECT id, tenant_id, service_id, dimension, from_state, to_state,
+			reason_code, source, observed_at, evidence_json::text, created_at
+		FROM service_state_transitions
+		WHERE tenant_id = $1 AND dimension = $2 AND observed_at >= $3
+		ORDER BY observed_at ASC, id ASC LIMIT $4
+	`, scanServiceTransition, dimension, since.UTC(), limit)
 }

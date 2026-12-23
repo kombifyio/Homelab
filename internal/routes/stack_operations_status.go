@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/kombifyio/homelab/pkg/controlplane"
+	"github.com/kombifyio/homelab/pkg/nodehome"
 	"github.com/kombifyio/homelab/pkg/runtimehealth"
 	"github.com/kombifyio/homelab/pkg/serverregistry"
 )
@@ -42,6 +43,9 @@ type stackReadinessInput struct {
 	// the error status. A stack lands in "error" for ANY failed job type, so
 	// without it a failed teardown would be reported as a failed rollout.
 	failedJobType string
+	// ownHome is a home its owner installed themselves. It is confirmed on its
+	// server page and never rolled out from here.
+	ownHome bool
 }
 
 type stackNextStepsInput struct {
@@ -70,6 +74,7 @@ func buildStackReadinessFromStore(stack *controlplane.Stack, servers []stackOper
 	if stack != nil {
 		input.status = stack.Status
 		input.managedRuntime = isManagedRuntimeStoreStack(stack)
+		_, input.ownHome = nodehome.StackTakeover(stack.Config)
 	}
 	return buildStackReadinessFromInput(input, servers)
 }
@@ -122,7 +127,7 @@ func buildStackReadinessFromInput(input stackReadinessInput, servers []stackOper
 	// current deploy/provision attempt failed. The persisted stack status may
 	// remain "running" because the Guard/server itself is healthy; that must not
 	// hide the only way to start the StackKit rollout again.
-	if !input.managedRuntime && (input.failedJobType == "deploy" || input.failedJobType == "provision") && counts.connected >= input.required {
+	if !input.managedRuntime && !input.ownHome && (input.failedJobType == "deploy" || input.failedJobType == "provision") && counts.connected >= input.required {
 		readiness.Status = "ready"
 		readiness.CanStart = true
 		readiness.ReviewRequired = true
@@ -130,8 +135,21 @@ func buildStackReadinessFromInput(input stackReadinessInput, servers []stackOper
 		return readiness
 	}
 	if input.status == "running" {
+		if counts.assigned == 0 {
+			readiness.Status = "waiting_for_server"
+			readiness.CanStart = false
+			readiness.ReviewRequired = false
+			readiness.Message = "No server is currently connected. Add a local server, connect your own server or VPS, or create a Managed VPS to continue."
+			return readiness
+		}
 		readiness.Status = "running"
 		readiness.Message = "Stack is running."
+		readiness.ReviewRequired = false
+		return readiness
+	}
+	if input.ownHome && input.status != "provisioning" {
+		readiness.Status = "waiting_for_home"
+		readiness.Message = "Finish adding this homelab on its server page."
 		readiness.ReviewRequired = false
 		return readiness
 	}

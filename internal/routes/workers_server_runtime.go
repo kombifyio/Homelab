@@ -115,18 +115,33 @@ func workerRuntimeRole(worker controlplane.Worker) string {
 }
 
 func pairingRuntimeTarget(worker controlplane.Worker, leaseID string, observedAt time.Time, source string) serverregistry.RuntimeTarget {
-	if strings.TrimSpace(source) != "pairing-redemption" || strings.TrimSpace(leaseID) != "" ||
-		strings.ToLower(nodehandoff.StringFromMap(worker.Capabilities, nodehandoff.KeyRuntimeEnvironmentClass)) != string(serverregistry.EnvironmentLocal) {
+	if strings.TrimSpace(source) != "pairing-redemption" || strings.TrimSpace(leaseID) != "" {
 		return serverregistry.RuntimeTarget{}
 	}
 	observedAt = observedAt.UTC()
-	return serverregistry.RuntimeTarget{
-		EnvironmentClass:  serverregistry.EnvironmentLocal,
-		Offering:          serverregistry.OfferingSelfOwnedDevice,
-		AvailabilityOwner: serverregistry.AvailabilityCustomer,
-		OperationsOwner:   serverregistry.OperationsCustomer,
-		EvidenceRef:       "owner-pairing:" + worker.ID,
-		ObservedAt:        &observedAt,
+	switch strings.ToLower(nodehandoff.StringFromMap(worker.Capabilities, nodehandoff.KeyRuntimeEnvironmentClass)) {
+	case string(serverregistry.EnvironmentLocal):
+		return serverregistry.RuntimeTarget{
+			EnvironmentClass:  serverregistry.EnvironmentLocal,
+			Offering:          serverregistry.OfferingSelfOwnedDevice,
+			AvailabilityOwner: serverregistry.AvailabilityCustomer,
+			OperationsOwner:   serverregistry.OperationsCustomer,
+			EvidenceRef:       "owner-pairing:" + worker.ID,
+			ObservedAt:        &observedAt,
+		}
+	case string(serverregistry.EnvironmentCloud):
+		return serverregistry.RuntimeTarget{
+			EnvironmentClass:  serverregistry.EnvironmentCloud,
+			Offering:          serverregistry.OfferingExternalVPS,
+			ProviderID:        firstNonEmpty(strings.ToLower(strings.TrimSpace(worker.Provider)), "external"),
+			ProviderTargetRef: "owner-pairing:" + worker.ID,
+			AvailabilityOwner: serverregistry.AvailabilityProvider,
+			OperationsOwner:   serverregistry.OperationsCustomer,
+			EvidenceRef:       "owner-pairing:" + worker.ID,
+			ObservedAt:        &observedAt,
+		}
+	default:
+		return serverregistry.RuntimeTarget{}
 	}
 }
 
@@ -260,6 +275,7 @@ func (h workerRouteHandlers) projectServerInventory(ctx context.Context, worker 
 		"observed_host_state":         observedHostState,
 		"host":                        inventoryHostMap(req.Host),
 		"endpoints":                   inventoryEndpoints(req.Endpoints),
+		measuredAfterCommandsKey:      req.MeasuredAfterCommands,
 	}
 	if worker.Type == "substrate" && len(req.Substrate) > 0 && len(req.Substrate) <= 262144 {
 		var observed substrate.GuardObservation
@@ -300,13 +316,14 @@ func (h workerRouteHandlers) projectServerInventory(ctx context.Context, worker 
 	}
 	eventOutcome, clearOutcome, resetReason := inventoryServerOutcome(health, worker.Provider)
 	result, err := h.applyGuardInventoryProjection(ctx, controlplane.GuardInventoryProjection{
-		ServiceSource:          stackKitsInventorySource,
-		ManifestObserved:       req.ManifestObserved,
-		DiscoveryObserved:      req.DiscoveryObserved,
-		DiscoveryComplete:      req.DiscoveryComplete,
-		DiscoveredServiceCount: req.DiscoveredServiceCount,
-		Node:                   node,
-		Services:               services,
+		ServiceSource:           stackKitsInventorySource,
+		ManifestObserved:        req.ManifestObserved,
+		DiscoveryObserved:       req.DiscoveryObserved,
+		DiscoveryComplete:       req.DiscoveryComplete,
+		DockerDiscoveryComplete: req.DockerDiscoveryComplete,
+		DiscoveredServiceCount:  req.DiscoveredServiceCount,
+		Node:                    node,
+		Services:                services,
 		Event: controlplane.ServerEvent{
 			TenantID: worker.TenantID, ServerID: serverID,
 			Authority: controlplane.ServerEventAuthorityGuard,
@@ -338,6 +355,9 @@ func (h workerRouteHandlers) projectServerInventory(ctx context.Context, worker 
 		if err := h.promoteObservedEnrollment(ctx, result.ServerEvent, now); err != nil {
 			return nil, err
 		}
+	}
+	if worker.Type == "substrate" && h.proxmoxHomeGraph != nil {
+		h.proxmoxHomeGraph.Trigger(worker.TenantID, worker.OwnerSubjectID, serverID)
 	}
 	return result, nil
 }

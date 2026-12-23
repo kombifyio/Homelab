@@ -66,6 +66,7 @@ func (h registryRouteHandlers) projectRegistryRuntimeServices(stack controlplane
 			record.ServerName = firstNonEmptyString(server.Name, server.ID)
 		}
 		record.moveRuntimeRef, record.moveRuntimeAdapter, record.moveHostDeviceBound = registryApplicationMoveMeta(row, record.ManagementState)
+		record.statusRuntimeRef = registryRuntimeRef(row)
 		result = append(result, record)
 	}
 	for _, record := range legacy {

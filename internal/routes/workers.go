@@ -16,6 +16,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/kombifyio/homelab/internal/guardbootstrap"
 	"github.com/kombifyio/homelab/internal/notifications"
 	"github.com/kombifyio/homelab/internal/portinventory"
 	"github.com/kombifyio/homelab/internal/routes/tenantguard"
@@ -31,9 +32,12 @@ import (
 	"github.com/kombifyio/homelab/pkg/logger"
 	"github.com/kombifyio/homelab/pkg/monitoring"
 	"github.com/kombifyio/homelab/pkg/nodehandoff"
+	"github.com/kombifyio/homelab/pkg/nodehome"
 	"github.com/kombifyio/homelab/pkg/pairingtoken"
 	"github.com/kombifyio/homelab/pkg/runtimeconvergence"
 	"github.com/kombifyio/homelab/pkg/runtimeidentity"
+	"github.com/kombifyio/homelab/pkg/stackkitcommand"
+	"github.com/kombifyio/homelab/pkg/terminalrelay"
 	"github.com/kombifyio/homelab/pkg/usernotice"
 	"github.com/kombifyio/homelab/pkg/vmleases"
 	"github.com/kombifyio/homelab/pkg/workerauth"
@@ -52,6 +56,12 @@ type ConnectorReconciler interface {
 	ReconcileApplicationConnectors(context.Context, string, string, string, string)
 }
 
+// ProxmoxHomeGraphProjector schedules best-effort Home Graph projection of a
+// Proxmox hypervisor host and its managed/observed VMs (platform-184qg0.6).
+type ProxmoxHomeGraphProjector interface {
+	Trigger(tenantID, ownerSubjectID, substrateServerID string)
+}
+
 type WorkerRouteConfig struct {
 	// BindingSigner uses the existing per-worker Guard keys in native custody.
 	// Local/self-hosted composition retains the established local derivation.
@@ -61,6 +71,7 @@ type WorkerRouteConfig struct {
 	ManagedRuntimeLeases managedRuntimeLeaseLister
 	Store                controlplane.WorkerStore
 	Servers              controlplane.ServerRuntimeStore
+	Services             controlplane.ServiceRuntimeStore
 	Registry             controlplane.RegistryStore
 	RIL                  controlplane.RILStore
 	AgentIdentityIssuer  WorkerAgentIdentityIssuer
@@ -92,12 +103,27 @@ type WorkerRouteConfig struct {
 	// ApplicationNotices records the application.vulnerability notice of a
 	// known high advisory affecting a version a Guard reports. Nil sends none.
 	ApplicationNotices notifications.ProductEventEnqueuer
+	// TerminalRelay holds live outbound Guard terminal relay WebSockets for
+	// local/BYO/NAT interactive container and host terminal sessions.
+	TerminalRelay *terminalrelay.Hub
 	// SystemContext marks Guard and agent ingress as system work once its
 	// credential passed the ingress check (platform-3r69a): a Guard carries no
 	// Edge-signed database context, so its transactions run on the hosted
 	// system login. Owner routes on the same prefix keep the application login.
 	// Nil keeps the single serving login (native Local and Guard).
 	SystemContext func(context.Context) context.Context
+	// ContainerPackages reads a stacked application's package inventory
+	// through the Guard for the owner who chose security observability. Nil
+	// assesses nothing.
+	ContainerPackages ContainerPackageReader
+	// MonitoringReconciler queues monitoring.reconcile for a server whose
+	// opted-in applications or monitoring changed. Nil registers nothing.
+	MonitoringReconciler MonitoringReconciler
+	// Stacks resolves the node own applications run on. Nil resolves none.
+	Stacks controlplane.StackStore
+	// ProxmoxHomeGraph projects Proxmox hypervisor hosts and VMs into Cloud
+	// Home Graph via Gateway on substrate Guard heartbeats. Nil disables it.
+	ProxmoxHomeGraph ProxmoxHomeGraphProjector
 }
 
 // WorkerAgentIdentityIssuer is the fail-closed bridge from one claimed
@@ -156,6 +182,10 @@ func RegisterWorkerRoutesWithStore(r *httpx.Router, cfg WorkerRouteConfig) {
 		metricWriter:         cfg.MetricWriter,
 		wst:                  cfg.Store,
 		serverStore:          cfg.Servers,
+		serviceStore:         cfg.Services,
+		monitoringReconciler: cfg.MonitoringReconciler,
+		stackStore:           cfg.Stacks,
+		proxmoxHomeGraph:     cfg.ProxmoxHomeGraph,
 		registryStore:        cfg.Registry,
 		rilStore:             cfg.RIL,
 		agentIdentityIssuer:  cfg.AgentIdentityIssuer,
@@ -169,6 +199,7 @@ func RegisterWorkerRoutesWithStore(r *httpx.Router, cfg WorkerRouteConfig) {
 		userNotices:          cfg.UserNotices,
 		stackKitsUpdates:     cfg.StackKitsUpdates,
 		applicationNotices:   cfg.ApplicationNotices,
+		terminalRelay:        cfg.TerminalRelay,
 		systemContext:        cfg.SystemContext,
 		updateEvaluator:      newStackKitsUpdateEvaluator(cfg.StackKitsUpdates),
 		entitlements:         cfg.Entitlements,
@@ -182,6 +213,11 @@ func RegisterWorkerRoutesWithStore(r *httpx.Router, cfg WorkerRouteConfig) {
 		bindingSigner:        cfg.BindingSigner,
 		inventoryGate:        newInventoryProjectionGate(inventoryProjectionBudget),
 		updateRefusals:       newGuardUpdateRefusals(),
+	}
+	if cfg.ContainerPackages != nil {
+		if store, ok := cfg.Services.(serviceProjectionStore); ok {
+			h.packageQueue = newPackageAssessmentQueue(cfg.ContainerPackages, store, cfg.ApplicationNotices)
+		}
 	}
 	r.GET("/api/v1/workers", h.list)
 	registerLimiter := newWorkerRegisterLimiter()
@@ -226,6 +262,7 @@ func RegisterWorkerRoutesWithStore(r *httpx.Router, cfg WorkerRouteConfig) {
 	r.POST("/api/v1/workers/{id}/posture", h.workerPosture).BindFunc(h.workerAgentIngress(workerPostureBodyLimit))
 	r.POST("/api/v1/workers/{id}/telemetry", h.workerTelemetry).BindFunc(h.workerAgentIngress(workerTelemetryBodyLimit))
 	r.POST("/api/v1/workers/{id}/user-notification", h.workerUserNotification).BindFunc(h.workerAgentIngress(workerUserNotificationBodyLimit))
+	r.GET("/api/v1/workers/{id}/terminal/relay", h.workerTerminalRelay).BindFunc(h.workerAgentIngress(workerSmallBodyLimit))
 	r.POST("/api/v1/workers/bootstrap/logs", h.ingestBootstrapLog).BindFunc(h.agentSystemWork).BindFunc(workerBodyBound(maxBootstrapLogPayload))
 	h.binaryDownloadGuard = newAgentBinaryDownloadGuard()
 	r.GET("/api/v1/workers/install-pins", h.agentInstallPins).BindFunc(h.agentSystemWork)
@@ -242,6 +279,11 @@ type workerRouteHandlers struct {
 	metricWriter         WorkerMetricWriter
 	wst                  controlplane.WorkerStore
 	serverStore          controlplane.ServerRuntimeStore
+	serviceStore         controlplane.ServiceRuntimeStore
+	monitoringReconciler MonitoringReconciler
+	stackStore           controlplane.StackStore
+	proxmoxHomeGraph     ProxmoxHomeGraphProjector
+	packageQueue         *packageAssessmentQueue
 	registryStore        controlplane.RegistryStore
 	rilStore             controlplane.RILStore
 	agentIdentityIssuer  WorkerAgentIdentityIssuer
@@ -254,6 +296,7 @@ type workerRouteHandlers struct {
 	telemetry            WorkerTelemetry
 	userNotices          usernotice.Sink
 	stackKitsUpdates     WorkerStackKitsUpdates
+	terminalRelay        *terminalrelay.Hub
 	updateEvaluator      *stackKitsUpdateEvaluator
 	entitlements         EntitlementGate
 	credentialStore      controlplane.WorkerCredentialStore
@@ -760,17 +803,18 @@ type workerRegistrationRequest struct {
 const workerRegistrationMaxBodyBytes int64 = 64 << 10
 
 type workerHeartbeatRequest struct {
-	SourceEpoch          string                       `json:"source_epoch"`
-	SourceSequence       int64                        `json:"source_sequence"`
-	ObservedAt           time.Time                    `json:"observed_at"`
-	CPUPercent           float64                      `json:"cpu_percent"`
-	MemoryUsedBytes      int64                        `json:"memory_used_bytes"`
-	MemoryTotalBytes     int64                        `json:"memory_total_bytes"`
-	DiskUsedBytes        int64                        `json:"disk_used_bytes"`
-	DiskTotalBytes       int64                        `json:"disk_total_bytes"`
-	UptimeSeconds        float64                      `json:"uptime_seconds"`
-	RuntimeConvergence   *runtimeconvergence.Snapshot `json:"runtime_convergence,omitempty"`
-	StackKitCapabilities []string                     `json:"stackkit_capabilities,omitempty"`
+	InstalledUpdateSupport *stackkitcommand.InstalledUpdateSupport `json:"installed_update_support,omitempty"`
+	SourceEpoch            string                                  `json:"source_epoch"`
+	SourceSequence         int64                                   `json:"source_sequence"`
+	ObservedAt             time.Time                               `json:"observed_at"`
+	CPUPercent             float64                                 `json:"cpu_percent"`
+	MemoryUsedBytes        int64                                   `json:"memory_used_bytes"`
+	MemoryTotalBytes       int64                                   `json:"memory_total_bytes"`
+	DiskUsedBytes          int64                                   `json:"disk_used_bytes"`
+	DiskTotalBytes         int64                                   `json:"disk_total_bytes"`
+	UptimeSeconds          float64                                 `json:"uptime_seconds"`
+	RuntimeConvergence     *runtimeconvergence.Snapshot            `json:"runtime_convergence,omitempty"`
+	StackKitCapabilities   []string                                `json:"stackkit_capabilities,omitempty"`
 	// GuardJournal is the additive durable-operations health of a Guard that
 	// journals command intent and outcome; its absence marks a legacy Guard.
 	GuardJournal *guardbinding.JournalHealth `json:"guard_journal,omitempty"`
@@ -779,6 +823,9 @@ type workerHeartbeatRequest struct {
 	// GuardTenantRebindStaged acknowledges the id of the tenant rebind offer
 	// the Guard stored (guardidentity.TenantRebindOffer).
 	GuardTenantRebindStaged string `json:"guard_tenant_rebind_staged,omitempty"`
+	// StackKitHome is the StackKits home the Guard found on its server. It is
+	// kept as an observation of that server and binds nothing.
+	StackKitHome *nodehome.Observation `json:"stackkit_home,omitempty"`
 	hostMaintenanceFacts
 }
 
@@ -819,8 +866,14 @@ func (h workerRouteHandlers) registerWithStore(e *httpx.Event, req workerRegistr
 	if resolveErr != nil || resolved == nil {
 		return resolveErr
 	}
-	isSubstrate := nodehandoff.StringFromMap(resolved.Metadata, nodehandoff.KeyServerNodeRole) == "substrate"
-	if isSubstrate != (req.Type == "substrate") || (isSubstrate && (req.Provider != "proxmox" || req.OS != "linux" || runtimeLeaseIDFromMetadata(resolved.Metadata) != "")) {
+	// A hypervisor pairing token admits only a Proxmox host. An ordinary
+	// install-command token pasted into a Proxmox shell admits that host as a
+	// substrate too: the owner minted the capability for this machine, and the
+	// substrate class narrows what it may run (no StackKit commands) while
+	// provider execution still waits for the owner's substrate binding.
+	tokenSubstrate := nodehandoff.StringFromMap(resolved.Metadata, nodehandoff.KeyServerNodeRole) == "substrate"
+	isSubstrate := req.Type == "substrate"
+	if (tokenSubstrate && !isSubstrate) || (isSubstrate && (req.Provider != "proxmox" || req.OS != "linux" || runtimeLeaseIDFromMetadata(resolved.Metadata) != "")) {
 		return httpx.BadRequest(e, "The machine class does not match the approved Node connection", nil)
 	}
 	// A server that still holds another tenant's command evidence, or presents
@@ -836,6 +889,10 @@ func (h workerRouteHandlers) registerWithStore(e *httpx.Event, req workerRegistr
 	token, tokenHash, tokErr := h.claimStorePairingToken(e, req.Token, now)
 	if tokErr != nil || token == nil {
 		return tokErr
+	}
+	if isSubstrate && !tokenSubstrate {
+		hostDeclared := hostDeclaredSubstratePairing(*token)
+		token = &hostDeclared
 	}
 
 	// The pairing capability is single-use, but a failure that never issued an
@@ -905,6 +962,7 @@ func (h workerRouteHandlers) registerWithStore(e *httpx.Event, req workerRegistr
 	}
 	worker, err := h.enrollRegisteringWorker(e.Request.Context(), registering, serverID, leaseID, now)
 	if err != nil {
+		httpx.RecordDependencyFailure(e, "workers.register.persist", err)
 		return httpx.Error(e, http.StatusInternalServerError, ksapi.ErrCodeInternal, "Failed to persist worker enrollment", nil)
 	}
 	var guardIdentity *guardEnrollmentIdentity
@@ -917,6 +975,7 @@ func (h workerRouteHandlers) registerWithStore(e *httpx.Event, req workerRegistr
 			CredentialSHA256: workerauth.SHA256Hex(agentToken), IssuedAt: now,
 		})
 		if issueErr != nil {
+			httpx.RecordDependencyFailure(e, "workers.register.guard_identity", issueErr)
 			return httpx.Error(e, http.StatusInternalServerError, ksapi.ErrCodeInternal, "Failed to bind the Guard identity key", nil)
 		}
 		guardIdentity = &guardEnrollmentIdentity{State: issued.State, AttemptID: issued.AttemptID, Thumbprint: issued.Thumbprint}
@@ -934,6 +993,7 @@ func (h workerRouteHandlers) registerWithStore(e *httpx.Event, req workerRegistr
 			EnrolledBy:            "pairing-redemption",
 		})
 		if err != nil {
+			httpx.RecordDependencyFailure(e, "workers.register.agent_identity", err)
 			return httpx.Error(e, http.StatusInternalServerError, ksapi.ErrCodeInternal, "Failed to issue runtime agent identity", nil)
 		}
 	}
@@ -975,6 +1035,7 @@ func (h workerRouteHandlers) repeatGuardRegistration(e *httpx.Event, req workerR
 		return false, nil
 	}
 	if err != nil {
+		httpx.RecordDependencyFailure(e, "workers.register.pairing_identity", err)
 		return true, httpx.Error(e, http.StatusInternalServerError, ksapi.ErrCodeInternal, "Failed to validate pairing token", nil)
 	}
 	if identity.State != controlplane.WorkerIdentityIssuedUnconfirmed ||
@@ -988,6 +1049,7 @@ func (h workerRouteHandlers) repeatGuardRegistration(e *httpx.Event, req workerR
 	}
 	worker, workerErr := h.wst.GetWorker(ctx, parsed.TenantID, identity.WorkerID)
 	if workerErr != nil || worker == nil {
+		httpx.RecordDependencyFailure(e, "workers.register.reissue_worker", workerErr)
 		return true, httpx.Error(e, http.StatusInternalServerError, ksapi.ErrCodeInternal, "Failed to persist worker enrollment", nil)
 	}
 	agentToken, tokenErr := h.issueRuntimeAgentToken()
@@ -1005,6 +1067,7 @@ func (h workerRouteHandlers) repeatGuardRegistration(e *httpx.Event, req workerR
 	case errors.Is(reissueErr, controlplane.ErrConflict), errors.Is(reissueErr, controlplane.ErrNotFound):
 		return true, httpx.Unauthorized(e, "Token already used")
 	case reissueErr != nil:
+		httpx.RecordDependencyFailure(e, "workers.register.reissue_identity", reissueErr)
 		return true, httpx.Error(e, http.StatusInternalServerError, ksapi.ErrCodeInternal, "Failed to persist worker enrollment", nil)
 	}
 	e.Response.Header().Set("Cache-Control", "no-store")
@@ -1049,6 +1112,7 @@ func (h workerRouteHandlers) resolveStorePairingToken(e *httpx.Event, rawToken s
 		return nil, "", httpx.Unauthorized(e, "Invalid or expired token")
 	}
 	if err != nil || token == nil {
+		httpx.RecordDependencyFailure(e, "workers.register.pairing_lookup", err)
 		return nil, "", httpx.Error(e, http.StatusInternalServerError, ksapi.ErrCodeInternal, "Failed to validate pairing token", nil)
 	}
 	if parsed.TenantID != "" && token.TenantID != parsed.TenantID {
@@ -1079,6 +1143,7 @@ func (h workerRouteHandlers) claimStorePairingToken(e *httpx.Event, rawToken str
 		return nil, "", httpx.Unauthorized(e, "Invalid or expired token")
 	}
 	if err != nil || token == nil {
+		httpx.RecordDependencyFailure(e, "workers.register.pairing_claim", err)
 		return nil, "", httpx.Error(e, http.StatusInternalServerError, ksapi.ErrCodeInternal, "Failed to claim pairing token", nil)
 	}
 	if token.TenantID != parsed.TenantID || token.TokenHash != parsed.TokenHash || token.Status != "used" || token.UsedAt == nil {
@@ -1103,6 +1168,68 @@ func (h workerRouteHandlers) ensureStoreWorkerOwnership(e *httpx.Event, token co
 	return nil
 }
 
+var tokenOnlyRegistrationKeys = []string{
+	runtimeLeaseIDKey, "runtime_lease_id", "planned_server_id", "spec_node_id",
+	"provider_operation_id", guardbootstrap.MetadataOperationID, guardbootstrap.MetadataCloudInitSHA256,
+}
+
+var substrateOmittedRegistrationKeys = []string{
+	nodehandoff.KeyRequestedServices, "stackkit_foundation",
+	nodehandoff.KeyServerRemoteHost, nodehandoff.KeyServerRemoteUser, nodehandoff.KeyServerRemotePort,
+	nodehandoff.KeyServerRemoteAuthMethod, nodehandoff.KeyServerRemoteCredential,
+	nodehandoff.KeyServerRemoteSSHKey, nodehandoff.KeyServerRemoteUseSudo,
+}
+
+// registrationTags drops the free-form registration tags a host may not
+// supply. Lease, planned-server, managed-bootstrap and hosting facts are
+// written only when the owner's capability is minted; a hypervisor runs no
+// StackKit and is never provisioned over SSH, so its tags cannot reintroduce
+// the services or SSH facts its pairing omits.
+func registrationTags(raw string, tokenMetadata map[string]any) string {
+	refused := map[string]bool{nodehandoff.KeyRuntimeEnvironmentClass: true}
+	for _, key := range tokenOnlyRegistrationKeys {
+		refused[key] = true
+	}
+	if nodehandoff.StringFromMap(tokenMetadata, nodehandoff.KeyServerNodeRole) == "substrate" {
+		for _, key := range substrateOmittedRegistrationKeys {
+			refused[key] = true
+		}
+	}
+	kept := []string{}
+	for _, part := range strings.Split(raw, ",") {
+		part = strings.TrimSpace(part)
+		if part == "" {
+			continue
+		}
+		key, _, _ := strings.Cut(part, "=")
+		if refused[strings.TrimSpace(key)] {
+			continue
+		}
+		kept = append(kept, part)
+	}
+	return strings.Join(kept, ",")
+}
+
+// hostDeclaredSubstratePairing turns an ordinary pairing token redeemed by a
+// Proxmox host into the same enrollment a hypervisor pairing token produces:
+// no StackKit, no requested services, no planned stack server and no stack
+// scope, so the host can never be selected as a StackKit target and stays
+// pending like every hypervisor until the owner binds it.
+func hostDeclaredSubstratePairing(token controlplane.PairingToken) controlplane.PairingToken {
+	metadata := make(map[string]any, len(token.Metadata)+1)
+	for key, value := range token.Metadata {
+		metadata[key] = value
+	}
+	for _, key := range append([]string{"spec_node_id", "planned_server_id"}, substrateOmittedRegistrationKeys...) {
+		delete(metadata, key)
+	}
+	metadata[nodehandoff.KeyServerNodeRole] = "substrate"
+	metadata[nodehandoff.KeyRequestedServices] = []string{}
+	token.Metadata = metadata
+	token.StackID = ""
+	return token
+}
+
 // storeWorkerContext carries the derived (non-payload) values needed to build a
 // control-plane Worker, keeping buildStoreWorker within the argument budget.
 type storeWorkerContext struct {
@@ -1117,12 +1244,15 @@ type storeWorkerContext struct {
 // buildStoreWorker maps a validated pairing token plus registration payload into
 // the control-plane Worker upserted on registration.
 func buildStoreWorker(token controlplane.PairingToken, req workerRegistrationRequest, ctx storeWorkerContext) controlplane.Worker {
-	metadata := workerRegistrationMetadata(token.Metadata, req.Tags)
+	rawTags := registrationTags(req.Tags, token.Metadata)
+	metadata := workerRegistrationMetadata(token.Metadata, rawTags)
 	workerType := strings.TrimSpace(req.Type)
 	if role := nodehandoff.StringFromMap(metadata, nodehandoff.KeyServerNodeRole); role != "" {
 		workerType = nodehandoff.WorkerTypeForNodeRole(role)
 	}
-	tags := nodehandoff.MergeTags(req.Tags, metadata)
+	// The stored tags are parsed again by stack operations and deploy payloads,
+	// so they hold only what registration may supply plus the token's facts.
+	tags := nodehandoff.MergeTags(rawTags, metadata)
 	resources := workerRegistrationResources(metadata)
 	if ctx.agentHash != "" {
 		if resources == nil {
@@ -1183,7 +1313,7 @@ func buildStoreWorker(token controlplane.PairingToken, req workerRegistrationReq
 }
 
 func workerRegistrationMetadata(tokenMetadata map[string]any, rawTags string) map[string]any {
-	metadata := nodehandoff.MergeMetadata(tokenMetadata, nodehandoff.MetadataFromTags(rawTags))
+	metadata := nodehandoff.MergeMetadata(tokenMetadata, nodehandoff.MetadataFromTags(registrationTags(rawTags, tokenMetadata)))
 	// A hypervisor role is an owner-approved enrollment class, never a free-form tag.
 	if nodehandoff.StringFromMap(metadata, nodehandoff.KeyServerNodeRole) == "substrate" && nodehandoff.StringFromMap(tokenMetadata, nodehandoff.KeyServerNodeRole) != "substrate" {
 		metadata[nodehandoff.KeyServerNodeRole] = nodehandoff.NormalizeNodeRole(nodehandoff.StringFromMap(tokenMetadata, nodehandoff.KeyServerNodeRole))

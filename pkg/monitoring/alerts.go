@@ -65,6 +65,9 @@ type AlertState struct {
 	ActiveSince *time.Time        `json:"active_since"` // When condition first became true
 	FiredAt     *time.Time        `json:"fired_at"`     // When alert was actually sent (after For duration)
 	LastEval    time.Time         `json:"last_eval"`
+	// Private state, never part of API responses or metric labels.
+	pending  map[string][]Alert
+	revision int64
 }
 
 // Key is shared by the engine and its durable and in-memory stores.
@@ -107,17 +110,32 @@ type AlertStateStore interface {
 	UpsertState(ctx context.Context, state AlertState) error
 }
 
+// SetSuppression installs the check that freezes the alerts of a server for
+// as long as it answers true (the owner's maintenance window): no alert of
+// that server starts, fires or resolves while it holds. Nil removes it.
+func (e *AlertEngine) SetSuppression(suppressed func(ctx context.Context, tenantID, serverID string, at time.Time) bool) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	e.suppressed = suppressed
+}
+
+func (e *AlertEngine) isSuppressed(ctx context.Context, key AlertStateKey, at time.Time) bool {
+	return e.suppressed != nil && key.TenantID != "" && key.ServerID != "" && e.suppressed(ctx, key.TenantID, key.ServerID, at)
+}
+
 // AlertEngine evaluates PromQL alert rules against the active monitoring backend
 // on a schedule.
 type AlertEngine struct {
 	backend         MetricsQueryBackend
 	notifier        Notifier
+	outboxes        map[string]Notifier
 	store           AlertStateStore
 	rules           []AlertRule
 	rulesByName     map[string]AlertRule
 	states          map[AlertStateKey]*AlertState
 	hydratedTenants map[string]bool
 	startupHydrated bool
+	suppressed      func(ctx context.Context, tenantID, serverID string, at time.Time) bool
 	interval        time.Duration
 	logger          *slog.Logger
 	mu              sync.RWMutex
@@ -125,6 +143,9 @@ type AlertEngine struct {
 
 // AlertEngineConfig configures the alert evaluation engine.
 type AlertEngineConfig struct {
+	// Outboxes have stable names and idempotent enqueue keys. A delivery
+	// can be retried if the process stops between enqueue and acknowledgement.
+	Outboxes []Notifier
 	Interval time.Duration // Evaluation interval (default: 30s)
 	Logger   *slog.Logger
 	Store    AlertStateStore
@@ -147,9 +168,14 @@ func NewAlertEngine(backend MetricsQueryBackend, notifier Notifier, rules []Aler
 		rulesByName[r.Name] = rulesCopy[i]
 	}
 
+	outboxes := make(map[string]Notifier, len(cfg.Outboxes))
+	for _, outbox := range cfg.Outboxes {
+		outboxes[outbox.Name()] = outbox
+	}
 	return &AlertEngine{
 		backend:         backend,
 		notifier:        notifier,
+		outboxes:        outboxes,
 		store:           cfg.Store,
 		rules:           rulesCopy,
 		rulesByName:     rulesByName,
@@ -268,7 +294,6 @@ func (e *AlertEngine) hydrateAllKnownTenants(ctx context.Context) {
 		e.mu.Unlock()
 		return
 	}
-	e.startupHydrated = true
 	e.mu.Unlock()
 
 	tenants, err := e.store.ListKnownTenants(ctx)
@@ -278,8 +303,12 @@ func (e *AlertEngine) hydrateAllKnownTenants(ctx context.Context) {
 	}
 	e.mu.Lock()
 	defer e.mu.Unlock()
+	e.startupHydrated = true
 	for _, tenantID := range tenants {
 		e.hydrateTenantLocked(ctx, tenantID)
+		if !e.hydratedTenants[tenantID] {
+			e.startupHydrated = false
+		}
 	}
 }
 
@@ -293,21 +322,27 @@ func (e *AlertEngine) hydrateTenantLocked(ctx context.Context, tenantID string) 
 		return
 	}
 	e.hydratedTenants[tenantID] = true
+	// A failed commit invalidates the entire local snapshot, including
+	// timers another replica may already have retired.
+	for key := range e.states {
+		if key.TenantID == tenantID {
+			delete(e.states, key)
+		}
+	}
 	for _, state := range persisted {
 		key := state.Key()
 		if key.RuleName == "" {
 			continue
 		}
 		configured, ok := e.rulesByName[key.RuleName]
-		if !ok {
+		if !ok && len(state.pending) == 0 {
 			// Skip persisted rows for rules that are no longer configured so
 			// removed or renamed rules never remain stuck firing forever.
 			continue
 		}
-		if _, exists := e.states[key]; exists {
-			continue
+		if ok {
+			state.Rule = cloneAlertRule(configured)
 		}
-		state.Rule = cloneAlertRule(configured)
 		state.TenantID = key.TenantID
 		state.ServerID = key.ServerID
 		state.Labels = cloneLabels(state.Labels)
@@ -415,9 +450,22 @@ type evaluatedSample struct {
 }
 
 func (e *AlertEngine) evaluate(ctx context.Context) {
+	e.hydrateAllKnownTenants(ctx)
+	optional := e.evaluateLocked(ctx)
+	if e.notifier != nil {
+		for _, alert := range optional {
+			if err := e.notifier.Notify(ctx, alert); err != nil {
+				e.logger.Warn("optional alert delivery failed", "rule", alert.RuleName, "notifier", e.notifier.Name())
+			}
+		}
+	}
+}
+
+func (e *AlertEngine) evaluateLocked(ctx context.Context) []Alert {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 
+	var optional []Alert
 	now := time.Now().UTC()
 
 	for _, rule := range e.rules {
@@ -434,10 +482,20 @@ func (e *AlertEngine) evaluate(ctx context.Context) {
 			key := sample.key
 			if key.TenantID != "" {
 				e.hydrateTenantLocked(ctx, key.TenantID)
+				if e.store != nil && !e.hydratedTenants[key.TenantID] {
+					continue
+				}
 			}
 			seenKeys[key] = true
+			if e.isSuppressed(ctx, key, now) {
+				continue
+			}
 
 			state, exists := e.states[key]
+			var previous AlertState
+			if exists {
+				previous = *state
+			}
 			if !exists {
 				state = &AlertState{
 					TenantID: key.TenantID,
@@ -453,6 +511,7 @@ func (e *AlertEngine) evaluate(ctx context.Context) {
 			state.Labels = cloneLabels(sample.labels)
 
 			changed := false
+			var transition *Alert
 			if !state.Active {
 				// Transition: inactive -> pending
 				state.Active = true
@@ -471,33 +530,24 @@ func (e *AlertEngine) evaluate(ctx context.Context) {
 				changed = true
 				e.logger.Info("alert fired", "rule", rule.Name, "tenant_id", key.TenantID, "server_id", key.ServerID, "severity", rule.Severity, "value", state.Value)
 
-				if e.store != nil && key.TenantID != "" {
-					if err := e.store.UpsertState(ctx, cloneAlertState(*state)); err != nil {
-						e.logger.Warn("alert store persist failed", "rule", rule.Name, "tenant_id", key.TenantID, "server_id", key.ServerID, "error", err)
-					}
-					changed = false
-				}
-
-				// Send notification
-				if e.notifier != nil {
-					alert := Alert{
-						RuleName: rule.Name,
-						Severity: rule.Severity,
-						Message:  rule.Message,
-						Value:    state.Value,
-						Labels:   state.EffectiveLabels(),
-						FiredAt:  firedAt,
-					}
-					if err := e.notifier.Notify(ctx, alert); err != nil {
-						e.logger.Warn("alert notify failed", "rule", rule.Name, "tenant_id", key.TenantID, "server_id", key.ServerID, "notifier", e.notifier.Name(), "error", err)
-					}
+				transition = &Alert{
+					RuleName: rule.Name,
+					Severity: rule.Severity,
+					Message:  rule.Message,
+					Value:    state.Value,
+					Labels:   state.EffectiveLabels(),
+					FiredAt:  firedAt,
 				}
 			}
 
-			if changed && e.store != nil && key.TenantID != "" {
-				if err := e.store.UpsertState(ctx, cloneAlertState(*state)); err != nil {
-					e.logger.Warn("alert store persist failed", "rule", rule.Name, "tenant_id", key.TenantID, "server_id", key.ServerID, "error", err)
+			if changed && !e.commitTransition(ctx, state, transition) {
+				if exists {
+					*state = previous
+				} else {
+					delete(e.states, key)
 				}
+			} else if transition != nil {
+				optional = append(optional, *transition)
 			}
 		}
 
@@ -506,6 +556,12 @@ func (e *AlertEngine) evaluate(ctx context.Context) {
 		var runningErr error
 		for key, state := range e.states {
 			if key.RuleName != rule.Name || seenKeys[key] {
+				continue
+			}
+			if e.store != nil && key.TenantID != "" && !e.hydratedTenants[key.TenantID] {
+				continue
+			}
+			if e.isSuppressed(ctx, key, now) {
 				continue
 			}
 			state.LastEval = now
@@ -531,27 +587,16 @@ func (e *AlertEngine) evaluate(ctx context.Context) {
 			e.logger.Info("alert resolved", "rule", rule.Name, "tenant_id", key.TenantID, "server_id", key.ServerID)
 			resolvedLabels := state.EffectiveLabels()
 			wasFiredAt := state.FiredAt
+			previous := *state
 
 			state.Active = false
 			state.ActiveSince = nil
 			state.FiredAt = nil
 			state.Value = 0
 
-			if e.store != nil && key.TenantID != "" {
-				if err := e.store.UpsertState(ctx, cloneAlertState(*state)); err != nil {
-					e.logger.Warn("alert store resolve persist failed", "rule", rule.Name, "tenant_id", key.TenantID, "server_id", key.ServerID, "error", err)
-				}
-			}
-
-			if key.RuleName == containerDownRule {
-				// Avoid retaining every historical container in the engine.
-				delete(e.states, key)
-				if key.ContainerName == "" || !running[key] {
-					continue
-				}
-			}
-			if e.notifier != nil && wasFiredAt != nil {
-				resolved := Alert{
+			var resolved *Alert
+			if wasFiredAt != nil && (key.RuleName != containerDownRule || (key.ContainerName != "" && running[key])) {
+				resolved = &Alert{
 					RuleName:   rule.Name,
 					Severity:   "resolved",
 					Message:    fmt.Sprintf("RESOLVED: %s", rule.Message),
@@ -564,12 +609,117 @@ func (e *AlertEngine) evaluate(ctx context.Context) {
 					resolved.Message = "The container is running again."
 					resolved.Value = 1
 				}
-				if err := e.notifier.Notify(ctx, resolved); err != nil {
-					e.logger.Warn("alert resolve notify failed", "rule", rule.Name, "tenant_id", key.TenantID, "server_id", key.ServerID, "error", err)
-				}
+			}
+			if !e.commitTransition(ctx, state, resolved) {
+				*state = previous
+			} else if resolved != nil {
+				optional = append(optional, *resolved)
 			}
 		}
 	}
+	e.flushDeliveries(ctx)
+	return optional
+}
+
+// Commit the transition and immutable outbox inputs together. Optional
+// webhooks and Telegram remain best-effort and are never replayed.
+func (e *AlertEngine) commitTransition(ctx context.Context, state *AlertState, alert *Alert) bool {
+	if alert != nil && len(e.outboxes) > 0 && state.TenantID != "" {
+		next := make(map[string][]Alert, len(state.pending)+len(e.outboxes))
+		for name, queue := range state.pending {
+			next[name] = queue
+		}
+		for name := range e.outboxes {
+			next[name] = append(next[name], *alert)
+		}
+		state.pending = next
+	}
+	return e.persist(ctx, state)
+}
+
+func (e *AlertEngine) persist(ctx context.Context, state *AlertState) bool {
+	if e.store == nil || state.TenantID == "" {
+		return true
+	}
+	if err := e.store.UpsertState(ctx, cloneAlertState(*state)); err != nil {
+		// Commit may have succeeded even if its response was lost. Reload
+		// this tenant before trusting either the timer or the delivery cursor.
+		e.logger.Warn("alert store persist failed", "rule", state.Rule.Name, "tenant_id", state.TenantID, "error", err)
+		delete(e.hydratedTenants, state.TenantID)
+		e.startupHydrated = false
+		return false
+	}
+	state.revision = state.nextRevision()
+	return true
+}
+
+// A retired container may reappear with the same name. Start its new timer
+// at a fresh revision so a stale acknowledgement cannot overwrite it.
+func (state AlertState) nextRevision() int64 {
+	return max(state.revision+1, state.LastEval.UnixMicro())
+}
+
+func (e *AlertEngine) flushDeliveries(ctx context.Context) {
+	cutoff := time.Now().UTC().Add(-15 * 24 * time.Hour)
+	for key, state := range e.states {
+		if e.store != nil && state.TenantID != "" && !e.hydratedTenants[state.TenantID] {
+			continue
+		}
+		for name, queue := range state.pending {
+			if len(queue) == 0 {
+				delete(state.pending, name)
+				if !e.persist(ctx, state) {
+					break
+				}
+				continue
+			}
+			// Process the oldest transition first for each destination. A
+			// failed channel cannot block a different outbox or a later tick.
+			alert := queue[0]
+			outbox := e.outboxes[name]
+			switch {
+			case !matchesAlertScope(key, alert):
+				// Never redirect an old alert to a new tenant or server.
+				e.logger.Warn("discarding mismatched alert delivery", "rule", key.RuleName, "destination", name)
+			case outbox == nil:
+				// Allow a temporarily disabled destination to return before
+				// retiring its oldest event with the default metrics window.
+				at := alert.FiredAt
+				if alert.ResolvedAt != nil {
+					at = *alert.ResolvedAt
+				}
+				if !at.Before(cutoff) {
+					continue
+				}
+				e.logger.Warn("expired disabled alert destination", "rule", key.RuleName, "destination", name)
+			default:
+				if err := outbox.Notify(ctx, alert); err != nil {
+					e.logger.Warn("alert enqueue failed", "rule", key.RuleName, "destination", name)
+					continue
+				}
+			}
+			if len(queue) == 1 {
+				delete(state.pending, name)
+			} else {
+				state.pending[name] = queue[1:]
+			}
+			if !e.persist(ctx, state) {
+				break
+			}
+		}
+		_, configured := e.rulesByName[key.RuleName]
+		if (!configured || (!state.Active && key.RuleName == containerDownRule)) && len(state.pending) == 0 {
+			delete(e.states, key)
+		}
+	}
+}
+
+func matchesAlertScope(key AlertStateKey, alert Alert) bool {
+	labels := alert.Labels
+	return key.TenantID != "" && key.TenantID == firstLabelValue(labels, "organization_id", "tenant_id") &&
+		key.TenantID == firstLabelValue(labels, "tenant_id", "organization_id") &&
+		key.ServerID == firstLabelValue(labels, "server_id", "runtime_server_id", "agent_id", "worker_id", "node_id", "hostname", "host", "instance") &&
+		key.RuleName == alert.RuleName && key.ContainerName == ContainerAlertName(alert.RuleName, labels)
 }
 
 func (e *AlertEngine) runningContainers(ctx context.Context, rule AlertRule, now time.Time) (map[AlertStateKey]bool, error) {
@@ -701,6 +851,13 @@ func cloneAlertRule(rule AlertRule) AlertRule {
 }
 
 func cloneAlertState(state AlertState) AlertState {
+	if len(state.pending) > 0 {
+		pending := make(map[string][]Alert, len(state.pending))
+		for name, queue := range state.pending {
+			pending[name] = append([]Alert(nil), queue...)
+		}
+		state.pending = pending
+	}
 	state.Rule = cloneAlertRule(state.Rule)
 	state.Labels = cloneLabels(state.Labels)
 	if state.ActiveSince != nil {

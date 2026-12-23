@@ -119,6 +119,18 @@ func (o *Options) defaults() {
 
 func (o *Options) path(p string) string { return filepath.Join(o.Root, p) }
 
+// installTerminalUnits writes and enables the terminal units on a fresh or an
+// already split installation, from the constants convergence writes (design
+// 8.2, fresh installs). A migration from the legacy root layout leaves them
+// to the split daemon's convergence, so a migration that rolls back leaves
+// none behind. A failure does not fail the install: the units stay stale and
+// the daemon's convergence retries them.
+func installTerminalUnits(ctx context.Context, opts *Options) {
+	if _, err := ConvergeTerminalUnits(ctx, *opts); err != nil {
+		opts.Log.Warn("guard_terminal_units_pending", "error", err.Error())
+	}
+}
+
 func lookupUser(name string) (int, int, error) {
 	account, err := user.Lookup(name)
 	if err != nil {
@@ -230,6 +242,9 @@ func Apply(ctx context.Context, opts Options) (Result, error) {
 		return result, errors.New("a prepared layout trial must be reconciled before another migration")
 	} else if !errors.Is(err, os.ErrNotExist) {
 		return result, err
+	}
+	if !legacy {
+		installTerminalUnits(ctx, &opts)
 	}
 	if readErr == nil && !legacy {
 		// A verified split installation already has custody under the daemon.
@@ -1063,6 +1078,25 @@ func (o *Options) chownBeneath(root *os.Root, rel string, uid, gid int) error {
 		return o.ChownBeneath(root, rel, uid, gid)
 	}
 	return root.Lchown(rel, uid, gid)
+}
+
+// ConvergeRILKeysUnit brings the key refresh unit of an installed Guard to this
+// release's text. Only that unit is written, and only when it differs.
+func ConvergeRILKeysUnit(ctx context.Context, opts Options) error {
+	opts.defaults()
+	path := filepath.Join(opts.path(systemdDir), RILKeysUnit)
+	installed, err := os.ReadFile(path) // #nosec G304 -- a fixed systemd unit path.
+	if err != nil {
+		return err
+	}
+	text := RILKeysUnitText(UnitParams{BinaryPath: opts.BinaryPath})
+	if string(installed) == text {
+		return nil
+	}
+	if err := writeFile(path, text, 0o644, true); err != nil {
+		return err
+	}
+	return opts.Runner.Run(ctx, "systemctl", "daemon-reload")
 }
 
 // writeFile writes text atomically. Without overwrite an existing file is kept,

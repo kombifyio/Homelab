@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"github.com/kombifyio/homelab/pkg/guardbinding"
+	"github.com/kombifyio/homelab/pkg/stackkitcommand"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -51,7 +52,7 @@ func NewLegacyRoot(executor *agentpkg.StackKitExecutor, opts Options) *LegacyRoo
 		l.hostErr = err
 		return l
 	}
-	l.host, l.hostErr = NewHost(HostConfig{StackKit: executor, Updater: updater, StateDir: opts.StateDir, HandoffDir: opts.HandoffDir})
+	l.host, l.hostErr = NewHost(HostConfig{StackKit: executor, Updater: updater, StateDir: opts.StateDir, HandoffDir: opts.HandoffDir, CommandDir: opts.CommandDir})
 	if l.hostErr == nil {
 		l.StackKitExecutor = l.host.cfg.StackKit
 		l.candidateServer = &Server{Backend: l.host, Replay: &FileReplay{Dir: filepath.Join(opts.StateDir, "admitted")}, Pins: func() ([]guardbinding.PinnedKey, error) {
@@ -61,8 +62,14 @@ func NewLegacyRoot(executor *agentpkg.StackKitExecutor, opts Options) *LegacyRoo
 	return l
 }
 
-// AdmitsUnsigned reports whether this Guard's own environment admits unsigned
-// builds.
+func (l *LegacyRoot) InstalledUpdateSupport(ctx context.Context) (*stackkitcommand.InstalledUpdateSupport, error) {
+	if l.host == nil {
+		return nil, deny(CodeUnavailable, "installed update support unavailable")
+	}
+	return l.host.InstalledUpdateSupport(ctx)
+}
+
+// AdmitsUnsigned reports whether this Guard's own environment admits unsigned builds.
 func (l *LegacyRoot) AdmitsUnsigned() bool {
 	return envTrue(l.opts.Getenv("HOMELAB_GUARD_ALLOW_UNSIGNED_UPDATES"))
 }
@@ -98,7 +105,16 @@ func (l *LegacyRoot) EnsureHomelabRuntime(ctx context.Context, cfg agentpkg.Home
 	}
 	// Unlike the split executor there is no supervised trial: the caller
 	// restarts the Guard, and .prev is kept for a manual rollback.
+	// A command takes the same lock before it starts, so the wait for the
+	// running one must not keep it.
+	l.mu.Unlock()
+	release, err := cfg.Hold(ctx)
+	l.mu.Lock()
+	if err != nil {
+		return result, err
+	}
 	if err := updater.switchTo(".next"); err != nil {
+		release()
 		return result, err
 	}
 	_ = os.Remove(updater.path(stagedFile))

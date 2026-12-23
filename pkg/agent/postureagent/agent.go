@@ -52,6 +52,7 @@ const (
 
 	hostSecurityCommand = "stackkit host security verify"
 	backupStatusCommand = "stackkit backup status"
+	driveStatusCommand  = "stackkit drive status"
 	commandResultSchema = "stackkit.command-result/v1"
 )
 
@@ -357,7 +358,7 @@ func SecurityReport(observation guardexec.Observation) *guardposture.SecurityRep
 	return &guardposture.SecurityReport{Status: guardposture.ObservationFailed, ReasonCode: guardposture.ReasonObservationFailed}
 }
 
-// BackupReport reduces `stackkit backup status` to the receipt states and times
+// BackupReport reduces `stackkit backup status` to receipt states, times and opaque photo references
 // the control plane judges. Nothing else of the repository leaves the host.
 func BackupReport(observation guardexec.Observation) *guardposture.BackupReport {
 	if observation.Reason != "" {
@@ -372,8 +373,9 @@ func BackupReport(observation guardexec.Observation) *guardposture.BackupReport 
 				} `json:"warning"`
 				Ready   bool `json:"ready"`
 				History *struct {
-					Snapshot      receipt `json:"snapshot"`
-					StagedRestore receipt `json:"stagedRestore"`
+					PhotoLibraries []guardposture.PhotoLibrary `json:"photoLibraries"`
+					Snapshot       receipt                     `json:"snapshot"`
+					StagedRestore  receipt                     `json:"stagedRestore"`
 				} `json:"history"`
 			}
 			if json.Unmarshal(data, &status) == nil && status.History != nil {
@@ -384,15 +386,49 @@ func BackupReport(observation guardexec.Observation) *guardposture.BackupReport 
 					}
 					reason = status.Warning.ReasonCode
 				}
+				// A refused description explains more than the missing schedule it causes.
+				if observation.BackupSetupFailed && reason == "" {
+					reason = stackkitcommand.BackupConfigurationStale
+				}
 				return &guardposture.BackupReport{
-					Status: guardposture.ObservationObserved, Ready: status.Ready, ReasonCode: reason,
-					SnapshotState: status.History.Snapshot.State, LastSnapshotAt: status.History.Snapshot.RecordedAt,
+					DriveCopy: driveCopy(observation.DriveStatus),
+					Status:    guardposture.ObservationObserved, Ready: status.Ready, ReasonCode: reason,
+					PhotoLibraries: guardposture.ValidPhotoLibraries(status.History.PhotoLibraries),
+					SnapshotState:  status.History.Snapshot.State, LastSnapshotAt: status.History.Snapshot.RecordedAt,
 					RestoreState: status.History.StagedRestore.State, LastRestoreAt: status.History.StagedRestore.RecordedAt,
 				}
 			}
 		}
+	} else if reason := stackkitcommand.BackupStatusRefusal(observation.Stdout); reason != "" {
+		// StackKits named why there is nothing to read. It stays a failed
+		// observation, so earlier receipts keep aging and nothing reads as fresh.
+		return &guardposture.BackupReport{Status: guardposture.ObservationFailed, ReasonCode: reason}
 	}
 	return &guardposture.BackupReport{Status: guardposture.ObservationFailed, ReasonCode: guardposture.ReasonObservationFailed}
+}
+
+// driveCopy reduces `stackkit drive status` to the state and time of the copy.
+// Anything unreadable is left out, which the control plane reads as not observed.
+func driveCopy(stdout []byte) *guardposture.DriveCopy {
+	data, ok := unwrap(stdout, driveStatusCommand)
+	if !ok {
+		return nil
+	}
+	var status stackkitcommand.DriveStatus
+	if json.Unmarshal(data, &status) != nil || status.APIVersion != stackkitcommand.DriveStatusSchema ||
+		!guardposture.KnownDriveCopyState(status.State) ||
+		(status.Drive == nil && status.State != guardposture.DriveCopyNotSelected) {
+		return nil
+	}
+	out := &guardposture.DriveCopy{State: status.State, Connected: status.Connected, Running: status.Running}
+	if status.Drive != nil && status.Drive.LastCopy != nil {
+		at, err := time.Parse(time.RFC3339, status.Drive.LastCopy.CompletedAt)
+		if err != nil {
+			return nil
+		}
+		out.LastCopyAt = &at
+	}
+	return out
 }
 
 // boundedReason keeps a reason code a bounded token.

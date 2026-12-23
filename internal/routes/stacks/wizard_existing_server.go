@@ -16,6 +16,7 @@ import (
 	"github.com/kombifyio/homelab/pkg/core"
 	"github.com/kombifyio/homelab/pkg/httpx"
 	"github.com/kombifyio/homelab/pkg/jobs"
+	"github.com/kombifyio/homelab/pkg/layout"
 	"github.com/kombifyio/homelab/pkg/orchestrator"
 	"github.com/kombifyio/homelab/pkg/specv2"
 	"github.com/kombifyio/homelab/pkg/unifier"
@@ -28,6 +29,14 @@ import (
 type WizardExistingServers interface {
 	Resolve(context.Context, WizardExistingServerRequest) error
 	Assign(context.Context, WizardExistingServerRequest) error
+	// Release undoes an assignment this run made before any rollout.
+	Release(context.Context, WizardExistingServerRequest) error
+	// SiteKind is "home" or "cloud" as the server's enrollment recorded it,
+	// empty when unknown.
+	SiteKind(context.Context, WizardExistingServerRequest) (string, error)
+	// PublicIPv4 is the server's first globally routable public IPv4 from
+	// its runtime record; false when it has none.
+	PublicIPv4(context.Context, WizardExistingServerRequest) (netip.Addr, bool, error)
 }
 
 type WizardExistingServerRequest struct {
@@ -71,16 +80,75 @@ func (h wizardRunHandlers) runWizardExistingServer(e *httpx.Event, run *wizardRu
 	if h.cfg.ExistingServers == nil || h.crud.orch == nil {
 		return httpx.Error(e, http.StatusServiceUnavailable, ksapi.ErrCodeUnavailable, "Existing-server installation authority is unavailable", nil)
 	}
+	isModernFound := run.request.Intent.KitAssignment.KitSlug == specv2.KitSlugModern
+	stackID := deterministicStackID(run.tenantID, run.ownerID, run.key)
 	target := WizardExistingServerRequest{
 		TenantID: run.tenantID, OwnerID: run.ownerID,
-		StackID:  deterministicStackID(run.tenantID, run.ownerID, run.key),
+		StackID:  stackID,
 		ServerID: strings.TrimSpace(run.request.Intent.Server.ExistingServerID),
+	}
+	var cloudTarget *WizardExistingServerRequest
+	if isModernFound {
+		// admitModernFounding already required the flag and two distinct
+		// servers; each must also sit where its role needs it.
+		target.SpecNodeID = "home-main"
+		cloudTarget = &WizardExistingServerRequest{
+			TenantID: run.tenantID, OwnerID: run.ownerID, StackID: stackID,
+			ServerID: strings.TrimSpace(run.request.Intent.Server.CloudServerID), SpecNodeID: "cloud-edge",
+		}
+		if cloudTarget.ServerID == "" || cloudTarget.ServerID == target.ServerID {
+			return httpx.Error(e, http.StatusBadRequest, ksapi.ErrCodeValidation,
+				"Modern Homelab needs one connected server at home and one connected Cloud server", wizardRunDetails(
+					"wizard_modern_two_servers_required", false, "Choose a server at home and a Cloud server",
+					"Modern Homelab joins one of your servers at home with one of your Cloud servers. Choose both before you continue."))
+		}
+		for _, role := range []struct {
+			request WizardExistingServerRequest
+			want    string
+			code    string
+			title   string
+			body    string
+		}{
+			{target, layout.SiteKindHome, "wizard_modern_home_server_not_home", "Choose a server at home",
+				"Modern Homelab keeps your data on a server at home. Choose a server you connected as a server at home."},
+			{*cloudTarget, layout.SiteKindCloud, "wizard_modern_cloud_server_not_cloud", "Choose a Cloud server",
+				"Modern Homelab reaches the internet through a Cloud server. Choose a server you connected as a Cloud server."},
+		} {
+			site, err := h.cfg.ExistingServers.SiteKind(e.Request.Context(), role.request)
+			if err != nil {
+				return writeWizardExistingServerError(e, err)
+			}
+			if site != role.want {
+				return httpx.Error(e, http.StatusConflict, ksapi.ErrCodeConflict, role.title, wizardRunDetails(role.code, false, role.title, role.body))
+			}
+		}
+		// The home server dials the Cloud server over the inter-site link,
+		// so the Cloud server needs a globally routable public IPv4.
+		if _, ok, err := h.cfg.ExistingServers.PublicIPv4(e.Request.Context(), *cloudTarget); err != nil {
+			return writeWizardExistingServerError(e, err)
+		} else if !ok {
+			return httpx.Error(e, http.StatusConflict, ksapi.ErrCodeConflict, "The Cloud server has no public address", wizardRunDetails(
+				"modern_cloud_no_public_address", false, "The Cloud server has no public address",
+				"Choose a Cloud server with a public IPv4 address."))
+		}
 	}
 	if err := h.cfg.ExistingServers.Resolve(e.Request.Context(), target); err != nil {
 		return writeWizardExistingServerError(e, err)
 	}
-	if handled, err := h.recheckExistingServerAttestedCapacity(e, run, target.ServerID); handled {
+	if cloudTarget != nil {
+		if err := h.cfg.ExistingServers.Resolve(e.Request.Context(), *cloudTarget); err != nil {
+			return writeWizardExistingServerError(e, err)
+		}
+	}
+	// Capacity is checked per role: the Home server carries the selected
+	// workloads; the Cloud server carries the edge alone.
+	if handled, err := h.recheckExistingServerAttestedCapacity(e, run, target.ServerID, true); handled {
 		return err
+	}
+	if cloudTarget != nil {
+		if handled, err := h.recheckExistingServerAttestedCapacity(e, run, cloudTarget.ServerID, false); handled {
+			return err
+		}
 	}
 	if err := h.crud.requireWalletCreateRight(e, run.ownerID); err != nil {
 		return err
@@ -110,9 +178,31 @@ func (h wizardRunHandlers) runWizardExistingServer(e *httpx.Event, run *wizardRu
 	}
 	// Re-read immediately before CAS: another installation may have claimed
 	// this host while the pinned CLI validated the requested configuration.
+	target.StackID = stack.Id
 	if err := h.cfg.ExistingServers.Assign(e.Request.Context(), target); err != nil {
 		h.recordWizardRunFailure(e.Request.Context(), run, controlplane.WizardRun{StackID: stack.Id}, "existing_server_assignment_failed")
 		return writeWizardExistingServerError(e, err)
+	}
+	cloudServerID := ""
+	if cloudTarget != nil {
+		// Admit and bind the Cloud VPS edge Guard agent to cloud-edge before
+		// dispatching rollout so runTypedStackKitApply -> modernRolloutSeam()
+		// resolves both home-main and cloud-edge deterministically.
+		cloudTarget.StackID = stack.Id
+		if assignErr := h.cfg.ExistingServers.Assign(e.Request.Context(), *cloudTarget); assignErr != nil {
+			// Nothing rolled out yet: the Home server goes back to the owner
+			// as a bare server instead of staying bound to a failed stack.
+			// The Cloud assignment can fail after it bound the server row;
+			// release both, the release is scoped and idempotent.
+			reason := "modern_cloud_server_assignment_failed"
+			retained, failure := h.releaseWizardServers(e.Request.Context(), assignErr, *cloudTarget, target)
+			if retained {
+				reason = "modern_cloud_server_assignment_failed_servers_retained"
+			}
+			h.recordWizardRunFailure(e.Request.Context(), run, controlplane.WizardRun{StackID: stack.Id}, reason)
+			return writeWizardExistingServerError(e, failure)
+		}
+		cloudServerID = cloudTarget.ServerID
 	}
 	jobSpec := createStackJobSpec(normalized)
 	jobSpec[stackConfigKeySpecV2] = projection.Spec
@@ -122,11 +212,22 @@ func (h wizardRunHandlers) runWizardExistingServer(e *httpx.Event, run *wizardRu
 		ExistingServerID: target.ServerID, AutoDeploy: true, OwnerSpecBootstrap: ownerSpecRuntimeBootstrap(access),
 	})
 	if err != nil {
-		h.recordWizardRunFailure(e.Request.Context(), run, controlplane.WizardRun{StackID: stack.Id}, "existing_server_deploy_failed")
+		reason := "existing_server_deploy_failed"
+		if cloudTarget != nil && h.stackNeverStarted(e.Request.Context(), run.tenantID, stack.Id) {
+			// A Modern founding bound two servers; with no rollout queued both
+			// go back to the owner as bare servers. A retry with the same key
+			// binds them again. A stack that is already provisioning or
+			// running keeps its servers.
+			var retained bool
+			if retained, err = h.releaseWizardServers(e.Request.Context(), err, *cloudTarget, target); retained {
+				reason = "existing_server_deploy_failed_servers_retained"
+			}
+		}
+		h.recordWizardRunFailure(e.Request.Context(), run, controlplane.WizardRun{StackID: stack.Id}, reason)
 		return writeWizardExistingServerError(e, err)
 	}
 	return h.finishWizardFound(e, run, wizardFoundOutcome{
-		stack: stack, name: stack.Name, serverID: target.ServerID, jobID: jobID,
+		stack: stack, name: stack.Name, serverID: target.ServerID, cloudServerID: cloudServerID, jobID: jobID,
 		autoDeploy: true, projection: projection, ownerSpecAccess: access,
 	})
 }
@@ -205,7 +306,7 @@ func (h wizardRunHandlers) resolveWizardJoinExistingServer(e *httpx.Event, run *
 		return true, writeWizardExistingServerError(e, err)
 	}
 	joiningServerID := strings.TrimSpace(run.request.Intent.Server.ExistingServerID)
-	if handled, capErr := h.recheckExistingServerAttestedCapacity(e, run, joiningServerID); handled || capErr != nil {
+	if handled, capErr := h.recheckExistingServerAttestedCapacity(e, run, joiningServerID, true); handled || capErr != nil {
 		return true, capErr
 	}
 	if handled, reachErr := h.validateJoinInterNodeReachability(e, run, stack, joiningServerID); handled || reachErr != nil {
@@ -327,7 +428,7 @@ func writeWizardExistingServerError(e *httpx.Event, err error) error {
 // for an enrolled owned host before assignment/Apply. Unknown or stale facts
 // never fabricate a block; a proven hardware/runtime deficit refuses cleanly
 // while retaining all user selections.
-func (h wizardRunHandlers) recheckExistingServerAttestedCapacity(e *httpx.Event, run *wizardRunState, serverID string) (bool, error) {
+func (h wizardRunHandlers) recheckExistingServerAttestedCapacity(e *httpx.Event, run *wizardRunState, serverID string, carriesWorkloads bool) (bool, error) {
 	if h.crud.runtimeFeatures == nil || h.crud.serverStore == nil || strings.TrimSpace(serverID) == "" {
 		return false, nil
 	}
@@ -335,18 +436,48 @@ func (h wizardRunHandlers) recheckExistingServerAttestedCapacity(e *httpx.Event,
 	if err != nil || !enabled {
 		return false, nil
 	}
+	workers, ok := h.existingServerFitWorkers(e.Request.Context(), run, serverID)
+	if !ok {
+		return false, nil
+	}
+	intent := run.request.Intent
+	fit := unifier.EvaluateServerFit(existingServerFitRequest(run, serverID, carriesWorkloads), unifier.WizardRecommendationInventory{
+		State:   "fresh",
+		Workers: workers,
+	})
+	if fit != nil && fit.Status == unifier.FitStatusDoesNotFit {
+		refusalClass := fit.RefusalClass
+		if refusalClass == "" {
+			refusalClass = unifier.RefusalClassHardwareFit
+		}
+		return true, httpx.Error(e, http.StatusConflict, ksapi.ErrCodeValidation, "Selected workloads exceed the selected server capacity", map[string]any{
+			detailsKeyReasonCode:      "server_hardware_incompatible",
+			detailsKeyRefusalClass:    refusalClass,
+			detailsKeyChoicesRetained: true,
+			detailsKeyRequestedIntent: intent,
+			detailsKeyRetryable:       false,
+			"server_fit":              fit,
+		})
+	}
+	return false, nil
+}
+
+// existingServerFitWorkers maps the owner's workers with their attested
+// facts, naming the selected server on its own worker. ok is false when no
+// worker evidence can be read; a capacity check then decides nothing.
+func (h wizardRunHandlers) existingServerFitWorkers(ctx context.Context, run *wizardRunState, serverID string) ([]core.Worker, bool) {
 	workerStore, ok := h.crud.serverStore.(controlplane.WorkerStore)
 	if !ok || workerStore == nil {
 		workerStore = h.cfg.Trust.Workers
 	}
 	if workerStore == nil {
-		return false, nil
+		return nil, false
 	}
-	records, err := workerStore.ListWorkersByTenant(e.Request.Context(), run.tenantID)
+	records, err := workerStore.ListWorkersByTenant(ctx, run.tenantID)
 	if err != nil {
-		return false, nil
+		return nil, false
 	}
-	server, serverErr := h.crud.serverStore.GetServerRuntime(e.Request.Context(), run.tenantID, serverID)
+	server, serverErr := h.crud.serverStore.GetServerRuntime(ctx, run.tenantID, serverID)
 	now := time.Now().UTC()
 	var workers []core.Worker
 	for _, record := range records {
@@ -359,34 +490,24 @@ func (h wizardRunHandlers) recheckExistingServerAttestedCapacity(e *httpx.Event,
 		}
 		workers = append(workers, existingServerWorkerFromRecord(record, mappedServerID, now))
 	}
+	return workers, true
+}
+
+// existingServerFitRequest is the selection a server must carry: everything
+// selected for the server that runs the workloads, the kit alone for a Modern
+// Cloud server that carries only the edge.
+func existingServerFitRequest(run *wizardRunState, serverID string, carriesWorkloads bool) core.WizardRecommendationRequest {
 	intent := run.request.Intent
-	fit := unifier.EvaluateServerFit(core.WizardRecommendationRequest{
-		KitSlug:             intent.KitAssignment.KitSlug,
-		DeploymentLane:      "self-hosted",
-		ServerFit:           &core.WizardServerFitRequest{ServerID: serverID, Source: "guard"},
-		Goals:               intent.Goals,
-		Services:            run.request.Services,
-		UseCaseSettings:     intent.UseCaseSettings,
-		UseCaseCapabilities: intent.UseCaseCapabilities,
-	}, unifier.WizardRecommendationInventory{
-		State:   "fresh",
-		Workers: workers,
-	})
-	if fit != nil && fit.Status == unifier.FitStatusDoesNotFit {
-		refusalClass := fit.RefusalClass
-		if refusalClass == "" {
-			refusalClass = unifier.RefusalClassHardwareFit
-		}
-		return true, httpx.Error(e, http.StatusConflict, ksapi.ErrCodeValidation, "Selected workloads exceed the selected server capacity", map[string]any{
-			"reason_code":      "server_hardware_incompatible",
-			"refusal_class":    refusalClass,
-			"choices_retained": true,
-			"requested_intent": intent,
-			"retryable":        false,
-			"server_fit":       fit,
-		})
+	request := core.WizardRecommendationRequest{
+		KitSlug:        intent.KitAssignment.KitSlug,
+		DeploymentLane: "self-hosted",
+		ServerFit:      &core.WizardServerFitRequest{ServerID: serverID, Source: "guard"},
 	}
-	return false, nil
+	if carriesWorkloads {
+		request.Goals, request.Services = intent.Goals, run.request.Services
+		request.UseCaseSettings, request.UseCaseCapabilities = intent.UseCaseSettings, intent.UseCaseCapabilities
+	}
+	return request
 }
 
 func (h wizardRunHandlers) validateJoinInterNodeReachability(e *httpx.Event, run *wizardRunState, stack *controlplane.Stack, joiningServerID string) (bool, error) {
@@ -575,4 +696,40 @@ func existingServerWorkerFromRecord(record controlplane.Worker, serverID string,
 		}
 	}
 	return worker
+}
+
+// Keys of a capacity refusal's details, beside detailsKeyReasonCode and
+// detailsKeyRetryable.
+const (
+	detailsKeyRefusalClass    = "refusal_class"
+	detailsKeyChoicesRetained = "choices_retained"
+	detailsKeyRequestedIntent = "requested_intent"
+)
+
+// releaseWizardServers returns servers this run bound to the owner as bare
+// servers. It reports whether any of them stayed bound, joining each release
+// error to the failure that caused the release.
+func (h wizardRunHandlers) releaseWizardServers(ctx context.Context, failure error, servers ...WizardExistingServerRequest) (bool, error) {
+	retained := false
+	for _, bound := range servers {
+		if releaseErr := h.cfg.ExistingServers.Release(ctx, bound); releaseErr != nil {
+			retained = true
+			failure = errors.Join(failure, releaseErr)
+		}
+	}
+	return retained, failure
+}
+
+// stackNeverStarted reports that the stack is readable and neither
+// provisioning nor running; anything else keeps its server bindings.
+func (h wizardRunHandlers) stackNeverStarted(ctx context.Context, tenantID, stackID string) bool {
+	current, err := h.crud.stackStore.GetStack(ctx, tenantID, stackID)
+	if err != nil || current == nil {
+		return false
+	}
+	switch strings.ToLower(strings.TrimSpace(current.Status)) {
+	case wizardRunStateProvisioning, "running":
+		return false
+	}
+	return true
 }

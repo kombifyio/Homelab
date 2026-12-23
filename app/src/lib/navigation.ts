@@ -13,7 +13,10 @@ import type { Component } from "svelte";
 import type { MessageKey } from "#lib/i18n.js";
 import {
   Activity,
+  BellRing,
   Boxes,
+  ChartLine,
+  Gauge,
   Home,
   LayoutGrid,
   Plus,
@@ -21,6 +24,7 @@ import {
   ShieldCheck,
   Users,
 } from "@lucide/svelte";
+import { creationHref } from "#lib/server-links.js";
 
 export interface NavItem {
   id: string;
@@ -55,53 +59,34 @@ export interface NavGroup {
  * Monitoring is one long page, so its children are in-page anchors, and every
  * anchor has a section on the page.
  *
+ * Services has none: its three views (all services, placement, installed use
+ * cases) are the tabs in the page's own header. The rail compares paths only,
+ * so a second list of the same views marked "All services" on every tab.
+ *
  * Servers have ONE place, the Dashboard's server rows: no rail entry or
  * flyout lists a separate "Servers" overview.
  */
-const servicesChildren: NavItem[] = [
-  {
-    id: "services-all",
-    href: "/services",
-    labelKey: "nav.allServices",
-    labelFallback: "All services",
-    icon: Boxes,
-  },
-  {
-    id: "services-placement",
-    href: "/services?tab=servers",
-    labelKey: "nav.servicesPlacement",
-    labelFallback: "Placement",
-    icon: Boxes,
-  },
-  {
-    id: "services-use-cases",
-    href: "/services?tab=use-cases",
-    labelKey: "ui.homelab.installedUseCases",
-    labelFallback: "Installed use cases",
-    icon: Boxes,
-  },
-];
 const monitoringChildren: NavItem[] = [
   {
     id: "monitoring-now",
     href: "/monitoring#now",
     labelKey: "nav.monitoring.now",
     labelFallback: "Right now",
-    icon: Activity,
+    icon: Gauge,
   },
   {
     id: "monitoring-alerts",
     href: "/monitoring#alerts",
     labelKey: "nav.monitoring.alerts",
     labelFallback: "Alerts",
-    icon: Activity,
+    icon: BellRing,
   },
   {
     id: "monitoring-history",
     href: "/monitoring#history",
     labelKey: "nav.monitoring.history",
     labelFallback: "History",
-    icon: Activity,
+    icon: ChartLine,
   },
 ];
 
@@ -112,10 +97,10 @@ const monitoringChildren: NavItem[] = [
 export const START_PAGE_HREF = "/dashboard";
 
 /**
- * Where a new homelab is created (the creation wizard). An owner who already
- * has servers first chooses between them and a new server.
+ * Where a homelab that does not exist yet is created: the creation wizard's
+ * `start` intent (see `creationHref`).
  */
-export const CREATE_HOMELAB_HREF = "/stacks/new";
+export const CREATE_HOMELAB_HREF = creationHref("start");
 
 /** Product settings; the Homelab tool tab lives under it. */
 export const SETTINGS_HREF = "/settings";
@@ -151,7 +136,7 @@ export const mainNavItems: NavItem[] = [
     id: "actors",
     href: "/actors",
     labelKey: "nav.actors",
-    labelFallback: "Team",
+    labelFallback: "People & devices",
     icon: Users,
   },
   {
@@ -160,7 +145,6 @@ export const mainNavItems: NavItem[] = [
     labelKey: "nav.services",
     labelFallback: "Services",
     icon: Boxes,
-    children: servicesChildren,
     anchor: "homelab-services-nav",
   },
   {
@@ -190,7 +174,7 @@ export const mainNavItems: NavItem[] = [
 export const homelabNavItems: NavItem[] = [
   {
     id: "add-use-cases",
-    href: CREATE_HOMELAB_HREF,
+    href: creationHref("add-use-cases"),
     labelKey: "nav.addUseCases",
     labelFallback: "Add use cases",
     icon: Plus,
@@ -205,7 +189,7 @@ export const homelabNavItems: NavItem[] = [
 ];
 
 /**
- * Grouped navigation for sidebar layout
+ * Grouped navigation for the sidebar layout: the one list of entries.
  */
 export const sidebarNavGroups: NavGroup[] = [
   {
@@ -221,75 +205,14 @@ export const sidebarNavGroups: NavGroup[] = [
 ];
 
 /**
- * Curated navigation items for SaaS embedded mode (inline tabs).
- * Keeps the embedded UI focused on the most relevant views.
+ * The same entries for SaaS embedded mode (inline tabs), in rail order.
+ * Cloud owns account navigation around the embed; the tool's own settings
+ * (the Homelab tab) and adding use cases stay reachable here, so every rail
+ * entry is a tab as well.
  */
-export const embeddedNavItems: NavItem[] = [
-  {
-    id: "embedded-dashboard",
-    href: START_PAGE_HREF,
-    labelKey: "nav.dashboard",
-    labelFallback: "Dashboard",
-    icon: Home,
-  },
-  {
-    id: "embedded-apps",
-    href: "/apps",
-    labelKey: "nav.apps",
-    labelFallback: "Apps",
-    icon: LayoutGrid,
-    phoneOnly: true,
-  },
-  {
-    id: "embedded-actors",
-    href: "/actors",
-    labelKey: "nav.actors",
-    labelFallback: "Team",
-    icon: Users,
-  },
-  {
-    id: "embedded-services",
-    href: "/services",
-    labelKey: "nav.services",
-    labelFallback: "Services",
-    icon: Boxes,
-    children: servicesChildren,
-    anchor: "homelab-services-nav",
-  },
-  {
-    id: "embedded-monitoring",
-    href: "/monitoring",
-    labelKey: "nav.monitoring",
-    labelFallback: "Monitoring",
-    icon: Activity,
-    children: monitoringChildren,
-  },
-  {
-    id: "embedded-security",
-    href: "/security",
-    labelKey: "nav.security",
-    labelFallback: "Security",
-    icon: ShieldCheck,
-    // SECURITY_ADVISORIES_FLAG in #lib/stores/features (default off).
-    feature: "homelab.security.advisories",
-  },
-  // Cloud owns account navigation around the embed, but the tool's own
-  // settings (the Homelab tab) and adding use cases are reachable only from here.
-  {
-    id: "embedded-add-use-cases",
-    href: CREATE_HOMELAB_HREF,
-    labelKey: "nav.addUseCases",
-    labelFallback: "Add use cases",
-    icon: Plus,
-  },
-  {
-    id: "embedded-settings",
-    href: SETTINGS_HREF,
-    labelKey: "nav.settings",
-    labelFallback: "Settings",
-    icon: Settings,
-  },
-];
+export const embeddedNavItems: NavItem[] = sidebarNavGroups.flatMap(
+  (group) => group.items,
+);
 
 /**
  * The entries a shell shows. An item that names a `feature` is hidden while
@@ -309,27 +232,4 @@ export function visibleNavItems(
     if (item.alwaysShow) return true;
     return isFeatureEnabled(item.feature);
   });
-}
-
-/**
- * Check if a nav item is active based on current path
- */
-export function isNavItemActive(item: NavItem, currentPath: string): boolean {
-  if (currentPath === item.href) return true;
-  if (item.children) {
-    return item.children.some((child) => currentPath === child.href);
-  }
-  return currentPath.startsWith(item.href + "/");
-}
-
-/**
- * Get the parent nav item for a given path
- */
-export function getParentNavItem(currentPath: string): NavItem | null {
-  for (const item of [...mainNavItems, ...homelabNavItems]) {
-    if (isNavItemActive(item, currentPath)) {
-      return item;
-    }
-  }
-  return null;
 }

@@ -13,6 +13,7 @@ import (
 	"github.com/kombifyio/homelab/pkg/guardcompat"
 	"github.com/kombifyio/homelab/pkg/guardidentity"
 	"github.com/kombifyio/homelab/pkg/guardrelease"
+	"github.com/kombifyio/homelab/pkg/nodehome"
 	"github.com/kombifyio/homelab/pkg/runtimeconvergence"
 )
 
@@ -156,6 +157,7 @@ type serverRuntimeCapabilities struct {
 	CommandRoundTrip     *serverCommandRoundTrip `json:"command_round_trip"`
 	stackKitCapabilities []string
 	runtimeConvergence   *runtimeconvergence.Snapshot
+	home                 *nodehome.Report
 }
 
 // serverCapabilitiesFromWorker projects the worker row. Facts the worker never
@@ -171,6 +173,9 @@ func serverCapabilitiesFromWorker(worker controlplane.Worker) *serverRuntimeCapa
 		if normalized, err := runtimeconvergence.Normalize(convergence); err == nil {
 			out.runtimeConvergence = &normalized
 		}
+	}
+	if home, ok := nodehome.WorkerReport(worker.Capabilities); ok {
+		out.home = &home
 	}
 	switch strings.TrimSpace(stringFromAny(worker.Capabilities[workerCapabilityIdentityBinding])) {
 	case controlplane.IdentityBindingHostKey:

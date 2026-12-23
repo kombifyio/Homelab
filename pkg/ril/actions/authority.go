@@ -5,10 +5,13 @@ import (
 	"context"
 	"crypto/sha256"
 	"database/sql"
+	"database/sql/driver"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
+	"net"
 	"strings"
 	"time"
 
@@ -17,6 +20,7 @@ import (
 	"github.com/kombifyio/homelab/pkg/guardreach"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5/pgconn"
 	rilaction "github.com/kombifyio/homelab/pkg/ril/actioncontract"
 	"github.com/kombifyio/homelab/pkg/ril/primitives"
 )
@@ -24,13 +28,34 @@ import (
 var (
 	ErrCardNotFound               = errors.New("RIL action card not found")
 	ErrCardConflict               = errors.New("RIL action card state conflict")
+	ErrCardRevisionMismatch       = fmt.Errorf("%w: revision mismatch", ErrCardConflict)
 	ErrApprovalRequired           = errors.New("RIL action card approval required")
 	ErrGrantRequired              = errors.New("RIL action card delegated grant required")
 	ErrConnectorBindingRequired   = errors.New("RIL action card exact connector binding required")
 	ErrConnectorGrantInsufficient = errors.New("RIL action card connector grant insufficient")
 	ErrExecutionAdmission         = errors.New("RIL action execution admission rejected")
 	ErrExecutionInProgress        = errors.New("RIL action card execution in progress")
+	// ErrAdmissionUnavailable is a failed lookup. It refuses nothing: the same
+	// request can be admitted when the lookup works again.
+	ErrAdmissionUnavailable = errors.New("RIL action execution admission unavailable")
 )
+
+// RefuseAdmission turns the answer of a target check into a refusal. A failed
+// database or network lookup is not an answer and stays unavailable.
+func RefuseAdmission(err error) error {
+	var database *pgconn.PgError
+	var network net.Error
+	switch {
+	case errors.Is(err, ErrAdmissionUnavailable), errors.Is(err, ErrExecutionAdmission):
+		return err
+	case errors.As(err, &database), errors.As(err, &network), errors.Is(err, driver.ErrBadConn),
+		errors.Is(err, sql.ErrConnDone), errors.Is(err, sql.ErrTxDone), errors.Is(err, context.Canceled),
+		errors.Is(err, io.EOF), errors.Is(err, io.ErrUnexpectedEOF):
+		return fmt.Errorf("%w: %w", ErrAdmissionUnavailable, err)
+	default:
+		return fmt.Errorf("%w: %w", ErrExecutionAdmission, err)
+	}
+}
 
 type ActionTemplate struct {
 	StackID          string                       `json:"stack_id"`
@@ -111,6 +136,11 @@ type BeginExecution struct {
 	IdempotencyKey      string
 	Now                 time.Time
 	ConnectorProjection *ConnectorBindingProjection
+	// OwnerApproved says the signed-in Owner pressed this action in their own
+	// browser session. It counts only on a self-hosted Homelab
+	// (ConfigureOwnerDecision) and never leaves the request that carried it:
+	// the background run of an admitted card does not need it.
+	OwnerApproved bool `json:"-"`
 }
 
 type BeginDisposition string
@@ -142,6 +172,7 @@ type PostgresAuthority struct {
 	db               *sql.DB
 	executorBound    ExecutorBoundAdmission
 	decisionGateway  RILDecisionGateway
+	ownerDecides     bool
 	terminalObserver func(tenantID, ownerID string)
 }
 
@@ -153,7 +184,10 @@ func (s *PostgresAuthority) ConfigureTerminalObserver(observer func(tenantID, ow
 // server, stack, catalog profile, target and inputs.
 type ExecutorBoundTarget struct {
 	// CardID is the admitted card ("" while it is created).
-	CardID         string
+	CardID string
+	// ManagedRestart selects the declared control for a measured component.
+	// The locked signal and both service revisions still govern execution.
+	ManagedRestart bool
 	TenantID       string
 	OwnerSubjectID string
 	ServerID       string
@@ -164,14 +198,15 @@ type ExecutorBoundTarget struct {
 // ExecutorBoundAdmission admits an executor-bound card when it is created and
 // again when it begins. ContractHash returns the authenticated release
 // capability hash of exactly this primitive on the stack's pinned StackKits
-// release ("" when the release does not qualify it). Derive returns the
+// release ("" or ErrExecutionAdmission when the release does not qualify it;
+// any other error is a failed lookup). Derive returns the
 // server-derived target and inputs of a new card from fresh inventory: the
 // caller names only the target scope and the inputs that select the target
 // (the service key); every ref is derived, and a caller-supplied ref that
 // differs refuses. Target validates the target and inputs against fresh
 // inventory and refuses a protected, locked or maintained target.
 type ExecutorBoundAdmission struct {
-	ContractHash func(ctx context.Context, tenantID, stackID, primitiveID string) (string, error)
+	ContractHash func(ctx context.Context, target ExecutorBoundTarget) (string, error)
 	Derive       func(ctx context.Context, target ExecutorBoundTarget) (rilaction.TargetBinding, []rilaction.Input, error)
 	Target       func(ctx context.Context, target ExecutorBoundTarget) error
 }
@@ -191,14 +226,60 @@ func (s *PostgresAuthority) admitExecutorBound(ctx context.Context, target Execu
 	if !target.Profile.Admits(target.Template.Target, target.Template.Inputs) {
 		return "", fmt.Errorf("%w: target or inputs differ from the primitive profile", ErrExecutionAdmission)
 	}
-	hash, err := s.executorBound.ContractHash(ctx, target.TenantID, target.Template.StackID, target.Profile.ID)
+	hash, err := s.executorBound.ContractHash(ctx, target)
+	if err != nil && !errors.Is(err, ErrExecutionAdmission) {
+		return "", fmt.Errorf("%w: pinned StackKits release: %w", ErrAdmissionUnavailable, err)
+	}
 	if err != nil || hash == "" {
 		return "", fmt.Errorf("%w: pinned StackKits release lacks the authenticated primitive capability", ErrExecutionAdmission)
 	}
 	if err := s.executorBound.Target(ctx, target); err != nil {
-		return "", fmt.Errorf("%w: %w", ErrExecutionAdmission, err)
+		return "", RefuseAdmission(err)
 	}
 	return hash, nil
+}
+
+// ReadmitRestart admits an executing restart again on the current inventory,
+// because its home may have changed while it waited for its turn. Server,
+// worker, generation and lifecycle must be the ones it began with; only the
+// inventory may have moved on. A service that was stopped on purpose, is gone
+// or no longer allows a restart is refused.
+func (s *PostgresAuthority) ReadmitRestart(ctx context.Context, tenantID, ownerID, cardID string) error {
+	card, err := s.Get(ctx, tenantID, ownerID, cardID)
+	if err != nil {
+		return err
+	}
+	profile, ok := primitives.For(card.Template.Primitive)
+	if !ok || profile.ID != "restart-service" || card.Status != "executing" || card.ExecutionAdmission == nil {
+		return ErrExecutionAdmission
+	}
+	heads, err := s.lifecycleHeads(ctx, card, BeginExecution{TenantID: tenantID, OwnerSubjectID: ownerID, CardID: cardID})
+	if err != nil {
+		return err
+	}
+	if !heads.ContinuesAdmission(*card.ExecutionAdmission) {
+		return fmt.Errorf("%w: server or lifecycle changed", ErrExecutionAdmission)
+	}
+	hash, err := s.admitExecutorBound(ctx, ExecutorBoundTarget{
+		CardID: cardID, TenantID: tenantID, OwnerSubjectID: ownerID, ServerID: card.ServerID, Template: card.Template, Profile: profile,
+	})
+	if err != nil {
+		return err
+	}
+	if hash != card.Template.Primitive.ContractHash {
+		return fmt.Errorf("%w: release capability or primitive changed", ErrExecutionAdmission)
+	}
+	return s.withTenant(ctx, tenantID, func(tx *sql.Tx) error {
+		var stopped bool
+		if err := tx.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM services WHERE tenant_id=$1 AND server_id=$2 AND service_key=$3 AND desired_state='stopped')`,
+			tenantID, card.ServerID, primitives.InputValue(card.Template.Inputs, primitives.InputRuntimeInstanceRef)).Scan(&stopped); err != nil {
+			return err
+		}
+		if stopped {
+			return fmt.Errorf("%w: the service was stopped on purpose", ErrExecutionAdmission)
+		}
+		return nil
+	})
 }
 
 func (s *PostgresAuthority) ConfigureRILDecisionGateway(gateway RILDecisionGateway) {
@@ -235,21 +316,21 @@ func (s *PostgresAuthority) PrepareCreate(ctx context.Context, input CreateGover
 		if s.executorBound.Derive == nil {
 			return nil, fmt.Errorf("%w: executor-bound admission unavailable", ErrExecutionAdmission)
 		}
-		target, inputs, err := s.executorBound.Derive(ctx, ExecutorBoundTarget{
+		candidate := ExecutorBoundTarget{
 			TenantID: strings.TrimSpace(input.TenantID), OwnerSubjectID: strings.TrimSpace(input.OwnerSubjectID),
 			ServerID: strings.TrimSpace(input.ServerID), Template: input.Template, Profile: profile,
-		})
+			ManagedRestart: profile.ID == "restart-service" && IsManagedRestart(input.ID),
+		}
+		target, inputs, err := s.executorBound.Derive(ctx, candidate)
 		if err != nil {
-			return nil, fmt.Errorf("%w: %w", ErrExecutionAdmission, err)
+			return nil, RefuseAdmission(err)
 		}
 		if !callerRefsMatchDerived(input.Template, target, inputs) {
 			return nil, fmt.Errorf("%w: caller-supplied target or input differs from the server-derived one", ErrExecutionAdmission)
 		}
 		input.Template.Target, input.Template.Inputs = target, inputs
-		hash, err := s.admitExecutorBound(ctx, ExecutorBoundTarget{
-			TenantID: strings.TrimSpace(input.TenantID), OwnerSubjectID: strings.TrimSpace(input.OwnerSubjectID),
-			ServerID: strings.TrimSpace(input.ServerID), Template: input.Template, Profile: profile,
-		})
+		candidate.Template = input.Template
+		hash, err := s.admitExecutorBound(ctx, candidate)
 		if err != nil {
 			return nil, err
 		}
@@ -313,13 +394,21 @@ func (s *PostgresAuthority) ActiveServiceMutationCard(ctx context.Context, tenan
 	if s == nil || s.db == nil {
 		return "", fmt.Errorf("ril actions: database not configured")
 	}
+	var id string
+	err := s.withTenant(ctx, tenantID, func(tx *sql.Tx) (err error) {
+		id, err = activeServiceMutationCardTx(ctx, tx, tenantID, stackID, serviceKey, excludeCardID)
+		return err
+	})
+	return id, err
+}
+
+func activeServiceMutationCardTx(ctx context.Context, tx *sql.Tx, tenantID, stackID, serviceKey, excludeCardID string) (string, error) {
 	serviceRef := ""
 	if serviceKey != "" {
 		serviceRef = primitives.Input(primitives.InputRuntimeInstanceRef, serviceKey).OpaqueRef
 	}
 	var id string
-	err := s.withTenant(ctx, tenantID, func(tx *sql.Tx) error {
-		err := tx.QueryRowContext(ctx, `
+	err := tx.QueryRowContext(ctx, `
 			SELECT id FROM ril_action_cards
 			WHERE tenant_id=$1 AND stack_id=$2 AND id<>$4 AND status IN ('executing','verifying')
 			  AND (action_template_json->'primitive'->>'id' IN ('update-service','run-backup',`+hostPrimitiveList()+`)
@@ -328,11 +417,9 @@ func (s *PostgresAuthority) ActiveServiceMutationCard(ctx context.Context, tenan
 			        SELECT 1 FROM jsonb_array_elements(COALESCE(action_template_json->'inputs','[]'::jsonb)) AS input
 			        WHERE input->>'id' = 'runtime-instance-ref' AND input->>'opaque_ref' = $3))))
 			ORDER BY created_at ASC LIMIT 1`, tenantID, stackID, serviceRef, excludeCardID).Scan(&id)
-		if errors.Is(err, sql.ErrNoRows) {
-			return nil
-		}
-		return err
-	})
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", nil
+	}
 	return id, err
 }
 
@@ -443,10 +530,9 @@ type RevisionGuardedApprover interface {
 	ApproveAtRevision(ctx context.Context, tenantID, ownerID, cardID, correlationID string, expectedRevision int64, now time.Time) (*GovernedCard, error)
 }
 
-// ApproveAtRevision approves the card only at expectedRevision and fails
-// closed with ErrCardConflict when the card has moved on. The revision is
-// checked in the same statement that writes the approval, so no template can
-// change between the check and the decision.
+// ApproveAtRevision returns ErrCardRevisionMismatch (wrapping ErrCardConflict)
+// for a stale revision on the locked governed card. The approval statement
+// also requires the expected revision.
 func (s *PostgresAuthority) ApproveAtRevision(ctx context.Context, tenantID, ownerID, cardID, correlationID string, expectedRevision int64, now time.Time) (*GovernedCard, error) {
 	if expectedRevision < 1 {
 		return nil, ErrCardConflict
@@ -503,7 +589,10 @@ func (s *PostgresAuthority) transition(ctx context.Context, tenantID, ownerID, c
 	var out *GovernedCard
 	err := s.withTenant(ctx, tenantID, func(tx *sql.Tx) error {
 		var from string
-		if err := tx.QueryRowContext(ctx, `SELECT status FROM ril_action_cards WHERE tenant_id=$1 AND owner_subject_id=$2 AND id=$3 FOR UPDATE`, tenantID, ownerID, cardID).Scan(&from); errors.Is(err, sql.ErrNoRows) {
+		var revision int64
+		if err := tx.QueryRowContext(ctx, `SELECT status, decision_card_revision FROM ril_action_cards
+			WHERE tenant_id=$1 AND owner_subject_id=$2 AND id=$3 AND card_kind='governed-action'
+			FOR UPDATE`, tenantID, ownerID, cardID).Scan(&from, &revision); errors.Is(err, sql.ErrNoRows) {
 			return ErrCardConflict
 		} else if err != nil {
 			return err
@@ -511,10 +600,17 @@ func (s *PostgresAuthority) transition(ctx context.Context, tenantID, ownerID, c
 		args := []any{tenantID, ownerID, cardID, to, data, now}
 		predicate := statusPredicate
 		if expectedRevision > 0 {
+			// A card may also be ineligible for approval at its current revision.
+			// Distinguish stale intent under the lock and keep the write guard.
+			if revision != expectedRevision {
+				return ErrCardRevisionMismatch
+			}
 			args = append(args, expectedRevision)
 			predicate += fmt.Sprintf(" AND decision_card_revision=$%d", len(args))
 		}
-		card, err := scanGovernedCard(tx.QueryRowContext(ctx, `UPDATE ril_action_cards SET status=$4, `+set+`, updated_at=now() WHERE tenant_id=$1 AND owner_subject_id=$2 AND id=$3 AND `+predicate+` RETURNING `+governedCardColumns, args...))
+		card, err := scanGovernedCard(tx.QueryRowContext(ctx, `UPDATE ril_action_cards SET status=$4, `+set+`, updated_at=now()
+			WHERE tenant_id=$1 AND owner_subject_id=$2 AND id=$3 AND card_kind='governed-action' AND `+predicate+`
+			RETURNING `+governedCardColumns, args...))
 		if errors.Is(err, sql.ErrNoRows) {
 			return ErrCardConflict
 		}
@@ -540,7 +636,9 @@ func (s *PostgresAuthority) Begin(ctx context.Context, input BeginExecution) (Be
 		return BeginResult{}, fmt.Errorf("ril actions: UTC clock required")
 	}
 	var gatewayIssue guardreach.RILAuthorityResult
-	var gatewayApproval *ApprovalRecord
+	var decisionApproval *ApprovalRecord
+	var ownerGrant *rilaction.GrantBinding
+	var decided LifecycleAuthority
 	current, err := s.Get(ctx, input.TenantID, input.OwnerSubjectID, input.CardID)
 	if err != nil {
 		return BeginResult{}, err
@@ -558,9 +656,18 @@ func (s *PostgresAuthority) Begin(ctx context.Context, input BeginExecution) (Be
 		if err := validateNativeRestart(current, current, nil); err != nil {
 			return BeginResult{}, err
 		}
+		// The inventory the Decision is asked for is the one it is admitted
+		// with. A heartbeat in between changes neither.
+		if decided, err = s.lifecycleHeads(ctx, current, input); err != nil {
+			return BeginResult{}, err
+		}
 		// Fresh inventory and the exact release capability are admitted again
 		// before the card's one Decision is filed.
-		hash, admitErr := s.admitExecutorBound(ctx, ExecutorBoundTarget{CardID: input.CardID, TenantID: input.TenantID, OwnerSubjectID: input.OwnerSubjectID, ServerID: current.ServerID, Template: current.Template, Profile: currentProfile})
+		hash, admitErr := s.admitExecutorBound(ctx, ExecutorBoundTarget{
+			CardID: input.CardID, TenantID: input.TenantID, OwnerSubjectID: input.OwnerSubjectID,
+			ServerID: current.ServerID, Template: current.Template, Profile: currentProfile,
+			ManagedRestart: currentProfile.ID == "restart-service" && IsManagedRestart(input.CardID),
+		})
 		if admitErr != nil {
 			return BeginResult{}, admitErr
 		}
@@ -572,8 +679,15 @@ func (s *PostgresAuthority) Begin(ctx context.Context, input BeginExecution) (Be
 				return BeginResult{}, err
 			}
 		}
-		gatewayIssue, gatewayApproval, err = prepareAndIssueDecision(ctx, s.decisionGateway, input, currentProfile)
-		if err != nil {
+		if s.ownerDecidesCard(current, input) {
+			gatewayIssue.Effect, decisionApproval, ownerGrant, err = s.recordOwnerDecision(ctx, current, input, currentProfile)
+			if errors.Is(err, ErrCardConflict) {
+				return BeginResult{}, err
+			}
+			if err != nil {
+				return BeginResult{}, RefuseAdmission(fmt.Errorf("owner decision unavailable: %w", err))
+			}
+		} else if gatewayIssue, decisionApproval, err = prepareAndIssueDecision(ctx, s.decisionGateway, input, currentProfile); err != nil {
 			var denial *guardreach.GatewayError
 			if errors.As(err, &denial) && denial.Status == 403 && denial.ReasonCode == "ril_decision_not_allowed" {
 				return BeginResult{}, ErrApprovalRequired
@@ -581,7 +695,10 @@ func (s *PostgresAuthority) Begin(ctx context.Context, input BeginExecution) (Be
 			if errors.As(err, &denial) && denial.Status == 409 {
 				return BeginResult{}, ErrCardConflict
 			}
-			return BeginResult{}, fmt.Errorf("%w: gateway decision unavailable: %v", ErrExecutionAdmission, err)
+			if denial != nil && denial.Retryable {
+				return BeginResult{}, fmt.Errorf("%w: gateway decision unavailable: %w", ErrAdmissionUnavailable, err)
+			}
+			return BeginResult{}, RefuseAdmission(fmt.Errorf("gateway decision unavailable: %w", err))
 		}
 		input.Now = time.Now().UTC()
 	}
@@ -595,12 +712,13 @@ func (s *PostgresAuthority) Begin(ctx context.Context, input BeginExecution) (Be
 			return err
 		}
 		profile, executorBound := primitives.For(card.Template.Primitive)
-		// Only the configured Gateway can admit an executor-bound card. Never
-		// fall back to a person approval on a changed or missing card.
-		if executorBound && gatewayApproval == nil && card.Status != string(StatusCompleted) && card.Status != string(StatusFailed) && card.Status != "executing" && card.Status != "verifying" {
+		// Only a Decision made for this card admits an executor-bound card: the
+		// Gateway's, or on a self-hosted Homelab the Owner's own. Never fall back
+		// to a person approval on a changed or missing card.
+		if executorBound && decisionApproval == nil && card.Status != string(StatusCompleted) && card.Status != string(StatusFailed) && card.Status != "executing" && card.Status != "verifying" {
 			return fmt.Errorf("%w: gateway RIL authority required", ErrExecutionAdmission)
 		}
-		if gatewayApproval != nil && (!executorBound || profile.ID != currentProfile.ID) {
+		if decisionApproval != nil && (!executorBound || profile.ID != currentProfile.ID) {
 			return ErrExecutionAdmission
 		}
 		if card.Status == string(StatusCompleted) || card.Status == string(StatusFailed) {
@@ -649,7 +767,7 @@ func (s *PostgresAuthority) Begin(ctx context.Context, input BeginExecution) (Be
 		}
 		statusBefore := card.Status
 		var decisionProposal DecisionProposal
-		if gatewayApproval != nil {
+		if decisionApproval != nil {
 			if card.Status != "awaiting_approval" {
 				return ErrApprovalRequired
 			}
@@ -678,13 +796,15 @@ func (s *PostgresAuthority) Begin(ctx context.Context, input BeginExecution) (Be
 			if err != nil || !bytes.Equal(left, right) {
 				return ErrExecutionAdmission
 			}
-			card.Approval = gatewayApproval
+			card.Approval = decisionApproval
 			if card.Template.Grant != nil {
 				return ErrExecutionAdmission
 			}
-			grant, err := gatewayLeaseGrant(gatewayIssue, profile)
-			if err != nil {
-				return ErrExecutionAdmission
+			grant := ownerGrant
+			if grant == nil {
+				if grant, err = gatewayLeaseGrant(gatewayIssue, profile); err != nil {
+					return ErrExecutionAdmission
+				}
 			}
 			card.Template.Grant = grant
 		} else if card.Status != string(StatusApproved) || card.Approval == nil {
@@ -699,13 +819,28 @@ func (s *PostgresAuthority) Begin(ctx context.Context, input BeginExecution) (Be
 		if admissionErr != nil {
 			return admissionErr
 		}
-		if gatewayApproval != nil && (admission.ServerRevision != decisionProposal.ServerRevision || admission.LifecycleRevision != decisionProposal.LifecycleRevision || admission.LifecycleRevision == 0) {
+		if executorBound && profile.ID == "restart-service" {
+			// Two clicks on one app can both pass the earlier lookup. They meet
+			// here, under the locked server row, and only one of them runs.
+			active, lookupErr := activeServiceMutationCardTx(ctx, tx, input.TenantID, request.StackID, primitives.InputValue(request.Inputs, primitives.InputRuntimeInstanceRef), input.CardID)
+			if lookupErr != nil {
+				return fmt.Errorf("%w: read active service actions: %w", ErrAdmissionUnavailable, lookupErr)
+			}
+			if active != "" {
+				return fmt.Errorf("%w: another action of this service", ErrExecutionInProgress)
+			}
+		}
+		if decisionApproval != nil && (admission.InventoryRevision != decided.InventoryRevision || admission.ServerGeneration != decided.ServerGeneration ||
+			admission.ServerRevision < decisionProposal.ServerRevision || admission.LifecycleRevision != decisionProposal.LifecycleRevision || admission.LifecycleRevision == 0) {
 			return ErrExecutionAdmission
 		}
 		request = admittedRequest
 		requestJSON, _ := json.Marshal(request)
+		// The Owner's own Decision has no Gateway lease, so there is none to keep.
 		var sealed []byte
-		if gatewayApproval != nil {
+		var leaseExpires any
+		if decisionApproval != nil && ownerGrant == nil {
+			leaseExpires = request.ValidUntil
 			sealed, err = SealRILIssuedLease(input.TenantID, input.CardID, input.ExecutionID, request.Grant.BindingHash, gatewayIssue)
 			if err != nil {
 				return err
@@ -718,15 +853,15 @@ func (s *PostgresAuthority) Begin(ctx context.Context, input BeginExecution) (Be
 		if err != nil {
 			return err
 		}
-		if gatewayApproval != nil {
-			// The Gateway approval (receipt and Decision id) is persisted with
-			// the execution so the typed step receipt carries the AI Platform
-			// approval it ran under.
-			approvalJSON, marshalErr := json.Marshal(gatewayApproval)
+		if decisionApproval != nil {
+			// The approval (receipt and Decision id) is persisted with the
+			// execution so the typed step receipt carries the approval it ran
+			// under.
+			approvalJSON, marshalErr := json.Marshal(decisionApproval)
 			if marshalErr != nil {
 				return marshalErr
 			}
-			if _, err = tx.ExecContext(ctx, `UPDATE ril_action_cards SET issued_lease_ciphertext=$4,issued_lease_expires_at=$5,approval_json=$6::jsonb WHERE tenant_id=$1 AND id=$2 AND execution_id=$3`, input.TenantID, input.CardID, input.ExecutionID, sealed, request.ValidUntil, approvalJSON); err != nil {
+			if _, err = tx.ExecContext(ctx, `UPDATE ril_action_cards SET issued_lease_ciphertext=$4,issued_lease_expires_at=$5,approval_json=$6::jsonb WHERE tenant_id=$1 AND id=$2 AND execution_id=$3`, input.TenantID, input.CardID, input.ExecutionID, sealed, leaseExpires, approvalJSON); err != nil {
 				return err
 			}
 		}
@@ -758,23 +893,32 @@ func (s *PostgresAuthority) Complete(ctx context.Context, tenantID, cardID strin
 	var out *GovernedCard
 	changed := false
 	err = s.withTenant(ctx, tenantID, func(tx *sql.Tx) error {
-		var from, ownerID string
-		if err := tx.QueryRowContext(ctx, `SELECT status, owner_subject_id FROM ril_action_cards WHERE tenant_id=$1 AND id=$2 FOR UPDATE`, tenantID, cardID).Scan(&from, &ownerID); errors.Is(err, sql.ErrNoRows) {
+		var request, proposal []byte
+		locked, err := scanGovernedCard(tx.QueryRowContext(ctx, `SELECT `+governedCardColumns+`, execution_request_json, decision_proposal_json FROM ril_action_cards WHERE tenant_id=$1 AND id=$2 FOR UPDATE`, tenantID, cardID), &request, &proposal)
+		if errors.Is(err, sql.ErrNoRows) {
 			return ErrCardConflict
-		} else if err != nil {
+		}
+		if err != nil {
 			return err
 		}
+		from, ownerID := locked.Status, locked.OwnerSubjectID
 		if from == "completed" || from == "failed" {
-			card, scanErr := scanGovernedCard(tx.QueryRowContext(ctx, `SELECT `+governedCardColumns+` FROM ril_action_cards WHERE tenant_id=$1 AND id=$2`, tenantID, cardID))
-			if scanErr != nil {
-				return scanErr
-			}
+			card := locked
 			persisted, _ := json.Marshal(card.Evidence)
 			if card.ExecutionID != evidence.ExecutionID || string(persisted) != string(data) || card.ErrorCode != errorCode {
 				return ErrCardConflict
 			}
 			out = card
 			return nil
+		}
+		// Recheck the frozen permission at the last writer. A delayed result
+		// from another request must not consume this card's terminal transition.
+		if locked.Template.Primitive.ID == "restart-service" && locked.Template.ConnectorBinding == nil {
+			var frozen rilaction.Request
+			if !proposalMatchesRevision(string(proposal), locked.CardRevision) || json.Unmarshal(request, &frozen) != nil ||
+				!validRestartPermission(locked, &frozen) || !validRestartEvidence(&frozen, &evidence, now) {
+				return ErrCardConflict
+			}
 		}
 		card, scanErr := scanGovernedCard(tx.QueryRowContext(ctx, `UPDATE ril_action_cards SET status=$3,evidence_json=$4::jsonb,error_code=NULLIF($5,''),completed_at=$6,issued_lease_ciphertext=NULL,issued_lease_expires_at=NULL,updated_at=now() WHERE tenant_id=$1 AND id=$2 AND status IN ('executing','verifying') AND execution_id=$7 RETURNING `+governedCardColumns, tenantID, cardID, status, data, errorCode, now, evidence.ExecutionID))
 		if errors.Is(scanErr, sql.ErrNoRows) {
@@ -894,11 +1038,12 @@ const governedCardColumns = `id,tenant_id,owner_subject_id,COALESCE(server_id,''
 
 type scanner interface{ Scan(...any) error }
 
-func scanGovernedCard(row scanner) (*GovernedCard, error) {
+func scanGovernedCard(row scanner, extra ...any) (*GovernedCard, error) {
 	var c GovernedCard
 	var templateJSON, approvalJSON, evidenceJSON, admissionLeaseID, admissionGenerationID, admissionDigest string
 	var admissionInventoryRevision, admissionServerRevision, admissionServerGeneration, admissionLeaseRevision sql.NullInt64
-	err := row.Scan(&c.ID, &c.TenantID, &c.OwnerSubjectID, &c.ServerID, &c.Title, &c.Severity, &c.Status, &templateJSON, &approvalJSON, &c.ExecutionID, &c.IdempotencyKey, &c.TraceID, &evidenceJSON, &c.ErrorCode, &c.CreatedAt, &c.UpdatedAt, &c.ApprovedAt, &c.DeniedAt, &c.ExecutionStartedAt, &c.CompletedAt, &admissionInventoryRevision, &admissionServerRevision, &admissionServerGeneration, &admissionLeaseID, &admissionLeaseRevision, &admissionGenerationID, &admissionDigest, &c.CardRevision)
+	fields := []any{&c.ID, &c.TenantID, &c.OwnerSubjectID, &c.ServerID, &c.Title, &c.Severity, &c.Status, &templateJSON, &approvalJSON, &c.ExecutionID, &c.IdempotencyKey, &c.TraceID, &evidenceJSON, &c.ErrorCode, &c.CreatedAt, &c.UpdatedAt, &c.ApprovedAt, &c.DeniedAt, &c.ExecutionStartedAt, &c.CompletedAt, &admissionInventoryRevision, &admissionServerRevision, &admissionServerGeneration, &admissionLeaseID, &admissionLeaseRevision, &admissionGenerationID, &admissionDigest, &c.CardRevision}
+	err := row.Scan(append(fields, extra...)...)
 	if err != nil {
 		return nil, err
 	}

@@ -15,8 +15,10 @@ func CreationCatalogPayload(
 	statuses map[string]string,
 ) map[string]any {
 	useCases := make([]map[string]any, 0, len(catalog.UseCases))
+	platformWorkloads := make([]map[string]any, 0)
 	for _, useCase := range catalog.UseCases {
 		entry := map[string]any{
+			"layer":       useCase.Layer,
 			"id":          useCase.ID,
 			"title":       useCase.Title,
 			"description": useCase.Description,
@@ -77,12 +79,18 @@ func CreationCatalogPayload(
 		if len(useCase.AddOns) > 0 {
 			entry["add_ons"] = useCase.AddOns
 		}
+		if useCase.Layer == "platform" {
+			platformWorkloads = append(platformWorkloads, entry)
+			continue
+		}
 		useCases = append(useCases, entry)
 	}
 	payload := map[string]any{
 		"configured":           true,
 		"deliverability_known": deliverabilityKnown,
 		"release":              catalog.Release,
+		"platform_catalog":     catalog.OfferedPlatformCatalog(),
+		"platform_workloads":   platformWorkloads,
 		"use_cases":            useCases,
 	}
 	// What each application is, whether or not a homelab runs it: our guide,

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/url"
+	"sort"
 	"strings"
 	"time"
 
@@ -699,9 +700,13 @@ func validateGuardObservationPayload(patch ServerRuntime, inventory *ServerInven
 		"service_projection_expected": true, "stackkit": true,
 		"stackkit_mode": true, "stackkit_version": true,
 		// Server maintenance facts the Guard measures on the host: the kernel
-		// boot id, the domain-separated machine-id digest (never the raw id)
-		// and whether the agent can run the StackKits host commands.
+		// boot id, the domain-separated machine-id digest (never the raw id),
+		// whether the agent can run the StackKits host commands, and whether
+		// the Guard supports relayed interactive PTY terminals.
 		"host_boot_id": true, "host_machine_id_sha256": true, "host_maintenance": true,
+		"guard_terminal_relay": true,
+		// The changing commands that had ended before the measurement began.
+		"measured_after_commands": true,
 		// How the authenticated request proved the Guard's identity (host_key
 		// or legacy_bearer); the control plane derives it from the proof that
 		// admitted the observation.
@@ -773,6 +778,24 @@ func validateSecretFreeObservation(value any, path string) error {
 		return fmt.Errorf("%w: %s is not a JSON observation: %v", ErrConflict, path, err)
 	}
 	return validateSecretFreeJSON(normalized, path)
+}
+
+// SecretFreeLabels keeps the container labels an observation may carry and
+// names the ones it leaves out. A container's author chooses its label names
+// and values: one that reads like a secret (the Photos router
+// "stackkit-photos-app-credential") must not refuse the whole inventory of its
+// server.
+func SecretFreeLabels(labels map[string]string) (kept map[string]string, omitted []string) {
+	kept = make(map[string]string, len(labels))
+	for key, value := range labels {
+		if validateSecretFreeJSON(map[string]any{key: value}, "labels") != nil {
+			omitted = append(omitted, key)
+			continue
+		}
+		kept[key] = value
+	}
+	sort.Strings(omitted)
+	return kept, omitted
 }
 
 //nolint:gocyclo // Recursive validation checks each supported JSON shape and secret pattern.

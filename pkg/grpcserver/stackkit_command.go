@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/kombifyio/homelab/internal/stackkitrelease"
+	"github.com/kombifyio/homelab/pkg/agentcontrol"
 	"github.com/kombifyio/homelab/pkg/api/agentpb"
 	"github.com/kombifyio/homelab/pkg/stackkitcommand"
 	"google.golang.org/protobuf/proto"
@@ -49,6 +50,10 @@ func (s *Server) SendStackKitCommand(
 	if ctx == nil {
 		ctx = context.Background()
 	}
+
+	if command.GetAutomaticPolicyAuthorized() || command.GetReleaseObservation() != nil || command.GetUpdateInspection() != nil {
+		return nil, fmt.Errorf("%w: automatic updates require the durable tenant Hub", agentcontrol.ErrCommandCancelledBeforeDispatch)
+	}
 	command = cloneGRPCStackKitCommand(command)
 	agentID = strings.TrimSpace(agentID)
 	if agentID == "" {
@@ -68,11 +73,14 @@ func (s *Server) SendStackKitCommand(
 		return nil, fmt.Errorf("agent is disconnected: %s", agentID)
 	}
 	if !containsStackKitCapability(connected.Capabilities) {
+		if command.AutomaticPolicyAuthorized {
+			return nil, &agentcontrol.MissingCapabilityError{AgentID: agentID, Capability: stackkitcommand.AutomaticApplicationUpdateCapability}
+		}
 		return nil, fmt.Errorf("agent %q does not advertise the typed StackKits capability", agentID)
 	}
 	for _, capability := range stackkitcommand.RequiredAgentCapabilities(command) {
 		if !containsCapability(connected.Capabilities, capability) {
-			return nil, fmt.Errorf("agent %q does not advertise %s", agentID, capability)
+			return nil, &agentcontrol.MissingCapabilityError{AgentID: agentID, Capability: capability}
 		}
 	}
 	if err := s.enforceCommandClass(connected, commandClassStackKit); err != nil {

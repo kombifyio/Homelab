@@ -24,6 +24,8 @@ export interface WizardIntent {
   server: {
     /** Existing enrolled canonical server; the backend revalidates ownership and readiness. */
     existing_server_id?: string;
+    /** Enrolled Cloud VPS edge server (`cloud-edge`) bound alongside existing_server_id (`home-main`) when founding `modern-homelab`. */
+    cloud_server_id?: string;
     roles?: string[];
     purpose?: string;
     transport?:
@@ -35,6 +37,7 @@ export interface WizardIntent {
     kit_slug?: string;
     kit_deployment_id?: string;
   };
+  platform_services?: Record<string, string>;
   /** Decisions per selected use case (slug -> setting id -> value). */
   use_case_settings?: Record<string, Record<string, string | boolean>>;
   /** Capability selections per use case: an option id or "off". */
@@ -79,6 +82,11 @@ export interface WizardIntent {
    * recorded, verified recommendation.
    */
   layout_recommendation?: LayoutRecommendationAcceptance;
+  /**
+   * Workloads whose data the person consents to keep on the Cloud site the
+   * accepted recommendation places them on; only beside layout_recommendation.
+   */
+  cloud_data_consent?: string[];
 }
 
 export interface WizardRunManagedParams {
@@ -149,6 +157,7 @@ export interface WizardRunResponse {
   kit_slug?: string;
   kit_deployment_id: string;
   server_id?: string;
+  cloud_server_id?: string;
   node_id: string;
   name?: string;
   job_id?: string;

@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"github.com/kombifyio/homelab/pkg/guardbinding"
 	"io"
+	"log/slog"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -19,7 +20,10 @@ import (
 	"github.com/kombifyio/homelab/internal/stackkitrelease"
 	agentpkg "github.com/kombifyio/homelab/pkg/agent"
 	"github.com/kombifyio/homelab/pkg/api/agentpb"
+	"github.com/kombifyio/homelab/pkg/guardlayout"
 	"github.com/kombifyio/homelab/pkg/guardrelease"
+	"github.com/kombifyio/homelab/pkg/nodehome"
+	"github.com/kombifyio/homelab/pkg/ril/nodeproof"
 	"github.com/kombifyio/homelab/pkg/stackkitcommand"
 )
 
@@ -27,6 +31,8 @@ const (
 	maxProbeOutput   = 4 << 20
 	maxManifestProbe = 1 << 20
 	probeTimeout     = 15 * time.Second
+	// An optional measurement must not consume the heartbeat's full budget.
+	supportTimeout = 2 * time.Second
 	// maxRuntimeBundle bounds a StackKits runtime bundle the daemon hands over.
 	maxRuntimeBundle int64 = 4 << 30
 )
@@ -49,6 +55,16 @@ type HostConfig struct {
 	HandoffDir string
 	// ManifestPaths are the only files probe.file may read.
 	ManifestPaths []string
+	// GuardUser is the daemon's system user, for the terminal unit text.
+	GuardUser string
+	// CommandDir receives a link to each host command the runtime tree
+	// carries (kombify-connect); empty links nothing.
+	CommandDir string
+	// Layout overrides the terminal unit paths and systemd runner (tests).
+	Layout *guardlayout.Options
+	// TerminalEngine overrides the engine check of the terminal observation
+	// (tests); nil asks the local engine.
+	TerminalEngine func(context.Context) bool
 }
 
 // Host is the privileged Backend: it applies the allowlisted operations with
@@ -65,8 +81,12 @@ func NewHost(cfg HostConfig) (*Host, error) {
 		return nil, errors.New("the privileged backend needs a StackKits executor, an updater and its directories")
 	}
 	host := &Host{cfg: cfg}
-	host.cfg.StackKit = cfg.StackKit.WithInternalCandidateAdmission(host.admitInstalledCandidate)
+	host.cfg.StackKit = cfg.StackKit.WithRuntimeAdmission(host.admitInstalledCandidate, host.admitAutomaticUpdate).WithCommandLinks(cfg.CommandDir)
 	host.observer = NewObserver(host.cfg.StackKit)
+	host.observer.mayChange = func() bool {
+		_, trialOpen := host.cfg.Updater.openTrial()
+		return !trialOpen && !host.DenyMutations()
+	}
 	return host, nil
 }
 
@@ -80,7 +100,35 @@ func (h *Host) Execute(ctx context.Context, command *agentpb.StackKitCommand, ob
 	if stackkitcommand.IsApplicationConnectorOperation(command.Operation) {
 		ctx = agentpkg.WithConnectorExecutor(ctx)
 	}
-	return h.cfg.StackKit.ExecuteStreaming(ctx, command, sink)
+	result := h.cfg.StackKit.ExecuteStreaming(ctx, command, sink)
+	if ctx.Value(controlPlaneCommand{}) != nil {
+		if folder := agentpkg.ProvenPersonalHome(command, result); folder != "" {
+			h.servePersonalHome(ctx, folder)
+		}
+	}
+	return result
+}
+
+// controlPlaneCommand marks a command whose control-plane signature the server
+// verified against a pinned key. Only such a command says that the home joined
+// kombify; the daemon's own observations change nothing on the host. A RIL
+// command is not marked: it runs while the applied profile is in use.
+type controlPlaneCommand struct{}
+
+// servePersonalHome lets the governed service actions reach a home in a
+// person's own folder: the applied profile StackKits records only for a
+// root-owned folder, and the key refresh that has to read that folder. The home
+// itself is fine either way; without them those actions stay refused.
+func (h *Host) servePersonalHome(ctx context.Context, folder string) {
+	err := nodeproof.PublishPersonalHome(ctx, folder)
+	// A candidate that may still be rolled back, or a Guard whose update failed
+	// without a fallback, writes no unit; the next proof of the home does.
+	if _, trialOpen := h.cfg.Updater.openTrial(); err == nil && !trialOpen && !h.DenyMutations() {
+		err = guardlayout.ConvergeRILKeysUnit(ctx, h.terminalLayout())
+	}
+	if err != nil {
+		slog.Warn("personal_home_profile_pending", "error", err.Error())
+	}
 }
 
 // HostSecurityVerify observes the host baseline through the pinned StackKits CLI.
@@ -98,13 +146,49 @@ func (h *Host) HouseholdList(ctx context.Context) (Observation, error) {
 	return h.observer.HouseholdList(ctx)
 }
 
-// Capabilities reports host maintenance when this executor may run it, and the
-// host security capability when the pinned StackKits release ships it.
+// ResumeIdentityRuntime cleans up after an interrupted recovery command.
+func (h *Host) ResumeIdentityRuntime(ctx context.Context) (Observation, error) {
+	return h.observer.ResumeIdentityRuntime(ctx)
+}
+
+// InterruptedBackups reads which backups keep applications stopped.
+func (h *Host) InterruptedBackups(ctx context.Context, operationID string) (BackupInterruption, error) {
+	return h.observer.InterruptedBackups(ctx, operationID)
+}
+
+// ResumeBackup finishes one interrupted backup.
+func (h *Host) ResumeBackup(ctx context.Context, operationID string) (BackupInterruption, error) {
+	return h.observer.ResumeBackup(ctx, operationID)
+}
+
+// InstalledUpdateSupport reports the Guard version admitted by the release verifier.
+func (h *Host) InstalledUpdateSupport(ctx context.Context) (*stackkitcommand.InstalledUpdateSupport, error) {
+	ctx, cancel := context.WithTimeout(ctx, supportTimeout)
+	defer cancel()
+	p, err := h.cfg.StackKit.InstalledUpdateSupport(ctx)
+	if err != nil {
+		return nil, err
+	}
+	p.GuardVersion = h.cfg.Updater.cfg.CurrentVersion
+	return p, nil
+}
+
+// Capabilities reports what this executor may do on the host and what the
+// installed StackKits release allows, by their names on the socket. This
+// measurement alone decides; the daemon only passes it on (relayed).
 func (h *Host) Capabilities(ctx context.Context) []string {
+	// Reserve time for returning the usual capabilities even when the
+	// optional tree measurement exhausts the probe budget on a slow disk.
+	ctx, cancel := context.WithTimeout(ctx, probeTimeout)
+	defer cancel()
 	capabilities := h.cfg.StackKit.HostMaintenanceCapabilities()
-	capabilities = append(capabilities, h.cfg.StackKit.ApplicationCapabilities()...)
-	if h.observer.Supported(ctx) {
-		capabilities = append(capabilities, stackkitcommand.HostSecurityCapability)
+	for _, capability := range observedCapabilities {
+		if capability.available(h.observer, ctx) {
+			capabilities = append(capabilities, capability.name)
+		}
+	}
+	for _, capability := range h.cfg.StackKit.ReleaseCapabilities(ctx) {
+		capabilities = append(capabilities, capability.SocketName())
 	}
 	if powerEnabled() {
 		capabilities = append(capabilities, PowerCapability)
@@ -314,8 +398,74 @@ func stackKitsTreeCheck(version string, want guardrelease.StackKitsArchRuntime, 
 	}
 }
 
-// ProbeDocker runs one fixed, read-only container probe.
+// admitAutomaticUpdate runs under the executor's shared runtime lock. Use
+// only root's signed evidence, even on hosts that permit unsigned installs.
+// Measure first so the final signature and policy checks use the latest
+// committed evidence and never block a revocation on a slow disk.
+func (h *Host) admitAutomaticUpdate(ctx context.Context, release stackkitrelease.Release) error {
+	root := h.cfg.StackKit.RuntimeRoot()
+	pin := release.Receipt()
+	if !filepath.IsAbs(root) || release.BinaryPath() != filepath.Join(root, "bin", "stackkit") ||
+		pin.SchemaVersion != stackkitrelease.PinSchemaVersion || pin.Candidate != nil ||
+		filepath.Clean(release.ReceiptPath()) != filepath.Join(root, "stackkits-release-pin.json") {
+		return deny(CodeBindingMismatch, "automatic application updates require the installed public StackKits pin")
+	}
+	tree, err := guardrelease.MeasureInstalledTree(ctx, root)
+	if err != nil {
+		return deny(CodeBindingMismatch, "cannot verify the installed StackKits runtime tree")
+	}
+	u := h.cfg.Updater
+	u.floorMu.Lock()
+	defer u.floorMu.Unlock()
+	unlock, err := u.lockReleaseState(false)
+	if err != nil {
+		return err
+	}
+	defer unlock()
+	raw, err := readBounded(u.path(manifestFile), maxManifestFile)
+	if err != nil {
+		return deny(guardrelease.CodeEvidenceMissing, "the installed release manifest is unavailable")
+	}
+	bundle, err := readBounded(u.path(manifestBundle), maxBundleFile)
+	if err != nil {
+		return deny(guardrelease.CodeEvidenceMissing, "the installed release signature is unavailable")
+	}
+	manifest, floor, err := u.acceptManifest(raw, bundle)
+	if err != nil {
+		return err
+	}
+	if policy := u.platformDenial(manifest, floor); policy != nil {
+		return asDenial(policy)
+	}
+	if order, ok := guardrelease.CompareVersions(u.cfg.CurrentVersion, manifest.Version); !ok || order != 0 {
+		return deny(CodeBindingMismatch, "the signed release does not match the running Guard version")
+	}
+	runtime := manifest.StackKits
+	if runtime == nil || runtime.Candidate != nil || runtime.Version != pin.Version ||
+		pin.Platform.OS != u.cfg.GOOS || pin.Platform.Arch != u.cfg.GOARCH {
+		return deny(CodeBindingMismatch, "the signed release does not name this installed public StackKits runtime")
+	}
+	identity, ok := runtime.ForArch(u.cfg.GOARCH)
+	if !ok || identity.BundleSHA256 == "" || identity.ArchiveSHA256 != pin.ArchiveSHA256 {
+		return deny(CodeBindingMismatch, "the signed release does not identify this StackKits bundle")
+	}
+	if tree.BinarySHA256 == "" || tree.ServerSHA256 == "" ||
+		tree.BundleSHA256 != identity.BundleSHA256 || tree.BinarySHA256 != identity.BinarySHA256 ||
+		tree.ServerSHA256 != identity.ServerSHA256 {
+		return deny(CodeBindingMismatch, "the installed StackKits tree or executables differ from the signed release")
+	}
+	return ctx.Err()
+}
+
+// ProbeDocker runs one fixed, read-only container probe. The terminal kind
+// reads the engine API instead of running the docker CLI.
 func (h *Host) ProbeDocker(ctx context.Context, kind string) ([]byte, error) {
+	if kind == DockerProbeTerminal {
+		return h.probeTerminal(ctx)
+	}
+	if kind == DockerProbeStarts {
+		return ContainerStarts(ctx)
+	}
 	args, ok := dockerProbes[kind]
 	if !ok {
 		return nil, deny(CodeNotAllowed, "unknown container probe %q", kind)
@@ -341,6 +491,24 @@ func (h *Host) ProbeDocker(ctx context.Context, kind string) ([]byte, error) {
 	return limitedProbeOutput(writer)
 }
 
+// ContainerStarts reads one line per container: its full ID, its restart count
+// and the time it last started. Docker counts only the restarts its restart
+// policy made; a start or restart somebody asked for sets the count back to
+// zero. A container that is gone before it is inspected costs only itself.
+func ContainerStarts(ctx context.Context) ([]byte, error) {
+	listed, err := dockerRun(ctx, probeTimeout, "ps", "--all", "--no-trunc", "--quiet")
+	ids := strings.Fields(listed)
+	if err != nil || len(ids) == 0 {
+		return nil, err
+	}
+	output, err := dockerRun(ctx, probeTimeout, append([]string{"inspect", "--type", "container",
+		"--format", "{{.Id}} {{.RestartCount}} {{.State.StartedAt}}"}, ids...)...)
+	if output != "" {
+		return []byte(output), nil
+	}
+	return nil, err
+}
+
 func limitedProbeOutput(writer *limitedWriter) ([]byte, error) {
 	if writer.truncated {
 		return nil, deny(CodeProbeTruncated, "docker probe output exceeded its bound")
@@ -351,13 +519,26 @@ func limitedProbeOutput(writer *limitedWriter) ([]byte, error) {
 // ProbeFile reads one allowlisted host manifest: a regular file, not a symlink,
 // of bounded size. Anything else is refused, so the daemon cannot use the
 // executor to read arbitrary root-only files.
-func (h *Host) ProbeFile(_ context.Context, path string) ([]byte, error) {
+func (h *Host) ProbeFile(ctx context.Context, path string) ([]byte, error) {
 	clean := filepath.Clean(path)
 	allowed := false
 	for _, candidate := range h.cfg.ManifestPaths {
 		if filepath.Clean(candidate) == clean {
 			allowed = true
 			break
+		}
+	}
+	// Beside the fixed list, only the manifest of the home this executor finds
+	// itself.
+	if !allowed && strings.HasSuffix(clean, "/"+nodehome.AccessManifest) {
+		content, installed, err := agentpkg.ReadInstalledHomeManifest(ctx, clean, maxManifestProbe)
+		switch {
+		case errors.Is(err, os.ErrNotExist):
+			return nil, deny(CodeNotFound, "the home has no manifest")
+		case err != nil:
+			return nil, deny(CodeNotAllowed, "the manifest of the home cannot be read safely")
+		case installed:
+			return content, nil
 		}
 	}
 	if !allowed {
@@ -452,21 +633,8 @@ func (r *FileReplay) Claim(commandID string) (bool, error) {
 	}
 	sum := sha256.Sum256([]byte(commandID))
 	path := filepath.Join(r.Dir, hex.EncodeToString(sum[:]))
-	file, err := os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600) // #nosec G304 -- a hashed name below the root-only directory.
-	if errors.Is(err, os.ErrExist) {
-		return false, nil
-	}
-	if err != nil {
-		return false, err
-	}
-	if err := file.Sync(); err != nil {
-		_ = file.Close()
-		return false, err
-	}
-	if err := file.Close(); err != nil {
-		return false, err
-	}
-	if err := syncDir(r.Dir); err != nil {
+	claimed, err := claimReplayFile(path)
+	if err != nil || !claimed {
 		return false, err
 	}
 	r.prune()

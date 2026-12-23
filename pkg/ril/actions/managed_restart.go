@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"strings"
 	"time"
 
@@ -75,24 +76,69 @@ func (s *PostgresAuthority) checkManagedDecision(ctx context.Context, card *Gove
 		t.Grant != nil || t.ConnectorBinding != nil || input.ConnectorProjection != nil {
 		return ErrExecutionAdmission
 	}
-	return s.withTenant(ctx, input.TenantID, func(tx *sql.Tx) error {
-		if _, err := LockLifecycleAuthorityTx(ctx, tx, input.TenantID, input.OwnerSubjectID, card.ServerID, t.StackID, time.Now().UTC()); err != nil {
-			return err
-		}
-		return CheckManagedRestartTx(ctx, tx, input.OwnerSubjectID, card.ServerID, rilaction.Request{
-			TenantID: input.TenantID, StackID: t.StackID, ActionCardID: input.CardID, ExecutionID: input.ExecutionID,
-			IdempotencyKey: input.IdempotencyKey, TraceID: input.TraceID, Primitive: t.Primitive, Target: t.Target, Inputs: t.Inputs, EvidenceSinkRef: t.EvidenceSinkRef,
-		})
-	})
+	_, err := s.lifecycleHeads(ctx, card, input)
+	return err
 }
 
-// CheckManagedRestartTx runs after locking the lifecycle before the decision,
-// at admission and at dispatch. A previously approved restart cannot override newer
-// owner intent, a healthy observation or the closure of its delivery claim.
-func CheckManagedRestartTx(ctx context.Context, tx *sql.Tx, owner, server string, request rilaction.Request) error {
-	if !IsManagedRestart(request.ActionCardID) {
-		return nil
+// lifecycleHeads reads the card's current lifecycle authority. No network call
+// holds its locks.
+func (s *PostgresAuthority) lifecycleHeads(ctx context.Context, card *GovernedCard, input BeginExecution) (LifecycleAuthority, error) {
+	var heads LifecycleAuthority
+	err := s.withTenant(ctx, input.TenantID, func(tx *sql.Tx) error {
+		var err error
+		heads, err = lockDecisionAuthorityTx(ctx, tx, card, input)
+		return err
+	})
+	return heads, err
+}
+
+func lockDecisionAuthorityTx(ctx context.Context, tx *sql.Tx, card *GovernedCard, input BeginExecution) (LifecycleAuthority, error) {
+	t := card.Template
+	return LockExecutionAuthorityTx(ctx, tx, input.OwnerSubjectID, card.ServerID, rilaction.Request{
+		TenantID: input.TenantID, StackID: t.StackID, ActionCardID: input.CardID, ExecutionID: input.ExecutionID,
+		IdempotencyKey: input.IdempotencyKey, TraceID: input.TraceID, Primitive: t.Primitive, Target: t.Target, Inputs: t.Inputs, EvidenceSinkRef: t.EvidenceSinkRef,
+	}, time.Now().UTC())
+}
+
+// ErrMeasurementMoved refuses only this attempt. The episode is open, but Guard
+// reported again: the failure must be measured again before it is repaired.
+var ErrMeasurementMoved = fmt.Errorf("%w: the measured failure moved on", ErrExecutionAdmission)
+
+// RemeasureFailureTx measures the saved failure again on the locked server and
+// lease. A different service, control, daemon or an ended episode is refused.
+func RemeasureFailureTx(ctx context.Context, tx *sql.Tx, tenant, owner, server, service string, saved controlplane.ManagedServiceFailure) (controlplane.ManagedServiceFailure, error) {
+	if _, err := lockLifecycleAuthorityTx(ctx, tx, tenant, owner, server, saved.StackID, time.Now().UTC(), true); err != nil {
+		return controlplane.ManagedServiceFailure{}, err
 	}
+	return remeasureTx(ctx, tx, tenant, owner, server, service, saved)
+}
+
+// CheckFailureBindingTx admits a measurement only while the same service and
+// control remain eligible on the locked server and lease.
+func CheckFailureBindingTx(ctx context.Context, tx *sql.Tx, tenant, owner, server, service string, saved controlplane.ManagedServiceFailure) error {
+	if _, err := lockLifecycleAuthorityTx(ctx, tx, tenant, owner, server, saved.StackID, time.Now().UTC(), true); err != nil {
+		return err
+	}
+	return checkFailureTx(ctx, tx, tenant, owner, server, service, saved)
+}
+
+// LockExecutionAuthorityTx checks the lifecycle and the exact claimed
+// episode together before the decision, at admission and at dispatch.
+func LockExecutionAuthorityTx(ctx context.Context, tx *sql.Tx, owner, server string, request rilaction.Request, now time.Time) (LifecycleAuthority, error) {
+	if !IsManagedRestart(request.ActionCardID) {
+		return LockLifecycleAuthorityTx(ctx, tx, request.TenantID, owner, server, request.StackID, now)
+	}
+	binding, err := lockLifecycleAuthorityTx(ctx, tx, request.TenantID, owner, server, request.StackID, now, true)
+	if err != nil {
+		return LifecycleAuthority{}, err
+	}
+	if err := checkManagedRestartTx(ctx, tx, owner, server, request); err != nil {
+		return LifecycleAuthority{}, err
+	}
+	return binding, nil
+}
+
+func checkManagedRestartTx(ctx context.Context, tx *sql.Tx, owner, server string, request rilaction.Request) error {
 	signalID := strings.TrimPrefix(request.ActionCardID, "ril-action-card:")
 	expected := ManagedRestartExecution(request.TenantID, owner, signalID, time.Time{})
 	if request.ExecutionID != expected.ExecutionID || request.TraceID != expected.TraceID ||
@@ -122,9 +168,23 @@ func CheckManagedRestartTx(ctx context.Context, tx *sql.Tx, owner, server string
 		saved.ServiceKey != primitives.InputValue(request.Inputs, primitives.InputRuntimeInstanceRef) {
 		return ErrExecutionAdmission
 	}
-	current, _, err := controlplane.LockManagedServiceFailureTx(ctx, tx, request.TenantID, owner, server, service)
-	if errors.Is(err, sql.ErrNoRows) || err == nil && saved != current {
-		return ErrExecutionAdmission
+	return checkFailureTx(ctx, tx, request.TenantID, owner, server, service, saved)
+}
+
+func checkFailureTx(ctx context.Context, tx *sql.Tx, tenant, owner, server, service string, saved controlplane.ManagedServiceFailure) error {
+	current, err := remeasureTx(ctx, tx, tenant, owner, server, service, saved)
+	if err == nil && saved != current {
+		return ErrMeasurementMoved
 	}
 	return err
+}
+
+func remeasureTx(ctx context.Context, tx *sql.Tx, tenant, owner, server, service string, saved controlplane.ManagedServiceFailure) (controlplane.ManagedServiceFailure, error) {
+	current, err := controlplane.RemeasureManagedServiceFailureTx(ctx, tx, tenant, owner, server, service, saved)
+	if errors.Is(err, sql.ErrNoRows) {
+		err = ErrExecutionAdmission
+	} else if errors.Is(err, controlplane.ErrManagedFailureUnsettled) {
+		err = ErrMeasurementMoved
+	}
+	return current, err
 }

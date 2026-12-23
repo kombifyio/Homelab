@@ -34,7 +34,10 @@ const (
 	maxBody = 16 << 10
 	// ReasonExecutorNotWired is reported until an Executor exists.
 	ReasonExecutorNotWired = "homelab_executor_not_wired"
-	reasonExecutionFailed  = "homelab_execution_failed"
+	// reasonExecutionFailed is a failure outside a known stage. A failure in a
+	// stage answers homelab_<stage>_failed (processor_binding, subject_lookup,
+	// inventory, delete, reset); the log and Sentry name its SQLSTATE.
+	reasonExecutionFailed = "homelab_execution_failed"
 	// ReasonResetWrongParticipant answers a reset whose scope names another product.
 	ReasonResetWrongParticipant = "datasubject.reset_wrong_participant"
 )
@@ -180,8 +183,11 @@ func (h *handler) serve(w http.ResponseWriter, r *http.Request) {
 		reason := ReasonResetWrongParticipant
 		receipt.State, receipt.ReasonCode = contract.ReceiptFailed, &reason
 	default:
-		reason := reasonExecutionFailed
+		reason := failureReason(err)
 		receipt.State, receipt.ReasonCode = contract.ReceiptFailed, &reason
+	}
+	if receipt.ReasonCode != nil {
+		reportOutcome(r.Context(), req.RequestID, string(req.Kind), receipt.State, *receipt.ReasonCode, err)
 	}
 	if out.Datasets != nil {
 		receipt.Datasets = out.Datasets

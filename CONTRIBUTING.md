@@ -30,7 +30,7 @@ If we do not take it, we say why on the pull request.
 Every commit carries a sign-off line that certifies the
 [Developer Certificate of Origin](https://developercertificate.org/), version
 1.1: you wrote the change or have the right to submit it under the licence of
-this repository ([LICENSE](LICENSE)). Add the line with
+this repository ([LICENSING.md](LICENSING.md)). Add the line with
 `git commit -s`:
 
 ```text

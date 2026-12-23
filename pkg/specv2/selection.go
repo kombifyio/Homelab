@@ -2,6 +2,7 @@ package specv2
 
 import (
 	"fmt"
+	"maps"
 	"slices"
 	"sort"
 	"strings"
@@ -13,7 +14,10 @@ import (
 // goals plus the installing choices the release catalog declares for them.
 // Existing platforms are context only; their recorded workloads stay in the seed.
 type GoalSelection struct {
-	Goals []string
+	PlatformServices map[string]string
+	Goals            []string
+	// Dedicated replaces the goal's usual workload on a separate node.
+	Dedicated *WorkloadChoice
 	// Alternatives maps a goal to the non-default alternative it installs
 	// (StackSpec workloads.<id>.alternative).
 	Alternatives map[string]WorkloadChoice
@@ -23,9 +27,18 @@ type GoalSelection struct {
 	// Capabilities maps a goal to its capability selections (option id or
 	// "off"), passed to the release init as --use-case-capability.
 	Capabilities map[string]map[string]string
+	// Only application and module bindings admitted by the selected release
+	// capabilities may leave the CLI's scratch workspace.
+	capabilityBindings []capabilityBinding
 	// ExistingPlatforms supplies installed same-node platform alternatives as
 	// authoring context. Their workloads are never replaced or projected back.
 	ExistingPlatforms []WorkloadChoice
+	// WorkloadSites places a workload on a Cloud site of the accepted layout
+	// (`--workload-site`); CloudDataConsent names the workloads whose data the
+	// person consents to keep there (`--cloud-data`). StackKits writes the
+	// site, the data binding and its cloud-copy policy; Homelab writes none.
+	WorkloadSites    map[string]string
+	CloudDataConsent []string
 }
 
 // WorkloadChoice is one release-declared workload binding. Goal is the use
@@ -38,7 +51,7 @@ type WorkloadChoice struct {
 }
 
 func (selection GoalSelection) hasInstallChoices() bool {
-	return len(selection.Alternatives) > 0 || len(selection.AddOns) > 0 || len(selection.Capabilities) > 0
+	return len(selection.PlatformServices) > 0 || len(selection.Alternatives) > 0 || len(selection.AddOns) > 0 || len(selection.Capabilities) > 0
 }
 
 // installedPlatformContext transports catalog-declared platform installations
@@ -102,26 +115,37 @@ func (selection GoalSelection) capabilityArgs(mappedGoals []string) []string {
 // installing choices. The handler already validated every value against the
 // same catalog; this only decides which of them the release installs.
 func goalSelectionFromIntent(intent WizardIntent, catalog stackkitrelease.UseCaseCatalog) (GoalSelection, error) {
-	selection := GoalSelection{Goals: intent.Goals}
-	for slug, values := range intent.UseCaseCapabilities {
-		for id, value := range values {
+	selection := GoalSelection{Goals: intent.Goals, PlatformServices: intent.PlatformServices,
+		WorkloadSites: intent.WorkloadSites, CloudDataConsent: intent.CloudDataConsent}
+	if err := selection.bindPlatformServices(intent, catalog); err != nil {
+		return GoalSelection{}, err
+	}
+	// The wizard can retain settings for a deselected goal. Only selected
+	// goals may bind workloads or constrain the release-authored document.
+	slugs := slices.Compact(slices.Sorted(slices.Values(intent.Goals)))
+	for _, slug := range slugs {
+		values, selected := intent.UseCaseCapabilities[slug]
+		if !selected {
+			continue
+		}
+		bindings, err := selectedCapabilityBindings(catalog, slug, values, intent.UseCaseSettings[slug])
+		if err != nil {
+			return GoalSelection{}, err
+		}
+		selection.capabilityBindings = append(selection.capabilityBindings, bindings...)
+		if len(values) != 0 {
 			if selection.Capabilities == nil {
 				selection.Capabilities = map[string]map[string]string{}
 			}
-			if selection.Capabilities[slug] == nil {
-				selection.Capabilities[slug] = map[string]string{}
-			}
-			selection.Capabilities[slug][id] = value
+			selection.Capabilities[slug] = maps.Clone(values)
 		}
 	}
-	slugs := make([]string, 0, len(intent.UseCaseSettings))
-	for slug := range intent.UseCaseSettings {
-		slugs = append(slugs, slug)
-	}
-	sort.Strings(slugs)
 	seen := map[string]bool{}
 	for _, slug := range slugs {
-		values := intent.UseCaseSettings[slug]
+		values, selected := intent.UseCaseSettings[slug]
+		if !selected {
+			continue
+		}
 		useCase, ok := catalog.FindUseCase(slug)
 		if !ok {
 			continue
@@ -142,7 +166,12 @@ func goalSelectionFromIntent(intent WizardIntent, catalog stackkitrelease.UseCas
 			if !set {
 				value = setting.Default
 			}
-			if enabled, _ := value.(bool); !enabled || seen[setting.WorkloadRef] {
+			enabled, _ := value.(bool)
+			handled, err := selectedAddOnCapability(useCase, intent.UseCaseCapabilities[slug], setting, set, enabled)
+			if err != nil {
+				return GoalSelection{}, err
+			}
+			if handled || !enabled || seen[setting.WorkloadRef] {
 				continue
 			}
 			binding, ok := catalog.DefaultWorkloadBinding(setting.WorkloadRef)
@@ -155,6 +184,29 @@ func goalSelectionFromIntent(intent WizardIntent, catalog stackkitrelease.UseCas
 			})
 		}
 	}
+	for _, goal := range intent.Goals {
+		useCase, _ := catalog.FindUseCase(goal)
+		for _, capability := range useCase.Capabilities {
+			value := selection.Capabilities[goal][capability.ID]
+			option := capability.Alternative
+			if option == nil || value != option.ID || option.Realization != "install" {
+				continue
+			}
+			for _, addOn := range useCase.AddOns {
+				if !addOn.ExclusiveNode || option.WorkloadRef != addOn.ID {
+					continue
+				}
+				if len(intent.Goals) != 1 || selection.Dedicated != nil || len(selection.Alternatives)+len(selection.AddOns) != 0 {
+					return GoalSelection{}, fmt.Errorf("specv2: %s requires its own node. Create a separate Cloud Kit and select only %s", option.Name, goal)
+				}
+				binding, ok := catalog.DefaultWorkloadBinding(addOn.ID)
+				if !ok || binding.ID != option.AlternativeRef {
+					return GoalSelection{}, fmt.Errorf("specv2: release has no matching dedicated binding for %s", addOn.ID)
+				}
+				selection.Dedicated = &WorkloadChoice{Goal: goal, Workload: addOn.ID, Alternative: binding.ID, Module: binding.Modules[0].ID}
+			}
+		}
+	}
 	return selection, nil
 }
 
@@ -163,10 +215,58 @@ func goalSelectionFromIntent(intent WizardIntent, catalog stackkitrelease.UseCas
 // use cases name their primary workload after themselves.
 func requireNoAlternativeReplacement(seed map[string]any, selection GoalSelection) error {
 	owned, _ := seed["workloads"].(map[string]any)
+	for _, binding := range selection.capabilityBindings {
+		if raw, exists := owned[binding.workload]; exists {
+			entry, _ := raw.(map[string]any)
+			alternative, _ := entry["alternative"].(string)
+			if binding.modules[alternative] == "" || entry["enabled"] == false {
+				return fmt.Errorf("specv2: existing %s workload requires explicit migration or activation for %s", binding.workload, binding.goal)
+			}
+		}
+	}
 	for goal, choice := range selection.Alternatives {
 		entry, exists := owned[goal].(map[string]any)
 		if exists && entry["alternative"] != choice.Alternative {
 			return fmt.Errorf("specv2: existing %s workload requires an explicit migration to %s, not replacement during creation", goal, choice.Alternative)
+		}
+	}
+	return nil
+}
+
+// Schema validation alone does not resolve node placement. Check the merged
+// proposal in both directions, including adding an app to a dedicated Kit.
+// Unpinned Cloud applications may land on any worker in the Kit.
+func requireExclusivePlacement(spec map[string]any, catalog stackkitrelease.UseCaseCatalog) error {
+	workloads, _ := spec["workloads"].(map[string]any)
+	var applications, exclusive []string
+	for _, goal := range catalog.UseCases {
+		if goal.Layer == "platform" {
+			continue
+		}
+		applications = append(applications, goal.WorkloadRef)
+		for _, addOn := range goal.AddOns {
+			applications = append(applications, addOn.ID)
+			if addOn.ExclusiveNode {
+				exclusive = append(exclusive, addOn.ID)
+			}
+		}
+	}
+	nodes := func(id string) ([]any, bool) {
+		entry, ok := workloads[id].(map[string]any)
+		placement, _ := entry["placement"].(map[string]any)
+		refs, _ := placement["nodeRefs"].([]any)
+		return refs, ok && entry["enabled"] != false
+	}
+	for _, id := range exclusive {
+		refs, enabled := nodes(id)
+		if !enabled {
+			continue
+		}
+		for _, app := range applications {
+			other, active := nodes(app)
+			if active && app != id && (len(refs) != 1 || len(other) == 0 || slices.Contains(other, refs[0])) {
+				return fmt.Errorf("specv2: %s requires a dedicated node. Place %s on a separate node", id, app)
+			}
 		}
 	}
 	return nil

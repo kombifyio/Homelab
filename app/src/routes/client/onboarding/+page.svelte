@@ -18,6 +18,7 @@
   } from "#lib/client/windows-onboarding.js";
   import { openAccountSignIn } from "#lib/client/shell-bridge.js";
   import { authStore } from "#lib/stores/auth.svelte.js";
+  import { creationHref } from "#lib/server-links.js";
   import HomelabBrandLogo from "#lib/components/HomelabBrandLogo.svelte";
   import Button from "#lib/components/ui/Button.svelte";
 
@@ -44,7 +45,7 @@
       }
       await authStore.init();
       if (authStore.isAuthenticated || authStore.v2SessionActive) {
-        await goto("/stacks/new");
+        await goto(creationHref("start"));
         return;
       }
       await goto(windowsLocalClientReturnUrl);

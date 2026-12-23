@@ -26,7 +26,7 @@
     stackId,
     preferredUseCase = "",
   }: { stackId: string; preferredUseCase?: string } = $props();
-  type Failure = { stale: boolean; details: string };
+  type Failure = { stale: boolean; unfinished: boolean; details: string };
   type RemovalState =
     | { kind: "loading" }
     | { kind: "load_failed" }
@@ -153,10 +153,18 @@
         details !== null &&
         "reason_code" in details &&
         details.reason_code === "removal_baseline_changed";
+      // A failed change of a Modern Homelab is finished by its retry on the
+      // dashboard before another change starts.
+      const unfinished =
+        error.status === 409 &&
+        typeof details === "object" &&
+        details !== null &&
+        "reason_code" in details &&
+        details.reason_code === "modern_change_unfinished";
       removalState = {
         kind: "ready",
         view: currentView,
-        failure: { stale: baselineChanged, details: error.message },
+        failure: { stale: baselineChanged, unfinished, details: error.message },
       };
     }
   }
@@ -307,7 +315,18 @@
         />
         <span>{tr("removeUseCase.confirm")}</span>
       </label>
-      {#if removalState.kind === "ready" && removalState.failure}
+      {#if removalState.kind === "ready" && removalState.failure?.unfinished}
+        <ErrorCallout
+          title={tr("modernChange.unfinished.title")}
+          message={tr("modernChange.unfinished.body")}
+          details={removalState.failure.details}
+          action={{
+            href: "/dashboard",
+            label: tr("modernChange.unfinished.open"),
+          }}
+          testId="remove-change-unfinished"
+        />
+      {:else if removalState.kind === "ready" && removalState.failure}
         <ErrorCallout
           message={tr(
             removalState.failure.stale

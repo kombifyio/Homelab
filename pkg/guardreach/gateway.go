@@ -153,6 +153,9 @@ type Node struct {
 	// did not match its registration and was dropped.
 	AgentEnvelope        *AgentEnvelopeKey
 	AgentEnvelopeInvalid bool
+	// SignInOrigin is the validated https://<host> homelab sign-in origin
+	// Gateway stored for this active node binding (D-2026-12-16-08).
+	SignInOrigin string
 }
 
 // NodeUpsert registers or refreshes one server for its owner.
@@ -166,6 +169,15 @@ type NodeUpsert struct {
 	// registers none. Gateway refuses any host that is not a kombify.me name.
 	MCPHost         string
 	PaperworkOrigin *PaperworkOriginProof
+	// SignInOrigin is the validated canonical https://<host> sign-in origin
+	// registered for kombify-account human sign-in (D-2026-12-16-08). When
+	// empty and ClearSignInOrigin is false, signin_origin is omitted
+	// (preserves on same-generation refresh, clears on rebind).
+	SignInOrigin string
+	// ClearSignInOrigin explicitly sends `"signin_origin": null` to clear a
+	// previously stored sign-in origin on same-generation refresh. Mutually
+	// exclusive with a non-empty SignInOrigin.
+	ClearSignInOrigin bool
 }
 
 type nodeBody struct {
@@ -176,6 +188,7 @@ type nodeBody struct {
 	} `json:"guard"`
 	RevokedNow    bool              `json:"revoked_now"`
 	AgentEnvelope *AgentEnvelopeKey `json:"agent_envelope"`
+	SignInOrigin  string            `json:"signin_origin"`
 }
 
 // obo is the owner on a Connect registration token. Only the owner subject and
@@ -197,6 +210,18 @@ func (g *Gateway) PutNode(ctx context.Context, in NodeUpsert) (*Node, error) {
 	if in.PaperworkOrigin != nil {
 		fields["paperwork_route"] = in.PaperworkOrigin
 	}
+	if in.ClearSignInOrigin && in.SignInOrigin != "" {
+		return nil, ErrSignInOriginInvalid
+	}
+	if in.ClearSignInOrigin {
+		fields["signin_origin"] = nil
+	} else if in.SignInOrigin != "" {
+		origin, ok := ParseSignInOrigin(in.SignInOrigin)
+		if !ok {
+			return nil, ErrSignInOriginInvalid
+		}
+		fields["signin_origin"] = origin
+	}
 	body, err := json.Marshal(fields)
 	if err != nil {
 		return nil, err
@@ -207,6 +232,9 @@ func (g *Gateway) PutNode(ctx context.Context, in NodeUpsert) (*Node, error) {
 		return nil, err
 	}
 	node := &Node{NodeID: parsed.NodeID, Status: parsed.Status, BindingGeneration: parsed.Guard.BindingGeneration, Created: status == http.StatusCreated}
+	if origin, ok := ParseSignInOrigin(parsed.SignInOrigin); ok {
+		node.SignInOrigin = origin
+	}
 	if key := parsed.AgentEnvelope; key != nil {
 		if key.Validate(parsed.NodeID, parsed.Guard.BindingGeneration) == nil {
 			node.AgentEnvelope = key

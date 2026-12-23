@@ -18,12 +18,15 @@ package wikisource
 
 import (
 	"cmp"
+	"maps"
 	"net/url"
 	"slices"
 	"sort"
 	"strconv"
 	"strings"
 	"time"
+	"unicode"
+	"unicode/utf16"
 
 	"github.com/kombifyio/homelab/internal/wikibaseline"
 )
@@ -47,6 +50,29 @@ const (
 	MaxAddresses = 4
 	// MaxFailures bounds the tenant-owned failure occurrences of one source.
 	MaxFailures = 4
+	// MaxSubstrateGuests bounds the virtual machines listed for one hypervisor.
+	MaxSubstrateGuests = 64
+	// MaxUseCases bounds the active use cases listed for one server.
+	MaxUseCases = 16
+	// MaxPorts bounds the ports listed for one service, the Wiki parser's cap.
+	MaxPorts = 8
+
+	// CompleteExposesPort is the only set predicate a service names in
+	// Complete: the Guard reads a container's published ports whole. A
+	// service's dependencies, served domains and proxy targets have no whole
+	// read (a Compose depends_on label is start order within one project),
+	// so depends_on, serves and proxies_to are never declared.
+	CompleteExposesPort = "exposes_port"
+	// maxSubjectName is the subject name length the Wiki keeps (it keys a
+	// subject by the first 80 UTF-16 units, lowercased).
+	maxSubjectName = 80
+
+	// SubstrateProxmox is the only hypervisor platform a substrate reports.
+	SubstrateProxmox = "proxmox"
+	// GuestManaged is a virtual machine kombify created and holds custody of;
+	// GuestObserved is one the hypervisor reports that kombify did not create.
+	GuestManaged  = "managed"
+	GuestObserved = "observed"
 )
 
 // Document is one owner-scoped projection of the runtime. It is the body of
@@ -81,6 +107,58 @@ type ServerState struct {
 	Backup   *Backup   `json:"backup,omitempty"`
 	Security *Security `json:"security,omitempty"`
 	Failures []Failure `json:"failures,omitempty"`
+	// Kit is the StackKit installed on this server; UseCases are the catalog
+	// use cases its managed services serve.
+	Kit      *Kit      `json:"kit,omitempty"`
+	UseCases []UseCase `json:"useCases,omitempty"`
+	// Substrate is set on a hypervisor node (server_node_role substrate):
+	// the platform and the virtual machines it hosts.
+	Substrate *Substrate `json:"substrate,omitempty"`
+	// HostedOn is set on a server that is a kombify-managed virtual machine
+	// of a hypervisor in the same report (the part_of relation to its host).
+	HostedOn *HostedOn `json:"hostedOn,omitempty"`
+}
+
+// Kit names the StackKit installed on a server.
+type Kit struct {
+	ID   string `json:"id"`
+	Name string `json:"name"`
+}
+
+// UseCase is one active catalog use case and, when known, its selected tool.
+type UseCase struct {
+	Slug      string `json:"slug"`
+	Selection string `json:"selection,omitempty"`
+}
+
+// Substrate is the hypervisor a node runs and the virtual machines it hosts.
+// A managed guest repeats its own server's name, kit and use cases, because
+// the host's Wiki receives only the host's own source.
+type Substrate struct {
+	Platform   string           `json:"platform"`
+	Node       string           `json:"node,omitempty"`
+	Version    string           `json:"version,omitempty"`
+	ObservedAt string           `json:"observedAt,omitempty"`
+	Guests     []SubstrateGuest `json:"guests"`
+}
+
+// SubstrateGuest is one virtual machine of a hypervisor.
+type SubstrateGuest struct {
+	GuestID    int       `json:"guestId"`
+	Name       string    `json:"name"`
+	Status     string    `json:"status,omitempty"`
+	Management string    `json:"management"`
+	ServerID   string    `json:"serverId,omitempty"`
+	Kit        *Kit      `json:"kit,omitempty"`
+	UseCases   []UseCase `json:"useCases,omitempty"`
+}
+
+// HostedOn names the hypervisor node a managed virtual machine runs on.
+type HostedOn struct {
+	ServerID string `json:"serverId"`
+	Name     string `json:"name"`
+	Platform string `json:"platform"`
+	GuestID  int    `json:"guestId"`
 }
 
 // Server is one secret-free server projection.
@@ -111,6 +189,17 @@ type Service struct {
 	ManagementState   string   `json:"managementState,omitempty"`
 	ParentServiceName string   `json:"parentServiceName,omitempty"`
 	DependsOn         []string `json:"dependsOn,omitempty"`
+	// Complete names the lists above that hold their whole set
+	// (kombify.homelab-wiki/v1, AI Platform wiki spec.md section 5.2): the
+	// Wiki then ends a member the list omits. Build derives it from the
+	// observed flags below; an absent entry leaves the set partial and never
+	// ends a member.
+	Complete []string `json:"complete,omitempty"`
+
+	// PortsObservedComplete says the Guard read every port Ports lists for
+	// this service in one whole read and the service has no port it did not
+	// read. It is not sent; Build turns it into Complete.
+	PortsObservedComplete bool `json:"-"`
 
 	BaselineUseCase   string `json:"-"`
 	BaselineSelection string `json:"-"`
@@ -185,6 +274,16 @@ type Input struct {
 	Failures       []Failure
 	// Baselines holds each server's curated baseline by server ID.
 	Baselines map[string]*wikibaseline.Bundle
+	// Kits and UseCases hold each server's installed kit and active use
+	// cases by server ID.
+	Kits     map[string]Kit
+	UseCases map[string][]UseCase
+	// Substrates holds each hypervisor node's platform and guests by server
+	// ID. A guest's ServerID links it to the managed server it became.
+	Substrates map[string]Substrate
+	// ServicesPartial says Services may lack another server's services, so
+	// a shared name cannot be ruled out and no service declares Complete.
+	ServicesPartial bool
 }
 
 // BackupState binds one backup projection to its server.
@@ -220,6 +319,17 @@ func Build(input Input) Document {
 		backupByServer[strings.TrimSpace(entry.ServerID)] = entry.Backup
 	}
 	servicesByServer := make(map[string][]Service, len(servers))
+	// The Wiki names a service's subject by its lowercased name within the
+	// area, and each server is its own source. A name more than one service
+	// in this inventory carries is one subject fed by several lists, so no
+	// single list is its whole set.
+	shared := make(map[string]int, len(input.Services))
+	for _, service := range input.Services {
+		shared[serviceSubjectName(service)]++
+	}
+	if input.ServicesPartial || len(input.Servers) > MaxServers {
+		shared = nil
+	}
 	for _, service := range input.Services {
 		serverID := strings.TrimSpace(service.ServerID)
 		if serverID == "" {
@@ -244,12 +354,49 @@ func Build(input Input) Document {
 		}
 	}
 
+	names := make(map[string]string, len(servers))
+	for _, server := range servers {
+		names[server.ID] = normalizeServer(server).Name
+	}
+	kits := make(map[string]*Kit, len(input.Kits))
+	for id, kit := range input.Kits {
+		if kit = normalizeKit(kit); kit.ID != "" {
+			kits[id] = &kit
+		}
+	}
+	useCases := make(map[string][]UseCase, len(input.UseCases))
+	for id, entries := range input.UseCases {
+		useCases[id] = normalizeUseCases(entries)
+	}
+	substrates := make(map[string]*Substrate, len(input.Substrates))
+	hostedOn := make(map[string]*HostedOn)
+	for _, server := range servers {
+		raw, ok := input.Substrates[server.ID]
+		if !ok {
+			continue
+		}
+		substrate := normalizeSubstrate(raw, names, kits, useCases)
+		substrates[server.ID] = &substrate
+		for _, guest := range substrate.Guests {
+			if guest.ServerID == "" || guest.ServerID == server.ID {
+				continue
+			}
+			if _, claimed := hostedOn[guest.ServerID]; !claimed {
+				hostedOn[guest.ServerID] = &HostedOn{ServerID: server.ID, Name: names[server.ID], Platform: substrate.Platform, GuestID: guest.GuestID}
+			}
+		}
+	}
+
 	for _, server := range servers {
 		state := ServerState{
-			Server:   normalizeServer(server),
-			Network:  networkOf(server),
-			Services: projectServices(servicesByServer[server.ID], server.ID),
-			Failures: trimFailures(failuresByServer[server.ID]),
+			Server:    normalizeServer(server),
+			Network:   networkOf(server),
+			Services:  projectServices(servicesByServer[server.ID], server.ID, shared),
+			Failures:  trimFailures(failuresByServer[server.ID]),
+			Kit:       kits[server.ID],
+			UseCases:  useCases[server.ID],
+			Substrate: substrates[server.ID],
+			HostedOn:  hostedOn[server.ID],
 		}
 		if backup, ok := backupByServer[server.ID]; ok {
 			copied := backup
@@ -295,6 +442,80 @@ func Build(input Input) Document {
 		})
 	}
 	return document
+}
+
+func normalizeKit(kit Kit) Kit {
+	kit.ID = strings.TrimSpace(kit.ID)
+	kit.Name = strings.TrimSpace(kit.Name)
+	if kit.Name == "" {
+		kit.Name = kit.ID
+	}
+	return kit
+}
+
+func normalizeUseCases(entries []UseCase) []UseCase {
+	out := make([]UseCase, 0, len(entries))
+	seen := map[string]bool{}
+	for _, entry := range entries {
+		entry.Slug, entry.Selection = strings.TrimSpace(entry.Slug), strings.TrimSpace(entry.Selection)
+		if entry.Slug == "" || seen[entry.Slug] {
+			continue
+		}
+		seen[entry.Slug] = true
+		out = append(out, entry)
+	}
+	slices.SortFunc(out, func(left, right UseCase) int { return cmp.Compare(left.Slug, right.Slug) })
+	if len(out) == 0 {
+		return nil
+	}
+	return out[:min(len(out), MaxUseCases)]
+}
+
+// normalizeSubstrate keeps one entry per guest ID, sorted, and copies a
+// managed guest's server name, kit and use cases from the same report. A
+// guest whose server is not in this report stays observed: the host's Wiki
+// never names a server the report does not carry.
+func normalizeSubstrate(substrate Substrate, names map[string]string, kits map[string]*Kit, useCases map[string][]UseCase) Substrate {
+	out := Substrate{Platform: SubstrateProxmox, Node: strings.TrimSpace(substrate.Node),
+		Version: strings.TrimSpace(substrate.Version), ObservedAt: strings.TrimSpace(substrate.ObservedAt), Guests: []SubstrateGuest{}}
+	byID := map[int]SubstrateGuest{}
+	for _, guest := range substrate.Guests {
+		if guest.GuestID < 100 || guest.GuestID > 999999999 {
+			continue
+		}
+		guest.Name, guest.Status, guest.ServerID = strings.TrimSpace(guest.Name), strings.TrimSpace(guest.Status), strings.TrimSpace(guest.ServerID)
+		guest.Management, guest.Kit, guest.UseCases = GuestObserved, nil, nil
+		if guest.ServerID != "" {
+			// A custody record only marks a guest managed. One whose server is
+			// not in this report names no guest the Guard is known to run.
+			name, known := names[guest.ServerID]
+			if !known {
+				continue
+			}
+			guest.Management, guest.Name = GuestManaged, name
+			guest.Kit, guest.UseCases = kits[guest.ServerID], useCases[guest.ServerID]
+		}
+		if guest.Name == "" {
+			guest.Name = "VM " + strconv.Itoa(guest.GuestID)
+		}
+		prior, exists := byID[guest.GuestID]
+		if exists && (prior.Management == GuestManaged || guest.Management != GuestManaged) {
+			if prior.Status == "" {
+				prior.Status = guest.Status
+				byID[guest.GuestID] = prior
+			}
+			continue
+		}
+		if exists && guest.Status == "" {
+			guest.Status = prior.Status
+		}
+		byID[guest.GuestID] = guest
+	}
+	for _, id := range slices.Sorted(maps.Keys(byID)) {
+		out.Guests = append(out.Guests, byID[id])
+	}
+	out.Guests = out.Guests[:min(len(out.Guests), MaxSubstrateGuests)]
+	return out
 }
 
 func normalizeServer(server Server) Server {
@@ -363,7 +584,32 @@ func privateNetwork(address string) (string, bool) {
 	return strconv.Itoa(octets[0]) + "." + strconv.Itoa(octets[1]) + "." + strconv.Itoa(octets[2]) + ".0/24", true
 }
 
-func projectServices(services []Service, serverID string) []Service {
+// serviceSubjectName is the name the Wiki keys a service's subject by, as
+// projectServices derives it. It is exact only for a short ASCII name; any
+// other name never declares a complete set (subjectNameExact).
+func serviceSubjectName(service Service) string {
+	return subjectKey(firstNonEmpty(strings.TrimSpace(service.Name), strings.TrimSpace(service.Key), strings.TrimSpace(service.ID)))
+}
+
+// subjectKey is the Wiki's subject key of a name: its first 80 UTF-16 units,
+// lowercased, so two names that differ only past them are one subject.
+func subjectKey(name string) string {
+	// JavaScript's trim also strips U+FEFF, which strings.TrimSpace keeps.
+	units := utf16.Encode([]rune(strings.TrimFunc(name, func(r rune) bool { return unicode.IsSpace(r) || r == '\ufeff' })))
+	if len(units) > maxSubjectName {
+		units = units[:maxSubjectName]
+	}
+	return strings.ToLower(string(utf16.Decode(units)))
+}
+
+// subjectNameExact reports whether the Wiki keys this name exactly as
+// serviceSubjectName does: no truncation and no Unicode case folding that
+// could differ between runtimes.
+func subjectNameExact(name string) bool {
+	return len(name) <= maxSubjectName && !strings.ContainsFunc(name, func(r rune) bool { return r > 0x7e || r < 0x20 })
+}
+
+func projectServices(services []Service, serverID string, shared map[string]int) []Service {
 	out := make([]Service, 0, len(services))
 	for _, service := range services {
 		service.ID = strings.TrimSpace(service.ID)
@@ -388,6 +634,17 @@ func projectServices(services []Service, serverID string) []Service {
 	for index := range out {
 		service := &out[index]
 		service.DependsOn = projectServiceDependencies(service.Name, service.DependsOn)
+		portsWhole := len(service.Ports) <= MaxPorts
+		service.Ports = service.Ports[:min(len(service.Ports), MaxPorts)]
+		service.Complete = nil
+		if shared == nil || shared[subjectKey(service.Name)] != 1 || !subjectNameExact(service.Name) {
+			continue
+		}
+		if service.PortsObservedComplete && portsWhole && slices.IsSorted(service.Ports) &&
+			!slices.ContainsFunc(service.Ports, func(port int) bool { return port < 1 || port > 65535 }) &&
+			len(slices.Compact(slices.Clone(service.Ports))) == len(service.Ports) {
+			service.Complete = []string{CompleteExposesPort}
+		}
 	}
 	return out
 }

@@ -7,26 +7,20 @@ umask 077
 work_root="$(mktemp -d /tmp/homelab-spec-templates.XXXXXXXX)"
 trap 'rm -rf -- "$work_root"' EXIT
 release_dir="$work_root/release"
-# The private Dockerfile supplies the pin in Delivery. The curated public
-# Dockerfile omits that stage, so its exported Windows bundle supplies the pin.
-STACKKIT_RELEASE_TAG="$(sed -n 's/^ARG STACKKIT_RELEASE_TAG="\(v[0-9][0-9.]*\)"$/\1/p' Dockerfile)"
-STACKKIT_RELEASE_ARCHIVE_SHA256="$(sed -n 's/^ARG STACKKIT_RELEASE_ARCHIVE_SHA256="\([0-9a-f]\{64\}\)"$/\1/p' Dockerfile)"
-# The curated public Dockerfile has no StackKits build stage. Its Windows
-# bundle script carries the same pinned public archive and digest instead.
-if [[ -z "$STACKKIT_RELEASE_TAG" || -z "$STACKKIT_RELEASE_ARCHIVE_SHA256" ]]; then
-  STACKKIT_RELEASE_TAG="$(sed -n 's/^[[:space:]]*\[string\]\$ReleaseTag = "\(v[0-9][0-9.]*\)",$/\1/p' scripts/new-windows-stackkit-bundle.ps1)"
-  STACKKIT_RELEASE_ARCHIVE_SHA256="$(sed -n 's/^[[:space:]]*\[string\]\$LinuxArchiveSHA256 = "\([0-9a-f]\{64\}\)",$/\1/p' scripts/new-windows-stackkit-bundle.ps1)"
-fi
-test -n "$STACKKIT_RELEASE_TAG" && test -n "$STACKKIT_RELEASE_ARCHIVE_SHA256"
-STACKKIT_RELEASE_VERSION="${STACKKIT_RELEASE_TAG#v}"
+# Private Delivery and the public self-host export read the same release lock.
+# shellcheck source=scripts/stackkits-release-env.sh
+. ./scripts/stackkits-release-env.sh
+load_stackkits_release scripts/os-compat/depot-matrix.json
 echo "pinned StackKits release: ${STACKKIT_RELEASE_TAG}"
-archive="stackkits-basement-kit_${STACKKIT_RELEASE_VERSION}_linux_amd64.tar.gz"
-url="https://github.com/kombifyio/StackKits/releases/download/${STACKKIT_RELEASE_TAG}/${archive}"
+url="https://github.com/${STACKKIT_RELEASE_REPO}/releases/download/${STACKKIT_RELEASE_TAG}/${STACKKIT_RELEASE_ARCHIVE}"
 curl --fail --silent --show-error --location "$url" --output "$work_root/release.tar.gz"
 echo "${STACKKIT_RELEASE_ARCHIVE_SHA256}  $work_root/release.tar.gz" | sha256sum -c -
 mkdir -p "$release_dir"
 tar --extract --gzip --file "$work_root/release.tar.gz" --directory "$release_dir"
 test -x "$release_dir/stackkit"
+identity="$("$release_dir/stackkit" --no-log version)"
+grep -Fqx "stackkit version ${STACKKIT_RELEASE_TAG#v}" <<< "$identity"
+grep -Fqx "  Git commit: $STACKKIT_RELEASE_PUBLIC_COMMIT" <<< "$identity"
 for kit in basement-kit cloud-kit modern-homelab; do
   api_version="$(jq -er '.apiVersion' "docs/examples/seeds/$kit/stack-spec.yaml")"
   if [[ "$api_version" != stackkit/v2alpha2 ]]; then
@@ -34,14 +28,16 @@ for kit in basement-kit cloud-kit modern-homelab; do
     exit 1
   fi
   authoring_args=(--api-version "$api_version" --catalog-defaults)
-  # init refuses a reserved --domain as the identity origin. Basement keeps its
-  # kit default (lab.home); Cloud and Modern require a domain and get the
-  # kombify-owned placeholder the projection never lets a deployment inherit.
+  # init refuses a reserved --domain as the identity origin and remote access
+  # is the default for every kit (D-2026-12-16-06). Basement opts into its
+  # offline lab.home template through --local-only. Cloud and Modern
+  # require a domain and get the kombify-owned placeholder the projection never
+  # lets a deployment inherit.
   # STACKKIT_NETWORK_ENV=home: a template is not a host install, so Basement's
   # placement admission must not depend on this runner's public address.
   case "$kit" in
-    basement-kit) ;;
-    *) authoring_args+=(--domain template.smoke.stackkit.cc) ;;
+    basement-kit) authoring_args+=(--local-only) ;;
+    *) authoring_args+=(--address-zone custom-domain --domain template.smoke.stackkit.cc) ;;
   esac
   template_dir="$work_root/tpl/$kit"
   custody_dir="$work_root/custody/$kit"
@@ -59,7 +55,17 @@ for kit in basement-kit cloud-kit modern-homelab; do
     '.apiVersion == $api and .kind == "StackSpec" and .kit.slug == $kit' \
     "$spec" >/dev/null
   STACKKIT_CUSTODY_DIR="$custody_dir" "$release_dir/stackkit" --no-log --chdir "$template_dir" --spec stack-spec.yaml validate
-  mkdir -p "dist/spec-templates/$kit"
-  cp "$spec" "dist/spec-templates/$kit/stack-spec.yaml"
+  mkdir -p "$work_root/out/$kit"
+  cp "$spec" "$work_root/out/$kit/stack-spec.yaml"
+  printf '%s %s\n' "$kit" "$(sha256sum "$spec" | cut -d' ' -f1)" >> "$work_root/digests"
   echo "spec template: $kit"
 done
+
+# The controller may receive templates from a separate Linux job. Bind their
+# bytes to the release before the artifact crosses that boundary.
+jq -Rn --arg tag "$STACKKIT_RELEASE_TAG" --arg archive "$STACKKIT_RELEASE_ARCHIVE_SHA256" \
+  --arg index "$STACKKIT_RELEASE_INDEX_SHA256" \
+  '{release:$tag, archiveSha256:$archive, indexSha256:$index, templates:([inputs | split(" ") | {key:.[0], value:.[1]}] | from_entries)}' \
+  < "$work_root/digests" > "$work_root/out/stackkits-template-receipt.json"
+mkdir -p dist/spec-templates
+cp -R "$work_root/out/." dist/spec-templates/

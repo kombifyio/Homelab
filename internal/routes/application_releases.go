@@ -17,12 +17,14 @@ import (
 // release; the node's one update setting decides how a newer version is
 // offered:
 //
-//   - ask and automatic: the newest checked (tested) version is the update
+//   - ask and automatic: the best version is the update
 //     (`application_update`), run by the `update` action with
-//     {version, digest} (application_update_action.go); unchecked versions
-//     are listed only as newer versions and need the owner's
-//     acknowledgement. Automatic application of checked versions is not
-//     scheduled yet.
+//     {version, digest} (application_update_action.go). It carries kombify's
+//     recommendation with its reason: a checked version, else the newest one
+//     that has settled, else the newest one to wait for
+//     (appreleases.Evaluation.BestOffer). A version kombify has not checked
+//     needs the owner's acknowledgement, and only checked versions apply
+//     automatically.
 //   - with_stackkits_releases: a newer version arrives with a StackKits
 //     release (`bundled`).
 //
@@ -51,11 +53,19 @@ type applicationReleaseFacts struct {
 	LatestDigest    string `json:"latest_digest,omitempty"`
 	Tested          *bool  `json:"tested,omitempty"`
 	ReleaseNotesURL string `json:"release_notes_url,omitempty"`
-	// NewerVersions lists every newer in-track version, newest first,
-	// checked or not.
+	// Recommendation is kombify's opinion on the offered version.
+	Recommendation *appreleases.Recommendation `json:"recommendation,omitempty"`
+	// NewerVersions lists every newer version, newest first, each with its
+	// recommendation. A major version of an application is announced without a
+	// digest; one of a database carries it when its data can move there.
 	NewerVersions []appreleases.Offer        `json:"newer_versions,omitempty"`
 	Advisories    []appreleases.AdvisoryFact `json:"advisories,omitempty"`
 	SecurityFix   *appreleases.SecurityFix   `json:"security_fix,omitempty"`
+	// Database is set for a container that runs an official database image: how
+	// long its release line is maintained and which newer version kombify
+	// recommends. A managed one whose data StackKits can move offers that move
+	// as its update (`database_upgrade`, see database_move.go).
+	Database *appreleases.DatabaseFact `json:"database,omitempty"`
 }
 
 var (
@@ -63,13 +73,14 @@ var (
 	applicationReleasesReader *appreleases.Reader
 )
 
-func ConfigureApplicationReleases(database *sql.DB) {
+func ConfigureApplicationReleases(database *sql.DB) *appreleases.Reader {
 	if database == nil {
-		return
+		return nil
 	}
 	applicationReleasesMu.Lock()
 	defer applicationReleasesMu.Unlock()
 	applicationReleasesReader = appreleases.NewReader(appreleases.PostgresFeedWatermarkStore{DB: database})
+	return applicationReleasesReader
 }
 
 // applicationReleases is the process-wide feed reader, created on first use
@@ -131,11 +142,11 @@ func applyApplicationReleases(ctx context.Context, version *serviceVersion, serv
 	if version.Current == "" {
 		version.Current, version.Source = evaluation.Installed, versionSourceImageDigest
 	}
-	offer := applicationOffer(evaluation)
+	offer := evaluation.BestOffer()
 	switch {
 	case offer == nil:
-		// Verified and nothing checked is newer: compared, with the installed
-		// version as the latest one Homelab offers.
+		// Verified and nothing newer is worth offering: compared, with the
+		// installed version as the latest one.
 		version.Latest, version.UpdateAvailable, version.UpdateMode = version.Current, false, updateModeUnavailable
 		version.ReasonCode = ""
 	case evaluation.SecurityFix == nil && facts.UpdateSetting == controlplane.StackKitsUpdateWithStackKitsReleases:
@@ -146,17 +157,8 @@ func applyApplicationReleases(ctx context.Context, version *serviceVersion, serv
 	if offer != nil {
 		tested := offer.Tested
 		facts.LatestDigest, facts.Tested, facts.ReleaseNotesURL = offer.Digest, &tested, offer.ReleaseNotesURL
+		facts.Recommendation = offer.Recommendation
 	}
-}
-
-// applicationOffer is the version the setting offers: the security fix in
-// every setting, else the newest checked version. An unchecked version is
-// never the offer; it stays in newer_versions.
-func applicationOffer(evaluation appreleases.Evaluation) *appreleases.Offer {
-	if evaluation.SecurityFix != nil {
-		return &evaluation.SecurityFix.Offer
-	}
-	return evaluation.LatestTested
 }
 
 // nodeUpdateSetting reads the update setting of the service's node for

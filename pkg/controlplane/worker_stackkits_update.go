@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"reflect"
 	"strings"
 	"time"
 )
@@ -55,9 +56,33 @@ const (
 
 // WorkerStackKitsUpdateBehavior is the update setting of a node.
 type WorkerStackKitsUpdateBehavior struct {
-	Behavior string    `json:"behavior"`
-	SetBy    string    `json:"set_by,omitempty"`
-	SetAt    time.Time `json:"set_at"`
+	Behavior          string        `json:"behavior"`
+	ApplicationWindow *UpdateWindow `json:"application_window,omitempty"`
+	SetBy             string        `json:"set_by,omitempty"`
+	SetAt             time.Time     `json:"set_at"`
+}
+
+// ValidUpdateSetting accepts Automatic without granting an application
+// update slot unless the owner supplies a valid window.
+func ValidUpdateSetting(behavior string, window *UpdateWindow) bool {
+	return ValidStackKitsUpdateBehavior(behavior) &&
+		(window == nil || (behavior == StackKitsUpdateAutomatic && window.Valid()))
+}
+
+// Retrying a PUT must not mint another attempt for the same slot.
+func (b WorkerStackKitsUpdateBehavior) unchanged(next WorkerStackKitsUpdateBehavior) bool {
+	return !b.SetAt.IsZero() && b.SetBy == next.SetBy && b.Behavior == next.Behavior &&
+		reflect.DeepEqual(b.ApplicationWindow, next.ApplicationWindow)
+}
+
+// On initial registration there is no previous worker row to protect the
+// owner's policy. Only the owner setting operation may create it.
+func withoutWorkerUpdateSetting(resources map[string]any) map[string]any {
+	if _, ok := resources[WorkerStackKitsUpdateBehaviorResourceKey]; ok {
+		resources = cloneMap(resources)
+		delete(resources, WorkerStackKitsUpdateBehaviorResourceKey)
+	}
+	return resources
 }
 
 // WorkerStackKitsUpdateAttempt is the update Homelab started for a release
@@ -95,9 +120,21 @@ type WorkerStackKitsUpdateStore interface {
 // WorkerStackKitsUpdateBehaviorOf reads a node's update setting; a node without
 // one asks.
 func WorkerStackKitsUpdateBehaviorOf(worker *Worker) WorkerStackKitsUpdateBehavior {
-	var behavior WorkerStackKitsUpdateBehavior
-	if worker == nil || !decodeWorkerResource(worker.Resources[WorkerStackKitsUpdateBehaviorResourceKey], &behavior) || !ValidStackKitsUpdateBehavior(behavior.Behavior) {
-		return WorkerStackKitsUpdateBehavior{Behavior: StackKitsUpdateAsk, SetBy: behavior.SetBy, SetAt: behavior.SetAt}
+	// A damaged schedule or an unavailable zone closes application slots
+	// without changing the owner's independent StackKits release behavior.
+	var stored struct {
+		Behavior string          `json:"behavior"`
+		Window   json.RawMessage `json:"application_window"`
+		SetBy    string          `json:"set_by"`
+		SetAt    time.Time       `json:"set_at"`
+	}
+	if worker == nil || !decodeWorkerResource(worker.Resources[WorkerStackKitsUpdateBehaviorResourceKey], &stored) || !ValidStackKitsUpdateBehavior(stored.Behavior) {
+		return WorkerStackKitsUpdateBehavior{Behavior: StackKitsUpdateAsk, SetBy: stored.SetBy, SetAt: stored.SetAt}
+	}
+	behavior := WorkerStackKitsUpdateBehavior{Behavior: stored.Behavior, SetBy: stored.SetBy, SetAt: stored.SetAt}
+	var window UpdateWindow
+	if stored.Behavior == StackKitsUpdateAutomatic && json.Unmarshal(stored.Window, &window) == nil && window.Valid() {
+		behavior.ApplicationWindow = &window
 	}
 	return behavior
 }
@@ -129,8 +166,8 @@ func resourceValue(value any) (map[string]any, error) {
 }
 
 func stackKitsUpdateBehaviorValue(behavior WorkerStackKitsUpdateBehavior) (map[string]any, error) {
-	if !ValidStackKitsUpdateBehavior(behavior.Behavior) {
-		return nil, fmt.Errorf("controlplane: unknown StackKits update behavior")
+	if !ValidUpdateSetting(behavior.Behavior, behavior.ApplicationWindow) || strings.TrimSpace(behavior.SetBy) == "" {
+		return nil, fmt.Errorf("controlplane: invalid StackKits update setting or missing owner")
 	}
 	if behavior.SetAt.IsZero() {
 		behavior.SetAt = time.Now().UTC()
@@ -164,15 +201,19 @@ func (s *PostgresStore) SetWorkerStackKitsUpdateBehavior(ctx context.Context, te
 	// The setting and its audit record commit together: who changed the
 	// node's update setting, from what and to what.
 	return s.withTenant(ctx, tenantID, func(tx *sql.Tx) error {
-		var previous sql.NullString
+		var previous []byte
 		if err := tx.QueryRowContext(ctx, `
-			SELECT resources_json->'stackkits_update_behavior'->>'behavior'
-			FROM workers WHERE tenant_id = $1 AND id = $2 FOR UPDATE
-		`, tenantID, workerID).Scan(&previous); err != nil {
+			SELECT resources_json->'stackkits_update_behavior'
+			FROM workers WHERE tenant_id = $1 AND id = $2 AND owner_subject_id = $3 FOR UPDATE
+		`, tenantID, workerID, behavior.SetBy).Scan(&previous); err != nil {
 			if errors.Is(err, sql.ErrNoRows) {
 				return ErrNotFound
 			}
 			return err
+		}
+		var prior WorkerStackKitsUpdateBehavior
+		if json.Unmarshal(previous, &prior) == nil && prior.unchanged(behavior) {
+			return nil
 		}
 		if _, err := tx.ExecContext(ctx, `
 			UPDATE workers
@@ -181,15 +222,17 @@ func (s *PostgresStore) SetWorkerStackKitsUpdateBehavior(ctx context.Context, te
 		`, tenantID, workerID, string(raw)); err != nil {
 			return err
 		}
-		from := previous.String
+		from := prior.Behavior
 		if !ValidStackKitsUpdateBehavior(from) {
 			from = StackKitsUpdateAsk
 		}
 		_, err := tx.ExecContext(ctx, `
 			INSERT INTO audit_events (tenant_id, actor_subject_id, action, resource_type, resource_id, details_json)
 			VALUES ($1, NULLIF($2, ''), 'worker.update_setting.changed', 'worker', $3,
-				jsonb_build_object('from', $4::text, 'to', $5::text))
-		`, tenantID, strings.TrimSpace(behavior.SetBy), workerID, from, behavior.Behavior)
+				jsonb_build_object('from', $4::text, 'to', $5::text,
+					'from_application_window', NULLIF($6::text,'')::jsonb->'application_window',
+					'to_application_window', $7::jsonb->'stackkits_update_behavior'->'application_window'))
+		`, tenantID, behavior.SetBy, workerID, from, behavior.Behavior, string(previous), string(raw))
 		return err
 	})
 }
@@ -285,8 +328,24 @@ func (s *MemoryStore) SetWorkerStackKitsUpdateBehavior(_ context.Context, tenant
 	if err != nil {
 		return err
 	}
-	_, err = s.patchWorkerResource(tenantID, workerID, WorkerStackKitsUpdateBehaviorResourceKey, func(any) (any, bool) { return value, true })
-	return err
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	key := workerKey(tenantID, workerID)
+	worker, ok := s.worker[key]
+	if !ok || worker.OwnerSubjectID != behavior.SetBy {
+		return ErrNotFound
+	}
+	var prior WorkerStackKitsUpdateBehavior
+	if decodeWorkerResource(worker.Resources[WorkerStackKitsUpdateBehaviorResourceKey], &prior) && prior.unchanged(behavior) {
+		return nil
+	}
+	worker.Resources = cloneMap(worker.Resources)
+	if worker.Resources == nil {
+		worker.Resources = map[string]any{}
+	}
+	worker.Resources[WorkerStackKitsUpdateBehaviorResourceKey] = value
+	s.worker[key] = worker
+	return nil
 }
 
 func (s *MemoryStore) ClaimWorkerStackKitsUpdateAttempt(_ context.Context, tenantID, workerID string, attempt WorkerStackKitsUpdateAttempt) (bool, error) {

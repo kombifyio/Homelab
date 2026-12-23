@@ -61,18 +61,8 @@ func withIONOSPoolNode(ctx context.Context, db *sql.DB, tenant, node string, fn 
 		}
 	}()
 	defer func() { cancel(); <-done }()
-	// Read the remaining lifetime from the database verifier, never from
-	// untrusted token claims. Refuse before claiming or dispatching if the
-	// synchronous budget plus receipt margin would exceed that identity.
 	err = custody.transaction(ctx, func(tx *sql.Tx) error {
-		var remaining float64
-		if err := tx.QueryRowContext(ctx, `SELECT EXTRACT(EPOCH FROM ((kombify_ctx.verified_context()).expires_at-clock_timestamp()))::double precision`).Scan(&remaining); err != nil {
-			return err
-		}
-		if remaining < (IONOSPoolSynchronousBudget + 30*time.Second).Seconds() {
-			return ionosPoolRefuse("identity_refresh_required", "retry through Gateway with a fresh database identity before dispatch")
-		}
-		return nil
+		return requireIdentityLifetime(ctx, tx, IONOSPoolSynchronousBudget)
 	})
 	if err != nil {
 		return err
@@ -259,7 +249,7 @@ func (s *ionosPostgresCustody) complete(ctx context.Context, request IONOSPoolRe
 			}
 		}
 		if request.Action == IONOSPoolObserve || request.Action == IONOSPoolDecommission {
-			_, err = tx.ExecContext(ctx, `UPDATE ionos_pool_commands SET reconciled=true WHERE tenant_id=$1 AND generation_id=$2 AND result IS NULL`, s.tenant, request.GenerationID)
+			_, err = tx.ExecContext(ctx, `UPDATE ionos_pool_commands SET reconciled=true WHERE tenant_id=$1 AND generation_id=$2 AND result IS NULL AND NOT reconciled`, s.tenant, request.GenerationID)
 		}
 		return err
 	})

@@ -4,7 +4,7 @@
   "source": {
     "product": "homelab",
     "path": "api/openapi/homelab-v1.yaml",
-    "sha256": "42ff40ecb70f46ae95fbc2f269a184885a8977405878d6511251b7507c4dd660"
+    "sha256": "21b36d88203ad50ea89615d36f0b14b0feca99dafb436878aca760fb1ebe8078"
   },
   "tools": [
     {
@@ -154,12 +154,13 @@
             "description": "Canonical executable provider identifier; historical display aliases are rejected.",
             "enum": [
               "centron",
+              "gcp",
               "ionos"
             ],
             "type": "string"
           },
           "provider_region": {
-            "description": "Provider region. For IONOS this is normalized to the canonical datacenter identifier.",
+            "description": "Region of the provider in the chosen location, from `provider_regions` of the offering's `locations`; without it the default location. For IONOS this is normalized to the canonical datacenter identifier. A region the provider has no managed servers in is refused with 400, a region outside the EU for an account with EU data residency with 403 and reason_code managed_location_outside_eu.",
             "maxLength": 128,
             "type": "string"
           },
@@ -818,6 +819,98 @@
       "requiredCapabilities": [
         "homelab.inventory.write"
       ],
+      "costBearing": false,
+      "upstreamKind": "product-native",
+      "liveEnabled": true
+    },
+    {
+      "toolId": "homelab.change_server_drive",
+      "connectorFamily": "homelab",
+      "serverKey": "homelab",
+      "toolName": "change_server_drive",
+      "alias": "homelab.change_server_drive",
+      "title": "Use a connected drive of an owned server for the backup or for media",
+      "description": "Requires ownership of the server, the Inventory operate grant on it and `owner_approved`; no plan or entitlement is consulted. `use` reads the drive list from the server first: formatting (`erase`) is admitted only for a drive on which nothing was found, with `confirm_name` and `confirm_size_bytes` equal to what the server reports now. `copy_now` updates the backup copy in the background. `stop` ends one use and deletes nothing. 409 `reason_code` is one of update_required, offline, not_applicable, erase_confirmation_required, drive_missing, drive_unusable, drive_not_empty, drive_in_use, drive_full, drive_not_closed, drive_driver_missing, no_backup_yet, copy_running or drive_operation_failed.",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "action": {
+            "enum": [
+              "use",
+              "copy_now",
+              "stop"
+            ],
+            "type": "string"
+          },
+          "confirm_name": {
+            "type": "string"
+          },
+          "confirm_size_bytes": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "drive_id": {
+            "type": "string"
+          },
+          "erase": {
+            "type": "boolean"
+          },
+          "owner_approved": {
+            "type": "boolean"
+          },
+          "purpose": {
+            "enum": [
+              "backup",
+              "media"
+            ],
+            "type": "string"
+          },
+          "server_id": {
+            "description": "Canonical server runtime ID",
+            "type": "string"
+          }
+        },
+        "required": [
+          "server_id",
+          "action",
+          "owner_approved"
+        ],
+        "type": "object"
+      },
+      "annotations": {
+        "readOnlyHint": false,
+        "destructiveHint": true,
+        "idempotentHint": false,
+        "openWorldHint": false
+      },
+      "featureKey": "mcp.customer.homelab.inventory.operate",
+      "entitlementKey": "homelab.inventory.operate",
+      "fgaObject": "tool:homelab/change_server_drive",
+      "auditEvent": "mcp.customer.homelab.inventory.change_server_drive",
+      "operationIds": [
+        "homelab.changeServerDrive"
+      ],
+      "risk": "high",
+      "approvalPolicy": "human",
+      "actionClass": "destructive",
+      "quotaKey": "mcp.usage.homelab.inventory.operate",
+      "upstream": {
+        "kind": "product-native",
+        "ref": "homelab"
+      },
+      "portalVisibilityGroup": "customer-build-preview",
+      "requiredScopes": [
+        "mcp:connect"
+      ],
+      "capabilityBundle": "homelab.inventory.operate",
+      "requiredCapabilities": [
+        "homelab.inventory.operate"
+      ],
+      "resourceBinding": {
+        "argument": "server_id",
+        "dimension": "homelab.server",
+        "required": true
+      },
       "costBearing": false,
       "upstreamKind": "product-native",
       "liveEnabled": true
@@ -1625,6 +1718,10 @@
                 "minimum": 32,
                 "type": "integer"
               },
+              "import_storage": {
+                "description": "Optional active local dir storage id holding import and vztmpl content; auto-selected when omitted.",
+                "type": "string"
+              },
               "isolated": {
                 "type": "boolean"
               },
@@ -1647,7 +1744,7 @@
                 "type": "string"
               },
               "storage": {
-                "description": "Active storage id on the substrate holding images, import content and vztmpl.",
+                "description": "Active VM disk storage id on the substrate holding images.",
                 "type": "string"
               }
             },
@@ -1881,15 +1978,15 @@
                 },
                 "type": "object"
               },
-              "backup": {
-                "additionalProperties": false,
-                "properties": {
-                  "offsite": {
-                    "description": "Off-site object backup; available only when founding a cloud-kit deployment.",
-                    "type": "boolean"
-                  }
+              "cloud_data_consent": {
+                "description": "Workloads of the accepted layout_recommendation whose data the person consents to keep on the Cloud site it places them on (its cloud_data assignments). Requires layout_recommendation; an ID without such an assignment answers 422 cloud_data_consent_unexpected, and a cloud_data assignment without consent answers 409 cloud_data_consent_required.",
+                "items": {
+                  "pattern": "^[a-z][a-z0-9-]*$",
+                  "type": "string"
                 },
-                "type": "object"
+                "maxItems": 64,
+                "type": "array",
+                "uniqueItems": true
               },
               "dashboard_surface": {
                 "description": "Where the owner manages the homelab day to day: each app's own UI, the self-hosted Homepage start page on the node, or kombify Cloud (Household, Media, Monitoring; requires a kombify Cloud connection). Native app URLs stay reachable in all three. Omitted keeps the recorded choice.",
@@ -2001,6 +2098,13 @@
                 "description": "Display name of the StackKit deployment.",
                 "minLength": 1,
                 "type": "string"
+              },
+              "platform_services": {
+                "additionalProperties": {
+                  "type": "string"
+                },
+                "description": "Platform capability IDs and option IDs from the pinned platform catalog for new deployments. Remote access requires separate activation.",
+                "type": "object"
               },
               "run_kind": {
                 "enum": [
@@ -2220,6 +2324,7 @@
                 "type": "string"
               },
               "provider_region": {
+                "description": "Region of the provider in the chosen location, from `provider_regions` of the offering's `locations`. Without it the server is created in the default location. A region the provider has no managed servers in is refused with 400, a region outside the EU for an account with EU data residency with 403 and reason_code managed_location_outside_eu.",
                 "type": "string"
               },
               "run_lifetime": {
@@ -2361,6 +2466,9 @@
                   "disk_gib": {
                     "type": "integer"
                   },
+                  "import_storage": {
+                    "type": "string"
+                  },
                   "memory_mib": {
                     "type": "integer"
                   },
@@ -2392,6 +2500,10 @@
                 "minimum": 32,
                 "type": "integer"
               },
+              "import_storage": {
+                "description": "Optional active local dir storage id for verified image imports and cloud-init snippets; auto-selected when omitted.",
+                "type": "string"
+              },
               "memory_mib": {
                 "minimum": 2048,
                 "type": "integer"
@@ -2404,6 +2516,7 @@
                 "type": "string"
               },
               "storage": {
+                "description": "Active VM disk storage id holding images.",
                 "type": "string"
               }
             },
@@ -2809,7 +2922,7 @@
       "toolName": "destroy_stack",
       "alias": "homelab.destroy_stack",
       "title": "Decommission one StackKit deployment and its infrastructure",
-      "description": "Removes the stack through its nodes: StackKits removes every applied workload on the server that runs it, then the control plane releases the stack. When a server holding the stack was deleted, the node cannot answer; the request is then refused with `server_absence_confirmation_required` and the offline servers, and is sent again with `offline_removal.confirm_server_ids` naming exactly those servers. The control plane accepts that confirmation only for a server it can prove offline (no heartbeat for longer than the stale window), without a lease and not operated by kombify or a provider: leased and provider-operated servers are proven absent by their provider. A confirmed server is never dispatched to; its agent credential is revoked and the server is retired. A server that reported recently is removed through its node.",
+      "description": "Removes the stack through its nodes: StackKits removes every applied workload on the server that runs it, then the control plane releases the stack. When a server holding the stack was deleted, the node cannot answer; the request is then refused with `server_absence_confirmation_required` and the offline servers, and is sent again with `offline_removal.confirm_server_ids` naming exactly those servers. The control plane accepts that confirmation only for a server it can prove offline (no heartbeat for longer than the stale window), without a lease and not operated by kombify or a provider: leased and provider-operated servers are proven absent by their provider. A confirmed server is never dispatched to; its agent credential is revoked and the server is retired. A server that reported recently is removed through its node. A Modern Homelab is removed in this order: the home server revokes the cloud server's member key (which closes the link on the home side), both servers remove their half of the link, then the apps are removed on each server; a server without applied apps only removes its half of the link. The job result's `modern_teardown` names, per server, what was removed and what is left. Its cloud server may be confirmed gone like any other. A caller that told the person what happens to the servers sends it as `server_disposition`; the request is refused with `server_disposition_changed`, before anything is cancelled or changed, when the stack's servers are handled the other way. Without it nothing is checked.",
       "inputSchema": {
         "additionalProperties": false,
         "properties": {
@@ -2833,6 +2946,14 @@
               "confirm_server_ids"
             ],
             "type": "object"
+          },
+          "server_disposition": {
+            "description": "What the person was told happens to the servers: `kept` (their own servers stay) or `deleted` (the managed server is deleted with its data at the provider).",
+            "enum": [
+              "kept",
+              "deleted"
+            ],
+            "type": "string"
           },
           "stack_id": {
             "description": "Stack ID",
@@ -3569,6 +3690,11 @@
             ],
             "type": "string"
           },
+          "monitoring_integration": {
+            "default": false,
+            "description": "Stack it plan only: opt into native integration with the user's active monitoring stack.",
+            "type": "boolean"
+          },
           "no_outbound": {
             "default": false,
             "description": "Stack it plan only: block outbound network access of the rebuilt application.",
@@ -3591,6 +3717,11 @@
           },
           "plan_id": {
             "type": "string"
+          },
+          "security_observability": {
+            "default": false,
+            "description": "Stack it plan only: opt into Guard update & CVE observability and vulnerability notifications for this stacked application.",
+            "type": "boolean"
           },
           "service_id": {
             "description": "Canonical service runtime ID",
@@ -4082,6 +4213,10 @@
             "description": "Scope the report to one server, for the server detail page.",
             "type": "string"
           },
+          "service_id": {
+            "description": "Scope `services` to one service (404 when it is not one of the caller's). Servers are unchanged.",
+            "type": "string"
+          },
           "window": {
             "default": "30d",
             "description": "Closed set; an unbounded window would be a denial-of-service knob.",
@@ -4136,7 +4271,7 @@
       "toolName": "get_available_updates",
       "alias": "homelab.get_available_updates",
       "title": "Read available updates",
-      "description": "Per visible server: the operating-system update facts the Guard reports and every service with a newer version. A service whose `update_mode` is `stackkit_upgrade` is updated with the service `update` action (`run_managed_service_action`): the governed upgrade of its stack's StackKits release, which keeps a restore point, verifies the target live and automatically returns to the previous release when that verification fails. All managed services of one server share that release, so one `update` of any of them updates them all; get_job reads its `update_outcome`. `adopt_required` services must be adopted first. A service whose version was not compared is counted in `not_compared`, never reported as up to date. A StackKits-managed application also carries the verified application release feed facts: `application_update` (a security fix in every setting, else the newest checked version; the `update` action with `version` and `digest` moves only that application and get_job reads its `application_update_outcome`), `bundled` (arrives with a StackKits release), `advisories`, `security_fix`, `latest_digest` and `newer_versions` (every newer in-track release, newest first, each with its exact `version`, `digest` and `tested`; the versioned `update` names one of them unchanged), and `not_verified` / `vulnerable` per server. `installed` lists the measured installed version of every service, also when no update is pending, and an application's own version also while a StackKits upgrade is pending (its `available` entry then names the StackKits releases); a service without a measured version is absent there, never assumed current.",
+      "description": "Per visible server: the operating-system update facts the Guard reports and every service with a newer version. A service whose `update_mode` is `stackkit_upgrade` is updated with the service `update` action (`run_managed_service_action`): the governed upgrade of its stack's StackKits release, which keeps a restore point, verifies the target live and automatically returns to the previous release when that verification fails. All managed services of one server share that release, so one `update` of any of them updates them all; get_job reads its `update_outcome`. `adopt_required` services must be adopted first. A service whose version was not compared is counted in `not_compared`, never reported as up to date. A StackKits-managed application also carries the verified application release feed facts: `application_update` (a security fix in every setting, else the version kombify recommends most, with its `recommendation` and the reason; the `update` action with `version` and `digest` moves only that application and get_job reads its `application_update_outcome`), `bundled` (arrives with a StackKits release), `advisories`, `security_fix`, `latest_digest` and `newer_versions` (every newer release, newest first, each with its exact `version`, `digest`, `tested` and `recommendation`; the versioned `update` names one of them unchanged; a major version of an application has no `digest` and arrives with a StackKits release), and `not_verified` / `vulnerable` per server. An application's own database or cache with a newer version is listed as `database_upgrade` with its `recommendation`, `newer_versions` and, when upstream names it, `supported_until`; the versioned `update` of that service moves the data over, only when the owner asks for it. `installed` lists the measured installed version of every service, also when no update is pending, and an application's own version also while a StackKits upgrade is pending (its `available` entry then names the StackKits releases); a service without a measured version is absent there, never assumed current.",
       "inputSchema": {
         "additionalProperties": false,
         "properties": {},
@@ -4182,7 +4317,7 @@
       "toolName": "get_backup_status",
       "alias": "homelab.get_backup_status",
       "title": "Read backup health and failures",
-      "description": "Answers \"why is my backup failing\". Per visible server: the Guard-observed freshness of the newest snapshot (`state`, `reason_code`, `last_snapshot_at`), the restore drill, the stack's backup schedule and off-site store, the outcome per day, and the newest finished and the newest failed backup job with the step it stopped in and the error it recorded (`last_failure`). A fresh snapshot never proves a restore works; the restore drill says that. Each server names the last verified Apply its observation belongs to (`verified_apply`: the Apply's job, generation, plan hash and verification time, read like the server's applied state); only `status` `current` may be relied on, and `snapshot_after_apply` says whether the newest snapshot was taken after that Apply. With `server_id` the read answers for that one server. Nothing runs on the node to answer this read.",
+      "description": "Answers \"why is my backup failing\". Per visible server: the Guard-observed freshness of the newest snapshot (`state`, `reason_code`, `last_snapshot_at`), the restore drill, the stack's backup schedule and off-site store, the outcome per day, and the newest finished and the newest failed backup job with the step it stopped in and the error it recorded (`last_failure`). A fresh snapshot never proves a restore works; the restore drill says that. Each server names the last verified Apply its observation belongs to (`verified_apply`: the Apply's job, generation, plan hash and verification time, read like the server's applied state); only `status` `current` may be relied on, and `snapshot_after_apply` says whether the newest snapshot was taken after that Apply. With `server_id` the read answers for that one server. For photos read only the matching `photo_protection` entry. A server drill cannot prove that a library or file was recovered. Nothing runs on the node to answer this read.",
       "inputSchema": {
         "additionalProperties": false,
         "properties": {
@@ -4638,7 +4773,7 @@
       "toolName": "get_job",
       "alias": "homelab.get_job",
       "title": "Get job",
-      "description": "This is the canonical polling surface for the UI, API clients, MCP tools, and agents. `waiting_enrollment` exposes a non-terminal wait; access to the target remains unavailable until the job resumes and reaches a terminal success state. The versioned update of one managed application (`run_managed_service_action` `update` with `version` and `digest`) is a job: its answer carries `job_id` and no `action_card_id`; poll its `state` here until terminal; its outcome is `result.application_update_outcome.result` (`updated`, `rolled_back`, `rollback_failed`, `refused` or `unresolved`). Every other mutating managed service action (`start`, `stop`, `restart`, `update` without `version`, `backup`) runs as a governed action card: read its outcome back with `get_action_card` and its `action_card_id`. A server maintenance job is read with `get_server_maintenance_job`.",
+      "description": "This is the canonical polling surface for the UI, API clients, MCP tools, and agents. `waiting_enrollment` exposes a non-terminal wait; access to the target remains unavailable until the job resumes and reaches a terminal success state. The versioned update of one managed application (`run_managed_service_action` `update` with `version` and `digest`) is a job: its answer carries `job_id` and no `action_card_id`; poll its `state` here until terminal; its outcome is `result.application_update_outcome.result` (`updated`, `rolled_back`, `rollback_failed`, `refused` or `unresolved`; `finalized` after `accept_update`). While its `operation_state` is `checkpointed`, the prior data is still kept and `next_actions` names what closes it: `accept_update` or `rollback_update` with its `operation_id`. The move of an application's database also states `component_ref`, `database_product` and, once compared, `database_verification` with the `databases`, `tables` and `rows` found equal on both sides; it can run for up to three hours. Every other mutating managed service action (`start`, `stop`, `restart`, `update` without `version`, `backup`) runs as a governed action card: read its outcome back with `get_action_card` and its `action_card_id`. A server maintenance job is read with `get_server_maintenance_job`.",
       "inputSchema": {
         "additionalProperties": false,
         "properties": {
@@ -4796,11 +4931,15 @@
       "inputSchema": {
         "additionalProperties": false,
         "properties": {
+          "offering_id": {
+            "description": "Optional managed runtime offering checked against live provider headroom.",
+            "type": "string"
+          },
           "provider_id": {
             "type": "string"
           },
           "region": {
-            "description": "The requested placement; omitted for a provider with one pool.",
+            "description": "The requested placement, a region from `provider_regions` of the offering's `locations`; omitted for the default one.",
             "type": "string"
           }
         },
@@ -6281,7 +6420,7 @@
       "toolName": "get_server_update_setting",
       "alias": "homelab.get_server_update_setting",
       "title": "Read a server's update setting and pending StackKits release",
-      "description": "For the owner of the worker. `behavior` is the server's one update setting for its StackKits release and the applications it manages (D-2026-11-12-06): `ask` (default; checked application versions are offered with one click), `automatic` (StackKits releases start without a click; checked application versions apply in the maintenance window once that action exists) or `with_stackkits_releases` (applications change only with a StackKits release). Security fixes are offered in every setting. The per-application facts are on the service `version`.",
+      "description": "For the owner of the worker. `behavior` is the server's one update setting for its StackKits release and the applications it manages (D-2026-11-12-06): `ask` (default; checked application versions are offered with one click), `automatic` (StackKits releases start without a click; checked application versions apply in the maintenance window once that action exists) or `with_stackkits_releases` (applications change only with a StackKits release). Security fixes are offered in every setting. The per-application facts are on the service `version`. A configured application window applies to checked individual application updates. Automatic application execution remains inactive until node qualification is complete.",
       "inputSchema": {
         "additionalProperties": false,
         "properties": {
@@ -6977,6 +7116,130 @@
       "liveEnabled": false
     },
     {
+      "toolId": "homelab.get_substrate_appliance",
+      "connectorFamily": "homelab",
+      "serverKey": "homelab",
+      "toolName": "get_substrate_appliance",
+      "alias": "homelab.get_substrate_appliance",
+      "title": "Read status of a substrate appliance guest",
+      "description": "Returns the reserved guest identity and current provider-operation status and phase for a Home Assistant OS appliance admitted on the specified customer substrate.",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "lease_id": {
+            "description": "Substrate guest lease id.",
+            "minLength": 1,
+            "type": "string"
+          },
+          "server_id": {
+            "description": "Substrate server id.",
+            "minLength": 1,
+            "type": "string"
+          }
+        },
+        "required": [
+          "server_id",
+          "lease_id"
+        ],
+        "type": "object"
+      },
+      "annotations": {
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false
+      },
+      "featureKey": "mcp.customer.homelab.inventory.read",
+      "entitlementKey": "homelab.inventory.read",
+      "fgaObject": "tool:homelab/get_substrate_appliance",
+      "auditEvent": "mcp.customer.homelab.inventory.get_substrate_appliance",
+      "operationIds": [
+        "homelab.getSubstrateAppliance"
+      ],
+      "risk": "low",
+      "approvalPolicy": "none",
+      "actionClass": "read",
+      "quotaKey": "mcp.usage.homelab.inventory.read",
+      "upstream": {
+        "kind": "product-native",
+        "ref": "homelab"
+      },
+      "portalVisibilityGroup": "customer-build-preview",
+      "requiredScopes": [
+        "mcp:connect"
+      ],
+      "capabilityBundle": "homelab.inventory.read",
+      "requiredCapabilities": [
+        "homelab.inventory.read"
+      ],
+      "resourceBinding": {
+        "argument": "server_id",
+        "dimension": "homelab.server"
+      },
+      "costBearing": false,
+      "upstreamKind": "product-native",
+      "liveEnabled": true
+    },
+    {
+      "toolId": "homelab.get_substrate_inventory",
+      "connectorFamily": "homelab",
+      "serverKey": "homelab",
+      "toolName": "get_substrate_inventory",
+      "alias": "homelab.get_substrate_inventory",
+      "title": "Read observed inventory of a Proxmox substrate",
+      "description": "Returns the latest authenticated Proxmox VE node inventory reported by the enrolled substrate Guard, including version, CPU, available memory, storage pools (with storage type and enabled content), network bridges, QEMU guests and optional PCI GPU observation.",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "server_id": {
+            "description": "Substrate server id.",
+            "minLength": 1,
+            "type": "string"
+          }
+        },
+        "required": [
+          "server_id"
+        ],
+        "type": "object"
+      },
+      "annotations": {
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false
+      },
+      "featureKey": "mcp.customer.homelab.inventory.read",
+      "entitlementKey": "homelab.inventory.read",
+      "fgaObject": "tool:homelab/get_substrate_inventory",
+      "auditEvent": "mcp.customer.homelab.inventory.get_substrate_inventory",
+      "operationIds": [
+        "homelab.getSubstrateInventory"
+      ],
+      "risk": "low",
+      "approvalPolicy": "none",
+      "actionClass": "read",
+      "quotaKey": "mcp.usage.homelab.inventory.read",
+      "upstream": {
+        "kind": "product-native",
+        "ref": "homelab"
+      },
+      "portalVisibilityGroup": "customer-build-preview",
+      "requiredScopes": [
+        "mcp:connect"
+      ],
+      "capabilityBundle": "homelab.inventory.read",
+      "requiredCapabilities": [
+        "homelab.inventory.read"
+      ],
+      "resourceBinding": {
+        "argument": "server_id",
+        "dimension": "homelab.server"
+      },
+      "costBearing": false,
+      "upstreamKind": "product-native",
+      "liveEnabled": true
+    },
+    {
       "toolId": "homelab.get_topology",
       "connectorFamily": "homelab",
       "serverKey": "homelab",
@@ -7553,10 +7816,25 @@
       "toolName": "invite_stack_household_member",
       "alias": "homelab.invite_stack_household_member",
       "title": "Invite household member",
-      "description": "Invites one person of the household plan to the owned stack. The person must match the persisted Wizard intent (`client_ref`, e-mail and display name), the owner must already be active on the stack, and the body must carry `owner_approved: true`. The body is decoded strictly. The response includes the member's activation URL when one exists.",
+      "description": "Invites one person of the household plan to the owned stack. The person must match the persisted Wizard intent (`client_ref`, e-mail and display name), the owner must already be active on the stack, and the body must carry `owner_approved: true` and a non-empty selection of distinct node app IDs. No all-app grant is available in this wizard. The response includes the confirmed app list and, when issued, a one-time activation URL. Share it only with the intended person and never log it.",
       "inputSchema": {
         "additionalProperties": false,
         "properties": {
+          "apps": {
+            "items": {
+              "enum": [
+                "photos",
+                "files",
+                "media",
+                "smart-home"
+              ],
+              "type": "string"
+            },
+            "maxItems": 4,
+            "minItems": 1,
+            "type": "array",
+            "uniqueItems": true
+          },
           "client_ref": {
             "description": "Reference of the planned person in the Wizard household intent.",
             "type": "string"
@@ -7584,6 +7862,7 @@
         },
         "required": [
           "stack_id",
+          "apps",
           "client_ref",
           "email",
           "owner_approved",
@@ -8488,7 +8767,7 @@
       "toolName": "list_monthly_runtime_offerings",
       "alias": "homelab.list_monthly_runtime_offerings",
       "title": "List monthly runtime offerings",
-      "description": "Returns subscription offerings with the package each provider provisions. Premium and Large require All You Need. Centron offers only Premium.",
+      "description": "Returns subscription offerings with the package each provider provisions and the default provider order. Premium and Large require All You Need. Every provider carries every offering. `locations` names every place the account can order a server in, default first; the size and its price are the same everywhere. An account with EU data residency gets the places inside the EU only. Whether a place can take a server right now is `GET /api/v1/runtime/creation-pauses` with the provider and its region there.",
       "inputSchema": {
         "additionalProperties": false,
         "properties": {},
@@ -8718,6 +8997,65 @@
       "auditEvent": "mcp.customer.homelab.inventory.list_server_containers",
       "operationIds": [
         "homelab.listServerHostContainers"
+      ],
+      "risk": "low",
+      "approvalPolicy": "none",
+      "actionClass": "read",
+      "quotaKey": "mcp.usage.homelab.inventory.read",
+      "upstream": {
+        "kind": "product-native",
+        "ref": "homelab"
+      },
+      "portalVisibilityGroup": "customer-build-preview",
+      "requiredScopes": [
+        "mcp:connect"
+      ],
+      "capabilityBundle": "homelab.inventory.read",
+      "requiredCapabilities": [
+        "homelab.inventory.read"
+      ],
+      "resourceBinding": {
+        "argument": "server_id",
+        "dimension": "homelab.server",
+        "required": true
+      },
+      "costBearing": false,
+      "upstreamKind": "product-native",
+      "liveEnabled": true
+    },
+    {
+      "toolId": "homelab.list_server_drives",
+      "connectorFamily": "homelab",
+      "serverKey": "homelab",
+      "toolName": "list_server_drives",
+      "alias": "homelab.list_server_drives",
+      "title": "Show the drives connected to an owned server",
+      "description": "Ownership of the server in the tenant is the whole authorization; no plan or entitlement is consulted. `support` is `available` when the server's current Guard advertises `stackkit.drives.v1` (its pinned StackKits release ships `stackkit drive`), `update_required` when it does not yet, `offline` without a current connection and `not_applicable` for a rented server, which has no drive its owner could plug in. Only an available server is asked; it runs `stackkit drive list` and `stackkit drive status`. Responses are private and must not be cached.",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "server_id": {
+            "description": "Canonical server runtime ID",
+            "type": "string"
+          }
+        },
+        "required": [
+          "server_id"
+        ],
+        "type": "object"
+      },
+      "annotations": {
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false
+      },
+      "featureKey": "mcp.customer.homelab.inventory.read",
+      "entitlementKey": "homelab.inventory.read",
+      "fgaObject": "tool:homelab/list_server_drives",
+      "auditEvent": "mcp.customer.homelab.inventory.list_server_drives",
+      "operationIds": [
+        "homelab.listServerDrives"
       ],
       "risk": "low",
       "approvalPolicy": "none",
@@ -9086,6 +9424,64 @@
       "liveEnabled": true
     },
     {
+      "toolId": "homelab.list_service_automatic_update_holds",
+      "connectorFamily": "homelab",
+      "serverKey": "homelab",
+      "toolName": "list_service_automatic_update_holds",
+      "alias": "homelab.list_service_automatic_update_holds",
+      "title": "Read outstanding automatic update attempts on an owned service",
+      "description": "Returns up to 20 attempts, uncertain results first, newest by creation time within each group. An uncertain result requires reconciliation.",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "expected_server_id": {
+            "description": "Refuse the request if this service has moved to another server.",
+            "type": "string"
+          },
+          "service_id": {
+            "description": "Canonical service runtime ID",
+            "type": "string"
+          }
+        },
+        "required": [
+          "service_id"
+        ],
+        "type": "object"
+      },
+      "annotations": {
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false
+      },
+      "featureKey": "mcp.customer.homelab.inventory.read",
+      "entitlementKey": "homelab.inventory.read",
+      "fgaObject": "tool:homelab/list_service_automatic_update_holds",
+      "auditEvent": "mcp.customer.homelab.inventory.list_service_automatic_update_holds",
+      "operationIds": [
+        "homelab.listServiceAutomaticUpdateHolds"
+      ],
+      "risk": "low",
+      "approvalPolicy": "none",
+      "actionClass": "read",
+      "quotaKey": "mcp.usage.homelab.inventory.read",
+      "upstream": {
+        "kind": "product-native",
+        "ref": "homelab"
+      },
+      "portalVisibilityGroup": "customer-build-preview",
+      "requiredScopes": [
+        "mcp:connect"
+      ],
+      "capabilityBundle": "homelab.inventory.read",
+      "requiredCapabilities": [
+        "homelab.inventory.read"
+      ],
+      "costBearing": false,
+      "upstreamKind": "product-native",
+      "liveEnabled": false
+    },
+    {
       "toolId": "homelab.list_service_runtimes",
       "connectorFamily": "homelab",
       "serverKey": "homelab",
@@ -9304,6 +9700,98 @@
       "costBearing": false,
       "upstreamKind": "product-native",
       "liveEnabled": false
+    },
+    {
+      "toolId": "homelab.list_substrate_profiles",
+      "connectorFamily": "homelab",
+      "serverKey": "homelab",
+      "toolName": "list_substrate_profiles",
+      "alias": "homelab.list_substrate_profiles",
+      "title": "List supported substrate guest profiles",
+      "description": "Returns the pinned guest profiles supported on a customer Proxmox VE substrate (Ubuntu guest profiles for StackKits and the Home Assistant OS appliance profile), along with minimum CPU, memory and disk requirements.",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {},
+        "type": "object"
+      },
+      "annotations": {
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false
+      },
+      "featureKey": "mcp.customer.homelab.inventory.read",
+      "entitlementKey": "homelab.inventory.read",
+      "fgaObject": "tool:homelab/list_substrate_profiles",
+      "auditEvent": "mcp.customer.homelab.inventory.list_substrate_profiles",
+      "operationIds": [
+        "homelab.listSubstrateProfiles"
+      ],
+      "risk": "low",
+      "approvalPolicy": "none",
+      "actionClass": "read",
+      "quotaKey": "mcp.usage.homelab.inventory.read",
+      "upstream": {
+        "kind": "product-native",
+        "ref": "homelab"
+      },
+      "portalVisibilityGroup": "customer-build-preview",
+      "requiredScopes": [
+        "mcp:connect"
+      ],
+      "capabilityBundle": "homelab.inventory.read",
+      "requiredCapabilities": [
+        "homelab.inventory.read"
+      ],
+      "costBearing": false,
+      "upstreamKind": "product-native",
+      "liveEnabled": true
+    },
+    {
+      "toolId": "homelab.list_substrates",
+      "connectorFamily": "homelab",
+      "serverKey": "homelab",
+      "toolName": "list_substrates",
+      "alias": "homelab.list_substrates",
+      "title": "List connected and bound customer substrates",
+      "description": "Returns all customer hypervisor nodes enrolled by the caller in the `substrate` Guard role, including binding revision, whether guest placement is enabled, and whether fresh Guard inventory is currently connected.",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {},
+        "type": "object"
+      },
+      "annotations": {
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false
+      },
+      "featureKey": "mcp.customer.homelab.inventory.read",
+      "entitlementKey": "homelab.inventory.read",
+      "fgaObject": "tool:homelab/list_substrates",
+      "auditEvent": "mcp.customer.homelab.inventory.list_substrates",
+      "operationIds": [
+        "homelab.listSubstrates"
+      ],
+      "risk": "low",
+      "approvalPolicy": "none",
+      "actionClass": "read",
+      "quotaKey": "mcp.usage.homelab.inventory.read",
+      "upstream": {
+        "kind": "product-native",
+        "ref": "homelab"
+      },
+      "portalVisibilityGroup": "customer-build-preview",
+      "requiredScopes": [
+        "mcp:connect"
+      ],
+      "capabilityBundle": "homelab.inventory.read",
+      "requiredCapabilities": [
+        "homelab.inventory.read"
+      ],
+      "costBearing": false,
+      "upstreamKind": "product-native",
+      "liveEnabled": true
     },
     {
       "toolId": "homelab.list_tunnel_subdomain_services",
@@ -9759,12 +10247,13 @@
             "description": "Exact canonical provider whose managed-runtime authority is being checked.",
             "enum": [
               "centron",
+              "gcp",
               "ionos"
             ],
             "type": "string"
           },
           "runtime_offering_id": {
-            "description": "Exact offering to preflight. Defaults to Standard, which is not sold on Centron; Centron requires Premium and All You Need.",
+            "description": "Exact offering to preflight. Defaults to Standard. Every provider carries every offering; Premium and Large require All You Need.",
             "enum": [
               "monthly-runtime-standard",
               "monthly-runtime-premium",
@@ -9865,6 +10354,11 @@
             ],
             "type": "string"
           },
+          "monitoring_integration": {
+            "default": false,
+            "description": "Stack it plan only: opt into native integration with the user's active monitoring stack.",
+            "type": "boolean"
+          },
           "no_outbound": {
             "default": false,
             "description": "Stack it plan only: block outbound network access of the rebuilt application.",
@@ -9884,6 +10378,11 @@
           "plan_digest": {
             "pattern": "^sha256:[0-9a-f]{64}$",
             "type": "string"
+          },
+          "security_observability": {
+            "default": false,
+            "description": "Stack it plan only: opt into Guard update & CVE observability and vulnerability notifications for this stacked application.",
+            "type": "boolean"
           },
           "service_id": {
             "description": "Canonical service runtime ID",
@@ -10129,15 +10628,15 @@
                 },
                 "type": "object"
               },
-              "backup": {
-                "additionalProperties": false,
-                "properties": {
-                  "offsite": {
-                    "description": "Off-site object backup; available only when founding a cloud-kit deployment.",
-                    "type": "boolean"
-                  }
+              "cloud_data_consent": {
+                "description": "Workloads of the accepted layout_recommendation whose data the person consents to keep on the Cloud site it places them on (its cloud_data assignments). Requires layout_recommendation; an ID without such an assignment answers 422 cloud_data_consent_unexpected, and a cloud_data assignment without consent answers 409 cloud_data_consent_required.",
+                "items": {
+                  "pattern": "^[a-z][a-z0-9-]*$",
+                  "type": "string"
                 },
-                "type": "object"
+                "maxItems": 64,
+                "type": "array",
+                "uniqueItems": true
               },
               "dashboard_surface": {
                 "description": "Where the owner manages the homelab day to day: each app's own UI, the self-hosted Homepage start page on the node, or kombify Cloud (Household, Media, Monitoring; requires a kombify Cloud connection). Native app URLs stay reachable in all three. Omitted keeps the recorded choice.",
@@ -10249,6 +10748,13 @@
                 "description": "Display name of the StackKit deployment.",
                 "minLength": 1,
                 "type": "string"
+              },
+              "platform_services": {
+                "additionalProperties": {
+                  "type": "string"
+                },
+                "description": "Platform capability IDs and option IDs from the pinned platform catalog for new deployments. Remote access requires separate activation.",
+                "type": "object"
               },
               "run_kind": {
                 "enum": [
@@ -11136,7 +11642,7 @@
       "toolName": "recommend_layout",
       "alias": "homelab.recommend_layout",
       "title": "Recommend layout",
-      "description": "Plans where the selected goals run for an add-server or add-use-case change. An add-server change is planned on the nodes of its owned StackKit deployment; an add-use-case change is planned over every server of the owner's homelab in the tenant (all owned deployments and connected bare servers), and `target` names where it is carried out: `extend` a deployment (the one in `stack_id` or another one), or `found` a new deployment on a bare server (information only). Verifies the option with the pinned StackKits feasibility check and, when it is feasible, records it as an open recommendation the owner can accept inside the wizard run on the target deployment, reject or snooze. An option that is not verified is returned with state `unverified` and no id. `pins` carries the owner's \"Choose another server\" choices of an add-use-case change (use case id to server id): the planner re-solves with them on the deployment that declares the chosen servers, and the result is verified like any other; a server outside the owner's deployments in this tenant is refused with `layout_pin_server_unavailable`. Records the proposal but changes no infrastructure.",
+      "description": "Plans where the selected goals run for an add-server or add-use-case change. An add-server change is planned on the nodes of its owned StackKit deployment; an add-use-case change is planned over every server of the owner's homelab in the tenant (all owned deployments and connected bare servers), and `target` names where it is carried out: `extend` a deployment (the one in `stack_id` or another one), or `found` a new deployment on a bare server (information only). Verifies the option with the pinned StackKits feasibility check and, when it is feasible, records it as an open recommendation the owner can accept inside the wizard run on the target deployment, reject or snooze. An option that is not verified is returned with state `unverified` and no id. `pins` carries the owner's \"Choose another server\" choices (use case id to server id): the planner re-solves with them on the deployment that declares the chosen servers, and the result is verified like any other. An add-server change pins only to servers of the deployment the server joins; a server outside the owner's deployments in this tenant is refused with `layout_pin_server_unavailable`. Records the proposal but changes no infrastructure.",
       "inputSchema": {
         "additionalProperties": false,
         "properties": {
@@ -11162,7 +11668,7 @@
               "minLength": 1,
               "type": "string"
             },
-            "description": "The owner's server choice per use case of an add-use-case change, use case id to server id. Every chosen server must belong to one deployment of the owner in this tenant, and every pinned use case must be part of `goals`.",
+            "description": "The owner's server choice per use case, use case id to server id. Every chosen server must belong to one deployment of the owner in this tenant (for add-server, the deployment the server joins), and every pinned use case must be part of `goals`.",
             "type": "object"
           },
           "planned_node": {
@@ -11658,7 +12164,7 @@
       "toolName": "recreate_monthly_runtime",
       "alias": "homelab.recreate_monthly_runtime",
       "title": "Recreate one fully released managed server generation",
-      "description": "Explicitly provisions generation N+1 for the same provider-neutral runtime slot after generation N has terminal lease and canonical server state, terminal provider operation state, opaque provider-native absence evidence, and exact capacity release. The immutable provider, region, offering, role, StackKit, and service intent is recovered from the old owner-scoped lease; clients cannot replace it. The endpoint delegates to the same managed-runtime expansion authority as Add Node, so enrollment, Guard evidence, endpoints, and StackKit rollout proceed through the full Creation flow. A standard Idempotency-Key is mandatory and safely replays the accepted generation. Existing Centron Standard leases cannot be recreated: new Centron servers require Premium and All You Need.",
+      "description": "Explicitly provisions generation N+1 for the same provider-neutral runtime slot after generation N has terminal lease and canonical server state, terminal provider operation state, opaque provider-native absence evidence, and exact capacity release. The immutable provider, region, offering, role, StackKit, and service intent is recovered from the old owner-scoped lease; clients cannot replace it. The endpoint delegates to the same managed-runtime expansion authority as Add Node, so enrollment, Guard evidence, endpoints, and StackKit rollout proceed through the full Creation flow. A standard Idempotency-Key is mandatory and safely replays the accepted generation.",
       "inputSchema": {
         "additionalProperties": false,
         "properties": {
@@ -11821,6 +12327,11 @@
             ],
             "type": "string"
           },
+          "monitoring_integration": {
+            "default": false,
+            "description": "Stack it plan only: opt into native integration with the user's active monitoring stack.",
+            "type": "boolean"
+          },
           "no_outbound": {
             "default": false,
             "description": "Stack it plan only: block outbound network access of the rebuilt application.",
@@ -11840,6 +12351,11 @@
           "plan_digest": {
             "pattern": "^sha256:[0-9a-f]{64}$",
             "type": "string"
+          },
+          "security_observability": {
+            "default": false,
+            "description": "Stack it plan only: opt into Guard update & CVE observability and vulnerability notifications for this stacked application.",
+            "type": "boolean"
           },
           "service_id": {
             "description": "Canonical service runtime ID",
@@ -12751,6 +13267,11 @@
             ],
             "type": "string"
           },
+          "monitoring_integration": {
+            "default": false,
+            "description": "Stack it plan only: opt into native integration with the user's active monitoring stack.",
+            "type": "boolean"
+          },
           "no_outbound": {
             "default": false,
             "description": "Stack it plan only: block outbound network access of the rebuilt application.",
@@ -12770,6 +13291,11 @@
           "plan_digest": {
             "pattern": "^sha256:[0-9a-f]{64}$",
             "type": "string"
+          },
+          "security_observability": {
+            "default": false,
+            "description": "Stack it plan only: opt into Guard update & CVE observability and vulnerability notifications for this stacked application.",
+            "type": "boolean"
           },
           "service_id": {
             "description": "Canonical service runtime ID",
@@ -13074,7 +13600,7 @@
       "toolName": "retry_stack_rollout",
       "alias": "homelab.retry_stack_rollout",
       "title": "Retry one failed StackKit deployment rollout on its exact existing managed VM",
-      "description": "Validates the owned failed deploy, its exact active foundation lease, and canonical Node in one server-side operation. The deterministic durable replacement bypasses provider VM creation, wins a durable `tenant/stack` compatibility execution claim before handler entry, and is replayed on repeated calls to this operation. The claim serializes different jobs for the same StackKit deployment across replicas and remains fail-closed as `running` after a process crash until operator reconciliation. A stack saved before the owner opt-in rule for privileged routes may have no failed deploy job. For it, the request leaves `source_job_id` out and carries the owner's exact settlement as `candidate_spec` (one prepared option of the server details `privileged_route_decision`). The rollout then binds to the stack's applied node StackSpec, also on a running stack, and the node replaces only a stored intent refused for this decision. Without `source_job_id` nothing but that settlement is accepted. Submitting the settlement, or replaying one already approved, is the owner's decision as a signed-in person (`privileged_route_owner_decision_person_only`); keeping administration reachable from outside also needs a multi-factor sign-in from the last five minutes (`privileged_route_owner_step_up_required`).",
+      "description": "Validates the owned failed deploy, its exact active foundation lease, and canonical Node in one server-side operation. The deterministic durable replacement bypasses provider VM creation, wins a durable `tenant/stack` compatibility execution claim before handler entry, and is replayed on repeated calls to this operation. The claim serializes different jobs for the same StackKit deployment across replicas and remains fail-closed as `running` after a process crash until operator reconciliation. A stack saved before the owner opt-in rule for privileged routes may have no failed deploy job. For it, the request leaves `source_job_id` out and carries the owner's exact settlement as `candidate_spec` (one prepared option of the server details `privileged_route_decision`, which also names the `refused_fields` and, per option, the `changes` and whether the installed StackKits release takes the `correction`). An option whose correction is `not_supported`, `unverified` (the release could not be asked; read the server details again), `not_applied` (Homelab has no applied setup of the server on record) or `on_server` (a self-hosted control plane verifies no second factor, so the owner keeps administration reachable on the server itself with the StackKits CLI) is refused before anything is saved. The choice is kept beside the stored StackSpec, which changes only when the rollout of that choice was applied on the server. The decision stays in the server details until then; its `attempt` is `running` while that rollout can still finish and `failed` after it ended otherwise, a cancelled one included. After a failed attempt the same option can be submitted again, or another one. The rollout then binds to the stack's applied node StackSpec, also on a running stack, and the node replaces only a stored intent refused for this decision. Without `source_job_id` nothing but that settlement is accepted. Submitting the settlement, repeating or changing it, is the owner's decision as a person in their own sign-in, on a self-hosted control plane in their browser session, never of an agent, a tool key or another bearer token (`privileged_route_owner_decision_person_only`); keeping administration reachable from outside also needs a multi-factor sign-in from the last five minutes (`privileged_route_owner_step_up_required`).",
       "inputSchema": {
         "additionalProperties": false,
         "properties": {
@@ -13273,7 +13799,7 @@
       "toolName": "run_managed_service_action",
       "alias": "homelab.run_managed_service_action",
       "title": "Change a managed service",
-      "description": "Derives stack, server, agent, kit and service authority from fresh canonical inventory. For a server-bound lease, Gateway also verifies the service's placement and pins the origin request to that server; a changed placement refuses the action. Every agent-executed mutation (`start`, `stop`, `restart`, `update`, `backup`, adopted applications included) runs as one governed RIL action card, its only write path: the card is derived from the service, its server and worker (an adopted application by its exact container, `update` with the pinned release, `backup` with the stack's backup contract), its one Gateway Decision is answered by the acting agent's equipment (no per-call approval flag), and the executor-bound primitive (`start-service`, `stop-service`, `restart-service`, `update-service` or `run-backup`) runs through the same lease, one-use claim, node proof, dispatcher and evidence as `/v1/ril/action-cards`. The response names the card in `action_card_id` and its execution in `job_id`; read it back with `get_action_card` for its status and evidence. The one exception is the versioned update of one managed application (`update` with `version` and `digest`): it runs as one owner-approved lifecycle job; the response carries `job_id` and no `action_card_id`, read with `get_job`; a lost answer is found with `list_jobs` and `service_id`, whose receipt names the release. `freeze` and `unfreeze` set the owner guardrail in the control plane without reaching the node. This operation only changes a service: a log page is requested with `POST /api/v1/registry/services/{serviceId}/logs` and read with `GET` on the same path. Exact replays under the same Idempotency-Key converge on the same receipt and a different body under the same key is 409; the raw Idempotency-Key is never persisted. A kombify agent does not choose the key: its host derives it from the run and the tool call, so a retry of that one tool call converges, and a new call is a new request. A new request that meets an active action of the service is refused with 409 naming that `job_id` or `action_card_id`; once that action ended, it is a new action, so read the outcome back instead of repeating a call. A start or restart is followed by StackKits verify before measured state changes. Agent-executed actions refuse with 409 `maintenance_active` while the server is being rebooted or updated, a kit whose backups are managed refuses `backup` with 403 `managed_backup_custody`, and a locked service, application group or (for `update`) stack refuses on both entries.",
+      "description": "Derives stack, server, agent, kit and service authority from fresh canonical inventory. For a server-bound lease, Gateway also verifies the service's placement and pins the origin request to that server; a changed placement refuses the action. Every agent-executed mutation (`start`, `stop`, `restart`, `update`, `backup`, adopted applications included) runs as one governed RIL action card, its only write path: the card is derived from the service, its server and worker (an adopted application by its exact container, `update` with the pinned release, `backup` with the stack's backup contract), its one Gateway Decision is answered by the acting agent's equipment (no per-call approval flag), and the executor-bound primitive (`start-service`, `stop-service`, `restart-service`, `update-service` or `run-backup`) runs through the same lease, one-use claim, node proof, dispatcher and evidence as `/v1/ril/action-cards`. The response names the card in `action_card_id` and its execution in `job_id`; read it back with `get_action_card` for its status and evidence. The one exception is the versioned update of one managed application or of its database (`update` with `version` and `digest`), and closing it (`accept_update`, `rollback_update`): each runs as one owner-approved lifecycle job; the response carries `job_id` and no `action_card_id`, read with `get_job`; a lost answer is found with `list_jobs` and `service_id`, whose receipt names the release. `freeze` and `unfreeze` set the owner guardrail in the control plane without reaching the node. This operation only changes a service: a log page is requested with `POST /api/v1/registry/services/{serviceId}/logs` and read with `GET` on the same path. Exact replays under the same Idempotency-Key converge on the same receipt and a different body under the same key is 409; the raw Idempotency-Key is never persisted. A kombify agent does not choose the key: its host derives it from the run and the tool call, so a retry of that one tool call converges, and a new call is a new request. A new request that meets an active action of the service is refused with 409 naming that `job_id` or `action_card_id`; once that action ended, it is a new action, so read the outcome back instead of repeating a call. A start or restart is followed by StackKits verify before measured state changes. Agent-executed actions refuse with 409 `maintenance_active` while the server is being rebooted or updated, a kit whose backups are managed refuses `backup` with 403 `managed_backup_custody`, and a locked service, application group or (for `update`) stack refuses on both entries.",
       "inputSchema": {
         "additionalProperties": false,
         "properties": {
@@ -13284,11 +13810,11 @@
                 "additionalProperties": false,
                 "properties": {
                   "acknowledge_untested": {
-                    "description": "Application update only; the owner accepts an unchecked release on their own responsibility.",
+                    "description": "Application update only; the owner accepts an unchecked release on their own responsibility. Not needed for a database.",
                     "type": "boolean"
                   },
                   "action": {
-                    "description": "`update` runs the StackKit upgrade of the owning stack to the pinned release; it is accepted only while `allowed_actions` advertises it, which a managed service does while its server's Guard runs an older StackKits release than the published one. The upgrade keeps a restore point, verifies the target live and automatically returns to the previous release when that verification fails; the card's evidence states which (`service-update-succeeded`, `service-update-returned-to-previous-release` with recovery `recovered`, or a failure code). For a StackKits-managed application whose version fact is `application_update`, `update` with `version` and `digest` moves only that application to that release: the node checkpoints its data, updates it and rolls it back automatically when generate, apply or verify fails. The job result's `application_update_outcome.result` is `updated`, `rolled_back`, `rollback_failed` or `refused` (with `reason_code`). The server re-checks a fresh fact: the version must be one of `newer_versions` with its exact digest and the major version of the application's installed version (also while a StackKits upgrade is pending); an unchecked version needs `acknowledge_untested`; under `with_stackkits_releases` only a security fix (`advisory_id` of the fact's `security_fix`) is admitted. A refusal is 409 with `reason_code`. An `updated` application keeps the data its checkpoint retained until its release operation (`application_update_outcome.operation_id`) is closed: `accept_update` with that `operation_id` removes the retained data (result `finalized`), `rollback_update` with it returns the application to the prior release and its checkpoint data, applies, verifies and finalizes that (result `rolled_back`, or `rollback_failed`; data written since the checkpoint is discarded), and the next application update accepts it by itself. `application_update_outcome.next_actions` names which of the two apply; a refused update whose `reason_code` is `release_operation_open` names the open operation in `open_operation_id`. Both are owner-approved, need no approval card and are refused while the stack's pinned StackKits release does not dispatch them. `backup` takes one out-of-band snapshot of the owning stack (Basement kits; managed kits keep their schedule).",
+                    "description": "`update` runs the StackKit upgrade of the owning stack to the pinned release; it is accepted only while `allowed_actions` advertises it, which a managed service does while its server's Guard runs an older StackKits release than the published one. The upgrade keeps a restore point, verifies the target live and automatically returns to the previous release when that verification fails; the card's evidence states which (`service-update-succeeded`, `service-update-returned-to-previous-release` with recovery `recovered`, or a failure code). For a StackKits-managed application whose version fact is `application_update`, `update` with `version` and `digest` moves only that application to that release: the node checkpoints its data, updates it and rolls it back automatically when generate, apply or verify fails. The job result's `application_update_outcome.result` is `updated`, `rolled_back`, `rollback_failed` or `refused` (with `reason_code`). The server re-checks a fresh fact: the version must be one of `newer_versions` with its exact digest and the major version of the application's installed version (also while a StackKits upgrade is pending); an unchecked version needs `acknowledge_untested`; under `with_stackkits_releases` only a security fix (`advisory_id` of the fact's `security_fix`) is admitted. A refusal is 409 with `reason_code`. For a database or cache whose version fact is `database_upgrade`, `update` with `version` and `digest` of one of `database.newer_versions` moves its data to that version, also across major versions and without `acknowledge_untested`: the application pauses, the node exports the data, imports it into a new volume, compares every table and returns to the prior version and data by itself when any step fails. It never runs without the owner's request and is refused while a StackKits upgrade is pending. An `updated` application or database keeps the data its checkpoint retained until its release operation (`application_update_outcome.operation_id`) is closed: `accept_update` with that `operation_id` removes the retained data (result `finalized`), `rollback_update` with it returns the application to the prior release and its checkpoint data, applies, verifies and finalizes that (result `rolled_back`, or `rollback_failed`; data written since the checkpoint is discarded), and the next application update accepts it by itself. `application_update_outcome.next_actions` names which of the two apply; a refused update whose `reason_code` is `release_operation_open` names the open operation in `open_operation_id`. Both are owner-approved, need no approval card and are refused while the stack's pinned StackKits release does not dispatch them. `backup` takes one out-of-band snapshot of the owning stack (Basement kits; managed kits keep their schedule).",
                     "enum": [
                       "start",
                       "stop",
@@ -13306,7 +13832,7 @@
                     "type": "string"
                   },
                   "digest": {
-                    "description": "Application update only; the release's manifest digest from the fact.",
+                    "description": "Application or database update only; the release's manifest digest from the fact.",
                     "pattern": "^sha256:[a-f0-9]{64}$",
                     "type": "string"
                   },
@@ -13316,12 +13842,12 @@
                     "type": "integer"
                   },
                   "operation_id": {
-                    "description": "rollback_update and accept_update only, and required there; the release operation an application update of this service returned.",
+                    "description": "rollback_update and accept_update only, and required there; the release operation an application or database update of this service returned.",
                     "pattern": "^release\\.[a-z0-9][a-z0-9-]{0,62}\\.[0-9]{8}T[0-9]{6}Z$",
                     "type": "string"
                   },
                   "version": {
-                    "description": "Application update only; the release (image tag) from the fact's `newer_versions`.",
+                    "description": "Application or database update only; the release (image tag) from the fact's `newer_versions`.",
                     "maxLength": 128,
                     "type": "string"
                   }
@@ -14533,10 +15059,56 @@
       "toolName": "set_server_update_setting",
       "alias": "homelab.set_server_update_setting",
       "title": "Set a server's update setting",
-      "description": "Stores the server's update setting (`ask`, `automatic` or `with_stackkits_releases`) for the owner of the worker and records the change with its actor in the audit log. Reversible.",
+      "description": "Stores the server's update setting (`ask`, `automatic` or `with_stackkits_releases`) for the owner of the worker and records the change with its actor in the audit log. A non-null `application_window` is accepted only with `automatic`. The request replaces the setting; omitting the window or providing null clears it. StackKits releases keep their existing behavior. Reversible.",
       "inputSchema": {
         "additionalProperties": false,
         "properties": {
+          "application_window": {
+            "anyOf": [
+              {
+                "additionalProperties": false,
+                "description": "Weekly local-time window for checked individual application updates. Times are inclusive at the start and exclusive at the end. An overnight interval belongs to its start day. Intervals with missing or ambiguous endpoints, or containing a clock change, are skipped.",
+                "properties": {
+                  "days": {
+                    "description": "Sorted, unique ISO weekdays, with Monday as 1 and Sunday as 7.",
+                    "items": {
+                      "maximum": 7,
+                      "minimum": 1,
+                      "type": "integer"
+                    },
+                    "maxItems": 7,
+                    "minItems": 1,
+                    "type": "array",
+                    "uniqueItems": true
+                  },
+                  "end": {
+                    "description": "Local end time in HH:mm format. It must differ from start.",
+                    "pattern": "^([01][0-9]|2[0-3]):[0-5][0-9]$",
+                    "type": "string"
+                  },
+                  "start": {
+                    "description": "Local start time in HH:mm format. It must differ from end.",
+                    "pattern": "^([01][0-9]|2[0-3]):[0-5][0-9]$",
+                    "type": "string"
+                  },
+                  "time_zone": {
+                    "description": "UTC or a named IANA time zone containing a slash.",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "days",
+                  "start",
+                  "end",
+                  "time_zone"
+                ],
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "behavior": {
             "enum": [
               "ask",
@@ -14791,12 +15363,12 @@
       "toolName": "start_homelab_identity_join",
       "alias": "homelab.start_homelab_identity_join",
       "title": "Join a server to the homelab's identity Authority",
-      "description": "Joins this kit deployment's server to the server that runs the homelab's Pocket ID (the homelab's authority pointer, never a client choice). The job runs the pinned StackKits CLI on each server: the join request pinned to `authority_root` (the root fingerprint the Owner reads at the Authority's console or Hub), the Owner's passkey approval in the Authority's Hub (the job waits up to five minutes), the install of the Authority-signed trust bundle, the joined server's sign-in client registered at the Authority (a second passkey approval) with its secret delivered only through the homelab's kombify Vault, and the homelab DNS zone on every server. The server joins after its StackKit init and before its first apply; its own domain is always one of the hostnames. Homelab carries the documents and signs none of them. Needs exactly one Idempotency-Key; a replay returns the same job and never asks for approval again.",
+      "description": "Joins this kit deployment's server to the server that runs the homelab's Pocket ID (the homelab's authority pointer, never a client choice). The job runs the pinned StackKits CLI on each server: the join request pinned to `authority_root` (the root fingerprint the Owner reads at the Authority's console or Hub), the Owner's passkey approval in the Authority's Hub (the job waits up to five minutes), the install of the Authority-signed trust bundle, the joined server's sign-in client registered at the Authority (a second passkey approval) with its secret delivered only through the homelab's kombify Vault, and the homelab DNS zone on every server. The server joins after its StackKit init and before its first apply; its own domain is always one of the hostnames. Homelab carries the documents and signs none of them. Needs exactly one Idempotency-Key; a replay returns the same job and never asks for approval again. On a Modern Homelab's own kit deployment (the Authority, with an active link) the job confirms its Cloud server instead: the Cloud's member join request, the person's passkey approval in the home server's Hub with the code the homelab header shows, the install on the Cloud and its Verify; neither `authority_root` nor `hostnames` is given.",
       "inputSchema": {
         "additionalProperties": false,
         "properties": {
           "authority_root": {
-            "description": "SHA-256 fingerprint of the Authority's root as the Authority shows it; only a trust bundle under it installs.",
+            "description": "SHA-256 fingerprint of the Authority's root as the Authority shows it; only a trust bundle under it installs. Required except for a Modern Homelab's Cloud server.",
             "pattern": "^[0-9a-fA-F]{64}$",
             "type": "string"
           },
@@ -14823,7 +15395,6 @@
         },
         "required": [
           "stack_id",
-          "authority_root",
           "owner_approved"
         ],
         "type": "object"
@@ -14922,7 +15493,7 @@
       "toolName": "start_own_application_operation",
       "alias": "homelab.start_own_application_operation",
       "title": "Read, review or back up an own application adopted with Stack it",
-      "description": "Queues one StackKits own-application step for an application StackKits runs as an own application and Stack it adopted: status or logs (reads), backup (Owner approved, a node snapshot holding every own application volume), or the dry run of a mutation: review (start, stop, restart or rollback), update_review (a newer version tag of its own image, optionally allow_major), checkpoint_rollback_review or checkpoint_discard_review (the data checkpoint of a tag update). A dry run changes nothing and returns the review digest the execution binds.",
+      "description": "Queues one StackKits own-application step for an application StackKits runs as an own application and Stack it adopted: status or logs (reads), backup (Owner approved, a node snapshot holding every own application volume), or the dry run of a mutation: review (start, stop, restart, rollback or remove), update_review (a newer version tag of its own image, optionally allow_major), checkpoint_rollback_review or checkpoint_discard_review (the data checkpoint of a tag update). A dry run changes nothing and returns the review digest the execution binds.",
       "inputSchema": {
         "additionalProperties": false,
         "properties": {
@@ -14932,7 +15503,8 @@
               "start",
               "stop",
               "restart",
-              "rollback"
+              "rollback",
+              "remove"
             ],
             "type": "string"
           },
@@ -15661,6 +16233,65 @@
       "auditEvent": "mcp.customer.homelab.inventory.unify_spec",
       "operationIds": [
         "homelab.unifySpec"
+      ],
+      "risk": "medium",
+      "approvalPolicy": "none",
+      "actionClass": "reversible_write",
+      "quotaKey": "mcp.usage.homelab.inventory.write",
+      "upstream": {
+        "kind": "product-native",
+        "ref": "homelab"
+      },
+      "portalVisibilityGroup": "customer-build-preview",
+      "requiredScopes": [
+        "mcp:connect"
+      ],
+      "capabilityBundle": "homelab.inventory.write",
+      "requiredCapabilities": [
+        "homelab.inventory.write"
+      ],
+      "costBearing": false,
+      "upstreamKind": "product-native",
+      "liveEnabled": true
+    },
+    {
+      "toolId": "homelab.unwind_workload_relocation",
+      "connectorFamily": "homelab",
+      "serverKey": "homelab",
+      "toolName": "unwind_workload_relocation",
+      "alias": "homelab.unwind_workload_relocation",
+      "title": "Start an interrupted move's application on its source again",
+      "description": "Claims one unwind attempt of an interrupted native move of the caller on the stack in the path and enqueues its job: the destination stops the transfer, then the application runs on its source server again, with the data it kept. The request has no body. A refusal claims and sends nothing. 409 answers carry `reason_code`: `unwind_running` while an attempt runs or was claimed less than 60 seconds ago, `move_running` while the move job is pending or running, `move_not_unwindable` with `detail` for any other reason (a completed move included). 404 for a move that is not the caller's or not on this stack. 503 with `reason_code` `command_channel_unfenced` on a command channel without the execution fence.",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "job_id": {
+            "maxLength": 128,
+            "type": "string"
+          },
+          "stack_id": {
+            "description": "Stack ID",
+            "type": "string"
+          }
+        },
+        "required": [
+          "stack_id",
+          "job_id"
+        ],
+        "type": "object"
+      },
+      "annotations": {
+        "readOnlyHint": false,
+        "destructiveHint": false,
+        "idempotentHint": false,
+        "openWorldHint": true
+      },
+      "featureKey": "mcp.customer.homelab.inventory.write",
+      "entitlementKey": "homelab.inventory.write",
+      "fgaObject": "tool:homelab/unwind_workload_relocation",
+      "auditEvent": "mcp.customer.homelab.inventory.unwind_workload_relocation",
+      "operationIds": [
+        "homelab.unwindWorkloadRelocation"
       ],
       "risk": "medium",
       "approvalPolicy": "none",

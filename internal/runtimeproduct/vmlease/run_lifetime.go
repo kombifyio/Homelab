@@ -8,6 +8,9 @@ import (
 const (
 	MetadataRunID  = "managed_run_id"
 	MetadataRunTTL = "managed_run_ttl_seconds"
+	// MetadataHomeRestoreID names the restore that ordered the server. Only a
+	// restore sets it, and nothing else takes a server for one of its own.
+	MetadataHomeRestoreID = "home_restore_id"
 )
 
 // RunLifetime is an owner's irreversible limit on a new managed server's life.

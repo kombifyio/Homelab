@@ -3,14 +3,131 @@ package main
 import (
 	"context"
 	"errors"
+	"strings"
 	"testing"
 
 	"github.com/kombifyio/homelab/internal/routes"
 	"github.com/kombifyio/homelab/pkg/config"
 	"github.com/kombifyio/homelab/pkg/controlplane"
 	"github.com/kombifyio/homelab/pkg/features"
+	"github.com/kombifyio/homelab/pkg/guardreach"
 	"github.com/kombifyio/homelab/pkg/middleware"
 )
+
+type testManagedRecoveryEntitlements func(context.Context, string, string) ([]string, error)
+
+func (f testManagedRecoveryEntitlements) Current(ctx context.Context, owner, tenant string) ([]string, error) {
+	return f(ctx, owner, tenant)
+}
+
+type testManagedRecoveryEligibility func(context.Context, string, string, string) (bool, error)
+
+func (f testManagedRecoveryEligibility) ManagedRestartEligible(ctx context.Context, owner, tenant, server string) (bool, error) {
+	return f(ctx, owner, tenant, server)
+}
+
+type testManagedRecoveryRelationship func(context.Context, string, string, string) (bool, error)
+
+func (f testManagedRecoveryRelationship) Check(ctx context.Context, subject, relation, object string) (bool, error) {
+	return f(ctx, subject, relation, object)
+}
+
+func TestHostedManagedRecoveryRequiresCurrentExactAuthorities(t *testing.T) {
+	ctx := context.Background()
+	store := &stubAuthStore{membership: &controlplane.Membership{TenantID: "usr:owner", UserID: "owner", Status: "active",
+		Metadata: map[string]any{"entitlements": []string{routes.InventoryEntitlementRead}}}}
+	deps := routeDeps{startup: &startupContext{cfg: &config.Config{DeploymentMode: config.ModeSaaS}}, v2: &v2Boot{authStore: store}}
+	scope, err := controlplane.NewTenantInventoryObjectReadScope("usr:owner", controlplane.InventoryReadTargetServer, "node")
+	if err != nil {
+		t.Fatal(err)
+	}
+	grant := true
+	current := testManagedRecoveryEntitlements(func(_ context.Context, owner, tenant string) ([]string, error) {
+		if owner != "owner" || tenant != "usr:owner" {
+			t.Fatalf("unexpected entitlement subject %s %s", owner, tenant)
+		}
+		if !grant {
+			return nil, nil
+		}
+		return []string{routes.InventoryEntitlementOperate}, nil
+	})
+	eligible := true
+	var gateErr error
+	gateCalls, policyCalls := 0, 0
+	gate := testManagedRecoveryEligibility(func(_ context.Context, owner, tenant, server string) (bool, error) {
+		gateCalls++
+		if owner != "owner" || tenant != "usr:owner" || server != "node" {
+			t.Fatal("wrong eligibility binding")
+		}
+		return eligible, gateErr
+	})
+	policy := routes.InventoryPolicyFunc(func(ctx context.Context, a routes.InventoryAuthorization) (routes.InventoryDecision, error) {
+		policyCalls++
+		grants, source, ok := middleware.AuthorizedEntitlementsFromContext(ctx)
+		if !ok || source != middleware.EntitlementSourceMembership || !grants.Has(routes.InventoryEntitlementOperate) ||
+			a.SubjectID != "owner" || a.TenantID != "usr:owner" || a.ResourceID != "node" || a.Action != routes.InventoryActionOperate || a.OwnerVerified {
+			t.Fatal("current operate grant or server-bound policy missing")
+		}
+		return routes.InventoryDecision{ReadScope: scope}, nil
+	})
+	authorize := managedRecoveryAuthorizationWithReaders(deps, policy, current, gate)
+	check := func(wantDenied bool) {
+		t.Helper()
+		err := authorize(ctx, "usr:owner", "owner", "node")
+		if wantDenied && !errors.Is(err, routes.ErrInventoryAccessDenied) || !wantDenied && err != nil {
+			t.Fatalf("denied=%v, got %v", wantDenied, err)
+		}
+	}
+	check(false)
+	eligible = false
+	check(true)
+	eligible = true
+	grant = false
+	check(true)
+	grant = true
+	store.membership.Status = "revoked"
+	check(true)
+	store.membership.Status = "active"
+	gateErr = &guardreach.GatewayError{Status: 403, ReasonCode: "ril_recovery_owner_denied"}
+	check(true)
+	gateErr = &guardreach.GatewayError{Status: 403, ReasonCode: "ril_service_identity_invalid"}
+	if err := authorize(ctx, "usr:owner", "owner", "node"); err == nil || errors.Is(err, routes.ErrInventoryAccessDenied) {
+		t.Fatalf("service credential refusal treated as owner denial: %v", err)
+	}
+	gateErr = &guardreach.GatewayError{Status: 503}
+	if err := authorize(ctx, "usr:owner", "owner", "node"); err == nil || errors.Is(err, routes.ErrInventoryAccessDenied) {
+		t.Fatalf("unavailable feature answer treated as denial: %v", err)
+	}
+	gateErr = nil
+	scope, err = controlplane.NewTenantInventoryObjectReadScope("usr:owner", controlplane.InventoryReadTargetServer, "other")
+	if err != nil {
+		t.Fatal(err)
+	}
+	check(true)
+	if gateCalls != 5 || policyCalls != 6 {
+		t.Fatalf("expected current eligibility after policy, gate=%d policy=%d", gateCalls, policyCalls)
+	}
+	allowed := true
+	checks := 0
+	fga := routes.NewInventoryFGAPolicy(testManagedRecoveryRelationship(func(_ context.Context, subject, relation, object string) (bool, error) {
+		checks++
+		if subject != "user:owner" || relation != "caller" || !strings.HasPrefix(object, "server:") || !strings.HasSuffix(object, "/node") {
+			t.Fatalf("unexpected FGA relationship %s %s %s", subject, relation, object)
+		}
+		return allowed, nil
+	}))
+	fgaAuthorize := managedRecoveryAuthorizationWithReaders(deps, fga, current, gate)
+	if err := fgaAuthorize(ctx, "usr:owner", "owner", "node"); err != nil {
+		t.Fatalf("valid exact-server FGA refused: %v", err)
+	}
+	allowed = false
+	if err := fgaAuthorize(ctx, "usr:owner", "owner", "node"); !errors.Is(err, routes.ErrInventoryAccessDenied) {
+		t.Fatalf("revoked FGA accepted: %v", err)
+	}
+	if checks != 2 {
+		t.Fatalf("FGA was not consulted on each attempt: %d", checks)
+	}
+}
 
 func TestManagedRecoveryBindsOperateToCurrentOwnerAndServer(t *testing.T) {
 	ctx := context.Background()
@@ -59,7 +176,7 @@ func TestManagedRecoveryBindsOperateToCurrentOwnerAndServer(t *testing.T) {
 		t.Fatal(err)
 	}
 	if err := managedRecoveryAuthorization(deps, policy)(ctx, "home", "owner", "server"); !errors.Is(err, routes.ErrInventoryAccessDenied) || calls != 4 {
-		t.Fatalf("hosted background without signed feature permission reached operating policy: %v calls=%d", err, calls)
+		t.Fatalf("hosted background with a foreign tenant reached operating policy: %v calls=%d", err, calls)
 	}
 }
 

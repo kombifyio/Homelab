@@ -39,7 +39,8 @@ const (
 	// OpStackKitExecute runs one typed StackKits command.
 	OpStackKitExecute = "stackkit.execute"
 	// OpStackKitCapabilities reports what host maintenance this host admits.
-	OpStackKitCapabilities = "stackkit.capabilities"
+	OpStackKitCapabilities   = "stackkit.capabilities"
+	OpInstalledUpdateSupport = "stackkit.installed-update-support"
 	// OpRuntimeDescribe reports the installed StackKits runtime.
 	OpRuntimeDescribe = "stackkit.runtime.describe"
 	// OpRuntimePreflight authenticates fixed runtime evidence before a body fetch.
@@ -65,13 +66,29 @@ const (
 	// OpHostSecurityVerify runs `stackkit host security verify`, a read-only
 	// observation of the host baseline, with a fixed argument vector.
 	OpHostSecurityVerify = "hostsecurity.verify"
-	// OpBackupStatus runs `stackkit backup status`, a read-only observation of
-	// the local backup repository, with a fixed argument vector.
+	// OpBackupStatus runs `stackkit backup status`, an observation of the local
+	// backup repository, with a fixed argument vector. On an applied home
+	// without a repository it runs `stackkit backup ensure` first.
 	OpBackupStatus = "backup.status"
 	// OpHouseholdList runs `stackkit user list`, a read-only observation of the
 	// household identities of the node workspace, with a fixed argument vector.
 	// It is the reconciliation oracle of household identity mutations.
 	OpHouseholdList = "household.list"
+	// OpHomeObserve reports the StackKits home installed on this host: its
+	// folder, identity and version. It takes no parameters and changes nothing.
+	OpHomeObserve = "home.observe"
+	// OpRecoveryResume runs `stackkit break-glass resume` with a fixed argument
+	// vector: it unpauses the identity runtime an interrupted recovery command
+	// paused, and does nothing otherwise.
+	OpRecoveryResume = "recovery.resume"
+	// OpBackupInterrupted reads which backups of the home keep applications
+	// stopped, and how the named one ended. It changes nothing.
+	OpBackupInterrupted = "backup.interrupted"
+	// OpBackupResume lets the installed StackKits CLI finish one backup that
+	// was cut off and still keeps applications stopped. The executor takes the
+	// operation from the home's own record; a name that is not held there runs
+	// nothing.
+	OpBackupResume = "backup.resume"
 	// OpBindingPinsRotate replaces the pinned binding keys with a key set the
 	// control plane signed with a currently pinned key (same-subject tenant
 	// rebind). The executor verifies it against its own pins.
@@ -158,6 +175,9 @@ func deny(code, format string, args ...any) *Denial {
 
 // ExecuteParams carries one typed command with the evidence it was admitted under.
 type ExecuteParams struct {
+	// Older executors reject unknown fields. Require the proof on the
+	// request itself in case the executor changed after the heartbeat.
+	RequireSignedRuntime bool `json:"require_signed_runtime,omitempty"`
 	// Command is the exact JSON the binding's payload digest names.
 	Command json.RawMessage      `json:"command"`
 	Binding guardbinding.Binding `json:"binding"`
@@ -244,6 +264,9 @@ const (
 	// DockerProbeStats is one point-in-time resource reading of the running
 	// containers (`docker stats --no-stream`).
 	DockerProbeStats = "stats"
+	// DockerProbeStarts says of every container when it last started and how
+	// often its restart policy has restarted it since a person last did.
+	DockerProbeStarts = "starts"
 )
 
 // Stable reasons an observation could not run.
@@ -251,6 +274,7 @@ const (
 	ReasonRuntimeUnavailable   = "stackkit_runtime_unavailable"
 	ReasonCLIUnsupported       = "stackkit_cli_unsupported"
 	ReasonWorkspaceUnavailable = "workspace_unavailable"
+	ReasonStackNotApplied      = "stack_not_applied"
 )
 
 // Observation is the bounded, redacted outcome of a read-only StackKits
@@ -266,8 +290,22 @@ type Observation struct {
 	Workspace string `json:"workspace,omitempty"`
 	// Reason is a stable code when the observation could not run:
 	// stackkit_runtime_unavailable, stackkit_cli_unsupported or
-	// workspace_unavailable.
+	// workspace_unavailable, and for a backup stack_not_applied.
 	Reason string `json:"reason,omitempty"`
+	// DriveStatus is the output of `stackkit drive status`, which a backup
+	// observation reads next to the repository. An older executor omits it.
+	DriveStatus []byte `json:"drive_status,omitempty"`
+	// BackupSetupFailed says that this server takes no backup by itself and that
+	// setting it up again did not help. An older executor omits it.
+	BackupSetupFailed bool `json:"backup_setup_failed,omitempty"`
+}
+
+// CapabilitiesAnswer is the result of stackkit.capabilities. Terminal is the
+// terminal observation of an executor that knows the terminal; older
+// executors answer without it.
+type CapabilitiesAnswer struct {
+	Capabilities []string             `json:"capabilities"`
+	Terminal     *TerminalObservation `json:"terminal,omitempty"`
 }
 
 // ProbeDockerParams selects one fixed container probe.

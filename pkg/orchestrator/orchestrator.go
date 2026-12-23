@@ -12,6 +12,8 @@ import (
 	"time"
 
 	"github.com/kombifyio/homelab/internal/gocommon/identity"
+	"github.com/kombifyio/homelab/internal/appupdateauthority"
+	"github.com/kombifyio/homelab/internal/notifications"
 	"github.com/kombifyio/homelab/internal/portinventory"
 	"github.com/kombifyio/homelab/internal/runtimeproduct/serverruntime"
 	"github.com/kombifyio/homelab/internal/runtimeproduct/vmlease"
@@ -114,16 +116,26 @@ type Orchestrator struct {
 	connectorReadAuthorize   func(context.Context, string, string, string) error
 	managedStackKitInventory jobs.ManagedStackKitInventoryBuilder
 	terminalJobObservers     []TerminalJobObserver
-	now                      func() time.Time
+	// applicationMoveNotices records the owner's move notices (section 11
+	// of APPLICATION-MOVE-UNWIND.md); nil produces none.
+	applicationMoveNotices notifications.ProductEventEnqueuer
+	// homeRestore lets a deploy bring a lost home back from its copy.
+	homeRestore jobs.HomeRestoreAuthority
+	// homeRestoreSweep brings the open restores on.
+	homeRestoreSweep func(context.Context)
+	now              func() time.Time
 	// mu guards configuration mutation. Lifecycle dispatch takes the read
 	// side for its duration so unrelated stacks dispatch concurrently while a
 	// late Configure* call still waits for every in-flight dispatch.
-	mu              sync.RWMutex
-	stackLocks      stackLockTable
-	durableResumeMu sync.Mutex
-	ctx             context.Context
-	cancel          context.CancelFunc
-	wg              sync.WaitGroup // Track active goroutines for graceful shutdown
+	mu         sync.RWMutex
+	stackLocks stackLockTable
+	// jobPersistGuards orders this process's durable writes per job
+	// (jobPersistGuard).
+	jobPersistGuards sync.Map
+	durableResumeMu  sync.Mutex
+	ctx              context.Context
+	cancel           context.CancelFunc
+	wg               sync.WaitGroup // Track active goroutines for graceful shutdown
 }
 
 // stackLockTable serializes lifecycle dispatch per stack without serializing
@@ -183,9 +195,9 @@ type Config struct {
 	// Nil keeps the ordinary native combined runtime. SQL principals still own
 	// authorization; this filter never grants a database capability.
 	JobTypeFilter func(jobs.JobType) bool
-	// BackupScheduleProjector records the cadence a managed rollout selected.
-	// Without it the schedule projection stays empty and no backup is ever due.
-	BackupScheduleProjector jobs.BackupScheduleProjector
+	// RemoteCopies records the copy a paid plan adds to a home's backup.
+	// Without it no backup job runs.
+	RemoteCopies jobs.RemoteCopyLedger
 	// BackupDecommissioner revokes the off-site backup token of a destroyed
 	// stack and starts its retention clock.
 	BackupDecommissioner jobs.BackupDecommissioner
@@ -195,25 +207,28 @@ type Config struct {
 	// AdvancedIssuer is the installation's Advanced capability issuer. Managed
 	// rollouts import its trust bundle on every host; nil fails them closed.
 	AdvancedIssuer jobs.AdvancedIssuer
-	StackStore     controlplane.StackStore
-	JobStore       controlplane.JobStore
-	WorkerStore    controlplane.WorkerStore
-	WalletStore    controlplane.WalletStore
-	DriftStore     controlplane.DriftResultStore
-	ActivityStore  controlplane.ActivityStore
-	RegistryStore  controlplane.RegistryStore
-	LeaseLister    ManagedRuntimeLeaseLister
-	RoutingStore   stackrouting.Store
+	// AutomaticUpdates supplies the authority for explicit automatic update
+	// reservations and recovery. Wiring it does not schedule any updates.
+	AutomaticUpdates *appupdateauthority.PostgresStore
+	StackStore       controlplane.StackStore
+	JobStore         controlplane.JobStore
+	WorkerStore      controlplane.WorkerStore
+	WalletStore      controlplane.WalletStore
+	DriftStore       controlplane.DriftResultStore
+	ActivityStore    controlplane.ActivityStore
+	RegistryStore    controlplane.RegistryStore
+	LeaseLister      ManagedRuntimeLeaseLister
+	RoutingStore     stackrouting.Store
 	// SpecFiles keeps the stacks' managed spec files in the control-plane
 	// database; nil keeps them on the local disk only.
 	SpecFiles                jobs.SpecFileStore
 	StackKitCommander        jobs.StackKitCommandSender
 	CustomerRegistryIssuer   jobs.CustomerRegistryIssuer
 	ManagedStackKitInventory jobs.ManagedStackKitInventoryBuilder
-	// FederationFabric issues the inter-site link binding of a managed Modern
-	// deployment; nil leaves the rollout at the link-binding blocker.
-	FederationFabric        jobs.FederationFabric
-	ManagedRestoreAdmission jobs.BackupAdmission
+	// FederationBindingIssuer issues the inter-site link binding of a managed
+	// Modern deployment; nil refuses every Modern rollout before its first
+	// command (link_issuer_unavailable).
+	FederationBindingIssuer jobs.FederationBindingIssuer
 	PortInventory           portinventory.LifecycleAuthority
 	// OfflineServers reads the canonical server projection and ends the custody of a
 	// server the owner confirmed gone when a destroy removes its stack. Nil keeps
@@ -247,6 +262,7 @@ type Config struct {
 }
 
 type ManagedRuntimeLeaseLister interface {
+	GetInventory(ctx context.Context, tenantID string, id vmlease.LeaseID) (*vmleases.LeaseInventoryRecord, error)
 	ListInventoryByTenant(ctx context.Context, tenantID string) ([]vmleases.LeaseInventoryRecord, error)
 }
 
@@ -264,10 +280,14 @@ type ProvisionStackOptions struct {
 	RequiredServerID     string
 	// ExistingServerID fences a first install to the enrolled server selected
 	// by the wizard; managed-runtime lease requirements remain independent.
-	ExistingServerID         string
-	RoutingRevision          int64
-	RoutingIdempotencyKey    string
-	OfflineRemoval           *OfflineRemovalRequest
+	ExistingServerID      string
+	RoutingRevision       int64
+	RoutingIdempotencyKey string
+	OfflineRemoval        *OfflineRemovalRequest
+	// ServerDisposition is what the person was told a destroy does to the
+	// servers (ServerDispositionKept or ServerDispositionDeleted); empty when
+	// the caller stated nothing.
+	ServerDisposition        string
 	enrollmentResumeJobID    string
 	enrollmentResumeAt       string
 	enrollmentResumeKind     string
@@ -279,10 +299,24 @@ type ProvisionStackOptions struct {
 	rolloutRetryCandidateSHA string
 	rolloutRetryCandidate    map[string]any
 	rolloutRetryIntent       map[string]any
-	rolloutRetryCurrentHash  string
+	// modernChange is the accepted wizard change a Modern rollout carries out
+	// (jobs.ModernChangeField).
+	modernChange *jobs.ModernChange
+	// rolloutRetryModern is the Modern rollout record of the validated failed
+	// source job (jobs.ModernRolloutField); the retry resumes from it.
+	rolloutRetryModern      map[string]any
+	rolloutRetryCurrentHash string
 	// rolloutRetrySettlement marks the owner's settlement of a legacy
 	// privileged route (rollout_retry_candidate.go).
 	rolloutRetrySettlement bool
+	// rolloutRetryNodeBound marks a Modern retry that has no lease of its own.
+	// The command channel is the recorded Home agent, and the retry is bound
+	// to the recorded agent and server of both nodes.
+	rolloutRetryNodeBound   bool
+	rolloutRetryHomeServer  string
+	rolloutRetryHomeAgent   string
+	rolloutRetryCloudServer string
+	rolloutRetryCloudAgent  string
 }
 
 type orchestratorStack struct {
@@ -377,6 +411,7 @@ func New(cfg *Config, log *logger.Logger) *Orchestrator {
 	if o.jobStore != nil {
 		o.queue.SetExecutionClaimer(o.claimDurableJobExecution)
 		o.queue.SetExecutionSnapshotSyncer(o.syncDurableJobExecutionSnapshot)
+		o.queue.SetExecutionAdmission(o.admitJobBesideSettlement)
 	}
 
 	// Register default handlers.
@@ -395,23 +430,27 @@ func (o *Orchestrator) provisionConfig(actions jobs.RuntimeActions) *jobs.Provis
 	return &jobs.ProvisionConfig{
 		WorkDir:                      o.cfg.WorkDir,
 		RuntimeActions:               actions,
+		RecordManagedProvider:        o.recordManagedProvider,
 		StackKitCommander:            o.stackKitCommander,
 		StackKitLifecycle:            o.stackKitLifecycleConfig,
 		ManagedStackKitInventory:     o.managedStackKitInventory,
 		StackKitNodeAgents:           o.resolveStackKitNodeAgent,
-		FederationFabric:             o.cfg.FederationFabric,
+		StackKitServerPublicIPv4:     o.stackKitServerPublicIPv4,
+		FederationBindingIssuer:      o.cfg.FederationBindingIssuer,
 		PortInventory:                o.cfg.PortInventory,
 		RequestHostInventory:         o.requestHostInventory,
 		RoutingStore:                 o.routingStore,
 		SpecFiles:                    o.cfg.SpecFiles,
 		AutoDeployAdmission:          o.admitProvisionAutoDeploy,
-		BackupScheduleProjector:      o.cfg.BackupScheduleProjector,
+		RemoteCopies:                 o.cfg.RemoteCopies,
 		AdvancedIssuer:               o.cfg.AdvancedIssuer,
-		BackupAgentResolver:          o.resolveBackupAgent,
+		BackupNodeResolver:           o.resolveBackupNode,
 		BackupDecommissioner:         o.cfg.BackupDecommissioner,
 		OriginCertificates:           o.cfg.OriginCertificates,
 		NoWorkspaceDestroyReconciler: o.reconcileNoWorkspaceDestroy,
 		OfflineServerRetirer:         o.retireOfflineServer,
+		DestroyReadmission:           o.readmitDestroy,
+		FederationLinks:              o.federationLinkReader(),
 		RemoteEnrollment:             o.cfg.RemoteEnrollment,
 		SupportReplacement:           o.cfg.SupportReplacement,
 	}
@@ -878,6 +917,9 @@ func (o *Orchestrator) ProvisionStackWithOptions(stackID string, spec map[string
 	if stackErr != nil {
 		return "", fmt.Errorf("stack not found: %w", stackErr)
 	}
+	if err := refuseInstallOverOwnHome(stack); err != nil {
+		return "", err
+	}
 
 	canonicalSpec, providerErr := canonicalizeProvisionProviderIdentity(spec, stack.config)
 	if providerErr != nil {
@@ -885,6 +927,11 @@ func (o *Orchestrator) ProvisionStackWithOptions(stackID string, spec map[string
 	}
 	spec = canonicalSpec
 	if _, supplied := spec["stack_spec_v2"]; !supplied && stack.config["stack_spec_v2"] != nil {
+		spec = cloneProvisionSpec(spec)
+		spec["stack_spec_v2"] = stack.config["stack_spec_v2"]
+	}
+	settled, settleErr := o.settleBeforeRollout(ctx, stack)
+	if settled {
 		spec = cloneProvisionSpec(spec)
 		spec["stack_spec_v2"] = stack.config["stack_spec_v2"]
 	}
@@ -903,6 +950,9 @@ func (o *Orchestrator) ProvisionStackWithOptions(stackID string, spec map[string
 	}
 	if replayID, replay, replayErr := o.findStackLifecycleIdempotencyReplay(ctx, stack, idempotency); replayErr != nil || replay {
 		return replayID, replayErr
+	}
+	if settleErr != nil {
+		return "", settleErr
 	}
 	wikiInstallAdmission, err := o.prepareManagedWikiRollout(ctx, stack, spec["stack_spec_v2"])
 	if err != nil {
@@ -1033,6 +1083,9 @@ func (o *Orchestrator) deployStackWithOptionsLocked(ctx context.Context, stackID
 	if stackErr != nil {
 		return "", fmt.Errorf("stack not found: %w", stackErr)
 	}
+	if err := refuseInstallOverOwnHome(stack); err != nil {
+		return "", err
+	}
 	idempotency, idempotencyErr := newDeployIdempotency(stack, opts.IdempotencyKey)
 	if idempotencyErr != nil {
 		return "", idempotencyErr
@@ -1045,7 +1098,15 @@ func (o *Orchestrator) deployStackWithOptionsLocked(ctx context.Context, stackID
 	} else if found {
 		return replayID, nil
 	}
+	if !opts.rolloutRetrySettlement {
+		if _, err := o.settleBeforeRollout(ctx, stack); err != nil {
+			return "", err
+		}
+	}
 
+	if refusal := o.refuseOtherDeployDuringModernChange(ctx, stack, opts); refusal != nil {
+		return "", refusal
+	}
 	if statusErr := validateDeployStackStatus(stack.status, opts); statusErr != nil {
 		return "", statusErr
 	}
@@ -1061,6 +1122,9 @@ func (o *Orchestrator) deployStackWithOptionsLocked(ctx context.Context, stackID
 	if wikiInstallAdmission != "" {
 		payload[jobs.ManagedWikiInstallAdmissionKey] = wikiInstallAdmission
 	}
+	if opts.modernChange != nil {
+		payload[jobs.ModernChangeField] = opts.modernChange.PayloadValue()
+	}
 	jobs.CaptureStackOwnerEmail(ctx, payload, stack.ownerID)
 
 	dispatchResult := deployDispatchResult(opts)
@@ -1069,6 +1133,17 @@ func (o *Orchestrator) deployStackWithOptionsLocked(ctx context.Context, stackID
 			dispatchResult = map[string]any{}
 		}
 		dispatchResult[idempotency.resultField] = idempotency.receipt
+	}
+	if opts.modernChange != nil {
+		// The change's first job names the group, also on a retry.
+		group, groupErr := newDeployIdempotency(stack, modernChangeIdempotencyKey(opts.modernChange.RunID))
+		if groupErr != nil {
+			return "", groupErr
+		}
+		if dispatchResult == nil {
+			dispatchResult = map[string]any{}
+		}
+		dispatchResult[jobs.WizardExtendReceiptKey] = jobs.ModernChangeReceipt(*opts.modernChange, stack.tenantID, stack.ownerID, stack.id, group.jobID)
 	}
 	if isDeterministicExactRecovery(opts) {
 		jobID := deterministicRecoveryJobID(opts)
@@ -1131,7 +1206,7 @@ func (o *Orchestrator) deployRequestContext(opts ProvisionStackOptions) context.
 
 func validateDeployStackStatus(status string, opts ProvisionStackOptions) error {
 	if (status == persistentStateProvisioning && !isEnrollmentResume(opts) && !isRolloutRetry(opts)) ||
-		(status == persistentStateRunning && !isExactRoutingReconciliation(opts) && !isPrivilegedRouteSettlementWithoutSource(opts)) {
+		(status == persistentStateRunning && !isExactRoutingReconciliation(opts) && !opts.rolloutRetrySettlement && opts.modernChange == nil) {
 		return fmt.Errorf("stack is already %s", status)
 	}
 	return nil
@@ -1148,11 +1223,23 @@ func (o *Orchestrator) deployJobPayload(
 	stack *orchestratorStack,
 	opts ProvisionStackOptions,
 ) (map[string]any, error) {
-	if bound := stringFromAny(stack.config[rolloutRetryCandidateField]); isRolloutRetry(opts) && bound != "" && bound != opts.rolloutRetryCandidateSHA {
+	if bound := stringFromAny(stack.config[rolloutRetryCandidateField]); isRolloutRetry(opts) && bound != "" && bound != opts.rolloutRetryCandidateSHA && !opts.rolloutRetrySettlement {
 		return nil, fmt.Errorf("%w: repaired canonical dispatch candidate is required", ErrRolloutRetryInvalid)
 	}
 	if opts.rolloutRetryCandidateSHA != "" {
 		projection, _ := providerIdentityMap(stack.config["stack_spec_v2"])
+		if opts.rolloutRetrySettlement {
+			// The owner's choice waits beside the stored StackSpec, bound to
+			// this one rollout.
+			pending, err := controlplane.PendingSettlementOf(stack.config)
+			if err != nil {
+				return nil, err
+			}
+			if pending == nil || pending.JobID != opts.rolloutRetryNewID {
+				return nil, fmt.Errorf("%w: another choice replaced this one", ErrRolloutRetryInvalid)
+			}
+			projection = pending.Candidate
+		}
 		digest, err := rolloutCandidateDigest(projection)
 		if err != nil || digest != opts.rolloutRetryCandidateSHA {
 			return nil, fmt.Errorf("%w: repaired canonical dispatch revision changed", ErrRolloutRetryInvalid)
@@ -1183,13 +1270,17 @@ func (o *Orchestrator) deployJobPayload(
 		}
 	}
 	managedRuntime, managedRuntimeOK := managedRuntimeDeployEligibleRuntime(stack, managedPayload, opts, runtimes, observedAt)
-	if payloadHasManagedRuntimeLease(managedPayload) && !managedRuntimeOK {
+	approvedWorkers, managedPayload, skipLeaseNarrowing, pinErr := o.pinModernHomeCommandChannel(ctx, stack, approvedWorkers, managedPayload, managedRuntimeOK)
+	if pinErr != nil {
+		return nil, pinErr
+	}
+	if !skipLeaseNarrowing && payloadHasManagedRuntimeLease(managedPayload) && !managedRuntimeOK {
 		return nil, ErrNoAssignedWorkers
 	}
 	if len(approvedWorkers) == 0 && !managedRuntimeOK {
 		return nil, ErrNoAssignedWorkers
 	}
-	if managedRuntimeOK {
+	if !skipLeaseNarrowing && managedRuntimeOK {
 		allowedServerBindings, err := o.activeManagedRuntimeDeployServerBindings(ctx, stack, managedPayload, opts)
 		if err != nil {
 			return nil, err
@@ -1222,13 +1313,22 @@ func (o *Orchestrator) activeManagedRuntimeDeployServerBindings(
 	if !managedRuntimeLeaseLookupReady(o, stack) {
 		return nil, ErrManagedRuntimeLeaseNotNativeActive
 	}
+	selectedLeaseID := strings.TrimSpace(stringFromAny(managedPayload[runtimeFieldLeaseID]))
+	allowed := map[string]string{}
+	if serverID := strings.TrimSpace(opts.RequiredServerID); serverID != "" {
+		lease, err := o.exactManagedRuntimeLeaseForStack(ctx, stack, selectedLeaseID)
+		if err != nil {
+			return nil, fmt.Errorf("%w: %v", ErrManagedRuntimeLeaseNotNativeActive, err)
+		}
+		if lease != nil && managedRuntimeLeaseMatchesStack(*lease, stack) && runtimeidentity.LeaseServerID(selectedLeaseID) == serverID {
+			allowed[serverID] = selectedLeaseID
+		}
+		return allowed, nil
+	}
 	records, err := o.leaseLister.ListInventoryByTenant(ctx, stack.tenantID)
 	if err != nil {
 		return nil, fmt.Errorf("%w: %v", ErrManagedRuntimeLeaseNotNativeActive, err)
 	}
-	selectedLeaseID := strings.TrimSpace(stringFromAny(managedPayload[runtimeFieldLeaseID]))
-	exactServerID := strings.TrimSpace(opts.RequiredServerID)
-	allowed := map[string]string{}
 	for _, record := range records {
 		lease := record.Lease
 		leaseID := strings.TrimSpace(string(lease.ID))
@@ -1237,12 +1337,6 @@ func (o *Orchestrator) activeManagedRuntimeDeployServerBindings(
 		}
 		serverID := runtimeidentity.LeaseServerID(leaseID)
 		if serverID == "" {
-			continue
-		}
-		if exactServerID != "" {
-			if leaseID == selectedLeaseID && serverID == exactServerID {
-				allowed[serverID] = leaseID
-			}
 			continue
 		}
 		if isFoundationRoleLease(lease) && leaseID != selectedLeaseID {
@@ -1348,6 +1442,11 @@ func (o *Orchestrator) DispatchRoutingRollout(ctx context.Context, req stackrout
 		RequiredLeaseID: req.LeaseID, RequiredServerID: req.ServerID,
 		RoutingRevision: req.RoutingRevision, RoutingIdempotencyKey: req.IdempotencyKey,
 	})
+	if errors.Is(err, ErrModernChangeUnfinished) {
+		// The routing stays saved and undispatched; the same request starts
+		// its rollout once the change is finished.
+		return nil, fmt.Errorf("%w: %w", stackrouting.ErrChangeUnfinished, err)
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -1491,27 +1590,28 @@ func (o *Orchestrator) exactManagedRuntimeLeaseForStack(ctx context.Context, sta
 		return nil, fmt.Errorf("managed runtime lease authority is not configured")
 	}
 	leaseID = strings.TrimSpace(leaseID)
-	records, err := o.leaseLister.ListInventoryByTenant(ctx, stack.tenantID)
+	if leaseID == "" {
+		return nil, nil
+	}
+	record, err := o.leaseLister.GetInventory(ctx, stack.tenantID, vmlease.LeaseID(leaseID))
+	if errors.Is(err, vmleases.ErrNotFound) {
+		return nil, nil
+	}
 	if err != nil {
 		return nil, err
 	}
-	for i := range records {
-		record := records[i]
-		lease := record.Lease
-		if strings.TrimSpace(string(lease.ID)) != leaseID {
-			continue
-		}
-		if !record.NativeActive() ||
-			(!monthlyruntime.IsMonthlyRuntimeMetadata(lease.Metadata) && !customerUbuntuLease(lease)) ||
-			!managedRuntimeLeaseVisibleToStackOwner(lease, stack) ||
-			strings.TrimSpace(lease.Metadata["stack_id"]) != strings.TrimSpace(stack.id) ||
-			(!isFoundationRoleLease(lease) && !customerUbuntuLease(lease)) {
-			return nil, fmt.Errorf("%w: requested lease is not a native-active foundation target for this stack", stackrouting.ErrInvalid)
-		}
-		copy := lease
-		return &copy, nil
+	if record == nil || strings.TrimSpace(string(record.Lease.ID)) != leaseID {
+		return nil, vmleases.ErrLeaseInventoryUnavailable
 	}
-	return nil, nil
+	lease := record.Lease
+	if !record.NativeActive() ||
+		(!monthlyruntime.IsMonthlyRuntimeMetadata(lease.Metadata) && !customerUbuntuLease(lease)) ||
+		!managedRuntimeLeaseVisibleToStackOwner(lease, stack) ||
+		strings.TrimSpace(lease.Metadata["stack_id"]) != strings.TrimSpace(stack.id) ||
+		(!isFoundationRoleLease(lease) && !customerUbuntuLease(lease)) {
+		return nil, fmt.Errorf("%w: requested lease is not a native-active foundation target for this stack", stackrouting.ErrInvalid)
+	}
+	return &lease, nil
 }
 
 func (o *Orchestrator) managedRuntimePayloadForStack(ctx context.Context, stack *orchestratorStack) (map[string]interface{}, error) {
@@ -1974,7 +2074,25 @@ func (o *Orchestrator) DestroyStackWithOptions(stackID string, opts ProvisionSta
 
 	// A refusal about the stack's servers is answered before anything is cancelled:
 	// refusing is the normal first step of an offline removal and changes nothing.
-	if err := o.precheckOfflineRemoval(ctx, stack, managedRuntimeDecommissionRequired, opts.OfflineRemoval); err != nil {
+	// The person must have been told what happens to the servers.
+	if err := checkServerDisposition(opts.ServerDisposition, managedRuntimeDecommissionRequired); err != nil {
+		return "", err
+	}
+	// A running operation of a local stack (a deploy or retry) may still
+	// change what the deletion has to remove: the job then waits for it and
+	// admits the deletion when it holds the stack, and only the servers' state
+	// is checked now. A managed stack is admitted now, busy or not: its job
+	// deletes the provider server before it releases the port claims, so the
+	// claims it releases are the ones recorded here (no readmission).
+	deferAdmission := false
+	if !managedRuntimeDecommissionRequired {
+		busy, err := o.stackExecutionRunning(ctx, stack)
+		if err != nil {
+			return "", err
+		}
+		deferAdmission = busy
+	}
+	if err := o.precheckOfflineRemoval(ctx, stack, managedRuntimeDecommissionRequired, opts.OfflineRemoval, deferAdmission); err != nil {
 		return "", err
 	}
 
@@ -1998,62 +2116,20 @@ func (o *Orchestrator) DestroyStackWithOptions(stackID string, opts ProvisionSta
 			o.log.Info("durable_stack_offer_canceled_for_destroy", "job_id", cancelledJobID, "stack_id", stackID)
 		}
 	}
-	if o.cfg.PortInventory != nil {
-		snapshot, snapshotErr := o.cfg.PortInventory.SnapshotForTeardown(ctx, portinventory.TeardownSnapshotRequest{
-			TenantID: stack.tenantID, OwnerSubjectID: stack.ownerID, KitDeploymentID: stack.id,
-		})
-		if snapshotErr == nil {
-			snapshotErr = portinventory.ValidateTeardownSnapshot(snapshot)
+	if o.cfg.PortInventory != nil && !deferAdmission {
+		admission, err := o.destroyNodeAdmission(ctx, stack, managedRuntimeDecommissionRequired, opts.OfflineRemoval, nil)
+		if err != nil {
+			return "", err
 		}
-		if snapshotErr != nil {
-			return "", fmt.Errorf("snapshot port claims before destroy: %w", snapshotErr)
+		for key, value := range admission {
+			destroyResult[key] = value
 		}
-		destroyResult[jobs.PortTeardownSnapshotResultField] = snapshot
-		if !managedRuntimeDecommissionRequired && len(snapshot.Generations) > 0 {
-			// A server whose Guard is silent for good is proven gone by the owner's
-			// confirmation, never by a dispatch that cannot arrive: its node-side
-			// removal is replaced by evidence, while every reachable server keeps
-			// the typed removal on its node.
-			offline, offlineErr := o.offlineRemovalEvidence(ctx, stack, snapshot, opts.OfflineRemoval)
-			if offlineErr != nil {
-				return "", offlineErr
-			}
-			if offline != nil {
-				destroyResult[jobs.OfflineRemovalEvidenceResultField] = *offline
-			}
-			if offline == nil || !offline.CoversEveryGeneration(snapshot) {
-				if o.cfg.StackKitCommander == nil {
-					return "", fmt.Errorf("snapshot port claims before local destroy: typed StackKits dispatcher is not configured")
-				}
-				applied, appliedErr := o.teardownRuntimeSummary(ctx, stack)
-				if appliedErr != nil {
-					return "", fmt.Errorf("read applied workloads before local destroy: %w", appliedErr)
-				}
-				bindings, bindingErr := o.localStackKitTeardownNodeBindings(ctx, stack, stringFromAny(applied[runtimeFieldStackKitRef]))
-				if bindingErr != nil {
-					return "", fmt.Errorf("bind local StackKits teardown nodes: %w", bindingErr)
-				}
-				authority, authorityErr := jobs.BuildLocalStackKitTeardownAuthority(
-					stack.id, stack.stackKitInstanceID, stack.tenantID, stack.ownerID, applied, snapshot, bindings,
-				)
-				switch {
-				case authorityErr == nil:
-					authority.SpecPath = stackKitRolloutBinding(stack).SpecPath
-					destroyResult[jobs.LocalStackKitTeardownAuthorityResultField] = authority
-				case errors.Is(authorityErr, jobs.ErrLocalTeardownNoAppliedWorkloads):
-					// Nothing was applied, so there is no workload to remove on a node;
-					// the job history must prove that no Apply ran before the stack is
-					// removed without node teardown.
-					noApply, proofErr := o.noApplyRemovalEvidence(ctx, stack, snapshot)
-					if proofErr != nil {
-						return "", fmt.Errorf("bind local StackKits teardown authority: %w (removal without node teardown refused: %v)", authorityErr, proofErr)
-					}
-					destroyResult[jobs.NoApplyRemovalEvidenceResultField] = noApply
-				default:
-					return "", fmt.Errorf("bind local StackKits teardown authority: %w", authorityErr)
-				}
-			}
-		}
+	}
+	// No renewal of the homelab's link starts from here on, and a running
+	// one stops before its next lease (S7, decision 4). A refused deletion
+	// above leaves the link renewing.
+	if err := o.removeModernLink(ctx, stack.tenantID, stack.id); err != nil {
+		return "", fmt.Errorf("stop the link renewal before destroy: %w", err)
 	}
 	jobID, err := o.createJobRecordForStack(ctx, stack, "destroy", "Queued for destruction")
 	if err != nil {
@@ -2081,6 +2157,9 @@ func (o *Orchestrator) DestroyStackWithOptions(stackID string, opts ProvisionSta
 			jobs.ManagedRuntimeDecommissionRequiredField: managedRuntimeDecommissionRequired,
 		},
 		MaxAttempts: 3,
+	}
+	if opts.OfflineRemoval != nil {
+		job.Payload[jobs.OfflineRemovalConfirmPayloadField] = append([]string(nil), opts.OfflineRemoval.ConfirmServerIDs...)
 	}
 	if len(destroyResult) > 0 {
 		job.Result = destroyResult
@@ -2179,4 +2258,194 @@ func (o *Orchestrator) GetJobStatus(jobID string) (*jobs.Job, error) {
 // GetQueueStats returns queue statistics.
 func (o *Orchestrator) GetQueueStats() map[string]int {
 	return o.queue.Stats()
+}
+
+// destroyNodeAdmission decides what a destroy of a stack on the owner's own
+// servers removes: the port-claim snapshot, the servers confirmed gone, a
+// Modern Homelab's teardown authority and the local removal authority (or the
+// proof that nothing was applied). It reads the current state and changes
+// nothing. The destroy request runs it once at admission; the destroy job
+// runs it again each time it starts holding the stack (readmitDestroy), so a
+// rollout that ran in between is torn down as it is then, never as it was.
+// carried is the evidence of an earlier admission of the same deletion: a
+// server it confirmed gone whose custody has ended since stays confirmed.
+func (o *Orchestrator) destroyNodeAdmission(ctx context.Context, stack *orchestratorStack, managedRuntimeDecommissionRequired bool, request *OfflineRemovalRequest, carried *jobs.OfflineRemovalEvidence) (map[string]any, error) {
+	destroyResult := map[string]any{}
+	snapshot, snapshotErr := o.cfg.PortInventory.SnapshotForTeardown(ctx, portinventory.TeardownSnapshotRequest{
+		TenantID: stack.tenantID, OwnerSubjectID: stack.ownerID, KitDeploymentID: stack.id,
+	})
+	if snapshotErr == nil {
+		snapshotErr = portinventory.ValidateTeardownSnapshot(snapshot)
+	}
+	if snapshotErr != nil {
+		return nil, fmt.Errorf("snapshot port claims before destroy: %w", snapshotErr)
+	}
+	destroyResult[jobs.PortTeardownSnapshotResultField] = snapshot
+	var modern *modernTeardown
+	var err error
+	if !managedRuntimeDecommissionRequired {
+		// A Modern Homelab also ends the cloud server's access and removes
+		// the link and the cloud's apps (S6b); nil for every other kit.
+		if modern, err = o.modernTeardownAdmission(ctx, stack, snapshot); err != nil {
+			return nil, err
+		}
+	}
+	if !managedRuntimeDecommissionRequired && (len(snapshot.Generations) > 0 || modern != nil) {
+		// A server whose Guard is silent for good is proven gone by the owner's
+		// confirmation, never by a dispatch that cannot arrive: its node-side
+		// removal is replaced by evidence, while every reachable server keeps
+		// the typed removal on its node.
+		offline, offlineErr := o.offlineRemovalEvidence(ctx, stack, snapshot, request, carried, modern)
+		if offlineErr != nil {
+			return nil, offlineErr
+		}
+		if offline != nil {
+			destroyResult[jobs.OfflineRemovalEvidenceResultField] = *offline
+		}
+		if modern != nil {
+			if err := o.refuseOutdatedGuards(ctx, stack, modern, offlineGone(offline)); err != nil {
+				return nil, err
+			}
+			if err := refuseUnrecordedCloudApply(modern, offlineGone(offline)); err != nil {
+				return nil, err
+			}
+			destroyResult[jobs.ModernTeardownAuthorityResultField] = modern.authority
+		}
+		if len(snapshot.Generations) > 0 && (offline == nil || !offline.CoversEveryGeneration(snapshot)) {
+			if o.cfg.StackKitCommander == nil {
+				return nil, fmt.Errorf("snapshot port claims before local destroy: typed StackKits dispatcher is not configured")
+			}
+			applied, appliedErr := o.teardownRuntimeSummary(ctx, stack)
+			if appliedErr != nil {
+				return nil, fmt.Errorf("read applied workloads before local destroy: %w", appliedErr)
+			}
+			bindings, bindingErr := o.localStackKitTeardownNodeBindings(ctx, stack, stringFromAny(applied[runtimeFieldStackKitRef]))
+			if bindingErr != nil {
+				return nil, fmt.Errorf("bind local StackKits teardown nodes: %w", bindingErr)
+			}
+			authority, authorityErr := jobs.BuildLocalStackKitTeardownAuthority(
+				stack.id, stack.stackKitInstanceID, stack.tenantID, stack.ownerID, applied, snapshot, bindings,
+			)
+			switch {
+			case authorityErr == nil:
+				home := stackKitRolloutBinding(stack)
+				authority.SpecPath, authority.WorkingDirectory = home.SpecPath, home.WorkingDirectory
+				destroyResult[jobs.LocalStackKitTeardownAuthorityResultField] = authority
+			case errors.Is(authorityErr, jobs.ErrLocalTeardownNoAppliedWorkloads):
+				// Nothing was applied, so there is no workload to remove on a node;
+				// the job history must prove that no Apply ran before the stack is
+				// removed without node teardown.
+				noApply, proofErr := o.noApplyRemovalEvidence(ctx, stack, snapshot)
+				if proofErr != nil {
+					return nil, fmt.Errorf("bind local StackKits teardown authority: %w (removal without node teardown refused: %v)", authorityErr, proofErr)
+				}
+				destroyResult[jobs.NoApplyRemovalEvidenceResultField] = noApply
+			default:
+				return nil, fmt.Errorf("bind local StackKits teardown authority: %w", authorityErr)
+			}
+		}
+	}
+	return destroyResult, nil
+}
+
+// stackExecutionRunning reports a stack with a running operation other than a
+// deletion: it holds the stack's execution fence, so a deletion queued now
+// waits for it.
+func (o *Orchestrator) stackExecutionRunning(ctx context.Context, stack *orchestratorStack) (bool, error) {
+	if o.jobStore == nil {
+		return false, nil
+	}
+	history, err := o.jobStore.ListJobsByStack(ctx, stack.tenantID, stack.id, jobs.NoApplyJobScanLimit)
+	if err != nil {
+		return false, fmt.Errorf("read the operations of stack %s: %w", stack.id, err)
+	}
+	for index := range history {
+		job := &history[index]
+		if job.Type != string(jobs.JobTypeDestroy) && strings.EqualFold(strings.TrimSpace(job.State), string(jobs.JobStateRunning)) {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
+// readmitDestroy admits a destroy job again at the start of an attempt, with
+// the confirmation the person gave at the request and the evidence earlier
+// attempts recorded (a server they retired stays confirmed). See
+// jobs.DestroyReadmission.
+func (o *Orchestrator) readmitDestroy(ctx context.Context, job jobs.JobSnapshot) (map[string]interface{}, bool, error) {
+	if o == nil || o.cfg.PortInventory == nil {
+		return nil, false, nil
+	}
+	tenantID, _ := job.Payload[stackTenantIDField].(string)
+	ownerID, _ := job.Payload[stackOwnerIDField].(string)
+	stack, err := o.findStackForJob(ctx, job.TargetID, ProvisionStackOptions{TenantID: tenantID, OwnerID: ownerID})
+	if errors.Is(err, controlplane.ErrNotFound) {
+		// The stack's projection is already retired: the deletion keeps its
+		// recorded admission and finishes.
+		return nil, false, nil
+	}
+	if err != nil {
+		return nil, false, fmt.Errorf("read the stack before its deletion: %w", err)
+	}
+	var carried *jobs.OfflineRemovalEvidence
+	if raw, ok := job.Result[jobs.OfflineRemovalEvidenceResultField]; ok {
+		evidence, decodeErr := jobs.DecodeOfflineRemovalEvidence(raw)
+		if decodeErr != nil {
+			return nil, false, fmt.Errorf("read the deletion's earlier offline evidence: %w", decodeErr)
+		}
+		carried = &evidence
+	}
+	var request *OfflineRemovalRequest
+	if confirmed := payloadStrings(job.Payload[jobs.OfflineRemovalConfirmPayloadField]); len(confirmed) > 0 {
+		// A confirmed server an earlier attempt retired needs no confirmation
+		// any more (a retired Cloud server is no longer one of the stack's
+		// servers at all); the others stay confirmed.
+		remaining := make([]string, 0, len(confirmed))
+		for _, serverID := range confirmed {
+			retired, retiredErr := o.modernServerRetired(ctx, stack, strings.TrimSpace(serverID))
+			if retiredErr != nil {
+				return nil, false, retiredErr
+			}
+			if !retired {
+				remaining = append(remaining, serverID)
+			}
+		}
+		if len(remaining) > 0 {
+			request = &OfflineRemovalRequest{ConfirmServerIDs: remaining}
+		}
+	}
+	fields, err := o.destroyNodeAdmission(ctx, stack, false, request, carried)
+	if err != nil {
+		var modernRefusal *ModernTeardownRefusal
+		if errors.As(err, &modernRefusal) {
+			servers := make([]string, 0, len(modernRefusal.Servers))
+			for _, server := range modernRefusal.Servers {
+				servers = append(servers, firstNonEmptyString(server.Name, server.ID))
+			}
+			return nil, false, &jobs.DestroyAdmissionRefusal{Code: modernRefusal.Code, Message: modernRefusal.Message, Servers: servers}
+		}
+		var offlineRefusal *OfflineRemovalError
+		if errors.As(err, &offlineRefusal) && offlineRefusal.Code != ReasonOfflineRemovalUnavailable {
+			return nil, false, &jobs.DestroyAdmissionRefusal{Code: offlineRefusal.Code, Message: offlineRefusal.Message}
+		}
+		return nil, false, err
+	}
+	return fields, true, nil
+}
+
+// payloadStrings reads a string list from a job payload, nil when absent.
+func payloadStrings(value any) []string {
+	switch typed := value.(type) {
+	case []string:
+		return append([]string(nil), typed...)
+	case []any:
+		out := make([]string, 0, len(typed))
+		for _, item := range typed {
+			if text, ok := item.(string); ok {
+				out = append(out, text)
+			}
+		}
+		return out
+	}
+	return nil
 }

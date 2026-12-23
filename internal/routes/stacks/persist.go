@@ -2,15 +2,19 @@
 package stacks
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"strings"
 
+	"github.com/kombifyio/homelab/internal/gocommon/tenantdb"
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5/pgconn"
 
 	ksapi "github.com/kombifyio/homelab/pkg/api"
 	"github.com/kombifyio/homelab/pkg/controlplane"
@@ -146,7 +150,26 @@ func (h crudRouteHandlers) ensureCanonicalHomelab(e *httpx.Event, ctx *stackPers
 	return nil
 }
 
-func internalCreateStackError(e *httpx.Event) error {
+// refusedWithoutSignedContext reports that the database turned the write away
+// because the request reached the hosted runtime directly. Only a request the
+// Gateway signed a database context for may write the inventory; a browser
+// session or a bare token on the product host may not.
+func refusedWithoutSignedContext(ctx context.Context, cause error) bool {
+	var pgErr *pgconn.PgError
+	return tenantdb.ContextTokenFromContext(ctx) == "" && errors.As(cause, &pgErr) && pgErr.Code == "42501"
+}
+
+// internalCreateStackError answers a failed write without its cause and leaves the
+// cause in the service log: the caller sees a database error of the platform only as
+// "Failed to create stack", and nothing else named it. A write refused to a
+// direct request is the caller's to change, not a fault of the service.
+func internalCreateStackError(e *httpx.Event, cause error) error {
+	if refusedWithoutSignedContext(e.Request.Context(), cause) {
+		return httpx.Error(e, http.StatusForbidden, ksapi.ErrCodeForbidden,
+			"This address cannot create a homelab. Create it in the Homelab app, or send the request through api.kombify.io/v1/homelab.",
+			map[string]any{detailsKeyReasonCode: "gateway_required", detailsKeyRetryable: false})
+	}
+	slog.ErrorContext(e.Request.Context(), "stack_create_failed", "error", cause)
 	return httpx.Error(e, http.StatusInternalServerError, ksapi.ErrCodeInternal, "Failed to create stack", nil)
 }
 
@@ -166,7 +189,7 @@ func (h crudRouteHandlers) persistStackViaStore(e *httpx.Event, ctx stackPersist
 			}
 			return &persistedStack{Id: existing.ID, Name: existing.Name, IdempotentReplay: true}, nil
 		} else if !errors.Is(getErr, controlplane.ErrNotFound) {
-			return nil, internalCreateStackError(e)
+			return nil, internalCreateStackError(e, getErr)
 		}
 	}
 	proof, err := managedWikiCommitProof(e, ctx.tenantID, ctx.ownerID, stackID, nil, ctx.req.StackSpecV2, false)
@@ -220,7 +243,7 @@ func (h crudRouteHandlers) persistStackViaStore(e *httpx.Event, ctx stackPersist
 			continue
 		}
 		if err != nil {
-			return nil, internalCreateStackError(e)
+			return nil, internalCreateStackError(e, err)
 		}
 		return ps, nil
 	}
@@ -229,7 +252,7 @@ func (h crudRouteHandlers) persistStackViaStore(e *httpx.Event, ctx stackPersist
 		return nil, managedWikiInstallRefusal(e)
 	}
 	if err != nil {
-		return nil, internalCreateStackError(e)
+		return nil, internalCreateStackError(e, err)
 	}
 	return ps, nil
 }

@@ -67,10 +67,10 @@ func RejectionDetails(err error) OperationRejectionDetails {
 }
 
 type operationsCustody interface {
-	Get(context.Context, string, string) (backupstore.Credentials, error)
-	Evidence(context.Context, string, string) (backupstore.CustodyEvidence, error)
-	NodeBinding(context.Context, string, string) (backupstore.NodeBinding, error)
-	RecordAttestation(context.Context, string, string, backupstore.CustodyEvidence) (backupstore.CustodyEvidence, error)
+	Get(context.Context, string, string, string) (backupstore.Credentials, error)
+	Evidence(context.Context, string, string, string) (backupstore.CustodyEvidence, error)
+	NodeBinding(context.Context, string, string, string) (backupstore.NodeBinding, error)
+	RecordAttestation(context.Context, string, string, string, backupstore.CustodyEvidence) (backupstore.CustodyEvidence, error)
 }
 
 type targetAttestor func(context.Context, backupstore.Credentials, backupstore.CustodyEvidence) (backupstore.CustodyEvidence, error)
@@ -120,15 +120,15 @@ func (o *Operations) Execute(ctx context.Context, input OperationsRequest) (runt
 	if err != nil {
 		return runtimeexecutor.ExecutionOutcome{}, rejectOperation("managed_stackkit_binding_rejected", true, "Regenerate the managed StackKits Inventory and retry before its binding expires.", err)
 	}
-	credentials, err := o.custody.Get(ctx, input.TenantID, input.StackID)
+	credentials, err := o.custody.Get(ctx, input.TenantID, input.StackID, "")
 	if err != nil {
 		return runtimeexecutor.ExecutionOutcome{}, rejectOperation("backup_custody_unavailable", true, "Restore the encrypted backup custody for this tenant and stack, then retry.", fmt.Errorf("load managed StackKits backup custody: %w", err))
 	}
-	evidence, err := o.custody.Evidence(ctx, input.TenantID, input.StackID)
+	evidence, err := o.custody.Evidence(ctx, input.TenantID, input.StackID, "")
 	if err != nil {
 		return runtimeexecutor.ExecutionOutcome{}, rejectOperation("backup_evidence_unavailable", true, "Re-attest the managed backup target and regenerate the StackKits Inventory.", fmt.Errorf("load managed StackKits backup evidence: %w", err))
 	}
-	issued, err := o.custody.NodeBinding(ctx, input.TenantID, input.StackID)
+	issued, err := o.custody.NodeBinding(ctx, input.TenantID, input.StackID, "")
 	if err != nil {
 		return runtimeexecutor.ExecutionOutcome{}, rejectOperation("backup_binding_unrecorded", true, "Deliver the backup target to the node again so it issues its own binding, then retry.", fmt.Errorf("load the node-issued backup binding: %w", err))
 	}
@@ -144,7 +144,7 @@ func (o *Operations) Execute(ctx context.Context, input OperationsRequest) (runt
 	if len(fresh.AttestationEvidence) == 0 || fresh.ObservedAt.IsZero() {
 		return runtimeexecutor.ExecutionOutcome{}, rejectOperation("backup_target_attestation_missing", true, "Re-attest the managed backup target before retrying the rollout.", errors.New("managed StackKits backup target returned no fresh operational attestation"))
 	}
-	fresh, err = o.custody.RecordAttestation(ctx, input.TenantID, input.StackID, fresh)
+	fresh, err = o.custody.RecordAttestation(ctx, input.TenantID, input.StackID, "", fresh)
 	if err != nil {
 		return runtimeexecutor.ExecutionOutcome{}, rejectOperation("backup_attestation_persist_failed", true, "Restore the encrypted custody store and retry the backup target attestation.", fmt.Errorf("persist managed StackKits backup target attestation: %w", err))
 	}

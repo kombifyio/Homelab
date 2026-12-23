@@ -5,24 +5,48 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/netip"
 	"slices"
 	"strings"
 	"time"
 
 	"github.com/kombifyio/homelab/pkg/controlplane"
 	"github.com/kombifyio/homelab/pkg/jobs"
+	"github.com/kombifyio/homelab/pkg/nodehome"
 	"github.com/kombifyio/homelab/pkg/stackkitcommand"
 )
 
 var ErrStackKitLifecycleUnavailable = errors.New("typed StackKits lifecycle is unavailable")
 
 // ErrStackKitBackupCustodyManaged refuses an operator backup run, configure or
-// restore for a kit whose backup repository is kombify-managed custody. Those
-// backups are cost-bearing and run only through the entitlement-gated
-// scheduled backup path. The backup status read is not part of it.
-// Owner-approved managed restore drills additionally require fresh admission
-// and an operation-scoped signed renewal.
-var ErrStackKitBackupCustodyManaged = errors.New("backup operations for this StackKit run through the managed backup schedule")
+// restore for a kit whose server backs itself up every night. The backup
+// status read and the owner-approved restore drill are not part of it.
+var ErrStackKitBackupCustodyManaged = errors.New("the server of this StackKit runs its backups itself")
+
+// ConfigureHomeRestore installs the authority that lets a deploy bring a lost
+// home back from its copy. It is set before ConfigureStackKitCommander.
+func (o *Orchestrator) ConfigureHomeRestore(authority jobs.HomeRestoreAuthority) {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	o.homeRestore = authority
+}
+
+// ConfigureHomeRestoreSweep installs what brings the open restores on. The
+// recovery of provider orders calls it on its own tick.
+func (o *Orchestrator) ConfigureHomeRestoreSweep(sweep func(context.Context)) {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	o.homeRestoreSweep = sweep
+}
+
+func (o *Orchestrator) sweepHomeRestores(ctx context.Context) {
+	o.mu.RLock()
+	sweep := o.homeRestoreSweep
+	o.mu.RUnlock()
+	if sweep != nil {
+		sweep(ctx)
+	}
+}
 
 // ConfigureStackKitCommander installs the sole lifecycle Adapter used by
 // operator requests. Startup binds this seam to the authenticated transport the
@@ -34,13 +58,22 @@ func (o *Orchestrator) ConfigureStackKitCommander(sender jobs.StackKitCommandSen
 	o.stackKitCommander = sender
 	o.cfg.StackKitCommander = sender
 	config := jobs.StackKitLifecycleConfig{Sender: sender, AdvancedIssuer: o.cfg.AdvancedIssuer, OriginCertificates: o.cfg.OriginCertificates, ManagedStackKitInventory: o.managedStackKitInventory, ManagedAddressAuthority: o.managedChangeSetAddressAuthority, ApplicationAuthorize: o.authorizeApplicationOperation, ServiceRuntimeAuthorize: o.authorizeDeclaredServiceRuntime, ConnectorAuthorize: o.authorizeApplicationConnector, TransferRelay: o.cfg.TransferRelay}
+	if o.cfg.AutomaticUpdates != nil {
+		config.AppUpdateAuthority = o.cfg.AutomaticUpdates
+	}
 	config.HomeGraph = o.homeGraphStore()
+	config.HomeRestore = o.homeRestore
 	config.WalletHostDelivery = walletHostDelivery(o.cfg.KombifyWallet, o.cfg.WalletHostAuthority)
 	config.CustomerRegistryRenew = customerRegistryRenewal(o.cfg.CustomerRegistryIssuer, o.cfg.KombifyWallet)
 	config.CustomerRegistrySpec = o.customerRegistrySpec
 	config.CommitRollbackTarget = o.commitRollbackTarget
 	config.CommitSpecCanonical = o.commitSpecCanonical
+	config.PrivilegedRouteSettlements = o
+	config.AdmitHomeTakeover = o.admitHomeTakeover
+	config.CommitTakenOverSpec = o.commitTakenOverSpec
 	config.IdentityJoinWallet = identityJoinWallet(o.cfg.KombifyWallet, o.cfg.WalletHostAuthority)
+	config.JoinedAppSignIn = o.joinedAppSignInTarget
+	config.ModernMember = func() *jobs.ProvisionConfig { return o.provisionConfig(o.cfg.RuntimeActions) }
 	config.Services, _ = o.cfg.StackStore.(interface {
 		controlplane.ServiceRuntimeStore
 		controlplane.ServiceEventWriter
@@ -54,6 +87,7 @@ func (o *Orchestrator) ConfigureStackKitCommander(sender jobs.StackKitCommandSen
 	// serves the node the release that authored the INIT candidate.
 	jobs.SetFirstRolloutStackKitsAdmission(o.admitFirstRolloutStackKitsRelease)
 	config.StackKitsTargets, _ = o.workerStore.(controlplane.WorkerStackKitsTargetRecorder)
+	config.InstallUpgradeTargetCLI = o.installUpgradeTargetCLI
 	// The decision receipt path (flag stackkit_decision_receipt) reads the
 	// server an agent runs from the server registry; the ledger client is
 	// installed process-wide (jobs.SetStackKitDecisionLedger).
@@ -61,6 +95,7 @@ func (o *Orchestrator) ConfigureStackKitCommander(sender jobs.StackKitCommandSen
 	o.stackKitLifecycleConfig = config
 	jobs.RegisterStackKitLifecycleHandler(o.queue, config)
 	jobs.RegisterWorkloadRelocationHandler(o.queue, config)
+	jobs.RegisterWorkloadRelocationUnwindHandler(o.queue, config, o.relocationUnwindMoveStore())
 	jobs.RegisterHomelabIdentityJoinHandler(o.queue, config)
 	jobs.RegisterDefaultHandlers(o.queue, o.provisionConfig(o.cfg.RuntimeActions))
 }
@@ -148,12 +183,12 @@ func (o *Orchestrator) ConfigureManagedStackKitInventory(builder jobs.ManagedSta
 	jobs.RegisterDefaultHandlers(o.queue, o.provisionConfig(o.cfg.RuntimeActions))
 }
 
-// ConfigureFederationFabric installs the external fabric authority that issues
-// the inter-site link binding of a managed Modern deployment.
-func (o *Orchestrator) ConfigureFederationFabric(fabric jobs.FederationFabric) {
+// ConfigureFederationBindingIssuer installs the issuer of the inter-site link
+// binding of a managed Modern deployment.
+func (o *Orchestrator) ConfigureFederationBindingIssuer(issuer jobs.FederationBindingIssuer) {
 	o.mu.Lock()
 	defer o.mu.Unlock()
-	o.cfg.FederationFabric = fabric
+	o.cfg.FederationBindingIssuer = issuer
 	jobs.RegisterDefaultHandlers(o.queue, o.provisionConfig(o.cfg.RuntimeActions))
 }
 
@@ -166,10 +201,14 @@ func (o *Orchestrator) ConfigureTransferRelay(relay jobs.TransferRelay) {
 	if o.stackKitCommander != nil {
 		o.stackKitLifecycleConfig.TransferRelay = relay
 		jobs.RegisterWorkloadRelocationHandler(o.queue, o.stackKitLifecycleConfig)
+		jobs.RegisterWorkloadRelocationUnwindHandler(o.queue, o.stackKitLifecycleConfig, o.relocationUnwindMoveStore())
 	}
 }
 
 func (o *Orchestrator) EnqueueStackKitLifecycle(ctx context.Context, request jobs.StackKitLifecycleRequest) (string, error) {
+	if request.AutomaticPolicyAuthorized {
+		return "", fmt.Errorf("automatic application updates require a transactional policy reservation")
+	}
 	if o == nil {
 		return "", ErrStackKitLifecycleUnavailable
 	}
@@ -273,26 +312,11 @@ func (o *Orchestrator) EnqueueStackKitLifecycle(ctx context.Context, request job
 		}
 	}
 
-	var admission map[string]interface{}
 	if normalized.Operation == jobs.StackKitLifecycleRestoreDrill && normalized.StackKit != jobs.DefaultBasementKitRef {
 		rollout := stackKitRolloutBinding(stack)
 		if normalized.StackKit != "cloud-kit" || rollout.StackKit != "cloud-kit" || normalized.SpecPath != rollout.SpecPath || normalized.StackKitInstanceID == "" {
 			return "", ErrStackKitLifecycleUnavailable
 		}
-		o.mu.RLock()
-		gate := o.cfg.ManagedRestoreAdmission
-		o.mu.RUnlock()
-		decision, gateErr := jobs.AdmitBackup(ctx, gate, jobs.BackupAdmissionRequest{TenantID: stack.tenantID, StackID: stack.id, UserID: stack.ownerID})
-		if gateErr != nil {
-			return "", fmt.Errorf("%w: managed backup admission unavailable", ErrStackKitLifecycleUnavailable)
-		}
-		if decision.Denied {
-			return "", &ManagedBackupDeniedError{Details: decision.Details}
-		}
-		if decision.QuotaBytes <= 0 || decision.UsedBytes < 0 || decision.UsedBytes >= decision.QuotaBytes || decision.MeasuredAt.IsZero() || time.Since(decision.MeasuredAt) > 5*time.Minute || decision.MeasuredAt.After(time.Now().Add(time.Minute)) {
-			return "", ErrStackKitLifecycleUnavailable
-		}
-		admission = map[string]interface{}{"tenant_id": stack.tenantID, "stack_id": stack.id, "owner_id": stack.ownerID, "agent_id": binding.AgentID, "include_content": decision.IncludeContent, "quota_bytes": decision.QuotaBytes, "used_bytes": decision.UsedBytes, "measured_at": decision.MeasuredAt.UTC().Format(time.RFC3339Nano)}
 	}
 	normalized, err = jobs.FinalizeRILStackKitOperationBinding(normalized)
 	if err != nil {
@@ -329,10 +353,6 @@ func (o *Orchestrator) EnqueueStackKitLifecycle(ctx context.Context, request job
 	}
 	if restoreAdmission != nil {
 		job.Result[jobs.RestoreActivationCheckpointResultKey] = restoreAdmission
-	}
-	if admission != nil {
-		job.Payload[jobs.ManagedBackupAdmissionField] = admission
-		job.Result[jobs.ManagedBackupAdmissionField] = admission
 	}
 	jobs.CaptureJobAuthorization(ctx, job, stack.tenantID, stack.ownerID)
 	if err := o.enqueueWithSync(job, stack.tenantID); err != nil {
@@ -449,6 +469,19 @@ func (o *Orchestrator) StackKitLifecycleJobQueued(jobID string) bool {
 }
 
 func bindStackKitLifecycleInstance(request jobs.StackKitLifecycleRequest, stack *orchestratorStack) (jobs.StackKitLifecycleRequest, error) {
+	if request.Operation == jobs.StackKitLifecycleHomeTakeover || request.WorkingDirectory != nodehome.DefaultWorkspace {
+		// Every command into a folder of the owner's own names the home it is
+		// for, so the node refuses it when another home lives there by now.
+		bound := ""
+		if stack != nil {
+			bound = strings.TrimSpace(stack.stackKitInstanceID)
+		}
+		if bound == "" || (request.Operation == jobs.StackKitLifecycleHomeTakeover && request.StackKitInstanceID != bound) {
+			return request, fmt.Errorf("%w: stack has no matching StackKits instance identity", ErrStackKitLifecycleUnavailable)
+		}
+		request.StackKitInstanceID = bound
+		return request, nil
+	}
 	if request.Operation == jobs.StackKitLifecycleAdvancedTrustImport || jobs.IsAdvancedStackKitLifecycleOperation(request.Operation) {
 		// The trust binding records the StackKit stack id when the stack has one.
 		if stack != nil {
@@ -601,13 +634,26 @@ func (o *Orchestrator) prepareStackKitLifecycle(ctx context.Context, request job
 	if stack.tenantID != normalized.TenantID || stack.ownerID != normalized.OwnerID {
 		return normalized, nil, none, controlplane.ErrNotFound
 	}
+	if err := admitHomeOperation(stack, normalized.Operation); err != nil {
+		return normalized, nil, none, err
+	}
+	if settlementHoldsOperation(normalized.Operation, normalized.DryRun) {
+		if err := controlplane.RequireNoPendingSettlement(stack.config); err != nil {
+			return normalized, nil, none, err
+		}
+	}
 	normalized = jobs.ApplyStackKitRolloutDefaults(normalized, stackKitRolloutBinding(stack), stackKitCatalogRef(stack))
 	if normalized.Operation == jobs.StackKitLifecycleBackupRestoreActivate || normalized.Operation == jobs.StackKitLifecycleBackupRestoreRecover {
 		actualKit := stackKitRolloutBinding(stack).StackKit
 		if actualKit == "" {
 			actualKit = stackKitCatalogRef(stack)
 		}
-		if jobs.NormalizeStackKitRef(actualKit) != jobs.DefaultBasementKitRef {
+		// Basement admits activation on its one node. A Modern Homelab admits
+		// it on its Cloud server only (checked against the admitted agent's
+		// node below); Home keeps the refusal.
+		switch jobs.NormalizeStackKitRef(actualKit) {
+		case jobs.DefaultBasementKitRef, "modern-homelab":
+		default:
 			return normalized, nil, none, ErrStackKitBackupCustodyManaged
 		}
 	}
@@ -615,7 +661,7 @@ func (o *Orchestrator) prepareStackKitLifecycle(ctx context.Context, request job
 	// local repository and its authenticated receipts): it costs nothing,
 	// changes nothing and opens no credential the node does not already hold,
 	// so it is admitted for every kit. Run, configure and restore stay with the
-	// kit's managed backup schedule.
+	// server.
 	managedBackupOperation := jobs.IsStackKitBackupOperation(normalized.Operation) && !jobs.IsStackKitBackupRead(normalized.Operation)
 	// A caller cannot use a Basement spelling to bypass managed backup custody.
 	if (managedBackupOperation || normalized.Operation == jobs.StackKitLifecycleRestoreDrill) && stackKitRolloutBinding(stack).StackKit == "cloud-kit" && normalized.StackKit != "cloud-kit" {
@@ -629,12 +675,19 @@ func (o *Orchestrator) prepareStackKitLifecycle(ctx context.Context, request job
 			return normalized, nil, none, fmt.Errorf("%w: the backup operation names %q, the stack runs %q", ErrStackKitLifecycleUnavailable, normalized.StackKit, bound)
 		}
 	}
-	// Direct managed backup operations (run, configure, restore) remain
-	// schedule-owned.
+	// A Modern Homelab's nodes each keep their own backup custody: a staged
+	// restore is admitted on either server for its own applications, and
+	// activation/recovery on the Cloud server only (checked by node below).
+	// Run and configure stay with the servers' own schedules there, as on a
+	// Cloud Kit.
+	modernStagedRestore := jobs.NormalizeStackKitRef(normalized.StackKit) == "modern-homelab" &&
+		(normalized.Operation == jobs.StackKitLifecycleBackupRestore ||
+			normalized.Operation == jobs.StackKitLifecycleBackupRestoreActivate ||
+			normalized.Operation == jobs.StackKitLifecycleBackupRestoreRecover)
 	if managedBackupOperation &&
-		normalized.StackKit != jobs.DefaultBasementKitRef {
+		normalized.StackKit != jobs.DefaultBasementKitRef && !modernStagedRestore {
 		// Typed activation is native node custody, not admission to bypass the
-		// managed schedule or its released Advanced restore contract.
+		// released Advanced restore contract.
 		return normalized, nil, none, ErrStackKitBackupCustodyManaged
 	}
 	normalized, err = bindStackKitLifecycleInstance(normalized, stack)
@@ -647,6 +700,11 @@ func (o *Orchestrator) prepareStackKitLifecycle(ctx context.Context, request job
 	}
 	normalized.AgentID = binding.AgentID
 	normalized.NodeID = binding.NodeID
+	if normalized.Operation == jobs.StackKitLifecycleUpgrade && !normalized.DryRun {
+		if err := o.requireUpgradeNotHeld(ctx, normalized); err != nil {
+			return normalized, nil, none, err
+		}
+	}
 	// The node the admitted agent owns picks the Site and channel of a
 	// multi-node kit (Modern Homelab); an agent that owns none of its nodes is
 	// refused here, before a job exists.
@@ -665,6 +723,15 @@ func (o *Orchestrator) prepareStackKitLifecycle(ctx context.Context, request job
 			if err := jobs.RequireBackupReadable(normalized.StackKit, normalized.NodeRef); err != nil {
 				return normalized, nil, none, err
 			}
+		}
+		if (normalized.Operation == jobs.StackKitLifecycleBackupRestoreActivate ||
+			normalized.Operation == jobs.StackKitLifecycleBackupRestoreRecover) &&
+			jobs.NormalizeStackKitRef(normalized.StackKit) == "modern-homelab" &&
+			normalized.NodeRef != modernCloudNodeRef {
+			// Only the Cloud server activates a staged restore; Home's
+			// activation stays refused (its restore authority does not yet
+			// know the Modern Home node).
+			return normalized, nil, none, ErrStackKitBackupCustodyManaged
 		}
 	}
 	return normalized, stack, binding, nil
@@ -695,6 +762,48 @@ type stackKitLifecycleAgentBinding struct {
 	NodeID   string
 	ServerID string
 	AgentID  string
+	// StackKitCapabilities is the Guard's stored heartbeat list.
+	StackKitCapabilities []string
+	// Facts carries Guard-observed hardware/network facts for this node.
+	Facts *jobs.StackKitNodeInventoryFacts
+}
+
+func workerObservedInventoryFacts(worker controlplane.Worker) *jobs.StackKitNodeInventoryFacts {
+	facts := &jobs.StackKitNodeInventoryFacts{
+		Arch:     strings.TrimSpace(worker.Arch),
+		CPUCores: worker.CPUCores,
+		// A server reports slightly less than its nominal size. StackKits
+		// rounds its own measurement the same way.
+		RAMGB:     (worker.RAMMB + 512) / 1024,
+		StorageGB: worker.DiskGB,
+	}
+	if host, ok := worker.Resources["host"].(map[string]any); ok {
+		if hw, ok := host["hardware"].(map[string]any); ok {
+			switch v := hw["amd64_level"].(type) {
+			case float64:
+				facts.AMD64Level = int(v)
+			case int:
+				facts.AMD64Level = v
+			case int64:
+				facts.AMD64Level = int(v)
+			}
+		}
+	}
+	if facts.Arch == "" && facts.CPUCores <= 0 && facts.RAMGB <= 0 && facts.StorageGB <= 0 && facts.AMD64Level <= 0 {
+		return nil
+	}
+	return facts
+}
+
+// storedStackKitCapabilities reads a worker's stored stackkit_capabilities;
+// anything that is not a list of strings reads as none.
+func storedStackKitCapabilities(stored any) []string {
+	raw, err := json.Marshal(stored)
+	var reported []string
+	if err != nil || json.Unmarshal(raw, &reported) != nil {
+		return nil
+	}
+	return reported
 }
 
 func (o *Orchestrator) approvedStackKitLifecycleAgentBindings(ctx context.Context, stack *orchestratorStack) ([]stackKitLifecycleAgentBinding, error) {
@@ -716,32 +825,57 @@ func (o *Orchestrator) approvedStackKitLifecycleAgentBindings(ctx context.Contex
 		bindings = append(bindings, stackKitLifecycleAgentBinding{
 			WorkerID: worker.ID,
 			NodeRef:  strings.TrimSpace(worker.Hostname), ServerID: serverID,
-			NodeID:  firstNonEmptyString(stringFromAny(worker.Capabilities["node_id"]), serverID, worker.Hostname),
-			AgentID: firstNonEmptyString(stringFromAny(worker.Capabilities["runtime_agent_id"]), worker.ID),
+			NodeID:               firstNonEmptyString(stringFromAny(worker.Capabilities["node_id"]), serverID, worker.Hostname),
+			AgentID:              firstNonEmptyString(stringFromAny(worker.Capabilities["runtime_agent_id"]), worker.ID),
+			StackKitCapabilities: storedStackKitCapabilities(worker.Capabilities["stackkit_capabilities"]),
+			Facts:                workerObservedInventoryFacts(worker),
 		})
 	}
 	return bindings, nil
 }
 
 // resolveStackKitNodeAgent returns the approved agent that owns one node of a
-// stack. Core binds each agent to the node its host name spells, so a node with
-// no agent, or with two, is refused instead of guessed.
-func (o *Orchestrator) resolveStackKitNodeAgent(ctx context.Context, tenantID, ownerID, stackID, nodeRef string) (string, error) {
+// stack, with its server and stored Guard capabilities. Core binds each agent
+// to the node its host name spells, so a node with no agent, or with two, is
+// refused instead of guessed.
+func (o *Orchestrator) resolveStackKitNodeAgent(ctx context.Context, tenantID, ownerID, stackID, nodeRef string) (jobs.StackKitNodeAgent, error) {
 	bindings, err := o.approvedStackKitLifecycleAgentBindings(ctx, &orchestratorStack{id: stackID, tenantID: tenantID, ownerID: ownerID})
 	if err != nil {
-		return "", err
+		return jobs.StackKitNodeAgent{}, err
 	}
-	agentID := ""
+	var agent jobs.StackKitNodeAgent
 	for _, binding := range bindings {
 		if !strings.EqualFold(binding.NodeRef, strings.TrimSpace(nodeRef)) || binding.AgentID == "" {
 			continue
 		}
-		if agentID != "" {
-			return "", fmt.Errorf("node %q of stack %s has more than one approved agent; refusing to guess", nodeRef, stackID)
+		if agent.AgentID != "" {
+			return jobs.StackKitNodeAgent{}, fmt.Errorf("node %q of stack %s has more than one approved agent; refusing to guess", nodeRef, stackID)
 		}
-		agentID = binding.AgentID
+		agent = jobs.StackKitNodeAgent{
+			AgentID: binding.AgentID, ServerID: binding.ServerID,
+			StackKitCapabilities: binding.StackKitCapabilities,
+			Facts:                binding.Facts,
+		}
 	}
-	return agentID, nil
+	return agent, nil
+}
+
+// stackKitServerPublicIPv4 reads a tenant server's public IPv4 from its
+// canonical runtime record, refusing a server of another owner.
+func (o *Orchestrator) stackKitServerPublicIPv4(ctx context.Context, tenantID, ownerID, serverID string) (netip.Addr, bool, error) {
+	store := o.canonicalServerRuntimeStore()
+	if store == nil {
+		return netip.Addr{}, false, ErrStackKitLifecycleUnavailable
+	}
+	server, err := store.GetServerRuntime(ctx, tenantID, serverID)
+	if err != nil {
+		return netip.Addr{}, false, err
+	}
+	if server == nil || server.TenantID != tenantID || server.OwnerSubjectID != ownerID {
+		return netip.Addr{}, false, ErrStackKitLifecycleUnavailable
+	}
+	address, ok := jobs.ServerPublicIPv4(server.Metadata)
+	return address, ok, nil
 }
 
 func (o *Orchestrator) localStackKitTeardownNodeBindings(ctx context.Context, stack *orchestratorStack, stackKit string) ([]jobs.LocalStackKitTeardownNodeBinding, error) {
@@ -783,7 +917,9 @@ const teardownApplyJobScanLimit = 500
 // by every later deploy, so it can lose the Apply outputs of the last
 // successful rollout. The outputs therefore come from the latest successful
 // apply or deploy result of the stack; the stored summary only supplies what
-// that result does not carry. A stack with no successful Apply keeps its
+// that result does not carry. An app added or removed since then changed the
+// Apply on the node without a new rollout, so a newer state the node reported
+// itself replaces the rollout's. A stack with no successful Apply keeps its
 // stored summary, and the authority then refuses it for having no applied
 // workloads.
 func (o *Orchestrator) teardownRuntimeSummary(ctx context.Context, stack *orchestratorStack) (map[string]any, error) {
@@ -791,21 +927,9 @@ func (o *Orchestrator) teardownRuntimeSummary(ctx context.Context, stack *orches
 	for key, value := range stack.runtimeSummary {
 		summary[key] = value
 	}
-	var latest *controlplane.Job
-	if o.jobStore != nil {
-		history, err := o.jobStore.ListJobsByStack(ctx, stack.tenantID, stack.id, teardownApplyJobScanLimit)
-		if err != nil {
-			return nil, fmt.Errorf("read the jobs of stack %s: %w", stack.id, err)
-		}
-		var latestAt time.Time
-		for i := range history {
-			if !successfulStackKitApply(&history[i]) {
-				continue
-			}
-			if at := jobFinishedAt(&history[i]); latest == nil || at.After(latestAt) {
-				latest, latestAt = &history[i], at
-			}
-		}
+	latest, observed, err := o.latestRecordedApply(ctx, stack.tenantID, stack.id)
+	if err != nil {
+		return nil, err
 	}
 	if latest != nil {
 		summary[stackKitOutputKey] = latest.Result[stackKitOutputKey]
@@ -816,6 +940,16 @@ func (o *Orchestrator) teardownRuntimeSummary(ctx context.Context, stack *orches
 		} else {
 			delete(summary, jobs.RuntimeListenerPlanHashResultField)
 		}
+		if observed != nil {
+			// The port claims stay those of the rollout. One without its own
+			// generation hash claimed them under the plan it applied.
+			if _, ok := summary[jobs.RuntimeListenerPlanHashResultField]; !ok {
+				outputs, _ := latest.Result[stackKitOutputKey].(map[string]any)
+				apply, _ := outputs["apply"].(map[string]any)
+				summary[jobs.RuntimeListenerPlanHashResultField] = apply["planHash"]
+			}
+			summary[stackKitOutputKey] = map[string]any{"apply": observed}
+		}
 	}
 	if strings.TrimSpace(stringFromAny(summary[runtimeFieldStackKitRef])) == "" {
 		kit := ""
@@ -825,6 +959,84 @@ func (o *Orchestrator) teardownRuntimeSummary(ctx context.Context, stack *orches
 		summary[runtimeFieldStackKitRef] = firstNonEmptyString(kit, stackKitRolloutBinding(stack).StackKit, stackKitCatalogRef(stack))
 	}
 	return summary, nil
+}
+
+// latestRecordedApply is the stack's newest job that recorded an Apply of its
+// workloads, or nil when none did, and the newest Apply the node itself reported
+// after that job, or nil when there is none.
+func (o *Orchestrator) latestRecordedApply(ctx context.Context, tenantID, stackID string) (*controlplane.Job, map[string]any, error) {
+	if o.jobStore == nil {
+		return nil, nil, nil
+	}
+	history, err := o.jobStore.ListJobsByStack(ctx, tenantID, stackID, teardownApplyJobScanLimit)
+	if err != nil {
+		return nil, nil, fmt.Errorf("read the jobs of stack %s: %w", stackID, err)
+	}
+	var latest *controlplane.Job
+	var latestAt time.Time
+	for i := range history {
+		if !recordedStackKitApply(&history[i]) {
+			continue
+		}
+		if at := jobFinishedAt(&history[i]); latest == nil || at.After(latestAt) {
+			latest, latestAt = &history[i], at
+		}
+	}
+	if latest == nil {
+		return nil, nil, nil
+	}
+	outputs, _ := latest.Result[stackKitOutputKey].(map[string]any)
+	recorded, _ := outputs["apply"].(map[string]any)
+	var observed map[string]any
+	for i := range history {
+		job := &history[i]
+		if job.Type != string(jobs.JobTypeStackKitLifecycle) || !strings.EqualFold(strings.TrimSpace(job.State), string(jobs.JobStateCompleted)) {
+			continue
+		}
+		at := jobFinishedAt(job)
+		if !at.After(latestAt) {
+			continue
+		}
+		// A report of another node, such as a Modern Homelab's Cloud, says
+		// nothing about the servers this rollout applied.
+		if apply := jobs.ObservedApply(job.Result); apply != nil && applyCoversNodes(apply, recorded) {
+			observed, latestAt = apply, at
+		}
+	}
+	return latest, observed, nil
+}
+
+// applyCoversNodes reports whether apply placed a workload on every node on
+// which recorded placed one.
+func applyCoversNodes(apply, recorded map[string]any) bool {
+	nodes := appliedNodeRefs(apply)
+	for node := range appliedNodeRefs(recorded) {
+		if !nodes[node] {
+			return false
+		}
+	}
+	return true
+}
+
+func appliedNodeRefs(apply map[string]any) map[string]bool {
+	nodes := map[string]bool{}
+	workloads, _ := apply["appliedWorkloads"].([]any)
+	for _, item := range workloads {
+		workload, _ := item.(map[string]any)
+		placements, _ := workload["placements"].([]any)
+		for _, entry := range placements {
+			placement, _ := entry.(map[string]any)
+			nodes[stringFromAny(placement["nodeRef"])] = true
+		}
+	}
+	return nodes
+}
+
+// recordedStackKitApply reports whether a job's result carries an Apply that
+// the server finished. A failed Modern rollout that applied Home is Home's
+// newest Apply.
+func recordedStackKitApply(job *controlplane.Job) bool {
+	return successfulStackKitApply(job) || modernApplyRecorded(job)
 }
 
 // successfulStackKitApply reports whether a job is a completed deploy or typed
@@ -912,19 +1124,16 @@ func (o *Orchestrator) persistStackKitRolloutBinding(tenantID string, job jobs.J
 			o.log.Warn("stackkit_rollout_binding_not_persisted", "stack_id", job.TargetID, "error", err)
 			return
 		}
-		if current, exists := jobs.DecodeStackKitRolloutBinding(stack.Config[jobs.StackKitRolloutBindingResultField]); exists && current == binding &&
+		current, exists := jobs.DecodeStackKitRolloutBinding(stack.Config[jobs.StackKitRolloutBindingResultField])
+		if exists && binding.InstanceID == "" && current.WorkingDirectory == binding.WorkingDirectory {
+			binding.InstanceID = current.InstanceID
+		}
+		if exists && current == binding &&
 			stringFromAny(stack.Config[jobs.StackKitModeField]) == jobs.StackKitModeAdvanced {
 			return
 		}
-		config := make(map[string]any, len(stack.Config)+1)
-		for key, value := range stack.Config {
-			config[key] = value
-		}
-		config[jobs.StackKitRolloutBindingResultField] = binding.Map()
-		// Every Homelab-managed deployment runs Advanced Mode.
-		config[jobs.StackKitModeField] = jobs.StackKitModeAdvanced
 		_, err = store.CompareAndSwapStackConfig(o.ctx, controlplane.StackConfigCAS{
-			TenantID: tenantID, StackID: job.TargetID, ExpectedUpdatedAt: stack.UpdatedAt, Config: config,
+			TenantID: tenantID, StackID: job.TargetID, ExpectedUpdatedAt: stack.UpdatedAt, Config: stackConfigWithRolloutBinding(stack.Config, binding),
 		})
 		if err == nil {
 			return
@@ -937,16 +1146,23 @@ func (o *Orchestrator) persistStackKitRolloutBinding(tenantID string, job jobs.J
 	o.log.Warn("stackkit_rollout_binding_not_persisted", "stack_id", job.TargetID, "error", "stack config kept changing")
 }
 
-// ConfigureManagedRestoreAdmission shares the schedule's positive backend gate.
-func (o *Orchestrator) ConfigureManagedRestoreAdmission(admission jobs.BackupAdmission) {
-	o.mu.Lock()
-	defer o.mu.Unlock()
-	o.cfg.ManagedRestoreAdmission = admission
+// stackConfigWithRolloutBinding returns the config with the binding of an
+// applied rollout. A binding without an instance keeps the recorded one of the
+// same workspace.
+func stackConfigWithRolloutBinding(current map[string]any, binding jobs.StackKitRolloutBinding) map[string]any {
+	recorded, exists := jobs.DecodeStackKitRolloutBinding(current[jobs.StackKitRolloutBindingResultField])
+	if exists && binding.InstanceID == "" && recorded.WorkingDirectory == binding.WorkingDirectory {
+		binding.InstanceID = recorded.InstanceID
+	}
+	config := make(map[string]any, len(current)+2)
+	for key, value := range current {
+		config[key] = value
+	}
+	config[jobs.StackKitRolloutBindingResultField] = binding.Map()
+	// Every Homelab-managed deployment runs Advanced Mode.
+	config[jobs.StackKitModeField] = jobs.StackKitModeAdvanced
+	return config
 }
-
-type ManagedBackupDeniedError struct{ Details map[string]any }
-
-func (e *ManagedBackupDeniedError) Error() string { return "managed backup admission denied" }
 
 // ReviewApplicationConnector resolves the approved worker on this exact
 // server before the owner can consent. It neither reserves nor dispatches a
@@ -995,14 +1211,19 @@ func (o *Orchestrator) ReviewApplicationConnector(ctx context.Context, req jobs.
 // Both enrollment and scheduled maintenance require a Guard that can
 // recover interrupted work using signed observations.
 func supportsConnectorChanges(worker *controlplane.Worker) bool {
+	return advertisesStackKitCapabilities(worker, stackkitcommand.ApplicationConnectorCapability, stackkitcommand.ReviewedConnectorCapability)
+}
+
+func advertisesStackKitCapabilities(worker *controlplane.Worker, required ...string) bool {
 	if worker == nil {
 		return false
 	}
 	raw, err := json.Marshal(worker.Capabilities["stackkit_capabilities"])
 	var advertised []string
-	return err == nil && json.Unmarshal(raw, &advertised) == nil &&
-		slices.Contains(advertised, stackkitcommand.ApplicationConnectorCapability) &&
-		slices.Contains(advertised, stackkitcommand.ReviewedConnectorCapability)
+	if err != nil || json.Unmarshal(raw, &advertised) != nil {
+		return false
+	}
+	return !slices.ContainsFunc(required, func(capability string) bool { return !slices.Contains(advertised, capability) })
 }
 
 // commandAuthorityGeneration is the worker's credential generation for

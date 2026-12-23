@@ -57,7 +57,8 @@ func buildStackKPIs(servers []stackOperationServer, services []stackOperationSer
 		}
 	}
 	for _, service := range services {
-		if service.Status == "healthy" || service.Status == "running" {
+		if service.Status == "healthy" || service.Status == "running" ||
+			(service.ObservedState == "running" && (service.Status == "" || service.Status == "unknown" || service.Status == "not-required")) {
 			kpis.RunningServices++
 		}
 	}

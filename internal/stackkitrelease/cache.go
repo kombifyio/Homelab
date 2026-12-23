@@ -102,6 +102,7 @@ type Release struct {
 	// release shipped; nil when the release predates the catalog.
 	advancedOperations []byte
 	verifyExpectedPlan bool
+	restartOwnerStop   bool
 	// rilPrimitiveHashes is id -> contract hash of each executor-bound
 	// primitive the authenticated executable declares exactly once.
 	rilPrimitiveHashes map[string]string
@@ -296,6 +297,7 @@ func (cache Cache) Resolve(pin Pin) (Release, error) {
 		receipt:            receipt,
 		advancedOperations: catalog,
 		verifyExpectedPlan: current.verifyExpectedPlan,
+		restartOwnerStop:   current.restartOwnerStop,
 		rilPrimitiveHashes: current.rilPrimitiveHashes,
 	}, nil
 }
@@ -339,6 +341,7 @@ func resolveArtifactPin(pin Pin, pinPath string) (Release, error) {
 	return Release{
 		advancedOperations: catalog,
 		verifyExpectedPlan: current.verifyExpectedPlan,
+		restartOwnerStop:   current.restartOwnerStop,
 		rilPrimitiveHashes: current.rilPrimitiveHashes,
 		binaryPath:         binaryPath,
 		installDir:         filepath.Dir(binaryPath),
@@ -657,6 +660,7 @@ type fileDigest struct {
 	sha256             string
 	size               int64
 	verifyExpectedPlan bool
+	restartOwnerStop   bool
 	// rilPrimitiveHashes is id -> contract hash of each executor-bound
 	// primitive the authenticated executable declares exactly once.
 	rilPrimitiveHashes map[string]string

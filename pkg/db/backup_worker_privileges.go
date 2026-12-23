@@ -32,7 +32,16 @@ var backupWorkerFunctions = []string{
 
 func loadPrincipalPolicy(ctx context.Context, q PrivilegeQuerier, principal ApplicationPrincipal, required bool) (ApplicationPolicy, error) {
 	if principal.Role != BackupWorkerRole {
-		return loadApplicationPolicy(ctx, q, required)
+		p, err := loadApplicationPolicy(ctx, q, required)
+		if err == nil && principal.IssuerKeyCustody {
+			p, err = appendIssuerKeyCustody(ctx, q, p, required)
+		}
+		if err != nil || principal.Role != RuntimeSystemRole {
+			return p, err
+		}
+		// Migration 242 adds the two erasure routines only for this principal.
+		// Their owner is homelab_datasubject_definer, checked with the capabilities.
+		return appendRuntimeErasureCapabilities(ctx, q, p, required)
 	}
 	p := ApplicationPolicy{Tables: map[int64]map[string]bool{}, TableNames: map[int64]string{}, Sequences: map[int64]string{}, Functions: map[int64]string{}}
 	rows, err := q.QueryContext(ctx, `SELECT c.oid::bigint,c.relname,c.relrowsecurity AND c.relforcerowsecurity

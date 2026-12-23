@@ -13,16 +13,17 @@ import (
 	"github.com/kombifyio/homelab/pkg/db"
 )
 
-// runContractMigrations is the post-activation contract step of the
-// production database leg (D-2026-10-27-06, platform-0bd32). The Delivery
-// adapter reads every live revision's health schema.embedded_max first and
-// passes the lowest as HOMELAB_CONTRACT_LIVE_EMBEDDED_MIN; a contract step
-// numbered above it is held, never forced, and the next deploy retries.
+// runContractMigrations is the contract step of the production database
+// publish (D-2026-10-27-06, platform-0bd32), after its expand migrations. The
+// Delivery adapter reads every live revision's health schema.embedded_max
+// first and passes the lowest as HOMELAB_CONTRACT_LIVE_EMBEDDED_MIN; a
+// contract step numbered above it is held, never forced, and the next publish
+// retries.
 func runContractMigrations(ctx context.Context) error {
 	live, err := strconv.Atoi(os.Getenv("HOMELAB_CONTRACT_LIVE_EMBEDDED_MIN"))
 	if err != nil || live < 0 ||
 		os.Getenv(db.EnvAllowDBGenesis) != "false" || config.RejectRetiredReleaseChannel() != nil ||
-		os.Getenv("DELIVERY_OPERATION") != "smoke" || os.Getenv("DELIVERY_ARTIFACT") != "database-schema" ||
+		os.Getenv("DELIVERY_OPERATION") != "publish" || os.Getenv("DELIVERY_ARTIFACT") != "database-schema" ||
 		os.Getenv("SOURCE_REPOSITORY") != "kombify-StackKits" || os.Getenv("SOURCE_SHA") != buildRevision ||
 		!regexp.MustCompile(`^[a-f0-9]{40}$`).MatchString(buildRevision) ||
 		os.Getenv("DELIVERY_DATABASE_ADMITTED") != "true" || os.Getenv(db.EnvMigrationDatabaseURL) == "" {

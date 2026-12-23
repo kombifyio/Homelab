@@ -221,7 +221,7 @@ func TestGlobalMiddlewareUsesHomelabSignedEdgeConfigAndRejectsLegacy(t *testing.
 				req.Header.Set(commonedgeauth.HeaderEdgeService, "homelab")
 				req.Header.Set(commonedgeauth.HeaderPublicPrefix, "/v1/homelab")
 				req.Header.Set(commonedgeauth.HeaderRequestID, "request-config-wiring")
-				req.Header.Set(commonedgeauth.HeaderEntitlements, "homelab.managed.runtime,homelab.managed.runtime.cloudkit,homelab.managed.runtime.ionos")
+				req.Header.Set(commonedgeauth.HeaderEntitlements, "homelab.managed.runtime,homelab.managed.runtime.cloudkit")
 				signV2EdgeRequestForConfigWiringTest(t, req, secret)
 				decision, err := commonedgeauth.SignDecisionHeaders(commonedgeauth.DecisionSignInput{
 					Secret: flagsNextSecret, KeyID: "flags-next",

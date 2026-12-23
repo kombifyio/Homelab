@@ -1,6 +1,7 @@
 <script lang="ts">
+  import { goto } from "$app/navigation";
   import { tr } from "#lib/i18n.svelte.js";
-  import { Play, RefreshCw } from "@lucide/svelte";
+  import { Play, Plus, RefreshCw } from "@lucide/svelte";
 
   import Button from "#lib/components/ui/Button.svelte";
   import GuardBindingRepair from "#lib/components/guard/GuardBindingRepair.svelte";
@@ -11,6 +12,8 @@
     type DashboardServer,
   } from "#lib/server-card-adapter.js";
   import type { NodeView } from "#lib/dashboard/homelab-model.js";
+  import { creationHref } from "#lib/server-links.js";
+  import { heldByOwnHome } from "#lib/api/registry.js";
 
   interface Props {
     node: NodeView;
@@ -25,6 +28,11 @@
      * a stack in error.
      */
     retryLabel?: string;
+    /**
+     * A brought-along server of a Modern Homelab has no lease. The restart
+     * still belongs on its card. Other kits keep Deploy.
+     */
+    broughtAlongRetry?: boolean;
     retrying?: boolean;
     canReconnect?: boolean;
     onAssign?: () => void;
@@ -42,6 +50,7 @@
     canRollout = false,
     rolloutLoading = false,
     retryLabel,
+    broughtAlongRetry = false,
     retrying = false,
     canReconnect = false,
     onAssign,
@@ -56,9 +65,11 @@
   const managedRuntime = $derived(
     server ? isManagedRuntimeServer(server) : false,
   );
+  const ownHome = $derived(heldByOwnHome(canonical));
   const showAssign = $derived(
     Boolean(
-      server &&
+      !ownHome &&
+        server &&
         server.assignment === "unassigned" &&
         server.approved &&
         server.assignable !== false,
@@ -72,6 +83,22 @@
       canonical?.connection.state === "revoked",
   );
 </script>
+
+<!-- The creation wizard with this server chosen first; a server that cannot
+     take use cases right now is named there instead of silently replaced. -->
+{#if !ownHome}
+  <Button
+    variant="secondary"
+    size="sm"
+    class="w-full"
+    testId="add-use-case-on-server"
+    onclick={() =>
+      void goto(creationHref("add-use-cases", { serverId: node.nodeId }))}
+  >
+    <Plus class="h-4 w-4" />
+    {tr("ui.nodeActions.addUseCase")}
+  </Button>
+{/if}
 
 {#if showAssign}
   <Button
@@ -88,6 +115,22 @@
 
 {#if bindingRepair && canonical}
   <GuardBindingRepair serverId={canonical.id} compact />
+{/if}
+
+{#if server && !bindingRepair && broughtAlongRetry && retryLabel && onRetry && !managedRuntime}
+  <div class="flex flex-col gap-2" data-testid="brought-along-retry-row">
+    <Button
+      variant="primary"
+      size="sm"
+      class="w-full"
+      testId="retry-rollout-button"
+      onclick={onRetry}
+      disabled={retrying}
+    >
+      <RefreshCw class="h-4 w-4 {retrying ? 'animate-spin' : ''}" />
+      {retrying ? tr("ui.guidance.retrying") : retryLabel}
+    </Button>
+  </div>
 {/if}
 
 {#if managedRuntime && server && !bindingRepair}

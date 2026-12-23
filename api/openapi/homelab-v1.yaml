@@ -30,8 +30,8 @@ info:
     name: kombify
     url: https://kombify.io
   license:
-    name: Apache-2.0 AND GPL-3.0
-    url: https://github.com/kombifyio/Homelab/blob/main/LICENSE
+    name: Apache-2.0 OR GPL-3.0-or-later
+    url: https://github.com/kombifyio/Homelab/blob/main/LICENSING.md
 
 # ============================================================
 # SERVERS
@@ -719,7 +719,10 @@ paths:
         passkey approval) with its secret delivered only through the homelab's kombify Vault, and the homelab DNS zone on
         every server. The server joins after its StackKit init and before its first apply; its own domain is
         always one of the hostnames. Homelab carries the documents and signs none of them. Needs exactly one
-        Idempotency-Key; a replay returns the same job and never asks for approval again.
+        Idempotency-Key; a replay returns the same job and never asks for approval again. On a Modern Homelab's own
+        kit deployment (the Authority, with an active link) the job confirms its Cloud server instead: the Cloud's
+        member join request, the person's passkey approval in the home server's Hub with the code the homelab
+        header shows, the install on the Cloud and its Verify; neither `authority_root` nor `hostnames` is given.
       parameters:
         - $ref: "#/components/parameters/stackId"
         - name: Idempotency-Key
@@ -733,12 +736,12 @@ paths:
             schema:
               type: object
               additionalProperties: false
-              required: [authority_root, owner_approved]
+              required: [owner_approved]
               properties:
                 authority_root:
                   type: string
                   pattern: "^[0-9a-fA-F]{64}$"
-                  description: SHA-256 fingerprint of the Authority's root as the Authority shows it; only a trust bundle under it installs.
+                  description: SHA-256 fingerprint of the Authority's root as the Authority shows it; only a trust bundle under it installs. Required except for a Modern Homelab's Cloud server.
                 hostnames:
                   type: array
                   maxItems: 31
@@ -934,6 +937,270 @@ paths:
         "422":
           description: Idempotency-Key is malformed
 
+  /api/v1/stacks/{id}/home-restore:
+    get:
+      operationId: getStackHomeRestore
+      x-kombify-cli: { command: "stacks home-restore status", args: [stack_id] }
+      x-kombify-mcp: false # part of the owner's own decision to open the copy of their home
+      tags: [Stacks]
+      summary: Show the owner what a restore of a lost home brings back, or how far it is
+      description: >-
+        Preview and progress of bringing a home back whose managed server is lost. `available` says whether a start is
+        possible now and `reason_code` why not. `copy.at` is the copy that would be taken: the newest one that also
+        holds the settings and keys of the server. `next` is the one request that continues a started restore; it is
+        absent while there is only something to wait for. `restart` starts the present server again and comes before a
+        restore. Reading changes nothing and opens no copy. While the feature flag `home_restore` is off (the default)
+        the answer is 409 `restore_unavailable`, except for a home whose restore is open and for one whose server is
+        lost while only the owner can open its copies (`owner_holds_key`).
+      parameters:
+        - $ref: "#/components/parameters/stackId"
+      responses:
+        "200":
+          description: Preview or progress
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data: { $ref: "#/components/schemas/HomeRestore" }
+                  meta: { $ref: "#/components/schemas/ResponseMeta" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "409": { $ref: "#/components/responses/Conflict" }
+        "503": { $ref: "#/components/responses/ServiceUnavailable" }
+    post:
+      operationId: startStackHomeRestore
+      x-kombify-cli: { command: "stacks home-restore start", args: [stack_id], hidden: true }
+      x-kombify-confirmation: "This operation removes the lost server for good and brings the home back from its copy."
+      x-kombify-mcp: false # only the owner in person may have the copy of their home opened
+      tags: [Stacks]
+      summary: Start the restore of a home whose managed server is lost
+      description: >-
+        Cuts the old server off (its store key, its Homelab credential, its addresses, the server itself) and reserves
+        the copy for the home's next server. Homelab orders that server itself once the provider has proven that the old
+        one is gone, and at the next provider when one turns the order down. `POST /api/v1/stacks/{id}/deploy` then puts
+        the copy on it before the home starts, and repeats a rollout that failed. `next` in the answer names the request
+        that is due; without it Homelab is working and nobody has to do anything. Every opening of the copy is reported to the owner in the Feed. Only the owner in person
+        may start this: an agent, a service or a delegated token gets 403 `home_restore_owner_person_only`. The hosted
+        service also asks for a second factor from the last five minutes: 403 `home_restore_step_up_required` with
+        `retryable: true` and `guidance`. While a restore is open, the request with the same `copy_at` continues it now,
+        whatever its key: the cut-off, the order, or another server for one that Homelab ordered here and that has been
+        silent for 60 minutes; a server the owner added stays. This also works while the feature flag is off. Right before every order Homelab asks anew what the plan carries. Without
+        room nothing is ordered: `reason_code` names what is missing and `next` continues once that has changed. While
+        the account may not get another new server yet (`server_limit`), there is no `next`: Homelab orders by itself as soon as it may. A
+        restore whose copy was wiped for good is over: `no_copy`, and a deploy sets the home up as a new one.
+
+
+        Refused with 409 and a `reason_code`: `old_server_answers`, `server_starting` (started less than 15 minutes ago), `server_recently_seen` (silent for less than 60 minutes
+        and its provider still has it), `server_switched_off` (by its owner), `server_not_replaceable` (kombify cannot
+        order a server like it), `no_server_available` (no provider or no room in the account for a new one right now),
+        `server_setup_running`, `no_copy`,
+        `copy_without_home_record`, `owner_holds_key`, `own_hardware`, `several_servers`, `subscription_ended`,
+        `subscription_paused`, `plan_too_small` (the plan carries no further server or not this size),
+        `server_limit` (the account may not get another new server yet, for example a second one on the same day),
+        `restore_state_unavailable` (the plan cannot be read right now), `restore_running`, `copy_changed` (a newer copy exists than the preview showed),
+        `copy_not_readable`, `stackkits_too_old` (the release for the new server cannot put a copy back yet) or
+        `restore_unavailable` (also while the feature flag is off). `retryable` is true where waiting can help. All of
+        this is checked before anything is written or cut off, so a refused start has changed nothing.
+      parameters:
+        - $ref: "#/components/parameters/stackId"
+        - name: Idempotency-Key
+          in: header
+          required: true
+          description: Opaque, retry-stable key for this confirmed start.
+          schema: { type: string, minLength: 1, maxLength: 256 }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [confirmed, copy_at]
+              properties:
+                confirmed: { type: boolean, enum: [true] }
+                copy_at: { type: string, format: date-time, description: The `copy.at` the owner saw in the preview. }
+      responses:
+        "202":
+          description: Restore started
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data: { $ref: "#/components/schemas/HomeRestore" }
+                  meta: { $ref: "#/components/schemas/ResponseMeta" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "409": { $ref: "#/components/responses/Conflict" }
+        "422": { $ref: "#/components/responses/ValidationError" }
+        "503": { $ref: "#/components/responses/ServiceUnavailable" }
+
+  /api/v1/stacks/{id}/copy-key:
+    get:
+      operationId: getStackCopyKey
+      x-kombify-cli: { command: "stacks copy-key status", args: [stack_id] }
+      x-kombify-mcp: false # part of the owner's own decision who can open the copies of their home
+      tags: [Stacks]
+      summary: Show who holds the key to a home's copies in another location
+      description: >-
+        By default kombify holds the key and can open the copies to bring the home back. `holder` is who can open the
+        copies the home would come back from, `can_change` whether that can change now and `reason_code` why not. While
+        `change` is present, the holder there is the next one: it takes effect with the first complete copy under the
+        new key, and until then the former copies stay as they are. Answers for own hardware too; there the owner
+        always holds the key (`own_hardware`). Reading changes nothing and opens no copy.
+      parameters:
+        - $ref: "#/components/parameters/stackId"
+      responses:
+        "200":
+          description: Who holds the key
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data: { $ref: "#/components/schemas/CopyKey" }
+                  meta: { $ref: "#/components/schemas/ResponseMeta" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "409": { $ref: "#/components/responses/Conflict" }
+        "503": { $ref: "#/components/responses/ServiceUnavailable" }
+    post:
+      operationId: changeStackCopyKey
+      x-kombify-cli: { command: "stacks copy-key set", args: [stack_id], hidden: true }
+      x-kombify-confirmation: "This operation decides who can open the copies of the home; with the owner's own key kombify can no longer bring it back."
+      x-kombify-mcp: false # only the owner in person decides who can open the copies of their home
+      tags: [Stacks]
+      summary: Decide who holds the key to a home's copies in another location
+      description: >-
+        With `owner` the server writes its next copies into a new store, under a key it makes itself and keeps from
+        kombify; only the owner's recovery key opens it. With the first complete copy there the change takes effect
+        and kombify removes the copies it could open. With `kombify` the same happens the other way round. Asking for
+        the holder before a running change ends that change and puts the former copies back. Asking for the holder that
+        is set already changes nothing.
+
+
+        Only the owner in person may decide this: an agent, a service or a delegated token gets 403
+        `copy_key_owner_person_only`. The hosted service also asks for a second factor from the last five minutes: 403
+        `copy_key_step_up_required` with `retryable: true` and `guidance`.
+
+
+        Refused with 409 and a `reason_code`: `recovery_not_ready` (the owner has not set up and confirmed the recovery
+        key yet), `server_unreachable` (the server did not answer whether it is), `stackkits_too_old`, `copy_running`,
+        `restore_running`, `copy_not_included`, `subscription_paused`, `subscription_ended` or `own_hardware`. A refused
+        request has changed nothing. The server is asked first, so an answer can take a minute and a half.
+        `first_copy_pending` means that the present store holds no complete copy yet, for example right after the home
+        came back on a new server: the copies there are stay as they are until it does.
+      parameters:
+        - $ref: "#/components/parameters/stackId"
+        - name: Idempotency-Key
+          in: header
+          required: true
+          description: Opaque, retry-stable key for this confirmed decision.
+          schema: { type: string, minLength: 1, maxLength: 256 }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [holder, confirmed]
+              properties:
+                holder: { type: string, enum: [owner, kombify] }
+                confirmed: { type: boolean, enum: [true] }
+      responses:
+        "202":
+          description: Decision stored; `change` shows how far it is
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data: { $ref: "#/components/schemas/CopyKey" }
+                  meta: { $ref: "#/components/schemas/ResponseMeta" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "409": { $ref: "#/components/responses/Conflict" }
+        "422": { $ref: "#/components/responses/ValidationError" }
+        "503": { $ref: "#/components/responses/ServiceUnavailable" }
+
+  /api/v1/stacks/{id}/copy-key/access:
+    post:
+      operationId: createStackCopyAccess
+      x-kombify-cli: { command: "stacks copy-key access", args: [stack_id], hidden: true }
+      x-kombify-confirmation: "This operation answers with read access to the copies of the home, to be kept like a password."
+      x-kombify-mcp: false # the answer holds an access secret, for the owner in person only
+      tags: [Stacks]
+      summary: Give the owner read access to the copies only they can open
+      description: >-
+        For a restore without kombify. The answer is the input of `stackkit backup target restore --key-file` on an
+        empty server; together with the owner's recovery key it brings the home back. It can only read, contains no key
+        of the copies and ends by itself after seven days. There is one access at a time: a new one ends the one
+        before, and `endStackCopyAccess` ends it without a new one. With `earlier` it reads the copies in
+        `CopyKey.earlier`, whose server has lost its key. Same person and second-factor rule as `changeStackCopyKey`.
+        Refused with 409 and `kombify_holds_key`, `no_copy`, `copy_without_home_record`, `copy_not_readable` or
+        `access_just_made` (within a minute of the one before).
+      parameters:
+        - $ref: "#/components/parameters/stackId"
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              properties:
+                earlier: { type: boolean, default: false }
+      responses:
+        "201":
+          description: Read access, shown once and not stored
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data: { $ref: "#/components/schemas/CopyAccess" }
+                  meta: { $ref: "#/components/schemas/ResponseMeta" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "409": { $ref: "#/components/responses/Conflict" }
+        "503": { $ref: "#/components/responses/ServiceUnavailable" }
+
+    delete:
+      operationId: endStackCopyAccess
+      x-kombify-cli: { command: "stacks copy-key end-access", args: [stack_id], hidden: true }
+      x-kombify-confirmation: "This operation ends the owner's read access to the copies of the home; a downloaded access file stops working."
+      x-kombify-mcp: false # belongs to the access the owner in person was given
+      tags: [Stacks]
+      summary: End the owner's read access to the copies only they can open
+      description: >-
+        The access from `createStackCopyAccess` stops working at once. Without one nothing changes. Same person and
+        second-factor rule as `changeStackCopyKey`.
+      parameters:
+        - $ref: "#/components/parameters/stackId"
+      responses:
+        "200":
+          description: No access is left
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data: { $ref: "#/components/schemas/CopyKey" }
+                  meta: { $ref: "#/components/schemas/ResponseMeta" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "409": { $ref: "#/components/responses/Conflict" }
+        "503": { $ref: "#/components/responses/ServiceUnavailable" }
+
   /api/v1/stacks/{id}/operations:
     get:
       operationId: getStackOperations
@@ -993,7 +1260,17 @@ paths:
         backup_configure remain Basement-only; managed kits keep their schedule
         and sealed target-renewal authority. backup_configure derives the node's
         target and plan from existing custody and accepts no credential fields.
-        advanced_change_set requires candidate_spec; rollback requires an exact
+        advanced_change_set requires candidate_spec. While the current release
+        refuses the stored StackSpec of the stack, a candidate_spec answers 409
+        `stackspec_correction_required` with the `refused_fields`; the owner
+        accepts the corrected settings on the server page first, which goes
+        through retry-rollout. From that choice until the server applied it,
+        every other write of the saved settings and every rollout that carries
+        them to the server answers 409 with the same reason code, deploy and
+        apply included; observations, a dry run and a backup run stay
+        possible, and so do restart, system update and repair of the server.
+        rollback
+        requires an exact
         rollback_target_ref; restore_drill may reuse a snapshot_anchor_id.
         ai_provider lets Private AI offer an external OpenAI-compatible
         provider: the kombify Vault seals the item wallet_item_id (the
@@ -1062,10 +1339,10 @@ paths:
           description: Exact canonical provider whose managed-runtime authority is being checked.
           schema:
             type: string
-            enum: [centron, ionos]
+            enum: [centron, gcp, ionos]
         - name: runtime_offering_id
           in: query
-          description: Exact offering to preflight. Defaults to Standard, which is not sold on Centron; Centron requires Premium and All You Need.
+          description: Exact offering to preflight. Defaults to Standard. Every provider carries every offering; Premium and Large require All You Need.
           schema:
             type: string
             enum: [monthly-runtime-standard, monthly-runtime-premium, monthly-runtime-large]
@@ -1241,12 +1518,28 @@ paths:
         A stack saved before the owner opt-in rule for privileged routes may have
         no failed deploy job. For it, the request leaves `source_job_id` out and
         carries the owner's exact settlement as `candidate_spec` (one prepared
-        option of the server details `privileged_route_decision`). The rollout then
+        option of the server details `privileged_route_decision`, which also
+        names the `refused_fields` and, per option, the `changes` and whether the
+        installed StackKits release takes the `correction`). An option whose
+        correction is `not_supported`, `unverified` (the release could not be
+        asked; read the server details again), `not_applied` (Homelab has no
+        applied setup of the server on record) or `on_server` (a self-hosted
+        control plane verifies no second factor, so the owner keeps
+        administration reachable on the server itself with the StackKits CLI) is
+        refused before anything is saved. The choice is kept beside the stored
+        StackSpec, which changes only when the rollout of that choice was applied
+        on the server. The decision stays in the server details until then; its
+        `attempt` is `running` while that rollout can still finish and `failed`
+        after it ended otherwise, a cancelled one included. After a failed
+        attempt the same option can be submitted again, or another one. The
+        rollout then
         binds to the stack's applied node StackSpec, also on a running stack, and
         the node replaces only a stored intent refused for this decision. Without
         `source_job_id` nothing but that settlement is accepted. Submitting the
-        settlement, or replaying one already approved, is the owner's decision as
-        a signed-in person (`privileged_route_owner_decision_person_only`);
+        settlement, repeating or changing it, is the owner's decision as a person
+        in their own sign-in, on a self-hosted control plane in their browser
+        session, never of an agent, a tool key or another bearer token
+        (`privileged_route_owner_decision_person_only`);
         keeping administration reachable from outside also needs a multi-factor
         sign-in from the last five minutes (`privileged_route_owner_step_up_required`).
       parameters:
@@ -1487,6 +1780,15 @@ paths:
         provider: leased and provider-operated servers are proven absent by their provider.
         A confirmed server is never dispatched to; its agent credential is revoked and the
         server is retired. A server that reported recently is removed through its node.
+        A Modern Homelab is removed in this order: the home server revokes the cloud server's
+        member key (which closes the link on the home side), both servers remove their half of
+        the link, then the apps are removed on each server; a server without applied apps only
+        removes its half of the link. The job result's `modern_teardown` names, per server, what
+        was removed and what is left. Its cloud server may be confirmed gone like any other.
+        A caller that told the person what happens to the servers sends it as
+        `server_disposition`; the request is refused with `server_disposition_changed`, before
+        anything is cancelled or changed, when the stack's servers are handled the other way.
+        Without it nothing is checked.
       requestBody:
         required: false
         content:
@@ -1507,6 +1809,13 @@ paths:
                       uniqueItems: true
                       items: { type: string, minLength: 1, maxLength: 128 }
                       description: Every offline server of the stack, by id.
+                server_disposition:
+                  type: string
+                  enum: [kept, deleted]
+                  description: >-
+                    What the person was told happens to the servers: `kept` (their own servers
+                    stay) or `deleted` (the managed server is deleted with its data at the
+                    provider).
       parameters:
         - $ref: "#/components/parameters/stackId"
       responses:
@@ -1528,7 +1837,12 @@ paths:
           description: >-
             A server of the stack is offline and needs the owner's confirmation
             (`server_absence_confirmation_required`, with `servers`), a confirmed server is
-            online, leased or provider-operated, or an offline server was left out.
+            online, leased or provider-operated, or an offline server was left out. For a
+            Modern Homelab also: a server's Guard must be updated first (`guard_update_required`,
+            with `servers`), the home server has no approved agent (`modern_node_unavailable`),
+            or a cloud Apply has no recorded result (`modern_cloud_apply_unrecorded`). When
+            `server_disposition` differs from how the stack's servers are handled:
+            `server_disposition_changed`, with the actual `server_disposition`.
           content:
             application/json:
               schema:
@@ -2540,7 +2854,9 @@ paths:
         the server's applied state); only `status` `current` may be relied
         on, and `snapshot_after_apply` says whether the newest snapshot was
         taken after that Apply. With `server_id` the read answers for that one
-        server. Nothing runs on the node to answer this read.
+        server. For photos read only the matching `photo_protection` entry.
+        A server drill cannot prove that a library or file was recovered.
+        Nothing runs on the node to answer this read.
       x-kombify-cli: { command: "inventory backups" }
       x-kombify-mcp:
         title: Read backup health and failures
@@ -2587,14 +2903,20 @@ paths:
         service whose version was not compared is counted in `not_compared`,
         never reported as up to date. A StackKits-managed application also
         carries the verified application release feed facts: `application_update`
-        (a security fix in every setting, else the newest checked version; the
+        (a security fix in every setting, else the version kombify recommends
+        most, with its `recommendation` and the reason; the
         `update` action with `version` and `digest` moves only that application
         and get_job reads its `application_update_outcome`), `bundled` (arrives with a StackKits
         release), `advisories`, `security_fix`, `latest_digest` and
-        `newer_versions` (every newer in-track release, newest first, each with
-        its exact `version`, `digest` and `tested`; the versioned `update`
-        names one of them unchanged), and `not_verified` / `vulnerable` per
-        server. `installed` lists the measured installed version of every
+        `newer_versions` (every newer release, newest first, each with its
+        exact `version`, `digest`, `tested` and `recommendation`; the versioned
+        `update` names one of them unchanged; a major version of an application
+        has no `digest` and arrives with a StackKits release), and
+        `not_verified` / `vulnerable` per server. An application's own database
+        or cache with a newer version is listed as `database_upgrade` with its
+        `recommendation`, `newer_versions` and, when upstream names it,
+        `supported_until`; the versioned `update` of that service moves the
+        data over, only when the owner asks for it. `installed` lists the measured installed version of every
         service, also when no update is pending, and an application's own
         version also while a StackKits upgrade is pending (its `available`
         entry then names the StackKits releases); a service without a measured
@@ -2798,6 +3120,70 @@ paths:
         "404": { $ref: "#/components/responses/NotFound" }
         "503": { $ref: "#/components/responses/ServiceUnavailable" }
 
+  /api/v1/servers/{serverId}/maintenance-window:
+    put:
+      operationId: setServerMaintenanceWindow
+      x-kombify-cli: { command: "servers maintenance-window set", args: [server_id] }
+      x-kombify-mcp: false # an owner declaration made in the app
+      tags: [Servers]
+      summary: Declare planned maintenance of the server, starting now
+      description: >-
+        Starts a maintenance window now and ends it at `ends_at` (in the future, at
+        most 7 days away). While it is active the server's `maintenance.active` is
+        true, the time counts as planned time in the availability report (outside
+        `observed_seconds` and `down_seconds`, as `maintenance_seconds` and the day
+        state `maintenance`), and neither the `node.unreachable` / `node.recovered`
+        notification nor a runtime alert of that server is raised. A window that is
+        still running is closed at now and replaced. This is not a server action and
+        needs no step-up. Owner only; any other caller gets 404.
+      parameters:
+        - $ref: "#/components/parameters/serverId"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ServerMaintenanceWindowRequest"
+      responses:
+        "200":
+          description: The maintenance state after the change
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data: { $ref: "#/components/schemas/ServerMaintenanceWindowState" }
+                  meta: { $ref: "#/components/schemas/ResponseMeta" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "503": { $ref: "#/components/responses/ServiceUnavailable" }
+    delete:
+      operationId: endServerMaintenanceWindow
+      x-kombify-confirmation: "This operation ends the planned maintenance now; unreachable notifications and alerts of the server resume."
+      x-kombify-cli: { command: "servers maintenance-window end", args: [server_id] }
+      x-kombify-mcp: false
+      tags: [Servers]
+      summary: End the maintenance window of the server now
+      description: >-
+        Ends the active window at now; the time until now stays planned time.
+        Answers the same inactive state when no window is active. Owner only.
+      parameters:
+        - $ref: "#/components/parameters/serverId"
+      responses:
+        "200":
+          description: The maintenance state after the change
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data: { $ref: "#/components/schemas/ServerMaintenanceWindowState" }
+                  meta: { $ref: "#/components/schemas/ResponseMeta" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "503": { $ref: "#/components/responses/ServiceUnavailable" }
+
   /api/v1/servers/{serverId}/detach:
     post:
       operationId: detachSelfOwnedServer
@@ -2872,6 +3258,64 @@ paths:
           $ref: "#/components/responses/Conflict"
         "503":
           $ref: "#/components/responses/ServiceUnavailable"
+
+  /api/v1/servers/{serverId}/home:
+    post:
+      operationId: confirmServerHome
+      x-kombify-mcp: false # the owner confirms their home in person
+      tags: [Servers]
+      summary: Bring the home on this server under management
+      description: >-
+        A home that a person installed with the StackKits installer before they connected
+        the server appears as `home` on the server. The signed-in owner of the server
+        confirms once that this home joins their account. The confirmation also approves a
+        server that still waits for approval, records the home and starts a job that updates
+        it to the StackKits version of kombify in its own folder; the home then offers the
+        same `stack_actions` as any other. The body repeats the folder and the identity the owner saw, and a server that reports another
+        home by then is refused. Accepted only while `allowed_actions` contains `join_home`,
+        and only from the owner's own sign-in: an agent or a delegated token is answered with 403.
+        Repeating the call returns the running job, or starts a failed one again. 409 carries
+        the `reason_code` of `home.reason`.
+      parameters:
+        - $ref: "#/components/parameters/serverId"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [folder, instance_id]
+              properties:
+                folder: { type: string, description: "`home.folder` as shown to the owner." }
+                instance_id: { type: string, description: "`home.instance_id` as shown to the owner." }
+      responses:
+        "200":
+          description: This home already joined, or its job is running
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data: { $ref: "#/components/schemas/ServerHomeConfirmation" }
+                  meta: { $ref: "#/components/schemas/ResponseMeta" }
+        "202":
+          description: The home is recorded and its job is started
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data: { $ref: "#/components/schemas/ServerHomeConfirmation" }
+                  meta: { $ref: "#/components/schemas/ResponseMeta" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "409": { $ref: "#/components/responses/Conflict" }
+        "503": { $ref: "#/components/responses/ServiceUnavailable" }
 
   /api/v1/servers/{serverId}/security/verify:
     post:
@@ -3441,6 +3885,92 @@ paths:
         "409": { $ref: "#/components/responses/Conflict" }
         "503": { $ref: "#/components/responses/ServiceUnavailable" }
 
+  /api/v1/servers/{serverId}/drives:
+    get:
+      operationId: listServerDrives
+      x-kombify-cli: { command: "servers drives list", args: [server_id] }
+      x-kombify-mcp:
+        title: Show the drives connected to an owned server
+        toolName: list_server_drives
+        resourceBinding: { argument: server_id, dimension: homelab.server, required: true }
+        requiredCapability: homelab.inventory.read
+        annotations: { readOnlyHint: true, idempotentHint: true, destructiveHint: false, openWorldHint: false }
+      tags: [Servers]
+      summary: Read the connected drives of an owned server and the second backup copy
+      description: >-
+        Ownership of the server in the tenant is the whole authorization; no plan
+        or entitlement is consulted. `support` is `available` when the server's
+        current Guard advertises `stackkit.drives.v1` (its pinned StackKits
+        release ships `stackkit drive`), `update_required` when it does not yet,
+        `offline` without a current connection and `not_applicable` for a rented
+        server, which has no drive its owner could plug in. Only an available
+        server is asked; it runs `stackkit drive list` and `stackkit drive status`.
+        Responses are private and must not be cached.
+      parameters:
+        - $ref: "#/components/parameters/serverId"
+      responses:
+        "200":
+          description: The connected drives and the state of the copy
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data: { $ref: "#/components/schemas/ServerDrives" }
+                  meta: { $ref: "#/components/schemas/ResponseMeta" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "409": { $ref: "#/components/responses/Conflict" }
+        "503": { $ref: "#/components/responses/ServiceUnavailable" }
+    post:
+      operationId: changeServerDrive
+      x-kombify-cli: { command: "servers drives change", args: [server_id] }
+      x-kombify-confirmation: "This operation changes what a drive connected to the server is used for; with erase it formats an empty drive."
+      x-kombify-mcp:
+        title: Use a connected drive of an owned server for the backup or for media
+        toolName: change_server_drive
+        resourceBinding: { argument: server_id, dimension: homelab.server, required: true }
+        requiredCapability: homelab.inventory.operate
+        annotations: { readOnlyHint: false, idempotentHint: false, destructiveHint: true, openWorldHint: false }
+      tags: [Servers]
+      summary: Use a connected drive, update its backup copy, or stop using it
+      description: >-
+        Requires ownership of the server, the Inventory operate grant on it and
+        `owner_approved`; no plan or entitlement is consulted. `use` reads the
+        drive list from the server first: formatting (`erase`) is admitted only
+        for a drive on which nothing was found, with `confirm_name` and
+        `confirm_size_bytes` equal to what the server reports now. `copy_now` updates the backup copy in the
+        background. `stop` ends one use and deletes nothing. 409 `reason_code` is
+        one of update_required, offline, not_applicable,
+        erase_confirmation_required, drive_missing, drive_unusable,
+        drive_not_empty, drive_in_use, drive_full, drive_not_closed,
+        drive_driver_missing, no_backup_yet, copy_running or
+        drive_operation_failed.
+      parameters:
+        - $ref: "#/components/parameters/serverId"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ServerDriveActionRequest"
+      responses:
+        "200":
+          description: The change the server made
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data: { $ref: "#/components/schemas/ServerDriveActionResult" }
+                  meta: { $ref: "#/components/schemas/ResponseMeta" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "409": { $ref: "#/components/responses/Conflict" }
+        "503": { $ref: "#/components/responses/ServiceUnavailable" }
+
   /api/v1/servers/{serverId}/reach:
     put:
       operationId: setServerPublicReach
@@ -3782,6 +4312,91 @@ paths:
         "404":
           $ref: "#/components/responses/NotFound"
 
+  /api/v1/services/{serviceId}/automatic-update-holds:
+    get:
+      operationId: listServiceAutomaticUpdateHolds
+      tags: [Services]
+      summary: Read outstanding automatic update attempts on an owned service
+      description: Returns up to 20 attempts, uncertain results first, newest by creation time within each group. An uncertain result requires reconciliation.
+      parameters:
+        - $ref: "#/components/parameters/serviceId"
+        - name: expected_server_id
+          in: query
+          description: Refuse the request if this service has moved to another server.
+          schema: { type: string }
+      responses:
+        "200":
+          description: Active attempts for the original owner on this placement
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data:
+                    type: array
+                    maxItems: 20
+                    items:
+                      type: object
+                      required: [claim_id, digest, version, status]
+                      properties:
+                        claim_id: { type: string }
+                        digest: { type: string, pattern: "^sha256:[0-9a-f]{64}$" }
+                        version: { type: string }
+                        status: { type: string, enum: [rolled_back, rollback_failed, outcome_unknown] }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "409": { $ref: "#/components/responses/Conflict" }
+        "503": { $ref: "#/components/responses/ServiceUnavailable" }
+
+  /api/v1/services/{serviceId}/automatic-update-holds/release:
+    post:
+      operationId: releaseServiceAutomaticUpdateHold
+      x-kombify-mcp: false # An explicit owner decision, never an autonomous retry.
+      tags: [Services]
+      summary: Release one failed automatic update hold without starting an update
+      description: >-
+        The original owner must still own the service and its server. The
+        decision is idempotent for one attempt and digest. It affects
+        eligibility for that application across the tenant. Unknown outcomes
+        require reconciliation. Other holds, global stops and policy remain in effect.
+      parameters:
+        - $ref: "#/components/parameters/serviceId"
+        - name: expected_server_id
+          in: query
+          description: Refuse the request if this service has moved to another server.
+          schema: { type: string }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [claim_id, digest]
+              properties:
+                claim_id: { type: string, minLength: 1, maxLength: 256 }
+                digest: { type: string, pattern: "^sha256:[0-9a-f]{64}$" }
+      responses:
+        "200":
+          description: Recorded or already recorded for this attempt
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data:
+                    type: object
+                    required: [released]
+                    properties:
+                      released: { type: boolean }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "409": { $ref: "#/components/responses/Conflict" }
+        "503": { $ref: "#/components/responses/ServiceUnavailable" }
+
   /api/v1/services/{serviceId}/enrichment:
     get:
       operationId: getServiceEnrichment
@@ -4078,8 +4693,8 @@ paths:
         Queues one StackKits own-application step for an application StackKits
         runs as an own application and Stack it adopted: status or logs (reads),
         backup (Owner approved, a node snapshot holding every own application
-        volume), or the dry run of a mutation: review (start, stop, restart or
-        rollback), update_review (a newer version tag of its own image,
+        volume), or the dry run of a mutation: review (start, stop, restart,
+        rollback or remove), update_review (a newer version tag of its own image,
         optionally allow_major), checkpoint_rollback_review or
         checkpoint_discard_review (the data checkpoint of a tag update). A dry
         run changes nothing and returns the review digest the execution binds.
@@ -4242,8 +4857,9 @@ paths:
         `/v1/ril/action-cards`. The response names the card in
         `action_card_id` and its execution in `job_id`; read it back with
         `get_action_card` for its status and evidence. The one exception is
-        the versioned update of one managed application (`update` with
-        `version` and `digest`): it runs as one owner-approved lifecycle job;
+        the versioned update of one managed application or of its database
+        (`update` with `version` and `digest`), and closing it
+        (`accept_update`, `rollback_update`): each runs as one owner-approved lifecycle job;
         the response carries `job_id` and no `action_card_id`, read with
         `get_job`; a lost answer is found with `list_jobs` and `service_id`,
         whose receipt names the release. `freeze` and `unfreeze`
@@ -4925,6 +5541,9 @@ paths:
         once that action exists) or `with_stackkits_releases` (applications
         change only with a StackKits release). Security fixes are offered in
         every setting. The per-application facts are on the service `version`.
+        A configured application window applies to checked individual
+        application updates. Automatic application execution remains inactive
+        until node qualification is complete.
       parameters:
         - $ref: "#/components/parameters/resourceId"
       responses:
@@ -4955,7 +5574,10 @@ paths:
       description: >-
         Stores the server's update setting (`ask`, `automatic` or
         `with_stackkits_releases`) for the owner of the worker and records the
-        change with its actor in the audit log. Reversible.
+        change with its actor in the audit log. A non-null `application_window`
+        is accepted only with `automatic`. The request replaces the setting;
+        omitting the window or providing null clears it. StackKits releases
+        keep their existing behavior. Reversible.
       parameters:
         - $ref: "#/components/parameters/resourceId"
       requestBody:
@@ -4968,6 +5590,10 @@ paths:
               required: [behavior]
               properties:
                 behavior: { type: string, enum: [ask, automatic, with_stackkits_releases] }
+                application_window:
+                  anyOf:
+                    - $ref: "#/components/schemas/ApplicationUpdateWindow"
+                    - type: "null"
       responses:
         "200":
           description: The stored setting
@@ -5237,6 +5863,28 @@ paths:
         "400": { $ref: "#/components/responses/BadRequest" }
         "401": { description: "Access token or proof not accepted" }
         "413": { description: "The batch exceeds its bound" }
+        "503": { $ref: "#/components/responses/ServiceUnavailable" }
+
+  /api/v1/workers/{id}/terminal/relay:
+    get:
+      operationId: connectWorkerTerminalRelay
+      x-kombify-internal: true
+      x-kombify-mcp: false # node agent WebSocket channel authenticated by key-bound Guard proof, not a user tool
+      tags: [Workers]
+      summary: Connect kombify Guard outbound terminal relay WebSocket
+      description: >-
+        Upgrades an authenticated, host-key-bound Guard agent connection to a
+        multiplexed WebSocket used to relay interactive container and host PTY
+        terminal sessions for local, BYO, and NAT servers without inbound SSH.
+      security:
+        - runtimeAgentAuth: []
+      parameters:
+        - $ref: "#/components/parameters/resourceId"
+      responses:
+        "101": { description: "WebSocket terminal relay established" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { description: "Access token or proof not accepted" }
+        "403": { description: "Host-key binding required or substrate worker denied" }
         "503": { $ref: "#/components/responses/ServiceUnavailable" }
 
   /api/v1/workers/{id}/reach:
@@ -6281,7 +6929,14 @@ paths:
         `version` and `digest`) is a job: its answer carries `job_id` and no
         `action_card_id`; poll its `state` here until terminal; its outcome is
         `result.application_update_outcome.result` (`updated`, `rolled_back`,
-        `rollback_failed`, `refused` or `unresolved`). Every other mutating
+        `rollback_failed`, `refused` or `unresolved`; `finalized` after
+        `accept_update`). While its `operation_state` is `checkpointed`, the
+        prior data is still kept and `next_actions` names what closes it:
+        `accept_update` or `rollback_update` with its `operation_id`. The move
+        of an application's database also states `component_ref`,
+        `database_product` and, once compared, `database_verification` with
+        the `databases`, `tables` and `rows` found equal on both sides; it can
+        run for up to three hours. Every other mutating
         managed service action (`start`, `stop`, `restart`, `update` without
         `version`, `backup`) runs as a governed action card: read its outcome
         back with `get_action_card` and its `action_card_id`. A server
@@ -7476,6 +8131,13 @@ paths:
           required: false
           schema: { type: string }
           description: Scope the report to one server, for the server detail page.
+        - name: service_id
+          in: query
+          required: false
+          schema: { type: string }
+          description: >-
+            Scope `services` to one service (404 when it is not one of the
+            caller's). Servers are unchanged.
       responses:
         "200":
           description: Availability report for the window
@@ -7488,6 +8150,124 @@ paths:
                   meta: { $ref: "#/components/schemas/ResponseMeta" }
         "400": { $ref: "#/components/responses/BadRequest" }
         "401": { $ref: "#/components/responses/Unauthorized" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "503": { $ref: "#/components/responses/ServiceUnavailable" }
+
+  /api/v1/monitor/history:
+    get:
+      operationId: getMonitorHistory
+      x-kombify-cli: { command: "monitor history" }
+      x-kombify-mcp: false # feeds the Companion Monitoring charts; not an agent tool
+      tags: [Metrics]
+      summary: CPU, memory and disk history of the owner's servers from the durable store
+      description: >-
+        The durable metric history (60 s buckets for 24 h, 15 min buckets for 30 d,
+        read from the database, so it survives a restart), one series per server of
+        the signed-in owner, the same projection as the private Cloud history read.
+        A server without samples has an empty series. Owner only: it needs no
+        inventory entitlement and serves no other owner's server.
+      parameters:
+        - name: range
+          in: query
+          required: true
+          schema: { type: string, enum: ["1h", "24h", "7d", "30d"] }
+        - name: server_id
+          in: query
+          required: false
+          schema: { type: string }
+          description: Only this server; 404 when it is not one of the caller's.
+      responses:
+        "200":
+          description: Metric history per server
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data: { $ref: "#/components/schemas/MonitorHistory" }
+                  meta: { $ref: "#/components/schemas/ResponseMeta" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "503": { $ref: "#/components/responses/ServiceUnavailable" }
+
+  /api/v1/monitor/events:
+    get:
+      operationId: listMonitorEvents
+      x-kombify-cli: { command: "monitor events" }
+      x-kombify-mcp: false # feeds the Companion Monitoring activity list; not an agent tool
+      tags: [Metrics]
+      summary: What happened to the owner's servers and services in the last 30 days, newest first
+      description: >-
+        State changes of servers and services (`kind` `server` or `service`, `field`
+        `health`, `connection` or `lifecycle`) together with backup runs (`kind`
+        `backup`, `field` `run`, `to` `succeeded` or `failed`, `name` the server),
+        the server maintenance timeline (`kind` `maintenance`, `field` `timeline`,
+        `to` the event such as `reboot_acknowledged`, `reboot_observed` or
+        `os_update_applied`) and certificate renewals (`kind` `certificate`, `field`
+        `tls`, `to` `renewed`, `name` the domain; the last renewal the domain
+        collector observed). Owner only.
+      parameters:
+        - name: limit
+          in: query
+          required: false
+          schema: { type: integer, minimum: 1, maximum: 200, default: 50 }
+        - name: server_id
+          in: query
+          required: false
+          schema: { type: string }
+        - name: service_id
+          in: query
+          required: false
+          schema: { type: string }
+          description: Only service state changes of this service.
+      responses:
+        "200":
+          description: Events, newest first
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data: { $ref: "#/components/schemas/MonitorEvents" }
+                  meta: { $ref: "#/components/schemas/ResponseMeta" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "503": { $ref: "#/components/responses/ServiceUnavailable" }
+
+  /api/v1/monitor/backups:
+    get:
+      operationId: getMonitorBackups
+      x-kombify-cli: { command: "monitor backups" }
+      x-kombify-mcp: false # the same facts are the agent tool get_backup_status on the inventory route
+      tags: [Metrics]
+      summary: Backup health of the owner's servers, readable by any signed-in owner
+      description: >-
+        The same projection as `getInventoryBackups` (snapshot freshness, restore
+        drill, schedule, off-site store, outcome per day, last run and last failure),
+        authorized like the other owner monitoring reads, so it needs no inventory
+        entitlement. Owner only.
+      parameters:
+        - name: server_id
+          in: query
+          required: false
+          schema: { type: string, minLength: 1 }
+          description: Only this server; 404 when it is not one of the caller's.
+      responses:
+        "200":
+          description: Owner-scoped backup health
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data: { $ref: "#/components/schemas/RuntimeBackups" }
+                  meta: { $ref: "#/components/schemas/ResponseMeta" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
         "404": { $ref: "#/components/responses/NotFound" }
         "503": { $ref: "#/components/responses/ServiceUnavailable" }
 
@@ -8269,7 +9049,7 @@ paths:
       x-kombify-cli: { command: "monthly-runtimes offerings" }
       tags: [Monthly Runtime]
       summary: List monthly runtime offerings
-      description: Returns subscription offerings with the package each provider provisions. Premium and Large require All You Need. Centron offers only Premium.
+      description: Returns subscription offerings with the package each provider provisions and the default provider order. Premium and Large require All You Need. Every provider carries every offering. `locations` names every place the account can order a server in, default first; the size and its price are the same everywhere. An account with EU data residency gets the places inside the EU only. Whether a place can take a server right now is `GET /api/v1/runtime/creation-pauses` with the provider and its region there.
       responses:
         "200":
           description: Monthly runtime offerings
@@ -8307,10 +9087,16 @@ paths:
             example: ionos
         - name: region
           in: query
-          description: The requested placement; omitted for a provider with one pool.
+          description: The requested placement, a region from `provider_regions` of the offering's `locations`; omitted for the default one.
           schema:
             type: string
             example: de/fra
+        - name: offering_id
+          in: query
+          description: Optional managed runtime offering checked against live provider headroom.
+          schema:
+            type: string
+            example: monthly-runtime-standard
       responses:
         "200":
           description: Create protection for the provider and region
@@ -8814,8 +9600,7 @@ paths:
         the same managed-runtime expansion authority as Add Node, so enrollment,
         Guard evidence, endpoints, and StackKit rollout proceed through the full
         Creation flow. A standard Idempotency-Key is mandatory and safely
-        replays the accepted generation. Existing Centron Standard leases
-        cannot be recreated: new Centron servers require Premium and All You Need.
+        replays the accepted generation.
       parameters:
         - $ref: "#/components/parameters/monthlyRuntimeLeaseId"
         - name: Idempotency-Key
@@ -9518,6 +10303,91 @@ paths:
         "409": { $ref: "#/components/responses/Conflict" }
         "503": { $ref: "#/components/responses/ServiceUnavailable" }
 
+  /api/v1/stacks/{id}/media-folder:
+    get:
+      operationId: getStackMediaFolder
+      tags: [Stacks]
+      summary: Read the media folder of a homelab and its media applications
+      description: >-
+        `folder` is `storage.mediaRoot` of the StackSpec, empty while the media
+        applications use their own storage. `apps` lists the installed
+        applications that read it. `change` is `applying` while the last change
+        is being applied and `failed` when it did not finish. Responses are
+        private and must not be cached.
+      x-kombify-cli: { command: "stacks media-folder show", args: [stack_id] }
+      x-kombify-mcp: false
+      parameters:
+        - $ref: "#/components/parameters/stackId"
+      responses:
+        "200":
+          description: The media folder
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data: { $ref: "#/components/schemas/StackMediaFolder" }
+                  meta: { $ref: "#/components/schemas/ResponseMeta" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "503": { $ref: "#/components/responses/ServiceUnavailable" }
+    post:
+      operationId: changeStackMediaFolder
+      tags: [Stacks]
+      summary: Let the media applications read a media drive, or stop doing so
+      description: >-
+        Writes `storage.mediaRoot` into the StackSpec and applies it through the
+        Advanced change of a running setup; no file is moved or deleted.
+        `folder` is the folder of a media drive, or empty to return to the
+        folder used before. Another current folder needs `replace_folder`.
+        Without a media application the choice is only stored. 409 carries
+        `reason_code` `media_folder_busy`, `media_folder_other`,
+        `media_folder_several_servers`, `media_folder_unavailable` or
+        `service_locked`. The server refuses to apply a media drive folder that
+        is not mounted.
+      x-kombify-cli: { command: "stacks media-folder set", args: [stack_id] }
+      x-kombify-confirmation: "This operation changes which folder the media applications read and restarts them."
+      x-kombify-mcp: false
+      parameters:
+        - $ref: "#/components/parameters/stackId"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [folder, owner_approved]
+              properties:
+                folder: { type: string, description: A media drive folder under /srv/kombify/drives/, or empty. }
+                replace_folder: { type: boolean }
+                owner_approved: { type: boolean }
+      responses:
+        "200":
+          description: Nothing to change
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data: { $ref: "#/components/schemas/StackMediaFolder" }
+                  meta: { $ref: "#/components/schemas/ResponseMeta" }
+        "202":
+          description: The change is stored and, with media applications, being applied
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data: { $ref: "#/components/schemas/StackMediaFolder" }
+                  meta: { $ref: "#/components/schemas/ResponseMeta" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "409": { $ref: "#/components/responses/Conflict" }
+        "503": { $ref: "#/components/responses/ServiceUnavailable" }
+
   /api/v1/unifier/recommendations:
     post:
       operationId: recommendStackKits
@@ -9758,9 +10628,10 @@ paths:
         feasible, records it as an open recommendation the owner can accept inside the
         wizard run on the target deployment, reject or snooze. An option that is not
         verified is returned with state `unverified` and no id. `pins` carries the owner's
-        "Choose another server" choices of an add-use-case change (use case id to server
-        id): the planner re-solves with them on the deployment that declares the chosen
-        servers, and the result is verified like any other; a server outside the owner's
+        "Choose another server" choices (use case id to server id): the planner re-solves
+        with them on the deployment that declares the chosen servers, and the result is
+        verified like any other. An add-server change pins only to servers of the
+        deployment the server joins; a server outside the owner's
         deployments in this tenant is refused with `layout_pin_server_unavailable`.
         Records the proposal but changes no infrastructure.
       x-kombify-cli: { command: "unifier layout recommend" }
@@ -9807,9 +10678,10 @@ paths:
                 pins:
                   type: object
                   description: >-
-                    The owner's server choice per use case of an add-use-case change, use case
-                    id to server id. Every chosen server must belong to one deployment of the
-                    owner in this tenant, and every pinned use case must be part of `goals`.
+                    The owner's server choice per use case, use case id to server id. Every
+                    chosen server must belong to one deployment of the owner in this tenant
+                    (for add-server, the deployment the server joins), and every pinned use
+                    case must be part of `goals`.
                   additionalProperties: { type: string, minLength: 1 }
       responses:
         "200":
@@ -9846,7 +10718,18 @@ paths:
                       catalog_release: { type: string }
                       planner: { type: object }
                       nodes: { type: array, items: { type: object } }
-                      assignments: { type: array, items: { type: object } }
+                      assignments:
+                        type: array
+                        items:
+                          type: object
+                          properties:
+                            site_kind:
+                              type: string
+                              enum: [home, cloud]
+                              description: Kind of the site of the assigned node, where the deployment declares it.
+                            cloud_data:
+                              type: boolean
+                              description: A Modern Homelab Cloud placement of an app that keeps data. It goes there only with the person's consent (cloud_data_consent of the run); without it the use case is placed home.
                       existing: { type: array, items: { type: object } }
                       servers:
                         type: array
@@ -9911,7 +10794,18 @@ paths:
                       flow: { type: string }
                       outcome: { type: string }
                       proposal_digest: { type: string }
-                      assignments: { type: array, items: { type: object } }
+                      assignments:
+                        type: array
+                        items:
+                          type: object
+                          properties:
+                            site_kind:
+                              type: string
+                              enum: [home, cloud]
+                              description: Kind of the site of the assigned node, where the deployment declares it.
+                            cloud_data:
+                              type: boolean
+                              description: A Modern Homelab Cloud placement of an app that keeps data. It goes there only with the person's consent (cloud_data_consent of the run); without it the use case is placed home.
                       verification: { type: object }
                   meta: { $ref: "#/components/schemas/ResponseMeta" }
         "401": { $ref: "#/components/responses/Unauthorized" }
@@ -9970,7 +10864,18 @@ paths:
                       flow: { type: string }
                       outcome: { type: string }
                       proposal_digest: { type: string }
-                      assignments: { type: array, items: { type: object } }
+                      assignments:
+                        type: array
+                        items:
+                          type: object
+                          properties:
+                            site_kind:
+                              type: string
+                              enum: [home, cloud]
+                              description: Kind of the site of the assigned node, where the deployment declares it.
+                            cloud_data:
+                              type: boolean
+                              description: A Modern Homelab Cloud placement of an app that keeps data. It goes there only with the person's consent (cloud_data_consent of the run); without it the use case is placed home.
                       verification: { type: object }
                   meta: { $ref: "#/components/schemas/ResponseMeta" }
         "400": { $ref: "#/components/responses/BadRequest" }
@@ -10089,6 +10994,10 @@ paths:
                       type: object
                       additionalProperties: { type: object }
                       description: Setting decisions per selected use-case slug, as the StackKits catalog declares them.
+                    platform_services:
+                      type: object
+                      additionalProperties: { type: string }
+                      description: Platform capability IDs and option IDs from the pinned platform catalog for new deployments. Remote access requires separate activation.
                     use_case_capabilities:
                       type: object
                       additionalProperties:
@@ -10114,11 +11023,6 @@ paths:
                         maxItems: 4
                         uniqueItems: true
                         items: { type: string, minLength: 1, maxLength: 64 }
-                    backup:
-                      type: object
-                      additionalProperties: false
-                      properties:
-                        offsite: { type: boolean, description: "Off-site object backup; available only when founding a cloud-kit deployment." }
                     dashboard_surface:
                       type: string
                       enum: [tool-native, self-hosted-homepage, kombify-native]
@@ -10138,6 +11042,12 @@ paths:
                       properties:
                         id: { type: string }
                         proposal_digest: { type: string, pattern: "^sha256:" }
+                    cloud_data_consent:
+                      type: array
+                      maxItems: 64
+                      uniqueItems: true
+                      description: Workloads of the accepted layout_recommendation whose data the person consents to keep on the Cloud site it places them on (its cloud_data assignments). Requires layout_recommendation; an ID without such an assignment answers 422 cloud_data_consent_unexpected, and a cloud_data assignment without consent answers 409 cloud_data_consent_required.
+                      items: { type: string, pattern: "^[a-z][a-z0-9-]*$" }
                 base_spec: { type: object, description: Current spec of the deployment being joined; required for join previews. }
                 smart_home_context:
                   type: object
@@ -10377,6 +11287,10 @@ paths:
                       type: object
                       additionalProperties: { type: object }
                       description: Setting decisions per selected use-case slug, as the StackKits catalog declares them.
+                    platform_services:
+                      type: object
+                      additionalProperties: { type: string }
+                      description: Platform capability IDs and option IDs from the pinned platform catalog for new deployments. Remote access requires separate activation.
                     use_case_capabilities:
                       type: object
                       additionalProperties:
@@ -10402,11 +11316,6 @@ paths:
                         maxItems: 4
                         uniqueItems: true
                         items: { type: string, minLength: 1, maxLength: 64 }
-                    backup:
-                      type: object
-                      additionalProperties: false
-                      properties:
-                        offsite: { type: boolean, description: "Off-site object backup; available only when founding a cloud-kit deployment." }
                     dashboard_surface:
                       type: string
                       enum: [tool-native, self-hosted-homepage, kombify-native]
@@ -10426,6 +11335,12 @@ paths:
                       properties:
                         id: { type: string }
                         proposal_digest: { type: string, pattern: "^sha256:" }
+                    cloud_data_consent:
+                      type: array
+                      maxItems: 64
+                      uniqueItems: true
+                      description: Workloads of the accepted layout_recommendation whose data the person consents to keep on the Cloud site it places them on (its cloud_data assignments). Requires layout_recommendation; an ID without such an assignment answers 422 cloud_data_consent_unexpected, and a cloud_data assignment without consent answers 409 cloud_data_consent_required.
+                      items: { type: string, pattern: "^[a-z][a-z0-9-]*$" }
                 owner:
                   type: object
                   additionalProperties: false
@@ -10452,7 +11367,9 @@ paths:
                         ttl_seconds: { type: integer, minimum: 300, maximum: 14400 }
                     provider_id: { type: string }
                     runtime_offering_id: { type: string }
-                    provider_region: { type: string }
+                    provider_region:
+                      type: string
+                      description: Region of the provider in the chosen location, from `provider_regions` of the offering's `locations`. Without it the server is created in the default location. A region the provider has no managed servers in is refused with 400, a region outside the EU for an account with EU data residency with 403 and reason_code managed_location_outside_eu.
                     ionos_datacenter: { type: string }
                 remote:
                   type: object
@@ -10476,7 +11393,8 @@ paths:
                   properties:
                     server_id: { type: string }
                     profile_id: { type: string, description: Ubuntu guest profile id. }
-                    storage: { type: string }
+                    storage: { type: string, description: Active VM disk storage id holding images. }
+                    import_storage: { type: string, description: Optional active local dir storage id for verified image imports and cloud-init snippets; auto-selected when omitted. }
                     bridge: { type: string }
                     cpu: { type: integer, minimum: 2 }
                     memory_mib: { type: integer, minimum: 2048 }
@@ -10488,6 +11406,7 @@ paths:
                       properties:
                         profile_id: { type: string }
                         storage: { type: string }
+                        import_storage: { type: string }
                         bridge: { type: string }
                         cpu: { type: integer }
                         memory_mib: { type: integer }
@@ -11997,6 +12916,93 @@ paths:
         "403": { $ref: "#/components/responses/Forbidden" }
         "503": { $ref: "#/components/responses/ServiceUnavailable" }
 
+  /api/v1/servers/{serverId}/access:
+    get:
+      operationId: getServerAccess
+      x-kombify-cli: { command: "servers access show", args: [server_id] }
+      x-kombify-mcp: false # the person's own browser terminal and direct SSH facts; the terminal is deliberately not an agent right (GUARD-PRIVILEGES.md, authority table)
+      tags: [Servers]
+      summary: Read the owner's access facts of one server
+      description: >-
+        Answers the managed SSH identity of a leased server (host, user, port, the confirmed host key and the SSH
+        command) and the two browser terminal facts. `host_terminal` is the server shell, offered only over managed
+        SSH: `managed_servers_only` on a server without a managed lease, `turned_off`, or a managed-SSH reason
+        (`server_<connection>`, `managed_access_unavailable`, `invalid_access_identity`, `confirmed_host_key_required`,
+        `managed_ssh_custody_unavailable`). `application_terminal` is a shell inside one of the server's managed
+        application containers: on a leased server over the same managed SSH, otherwise through the server's kombify
+        Guard. Its reasons are `turned_off` (always reported first, so it also reads the owner's switch),
+        `server_offline`, the managed-SSH reasons on a leased server, and on any other server `guard_not_connected`,
+        `guard_update_required`, `guard_layout_legacy`, `guard_identity_upgrade_required`, `repair_required`,
+        `engine_unsupported`, `host_turned_off` or `guard_terminal_unavailable`. While the Guard terminal is not
+        offered to the owner, both facts carry the one managed-SSH fact with its reasons (`server_<connection>`,
+        `guard_terminal_unavailable`, `managed_access_unavailable` and the SSH custody reasons), and `turned_off`
+        when the owner's stored switch is off. Each service's own
+        reason is its `terminal` in the service reads.
+      parameters:
+        - $ref: "#/components/parameters/serverId"
+      responses:
+        "200":
+          description: The server's access facts
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data: { $ref: "#/components/schemas/ServerAccess" }
+                  meta: { $ref: "#/components/schemas/ResponseMeta" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "503": { $ref: "#/components/responses/ServiceUnavailable" }
+
+  /api/v1/servers/{serverId}/terminal-access:
+    put:
+      operationId: setServerTerminalAccess
+      x-kombify-cli: { command: "servers terminal-access set", args: [server_id] }
+      x-kombify-mcp: false # the person's own switch for their browser terminals; the terminal is deliberately not an agent right (GUARD-PRIVILEGES.md, authority table)
+      tags: [Servers]
+      summary: Turn the browser terminals of one server on or off
+      description: >-
+        The owner's switch for both browser terminals of the server, the managed-SSH server shell and the
+        application terminal. Turning off is never gated and ends the server's live terminal sessions; turning on
+        needs no fresh re-authentication, because every session asks for one. Answers the server's access facts
+        after the change. The server's own switch (`homelab guard terminal off`) is separate and reads as
+        `host_turned_off`. Only the server's owner as a person in a browser session of the server's tenant may
+        call it: through the Gateway a verified user principal without an agent (which includes the person's own
+        sign-in token, which the Gateway signs as the person), on the Homelab its session cookie. Agents,
+        delegated users, demo, machine, service and API-key principals, MCP calls and bearer tokens presented to
+        the Homelab directly are refused with 403 `owner_session_required`. The change holds once it is stored;
+        a write that fails answers 503 `terminal_access_not_saved` and changes nothing. After an off, new sessions
+        are refused at once and running sessions end within 30 seconds on every control-plane replica. While the
+        Guard terminal is not offered to the owner, only turning on is admitted, so a server left off when the
+        terminal was withdrawn gets its terminals back from its owner; anything else answers 404.
+      parameters:
+        - $ref: "#/components/parameters/serverId"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [enabled]
+              properties:
+                enabled: { type: boolean }
+      responses:
+        "200":
+          description: The server's access facts after the change
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data: { $ref: "#/components/schemas/ServerAccess" }
+                  meta: { $ref: "#/components/schemas/ResponseMeta" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "503": { $ref: "#/components/responses/ServiceUnavailable" }
+
   /api/v1/servers/{serverId}/access/authorized-key:
     post:
       operationId: authorizeServerAccessKey
@@ -12007,8 +13013,10 @@ paths:
       description: >-
         Installs the public key of a kombify Vault SSH item on a connected managed server and records the owner SSH grant.
         The body names the kombify Vault item (`wallet_item_id`, never key material) and must carry `confirm: true`. A fresh
-        server-access re-authentication is required, supplied by the signed-in session or as `reauth_timestamp` and
-        `reauth_signature`; without it the answer is 403 `server_access_step_up_required`. Refused on the demo account,
+        server-access re-authentication is required (403 `server_access_step_up_required` without it): on the Homelab
+        itself supplied by the signed-in session or as `reauth_timestamp` and `reauth_signature`; through the Gateway
+        only the person's sign-in time the edge signs counts (at most 5 minutes old, never an agent or a device
+        sign-in) and both fields are ignored. Refused on the demo account,
         when owner SSH access is disabled for the server (409) and when the kombify Vault is unavailable (503).
       parameters:
         - $ref: "#/components/parameters/serverId"
@@ -12032,21 +13040,7 @@ paths:
               schema:
                 type: object
                 properties:
-                  data:
-                    type: object
-                    properties:
-                      server_id: { type: string }
-                      host: { type: string }
-                      user: { type: string }
-                      port: { type: integer }
-                      host_key_fingerprint: { type: string }
-                      user_key_fingerprint: { type: string }
-                      ssh_command: { type: string }
-                      terminal_enabled: { type: boolean }
-                      manual_command_available: { type: boolean }
-                      connect_ready: { type: boolean }
-                      owner_ssh_access: { type: string, enum: [enabled, disabled] }
-                      reason: { type: string }
+                  data: { $ref: "#/components/schemas/ServerAccess" }
                   meta: { $ref: "#/components/schemas/ResponseMeta" }
         "400": { $ref: "#/components/responses/BadRequest" }
         "401": { $ref: "#/components/responses/Unauthorized" }
@@ -12067,13 +13061,20 @@ paths:
       description: >-
         Creates one terminal session for the server owner and answers the WebSocket URL
         (`/api/v1/terminal-sessions/{sessionId}/stream`) that carries the shell. Requires a fresh server-terminal
-        re-authentication (403 `server_access_step_up_required` without it) and a connected server whose browser
-        terminal is enabled. With `container`, the session runs
-        `docker exec -it <container> sh -c 'command -v bash >/dev/null && exec bash || exec sh'` over the same SSH
-        connection instead of the host shell; the name must be the measured container of a service StackKits manages
-        on this server (404 otherwise, never passed on unchecked), and the audit events carry it. One session per
-        owner and target (the host, or one container); it ends after 10 minutes idle or 60 minutes in total, and the
-        stream can be attached once.
+        re-authentication (403 `server_access_step_up_required` without it): on the Homelab itself the session's own,
+        through the Gateway the person's sign-in time the edge signs (v7 or v9, at most 5 minutes old, the server's
+        owner as a person in its tenant, never an agent). A session created through the Gateway answers its stream
+        there (`wss://api.kombify.io/v1/homelab/terminal-sessions/{sessionId}/stream`); the browser offers the
+        subprotocols `kombify.terminal.v1` and `bearer.<access token>`, and the server echoes `kombify.terminal.v1`
+        only. Without `container` the server's
+        `host_terminal` fact must be available, with it the `application_terminal` fact (`GET
+        /api/v1/servers/{serverId}/access`); otherwise the answer is 409 with that fact's `reason`. On a leased server
+        a container session runs `docker exec -it <container> sh -c 'command -v bash >/dev/null && exec bash || exec sh'`
+        over the same SSH connection; on any other server it opens through the server's kombify Guard, which checks
+        the container again. The name must be the measured container of a service StackKits manages on this server
+        (404 otherwise, never passed on unchecked), and the audit events carry it. One session per owner and target
+        (the host, or one container); it ends after 10 minutes idle or 60 minutes in total, and the stream can be
+        attached once.
       parameters:
         - $ref: "#/components/parameters/serverId"
       requestBody:
@@ -12169,6 +13170,174 @@ paths:
         "404": { $ref: "#/components/responses/NotFound" }
         "409": { $ref: "#/components/responses/Conflict" }
 
+  /api/v1/stacks/{id}/identity/recovery/setup:
+    post:
+      operationId: setupStackOwnerRecovery
+      x-kombify-cli: { command: "stacks identity recovery-setup", args: [stack_id], hidden: true }
+      x-kombify-mcp: false # hands the owner their recovery key and code, sealed to the browser that asked; an agent must neither hold them nor void the ones the owner is storing
+      tags: [Stacks]
+      summary: Create the recovery key and code of a stack's identity service, sealed to the caller's key
+      description: >-
+        Creates the owner's recovery key and one-time recovery code on the owned stack's server, writes the first
+        recovery set, opens it with the new key and answers both only encrypted to `envelope_key`. Homelab and
+        kombify Guard cannot open the envelope and do not store it. Recovery counts as ready after
+        `POST /api/v1/stacks/{id}/identity/recovery/acknowledge` with its `setup_id` and the `confirmation` from the
+        opened envelope. Until then a new setup voids the previous key and code; a confirmed recovery is never replaced
+        here (409 `recovery_setup_failed`). The server takes each `attempt_id` once and refuses a repeated request
+        without touching the present recovery. Only the owner in person may call this: an agent, a service or a
+        delegated token gets 403 `recovery_owner_person_only`, and the hosted service also asks for a second factor
+        from the last five minutes (403 `recovery_step_up_required`). Answers 409 with `reason_code` `recovery_unsupported` when the StackKits release or kombify Guard on the server is too
+        old, `identity_server_offline` while it is offline.
+      parameters:
+        - $ref: "#/components/parameters/stackId"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [owner_approved, envelope_key, attempt_id]
+              properties:
+                owner_approved: { type: boolean, enum: [true] }
+                envelope_key:
+                  type: string
+                  pattern: "^[A-Za-z0-9_-]{87}$"
+                  description: Raw uncompressed P-256 public key of the browser, base64url without padding.
+                attempt_id:
+                  type: string
+                  pattern: "^[A-Za-z0-9_-]{22,64}$"
+                  description: Random ID of this one attempt, at least 128 bits in base64url. Never reuse it.
+      responses:
+        "200":
+          description: Recovery key and code, sealed to `envelope_key`
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data:
+                    type: object
+                    properties:
+                      envelope:
+                        type: object
+                        description: >-
+                          ECDH on P-256 with `ephemeral_key`, HKDF-SHA256 (salt: both raw public keys, sender first;
+                          info: `schema`) and AES-256-GCM (additional data: `schema`, a line feed and `setup_id`).
+                          Binary fields are base64url without padding.
+                        required: [schema, algorithm, setup_id, ephemeral_key, nonce, ciphertext]
+                        properties:
+                          schema: { type: string, enum: [stackkit.recovery-envelope/v1] }
+                          algorithm: { type: string, enum: [ECDH-P256+HKDF-SHA256+A256GCM] }
+                          setup_id: { type: string }
+                          ephemeral_key: { type: string }
+                          nonce: { type: string }
+                          ciphertext: { type: string }
+                  meta: { $ref: "#/components/schemas/ResponseMeta" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "409": { $ref: "#/components/responses/Conflict" }
+
+  /api/v1/stacks/{id}/identity/recovery/acknowledge:
+    post:
+      operationId: acknowledgeStackOwnerRecovery
+      x-kombify-cli: { command: "stacks identity recovery-acknowledge", args: [stack_id], hidden: true }
+      x-kombify-mcp: false # the owner's own statement that the key and code are stored offline; an agent cannot make it
+      tags: [Stacks]
+      summary: Confirm that the owner stored the recovery key and code offline
+      description: >-
+        Records on the owned stack's server that the owner stored the recovery key and code offline. A setup made
+        through this API is confirmed with its `setup_id` and the `confirmation` from its opened envelope, so only a
+        page that could read the key and code confirms it, and a page whose setup was replaced meanwhile is refused
+        (409 `recovery_acknowledge_failed`). Without both the recovery set up at the server's console is confirmed.
+        Only the owner in person may call this (403 `recovery_owner_person_only`); without the two values the hosted
+        service also asks for a second factor from the last five minutes (403 `recovery_step_up_required`). Answers
+        409 with `reason_code` `recovery_unsupported` when the StackKits release or kombify Guard on the server is too
+        old, `identity_server_offline` while it is offline.
+      parameters:
+        - $ref: "#/components/parameters/stackId"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [owner_approved]
+              properties:
+                owner_approved: { type: boolean, enum: [true] }
+                setup_id: { type: string, pattern: "^sha256:[0-9a-f]{64}$" }
+                confirmation:
+                  type: string
+                  pattern: "^[A-Za-z0-9_-]{43}$"
+                  description: Value from the opened envelope; sent together with `setup_id` or not at all.
+      responses:
+        "200":
+          description: Confirmation recorded
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data:
+                    type: object
+                    properties:
+                      acknowledged: { type: boolean }
+                  meta: { $ref: "#/components/schemas/ResponseMeta" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "409": { $ref: "#/components/responses/Conflict" }
+
+  /api/v1/stacks/{id}/identity/recovery/set:
+    post:
+      operationId: writeStackOwnerRecoverySet
+      x-kombify-cli: { command: "stacks identity recovery-set", args: [stack_id], hidden: true }
+      x-kombify-mcp: false # pauses the identity runtime and rewrites the owner's recovery set; recovery actions need the owner, not an agent (StackKits break-glass write has the same exception)
+      tags: [Stacks]
+      summary: Write a new recovery set for the present recovery key
+      description: >-
+        Writes and reads back a new encrypted recovery set on the owned stack's server, for example after the sign-in
+        domain moved, and uploads it when a backup target is bound. The recovery key and code stay the same. Answers
+        409 `recovery_set_failed` when it was not written, 403 `recovery_owner_person_only` to anyone but the owner in
+        person, 403 `recovery_step_up_required` when the hosted service needs a second factor from the last five
+        minutes, and
+        409 with `reason_code` `recovery_unsupported` when the StackKits release or kombify Guard on the server is too
+        old, `identity_server_offline` while it is offline.
+      parameters:
+        - $ref: "#/components/parameters/stackId"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [owner_approved]
+              properties:
+                owner_approved: { type: boolean, enum: [true] }
+      responses:
+        "200":
+          description: Recovery set written
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data:
+                    type: object
+                    properties:
+                      written: { type: boolean }
+                  meta: { $ref: "#/components/schemas/ResponseMeta" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "409": { $ref: "#/components/responses/Conflict" }
+
   /api/v1/stacks/{id}/identity/household-invitations:
     post:
       operationId: inviteStackHouseholdMember
@@ -12183,8 +13352,9 @@ paths:
       description: >-
         Invites one person of the household plan to the owned stack. The person must match the persisted Wizard
         intent (`client_ref`, e-mail and display name), the owner must already be active on the stack, and the body must
-        carry `owner_approved: true`. The body is decoded strictly. The response includes the member's activation URL
-        when one exists.
+        carry `owner_approved: true` and a non-empty selection of distinct node app IDs. No all-app grant is
+        available in this wizard. The response includes the confirmed app list and, when issued, a one-time
+        activation URL. Share it only with the intended person and never log it.
       parameters:
         - $ref: "#/components/parameters/stackId"
       requestBody:
@@ -12194,8 +13364,14 @@ paths:
             schema:
               type: object
               additionalProperties: false
-              required: [client_ref, username, email, owner_approved]
+              required: [client_ref, username, email, apps, owner_approved]
               properties:
+                apps:
+                  type: array
+                  minItems: 1
+                  maxItems: 4
+                  uniqueItems: true
+                  items: { type: string, enum: [photos, files, media, smart-home] }
                 client_ref: { type: string, description: Reference of the planned person in the Wizard household intent. }
                 username: { type: string }
                 email: { type: string, format: email }
@@ -12214,7 +13390,14 @@ paths:
                     properties:
                       invitation:
                         type: object
+                        required: [apps]
                         properties:
+                          apps:
+                            type: array
+                            minItems: 1
+                            maxItems: 4
+                            uniqueItems: true
+                            items: { type: string, enum: [photos, files, media, smart-home] }
                           client_ref: { type: string }
                           username: { type: string }
                           email: { type: string }
@@ -12465,6 +13648,54 @@ paths:
         "409": { $ref: "#/components/responses/Conflict" }
         "503": { $ref: "#/components/responses/ServiceUnavailable" }
 
+  /api/v1/stacks/{id}/relocations/{jobId}/unwind:
+    post:
+      operationId: unwindWorkloadRelocation
+      x-kombify-cli: { command: "stacks relocations unwind", args: [stack_id, job_id] }
+      x-kombify-mcp:
+        title: Start an interrupted move's application on its source again
+        toolName: unwind_workload_relocation
+        requiredCapability: homelab.inventory.write
+        actionClass: reversible_write
+        annotations: { readOnlyHint: false, idempotentHint: false, destructiveHint: false, openWorldHint: true }
+      tags: [Stacks, Jobs]
+      summary: Start the application of an interrupted move on its source server again
+      description: >-
+        Claims one unwind attempt of an interrupted native move of the caller on the stack in the path and enqueues
+        its job: the destination stops the transfer, then the application runs on its source server again, with the
+        data it kept. The request has no body. A refusal claims and sends nothing. 409 answers carry `reason_code`:
+        `unwind_running` while an attempt runs or was claimed less than 60 seconds ago, `move_running` while the move
+        job is pending or running, `move_not_unwindable` with `detail` for any other reason (a completed move
+        included). 404 for a move that is not the caller's or not on this stack. 503 with `reason_code`
+        `command_channel_unfenced` on a command channel without the execution fence.
+      parameters:
+        - $ref: "#/components/parameters/stackId"
+        - name: jobId
+          in: path
+          required: true
+          schema: { type: string, maxLength: 128 }
+      responses:
+        "202":
+          description: Unwind attempt claimed and enqueued
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data:
+                    type: object
+                    required: [unwind_job_id, epoch]
+                    properties:
+                      unwind_job_id: { type: string }
+                      epoch: { type: integer, minimum: 1 }
+                  meta: { $ref: "#/components/schemas/ResponseMeta" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "409": { $ref: "#/components/responses/Conflict" }
+        "503": { $ref: "#/components/responses/ServiceUnavailable" }
+
   /api/v1/stacks/{id}/workers/{workerId}/assign:
     post:
       operationId: assignWorkerToStack
@@ -12702,6 +13933,7 @@ paths:
                       denied_at: { type: string, format: date-time }
                       execution_started_at: { type: string, format: date-time }
                       completed_at: { type: string, format: date-time }
+                      server_reported: { type: boolean, description: "True once the server has measured its services after it had finished this action, so a read of a service from now on shows what the action did. Absent until then, and always absent when the Guard of the server does not report it." }
                   meta: { $ref: "#/components/schemas/ResponseMeta" }
         "401": { $ref: "#/components/responses/Unauthorized" }
         "404": { $ref: "#/components/responses/NotFound" }
@@ -12996,6 +14228,193 @@ paths:
         "502":
           description: The device could not be reached, or could not be checked again after the fixes
 
+  /api/v1/substrates:
+    get:
+      operationId: listSubstrates
+      x-kombify-cli: { command: "substrates list" }
+      x-kombify-mcp:
+        title: List connected and bound customer substrates
+        toolName: list_substrates
+        requiredCapability: homelab.inventory.read
+        annotations: { readOnlyHint: true, idempotentHint: true, destructiveHint: false, openWorldHint: false }
+      tags: [Servers]
+      summary: List the owner's enrolled Proxmox customer substrates
+      description: >-
+        Returns all customer hypervisor nodes enrolled by the caller in the `substrate` Guard role,
+        including binding revision, whether guest placement is enabled, and whether fresh Guard
+        inventory is currently connected.
+      responses:
+        "200":
+          description: Substrate list
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data:
+                    type: object
+                    required: [substrates]
+                    properties:
+                      substrates:
+                        type: array
+                        items:
+                          type: object
+                          required: [server_id, name, worker_id, node, revision, available, connected, enabled]
+                          properties:
+                            server_id: { type: string }
+                            name: { type: string }
+                            worker_id: { type: string }
+                            node: { type: string }
+                            revision: { type: integer, format: int64, minimum: 0 }
+                            available: { type: boolean }
+                            connected: { type: boolean }
+                            enabled: { type: boolean }
+                  meta: { $ref: "#/components/schemas/ResponseMeta" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+
+  /api/v1/substrates/profiles:
+    get:
+      operationId: listSubstrateProfiles
+      x-kombify-cli: { command: "substrates profiles list" }
+      x-kombify-mcp:
+        title: List supported substrate guest profiles
+        toolName: list_substrate_profiles
+        requiredCapability: homelab.inventory.read
+        annotations: { readOnlyHint: true, idempotentHint: true, destructiveHint: false, openWorldHint: false }
+      tags: [Servers]
+      summary: List supported customer-substrate guest VM profiles
+      description: >-
+        Returns the pinned guest profiles supported on a customer Proxmox VE substrate (Ubuntu guest
+        profiles for StackKits and the Home Assistant OS appliance profile), along with minimum CPU,
+        memory and disk requirements.
+      responses:
+        "200":
+          description: Substrate guest profiles
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data:
+                    type: object
+                    required: [profiles]
+                    properties:
+                      profiles:
+                        type: array
+                        items:
+                          type: object
+                          required: [id, title, architecture, min_cpu, min_memory_mib, min_disk_gib, appliance, cloud_init]
+                          properties:
+                            id: { type: string }
+                            title: { type: string }
+                            architecture: { type: string }
+                            min_cpu: { type: integer }
+                            min_memory_mib: { type: integer }
+                            min_disk_gib: { type: integer }
+                            appliance: { type: boolean }
+                            cloud_init: { type: boolean }
+                  meta: { $ref: "#/components/schemas/ResponseMeta" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+
+  /api/v1/substrates/{id}/inventory:
+    get:
+      operationId: getSubstrateInventory
+      x-kombify-cli: { command: "substrates inventory get", args: [server_id] }
+      x-kombify-mcp:
+        title: Read observed inventory of a Proxmox substrate
+        toolName: get_substrate_inventory
+        resourceBinding: { argument: server_id, dimension: homelab.server }
+        requiredCapability: homelab.inventory.read
+        annotations: { readOnlyHint: true, idempotentHint: true, destructiveHint: false, openWorldHint: false }
+      tags: [Servers]
+      summary: Read the current Guard-observed inventory of one substrate node
+      description: >-
+        Returns the latest authenticated Proxmox VE node inventory reported by the enrolled
+        substrate Guard, including version, CPU, available memory, storage pools (with storage type
+        and enabled content), network bridges, QEMU guests and optional PCI GPU observation.
+      parameters:
+        - name: id
+          in: path
+          required: true
+          description: Substrate server id.
+          x-kombify-name: server_id
+          schema: { type: string, minLength: 1 }
+      responses:
+        "200":
+          description: Observed substrate inventory
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data:
+                    type: object
+                    required: [version, architecture, hardware_virtualization, cpu, memory_available, storage, networks, guests]
+                    properties:
+                      version: { type: string }
+                      architecture: { type: string }
+                      hardware_virtualization: { type: boolean }
+                      cpu: { type: integer }
+                      memory_available: { type: integer, format: int64 }
+                      storage:
+                        type: array
+                        items:
+                          type: object
+                          required: [storage, content, active, avail]
+                          properties:
+                            storage: { type: string }
+                            type: { type: string }
+                            content: { type: string }
+                            active: { type: integer }
+                            avail: { type: integer, format: int64 }
+                      networks:
+                        type: array
+                        items:
+                          type: object
+                          required: [iface, type, active]
+                          properties:
+                            iface: { type: string }
+                            type: { type: string }
+                            active: { type: integer }
+                      guests:
+                        type: array
+                        items:
+                          type: object
+                          required: [vmid, name, status]
+                          properties:
+                            vmid: { type: integer }
+                            name: { type: string }
+                            status: { type: string }
+                            tags: { type: string }
+                            lock: { type: string }
+                      accelerator:
+                        type: object
+                        properties:
+                          observed: { type: boolean }
+                          proposed:
+                            type: object
+                            properties:
+                              address: { type: string }
+                              root_port: { type: string }
+                              subtree: { type: string }
+                              thunderbolt_unique_id: { type: string }
+                          findings:
+                            type: array
+                            items:
+                              type: object
+                              properties:
+                                id: { type: string }
+                                status: { type: string }
+                                summary: { type: string }
+                  meta: { $ref: "#/components/schemas/ResponseMeta" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "409": { $ref: "#/components/responses/Conflict" }
+
   /api/v1/substrates/{id}/appliances:
     post:
       operationId: createSubstrateAppliance
@@ -13047,7 +14466,8 @@ paths:
                   properties:
                     server_id: { type: string, description: Must equal the substrate server id in the path. }
                     profile_id: { type: string, enum: [haos] }
-                    storage: { type: string, description: "Active storage id on the substrate holding images, import content and vztmpl." }
+                    storage: { type: string, description: "Active VM disk storage id on the substrate holding images." }
+                    import_storage: { type: string, description: "Optional active local dir storage id holding import and vztmpl content; auto-selected when omitted." }
                     bridge: { type: string, description: Active LAN bridge name on the substrate. }
                     cpu: { type: integer, minimum: 2, maximum: 256 }
                     memory_mib: { type: integer, minimum: 4096, maximum: 1048576 }
@@ -13091,6 +14511,64 @@ paths:
         "403": { $ref: "#/components/responses/Forbidden" }
         "409": { $ref: "#/components/responses/Conflict" }
         "503": { $ref: "#/components/responses/ServiceUnavailable" }
+
+  /api/v1/substrates/{id}/appliances/{lease}:
+    get:
+      operationId: getSubstrateAppliance
+      x-kombify-cli: { command: "substrates appliances get", args: [server_id, lease_id] }
+      x-kombify-mcp:
+        title: Read status of a substrate appliance guest
+        toolName: get_substrate_appliance
+        resourceBinding: { argument: server_id, dimension: homelab.server }
+        requiredCapability: homelab.inventory.read
+        annotations: { readOnlyHint: true, idempotentHint: true, destructiveHint: false, openWorldHint: false }
+      tags: [Servers]
+      summary: Read provisioning status of one Home Assistant OS appliance on a substrate
+      description: >-
+        Returns the reserved guest identity and current provider-operation status and phase for a
+        Home Assistant OS appliance admitted on the specified customer substrate.
+      parameters:
+        - name: id
+          in: path
+          required: true
+          description: Substrate server id.
+          x-kombify-name: server_id
+          schema: { type: string, minLength: 1 }
+        - name: lease
+          in: path
+          required: true
+          description: Substrate guest lease id.
+          x-kombify-name: lease_id
+          schema: { type: string, minLength: 1 }
+      responses:
+        "200":
+          description: Appliance status
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data:
+                    type: object
+                    required: [guest, status, phase, application_status]
+                    properties:
+                      guest:
+                        type: object
+                        required: [lease_id, server_id, operation_id, guest_id, profile_id]
+                        properties:
+                          lease_id: { type: string }
+                          server_id: { type: string }
+                          operation_id: { type: string }
+                          guest_id: { type: integer }
+                          profile_id: { type: string }
+                      status: { type: string }
+                      phase: { type: string }
+                      application_status: { type: string }
+                  meta: { $ref: "#/components/schemas/ResponseMeta" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
 
   /api/v1/substrates/{id}/binding:
     put:
@@ -14327,7 +15805,7 @@ components:
 
     RuntimeBackupServer:
       type: object
-      required: [server_id, state, offsite_configured, recent, verified_apply]
+      required: [server_id, state, offsite_configured, recent, verified_apply, photo_protection]
       properties:
         server_id: { type: string }
         state:
@@ -14341,21 +15819,34 @@ components:
           properties:
             state: { type: string }
             verified_at: { type: string, format: date-time }
-        offsite_configured: { type: boolean }
+        remote_copy: { $ref: "#/components/schemas/RuntimeRemoteCopy" }
+        offsite_configured:
+          type: boolean
+          description: True once a finished remote copy exists that can still be read.
         offsite_stored_bytes: { type: integer, format: int64 }
         offsite_measured_at: { type: string, format: date-time }
         schedule:
           type: object
+          description: >-
+            Rhythm of the remote copies, present while the plan includes them. The server's own nightly backup is
+            not part of it.
           properties:
             cadence: { type: string }
             enabled: { type: boolean }
             last_run_at: { type: string, format: date-time }
+            remote_copy_denied_at:
+              type: string
+              format: date-time
+              description: >-
+                The newest slot when admission refused it, so no remote copy was made; absent after an admitted
+                slot.
+            remote_copy_denied_reason: { type: string }
             next_run_at:
               type: string
               format: date-time
               description: >-
-                The slot the backup scheduler dispatches next; absent while the schedule is disabled. In the past
-                when the slot is due and not yet dispatched. Admission can still refuse the run at that slot.
+                The slot dispatched next. In the past when the slot is due and not yet dispatched. Admission can
+                still refuse the run at that slot.
         recent:
           type: array
           description: Outcome of the newest backup run per UTC day, newest first.
@@ -14367,6 +15858,253 @@ components:
         last_run: { $ref: "#/components/schemas/RuntimeBackupRun" }
         last_failure: { $ref: "#/components/schemas/RuntimeBackupRun" }
         verified_apply: { $ref: "#/components/schemas/RuntimeBackupApply" }
+        photo_protection:
+          type: array
+          description: Owner-scoped physical photo libraries. Missing bindings yield unknown coverage. A copy set can span several snapshots.
+          items: { $ref: "#/components/schemas/RuntimePhotoProtection" }
+
+    RuntimeRemoteCopy:
+      type: object
+      description: >-
+        The copy of the home's backup in the store that comes with its owner's plan. Absent while nothing is known
+        about the plan, for example before the setup finished or on a self-hosted Homelab. Only a finished copy
+        counts: first_copy_at, last_copy_at and size_bytes are absent before the first one.
+      required: [state, photos_included, waiting_for_update, own_hardware, recovery_key_missing, photos]
+      properties:
+        state:
+          type: string
+          enum: [not_included, pending, running, present, paused, ending]
+          description: >-
+            not_included: the plan has no remote copy. pending: included, none exists yet. running: the first one
+            is being written. present: at least one exists. paused: no further copies while a payment is open.
+            ending: the plan ended and the copies stay until kept_until.
+        cadence: { type: string, enum: [daily, weekly] }
+        photos_included: { type: boolean }
+        first_copy_at: { type: string, format: date-time }
+        last_copy_at: { type: string, format: date-time }
+        size_bytes: { type: integer, format: int64, description: Size of the newest copy as the server reported it. }
+        home_record_at: { type: string, format: date-time, description: The newest copy a lost home can come back from. }
+        next_copy_at: { type: string, format: date-time, description: The next try while the plan includes the copy. }
+        last_failure_at: { type: string, format: date-time, description: Present while the newest try failed. }
+        last_failure_reason: { type: string, enum: [server_unreachable, failed] }
+        waiting_for_update:
+          type: boolean
+          description: The server's StackKits release cannot copy to the store yet. The copies start with its next update.
+        kept_until: { type: string, format: date-time, description: When the copies of an ended plan are deleted. }
+        own_hardware:
+          type: boolean
+          description: The copies are encrypted with the server's own key, which kombify does not hold.
+        recovery_key_missing:
+          type: boolean
+          description: True when no recovery key was made yet, so only that server can open its copies.
+        photos:
+          type: array
+          items:
+            type: object
+            required: [app, component, state, size_bytes]
+            properties:
+              app: { type: string }
+              component: { type: string }
+              state: { type: string, enum: [succeeded, running, failed, waiting-for-first-copy, unknown] }
+              last_copy_at: { type: string, format: date-time }
+              size_bytes: { type: integer, format: int64 }
+
+    HomeRestore:
+      type: object
+      required: [available, phase, comes_back, does_not_come_back, photos]
+      properties:
+        available: { type: boolean, description: A start is possible now. }
+        reason_code: { type: string, description: "Why no start is possible or what a started restore lacks, see startStackHomeRestore." }
+        phase:
+          type: string
+          enum: [none, closing_old_server, removing_old_server, server_needed, starting_server, ready_to_restore, restoring, restored]
+        key_holder:
+          type: string
+          enum: [kombify, owner]
+          description: owner means that kombify cannot open the copies and cannot bring the home back.
+        copy:
+          type: object
+          required: [at]
+          properties:
+            at: { type: string, format: date-time }
+            last_copy_at: { type: string, format: date-time, description: The newest copy of the data. }
+            size_bytes: { type: integer, format: int64 }
+        server:
+          type: object
+          description: The server a restore replaces. While a restore runs it is the lost one.
+          required: [server_id, lease_id, answers, gone, switched_off]
+          properties:
+            server_id: { type: string }
+            lease_id: { type: string }
+            name: { type: string }
+            answers: { type: boolean }
+            gone: { type: boolean, description: The provider has removed the server. }
+            switched_off: { type: boolean, description: Its owner switched the server off. }
+            last_seen_at: { type: string, format: date-time }
+        comes_back:
+          type: array
+          items: { type: string, enum: [app_data, settings, accounts_and_passkeys, addresses] }
+        does_not_come_back:
+          type: array
+          items:
+            type: string
+            enum: [changes_since_copy, device_connections, member_access, recovery_code, own_changes_on_server]
+          description: >-
+            device_connections: every device connects again with its person's passkey. member_access: the owner admits
+            every other person again.
+        photos:
+          type: array
+          items:
+            type: object
+            required: [app, comes_back]
+            properties:
+              app: { type: string }
+              comes_back: { type: boolean }
+              reason: { type: string, enum: [not_in_plan, no_copy_yet] }
+        restore:
+          type: object
+          required: [id, started_at, attempts]
+          properties:
+            id: { type: string }
+            started_at: { type: string, format: date-time }
+            attempts: { type: integer }
+            copy_opened_at: { type: string, format: date-time }
+            server_id: { type: string }
+            lease_id: { type: string }
+            last_error: { type: string }
+            restored_at: { type: string, format: date-time }
+            old_copy_kept_until: { type: string, format: date-time }
+            result:
+              type: object
+              description: What came back, per app with date and size, and what did not. People are a number only.
+        next:
+          type: object
+          required: [action, method, path, body]
+          properties:
+            action: { type: string, enum: [continue, restore, start_server] }
+            method: { type: string, enum: [POST] }
+            path: { type: string }
+            body: { type: object }
+        restart:
+          type: object
+          description: Starts the present server again. Absent while it answers and when it cannot be started.
+          required: [action, method, path, body]
+          properties:
+            action: { type: string, enum: [start_server] }
+            method: { type: string, enum: [POST] }
+            path: { type: string }
+            body: { type: object }
+
+    CopyKey:
+      type: object
+      required: [holder, can_change, former_copies_remain, own_access]
+      properties:
+        holder:
+          type: string
+          enum: [kombify, owner]
+          description: owner means that kombify cannot open the copies and cannot bring the home back.
+        can_change: { type: boolean }
+        reason_code: { type: string, description: "Why the holder cannot change now, see changeStackCopyKey." }
+        change:
+          type: object
+          required: [holder, since, running]
+          properties:
+            holder: { type: string, enum: [kombify, owner] }
+            since: { type: string, format: date-time }
+            running: { type: boolean, description: The first copy under the new key is being made. }
+            next_copy_at: { type: string, format: date-time }
+            problem_code: { type: string, enum: [stackkits_too_old, server_unreachable, copy_failed] }
+        former_copies_remain:
+          type: boolean
+          description: The owner holds the key, and copies that kombify could open are still being removed.
+        copy_at: { type: string, format: date-time, description: The newest copy the home can come back from. }
+        own_access: { type: boolean, description: createStackCopyAccess gives access to a complete copy now. }
+        own_access_until: { type: string, format: date-time, description: Until when the access of the owner works. Absent without one. }
+        earlier:
+          type: object
+          description: >-
+            Copies only the owner can open, whose server has lost its key for them, for example because it was set up
+            anew. The home writes into a new store. They stay until `kept_until` and longer while the new store holds
+            no complete copy.
+          properties:
+            copy_at: { type: string, format: date-time }
+            kept_until: { type: string, format: date-time }
+
+    CopyAccess:
+      type: object
+      required: [target, expires_at]
+      properties:
+        target:
+          type: object
+          required: [endpoint, bucket, prefix, region, accessKeyId, secretAccessKey, passphrase]
+          properties:
+            endpoint: { type: string }
+            bucket: { type: string }
+            prefix: { type: string }
+            region: { type: string }
+            accessKeyId: { type: string }
+            secretAccessKey: { type: string }
+            passphrase: { type: string, description: Always empty; only the owner's recovery key opens the copies. }
+        expires_at: { type: string, format: date-time }
+
+    RuntimePhotoProtection:
+      type: object
+      required: [coverage, verdict, source, next_action]
+      properties:
+        coverage: { type: string, enum: [unknown, excluded, included] }
+        verdict: { type: string, enum: [unknown, server_only, excluded, historical, stale, sample_verified, verified] }
+        source: { type: string, enum: [guard_backup_status, isolated_photo_readback] }
+        next_action: { type: string, enum: [recheck_status, review_drill_scope, review_exclusions, review_current_copy, compare_changes] }
+        app: { type: string }
+        component: { type: string }
+        library: { type: string }
+        storage: { type: string }
+        destination: { type: string }
+        plan_hash: { type: string }
+        apply_hash: { type: string }
+        observed_at: { type: string, format: date-time }
+        expires_at: { type: string, format: date-time }
+        excluded: { type: boolean }
+        excluded_folders:
+          type: array
+          items:
+            type: object
+            required: [folder, verdict, source, next_action]
+            properties:
+              folder: { type: string }
+              verdict: { type: string, enum: [excluded] }
+              source: { type: string, enum: [guard_backup_status] }
+              next_action: { type: string, enum: [review_exclusions] }
+        snapshot:
+          type: object
+          properties:
+            anchor: { type: string }
+            snapshot_id: { type: string }
+            object_version: { type: string }
+            copy_set: { type: boolean }
+            captured_at: { type: string, format: date-time }
+            available: { type: boolean }
+        drill:
+          type: object
+          description: An isolated readback bound to one immutable copy. Historical and stale receipts never attest current protection.
+          properties:
+            scope: { type: string, enum: [library, sample] }
+            result: { type: string, enum: [passed] }
+            verified_at: { type: string, format: date-time }
+            result_id: { type: string }
+            tree_digest: { type: string }
+            sample_digest: { type: string }
+            app: { type: string }
+            component: { type: string }
+            library: { type: string }
+            storage: { type: string }
+            destination: { type: string }
+            anchor: { type: string }
+            snapshot_id: { type: string }
+            object_version: { type: string }
+            copy_set: { type: boolean }
+            captured_at: { type: string, format: date-time }
+            available: { type: boolean }
 
     RuntimeBackupApply:
       type: object
@@ -14387,6 +16125,7 @@ components:
         operation: { type: string }
         apply_generation: { type: integer, format: int64 }
         plan_hash: { type: string }
+        apply_result_hash: { type: string }
         verified_at: { type: string, format: date-time }
         snapshot_after_apply:
           type: boolean
@@ -14443,13 +16182,18 @@ components:
                         current: { type: string }
                         latest: { type: string }
                         source: { type: string, enum: [image_tag, image_label, stackkit, image_digest] }
-                        update_mode: { type: string, enum: [stackkit_upgrade, adopt_required, unavailable, application_update, bundled] }
+                        update_mode: { type: string, enum: [stackkit_upgrade, adopt_required, unavailable, application_update, bundled, database_upgrade] }
                         update_setting: { type: string, enum: [ask, automatic, with_stackkits_releases] }
                         tested: { type: boolean }
+                        supported_until:
+                          type: string
+                          format: date-time
+                          description: "`database_upgrade` only: the day upstream stops maintaining the running release line."
                         latest_digest: { type: string }
+                        recommendation: { $ref: "#/components/schemas/ApplicationRecommendation" }
                         newer_versions:
                           type: array
-                          description: Every newer in-track release of a managed application, newest first, checked or not.
+                          description: Every newer release of a managed application or of its database, newest first, each with its recommendation.
                           items: { $ref: "#/components/schemas/ApplicationVersionOffer" }
                         advisories:
                           type: array
@@ -14483,6 +16227,44 @@ components:
                           type: array
                           items: { $ref: "#/components/schemas/ApplicationAdvisory" }
 
+    ApplicationUpdateWindow:
+      type: object
+      additionalProperties: false
+      required: [days, start, end, time_zone]
+      description: >-
+        Weekly local-time window for checked individual application updates.
+        Times are inclusive at the start and exclusive at the end. An overnight
+        interval belongs to its start day. Intervals with missing or ambiguous
+        endpoints, or containing a clock change, are skipped.
+      properties:
+        days:
+          type: array
+          description: Sorted, unique ISO weekdays, with Monday as 1 and Sunday as 7.
+          minItems: 1
+          maxItems: 7
+          uniqueItems: true
+          items: { type: integer, minimum: 1, maximum: 7 }
+        start:
+          type: string
+          pattern: '^([01][0-9]|2[0-3]):[0-5][0-9]$'
+          description: Local start time in HH:mm format. It must differ from end.
+        end:
+          type: string
+          pattern: '^([01][0-9]|2[0-3]):[0-5][0-9]$'
+          description: Local end time in HH:mm format. It must differ from start.
+        time_zone:
+          type: string
+          description: UTC or a named IANA time zone containing a slash.
+
+    ApplicationUpdateInterval:
+      type: object
+      additionalProperties: false
+      required: [start, end]
+      description: The active or next permitted interval in UTC.
+      properties:
+        start: { type: string, format: date-time, description: Inclusive UTC start. }
+        end: { type: string, format: date-time, description: Exclusive UTC end. }
+
     ServerUpdateSetting:
       type: object
       required: [worker_id, behavior]
@@ -14490,8 +16272,11 @@ components:
         worker_id: { type: string }
         stack_id: { type: string }
         behavior: { type: string, enum: [ask, automatic, with_stackkits_releases] }
+        application_window: { $ref: "#/components/schemas/ApplicationUpdateWindow" }
+        next_application_window: { $ref: "#/components/schemas/ApplicationUpdateInterval" }
         installed: { type: string }
         available: { type: string }
+        newest: { type: string, description: "The newest StackKits release Homelab knows. Newer than `installed` while `available` is absent: not offered for this server yet. Absent when unknown." }
         changelog_url: { type: string }
         proposal: { type: object, description: The pending StackKits release with its highlights. }
         started: { type: object, description: The update Homelab started without a click. }
@@ -14556,9 +16341,11 @@ components:
     ApplicationVersionOffer:
       type: object
       description: >-
-        A newer in-track version of the application entry image. `tested`
-        means the StackKits catalog admitted exactly this tag and digest
-        ("checked by kombify").
+        A newer version of the application entry image, or of an application's
+        database or cache. `tested` means kombify qualified exactly this image
+        for this server ("checked by kombify"). An offer without a `digest`
+        cannot be installed by its version: a major version of an application
+        arrives with a StackKits release.
       required: [version, tested]
       properties:
         version: { type: string }
@@ -14566,6 +16353,44 @@ components:
         tested: { type: boolean }
         release_notes_url: { type: string, format: uri }
         published_at: { type: string }
+        recommendation: { $ref: "#/components/schemas/ApplicationRecommendation" }
+
+    ApplicationRecommendation:
+      type: object
+      description: >-
+        kombify's opinion on moving the installed application to one version,
+        with its reason. Without a check of its own, kombify recommends a patch
+        after 7 days and a minor release after 14 days (`settled`); until then
+        the verdict is `wait` and `settled_at` names the day.
+      required: [verdict, reason, step]
+      properties:
+        verdict: { type: string, enum: [recommended, wait, not_recommended] }
+        reason: { type: string, enum: [checked, security_fix, settled, too_new, age_unknown, major, pre_release, vulnerable, end_of_support] }
+        step: { type: string, enum: [patch, minor, major], description: "How far the version is from the installed one. A new year of a calendar version is no major step." }
+        available_since: { type: string, format: date-time, description: "The publication date, else the day the release feed first carried the version." }
+        settled_at: { type: string, format: date-time }
+
+    DatabaseVersionFact:
+      type: object
+      description: >-
+        A container that runs an official database or cache image: its version,
+        how long upstream maintains that release line, and the newer versions
+        worth naming with kombify's recommendation. A newer line is recommended
+        once it is six months old, or earlier when the running line ends within
+        six months (`end_of_support`). None is installed on its own. With
+        `guided_move`, the `update` action of this service with an offer's
+        `version` and `digest` moves the data to that version while
+        `allowed_actions` advertises it.
+      required: [name, current]
+      properties:
+        name: { type: string }
+        product: { type: string, description: "The product of the image, for example `postgresql` or `valkey`." }
+        guided_move: { type: boolean, description: StackKits can move the data of this product to another version. }
+        current: { type: string }
+        supported_until: { type: string, format: date-time }
+        newer_versions:
+          type: array
+          items: { $ref: "#/components/schemas/ApplicationVersionOffer" }
 
     ApplicationSecurityFix:
       allOf:
@@ -14860,7 +16685,7 @@ components:
 
     ServerRuntime:
       type: object
-      required: [id, node_id, name, lifecycle, connection, health, channels, inventory_revision, provider, mutations_allowed, allowed_actions, stack_actions, created_at, updated_at]
+      required: [id, node_id, name, lifecycle, connection, health, channels, inventory_revision, provider, mutations_allowed, public_address_ready, allowed_actions, stack_actions, created_at, updated_at]
       properties:
         id:
           type: string
@@ -14912,9 +16737,16 @@ components:
             state:
               type: string
               enum: [unknown, healthy, degraded, unhealthy]
+              description: Never healthy while an application of the server is down.
             observed_at:
               type: string
               format: date-time
+            reason_code:
+              type: string
+              enum: [application_down]
+              description: >-
+                The server itself is healthy and one of its applications is not. It still accepts
+                connections and rollouts.
         channels:
           type: array
           items:
@@ -14969,6 +16801,19 @@ components:
         mutations_allowed:
           type: boolean
           description: Coarse legacy gate. `allowed_actions` is the precise contract.
+        public_address_ready:
+          type: boolean
+          description: >-
+            The server's runtime record carries a globally routable public IPv4
+            another node can dial. The address itself is not served.
+        maintenance:
+          $ref: "#/components/schemas/ServerMaintenanceWindowView"
+        offsite_backup:
+          type: boolean
+          description: >-
+            True once a finished copy of the home's backup lies in the store of
+            its owner's plan and can still be read. Absent when the store
+            cannot say. No server holds another server's backup.
         allowed_actions:
           type: array
           uniqueItems: true
@@ -14980,7 +16825,7 @@ components:
             no node `logs` id - no such endpoint exists.
           items:
             type: string
-            enum: [connect, terminal, reconnect, rotate_credentials, ssh_enable, ssh_disable, detach, decommission, resolve_custody, reboot, os_update_plan, os_update, re_pair]
+            enum: [connect, terminal, reconnect, rotate_credentials, ssh_enable, ssh_disable, detach, decommission, resolve_custody, reboot, os_update_plan, os_update, re_pair, join_home]
         stack_actions:
           type: array
           uniqueItems: true
@@ -14992,6 +16837,8 @@ components:
           items:
             type: string
             enum: [plan, apply, verify, upgrade, drift_detect, drift_reconcile]
+        home:
+          $ref: "#/components/schemas/ServerHome"
         reach:
           $ref: "#/components/schemas/GuardReach"
         security:
@@ -15010,6 +16857,43 @@ components:
         updated_at:
           type: string
           format: date-time
+
+    ServerHome:
+      type: object
+      description: >-
+        The home on this server that a person installed themselves. Absent when the server has
+        no home and when kombify installed it. Only `joined` offers `stack_actions`.
+      required: [state]
+      properties:
+        state:
+          type: string
+          enum: [found, joining, failed, joined, blocked]
+          description: >-
+            found: waits for the owner's confirmation. joining: the takeover job runs.
+            failed: that job did not finish and the owner can confirm again. joined: managed
+            in the owner's own folder. blocked: cannot be managed as it is; `reason` says why.
+        reason:
+          type: string
+          description: >-
+            several_homes, folder_unreadable, not_installed, version_too_old, version_newer,
+            version_on_hold, kit_unsupported, server_in_use, home_missing or home_changed for blocked;
+            server_not_ready while a home that can join has to wait for its server.
+        folder: { type: string, description: "The folder of the home on the server." }
+        name: { type: string }
+        instance_id: { type: string, description: "The identity the home was installed with." }
+        stackkit: { type: string }
+        version: { type: string, description: "The StackKits version installed on the server." }
+        target_version: { type: string, description: "The version the home is updated to when it joins." }
+        job_id: { type: string }
+
+    ServerHomeConfirmation:
+      type: object
+      required: [server_id, kit_deployment_id, job_id, home]
+      properties:
+        server_id: { type: string }
+        kit_deployment_id: { type: string }
+        job_id: { type: string }
+        home: { $ref: "#/components/schemas/ServerHome" }
 
     ServerSecurity:
       type: object
@@ -15328,7 +17212,7 @@ components:
         id: { type: string }
         key:
           type: string
-          description: control:<control id>, recovery:backup, recovery:restore_drill, guard:update_rolled_back, guard:recovery_needed or guard:outcome_needs_operator.
+          description: control:<control id>, recovery:backup, recovery:backup_missing, recovery:backup_blocked, recovery:backup_drive, recovery:restore_drill, guard:update_rolled_back, guard:recovery_needed or guard:outcome_needs_operator.
         scope: { type: string, enum: [security, recovery, guard] }
         severity: { type: string, enum: [critical, high, medium, low, info] }
         state: { type: string }
@@ -15730,6 +17614,78 @@ components:
         unit: { type: string, description: The systemd unit of the process, when it has one. }
         command: { type: string, description: The executable name; never the command line. }
 
+    ServerDrives:
+      type: object
+      required: [server_id, support, drives]
+      properties:
+        server_id: { type: string }
+        support: { type: string, enum: [available, update_required, offline, not_applicable] }
+        drives:
+          type: array
+          items: { $ref: "#/components/schemas/ServerDrive" }
+        copy: { $ref: "#/components/schemas/ServerDriveCopy" }
+        photos:
+          type: array
+          description: How safe the photos of each photo application are; absent on older releases.
+          items: { $ref: "#/components/schemas/ServerDrivePhotos" }
+    ServerDrivePhotos:
+      type: object
+      required: [app, state]
+      properties:
+        app: { type: string }
+        state: { type: string, enum: [safe, older, waiting, needs_drive, failed] }
+        place: { type: string, enum: [drive, server] }
+        completed_at: { type: string }
+    StackMediaFolder:
+      type: object
+      required: [folder, apps]
+      properties:
+        folder: { type: string }
+        apps: { type: array, items: { type: string } }
+        change: { type: string, enum: [applying, failed] }
+    ServerDrive:
+      type: object
+      required: [id, state, name, size_bytes]
+      properties:
+        id: { type: string }
+        state: { type: string, enum: [ready, blank, unusable, unplugged, closed] }
+        reason_code: { type: string }
+        name: { type: string }
+        size_bytes: { type: integer, format: int64 }
+        use: { type: string, enum: [backup, media] }
+        media_folder: { type: string }
+    ServerDriveCopy:
+      type: object
+      required: [state, connected]
+      properties:
+        state: { type: string, enum: [not-selected, waiting-for-first-copy, current, not-connected, outdated, failed] }
+        connected: { type: boolean }
+        drive_name: { type: string }
+        last_copy_at: { type: string }
+        last_attempt_at: { type: string }
+        free_bytes: { type: integer, format: int64 }
+        recoverable: { type: boolean }
+        failure_code: { type: string }
+        running: { type: boolean }
+    ServerDriveActionRequest:
+      type: object
+      additionalProperties: false
+      required: [action, owner_approved]
+      properties:
+        action: { type: string, enum: [use, copy_now, stop] }
+        owner_approved: { type: boolean }
+        drive_id: { type: string }
+        purpose: { type: string, enum: [backup, media] }
+        erase: { type: boolean }
+        confirm_name: { type: string }
+        confirm_size_bytes: { type: integer, format: int64 }
+    ServerDriveActionResult:
+      type: object
+      required: [server_id, action]
+      properties:
+        server_id: { type: string }
+        action: { type: string }
+        media_folder: { type: string }
     ServerHostProcesses:
       type: object
       required: [server_id, total, truncated, processes]
@@ -16073,10 +18029,20 @@ components:
 
     ServerMaintenanceJob:
       type: object
-      required: [job_id, server_id, action, state, status, result, created_at, updated_at]
+      required: [job_id, server_id, action, state, status, progress, phases, result, created_at, updated_at]
       properties:
         job_id: { type: string }
         server_id: { type: string }
+        progress:
+          type: integer
+          minimum: 0
+          maximum: 100
+          description: Projection of the ledger state onto the maintenance timeline; not a measurement of the node. There is no estimate.
+        phases:
+          type: array
+          description: reboot runs requested, acknowledged, node_returned; an OS update runs requested, applying, applied.
+          items: { $ref: "#/components/schemas/JobPhase" }
+        current_phase: { type: string }
         action: { type: string, enum: [os_update_plan, os_update, reboot] }
         state:
           type: string
@@ -16289,6 +18255,17 @@ components:
           required: [workload_ref, source_agent_id, destinations]
           properties:
             workload_ref: { type: string }
+            use_case:
+              type: string
+              description: Present when moving this application moves its whole multi-app use case coherently via `--use-case`.
+            use_case_workloads:
+              type: array
+              items: { type: string }
+              description: All member workload refs moved together when `use_case` is set.
+            use_case_service_names:
+              type: array
+              items: { type: string }
+              description: Human-readable member application names moved together when `use_case` is set.
             source_agent_id: { type: string }
             destinations:
               type: array
@@ -16317,6 +18294,7 @@ components:
                       - same_stack_deployment
                       - destination_not_relocatable
                       - server_not_ready
+                      - command_channel_unfenced
                   reason: { type: string, description: Human-readable explanation of the blocked drop. }
             warnings:
               type: array
@@ -16327,6 +18305,25 @@ components:
                   code: { type: string, enum: [direct_transfer_network_required, encrypted_relay_transport] }
                   message: { type: string }
                   server_id: { type: string, description: The admitted destination the notice is about. }
+        move_status:
+          type: object
+          description: >-
+            The newest native move of this application, or of the use case it belongs to, whose job is pending or
+            running or whose outcome is shown and not final (aborted, moved and preflight_failed are final). It
+            survives a reload and a deploy. `can_unwind` is the predicate POST
+            /api/v1/stacks/{kit_deployment_id}/relocations/{job_id}/unwind evaluates when it claims an attempt.
+            Absent when no such move covers the application.
+          required: [job_id, job_state, unwind_protocol, can_unwind]
+          properties:
+            job_id: { type: string, description: The move job. }
+            job_state: { type: string, description: "The move job's state: pending, running, failed, cancelled or completed." }
+            outcome_state: { type: string, description: The move's outcome state; empty before its first checkpoint. }
+            unwind_protocol: { type: integer, description: "1 for a move started with the unwind protocol, 0 for an earlier move." }
+            unwind_state: { type: string, description: "How the last unwind attempt stands: stopping_destination, resuming_source, retryable, unconfirmed, refused, activated or done." }
+            unwind_reason_code: { type: string }
+            unwind_job_id: { type: string, description: The job of the last unwind attempt; the move itself for the attempt the move ran. }
+            unwind_job_state: { type: string }
+            can_unwind: { type: boolean, description: The owner may start an unwind attempt now. }
         allowed_actions:
           $ref: "#/components/schemas/ServiceRuntime/properties/allowed_actions"
         inventory_revision: { type: integer, format: int64 }
@@ -16371,13 +18368,15 @@ components:
                 retain_until: { type: string, format: date-time }
                 restore_available: { type: boolean }
                 release_original_available: { type: boolean }
+                integration_options:
+                  $ref: "#/components/schemas/StackItIntegrationOptions"
         own_application:
           type: object
           description: >-
             Present on a container StackKits runs as an own application. name is
             the Stack it name; actions are the own application steps admitted
             now (status, logs, backup, start only when stopped, stop, restart and
-            update only when running, rollback, checkpoint_rollback and
+            update only when running, rollback, remove, checkpoint_rollback and
             checkpoint_discard by checkpoint state). status is the last signed
             node answer: state, image, observed containers and the data
             checkpoint with its retained size.
@@ -16388,14 +18387,76 @@ components:
               type: array
               items:
                 type: string
-                enum: [status, logs, backup, start, stop, restart, update, rollback, checkpoint_rollback, checkpoint_discard]
+                enum: [status, logs, backup, start, stop, restart, update, rollback, remove, checkpoint_rollback, checkpoint_discard]
             reason_code: { type: string }
+            integration_options:
+              $ref: "#/components/schemas/StackItIntegrationOptions"
+            security:
+              type: object
+              description: >-
+                Present while the owner chose security observability: the last
+                assessment of the container's operating-system packages against
+                OSV. coverage names the package sets assessed; "no known
+                vulnerabilities" holds only for them. not_assessable and
+                unavailable claim nothing.
+              properties:
+                status: { type: string, enum: [pending, assessed, not_assessable, unavailable] }
+                reason_code: { type: string }
+                coverage:
+                  type: object
+                  properties:
+                    os: { type: string }
+                    assessed:
+                      type: array
+                      items:
+                        type: object
+                        properties:
+                          manager: { type: string, enum: [dpkg, apk] }
+                          ecosystem: { type: string }
+                          packages: { type: integer }
+                    not_assessed: { type: array, items: { type: string } }
+                counts:
+                  type: object
+                  properties:
+                    total: { type: integer }
+                    high: { type: integer }
+                    unrated: { type: integer }
+                findings:
+                  type: array
+                  maxItems: 5
+                  items:
+                    type: object
+                    properties:
+                      id: { type: string }
+                      advisory_id: { type: string }
+                      package: { type: string }
+                      installed: { type: string }
+                      fixed_version: { type: string }
+                      severity: { type: string, enum: [critical, high, medium, low, unrated] }
+                      cvss: { type: number }
+                      high: { type: boolean }
+                      url: { type: string }
+                assessed_at: { type: string, format: date-time }
+            monitoring:
+              type: object
+              description: >-
+                Present while the owner chose the monitoring integration: whether
+                the node's last monitoring.reconcile registered the application.
+              properties:
+                registered: { type: boolean }
+                monitoring: { type: string, enum: [uptime-kuma, none] }
+                reason_code: { type: string }
+                job_id: { type: string }
+                at: { type: string, format: date-time }
             status:
               type: object
               properties:
                 name: { type: string }
                 state: { type: string }
                 image: { type: string }
+                source_image: { type: string }
+                integration_options:
+                  $ref: "#/components/schemas/StackItIntegrationOptions"
                 observed: { type: boolean }
                 containers:
                   type: array
@@ -16438,6 +18499,12 @@ components:
               format: date-time
             reason_code:
               type: string
+            repair_refusal:
+              type: string
+              enum: [permission, failed]
+              description: >-
+                Why automatic repair of an unhealthy service did not start (permission) or that it has given up
+                (failed); only the server's owner reads it.
         stackkit_version:
           type: string
         access:
@@ -16495,9 +18562,13 @@ components:
             `latest` is only set after a real registry, release-pin or
             verified application release feed comparison. `application_update`
             is a newer application version independent of a StackKits release
-            (a security fix in every setting, else the newest checked version);
+            (a security fix in every setting, else the version kombify
+            recommends most, see `recommendation`);
             the `update` action with `version` and `digest` moves only that
             application. `bundled` arrives with a StackKits release.
+            `database_upgrade` is a newer version of an application's own
+            database or cache, see `database`; the same action moves its data,
+            only when the owner asks for it.
           required: [update_available, update_mode]
           properties:
             current: { type: string }
@@ -16506,7 +18577,7 @@ components:
             latest: { type: string }
             update_available: { type: boolean }
             checked_at: { type: string, format: date-time }
-            update_mode: { type: string, enum: [stackkit_upgrade, adopt_required, unavailable, application_update, bundled] }
+            update_mode: { type: string, enum: [stackkit_upgrade, adopt_required, unavailable, application_update, bundled, database_upgrade] }
             reason_code: { type: string }
             evidence_status:
               type: string
@@ -16526,14 +18597,16 @@ components:
             latest_digest: { type: string }
             tested: { type: boolean }
             release_notes_url: { type: string, format: uri }
+            recommendation: { $ref: "#/components/schemas/ApplicationRecommendation" }
             newer_versions:
               type: array
-              description: Every newer in-track version, newest first, checked or not.
+              description: Every newer version, newest first, each with its recommendation.
               items: { $ref: "#/components/schemas/ApplicationVersionOffer" }
             advisories:
               type: array
               items: { $ref: "#/components/schemas/ApplicationAdvisory" }
             security_fix: { $ref: "#/components/schemas/ApplicationSecurityFix" }
+            database: { $ref: "#/components/schemas/DatabaseVersionFact" }
         placement_class:
           type: string
           enum: [local, cloud, managed, unknown]
@@ -16567,12 +18640,52 @@ components:
             unlock_service_ids:
               type: array
               items: { type: string }
+        terminal:
+          allOf:
+            - $ref: "#/components/schemas/ServerTerminalFact"
+          description: >-
+            The signed-in owner's application terminal into this service's container. While unavailable,
+            `reason` is the server's `application_terminal` reason, or the service's own: `not_managed`,
+            `not_running`, `evidence_stale` (no fresh eligibility from the server's kombify Guard), or the Guard's
+            verdict `platform`, `one_shot` or `host_equivalent`. Absent on a read without a signed-in owner of the
+            service's server and on the demo account.
         created_at:
           type: string
           format: date-time
         updated_at:
           type: string
           format: date-time
+
+    ServerTerminalFact:
+      type: object
+      required: [available, reason]
+      description: One browser terminal availability fact; `reason` is empty while available.
+      properties:
+        available: { type: boolean }
+        reason: { type: string }
+
+    ServerAccess:
+      type: object
+      required: [server_id, manual_command_available, connect_ready, owner_ssh_access, host_terminal, application_terminal]
+      properties:
+        server_id: { type: string }
+        host: { type: string }
+        user: { type: string }
+        port: { type: integer }
+        host_key_fingerprint: { type: string }
+        user_key_fingerprint: { type: string }
+        ssh_command: { type: string }
+        manual_command_available: { type: boolean }
+        connect_ready: { type: boolean }
+        owner_ssh_access: { type: string, enum: [enabled, disabled, ""] }
+        host_terminal:
+          allOf:
+            - $ref: "#/components/schemas/ServerTerminalFact"
+          description: The server shell, offered only over managed SSH.
+        application_terminal:
+          allOf:
+            - $ref: "#/components/schemas/ServerTerminalFact"
+          description: A shell inside one of the server's managed application containers.
 
     ApplicationConnectorAction:
       type: object
@@ -16740,13 +18853,27 @@ components:
           maxLength: 63
           pattern: '^[a-zA-Z0-9][a-zA-Z0-9._-]{0,62}$'
           description: "Stack it plan only, with adopt_compose_project true: the Compose service that serves the web UI."
+        security_observability:
+          type: boolean
+          default: false
+          description: "Stack it plan only: opt into Guard update & CVE observability and vulnerability notifications for this stacked application."
+        monitoring_integration:
+          type: boolean
+          default: false
+          description: "Stack it plan only: opt into native integration with the user's active monitoring stack."
+    StackItIntegrationOptions:
+      type: object
+      additionalProperties: false
+      properties:
+        security_observability: { type: boolean, default: false }
+        monitoring_integration: { type: boolean, default: false }
     OwnApplicationOperationRequest:
       type: object
       additionalProperties: false
       required: [operation, expected_inventory_revision]
       properties:
         operation: { type: string, enum: [status, logs, backup, review, update_review, checkpoint_rollback_review, checkpoint_discard_review] }
-        action: { type: string, enum: [start, stop, restart, rollback], description: review only. }
+        action: { type: string, enum: [start, stop, restart, rollback, remove], description: review only. }
         image_tag: { type: string, maxLength: 128, description: update_review only; a newer version tag of the application's own image. }
         allow_major: { type: boolean, default: false, description: update_review only; admits another major version or an unversioned running image. }
         checkpoint: { type: string, maxLength: 128, description: Checkpoint reviews only; the operation ID of the tag update that took it. }
@@ -16785,6 +18912,9 @@ components:
             reviewed_action: { type: string }
             state: { type: string }
             image: { type: string }
+            source_image: { type: string }
+            integration_options:
+              $ref: "#/components/schemas/StackItIntegrationOptions"
             logs: { type: string }
             allow_major: { type: boolean }
             target_check: { type: string, enum: [not_checked_by_kombify] }
@@ -16937,8 +19067,16 @@ components:
             while a StackKits upgrade is pending); an unchecked version needs
             `acknowledge_untested`; under `with_stackkits_releases` only a
             security fix (`advisory_id` of the fact's `security_fix`) is
-            admitted. A refusal is 409 with `reason_code`. An `updated`
-            application keeps the data its checkpoint retained until its
+            admitted. A refusal is 409 with `reason_code`. For a database or
+            cache whose version fact is `database_upgrade`, `update` with
+            `version` and `digest` of one of `database.newer_versions` moves
+            its data to that version, also across major versions and without
+            `acknowledge_untested`: the application pauses, the node exports
+            the data, imports it into a new volume, compares every table and
+            returns to the prior version and data by itself when any step
+            fails. It never runs without the owner's request and is refused
+            while a StackKits upgrade is pending. An `updated`
+            application or database keeps the data its checkpoint retained until its
             release operation (`application_update_outcome.operation_id`)
             is closed: `accept_update` with that `operation_id` removes the
             retained data (result `finalized`), `rollback_update` with it
@@ -16958,14 +19096,14 @@ components:
         version:
           type: string
           maxLength: 128
-          description: Application update only; the release (image tag) from the fact's `newer_versions`.
+          description: Application or database update only; the release (image tag) from the fact's `newer_versions`.
         digest:
           type: string
           pattern: "^sha256:[a-f0-9]{64}$"
-          description: Application update only; the release's manifest digest from the fact.
+          description: Application or database update only; the release's manifest digest from the fact.
         acknowledge_untested:
           type: boolean
-          description: Application update only; the owner accepts an unchecked release on their own responsibility.
+          description: Application update only; the owner accepts an unchecked release on their own responsibility. Not needed for a database.
         advisory_id:
           type: string
           maxLength: 128
@@ -16973,7 +19111,7 @@ components:
         operation_id:
           type: string
           pattern: "^release\\.[a-z0-9][a-z0-9-]{0,62}\\.[0-9]{8}T[0-9]{6}Z$"
-          description: rollback_update and accept_update only, and required there; the release operation an application update of this service returned.
+          description: rollback_update and accept_update only, and required there; the release operation an application or database update of this service returned.
         expected_inventory_revision:
           type: integer
           format: int64
@@ -17052,7 +19190,7 @@ components:
 
     AvailabilityReport:
       type: object
-      required: [window, start, end, uptime_ratio, observed_seconds, down_seconds, servers, accounting]
+      required: [window, start, end, uptime_ratio, observed_seconds, down_seconds, maintenance_seconds, servers, services, accounting]
       properties:
         window: { type: string, enum: [24h, 7d, 30d, 90d] }
         start: { type: string, format: date-time }
@@ -17065,6 +19203,10 @@ components:
             different statements.
         observed_seconds: { type: integer, format: int64 }
         down_seconds: { type: integer, format: int64 }
+        maintenance_seconds:
+          type: integer
+          format: int64
+          description: Planned time inside the owner's maintenance windows; outside observed_seconds and down_seconds.
         mttr_seconds:
           type: [integer, "null"]
           format: int64
@@ -17076,11 +19218,18 @@ components:
         servers:
           type: array
           items: { $ref: "#/components/schemas/AvailabilityServer" }
+        services:
+          type: array
+          description: >-
+            Per service of the owner's servers, folded from the service observed-state
+            transitions with the same fold as the servers; the host's maintenance
+            windows count as planned time. Empty when the store cannot serve it.
+          items: { $ref: "#/components/schemas/AvailabilityService" }
         accounting: { $ref: "#/components/schemas/AvailabilityAccounting" }
 
     AvailabilityAccounting:
       type: object
-      required: [up, down, unobserved]
+      required: [up, down, unobserved, maintenance, services]
       description: >-
         How each connection state was counted. `stale` is downtime: the agent
         stopped reporting, so service cannot be confirmed, and the conservative
@@ -17091,6 +19240,18 @@ components:
         up: { type: array, items: { type: string } }
         down: { type: array, items: { type: string } }
         unobserved: { type: array, items: { type: string } }
+        maintenance:
+          type: array
+          items: { type: string }
+          description: The planned-time state, `maintenance`.
+        services:
+          type: object
+          required: [up, down, unobserved]
+          description: How each service observed state was counted in `services`.
+          properties:
+            up: { type: array, items: { type: string } }
+            down: { type: array, items: { type: string } }
+            unobserved: { type: array, items: { type: string } }
 
     AvailabilityCause:
       type: object
@@ -17104,13 +19265,14 @@ components:
 
     AvailabilityServer:
       type: object
-      required: [server_id, uptime_ratio, observed_seconds, down_seconds, episodes, days]
+      required: [server_id, uptime_ratio, observed_seconds, down_seconds, maintenance_seconds, episodes, days]
       properties:
         server_id: { type: string }
         name: { type: string }
         uptime_ratio: { type: [number, "null"] }
         observed_seconds: { type: integer, format: int64 }
         down_seconds: { type: integer, format: int64 }
+        maintenance_seconds: { type: integer, format: int64 }
         episodes:
           type: array
           items: { $ref: "#/components/schemas/AvailabilityEpisode" }
@@ -17125,12 +19287,36 @@ components:
                 type: string
                 description: Worst state observed that UTC day; empty means no observation.
 
+    AvailabilityService:
+      type: object
+      required: [service_id, server_id, uptime_ratio, observed_seconds, down_seconds, maintenance_seconds, episodes, days]
+      properties:
+        service_id: { type: string }
+        name: { type: string }
+        server_id: { type: string, description: The host server. }
+        uptime_ratio: { type: [number, "null"] }
+        observed_seconds: { type: integer, format: int64 }
+        down_seconds: { type: integer, format: int64 }
+        maintenance_seconds: { type: integer, format: int64 }
+        episodes:
+          type: array
+          items: { $ref: "#/components/schemas/AvailabilityEpisode" }
+        days:
+          type: array
+          items:
+            type: object
+            required: [day, state]
+            properties:
+              day: { type: string, format: date }
+              state: { type: string, description: Worst observed state of that UTC day; empty means no observation. }
+
     AvailabilityEpisode:
       type: object
       required: [server_id, started_at, seconds, ongoing, state]
       properties:
         server_id: { type: string }
         server_name: { type: string }
+        service_id: { type: string, description: Set on a service episode; server_id is then the host. }
         started_at: { type: string, format: date-time }
         ended_at:
           type: string
@@ -17878,6 +20064,48 @@ components:
             cooldown_seconds:
               type: integer
               example: 900
+        provider_availability:
+          type: object
+          required: [state]
+          properties:
+            state:
+              type: string
+              enum: [available, unavailable, unknown]
+            reason_code:
+              type: string
+              example: provider_capacity_exhausted
+            checked_at:
+              type: string
+              format: date-time
+            retry_at:
+              type: string
+              format: date-time
+
+    ManagedServerLocation:
+      type: object
+      required: [id, country_code, place, eu, provider_regions]
+      properties:
+        id:
+          type: string
+          example: europe
+        country_code:
+          type: string
+          description: ISO 3166-1 alpha-2 country code.
+          example: DE
+        place:
+          type: string
+          example: Frankfurt
+        eu:
+          type: boolean
+          description: Whether the servers here are inside the European Union.
+        default:
+          type: boolean
+          description: The location of an order that names no region.
+        provider_regions:
+          type: object
+          description: Region of every provider that creates servers here, keyed by provider ID. An absent provider creates none here.
+          additionalProperties: { type: string }
+          example: { ionos: de/fra/2, centron: de-fra, gcp: europe-west3 }
 
     MonthlyRuntimeOffering:
       type: object
@@ -17895,6 +20123,18 @@ components:
         image:
           type: string
           example: ubuntu-26.04
+        provider_order:
+          type: array
+          description: Default order in which a new server starts at a provider. The first provider with free capacity is the default; every listed provider can be chosen.
+          items:
+            type: string
+            enum: [centron, gcp, ionos]
+          example: [ionos, gcp, centron]
+        locations:
+          type: array
+          description: Every place this account can order the offering in, default first.
+          items:
+            $ref: "#/components/schemas/ManagedServerLocation"
         provider_packages:
           type: object
           description: Provisioned packages keyed by provider ID. An absent pair is unsupported.
@@ -18702,7 +20942,7 @@ components:
       properties:
         provider_id:
           type: string
-          enum: [centron, ionos]
+          enum: [centron, gcp, ionos]
         budget_key:
           type: string
           const: cloud.runtime.credits
@@ -18732,12 +20972,12 @@ components:
       properties:
         provider_id:
           type: string
-          enum: [centron, ionos]
+          enum: [centron, gcp, ionos]
           description: Canonical executable provider identifier; historical display aliases are rejected.
         provider_region:
           type: string
           maxLength: 128
-          description: Provider region. For IONOS this is normalized to the canonical datacenter identifier.
+          description: Region of the provider in the chosen location, from `provider_regions` of the offering's `locations`; without it the default location. For IONOS this is normalized to the canonical datacenter identifier. A region the provider has no managed servers in is refused with 400, a region outside the EU for an account with EU data residency with 403 and reason_code managed_location_outside_eu.
         ionos_datacenter:
           type: string
           maxLength: 128
@@ -18794,7 +21034,7 @@ components:
           description: Exact native provider-control operation correlation.
         provider_id:
           type: string
-          enum: [centron, ionos]
+          enum: [centron, gcp, ionos]
         provider_region: { type: string }
         ionos_datacenter: { type: string }
         node_role:
@@ -19035,6 +21275,40 @@ components:
           type: string
         stack_id:
           type: string
+        operation:
+          type: string
+          description: The service action or StackKit lifecycle operation the job runs, for example `application_update`.
+        server_id:
+          type: string
+          description: The server the job acts on, when it recorded one.
+        service_id:
+          type: string
+          description: The service the job acts on (install, update, start, stop, backup ...).
+        service_key:
+          type: string
+        service_name:
+          type: string
+          description: Name of the service the job acts on; falls back to its key.
+        target_version:
+          type: string
+          description: The release an application update installs.
+        phases:
+          type: array
+          description: The phases of a StackKit lifecycle job, from its recorded runtime lifecycle.
+          items: { $ref: "#/components/schemas/JobPhase" }
+        current_phase: { type: string }
+        phase_index:
+          type: integer
+          minimum: 1
+          description: 1-based position of `current_phase` in `phases`.
+        phase_count: { type: integer, minimum: 1 }
+        estimated_completion_at:
+          type: string
+          format: date-time
+          description: >-
+            Only for a running job: started_at plus the median duration of the last
+            completed jobs of the same type and operation. Omitted with fewer than
+            three such jobs. It may lie in the past when the job runs longer than usual.
         wait_reason:
           type: string
           enum: [waiting_enrollment]
@@ -19120,6 +21394,96 @@ components:
         superseded_by_job_id:
           type: string
           description: Replacement job that took over this job through exact-target recovery.
+
+    JobPhase:
+      type: object
+      required: [id, status]
+      properties:
+        id: { type: string }
+        status: { type: string, enum: [pending, running, completed, failed, skipped] }
+        message: { type: string }
+        observed_at: { type: string, format: date-time }
+
+    ServerMaintenanceWindowView:
+      type: object
+      required: [active]
+      description: The owner's maintenance window of the machine; the times and reason are present only while active.
+      properties:
+        active: { type: boolean }
+        starts_at: { type: string, format: date-time }
+        ends_at: { type: string, format: date-time }
+        reason: { type: string }
+
+    ServerMaintenanceWindowRequest:
+      type: object
+      required: [ends_at]
+      additionalProperties: false
+      properties:
+        ends_at: { type: string, format: date-time, description: In the future, at most 7 days from now. }
+        reason: { type: string, maxLength: 200 }
+
+    ServerMaintenanceWindowState:
+      type: object
+      required: [server_id, maintenance]
+      properties:
+        server_id: { type: string }
+        maintenance: { $ref: "#/components/schemas/ServerMaintenanceWindowView" }
+
+    MonitorEnvelope:
+      type: object
+      required: [version, generated_at, scope_state]
+      properties:
+        version: { type: string, enum: ["1"] }
+        generated_at: { type: string, format: date-time }
+        scope_state: { type: string, enum: ["ok"] }
+
+    MonitorHistory:
+      allOf:
+        - $ref: "#/components/schemas/MonitorEnvelope"
+        - type: object
+          required: [range, step_seconds, servers]
+          properties:
+            range: { type: string, enum: ["1h", "24h", "7d", "30d"] }
+            step_seconds: { type: integer }
+            servers:
+              type: array
+              items:
+                type: object
+                required: [server_id, points]
+                properties:
+                  server_id: { type: string }
+                  points:
+                    type: array
+                    items:
+                      type: object
+                      required: [t]
+                      properties:
+                        t: { type: string, format: date-time }
+                        cpu: { type: number, minimum: 0, maximum: 100 }
+                        memory: { type: number, minimum: 0, maximum: 100 }
+                        disk: { type: number, minimum: 0, maximum: 100 }
+
+    MonitorEvents:
+      allOf:
+        - $ref: "#/components/schemas/MonitorEnvelope"
+        - type: object
+          required: [events]
+          properties:
+            events:
+              type: array
+              items:
+                type: object
+                required: [at, kind, id, name, server_id, field, from, to]
+                properties:
+                  at: { type: string, format: date-time }
+                  kind: { type: string, enum: [server, service, backup, maintenance, certificate] }
+                  id: { type: string, description: The server, service, backup job or domain the event is about. }
+                  name: { type: string }
+                  server_id: { type: string }
+                  field: { type: string, enum: [health, connection, lifecycle, run, timeline, tls] }
+                  from: { type: string }
+                  to: { type: string }
+                  reason_code: { type: string }
 
     JobEnvelope:
       type: object

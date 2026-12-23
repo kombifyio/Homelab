@@ -377,7 +377,10 @@ paths:
         the node's `update_setting`, `tested`, `advisories` and
         `security_fix`; `not_verified` counts applications whose facts are
         not verified and `vulnerable` lists affected services without an
-        offered update. Homelab is the only editor of the update setting.
+        offered update. A newer version of an application's own database or
+        cache is `database_upgrade` with its `recommendation`,
+        `newer_versions` and `supported_until`; it moves only when the owner
+        starts it in Homelab. Homelab is the only editor of the update setting.
       responses:
         "200":
           description: Owner-scoped update facts
@@ -1214,6 +1217,14 @@ components:
             threshold: { type: integer, const: 3 }
             window_seconds: { type: integer, const: 900 }
             cooldown_seconds: { type: integer, const: 900 }
+        provider_availability:
+          type: object
+          required: [state]
+          properties:
+            state: { type: string, enum: [available, unavailable, unknown] }
+            reason_code: { type: string }
+            checked_at: { type: string, format: date-time }
+            retry_at: { type: string, format: date-time }
     RuntimeSummary:
       type: object
       required: [version, generated_at, servers, services]
@@ -1470,7 +1481,42 @@ components:
                     properties:
                       state: { type: string, enum: ["verified", "stale", "unknown"] }
                       verified_at: { type: string, format: date-time }
-                  offsite_configured: { type: boolean }
+                  remote_copy:
+                    type: object
+                    description: >-
+                      The copy of the home's backup in the store that comes with its owner's plan. Absent while
+                      nothing is known about the plan. first_copy_at, last_copy_at and size_bytes are absent before
+                      the first finished copy.
+                    required: [state, photos_included, waiting_for_update, own_hardware, recovery_key_missing, photos]
+                    properties:
+                      state: { type: string, enum: ["not_included", "pending", "running", "present", "paused", "ending"] }
+                      cadence: { type: string, enum: ["daily", "weekly"] }
+                      photos_included: { type: boolean }
+                      first_copy_at: { type: string, format: date-time }
+                      last_copy_at: { type: string, format: date-time }
+                      size_bytes: { type: integer, minimum: 0 }
+                      home_record_at: { type: string, format: date-time }
+                      next_copy_at: { type: string, format: date-time }
+                      last_failure_at: { type: string, format: date-time }
+                      last_failure_reason: { type: string, enum: ["server_unreachable", "failed"] }
+                      waiting_for_update: { type: boolean }
+                      kept_until: { type: string, format: date-time }
+                      own_hardware: { type: boolean }
+                      recovery_key_missing: { type: boolean }
+                      photos:
+                        type: array
+                        items:
+                          type: object
+                          required: [app, component, state, size_bytes]
+                          properties:
+                            app: { type: string }
+                            component: { type: string }
+                            state: { type: string, enum: ["succeeded", "running", "failed", "waiting-for-first-copy", "unknown"] }
+                            last_copy_at: { type: string, format: date-time }
+                            size_bytes: { type: integer, minimum: 0 }
+                  offsite_configured:
+                    type: boolean
+                    description: True once a finished remote copy exists that can still be read.
                   offsite_stored_bytes: { type: integer, minimum: 0 }
                   offsite_measured_at: { type: string, format: date-time }
                   schedule:
@@ -1480,13 +1526,19 @@ components:
                       cadence: { type: string, enum: ["hourly", "daily", "weekly"] }
                       enabled: { type: boolean }
                       last_run_at: { type: string, format: date-time }
+                      remote_copy_denied_at:
+                        type: string
+                        format: date-time
+                        description: >-
+                          The newest slot when admission refused it, so no remote copy was made; absent after an
+                          admitted slot.
+                      remote_copy_denied_reason: { type: string }
                       next_run_at:
                         type: string
                         format: date-time
                         description: >-
-                          The slot the backup scheduler dispatches next; absent while the schedule is disabled or the
-                          slot is unknown. In the past when the slot is due and not yet dispatched. Admission can still
-                          refuse the run at that slot.
+                          The slot dispatched next. In the past when the slot is due and not yet dispatched. Admission
+                          can still refuse the run at that slot.
                   recent:
                     type: array
                     items:
@@ -1541,9 +1593,15 @@ components:
                             current: { type: string }
                             latest: { type: string }
                             source: { type: string, enum: [image_tag, image_label, stackkit, image_digest] }
-                            update_mode: { type: string, enum: [stackkit_upgrade, adopt_required, unavailable, application_update, bundled] }
+                            update_mode: { type: string, enum: [stackkit_upgrade, adopt_required, unavailable, application_update, bundled, database_upgrade] }
                             update_setting: { type: string, enum: [ask, automatic, with_stackkits_releases] }
                             tested: { type: boolean }
+                            supported_until: { type: string, format: date-time }
+                            latest_digest: { type: string }
+                            recommendation: { $ref: "#/components/schemas/ApplicationRecommendation" }
+                            newer_versions:
+                              type: array
+                              items: { $ref: "#/components/schemas/ApplicationVersionOffer" }
                             advisories:
                               type: array
                               items: { $ref: "#/components/schemas/ApplicationAdvisory" }
@@ -1747,6 +1805,27 @@ components:
         url: { type: string, format: uri, description: The advisory's link as the verified feed states it. }
         affects: { type: string, enum: [installed, unknown] }
         high: { type: boolean }
+    ApplicationRecommendation:
+      type: object
+      description: kombify's opinion on moving to one version, with its reason.
+      required: [verdict, reason, step]
+      properties:
+        verdict: { type: string, enum: [recommended, wait, not_recommended] }
+        reason: { type: string, enum: [checked, security_fix, settled, too_new, age_unknown, major, pre_release, vulnerable, end_of_support] }
+        step: { type: string, enum: [patch, minor, major] }
+        available_since: { type: string, format: date-time }
+        settled_at: { type: string, format: date-time }
+    ApplicationVersionOffer:
+      type: object
+      description: One newer version. Without a `digest` it cannot be installed by its version.
+      required: [version, tested]
+      properties:
+        version: { type: string }
+        digest: { type: string }
+        tested: { type: boolean }
+        release_notes_url: { type: string, format: uri }
+        published_at: { type: string }
+        recommendation: { $ref: "#/components/schemas/ApplicationRecommendation" }
     UsageBudgets:
       type: object
       required: [budgets]

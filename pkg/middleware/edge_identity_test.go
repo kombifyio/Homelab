@@ -14,6 +14,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/DATA-DOG/go-sqlmock"
 	"github.com/kombifyio/homelab/internal/gocommon/dataprofile"
 	commonedgeauth "github.com/kombifyio/homelab/internal/gocommon/edgeauth"
 	"github.com/kombifyio/homelab/internal/gocommon/edgeauth/edgeauthtest"
@@ -311,11 +312,10 @@ func TestEdgeIdentityMiddleware_EdgeAuth_AttachesRequestBoundHomelabDecision(t *
 	e.Request.Header.Set(commonedgeauth.HeaderUserID, "auth0|owner-1")
 	e.Request.Header.Set(commonedgeauth.HeaderOrgID, "tenant-1")
 	e.Request.Header.Set(commonedgeauth.HeaderRequestID, "request-1")
-	e.Request.Header.Set(commonedgeauth.HeaderEntitlements, "homelab.managed.runtime,homelab.managed.runtime.cloudkit,homelab.managed.runtime.ionos")
+	e.Request.Header.Set(commonedgeauth.HeaderEntitlements, "homelab.managed.runtime,homelab.managed.runtime.cloudkit")
 	attachSignedHomelabDecision(t, e, testEdgeAuthSecret, testEdgeFlagsSecret, "flags-primary", map[string]bool{
 		"homelab.managed.runtime":          true,
 		"homelab.managed.runtime.cloudkit": true,
-		"homelab.managed.runtime.ionos":    true,
 	}, map[string]any{
 		commonedgeauth.CloudRuntimeCreditsBudgetName: map[string]any{
 			"managed_servers": map[string]any{"mode": "limited", "limit": 3},
@@ -2026,5 +2026,61 @@ func TestReverifyEdgeEnvelope_PreservesHopFault(t *testing.T) {
 				t.Fatalf("hop fault=%v, error=%v", got, err)
 			}
 		})
+	}
+}
+
+// Exercise the real SQL guard and signed envelope on both replicas. Only the
+// SQL execution results are scripted: one claim, a conflict, and an outage.
+func TestEdgeIdentitySharedReplayGuard(t *testing.T) {
+	db, mock, err := sqlmock.New()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	const claim = "INSERT INTO homelab_edge_nonces "
+	newReplica := func() func(*httpx.Event) error {
+		t.Helper()
+		mock.ExpectExec(claim).WillReturnResult(sqlmock.NewResult(0, 1)) // startup
+		guard, err := NewEdgeReplayGuard(t.Context(), db, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return EdgeIdentityMiddlewareWithReplayGuard(&config.Config{
+			DeploymentMode: config.ModeSaaS, EdgeAuthSecret: testEdgeAuthSecret,
+		}, guard)
+	}
+	first, second := newReplica(), newReplica()
+	signed := func() *http.Request {
+		return signHomelabHop(t, "owner", "tenant", map[string]bool{"homelab.inventory.read": true}).Request
+	}
+	check := func(replica func(*httpx.Event) error, req *http.Request, want int) {
+		t.Helper()
+		rec := httptest.NewRecorder()
+		e := &httpx.Event{Request: req.Clone(t.Context()), Response: rec}
+		if err := replica(e); err != nil {
+			t.Fatal(err)
+		}
+		if rec.Code != want || IsEdgeAuthenticated(e.Request.Context()) != (want == http.StatusOK) {
+			t.Fatalf("status=%d want=%d, authenticated=%t", rec.Code, want, IsEdgeAuthenticated(e.Request.Context()))
+		}
+	}
+	request := signed()
+	key := "primary\x1f" + request.Header.Get(commonedgeauth.HeaderEdgeNonce)
+	mock.ExpectExec(claim).WithArgs(key, sqlmock.AnyArg(), sqlmock.AnyArg()).WillReturnResult(sqlmock.NewResult(0, 1))
+	check(first, request, http.StatusOK)
+	mock.ExpectExec(claim).WithArgs(key, sqlmock.AnyArg(), sqlmock.AnyArg()).WillReturnResult(sqlmock.NewResult(0, 0))
+	check(second, request, http.StatusUnauthorized)
+	mock.ExpectExec(claim).WillReturnError(errors.New("nonce store offline"))
+	check(second, signed(), http.StatusUnauthorized)
+
+	mock.ExpectExec(claim).WillReturnError(errors.New("nonce table missing"))
+	if guard, err := NewEdgeReplayGuard(t.Context(), db, 0); err == nil || guard != nil {
+		t.Fatal("startup accepted an unavailable nonce table")
+	}
+	if guard, err := NewEdgeReplayGuard(t.Context(), nil, 0); err == nil || guard != nil {
+		t.Fatal("startup accepted a missing PostgreSQL pool")
+	}
+	if err := mock.ExpectationsWereMet(); err != nil {
+		t.Fatal(err)
 	}
 }

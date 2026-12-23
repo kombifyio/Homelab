@@ -225,6 +225,8 @@ func stopRuntimeLifecycle(
 	runRuntimeShutdownSequence(
 		handles.providerControl,
 		func() {
+			// It enqueues jobs, so it ends before the queue does.
+			handles.automaticUpdates.stopAndWait()
 			orch.Stop()
 			handles.background.stopAndWait()
 		},

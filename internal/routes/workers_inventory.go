@@ -3,8 +3,10 @@ package routes
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"log/slog"
 	"net/http"
+	"slices"
 	"strings"
 	"time"
 
@@ -14,8 +16,10 @@ import (
 	ksapi "github.com/kombifyio/homelab/pkg/api"
 	"github.com/kombifyio/homelab/pkg/appcatalog"
 	"github.com/kombifyio/homelab/pkg/controlplane"
+	"github.com/kombifyio/homelab/pkg/guardbinding"
 	"github.com/kombifyio/homelab/pkg/guardidentity"
 	"github.com/kombifyio/homelab/pkg/guardlayout"
+	"github.com/kombifyio/homelab/pkg/guardreach"
 	"github.com/kombifyio/homelab/pkg/httpx"
 	"github.com/kombifyio/homelab/pkg/releasechannel"
 	"github.com/kombifyio/homelab/pkg/runtimeconvergence"
@@ -64,6 +68,7 @@ type workerInventoryRequest struct {
 	StackKitVersion  string          `json:"stackkit_version"`
 	StackKitMode     string          `json:"stackkit_mode"`
 	Domain           string          `json:"domain"`
+	SignInOriginURL  string          `json:"sign_in_origin_url,omitempty"`
 	ManifestObserved bool            `json:"manifest_observed"`
 	// ManifestServiceCount distinguishes "manifest declares zero services"
 	// (legitimate prune-to-zero) from "probing produced none" (no evidence).
@@ -72,8 +77,9 @@ type workerInventoryRequest struct {
 	// actually ran on this host. It separates "the host runs nothing we can
 	// see" from "discovery produced no evidence at all", which an empty
 	// services array cannot express on its own.
-	DiscoveryObserved bool `json:"discovery_observed"`
-	DiscoveryComplete bool `json:"discovery_complete"`
+	DiscoveryObserved       bool `json:"discovery_observed"`
+	DiscoveryComplete       bool `json:"discovery_complete"`
+	DockerDiscoveryComplete bool `json:"docker_discovery_complete"`
 	// DiscoveredServiceCount is how many unmanaged services the Guard
 	// enumerated before any control-plane filtering.
 	DiscoveredServiceCount int `json:"discovered_service_count"`
@@ -86,6 +92,14 @@ type workerInventoryRequest struct {
 	OpenPorts               []string                     `json:"open_ports"`
 	PortsObserved           bool                         `json:"ports_observed"`
 	InventoryMaterialDigest string                       `json:"inventory_material_digest,omitempty"`
+	// TerminalEligibility is the executor's per-container terminal fact
+	// (design 9.5), computed with the rule it enforces at open. It is stored
+	// on the matching service runtime rows as evidence and decides nothing:
+	// the host checks again at every open.
+	TerminalEligibility []guardbinding.TerminalEligibility `json:"terminal_eligibility,omitempty"`
+	// MeasuredAfterCommands names the changing commands that had ended on the
+	// server before it began this measurement. An older Guard sends none.
+	MeasuredAfterCommands []string `json:"measured_after_commands,omitempty"`
 }
 
 type workerInventoryHost struct {
@@ -115,6 +129,8 @@ type workerInventoryHost struct {
 	Hardware *httpguard.HostHardware `json:"hardware,omitempty"`
 	// Volumes are mounted filesystems other than the root disk.
 	Volumes []httpguard.HostVolume `json:"volumes,omitempty"`
+	// StorageCapacity is the observed data-root filesystem and free GiB.
+	StorageCapacity *httpguard.HostStorageCapacity `json:"storage_capacity,omitempty"`
 }
 
 type workerInventoryService struct {
@@ -155,6 +171,18 @@ type workerInventoryService struct {
 	// own port; both feed pkg/appcatalog recognition on read.
 	Labels      map[string]string `json:"labels"`
 	Fingerprint string            `json:"fingerprint"`
+	// ObservedRelations are the per-service relations the Guard read, each
+	// with its own observed_complete (httpguard.ObservedRelation). An older
+	// Guard sends none.
+	ObservedRelations map[string]workerInventoryRelation `json:"observed_relations"`
+	// omitted names the container-supplied texts normalize left out because
+	// they may not be stored.
+	omitted []string
+}
+
+type workerInventoryRelation struct {
+	Members          []string `json:"members"`
+	ObservedComplete bool     `json:"observed_complete"`
 }
 
 type workerInventoryEndpoint struct {
@@ -238,6 +266,7 @@ func (h workerRouteHandlers) inventory(e *httpx.Event) error {
 	if commitErr != nil || !proceed {
 		return commitErr
 	}
+	logOmittedInventoryTexts(id, req.Services)
 	if committed.revision == 0 {
 		if compatibilityErr := h.persistInventoryCompatibilityViews(e, *committed.worker, nodeID, req, committed.observedAt); compatibilityErr != nil {
 			return compatibilityErr
@@ -250,6 +279,7 @@ func (h workerRouteHandlers) inventory(e *httpx.Event) error {
 		h.queueNetworkRebind(e.Request.Context(), committed.worker, move)
 	}
 	h.notifyApplicationVulnerabilities(e.Request.Context(), committed.worker, nodeID, req.Services)
+	h.observeStackedApplications(e.Request.Context(), committed.worker, nodeID, req.Services)
 	if h.connectorReconciler != nil && committed.worker.Capabilities["identity_binding"] == controlplane.IdentityBindingHostKey {
 		h.connectorReconciler.ReconcileApplicationConnectors(e.Request.Context(), committed.worker.TenantID, committed.worker.OwnerSubjectID, committed.worker.StackID, nodeID)
 	}
@@ -327,6 +357,7 @@ func (h workerRouteHandlers) inventoryUnchanged(e *httpx.Event) error {
 	})
 	if touchErr != nil {
 		if errors.Is(touchErr, controlplane.ErrConflict) {
+			slog.Warn("guard_inventory_refused", "runtime_agent_id", id, "stage", "freshness", "reason_code", guardInventoryConflictReason(touchErr))
 			return httpx.Error(e, http.StatusConflict, ksapi.ErrCodeConflict, "Guard inventory conflicts with the accepted source position", map[string]any{
 				walletAuditReasonKey: guardInventoryConflictReason(touchErr),
 			})
@@ -415,6 +446,7 @@ func (h workerRouteHandlers) commitWorkerInventory(
 			// Every distinct admission conflict used to collapse into one opaque
 			// message, so a permanently rejected agent looked identical to a
 			// benign race. The bounded reason names the failing invariant.
+			slog.Warn("guard_inventory_refused", "runtime_agent_id", authCtx.RuntimeAgentID, "stage", "projection", "reason_code", guardInventoryConflictReason(projectionErr))
 			return committedWorkerInventory{}, false, httpx.Error(e, http.StatusConflict, ksapi.ErrCodeConflict, "Guard inventory conflicts with the accepted source position", map[string]any{
 				walletAuditReasonKey: guardInventoryConflictReason(projectionErr),
 			})
@@ -546,6 +578,15 @@ func (req *workerInventoryRequest) normalize(runtimeAgentID string) error {
 		services = append(services, req.Services[i])
 	}
 	req.Services = services
+	// A malformed terminal fact is dropped whole, never partly kept: the rows
+	// then carry no eligibility evidence, which nothing reads as eligible.
+	if guardbinding.ValidateTerminalEligibility(req.TerminalEligibility) != nil {
+		req.TerminalEligibility = nil
+	}
+	if len(req.MeasuredAfterCommands) > httpguard.MaxMeasuredAfterCommands ||
+		slices.ContainsFunc(req.MeasuredAfterCommands, func(id string) bool { return len(id) > 128 }) {
+		req.MeasuredAfterCommands = nil
+	}
 	for i := range req.Endpoints {
 		req.Endpoints[i].normalize()
 	}
@@ -578,11 +619,45 @@ func (svc *workerInventoryService) normalize() {
 	svc.Role = strings.ToLower(strings.TrimSpace(svc.Role))
 	svc.Lifecycle = strings.ToLower(strings.TrimSpace(svc.Lifecycle))
 	svc.OperationalImpact = strings.ToLower(strings.TrimSpace(svc.OperationalImpact))
-	svc.InternalAddress = boundedInternalServiceAddress(svc.InternalAddress)
+	if bounded := boundedInternalServiceAddress(svc.InternalAddress); bounded == "" && strings.TrimSpace(svc.InternalAddress) != "" {
+		// An internal address this read drops names a port nobody can check.
+		if relation, ok := svc.ObservedRelations[observedRelationExposesPort]; ok {
+			relation.ObservedComplete = false
+			svc.ObservedRelations[observedRelationExposesPort] = relation
+		}
+		svc.InternalAddress = ""
+	} else {
+		svc.InternalAddress = bounded
+	}
 	svc.RuntimeIdentity = boundedStringMap(svc.RuntimeIdentity, 16, 128, 1024)
+	svc.omitUnstorable()
 	svc.Actions = canonicalServiceActions(svc.Actions)
 	for i := range svc.Endpoints {
 		svc.Endpoints[i].normalize()
+	}
+}
+
+// omitUnstorable leaves out what a container's own labels supplied and the
+// store refuses, so one such text never costs the server its whole report.
+func (svc *workerInventoryService) omitUnstorable() {
+	texts, omitted := controlplane.SecretFreeLabels(map[string]string{
+		"application_display_name": svc.ApplicationDisplayName, "image_version": svc.ImageVersion, "description": svc.Description,
+	})
+	svc.ApplicationDisplayName, svc.ImageVersion, svc.Description = texts["application_display_name"], texts["image_version"], texts["description"]
+	svc.omitted = omitted
+	svc.RuntimeIdentity, omitted = controlplane.SecretFreeLabels(svc.RuntimeIdentity)
+	svc.omitted = append(svc.omitted, omitted...)
+	svc.Labels, omitted = controlplane.SecretFreeLabels(appcatalog.RecognitionLabels(svc.Labels))
+	svc.omitted = append(svc.omitted, omitted...)
+}
+
+// logOmittedInventoryTexts names what an accepted report left out. Names only:
+// a value may hold what the rule keeps out.
+func logOmittedInventoryTexts(agentID string, services []workerInventoryService) {
+	for _, svc := range services {
+		if len(svc.omitted) > 0 {
+			slog.Info("guard_inventory_labels_omitted", "runtime_agent_id", agentID, "service", fmt.Sprintf("%.128s", svc.Name), "labels", svc.omitted)
+		}
 	}
 }
 
@@ -889,7 +964,7 @@ func inventoryWorker(authCtx runtimeAgentAuthContext, req workerInventoryRequest
 		Resources: map[string]any{
 			workerInventoryHostKey:      inventoryHostMap(req.Host),
 			workerInventoryEndpointsKey: inventoryEndpoints(req.Endpoints),
-			"deployment":                inventoryDeploymentMetadata(req),
+			"deployment":                inventoryWorkerDeploymentMetadata(authCtx, req),
 		},
 	}
 	if existing := authCtx.Worker; existing != nil {
@@ -1105,6 +1180,10 @@ func buildInventoryRegistryProjection(worker controlplane.Worker, nodeID string,
 		Metadata:   nodeMetadata,
 	}
 	projectedServices := make([]controlplane.GuardInventoryServiceProjection, 0, len(req.Services))
+	terminalByName := make(map[string]guardbinding.TerminalEligibility, len(req.TerminalEligibility))
+	for _, entry := range req.TerminalEligibility {
+		terminalByName[entry.Name] = entry
+	}
 	for index, svc := range req.Services {
 		serviceKey := normalizeServiceKey(firstNonEmpty(svc.ServiceID, svc.Key, svc.Name))
 		serviceID := runtimeidentity.ServiceID(worker.StackID, nodeID, serviceKey, svc.Instance)
@@ -1142,12 +1221,15 @@ func buildInventoryRegistryProjection(worker controlplane.Worker, nodeID string,
 		if svc.Description != "" {
 			serviceMetadata["description"] = svc.Description
 		}
-		if labels := appcatalog.RecognitionLabels(svc.Labels); len(labels) > 0 {
-			serviceMetadata[serviceRecognitionLabelsKey] = labels
+		if len(svc.Labels) > 0 {
+			serviceMetadata[serviceRecognitionLabelsKey] = svc.Labels
 		}
 		if fingerprint := boundedFingerprint(svc.Fingerprint); fingerprint != "" {
 			serviceMetadata[serviceFingerprintKey] = fingerprint
 		}
+		// Always written, so a report without relations (an older Guard, a
+		// unit no probe reads) replaces what an earlier report stored.
+		serviceMetadata[serviceObservedRelationsKey] = inventoryObservedRelations(svc.ObservedRelations)
 		if inventoryRevision > 0 {
 			serviceMetadata["inventory_revision"] = inventoryRevision
 		}
@@ -1170,6 +1252,9 @@ func buildInventoryRegistryProjection(worker controlplane.Worker, nodeID string,
 			"reported_service_id": svc.ID, "container_id": svc.ContainerID,
 			"platform_id": svc.PlatformID, "platform_type": svc.PlatformType,
 		})
+		if evidence := inventoryTerminalEligibility(svc, terminalByName); evidence != nil {
+			runtimeMetadata[serviceTerminalEligibilityKey] = evidence
+		}
 		projectedServices = append(projectedServices, controlplane.GuardInventoryServiceProjection{
 			Legacy: serviceRecord,
 			Runtime: controlplane.ServiceRuntime{
@@ -1185,6 +1270,30 @@ func buildInventoryRegistryProjection(worker controlplane.Worker, nodeID string,
 		})
 	}
 	return node, projectedServices
+}
+
+// serviceTerminalEligibilityKey holds a service runtime row's terminal
+// eligibility evidence (design 9.5).
+const serviceTerminalEligibilityKey = "terminal_eligibility"
+
+// inventoryTerminalEligibility is the terminal evidence of one reported
+// service: the executor's verdict for the container the row names, matched by
+// the container name a terminal opens by. It is as fresh as the row's own
+// inventory observation, which it is part of: the Guard's material digest
+// covers it, so an unchanged inventory that is only touched keeps it current.
+// A row whose measured container ID differs from the verdict's names another
+// container and gets none, and so does a row without a container.
+func inventoryTerminalEligibility(svc workerInventoryService, byName map[string]guardbinding.TerminalEligibility) map[string]any {
+	name := strings.TrimPrefix(svc.RuntimeIdentity["container_name"], "/")
+	entry, ok := byName[name]
+	if name == "" || !ok || (svc.ContainerID != "" && svc.ContainerID != entry.ID) {
+		return nil
+	}
+	evidence := map[string]any{"eligible": entry.Eligible}
+	if entry.Reason != "" {
+		evidence["reason"] = entry.Reason
+	}
+	return evidence
 }
 
 // inventoryServiceSource resolves the provenance of one Guard-reported
@@ -1404,7 +1513,25 @@ func inventoryHostMap(host workerInventoryHost) map[string]any {
 	if volumes := inventoryVolumeMaps(host.Volumes); len(volumes) > 0 {
 		out["volumes"] = volumes
 	}
+	if storageCap := inventoryStorageCapacityMap(host.StorageCapacity); storageCap != nil {
+		out["storage_capacity"] = storageCap
+	}
 	return out
+}
+
+func inventoryStorageCapacityMap(cap *httpguard.HostStorageCapacity) map[string]any {
+	clean := httpguard.SanitizeHostStorageCapacity(cap)
+	if clean == nil {
+		return nil
+	}
+	return map[string]any{
+		"source_ref":         clean.SourceRef,
+		"path":               clean.Path,
+		"free_gib":           clean.FreeGiB,
+		"filesystem_type":    clean.FilesystemType,
+		"filesystem_class":   clean.FilesystemClass,
+		"supports_ownership": clean.SupportsOwnership,
+	}
 }
 
 func inventoryVolumeMaps(volumes []httpguard.HostVolume) []map[string]any {
@@ -1458,6 +1585,30 @@ func inventoryDeploymentMetadata(req workerInventoryRequest) map[string]any {
 	return metadata
 }
 
+// inventoryWorkerDeploymentMetadata records the Guard-observed StackKit
+// deployment metadata on the worker row, admitting sign_in_origin_url only
+// from a host-key-bound Guard whose access manifest was observed on a
+// non-local-only domain and whose origin passes guardreach.ParseSignInOrigin
+// (D-2026-12-16-08, D-2026-12-17-01).
+func inventoryWorkerDeploymentMetadata(authCtx runtimeAgentAuthContext, req workerInventoryRequest) map[string]any {
+	metadata := inventoryDeploymentMetadata(req)
+	if authCtx.IdentityBinding != controlplane.IdentityBindingHostKey || !req.ManifestObserved {
+		return metadata
+	}
+	if guardreach.IsLocalOnlyDomain(req.Domain) {
+		return metadata
+	}
+	origin, ok := guardreach.ParseSignInOrigin(strings.TrimSpace(req.SignInOriginURL))
+	if !ok {
+		return metadata
+	}
+	if metadata == nil {
+		metadata = map[string]any{}
+	}
+	metadata["sign_in_origin_url"] = origin
+	return metadata
+}
+
 func inventoryServices(services []workerInventoryService) []map[string]any {
 	out := make([]map[string]any, 0, len(services))
 	for _, svc := range services {
@@ -1491,6 +1642,7 @@ func inventoryServices(services []workerInventoryService) []map[string]any {
 			"operational_impact":        svc.OperationalImpact,
 			"internal_address":          svc.InternalAddress,
 			"runtime_identity":          svc.RuntimeIdentity,
+			serviceObservedRelationsKey: inventoryObservedRelations(svc.ObservedRelations),
 		})
 	}
 	return out

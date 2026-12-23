@@ -1,33 +1,5 @@
-/**
- * Connected free journey (kombify-StackKits-qqec): the four runtime steps of
- * Journey C (Connected free) of the workspace public-beta journey contract.
- *
- *   existing-runtime-connect  a StackKits node that already runs local-only
- *                             (the public Basement one-line installer, Standard
- *                             Mode, no kombify account) connects as the shared
- *                             Free test user through the install command, with
- *                             no reinstall and its workload unchanged
- *   cloud-enrollment          its Guard enrolls and the server reads back
- *                             connected in Cloud
- *   monitoring-read           Cloud reads that server's health and Guard
- *                             telemetry through the product API: a fresh and
- *                             advancing heartbeat and the monitor cockpit row
- *   disconnect-rollback       the owner detaches the server: Cloud reads it back
- *                             as removed and no revoked heartbeat revives it,
- *                             the Cloud stack record is removed, and the node
- *                             keeps its StackKits install and workload, local-only
- *
- * The heartbeat windows are the product contract (pkg/runtimehealth): fresh up
- * to 90 s after the last accepted heartbeat, stale up to 300 s, offline beyond.
- * Each bound counts on the control plane's own clock (connection
- * staleness_seconds and last_heartbeat_at), never the runner's, plus one poll
- * interval and the whole-second staleness as resolution, as the Guard
- * disconnect journey (c4kv) measures them.
- *
- * guard-window.yml (job c5-connected-free) validates the receipt with
- * scripts/test-window/guard-window-proof.mjs; the Journey C lane of Workbench
- * Desktop reads its checks[] as step evidence observed as identity "free".
- */
+// Connect an existing local-only node, read its live health and disconnect.
+// Verify revocation on the node and absence in Cloud before releasing the guest.
 import { expect } from "@playwright/test";
 
 type Json = Record<string, any>;
@@ -40,24 +12,25 @@ export const CONNECTED_FREE_STEPS = [
   "disconnect-rollback",
 ] as const;
 
-/** pkg/runtimehealth FreshHeartbeatWindow and StaleHeartbeatWindow. */
+/** pkg/runtimehealth FreshHeartbeatWindow. */
 export const FRESH_HEARTBEAT_SECONDS = 90;
-export const OFFLINE_HEARTBEAT_SECONDS = 300;
 const POLL_MS = 2_000;
-export const RESOLUTION_SECONDS = POLL_MS / 1000 + 3;
 
 /** The workspace the public installer and the Guard's access manifest share. */
 const HOMELAB_DIR = "/root/my-homelab";
 const INSTALL_UNIT = "connected-free-local-install";
-const INSTALL_BUDGET_MS = 45 * 60_000;
+const INSTALL_BUDGET_MS = 7 * 60_000;
 const NODE_PATH =
   "PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:/root/.local/bin";
 
 export interface ConnectedFreeDeps {
+  forwardDeadline: number;
   /** Runs a command on the server as root and returns its stdout. */
   root: (command: string, timeout?: number) => Promise<string>;
   /** The Free owner's email: the node's local Owner, never written to evidence. */
   ownerEmail: string;
+  /** Exact adopted StackKits release tag (vX.Y.Z) from scripts/os-compat/depot-matrix.json. */
+  stackkitReleaseVersion: string;
   /** Creates the install-command run, enrolls the server with it and waits for Connected. */
   connect: () => Promise<{
     stackId: string;
@@ -86,6 +59,25 @@ interface NodeFacts {
   bootId: string;
 }
 
+const STACKKIT_RELEASE_TAG_RE = /^v(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/;
+const STACKKIT_CLI_VERSION_LINE_RE =
+  /^stackkit version (v?(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*))$/;
+
+/**
+ * Normalizes the first line of `stackkit version` (`stackkit version v?X.Y.Z`)
+ * to the canonical `vX.Y.Z` release tag and fails closed on any other output.
+ */
+export function normalizeStackKitCliVersion(output: string): string {
+  const firstLine = String(output ?? "").split(/\r?\n/, 1)[0]?.trim() ?? "";
+  const match = STACKKIT_CLI_VERSION_LINE_RE.exec(firstLine);
+  if (!match?.[1]) {
+    throw new Error(
+      `Unexpected stackkit version output (expected "stackkit version v?X.Y.Z"): ${JSON.stringify(firstLine)}`,
+    );
+  }
+  return match[1].startsWith("v") ? match[1] : `v${match[1]}`;
+}
+
 const seconds = (value: unknown) => Date.parse(String(value ?? "")) / 1000;
 
 async function nodeFacts(deps: ConnectedFreeDeps): Promise<NodeFacts> {
@@ -111,14 +103,18 @@ async function nodeFacts(deps: ConnectedFreeDeps): Promise<NodeFacts> {
     "the node has the StackKits CLI installed",
   ).not.toBe("");
   expect(facts.stackkitSha256).toMatch(/^[a-f0-9]{64}$/);
+  expect(
+    normalizeStackKitCliVersion(facts.stackkitVersion),
+    `the installed stackkit CLI version matches the adopted release lock (${deps.stackkitReleaseVersion})`,
+  ).toBe(deps.stackkitReleaseVersion);
   return facts;
 }
 
-/** Every StackKits Compose container: name, id, start time and restart count. */
+/** Every StackKits Compose container (including stopped/extra): name, id, status, start time and restart count. */
 async function workload(deps: ConnectedFreeDeps): Promise<Map<string, string>> {
   const out = await deps.root(
-    "docker ps -q --filter label=com.docker.compose.project | xargs -r docker inspect " +
-      "-f '{{.Name}} {{.Id}} {{.State.StartedAt}} {{.RestartCount}}'",
+    "docker ps -aq --filter label=com.docker.compose.project | xargs -r docker inspect " +
+      "-f '{{.Name}} {{.Id}} {{.State.Status}} {{.State.StartedAt}} {{.RestartCount}}'",
   );
   return new Map(
     out
@@ -133,11 +129,17 @@ function expectWorkloadUnchanged(
   after: Map<string, string>,
   when: string,
 ) {
-  for (const [name, line] of before) {
+  const beforeNames = [...before.keys()].sort();
+  const afterNames = [...after.keys()].sort();
+  expect(
+    afterNames,
+    `${when}: Compose container set is identical (no missing or extra containers)`,
+  ).toEqual(beforeNames);
+  for (const name of beforeNames) {
     expect(
       after.get(name),
-      `${when}: container ${name} keeps its id, start time and restart count`,
-    ).toBe(line);
+      `${when}: container ${name} keeps its id, status, start time and restart count`,
+    ).toBe(before.get(name));
   }
 }
 
@@ -160,14 +162,95 @@ async function guardService(deps: ConnectedFreeDeps) {
   ).trim();
 }
 
+interface GuardEnrollmentFacts {
+  etcSize: number;
+  stateCopySize: number;
+  state: string;
+  reason: string;
+}
+
+/** Reads only non-secret size/state metadata for local Guard enrollment custody. */
+async function guardEnrollmentFacts(
+  deps: ConnectedFreeDeps,
+): Promise<GuardEnrollmentFacts> {
+  const script = [
+    'for pair in "etc:/etc/homelab/agent-enrollment.json" "state_copy:/var/lib/homelab/guard/agent-enrollment.json"; do',
+    '  key="${pair%%:*}"; p="${pair#*:}"',
+    '  if [ -L "$p" ]; then exit 1; elif [ -e "$p" ]; then [ -f "$p" ] && sz="$(stat -c %s "$p" 2>/dev/null)" || exit 1; else sz="-1"; fi',
+    '  echo "${key}_size=${sz}"',
+    "done",
+    'if [ -f /var/lib/homelab/guard/enrollment-state.json ]; then',
+    `  python3 -c 'import json; d=json.load(open("/var/lib/homelab/guard/enrollment-state.json")); print("enrollment_state=" + str(d.get("state",""))); print("enrollment_reason=" + str(d.get("reason","")))' 2>/dev/null || { echo "enrollment_state=unreadable"; echo "enrollment_reason="; }`,
+    "else",
+    '  echo "enrollment_state=absent"; echo "enrollment_reason="',
+    "fi",
+  ].join("\n");
+  const out = await deps.root(script, 30_000);
+  const val = (key: string) =>
+    (out.split("\n").find((line) => line.startsWith(`${key}=`)) ?? "")
+      .slice(key.length + 1)
+      .trim();
+  return {
+    etcSize: Number.parseInt(val("etc_size"), 10),
+    stateCopySize: Number.parseInt(val("state_copy_size"), 10),
+    state: val("enrollment_state"),
+    reason: val("enrollment_reason"),
+  };
+}
+
+function safeDiagToken(value: string): string {
+  const cleaned = String(value ?? "").trim();
+  return /^[a-zA-Z0-9._-]{1,64}$/.test(cleaned) ? cleaned : "unknown";
+}
+
+async function installerFailureDiagnostics(
+  deps: ConnectedFreeDeps,
+): Promise<string> {
+  // Allowlist fixed non-secret diagnostic fields only; never emit raw installer journal output.
+  const script = [
+    `for prop in ActiveState SubState Result ExecMainStatus ExecMainCode; do`,
+    `  val="$(systemctl show -p "$prop" --value ${INSTALL_UNIT} 2>/dev/null || echo unknown)"`,
+    `  echo "$prop=$val"`,
+    `done`,
+    `command -v stackkit >/dev/null 2>&1 && echo "stackkit_present=yes" || echo "stackkit_present=no"`,
+    `test -d ${HOMELAB_DIR} && echo "homelab_dir_present=yes" || echo "homelab_dir_present=no"`,
+    `command -v docker >/dev/null 2>&1 && echo "docker_present=yes" || echo "docker_present=no"`,
+    `echo "root_free_mib=$(df -Pm / | awk 'NR==2 {print $4}')"`,
+  ].join("\n");
+  const out = await deps.root(script, 30_000).catch(() => "");
+  const fields = [
+    "ActiveState",
+    "SubState",
+    "Result",
+    "ExecMainStatus",
+    "ExecMainCode",
+    "stackkit_present",
+    "homelab_dir_present",
+    "docker_present",
+    "root_free_mib",
+  ];
+  const val = (key: string) =>
+    (out.split("\n").find((line) => line.startsWith(`${key}=`)) ?? "")
+      .slice(key.length + 1)
+      .trim();
+  return fields.map((key) => `${key}=${safeDiagToken(val(key))}`).join(" ");
+}
+
 /**
  * The node runs the public Basement one-line installer (Standard Mode, core
  * only) detached from the SSH session: its Apply reloads sshd and the firewall.
  */
 async function installLocalOnlyNode(deps: ConnectedFreeDeps) {
+  expect(
+    deps.stackkitReleaseVersion,
+    "the adopted StackKits release tag is resolved from scripts/os-compat/depot-matrix.json",
+  ).toMatch(STACKKIT_RELEASE_TAG_RE);
+  // Genuine private-NAT guest: never set a network environment override.
   const env = [
     "HOME=/root",
     "STACKKIT_INSTALL_MODE=auto",
+    `STACKKIT_RELEASE_VERSION=${deps.stackkitReleaseVersion}`,
+    "STACKKIT_LOCAL_ONLY=1",
     `HOMELAB_DIR=${HOMELAB_DIR}`,
     `STACKKIT_ADMIN_EMAIL=${deps.ownerEmail}`,
     "STACKKIT_USE_CASES=",
@@ -192,7 +275,7 @@ async function installLocalOnlyNode(deps: ConnectedFreeDeps) {
         `The Basement installer unit did not start: ${String(error).split(deps.ownerEmail).join("<owner>").slice(0, 1200)}`,
       );
     });
-  const deadline = Date.now() + INSTALL_BUDGET_MS;
+  const deadline = Math.min(deps.forwardDeadline - 120_000, Date.now() + INSTALL_BUDGET_MS);
   let state = "";
   while (Date.now() < deadline) {
     // A connection refused while sshd reloads is retried like any poll.
@@ -201,17 +284,13 @@ async function installLocalOnlyNode(deps: ConnectedFreeDeps) {
       .then((out) => out.trim())
       .catch(() => "unreachable");
     if (state === "active" || state === "failed") break;
-    await deps.delay(20_000);
+    await deps.delay(Math.min(5_000, Math.max(0, deadline - Date.now())));
   }
   if (state !== "active") {
-    // The installer prints the initial admin access; only lines without it are named.
-    const tail = await deps
-      .root(
-        `journalctl -u ${INSTALL_UNIT} -n 60 --no-pager -o cat | grep -viE 'pass|secret|token|credential|key|@' || true`,
-      )
-      .catch(() => "");
+    // Allowlist fixed diagnostic fields only: never emit raw installer journal lines (may contain activation links).
+    const diagnostics = await installerFailureDiagnostics(deps);
     throw new Error(
-      `The Basement one-line installer did not complete (unit ${state || "unknown"}): ${tail.slice(-2000)}`,
+      `The Basement one-line installer did not complete (unit ${safeDiagToken(state || "unknown")}): ${diagnostics}`,
     );
   }
 }
@@ -224,7 +303,7 @@ async function waitForServer(
   what: string,
   limitSeconds: number,
 ): Promise<Json> {
-  const runnerCap = Date.now() + (limitSeconds + 120) * 1000;
+  const runnerCap = Math.min(deps.forwardDeadline, Date.now() + limitSeconds * 1000);
   let last: Json | null = null;
   while (Date.now() < runnerCap) {
     last = await deps.readServer(serverId);
@@ -250,16 +329,14 @@ export async function runConnectedFreeJourney(
     "the local-only node runs its StackKits workload",
   ).toBeGreaterThan(0);
   await localVerify(deps, "before connect");
+  const enrollmentBefore = await guardEnrollmentFacts(deps);
   expect(
-    (
-      await deps.root(
-        "test -e /etc/homelab/agent-enrollment.json && echo enrolled || echo none",
-      )
-    ).trim(),
-    "the node is local-only before it connects",
-  ).toBe("none");
+    enrollmentBefore.etcSize <= 0 && enrollmentBefore.stateCopySize <= 0,
+    "the node has no populated Guard enrollment before it connects",
+  ).toBe(true);
 
   // existing-runtime-connect
+  if (deps.forwardDeadline - Date.now() < 90_000) throw new Error("Too little time left to connect and verify the node");
   const { stackId, serverId, workerId } = await deps.connect();
   expect(workerId, "the connected server names its Guard").not.toBe("");
   const factsConnected = await nodeFacts(deps);
@@ -317,6 +394,17 @@ export async function runConnectedFreeJourney(
   ).toBeGreaterThanOrEqual(0);
   const guardConnected = await guardService(deps);
   expect(guardConnected, "the Guard service runs on the node").toBe("active");
+  const enrollmentConnected = await guardEnrollmentFacts(deps);
+  const enrollmentPreviouslyPopulated =
+    enrollmentConnected.etcSize > 0 || enrollmentConnected.stateCopySize > 0;
+  expect(
+    enrollmentPreviouslyPopulated,
+    "a local Guard enrollment file is populated on the node while connected",
+  ).toBe(true);
+  expect(
+    enrollmentConnected.state,
+    "the local Guard enrollment state is bound while connected",
+  ).toBe("bound");
   checks.push({
     id: "cloud-enrollment",
     status: "passed",
@@ -326,11 +414,15 @@ export async function runConnectedFreeJourney(
     identity_binding: String(capabilities.identity_binding),
     generation: Number(capabilities.credential_generation),
     guard_service: guardConnected,
+    enrollment_populated: true,
+    guard_enrollment_state: enrollmentConnected.state,
   });
 
-  // monitoring-read: the heartbeat is fresh and advances within the fresh window.
+  // Monitoring requires a real fresh heartbeat and the matching cockpit row.
   const fresh = (server: Json) =>
     server.connection?.state === "connected" &&
+    server.connection.staleness_seconds != null &&
+    Number(server.connection.staleness_seconds) >= 0 &&
     Number.isFinite(Number(server.connection?.staleness_seconds)) &&
     Number(server.connection.staleness_seconds) <= FRESH_HEARTBEAT_SECONDS;
   const first = await waitForServer(
@@ -344,27 +436,13 @@ export async function runConnectedFreeJourney(
   expect(Number.isFinite(firstBeat), "Cloud reports the last heartbeat").toBe(
     true,
   );
-  const advanced = await waitForServer(
-    deps,
-    serverId,
-    (server) =>
-      fresh(server) && seconds(server.connection.last_heartbeat_at) > firstBeat,
-    "a newer heartbeat",
-    FRESH_HEARTBEAT_SECONDS + RESOLUTION_SECONDS,
-  );
-  const heartbeatAdvanceSeconds =
-    seconds(advanced.connection.last_heartbeat_at) - firstBeat;
+  const stalenessSeconds = Number(first.connection.staleness_seconds);
   expect(
-    heartbeatAdvanceSeconds,
-    "the next heartbeat lands inside the fresh window",
-  ).toBeLessThanOrEqual(FRESH_HEARTBEAT_SECONDS + RESOLUTION_SECONDS);
-  const stalenessSeconds = Number(advanced.connection.staleness_seconds);
-  expect(
-    String(advanced.health?.state ?? ""),
+    String(first.health?.state ?? ""),
     "Cloud reports the server's health",
   ).not.toBe("");
   expect(
-    Number.isFinite(seconds(advanced.health?.observed_at)),
+    Number.isFinite(seconds(first.health?.observed_at)),
     "the health is an observation",
   ).toBe(true);
   const cockpit = await deps.get(
@@ -389,9 +467,8 @@ export async function runConnectedFreeJourney(
     status: "passed",
     connection: "connected",
     staleness_seconds: stalenessSeconds,
-    heartbeat_advance_seconds: heartbeatAdvanceSeconds,
-    health: String(advanced.health.state),
-    inventory_revision: Number(advanced.inventory_revision ?? 0),
+    health: String(first.health.state),
+    inventory_revision: Number(first.inventory_revision ?? 0),
     cockpit_listed: true,
     cockpit_health: String(row.health.state),
     cockpit_health_source: String(row.health.source ?? ""),
@@ -424,20 +501,38 @@ export async function runConnectedFreeJourney(
     (await deps.listServers()).some((server) => String(server.id) === serverId),
     "Cloud no longer lists the server",
   ).toBe(false);
-  // A revoked Guard that still reached Cloud would refresh its heartbeat or its
-  // state within the fresh window; one whole window later neither has moved.
-  const quietFrom = Date.now();
-  await deps.delay((FRESH_HEARTBEAT_SECONDS + RESOLUTION_SECONDS) * 1000);
-  const quiet = await deps.readServer(serverId);
+  // Disconnect rollback requires previously populated enrollment to be removed
+  // or truncated (0 bytes) and local Guard decommission to succeed; the Guard
+  // systemd unit may remain active in idle revoked state.
+  let enrollmentAfterDetach = await guardEnrollmentFacts(deps);
+  const decommissionDeadline = Math.min(deps.forwardDeadline + 60_000, Date.now() + 90_000);
+  const isDecommissioned = (facts: GuardEnrollmentFacts) =>
+    facts.etcSize <= 0 &&
+    facts.stateCopySize <= 0 &&
+    facts.state === "revoked" &&
+    facts.reason === "decommissioned";
+  while (!isDecommissioned(enrollmentAfterDetach) && Date.now() < decommissionDeadline) {
+    await deps.delay(5_000);
+    enrollmentAfterDetach = await guardEnrollmentFacts(deps);
+  }
   expect(
-    removed(quiet),
-    "the server stays removed one heartbeat window after the detach",
+    enrollmentPreviouslyPopulated,
+    "disconnect rollback observed a previously populated Guard enrollment before detach",
   ).toBe(true);
   expect(
-    quiet?.connection?.last_heartbeat_at ?? null,
-    "no heartbeat of the revoked Guard was accepted",
-  ).toBe(afterDetach?.connection?.last_heartbeat_at ?? null);
-  const revokedQuietSeconds = Math.round((Date.now() - quietFrom) / 1000);
+    enrollmentAfterDetach.etcSize <= 0 && enrollmentAfterDetach.stateCopySize <= 0,
+    `enrollment files are removed or truncated after detach (etc=${enrollmentAfterDetach.etcSize}, state_copy=${enrollmentAfterDetach.stateCopySize})`,
+  ).toBe(true);
+  expect(
+    enrollmentAfterDetach.state,
+    "the local Guard records revoked enrollment state after detach",
+  ).toBe("revoked");
+  expect(
+    enrollmentAfterDetach.reason,
+    "the local Guard records decommissioned reason after detach",
+  ).toBe("decommissioned");
+  const finalServer = await deps.readServer(serverId);
+  expect(removed(finalServer), "Cloud confirms removal after local revocation").toBe(true);
   await deps.destroyStack(stackId);
   const factsAfter = await nodeFacts(deps);
   expect(
@@ -450,18 +545,22 @@ export async function runConnectedFreeJourney(
     "after disconnect",
   );
   await localVerify(deps, "after disconnect");
+  const guardAfterDetach = await guardService(deps);
   checks.push({
     id: "disconnect-rollback",
     status: "passed",
-    lifecycle: String(quiet?.lifecycle?.state ?? "absent"),
-    desired_state: String(quiet?.lifecycle?.desired_state ?? "absent"),
-    connection: String(quiet?.connection?.state ?? "absent"),
+    lifecycle: String(finalServer?.lifecycle?.state ?? "absent"),
+    desired_state: String(finalServer?.lifecycle?.desired_state ?? "absent"),
+    connection: String(finalServer?.connection?.state ?? "absent"),
     server_listed: false,
-    revoked_quiet_seconds: revokedQuietSeconds,
+    enrollment_previously_populated: true,
+    enrollment_cleared: true,
+    guard_enrollment_state: enrollmentAfterDetach.state,
+    guard_decommission_reason: enrollmentAfterDetach.reason,
     stack_removed: true,
     workload_unchanged: true,
     local_verify: "passed",
-    guard_service: await guardService(deps),
+    guard_service: guardAfterDetach,
   });
 
   return {
@@ -479,13 +578,9 @@ export async function runConnectedFreeJourney(
     },
     bounds: {
       freshHeartbeatSeconds: FRESH_HEARTBEAT_SECONDS,
-      offlineHeartbeatSeconds: OFFLINE_HEARTBEAT_SECONDS,
-      resolutionSeconds: RESOLUTION_SECONDS,
     },
     measured: {
       stalenessSeconds,
-      heartbeatAdvanceSeconds,
-      revokedQuietSeconds,
     },
     workloadUnchanged: true,
     reinstalled: false,

@@ -8,6 +8,7 @@ import (
 	"google.golang.org/protobuf/proto"
 
 	"github.com/kombifyio/homelab/pkg/api/agentpb"
+	"github.com/kombifyio/homelab/pkg/stackkitcommand"
 )
 
 // A restarted caller or a result received by another replica has no bearer
@@ -25,15 +26,6 @@ type transientIdentityWaiter struct {
 	command   *agentpb.StackKitCommand
 	result    chan *agentpb.StackKitResult
 	delivered bool // guarded by Hub.mu, including after the channel is consumed
-}
-
-func needsTransientIdentityResult(command *agentpb.StackKitCommand) bool {
-	if command == nil || !command.OwnerApproved {
-		return false
-	}
-	return command.Operation == agentpb.StackKitOperation_STACKKIT_OPERATION_OWNER_ACTIVATION_ISSUE ||
-		command.Operation == agentpb.StackKitOperation_STACKKIT_OPERATION_HOUSEHOLD_INVITE ||
-		(command.Operation == agentpb.StackKitOperation_STACKKIT_OPERATION_HOUSEHOLD_PROJECT && command.HouseholdProjectionAction == "add")
 }
 
 // Keep the public result and its binding digest unchanged. The Guard already
@@ -79,7 +71,7 @@ func (h *Hub) removeTransientIdentity(tenantID, agentID, commandID string, waite
 // tuple and full command must match the registered sender; this is no cache
 // and cannot serve another caller or a later history/replay request.
 func (h *Hub) deliverTransientIdentity(tenantID, agentID string, command *agentpb.StackKitCommand, result *agentpb.StackKitResult) {
-	if result == nil || !result.Success || !needsTransientIdentityResult(command) || len(result.SensitiveResultJson) == 0 {
+	if result == nil || !result.Success || !stackkitcommand.CarriesTransientIdentityResult(command) || len(result.SensitiveResultJson) == 0 {
 		return
 	}
 	key := transientIdentityKey{tenantID, agentID, command.CommandId}

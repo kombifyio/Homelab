@@ -58,7 +58,7 @@ func TestApplyNodeDefaults(t *testing.T) {
 				},
 			}
 
-			resolved := engine.applyNodeDefaults(node)
+			resolved := engine.applyNodeDefaults(node, false)
 
 			if resolved.SSH.User != tc.expectedUser {
 				t.Errorf("expected user '%s' for provider '%s', got '%s'",

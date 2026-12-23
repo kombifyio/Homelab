@@ -13,8 +13,7 @@
   import { SegmentedControl } from "@kombiverselabs/ui/primitives";
   import { Plus } from "@lucide/svelte";
   import Button from "#lib/components/ui/Button.svelte";
-  import { listKitDeployments } from "#lib/api/stacks.js";
-  import { addUseCasesHref, placeUseCasesHref } from "#lib/server-links.js";
+  import { creationHref } from "#lib/server-links.js";
   import ErrorCallout from "#lib/components/ui/ErrorCallout.svelte";
   import LoadingNote from "#lib/components/ui/LoadingNote.svelte";
   import { tr } from "#lib/i18n.svelte.js";
@@ -22,6 +21,7 @@
     listCanonicalServices,
     type CanonicalService,
   } from "#lib/api/services.js";
+  import { listCanonicalServers } from "#lib/api/registry.js";
   import ApplicationCard from "#lib/components/dashboard/ApplicationCard.svelte";
   import ApplicationDetailSheet from "#lib/components/dashboard/ApplicationDetailSheet.svelte";
   import { createAppQuickActions } from "#lib/services/app-quick-actions.svelte.js";
@@ -34,6 +34,8 @@
   const VIEW_KEY = "homelab.apps.view";
 
   let services = $state<CanonicalService[]>([]);
+  /** Server names, so the sheet can say where an application runs. */
+  let serverNames = $state<Record<string, string>>({});
   let loading = $state(true);
   let failed = $state(false);
   let retrying = $state(false);
@@ -95,6 +97,16 @@
     failed = false;
     try {
       services = await listCanonicalServices();
+      try {
+        serverNames = Object.fromEntries(
+          (await listCanonicalServers()).map((server) => [
+            server.id,
+            server.name,
+          ]),
+        );
+      } catch {
+        // Without names the sheet leaves the server line out.
+      }
     } catch {
       failed = true;
     } finally {
@@ -107,24 +119,6 @@
     retrying = true;
     void loadApplications();
   }
-
-  /*
-   * "Add use cases" goes straight to the Goals step of a single StackKit;
-   * several pick a place first. The installed use cases themselves live on
-   * Services (`/services?tab=use-cases`).
-   */
-  let stackIds = $state<string[]>([]);
-  const addUseCasesTarget = $derived(
-    stackIds.length === 1 && stackIds[0] ? addUseCasesHref(stackIds[0]) : placeUseCasesHref(),
-  );
-
-  onMount(() => {
-    void listKitDeployments()
-      .then((stacks) => (stackIds = stacks.map((stack) => stack.id)))
-      .catch(() => {
-        // Without a readable deployment list the button picks a place first.
-      });
-  });
 
   onMount(() => {
     try {
@@ -143,7 +137,7 @@
       <Button
         variant="primary"
         testId="add-use-cases-button"
-        onclick={() => goto(addUseCasesTarget)}
+        onclick={() => goto(creationHref("add-use-cases"))}
       >
         <Plus class="h-4 w-4" />
         {tr("layout.addUseCases.entry")}
@@ -237,6 +231,10 @@
     onclose={() => (sheetServiceId = null)}
     service={sheetEntry.service}
     members={sheetEntry.members}
-    actions={quick.actionsFor(sheetEntry.members)}
+    nodeName={sheetEntry.service.server_id
+      ? serverNames[sheetEntry.service.server_id]
+      : undefined}
+    tracker={quick.tracker}
+    actions={quick.sheetActionsFor(sheetEntry.members)}
   />
 {/if}

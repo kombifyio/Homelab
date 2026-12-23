@@ -15,7 +15,9 @@
    *    and domain belong to the wizard's Access step, setup depth to the
    *    wizard (workspace design standard §1, homelab/docs/CREATION-MODE-MAP.md).
    *
-   * "Later" writes nothing and moves on. The last page leads to `/stacks/new`.
+   * "Later" writes nothing and moves on. The last page leads into the creation
+   * wizard; while its route loads, both buttons stay disabled and the primary
+   * one says the wizard is opening.
    * Which pages exist is decided once when the setup opens, so an answer given
    * here never removes its page from under Back.
    *
@@ -65,6 +67,8 @@
   let index = $state(0);
   let loading = $state(true);
   let saving = $state(false);
+  /** The last page was passed and the creation wizard is loading. */
+  let leaving = $state(false);
   let error = $state("");
   let content = $state<HTMLDivElement>();
 
@@ -148,7 +152,15 @@
   async function advance(): Promise<void> {
     error = "";
     if (last) {
-      await onFinish();
+      leaving = true;
+      try {
+        await onFinish();
+      } catch {
+        error = tr("setup.openFailed");
+      } finally {
+        // A host that finishes without unmounting the setup gets its buttons back.
+        leaving = false;
+      }
       return;
     }
     index += 1;
@@ -156,7 +168,7 @@
   }
 
   function back(): void {
-    if (index === 0 || saving) return;
+    if (index === 0 || saving || leaving) return;
     error = "";
     index -= 1;
     reveal();
@@ -181,7 +193,7 @@
   }
 
   async function primary(): Promise<void> {
-    if (saving) return;
+    if (saving || leaving) return;
     if (page === "ai" && !acknowledged) return;
     saving = true;
     error = "";
@@ -206,7 +218,7 @@
    * question stays open.
    */
   async function later(): Promise<void> {
-    if (saving) return;
+    if (saving || leaving) return;
     await advance();
   }
 
@@ -295,7 +307,7 @@
               type="button"
               data-kx="control"
               class="inline-flex items-center justify-center gap-2 whitespace-nowrap rounded-lg px-3 py-1.5 text-sm font-medium disabled:pointer-events-none disabled:opacity-50"
-              disabled={saving}
+              disabled={saving || leaving}
               onclick={back}
               data-testid="setup-back"
             >
@@ -308,7 +320,7 @@
               type="button"
               data-kx="control"
               class="inline-flex items-center justify-center gap-2 whitespace-nowrap rounded-lg px-3 py-1.5 text-sm font-medium text-muted-foreground disabled:pointer-events-none disabled:opacity-50"
-              disabled={saving}
+              disabled={saving || leaving}
               onclick={() => void later()}
               data-testid="setup-later"
             >
@@ -319,12 +331,16 @@
             data-kx="control"
             data-variant="primary"
             class="inline-flex items-center justify-center gap-2 whitespace-nowrap rounded-lg px-4 py-2 text-sm font-medium disabled:pointer-events-none disabled:opacity-50"
-            disabled={saving || (page === "ai" && !acknowledged)}
-            aria-busy={saving ? "true" : undefined}
+            disabled={saving || leaving || (page === "ai" && !acknowledged)}
+            aria-busy={saving || leaving ? "true" : undefined}
             onclick={() => void primary()}
             data-testid="setup-primary"
           >
-            {saving ? tr("setup.saving") : primaryLabel}
+            {leaving
+              ? tr("setup.openingWizard")
+              : saving
+                ? tr("setup.saving")
+                : primaryLabel}
           </button>
         </div>
       </footer>

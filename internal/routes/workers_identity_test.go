@@ -20,6 +20,7 @@ import (
 	"github.com/kombifyio/homelab/pkg/httpx"
 	"github.com/kombifyio/homelab/pkg/middleware"
 	"github.com/kombifyio/homelab/pkg/pairingtoken"
+	"github.com/kombifyio/homelab/pkg/stackkitcommand"
 	"github.com/kombifyio/homelab/pkg/workerauth"
 )
 
@@ -861,3 +862,169 @@ func (c *unfilteredIdentityTestControl) Poll(context.Context, string, []string) 
 	return &agentpb.StackKitCommand{CommandId: "must-not-dispatch"}, true, nil
 }
 func (*unfilteredIdentityTestControl) SubmitResult(string, *agentpb.StackKitResult) error { return nil }
+
+func TestRecordInstalledUpdateSupportAndPollOptionsFirstGenVsCorruptedRotation(t *testing.T) {
+	now := time.Now().UTC().Truncate(time.Second)
+	caps := []string{
+		stackkitcommand.AutomaticApplicationUpdateCapability,
+		stackkitcommand.UpdateInspectionCapability,
+	}
+	proof := &stackkitcommand.InstalledUpdateSupport{
+		GuardVersion:       "v0.60.2",
+		Version:            "v0.64.16",
+		PlatformOS:         "linux",
+		PlatformArch:       "amd64",
+		ArchiveSHA256:      strings.Repeat("a", 64),
+		ReleaseIndexSHA256: strings.Repeat("b", 64),
+		MeasuredAt:         now.Add(-5 * time.Second),
+	}
+
+	makeAuth := func(binding string, resources map[string]any) runtimeAgentAuthContext {
+		return runtimeAgentAuthContext{
+			TenantID:        "tenant-1",
+			RuntimeAgentID:  "worker-1",
+			ServerID:        "server-1",
+			IdentityBinding: binding,
+			ProofThumbprint: "thumb-1",
+			Worker:          &controlplane.Worker{ID: "worker-1", TenantID: "tenant-1", Resources: resources},
+		}
+	}
+
+	// Legitimate first-generation pairing host (agent_token_sha256 present, credential_generation absent).
+	firstGenAuth := makeAuth(controlplane.IdentityBindingHostKey, map[string]any{
+		controlplane.WorkerCredentialTokenSHA256ResourceKey: strings.Repeat("1", 64),
+	})
+	m := map[string]any{}
+	recordInstalledUpdateSupport(m, firstGenAuth, caps, proof, now)
+	recorded, ok := m["automatic_update_support"].(map[string]any)
+	if !ok || recorded["generation"] != int64(0) {
+		t.Fatalf("first-gen pairing host automatic_update_support = %#v, want generation 0", m["automatic_update_support"])
+	}
+	if opts := workerPollOptions(firstGenAuth, workerControlRequest{Capabilities: caps}); opts.AutomaticServerID != "server-1" || opts.CurrentGeneration != 0 {
+		t.Fatalf("first-gen poll options = %+v, want server-1 gen 0", opts)
+	}
+
+	// Rotated host (generation 1 + CAS metadata) is admitted at generation 1.
+	rotatedAuth := makeAuth(controlplane.IdentityBindingHostKey, map[string]any{
+		controlplane.WorkerCredentialGenerationResourceKey:        int64(1),
+		controlplane.WorkerCredentialTokenSHA256ResourceKey:       strings.Repeat("1", 64),
+		controlplane.WorkerCredentialRequestSHA256ResourceKey:     strings.Repeat("2", 64),
+		controlplane.WorkerCredentialIdempotencySHA256ResourceKey: strings.Repeat("3", 64),
+	})
+	m = map[string]any{}
+	recordInstalledUpdateSupport(m, rotatedAuth, caps, proof, now)
+	recorded, ok = m["automatic_update_support"].(map[string]any)
+	if !ok || recorded["generation"] != int64(1) {
+		t.Fatalf("rotated host automatic_update_support = %#v, want generation 1", m["automatic_update_support"])
+	}
+	if opts := workerPollOptions(rotatedAuth, workerControlRequest{Capabilities: caps}); opts.AutomaticServerID != "server-1" || opts.CurrentGeneration != 1 {
+		t.Fatalf("rotated poll options = %+v, want server-1 gen 1", opts)
+	}
+
+	// Corrupted rotation metadata without positive generation is refused at ingress and poll.
+	corruptedAuth := makeAuth(controlplane.IdentityBindingHostKey, map[string]any{
+		controlplane.WorkerCredentialTokenSHA256ResourceKey:   strings.Repeat("1", 64),
+		controlplane.WorkerCredentialRequestSHA256ResourceKey: strings.Repeat("2", 64),
+	})
+	m = map[string]any{"automatic_update_support": "stale"}
+	recordInstalledUpdateSupport(m, corruptedAuth, caps, proof, now)
+	if _, exists := m["automatic_update_support"]; exists {
+		t.Fatalf("corrupted rotation host must not persist automatic_update_support: %#v", m["automatic_update_support"])
+	}
+	if opts := workerPollOptions(corruptedAuth, workerControlRequest{Capabilities: caps}); opts.AutomaticServerID != "" {
+		t.Fatalf("corrupted rotation poll options must withhold AutomaticServerID: %+v", opts)
+	}
+
+	// Legacy bearer host is refused at ingress and poll.
+	legacyAuth := makeAuth(controlplane.IdentityBindingLegacyBearer, map[string]any{
+		controlplane.WorkerCredentialTokenSHA256ResourceKey: strings.Repeat("1", 64),
+	})
+	m = map[string]any{"automatic_update_support": "stale"}
+	recordInstalledUpdateSupport(m, legacyAuth, caps, proof, now)
+	if _, exists := m["automatic_update_support"]; exists {
+		t.Fatalf("legacy bearer host must not persist automatic_update_support: %#v", m["automatic_update_support"])
+	}
+	if opts := workerPollOptions(legacyAuth, workerControlRequest{Capabilities: caps}); opts.AutomaticServerID != "" || !opts.ObserveOnly {
+		t.Fatalf("legacy bearer poll options = %+v, want empty AutomaticServerID and ObserveOnly", opts)
+	}
+}
+
+func TestInventoryWorkerDeploymentSignInOriginFailClosed(t *testing.T) {
+	now := time.Now().UTC().Truncate(time.Second)
+	const (
+		validKeyBound = "https://h7e02c81e088e35b01b70c900.kombifyid.com"
+		validOwn      = "https://id.myhome.example.org"
+	)
+	hostKeyAuth := runtimeAgentAuthContext{
+		TenantID: "usr:auth0|owner1", OwnerID: "auth0|owner1", StackID: "stack-1",
+		ServerID: "server-1", RuntimeAgentID: "worker-1",
+		IdentityBinding: controlplane.IdentityBindingHostKey,
+	}
+	legacyAuth := hostKeyAuth
+	legacyAuth.IdentityBinding = controlplane.IdentityBindingLegacyBearer
+
+	// Host-key-bound Guard with observed manifest and remote domain records valid origins.
+	for _, tc := range []struct {
+		domain, origin string
+	}{
+		{"home1.kombify.me", validKeyBound},
+		{"myhome.example.org", validOwn},
+	} {
+		w := inventoryWorker(hostKeyAuth, workerInventoryRequest{
+			Domain: tc.domain, SignInOriginURL: tc.origin, ManifestObserved: true,
+		}, now)
+		dep, _ := w.Resources["deployment"].(map[string]any)
+		if dep["sign_in_origin_url"] != tc.origin {
+			t.Fatalf("domain=%q origin=%q stored %#v, want %q", tc.domain, tc.origin, dep["sign_in_origin_url"], tc.origin)
+		}
+	}
+
+	// Refused cases: legacy bearer, unobserved manifest, local-only domain, kombify.me/control-plane/invalid origins.
+	refused := []struct {
+		name     string
+		auth     runtimeAgentAuthContext
+		domain   string
+		origin   string
+		observed bool
+	}{
+		{"legacy-bearer", legacyAuth, "home1.kombify.me", validKeyBound, true},
+		{"manifest-unobserved", hostKeyAuth, "home1.kombify.me", validKeyBound, false},
+		{"local-only-lab-home", hostKeyAuth, "lab.home", validKeyBound, true},
+		{"local-only-dot-home", hostKeyAuth, "my.home", validKeyBound, true},
+		{"local-only-dot-local", hostKeyAuth, "box.local", validKeyBound, true},
+		{"kombify-me-origin", hostKeyAuth, "home1.kombify.me", "https://id.home1.kombify.me", true},
+		{"control-plane-origin", hostKeyAuth, "home1.kombify.me", "https://login.kombify.io", true},
+		{"nested-kombifyid", hostKeyAuth, "home1.kombify.me", "https://id.h7e02c81e088e35b01b70c900.kombifyid.com", true},
+		{"http-origin", hostKeyAuth, "myhome.example.org", "http://id.myhome.example.org", true},
+	}
+	for _, tc := range refused {
+		w := inventoryWorker(tc.auth, workerInventoryRequest{
+			Domain: tc.domain, SignInOriginURL: tc.origin, ManifestObserved: tc.observed,
+		}, now)
+		dep, _ := w.Resources["deployment"].(map[string]any)
+		if _, present := dep["sign_in_origin_url"]; present {
+			t.Fatalf("%s unexpectedly persisted sign_in_origin_url: %#v", tc.name, dep)
+		}
+	}
+
+	// Switching to local-only, omitting sign_in_origin_url, or losing manifest observation clears any previously stored value.
+	existing := inventoryWorker(hostKeyAuth, workerInventoryRequest{
+		Domain: "home1.kombify.me", SignInOriginURL: validKeyBound, ManifestObserved: true,
+	}, now)
+	withExisting := hostKeyAuth
+	withExisting.Worker = existing
+	for _, tc := range []struct {
+		name string
+		req  workerInventoryRequest
+	}{
+		{"transition-to-lab-home", workerInventoryRequest{Domain: "lab.home", SignInOriginURL: validKeyBound, ManifestObserved: true}},
+		{"omit-signin-origin", workerInventoryRequest{Domain: "home1.kombify.me", SignInOriginURL: "", ManifestObserved: true}},
+		{"manifest-unobserved", workerInventoryRequest{Domain: "home1.kombify.me", SignInOriginURL: validKeyBound, ManifestObserved: false}},
+	} {
+		updated := inventoryWorker(withExisting, tc.req, now)
+		dep, _ := updated.Resources["deployment"].(map[string]any)
+		if _, present := dep["sign_in_origin_url"]; present {
+			t.Fatalf("%s: stale sign_in_origin_url survived: %#v", tc.name, dep)
+		}
+	}
+}

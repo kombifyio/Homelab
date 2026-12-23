@@ -4,6 +4,7 @@ package unifier
 import (
 	"fmt"
 	"maps"
+	"slices"
 	"strings"
 
 	"gopkg.in/yaml.v3"
@@ -467,8 +468,8 @@ func validateInputNodeProviders(nodes []core.InputNodeSpec, managed bool, provid
 		}
 		provider := *node.Provider
 		normalized := strings.ToLower(strings.TrimSpace(provider))
-		if normalized == "centron-managed" || normalized == "ionos-managed" ||
-			((normalized == providercatalog.ProviderCentron || normalized == providercatalog.ProviderIONOS) && provider != normalized) {
+		if providercatalog.IsCompositeProviderAlias(normalized) ||
+			(slices.Contains(providercatalog.ManagedProviderIDs(), normalized) && provider != normalized) {
 			_, err := providercatalog.CanonicalProviderID(provider)
 			return fmt.Errorf("spec.nodes[%d].provider: %w", i, err)
 		}

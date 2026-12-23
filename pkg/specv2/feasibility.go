@@ -36,13 +36,24 @@ type InventoryDocument struct {
 // InventoryNodeFact carries only facts Homelab observed; absent facts stay
 // absent so StackKits reports them as unverified rather than satisfied.
 type InventoryNodeFact struct {
-	SiteAddress                 string                 `json:"siteAddress,omitempty"`
-	Arch                        string                 `json:"arch,omitempty"`
-	AMD64MicroarchitectureLevel int                    `json:"amd64MicroarchitectureLevel,omitempty"`
-	CPUCores                    int                    `json:"cpuCores,omitempty"`
-	RAMGB                       int                    `json:"ramGB,omitempty"`
-	StorageGB                   int                    `json:"storageGB,omitempty"`
-	Accelerators                []InventoryAccelerator `json:"accelerators,omitempty"`
+	SiteAddress                 string                    `json:"siteAddress,omitempty"`
+	Arch                        string                    `json:"arch,omitempty"`
+	AMD64MicroarchitectureLevel int                       `json:"amd64MicroarchitectureLevel,omitempty"`
+	CPUCores                    int                       `json:"cpuCores,omitempty"`
+	RAMGB                       int                       `json:"ramGB,omitempty"`
+	StorageGB                   int                       `json:"storageGB,omitempty"`
+	Accelerators                []InventoryAccelerator    `json:"accelerators,omitempty"`
+	StorageCapacity             *InventoryStorageCapacity `json:"storageCapacity,omitempty"`
+}
+
+// InventoryStorageCapacity is one observed data-root filesystem fact.
+type InventoryStorageCapacity struct {
+	SourceRef         string  `json:"sourceRef,omitempty"`
+	Path              string  `json:"path,omitempty"`
+	FreeGiB           float64 `json:"freeGiB,omitempty"`
+	FilesystemType    string  `json:"filesystemType,omitempty"`
+	FilesystemClass   string  `json:"filesystemClass,omitempty"`
+	SupportsOwnership bool    `json:"supportsOwnership,omitempty"`
 }
 
 // InventoryAccelerator is one observed GPU.

@@ -2,6 +2,7 @@
   import { tick, untrack } from "svelte";
   import { goto as svelteGoto, replaceState } from "$app/navigation";
   import { page } from "$app/state";
+  import { MANAGED_SETUP_CONTINUATION } from "#lib/server-links.js";
   import { getClientBootstrap } from "#lib/client/bootstrap.js";
   import { API_BASE } from "#lib/api/client.js";
   import { parseApiError, type ParsedApiError } from "#lib/api/errors.js";
@@ -53,7 +54,7 @@
   import Button from "#lib/components/ui/Button.svelte";
   import ErrorCallout from "#lib/components/ui/ErrorCallout.svelte";
   import LoadingNote from "#lib/components/ui/LoadingNote.svelte";
-  import { CreationPageFrame } from "#lib/components/wizard/index.js";
+  import CreationPageFrame from "#lib/components/wizard/CreationPageFrame.svelte";
   import {
     createErrorAiHandoverContext,
     type ErrorAiHandoverContext,
@@ -368,12 +369,17 @@
     return rest;
   });
   const wizardPrefill = $derived.by(() => {
+    const selection =
+      initialConfig ??
+      (focusGoal
+        ? selfDisclosureWizardConfig({ goals: [focusGoal] })
+        : undefined);
     if (!handedOver || selfDisclosureState === "discarded")
-      return initialConfig ?? restoredConfig;
+      return selection ?? restoredConfig;
     const prefill = selfDisclosureWizardConfig(handedOver);
     // A profile import must not replace an explicit creation selection.
-    return initialConfig
-      ? { ...prefill, ...initialConfig, household: prefill.household }
+    return selection
+      ? { ...prefill, ...selection, household: prefill.household }
       : prefill;
   });
 
@@ -467,6 +473,7 @@
   let deployErrorSteps = $state<string[]>([]);
   let deployErrorTechnical = $state<string | null>(null);
   let deployErrorRetryable = $state(false);
+  let changeUnfinished = $state(false);
   let deployErrorHandover = $state<ErrorAiHandoverContext | null>(null);
   let conflictStackId = $state<string | null>(null);
   let conflictStackName = $state<string | null>(null);
@@ -723,6 +730,7 @@
       ? failure.technical.join("\n")
       : null;
     deployErrorRetryable = failure.retryable === true;
+    changeUnfinished = false;
   }
 
   // The error appears where the person pressed "Create", not at the top of
@@ -754,8 +762,15 @@
           ? CREATION_PROCESSES["place-on-server"]
           : CREATION_PROCESSES.stack,
   );
+  // Keep the server-first order after the step consumes the one-shot return.
+  const managedReturn = untrack(
+    () => newServerChosen &&
+      page.url.searchParams.get("continue_intent") === MANAGED_SETUP_CONTINUATION,
+  );
   const process = $derived(
-    focusGoal ? focusedOnUseCase(baseProcess, focusGoal) : baseProcess,
+    (focusGoal && baseProcess.key !== "stack") || managedReturn
+      ? focusedOnUseCase(baseProcess, focusGoal)
+      : baseProcess,
   );
   const targetServerId = $derived(
     chosenServer && !chosenDeployment ? chosenServer.id : existingServerId,
@@ -992,7 +1007,19 @@
           code: conflictDetails.reasonCode ?? undefined,
           details: parsed.details,
         });
-        if (
+        if (conflictDetails.reasonCode === "modern_change_unfinished") {
+          // A failed change of a Modern Homelab is finished by its retry on
+          // the dashboard before another change starts; nothing changed.
+          forgetCreationAttempt(process, attemptTarget);
+          conflictStackId = null;
+          conflictStackName = null;
+          showCreateError({
+            title: tr("modernChange.unfinished.title"),
+            message: tr("modernChange.unfinished.body"),
+            technical: technicalLines(parsed, parsed.message),
+          });
+          changeUnfinished = true;
+        } else if (
           conflictDetails.reasonCode === "wizard_desired_projection_blocked"
         ) {
           // The owner decisions are durably saved. A later edited decision is
@@ -1238,6 +1265,7 @@
             title={addRun.notice.title}
             message={addRun.notice.body}
             details={addRun.notice.details ?? null}
+            action={addRun.notice.action ?? null}
             testId="add-use-cases-notice"
           />
         {/if}
@@ -1367,6 +1395,15 @@
                   </details>
                 {/if}
                 <div class="flex flex-wrap items-center gap-3">
+                  {#if changeUnfinished}
+                    <Button
+                      variant="secondary"
+                      onclick={() => void navigate("/dashboard")}
+                    >
+                      <ExternalLink class="h-4 w-4" aria-hidden="true" />
+                      {tr("modernChange.unfinished.open")}
+                    </Button>
+                  {/if}
                   {#if conflictStackId}
                     <Button variant="secondary" onclick={openConflictStack}>
                       <ExternalLink class="h-4 w-4" aria-hidden="true" />

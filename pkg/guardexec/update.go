@@ -29,6 +29,10 @@ const (
 	StateRecoveryNeeded = "recovery-needed"
 )
 
+// ReasonUpdateWaitsForJob is the reason of a staged update that waits until the
+// running StackKits job on this host has ended.
+const ReasonUpdateWaitsForJob = "waits_for_running_job"
+
 const (
 	maxManifestFile = guardrelease.MaxManifestBytes
 	maxBundleFile   = guardrelease.MaxBundleBytes

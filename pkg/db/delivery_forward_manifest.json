@@ -272,6 +272,110 @@
     {
       "version": "230_application_update_notice.sql",
       "sha256": "c52efdf017f6c3266ab922f9915c95051f807f8cafa402b21bb1d125529f9903"
+    },
+    {
+      "version": "231_application_update_inspections.additive.sql",
+      "sha256": "7261067265a62b47d0665fddeec3d7cde92cb881909cd3f40a621c52253a1fff"
+    },
+    {
+      "version": "232_monitoring_alert_delivery.additive.sql",
+      "sha256": "7670abfe9607802dc479cbdd3098c7d616d8f04aa4097ce4d07b578e0581357d"
+    },
+    {
+      "version": "233_verified_rollback_notice.sql",
+      "sha256": "5d801c89e1dbf3865182f9fadf82e1f99fd4250db91cd7f7c76fbc9789404abb"
+    },
+    {
+      "version": "234_application_update_release_holds.sql",
+      "sha256": "7abdc1c62ba56cf3a0102651b422ad5aee528fdad17d8abc50e9e95d35697a82"
+    },
+    {
+      "version": "235_application_update_hold_path.sql",
+      "sha256": "ba3c0c1b3bf752c14523b8477732251b9b7b208f530201211c2de8f79bd6c693"
+    },
+    {
+      "version": "236_guard_photo_evidence.additive.sql",
+      "sha256": "c2c7d0d69d7ab871bedbe46f68c8e0d9d082ba48ccde4658c17ec437beae7451"
+    },
+    {
+      "version": "237_homelab_edge_nonces.sql",
+      "sha256": "22f712ff4a532c973ce731ac75120f15a506bb2ce85dfdbee090cef0c83ae3ba"
+    },
+    {
+      "version": "238_workload_relocation_unwind_type.sql",
+      "sha256": "3325e9b8c64808a3777843167077481d5de0e0710f35655cd3563b365d055377"
+    },
+    {
+      "version": "239_workload_relocation_recent_index.sql",
+      "sha256": "3ebb0eb2589327b91ed5bb2067eb9f29cefe36176419236cd664b664060a45c2"
+    },
+    {
+      "version": "240_workload_relocation_fence_source_resume.sql",
+      "sha256": "c24656931fe0600ebfbd80334e0edcffe0e29adc31d8ddbf39be33225755c67e"
+    },
+    {
+      "version": "241_application_update_legacy_release_holds.sql",
+      "sha256": "cd168744628645cc39b7f9fe95be6901873312975e756c93173ab4118d1cf46f"
+    },
+    {
+      "version": "242_datasubject_account_coverage.sql",
+      "sha256": "162c2ac759471724c41701cf24be23cd1a6fc199f8102ecc0d3a8b1438471e7a"
+    },
+    {
+      "version": "243_every_managed_provider_every_offering.sql",
+      "sha256": "880689220532c483f98d56d4c70ca583491e633a3f3d223e4eead43628b0965f"
+    },
+    {
+      "version": "244_backup_remote_copy_denial.additive.sql",
+      "sha256": "b7a4915b1c273d735cf4e6afabef2884c5410a687c044a08db26356fca32794f"
+    },
+    {
+      "version": "245_datasubject_provider_erase.sql",
+      "sha256": "a9556d353f832857e168f0e14e27b949bc238519a9fae5a45214434d7d4f423f"
+    },
+    {
+      "version": "246_stack_federation_links.sql",
+      "sha256": "49cd0c10985335cab0d3dcaf46d0f3471cf51bcfba2323eeac4b248de0d9e693"
+    },
+    {
+      "version": "247_modern_link_renew_job_type.sql",
+      "sha256": "1385ee6cbb5c3bd03c36eb3b2a996c2dfaaa302eba3a77c2e95482715e01879d"
+    },
+    {
+      "version": "248_datasubject_account_erase_answer.sql",
+      "sha256": "59227d69863f384a0138de2ac01a58662e95e1e82d35a03c42e876d8915861d0"
+    },
+    {
+      "version": "249_remote_copy_terms.additive.sql",
+      "sha256": "859eb2ab20ebe446101aff0274824b203a8c0358f17c3d22cef93d5f7a276372"
+    },
+    {
+      "version": "250_datasubject_person_rows.sql",
+      "sha256": "1f17674faa31e9121494136cb58831a9795dd2a4f7a0519c707c0f05da9d7b2b"
+    },
+    {
+      "version": "251_personal_tenant_directory.sql",
+      "sha256": "802f79a745de5ce2cc6a3fdba838efedc1b847e99d8b52365a063c8639643bae"
+    },
+    {
+      "version": "252_erasure_app_removal.sql",
+      "sha256": "8dace4b8152d5085482b766230ec7502b4a2a1ec563c98224fffa7d4f384182b"
+    },
+    {
+      "version": "253_erasure_superseded_operation.sql",
+      "sha256": "d055c68f267c97ea9e3aac4e9f8cfede6fb00f3cfecc83cbbbdd74e154406165"
+    },
+    {
+      "version": "254_backup_store_node.sql",
+      "sha256": "d6997e9fcce927e63c81ce736fb3e92f0217a476756de7f9ca66e6bbf9558cb3"
+    },
+    {
+      "version": "255_home_restore.sql",
+      "sha256": "61e1a486a0049c58e9b306456b048ff6d1fadd5952f668181d4a9b9efcea745f"
+    },
+    {
+      "version": "256_owner_key_stores.additive.sql",
+      "sha256": "5b6d620ffcd3e33859f8e9ba62d6468e6e2572ba5ecb2b57a975d8f34ad8b23d"
     }
   ],
   "database_target": "core",

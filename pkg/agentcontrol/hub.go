@@ -16,6 +16,7 @@ import (
 	"google.golang.org/protobuf/proto"
 
 	"github.com/kombifyio/homelab/pkg/api/agentpb"
+	"github.com/kombifyio/homelab/pkg/controlplane"
 	"github.com/kombifyio/homelab/pkg/guardbinding"
 	"github.com/kombifyio/homelab/pkg/guardcompat"
 	"github.com/kombifyio/homelab/pkg/ril/nodeproof"
@@ -85,6 +86,8 @@ type Hub struct {
 	// needsOperatorAfter is the policy time after which an unresolved outcome is
 	// shown as needing an operator; zero selects DefaultNeedsOperatorAfter.
 	needsOperatorAfter time.Duration
+	// fenceChecker decides an ExecutionFence on the memory path.
+	fenceChecker FenceChecker
 }
 
 func NewHub(databases ...*sql.DB) *Hub {
@@ -103,19 +106,22 @@ func (h *Hub) SendStackKitCommand(ctx context.Context, agentID string, command *
 	if h != nil && h.db != nil {
 		return nil, fmt.Errorf("typed HTTPS StackKits command requires tenant-scoped dispatch")
 	}
-	return h.sendInMemory(ctx, agentID, command)
+	return h.sendInMemory(ctx, "", agentID, command)
 }
 
 // SendStackKitCommandForTenant persists the rendezvous before an agent can
 // observe it. Every SaaS replica therefore polls and completes the same command.
 func (h *Hub) SendStackKitCommandForTenant(ctx context.Context, tenantID, agentID string, command *agentpb.StackKitCommand) (*agentpb.StackKitResult, error) {
 	if h == nil || h.db == nil {
-		return h.sendInMemory(ctx, agentID, command)
+		return h.sendInMemory(ctx, tenantID, agentID, command)
 	}
 	return h.sendDurable(ctx, tenantID, agentID, command)
 }
 
-func (h *Hub) sendInMemory(ctx context.Context, agentID string, command *agentpb.StackKitCommand) (*agentpb.StackKitResult, error) {
+func (h *Hub) sendInMemory(ctx context.Context, tenantID, agentID string, command *agentpb.StackKitCommand) (*agentpb.StackKitResult, error) {
+	if command.GetReleaseObservation() != nil || command.GetUpdateInspection() != nil || command.GetAutomaticPolicyAuthorized() {
+		return nil, fmt.Errorf("%w: automatic updates and observations require the durable tenant Hub", ErrCommandCancelledBeforeDispatch)
+	}
 	if h == nil {
 		return nil, fmt.Errorf("typed HTTPS StackKits command path is not initialized")
 	}
@@ -125,6 +131,9 @@ func (h *Hub) sendInMemory(ctx context.Context, agentID string, command *agentpb
 	}
 	command = proto.Clone(command).(*agentpb.StackKitCommand)
 	if err := stackkitcommand.ValidateCommand(command); err != nil {
+		return nil, err
+	}
+	if err := h.checkExecutionFenceInMemory(ctx, tenantID); err != nil {
 		return nil, err
 	}
 	entry := &pendingCommand{
@@ -259,13 +268,15 @@ func (h *Hub) submitResultInMemory(agentID string, result *agentpb.StackKitResul
 	if target == nil {
 		return ErrCommandNotPending
 	}
-	if err := stackkitcommand.ValidateResult(result, target.command); err != nil {
+	if err := validateReceivedResult(result, target.command); err != nil {
 		select {
 		case target.outcome <- commandOutcome{err: fmt.Errorf("typed StackKits result rejected: %w", err)}:
 		default:
 		}
 		return fmt.Errorf("%w: %v", ErrResultRejected, err)
 	}
+
+	result = receivedStackKitResult(target.command, result)
 
 	h.mu.Lock()
 	defer h.mu.Unlock()
@@ -284,6 +295,16 @@ func (h *Hub) submitResultInMemory(agentID string, result *agentpb.StackKitResul
 }
 
 func (h *Hub) sendDurable(ctx context.Context, tenantID, agentID string, command *agentpb.StackKitCommand) (*agentpb.StackKitResult, error) {
+	if command.GetReleaseObservation() != nil || command.GetUpdateInspection() != nil {
+		return nil, fmt.Errorf("%w: application reads require an authenticated idle poll", ErrCommandCancelledBeforeDispatch)
+	}
+	if _, fenced := ExecutionFenceFromContext(ctx); fenced && command.GetAutomaticPolicyAuthorized() {
+		// The fence locks jobs first in the enqueue transaction. An
+		// automatic-policy command then locks the update breaker and claim
+		// tables and its job FOR UPDATE, the reverse of the automatic reclaim's
+		// order, so the two never travel together.
+		return nil, fmt.Errorf("%w: %w", ErrExecutionFenceUnavailable, ErrCommandCancelledBeforeDispatch)
+	}
 	tenantID = strings.TrimSpace(tenantID)
 	agentID = strings.TrimSpace(agentID)
 	if tenantID == "" || agentID == "" || command == nil || strings.TrimSpace(command.GetCommandId()) == "" {
@@ -294,7 +315,7 @@ func (h *Hub) sendDurable(ctx context.Context, tenantID, agentID string, command
 		return nil, err
 	}
 	var transient *transientIdentityWaiter
-	if needsTransientIdentityResult(command) {
+	if stackkitcommand.CarriesTransientIdentityResult(command) {
 		// Bound the capability's lifetime even when a caller omitted a deadline.
 		var cancel context.CancelFunc
 		ctx, cancel = context.WithTimeout(ctx, transientIdentityLifetime)
@@ -325,6 +346,10 @@ func (h *Hub) sendDurable(ctx context.Context, tenantID, agentID string, command
 				}
 			}()
 		}
+	}
+	grantExpiry, err := authorityDeadline(ctx)
+	if err != nil {
+		return nil, err
 	}
 	persistedCommand := command
 	authoritySeconds := CommandAuthorityLifetime.Seconds()
@@ -367,19 +392,66 @@ func (h *Hub) sendDurable(ctx context.Context, tenantID, agentID string, command
 	if err != nil {
 		return nil, err
 	}
+	if stackkitcommand.IsMutatingCommand(command) {
+		// The lock the hand-out takes: nothing that changes the home gets
+		// between a restart's last look at the queue and its insert.
+		if _, err := tx.ExecContext(ctx, `SELECT pg_advisory_xact_lock(hashtextextended($1, 0))`, "typed-agent-dispatch/"+tenantID+"/"+agentID); err != nil {
+			_ = tx.Rollback()
+			return nil, err
+		}
+	}
+	if observationID, guarded := ctx.Value(unchangedSinceKey{}).(string); guarded {
+		activity, err := hostActivitySinceTx(ctx, tx, tenantID, agentID, observationID)
+		if err == nil && activity.Changing {
+			err = ErrHostChangedSinceObservation
+		}
+		if err != nil {
+			_ = tx.Rollback()
+			return nil, fmt.Errorf("%w: %w", ErrCommandCancelledBeforeDispatch, err)
+		}
+	}
+	if fence, fenced := ExecutionFenceFromContext(ctx); fenced {
+		if fenceErr := lockExecutionFenceTx(ctx, tx, tenantID, fence); fenceErr != nil {
+			_ = tx.Rollback()
+			return nil, fenceErr
+		}
+	}
 	if err := checkHouseholdEnqueueIntent(ctx, tx, tenantID, agentID, command, payload); err != nil {
 		_ = tx.Rollback()
 		return nil, err
 	}
+	if command.AutomaticPolicyAuthorized {
+		expires, bindErr := controlplane.BindAutomaticUpdateTx(ctx, tx, tenantID, agentID, command, nil)
+		if errors.Is(bindErr, controlplane.ErrAutomaticReleaseSuperseded) {
+			// The job records its dispatch with the command, so without that
+			// record no attempt ever queued one.
+			var recorded bool
+			if err := tx.QueryRowContext(ctx, `SELECT payload_json ? 'automatic_update_dispatch' FROM jobs WHERE tenant_id=$1 AND id=$2`,
+				tenantID, command.CommandId).Scan(&recorded); err == nil && !recorded {
+				bindErr = fmt.Errorf("%w: %w", ErrCommandCancelledBeforeDispatch, bindErr)
+			}
+		}
+		if bindErr != nil {
+			_ = tx.Rollback()
+			// A previous attempt could already have committed. No replay or
+			// pre-dispatch cancellation can be inferred from a failed binding.
+			return nil, fmt.Errorf("bind automatic update: %w", bindErr)
+		}
+		if grantExpiry == nil || expires.Before(*grantExpiry) {
+			grantExpiry = &expires
+		}
+	}
+	// The hand-out goes by created_at. The time of the insert, not of the
+	// transaction's start, keeps the order in which changes took the lock.
 	result, err := tx.ExecContext(ctx, `
 		WITH cleanup AS (
 			DELETE FROM typed_agent_commands
 			WHERE tenant_id = $2 AND command_family = 'stackkit' AND state IN ('completed', 'failed') AND expires_at < now() - make_interval(secs => $6)
 		)
-		INSERT INTO typed_agent_commands (command_id, tenant_id, agent_id, command_json, expires_at, ril_proof_ciphertext, ril_proof_expires_at)
-        VALUES ($1, $2, $3, $4::jsonb, CASE WHEN $8 = 0 THEN now() + make_interval(secs => $5) ELSE LEAST(now() + make_interval(secs => $5), to_timestamp($8)) END, $7, CASE WHEN $8 = 0 THEN NULL ELSE to_timestamp($8) END)
+		INSERT INTO typed_agent_commands (command_id, tenant_id, agent_id, command_json, created_at, expires_at, ril_proof_ciphertext, ril_proof_expires_at)
+        VALUES ($1, $2, $3, $4::jsonb, clock_timestamp(), LEAST(now() + make_interval(secs => $5), CASE WHEN $8 = 0 THEN NULL ELSE to_timestamp($8) END, $9::timestamptz), $7, CASE WHEN $8 = 0 THEN NULL ELSE to_timestamp($8) END)
 		ON CONFLICT (command_id) DO NOTHING
-	`, command.GetCommandId(), tenantID, agentID, payload, authoritySeconds, guardcompat.SettledCommandRetention.Seconds(), sealedProof, proofExpires)
+	`, command.GetCommandId(), tenantID, agentID, payload, authoritySeconds, guardcompat.SettledCommandRetention.Seconds(), sealedProof, proofExpires, grantExpiry)
 	if err == nil {
 		var inserted int64
 		inserted, err = result.RowsAffected()
@@ -431,6 +503,110 @@ func (h *Hub) AwaitStackKitCommandForTenant(ctx context.Context, tenantID, comma
 		return nil, fmt.Errorf("typed HTTPS StackKits re-attach requires tenant and command ids")
 	}
 	return h.awaitDurable(ctx, tenantID, commandID, nil)
+}
+
+// Durable command states reported by InspectStackKitCommandForTenant.
+const (
+	CommandStateQueued         = "queued"
+	CommandStateDispatched     = "dispatched"
+	CommandStateCompleted      = "completed"
+	CommandStateFailed         = "failed"
+	CommandStateOutcomeUnknown = "outcome_unknown"
+)
+
+// CommandInspection is one read of a durable StackKits command row.
+type CommandInspection struct {
+	// Found is false when no StackKits command with the id exists: it was
+	// never enqueued or retention removed it.
+	Found bool
+	// State is one of the CommandState constants.
+	State string
+	// Result is the stored result, if any, without SensitiveResultJson.
+	Result *agentpb.StackKitResult
+	// Error is the stored error text of a failed command.
+	Error string
+	// Command is the command as it was enqueued.
+	Command *agentpb.StackKitCommand
+	// CreatedAt and ExpiresAt bound the command's authority; DispatchedAt is
+	// zero until an agent received it.
+	CreatedAt, ExpiresAt, DispatchedAt time.Time
+	// Mutating is the row's fence flag: true while a command that may change
+	// its host is dispatched or its outcome is unknown, false while it is
+	// queued and after a terminal outcome.
+	Mutating bool
+}
+
+// InspectStackKitCommandForTenant reads a durable command row once, without
+// waiting and without changing it. Unlike AwaitStackKitCommandForTenant it
+// reports queued and dispatched commands, their authority window and the
+// stored command. A missing row is Found = false with a nil error; any other
+// read failure is an error. Successful capability-bearing identity results
+// return ErrTransientIdentityResultUnavailable, as on re-attach.
+func (h *Hub) InspectStackKitCommandForTenant(ctx context.Context, tenantID, commandID string) (CommandInspection, error) {
+	if h == nil || h.db == nil {
+		return CommandInspection{}, fmt.Errorf("typed HTTPS StackKits inspection requires the durable command store")
+	}
+	tenantID, commandID = strings.TrimSpace(tenantID), strings.TrimSpace(commandID)
+	if tenantID == "" || commandID == "" {
+		return CommandInspection{}, fmt.Errorf("typed HTTPS StackKits inspection requires tenant and command ids")
+	}
+	tx, err := h.tenantTx(ctx, tenantID)
+	if err != nil {
+		return CommandInspection{}, err
+	}
+	defer func() { _ = tx.Rollback() }()
+	var (
+		inspection     CommandInspection
+		resultPayload  []byte
+		commandPayload []byte
+		commandError   sql.NullString
+		dispatchedAt   sql.NullTime
+	)
+	err = tx.QueryRowContext(ctx, `
+		SELECT state, result_json, error, command_json, created_at, expires_at, dispatched_at, mutating
+		FROM typed_agent_commands
+		WHERE tenant_id = $1 AND command_id = $2 AND command_family = 'stackkit'
+	`, tenantID, commandID).Scan(&inspection.State, &resultPayload, &commandError, &commandPayload,
+		&inspection.CreatedAt, &inspection.ExpiresAt, &dispatchedAt, &inspection.Mutating)
+	if errors.Is(err, sql.ErrNoRows) {
+		return CommandInspection{}, nil
+	}
+	if err != nil {
+		return CommandInspection{}, err
+	}
+	inspection.Found = true
+	inspection.Error = commandError.String
+	if dispatchedAt.Valid {
+		inspection.DispatchedAt = dispatchedAt.Time
+	}
+	if err := inspection.decode(commandID, commandPayload, resultPayload); err != nil {
+		return CommandInspection{}, err
+	}
+	return inspection, nil
+}
+
+// decode fills Command and Result from the stored JSON.
+func (inspection *CommandInspection) decode(commandID string, commandPayload, resultPayload []byte) error {
+	command := &agentpb.StackKitCommand{}
+	if err := protojson.Unmarshal(commandPayload, command); err != nil {
+		return fmt.Errorf("decode stored StackKits command %s: %w", commandID, err)
+	}
+	inspection.Command = command
+	if len(resultPayload) == 0 || string(resultPayload) == "null" {
+		return nil
+	}
+	result := &agentpb.StackKitResult{}
+	if err := protojson.Unmarshal(resultPayload, result); err != nil {
+		return fmt.Errorf("decode stored StackKits result %s: %w", commandID, err)
+	}
+	// History is public-only; never reconstruct a capability from it.
+	clear(result.SensitiveResultJson)
+	result.SensitiveResultJson = nil
+	if inspection.State == CommandStateCompleted && result.Success && stackkitcommand.CarriesTransientIdentityResult(command) {
+		return ErrTransientIdentityResultUnavailable
+	}
+	inspection.Result = result
+	return nil
 }
 
 // awaitDurable polls the command's outcome. Each read is a short tenant
@@ -518,7 +694,7 @@ func (h *Hub) submitResultDurable(ctx context.Context, tenantID, agentID string,
 		_ = tx.Rollback()
 		return err
 	}
-	if err := stackkitcommand.ValidateResult(result, command); err != nil {
+	if err := validateReceivedResult(result, command); err != nil {
 		message := "typed StackKits result rejected: " + err.Error()
 		if _, updateErr := tx.ExecContext(ctx, `
 			UPDATE typed_agent_commands
@@ -533,6 +709,7 @@ func (h *Hub) submitResultDurable(ctx context.Context, tenantID, agentID string,
 		}
 		return fmt.Errorf("%w: %v", ErrResultRejected, err)
 	}
+	result = receivedStackKitResult(command, result)
 	resultPayload, err := protojson.Marshal(durableStackKitResult(result))
 	if err != nil {
 		_ = tx.Rollback()
@@ -584,14 +761,22 @@ func (h *Hub) readDurableOutcome(ctx context.Context, tenantID, commandID string
 			if err := protojson.Unmarshal(commandPayload, command); err != nil {
 				return nil, true, err
 			}
-			if needsTransientIdentityResult(command) && (transient == nil || !proto.Equal(transient.command, command)) {
+			if stackkitcommand.CarriesTransientIdentityResult(command) && (transient == nil || !proto.Equal(transient.command, command)) {
 				return nil, true, ErrTransientIdentityResultUnavailable
 			}
 		}
 		return result, true, nil
 	case "failed":
 		if strings.HasPrefix(commandError.String, cancelledBeforeDispatchPrefix) {
-			return nil, true, fmt.Errorf("%w: %s", ErrCommandCancelledBeforeDispatch, strings.TrimPrefix(commandError.String, cancelledBeforeDispatchPrefix))
+			rest := strings.TrimPrefix(commandError.String, cancelledBeforeDispatchPrefix)
+			if agentID, capability, ok := stackkitcommand.ParseMissingCapability(rest); ok {
+				return nil, true, fmt.Errorf("%w: %w", ErrCommandCancelledBeforeDispatch, &MissingCapabilityError{AgentID: agentID, Capability: capability})
+			}
+			return nil, true, fmt.Errorf("%w: %s", ErrCommandCancelledBeforeDispatch, rest)
+		}
+		// A late missing capability reads the same on every transport.
+		if agentID, capability, ok := stackkitcommand.ParseMissingCapability(commandError.String); ok {
+			return nil, true, &MissingCapabilityError{AgentID: agentID, Capability: capability}
 		}
 		return nil, true, errors.New(commandError.String)
 	default:

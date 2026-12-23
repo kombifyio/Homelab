@@ -6,11 +6,14 @@ import (
 	"errors"
 	"io"
 	"net/http"
+	"time"
 
 	"github.com/kombifyio/homelab/internal/routes/tenantguard"
 	ksapi "github.com/kombifyio/homelab/pkg/api"
 	"github.com/kombifyio/homelab/pkg/controlplane"
 	"github.com/kombifyio/homelab/pkg/httpx"
+	"github.com/kombifyio/homelab/pkg/jobs"
+	"github.com/kombifyio/homelab/pkg/stackkitcommand"
 )
 
 // getHomelab resolves the caller's canonical Homelab umbrella (ADR-0036)
@@ -135,12 +138,140 @@ func (h crudRouteHandlers) ownedStackItems(ctx context.Context, ownerID, tenantI
 	if err != nil {
 		return nil, err
 	}
+	links := h.activeFederationLinks(ctx, tenantID)
+	var runtimes []controlplane.ServerRuntime
+	runtimesKnown := false
+	if len(links) != 0 && h.serverStore != nil {
+		// Without the servers' state nothing is shown as connected.
+		if loaded, loadErr := h.serverStore.ListServerRuntimesByTenant(ctx, tenantID, ""); loadErr == nil {
+			runtimes, runtimesKnown = loaded, true
+		}
+	}
+	now := time.Now().UTC()
 	for _, stack := range stacks {
 		if stack.OwnerSubjectID == ownerID {
-			result = append(result, stackListItemFromStore(stack))
+			item := stackListItemFromStore(stack)
+			if link, ok := links[stack.ID]; ok {
+				linkItem := federationLinkItem(link, runtimes, runtimesKnown, now)
+				if member := h.modernMemberItem(ctx, tenantID, link, runtimes, now); member != nil {
+					linkItem["member"] = member
+				}
+				item["federation_link"] = linkItem
+			}
+			result = append(result, item)
 		}
 	}
 	return result, nil
+}
+
+// activeFederationLinks reads the tenant's active Modern Homelab link rows
+// (S7). A store without them, or a failed read, shows no link line.
+func (h crudRouteHandlers) activeFederationLinks(ctx context.Context, tenantID string) map[string]controlplane.FederationLink {
+	store, ok := h.jobStore.(controlplane.FederationLinkStore)
+	if !ok || store == nil {
+		return nil
+	}
+	rows, err := store.ListFederationLinks(ctx, tenantID)
+	if err != nil {
+		return nil
+	}
+	links := make(map[string]controlplane.FederationLink, len(rows))
+	for _, row := range rows {
+		if row.State == controlplane.FederationLinkActive {
+			links[row.StackID] = row
+		}
+	}
+	return links
+}
+
+// modernMemberItem is the Cloud server's confirmation at home (S6a2), shown
+// in two stages: "Confirm on your home server" with the code while it is
+// open, then connected. Joined comes from the link row; until then the newest
+// job of the stack that tried it says how far it got. Nil when the row does
+// not know the member's state.
+func (h crudRouteHandlers) modernMemberItem(ctx context.Context, tenantID string, link controlplane.FederationLink, runtimes []controlplane.ServerRuntime, now time.Time) map[string]any {
+	switch link.MemberIdentity {
+	case stackkitcommand.ModernMemberIdentityJoined:
+		return map[string]any{"state": jobs.ModernMemberJoined}
+	case stackkitcommand.ModernMemberIdentityWaiting:
+	default:
+		return nil
+	}
+	item := map[string]any{"state": jobs.ModernMemberWaiting}
+	if h.jobStore == nil {
+		return item
+	}
+	recent, err := h.jobStore.ListJobsByStack(ctx, tenantID, link.StackID, 20)
+	if err != nil {
+		return item
+	}
+	for _, job := range recent {
+		if job.Type != string(jobs.JobTypeHomelabIdentityJoin) && job.Type != string(jobs.JobTypeDeploy) {
+			continue
+		}
+		record, ok := jobs.ParseModernMemberConfirmation(job.Result)
+		if !ok || record.FabricRef != link.FabricRef || record.Status == jobs.ModernMemberSkipped {
+			continue
+		}
+		running := job.State == "pending" || job.State == "running" || job.State == "waiting"
+		item["job_id"] = job.ID
+		switch {
+		case record.Status == jobs.ModernMemberAwaitingApproval && running:
+			item["state"], item["code"] = jobs.ModernMemberAwaitingApproval, record.Code
+		case record.Status == jobs.ModernMemberAwaitingApproval:
+			// The job ended during the wait (a restart of Homelab, a
+			// cancellation): the request stays on the Cloud, a new start
+			// shows the same code.
+			item["reason_code"] = jobs.MemberConfirmationInterrupted
+		case !running && record.Stalled(now):
+			item["reason_code"] = record.ReasonCode
+			if record.ReasonCode == "" {
+				item["reason_code"] = jobs.MemberConfirmationVerifyFailed
+			}
+		case record.Status == jobs.ModernMemberInstalled || record.Status == jobs.ModernMemberJoined:
+			item["state"] = jobs.ModernMemberInstalled
+			if record.ReasonCode != "" {
+				item["reason_code"] = record.ReasonCode
+			}
+		default:
+			item["reason_code"] = record.ReasonCode
+		}
+		if running && record.Status != jobs.ModernMemberAwaitingApproval {
+			item["state"] = "confirming"
+		}
+		for _, runtime := range runtimes {
+			if item["reason_code"] != nil && record.ReasonServerID != "" && runtime.ID == record.ReasonServerID {
+				item["server_name"] = firstNonEmpty(runtime.DisplayName, runtime.Name)
+			}
+		}
+		return item
+	}
+	return item
+}
+
+// federationLinkItem is what the homelab header shows for a Modern Homelab's
+// link: connected, checking, disconnected or needs_person, with the reason
+// and the server it names. Online is jobs.ModernLinkServerOnline, the
+// sweeper's test. Unreadable server state names no server: the header then
+// shows its generic sentence, and only a known server's name is ever shown.
+func federationLinkItem(link controlplane.FederationLink, runtimes []controlplane.ServerRuntime, runtimesKnown bool, now time.Time) map[string]any {
+	names := map[string]string{}
+	for _, rt := range runtimes {
+		names[rt.ID] = firstNonEmpty(rt.DisplayName, rt.Name)
+	}
+	status, reason, serverID := jobs.ModernLinkShown(link,
+		jobs.ModernLinkServerOnline(link.HomeServerID, runtimes, now),
+		jobs.ModernLinkServerOnline(link.CloudServerID, runtimes, now), now)
+	if !runtimesKnown || names[serverID] == "" {
+		serverID = ""
+	}
+	return map[string]any{
+		"status":      status,
+		"reason_code": reason,
+		"server_id":   serverID,
+		"server_name": names[serverID],
+		"observed_at": formatAPITime(link.ObservedAt),
+	}
 }
 
 func homelabItem(homelab *controlplane.Homelab) map[string]any {

@@ -445,6 +445,14 @@ func applyServicePatch(next *serviceAggregateHead, current *serviceAggregateHead
 
 // ServiceContainerIdentity requires the collector's full immutable container ID.
 // Runtime names and short Docker IDs cannot retain an ownership binding.
+// Control-plane projections on a stacked own application's row.
+const (
+	// ServicePackageAssessmentKey holds the package vulnerability assessment.
+	ServicePackageAssessmentKey = "package_assessment"
+	// ServiceMonitoringRegistrationKey holds the monitoring registration.
+	ServiceMonitoringRegistrationKey = "monitoring_registration"
+)
+
 func ServiceContainerIdentity(service ServiceRuntime) string {
 	id, _ := service.Metadata["container_id"].(string)
 	if id == "" {
@@ -524,6 +532,24 @@ func retainApplicationAdoption(next *serviceAggregateHead, current *serviceAggre
 			next.Runtime.Metadata = map[string]any{}
 		}
 		next.Runtime.Metadata["own_application_status"] = current.Runtime.Metadata["own_application_status"]
+	}
+	// The package assessment of a stacked own application belongs to the
+	// control plane and to the exact container it read; a replaced container
+	// is assessed again. Its monitoring registration is the projection of the
+	// node's last reconcile and survives a container replacement.
+	delete(next.Runtime.Metadata, ServicePackageAssessmentKey)
+	if current != nil && sameServiceContainer(current.Runtime, event.Runtime) && current.Runtime.Metadata[ServicePackageAssessmentKey] != nil {
+		if next.Runtime.Metadata == nil {
+			next.Runtime.Metadata = map[string]any{}
+		}
+		next.Runtime.Metadata[ServicePackageAssessmentKey] = current.Runtime.Metadata[ServicePackageAssessmentKey]
+	}
+	delete(next.Runtime.Metadata, ServiceMonitoringRegistrationKey)
+	if current != nil && current.Runtime.Metadata[ServiceMonitoringRegistrationKey] != nil {
+		if next.Runtime.Metadata == nil {
+			next.Runtime.Metadata = map[string]any{}
+		}
+		next.Runtime.Metadata[ServiceMonitoringRegistrationKey] = current.Runtime.Metadata[ServiceMonitoringRegistrationKey]
 	}
 	// Declared service intent belongs to the canonical declaration, independently
 	// of the observed container. Retain only the stored marker, never Guard input;

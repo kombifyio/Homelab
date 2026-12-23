@@ -108,11 +108,7 @@ func (a automaticRecovery) interrupt(ctx context.Context, tx *sql.Tx, reason str
 	status := "refused"
 	if a.status == "dispatched" {
 		status, reason = "outcome_unknown", "node_outcome_unknown"
-		if _, err := tx.ExecContext(ctx, `
-   UPDATE app_update_tenant_breakers SET tripped=true,reason=$2,updated_at=clock_timestamp()
-   WHERE tenant_id=$1`, a.job.TenantID, reason); err != nil {
-			return "", err
-		}
+		// The active claim fences this installation until reconciliation.
 	} else if a.status != "claimed" {
 		return a.status, nil
 	}
@@ -188,8 +184,7 @@ func (a automaticRecovery) closePending(ctx context.Context, tx *sql.Tx, reason 
 	_, err = tx.ExecContext(ctx, `
    UPDATE jobs SET state='failed',completed_at=clock_timestamp(),updated_at=clock_timestamp(),
     error='Automatic update job closed without a new dispatch',
-    result_json=COALESCE(result_json,'{}'::jsonb)||jsonb_build_object('application_update_outcome',
-      jsonb_build_object('result',$3::text,'reason_code',$4::text))
+    result_json=`+automaticUpdateResultProjection("type", "payload_json", "result_json", "COALESCE(result_json,'{}'::jsonb)||jsonb_build_object('application_update_outcome',jsonb_build_object('result',$3::text,'reason_code',$4::text))")+`
    WHERE tenant_id=$1 AND id=$2 AND state='pending'`, a.job.TenantID, a.job.ID, status, reason)
 	return err
 }

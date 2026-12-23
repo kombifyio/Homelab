@@ -215,6 +215,12 @@ func New(cfg Config, log *logger.Logger) (*Server, error) {
 	return newServer(cfg, log)
 }
 
+// MTLSEnabled reports whether the listener authenticates agents with client
+// certificates. It is false for a nil server.
+func (s *Server) MTLSEnabled() bool {
+	return s != nil && s.tlsConfig != nil
+}
+
 func newServer(cfg Config, log *logger.Logger) (*Server, error) {
 	var tlsConfig *tls.Config
 

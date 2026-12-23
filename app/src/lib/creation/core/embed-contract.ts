@@ -81,7 +81,8 @@ export function creationFullPath(entry: CreationEntry): string {
     path = `/stacks/${stack}/use-cases/new`;
   if (entry.process === "add-server" && stack)
     path = `/stacks/${stack}/servers/new`;
-  if (entry.process === "stack") {
+  // A server without a deployment to join founds one on a new server.
+  if (entry.process === "stack" || (entry.process === "add-server" && !stack)) {
     path = "/stacks/new";
     params.set("target", "new");
   }

@@ -39,3 +39,7 @@ func parseReleaseVersion(version string) ([3]int, bool) {
 	}
 	return parts, true
 }
+
+// MinCloudPlacementRelease is the first StackKits release whose `init`
+// accepts --workload-site and --cloud-data (Modern Homelab Cloud placement).
+const MinCloudPlacementRelease = "v0.66.17"

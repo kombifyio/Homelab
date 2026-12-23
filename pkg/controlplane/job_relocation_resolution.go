@@ -140,7 +140,7 @@ func (s *PostgresStore) ClaimWorkloadRelocationRecovery(ctx context.Context, v W
 		if err = lockExecutionTargetsTx(ctx, tx, v.TenantID, targets); err != nil {
 			return err
 		}
-		if err = refuseExecutionTargetConflictTx(ctx, tx, v.TenantID, v.JobID, targets); err != nil {
+		if err = refuseExecutionTargetConflictTx(ctx, tx, v.TenantID, v.JobID, "", targets); err != nil {
 			return err
 		}
 		for _, target := range targets {
@@ -195,7 +195,7 @@ func (s *MemoryStore) ClaimWorkloadRelocationRecovery(_ context.Context, v Workl
 		return err
 	}
 	for _, other := range s.jobs {
-		if other.ID != j.ID && other.TenantID == j.TenantID && (other.State == "running" || relocationHoldsExecution(other)) && executionTargetsOverlap(targets, existingJobExecutionTargets(other)) {
+		if other.ID != j.ID && other.TenantID == j.TenantID && (other.State == "running" || relocationFencesExecution(other)) && executionTargetsOverlap(targets, existingJobExecutionTargets(other)) {
 			return ErrStackExecutionBusy
 		}
 	}

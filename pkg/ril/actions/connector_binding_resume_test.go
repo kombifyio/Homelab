@@ -4,9 +4,11 @@ import (
 	"encoding/json"
 	"errors"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
+	"github.com/kombifyio/homelab/pkg/controlplane"
 	rilaction "github.com/kombifyio/homelab/pkg/ril/actioncontract"
 )
 
@@ -20,6 +22,36 @@ func TestManagedRestartKeepsOneExecutionAcrossRedelivery(t *testing.T) {
 		first.TraceID != retry.TraceID || first.ExecutionID != retry.ExecutionID || first.IdempotencyKey != retry.IdempotencyKey ||
 		first.TraceID == next.TraceID || first.ExecutionID == next.ExecutionID || first.IdempotencyKey == next.IdempotencyKey {
 		t.Fatal("automatic restart lost its episode or gained a delegated binding")
+	}
+}
+
+// A hosted person's own tenant is `usr:<identity provider subject>`. Admission
+// validates the request it builds itself, so a refused tenant identity stops
+// every governed action of that person after the Gateway issued its lease.
+func TestGovernedRequestAdmitsHostedTenantIdentities(t *testing.T) {
+	now := time.Date(2026, 12, 22, 12, 0, 0, 0, time.UTC)
+	at := func(offset time.Duration) string { return now.Add(offset).Format(time.RFC3339Nano) }
+	digest := "sha256:" + strings.Repeat("a", 64)
+	request := rilaction.Request{
+		APIVersion: rilaction.APIVersionV1Alpha1, ActionCardID: "job-stackkit-service-1", ExecutionID: "exec-stackkit-service-1",
+		TraceID: "trace-stackkit-service-1", StackID: "stack-1", IdempotencyKey: "idem-stackkit-service-1", Nonce: "nonce-0123456789abcdef",
+		Primitive:        rilaction.PrimitiveBinding{ID: "restart-service", ContractHash: digest, OperationClass: "runtime-service-action"},
+		ResolvedPlanHash: digest,
+		Approval:         rilaction.ApprovalBinding{ReceiptRef: "approval:rcp-1", ReceiptHash: digest, Decision: "approved", Class: rilaction.ApprovalClassAgentEquipment, ApprovedAt: at(-time.Second), ValidUntil: at(10 * time.Minute)},
+		Grant:            rilaction.GrantBinding{BindingRef: "grant:lease-1", BindingHash: digest, Audience: "stackkits", Scopes: []string{"stackkit-service-restart"}, GrantedAt: at(-time.Second), ValidUntil: at(10 * time.Minute)},
+		Target:           rilaction.TargetBinding{Scope: rilaction.TargetScopeRuntimeInstance, SiteRef: "server_1", NodeRef: "main", RuntimeInstanceRef: "worker-1", ExecutionChannelRef: "worker-1"},
+		Inputs:           []rilaction.Input{{ID: "runtime-instance-ref", Type: rilaction.InputTypeOpaqueReference, OpaqueRef: "object:service/jellyfin"}},
+		EvidenceSinkRef:  "evidence:service-action/" + strings.Repeat("a", 64), IssuedAt: at(0), ValidUntil: at(5 * time.Minute),
+	}
+	for tenant, admitted := range map[string]bool{
+		"usr:auth0|fixture": true, "usr:google-oauth2|1234567890": true, "org_fixture": true, "home": true,
+		"": false, "|fixture": false, "usr:auth0 fixture": false, "usr:auth0|fixture\n": false, "https://tenant": false,
+		"t" + strings.Repeat("a", 256): false,
+	} {
+		request.TenantID = tenant
+		if err := rilaction.ValidateRequestAt(request, now); (err == nil) != admitted {
+			t.Errorf("tenant %q: admitted=%t, want %t: %v", tenant, err == nil, admitted, err)
+		}
 	}
 }
 
@@ -330,4 +362,124 @@ func TestNativeRestartFrozenExecution(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestRestartReceiptAuthorityAndReadback(t *testing.T) {
+	c, r := frozenNativeRestart()
+	completed := c.CreatedAt.Add(10 * time.Second)
+	now := completed.Add(10 * time.Second)
+	c.Status, c.CompletedAt = "completed", &completed
+	c.ExecutionAdmission = &ExecutionAdmission{ServerGeneration: 1, InventoryRevision: 3}
+	digest, err := rilaction.ComputeRequestDigest(r)
+	if err != nil {
+		t.Fatal(err)
+	}
+	id, err := rilaction.ComputeEvidenceID(digest, "executor-1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	target, err := rilaction.TargetReference(r)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c.Evidence = &rilaction.Evidence{
+		APIVersion: rilaction.EvidenceAPIVersionV1, EvidenceID: id, ExecutorRef: "executor-1", RequestDigest: digest,
+		TenantID: c.TenantID, StackID: r.StackID, ActionCardID: c.ID, ExecutionID: c.ExecutionID, TraceID: c.TraceID,
+		EvidenceSinkRef: r.EvidenceSinkRef, TargetRef: target, PrimitiveID: r.Primitive.ID, PrimitiveContractHash: r.Primitive.ContractHash,
+		ResolvedPlanHash: r.ResolvedPlanHash, Status: "succeeded", SummaryCodes: []string{"restart-complete"},
+		EvaluatedAt: completed.Format(time.RFC3339Nano), ProtectedDiagnosticRef: "diagnostic:private",
+		Recovery:     rilaction.RecoveryEvidence{Kind: "none", Status: "not-required"},
+		Verification: rilaction.VerificationEvidence{Kind: "restart", Status: "passed", Checks: []rilaction.VerificationCheck{{ID: "service", Status: "passed"}}},
+	}
+	if err := rilaction.ValidateEvidenceForRequest(r, *c.Evidence); err != nil {
+		t.Fatal(err)
+	}
+	server := controlplane.ServerRuntime{ID: c.ServerID, TenantID: c.TenantID, OwnerSubjectID: c.OwnerSubjectID, StackID: r.StackID, WorkerID: "worker-1",
+		ConnectionState: "connected", DesiredState: "running", LifecycleState: "active", Generation: 1, InventoryRevision: 4, LastHeartbeatAt: &now}
+	row := controlplane.ServiceRuntime{ID: "service-1", ServerID: c.ServerID, TenantID: c.TenantID, StackID: r.StackID, ServiceKey: "music",
+		ManagementState: "managed", DesiredState: "running", ObservedState: "running", HealthState: "healthy", ObservedAt: &now,
+		Source: "stackkits-inventory", Metadata: map[string]any{"inventory_revision": int64(4)}}
+	read := func(card GovernedCard, observation controlplane.ServiceRuntime, superseded bool) *ServiceRepair {
+		return repairResult(&card, &r, ServiceObservation{Server: &server, Service: observation}, true, superseded, now)
+	}
+	t.Run("fresh probe and redacted exact replay", func(t *testing.T) {
+		first, retry := read(c, row, false), read(c, row, false)
+		if first == nil || first.Outcome != "verified" || first.Probe != "healthy" || first.ActionCardID != c.ID ||
+			first.Reason != "guard_unhealthy" || first.Change != "restart-service" || *first != *retry {
+			t.Fatalf("invalid result %+v", first)
+		}
+		raw, err := json.Marshal(first)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, private := range []string{c.TenantID, c.OwnerSubjectID, c.TraceID, c.Evidence.ProtectedDiagnosticRef, c.Approval.ReceiptRef, c.Approval.ReceiptHash, c.Approval.AuditCorrelation, r.Grant.BindingRef, r.Nonce, c.IdempotencyKey} {
+			if strings.Contains(string(raw), private) {
+				t.Fatal("private authority escaped")
+			}
+		}
+	})
+	t.Run("stale completion cannot consume the permission", func(t *testing.T) {
+		stale := *c.Evidence
+		stale.ActionCardID = "previous"
+		if validRestartEvidence(&r, &stale, completed) {
+			t.Fatal("accepted another request's completion")
+		}
+		changed := c
+		changed.Evidence = &stale
+		if result := read(changed, row, false); result.Change != "unconfirmed" || result.NextStep != "read_action_card" {
+			t.Fatal(result)
+		}
+	})
+	t.Run("completion cannot precede execution evidence", func(t *testing.T) {
+		early := completed.Add(-time.Second)
+		changed := c
+		changed.CompletedAt = &early
+		if result := read(changed, row, false); result.Change != "unconfirmed" || result.Outcome != "unverified" {
+			t.Fatal(result)
+		}
+	})
+	t.Run("missing approval", func(t *testing.T) {
+		changed := c
+		changed.Approval = nil
+		result := read(changed, row, false)
+		if validRestartPermission(&changed, &r) || result.Outcome != "unverified" || result.ActionCardID != "" || result.NextStep != "check_approval" {
+			t.Fatal(result)
+		}
+	})
+	t.Run("owner access revoked", func(t *testing.T) {
+		changed := c
+		changed.OwnerSubjectID = "former-owner"
+		if read(changed, row, false) != nil {
+			t.Fatal("former owner receipt exposed")
+		}
+	})
+	for _, test := range []struct {
+		name   string
+		change func(*controlplane.ServiceRuntime)
+	}{
+		{"ambiguous", func(s *controlplane.ServiceRuntime) { s.HealthState = "unknown" }},
+		{"pre-completion", func(s *controlplane.ServiceRuntime) { s.ObservedAt = &completed }},
+		{"missing probe", func(s *controlplane.ServiceRuntime) { s.ObservedAt = nil }},
+		{"wrong inventory", func(s *controlplane.ServiceRuntime) { s.Metadata = nil }},
+		{"future probe", func(s *controlplane.ServiceRuntime) { future := now.Add(time.Minute); s.ObservedAt = &future }},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			changed := row
+			test.change(&changed)
+			result := read(c, changed, false)
+			if result.Outcome != "unverified" || result.Probe != "unknown" || result.ObservedAt != nil || result.NextStep != "recheck_service" {
+				t.Fatal(result)
+			}
+		})
+	}
+	t.Run("regression supersedes success even after spontaneous recovery", func(t *testing.T) {
+		changed := row
+		changed.HealthState = "unhealthy"
+		if result := read(c, changed, true); result.Outcome != "unhealthy" || result.NextStep != "inspect_service" {
+			t.Fatal(result)
+		}
+		if result := read(c, row, true); result.Outcome != "superseded" {
+			t.Fatal(result)
+		}
+	})
 }

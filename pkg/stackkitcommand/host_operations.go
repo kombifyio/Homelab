@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"github.com/kombifyio/homelab/pkg/api/agentpb"
+	"github.com/kombifyio/homelab/pkg/containerpackages"
 )
 
 // Guard host operations: typed, read-only inspection of a node's processes and
@@ -24,6 +25,10 @@ const (
 	// container and service actions: it runs as root with a reachable Docker
 	// engine or systemd.
 	HostOperateCapability = "stackkit.host-operate.v1"
+	// HostContainerPackagesCapability marks an agent that can read the package
+	// inventory of a stacked own application's container: it runs as root with
+	// a reachable Docker engine and a StackKits workspace.
+	HostContainerPackagesCapability = "stackkit.host-container-packages.v1"
 	// HostOperationsSchema identifies the data document of every Guard host
 	// operation result.
 	HostOperationsSchema = "kombify.guard-host-operations/v1"
@@ -39,6 +44,7 @@ const (
 var (
 	hostContainerRefPattern = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,127}$`)
 	hostUnitPattern         = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9:_.@-]{0,118}\.service$`)
+	hostContainerIDPattern  = regexp.MustCompile(`^[0-9a-f]{64}$`)
 )
 
 // protectedHostUnits name the units of the management path and of the node
@@ -63,14 +69,18 @@ var protectedHostContainerPrefixes = []string{"homelab", "kombify", "stackkit"}
 
 // IsManagedContainer reports a container that StackKits owns, from its labels
 // as docker reports them. The kits label their containers in several ways
-// (stackkit.layer, stackkit.service, stackkit.managed-by, the native host's
-// stackkit.owner.* labels, com.kombify.stackkits.*, managed-by=kombistack), so
+// (io.stackkit.* on every service the StackKits renderer emits, including
+// stacked own applications and the helpers StackKits runs; the older
+// stackkit.layer, stackkit.service, stackkit.managed-by and the native host's
+// stackkit.owner.* labels; com.kombify.stackkits.*; managed-by=kombistack), so
 // any one of them marks the container as managed: a managed container changes
-// only through the managed service actions and their owner lock.
+// only through the managed service actions and their owner lock. io.stackkit.*
+// is the same definition own-application adoption uses to refuse adopting
+// what StackKits already runs.
 func IsManagedContainer(labels map[string]string) bool {
 	for key, value := range labels {
 		lower := strings.ToLower(key)
-		if strings.HasPrefix(lower, "stackkit.") || strings.HasPrefix(lower, "com.kombify.stackkits.") ||
+		if strings.HasPrefix(lower, "io.stackkit.") || strings.HasPrefix(lower, "stackkit.") || strings.HasPrefix(lower, "com.kombify.stackkits.") ||
 			(lower == "managed-by" && strings.EqualFold(strings.TrimSpace(value), "kombistack")) {
 			return true
 		}
@@ -78,13 +88,14 @@ func IsManagedContainer(labels map[string]string) bool {
 	return false
 }
 
-// IsGuardHostOperation reports the four Guard host operations.
+// IsGuardHostOperation reports the Guard host operations.
 func IsGuardHostOperation(operation agentpb.StackKitOperation) bool {
 	switch operation {
 	case agentpb.StackKitOperation_STACKKIT_OPERATION_HOST_LIST_PROCESSES,
 		agentpb.StackKitOperation_STACKKIT_OPERATION_HOST_LIST_CONTAINERS,
 		agentpb.StackKitOperation_STACKKIT_OPERATION_HOST_CONTAINER_ACTION,
-		agentpb.StackKitOperation_STACKKIT_OPERATION_HOST_SYSTEMD_ACTION:
+		agentpb.StackKitOperation_STACKKIT_OPERATION_HOST_SYSTEMD_ACTION,
+		agentpb.StackKitOperation_STACKKIT_OPERATION_HOST_CONTAINER_PACKAGES:
 		return true
 	default:
 		return false
@@ -105,6 +116,9 @@ func ValidHostAction(action string) bool {
 // ValidHostContainerRef reports a container name or id Docker accepts. It never
 // starts with a dash, so it cannot be read as a flag.
 func ValidHostContainerRef(ref string) bool { return hostContainerRefPattern.MatchString(ref) }
+
+// ValidHostContainerID reports a full container ID (64 lowercase hex).
+func ValidHostContainerID(id string) bool { return hostContainerIDPattern.MatchString(id) }
 
 // ValidHostUnit reports one .service unit name.
 func ValidHostUnit(unit string) bool { return hostUnitPattern.MatchString(unit) }
@@ -178,6 +192,8 @@ type HostOperationData struct {
 	Processes     []HostProcess      `json:"processes,omitempty"`
 	Containers    []HostContainer    `json:"containers,omitempty"`
 	Receipt       *HostActionReceipt `json:"receipt,omitempty"`
+	// Packages is the package inventory of HOST_CONTAINER_PACKAGES.
+	Packages *containerpackages.Inventory `json:"packages,omitempty"`
 	// Total is the row count before the limit; Truncated reports a cut list.
 	Total     int  `json:"total,omitempty"`
 	Truncated bool `json:"truncated,omitempty"`
@@ -199,6 +215,16 @@ func validateGuardHostCommand(command *agentpb.StackKitCommand) error {
 	}
 	target, action := strings.TrimSpace(command.HostTarget), strings.TrimSpace(command.HostAction)
 	switch command.Operation {
+	case agentpb.StackKitOperation_STACKKIT_OPERATION_HOST_CONTAINER_PACKAGES:
+		// A read of one named container: no approval, proof, action or bound.
+		// The Guard admits the container only after checking it on the node.
+		if command.OwnerApproved || command.RilExecutionProof != nil || action != "" || command.HostListLimit != 0 {
+			return fmt.Errorf("StackKit container package read takes only the container ID")
+		}
+		if !ValidHostContainerID(target) {
+			return fmt.Errorf("StackKit container package read needs a full 64-hex container ID")
+		}
+		return nil
 	case agentpb.StackKitOperation_STACKKIT_OPERATION_HOST_LIST_PROCESSES,
 		agentpb.StackKitOperation_STACKKIT_OPERATION_HOST_LIST_CONTAINERS:
 		if command.OwnerApproved || command.RilExecutionProof != nil {
@@ -244,6 +270,8 @@ func guardHostCommandName(operation agentpb.StackKitOperation) string {
 		return "kombify guard host container-action"
 	case agentpb.StackKitOperation_STACKKIT_OPERATION_HOST_SYSTEMD_ACTION:
 		return "kombify guard host systemd-action"
+	case agentpb.StackKitOperation_STACKKIT_OPERATION_HOST_CONTAINER_PACKAGES:
+		return "kombify guard host container-packages"
 	default:
 		return ""
 	}
@@ -287,15 +315,19 @@ func decodeHostOperationData(command *agentpb.StackKitCommand, result *agentpb.S
 	}
 	switch command.Operation {
 	case agentpb.StackKitOperation_STACKKIT_OPERATION_HOST_LIST_PROCESSES:
-		if data.Containers != nil || data.Receipt != nil {
+		if data.Containers != nil || data.Receipt != nil || data.Packages != nil {
 			return data, fmt.Errorf("guard host process list carries foreign members")
 		}
 	case agentpb.StackKitOperation_STACKKIT_OPERATION_HOST_LIST_CONTAINERS:
-		if data.Processes != nil || data.Receipt != nil {
+		if data.Processes != nil || data.Receipt != nil || data.Packages != nil {
 			return data, fmt.Errorf("guard host container list carries foreign members")
 		}
+	case agentpb.StackKitOperation_STACKKIT_OPERATION_HOST_CONTAINER_PACKAGES:
+		if data.Processes != nil || data.Containers != nil || data.Receipt != nil || data.Packages == nil || !data.Packages.Validate() {
+			return data, fmt.Errorf("guard container package read returned no valid %s inventory", containerpackages.Schema)
+		}
 	default:
-		if data.Processes != nil || data.Containers != nil || data.Receipt == nil ||
+		if data.Processes != nil || data.Containers != nil || data.Packages != nil || data.Receipt == nil ||
 			data.Receipt.Target != strings.TrimSpace(command.HostTarget) || data.Receipt.Action != strings.TrimSpace(command.HostAction) {
 			return data, fmt.Errorf("guard host action receipt does not match the dispatched action")
 		}

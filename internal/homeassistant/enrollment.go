@@ -162,7 +162,7 @@ func (s *EnrollmentStore) archive(ctx context.Context, tenant, stack string) (Ar
 	if err != nil {
 		return nil, err
 	}
-	credentials, err := custody.Get(ctx, tenant, stack)
+	credentials, err := custody.Get(ctx, tenant, stack, "")
 	if err != nil {
 		return nil, err
 	}

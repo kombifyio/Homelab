@@ -36,6 +36,9 @@ const (
 	agentBinaryMaxConcurrent       = 2
 	agentBinaryMaxTrackedTokens    = 2048
 	agentBinaryWriteTimeout        = 5 * time.Minute
+	// stackKitBundleWriteTimeout is what the Guard allows for the StackKits
+	// bundle of about 220 MB on a slow line.
+	stackKitBundleWriteTimeout = 30 * time.Minute
 	// agentBinaryBusyRetryAfter is the pause a caller is asked for while every
 	// transfer slot is taken.
 	agentBinaryBusyRetryAfter = 30 * time.Second

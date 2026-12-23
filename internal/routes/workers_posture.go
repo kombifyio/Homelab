@@ -21,6 +21,7 @@ import (
 // it. Nil in editions without posture.
 type WorkerPosture interface {
 	Ingest(ctx context.Context, identity guardposture.Identity, displayName string, body []byte) (guardposture.Directive, error)
+	Posture(ctx context.Context, tenantID, workerID string) (*guardposture.Posture, error)
 	ObserveGuard(ctx context.Context, identity guardposture.Identity, displayName string, obs guardposture.GuardObservation) error
 	AcceptLocalOperation(ctx context.Context, identity guardposture.Identity, displayName string, generation int64, evidence guardposture.LocalOperationEvidence) (guardbinding.Acknowledgement, error)
 	LocalRepairGrant(ctx context.Context, identity guardposture.Identity, generation int64) (*guardbinding.LocalRepairGrant, error)

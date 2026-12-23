@@ -18,6 +18,9 @@ var (
 	ErrRecreateConfirmationRequired = errors.New("monthlyruntime: recreate requires explicit confirmation")
 	ErrRecreateNotReady             = errors.New("monthlyruntime: recreate requires terminal cleanup evidence")
 	ErrRecreateIntentInvalid        = errors.New("monthlyruntime: recreate intent is incomplete")
+	// ErrCustomerOperatedRuntime: the server is a guest on hardware of its owner,
+	// so kombify cannot order another one like it.
+	ErrCustomerOperatedRuntime = errors.New("monthlyruntime: the server runs on hardware of its owner")
 )
 
 // RecreateRequest identifies an old managed-runtime generation. Preparing a
@@ -53,6 +56,45 @@ func (s *Service) PrepareRecreate(ctx context.Context, req RecreateRequest) (*Re
 	if !req.Confirmed {
 		return nil, ErrRecreateConfirmationRequired
 	}
+	lease, err := s.recreatableLease(ctx, req)
+	if err != nil {
+		return nil, err
+	}
+	tenantID := strings.TrimSpace(req.TenantID)
+	cleanup, err := s.cleanupStatusForRecord(ctx, tenantID, *lease)
+	if err != nil {
+		return nil, err
+	}
+	if !recreateCleanupComplete(cleanup) {
+		return nil, ErrRecreateNotReady
+	}
+	if err := s.supportFenceAllowsRecreate(ctx, tenantID, req.LeaseID); err != nil {
+		return nil, err
+	}
+	return recreateIntent(*lease)
+}
+
+// ReplacementIntent says whether kombify could order the server of this lease
+// again once it is gone, and what it would order. It answers while the server
+// still exists, so nobody gives up a server without knowing that a new one can
+// take its place. Like PrepareRecreate it only reads.
+func (s *Service) ReplacementIntent(ctx context.Context, req RecreateRequest) (*RecreateIntent, error) {
+	lease, err := s.recreatableLease(ctx, req)
+	if err != nil {
+		return nil, err
+	}
+	if s.CleanupReadback == nil || !s.ForceDecommissionReady() {
+		// Its removal could neither be ordered nor proven.
+		return nil, ErrCleanupReadbackUnavailable
+	}
+	if err := s.supportFenceAllowsRecreate(ctx, strings.TrimSpace(req.TenantID), req.LeaseID); err != nil {
+		return nil, err
+	}
+	return recreateIntent(*lease)
+}
+
+// recreatableLease loads a lease kombify operates and may order again.
+func (s *Service) recreatableLease(ctx context.Context, req RecreateRequest) (*vmlease.Lease, error) {
 	if s == nil || s.Leases == nil {
 		return nil, vmleases.ErrEnrollmentRequired
 	}
@@ -73,6 +115,9 @@ func (s *Service) PrepareRecreate(ctx context.Context, req RecreateRequest) (*Re
 	if !canAccessLease(lease, userID, tenantID) {
 		return nil, ErrForbidden
 	}
+	if lease.CustodyClass == vmlease.CustodyCustomerSubstrate {
+		return nil, ErrCustomerOperatedRuntime
+	}
 	if !IsMonthlyRuntimeMetadata(lease.Metadata) {
 		return nil, ErrInvalidLease
 	}
@@ -86,27 +131,25 @@ func (s *Service) PrepareRecreate(ctx context.Context, req RecreateRequest) (*Re
 	if lease.RecreatePolicy != vmlease.RecreatePolicyManual {
 		return nil, ErrRecreateIntentInvalid
 	}
+	return &lease, nil
+}
+
+func (s *Service) supportFenceAllowsRecreate(ctx context.Context, tenantID string, leaseID vmlease.LeaseID) error {
+	if s.SupportReplacementFence == nil {
+		return nil
+	}
+	if fenceErr := s.SupportReplacementFence.CheckSupportReplacementLeaseFence(ctx, tenantID, string(leaseID), serverruntime.RuntimeActionDecommission); fenceErr != nil {
+		return fmt.Errorf("%w: %v", ErrRecreateNotReady, fenceErr)
+	}
+	return nil
+}
+
+// recreateIntent recovers what was ordered from the lease that records it.
+func recreateIntent(lease vmlease.Lease) (*RecreateIntent, error) {
 	providerID, err := providercatalog.CanonicalProviderID(strings.TrimSpace(lease.Resource.ProviderID))
 	if err != nil {
 		return nil, ErrRecreateIntentInvalid
 	}
-	if providerID == ProviderCentron && OfferingIDFromMetadata(lease.Metadata) == serverruntime.RuntimeOfferingStandard {
-		return nil, ErrCentronRequiresPremium
-	}
-
-	cleanup, err := s.cleanupStatusForRecord(ctx, tenantID, lease)
-	if err != nil {
-		return nil, err
-	}
-	if !recreateCleanupComplete(cleanup) {
-		return nil, ErrRecreateNotReady
-	}
-	if s.SupportReplacementFence != nil {
-		if fenceErr := s.SupportReplacementFence.CheckSupportReplacementLeaseFence(ctx, tenantID, string(req.LeaseID), serverruntime.RuntimeActionDecommission); fenceErr != nil {
-			return nil, fmt.Errorf("%w: %v", ErrRecreateNotReady, fenceErr)
-		}
-	}
-
 	generation, err := strconv.ParseUint(strings.TrimSpace(lease.Metadata["runtime_slot_generation"]), 10, 64)
 	if err != nil || generation == 0 {
 		return nil, ErrRecreateIntentInvalid

@@ -50,12 +50,13 @@ func (e *Engine) Unify(spec *core.KombinationSpec, workers []core.Worker) (*core
 	}
 
 	// Resolve nodes with computed values
+	managed := managedMonthlyRuntimeSpec(spec)
 	for _, node := range spec.Nodes {
 		resolved := core.ResolvedNode{
 			NodeSpec: node,
 		}
 		// Apply provider-specific defaults
-		resolved = e.applyNodeDefaults(resolved)
+		resolved = e.applyNodeDefaults(resolved, managed)
 		unified.ResolvedNodes = append(unified.ResolvedNodes, resolved)
 	}
 
@@ -118,21 +119,24 @@ func (e *Engine) Unify(spec *core.KombinationSpec, workers []core.Worker) (*core
 	return unified, nil
 }
 
-// applyNodeDefaults applies provider-specific defaults to a resolved node.
-func (e *Engine) applyNodeDefaults(node core.ResolvedNode) core.ResolvedNode {
+// applyNodeDefaults applies provider-specific defaults to a resolved node. A
+// managed server is an Ubuntu image on every provider.
+func (e *Engine) applyNodeDefaults(node core.ResolvedNode, managed bool) core.ResolvedNode {
 	// Apply SSH defaults based on provider
 	if node.SSH != nil && node.SSH.Port == 0 {
 		node.SSH.Port = 22
 	}
 	if node.SSH != nil && node.SSH.User == "" {
-		switch node.Provider {
-		case "hetzner":
+		switch {
+		case managed:
+			node.SSH.User = "ubuntu"
+		case node.Provider == "hetzner":
 			node.SSH.User = "root"
-		case "aws":
+		case node.Provider == "aws":
 			node.SSH.User = "ec2-user"
-		case "gcp":
+		case node.Provider == providerGCP:
 			node.SSH.User = "admin"
-		case "azure":
+		case node.Provider == "azure":
 			node.SSH.User = "azureuser"
 		default:
 			node.SSH.User = "ubuntu"

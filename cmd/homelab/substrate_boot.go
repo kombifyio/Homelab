@@ -15,7 +15,11 @@ func registerSubstrateAppliances(router *httpx.Router, deps routeDeps, manager j
 	}
 	var provisioner routes.ApplianceProvisioner
 	if admission, ok := manager.(substrateprovision.Admission); ok {
-		provisioner = substrateprovision.New(deps.v2.db.DB, admission)
+		svc := substrateprovision.New(deps.v2.db.DB, admission)
+		if deps.proxmoxHomeGraph != nil {
+			svc.WithHomeGraphProjector(deps.proxmoxHomeGraph)
+		}
+		provisioner = svc
 	}
 	routes.RegisterSubstrateApplianceRoutes(router, deps.v2.db.DB, provisioner)
 }
@@ -26,14 +30,17 @@ func wizardCustomerGuestProvisioner(deps routeDeps, manager jobs.ManagedLeaseMan
 		return nil
 	}
 	service := substrateprovision.New(deps.v2.db.DB, admission)
+	if deps.proxmoxHomeGraph != nil {
+		service.WithHomeGraphProjector(deps.proxmoxHomeGraph)
+	}
 	return stacks.WizardGuestProvisionerFunc(func(e *httpx.Event, r stacks.WizardGuestProvisionRequest) (*stacks.WizardGuestProvisionResult, error) {
-		guest, err := service.Prepare(e.Request.Context(), substrateprovision.Request{TenantID: r.TenantID, OwnerID: r.OwnerID, StackID: r.StackID, NodeID: r.NodeID, IdempotencyKey: r.IdempotencyKey, Placement: substrateprovision.Placement{ServerID: r.Guest.ServerID, ProfileID: r.Guest.ProfileID, Storage: r.Guest.Storage, Bridge: r.Guest.Bridge, CPU: r.Guest.CPU, MemoryMiB: r.Guest.MemoryMiB, DiskGiB: r.Guest.DiskGiB, Accelerator: r.Guest.Accelerator, RequiresAccelerator: r.Guest.RequiresAccelerator}})
+		guest, err := service.Prepare(e.Request.Context(), substrateprovision.Request{TenantID: r.TenantID, OwnerID: r.OwnerID, StackID: r.StackID, NodeID: r.NodeID, IdempotencyKey: r.IdempotencyKey, Placement: substrateprovision.Placement{ServerID: r.Guest.ServerID, ProfileID: r.Guest.ProfileID, Storage: r.Guest.Storage, ImportStorage: r.Guest.ImportStorage, Bridge: r.Guest.Bridge, CPU: r.Guest.CPU, MemoryMiB: r.Guest.MemoryMiB, DiskGiB: r.Guest.DiskGiB, Accelerator: r.Guest.Accelerator, RequiresAccelerator: r.Guest.RequiresAccelerator}})
 		if err != nil {
 			return nil, err
 		}
 		var appliance *jobs.CustomerGuestBinding
 		if a := r.Guest.Appliance; a != nil {
-			admitted, prepareErr := service.Prepare(e.Request.Context(), substrateprovision.Request{TenantID: r.TenantID, OwnerID: r.OwnerID, StackID: r.StackID, NodeID: r.NodeID + "-home-assistant", IdempotencyKey: r.IdempotencyKey + "/home-assistant", Placement: substrateprovision.Placement{ServerID: r.Guest.ServerID, ProfileID: "haos", Storage: a.Storage, Bridge: a.Bridge, CPU: a.CPU, MemoryMiB: a.MemoryMiB, DiskGiB: a.DiskGiB}})
+			admitted, prepareErr := service.Prepare(e.Request.Context(), substrateprovision.Request{TenantID: r.TenantID, OwnerID: r.OwnerID, StackID: r.StackID, NodeID: r.NodeID + "-home-assistant", IdempotencyKey: r.IdempotencyKey + "/home-assistant", Placement: substrateprovision.Placement{ServerID: r.Guest.ServerID, ProfileID: "haos", Storage: a.Storage, ImportStorage: a.ImportStorage, Bridge: a.Bridge, CPU: a.CPU, MemoryMiB: a.MemoryMiB, DiskGiB: a.DiskGiB}})
 			if prepareErr != nil {
 				return nil, prepareErr
 			}

@@ -19,8 +19,6 @@ import type {
 
 /** Step 1's two stages: choose use cases, then configure the chosen ones. */
 export type CreationStage = "pick" | "configure";
-/** The small size of the choice: the round orb or the compact row. */
-export type CreationPresentation = "orb" | "compact";
 
 /** The homelab-wide answers each use-case card of the configuration reads. */
 export interface CreationStackChoices {
@@ -40,8 +38,7 @@ export interface CreationStackChoices {
  * Documents/Files stay together; Paperless is an add-on and Remote belongs
  * to Dev. Marketplace is optional and uses the released catalog.
  * Availability follows the pinned release catalog (owner decision 2026-10-07):
- * an intent without a Wizard question or a released application (Network,
- * Automation) stays Coming soon.
+ * an intent without a Wizard question or a released application (Automation) stays Coming soon.
  */
 export const CREATION_PORTFOLIO = [
   "photos",
@@ -52,7 +49,6 @@ export const CREATION_PORTFOLIO = [
   "dev",
   "mail",
   "game",
-  "network",
   "automation",
   "ai",
   "marketplace",

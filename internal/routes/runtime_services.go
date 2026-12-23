@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"log/slog"
 	"net/http"
 	"sort"
 	"strconv"
@@ -14,6 +15,9 @@ import (
 	"sync"
 	"time"
 
+	"github.com/kombifyio/homelab/internal/gocommon/identity"
+
+	"github.com/kombifyio/homelab/internal/appupdateauthority"
 	"github.com/kombifyio/homelab/internal/routes/tenantguard"
 	"github.com/kombifyio/homelab/internal/stackkitrelease"
 	ksapi "github.com/kombifyio/homelab/pkg/api"
@@ -31,6 +35,7 @@ import (
 )
 
 type ServiceRuntimeRouteConfig struct {
+	UpdateHolds          appupdateauthority.PostgresStore
 	Metrics              monitoring.MetricsQueryBackend
 	Policy               InventoryPolicy
 	Store                controlplane.ServiceRuntimeStore
@@ -61,6 +66,12 @@ type ServiceRuntimeRouteConfig struct {
 	// ManagedPoolExecutor dispatches tenant-scoped IONOS Shared Pool commands
 	// when managed migration execution is requested; nil fails closed with 503.
 	ManagedPoolExecutor ManagedPoolExecutor
+	// TerminalFacts is the server-level application terminal fact behind each
+	// service's `terminal` (design 9.2); nil reads it as not connected.
+	TerminalFacts *ServerTerminalFacts
+	// RepairRefusals maps the owner's services to why automatic repair did not
+	// start; nil reports none.
+	RepairRefusals func(ctx context.Context, tenantID, ownerID string) (map[string]string, error)
 }
 
 type serviceActionOrchestrator interface {
@@ -72,6 +83,9 @@ type serviceActionOrchestrator interface {
 }
 
 type serviceRuntimeHandlers struct {
+	terminalFacts        *ServerTerminalFacts
+	repairRefusals       func(ctx context.Context, tenantID, ownerID string) (map[string]string, error)
+	holds                appupdateauthority.PostgresStore
 	metrics              monitoring.MetricsQueryBackend
 	policy               InventoryPolicy
 	store                controlplane.ServiceRuntimeStore
@@ -110,7 +124,8 @@ type serviceActionRequest struct {
 	Limit                     int32  `json:"limit,omitempty"`
 	Cursor                    string `json:"cursor,omitempty"`
 	// Version and Digest select the application release of an `update` whose
-	// fact is `application_update` (one application, not the stack);
+	// fact is `application_update` (one application, not the stack) or the
+	// database version of one whose fact is `database_upgrade`;
 	// AcknowledgeUntested accepts an untested release on the owner's own
 	// responsibility, and AdvisoryID names the high advisory a security fix
 	// closes (offered in every update setting).
@@ -197,8 +212,12 @@ type serviceRuntimeResponse struct {
 	Source            string                 `json:"source"`
 	Provenance        map[string]interface{} `json:"provenance"`
 	ActionGuard       map[string]any         `json:"action_guard,omitempty"`
-	CreatedAt         time.Time              `json:"created_at"`
-	UpdatedAt         time.Time              `json:"updated_at"`
+	// Terminal is the owner's application terminal into this service's
+	// container (design 9.2): the server's fact, then the service's own.
+	// Absent for a read without a signed-in owner of the service's server.
+	Terminal  *terminalFact `json:"terminal,omitempty"`
+	CreatedAt time.Time     `json:"created_at"`
+	UpdatedAt time.Time     `json:"updated_at"`
 }
 
 func serviceMutationLockResponse(lock controlplane.ServiceMutationLock) serviceRuntimeMutationLock {
@@ -252,6 +271,10 @@ type serviceRuntimeHealth struct {
 	State      string     `json:"state"`
 	ObservedAt *time.Time `json:"observed_at,omitempty"`
 	ReasonCode string     `json:"reason_code,omitempty"`
+	// RepairRefusal says why kombify does not repair an unhealthy service any
+	// further: "permission" (the repair was never started) or "failed" (every
+	// attempt was used up). Only the server's owner reads it.
+	RepairRefusal string `json:"repair_refusal,omitempty"`
 }
 
 // serviceRuntimePlacement is evidence-backed placement metadata. The
@@ -275,7 +298,7 @@ func RegisterServiceRuntimeRoutes(r *httpx.Router, cfg ServiceRuntimeRouteConfig
 	if cfg.Now == nil {
 		cfg.Now = func() time.Time { return time.Now().UTC() }
 	}
-	h := serviceRuntimeHandlers{store: cfg.Store, stacks: cfg.Stacks, servers: cfg.Servers, jobs: cfg.Jobs, now: cfg.Now, orch: cfg.Orchestrator, actionCards: cfg.ActionCards}
+	h := serviceRuntimeHandlers{store: cfg.Store, stacks: cfg.Stacks, servers: cfg.Servers, jobs: cfg.Jobs, now: cfg.Now, orch: cfg.Orchestrator, actionCards: cfg.ActionCards, terminalFacts: cfg.TerminalFacts, repairRefusals: cfg.RepairRefusals}
 	h.policy = cfg.Policy
 	h.metrics = cfg.Metrics
 	if configurable, ok := cfg.Orchestrator.(interface {
@@ -299,6 +322,7 @@ func RegisterServiceRuntimeRoutes(r *httpx.Router, cfg ServiceRuntimeRouteConfig
 		h.applicationAdmission = jobs.ApplicationAdoptionRelease
 		h.projectionAdmission = jobs.CachedApplicationAdoptionRelease
 	}
+	h.holds = cfg.UpdateHolds
 	h.updates = cfg.UpdateChecker
 	if h.updates == nil {
 		h.updates = appcatalog.NewUpdateChecker()
@@ -318,6 +342,8 @@ func RegisterServiceRuntimeRoutes(r *httpx.Router, cfg ServiceRuntimeRouteConfig
 	h.managedPoolExecutor = cfg.ManagedPoolExecutor
 	r.GET("/api/v1/services", h.list)
 	r.GET("/api/v1/services/{serviceId}", h.get)
+	r.GET("/api/v1/services/{serviceId}/automatic-update-holds", h.updateHolds)
+	r.POST("/api/v1/services/{serviceId}/automatic-update-holds/release", h.updateHolds)
 	r.GET("/api/v1/services/{serviceId}/enrichment", h.getServiceEnrichment)
 	r.GET("/api/v1/services/{serviceId}/managed-migration/eligibility", h.managedMigrationEligibility)
 	r.POST("/api/v1/services/{serviceId}/managed-migration", h.planManagedMigration)
@@ -395,12 +421,17 @@ func (h *serviceRuntimeHandlers) applicationReadModel(e *httpx.Event) ([]service
 	}
 	rows = projectDeclaredServiceControls(rows, servers)
 	grouped := make(map[string]*serviceApplicationResponse)
-	response := h.responseForRequest(withOwnApplicationNames(e.Request.Context(), rows))
+	response := h.responseForRequest(h.withStackedRows(withOwnApplicationNames(e.Request.Context(), rows), rows))
 	for _, row := range rows {
 		if !ownedStacks[row.StackID] || stringFromAnyMap(row.Metadata, serviceSupersededBy) != "" {
 			continue
 		}
-		if server := servers[row.ServerID]; server != nil {
+		server := servers[row.ServerID]
+		if serviceregistry.NormalizePlacement(row.ServerID, row.Placement).TargetKind == serviceregistry.TargetKindServer &&
+			(server == nil || controlplane.ServerHiddenFromCurrentInventory(*server)) {
+			continue
+		}
+		if server != nil {
 			row.ServerID = server.ID
 		}
 		if serverID != "" && row.ServerID != serverID {
@@ -481,15 +512,40 @@ func applicationComponentRank(component serviceRuntimeResponse) int {
 }
 
 func aggregateApplicationStatus(current, health, observed string) string {
-	for _, state := range []string{health, observed} {
-		switch strings.ToLower(strings.TrimSpace(state)) {
-		case "unhealthy", "failed", "error":
-			return runtimeHealthDegraded
-		case "healthy", "running":
-			if current == monitoringStatusUnknown {
-				current = "healthy"
-			}
+	health = strings.ToLower(strings.TrimSpace(health))
+	observed = strings.ToLower(strings.TrimSpace(observed))
+	rank := func(state string) int {
+		switch state {
+		case runtimeHealthDegraded:
+			return 5
+		case "starting":
+			return 4
+		case "healthy":
+			return 3
+		case "running":
+			return 2
+		case "stopped":
+			return 1
+		default:
+			return 0
 		}
+	}
+	candidate := monitoringStatusUnknown
+	switch {
+	case health == "unhealthy" || health == "failed" || health == "error" ||
+		observed == "unhealthy" || observed == "failed" || observed == "error":
+		candidate = runtimeHealthDegraded
+	case health == "starting" || observed == "starting":
+		candidate = "starting"
+	case health == "healthy":
+		candidate = "healthy"
+	case observed == "running":
+		candidate = "running"
+	case observed == "stopped":
+		candidate = "stopped"
+	}
+	if rank(candidate) > rank(current) {
+		return candidate
 	}
 	return current
 }
@@ -838,16 +894,16 @@ func (h *serviceRuntimeHandlers) validateServiceActionTarget(
 	}
 	server, err := h.servers.GetServerRuntime(e.Request.Context(), tenantID, service.ServerID)
 	if err != nil || server == nil {
-		return serviceActionTarget{}, httpx.Reject(e, http.StatusConflict, ksapi.ErrCodeConflict, "Service server is unavailable", nil)
+		return serviceActionTarget{}, httpx.Reject(e, http.StatusConflict, ksapi.ErrCodeConflict, "Service server is unavailable", map[string]any{inventoryReasonCodeField: serviceActionReasonServerOffline})
 	}
 	if request.ExpectedInventoryRevision <= 0 || request.ExpectedInventoryRevision != server.InventoryRevision || metadataInt64(service.Metadata, "inventory_revision") != server.InventoryRevision {
-		return serviceActionTarget{}, httpx.Reject(e, http.StatusConflict, ksapi.ErrCodeConflict, "Inventory revision is stale", map[string]any{"current_inventory_revision": server.InventoryRevision})
+		return serviceActionTarget{}, httpx.Reject(e, http.StatusConflict, ksapi.ErrCodeConflict, "Inventory revision is stale", map[string]any{inventoryReasonCodeField: serviceActionReasonChanged, "current_inventory_revision": server.InventoryRevision})
 	}
 	if service.ObservedAt == nil || h.now().UTC().Sub(service.ObservedAt.UTC()) > runtimehealth.FreshHeartbeatWindow {
-		return serviceActionTarget{}, httpx.Reject(e, http.StatusConflict, ksapi.ErrCodeConflict, "Service observation is stale", nil)
+		return serviceActionTarget{}, httpx.Reject(e, http.StatusConflict, ksapi.ErrCodeConflict, "Service observation is stale", map[string]any{inventoryReasonCodeField: serviceActionReasonServerOffline})
 	}
 	if server.ConnectionState != string(serverregistry.ConnectionConnected) && server.ConnectionState != string(serverregistry.ConnectionDegraded) {
-		return serviceActionTarget{}, httpx.Reject(e, http.StatusConflict, ksapi.ErrCodeConflict, "Service agent is not connected", nil)
+		return serviceActionTarget{}, httpx.Reject(e, http.StatusConflict, ksapi.ErrCodeConflict, "Service agent is not connected", map[string]any{inventoryReasonCodeField: serviceActionReasonServerOffline})
 	}
 	// Validated against the same projection the read model advertises, so the
 	// advertised and the enforced capability set cannot drift apart.
@@ -901,7 +957,7 @@ func (h *serviceRuntimeHandlers) enqueueServiceAction(
 	if conflictID, conflictErr := h.activeServiceActionJob(e.Request.Context(), tenantID, stackID, service.ID, lifecycleRequest.DurableJobID); conflictErr != nil {
 		return httpx.Error(e, http.StatusServiceUnavailable, ksapi.ErrCodeUnavailable, "Failed to inspect active service actions", nil)
 	} else if conflictID != "" {
-		return httpx.Error(e, http.StatusConflict, ksapi.ErrCodeConflict, "A service action is already active", map[string]any{"job_id": conflictID})
+		return httpx.Error(e, http.StatusConflict, ksapi.ErrCodeConflict, "A service action is already active", map[string]any{inventoryReasonCodeField: serviceActionReasonActive, "job_id": conflictID})
 	}
 	// A governed mutation of this service or a stack-wide update or backup
 	// executing on the action-card path holds the service as well.
@@ -913,13 +969,16 @@ func (h *serviceRuntimeHandlers) enqueueServiceAction(
 		if cardID, cardErr := h.activeServiceMutationCard(e.Request.Context(), tenantID, stackID, key, ""); cardErr != nil {
 			return httpx.Error(e, http.StatusServiceUnavailable, ksapi.ErrCodeUnavailable, "Failed to inspect active service actions", nil)
 		} else if cardID != "" {
-			return httpx.Error(e, http.StatusConflict, ksapi.ErrCodeConflict, "A service action is already active", map[string]any{"action_card_id": cardID})
+			return httpx.Error(e, http.StatusConflict, ksapi.ErrCodeConflict, "A service action is already active", map[string]any{inventoryReasonCodeField: serviceActionReasonActive, "action_card_id": cardID})
 		}
 	}
 	jobID, err := h.orch.EnqueueStackKitLifecycle(e.Request.Context(), lifecycleRequest)
 	if err != nil {
 		if errors.Is(err, controlplane.ErrServiceOperationBusy) {
-			return httpx.Error(e, http.StatusConflict, ksapi.ErrCodeConflict, "A service action is already active", nil)
+			return httpx.Error(e, http.StatusConflict, ksapi.ErrCodeConflict, "A service action is already active", map[string]any{inventoryReasonCodeField: serviceActionReasonActive})
+		}
+		if refusal := tenantguard.ExecutionRefusal(err); refusal != nil {
+			return refusal
 		}
 		if errors.Is(err, controlplane.ErrConflict) {
 			return httpx.Error(e, http.StatusConflict, ksapi.ErrCodeConflict, "Idempotency-Key was already used for a different request", nil)
@@ -1193,19 +1252,24 @@ func (h *serviceRuntimeHandlers) list(e *httpx.Event) error {
 	}
 	rows = projectDeclaredServiceControls(rows, servers)
 	items := make([]serviceRuntimeResponse, 0, len(rows))
-	response := h.responseForRequest(withOwnApplicationNames(e.Request.Context(), rows))
+	response := h.responseForRequest(h.withStackedRows(withOwnApplicationNames(e.Request.Context(), rows), rows))
 	for _, row := range rows {
 		if !ownedStacks[row.StackID] || stringFromAnyMap(row.Metadata, serviceSupersededBy) != "" {
 			continue
 		}
+		server := servers[row.ServerID]
+		if serviceregistry.NormalizePlacement(row.ServerID, row.Placement).TargetKind == serviceregistry.TargetKindServer &&
+			(server == nil || controlplane.ServerHiddenFromCurrentInventory(*server)) {
+			continue
+		}
 		canonicalID := row.ServerID
-		if server := servers[row.ServerID]; server != nil {
+		if server != nil {
 			canonicalID = server.ID
 		}
 		if serverID != "" && canonicalID != serverID {
 			continue
 		}
-		items = append(items, response(row, servers[row.ServerID]))
+		items = append(items, response(row, server))
 	}
 	validator := make([]serviceRuntimeResponse, len(items))
 	for i, item := range items {
@@ -1319,17 +1383,79 @@ func (h *serviceRuntimeHandlers) responseForRequest(contexts ...context.Context)
 	if len(contexts) > 0 && contexts[0] != nil {
 		ctx = contexts[0]
 	}
+	if ctx.Value(stackedResolverKey{}) == nil {
+		// One resolver for the whole list, so it reads each stack once.
+		ctx = withStackedResolver(ctx, h.newStackedResolver())
+	}
 	admission := h.readAdmission()
 	if admission != nil {
 		admission = sync.OnceValues(admission)
 	}
+	terminal := h.serviceTerminalForRequest(ctx)
+	refusal := h.repairRefusalForRequest(ctx)
 	return func(service controlplane.ServiceRuntime, server *controlplane.ServerRuntime) serviceRuntimeResponse {
+		var response serviceRuntimeResponse
 		if jobs.StageCandidateReleaseConfigured() {
-			return h.responseWithAdmission(ctx, service, server, func() (*agentpb.StackKitReleasePin, error) {
+			response = h.responseWithAdmission(ctx, service, server, func() (*agentpb.StackKitReleasePin, error) {
 				return jobs.ApplicationAdoptionReleaseForStack(ctx, service.TenantID, service.StackID, true)
 			})
+		} else {
+			response = h.responseWithAdmission(ctx, service, server, admission)
 		}
-		return h.responseWithAdmission(ctx, service, server, admission)
+		response.Terminal = terminal(service, server)
+		response.Health.RepairRefusal = refusal(service, server, response.Health.State)
+		return response
+	}
+}
+
+// repairRefusalForRequest answers why automatic repair did not start for an
+// unhealthy service, for the signed-in owner of its server. A read without an
+// unhealthy service costs no query.
+func (h *serviceRuntimeHandlers) repairRefusalForRequest(ctx context.Context) func(controlplane.ServiceRuntime, *controlplane.ServerRuntime, string) string {
+	ownerID := ""
+	if subject := identity.FromContext(ctx); subject != nil && subject.IsAuthenticated() {
+		ownerID = subject.UserID
+	}
+	byTenant := map[string]map[string]string{}
+	var mu sync.Mutex
+	return func(service controlplane.ServiceRuntime, server *controlplane.ServerRuntime, health string) string {
+		if h.repairRefusals == nil || health != string(serviceregistry.HealthUnhealthy) || ownerID == "" ||
+			server == nil || service.TenantID != server.TenantID || !serviceOnOwnedServer(service, server, ownerID) {
+			return ""
+		}
+		mu.Lock()
+		defer mu.Unlock()
+		refusals, read := byTenant[server.TenantID]
+		if !read {
+			var err error
+			if refusals, err = h.repairRefusals(ctx, server.TenantID, ownerID); err != nil {
+				slog.Warn("managed_restart_refusals_unavailable", "error", err)
+			}
+			byTenant[server.TenantID] = refusals
+		}
+		return refusals[service.ID]
+	}
+}
+
+// serviceTerminalForRequest projects each service's application terminal
+// for the signed-in owner of the read, resolving each server's fact once. A
+// read without a signed-in subject or the guard_terminal_relay flag, a
+// service on a server the subject does not own and the demo account get
+// none.
+func (h *serviceRuntimeHandlers) serviceTerminalForRequest(ctx context.Context) func(controlplane.ServiceRuntime, *controlplane.ServerRuntime) *terminalFact {
+	ownerID := ""
+	if subject := identity.FromContext(ctx); subject != nil && subject.IsAuthenticated() {
+		ownerID = subject.UserID
+	}
+	servers := &serverTerminalFactCache{ctx: ctx, facts: h.terminalFacts, ownerID: ownerID}
+	// Without the guard_terminal_relay flag the read answers as before.
+	shown := ownerID != "" && h.terminalFacts.shown(ctx, ownerID)
+	return func(service controlplane.ServiceRuntime, server *controlplane.ServerRuntime) *terminalFact {
+		if !shown || server == nil || !serviceOnOwnedServer(service, server, ownerID) || serverTerminalDemoRestricted(ctx, server.TenantID, ownerID) {
+			return nil
+		}
+		fact := serviceTerminalFact(service, server, servers.of(*server), terminalFreshAt(h.now(), service.ObservedAt))
+		return &fact
 	}
 }
 
@@ -1343,7 +1469,6 @@ func (h *serviceRuntimeHandlers) responseWithAdmission(ctx context.Context, serv
 	access := sanitizedServiceAccess(service.Access)
 	locked := service.MutationLock.Locked()
 	allowedActions := serviceRuntimeAllowedActions(service.Capabilities, locked)
-	version := h.serviceVersionFor(context.Background(), service, server, false)
 	switch placement.TargetKind {
 	case serviceregistry.TargetKindServer:
 		connection := string(serverregistry.ConnectionOffline)
@@ -1369,11 +1494,16 @@ func (h *serviceRuntimeHandlers) responseWithAdmission(ctx context.Context, serv
 	adoption := h.adoptionAvailability(ctx, service, admission)
 	managementState := string(serviceregistry.CanonicalManagementState(service.ManagementState))
 	ownApplication := h.ownApplicationProjection(ctx, service, server, observedState)
+	versionService := service
 	if ownApplication != nil {
 		// StackKits runs this container as an own application: it is managed
 		// by construction even though the Guard discovered it as a container.
+		// Promote before serviceVersionFor so stacked apps are never stamped
+		// UpdateMode: "adopt_required" and evaluate update/CVE metadata properly.
 		managementState = string(serviceregistry.ManagementManaged)
+		versionService.ManagementState = managementState
 	}
+	version := h.serviceVersionFor(ctx, versionService, server, false)
 	// Serve the key and name the application read model actually groups by: an
 	// observed row persisted before recognition carries the agent's `system`
 	// placeholder, and a row stamped with its StackKit platform project would
@@ -1385,7 +1515,7 @@ func (h *serviceRuntimeHandlers) responseWithAdmission(ctx context.Context, serv
 		// stack upgrade, adopt starts the adoption plan of an observed service.
 		if updateAllowed(service, version, server) || applicationUpdateAllowed(service, version, server, func() bool {
 			return h.catalogDispatches(ctx, service.TenantID, service.StackID, applicationUpdateCatalogOperation)
-		}) {
+		}) || h.databaseMoveAllowed(ctx, service, version, server) {
 			allowedActions = append(allowedActions, serviceActionUpdate)
 		}
 		if backupAllowed(service, server) {
@@ -1398,6 +1528,13 @@ func (h *serviceRuntimeHandlers) responseWithAdmission(ctx context.Context, serv
 	}
 	if reasonCode != "" {
 		access = serviceAccess(serviceAccessUnavailable, "", "", reasonCode, "")
+	} else if observedState == string(serviceregistry.ObservedRunning) && healthState == string(serviceregistry.HealthUnknown) {
+		// Says something about the health only: an app behind the sign-in answers
+		// with its sign-in page, so its health stays unmeasured and its address
+		// can still be opened.
+		reasonCode = "health_not_measured"
+	} else if healthState == string(serviceregistry.HealthUnhealthy) {
+		reasonCode = addressFailureReason(service)
 	}
 	placementFreshness := h.placementFreshness(placement, service.ObservedAt)
 	provenance := map[string]interface{}{
@@ -1458,6 +1595,27 @@ func (h *serviceRuntimeHandlers) responseWithAdmission(ctx context.Context, serv
 		ActionGuard:       actionGuard,
 		CreatedAt:         service.CreatedAt, UpdatedAt: service.UpdatedAt,
 	}
+}
+
+// addressFailureReason tells an application whose address does not answer from
+// one with a broken or stopped container, for which it is empty: after a start
+// the first may only not be ready yet.
+func addressFailureReason(service controlplane.ServiceRuntime) string {
+	const notAnswering = "address_not_answering"
+	health, _ := mapFromJSONAny(service.Metadata["health"])
+	if stringFromAnyMap(health, "source") == "http-probe" {
+		return notAnswering
+	}
+	container := stringFromAnyMap(service.Metadata, "reported_status")
+	switch state := runtimehealth.DeriveServiceState(runtimehealth.ServerHealthy, container, health, nil); {
+	case stringFromAnyMap(service.Metadata, "container_id") == "" || state == runtimehealth.ServiceUnhealthy:
+		return ""
+	case state == runtimehealth.ServiceStarting:
+		return "container_starting"
+	case container == string(serviceregistry.ObservedRunning):
+		return notAnswering
+	}
+	return ""
 }
 
 // placementFreshness reports how old the evidence behind a placement is. The

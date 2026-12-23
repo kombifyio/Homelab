@@ -10,6 +10,7 @@ import LoginStep from "#lib/components/wizard/steps/LoginStep.svelte";
 import ServerStep from "#lib/components/wizard/steps/ServerStep.svelte";
 import UsersStep from "#lib/components/wizard/steps/UsersStep.svelte";
 import { tr, trn, type MessageKey } from "#lib/i18n.svelte.js";
+import { MODERN_HOMELAB_FOUNDING_FLAG } from "./modern-founding";
 import { selectedCanonicalUseCasesFromGoals } from "#lib/wizard/index.js";
 import { smartHomeAddress, type StackConfig } from "#lib/wizard/types.js";
 import type { CreationStage } from "#lib/wizard/creationGoals.js";
@@ -134,6 +135,9 @@ export const CREATION_MODULES: Record<CreationStepKey, CreationStepModule> = {
         onselectionchange: (ready: boolean) => {
           frame.serverSelectionReady = ready;
         },
+        onuseredit: () => {
+          frame.userEdited = true;
+        },
         nodeOptions: frame.options.nodeOptions,
         nodeAlternative: frame.options.nodeAlternative,
         showRole: frame.process.asksServerRole,
@@ -142,6 +146,10 @@ export const CREATION_MODULES: Record<CreationStepKey, CreationStepModule> = {
         lockFoundation: frame.process.inheritsAccess && !frame.options.homelab,
         joinSurface: frame.process.inheritsAccess && !frame.options.homelab,
         homelab: frame.options.homelab,
+        onModernCloudServerSelect: frame.setModernCloudServer,
+        modernFounding: frame.context.features.isEnabled(
+          MODERN_HOMELAB_FOUNDING_FLAG,
+        ),
         fitEnabled: frame.context.features.isEnabled("server_hardware_fit"),
         recommendationState: frame.recommendationState,
         detectedExistingApps: frame.detectedExistingApps,

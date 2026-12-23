@@ -267,7 +267,7 @@
                   </div>
 
                   <div data-kx="plate" class="p-3">
-                    {#if authStore.modeDetected}
+                    {#if authStore.modeDetected && authStore.authModeConfirmed}
                     <p class="text-xs text-muted-foreground mb-2">
                       {kombifyVault
                         ? tr("ui.stacksCreatingCreationLease.wallet")
@@ -305,16 +305,15 @@
                         </a>
                       {/if}
                     </div>
-                    {/if}
-                    {#if creation.stackKitHandoff.recoveryRef}
-                      <p class="mt-2 text-xs text-muted-foreground truncate">
-                        {creation.stackKitHandoff.recoveryRef}
+                    {:else}
+                      <p class="text-sm text-muted-foreground">
+                        {tr("wizard.ownerAccess.vaultUnavailable")}
                       </p>
                     {/if}
                   </div>
                 </div>
               </div>
-            {:else}
+            {:else if !creation.hasStackKitSignIn}
               <div
                 class="bg-warning/10 border border-warning/30 rounded-xl p-5 mb-6"
                 data-testid="stackkit-handoff-missing-card"

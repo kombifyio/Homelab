@@ -6,6 +6,7 @@ import (
 	"errors"
 	"io"
 	"net/http"
+	"slices"
 	"strings"
 	"time"
 
@@ -129,7 +130,29 @@ func (h governedActionHandler) get(e *httpx.Event) error {
 	if err != nil {
 		return writeGovernedActionError(e, err)
 	}
-	return httpx.Success(e, http.StatusOK, cardView(card))
+	return httpx.Success(e, http.StatusOK, governedCardView{
+		GovernedCard: card, UserGuidance: actions.GuidanceForCard(card),
+		ServerReported: h.serverReported(e.Request.Context(), card),
+	})
+}
+
+// measuredAfterCommandsKey is the server metadata that names the changing
+// commands the server had finished before it began its latest measurement.
+const measuredAfterCommandsKey = "measured_after_commands"
+
+// serverReported says whether the stored state of the card's server was
+// measured after the server had finished the card's command. The Guard that
+// ran the command says so itself, so no clock and no other server decides it.
+func (h governedActionHandler) serverReported(ctx context.Context, card *actions.GovernedCard) bool {
+	if card.Status != string(actions.StatusCompleted) || card.ExecutionID == "" {
+		return false
+	}
+	server, err := h.config.Servers.GetServerRuntime(ctx, card.TenantID, card.ServerID)
+	if err != nil || server == nil {
+		return false
+	}
+	var finished []string
+	return roundTrip(server.Metadata[measuredAfterCommandsKey], &finished) && slices.Contains(finished, card.ExecutionID)
 }
 
 // receipt returns the typed step receipt of a terminal card: exactly one
@@ -253,6 +276,9 @@ func (h governedActionHandler) execute(e *httpx.Event) error {
 	if decodeErr := decodeGovernedActionJSON(e, &body); decodeErr != nil {
 		return writeGovernedActionError(e, decodeErr)
 	}
+	// A restart waits for its turn and then for the restarted app to be healthy
+	// again, longer than the server-wide limit for an answer.
+	_ = httpx.ExtendWriteDeadline(e.Response, serviceActionCardRunBudget+30*time.Second)
 	input := actions.BeginExecution{TenantID: scope.tenantID, OwnerSubjectID: scope.ownerID, CardID: cardID, ExecutionID: body.ExecutionID, TraceID: body.TraceID, IdempotencyKey: body.IdempotencyKey, Now: h.config.Now(), ConnectorProjection: connectorProjectionFromEvent(e)}
 	if card.Template.Primitive.OperationClass == "drift-correction" {
 		operational, ok := h.config.Workflow.(GovernedOperationWorkflow)
@@ -324,13 +350,23 @@ func writeGovernedActionError(e *httpx.Event, err error) error {
 	case errors.As(err, &notReadable):
 		return backupNotReadableError(e, notReadable)
 	case errors.Is(err, actions.ErrApprovalRequired), errors.Is(err, actions.ErrExecutionAdmission), errors.Is(err, actions.ErrCardConflict), errors.Is(err, actions.ErrExecutionInProgress):
+		if errors.Is(err, actions.ErrExecutionAdmission) {
+			// The person reads a plain sentence; the log keeps which
+			// prerequisite of the action is missing.
+			httpx.RecordDependencyFailure(e, "ril.governed_action", err)
+		}
 		return httpx.Error(e, http.StatusConflict, ksapi.ErrCodeConflict, "Action cannot transition", map[string]any{inventoryReasonCodeField: governedActionReason(err)})
+	case errors.Is(err, actions.ErrAdmissionUnavailable):
+		httpx.RecordDependencyFailure(e, "ril.governed_action", err)
+		return httpx.Error(e, http.StatusServiceUnavailable, ksapi.ErrCodeUnavailable, "Governed action unavailable", map[string]any{inventoryReasonCodeField: "governed_action_unavailable"})
 	case errors.Is(err, errGovernedActionRequest):
 		return httpx.BadRequest(e, "Invalid governed action request", map[string]any{inventoryReasonCodeField: "invalid_request"})
 	default:
 		if _, ok := err.(*inventoryError); ok {
 			return writeInventoryHTTPError(e, err)
 		}
+		// The answer stays generic; the log names what actually failed.
+		httpx.RecordDependencyFailure(e, "ril.governed_action", err)
 		return httpx.Error(e, http.StatusInternalServerError, ksapi.ErrCodeInternal, "Governed action unavailable", map[string]any{inventoryReasonCodeField: "governed_action_unavailable"})
 	}
 }
@@ -342,6 +378,9 @@ func writeGovernedActionError(e *httpx.Event, err error) error {
 type governedCardView struct {
 	*actions.GovernedCard
 	UserGuidance *actions.UserGuidance `json:"user_guidance,omitempty"`
+	// ServerReported: the server has measured its services after it had finished
+	// this action, and that state is what a read now returns.
+	ServerReported bool `json:"server_reported,omitempty"`
 }
 
 func cardView(card *actions.GovernedCard) any {
@@ -408,6 +447,8 @@ func writeGovernedActionEntitlementDenial(e *httpx.Event, err error) error {
 
 func governedActionReason(err error) string {
 	switch {
+	case errors.Is(err, actions.ErrCardRevisionMismatch):
+		return "card_revision_mismatch"
 	case errors.Is(err, actions.ErrApprovalRequired):
 		return "approval_required"
 	case errors.Is(err, actions.ErrGrantRequired):

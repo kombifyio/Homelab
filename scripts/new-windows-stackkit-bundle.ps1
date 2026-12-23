@@ -8,12 +8,6 @@ param(
     [switch]$ControllerOnly,
     [string]$ExpectedReleaseTag = "",
     [string]$ExpectedLinuxArchiveSHA256 = "",
-    [string]$ReleaseTag = "v0.64.6",
-    [string]$ReleaseVersion = "0.64.6",
-    [string]$LinuxArchiveSHA256 = "b8b93efe3d2aa686aae3d2f94f5708a397d19b29d0ca9cc3dc7733d43b85fcf7",
-    [string]$WindowsArchiveSHA256 = "282858095a279c757cfb3f7d97f191aa4ec4e3e00001f2721b4e28f2fb75d211",
-    [string]$ReleaseIndexSHA256 = "2b91c0ef3fbaecd7dd89f16f1132a9687346299032541788545a7b0e9b12a829",
-    [string]$CompatibilityManifestSHA256 = "75052ac991af4951d515c13325a4cef22e060df24424dfd621ad78d5289ff802",
     # Directory holding <kit>/stack-spec.yaml produced by the SAME pinned
     # StackKits release on Linux. Supplied in CI; when empty the script falls
     # back to generating them with the Windows CLI, which is what a developer
@@ -25,10 +19,39 @@ $ErrorActionPreference = "Stop"
 if ($ControllerOnly -and [string]::IsNullOrWhiteSpace($ControllerCatalogOutputPath)) {
     throw "ControllerOnly requires ControllerCatalogOutputPath."
 }
-if ($ExpectedReleaseTag -ne "" -and $ExpectedReleaseTag -ne $ReleaseTag) {
+# An expected value from the signed Guard can only constrain this lock.
+# Versions and archive checksums cannot be overridden by packaging arguments.
+$matrix = Get-Content -Raw -LiteralPath (Join-Path $PSScriptRoot "os-compat/depot-matrix.json") | ConvertFrom-Json -AsHashtable
+$lock = $matrix.stackkits
+if ($matrix.schemaVersion -cne "homelab.stackkits-linux-matrix/v1" -or $lock -isnot [System.Collections.IDictionary] -or
+    $lock.repository -cne "kombifyio/StackKits" -or $lock.kit -cne "basement-kit" -or $lock.runtimeKit -cne "cloud-kit" -or
+    $lock.release -isnot [string] -or $lock.release -cnotmatch '\Av(0|[1-9][0-9]*)(\.(0|[1-9][0-9]*)){2}\z') {
+    throw "Invalid StackKits release lock. Run the verified repin."
+}
+foreach ($key in @("sourceCommit", "publicCommit")) {
+    if ($lock[$key] -isnot [string] -or $lock[$key] -cnotmatch '\A[0-9a-f]{40}\z') { throw "Invalid StackKits $key." }
+}
+foreach ($key in @("archiveSha256", "windowsArchiveSha256", "indexSha256", "compatibilityManifestSha256", "useCaseCatalogSha256")) {
+    if ($lock[$key] -isnot [string] -or $lock[$key] -cnotmatch '\A[0-9a-f]{64}\z') { throw "Invalid StackKits $key." }
+}
+$ReleaseTag = $lock.release
+$ReleaseVersion = $ReleaseTag.Substring(1)
+$LinuxArchiveSHA256 = $lock.archiveSha256
+$WindowsArchiveSHA256 = $lock.windowsArchiveSha256
+$ReleaseIndexSHA256 = $lock.indexSha256
+$CompatibilityManifestSHA256 = $lock.compatibilityManifestSha256
+$linuxName = $lock.archive
+$windowsName = "stackkits-$($lock.kit)_${ReleaseVersion}_windows_amd64.zip"
+if ($linuxName -cne "stackkits-$($lock.kit)_${ReleaseVersion}_linux_amd64.tar.gz") {
+    throw "The Linux bootstrap archive does not match the StackKits release."
+}
+if ($ControllerOnly -and (!$ExpectedReleaseTag -or !$ExpectedLinuxArchiveSHA256)) {
+    throw "ControllerOnly requires the signed Guard release and archive digest."
+}
+if ($ExpectedReleaseTag -ne "" -and $ExpectedReleaseTag -cne $ReleaseTag) {
     throw "The signed Guard and native controller pin different StackKits releases."
 }
-if ($ExpectedLinuxArchiveSHA256 -ne "" -and $ExpectedLinuxArchiveSHA256 -ne $LinuxArchiveSHA256) {
+if ($ExpectedLinuxArchiveSHA256 -ne "" -and $ExpectedLinuxArchiveSHA256 -cne $LinuxArchiveSHA256) {
     throw "The signed Guard and native controller pin different Linux release archives."
 }
 
@@ -77,9 +100,8 @@ function Write-CustodyDiagnostics {
 $tempRoot = Join-Path ([IO.Path]::GetTempPath()) ("homelab-stackkit-bundle-" + [Guid]::NewGuid().ToString("N"))
 New-Item -ItemType Directory -Force -Path $tempRoot | Out-Null
 Set-CustodyOwner -Path $tempRoot
-$releaseBase = "https://github.com/kombifyio/StackKits/releases/download/$ReleaseTag"
-$linuxName = "stackkits-basement-kit_${ReleaseVersion}_linux_amd64.tar.gz"
-$windowsName = "stackkits-basement-kit_${ReleaseVersion}_windows_amd64.zip"
+$releaseBase = "https://github.com/$($lock.repository)/releases/download/$ReleaseTag"
+$releaseIndex = Join-Path $tempRoot "stackkits-release-index-v1.json"
 $linuxArchive = Join-Path $tempRoot $linuxName
 $windowsArchive = Join-Path $tempRoot $windowsName
 $compatibilityManifest = Join-Path $tempRoot "stackkits-compatibility-v1.json"
@@ -97,6 +119,22 @@ function Assert-SHA256([string]$Path, [string]$Expected) {
 
 try {
     New-Item -ItemType Directory -Force -Path $tempRoot, $linuxRelease, $windowsRelease, $stackKitRoot | Out-Null
+    Invoke-WebRequest -UseBasicParsing "$releaseBase/stackkits-release-index-v1.json" -OutFile $releaseIndex
+    Assert-SHA256 $releaseIndex $ReleaseIndexSHA256
+    $index = Get-Content -Raw -LiteralPath $releaseIndex | ConvertFrom-Json
+    if ($index.schemaVersion -cne "stackkits-release-index/v1" -or $index.release.version -cne $ReleaseTag -or
+        $index.release.repository -ne $lock.repository) {
+        throw "The published index does not match the StackKits release."
+    }
+    foreach ($platform in @("linux", "windows")) {
+        $assets = @($index.assets | Where-Object { $_.kit -ceq $lock.kit -and $_.platform.os -ceq $platform -and $_.platform.arch -ceq "amd64" })
+        $expectedName = if ($platform -eq "linux") { $linuxName } else { $windowsName }
+        $expectedDigest = if ($platform -eq "linux") { $LinuxArchiveSHA256 } else { $WindowsArchiveSHA256 }
+        if ($assets.Count -ne 1 -or $assets[0].version -cne $ReleaseTag -or $assets[0].channel -cne "stable" -or
+            $assets[0].archive.name -cne $expectedName -or $assets[0].archive.sha256 -cne $expectedDigest) {
+            throw "StackKits $platform archive differs from the published release index."
+        }
+    }
     if (-not $ControllerOnly) {
         Invoke-WebRequest -UseBasicParsing "$releaseBase/$linuxName" -OutFile $linuxArchive
     }
@@ -106,7 +144,9 @@ try {
     Assert-SHA256 $windowsArchive $WindowsArchiveSHA256
     Assert-SHA256 $compatibilityManifest $CompatibilityManifestSHA256
     $compatibility = Get-Content -Raw -LiteralPath $compatibilityManifest | ConvertFrom-Json
-    if ($compatibility.schemaVersion -ne "stackkits-compatibility/v1" -or $compatibility.release.tag -ne $ReleaseTag) {
+    if ($compatibility.schemaVersion -cne "stackkits-compatibility/v1" -or $compatibility.release.tag -cne $ReleaseTag -or
+        $compatibility.release.version -cne $ReleaseVersion -or $compatibility.release.sourceSha -cne $lock.sourceCommit -or
+        $compatibility.release.publicSourceSha -cne $lock.publicCommit) {
         throw "StackKits compatibility manifest does not match $ReleaseTag."
     }
     if (-not $ControllerOnly) {
@@ -119,6 +159,14 @@ try {
     $windowsBinary = Join-Path $windowsRelease "stackkit.exe"
     if ((!$ControllerOnly -and !(Test-Path -LiteralPath $linuxBinary -PathType Leaf)) -or !(Test-Path -LiteralPath $windowsBinary -PathType Leaf)) {
         throw "Pinned StackKits release is missing its platform executable."
+    }
+
+    # The Windows executable ships even when Linux has already authored
+    # every template. Check its build before writing controller artifacts.
+    $identity = @(& $windowsBinary --no-log version)
+    if ($LASTEXITCODE -ne 0 -or $identity.Count -lt 2 -or $identity[0] -cne "stackkit version $ReleaseVersion" -or
+        ([string]$identity[1]).Trim() -cne "Git commit: $($lock.publicCommit)") {
+        throw "Windows CLI identity differs from the published StackKits release."
     }
 
     if (![string]::IsNullOrWhiteSpace($ControllerCatalogOutputPath)) {
@@ -157,7 +205,9 @@ try {
             linuxArchiveSha256 = $LinuxArchiveSHA256
             controller = [ordered]@{
                 schemaVersion = "homelab.stackkit-release-pin/v2"
-                kit = "basement-kit"
+                # The planner and its Linux target serve the same runtime
+                # kit. Both executables came from the bootstrap kit archives.
+                kit = $lock.runtimeKit
                 version = $ReleaseTag
                 platform = [ordered]@{ os = "windows"; arch = "amd64" }
                 archiveSha256 = $WindowsArchiveSHA256
@@ -181,6 +231,10 @@ try {
         $prebuiltTemplates = [IO.Path]::GetFullPath($SpecTemplatesPath)
         if (-not (Test-Path -LiteralPath $prebuiltTemplates -PathType Container)) {
             throw "SpecTemplatesPath '$prebuiltTemplates' does not exist."
+        }
+        $receipt = Get-Content -Raw -LiteralPath (Join-Path $prebuiltTemplates "stackkits-template-receipt.json") | ConvertFrom-Json -AsHashtable
+        if ($receipt.release -cne $ReleaseTag -or $receipt.archiveSha256 -cne $LinuxArchiveSHA256 -or $receipt.indexSha256 -cne $ReleaseIndexSHA256) {
+            throw "Prebuilt templates were not authored by the pinned Linux release."
         }
         Write-Host "Using spec templates prepared by the pinned Linux release: $prebuiltTemplates"
     }
@@ -214,29 +268,35 @@ try {
             if (-not (Test-Path -LiteralPath $source -PathType Leaf)) {
                 throw "prepared spec template for $kit is missing at $source"
             }
+            Assert-SHA256 $source $receipt.templates[$kit]
             Copy-Item -Force -LiteralPath $source -Destination (Join-Path $templateWork "stack-spec.yaml")
         } else {
         Push-Location $templateWork
         try {
             # Keep native catalog defaults and the template domain rule aligned
             # with the Docker template stage: init refuses a reserved --domain,
-            # Basement keeps its kit default (lab.home), and Cloud and Modern
-            # require the kombify-owned placeholder the projection never lets a
-            # deployment inherit.
+            # remote access is the default for every kit (D-2026-12-16-06) so
+            # Basement opts into its offline lab.home template through
+            # STACKKIT_LOCAL_ONLY, and Cloud and Modern require the
+            # kombify-owned placeholder the projection never lets a deployment
+            # inherit.
+            $localOnly = "0"
             $authoringArgs = @("--api-version", "stackkit/v2alpha2", "--catalog-defaults")
             switch ($kit) {
-                "basement-kit" { }
-                "cloud-kit" { $authoringArgs += @("--domain", "template.smoke.stackkit.cc") }
-                "modern-homelab" { $authoringArgs += @("--domain", "template.smoke.stackkit.cc") }
+                "basement-kit" { $localOnly = "1"; $authoringArgs += "--local-only" }
+                "cloud-kit" { $authoringArgs += @("--address-zone", "custom-domain", "--domain", "template.smoke.stackkit.cc") }
+                "modern-homelab" { $authoringArgs += @("--address-zone", "custom-domain", "--domain", "template.smoke.stackkit.cc") }
                 default { throw "Unsupported StackKits template kit: $kit" }
             }
             # A template is not a host install: keep Basement's placement
             # admission off this runner's public address.
             $env:STACKKIT_NETWORK_ENV = "home"
+            $env:STACKKIT_LOCAL_ONLY = $localOnly
             & $windowsBinary --no-log init $kit --non-interactive --name homelab-spec-template --owner-source=local --owner-email owner@smoke.stackkit.cc --owner-username owner @authoringArgs
             if ($LASTEXITCODE -ne 0) { throw "StackKits template initialization failed for $kit." }
         } finally {
             Remove-Item Env:STACKKIT_NETWORK_ENV -ErrorAction SilentlyContinue
+            Remove-Item Env:STACKKIT_LOCAL_ONLY -ErrorAction SilentlyContinue
             Pop-Location
         }
         }
@@ -263,7 +323,7 @@ try {
     $binarySHA256 = (Get-FileHash -Algorithm SHA256 -LiteralPath (Join-Path $binaryDir "stackkit")).Hash.ToLowerInvariant()
     $pin = [ordered]@{
         schemaVersion = "homelab.stackkit-release-pin/v2"
-        kit = "basement-kit"
+        kit = $lock.runtimeKit
         version = $ReleaseTag
         platform = [ordered]@{ os = "linux"; arch = "amd64" }
         archiveSha256 = $LinuxArchiveSHA256

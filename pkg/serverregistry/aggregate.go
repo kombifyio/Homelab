@@ -2,6 +2,7 @@ package serverregistry
 
 import (
 	"context"
+	"strings"
 	"time"
 
 	"github.com/kombifyio/homelab/pkg/outcome"
@@ -50,6 +51,9 @@ type Aggregate struct {
 	DesiredState    string
 	ConnectionState string
 	HealthState     string
+	// ApplicationDown says that an application of this server should run and does
+	// not. It is read together with the server and never persisted on it.
+	ApplicationDown bool
 	// ReasonCode mirrors the pre-aggregate database projection while rows are
 	// migrated to authority-scoped reason fields. Commands must not write it.
 	ReasonCode           string
@@ -77,6 +81,21 @@ type Aggregate struct {
 	DecommissionedAt     *time.Time
 	CreatedAt            time.Time
 	UpdatedAt            time.Time
+}
+
+// ReasonApplicationDown explains a server that is itself healthy while one of its
+// applications is down.
+const ReasonApplicationDown = "application_down"
+
+// ShownHealth is the health a person reads for the server, and why it differs from
+// HealthState. HealthState stays the Guard's fact about the host and is what
+// connection, rollout and approval decisions use. A server is never shown as
+// healthy while one of its applications is down.
+func (a Aggregate) ShownHealth() (HealthState, string) {
+	if state := HealthState(strings.TrimSpace(a.HealthState)); state != HealthHealthy || !a.ApplicationDown {
+		return state, ""
+	}
+	return HealthDegraded, ReasonApplicationDown
 }
 
 // Transition is one immutable accepted state-dimension change.

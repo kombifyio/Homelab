@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"math/big"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -79,6 +80,9 @@ type DriveHealthService struct {
 	StaleAfter   time.Duration
 	TenantScopes func(context.Context) ([]string, error)
 	OnError      func(error)
+	// ServerContact reads the server's connection record. Nil means that no
+	// record exists and the drive check stands for itself.
+	ServerContact func(ctx context.Context, tenantID, serverID string) (ServerContact, error)
 }
 
 func (s *DriveHealthService) now() time.Time {
@@ -124,6 +128,10 @@ func (s *DriveHealthService) Ingest(ctx context.Context, id guardtelemetry.Ident
 		state.CollectionStatus = c.Status
 		state.CollectionReason = c.Reason
 		state.InventoryComplete = c.Complete
+		if state.lastReadingAt(nil) == "" && !slices.ContainsFunc(c.Drives, drivehealth.Reading.ReportsHealth) {
+			endUnreported(state.Alerts, "collection", c.ObservedAt)
+			endUnreported(state.Alerts, driveCodeStale, c.ObservedAt)
+		}
 		// Anonymous readings have no continuity across collection attempts.
 		retained := state.Drives[:0]
 		for _, d := range state.Drives {
@@ -133,21 +141,46 @@ func (s *DriveHealthService) Ingest(ctx context.Context, id guardtelemetry.Ident
 		}
 		state.Drives = retained
 		var events []DriveAlert
+		identified := map[string]bool{}
+		anonymousPaths := map[string]bool{}
+		for _, r := range c.Drives {
+			if r.DriveID == "" {
+				anonymousPaths[r.DevicePath] = true
+			} else {
+				identified[r.DriveID] = true
+			}
+		}
 		collection := map[string]DriveAlert{}
 		covered := map[string]bool{"collection": true, "stale": true}
 		if c.Status != "available" {
-			collection["collection"] = condition("collection", "collection", "warning", driveMessageCollectionUnavailable, map[string]string{"status": c.Status, "reason": c.Reason}, driveStepCheckGuardTooling)
+			// The path conditions below speak for a drive that was found unreadable.
+			last := state.lastReadingAt(func(d *DriveState) bool { return identified[d.DriveID] || anonymousPaths[d.DevicePath] })
+			if last != "" {
+				collection["collection"] = condition("collection", "collection", "warning", driveMessageCollectionUnavailable, map[string]string{"status": c.Status, "reason": c.Reason, driveEvidenceLastReading: last}, driveStepCheckGuardTooling)
+			}
 		}
 		for _, r := range c.Drives {
 			key := driveAvailabilityKey(r.DevicePath)
-			if r.DriveID == "" {
-				a := condition("collection", "observation", "warning", driveMessageUnattributed, map[string]string{"device_path": r.DevicePath, "status": r.Status, "reason": r.Reason, "source": r.Source, "observed_at": r.ObservedAt.UTC().Format(time.RFC3339Nano)}, driveStepReadIdentity)
-				a.ConditionKey = key
-				collection[key] = a
-				covered[key] = true
-			} else if r.Status == drivehealth.Available {
-				covered[key] = true
+			if r.DriveID != "" {
+				if d := findDrive(state, r.DriveID); r.ReportsHealth() && (d == nil || !d.readingsLost(r)) {
+					covered[key] = true
+				}
+				continue
 			}
+			covered[key] = true
+			last := ""
+			for i := range state.Drives {
+				if d := &state.Drives[i]; d.DevicePath == r.DevicePath && !identified[d.DriveID] && d.readingsLost(r) {
+					last = max(last, d.lastReadingAt())
+				}
+			}
+			if last == "" {
+				endUnreported(state.Alerts, key, c.ObservedAt)
+				continue
+			}
+			a := condition("collection", "observation", "warning", driveMessageUnattributed, map[string]string{"device_path": r.DevicePath, "status": r.Status, "reason": r.Reason, "source": r.Source, "observed_at": r.ObservedAt.UTC().Format(time.RFC3339Nano), driveEvidenceLastReading: last}, driveStepReadIdentity)
+			a.ConditionKey = key
+			collection[key] = a
 		}
 		events = append(events, reconcileDriveAlerts(state, "", collection, covered, c.ObservedAt)...)
 		old := map[string]*DriveState{}
@@ -155,12 +188,6 @@ func (s *DriveHealthService) Ingest(ctx context.Context, id guardtelemetry.Ident
 			old[state.Drives[i].DriveID] = &state.Drives[i]
 		}
 		observed := map[string]bool{}
-		anonymousPaths := map[string]bool{}
-		for _, r := range c.Drives {
-			if r.DriveID == "" {
-				anonymousPaths[r.DevicePath] = true
-			}
-		}
 		for n, r := range c.Drives {
 			driveID := r.DriveID
 			if driveID == "" {
@@ -174,6 +201,7 @@ func (s *DriveHealthService) Ingest(ctx context.Context, id guardtelemetry.Ident
 				d = &state.Drives[len(state.Drives)-1]
 			}
 			previous := d.LastSuccess
+			lastReading, lost := d.lastReadingAt(), d.readingsLost(r)
 			d.DevicePath = r.DevicePath
 			d.ObservationStatus = r.Status
 			if r.Status == drivehealth.Missing {
@@ -188,15 +216,17 @@ func (s *DriveHealthService) Ingest(ctx context.Context, id guardtelemetry.Ident
 			coverage["stale"] = true
 			if r.Status == drivehealth.Missing {
 				current["disconnected"] = condition("collection", "disconnected", "warning", driveMessageAbsent, map[string]string{"device_path": r.DevicePath}, driveStepCheckConnection)
-			} else if r.Status != "available" {
-				current["observation"] = condition("collection", "observation", "warning", driveMessageObservationIncomplete, map[string]string{"status": r.Status, "reason": r.Reason}, driveStepCheckFields)
+			} else if lost {
+				current["observation"] = condition("collection", "observation", "warning", driveMessageObservationIncomplete, map[string]string{"status": r.Status, "reason": r.Reason, driveEvidenceLastReading: lastReading}, driveStepCheckFields)
+			} else if r.Status != drivehealth.Available {
+				endUnreported(d.Alerts, "observation", r.ObservedAt)
 			}
 			coverage["observation"] = true
 			for code, alert := range current {
 				if alert.Evidence == nil {
 					alert.Evidence = map[string]string{}
 				}
-				alert.Evidence["device_path"] = r.DevicePath
+				alert.Evidence = d.namedEvidence(alert.Evidence)
 				alert.Evidence["source"] = r.Source
 				alert.Evidence["observed_at"] = r.ObservedAt.UTC().Format(time.RFC3339Nano)
 				current[code] = alert
@@ -240,7 +270,7 @@ func (s *DriveHealthService) Ingest(ctx context.Context, id guardtelemetry.Ident
 			if !observed[d.DriveID] && c.Status == "available" && c.Complete {
 				d.ObservationStatus = "disconnected"
 				d.Health = "unknown"
-				events = append(events, reconcileDriveAlerts(state, d.DriveID, map[string]DriveAlert{"disconnected": condition("collection", "disconnected", "warning", driveMessageAbsent, map[string]string{"device_path": d.DevicePath}, driveStepCheckConnection)}, map[string]bool{"disconnected": true}, c.ObservedAt)...)
+				events = append(events, reconcileDriveAlerts(state, d.DriveID, map[string]DriveAlert{"disconnected": condition("collection", "disconnected", "warning", driveMessageAbsent, d.namedEvidence(map[string]string{}), driveStepCheckConnection)}, map[string]bool{"disconnected": true}, c.ObservedAt)...)
 			}
 		}
 		pruneDriveHistory(state, c.ObservedAt)
@@ -248,6 +278,82 @@ func (s *DriveHealthService) Ingest(ctx context.Context, id guardtelemetry.Ident
 		return events, nil
 	})
 }
+
+// namedEvidence adds what tells a person which drive is meant: its path and,
+// once a reading carried it, its model.
+func (d *DriveState) namedEvidence(evidence map[string]string) map[string]string {
+	evidence[driveEvidencePath] = d.DevicePath
+	for _, reading := range []*drivehealth.Reading{d.LastAttempt, d.LastSuccess} {
+		if reading != nil && reading.Model != "" {
+			evidence[driveEvidenceModel] = reading.Model
+			break
+		}
+	}
+	return evidence
+}
+
+// lastReadingAt is when the drive last gave health readings, or empty when it
+// never did. A virtual disk and a controller that hides its drives never do.
+func (d *DriveState) lastReadingAt() string {
+	for _, reading := range []*drivehealth.Reading{d.LastAttempt, d.LastSuccess} {
+		if reading != nil && reading.ReportsHealth() {
+			return reading.ObservedAt.UTC().Format(time.RFC3339)
+		}
+	}
+	// The attempt that lost the readings replaced them; its condition keeps the time.
+	if open := openDriveAlert(d.Alerts, "observation"); open != nil {
+		return open.Evidence[driveEvidenceLastReading]
+	}
+	return ""
+}
+
+// readingsLost says whether r lacks readings that the drive gave before. Only
+// that is worth a warning: a drive that never gave them, or never all of them,
+// works as it always did and nobody can change it.
+func (d *DriveState) readingsLost(r drivehealth.Reading) bool {
+	return r.Status != drivehealth.Available && d.lastReadingAt() != "" && (d.LastSuccess != nil || !r.ReportsHealth())
+}
+
+// lastReadingAt is when a drive of this server last gave health readings, or
+// empty when none ever did. Removed drives and those skip accepts do not count.
+func (s *DriveServerState) lastReadingAt(skip func(*DriveState) bool) string {
+	last := ""
+	for i := range s.Drives {
+		if d := &s.Drives[i]; d.ObservationStatus != driveCodeDisconnected && (skip == nil || !skip(d)) {
+			last = max(last, d.lastReadingAt())
+		}
+	}
+	return last
+}
+
+func openDriveAlert(alerts []DriveAlert, key string) *DriveAlert {
+	for i := range alerts {
+		if a := &alerts[i]; a.ResolvedAt == nil && a.key() == key {
+			return a
+		}
+	}
+	return nil
+}
+
+func (a *DriveAlert) key() string {
+	if a.ConditionKey != "" {
+		return a.ConditionKey
+	}
+	return a.Code
+}
+
+// endUnreported closes the stored warning about readings that never existed.
+// Nothing came back, so nobody is told that it did.
+func endUnreported(alerts []DriveAlert, key string, at time.Time) {
+	if open := openDriveAlert(alerts, key); open != nil && open.Evidence[driveEvidenceLastReading] == "" {
+		open.ResolvedAt, open.LastSeenAt = &at, at
+	}
+}
+
+// notifies says whether an episode has a notice of its own. Drives go stale
+// only together with their server, whose episode speaks for all of them.
+func (a *DriveAlert) notifies() bool { return a.DriveID == "" || a.Code != driveCodeStale }
+
 func findDrive(s *DriveServerState, id string) *DriveState {
 	for i := range s.Drives {
 		if s.Drives[i].DriveID == id {
@@ -337,10 +443,7 @@ func reconcileDriveAlerts(s *DriveServerState, driveID string, current map[strin
 		if a.ResolvedAt != nil {
 			continue
 		}
-		key := a.Code
-		if a.ConditionKey != "" {
-			key = a.ConditionKey
-		}
+		key := a.key()
 		if c, ok := current[key]; ok {
 			if c.Severity != a.Severity && severityRank(c.Severity) > severityRank(a.Severity) {
 				a.Severity = c.Severity
@@ -360,7 +463,9 @@ func reconcileDriveAlerts(s *DriveServerState, driveID string, current map[strin
 			resolved := at
 			a.ResolvedAt = &resolved
 			a.LastSeenAt = at
-			events = append(events, *a)
+			if a.notifies() {
+				events = append(events, *a)
+			}
 		}
 	}
 	keys := make([]string, 0, len(current))
@@ -378,7 +483,9 @@ func reconcileDriveAlerts(s *DriveServerState, driveID string, current map[strin
 		a.FirstSeenAt = at
 		a.LastSeenAt = at
 		*alerts = append(*alerts, a)
-		events = append(events, a)
+		if a.notifies() {
+			events = append(events, a)
+		}
 	}
 	return events
 }
@@ -533,7 +640,8 @@ func (s *DriveHealthService) Read(ctx context.Context, tenantID, serverID string
 	}
 	updated := false
 	for _, state := range states {
-		if !driveStateNeedsStaleCheck(state, now, s.staleAfter()) {
+		notice := s.staleNotice(ctx, &state, now)
+		if notice == nil && !driveStateNeedsStaleCheck(state, now, s.staleAfter()) {
 			continue
 		}
 		id := guardtelemetry.Identity{TenantID: tenantID, ServerID: state.ServerID, WorkerID: state.WorkerID}
@@ -547,13 +655,29 @@ func (s *DriveHealthService) Read(ctx context.Context, tenantID, serverID string
 				updated = true
 				d.ObservationStatus = "stale"
 				d.Health = "unknown"
-				events = append(events, reconcileDriveAlerts(latest, d.DriveID, map[string]DriveAlert{"stale": condition("collection", "stale", "warning", driveMessageDriveStale, map[string]string{"last_attempt_at": d.LastAttemptAt.Format(time.RFC3339)}, driveStepRestoreGuardConnectivity)}, map[string]bool{"stale": true}, now)...)
+				if d.lastReadingAt() == "" {
+					continue // It never gave readings, so none are missing.
+				}
+				events = append(events, reconcileDriveAlerts(latest, d.DriveID, map[string]DriveAlert{"stale": condition("collection", "stale", "warning", driveMessageDriveStale, d.namedEvidence(map[string]string{"last_attempt_at": d.LastAttemptAt.Format(time.RFC3339)}), driveStepRestoreGuardConnectivity)}, map[string]bool{"stale": true}, now)...)
 			}
 			if driveCollectionNeedsStaleCheck(latest, now, s.staleAfter()) {
 				updated = true
 				latest.CollectionStatus = "stale"
 				latest.CollectionReason = "collection_not_recent"
-				events = append(events, reconcileDriveAlerts(latest, "", map[string]DriveAlert{"stale": condition("collection", "stale", "warning", driveMessageCollectionStale, map[string]string{"last_attempt_at": latest.LastAttemptAt.Format(time.RFC3339)}, driveStepRestoreGuardConnectivity)}, map[string]bool{"stale": true}, now)...)
+			}
+			// A report or another pass may have come in since the list was read.
+			if notice == nil || !latest.staleNoticeDue(now, s.staleAfter()) {
+				return events, nil
+			}
+			if held := openDriveAlert(latest.Alerts, driveCodeStale); held == nil {
+				updated = true
+				events = append(events, reconcileDriveAlerts(latest, "", map[string]DriveAlert{driveCodeStale: *notice}, map[string]bool{driveCodeStale: true}, now)...)
+			} else if listed := openDriveAlert(state.Alerts, driveCodeStale); listed != nil && listed.ID == held.ID {
+				// The outage is over and the drive check is still silent: the same
+				// episode now speaks for itself and is sent once more.
+				updated = true
+				held.Evidence, held.LastSeenAt = notice.Evidence, now
+				events = append(events, *held)
 			}
 			return events, nil
 		})
@@ -574,6 +698,54 @@ func (s *DriveHealthService) Read(ctx context.Context, tenantID, serverID string
 		states = append(states, DriveServerState{ServerID: serverID, CollectionStatus: "missing", CollectionReason: "no_observation", Drives: []DriveState{}, Alerts: []DriveAlert{}})
 	}
 	return DriveHealthResponse{GeneratedAt: now, Servers: states}, nil
+}
+
+// ServerContact is the last time the server went offline or came back.
+type ServerContact struct {
+	// UnreachableSince is set while the server is offline and its owner has the
+	// notice about that. The drive check then has nothing to add.
+	UnreachableSince time.Time
+	// ResumedAt is when an offline server came back.
+	ResumedAt time.Time
+}
+
+// staleNoticeDue says whether the drive check of this server has stopped and
+// that has no condition of its own yet. A condition that only accompanied an
+// outage of the server does not count: it says nothing about the time after.
+func (s *DriveServerState) staleNoticeDue(now time.Time, staleAfter time.Duration) bool {
+	if now.Sub(s.LastAttemptAt) <= staleAfter || s.lastReadingAt(nil) == "" {
+		return false
+	}
+	open := openDriveAlert(s.Alerts, driveCodeStale)
+	return open == nil || open.Evidence[driveEvidenceUnreachable] != ""
+}
+
+// staleNotice is the condition to raise for a drive check that has stopped, or
+// nil when there is none to raise now.
+func (s *DriveHealthService) staleNotice(ctx context.Context, state *DriveServerState, now time.Time) *DriveAlert {
+	if !state.staleNoticeDue(now, s.staleAfter()) {
+		return nil
+	}
+	var contact ServerContact
+	if s.ServerContact != nil {
+		var err error
+		if contact, err = s.ServerContact(ctx, state.TenantID, state.ServerID); err != nil {
+			s.reportError(err) // The next pass decides.
+			return nil
+		}
+	}
+	evidence := map[string]string{"last_attempt_at": state.LastAttemptAt.Format(time.RFC3339), driveEvidenceLastReading: state.lastReadingAt(nil)}
+	switch {
+	case !contact.UnreachableSince.IsZero():
+		if openDriveAlert(state.Alerts, driveCodeStale) != nil {
+			return nil
+		}
+		evidence[driveEvidenceUnreachable] = contact.UnreachableSince.UTC().Format(time.RFC3339)
+	case now.Sub(contact.ResumedAt) <= s.staleAfter():
+		return nil // The server is back and its first drive report is still to come.
+	}
+	notice := condition("collection", driveCodeStale, "warning", driveMessageCollectionStale, evidence, driveStepRestoreGuardConnectivity)
+	return &notice
 }
 
 func driveStateNeedsStaleCheck(state DriveServerState, now time.Time, staleAfter time.Duration) bool {
@@ -650,9 +822,28 @@ func (s *DriveHealthService) reportError(err error) {
 		s.OnError(err)
 	}
 }
+
+// driveNotification is the alert of one drive event. Its message is for people;
+// the rule name, the exact evidence and the technical step stay machine-readable.
 func driveNotification(a DriveAlert) Alert {
 	evidence, _ := json.Marshal(a.Evidence)
-	return Alert{RuleName: "DriveHealth:" + a.Code, Severity: a.Severity, Message: strings.Join([]string{a.Message, fmt.Sprintf("Drive %s at %s", a.DriveID, a.Evidence["device_path"]), string(evidence), a.RecommendedStep}, " "), Labels: map[string]string{"tenant_id": a.TenantID, "server_id": a.ServerID, "drive_id": a.DriveID, "event_id": a.ID, "condition_id": a.ID, "agent_id": a.WorkerID, "worker_id": a.WorkerID, "device_path": a.Evidence["device_path"], "source": a.Evidence["source"], "observed_at": a.Evidence["observed_at"], "recommended_step": a.RecommendedStep, "category": a.Category, "message_id": "homelab.monitoring.drive_health." + a.Code, "evidence": string(evidence)}, FiredAt: a.FirstSeenAt, ResolvedAt: a.ResolvedAt}
+	alert := Alert{
+		RuleName: "DriveHealth:" + a.Code, Severity: a.Severity, FiredAt: a.FirstSeenAt, ResolvedAt: a.ResolvedAt,
+		Labels: map[string]string{
+			"tenant_id": a.TenantID, "server_id": a.ServerID, "drive_id": a.DriveID,
+			"event_id": a.ID, "condition_id": a.ID, "agent_id": a.WorkerID, "worker_id": a.WorkerID,
+			"device_path": a.Evidence[driveEvidencePath], "source": a.Evidence["source"], "observed_at": a.Evidence["observed_at"],
+			"recommended_step": a.RecommendedStep, "category": a.Category, "evidence": string(evidence),
+			alertLabelMessageID: driveNoticePrefix + driveNoticeKind(a), alertLabelDriveName: driveName(a.Evidence),
+		},
+	}
+	if since := a.Evidence[driveEvidenceUnreachable]; since != "" {
+		alert.Labels[driveEvidenceUnreachable] = since
+	}
+	if notice, ok := DriveNoticeFor(alert, ""); ok {
+		alert.Message = notice.Subject + ". " + notice.Body
+	}
+	return alert
 }
 
 func driveEvidenceAvailable(r drivehealth.Reading) bool {

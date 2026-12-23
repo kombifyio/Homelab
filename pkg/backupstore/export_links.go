@@ -74,8 +74,13 @@ type ExportSigner struct {
 	listClient   s3ExportListAPI
 	presigner    s3ExportPresignAPI
 	pinnedBucket string
-	endpointHost string
-	now          func() time.Time
+	// pinnedStackID and pinnedNodeRef name the one store this signer may
+	// sign for; a request for another stack is refused even though the
+	// bucket itself is pinned.
+	pinnedStackID string
+	pinnedNodeRef string
+	endpointHost  string
+	now           func() time.Time
 }
 
 // NewExportSignerForCustody creates a read-only presigner pinned to one stack's
@@ -88,13 +93,14 @@ func NewExportSignerForCustody(_ context.Context, custody Credentials) (*ExportS
 	if err := validateCredentials(custody); err != nil {
 		return nil, err
 	}
-	if custody.Bucket != BucketName(custody.StackID) || !strings.HasPrefix(custody.Bucket, bucketPrefix) {
+	if !isBucketOf(custody.Bucket, custody.StackID, custody.NodeRef) {
 		return nil, ErrInvalidCustody
 	}
 	signer, err := newExportSigner(custody.Endpoint, custody.AccessKeyID, custody.SecretAccessKey, custody.Bucket)
 	if err != nil {
 		return nil, err
 	}
+	signer.pinnedStackID, signer.pinnedNodeRef = custody.StackID, custody.NodeRef
 	return signer, nil
 }
 
@@ -143,7 +149,12 @@ func NewAdminExportSigner(endpoint, accessKey, secretKey, stackID string) (*Expo
 	if err != nil || !strings.EqualFold(parsed.Scheme, "https") || parsed.Host == "" || parsed.User != nil || parsed.Path != "" || parsed.RawQuery != "" || parsed.Fragment != "" || strings.TrimSpace(accessKey) == "" || strings.TrimSpace(secretKey) == "" {
 		return nil, ErrInvalidExportRequest
 	}
-	return newExportSigner("https://"+parsed.Host, accessKey, secretKey, bucket)
+	signer, err := newExportSigner("https://"+parsed.Host, accessKey, secretKey, bucket)
+	if err != nil {
+		return nil, err
+	}
+	signer.pinnedStackID = stackID
+	return signer, nil
 }
 
 func newExportSigner(endpoint, accessKey, secretKey, pinnedBucket string) (*ExportSigner, error) {
@@ -166,8 +177,17 @@ func (s *ExportSigner) resolveExportBucket(stackID string) (string, error) {
 	if stackID == "" {
 		return "", ErrInvalidExportRequest
 	}
+	// A pinned signer only ever signs its own bucket (one server's store of
+	// the stack) and only for that stack; the derived name is the fallback
+	// for an unpinned signer.
+	if s.pinnedBucket != "" {
+		if s.pinnedStackID != "" && stackID != s.pinnedStackID {
+			return "", ErrInvalidExportRequest
+		}
+		return s.pinnedBucket, nil
+	}
 	bucket := BucketName(stackID)
-	if !strings.HasPrefix(bucket, bucketPrefix) || (s.pinnedBucket != "" && s.pinnedBucket != bucket) {
+	if !strings.HasPrefix(bucket, bucketPrefix) {
 		return "", ErrInvalidExportRequest
 	}
 	return bucket, nil

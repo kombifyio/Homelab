@@ -185,6 +185,9 @@ func (s *DriftScheduler) ScheduleOnce(ctx context.Context) ([]string, error) {
 					RequestContext: ctx, TenantID: stack.TenantID, OwnerID: stack.OwnerSubjectID,
 					StackID: stack.ID, TriggerType: driftScheduleTriggerType,
 				})
+				if errors.Is(err, ErrDriftUnsupportedForModern) {
+					continue
+				}
 				if err != nil {
 					s.report(fmt.Errorf("drift schedule: start drift check of stack %s: %w", stack.ID, err))
 					continue

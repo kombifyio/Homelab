@@ -5,17 +5,17 @@ import (
 	"fmt"
 	"regexp"
 	"strings"
-	"time"
 
 	agentpb "github.com/kombifyio/homelab/pkg/api/agentpb"
 	"github.com/kombifyio/homelab/pkg/secrets"
 )
 
-// BackupAgentResolver resolves the enrolled agent that currently owns a
-// stack's runtime. It is resolved at dispatch rather than carried in the job,
-// because a stack can be re-enrolled between the scan and the run and a stale
-// agent id would send the backup to a worker that no longer owns the node.
-type BackupAgentResolver func(ctx context.Context, tenantID, stackID string) (string, error)
+// BackupNodeResolver returns the StackKits request that addresses the server a
+// stack runs on: its agent, kit and applied StackSpec. It is resolved at
+// dispatch rather than carried in the job, because a stack can be re-enrolled
+// between the scan and the run and a stale agent id would send the backup to a
+// worker that no longer owns the node.
+type BackupNodeResolver func(ctx context.Context, tenantID, ownerID, stackID, nodeRef string) (StackKitLifecycleRequest, error)
 
 // BackupAdmissionRequest is the immutable identity envelope resolved before a
 // backup may be enqueued.
@@ -26,6 +26,9 @@ type BackupAdmissionRequest struct {
 	// an unattributed backup cannot be gated, and a gate that cannot identify
 	// the subject must deny rather than guess.
 	UserID string
+	// NodeRef is the store's server within the stack: '' for its one server,
+	// the kit node name (home-main, cloud-edge) beside it.
+	NodeRef string
 	// IncludeContent requests the content data classes on top of config.
 	// Media classes ride the same flag today; splitting them is the per-class
 	// retention work in kombify-StackKits-dwu2.
@@ -39,15 +42,6 @@ type BackupAdmissionRequest struct {
 type BackupAdmissionDecision struct {
 	Denied         bool
 	IncludeContent bool
-	MeasuredAt     time.Time
-	// QuotaBytes is the internal sizing ceiling
-	// (monthlyruntime.BackupSizingCeilingBytes) that the signed restore-drill
-	// renewal receipt carries. It is never a customer limit: backups are
-	// retention-limited, not gigabyte-limited.
-	QuotaBytes int64
-	// UsedBytes is the measured object-store total. It is the control-plane
-	// measurement, never the node-reported repository size.
-	UsedBytes int64
 	// Details is the structured denial envelope, populated only when denied.
 	Details map[string]any
 }
@@ -91,28 +85,26 @@ func AdmitBackup(ctx context.Context, admission BackupAdmission, req BackupAdmis
 // repository credentials are resolved from encrypted custody at dispatch time
 // and never persist in a job row, a log line or a result.
 type BackupPayload struct {
-	TenantID       string `json:"tenant_id"`
-	StackID        string `json:"stack_id"`
+	TenantID string `json:"tenant_id"`
+	StackID  string `json:"stack_id"`
+	// NodeRef is the store's server within the stack (see BackupAdmissionRequest).
+	NodeRef        string `json:"node_ref,omitempty"`
 	StackName      string `json:"stack_name,omitempty"`
 	OwnerID        string `json:"owner_id,omitempty"`
 	IncludeContent bool   `json:"include_content"`
-	// QuotaBytes (internal sizing ceiling, never a customer limit) and
-	// AdmittedUsedBytes record what the gate saw when it admitted this job, so
-	// a receipt shows the measured basis rather than a figure re-read later.
-	QuotaBytes        int64 `json:"quota_bytes"`
-	AdmittedUsedBytes int64 `json:"admitted_used_bytes"`
 }
 
-// BackupHandler runs one admitted backup against the enrolled node.
+// BackupHandler runs one admitted backup: it brings the store that comes with
+// the plan to the server, has the server back up and copy there, and records
+// what the copy came to.
 //
-// It does not re-run the entitlement gate. That is not an omission: the gate
-// resolved before the job existed, and re-resolving here would either duplicate
-// the decision or, worse, disagree with it after the fact while the job is
-// already durable.
+// It does not re-run the entitlement gate. The scan resolved it before the job
+// existed. The terms are read again only because the plan may have changed
+// since, and the store must get the current ones.
 //
-// Dispatch uses the typed agent command set. That is the transport the node
-// actually has: the Guard polls outbound and holds a per-agent token, so there
-// is no inbound path to it.
+// The setup of a home never waits for any of this. A store that cannot be
+// reached, a server that is offline or a release that cannot copy yet leaves
+// the local backup alone, is recorded, and is tried again in the next night.
 func BackupHandler(cfg *ProvisionConfig) JobHandler {
 	return func(ctx context.Context, job *Job, q *Queue) error {
 		if cfg == nil {
@@ -122,46 +114,11 @@ func BackupHandler(cfg *ProvisionConfig) JobHandler {
 		if err != nil {
 			return err
 		}
-		if cfg.StackKitCommander == nil {
-			return fmt.Errorf("no backup dispatcher is configured: the typed agent commander is required")
+		if cfg.StackKitCommander == nil || cfg.BackupNodeResolver == nil || cfg.RemoteCopies == nil {
+			return fmt.Errorf("no backup dispatcher is configured: the typed agent commander, node resolver and copy ledger are required")
 		}
-		return dispatchBackupCommand(ctx, cfg, job, payload)
+		return runRemoteCopy(ctx, cfg, job, payload)
 	}
-}
-
-func dispatchBackupCommand(ctx context.Context, cfg *ProvisionConfig, job *Job, payload BackupPayload) error {
-	if cfg.BackupAgentResolver == nil {
-		return fmt.Errorf("backup dispatch requires an agent resolver for stack %s", payload.StackID)
-	}
-	agentID, err := cfg.BackupAgentResolver(ctx, payload.TenantID, payload.StackID)
-	if err != nil {
-		return fmt.Errorf("resolve backup agent for stack %s: %w", payload.StackID, err)
-	}
-	if strings.TrimSpace(agentID) == "" {
-		return fmt.Errorf("stack %s has no enrolled agent to run a backup", payload.StackID)
-	}
-	// The job id is the idempotency key. The Guard poll is at-least-once, so a
-	// redelivered command must not cost the customer a second snapshot.
-	command := &agentpb.StackKitCommand{
-		CommandId:      strings.TrimSpace(job.ID),
-		Operation:      agentpb.StackKitOperation_STACKKIT_OPERATION_BACKUP_RUN,
-		TimeoutSeconds: backupCommandTimeoutSeconds,
-	}
-	result, err := sendStackKitCommandBoundedForTenant(ctx, cfg.StackKitCommander, payload.TenantID, agentID, command)
-	if err != nil {
-		return fmt.Errorf("backup run for stack %s: %w", payload.StackID, err)
-	}
-	if result == nil || !result.Success {
-		exit := int32(-1)
-		if result != nil {
-			exit = result.ExitCode
-		}
-		if cause := backupFailureCause(result); cause != "" {
-			return fmt.Errorf("backup run for stack %s failed with exit code %d: %s", payload.StackID, exit, cause)
-		}
-		return fmt.Errorf("backup run for stack %s failed with exit code %d", payload.StackID, exit)
-	}
-	return nil
 }
 
 // processExitLine is the process error the Guard appends to stderr last
@@ -205,6 +162,7 @@ func backupPayloadFromJob(job *Job) (BackupPayload, error) {
 	payload := BackupPayload{
 		TenantID:  payloadString(raw, "tenant_id"),
 		StackID:   payloadString(raw, "stack_id"),
+		NodeRef:   payloadString(raw, "node_ref"),
 		StackName: payloadString(raw, "stack_name"),
 		OwnerID:   payloadString(raw, "owner_id"),
 	}

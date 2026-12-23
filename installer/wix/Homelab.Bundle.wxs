@@ -18,10 +18,19 @@
     <BootstrapperApplication>
       <bal:WixStandardBootstrapperApplication
         Theme="hyperlinkLicense"
-        LicenseUrl="https://github.com/kombifyio/Homelab/blob/main/LICENSE"
+        LicenseUrl="https://github.com/kombifyio/Homelab/blob/main/LICENSING.md"
         SuppressOptionsUI="yes"
         LaunchTarget="$(var.InstallRoot)kombify\$(var.InstallDirectoryName)\kombify-homelab-client.exe"
         LaunchWorkingFolder="$(var.InstallRoot)kombify\$(var.InstallDirectoryName)" />
+      <!-- The setup follows the Windows display language: Burn looks for <LCID>\thm.wxl, then the
+           language's default region, then English. es-ES has two identifiers (modern and default). -->
+      <Payload Name="1031\thm.wxl" SourceFile="$(sys.SOURCEFILEDIR)loc\de-de.wxl" />
+      <Payload Name="3082\thm.wxl" SourceFile="$(sys.SOURCEFILEDIR)loc\es-es.wxl" />
+      <Payload Id="SetupTextsSpanishDefault" Name="1034\thm.wxl" SourceFile="$(sys.SOURCEFILEDIR)loc\es-es.wxl" />
+      <Payload Name="1036\thm.wxl" SourceFile="$(sys.SOURCEFILEDIR)loc\fr-fr.wxl" />
+      <Payload Name="1025\thm.wxl" SourceFile="$(sys.SOURCEFILEDIR)loc\ar-sa.wxl" />
+      <Payload Name="1081\thm.wxl" SourceFile="$(sys.SOURCEFILEDIR)loc\hi-in.wxl" />
+      <Payload Name="2052\thm.wxl" SourceFile="$(sys.SOURCEFILEDIR)loc\zh-cn.wxl" />
     </BootstrapperApplication>
     <Chain>
       <MsiPackage SourceFile="$(var.MsiPath)" />

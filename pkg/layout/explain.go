@@ -14,6 +14,8 @@ var reasonTemplates = map[string]string{
 	"runs_on_always_on":    "{title} is important, so it runs on {node}: it has been on around the clock.",
 	"prefers_always_on":    "{title} runs on {node} because it has been on around the clock.",
 	"avoids_part_time":     "{title} avoids {rival}, which is often switched off.",
+	"site_affinity_home":   "{title} runs on {node}, your server at home, to keep local and personal data at home.",
+	"site_affinity_cloud":  "{title} runs on {node}, your Cloud server, where it is reachable from the internet.",
 	"important_tight_fit":  "{title} is important and small, so it shares {node} with your other important apps and leaves {rival} free for heavier ones.",
 	"kept_apart":           "{title} runs on {node}, apart from your important apps, so its load cannot slow them down.",
 	"tight_fit":            "{node} has room for {title} and keeps more space free on {rival}.",
@@ -36,15 +38,16 @@ var reasonTemplates = map[string]string{
 	"no_eligible_node":                    "No connected server has reported its hardware yet.",
 	"infeasibility_unproven_unknown_node": "A server that has not reported its hardware yet might still fit; kombify cannot say yet.",
 	// Conflicts, only for proven-infeasible results.
-	"needs_more_ram":             "{title} needs {need} GB of memory; the most any server has free is {largest} GB.",
-	"needs_more_cpu":             "{title} needs {need} CPU cores; the largest server has {largest}.",
-	"needs_more_storage":         "{title} needs {need} GB of storage; the most any server has free is {largest} GB.",
-	"missing_accelerator":        "{title} needs a {vendor} graphics card; no server has one.",
-	"pinned_node_lacks_room":     "The server {title} is bound to has no room for it.",
-	"chosen_node_lacks_room":     "{node}, the server you chose for {title}, cannot run it.",
-	"no_node_meets_requirements": "No server meets what {title} needs.",
-	"selection_exceeds_free_ram": "The selected apps reserve {need} GB of memory; your servers have {free} GB free.",
-	"no_combination_fits":        "No way of distributing the selected apps fits all of them.",
+	"needs_more_ram":              "{title} needs {need} GB of memory; the most any server has free is {largest} GB.",
+	"needs_more_cpu":              "{title} needs {need} CPU cores; the largest server has {largest}.",
+	"needs_more_storage":          "{title} needs {need} GB of storage; the most any server has free is {largest} GB.",
+	"missing_accelerator":         "{title} needs a {vendor} graphics card; no server has one.",
+	"site_affinity_home_required": "{title} must run at home, and no server is known to be at home.",
+	"pinned_node_lacks_room":      "The server {title} is bound to has no room for it.",
+	"chosen_node_lacks_room":      "{node}, the server you chose for {title}, cannot run it.",
+	"no_node_meets_requirements":  "No server meets what {title} needs.",
+	"selection_exceeds_free_ram":  "The selected apps reserve {need} GB of memory; your servers have {free} GB free.",
+	"no_combination_fits":         "No way of distributing the selected apps fits all of them.",
 }
 
 // ReasonCodes lists every code the planner can emit, for client catalogs.
@@ -100,6 +103,12 @@ func explainPlacement(placed placement, state *nodeState, states []*nodeState) [
 		reasons = append(reasons, reason("only_fitting_node", params))
 	case placed.decisive == "repack":
 		reasons = append(reasons, reason("repacked", params))
+	case placed.decisive == "site_affinity":
+		if state.node.SiteKind == SiteKindCloud {
+			reasons = append(reasons, reason("site_affinity_cloud", params))
+		} else {
+			reasons = append(reasons, reason("site_affinity_home", params))
+		}
 	case placed.decisive == "availability":
 		switch {
 		case state.node.Availability.Class == AvailabilityAlwaysOn && demand.Band == BandImportant:

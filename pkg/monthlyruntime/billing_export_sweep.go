@@ -96,6 +96,11 @@ type BillingHoldSweepResult struct {
 	BackupStoresRetired []string `json:"backup_stores_retired"`
 	// Failures lists every lease left for the next sweep.
 	Failures []BillingHoldSweepFailure `json:"failures"`
+	// Unreachable lists the managed servers whose homelab nobody can open.
+	Unreachable []UnreachableHome `json:"unreachable"`
+	// HomesUnread counts servers for which that could not be read. It is no
+	// failure of the billing work.
+	HomesUnread int `json:"homes_unread"`
 	// Truncated reports that the limit stopped the sweep early.
 	Truncated bool `json:"truncated"`
 }
@@ -122,7 +127,7 @@ func (s *Service) billingSweepReady() (LeaseLister, error) {
 // MaxBillingExportSweepLimit). It returns an error only when it could not run
 // or could not enumerate; per-lease failures are in the result.
 func (s *Service) SweepExpiredBillingHolds(ctx context.Context, limit int) (BillingHoldSweepResult, error) {
-	result := BillingHoldSweepResult{CleanedUp: []string{}, Decommissioned: []string{}, BackupStoresRetired: []string{}, Failures: []BillingHoldSweepFailure{}}
+	result := BillingHoldSweepResult{CleanedUp: []string{}, Decommissioned: []string{}, BackupStoresRetired: []string{}, Failures: []BillingHoldSweepFailure{}, Unreachable: []UnreachableHome{}}
 	lister, err := s.billingSweepReady()
 	if err != nil {
 		return result, err
@@ -194,8 +199,19 @@ func (s *Service) sweepTenantBillingHolds(ctx context.Context, lister LeaseListe
 		if err := ctx.Err(); err != nil {
 			return budget, err
 		}
-		if lease.CustodyClass == vmlease.CustodyCustomerSubstrate || !IsMonthlyRuntimeMetadata(lease.Metadata) ||
-			strings.TrimSpace(lease.Metadata[MetadataKeyBillingExportCleanedUpAt]) != "" {
+		if lease.CustodyClass == vmlease.CustodyCustomerSubstrate || !IsMonthlyRuntimeMetadata(lease.Metadata) {
+			continue
+		}
+		if home, err := s.unreachableHome(ctx, tenantID, lease, now); err != nil {
+			if ctxErr := ctx.Err(); ctxErr != nil {
+				return budget, ctxErr
+			}
+			result.HomesUnread++
+			slog.Warn("managed_home_access_unreadable", "lease_id", lease.ID, "error", err)
+		} else if home != nil {
+			result.Unreachable = append(result.Unreachable, *home)
+		}
+		if strings.TrimSpace(lease.Metadata[MetadataKeyBillingExportCleanedUpAt]) != "" {
 			continue
 		}
 		record, err := s.BillingHolds.ReadBillingHold(ctx, tenantID, string(lease.ID))

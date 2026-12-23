@@ -90,7 +90,7 @@ func typedStackKitApplyRequest() StackKitLifecycleRequest {
 	return StackKitLifecycleRequest{
 		StackID: "stack-1", TenantID: "tenant-1", OwnerID: "owner-1", AgentID: "agent-1", OwnerApproved: true,
 		WorkingDirectory: "/opt/stackkit", SpecPath: "stack-spec.yaml", StackKit: "cloud-kit", StackName: "cloud-stack",
-		CandidateSpecJSON:   []byte(`{"apiVersion":"stackkit/v2alpha2","metadata":{"name":"cloud-stack"},"kit":{"slug":"cloud-kit"},"workloads":{"cloud-core":{"alternative":"standalone"}},"modules":{"stackkits-cloud-core-runtime":{"computeProfile":"standard"}}}`),
+		CandidateSpecJSON:   []byte(`{"apiVersion":"stackkit/v2alpha2","metadata":{"name":"cloud-stack"},"kit":{"slug":"cloud-kit"},"workloads":{"cloud-core":{"alternative":"standalone"}},"modules":{"stackkits-cloud-core-standalone-runtime":{"computeProfile":"standard"}}}`),
 		AdvancedTrustBundle: []byte(testAdvancedTrustBundle),
 	}
 }

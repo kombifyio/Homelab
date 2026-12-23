@@ -188,3 +188,17 @@ func newHostOperationCommandID() (string, error) {
 	}
 	return "hostop-" + hex.EncodeToString(raw), nil
 }
+
+// containerPackagesCommandTimeout bounds the Guard's copies of the fixed
+// package files (each is bounded on the node as well).
+const containerPackagesCommandTimeout = 3 * time.Minute
+
+// ReadContainerPackages reads the package inventory of one stacked own
+// application's container. The Guard admits the container itself; a refusal
+// (*HostOperationRefusal) means nothing was read.
+func (d *HostOperationsDispatcher) ReadContainerPackages(ctx context.Context, target HostOperationTarget, containerID string) (stackkitcommand.HostOperationData, error) {
+	return d.run(ctx, target, &agentpb.StackKitCommand{
+		Operation: agentpb.StackKitOperation_STACKKIT_OPERATION_HOST_CONTAINER_PACKAGES, HostTarget: containerID,
+		TimeoutSeconds: int32(containerPackagesCommandTimeout / time.Second),
+	})
+}

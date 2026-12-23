@@ -91,11 +91,23 @@ export function applicationVersion(
   );
 }
 
-/** The component an Update runs on: the one granting it, primary first. */
+/** The version fact is a newer version of an application's own database. */
+export function isDatabaseUpdate(
+  version: Pick<ServiceVersionInfo, "update_mode"> | null | undefined,
+): boolean {
+  return version?.update_mode === "database_upgrade";
+}
+
+/**
+ * The component an Update runs on: the one granting it, primary first. A
+ * database moves from its own row, never with the application's Update.
+ */
 export function updateTarget(
   application: Pick<ServiceApplication, "components" | "version">,
 ): CanonicalService | undefined {
-  const granting = componentsGranting(application, "update");
+  const granting = componentsGranting(application, "update").filter(
+    (component) => !isDatabaseUpdate(component.version),
+  );
   const primary = primaryComponent(application);
   return granting.find((c) => c.id === primary?.id) ?? granting[0];
 }
@@ -143,9 +155,19 @@ export function applicationLocked(
   );
 }
 
-/** The measured lifecycle word of a component (health first, then observed). */
+const UNMEASURED_HEALTH_STATES = new Set(["", "unknown", "not-required"]);
+
+/**
+ * The measured lifecycle word of a component (measured health first, then
+ * observed runtime state so a running component without a health probe reads
+ * "running" instead of "unknown").
+ */
 export function componentState(component: CanonicalService): string {
-  return component.health.state || component.observed_state || "";
+  const health = (component.health.state || "").trim().toLowerCase();
+  if (!UNMEASURED_HEALTH_STATES.has(health)) {
+    return health;
+  }
+  return component.observed_state || component.health.state || "";
 }
 
 /** Registry facts the placement heuristics read when the backend has no answer. */

@@ -23,6 +23,9 @@ type FeedWatermarkStore interface {
 
 type PostgresFeedWatermarkStore struct{ DB *sql.DB }
 
+// CommitWatermark advances the generation every replica must decide from.
+// updated_at is the moment a new generation took over, read after the row
+// lock, so a dispatch that held the previous one orders strictly before it.
 func (store PostgresFeedWatermarkStore) CommitWatermark(ctx context.Context, watermark FeedWatermark) error {
 	if store.DB == nil || watermark.FeedKey == "" || watermark.Sequence <= 0 || watermark.IndexSHA256 == "" || watermark.GeneratedAt.IsZero() {
 		return ErrWatermarkRejected
@@ -31,7 +34,9 @@ func (store PostgresFeedWatermarkStore) CommitWatermark(ctx context.Context, wat
 		(feed_key, last_sequence, last_index_sha256, last_generated_at)
 		VALUES ($1, $2, $3, $4)
 		ON CONFLICT (feed_key) DO UPDATE SET last_sequence = EXCLUDED.last_sequence,
-		last_index_sha256 = EXCLUDED.last_index_sha256, last_generated_at = EXCLUDED.last_generated_at, updated_at = NOW()
+		last_index_sha256 = EXCLUDED.last_index_sha256, last_generated_at = EXCLUDED.last_generated_at,
+		updated_at = CASE WHEN app_releases_feed_watermarks.last_sequence = EXCLUDED.last_sequence
+			THEN app_releases_feed_watermarks.updated_at ELSE clock_timestamp() END
 		WHERE app_releases_feed_watermarks.last_sequence < EXCLUDED.last_sequence OR
 		(app_releases_feed_watermarks.last_sequence = EXCLUDED.last_sequence AND
 		app_releases_feed_watermarks.last_index_sha256 = EXCLUDED.last_index_sha256 AND

@@ -151,6 +151,26 @@ func contains(s, substr string) bool {
 	return false
 }
 
+// modernHybridResult is the selection for an owner who has one free server at
+// home and one free Cloud server, both known from their enrollment. The
+// caller decides that inventory and the modern_homelab_founding flag; the
+// resolver only states the choice and the kits it can offer instead.
+func (r *StackKitResolver) modernHybridResult() *ResolveResult {
+	result := &ResolveResult{
+		StackKit:     StackKitModernHomelab,
+		Reason:       "a free server at home and a free Cloud server - using Modern Homelab",
+		AutoSelected: true,
+		Confidence:   0.96,
+		Valid:        r.availableKits[StackKitModernHomelab],
+	}
+	for _, kit := range []string{StackKitCloud, kitBasement} {
+		if r.availableKits[kit] {
+			result.AlternativeKits = append(result.AlternativeKits, kit)
+		}
+	}
+	return result
+}
+
 // autoSelect determines the best StackKit based on spec characteristics.
 func (r *StackKitResolver) autoSelect(spec *core.KombinationSpec) *ResolveResult {
 	analysis := r.analyzeSpec(spec)
@@ -305,9 +325,10 @@ func hasDevelopmentMetadata(metadata map[string]string) bool {
 		metadata["purpose"] == "testing"
 }
 
-func hasHAIndicators(nodes []core.NodeSpec) bool {
-	const nodeTypeMain = "main"
+// nodeTypeMain is the node type of a deployment's first, controller node.
+const nodeTypeMain = "main"
 
+func hasHAIndicators(nodes []core.NodeSpec) bool {
 	if len(nodes) < 3 {
 		return false
 	}

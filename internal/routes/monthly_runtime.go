@@ -15,7 +15,9 @@ import (
 	"github.com/kombifyio/homelab/internal/runtimeproduct/serverruntime"
 	"github.com/kombifyio/homelab/internal/runtimeproduct/vmlease"
 	ksapi "github.com/kombifyio/homelab/pkg/api"
+	"github.com/kombifyio/homelab/pkg/config"
 	"github.com/kombifyio/homelab/pkg/httpx"
+	"github.com/kombifyio/homelab/pkg/middleware"
 	"github.com/kombifyio/homelab/pkg/monthlyruntime"
 	"github.com/kombifyio/homelab/pkg/vmleases"
 )
@@ -24,11 +26,11 @@ type managedRuntimeRecreator interface {
 	Execute(*httpx.Event, ManagedRuntimeExpansionRequest) (*ManagedRuntimeExpansionResult, error)
 }
 
-func RegisterMonthlyRuntimeRoutes(r *httpx.Router, svc *monthlyruntime.Service, recreators ...managedRuntimeRecreator) {
+func RegisterMonthlyRuntimeRoutes(r *httpx.Router, mode config.DeploymentMode, svc *monthlyruntime.Service, recreators ...managedRuntimeRecreator) {
 	if r == nil || svc == nil {
 		return
 	}
-	r.GET("/api/v1/monthly-runtimes/offerings", monthlyRuntimeOfferingsHandler(svc))
+	r.GET("/api/v1/monthly-runtimes/offerings", monthlyRuntimeOfferingsHandler(svc, !mode.IsSaaS()))
 	r.GET("/api/v1/monthly-runtimes/{id}", monthlyRuntimeActionHandler(svc, serverruntime.RuntimeActionStatus))
 	r.POST("/api/v1/monthly-runtimes/{id}/start", monthlyRuntimeActionHandler(svc, serverruntime.RuntimeActionStart))
 	r.POST("/api/v1/monthly-runtimes/{id}/stop", monthlyRuntimeActionHandler(svc, serverruntime.RuntimeActionStop))
@@ -244,12 +246,20 @@ func monthlyRuntimeResolveCustodyHandler(svc *monthlyruntime.Service) func(*http
 	}
 }
 
-func monthlyRuntimeOfferingsHandler(svc *monthlyruntime.Service) func(*httpx.Event) error {
+// monthlyRuntimeOfferingsHandler offers an account with EU residency the
+// locations inside the EU only.
+func monthlyRuntimeOfferingsHandler(svc *monthlyruntime.Service, selfHosted bool) func(*httpx.Event) error {
 	return func(e *httpx.Event) error {
 		if _, ok := authenticatedUserID(e); !ok {
 			return httpx.Unauthorized(e, "Authentication required")
 		}
-		return httpx.Success(e, http.StatusOK, svc.Offerings())
+		offerings := svc.Offerings()
+		if middleware.EUResidencyOnly(e.Request.Context(), selfHosted) {
+			for i := range offerings {
+				offerings[i].Locations = monthlyruntime.Locations(true)
+			}
+		}
+		return httpx.Success(e, http.StatusOK, offerings)
 	}
 }
 
@@ -413,7 +423,7 @@ func monthlyRuntimeDecommissionError(e *httpx.Event, svc *monthlyruntime.Service
 			"Force decommission is temporarily unavailable", nil)
 	case errors.Is(err, monthlyruntime.ErrDecommissionRefused):
 		return httpx.Error(e, http.StatusConflict, ksapi.ErrCodeConflict,
-			"The server could not be removed at the provider",
+			"The provider has not removed the server yet",
 			monthlyruntime.DecommissionRefusedDetails(monthlyruntime.DecommissionBlockedProviderID(err), leaseID, err))
 	case errors.Is(err, monthlyruntime.ErrAddressDeregistrationFailed):
 		return httpx.Error(e, http.StatusServiceUnavailable, ksapi.ErrCodeUnavailable,
@@ -602,9 +612,6 @@ func monthlyRuntimeError(e *httpx.Event, err error) error {
 	case errors.Is(err, monthlyruntime.ErrRecreateNotReady):
 		return httpx.Error(e, http.StatusConflict, ksapi.ErrCodeConflict,
 			"Recreate becomes available after provider absence and capacity release are verified", nil)
-	case errors.Is(err, monthlyruntime.ErrCentronRequiresPremium):
-		return httpx.Error(e, http.StatusConflict, ksapi.ErrCodeConflict, "Centron managed servers require Premium and the All You Need plan",
-			map[string]any{"reason_code": monthlyruntime.EntitlementReasonCentronRequiresPremium, "refusal_class": monthlyruntime.EntitlementRefusalClassEntitlement, "retryable": false})
 	case errors.Is(err, monthlyruntime.ErrRecreateIntentInvalid):
 		return httpx.Error(e, http.StatusConflict, ksapi.ErrCodeConflict,
 			"The released generation does not contain a complete immutable recreate intent", nil)

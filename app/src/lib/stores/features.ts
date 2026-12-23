@@ -15,6 +15,7 @@ import {
 import { ApiRequestError } from "#lib/api/client.js";
 
 import { tr } from "#lib/i18n.svelte.js";
+import { MODERN_HOMELAB_FOUNDING_FLAG } from "#lib/creation/modern-founding.js";
 
 /** Client feature key for the three-class placement board (D-2026-11-21-02). Default off. */
 export const PLACEMENT_BOARD_CLASSES_FLAG = "placement_board_classes";
@@ -80,14 +81,13 @@ const FEATURE_DEFAULTS: Record<string, boolean> = {
   ha_stackkit: false,
   monthly_runtime: false,
   monthly_runtime_cloudkit: false,
-  monthly_runtime_centron: false,
-  monthly_runtime_ionos: false,
   use_case_access: true,
   stackkit_decision_receipt: false,
   server_hardware_fit: false,
   local_ai_providers: false,
   [PLACEMENT_BOARD_CLASSES_FLAG]: false,
   [SECURITY_ADVISORIES_FLAG]: false,
+  [MODERN_HOMELAB_FOUNDING_FLAG]: false,
 };
 
 /**

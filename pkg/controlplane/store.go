@@ -151,10 +151,15 @@ type StackConfigCAS struct {
 	ManagedWikiCommit      ManagedWikiCommitProof `json:"-"`
 	CommittedSpecCanonical *CommittedStackSpecCanonical
 	CommittedSpecTarget    *CommittedStackSpecTarget
-	TenantID               string
-	StackID                string
-	ExpectedUpdatedAt      time.Time
-	Config                 map[string]any
+	// SubmitSettlement records the owner's choice for a refused StackSpec
+	// beside it; ApplySettlementJobID makes the choice that rollout applied the
+	// stored StackSpec and removes the record (pending_settlement.go).
+	SubmitSettlement     *PendingSettlement
+	ApplySettlementJobID string
+	TenantID             string
+	StackID              string
+	ExpectedUpdatedAt    time.Time
+	Config               map[string]any
 }
 
 func normalizeStackConfigCAS(command StackConfigCAS) (StackConfigCAS, error) {

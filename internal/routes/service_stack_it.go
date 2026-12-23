@@ -62,8 +62,7 @@ func inPlaceAdoptionProfile(service controlplane.ServiceRuntime) bool {
 // container is named by Compose from that project, never chosen by a user.
 // The node reference is not on the server aggregate, so the project prefix,
 // the Compose service and the Compose-derived container name are the evidence.
-func ownApplicationNameOf(service controlplane.ServiceRuntime) string {
-	identity := stringMapFromAny(service.Metadata["runtime_identity"])
+func ownApplicationProjectSuffixFromIdentity(identity map[string]string) string {
 	project, composeService := identity["project"], identity["service"]
 	if identity["kind"] != "docker_compose_service" || !strings.HasPrefix(project, ownApplicationProjectPrefix) || len(project) <= len(ownApplicationProjectPrefix) || composeService == "" {
 		return ""
@@ -74,19 +73,24 @@ func ownApplicationNameOf(service controlplane.ServiceRuntime) string {
 	return strings.TrimPrefix(project, ownApplicationProjectPrefix)
 }
 
+func ownApplicationNameOf(service controlplane.ServiceRuntime) string {
+	return ownApplicationProjectSuffixFromIdentity(stringMapFromAny(service.Metadata["runtime_identity"]))
+}
+
 func stackItContainerName(service *controlplane.ServiceRuntime) string {
 	identity := stringMapFromAny(service.Metadata["runtime_identity"])
 	return firstNonEmptyString(identity["container_name"], service.Name)
 }
 
 type stackItAvailability struct {
-	Available                bool       `json:"available"`
-	ReasonCode               string     `json:"reason_code,omitempty"`
-	Name                     string     `json:"name,omitempty"`
-	State                    string     `json:"state,omitempty"`
-	RetainUntil              *time.Time `json:"retain_until,omitempty"`
-	RestoreAvailable         bool       `json:"restore_available"`
-	ReleaseOriginalAvailable bool       `json:"release_original_available"`
+	Available                bool                            `json:"available"`
+	ReasonCode               string                          `json:"reason_code,omitempty"`
+	Name                     string                          `json:"name,omitempty"`
+	State                    string                          `json:"state,omitempty"`
+	RetainUntil              *time.Time                      `json:"retain_until,omitempty"`
+	RestoreAvailable         bool                            `json:"restore_available"`
+	ReleaseOriginalAvailable bool                            `json:"release_original_available"`
+	IntegrationOptions       *jobs.StackItIntegrationOptions `json:"integration_options,omitempty"`
 }
 
 func (h *serviceRuntimeHandlers) stackItAvailabilityFor(ctx context.Context, s controlplane.ServiceRuntime) *stackItAvailability {
@@ -96,7 +100,7 @@ func (h *serviceRuntimeHandlers) stackItAvailabilityFor(ctx context.Context, s c
 	a := &stackItAvailability{ReasonCode: "application_stack_unavailable", Name: stackkitcommand.OwnApplicationName(stackItContainerName(&s))}
 	record, recorded := jobs.ReadOwnApplicationAdoption(&s)
 	if recorded {
-		a.Name, a.State, a.RetainUntil = record.Name, record.State, record.RetainUntil
+		a.Name, a.State, a.RetainUntil, a.IntegrationOptions = record.Name, record.State, record.RetainUntil, record.IntegrationOptions
 	}
 	if !applicationContainerPattern.MatchString(jobs.ApplicationContainerIdentity(&s)) {
 		a.ReasonCode = "application_source_identity_unavailable"
@@ -177,6 +181,8 @@ func applyStackItOverrides(e *httpx.Event, r adoptionRequest, binding *jobs.Appl
 		}
 		binding.HTTPService = rawService
 	}
+	binding.SecurityObservability = r.SecurityObservability
+	binding.MonitoringIntegration = r.MonitoringIntegration
 	return nil
 }
 

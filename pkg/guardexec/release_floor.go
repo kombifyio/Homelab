@@ -28,6 +28,11 @@ func (u *Updater) AuthenticateManifest(manifestFileName, bundleFileName string) 
 	}
 	u.floorMu.Lock()
 	defer u.floorMu.Unlock()
+	unlock, err := u.lockReleaseState(true)
+	if err != nil {
+		return nil, err
+	}
+	defer unlock()
 	manifest, next, err := u.acceptManifest(manifestRaw, manifestSig)
 	if err != nil {
 		return nil, err

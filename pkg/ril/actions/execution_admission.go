@@ -48,15 +48,12 @@ type executionAdmissionPayload struct {
 }
 
 func admitExecutionTx(ctx context.Context, tx *sql.Tx, card *GovernedCard, request rilaction.Request, now time.Time) (ExecutionAdmission, rilaction.Request, error) {
-	authority, err := LockLifecycleAuthorityTx(ctx, tx, request.TenantID, card.OwnerSubjectID, card.ServerID, request.StackID, now)
+	authority, err := LockExecutionAuthorityTx(ctx, tx, card.OwnerSubjectID, card.ServerID, request, now)
 	if err != nil {
 		return ExecutionAdmission{}, rilaction.Request{}, err
 	}
 	if !admittedTarget(request, card.ServerID, authority.WorkerID) {
 		return ExecutionAdmission{}, rilaction.Request{}, fmt.Errorf("%w: execution target is not the current runtime worker", ErrExecutionAdmission)
-	}
-	if err := CheckManagedRestartTx(ctx, tx, card.OwnerSubjectID, card.ServerID, request); err != nil {
-		return ExecutionAdmission{}, rilaction.Request{}, err
 	}
 	requestValidUntil, err := time.Parse(time.RFC3339Nano, request.ValidUntil)
 	if err != nil {

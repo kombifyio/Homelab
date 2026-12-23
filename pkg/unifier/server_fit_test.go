@@ -78,7 +78,7 @@ func TestEvaluateServerFitWholeStackManagedSKUsIONOSAndCentron(t *testing.T) {
 		t.Fatalf("expected Memory Cube S to fit Documents & Media: %+v", ionosMemory)
 	}
 
-	// Centron Standard must refuse instead of substituting Premium compute.
+	// Centron Standard carries the same selection on its own Standard package.
 	centronStandard := EvaluateServerFit(core.WizardRecommendationRequest{
 		KitSlug:           "cloud-kit",
 		DeploymentLane:    "saas",
@@ -92,23 +92,21 @@ func TestEvaluateServerFitWholeStackManagedSKUsIONOSAndCentron(t *testing.T) {
 		},
 	}, WizardRecommendationInventory{})
 
-	if centronStandard.Status != FitStatusDoesNotFit || centronStandard.RefusalClass != RefusalClassEntitlement ||
-		centronStandard.SKU != "" || centronStandard.Specs.MemoryMB != 0 || centronStandard.Recovery == nil ||
-		centronStandard.Recovery.ReasonCode != monthlyruntime.EntitlementReasonCentronRequiresPremium {
-		t.Fatalf("expected Centron Standard to refuse with Premium guidance and no machine: %+v", centronStandard)
+	if centronStandard.Status != FitStatusFits || centronStandard.Specs.CPUCores != 2 || centronStandard.Specs.MemoryMB != 8192 {
+		t.Fatalf("expected Centron Standard to fit on 2 vCPU / 8 GiB: %+v", centronStandard)
 	}
 
-	// Unavailable provider/offering pair (Centron Large) must classify as unavailable_provider.
-	centronLarge := EvaluateServerFit(core.WizardRecommendationRequest{
+	// An offering no provider has a machine for must classify as unavailable_provider.
+	unknownOffering := EvaluateServerFit(core.WizardRecommendationRequest{
 		DeploymentLane: "saas",
 		Goals:          []string{"files"},
 		ServerFit: &core.WizardServerFitRequest{
 			ProviderID: monthlyruntime.ProviderCentron,
-			OfferingID: "monthly-runtime-large",
+			OfferingID: "monthly-runtime-unknown",
 		},
 	}, WizardRecommendationInventory{})
-	if centronLarge.RefusalClass != RefusalClassUnavailableProvider || centronLarge.Status != FitStatusDoesNotFit {
-		t.Fatalf("expected unavailable_provider refusal for unsupported Centron Large: %+v", centronLarge)
+	if unknownOffering.RefusalClass != RefusalClassUnavailableProvider || unknownOffering.Status != FitStatusDoesNotFit {
+		t.Fatalf("expected unavailable_provider refusal for an unknown offering: %+v", unknownOffering)
 	}
 }
 
@@ -289,7 +287,8 @@ func TestEvaluateServerFitCatalogFeasibilityConstraintsAndDrivers(t *testing.T) 
 
 func TestInfinityFitRecoveryOwnServerSameTierAndEntitlementGating(t *testing.T) {
 	now := time.Date(2026, 11, 27, 7, 30, 0, 0, time.UTC)
-	infinityGoals := []string{"files", "photos", "media", "vault", "smart-home", "ai", "dev", "network", "automation"}
+	// No "automation": the automation use case has no installable alternative since the v0.62.7 pin.
+	infinityGoals := []string{"files", "photos", "media", "vault", "smart-home", "ai", "dev", "network"}
 
 	// 1. Infinity on IONOS Standard Basic Cube S (4 GiB) without AYN and without
 	// Centron admitted and without own servers: names limiting workload and
@@ -320,7 +319,7 @@ func TestInfinityFitRecoveryOwnServerSameTierAndEntitlementGating(t *testing.T) 
 		t.Fatalf("Pro user without AYN must NEVER be offered unentitled switch_offering upgrade: %+v", proNoAYN.Recovery)
 	}
 
-	// 2. The Centron provider grant does not make a Standard package available.
+	// 2. Another provider with 8 GiB at the same size comes before a larger offering.
 	sameTierSelection := []string{"files", "photos", "media"}
 	sameTier := EvaluateServerFit(core.WizardRecommendationRequest{
 		KitSlug:                    "cloud-kit",
@@ -339,8 +338,8 @@ func TestInfinityFitRecoveryOwnServerSameTierAndEntitlementGating(t *testing.T) 
 			Source:     "managed",
 		},
 	}, WizardRecommendationInventory{})
-	if sameTier.Recovery == nil || sameTier.Recovery.Action != "switch_offering" || sameTier.Recovery.OfferingID != "monthly-runtime-premium" {
-		t.Fatalf("expected an explicit Premium choice instead of a switch to Centron Standard: %+v", sameTier.Recovery)
+	if sameTier.Recovery == nil || sameTier.Recovery.Action != "switch_provider" || sameTier.Recovery.ProviderID != monthlyruntime.ProviderCentron || sameTier.Recovery.OfferingID != "monthly-runtime-standard" {
+		t.Fatalf("expected a switch to Centron Standard before a larger offering: %+v", sameTier.Recovery)
 	}
 
 	// 3. When a capable own server exists in inventory, Infinity deficit

@@ -1,0 +1,68 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Setup texts; the identifiers are those of the WiX 4.0.6 hyperlinkLicense theme. -->
+<WixLocalization Culture="fr-fr" Language="1036" xmlns="http://wixtoolset.org/schemas/v4/wxl">
+  <String Id="Caption" Value="Installation de [WixBundleName]" />
+  <String Id="Title" Value="[WixBundleName]" />
+  <String Id="CheckingForUpdatesLabel" Value="Recherche de mises à jour" />
+  <String Id="UpdateButton" Value="&amp;Mettre à jour vers la version [WixStdBAUpdateAvailable]" />
+  <String Id="InstallHeader" Value="Bienvenue" />
+  <String Id="InstallMessage" Value="[WixBundleName] va être installé sur votre ordinateur. Cliquez sur Installer pour continuer ou sur Annuler pour quitter." />
+  <String Id="InstallMessageOptions" Value="[WixBundleName] va être installé sur votre ordinateur. Cliquez sur Installer pour continuer, sur Options pour régler l’installation ou sur Annuler pour quitter." />
+  <String Id="InstallVersion" Value="Version [WixBundleVersion]" />
+  <String Id="ConfirmCancelMessage" Value="Voulez-vous vraiment annuler ?" />
+  <String Id="ExecuteUpgradeRelatedBundleMessage" Value="Version précédente" />
+  <String Id="HelpHeader" Value="Aide de l’installation" />
+  <String Id="HelpText" Value="/install | /repair | /uninstall | /layout [répertoire] – installe, répare ou désinstalle le programme, ou crée une copie locale complète. L’installation est l’action par défaut.&#xA;&#xA;/passive | /quiet – affiche uniquement la progression ou aucune interface, sans question.&#xA;&#xA;/norestart – empêche tout redémarrage.&#xA;/log log.txt – écrit le journal dans un fichier précis. Par défaut, un fichier est créé dans %TEMP%." />
+  <String Id="HelpCloseButton" Value="&amp;Fermer" />
+  <String Id="InstallLicenseLinkText" Value="&lt;a href=&quot;#&quot;&gt;Conditions de licence&lt;/a&gt; de [WixBundleName]." />
+  <String Id="InstallAcceptCheckbox" Value="J’&amp;accepte les conditions de licence" />
+  <String Id="InstallOptionsButton" Value="&amp;Options" />
+  <String Id="InstallInstallButton" Value="&amp;Installer" />
+  <String Id="InstallCancelButton" Value="A&amp;nnuler" />
+  <String Id="OptionsHeader" Value="Options" />
+  <String Id="OptionsLocationLabel" Value="Emplacement d’installation :" />
+  <String Id="OptionsBrowseButton" Value="&amp;Parcourir" />
+  <String Id="OptionsOkButton" Value="&amp;OK" />
+  <String Id="OptionsCancelButton" Value="A&amp;nnuler" />
+  <String Id="ProgressHeader" Value="Installation en cours" />
+  <String Id="ProgressLabel" Value="En cours :" />
+  <String Id="OverallProgressPackageText" Value="Préparation…" />
+  <String Id="ProgressCancelButton" Value="A&amp;nnuler" />
+  <String Id="ModifyHeader" Value="Modifier l’installation" />
+  <String Id="ModifyRepairButton" Value="&amp;Réparer" />
+  <String Id="ModifyUninstallButton" Value="&amp;Désinstaller" />
+  <String Id="ModifyCancelButton" Value="A&amp;nnuler" />
+  <String Id="SuccessHeader" Value="Terminé" />
+  <String Id="SuccessCacheHeader" Value="Les fichiers sont prêts" />
+  <String Id="SuccessInstallHeader" Value="L’installation est terminée" />
+  <String Id="SuccessLayoutHeader" Value="La copie locale est prête" />
+  <String Id="SuccessModifyHeader" Value="La modification est terminée" />
+  <String Id="SuccessRepairHeader" Value="La réparation est terminée" />
+  <String Id="SuccessUninstallHeader" Value="Le programme est désinstallé" />
+  <String Id="SuccessUnsafeUninstallHeader" Value="Le programme est désinstallé" />
+  <String Id="SuccessLaunchButton" Value="&amp;Lancer" />
+  <String Id="SuccessRestartText" Value="Redémarrez votre ordinateur avant d’utiliser le programme." />
+  <String Id="SuccessUninstallRestartText" Value="Redémarrez votre ordinateur pour terminer la désinstallation." />
+  <String Id="SuccessRestartButton" Value="&amp;Redémarrer" />
+  <String Id="SuccessCloseButton" Value="&amp;Fermer" />
+  <String Id="FailureHeader" Value="L’installation a échoué" />
+  <String Id="FailureCacheHeader" Value="Les fichiers n’ont pas pu être préparés" />
+  <String Id="FailureInstallHeader" Value="L’installation a échoué" />
+  <String Id="FailureLayoutHeader" Value="La copie locale n’a pas pu être créée" />
+  <String Id="FailureModifyHeader" Value="La modification a échoué" />
+  <String Id="FailureRepairHeader" Value="La réparation a échoué" />
+  <String Id="FailureUninstallHeader" Value="La désinstallation a échoué" />
+  <String Id="FailureUnsafeUninstallHeader" Value="La désinstallation a échoué" />
+  <String Id="FailureHyperlinkLogText" Value="Un ou plusieurs problèmes ont empêché l’installation. Corrigez-les, puis réessayez. Les détails se trouvent dans le &lt;a href=&quot;#&quot;&gt;fichier journal&lt;/a&gt;." />
+  <String Id="FailureRestartText" Value="Redémarrez votre ordinateur pour annuler complètement les modifications." />
+  <String Id="FailureRestartButton" Value="&amp;Redémarrer" />
+  <String Id="FailureCloseButton" Value="&amp;Fermer" />
+  <String Id="FilesInUseTitle" Value="Fichiers en cours d’utilisation" />
+  <String Id="FilesInUseLabel" Value="Ces applications utilisent des fichiers à mettre à jour :" />
+  <String Id="FilesInUseNetfxCloseRadioButton" Value="Fermer les &amp;applications." />
+  <String Id="FilesInUseCloseRadioButton" Value="Fermer les &amp;applications et essayer de les rouvrir." />
+  <String Id="FilesInUseDontCloseRadioButton" Value="&amp;Ne pas fermer les applications. Un redémarrage sera nécessaire." />
+  <String Id="FilesInUseRetryButton" Value="&amp;Réessayer" />
+  <String Id="FilesInUseIgnoreButton" Value="&amp;Ignorer" />
+  <String Id="FilesInUseExitButton" Value="&amp;Quitter" />
+</WixLocalization>

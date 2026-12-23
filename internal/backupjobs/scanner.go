@@ -23,10 +23,12 @@ const (
 // interface so the decision path can be exercised without Postgres, and so the
 // scanner cannot reach any part of the store it has no business touching.
 type ScheduleStore interface {
-	ListDue(ctx context.Context, now time.Time, afterTenant, afterStack string, limit int) ([]Due, error)
+	ListDue(ctx context.Context, now time.Time, afterTenant, afterTarget string, limit int) ([]Due, error)
 	// MarkRan claims and advances the slot that is due at now. It returns
 	// ErrSlotClaimed when another worker already owns that slot.
-	MarkRan(ctx context.Context, tenantID, stackID string, now time.Time) error
+	MarkRan(ctx context.Context, tenantID, stackID, nodeRef string, now time.Time) error
+	// RecordAdmission records whether the claimed slot was admitted.
+	RecordAdmission(ctx context.Context, tenantID, stackID, nodeRef string, now time.Time, decision jobs.BackupAdmissionDecision) error
 }
 
 // Enqueuer accepts one admitted backup. It is the narrow seam onto the job
@@ -65,7 +67,7 @@ type Scanner struct {
 	cfg         ScannerConfig
 	cursorMu    sync.Mutex
 	afterTenant string
-	afterStack  string
+	afterTarget string
 }
 
 func NewScanner(cfg ScannerConfig) (*Scanner, error) {
@@ -116,7 +118,7 @@ func (s *Scanner) pass(ctx context.Context) {
 		// Another replica scanned past this one's position; restart from the
 		// beginning. A slot it already claimed is skipped by the claim.
 		s.cursorMu.Lock()
-		s.afterTenant, s.afterStack = "", ""
+		s.afterTenant, s.afterTarget = "", ""
 		s.cursorMu.Unlock()
 	}
 	if err != nil && !errors.Is(err, context.Canceled) && s.cfg.OnError != nil {
@@ -139,18 +141,18 @@ func (s *Scanner) ScanOnce(ctx context.Context) error {
 		if remaining := maximumPerPass - processed; limit > remaining {
 			limit = remaining
 		}
-		due, err := s.cfg.Store.ListDue(ctx, now, s.afterTenant, s.afterStack, limit)
+		due, err := s.cfg.Store.ListDue(ctx, now, s.afterTenant, s.afterTarget, limit)
 		if err != nil {
 			return err
 		}
 		if len(due) == 0 {
 			// The cursor resets only when a pass runs dry, so a long fleet is
 			// walked across passes instead of starving its tail.
-			s.afterTenant, s.afterStack = "", ""
+			s.afterTenant, s.afterTarget = "", ""
 			return nil
 		}
 		for _, item := range due {
-			s.afterTenant, s.afterStack = item.TenantID, item.StackID
+			s.afterTenant, s.afterTarget = item.TenantID, item.TargetID
 			// The other release channel runs this tenant's work (pkg/releasechannel);
 			// its slot stays due for that deployment.
 			if !releasechannel.OwnsTenant(item.TenantID) {
@@ -180,7 +182,7 @@ func (s *Scanner) handle(ctx context.Context, item Due, now time.Time) error {
 	// every pass, which turns one over-quota tenant into an unbounded retry
 	// loop against the entitlement chain. The claim is conditional, so a slot
 	// another replica already claimed is neither gated nor enqueued again.
-	markErr := s.cfg.Store.MarkRan(ctx, item.TenantID, item.StackID, now)
+	markErr := s.cfg.Store.MarkRan(ctx, item.TenantID, item.StackID, item.NodeRef, now)
 	if errors.Is(markErr, ErrSlotClaimed) {
 		return nil
 	}
@@ -198,11 +200,15 @@ func (s *Scanner) handle(ctx context.Context, item Due, now time.Time) error {
 	decision, err := jobs.AdmitBackup(ctx, s.cfg.Admission, jobs.BackupAdmissionRequest{
 		TenantID:       item.TenantID,
 		StackID:        item.StackID,
+		NodeRef:        item.NodeRef,
 		UserID:         subject,
 		IncludeContent: item.IncludeContent,
 	})
 	if err != nil {
 		return fmt.Errorf("backupjobs: admission for %s: %w", item.StackID, err)
+	}
+	if err := s.cfg.Store.RecordAdmission(ctx, item.TenantID, item.StackID, item.NodeRef, now, decision); err != nil {
+		return fmt.Errorf("backupjobs: record admission for %s: %w", item.StackID, err)
 	}
 	if decision.Denied {
 		if s.cfg.OnDenied != nil {
@@ -212,12 +218,11 @@ func (s *Scanner) handle(ctx context.Context, item Due, now time.Time) error {
 	}
 
 	return s.cfg.Enqueuer.EnqueueBackup(ctx, jobs.BackupPayload{
-		TenantID:          item.TenantID,
-		StackID:           item.StackID,
-		StackName:         item.StackName,
-		OwnerID:           item.OwnerID,
-		IncludeContent:    item.IncludeContent,
-		QuotaBytes:        decision.QuotaBytes,
-		AdmittedUsedBytes: decision.UsedBytes,
+		TenantID:       item.TenantID,
+		StackID:        item.StackID,
+		NodeRef:        item.NodeRef,
+		StackName:      item.StackName,
+		OwnerID:        item.OwnerID,
+		IncludeContent: item.IncludeContent,
 	})
 }

@@ -2,8 +2,11 @@ package routes
 
 import (
 	"context"
+	"net"
 	"net/http"
+	"slices"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 
@@ -13,6 +16,7 @@ import (
 	"github.com/kombifyio/homelab/pkg/controlplane"
 	"github.com/kombifyio/homelab/pkg/guardposture"
 	"github.com/kombifyio/homelab/pkg/httpx"
+	"github.com/kombifyio/homelab/pkg/serviceregistry"
 )
 
 // Wiki source routes (platform-m09kf.5.11). The Homelab Runtime reports its
@@ -159,11 +163,11 @@ func (w WikiReporter) document(ctx context.Context, scope controlplane.Inventory
 	}
 	a := w.app
 	now := a.now().UTC()
-	servers, inventory, err := a.wikiServers(ctx, scope)
+	servers, inventory, serversWhole, err := a.wikiServers(ctx, scope)
 	if err != nil {
 		return wikisource.Document{}, err
 	}
-	services, err := a.wikiServices(ctx, scope, servers)
+	services, servicesWhole, err := a.wikiServices(ctx, scope, servers, now)
 	if err != nil {
 		return wikisource.Document{}, err
 	}
@@ -179,17 +183,28 @@ func (w WikiReporter) document(ctx context.Context, scope controlplane.Inventory
 	if err != nil {
 		return wikisource.Document{}, inventoryStoreError(err)
 	}
+	substrates, err := a.wikiSubstrates(ctx, scope, inventory)
+	if err != nil {
+		return wikisource.Document{}, err
+	}
+	kits, useCases := wikiKitsAndUseCases(inventory, services)
 	baselines, baselineErr := composeWikiBaselines(inventory, services)
 	document := wikisource.Build(wikisource.Input{
 		OwnerSubjectID: scope.OwnerSubjectID(),
 		GeneratedAt:    now,
-		Servers:        servers,
-		Services:       services,
-		Backups:        backups,
-		Security:       wikiSecurity(inventory, views),
-		Receipts:       receipts,
-		Failures:       failures,
-		Baselines:      baselines,
+		// A server past the cap may run a service of the same name, so
+		// no list is known to be its subject's whole set.
+		ServicesPartial: !serversWhole || !servicesWhole,
+		Servers:         servers,
+		Services:        services,
+		Backups:         backups,
+		Security:        wikiSecurity(inventory, views),
+		Receipts:        receipts,
+		Failures:        failures,
+		Baselines:       baselines,
+		Kits:            kits,
+		UseCases:        useCases,
+		Substrates:      substrates,
 	})
 	if baselineErr != nil {
 		document.Skipped = append(document.Skipped, "baseline")
@@ -217,17 +232,19 @@ func (w WikiReporter) postureViews(ctx context.Context, scope controlplane.Inven
 	return views, nil
 }
 
-func (a *inventoryApplication) wikiServers(ctx context.Context, readScope controlplane.InventoryReadScope) ([]wikisource.Server, []controlplane.ServerRuntime, error) {
+func (a *inventoryApplication) wikiServers(ctx context.Context, readScope controlplane.InventoryReadScope) ([]wikisource.Server, []controlplane.ServerRuntime, bool, error) {
+	whole := true
 	document := make([]wikisource.Server, 0, 16)
 	inventory := make([]controlplane.ServerRuntime, 0, 16)
 	page := controlplane.InventoryPageRequest{Limit: controlplane.MaxInventoryPageSize}
 	for len(document) < wikisource.MaxServers {
 		result, err := a.read.ListInventoryServers(ctx, readScope, page)
 		if err != nil {
-			return nil, nil, inventoryStoreError(err)
+			return nil, nil, false, inventoryStoreError(err)
 		}
 		for _, server := range result.Servers {
 			if len(document) >= wikisource.MaxServers {
+				whole = false
 				break
 			}
 			inventory = append(inventory, server)
@@ -249,25 +266,34 @@ func (a *inventoryApplication) wikiServers(ctx context.Context, readScope contro
 		if result.Next == nil || result.Next.IsZero() {
 			break
 		}
+		if len(document) >= wikisource.MaxServers {
+			whole = false
+			break
+		}
 		page.After = *result.Next
 		page.Watermark = result.Watermark
 	}
-	return document, inventory, nil
+	return document, inventory, whole, nil
 }
 
-func (a *inventoryApplication) wikiServices(ctx context.Context, readScope controlplane.InventoryReadScope, servers []wikisource.Server) ([]wikisource.Service, error) {
+func (a *inventoryApplication) wikiServices(ctx context.Context, readScope controlplane.InventoryReadScope, servers []wikisource.Server, now time.Time) ([]wikisource.Service, bool, error) {
 	if len(servers) == 0 {
-		return make([]wikisource.Service, 0), nil
+		return make([]wikisource.Service, 0), true, nil
 	}
+	// whole is false when this read leaves out services of the owner: a
+	// server the scope does not reach, or a service or pending projection on
+	// a server the server read did not list.
+	whole := true
 	serverSet := make(map[string]struct{}, len(servers))
 	for _, server := range servers {
 		if _, err := readScope.RestrictToServer(server.ID); err != nil {
+			whole = false
 			continue
 		}
 		serverSet[server.ID] = struct{}{}
 	}
 	if len(serverSet) == 0 {
-		return make([]wikisource.Service, 0), nil
+		return make([]wikisource.Service, 0), false, nil
 	}
 	byServer := make(map[string][]wikiServiceTopology, len(serverSet))
 	page := controlplane.InventoryPageRequest{Limit: controlplane.MaxInventoryPageSize}
@@ -276,19 +302,21 @@ func (a *inventoryApplication) wikiServices(ctx context.Context, readScope contr
 	for {
 		result, err := a.read.ListInventoryServices(ctx, readScope, "", page)
 		if err != nil {
-			return nil, inventoryStoreError(err)
+			return nil, false, inventoryStoreError(err)
 		}
 		for _, pendingID := range result.ProjectionPendingServerIDs {
 			if _, wanted := serverSet[strings.TrimSpace(pendingID)]; wanted {
-				return nil, inventoryStoreError(controlplane.ErrInventoryProjectionPending)
+				return nil, false, inventoryStoreError(controlplane.ErrInventoryProjectionPending)
 			}
+			whole = false
 		}
 		for _, service := range result.Services {
 			sid := strings.TrimSpace(service.ServerID)
 			if _, wanted := serverSet[sid]; !wanted {
+				whole = false
 				continue
 			}
-			if projected := projectWikiService(service, sid); projected.service.Name != "" {
+			if projected := projectWikiService(service, sid, now); projected.service.Name != "" {
 				byServer[sid] = append(byServer[sid], projected)
 			}
 		}
@@ -304,7 +332,7 @@ func (a *inventoryApplication) wikiServices(ctx context.Context, readScope contr
 		}
 		document = appendWikiServiceTopology(document, byServer[server.ID])
 	}
-	return document, nil
+	return document, whole, nil
 }
 
 type wikiServiceTopology struct {
@@ -313,9 +341,14 @@ type wikiServiceTopology struct {
 	component    bool
 	dockerBacked bool
 	dockerUnit   string
+	// The Compose identity and the Compose dependencies the Guard read for
+	// this service (observed_relations.depends_on).
+	composeProject      string
+	composeService      string
+	composeDependencies []string
 }
 
-func projectWikiService(service controlplane.ServiceRuntime, serverID string) wikiServiceTopology {
+func projectWikiService(service controlplane.ServiceRuntime, serverID string, now time.Time) wikiServiceTopology {
 	projected := wikisource.Service{
 		ID:              safeLabel(service.ID, 256),
 		Key:             safeLabel(service.ServiceKey, 128),
@@ -329,11 +362,20 @@ func projectWikiService(service controlplane.ServiceRuntime, serverID string) wi
 		projected.ObservedAt = service.ObservedAt.UTC().Format(time.RFC3339)
 	}
 	accessURL := wikiServiceURL(service)
-	if hostname, port := wikisource.LinkShape(accessURL); hostname != "" {
+	hostname, port := wikisource.LinkShape(accessURL)
+	if hostname != "" {
 		projected.Hostnames = []string{hostname}
 		if port > 0 {
 			projected.Ports = []int{port}
 		}
+	}
+	// The Guard's published ports join the link's port; see
+	// wikiPortsObservedComplete for when they are the whole set.
+	if ports, complete, observed := observedPorts(service.Metadata); observed {
+		projected.Ports = append(projected.Ports, ports...)
+		slices.Sort(projected.Ports)
+		projected.Ports = slices.Compact(projected.Ports)
+		projected.PortsObservedComplete = complete && wikiPortsObservedComplete(service, ports, now)
 	}
 	projectWikiBaselineService(&projected, service, accessURL)
 	subject := serviceSubject(service)
@@ -350,6 +392,8 @@ func projectWikiService(service controlplane.ServiceRuntime, serverID string) wi
 	})
 
 	topology := wikiServiceTopology{service: projected}
+	topology.composeProject, topology.composeService = strings.TrimSpace(subject.ComposeProject), strings.TrimSpace(subject.ComposeService)
+	topology.composeDependencies, _, _ = storedObservedRelation(service.Metadata, observedRelationDependsOn)
 	topology.dockerBacked = platform == "docker" || strings.HasPrefix(key, "docker/") || subject.ComposeProject != "" ||
 		stringFromAnyMap(service.Metadata, "container_id") != ""
 	if !topology.dockerBacked && (runtimeName == "docker.service" || runtimeName == "docker") {
@@ -396,6 +440,9 @@ func appendWikiServiceTopology(document []wikisource.Service, topology []wikiSer
 		if item.dockerBacked && docker.service.Name != "" {
 			service.DependsOn = []string{docker.service.Name}
 		}
+		// Compose dependencies are members only: a Compose label is start
+		// order within one project, never every dependency of the service.
+		service.DependsOn = append(service.DependsOn, resolveComposeDependencies(item, topology)...)
 		document = append(document, service)
 	}
 	return document
@@ -502,4 +549,110 @@ func wikiServerDiskPercent(server controlplane.ServerRuntime) (float64, bool) {
 		return 0, false
 	}
 	return value, true
+}
+
+// resolveComposeDependencies names the reported services a service's Compose
+// dependencies point at: the one service on the same server in the same
+// Compose project with that Compose service name. A dependency that names no
+// such service, or more than one, is left out.
+func resolveComposeDependencies(item wikiServiceTopology, topology []wikiServiceTopology) []string {
+	if item.composeProject == "" {
+		return nil
+	}
+	var names []string
+	for _, dependency := range item.composeDependencies {
+		var matches []string
+		for _, candidate := range topology {
+			if candidate.composeProject == item.composeProject && candidate.composeService == dependency && candidate.service.Name != "" {
+				matches = append(matches, candidate.service.Name)
+			}
+		}
+		if len(matches) == 1 {
+			names = append(names, matches[0])
+		}
+	}
+	return names
+}
+
+// addressOnPublishedPort reports whether a URL or host:port address names a
+// port in published.
+func addressOnPublishedPort(address string, published []int) bool {
+	if hostname, port := wikisource.LinkShape(address); hostname != "" {
+		return port > 0 && slices.Contains(published, port)
+	}
+	_, portText, err := net.SplitHostPort(address)
+	if err != nil {
+		return false
+	}
+	port, err := strconv.Atoi(portText)
+	return err == nil && slices.Contains(published, port)
+}
+
+// wikiPortsObservedComplete decides whether a service's ports, as the Guard
+// read them whole, are every port the Wiki may know for it. The row must be a
+// current observation of a running service (not an absent, unobserved,
+// migrating or stale row whose relations an earlier report left), and every
+// link the service has must be on a port the Guard saw published: a reverse
+// proxy, tunnel or second endpoint is a port the Guard never read.
+func wikiPortsObservedComplete(service controlplane.ServiceRuntime, published []int, now time.Time) bool {
+	if service.ObservedState != string(serviceregistry.ObservedRunning) || service.Metadata["inventory_observed"] != true ||
+		inventoryFreshnessAt(now, service.ObservedAt).State != inventoryFresh {
+		return false
+	}
+	access := safeAnyMap(service.Access)
+	accessURL := stringFromAnyMap(access, serviceAccessURLKey)
+	// Only a direct link, or no link at all, is a state this read describes:
+	// a relay, an unknown mode, a direct mode without a link and any other
+	// unavailable access (migration, archive, missing evidence) are not.
+	switch stringFromAnyMap(access, serviceAccessModeKey) {
+	case serviceAccessDirect:
+		if strings.TrimSpace(accessURL) == "" {
+			return false
+		}
+	case serviceAccessUnavailable:
+		if stringFromAnyMap(access, "reason_code") != "no_registered_access" || strings.TrimSpace(accessURL) != "" {
+			return false
+		}
+	default:
+		return false
+	}
+	links := []string{accessURL}
+	// A declared internal address names a port the service listens on.
+	if address := strings.TrimSpace(stringFromAnyMap(service.Metadata, "internal_address")); address != "" {
+		if !addressOnPublishedPort(address, published) {
+			return false
+		}
+	}
+	endpoints, _ := service.Metadata[workerInventoryEndpointsKey].([]any)
+	if raw, present := service.Metadata[workerInventoryEndpointsKey]; present && raw != nil && endpoints == nil {
+		if typed, ok := raw.([]map[string]any); ok {
+			for _, endpoint := range typed {
+				endpoints = append(endpoints, endpoint)
+			}
+		} else {
+			return false
+		}
+	}
+	for _, entry := range endpoints {
+		endpoint, ok := entry.(map[string]any)
+		if !ok || strings.EqualFold(stringFromAnyMap(endpoint, "target_type"), "tunnel") {
+			return false
+		}
+		endpointURL, address := stringFromAnyMap(endpoint, serviceAccessURLKey), stringFromAnyMap(endpoint, "address")
+		if strings.TrimSpace(endpointURL) == "" && strings.TrimSpace(address) == "" {
+			// An endpoint the control plane could not keep is a port nobody read.
+			return false
+		}
+		links = append(links, endpointURL, address)
+	}
+	for _, link := range links {
+		if strings.TrimSpace(link) == "" {
+			continue
+		}
+		hostname, port := wikisource.LinkShape(link)
+		if hostname == "" || port <= 0 || !slices.Contains(published, port) {
+			return false
+		}
+	}
+	return true
 }

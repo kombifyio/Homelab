@@ -64,7 +64,7 @@ func (s *PostgresStore) RenameInventoryServer(ctx context.Context, tenantID, own
 	return queryOneTenantRow(ctx, s, tenantID, `
 		UPDATE servers SET display_name = NULLIF($4, ''), updated_at = now()
 		WHERE tenant_id = $1 AND id = $2 AND owner_subject_id = $3
-		RETURNING `+serverRuntimeColumns, scanServerRuntime, serverID, ownerSubjectID, strings.TrimSpace(displayName))
+		RETURNING `+s.serverColumns(), scanServerRuntime, serverID, ownerSubjectID, strings.TrimSpace(displayName))
 }
 
 // RenameInventoryServer implements InventoryServerRenamer for the memory store.

@@ -2,6 +2,7 @@
   import { creation } from "./creation-controller.svelte.js";
   import HostBaselineSummary from "#lib/components/HostBaselineSummary.svelte";
   import IdentitySetup from "#lib/components/wizard/owner/IdentitySetup.svelte";
+  import OwnerAccessGuide from "#lib/components/wizard/owner/OwnerAccessGuide.svelte";
   import GuardReadinessLadder from "#lib/components/guard/GuardReadinessLadder.svelte";
   import { formatDateTime, tr } from "#lib/i18n.svelte.js";
   import { TriangleAlert } from "@lucide/svelte";
@@ -108,6 +109,9 @@
 {/if}
 
 {#if creation.stackId && (creation.ownerSeedExpected || creation.stackKitHandoff)}
+  <OwnerAccessGuide
+    route={creation.serverProvisioningMode === "kombify-cloud" ? "managed" : "existing"}
+  />
   <IdentitySetup deploymentId={creation.stackId} />
 {/if}
 {#if profileOwner && !creation.degradedCompletion}
@@ -156,7 +160,7 @@
           <p class="mt-1 truncate text-sm font-semibold text-foreground">
             {creation.stackKitHandoff.ownerDisplayName ||
               creation.stackKitHandoff.ownerUsername ||
-              tr("ui.stacksCreatingCreationCompletion.ownerReady")}
+              tr("ui.identity.editor.unknown")}
           </p>
           {#if creation.stackKitHandoff.ownerEmail}
             <p class="truncate text-xs text-muted-foreground">
@@ -188,16 +192,13 @@
         </div>
         <div data-kx="plate" class="p-3">
           <p class="text-xs text-muted-foreground">{tr("ui.stacksCreatingCreationCompletion.recovery")}</p>
-          <p class="mt-1 truncate text-sm font-semibold text-foreground">
-            {creation.stackKitHandoff.recoveryRef
+          <p class="mt-1 text-sm font-semibold text-foreground">
+            {creation.stackKitHandoff.recoveryRefPresent
               ? tr("ui.stacksCreatingCreationCompletion.materialLinked")
-              : tr("ui.stacksCreatingCreationCompletion.hashPresent")}
+              : creation.stackKitHandoff.recoveryHashPresent
+                ? tr("ui.stacksCreatingCreationCompletion.hashPresent")
+                : tr("wizard.ownerAccess.unconfirmed")}
           </p>
-          {#if creation.stackKitHandoff.recoveryRef}
-            <p class="truncate text-xs text-muted-foreground">
-              {creation.stackKitHandoff.recoveryRef}
-            </p>
-          {/if}
         </div>
       </div>
 

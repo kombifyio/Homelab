@@ -4,8 +4,28 @@
  * application detail page so both gate and report identically.
  */
 import type { ServiceCardAction } from "@kombiverselabs/ui/service";
+import type { Component } from "svelte";
+import {
+  Archive,
+  ArchiveRestore,
+  ArrowRightLeft,
+  CircleArrowUp,
+  Copy,
+  ExternalLink,
+  Layers,
+  Lock,
+  LockOpen,
+  LogOut,
+  Play,
+  RotateCw,
+  ScrollText,
+  Square,
+  SquareTerminal,
+  Trash2,
+} from "@lucide/svelte";
 import type {
   ApplicationUpdateSelection,
+  ManagedServiceAction,
   ApplicationVersionOffer,
   CanonicalService,
   ServiceApplication,
@@ -15,6 +35,7 @@ import { confirmInApp } from "../dialogs/in-app-dialog";
 import { isMessageKey, tr } from "../i18n.svelte";
 import {
   advisorySeverityLabel,
+  recommendationText,
   serviceCardActions,
   serviceIsLocked,
   serviceLockReason,
@@ -25,24 +46,39 @@ import {
   runOwnApplicationPower,
   runOwnApplicationUpdate,
 } from "./own-application";
+import { applicationOpenUrl } from "../dashboard/homelab-model";
+import { containerTerminalTarget } from "./application-access";
+import { terminalFactText } from "../components/server-access/terminal-facts";
 import {
   FANOUT_ACTIONS,
   grantedActions,
+  componentGrants,
+  primaryComponent,
   adoptTarget,
   applicationLocked,
   applicationVersion,
   componentsGranting,
+  isDatabaseUpdate,
   logsTarget,
   updateTarget,
 } from "./application-card";
+import { isDatabaseMove } from "./database-move";
 import {
+  actionFailed,
   isActionActive,
   type ServiceActionTracker,
+  type TrackedServiceAction,
 } from "./service-action-tracker.svelte";
 
 export type ApplicationAction = (typeof FANOUT_ACTIONS)[number] | "update";
 
-/** Components an application-level action would run on right now. */
+/** What an application-level action reads of an application. */
+export type ApplicationFacts = Pick<
+  ServiceApplication,
+  "display_name" | "components" | "version"
+>;
+
+/** Services an application-level action would run on right now, each once. */
 export function applicationActionTargets(
   application: Pick<ServiceApplication, "components" | "version">,
   action: ApplicationAction,
@@ -51,7 +87,67 @@ export function applicationActionTargets(
     const target = updateTarget(application);
     return target ? [target] : [];
   }
-  return componentsGranting(application, action);
+  return oncePerService(componentsGranting(application, action));
+}
+
+/**
+ * Components of one declared application share the service that starts, stops
+ * and restarts all of them, so one action on it covers them. A second one waits
+ * behind the first on the server until its permission has run out.
+ */
+function oncePerService(components: CanonicalService[]): CanonicalService[] {
+  const targets = new Map<string, CanonicalService>();
+  for (const component of components) {
+    const control = component.provenance?.declared_control_service_key;
+    const shared = typeof control === "string" && control !== "";
+    const key = [
+      component.kit_deployment_id,
+      component.server_id,
+      shared ? control : component.service_key,
+    ].join("\n");
+    if (!shared || !targets.has(key)) targets.set(key, component);
+  }
+  return [...targets.values()];
+}
+
+/** One line about what an application's last action did. */
+export interface ApplicationActionLine {
+  componentId: string;
+  name: string;
+  job: TrackedServiceAction;
+}
+
+/**
+ * What the last actions of an application's components came to. An application
+ * restarts as a whole, so components with the same result share one line under
+ * the application's name. A failure the page already states (`shown`) and a
+ * collected log page add no line.
+ */
+export function applicationActionLines(
+  application: Pick<ServiceApplication, "display_name" | "components">,
+  tracker: ServiceActionTracker,
+  shown: string | null,
+): ApplicationActionLine[] {
+  const lines = new Map<string, ApplicationActionLine>();
+  for (const component of application.components) {
+    const job = tracker.jobs[component.id];
+    if (!job) continue;
+    const failed = actionFailed(job);
+    if (failed ? job.detail === shown : job.action === "logs") continue;
+    const result = [
+      job.action,
+      job.state,
+      job.converging ?? false,
+      job.applicationOutcome?.result ?? "",
+      job.detail ?? "",
+    ].join("\n");
+    const line = lines.get(result);
+    if (line) line.name = application.display_name;
+    else {
+      lines.set(result, { componentId: component.id, name: component.name, job });
+    }
+  }
+  return [...lines.values()];
 }
 
 export function actionLabel(action: string): string {
@@ -111,7 +207,7 @@ export function isApplicationUpdate(
 
 /**
  * The release an application update offers by default: the security fix in
- * every setting, else the newest checked version the fact names.
+ * every setting, else the version the fact offers.
  */
 export function defaultApplicationUpdateOffer(
   version: ServiceVersionInfo | undefined,
@@ -167,15 +263,11 @@ export async function confirmApplicationUpdate(
       }),
     );
   }
-  if (!advisory || !offer.tested) {
-    notes.push(
-      tr(
-        offer.tested
-          ? "ui.serviceCards.update.checked"
-          : "ui.serviceCards.update.unchecked",
-      ),
-    );
-  }
+  const opinion = advisory
+    ? undefined
+    : recommendationText(offer.recommendation);
+  if (opinion) notes.push(opinion);
+  if (!offer.tested) notes.push(tr("ui.serviceCards.update.unchecked"));
   const message = `${tr("ui.serviceCards.appUpdate.line", {
     from,
     to: offer.version,
@@ -187,7 +279,11 @@ export async function confirmApplicationUpdate(
     confirmText: offer.tested
       ? tr("ui.serviceCards.approveUpdate")
       : tr("ui.serviceCards.approveUnchecked"),
-    tone: advisory ? "danger" : offer.tested ? "primary" : "warning",
+    tone: advisory
+      ? "danger"
+      : offer.recommendation?.verdict === "recommended"
+        ? "primary"
+        : "warning",
   });
   return approved ? selection : null;
 }
@@ -199,7 +295,7 @@ export async function confirmApplicationUpdate(
  */
 export async function runApplicationVersionUpdate(
   tracker: ServiceActionTracker,
-  application: ServiceApplication,
+  application: ApplicationFacts,
   offer: ApplicationVersionOffer,
 ): Promise<string | null> {
   const target = updateTarget(application);
@@ -215,7 +311,7 @@ export async function runApplicationVersionUpdate(
  */
 export async function runApplicationAction(
   tracker: ServiceActionTracker,
-  application: ServiceApplication,
+  application: ApplicationFacts,
   action: ApplicationAction,
 ): Promise<string | null> {
   const targets = applicationActionTargets(application, action);
@@ -365,6 +461,25 @@ export function adoptionDeniedReason(
   return adoptionUnavailableReason(component.adoption);
 }
 
+/**
+ * The action in flight on any component. A database move runs under its own
+ * row, so it holds back the application's actions without showing as its Update.
+ */
+function runningAction(
+  components: readonly CanonicalService[],
+  tracker: ServiceActionTracker,
+): { action: string; converging?: boolean } | undefined {
+  for (const component of components) {
+    const job = tracker.jobs[component.id];
+    if (!job || !isActionActive(job)) continue;
+    return {
+      action: isDatabaseMove(component, job) ? "database_move" : job.action,
+      converging: job.converging,
+    };
+  }
+  return undefined;
+}
+
 export interface ApplicationCardHandlers {
   /** Open the logs of one component (sheet or tab). */
   onLogs: (target: CanonicalService) => void;
@@ -402,9 +517,7 @@ export function applicationCardActions(
   const unstacked = application.components.find(
     (component) => component.management_state === "observed",
   );
-  const running = application.components
-    .map((component) => tracker.jobs[component.id])
-    .find((job) => isActionActive(job));
+  const running = runningAction(application.components, tracker);
   const lockedComponent = application.components.find((component) =>
     serviceIsLocked(component.mutation_lock),
   );
@@ -460,11 +573,13 @@ export function componentCardActions(
   const job = tracker.jobs[component.id];
   const active = isActionActive(job);
   return serviceCardActions({
-    allowedActions: grantedActions(component),
+    allowedActions: grantedActions(component).filter(
+      (action) => action !== "update" || !isDatabaseUpdate(component.version),
+    ),
     managementState: component.management_state,
     locked: serviceIsLocked(component.mutation_lock),
     lockedReason: serviceLockReason(component.mutation_lock),
-    activeAction: active ? job?.action : undefined,
+    activeAction: active ? runningAction([component], tracker)?.action : undefined,
     converging: job?.converging,
     updateAvailable:
       stackUpdateAvailable(component.version) ||
@@ -488,4 +603,396 @@ function stackUpdateAvailable(version?: ServiceVersionInfo | null): boolean {
       (version.update_mode === "stackkit_upgrade" ||
         version.update_mode === "application_update"),
   );
+}
+
+/* ------------------------------------------------------------------------ *
+ * The one action list of an application.
+ *
+ * Cards, the "…" menu and the detail sheet read the same array, so an
+ * application offers the same actions on every screen. An action the control
+ * plane does not grant stays in the list, disabled with its plain reason.
+ * ------------------------------------------------------------------------ */
+
+export type AppActionId =
+  | "open"
+  | "restart"
+  | "start"
+  | "stop"
+  | "update"
+  | "terminal"
+  | "logs"
+  | "backup"
+  | "restore"
+  | "lock"
+  | "unlock"
+  | "move"
+  | "add"
+  | "takeout"
+  | "copy"
+  | "remove";
+
+export type AppActionState =
+  | "ready"
+  | "needs_approval"
+  | "executing"
+  | "verifying"
+  | "disabled";
+
+export interface AppAction {
+  id: AppActionId;
+  label: string;
+  icon: Component;
+  state: AppActionState;
+  disabledReason?: string;
+  href?: string;
+  external?: boolean;
+  onSelect?: () => void | Promise<void>;
+  destructive?: boolean;
+  /** Shown on the card itself; otherwise it lives in the "…" menu. */
+  direct?: boolean;
+  /** A management action of a stacked application. */
+  managed?: boolean;
+  /** An action of this list is running right now. */
+  busy?: boolean;
+}
+
+/** Deep link to the Services page, which hosts the dialogs of some actions. */
+export function servicesHref(serviceId: string, extra = ""): string {
+  return `/services?service=${encodeURIComponent(serviceId)}${extra}`;
+}
+
+export interface AppActionHandlers {
+  /** Result of a governed run: a failure message, or null. */
+  onResult?: (failure: string | null) => void;
+  onCopyFailed?: () => void;
+  /** Services page: opens the terminal; its reason refuses it. */
+  terminal?: { reason?: string; onSelect?: () => void };
+  move?: { reason?: string; onSelect?: () => void };
+  remove?: { reason?: string; onSelect?: () => void; href?: string };
+  add?: { onSelect?: () => void };
+  takeOut?: { onSelect?: () => void };
+}
+
+type MemberRun = ApplicationAction | "backup" | "restore" | "lock" | "unlock";
+
+/** Owner approval, then the action on every member that grants it. */
+export async function runMembersAction(
+  tracker: ServiceActionTracker,
+  name: string,
+  members: readonly CanonicalService[],
+  action: MemberRun,
+): Promise<string | null> {
+  const facts: ApplicationFacts = {
+    display_name: name,
+    components: [...members],
+    version: primaryComponent({ components: [...members], version: null })
+      ?.version,
+  };
+  if (action === "backup" || action === "restore") {
+    const target = members.find((member) => componentGrants(member, action));
+    if (!target) return null;
+    const label =
+      action === "backup" ? tr("ui.nodeRow.backupNow") : tr("ui.appSheet.restore");
+    const approved = await confirmInApp({
+      title: tr("ui.services.actionTitle", { action: label, name }),
+      message: tr("ui.services.confirmGoverned", {
+        action: label.toLowerCase(),
+        name,
+      }),
+      confirmText: tr("ui.services.approveAction", {
+        action: label.toLowerCase(),
+      }),
+      tone: "primary",
+    });
+    if (!approved) return null;
+    // Restore is prepared in the list; the governed endpoint names it the
+    // same way as the other actions once the backend grants it.
+    return tracker.run(target, action as ManagedServiceAction);
+  }
+  if (action === "lock" || action === "unlock") {
+    const verb = action === "lock" ? "freeze" : "unfreeze";
+    const targets = members.filter((member) => componentGrants(member, verb));
+    if (targets.length === 0) return null;
+    if (!(await confirmLockChange({ name }, verb))) return null;
+    const failures = await Promise.all(
+      targets.map((target) => tracker.run(target, verb)),
+    );
+    return failures.find((failure) => failure !== null) ?? null;
+  }
+  return runApplicationAction(tracker, facts, action);
+}
+
+function measured(component: CanonicalService): string {
+  return (
+    [component.health?.state, component.observed_state]
+      .map((value) => (value || "").trim().toLowerCase())
+      .find((value) => value !== "" && value !== "unknown") ?? ""
+  );
+}
+
+/** Whether the application is running (any member reports it so). */
+export function applicationRunning(
+  members: readonly CanonicalService[],
+): boolean {
+  return members.some((member) =>
+    ["healthy", "running", "reachable"].includes(measured(member)),
+  );
+}
+
+export function applicationActions(input: {
+  members: readonly CanonicalService[];
+  tracker: ServiceActionTracker;
+  handlers?: AppActionHandlers;
+}): AppAction[] {
+  const { members, tracker } = input;
+  const handlers = input.handlers ?? {};
+  const lead = members[0];
+  if (!lead) return [];
+  const name =
+    lead.application_display_name?.trim() || lead.name || lead.service_key;
+  const facts: ApplicationFacts = {
+    display_name: name,
+    components: [...members],
+    version: primaryComponent({ components: [...members], version: null })
+      ?.version,
+  };
+  const stacked = members.some((member) => member.management_state === "managed");
+  const locked = members.some((member) => serviceIsLocked(member.mutation_lock));
+  const lockedMember = members.find((member) =>
+    serviceIsLocked(member.mutation_lock),
+  );
+  const running = runningAction(members, tracker);
+  const isRunning = applicationRunning(members);
+  const url = applicationOpenUrl([...members]);
+  const unavailable: string = locked
+    ? (serviceLockReason(lockedMember?.mutation_lock) ??
+      tr("ui.appSheet.reason.unavailable"))
+    : !stacked
+      ? tr("ui.appSheet.reason.addFirst")
+      : tr("ui.appSheet.reason.unavailable");
+
+  function governed(
+    id: AppActionId,
+    granted: boolean,
+    reason: string,
+    jobAction: string = id,
+  ): Pick<AppAction, "state" | "disabledReason" | "busy"> {
+    if (!granted) return { state: "disabled", disabledReason: reason };
+    if (running) {
+      if (running.action === jobAction) {
+        return {
+          state: running.converging ? "verifying" : "executing",
+          busy: true,
+        };
+      }
+      return {
+        state: "disabled",
+        disabledReason: tr("ui.serviceCardAdapter.anotherGovernedActionIsRunning"),
+      };
+    }
+    return { state: "needs_approval" };
+  }
+
+  const run = (action: MemberRun) => async () => {
+    handlers.onResult?.(await runMembersAction(tracker, name, members, action));
+  };
+  const fanoutGranted = (action: ApplicationAction) =>
+    applicationActionTargets(facts, action).length > 0;
+  const hasUpdateFact = members.some(
+    (member) =>
+      (member.version?.update_available && !isDatabaseUpdate(member.version)) ||
+      member.own_application?.actions.includes("update"),
+  );
+
+  const actions: AppAction[] = [];
+  const push = (action: AppAction) => actions.push(action);
+
+  push(
+    url
+      ? { id: "open", label: tr("ui.services.open"), icon: ExternalLink, state: "ready", href: url, external: true }
+      : { id: "open", label: tr("ui.services.open"), icon: ExternalLink, state: "disabled", disabledReason: tr("ui.appSheet.reason.noAddress") },
+  );
+
+  const power = (
+    id: "restart" | "start" | "stop",
+    icon: Component,
+    reason: string,
+    direct: boolean,
+  ) => {
+    const granted = fanoutGranted(id);
+    const next = governed(id, granted, reason);
+    push({
+      id,
+      label: actionLabel(id),
+      icon,
+      ...next,
+      managed: stacked,
+      direct: direct && stacked && next.state !== "disabled",
+      onSelect: granted ? run(id) : undefined,
+    });
+  };
+  power("restart", RotateCw, unavailable, true);
+  power("start", Play, isRunning && !locked && stacked ? tr("ui.appSheet.reason.alreadyRunning") : unavailable, false);
+  power("stop", Square, !isRunning && !locked && stacked ? tr("ui.appSheet.reason.alreadyStopped") : unavailable, false);
+
+  const updateGranted = fanoutGranted("update");
+  push({
+    id: "update",
+    label: tr("ui.nodeRow.update"),
+    icon: CircleArrowUp,
+    ...governed(
+      "update",
+      updateGranted,
+      hasUpdateFact || locked ? unavailable : tr("ui.appSheet.reason.noUpdate"),
+    ),
+    managed: stacked,
+    onSelect: updateGranted ? run("update") : undefined,
+  });
+
+  // Terminal: the host knows the server's access; without it a link to the
+  // Services page, which checks it before it opens.
+  const terminalMember = members.find((member) => containerTerminalTarget(member));
+  const fact = terminalMember?.terminal;
+  const terminalReason =
+    handlers.terminal?.reason ??
+    (!terminalMember
+      ? stacked
+        ? tr("ui.appSheet.reason.notRunning")
+        : tr("ui.appSheet.reason.addFirst")
+      : fact && !fact.available
+        ? terminalFactText(fact.reason) ||
+          tr("ui.serverAccessActions.terminalAccessIsUnavailable")
+        : undefined);
+  push({
+    id: "terminal",
+    label: tr("ui.serverAccessActions.openTerminal"),
+    icon: SquareTerminal,
+    state: terminalReason ? "disabled" : "ready",
+    disabledReason: terminalReason,
+    onSelect: terminalReason ? undefined : handlers.terminal?.onSelect,
+    href:
+      terminalReason || handlers.terminal?.onSelect || !terminalMember
+        ? undefined
+        : servicesHref(terminalMember.id, "&terminal=1"),
+  });
+
+  const logsMember = logsTarget(facts);
+  push({
+    id: "logs",
+    label: tr("ui.nodeRow.appLogs", { app: name }),
+    icon: ScrollText,
+    state: logsMember ? "ready" : "disabled",
+    disabledReason: logsMember ? undefined : tr("ui.appSheet.reason.noLogs"),
+    href: logsMember ? servicesHref(logsMember.id, "&sheet=logs") : undefined,
+  });
+
+  const recovery = (id: "backup" | "restore", icon: Component, reason: string) => {
+    const granted = members.some((member) => componentGrants(member, id));
+    push({
+      id,
+      label: id === "backup" ? tr("ui.nodeRow.backupNow") : tr("ui.appSheet.restore"),
+      icon,
+      ...governed(id, granted, locked ? unavailable : reason),
+      managed: stacked,
+      direct: id === "backup" && stacked && granted && !running,
+      onSelect: granted ? run(id) : undefined,
+    });
+  };
+  recovery("backup", Archive, tr("ui.appSheet.reason.backup"));
+  recovery("restore", ArchiveRestore, tr("ui.appSheet.reason.restore"));
+
+  const unlockGranted = members.some((member) => componentGrants(member, "unfreeze"));
+  const lockGranted = members.some((member) => componentGrants(member, "freeze"));
+  const lockId = locked ? "unlock" : "lock";
+  push({
+    id: lockId,
+    label: locked ? tr("ui.appSheet.unlock") : tr("ui.appSheet.lock"),
+    icon: locked ? LockOpen : Lock,
+    ...governed(
+      lockId,
+      locked ? unlockGranted : lockGranted,
+      stacked ? tr("ui.appSheet.reason.unavailable") : tr("ui.appSheet.reason.addFirst"),
+      locked ? "unfreeze" : "freeze",
+    ),
+    onSelect: (locked ? unlockGranted : lockGranted) ? run(lockId) : undefined,
+  });
+
+  push({
+    id: "move",
+    label: tr("ui.services.moveTo"),
+    icon: ArrowRightLeft,
+    state: !stacked || handlers.move?.reason ? "disabled" : "ready",
+    disabledReason: !stacked ? tr("ui.appSheet.reason.addFirst") : handlers.move?.reason,
+    onSelect: handlers.move?.onSelect,
+    href: handlers.move?.onSelect ? undefined : servicesHref(lead.id, "&move=1"),
+  });
+
+  const adoptable = members.find(
+    (member) =>
+      member.management_state === "observed" && componentGrants(member, "adopt"),
+  );
+  const observed = members.find((member) => member.management_state === "observed");
+  push({
+    id: "add",
+    label: tr("ui.services.stackIt"),
+    icon: Layers,
+    state: adoptable ? "ready" : "disabled",
+    disabledReason: adoptable
+      ? undefined
+      : observed
+        ? (adoptionDeniedReason(observed) ?? tr("ui.appSheet.reason.unavailable"))
+        : tr("ui.appSheet.reason.alreadyAdded"),
+    direct: Boolean(adoptable) || (Boolean(observed) && !stacked),
+    onSelect: adoptable ? handlers.add?.onSelect : undefined,
+    href: adoptable && !handlers.add?.onSelect ? servicesHref(adoptable.id, "&adopt=1") : undefined,
+  });
+
+  const releasable = members.find(
+    (member) =>
+      member.management_state === "managed" && member.adoption?.release_available,
+  );
+  push({
+    id: "takeout",
+    label: tr("ui.services.releaseBinding"),
+    icon: LogOut,
+    state: releasable ? "ready" : "disabled",
+    disabledReason: releasable
+      ? undefined
+      : stacked
+        ? tr("ui.appSheet.reason.takeOut")
+        : tr("ui.appSheet.reason.notAdded"),
+    onSelect: releasable ? handlers.takeOut?.onSelect : undefined,
+    href: releasable && !handlers.takeOut?.onSelect ? servicesHref(releasable.id, "&release=1") : undefined,
+  });
+
+  if (url) {
+    push({
+      id: "copy",
+      label: tr("ui.nodeRow.copyAddress", { app: name }),
+      icon: Copy,
+      state: "ready",
+      onSelect: async () => {
+        try {
+          await navigator.clipboard.writeText(url);
+        } catch {
+          handlers.onCopyFailed?.();
+        }
+      },
+    });
+  }
+
+  push({
+    id: "remove",
+    label: tr("ui.services.remove"),
+    icon: Trash2,
+    state: handlers.remove?.reason ? "disabled" : "ready",
+    disabledReason: handlers.remove?.reason,
+    destructive: true,
+    onSelect: handlers.remove?.onSelect,
+    href: handlers.remove?.onSelect
+      ? undefined
+      : (handlers.remove?.href ?? servicesHref(lead.id, "&remove=1")),
+  });
+
+  return actions;
 }

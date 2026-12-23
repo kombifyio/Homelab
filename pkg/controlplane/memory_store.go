@@ -45,6 +45,9 @@ type MemoryStore struct {
 	serverMaintenance  map[string]ServerMaintenanceJob
 	// securityPolicies backs SecurityUpdatePolicyStore; created on first use.
 	securityPolicies map[string]SecurityUpdatePolicy
+	// relocationReclaimHook withdraws a relocation job's queued commands at
+	// reclaim; nil keeps the reclaim unchanged.
+	relocationReclaimHook RelocationReclaimHook
 }
 
 func NewMemoryStore() *MemoryStore {

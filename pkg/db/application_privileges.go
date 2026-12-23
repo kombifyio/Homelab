@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"fmt"
+	"slices"
 	"strings"
 )
 
@@ -21,11 +22,21 @@ type ApplicationPolicy struct {
 }
 
 // Principal names are explicit purpose inputs, never a legacy DSN alias.
-type ApplicationPrincipal struct{ Role, AuthorityOwner string }
+type ApplicationPrincipal struct {
+	Role, AuthorityOwner string
+	// IssuerKeyCustody adds the installation's Advanced signing key to the
+	// login. A self-hosted installation serves through one login, and without
+	// the key every rollout is refused. Hosted principals never hold it: their
+	// signing key belongs to a login of its own.
+	IssuerKeyCustody bool
+}
 
 func (p ApplicationPrincipal) validate() error {
 	if strings.TrimSpace(p.Role) == "" || strings.TrimSpace(p.AuthorityOwner) == "" || p.Role == p.AuthorityOwner {
 		return fmt.Errorf("distinct explicit application and authority principals required")
+	}
+	if p.IssuerKeyCustody && (p.Role == HostedApplicationRole || p.Role == RuntimeSystemRole || p.Role == BackupWorkerRole) {
+		return fmt.Errorf("a hosted login never holds the Advanced signing key")
 	}
 	return nil
 }
@@ -34,7 +45,27 @@ func (p ApplicationPrincipal) validate() error {
 // inserts a reservation (migration 055). It needs EXECUTE, never owner authority.
 const applicationCapacityPolicyDigest = "managed_runtime_capacity_policy_digest(text,text,text,text,text,integer,text)"
 
+// Migration 234 reads claims as the caller. Unlike the pure capacity digest,
+// the predicate is a stable, null-aware boolean read with a fixed table path.
+const applicationReleaseHold = "app_update_release_held(text,text,text,text,text,text)"
+
+// Migrations 242 and 245. The runtime erasure login is the only caller. They
+// are not application capabilities: techstack_application must not hold EXECUTE.
+// The two routines of 242 are owned by homelab_datasubject_definer. The provider
+// erase of 245 is owned by the migration role, which owns the provider tables.
+const (
+	DatasubjectDefinerRole   = "homelab_datasubject_definer"
+	runtimeCoverageInventory = "homelab_datasubject_coverage_inventory(text,text)"
+	runtimeAccountErase      = "homelab_datasubject_account_erase(text,text,boolean)"
+	runtimeProviderErase     = "homelab_datasubject_provider_erase(text,text,boolean)"
+)
+
+var definerErasureFunctions = []string{runtimeCoverageInventory, runtimeAccountErase}
+
+var runtimeErasureFunctions = append(slices.Clone(definerErasureFunctions), runtimeProviderErase)
+
 var applicationCapabilityFunctions = []string{
+	applicationReleaseHold,
 	"techstack_list_due_ril_leases()",
 	"techstack_list_due_ril_queue_proofs()",
 	applicationCapacityPolicyDigest,
@@ -69,6 +100,24 @@ var applicationContextFunctions = []string{
 // remain denied; an ACL left over from an earlier run is not an authority.
 func LoadApplicationPolicy(ctx context.Context, q PrivilegeQuerier, requireFunctions bool) (ApplicationPolicy, error) {
 	return loadApplicationPolicy(ctx, q, requireFunctions)
+}
+
+// appendIssuerKeyCustody lets a self-hosted login create the installation's
+// signing key once and read it. The key row can be neither changed nor removed.
+func appendIssuerKeyCustody(ctx context.Context, q PrivilegeQuerier, p ApplicationPolicy, required bool) (ApplicationPolicy, error) {
+	var oid sql.NullInt64
+	if err := q.QueryRowContext(ctx, `SELECT to_regclass('public.advanced_issuer_keys')::oid::bigint`).Scan(&oid); err != nil {
+		return p, err
+	}
+	if !oid.Valid {
+		if required {
+			return p, fmt.Errorf("assigned application authority is absent: advanced_issuer_keys")
+		}
+		return p, nil
+	}
+	p.Tables[oid.Int64] = map[string]bool{"SELECT": true, "INSERT": true}
+	p.TableNames[oid.Int64] = "advanced_issuer_keys"
+	return p, nil
 }
 
 func loadApplicationPolicy(ctx context.Context, q PrivilegeQuerier, requireFunctions bool) (ApplicationPolicy, error) {
@@ -115,6 +164,8 @@ func loadApplicationPolicy(ctx context.Context, q PrivilegeQuerier, requireFunct
 		// delete expired ones. Without this entry the application role has no
 		// privilege on the table and POST /api/v2/auth/native/start answers 503.
 		"native_login_handoffs": "SELECT,INSERT,UPDATE,DELETE",
+		// Migration 237: the pre-identity replay ledger has no tenant.
+		"homelab_edge_nonces": "SELECT,INSERT,UPDATE (expires_at),DELETE",
 		// Migration 224: Journey D's correlated server read. The rows hold only
 		// opaque references and the product step receipt, so they carry no row
 		// security; the application role binds, snapshots, reads and prunes them.
@@ -236,6 +287,71 @@ func loadApplicationPolicy(ctx context.Context, q PrivilegeQuerier, requireFunct
 	return p, nil
 }
 
+// Runtime erasure reads account tables and household bindings the application
+// login must not enumerate, and deletes provider rows it must not delete itself.
+// The functions are added only for that principal, and only once migrations 242
+// and 245 have created them.
+func appendRuntimeErasureCapabilities(ctx context.Context, q PrivilegeQuerier, p ApplicationPolicy, required bool) (ApplicationPolicy, error) {
+	for _, signature := range runtimeErasureFunctions {
+		var oid sql.NullInt64
+		if err := q.QueryRowContext(ctx, `SELECT to_regprocedure($1)::oid::bigint`, "public."+signature).Scan(&oid); err != nil {
+			return p, err
+		}
+		if !oid.Valid {
+			if required {
+				return p, fmt.Errorf("assigned application authority is absent: %s", signature)
+			}
+			continue
+		}
+		p.Functions[oid.Int64] = signature
+	}
+	if err := verifyDatasubjectDefinerPrivileges(ctx, q); err != nil {
+		return p, err
+	}
+	return p, nil
+}
+
+// homelab_datasubject_definer owns the two erasure routines. It cannot log in,
+// bypass row security, or delete household, provider or evidence rows.
+func verifyDatasubjectDefinerPrivileges(ctx context.Context, q PrivilegeQuerier) error {
+	var present bool
+	if err := q.QueryRowContext(ctx, `SELECT to_regprocedure('public.homelab_datasubject_coverage_inventory(text,text)') IS NOT NULL
+		AND to_regprocedure('public.homelab_datasubject_account_erase(text,text,boolean)') IS NOT NULL`).Scan(&present); err != nil {
+		return err
+	}
+	if !present {
+		return nil
+	}
+	var safe bool
+	err := q.QueryRowContext(ctx, `SELECT NOT r.rolcanlogin AND NOT r.rolinherit AND NOT r.rolsuper
+	 AND NOT r.rolbypassrls AND NOT r.rolreplication AND NOT r.rolcreatedb AND NOT r.rolcreaterole
+	 AND NOT EXISTS (
+	   SELECT 1 FROM pg_class c
+	   JOIN pg_namespace n ON n.oid = c.relnamespace
+	   WHERE n.nspname = 'public'
+	     AND c.relname IN (
+	       'household_projection_bindings', 'servers', 'techstack_vm_leases',
+	       'managed_runtime_support_replacements', 'managed_runtime_capacity_reservations',
+	       'managed_runtime_server_slots', 'provider_stale_capacity_recovery_candidates',
+	       'homelab_identity_mutation_receipts')
+	     AND has_table_privilege(r.oid, c.oid, 'DELETE'))
+	 AND NOT EXISTS (
+	   SELECT 1 FROM pg_auth_members m
+	   WHERE m.roleid = r.oid AND (m.inherit_option OR m.set_option))
+	 AND NOT EXISTS (
+	   SELECT 1 FROM pg_auth_members m WHERE m.member = r.oid)
+	 AND (SELECT count(*) FROM pg_proc f
+	      JOIN pg_namespace n ON n.oid = f.pronamespace
+	      WHERE n.nspname = 'public'
+	        AND f.proname IN ('homelab_datasubject_coverage_inventory', 'homelab_datasubject_account_erase')
+	        AND f.proowner = r.oid) = 2
+	 FROM pg_roles r WHERE r.rolname = $1`, DatasubjectDefinerRole).Scan(&safe)
+	if err != nil || !safe {
+		return fmt.Errorf("homelab_datasubject_definer is absent, can log in, bypasses RLS, can be assumed, or holds DELETE on provider, household or evidence tables")
+	}
+	return nil
+}
+
 // VerifyApplicationPrivileges inspects effective privileges, including PUBLIC,
 // column ACLs and grant options, across every application schema.
 func VerifyApplicationPrivileges(ctx context.Context, q PrivilegeQuerier, principal ApplicationPrincipal, requireCapabilities bool) error {
@@ -329,9 +445,13 @@ func verifyApplicationPrivileges(ctx context.Context, q PrivilegeQuerier, princi
 			columnRows.Close()
 			return err
 		}
-		if grant || (actual && !p.Tables[oid][privilege]) {
+		expected := p.Tables[oid][privilege]
+		if privilege == "UPDATE" && name == "public.homelab_edge_nonces.expires_at" {
+			expected = p.Tables[oid]["UPDATE (expires_at)"]
+		}
+		if grant || (actual && !expected) || (requireCapabilities && expected && !actual) {
 			columnRows.Close()
-			return fmt.Errorf("managed test app has excess column authority: %s %s %s", name, privilege, authorityDifference(grant, actual, p.Tables[oid][privilege]))
+			return fmt.Errorf("managed test app column authority differs from its exact capability: %s %s %s", name, privilege, authorityDifference(grant, actual, expected))
 		}
 	}
 	if err := columnRows.Err(); err != nil {
@@ -399,24 +519,34 @@ func verifyApplicationPrivileges(ctx context.Context, q PrivilegeQuerier, princi
 		var safe bool
 		// Migration authority may provision roles; it never becomes an app login.
 		// Definers remain exact, non-super/non-bypass, with fixed search path.
-		definer := signature != applicationCapacityPolicyDigest
+		hold := signature == applicationReleaseHold
+		definer := signature != applicationCapacityPolicyDigest && !hold
 		searchPath := "search_path=pg_catalog,public,pg_temp"
-		if !definer {
+		ownerName := principal.AuthorityOwner
+		definerRole := false
+		if signature == applicationCapacityPolicyDigest {
 			searchPath = "search_path=pg_catalog"
+		}
+		if slices.Contains(definerErasureFunctions, signature) {
+			ownerName = DatasubjectDefinerRole
+			definerRole = true
 		}
 		if err := q.QueryRowContext(ctx, `SELECT f.prosecdef=$3 AND owner.rolname=$2
 		 AND NOT(owner.rolsuper OR owner.rolbypassrls OR owner.rolreplication)
+		 AND (NOT $6 OR (NOT owner.rolcanlogin AND NOT owner.rolinherit))
 		 AND EXISTS(SELECT 1 FROM unnest(f.proconfig) configuration
 		 WHERE replace(configuration,' ','')=$4)
-		 AND ($3 OR (f.provolatile='i' AND f.proisstrict AND f.prorettype='text'::regtype
+		 AND ($3 OR ((
+          ($5 AND f.provolatile='s' AND NOT f.proisstrict AND f.prorettype='boolean'::regtype)
+          OR (NOT $5 AND f.provolatile='i' AND f.proisstrict AND f.prorettype='text'::regtype))
 		 AND f.prolang=(SELECT oid FROM pg_language WHERE lanname='sql')
 		 AND NOT EXISTS(SELECT 1 FROM aclexplode(COALESCE(f.proacl,acldefault('f',f.proowner))) acl
 		 WHERE acl.grantee=0 AND acl.privilege_type='EXECUTE')))
-		 FROM pg_proc f JOIN pg_roles owner ON owner.oid=f.proowner WHERE f.oid=$1`, oid, principal.AuthorityOwner, definer, searchPath).Scan(&safe); err != nil {
+		 FROM pg_proc f JOIN pg_roles owner ON owner.oid=f.proowner WHERE f.oid=$1`, oid, ownerName, definer, searchPath, hold, definerRole).Scan(&safe); err != nil {
 			return err
 		}
 		if !safe {
-			return fmt.Errorf("managed test application routine owner/execution posture is unsafe")
+			return fmt.Errorf("application routine %s has an unexpected owner or execution policy", signature)
 		}
 	}
 	if err := q.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM pg_default_acl d JOIN pg_roles r ON r.oid=d.defaclrole

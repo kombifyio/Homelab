@@ -12,6 +12,11 @@ import (
 	"github.com/kombifyio/homelab/pkg/jobs"
 )
 
+// ErrDriftUnsupportedForModern refuses a drift job on a Modern Homelab. Homelab
+// checks drift per Terramate stack, and both servers of that kit generate
+// compose, because the Cloud server holds no Owner key.
+var ErrDriftUnsupportedForModern = errors.New("a Modern Homelab has no drift check yet")
+
 type DriftLifecycleRequest struct {
 	RequestContext context.Context
 	TenantID       string
@@ -48,8 +53,16 @@ func (o *Orchestrator) triggerDriftJob(req DriftLifecycleRequest, jobType jobs.J
 	if err != nil {
 		return "", fmt.Errorf("stack not found: %w", err)
 	}
+	if stackIsModernHomelab(stack) {
+		return "", ErrDriftUnsupportedForModern
+	}
 	if jobType == jobs.JobTypeDriftResolve && stack.driftStatus != "drifted" {
 		return "", fmt.Errorf("stack is not eligible for drift resolution")
+	}
+	if jobType == jobs.JobTypeDriftResolve {
+		if err := controlplane.RequireNoPendingSettlement(stack.config); err != nil {
+			return "", err
+		}
 	}
 
 	if jobType == jobs.JobTypeDriftCheck {
@@ -230,7 +243,7 @@ func (o *Orchestrator) appendDriftActivity(tenantID, ownerID string, stack *cont
 // leaves the fields empty and the drift job fails closed.
 func (o *Orchestrator) bindDriftJobToManagedNode(ctx context.Context, stack *orchestratorStack, payload map[string]interface{}) {
 	bindings, err := o.approvedStackKitLifecycleAgentBindings(ctx, stack)
-	if err != nil {
+	if err != nil || admitHomeOperation(stack, "") != nil {
 		return
 	}
 	for _, binding := range bindings {
@@ -247,6 +260,7 @@ func (o *Orchestrator) bindDriftJobToManagedNode(ctx context.Context, stack *orc
 		payload["node_ref"] = binding.NodeRef
 		payload["stackkit"] = request.StackKit
 		payload["spec_path"] = request.SpecPath
+		payload["working_directory"] = request.WorkingDirectory
 		payload["stackkit_instance_id"] = strings.TrimSpace(stack.stackKitInstanceID)
 		return
 	}

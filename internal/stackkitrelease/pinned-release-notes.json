@@ -1,799 +1,890 @@
 {
   "schemaVersion": "stackkits.release-notes/v1",
-  "version": "v0.64.6",
+  "version": "v0.69.17",
   "changelogUrl": "https://stackkit.cc/changelog",
   "releases": [
     {
-      "version": "v0.64.6",
-      "date": "2026-12-11",
+      "version": "v0.69.17",
+      "date": "2026-12-23",
       "entries": [
         {
           "kind": "fixed",
-          "scope": "security",
-          "text": "align every release Syft install with the patched version"
-        }
-      ]
-    },
-    {
-      "version": "v0.64.5",
-      "date": "2026-12-10",
-      "entries": [
-        {
-          "kind": "added",
-          "scope": "home-assistant",
-          "text": "hand the node's connector credential to kombify-connect on the same node"
-        },
-        {
-          "kind": "added",
-          "scope": "ssh",
-          "text": "bind observe sessions to host evidence and durable receipts"
-        }
-      ]
-    },
-    {
-      "version": "v0.64.4",
-      "date": "2026-12-10",
-      "entries": []
-    },
-    {
-      "version": "v0.64.3",
-      "date": "2026-12-10",
-      "entries": [
-        {
-          "kind": "added",
-          "scope": "homegraph",
-          "text": "admit smartthings as an external system"
+          "scope": "backup",
+          "text": "wait for a service that is restarting"
         },
         {
           "kind": "fixed",
-          "scope": "releases",
-          "text": "enforce Guard and StackKits version windows"
-        },
-        {
-          "kind": "fixed",
-          "scope": "security",
-          "text": "split catalog authoring commands and drop the gosec rule exclusions"
-        }
-      ]
-    },
-    {
-      "version": "v0.64.2",
-      "date": "2026-12-10",
-      "entries": []
-    },
-    {
-      "version": "v0.64.1",
-      "date": "2026-12-10",
-      "entries": []
-    },
-    {
-      "version": "v0.64.0",
-      "date": "2026-12-10",
-      "entries": [
-        {
-          "kind": "added",
-          "scope": "agentsurface",
-          "text": "add canonical capability-ui-modules.v1 uiModules contract"
-        },
-        {
-          "kind": "added",
-          "scope": "",
-          "text": "homelab,stackkit-server: align Ed25519 readiness, wallet boot, and SERVICE_AUTH_* scrub"
-        },
-        {
-          "kind": "added",
-          "scope": "media",
-          "text": "promote media use-case to beta for A4 auto-wiring"
-        },
-        {
-          "kind": "added",
-          "scope": "photos",
-          "text": "declare the import and first-step operations in the Photos pack, ship immich-go v0.32.0"
-        },
-        {
-          "kind": "added",
-          "scope": "resolvedplan",
-          "text": "render the Stack Identity logo on the node and hand it to Pocket ID and tailored apps"
-        },
-        {
-          "kind": "added",
-          "scope": "use-cases",
-          "text": "templates and first steps in the use-case catalog, Photos first"
-        },
-        {
-          "kind": "fixed",
-          "scope": "accessgate",
-          "text": "report refusal reasons only from a typed allowlist"
-        },
-        {
-          "kind": "fixed",
-          "scope": "litellm",
-          "text": "move the add-on pin to v1.112.2 (GHSA-mr5r-2ffj-28wp) and write the activation expiry as a UTC instant"
-        },
-        {
-          "kind": "fixed",
-          "scope": "os-compat",
-          "text": "reserve v0.63.11/v0.63.10 release pair for PB-4b window"
-        },
-        {
-          "kind": "fixed",
-          "scope": "public-package",
-          "text": "take the version floor from the newest published release on the checkout's ancestry"
-        },
-        {
-          "kind": "fixed",
-          "scope": "release-path",
-          "text": "print the failing path in the Mini PC installer; accept the checkout's installer as live"
+          "scope": "drives",
+          "text": "backup and media drives are safe to use, and the owner can open their copy"
         },
         {
           "kind": "fixed",
           "scope": "",
-          "text": "releaseindex,sigstoreverify: adopt GitHub 2026-12-07 Sigstore trusted-root rotation"
+          "text": "stackkits,homelab: refuse approved restart when applied plan changed"
         },
         {
           "kind": "fixed",
-          "scope": "security",
-          "text": "close CRITICAL CodeQL quoting and command-injection alerts"
+          "scope": "stackkits",
+          "text": "admit a Cloud server to the plan Home generated, and read a mount that is listed twice"
         },
         {
           "kind": "fixed",
-          "scope": "security",
-          "text": "confine coolify-mirror archive restores and stop reading request key paths"
+          "scope": "vault",
+          "text": "the owner can create the vault account at every set-up depth"
+        }
+      ]
+    },
+    {
+      "version": "v0.69.16",
+      "date": "2026-12-23",
+      "entries": [
+        {
+          "kind": "added",
+          "scope": "modern-homelab",
+          "text": "back up the Cloud server and bring a lost one back from its own copy"
+        }
+      ]
+    },
+    {
+      "version": "v0.69.15",
+      "date": "2026-12-23",
+      "entries": [
+        {
+          "kind": "added",
+          "scope": "backup",
+          "text": "a lost home comes back on an empty server from its remote copy"
+        },
+        {
+          "kind": "added",
+          "scope": "backup",
+          "text": "the remote copy carries the settings and keys of its server"
+        },
+        {
+          "kind": "added",
+          "scope": "stackkit",
+          "text": "settle retired settings and cloud sign-in policy on legacy StackSpecs"
         },
         {
           "kind": "fixed",
-          "scope": "security",
-          "text": "diagnostics goroutine dump goes to the log, access gate refuses protocol-relative paths and unsafe launch targets, lab SMTP sink binds its fixture host (code scanning 135, 180, 210-212, 262, 278)"
+          "scope": "backup",
+          "text": "a further server seals its copies to the homelab's recovery key"
+        }
+      ]
+    },
+    {
+      "version": "v0.69.14",
+      "date": "2026-12-22",
+      "entries": [
+        {
+          "kind": "added",
+          "scope": "modern",
+          "text": "the link between home and cloud holds on real servers"
         },
         {
           "kind": "fixed",
-          "scope": "security",
-          "text": "every gosec scan analyses the code and fails on loader errors; root security.yml off blind v2.29.0 with no exclusions"
+          "scope": "access",
+          "text": "send the home's sign-in address to the home's DNS on Linux, Windows and macOS"
         },
         {
           "kind": "fixed",
-          "scope": "security",
-          "text": "bootstrap uses inline SSH keys only"
+          "scope": "auth",
+          "text": "a signed-in session alone adds no passkey"
         },
         {
           "kind": "fixed",
-          "scope": "security",
-          "text": "resolve StackKits CodeQL high alerts at the root"
+          "scope": "feed",
+          "text": "the daily application update feed builds again"
+        },
+        {
+          "kind": "fixed",
+          "scope": "identity",
+          "text": "the owner of a standalone Cloud home can approve a new recovery code in the Hub"
+        },
+        {
+          "kind": "fixed",
+          "scope": "modern",
+          "text": "keep applications that need a secret off the Cloud server of a Modern Homelab"
+        },
+        {
+          "kind": "fixed",
+          "scope": "remove",
+          "text": "a removal no longer fails after a change of RAM, CPU or disk size"
         },
         {
           "kind": "fixed",
           "scope": "stackkit",
-          "text": "drop a matching tested release when a Foundation image bump adopts it"
-        },
-        {
-          "kind": "fixed",
-          "scope": "watch",
-          "text": "gate 72h fallback on high advisories, deduplicate and label tool-update PRs"
-        },
-        {
-          "kind": "changed",
-          "scope": "cli",
-          "text": "cut cold validate 28%, Resolve 35% & speed CUE/canonical/MCP 2-12,000x"
-        },
-        {
-          "kind": "changed",
-          "scope": "stackkits",
-          "text": "bound CUE foundation cache, optimize canonical JSON, topo sort, and renderer hot paths"
-        },
-        {
-          "kind": "changed",
-          "scope": "stackkits",
-          "text": "cut CLI init -16.9% (-4.79 MB) and speed up redaction, firewall, hooks, renderer & kitio"
+          "text": "restore check:compile (shortDigest and passkeylink boundary)"
         }
       ]
     },
     {
-      "version": "v0.63.19",
-      "date": "2026-12-09",
+      "version": "v0.69.13",
+      "date": "2026-12-22",
       "entries": [
-        {
-          "kind": "fixed",
-          "scope": "security",
-          "text": "every gosec scan analyses the code and fails on loader errors; root security.yml off blind v2.29.0 with no exclusions"
-        },
-        {
-          "kind": "fixed",
-          "scope": "stackkit",
-          "text": "drop a matching tested release when a Foundation image bump adopts it"
-        }
-      ]
-    },
-    {
-      "version": "v0.63.18",
-      "date": "2026-12-09",
-      "entries": [
-        {
-          "kind": "fixed",
-          "scope": "accessgate",
-          "text": "report refusal reasons only from a typed allowlist"
-        }
-      ]
-    },
-    {
-      "version": "v0.63.17",
-      "date": "2026-12-09",
-      "entries": []
-    },
-    {
-      "version": "v0.63.16",
-      "date": "2026-12-09",
-      "entries": [
-        {
-          "kind": "added",
-          "scope": "agentsurface",
-          "text": "add canonical capability-ui-modules.v1 uiModules contract"
-        },
-        {
-          "kind": "added",
-          "scope": "media",
-          "text": "promote media use-case to beta for A4 auto-wiring"
-        }
-      ]
-    },
-    {
-      "version": "v0.63.15",
-      "date": "2026-12-08",
-      "entries": []
-    },
-    {
-      "version": "v0.63.14",
-      "date": "2026-12-08",
-      "entries": []
-    },
-    {
-      "version": "v0.63.13",
-      "date": "2026-12-08",
-      "entries": [
-        {
-          "kind": "fixed",
-          "scope": "os-compat",
-          "text": "reserve v0.63.11/v0.63.10 release pair for PB-4b window"
-        }
-      ]
-    },
-    {
-      "version": "v0.63.12",
-      "date": "2026-12-08",
-      "entries": []
-    },
-    {
-      "version": "v0.63.11",
-      "date": "2026-12-08",
-      "entries": [
-        {
-          "kind": "added",
-          "scope": "",
-          "text": "homelab,stackkit-server: align Ed25519 readiness, wallet boot, and SERVICE_AUTH_* scrub"
-        }
-      ]
-    },
-    {
-      "version": "v0.63.10",
-      "date": "2026-12-08",
-      "entries": [
-        {
-          "kind": "added",
-          "scope": "resolvedplan",
-          "text": "render the Stack Identity logo on the node and hand it to Pocket ID and tailored apps"
-        }
-      ]
-    },
-    {
-      "version": "v0.63.9",
-      "date": "2026-12-07",
-      "entries": [
-        {
-          "kind": "fixed",
-          "scope": "",
-          "text": "releaseindex,sigstoreverify: adopt GitHub 2026-12-07 Sigstore trusted-root rotation"
-        }
-      ]
-    },
-    {
-      "version": "v0.63.8",
-      "date": "2026-12-07",
-      "entries": [
-        {
-          "kind": "fixed",
-          "scope": "litellm",
-          "text": "move the add-on pin to v1.112.2 (GHSA-mr5r-2ffj-28wp) and write the activation expiry as a UTC instant"
-        },
-        {
-          "kind": "fixed",
-          "scope": "security",
-          "text": "diagnostics goroutine dump goes to the log, access gate refuses protocol-relative paths and unsafe launch targets, lab SMTP sink binds its fixture host (code scanning 135, 180, 210-212, 262, 278)"
-        },
-        {
-          "kind": "fixed",
-          "scope": "watch",
-          "text": "gate 72h fallback on high advisories, deduplicate and label tool-update PRs"
-        }
-      ]
-    },
-    {
-      "version": "v0.63.7",
-      "date": "2026-12-07",
-      "entries": [
-        {
-          "kind": "fixed",
-          "scope": "public-package",
-          "text": "take the version floor from the newest published release on the checkout's ancestry"
-        },
-        {
-          "kind": "fixed",
-          "scope": "release-path",
-          "text": "print the failing path in the Mini PC installer; accept the checkout's installer as live"
-        }
-      ]
-    },
-    {
-      "version": "v0.63.6",
-      "date": "2026-12-06",
-      "entries": []
-    },
-    {
-      "version": "v0.63.5",
-      "date": "2026-12-05",
-      "entries": []
-    },
-    {
-      "version": "v0.63.4",
-      "date": "2026-12-05",
-      "entries": [
-        {
-          "kind": "changed",
-          "scope": "stackkits",
-          "text": "bound CUE foundation cache, optimize canonical JSON, topo sort, and renderer hot paths"
-        }
-      ]
-    },
-    {
-      "version": "v0.63.3",
-      "date": "2026-12-05",
-      "entries": [
-        {
-          "kind": "fixed",
-          "scope": "security",
-          "text": "confine coolify-mirror archive restores and stop reading request key paths"
-        },
-        {
-          "kind": "fixed",
-          "scope": "security",
-          "text": "bootstrap uses inline SSH keys only"
-        },
-        {
-          "kind": "fixed",
-          "scope": "security",
-          "text": "resolve StackKits CodeQL high alerts at the root"
-        },
-        {
-          "kind": "changed",
-          "scope": "stackkits",
-          "text": "cut CLI init -16.9% (-4.79 MB) and speed up redaction, firewall, hooks, renderer & kitio"
-        }
-      ]
-    },
-    {
-      "version": "v0.63.2",
-      "date": "2026-12-04",
-      "entries": [
-        {
-          "kind": "changed",
-          "scope": "cli",
-          "text": "cut cold validate 28%, Resolve 35% & speed CUE/canonical/MCP 2-12,000x"
-        }
-      ]
-    },
-    {
-      "version": "v0.63.1",
-      "date": "2026-12-04",
-      "entries": [
-        {
-          "kind": "fixed",
-          "scope": "security",
-          "text": "close CRITICAL CodeQL quoting and command-injection alerts"
-        }
-      ]
-    },
-    {
-      "version": "v0.63.0",
-      "date": "2026-12-04",
-      "entries": [
-        {
-          "kind": "added",
-          "scope": "contracts",
-          "text": "datasubject reset kind scoped to one product"
-        },
-        {
-          "kind": "added",
-          "scope": "engine",
-          "text": "add #AppModuleV3Lifecycle.optionalPersonalizationRef, personalize/* namespace and Tier-2b runner"
-        },
-        {
-          "kind": "added",
-          "scope": "",
-          "text": "homelab,stackkit,sbom: add AutomaticPolicyAuthorized authority, capability fence, migration 217, and SBOM advisories R2 publisher"
-        },
-        {
-          "kind": "added",
-          "scope": "homepage",
-          "text": "custody-clean bootstrap, Use-Case tabs and kombify theme"
-        },
         {
           "kind": "added",
           "scope": "identity",
-          "text": "wire shared Pocket ID AuthorityLock and prove multi-server branding isolation"
+          "text": "add Owner passkey step-up enablement, link projection, and CLI for kombify sign-in"
         },
         {
           "kind": "added",
-          "scope": "pocketid",
-          "text": "add fail-closed serialized live branding safety gate"
+          "scope": "mail",
+          "text": "add SnappyMail installable webmail alternative under consolidated mail use case"
         },
         {
           "kind": "added",
-          "scope": "qualify",
-          "text": "add Homelab crypto tests and Standard vault-app-update rack-kvm lane + hosted signer"
-        },
-        {
-          "kind": "added",
-          "scope": "",
-          "text": "record applied release edition and verify use-case changes"
-        },
-        {
-          "kind": "added",
-          "scope": "releases",
-          "text": "verifiable signed feed generations, Homelab Sigstore/CAS & enrichment containment"
-        },
-        {
-          "kind": "added",
-          "scope": "stackkits",
-          "text": "add Homarr as an opt-in startpage"
-        },
-        {
-          "kind": "added",
-          "scope": "stackkits",
-          "text": "add StackIdentityV2 bidirectional sync and StackSpec.brandProjection"
-        },
-        {
-          "kind": "added",
-          "scope": "stackkits",
-          "text": "add the Business StackKit audience boundary and the business-studio-kit preview scaffold"
-        },
-        {
-          "kind": "added",
-          "scope": "stackkits",
-          "text": "cut over Native v2 to graded bootstrapLevel, extend stackkit migrate and enforce recovery-set gate"
-        },
-        {
-          "kind": "added",
-          "scope": "stackkits",
-          "text": "let a fixture capability force an application update failure"
-        },
-        {
-          "kind": "added",
-          "scope": "stackkits",
-          "text": "ship Tier-2b personalize/* adapters and Wizard per-workload bootstrapLevel override"
-        },
-        {
-          "kind": "added",
-          "scope": "vault",
-          "text": "add Hub-issued Pocket ID app OIDC sessions for native clients"
-        },
-        {
-          "kind": "added",
-          "scope": "wiki-baseline",
-          "text": "add curated Homelab Wiki baseline packs, schema, composer and validator"
+          "scope": "modern",
+          "text": "the home server approves the removal of an application on the Cloud server"
         },
         {
           "kind": "fixed",
-          "scope": "accessgate",
-          "text": "log stable denial codes and classify refused Vault browser sessions"
+          "scope": "backup",
+          "text": "a power cut during a backup costs neither the apps nor the backups"
+        },
+        {
+          "kind": "fixed",
+          "scope": "cloud-kit",
+          "text": "a service with several addresses generates and every name is served"
+        },
+        {
+          "kind": "fixed",
+          "scope": "service",
+          "text": "an older release starts a stopped service despite newer host facts"
+        },
+        {
+          "kind": "fixed",
+          "scope": "stackkits",
+          "text": "the drift check knows the kit of a managed home"
+        }
+      ]
+    },
+    {
+      "version": "v0.69.12",
+      "date": "2026-12-22",
+      "entries": [
+        {
+          "kind": "added",
+          "scope": "backup",
+          "text": "an off-site store can be attached to a running server"
+        },
+        {
+          "kind": "fixed",
+          "scope": "cloud-kit",
+          "text": "the apps of a standalone Cloud home open in a browser. An existing home gets this with `stackkit generate` and `stackkit apply` of this version"
+        },
+        {
+          "kind": "fixed",
+          "scope": "upgrade",
+          "text": "no single limit covers the whole upgrade any more; an interrupted upgrade continues with the same command; it stops before it interrupts anything when the new images do not fit on the disk (#6143, #6147, #6153)"
+        },
+        {
+          "kind": "fixed",
+          "scope": "upgrade",
+          "text": "`stackkit service start` and `stop` work with the new command while the home still runs the previous version, for homes from v0.66.0 on (#6143, #6147)"
         },
         {
           "kind": "fixed",
           "scope": "apply",
-          "text": "increase standaloneComposeApplyBudget to 20m for cold Photos/Trio image pulls"
+          "text": "`stackkit apply` and `stackkit upgrade` wait up to 10 minutes for the first start of an application"
         },
         {
           "kind": "fixed",
           "scope": "backup",
-          "text": "give docker stop quiesce sufficient margin beyond grace period"
-        },
-        {
-          "kind": "fixed",
-          "scope": "backup",
-          "text": "observe a verified retained generation"
-        },
-        {
-          "kind": "fixed",
-          "scope": "evidence",
-          "text": "prove the Basement Hub and retain rack journey receipts"
-        },
-        {
-          "kind": "fixed",
-          "scope": "os-compat",
-          "text": "dismiss Bitwarden VaultWelcomeDialog and align retention to v0.62.7/v0.62.6"
-        },
-        {
-          "kind": "fixed",
-          "scope": "os-compat",
-          "text": "retry transient vault-web-probe Hub launch errors and reserve v0.62.16/v0.62.15"
-        },
-        {
-          "kind": "fixed",
-          "scope": "security",
-          "text": "pin cross-spawn 7.1.0 in homelab and stackkits-app workspaces (CVE-2026-137199)"
-        },
-        {
-          "kind": "fixed",
-          "scope": "security",
-          "text": "remediate 14 critical CodeQL command-injection, SSRF and HCL quoting alerts"
-        },
-        {
-          "kind": "fixed",
-          "scope": "security",
-          "text": "remediate all 9 High Dependabot alerts (vite-plus, ws)"
-        },
-        {
-          "kind": "fixed",
-          "scope": "stackkits",
-          "text": "close the Homepage overlay review findings from"
-        },
-        {
-          "kind": "fixed",
-          "scope": "stackkits",
-          "text": "decouple productkits audience filter from legacy pkg/models"
-        },
-        {
-          "kind": "fixed",
-          "scope": "stackkits",
-          "text": "drop the dead HS256 service-token signer and make the Guard qualification Ed25519-aware"
-        },
-        {
-          "kind": "fixed",
-          "scope": "stackkits",
-          "text": "explain legacy privileged route refusals"
-        },
-        {
-          "kind": "fixed",
-          "scope": "stackkits",
-          "text": "restore Pages delivery and verify the install zone before Init"
-        },
-        {
-          "kind": "fixed",
-          "scope": "stackkits",
-          "text": "the owner settles a legacy public admin route through one admitted transition"
-        },
-        {
-          "kind": "fixed",
-          "scope": "test-window",
-          "text": "opt test-window-homelab.yml into ancestor main heads and repin test-window.yml to .github"
-        },
-        {
-          "kind": "fixed",
-          "scope": "upgrade",
-          "text": "capture OpenTofu roots in historical stable upgrade checkpoints"
-        },
-        {
-          "kind": "fixed",
-          "scope": "upgrade",
-          "text": "ignore verify observation timestamps when comparing historical backup authority"
-        },
-        {
-          "kind": "fixed",
-          "scope": "upgrade",
-          "text": "skip host identity-signer socket in shadow workspace copy"
+          "text": "the backup of a home reads the last Apply the owner signed, and a refused description names the fields that are not accepted"
         },
         {
           "kind": "fixed",
           "scope": "vault",
-          "text": "open Web Vault through enrolled Hub devices"
-        }
-      ]
-    },
-    {
-      "version": "v0.62.19",
-      "date": "2026-12-04",
-      "entries": []
-    },
-    {
-      "version": "v0.62.18",
-      "date": "2026-12-04",
-      "entries": [
-        {
-          "kind": "fixed",
-          "scope": "security",
-          "text": "remediate all 9 High Dependabot alerts (vite-plus, ws)"
-        }
-      ]
-    },
-    {
-      "version": "v0.62.17",
-      "date": "2026-12-04",
-      "entries": [
-        {
-          "kind": "fixed",
-          "scope": "security",
-          "text": "pin cross-spawn 7.1.0 in homelab and stackkits-app workspaces (CVE-2026-137199)"
+          "text": "the owner creates the account of the password vault directly in the browser; no mail server is needed"
         },
         {
-          "kind": "fixed",
-          "scope": "security",
-          "text": "remediate 14 critical CodeQL command-injection, SSRF and HCL quoting alerts"
+          "kind": "changed",
+          "scope": "modern-homelab",
+          "text": "the Cloud server signs people in with the passkeys of its home. The Modern Homelab is not released yet"
+        },
+        {
+          "kind": "changed",
+          "scope": "modern-homelab",
+          "text": "the home server backs itself up like a Basement Kit"
         }
       ]
     },
     {
-      "version": "v0.62.16",
-      "date": "2026-12-03",
+      "version": "v0.69.11",
+      "date": "2026-12-22",
       "entries": [
-        {
-          "kind": "fixed",
-          "scope": "accessgate",
-          "text": "log stable denial codes and classify refused Vault browser sessions"
-        },
         {
           "kind": "fixed",
           "scope": "backup",
-          "text": "give docker stop quiesce sufficient margin beyond grace period"
+          "text": "the check of an off-site backup target backs up and restores each volume of the core itself"
         },
         {
           "kind": "fixed",
-          "scope": "os-compat",
-          "text": "retry transient vault-web-probe Hub launch errors and reserve v0.62.16/v0.62.15"
-        }
-      ]
-    },
-    {
-      "version": "v0.62.15",
-      "date": "2026-12-03",
-      "entries": [
-        {
-          "kind": "added",
-          "scope": "",
-          "text": "homelab,stackkit,sbom: add AutomaticPolicyAuthorized authority, capability fence, migration 217, and SBOM advisories R2 publisher"
+          "scope": "upgrade",
+          "text": "a homelab can be upgraded with the `stackkit` command of the new version. Servers on a slow line need this way, because versions before v0.67.18 give the download only 30 seconds"
         },
         {
-          "kind": "added",
-          "scope": "stackkits",
-          "text": "ship Tier-2b personalize/* adapters and Wizard per-workload bootstrapLevel override"
-        }
-      ]
-    },
-    {
-      "version": "v0.62.14",
-      "date": "2026-12-03",
-      "entries": [
-        {
           "kind": "fixed",
+          "scope": "cloud-kit",
+          "text": "a Cloud Kit with flat kombify.me names generates again, and a Google Compute Engine server is recognised as KVM"
+        },
+        {
+          "kind": "changed",
           "scope": "upgrade",
-          "text": "skip host identity-signer socket in shadow workspace copy"
+          "text": "`stackkit upgrade` says at its end how to update the server's own `stackkit` command"
+        },
+        {
+          "kind": "changed",
+          "scope": "modern-homelab",
+          "text": "the inter-site link carries its service, and each server runs its own install steps. The Modern Homelab is not released yet"
         }
       ]
     },
     {
-      "version": "v0.62.13",
-      "date": "2026-12-02",
+      "version": "v0.69.10",
+      "date": "2026-12-22",
       "entries": [
         {
-          "kind": "fixed",
-          "scope": "upgrade",
-          "text": "capture OpenTofu roots in historical stable upgrade checkpoints"
-        }
-      ]
-    },
-    {
-      "version": "v0.62.12",
-      "date": "2026-12-02",
-      "entries": [
+          "kind": "security",
+          "scope": "identity",
+          "text": "a sign-in on the home network ends after one hour at the latest, so a removed person whose browser stayed open loses access. An existing server gets this with its next Apply"
+        },
         {
-          "kind": "added",
-          "scope": "engine",
-          "text": "add #AppModuleV3Lifecycle.optionalPersonalizationRef, personalize/* namespace and Tier-2b runner"
+          "kind": "security",
+          "scope": "identity",
+          "text": "a new invitation link for a household member ends the earlier one at once"
         },
         {
           "kind": "added",
           "scope": "identity",
-          "text": "wire shared Pocket ID AuthorityLock and prove multi-server branding isolation"
-        }
-      ]
-    },
-    {
-      "version": "v0.62.11",
-      "date": "2026-12-02",
-      "entries": [
-        {
-          "kind": "added",
-          "scope": "homepage",
-          "text": "custody-clean bootstrap, Use-Case tabs and kombify theme"
+          "text": "an application that signs people in itself, such as Immich, Vaultwarden or Jellyfin, runs on a server that joined another server's home and opens with the same passkey"
         },
         {
-          "kind": "added",
-          "scope": "pocketid",
-          "text": "add fail-closed serialized live branding safety gate"
+          "kind": "changed",
+          "scope": "applications",
+          "text": "every curated application renders from its own module. A homelab whose stored bundle differs is refused until its plan is resolved again"
         },
         {
-          "kind": "added",
-          "scope": "stackkits",
-          "text": "add StackIdentityV2 bidirectional sync and StackSpec.brandProjection"
-        },
-        {
-          "kind": "added",
-          "scope": "stackkits",
-          "text": "cut over Native v2 to graded bootstrapLevel, extend stackkit migrate and enforce recovery-set gate"
+          "kind": "changed",
+          "scope": "cli",
+          "text": "the code of StackKits 0.6 is gone, with the commands that only refused and the version 1 schemas. A 0.6 definition is still recognised and answered with the way to migrate it (#6062, #6069)"
         },
         {
           "kind": "fixed",
-          "scope": "stackkits",
-          "text": "decouple productkits audience filter from legacy pkg/models"
+          "scope": "transfer",
+          "text": "Immich can be moved to another server with its photo library"
+        },
+        {
+          "kind": "fixed",
+          "scope": "automation",
+          "text": "Activepieces can be applied"
+        },
+        {
+          "kind": "fixed",
+          "scope": "backup",
+          "text": "`stackkit backup photos` works for callers that ask for JSON"
         }
       ]
     },
     {
-      "version": "v0.62.10",
-      "date": "2026-12-02",
+      "version": "v0.69.9",
+      "date": "2026-12-22",
+      "entries": [
+        {
+          "kind": "security",
+          "scope": "cloud",
+          "text": "the firewall of a Cloud Kit server is loaded again after a restart. An existing server gets this with its next Apply or upgrade"
+        }
+      ]
+    },
+    {
+      "version": "v0.69.8",
+      "date": "2026-12-22",
+      "entries": [
+        {
+          "kind": "changed",
+          "scope": "transfer",
+          "text": "an application that signs people in itself is refused on a server that joined another home before its source stops"
+        },
+        {
+          "kind": "changed",
+          "scope": "applications",
+          "text": "removed Komodo, Dokploy, Runtipi and the core that carried Coolify 4.1.2. Coolify stays available through the Marketplace. A homelab that still uses one of them is refused before anything changes"
+        },
+        {
+          "kind": "fixed",
+          "scope": "transfer",
+          "text": "a server that joined another home is verified, backed up and receives a moved application, and a move whose first apply failed can be aborted"
+        },
+        {
+          "kind": "fixed",
+          "scope": "services",
+          "text": "the sign-in, ID and hub services of a home installed with Basement Kit report their real state and can be restarted"
+        }
+      ]
+    },
+    {
+      "version": "v0.69.7",
+      "date": "2026-12-22",
       "entries": [
         {
           "kind": "added",
-          "scope": "qualify",
-          "text": "add Homelab crypto tests and Standard vault-app-update rack-kvm lane + hosted signer"
+          "scope": "backup",
+          "text": "every server backs itself up without a plan, an account or a manual step, and keeps a second copy on a connected drive with `stackkit drive`"
+        },
+        {
+          "kind": "added",
+          "scope": "photos",
+          "text": "photos are part of every backup"
+        },
+        {
+          "kind": "added",
+          "scope": "identity",
+          "text": "set up owner recovery without a terminal, with the recovery key and code encrypted to the owner's browser"
+        },
+        {
+          "kind": "changed",
+          "scope": "identity",
+          "text": "restoring an owner's recovery set revives no right that was withdrawn after the set was written"
         },
         {
           "kind": "fixed",
           "scope": "upgrade",
-          "text": "ignore verify observation timestamps when comparing historical backup authority"
+          "text": "a homelab installed with v0.65.4 or older comes up again after the upgrade to Pocket ID 3, and an upgrade that was recovered no longer blocks later applies"
+        },
+        {
+          "kind": "fixed",
+          "scope": "identity",
+          "text": "a second server joins a home on `lab.home`, and a new device can be enrolled after a repeated `generate` and `apply`"
+        },
+        {
+          "kind": "fixed",
+          "scope": "photos",
+          "text": "the official Immich app connects and signs in at home"
         }
       ]
     },
     {
-      "version": "v0.62.9",
-      "date": "2026-12-02",
+      "version": "v0.69.6",
+      "date": "2026-12-22",
       "entries": [
         {
           "kind": "added",
-          "scope": "releases",
-          "text": "verifiable signed feed generations, Homelab Sigstore/CAS & enrichment containment"
+          "scope": "engine",
+          "text": "render 43 more applications from their module declarations (#6006, #6024)"
+        },
+        {
+          "kind": "added",
+          "scope": "hub",
+          "text": "show the owner the ways to each service"
+        },
+        {
+          "kind": "added",
+          "scope": "modern",
+          "text": "apply and verify each Modern Homelab node on its own"
+        },
+        {
+          "kind": "fixed",
+          "scope": "cloud-kit",
+          "text": "probe the Cloud core router on loopback and count the core runtimes as required, so a first installation on a new cloud server completes"
+        },
+        {
+          "kind": "fixed",
+          "scope": "cloud-kit",
+          "text": "resume the first apply, activate restores and default to OpenTofu"
+        },
+        {
+          "kind": "fixed",
+          "scope": "cloud-kit",
+          "text": "generate a homelab with an external Home Assistant"
+        },
+        {
+          "kind": "fixed",
+          "scope": "install",
+          "text": "keep the Home Hub and the boot order after a sudo install"
         }
       ]
     },
     {
-      "version": "v0.62.8",
-      "date": "2026-12-02",
+      "version": "v0.69.5",
+      "date": "2026-12-21",
       "entries": [
+        {
+          "kind": "added",
+          "scope": "backup",
+          "text": "relocate an application between nodes of one StackSpec with its data"
+        },
+        {
+          "kind": "added",
+          "scope": "engine",
+          "text": "render Cloudreve from its embedded #AppModuleV3 module"
+        },
+        {
+          "kind": "added",
+          "scope": "lease",
+          "text": "hold one node action_lease for CLI writers, host-exec and watchdog"
+        },
+        {
+          "kind": "fixed",
+          "scope": "basement",
+          "text": "wait for LAN DNS and trusted step-ca before requesting local certificates"
+        },
+        {
+          "kind": "fixed",
+          "scope": "drift",
+          "text": "classify standalone Compose status as drift or unavailable before a Standard reconcile"
+        },
+        {
+          "kind": "fixed",
+          "scope": "guard-release",
+          "text": "extract the Advanced operations catalog without a SIGPIPE-prone probe"
+        },
+        {
+          "kind": "fixed",
+          "scope": "journeys",
+          "text": "validate only the local B3 or Connected Free scenario selected"
+        },
         {
           "kind": "fixed",
           "scope": "os-compat",
-          "text": "dismiss Bitwarden VaultWelcomeDialog and align retention to v0.62.7/v0.62.6"
+          "text": "run the Proxmox lab lane on rack-pve with its own custody"
+        },
+        {
+          "kind": "fixed",
+          "scope": "watchdog",
+          "text": "keep deliberately stopped containers stopped"
         }
       ]
     },
     {
-      "version": "v0.62.7",
-      "date": "2026-12-01",
+      "version": "v0.69.4",
+      "date": "2026-12-21",
+      "entries": [
+        {
+          "kind": "fixed",
+          "scope": "guard-release",
+          "text": "keep authenticated native Delivery children when the declared version advances on main"
+        }
+      ]
+    },
+    {
+      "version": "v0.69.3",
+      "date": "2026-12-21",
+      "entries": []
+    },
+    {
+      "version": "v0.69.2",
+      "date": "2026-12-21",
       "entries": [
         {
           "kind": "added",
-          "scope": "vault",
-          "text": "add Hub-issued Pocket ID app OIDC sessions for native clients"
+          "scope": "auth",
+          "text": "exclude kombify-launch on Vault hosts and add Hub passkey protection hint"
+        }
+      ]
+    },
+    {
+      "version": "v0.69.1",
+      "date": "2026-12-21",
+      "entries": [
+        {
+          "kind": "fixed",
+          "scope": "journeys",
+          "text": "materialize the B3 baseline helper and prove a refused launch"
+        }
+      ]
+    },
+    {
+      "version": "v0.69.0",
+      "date": "2026-12-21",
+      "entries": [
+        {
+          "kind": "added",
+          "scope": "access",
+          "text": "default authenticated routes to remote-private in #AccessPolicyV2 and align local-only docs"
+        },
+        {
+          "kind": "added",
+          "scope": "guard",
+          "text": "the runtime tree carries and links kombify-connect"
+        },
+        {
+          "kind": "fixed",
+          "scope": "architecture-v2",
+          "text": "keep renderer contract hashes in step with image bumps"
+        },
+        {
+          "kind": "fixed",
+          "scope": "build",
+          "text": "align StackKits and Homelab builders with Go 1.27.5"
+        },
+        {
+          "kind": "fixed",
+          "scope": "guard-qualification",
+          "text": "retry keyless signing with fresh cosign runs"
+        },
+        {
+          "kind": "fixed",
+          "scope": "install",
+          "text": "preserve installer environment explicitly across sudo-rs for generate and apply"
+        },
+        {
+          "kind": "fixed",
+          "scope": "journeys",
+          "text": "exercise Connected free on a private KVM guest and verify scoped teardown"
+        },
+        {
+          "kind": "fixed",
+          "scope": "journeys",
+          "text": "follow the released Core Trio through its full rack lifecycle"
+        },
+        {
+          "kind": "fixed",
+          "scope": "journeys",
+          "text": "verify paid server runs against the served StackKits release and runtime"
         },
         {
           "kind": "fixed",
           "scope": "stackkits",
-          "text": "restore Pages delivery and verify the install zone before Init"
+          "text": "bind runtime consumers to the verified published release"
+        },
+        {
+          "kind": "fixed",
+          "scope": "stackkits",
+          "text": "verify embedded sources and generated inventory when the release contract changes"
         },
         {
           "kind": "fixed",
           "scope": "test-window",
-          "text": "opt test-window-homelab.yml into ancestor main heads and repin test-window.yml to .github"
+          "text": "accept a rack KVM guest's own cleanup receipt as cleanup proof of a failed build service-compat window run"
+        },
+        {
+          "kind": "fixed",
+          "scope": "tool-update",
+          "text": "align rendered application references with catalog updates"
+        },
+        {
+          "kind": "fixed",
+          "scope": "tool-update",
+          "text": "derive Jellyfin and Vaultwarden Compose pins from the catalog"
+        },
+        {
+          "kind": "fixed",
+          "scope": "tool-update",
+          "text": "regenerate application facts with every image bump"
+        },
+        {
+          "kind": "fixed",
+          "scope": "tool-update",
+          "text": "resolve shared Foundation images and preserve observed tags"
         }
       ]
+    },
+    {
+      "version": "v0.68.19",
+      "date": "2026-12-21",
+      "entries": [
+        {
+          "kind": "fixed",
+          "scope": "build",
+          "text": "align StackKits and Homelab builders with Go 1.27.5"
+        }
+      ]
+    },
+    {
+      "version": "v0.68.18",
+      "date": "2026-12-21",
+      "entries": []
+    },
+    {
+      "version": "v0.68.17",
+      "date": "2026-12-21",
+      "entries": []
+    },
+    {
+      "version": "v0.68.16",
+      "date": "2026-12-21",
+      "entries": [
+        {
+          "kind": "fixed",
+          "scope": "stackkits",
+          "text": "verify embedded sources and generated inventory when the release contract changes"
+        }
+      ]
+    },
+    {
+      "version": "v0.68.15",
+      "date": "2026-12-21",
+      "entries": []
+    },
+    {
+      "version": "v0.68.14",
+      "date": "2026-12-21",
+      "entries": [
+        {
+          "kind": "fixed",
+          "scope": "journeys",
+          "text": "exercise Connected free on a private KVM guest and verify scoped teardown"
+        }
+      ]
+    },
+    {
+      "version": "v0.68.13",
+      "date": "2026-12-21",
+      "entries": [
+        {
+          "kind": "fixed",
+          "scope": "stackkits",
+          "text": "bind runtime consumers to the verified published release"
+        }
+      ]
+    },
+    {
+      "version": "v0.68.12",
+      "date": "2026-12-20",
+      "entries": [
+        {
+          "kind": "fixed",
+          "scope": "journeys",
+          "text": "verify paid server runs against the served StackKits release and runtime"
+        }
+      ]
+    },
+    {
+      "version": "v0.68.11",
+      "date": "2026-12-20",
+      "entries": [
+        {
+          "kind": "added",
+          "scope": "guard",
+          "text": "the runtime tree carries and links kombify-connect"
+        },
+        {
+          "kind": "fixed",
+          "scope": "journeys",
+          "text": "follow the released Core Trio through its full rack lifecycle"
+        }
+      ]
+    },
+    {
+      "version": "v0.68.10",
+      "date": "2026-12-20",
+      "entries": [
+        {
+          "kind": "fixed",
+          "scope": "tool-update",
+          "text": "align rendered application references with catalog updates"
+        },
+        {
+          "kind": "fixed",
+          "scope": "tool-update",
+          "text": "derive Jellyfin and Vaultwarden Compose pins from the catalog"
+        }
+      ]
+    },
+    {
+      "version": "v0.68.9",
+      "date": "2026-12-20",
+      "entries": [
+        {
+          "kind": "fixed",
+          "scope": "tool-update",
+          "text": "resolve shared Foundation images and preserve observed tags"
+        }
+      ]
+    },
+    {
+      "version": "v0.68.8",
+      "date": "2026-12-20",
+      "entries": []
+    },
+    {
+      "version": "v0.68.7",
+      "date": "2026-12-20",
+      "entries": []
+    },
+    {
+      "version": "v0.68.6",
+      "date": "2026-12-20",
+      "entries": []
+    },
+    {
+      "version": "v0.68.5",
+      "date": "2026-12-20",
+      "entries": []
+    },
+    {
+      "version": "v0.68.4",
+      "date": "2026-12-19",
+      "entries": [
+        {
+          "kind": "fixed",
+          "scope": "architecture-v2",
+          "text": "keep renderer contract hashes in step with image bumps"
+        }
+      ]
+    },
+    {
+      "version": "v0.68.3",
+      "date": "2026-12-19",
+      "entries": [
+        {
+          "kind": "fixed",
+          "scope": "tool-update",
+          "text": "regenerate application facts with every image bump"
+        }
+      ]
+    },
+    {
+      "version": "v0.68.2",
+      "date": "2026-12-19",
+      "entries": [
+        {
+          "kind": "fixed",
+          "scope": "guard-qualification",
+          "text": "retry keyless signing with fresh cosign runs"
+        }
+      ]
+    },
+    {
+      "version": "v0.68.1",
+      "date": "2026-12-19",
+      "entries": [
+        {
+          "kind": "fixed",
+          "scope": "test-window",
+          "text": "accept a rack KVM guest's own cleanup receipt as cleanup proof of a failed build service-compat window run"
+        }
+      ]
+    },
+    {
+      "version": "v0.68.0",
+      "date": "2026-12-19",
+      "entries": [
+        {
+          "kind": "added",
+          "scope": "federation",
+          "text": "link key, bind and remove with signed statements; revocation closes the link"
+        },
+        {
+          "kind": "added",
+          "scope": "fleet",
+          "text": "member identity join approval, renewal and renewal install (, S1a-2)"
+        },
+        {
+          "kind": "added",
+          "scope": "guard-window",
+          "text": "run scenario q as suite homelab-guard-terminal-executor"
+        },
+        {
+          "kind": "added",
+          "scope": "identity",
+          "text": "add key-bound kombifyid.com sign-in origin, multi-domain addresses and per-zone TinyAuth/Gate"
+        },
+        {
+          "kind": "added",
+          "scope": "identity",
+          "text": "wire per-zone TinyAuth containers, kombifyid.com init/DNS/CA cutover & real-VM Blueprint scenario"
+        },
+        {
+          "kind": "added",
+          "scope": "journey-d",
+          "text": "Homelab reader as a test-window lane; fix(repin): released-CLI gate and seed authoring name their address mode"
+        },
+        {
+          "kind": "added",
+          "scope": "modern-homelab",
+          "text": "Access-Gate-only joined Cloud core (, M2b-1)"
+        },
+        {
+          "kind": "added",
+          "scope": "modern-homelab",
+          "text": "executor, bindings and CLI for the joined Cloud core (, M2b-2)"
+        },
+        {
+          "kind": "added",
+          "scope": "modern",
+          "text": "federation link lease and binding v2 (, S1b-2)"
+        },
+        {
+          "kind": "added",
+          "scope": "test-window",
+          "text": "admit the kombifyid-multidomain Blueprint scenario"
+        },
+        {
+          "kind": "fixed",
+          "scope": "guard-window",
+          "text": "dispatch G10/G11 golden-image lanes natively on GitHub, leaving build service"
+        },
+        {
+          "kind": "fixed",
+          "scope": "homelab-render",
+          "text": "monotonic Render publication — a newer prepared release no longer refuses one already dispatched"
+        },
+        {
+          "kind": "fixed",
+          "scope": "identity",
+          "text": "Home Hub LAN-only routes require the router-injected per-install LAN credential"
+        },
+        {
+          "kind": "fixed",
+          "scope": "installer",
+          "text": "print the Owner passkey link from the Cloud Kit installer"
+        },
+        {
+          "kind": "fixed",
+          "scope": "journey-d",
+          "text": "the Homelab reader signs through step signer 057730ed"
+        },
+        {
+          "kind": "fixed",
+          "scope": "mise",
+          "text": "do not run the tool installer in ci:bootstrap under an offline suite"
+        },
+        {
+          "kind": "fixed",
+          "scope": "os-compat",
+          "text": "fix Blueprint cell summarize/artifact identity and record apply timeout diagnostics"
+        },
+        {
+          "kind": "fixed",
+          "scope": "stackkits",
+          "text": "bind keyed sign-in enrollment and bound release download and host budgets"
+        },
+        {
+          "kind": "fixed",
+          "scope": "stackkits",
+          "text": "check local package for Marketplace Coolify before managed updates and rollback"
+        },
+        {
+          "kind": "fixed",
+          "scope": "stackkits",
+          "text": "pre-pull PocketID Alpine helper and extend restore-activation timeout budget"
+        },
+        {
+          "kind": "fixed",
+          "scope": "wiki",
+          "text": "green main at the Wiki agent surface and refuse a taken-over starter seed"
+        }
+      ]
+    },
+    {
+      "version": "v0.67.19",
+      "date": "2026-12-19",
+      "entries": [
+        {
+          "kind": "fixed",
+          "scope": "identity",
+          "text": "Home Hub LAN-only routes require the router-injected per-install LAN credential"
+        }
+      ]
+    },
+    {
+      "version": "v0.67.18",
+      "date": "2026-12-19",
+      "entries": []
     }
   ],
   "edition": "public",
-  "releaseIndexSha256": "2b91c0ef3fbaecd7dd89f16f1132a9687346299032541788545a7b0e9b12a829"
+  "releaseIndexSha256": "9dd01a458c90b8c567cd8b9fa75fbbf3e4fcc8686cb715afdefd4e3dcd860ed4"
 }

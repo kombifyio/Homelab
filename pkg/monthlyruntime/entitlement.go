@@ -2,7 +2,6 @@ package monthlyruntime
 
 import (
 	"context"
-	"errors"
 	"os"
 	"slices"
 	"strings"
@@ -21,13 +20,12 @@ const (
 )
 
 const (
-	EntitlementKeyAllYouNeedCredits         = "cloud.runtime.credits.ayn"
-	EntitlementReasonOfferingTierRequired   = "offering_tier_entitlement_required"
-	EntitlementReasonOfferingUnsupported    = "managed_offering_unsupported"
-	EntitlementReasonCentronRequiresPremium = "centron_requires_premium"
-	EntitlementReasonDeploymentModeUnknown  = "deployment_mode_unknown"
-	EntitlementRefusalClassEntitlement      = "entitlement"
-	EntitlementRefusalClassProvider         = "unavailable_provider"
+	EntitlementKeyAllYouNeedCredits        = "cloud.runtime.credits.ayn"
+	EntitlementReasonOfferingTierRequired  = "offering_tier_entitlement_required"
+	EntitlementReasonOfferingUnsupported   = "managed_offering_unsupported"
+	EntitlementReasonDeploymentModeUnknown = "deployment_mode_unknown"
+	EntitlementRefusalClassEntitlement     = "entitlement"
+	EntitlementRefusalClassProvider        = "unavailable_provider"
 )
 
 // DeploymentLaneFromMode resolves a DeploymentMode to its typed offering lane.
@@ -86,7 +84,7 @@ func EvaluateManagedRuntimeEntitlement(
 	if LocalManagedRuntimeE2EAllowed() {
 		return ManagedRuntimeEntitlementDecision{ProviderID: canonicalProviderID}
 	}
-	requiredFeatures := RequiredFeatureKeysForProvider(canonicalProviderID)
+	requiredFeatures := RequiredFeatureKeys()
 	if checker == nil {
 		return deniedManagedRuntimeEntitlement(canonicalProviderID, EntitlementReasonCheckerUnavailable, requiredFeatures, nil)
 	}
@@ -104,7 +102,7 @@ func EvaluateManagedRuntimeEntitlement(
 
 // EvaluateManagedRuntimeRenewal decides whether a managed lease of providerID
 // may be renewed from a person's committed entitlement projection (Administration
-// GET /api/v1/entitlements/current). Every key the provider requires must be
+// GET /api/v1/entitlements/current). Every managed-runtime key must be
 // granted. The caller passes only a projection it read successfully: an
 // unreadable projection is unknown, never reaches this decision and therefore
 // neither renews nor shortens anything. The local E2E exception does not apply;
@@ -114,7 +112,7 @@ func EvaluateManagedRuntimeRenewal(providerID string, granted []string) ManagedR
 	if err != nil {
 		return deniedManagedRuntimeEntitlement(providerID, EntitlementReasonProviderUnsupported, nil, nil)
 	}
-	requiredFeatures := RequiredFeatureKeysForProvider(canonicalProviderID)
+	requiredFeatures := RequiredFeatureKeys()
 	held := make(map[string]bool, len(granted))
 	for _, key := range granted {
 		held[strings.TrimSpace(key)] = true
@@ -131,6 +129,29 @@ func EvaluateManagedRuntimeRenewal(providerID string, granted []string) ManagedR
 	return ManagedRuntimeEntitlementDecision{ProviderID: canonicalProviderID, RequiredFeatures: requiredFeatures}
 }
 
+// EvaluateManagedRuntimeOwnOrder decides an order that Homelab sends itself,
+// with no request of the owner behind it, from the same committed projection. It
+// asks for what a person's own order needs: every managed-runtime key, a size
+// the provider has, and the All You Need key above Standard.
+func EvaluateManagedRuntimeOwnOrder(providerID, offeringID string, granted []string) ManagedRuntimeEntitlementDecision {
+	decision := EvaluateManagedRuntimeRenewal(providerID, granted)
+	if decision.Denied {
+		return decision
+	}
+	offering, err := ResolveOffering(offeringID)
+	if err == nil {
+		_, err = PackageForProvider(decision.ProviderID, string(offering.ID))
+	}
+	if err != nil {
+		return deniedManagedRuntimeEntitlement(decision.ProviderID, EntitlementReasonOfferingUnsupported, nil, nil)
+	}
+	if offering.ID != serverruntime.RuntimeOfferingStandard && !slices.Contains(granted, EntitlementKeyAllYouNeedCredits) {
+		return deniedManagedRuntimeEntitlement(decision.ProviderID, EntitlementReasonOfferingTierRequired,
+			append(decision.RequiredFeatures, EntitlementKeyAllYouNeedCredits), []string{EntitlementKeyAllYouNeedCredits})
+	}
+	return decision
+}
+
 func deniedManagedRuntimeEntitlement(providerID, reasonCode string, requiredFeatures, missingFeatures []string) ManagedRuntimeEntitlementDecision {
 	return ManagedRuntimeEntitlementDecision{
 		Denied: true, Message: ManagedRuntimeEntitlementDeniedMessage,
@@ -141,9 +162,6 @@ func deniedManagedRuntimeEntitlement(providerID, reasonCode string, requiredFeat
 
 func EvaluateManagedRuntimeCreateEntitlement(ctx context.Context, checker FeatureChecker, userID string, lane DeploymentLane, providerID, offeringID string) ManagedRuntimeEntitlementDecision {
 	tier := EvaluateManagedRuntimeOfferingEntitlement(ctx, lane, providerID, offeringID)
-	if tier.ReasonCode == EntitlementReasonCentronRequiresPremium {
-		return tier
-	}
 	if decision := EvaluateManagedRuntimeEntitlement(ctx, checker, userID, providerID); decision.Denied {
 		return decision
 	}
@@ -174,20 +192,6 @@ func EvaluateManagedRuntimeOfferingEntitlement(
 	}
 	normalizedLane := DeploymentLane(strings.ToLower(strings.TrimSpace(string(lane))))
 	if _, pkgErr := PackageForProvider(canonicalProviderID, string(offering.ID)); pkgErr != nil {
-		if errors.Is(pkgErr, ErrCentronRequiresPremium) {
-			var missing []string
-			if normalizedLane == DeploymentLaneSaaS && !LocalManagedRuntimeE2EAllowed() {
-				if grants, ok := middleware.SignedEntitlementsFromContext(ctx); !ok || !grants.Has(EntitlementKeyAllYouNeedCredits) {
-					missing = []string{EntitlementKeyAllYouNeedCredits}
-				}
-			}
-			return ManagedRuntimeEntitlementDecision{
-				Denied: true, ProviderID: canonicalProviderID, Message: pkgErr.Error(),
-				ReasonCode: EntitlementReasonCentronRequiresPremium, RefusalClass: EntitlementRefusalClassEntitlement,
-				RequiredFeatures: append(RequiredFeatureKeysForProvider(canonicalProviderID), EntitlementKeyAllYouNeedCredits),
-				MissingFeatures:  missing,
-			}
-		}
 		decision := deniedManagedRuntimeEntitlement(canonicalProviderID, EntitlementReasonOfferingUnsupported, nil, nil)
 		decision.RefusalClass = EntitlementRefusalClassProvider
 		return decision
@@ -199,13 +203,13 @@ func EvaluateManagedRuntimeOfferingEntitlement(
 			ProviderID:       canonicalProviderID,
 			ReasonCode:       EntitlementReasonDeploymentModeUnknown,
 			RefusalClass:     EntitlementRefusalClassEntitlement,
-			RequiredFeatures: slices.Clone(RequiredFeatureKeysForProvider(canonicalProviderID)),
+			RequiredFeatures: RequiredFeatureKeys(),
 		}
 	}
 	if normalizedLane == DeploymentLaneSelfHosted || LocalManagedRuntimeE2EAllowed() {
 		return ManagedRuntimeEntitlementDecision{ProviderID: canonicalProviderID}
 	}
-	required := slices.Clone(RequiredFeatureKeysForProvider(canonicalProviderID))
+	required := RequiredFeatureKeys()
 	if offering.ID == serverruntime.RuntimeOfferingStandard {
 		return ManagedRuntimeEntitlementDecision{ProviderID: canonicalProviderID, RequiredFeatures: required}
 	}

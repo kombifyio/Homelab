@@ -219,21 +219,31 @@ func decodeWalletItemEnvelope(command *agentpb.StackKitCommand, result *agentpb.
 	return envelope.Data, nil
 }
 
+// MemberRecipientStatementAPIVersion is the apiVersion of the recipient
+// statement the Cloud member of a Modern Homelab prints: signed by its member
+// key, plain Site and node, no Owner public key. Home countersigns it before
+// any authority seals to it.
+const MemberRecipientStatementAPIVersion = "stackkit.member-recipient-statement/v1"
+
 // ParseHostDeliveryStatement admits a recipient statement that answers the
-// dispatched challenge and names the node's Site and node.
+// dispatched challenge and names the node's Site and node. A member statement
+// (Modern Cloud) carries no Owner public key; its OwnerPublicKey is empty and
+// callers that seal to an Owner-signed statement must countersign it first.
 func ParseHostDeliveryStatement(command *agentpb.StackKitCommand, result *agentpb.StackKitResult) (HostDeliveryStatement, error) {
 	data, err := decodeWalletItemEnvelope(command, result, agentpb.StackKitOperation_STACKKIT_OPERATION_HOST_DELIVERY_RECIPIENT)
 	if err != nil {
 		return HostDeliveryStatement{}, err
 	}
 	var statement struct {
+		APIVersion  string `json:"apiVersion"`
 		Challenge   string `json:"challenge"`
 		SiteRef     string `json:"siteRef"`
 		NodeRef     string `json:"nodeRef"`
 		OwnerPublic string `json:"ownerPublicKey"`
 	}
 	if json.Unmarshal(data, &statement) != nil || statement.Challenge != command.RecipientChallenge ||
-		statement.SiteRef == "" || statement.NodeRef == "" || statement.OwnerPublic == "" {
+		statement.SiteRef == "" || statement.NodeRef == "" ||
+		(statement.OwnerPublic == "" && statement.APIVersion != MemberRecipientStatementAPIVersion) {
 		return HostDeliveryStatement{}, fmt.Errorf("StackKit host delivery recipient evidence does not answer the dispatched challenge")
 	}
 	return HostDeliveryStatement{Statement: data, SiteRef: statement.SiteRef, NodeRef: statement.NodeRef, OwnerPublicKey: statement.OwnerPublic}, nil

@@ -6,6 +6,7 @@ import (
 	"database/sql/driver"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"sync"
 	"time"
 
@@ -87,7 +88,8 @@ func (p *flyMachinesPostgresCustody) WithGeneration(ctx context.Context, tenantI
 	defer func() { _ = connection.Raw(func(any) error { return driver.ErrBadConn }) }()
 	// Scope the advisory lock key to the authenticated tenant so another tenant
 	// cannot cause worker_busy DoS even if it learns an opaque generation ID.
-	lockKey := "fly-machine:" + tenantID + "\x00" + generationID
+	// The length keeps the two parts apart; PostgreSQL text takes no NUL byte.
+	lockKey := fmt.Sprintf("fly-machine:%d:%s:%s", len(tenantID), tenantID, generationID)
 	var locked bool
 	var backend int
 	if err := connection.QueryRowContext(ctx, `SELECT pg_try_advisory_lock(hashtextextended($1,0)),pg_backend_pid()`, lockKey).Scan(&locked, &backend); err != nil {
@@ -118,18 +120,8 @@ func (p *flyMachinesPostgresCustody) WithGeneration(ctx context.Context, tenantI
 		}
 	}()
 	defer func() { cancel(); <-done }()
-	// Read remaining lifetime from the database verifier, never from untrusted
-	// token claims. Refuse before claiming or dispatching if the synchronous
-	// budget plus receipt margin would exceed the verified database identity.
 	err = session.transaction(ctx, func(tx *sql.Tx) error {
-		var remaining float64
-		if err := tx.QueryRowContext(ctx, `SELECT EXTRACT(EPOCH FROM ((kombify_ctx.verified_context()).expires_at-clock_timestamp()))::double precision`).Scan(&remaining); err != nil {
-			return err
-		}
-		if remaining < (FlyMachinesSynchronousBudget + 30*time.Second).Seconds() {
-			return managedAppRefuse("identity_refresh_required", "retry through Gateway with a fresh database identity before dispatch")
-		}
-		return nil
+		return requireIdentityLifetime(ctx, tx, FlyMachinesSynchronousBudget)
 	})
 	if err != nil {
 		return err
@@ -346,7 +338,7 @@ func (s *flyMachinesPostgresSession) Complete(ctx context.Context, _ FlyMachines
 			}
 		}
 		if request.Action == FlyMachineActionObserve || request.Action == FlyMachineActionDecommission {
-			_, err = tx.ExecContext(ctx, `UPDATE fly_machine_commands SET reconciled=true WHERE tenant_id=$1 AND generation_id=$2 AND result IS NULL`, s.tenant, request.GenerationID)
+			_, err = tx.ExecContext(ctx, `UPDATE fly_machine_commands SET reconciled=true WHERE tenant_id=$1 AND generation_id=$2 AND result IS NULL AND NOT reconciled`, s.tenant, request.GenerationID)
 		}
 		return err
 	})

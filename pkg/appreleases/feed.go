@@ -54,6 +54,7 @@ type Feed struct {
 	SchemaVersion string        `json:"schemaVersion"`
 	GeneratedAt   time.Time     `json:"generatedAt"`
 	Applications  []Application `json:"applications"`
+	Databases     []Database    `json:"databases,omitempty"`
 }
 
 // Application is one watched application entry image.
@@ -68,6 +69,7 @@ type Application struct {
 	ObservedAt    time.Time   `json:"observedAt"`
 	Evidence      []Evidence  `json:"evidence"`
 	Candidates    []Candidate `json:"candidates"`
+	NextMajor     *NextMajor  `json:"nextMajor,omitempty"`
 	Advisories    []Advisory  `json:"advisories"`
 }
 
@@ -95,6 +97,18 @@ type Candidate struct {
 	Tested          bool              `json:"tested"`
 	ReleaseNotesURL string            `json:"releaseNotesUrl,omitempty"`
 	PublishedAt     string            `json:"publishedAt,omitempty"`
+	// FirstObservedAt is when the feed first carried a version whose
+	// publication date nobody records.
+	FirstObservedAt string `json:"firstObservedAt,omitempty"`
+	// PreRelease is upstream's own mark on its GitHub release.
+	PreRelease bool `json:"preRelease,omitempty"`
+}
+
+// NextMajor is the newest stable release above the watched major.
+type NextMajor struct {
+	Version         string `json:"version"`
+	PublishedAt     string `json:"publishedAt"`
+	ReleaseNotesURL string `json:"releaseNotesUrl"`
 }
 
 // Advisory is one upstream security advisory.
@@ -177,6 +191,25 @@ func (r *Reader) Status() Status {
 		r.loading = true
 		go r.refresh()
 	}
+	status := r.snapshotLocked(now)
+	r.mu.Unlock()
+	return status
+}
+
+// Snapshot returns the current verified state without starting a refresh.
+// It is safe to use during a database transaction: it never performs network
+// or database I/O. A missing, failed or stale feed remains unverified.
+func (r *Reader) Snapshot() Status {
+	if r == nil {
+		return Status{Reason: ReasonFeedDisabled}
+	}
+	now := r.now()
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.snapshotLocked(now)
+}
+
+func (r *Reader) snapshotLocked(now time.Time) Status {
 	status := Status{Reason: r.failure, FetchedAt: r.fetched}
 	if r.verified && r.feed != nil {
 		status.GeneratedAt = r.feed.GeneratedAt
@@ -186,7 +219,6 @@ func (r *Reader) Status() Status {
 			status.Verified, status.Reason, status.feed, status.index, status.qualification = true, "", r.feed, r.index, r.qualification
 		}
 	}
-	r.mu.Unlock()
 	return status
 }
 

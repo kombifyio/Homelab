@@ -65,14 +65,24 @@
       config.useCaseSettings?.["smart-home"]?.["instance-origin"] !==
         "existing",
   );
-  const applianceStorage = $derived(
-    inventory?.storage.filter(
+  const hasApplianceStagingStorage = $derived(
+    inventory?.storage.some(
       (item) =>
         item.active === 1 &&
-        ["images", "import", "vztmpl"].every((content) =>
+        (!item.type || item.type === "dir") &&
+        ["import", "vztmpl"].every((content) =>
           item.content.split(",").includes(content),
         ),
-    ) ?? [],
+    ) ?? false,
+  );
+  const applianceStorage = $derived(
+    hasApplianceStagingStorage
+      ? (inventory?.storage.filter(
+          (item) =>
+            item.active === 1 &&
+            item.content.split(",").includes("images"),
+        ) ?? [])
+      : [],
   );
   $effect(() => {
     if (
@@ -92,14 +102,24 @@
       };
     }
   });
-  const storage = $derived(
-    inventory?.storage.filter(
+  const hasStagingStorage = $derived(
+    inventory?.storage.some(
       (item) =>
         item.active === 1 &&
-        item.content.split(",").includes("images") &&
-        item.content.split(",").includes("import") &&
-        item.content.split(",").includes("snippets"),
-    ) ?? [],
+        (!item.type || item.type === "dir") &&
+        ["import", "snippets"].every((content) =>
+          item.content.split(",").includes(content),
+        ),
+    ) ?? false,
+  );
+  const storage = $derived(
+    hasStagingStorage
+      ? (inventory?.storage.filter(
+          (item) =>
+            item.active === 1 &&
+            item.content.split(",").includes("images"),
+        ) ?? [])
+      : [],
   );
   const bridges = $derived(
     inventory?.networks.filter(

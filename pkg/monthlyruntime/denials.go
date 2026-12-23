@@ -70,7 +70,7 @@ func structuredFailureDetails(spec failureEnvelope, extra map[string]any) map[st
 func managedRuntimeProviderID(providerID string) string {
 	providerID = strings.ToLower(strings.TrimSpace(providerID))
 	if providerID == "" {
-		providerID = ProviderCentron
+		providerID = DefaultProviderOrder("")[0]
 	}
 	return providerID
 }
@@ -132,9 +132,9 @@ func DecommissionRefusedDetails(providerID, leaseID string, err error) map[strin
 		}
 	}
 	conflict := refused != nil && refused.ProviderConflict
-	title := "The server could not be removed at the provider"
-	body := "Every cleanup attempt for this server stopped without the provider confirming that it is gone. The server may still be running and billing at the provider."
-	nextSteps := []string{"Retry the decommission " + when + "; each attempt reads the provider again before it deletes anything."}
+	title := "The provider has not removed the server yet"
+	body := "Every attempt so far ended without the provider confirming that the server is gone. Until then it may still be running at the provider."
+	nextSteps := []string{"Kombify tries again by itself " + when + " and reads the provider before it deletes anything. You do not have to do anything."}
 	if conflict {
 		title = "Other resources share this server's provider datacenter"
 		body = "The provider datacenter that kombify created for this server also holds servers or networks kombify did not create. Removing the datacenter would delete them too, so kombify stopped before deleting anything."

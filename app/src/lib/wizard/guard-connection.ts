@@ -1,5 +1,5 @@
 import type { CanonicalServer } from "#lib/api/registry.js";
-import { legacyServerState } from "#lib/api/registry.js";
+import { serverMachineHealthy } from "#lib/api/registry.js";
 import {
   belongsToCurrentConnectionAttempt,
   type CreationOperation,
@@ -29,14 +29,10 @@ export type GuardConnectionSelectionInput = GuardHeartbeatFreshness & {
 const ENROLLING_LIFECYCLE = new Set(["enrolling", "provisioning", "active"]);
 
 export function serverGuardConnectionReady(server: CanonicalServer): boolean {
-  const health = legacyServerState(
-    server.connection.state,
-    server.health.state,
-  );
   const lifecycle = server.lifecycle.state.trim().toLowerCase();
   return (
     Boolean(server.worker_id) &&
-    health === "healthy" &&
+    serverMachineHealthy(server) &&
     ENROLLING_LIFECYCLE.has(lifecycle)
   );
 }

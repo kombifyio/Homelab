@@ -9,7 +9,9 @@
   import { onMount } from "svelte";
   import { EntityActionMenu } from "@kombiverselabs/ui/entity";
   import { UseCaseCardCompact } from "@kombiverselabs/ui/usecase";
-  import { SlidersHorizontal, Trash2 } from "@lucide/svelte";
+  import { EmptyState } from "@kombiverselabs/ui/states";
+  import { Button as LinkButton } from "@kombiverselabs/ui/primitives";
+  import { Plus, SlidersHorizontal, Trash2 } from "@lucide/svelte";
   import { theme } from "#lib/stores/theme.js";
   import { listKitDeployments } from "#lib/api/stacks.js";
   import {
@@ -18,6 +20,7 @@
   } from "#lib/api/useCaseConfiguration.js";
   import {
     configureUseCasesHref,
+    placeUseCasesHref,
     removeUseCasesHref,
   } from "#lib/server-links.js";
   import ErrorCallout from "#lib/components/ui/ErrorCallout.svelte";
@@ -146,12 +149,21 @@
       {retrying}
     />
   {:else if useCases.length === 0}
-    <p
-      class="text-sm text-muted-foreground"
-      data-testid="installed-use-cases-empty"
-    >
-      {tr("ui.installedUseCases.empty")}
-    </p>
+    <div data-testid="installed-use-cases-empty">
+      <EmptyState
+        title={tr("ui.installedUseCases.empty")}
+        description={tr("ui.installedUseCases.emptyBody")}
+      >
+        {#snippet actions()}
+          <span class="contents" data-testid="installed-use-cases-add">
+            <LinkButton href={placeUseCasesHref()} variant="primary">
+              <Plus class="h-4 w-4" aria-hidden="true" />
+              {tr("ui.services.addUseCases")}
+            </LinkButton>
+          </span>
+        {/snippet}
+      </EmptyState>
+    </div>
   {:else}
     <div
       class="grid grid-cols-1 gap-2 sm:grid-cols-[repeat(auto-fill,minmax(19rem,1fr))]"

@@ -74,17 +74,42 @@ type SecurityReport struct {
 }
 
 // BackupReport is the minimal, parsed backup and restore-drill evidence of one
-// observation: timestamps and states, never paths or repository identity.
+// observation: timestamps, states and opaque scoped references.
 type BackupReport struct {
-	Status     string `json:"status"`
-	ReasonCode string `json:"reason_code,omitempty"`
-	Ready      bool   `json:"ready,omitempty"`
+	PhotoLibraries []PhotoLibrary `json:"photo_libraries,omitempty"`
+	Status         string         `json:"status"`
+	ReasonCode     string         `json:"reason_code,omitempty"`
+	Ready          bool           `json:"ready,omitempty"`
 	// SnapshotState and RestoreState are StackKits' own receipt states:
 	// recorded, unverified or clock-skew.
 	SnapshotState  string     `json:"snapshot_state,omitempty"`
 	LastSnapshotAt *time.Time `json:"last_snapshot_at,omitempty"`
 	RestoreState   string     `json:"restore_state,omitempty"`
 	LastRestoreAt  *time.Time `json:"last_restore_at,omitempty"`
+	// DriveCopy is absent from a Guard or StackKits release that does not read
+	// the backup drive.
+	DriveCopy *DriveCopy `json:"drive_copy,omitempty"`
+}
+
+// DriveCopy is what `stackkit drive status` says about the second copy, without
+// the drive's identity or any path.
+type DriveCopy struct {
+	State      string     `json:"state"`
+	Connected  bool       `json:"connected,omitempty"`
+	Running    bool       `json:"running,omitempty"`
+	LastCopyAt *time.Time `json:"last_copy_at,omitempty"`
+}
+
+// DriveCopyNotSelected is the state of a server without a backup drive.
+const DriveCopyNotSelected = "not-selected"
+
+// KnownDriveCopyState reports a state of `stackkit drive status`.
+func KnownDriveCopyState(state string) bool {
+	switch state {
+	case DriveCopyNotSelected, "waiting-for-first-copy", "current", "not-connected", "outdated", "failed":
+		return true
+	}
+	return false
 }
 
 // ErrReportInvalid marks a report the control plane refuses.
@@ -140,7 +165,8 @@ func (r *Report) Validate(now time.Time) error {
 	}
 	if r.Backup != nil {
 		reason := r.Backup.ReasonCode
-		if r.Backup.Status == ObservationObserved && reason == stackkitcommand.PrivilegedRouteOwnerDecision {
+		if r.Backup.Status == ObservationObserved &&
+			(stackkitcommand.RetainedBackupWarning(reason) || reason == stackkitcommand.BackupConfigurationStale) {
 			reason = ""
 		}
 		if err := validateObservation(r.Backup.Status, reason, false); err != nil {
@@ -152,6 +178,9 @@ func (r *Report) Validate(now time.Time) error {
 			default:
 				return invalidReport("receipt state %q is unknown", state)
 			}
+		}
+		if drive := r.Backup.DriveCopy; drive != nil && !KnownDriveCopyState(drive.State) {
+			return invalidReport("the drive copy state is unknown")
 		}
 	}
 	return nil

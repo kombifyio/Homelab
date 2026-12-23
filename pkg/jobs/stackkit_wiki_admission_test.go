@@ -162,7 +162,7 @@ func TestManagedWikiRegistryComparesCommittedSpecBeforeIssuing(t *testing.T) {
 		}
 		cfg := StackKitLifecycleConfig{
 			CustomerRegistrySpec: func(context.Context, StackKitLifecycleRequest) ([]byte, error) { return []byte(noWiki), nil },
-			CustomerRegistryRenew: func(context.Context, StackKitLifecycleRequest, string) (string, error) {
+			CustomerRegistryRenew: func(context.Context, StackKitLifecycleRequest, string, WalletHostTarget) (string, error) {
 				t.Fatal("uncommitted Wiki reached registry issuance")
 				return "", nil
 			},
@@ -400,5 +400,50 @@ func TestAddressNodeStackKitReleaseFitsBrandWordmarkToAddressedCLI(t *testing.T)
 	command = &agentpb.StackKitCommand{Release: pin("v0.64.0"), CandidateSpecJson: candidate}
 	if err := AddressNodeStackKitRelease(t.Context(), "tenant", "agent", command); err != nil || string(command.CandidateSpecJson) != string(candidate) {
 		t.Fatalf("on the wordmark release the candidate must keep its bytes: err=%v candidate=%s", err, command.CandidateSpecJson)
+	}
+}
+
+func TestManagedWikiDokuWikiAdmissionAndRegistry(t *testing.T) {
+	const spec = `{"nodes":[{"id":"home"}],"workloads":{"wiki":{"alternative":"dokuwiki","placement":{"nodeRefs":["home"]}}},"modules":{"stackkits-dokuwiki-runtime":{"computeProfile":"small"}}}`
+	if _, err := PrepareManagedWikiChange(t.Context(), "tenant", "owner", "stack", []byte(noWiki), []byte(spec), false); !errors.Is(err, ErrManagedWikiInstallNotAdmitted) {
+		t.Fatalf("new DokuWiki without admission: %v", err)
+	}
+	if same, err := SameManagedWikiSelection([]byte(spec), []byte(strings.Replace(spec, "small", "large", 1))); err != nil || same {
+		t.Fatalf("DokuWiki module change: same=%v err=%v", same, err)
+	}
+	for _, operation := range []string{StackKitLifecycleApply, StackKitLifecycleApplicationUpdate} {
+		request := wikiRequest()
+		request.CandidateSpecJSON = []byte(spec)
+		request.Operation = operation
+		if operation == StackKitLifecycleApplicationUpdate {
+			request.UseCase = ManagedWikiWorkload
+		}
+		if err := BindManagedWikiLifecycle(t.Context(), &request, []byte(spec)); err != nil {
+			t.Fatal(err)
+		}
+		cfg := StackKitLifecycleConfig{CustomerRegistrySpec: func(context.Context, StackKitLifecycleRequest) ([]byte, error) { return []byte(spec), nil }}
+		if err := renewCustomerRegistryPull(t.Context(), cfg, "job", request, stackkitrelease.Release{}, nil); err != nil {
+			t.Fatalf("%s unexpectedly required registry renewal: %v", operation, err)
+		}
+	}
+	for _, invalid := range []string{strings.Replace(spec, `"placement"`, `"secretRefs":{"registry-auth":"invalid"},"placement"`, 1), strings.Replace(spec, "dokuwiki", "unknown", 1)} {
+		if _, err := customerRegistrySelected([]byte(invalid), "other", "wiki"); err == nil {
+			t.Fatal("accepted invalid Wiki registry selection")
+		}
+	}
+	if selection, err := customerRegistrySelected([]byte(selectedWiki), "home", "wiki"); err != nil || selection != registryCustomerImage {
+		t.Fatalf("native Wiki renewal: %v, %v", selection, err)
+	}
+	if selection, err := customerRegistrySelected([]byte(spec), "other", "wiki"); err != nil || selection != registryAbsent {
+		t.Fatalf("DokuWiki on wrong node: %v, %v", selection, err)
+	}
+}
+
+func TestManagedWikiDokuWikiMultipleSiteNodes(t *testing.T) {
+	const spec = `{"nodes":[{"id":"home-main","siteRef":"home"},{"id":"cloud-edge","siteRef":"cloud"},{"id":"disabled","siteRef":"home","enabled":false}],"workloads":{"wiki":{"alternative":"dokuwiki","placement":{"siteRefs":["home","cloud"]}}}}`
+	for node, want := range map[string]registrySelection{"home-main": registryPublicImage, "cloud-edge": registryPublicImage, "disabled": registryAbsent, "other": registryAbsent} {
+		if got, err := customerRegistrySelected([]byte(spec), node, "wiki"); err != nil || got != want {
+			t.Errorf("%s: selection=%v err=%v", node, got, err)
+		}
 	}
 }

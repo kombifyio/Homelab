@@ -1,6 +1,7 @@
 package monthlyruntime
 
-// Backup product entitlements (photo-vault lifecycle plan, phase 3).
+// Entitlements of the off-site backup copy. The backup on the server itself and
+// on a connected drive depends on no plan (D-2026-12-21-17).
 // Feature keys ride the same Stripe/FGA/Flagship entitlement chain as the
 // managed-runtime keys and resolve at the edge as signed flags. Both default
 // to off in pkg/features, so the gate is fail-closed by construction. Enforcement
@@ -13,27 +14,17 @@ import (
 )
 
 const (
-	// FeatureBackupConfig gates configuration-class backups (starter+).
+	// FeatureBackupConfig gates the off-site copy of configuration (starter+).
 	FeatureBackupConfig = "homelab.backup.config"
-	// FeatureBackupContent gates content-class backups (pro+).
+	// FeatureBackupContent gates the off-site copy of content (pro+).
 	FeatureBackupContent = "homelab.backup.content"
 
 	// BackupCapability names the capability in denial envelopes.
 	BackupCapability = "homelab.backup"
 
-	// BackupEntitlementErrorCode marks a backup request denied by the
+	// BackupEntitlementErrorCode marks an off-site copy denied by the
 	// entitlement gate.
 	BackupEntitlementErrorCode = "backup_entitlement_denied"
-
-	// BackupSizingCeilingBytes is an internal capacity-planning figure, never a
-	// customer limit. Backups are limited by retention (how many daily, weekly
-	// and monthly snapshots a plan keeps), not by gigabytes
-	// (ENTITLEMENTS-ARCHITECTURE.md §12.2.4, owner decision 2026-09-28); no
-	// admission path may deny a backup against it. It survives only as the
-	// quotaBytes basis of the signed restore-drill renewal receipt
-	// (internal/advancedissuer.BackupRenewal), whose contract still requires a
-	// positive ceiling above the measured usage.
-	BackupSizingCeilingBytes = int64(500) << 30
 )
 
 // BackupFeatureChecker matches the feature service surface the route layer
@@ -108,18 +99,18 @@ func (d BackupEntitlementDecision) BackupEntitlementDenialDetails() map[string]a
 		missing = required
 	}
 	return structuredFailureDetails(failureEnvelope{
-		phase: "backup_entitlement", phaseLabel: "Backup availability",
+		phase: "backup_entitlement", phaseLabel: "Copy in another location",
 		errorCode: BackupEntitlementErrorCode, reasonCode: reasonCode,
 		capability: BackupCapability, requiredFeatures: required, missingFeatures: missing,
 		guidance: map[string]any{
-			"title": "Backups are not active for this account",
-			"body":  "This account's plan does not include the requested backup scope. Configuration backups need a starter plan; content backups (your photos and app data) need pro or higher.",
+			"title": "The extra copy in another location is not part of this plan",
+			"body":  "The backup on the server itself and on a connected drive goes on as before; it needs no plan. A further copy in another location needs Starter or higher for settings and Pro or higher for app data.",
 			"next_steps": []string{
-				"Upgrade your plan to enable backups for this stack.",
-				"Ask a workspace admin or kombify support to enable the backup entitlement.",
+				"Upgrade your plan to add the copy in another location.",
+				"Connect a drive to the server for a second copy without a plan.",
 			},
 		},
 	}, map[string]any{
-		"remediation": "Enable the required backup entitlement for this account, or reduce the requested backup scope.",
+		"remediation": "Choose a plan that includes the copy in another location, or copy only the settings there.",
 	})
 }

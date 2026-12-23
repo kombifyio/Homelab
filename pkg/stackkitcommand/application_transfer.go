@@ -9,6 +9,7 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/kombifyio/homelab/pkg/api/agentpb"
 )
@@ -28,6 +29,31 @@ const (
 	// ApplicationTransferPort is the one-shot share port on the source.
 	ApplicationTransferPort         = 8124
 	maxApplicationTransferWorkloads = 32
+	// ApplicationTransferPresignedRelayCapability marks a Guard that moves
+	// relay ciphertext with presigned object-store URLs: it passes no bearer
+	// token to the pinned CLI, because the object store refuses a second
+	// authentication mechanism on a presigned request. A move through such a
+	// relay requires it on both nodes from its first step, so an older Guard
+	// is refused before the source stops.
+	ApplicationTransferPresignedRelayCapability = "stackkit.application-transfer.presigned-relay.v1"
+)
+
+// Relay copy windows, shared by the Guard argv and the control-plane command
+// budget. A presigned move uploads first and downloads after the upload
+// succeeded, each step inside MaxCommandTimeout: transfer-push --ttl ends
+// before the two-hour command cap. The object exists when transfer-fetch
+// starts, so its --wait only widens the download deadline (the CLI ends the
+// whole fetch at --wait plus fifteen minutes); the pinned CLI cannot fail fast
+// on a missing object, it polls a 404 until --wait ends.
+// The in-process bearer-token relay keeps its original windows.
+const (
+	ApplicationTransferPresignedPushTTL   = 115 * time.Minute
+	ApplicationTransferPresignedFetchWait = 75 * time.Minute
+	ApplicationTransferBearerPushTTL      = 10 * time.Minute
+	ApplicationTransferBearerFetchWait    = 5 * time.Minute
+	// ApplicationTransferFetchBodyAllowance is what the pinned CLI adds to
+	// --wait for the download itself (backupexec.LongOperationTimeout).
+	ApplicationTransferFetchBodyAllowance = 15 * time.Minute
 )
 
 // Steps of a native application transfer.
@@ -74,6 +100,7 @@ type ApplicationTransferRequest struct {
 	Peer                        string          `json:"peer,omitempty"`
 	RelayURL                    string          `json:"relayUrl,omitempty"`
 	RelayToken                  string          `json:"relayToken,omitempty"`
+	PresignedRelay              bool            `json:"presignedRelay,omitempty"`
 	AllowInsecureLoopback       bool            `json:"allowInsecureLoopback,omitempty"`
 	Nonce                       string          `json:"nonce,omitempty"`
 	CandidateSpec               json.RawMessage `json:"candidateSpec,omitempty"`
@@ -201,6 +228,9 @@ func (r ApplicationTransferRequest) Validate() error {
 		if r.Step == TransferStepCandidate {
 			need["portableConfiguration"] = true
 		}
+		// The marker binds the presigned-relay capability to the steps
+		// before the export.
+		need["presignedRelay"] = r.PresignedRelay
 	case TransferStepTarget:
 		need["candidateSpec"], need["sourceOwner"], need["expectedSpecHash"], need["portableConfigurationDigest"] = true, true, true, true
 	case TransferStepExport:
@@ -208,11 +238,15 @@ func (r ApplicationTransferRequest) Validate() error {
 	case TransferStepServe:
 		need["operationId"], need["peer"] = true, true
 	case TransferStepPush:
-		need["operationId"], need["relayUrl"], need["relayToken"] = true, true, true
+		// A presigned relay URL carries its own authorization; a bearer
+		// token is the in-process relay's.
+		need["operationId"], need["relayUrl"] = true, true
+		need["relayToken"], need["presignedRelay"] = !r.PresignedRelay, r.PresignedRelay
 	case TransferStepFetch:
 		need["archiveSha256"] = true
-		if r.RelayURL != "" || r.RelayToken != "" {
-			need["relayUrl"], need["relayToken"] = true, true
+		if r.RelayURL != "" || r.RelayToken != "" || r.PresignedRelay {
+			need["relayUrl"] = true
+			need["relayToken"], need["presignedRelay"] = !r.PresignedRelay, r.PresignedRelay
 		} else {
 			need["peer"] = true
 		}
@@ -229,7 +263,7 @@ func (r ApplicationTransferRequest) Validate() error {
 		"useCase": r.UseCase != "" || len(r.Workloads) != 0, "candidateSpec": len(r.CandidateSpec) != 0, "sourceOwner": r.SourceOwner != "",
 		"sourceFingerprint": r.SourceFingerprint != "", "destinationOwner": r.DestinationOwner != "", "destinationFingerprint": r.DestinationFingerprint != "",
 		"transferId": r.TransferID != "", "archiveSha256": r.ArchiveSHA256 != "", "expectedPlanHash": r.ExpectedPlanHash != "", "peer": r.Peer != "",
-		"relayUrl": r.RelayURL != "", "relayToken": r.RelayToken != "",
+		"relayUrl": r.RelayURL != "", "relayToken": r.RelayToken != "", "presignedRelay": r.PresignedRelay,
 		"nonce": r.Nonce != "", "destinationAdmission": len(r.DestinationAdmission) != 0, "sourceReceipt": len(r.SourceReceipt) != 0,
 		"targetOutcome": len(r.TargetOutcome) != 0, "operationId": r.OperationID != "", "expectedSpecHash": r.ExpectedSpecHash != "",
 		"portableConfiguration": len(r.PortableConfiguration) != 0, "portableConfigurationDigest": r.PortableConfigurationDigest != "",
@@ -282,6 +316,14 @@ func (r ApplicationTransferRequest) Validate() error {
 	if r.RelayURL != "" {
 		if err := ValidateApplicationTransferRelayURL(r.RelayURL, r.AllowInsecureLoopback); err != nil {
 			return err
+		}
+		if r.PresignedRelay {
+			if err := ValidateApplicationTransferPresignedURL(r.RelayURL); err != nil {
+				return err
+			}
+			if r.AllowInsecureLoopback {
+				return fmt.Errorf("a presigned transfer relay URL is never a loopback URL")
+			}
 		}
 	}
 	if r.RelayToken != "" {
@@ -368,6 +410,21 @@ func ValidateApplicationTransferRelayURL(raw string, allowInsecureLoopback bool)
 	default:
 		return fmt.Errorf("the transfer relay URL must use https")
 	}
+}
+
+// ValidateApplicationTransferPresignedURL admits one SigV4 presigned https
+// object URL: the signature travels in the query, so the request carries no
+// other credential.
+func ValidateApplicationTransferPresignedURL(raw string) error {
+	parsed, err := url.Parse(strings.TrimSpace(raw))
+	if err != nil || !strings.EqualFold(parsed.Scheme, "https") || parsed.Host == "" || parsed.User != nil || parsed.Fragment != "" {
+		return fmt.Errorf("the presigned transfer relay URL must be an https URL")
+	}
+	query := parsed.Query()
+	if query.Get("X-Amz-Algorithm") != "AWS4-HMAC-SHA256" || query.Get("X-Amz-Signature") == "" || query.Get("X-Amz-Credential") == "" || query.Get("X-Amz-Expires") == "" {
+		return fmt.Errorf("the presigned transfer relay URL carries no SigV4 query signature")
+	}
+	return nil
 }
 
 // ValidateApplicationTransferRelayToken bounds one single-use bearer relay token.

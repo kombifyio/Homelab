@@ -43,15 +43,18 @@ origin from that installation's own-server setup.
 
 Homelab Runtime is open source and keeps runtime data, identity, credentials and
 infrastructure authority with the operator. The self-hosted edition runs with
-`KOMBIFY_EDITION=selfhost-oss` (the default) and needs no kombify account and no
-hosted kombify service.
+`KOMBIFY_EDITION=selfhost-oss` and needs no kombify account and no hosted
+kombify service. The compose file sets it; set it yourself when you start
+Homelab Runtime another way, or the buttons that restart, stop and start an app
+are refused.
 
 ```bash
 cd deploy/selfhosted
 cp .env.example .env
 # When building from a source checkout, set IMAGE_TAG to a published vX.Y.Z tag.
 # The .env.example attached to a GitHub Release already contains that tag.
-# Generate one value each for HOMELAB_V2_SESSION_SECRET and POSTGRES_PASSWORD:
+# Generate one value each for HOMELAB_V2_SESSION_SECRET, POSTGRES_PASSWORD,
+# HOMELAB_DATABASE_PASSWORD and HOMELAB_WORKER_TOKEN_SECRET:
 openssl rand -hex 32
 # Generate HOMELAB_ENCRYPTION_KEY (exactly 32 text bytes):
 openssl rand -base64 24
@@ -61,11 +64,17 @@ docker compose up -d
 The default binds the HTTP and gRPC ports to localhost. Configure a trusted
 reverse proxy and HTTPS before exposing the service beyond the host.
 
-Keep the three generated secrets in `.env` stable and preserve them alongside
+Keep the five generated secrets in `.env` stable and preserve them alongside
 your data backups. `HOMELAB_ENCRYPTION_KEY` protects Wallet credentials and
 the installation's Advanced signing key; replacing it makes retained secrets
 unreadable. Runtime identity and monitoring data live in `homelab-data`, and
-control-plane state lives in `homelab-postgres-data`.
+control-plane state lives in `homelab-postgres-18-data`.
+
+Homelab runs with a restricted database login that cannot change the schema or
+its own rights. Before every start the service `homelab-database` prepares that
+login, applies the migrations of the release and ends; only this service gets the
+database administrator password (`POSTGRES_PASSWORD`). If Homelab does not start,
+read `docker compose logs homelab-database` first.
 
 The container starts as root to repair ownership under `HOMELAB_DATA_DIR`
 (`/data` by default), then runs Homelab as UID `10001`, GID `10001`.
@@ -107,15 +116,132 @@ retry the same chosen email and password. The canonical owner must authenticate
 before setup can finish; another email/password cannot replace it. The Windows
 local client continues using its automatic OS-custodied device session.
 
+### Update
+
+These steps update an installation of 0.51 or later. Homelab is not available
+until the last step ends. Run them one after the other in the same terminal, in
+the directory that holds your `docker-compose.yml` and `.env`.
+
+An installation of 0.49 or earlier (then named Techstack) uses other names for
+its settings and volumes and cannot be updated this way. Leave it as it is and
+install this release in another directory.
+
+#### 1. Stop Homelab
+
+The backup and the move to a newer PostgreSQL need a stopped database.
+
+```bash
+docker compose down
+```
+
+#### 2. Make a backup
+
+This copies the settings, the runtime data and the database into a new directory.
+It holds your secrets, so keep it private. Go on only when the last line is
+`Backup complete`.
+
+```bash
+backup="backup-$(date +%Y%m%d-%H%M%S)"
+mkdir -m 700 "$backup" &&
+cp -a docker-compose*.yml .env "$backup/" &&
+docker compose run --rm --no-deps -T --entrypoint tar homelab -czf - -C /data . > "$backup/homelab-data.tar.gz" &&
+docker compose run --rm --no-deps -T --entrypoint tar postgres -czf - -C /var/lib/postgresql . > "$backup/database.tar.gz" &&
+echo "Backup complete: $backup"
+```
+
+#### 3. Take over the new release
+
+Name the release you update to in the first line. The other lines replace
+`docker-compose.yml`, set the new `IMAGE_TAG` and add the two secrets that
+installations before 0.63 do not have yet.
+
+```bash
+release=vX.Y.Z
+curl -fL -o docker-compose.yml "https://github.com/kombifyio/Homelab/releases/download/$release/docker-compose.yml" &&
+sed -i "s/^IMAGE_TAG=.*/IMAGE_TAG=$release/" .env &&
+for name in HOMELAB_DATABASE_PASSWORD HOMELAB_WORKER_TOKEN_SECRET; do
+  grep -q "^$name=." .env || printf '\n%s=%s\n' "$name" "$(openssl rand -hex 32)" >> .env
+done
+```
+
+If you had changed `docker-compose.yml`, make your changes again in the new file.
+Leave out what you had added, there or in a `docker-compose.override.yml`, only
+to make 0.51 to 0.57.3 start: the new file contains it.
+
+#### 4. Start Homelab
+
+```bash
+docker compose pull
+docker compose up -d
+```
+
+The restricted database login is created by this start, also in a database that an
+earlier release filled; its tables and data stay and need no manual SQL.
+
+The database is PostgreSQL 18. An installation that still has PostgreSQL 17 is
+moved by this start: it exports a copy of the old database, imports the export
+into the new volume `homelab-postgres-18-data` and compares every table before
+the new database opens. Until it is finished this needs free disk space of about
+twice the size of the database. Follow it with:
+
+```bash
+docker compose logs postgres-17-export postgres-18-import
+```
+
+If a step fails, Homelab does not start and the reason is in these logs. The old
+volume `homelab-postgres-data` is mounted read-only and never changed. Correct
+the cause and run `docker compose up -d` again, or go back to the release before
+as described below.
+
+- `HOMELAB_EXPECTED_DATABASE_IDENTITY`, if you set it, needs the new value that
+  the import prints. Homelab refuses to start with the old one.
+- Roles, passwords, `ALTER SYSTEM` settings and `pg_hba.conf` move along. Changes
+  made by hand in `postgresql.conf` do not; repeat them in the new volume.
+- When PostgreSQL 17 ran again after the move, both volumes hold different data
+  and the next update stops. Run `docker compose down`, then remove the volume you
+  do not want to keep with `docker volume rm`: the 18 volume to move the
+  PostgreSQL 17 data again, the 17 volume to stay on 18.
+
+Keep the old volume until you have checked the installation and made a new
+backup. Then `docker compose down`, remove it with `docker volume rm` (its name
+ends in `_homelab-postgres-data`) and start again.
+
+#### If 0.51 to 0.57.3 never started
+
+The `docker-compose.yml` of these releases misses a setting. PostgreSQL starts,
+but `homelab` restarts again and again and logs
+`hosted runtime requires HOMELAB_DATABASE_MIGRATION_MODE=verify`. Do the same four
+steps with the same `.env`; the database is still empty and nothing is lost. Then
+set up the owner as after a new installation, starting with
+`docker compose exec --user 10001:10001 homelab /app/homelab owner bootstrap`.
+
+#### Go back
+
+To return everything to the state of the backup, name its directory in the first
+line. `docker compose down --volumes` deletes the present data of this installation;
+it runs only when both archives of the backup are there.
+
+```bash
+backup=backup-YYYYMMDD-HHMMSS
+tar -tzf "$backup/homelab-data.tar.gz" > /dev/null &&
+tar -tzf "$backup/database.tar.gz" > /dev/null &&
+docker compose down --volumes &&
+cp -a "$backup"/docker-compose*.yml "$backup"/.env . &&
+docker compose run --rm --no-deps -T --entrypoint tar homelab -xzf - -C /data < "$backup/homelab-data.tar.gz" &&
+docker compose run --rm --no-deps -T --entrypoint tar postgres -xzf - -C /var/lib/postgresql < "$backup/database.tar.gz" &&
+docker compose up -d
+```
+
 ## Windows local client
 
 Download `kombify-Homelab-Setup.exe` from the
 [latest release](https://github.com/kombifyio/Homelab/releases/latest) and
 compare its SHA-256 with `SHA256SUMS.txt` from the same release. The
 installer contains the server, the operator UI, and the database runtime; no
-kombify account is required. Windows releases are intentionally unsigned and
-include `UNSIGNED-WINDOWS-RELEASE.txt`; Windows SmartScreen may ask for
-confirmation. A code-signing certificate is not a release prerequisite.
+kombify account is required. The setup is signed: Windows names
+`MARCEL KOMBAECHER, Softwaredevelopkment` as its publisher. A release whose
+Windows files are not signed says so in its text and carries
+`UNSIGNED-WINDOWS-RELEASE.txt`; Windows then names the publisher as unknown.
 
 ## Contributing and building from source
 
@@ -129,7 +255,7 @@ licenses of the bundled packages.
 - Documentation: [docs.kombify.io](https://docs.kombify.io)
 - Support: `SUPPORT.md`
 - Security reports: `SECURITY.md` (private vulnerability reporting or e-mail, never a public issue)
-- License: `LICENSE` (dual Apache 2.0 / GPLv3, at your choice); the bundled
+- License: `LICENSING.md` (dual Apache 2.0 / GPLv3, at your choice); the bundled
   Go source and npm release tarballs are listed with their licenses in
   `BUNDLED-PACKAGES.md`.
 

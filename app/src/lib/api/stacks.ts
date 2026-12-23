@@ -9,6 +9,10 @@
 import { ApiRequestError, fetchApi, parseApiErrorResponse } from "./client";
 import { fetchWithSessionRenewal } from "#lib/auth/session-renewal.svelte.js";
 import { tr } from "#lib/i18n.svelte.js";
+import type {
+  ManagedProviderID,
+  RuntimeOfferingID,
+} from "#lib/wizard/types.js";
 import { clearCreatingSessionState } from "#lib/logout-cleanup.js";
 import {
   normalizeServerOutcome,
@@ -179,8 +183,40 @@ export interface KitDeployment {
   legacy?: boolean;
   /** Protected public-demo anchor stack; destroy is disabled for it. */
   demo_anchor?: boolean;
+  /** A Modern Homelab's connection between home and cloud (S7). */
+  federation_link?: KitDeploymentFederationLink;
   created_at: string;
   updated_at: string;
+}
+
+/**
+ * What the homelab header shows for a Modern Homelab's connection, decided
+ * by the server: connected only with a recent verified check and both
+ * servers online.
+ */
+export interface KitDeploymentFederationLink {
+  status: "connected" | "checking" | "disconnected" | "needs_person";
+  reason_code: string;
+  server_id: string;
+  server_name: string;
+  observed_at: string;
+  /** The Cloud server's confirmation at home (S6a2); absent when unknown. */
+  member?: KitDeploymentMemberConfirmation;
+}
+
+/**
+ * How far the person's confirmation of the Cloud server at home got:
+ * waiting (with the last attempt's reason), awaiting_approval (with the code
+ * the home server's Hub shows), confirming or installed (no person needed),
+ * joined.
+ */
+export interface KitDeploymentMemberConfirmation {
+  state: "waiting" | "awaiting_approval" | "confirming" | "installed" | "joined";
+  code?: string;
+  reason_code?: string;
+  /** The server the reason names, when it is known. */
+  server_name?: string;
+  job_id?: string;
 }
 
 export interface StackJobAcceptedResponse {
@@ -315,6 +351,57 @@ export function stackKitRecoveryPoints(
       },
     ];
   });
+}
+
+/**
+ * The newest copy of this server's backup in its attached remote store, as
+ * the node's backup status last reported it. State "" names an attached
+ * store no copy has reached yet. Null when the server has no attached store
+ * (its backup stays local) or the evidence does not answer this job.
+ */
+export interface StackKitOffsiteCopy {
+  state: "succeeded" | "failed" | "running" | "";
+  /** Snapshot time of a finished copy, ISO 8601. */
+  time?: string;
+}
+
+export function stackKitOffsiteCopy(
+  jobResult: unknown,
+  agentId: string,
+  stackId: string,
+): StackKitOffsiteCopy | null {
+  const result = backupRecord(jobResult);
+  if (
+    !stackKitBackupResultMatchesScope(
+      result,
+      stackId,
+      agentId,
+      "backup_status",
+    ) ||
+    result?.success !== true
+  )
+    return null;
+  const command = backupRecord(result.command_result);
+  if (
+    command?.schemaVersion !== "stackkit.command-result/v1" ||
+    command.command !== "stackkit backup status" ||
+    command.status !== "success"
+  )
+    return null;
+  const offsite = backupRecord(backupRecord(command.data)?.offsite);
+  if (!offsite) return null;
+  if (
+    offsite.state !== "succeeded" &&
+    offsite.state !== "failed" &&
+    offsite.state !== "running" &&
+    offsite.state !== ""
+  )
+    return null;
+  const copy: StackKitOffsiteCopy = { state: offsite.state };
+  if (typeof offsite.time === "string" && Number.isFinite(Date.parse(offsite.time)))
+    copy.time = offsite.time;
+  if (copy.state === "succeeded" && !copy.time) return null;
+  return copy;
 }
 
 /** Job completion becomes a staged restore only with matching node evidence. */
@@ -617,7 +704,11 @@ export interface StackRolloutContinuationResponse extends StackJobAcceptedRespon
 export interface RetryStackRolloutRequest {
   /** The failed deploy job; omitted only for a privileged route settlement. */
   source_job_id?: string;
-  lease_id: string;
+  /**
+   * The managed lease of the failed rollout. A Modern Homelab omits it when
+   * neither server was rented; the retry is then bound to the recorded servers.
+   */
+  lease_id?: string;
   candidate_spec?: Record<string, unknown>;
   owner_approved?: boolean;
 }
@@ -637,6 +728,28 @@ export interface PrivilegedRouteOption {
   candidate_spec: Record<string, unknown>;
   notices: PrivilegedRouteNotice[];
   fresh_second_factor: boolean;
+  /** Each setting the candidate corrects. */
+  changes: StackSpecFieldChange[] | null;
+  /**
+   * Whether the installed StackKits release puts this candidate in place of
+   * the stored StackSpec; "unverified" when it could not be asked,
+   * "not_applied" when Homelab has no applied setup of the server on record,
+   * "on_server" when only the server itself can take this choice.
+   */
+  correction:
+    | "ready"
+    | "not_supported"
+    | "unverified"
+    | "not_applied"
+    | "on_server"
+    | string;
+}
+
+/** Without `stored` the setting is new, without `proposed` it is dropped. */
+export interface StackSpecFieldChange {
+  field: string;
+  stored?: unknown;
+  proposed?: unknown;
 }
 
 /**
@@ -645,7 +758,11 @@ export interface PrivilegedRouteOption {
  */
 export interface PrivilegedRouteDecision {
   access_policy_refs: string[];
+  /** Every stored setting the current release does not accept. */
+  refused_fields: string[] | null;
   options: PrivilegedRouteOption[];
+  /** Set while the server has not applied a choice already sent to it. */
+  attempt?: "running" | "failed" | string;
 }
 
 export interface RepairStackComponentRequest {
@@ -687,6 +804,20 @@ export interface MonthlyRuntimePackage {
   region?: string;
 }
 
+/** One place managed servers are offered in; the size and its price are the same everywhere. */
+export interface ManagedServerLocation {
+  id: string;
+  /** ISO 3166-1 alpha-2. */
+  country_code: string;
+  place: string;
+  /** Whether the servers here stand inside the European Union. */
+  eu: boolean;
+  /** The location of an order that names none. */
+  default?: boolean;
+  /** Provider id to its region here; a provider that is absent does not build here. */
+  provider_regions: Record<string, string>;
+}
+
 export interface MonthlyRuntimeOffering {
   id: string;
   name: string;
@@ -694,6 +825,10 @@ export interface MonthlyRuntimeOffering {
   image?: string;
   /** Provider id to the package it provisions; absent where it has none for this offering. */
   provider_packages?: Record<string, MonthlyRuntimePackage>;
+  /** Every provider of this offering, default first. */
+  provider_order?: string[];
+  /** Every place this account can choose, default first. */
+  locations?: ManagedServerLocation[];
 }
 
 export interface MonthlyRuntimeStatus {
@@ -1082,6 +1217,8 @@ export interface StackServerDetailsPayload {
   health: StackServerHealth;
   monitoring: StackOperationMonitoring;
   privileged_route_decision?: PrivilegedRouteDecision;
+  /** The stored StackSpec v2 a change set starts from. */
+  stack_spec?: Record<string, unknown>;
 }
 
 export interface StackServerCheck {
@@ -1153,7 +1290,7 @@ export interface AddManagedRuntimeServerRequest {
   runtime_slot_key?: string;
   node_role?: "foundation" | "worker" | "storage" | string;
   runtime_offering_id?: string;
-  provider_id: "centron" | "ionos";
+  provider_id: ManagedProviderID;
   ionos_datacenter?: string;
   provider_region?: string;
   stackkit?: string;
@@ -1169,7 +1306,7 @@ export interface AddManagedRuntimeServerResponse {
   runtime_server_id: string;
   resource_generation_id: string;
   operation_id: string;
-  provider_id: "centron" | "ionos";
+  provider_id: ManagedProviderID;
   ionos_datacenter?: string;
   provider_region?: string;
   node_role: string;
@@ -1258,6 +1395,23 @@ export function applyOrphanCleanup(
   return requestOrphanCleanup("apply", digest, stackId);
 }
 
+/**
+ * Starts the confirmation of a Modern Homelab's Cloud server at home: the
+ * person then approves it with a passkey in the home server's Hub. Every start
+ * is a new job; the code stays the same while the request is open.
+ */
+export async function confirmCloudServerAtHome(
+  kitDeploymentId: string,
+): Promise<StackJobAcceptedResponse> {
+  return apiRequest<StackJobAcceptedResponse>(
+    "POST",
+    `/api/v1/homelab/kit-deployments/${encodeURIComponent(kitDeploymentId)}/identity-join`,
+    JSON.stringify({ owner_approved: true }),
+    undefined,
+    { "Idempotency-Key": crypto.randomUUID() },
+  );
+}
+
 export async function deployStack(
   stackId: string,
   idempotencyKey?: string,
@@ -1336,9 +1490,17 @@ export async function repairStackComponent(
   );
 }
 
+/** What a deletion does to the homelab's servers. */
+export type ServerDisposition = "kept" | "deleted";
+
 export interface DestroyStackOptions {
   /** Every offline server of the stack, by id, after the API asked for it. */
   confirmServerIds?: string[];
+  /**
+   * What the dialog told the owner happens to the servers. The backend refuses
+   * with `server_disposition_changed` when it handles them the other way.
+   */
+  serverDisposition?: ServerDisposition;
 }
 
 // destroyStack tears down the stack's runtime resources and removes the entry
@@ -1352,13 +1514,33 @@ export async function destroyStack(
 ): Promise<StackJobAcceptedResponse> {
   const encoded = encodeURIComponent(stackId);
   const confirm = options?.confirmServerIds ?? [];
+  const body: Record<string, unknown> = {};
+  if (confirm.length > 0)
+    body.offline_removal = { confirm_server_ids: confirm };
+  if (options?.serverDisposition)
+    body.server_disposition = options.serverDisposition;
   return apiRequest<StackJobAcceptedResponse>(
     "POST",
     `/api/v1/stacks/${encoded}/destroy`,
-    confirm.length > 0
-      ? JSON.stringify({ offline_removal: { confirm_server_ids: confirm } })
-      : undefined,
+    Object.keys(body).length > 0 ? JSON.stringify(body) : undefined,
   );
+}
+
+// serverDispositionFromDestroyError returns what the deletion really does to
+// the servers when the backend refused a destroy because the dialog said the
+// opposite (`server_disposition_changed`); null for any other error.
+export function serverDispositionFromDestroyError(
+  details: unknown,
+): ServerDisposition | null {
+  if (typeof details !== "object" || details === null) return null;
+  const { reason_code: reason, server_disposition: disposition } = details as {
+    reason_code?: unknown;
+    server_disposition?: unknown;
+  };
+  if (reason !== "server_disposition_changed") return null;
+  return disposition === "kept" || disposition === "deleted"
+    ? disposition
+    : null;
 }
 
 export interface OfflineStackServer {
@@ -1372,22 +1554,131 @@ export interface OfflineStackServer {
 export function offlineServersFromDestroyError(
   details: unknown,
 ): OfflineStackServer[] {
+  return destroyRefusalServers(details, [
+    "server_absence_confirmation_required",
+    "offline_removal_unconfirmed_server",
+  ]);
+}
+
+// guardServersFromDestroyError returns the servers whose Guard must be updated
+// before a Modern Homelab can be deleted (refused before anything changed).
+export function guardServersFromDestroyError(
+  details: unknown,
+): OfflineStackServer[] {
+  return destroyRefusalServers(details, ["guard_update_required"]);
+}
+
+function destroyRefusalServers(
+  details: unknown,
+  reasons: readonly string[],
+): OfflineStackServer[] {
   if (typeof details !== "object" || details === null) return [];
   const { reason_code: reason, servers } = details as {
     reason_code?: unknown;
     servers?: unknown;
   };
-  if (
-    reason !== "server_absence_confirmation_required" &&
-    reason !== "offline_removal_unconfirmed_server"
-  )
-    return [];
+  if (typeof reason !== "string" || !reasons.includes(reason)) return [];
   if (!Array.isArray(servers)) return [];
   return servers.flatMap((server): OfflineStackServer[] => {
     if (typeof server !== "object" || server === null) return [];
     const { id, name } = server as { id?: unknown; name?: unknown };
     if (typeof id !== "string" || id === "") return [];
     return [{ id, name: typeof name === "string" && name !== "" ? name : id }];
+  });
+}
+
+/**
+ * A homelab on a server kombify leases at a provider, as the destroy decides
+ * it: a recorded lease or a managed choice of server. Every other homelab runs
+ * on the owner's own servers, which a deletion never deletes.
+ */
+export function isManagedDeployment(deployment: KitDeployment): boolean {
+  const value = (field: string | undefined) =>
+    (field ?? "").trim().toLowerCase();
+  return (
+    value(deployment.lease_id) !== "" ||
+    value(deployment.provider_id) !== "" ||
+    value(deployment.server_provisioning_mode) === "kombify-cloud" ||
+    ["monthly-runtime", "managed-cloud"].includes(
+      value(deployment.server_mode),
+    ) ||
+    value(deployment.runtime_lane) === "monthly-runtime"
+  );
+}
+
+/** A Modern Homelab (one server at home, one Cloud server). */
+export function isModernDeployment(deployment: KitDeployment): boolean {
+  return [
+    deployment.stackkit_id,
+    deployment.catalog_ref,
+    deployment.stackkit_catalog_ref,
+  ].some((ref) => (ref ?? "").trim().toLowerCase() === "modern-homelab");
+}
+
+/** State of one removal step on one server of a Modern Homelab deletion. */
+export type ModernTeardownStepState =
+  | "pending"
+  | "removed"
+  | "none"
+  | "gone"
+  | "not_bound"
+  | "failed";
+
+/**
+ * One server's row of a Modern Homelab deletion. `access` (the Cloud server's
+ * access to the home network, revoked on the home server) is on the home row.
+ */
+export interface ModernTeardownServer {
+  role: "home" | "cloud";
+  serverId?: string;
+  access?: ModernTeardownStepState;
+  link: ModernTeardownStepState;
+  workloads: ModernTeardownStepState;
+  reason?: string;
+}
+
+const MODERN_TEARDOWN_STATES: readonly ModernTeardownStepState[] = [
+  "pending",
+  "removed",
+  "none",
+  "gone",
+  "not_bound",
+  "failed",
+];
+
+function modernTeardownState(
+  value: unknown,
+): ModernTeardownStepState | undefined {
+  return MODERN_TEARDOWN_STATES.find((state) => state === value);
+}
+
+// modernTeardownFromResult reads the per-server record a destroy job keeps
+// under `modern_teardown`; empty for any other deletion.
+export function modernTeardownFromResult(
+  result: unknown,
+): ModernTeardownServer[] {
+  if (typeof result !== "object" || result === null) return [];
+  const record = (result as { modern_teardown?: unknown }).modern_teardown;
+  if (typeof record !== "object" || record === null) return [];
+  const servers = (record as { servers?: unknown }).servers;
+  if (!Array.isArray(servers)) return [];
+  return servers.flatMap((server): ModernTeardownServer[] => {
+    if (typeof server !== "object" || server === null) return [];
+    const row = server as Record<string, unknown>;
+    const role = row.role === "home" || row.role === "cloud" ? row.role : null;
+    const link = modernTeardownState(row.link);
+    const workloads = modernTeardownState(row.workloads);
+    if (!role || !link || !workloads) return [];
+    return [
+      {
+        role,
+        serverId: typeof row.server_id === "string" ? row.server_id : undefined,
+        access: modernTeardownState(row.access),
+        link,
+        workloads,
+        reason: typeof row.reason === "string" ? row.reason : undefined,
+      },
+    ];
   });
 }
 
@@ -1583,10 +1874,14 @@ export async function recreateMonthlyRuntime(
 /**
  * Whether the account's plan includes a managed server. `none` is the verified
  * answer that its signed budget holds zero (a plan can carry the managed
- * runtime features and still include no server); `unknown` is every answer
- * that proves neither.
+ * runtime features and still include no server). A tier refusal is specific
+ * to the selected size. `unknown` is an inconclusive check.
  */
-export type ManagedServerAllowance = "included" | "none" | "unknown";
+export type ManagedServerAllowance =
+  | "included"
+  | "none"
+  | "tier_required"
+  | "unknown";
 
 /**
  * Asks the read-only authority preflight of a managed server create
@@ -1594,20 +1889,33 @@ export type ManagedServerAllowance = "included" | "none" | "unknown";
  * `cloud.runtime.credits` budget and reserves nothing.
  */
 export async function readManagedServerAllowance(
-  providerId: string,
+  providerId: ManagedProviderID,
+  offeringId: RuntimeOfferingID,
 ): Promise<ManagedServerAllowance> {
-  const query = new URLSearchParams({ provider_id: providerId });
+  const query = new URLSearchParams({
+    provider_id: providerId,
+    runtime_offering_id: offeringId,
+  });
   try {
-    await apiRequest<unknown>(
+    const proof = await apiRequest<Record<string, unknown>>(
       "GET",
       `/api/v1/managed-runtimes/authority?${query}`,
     );
-    return "included";
+    return proof?.provider_id === providerId &&
+      proof.budget_key === "cloud.runtime.credits" &&
+      proof.decision_source ===
+        "edge_v2_entitlement+signed_budget:cloud.runtime.credits#managed_servers" &&
+      proof.request_bound === true &&
+      proof.admission_preflight === true
+      ? "included"
+      : "unknown";
   } catch (err) {
     const details =
       err instanceof ApiRequestError && err.status === 403
         ? (err.details as { reason_code?: unknown; limit?: unknown } | null)
         : null;
+    if (details?.reason_code === "offering_tier_entitlement_required")
+      return "tier_required";
     // A full budget answers with the same reason and its limit above zero.
     return details?.reason_code === "max_servers_reached" && details.limit === 0
       ? "none"
@@ -1622,6 +1930,14 @@ export async function getMonthlyRuntimeOfferings(): Promise<
     "GET",
     "/api/v1/monthly-runtimes/offerings",
   );
+}
+
+/** Provider-wide availability for fresh managed server creation. */
+export interface ManagedProviderAvailability {
+  state: "available" | "unavailable" | "unknown";
+  reason_code?: string;
+  checked_at?: string;
+  retry_at?: string;
 }
 
 /** Homelab's create protection for one provider and region of the account. */
@@ -1643,13 +1959,16 @@ export interface ManagedCreationPause {
     window_seconds: number;
     cooldown_seconds: number;
   };
+  provider_availability?: ManagedProviderAvailability;
 }
 
 export async function getManagedCreationPause(
   providerId: string,
   region: string,
+  offeringId?: string,
 ): Promise<ManagedCreationPause> {
   const query = new URLSearchParams({ provider_id: providerId, region });
+  if (offeringId) query.set("offering_id", offeringId);
   return apiRequest<ManagedCreationPause>(
     "GET",
     `/api/v1/runtime/creation-pauses?${query}`,

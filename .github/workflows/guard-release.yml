@@ -21,7 +21,7 @@ name: Guard release
 #                      artifact digests. Never serve it on Stable;
 #                      revoke an individual candidate by its binary digest.
 #   schedule           mode "refresh": re-signs the manifest of the Guard version
-#                      pinned in the Dockerfile from its published binaries, so
+#                      pinned in the release matrix from its published binaries, so
 #                      the freshness window never lapses and revocations in
 #                      guard-release-policy.json reach the control plane within a
 #                      day. It never builds or publishes a binary. Runs in the
@@ -350,8 +350,9 @@ jobs:
           guard-release-tool validate-window "$RUNNER_TEMP/guard-support-policy.json"
           printf 'GUARD_RELEASE_SUPPORT_POLICY=%s\n' "$RUNNER_TEMP/guard-support-policy.json" >> "$GITHUB_ENV"
 
-          stackkits_repo="$(sed -n 's/^ARG STACKKIT_RELEASE_REPO="\(.*\)"$/\1/p' Dockerfile | head -n 1)"
-          test -n "$stackkits_repo"
+          . ./scripts/stackkits-release-env.sh
+          load_stackkits_release scripts/os-compat/depot-matrix.json
+          stackkits_repo="$STACKKIT_RELEASE_REPO"
           gh api --paginate --slurp "repos/${stackkits_repo}/releases?per_page=100" > "$RUNNER_TEMP/stackkits-release-pages.json"
           jq '[.[][] | {tag_name,published_at,draft}]' "$RUNNER_TEMP/stackkits-release-pages.json" > "$RUNNER_TEMP/stackkits-release-history.json"
           # Validate the host-maintenance support boundary independently of
@@ -418,15 +419,21 @@ jobs:
             if [ "$REUSE_PRIVATE" = true ]; then
               [ "$runtime_assets" -eq 2 ] || { echo '::error::Historical private Guard reuse requires both runtime archives.' >&2; exit 1; }
               guard-release-tool verify dist --expected-source "$SOURCE_SHA" --require-runtime-bundles --require-current-policy
-              source_docker="$(git show "${SOURCE_SHA}:Dockerfile")"
-              source_arg() { sed -n "s/^ARG $1=\"\([^\"]*\)\"\$/\1/p" <<<"$source_docker"; }
-              sk_version="$(source_arg STACKKIT_RELEASE_TAG)"
-              sk_kit="$(source_arg STACKKIT_RELEASE_KIT)"
-              sk_archive="$(source_arg STACKKIT_RELEASE_ARCHIVE_SHA256)"
-              sk_index="$(source_arg STACKKIT_RELEASE_INDEX_SHA256)"
-              sk_compat="$(source_arg STACKKIT_RELEASE_COMPATIBILITY_SHA256)"
-              sk_catalog="$(source_arg STACKKIT_RELEASE_USE_CASE_CATALOG_SHA256)"
-              for value in "$sk_version" "$sk_kit" "$sk_archive" "$sk_index" "$sk_compat" "$sk_catalog"; do test -n "$value"; done
+              . ./scripts/stackkits-release-env.sh
+              source_matrix="$(git show "${SOURCE_SHA}:scripts/os-compat/depot-matrix.json")" || {
+                echo "::error::Guard source $SOURCE_SHA has no StackKits release matrix. Refusing historical reuse." >&2
+                exit 1
+              }
+              load_stackkits_release - <<<"$source_matrix" || {
+                echo "::error::Guard source $SOURCE_SHA predates the complete StackKits lock or has invalid bindings. Its signed runtime cannot be reused." >&2
+                exit 1
+              }
+              sk_version="$STACKKIT_RELEASE_TAG"
+              sk_kit="$STACKKIT_RELEASE_KIT"
+              sk_archive="$STACKKIT_RELEASE_ARCHIVE_SHA256"
+              sk_index="$STACKKIT_RELEASE_INDEX_SHA256"
+              sk_compat="$STACKKIT_RELEASE_COMPATIBILITY_SHA256"
+              sk_catalog="$STACKKIT_RELEASE_USE_CASE_CATALOG_SHA256"
               jq -e --arg version "$VERSION" --arg sk "$sk_version" --arg archive "$sk_archive" \
                 '.version == $version and .stackkits.version == $sk and .stackkits.archiveSha256 == $archive' dist/release-manifest.json >/dev/null
               for arch in amd64 arm64; do
@@ -550,37 +557,46 @@ jobs:
           # WHOLE runtime bundle tree, not only the executables; the privileged
           # executor installs a runtime bundle only when its tree matches. The
           # tree is assembled by the same script the image build uses.
-          dockerfile_arg() { sed -n "s/^ARG $1=\"\(.*\)\"\$/\1/p" Dockerfile | head -n 1; }
-          sk_tag="$(dockerfile_arg STACKKIT_RELEASE_TAG)"
-          sk_kit="$(dockerfile_arg STACKKIT_RELEASE_KIT)"
-          sk_bootstrap_kit="$(dockerfile_arg STACKKIT_RELEASE_BOOTSTRAP_KIT)"
-          sk_repo="$(dockerfile_arg STACKKIT_RELEASE_REPO)"
-          sk_index_sha="$(dockerfile_arg STACKKIT_RELEASE_INDEX_SHA256)"
-          sk_compat_sha="$(dockerfile_arg STACKKIT_RELEASE_COMPATIBILITY_SHA256)"
-          sk_catalog_sha="$(dockerfile_arg STACKKIT_RELEASE_USE_CASE_CATALOG_SHA256)"
-          sk_amd64_sha="$(dockerfile_arg STACKKIT_RELEASE_ARCHIVE_SHA256)"
-          for value in "$sk_tag" "$sk_kit" "$sk_bootstrap_kit" "$sk_repo" "$sk_index_sha" "$sk_compat_sha" "$sk_catalog_sha" "$sk_amd64_sha"; do
-            test -n "$value"
-          done
+          . ./scripts/stackkits-release-env.sh
+          load_stackkits_release scripts/os-compat/depot-matrix.json
+          sk_tag="$STACKKIT_RELEASE_TAG"
+          sk_kit="$STACKKIT_RELEASE_KIT"
+          sk_bootstrap_kit="$STACKKIT_RELEASE_BOOTSTRAP_KIT"
+          sk_repo="$STACKKIT_RELEASE_REPO"
+          sk_index_sha="$STACKKIT_RELEASE_INDEX_SHA256"
+          sk_compat_sha="$STACKKIT_RELEASE_COMPATIBILITY_SHA256"
+          sk_catalog_sha="$STACKKIT_RELEASE_USE_CASE_CATALOG_SHA256"
+          sk_amd64_sha="$STACKKIT_RELEASE_ARCHIVE_SHA256"
           base="https://github.com/${sk_repo}/releases/download/${sk_tag}"
           work="$(mktemp -d)"
-          # The arm64 archive digest comes from the release index, whose own
-          # digest is pinned in the Dockerfile (and repinned with it), so no
-          # second pin can go stale. The amd64 entry must equal the Dockerfile pin.
+          # Resolve both architectures through the locked release index.
+          # The amd64 entry must also match the controller's archive.
           curl --fail --silent --show-error --location "${base}/stackkits-release-index-v1.json" --output "$work/index.json"
           echo "${sk_index_sha}  $work/index.json" | sha256sum -c -
           index_archive_sha() {
-            jq -er --arg kit "$sk_bootstrap_kit" --arg version "$sk_tag" --arg arch "$1" \
-              '[.assets[] | select(.kit == $kit and .version == $version and .platform.os == "linux" and .platform.arch == $arch)] | if length == 1 then .[0].archive.sha256 else error("not exactly one asset") end' \
+            jq -er --arg kit "$sk_bootstrap_kit" --arg version "$sk_tag" --arg repo "$sk_repo" --arg arch "$1" \
+              'select(.schemaVersion == "stackkits-release-index/v1" and .release.version == $version and
+                      (.release.repository | ascii_downcase) == ($repo | ascii_downcase)) |
+               [.assets[] | select(.kit == $kit and .platform.os == "linux" and .platform.arch == $arch)] |
+               if length == 1 and .[0].version == $version and .[0].channel == "stable" and
+                  .[0].archive.name == ("stackkits-" + $kit + "_" + $version[1:] + "_linux_" + $arch + ".tar.gz")
+               then .[0].archive.sha256 else error("invalid StackKits release index entry") end' \
               "$work/index.json"
           }
-          declare -A sk_archive_sha=([amd64]="$(index_archive_sha amd64)" [arm64]="$(index_archive_sha arm64)")
+          declare -A sk_archive_sha
+          sk_archive_sha[amd64]="$(index_archive_sha amd64)"
+          sk_archive_sha[arm64]="$(index_archive_sha arm64)"
           test "${sk_archive_sha[amd64]}" = "$sk_amd64_sha"
           printf '%s' "${sk_archive_sha[arm64]}" | grep -Eq '^[0-9a-f]{64}$'
           curl --fail --silent --show-error --location "${base}/stackkits-compatibility-v1.json" --output "$work/compat.json"
           echo "${sk_compat_sha}  $work/compat.json" | sha256sum -c -
           curl --fail --silent --show-error --location "${base}/stackkits-use-case-catalog-v1.json" --output "$work/catalog.json"
           echo "${sk_catalog_sha}  $work/catalog.json" | sha256sum -c -
+          for record in "$work/compat.json" "$work/catalog.json"; do
+            jq -e --arg tag "$sk_tag" --arg source "$STACKKIT_RELEASE_SOURCE_COMMIT" --arg public "$STACKKIT_RELEASE_PUBLIC_COMMIT" \
+              '.release | .tag == $tag and .version == $tag[1:] and .sourceSha == $source and .publicSourceSha == $public' \
+              "$record" >/dev/null
+          done
 
           runtime_for_arch() {
             local arch="$1" dir="$work/$1"

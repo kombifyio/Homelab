@@ -26,10 +26,14 @@ func (n ApplicationUpdateNotice) Events() []ProductEvent {
 	default:
 		return nil
 	}
+	return n.events("Application update needs your attention", body, messageID, "critical", "high")
+}
+
+func (n ApplicationUpdateNotice) events(subject, body, messageID, severity, priority string) []ProductEvent {
 	// The service sheet resolves the owning application from its component ID.
 	deepLink := "/services?service=" + url.QueryEscape(n.ServiceID)
 	payload := map[string]any{
-		"subject": "Application update needs your attention", "message_id": messageID, "severity": "critical", "body": body,
+		"subject": subject, "message_id": messageID, "severity": severity, "body": body,
 		"service_id": n.ServiceID, "use_case": n.UseCase, "job_id": n.JobID, "link_url": deepLink,
 		"target_version": n.TargetVersion, "reason_code": n.ReasonCode,
 	}
@@ -39,7 +43,7 @@ func (n ApplicationUpdateNotice) Events() []ProductEvent {
 			Topic: "application.update", Channel: channel, Auth0UserID: n.OwnerID, TenantID: n.TenantID,
 			IdempotencyKey: fmt.Sprintf("homelab:application-update:%s:%s:%s", n.JobID, n.Result, channel),
 			Payload:        payload, SourceApp: "homelab", EventKey: "application.update." + n.Result,
-			SubjectRef: "service:" + n.ServiceID, DeepLink: deepLink, GroupKey: "homelab:application-update:" + n.ServiceID, Priority: "high",
+			SubjectRef: "service:" + n.ServiceID, DeepLink: deepLink, GroupKey: "homelab:application-update:" + n.ServiceID, Priority: priority,
 		})
 	}
 	return events

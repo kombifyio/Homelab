@@ -152,22 +152,10 @@ func nodePlatformTargetFromMap(values map[string]interface{}) NodePlatformTarget
 func nodeBootstrapFromMap(values map[string]interface{}, node PlatformNode) *NodeBootstrap {
 	bootstrapMap := mapFromInterface(values["bootstrap"])
 	ssh := sshBootstrapFromMaps(mapFromInterface(bootstrapMap["ssh"]), mapFromInterface(values["ssh"]), values, node)
-	coreAddress := firstNonEmpty(
-		stringFromMap(bootstrapMap, "komodo_core_address"),
-		stringFromMap(bootstrapMap, "komodoCoreAddress"),
-		stringFromMap(values, "komodo_core_address"),
-		stringFromMap(values, "komodoCoreAddress"),
-	)
-	onboardingKey := firstNonEmpty(
-		stringFromMap(bootstrapMap, "komodo_onboarding_key"),
-		stringFromMap(bootstrapMap, "komodoOnboardingKey"),
-		stringFromMap(values, "komodo_onboarding_key"),
-		stringFromMap(values, "komodoOnboardingKey"),
-	)
-	if ssh == nil && coreAddress == "" && onboardingKey == "" {
+	if ssh == nil {
 		return nil
 	}
-	return &NodeBootstrap{KomodoCoreAddress: coreAddress, KomodoOnboardingKey: onboardingKey, SSH: ssh}
+	return &NodeBootstrap{SSH: ssh}
 }
 
 func sshBootstrapFromMaps(primary, secondary, values map[string]interface{}, node PlatformNode) *SSHBootstrap {
@@ -268,12 +256,8 @@ func normalizePlatformNode(node PlatformNode) PlatformNode {
 	node.Platform.EnvironmentID = strings.TrimSpace(node.Platform.EnvironmentID)
 	node.Platform.ProjectUUID = strings.TrimSpace(node.Platform.ProjectUUID)
 	node.Platform.EnvironmentUUID = strings.TrimSpace(node.Platform.EnvironmentUUID)
-	if node.Bootstrap != nil {
-		node.Bootstrap.KomodoCoreAddress = strings.TrimSpace(node.Bootstrap.KomodoCoreAddress)
-		node.Bootstrap.KomodoOnboardingKey = strings.TrimSpace(node.Bootstrap.KomodoOnboardingKey)
-		if node.Bootstrap.SSH == nil && node.Bootstrap.KomodoCoreAddress == "" && node.Bootstrap.KomodoOnboardingKey == "" {
-			node.Bootstrap = nil
-		}
+	if node.Bootstrap != nil && node.Bootstrap.SSH == nil {
+		node.Bootstrap = nil
 	}
 	if node.Role == "" {
 		node.Role = "worker"

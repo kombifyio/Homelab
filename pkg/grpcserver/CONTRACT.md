@@ -52,6 +52,35 @@ The beyond-IaC operational layer that manages infrastructure after provisioning.
   (`stackkit user remove <username> --owner-approve --json`). It requires Owner
   approval and `household_username`.
 
+## StackKitCommand owner recovery fields
+
+- `STACKKIT_OPERATION_OWNER_RECOVERY_SETUP = 93` (`stackkit break-glass setup
+  --seal-to`), `OWNER_RECOVERY_ACKNOWLEDGE = 94` (`break-glass acknowledge`) and
+  `OWNER_RECOVERY_WRITE = 95` (`break-glass write`) require Owner approval and an
+  agent that advertises `stackkit.owner-recovery.v1`. All three require
+  `stackkit_instance_id`, and the Agent refuses a workspace of another instance.
+- A setup carries `owner_recovery_envelope_key` (field 115) and the single-use
+  `owner_recovery_attempt_id` (field 117). An acknowledge of a sealed setup
+  carries `owner_recovery_setup_id` (field 116) and `owner_recovery_confirmation`
+  (field 118), of a console setup neither. No other operation may.
+- The sealed envelope of a setup travels only in `sensitive_result_json`, never
+  in the stored result, and Core refuses an answer that is not sealed. The public
+  result is built new from an allowlist, by the Agent before it is journaled and
+  by Core before it is stored: status, release, and for a failure
+  `data.failure`, one of `not_started`, `command_failed`, `timed_out`,
+  `interrupted`, `invalid_answer` or `unknown`. Live logs, stderr and rollout
+  events of these operations are dropped on the node. Rejections and reasons are
+  stored as fixed names too.
+- The Agent passes the confirmation to the CLI on standard input.
+- On a timeout the Agent sends TERM first, so that StackKits unpauses the
+  identity runtime. After any abnormal end, and while it reconciles after a
+  restart, the Agent runs `stackkit break-glass resume` (executor operation
+  `recovery.resume`). Only when that succeeded is the command settled: a failure
+  as failed, an unknown outcome as `not_applied`. Otherwise the outcome stays
+  unknown as `identity_runtime_still_paused` and the cleanup is tried again,
+  at most every 15 seconds. Nothing else is sent again on its own, and the node refuses a
+  repeated attempt ID.
+
 ## StackKitCommand Advanced fields
 
 - `STACKKIT_OPERATION_ADVANCED_TRUST_IMPORT = 24` imports the installation's

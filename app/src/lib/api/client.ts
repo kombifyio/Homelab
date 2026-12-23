@@ -184,6 +184,33 @@ export function resolveGatewayUrl(
   return `${opts.gatewayBase}${endpoint.slice("/api/v1".length)}`;
 }
 
+/** Whether this call goes through the Gateway (resolveGatewayUrl). */
+export function routesThroughGateway(
+  endpoint: string,
+  method?: string,
+): boolean {
+  return gatewayUrlFor(endpoint, method) !== null;
+}
+
+/**
+ * Whether a WebSocket URL is on the Gateway's own origin (wss:// on the host
+ * of VITE_GATEWAY_API_BASE). Only there may a stream offer the API token.
+ */
+export function isGatewayWebSocketUrl(url: string): boolean {
+  if (!GATEWAY_API_BASE) return false;
+  try {
+    const target = new URL(url);
+    const gateway = new URL(GATEWAY_API_BASE);
+    return (
+      target.protocol === "wss:" &&
+      gateway.protocol === "https:" &&
+      target.host === gateway.host
+    );
+  } catch {
+    return false;
+  }
+}
+
 function gatewayUrlFor(endpoint: string, method?: string): string | null {
   if (typeof window === "undefined") return null;
   const config = readStore(deploymentMode);
@@ -254,13 +281,14 @@ export async function resolveGatewayBearer(
 
 function mustStaySameOrigin(endpoint: string, method?: string): boolean {
   const path = endpoint.split(/[?#]/, 1)[0] || endpoint;
-  // These check the session's own re-authentication, which only a request
-  // carrying the session cookie reaches the control plane with.
+  // This checks the session's own re-authentication, which only a request
+  // carrying the session cookie reaches the control plane with. Server routes
+  // are not among them: the hosted control plane reads a server only with the
+  // Gateway's signed context, and there the fresh sign-in of opening a browser
+  // terminal or installing an SSH key is the token's edge-signed auth_time.
   const reauthBoundMutation =
     (method || "GET").toUpperCase() === "POST" &&
-    (/^\/api\/v1\/servers\/[^/]+\/terminal-sessions$/.test(path) ||
-      /^\/api\/v1\/servers\/[^/]+\/access\/authorized-key$/.test(path) ||
-      /^\/api\/v1\/wallet\/[^/]+\/reauth-proof$/.test(path));
+    /^\/api\/v1\/wallet\/[^/]+\/reauth-proof$/.test(path);
   // The Guard binary pins are a public read the control plane serves to
   // installers. The edge containment rule (owner_20261025_stop_render_artifact_egress)
   // blocks every Homelab path containing "/install" on api.kombify.io and

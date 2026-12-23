@@ -12,6 +12,7 @@ import (
 	"github.com/kombifyio/homelab/pkg/controlplane"
 	"github.com/kombifyio/homelab/pkg/core"
 	"github.com/kombifyio/homelab/pkg/layout"
+	"github.com/kombifyio/homelab/pkg/serverregistry"
 	"github.com/kombifyio/homelab/pkg/specv2"
 	"github.com/kombifyio/homelab/pkg/unifier"
 )
@@ -333,6 +334,7 @@ func (s *Service) deploymentCandidate(ctx context.Context, scope Scope, hl homel
 	}
 	input := s.newInput(scope, d.stack.ID, selection)
 	input.Pins = selection.Pins
+	input.MultiSite = deploymentKit(d) == specv2.KitSlugModern
 	serverOfNode, primary := addDeploymentServers(&input, hl, d, true)
 	if selection.Flow == FlowAddServer && projection != nil && projection.NodeID != "" && serverOfNode[projection.NodeID] == "" {
 		input.Planned = append(input.Planned, plannedLayoutNode(projection.NodeID, projection.Spec, selection.PlannedNode, scope.OwnerID))
@@ -359,8 +361,8 @@ func pinnedDeployment(hl homelab, selection Selection) (*deployment, error) {
 	if len(selection.Pins) == 0 {
 		return nil, nil
 	}
-	if selection.Flow != FlowAddUseCase {
-		return nil, fmt.Errorf("%w: a server is chosen per use case only when use cases are added", ErrPinInvalid)
+	if selection.Flow != FlowAddUseCase && selection.Flow != FlowAddServer {
+		return nil, fmt.Errorf("%w: a server is chosen per use case only when use cases or a server are added", ErrPinInvalid)
 	}
 	goals := make([]string, 0, len(selection.Pins))
 	for goal := range selection.Pins {
@@ -375,6 +377,10 @@ func pinnedDeployment(hl homelab, selection Selection) (*deployment, error) {
 		d := hl.deploymentOfServer(selection.Pins[goal])
 		if d == nil {
 			return nil, ErrPinServer
+		}
+		if selection.Flow == FlowAddServer && d != hl.origin() {
+			// Adding a server changes only the deployment it joins.
+			return nil, fmt.Errorf("%w: the chosen server is not in the deployment the server joins", ErrPinInvalid)
 		}
 		if target != nil && target != d {
 			// One run carries out one deployment's change.
@@ -586,6 +592,7 @@ func serverWorker(hl homelab, server controlplane.ServerRuntime, stackID string)
 		worker = core.Worker{ID: server.WorkerID, Name: firstNonEmpty(server.DisplayName, server.Name), Status: "offline"}
 	}
 	worker.ServerID, worker.StackID = server.ID, stackID
+	worker.EnvironmentClass = string(serverregistry.NormalizeRuntimeTarget(server.RuntimeTarget).EnvironmentClass)
 	worker.Name = firstNonEmpty(server.DisplayName, server.Name, worker.Name)
 	if server.ConnectionState != "connected" && server.ConnectionState != "degraded" {
 		worker.Status = "offline"

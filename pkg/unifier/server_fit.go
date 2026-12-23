@@ -185,15 +185,6 @@ func evaluateServerFit(request core.WizardRecommendationRequest, inventory Wizar
 		pkg, err := resolveManagedPackageForRequest(catalog, catalogErr, request, fit.ProviderID, fit.OfferingID)
 		if err != nil {
 			fit.Status = FitStatusDoesNotFit
-			if errors.Is(err, monthlyruntime.ErrCentronRequiresPremium) {
-				fit.RefusalClass = RefusalClassEntitlement
-				addAdvisory(monthlyruntime.EntitlementReasonCentronRequiresPremium, "", "monthly-runtime-premium")
-				fit.Recovery = &core.WizardServerFitRecovery{
-					Action: "review_selection", ReasonCode: monthlyruntime.EntitlementReasonCentronRequiresPremium,
-					OfferingID: "monthly-runtime-premium",
-				}
-				return fit
-			}
 			fit.RefusalClass = RefusalClassUnavailableProvider
 			addUnknown("provider_package_unavailable", "", "")
 			fit.Recovery = &core.WizardServerFitRecovery{Action: "review_selection", ReasonCode: "provider_package_unavailable"}

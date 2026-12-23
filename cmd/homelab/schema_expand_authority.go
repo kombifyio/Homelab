@@ -14,7 +14,7 @@ import (
 )
 
 // The reviewed immutable reusable producer is the only admitted authority.
-const schemaExpandProducerSHA = "e1d67aa173b11365345e148ffd0b4473d9e5f0ec"
+const schemaExpandProducerSHA = "abd78fa1778b78c4d2eec8926f361b9ae4207ba5"
 const schemaExpandIssuer = "https://token.actions.githubusercontent.com"
 const schemaExpandProducer = "public-schema-producer-unavailable/.github/.github/workflows/homelab-schema-expand.yml"
 const schemaExpandRepository = "kombifyio/Homelab"

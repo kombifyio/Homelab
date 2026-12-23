@@ -7,7 +7,9 @@ import (
 	"fmt"
 	"math/rand"
 	"net/http"
+	"net/url"
 	"os"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -37,7 +39,8 @@ const (
 
 // Reconciler is the observation oracle for a command whose outcome is unknown.
 // It must be read-only: it decides whether the desired state is observable, and
-// it never runs the original action again.
+// it never runs the original action again. The one exception is an identity
+// recovery command, which it first cleans up after.
 type Reconciler interface {
 	Reconcile(ctx context.Context, request ReconcileRequest) ReconcileOutcome
 }
@@ -48,6 +51,8 @@ type ReconcileRequest struct {
 	CommandID string
 	Operation string
 	Hint      ReconcileHint
+	// DispatchedAt is when the command started to change the server.
+	DispatchedAt time.Time
 }
 
 // ReconcileOutcome is the oracle's finding. Any resolution other than
@@ -55,6 +60,9 @@ type ReconcileRequest struct {
 type ReconcileOutcome struct {
 	Resolution string
 	Reason     string
+	// RetryAfter is when an outcome that stayed open is tried again; zero
+	// selects reconcileRetryEvery.
+	RetryAfter time.Duration
 }
 
 // ReconcileHint is the non-secret subset of a command a reconciliation needs.
@@ -64,9 +72,11 @@ type ReconcileOutcome struct {
 type ReconcileHint struct {
 	WorkingDirectory  string                      `json:"working_directory,omitempty"`
 	SpecPath          string                      `json:"spec_path,omitempty"`
+	InstanceID        string                      `json:"stackkit_instance_id,omitempty"`
 	Release           *agentpb.StackKitReleasePin `json:"release,omitempty"`
 	Offline           bool                        `json:"offline,omitempty"`
 	ConnectorServerID string                      `json:"connector_server_id,omitempty"`
+	TargetRelease     string                      `json:"target_release,omitempty"`
 	HouseholdUsername string                      `json:"household_username,omitempty"`
 	HouseholdAction   string                      `json:"household_action,omitempty"`
 	HouseholdAppsSet  bool                        `json:"household_apps_set,omitempty"`
@@ -137,10 +147,11 @@ type durableOps struct {
 	recoveredFor *journal.Store
 	sensitive    map[string][]byte
 	cleared      map[string]bool
-	reconciled   map[string]time.Time
-	backoff      map[string]*deliveryBackoff
-	wake         chan struct{}
-	lastCompact  time.Time
+	// reconciled is when an open outcome is tried again.
+	reconciled  map[string]time.Time
+	backoff     map[string]*deliveryBackoff
+	wake        chan struct{}
+	lastCompact time.Time
 	// predecessor is the verified recovery statement for outcomes held from an
 	// earlier worker binding; it lives in memory only and expires on its own.
 	predecessor      *guardbinding.PredecessorRecovery
@@ -275,13 +286,23 @@ func (d *durableOps) health() *guardbinding.JournalHealth {
 	return &out
 }
 
-func (c *Client) heartbeat(snapshot Snapshot) Heartbeat {
+func (c *Client) heartbeat(ctx context.Context, snapshot Snapshot) Heartbeat {
 	heartbeat := heartbeatFromSnapshot(snapshot)
+	if c.cfg.InstalledUpdateSupport != nil &&
+		slices.Contains(heartbeat.StackKitCapabilities, stackkitcommand.UpdateInspectionCapability) &&
+		slices.Contains(heartbeat.StackKitCapabilities, stackkitcommand.AutomaticApplicationUpdateCapability) {
+		if proof, err := c.cfg.InstalledUpdateSupport(ctx); err == nil && proof.Valid() {
+			heartbeat.InstalledUpdateSupport = proof
+		}
+	}
 	if c.durable != nil {
 		heartbeat.GuardJournal = c.durable.health()
 	}
 	if c.cfg.Posture != nil {
 		heartbeat.GuardPosture = c.cfg.Posture()
+	}
+	if c.cfg.StackKitHome != nil {
+		heartbeat.StackKitHome = c.cfg.StackKitHome(ctx)
 	}
 	return heartbeat
 }
@@ -304,27 +325,55 @@ func (c *Client) runDurableControlLoop(ctx context.Context) {
 		d.close()
 	}()
 	backoff := newRetryBackoff(time.Second, 30*time.Second)
-	for ctx.Err() == nil {
-		d.recoverInterrupted()
-		offered, err := c.pollDurable(ctx, d.knownCommands(), d.heldPredecessorCommands())
-		if err != nil {
-			delay := max(backoff.Next(), retryAfterOf(err))
-			c.log.Warn("guard_control_poll_failed", "error", err.Error(), "retry_in", delay.String())
-			_ = waitContext(ctx, delay)
-			continue
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case c.commandGate <- struct{}{}:
 		}
-		backoff.Reset()
-		if offered == nil {
-			_ = waitContext(ctx, emptyCommandPollDelay)
-			continue
+		pause := d.runControlCycle(ctx, backoff)
+		<-c.commandGate
+		if pause > 0 && waitContext(ctx, pause) != nil {
+			return
 		}
-		if offered.command == nil {
-			d.applyOperatorResolutions(offered.resolutions)
-			d.acceptPredecessorRecovery(offered.predecessor)
-			continue
-		}
-		d.handleOffered(ctx, offered)
 	}
+}
+
+// HoldCommands waits until no typed command runs and claims no further one until
+// release is called: a waiting command stays with the control plane. A Guard
+// that is about to restart holds the commands first, because the restart ends
+// whatever its executor runs.
+func (c *Client) HoldCommands(ctx context.Context) (release func(), err error) {
+	select {
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	case c.commandGate <- struct{}{}:
+		return func() { <-c.commandGate }, nil
+	}
+}
+
+// runControlCycle settles what was interrupted, claims at most one command and
+// runs it to its durable result. It returns how long to wait before the next.
+func (d *durableOps) runControlCycle(ctx context.Context, backoff *retryBackoff) time.Duration {
+	c := d.c
+	d.recoverInterrupted()
+	offered, err := c.pollDurable(ctx, d.knownCommands(), d.heldPredecessorCommands())
+	if err != nil {
+		delay := max(backoff.Next(), retryAfterOf(err))
+		c.log.Warn("guard_control_poll_failed", "error", err.Error(), "retry_in", delay.String())
+		return delay
+	}
+	backoff.Reset()
+	if offered == nil {
+		return emptyCommandPollDelay
+	}
+	if offered.command == nil {
+		d.applyOperatorResolutions(offered.resolutions)
+		d.acceptPredecessorRecovery(offered.predecessor)
+		return 0
+	}
+	d.handleOffered(ctx, offered)
+	return 0
 }
 
 func (d *durableOps) knownCommands() []string {
@@ -418,7 +467,7 @@ func (d *durableOps) handleOffered(ctx context.Context, offered *offeredCommand)
 	})
 	store, unavailable := d.writable()
 	if store == nil {
-		if mutating || connectorObservation(command) {
+		if mutating || connectorObservation(command) || command.GetUpdateInspection() != nil {
 			d.rejectUnjournaled(ctx, id, unavailable)
 			return
 		}
@@ -436,7 +485,7 @@ func (d *durableOps) handleOffered(ctx context.Context, offered *offeredCommand)
 		d.rejectUnjournaled(ctx, id, guardbinding.Denyf(guardbinding.CodeBindingMismatch, "command identity is known with a different payload"))
 		return
 	case err != nil:
-		if mutating || connectorObservation(command) {
+		if mutating || connectorObservation(command) || command.GetUpdateInspection() != nil {
 			d.rejectUnjournaled(ctx, id, guardbinding.Denyf(guardbinding.CodeJournalUnavailable, "cannot record intent: %v", err))
 		} else {
 			d.runUnjournaled(ctx, command, id)
@@ -456,6 +505,15 @@ func (d *durableOps) handleOffered(ctx context.Context, offered *offeredCommand)
 func (d *durableOps) bindingFor(offered *offeredCommand, store *journal.Store, known bool) (guardbinding.Binding, *guardbinding.Denial) {
 	c := d.c
 	command := offered.command
+	if command.GetUpdateInspection() != nil {
+		endpoint, err := url.Parse(c.cfg.CommandURL)
+		if err != nil || endpoint.Scheme != "https" || endpoint.Host == "" || offered.binding == nil || offered.binding.ContractVersion != guardbinding.ContractVersion || c.cfg.ServerID == "" || offered.binding.ServerID != c.cfg.ServerID || len(c.cfg.BindingSigningKeys) == 0 {
+			return guardbinding.Binding{}, guardbinding.Denyf(guardbinding.CodeBindingMismatch, "inspection requires HTTPS and a pinned server binding")
+		}
+	}
+	if command.GetReleaseObservation() != nil && (offered.binding == nil || offered.binding.ContractVersion != guardbinding.ContractVersion || c.cfg.ServerID == "" || offered.binding.ServerID != c.cfg.ServerID || len(c.cfg.BindingSigningKeys) == 0) {
+		return guardbinding.Binding{}, guardbinding.Denyf(guardbinding.CodeBindingMismatch, "release observation requires a pinned server binding")
+	}
 	if offered.binding == nil && len(c.cfg.BindingSigningKeys) > 0 {
 		// A Guard that pins the control plane's key takes no unsigned offer,
 		// not even an observation.
@@ -502,8 +560,8 @@ func (d *durableOps) bindingFor(offered *offeredCommand, store *journal.Store, k
 
 func (d *durableOps) intentFor(command *agentpb.StackKitCommand, binding guardbinding.Binding, mutating bool) journal.Intent {
 	hint, _ := json.Marshal(ReconcileHint{
-		WorkingDirectory: command.WorkingDirectory, SpecPath: command.SpecPath, Release: command.Release,
-		Offline: command.Offline, ConnectorServerID: d.connectorServer(binding, command),
+		WorkingDirectory: command.WorkingDirectory, SpecPath: command.SpecPath, InstanceID: command.StackkitInstanceId, Release: command.Release,
+		Offline: command.Offline, ConnectorServerID: d.connectorServer(binding, command), TargetRelease: command.TargetRelease,
 		HouseholdUsername: command.HouseholdUsername, HouseholdAction: command.HouseholdProjectionAction,
 		HouseholdAppsSet: command.HouseholdAppsSet, HouseholdApps: command.HouseholdApps,
 	})
@@ -520,6 +578,12 @@ func (d *durableOps) intentFor(command *agentpb.StackKitCommand, binding guardbi
 // durable result.
 func (d *durableOps) execute(ctx context.Context, store *journal.Store, entry journal.Entry, command *agentpb.StackKitCommand) {
 	id := entry.Intent.CommandID
+	if command.GetUpdateInspection() != nil {
+		if fenced := unsettledMutations(store, id); len(fenced) > 0 {
+			d.finishRejected(ctx, store, id, guardbinding.Denyf(guardbinding.CodeResourceFenced, "command %s on this server has no settled outcome", fenced[0].Intent.CommandID))
+			return
+		}
+	}
 	if entry.Intent.Mutating {
 		if fenced := unsettledMutations(store, id); len(fenced) > 0 {
 			d.finishRejected(ctx, store, id, guardbinding.Denyf(guardbinding.CodeResourceFenced, "command %s on this server has no settled outcome", fenced[0].Intent.CommandID))
@@ -797,9 +861,11 @@ func (c *Client) postReportRequest(ctx context.Context, request durableRequest, 
 
 // executeTypedCommand runs the executor, streaming runtime logs when it can.
 func (c *Client) executeTypedCommand(ctx context.Context, command *agentpb.StackKitCommand) *agentpb.StackKitResult {
+	defer c.commandFinished(command)
 	commandCtx := nodeproof.WithIdentity(ctx, nodeproof.Identity{TenantID: c.cfg.TenantID, OwnerID: c.cfg.OwnerID, ServerID: c.cfg.ServerID, StackID: c.cfg.StackID})
 	var result *agentpb.StackKitResult
-	if streaming, ok := c.cfg.CommandExecutor.(streamingCommandExecutor); ok {
+	recovery := stackkitcommand.IsOwnerRecoveryOperation(command.GetOperation())
+	if streaming, ok := c.cfg.CommandExecutor.(streamingCommandExecutor); ok && !recovery {
 		logQueue := make(chan *agentpb.LogEntry, 512)
 		logsDone := make(chan struct{})
 		go func() {
@@ -826,6 +892,11 @@ func (c *Client) executeTypedCommand(ctx context.Context, command *agentpb.Stack
 	}
 	if result.CommandId == "" {
 		result.CommandId = command.GetCommandId()
+	}
+	if _, unknown := guardbinding.IsUnknownOutcome(result); recovery && !unknown {
+		// What is journaled and sent is built new from a closed list, whichever
+		// executor answered.
+		return stackkitcommand.ProjectOwnerRecoveryResult(command, result)
 	}
 	return result
 }
@@ -914,14 +985,25 @@ func (d *durableOps) reconcileUnknown(ctx context.Context) {
 		latest, _ := e.Latest()
 		id := e.Intent.CommandID
 		d.mu.Lock()
-		last, tried := d.reconciled[id]
+		next, tried := d.reconciled[id]
 		d.mu.Unlock()
-		if tried && time.Since(last) < reconcileRetryEvery {
+		if tried && time.Now().Before(next) {
+			continue
+		}
+		// A command whose process may still run has no outcome to observe yet.
+		if err := d.excludeExecutor(e); err != nil {
+			d.c.log.Warn("guard_executor_exclusion_pending", "command_id", id, "error", err.Error())
+			d.mu.Lock()
+			d.reconciled[id] = time.Now().Add(exclusionTimeout)
+			d.mu.Unlock()
 			continue
 		}
 		outcome := d.reconcile(ctx, e)
+		if outcome.RetryAfter <= 0 {
+			outcome.RetryAfter = reconcileRetryEvery
+		}
 		d.mu.Lock()
-		d.reconciled[id] = time.Now()
+		d.reconciled[id] = time.Now().Add(outcome.RetryAfter)
 		d.mu.Unlock()
 		if outcome.Resolution == guardbinding.ResolutionEscalated && latest.State == journal.ReportResolved && latest.Resolution == guardbinding.ResolutionEscalated {
 			continue
@@ -1003,7 +1085,7 @@ func (d *durableOps) reconcile(ctx context.Context, e journal.Entry) ReconcileOu
 	}
 	var hint ReconcileHint
 	_ = json.Unmarshal(e.Intent.Hint, &hint)
-	outcome := d.opts.Reconciler.Reconcile(ctx, ReconcileRequest{CommandID: e.Intent.CommandID, Operation: e.Intent.Operation, Hint: hint})
+	outcome := d.opts.Reconciler.Reconcile(ctx, ReconcileRequest{CommandID: e.Intent.CommandID, Operation: e.Intent.Operation, Hint: hint, DispatchedAt: e.DispatchedAt})
 	switch outcome.Resolution {
 	case guardbinding.ResolutionObservedConverged, guardbinding.ResolutionNotApplied:
 		return outcome
@@ -1011,7 +1093,8 @@ func (d *durableOps) reconcile(ctx context.Context, e journal.Entry) ReconcileOu
 	if outcome.Reason == "" {
 		outcome.Reason = "outcome_not_observable"
 	}
-	return ReconcileOutcome{Resolution: guardbinding.ResolutionEscalated, Reason: outcome.Reason}
+	outcome.Resolution = guardbinding.ResolutionEscalated
+	return outcome
 }
 
 // runRedelivery delivers every unacknowledged revision, lowest first, with

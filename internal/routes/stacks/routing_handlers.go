@@ -152,6 +152,8 @@ func writeRoutingError(e *httpx.Event, err error) error {
 		return httpx.Error(e, http.StatusPreconditionFailed, ksapi.ErrCodeConflict, "Routing revision does not match If-Match", map[string]any{detailsKeyReasonCode: "routing_revision_conflict"})
 	case errors.Is(err, stackrouting.ErrRolloutInProgress):
 		return httpx.Error(e, http.StatusConflict, ksapi.ErrCodeConflict, "A rollout for the current routing revision is still in progress", map[string]any{detailsKeyReasonCode: "routing_rollout_in_progress"})
+	case errors.Is(err, stackrouting.ErrChangeUnfinished):
+		return httpx.Error(e, http.StatusConflict, ksapi.ErrCodeConflict, modernChangeUnfinishedMessage, map[string]any{detailsKeyReasonCode: modernChangeUnfinishedReason, "retryable": true})
 	case errors.Is(err, stackrouting.ErrInvalid):
 		return httpx.Error(e, http.StatusUnprocessableEntity, ksapi.ErrCodeValidation, err.Error(), map[string]any{detailsKeyReasonCode: "routing_validation_failed"})
 	case errors.Is(err, stackrouting.ErrUnavailable):

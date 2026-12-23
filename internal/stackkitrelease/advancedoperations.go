@@ -52,12 +52,21 @@ type AdvancedOperationsCatalog struct {
 
 // AdvancedOperation is one catalog entry, reduced to what dispatch needs.
 type AdvancedOperation struct {
+	Results []struct {
+		Status        string `json:"status"`
+		SchemaVersion string `json:"schemaVersion"`
+	} `json:"results"`
 	Operation    string                `json:"operation"`
 	Status       string                `json:"status"`
 	Command      string                `json:"command"`
 	Argv         []string              `json:"argv"`
 	OptionalArgs []AdvancedOptionalArg `json:"optionalArgs"`
+	Mutates      bool                  `json:"mutates"`
 	Requires     AdvancedRequirements  `json:"requires"`
+	Modes        struct {
+		Standard string `json:"standard"`
+		Advanced string `json:"advanced"`
+	} `json:"modes"`
 }
 
 // AdvancedOptionalArg is one optional argv group; it is rendered only when

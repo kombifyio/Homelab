@@ -35,6 +35,10 @@ func runLocalDatabase(ctx context.Context, args []string) (result error) {
 		fmt.Println("Native operator custody adopted and physical identity verified; existing data retained. Start the installation normally.")
 		return nil
 	}
+	issuerKeyCustody, err := applicationHoldsIssuerKey()
+	if err != nil {
+		return err
+	}
 	if len(args) == 1 && args[0] == "prepare" {
 		pin, pinned, err := db.ExpectedDatabaseIdentityFromEnv()
 		if err != nil || !pinned || pin.SystemIdentifier == "" {
@@ -43,11 +47,28 @@ func runLocalDatabase(ctx context.Context, args []string) (result error) {
 		if os.Getenv(db.EnvDatabaseMigrationMode) != "apply" {
 			return errors.New("offline native preparation requires HOMELAB_DATABASE_MIGRATION_MODE=apply")
 		}
-		if err := localdb.PrepareApplication(ctx, os.Getenv("HOMELAB_LOCAL_DATABASE_OPERATOR_URL"), os.Getenv(db.EnvMigrationDatabaseURL), os.Getenv(db.EnvDatabaseURL), pin); err != nil {
+		if err := localdb.PrepareApplication(ctx, os.Getenv("HOMELAB_LOCAL_DATABASE_OPERATOR_URL"), os.Getenv(db.EnvMigrationDatabaseURL), os.Getenv(db.EnvDatabaseURL), pin, issuerKeyCustody); err != nil {
 			return err
 		}
 		fmt.Println("Native application capabilities and migration ledger verified. Serve with application custody only and verify mode.")
 		return nil
 	}
-	return errors.New("usage: homelab local-database adopt --identity <database@system_identifier> | prepare")
+	// The one-shot service of the self-hosted Compose file. It holds the bundled
+	// server's superuser and ends before the serving container starts.
+	if len(args) == 1 && args[0] == "provision" {
+		pin, _, err := db.ExpectedDatabaseIdentityFromEnv()
+		if err != nil {
+			return err
+		}
+		if os.Getenv(db.EnvDatabaseMigrationMode) != "apply" {
+			return errors.New("provisioning the bundled database requires HOMELAB_DATABASE_MIGRATION_MODE=apply")
+		}
+		identity, err := localdb.ProvisionApplication(ctx, os.Getenv("HOMELAB_LOCAL_DATABASE_OPERATOR_URL"), os.Getenv(db.EnvDatabaseURL), pin, issuerKeyCustody)
+		if err != nil {
+			return fmt.Errorf("provision the bundled database: %w", err)
+		}
+		fmt.Printf("Database %s is migrated and ready for the restricted Homelab login.\n", identity)
+		return nil
+	}
+	return errors.New("usage: homelab local-database adopt --identity <database@system_identifier> | prepare | provision")
 }

@@ -1882,7 +1882,7 @@ func TestIntegrationMigration205SupportReplacementGuardsAndRLS(t *testing.T) {
 		stmt := hostdelivery.Statement{
 			APIVersion:   hostdelivery.StatementAPIVersion,
 			SiteRef:      "cloud",
-			NodeRef:      "cloud-main",
+			NodeRef:      hostdelivery.NodeIdentityRef("cloud-main", ownerPriv.Public().(ed25519.PublicKey)),
 			RecipientKey: base64.RawStdEncoding.EncodeToString(pub),
 			Fingerprint:  hostdelivery.Fingerprint(pub),
 			Generation:   1,
@@ -1906,7 +1906,7 @@ func TestIntegrationMigration205SupportReplacementGuardsAndRLS(t *testing.T) {
 		}
 		return ownerPriv, recipPriv, encoded
 	}
-	delScope := managedstackkit.DeliveryScope{TenantID: custTenant, StackID: custStack, OwnerID: "owner-cust"}
+	delScope := managedstackkit.DeliveryScope{TenantID: custTenant, StackID: custStack, OwnerID: "owner-cust", SiteRef: "cloud", NodeRef: "cloud-main"}
 	chSrc, err := delivery.NewChallenge()
 	if err != nil {
 		t.Fatal(err)
@@ -1919,7 +1919,7 @@ func TestIntegrationMigration205SupportReplacementGuardsAndRLS(t *testing.T) {
 	// Sealing itself attests the live backup target over S3; this PG17 test
 	// asserts the persisted pins and the fail-closed substitution checks that
 	// run before any network attestation.
-	if pin, pinned, err := custodyStore.Recipient(ctx, custTenant, custStack); err != nil || !pinned || pin.Fingerprint != srcRecip.Fingerprint {
+	if pin, pinned, err := custodyStore.Recipient(ctx, custTenant, custStack, ""); err != nil || !pinned || pin.Fingerprint != srcRecip.Fingerprint {
 		t.Fatalf("source recipient pin = (%+v, %v, %v), want fingerprint %q", pin, pinned, err, srcRecip.Fingerprint)
 	}
 
@@ -1962,7 +1962,7 @@ func TestIntegrationMigration205SupportReplacementGuardsAndRLS(t *testing.T) {
 		staged.Fingerprint != dest1Recip.Fingerprint || staged.DestinationLeaseID != "lease-cust-dest-1" {
 		t.Fatalf("staged replacement pin = (%+v, %v, %v), want dest1 fingerprint on lease-cust-dest-1", staged, ok, err)
 	}
-	if pin, _, err := custodyStore.Recipient(ctx, custTenant, custStack); err != nil || pin.Fingerprint != srcRecip.Fingerprint {
+	if pin, _, err := custodyStore.Recipient(ctx, custTenant, custStack, ""); err != nil || pin.Fingerprint != srcRecip.Fingerprint {
 		t.Fatalf("source pin disturbed by staged replacement: (%+v, %v)", pin, err)
 	}
 	if err := delivery.RecordReplacementNodeBinding(ctx, rbScope, backupstore.NodeBinding{
@@ -2016,7 +2016,7 @@ func TestIntegrationMigration205SupportReplacementGuardsAndRLS(t *testing.T) {
 	if err := delivery.CommitReplacementCustody(ctx, custTenant, custStack, "sr-cust-commit"); err != nil {
 		t.Fatalf("CommitReplacementCustody: %v", err)
 	}
-	if pin, pinned, err := custodyStore.Recipient(ctx, custTenant, custStack); err != nil || !pinned || pin.Fingerprint != dest2Recip.Fingerprint {
+	if pin, pinned, err := custodyStore.Recipient(ctx, custTenant, custStack, ""); err != nil || !pinned || pin.Fingerprint != dest2Recip.Fingerprint {
 		t.Fatalf("recipient pin after CommitReplacementCustody = (%+v, %v, %v), want dest2 fingerprint %q", pin, pinned, err, dest2Recip.Fingerprint)
 	}
 	if _, err := delivery.Seal(ctx, delScope, srcRecip, hostdelivery.OperationBackupTargetImport); !errors.Is(err, backupstore.ErrRecipientSubstituted) {
@@ -2057,7 +2057,7 @@ func TestIntegrationMigration205SupportReplacementGuardsAndRLS(t *testing.T) {
 
 type noopBackupProvisioner struct{}
 
-func (noopBackupProvisioner) Provision(context.Context, string) (*backupstore.Store, error) {
+func (noopBackupProvisioner) Provision(context.Context, string, string) (*backupstore.Store, error) {
 	return nil, errors.New("unused in pre-seeded custody test")
 }
 

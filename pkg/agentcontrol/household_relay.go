@@ -208,7 +208,7 @@ func (h *Hub) ServeHouseholdTransient(w http.ResponseWriter, r *http.Request) {
 	}
 	command := &agentpb.StackKitCommand{}
 	if protojson.Unmarshal(envelope.Command, command) != nil || stackkitcommand.ValidateCommand(command) != nil ||
-		command.Operation != agentpb.StackKitOperation_STACKKIT_OPERATION_HOUSEHOLD_PROJECT || command.HouseholdProjectionAction != "add" || !needsTransientIdentityResult(command) {
+		command.Operation != agentpb.StackKitOperation_STACKKIT_OPERATION_HOUSEHOLD_PROJECT || command.HouseholdProjectionAction != "add" || !stackkitcommand.CarriesTransientIdentityResult(command) {
 		http.Error(w, "invalid command", 400)
 		return
 	}

@@ -73,6 +73,8 @@ type Item struct {
 	Versions [][]byte
 	// Rights are what Homelab holds on the item: use, read, manage.
 	Rights []string
+	// HostTargets are the nodes the item may be sealed to, as its creator named them.
+	HostTargets []walletservice.HostTarget
 }
 
 // Value is the current value.
@@ -306,6 +308,9 @@ func (f *Fake) list(w http.ResponseWriter, owner string) {
 		if item.Description != "" {
 			entry["description"] = item.Description
 		}
+		if len(item.HostTargets) != 0 {
+			entry["hostTargets"] = item.HostTargets
+		}
 		items = append(items, entry)
 	}
 	f.reply(w, http.StatusOK, map[string]any{"items": items})
@@ -360,6 +365,11 @@ func (f *Fake) create(w http.ResponseWriter, owner string, body map[string]json.
 		f.deny(w, http.StatusBadRequest, "request_invalid", nil)
 		return
 	}
+	var hostTargets []walletservice.HostTarget
+	if raw, named := body["hostTargets"]; named && json.Unmarshal(raw, &hostTargets) != nil {
+		f.deny(w, http.StatusBadRequest, "request_invalid", nil)
+		return
+	}
 	value, ok := f.openCapture(owner, operationID, "1", body["capture"])
 	if !ok {
 		f.deny(w, http.StatusConflict, "capture_invalid", nil)
@@ -367,7 +377,7 @@ func (f *Fake) create(w http.ResponseWriter, owner string, body map[string]json.
 	}
 	id := f.addLocked(&Item{
 		Owner: owner, Type: itemType, DisplayName: metadata.DisplayName, Description: metadata.Description, Name: metadata.Name, Scope: metadata.Scope,
-		Versions: [][]byte{value}, Rights: []string{"use", "read", "manage"},
+		Versions: [][]byte{value}, Rights: []string{"use", "read", "manage"}, HostTargets: hostTargets,
 	})
 	f.reply(w, http.StatusCreated, map[string]any{"operationId": operationID, "itemId": id, "version": "1", "state": "active", "auditPending": false})
 }

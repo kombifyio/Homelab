@@ -18,6 +18,9 @@ type Config struct {
 	KitID    string
 	UseCases map[string]string
 	Vars     map[string]string
+	// Substrate selects hypervisor guidance for a substrate node ("proxmox").
+	// It is independent of KitID: a substrate node is not a kit target.
+	Substrate string
 }
 
 type PackRef struct {
@@ -66,6 +69,9 @@ func (catalog *catalog) compose(config Config) (Bundle, error) {
 	if config.KitID != "" && !known {
 		return Bundle{}, fmt.Errorf("wiki baseline: unknown kit")
 	}
+	if _, known := catalog.policy.Substrates[config.Substrate]; config.Substrate != "" && !known {
+		return Bundle{}, fmt.Errorf("wiki baseline: unknown substrate")
+	}
 	useCases := make(map[string]string, len(config.UseCases))
 	for _, useCase := range slices.Sorted(maps.Keys(config.UseCases)) {
 		choices, known := catalog.policy.Selections[useCase]
@@ -99,7 +105,7 @@ func (catalog *catalog) compose(config Config) (Bundle, error) {
 	bundle := Bundle{SchemaVersion: ComposedSchema}
 	pageSlugs := map[string]bool{}
 	for _, pack := range catalog.packs {
-		if !pack.matches(config.KitID, useCases) {
+		if !pack.matches(config.KitID, config.Substrate, useCases) {
 			continue
 		}
 		bundle.Packs = append(bundle.Packs, PackRef{PackID: pack.PackID, Version: pack.Version})
@@ -127,12 +133,14 @@ func (catalog *catalog) compose(config Config) (Bundle, error) {
 	return bundle, nil
 }
 
-func (pack pack) matches(kitID string, useCases map[string]string) bool {
+func (pack pack) matches(kitID, substrate string, useCases map[string]string) bool {
 	switch pack.Layer {
 	case "core":
 		return true
 	case "kit":
 		return pack.TargetID == kitID
+	case "substrate":
+		return pack.TargetID == substrate
 	case "use-case":
 		selection, active := useCases[pack.TargetID]
 		return active && (len(pack.Alternatives) == 0 || slices.Contains(pack.Alternatives, selection))

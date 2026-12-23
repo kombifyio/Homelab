@@ -37,7 +37,9 @@ func selectedFootprints(catalog stackkitrelease.UseCaseCatalog, goals []string, 
 	for _, goal := range goals {
 		choice := selection.Alternatives[goal]
 		choice.Goal, choice.Workload = goal, goal
-		choices[goal] = choice
+		if selection.Dedicated == nil {
+			choices[goal] = choice
+		}
 		useCase, _ := catalog.FindUseCase(goal)
 		if setting, found := useCase.FindSetting("accelerator"); found {
 			accelerators[goal], _ = setting.Default.(string)

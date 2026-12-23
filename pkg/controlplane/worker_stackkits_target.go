@@ -17,7 +17,37 @@ const WorkerStackKitsTargetResourceKey = "stackkits_target"
 const (
 	StackKitsTargetSucceeded = "succeeded"
 	StackKitsTargetFailed    = "failed"
+	// StackKitsTargetApproved lets the runtime endpoint serve the node the
+	// release before the upgrade runs, so that the release's own CLI performs it.
+	StackKitsTargetApproved = "approved"
 )
+
+// UpgradeCapableStackKitsRelease is the first published StackKits release whose
+// own CLI can finish `stackkit upgrade` on every home. Empty means there is
+// none, and every update is on hold: the pull request that pins that release
+// names it here and thereby offers updates again. A CLI before v0.67.18 ends
+// each archive download after 30 seconds, and every CLI up to v0.69.11 ends the
+// whole upgrade after 15 minutes, which can leave a home partly applied
+// (kombify-StackKits-qa4u). A node below this release installs the target CLI
+// first.
+const UpgradeCapableStackKitsRelease = ""
+
+// StackKitsUpdatesOnHold takes the StackKits update of every deployed node off:
+// it is not offered, not started automatically and refused at dispatch.
+const StackKitsUpdatesOnHold = UpgradeCapableStackKitsRelease == ""
+
+// StackKitsTargetSourceCLIFirst marks an upgrade whose node installs the target
+// CLI first, because its own CLI cannot finish the upgrade's downloads
+// (UpgradeCapableStackKitsRelease). Previous names the release that compiled
+// the node's plan; the mark stays until an upgrade succeeded.
+const StackKitsTargetSourceCLIFirst = "cli_first"
+
+// StackKitsTargetSourceRefusedHome marks a node that got the CLI because its own
+// one refuses the stored description of its home (jobs.StackKitsRefusesHome).
+// The target CLI backs the home up from its last signed Apply, but refuses the
+// description too, so no upgrade can run: only a corrected description, applied
+// as a change, brings the home forward. No change waits for an upgrade there.
+const StackKitsTargetSourceRefusedHome = "refused_home"
 
 // StackKitsTargetSourceFirstRollout marks the target a stack's first rollout
 // records: the node holds no applied deployment, so no plan of an older CLI
@@ -28,11 +58,13 @@ const StackKitsTargetSourceFirstRollout = "first_rollout"
 // WorkerStackKitsTarget is the owner-approved StackKits release of a node and
 // the outcome of the governed upgrade to it. The runtime bundle endpoint
 // serves a published release to a deployed node only while it is the target
-// of a succeeded upgrade, or of the stack's first rollout (Source).
+// of a succeeded upgrade, of an approved one that installs the CLI first, of the
+// stack's first rollout, or of a refused home (Source).
 type WorkerStackKitsTarget struct {
 	Version    string    `json:"version"`
 	Outcome    string    `json:"outcome"`
 	Source     string    `json:"source,omitempty"`
+	Previous   string    `json:"previous,omitempty"`
 	ApprovedBy string    `json:"approved_by,omitempty"`
 	JobID      string    `json:"job_id,omitempty"`
 	RecordedAt time.Time `json:"recorded_at"`
@@ -59,10 +91,31 @@ func WorkerStackKitsTargetOf(worker *Worker) (WorkerStackKitsTarget, bool) {
 // WorkerStackKitsTargetServes reports whether the worker's recorded target
 // lets the runtime bundle endpoint serve its node the given release. The
 // endpoint and the command dispatch read this one predicate, so a command
-// never names a release the node is not served.
+// never names a release the node is not served. While updates are on hold an
+// approved upgrade serves nothing; a succeeded one, a first rollout and a
+// refused home, which gets no upgrade, stay.
 func WorkerStackKitsTargetServes(worker *Worker, release string) bool {
 	target, ok := WorkerStackKitsTargetOf(worker)
-	return ok && target.Outcome == StackKitsTargetSucceeded && stackKitsReleaseTag(target.Version) == stackKitsReleaseTag(release)
+	return ok && (target.Outcome == StackKitsTargetSucceeded ||
+		(target.Outcome == StackKitsTargetApproved && (!StackKitsUpdatesOnHold || target.Source == StackKitsTargetSourceRefusedHome))) &&
+		stackKitsReleaseTag(target.Version) == stackKitsReleaseTag(release)
+}
+
+// WorkerStackKitsUpgradeUnfinished returns the release that compiled the node's
+// plan while the node runs, or may run, the newer CLI of an upgrade that did not
+// succeed, or "". Only a node that reports that same release as installed is
+// back on it; a node that reports none (its Guard could not converge) is not.
+func WorkerStackKitsUpgradeUnfinished(worker *Worker, installed string) string {
+	target, ok := WorkerStackKitsTargetOf(worker)
+	if !ok || target.Source != StackKitsTargetSourceCLIFirst || target.Outcome == StackKitsTargetSucceeded ||
+		target.Previous == "" {
+		return ""
+	}
+	if target.Outcome != StackKitsTargetApproved &&
+		stackKitsReleaseTag(installed) == stackKitsReleaseTag(target.Previous) {
+		return ""
+	}
+	return stackKitsReleaseTag(target.Previous)
 }
 
 func stackKitsReleaseTag(version string) string {
@@ -71,7 +124,7 @@ func stackKitsReleaseTag(version string) string {
 
 func stackKitsTargetValue(target WorkerStackKitsTarget) (map[string]any, error) {
 	target.Version = strings.TrimSpace(target.Version)
-	if target.Version == "" || (target.Outcome != StackKitsTargetSucceeded && target.Outcome != StackKitsTargetFailed) {
+	if target.Version == "" || (target.Outcome != StackKitsTargetSucceeded && target.Outcome != StackKitsTargetFailed && target.Outcome != StackKitsTargetApproved) {
 		return nil, fmt.Errorf("controlplane: StackKits target needs a version and an outcome")
 	}
 	if target.RecordedAt.IsZero() {

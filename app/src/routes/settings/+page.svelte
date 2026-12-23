@@ -1,7 +1,7 @@
 <script lang="ts">
   import { goto } from "$app/navigation";
   import { page } from "$app/state";
-  import { onMount } from "svelte";
+  import { onDestroy, onMount } from "svelte";
   import {
     getAvailableLocales,
     getLocale,
@@ -30,12 +30,21 @@
   import {
     applyOrphanCleanup,
     destroyStack,
+    guardServersFromDestroyError,
+    serverDispositionFromDestroyError,
+    type ServerDisposition,
+    isManagedDeployment,
+    isModernDeployment,
     listKitDeployments,
+    modernTeardownFromResult,
     offlineServersFromDestroyError,
     planOrphanCleanup,
     type KitDeployment,
+    type ModernTeardownServer,
+    type ModernTeardownStepState,
     type OfflineStackServer,
   } from "#lib/api/stacks.js";
+  import { getJob } from "#lib/api/jobs.js";
   import { authStore } from "#lib/stores/auth.svelte.js";
   import { requestIntroductionStart } from "#lib/onboarding/introduction.js";
   import { cloudHref, cloudVaultHref } from "#lib/cloud-links.js";
@@ -280,6 +289,138 @@
   // Servers of the stack that stopped answering; the owner confirms them gone
   // in a second step, after the API asked for it.
   let offlineServers = $state<OfflineStackServer[]>([]);
+  // What the backend says the deletion does to the servers, after it refused
+  // a deletion whose dialog said the opposite; null while the page's own
+  // reading of the homelab stands.
+  let correctedDisposition = $state<ServerDisposition | null>(null);
+  // A Modern Homelab is deleted by one job across its two servers; the dialog
+  // follows it and shows per server what was removed and what is left.
+  let modernJobId = $state<string | null>(null);
+  let modernJobState = $state<"running" | "completed" | "failed" | null>(null);
+  // The deletion waits for another operation of the homelab (a deploy) to end.
+  let modernWaiting = $state(false);
+  let modernTeardown = $state<ModernTeardownServer[]>([]);
+  let modernPoll: ReturnType<typeof setTimeout> | null = null;
+  const modernStateLabels: Record<ModernTeardownStepState, () => string> = {
+    pending: () => tr("ui.settings.modernDelete.state.pending"),
+    removed: () => tr("ui.settings.modernDelete.state.removed"),
+    none: () => tr("ui.settings.modernDelete.state.none"),
+    gone: () => tr("ui.settings.modernDelete.state.gone"),
+    not_bound: () => tr("ui.settings.modernDelete.state.not_bound"),
+    failed: () => tr("ui.settings.modernDelete.state.failed"),
+  };
+  // Why a step failed, in plain words; a reason without one says nothing more.
+  const modernReasonLabels: Record<string, () => string> = {
+    workload_removal_failed: () => tr("ui.settings.modernDelete.reason.workload_removal_failed"),
+    link_step_failed: () => tr("ui.settings.modernDelete.reason.link_step_failed"),
+    link_custody_unavailable: () => tr("ui.settings.modernDelete.reason.link_custody_unavailable"),
+    member_revoke_incomplete: () => tr("ui.settings.modernDelete.reason.member_revoke_incomplete"),
+    modern_node_mismatch: () => tr("ui.settings.modernDelete.reason.modern_node_mismatch"),
+    modern_node_unavailable: () => tr("ui.settings.modernDelete.reason.modern_node_unavailable"),
+    modern_cloud_apply_unrecorded: () =>
+      tr("ui.settings.modernDelete.reason.modern_cloud_apply_unrecorded"),
+    stackkits_link_unavailable: () => tr("ui.settings.modernDelete.reason.stackkits_link_unavailable"),
+    // A server went silent, or came back, while the deletion waited: its
+    // admission at the start refused it.
+    server_absence_confirmation_required: () => tr("ui.settings.modernDelete.reason.serverChanged"),
+    offline_removal_unconfirmed_server: () => tr("ui.settings.modernDelete.reason.serverChanged"),
+    offline_removal_server_online: () => tr("ui.settings.modernDelete.reason.serverChanged"),
+  };
+  // A step nobody runs right now waits only while the job runs.
+  const modernStepLabel = (state: ModernTeardownStepState) =>
+    state === "pending" && modernJobState !== "running"
+      ? tr("ui.settings.modernDelete.state.notStarted")
+      : modernStateLabels[state]();
+  // What the deletion does to the servers: a managed server is deleted with
+  // its data at the provider; the owner's own servers stay, with the apps'
+  // data on them (StackKits removes each app without its volumes).
+  // The page only reads the homelab; the backend decides and refuses a
+  // deletion whose dialog said the opposite (see confirmDelete).
+  function serverDisposition(deployment: KitDeployment): ServerDisposition {
+    if (correctedDisposition) return correctedDisposition;
+    if (isModernDeployment(deployment)) return "kept";
+    return isManagedDeployment(deployment) ? "deleted" : "kept";
+  }
+  function deleteDescription(deployment: KitDeployment): string {
+    if (serverDisposition(deployment) === "deleted")
+      return tr("ui.settings.thisDecommissionsTheManagedRuntime");
+    if (isModernDeployment(deployment)) return tr("ui.settings.deleteBody.modern");
+    return tr("ui.settings.deleteBody.ownServer");
+  }
+  // A finished Modern deletion: the apps' data stays only on a server that
+  // was reached; a server confirmed gone or without its agent was not.
+  function modernDoneBody(servers: ModernTeardownServer[]): string {
+    const unreached = (server: ModernTeardownServer) =>
+      server.link === "gone" || server.link === "not_bound";
+    if (!servers.some(unreached)) return tr("ui.settings.modernDelete.doneBody");
+    return servers
+      .map((server) =>
+        unreached(server)
+          ? server.role === "home"
+            ? tr("ui.settings.modernDelete.doneUnreached.home")
+            : tr("ui.settings.modernDelete.doneUnreached.cloud")
+          : server.role === "home"
+            ? tr("ui.settings.modernDelete.doneKept.home")
+            : tr("ui.settings.modernDelete.doneKept.cloud"),
+      )
+      .join(" ");
+  }
+  // The finished or stopped Modern deletion's failure, per server and step.
+  // refused names the servers a refusal at the start of an attempt is about
+  // (the job's destroy_admission_refusal), when nothing ran on them.
+  function modernFailureMessage(
+    servers: ModernTeardownServer[],
+    jobReason?: string,
+    refused: string[] = [],
+  ): string {
+    const failed = servers.flatMap((server) =>
+      modernTeardownSteps(server)
+        .filter((step) => step.state === "failed")
+        .map((step) => `${step.label} (${modernRoleLabel(server.role)})`),
+    );
+    const guardRoles = servers
+      .filter((server) => server.reason === "guard_update_required")
+      .map((server) => modernRoleLabel(server.role));
+    const guard =
+      guardRoles.length === 0 && jobReason === "guard_update_required" ? refused : guardRoles;
+    const reasons = [...new Set([...servers.map((server) => server.reason ?? ""), jobReason ?? ""])]
+      .filter((reason) => reason in modernReasonLabels)
+      .map((reason) => modernReasonLabels[reason]?.() ?? "");
+    // The Guard text says what failed; the generic line is only for a
+    // failure nothing else names.
+    const summary =
+      failed.length > 0
+        ? [tr("ui.settings.modernDelete.failedItems", { items: failed.join(", ") })]
+        : guard.length > 0
+          ? []
+          : [tr("ui.settings.deletionFailed")];
+    return [
+      ...summary,
+      ...(guard.length > 0 ? [tr("stack.link.failed.guard", { server: guard.join(", ") })] : []),
+      ...reasons,
+      tr("ui.settings.modernDelete.retrySafe"),
+    ].join(" ");
+  }
+  function admissionRefusalServers(result: unknown): string[] {
+    const refusal = (result as { destroy_admission_refusal?: { servers?: unknown } } | null | undefined)
+      ?.destroy_admission_refusal;
+    return Array.isArray(refusal?.servers)
+      ? refusal.servers.filter((server): server is string => typeof server === "string" && server !== "")
+      : [];
+  }
+  const modernRoleLabel = (role: ModernTeardownServer["role"]) =>
+    role === "home"
+      ? tr("ui.settings.modernDelete.home")
+      : tr("ui.settings.modernDelete.cloud");
+  function modernTeardownSteps(server: ModernTeardownServer) {
+    const steps: Array<{ id: string; label: string; state: ModernTeardownStepState }> = [];
+    if (server.access) {
+      steps.push({ id: "access", label: tr("ui.settings.modernDelete.access"), state: server.access });
+    }
+    steps.push({ id: "link", label: tr("ui.settings.modernDelete.link"), state: server.link });
+    steps.push({ id: "apps", label: tr("ui.settings.modernDelete.apps"), state: server.workloads });
+    return steps;
+  }
   const deleteConfirmed = $derived(
     deleteCandidate !== null &&
       deleteConfirmName.trim() === (deleteCandidate?.name ?? "").trim(),
@@ -346,14 +487,60 @@
     deleteConfirmName = "";
     deleteError = null;
     offlineServers = [];
+    correctedDisposition = null;
   }
 
   function cancelDelete() {
     if (deletingDeployment) return;
+    // Closing while a Modern deletion runs only stops following it here; the
+    // job continues on the servers.
+    const followed = modernJobId !== null;
+    stopModernPoll();
     deleteCandidate = null;
     deleteConfirmName = "";
     deleteError = null;
     offlineServers = [];
+    if (followed) void loadDeployments();
+  }
+
+  function stopModernPoll() {
+    if (modernPoll) clearTimeout(modernPoll);
+    modernPoll = null;
+    modernJobId = null;
+    modernJobState = null;
+    modernWaiting = false;
+    modernTeardown = [];
+  }
+
+  async function followModernDeletion(jobId: string, name: string) {
+    modernPoll = null;
+    try {
+      const job = await getJob(jobId);
+      if (modernJobId !== jobId) return;
+      modernTeardown = modernTeardownFromResult(job.result);
+      modernWaiting = job.wait_reason === "waiting_stack_execution";
+      const state = (job.state ?? "").trim().toLowerCase();
+      if (state === "completed") {
+        modernJobState = "completed";
+        toast.success(tr("settings.homelabRemoved", { name }));
+        void loadDeployments();
+        return;
+      }
+      if (["failed", "error", "cancelled", "canceled"].includes(state)) {
+        modernJobState = "failed";
+        modernWaiting = false;
+        deleteError = modernFailureMessage(
+          modernTeardown,
+          job.reason_code,
+          admissionRefusalServers(job.result),
+        );
+        return;
+      }
+    } catch {
+      // A failed read leaves the deletion running; the next read shows it.
+      if (modernJobId !== jobId) return;
+    }
+    modernPoll = setTimeout(() => void followModernDeletion(jobId, name), 2500);
   }
 
   async function confirmDelete() {
@@ -361,6 +548,7 @@
     if (!target || deletingDeployment || !deleteConfirmed) return;
     deletingDeployment = true;
     deleteError = null;
+    let jobAccepted = false;
     try {
       if (target.legacy) {
         const plan = await planOrphanCleanup(target.id);
@@ -372,20 +560,51 @@
         }
         await applyOrphanCleanup(plan.digest, target.id);
       } else {
-        await destroyStack(target.id, {
+        const accepted = await destroyStack(target.id, {
           confirmServerIds: offlineServers.map((server) => server.id),
+          serverDisposition: serverDisposition(target),
         });
+        jobAccepted = Boolean(accepted?.job_id);
+        if (isModernDeployment(target) && accepted?.job_id) {
+          if (modernPoll) clearTimeout(modernPoll);
+          offlineServers = [];
+          modernJobId = accepted.job_id;
+          modernJobState = "running";
+          void followModernDeletion(accepted.job_id, target.name);
+          return;
+        }
       }
       const removedName = target.name;
       deleteCandidate = null;
       deleteConfirmName = "";
       offlineServers = [];
-      toast.success(tr("settings.homelabRemoved", { name: removedName }));
+      // An accepted job has only started: nothing is removed yet.
+      toast.success(
+        tr(jobAccepted ? "ui.settings.modernDelete.runningTitle" : "settings.homelabRemoved", {
+          name: removedName,
+        }),
+      );
       await loadDeployments();
     } catch (err) {
       const parsed = parseApiError(err);
       const gone = offlineServersFromDestroyError(parsed.details);
-      if (gone.length > 0) {
+      const outdated = guardServersFromDestroyError(parsed.details);
+      const actual = serverDispositionFromDestroyError(parsed.details);
+      if (actual) {
+        // Nothing was changed: the dialog said the opposite of what the
+        // deletion does to the servers. Show the right text and ask again.
+        stopModernPoll();
+        correctedDisposition = actual;
+        offlineServers = [];
+        deleteConfirmName = "";
+        deleteError = tr("ui.settings.deleteBody.corrected");
+      } else if (outdated.length > 0) {
+        // Nothing was changed: an older Guard cannot remove the link.
+        offlineServers = [];
+        deleteError = tr("stack.link.failed.guard", {
+          server: outdated.map((server) => server.name).join(", "),
+        });
+      } else if (gone.length > 0) {
         // Nothing was removed: show the offline servers (again, when one more
         // went silent after the first confirmation) and let the owner say they
         // are gone.
@@ -394,13 +613,24 @@
       } else {
         // A confirmed server that reported again is no longer offline: the
         // stack is removed through its node, so the first step starts over.
+        // A Modern refusal (home server not connected, the cloud's last
+        // Apply unreported, StackKits too old) says why in the person's
+        // language.
         offlineServers = [];
-        deleteError = parsed.message || tr("ui.settings.deletionFailed");
+        const reason = (parsed.details as { reason_code?: unknown } | undefined)?.reason_code;
+        deleteError =
+          (typeof reason === "string" ? modernReasonLabels[reason]?.() : undefined) ||
+          parsed.message ||
+          tr("ui.settings.deletionFailed");
       }
     } finally {
       deletingDeployment = false;
     }
   }
+
+  onDestroy(() => {
+    if (modernPoll) clearTimeout(modernPoll);
+  });
 
   onMount(() => {
     deviceFinishChosen = theme.hasDeviceFinish();
@@ -885,30 +1115,81 @@
 
 {#if deleteCandidate}
   <Modal
-    title={tr("ui.settings.deleteNamed", { name: deleteCandidate.name })}
-    description={tr("ui.settings.thisDecommissionsTheManagedRuntime")}
+    title={modernJobState === "completed"
+      ? tr("settings.homelabRemoved", { name: deleteCandidate.name })
+      : modernJobState === "failed"
+        ? tr("ui.settings.modernDelete.failedTitle", { name: deleteCandidate.name })
+        : modernJobState === "running"
+          ? tr("ui.settings.modernDelete.runningTitle", { name: deleteCandidate.name })
+          : tr("ui.settings.deleteNamed", { name: deleteCandidate.name })}
+    description={modernJobState === "completed"
+      ? modernDoneBody(modernTeardown)
+      : deleteDescription(deleteCandidate)}
     onClose={cancelDelete}
     maxWidth="md"
     role="alertdialog"
-    tone="danger"
+    tone={modernJobState === "completed" ? "default" : "danger"}
     testId="settings-delete-deployment-modal"
   >
-    <label
-      class="mb-1 block text-sm text-muted-foreground"
-      for="settings-delete-deployment-name"
-    >
-      {trParts("ui.settings.typeToConfirm")[0]}<span class="font-medium text-foreground"
-        >{deleteCandidate.name}</span
-      >{trParts("ui.settings.typeToConfirm")[1]}
-    </label>
-    <input
-      id="settings-delete-deployment-name"
-      class="mb-4 w-full rounded-lg border border-border bg-input px-3 py-2 text-foreground"
-      data-testid="settings-delete-deployment-input"
-      bind:value={deleteConfirmName}
-      autocomplete="off"
-      data-autofocus
-    />
+    {#if modernJobState === null}
+      <label
+        class="mb-1 block text-sm text-muted-foreground"
+        for="settings-delete-deployment-name"
+      >
+        {trParts("ui.settings.typeToConfirm")[0]}<span class="font-medium text-foreground"
+          >{deleteCandidate.name}</span
+        >{trParts("ui.settings.typeToConfirm")[1]}
+      </label>
+      <input
+        id="settings-delete-deployment-name"
+        class="mb-4 w-full rounded-lg border border-border bg-input px-3 py-2 text-foreground"
+        data-testid="settings-delete-deployment-input"
+        bind:value={deleteConfirmName}
+        autocomplete="off"
+        data-autofocus
+      />
+    {/if}
+
+    {#if modernJobState === "running" && modernWaiting}
+      <p class="mb-3 text-sm text-muted-foreground" data-testid="settings-delete-modern-waiting">
+        {tr("ui.settings.modernDelete.waiting")}
+      </p>
+    {/if}
+
+    {#if modernTeardown.length > 0}
+      <div
+        class="mb-4 rounded-lg border border-border bg-muted/40 p-3"
+        data-testid="settings-delete-modern-servers"
+      >
+        <p class="text-sm font-medium text-foreground">
+          {tr("ui.settings.modernDelete.heading")}
+        </p>
+        {#each modernTeardown as server (server.role)}
+          <div class="mt-3" data-testid={`settings-delete-modern-${server.role}`}>
+            <p class="text-sm font-medium text-foreground">
+              {modernRoleLabel(server.role)}
+            </p>
+            <dl class="mt-1 grid grid-cols-[minmax(0,1fr)_auto] gap-x-3 gap-y-1 text-sm">
+              {#each modernTeardownSteps(server) as step (step.id)}
+                <dt class="text-muted-foreground">{step.label}</dt>
+                <dd
+                  class="text-end {step.state === 'removed'
+                    ? 'text-success'
+                    : step.state === 'failed'
+                      ? 'text-destructive'
+                      : step.state === 'gone' || step.state === 'not_bound'
+                        ? 'text-warning'
+                        : 'text-muted-foreground'}"
+                  data-state={step.state}
+                >
+                  {modernStepLabel(step.state)}
+                </dd>
+              {/each}
+            </dl>
+          </div>
+        {/each}
+      </div>
+    {/if}
 
     {#if offlineServers.length > 0}
       <div
@@ -933,23 +1214,30 @@
     {#snippet footer()}
       <Button
         variant="secondary"
+        testId="settings-delete-deployment-close"
         onclick={cancelDelete}
         disabled={deletingDeployment}
       >
-        {tr("ui.importExportModal.cancel")}
+        {modernJobState === null
+          ? tr("ui.importExportModal.cancel")
+          : tr("ui.common.close")}
       </Button>
-      <Button
-        variant="destructive"
-        testId="settings-delete-deployment-confirm"
-        onclick={confirmDelete}
-        disabled={deletingDeployment || !deleteConfirmed}
-      >
-        {deletingDeployment
-          ? tr("ui.settings.deleting")
-          : offlineServers.length > 0
-            ? tr("ui.settings.removeWithoutServer")
-            : tr("settings.remove")}
-      </Button>
+      {#if modernJobState !== "completed"}
+        <Button
+          variant="destructive"
+          testId="settings-delete-deployment-confirm"
+          onclick={confirmDelete}
+          disabled={deletingDeployment || modernJobState === "running" || !deleteConfirmed}
+        >
+          {deletingDeployment || modernJobState === "running"
+            ? tr("ui.settings.deleting")
+            : offlineServers.length > 0
+              ? tr("ui.settings.removeWithoutServer")
+              : modernJobState === "failed"
+                ? tr("common.retry")
+                : tr("settings.remove")}
+        </Button>
+      {/if}
     {/snippet}
   </Modal>
 {/if}

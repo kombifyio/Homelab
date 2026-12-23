@@ -17,6 +17,7 @@
   const NOTE: Record<string, MessageKey> = {
     disconnected: "wizard.server.homelab.disconnected",
     leased: "wizard.server.homelab.leased",
+    "own-home": "wizard.server.homelab.ownHome",
     restricted: "wizard.server.homelab.restricted",
   };
 

@@ -58,6 +58,7 @@ func ProvisionHandler(cfg *ProvisionConfig) JobHandler {
 		if err != nil {
 			return wrapProvisionCause(StepValidate, err, "The admitted managed server request could not be restored.")
 		}
+		followManagedProviderMove(job, preparedLeaseRequest)
 		customerGuest, err := customerGuestCheckpoint(job)
 		if err != nil {
 			return wrapProvisionCause(StepValidate, err, "The admitted customer guest could not be restored.")
@@ -100,6 +101,11 @@ func ProvisionHandler(cfg *ProvisionConfig) JobHandler {
 			// a provider wait can be resumed by another process without rebuilding a
 			// different request from the mutable StackKit spec.
 			result[PreparedManagedLeaseRequestResultKey] = ManagedLeaseRequestPayload(*preparedLeaseRequest)
+		}
+		for _, key := range []string{managedProviderMoveResultKey, managedServerGenerationResultKey, managedMoveUndecidedSinceResultKey} {
+			if value, ok := previousResult[key]; ok {
+				result[key] = value
+			}
 		}
 		if admission := stringFromMap(job.Snapshot().Payload, ManagedWikiInstallAdmissionKey); admission != "" {
 			result[ManagedWikiInstallAdmissionKey] = admission
@@ -780,13 +786,44 @@ func provisionCreateManagedLease(ctx context.Context, cfg *ProvisionConfig, job 
 			strings.TrimSpace(prepared.Provider) != canonicalProviderID ||
 			strings.TrimSpace(prepared.OperationKey) != PrimaryManagedLeaseOperationKey ||
 			strings.TrimSpace(prepared.RuntimeSlotKey) != PrimaryManagedRuntimeSlotKey ||
-			prepared.RuntimeSlotGeneration != 1 {
+			prepared.RuntimeSlotGeneration < 1 {
 			return wrapProvisionError(StepCreateLease, "prepared managed lease request does not match the provision job", "The admitted managed server identity is inconsistent.")
 		}
 		leaseRequest = *prepared
+	} else if err := bindCurrentManagedGeneration(ctx, cfg, job, &leaseRequest); err != nil {
+		return err
 	}
+	move := managedProviderMoveFromResult(job.Snapshot().Result)
+	if move.open(leaseRequest) {
+		return releaseMovedProvider(ctx, cfg, job, q, leaseRequest, move)
+	}
+	if prepared != nil && prepared.RuntimeSlotGeneration > 1 {
+		if err := confirmManagedProviderMove(ctx, cfg, job, leaseRequest, move); err != nil {
+			return err
+		}
+	}
+	leaseRequest.OwnOrder, leaseRequest.Replaces = ownManagedOrder(job, leaseRequest, move), ""
 	leaseResult, leaseErr := cfg.RuntimeActions.LeaseManager.CreateOrBindLease(ctx, leaseRequest)
 	if leaseErr != nil {
+		if leaseRequest.OwnOrder && !RefusedByPlan(leaseErr) &&
+			errors.Is(leaseErr, providercontrol.ErrManagedRuntimeCapacityPolicyUnavailable) {
+			if wait := waitForUndecidedMove(job, q, move, leaseErr); wait != nil {
+				return wait
+			}
+		}
+		next, ok, moveErr := planManagedProviderMove(ctx, cfg, job, q, leaseRequest, leaseErr)
+		switch {
+		case ok:
+			return beginManagedProviderMove(job, q, next)
+		case isJobWaitError(moveErr):
+			return moveErr
+		case moveErr != nil:
+			leaseErr = fmt.Errorf("%w; no other provider takes the order: %w", leaseErr, moveErr)
+		}
+		var refused *ManagedProvisionRefusedError
+		if moveErr == nil && errors.As(leaseErr, &refused) && cfg.RuntimeActions.NotifyOrderRefused != nil {
+			cfg.RuntimeActions.NotifyOrderRefused(ctx, leaseRequest, refused)
+		}
 		captureJobError(ctx, leaseErr, map[string]interface{}{
 			stepField:     StepCreateLease,
 			providerField: canonicalProviderID,
@@ -846,6 +883,12 @@ func provisionCreateManagedLease(ctx context.Context, cfg *ProvisionConfig, job 
 func managedLeaseFailureDetails(err error) string {
 	if errors.Is(err, providercontrol.ErrNativeAdmissionConflict) {
 		return "This managed server slot is already bound to a different admitted request. Retrying this job cannot change that binding. Open the existing server in the Homelab and decommission it before adding a replacement; contact kombify support if no server is visible."
+	}
+	if RefusedByPlan(err) {
+		return "No server was ordered, because the plan or a limit of this account does not carry it now. Check the plan, then start the set-up again. If it is refused once more, start a new one."
+	}
+	if errors.Is(err, providercontrol.ErrManagedRuntimeCapacityPolicyUnavailable) {
+		return "No server was ordered, because the plan of this account could not be read. Start the set-up again later. If it is refused once more, start a new one."
 	}
 	return "Could not create or bind the managed cloud VM lease."
 }

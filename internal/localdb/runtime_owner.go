@@ -11,7 +11,6 @@ import (
 	"errors"
 	"fmt"
 	"net/url"
-	"strconv"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -28,7 +27,12 @@ const embeddedRuntimeOwner = "techstack_owner"
 // login. Fresh and exclusively bootstrap-owned stores transfer their user
 // objects to this role. Mixed or foreign ownership is refused. Its random credential stays in the supervisor;
 // SQL carries a SCRAM verifier, never the plaintext password.
-func ensureRuntimeOwner(ctx context.Context, adminDSN string, port uint32) (string, error) {
+func ensureRuntimeOwner(ctx context.Context, adminDSN string) (string, error) {
+	// The owner reaches the same server the same way; only the login differs.
+	ownerURL, err := url.Parse(adminDSN)
+	if err != nil || ownerURL.Scheme == "" || ownerURL.Host == "" {
+		return "", errors.New("local bootstrap connection must be a postgres:// URL")
+	}
 	secret := make([]byte, 32)
 	if _, err := rand.Read(secret); err != nil {
 		return "", fmt.Errorf("generate local runtime owner credential: %w", err)
@@ -42,7 +46,7 @@ func ensureRuntimeOwner(ctx context.Context, adminDSN string, port uint32) (stri
 
 	conn, err := pgx.Connect(ctx, adminDSN)
 	if err != nil {
-		return "", fmt.Errorf("connect embedded postgres bootstrap role: %w", err)
+		return "", fmt.Errorf("connect embedded postgres bootstrap role: %w", redactConnectError(err))
 	}
 	defer conn.Close(context.Background())
 	bootstrapRole, database := conn.Config().User, conn.Config().Database
@@ -68,6 +72,12 @@ func ensureRuntimeOwner(ctx context.Context, adminDSN string, port uint32) (stri
 	}
 	if _, err := tx.Exec(ctx, migrationSystemRolesSQL); err != nil {
 		return "", fmt.Errorf("prepare local migration system roles failed (SQLSTATE %s)", sqlState(err))
+	}
+	// ADMIN alone lets migration 242 grant itself SET for the owner change of
+	// its routines and revoke it again. INHERIT and SET stay off, so the login
+	// neither holds the definer's rights nor can become it.
+	if _, err := tx.Exec(ctx, "GRANT "+pgx.Identifier{datasubjectDefinerRole}.Sanitize()+" TO "+role+" WITH ADMIN TRUE, INHERIT FALSE, SET FALSE"); err != nil {
+		return "", fmt.Errorf("grant local runtime owner the erasure definer administration failed (SQLSTATE %s)", sqlState(err))
 	}
 	if _, err := tx.Exec(ctx, "GRANT EXECUTE ON FUNCTION pg_catalog.pg_control_system() TO "+role+" WITH GRANT OPTION"); err != nil {
 		return "", fmt.Errorf("grant local runtime owner the control-system identity read failed (SQLSTATE %s)", sqlState(err))
@@ -100,13 +110,8 @@ func ensureRuntimeOwner(ctx context.Context, adminDSN string, port uint32) (stri
 		return "", fmt.Errorf("commit local runtime owner setup: %w", err)
 	}
 
-	dsn := (&url.URL{
-		Scheme:   "postgres",
-		User:     url.UserPassword(embeddedRuntimeOwner, password),
-		Host:     "127.0.0.1:" + strconv.FormatUint(uint64(port), 10),
-		Path:     "/" + database,
-		RawQuery: "sslmode=disable",
-	}).String()
+	ownerURL.User = url.UserPassword(embeddedRuntimeOwner, password)
+	dsn := ownerURL.String()
 	if err := verifyRuntimeOwnerLogin(ctx, dsn); err != nil {
 		return "", err
 	}
@@ -114,7 +119,7 @@ func ensureRuntimeOwner(ctx context.Context, adminDSN string, port uint32) (stri
 }
 
 // migrationSystemRolesSQL creates the NOLOGIN system roles that migrations 168,
-// 173 and 178 adopt but the NOCREATEROLE runtime owner cannot create, with the
+// 173, 178 and 242 adopt but the NOCREATEROLE runtime owner cannot create, with the
 // exact posture those migrations require. A managed instance has them before
 // its migrations run; here the bootstrap superuser prepares them on every
 // start, so a fresh store and one created before 168 both migrate. An existing
@@ -123,16 +128,20 @@ const migrationSystemRolesSQL = `DO $homelab_local_system_roles$
 DECLARE
     system_role text;
 BEGIN
-    FOREACH system_role IN ARRAY ARRAY['techstack_household_worker','techstack_platform_projection_system','techstack_application','techstack_backup_worker'] LOOP
+    FOREACH system_role IN ARRAY ARRAY['techstack_household_worker','techstack_platform_projection_system','techstack_application','techstack_backup_worker','homelab_datasubject_definer'] LOOP
         IF NOT EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = system_role) THEN
             EXECUTE format('CREATE ROLE %I NOLOGIN NOSUPERUSER NOBYPASSRLS NOCREATEDB NOCREATEROLE NOINHERIT NOREPLICATION', system_role);
         END IF;
     END LOOP;
 END $homelab_local_system_roles$`
 
+// datasubjectDefinerRole owns the two erasure routines of migration 242.
+const datasubjectDefinerRole = "homelab_datasubject_definer"
+
 // verifyRuntimeOwnerPosture proves, before commit, the exact owner posture the
 // migration guards check: no superuser or BYPASSRLS attribute, ownership of
-// the database and the public schema, and no user object left to anyone else.
+// the database and the public schema, and no user object left to anyone else
+// but the two erasure routines migration 242 gives to its own NOLOGIN role.
 func verifyRuntimeOwnerPosture(ctx context.Context, tx pgx.Tx) error {
 	var privileged, ownsDatabase, ownsPublic bool
 	var foreignObjects int
@@ -146,9 +155,12 @@ SELECT o.rolsuper OR o.rolbypassrls,
     EXISTS(SELECT 1 FROM pg_catalog.pg_namespace WHERE nspname = 'public' AND nspowner = o.oid),
     (SELECT count(*) FROM pg_catalog.pg_namespace WHERE oid IN (SELECT oid FROM user_ns) AND nspowner <> o.oid)
     + (SELECT count(*) FROM pg_catalog.pg_class WHERE relnamespace IN (SELECT oid FROM user_ns) AND relowner <> o.oid)
-    + (SELECT count(*) FROM pg_catalog.pg_proc WHERE pronamespace IN (SELECT oid FROM user_ns) AND proowner <> o.oid)
+    + (SELECT count(*) FROM pg_catalog.pg_proc WHERE pronamespace IN (SELECT oid FROM user_ns) AND proowner <> o.oid
+        AND NOT (COALESCE(oid IN (to_regprocedure('public.homelab_datasubject_coverage_inventory(text,text)'),
+                to_regprocedure('public.homelab_datasubject_account_erase(text,text,boolean)')), false)
+            AND proowner = (SELECT oid FROM pg_catalog.pg_roles WHERE rolname = $2)))
     + (SELECT count(*) FROM pg_catalog.pg_type WHERE typnamespace IN (SELECT oid FROM user_ns) AND typowner <> o.oid)
-FROM owner o`, embeddedRuntimeOwner).Scan(&privileged, &ownsDatabase, &ownsPublic, &foreignObjects)
+FROM owner o`, embeddedRuntimeOwner, datasubjectDefinerRole).Scan(&privileged, &ownsDatabase, &ownsPublic, &foreignObjects)
 	if err != nil {
 		return fmt.Errorf("verify local runtime owner posture: %w", err)
 	}

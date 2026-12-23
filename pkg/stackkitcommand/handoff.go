@@ -31,16 +31,17 @@ const (
 	HandoffPeerRequest     = "peer-request"
 	HandoffPeerEnroll      = "peer-enroll"
 	HandoffPeerInstall     = "peer-install"
-	HandoffLinkBind        = "link-bind"
 )
 
 // HandoffStep describes what one step needs and returns. Every document is
 // public: admissions, evidence-key requests and certificates, workload-peer
-// CSRs and certificates, an opaque external binding, link custody handles.
+// CSRs and certificates, an opaque external binding, signed link key
+// statements and link leases.
 type HandoffStep struct {
 	Name string
 	// Authority is true for a step the Home authority node runs, false for the
-	// Cloud member. link-bind runs on both and is marked Authority=false.
+	// Cloud member. link-lease-install and link-remove run on either node and
+	// are marked Authority=false.
 	Authority bool
 	// RefPattern and AuxPattern, when set, require handoff_ref/handoff_ref2 to
 	// match; when nil the field must be empty.
@@ -67,7 +68,6 @@ var (
 		{Name: HandoffPeerRequest, RefPattern: handoffNodePattern, ProducesDocument: true},
 		{Name: HandoffPeerEnroll, Authority: true, RefPattern: handoffNodePattern, AuxPattern: handoffServerPattern, NeedsDocument: true, ProducesDocument: true},
 		{Name: HandoffPeerInstall, AuxPattern: handoffRootPattern, NeedsDocument: true},
-		{Name: HandoffLinkBind, NeedsDocument: true},
 	}
 )
 
@@ -125,7 +125,34 @@ func validateHandoffCommand(command *agentpb.StackKitCommand) error {
 		if command.Release == nil || !ReleaseAtLeast(command.Release.Version, MinIdentityJoinRelease) {
 			return fmt.Errorf("StackKit identity join needs StackKits %s or newer", MinIdentityJoinRelease)
 		}
+		if IsIdentityAppStep(step.Name) && !ReleaseAtLeast(command.Release.Version, MinJoinedAppSignInRelease) {
+			return fmt.Errorf("StackKit application sign-in on a joined server needs StackKits %s or newer", MinJoinedAppSignInRelease)
+		}
 		if err := validateIdentityJoinDocument(step.Name, command.HandoffDocument); err != nil {
+			return err
+		}
+	}
+	if IsMemberRenewalStep(step.Name) || IsIdentityMemberJoinStep(step.Name) {
+		release := ""
+		if command.Release != nil {
+			release = command.Release.Version
+		}
+		if err := federationLinkReleaseGate(MinFederationLinkKeyRelease, release); err != nil {
+			return err
+		}
+	}
+	if IsMemberWorkloadRemovalStep(step.Name) {
+		if err := validateMemberWorkloadRemovalCommand(command); err != nil {
+			return err
+		}
+	}
+	if IsFederationLinkStep(step.Name) {
+		if err := validateFederationLinkCommand(MinFederationLinkKeyRelease, command); err != nil {
+			return err
+		}
+	}
+	if IsMemberSignRecipientStep(step.Name) {
+		if err := validateMemberSignRecipientCommand(command); err != nil {
 			return err
 		}
 	}
@@ -144,7 +171,20 @@ type HandoffResult struct {
 	// HomeKeyID is the authority's owner key id, reported by member-admit for
 	// the member to compare out of band.
 	HomeKeyID string
+	// Link holds the projected public facts of an inter-site link step; nil
+	// for every other step.
+	Link *LinkFacts
+	// MemberOutcome is how member-join ended on the member: MemberJoined for a
+	// host that joined now, MemberAlreadyJoined for one that had joined this
+	// exact admission before. Empty for every other step.
+	MemberOutcome string
 }
+
+// The closed outcomes of `fleet join` (StackKits fleetMemberJoinResult).
+const (
+	MemberJoined        = "joined"
+	MemberAlreadyJoined = "already-joined"
+)
 
 // ParseHandoffResult accepts a successful hand-off result only when it names
 // the dispatched step and pins the document it carries.
@@ -159,10 +199,12 @@ func ParseHandoffResult(command *agentpb.StackKitCommand, result *agentpb.StackK
 	var envelope struct {
 		Status string `json:"status"`
 		Data   struct {
-			SchemaVersion  string `json:"schemaVersion"`
-			Step           string `json:"step"`
-			DocumentSHA256 string `json:"documentSha256"`
-			HomeKeyID      string `json:"homeKeyId"`
+			SchemaVersion  string          `json:"schemaVersion"`
+			Step           string          `json:"step"`
+			DocumentSHA256 string          `json:"documentSha256"`
+			HomeKeyID      string          `json:"homeKeyId"`
+			LinkFacts      json.RawMessage `json:"linkFacts"`
+			MemberOutcome  string          `json:"memberOutcome"`
 		} `json:"data"`
 	}
 	if err := json.Unmarshal(result.CommandResultJson, &envelope); err != nil {
@@ -188,5 +230,22 @@ func ParseHandoffResult(command *agentpb.StackKitCommand, result *agentpb.StackK
 	if step.Name == HandoffMemberAdmit && !handoffKeyIDPattern.MatchString(envelope.Data.HomeKeyID) {
 		return HandoffResult{}, fmt.Errorf("StackKit member admission did not report the Home owner key id")
 	}
-	return HandoffResult{Step: step.Name, Document: append([]byte(nil), document...), HomeKeyID: envelope.Data.HomeKeyID}, nil
+	switch outcome := envelope.Data.MemberOutcome; {
+	case step.Name == HandoffMemberJoin && outcome != MemberJoined && outcome != MemberAlreadyJoined:
+		return HandoffResult{}, fmt.Errorf("StackKit member join did not report whether the host joined now")
+	case step.Name != HandoffMemberJoin && outcome != "":
+		return HandoffResult{}, fmt.Errorf("StackKit federation hand-off step %s reports no member outcome", step.Name)
+	}
+	parsed := HandoffResult{Step: step.Name, Document: append([]byte(nil), document...), HomeKeyID: envelope.Data.HomeKeyID, MemberOutcome: envelope.Data.MemberOutcome}
+	switch {
+	case IsFederationLinkStep(step.Name):
+		facts, err := VerifyLinkFacts(step.Name, HandoffRefs{Ref: command.HandoffRef, Ref2: command.HandoffRef2}, envelope.Data.LinkFacts, document)
+		if err != nil {
+			return HandoffResult{}, err
+		}
+		parsed.Link = &facts
+	case len(envelope.Data.LinkFacts) != 0:
+		return HandoffResult{}, fmt.Errorf("StackKit federation hand-off step %s reports no link facts", step.Name)
+	}
+	return parsed, nil
 }

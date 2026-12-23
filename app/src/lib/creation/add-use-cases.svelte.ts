@@ -27,6 +27,8 @@ export interface AddUseCasesNotice {
   title: string;
   body: string;
   details?: string;
+  /** The way out the notice carries (open the homelab to finish the last change). */
+  action?: { href: string; label: string };
 }
 
 export class AddUseCasesRun {
@@ -103,8 +105,31 @@ export class AddUseCasesRun {
         body: err.message,
       };
     }
+    const parsed = parseApiError(err);
+    const details =
+      parsed.details && typeof parsed.details === "object"
+        ? (parsed.details as { reason_code?: unknown })
+        : undefined;
+    // A failed change of a Modern Homelab is finished by its retry on the
+    // dashboard before another change starts; nothing changed.
+    if (
+      parsed.status === 409 &&
+      details?.reason_code === "modern_change_unfinished"
+    ) {
+      return {
+        tone: "error",
+        title: tr("modernChange.unfinished.title"),
+        body: tr("modernChange.unfinished.body"),
+        details: parsed.message,
+        action: {
+          href: "/dashboard",
+          label: tr("modernChange.unfinished.open"),
+        },
+      };
+    }
     const accessBlocked = useCaseAccessBlockedGoals(err);
-    if (accessBlocked.length > 0) return useCaseAccessBlockedNotice(accessBlocked);
+    if (accessBlocked.length > 0)
+      return useCaseAccessBlockedNotice(accessBlocked);
     const refusal = layoutRefusal(err, "add-use-case");
     if (refusal) {
       this.replacement = refusal.replacement;
@@ -115,7 +140,7 @@ export class AddUseCasesRun {
       tone: "error",
       title: tr("layout.addUseCases.failed.title"),
       body: tr("layout.addUseCases.failed.body"),
-      details: parseApiError(err).message,
+      details: parsed.message,
     };
   }
 }

@@ -130,6 +130,7 @@ export function ownApplicationOutcome(
     case "started":
     case "stopped":
     case "restarted":
+    case "removed":
     case "discarded":
     case "backed_up":
     case "observed":
@@ -199,6 +200,32 @@ export async function runOwnApplicationPower(
           tone: action === "stop" || action === "rollback" ? "warning" : "primary",
         }),
       action,
+    );
+  } catch (error) {
+    return requestError(error);
+  }
+}
+
+/**
+ * Remove the stacked own application after a reviewed dry run and explicit
+ * owner confirmation. Its named data volume is retained in backup.
+ */
+export async function runOwnApplicationRemove(
+  service: CanonicalService,
+): Promise<string | null> {
+  const name = appName(service);
+  try {
+    return await reviewAndApprove(
+      service,
+      { operation: "review", action: "remove" },
+      () =>
+        confirmInApp({
+          title: tr("ui.ownApp.remove.title", { name }),
+          message: tr("ui.ownApp.confirm.remove", { name }),
+          confirmText: tr("ui.ownApp.remove.confirm"),
+          tone: "danger",
+        }),
+      "remove",
     );
   } catch (error) {
     return requestError(error);

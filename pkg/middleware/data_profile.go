@@ -133,3 +133,11 @@ func DataProfileFromContext(ctx context.Context, selfHosted bool) (dataprofile.P
 	}
 	return dataprofile.FromContext(ctx)
 }
+
+// EUResidencyOnly reports whether what this request creates must stay in the
+// EU: the account's profile says so, or a hosted request carries no verified
+// profile, which is never read as Standard.
+func EUResidencyOnly(ctx context.Context, selfHosted bool) bool {
+	profile, ok := DataProfileFromContext(ctx, selfHosted)
+	return !ok || profile.EU()
+}

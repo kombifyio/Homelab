@@ -1,0 +1,15 @@
+{
+  "schema": "homelab.osv-indexed-releases/v1",
+  "verified_at": "2026-12-17",
+  "maintenance": "Releases OSV indexes and the distribution still supports. Probe with `mise run osv:releases:probe` (one osv.dev batch query of an old openssl per candidate release; a release without records is not indexed), drop releases past their distribution end of life, add new ones, and update verified_at. A release missing here is reported not assessable, never clean.",
+  "ecosystems": [
+    "Alpine:v3.22",
+    "Alpine:v3.23",
+    "Alpine:v3.24",
+    "Debian:12",
+    "Debian:13",
+    "Ubuntu:22.04:LTS",
+    "Ubuntu:24.04:LTS",
+    "Ubuntu:26.04:LTS"
+  ]
+}

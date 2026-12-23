@@ -6,6 +6,7 @@ import (
 	"errors"
 	"regexp"
 	"testing"
+	"time"
 
 	"github.com/DATA-DOG/go-sqlmock"
 	"github.com/kombifyio/homelab/internal/gocommon/identity"
@@ -135,5 +136,53 @@ func TestSystemContextRoutesOnlyTheApplicationPool(t *testing.T) {
 	}
 	if tenantcontext.Database(tenantcontext.WithSystemDatabase(context.Background(), nil, nil), application) != application {
 		t.Fatal("a runtime without a system login must keep its single serving login")
+	}
+}
+
+func TestHostedPoolLimitsFitConnectionBudget(t *testing.T) {
+	app := ApplyHostedApplicationPoolLimits(DefaultConfig())
+	if app.MaxOpenConns != HostedApplicationMaxOpenConns ||
+		app.MaxIdleConns != HostedApplicationMaxIdleConns ||
+		app.ConnMaxIdleTime != HostedPoolConnMaxIdleTime {
+		t.Fatalf("unexpected hosted app pool limits: %+v", app)
+	}
+	if (app.MaxOpenConns+1)*2+1 > 15 {
+		t.Fatalf("hosted application pool (%d + 1 probe) x2 + 1 prepare exceeds budget 15", app.MaxOpenConns)
+	}
+
+	t.Setenv(EnvRuntimeSystemDatabaseURL, "postgres://techstack_runtime_system:fixture-secret@db.internal:5432/kombify_runtime?sslmode=verify-full")
+	baseApp := DefaultConfig()
+	baseApp.Backend = StoreBackendPostgres
+	baseApp.DSN = "postgres://techstack_application:fixture-secret@db.internal:5432/kombify_runtime?sslmode=verify-full"
+	sys, err := RuntimeSystemConfig(baseApp)
+	if err != nil {
+		t.Fatalf("RuntimeSystemConfig: %v", err)
+	}
+	if sys.MaxOpenConns != HostedRuntimeSystemMaxOpenConns ||
+		sys.MaxIdleConns != HostedRuntimeSystemMaxIdleConns ||
+		sys.ConnMaxIdleTime != HostedPoolConnMaxIdleTime {
+		t.Fatalf("unexpected hosted runtime-system pool limits: %+v", sys)
+	}
+	if sys.MaxOpenConns*2+2 > 24 {
+		t.Fatalf("hosted runtime-system pool %d x2 + 2 prepare/operator exceeds budget 24", sys.MaxOpenConns)
+	}
+
+	narrow := Config{
+		Backend:         StoreBackendPostgres,
+		DSN:             baseApp.DSN,
+		MaxOpenConns:    2,
+		MaxIdleConns:    1,
+		ConnMaxIdleTime: 30 * time.Second,
+	}
+	narrowApp := ApplyHostedApplicationPoolLimits(narrow)
+	if narrowApp.MaxOpenConns != 2 || narrowApp.MaxIdleConns != 1 || narrowApp.ConnMaxIdleTime != 30*time.Second {
+		t.Fatalf("ApplyHostedApplicationPoolLimits widened narrow caller bounds: %+v", narrowApp)
+	}
+	narrowSys, err := RuntimeSystemConfig(narrow)
+	if err != nil {
+		t.Fatalf("RuntimeSystemConfig(narrow): %v", err)
+	}
+	if narrowSys.MaxOpenConns != 2 || narrowSys.MaxIdleConns != 1 || narrowSys.ConnMaxIdleTime != 30*time.Second {
+		t.Fatalf("RuntimeSystemConfig widened narrow caller bounds: %+v", narrowSys)
 	}
 }

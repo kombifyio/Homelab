@@ -37,6 +37,7 @@ type pack struct {
 
 type policy struct {
 	Kits           map[string]string   `json:"kits"`
+	Substrates     map[string]string   `json:"substrates"`
 	Selections     map[string][]string `json:"selections"`
 	SecretPatterns []string            `json:"secretPatterns"`
 }
@@ -77,6 +78,17 @@ func SupportedKitID(kitID string) (bool, error) {
 	}
 	_, known := catalog.policy.Kits[kitID]
 	return known, nil
+}
+
+// KitName answers the display name of a catalog kit. A build without the
+// private catalog knows no kit names.
+func KitName(kitID string) (string, bool) {
+	catalog, err := embeddedCatalog()
+	if err != nil || catalog == nil {
+		return "", false
+	}
+	name, known := catalog.policy.Kits[kitID]
+	return name, known
 }
 
 func MatchUseCaseSelection(ids ...string) (useCase, alternative string) {
@@ -202,6 +214,9 @@ func (catalog *catalog) validTarget(pack pack) bool {
 		return pack.TargetID == "core" && pack.Alternatives == nil
 	case "kit":
 		_, known := catalog.policy.Kits[pack.TargetID]
+		return known && pack.Alternatives == nil
+	case "substrate":
+		_, known := catalog.policy.Substrates[pack.TargetID]
 		return known && pack.Alternatives == nil
 	case "use-case":
 		choices, known := catalog.policy.Selections[pack.TargetID]

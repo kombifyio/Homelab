@@ -576,13 +576,15 @@ fi
 if [ "$(head -c 2 "$archive/install.sh")" != '#!' ]; then
   echo "state=failed reason=installer_invalid archive=$archive"; exit 65
 fi
+systemctl stop ` + guardlayout.TerminalSocketUnit + ` 2>/dev/null || true
 systemctl stop ` + guardlayout.ExecutorSocketUnit + ` ` + guardlayout.RILKeysTimer + ` ` + guardlayout.RILKeysUnit + ` ` + guardlayout.AgentUnit + ` 2>/dev/null || true
 # Stop and disable the retired activation units before archiving their files.
+systemctl disable ` + guardlayout.TerminalSocketUnit + ` 2>/dev/null || true
 for unit in techstack-guard-executor.socket techstack-ril-keys.timer techstack-ril-keys.service techstack-agent.service; do
   systemctl stop "$unit" 2>/dev/null || true
   systemctl disable "$unit" 2>/dev/null || true
 done
-for unit in $(systemctl list-units --plain --no-legend --all '` + guardlayout.ExecutorInstancePrefix + `*.service' 'techstack-guard-executor@*.service' 2>/dev/null | awk '{print $1}'); do
+for unit in $(systemctl list-units --plain --no-legend --all '` + guardlayout.ExecutorInstancePrefix + `*.service' '` + guardlayout.TerminalInstancePrefix + `*.service' 'techstack-guard-executor@*.service' 2>/dev/null | awk '{print $1}'); do
   systemctl stop "$unit" 2>/dev/null || true
   systemctl disable "$unit" 2>/dev/null || true
 done

@@ -2,6 +2,12 @@
 
 set -euo pipefail
 
+# The household worker's custody (two system database logins, two signing keys)
+# is for the service process only, which hands it to /app/householdworker.
+# Nothing this script runs before it inherits the value.
+household_runtime="${HOMELAB_PRODUCTION_HOUSEHOLD_RUNTIME_JSON:-}"
+unset HOMELAB_PRODUCTION_HOUSEHOLD_RUNTIME_JSON
+
 public_port="${PORT:-5260}"
 data_dir="${HOMELAB_DATA_DIR:-/data}"
 # An existing legacy state directory keeps being used; new installs get state/.
@@ -140,6 +146,7 @@ if [[ "$(id -u)" == "0" && "${HOMELAB_RUN_AS_ROOT:-}" != "1" ]]; then
     echo "[unified] ERROR: data ownership repair failed for ${log_root}; refusing to start" >&2
     exit 1
   fi
+  [[ -z "${household_runtime}" ]] || export HOMELAB_PRODUCTION_HOUSEHOLD_RUNTIME_JSON="${household_runtime}"
   exec su-exec homelab "$0" "$@"
 fi
 
@@ -219,8 +226,10 @@ export HOMELAB_LISTEN_ADDR="0.0.0.0:${public_port}"
 
 # StackKits has no HTTP action service: every StackKits operation is a typed
 # command the enrolled node runs with the pinned CLI.
-/app/homelab serve "--http=0.0.0.0:${public_port}" "--dir=${pb_data_dir}" &
+HOMELAB_PRODUCTION_HOUSEHOLD_RUNTIME_JSON="${household_runtime}" \
+  /app/homelab serve "--http=0.0.0.0:${public_port}" "--dir=${pb_data_dir}" &
 backend_pid=$!
+unset household_runtime
 
 pids=("${backend_pid}")
 
@@ -232,8 +241,10 @@ cleanup() {
 
 trap cleanup INT TERM EXIT
 
-wait -n "${pids[@]}"
-status=$?
+# A stop signal interrupts this wait with a non-zero status. It must not end
+# the script here (set -e): the backend is still draining and is reaped below.
+status=0
+wait -n "${pids[@]}" || status=$?
 
 # Log which process exited for debugging
 if ! kill -0 "${backend_pid}" 2>/dev/null; then

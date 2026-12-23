@@ -14,7 +14,7 @@ export type StackKitIdentityHandoff = {
   ownerDisplayName?: string;
   loginGatewayUrl?: string;
   loginGatewayLabel?: string;
-  recoveryRef?: string;
+  recoveryRefPresent?: boolean;
   recoveryHashPresent?: boolean;
 };
 
@@ -242,19 +242,20 @@ export function extractStackKitIdentityHandoff(
     ownerEmail: getString(owner, ["email"]),
     ownerDisplayName: getString(owner, ["display_name", "displayName"]),
     loginGatewayUrl: getString(loginGateway, ["url", "login_url", "loginUrl"]),
-    loginGatewayLabel:
-      getString(loginGateway, ["label", "name"]) ||
-      tr("ui.stacksCreatingCreationLease.openFirstLogin"),
-    recoveryRef: getString(recovery, [
-      "bundle_ref",
-      "bundleRef",
-      "recovery_bundle_ref",
-      "recoveryBundleRef",
-      "secret_ref",
-      "secretRef",
-      "machine_secret_ref",
-      "machineSecretRef",
-    ]),
+    loginGatewayLabel: getString(loginGateway, ["label", "name"]),
+    // A reference is evidence of a link only. Do not retain it in the view model.
+    recoveryRefPresent: Boolean(
+      getString(recovery, [
+        "bundle_ref",
+        "bundleRef",
+        "recovery_bundle_ref",
+        "recoveryBundleRef",
+        "secret_ref",
+        "secretRef",
+        "machine_secret_ref",
+        "machineSecretRef",
+      ]),
+    ),
     recoveryHashPresent: getBoolean(recovery, [
       "passphrase_hash_present",
       "passphraseHashPresent",

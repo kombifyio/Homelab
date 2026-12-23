@@ -29,11 +29,7 @@ func TestOwnerPreparationRefusesForeignObjectsAndPreservesData(t *testing.T) {
 		}
 	})
 	exec(t, first.BootstrapDSN(), "CREATE TABLE public.legacy_stacks (tenant_id text NOT NULL); INSERT INTO public.legacy_stacks VALUES ('retained')")
-	cfg, err := pgx.ParseConfig(first.BootstrapDSN())
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := ensureRuntimeOwner(t.Context(), first.BootstrapDSN(), uint32(cfg.Port)); err == nil {
+	if _, err := ensureRuntimeOwner(t.Context(), first.BootstrapDSN()); err == nil {
 		t.Fatal("owner preparation adopted a foreign-owned customer table")
 	}
 	var owner string

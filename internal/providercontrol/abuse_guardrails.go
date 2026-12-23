@@ -1,13 +1,18 @@
 package providercontrol
 
 import (
+	"bytes"
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"strings"
 	"time"
+	"unicode"
+	"unicode/utf8"
 )
 
 const (
@@ -22,6 +27,15 @@ const (
 	managedRuntimeAbuseReasonDaily      = "managed_runtime_daily_create_limit"
 	managedRuntimeAbuseReasonNewAccount = "managed_runtime_new_account_ramp"
 	managedRuntimeAbuseReasonKillSwitch = "managed_runtime_create_disabled"
+
+	// MaxManagedDailyCreateExceptionLimit bounds the daily creation limit of an
+	// operator-named account (D-2026-12-21-03): enough for the IONOS and the
+	// Centron go-live journey plus one retry each on one shared account.
+	MaxManagedDailyCreateExceptionLimit = 4
+	// MaxManagedDailyCreateExceptions bounds how many accounts operator
+	// configuration may name.
+	MaxManagedDailyCreateExceptions       = 4
+	maxManagedDailyCreateExceptionIDBytes = 256
 )
 
 var (
@@ -57,6 +71,111 @@ type AbuseGuardrails struct {
 	NewAccountRampWindow time.Duration
 	// CreateDisabled is the operator panic switch for fresh SaaS creates.
 	CreateDisabled bool
+	// DailyCreateExceptions give exactly named accounts a bounded higher
+	// DailyCreateLimit (D-2026-12-21-03). They come only from operator
+	// configuration at composition, match the tenant and owner subject
+	// exactly, never lower the limit and leave the kill switch and the
+	// new-account ramp untouched.
+	DailyCreateExceptions []ManagedDailyCreateException
+}
+
+// ManagedDailyCreateException names one exact account, a tenant and an owner
+// subject, whose rolling daily Managed VPS creation limit is DailyCreateLimit.
+type ManagedDailyCreateException struct {
+	TenantID         string `json:"tenant_id"`
+	OwnerSubjectID   string `json:"owner_subject_id"`
+	DailyCreateLimit int    `json:"daily_create_limit"`
+}
+
+// ParseManagedDailyCreateExceptions reads the operator configuration of the
+// named-account exceptions: a JSON array of objects with exactly tenant_id,
+// owner_subject_id and daily_create_limit, each once and in this order. Empty
+// input or "[]" means no exception; anything malformed is an error, so
+// composition fails boot. The input must equal its canonical encoding apart
+// from insignificant whitespace, because encoding/json accepts duplicate and
+// case-variant keys that could otherwise name another account.
+func ParseManagedDailyCreateExceptions(raw string) ([]ManagedDailyCreateException, error) {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return nil, nil
+	}
+	shapeErr := fmt.Errorf("%w: daily create exceptions must be one canonical JSON array of {tenant_id, owner_subject_id, daily_create_limit}", ErrInvalidRequest)
+	decoder := json.NewDecoder(bytes.NewReader([]byte(raw)))
+	decoder.DisallowUnknownFields()
+	var entries []ManagedDailyCreateException
+	if err := decoder.Decode(&entries); err != nil || entries == nil {
+		return nil, shapeErr
+	}
+	if err := decoder.Decode(&struct{}{}); !errors.Is(err, io.EOF) {
+		return nil, shapeErr
+	}
+	var compact, canonical bytes.Buffer
+	if err := json.Compact(&compact, []byte(raw)); err != nil {
+		return nil, shapeErr
+	}
+	encoder := json.NewEncoder(&canonical)
+	encoder.SetEscapeHTML(false)
+	if err := encoder.Encode(entries); err != nil ||
+		!bytes.Equal(compact.Bytes(), bytes.TrimSuffix(canonical.Bytes(), []byte("\n"))) {
+		return nil, shapeErr
+	}
+	if err := validateManagedDailyCreateExceptions(entries); err != nil {
+		return nil, err
+	}
+	if len(entries) == 0 {
+		return nil, nil
+	}
+	return entries, nil
+}
+
+func validateManagedDailyCreateExceptions(entries []ManagedDailyCreateException) error {
+	if len(entries) > MaxManagedDailyCreateExceptions {
+		return fmt.Errorf("%w: at most %d daily create exceptions are allowed", ErrInvalidRequest, MaxManagedDailyCreateExceptions)
+	}
+	seen := make(map[[2]string]struct{}, len(entries))
+	for index, entry := range entries {
+		if !validManagedDailyCreateExceptionID(entry.TenantID) || !validManagedDailyCreateExceptionID(entry.OwnerSubjectID) {
+			return fmt.Errorf("%w: daily create exception %d needs an exact non-empty tenant_id and owner_subject_id", ErrInvalidRequest, index)
+		}
+		if entry.DailyCreateLimit < 2 || entry.DailyCreateLimit > MaxManagedDailyCreateExceptionLimit {
+			return fmt.Errorf("%w: daily create exception %d daily_create_limit must be from 2 to %d", ErrInvalidRequest, index, MaxManagedDailyCreateExceptionLimit)
+		}
+		key := [2]string{entry.TenantID, entry.OwnerSubjectID}
+		if _, duplicate := seen[key]; duplicate {
+			return fmt.Errorf("%w: daily create exception %d repeats an account", ErrInvalidRequest, index)
+		}
+		seen[key] = struct{}{}
+	}
+	return nil
+}
+
+func validManagedDailyCreateExceptionID(value string) bool {
+	if value == "" || len(value) > maxManagedDailyCreateExceptionIDBytes || strings.TrimSpace(value) != value {
+		return false
+	}
+	for _, r := range value {
+		if r == utf8.RuneError || unicode.IsSpace(r) || unicode.IsControl(r) || unicode.Is(unicode.Cf, r) {
+			return false
+		}
+	}
+	return utf8.ValidString(value)
+}
+
+// dailyCreateLimitFor is the rolling daily creation limit of one exact
+// account: the operator-named exception when it is higher than the global
+// limit, the global limit otherwise. A disabled global limit stays disabled.
+func (g AbuseGuardrails) dailyCreateLimitFor(tenantID, ownerSubjectID string) int {
+	limit := g.DailyCreateLimit
+	if limit <= 0 {
+		return limit
+	}
+	for _, exception := range g.DailyCreateExceptions {
+		if exception.TenantID == tenantID && exception.OwnerSubjectID == ownerSubjectID &&
+			exception.DailyCreateLimit > limit {
+			return exception.DailyCreateLimit
+		}
+	}
+	return limit
 }
 
 // DefaultAbuseGuardrails returns the section 6.1 production policy.
@@ -76,6 +195,10 @@ func (g AbuseGuardrails) normalize() (AbuseGuardrails, error) {
 	if g.DailyCreateLimit > 0 && g.DailyCreateWindow == 0 {
 		g.DailyCreateWindow = DefaultManagedDailyCreateWindow
 	}
+	if err := validateManagedDailyCreateExceptions(g.DailyCreateExceptions); err != nil {
+		return AbuseGuardrails{}, err
+	}
+	g.DailyCreateExceptions = append([]ManagedDailyCreateException(nil), g.DailyCreateExceptions...)
 	return g, nil
 }
 
@@ -207,15 +330,19 @@ func (e *ManagedRuntimeAbuseGuardrailError) PublicDetails() map[string]any {
 // the new-account ramp for one fresh commercial SaaS admission. held is the
 // owner's current unreleased reservation count. It only reads, so the
 // read-only preflight and the locked admission transaction share it.
+//
+// The daily limit counts servers, not attempts: a released order whose
+// provision failed never became a server, whatever the release was recorded as.
+// The order that gives way to this one, if any, is left out as well.
 func requireManagedRuntimeAbuseGuardrailsTx(
 	ctx context.Context,
 	tx *sql.Tx,
-	tenantID string,
+	tenantID, givesWay string,
 	grant normalizedCapacityGrant,
 	guardrails AbuseGuardrails,
 	held int,
 ) error {
-	if guardrails.DailyCreateLimit > 0 {
+	if dailyLimit := guardrails.dailyCreateLimitFor(tenantID, grant.ScopeID); dailyLimit > 0 {
 		var recent int
 		var oldest sql.NullTime
 		if err := tx.QueryRowContext(ctx, `
@@ -225,6 +352,7 @@ func requireManagedRuntimeAbuseGuardrailsTx(
 			  AND reservation.owner_subject_id = $2
 			  AND reservation.reservation_origin = $3
 			  AND reservation.policy_source = $4
+			  AND reservation.lease_id <> $7
 			  AND reservation.reserved_at > clock_timestamp() - make_interval(secs => $5::double precision)
 			  AND NOT EXISTS (
 			      SELECT 1
@@ -232,17 +360,25 @@ func requireManagedRuntimeAbuseGuardrailsTx(
 			      WHERE release.tenant_id = reservation.tenant_id
 			        AND release.lease_id = reservation.lease_id
 			        AND release.resource_generation_id = reservation.resource_generation_id
-			        AND release.release_authority = $6
+			        AND (release.release_authority = $6 OR EXISTS (
+			            SELECT 1
+			            FROM provider_operations AS provision
+			            WHERE provision.tenant_id = reservation.tenant_id
+			              AND provision.operation_id = reservation.operation_id
+			              AND provision.operation = 'provision'
+			              AND provision.status = 'failed'
+			              AND provision.phase = 'failed'
+			        ))
 			  )
 		`, tenantID, grant.ScopeID, managedRuntimeCapacityOrigin, CapacityDecisionSourceSignedRuntimeBudget,
-			guardrails.DailyCreateWindow.Seconds(), managedRuntimeResourceFreeTeardown,
+			guardrails.DailyCreateWindow.Seconds(), managedRuntimeResourceFreeTeardown, givesWay,
 		).Scan(&recent, &oldest); err != nil {
 			return fmt.Errorf("providercontrol: count recent managed runtime creates: %w", err)
 		}
-		if recent >= guardrails.DailyCreateLimit {
+		if recent >= dailyLimit {
 			denial := &ManagedRuntimeAbuseGuardrailError{
 				Guardrail: abuseGuardrailDaily, TenantID: tenantID, OwnerSubjectID: grant.ScopeID,
-				Limit: guardrails.DailyCreateLimit, Window: guardrails.DailyCreateWindow,
+				Limit: dailyLimit, Window: guardrails.DailyCreateWindow,
 			}
 			if oldest.Valid {
 				denial.RetryAt = oldest.Time.Add(guardrails.DailyCreateWindow)

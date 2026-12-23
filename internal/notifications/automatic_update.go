@@ -61,8 +61,10 @@ func (p noticePass) pending() string {
 	if p == observedRelease {
 		return `status='outcome_unknown' AND notice_enqueued_for='outcome_unknown'`
 	}
-	return `status IN ('outcome_unknown','rollback_failed') AND notice_enqueued_for IS DISTINCT FROM status
-  AND (status<>'outcome_unknown' OR notice_enqueued_for IS DISTINCT FROM 'outcome_unknown:observed')`
+	return `((status IN ('outcome_unknown','rollback_failed') AND notice_enqueued_for IS DISTINCT FROM status
+  AND (status<>'outcome_unknown' OR notice_enqueued_for IS DISTINCT FROM 'outcome_unknown:observed'))
+  OR (status='rolled_back' AND notice_enqueued_for IS DISTINCT FROM status
+   AND notice_enqueued_for IS DISTINCT FROM 'rolled_back:blocked'))`
 }
 
 type noticeClaim struct{ tenantID, id string }
@@ -76,7 +78,7 @@ var (
 // binding or busy row, then revisit it on the next sweep. Release the pool
 // connection before starting a tenant transaction, including on small pools.
 func (o *Outbox) automaticUpdatePage(ctx context.Context, after string, pass noticePass) (string, error) {
-	rows, err := o.db.QueryContext(ctx, `SELECT tenant_id,id FROM app_update_policy_claims
+	rows, err := tenantcontext.Database(ctx, o.db).QueryContext(ctx, `SELECT tenant_id,id FROM app_update_policy_claims
   WHERE id>$1 AND `+pass.pending()+` ORDER BY id LIMIT $2`, after, noticePageSize)
 	if err != nil {
 		return after, err
@@ -143,6 +145,15 @@ func (o *Outbox) enqueueAutomaticUpdate(ctx context.Context, c noticeClaim, pass
 		return err
 	}
 	events := n.Events()
+	if state == "rolled_back" {
+		events = n.rollbackEvents()
+		if err := supersedeUnresolved(ctx, tx, n); err != nil {
+			return err
+		}
+		if _, err := tx.ExecContext(ctx, "SAVEPOINT rollback_channels"); err != nil {
+			return err
+		}
+	}
 	if pass == observedRelease {
 		events, err = observedUpdateEvents(ctx, tx, n)
 		if err != nil || len(events) == 0 {
@@ -179,18 +190,35 @@ func (o *Outbox) enqueueAutomaticUpdate(ctx context.Context, c noticeClaim, pass
 		if err := o.EnqueueTx(ctx, tx, event); err != nil {
 			return err
 		}
+		if state == "rolled_back" {
+			status, err := o.rollbackChannel(ctx, tx, event)
+			if errors.Is(err, errNoticeChannel) {
+				if _, err := tx.ExecContext(ctx, "ROLLBACK TO SAVEPOINT rollback_channels"); err != nil {
+					return err
+				}
+				return blockRollbackNotice(ctx, tx, c)
+			}
+			if err != nil {
+				return err
+			}
+			failed = failed || status == "failed"
+			continue
+		}
+		if pass == observedRelease {
+			status, err := o.observationChannel(ctx, tx, event)
+			if err != nil {
+				return err
+			}
+			failed = failed || status == "failed"
+			continue
+		}
 		// An idempotency collision alone is not proof of the right recipient
 		// or channel. Preserve the outbox's retry limit on terminal failures.
 		var status string
 		err := tx.QueryRowContext(ctx, `SELECT status FROM techstack_notification_outbox
   WHERE idempotency_key=$1 AND tenant_id=$2 AND auth0_user_id=$3 AND topic_slug=$4
-   AND COALESCE(payload_json->>'_delivery_channel','in_app')=$5
-    AND ($6::text='' OR (
-     payload_json#>>'{_activity_envelope,after_delivery_key}'=$6
-     AND payload_json#>>'{_activity_envelope,event_key}'=$7
-     AND payload_json->>'observed_at'=$8 AND payload_json->>'body'=$9)) FOR SHARE`,
-			event.IdempotencyKey, event.TenantID, event.Auth0UserID, event.Topic, event.Channel,
-			event.AfterDeliveryKey, event.EventKey, event.Payload["observed_at"], event.Payload["body"]).Scan(&status)
+   AND COALESCE(payload_json->>'_delivery_channel','in_app')=$5 FOR SHARE`,
+			event.IdempotencyKey, event.TenantID, event.Auth0UserID, event.Topic, event.Channel).Scan(&status)
 		if errors.Is(err, sql.ErrNoRows) {
 			return errNoticeChannel
 		}
@@ -200,6 +228,9 @@ func (o *Outbox) enqueueAutomaticUpdate(ctx context.Context, c noticeClaim, pass
 		failed = failed || status == "failed"
 	}
 	if failed {
+		if state == "rolled_back" {
+			return blockRollbackNotice(ctx, tx, c)
+		}
 		// Keep any missing sibling channel and surface the failed one.
 		if err := tx.Commit(); err != nil {
 			return err
@@ -242,6 +273,9 @@ func loadUpdateRecipient(ctx context.Context, tx *sql.Tx, n *ApplicationUpdateNo
     'workload_ref',c.workload_ref,'application_digest',c.target_index_digest,
     'expected_old_platform_manifest_digest',c.expected_old_platform_manifest_digest,
     'automatic_execute_before',to_char(c.execute_before AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS"Z"'))`
+	if n.Result == "rolled_back" {
+		query += verifiedRollback
+	}
 	if lock {
 		query += " FOR SHARE OF j,s,k,w,v"
 	}

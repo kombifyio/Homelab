@@ -39,7 +39,7 @@ func bootRuntimeSystemDatabase(ctx context.Context, cfg *config.Config, boot *v2
 	}
 	system, err := db.OpenContext(ctx, systemConfig)
 	if err != nil {
-		return errors.New("runtime system database authentication failed")
+		return preparedLoginAuthError("runtime system database authentication failed", err)
 	}
 	if err := db.VerifyRuntimeSystemLogin(ctx, system); err != nil {
 		_ = system.Close()

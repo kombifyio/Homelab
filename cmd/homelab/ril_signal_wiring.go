@@ -1,11 +1,17 @@
 package main
 
 import (
+	"context"
+	"errors"
+	"fmt"
 	"net/http"
 	"os"
 	"strings"
 	"time"
 
+	commonobservability "github.com/kombifyio/homelab/internal/gocommon/observability"
+
+	"github.com/kombifyio/homelab/internal/routes"
 	"github.com/kombifyio/homelab/pkg/config"
 	"github.com/kombifyio/homelab/pkg/logger"
 	"github.com/kombifyio/homelab/pkg/ril/signals"
@@ -19,6 +25,9 @@ func bootRILSignalRuntime(v2 *v2Boot, edition config.Edition, revision string, l
 		return nil, nil
 	}
 	outbox := signals.NewPostgresOutbox(v2.db.DB)
+	if projector, ok := v2.serverEventProjector.(signals.UnrepairedProjector); ok {
+		outbox.Unrepaired = projector
+	}
 	if err := serviceauth.Check(); err != nil {
 		log.Warn("ril_signal_publisher_disabled", "reason", "SERVICE_AUTH_ED25519_PRIVATE_KEY malformed")
 		return outbox, nil
@@ -54,6 +63,7 @@ func bootRILSignalRuntime(v2 *v2Boot, edition config.Edition, revision string, l
 		OnError: func(err error) {
 			log.Warn("ril_signal_publish_failed", "error", err)
 		},
+		OnUnrepaired: func(claim signals.Claim, cause error) { reportUnrepaired(claim, cause, log) },
 	}
 	log.Info("ril_signal_publisher_ready", "gateway", gatewayURL)
 	return outbox, worker
@@ -67,4 +77,18 @@ func resolveRILSignalGatewayURL(edition config.Edition, configured string) strin
 		return ""
 	}
 	return signals.DefaultGatewaySignalURL
+}
+
+// reportUnrepaired names why an automatic repair ended without the service
+// running. A restart that could not be carried out is a fault on kombify's side
+// and goes to Sentry, so nobody has to report it. A restart that ran without
+// helping, the hourly limit and a missing permission are not.
+func reportUnrepaired(claim signals.Claim, cause error, log *logger.Logger) {
+	class, detail := routes.RepairCause(cause)
+	log.Warn("managed_restart_unrepaired", "server_id", claim.Envelope.ServerID, "signal_id", claim.Envelope.SignalID,
+		"attempts", claim.Attempts, "cause_class", class, "error", detail)
+	if errors.Is(cause, signals.ErrRepairIneffective) || errors.Is(cause, signals.ErrRepairBudget) || errors.Is(cause, routes.ErrInventoryAccessDenied) {
+		return
+	}
+	_ = commonobservability.CaptureErr(context.Background(), fmt.Errorf("automatic restart not carried out (%s): %s", class, detail))
 }

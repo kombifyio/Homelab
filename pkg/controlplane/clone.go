@@ -14,6 +14,7 @@ func cloneStack(stack Stack) *Stack {
 	stack.RuntimeSummary = cloneMap(stack.RuntimeSummary)
 	stack.DriftCheckedAt = cloneTime(stack.DriftCheckedAt)
 	stack.DeletedAt = cloneTime(stack.DeletedAt)
+	stack.StackKitInstanceID = boundStackKitInstanceID(stack.StackKitInstanceID, stack.Config)
 	return &stack
 }
 

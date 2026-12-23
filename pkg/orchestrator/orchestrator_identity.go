@@ -16,9 +16,11 @@ import (
 	"github.com/kombifyio/homelab/pkg/stackkitcommand"
 )
 
-const stackKitIdentityWorkspace = "/opt/stackkit"
-
 var ErrIdentityServerOffline = errors.New("identity controller is offline")
+
+// ErrOwnerRecoveryUnsupported means the installed Guard or its StackKits release
+// is too old for the owner recovery operations.
+var ErrOwnerRecoveryUnsupported = errors.New("the installed Guard or StackKits does not support owner recovery")
 
 // StackKitIdentityCommandRequest is the closed synchronous identity operation
 // admitted for one exact Owner-owned StackKit runtime.
@@ -46,10 +48,20 @@ type StackKitIdentityCommandRequest struct {
 	// AGENT_LINK_INSTALL only: the exact stackkit.home-agent-link-request/v1
 	// bytes the node pins.
 	AgentLinkRequest []byte
+	// OWNER_RECOVERY_SETUP only: the public key of the Owner's browser and the
+	// single-use ID of this attempt.
+	OwnerRecoveryEnvelopeKey string
+	OwnerRecoveryAttemptID   string
+	// OWNER_RECOVERY_ACKNOWLEDGE only: the sealed setup being confirmed and the
+	// confirmation from its envelope, or both empty for a console setup.
+	OwnerRecoverySetupID      string
+	OwnerRecoveryConfirmation string
 }
 
 type StackKitIdentityTarget struct {
 	AgentID, StackKitInstanceID string
+	// ServerID is empty for an old binding without a canonical server.
+	ServerID string
 }
 
 // ResolveStackKitIdentityTarget reads the exact approved runtime before the
@@ -72,7 +84,7 @@ func (o *Orchestrator) ResolveStackKitIdentityTarget(ctx context.Context, tenant
 	if binding.AgentID == "" || stack.stackKitInstanceID == "" {
 		return StackKitIdentityTarget{}, ErrStackKitLifecycleUnavailable
 	}
-	return StackKitIdentityTarget{AgentID: binding.AgentID, StackKitInstanceID: stack.stackKitInstanceID}, nil
+	return StackKitIdentityTarget{AgentID: binding.AgentID, StackKitInstanceID: stack.stackKitInstanceID, ServerID: binding.ServerID}, nil
 }
 
 type tenantIdentityCommandSender interface {
@@ -124,20 +136,32 @@ func (o *Orchestrator) RunStackKitIdentityCommand(ctx context.Context, request S
 		// A pending/unknown first effect never authorizes another node.
 		return nil, fmt.Errorf("%w: household identity runtime binding changed or missing", ErrStackKitLifecycleUnavailable)
 	}
+	timeoutSeconds := int32(30)
+	if stackkitcommand.IsOwnerRecoveryOperation(request.Operation) {
+		// Refused here, so an old installation gets a clear answer instead of a
+		// command its Guard cannot run.
+		if supported, err := o.guardSupportsOwnerRecovery(ctx, stack, binding); err != nil {
+			return nil, err
+		} else if !supported {
+			return nil, ErrOwnerRecoveryUnsupported
+		}
+		timeoutSeconds = stackkitcommand.OwnerRecoveryTimeoutSeconds
+	}
 	release, err := jobs.TargetStackKitReleaseForStack(ctx, request.TenantID, request.DeploymentID)
 	if err != nil || release == nil {
 		return nil, fmt.Errorf("%w: pinned StackKits identity runtime is unavailable", ErrStackKitLifecycleUnavailable)
 	}
 	receipt := release.Receipt()
+	home := jobs.ApplyStackKitRolloutDefaults(jobs.StackKitLifecycleRequest{}, stackKitRolloutBinding(stack), "")
 	command := &agentpb.StackKitCommand{
 		CommandId: uuid.NewString(), Operation: request.Operation,
-		WorkingDirectory: stackKitIdentityWorkspace, TimeoutSeconds: 30,
+		WorkingDirectory: home.WorkingDirectory, TimeoutSeconds: timeoutSeconds,
 		Release: &agentpb.StackKitReleasePin{
 			Version: receipt.Version, PlatformOs: receipt.Platform.OS, PlatformArch: receipt.Platform.Arch,
 			ArchiveSha256: receipt.ArchiveSHA256, ReleaseIndexSha256: receipt.IndexSHA256,
 		},
 		// The identity commands read the StackSpec the rollout applied.
-		SpecPath:      jobs.ApplyStackKitRolloutDefaults(jobs.StackKitLifecycleRequest{}, stackKitRolloutBinding(stack), "").SpecPath,
+		SpecPath:      home.SpecPath,
 		OwnerApproved: request.OwnerApproved, StackkitInstanceId: stack.stackKitInstanceID,
 		HouseholdUsername: strings.TrimSpace(request.HouseholdUsername), HouseholdEmail: strings.TrimSpace(request.HouseholdEmail),
 		HouseholdDisplayName: strings.TrimSpace(request.HouseholdDisplayName),
@@ -146,6 +170,10 @@ func (o *Orchestrator) RunStackKitIdentityCommand(ctx context.Context, request S
 		HouseholdProjectionRevision: request.HouseholdProjectionRevision,
 		HouseholdProjectionAction:   request.HouseholdProjectionAction,
 		AgentLinkRequest:            append([]byte(nil), request.AgentLinkRequest...),
+		OwnerRecoveryEnvelopeKey:    request.OwnerRecoveryEnvelopeKey,
+		OwnerRecoveryAttemptId:      request.OwnerRecoveryAttemptID,
+		OwnerRecoverySetupId:        request.OwnerRecoverySetupID,
+		OwnerRecoveryConfirmation:   request.OwnerRecoveryConfirmation,
 	}
 	if err := stackkitcommand.ValidateCommand(command); err != nil {
 		return nil, err
@@ -179,7 +207,42 @@ func (o *Orchestrator) RunStackKitIdentityCommand(ctx context.Context, request S
 	return result, nil
 }
 
+// SupportsOwnerRecovery reports whether the identity runtime of an Owner's
+// deployment can set up recovery without a terminal. It performs no node effect.
+func (o *Orchestrator) SupportsOwnerRecovery(ctx context.Context, tenantID, ownerID, deploymentID string) (bool, error) {
+	if o == nil {
+		return false, ErrStackKitLifecycleUnavailable
+	}
+	stack, err := o.findStackForJob(ctx, deploymentID, ProvisionStackOptions{RequestContext: ctx, TenantID: tenantID, OwnerID: ownerID})
+	if err != nil {
+		return false, err
+	}
+	if stack.tenantID != tenantID || stack.ownerID != ownerID {
+		return false, controlplane.ErrNotFound
+	}
+	binding, err := o.identityRuntimeAgentBinding(ctx, stack)
+	if err != nil {
+		return false, err
+	}
+	return o.guardSupportsOwnerRecovery(ctx, stack, binding)
+}
+
+func (o *Orchestrator) guardSupportsOwnerRecovery(ctx context.Context, stack *orchestratorStack, binding stackKitLifecycleAgentBinding) (bool, error) {
+	// Without the instance the Guard cannot tell whose workspace it changes.
+	if stackkitcommand.MinOwnerRecoveryRelease == "" || o.workerStore == nil || strings.TrimSpace(stack.stackKitInstanceID) == "" {
+		return false, nil
+	}
+	worker, err := o.workerStore.GetWorker(ctx, stack.tenantID, binding.WorkerID)
+	if err != nil {
+		return false, err
+	}
+	return advertisesStackKitCapabilities(worker, stackkitcommand.OwnerRecoveryCapability, stackkitcommand.WorkspaceInstanceCapability), nil
+}
+
 func (o *Orchestrator) identityRuntimeAgentBinding(ctx context.Context, stack *orchestratorStack) (stackKitLifecycleAgentBinding, error) {
+	if err := admitHomeOperation(stack, ""); err != nil {
+		return stackKitLifecycleAgentBinding{}, err
+	}
 	bindings, err := o.approvedStackKitLifecycleAgentBindings(ctx, stack)
 	if err != nil {
 		return stackKitLifecycleAgentBinding{}, err

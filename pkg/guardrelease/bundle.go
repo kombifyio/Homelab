@@ -3,6 +3,7 @@ package guardrelease
 import (
 	"archive/tar"
 	"compress/gzip"
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
@@ -29,42 +30,59 @@ const treeDigestHeader = "kombify.guard.runtime-tree/v1\n"
 // into the manifest; the privileged executor computes it over the extracted
 // bundle before root reads or runs any file of it.
 func TreeDigest(root string) (string, error) {
-	return treeDigest(root, "")
+	tree, err := measureTree(context.Background(), root, "")
+	return tree.BundleSHA256, err
 }
 
-// InstalledTreeDigest checks an activated runtime. The installer adds exactly
-// one local archive-digest marker after authenticating the extracted tree; it
-// is not a release member and cannot be included in the signed tree digest.
+// RuntimeTree binds the two executable digests to the same pass that hashes
+// all installed files, including the pin and the operations catalog.
+type RuntimeTree struct {
+	BundleSHA256 string
+	BinarySHA256 string
+	ServerSHA256 string
+}
+
 func InstalledTreeDigest(root string) (string, error) {
+	tree, err := MeasureInstalledTree(context.Background(), root)
+	return tree.BundleSHA256, err
+}
+
+// MeasureInstalledTree checks an activated runtime. The installer adds exactly
+// one local archive-digest marker after authenticating the extracted tree. It
+// is not a release member and cannot be included in the signed tree digest.
+func MeasureInstalledTree(ctx context.Context, root string) (RuntimeTree, error) {
 	const marker = ".homelab-bundle-sha256"
 	info, err := os.Lstat(filepath.Join(root, marker))
 	if err != nil {
-		return "", err
+		return RuntimeTree{}, err
 	}
 	if !info.Mode().IsRegular() || info.Size() != 65 {
-		return "", errors.New("installed runtime archive marker is invalid")
+		return RuntimeTree{}, errors.New("installed runtime archive marker is invalid")
 	}
 	file, err := os.Open(filepath.Join(root, marker))
 	if err != nil {
-		return "", err
+		return RuntimeTree{}, err
 	}
 	defer file.Close()
 	opened, err := file.Stat()
 	if err != nil || !os.SameFile(info, opened) {
-		return "", errors.New("installed runtime archive marker changed")
+		return RuntimeTree{}, errors.New("installed runtime archive marker changed")
 	}
 	raw, err := io.ReadAll(io.LimitReader(file, 66))
 	if err != nil || len(raw) != 65 || raw[64] != '\n' || !digestPattern.Match(raw[:64]) {
-		return "", errors.New("installed runtime archive marker is invalid")
+		return RuntimeTree{}, errors.New("installed runtime archive marker is invalid")
 	}
-	return treeDigest(root, marker)
+	return measureTree(ctx, root, marker)
 }
 
-func treeDigest(root, ignoredRootFile string) (string, error) {
+func measureTree(ctx context.Context, root, ignoredRootFile string) (RuntimeTree, error) {
 	var entries []treeEntry
 	err := filepath.WalkDir(root, func(p string, d fs.DirEntry, walkErr error) error {
 		if walkErr != nil {
 			return walkErr
+		}
+		if err := ctx.Err(); err != nil {
+			return err
 		}
 		if p == root {
 			return nil
@@ -86,7 +104,7 @@ func treeDigest(root, ignoredRootFile string) (string, error) {
 		if err != nil {
 			return err
 		}
-		sum, size, err := hashRegular(p, info)
+		sum, size, err := hashRegular(ctx, p, info)
 		if err != nil {
 			return err
 		}
@@ -94,9 +112,22 @@ func treeDigest(root, ignoredRootFile string) (string, error) {
 		return nil
 	})
 	if err != nil {
-		return "", err
+		return RuntimeTree{}, err
 	}
-	return digestEntries(entries)
+	digest, err := digestEntries(entries)
+	if err != nil {
+		return RuntimeTree{}, err
+	}
+	tree := RuntimeTree{BundleSHA256: digest}
+	for _, entry := range entries {
+		switch entry.path {
+		case "bin/stackkit":
+			tree.BinarySHA256 = entry.sum
+		case "bin/stackkit-server":
+			tree.ServerSHA256 = entry.sum
+		}
+	}
+	return tree, nil
 }
 
 // maxBundleTreeFileBytes bounds one file while a bundle archive is hashed.
@@ -200,7 +231,21 @@ func digestEntries(entries []treeEntry) (string, error) {
 	return hex.EncodeToString(hash.Sum(nil)), nil
 }
 
-func hashRegular(path string, before fs.FileInfo) (string, int64, error) {
+// Check between reads so a large provider binary cannot monopolize a
+// capability probe past its deadline.
+type treeReader struct {
+	ctx  context.Context
+	file *os.File
+}
+
+func (r treeReader) Read(p []byte) (int, error) {
+	if err := r.ctx.Err(); err != nil {
+		return 0, err
+	}
+	return r.file.Read(p)
+}
+
+func hashRegular(ctx context.Context, path string, before fs.FileInfo) (string, int64, error) {
 	file, err := os.Open(path) // #nosec G304 -- a path found by walking the caller's own tree.
 	if err != nil {
 		return "", 0, err
@@ -211,7 +256,7 @@ func hashRegular(path string, before fs.FileInfo) (string, int64, error) {
 		return "", 0, fmt.Errorf("%s changed while it was read", path)
 	}
 	hash := sha256.New()
-	size, err := io.Copy(hash, file)
+	size, err := io.Copy(hash, treeReader{ctx, file})
 	if err != nil {
 		return "", 0, err
 	}

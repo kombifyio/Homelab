@@ -27,26 +27,18 @@ type StackKitCLIGenerator struct {
 	Binary       string
 	StackKitsDir string
 	Timeout      time.Duration
-	canonicalV2  bool
 	release      *stackkitrelease.Release
 }
 
-func NewStackKitCLIGenerator(stackKitsDir string) *StackKitCLIGenerator {
+// NewBundledStackKitCLIGenerator uses the Windows client's bundled CLI and
+// catalog. It executes the same canonical v2 projection as a pinned controller
+// release.
+func NewBundledStackKitCLIGenerator(stackKitsDir string) *StackKitCLIGenerator {
 	return &StackKitCLIGenerator{
 		Binary:       firstNonEmpty(os.Getenv(stackKitCLIEnv), defaultStackKitCLIBinary),
 		StackKitsDir: stackKitsDir,
 		Timeout:      runtimeActionHTTPTimeout,
 	}
-}
-
-// NewBundledStackKitCLIGenerator uses the Windows client's bundled CLI and
-// catalog. Unlike the legacy source-workspace constructor, the bundled CLI is
-// on the canonical v2 line and must execute the same v2 projection as a pinned
-// controller release.
-func NewBundledStackKitCLIGenerator(stackKitsDir string) *StackKitCLIGenerator {
-	generator := NewStackKitCLIGenerator(stackKitsDir)
-	generator.canonicalV2 = true
-	return generator
 }
 
 // NewPinnedStackKitCLIGenerator creates the artifact generator from an exact
@@ -123,26 +115,19 @@ func (g *StackKitCLIGenerator) GenerateStackKitArtifacts(ctx context.Context, re
 	// The pinned CLI executes canonical v2 only. A legacy handoff is projected
 	// onto the document StackKits authored, beside it rather than over it, so
 	// every mechanism that owns stack-spec.yaml keeps working.
-	executedSpecPath := stackSpecPath
-	derivedCanonicalSpec := false
-	canonicalV2 := g.release != nil || g.canonicalV2
-	if canonicalV2 {
-		canonical, canonicalErr := canonicalStackSpecFor(stackSpecPath, stackKit, req.StackName)
-		if canonicalErr != nil {
-			return nil, canonicalErr
-		}
-		executedSpecPath = canonical.Path
-		derivedCanonicalSpec = canonical.Derived
-		// The destination belongs to the resolved plan, not to the caller:
-		// generating into Homelab's own tofu/ directory is refused outright
-		// with "architecture v2 --output must resolve to governed ResolvedPlan
-		// outputRoot deploy". The result reports the directory back so the
-		// rollout reads its artifacts from where they were actually written.
-		outputDir = filepath.Join(workDir, canonical.OutputRoot)
-		if err := os.MkdirAll(outputDir, 0o750); err != nil {
-			return nil, fmt.Errorf("create governed StackKits output directory: %w", err)
-		}
-		outputRel = canonical.OutputRoot
+	canonical, err := canonicalStackSpecFor(stackSpecPath, stackKit, req.StackName)
+	if err != nil {
+		return nil, err
+	}
+	executedSpecPath := canonical.Path
+	// The destination belongs to the resolved plan, not to the caller:
+	// generating into Homelab's own tofu/ directory is refused outright
+	// with "architecture v2 --output must resolve to governed ResolvedPlan
+	// outputRoot deploy". The result reports the directory back so the
+	// rollout reads its artifacts from where they were actually written.
+	outputDir = filepath.Join(workDir, canonical.OutputRoot)
+	if err := os.MkdirAll(outputDir, 0o750); err != nil {
+		return nil, fmt.Errorf("create governed StackKits output directory: %w", err)
 	}
 
 	commonArgs := []string{
@@ -151,24 +136,26 @@ func (g *StackKitCLIGenerator) GenerateStackKitArtifacts(ctx context.Context, re
 		"--spec", filepath.Base(executedSpecPath),
 	}
 	binary := firstNonEmpty(strings.TrimSpace(g.Binary), defaultStackKitCLIBinary)
-	var managedAddress managedAddressBinding
-	if canonicalV2 {
-		var prepareErr error
-		executedSpecPath, commonArgs, managedAddress, prepareErr = prepareCanonicalStackKitCLI(
-			runCtx, binary, workDir, executedSpecPath, commonArgs, timeout, req,
-		)
-		if prepareErr != nil {
-			return nil, prepareErr
-		}
+	executedSpecPath, commonArgs, managedAddress, err := prepareCanonicalStackKitCLI(
+		runCtx, binary, workDir, executedSpecPath, commonArgs, timeout, req,
+	)
+	if err != nil {
+		return nil, err
 	}
 
 	generateArgs := append(append([]string(nil), commonArgs...),
 		"generate",
-		"--output", filepath.ToSlash(outputRel),
+		"--output", filepath.ToSlash(canonical.OutputRoot),
 	)
-	if !canonicalV2 {
-		// Compatibility-only constructor for existing injected/dev fixtures.
-		generateArgs = append(generateArgs, "--force")
+	// Controller-side generation runs outside a node workspace (no local
+	// owner custody). For multi-node kits, StackKits requires an explicit
+	// local site/node binding for its inventory probe; bind the kit's
+	// primary (authority) node so the controller can resolve the plan.
+	if nodes, nodesErr := localExecutionNodes(stackKit); nodesErr == nil && len(nodes) > 1 {
+		generateArgs = append(generateArgs,
+			"--local-site", nodes[0].SiteRef,
+			"--local-node", nodes[0].NodeRef,
+		)
 	}
 	cmd := exec.CommandContext(runCtx, binary, generateArgs...) // #nosec G204 -- binary is admitted from the pinned release; args are fixed.
 	cmd.Dir = workDir
@@ -182,7 +169,7 @@ func (g *StackKitCLIGenerator) GenerateStackKitArtifacts(ctx context.Context, re
 	}
 
 	metadata, resolvedPlanPath, metadataErr := g.stackKitCLIMetadata(
-		canonicalV2, executedSpecPath, outputDir, stackKit, managedAddress, derivedCanonicalSpec,
+		executedSpecPath, outputDir, stackKit, managedAddress, canonical.Derived,
 	)
 	if metadataErr != nil {
 		return nil, metadataErr
@@ -196,7 +183,6 @@ func (g *StackKitCLIGenerator) GenerateStackKitArtifacts(ctx context.Context, re
 }
 
 func (g *StackKitCLIGenerator) stackKitCLIMetadata(
-	canonicalV2 bool,
 	executedSpecPath string,
 	outputDir string,
 	stackKit string,
@@ -207,7 +193,7 @@ func (g *StackKitCLIGenerator) stackKitCLIMetadata(
 		"artifact_generator": "stackkit-cli",
 		"stackkit":           stackKit,
 	}
-	if canonicalV2 && strings.HasSuffix(executedSpecPath, "stack-spec.address-bound.v2.json") {
+	if strings.HasSuffix(executedSpecPath, "stack-spec.address-bound.v2.json") {
 		metadata[metadataKeyAddressMode] = addressModeKombifyMe
 		metadata[metadataKeyRequestedAddressMode] = addressModeKombifyMe
 		metadata[metadataKeyKombifyMeAddressStatus] = "registered"
@@ -223,6 +209,9 @@ func (g *StackKitCLIGenerator) stackKitCLIMetadata(
 		if host := managedAddress.Hosts[managedLoginGatewayServiceKey]; host != "" {
 			metadata[metadataKeyKombifyMeLoginHost] = host
 		}
+		if host := managedAddress.Hosts[managedHubServiceKey]; host != "" {
+			metadata[metadataKeyKombifyMeHubHost] = host
+		}
 		if len(managedAddress.Hosts) > 0 {
 			routeHosts := make([]string, 0, len(managedAddress.Hosts))
 			for _, host := range managedAddress.Hosts {
@@ -231,11 +220,6 @@ func (g *StackKitCLIGenerator) stackKitCLIMetadata(
 			sort.Strings(routeHosts)
 			metadata[metadataKeyKombifyMeRouteHosts] = strings.Join(routeHosts, ",")
 		}
-	}
-	if !canonicalV2 {
-		metadata["validation_authority"] = "compatibility-fixture"
-		metadata["generation_authority"] = "compatibility-fixture"
-		return metadata, "", nil
 	}
 	resolvedPlanPath := filepath.Join(outputDir, ".stackkit", "resolved-plan.json")
 	resolvedPlanInfo, statErr := os.Lstat(resolvedPlanPath)
@@ -416,15 +400,28 @@ func ensureExecutedStackSpecBootstrapLevel(
 	if err != nil {
 		return "", nil, fmt.Errorf("parse StackSpec before validation: %w", err)
 	}
-	if !specv2.NeedsBootstrapLevelMigration(spec) {
+	needsBootstrap := specv2.NeedsBootstrapLevelMigration(spec)
+	needsAdminConsole := specv2.NeedsAdminConsolePoliciesMigration(spec)
+	if !needsBootstrap && !needsAdminConsole {
 		return executedSpecPath, commonArgs, nil
 	}
 	migrator := &specv2.CLIValidator{Binary: binary, Timeout: timeout}
-	result, err := migrator.MigrateBootstrapLevel(runCtx, spec)
-	if err != nil {
-		return "", nil, fmt.Errorf("migrate pre-cutover StackSpec bootstrapLevel: %w", err)
+	currentSpec := spec
+	if needsBootstrap {
+		result, err := migrator.MigrateBootstrapLevel(runCtx, currentSpec)
+		if err != nil {
+			return "", nil, fmt.Errorf("migrate pre-cutover StackSpec bootstrapLevel: %w", err)
+		}
+		currentSpec = result.CanonicalSpec
 	}
-	migratedBytes, err := json.MarshalIndent(result.CanonicalSpec, "", "  ")
+	if specv2.NeedsAdminConsolePoliciesMigration(currentSpec) {
+		result, err := migrator.MigrateAdminConsolePolicies(runCtx, currentSpec)
+		if err != nil {
+			return "", nil, fmt.Errorf("migrate pre-cutover StackSpec admin-console policies: %w", err)
+		}
+		currentSpec = result.CanonicalSpec
+	}
+	migratedBytes, err := json.MarshalIndent(currentSpec, "", "  ")
 	if err != nil {
 		return "", nil, fmt.Errorf("marshal migrated StackSpec: %w", err)
 	}

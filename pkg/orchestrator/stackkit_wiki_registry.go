@@ -72,6 +72,17 @@ func (o *Orchestrator) prepareManagedWikiRollout(ctx context.Context, stack *orc
 	if err != nil {
 		return "", err
 	}
+	// The owner's choice rolls out while the refused document is still the
+	// stored one; it is as committed as that document's own representations.
+	if pending, err := controlplane.PendingSettlementOf(stack.config); err != nil {
+		return "", err
+	} else if pending != nil {
+		choice, err := registrySpecJSON(pending.Candidate)
+		if err != nil {
+			return "", err
+		}
+		canonicals = append(canonicals, choice)
+	}
 	if err := jobs.BindManagedWikiLifecycle(ctx, &req, committed, canonicals...); err != nil {
 		return "", err
 	}
@@ -101,7 +112,7 @@ func customerRegistryRenewal(issuer jobs.CustomerRegistryIssuer, wallet *kombify
 	if issuer == nil || !wallet.Enabled() {
 		return nil
 	}
-	return func(ctx context.Context, req jobs.StackKitLifecycleRequest, product string) (string, error) {
+	return func(ctx context.Context, req jobs.StackKitLifecycleRequest, product string, server jobs.WalletHostTarget) (string, error) {
 		scope, ok := kombifywallet.ProjectScope(req.StackID)
 		if !ok {
 			return "", errors.New("customer registry renewal requires the deployment's Wallet scope")
@@ -115,8 +126,9 @@ func customerRegistryRenewal(issuer jobs.CustomerRegistryIssuer, wallet *kombify
 		item, err := wallet.Ensure(ctx, req.OwnerID, kombifywallet.ItemSpec{
 			Type: kombifywallet.ItemTypeGenericSecret, Scope: scope,
 			DisplayName: registryGrantDisplayName(product) + " image pull " + hex.EncodeToString(workerDigest[:8]),
-			Description: "Short-lived registry pull grant for this deployment's connected server. Allow host delivery only to that server.",
+			Description: "Short-lived registry pull grant for this deployment's connected server; delivered only to that server.",
 			Value:       grant,
+			Server:      walletServer(server),
 		})
 		if err != nil {
 			return "", err

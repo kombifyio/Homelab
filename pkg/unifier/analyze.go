@@ -114,21 +114,20 @@ func (e *Engine) detectAddons(spec *core.KombinationSpec) []string {
 		}
 	}
 
-	// Check node providers for cloud addons
+	// Check node providers for cloud addons. A Google Cloud node is either the
+	// user's own or a managed server; the managed metadata of the spec decides.
+	managed := managedMonthlyRuntimeSpec(spec)
 	for _, node := range spec.Nodes {
 		provider := strings.ToLower(strings.TrimSpace(node.Provider))
-		switch provider {
-		case "hetzner":
+		switch {
+		case managedMonthlyRuntimeProvider(provider), managed && provider == providerGCP:
+			addAddon("managed-vm-lease")
+		case provider == providerHetzner:
 			addAddon("hetzner-cloud")
-		case providerCentron:
-			addAddon("managed-vm-lease")
-		case "aws":
+		case provider == providerAWS:
 			addAddon("aws-integration")
-		case "gcp":
+		case provider == providerGCP:
 			addAddon("gcp-integration")
-		}
-		if managedMonthlyRuntimeProvider(provider) {
-			addAddon("managed-vm-lease")
 		}
 	}
 
@@ -279,6 +278,8 @@ func managedMonthlyRuntimeSpec(spec *core.KombinationSpec) bool {
 	return false
 }
 
+// managedMonthlyRuntimeProvider reports whether the provider name alone marks a
+// managed server. Google Cloud does not: users also bring their own project.
 func managedMonthlyRuntimeProvider(provider string) bool {
 	provider = strings.ToLower(strings.TrimSpace(provider))
 	return provider == providerCentron || provider == providerIONOS

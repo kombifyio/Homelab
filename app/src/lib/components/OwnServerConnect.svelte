@@ -2,6 +2,8 @@
   import { onMount } from "svelte";
   import { formatDateTime, tr } from "#lib/i18n.svelte.js";
   import { Check, Copy } from "@lucide/svelte";
+  import { listSubstrates } from "#lib/api/substrates.js";
+  import { NEW_SERVER_CREATION_HREF } from "#lib/server-links.js";
 
   let {
     command,
@@ -32,6 +34,52 @@
     return () => clearInterval(timer);
   });
 
+  // The same command run in a Proxmox VE shell connects that host as a
+  // hypervisor instead of a server. Its StackKit then runs in a guest VM, so
+  // the next step is the VM, not a wait for a server that never comes.
+  const PROXMOX_POLL_MS = 5000;
+  let proxmoxHost = $state("");
+  onMount(() => {
+    // The baseline is the hypervisor list before this command can have run:
+    // it is read once while the pairing is still unused, and a host is
+    // offered only when it appears after that.
+    let known: Set<string> | null = null;
+    let inFlight = false;
+    let stopped = false;
+    let poll: ReturnType<typeof setInterval> | undefined;
+    const stop = () => {
+      stopped = true;
+      if (poll) clearInterval(poll);
+    };
+    const check = async () => {
+      if (inFlight || stopped) return;
+      inFlight = true;
+      try {
+        const current = (await listSubstrates()).substrates ?? [];
+        if (stopped) return;
+        if (!known) {
+          known = new Set(current.map((entry) => entry.server_id));
+          return;
+        }
+        const added = current.find((entry) => !known?.has(entry.server_id));
+        if (added) {
+          proxmoxHost = added.name || added.node || added.server_id;
+          stop();
+        }
+      } catch {
+        // No hypervisor projection for this account: nothing to offer.
+      } finally {
+        inFlight = false;
+      }
+    };
+    void check();
+    poll = setInterval(() => {
+      // Keep looking only while a pairing can still be redeemed; an expired
+      // one connects nothing new.
+      if (ready) void check();
+    }, PROXMOX_POLL_MS);
+    return stop;
+  });
   async function copy(value: string, part: string) {
     if (!ready) return;
     try {
@@ -45,6 +93,25 @@
 </script>
 
 <div class="max-w-3xl" data-testid="own-server-connect">
+  {#if proxmoxHost}
+    <section
+      class="mb-5 rounded-xl border border-primary/40 bg-background p-4"
+      data-testid="connect-proxmox-host"
+      role="status"
+    >
+      <h3 class="text-sm font-semibold">{tr("connect.proxmoxConnected")}</h3>
+      <p class="mt-2 text-sm text-muted-foreground">
+        {tr("connect.proxmoxBody", { host: proxmoxHost })}
+      </p>
+      <a
+        href={NEW_SERVER_CREATION_HREF}
+        data-kx="control"
+        data-variant="primary"
+        class="mt-3 inline-flex rounded-lg px-3 py-2 text-sm"
+        >{tr("connect.proxmoxCreateVm")}</a
+      >
+    </section>
+  {/if}
   <p class="text-sm text-muted-foreground">{tr("connect.intro")}</p>
   <p class="mt-2 text-sm text-muted-foreground">{tr("connect.plan")}</p>
   <div class="mt-5 grid gap-4 sm:grid-cols-[minmax(0,3fr)_minmax(0,2fr)]">

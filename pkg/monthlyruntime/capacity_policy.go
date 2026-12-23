@@ -66,7 +66,7 @@ func (d *CapacityPolicyDenialError) Error() string {
 }
 
 func (d *CapacityPolicyDenialError) Details() map[string]any {
-	required := RequiredFeatureKeysForProvider(d.ProviderID)
+	required := RequiredFeatureKeys()
 	if len(d.MissingFeatures) != 0 {
 		return ManagedRuntimeEntitlementDenialDetails(d.ProviderID, EntitlementReasonFeatureDisabled, required, d.MissingFeatures)
 	}
@@ -183,7 +183,7 @@ func signedManagedRuntimeCapacity(
 		return CapacityGrant{}, fmt.Errorf("%w: runtime-credit decision binding does not match the managed-runtime operation", ErrCapacityPolicyAuthorityUnavailable)
 	}
 	missingFeatures := []string{}
-	for _, entitlement := range RequiredFeatureKeysForProvider(providerID) {
+	for _, entitlement := range RequiredFeatureKeys() {
 		granted, err := entitlements(ctx, entitlement)
 		if err != nil {
 			return CapacityGrant{}, fmt.Errorf("%w: resolve signed entitlement %q: %v", ErrCapacityPolicyAuthorityUnavailable, entitlement, err)

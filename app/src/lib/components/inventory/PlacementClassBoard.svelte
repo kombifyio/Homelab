@@ -40,6 +40,7 @@
     registryError: string | null;
     cockpitStale: boolean;
     cockpitError: CockpitRefreshError | null;
+    addServerHref: string;
     onretry: () => void;
     onopen: (serviceId: string) => void;
     onmove: (service: RegistryService, target: RegistryServer) => void;
@@ -54,6 +55,7 @@
     registryError,
     cockpitStale,
     cockpitError,
+    addServerHref,
     onretry,
     onopen,
     onmove,
@@ -195,24 +197,14 @@
     >
       {#each CURATED_MANAGED_APPS as app (app.appKey)}
         <span
-          class={app.status === "supported"
-            ? "inline-flex items-center gap-1.5 rounded-md border border-success/30 bg-success/10 px-2 py-0.5 text-[11px] font-medium text-foreground"
-            : "inline-flex items-center gap-1.5 rounded-md border border-dashed border-border bg-muted/50 px-2 py-0.5 text-[11px] font-medium text-muted-foreground"}
+          class="inline-flex items-center gap-1.5 rounded-md border border-success/30 bg-success/10 px-2 py-0.5 text-[11px] font-medium text-foreground"
           data-testid={`placement-managed-curated-app-${app.appKey}`}
-          data-curated-status={app.status}
         >
           <span
-            class={app.status === "supported"
-              ? "h-1.5 w-1.5 rounded-full bg-success"
-              : "h-1.5 w-1.5 rounded-full bg-muted-foreground/60"}
+            class="h-1.5 w-1.5 rounded-full bg-success"
             aria-hidden="true"
           ></span>
           <span>{app.displayName}</span>
-          {#if app.status === "upcoming"}
-            <span class="text-[10px] opacity-75">
-              · {tr("wizard.preview.comingSoon")}
-            </span>
-          {/if}
         </span>
       {/each}
     </div>
@@ -264,6 +256,7 @@
         {registryError}
         {cockpitStale}
         {cockpitError}
+        {addServerHref}
         {onretry}
         {onmove}
         {onstack}

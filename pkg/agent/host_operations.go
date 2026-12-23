@@ -16,6 +16,7 @@ import (
 	"time"
 
 	agentpb "github.com/kombifyio/homelab/pkg/api/agentpb"
+	"github.com/kombifyio/homelab/pkg/ril/nodeproof"
 	"github.com/kombifyio/homelab/pkg/secrets"
 	"github.com/kombifyio/homelab/pkg/stackkitcommand"
 )
@@ -52,26 +53,13 @@ type hostOperationRefusal struct{ code, message string }
 
 func (r *hostOperationRefusal) Error() string { return r.code + ": " + r.message }
 
-// hostOperationCapabilities reports what this Guard can run. Reading needs only
-// the process table; the actions also need root and a reachable engine or
-// systemd. It is independent of the pinned StackKits release.
-func hostOperationCapabilities() []string {
-	if runtime.GOOS != "linux" {
-		return nil
-	}
-	if _, err := exec.LookPath("ps"); err != nil {
-		return nil
-	}
-	capabilities := []string{stackkitcommand.HostInspectCapability}
-	if os.Geteuid() != 0 {
-		return capabilities
-	}
-	_, dockerErr := exec.LookPath("docker")
-	_, systemctlErr := exec.LookPath("systemctl")
-	if dockerErr == nil || systemctlErr == nil {
-		capabilities = append(capabilities, stackkitcommand.HostOperateCapability)
-	}
-	return capabilities
+// hostInspectAvailable reports whether this Guard can read the machine, which
+// needs only the process table.
+func hostInspectAvailable() bool { return runtime.GOOS == "linux" && installedTool("ps") }
+
+func installedTool(name string) bool {
+	_, err := exec.LookPath(name)
+	return err == nil
 }
 
 // executeHostOperation runs one Guard host operation and shapes its result as
@@ -102,6 +90,8 @@ func executeHostOperation(ctx context.Context, command *agentpb.StackKitCommand,
 		data, err = runContainerAction(runCtx, command)
 	case agentpb.StackKitOperation_STACKKIT_OPERATION_HOST_SYSTEMD_ACTION:
 		data, err = runSystemdAction(runCtx, command)
+	case agentpb.StackKitOperation_STACKKIT_OPERATION_HOST_CONTAINER_PACKAGES:
+		data, err = readContainerPackages(runCtx, command)
 	default:
 		err = fmt.Errorf("unsupported Guard host operation %s", command.Operation.String())
 	}
@@ -340,6 +330,13 @@ func inspectContainer(ctx context.Context, ref string) (containerFacts, error) {
 	}, nil
 }
 
+// verifyHostMutation checks the proof again right before the change, because
+// the reads before it can outlast the short claim.
+func verifyHostMutation(ctx context.Context, command *agentpb.StackKitCommand) error {
+	_, err := nodeproof.Verify(ctx, command, rilPurposeKeyFile(), time.Now().UTC())
+	return err
+}
+
 // runContainerAction starts, stops or restarts one unmanaged container. A
 // StackKits-managed container and the platform's own agents are refused: the
 // former change only through managed service actions.
@@ -364,6 +361,9 @@ func runContainerAction(ctx context.Context, command *agentpb.StackKitCommand) (
 	args := []string{action, before.id}
 	if action != stackkitcommand.HostActionStart {
 		args = []string{action, "--time", hostContainerStopSeconds, before.id}
+	}
+	if err := verifyHostMutation(ctx, command); err != nil {
+		return stackkitcommand.HostOperationData{}, err
 	}
 	if _, err := runHostTool(ctx, "docker", args...); err != nil {
 		return stackkitcommand.HostOperationData{}, &hostOperationFailure{code: hostCodeActionFailed, err: err}
@@ -457,6 +457,9 @@ func runSystemdAction(ctx context.Context, command *agentpb.StackKitCommand) (st
 		return stackkitcommand.HostOperationData{}, &hostOperationRefusal{code: hostCodeUnitInstance, message: "unit instance " + unit + " is not running"}
 	}
 	before := facts.active
+	if err := verifyHostMutation(ctx, command); err != nil {
+		return stackkitcommand.HostOperationData{}, err
+	}
 	if _, err := runHostTool(ctx, "systemctl", action, unit); err != nil {
 		return stackkitcommand.HostOperationData{}, &hostOperationFailure{code: hostCodeActionFailed, err: err}
 	}

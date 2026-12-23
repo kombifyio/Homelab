@@ -8,6 +8,7 @@ import (
 
 	"github.com/kombifyio/homelab/pkg/guardpower"
 	"github.com/kombifyio/homelab/pkg/guardrelease"
+	"github.com/kombifyio/homelab/pkg/stackkitcommand"
 )
 
 // Wire states of the security projection.
@@ -86,6 +87,7 @@ type Updates struct {
 
 // View is everything the server read model carries about posture.
 type View struct {
+	photos   photoView
 	Security Security         `json:"security"`
 	Recovery Recovery         `json:"recovery"`
 	Updates  Updates          `json:"updates"`
@@ -143,6 +145,7 @@ func (p Policy) observationMaxAge() time.Duration { return 4 * p.VerifyInterval 
 func (p Policy) Project(posture *Posture, now time.Time) View {
 	p = p.Normalize()
 	view := View{
+		photos:   p.projectPhotos(posture, now),
 		Security: p.projectSecurity(posture, now),
 		Recovery: p.projectRecovery(posture, now),
 		Updates:  p.projectUpdates(posture, now),
@@ -232,6 +235,14 @@ func (p Policy) projectRecovery(posture *Posture, now time.Time) Recovery {
 	}
 	out.Backup.State, out.Backup.ReasonCode, out.Backup.LastSnapshotAt = receiptState(record.SnapshotState, record.LastSnapshotAt, now, p.BackupMaxAge, BackupFresh, BackupStale)
 	out.RestoreDrill.State, out.RestoreDrill.ReasonCode, out.RestoreDrill.VerifiedAt = receiptState(record.RestoreState, record.LastRestoreAt, now, p.RestoreDrillMaxAge, DrillVerified, DrillStale)
+	if record.ReasonCode == stackkitcommand.BackupConfigurationStale {
+		// No backup runs by itself. That explains an old one or none; a fresh one
+		// needs no reason, and the drill has nothing to do with it.
+		if out.Backup.State != BackupFresh {
+			out.Backup.ReasonCode = record.ReasonCode
+		}
+		return out
+	}
 	out.Backup.ReasonCode = firstNonEmpty(out.Backup.ReasonCode, record.ReasonCode)
 	out.RestoreDrill.ReasonCode = firstNonEmpty(out.RestoreDrill.ReasonCode, record.ReasonCode)
 	return out

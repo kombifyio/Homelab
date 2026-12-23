@@ -53,6 +53,9 @@ func (o *Orchestrator) useCaseAuthoringRequest(ctx context.Context, tenantID, ow
 		return empty, fmt.Errorf("selected workload has no exact installed node")
 	}
 	sort.Strings(targetRefs)
+	if err := admitHomeOperation(stack, ""); err != nil {
+		return empty, err
+	}
 	bindings, err := o.approvedStackKitLifecycleAgentBindings(ctx, stack)
 	if err != nil {
 		return empty, err

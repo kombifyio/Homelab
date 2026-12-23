@@ -34,6 +34,23 @@ type ManagedBackupNodeBinding struct {
 	CustodyAttestationRef string
 }
 
+// ManagedBackupDeliveryScope names the stack a delivery is for and the place of
+// its server in the kit's StackSpec. OwnerID is the stack owner whose Wallet
+// holds the target in Wallet mode.
+type ManagedBackupDeliveryScope struct {
+	TenantID string
+	StackID  string
+	OwnerID  string
+	SiteRef  string
+	NodeRef  string
+	// StoreNodeRef is the store row's server within the stack: '' for its
+	// one server, the kit node name beside it.
+	StoreNodeRef string
+	// RemoteCopy is set when the store comes with the owner's plan and is added
+	// to a running server; nil when the server's own StackSpec selected it.
+	RemoteCopy *RemoteCopyPolicy
+}
+
 // ManagedBackupTargetDelivery moves the managed off-site backup credentials to
 // the node that owns them. The node proves its recipient key, opens a delivery
 // sealed to it into its own encrypted custody and issues its own backup-target
@@ -46,17 +63,16 @@ type ManagedBackupTargetDelivery interface {
 	// empty when Homelab seals itself. In Wallet mode without a configured
 	// Wallet it fails closed.
 	DeliveryAuthority() (key, keyID string, err error)
-	AdmitRecipient(ctx context.Context, tenantID, stackID, challenge string, statement []byte) (ManagedBackupRecipient, error)
+	AdmitRecipient(ctx context.Context, scope ManagedBackupDeliveryScope, challenge string, statement []byte) (ManagedBackupRecipient, error)
 	// Seal returns the sealed envelope for backup_target_import or
-	// backup_target_rebind; ownerID is the stack owner whose Wallet holds the
-	// target in Wallet mode.
-	Seal(ctx context.Context, tenantID, stackID, ownerID string, recipient ManagedBackupRecipient, operation string) ([]byte, error)
-	RecordNodeBinding(ctx context.Context, tenantID, stackID string, binding ManagedBackupNodeBinding) error
-	NodeBinding(ctx context.Context, tenantID, stackID string) (ManagedBackupNodeBinding, error)
+	// backup_target_rebind.
+	Seal(ctx context.Context, scope ManagedBackupDeliveryScope, recipient ManagedBackupRecipient, operation string) ([]byte, error)
+	RecordNodeBinding(ctx context.Context, tenantID, stackID, nodeRef string, binding ManagedBackupNodeBinding) error
+	NodeBinding(ctx context.Context, tenantID, stackID, nodeRef string) (ManagedBackupNodeBinding, error)
 	// AttestTarget verifies the provisioned target read/write/delete with the
 	// credentials Core holds and returns the opaque reference of that fresh
 	// observation.
-	AttestTarget(ctx context.Context, tenantID, stackID string) (string, error)
+	AttestTarget(ctx context.Context, tenantID, stackID, nodeRef string) (string, error)
 }
 
 // ManagedBackupReplacementScope identifies an authorized replacement destination
@@ -69,6 +85,9 @@ type ManagedBackupReplacementScope struct {
 	DestinationLeaseID            string
 	DestinationServerID           string
 	DestinationResourceGeneration string
+	// StoreNodeRef is the destination store's node within the stack (''
+	// for a Cloud Kit destination, cloud-edge for a Modern Cloud server).
+	StoreNodeRef string
 }
 
 // ManagedBackupReplacementDelivery extends ManagedBackupTargetDelivery for
@@ -94,7 +113,7 @@ type ManagedBackupDeliveryProvider interface {
 // ManagedBackupOwnerKeyProvider resolves the pinned Ed25519 public key of the
 // node's Owner custody so signed node receipts can be verified fail-closed.
 type ManagedBackupOwnerKeyProvider interface {
-	NodeOwnerPublicKey(ctx context.Context, tenantID, stackID string) ([]byte, error)
+	NodeOwnerPublicKey(ctx context.Context, tenantID, stackID, nodeRef string) ([]byte, error)
 }
 
 // managedBackupDeliveryOf returns the delivery authority behind the Inventory
@@ -117,6 +136,15 @@ func managedBackupDeliveryOf(builder ManagedStackKitInventoryBuilder) ManagedBac
 func deliverManagedBackupTarget(ctx context.Context, sender StackKitCommandSender, jobID string, base StackKitLifecycleRequest, release stackkitrelease.Release, delivery ManagedBackupTargetDelivery, operation string) (ManagedBackupNodeBinding, error) {
 	if delivery == nil {
 		return ManagedBackupNodeBinding{}, errors.New("managed backup delivery authority is not configured")
+	}
+	place, err := localExecutionBindingForNode(base.StackKit, base.NodeRef)
+	if err != nil {
+		return ManagedBackupNodeBinding{}, &typedStackKitOperationError{Operation: operation, CommandID: jobID + "-" + operation, Err: err}
+	}
+	scope := ManagedBackupDeliveryScope{
+		TenantID: base.TenantID, StackID: base.StackID, OwnerID: base.OwnerID,
+		SiteRef: place.SiteRef, NodeRef: place.NodeRef, RemoteCopy: base.remoteCopy,
+		StoreNodeRef: storageNodeRefFor(base.StackKit, place.NodeRef),
 	}
 	challenge, err := delivery.NewChallenge()
 	if err != nil {
@@ -155,6 +183,17 @@ func deliverManagedBackupTarget(ctx context.Context, sender StackKitCommandSende
 	if err != nil {
 		return ManagedBackupNodeBinding{}, &typedStackKitOperationError{Operation: StackKitLifecycleBackupTargetRecipient, CommandID: commandID, Err: err}
 	}
+	if isMemberRecipientStatement(statement.Statement) {
+		// The Cloud member of a Modern Homelab holds no Owner key: Home
+		// countersigns its statement before any authority seals to it. From
+		// here on the delivery is the ordinary one, against the
+		// countersigned statement.
+		countersigned, err := countersignModernMemberRecipient(ctx, sender, jobID, base, release, challenge, statement.Statement)
+		if err != nil {
+			return ManagedBackupNodeBinding{}, err
+		}
+		statement.Statement = countersigned
+	}
 	var recipient ManagedBackupRecipient
 	var repDelivery ManagedBackupReplacementDelivery
 	if base.replacementBackupCustody != nil {
@@ -166,20 +205,20 @@ func deliverManagedBackupTarget(ctx context.Context, sender StackKitCommandSende
 		}
 		recipient, err = repDelivery.AdmitReplacementRecipient(ctx, *base.replacementBackupCustody, challenge, statement.Statement)
 	} else {
-		recipient, err = delivery.AdmitRecipient(ctx, base.TenantID, base.StackID, challenge, statement.Statement)
+		recipient, err = delivery.AdmitRecipient(ctx, scope, challenge, statement.Statement)
 	}
 	if err != nil {
-		return ManagedBackupNodeBinding{}, &typedStackKitOperationError{Operation: StackKitLifecycleBackupTargetRecipient, CommandID: commandID, Err: err}
+		return ManagedBackupNodeBinding{}, &typedStackKitOperationError{Operation: StackKitLifecycleBackupTargetRecipient, CommandID: commandID, Err: notTheServer{err}}
 	}
 	recipient.AgentID = base.AgentID
 	var sealed []byte
 	if base.replacementBackupCustody != nil {
 		sealed, err = repDelivery.SealReplacement(ctx, *base.replacementBackupCustody, recipient, operation)
 	} else {
-		sealed, err = delivery.Seal(ctx, base.TenantID, base.StackID, base.OwnerID, recipient, operation)
+		sealed, err = delivery.Seal(ctx, scope, recipient, operation)
 	}
 	if err != nil {
-		return ManagedBackupNodeBinding{}, &typedStackKitOperationError{Operation: operation, CommandID: jobID + "-" + operation, Err: err}
+		return ManagedBackupNodeBinding{}, &typedStackKitOperationError{Operation: operation, CommandID: jobID + "-" + operation, Err: notTheServer{err}}
 	}
 	importRequest := deliveryRequest(base, operation)
 	importRequest.SealedDelivery, importRequest.DeliveryTenantRef = sealed, stackkitcommand.DeliveryTenantRef(base.TenantID)
@@ -197,8 +236,8 @@ func deliverManagedBackupTarget(ctx context.Context, sender StackKitCommandSende
 		if err := repDelivery.RecordReplacementNodeBinding(ctx, *base.replacementBackupCustody, binding); err != nil {
 			return ManagedBackupNodeBinding{}, &typedStackKitOperationError{Operation: operation, CommandID: commandID, Err: fmt.Errorf("the node-issued replacement backup binding does not match the recorded one: %w", err)}
 		}
-	} else if err := delivery.RecordNodeBinding(ctx, base.TenantID, base.StackID, binding); err != nil {
-		return ManagedBackupNodeBinding{}, &typedStackKitOperationError{Operation: operation, CommandID: commandID, Err: fmt.Errorf("the node-issued backup binding does not match the recorded one: %w", err)}
+	} else if err := delivery.RecordNodeBinding(ctx, base.TenantID, base.StackID, scope.StoreNodeRef, binding); err != nil {
+		return ManagedBackupNodeBinding{}, &typedStackKitOperationError{Operation: operation, CommandID: commandID, Err: notTheServer{fmt.Errorf("the node-issued backup binding does not match the recorded one: %w", err)}}
 	}
 	return binding, nil
 }

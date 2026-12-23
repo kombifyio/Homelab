@@ -1,0 +1,68 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Setup texts; the identifiers are those of the WiX 4.0.6 hyperlinkLicense theme. -->
+<WixLocalization Culture="zh-cn" Language="2052" xmlns="http://wixtoolset.org/schemas/v4/wxl">
+  <String Id="Caption" Value="[WixBundleName] 安装程序" />
+  <String Id="Title" Value="[WixBundleName]" />
+  <String Id="CheckingForUpdatesLabel" Value="正在检查更新" />
+  <String Id="UpdateButton" Value="更新到版本 [WixStdBAUpdateAvailable](&amp;U)" />
+  <String Id="InstallHeader" Value="欢迎" />
+  <String Id="InstallMessage" Value="将在你的电脑上安装 [WixBundleName]。点击“安装”继续，或点击“取消”退出。" />
+  <String Id="InstallMessageOptions" Value="将在你的电脑上安装 [WixBundleName]。点击“安装”继续，点击“选项”调整安装设置，或点击“取消”退出。" />
+  <String Id="InstallVersion" Value="版本 [WixBundleVersion]" />
+  <String Id="ConfirmCancelMessage" Value="确定要取消吗？" />
+  <String Id="ExecuteUpgradeRelatedBundleMessage" Value="以前的版本" />
+  <String Id="HelpHeader" Value="安装帮助" />
+  <String Id="HelpText" Value="/install | /repair | /uninstall | /layout [目录] - 安装、修复或卸载程序，或创建完整的本地副本。默认操作为安装。&#xA;&#xA;/passive | /quiet - 仅显示进度或不显示任何界面，且不提问。&#xA;&#xA;/norestart - 禁止任何重启。&#xA;/log log.txt - 将日志写入指定文件。默认在 %TEMP% 中创建日志文件。" />
+  <String Id="HelpCloseButton" Value="关闭(&amp;C)" />
+  <String Id="InstallLicenseLinkText" Value="[WixBundleName] &lt;a href=&quot;#&quot;&gt;许可条款&lt;/a&gt;。" />
+  <String Id="InstallAcceptCheckbox" Value="我同意许可条款(&amp;A)" />
+  <String Id="InstallOptionsButton" Value="选项(&amp;O)" />
+  <String Id="InstallInstallButton" Value="安装(&amp;I)" />
+  <String Id="InstallCancelButton" Value="取消(&amp;C)" />
+  <String Id="OptionsHeader" Value="选项" />
+  <String Id="OptionsLocationLabel" Value="安装位置：" />
+  <String Id="OptionsBrowseButton" Value="浏览(&amp;B)" />
+  <String Id="OptionsOkButton" Value="确定(&amp;O)" />
+  <String Id="OptionsCancelButton" Value="取消(&amp;C)" />
+  <String Id="ProgressHeader" Value="正在安装" />
+  <String Id="ProgressLabel" Value="正在处理：" />
+  <String Id="OverallProgressPackageText" Value="正在准备…" />
+  <String Id="ProgressCancelButton" Value="取消(&amp;C)" />
+  <String Id="ModifyHeader" Value="更改安装" />
+  <String Id="ModifyRepairButton" Value="修复(&amp;R)" />
+  <String Id="ModifyUninstallButton" Value="卸载(&amp;U)" />
+  <String Id="ModifyCancelButton" Value="取消(&amp;C)" />
+  <String Id="SuccessHeader" Value="完成" />
+  <String Id="SuccessCacheHeader" Value="文件已准备好" />
+  <String Id="SuccessInstallHeader" Value="安装完成" />
+  <String Id="SuccessLayoutHeader" Value="本地副本已创建" />
+  <String Id="SuccessModifyHeader" Value="更改完成" />
+  <String Id="SuccessRepairHeader" Value="修复完成" />
+  <String Id="SuccessUninstallHeader" Value="程序已卸载" />
+  <String Id="SuccessUnsafeUninstallHeader" Value="程序已卸载" />
+  <String Id="SuccessLaunchButton" Value="启动(&amp;L)" />
+  <String Id="SuccessRestartText" Value="请先重启电脑，再使用此程序。" />
+  <String Id="SuccessUninstallRestartText" Value="请重启电脑以完成卸载。" />
+  <String Id="SuccessRestartButton" Value="重启(&amp;R)" />
+  <String Id="SuccessCloseButton" Value="关闭(&amp;C)" />
+  <String Id="FailureHeader" Value="安装未完成" />
+  <String Id="FailureCacheHeader" Value="无法准备文件" />
+  <String Id="FailureInstallHeader" Value="安装未完成" />
+  <String Id="FailureLayoutHeader" Value="无法创建本地副本" />
+  <String Id="FailureModifyHeader" Value="更改未完成" />
+  <String Id="FailureRepairHeader" Value="修复未完成" />
+  <String Id="FailureUninstallHeader" Value="无法卸载程序" />
+  <String Id="FailureUnsafeUninstallHeader" Value="无法卸载程序" />
+  <String Id="FailureHyperlinkLogText" Value="安装因一个或多个问题而未完成。请解决问题后重试。详情请查看&lt;a href=&quot;#&quot;&gt;日志文件&lt;/a&gt;。" />
+  <String Id="FailureRestartText" Value="请重启电脑以完全撤销更改。" />
+  <String Id="FailureRestartButton" Value="重启(&amp;R)" />
+  <String Id="FailureCloseButton" Value="关闭(&amp;C)" />
+  <String Id="FilesInUseTitle" Value="文件正在使用" />
+  <String Id="FilesInUseLabel" Value="以下应用正在使用需要更新的文件：" />
+  <String Id="FilesInUseNetfxCloseRadioButton" Value="关闭这些应用(&amp;A)。" />
+  <String Id="FilesInUseCloseRadioButton" Value="关闭这些应用并尝试重新打开(&amp;A)。" />
+  <String Id="FilesInUseDontCloseRadioButton" Value="不关闭应用(&amp;D)。之后需要重启。" />
+  <String Id="FilesInUseRetryButton" Value="重试(&amp;R)" />
+  <String Id="FilesInUseIgnoreButton" Value="忽略(&amp;I)" />
+  <String Id="FilesInUseExitButton" Value="退出(&amp;X)" />
+</WixLocalization>

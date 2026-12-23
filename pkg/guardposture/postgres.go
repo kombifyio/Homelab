@@ -73,7 +73,7 @@ const postureColumns = `tenant_id, worker_id, server_id, owner_subject_id, displ
 	backup_status, backup_reason_code, backup_ready, backup_snapshot_state, backup_last_snapshot_at,
 	backup_restore_state, backup_last_restore_at, backup_reported_at,
 	guard_mode, guard_update_state, guard_update_version, guard_deny_mutations, guard_observed_at,
-	verify_requested_at, verify_request_id, verify_unechoed, created_at, updated_at, power_state, power_reported_at`
+	verify_requested_at, verify_request_id, verify_unechoed, created_at, updated_at, power_state, power_reported_at, backup_photo_evidence`
 
 type scanner interface{ Scan(dest ...any) error }
 
@@ -95,14 +95,14 @@ func timeVal(value sql.NullTime) time.Time {
 func scanPosture(row scanner) (*Posture, error) {
 	var p Posture
 	var reported, securityReported, snapshotAt, restoreAt, backupReported, guardObserved, verifyRequested, powerReported sql.NullTime
-	var evidence, power []byte
+	var evidence, power, photos []byte
 	if err := row.Scan(
 		&p.TenantID, &p.WorkerID, &p.ServerID, &p.OwnerSubjectID, &p.DisplayName, &p.SourceEpoch, &p.SourceSequence,
 		&reported, &p.GuardVersion, &p.GuardSigned, &p.Security.Status, &p.Security.ReasonCode, &securityReported, &evidence,
 		&p.Backup.Status, &p.Backup.ReasonCode, &p.Backup.Ready, &p.Backup.SnapshotState, &snapshotAt,
 		&p.Backup.RestoreState, &restoreAt, &backupReported,
 		&p.GuardMode, &p.GuardUpdateState, &p.GuardUpdateVersion, &p.GuardDenyMutations, &guardObserved,
-		&verifyRequested, &p.VerifyRequestID, &p.VerifyUnechoed, &p.CreatedAt, &p.UpdatedAt, &power, &powerReported,
+		&verifyRequested, &p.VerifyRequestID, &p.VerifyUnechoed, &p.CreatedAt, &p.UpdatedAt, &power, &powerReported, &photos,
 	); err != nil {
 		return nil, err
 	}
@@ -114,6 +114,12 @@ func scanPosture(row scanner) (*Posture, error) {
 		var decoded Evidence
 		if err := json.Unmarshal(evidence, &decoded); err == nil {
 			p.Security.Evidence = &decoded
+		}
+	}
+	if len(photos) > 0 {
+		var rows []PhotoLibrary
+		if json.Unmarshal(photos, &rows) == nil {
+			p.Backup.PhotoLibraries = rows
 		}
 	}
 	if len(power) > 0 {
@@ -173,6 +179,8 @@ func lockPosture(ctx context.Context, tx *sql.Tx, identity Identity, name string
 		INSERT INTO guard_posture_states (tenant_id, worker_id, server_id, owner_subject_id, display_name, created_at)
 		VALUES ($1, $2, $3, $4, $5, $6)
 		ON CONFLICT (tenant_id, worker_id) DO UPDATE SET
+			backup_photo_evidence = CASE WHEN guard_posture_states.server_id = EXCLUDED.server_id
+				AND guard_posture_states.owner_subject_id = EXCLUDED.owner_subject_id THEN guard_posture_states.backup_photo_evidence END,
 			server_id = EXCLUDED.server_id, owner_subject_id = EXCLUDED.owner_subject_id,
 			display_name = CASE WHEN EXCLUDED.display_name <> '' THEN EXCLUDED.display_name ELSE guard_posture_states.display_name END
 	`, identity.TenantID, identity.WorkerID, identity.ServerID, identity.OwnerSubjectID, name, now); err != nil {
@@ -235,6 +243,14 @@ func (s *PostgresStore) ApplyReport(ctx context.Context, write ReportWrite) (boo
 		if write.Backup != nil {
 			backup = MergeBackup(current.Backup, *write.Backup)
 		}
+		var photos any
+		if len(backup.PhotoLibraries) > 0 {
+			raw, err := json.Marshal(backup.PhotoLibraries)
+			if err != nil {
+				return err
+			}
+			photos = string(raw)
+		}
 		var evidence any
 		if security.Evidence != nil {
 			raw, marshalErr := json.Marshal(security.Evidence)
@@ -264,14 +280,15 @@ func (s *PostgresStore) ApplyReport(ctx context.Context, write ReportWrite) (boo
 				backup_last_snapshot_at = $16, backup_restore_state = $17, backup_last_restore_at = $18, backup_reported_at = $19,
 				verify_request_id = $20, verify_unechoed = $21,
 				power_state = COALESCE($22::jsonb, power_state),
-				power_reported_at = COALESCE($23, power_reported_at)
+				power_reported_at = COALESCE($23, power_reported_at),
+				backup_photo_evidence = $24::jsonb
 			WHERE tenant_id = $1 AND worker_id = $2
 		`, identity.TenantID, identity.WorkerID, write.Report.SourceEpoch, write.Report.Sequence, write.Now,
 			write.Report.GuardVersion, write.Report.GuardSigned,
 			security.Status, security.ReasonCode, securityReported, evidence,
 			backup.Status, backup.ReasonCode, backup.Ready, backup.SnapshotState, backup.LastSnapshotAt,
 			backup.RestoreState, backup.LastRestoreAt, backupReported, current.VerifyRequestID, current.VerifyUnechoed,
-			power, powerReported); err != nil {
+			power, powerReported, photos); err != nil {
 			return err
 		}
 		name := firstNonEmpty(write.DisplayName, current.DisplayName)

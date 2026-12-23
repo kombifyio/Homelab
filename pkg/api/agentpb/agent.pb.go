@@ -390,8 +390,10 @@ const (
 	// application's data, moves only that application and rolls it back
 	// automatically when generate, apply or verify fails; the result names
 	// update_outcome (updated, rolled_back, rollback_failed, refused). Requires
-	// owner_approved and the application-release.update capability
-	// (advanced_capability) of exactly this use case, release, digest and kind.
+	// the application-release.update capability (advanced_capability) of
+	// exactly this use case, release, digest and kind for a forward update.
+	// Automatic policy uses --automatic in place of --owner-approve and
+	// requires the application-release.update.automatic catalog entry.
 	StackKitOperation_STACKKIT_OPERATION_USE_CASE_UPGRADE StackKitOperation = 77
 	// "Stack it" (StackKits application.stack.*, agent capability
 	// stackkit.application-stack.v1): one existing single container StackKits did
@@ -436,100 +438,165 @@ const (
 	// Reachable only behind the homelab.pilot.log.seed feature flag.
 	StackKitOperation_STACKKIT_OPERATION_SERVICE_PILOT_LOG_SEED  StackKitOperation = 87
 	StackKitOperation_STACKKIT_OPERATION_SERVICE_PILOT_LOG_CLEAR StackKitOperation = 88
+	// Read the current application image after a lost update reply. No mutation.
+	StackKitOperation_STACKKIT_OPERATION_USE_CASE_OBSERVE_RELEASE StackKitOperation = 89
+	StackKitOperation_STACKKIT_OPERATION_USE_CASE_INSPECT_UPDATE  StackKitOperation = 90
+	// Guard host operation (agent capability stackkit.host-container-packages.v1),
+	// read-only: the operating-system package inventory of one running container
+	// named by its full 64-hex ID in host_target. The Guard admits only a
+	// container of a stacked own application whose owner chose security
+	// observability in the node's signed StackKits custody, copies a fixed set of
+	// files out of it (os-release, the dpkg and apk databases) without executing
+	// anything inside it, and returns their bounded parsed projection.
+	StackKitOperation_STACKKIT_OPERATION_HOST_CONTAINER_PACKAGES StackKitOperation = 91
+	// `stackkit monitoring reconcile --json` (catalog operation
+	// monitoring.reconcile): converge the node's Uptime Kuma to the stacked own
+	// applications that chose the monitoring integration. No parameters: names,
+	// URLs and the Kuma endpoint are derived on the node.
+	StackKitOperation_STACKKIT_OPERATION_MONITORING_RECONCILE StackKitOperation = 92
+	// Guard drive operations: fixed `stackkit drive ... --json` argv in the
+	// node's own workspace, so a household can use a connected drive for the
+	// backup copy or for media. The only inputs are drive_id, drive_purpose and
+	// drive_erase below.
+	StackKitOperation_STACKKIT_OPERATION_DRIVE_LIST   StackKitOperation = 93
+	StackKitOperation_STACKKIT_OPERATION_DRIVE_STATUS StackKitOperation = 94
+	StackKitOperation_STACKKIT_OPERATION_DRIVE_USE    StackKitOperation = 95
+	StackKitOperation_STACKKIT_OPERATION_DRIVE_SYNC   StackKitOperation = 96
+	StackKitOperation_STACKKIT_OPERATION_DRIVE_STOP   StackKitOperation = 97
+	// Recovery of the homelab identity for an Owner without a terminal (agent
+	// capability stackkit.owner-recovery.v1). `stackkit break-glass setup
+	// --seal-to` creates the recovery key and code and returns both only
+	// encrypted to owner_recovery_envelope_key, the public key the Owner's
+	// browser made for this one setup. The envelope travels in
+	// sensitive_result_json and is never stored; Guard and Core cannot open it.
+	StackKitOperation_STACKKIT_OPERATION_OWNER_RECOVERY_SETUP StackKitOperation = 98
+	// `stackkit break-glass acknowledge`: the Owner stored key and code offline.
+	// A sealed setup is confirmed only with its owner_recovery_setup_id and the
+	// owner_recovery_confirmation from its envelope.
+	StackKitOperation_STACKKIT_OPERATION_OWNER_RECOVERY_ACKNOWLEDGE StackKitOperation = 99
+	// `stackkit break-glass write`: a new recovery set for the present key.
+	StackKitOperation_STACKKIT_OPERATION_OWNER_RECOVERY_WRITE StackKitOperation = 100
+	// First half of a home restore on a new, empty server: the Guard itself makes
+	// a one-time recipient key that lives only in the memory-backed /run of this
+	// server for at most 15 minutes, and answers with the public half and
+	// recipient_challenge. An empty server has no Owner key yet, so it cannot
+	// give the signed statement of BACKUP_TARGET_RECIPIENT; the authenticated
+	// Guard channel of this one worker says whose key it is.
+	StackKitOperation_STACKKIT_OPERATION_HOME_RESTORE_RECIPIENT StackKitOperation = 101
+	// `stackkit backup target restore --owner-approve`: build the home again from
+	// its copy in another location. sealed_delivery holds read-only access to
+	// that one store, sealed to the key of HOME_RESTORE_RECIPIENT. The Guard
+	// deletes that key before it opens the envelope and hands the content to the
+	// pinned CLI on stdin only. recipient_challenge names the same key.
+	StackKitOperation_STACKKIT_OPERATION_HOME_RESTORE StackKitOperation = 102
 )
 
 // Enum value maps for StackKitOperation.
 var (
 	StackKitOperation_name = map[int32]string{
-		0:  "STACKKIT_OPERATION_UNSPECIFIED",
-		1:  "STACKKIT_OPERATION_VALIDATE",
-		2:  "STACKKIT_OPERATION_GENERATE",
-		3:  "STACKKIT_OPERATION_APPLY",
-		4:  "STACKKIT_OPERATION_VERIFY",
-		5:  "STACKKIT_OPERATION_UPGRADE",
-		6:  "STACKKIT_OPERATION_DRIFT_DETECT",
-		7:  "STACKKIT_OPERATION_DRIFT_RECONCILE",
-		8:  "STACKKIT_OPERATION_PLAN",
-		9:  "STACKKIT_OPERATION_INIT",
-		10: "STACKKIT_OPERATION_SERVICE_START",
-		11: "STACKKIT_OPERATION_SERVICE_STOP",
-		12: "STACKKIT_OPERATION_SERVICE_RESTART",
-		13: "STACKKIT_OPERATION_SERVICE_LOGS",
-		14: "STACKKIT_OPERATION_REMOVE",
-		15: "STACKKIT_OPERATION_ADDRESS_BIND",
-		16: "STACKKIT_OPERATION_BACKUP_RUN",
-		17: "STACKKIT_OPERATION_BACKUP_STATUS",
-		18: "STACKKIT_OPERATION_BACKUP_RESTORE",
-		19: "STACKKIT_OPERATION_OWNER_ACTIVATION_STATUS",
-		20: "STACKKIT_OPERATION_OWNER_ACTIVATION_ISSUE",
-		21: "STACKKIT_OPERATION_HOUSEHOLD_LIST",
-		22: "STACKKIT_OPERATION_HOUSEHOLD_INVITE",
-		23: "STACKKIT_OPERATION_BACKUP_CONFIGURE",
-		24: "STACKKIT_OPERATION_ADVANCED_TRUST_IMPORT",
-		25: "STACKKIT_OPERATION_ADVANCED_CHANGE_SET_CREATE",
-		26: "STACKKIT_OPERATION_ADVANCED_CHANGE_SET_APPLY",
-		27: "STACKKIT_OPERATION_ADVANCED_DRIFT_RECONCILE",
-		28: "STACKKIT_OPERATION_ADVANCED_ROLLBACK",
-		29: "STACKKIT_OPERATION_ADVANCED_RESTORE_DRILL",
-		30: "STACKKIT_OPERATION_HOST_UPDATE_PLAN",
-		31: "STACKKIT_OPERATION_HOST_UPDATE_APPLY",
-		32: "STACKKIT_OPERATION_HOST_REBOOT",
-		33: "STACKKIT_OPERATION_HOST_SECURITY_REPAIR",
-		34: "STACKKIT_OPERATION_APPLICATION_INSPECT",
-		35: "STACKKIT_OPERATION_APPLICATION_ADOPT",
-		36: "STACKKIT_OPERATION_APPLICATION_VERIFY",
-		37: "STACKKIT_OPERATION_APPLICATION_RELEASE",
-		38: "STACKKIT_OPERATION_APPLICATION_CONTROL",
-		39: "STACKKIT_OPERATION_BACKUP_TARGET_RECIPIENT",
-		40: "STACKKIT_OPERATION_BACKUP_TARGET_IMPORT",
-		41: "STACKKIT_OPERATION_BACKUP_TARGET_REBIND",
-		42: "STACKKIT_OPERATION_FEDERATION_HANDOFF",
-		43: "STACKKIT_OPERATION_PREPARE_SOURCE_GENERATION",
-		44: "STACKKIT_OPERATION_NETWORK_REBIND",
-		45: "STACKKIT_OPERATION_NETWORK_STATUS",
-		46: "STACKKIT_OPERATION_ADVANCED_ORIGIN_CERTIFICATE_REQUEST",
-		47: "STACKKIT_OPERATION_ADVANCED_ORIGIN_CERTIFICATE_INSTALL",
-		48: "STACKKIT_OPERATION_APPLICATION_CONNECTOR",
-		49: "STACKKIT_OPERATION_APPLICATION_CONNECTOR_VERIFY",
-		50: "STACKKIT_OPERATION_BACKUP_RESTORE_ACTIVATE",
-		51: "STACKKIT_OPERATION_BACKUP_RESTORE_RECOVER",
-		52: "STACKKIT_OPERATION_HOUSEHOLD_REMOVE",
-		53: "STACKKIT_OPERATION_HOST_DELIVERY_RECIPIENT",
-		54: "STACKKIT_OPERATION_WALLET_ITEM_IMPORT",
-		55: "STACKKIT_OPERATION_AI_PROVIDER_SETUP",
-		56: "STACKKIT_OPERATION_HOUSEHOLD_UPDATE_APPS",
-		57: "STACKKIT_OPERATION_RELOCATE_PLAN",
-		58: "STACKKIT_OPERATION_RELOCATE_CHECK",
-		59: "STACKKIT_OPERATION_RELOCATE_DRAIN",
-		60: "STACKKIT_OPERATION_RELOCATE_UNDRAIN",
-		61: "STACKKIT_OPERATION_RELOCATE_SEND",
-		62: "STACKKIT_OPERATION_RELOCATE_RECEIVE",
-		63: "STACKKIT_OPERATION_HOST_SSH_APPLY",
-		64: "STACKKIT_OPERATION_RELOCATE_STATUS",
-		65: "STACKKIT_OPERATION_RELOCATE_ABORT",
-		66: "STACKKIT_OPERATION_USE_CASE_CONFIGURE",
-		67: "STACKKIT_OPERATION_APPLICATION_TRANSFER",
-		68: "STACKKIT_OPERATION_USE_CASE_REMOVE",
-		69: "STACKKIT_OPERATION_HOUSEHOLD_PROJECT",
-		70: "STACKKIT_OPERATION_AGENT_LINK_INSTALL",
-		71: "STACKKIT_OPERATION_AGENT_LINK_REMOVE",
-		72: "STACKKIT_OPERATION_APPLICATION_HOME_GRAPH_SYNC",
-		73: "STACKKIT_OPERATION_HOST_LIST_PROCESSES",
-		74: "STACKKIT_OPERATION_HOST_LIST_CONTAINERS",
-		75: "STACKKIT_OPERATION_HOST_CONTAINER_ACTION",
-		76: "STACKKIT_OPERATION_HOST_SYSTEMD_ACTION",
-		77: "STACKKIT_OPERATION_USE_CASE_UPGRADE",
-		78: "STACKKIT_OPERATION_APPLICATION_STACK_PLAN",
-		79: "STACKKIT_OPERATION_APPLICATION_STACK",
-		80: "STACKKIT_OPERATION_APPLICATION_STACK_VERIFY",
-		81: "STACKKIT_OPERATION_APPLICATION_STACK_RESTORE_ORIGINAL",
-		82: "STACKKIT_OPERATION_APPLICATION_STACK_RELEASE_ORIGINAL",
-		83: "STACKKIT_OPERATION_APPLICATION_HOME_GRAPH_LOXONE_IMPORT",
-		84: "STACKKIT_OPERATION_OWN_APPLICATION",
-		85: "STACKKIT_OPERATION_OWN_APPLICATION_BACKUP",
-		86: "STACKKIT_OPERATION_APPLICATION_HOME_GRAPH_ADOPT",
-		87: "STACKKIT_OPERATION_SERVICE_PILOT_LOG_SEED",
-		88: "STACKKIT_OPERATION_SERVICE_PILOT_LOG_CLEAR",
+		0:   "STACKKIT_OPERATION_UNSPECIFIED",
+		1:   "STACKKIT_OPERATION_VALIDATE",
+		2:   "STACKKIT_OPERATION_GENERATE",
+		3:   "STACKKIT_OPERATION_APPLY",
+		4:   "STACKKIT_OPERATION_VERIFY",
+		5:   "STACKKIT_OPERATION_UPGRADE",
+		6:   "STACKKIT_OPERATION_DRIFT_DETECT",
+		7:   "STACKKIT_OPERATION_DRIFT_RECONCILE",
+		8:   "STACKKIT_OPERATION_PLAN",
+		9:   "STACKKIT_OPERATION_INIT",
+		10:  "STACKKIT_OPERATION_SERVICE_START",
+		11:  "STACKKIT_OPERATION_SERVICE_STOP",
+		12:  "STACKKIT_OPERATION_SERVICE_RESTART",
+		13:  "STACKKIT_OPERATION_SERVICE_LOGS",
+		14:  "STACKKIT_OPERATION_REMOVE",
+		15:  "STACKKIT_OPERATION_ADDRESS_BIND",
+		16:  "STACKKIT_OPERATION_BACKUP_RUN",
+		17:  "STACKKIT_OPERATION_BACKUP_STATUS",
+		18:  "STACKKIT_OPERATION_BACKUP_RESTORE",
+		19:  "STACKKIT_OPERATION_OWNER_ACTIVATION_STATUS",
+		20:  "STACKKIT_OPERATION_OWNER_ACTIVATION_ISSUE",
+		21:  "STACKKIT_OPERATION_HOUSEHOLD_LIST",
+		22:  "STACKKIT_OPERATION_HOUSEHOLD_INVITE",
+		23:  "STACKKIT_OPERATION_BACKUP_CONFIGURE",
+		24:  "STACKKIT_OPERATION_ADVANCED_TRUST_IMPORT",
+		25:  "STACKKIT_OPERATION_ADVANCED_CHANGE_SET_CREATE",
+		26:  "STACKKIT_OPERATION_ADVANCED_CHANGE_SET_APPLY",
+		27:  "STACKKIT_OPERATION_ADVANCED_DRIFT_RECONCILE",
+		28:  "STACKKIT_OPERATION_ADVANCED_ROLLBACK",
+		29:  "STACKKIT_OPERATION_ADVANCED_RESTORE_DRILL",
+		30:  "STACKKIT_OPERATION_HOST_UPDATE_PLAN",
+		31:  "STACKKIT_OPERATION_HOST_UPDATE_APPLY",
+		32:  "STACKKIT_OPERATION_HOST_REBOOT",
+		33:  "STACKKIT_OPERATION_HOST_SECURITY_REPAIR",
+		34:  "STACKKIT_OPERATION_APPLICATION_INSPECT",
+		35:  "STACKKIT_OPERATION_APPLICATION_ADOPT",
+		36:  "STACKKIT_OPERATION_APPLICATION_VERIFY",
+		37:  "STACKKIT_OPERATION_APPLICATION_RELEASE",
+		38:  "STACKKIT_OPERATION_APPLICATION_CONTROL",
+		39:  "STACKKIT_OPERATION_BACKUP_TARGET_RECIPIENT",
+		40:  "STACKKIT_OPERATION_BACKUP_TARGET_IMPORT",
+		41:  "STACKKIT_OPERATION_BACKUP_TARGET_REBIND",
+		42:  "STACKKIT_OPERATION_FEDERATION_HANDOFF",
+		43:  "STACKKIT_OPERATION_PREPARE_SOURCE_GENERATION",
+		44:  "STACKKIT_OPERATION_NETWORK_REBIND",
+		45:  "STACKKIT_OPERATION_NETWORK_STATUS",
+		46:  "STACKKIT_OPERATION_ADVANCED_ORIGIN_CERTIFICATE_REQUEST",
+		47:  "STACKKIT_OPERATION_ADVANCED_ORIGIN_CERTIFICATE_INSTALL",
+		48:  "STACKKIT_OPERATION_APPLICATION_CONNECTOR",
+		49:  "STACKKIT_OPERATION_APPLICATION_CONNECTOR_VERIFY",
+		50:  "STACKKIT_OPERATION_BACKUP_RESTORE_ACTIVATE",
+		51:  "STACKKIT_OPERATION_BACKUP_RESTORE_RECOVER",
+		52:  "STACKKIT_OPERATION_HOUSEHOLD_REMOVE",
+		53:  "STACKKIT_OPERATION_HOST_DELIVERY_RECIPIENT",
+		54:  "STACKKIT_OPERATION_WALLET_ITEM_IMPORT",
+		55:  "STACKKIT_OPERATION_AI_PROVIDER_SETUP",
+		56:  "STACKKIT_OPERATION_HOUSEHOLD_UPDATE_APPS",
+		57:  "STACKKIT_OPERATION_RELOCATE_PLAN",
+		58:  "STACKKIT_OPERATION_RELOCATE_CHECK",
+		59:  "STACKKIT_OPERATION_RELOCATE_DRAIN",
+		60:  "STACKKIT_OPERATION_RELOCATE_UNDRAIN",
+		61:  "STACKKIT_OPERATION_RELOCATE_SEND",
+		62:  "STACKKIT_OPERATION_RELOCATE_RECEIVE",
+		63:  "STACKKIT_OPERATION_HOST_SSH_APPLY",
+		64:  "STACKKIT_OPERATION_RELOCATE_STATUS",
+		65:  "STACKKIT_OPERATION_RELOCATE_ABORT",
+		66:  "STACKKIT_OPERATION_USE_CASE_CONFIGURE",
+		67:  "STACKKIT_OPERATION_APPLICATION_TRANSFER",
+		68:  "STACKKIT_OPERATION_USE_CASE_REMOVE",
+		69:  "STACKKIT_OPERATION_HOUSEHOLD_PROJECT",
+		70:  "STACKKIT_OPERATION_AGENT_LINK_INSTALL",
+		71:  "STACKKIT_OPERATION_AGENT_LINK_REMOVE",
+		72:  "STACKKIT_OPERATION_APPLICATION_HOME_GRAPH_SYNC",
+		73:  "STACKKIT_OPERATION_HOST_LIST_PROCESSES",
+		74:  "STACKKIT_OPERATION_HOST_LIST_CONTAINERS",
+		75:  "STACKKIT_OPERATION_HOST_CONTAINER_ACTION",
+		76:  "STACKKIT_OPERATION_HOST_SYSTEMD_ACTION",
+		77:  "STACKKIT_OPERATION_USE_CASE_UPGRADE",
+		78:  "STACKKIT_OPERATION_APPLICATION_STACK_PLAN",
+		79:  "STACKKIT_OPERATION_APPLICATION_STACK",
+		80:  "STACKKIT_OPERATION_APPLICATION_STACK_VERIFY",
+		81:  "STACKKIT_OPERATION_APPLICATION_STACK_RESTORE_ORIGINAL",
+		82:  "STACKKIT_OPERATION_APPLICATION_STACK_RELEASE_ORIGINAL",
+		83:  "STACKKIT_OPERATION_APPLICATION_HOME_GRAPH_LOXONE_IMPORT",
+		84:  "STACKKIT_OPERATION_OWN_APPLICATION",
+		85:  "STACKKIT_OPERATION_OWN_APPLICATION_BACKUP",
+		86:  "STACKKIT_OPERATION_APPLICATION_HOME_GRAPH_ADOPT",
+		87:  "STACKKIT_OPERATION_SERVICE_PILOT_LOG_SEED",
+		88:  "STACKKIT_OPERATION_SERVICE_PILOT_LOG_CLEAR",
+		89:  "STACKKIT_OPERATION_USE_CASE_OBSERVE_RELEASE",
+		90:  "STACKKIT_OPERATION_USE_CASE_INSPECT_UPDATE",
+		91:  "STACKKIT_OPERATION_HOST_CONTAINER_PACKAGES",
+		92:  "STACKKIT_OPERATION_MONITORING_RECONCILE",
+		93:  "STACKKIT_OPERATION_DRIVE_LIST",
+		94:  "STACKKIT_OPERATION_DRIVE_STATUS",
+		95:  "STACKKIT_OPERATION_DRIVE_USE",
+		96:  "STACKKIT_OPERATION_DRIVE_SYNC",
+		97:  "STACKKIT_OPERATION_DRIVE_STOP",
+		98:  "STACKKIT_OPERATION_OWNER_RECOVERY_SETUP",
+		99:  "STACKKIT_OPERATION_OWNER_RECOVERY_ACKNOWLEDGE",
+		100: "STACKKIT_OPERATION_OWNER_RECOVERY_WRITE",
+		101: "STACKKIT_OPERATION_HOME_RESTORE_RECIPIENT",
+		102: "STACKKIT_OPERATION_HOME_RESTORE",
 	}
 	StackKitOperation_value = map[string]int32{
 		"STACKKIT_OPERATION_UNSPECIFIED":                          0,
@@ -621,6 +688,20 @@ var (
 		"STACKKIT_OPERATION_APPLICATION_HOME_GRAPH_ADOPT":         86,
 		"STACKKIT_OPERATION_SERVICE_PILOT_LOG_SEED":               87,
 		"STACKKIT_OPERATION_SERVICE_PILOT_LOG_CLEAR":              88,
+		"STACKKIT_OPERATION_USE_CASE_OBSERVE_RELEASE":             89,
+		"STACKKIT_OPERATION_USE_CASE_INSPECT_UPDATE":              90,
+		"STACKKIT_OPERATION_HOST_CONTAINER_PACKAGES":              91,
+		"STACKKIT_OPERATION_MONITORING_RECONCILE":                 92,
+		"STACKKIT_OPERATION_DRIVE_LIST":                           93,
+		"STACKKIT_OPERATION_DRIVE_STATUS":                         94,
+		"STACKKIT_OPERATION_DRIVE_USE":                            95,
+		"STACKKIT_OPERATION_DRIVE_SYNC":                           96,
+		"STACKKIT_OPERATION_DRIVE_STOP":                           97,
+		"STACKKIT_OPERATION_OWNER_RECOVERY_SETUP":                 98,
+		"STACKKIT_OPERATION_OWNER_RECOVERY_ACKNOWLEDGE":           99,
+		"STACKKIT_OPERATION_OWNER_RECOVERY_WRITE":                 100,
+		"STACKKIT_OPERATION_HOME_RESTORE_RECIPIENT":               101,
+		"STACKKIT_OPERATION_HOME_RESTORE":                         102,
 	}
 )
 
@@ -3114,7 +3195,7 @@ type StackKitCommand struct {
 	ApplicationOperationId string `protobuf:"bytes,44,opt,name=application_operation_id,json=applicationOperationId,proto3" json:"application_operation_id,omitempty"`
 	// APPLICATION_CONTROL only: start, stop, or restart.
 	ApplicationAction string `protobuf:"bytes,45,opt,name=application_action,json=applicationAction,proto3" json:"application_action,omitempty"`
-	// BACKUP_TARGET_IMPORT and BACKUP_TARGET_REBIND only: one sealed
+	// BACKUP_TARGET_IMPORT, BACKUP_TARGET_REBIND and HOME_RESTORE only: one sealed
 	// stackkit.sealed-host-delivery/v1 envelope (ciphertext only, at most
 	// 64 KiB, short-lived and single-use). It is bound to the tenant, node,
 	// binding generation, operation, recipient key and expiry; only the node's
@@ -3123,15 +3204,21 @@ type StackKitCommand struct {
 	// The tenant a sealed delivery is addressed to (non-secret).
 	DeliveryTenantRef string `protobuf:"bytes,47,opt,name=delivery_tenant_ref,json=deliveryTenantRef,proto3" json:"delivery_tenant_ref,omitempty"`
 	// BACKUP_TARGET_RECIPIENT only: the fresh value the node must echo in its
-	// signed recipient statement (non-secret, at most 128 bytes).
+	// signed recipient statement (non-secret, at most 128 bytes). A home restore
+	// names its one-time key with it.
 	RecipientChallenge string `protobuf:"bytes,48,opt,name=recipient_challenge,json=recipientChallenge,proto3" json:"recipient_challenge,omitempty"`
 	// FEDERATION_HANDOFF only. handoff_step is one of member-admit, member-join,
 	// member-certify, member-import, peer-request, peer-enroll, peer-install,
-	// binding-adopt, link-requirement, link-bind. handoff_ref and handoff_ref2 are the step's
-	// references (node, peer, Home key id, origin server name or Home root
-	// digest); each is empty unless the step takes it. handoff_document is the
-	// public JSON the previous step produced (at most 128 KiB); it never carries
-	// a private key or custody directory content.
+	// binding-adopt, link-requirement, the identity join steps, and the
+	// inter-site link steps link-key-home, link-key-cloud, link-bind-home,
+	// link-bind-cloud, link-lease-sign, link-lease-install, link-remove,
+	// member-revoke and member-update-plan. handoff_ref and handoff_ref2 are the
+	// step's references (node, peer, Home key id, origin server name, Home root
+	// digest, tunnel addresses, the Cloud's public IPv4 or a fabric reference);
+	// each is empty unless the step takes it. handoff_document is the public
+	// JSON the previous step produced (at most 128 KiB): an admission, a
+	// certificate, a binding, a signed link key statement or a link lease; it
+	// never carries a private key or custody directory content.
 	HandoffStep     string `protobuf:"bytes,49,opt,name=handoff_step,json=handoffStep,proto3" json:"handoff_step,omitempty"`
 	HandoffRef      string `protobuf:"bytes,50,opt,name=handoff_ref,json=handoffRef,proto3" json:"handoff_ref,omitempty"`
 	HandoffDocument []byte `protobuf:"bytes,51,opt,name=handoff_document,json=handoffDocument,proto3" json:"handoff_document,omitempty"`
@@ -3216,8 +3303,9 @@ type StackKitCommand struct {
 	// structure only; no credential. The Guard writes it to a private
 	// workspace file.
 	HomeGraphSyncRequest []byte `protobuf:"bytes,81,opt,name=home_graph_sync_request,json=homeGraphSyncRequest,proto3" json:"home_graph_sync_request,omitempty"`
-	// HOST_CONTAINER_ACTION (container name or id) and HOST_SYSTEMD_ACTION (unit
-	// name) only: the one object of the action.
+	// HOST_CONTAINER_ACTION (container name or id), HOST_SYSTEMD_ACTION (unit
+	// name) and HOST_CONTAINER_PACKAGES (full container ID) only: the one object
+	// of the operation.
 	HostTarget string `protobuf:"bytes,82,opt,name=host_target,json=hostTarget,proto3" json:"host_target,omitempty"`
 	// HOST_CONTAINER_ACTION and HOST_SYSTEMD_ACTION only: start, stop or restart.
 	HostAction string `protobuf:"bytes,83,opt,name=host_action,json=hostAction,proto3" json:"host_action,omitempty"`
@@ -3281,8 +3369,44 @@ type StackKitCommand struct {
 	// Both take use_case and Owner approval, no capability, version or digest.
 	ApplicationReleaseStep        string `protobuf:"bytes,108,opt,name=application_release_step,json=applicationReleaseStep,proto3" json:"application_release_step,omitempty"`
 	ApplicationReleaseOperationId string `protobuf:"bytes,109,opt,name=application_release_operation_id,json=applicationReleaseOperationId,proto3" json:"application_release_operation_id,omitempty"`
-	unknownFields                 protoimpl.UnknownFields
-	sizeCache                     protoimpl.SizeCache
+	// USE_CASE_UPGRADE only. Select the automatic forward operation, never
+	// owner_approved. The signed capability carries the deadline and expected
+	// installed platform manifest digest. This flag grants no authority.
+	AutomaticPolicyAuthorized bool `protobuf:"varint,110,opt,name=automatic_policy_authorized,json=automaticPolicyAuthorized,proto3" json:"automatic_policy_authorized,omitempty"`
+	// USE_CASE_OBSERVE_RELEASE only, with a new command ID and deadline.
+	ReleaseObservation *StackKitReleaseObservation `protobuf:"bytes,111,opt,name=release_observation,json=releaseObservation,proto3" json:"release_observation,omitempty"`
+	UpdateInspection   *StackKitUpdateInspection   `protobuf:"bytes,112,opt,name=update_inspection,json=updateInspection,proto3" json:"update_inspection,omitempty"`
+	// APPLICATION_STACK_PLAN and APPLICATION_STACK only: explicit opt-in
+	// integration toggles (--enable-security-observability,
+	// --enable-monitoring-integration). Both default to false.
+	StackItSecurityObservability bool `protobuf:"varint,113,opt,name=stack_it_security_observability,json=stackItSecurityObservability,proto3" json:"stack_it_security_observability,omitempty"`
+	StackItMonitoringIntegration bool `protobuf:"varint,114,opt,name=stack_it_monitoring_integration,json=stackItMonitoringIntegration,proto3" json:"stack_it_monitoring_integration,omitempty"`
+	// DRIVE_USE and DRIVE_STOP only: a filesystem UUID or a /dev path.
+	DriveId string `protobuf:"bytes,115,opt,name=drive_id,json=driveId,proto3" json:"drive_id,omitempty"`
+	// DRIVE_USE and DRIVE_STOP only: "backup" or "media".
+	DrivePurpose string `protobuf:"bytes,116,opt,name=drive_purpose,json=drivePurpose,proto3" json:"drive_purpose,omitempty"`
+	// DRIVE_USE only: format an empty drive first.
+	DriveErase bool `protobuf:"varint,117,opt,name=drive_erase,json=driveErase,proto3" json:"drive_erase,omitempty"`
+	// OWNER_RECOVERY_SETUP only: raw uncompressed P-256 public key, base64url.
+	OwnerRecoveryEnvelopeKey string `protobuf:"bytes,118,opt,name=owner_recovery_envelope_key,json=ownerRecoveryEnvelopeKey,proto3" json:"owner_recovery_envelope_key,omitempty"`
+	// OWNER_RECOVERY_ACKNOWLEDGE only: "sha256:<hex>" of the sealed setup, or
+	// empty to confirm a recovery that was set up at the console.
+	OwnerRecoverySetupId string `protobuf:"bytes,119,opt,name=owner_recovery_setup_id,json=ownerRecoverySetupId,proto3" json:"owner_recovery_setup_id,omitempty"`
+	// OWNER_RECOVERY_SETUP only: single-use ID the browser made for this setup.
+	// The node refuses a repeated one and leaves the present recovery alone.
+	OwnerRecoveryAttemptId string `protobuf:"bytes,120,opt,name=owner_recovery_attempt_id,json=ownerRecoveryAttemptId,proto3" json:"owner_recovery_attempt_id,omitempty"`
+	// OWNER_RECOVERY_ACKNOWLEDGE only, together with owner_recovery_setup_id:
+	// the random value from the opened envelope. It proves that the confirming
+	// browser could read the key and code; it opens nothing.
+	OwnerRecoveryConfirmation string `protobuf:"bytes,121,opt,name=owner_recovery_confirmation,json=ownerRecoveryConfirmation,proto3" json:"owner_recovery_confirmation,omitempty"`
+	// USE_CASE_UPGRADE only, for the forward step: the component ID of the
+	// database or cache of use_case whose data moves to application_version
+	// (catalog application-release.database-move). Empty updates the application
+	// itself. Always Owner-approved, never with automatic_policy_authorized; the
+	// capability of the command names the same component.
+	ApplicationComponentRef string `protobuf:"bytes,122,opt,name=application_component_ref,json=applicationComponentRef,proto3" json:"application_component_ref,omitempty"`
+	unknownFields           protoimpl.UnknownFields
+	sizeCache               protoimpl.SizeCache
 }
 
 func (x *StackKitCommand) Reset() {
@@ -4078,6 +4202,97 @@ func (x *StackKitCommand) GetApplicationReleaseOperationId() string {
 	return ""
 }
 
+func (x *StackKitCommand) GetAutomaticPolicyAuthorized() bool {
+	if x != nil {
+		return x.AutomaticPolicyAuthorized
+	}
+	return false
+}
+
+func (x *StackKitCommand) GetReleaseObservation() *StackKitReleaseObservation {
+	if x != nil {
+		return x.ReleaseObservation
+	}
+	return nil
+}
+
+func (x *StackKitCommand) GetUpdateInspection() *StackKitUpdateInspection {
+	if x != nil {
+		return x.UpdateInspection
+	}
+	return nil
+}
+
+func (x *StackKitCommand) GetStackItSecurityObservability() bool {
+	if x != nil {
+		return x.StackItSecurityObservability
+	}
+	return false
+}
+
+func (x *StackKitCommand) GetStackItMonitoringIntegration() bool {
+	if x != nil {
+		return x.StackItMonitoringIntegration
+	}
+	return false
+}
+
+func (x *StackKitCommand) GetDriveId() string {
+	if x != nil {
+		return x.DriveId
+	}
+	return ""
+}
+
+func (x *StackKitCommand) GetDrivePurpose() string {
+	if x != nil {
+		return x.DrivePurpose
+	}
+	return ""
+}
+
+func (x *StackKitCommand) GetDriveErase() bool {
+	if x != nil {
+		return x.DriveErase
+	}
+	return false
+}
+
+func (x *StackKitCommand) GetOwnerRecoveryEnvelopeKey() string {
+	if x != nil {
+		return x.OwnerRecoveryEnvelopeKey
+	}
+	return ""
+}
+
+func (x *StackKitCommand) GetOwnerRecoverySetupId() string {
+	if x != nil {
+		return x.OwnerRecoverySetupId
+	}
+	return ""
+}
+
+func (x *StackKitCommand) GetOwnerRecoveryAttemptId() string {
+	if x != nil {
+		return x.OwnerRecoveryAttemptId
+	}
+	return ""
+}
+
+func (x *StackKitCommand) GetOwnerRecoveryConfirmation() string {
+	if x != nil {
+		return x.OwnerRecoveryConfirmation
+	}
+	return ""
+}
+
+func (x *StackKitCommand) GetApplicationComponentRef() string {
+	if x != nil {
+		return x.ApplicationComponentRef
+	}
+	return ""
+}
+
 // Public, bounded Gateway proofs. No key material or authority URLs travel here.
 type RILExecutionProof struct {
 	state       protoimpl.MessageState `protogen:"open.v1"`
@@ -4188,7 +4403,10 @@ type StackKitResult struct {
 	// and Advanced reconcile pin these exact bytes with --expect-sha256.
 	AdvancedChangeSetSha256 string `protobuf:"bytes,15,opt,name=advanced_change_set_sha256,json=advancedChangeSetSha256,proto3" json:"advanced_change_set_sha256,omitempty"`
 	// FEDERATION_HANDOFF only: the public document the step produced for the
-	// other node, read by the Agent from the pinned CLI's own output.
+	// other node (for a link step a signed link key statement, a link lease or
+	// an evidence-key request), read by the Agent from the pinned CLI's own
+	// output. Its digest and a link step's projected facts are pinned in
+	// command_result_json.
 	HandoffDocument []byte `protobuf:"bytes,16,opt,name=handoff_document,json=handoffDocument,proto3" json:"handoff_document,omitempty"`
 	// PLAN and ADVANCED_CHANGE_SET_CREATE only: sha256:<64 hex> of the bytes of
 	// the workspace StackSpec (working_directory/spec_path) the command ran
@@ -6062,6 +6280,152 @@ func (x *UserNotificationAck) GetRecipients() int32 {
 	return 0
 }
 
+// A read refers to a previous dispatch by identity and digest only.
+// It carries neither the original signed capability nor approval to execute.
+type StackKitReleaseObservation struct {
+	state             protoimpl.MessageState `protogen:"open.v1"`
+	OriginalCommandId string                 `protobuf:"bytes,1,opt,name=original_command_id,json=originalCommandId,proto3" json:"original_command_id,omitempty"`
+	CapabilitySha256  string                 `protobuf:"bytes,2,opt,name=capability_sha256,json=capabilitySha256,proto3" json:"capability_sha256,omitempty"`
+	UseCase           string                 `protobuf:"bytes,3,opt,name=use_case,json=useCase,proto3" json:"use_case,omitempty"`
+	unknownFields     protoimpl.UnknownFields
+	sizeCache         protoimpl.SizeCache
+}
+
+func (x *StackKitReleaseObservation) Reset() {
+	*x = StackKitReleaseObservation{}
+	mi := &file_api_proto_agent_proto_msgTypes[52]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *StackKitReleaseObservation) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*StackKitReleaseObservation) ProtoMessage() {}
+
+func (x *StackKitReleaseObservation) ProtoReflect() protoreflect.Message {
+	mi := &file_api_proto_agent_proto_msgTypes[52]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use StackKitReleaseObservation.ProtoReflect.Descriptor instead.
+func (*StackKitReleaseObservation) Descriptor() ([]byte, []int) {
+	return file_api_proto_agent_proto_rawDescGZIP(), []int{52}
+}
+
+func (x *StackKitReleaseObservation) GetOriginalCommandId() string {
+	if x != nil {
+		return x.OriginalCommandId
+	}
+	return ""
+}
+
+func (x *StackKitReleaseObservation) GetCapabilitySha256() string {
+	if x != nil {
+		return x.CapabilitySha256
+	}
+	return ""
+}
+
+func (x *StackKitReleaseObservation) GetUseCase() string {
+	if x != nil {
+		return x.UseCase
+	}
+	return ""
+}
+
+type StackKitUpdateInspection struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	UseCase       string                 `protobuf:"bytes,1,opt,name=use_case,json=useCase,proto3" json:"use_case,omitempty"`
+	StackId       string                 `protobuf:"bytes,2,opt,name=stack_id,json=stackId,proto3" json:"stack_id,omitempty"`
+	WorkloadRef   string                 `protobuf:"bytes,3,opt,name=workload_ref,json=workloadRef,proto3" json:"workload_ref,omitempty"`
+	Module        string                 `protobuf:"bytes,4,opt,name=module,proto3" json:"module,omitempty"`
+	IssuedAtUnix  int64                  `protobuf:"varint,6,opt,name=issued_at_unix,json=issuedAtUnix,proto3" json:"issued_at_unix,omitempty"`
+	ExpiresAtUnix int64                  `protobuf:"varint,7,opt,name=expires_at_unix,json=expiresAtUnix,proto3" json:"expires_at_unix,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *StackKitUpdateInspection) Reset() {
+	*x = StackKitUpdateInspection{}
+	mi := &file_api_proto_agent_proto_msgTypes[53]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *StackKitUpdateInspection) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*StackKitUpdateInspection) ProtoMessage() {}
+
+func (x *StackKitUpdateInspection) ProtoReflect() protoreflect.Message {
+	mi := &file_api_proto_agent_proto_msgTypes[53]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use StackKitUpdateInspection.ProtoReflect.Descriptor instead.
+func (*StackKitUpdateInspection) Descriptor() ([]byte, []int) {
+	return file_api_proto_agent_proto_rawDescGZIP(), []int{53}
+}
+
+func (x *StackKitUpdateInspection) GetUseCase() string {
+	if x != nil {
+		return x.UseCase
+	}
+	return ""
+}
+
+func (x *StackKitUpdateInspection) GetStackId() string {
+	if x != nil {
+		return x.StackId
+	}
+	return ""
+}
+
+func (x *StackKitUpdateInspection) GetWorkloadRef() string {
+	if x != nil {
+		return x.WorkloadRef
+	}
+	return ""
+}
+
+func (x *StackKitUpdateInspection) GetModule() string {
+	if x != nil {
+		return x.Module
+	}
+	return ""
+}
+
+func (x *StackKitUpdateInspection) GetIssuedAtUnix() int64 {
+	if x != nil {
+		return x.IssuedAtUnix
+	}
+	return 0
+}
+
+func (x *StackKitUpdateInspection) GetExpiresAtUnix() int64 {
+	if x != nil {
+		return x.ExpiresAtUnix
+	}
+	return 0
+}
+
 var File_api_proto_agent_proto protoreflect.FileDescriptor
 
 const file_api_proto_agent_proto_rawDesc = "" +
@@ -6279,7 +6643,7 @@ const file_api_proto_agent_proto_rawDesc = "" +
 	"platformOs\x12#\n" +
 	"\rplatform_arch\x18\x03 \x01(\tR\fplatformArch\x12%\n" +
 	"\x0earchive_sha256\x18\x04 \x01(\tR\rarchiveSha256\x120\n" +
-	"\x14release_index_sha256\x18\x05 \x01(\tR\x12releaseIndexSha256\"\xb3)\n" +
+	"\x14release_index_sha256\x18\x05 \x01(\tR\x12releaseIndexSha256\"\xc7/\n" +
 	"\x0fStackKitCommand\x12\x1d\n" +
 	"\n" +
 	"command_id\x18\x01 \x01(\tR\tcommandId\x12A\n" +
@@ -6399,7 +6763,21 @@ const file_api_proto_agent_proto_rawDesc = "" +
 	"\x15stack_it_http_service\x18j \x01(\tR\x12stackItHttpService\x12\"\n" +
 	"\rpilot_seed_id\x18k \x01(\tR\vpilotSeedId\x128\n" +
 	"\x18application_release_step\x18l \x01(\tR\x16applicationReleaseStep\x12G\n" +
-	" application_release_operation_id\x18m \x01(\tR\x1dapplicationReleaseOperationId\"\xb4\x01\n" +
+	" application_release_operation_id\x18m \x01(\tR\x1dapplicationReleaseOperationId\x12>\n" +
+	"\x1bautomatic_policy_authorized\x18n \x01(\bR\x19automaticPolicyAuthorized\x12]\n" +
+	"\x13release_observation\x18o \x01(\v2,.homelab.agent.v1.StackKitReleaseObservationR\x12releaseObservation\x12W\n" +
+	"\x11update_inspection\x18p \x01(\v2*.homelab.agent.v1.StackKitUpdateInspectionR\x10updateInspection\x12E\n" +
+	"\x1fstack_it_security_observability\x18q \x01(\bR\x1cstackItSecurityObservability\x12E\n" +
+	"\x1fstack_it_monitoring_integration\x18r \x01(\bR\x1cstackItMonitoringIntegration\x12\x19\n" +
+	"\bdrive_id\x18s \x01(\tR\adriveId\x12#\n" +
+	"\rdrive_purpose\x18t \x01(\tR\fdrivePurpose\x12\x1f\n" +
+	"\vdrive_erase\x18u \x01(\bR\n" +
+	"driveErase\x12=\n" +
+	"\x1bowner_recovery_envelope_key\x18v \x01(\tR\x18ownerRecoveryEnvelopeKey\x125\n" +
+	"\x17owner_recovery_setup_id\x18w \x01(\tR\x14ownerRecoverySetupId\x129\n" +
+	"\x19owner_recovery_attempt_id\x18x \x01(\tR\x16ownerRecoveryAttemptId\x12>\n" +
+	"\x1bowner_recovery_confirmation\x18y \x01(\tR\x19ownerRecoveryConfirmation\x12:\n" +
+	"\x19application_component_ref\x18z \x01(\tR\x17applicationComponentRef\"\xb4\x01\n" +
 	"\x11RILExecutionProof\x12\x1b\n" +
 	"\tlease_jws\x18\x01 \x01(\tR\bleaseJws\x12\x1b\n" +
 	"\tclaim_jws\x18\x02 \x01(\tR\bclaimJws\x12!\n" +
@@ -6590,7 +6968,18 @@ const file_api_proto_agent_proto_rawDesc = "" +
 	"\x13retry_after_seconds\x18\x04 \x01(\x05R\x11retryAfterSeconds\x12\x1e\n" +
 	"\n" +
 	"recipients\x18\x05 \x01(\x05R\n" +
-	"recipients*\xb2\x01\n" +
+	"recipients\"\x94\x01\n" +
+	"\x1aStackKitReleaseObservation\x12.\n" +
+	"\x13original_command_id\x18\x01 \x01(\tR\x11originalCommandId\x12+\n" +
+	"\x11capability_sha256\x18\x02 \x01(\tR\x10capabilitySha256\x12\x19\n" +
+	"\buse_case\x18\x03 \x01(\tR\auseCase\"\xdf\x01\n" +
+	"\x18StackKitUpdateInspection\x12\x19\n" +
+	"\buse_case\x18\x01 \x01(\tR\auseCase\x12\x19\n" +
+	"\bstack_id\x18\x02 \x01(\tR\astackId\x12!\n" +
+	"\fworkload_ref\x18\x03 \x01(\tR\vworkloadRef\x12\x16\n" +
+	"\x06module\x18\x04 \x01(\tR\x06module\x12$\n" +
+	"\x0eissued_at_unix\x18\x06 \x01(\x03R\fissuedAtUnix\x12&\n" +
+	"\x0fexpires_at_unix\x18\a \x01(\x03R\rexpiresAtUnixJ\x04\b\x05\x10\x06*\xb2\x01\n" +
 	"\rTofuOperation\x12\x1e\n" +
 	"\x1aTOFU_OPERATION_UNSPECIFIED\x10\x00\x12\x17\n" +
 	"\x13TOFU_OPERATION_INIT\x10\x01\x12\x17\n" +
@@ -6602,7 +6991,7 @@ const file_api_proto_agent_proto_rawDesc = "" +
 	"\x1fTERRAMATE_OPERATION_UNSPECIFIED\x10\x00\x12\x1b\n" +
 	"\x17TERRAMATE_OPERATION_RUN\x10\x01\x12\"\n" +
 	"\x1eTERRAMATE_OPERATION_SYNC_DRIFT\x10\x02\x12$\n" +
-	" TERRAMATE_OPERATION_LIST_CHANGED\x10\x03*\xff\x1d\n" +
+	" TERRAMATE_OPERATION_LIST_CHANGED\x10\x03*\xce\"\n" +
 	"\x11StackKitOperation\x12\"\n" +
 	"\x1eSTACKKIT_OPERATION_UNSPECIFIED\x10\x00\x12\x1f\n" +
 	"\x1bSTACKKIT_OPERATION_VALIDATE\x10\x01\x12\x1f\n" +
@@ -6693,7 +7082,21 @@ const file_api_proto_agent_proto_rawDesc = "" +
 	")STACKKIT_OPERATION_OWN_APPLICATION_BACKUP\x10U\x123\n" +
 	"/STACKKIT_OPERATION_APPLICATION_HOME_GRAPH_ADOPT\x10V\x12-\n" +
 	")STACKKIT_OPERATION_SERVICE_PILOT_LOG_SEED\x10W\x12.\n" +
-	"*STACKKIT_OPERATION_SERVICE_PILOT_LOG_CLEAR\x10X*|\n" +
+	"*STACKKIT_OPERATION_SERVICE_PILOT_LOG_CLEAR\x10X\x12/\n" +
+	"+STACKKIT_OPERATION_USE_CASE_OBSERVE_RELEASE\x10Y\x12.\n" +
+	"*STACKKIT_OPERATION_USE_CASE_INSPECT_UPDATE\x10Z\x12.\n" +
+	"*STACKKIT_OPERATION_HOST_CONTAINER_PACKAGES\x10[\x12+\n" +
+	"'STACKKIT_OPERATION_MONITORING_RECONCILE\x10\\\x12!\n" +
+	"\x1dSTACKKIT_OPERATION_DRIVE_LIST\x10]\x12#\n" +
+	"\x1fSTACKKIT_OPERATION_DRIVE_STATUS\x10^\x12 \n" +
+	"\x1cSTACKKIT_OPERATION_DRIVE_USE\x10_\x12!\n" +
+	"\x1dSTACKKIT_OPERATION_DRIVE_SYNC\x10`\x12!\n" +
+	"\x1dSTACKKIT_OPERATION_DRIVE_STOP\x10a\x12+\n" +
+	"'STACKKIT_OPERATION_OWNER_RECOVERY_SETUP\x10b\x121\n" +
+	"-STACKKIT_OPERATION_OWNER_RECOVERY_ACKNOWLEDGE\x10c\x12+\n" +
+	"'STACKKIT_OPERATION_OWNER_RECOVERY_WRITE\x10d\x12-\n" +
+	")STACKKIT_OPERATION_HOME_RESTORE_RECIPIENT\x10e\x12#\n" +
+	"\x1fSTACKKIT_OPERATION_HOME_RESTORE\x10f*|\n" +
 	"\x11StackKitDriftMode\x12#\n" +
 	"\x1fSTACKKIT_DRIFT_MODE_UNSPECIFIED\x10\x00\x12 \n" +
 	"\x1cSTACKKIT_DRIFT_MODE_STANDARD\x10\x01\x12 \n" +
@@ -6735,81 +7138,83 @@ func file_api_proto_agent_proto_rawDescGZIP() []byte {
 }
 
 var file_api_proto_agent_proto_enumTypes = make([]protoimpl.EnumInfo, 6)
-var file_api_proto_agent_proto_msgTypes = make([]protoimpl.MessageInfo, 63)
+var file_api_proto_agent_proto_msgTypes = make([]protoimpl.MessageInfo, 65)
 var file_api_proto_agent_proto_goTypes = []any{
-	(TofuOperation)(0),               // 0: homelab.agent.v1.TofuOperation
-	(TerramateOperation)(0),          // 1: homelab.agent.v1.TerramateOperation
-	(StackKitOperation)(0),           // 2: homelab.agent.v1.StackKitOperation
-	(StackKitDriftMode)(0),           // 3: homelab.agent.v1.StackKitDriftMode
-	(MetricType)(0),                  // 4: homelab.agent.v1.MetricType
-	(HealEventSeverity)(0),           // 5: homelab.agent.v1.HealEventSeverity
-	(*RegisterRequest)(nil),          // 6: homelab.agent.v1.RegisterRequest
-	(*RegisterResponse)(nil),         // 7: homelab.agent.v1.RegisterResponse
-	(*AgentConfig)(nil),              // 8: homelab.agent.v1.AgentConfig
-	(*HeartbeatRequest)(nil),         // 9: homelab.agent.v1.HeartbeatRequest
-	(*HeartbeatResponse)(nil),        // 10: homelab.agent.v1.HeartbeatResponse
-	(*ResourceUsage)(nil),            // 11: homelab.agent.v1.ResourceUsage
-	(*AgentMessage)(nil),             // 12: homelab.agent.v1.AgentMessage
-	(*CoreMessage)(nil),              // 13: homelab.agent.v1.CoreMessage
-	(*ExecuteCommand)(nil),           // 14: homelab.agent.v1.ExecuteCommand
-	(*CommandResult)(nil),            // 15: homelab.agent.v1.CommandResult
-	(*DeployService)(nil),            // 16: homelab.agent.v1.DeployService
-	(*VolumeMount)(nil),              // 17: homelab.agent.v1.VolumeMount
-	(*ConfigUpdate)(nil),             // 18: homelab.agent.v1.ConfigUpdate
-	(*ShutdownRequest)(nil),          // 19: homelab.agent.v1.ShutdownRequest
-	(*LogEntry)(nil),                 // 20: homelab.agent.v1.LogEntry
-	(*ServiceStatus)(nil),            // 21: homelab.agent.v1.ServiceStatus
-	(*PendingCommand)(nil),           // 22: homelab.agent.v1.PendingCommand
-	(*StatusReport)(nil),             // 23: homelab.agent.v1.StatusReport
-	(*NodeStatus)(nil),               // 24: homelab.agent.v1.NodeStatus
-	(*NetworkStatus)(nil),            // 25: homelab.agent.v1.NetworkStatus
-	(*StatusAck)(nil),                // 26: homelab.agent.v1.StatusAck
-	(*TofuCommand)(nil),              // 27: homelab.agent.v1.TofuCommand
-	(*TofuResult)(nil),               // 28: homelab.agent.v1.TofuResult
-	(*TerramateCommand)(nil),         // 29: homelab.agent.v1.TerramateCommand
-	(*TerramateResult)(nil),          // 30: homelab.agent.v1.TerramateResult
-	(*DriftReport)(nil),              // 31: homelab.agent.v1.DriftReport
-	(*StackKitReleasePin)(nil),       // 32: homelab.agent.v1.StackKitReleasePin
-	(*StackKitCommand)(nil),          // 33: homelab.agent.v1.StackKitCommand
-	(*RILExecutionProof)(nil),        // 34: homelab.agent.v1.RILExecutionProof
-	(*StackKitResult)(nil),           // 35: homelab.agent.v1.StackKitResult
-	(*PreCheckRequest)(nil),          // 36: homelab.agent.v1.PreCheckRequest
-	(*PreCheckDefinition)(nil),       // 37: homelab.agent.v1.PreCheckDefinition
-	(*PreCheckResponse)(nil),         // 38: homelab.agent.v1.PreCheckResponse
-	(*PreCheckResult)(nil),           // 39: homelab.agent.v1.PreCheckResult
-	(*MetricSample)(nil),             // 40: homelab.agent.v1.MetricSample
-	(*MetricsBatch)(nil),             // 41: homelab.agent.v1.MetricsBatch
-	(*PushAck)(nil),                  // 42: homelab.agent.v1.PushAck
-	(*SystemInfoRequest)(nil),        // 43: homelab.agent.v1.SystemInfoRequest
-	(*SystemInfoResponse)(nil),       // 44: homelab.agent.v1.SystemInfoResponse
-	(*InstalledPackage)(nil),         // 45: homelab.agent.v1.InstalledPackage
-	(*RunningService)(nil),           // 46: homelab.agent.v1.RunningService
-	(*ContainerInfo)(nil),            // 47: homelab.agent.v1.ContainerInfo
-	(*HealEventReport)(nil),          // 48: homelab.agent.v1.HealEventReport
-	(*HealEventAck)(nil),             // 49: homelab.agent.v1.HealEventAck
-	(*DetectionReport)(nil),          // 50: homelab.agent.v1.DetectionReport
-	(*DetectionAck)(nil),             // 51: homelab.agent.v1.DetectionAck
-	(*StreamLogsRequest)(nil),        // 52: homelab.agent.v1.StreamLogsRequest
-	(*UpdateCandidatesRequest)(nil),  // 53: homelab.agent.v1.UpdateCandidatesRequest
-	(*UpdateCandidatesResponse)(nil), // 54: homelab.agent.v1.UpdateCandidatesResponse
-	(*UpdateCandidate)(nil),          // 55: homelab.agent.v1.UpdateCandidate
-	(*UserNotification)(nil),         // 56: homelab.agent.v1.UserNotification
-	(*UserNotificationAck)(nil),      // 57: homelab.agent.v1.UserNotificationAck
-	nil,                              // 58: homelab.agent.v1.AgentConfig.EnvironmentEntry
-	nil,                              // 59: homelab.agent.v1.ExecuteCommand.EnvironmentEntry
-	nil,                              // 60: homelab.agent.v1.DeployService.EnvironmentEntry
-	nil,                              // 61: homelab.agent.v1.LogEntry.FieldsEntry
-	nil,                              // 62: homelab.agent.v1.TofuCommand.EnvironmentEntry
-	nil,                              // 63: homelab.agent.v1.TofuResult.OutputsEntry
-	nil,                              // 64: homelab.agent.v1.TerramateCommand.EnvironmentEntry
-	nil,                              // 65: homelab.agent.v1.PreCheckDefinition.ParamsEntry
-	nil,                              // 66: homelab.agent.v1.PreCheckResult.DetailsEntry
-	nil,                              // 67: homelab.agent.v1.MetricSample.LabelsEntry
-	nil,                              // 68: homelab.agent.v1.HealEventReport.MetadataEntry
+	(TofuOperation)(0),                 // 0: homelab.agent.v1.TofuOperation
+	(TerramateOperation)(0),            // 1: homelab.agent.v1.TerramateOperation
+	(StackKitOperation)(0),             // 2: homelab.agent.v1.StackKitOperation
+	(StackKitDriftMode)(0),             // 3: homelab.agent.v1.StackKitDriftMode
+	(MetricType)(0),                    // 4: homelab.agent.v1.MetricType
+	(HealEventSeverity)(0),             // 5: homelab.agent.v1.HealEventSeverity
+	(*RegisterRequest)(nil),            // 6: homelab.agent.v1.RegisterRequest
+	(*RegisterResponse)(nil),           // 7: homelab.agent.v1.RegisterResponse
+	(*AgentConfig)(nil),                // 8: homelab.agent.v1.AgentConfig
+	(*HeartbeatRequest)(nil),           // 9: homelab.agent.v1.HeartbeatRequest
+	(*HeartbeatResponse)(nil),          // 10: homelab.agent.v1.HeartbeatResponse
+	(*ResourceUsage)(nil),              // 11: homelab.agent.v1.ResourceUsage
+	(*AgentMessage)(nil),               // 12: homelab.agent.v1.AgentMessage
+	(*CoreMessage)(nil),                // 13: homelab.agent.v1.CoreMessage
+	(*ExecuteCommand)(nil),             // 14: homelab.agent.v1.ExecuteCommand
+	(*CommandResult)(nil),              // 15: homelab.agent.v1.CommandResult
+	(*DeployService)(nil),              // 16: homelab.agent.v1.DeployService
+	(*VolumeMount)(nil),                // 17: homelab.agent.v1.VolumeMount
+	(*ConfigUpdate)(nil),               // 18: homelab.agent.v1.ConfigUpdate
+	(*ShutdownRequest)(nil),            // 19: homelab.agent.v1.ShutdownRequest
+	(*LogEntry)(nil),                   // 20: homelab.agent.v1.LogEntry
+	(*ServiceStatus)(nil),              // 21: homelab.agent.v1.ServiceStatus
+	(*PendingCommand)(nil),             // 22: homelab.agent.v1.PendingCommand
+	(*StatusReport)(nil),               // 23: homelab.agent.v1.StatusReport
+	(*NodeStatus)(nil),                 // 24: homelab.agent.v1.NodeStatus
+	(*NetworkStatus)(nil),              // 25: homelab.agent.v1.NetworkStatus
+	(*StatusAck)(nil),                  // 26: homelab.agent.v1.StatusAck
+	(*TofuCommand)(nil),                // 27: homelab.agent.v1.TofuCommand
+	(*TofuResult)(nil),                 // 28: homelab.agent.v1.TofuResult
+	(*TerramateCommand)(nil),           // 29: homelab.agent.v1.TerramateCommand
+	(*TerramateResult)(nil),            // 30: homelab.agent.v1.TerramateResult
+	(*DriftReport)(nil),                // 31: homelab.agent.v1.DriftReport
+	(*StackKitReleasePin)(nil),         // 32: homelab.agent.v1.StackKitReleasePin
+	(*StackKitCommand)(nil),            // 33: homelab.agent.v1.StackKitCommand
+	(*RILExecutionProof)(nil),          // 34: homelab.agent.v1.RILExecutionProof
+	(*StackKitResult)(nil),             // 35: homelab.agent.v1.StackKitResult
+	(*PreCheckRequest)(nil),            // 36: homelab.agent.v1.PreCheckRequest
+	(*PreCheckDefinition)(nil),         // 37: homelab.agent.v1.PreCheckDefinition
+	(*PreCheckResponse)(nil),           // 38: homelab.agent.v1.PreCheckResponse
+	(*PreCheckResult)(nil),             // 39: homelab.agent.v1.PreCheckResult
+	(*MetricSample)(nil),               // 40: homelab.agent.v1.MetricSample
+	(*MetricsBatch)(nil),               // 41: homelab.agent.v1.MetricsBatch
+	(*PushAck)(nil),                    // 42: homelab.agent.v1.PushAck
+	(*SystemInfoRequest)(nil),          // 43: homelab.agent.v1.SystemInfoRequest
+	(*SystemInfoResponse)(nil),         // 44: homelab.agent.v1.SystemInfoResponse
+	(*InstalledPackage)(nil),           // 45: homelab.agent.v1.InstalledPackage
+	(*RunningService)(nil),             // 46: homelab.agent.v1.RunningService
+	(*ContainerInfo)(nil),              // 47: homelab.agent.v1.ContainerInfo
+	(*HealEventReport)(nil),            // 48: homelab.agent.v1.HealEventReport
+	(*HealEventAck)(nil),               // 49: homelab.agent.v1.HealEventAck
+	(*DetectionReport)(nil),            // 50: homelab.agent.v1.DetectionReport
+	(*DetectionAck)(nil),               // 51: homelab.agent.v1.DetectionAck
+	(*StreamLogsRequest)(nil),          // 52: homelab.agent.v1.StreamLogsRequest
+	(*UpdateCandidatesRequest)(nil),    // 53: homelab.agent.v1.UpdateCandidatesRequest
+	(*UpdateCandidatesResponse)(nil),   // 54: homelab.agent.v1.UpdateCandidatesResponse
+	(*UpdateCandidate)(nil),            // 55: homelab.agent.v1.UpdateCandidate
+	(*UserNotification)(nil),           // 56: homelab.agent.v1.UserNotification
+	(*UserNotificationAck)(nil),        // 57: homelab.agent.v1.UserNotificationAck
+	(*StackKitReleaseObservation)(nil), // 58: homelab.agent.v1.StackKitReleaseObservation
+	(*StackKitUpdateInspection)(nil),   // 59: homelab.agent.v1.StackKitUpdateInspection
+	nil,                                // 60: homelab.agent.v1.AgentConfig.EnvironmentEntry
+	nil,                                // 61: homelab.agent.v1.ExecuteCommand.EnvironmentEntry
+	nil,                                // 62: homelab.agent.v1.DeployService.EnvironmentEntry
+	nil,                                // 63: homelab.agent.v1.LogEntry.FieldsEntry
+	nil,                                // 64: homelab.agent.v1.TofuCommand.EnvironmentEntry
+	nil,                                // 65: homelab.agent.v1.TofuResult.OutputsEntry
+	nil,                                // 66: homelab.agent.v1.TerramateCommand.EnvironmentEntry
+	nil,                                // 67: homelab.agent.v1.PreCheckDefinition.ParamsEntry
+	nil,                                // 68: homelab.agent.v1.PreCheckResult.DetailsEntry
+	nil,                                // 69: homelab.agent.v1.MetricSample.LabelsEntry
+	nil,                                // 70: homelab.agent.v1.HealEventReport.MetadataEntry
 }
 var file_api_proto_agent_proto_depIdxs = []int32{
 	8,  // 0: homelab.agent.v1.RegisterResponse.config:type_name -> homelab.agent.v1.AgentConfig
-	58, // 1: homelab.agent.v1.AgentConfig.environment:type_name -> homelab.agent.v1.AgentConfig.EnvironmentEntry
+	60, // 1: homelab.agent.v1.AgentConfig.environment:type_name -> homelab.agent.v1.AgentConfig.EnvironmentEntry
 	11, // 2: homelab.agent.v1.HeartbeatRequest.resources:type_name -> homelab.agent.v1.ResourceUsage
 	22, // 3: homelab.agent.v1.HeartbeatResponse.pending_commands:type_name -> homelab.agent.v1.PendingCommand
 	15, // 4: homelab.agent.v1.AgentMessage.command_result:type_name -> homelab.agent.v1.CommandResult
@@ -6824,70 +7229,72 @@ var file_api_proto_agent_proto_depIdxs = []int32{
 	27, // 13: homelab.agent.v1.CoreMessage.tofu_command:type_name -> homelab.agent.v1.TofuCommand
 	29, // 14: homelab.agent.v1.CoreMessage.terramate_command:type_name -> homelab.agent.v1.TerramateCommand
 	33, // 15: homelab.agent.v1.CoreMessage.stackkit_command:type_name -> homelab.agent.v1.StackKitCommand
-	59, // 16: homelab.agent.v1.ExecuteCommand.environment:type_name -> homelab.agent.v1.ExecuteCommand.EnvironmentEntry
-	60, // 17: homelab.agent.v1.DeployService.environment:type_name -> homelab.agent.v1.DeployService.EnvironmentEntry
+	61, // 16: homelab.agent.v1.ExecuteCommand.environment:type_name -> homelab.agent.v1.ExecuteCommand.EnvironmentEntry
+	62, // 17: homelab.agent.v1.DeployService.environment:type_name -> homelab.agent.v1.DeployService.EnvironmentEntry
 	17, // 18: homelab.agent.v1.DeployService.volumes:type_name -> homelab.agent.v1.VolumeMount
 	8,  // 19: homelab.agent.v1.ConfigUpdate.new_config:type_name -> homelab.agent.v1.AgentConfig
-	61, // 20: homelab.agent.v1.LogEntry.fields:type_name -> homelab.agent.v1.LogEntry.FieldsEntry
+	63, // 20: homelab.agent.v1.LogEntry.fields:type_name -> homelab.agent.v1.LogEntry.FieldsEntry
 	24, // 21: homelab.agent.v1.StatusReport.node:type_name -> homelab.agent.v1.NodeStatus
 	21, // 22: homelab.agent.v1.StatusReport.services:type_name -> homelab.agent.v1.ServiceStatus
 	25, // 23: homelab.agent.v1.StatusReport.network:type_name -> homelab.agent.v1.NetworkStatus
 	11, // 24: homelab.agent.v1.NodeStatus.resources:type_name -> homelab.agent.v1.ResourceUsage
 	0,  // 25: homelab.agent.v1.TofuCommand.operation:type_name -> homelab.agent.v1.TofuOperation
-	62, // 26: homelab.agent.v1.TofuCommand.environment:type_name -> homelab.agent.v1.TofuCommand.EnvironmentEntry
-	63, // 27: homelab.agent.v1.TofuResult.outputs:type_name -> homelab.agent.v1.TofuResult.OutputsEntry
+	64, // 26: homelab.agent.v1.TofuCommand.environment:type_name -> homelab.agent.v1.TofuCommand.EnvironmentEntry
+	65, // 27: homelab.agent.v1.TofuResult.outputs:type_name -> homelab.agent.v1.TofuResult.OutputsEntry
 	1,  // 28: homelab.agent.v1.TerramateCommand.operation:type_name -> homelab.agent.v1.TerramateOperation
-	64, // 29: homelab.agent.v1.TerramateCommand.environment:type_name -> homelab.agent.v1.TerramateCommand.EnvironmentEntry
+	66, // 29: homelab.agent.v1.TerramateCommand.environment:type_name -> homelab.agent.v1.TerramateCommand.EnvironmentEntry
 	31, // 30: homelab.agent.v1.TerramateResult.drift_reports:type_name -> homelab.agent.v1.DriftReport
 	2,  // 31: homelab.agent.v1.StackKitCommand.operation:type_name -> homelab.agent.v1.StackKitOperation
 	32, // 32: homelab.agent.v1.StackKitCommand.release:type_name -> homelab.agent.v1.StackKitReleasePin
 	3,  // 33: homelab.agent.v1.StackKitCommand.drift_mode:type_name -> homelab.agent.v1.StackKitDriftMode
 	32, // 34: homelab.agent.v1.StackKitCommand.original_recovery_release:type_name -> homelab.agent.v1.StackKitReleasePin
 	34, // 35: homelab.agent.v1.StackKitCommand.ril_execution_proof:type_name -> homelab.agent.v1.RILExecutionProof
-	32, // 36: homelab.agent.v1.StackKitResult.release:type_name -> homelab.agent.v1.StackKitReleasePin
-	37, // 37: homelab.agent.v1.PreCheckRequest.checks:type_name -> homelab.agent.v1.PreCheckDefinition
-	65, // 38: homelab.agent.v1.PreCheckDefinition.params:type_name -> homelab.agent.v1.PreCheckDefinition.ParamsEntry
-	39, // 39: homelab.agent.v1.PreCheckResponse.results:type_name -> homelab.agent.v1.PreCheckResult
-	66, // 40: homelab.agent.v1.PreCheckResult.details:type_name -> homelab.agent.v1.PreCheckResult.DetailsEntry
-	67, // 41: homelab.agent.v1.MetricSample.labels:type_name -> homelab.agent.v1.MetricSample.LabelsEntry
-	4,  // 42: homelab.agent.v1.MetricSample.type:type_name -> homelab.agent.v1.MetricType
-	40, // 43: homelab.agent.v1.MetricsBatch.samples:type_name -> homelab.agent.v1.MetricSample
-	11, // 44: homelab.agent.v1.SystemInfoResponse.resources:type_name -> homelab.agent.v1.ResourceUsage
-	45, // 45: homelab.agent.v1.SystemInfoResponse.packages:type_name -> homelab.agent.v1.InstalledPackage
-	46, // 46: homelab.agent.v1.SystemInfoResponse.services:type_name -> homelab.agent.v1.RunningService
-	47, // 47: homelab.agent.v1.SystemInfoResponse.containers:type_name -> homelab.agent.v1.ContainerInfo
-	5,  // 48: homelab.agent.v1.HealEventReport.severity:type_name -> homelab.agent.v1.HealEventSeverity
-	68, // 49: homelab.agent.v1.HealEventReport.metadata:type_name -> homelab.agent.v1.HealEventReport.MetadataEntry
-	55, // 50: homelab.agent.v1.UpdateCandidatesResponse.candidates:type_name -> homelab.agent.v1.UpdateCandidate
-	6,  // 51: homelab.agent.v1.AgentService.Register:input_type -> homelab.agent.v1.RegisterRequest
-	9,  // 52: homelab.agent.v1.AgentService.Heartbeat:input_type -> homelab.agent.v1.HeartbeatRequest
-	12, // 53: homelab.agent.v1.AgentService.CommandStream:input_type -> homelab.agent.v1.AgentMessage
-	23, // 54: homelab.agent.v1.AgentService.ReportStatus:input_type -> homelab.agent.v1.StatusReport
-	36, // 55: homelab.agent.v1.AgentService.RunPreChecks:input_type -> homelab.agent.v1.PreCheckRequest
-	41, // 56: homelab.agent.v1.AgentService.PushMetrics:input_type -> homelab.agent.v1.MetricsBatch
-	43, // 57: homelab.agent.v1.AgentService.GetSystemInfo:input_type -> homelab.agent.v1.SystemInfoRequest
-	48, // 58: homelab.agent.v1.AgentService.ReportHealEvent:input_type -> homelab.agent.v1.HealEventReport
-	50, // 59: homelab.agent.v1.AgentService.ReportDetection:input_type -> homelab.agent.v1.DetectionReport
-	52, // 60: homelab.agent.v1.AgentService.StreamLogs:input_type -> homelab.agent.v1.StreamLogsRequest
-	53, // 61: homelab.agent.v1.AgentService.GetUpdateCandidates:input_type -> homelab.agent.v1.UpdateCandidatesRequest
-	56, // 62: homelab.agent.v1.AgentService.ReportUserNotification:input_type -> homelab.agent.v1.UserNotification
-	7,  // 63: homelab.agent.v1.AgentService.Register:output_type -> homelab.agent.v1.RegisterResponse
-	10, // 64: homelab.agent.v1.AgentService.Heartbeat:output_type -> homelab.agent.v1.HeartbeatResponse
-	13, // 65: homelab.agent.v1.AgentService.CommandStream:output_type -> homelab.agent.v1.CoreMessage
-	26, // 66: homelab.agent.v1.AgentService.ReportStatus:output_type -> homelab.agent.v1.StatusAck
-	38, // 67: homelab.agent.v1.AgentService.RunPreChecks:output_type -> homelab.agent.v1.PreCheckResponse
-	42, // 68: homelab.agent.v1.AgentService.PushMetrics:output_type -> homelab.agent.v1.PushAck
-	44, // 69: homelab.agent.v1.AgentService.GetSystemInfo:output_type -> homelab.agent.v1.SystemInfoResponse
-	49, // 70: homelab.agent.v1.AgentService.ReportHealEvent:output_type -> homelab.agent.v1.HealEventAck
-	51, // 71: homelab.agent.v1.AgentService.ReportDetection:output_type -> homelab.agent.v1.DetectionAck
-	20, // 72: homelab.agent.v1.AgentService.StreamLogs:output_type -> homelab.agent.v1.LogEntry
-	54, // 73: homelab.agent.v1.AgentService.GetUpdateCandidates:output_type -> homelab.agent.v1.UpdateCandidatesResponse
-	57, // 74: homelab.agent.v1.AgentService.ReportUserNotification:output_type -> homelab.agent.v1.UserNotificationAck
-	63, // [63:75] is the sub-list for method output_type
-	51, // [51:63] is the sub-list for method input_type
-	51, // [51:51] is the sub-list for extension type_name
-	51, // [51:51] is the sub-list for extension extendee
-	0,  // [0:51] is the sub-list for field type_name
+	58, // 36: homelab.agent.v1.StackKitCommand.release_observation:type_name -> homelab.agent.v1.StackKitReleaseObservation
+	59, // 37: homelab.agent.v1.StackKitCommand.update_inspection:type_name -> homelab.agent.v1.StackKitUpdateInspection
+	32, // 38: homelab.agent.v1.StackKitResult.release:type_name -> homelab.agent.v1.StackKitReleasePin
+	37, // 39: homelab.agent.v1.PreCheckRequest.checks:type_name -> homelab.agent.v1.PreCheckDefinition
+	67, // 40: homelab.agent.v1.PreCheckDefinition.params:type_name -> homelab.agent.v1.PreCheckDefinition.ParamsEntry
+	39, // 41: homelab.agent.v1.PreCheckResponse.results:type_name -> homelab.agent.v1.PreCheckResult
+	68, // 42: homelab.agent.v1.PreCheckResult.details:type_name -> homelab.agent.v1.PreCheckResult.DetailsEntry
+	69, // 43: homelab.agent.v1.MetricSample.labels:type_name -> homelab.agent.v1.MetricSample.LabelsEntry
+	4,  // 44: homelab.agent.v1.MetricSample.type:type_name -> homelab.agent.v1.MetricType
+	40, // 45: homelab.agent.v1.MetricsBatch.samples:type_name -> homelab.agent.v1.MetricSample
+	11, // 46: homelab.agent.v1.SystemInfoResponse.resources:type_name -> homelab.agent.v1.ResourceUsage
+	45, // 47: homelab.agent.v1.SystemInfoResponse.packages:type_name -> homelab.agent.v1.InstalledPackage
+	46, // 48: homelab.agent.v1.SystemInfoResponse.services:type_name -> homelab.agent.v1.RunningService
+	47, // 49: homelab.agent.v1.SystemInfoResponse.containers:type_name -> homelab.agent.v1.ContainerInfo
+	5,  // 50: homelab.agent.v1.HealEventReport.severity:type_name -> homelab.agent.v1.HealEventSeverity
+	70, // 51: homelab.agent.v1.HealEventReport.metadata:type_name -> homelab.agent.v1.HealEventReport.MetadataEntry
+	55, // 52: homelab.agent.v1.UpdateCandidatesResponse.candidates:type_name -> homelab.agent.v1.UpdateCandidate
+	6,  // 53: homelab.agent.v1.AgentService.Register:input_type -> homelab.agent.v1.RegisterRequest
+	9,  // 54: homelab.agent.v1.AgentService.Heartbeat:input_type -> homelab.agent.v1.HeartbeatRequest
+	12, // 55: homelab.agent.v1.AgentService.CommandStream:input_type -> homelab.agent.v1.AgentMessage
+	23, // 56: homelab.agent.v1.AgentService.ReportStatus:input_type -> homelab.agent.v1.StatusReport
+	36, // 57: homelab.agent.v1.AgentService.RunPreChecks:input_type -> homelab.agent.v1.PreCheckRequest
+	41, // 58: homelab.agent.v1.AgentService.PushMetrics:input_type -> homelab.agent.v1.MetricsBatch
+	43, // 59: homelab.agent.v1.AgentService.GetSystemInfo:input_type -> homelab.agent.v1.SystemInfoRequest
+	48, // 60: homelab.agent.v1.AgentService.ReportHealEvent:input_type -> homelab.agent.v1.HealEventReport
+	50, // 61: homelab.agent.v1.AgentService.ReportDetection:input_type -> homelab.agent.v1.DetectionReport
+	52, // 62: homelab.agent.v1.AgentService.StreamLogs:input_type -> homelab.agent.v1.StreamLogsRequest
+	53, // 63: homelab.agent.v1.AgentService.GetUpdateCandidates:input_type -> homelab.agent.v1.UpdateCandidatesRequest
+	56, // 64: homelab.agent.v1.AgentService.ReportUserNotification:input_type -> homelab.agent.v1.UserNotification
+	7,  // 65: homelab.agent.v1.AgentService.Register:output_type -> homelab.agent.v1.RegisterResponse
+	10, // 66: homelab.agent.v1.AgentService.Heartbeat:output_type -> homelab.agent.v1.HeartbeatResponse
+	13, // 67: homelab.agent.v1.AgentService.CommandStream:output_type -> homelab.agent.v1.CoreMessage
+	26, // 68: homelab.agent.v1.AgentService.ReportStatus:output_type -> homelab.agent.v1.StatusAck
+	38, // 69: homelab.agent.v1.AgentService.RunPreChecks:output_type -> homelab.agent.v1.PreCheckResponse
+	42, // 70: homelab.agent.v1.AgentService.PushMetrics:output_type -> homelab.agent.v1.PushAck
+	44, // 71: homelab.agent.v1.AgentService.GetSystemInfo:output_type -> homelab.agent.v1.SystemInfoResponse
+	49, // 72: homelab.agent.v1.AgentService.ReportHealEvent:output_type -> homelab.agent.v1.HealEventAck
+	51, // 73: homelab.agent.v1.AgentService.ReportDetection:output_type -> homelab.agent.v1.DetectionAck
+	20, // 74: homelab.agent.v1.AgentService.StreamLogs:output_type -> homelab.agent.v1.LogEntry
+	54, // 75: homelab.agent.v1.AgentService.GetUpdateCandidates:output_type -> homelab.agent.v1.UpdateCandidatesResponse
+	57, // 76: homelab.agent.v1.AgentService.ReportUserNotification:output_type -> homelab.agent.v1.UserNotificationAck
+	65, // [65:77] is the sub-list for method output_type
+	53, // [53:65] is the sub-list for method input_type
+	53, // [53:53] is the sub-list for extension type_name
+	53, // [53:53] is the sub-list for extension extendee
+	0,  // [0:53] is the sub-list for field type_name
 }
 
 func init() { file_api_proto_agent_proto_init() }
@@ -6917,7 +7324,7 @@ func file_api_proto_agent_proto_init() {
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_api_proto_agent_proto_rawDesc), len(file_api_proto_agent_proto_rawDesc)),
 			NumEnums:      6,
-			NumMessages:   63,
+			NumMessages:   65,
 			NumExtensions: 0,
 			NumServices:   1,
 		},

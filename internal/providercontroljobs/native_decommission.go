@@ -82,7 +82,11 @@ type NativeDecommissionExhaustedError struct {
 	Attempts       int
 	LastReasonCode string
 	BudgetRearmsAt time.Time
-	LastFailure    string
+	// RetriesByItself is true when StaleCapacityRecovery sends the deletion
+	// again once the budget re-arms, so nobody has to act.
+	RetriesByItself bool
+	// LastFailure is internal detail and never crosses remote custody.
+	LastFailure string `json:"-"`
 }
 
 func (e *NativeDecommissionExhaustedError) Error() string {
@@ -96,14 +100,21 @@ func (e *NativeDecommissionExhaustedError) Error() string {
 	if e.LastReasonCode != "" {
 		message += "; last reason: " + e.LastReasonCode
 	}
+	if e.RetriesByItself {
+		// The app recognizes this state by these words (provider-errors.ts).
+		message += "; Homelab sends the deletion again by itself"
+	}
 	if e.LastFailure != "" {
 		message += "; last failure: " + e.LastFailure
 	}
 	return message
 }
 
+// Is also matches jobs.ErrProviderDeletionPending while the deletion is retried
+// without anybody's help.
 func (e *NativeDecommissionExhaustedError) Is(target error) bool {
-	return target == ErrNativeDecommissionAttemptsExhausted
+	return target == ErrNativeDecommissionAttemptsExhausted ||
+		target == jobs.ErrProviderDeletionPending && e != nil && e.RetriesByItself
 }
 
 // NativeDecommissionPendingError is returned only after the exact
@@ -213,6 +224,14 @@ type nativeDecommissionCandidate struct {
 
 func (candidate nativeDecommissionCandidate) alreadyDecommissioned() bool {
 	return candidate.ServerLifecycle == string(serverregistry.LifecycleDecommissioned)
+}
+
+// retriesByItself reports whether StaleCapacityRecovery takes this deletion up
+// again. It follows capacity reservations of a homelab, which a guest on the
+// owner's own Proxmox never holds, and a conflict waits for a person.
+func (candidate nativeDecommissionCandidate) retriesByItself(reasonCode string) bool {
+	return candidate.ProviderID != "proxmox" && candidate.StackID != "" &&
+		reasonCode != providerexecutor.ReasonCodeProviderConflict
 }
 
 type lockedNativeDecommissionCandidate struct {
@@ -635,6 +654,7 @@ func loadNativeDecommissionCustody(
 		return candidate, &NativeDecommissionExhaustedError{
 			LeaseID: candidate.LeaseID, Attempts: budget.Recent,
 			LastReasonCode: budget.LastReasonCode, BudgetRearmsAt: budget.RearmsAt,
+			RetriesByItself: candidate.retriesByItself(budget.LastReasonCode),
 		}
 	}
 	if budget.LastCharged && budget.LastReasonCode == providerexecutor.ReasonCodeProviderConflict {
@@ -999,6 +1019,7 @@ func nativeDecommissionFailure(
 	if !candidate.RearmBasisAfterNextFailure.IsZero() {
 		exhausted.BudgetRearmsAt = candidate.RearmBasisAfterNextFailure.Add(nativeDecommissionAttemptWindow).UTC()
 	}
+	exhausted.RetriesByItself = candidate.retriesByItself(exhausted.LastReasonCode)
 	return exhausted
 }
 

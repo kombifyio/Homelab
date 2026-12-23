@@ -25,10 +25,14 @@ func wikiInstallContext(e *httpx.Event, ownerID, tenantID string) context.Contex
 }
 
 func withoutManagedWikiIntent(intent specv2.WizardIntent) (specv2.WizardIntent, bool) {
-	if !jobs.SelectsManagedWiki(intent.Goals) {
+	if _, selected := intent.PlatformServices["it-wiki"]; !selected && !jobs.SelectsManagedWiki(intent.Goals) {
 		return intent, false
 	}
 	intent.Goals = slices.DeleteFunc(slices.Clone(intent.Goals), jobs.IsManagedWikiGoal)
+	// Do not re-author an existing Wiki from the platform selection when
+	// admission has since been withdrawn. Preserve its committed spec only.
+	intent.PlatformServices = maps.Clone(intent.PlatformServices)
+	delete(intent.PlatformServices, "it-wiki")
 	intent.UseCaseSettings = withoutWikiKey(intent.UseCaseSettings)
 	intent.UseCaseCapabilities = withoutWikiKey(intent.UseCaseCapabilities)
 	intent.UseCaseSetupAnswers = withoutWikiKey(intent.UseCaseSetupAnswers)
@@ -93,6 +97,7 @@ func preserveExistingWikiOnly(projection, committed map[string]any, admitted ...
 		if !allowChange {
 			delete(workloads, jobs.ManagedWikiWorkload)
 			delete(modules, jobs.ManagedWikiModule)
+			delete(modules, jobs.DokuWikiModule)
 		}
 		return nil
 	}
@@ -103,14 +108,20 @@ func preserveExistingWikiOnly(projection, committed map[string]any, admitted ...
 	if _, exists := workloads[jobs.ManagedWikiWorkload]; !exists {
 		workloads[jobs.ManagedWikiWorkload] = wiki
 	}
+	choice, _ := workloads[jobs.ManagedWikiWorkload].(map[string]any)
+	alternative, _ := choice["alternative"].(string)
+	runtime, err := jobs.ManagedWikiRuntime(alternative)
+	if err != nil {
+		return err
+	}
 	baseModules, _ := committed["modules"].(map[string]any)
-	if module, exists := baseModules[jobs.ManagedWikiModule]; exists {
+	if module, exists := baseModules[runtime]; exists {
 		if modules == nil {
 			modules = map[string]any{}
 			projection["modules"] = modules
 		}
-		if _, exists := modules[jobs.ManagedWikiModule]; !exists {
-			modules[jobs.ManagedWikiModule] = module
+		if _, exists := modules[runtime]; !exists {
+			modules[runtime] = module
 		}
 	}
 	before, err := json.Marshal(committed)

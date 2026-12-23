@@ -1,11 +1,13 @@
 <script lang="ts">
-  import { isMessageKey, tr, trn } from "#lib/i18n.svelte.js";
+  import { getLocale, isMessageKey, tr, trn } from "#lib/i18n.svelte.js";
   import { ExternalLink, ShieldAlert } from "@lucide/svelte";
   import Button from "#lib/components/ui/Button.svelte";
+  import Switch from "#lib/components/ui/Switch.svelte";
   import { parseApiError } from "#lib/api/errors.js";
   import {
     getStackKitsUpdate,
     setStackKitsUpdateBehavior,
+    type ApplicationUpdateWindow,
     type StackKitsUpdateBehavior,
     type StackKitsUpdateChange,
     type StackKitsUpdateView,
@@ -128,16 +130,88 @@
     void read();
   }
 
-  async function chooseBehavior(behavior: StackKitsUpdateBehavior) {
-    if (!view || view.behavior === behavior || savingBehavior) return;
+  // Hours the owner is choosing; nothing applies before Save.
+  let draftWindow = $state<ApplicationUpdateWindow | null>(null);
+  // The last saved window, offered again after apps were switched off.
+  let previousWindow: ApplicationUpdateWindow | undefined;
+  const appWindow = $derived(draftWindow ?? view?.application_window);
+
+  // Every night in this browser's time zone, until the owner picks other hours.
+  function nightWindow(): ApplicationUpdateWindow {
+    const zone = Intl.DateTimeFormat().resolvedOptions().timeZone ?? "";
+    return {
+      days: [1, 2, 3, 4, 5, 6, 7],
+      start: "03:00",
+      end: "05:00",
+      time_zone: zone.includes("/") ? zone : "UTC",
+    };
+  }
+
+  function windowDays(days: number[]): string {
+    if (days.length === 7) return tr("guard.updates.apps.daily");
+    // 2024-01-01 was a Monday, ISO weekday 1.
+    return days
+      .map((day) =>
+        new Intl.DateTimeFormat(getLocale(), {
+          weekday: "short",
+          timeZone: "UTC",
+        }).format(Date.UTC(2024, 0, day)),
+      )
+      .join(", ");
+  }
+
+  function chooseBehavior(behavior: StackKitsUpdateBehavior) {
+    if (!view || view.behavior === behavior) return;
+    void save(behavior);
+  }
+
+  function switchApps(on: boolean) {
+    if (on) draftWindow = previousWindow ?? nightWindow();
+    else if (view?.application_window) void save("automatic");
+    else draftWindow = null;
+  }
+
+  function stored(
+    behavior: StackKitsUpdateBehavior,
+    wanted?: ApplicationUpdateWindow,
+  ): boolean {
+    const saved = view?.application_window;
+    if (view?.behavior !== behavior || !saved !== !wanted) return false;
+    return (
+      !saved ||
+      !wanted ||
+      (saved.start === wanted.start &&
+        saved.end === wanted.end &&
+        saved.time_zone === wanted.time_zone &&
+        saved.days.join() === wanted.days.join())
+    );
+  }
+
+  async function save(
+    behavior: StackKitsUpdateBehavior,
+    applicationWindow?: ApplicationUpdateWindow,
+  ) {
+    if (savingBehavior) return;
     savingBehavior = true;
     error = null;
+    const replaced = view?.application_window;
     try {
-      view = await setStackKitsUpdateBehavior(workerId, behavior);
+      view = await setStackKitsUpdateBehavior(
+        workerId,
+        behavior,
+        applicationWindow,
+      );
+      previousWindow = applicationWindow ?? replaced ?? previousWindow;
+      draftWindow = null;
       const jobId = started?.job_id;
       if (jobId && job === null) track(jobId);
     } catch (cause) {
-      error = parseApiError(cause).message;
+      // The answer may have been lost after the setting was stored.
+      await load();
+      if (stored(behavior, applicationWindow)) {
+        previousWindow = applicationWindow ?? replaced ?? previousWindow;
+        draftWindow = null;
+      } else error = parseApiError(cause).message;
     } finally {
       savingBehavior = false;
     }
@@ -228,14 +302,6 @@
           <p class="text-xs text-muted-foreground">
             {tr("guard.updates.behavior.hint")}
           </p>
-          {#if view.behavior === "automatic"}
-            <p
-              class="text-xs text-muted-foreground"
-              data-testid="guard-updates-automatic-pending"
-            >
-              {tr("guard.updates.behavior.automaticPending")}
-            </p>
-          {/if}
         </div>
         <div
           class="inline-flex rounded-md border border-border bg-background p-0.5"
@@ -254,13 +320,86 @@
                 ? 'bg-primary text-primary-foreground'
                 : 'text-muted-foreground hover:text-foreground'}"
               data-testid="guard-updates-behavior-{behavior}"
-              onclick={() => void chooseBehavior(behavior)}
+              onclick={() => chooseBehavior(behavior)}
             >
               {tr(`guard.updates.behavior.${behavior}`)}
             </button>
           {/each}
         </div>
       </div>
+
+      {#if view.behavior === "automatic"}
+        <div
+          class="mt-3 border-t border-border pt-3"
+          data-testid="guard-updates-apps"
+          data-window={view.application_window
+            ? `${view.application_window.start}-${view.application_window.end}`
+            : ""}
+        >
+          <div
+            class="flex flex-wrap items-center justify-between gap-x-6 gap-y-2"
+          >
+            <div class="min-w-0">
+              <label
+                for="guard-updates-apps-switch"
+                class="text-sm font-medium text-foreground"
+              >
+                {tr("guard.updates.apps.label")}
+              </label>
+              <p class="text-xs text-muted-foreground">
+                {tr("guard.updates.apps.hint")}
+              </p>
+            </div>
+            <Switch
+              id="guard-updates-apps-switch"
+              testId="guard-updates-apps-switch"
+              checked={Boolean(appWindow)}
+              disabled={savingBehavior}
+              onchange={switchApps}
+              onText={tr("switch.on")}
+              offText={tr("switch.off")}
+            />
+          </div>
+          {#if appWindow}
+            <div class="mt-2 flex flex-wrap items-center gap-2">
+              {#each ["start", "end"] as const as edge (edge)}
+                <input
+                  type="time"
+                  required
+                  value={appWindow[edge]}
+                  disabled={savingBehavior}
+                  aria-label={tr(`guard.updates.apps.${edge}`)}
+                  class="rounded-md border border-border bg-background px-2 py-1.5 text-xs text-foreground"
+                  data-testid="guard-updates-apps-{edge}"
+                  oninput={(event) =>
+                    (draftWindow = {
+                      ...appWindow,
+                      [edge]: event.currentTarget.value,
+                    })}
+                />
+              {/each}
+              <span class="text-xs text-muted-foreground">
+                {windowDays(appWindow.days)} · {appWindow.time_zone}
+              </span>
+              {#if draftWindow}
+                {@const draft = draftWindow}
+                <Button
+                  variant="primary"
+                  size="sm"
+                  testId="guard-updates-apps-save"
+                  disabled={savingBehavior ||
+                    !draft.start ||
+                    !draft.end ||
+                    draft.start === draft.end}
+                  onclick={() => void save("automatic", $state.snapshot(draft))}
+                >
+                  {tr("common.save")}
+                </Button>
+              {/if}
+            </div>
+          {/if}
+        </div>
+      {/if}
 
       {#if securityNotice}
         <div
@@ -406,7 +545,9 @@
               </p>
             {:else if !upgraded}
               <div class="flex items-center gap-3">
-                <p class="hidden max-w-xs text-xs text-muted-foreground md:block">
+                <p
+                  class="hidden max-w-xs text-xs text-muted-foreground md:block"
+                >
                   {tr("guard.updates.approveHint")}
                 </p>
                 <Button
@@ -422,9 +563,21 @@
             {/if}
           </div>
         </div>
-      {:else if lastUpgrade?.outcome !== "failed"}
-        <p class="mt-3 text-xs text-muted-foreground">
-          {tr("guard.updates.current")}
+      {:else if view.installed && lastUpgrade?.outcome !== "failed"}
+        <p
+          class="mt-3 text-xs text-muted-foreground"
+          data-testid="guard-updates-version"
+        >
+          {#if view.newest === view.installed}
+            {tr("guard.updates.current", { version: view.installed })}
+          {:else if view.newest}
+            {tr("guard.updates.notOffered", {
+              version: view.installed,
+              newest: view.newest,
+            })}
+          {:else}
+            {tr("guard.updates.runsOnly", { version: view.installed })}
+          {/if}
         </p>
       {/if}
 

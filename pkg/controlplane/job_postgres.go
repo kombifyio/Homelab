@@ -24,6 +24,21 @@ func (s *PostgresStore) CreateServiceOperationJob(ctx context.Context, req Upser
 	return s.createJob(ctx, req, serviceID)
 }
 
+// CreateServiceOperationJobTx keeps the service reservation and the caller's
+// policy claim on the same connection. The scheduler owns commit and rollback.
+func (s *PostgresStore) CreateServiceOperationJobTx(ctx context.Context, tx *sql.Tx, req UpsertJobRequest, serviceID string) (*Job, error) {
+	if tx == nil {
+		return nil, fmt.Errorf("controlplane: transaction required")
+	}
+	if err := serviceJobReservation(req, serviceID); err != nil {
+		return nil, err
+	}
+	if err := tenantcontext.ApplyTenant(ctx, tx, req.TenantID); err != nil {
+		return nil, err
+	}
+	return s.createJobTx(ctx, tx, req, serviceID)
+}
+
 func (s *PostgresStore) createJob(ctx context.Context, req UpsertJobRequest, serviceID string) (*Job, error) {
 	if s == nil || s.db == nil {
 		return nil, fmt.Errorf("controlplane: database not configured")
@@ -69,6 +84,9 @@ func (s *PostgresStore) createJobTx(ctx context.Context, tx *sql.Tx, req UpsertJ
 	if err != nil {
 		return nil, err
 	}
+	if _, reserved := req.Payload[automaticDispatchKey]; reserved {
+		return nil, ErrConflict
+	}
 	payloadJSON, err := marshalObject(req.Payload)
 	if err != nil {
 		return nil, err
@@ -81,10 +99,7 @@ func (s *PostgresStore) createJobTx(ctx context.Context, tx *sql.Tx, req UpsertJ
 	var out *Job
 	err = func() error {
 		if serviceID != "" {
-			// Reuse StartJob's transaction-scoped stack lock and READ COMMITTED
-			// visibility; a concurrent reservation must see the preceding commit.
-			lockKey := fmt.Sprintf("%d:%s%s", len(tenantID), tenantID, req.StackID)
-			if _, err := tx.ExecContext(ctx, "SELECT pg_advisory_xact_lock(hashtextextended($1, 0))", lockKey); err != nil {
+			if err := LockServiceReservationTx(ctx, tx, tenantID, req.StackID); err != nil {
 				return err
 			}
 			var competing string
@@ -106,7 +121,7 @@ func (s *PostgresStore) createJobTx(ctx context.Context, tx *sql.Tx, req UpsertJ
 			) VALUES (
 				$1, $2, NULLIF($3, ''), NULLIF($4, ''), $5, $6, $7,
 				$8, NULLIF($9, ''), NULLIF($10, ''), NULLIF($11, ''),
-				NULLIF($12, ''), $13::jsonb, $14::jsonb, $15::jsonb, $16
+				NULLIF($12, ''), $13::jsonb, `+automaticUpdateResultProjection("$5", "$15::jsonb", "'{}'::jsonb", "$14::jsonb")+`, $15::jsonb, $16
 			)
 			RETURNING id, tenant_id, instance_id, stack_id, type, state, priority,
 				progress, step, message, error, error_details, logs_json::text,
@@ -129,6 +144,18 @@ func (s *PostgresStore) createJobTx(ctx context.Context, tx *sql.Tx, req UpsertJ
 	return out, nil
 }
 
+// LockServiceReservationTx serializes service reservations on a stack. Acquire
+// it before locking installation rows. Re-acquiring it in the same transaction
+// is safe. READ COMMITTED ensures the next query sees the previous commit.
+func LockServiceReservationTx(ctx context.Context, tx *sql.Tx, tenantID, stackID string) error {
+	if tx == nil || tenantID == "" || stackID == "" {
+		return fmt.Errorf("controlplane: transaction, tenant and stack required")
+	}
+	key := fmt.Sprintf("%d:%s%s", len(tenantID), tenantID, stackID)
+	_, err := tx.ExecContext(ctx, "SELECT pg_advisory_xact_lock(hashtextextended($1, 0))", key)
+	return err
+}
+
 // lockLiveStackTx refuses a job payload write against a soft-deleted stack and
 // serializes that write with the stack deletion purge.
 //
@@ -149,7 +176,7 @@ func lockLiveStackTx(ctx context.Context, tx *sql.Tx, tenantID, stackID string) 
 	if stackID == "" {
 		return nil
 	}
-	if _, err := tx.ExecContext(ctx, `SELECT pg_advisory_xact_lock_shared(hashtextextended($1, 0))`, stackContentLockKey(tenantID, stackID)); err != nil {
+	if err := shareStackJobsLockTx(ctx, tx, tenantID, stackID); err != nil {
 		return err
 	}
 	var live bool
@@ -168,6 +195,12 @@ func lockLiveStackTx(ctx context.Context, tx *sql.Tx, tenantID, stackID string) 
 		return fmt.Errorf("%w: stack %s was deleted", ErrConflict, stackID)
 	}
 	return nil
+}
+
+// shareStackJobsLockTx is the side of LockStackJobsTx that a job write takes.
+func shareStackJobsLockTx(ctx context.Context, tx *sql.Tx, tenantID, stackID string) error {
+	_, err := tx.ExecContext(ctx, `SELECT pg_advisory_xact_lock_shared(hashtextextended($1, 0))`, stackContentLockKey(tenantID, stackID))
+	return err
 }
 
 func (s *PostgresStore) UpsertJob(ctx context.Context, req UpsertJobRequest) (*Job, error) {
@@ -196,6 +229,11 @@ func (s *PostgresStore) UpsertJob(ctx context.Context, req UpsertJobRequest) (*J
 		if scheduledFor.IsZero() {
 			scheduledFor = time.Now().UTC()
 		}
+		if strings.TrimSpace(req.StackID) != "" {
+			if err = shareStackJobsLockTx(ctx, tx, tenantID, req.StackID); err != nil {
+				return err
+			}
+		}
 		job, err := scanJob(tx.QueryRowContext(ctx, `
 			INSERT INTO jobs (
 				id, tenant_id, instance_id, stack_id, type, state, priority,
@@ -215,7 +253,7 @@ func (s *PostgresStore) UpsertJob(ctx context.Context, req UpsertJobRequest) (*J
 				error = EXCLUDED.error,
 				error_details = EXCLUDED.error_details,
 				logs_json = EXCLUDED.logs_json,
-				result_json = EXCLUDED.result_json,
+				result_json = `+automaticUpdateResultProjection("jobs.type", "jobs.payload_json", "jobs.result_json", "EXCLUDED.result_json")+`,
 				scheduled_for = EXCLUDED.scheduled_for,
 				updated_at = now()
 			WHERE jobs.tenant_id = EXCLUDED.tenant_id AND jobs.state <> 'running'
@@ -299,7 +337,7 @@ func (s *PostgresStore) SyncJobSnapshot(ctx context.Context, syncReq SyncJobSnap
 				type = $5, state = $6, priority = $7, progress = $8,
 				step = NULLIF($9, ''), message = NULLIF($10, ''),
 				error = NULLIF($11, ''), error_details = NULLIF($12, ''),
-				logs_json = $13::jsonb, result_json = $14::jsonb ||
+				logs_json = $13::jsonb, result_json = `+automaticUpdateResultProjection("type", "payload_json", "result_json", "$14::jsonb")+` ||
 					CASE WHEN COALESCE(result_json, '{}'::jsonb) ? '`+RestoreActivationAdmissionResultKey+`'
 					THEN jsonb_build_object('`+RestoreActivationAdmissionResultKey+`', result_json -> '`+RestoreActivationAdmissionResultKey+`')
 					ELSE '{}'::jsonb END ||
@@ -430,7 +468,7 @@ func (s *PostgresStore) CancelPendingStackOperations(
 				completed_at = $3, updated_at = $3,
 				execution_owner_id = NULL, execution_lease_expires_at = NULL
 			WHERE tenant_id = $1 AND stack_id = $2
-				AND type IN ('provision', 'deploy', 'destroy') AND state = 'pending'
+				AND type IN ('provision', 'deploy', 'destroy', 'modern_link_renew') AND state = 'pending'
 			RETURNING id
 		`, tenantID, stackID, cancelledAt)
 		if queryErr != nil {
@@ -474,7 +512,7 @@ func (s *PostgresStore) ClaimWaitingJobResume(ctx context.Context, req ClaimWait
 	err = s.withTenant(ctx, req.TenantID, func(tx *sql.Tx) error {
 		job, scanErr := scanJob(tx.QueryRowContext(ctx, `
 			UPDATE jobs
-			SET state = 'cancelled', result_json = result_json || $7::jsonb,
+			SET state = 'cancelled', result_json = `+automaticUpdateResultProjection("type", "payload_json", "result_json", "result_json || $7::jsonb")+`,
 				message = 'Superseded by deterministic managed rollout recovery',
 				completed_at = $8, updated_at = $8
 			WHERE tenant_id = $1 AND id = $2 AND stack_id = $3 AND type = $4
@@ -644,6 +682,8 @@ func (s *PostgresStore) ListJobsByTenant(ctx context.Context, tenantID string, l
 	if limit <= 0 {
 		limit = 50
 	}
+	// Finished Modern link renewals are left out as in ListJobsByStack: the
+	// job list and its ETA samples need the rollouts, not hourly checks.
 	return s.listJobs(ctx, tenantID, `
 		SELECT id, tenant_id, instance_id, stack_id, type, state, priority,
 			progress, step, message, error, error_details, logs_json::text,
@@ -651,6 +691,7 @@ func (s *PostgresStore) ListJobsByTenant(ctx context.Context, tenantID string, l
 			created_at, updated_at
 		FROM jobs
 		WHERE tenant_id = $1
+			AND (type <> 'modern_link_renew' OR state IN ('pending', 'waiting', 'running'))
 		ORDER BY created_at DESC
 		LIMIT $2
 	`, tenantID, limit)
@@ -724,6 +765,11 @@ func (s *PostgresStore) ListJobsByStack(ctx context.Context, tenantID, stackID s
 	// needs the one server a job ran on, and a job that failed before its
 	// handler recorded a result carries that target only in its payload. The
 	// rest of the recovery payload never leaves the store here.
+	//
+	// A finished Modern link renewal is left out: it runs hourly, its outcome
+	// lives in stack_federation_links, and as history it would push the
+	// stack's deploys out of every "latest N jobs" window (S7). An active one
+	// stays, so the stack fence and the sweeper still see it.
 	return s.listJobsWithPayload(ctx, tenantID, `
 		SELECT id, tenant_id, instance_id, stack_id, type, state, priority,
 			progress, step, message, error, error_details, logs_json::text,
@@ -744,6 +790,7 @@ func (s *PostgresStore) ListJobsByStack(ctx context.Context, tenantID, stackID s
 			scheduled_for, started_at, completed_at, created_at, updated_at
 		FROM jobs
 		WHERE tenant_id = $1 AND stack_id = $2
+			AND (type <> 'modern_link_renew' OR state IN ('pending', 'waiting', 'running'))
 		ORDER BY created_at DESC
 		LIMIT $3
 	`, tenantID, stackID, limit)
@@ -883,6 +930,9 @@ func (s *PostgresStore) SetJobPayload(ctx context.Context, tenantID, jobID strin
 	if len(payload) == 0 {
 		return nil
 	}
+	if _, reserved := payload[automaticDispatchKey]; reserved {
+		return ErrConflict
+	}
 	payloadJSON, err := marshalObject(payload)
 	if err != nil {
 		return err
@@ -904,6 +954,7 @@ func (s *PostgresStore) SetJobPayload(ctx context.Context, tenantID, jobID strin
 			UPDATE jobs
 			SET payload_json = $3::jsonb, updated_at = now()
 			WHERE tenant_id = $1 AND id = $2 AND state = 'pending'
+ AND NOT (payload_json ? 'automatic_update_dispatch')
 				AND (NOT (result_json ? '`+RestoreActivationAdmissionResultKey+`') OR
 					(jsonb_typeof(payload_json -> 'working_directory') = 'string'
 					AND payload_json ->> 'working_directory' <> ''
@@ -963,8 +1014,8 @@ func (s *PostgresStore) StartJob(ctx context.Context, tenantID, jobID string, at
 		if err := lockExecutionTargetsTx(ctx, tx, tenantID, targets); err != nil {
 			return err
 		}
-		if err := refuseExecutionTargetConflictTx(ctx, tx, tenantID, jobID, targets, s.backupWorker); err != nil {
-			return err
+		if conflictErr := refuseExecutionTargetConflictTx(ctx, tx, tenantID, jobID, unwindExemptRelocationID(candidate), targets, s.backupWorker); conflictErr != nil {
+			return conflictErr
 		}
 		// A claimed reboot or OS update holds the job's resolved agent (or its
 		// stack when the job names no agent); the job waits until it settles.
@@ -974,6 +1025,10 @@ func (s *PostgresStore) StartJob(ctx context.Context, tenantID, jobID string, at
 			if err := refuseNodeUnderMaintenanceTx(ctx, tx, tenantID, target.AgentID, target.StackID); err != nil {
 				return err
 			}
+		}
+		deadline, err := automaticStartDeadline(ctx, tx, tenantID, candidate)
+		if err != nil {
+			return err
 		}
 		// StartJob is the only transition into 'running', so it is the only
 		// place an execution lease is issued. The deadline comes from the
@@ -985,11 +1040,24 @@ func (s *PostgresStore) StartJob(ctx context.Context, tenantID, jobID string, at
 				execution_owner_id = NULLIF($4, ''),
 				execution_lease_expires_at = clock_timestamp() + interval '`+jobExecutionLeaseTTLInterval+`'
 			WHERE tenant_id = $1 AND id = $2 AND state = 'pending'
+                AND ($5::timestamptz IS NULL OR $5 > clock_timestamp())
 			RETURNING id, tenant_id, instance_id, stack_id, type, state, priority,
 				progress, step, message, error, error_details, logs_json::text,
 				result_json::text, scheduled_for, started_at, completed_at,
 				created_at, updated_at
-		`, tenantID, jobID, at, processExecutionOwnerID))
+		`, tenantID, jobID, at, processExecutionOwnerID, deadline))
+		if err == sql.ErrNoRows && deadline != nil {
+			// The grant expired while the job was pending. Commit the
+			// refusal before reporting lost admission to the local queue.
+			page, closeErr := pendingUpdatesTx(ctx, tx, tenantID, "", jobID)
+			if closeErr != nil {
+				return closeErr
+			}
+			if page.Expired != 1 {
+				return ErrConflict
+			}
+			return nil
+		}
 		if err == sql.ErrNoRows {
 			return ErrConflict
 		}
@@ -1002,6 +1070,9 @@ func (s *PostgresStore) StartJob(ctx context.Context, tenantID, jobID string, at
 	if err != nil {
 		return nil, err
 	}
+	if out == nil {
+		return nil, ErrConflict
+	}
 	return out, nil
 }
 
@@ -1012,7 +1083,7 @@ func (s *PostgresStore) CompleteJob(ctx context.Context, tenantID, jobID string,
 	}
 	return s.updateRunningJob(ctx, tenantID, `
 		UPDATE jobs
-		SET state = 'completed', progress = 100, result_json = $3::jsonb,
+		SET state = 'completed', progress = 100, result_json = `+automaticUpdateResultProjection("type", "payload_json", "result_json", "$3::jsonb")+`,
 			completed_at = $4, updated_at = $4,
 			execution_owner_id = NULL, execution_lease_expires_at = NULL
 		WHERE tenant_id = $1 AND id = $2 AND state = 'running'

@@ -2,6 +2,7 @@ package jobs
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -19,12 +20,14 @@ import (
 )
 
 // StackKitLifecycleApplicationUpdate moves one StackKits-managed application to
-// a newer upstream release (owner decision D-2026-11-12-06): the node runs
-// `stackkit use-cases upgrade <use case> --to <version> --digest <digest>
-// --capability <file> [--accept-untested] --apply --owner-approve --json` under
-// the exact application-release.update capability, which checkpoints the
-// application's data, moves only that application and rolls it back to the
-// prior release and data when generate, apply or verify fails.
+// a newer upstream release (owner decision D-2026-11-12-06). The signed
+// application-release.update scope and typed command distinguish Owner
+// approval from a tested policy update. The node checkpoints the data and
+// rolls back the release and data when generate, apply or verify fails.
+//
+// With ApplicationComponentRef it moves the data of that application's database
+// or cache to another version instead (application-release.database-move), on
+// the Owner's approval only and under the same outcomes and closing steps.
 const StackKitLifecycleApplicationUpdate = "application_update"
 
 // ApplicationUpdateResultField is the job result field that states what the
@@ -80,15 +83,88 @@ func applicationReleaseStepSucceeded(step string) string {
 const ApplicationUpdateUnresolved = "unresolved"
 
 func applicationUpdateUnresolvedResult(req StackKitLifecycleRequest) map[string]interface{} {
+	return applicationUpdateFailureResult(req, ApplicationUpdateUnresolved, "node_outcome_unknown")
+}
+
+func applicationUpdateFailureResult(req StackKitLifecycleRequest, result, reason string) map[string]interface{} {
 	return map[string]interface{}{
 		"schema_version": "homelab.stackkit-lifecycle-result/v1", "kit_deployment_id": req.StackID, "operation": req.Operation,
 		"agent_id": req.AgentID, "success": false, "service_action_receipt": StackKitServiceActionReceipt(req),
-		ApplicationUpdateResultField: map[string]interface{}{"result": ApplicationUpdateUnresolved, "reason_code": "node_outcome_unknown"},
+		ApplicationUpdateResultField: map[string]interface{}{"result": result, "reason_code": reason},
 	}
 }
 
+// A pre-checkpoint refusal has no operation. After admission the node must
+// identify this signed grant, workload and tested release, even on rollback.
+// A contradictory or unrelated result cannot release the workload fence.
+func verifiedAutomaticUpdateOutcome(req StackKitLifecycleRequest, normalized map[string]interface{}, success bool, startedUnix, finishedUnix int64) (string, string) {
+	raw, _ := normalized["command_result"].(map[string]interface{})
+	doc := findApplicationUpdateResult(raw, stackkitcommand.ApplicationUpdateResultAPIVersion, 0)
+	outcome, _ := doc["update_outcome"].(string)
+	reason, _ := doc["reason_code"].(string)
+	if !success && outcome == ApplicationUpdateRefused && strings.TrimSpace(reason) != "" &&
+		doc["operation_id"] == nil && doc["capability_id"] == nil {
+		return outcome, reason
+	}
+	target, _ := doc["target"].(map[string]interface{})
+	op, _ := doc["operation_id"].(string)
+	// Automatic recovery preserves the failed update's exit status, even
+	// when the previous image is healthy again. Only a forward update
+	// succeeds as a command. An owner-requested rollback follows another path.
+	validCommandOutcome := success && outcome == ApplicationUpdateUpdated
+	if !success {
+		validCommandOutcome = outcome == ApplicationUpdateRolledBack || outcome == ApplicationUpdateRollbackFailed
+	}
+	grant, err := wire.DecodeCapability(req.applicationReleaseCapability)
+	if !validCommandOutcome || err != nil || doc["capability_id"] != grant.CapabilityID || doc["workload_ref"] != req.WorkloadRef ||
+		!stackkitcommand.ValidApplicationReleaseOperationID(op) || doc["target_tested"] != true ||
+		target["digest"] != req.ApplicationDigest || target["version"] != req.ApplicationVersion {
+		return ApplicationUpdateUnresolved, "node_outcome_unknown"
+	}
+	if outcome == ApplicationUpdateUpdated || outcome == ApplicationUpdateRolledBack {
+		claim := req.automaticClaim
+		runtime, _ := doc["verified_runtime"].(map[string]interface{})
+		observedText, _ := runtime["observed_at"].(string)
+		observed, timeErr := time.Parse(time.RFC3339Nano, observedText)
+		prior, _ := doc["prior"].(map[string]interface{})
+		image, _ := runtime["image_digest"].(string)
+		platform, _ := runtime["platform_manifest_digest"].(string)
+		wantImage, wantPlatform, wantState := req.ApplicationDigest, "", "checkpointed"
+		if claim != nil {
+			wantPlatform = claim.TargetPlatformManifestDigest
+		}
+		if outcome == ApplicationUpdateRolledBack && claim != nil {
+			wantImage, _ = prior["digest"].(string)
+			wantPlatform = claim.ExpectedOldPlatformManifestDigest
+			wantState = stackkitcommand.ApplicationReleaseFinalizedState
+		}
+		// Result timestamps delimit the effect, not the admission deadline: a
+		// valid operation can finish after the grant has expired. Unix seconds
+		// truncate the end of the observation's final second.
+		if claim == nil || doc["operation_state"] != wantState || claim.ID != req.AutomaticPolicyClaimID || claim.WorkloadRef != req.WorkloadRef ||
+			claim.TargetIndexDigest != req.ApplicationDigest || claim.ExpectedOldPlatformManifestDigest != req.ExpectedOldPlatformManifestDigest ||
+			runtime["apiVersion"] != "stackkit.application-update-runtime/v1" || runtime["capability_id"] != grant.CapabilityID ||
+			runtime["operation_id"] != op || runtime["workload_ref"] != req.WorkloadRef || runtime["health"] != "healthy" ||
+			!automaticManifestDigestPattern.MatchString(wantImage) || image != wantImage ||
+			!automaticManifestDigestPattern.MatchString(wantPlatform) || platform != wantPlatform ||
+			timeErr != nil || !strings.HasSuffix(observedText, "Z") || startedUnix <= 0 || finishedUnix < startedUnix ||
+			observed.Before(time.Unix(startedUnix, 0)) || !observed.Before(time.Unix(finishedUnix+1, 0)) || observed.After(time.Now().UTC()) ||
+			observed.Before(grant.IssuedAtTime()) {
+			return ApplicationUpdateUnresolved, "node_outcome_unknown"
+		}
+		if projected, ok := normalized[ApplicationUpdateResultField].(map[string]interface{}); ok {
+			projected["verified_runtime"] = map[string]interface{}{
+				"apiVersion": "stackkit.application-update-runtime/v1", "operation_id": op, "workload_ref": req.WorkloadRef,
+				"image_digest": image, "platform_manifest_digest": platform, "health": "healthy", "observed_at": observed.UTC().Format(time.RFC3339Nano),
+			}
+		}
+	}
+	return outcome, reason
+}
+
 // applicationUpdateCommandTimeout bounds the node command: the CLI bounds the
-// whole update, rollback included, at 30 minutes.
+// whole update, rollback included, at 30 minutes. A database move has its own
+// bound (stackkitcommand.DatabaseMoveCommandTimeout).
 const applicationUpdateCommandTimeout = 35 * time.Minute
 
 var automaticManifestDigestPattern = regexp.MustCompile(`^sha256:[0-9a-f]{64}$`)
@@ -116,7 +192,7 @@ func validateApplicationUpdateRequest(req *StackKitLifecycleRequest) error {
 	if req.ApplicationReleaseStep != "" {
 		// Closing a release operation names the use case and the operation
 		// the update returned, nothing of a new release.
-		if req.ApplicationVersion != "" || req.ApplicationDigest != "" || req.AcceptUntested || req.ApplicationTestFault != "" ||
+		if req.ApplicationVersion != "" || req.ApplicationDigest != "" || req.AcceptUntested || req.ApplicationTestFault != "" || req.ApplicationComponentRef != "" ||
 			!stackkitcommand.ValidApplicationReleaseOperationID(req.ApplicationOperationID) || !stackkitcommand.ValidApplicationUseCase(req.UseCase) {
 			return fmt.Errorf("application_update %s requires a use case slug and a release operation ID only", req.ApplicationReleaseStep)
 		}
@@ -128,16 +204,20 @@ func validateApplicationUpdateRequest(req *StackKitLifecycleRequest) error {
 	if !stackkitcommand.ValidApplicationUpdateTarget(req.UseCase, req.ApplicationVersion, req.ApplicationDigest) {
 		return fmt.Errorf("application_update requires a use case slug, a release tag and a sha256 digest")
 	}
-	if err := admitApplicationTestFault(*req); err != nil {
-		return err
+	if req.ApplicationComponentRef != "" && (!stackkitcommand.ValidApplicationComponentRef(req.ApplicationComponentRef) || !req.AcceptUntested) {
+		return fmt.Errorf("application_update of a database requires its component ID and the acknowledgement of an untested version")
 	}
-	return nil
+	return admitApplicationTestFault(*req)
 }
 
 // validateAutomaticApplicationUpdate holds an automatic update to the plain
 // forward update the policy qualified: no untested release, no forced test
-// failure, no rollback or finalize step, and a fully named claim fence.
+// failure, no database move, no rollback or finalize step, and a fully named
+// claim fence.
 func validateAutomaticApplicationUpdate(req StackKitLifecycleRequest) error {
+	if req.ApplicationComponentRef != "" {
+		return fmt.Errorf("a database move requires explicit Owner approval")
+	}
 	if req.AcceptUntested || req.ApplicationTestFault != "" || req.ApplicationReleaseStep != "" {
 		return fmt.Errorf("an automatic application_update is a tested forward update only")
 	}
@@ -152,12 +232,6 @@ func validateAutomaticApplicationUpdate(req StackKitLifecycleRequest) error {
 	}
 	return nil
 }
-
-// ErrAutomaticFenceNeedsStackKitsPin is returned while the pinned StackKits
-// release's capability contract cannot carry the automatic update fence
-// (executeBefore, expectedOldPlatformManifestDigest): the update is refused
-// before the node is contacted.
-var ErrAutomaticFenceNeedsStackKitsPin = errors.New("the pinned StackKits release cannot carry the automatic update fence in its application-release.update capability")
 
 // automaticPolicyReasonCode is the refusal reason of an automatic update that
 // was not dispatched.
@@ -176,11 +250,14 @@ var ErrAutomaticPolicyReleaseTooOld = errors.New("the pinned StackKits release d
 // of an automatic update before any capability is issued. The pinned release
 // must dispatch the automatic operation, the authority store must exist, and
 // the claim must still match this exact update, its old manifest digest and
-// its unexpired window, with the tenant breaker open.
+// its unexpired window, with no per-application release hold.
 func dispatchAutomaticApplicationUpdateClaim(ctx context.Context, cfg StackKitLifecycleConfig, release stackkitrelease.Release, req StackKitLifecycleRequest) (appupdateauthority.PolicyClaim, error) {
+	if !req.AutomaticPolicyAuthorized || validateApplicationUpdateRequest(&req) != nil {
+		return appupdateauthority.PolicyClaim{}, fmt.Errorf("invalid automatic application update: %w", appupdateauthority.ErrNotAuthorized)
+	}
 	catalog, err := release.AdvancedOperations()
 	if err == nil {
-		err = catalog.Dispatchable(stackkitcommand.ApplicationUpdateAutomaticOperation)
+		err = stackkitcommand.RequireAutomaticApplicationUpdate(catalog)
 	}
 	if err != nil {
 		return appupdateauthority.PolicyClaim{}, fmt.Errorf("%w: this installation pins %s: %v", ErrAutomaticPolicyReleaseTooOld, release.Receipt().Version, err)
@@ -188,21 +265,32 @@ func dispatchAutomaticApplicationUpdateClaim(ctx context.Context, cfg StackKitLi
 	if cfg.AppUpdateAuthority == nil {
 		return appupdateauthority.PolicyClaim{}, fmt.Errorf("automatic application update authority is not configured: %w", appupdateauthority.ErrNotAuthorized)
 	}
-	claim, err := cfg.AppUpdateAuthority.VerifyAndDispatchClaim(ctx, req.AutomaticPolicyClaimID, req.TenantID, req.ManagedRuntimeServerID, req.WorkloadRef, req.ExpectedOldPlatformManifestDigest, req.ApplicationDigest)
+	deadline, err := time.Parse(time.RFC3339, req.AutomaticExecuteBefore)
+	if err != nil || req.AutomaticPolicyClaimID != req.DurableJobID {
+		return appupdateauthority.PolicyClaim{}, appupdateauthority.ErrNotAuthorized
+	}
+	claim, err := cfg.AppUpdateAuthority.VerifyAndDispatchClaim(ctx, appupdateauthority.Dispatch{
+		Target: appupdateauthority.Target{TenantID: req.TenantID, StackID: req.StackID, ServerID: req.ManagedRuntimeServerID, ServiceID: req.ServiceID},
+		ID:     req.DurableJobID, OwnerID: req.OwnerID, AgentID: req.AgentID, InstanceID: req.StackKitInstanceID, ServiceKey: req.ServiceKey,
+		NodeID: req.NodeID, NodeRef: req.NodeRef,
+		WorkloadRef: req.WorkloadRef, UseCase: req.UseCase, Kit: req.StackKit, Version: req.ApplicationVersion,
+		IndexDigest: req.ApplicationDigest, OldManifest: req.ExpectedOldPlatformManifestDigest, ExecuteBefore: deadline.UTC(),
+	})
 	if err != nil {
 		return appupdateauthority.PolicyClaim{}, fmt.Errorf("automatic application update claim: %w", err)
 	}
-	// The request's own fence is the one the claim was created with.
-	if requested, parseErr := time.Parse(time.RFC3339, req.AutomaticExecuteBefore); parseErr != nil || !requested.Equal(claim.ExecuteBefore) {
-		_ = cfg.AppUpdateAuthority.RecordOutcome(context.WithoutCancel(ctx), claim.ID, ApplicationUpdateRefused, "automatic_policy_claim_invalid")
-		return appupdateauthority.PolicyClaim{}, fmt.Errorf("automatic application update execute-before does not match its claim: %w", appupdateauthority.ErrNotAuthorized)
+	if !matchesAutomaticUpdateClaim(req, claim) {
+		if claim.ID == req.AutomaticPolicyClaimID && claim.TenantID == req.TenantID {
+			_ = cfg.AppUpdateAuthority.RecordOutcome(context.WithoutCancel(ctx), claim.ID, ApplicationUpdateRefused, "automatic_policy_claim_invalid")
+		}
+		return appupdateauthority.PolicyClaim{}, fmt.Errorf("automatic application update does not match its claim: %w", appupdateauthority.ErrNotAuthorized)
 	}
 	return claim, nil
 }
 
 // automaticAuthorityOutcome maps the node's reported result onto the claim
 // outcomes; a missing or unverified result is outcome_unknown, which keeps
-// the workload fenced and trips the tenant breaker.
+// the workload fenced by its own claim, never a tenant-wide breaker.
 func automaticAuthorityOutcome(result string) string {
 	switch result {
 	case ApplicationUpdateUpdated, ApplicationUpdateRolledBack, ApplicationUpdateRollbackFailed, ApplicationUpdateRefused:
@@ -214,12 +302,26 @@ func automaticAuthorityOutcome(result string) string {
 // recordAutomaticApplicationUpdateOutcome closes the claim of an automatic
 // update with the node's outcome. It reports whether the outcome was stored;
 // on failure the claim stays dispatched, which keeps its fence.
-func recordAutomaticApplicationUpdateOutcome(ctx context.Context, cfg StackKitLifecycleConfig, req StackKitLifecycleRequest, result, reason string) bool {
+func recordAutomaticApplicationUpdateOutcome(ctx context.Context, cfg StackKitLifecycleConfig, req StackKitLifecycleRequest, result, reason string, normalized map[string]interface{}) bool {
 	if !req.AutomaticPolicyAuthorized || req.automaticClaim == nil || cfg.AppUpdateAuthority == nil {
 		return !req.AutomaticPolicyAuthorized
 	}
 	recordCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
 	defer cancel()
+	if result == ApplicationUpdateUpdated || result == ApplicationUpdateRolledBack {
+		// Record only the public projection enriched by verifiedAutomaticUpdateOutcome.
+		// A later queue snapshot may never arrive after this transaction commits.
+		projection, _ := normalized[ApplicationUpdateResultField].(map[string]any)
+		grant, err := wire.DecodeCapability(req.applicationReleaseCapability)
+		if err != nil || projection["result"] != result || !matchesAutomaticUpdateClaim(req, *req.automaticClaim) {
+			return false
+		}
+		return cfg.AppUpdateAuthority.RecordVerifiedOutcome(recordCtx, appupdateauthority.VerifiedReceipt{
+			Claim: *req.automaticClaim, StackID: req.StackID, ServiceID: req.ServiceID, AgentID: req.AgentID,
+			Version: req.ApplicationVersion, CapabilityID: grant.CapabilityID,
+			CapabilitySHA256: fmt.Sprintf("sha256:%x", sha256.Sum256(req.applicationReleaseCapability)), Projection: projection,
+		}) == nil
+	}
 	return cfg.AppUpdateAuthority.RecordOutcome(recordCtx, req.automaticClaim.ID, automaticAuthorityOutcome(result), reason) == nil
 }
 
@@ -241,15 +343,15 @@ func admitApplicationTestFault(req StackKitLifecycleRequest) error {
 
 func applicationUpdateFieldsPresent(req StackKitLifecycleRequest) bool {
 	return req.UseCase != "" || req.ApplicationVersion != "" || req.ApplicationDigest != "" || req.AcceptUntested || req.ApplicationTestFault != "" ||
-		req.ApplicationReleaseStep != "" || req.ApplicationOperationID != "" ||
+		req.ApplicationComponentRef != "" || req.ApplicationReleaseStep != "" || req.ApplicationOperationID != "" ||
 		req.AutomaticPolicyAuthorized || req.AutomaticPolicyClaimID != "" || req.ExpectedOldPlatformManifestDigest != "" || req.AutomaticExecuteBefore != ""
 }
 
-// requireApplicationUpdateRelease refuses the update, rollback or finalize
-// before dispatch on a pinned StackKits release whose catalog does not
-// dispatch its operation (application-release.update, .rollback, .finalize).
-func requireApplicationUpdateRelease(release stackkitrelease.Release, step string) error {
-	operation := stackkitcommand.ApplicationReleaseCatalogOperation(step)
+// requireApplicationUpdateRelease refuses the update, database move, rollback or
+// finalize before dispatch on a pinned StackKits release whose catalog does not
+// dispatch its operation (application-release.update, .database-move, .rollback,
+// .finalize).
+func requireApplicationUpdateRelease(release stackkitrelease.Release, operation string) error {
 	catalog, err := release.AdvancedOperations()
 	if err == nil {
 		err = catalog.Dispatchable(operation)
@@ -263,7 +365,8 @@ func requireApplicationUpdateRelease(release stackkitrelease.Release, step strin
 // issueApplicationUpdateCapability mints the one application-release.update
 // capability of this update: the deployment's StackKit stack and local Owner
 // from its trust binding, and exactly the admitted use case, release tag,
-// digest and tested or untested kind, valid for at most 15 minutes.
+// digest and tested or untested kind, for a database move also its component,
+// valid for at most 15 minutes.
 func issueApplicationUpdateCapability(ctx context.Context, issuer AdvancedIssuer, req StackKitLifecycleRequest) (advancedissuer.Capability, error) {
 	if req.ApplicationReleaseStep != "" {
 		// A rollback or finalize acts only inside the owner-signed record of
@@ -293,17 +396,19 @@ func issueApplicationUpdateCapability(ctx context.Context, issuer AdvancedIssuer
 		// The capability never outlives the claim's window: it is capped to the
 		// time left until the verified claim's execute-before, failing closed
 		// when none is left, and carries the claim's fence.
-		if req.automaticClaim == nil {
+		if req.automaticClaim == nil || !matchesAutomaticUpdateClaim(req, *req.automaticClaim) {
 			return advancedissuer.Capability{}, fmt.Errorf("an automatic application update needs its verified policy claim")
 		}
-		if left := time.Until(req.automaticClaim.ExecuteBefore); left <= 0 {
+		// The central wire uses whole UTC seconds. Round down, never into
+		// the next window, and bind only values returned by the authority.
+		deadline := req.automaticClaim.ExecuteBefore.UTC().Truncate(time.Second)
+		if left := time.Until(deadline); left < time.Second {
 			return advancedissuer.Capability{}, fmt.Errorf("the automatic update claim window has passed")
 		} else if left < ttl {
 			ttl = left
 		}
-		if err := setAutomaticApplicationReleaseFence(scope, *req.automaticClaim); err != nil {
-			return advancedissuer.Capability{}, err
-		}
+		scope.ExpectedOldPlatformManifestDigest = req.automaticClaim.ExpectedOldPlatformManifestDigest
+		scope.ExecuteBefore = deadline.Format(time.RFC3339)
 	}
 	if req.ApplicationTestFault != "" {
 		// Signed into the capability: the node reads the stage only from the
@@ -313,7 +418,7 @@ func issueApplicationUpdateCapability(ctx context.Context, issuer AdvancedIssuer
 	return issuer.Issue(ctx, advancedissuer.Request{
 		TenantID: req.TenantID, DeploymentID: req.StackID, StackID: stackID, OwnerRef: binding.OwnerRef,
 		Operations: []string{advancedissuer.OperationApplicationReleaseUpdate}, TTL: ttl,
-		ApplicationRelease: scope,
+		ApplicationRelease: scope, ApplicationComponentRef: req.ApplicationComponentRef,
 	})
 }
 
@@ -339,7 +444,7 @@ func applicationUpdateOutcome(step string, commandResult map[string]interface{},
 		return nil
 	}
 	projected := map[string]interface{}{"result": outcome}
-	for _, key := range []string{"reason_code", "operation_id", "workload_ref", "operation_state", "open_operation_id", "open_operation_state"} {
+	for _, key := range []string{"reason_code", "operation_id", "workload_ref", "operation_state", "open_operation_id", "open_operation_state", "component_ref", "database_product"} {
 		if value := strings.TrimSpace(stringFromInterface(document[key])); value != "" {
 			projected[key] = value
 		}
@@ -352,6 +457,9 @@ func applicationUpdateOutcome(step string, commandResult map[string]interface{},
 		if version := strings.TrimSpace(stringFromInterface(release["version"])); version != "" {
 			projected[key] = map[string]interface{}{"version": version, "digest": strings.TrimSpace(stringFromInterface(release["digest"]))}
 		}
+	}
+	if verification := databaseVerification(document["database_verification"]); verification != nil {
+		projected["database_verification"] = verification
 	}
 	if next := applicationReleaseNextActions(projected); len(next) != 0 {
 		projected["next_actions"] = next
@@ -393,7 +501,7 @@ func applicationFinalizeOutcome(commandResult map[string]interface{}, success bo
 	if success && strings.TrimSpace(stringFromInterface(document["state"])) == stackkitcommand.ApplicationReleaseFinalizedState {
 		projected["result"] = ApplicationUpdateFinalized
 	}
-	for wire, key := range map[string]string{"operationId": "operation_id", "workloadRef": "workload_ref", "state": "operation_state"} {
+	for wire, key := range map[string]string{"operationId": "operation_id", "workloadRef": "workload_ref", "state": "operation_state", "componentRef": "component_ref", "databaseProduct": "database_product"} {
 		if value := strings.TrimSpace(stringFromInterface(document[wire])); value != "" {
 			projected[key] = value
 		}
@@ -402,6 +510,28 @@ func applicationFinalizeOutcome(commandResult map[string]interface{}, success bo
 		if version := strings.TrimSpace(stringFromInterface(document[wire])); version != "" {
 			projected[key] = map[string]interface{}{"version": version}
 		}
+	}
+	if verification := databaseVerification(document["databaseVerification"]); verification != nil {
+		projected["database_verification"] = verification
+	}
+	return projected
+}
+
+// databaseVerification projects what the node compared after a database move:
+// the counts and its one-line summary, nothing of the data.
+func databaseVerification(value interface{}) map[string]interface{} {
+	document, _ := value.(map[string]interface{})
+	projected := map[string]interface{}{}
+	for _, key := range []string{"databases", "tables", "rows"} {
+		if count, ok := document[key].(float64); ok && count >= 0 {
+			projected[key] = count
+		}
+	}
+	if summary := strings.TrimSpace(stringFromInterface(document["summary"])); summary != "" && len(summary) <= 500 {
+		projected["summary"] = summary
+	}
+	if len(projected) == 0 {
+		return nil
 	}
 	return projected
 }
@@ -431,12 +561,13 @@ func findApplicationUpdateResult(value interface{}, apiVersion string, depth int
 	return nil
 }
 
-// setAutomaticApplicationReleaseFence signs the claim's old manifest digest
-// and execute-before into the capability scope. The pinned StackKits release
-// (github.com/kombifyio/stackkits v0.62.9) predates the fields
-// wire.ApplicationRelease.ExpectedOldPlatformManifestDigest and ExecuteBefore,
-// so until the pin moves to the release that carries them this refuses: an
-// automatic update without a signed fence is never issued.
-func setAutomaticApplicationReleaseFence(_ *wire.ApplicationRelease, _ appupdateauthority.PolicyClaim) error {
-	return ErrAutomaticFenceNeedsStackKitsPin
+// The job payload selects the claim. It cannot supply an alternative scope.
+func matchesAutomaticUpdateClaim(req StackKitLifecycleRequest, claim appupdateauthority.PolicyClaim) bool {
+	requested, err := time.Parse(time.RFC3339, req.AutomaticExecuteBefore)
+	return err == nil && requested.Equal(claim.ExecuteBefore) &&
+		req.AutomaticPolicyAuthorized && !req.OwnerApproved && validateAutomaticApplicationUpdate(req) == nil &&
+		claim.ID == req.AutomaticPolicyClaimID && claim.TenantID == req.TenantID && claim.ServerID == req.ManagedRuntimeServerID &&
+		claim.WorkloadRef == req.WorkloadRef && claim.ExpectedOldPlatformManifestDigest == req.ExpectedOldPlatformManifestDigest &&
+		claim.TargetIndexDigest == req.ApplicationDigest && automaticManifestDigestPattern.MatchString(claim.TargetPlatformManifestDigest) &&
+		claim.QualificationReceiptSHA256 != ""
 }

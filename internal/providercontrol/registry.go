@@ -20,15 +20,17 @@ type Registry struct {
 }
 
 type registeredAdapter struct {
-	providerID    string
-	createRegion  func(string, string) (string, error)
-	crashReadOnly CrashRecoverableReadOnlyExecutor
-	crashMutation CrashRecoverableMutationExecutor
-	crashRecovery CrashRecoveryCapability
-	atMostOnce    AtMostOnceProvisionExecutor
-	reconcile     ExactHandleReconcileExecutor
-	resolution    ProvisionResolutionProvider
-	manifestHash  string
+	providerID         string
+	createRegion       func(string, string) (string, error)
+	capacityCheck      func(context.Context, ProviderCapacityRequirement) (ProviderCapacityProbeResult, error)
+	invalidateCapacity func(region string)
+	crashReadOnly      CrashRecoverableReadOnlyExecutor
+	crashMutation      CrashRecoverableMutationExecutor
+	crashRecovery      CrashRecoveryCapability
+	atMostOnce         AtMostOnceProvisionExecutor
+	reconcile          ExactHandleReconcileExecutor
+	resolution         ProvisionResolutionProvider
+	manifestHash       string
 	// continuationManifestHashes is an explicit allow-list for historical
 	// manifests that can be resumed only at a read-only, post-dispatch phase.
 	// Keeping this separate from manifestHash makes it impossible for a stale
@@ -199,10 +201,61 @@ func (r *Registry) RegisterAtMostOnceProvision(adapterID string, executor AtMost
 			registered := r.adapters[adapterID]
 			registered.providerID = providerID
 			registered.createRegion = resolver.ProviderCreateRegion
+			if checker, ok := executor.(ProviderCapacityChecker); ok {
+				registered.capacityCheck = checker.CheckCreateCapacity
+			}
+			if invalidator, ok := executor.(ProviderCapacityCacheInvalidator); ok {
+				registered.invalidateCapacity = invalidator.InvalidateCapacityCache
+			}
 			r.adapters[adapterID] = registered
 		}
 	}
 	return nil
+}
+
+func (r *Registry) hasPrimaryCreateRegion(provider string) bool {
+	if r == nil {
+		return false
+	}
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	for _, adapter := range r.adapters {
+		if adapter.providerID == provider && adapter.createRegion != nil {
+			return true
+		}
+	}
+	return false
+}
+
+func (r *Registry) capacityChecker(provider string) func(context.Context, ProviderCapacityRequirement) (ProviderCapacityProbeResult, error) {
+	if r == nil {
+		return nil
+	}
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	for _, adapter := range r.adapters {
+		if adapter.providerID == provider && adapter.capacityCheck != nil {
+			return adapter.capacityCheck
+		}
+	}
+	return nil
+}
+
+func (r *Registry) invalidateCapacityCache(provider, region string) {
+	if r == nil {
+		return
+	}
+	r.mu.RLock()
+	var invalidators []func(string)
+	for _, adapter := range r.adapters {
+		if adapter.providerID == provider && adapter.invalidateCapacity != nil {
+			invalidators = append(invalidators, adapter.invalidateCapacity)
+		}
+	}
+	r.mu.RUnlock()
+	for _, invalidate := range invalidators {
+		invalidate(region)
+	}
 }
 
 // ProvisionResolutionProviderForOperation returns a read/evidence-only view

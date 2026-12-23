@@ -85,6 +85,7 @@ type StackAppliedState struct {
 // it only re-verifies an existing row whose recorded release equals Release,
 // because the Verify names its own release, not the one that applied.
 type AppliedStateVerification struct {
+	SourceCommandID string
 	TenantID        string
 	StackID         string
 	ScopeNodeRef    string
@@ -263,6 +264,9 @@ func (s *PostgresStore) RecordAppliedStateVerification(ctx context.Context, v Ap
 				return err
 			}
 		}
+		if err := captureInspectionPlacement(ctx, tx, tenantID, stackID, jobID, v.SourceCommandID, v.ApplyResultHash, now); err != nil {
+			return err
+		}
 		if scope != "" {
 			return nil
 		}
@@ -399,7 +403,7 @@ func (s *PostgresStore) StackChangeSince(ctx context.Context, tenantID, stackID,
 			WHERE tenant_id = $1 AND (
 				(stack_id = $2 AND type = 'destroy' AND state IN ('pending', 'running'))
 				OR (stack_id = $2 AND started_at IS NOT NULL AND started_at > $3 AND (
-					type IN ('deploy', 'destroy', 'drift_resolve', 'workload_relocation', 'support_ionos_memory_replacement')
+					type IN ('deploy', 'destroy', 'drift_resolve', 'workload_relocation', 'workload_relocation_unwind', 'support_ionos_memory_replacement')
 					OR (type = 'stackkit_lifecycle'
 						AND COALESCE(payload_json->>'operation', '') NOT IN (SELECT jsonb_array_elements_text($4::jsonb))
 						AND COALESCE(payload_json->>'dry_run', 'false') <> 'true'

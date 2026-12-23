@@ -113,12 +113,13 @@ func IsKnownKitSlug(slug string) bool {
 // owns the projection onto the kit seed. Owner identity deliberately never
 // travels here — it is a separate custody handoff.
 type WizardIntent struct {
-	Schema     string   `json:"schema"`
-	RunKind    string   `json:"run_kind"`
-	HomelabID  string   `json:"homelab_id,omitempty"`
-	Name       string   `json:"name"`
-	DomainBase string   `json:"domain_base,omitempty"`
-	Goals      []string `json:"goals,omitempty"`
+	Schema           string            `json:"schema"`
+	RunKind          string            `json:"run_kind"`
+	HomelabID        string            `json:"homelab_id,omitempty"`
+	Name             string            `json:"name"`
+	DomainBase       string            `json:"domain_base,omitempty"`
+	Goals            []string          `json:"goals,omitempty"`
+	PlatformServices map[string]string `json:"platform_services,omitempty"`
 	// ProfileExpansions records deferred wishes separately from executable goals.
 	ProfileExpansions []ProfileExpansion `json:"profile_expansions,omitempty"`
 	Server            ServerIntent       `json:"server"`
@@ -154,8 +155,6 @@ type WizardIntent struct {
 	// UseCaseAccess preserves desired private reach and audience per selected goal.
 	// It never grants permissions without a release-supported node projection.
 	UseCaseAccess map[string]UseCaseAccessIntent `json:"use_case_access,omitempty"`
-	// Backup records the owner's explicit backup choices for a new deployment.
-	Backup BackupIntent `json:"backup,omitempty"`
 	// DashboardSurface records where the owner manages the homelab day to
 	// day: tool-native, self-hosted-homepage or kombify-native. Empty keeps
 	// the recorded choice (or none for older clients).
@@ -170,6 +169,17 @@ type WizardIntent struct {
 	// was shown. The run revalidates it against a fresh snapshot before it
 	// writes any node binding (owner decision D2).
 	LayoutRecommendation *LayoutRecommendationAcceptance `json:"layout_recommendation,omitempty"`
+	// CloudDataConsent names the workloads whose data the person consents to
+	// keep on the Cloud site the accepted layout places them on ("Keep
+	// {app}'s data on {server}"). It is valid only with LayoutRecommendation
+	// and only for workloads the accepted record marks cloud_data; StackKits
+	// writes the data binding and its cloud-copy policy from it.
+	CloudDataConsent []string `json:"cloud_data_consent,omitempty"`
+	// WorkloadSites maps a workload to the Cloud site the accepted layout
+	// places it on. It is never client input: only the run handler and the
+	// layout preview set it from a layout record, and Home placements are not
+	// listed (StackKits defaults them to Home's site).
+	WorkloadSites map[string]string `json:"-"`
 	// InstallZone is the kombify.me install zone (<base>.kombify.me) that the
 	// run handler registered for this run's stack binding before projection
 	// (RequiresInstallZone). It is never client input: the wire shape omits
@@ -178,14 +188,14 @@ type WizardIntent struct {
 }
 
 // RequiresInstallZone reports whether a found run needs a kombify.me install
-// zone as its identity origin: a Basement on the person's own server with
-// remote access and no domain of the person's own. Local access keeps the
-// LAN origin lab.home, and an own domain is never replaced.
+// zone as its sign-in origin: a Basement on the person's own server without an
+// own domain and not explicitly set to local-only. Only explicit local access
+// keeps lab.home, and an own domain is never replaced.
 func RequiresInstallZone(intent WizardIntent) bool {
 	return intent.KitAssignment.Mode == KitAssignmentFound &&
 		intent.KitAssignment.KitSlug == KitSlugBasement &&
 		strings.TrimSuffix(strings.TrimSpace(intent.DomainBase), ".") == "" &&
-		intent.Access.Mode == AccessModeRemotePrivate &&
+		intent.Access.IsRemote() &&
 		strings.TrimSpace(intent.Server.Transport) != TransportKombifyCloud
 }
 
@@ -202,22 +212,37 @@ type LayoutRecommendationAcceptance struct {
 	ProposalDigest string `json:"proposal_digest"`
 }
 
-// OffsiteBackupCapability is the Cloud Kit capability that binds a
-// kombify-custodied off-site object repository for scheduled backups.
-const OffsiteBackupCapability = "offsite-object-backup"
-
-// BackupIntent carries the owner's backup choices. Offsite selects the Cloud
-// Kit off-site object backup; it is never enabled implicitly.
-type BackupIntent struct {
-	Offsite bool `json:"offsite,omitempty"`
-}
-
 // AccessIntent captures the default private reachability and explicit public
-// service publications. An empty mode is the backwards-compatible local
-// default for older clients.
+// service publications. Under D-2026-12-16-06 local-only is never implicit:
+// an empty Mode (including stored pre-cutover intents whose access.mode was
+// omitted) resolves to AccessModeRemotePrivate via EffectiveMode. Stored
+// already-projected specs keep their saved domain on join/extend, while a
+// stored found intent with empty mode requires an allocated install zone or
+// explicit domain (failing closed if none can be allocated).
 type AccessIntent struct {
 	Mode         string                     `json:"mode,omitempty"`
 	Publications []ServicePublicationIntent `json:"publications,omitempty"`
+}
+
+// EffectiveMode is the single predicate resolving AccessIntent.Mode:
+// explicit AccessModeLocal stays local-only; empty or AccessModeRemotePrivate
+// resolves to AccessModeRemotePrivate.
+func (intent AccessIntent) EffectiveMode() string {
+	if strings.ToLower(strings.TrimSpace(intent.Mode)) == AccessModeLocal {
+		return AccessModeLocal
+	}
+	return AccessModeRemotePrivate
+}
+
+// IsLocalOnly reports whether the operator explicitly chose local-only mode.
+func (intent AccessIntent) IsLocalOnly() bool {
+	return intent.EffectiveMode() == AccessModeLocal
+}
+
+// IsRemote reports whether the intent uses remote-private access (default when
+// Mode is empty or explicitly AccessModeRemotePrivate).
+func (intent AccessIntent) IsRemote() bool {
+	return intent.EffectiveMode() == AccessModeRemotePrivate
 }
 
 // ServicePublicationIntent is an explicit request to publish one service.
@@ -246,10 +271,14 @@ type PlannedPersonIntent struct {
 // ServerIntent describes the server being onboarded by this run.
 type ServerIntent struct {
 	// ExistingServerID selects an already enrolled, unassigned canonical Guard
-	// server: the first installation of a found run, or the new node of a join
-	// run. It is Homelab orchestration intent, never a field in the StackKits
-	// specification.
+	// server: the first installation of a found run (Home node for Modern
+	// Homelab), or the new node of a join run. It is Homelab orchestration
+	// intent, never a field in the StackKits specification.
 	ExistingServerID string `json:"existing_server_id,omitempty"`
+	// CloudServerID selects the already enrolled, unassigned Cloud VPS Guard
+	// server bound to `cloud-edge` when founding a `modern-homelab` deployment
+	// alongside ExistingServerID (`home-main`). Never enters the StackSpec.
+	CloudServerID string `json:"cloud_server_id,omitempty"`
 	// Roles uses Architecture v2 vocabulary; empty defaults to the seed's
 	// own first node on "found" and to a worker on "join".
 	Roles []string `json:"roles,omitempty"`
@@ -308,8 +337,11 @@ func (intent WizardIntent) Validate() error {
 	default:
 		return fmt.Errorf("specv2: kit_assignment.mode must be %q, %q or %q", KitAssignmentFound, KitAssignmentJoin, KitAssignmentExtend)
 	}
+	if len(intent.PlatformServices) > 0 && intent.KitAssignment.Mode != KitAssignmentFound {
+		return fmt.Errorf("platform services require a new deployment")
+	}
 	profiles := map[string][]string{
-		"infinity":        {"photos", "media", "smart-home", "ai", "game", "network", "automation", "marketplace"},
+		"infinity":        {"photos", "media", "smart-home", "ai", "game", "automation", "marketplace"},
 		"self-employed":   {"automation", "ai"},
 		"family":          {"smart-home", "photos", "media"},
 		"documents-media": {"photos", "media"},
@@ -337,6 +369,9 @@ func (intent WizardIntent) Validate() error {
 			return fmt.Errorf("specv2: layout_recommendation needs an id and its sha256 proposal digest")
 		}
 	}
+	if err := validateCloudDataConsent(intent); err != nil {
+		return err
+	}
 	for _, role := range intent.Server.Roles {
 		if NormalizeRole(role) == "" {
 			return fmt.Errorf("specv2: unknown server role %q", role)
@@ -348,6 +383,21 @@ func (intent WizardIntent) Validate() error {
 		}
 		if transport := strings.TrimSpace(intent.Server.Transport); transport != "" && transport != TransportInstallCommand {
 			return fmt.Errorf("specv2: existing_server_id cannot request provisioning or reconnection")
+		}
+	}
+	if cloudServerID := strings.TrimSpace(intent.Server.CloudServerID); cloudServerID != "" {
+		if intent.KitAssignment.Mode != KitAssignmentFound || intent.KitAssignment.KitSlug != KitSlugModern {
+			return fmt.Errorf("specv2: cloud_server_id is available only when founding a %s deployment", KitSlugModern)
+		}
+		homeServerID := strings.TrimSpace(intent.Server.ExistingServerID)
+		if homeServerID == "" {
+			return fmt.Errorf("specv2: cloud_server_id requires existing_server_id for the Home node")
+		}
+		if cloudServerID == homeServerID {
+			return fmt.Errorf("specv2: cloud_server_id must be a different server from existing_server_id")
+		}
+		if transport := strings.TrimSpace(intent.Server.Transport); transport != "" && transport != TransportInstallCommand {
+			return fmt.Errorf("specv2: cloud_server_id cannot request provisioning or reconnection")
 		}
 	}
 	for slug, settings := range intent.UseCaseSettings {
@@ -423,9 +473,6 @@ func (intent WizardIntent) Validate() error {
 	}
 	if err := validateWorkloadBootstrapLevels(intent.WorkloadBootstrapLevels, intent.Goals); err != nil {
 		return err
-	}
-	if intent.Backup.Offsite && (intent.KitAssignment.Mode != KitAssignmentFound || intent.KitAssignment.KitSlug != KitSlugCloud) {
-		return fmt.Errorf("specv2: backup.offsite is available only when founding a %s deployment", KitSlugCloud)
 	}
 	return nil
 }
@@ -506,4 +553,32 @@ func NormalizeRole(role string) string {
 	default:
 		return ""
 	}
+}
+
+// validateCloudDataConsent admits consent only beside an accepted layout and
+// only as distinct workload contract IDs.
+func validateCloudDataConsent(intent WizardIntent) error {
+	if intent.KitAssignment.Mode == KitAssignmentFound && (len(intent.CloudDataConsent) > 0 || len(intent.WorkloadSites) > 0) {
+		// Only an extend or join run carries an accepted layout.
+		return fmt.Errorf("specv2: cloud placement requires an extend or join run")
+	}
+	if len(intent.CloudDataConsent) == 0 {
+		return nil
+	}
+	// A client carries consent only beside the accepted layout; the layout
+	// preview's verification sets the sites itself and never stores either.
+	if intent.LayoutRecommendation == nil && len(intent.WorkloadSites) == 0 {
+		return fmt.Errorf("specv2: cloud_data_consent requires layout_recommendation")
+	}
+	seen := make(map[string]bool, len(intent.CloudDataConsent))
+	for _, id := range intent.CloudDataConsent {
+		if !workloadContractID.MatchString(id) {
+			return fmt.Errorf("specv2: cloud_data_consent names an invalid workload %q", id)
+		}
+		if seen[id] {
+			return fmt.Errorf("specv2: cloud_data_consent repeats workload %q", id)
+		}
+		seen[id] = true
+	}
+	return nil
 }

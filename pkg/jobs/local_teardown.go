@@ -52,6 +52,9 @@ type LocalStackKitTeardownAuthority struct {
 	// compare its plan with another intent (binding_mismatch at resolvedPlan).
 	// Empty in an authority recorded before this field keeps the default.
 	SpecPath string `json:"spec_path,omitempty"`
+	// WorkingDirectory is the folder of the home on its server, from the
+	// stack's binding. Empty names the folder Homelab installs into.
+	WorkingDirectory string `json:"working_directory,omitempty"`
 }
 
 type LocalStackKitTeardownServerAuthority struct {
@@ -355,7 +358,15 @@ func removeLocalStackKitWorkloadsWithRelease(ctx context.Context, cfg *Provision
 		}
 		authority.Servers = reachable
 	}
-	if persisted, exists := job.Snapshot().Result[LocalStackKitRemovalEvidenceResultField]; exists {
+	return removeTeardownWorkloads(ctx, cfg, job, authority, release, LocalStackKitRemovalEvidenceResultField, job.ID)
+}
+
+// removeTeardownWorkloads removes every workload of one Apply authority on its
+// nodes and records StackKits' removal evidence in evidenceField. A job that
+// already holds that evidence only validates it. Command ids are
+// <commandPrefix>-remove-<n>.
+func removeTeardownWorkloads(ctx context.Context, cfg *ProvisionConfig, job *Job, authority LocalStackKitTeardownAuthority, release stackkitrelease.Release, evidenceField, commandPrefix string) error {
+	if persisted, exists := job.Snapshot().Result[evidenceField]; exists {
 		return validatePersistedLocalRemovalEvidence(authority, persisted)
 	}
 	evidenceSet := make([]interface{}, 0)
@@ -368,11 +379,12 @@ func removeLocalStackKitWorkloadsWithRelease(ctx context.Context, cfg *Provision
 				TenantID: authority.TenantID, OwnerID: authority.OwnerID, AgentID: server.AgentID,
 				Operation: StackKitLifecycleRemove, OwnerApproved: true, StackKit: authority.StackKit,
 				NodeRef: workload.NodeRef, WorkloadRef: workload.WorkloadRef, SpecPath: authority.SpecPath,
+				WorkingDirectory: authority.WorkingDirectory,
 			})
 			if err != nil {
 				return err
 			}
-			command, err := stackKitLifecycleCommand(fmt.Sprintf("%s-remove-%d", job.ID, commandIndex), request, release)
+			command, err := stackKitLifecycleCommand(fmt.Sprintf("%s-remove-%d", commandPrefix, commandIndex), request, release)
 			if err != nil {
 				return err
 			}
@@ -405,7 +417,7 @@ func removeLocalStackKitWorkloadsWithRelease(ctx context.Context, cfg *Provision
 		}
 	}
 	job.mutateResult(func(result map[string]interface{}) {
-		result[LocalStackKitRemovalEvidenceResultField] = evidenceSet
+		result[evidenceField] = evidenceSet
 	})
 	return nil
 }

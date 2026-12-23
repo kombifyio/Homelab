@@ -59,6 +59,17 @@
   </div>
 {/if}
 
+{#if creation.modernFailureSentence}
+  <div
+    class="bg-primary/10 border border-primary/25 rounded-xl p-4 mb-4"
+    data-testid="modern-link-failure-summary"
+  >
+    <p class="text-sm font-medium text-foreground">
+      {creation.modernFailureSentence}
+    </p>
+  </div>
+{/if}
+
 {#if creation.retryError}
   <ErrorCallout
     class="mb-4"

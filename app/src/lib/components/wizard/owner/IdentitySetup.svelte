@@ -15,9 +15,14 @@
     trustedIdentityActivationUrl,
     type HomelabIdentityStatus,
     type HouseholdPlannedPerson,
+    type HouseholdApp,
+    householdApps,
   } from "#lib/api/homelabIdentity.js";
   import { ownerUsernameFromEmail } from "#lib/wizard/session-owner.js";
-  import { tr, stateLabel } from "#lib/i18n.svelte.js";
+  import { tr, stateLabel, getLocale } from "#lib/i18n.svelte.js";
+  import OwnerReadiness from "./OwnerReadiness.svelte";
+  import HouseholdAppPicker from "./HouseholdAppPicker.svelte";
+  import { householdAppLabel } from "./household-app-label.js";
   /**
    * `all` is the post-creation card. The Homelab settings wizard shows the
    * owner sign-in (`owner`) and the household (`household`) as separate
@@ -35,9 +40,26 @@
   let busy = $state(false);
   let error = $state("");
   let activationUrl = $state<string | null>(null);
-  let invitations = $state<Record<string, string>>({});
-  let prepared = $state<Record<string, boolean>>({});
+  let invitations = $state<Record<string, { url: string; until: number }>>({});
+  let expiration: ReturnType<typeof setTimeout> | undefined;
+  let expired = $state<Record<string, boolean>>({});
+  function expireLinks() {
+    if (expiration) clearTimeout(expiration);
+    let next = Infinity;
+    const now = Date.now();
+    for (const [ref, invite] of Object.entries(invitations)) {
+      if (invite.until <= now) {
+        delete invitations[ref];
+        delete prepared[ref];
+        expired[ref] = true;
+        if (copied === ref) copied = "";
+      } else next = Math.min(next, invite.until);
+    }
+    if (Number.isFinite(next)) expiration = setTimeout(expireLinks, Math.min(next - now, 2147483647));
+  }
+  let prepared = $state<Record<string, HouseholdApp[]>>({});
   let copied = $state("");
+  let editUncertain = $state(false);
   let timer: ReturnType<typeof setInterval> | undefined;
   let polls = 0;
   let destroyed = false;
@@ -48,6 +70,20 @@
     try {
       const next = await getHomelabIdentity(deploymentId);
       if (destroyed) return;
+      // A fresh read takes precedence over a previously prepared invitation.
+      for (const ref of Object.keys(invitations)) {
+        const planned = next.household.planned_people?.find((person) => person.client_ref === ref);
+        const current = next.household.members?.find((m) =>
+          planned?.email && m.email?.toLowerCase() === planned.email.toLowerCase());
+        if (next.owner.status !== "active" || next.owner.origin !== status?.owner.origin ||
+            !planned || current?.status === "active" || (!current && !next.household.members_incomplete)) {
+          delete invitations[ref];
+          if (copied === ref) copied = "";
+        }
+      }
+      prepared = {};
+      editUncertain = false;
+      expireLinks();
       status = next;
       error = "";
       if (next.owner.status === "active" || next.owner.status === "expired") {
@@ -55,6 +91,7 @@
         if (timer) clearInterval(timer);
       }
     } catch {
+      editUncertain = true;
       if (!destroyed) error = tr("wizard.identity.statusError");
     } finally {
       if (!destroyed) loading = false;
@@ -109,34 +146,106 @@
       busy = false;
     }
   }
-  async function invite(person: HouseholdPlannedPerson) {
-    if (!person.email?.trim()) return;
+  function scopeLabel(apps?: string[] | null, allApps?: boolean) {
+    if (allApps) return tr("wizard.identity.allApps");
+    if (!apps) return tr("wizard.identity.unknownApps");
+    if (!apps.length) return tr("wizard.identity.noApps");
+    return new Intl.ListFormat(getLocale()).format(apps.map(householdAppLabel));
+  }
+  function editableMember(snapshot: HomelabIdentityStatus, person: HouseholdPlannedPerson) {
+    if (snapshot.owner.status !== "active" || snapshot.household.members_incomplete || !person.email) return null;
+    const matches = snapshot.household.members?.filter(
+      (item) => item.email?.toLowerCase() === person.email?.toLowerCase(),
+    );
+    const member = matches?.length === 1 ? matches[0] : null;
+    const apps = member?.apps;
+    if (!member?.username || member.status !== "active" || member.all_apps ||
+        !Array.isArray(apps) || new Set(apps).size !== apps.length ||
+        !apps.every((app): app is HouseholdApp => householdApps.some((choice) => choice === app))) {
+      return null;
+    }
+    return { username: member.username, apps };
+  }
+
+  async function invite(
+    person: HouseholdPlannedPerson,
+    apps: HouseholdApp[],
+    previous?: { username: string; apps: HouseholdApp[] },
+  ) {
+    if (!person.email?.trim() || !apps.length || busy || loading ||
+        status?.owner.status !== "active" || status.household.members_incomplete || editUncertain) return;
     busy = true;
     error = "";
     try {
+      // Only replace an active member's reviewed selection. A stale, incomplete
+      // or unrepresentable read needs a fresh review before another attempt.
+      if (previous) {
+        const next = await getHomelabIdentity(deploymentId);
+        if (destroyed) return;
+        const current = editableMember(next, person);
+        if (!current || current.username !== previous.username ||
+            next.owner.origin !== status.owner.origin ||
+            current.apps.length !== previous.apps.length ||
+            !previous.apps.every((app) => current.apps.includes(app))) {
+          editUncertain = true;
+          error = tr("wizard.identity.reviewApps");
+          return;
+        }
+      }
+      const username = previous?.username ?? ownerUsernameFromEmail(person.email);
       const result = await inviteHomelabMember(deploymentId, {
         ...person,
-        username: ownerUsernameFromEmail(person.email),
+        username,
+        apps,
       });
+      if (destroyed) return;
       const target = trustedIdentityActivationUrl({
         ...result,
         origin: status?.owner.origin,
       });
-      prepared = { ...prepared, [person.client_ref]: true };
-      if (target) invitations = { ...invitations, [person.client_ref]: target };
-      else if (result.status !== "active" && result.status !== "pending")
+      if (
+        result.username !== username || result.client_ref !== person.client_ref ||
+        result.email?.toLowerCase() !== person.email.toLowerCase() ||
+        (previous && (result.status !== "active" || result.activation_url)) ||
+        (!target && result.status !== "active") ||
+        result.apps?.length !== apps.length ||
+        !apps.every((app) => result.apps.includes(app))
+      ) {
+        if (previous) editUncertain = true;
+        error = tr(previous ? "wizard.identity.reviewApps" : "wizard.identity.invitationError");
+        return;
+      }
+      if (previous) {
+        const member = status.household.members.find((item) => item.username === previous.username);
+        if (member) member.apps = result.apps;
+        delete prepared[person.client_ref];
+        return;
+      }
+      const until = Date.parse(result.expires_at ?? "");
+      if (target && (!Number.isFinite(until) || until <= Date.now())) {
         error = tr("wizard.identity.invitationError");
+        return;
+      }
+      copied = "";
+      delete expired[person.client_ref];
+      prepared[person.client_ref] = result.apps;
+      if (target) {
+        invitations[person.client_ref] = { url: target, until };
+        expireLinks();
+      }
     } catch {
-      error = tr("wizard.identity.invitationError");
+      if (previous) editUncertain = true;
+      error = tr(previous ? "wizard.identity.reviewApps" : "wizard.identity.invitationError");
     } finally {
       busy = false;
     }
   }
   async function copyInvitation(person: HouseholdPlannedPerson) {
+    expireLinks();
     const invitation = invitations[person.client_ref];
     if (!invitation) return;
     try {
-      await navigator.clipboard.writeText(invitation);
+      await navigator.clipboard.writeText(invitation.url);
       copied = person.client_ref;
     } catch {
       error = tr("wizard.identity.copyError");
@@ -149,6 +258,7 @@
     destroyed = true;
     if (timer) clearInterval(timer);
     activationUrl = null;
+    if (expiration) clearTimeout(expiration);
     invitations = {};
   });
 </script>
@@ -177,6 +287,7 @@
     {:else if status?.owner.status === "active"}<p class="ready">
         <Check size={17} aria-hidden="true" />{tr("wizard.identity.active")}
       </p>
+      <OwnerReadiness owner={status.owner} {deploymentId} onChanged={refresh} />
     {:else}<p>
         {tr(
           status?.owner.status === "expired"
@@ -223,6 +334,9 @@
       {tr("wizard.identity.destination")} <span>{status.owner.origin}</span>
     </p>{/if}
   {:else}
+    <button type="button" class="quiet" disabled={busy || loading} onclick={refresh}>
+      <RefreshCw size={14} aria-hidden="true" />{tr("wizard.identity.check")}
+    </button>
     <div aria-live="polite">
       {#if loading && !status}<p>{tr("wizard.identity.loading")}</p>{/if}
       {#if error}<p class="error" role="alert">{error}</p>{/if}
@@ -246,6 +360,7 @@
             <strong>{member.display_name || member.username}</strong><span
               >{member.email || member.username}</span
             >
+            <span>{scopeLabel(member.apps, member.all_apps)}</span>
           </div>
           <span>{member.status ? stateLabel(member.status) : ""}</span>
         </div>
@@ -267,13 +382,22 @@
         )}
       </p>
       {#each status.household.planned_people as person (person.client_ref)}
+        {@const member = status.household.members?.find((item) => person.email && item.email?.toLowerCase() === person.email.toLowerCase())}
+        {@const editable = editableMember(status, person)}
+        {@const link = invitations[person.client_ref]}
+        {@const confirmed = prepared[person.client_ref]}
         <div class="person">
           <div>
             <strong>{person.name || person.email}</strong><span
               >{person.email || tr("wizard.identity.emailNeeded")}</span
             >
+            {#if member || prepared[person.client_ref]}
+              <span>{scopeLabel(confirmed ?? member?.apps, !confirmed && member?.all_apps)}</span>
+            {/if}
           </div>
-          {#if invitations[person.client_ref]}<button
+          {#if link}
+            <span>{tr("wizard.identity.linkUntil")} <time datetime={new Date(link.until).toISOString()}>{new Date(link.until).toLocaleString(getLocale())}</time></span>
+            <button
               type="button"
               class="quiet"
               onclick={() => copyInvitation(person)}
@@ -283,18 +407,32 @@
                   : "wizard.identity.copy",
               )}</button
             >
-          {:else if prepared[person.client_ref] || status.household.members?.some((member) => member.email?.toLowerCase() === person.email?.toLowerCase())}<span
-              >{tr("wizard.identity.memberReady")}</span
-            >
-          {:else}<button
-              type="button"
-              class="quiet"
-              disabled={status.owner.status !== "active" ||
-                busy ||
-                !person.email}
-              onclick={() => invite(person)}
-              >{tr("wizard.identity.invite")}</button
-            >{/if}
+          {:else if editable && !editUncertain}
+            {#key editable.apps}
+              <HouseholdAppPicker
+                name={person.name || person.email || editable.username}
+                current={editable.apps}
+                disabled={busy || loading}
+                oninvite={(apps) => invite(person, apps, editable)}
+              />
+            {/key}
+          {:else if confirmed || member?.status === "active"}
+            <span>{tr("wizard.identity.memberReady")}</span>
+          {:else if member && member.status !== "pending" && member.status !== "reenrollment-required"}
+            <span>{stateLabel(member.status || "unknown")}</span>
+          {:else if person.email && status.owner.status === "active" && !status.household.members_incomplete && !editUncertain}
+            {#if expired[person.client_ref]}<span role="status">{tr("wizard.identity.linkExpired")}</span>{/if}
+            {#if member}
+              <span>{tr(member.status === "pending" ? "wizard.identity.memberPending" : "wizard.identity.memberReenroll")}</span>
+            {/if}
+            {#key person.email}
+              <HouseholdAppPicker
+                name={person.name || person.email}
+                disabled={busy || loading}
+                oninvite={(apps) => invite(person, apps)}
+              />
+            {/key}
+          {/if}
         </div>
       {/each}
     </section>
@@ -400,6 +538,8 @@
     display: flex;
     align-items: center;
     justify-content: space-between;
+    flex-wrap: wrap;
+    overflow-wrap: anywhere;
     gap: 10px;
     padding-block: 13px;
     border-bottom: 1px solid var(--border);

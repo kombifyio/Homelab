@@ -48,7 +48,7 @@ func CanonicalStackKitName(name string) string {
 		return StackKitBasement
 	case StackKitCloud, "cloud", "cloudkit", "kombify-cloud-kit":
 		return StackKitCloud
-	case StackKitModernHomelab, "modern-kit", "homelab-advanced":
+	case StackKitModernHomelab, "modern", "modern-kit", "homelab-advanced":
 		return StackKitModernHomelab
 	case StackKitHA, "ha-homelab", "hybrid-cloud", "cloud-native", "high-availability-homelab":
 		return StackKitHA

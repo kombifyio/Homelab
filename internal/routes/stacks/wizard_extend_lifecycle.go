@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"time"
 
+	"github.com/kombifyio/homelab/internal/routes/tenantguard"
 	ksapi "github.com/kombifyio/homelab/pkg/api"
 	"github.com/kombifyio/homelab/pkg/controlplane"
 	"github.com/kombifyio/homelab/pkg/httpx"
@@ -26,6 +27,9 @@ type wizardExtendCheckpoint struct {
 	Projection     *specv2.Projection              `json:"projection"`
 	Requests       []jobs.StackKitLifecycleRequest `json:"requests"`
 	Recommendation string                          `json:"recommendation_id,omitempty"`
+	// Modern is the one Modern rollout an extension of a Modern Homelab runs
+	// as, instead of Requests.
+	Modern *jobs.ModernChange `json:"modern,omitempty"`
 }
 
 func (h wizardRunHandlers) runWizardRunningExtend(e *httpx.Event, run *wizardRunState, stack *controlplane.Stack, base map[string]any) error {
@@ -56,15 +60,26 @@ func (h wizardRunHandlers) runWizardRunningExtend(e *httpx.Event, run *wizardRun
 			return nil
 		}
 		run.captureGoalActivations(projection)
-		requests, err := h.crud.orch.PrepareWizardExtend(wikiInstallContext(e, run.ownerID, run.tenantID), run.tenantID, run.ownerID, stack.ID, run.runID, run.requestHash, base, projection.Spec)
-		if errors.Is(err, jobs.ErrManagedWikiInstallNotAdmitted) {
-			return managedWikiInstallRefusal(e)
-		}
+		modern, err := h.crud.orch.IsModernStack(e.Request.Context(), run.tenantID, run.ownerID, stack.ID)
 		if err != nil {
 			return wizardExtendUnavailable(e, err.Error())
 		}
+		var requests []jobs.StackKitLifecycleRequest
+		var change *jobs.ModernChange
+		if modern {
+			// A Modern Homelab runs the extension as one Modern rollout.
+			change = &jobs.ModernChange{RunID: run.runID, RequestDigest: run.requestHash, Operation: "use_case_add", CandidateDigest: wizardExtendSpecDigest(projection.Spec)}
+		} else {
+			requests, err = h.crud.orch.PrepareWizardExtend(wikiInstallContext(e, run.ownerID, run.tenantID), run.tenantID, run.ownerID, stack.ID, run.runID, run.requestHash, base, projection.Spec)
+			if errors.Is(err, jobs.ErrManagedWikiInstallNotAdmitted) {
+				return managedWikiInstallRefusal(e)
+			}
+			if err != nil {
+				return wizardExtendUnavailable(e, err.Error())
+			}
+		}
 		checkpoint = &wizardExtendCheckpoint{BaseDigest: wizardExtendSpecDigest(base), Projection: projection,
-			Requests: requests, Recommendation: run.layoutRecommendationID}
+			Requests: requests, Recommendation: run.layoutRecommendationID, Modern: change}
 		if handled := h.ensureWizardHomelab(e, run, stack.Name); handled {
 			return nil
 		}
@@ -98,6 +113,13 @@ func (h wizardRunHandlers) runWizardRunningExtend(e *httpx.Event, run *wizardRun
 		proof := controlplane.ManagedWikiCommitProof{}
 		if len(checkpoint.Requests) > 0 {
 			proof.Admission = checkpoint.Requests[0].WikiInstallAdmission
+		} else if checkpoint.Modern != nil {
+			// A Modern change carries no Advanced request; the managed Wiki
+			// admission is issued for this exact commit (wizard_layout.go).
+			var proofErr error
+			if proof, proofErr = managedWikiCommitProof(e, run.tenantID, run.ownerID, stack.ID, base, checkpoint.Projection.Spec, false); proofErr != nil {
+				return proofErr
+			}
 		}
 		_, err := h.crud.stackStore.CompareAndSwapStackConfig(e.Request.Context(), controlplane.StackConfigCAS{
 			ManagedWikiCommit: proof,
@@ -105,6 +127,9 @@ func (h wizardRunHandlers) runWizardRunningExtend(e *httpx.Event, run *wizardRun
 		})
 		if errors.Is(err, controlplane.ErrManagedWikiInstallNotAdmitted) {
 			return managedWikiInstallRefusal(e)
+		}
+		if refusal := tenantguard.ExecutionRefusal(err); refusal != nil {
+			return refusal
 		}
 		if errors.Is(err, controlplane.ErrConflict) {
 			return httpx.Error(e, http.StatusConflict, ksapi.ErrCodeConflict, "The homelab changed while the extension was being saved", nil)
@@ -119,6 +144,17 @@ func (h wizardRunHandlers) runWizardRunningExtend(e *httpx.Event, run *wizardRun
 	jobIDs := make([]string, 0, len(checkpoint.Requests))
 	for _, request := range checkpoint.Requests {
 		jobID, err := h.crud.orch.EnqueueStackKitLifecycle(e.Request.Context(), request)
+		if errors.Is(err, jobs.ErrManagedWikiInstallNotAdmitted) {
+			return managedWikiInstallRefusal(e)
+		}
+		if err != nil {
+			return wizardExtendUnavailable(e, "The accepted extension could not be dispatched; retry with the same Idempotency-Key")
+		}
+		jobIDs = append(jobIDs, jobID)
+		h.linkLayoutExecution(e, run, jobID)
+	}
+	if checkpoint.Modern != nil {
+		jobID, err := h.crud.orch.DispatchModernChange(e.Request.Context(), run.tenantID, run.ownerID, stack.ID, *checkpoint.Modern)
 		if errors.Is(err, jobs.ErrManagedWikiInstallNotAdmitted) {
 			return managedWikiInstallRefusal(e)
 		}

@@ -9,6 +9,8 @@ import (
 const (
 	// ProviderCentron is the stable vendor identity for Centron.
 	ProviderCentron = "centron"
+	// ProviderGCP is the stable vendor identity for Google Cloud.
+	ProviderGCP = "gcp"
 	// ProviderIONOS is the stable vendor identity for IONOS.
 	ProviderIONOS = "ionos"
 
@@ -32,7 +34,7 @@ const (
 // accepts. Adding a provider adds its identity here; everything else about it
 // is its adapter's AdapterDescriptor (internal/providercontrol) and its
 // catalog rows. This order is also the provider-name fallback scan order.
-var managedProviderIDs = []string{ProviderCentron, ProviderIONOS}
+var managedProviderIDs = []string{ProviderCentron, ProviderGCP, ProviderIONOS}
 
 // ManagedProviderIDs returns the accepted provider identities in their stable
 // order.

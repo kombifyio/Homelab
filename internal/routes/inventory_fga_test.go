@@ -15,9 +15,13 @@ import (
 	commonedgeauth "github.com/kombifyio/homelab/internal/gocommon/edgeauth"
 	"github.com/kombifyio/homelab/internal/gocommon/identity"
 	"github.com/kombifyio/homelab/internal/gocommon/servicecall"
+	"github.com/kombifyio/homelab/pkg/agent/postureagent"
+	"github.com/kombifyio/homelab/pkg/guardexec"
+	"github.com/kombifyio/homelab/pkg/guardposture"
 	"github.com/kombifyio/homelab/pkg/httpx"
 
 	"github.com/kombifyio/homelab/pkg/controlplane"
+	"github.com/kombifyio/homelab/pkg/guardbinding"
 	"github.com/kombifyio/homelab/pkg/jobs"
 	"github.com/kombifyio/homelab/pkg/middleware"
 	"github.com/kombifyio/homelab/pkg/serviceregistry"
@@ -852,8 +856,10 @@ func TestRuntimeSummaryServiceCardTerminalIsOwnerManagedRunningOnly(t *testing.T
 		}
 	}
 	for _, server := range []controlplane.ServerRuntime{
-		{ID: "server-1", TenantID: "tenant-1", OwnerSubjectID: "owner-1", StackID: "stack-1", WorkerID: "agent-1", ConnectionState: "connected"},
-		{ID: "server-2", TenantID: "tenant-1", OwnerSubjectID: "other", StackID: "stack-2", WorkerID: "agent-2", ConnectionState: "connected"},
+		{ID: "server-1", TenantID: "tenant-1", OwnerSubjectID: "owner-1", StackID: "stack-1", WorkerID: "agent-1", LeaseID: "lease-1", ConnectionState: "connected"},
+		{ID: "server-local-no-relay", TenantID: "tenant-1", OwnerSubjectID: "owner-1", StackID: "stack-1", WorkerID: "agent-local-off", ConnectionState: "connected"},
+		{ID: "server-local-relay", TenantID: "tenant-1", OwnerSubjectID: "owner-1", StackID: "stack-1", WorkerID: "agent-local-on", ConnectionState: "connected", Metadata: map[string]any{"guard_terminal_relay": true}},
+		{ID: "server-2", TenantID: "tenant-1", OwnerSubjectID: "other", StackID: "stack-2", WorkerID: "agent-2", LeaseID: "lease-2", ConnectionState: "connected"},
 	} {
 		if _, err := store.UpsertServerRuntime(ctx, server); err != nil {
 			t.Fatal(err)
@@ -865,6 +871,8 @@ func TestRuntimeSummaryServiceCardTerminalIsOwnerManagedRunningOnly(t *testing.T
 	observed := time.Now().UTC()
 	for _, service := range []controlplane.ServiceRuntime{
 		{ID: "managed-running", TenantID: "tenant-1", StackID: "stack-1", ServerID: "server-1", ServiceKey: "immich", Name: "immich", ManagementState: "managed", DesiredState: "running", ObservedState: "running", ObservedAt: &observed, Metadata: identity("immich-server")},
+		{ID: "managed-local-no-relay", TenantID: "tenant-1", StackID: "stack-1", ServerID: "server-local-no-relay", ServiceKey: "immich", Name: "immich", ManagementState: "managed", DesiredState: "running", ObservedState: "running", ObservedAt: &observed, Metadata: identity("immich-local-off")},
+		{ID: "managed-local-relay", TenantID: "tenant-1", StackID: "stack-1", ServerID: "server-local-relay", ServiceKey: "immich", Name: "immich", ManagementState: "managed", DesiredState: "running", ObservedState: "running", ObservedAt: &observed, Metadata: identity("immich-local-on")},
 		{ID: "managed-stopped", TenantID: "tenant-1", StackID: "stack-1", ServerID: "server-1", ServiceKey: "immich-ml", Name: "immich-ml", ManagementState: "managed", DesiredState: "stopped", ObservedState: "stopped", ObservedAt: &observed, Metadata: identity("immich-ml")},
 		{ID: "observed-running", TenantID: "tenant-1", StackID: "stack-1", ServerID: "server-1", ServiceKey: "stray", Name: "stray", ManagementState: "observed", ObservedState: "running", ObservedAt: &observed, Metadata: identity("stray")},
 		{ID: "foreign-running", TenantID: "tenant-1", StackID: "stack-2", ServerID: "server-2", ServiceKey: "immich", Name: "immich", ManagementState: "managed", DesiredState: "running", ObservedState: "running", ObservedAt: &observed, Metadata: identity("foreign-immich")},
@@ -874,9 +882,13 @@ func TestRuntimeSummaryServiceCardTerminalIsOwnerManagedRunningOnly(t *testing.T
 		}
 	}
 	router := httpx.NewRouter()
+	// The terminal routes bind the server-level fact; without a flag service
+	// the guard_terminal_relay flag reads off.
+	facts := &ServerTerminalFacts{}
+	facts.handlers.Store(&serverTerminalHandlers{})
 	RegisterInventoryRoutes(router, InventoryRouteConfig{RuntimeSummaryContext: func(ctx context.Context, tenant, owner string) (context.Context, string, error) {
 		return ctx, tenant, nil
-	}, ReadStore: store, Now: time.Now})
+	}, ReadStore: store, Now: time.Now, TerminalFacts: facts})
 	kid, signingKey, err := servicecall.ParseSigningKey(cloudServiceCallerFixture)
 	if err != nil {
 		t.Fatal(err)
@@ -903,6 +915,7 @@ func TestRuntimeSummaryServiceCardTerminalIsOwnerManagedRunningOnly(t *testing.T
 				Terminal struct {
 					Available bool   `json:"available"`
 					Href      string `json:"href"`
+					Reason    string `json:"reason"`
 				} `json:"terminal"`
 			} `json:"services"`
 		} `json:"services"`
@@ -916,9 +929,16 @@ func TestRuntimeSummaryServiceCardTerminalIsOwnerManagedRunningOnly(t *testing.T
 		if service.ID == "foreign-running" {
 			t.Fatalf("another owner's service reached the summary: %s", rec.Body.String())
 		}
+		// A server without a lease offers no container terminal while the
+		// guard_terminal_relay flag is off, whatever its Guard reports; each
+		// refusal names its closed reason (design 9.2).
 		wantAvailable := service.ID == "managed-running"
 		if service.Terminal.Available != wantAvailable || (service.Terminal.Href != "") != wantAvailable {
 			t.Errorf("%s terminal = %+v", service.ID, service.Terminal)
+		}
+		// Flag off: the card answers as before slice 4, without a reason.
+		if service.Terminal.Reason != "" {
+			t.Errorf("%s terminal reason with the flag off = %q", service.ID, service.Terminal.Reason)
 		}
 		if service.Catalog == nil || service.Catalog.Embed != "blocked" {
 			t.Errorf("%s catalog = %+v", service.ID, service.Catalog)
@@ -929,6 +949,53 @@ func TestRuntimeSummaryServiceCardTerminalIsOwnerManagedRunningOnly(t *testing.T
 	}
 	if want := "/services?service=managed-running&terminal=1"; !strings.Contains(rec.Body.String(), strings.ReplaceAll(want, "&", "\\u0026")) {
 		t.Errorf("terminal href missing %s: %s", want, rec.Body.String())
+	}
+
+	// Flag on: each card names its closed reason, the server's first. The
+	// leased server's managed SSH does not resolve here (no target
+	// resolver), so its terminal is not offered (F3 of the slice 4 review).
+	facts.handlers.Store(&serverTerminalHandlers{features: &terminalFlag{on: true}})
+	rec = httptest.NewRecorder()
+	router.BuildMux().ServeHTTP(rec, req)
+	result.Services.Services = nil
+	if err = json.Unmarshal(rec.Body.Bytes(), &result); err != nil {
+		t.Fatal(err)
+	}
+	for _, service := range result.Services.Services {
+		want := map[string]string{
+			"managed-running": "managed_access_unavailable", "managed-stopped": "managed_access_unavailable", "observed-running": "managed_access_unavailable",
+			"managed-local-no-relay": terminalReasonGuardNotConnected, "managed-local-relay": terminalReasonGuardNotConnected,
+		}[service.ID]
+		if service.Terminal.Available || service.Terminal.Href != "" || service.Terminal.Reason != want {
+			t.Errorf("flag on %s terminal = %+v, want reason %q", service.ID, service.Terminal, want)
+		}
+	}
+
+	// Flag off again over a server its owner left turned off (the flag was
+	// withdrawn afterwards): every open refuses turned_off, so the card
+	// offers no terminal either, still without a reason.
+	switched, err := store.GetServerRuntime(ctx, "tenant-1", "server-1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = store.ApplyServerEvent(ctx, controlplane.ServerEvent{
+		TenantID: switched.TenantID, ServerID: switched.ID, ExpectedRevision: switched.Revision, Generation: switched.Generation,
+		Authority: controlplane.ServerEventAuthorityControlPlane, Source: "test", SourceID: "test", ObservedAt: time.Now().UTC(),
+		Runtime: controlplane.ServerRuntime{Metadata: map[string]any{terminalAccessMetadataKey: terminalAccessOff}},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	facts.handlers.Store(&serverTerminalHandlers{})
+	rec = httptest.NewRecorder()
+	router.BuildMux().ServeHTTP(rec, req)
+	result.Services.Services = nil
+	if err = json.Unmarshal(rec.Body.Bytes(), &result); err != nil {
+		t.Fatal(err)
+	}
+	for _, service := range result.Services.Services {
+		if service.Terminal.Available || service.Terminal.Href != "" || service.Terminal.Reason != "" {
+			t.Errorf("flag off, stored off: %s terminal = %+v", service.ID, service.Terminal)
+		}
 	}
 
 	terminals := &serverTerminalHandlers{services: store}
@@ -1030,5 +1097,220 @@ func TestServiceActionKeyNamesOneOperationAndCloseStaysOwnerScoped(t *testing.T)
 	}
 	if len(orch.enqueued) != 0 {
 		t.Fatalf("a refused request enqueued a job: %+v", orch.enqueued)
+	}
+}
+
+// Guard knows the binding it observed. Only today's owner and verified Apply
+// may join that evidence to an inventory read, never a delegated server view.
+func TestInventoryBackupPhotoAuthority(t *testing.T) {
+	now := time.Now().UTC()
+	applied := now.Add(-60 * 24 * time.Hour)
+	hash := func(c string) string { return "sha256:" + strings.Repeat(c, 64) }
+	for _, tc := range []struct{ name, coverage, verdict, action string }{
+		{"included", "included", "verified", "compare_changes"},
+		{"excluded", "excluded", "excluded", "review_exclusions"},
+		{"excluded_folder", "unknown", "unknown", "recheck_status"},
+		{"stale", "unknown", "stale", "review_current_copy"},
+		{"deleted", "unknown", "historical", "review_current_copy"},
+		{"server_only", "included", "server_only", "review_drill_scope"},
+		{"missing", "unknown", "unknown", "recheck_status"},
+		{"sample", "included", "sample_verified", "compare_changes"},
+		{"changed_version", "included", "historical", "review_current_copy"},
+		{"changed_snapshot", "included", "historical", "review_current_copy"},
+		{"replacement_destination", "unknown", "unknown", "recheck_status"},
+		{"different_app", "unknown", "unknown", "recheck_status"},
+		{"different_storage", "unknown", "unknown", "recheck_status"},
+		{"wrong_scope", "unknown", "unknown", "recheck_status"},
+		{"changed_plan", "unknown", "unknown", "recheck_status"},
+		{"missing_integrity", "unknown", "unknown", "recheck_status"},
+		{"failed_drill", "unknown", "unknown", "recheck_status"},
+		{"revoked", "unknown", "unknown", "recheck_status"},
+		{"reapplied", "unknown", "unknown", "recheck_status"},
+		{"removed_workload", "unknown", "unknown", "recheck_status"},
+		{"foreign_server", "unknown", "unknown", "recheck_status"},
+		{"expired_observation", "unknown", "unknown", "recheck_status"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			server, owner := "node", "owner"
+			apply := runtimeBackupApplyFrom(serverAppliedStateResponse{
+				Status: appliedStateCurrent, PlanHash: hash("1"), ApplyResultHash: hash("2"), VerifiedAt: &applied,
+				Workloads: []controlplane.AppliedWorkload{{WorkloadRef: "photos", State: "applied"}},
+			}, nil)
+			snapshot := guardposture.PhotoSnapshot{SnapshotID: hash("3"), Anchor: hash("4"), ObjectVersion: hash("5"), CapturedAt: now.Add(-time.Hour), Available: true, CopySet: true}
+			library := guardposture.PhotoLibrary{
+				App: "photos", Library: "library", Component: "immich-server", Storage: hash("6"), Destination: hash("7"),
+				ObservedAt: now, Snapshot: &snapshot, PlanHash: apply.PlanHash, ApplyHash: apply.ApplyHash,
+			}
+			drill := guardposture.PhotoDrill{
+				App: library.App, Library: library.Library, Component: library.Component,
+				Storage: library.Storage, Destination: library.Destination, Scope: "library", Result: "passed",
+				VerifiedAt: now.Add(-time.Minute), ResultID: hash("8"), TreeDigest: hash("9"), SampleDigest: hash("a"), PhotoSnapshot: snapshot,
+			}
+			library.Drill = &drill
+			r := guardposture.BackupRecord{Status: guardposture.ObservationObserved, Ready: true, ReportedAt: now, SnapshotState: "recorded", LastSnapshotAt: &snapshot.CapturedAt}
+			switch tc.name {
+			case "excluded":
+				library.Excluded = true
+				library.Drill = nil
+				library.Snapshot = nil
+			case "excluded_folder":
+				library.ExcludedFolders = []string{"private/trips"}
+				library.Drill = nil
+			case "stale":
+				snapshot.CapturedAt = now.Add(-40 * 24 * time.Hour)
+				drill.PhotoSnapshot = snapshot
+				drill.VerifiedAt = now.Add(-39 * 24 * time.Hour)
+			case "deleted":
+				snapshot.Available = false
+				drill.Available = false
+			case "server_only":
+				library.Drill = nil
+				r.RestoreState = "recorded"
+				r.LastRestoreAt = &drill.VerifiedAt
+			case "sample":
+				drill.Scope = "sample"
+				drill.TreeDigest = ""
+			case "changed_version":
+				snapshot.ObjectVersion = hash("b")
+			case "changed_snapshot":
+				snapshot.SnapshotID = hash("c")
+			case "replacement_destination":
+				library.Destination = hash("d")
+			case "different_app":
+				drill.App = "other"
+			case "different_storage":
+				drill.Storage = hash("f")
+			case "wrong_scope":
+				drill.Scope = "server"
+			case "changed_plan":
+				apply.PlanHash = hash("b")
+			case "missing_integrity":
+				drill.TreeDigest = ""
+			case "failed_drill":
+				drill.Result = "failed"
+			case "revoked":
+				owner = "former-reader"
+			case "foreign_server":
+				server = "different"
+			case "reapplied":
+				apply.ApplyHash = hash("a")
+			case "removed_workload":
+				apply.workloads = nil
+			case "expired_observation":
+				library.ObservedAt = now.Add(-2 * time.Hour)
+			}
+			if tc.name != "missing" {
+				r.PhotoLibraries = []guardposture.PhotoLibrary{library}
+			}
+			status, err := json.Marshal(map[string]any{
+				"schemaVersion": "stackkit.command-result/v1", "command": "stackkit backup status", "status": "success",
+				"data": map[string]any{"ready": r.Ready, "history": map[string]any{
+					"snapshot":       map[string]any{"state": r.SnapshotState, "recordedAt": r.LastSnapshotAt},
+					"stagedRestore":  map[string]any{"state": r.RestoreState, "recordedAt": r.LastRestoreAt},
+					"photoLibraries": r.PhotoLibraries,
+				}},
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			report := guardposture.Report{SchemaVersion: guardposture.ReportSchema, SourceEpoch: "guard", Sequence: 1, ObservedAt: now,
+				Backup: postureagent.BackupReport(guardexec.Observation{Stdout: status})}
+			body, err := json.Marshal(report)
+			if err != nil {
+				t.Fatal(err)
+			}
+			svc, err := guardposture.NewService(guardposture.ServiceConfig{Store: guardposture.NewMemoryStore(nil), Now: func() time.Time { return now }})
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer svc.Close()
+			id := guardposture.Identity{TenantID: "tenant", OwnerSubjectID: "owner", ServerID: "node", WorkerID: "worker"}
+			if _, err := svc.Ingest(t.Context(), id, "", body); err != nil {
+				t.Fatal(err)
+			}
+			views, err := svc.Views(t.Context(), id.TenantID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			v := views[id.WorkerID]
+			raw, err := json.Marshal(v)
+			if err != nil || strings.Contains(string(raw), library.Storage) {
+				t.Fatal("unscoped posture exposed library")
+			}
+			rows := apply.photos(v, owner, server)
+			if len(rows) != 1 {
+				t.Fatalf("expected one scoped result: %+v", rows)
+			}
+			got := rows[0]
+			if got.Coverage != tc.coverage || got.Verdict != tc.verdict || got.NextAction != tc.action || got.Source == "" {
+				t.Fatalf("wrong scope verdict: %+v", got)
+			}
+			if tc.name == "excluded_folder" {
+				if got.PhotoLibrary == nil || len(got.Exclusions) != 1 || got.Exclusions[0].Folder != "private/trips" || got.Exclusions[0].Verdict != "excluded" {
+					t.Fatal("lost explicit exclusion")
+				}
+				t.Log(got.Exclusions[0])
+			} else if tc.verdict == "unknown" && got.PhotoLibrary != nil {
+				t.Fatal("unavailable authority exposed library identifiers")
+			}
+			t.Log(got.Coverage, got.Verdict, got.Source, got.NextAction)
+		})
+	}
+}
+
+// The per-container terminal fact (design 9.5) lands on the service runtime
+// row whose container name a terminal opens by, only while the measured
+// container ID agrees; a malformed fact is dropped whole and no row gets
+// evidence from it.
+func TestInventoryTerminalEligibilityRowMatching(t *testing.T) {
+	id := func(c string) string { return strings.Repeat(c, 64) }
+	worker := controlplane.Worker{ID: "agent-1", TenantID: "tenant-1", StackID: "stack-1"}
+	service := func(name, container, containerID string) workerInventoryService {
+		return workerInventoryService{ServiceID: name, Name: name, Status: "running", ContainerID: containerID,
+			PlatformType: "docker", RuntimeIdentity: map[string]string{"container_name": container}}
+	}
+	build := func(fact []guardbinding.TerminalEligibility) map[string]any {
+		req := workerInventoryRequest{
+			Services: []workerInventoryService{
+				service("immich", "stackkit-media-main-immich-1", id("a")),
+				service("wings", "/stackkit-game-main-wings-1", ""),
+				service("replaced", "stackkit-files-main-app-1", id("c")),
+				service("unmatched", "stackkit-other-main-app-1", id("d")),
+			},
+			TerminalEligibility: fact,
+		}
+		if err := req.normalize("agent-1"); err != nil {
+			t.Fatal(err)
+		}
+		_, projected := buildInventoryRegistryProjection(worker, "server-1", req, 1, time.Now().UTC())
+		out := map[string]any{}
+		for _, p := range projected {
+			if evidence, ok := p.Runtime.Metadata[serviceTerminalEligibilityKey]; ok {
+				out[p.Runtime.ServiceKey] = evidence
+			}
+		}
+		return out
+	}
+	fact := []guardbinding.TerminalEligibility{
+		{ID: id("a"), Name: "stackkit-media-main-immich-1", Eligible: true},
+		{ID: id("b"), Name: "stackkit-game-main-wings-1", Reason: guardbinding.TerminalReasonHostEquivalent},
+		{ID: id("e"), Name: "stackkit-files-main-app-1", Eligible: true}, // another container under the row's name
+	}
+	got := build(fact)
+	if len(got) != 2 {
+		t.Fatalf("evidence on %d rows, want immich and wings: %v", len(got), got)
+	}
+	if e, _ := got["immich"].(map[string]any); e["eligible"] != true || e["reason"] != nil {
+		t.Errorf("immich evidence %v", got["immich"])
+	}
+	if e, _ := got["wings"].(map[string]any); e["eligible"] != false || e["reason"] != guardbinding.TerminalReasonHostEquivalent {
+		t.Errorf("wings evidence %v", got["wings"])
+	}
+	malformed := append(fact, guardbinding.TerminalEligibility{ID: "short", Name: "x", Eligible: true})
+	if got := build(malformed); len(got) != 0 {
+		t.Errorf("a malformed fact left evidence: %v", got)
+	}
+	if got := build(nil); len(got) != 0 {
+		t.Errorf("no fact left evidence: %v", got)
 	}
 }

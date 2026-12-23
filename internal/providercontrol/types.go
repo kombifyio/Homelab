@@ -163,6 +163,9 @@ type OperationRecord struct {
 	RuntimeServerGeneration int64                    `json:"runtime_server_generation"`
 	Command                 providerexecutor.Command `json:"command"`
 	Head                    providerexecutor.Receipt `json:"head"`
+	// CreateRegion is where the provision was sent to. It is empty for other
+	// operations and for provisions admitted before it was recorded.
+	CreateRegion string `json:"create_region,omitempty"`
 }
 
 // OperationAutomationState is Homelab's derived scheduling projection. It

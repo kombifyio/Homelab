@@ -439,6 +439,20 @@ func TestHostedStackOperationsAlertsNeverLeakAcrossSharedHostname(t *testing.T) 
 	}
 }
 
+type scopedAlertOutbox struct {
+	recordingAlertNotifier
+	unavailable bool
+}
+
+func (*scopedAlertOutbox) Name() string { return "scoped-outbox" }
+
+func (n *scopedAlertOutbox) Notify(ctx context.Context, alert monitoring.Alert) error {
+	if n.unavailable && alert.Labels["tenant_id"] == "one" && alert.Labels["container_name"] == "photos" {
+		return context.DeadlineExceeded
+	}
+	return n.recordingAlertNotifier.Notify(ctx, alert)
+}
+
 // A stopped container on a shared server owns its pending timer, alert and
 // recovery. Another container or tenant cannot inherit any of the three.
 func TestHostedContainerIncidentsAcrossRestart(t *testing.T) {
@@ -455,6 +469,8 @@ func TestHostedContainerIncidentsAcrossRestart(t *testing.T) {
 	}
 	// Each evaluation uses a new engine and TSDB. Only the persisted states
 	// carry over, exactly as they do across a monitoring process restart.
+	accepted := &recordingAlertNotifier{}
+	retried := &scopedAlertOutbox{unavailable: true}
 	run := func(samples []monitoring.MetricSample, ready func(*monitoring.AlertEngine, []monitoring.Alert) bool) (*monitoring.AlertEngine, []monitoring.Alert) {
 		t.Helper()
 		db, err := monitoring.NewMonitorTSDB(monitoring.TSDBConfig{DataDir: t.TempDir()})
@@ -466,7 +482,9 @@ func TestHostedContainerIncidentsAcrossRestart(t *testing.T) {
 			t.Fatal(err)
 		}
 		n := &recordingAlertNotifier{}
-		engine := monitoring.NewAlertEngine(db, n, []monitoring.AlertRule{rule}, monitoring.AlertEngineConfig{Interval: 10 * time.Millisecond, Store: store})
+		engine := monitoring.NewAlertEngine(db, n, []monitoring.AlertRule{rule}, monitoring.AlertEngineConfig{
+			Interval: 10 * time.Millisecond, Store: store, Outboxes: []monitoring.Notifier{accepted, retried},
+		})
 		ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
 		done := make(chan struct{})
 		go func() { defer close(done); engine.Run(ctx) }()
@@ -483,6 +501,10 @@ func TestHostedContainerIncidentsAcrossRestart(t *testing.T) {
 		sample("one", "photos", 0), sample("one", "music", 0), sample("two", "music", 0),
 	}, func(_ *monitoring.AlertEngine, a []monitoring.Alert) bool { return len(a) >= 3 })
 	active := first.ActiveAlertsForTenant(context.Background(), "one")
+	if len(accepted.snapshot()) != 3 || len(retried.snapshot()) != 2 {
+		t.Fatal("one failed enqueue held back another tenant or destination")
+	}
+	retried.unavailable = false
 	if len(notices) != 3 || notices[0].FiredAt.Nanosecond()%1000 != 0 || len(active) != 2 || active[0].Key().ContainerName != "music" || active[1].Key().ContainerName != "photos" ||
 		active[0].EffectiveLabels()["container_name"] != "music" || !active[0].FiredAt.Equal(*active[1].FiredAt) {
 		t.Fatalf("same-tick incidents were not distinct: %+v %+v", notices, active)
@@ -497,6 +519,23 @@ func TestHostedContainerIncidentsAcrossRestart(t *testing.T) {
 	if len(notices) != 1 || notices[0].ResolvedAt == nil || notices[0].Labels["tenant_id"] != "one" ||
 		notices[0].Labels["container_name"] != "music" || second.ActiveAlerts()[0].Key().ContainerName != "photos" {
 		t.Fatalf("incorrect resolution or duplicate notification: %+v", notices)
+	}
+	replays := retried.snapshot()
+	if len(accepted.snapshot()) != 4 || len(replays) != 4 {
+		t.Fatal("restart lost a pending alert or replayed a completed delivery")
+	}
+	found := false
+	for _, alert := range replays[2:] {
+		if alert.ResolvedAt == nil {
+			found = true
+			if alert.Labels["tenant_id"] != "one" || alert.Labels["container_name"] != "photos" ||
+				alert.Labels["server_id"] != "shared" || !alert.FiredAt.Equal(*second.ActiveAlerts()[0].FiredAt) {
+				t.Fatal("pending alert crossed tenant, server, container or incident")
+			}
+		}
+	}
+	if !found {
+		t.Fatal("the failed destination did not receive the original alert")
 	}
 	// A new container must start its own For window when the previous one
 	// clears. A persisted pending timer on this server cannot fire it early.

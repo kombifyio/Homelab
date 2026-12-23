@@ -38,15 +38,23 @@ func (w walletBackupTarget) Authority() (string, string, error) {
 	return w.authority.Key, w.authority.KeyID, nil
 }
 
-func (w walletBackupTarget) StoreBackupTarget(ctx context.Context, owner, stackID string, material []byte) (string, error) {
+func (w walletBackupTarget) StoreBackupTarget(ctx context.Context, owner, stackID, nodeRef string, server managedstackkit.HostTarget, material []byte) (string, error) {
 	scope, ok := kombifywallet.ProjectScope(stackID)
 	if !ok {
 		return "", errors.New("the stack id is not a kombify Wallet project reference")
 	}
+	// Each named server of a stack has its own Wallet item (its node in the
+	// display name), so one server's credentials can never be sealed to the
+	// other; a home with one server keeps the plain name it always had.
+	displayName := managedBackupWalletItem
+	if nodeRef != "" {
+		displayName = managedBackupWalletItem + " (" + nodeRef + ")"
+	}
 	result, err := w.wallet.Ensure(ctx, owner, kombifywallet.ItemSpec{
-		Type: kombifywallet.ItemTypeGenericSecret, DisplayName: managedBackupWalletItem, Scope: scope,
+		Type: kombifywallet.ItemTypeGenericSecret, DisplayName: displayName, Scope: scope,
 		Description: "S3 target and repository passphrase of the kombify-managed off-site backup; delivered only to the stack's server.",
 		Value:       material,
+		Server:      &kombifywallet.HostTarget{SiteRef: server.SiteRef, NodeRef: server.NodeRef, TenantRef: server.TenantRef, OwnerPublicKey: server.OwnerPublicKey},
 	})
 	if err != nil {
 		return "", err

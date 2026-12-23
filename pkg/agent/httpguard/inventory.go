@@ -2,6 +2,7 @@ package httpguard
 
 import (
 	"context"
+	"crypto/tls"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -21,6 +22,7 @@ import (
 
 	"github.com/kombifyio/homelab/pkg/appcatalog"
 	"github.com/kombifyio/homelab/pkg/servermaintenance"
+	"github.com/kombifyio/homelab/pkg/stackkitcommand"
 
 	"github.com/shirou/gopsutil/v4/cpu"
 	"github.com/shirou/gopsutil/v4/disk"
@@ -29,29 +31,34 @@ import (
 	gopsutilnet "github.com/shirou/gopsutil/v4/net"
 
 	"github.com/kombifyio/homelab/pkg/guardbinding"
+	"github.com/kombifyio/homelab/pkg/nodehome"
 	"github.com/kombifyio/homelab/pkg/runtimeconvergence"
 	"github.com/kombifyio/homelab/pkg/serviceregistry"
 )
 
 // Heartbeat is the existing worker heartbeat wire contract.
 type Heartbeat struct {
-	SourceEpoch          string                       `json:"source_epoch"`
-	SourceSequence       int64                        `json:"source_sequence"`
-	ObservedAt           time.Time                    `json:"observed_at"`
-	CPUPercent           float64                      `json:"cpu_percent"`
-	MemoryUsedBytes      int64                        `json:"memory_used_bytes"`
-	MemoryTotalBytes     int64                        `json:"memory_total_bytes"`
-	DiskUsedBytes        int64                        `json:"disk_used_bytes"`
-	DiskTotalBytes       int64                        `json:"disk_total_bytes"`
-	UptimeSeconds        float64                      `json:"uptime_seconds"`
-	RuntimeConvergence   *runtimeconvergence.Snapshot `json:"runtime_convergence,omitempty"`
-	StackKitCapabilities []string                     `json:"stackkit_capabilities,omitempty"`
+	InstalledUpdateSupport *stackkitcommand.InstalledUpdateSupport `json:"installed_update_support,omitempty"`
+	SourceEpoch            string                                  `json:"source_epoch"`
+	SourceSequence         int64                                   `json:"source_sequence"`
+	ObservedAt             time.Time                               `json:"observed_at"`
+	CPUPercent             float64                                 `json:"cpu_percent"`
+	MemoryUsedBytes        int64                                   `json:"memory_used_bytes"`
+	MemoryTotalBytes       int64                                   `json:"memory_total_bytes"`
+	DiskUsedBytes          int64                                   `json:"disk_used_bytes"`
+	DiskTotalBytes         int64                                   `json:"disk_total_bytes"`
+	UptimeSeconds          float64                                 `json:"uptime_seconds"`
+	RuntimeConvergence     *runtimeconvergence.Snapshot            `json:"runtime_convergence,omitempty"`
+	StackKitCapabilities   []string                                `json:"stackkit_capabilities,omitempty"`
 	// GuardJournal is the durable-operations health of this Guard; it is
 	// omitted by a Guard that does not journal command outcomes.
 	GuardJournal *guardbinding.JournalHealth `json:"guard_journal,omitempty"`
 	// GuardPosture says how this Guard is isolated and how its latest update
 	// went.
 	GuardPosture *guardbinding.Posture `json:"guard_posture,omitempty"`
+	// StackKitHome is the StackKits home this Guard found on its server. It is
+	// an observation: only the owner's confirmation binds a home.
+	StackKitHome *nodehome.Observation `json:"stackkit_home,omitempty"`
 	// GuardTenantRebindStaged acknowledges the tenant rebind offer this Guard
 	// stored, by directive id.
 	GuardTenantRebindStaged string `json:"guard_tenant_rebind_staged,omitempty"`
@@ -89,6 +96,7 @@ type Snapshot struct {
 	StackKitVersion  string          `json:"stackkit_version,omitempty"`
 	StackKitMode     string          `json:"stackkit_mode,omitempty"`
 	Domain           string          `json:"domain,omitempty"`
+	SignInOriginURL  string          `json:"sign_in_origin_url,omitempty"`
 	ManifestObserved bool            `json:"manifest_observed"`
 	// ManifestServiceCount is the number of services the access manifest
 	// declares, before probing. It lets the control plane distinguish "the
@@ -103,6 +111,9 @@ type Snapshot struct {
 	// DiscoveryComplete proves every supported discovery probe finished without
 	// failed reads, malformed output, or truncation. Older payloads omit it.
 	DiscoveryComplete bool `json:"discovery_complete,omitempty"`
+	// A missing Docker CLI can coexist with a successful systemd inventory.
+	// Only a complete container listing can retire Docker observations.
+	DockerDiscoveryComplete bool `json:"docker_discovery_complete,omitempty"`
 	// DiscoveredServiceCount is the number of unmanaged services discovery
 	// enumerated, before any control-plane filtering.
 	DiscoveredServiceCount  int                          `json:"discovered_service_count,omitempty"`
@@ -115,9 +126,20 @@ type Snapshot struct {
 	OpenPorts               []string                     `json:"open_ports,omitempty"`
 	PortsObserved           bool                         `json:"ports_observed"`
 	InventoryMaterialDigest string                       `json:"inventory_material_digest,omitempty"`
+	// TerminalEligibility is the executor's answer to probe.docker kind
+	// terminal: per running container, whether the terminal rule admits it
+	// (design 9.5). Absent when the Guard has no privileged executor or the
+	// probe failed; older control planes ignore it.
+	TerminalEligibility []guardbinding.TerminalEligibility `json:"terminal_eligibility,omitempty"`
+	// MeasuredAfterCommands names the latest changing commands that had ended
+	// before this measurement began, so what it shows includes their effect.
+	MeasuredAfterCommands []string `json:"measured_after_commands,omitempty"`
 	HostMaintenanceFacts
 	runtimeServices []accessManifestRuntimeService
 }
+
+// MaxMeasuredAfterCommands bounds MeasuredAfterCommands.
+const MaxMeasuredAfterCommands = 8
 
 type Host struct {
 	Hostname         string   `json:"hostname"`
@@ -148,6 +170,9 @@ type Host struct {
 	// Volumes are mounted filesystems other than the root disk. The root disk
 	// stays in DiskGB. Absent when the host has no separate data volume.
 	Volumes []HostVolume `json:"volumes,omitempty"`
+	// StorageCapacity is the observed filesystem class, type, ownership support,
+	// and free GiB of the container/application data root.
+	StorageCapacity *HostStorageCapacity `json:"storage_capacity,omitempty"`
 }
 
 type Service struct {
@@ -195,12 +220,20 @@ type Service struct {
 	// Fingerprint is the application id the Guard proved over HTTP on this
 	// unit's own published port; empty when the probe proved nothing.
 	Fingerprint string `json:"fingerprint,omitempty"`
+	// ObservedRelations are the relations this Guard read for the unit, keyed
+	// by RelationExposesPort and RelationDependsOn, each saying whether it was
+	// read whole (discovery_relations.go). Absent from a Guard without the
+	// probe and for a unit no probe reads, which the control plane keeps
+	// partial.
+	ObservedRelations map[string]ObservedRelation `json:"observed_relations,omitempty"`
 
 	// publishedPorts carries the discovered host port mappings from discovery
 	// to the collector, which turns them into InternalAddress. Never serialized.
 	publishedPorts []publishedPort
 	// A one-off Compose command can carry the daemon's exact service labels.
 	composeOneOff bool
+	// justStarted: the container has been up for less than two minutes.
+	justStarted bool
 }
 
 type Endpoint struct {
@@ -224,6 +257,9 @@ type Channel struct {
 // SystemCollectorConfig configures honest host and StackKit observations.
 type SystemCollectorConfig struct {
 	AccessManifestFiles []string
+	// HomeAccessManifest names the access manifest of the home installed on
+	// this host, empty when there is none. It is read before the files above.
+	HomeAccessManifest func(context.Context) string
 	// ReadManifest reads an access manifest; nil reads the file directly. An
 	// unprivileged Guard reads root-only manifests through the privileged
 	// executor.
@@ -248,8 +284,11 @@ type SystemCollectorConfig struct {
 type SystemCollector struct {
 	cfg         SystemCollectorConfig
 	probeClient *http.Client
-	discovery   *hostDiscovery
-	connections func(context.Context, string) ([]gopsutilnet.ConnectionStat, error)
+	// routerClient asks the home's own router on this host; see newHomeRouterClient.
+	routerClient *http.Client
+	discovery    *hostDiscovery
+	routeStarts  routeStarts
+	connections  func(context.Context, string) ([]gopsutilnet.ConnectionStat, error)
 }
 
 func NewSystemCollector(cfg SystemCollectorConfig) *SystemCollector {
@@ -269,6 +308,7 @@ func NewSystemCollector(cfg SystemCollectorConfig) *SystemCollector {
 		cfg.ProbeConcurrency = 32
 	}
 	client := cfg.ProbeClient
+	routerClient := client
 	if client == nil {
 		client = &http.Client{
 			Timeout: cfg.ProbeTimeout,
@@ -276,10 +316,42 @@ func NewSystemCollector(cfg SystemCollectorConfig) *SystemCollector {
 				return http.ErrUseLastResponse
 			},
 		}
+		routerClient = newHomeRouterClient(cfg.ProbeTimeout)
 	}
 	return &SystemCollector{
-		cfg: cfg, probeClient: client, discovery: newHostDiscovery(cfg.Discovery),
+		cfg: cfg, probeClient: client, routerClient: routerClient, discovery: newHostDiscovery(cfg.Discovery),
 		connections: gopsutilnet.ConnectionsWithContext,
+	}
+}
+
+// newHomeRouterClient builds the client for names that exist only inside the home,
+// such as vault.lab.home. The server itself usually cannot look such a name up (the
+// household's DNS serves the other devices), and the certificate comes from the
+// home's own authority, which the server does not trust. Both would report a running
+// application as down. The home's router listens on this host, so it is asked
+// directly.
+func newHomeRouterClient(timeout time.Duration) *http.Client {
+	dialer := &net.Dialer{Timeout: timeout}
+	return &http.Client{
+		Timeout: timeout,
+		Transport: &http.Transport{
+			Proxy: nil,
+			DialContext: func(ctx context.Context, network, address string) (net.Conn, error) {
+				_, port, err := net.SplitHostPort(address)
+				if err != nil {
+					return nil, err
+				}
+				return dialer.DialContext(ctx, network, net.JoinHostPort("127.0.0.1", port))
+			},
+			// The connection never leaves this host, sends no secret and only the
+			// status code of the answer is used.
+			// #nosec G402 -- loopback only; the home's own authority signs the certificate.
+			TLSClientConfig:   &tls.Config{InsecureSkipVerify: true},
+			DisableKeepAlives: true,
+		},
+		CheckRedirect: func(_ *http.Request, _ []*http.Request) error {
+			return http.ErrUseLastResponse
+		},
 	}
 }
 
@@ -371,7 +443,11 @@ func (c *SystemCollector) CollectInventory(ctx context.Context, snapshot Snapsho
 	if err != nil {
 		return Snapshot{}, err
 	}
-	return c.appendDiscoveredServices(ctx, snapshot), nil
+	snapshot = c.appendDiscoveredServices(ctx, snapshot)
+	c.routeStarts.settle(snapshot.Services, time.Now(), func() map[string]containerStart {
+		return c.discovery.containerStarts(ctx)
+	})
+	return snapshot, nil
 }
 
 // appendDiscoveredServices adds the services running on the host that no
@@ -425,9 +501,16 @@ func (c *SystemCollector) appendDiscoveredServices(ctx context.Context, snapshot
 	c.discovery.recognize(ctx, outcome.Services, snapshot.Host)
 	snapshot.DiscoveryObserved = outcome.Probed
 	snapshot.DiscoveryComplete = outcome.Complete
+	snapshot.DockerDiscoveryComplete = outcome.DockerComplete
 	snapshot.Host.DockerVersion = outcome.DockerVersion
+	// Without a container listing (no Docker on the host, or the engine is
+	// down) the executor is not asked and the inventory carries no
+	// terminal_eligibility: no evidence, which nothing reads as eligible.
+	if outcome.DockerListed {
+		snapshot.TerminalEligibility = c.discovery.terminalEligibility(ctx)
+	}
 	if len(snapshot.runtimeServices) > 0 {
-		return reconcileManifestRuntimeServices(snapshot, outcome)
+		return wholeDiscoveryRelations(reconcileManifestRuntimeServices(snapshot, outcome))
 	}
 	declared := make(map[string]struct{}, len(snapshot.Services))
 	for _, service := range snapshot.Services {
@@ -439,6 +522,19 @@ func (c *SystemCollector) appendDiscoveredServices(ctx context.Context, snapshot
 		}
 		snapshot.Services = append(snapshot.Services, finalizeDiscoveredService(service, snapshot.Host))
 		snapshot.DiscoveredServiceCount++
+	}
+	return wholeDiscoveryRelations(snapshot)
+}
+
+// wholeDiscoveryRelations withdraws every relation's completeness when the
+// discovery itself was not whole: a dropped container may be another replica
+// or another service of the same name, so no single row speaks for its set.
+func wholeDiscoveryRelations(snapshot Snapshot) Snapshot {
+	if snapshot.DiscoveryComplete && snapshot.DockerDiscoveryComplete {
+		return snapshot
+	}
+	for index := range snapshot.Services {
+		snapshot.Services[index].ObservedRelations = partialRelations(snapshot.Services[index].ObservedRelations)
 	}
 	return snapshot
 }
@@ -468,8 +564,15 @@ func reconcileManifestRuntimeServices(snapshot Snapshot, outcome discoveryOutcom
 			if index, ok := measurements[serviceKey]; ok {
 				usedDiscovery[index] = true
 				component = mergeRuntimeMeasurement(component, discovered[index])
+				component.RuntimeIdentity["measurement"] = serviceregistry.ComposeDaemonMeasurementV1
 			}
 		} else {
+			matches := 0
+			for index := range discovered {
+				if runtimeFactMatches(fact, discovered[index]) {
+					matches++
+				}
+			}
 			for index := range discovered {
 				if usedDiscovery[index] || !runtimeFactMatches(fact, discovered[index]) {
 					continue
@@ -477,6 +580,11 @@ func reconcileManifestRuntimeServices(snapshot Snapshot, outcome discoveryOutcom
 				usedDiscovery[index] = true
 				component = mergeRuntimeMeasurement(component, discovered[index])
 				break
+			}
+			if matches > 1 {
+				// Several containers match, used or not: one container's
+				// relations are not the declared service's whole set.
+				component.ObservedRelations = partialRelations(component.ObservedRelations)
 			}
 		}
 		if index, ok := existing[serviceKey]; ok {
@@ -493,7 +601,7 @@ func reconcileManifestRuntimeServices(snapshot Snapshot, outcome discoveryOutcom
 		service = finalizeDiscoveredService(service, snapshot.Host)
 		service.Role = firstNonEmpty(service.Role, "component")
 		service.Lifecycle = firstNonEmpty(service.Lifecycle, "daemon")
-		service.OperationalImpact = "unknown"
+		service.OperationalImpact = undeclaredImpact
 		snapshot.Services = append(snapshot.Services, service)
 		snapshot.DiscoveredServiceCount++
 	}
@@ -508,6 +616,9 @@ func reconcileManifestRuntimeServices(snapshot Snapshot, outcome discoveryOutcom
 func (s Service) isComposeDaemon() bool {
 	return strings.EqualFold(s.Lifecycle, "daemon") && strings.EqualFold(strings.TrimSpace(s.RuntimeIdentity["kind"]), "docker_compose_service")
 }
+
+// undeclaredImpact marks a container the access manifest does not declare.
+const undeclaredImpact = "unknown"
 
 // Only a one-to-one match can speak for a declared daemon. Count claims
 // before consuming any rows so neither manifest nor Docker order decides.
@@ -595,10 +706,12 @@ func mergeRuntimeMeasurement(declared, measured Service) Service {
 	declared.PlatformID, declared.PlatformType, declared.Image = measured.PlatformID, measured.PlatformType, measured.Image
 	declared.ImageVersion = measured.ImageVersion
 	declared.Health = measured.Health
+	declared.justStarted = measured.justStarted
 	// What the unit says about itself travels with the component, so the
 	// control plane recognizes a StackKit container the same way it recognizes
 	// an unmanaged one.
 	declared.Labels, declared.Fingerprint = measured.Labels, measured.Fingerprint
+	declared.ObservedRelations = measured.ObservedRelations
 	return declared
 }
 
@@ -646,7 +759,11 @@ func runtimeIdentityPathMatches(observed, declared string) bool {
 // indefinitely.
 func (c *SystemCollector) collectManifestServices(ctx context.Context, snapshot Snapshot) (Snapshot, error) {
 	snapshot.ManifestObserved = false
-	manifest, err := readFirstAccessManifest(c.cfg.AccessManifestFiles, c.cfg.ReadManifest)
+	files := c.cfg.AccessManifestFiles
+	if c.cfg.HomeAccessManifest != nil {
+		files = append([]string{c.cfg.HomeAccessManifest(ctx)}, files...)
+	}
+	manifest, err := readFirstAccessManifest(files, c.cfg.ReadManifest)
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
 			return snapshot, nil
@@ -671,6 +788,7 @@ func (c *SystemCollector) collectManifestServices(ctx context.Context, snapshot 
 	snapshot.StackKitVersion = firstNonEmpty(manifest.StackKitVersion, manifest.Version)
 	snapshot.StackKitMode = strings.TrimSpace(manifest.Mode)
 	snapshot.Domain = strings.TrimSpace(manifest.Domain)
+	snapshot.SignInOriginURL = strings.TrimSpace(manifest.SignInOriginURL)
 	if len(manifest.Services) == 0 {
 		return snapshot, nil
 	}
@@ -758,6 +876,7 @@ func collectHost(ctx context.Context, configuredPublicIP string) (Host, error) {
 		SSHHostKeys:      observedSSHHostKeys(),
 		Network:          collectNetwork(ctx, firstNonEmpty(localIP, privateIP, publicIP)),
 		Volumes:          ObserveDataVolumes(ctx),
+		StorageCapacity:  ObserveDataRootStorageCapacity(ctx),
 	}, nil
 }
 
@@ -884,6 +1003,7 @@ type accessManifest struct {
 	Version         string                         `json:"version"`
 	Mode            string                         `json:"mode"`
 	Domain          string                         `json:"domain"`
+	SignInOriginURL string                         `json:"signInOriginUrl"`
 	Services        []accessManifestService        `json:"services"`
 	RuntimeServices []accessManifestRuntimeService `json:"runtime_services"`
 }
@@ -963,7 +1083,15 @@ func (c *SystemCollector) probeService(ctx context.Context, observed accessManif
 	defer cancel()
 	req, err := http.NewRequestWithContext(reqCtx, http.MethodGet, parsed.String(), nil)
 	if err == nil {
-		resp, probeErr := c.probeClient.Do(req)
+		client := c.probeClient
+		if net.ParseIP(parsed.Hostname()) == nil && endpointVisibility(parsed.Hostname()) == "local" {
+			client = c.routerClient
+		}
+		resp, probeErr := client.Do(req)
+		if probeErr != nil && client != c.probeClient {
+			// No router on this host: the name may belong to another server.
+			resp, probeErr = c.probeClient.Do(req)
+		}
 		if probeErr == nil {
 			_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4<<10))
 			_ = resp.Body.Close()

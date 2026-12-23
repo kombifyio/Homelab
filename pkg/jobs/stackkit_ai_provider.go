@@ -134,7 +134,7 @@ func configureAIProvider(ctx context.Context, cfg StackKitLifecycleConfig, job *
 	}
 	setup := deliveryRequest(req, stackKitStepAIProviderSetup)
 	if !req.AIProviderDisable {
-		target, version, err := deliverWalletItem(ctx, cfg, job, q, req, release, outcome)
+		target, version, err := deliverWalletItem(ctx, cfg, job, q, req, release, outcome, nil)
 		if err != nil {
 			return outcome, err
 		}
@@ -159,19 +159,25 @@ func configureAIProvider(ctx context.Context, cfg StackKitLifecycleConfig, job *
 	return outcome, nil
 }
 
+// walletItemWriter stores an item Homelab itself writes for the proven node in
+// the owner's Wallet, which then lists that node as its host target, and
+// returns the item id and whether it is a new version of an earlier item.
+type walletItemWriter func(server WalletHostTarget) (itemID string, versioned bool, err error)
+
 // deliverWalletItem proves the node's recipient key with the Wallet's
 // delivering key pinned, has the Wallet seal the item to it, and lets the node
-// open it into its Wallet item custody. The item must list the node as a host
-// target; when it does not, outcome names the target to add.
-func deliverWalletItem(ctx context.Context, cfg StackKitLifecycleConfig, job *Job, q *Queue, req StackKitLifecycleRequest, release stackkitrelease.Release, outcome map[string]interface{}) (WalletHostTarget, string, error) {
+// open it into its Wallet item custody. The item is the one req names, which
+// the owner lets go to the node (when it does not list the node, outcome names
+// the target to add), or the one write stores for the node.
+func deliverWalletItem(ctx context.Context, cfg StackKitLifecycleConfig, job *Job, q *Queue, req StackKitLifecycleRequest, release stackkitrelease.Release, outcome map[string]interface{}, write walletItemWriter) (WalletHostTarget, string, error) {
 	progress := func(step string, percent int, message string) {
 		job.setStep(step)
 		q.UpdateProgress(job.ID, percent, message)
 	}
-	return deliverWalletItemToNode(ctx, cfg, job.ID, req, release, outcome, progress)
+	return deliverWalletItemToNode(ctx, cfg, job.ID, req, release, outcome, progress, write)
 }
 
-func deliverWalletItemToNode(ctx context.Context, cfg StackKitLifecycleConfig, jobID string, req StackKitLifecycleRequest, release stackkitrelease.Release, outcome map[string]interface{}, progress func(string, int, string)) (WalletHostTarget, string, error) {
+func deliverWalletItemToNode(ctx context.Context, cfg StackKitLifecycleConfig, jobID string, req StackKitLifecycleRequest, release stackkitrelease.Release, outcome map[string]interface{}, progress func(string, int, string), write walletItemWriter) (WalletHostTarget, string, error) {
 	if cfg.WalletHostDelivery == nil {
 		return WalletHostTarget{}, "", &aiProviderConfigError{fmt.Errorf("kombify Wallet host delivery is not configured")}
 	}
@@ -184,7 +190,7 @@ func deliverWalletItemToNode(ctx context.Context, cfg StackKitLifecycleConfig, j
 		return WalletHostTarget{}, "", errors.New("cannot draw a recipient challenge")
 	}
 	challenge := hex.EncodeToString(random)
-	if req.registryItem != "" {
+	if req.registryProduct != "" {
 		jobID += "-" + challenge[:16]
 	}
 
@@ -204,6 +210,17 @@ func deliverWalletItemToNode(ctx context.Context, cfg StackKitLifecycleConfig, j
 		SiteRef: statement.SiteRef, NodeRef: statement.NodeRef,
 		TenantRef: stackkitcommand.DeliveryTenantRef(req.TenantID), OwnerPublicKey: statement.OwnerPublicKey,
 		AgentID: req.AgentID,
+	}
+	if write != nil {
+		if target.OwnerPublicKey == "" {
+			return target, "", errors.New("the server's statement names no Owner key, so no Wallet item can be written for it")
+		}
+		if req.WalletItemID, req.WalletItemRotate, err = write(target); err != nil {
+			return target, "", err
+		}
+		if req.registryProduct != "" {
+			req.registryItem = req.WalletItemID
+		}
 	}
 
 	progress("wallet_host_delivery", 30, "Having the kombify Wallet seal the item to the node")

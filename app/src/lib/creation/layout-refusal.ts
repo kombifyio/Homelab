@@ -55,6 +55,12 @@ export function layoutRefusal(
     }
     case "layout_recommendation_stale":
     case "layout_recommendation_unverifiable":
+    // Where an app goes, or the consent for it, no longer matches: the
+    // distribution is asked again and decided from off.
+    case "layout_recommendation_sites_changed":
+    case "layout_recommendation_required":
+    case "cloud_data_consent_required":
+    case "cloud_data_consent_unexpected":
       return {
         notice: {
           tone: "warning",

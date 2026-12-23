@@ -31,11 +31,6 @@ function text(key: MessageKey, fallback: string): string {
   return translated !== key ? translated : fallback;
 }
 
-/** Section key shared by the sidebar id and its `embedded-` twin. */
-function sectionOf(item: ProductNavItem): string {
-  return item.id.replace(/^embedded-/, "");
-}
-
 /**
  * Live entries per section, from data the layout already loaded. A section
  * still loading shows its empty label rather than a spinner: a flyout is a
@@ -117,6 +112,6 @@ export function toPackageNavItems(
       label: navLabel(child),
       icon: child.icon,
     })),
-    preview: previewFor(sectionOf(item)),
+    preview: previewFor(item.id),
   }));
 }

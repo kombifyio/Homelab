@@ -200,6 +200,11 @@ func boundOfflineRemovalEvidence(job *Job, snapshot portinventory.TeardownSnapsh
 	for _, generation := range snapshot.Generations {
 		inSnapshot[generation.ServerID] = struct{}{}
 	}
+	// A Modern Homelab's cloud server holds no port claims; its authority
+	// names it.
+	for serverID := range modernTeardownServerIDs(job) {
+		inSnapshot[serverID] = struct{}{}
+	}
 	for _, server := range evidence.Servers {
 		if _, held := inSnapshot[server.ServerID]; !held {
 			return OfflineRemovalEvidence{}, false, errors.New("offline removal evidence names a server without port claims in this destroy")

@@ -161,7 +161,7 @@ func (l *PostgresLedger) beginOperationInTx(
 	}
 	return l.beginOperationTx(
 		ctx, tx, authority, profile, provisionDispatch, command, initial, desiredSpec,
-		fence.ServerGeneration, commandJSON, receiptJSON,
+		fence.ServerGeneration, createRegion, commandJSON, receiptJSON,
 	)
 }
 
@@ -208,6 +208,7 @@ func (l *PostgresLedger) beginOperationTx(
 	initial providerexecutor.Receipt,
 	desiredSpec *DesiredSpecRevision,
 	runtimeServerGeneration int64,
+	createRegion *string,
 	commandJSON []byte,
 	receiptJSON []byte,
 ) (OperationRecord, bool, error) {
@@ -245,12 +246,16 @@ func (l *PostgresLedger) beginOperationTx(
 		if receiptErr := insertReceiptTx(ctx, tx, command.TenantID, initial, receiptJSON); receiptErr != nil {
 			return OperationRecord{}, false, receiptErr
 		}
-		return OperationRecord{
+		record := OperationRecord{
 			ExecutionAuthority: authority, ExecutionProfile: profile,
 			ProvisionDispatch: provisionDispatch, AutomationState: OperationAutomationRunnable,
 			RuntimeServerGeneration: runtimeServerGeneration,
 			Command:                 command, Head: initial,
-		}, true, nil
+		}
+		if createRegion != nil {
+			record.CreateRegion = *createRegion
+		}
+		return record, true, nil
 	}
 
 	existing, loadErr := loadOperationTx(ctx, tx, command.TenantID, command.OperationID, false)
@@ -346,8 +351,8 @@ func (l *PostgresLedger) ListRunnableOperations(ctx context.Context, tenantID st
 	operations := make([]OperationRef, 0, limit)
 	err := l.withTenant(ctx, tenantID, func(tx *sql.Tx) error {
 		rows, queryErr := tx.QueryContext(ctx, `
-			SELECT tenant_id, operation_id FROM (
-			SELECT tenant_id, operation_id, updated_at
+			SELECT runnable.tenant_id, runnable.operation_id FROM (
+			SELECT tenant_id, operation_id, updated_at, head_sequence, head_receipt_digest
 			FROM provider_operations
 			WHERE tenant_id = $1
 			  AND command_json->>'schema_version' IN ($2, $3)
@@ -474,7 +479,7 @@ func (l *PostgresLedger) ListRunnableOperations(ctx context.Context, tenantID st
 			-- coordinator only offers it to the teardown finalizer, whose
 			-- transaction commits solely when the database proves no provider
 			-- resource can exist for that generation.
-			SELECT tenant_id, operation_id, updated_at
+			SELECT tenant_id, operation_id, updated_at, head_sequence, head_receipt_digest
 			FROM provider_operations
 			WHERE tenant_id = $1
 			  AND command_json->>'schema_version' IN ($2, $3)
@@ -506,9 +511,21 @@ func (l *PostgresLedger) ListRunnableOperations(ctx context.Context, tenantID st
 			        )
 			  )
 			) AS runnable
-			ORDER BY updated_at ASC, operation_id ASC
+			-- Only the current receipt's claim affects scheduling. A release
+			-- without an append is a durable attempt, even across restarts.
+			-- Skip live claims and allow one polling cycle for recovery, then
+			-- serve the least recently attempted heads first.
+			LEFT JOIN provider_operation_execution_claims AS attempt
+			  ON attempt.tenant_id = runnable.tenant_id
+			 AND attempt.operation_id = runnable.operation_id
+			 AND attempt.head_sequence = runnable.head_sequence
+			 AND attempt.head_receipt_digest = runnable.head_receipt_digest
+			WHERE attempt.operation_id IS NULL
+			   OR (attempt.state = 'active' AND attempt.lease_expires_at <= statement_timestamp())
+			   OR (attempt.state = 'released' AND attempt.released_at <= statement_timestamp() - $7::interval)
+			ORDER BY GREATEST(runnable.updated_at, attempt.released_at, attempt.claimed_at), runnable.operation_id
 			LIMIT $6
-		`, tenantID, operationEnvelopeVersion, operationEnvelopeVersionForward, ExecutionAuthorityHomelabProviderControl, executionAuthorityHomelabLegacy, limit)
+		`, tenantID, operationEnvelopeVersion, operationEnvelopeVersionForward, ExecutionAuthorityHomelabProviderControl, executionAuthorityHomelabLegacy, limit, (2 * defaultReconcileInterval).String())
 		if queryErr != nil {
 			return fmt.Errorf("providercontrol: list runnable operations: %w", queryErr)
 		}
@@ -1980,6 +1997,9 @@ func loadOperationProjectionTx(
 		ProvisionDispatch:       ProvisionDispatchMode(stored.provisionDispatch),
 		RuntimeServerGeneration: envelope.RuntimeServerGeneration,
 		Command:                 envelope.Command,
+	}
+	if envelope.CreateRegion != nil {
+		record.CreateRegion = *envelope.CreateRegion
 	}
 	if decodeErr := json.Unmarshal(receiptPayload, &record.Head); decodeErr != nil {
 		return OperationRecord{}, fmt.Errorf("providercontrol: decode receipt: %w", decodeErr)

@@ -28,12 +28,42 @@ const (
 	// maxHostLifetime is the Wallet's ceiling for a host delivery.
 	maxHostLifetime   = 15 * time.Minute
 	maxStatementBytes = 16 << 10
+	// maxHostTargets is the Wallet's ceiling of nodes per item.
+	maxHostTargets = 16
 )
 
 var (
 	hostRefPattern   = regexp.MustCompile(`^[A-Za-z0-9._-]{1,100}$`)
 	placementPattern = regexp.MustCompile(`^[A-Za-z0-9._:-]{1,128}$`)
+	nodeOwnerPattern = regexp.MustCompile(`^[A-Za-z0-9+/]{43}$`)
+	// tenantPattern is the text the Wallet and the node encode byte for byte alike.
+	tenantPattern = regexp.MustCompile(`^[\x20-\x21\x23-\x25\x27-\x3b\x3d\x3f-\x5b\x5d-\x7e]{1,256}$`)
 )
+
+// HostTarget names one StackKits node an item may be sealed to: its Site and
+// node references, the tenant its deliveries are addressed to and the node
+// Owner's Ed25519 public key (unpadded standard base64) that signs its
+// recipient statements. Nothing in it is secret.
+type HostTarget struct {
+	SiteRef        string `json:"siteRef"`
+	NodeRef        string `json:"nodeRef"`
+	TenantRef      string `json:"tenantRef"`
+	OwnerPublicKey string `json:"ownerPublicKey"`
+}
+
+// validHostTargets mirrors the Wallet's grammar: each Site and node once.
+func validHostTargets(targets []HostTarget) bool {
+	seen := map[[2]string]bool{}
+	for _, target := range targets {
+		node := [2]string{target.SiteRef, target.NodeRef}
+		if seen[node] || !hostRefPattern.MatchString(target.SiteRef) || !hostRefPattern.MatchString(target.NodeRef) ||
+			!tenantPattern.MatchString(target.TenantRef) || !nodeOwnerPattern.MatchString(target.OwnerPublicKey) {
+			return false
+		}
+		seen[node] = true
+	}
+	return true
+}
 
 // hostOperations maps each delivery to the node operation its envelope names.
 var hostOperations = map[string]string{

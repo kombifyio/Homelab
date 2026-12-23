@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/kombifyio/homelab/pkg/controlplane"
+	"github.com/kombifyio/homelab/pkg/ril/actioncontract"
 )
 
 type Source string
@@ -57,7 +58,6 @@ var (
 	ErrOutboxEmpty        = errors.New("ril signals: no claimable outbox item")
 	ErrClaimLost          = errors.New("ril signals: outbox claim lost")
 	stableIDPattern       = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._:-]{0,191}$`)
-	tenantIDPattern       = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._:|@-]{0,255}$`)
 	userIDPattern         = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._:|@-]{0,255}$`)
 	serviceIDPattern      = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_.:-]{0,255}$`)
 	claimOwnerPattern     = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._:/-]{0,191}$`)
@@ -122,6 +122,9 @@ type Envelope struct {
 	// Only the card transaction may stamp a repair action on this observation.
 	ManagedFailure *controlplane.ManagedServiceFailure `json:"managedFailure,omitempty"`
 	RepairAction   string                              `json:"repairAction,omitempty"`
+	// RepairRefusal says why automatic repair did not start for this episode, or
+	// that it has given up (RepairFailed).
+	RepairRefusal string `json:"repairRefusal,omitempty"`
 	// Actionable is true only when Emit committed the governed action card
 	// ActionCardID in the same transaction as this envelope.
 	Actionable bool `json:"actionable,omitempty"`
@@ -247,9 +250,7 @@ func stableID(value string) bool {
 	return stableIDPattern.MatchString(value) && !strings.Contains(value, "://")
 }
 
-func validTenantID(value string) bool {
-	return tenantIDPattern.MatchString(value) && !strings.Contains(value, "://")
-}
+func validTenantID(value string) bool { return rilaction.ValidTenantID(value) }
 
 func validClaimOwner(value string) bool {
 	return claimOwnerPattern.MatchString(value) && !strings.Contains(value, "://")

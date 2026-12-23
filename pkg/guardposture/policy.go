@@ -8,6 +8,16 @@ type Policy struct {
 	// BackupMaxAge is how old the newest snapshot receipt may be before the
 	// backup is stale.
 	BackupMaxAge time.Duration
+	// NoBackupAlertAfter is how long an applied home may stay without any
+	// backup receipt before the owner is told. The first automatic backup runs
+	// in the night after the Apply; two days give it that night and one more,
+	// for a server that was off or a first run that failed. It is longer than
+	// BackupMaxAge so that a new home is never reported before its first run.
+	NoBackupAlertAfter time.Duration
+	// DriveCopyMaxAge is how old the copy on the backup drive may be. Many keep
+	// the drive elsewhere and plug it in now and then; two weeks leave room for
+	// that and for a weekly schedule with one missed run.
+	DriveCopyMaxAge time.Duration
 	// RestoreDrillMaxAge is how old the newest verified staged-restore receipt
 	// may be before the drill is stale.
 	RestoreDrillMaxAge time.Duration
@@ -42,6 +52,8 @@ type RepairPolicy struct {
 func DefaultPolicy() Policy {
 	return Policy{
 		BackupMaxAge:              36 * time.Hour,
+		NoBackupAlertAfter:        48 * time.Hour,
+		DriveCopyMaxAge:           14 * 24 * time.Hour,
 		RestoreDrillMaxAge:        35 * 24 * time.Hour,
 		VerifyInterval:            15 * time.Minute,
 		PendingSecurityAlertAfter: 72 * time.Hour,
@@ -68,6 +80,8 @@ func (p Policy) Normalize() Policy {
 		return v
 	}
 	p.BackupMaxAge = pick(p.BackupMaxAge, d.BackupMaxAge)
+	p.NoBackupAlertAfter = pick(p.NoBackupAlertAfter, d.NoBackupAlertAfter)
+	p.DriveCopyMaxAge = pick(p.DriveCopyMaxAge, d.DriveCopyMaxAge)
 	p.RestoreDrillMaxAge = pick(p.RestoreDrillMaxAge, d.RestoreDrillMaxAge)
 	p.VerifyInterval = pick(p.VerifyInterval, d.VerifyInterval)
 	p.PendingSecurityAlertAfter = pick(p.PendingSecurityAlertAfter, d.PendingSecurityAlertAfter)

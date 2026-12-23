@@ -60,10 +60,21 @@ type CloudInitInput struct {
 	// preparation contract. The empty value remains provider-neutral.
 	HostPrepProfile HostPrepProfile
 	// AuthorizedKeys are installed by cloud-init for root and the image's
-	// default user. Only a Golden Image profile accepts them: a provider's own
-	// key injection may work for its catalogue images alone, so a private
-	// image receives the execution-channel key here instead.
+	// default user. Only a host-prep profile accepts them, because only it
+	// sets up the execution channel that uses the key. They replace a
+	// provider's own key injection where that does not reach the image (a
+	// private image) or root (Google Cloud).
 	AuthorizedKeys []string
+	// ImageSettings are appended to files of the provider's image before its
+	// own services read them.
+	ImageSettings []ImageSetting
+}
+
+// ImageSetting adds lines to one file of a provider's image. Both parts are
+// constants of the adapter, never input of a request.
+type ImageSetting struct {
+	Path  string
+	Lines []string
 }
 
 type HostPrepProfile string
@@ -290,6 +301,12 @@ func RenderCloudInit(in CloudInitInput) ([]byte, error) {
 		}
 	}
 	document.WriteString("write_files:\n")
+	for _, setting := range in.ImageSettings {
+		document.WriteString("  - path: " + setting.Path + "\n    append: true\n    content: |\n\n")
+		for _, line := range setting.Lines {
+			document.WriteString("      " + line + "\n")
+		}
+	}
 	// The capability file is root-only; it is created before anything runs.
 	document.WriteString("  - path: " + GuardBootstrapScriptPath + "\n")
 	document.WriteString("    owner: root:root\n")
@@ -360,7 +377,7 @@ func authorizedKeyLines(keys []string, profile HostPrepProfile) ([]string, error
 	if len(keys) == 0 {
 		return nil, nil
 	}
-	if !profile.goldenImage() {
+	if !profile.stackKitReady() {
 		return nil, ErrInvalidAuthorizedKey
 	}
 	lines := make([]string, 0, len(keys))

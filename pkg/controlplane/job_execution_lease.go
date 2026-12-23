@@ -73,6 +73,11 @@ type ReclaimExpiredJobExecutionRequest struct {
 	// ReasonCode is the reclaim reason; it is the error code of the job's
 	// failure occurrence.
 	ReasonCode string
+	// JobType is the type the scan observed (a job's type never changes). The
+	// two relocation types also withdraw the job's queued commands; the store
+	// re-checks the type under its row lock and refuses (ErrConflict) to
+	// reclaim a relocation row whose request does not name its type.
+	JobType string
 }
 
 // ResumeExpiredJobExecutionRequest returns one exact resumable wait to pending

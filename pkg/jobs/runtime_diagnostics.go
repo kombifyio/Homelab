@@ -234,7 +234,7 @@ func runtimeDiagnosticsCommands(action string) []runtimeDiagnosticsCommandSpec {
 // container names; service labels survive naming changes and stopped services.
 // Both arguments are fixed internal constants, never request values.
 func runtimeCoreLogsCommand(service, legacyContainer string) string {
-	return fmt.Sprintf(`ids=$(for project in stackkit-basement-core stackkit-cloud-core stackkit-cloud-core-standalone; do
+	return fmt.Sprintf(`ids=$(for project in stackkit-basement-core stackkit-cloud-core stackkit-cloud-core-standalone stackkit-cloud-core-joined; do
 docker ps -a --filter "label=com.docker.compose.project=$project" --filter 'label=com.docker.compose.service=%[1]s' --format '{{.ID}}' || exit 1
 done) || exit 1
 if [ -n "$ids" ]; then

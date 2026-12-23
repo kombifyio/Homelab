@@ -35,6 +35,10 @@ export interface CreationFacts {
   readonly serverSelectionReady: boolean;
   /** One of the person's existing servers is chosen; nothing new is set up. */
   readonly existingServer?: boolean;
+  /** Founding `modern-homelab` needs an existing server at home and a second enrolled Cloud server; a new server never qualifies. */
+  readonly modernNeedsCloudServer?: boolean;
+  readonly modernHomeServerValid?: boolean;
+  readonly modernCloudServerValid?: boolean;
   readonly serverMode: string;
   readonly hypervisorGuestValid: boolean;
   readonly remoteHost: string;
@@ -70,6 +74,10 @@ export function creationStepIssues(
         blocker("catalog", "wizard.catalog.blockedError");
       break;
     case "server":
+      if (facts.modernNeedsCloudServer && !facts.modernHomeServerValid)
+        blocker("server-selection", "wizard.validation.modernHomeServerRequired");
+      else if (facts.modernNeedsCloudServer && !facts.modernCloudServerValid)
+        blocker("server-selection", "wizard.validation.modernCloudServerRequired");
       if (facts.existingServer) break;
       if (!facts.serverSelectionReady)
         blocker("server-selection", "wizard.validation.serverSelection");
@@ -92,6 +100,8 @@ export function creationStepIssues(
         facts.accessMode === "home"
       )
         blocker("access-mode", "wizard.access.home.managedReason");
+      if (facts.modernNeedsCloudServer && facts.accessMode === "home")
+        blocker("access-mode", "wizard.modern.localOnlyUnavailable");
       break;
     case "users":
       if (!facts.inheritsAccess && facts.publicAccess)

@@ -18,21 +18,28 @@ import (
 // A measurement describes the service, it never authorizes a mutation.
 type GuardServiceHealthProjector interface {
 	ProjectGuardServiceHealth(ctx context.Context, tx *sql.Tx, server *ServerRuntime, service *ServiceRuntime, transition ServiceStateTransition, lastHealthyID int64) error
+	// ProjectGuardServiceRunning reports every measured return to health, also
+	// after a stop that ended the episode before.
+	ProjectGuardServiceRunning(ctx context.Context, tx *sql.Tx, server *ServerRuntime, service *ServiceRuntime) error
 }
 
-func currentGuardServiceHealth(server *ServerRuntime, service *ServiceRuntime, now time.Time) bool {
-	fresh := func(at *time.Time) bool {
-		return at != nil && !at.After(now) && now.Sub(*at) <= runtimehealth.FreshHeartbeatWindow
+// CurrentGuardServiceHealth checks freshness and scope for a Guard service observation.
+func CurrentGuardServiceHealth(server *ServerRuntime, service *ServiceRuntime, now time.Time) bool {
+	// A Guard transition is observed once. Retain small clock leads for
+	// delayed Feed delivery without relaxing the server receipt time.
+	const maxObservationLead = 2 * time.Second
+	fresh := func(at *time.Time, lead time.Duration) bool {
+		return at != nil && !at.After(now.Add(lead)) && now.Sub(*at) <= runtimehealth.FreshHeartbeatWindow
 	}
 	if server == nil || service == nil || strings.TrimSpace(server.OwnerSubjectID) == "" ||
 		server.TenantID == "" || server.ID == "" || server.StackID == "" || server.WorkerID == "" ||
 		server.LifecycleState != string(serverregistry.LifecycleActive) || server.DesiredState != string(serverregistry.DesiredRunning) ||
 		(server.ConnectionState != string(serverregistry.ConnectionConnected) && server.ConnectionState != string(serverregistry.ConnectionDegraded)) ||
-		!fresh(server.LastHeartbeatAt) {
+		!fresh(server.LastHeartbeatAt, 0) {
 		return false
 	}
 	revision, ok := inventoryMetadataInt64(service.Metadata, "inventory_revision")
-	return ok && revision > 0 && revision == server.InventoryRevision && fresh(service.ObservedAt) &&
+	return ok && revision > 0 && revision == server.InventoryRevision && fresh(service.ObservedAt, maxObservationLead) &&
 		service.TenantID == server.TenantID && service.ServerID == server.ID && service.StackID == server.StackID &&
 		service.ID != "" && service.ServiceKey != "" && service.Source == serviceregistry.SourceStackKitsInventory &&
 		service.ManagementState == string(serviceregistry.ManagementManaged) &&
@@ -41,7 +48,7 @@ func currentGuardServiceHealth(server *ServerRuntime, service *ServiceRuntime, n
 
 func projectGuardServiceHealthTx(ctx context.Context, tx *sql.Tx, observer GuardServiceHealthProjector, server *ServerRuntime, result *ServiceEventResult, now time.Time) error {
 	service := result.Service
-	if !currentGuardServiceHealth(server, service, now) {
+	if !CurrentGuardServiceHealth(server, service, now) {
 		return nil
 	}
 	for _, change := range result.Transitions {
@@ -56,6 +63,11 @@ func projectGuardServiceHealthTx(ctx context.Context, tx *sql.Tx, observer Guard
 		healthy := service.HealthState == string(serviceregistry.HealthHealthy) && service.ObservedState == string(serviceregistry.ObservedRunning)
 		if !failing && !healthy {
 			continue
+		}
+		if healthy {
+			if err := observer.ProjectGuardServiceRunning(ctx, tx, server, service); err != nil {
+				return err
+			}
 		}
 
 		// The service head is locked. Stop at an intentional stop or lost

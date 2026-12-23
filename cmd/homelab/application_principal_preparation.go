@@ -3,10 +3,33 @@ package main
 import (
 	"context"
 	"errors"
+	"fmt"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/kombifyio/homelab/pkg/db"
 	"net/url"
 )
+
+func isValidSQLState(code string) bool {
+	if len(code) != 5 {
+		return false
+	}
+	for i := 0; i < len(code); i++ {
+		c := code[i]
+		if !((c >= '0' && c <= '9') || (c >= 'A' && c <= 'Z')) {
+			return false
+		}
+	}
+	return true
+}
+
+func preparedLoginAuthError(base string, err error) error {
+	var pgErr *pgconn.PgError
+	if errors.As(err, &pgErr) && isValidSQLState(pgErr.Code) {
+		return fmt.Errorf("%s (SQLSTATE %s)", base, pgErr.Code)
+	}
+	return errors.New(base)
+}
 
 // The existing ordered producer owns this one-shot stage. No owner credential
 // reaches the authenticated app pool or ordinary runtime.
@@ -73,9 +96,12 @@ func prepareApplicationPrincipal(ctx context.Context, authority *db.DB, cfg adva
 	if err = tx.Commit(); err != nil {
 		return err
 	}
-	application, err := db.OpenContext(ctx, cfg.application)
+	appConfig := cfg.application
+	appConfig.MaxOpenConns = 1
+	appConfig.MaxIdleConns = 1
+	application, err := db.OpenContext(ctx, appConfig)
 	if err != nil {
-		return errors.New("prepared application login authentication failed")
+		return preparedLoginAuthError("prepared application login authentication failed", err)
 	}
 	defer application.Close()
 	if err = db.VerifyExpectedDatabaseIdentity(ctx, application.DB); err != nil {
@@ -91,9 +117,11 @@ func prepareApplicationPrincipal(ctx context.Context, authority *db.DB, cfg adva
 	if !hostedSystem {
 		return nil
 	}
+	systemConfig.MaxOpenConns = 1
+	systemConfig.MaxIdleConns = 1
 	system, err := db.OpenContext(ctx, systemConfig)
 	if err != nil {
-		return errors.New("prepared runtime system login authentication failed")
+		return preparedLoginAuthError("prepared runtime system login authentication failed", err)
 	}
 	defer system.Close()
 	return db.VerifyRuntimeSystemLogin(ctx, system)

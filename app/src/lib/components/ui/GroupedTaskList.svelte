@@ -40,6 +40,8 @@
     technical?: boolean;
     /** Shown below the reel, outside the scrolling window (actions). */
     footer?: Snippet;
+    /** Phase labels a kit replaces with its own, by phase id. */
+    groupLabels?: Partial<Record<string, string>>;
   }
 
   let {
@@ -51,6 +53,7 @@
     activeDetail,
     technical = false,
     footer,
+    groupLabels = {},
   }: Props = $props();
 
   // Phases whose "how it works" line the person toggled with the info button.
@@ -59,7 +62,7 @@
     return techOpen[id] ?? technical;
   }
 
-  let groupStatuses = $derived(computeGroupStatuses(tasks));
+  let groupStatuses = $derived(computeGroupStatuses(tasks, groupLabels));
 
   // The phase the reel centres: the running one, else a failed one, else
   // the next one ahead, else the last one.

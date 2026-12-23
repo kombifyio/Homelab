@@ -2,9 +2,14 @@ package stacks
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"net/http"
+	"net/url"
+	"regexp"
+	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -32,18 +37,32 @@ type stackKitIdentityEnvelope struct {
 }
 
 type stackKitOwnerActivationData struct {
-	Status        string `json:"status"`
-	Origin        string `json:"origin"`
-	ExpiresAt     string `json:"expiresAt"`
-	ActivationURL string `json:"activationURL"`
+	CompanionAddress string `json:"companionAddress"`
+	RecoveryReady    *bool  `json:"recoveryReady"`
+	OwnerDeviceReady *bool  `json:"ownerDeviceReady"`
+	RemoteReach      string `json:"remoteReach"`
+	Status           string `json:"status"`
+	Origin           string `json:"origin"`
+	ExpiresAt        string `json:"expiresAt"`
+	ActivationURL    string `json:"activationURL"`
+	// Recovery is reported since StackKits ships recovery without a terminal.
+	Recovery *struct {
+		Action        string `json:"action"`
+		Acknowledged  bool   `json:"acknowledged"`
+		Verified      bool   `json:"verified"`
+		OffServerCopy bool   `json:"offServerCopy"`
+		// CopiesNeedFormerKey is reported since the owner can hold the key of the copies.
+		CopiesNeedFormerKey bool `json:"copiesNeedFormerKey"`
+	} `json:"recovery"`
 }
 
 type stackKitHouseholdListData struct {
 	Users []struct {
-		Username    string `json:"username"`
-		Email       string `json:"email"`
-		DisplayName string `json:"displayName"`
-		Status      string `json:"status"`
+		Username    string          `json:"username"`
+		Email       string          `json:"email"`
+		DisplayName string          `json:"displayName"`
+		Status      string          `json:"status"`
+		Apps        json.RawMessage `json:"apps"`
 	} `json:"users"`
 }
 
@@ -55,6 +74,7 @@ func (runtime orchestratorWizardIdentityRuntime) Snapshot(ctx context.Context, r
 		result, err := runtime.run(ctx, request, orchestrator.StackKitIdentityCommandRequest{Operation: agentpb.StackKitOperation_STACKKIT_OPERATION_OWNER_ACTIVATION_STATUS})
 		if err == nil {
 			snapshot.Owner, err = decodeOwnerActivation(result.CommandResultJson)
+			runtime.admitOwnerRecovery(ctx, request, &snapshot.Owner)
 		}
 		ownerErr = err
 		return nil
@@ -103,9 +123,14 @@ func (runtime orchestratorWizardIdentityRuntime) IssueOwnerActivation(ctx contex
 }
 
 func (runtime orchestratorWizardIdentityRuntime) InviteHouseholdMember(ctx context.Context, request WizardHouseholdInvitationRequest) (WizardHouseholdInvitation, error) {
+	// StackKits user add with no --app grants every user-tier app.
+	if !request.OwnerApproved || !validWizardApps(request.Apps) {
+		return WizardHouseholdInvitation{}, errors.New("owner approval and named household apps required")
+	}
 	result, err := runtime.run(ctx, request.WizardIdentityRuntimeRequest, orchestrator.StackKitIdentityCommandRequest{
 		Operation: agentpb.StackKitOperation_STACKKIT_OPERATION_HOUSEHOLD_INVITE, OwnerApproved: request.OwnerApproved,
 		HouseholdUsername: request.Username, HouseholdEmail: request.Email, HouseholdDisplayName: request.DisplayName,
+		HouseholdApps: request.Apps, HouseholdAppsSet: true,
 	})
 	if err != nil {
 		return WizardHouseholdInvitation{}, err
@@ -116,11 +141,20 @@ func (runtime orchestratorWizardIdentityRuntime) InviteHouseholdMember(ctx conte
 	var envelope stackKitIdentityEnvelope
 	var data struct {
 		Username, Email, DisplayName, Status, ExpiresAt, SetupURL string
+		Apps                                                      []string
 	}
 	if json.Unmarshal(raw, &envelope) != nil || json.Unmarshal(envelope.Data, &data) != nil {
 		return WizardHouseholdInvitation{}, errors.New("decode StackKits household invitation")
 	}
-	invitation := WizardHouseholdInvitation{ClientRef: request.ClientRef, Username: data.Username, Email: data.Email, DisplayName: data.DisplayName, Status: data.Status, ActivationURL: data.SetupURL}
+	// StackKits sorts app IDs. Never release a setup link for an unconfirmed
+	// grant, a different user, or the open-access sentinel "all".
+	slices.Sort(data.Apps)
+	expected := slices.Clone(request.Apps)
+	slices.Sort(expected)
+	if !slices.Equal(data.Apps, expected) || data.Username != request.Username || !strings.EqualFold(data.Email, request.Email) {
+		return WizardHouseholdInvitation{}, errors.New("StackKits did not confirm the requested household access")
+	}
+	invitation := WizardHouseholdInvitation{ClientRef: request.ClientRef, Apps: data.Apps, Username: data.Username, Email: data.Email, DisplayName: data.DisplayName, Status: data.Status, ActivationURL: data.SetupURL}
 	if invitation.Status == "" {
 		invitation.Status = "pending"
 	}
@@ -139,7 +173,12 @@ func decodeOwnerActivation(raw []byte) (WizardOwnerActivation, error) {
 	if json.Unmarshal(raw, &envelope) != nil || json.Unmarshal(envelope.Data, &data) != nil || strings.TrimSpace(data.Status) == "" {
 		return WizardOwnerActivation{}, errors.New("decode StackKits owner activation")
 	}
-	return WizardOwnerActivation{Status: data.Status, Origin: data.Origin, ExpiresAt: parseIdentityTime(data.ExpiresAt), ActivationURL: data.ActivationURL}, nil
+	activation := WizardOwnerActivation{CompanionAddress: data.CompanionAddress, Status: data.Status, Origin: data.Origin, RecoveryReady: data.RecoveryReady, OwnerDeviceReady: data.OwnerDeviceReady, RemoteReach: data.RemoteReach, ExpiresAt: parseIdentityTime(data.ExpiresAt), ActivationURL: data.ActivationURL}
+	if data.Recovery != nil {
+		activation.Recovery = &WizardOwnerRecovery{Action: data.Recovery.Action, Acknowledged: data.Recovery.Acknowledged, Verified: data.Recovery.Verified, OffServerCopy: data.Recovery.OffServerCopy,
+			CopiesNeedFormerKey: data.Recovery.CopiesNeedFormerKey}
+	}
+	return activation, nil
 }
 
 func decodeHouseholdMembers(raw []byte) ([]WizardHouseholdMember, error) {
@@ -154,7 +193,13 @@ func decodeHouseholdMembers(raw []byte) ([]WizardHouseholdMember, error) {
 		if status == "" {
 			status = "pending"
 		}
-		members = append(members, WizardHouseholdMember{Username: user.Username, Email: user.Email, DisplayName: user.DisplayName, Status: status})
+		member := WizardHouseholdMember{Username: user.Username, Email: user.Email, DisplayName: user.DisplayName, Status: status}
+		if string(user.Apps) == `"all"` {
+			member.AllApps = true
+		} else if len(user.Apps) != 0 && json.Unmarshal(user.Apps, &member.Apps) != nil {
+			return nil, errors.New("decode StackKits household access")
+		}
+		members = append(members, member)
 	}
 	return members, nil
 }
@@ -172,6 +217,9 @@ type WizardIdentityRuntime interface {
 	Snapshot(context.Context, WizardIdentityRuntimeRequest) (WizardIdentitySnapshot, error)
 	IssueOwnerActivation(context.Context, WizardIdentityRuntimeRequest) (WizardOwnerActivation, error)
 	InviteHouseholdMember(context.Context, WizardHouseholdInvitationRequest) (WizardHouseholdInvitation, error)
+	SetupOwnerRecovery(ctx context.Context, request WizardIdentityRuntimeRequest, envelopeKey, attemptID string) (WizardOwnerRecoverySetup, error)
+	AcknowledgeOwnerRecovery(ctx context.Context, request WizardIdentityRuntimeRequest, setupID, confirmation string) error
+	WriteOwnerRecoverySet(context.Context, WizardIdentityRuntimeRequest) error
 }
 
 type WizardIdentityRuntimeRequest struct {
@@ -187,21 +235,29 @@ type WizardIdentitySnapshot struct {
 }
 
 type WizardOwnerActivation struct {
-	Status        string
-	Origin        string
-	ExpiresAt     *time.Time
-	ActivationURL string
-	ReasonCode    string
+	CompanionAddress string
+	RecoveryReady    *bool
+	Recovery         *WizardOwnerRecovery
+	OwnerDeviceReady *bool
+	RemoteReach      string
+	Status           string
+	Origin           string
+	ExpiresAt        *time.Time
+	ActivationURL    string
+	ReasonCode       string
 }
 
 type WizardHouseholdMember struct {
-	Username    string `json:"username"`
-	Email       string `json:"email"`
-	DisplayName string `json:"display_name,omitempty"`
-	Status      string `json:"status"`
+	Apps        []string `json:"apps"`
+	AllApps     bool     `json:"all_apps,omitempty"`
+	Username    string   `json:"username"`
+	Email       string   `json:"email"`
+	DisplayName string   `json:"display_name,omitempty"`
+	Status      string   `json:"status"`
 }
 
 type WizardHouseholdInvitationRequest struct {
+	Apps []string
 	WizardIdentityRuntimeRequest
 	ClientRef     string
 	Username      string
@@ -211,6 +267,7 @@ type WizardHouseholdInvitationRequest struct {
 }
 
 type WizardHouseholdInvitation struct {
+	Apps          []string
 	ClientRef     string
 	Username      string
 	Email         string
@@ -225,11 +282,12 @@ type ownerActivationRequest struct {
 }
 
 type householdInvitationBody struct {
-	ClientRef     string `json:"client_ref"`
-	Username      string `json:"username"`
-	Email         string `json:"email"`
-	DisplayName   string `json:"display_name,omitempty"`
-	OwnerApproved bool   `json:"owner_approved"`
+	Apps          []string `json:"apps"`
+	ClientRef     string   `json:"client_ref"`
+	Username      string   `json:"username"`
+	Email         string   `json:"email"`
+	DisplayName   string   `json:"display_name,omitempty"`
+	OwnerApproved bool     `json:"owner_approved"`
 }
 
 func (h wizardRunHandlers) getStackIdentity(e *httpx.Event) error {
@@ -323,6 +381,25 @@ func (h wizardRunHandlers) issueOwnerActivation(e *httpx.Event) error {
 	return httpx.Success(e, http.StatusOK, map[string]any{"owner": ownerActivationWire(activation, true)})
 }
 
+// The wizard offers the same four node apps as the Cloud household catalog.
+// Broader CLI grants, including the open-access default, are not wizard choices.
+func validWizardApps(apps []string) bool {
+	if len(apps) == 0 || len(apps) > 4 {
+		return false
+	}
+	for i, app := range apps {
+		switch app {
+		case "photos", "files", "media", "smart-home":
+			if slices.Contains(apps[:i], app) {
+				return false
+			}
+		default:
+			return false
+		}
+	}
+	return true
+}
+
 func (h wizardRunHandlers) createHouseholdInvitation(e *httpx.Event) error {
 	request, stack, err := h.authorizeIdentityStack(e, "homelab.stacks.identity.household-invite")
 	if err != nil {
@@ -339,6 +416,9 @@ func (h wizardRunHandlers) createHouseholdInvitation(e *httpx.Event) error {
 	if !body.OwnerApproved || body.ClientRef == "" || body.Username == "" || body.Email == "" {
 		return httpx.Error(e, http.StatusBadRequest, ksapi.ErrCodeValidation, "Household invitation requires owner approval and one complete person", map[string]any{"reason_code": "household_invitation_invalid"})
 	}
+	if !validWizardApps(body.Apps) {
+		return httpx.Error(e, http.StatusBadRequest, ksapi.ErrCodeValidation, "Choose one or more distinct household apps: photos, files, media, smart-home", map[string]any{"reason_code": "household_invitation_apps_invalid"})
+	}
 	planned, ok := h.plannedHouseholdPerson(e.Request.Context(), request, stack, body.ClientRef)
 	if !ok || !strings.EqualFold(planned.Email, body.Email) || (planned.Name != "" && planned.Name != body.DisplayName) {
 		return httpx.Error(e, http.StatusConflict, ksapi.ErrCodeConflict, "Household invitation does not match the persisted Wizard intent", map[string]any{"reason_code": "household_invitation_intent_mismatch", "retryable": false})
@@ -352,7 +432,7 @@ func (h wizardRunHandlers) createHouseholdInvitation(e *httpx.Event) error {
 	}
 	invitation, err := h.cfg.IdentityRuntime.InviteHouseholdMember(e.Request.Context(), WizardHouseholdInvitationRequest{
 		WizardIdentityRuntimeRequest: request, ClientRef: body.ClientRef, Username: body.Username,
-		Email: body.Email, DisplayName: body.DisplayName, OwnerApproved: true,
+		Email: body.Email, DisplayName: body.DisplayName, OwnerApproved: true, Apps: body.Apps,
 	})
 	if err != nil {
 		return httpx.Error(e, http.StatusConflict, ksapi.ErrCodeConflict, "Household invitation failed", map[string]any{"reason_code": "household_invitation_failed", "retryable": true})
@@ -437,6 +517,32 @@ func householdIntentFromHomelab(homelab *controlplane.Homelab) specv2.HouseholdI
 	return intent
 }
 
+// Only accept the companion address of this exact identity, including flat
+// hosted layouts. Never forward a node-supplied link or activation token.
+var enrollmentIssuer = regexp.MustCompile(`^https://([a-z0-9-]+-)?id\.([a-z0-9-]+(?:\.[a-z0-9-]+)*)(:[1-9][0-9]{0,4})?$`)
+
+func ownerDeviceLinks(value WizardOwnerActivation, out map[string]any) {
+	issuer := enrollmentIssuer.FindStringSubmatch(value.Origin)
+	if issuer == nil {
+		return
+	}
+	if issuer[3] != "" {
+		port, err := strconv.ParseUint(issuer[3][1:], 10, 16)
+		if err != nil || port == 443 {
+			return
+		}
+	}
+	base := "https://" + issuer[1] + "base." + issuer[2] + issuer[3]
+	address, fingerprint, ok := strings.Cut(value.CompanionAddress, "#okf=")
+	decoded, err := base64.RawURLEncoding.Strict().DecodeString(fingerprint)
+	if !ok || address != base || len(fingerprint) != 43 || err != nil || len(decoded) != 32 {
+		return
+	}
+	out["hub_url"] = base + "/device/"
+	out["companion_link"] = "https://kombify.io/app/homelab/enroll#address=" + url.QueryEscape(value.CompanionAddress)
+	out["owner_key_fingerprint"] = fingerprint
+}
+
 func ownerActivationWire(value WizardOwnerActivation, includeURL bool) map[string]any {
 	status := strings.TrimSpace(value.Status)
 	if status == "" {
@@ -452,6 +558,22 @@ func ownerActivationWire(value WizardOwnerActivation, includeURL bool) map[strin
 	if value.ReasonCode != "" {
 		out["reason_code"] = value.ReasonCode
 	}
+	if !includeURL && status == "active" {
+		ownerDeviceLinks(value, out)
+		if value.RecoveryReady != nil {
+			out["recovery_ready"] = *value.RecoveryReady
+		}
+		if value.Recovery != nil {
+			out["recovery"] = ownerRecoveryWire(*value.Recovery)
+		}
+		if value.OwnerDeviceReady != nil {
+			out["owner_device_ready"] = *value.OwnerDeviceReady
+		}
+		switch value.RemoteReach {
+		case "off", "connected", "disconnected", "unknown":
+			out["remote_reach"] = value.RemoteReach
+		}
+	}
 	if includeURL && value.ActivationURL != "" {
 		out["activation_url"] = value.ActivationURL
 	}
@@ -461,7 +583,7 @@ func ownerActivationWire(value WizardOwnerActivation, includeURL bool) map[strin
 func householdInvitationWire(value WizardHouseholdInvitation) map[string]any {
 	out := map[string]any{
 		"client_ref": value.ClientRef, "username": value.Username, "email": value.Email,
-		"display_name": value.DisplayName, "status": value.Status,
+		"display_name": value.DisplayName, "status": value.Status, "apps": value.Apps,
 	}
 	if value.ExpiresAt != nil {
 		out["expires_at"] = value.ExpiresAt.UTC().Format(time.RFC3339)

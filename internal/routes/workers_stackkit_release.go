@@ -131,7 +131,7 @@ func (h workerRouteHandlers) serveSelfHostedStackKitRuntime(e *httpx.Event) erro
 		return httpx.Error(e, http.StatusServiceUnavailable, ksapi.ErrCodeUnavailable, "StackKits release is temporarily unavailable", nil)
 	}
 	e.Response.Header().Set("Content-Type", "application/gzip")
-	deadlineErr := http.NewResponseController(e.Response).SetWriteDeadline(time.Now().Add(agentBinaryWriteTimeout))
+	deadlineErr := http.NewResponseController(e.Response).SetWriteDeadline(time.Now().Add(stackKitBundleWriteTimeout))
 	// Same streaming contract as the Guard binary: the handler owns the status
 	// line, and only the bytes that reached the wire are charged to the budget.
 	e.MarkResponseStreamed()

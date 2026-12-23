@@ -40,7 +40,7 @@ func deployApplyEnabled(job *Job) bool {
 }
 
 // runPortGovernedLifecycle keeps port admission and runtime mutation in one
-// explicit ordering seam: simulation -> evaluate/admit -> mutation fence ->
+// explicit ordering seam: simulation -> Modern preflight -> evaluate/admit -> mutation fence ->
 // bootstrap/apply -> verify -> activate.
 func (r *deployRollout) runPortGovernedLifecycle(ctx context.Context) (applied bool, lifecycleErr error) {
 	if err := r.runSimulationGate(ctx); err != nil {
@@ -54,6 +54,13 @@ func (r *deployRollout) runPortGovernedLifecycle(ctx context.Context) (applied b
 			// The same failure surfaced inside the StackKits rollout before; keep its step and guidance.
 			return false, wrapProvisionCause(StepRolloutRunner, fmt.Errorf("StackKits rollout failed: %w", err), "")
 		}
+		// The Modern preflight refuses before listener admission: that step
+		// asks the Guard for inventory and reserves a generation, and an active
+		// one goes straight to verify.
+		if err := r.admitModernRollout(ctx); err != nil {
+			captureJobError(ctx, err, map[string]interface{}{stepField: StepRolloutRunner, stackIDField: r.job.TargetID, "stack_kit": r.unifiedSpec.StackKit})
+			return false, wrapProvisionCause(StepRolloutRunner, fmt.Errorf("StackKits rollout failed: %w", err), rolloutFailureDetails(err))
+		}
 	}
 	if err := r.admitRuntimeListeners(ctx, apply); err != nil {
 		return false, err
@@ -66,7 +73,10 @@ func (r *deployRollout) runPortGovernedLifecycle(ctx context.Context) (applied b
 			lifecycleErr = r.reconcilePortLifecycle(ctx, lifecycleErr)
 		}()
 	}
-	if r.portActivated {
+	// An already active listener generation of this plan goes straight to
+	// verify, except for a Modern rollout: its resume and its new lease come
+	// first, so the rollout always runs.
+	if r.portActivated && r.modernSeam == nil {
 		if err := r.runVerify(ctx); err != nil {
 			return true, err
 		}
@@ -113,11 +123,12 @@ func (r *deployRollout) admitRuntimeListeners(ctx context.Context, apply bool) e
 	if projectionErr != nil {
 		return wrapProvisionCause(StepPortAdmission, projectionErr, "Refresh the pinned StackKits plan. Missing compiler listener authority cannot authorize host mutation.")
 	}
-	if err = listenerSet.requirePrimaryRuntimeTarget(r.actionReq.StackKit); err != nil {
+	primaryListeners, err := listenerSet.selectPrimaryRuntimeTarget(r.actionReq.StackKit)
+	if err != nil {
 		return wrapProvisionCause(StepPortAdmission, err, "The plan must name the exact target Node before host mutation.")
 	}
 	if r.cfg.PortInventory == nil {
-		if len(listenerSet.Listeners) == 0 {
+		if len(primaryListeners.Listeners) == 0 {
 			return nil
 		}
 		return wrapProvisionError(StepPortAdmission,
@@ -127,7 +138,7 @@ func (r *deployRollout) admitRuntimeListeners(ctx context.Context, apply bool) e
 	request := portinventory.CurrentAdmissionRequest{
 		TenantID: strings.TrimSpace(enrollment.TenantID), ServerID: strings.TrimSpace(enrollment.ServerID),
 		OwnerSubjectID: strings.TrimSpace(enrollment.OwnerID),
-		StackID:        strings.TrimSpace(r.actionReq.StackID), ResolvedPlanHash: listenerSet.PlanHash, Requirements: listenerSet.portRequirements(),
+		StackID:        strings.TrimSpace(r.actionReq.StackID), ResolvedPlanHash: primaryListeners.PlanHash, Requirements: primaryListeners.portRequirements(),
 	}
 	r.portRequirements = append([]portinventory.Requirement(nil), request.Requirements...)
 	if err := r.awaitHostBaseline(ctx, portinventory.GenerationRef{ServerRef: portinventory.ServerRef{TenantID: request.TenantID, ServerID: request.ServerID}, StackID: request.StackID}); err != nil {
@@ -170,22 +181,40 @@ func (set resolvedPlanListenerSet) portRequirements() []portinventory.Requiremen
 	return requirements
 }
 
-// requirePrimaryRuntimeTarget binds the compiler node to the same central kit
-// binding used by typed Apply. The exact RuntimeServer is already selected by
-// HomelabEnrollment.ServerID; PlatformNodes are supplemental nodes and must
-// not become a second authority for the primary server.
-func (set resolvedPlanListenerSet) requirePrimaryRuntimeTarget(stackKit string) error {
+// selectPrimaryRuntimeTarget validates every listener nodeRef against the
+// kit's declared execution nodes and returns the listeners owned by the
+// primary (authority) node that HomelabEnrollment.ServerID addresses.
+// Single-node kits still refuse listeners for any node other than their one
+// binding; multi-node kits validate all declared nodes and admit the primary
+// node's listeners against the primary server's host baseline.
+func (set resolvedPlanListenerSet) selectPrimaryRuntimeTarget(stackKit string) (resolvedPlanListenerSet, error) {
 	if len(set.Listeners) == 0 {
-		return nil
+		return set, nil
 	}
-	binding, err := localExecutionBindingFor(stackKit)
+	nodes, err := localExecutionNodes(stackKit)
 	if err != nil {
-		return err
+		return resolvedPlanListenerSet{}, err
 	}
-	if binding.NodeRef != set.NodeRef {
-		return fmt.Errorf("runtime listener nodeRef %q does not select the admitted primary rollout node %q", set.NodeRef, binding.NodeRef)
+	allowed := make(map[string]struct{}, len(nodes))
+	for _, node := range nodes {
+		allowed[node.NodeRef] = struct{}{}
 	}
-	return nil
+	primary := nodes[0]
+	selected := make([]resolvedPlanRuntimeListener, 0, len(set.Listeners))
+	for _, listener := range set.Listeners {
+		if _, ok := allowed[listener.NodeRef]; !ok {
+			return resolvedPlanListenerSet{}, fmt.Errorf("runtime listener nodeRef %q does not select an admitted rollout node for StackKit %q", listener.NodeRef, stackKit)
+		}
+		if listener.NodeRef == primary.NodeRef {
+			selected = append(selected, listener)
+		}
+	}
+	return resolvedPlanListenerSet{
+		StackKitInstanceID: set.StackKitInstanceID,
+		PlanHash:           set.PlanHash,
+		NodeRef:            primary.NodeRef,
+		Listeners:          selected,
+	}, nil
 }
 
 func readResolvedPlanForPortAdmission(path string) ([]byte, error) {
@@ -216,6 +245,11 @@ func (r *deployRollout) markPortMutationStarted(ctx context.Context) error {
 	if err := r.checkHostBaseline(ctx, *r.portGeneration); err != nil {
 		return err
 	}
+	if r.portActivated {
+		// A Modern rollout of an already active generation: its listeners
+		// stay claimed as they are, and the generation is never reopened.
+		return nil
+	}
 	if err := r.cfg.PortInventory.MarkMutationStarted(ctx, *r.portGeneration); err != nil {
 		return err
 	}
@@ -224,7 +258,13 @@ func (r *deployRollout) markPortMutationStarted(ctx context.Context) error {
 }
 
 func (r *deployRollout) activatePortClaims(ctx context.Context) error {
-	if r == nil || r.portGeneration == nil || r.portActivated || r.cfg == nil || r.cfg.PortInventory == nil {
+	if r == nil || r.portGeneration == nil || r.cfg == nil || r.cfg.PortInventory == nil {
+		return nil
+	}
+	// A verified Modern rollout activates its generation even when it was
+	// already active: Activate is idempotent and releases the generations of a
+	// later plan that failed and left its reservations uncertain.
+	if r.portActivated && r.modernSeam == nil {
 		return nil
 	}
 	if err := r.cfg.PortInventory.Activate(ctx, *r.portGeneration); err != nil {

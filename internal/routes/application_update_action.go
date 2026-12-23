@@ -41,6 +41,9 @@ import (
 // primitive contract (follow-up). It is advertised and admitted only while the
 // stack's pinned release catalog dispatches application-release.update; the
 // job issues that capability for exactly the admitted release.
+//
+// The same action with a version of a database component moves that database
+// with its data (database_move.go).
 const (
 	reasonApplicationUpdateUnverified      = "application_update_evidence_unverified"
 	reasonApplicationVersionNotOffered     = "application_version_not_offered"
@@ -61,7 +64,10 @@ const (
 // applicationUpdateTarget is the admitted application update of one request.
 type applicationUpdateTarget struct {
 	useCase string
-	offer   appreleases.Offer
+	// componentRef names the database or cache of a guided move; empty for an
+	// application update.
+	componentRef string
+	offer        appreleases.Offer
 }
 
 // applicationUpdateAllowed advertises the per-application update: a verified
@@ -70,11 +76,11 @@ type applicationUpdateTarget struct {
 // dispatches the update. Enforcement repeats every condition on a fresh fact
 // (admitApplicationUpdate).
 func applicationUpdateAllowed(service controlplane.ServiceRuntime, version *serviceVersion, server *controlplane.ServerRuntime, dispatchable func() bool) bool {
-	if version == nil || server == nil || version.EvidenceStatus != appreleases.EvidenceVerified || len(version.NewerVersions) == 0 ||
-		version.UpdateMode == updateModeStackKitUpgrade && version.SecurityFix == nil {
+	if version == nil || server == nil || version.EvidenceStatus != appreleases.EvidenceVerified ||
+		version.UpdateMode != updateModeApplicationUpdate && version.SecurityFix == nil {
 		return false
 	}
-	if serviceregistry.CanonicalManagementState(service.ManagementState) != serviceregistry.ManagementManaged || adoptedApplication(&service) ||
+	if serviceregistry.CanonicalManagementState(service.ManagementState) != serviceregistry.ManagementManaged || adoptedApplication(&service) || ownApplicationNameOf(service) != "" ||
 		service.MutationLock.Locked() || len(serviceGroupLockSources(service)) != 0 {
 		return false
 	}
@@ -113,7 +119,7 @@ func admitApplicationUpdate(version *serviceVersion, request serviceActionReques
 	if offer.Digest == "" || offer.Digest != request.Digest {
 		return applicationUpdateTarget{}, reasonApplicationDigestMismatch
 	}
-	if !sameMajorVersion(installed, offer.Version) {
+	if !appreleases.SameMajor(installed, offer.Version) {
 		return applicationUpdateTarget{}, reasonApplicationMajorUpdate
 	}
 	if request.AdvisoryID != "" {
@@ -137,20 +143,6 @@ func admitApplicationUpdate(version *serviceVersion, request serviceActionReques
 		return applicationUpdateTarget{}, reasonApplicationUseCaseUnresolved
 	}
 	return applicationUpdateTarget{useCase: useCase, offer: *offer}, ""
-}
-
-// sameMajorVersion compares the leading numeric component of two versions; an
-// unparsable version is never the same major.
-func sameMajorVersion(current, target string) bool {
-	major := func(value string) (int, bool) {
-		value = strings.TrimPrefix(strings.TrimSpace(value), "v")
-		head, _, _ := strings.Cut(value, ".")
-		number, err := strconv.Atoi(head)
-		return number, err == nil
-	}
-	a, okA := major(current)
-	b, okB := major(target)
-	return okA && okB && a == b
 }
 
 var applicationUseCases = struct {
@@ -304,13 +296,23 @@ func (h *serviceRuntimeHandlers) applicationUpdate(e *httpx.Event, tenantID, own
 	if lockedErr := h.refuseLockedStackServices(e, tenantID, stack.ID); lockedErr != nil {
 		return lockedErr
 	}
-	admitted, reason := admitApplicationUpdate(version, request, stringFromAnyMap(service.Metadata, "image"), h.catalogDispatches(e.Request.Context(), tenantID, stack.ID, applicationUpdateCatalogOperation))
+	var admitted applicationUpdateTarget
+	var reason string
+	if version.guidedDatabase() {
+		admitted, reason = admitDatabaseMove(version, request, h.closingUseCase(e.Request.Context(), *service), databaseComponentRef(*service),
+			h.catalogDispatches(e.Request.Context(), tenantID, stack.ID, databaseMoveCatalogOperation))
+	} else {
+		admitted, reason = admitApplicationUpdate(version, request, stringFromAnyMap(service.Metadata, "image"), h.catalogDispatches(e.Request.Context(), tenantID, stack.ID, applicationUpdateCatalogOperation))
+	}
 	if reason != "" {
 		return applicationUpdateRefusal(e, reason)
 	}
 	lifecycleRequest.AgentID = target.server.WorkerID
 	lifecycleRequest.StackKit = target.stackKit
 	lifecycleRequest.UseCase, lifecycleRequest.ApplicationVersion, lifecycleRequest.ApplicationDigest = admitted.useCase, admitted.offer.Version, admitted.offer.Digest
-	lifecycleRequest.AcceptUntested = !admitted.offer.Tested
+	lifecycleRequest.ApplicationComponentRef = admitted.componentRef
+	// kombify checks no single database version, so the owner's approval of a
+	// move is an approval of an unchecked one.
+	lifecycleRequest.AcceptUntested = !admitted.offer.Tested || admitted.componentRef != ""
 	return h.enqueueServiceAction(e, tenantID, stack.ID, service, request.Action, lifecycleRequest)
 }

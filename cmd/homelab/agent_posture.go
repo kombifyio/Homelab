@@ -142,6 +142,15 @@ func (e guardExecution) householdObserver() householdObserver {
 	return nil
 }
 
+// interruptedBackups returns what starts the applications of a cut-off backup
+// again. Without an executor there is none, and such an outcome stays escalated.
+func (e guardExecution) interruptedBackups(log *slog.Logger) *interruptedBackups {
+	if source, ok := e.postureObserver().(backupResumer); ok {
+		return newInterruptedBackups(source, log)
+	}
+	return nil
+}
+
 // signedUpdates reports whether this Guard's update path admits only signed
 // releases: the split layout and a Linux root Guard, unless the host opted into
 // unsigned local builds.
