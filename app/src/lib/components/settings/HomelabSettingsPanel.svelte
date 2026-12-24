@@ -45,7 +45,7 @@
   onMount(() => void load());
 </script>
 
-<div data-testid="homelab-settings-page">
+<div class="min-w-0" data-testid="homelab-settings-page">
   {#if loading}
     <LoadingNote label={tr("common.loading")} />
   {:else if error}

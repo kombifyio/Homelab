@@ -14,6 +14,7 @@ import (
 	"github.com/kombifyio/homelab/internal/preenrollment"
 	"github.com/kombifyio/homelab/pkg/controlplane"
 	"github.com/kombifyio/homelab/pkg/httpx"
+	"github.com/kombifyio/homelab/pkg/middleware"
 )
 
 // TestCreateStorePairingJobReturnsCreationJob covers the BYOS add-server fix:
@@ -205,6 +206,101 @@ func TestMintStackPairingTokenStackLessSkipsJob(t *testing.T) {
 	}
 	if minted.Token == "" || minted.JobID != "" {
 		t.Fatalf("stack-less mint must yield a token and no job: %#v", minted)
+	}
+}
+
+// The raw token reaches only the person's own call. An agent, however its call
+// was marked or signed, gets the id, the expiry and the person's own route.
+func TestCreatePairingTokenAnswersTheTokenOnlyToThePerson(t *testing.T) {
+	signed := func(principalType, agentID string) func(context.Context) context.Context {
+		return func(ctx context.Context) context.Context {
+			return middleware.WithVerifiedStepUp(ctx, middleware.StepUpClaims{PrincipalType: principalType, AgentID: agentID})
+		}
+	}
+	for name, tc := range map[string]struct {
+		origin    func(context.Context) context.Context
+		wantToken bool
+	}{
+		"local session":            {func(ctx context.Context) context.Context { return ctx }, true},
+		"signed person":            {signed(middleware.PrincipalTypeUser, ""), true},
+		"MCP":                      {preenrollment.MarkAgentCall, false},
+		"MCP with a signed person": {func(ctx context.Context) context.Context { return preenrollment.MarkAgentCall(signed("user", "")(ctx)) }, false},
+		"signed agent":             {signed(middleware.PrincipalTypeAgent, "agent-1"), false},
+		"on behalf of the person":  {signed(middleware.PrincipalTypeDelegatedUser, "agent-1"), false},
+		"person type with agent":   {signed(middleware.PrincipalTypeUser, "agent-1"), false},
+		"no signed principal type": {signed("", ""), false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			store := controlplane.NewMemoryStore()
+			if _, err := store.CreateStack(t.Context(), controlplane.CreateStackRequest{
+				ID: "stack-1", TenantID: "tenant-1", OwnerSubjectID: "owner-1", Name: "Stack",
+			}); err != nil {
+				t.Fatal(err)
+			}
+			event, recorder := pairingRouteTestEvent(http.MethodPost, "/api/v1/trust/pairing-tokens", "owner-1", "tenant-1", []byte(`{"name":"node","stack_id":"stack-1"}`))
+			event.Request.Header.Set("Content-Type", "application/json")
+			event.Request = event.Request.WithContext(tc.origin(event.Request.Context()))
+			if err := createPairingTokenFromStore(RouteStores{Stacks: store, Workers: store, Jobs: store})(event); err != nil {
+				t.Fatal(err)
+			}
+			var response struct {
+				Data struct {
+					ID        string    `json:"id"`
+					Token     string    `json:"token"`
+					ExpiresAt time.Time `json:"expires_at"`
+					Guidance  string    `json:"guidance"`
+					StackID   string    `json:"stack_id"`
+					JobID     string    `json:"job_id"`
+				} `json:"data"`
+			}
+			if err := json.Unmarshal(recorder.Body.Bytes(), &response); err != nil {
+				t.Fatal(err)
+			}
+			data := response.Data
+			if recorder.Code != http.StatusCreated || data.ID == "" || !data.ExpiresAt.After(time.Now()) || data.StackID != "stack-1" || data.JobID == "" {
+				t.Fatalf("status %d, incomplete pairing answer", recorder.Code)
+			}
+			if tc.wantToken {
+				if data.Token == "" || data.Guidance != "" {
+					t.Fatal("the person's own call must receive the token")
+				}
+				return
+			}
+			job, err := store.GetJob(t.Context(), "tenant-1", data.JobID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			raw, _ := job.Result["registration_token"].(string)
+			if raw == "" || strings.Contains(recorder.Body.String(), raw) || strings.Contains(recorder.Body.String(), "kpt1.") ||
+				strings.Contains(recorder.Body.String(), `"token"`) || !strings.Contains(data.Guidance, "/stacks/stack-1/servers/new") {
+				t.Fatal("an agent received the token or no route for the person")
+			}
+		})
+	}
+}
+
+// The guidance sends the person where this pairing is made: Connect server
+// pairs without a stack, a stack has its own page, and a remote enrolment
+// needs no command from the person at all.
+func TestPairingAgentGuidanceNamesThePlaceOfThisPairing(t *testing.T) {
+	stack := &controlplane.Stack{ID: "stack 1"}
+	for name, tc := range map[string]struct {
+		stack      *controlplane.Stack
+		mode       string
+		want, miss string
+	}{
+		"no stack":                {nil, "install-command", "/servers/connect", "/stacks/"},
+		"no stack, remote":        {nil, "connect-remote", "/servers/connect", "/stacks/"},
+		"stack":                   {stack, "install-command", "/stacks/stack%201/servers/new", "/servers/connect"},
+		"stack, mode not named":   {stack, "", "/stacks/stack%201/servers/new", "/servers/connect"},
+		"stack, Homelab connects": {stack, "connect-remote", "Follow the job", "/servers/"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			guidance := pairingAgentGuidanceFor(tc.stack, tc.mode)
+			if !strings.Contains(guidance, tc.want) || strings.Contains(guidance, tc.miss) || !strings.Contains(guidance, "not part of this answer") {
+				t.Fatalf("guidance = %q", guidance)
+			}
+		})
 	}
 }
 

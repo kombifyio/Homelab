@@ -62,9 +62,13 @@
       ? guidance.nextSteps
       : guidance.nextSteps.filter((step) => step.kind !== "retry"),
   );
+  // A failed job without a reason code hands over its raw error here. That text
+  // belongs to the technical details, not under the explanation.
   const metaBits = $derived(
     [
-      outcome.reasonCode ? `reason: ${outcome.reasonCode}` : "",
+      outcome.reasonCode && !/\s/.test(outcome.reasonCode)
+        ? `reason: ${outcome.reasonCode}`
+        : "",
       outcome.requestId ? `request: ${outcome.requestId}` : "",
     ].filter(Boolean),
   );

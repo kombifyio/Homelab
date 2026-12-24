@@ -530,6 +530,17 @@ func (r *RegistryURLResolver) GenerateInstallCommand(ctx context.Context, token 
 	return fmt.Sprintf(`curl -fsSL %s | KOMBI_SERVER=%s KOMBI_TOKEN=%s bash`, shQuote(url+"/install.sh"), shQuote(url), shQuote(token)), nil
 }
 
+// LocalBridge returns the enabled private-LAN bridge and the pin of its
+// certificate, and "" when the bridge is off.
+func (r *RegistryURLResolver) LocalBridge() (url, pin string) {
+	if r == nil {
+		return "", ""
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.localBridgeURL, r.localBridgePin
+}
+
 // LocalBridgePin returns the certificate pin when url is the enabled LAN
 // bridge, and "" otherwise.
 func (r *RegistryURLResolver) LocalBridgePin(url string) string {

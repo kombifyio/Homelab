@@ -20,6 +20,9 @@ import (
 // existing server again. The token is returned to the caller once.
 type BindingRepairMinter interface {
 	MintServerRePair(ctx context.Context, tenantID, userID string, server controlplane.ServerRuntime) (token string, expiresAt time.Time, err error)
+	// CanPair reports what would refuse MintServerRePair before it mints, so a
+	// caller that gets no token is not sent to a page that refuses the person.
+	CanPair(ctx context.Context, tenantID, userID string, server controlplane.ServerRuntime) error
 }
 
 // ErrBindingRepairStackMissing is returned when the server names a stack this
@@ -39,20 +42,34 @@ func NewBindingRepairAuthority(stores trust.RouteStores) BindingRepairMinter {
 	return bindingRepairAuthority{stores: stores}
 }
 
+// repairStack loads the stack the server pairs against; nil when it names none.
+func (a bindingRepairAuthority) repairStack(ctx context.Context, tenantID, userID string, server controlplane.ServerRuntime) (*controlplane.Stack, error) {
+	stackID := strings.TrimSpace(server.StackID)
+	if stackID == "" {
+		return nil, nil
+	}
+	loaded, err := a.stores.Stacks.GetStack(ctx, tenantID, stackID)
+	if err != nil {
+		if errors.Is(err, controlplane.ErrNotFound) {
+			return nil, ErrBindingRepairStackMissing
+		}
+		return nil, err
+	}
+	if loaded == nil || strings.TrimSpace(loaded.OwnerSubjectID) != strings.TrimSpace(userID) {
+		return nil, ErrBindingRepairStackMissing
+	}
+	return loaded, nil
+}
+
+func (a bindingRepairAuthority) CanPair(ctx context.Context, tenantID, userID string, server controlplane.ServerRuntime) error {
+	_, err := a.repairStack(ctx, tenantID, userID, server)
+	return err
+}
+
 func (a bindingRepairAuthority) MintServerRePair(ctx context.Context, tenantID, userID string, server controlplane.ServerRuntime) (string, time.Time, error) {
-	var stack *controlplane.Stack
-	if stackID := strings.TrimSpace(server.StackID); stackID != "" {
-		loaded, err := a.stores.Stacks.GetStack(ctx, tenantID, stackID)
-		if err != nil {
-			if errors.Is(err, controlplane.ErrNotFound) {
-				return "", time.Time{}, ErrBindingRepairStackMissing
-			}
-			return "", time.Time{}, err
-		}
-		if loaded == nil || strings.TrimSpace(loaded.OwnerSubjectID) != strings.TrimSpace(userID) {
-			return "", time.Time{}, ErrBindingRepairStackMissing
-		}
-		stack = loaded
+	stack, err := a.repairStack(ctx, tenantID, userID, server)
+	if err != nil {
+		return "", time.Time{}, err
 	}
 	role := strings.TrimSpace(stringFromAnyMap(server.Metadata, nodehandoff.KeyServerNodeRole))
 	if role == "" {
@@ -92,6 +109,10 @@ func bindingRepairEnvironment(server controlplane.ServerRuntime) string {
 	}
 }
 
+// bindingRepairAgentGuidance is the answer to an agent, which gets no token.
+const bindingRepairAgentGuidance = "No pairing command was prepared. The person opens this server on the Homelab Dashboard with their own " +
+	"sign-in, chooses \"Re-pair this server\" and runs the command shown there on the server."
+
 func (h serverRuntimeHandlers) bindingRepairPair(e *httpx.Event) error {
 	e.Response.Header().Set("Cache-Control", "private, no-store")
 	server, err := h.ownedServer(e, "homelab.servers.binding-repair")
@@ -112,18 +133,35 @@ func (h serverRuntimeHandlers) bindingRepairPair(e *httpx.Event) error {
 	if capabilities == nil || capabilities.BindingRepair == nil || !capabilities.BindingRepair.Required {
 		return bindingRepairNotRequired(e)
 	}
-	token, expiresAt, err := h.bindingRepair.MintServerRePair(e.Request.Context(), server.TenantID, server.OwnerSubjectID, *server)
-	if errors.Is(err, ErrBindingRepairStackMissing) {
-		return httpx.NotFound(e, "Stack not found")
+	// The token enrols a host as this server, so an agent gets the person's
+	// route instead, and nothing is minted that nobody could read. It meets
+	// the refusals the person would meet there first.
+	if trust.PairingTokenWithheld(e.Request.Context()) {
+		if err := h.bindingRepair.CanPair(e.Request.Context(), server.TenantID, server.OwnerSubjectID, *server); err != nil {
+			return bindingRepairRefused(e, server.ID, err)
+		}
+		return httpx.Success(e, http.StatusOK, map[string]any{
+			"server_id":   server.ID,
+			"reason_code": capabilities.BindingRepair.Code,
+			"guidance":    bindingRepairAgentGuidance,
+		})
 	}
+	token, expiresAt, err := h.bindingRepair.MintServerRePair(e.Request.Context(), server.TenantID, server.OwnerSubjectID, *server)
 	if err != nil {
-		slog.Warn("server_binding_repair_mint_failed", "server_id", server.ID, "error", err.Error())
-		return httpx.Error(e, http.StatusServiceUnavailable, ksapi.ErrCodeUnavailable, "A pairing command could not be prepared", nil)
+		return bindingRepairRefused(e, server.ID, err)
 	}
 	return httpx.Success(e, http.StatusCreated, map[string]any{
 		"token":      token,
 		"expires_at": expiresAt,
 	})
+}
+
+func bindingRepairRefused(e *httpx.Event, serverID string, err error) error {
+	if errors.Is(err, ErrBindingRepairStackMissing) {
+		return httpx.NotFound(e, "Stack not found")
+	}
+	slog.Warn("server_binding_repair_mint_failed", "server_id", serverID, "error", err.Error())
+	return httpx.Error(e, http.StatusServiceUnavailable, ksapi.ErrCodeUnavailable, "A pairing command could not be prepared", nil)
 }
 
 func bindingRepairNotRequired(e *httpx.Event) error {

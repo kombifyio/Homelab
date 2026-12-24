@@ -13,7 +13,7 @@ import (
 // contract digest is deliberately updated with the installer.
 // scripts/pre-merge-installer-pin.mjs fails a pull request that changes
 // homelab/install.sh without this pin, so a release never meets the drift.
-const LinuxInstallerSHA256 = "36508062502c5f9c40c775a8339fcd2ea1883243795b52945e22a5488026871d"
+const LinuxInstallerSHA256 = "a43f59a9b819ab5fdbd652fe19125db471a2b0d2723d74c8e87860dbbe2c3809"
 
 // WindowsInstallerSHA256 pins the authoritative repository install.ps1 after
 // CRLF-to-LF normalization. The runtime image copies that exact artifact and

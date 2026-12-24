@@ -54,6 +54,8 @@ type RemoteCopyResult struct {
 	// or stopped, so the next try need not wait for the night, and a copy that
 	// is being written may still go on.
 	ServerUnreachable bool
+	// NeverStarted: no agent ever fetched the order, so nothing can have run.
+	NeverStarted bool
 	// WaitingForRelease: the StackKits release of the home cannot copy to an
 	// attached store yet. That is no failure; the copy starts with the update.
 	WaitingForRelease bool
@@ -73,11 +75,14 @@ type RemoteCopyLedger interface {
 }
 
 const (
-	// remoteCopyResultField is the job result's own account: "status" is what
+	// RemoteCopyResultField is the job result's own account: "status" is what
 	// the copy came to, "backup" is completed or failed when the server really
 	// took a backup for it. A failed copy is not a failed backup, and the
 	// backup history (ListInventoryBackupFacts) reads only "backup".
-	remoteCopyResultField = "remote_copy"
+	RemoteCopyResultField = "remote_copy"
+	// RemoteCopyNeverStartedField marks in it a failed job no agent ever fetched;
+	// such a try does not count against the next ones.
+	RemoteCopyNeverStartedField = "never_started"
 
 	// remoteCopyFailedReason is StackKits' reason code of a finished backup
 	// whose copy failed.
@@ -86,6 +91,8 @@ const (
 	// application data.
 	remoteCopyNothingReason = "backup_nothing_to_protect"
 	remoteCopyRecordLimit   = 15 * time.Second
+	// neverFetchedLimit bounds the look at a command whose wait ended.
+	neverFetchedLimit = 5 * time.Second
 )
 
 func runRemoteCopy(ctx context.Context, cfg *ProvisionConfig, job *Job, payload BackupPayload) error {
@@ -93,12 +100,16 @@ func runRemoteCopy(ctx context.Context, cfg *ProvisionConfig, job *Job, payload 
 	if err != nil {
 		return fmt.Errorf("read the plan's remote copy of stack %s: %w", payload.StackID, err)
 	}
+	var result RemoteCopyResult
 	report := func(state, backup string) {
 		account := map[string]interface{}{resultStatusField: state}
 		if backup != "" {
 			account["backup"] = backup
 		}
-		job.mutateResult(func(result map[string]interface{}) { result[remoteCopyResultField] = account })
+		if result.NeverStarted {
+			account[RemoteCopyNeverStartedField] = true
+		}
+		job.mutateResult(func(result map[string]interface{}) { result[RemoteCopyResultField] = account })
 	}
 	if !run.Included {
 		report("not_included", "")
@@ -109,7 +120,7 @@ func runRemoteCopy(ctx context.Context, cfg *ProvisionConfig, job *Job, payload 
 		// This process stops; the copy itself did not fail.
 		return copyErr
 	}
-	result := RemoteCopyResult{JobID: job.ID, At: time.Now().UTC(), Copy: copied}
+	result = RemoteCopyResult{JobID: job.ID, At: time.Now().UTC(), Copy: copied}
 	switch {
 	case copyErr == nil:
 		report(copied.State, backup)
@@ -122,8 +133,9 @@ func runRemoteCopy(ctx context.Context, cfg *ProvisionConfig, job *Job, payload 
 	default:
 		result.Failure = boundedFailureMessage(secrets.Redact(copyErr.Error()))
 		var elsewhere notTheServer
-		result.ServerUnreachable = backup == "" && !errors.As(copyErr, &elsewhere) &&
+		result.ServerUnreachable = errors.Is(copyErr, ErrServerNotConnected) || backup == "" && !errors.As(copyErr, &elsewhere) &&
 			(errors.Is(copyErr, agentcontrol.ErrCommandCancelledBeforeDispatch) || errors.Is(copyErr, context.DeadlineExceeded))
+		result.NeverStarted = result.ServerUnreachable && neverFetched(ctx, cfg.StackKitCommander, payload.TenantID, job.ID, copyErr)
 		if run.Policy.OwnerKey {
 			result.OtherKey, result.OtherServer = storeUnderOtherKey(copyErr), errors.Is(copyErr, backupstore.ErrRecipientSubstituted)
 		}
@@ -137,9 +149,34 @@ func runRemoteCopy(ctx context.Context, cfg *ProvisionConfig, job *Job, payload 
 	if copyErr != nil {
 		// The ledger set the next try. A retry from the queue would back up and
 		// stop the applications once more right away.
+		if serverNeverAsked(copyErr) {
+			copyErr = &expectedServerStateError{Err: copyErr}
+		}
 		return NewPermanentError(copyErr)
 	}
 	return nil
+}
+
+// neverFetched reports that no agent ever took the command that failed. The
+// wait for a server that is off ends with its deadline only; the durable command
+// tells whether it was still queued then. A sender without a durable queue does
+// not know, and the try counts.
+func neverFetched(ctx context.Context, sender StackKitCommandSender, tenantID, commandID string, err error) bool {
+	if errors.Is(err, agentcontrol.ErrCommandCancelledBeforeDispatch) {
+		return true
+	}
+	awaiter, ok := sender.(stackKitCommandAwaiter)
+	if !ok {
+		return false
+	}
+	var delivery *typedStackKitOperationError
+	if errors.As(err, &delivery) {
+		commandID = delivery.CommandID
+	}
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), neverFetchedLimit)
+	defer cancel()
+	_, err = awaiter.AwaitStackKitCommandForTenant(ctx, tenantID, commandID)
+	return errors.Is(err, agentcontrol.ErrCommandCancelledBeforeDispatch)
 }
 
 // notTheServer marks an error of the control plane's own side, such as the

@@ -280,6 +280,9 @@ func (d *hostDiscovery) discoverDockerContainersCoverage(ctx context.Context) ([
 			complete = false
 			continue
 		}
+		if serviceregistry.IsHelperContainer(service.Name) {
+			continue
+		}
 		services = append(services, service)
 	}
 	return services, true, complete

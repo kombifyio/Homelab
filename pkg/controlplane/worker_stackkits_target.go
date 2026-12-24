@@ -30,7 +30,7 @@ const (
 // whole upgrade after 15 minutes, which can leave a home partly applied
 // (kombify-StackKits-qa4u). A node below this release installs the target CLI
 // first.
-const UpgradeCapableStackKitsRelease = ""
+const UpgradeCapableStackKitsRelease = "v0.70.2"
 
 // StackKitsUpdatesOnHold takes the StackKits update of every deployed node off:
 // it is not offered, not started automatically and refused at dispatch.

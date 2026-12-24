@@ -423,7 +423,7 @@ func (h *serviceRuntimeHandlers) applicationReadModel(e *httpx.Event) ([]service
 	grouped := make(map[string]*serviceApplicationResponse)
 	response := h.responseForRequest(h.withStackedRows(withOwnApplicationNames(e.Request.Context(), rows), rows))
 	for _, row := range rows {
-		if !ownedStacks[row.StackID] || stringFromAnyMap(row.Metadata, serviceSupersededBy) != "" {
+		if !ownedStacks[row.StackID] || serviceLeftOutOfLists(row) {
 			continue
 		}
 		server := servers[row.ServerID]
@@ -1254,7 +1254,7 @@ func (h *serviceRuntimeHandlers) list(e *httpx.Event) error {
 	items := make([]serviceRuntimeResponse, 0, len(rows))
 	response := h.responseForRequest(h.withStackedRows(withOwnApplicationNames(e.Request.Context(), rows), rows))
 	for _, row := range rows {
-		if !ownedStacks[row.StackID] || stringFromAnyMap(row.Metadata, serviceSupersededBy) != "" {
+		if !ownedStacks[row.StackID] || serviceLeftOutOfLists(row) {
 			continue
 		}
 		server := servers[row.ServerID]
@@ -1545,6 +1545,11 @@ func (h *serviceRuntimeHandlers) responseWithAdmission(ctx context.Context, serv
 		provenance[serviceControlID] = stringFromAnyMap(service.Metadata, serviceControlID)
 		provenance["control_scope"] = "application"
 		provenance["control_application_key"] = applicationKey
+	}
+	for _, key := range []string{serviceAddressID, servicePartOf} {
+		if other := stringFromAnyMap(service.Metadata, key); other != "" {
+			provenance[key] = other
+		}
 	}
 	var actionGuard map[string]any
 	if sources := serviceGroupLockSources(service); len(sources) != 0 {

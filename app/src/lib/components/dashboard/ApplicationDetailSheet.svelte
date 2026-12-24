@@ -68,6 +68,7 @@
     serviceCardLabels,
     serviceCardStatus,
     serviceCardUpdate,
+    homeUpdateFirstText,
     serviceCardVersionNotice,
     serviceHealthLabel,
     serviceIsLocked,
@@ -275,6 +276,7 @@
   const update = $derived(serviceCardUpdate(version));
   const databases = $derived(applicationDatabases(members));
   const versionNotice = $derived(serviceCardVersionNotice(version));
+  const homeUpdateFirst = $derived(homeUpdateFirstText(version));
   const releaseNotes = $derived(
     version?.release_notes_url ?? version?.security_fix?.release_notes_url,
   );
@@ -557,7 +559,9 @@
           {:else if version?.current}
             {@render fact(
               tr("ui.appSheet.versionTitle"),
-              tr("ui.appSheet.versionUpToDate", { version: version.current }),
+              homeUpdateFirst
+                ? version.current
+                : tr("ui.appSheet.versionUpToDate", { version: version.current }),
               true,
             )}
           {/if}
@@ -573,6 +577,11 @@
             {tr("ui.appSheet.releaseNotes")}
             <ExternalLink class="h-3.5 w-3.5" aria-hidden="true" />
           </a>
+        {/if}
+        {#if homeUpdateFirst}
+          <p class="text-xs text-muted-foreground" data-testid="app-sheet-home-update-first">
+            {homeUpdateFirst}
+          </p>
         {/if}
         {#if versionNotice}
           <p class="text-xs text-muted-foreground">{versionNotice}</p>

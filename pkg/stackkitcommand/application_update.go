@@ -31,11 +31,12 @@ const ApplicationUpdateOperation = "application-release.update"
 // and finalize are those of an application update.
 const ApplicationDatabaseMoveOperation = "application-release.database-move"
 
-// MinDatabaseMoveRelease is the first StackKits release whose catalog lists
-// ApplicationDatabaseMoveOperation. A Guard reports
-// ApplicationDatabaseMoveCapability whatever release its server runs, so
-// Homelab compares the server's installed release with this one.
-const MinDatabaseMoveRelease = "v0.69.18"
+// MinApplicationUpdateRelease is the first StackKits release that can move an
+// application or its database on a managed home: every earlier one stops the
+// app and then fails to generate its plan (platform-boxllx). Homelab compares it with
+// the release installed on the server, because a Guard reports its capabilities
+// whatever release its server runs.
+const MinApplicationUpdateRelease = "v0.70.6"
 
 // ApplicationDatabaseMoveCapability is reported by a Guard that knows
 // application_component_ref and DatabaseMoveCommandTimeout. An older one would

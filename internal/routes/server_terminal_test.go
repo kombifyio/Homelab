@@ -8,26 +8,37 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"go/ast"
+	"go/parser"
+	"go/token"
+	"go/types"
 	"io"
+	"io/fs"
 	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"path/filepath"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
+	"github.com/kombifyio/homelab/internal/gocommon/apisurface"
 	"github.com/kombifyio/homelab/internal/gocommon/authsession"
 	commonedgeauth "github.com/kombifyio/homelab/internal/gocommon/edgeauth"
 	"github.com/kombifyio/homelab/internal/gocommon/edgeauth/edgeauthtest"
 	"github.com/kombifyio/homelab/internal/gocommon/identity"
 	"github.com/google/uuid"
 	"github.com/gorilla/websocket"
+	mcpsdk "github.com/modelcontextprotocol/go-sdk/mcp"
 	"golang.org/x/crypto/ssh"
 
+	"github.com/kombifyio/homelab/internal/routes/tenantguard"
 	"github.com/kombifyio/homelab/pkg/config"
 	"github.com/kombifyio/homelab/pkg/controlplane"
 	"github.com/kombifyio/homelab/pkg/features"
@@ -35,6 +46,7 @@ import (
 	"github.com/kombifyio/homelab/pkg/httpx"
 	"github.com/kombifyio/homelab/pkg/jobs"
 	"github.com/kombifyio/homelab/pkg/middleware"
+	"github.com/kombifyio/homelab/pkg/ril/actions"
 	"github.com/kombifyio/homelab/pkg/terminalrelay"
 )
 
@@ -2355,4 +2367,717 @@ func TestServerTerminalStreamOriginAndTenant(t *testing.T) {
 	if _, status := fx.attach("owner-1", id); status != http.StatusSwitchingProtocols {
 		t.Fatalf("owner attach after the refusal: %d", status)
 	}
+}
+
+// agentActionStore can hide the server list, so the switch cannot be read.
+type agentActionStore struct {
+	*controlplane.MemoryStore
+	failList bool
+}
+
+func (s *agentActionStore) ListServerRuntimesByTenant(ctx context.Context, tenantID, stackID string) ([]controlplane.ServerRuntime, error) {
+	if s.failList {
+		return nil, errors.New("database is away")
+	}
+	return s.MemoryStore.ListServerRuntimesByTenant(ctx, tenantID, stackID)
+}
+
+type agentActionCards map[string]string
+
+func (c agentActionCards) Get(_ context.Context, _, _, cardID string) (*actions.GovernedCard, error) {
+	serverID, ok := c[cardID]
+	if !ok {
+		return nil, actions.ErrCardNotFound
+	}
+	return &actions.GovernedCard{ID: cardID, ServerID: serverID}, nil
+}
+
+// agentActionFixture is a tenant with two servers of two homes behind the
+// hosted edge identity and the gate. Every contract operation that is not the
+// switch answers from a probe that counts what got through to a handler.
+type agentActionFixture struct {
+	t       *testing.T
+	store   *agentActionStore
+	gate    *AgentActionGate
+	handler http.Handler
+	mcp     httpx.HandlerFunc
+	reached int
+	body    string
+}
+
+func newAgentActionFixture(t *testing.T) *agentActionFixture {
+	t.Helper()
+	fx := &agentActionFixture{t: t, store: &agentActionStore{MemoryStore: controlplane.NewMemoryStore()}}
+	for _, n := range []string{"1", "2"} {
+		if _, err := fx.store.UpsertServerRuntime(t.Context(), controlplane.ServerRuntime{ID: "server-" + n, TenantID: "tenant-1", OwnerSubjectID: "owner-1",
+			StackID: "stack-" + n, WorkerID: "worker-" + n, LeaseID: "lease-" + n, LifecycleState: "active", ConnectionState: "connected",
+			Metadata: map[string]any{"private_ip": "192.168.7.1" + n, "public_ip": "2001:db8::1" + n}}); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := fx.store.UpsertServiceRuntime(t.Context(), controlplane.ServiceRuntime{ID: "service-" + n, TenantID: "tenant-1", StackID: "stack-" + n,
+			ServerID: "server-" + n, ServiceKey: "immich", Name: "immich"}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for id, serverID := range map[string]string{"service-unplaced": "", "service-stale": "server-gone"} {
+		if _, err := fx.store.UpsertServiceRuntime(t.Context(), controlplane.ServiceRuntime{ID: id, TenantID: "tenant-1", StackID: "stack-2",
+			ServerID: serverID, ServiceKey: id, Name: id}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	gate, err := NewAgentActionGate(fx.store, fx.store, agentActionCards{"card-1": "server-1", "card-2": "server-2", "card-lost": "server-gone"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	fx.gate = gate
+	router := httpx.NewRouter()
+	router.BindFunc(middleware.EdgeIdentityMiddlewareWithConfig(middleware.EdgeIdentityConfig{Mode: config.ModeSaaS, EdgeAuthSecret: terminalEdgeSecret}))
+	router.BindFunc(gate.Middleware)
+	switches := serverRuntimeHandlers{store: fx.store, now: time.Now}
+	router.GET("/api/v1/servers/{serverId}/agent-actions", switches.agentActionsRead)
+	router.PUT("/api/v1/servers/{serverId}/agent-actions", switches.agentActionsSet)
+	probe := func(e *httpx.Event) error {
+		fx.reached++
+		raw, _ := io.ReadAll(e.Request.Body)
+		fx.body = string(raw)
+		return httpx.Success(e, http.StatusOK, map[string]any{"ok": true})
+	}
+	contract, err := inventoryMCPSurface()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, op := range contract.Operations {
+		if !strings.HasSuffix(op.Path, "/agent-actions") {
+			router.Route(op.Method, op.Path, probe)
+		}
+	}
+	router.POST("/v1/ril/action-cards/{cardId}/approve", probe)
+	fx.handler = router.BuildMux()
+	fx.mcp = newInventoryMCPHandler(inventoryHandlers{
+		app:     &inventoryApplication{read: fx.store, policy: NewInventoryFGAPolicy(&fakeInventoryRelationshipChecker{allowed: true}), now: time.Now},
+		version: "test", agentActions: gate, maintenanceAction: probe, maintenanceImpact: probe,
+	}, router.LeafHandler)
+	return fx
+}
+
+func (fx *agentActionFixture) rest(caller *edgeCaller, method, path, body string) (int, string) {
+	fx.t.Helper()
+	req := httptest.NewRequest(method, path, strings.NewReader(body))
+	req.Header.Set("Content-Type", "application/json")
+	if caller != nil {
+		signEdge(fx.t, req, *caller)
+	} else {
+		ctx := identity.NewContext(req.Context(), &identity.Identity{UserID: "owner-1", OrgID: "tenant-1"})
+		req = req.WithContext(authsession.WithClaims(ctx, &authsession.Claims{Subject: "owner-1", TenantID: "tenant-1"}))
+	}
+	recorder := httptest.NewRecorder()
+	fx.handler.ServeHTTP(recorder, req)
+	return recorder.Code, recorder.Body.String()
+}
+
+func (fx *agentActionFixture) tool(name string, arguments map[string]any) string {
+	fx.t.Helper()
+	event, recorder := registryRouteStoreTestEvent(http.MethodPost, "/api/v1/mcp", "owner-1", "tenant-1", map[string]any{
+		"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": map[string]any{"name": name, "arguments": arguments}})
+	setMCPTestHeaders(event.Request)
+	event.Request = event.Request.WithContext(middleware.WithSignedEntitlements(event.Request.Context(),
+		InventoryEntitlementRead, InventoryEntitlementWrite, InventoryEntitlementOperate))
+	if err := fx.mcp(event); err != nil {
+		fx.t.Fatal(err)
+	}
+	return recorder.Body.String()
+}
+
+func (fx *agentActionFixture) set(server, value string) {
+	fx.t.Helper()
+	if _, err := persistServerMetadata(fx.t.Context(), fx.store, time.Now, controlplane.ServerRuntime{TenantID: "tenant-1", ID: server}, map[string]any{agentActionsMetadataKey: value}); err != nil {
+		fx.t.Fatal(err)
+	}
+}
+
+func agentCallers() map[string]edgeCaller {
+	base := personAt(time.Now())
+	agent, delegated, machine, unsigned := base, base, base, base
+	agent.principal, agent.agent = middleware.PrincipalTypeAgent, "agent-x"
+	delegated.principal, delegated.agent = middleware.PrincipalTypeDelegatedUser, "agent-x"
+	machine.principal = "machine"
+	unsigned.version, unsigned.principal, unsigned.authTime = edgeSignatureV2, "", time.Time{}
+	userWithAgent := base
+	userWithAgent.agent = "agent-x"
+	return map[string]edgeCaller{"agent": agent, "delegated user": delegated, "machine": machine, "no signed principal": unsigned, "user carrying an agent": userWithAgent}
+}
+
+// Only the person sets the switch. An agent cannot turn itself back on over
+// REST, and the MCP catalogue has no tool that could.
+func TestAgentActionsSwitchIsTheOwnersOwn(t *testing.T) {
+	fx := newAgentActionFixture(t)
+	const path = "/api/v1/servers/server-1/agent-actions"
+	person := personAt(time.Now())
+	if code, body := fx.rest(&person, http.MethodGet, path, ""); code != http.StatusOK || !strings.Contains(body, `"enabled":true`) {
+		t.Fatalf("an untouched server: %d %s", code, body)
+	}
+	for name, caller := range agentCallers() {
+		for _, value := range []string{`{"enabled":true}`, `{"enabled":false}`} {
+			if code, body := fx.rest(&caller, http.MethodPut, path, value); code != http.StatusForbidden || !strings.Contains(body, `"reason_code":"owner_session_required"`) {
+				t.Errorf("%s sets %s while on: %d %s", name, value, code, body)
+			}
+		}
+	}
+	if code, body := fx.rest(&person, http.MethodPut, path, `{"enabled":false}`); code != http.StatusOK || !strings.Contains(body, `"enabled":false`) {
+		t.Fatalf("the person turns agents off: %d %s", code, body)
+	}
+	for name, caller := range agentCallers() {
+		if code, body := fx.rest(&caller, http.MethodPut, path, `{"enabled":true}`); code != http.StatusForbidden {
+			t.Errorf("%s turned itself back on: %d %s", name, code, body)
+		}
+		if code, body := fx.rest(&caller, http.MethodGet, path, ""); code != http.StatusOK || !strings.Contains(body, `"enabled":false`) {
+			t.Errorf("%s reads the switch: %d %s", name, code, body)
+		}
+	}
+	for _, op := range fx.gate.operations {
+		if op.OperationID == "setServerAgentActions" && op.MCP != nil {
+			t.Error("the switch is an MCP tool")
+		}
+	}
+	if body := fx.tool("set_server_agent_actions", map[string]any{"server_id": "server-1", "enabled": true}); strings.Contains(body, `"enabled":true`) {
+		t.Errorf("a tool call set the switch: %s", body)
+	}
+	server, err := fx.store.GetServerRuntime(t.Context(), "tenant-1", "server-1")
+	if err != nil || server.Metadata[agentActionsMetadataKey] != agentActionsOff {
+		t.Fatalf("the switch moved: %v %v", server, err)
+	}
+	if code, body := fx.rest(&person, http.MethodPut, path, `{}`); code != http.StatusBadRequest {
+		t.Errorf("no value: %d %s", code, body)
+	}
+	other := person
+	other.subject = "owner-2"
+	if code, _ := fx.rest(&other, http.MethodPut, path, `{"enabled":true}`); code != http.StatusNotFound {
+		t.Errorf("another person: %d", code)
+	}
+
+	// On the Homelab itself: the browser session sets it, a bearer token,
+	// which an agent may hold, only turns it off.
+	for name, tc := range map[string]struct {
+		bearer, enabled bool
+		want            int
+	}{"session on": {false, true, http.StatusOK}, "bearer off": {true, false, http.StatusOK}, "bearer on": {true, true, http.StatusForbidden}} {
+		event, recorder := registryRouteStoreTestEvent(http.MethodPut, path, "owner-1", "tenant-1", map[string]any{"enabled": tc.enabled})
+		event.Request.Header.Set("Content-Type", "application/json")
+		event.Request.SetPathValue("serverId", "server-1")
+		event.Request = event.Request.WithContext(authsession.WithClaims(event.Request.Context(), &authsession.Claims{Subject: "owner-1", TenantID: "tenant-1"}))
+		if tc.bearer {
+			event.Request.Header.Set("Authorization", "Bearer test-token")
+		}
+		_ = (serverRuntimeHandlers{store: fx.store, now: time.Now}).agentActionsSet(event)
+		if recorder.Code != tc.want {
+			t.Errorf("%s: %d %s", name, recorder.Code, recorder.Body.String())
+		}
+	}
+}
+
+// With the switch off, an agent's change is refused before its handler runs,
+// over MCP and REST alike; reads, the person and other servers go on.
+func TestAgentActionsOffRefusesAgentChangesOnly(t *testing.T) {
+	fx := newAgentActionFixture(t)
+	person, agent := personAt(time.Now()), agentCallers()["agent"]
+	const action, unit = "/api/v1/servers/server-1/host/systemd-actions", `{"action":"restart","unit":"nginx.service"}`
+	arguments := func(server string) map[string]any {
+		return map[string]any{"server_id": server, "action": "restart", "unit": "nginx.service"}
+	}
+	through := func(name string, call func() string, want bool) {
+		t.Helper()
+		before := fx.reached
+		body := call()
+		if got := fx.reached > before; got != want {
+			t.Errorf("%s: reached the handler %v, want %v: %s", name, got, want, body)
+		}
+		if !want && !strings.Contains(body, `"reason_code":"agent_actions_disabled"`) {
+			t.Errorf("%s: refusal without its reason: %s", name, body)
+		}
+	}
+	rest := func(caller *edgeCaller, method, path, body string) func() string {
+		return func() string { _, answer := fx.rest(caller, method, path, body); return answer }
+	}
+	tool := func(name string, arguments map[string]any) func() string {
+		return func() string { return fx.tool(name, arguments) }
+	}
+
+	through("default, MCP", tool("run_server_systemd_action", arguments("server-1")), true)
+	through("default, REST", rest(&agent, http.MethodPost, action, unit), true)
+
+	fx.set("server-1", agentActionsOff)
+	through("off, MCP", tool("run_server_systemd_action", arguments("server-1")), false)
+	through("off, REST", rest(&agent, http.MethodPost, action, unit), false)
+	through("off, other server", tool("run_server_systemd_action", arguments("server-2")), true)
+	through("off, MCP read", tool("list_server_processes", map[string]any{"server_id": "server-1"}), true)
+	through("off, REST read", rest(&agent, http.MethodGet, "/api/v1/servers/server-1/host/processes", ""), true)
+	through("off, the person through the Gateway", rest(&person, http.MethodPost, action, unit), true)
+	if fx.body != unit {
+		t.Errorf("the handler read %q", fx.body)
+	}
+	through("off, deploy of its home", tool("deploy_stack", map[string]any{"stack_id": "stack-1"}), false)
+	through("off, service", rest(&agent, http.MethodPost, "/api/v1/registry/services/service-1/actions", `{"action":"restart"}`), false)
+	through("off, service elsewhere", rest(&agent, http.MethodPost, "/api/v1/registry/services/service-2/actions", `{"action":"restart"}`), true)
+	through("off, unknown service", rest(&agent, http.MethodPost, "/api/v1/registry/services/service-9/actions", `{"action":"restart"}`), false)
+	through("off, lease", rest(&agent, http.MethodPost, "/api/v1/monthly-runtimes/lease-1/stop", ""), false)
+	through("off, Guard", rest(&agent, http.MethodPut, "/api/v1/workers/worker-1/security-update-policy", `{"tier":"none"}`), false)
+	through("off, card", rest(&agent, http.MethodPost, "/v1/ril/action-cards/card-1/execute", `{}`), false)
+	through("off, card approval", rest(&agent, http.MethodPost, "/v1/ril/action-cards/card-1/approve", `{}`), false)
+	through("off, card that does not exist", rest(&agent, http.MethodPost, "/v1/ril/action-cards/card-9/execute", `{}`), true)
+	through("off, card of an unknown server", rest(&agent, http.MethodPost, "/v1/ril/action-cards/card-lost/execute", `{}`), false)
+	through("off, card elsewhere", rest(&agent, http.MethodPost, "/v1/ril/action-cards/card-2/execute", `{}`), true)
+	through("off, new card", rest(&agent, http.MethodPost, "/v1/ril/action-cards", `{"server_id":"server-1"}`), false)
+	through("off, move onto it", rest(&agent, http.MethodPost, "/api/v1/stacks/stack-2/relocations", `{"source_agent_id":"worker-2","destination_stack_id":"stack-1","destination_agent_id":"worker-1"}`), false)
+	through("off, all servers", rest(&agent, http.MethodPut, "/api/v1/security-update-policy", `{"tier":"none"}`), false)
+	through("off, setup over SSH", rest(&agent, http.MethodPost, "/api/v1/wizard/runs", `{"remote":{"host":"192.168.7.11"}}`), false)
+	through("off, spec naming it", rest(&agent, http.MethodPost, "/api/v1/stacks", `{"user_config_raw":"nodes:\n  - id: server-1\n"}`), false)
+	through("off, new home", rest(&agent, http.MethodPost, "/api/v1/stacks", `{"name":"another"}`), true)
+	through("off, second JSON value", rest(&agent, http.MethodPost, "/api/v1/stacks", `{"name":"another"} {"lease":"lease-1"}`), false)
+	through("off, spec naming its IPv6 address", rest(&agent, http.MethodPost, "/api/v1/stacks", `{"user_config_raw":"nodes:\n  - ssh://root@[2001:DB8:0:0::11]:22\n"}`), false)
+	through("off, spec naming another IPv6 address", rest(&agent, http.MethodPost, "/api/v1/stacks", `{"user_config_raw":"nodes:\n  - 2001:db8::12/64\n"}`), true)
+
+	// A reference the gate cannot tie to a server that is on is refused.
+	through("off, unknown Guard", rest(&agent, http.MethodPost, "/api/v1/agents/worker-9/command", `{"type":"x","command":"y"}`), false)
+	through("off, known Guard elsewhere", rest(&agent, http.MethodPost, "/api/v1/agents/worker-2/command", `{"type":"x","command":"y"}`), true)
+	through("off, home without a server", rest(&agent, http.MethodPost, "/api/v1/stacks/stack-unlinked/deploy", ""), false)
+	through("off, home without a server, MCP", tool("deploy_stack", map[string]any{"stack_id": "stack-unlinked"}), false)
+	through("off, home elsewhere", rest(&agent, http.MethodPost, "/api/v1/stacks/stack-2/deploy", ""), true)
+	through("off, replaced Guard", rest(&agent, http.MethodPut, "/api/v1/workers/worker-old/security-update-policy", `{"tier":"none"}`), false)
+	through("off, unplaced service", rest(&agent, http.MethodPost, "/api/v1/registry/services/service-unplaced/actions", `{"action":"restart"}`), false)
+	through("off, service of a server that is gone", rest(&agent, http.MethodPost, "/api/v1/registry/services/service-stale/actions", `{"action":"restart"}`), false)
+	through("off, one known and one unknown end", rest(&agent, http.MethodPost, "/api/v1/stacks/stack-2/relocations", `{"source_agent_id":"worker-2","destination_stack_id":"stack-2","Destination_Agent_ID":"worker-9"}`), false)
+
+	through("off, heartbeat", rest(&agent, http.MethodPost, "/api/v1/workers/worker-1/heartbeat", `{}`), true)
+	through("off, account record", rest(&agent, http.MethodPost, "/api/v1/notifications/feed/read-all", `{}`), true)
+
+	fx.set("server-1", agentActionsOn)
+	through("on again", tool("run_server_systemd_action", arguments("server-1")), true)
+}
+
+func TestAgentActionsUnreadableStateRefuses(t *testing.T) {
+	fx := newAgentActionFixture(t)
+	person, agent := personAt(time.Now()), agentCallers()["agent"]
+	const action = "/api/v1/servers/server-1/host/systemd-actions"
+	check := func(name string) {
+		t.Helper()
+		before := fx.reached
+		if code, body := fx.rest(&agent, http.MethodPost, action, `{}`); code != http.StatusServiceUnavailable || !strings.Contains(body, `"reason_code":"agent_actions_state_unavailable"`) {
+			t.Errorf("%s, REST: %d %s", name, code, body)
+		}
+		if body := fx.tool("run_server_systemd_action", map[string]any{"server_id": "server-1", "action": "restart", "unit": "nginx.service"}); !strings.Contains(body, `"reason_code":"agent_actions_state_unavailable"`) || !strings.Contains(body, "cannot read whether") {
+			t.Errorf("%s, MCP: %s", name, body)
+		}
+		if fx.reached != before {
+			t.Errorf("%s: a refused change reached a handler", name)
+		}
+		if code, body := fx.rest(&person, http.MethodPost, action, `{}`); code != http.StatusOK {
+			t.Errorf("%s: the person: %d %s", name, code, body)
+		}
+	}
+	fx.store.failList = true
+	check("store away")
+	fx.store.failList = false
+	fx.set("server-1", "maybe")
+	check("unknown value")
+
+	// It is that server's state only: another server that is on goes on.
+	before := fx.reached
+	if code, body := fx.rest(&agent, http.MethodPost, "/api/v1/servers/server-2/host/systemd-actions", `{}`); code != http.StatusOK || fx.reached != before+1 {
+		t.Errorf("a change on the other server: %d %s", code, body)
+	}
+	if code, body := fx.rest(&agent, http.MethodPut, "/api/v1/security-update-policy", `{"tier":"none"}`); code != http.StatusServiceUnavailable || fx.reached != before+1 {
+		t.Errorf("a change on all servers: %d %s", code, body)
+	}
+
+	var absent *AgentActionGate
+	if refusal := absent.admit(t.Context(), []string{"tenant-1"}, "owner-1", &agentChange{named: []string{"server-1"}}); refusal == nil || refusal.reason != agentActionsReasonStateUnavailable {
+		t.Errorf("no gate: %+v", refusal)
+	}
+}
+
+// A request that names a household owner is judged on the servers of both
+// homes: the header cannot hide the caller's own server from the gate, and the
+// owner's switch holds for the household member's agent too.
+func TestAgentActionsSeeTheHandlersTenantAndTheHousehold(t *testing.T) {
+	tenantguard.Configure(true)
+	t.Cleanup(func() { tenantguard.Configure(false) })
+	fx := newAgentActionFixture(t)
+	const household = "owner-9"
+	if _, err := fx.store.UpsertServerRuntime(t.Context(), controlplane.ServerRuntime{ID: "server-9", TenantID: householdOwnerTenantID(household), OwnerSubjectID: household,
+		StackID: "stack-9", WorkerID: "worker-9", LifecycleState: "active", ConnectionState: "connected"}); err != nil {
+		t.Fatal(err)
+	}
+	agent := agentCallers()["agent"]
+	call := func(server string) (int, string) {
+		t.Helper()
+		before := fx.reached
+		req := httptest.NewRequest(http.MethodPost, "/api/v1/servers/"+server+"/host/systemd-actions", strings.NewReader(`{}`))
+		req.Header.Set(householdOwnerHeader, household)
+		signEdge(t, req, agent)
+		recorder := httptest.NewRecorder()
+		fx.handler.ServeHTTP(recorder, req)
+		if (recorder.Code == http.StatusOK) != (fx.reached == before+1) {
+			t.Errorf("%s: %d, handler calls %d", server, recorder.Code, fx.reached-before)
+		}
+		return recorder.Code, recorder.Body.String()
+	}
+	tool := func(server string) string {
+		t.Helper()
+		event, _ := registryRouteStoreTestEvent(http.MethodPost, "/api/v1/mcp", "owner-1", "tenant-1", nil)
+		event.Request.Header.Set(householdOwnerHeader, household)
+		scope, err := inventoryScopeFromEvent(event)
+		if err != nil {
+			t.Fatal(err)
+		}
+		op := fx.gate.operations["POST "+agentActionPathShape("/api/v1/servers/{serverId}/host/systemd-actions")]
+		_, err = fx.gate.tool(op, func(context.Context, *mcpsdk.CallToolRequest, map[string]any) (any, error) { return nil, nil })(
+			context.WithValue(event.Request.Context(), inventoryMCPCallerKey{}, inventoryMCPCaller{scope: scope, event: event}), nil, map[string]any{"server_id": server})
+		var failure *inventoryMCPToolFailure
+		if !errors.As(err, &failure) {
+			return fmt.Sprint(err)
+		}
+		raw, _ := json.Marshal(failure.payload)
+		return string(raw)
+	}
+	const disabled = `"reason_code":"agent_actions_disabled"`
+
+	if code, body := call("server-9"); code != http.StatusOK {
+		t.Errorf("household server while all are on: %d %s", code, body)
+	}
+	fx.set("server-1", agentActionsOff)
+	if code, body := call("server-1"); code != http.StatusForbidden || !strings.Contains(body, disabled) {
+		t.Errorf("own server that is off, hidden by the header: %d %s", code, body)
+	}
+	if body := tool("server-1"); !strings.Contains(body, disabled) {
+		t.Errorf("own server that is off, hidden by the header, MCP: %s", body)
+	}
+	if code, body := call("server-9"); code != http.StatusOK {
+		t.Errorf("household server that is on: %d %s", code, body)
+	}
+	fx.set("server-1", agentActionsOn)
+	if _, err := persistServerMetadata(t.Context(), fx.store, time.Now, controlplane.ServerRuntime{TenantID: householdOwnerTenantID(household), ID: "server-9"},
+		map[string]any{agentActionsMetadataKey: agentActionsOff}); err != nil {
+		t.Fatal(err)
+	}
+	if code, body := call("server-9"); code != http.StatusForbidden || !strings.Contains(body, disabled) {
+		t.Errorf("household server that is off: %d %s", code, body)
+	}
+	if body := tool("server-9"); !strings.Contains(body, disabled) {
+		t.Errorf("household server that is off, MCP: %s", body)
+	}
+}
+
+// Every mutating operation is either classified or names what it changes in a
+// required argument, and what is classified as changing no server names none
+// in its contract, or says here why it does. This reads the contract only; the
+// next test sends the requests.
+func TestAgentActionsClassifyTheContract(t *testing.T) {
+	fx := newAgentActionFixture(t)
+	harmless := map[string]string{
+		"createWalletItem": "files a Wallet entry under a home", "updateWalletItem": "files a Wallet entry under a home",
+		"recommendLayout":       "calculates a proposal",
+		"ingestWorkerInventory": "Guard protocol", "touchWorkerInventory": "Guard protocol", "heartbeatWorker": "Guard protocol",
+		"bindWorkerIdentityKey": "Guard protocol", "rotateWorkerIdentityKey": "Guard protocol", "exchangeWorkerIdentityToken": "Guard protocol",
+		"reportWorkerPosture": "Guard protocol", "exchangeWorkerReach": "Guard protocol", "ingestWorkerTelemetry": "Guard protocol",
+		"connectRILServer": "Guard protocol",
+	}
+	known := map[string]bool{}
+	for _, op := range fx.gate.operations {
+		known[op.OperationID] = true
+		scope, classified := agentChangeScopes[op.OperationID]
+		if !op.Mutating {
+			if classified {
+				t.Errorf("%s is classified but changes nothing", op.OperationID)
+			}
+			continue
+		}
+		required, any := &agentChange{path: op.Path}, &agentChange{path: op.Path}
+		for _, argument := range op.Arguments {
+			any.reference(argument.Name, "x")
+			if argument.Required {
+				required.reference(argument.Name, "x")
+			}
+		}
+		if scope == agentChangeNoServer && len(any.named)+len(any.cards) > 0 && harmless[op.OperationID] == "" {
+			t.Errorf("%s names a server but is classified as changing none", op.OperationID)
+		}
+		// reviewOrApplyOrphanProjectionCleanup without a stack reaches all.
+		if scope == agentChangeReferenced && len(required.named)+len(required.cards) == 0 && op.OperationID != "reviewOrApplyOrphanProjectionCleanup" {
+			t.Errorf("%s names no server and is not classified", op.OperationID)
+		}
+	}
+	for operation := range agentChangeScopes {
+		if !known[operation] {
+			t.Errorf("%s is classified but not in the contract", operation)
+		}
+	}
+}
+
+// With every server off, each mutating operation of the contract is sent
+// through the real gate, over REST and as an MCP tool: one that can reach a
+// server never reaches its handler, the others do.
+func TestAgentActionsOffRefusesEveryOperationThatReachesAServer(t *testing.T) {
+	fx := newAgentActionFixture(t)
+	fx.set("server-1", agentActionsOff)
+	fx.set("server-2", agentActionsOff)
+	agent := agentCallers()["agent"]
+	values := map[string]string{
+		"server_id": "server-1", "lease_id": "lease-1", "stack_id": "stack-1", "destination_stack_id": "stack-2", "worker_id": "worker-1", "agent_id": "worker-1",
+		"source_agent_id": "worker-1", "destination_agent_id": "worker-2", "service_id": "service-1", "source_service_id": "service-1", "card_id": "card-1",
+	}
+	event, _ := registryRouteStoreTestEvent(http.MethodPost, "/api/v1/mcp", "owner-1", "tenant-1", nil)
+	toolContext := context.WithValue(event.Request.Context(), inventoryMCPCallerKey{}, inventoryMCPCaller{scope: inventoryScope{tenantID: "tenant-1", ownerID: "owner-1"}, event: event})
+	refused := 0
+	for _, op := range fx.gate.operations {
+		if !op.Mutating {
+			continue
+		}
+		scope := agentChangeScopes[op.OperationID]
+		for _, named := range []bool{true, false} {
+			// Without a reference only what can live in the body is left out.
+			path, query, body, arguments := op.Path, url.Values{}, map[string]any{}, map[string]any{}
+			for _, argument := range op.Arguments {
+				value, isReference := values[argument.Name]
+				if !isReference {
+					value = "x"
+					if argument.Name == "id" && (strings.HasPrefix(op.Path, "/api/v1/agents/") || strings.HasPrefix(op.Path, "/api/v1/workers/")) {
+						value = "worker-1"
+					}
+				}
+				wire := firstNonEmptyString(argument.WireName, argument.Name)
+				switch argument.In {
+				case apisurface.InPath:
+					path = strings.ReplaceAll(path, "{"+wire+"}", value)
+				case apisurface.InQuery:
+					if !isReference || !named {
+						continue
+					}
+					query.Set(wire, value)
+				case apisurface.InBody:
+					if !isReference || !named {
+						continue
+					}
+					body[wire] = value
+				default:
+					continue
+				}
+				arguments[argument.Name] = value
+			}
+			// Work on a machine that need not exist yet passes when it names
+			// no server; where the contract has no field for one, any text of
+			// the body that names it counts.
+			want := scope == agentChangeNoServer || (scope == agentChangeNewMachine && !named)
+			if scope == agentChangeNewMachine && named && len(body) == 0 {
+				body["note"], arguments["note"] = "server-1", "server-1"
+			}
+			raw, _ := json.Marshal(body)
+			before := fx.reached
+			if len(query) > 0 {
+				path += "?" + query.Encode()
+			}
+			code, answer := fx.rest(&agent, op.Method, path, string(raw))
+			if got := fx.reached > before; got != want || (!want && (code != http.StatusForbidden || !strings.Contains(answer, `"reason_code":"agent_actions_disabled"`))) {
+				t.Errorf("%s, REST, named %v: reached its handler %v, want %v: %d %s", op.OperationID, named, got, want, code, answer)
+			}
+			if !want {
+				refused++
+			}
+			if op.MCP == nil {
+				continue
+			}
+			reached := false
+			_, err := fx.gate.tool(op, func(context.Context, *mcpsdk.CallToolRequest, map[string]any) (any, error) {
+				reached = true
+				return nil, nil
+			})(toolContext, nil, arguments)
+			var failure *inventoryMCPToolFailure
+			if reached != want || (!want && (!errors.As(err, &failure) || failure.payload[inventoryMCPErrorField].(map[string]any)[inventoryReasonCodeField] != agentActionsReasonDisabled)) {
+				t.Errorf("%s, MCP, named %v: reached its handler %v, want %v: %v", op.OperationID, named, reached, want, err)
+			}
+		}
+	}
+	if refused == 0 {
+		t.Fatal("no operation was refused")
+	}
+}
+
+// A route outside the contract with a path parameter is gated, or listed here
+// with the reason why it is not. The composed router needs a database and a
+// Guard transport, so the registrations are read from the Go source of the
+// packages of the module; a path that is not a constant has to be
+// listed as well, so none is skipped in silence.
+func TestAgentActionsKnowEveryRouteOutsideTheContract(t *testing.T) {
+	const (
+		guard     = "Guard ingress: the server authenticates with its own credential"
+		v2Forward = "forwards the sign-in routes of pkg/v2 routeTable, which are read from that table"
+
+		transferRelayUpload = "PUT /api/v1/internal/transfer-relay/{transferId}/{sha256}"
+	)
+	ungated := map[string]string{
+		"POST /api/v1/agent/binary/{os}/{arch}":            guard + "; download",
+		"POST /api/v1/agent/release-evidence/{os}/{arch}":  guard + "; download",
+		"POST /api/v1/agent/stackkit-release/{os}/{arch}":  guard + "; download",
+		"POST /api/v1/workers/{id}/commands/next":          guard,
+		"POST /api/v1/workers/{id}/commands/result":        guard,
+		"POST /api/v1/workers/{id}/provider/bootstrap":     guard,
+		"POST /api/v1/workers/{id}/provider/next":          guard,
+		"POST /api/v1/workers/{id}/provider/result":        guard,
+		"POST /api/v1/workers/{id}/runtime/logs":           guard,
+		"POST /api/v1/workers/{id}/stackkit/operations":    guard,
+		"POST /api/v1/workers/{id}/user-notification":      guard,
+		transferRelayUpload:                                guard + "; upload of one encrypted archive with a single-use token",
+		"POST /api/v1/wallet/{id}/device-reauth/challenge": "asks the person's device to confirm a Wallet reveal; changes no server",
+		"POST ?httpx.go: path":                             v2Forward,
+		"PUT ?httpx.go: path":                              v2Forward,
+		"PATCH ?httpx.go: path":                            v2Forward,
+		"DELETE ?httpx.go: path":                           v2Forward,
+	}
+	registered := registeredChangeRoutes(t, "../..", "internal", "cmd/homelab", "pkg")
+	if len(registered) < 150 {
+		t.Fatalf("found only %d changing routes", len(registered))
+	}
+	fx := newAgentActionFixture(t)
+	seen := map[string]bool{}
+	for _, route := range registered {
+		method, path, _ := strings.Cut(route, " ")
+		if !strings.Contains(path, "{") && !strings.HasPrefix(path, "?") {
+			continue
+		}
+		if fx.gate.operations[method+" "+agentActionPathShape(path)] != nil {
+			continue
+		}
+		request := httptest.NewRequest(method, "/", nil)
+		for _, segment := range strings.Split(path, "/") {
+			if strings.HasPrefix(segment, "{") {
+				request.SetPathValue(strings.TrimSuffix(strings.Trim(segment, "{}"), "..."), "x")
+			}
+		}
+		_, gated := fx.gate.routeChange(request, path)
+		seen[route] = true
+		if gated == (ungated[route] != "") {
+			t.Errorf("%s: gated %v, listed as ungated %q", route, gated, ungated[route])
+		}
+	}
+	for route := range ungated {
+		if !seen[route] {
+			t.Errorf("%s is listed but no longer registered outside the contract", route)
+		}
+	}
+}
+
+// registeredChangeRoutes lists "METHOD path" of every changing route the
+// packages register on an httpx router or list in a route table. A path that is no constant of the
+// module reads "?file: expression".
+func registeredChangeRoutes(t *testing.T, root string, packages ...string) []string {
+	t.Helper()
+	// Constants by "scope.name", the scope being the file and the package.
+	constants, scopes := map[string]string{}, map[string][]string{}
+	files := map[string]*ast.File{}
+	set := token.NewFileSet()
+	for _, directory := range packages {
+		err := filepath.WalkDir(filepath.Join(root, directory), func(path string, entry fs.DirEntry, err error) error {
+			if err != nil || entry.IsDir() || !strings.HasSuffix(path, ".go") || strings.HasSuffix(path, "_test.go") {
+				return err
+			}
+			file, parseErr := parser.ParseFile(set, path, nil, parser.SkipObjectResolution)
+			if parseErr == nil {
+				files[path], scopes[path] = file, []string{path, file.Name.Name}
+			}
+			return parseErr
+		})
+		if err != nil && !errors.Is(err, fs.ErrNotExist) {
+			t.Fatal(err)
+		}
+	}
+	var text func(path string, expression ast.Expr) (string, bool)
+	text = func(path string, expression ast.Expr) (string, bool) {
+		switch typed := expression.(type) {
+		case *ast.BasicLit:
+			value, err := strconv.Unquote(typed.Value)
+			return value, err == nil && typed.Kind == token.STRING
+		case *ast.Ident:
+			for _, scope := range scopes[path] {
+				if value, ok := constants[scope+"."+typed.Name]; ok {
+					return value, value != ""
+				}
+			}
+		case *ast.SelectorExpr:
+			if owner, ok := typed.X.(*ast.Ident); ok {
+				value := constants[owner.Name+"."+typed.Sel.Name]
+				return value, value != ""
+			}
+		case *ast.BinaryExpr:
+			left, leftOK := text(path, typed.X)
+			right, rightOK := text(path, typed.Y)
+			return left + right, leftOK && rightOK && typed.Op == token.ADD
+		}
+		return "", false
+	}
+	for range 3 { // constants built from constants
+		for path, file := range files {
+			ast.Inspect(file, func(node ast.Node) bool {
+				declaration, ok := node.(*ast.GenDecl)
+				if !ok || declaration.Tok != token.CONST {
+					return true
+				}
+				scope := scopes[path][0]
+				if slices.Contains(file.Decls, ast.Decl(declaration)) {
+					scope = scopes[path][1]
+				}
+				for _, item := range declaration.Specs {
+					spec, _ := item.(*ast.ValueSpec)
+					for i, name := range spec.Names {
+						if i >= len(spec.Values) {
+							break
+						}
+						if value, ok := text(path, spec.Values[i]); ok {
+							key := scope + "." + name.Name
+							if known, exists := constants[key]; exists && known != value {
+								value = "" // two meanings: not resolved
+							}
+							constants[key] = value
+						}
+					}
+				}
+				return true
+			})
+		}
+	}
+	methods := map[string]bool{http.MethodPost: true, http.MethodPut: true, http.MethodPatch: true, http.MethodDelete: true, "Any": true}
+	var routes []string
+	for path, file := range files {
+		ast.Inspect(file, func(node ast.Node) bool {
+			if literal, ok := node.(*ast.CompositeLit); ok {
+				// A row of a route table: {method: http.MethodPost, path: "…"}.
+				row := map[string]ast.Expr{}
+				for _, element := range literal.Elts {
+					if pair, ok := element.(*ast.KeyValueExpr); ok {
+						row[types.ExprString(pair.Key)] = pair.Value
+					}
+				}
+				if row["method"] != nil && row["path"] != nil {
+					method := strings.ToUpper(strings.TrimPrefix(types.ExprString(row["method"]), "http.Method"))
+					if value, resolved := text(path, row["path"]); resolved && methods[method] {
+						routes = append(routes, method+" "+value)
+					}
+				}
+			}
+			call, ok := node.(*ast.CallExpr)
+			if !ok || len(call.Args) != 2 {
+				return true
+			}
+			selector, ok := call.Fun.(*ast.SelectorExpr)
+			if !ok || !methods[selector.Sel.Name] {
+				return true
+			}
+			value, resolved := text(path, call.Args[0])
+			if !resolved {
+				value = "?" + filepath.Base(path) + ": " + types.ExprString(call.Args[0])
+			}
+			routes = append(routes, selector.Sel.Name+" "+value)
+			return true
+		})
+	}
+	slices.Sort(routes)
+	return slices.Compact(routes)
 }

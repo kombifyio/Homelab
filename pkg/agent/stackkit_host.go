@@ -198,6 +198,10 @@ var hostCapabilities = []hostCapability{
 	{stackkitcommand.HostContainerPackagesCapability, func(*StackKitExecutor, string) bool {
 		return hostInspectAvailable() && os.Geteuid() == 0 && installedTool("docker") && HostSecurityWorkspace() != ""
 	}},
+	// The system journal of any unit is readable for root only.
+	{stackkitcommand.HostUnitJournalCapability, func(*StackKitExecutor, string) bool {
+		return hostInspectAvailable() && os.Geteuid() == 0 && installedTool("systemctl") && installedTool("journalctl")
+	}},
 	// The home network move commands act on the workspace and need no root.
 	{stackkitcommand.NetworkCapability, func(_ *StackKitExecutor, release string) bool {
 		return stackkitcommand.ReleaseAtLeast(release, stackkitcommand.MinNetworkRelease)

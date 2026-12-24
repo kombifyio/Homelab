@@ -277,6 +277,46 @@ export interface UnmanagedCard {
   onDetails: () => void;
 }
 
+/** A unit of a server's operating system that is no app the homelab knows. */
+export function isHostUnit(
+  service: Pick<CanonicalService, "service_key" | "application_key">,
+): boolean {
+  return (
+    service.service_key.startsWith("systemd/") &&
+    ["", "system"].includes(service.application_key ?? "")
+  );
+}
+
+/**
+ * One row per application for the board: StackKits reports every container of
+ * an application, and they move, open and restart together. The row that
+ * carries the address speaks for the others, else the one that can move. A row
+ * with an address or a move of its own is another application under the same
+ * key and keeps its card, as do services of no application.
+ */
+export function applicationsOnBoard(
+  services: readonly RegistryService[],
+): RegistryService[] {
+  const weight = (service: RegistryService) =>
+    service.url ? 2 : service.move ? 1 : 0;
+  const together = (a: RegistryService, b: RegistryService) =>
+    a.application_key === b.application_key &&
+    a.management_state === b.management_state &&
+    (a.url && b.url
+      ? a.url === b.url
+      : !a.move || !b.move || a.move.workload_ref === b.move.workload_ref);
+  const cards: RegistryService[] = [];
+  for (const service of services) {
+    const at =
+      service.application_key && service.application_key !== "system"
+        ? cards.findIndex((card) => together(card, service))
+        : -1;
+    if (at < 0) cards.push(service);
+    else if (weight(service) > weight(cards[at]!)) cards[at] = service;
+  }
+  return cards;
+}
+
 /** Containers of one server outside the homelab; own applications excluded. */
 export function unmanagedOn(
   services: CanonicalService[],
@@ -286,6 +326,7 @@ export function unmanagedOn(
     (service) =>
       service.server_id === serverId &&
       service.management_state === "observed" &&
+      !isHostUnit(service) &&
       !service.own_application &&
       service.adoption?.stack_it?.state !== "released",
   );

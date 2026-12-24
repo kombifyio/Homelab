@@ -5,9 +5,11 @@ import type {
 import type { StackConfig } from "./types.js";
 import { normalizeRunKitSlug } from "./wizardRunRequest.js";
 
+/** `managedAddress`: this Homelab can register a kombify.me address itself. */
 export function platformOptionAvailable(
   config: StackConfig,
   option: PlatformOption,
+  managedAddress: boolean,
 ) {
   if (option.realization !== "install") return false;
   if (option.activation !== "reach") return true;
@@ -16,8 +18,9 @@ export function platformOptionAvailable(
     config.network.domainBase?.trim().toLowerCase().replace(/\.$/, "") ?? "";
   if (option.id === "kombify-me") {
     return domain
-      ? /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.kombify\.me$/.test(domain)
-      : normalizeRunKitSlug(config) === "basement-kit" &&
+      ? managedAddress && /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.kombify\.me$/.test(domain)
+      : managedAddress &&
+          normalizeRunKitSlug(config) === "basement-kit" &&
           config.serverProvisioning.mode !== "kombify-cloud";
   }
   return (
@@ -34,6 +37,7 @@ export function platformOptionAvailable(
 export function prunePlatformServices(
   config: StackConfig,
   services: PlatformService[],
+  managedAddress: boolean,
 ) {
   const kit = normalizeRunKitSlug(config);
   for (const [id, value] of Object.entries(config.platformServices ?? {})) {
@@ -44,7 +48,8 @@ export function prunePlatformServices(
       !service ||
       ![service.default, ...service.alternatives].some(
         (option) =>
-          option.id === value && platformOptionAvailable(config, option),
+          option.id === value &&
+          platformOptionAvailable(config, option, managedAddress),
       )
     ) {
       delete config.platformServices?.[id];

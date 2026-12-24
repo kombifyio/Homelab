@@ -93,6 +93,10 @@ func (executor currentStackKitCommandExecutor) ExecuteStreaming(ctx context.Cont
 	if executor.ready != nil && !hostRead && !executor.ready() {
 		return executor.runtime.FailureResult(command, errors.New("runtime convergence is pending; retry after the Guard reports runtime readiness"))
 	}
+	// An automatic update never waits: StackKits itself says what became of it.
+	if !hostRead && !command.GetAutomaticPolicyAuthorized() && agentpkg.HostPreparationRunning() {
+		return executor.runtime.FailureResult(command, stackkitcommand.ErrHostPreparation)
+	}
 	if command == nil || !stackkitcommand.IsGuardHostOperation(command.Operation) {
 		if err := executor.runtime.EnsureRuntime(ctx, executor.cfg); err != nil {
 			// A candidate upgrade in bounded backoff must not block commands

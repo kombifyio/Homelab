@@ -268,20 +268,24 @@ func (o *Orchestrator) hasCommittedSpec(ctx context.Context, req jobs.StackKitLi
 	return known, err
 }
 
-// savedSpecHash recognizes the setup a node holds as one this homelab saved.
-func (o *Orchestrator) savedSpecHash(ctx context.Context, req jobs.StackKitLifecycleRequest, specHash string) (bool, error) {
+// savedSpec returns the setup a node holds when this homelab saved it. Without
+// a hash it returns the newest one that names the home's sign-in key.
+func (o *Orchestrator) savedSpec(ctx context.Context, req jobs.StackKitLifecycleRequest, specHash string) ([]byte, error) {
 	store := o.effectiveStackStore()
 	if store == nil {
-		return false, nil
+		return nil, nil
 	}
 	stack, err := store.GetStack(ctx, req.TenantID, req.StackID)
 	if err != nil {
-		return false, err
+		return nil, err
 	}
 	if stack.TenantID != req.TenantID || stack.OwnerSubjectID != req.OwnerID {
-		return false, nil
+		return nil, jobs.ErrManagedWikiInstallNotAdmitted
 	}
-	return controlplane.HasCommittedStackSpecHash(stack.Config, specHash)
+	if specHash == "" {
+		return controlplane.CommittedSignInSpec(stack.Config)
+	}
+	return controlplane.CommittedStackSpecByHash(stack.Config, specHash)
 }
 
 func (o *Orchestrator) commitRollbackTarget(ctx context.Context, req jobs.StackKitLifecycleRequest, target string, baseline []byte) error {

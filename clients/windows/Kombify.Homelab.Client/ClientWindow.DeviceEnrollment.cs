@@ -16,8 +16,8 @@ namespace Kombify.Homelab.Client;
 // client then holds the same device record every other kombify program on the
 // machine signs in by, so its next start needs no browser at all (§6.2).
 //
-// Enrollment is never the sign-in's business: it runs detached from the sign-in
-// that just completed, never prompts, and ends either in the shared state naming
+// Enrollment is never the sign-in's outcome: the sign-in has already completed, the
+// enrollment never prompts, and it ends either in the shared state naming
 // the record or in one line of the client log — `device enrollment: <code>` for a
 // refusal, which this run then ignores, and which the next interactive sign-in
 // asks again (the Gateway admits an enrollment only with `auth_time` ≤300 s, so a
@@ -26,13 +26,15 @@ internal sealed partial class ClientWindow
 {
     private const string DeviceEnrollRoute = "/api/v2/auth/device/enroll";
     private const string DeviceApplicationId = "homelab-desktop";
-    /// <summary>One request, its nonce answer and the transient ones (§4): nothing of the sign-in waits for it.</summary>
+    /// <summary>One request, its nonce answer and the transient ones (§4).</summary>
     private static readonly TimeSpan EnrollDeadline = TimeSpan.FromSeconds(20);
     // The follower writes `signed_in` from this same sign-in; the enrollment starts on that word, not before.
     private static readonly TimeSpan EnrollStateWait = TimeSpan.FromSeconds(5);
     private static readonly TimeSpan EnrollStatePoll = TimeSpan.FromMilliseconds(250);
     private static readonly System.Text.RegularExpressions.Regex DeviceIdShape =
         new("^dvr_[0-9A-HJKMNP-TV-Z]{26}$", System.Text.RegularExpressions.RegexOptions.CultureInvariant);
+    // The enrollment of the person's last sign-in; it never throws. The first API token waits for it.
+    private Task _deviceEnrollment = Task.CompletedTask;
 
     /// <summary>
     /// Enrolls this computer's device key for <paramref name="account"/> after the person's own interactive

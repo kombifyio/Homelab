@@ -4,7 +4,9 @@ package trust
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
+	"net/url"
 	"strings"
 	"time"
 
@@ -15,6 +17,7 @@ import (
 	ksapi "github.com/kombifyio/homelab/pkg/api"
 	"github.com/kombifyio/homelab/pkg/controlplane"
 	"github.com/kombifyio/homelab/pkg/httpx"
+	"github.com/kombifyio/homelab/pkg/middleware"
 	"github.com/kombifyio/homelab/pkg/nodehandoff"
 	"github.com/kombifyio/homelab/pkg/pairingtoken"
 	"github.com/kombifyio/homelab/pkg/runtimeidentity"
@@ -46,7 +49,41 @@ const (
 	trustMessageField                = "message"
 	pairingTokenDefaultExpiryMinutes = 15
 	pairingTokenMaxExpiryMinutes     = 30
+
+	// pairingAgentGuidance replaces the token in the answer to an agent.
+	pairingAgentGuidance = "The pairing token is not part of this answer. The person gets a fresh one with the command to run " +
+		"by opening Connect server in Homelab (/servers/connect) with their own sign-in."
+	// pairingAgentStackGuidance is that answer for a server that joins a stack:
+	// Connect server pairs without one.
+	pairingAgentStackGuidance = "The pairing token is not part of this answer. The person gets a fresh one with the command to run " +
+		"by adding the server to this stack in Homelab (/stacks/%s/servers/new) with their own sign-in."
+	// pairingAgentRemoteGuidance is that answer when the registration job
+	// connects the server itself and consumes the token.
+	pairingAgentRemoteGuidance = "The pairing token is not part of this answer. Homelab uses it itself to connect the server over SSH. " +
+		"Follow the job. There is no command to hand to the person."
 )
+
+// pairingAgentGuidanceFor names the place where the person gets what the
+// withheld token was for.
+func pairingAgentGuidanceFor(stack *controlplane.Stack, serverMode string) string {
+	switch {
+	case stack == nil:
+		return pairingAgentGuidance
+	case normalizePairingServerMode(serverMode) == "connect-remote":
+		return pairingAgentRemoteGuidance
+	default:
+		return fmt.Sprintf(pairingAgentStackGuidance, url.PathEscape(stack.ID))
+	}
+}
+
+// PairingTokenWithheld reports a call that must not receive the raw token: it
+// entered through MCP, or the Gateway signed it for anyone but the person. The
+// token enrols a host under the person's account, so it stays out of an
+// agent's context.
+func PairingTokenWithheld(ctx context.Context) bool {
+	claims, _ := middleware.VerifiedStepUpFromContext(ctx)
+	return preenrollment.AgentCall(ctx) || strings.TrimSpace(claims.AgentID) != ""
+}
 
 func pairingTokenExpiresAt(now time.Time, requestedMinutes *int) time.Time {
 	minutes := pairingTokenDefaultExpiryMinutes
@@ -171,8 +208,12 @@ func createPairingTokenFromStore(stores RouteStores) func(e *httpx.Event) error 
 
 		response := map[string]any{
 			"id":         minted.TokenID,
-			"token":      minted.Token,
 			"expires_at": minted.ExpiresAt,
+		}
+		if PairingTokenWithheld(ctx) {
+			response["guidance"] = pairingAgentGuidanceFor(stack, req.ServerProvisioningMode)
+		} else {
+			response["token"] = minted.Token
 		}
 		if stack != nil {
 			response["stack_id"] = stack.ID
@@ -198,7 +239,8 @@ func WithPlannedServer(req PairingTokenParams, serverID string) PairingTokenPara
 
 // MintedStackPairing is the outcome of MintStackPairingToken. The raw Token is
 // a live enrollment credential; callers must not persist it anywhere except
-// the registration job result (where the add-server wizard reads it).
+// the registration job result (where the add-server wizard reads it), and must
+// not answer it to an agent (PairingTokenWithheld).
 type MintedStackPairing struct {
 	TokenID   string
 	Token     string

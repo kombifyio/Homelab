@@ -104,7 +104,7 @@ type BackupPayload struct {
 //
 // The setup of a home never waits for any of this. A store that cannot be
 // reached, a server that is offline or a release that cannot copy yet leaves
-// the local backup alone, is recorded, and is tried again in the next night.
+// the local backup alone and is recorded. RecordRemoteCopy sets the next try.
 func BackupHandler(cfg *ProvisionConfig) JobHandler {
 	return func(ctx context.Context, job *Job, q *Queue) error {
 		if cfg == nil {

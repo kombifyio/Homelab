@@ -71,6 +71,14 @@ func (x *RemoteEnrollmentExecutor) ExecuteRemoteEnrollment(
 	if origin == "" {
 		origin = resolveWizardControlPlaneOrigin(nil)
 	}
+	// A Homelab on a computer at home answers its own pages on loopback, which
+	// on the server is the server itself. Its servers connect to the bridge.
+	lanPin := ""
+	if h.cfg.LANBridge != nil {
+		if bridge, pin := h.cfg.LANBridge(); bridge != "" {
+			origin, lanPin = bridge, pin
+		}
+	}
 	if origin == "" {
 		return jobs.RemoteEnrollmentOutcome{}, errors.New("control plane origin is not configured for remote enrollment")
 	}
@@ -122,6 +130,7 @@ func (x *RemoteEnrollmentExecutor) ExecuteRemoteEnrollment(
 	enrollErr := enroller.Enroll(ctx, tenantID, remoteguard.Request{
 		Credentials:     creds,
 		ControlPlaneURL: origin,
+		LANPin:          lanPin,
 		PairingToken:    token,
 	}, progress)
 	if enrollErr != nil {

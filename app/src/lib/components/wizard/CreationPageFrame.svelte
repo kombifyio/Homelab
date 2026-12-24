@@ -763,7 +763,11 @@
   >
     {#if !process.inactive[frame.current]}
       {#if hasPlatform && platformOpen}
-        <PlatformStep bind:config={frame.config} services={frame.platformCatalog} />
+        <PlatformStep
+          bind:config={frame.config}
+          services={frame.platformCatalog}
+          managedAddress={frame.managedAddressAvailable}
+        />
       {:else}
         <currentModule.Component {...currentModule.props(frame)} />
       {/if}

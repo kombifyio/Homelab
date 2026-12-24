@@ -599,6 +599,15 @@ export function latestVersionUnknownText(reasonCode?: string): string {
   );
 }
 
+/** Why a newer version is not offered: the home's own software comes first. */
+export function homeUpdateFirstText(
+  version?: ServiceVersionInfo | null,
+): string | undefined {
+  return version?.reason_code === "stackkits_release_too_old"
+    ? tr("ui.serviceDetail.version.homeUpdateFirst")
+    : undefined;
+}
+
 const UPDATE_PATH_KEYS: Record<string, MessageKey> = {
   stackkit_upgrade: "ui.serviceCards.update.withStackKitsRelease",
   bundled: "ui.serviceCards.update.withStackKitsRelease",

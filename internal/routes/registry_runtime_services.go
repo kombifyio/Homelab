@@ -44,7 +44,7 @@ func (h registryRouteHandlers) projectRegistryRuntimeServices(stack controlplane
 		name := normalizeServiceKey(row.ServiceKey)
 		seen[row.ID] = true
 		seen[row.ServerID+":"+name] = true
-		if stringFromAnyMap(row.Metadata, serviceSupersededBy) != "" {
+		if serviceLeftOutOfLists(row) {
 			continue
 		}
 		record := registryService{

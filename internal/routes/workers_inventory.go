@@ -566,10 +566,11 @@ func (req *workerInventoryRequest) normalize(runtimeAgentID string) error {
 	services := req.Services[:0]
 	for i := range req.Services {
 		req.Services[i].normalize()
-		// Older Guards report their own per-command executor units;
-		// each lives for one command, so keeping them as services grew one
-		// row per command on every long-lived server.
-		if req.Services[i].PlatformType == "systemd" && guardlayout.IsExecutorInstance(req.Services[i].Name) {
+		// Older Guards report their own per-command executor units and the
+		// containers of one backup copy; each lives for one command, so keeping
+		// them as services grew one row per command on every long-lived server.
+		if (req.Services[i].PlatformType == "systemd" && guardlayout.IsExecutorInstance(req.Services[i].Name)) ||
+			(req.Services[i].PlatformType == "docker" && serviceregistry.IsHelperContainer(req.Services[i].Name)) {
 			if req.Services[i].Source == serviceregistry.SourceObserved && req.DiscoveredServiceCount > 0 {
 				req.DiscoveredServiceCount--
 			}

@@ -301,17 +301,19 @@
     font-weight: 500;
     font-variant-numeric: tabular-nums;
   }
+  /* The choice moves below the app where the card is too narrow for both. */
   .service-summary {
-    display: grid;
-    grid-template-columns: minmax(0, 1.3fr) minmax(150px, 1fr);
+    display: flex;
+    flex-wrap: wrap;
     gap: 14px;
-    align-items: start;
+    align-items: flex-start;
     min-width: 0;
   }
-  .service-summary:not(:has(.summary-switch)) {
-    grid-template-columns: minmax(0, 1fr);
+  .service-summary > .summary-switch {
+    flex: 1 1 150px;
   }
   .summary-chosen {
+    flex: 1.3 1 200px;
     display: flex;
     align-items: flex-start;
     gap: 10px;
@@ -401,12 +403,6 @@
   :global(.switch-later) {
     flex-shrink: 0;
     color: var(--muted-foreground);
-  }
-  @container creation-goals (max-width: 620px) {
-    .service-summary {
-      grid-template-columns: minmax(0, 1fr);
-      gap: 10px;
-    }
   }
   .service-picker {
     display: flex;

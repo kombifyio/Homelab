@@ -68,7 +68,7 @@ func (o *Orchestrator) ConfigureStackKitCommander(sender jobs.StackKitCommandSen
 	config.CustomerRegistrySpec = o.customerRegistrySpec
 	config.CommitRollbackTarget = o.commitRollbackTarget
 	config.CommitSpecCanonical = o.commitSpecCanonical
-	config.SavedSpecHash = o.savedSpecHash
+	config.SavedSpec = o.savedSpec
 	config.PrivilegedRouteSettlements = o
 	config.RelocatedPlacements = o
 	config.AdmitHomeTakeover = o.admitHomeTakeover

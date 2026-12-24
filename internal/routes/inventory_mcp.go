@@ -226,6 +226,9 @@ func (h inventoryHandlers) newInventoryMCPServer(routes inventoryMCPRouteLookup)
 			}
 			handlers[op.OperationID] = inventoryMCPRouteTool(op, s.Envelope, lookup)
 		}
+		if op.MCP != nil && op.Mutating {
+			handlers[op.OperationID] = h.agentActions.tool(op, handlers[op.OperationID])
+		}
 	}
 	if err := mcpbind.Register(server, s, mcpbind.Options{
 		Handlers:  handlers,

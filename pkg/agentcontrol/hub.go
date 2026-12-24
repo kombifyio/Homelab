@@ -480,8 +480,13 @@ func (h *Hub) sendDurable(ctx context.Context, tenantID, agentID string, command
 		// through AwaitStackKitCommandForTenant. A restarted caller can
 		// re-attach, but a one-time identity capability cannot be recovered.
 		cleanupCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-		_ = h.withdrawQueued(cleanupCtx, tenantID, command.GetCommandId(), ctx.Err().Error())
+		withdrawn, _ := h.withdrawQueued(cleanupCtx, tenantID, command.GetCommandId(), ctx.Err().Error())
 		cancel()
+		if withdrawn {
+			// The server never asked for it: it is off or not connected, and
+			// nothing ran there.
+			return nil, fmt.Errorf("%w: %w", ErrCommandCancelledBeforeDispatch, ctx.Err())
+		}
 		return nil, ctx.Err()
 	}
 	if err == nil && outcome != nil && outcome.Success && transient != nil {
@@ -861,20 +866,31 @@ func (h *Hub) withdrawInMemory(commandID string) CommandWithdrawal {
 	return CommandWithdrawal{}
 }
 
-// withdrawQueued fails a command that no agent has received yet.
-func (h *Hub) withdrawQueued(ctx context.Context, tenantID, commandID, message string) error {
+// withdrawQueued fails a command that no agent has received yet and reports
+// whether there was one.
+func (h *Hub) withdrawQueued(ctx context.Context, tenantID, commandID, message string) (bool, error) {
 	tx, err := h.tenantTx(ctx, tenantID)
 	if err != nil {
-		return err
+		return false, err
 	}
-	if _, err := tx.ExecContext(ctx, `
+	result, err := tx.ExecContext(ctx, `
 		UPDATE typed_agent_commands SET state = 'failed', error = $2, completed_at = now(), ril_proof_ciphertext = NULL, ril_proof_expires_at = NULL
 		WHERE command_id = $1 AND state = 'queued'
-	`, commandID, cancelledBeforeDispatchPrefix+message); err != nil {
+	`, commandID, cancelledBeforeDispatchPrefix+message)
+	if err != nil {
 		_ = tx.Rollback()
-		return err
+		return false, err
 	}
-	return tx.Commit()
+	withdrawn, err := result.RowsAffected()
+	if err != nil {
+		_ = tx.Rollback()
+		return false, err
+	}
+	if err := tx.Commit(); err != nil {
+		// Still queued as far as anybody knows: the server may take it.
+		return false, err
+	}
+	return withdrawn > 0, nil
 }
 
 func (h *Hub) tenantTx(ctx context.Context, tenantID string) (*sql.Tx, error) {

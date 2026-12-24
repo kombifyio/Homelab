@@ -14,6 +14,7 @@
   import { NODE_GUIDES } from "#lib/docs-links.js";
   import InfoTip from "./InfoTip.svelte";
   import { useWizardField } from "#lib/wizard/validation-context.js";
+  import HomelabReachHelp from "#lib/components/HomelabReachHelp.svelte";
   const hostField = useWizardField("server-host");
   let {
     config = $bindable(),
@@ -23,6 +24,7 @@
     "idle",
   );
   let remoteTestMessage = $state("");
+  let homelabUnreachable = $state(false);
   let advancedOpen = $state(false);
   let connectionRevision = 0;
   const remote = $derived(config.serverProvisioning.remote);
@@ -70,6 +72,7 @@
     const revision = connectionRevision;
     remoteTestState = "testing";
     remoteTestMessage = "";
+    homelabUnreachable = false;
     try {
       const result = await testWizardRemoteSSH(
         useWallet
@@ -93,8 +96,9 @@
       );
       if (revision !== connectionRevision) return;
       remoteTestState = result.success ? "success" : "error";
+      homelabUnreachable = result.success && result.homelab_reachable === false;
       remoteTestMessage = result.success
-        ? result.message || tr("wizard.server.remote.test.success")
+        ? tr("wizard.server.remote.test.success")
         : result.error || tr("wizard.server.remote.test.failed");
     } catch (error) {
       if (revision !== connectionRevision) return;
@@ -313,6 +317,15 @@
         {remoteTestMessage}
       </p>{/if}
   </div>
+  {#if homelabUnreachable}
+    <div
+      class="rounded-lg border border-warning/30 bg-warning/10 p-4"
+      role="alert"
+      data-testid="remote-server-homelab-unreachable"
+    >
+      <HomelabReachHelp />
+    </div>
+  {/if}
 </div>
 
 <style>

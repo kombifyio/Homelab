@@ -35,6 +35,10 @@ type inventoryCursorPayload struct {
 	WatermarkID string `json:"watermark_id,omitempty"`
 	AfterAt     string `json:"after_at,omitempty"`
 	AfterID     string `json:"after_id,omitempty"`
+	// AfterHostUnit is InventoryPageKey.HostUnit of the last service. A cursor
+	// from before this field continues with every unit of the operating system
+	// again and skips nothing.
+	AfterHostUnit bool `json:"after_host_unit,omitempty"`
 	// Withheld fingerprints the servers whose services the first page of a
 	// service traversal withheld (inventoryWithheldFingerprint); empty when
 	// none or for a server traversal.
@@ -110,6 +114,7 @@ func decodeInventoryCursor(kind, scopeKey, encoded string) (decodedInventoryCurs
 	if err != nil || !validInventoryCursorPosition(payload.FrozenEmpty, watermark, after) {
 		return decodedInventoryCursor{}, inventoryValidationError("invalid_cursor", "Inventory cursor is invalid")
 	}
+	after.HostUnit = payload.AfterHostUnit
 	return decodedInventoryCursor{Watermark: watermark, After: after, FrozenEmpty: payload.FrozenEmpty, Withheld: payload.Withheld}, nil
 }
 
@@ -150,6 +155,7 @@ func encodeInventoryCursor(kind, scopeKey string, watermark controlplane.Invento
 	if after != nil && !after.IsZero() {
 		payload.AfterAt = after.CreatedAt.UTC().Format(time.RFC3339Nano)
 		payload.AfterID = after.ID
+		payload.AfterHostUnit = after.HostUnit
 	}
 	raw, err := json.Marshal(payload)
 	if err != nil {

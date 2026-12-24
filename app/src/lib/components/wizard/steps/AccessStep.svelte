@@ -17,25 +17,39 @@
     config: AccessView;
     accessQuestions?: BundleChoiceDefinition[];
     vpnQuestions?: BundleChoiceDefinition[];
+    /** Access on the go works with a domain of the person's own only. */
+    ownDomainRequired?: boolean;
     onAccessModeSelect: (value: AccessModeValue) => void;
     onDomainBaseChange?: (value: string) => void;
   }
 
   let {
     config,
+    ownDomainRequired = false,
     onAccessModeSelect,
     onDomainBaseChange,
   }: Props = $props();
   const accessField = useWizardField("access-mode");
   let detailsOpen = $state(false);
-  let activeTab = $state<"address" | "connection" | "publication">("address");
+  let selectedTab = $state<DetailTab>("address");
   let detailsElement = $state<HTMLElement>();
-  const tabs = ["address", "connection", "publication"] as const;
+  type DetailTab = "address" | "connection" | "publication";
   // The standard ("At home and on the go") first, the local-only
   // alternative second.
   const choices = ["anywhere", "home"] as const;
   const managedCloud = $derived(
     config.serverProvisioning.mode === "kombify-cloud",
+  );
+  const ownDomain = $derived(ownDomainRequired && !managedCloud);
+  // Without an automatic address there is nothing to choose in that tab: the
+  // step asks for the domain itself.
+  const tabs = $derived<DetailTab[]>(
+    ownDomain
+      ? ["connection", "publication"]
+      : ["address", "connection", "publication"],
+  );
+  const activeTab = $derived(
+    tabs.includes(selectedTab) ? selectedTab : "connection",
   );
   const routeDisplayMode = $derived(
     managedCloud ? "anywhere" : config.network.accessMode,
@@ -70,8 +84,8 @@
     if (detailsOpen) await revealDetails();
   }
 
-  async function selectTab(tab: (typeof tabs)[number]) {
-    activeTab = tab;
+  async function selectTab(tab: DetailTab) {
+    selectedTab = tab;
     await revealDetails();
   }
 
@@ -94,7 +108,7 @@
             tabs.length;
     const nextTab = tabs[next];
     if (!nextTab) return;
-    activeTab = nextTab;
+    selectedTab = nextTab;
     requestAnimationFrame(() =>
       document.getElementById(`access-tab-${activeTab}`)?.focus(),
     );
@@ -146,9 +160,11 @@
           <span class="choice-title">{tr(`wizard.access.${mode}.label`)}</span>
           <span class="choice-body"
             >{tr(
-              managedCloud && mode === "anywhere"
+              mode === "anywhere" && managedCloud
                 ? "wizard.access.anywhere.managedBody"
-                : `wizard.access.${mode}.body`,
+                : mode === "anywhere" && ownDomain
+                  ? "wizard.access.anywhere.ownDomainBody"
+                  : `wizard.access.${mode}.body`,
             )}</span
           >
           {#if managedCloud && mode === "home"}
@@ -174,6 +190,29 @@
     </p>
   {/if}
 
+  {#if ownDomain && config.network.accessMode === "anywhere"}
+    <section
+      class="own-domain"
+      aria-labelledby="access-own-domain-title"
+      data-testid="access-own-domain"
+    >
+      <h3 id="access-own-domain-title">{tr("wizard.access.ownDomain.title")}</h3>
+      <p>{tr("wizard.access.ownDomain.body")}</p>
+      <label class="domain-field">
+        <span>{tr("wizard.access.address.domainLabel")}</span>
+        <input
+          type="text"
+          inputmode="url"
+          autocapitalize="none"
+          spellcheck="false"
+          value={domainBase}
+          placeholder={tr("wizard.access.address.domainPlaceholder")}
+          oninput={(event) => onDomainBaseChange?.(event.currentTarget.value)}
+          data-testid="access-own-domain-input"
+        />
+      </label>
+    </section>
+  {:else}
   <section class="route-summary" aria-labelledby="access-route-title">
     <div class="route-visual">
       <AccessRouteIllustration mode={routeDisplayMode} />
@@ -195,6 +234,7 @@
       >
     </div>
   </section>
+  {/if}
   <OwnerAccessGuide route={managedCloud ? "managed" : routeDisplayMode} planning />
   </div>
 
@@ -668,6 +708,22 @@
     color: var(--muted-foreground);
     font-size: 11px;
     line-height: 1.5;
+  }
+  .own-domain {
+    display: grid;
+    gap: 10px;
+    margin-top: 24px;
+    padding-top: 24px;
+    border-top: 1px solid var(--border);
+  }
+  .own-domain h3 {
+    font-size: 16px;
+    font-weight: 550;
+  }
+  .own-domain p {
+    max-width: 62ch;
+    font-size: 14px;
+    color: var(--muted-foreground);
   }
   .domain-field {
     display: grid;

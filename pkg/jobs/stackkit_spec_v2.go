@@ -448,6 +448,7 @@ func readStackKitSpecTemplate(kit string) (map[string]interface{}, error) {
 	if got := strings.TrimSpace(stringFromInterface(mapFromInterface(template["kit"])["slug"])); got != kit {
 		return nil, fmt.Errorf("canonical StackSpec template under %s declares kit %q", kit, got)
 	}
+	specv2.DropTemplateSignInKey(template)
 	return template, nil
 }
 

@@ -425,6 +425,13 @@ enum StackKitOperation {
   // deletes that key before it opens the envelope and hands the content to the
   // pinned CLI on stdin only. recipient_challenge names the same key.
   STACKKIT_OPERATION_HOME_RESTORE = 102;
+  // Guard host operation (agent capability stackkit.host-unit-journal.v1),
+  // read-only: the recent journal of the one .service unit named host_target,
+  // at most host_list_limit entries of the last host_journal_since_minutes
+  // minutes, with the unit's load and active state. The Guard runs `systemctl
+  // show` and `journalctl` with fixed argv and redacts every message on the
+  // node. Journal text is written by the unit: it is untrusted content.
+  STACKKIT_OPERATION_HOST_UNIT_JOURNAL = 103;
 }
 
 enum StackKitDriftMode {
@@ -874,13 +881,14 @@ message StackKitCommand {
   // structure only; no credential. The Guard writes it to a private
   // workspace file.
   bytes home_graph_sync_request = 81;
-  // HOST_CONTAINER_ACTION (container name or id), HOST_SYSTEMD_ACTION (unit
-  // name) and HOST_CONTAINER_PACKAGES (full container ID) only: the one object
-  // of the operation.
+  // HOST_CONTAINER_ACTION (container name or id), HOST_SYSTEMD_ACTION and
+  // HOST_UNIT_JOURNAL (unit name) and HOST_CONTAINER_PACKAGES (full container
+  // ID) only: the one object of the operation.
   string host_target = 82;
   // HOST_CONTAINER_ACTION and HOST_SYSTEMD_ACTION only: start, stop or restart.
   string host_action = 83;
-  // HOST_LIST_PROCESSES and HOST_LIST_CONTAINERS only: row bound, 0 = default.
+  // HOST_LIST_PROCESSES, HOST_LIST_CONTAINERS and HOST_UNIT_JOURNAL (at most
+  // 200) only: row bound, 0 = default.
   int32 host_list_limit = 84;
   // USE_CASE_UPGRADE only: the catalog use case slug whose one application
   // moves, the exact upstream release (image tag) and its sha256 manifest
@@ -976,6 +984,8 @@ message StackKitCommand {
   // itself. Always Owner-approved, never with automatic_policy_authorized; the
   // capability of the command names the same component.
   string application_component_ref = 122;
+  // HOST_UNIT_JOURNAL only: look-back window, 1 to 10080 minutes, 0 = default.
+  int32 host_journal_since_minutes = 123;
 }
 
 // Public, bounded Gateway proofs. No key material or authority URLs travel here.

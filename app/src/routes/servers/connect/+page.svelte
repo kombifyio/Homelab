@@ -4,7 +4,6 @@
   import OwnServerConnect from "#lib/components/OwnServerConnect.svelte";
   import { createServerConnection } from "#lib/api/tunnel.js";
   import { getGuardBinaryPins } from "#lib/api/workers.js";
-  import { authStore } from "#lib/stores/auth.svelte.js";
   import { generateInstallerConnectCommand } from "#lib/wizard/requirements.js";
 
   let command = $state("");
@@ -27,14 +26,15 @@
       if (destroyed) return;
       addressMissing = connection.address_missing === true;
       if (addressMissing) return;
-      const nextCommand = connection.lan_pin ||
-        (connection.command && authStore.deploymentMode !== "saas")
+      // The installer, in kombify Cloud too: `stackkit connect` is no command on
+      // a server that has nothing of kombify yet.
+      const nextCommand = connection.lan_pin || connection.command
         ? generateInstallerConnectCommand(
             connection.registry_url,
             connection.lan_pin,
             await getGuardBinaryPins(),
           )
-        : connection.command;
+        : "";
       if (destroyed) return;
       if (
         !nextCommand ||

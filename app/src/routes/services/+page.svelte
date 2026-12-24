@@ -54,9 +54,11 @@
     mintExtendWizardIdempotencyKey,
   } from "#lib/wizard/idempotency-keys.js";
   import {
+    applicationsOnBoard,
     blockedMoveTargetsFor as blockedMoveTargetsAmong,
     cockpitServerFor,
     ineligibleDestinationsByServer,
+    isHostUnit,
     placementServerKey,
     moveTargetsFor as moveTargetsAmong,
     serverCapacity,
@@ -168,6 +170,7 @@
   import {
     AlertTriangle,
     ArrowRightLeft,
+    ChevronDown,
     Info,
     Layers,
     Plus,
@@ -329,6 +332,24 @@
       return;
     }
     containerTerminal = { ...target, serverName };
+  }
+
+  /**
+   * An application's address and its container are one service. A link that
+   * still names the address opens that service.
+   */
+  function followJoinedAddress() {
+    if (!servicesPageActive) return;
+    const url = new URL(location.href);
+    const id = url.searchParams.get("service");
+    if (!id || canonicalServices.some((service) => service.id === id)) return;
+    const joined = canonicalServices.find(
+      (service) => service.provenance.address_service_id === id,
+    );
+    if (!joined) return;
+    url.searchParams.set("service", joined.id);
+    replaceState(url, {});
+    detailServiceId = joined.id;
   }
 
   /**
@@ -567,6 +588,7 @@
     syncServiceSheetFromLocation();
     window.addEventListener("popstate", syncServiceSheetFromLocation);
     void loadServicesPage().then(() => {
+      followJoinedAddress();
       openAdoptionFromLocation();
       openTerminalFromLocation();
       openApplicationActionFromLocation();
@@ -757,6 +779,10 @@
           server?.name || service?.server_name || runtimeTargetId,
       };
     }),
+  );
+
+  const canonicalById = $derived(
+    new Map(canonicalServices.map((service) => [service.id, service])),
   );
 
   const detailRow = $derived(
@@ -987,35 +1013,56 @@
     return Array.from(groups.values());
   });
 
-  const systemServiceGroups = $derived.by<ServiceListGroup[]>(() =>
-    (() => {
-      // A component of a listed application belongs to that application card,
-      // never to the system list; only unclassified technical rows land here.
-      const applicationComponentIds = new Set(
-        serviceApplications
-          .filter((application) => !application.system)
-          .flatMap((application) =>
-            application.components.map((component) => component.id),
-          ),
-      );
-      const systemIDs = new Set(
-        runtimeServiceRows
-          .filter(
-            (item) =>
-              !applicationComponentIds.has(item.id) &&
-              (item.runtime.application_key === "system" ||
-                item.runtime.management_state === "observed"),
-          )
-          .map((item) => item.id),
-      );
-      return runtimeServiceGroups
+  /**
+   * Rows of no application, per server: the containers, and the units of the
+   * operating system behind one line of their own.
+   */
+  const systemServices = $derived.by(() => {
+    // A component of a listed application belongs to that application card,
+    // never to the system list; only unclassified technical rows land here.
+    const applicationComponentIds = new Set(
+      serviceApplications
+        .filter((application) => !application.system)
+        .flatMap((application) =>
+          application.components.map((component) => component.id),
+        ),
+    );
+    const pick = (hostUnits: boolean): ServiceListGroup[] =>
+      runtimeServiceGroups
         .map((group) => ({
           ...group,
-          items: group.items.filter((item) => systemIDs.has(item.id)),
+          items: group.items.filter((item) => {
+            const runtime = canonicalById.get(item.id);
+            return (
+              runtime !== undefined &&
+              !applicationComponentIds.has(item.id) &&
+              (runtime.application_key === "system" ||
+                runtime.management_state === "observed") &&
+              isHostUnit(runtime) === hostUnits
+            );
+          }),
         }))
         .filter((group) => group.items.length > 0);
-    })(),
-  );
+    // A unit of the operating system stays what it is: no "not in your homelab
+    // yet", and nothing to add.
+    const hostUnits = pick(true).map((group) => ({
+      ...group,
+      items: group.items.map((item) => ({
+        ...item,
+        managementLabel: undefined,
+        actions: item.actions?.filter((action) => action.id !== "adopt"),
+      })),
+    }));
+    const units = hostUnits.flatMap((group) => group.items);
+    return {
+      containers: pick(false),
+      hostUnits,
+      hostUnitCount: units.length,
+      hostUnitsFailing: units.filter((item) =>
+        ["error", "degraded"].includes(item.status),
+      ).length,
+    };
+  });
 
   const applicationSummary = $derived(() => {
     const applications = serviceApplications.filter((item) => !item.system);
@@ -1287,19 +1334,39 @@
 
   function applicationLabel(service: RegistryService | null): string {
     return (
-      service?.application_name ||
+      // "System" is the group of what belongs to no application, not a name.
+      (service?.application_key === "system" ? "" : service?.application_name) ||
       service?.display_name ||
       tr("ui.services.application")
     );
   }
 
   function serviceCardStatus(service: RegistryService): ServiceStatusKind {
+    // The row speaks for its application: a failing part shows, and an address
+    // nobody could measure does not hide what the containers report.
+    const application = applicationOf(service.id)?.status.toLowerCase();
     return resolveServiceCardStatus({
       ...service,
+      status:
+        application &&
+        (service.status === "unknown" || ERROR_STATES.includes(application))
+          ? application
+          : service.status,
       operation_state: isServiceMigrating(service.id)
         ? service.migration_status || "queued"
         : undefined,
     });
+  }
+
+  /** The application a row stands for; none for services of no application. */
+  function applicationOf(
+    serviceId: string | undefined,
+  ): ServiceApplication | undefined {
+    return serviceApplications.find(
+      (application) =>
+        !application.system &&
+        application.components.some((component) => component.id === serviceId),
+    );
   }
 
   function serviceAccessEnabled(service: RegistryService): boolean {
@@ -1617,14 +1684,17 @@
         ],
         addUseCasesHref: placeUseCasesHref(canonical?.id ?? server.id),
         capacity: getServerCapacity(server),
-        cards: registry.services
-          .filter(
-            (service) =>
+        cards: applicationsOnBoard(
+          registry.services.filter((service) => {
+            const runtime = canonicalById.get(service.id ?? "");
+            return (
               service.server_id === server.id &&
               service.kit_deployment_id === server.kit_deployment_id &&
-              !(service.id && outside.has(service.id)),
-          )
-          .map(placementCardFor),
+              !(service.id && outside.has(service.id)) &&
+              !(runtime && isHostUnit(runtime))
+            );
+          }),
+        ).map(placementCardFor),
         unmanaged,
       };
     }),
@@ -1645,10 +1715,11 @@
    */
   const detailActions = $derived.by((): EntityAction[] => {
     if (!detailServiceId) return [];
+    const parts = applicationOf(detailServiceId)?.components ?? [];
+    const onCard = new Set([detailServiceId, ...parts.map((part) => part.id)]);
     for (const column of placementColumns) {
       const menu =
-        column.cards.find((card) => card.service.id === detailServiceId)
-          ?.menu ??
+        column.cards.find((card) => onCard.has(card.service.id ?? ""))?.menu ??
         column.unmanaged.find((card) => card.runtime.id === detailServiceId)
           ?.menu;
       if (menu) return menu.filter((action) => action.id !== "details");
@@ -2306,10 +2377,10 @@
         {@render addUseCases("services-empty-add-use-cases")}
       {/snippet}
 
-      {#if systemServiceGroups.length > 0}
+      {#if systemServices.containers.length > 0}
         <div class="mt-10">
           <ServiceList
-            groups={systemServiceGroups}
+            groups={systemServices.containers}
             title={tr("ui.services.systemServices")}
             countLabel={tr(
               "ui.services.observedTechnicalComponentsWithoutApplication",
@@ -2323,6 +2394,55 @@
             cardTestId="system-service-card"
           />
         </div>
+      {/if}
+
+      {#if systemServices.hostUnitCount > 0}
+        <details
+          class="group mt-10 rounded-xl border border-border/60 bg-card"
+          data-testid="host-units"
+        >
+          <summary
+            class="flex cursor-pointer list-none items-center justify-between gap-3 px-4 py-3 text-sm"
+          >
+            <span class="shrink-0 font-medium text-foreground">
+              {tr("ui.services.hostUnits", {
+                count: systemServices.hostUnitCount,
+              })}
+            </span>
+            <span class="flex min-w-0 items-center gap-3">
+              {#if systemServices.hostUnitsFailing > 0}
+                <span
+                  class="flex items-center gap-1.5 text-destructive"
+                  data-testid="host-units-failing"
+                >
+                  <AlertTriangle class="size-4 shrink-0" aria-hidden="true" />
+                  {trn(
+                    "ui.services.hostUnitsFailing",
+                    systemServices.hostUnitsFailing,
+                  )}
+                </span>
+              {/if}
+              <ChevronDown
+                class="size-4 shrink-0 text-muted-foreground transition-transform group-open:rotate-180"
+                aria-hidden="true"
+              />
+            </span>
+          </summary>
+          <div class="border-t border-border/50 p-4">
+            <ServiceList
+              groups={systemServices.hostUnits}
+              heading={false}
+              title={tr("ui.services.hostUnits", {
+                count: systemServices.hostUnitCount,
+              })}
+              emptyTitle=""
+              emptyBody=""
+              display="adaptive"
+              testId="host-unit-list"
+              cardTestId="system-service-card"
+            />
+          </div>
+        </details>
       {/if}
 
     {/if}

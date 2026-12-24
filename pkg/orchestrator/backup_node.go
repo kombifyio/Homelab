@@ -68,7 +68,7 @@ func (o *Orchestrator) resolveBackupNode(ctx context.Context, tenantID, ownerID,
 		request.AgentID, request.NodeID, request.NodeRef = binding.AgentID, binding.NodeID, binding.NodeRef
 	}
 	if request.AgentID == "" {
-		return refused, fmt.Errorf("stack %s has no approved agent", stackID)
+		return refused, fmt.Errorf("stack %s %w", stackID, jobs.ErrServerNotConnected)
 	}
 	return request, nil
 }
@@ -105,16 +105,16 @@ func resolveModernBackupNode(request jobs.StackKitLifecycleRequest, bindings []s
 	switch wantNode {
 	case modernHomeNodeRef:
 		if home == nil {
-			return refused, fmt.Errorf("stack %s has no approved agent for its home server", stackID)
+			return refused, fmt.Errorf("stack %s %w for its home server", stackID, jobs.ErrServerNotConnected)
 		}
 		request.AgentID, request.NodeID, request.NodeRef = home.AgentID, home.NodeID, modernHomeNodeRef
 		return request, nil
 	case modernCloudNodeRef:
 		if cloud == nil {
-			return refused, fmt.Errorf("stack %s has no approved agent for its Cloud server", stackID)
+			return refused, fmt.Errorf("stack %s %w for its Cloud server", stackID, jobs.ErrServerNotConnected)
 		}
 		if home == nil {
-			return refused, fmt.Errorf("stack %s has no approved agent for its home server to countersign the Cloud backup delivery", stackID)
+			return refused, fmt.Errorf("stack %s %w for its home server to countersign the Cloud backup delivery", stackID, jobs.ErrServerNotConnected)
 		}
 		request.AgentID, request.NodeID, request.NodeRef = cloud.AgentID, cloud.NodeID, modernCloudNodeRef
 		request.ModernHomeAgentID = home.AgentID

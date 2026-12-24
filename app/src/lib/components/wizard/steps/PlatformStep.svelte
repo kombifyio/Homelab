@@ -9,7 +9,12 @@
   let {
     config = $bindable(),
     services,
-  }: { config: StackConfig; services: PlatformService[] } = $props();
+    managedAddress,
+  }: {
+    config: StackConfig;
+    services: PlatformService[];
+    managedAddress: boolean;
+  } = $props();
   const kit = $derived(normalizeRunKitSlug(config));
   const offered = $derived(
     services
@@ -34,12 +39,12 @@
     {#each offered as service (service.id)}
       {@const options = [service.default, ...service.alternatives]}
       {@const defaultSelected = service.enabledByDefault
-        ? (platformOptionAvailable(config, service.default)
+        ? (platformOptionAvailable(config, service.default, managedAddress)
             ? service.default.id
             : (options.find(
                 (option) =>
                   option.activation === "reach" &&
-                  platformOptionAvailable(config, option),
+                  platformOptionAvailable(config, option, managedAddress),
               )?.id ?? ""))
         : ""}
       {@const selected = config.platformServices?.[service.id] ?? defaultSelected}
@@ -70,7 +75,11 @@
               >{tr("wizard.platform.off")}</option
             >{/if}
           {#each options as option (option.id)}
-            {@const available = platformOptionAvailable(config, option)}
+            {@const available = platformOptionAvailable(
+              config,
+              option,
+              managedAddress,
+            )}
             <option value={option.id} disabled={!available}
               >{option.name}{option.realization === "recorded"
                 ? " · " + tr("wizard.platform.recorded")

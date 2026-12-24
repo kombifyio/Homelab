@@ -156,9 +156,18 @@ func inventoryReadTargetValid(targetType, targetID string) bool {
 // InventoryPageKey is the stable keyset position used by the canonical,
 // authorization-scoped inventory read projection. CreatedAt is immutable and ordered
 // before ID so concurrent updates cannot move unread rows across a cursor.
+//
+// HostUnit is set for a service read only and is compared before CreatedAt:
+// applications come first, units of the operating system last. A server has
+// some sixty such units and they are recorded before its applications, so a
+// reader of one page saw no application at all (platform-7rni.10.96). The
+// watermark leaves it unset: it bounds a traversal by CreatedAt and ID. A unit
+// that is named as an application between two pages can miss that one
+// traversal; the next read shows it with the applications.
 type InventoryPageKey struct {
 	CreatedAt time.Time
 	ID        string
+	HostUnit  bool
 }
 
 // IsZero reports whether the page key is incomplete and therefore unusable.
@@ -245,6 +254,35 @@ func normalizeInventoryPageRequest(page InventoryPageRequest) InventoryPageReque
 
 func inventoryPageKey(createdAt time.Time, id string) InventoryPageKey {
 	return InventoryPageKey{CreatedAt: createdAt.UTC(), ID: strings.TrimSpace(id)}
+}
+
+// inventoryServiceHostUnitSQL is inventoryServiceHostUnit for a services row.
+const inventoryServiceHostUnitSQL = `(left(service_key, 8) = 'systemd/'
+	AND COALESCE(metadata_json->>'application_key', '') IN ('', 'system'))`
+
+// inventoryServiceHostUnit reports whether the service is a unit of the
+// operating system that belongs to no application.
+func inventoryServiceHostUnit(service ServiceRuntime) bool {
+	application := service.Metadata["application_key"]
+	return strings.HasPrefix(service.ServiceKey, "systemd/") && (application == nil || application == "" || application == "system")
+}
+
+func inventoryServicePageKey(service ServiceRuntime) InventoryPageKey {
+	key := inventoryPageKey(service.CreatedAt, service.ID)
+	key.HostUnit = inventoryServiceHostUnit(service)
+	return key
+}
+
+// compareInventoryServicePageKeys orders a service page; compareInventoryPageKeys
+// alone decides what the watermark admits.
+func compareInventoryServicePageKeys(left, right InventoryPageKey) int {
+	if left.HostUnit != right.HostUnit {
+		if right.HostUnit {
+			return -1
+		}
+		return 1
+	}
+	return compareInventoryPageKeys(left, right)
 }
 
 func compareInventoryPageKeys(left, right InventoryPageKey) int {
@@ -345,16 +383,20 @@ func (s *MemoryStore) ListInventoryServices(_ context.Context, scope InventoryRe
 		return InventoryServicePage{ProjectionPendingServerIDs: pending}, nil
 	}
 	sort.Slice(rows, func(i, j int) bool {
-		return compareInventoryPageKeys(inventoryPageKey(rows[i].CreatedAt, rows[i].ID), inventoryPageKey(rows[j].CreatedAt, rows[j].ID)) < 0
+		return compareInventoryServicePageKeys(inventoryServicePageKey(rows[i]), inventoryServicePageKey(rows[j])) < 0
 	})
 	watermark := page.Watermark
-	if watermark.IsZero() && len(rows) > 0 {
-		watermark = inventoryPageKey(rows[len(rows)-1].CreatedAt, rows[len(rows)-1].ID)
+	if page.Watermark.IsZero() {
+		for _, row := range rows {
+			if key := inventoryPageKey(row.CreatedAt, row.ID); watermark.IsZero() || compareInventoryPageKeys(key, watermark) > 0 {
+				watermark = key
+			}
+		}
 	}
 	visible := rows[:0]
 	for _, row := range rows {
-		key := inventoryPageKey(row.CreatedAt, row.ID)
-		if (!watermark.IsZero() && compareInventoryPageKeys(key, watermark) > 0) || (!page.After.IsZero() && compareInventoryPageKeys(key, page.After) <= 0) {
+		key := inventoryServicePageKey(row)
+		if (!watermark.IsZero() && compareInventoryPageKeys(key, watermark) > 0) || (!page.After.IsZero() && compareInventoryServicePageKeys(key, page.After) <= 0) {
 			continue
 		}
 		visible = append(visible, row)
@@ -362,7 +404,7 @@ func (s *MemoryStore) ListInventoryServices(_ context.Context, scope InventoryRe
 	result := InventoryServicePage{Watermark: watermark, ProjectionPendingServerIDs: pending}
 	if len(visible) > page.Limit {
 		visible = visible[:page.Limit]
-		next := inventoryPageKey(visible[len(visible)-1].CreatedAt, visible[len(visible)-1].ID)
+		next := inventoryServicePageKey(visible[len(visible)-1])
 		result.Next = &next
 	}
 	result.Services = visible

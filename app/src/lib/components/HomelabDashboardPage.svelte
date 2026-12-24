@@ -117,7 +117,10 @@
     retryDispatchFor,
     type ServerOutcome,
   } from "#lib/support/server-outcome.js";
-  import { isProviderDeletionPending } from "#lib/wizard/provider-errors.js";
+  import {
+    isBackupCopyNotFinished,
+    isProviderDeletionPending,
+  } from "#lib/wizard/provider-errors.js";
   import { jobStepLabel } from "#lib/wizard/task-status.js";
   import { isManagedRuntimeServer } from "#lib/managed-runtime-server.js";
   import {
@@ -509,7 +512,7 @@
     if (!operations || !operationsEvidenceFresh) return null;
     if (singleDeployment) {
       return operations.readiness?.review_required &&
-        canRollout &&
+        operations.readiness.can_start === true &&
         !isManagedDeployment(singleDeployment)
         ? singleDeployment
         : null;
@@ -1108,6 +1111,13 @@
     if (deletionRetriesByItself) {
       return tr("ui.providerErrors.serverNotDeletedYet");
     }
+    if (
+      isBackupCopyNotFinished(
+        `${failure.reason ?? ""} ${failure.message ?? ""} ${failure.error ?? ""}`,
+      )
+    ) {
+      return tr("ui.providerErrors.backupCopyNotFinished");
+    }
     const type = (failure.type || "").trim().toLowerCase();
     if (type === "remote_enrollment") {
       return tr("ui.homelab.sshFailed", { detail });
@@ -1234,7 +1244,11 @@
         } else if ("job_id" in result && result.job_id) {
           params.set("job_id", result.job_id);
         }
-        params.set("operation", "stack");
+        // With a server already connected, the failed one was an addition.
+        const addedServer =
+          dispatch?.kind === "remote_enrollment" &&
+          (operations?.readiness?.connected_servers ?? 0) > 0;
+        params.set("operation", addedServer ? "add-server" : "stack");
         await goto(`/stacks/creating?${params.toString()}`);
         return;
       }

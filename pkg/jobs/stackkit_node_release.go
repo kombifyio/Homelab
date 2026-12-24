@@ -112,6 +112,10 @@ type NodeStackKitRelease struct {
 	// Serves is the release the worker's recorded target lets Homelab serve the
 	// node, or empty. Homelab withholds every other one from a deployed node.
 	Serves string
+	// Recorded is the release of the node's last succeeded StackKits update or
+	// first rollout, or empty. It names the home's release while the Guard
+	// reports none, because it could not check its installation.
+	Recorded string
 }
 
 // InstalledVersion is the release the node's home runs, whether or not Homelab

@@ -83,9 +83,15 @@
     {:else if creation.waitingForManagedRuntime}
       {tr("ui.stacksCreatingCreationProgress.nodeProvisioningIsStillIn")}
     {:else if creation.agentPairingWaiting}
-      {creation.connectAddressMissing
-        ? tr("creation.next.connectHeadline")
-        : tr("ui.stacksCreatingCreationProgress.runThePairingCommand")}
+      {#if creation.connectsOverSsh}
+        {creation.remoteEnrollmentFailed
+          ? tr("ui.stacksCreatingCreationRunStatus.remoteSshConnectionFailed")
+          : tr("ui.stacksCreatingCreationProgress.sshConnects")}
+      {:else}
+        {creation.connectAddressMissing
+          ? tr("creation.next.connectHeadline")
+          : tr("ui.stacksCreatingCreationProgress.runThePairingCommand")}
+      {/if}
     {:else}
       <span class="sr-only">{tr("creation.header.running")}</span>
       <span aria-hidden="true">
@@ -111,13 +117,17 @@
     {#if creation.waitingForManagedRuntime}
       {tr("ui.stacksCreatingCreationProgress.theNextManagedRuntimeCheck")}
     {:else if creation.agentPairingWaiting}
-      {#if !creation.connectAddressMissing}
+      {#if creation.connectsOverSsh}
+        {#if !creation.remoteEnrollmentFailed}
+          {tr("ui.stacksCreatingCreationProgress.sshConnectsHint")}
+        {/if}
+      {:else if !creation.connectAddressMissing}
         {tr("ui.stacksCreatingCreationProgress.theRegistrationRequestIsReady")}
       {/if}
     {:else if creation.hasFailed}
       {tr("ui.stacksCreatingCreationProgress.failedSubtitle")}
-    {:else if creation.isComplete && creation.modernOutcome}
-      <!-- A finished Modern rollout waits for nothing more. -->
+    {:else if creation.isComplete}
+      <!-- A finished run waits for nothing more; the page says below what it means. -->
     {:else}
       {tr("ui.stacksCreatingCreationProgress.thisMayTakeAFew")}
     {/if}

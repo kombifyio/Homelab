@@ -16,6 +16,8 @@ export interface WizardRemoteSSHTestResult {
   success: boolean;
   error?: string;
   message?: string;
+  /** False when the server got no connection back to a Homelab on this computer. */
+  homelab_reachable?: boolean;
 }
 
 export async function testWizardRemoteSSH(

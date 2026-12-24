@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"hash/fnv"
+	"slices"
 	"strings"
 	"time"
 
@@ -60,7 +61,8 @@ const (
 	runningCheckMin = 15 * time.Minute
 	runningCheckMax = 2 * time.Hour
 
-	// unreachableRetry is short: nothing ran on a server that was off.
+	// unreachableRetry follows a try that never started: nothing ran on a server
+	// that was off, so it does not count as one of copyPauses.
 	unreachableRetry = 2 * time.Hour
 
 	// denialNotIncluded denies a copy for a home whose plan has none.
@@ -70,6 +72,11 @@ const (
 	copyErrorServerUnreachable = "server_unreachable"
 	maximumCopyError           = 1000
 )
+
+// copyPauses are the waits after the first, second and third failed copy since
+// the last night slot. After the next failure the night slot comes, so a home
+// is copied at most three times more until then.
+var copyPauses = [...]time.Duration{2 * time.Hour, 4 * time.Hour, 8 * time.Hour}
 
 // Terms are the plan's terms for the remote copy.
 type Terms struct {
@@ -225,6 +232,8 @@ type homeCopy struct {
 	terms   Terms
 	enabled bool
 	nextDue time.Time
+	// claimed: a job works on the due copy, or was lost with it (claimedDue).
+	claimed bool
 	endedAt sql.NullTime
 	keptTo  sql.NullTime
 }
@@ -242,7 +251,7 @@ func (c *homeCopy) follow(terms Terms, now, firstTry time.Time, hasStore bool) (
 		if !c.enabled || c.terms != terms {
 			// The first copy, and what a changed plan adds, comes in the next
 			// night whatever the rhythm is.
-			if !c.enabled || firstTry.Before(c.nextDue) {
+			if !c.enabled || c.claimed || firstTry.Before(c.nextDue) {
 				c.nextDue = firstTry
 			}
 		}
@@ -265,14 +274,16 @@ func (c *homeCopy) follow(terms Terms, now, firstTry time.Time, hasStore bool) (
 // home without a row yet has an unknown state.
 func readHomeCopy(ctx context.Context, tx *sql.Tx, home Home, now time.Time) (row homeCopy, hasStore, restoring bool, err error) {
 	row = homeCopy{state: copyUnknown, nextDue: now, terms: Terms{Cadence: CadenceDaily}}
+	var lastRun sql.NullTime
 	err = tx.QueryRowContext(ctx, `
-		SELECT copy_state, cadence, keep_daily, keep_weekly, keep_monthly, keep_yearly, include_photos, enabled, next_due_at, ended_at, kept_until
+		SELECT copy_state, cadence, keep_daily, keep_weekly, keep_monthly, keep_yearly, include_photos, enabled, next_due_at, ended_at, kept_until, last_run_at
 		FROM stack_backup_schedules WHERE tenant_id = $1 AND stack_id = $2 AND node_ref = $3 FOR UPDATE
 	`, home.TenantID, home.StackID, home.NodeRef).Scan(&row.state, &row.terms.Cadence, &row.terms.KeepDaily, &row.terms.KeepWeekly, &row.terms.KeepMonthly,
-		&row.terms.KeepYearly, &row.terms.Photos, &row.enabled, &row.nextDue, &row.endedAt, &row.keptTo)
+		&row.terms.KeepYearly, &row.terms.Photos, &row.enabled, &row.nextDue, &row.endedAt, &row.keptTo, &lastRun)
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return homeCopy{}, false, false, err
 	}
+	row.claimed = claimedDue(row.nextDue, lastRun)
 	// Copies may also lie in a former store: that of the lost server, the one
 	// under the former key, or one whose server has lost its key.
 	err = tx.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM stack_backup_stores
@@ -449,28 +460,106 @@ func (s *Store) BeginRemoteCopy(ctx context.Context, tenantID, stackID, nodeRef,
 	return run, nil
 }
 
-// RecordRemoteCopy implements jobs.RemoteCopyLedger. It also sets when to look
-// again: soon while a copy is being written, and in the next night after a
-// failure, whatever the rhythm of the plan is.
+// nextTry is when a home is copied again after the failed-th failure since the
+// last night slot.
+func nextTry(at, nextNight time.Time, failed int) time.Time {
+	if failed <= len(copyPauses) {
+		if next := at.Add(copyPauses[failed-1]); next.Before(nextNight) {
+			return next
+		}
+	}
+	return nextNight
+}
+
+// claimedDue reports the time MarkRan sets when it claims a due copy: a pause
+// after the claim, for the case that the job never reports. Any other time was
+// set by somebody else.
+func claimedDue(nextDue time.Time, lastRun sql.NullTime) bool {
+	return lastRun.Valid && slices.Contains(copyPauses[:], nextDue.Sub(lastRun.Time))
+}
+
+// failedCopies counts the copies of one server that failed since the last night
+// slot, without those of jobID. A job that ended with its process counts too.
+func failedCopies(ctx context.Context, tx *sql.Tx, tenantID, stackID, nodeRef, jobID string, nextNight time.Time) (failed int, err error) {
+	err = tx.QueryRowContext(ctx, `SELECT count(*) FROM jobs
+		WHERE tenant_id = $1 AND stack_id = $2 AND type = $3 AND id <> $4 AND created_at >= $5 AND state IN ('failed', 'cancelled')
+			AND COALESCE(payload_json->>'node_ref', '') = $6 AND result_json #>> ARRAY[$7, $8] IS DISTINCT FROM 'true'
+	`, tenantID, stackID, string(jobs.JobTypeBackup), jobID, nextNight.AddDate(0, 0, -1), nodeRef,
+		jobs.RemoteCopyResultField, jobs.RemoteCopyNeverStartedField).Scan(&failed)
+	if err != nil {
+		return 0, fmt.Errorf("count the failed copies of stack %s: %w", stackID, err)
+	}
+	return failed, nil
+}
+
+// copyDue is what a home's row says about its next copy when a job reports.
+type copyDue struct {
+	regular, next time.Time
+	claimed       bool
+}
+
+// readCopyDue reads and locks the row of the job that reports. ok is false when
+// a later job took over.
+func readCopyDue(ctx context.Context, tx *sql.Tx, tenantID, stackID, nodeRef, jobID string, at time.Time) (due copyDue, ok bool, err error) {
+	var rhythm Schedule
+	var lastRun sql.NullTime
+	err = tx.QueryRowContext(ctx, `SELECT cadence, hour_utc, minute_utc, weekday_utc, next_due_at, last_run_at FROM stack_backup_schedules
+		WHERE tenant_id = $1 AND stack_id = $2 AND node_ref = $3 AND copy_job_id = $4 FOR UPDATE`, tenantID, stackID, nodeRef, jobID).
+		Scan(&rhythm.Cadence, &rhythm.HourUTC, &rhythm.MinuteUTC, &rhythm.WeekdayUTC, &due.next, &lastRun)
+	if errors.Is(err, sql.ErrNoRows) {
+		return due, false, nil
+	}
+	due.regular, due.claimed = rhythm.NextDue(at), claimedDue(due.next, lastRun)
+	return due, err == nil, err
+}
+
+// at is when the next copy starts: at next, unless somebody asked for an
+// earlier one while the job ran.
+func (d copyDue) at(next time.Time) time.Time {
+	if !d.claimed && d.next.Before(next) {
+		return d.next
+	}
+	return next
+}
+
+// RecordRemoteCopy implements jobs.RemoteCopyLedger. It also sets when the next
+// job comes: soon while a copy is being written, after a pause of copyPauses
+// when one failed, and otherwise in the rhythm of the plan.
 func (s *Store) RecordRemoteCopy(ctx context.Context, tenantID, stackID, nodeRef string, result jobs.RemoteCopyResult) error {
 	at := result.At.UTC()
 	hour, minute := copySlot(stackID, nodeRef)
 	nextNight := nightly(hour, minute).NextDue(at)
 	return s.withTenant(ctx, tenantID, func(tx *sql.Tx) error {
+		due, ok, err := readCopyDue(ctx, tx, tenantID, stackID, nodeRef, result.JobID, at)
+		if err != nil || !ok {
+			return err
+		}
 		if result.Copy == nil {
-			if nodeRef == "" && (result.OtherKey || result.OtherServer) {
-				if replaced, err := newStoreForServer(ctx, tx, tenantID, stackID, result, at, nextNight); err != nil || replaced {
-					return err
-				}
-			}
 			reason, failed, next := result.Failure, true, nextNight
 			switch {
 			case result.WaitingForRelease:
 				reason, failed = copyErrorWaitingForRelease, false
 			case result.NothingToCopy:
 				reason, failed = "", false
-			case result.ServerUnreachable:
-				reason, next = copyErrorServerUnreachable, at.Add(unreachableRetry)
+			case result.NeverStarted:
+				reason = copyErrorServerUnreachable
+				if retry := at.Add(unreachableRetry); retry.Before(nextNight) {
+					next = retry
+				}
+			default:
+				if result.ServerUnreachable {
+					reason = copyErrorServerUnreachable
+				}
+				before, err := failedCopies(ctx, tx, tenantID, stackID, nodeRef, result.JobID, nextNight)
+				if err != nil {
+					return err
+				}
+				next = nextTry(at, nextNight, before+1)
+			}
+			if nodeRef == "" && (result.OtherKey || result.OtherServer) {
+				if replaced, err := newStoreForServer(ctx, tx, tenantID, stackID, result, at, next); err != nil || replaced {
+					return err
+				}
 			}
 			if len(reason) > maximumCopyError {
 				reason = strings.ToValidUTF8(reason[:maximumCopyError], "")
@@ -479,14 +568,14 @@ func (s *Store) RecordRemoteCopy(ctx context.Context, tenantID, stackID, nodeRef
 				UPDATE stack_backup_schedules SET
 					copy_running_since = CASE WHEN $7 THEN copy_running_since END,
 					copy_failed_at = CASE WHEN $7 AND copy_running_since IS NOT NULL THEN copy_failed_at WHEN $4 THEN $8::timestamptz END,
-					copy_error = $5, next_due_at = LEAST(next_due_at, $6)
+					copy_error = $5, next_due_at = $6
 				WHERE tenant_id = $1 AND stack_id = $2 AND node_ref = $9 AND copy_job_id = $3
-			`, tenantID, stackID, result.JobID, failed, reason, next, result.ServerUnreachable, at, nodeRef)
+			`, tenantID, stackID, result.JobID, failed, reason, due.at(next), result.ServerUnreachable, at, nodeRef)
 			return err
 		}
 
 		if nodeRef == "" {
-			if settled, err := settleKeyChange(ctx, tx, tenantID, stackID, result.JobID, result.Copy, at, nextNight); err != nil || settled {
+			if settled, err := settleKeyChange(ctx, tx, tenantID, stackID, result.JobID, result.Copy, at, due.at(nextNight)); err != nil || settled {
 				return err
 			}
 		}
@@ -515,13 +604,15 @@ func (s *Store) RecordRemoteCopy(ctx context.Context, tenantID, stackID, nodeRef
 			RETURNING copy_running_since
 		`, tenantID, stackID, result.JobID, stillWriting, at, copied, result.Copy.Bytes, string(photos), result.Copy.RecoveryKey, nodeRef,
 			sql.NullTime{Time: result.Copy.HomeRecordAt.UTC(), Valid: !result.Copy.HomeRecordAt.IsZero()}).Scan(&since); err != nil {
-			if errors.Is(err, sql.ErrNoRows) {
-				return nil // a later job took over
-			}
 			return err
 		}
 		if !since.Valid {
-			return nil
+			if !due.claimed {
+				return nil
+			}
+			_, err = tx.ExecContext(ctx, `UPDATE stack_backup_schedules SET next_due_at = $4 WHERE tenant_id = $1 AND stack_id = $2 AND node_ref = $3`,
+				tenantID, stackID, nodeRef, due.regular)
+			return err
 		}
 		return lookAgain(ctx, tx, tenantID, stackID, nodeRef, at, since.Time)
 	})
@@ -535,10 +626,10 @@ func lookAgain(ctx context.Context, tx *sql.Tx, tenantID, stackID, nodeRef strin
 	return err
 }
 
-// newStoreForServer has the next night's copies go into a new, empty store when
-// the server can never write into the present one again. A job another one took
-// over from decides nothing.
-func newStoreForServer(ctx context.Context, tx *sql.Tx, tenantID, stackID string, result jobs.RemoteCopyResult, at, nextNight time.Time) (bool, error) {
+// newStoreForServer has the next try go into a new, empty store when the server
+// can never write into the present one again. A job another one took over from
+// decides nothing.
+func newStoreForServer(ctx context.Context, tx *sql.Tx, tenantID, stackID string, result jobs.RemoteCopyResult, at, next time.Time) (bool, error) {
 	var currentJob string
 	if err := tx.QueryRowContext(ctx, `SELECT copy_job_id FROM stack_backup_schedules WHERE tenant_id = $1 AND stack_id = $2 AND node_ref = '' FOR UPDATE`,
 		tenantID, stackID).Scan(&currentJob); err != nil {
@@ -547,15 +638,16 @@ func newStoreForServer(ctx context.Context, tx *sql.Tx, tenantID, stackID string
 	if currentJob != result.JobID {
 		return false, nil
 	}
-	return backupstore.NewStoreForServer(ctx, tx, tenantID, stackID, uuid.NewString(), result.OtherServer, at.Add(EarlierStoreKept), nextNight)
+	return backupstore.NewStoreForServer(ctx, tx, tenantID, stackID, uuid.NewString(), result.OtherServer, at.Add(EarlierStoreKept), next)
 }
 
 // settleKeyChange judges the first copies under a new key. Until one of them is
 // complete, the row keeps telling of the copies under the former key, because
-// the home comes back from those; settled is true then. With the first complete
-// one the new key counts, and the caller records that copy. Only the home of one
-// server changes its key (backupstore.KeyChange), so its row has no node.
-func settleKeyChange(ctx context.Context, tx *sql.Tx, tenantID, stackID, jobID string, copied *stackkitcommand.RemoteCopy, at, nextNight time.Time) (settled bool, err error) {
+// the home comes back from those; settled is true then, and next is when an
+// incomplete one is followed by another. With the first complete one the new key
+// counts, and the caller records that copy. Only the home of one server changes
+// its key (backupstore.KeyChange), so its row has no node.
+func settleKeyChange(ctx context.Context, tx *sql.Tx, tenantID, stackID, jobID string, copied *stackkitcommand.RemoteCopy, at, next time.Time) (settled bool, err error) {
 	var currentJob string
 	var ownerKeepsKey bool
 	var running sql.NullTime
@@ -587,8 +679,8 @@ func settleKeyChange(ctx context.Context, tx *sql.Tx, tenantID, stackID, jobID s
 		return true, lookAgain(ctx, tx, tenantID, stackID, "", at, since)
 	case missing != "":
 		_, err := tx.ExecContext(ctx, `UPDATE stack_backup_schedules SET copy_running_since = NULL, copy_failed_at = $3, copy_error = $4,
-			next_due_at = LEAST(next_due_at, $5) WHERE tenant_id = $1 AND stack_id = $2 AND node_ref = ''`,
-			tenantID, stackID, at, "the copy under the new key is not complete: "+missing, nextNight)
+			next_due_at = $5 WHERE tenant_id = $1 AND stack_id = $2 AND node_ref = ''`,
+			tenantID, stackID, at, "the copy under the new key is not complete: "+missing, next)
 		return true, err
 	}
 	proof := &backupstore.StoreProof{Bucket: copied.Bucket, CopyAt: copied.Time, HomeRecordAt: copied.HomeRecordAt}

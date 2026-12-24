@@ -9,7 +9,7 @@
     CanonicalService,
     DatabaseVersionFact,
   } from "#lib/api/services.js";
-  import { recommendationText } from "#lib/service-card-adapter.js";
+  import { homeUpdateFirstText, recommendationText } from "#lib/service-card-adapter.js";
   import {
     componentGrants,
     isDatabaseUpdate,
@@ -229,5 +229,9 @@
         </li>
       {/each}
     </ul>
+  {:else if homeUpdateFirstText(component.version) && !running && !open}
+    <p class="mt-1 text-xs text-muted-foreground" data-testid="database-home-update-first">
+      {homeUpdateFirstText(component.version)}
+    </p>
   {/if}
 </div>

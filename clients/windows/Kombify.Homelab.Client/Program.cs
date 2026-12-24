@@ -22,6 +22,8 @@ internal static class Program
     internal const string RestartAfterSwitch = "--restart-after";
     // The start by the per-user MSI (installer/wix/Homelab.wxs, OpenHomelab), which waits for it.
     private const string OpenAfterSetupSwitch = "--open-after-setup";
+    // Run by the per-user MSI while the program is removed (installer/wix/Homelab.wxs, RemoveSetupCopies).
+    private const string RemoveSetupCopiesSwitch = "--remove-setup-copies";
 
     [STAThread]
     private static void Main(string[] args)
@@ -30,6 +32,11 @@ internal static class Program
         {
             try { using var client = Process.Start(new ProcessStartInfo(Environment.ProcessPath!) { UseShellExecute = false }); }
             catch (System.ComponentModel.Win32Exception) { } // the Start menu entry is there
+            return;
+        }
+        if (args is [RemoveSetupCopiesSwitch])
+        {
+            ClientUpdater.RemoveSetupCopies();
             return;
         }
         // Windows starts the client for kombify-homelab://open/?route=... as `exe --activate <url>`.

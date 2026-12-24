@@ -79,6 +79,16 @@ func (d *HostOperationsDispatcher) ListContainers(ctx context.Context, target Ho
 	})
 }
 
+// ReadUnitJournal reads the recent journal of one service unit. Zero limit and
+// sinceMinutes mean the defaults of the operation.
+func (d *HostOperationsDispatcher) ReadUnitJournal(ctx context.Context, target HostOperationTarget, unit string, limit, sinceMinutes int32) (stackkitcommand.HostOperationData, error) {
+	return d.run(ctx, target, &agentpb.StackKitCommand{
+		Operation: agentpb.StackKitOperation_STACKKIT_OPERATION_HOST_UNIT_JOURNAL, HostTarget: unit,
+		HostListLimit: limit, HostJournalSinceMinutes: sinceMinutes,
+		TimeoutSeconds: int32(hostListCommandTimeout / time.Second),
+	})
+}
+
 // run sends one command and returns its host-operations document. A Guard
 // refusal is a *HostOperationRefusal and a failure a *HostOperationFailure.
 func (d *HostOperationsDispatcher) run(ctx context.Context, target HostOperationTarget, command *agentpb.StackKitCommand) (stackkitcommand.HostOperationData, error) {

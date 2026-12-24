@@ -51,11 +51,24 @@ func databaseFactFor(ctx context.Context, image, label string, managed, fresh bo
 
 // applyDatabaseFact adds the database fact of a managed service. With a newer
 // version its data can move to, that move is the update, unless a StackKits
-// upgrade is pending, which goes first.
-func applyDatabaseFact(version *serviceVersion, fact *appreleases.DatabaseFact) {
+// upgrade is pending, which goes first. A home that cannot run the move
+// (homeRunsUpdates) is offered none of the versions.
+func applyDatabaseFact(version *serviceVersion, fact *appreleases.DatabaseFact, homeRunsUpdates bool) {
 	version.Database = fact
 	best := fact.Best()
-	if best == nil || !fact.GuidedMove || version.UpdateMode == updateModeStackKitUpgrade {
+	if best == nil || !fact.GuidedMove {
+		return
+	}
+	if !homeRunsUpdates {
+		withheld := *fact
+		withheld.NewerVersions = nil
+		version.Database = &withheld
+		if version.UpdateMode != updateModeStackKitUpgrade {
+			version.ReasonCode = reasonApplicationUpdateReleaseTooOld
+		}
+		return
+	}
+	if version.UpdateMode == updateModeStackKitUpgrade {
 		return
 	}
 	if version.Current == "" {
@@ -166,19 +179,25 @@ func (h *serviceRuntimeHandlers) databaseMoveAllowed(ctx context.Context, servic
 	return databaseUseCase(components) != "" && h.databaseMoveDispatches(ctx, service.TenantID, service.StackID, server.WorkerID, false)
 }
 
-// databaseMoveDispatches reports whether the server can run a guided move. The
-// move runs on the StackKits release installed there, which stays behind the
-// pinned one until the owner approves its update, so both have to support it.
-// A server that reports no release moves nothing. fresh re-reads the server
-// for an action that is about to dispatch.
+// databaseMoveDispatches reports whether the server can run a guided move:
+// both its installed StackKits release and the pinned one have to support it.
 func (h *serviceRuntimeHandlers) databaseMoveDispatches(ctx context.Context, tenantID, stackID, workerID string, fresh bool) bool {
+	return homeRunsApplicationUpdates(ctx, tenantID, workerID, fresh) &&
+		h.catalogDispatches(ctx, tenantID, stackID, databaseMoveCatalogOperation)
+}
+
+// homeRunsApplicationUpdates reports whether the server can carry out an
+// application update or database move. Both run on the StackKits release
+// installed there, which stays behind the pinned one until the owner approves
+// its update. A server without a reported or recorded release runs none. fresh re-reads the
+// server for an action that is about to dispatch.
+func homeRunsApplicationUpdates(ctx context.Context, tenantID, workerID string, fresh bool) bool {
 	read := cachedNodeStackKitsUpdate
 	if fresh {
 		read = jobs.ReadNodeStackKitRelease
 	}
 	node, _ := read(ctx, tenantID, strings.TrimSpace(workerID))
-	return stackkitcommand.ReleaseAtLeast(node.InstalledVersion(), stackkitcommand.MinDatabaseMoveRelease) &&
-		h.catalogDispatches(ctx, tenantID, stackID, databaseMoveCatalogOperation)
+	return node.RunsApplicationUpdates()
 }
 
 // admitDatabaseMove is the server-side policy of a guided move over a fresh

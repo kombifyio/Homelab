@@ -360,7 +360,7 @@ func (h crudRouteHandlers) createNormalizedStack(e *httpx.Event, ownerID, tenant
 	}
 	var serverErr error
 	if serverID == "" {
-		serverID, serverErr = h.persistCreateServerIntent(e, ownerID, tenantID, stack, normalized)
+		serverID, serverErr = h.persistCreateServerIntent(e, ownerID, tenantID, stack, normalized, "")
 	}
 	if serverErr != nil {
 		h.markStackProvisionStartFailed(e.Request.Context(), stack.Id, tenantID)

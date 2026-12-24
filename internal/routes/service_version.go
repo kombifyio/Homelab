@@ -103,8 +103,9 @@ func (h *serviceRuntimeHandlers) serviceVersionFor(ctx context.Context, service 
 		pinned := release()
 		version := managedVersion(ctx, service, server, image, label, pinned, fresh)
 		version.ImageDigest = serviceImageDigest(service)
-		applyApplicationReleases(ctx, version, service, server, image, label)
-		applyDatabaseFact(version, databaseFactFor(ctx, image, label, true, fresh))
+		homeRunsUpdates := server != nil && homeRunsApplicationUpdates(ctx, service.TenantID, server.WorkerID, fresh)
+		applyApplicationReleases(ctx, version, service, server, image, label, homeRunsUpdates)
+		applyDatabaseFact(version, databaseFactFor(ctx, image, label, true, fresh), homeRunsUpdates)
 		return version
 	}
 	if appcatalog.ParseImage(image).Repo == "" && label == "" {
@@ -165,7 +166,8 @@ func (h *serviceRuntimeHandlers) ownApplicationVersionFor(ctx context.Context, s
 	// Opted-in stacked applications evaluate the verified advisory/release feed
 	// first (matching recognized catalog apps) and fall back to upstream OCI
 	// registry tag checks for custom or non-catalog images.
-	applyApplicationReleases(ctx, version, service, server, effectiveImage, label)
+	// Their own update replaces the container and needs no StackKits plan.
+	applyApplicationReleases(ctx, version, service, server, effectiveImage, label, true)
 	if version.Latest != "" {
 		return version
 	}

@@ -1,6 +1,7 @@
 <script lang="ts">
   import { creation } from "./creation-controller.svelte.js";
   import { tr } from "#lib/i18n.svelte.js";
+  import { authStore } from "#lib/stores/auth.svelte.js";
   import { ChevronLeft, ChevronRight, Lightbulb } from "@lucide/svelte";
   import CreationTipArt, { type TipArtKind } from "./CreationTipArt.svelte";
 
@@ -48,12 +49,17 @@
       title: tr("ui.stacksCreating.tips.nextTitle"),
       body: nextBody,
     },
-    {
-      art: "reach",
-      eyebrow: tr("ui.stacksCreating.tips.reachEyebrow"),
-      title: tr("ui.stacksCreating.tips.reachTitle"),
-      body: tr("ui.stacksCreating.tips.reachBody"),
-    },
+    // Only kombify Cloud gives every installation an address of its own.
+    ...(authStore.deploymentMode === "saas"
+      ? [
+          {
+            art: "reach" as const,
+            eyebrow: tr("ui.stacksCreating.tips.reachEyebrow"),
+            title: tr("ui.stacksCreating.tips.reachTitle"),
+            body: tr("ui.stacksCreating.tips.reachBody"),
+          },
+        ]
+      : []),
     {
       art: "restore",
       eyebrow: tr("ui.stacksCreating.tips.restoreEyebrow"),

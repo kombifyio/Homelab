@@ -191,7 +191,10 @@ type routeDeps struct {
 	transferRelay    *routes.TransferRelayStore
 	// discovery is the one LAN discovery record, set by buildRouter.
 	discovery *routes.DiscoveryHandler
-	wiki      *wikiReporting
+	// agentActions is the owner's per-server switch for changes by agents,
+	// set by buildRouter; REST and MCP share it.
+	agentActions *routes.AgentActionGate
+	wiki         *wikiReporting
 }
 
 func providerControlSQL(database *db.DB) *sql.DB {
@@ -1639,6 +1642,9 @@ func buildRouter(deps routeDeps) (*httpx.Router, error) {
 	// an agent's pre-enrollment SSH reaches only a device the person's own scan
 	// found (platform-x21l30).
 	deps.discovery = routes.NewDiscoveryHandlerForLAN(!deps.startup.cfg.DeploymentMode.IsSaaS()).WithWallet(walletSecretReferences(deps))
+	if deps.agentActions, err = agentActionGate(deps.v2); err != nil {
+		return nil, err
+	}
 	bindGlobalMiddleware(router, deps)
 	deps.sharedFeatureService()
 	state, err := registerVMLeaseRoutes(router, deps)
@@ -1747,6 +1753,7 @@ func bindGlobalMiddleware(router *httpx.Router, deps routeDeps) {
 	deps.secondaryExecution.HTTPInstalled()
 	bindRateLimiter(router, cfg)
 	bindCSRF(router, cfg)
+	router.BindFunc(deps.agentActions.Middleware)
 }
 
 func v2SessionIdentityMiddleware(boot *v2Boot) func(*httpx.Event) error {

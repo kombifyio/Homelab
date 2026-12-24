@@ -37,6 +37,9 @@ func (o *Orchestrator) nodeStackKitRelease(ctx context.Context, tenantID, agentI
 	node := withheldNodeStackKitRelease(worker)
 	if target, ok := controlplane.WorkerStackKitsTargetOf(worker); ok && controlplane.WorkerStackKitsTargetServes(worker, target.Version) {
 		node.Serves = target.Version
+		if target.Outcome == controlplane.StackKitsTargetSucceeded {
+			node.Recorded = target.Version
+		}
 	}
 	installed, _ := jobs.ReportedStackKitsReleases(worker)
 	node.Unfinished = controlplane.WorkerStackKitsUpgradeUnfinished(worker, installed)

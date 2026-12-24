@@ -164,6 +164,16 @@
     {facts}
     {labels}
   >
+    {#if entry.kind === "person" && entry.setupHref}
+      <a
+        href={entry.setupHref}
+        data-kx="control"
+        data-variant="primary"
+        class="mt-4 inline-flex items-center justify-center rounded-lg px-4 py-2 text-sm font-medium"
+        data-testid="person-finish-sign-in"
+        onclick={onclose}>{tr("wizard.identity.activate")}</a
+      >
+    {/if}
     {#if entry.kind === "device" && entry.edge}
       {#key entry.id}
         <LazyView

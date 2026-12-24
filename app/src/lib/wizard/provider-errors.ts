@@ -17,6 +17,61 @@ interface TroubleshootingEntry {
 }
 
 export const ERROR_TROUBLESHOOTING = {
+  homelab_unreachable: {
+    get message() {
+      return tr("connect.reach.title");
+    },
+    get details() {
+      return tr("connect.reach.sameNetwork");
+    },
+    get steps() {
+      return [tr("connect.reach.windows"), tr("connect.reach.rented")];
+    },
+  },
+  ssh_not_reachable: {
+    get message() {
+      return tr("ui.providerErrors.sshNotReachable");
+    },
+    get details() {
+      return tr("ui.providerErrors.sshNotReachableBody");
+    },
+    get steps() {
+      return [tr("ui.providerErrors.sshNotReachableStep")];
+    },
+  },
+  ssh_host_key_changed: {
+    get message() {
+      return tr("ui.providerErrors.sshHostKeyChanged");
+    },
+    get details() {
+      return tr("ui.providerErrors.sshHostKeyChangedBody");
+    },
+    get steps() {
+      return [tr("ui.providerErrors.sshHostKeyChangedStep")];
+    },
+  },
+  ssh_sudo_refused: {
+    get message() {
+      return tr("ui.providerErrors.sshSudoRefused");
+    },
+    get details() {
+      return tr("ui.providerErrors.sshSudoRefusedBody");
+    },
+    get steps() {
+      return [tr("ui.providerErrors.sshSudoRefusedStep")];
+    },
+  },
+  ssh_rejected: {
+    get message() {
+      return tr("ui.providerErrors.sshRejected");
+    },
+    get details() {
+      return tr("ui.providerErrors.sshRejectedBody");
+    },
+    get steps() {
+      return [tr("ui.providerErrors.sshRejectedStep")];
+    },
+  },
   validation_failed: {
     get message() {
       return tr("ui.providerErrors.configurationCouldNotBeValidated");
@@ -268,6 +323,15 @@ export const ERROR_TROUBLESHOOTING = {
     },
     get details() {
       return tr("ui.providerErrors.serverNotDeletedYetBody");
+    },
+    steps: [],
+  },
+  backup_copy_not_finished: {
+    get message() {
+      return tr("ui.providerErrors.backupCopyNotFinished");
+    },
+    get details() {
+      return tr("ui.providerErrors.backupCopyNotFinishedBody");
     },
     steps: [],
   },
@@ -610,8 +674,33 @@ export function isProviderDeletionPending(error: string): boolean {
   return error.toLowerCase().includes("sends the deletion again by itself");
 }
 
+/**
+ * The backup is complete on the server and only its copy to the other location
+ * failed: during the run (StackKits' reason code) or afterwards, while the
+ * server went on copying (pkg/jobs remoteCopyOutcome). Whether and when a next
+ * copy follows depends on the plan and on the cause, so the text does not say.
+ */
+export function isBackupCopyNotFinished(error: string): boolean {
+  return containsAny(error.toLowerCase(), [
+    "backup_offsite_copy_failed",
+    "the remote copy failed on the server:",
+  ]);
+}
+
 export const TROUBLESHOOTING_RULES: TroubleshootingRule[] = [
+  { any: ["remote_ssh_homelab_unreachable"], entry: "homelab_unreachable" },
+  {
+    any: ["remote_ssh_auth_failed", "ssh: unable to authenticate"],
+    entry: "ssh_rejected",
+  },
+  {
+    any: ["remote_ssh_host_key_changed", "host key for"],
+    entry: "ssh_host_key_changed",
+  },
+  { any: ["remote_ssh_sudo_refused"], entry: "ssh_sudo_refused" },
+  { any: ["remote_ssh_not_ready"], entry: "ssh_not_reachable" },
   { any: [], custom: isProviderDeletionPending, entry: "provider_deletion_pending" },
+  { any: [], custom: isBackupCopyNotFinished, entry: "backup_copy_not_finished" },
   // Teardown comes first because the headline has to be right about WHICH
   // operation failed before it can be right about why. Every later rule can
   // shadow a decommission error on an incidental substring - the provider rule

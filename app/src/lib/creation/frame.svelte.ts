@@ -1523,11 +1523,13 @@ export class CreationFrame {
 
   /**
    * The backend refuses a founding run without a domain unless a Cloud Kit on
-   * a kombify VPS gets its managed address or a Basement Kit stays at home
-   * (pkg/specv2 `projectFoundDomain` and `ApplySeedDeploymentDomain`, "choose
-   * a domain for remote access"). Since access on the go is the standard,
-   * Create asks first instead of sending a run that is refused. This holds
-   * for every founding run, on a new or an already enrolled server.
+   * a kombify VPS gets its managed address, a Basement Kit stays at home, or
+   * kombify Cloud gives a Basement Kit on the person's own server a kombify.me
+   * address (pkg/specv2 `projectFoundDomain` and `RequiresInstallZone`,
+   * internal/routes/stacks/wizard_install_zone.go). A self-hosted Homelab
+   * cannot register one. Since access on the go is the standard, Create asks
+   * first instead of sending a run that is refused. This holds for every
+   * founding run, on a new or an already enrolled server.
    */
   get remoteAccessNeedsAddress(): boolean {
     const { network } = this.config;
@@ -1536,8 +1538,13 @@ export class CreationFrame {
     if (usableBaseDomain(network.domainBase ?? "")) return false;
     return !(
       normalizeRunKitSlug(this.config) === "basement-kit" &&
-      network.accessMode === "home"
+      (network.accessMode === "home" || this.managedAddressAvailable)
     );
+  }
+
+  /** Only kombify Cloud registers a kombify.me address for a person's own server. */
+  get managedAddressAvailable(): boolean {
+    return this.context.auth.lane === "saas";
   }
 
   /** Only a Basement Kit can stay at home without a domain of its own. */
@@ -1597,7 +1604,11 @@ export class CreationFrame {
   #loadCatalog() {
     $effect(() => {
       if (this.catalogState === "ready" && this.config.platformServices) {
-        prunePlatformServices(this.config, this.platformCatalog);
+        prunePlatformServices(
+          this.config,
+          this.platformCatalog,
+          this.managedAddressAvailable,
+        );
       }
     });
     $effect(() => {

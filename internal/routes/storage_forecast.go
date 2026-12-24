@@ -1,8 +1,10 @@
 package routes
 
 import (
+	"context"
 	"crypto/sha256"
 	"fmt"
+	"log/slog"
 	"math"
 	"net/http"
 	"sort"
@@ -11,6 +13,7 @@ import (
 	"time"
 
 	ksapi "github.com/kombifyio/homelab/pkg/api"
+	"github.com/kombifyio/homelab/pkg/controlplane"
 	"github.com/kombifyio/homelab/pkg/httpx"
 	"github.com/kombifyio/homelab/pkg/monitoring"
 	"github.com/kombifyio/homelab/pkg/storageforecast"
@@ -24,6 +27,14 @@ const (
 	storageForecastMaxSeries   = 384
 	storageForecastMaxPoints   = 130000
 	storageForecastMetricLabel = "storage_metric"
+	// storageRootMount is the filesystem whose share the Guard reports with the
+	// server and the control plane keeps.
+	storageRootMount = "/"
+	// storageShareStep is the rounding of a kept share, in percent points.
+	storageShareStep = 0.1
+	// storageShareReset is the fall of a kept share that starts a new period.
+	// It bounds the error of a larger disk nobody can tell from its share.
+	storageShareReset = 0.01
 )
 
 type storageForecastResource struct {
@@ -88,11 +99,87 @@ func (h monitoringRouteHandlers) storageForecast(e *httpx.Event) error {
 	if err != nil {
 		return httpx.Error(e, http.StatusServiceUnavailable, ksapi.ErrCodeInternal, "storage measurement timestamps unavailable", nil)
 	}
-	resources, err := projectStorageForecast(values, sourceTimes, now)
+	resources, err := projectStorageForecast(values, sourceTimes, h.storedDiskShares(ctx, e, tenantID, now), now)
 	if err != nil {
 		return httpx.Error(e, http.StatusServiceUnavailable, ksapi.ErrCodeInternal, err.Error(), nil)
 	}
 	return httpx.Success(e, http.StatusOK, storageForecastResponse{GeneratedAt: now, WindowStart: start, WindowEnd: now, Resources: resources})
+}
+
+// storedDiskShares reads the hourly disk share per server the control plane
+// keeps. The metrics store beside the runtime starts empty with every hosted
+// release, so on its own it never reaches the days a trend needs. Without the
+// stored shares the forecast answers from the metrics store alone.
+func (h monitoringRouteHandlers) storedDiskShares(ctx context.Context, e *httpx.Event, tenantID string, now time.Time) map[string][]controlplane.MetricPoint {
+	ownerID, _, ok := authenticatedUser(e)
+	if h.history == nil || !ok || tenantID == "" {
+		return nil
+	}
+	owner := &inventoryApplication{policy: ownerInventoryReadPolicy{}}
+	scope, err := owner.authorize(ctx, inventoryScope{tenantID: tenantID, ownerID: ownerID}, InventoryActionRead, controlplane.InventoryReadTargetServerCollection, "")
+	if err == nil {
+		var series []controlplane.ServerMetricSeries
+		series, err = h.history.ListInventoryMetricHistory(ctx, scope, controlplane.MetricRange{
+			Window: storageForecastWindow, Step: storageForecastStep, Resolution: controlplane.MetricCoarseResolution,
+		}, now)
+		if err == nil {
+			shares := make(map[string][]controlplane.MetricPoint, len(series))
+			for _, server := range series {
+				shares[server.ServerID] = server.Points
+			}
+			return shares
+		}
+	}
+	slog.WarnContext(ctx, "storage_forecast_history_unavailable", "error", err.Error())
+	return nil
+}
+
+// storedRootSamples continues the measured root filesystem backwards with the
+// stored shares, as bytes of the capacity measured next to them. A share says
+// nothing about the size of the disk: a larger disk shows as a fall that stays,
+// and what lies before such a fall is another period.
+func storedRootSamples(shares []controlplane.MetricPoint, measured []storageforecast.Sample) []storageforecast.Sample {
+	if len(shares) == 0 || len(measured) == 0 || measured[0].CapacityBytes <= 0 {
+		return nil
+	}
+	first := measured[0]
+	points := make([]storageforecast.Sample, 0, len(shares))
+	for _, share := range shares {
+		if share.Disk == nil || share.At.Add(storageForecastStep).After(first.At) {
+			continue
+		}
+		points = append(points, storageforecast.Sample{
+			At: share.At.Add(storageForecastStep / 2), UsedBytes: first.CapacityBytes * *share.Disk / 100, CapacityBytes: first.CapacityBytes,
+		})
+	}
+	all := append(append(make([]storageforecast.Sample, 0, len(points)+len(measured)), points...), measured...)
+	for i := len(points); i > 0; i-- {
+		if fellAndStayed(all, i, storedShareResolution(first.CapacityBytes)) {
+			return points[i:]
+		}
+	}
+	return points
+}
+
+// fellAndStayed reports whether the day from samples[at] lies clearly below the
+// day up to the sample before it. A short peak has a lower level on both sides.
+// Across a gap each day reaches to the next sample beyond it, so that a single
+// point never stands for a day.
+func fellAndStayed(samples []storageforecast.Sample, at int, resolution float64) bool {
+	const day = 24 * time.Hour
+	before, after := samples[at-1].UsedBytes, samples[at].UsedBytes
+	for i := at - 2; i >= 0 && samples[at-1].At.Sub(samples[i+1].At) < day; i-- {
+		before = math.Min(before, samples[i].UsedBytes)
+	}
+	for i := at + 1; i < len(samples) && samples[i-1].At.Sub(samples[at].At) < day; i++ {
+		after = math.Max(after, samples[i].UsedBytes)
+	}
+	return after < before*(1-storageShareReset)-resolution
+}
+
+// storedShareResolution is the step a kept share has in bytes.
+func storedShareResolution(capacity float64) float64 {
+	return capacity * storageShareStep / 100
 }
 
 type storageMeasurementGroup struct {
@@ -137,7 +224,7 @@ func storageSeriesLabels(series labels.Labels) (map[string]string, string, strin
 	return stable, labels.FromMap(stable).String(), metric
 }
 
-func projectStorageForecast(values, sourceTimes *monitoring.QueryResult, now time.Time) ([]storageForecastResource, error) {
+func projectStorageForecast(values, sourceTimes *monitoring.QueryResult, shares map[string][]controlplane.MetricPoint, now time.Time) ([]storageForecastResource, error) {
 	matrix, err := storageForecastMatrix(values)
 	if err != nil {
 		return nil, err
@@ -224,7 +311,14 @@ func projectStorageForecast(values, sourceTimes *monitoring.QueryResult, now tim
 			samples = append(samples, sample)
 		}
 		sort.Slice(samples, func(i, j int) bool { return samples[i].At.Before(samples[j].At) })
-		forecast := storageforecast.Estimate(samples, now)
+		resolution := 0.0
+		if group.labels["mount"] == storageRootMount && !effectiveCapacity {
+			if stored := storedRootSamples(shares[storageServerID(group.labels)], samples); len(stored) > 0 {
+				resolution = storedShareResolution(stored[0].CapacityBytes)
+				samples = append(stored, samples...)
+			}
+		}
+		forecast := storageforecast.Estimate(samples, now, resolution)
 		forecast.Notes = append(forecast.Notes, "hourly_sampled")
 		if streamCounts[storageFilesystemIdentity(group.labels)] > 1 {
 			forecast.Notes = append(forecast.Notes, "duplicate_streams")
@@ -250,6 +344,13 @@ func projectStorageForecast(values, sourceTimes *monitoring.QueryResult, now tim
 		resources = append(resources, storageForecastResource{ID: fmt.Sprintf("filesystem-%x", digest[:12]), Labels: group.labels, Forecast: forecast})
 	}
 	return resources, nil
+}
+
+func storageServerID(stable map[string]string) string {
+	if id := stable["server_id"]; id != "" {
+		return id
+	}
+	return stable["node_id"]
 }
 
 func storageFilesystemIdentity(stable map[string]string) string {

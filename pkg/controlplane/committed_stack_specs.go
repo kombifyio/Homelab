@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"slices"
 	"sort"
 	"strings"
 )
@@ -316,6 +317,16 @@ func (catalog *committedStackSpecs) prune() {
 	for _, target := range catalog.Targets {
 		keep[target.SpecSHA256] = true
 	}
+	// The document with the home's sign-in key outlives every later change, and
+	// so does the source that marks it as reported by the node.
+	if signIn := catalog.signInDigest(); signIn != "" {
+		keep[signIn] = true
+		for source, digests := range catalog.Canonicals {
+			if slices.Contains(digests, signIn) {
+				keep[source] = true
+			}
+		}
+	}
 	for i, n := len(catalog.Order)-1, 0; i >= 0 && n < maxUnreferencedCommittedSpecs; i-- {
 		digest := catalog.Order[i]
 		if !keep[digest] {
@@ -371,27 +382,73 @@ func HasCommittedStackSpec(config map[string]any, source []byte) (bool, error) {
 	return true, nil
 }
 
-// HasCommittedStackSpecHash reports that a node's normalized spec hash
-// (sha256:<hex>) names a document this stack saved itself. The stored document
-// is hashed again, so a changed row proves nothing.
-func HasCommittedStackSpecHash(config map[string]any, specHash string) (bool, error) {
+// CommittedStackSpecByHash returns the document a node's normalized spec hash
+// (sha256:<hex>) names, when this stack saved it itself. The stored document
+// is hashed again, so a changed row proves nothing; nil names none.
+func CommittedStackSpecByHash(config map[string]any, specHash string) ([]byte, error) {
 	digest, ok := strings.CutPrefix(strings.TrimSpace(specHash), "sha256:")
 	if !ok {
-		return false, nil
+		return nil, nil
 	}
 	catalog, err := readCommittedStackSpecs(config)
 	if err != nil {
-		return false, err
+		return nil, err
 	}
 	raw, ok := catalog.Specs[digest]
 	if !ok {
-		return false, nil
+		return nil, nil
 	}
 	actual, err := CommittedStackSpecDigest(raw)
-	if err != nil {
-		return false, err
+	if err != nil || actual != digest {
+		return nil, err
 	}
-	return actual == digest, nil
+	return append([]byte(nil), raw...), nil
+}
+
+// CommittedSignInSpec returns the saved document of this stack that names the
+// home's sign-in key: the newest the node reported. StackKits pins the key on the home's own server, so the
+// setup the owner chose here lacks it; only the representation the node
+// reported carries it.
+func CommittedSignInSpec(config map[string]any) ([]byte, error) {
+	catalog, err := readCommittedStackSpecs(config)
+	if err != nil {
+		return nil, err
+	}
+	if digest := catalog.signInDigest(); digest != "" {
+		return append([]byte(nil), catalog.Specs[digest]...), nil
+	}
+	return nil, nil
+}
+
+// signInDigest prefers what the node reported over a setup that may never have
+// reached it.
+func (catalog committedStackSpecs) signInDigest() string {
+	reported := map[string]bool{}
+	for _, digests := range catalog.Canonicals {
+		for _, digest := range digests {
+			reported[digest] = true
+		}
+	}
+	newest := ""
+	for i := len(catalog.Order) - 1; i >= 0; i-- {
+		digest := catalog.Order[i]
+		if newest != "" && !reported[digest] {
+			continue
+		}
+		var spec struct {
+			Identity struct {
+				SignInOwnerKey string `json:"signInOwnerKey"`
+			} `json:"identity"`
+		}
+		if json.Unmarshal(catalog.Specs[digest], &spec) != nil || spec.Identity.SignInOwnerKey == "" {
+			continue
+		}
+		if reported[digest] {
+			return digest
+		}
+		newest = digest
+	}
+	return newest
 }
 
 // Only native representations explicitly bound to this exact committed source.

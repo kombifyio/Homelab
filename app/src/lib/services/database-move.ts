@@ -251,6 +251,7 @@ const REASONS: Record<string, MessageKey> = {
   image_unavailable: "ui.serviceDetail.database.reasonImage",
   guard_update_required: "ui.serviceDetail.database.reasonGuard",
   release_operation_open: "ui.serviceDetail.database.reasonOpen",
+  stackkits_release_too_old: "ui.services.actionFailure.homeTooOld",
 };
 
 /** What a finished move came to, in plain words. */

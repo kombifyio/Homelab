@@ -519,16 +519,45 @@ internal static class ClientUpdater
         return newest;
     }
 
+    // The removal of the program by its installer (installer/wix/Homelab.wxs, RemoveSetupCopies): the installers this
+    // updater keeps, about half a gigabyte each, are of no use without it. Windows' own copy for repair and removal
+    // is not here and goes with the removal itself. A rollback also removes the program, to put the previous version
+    // back from one of these installers: then nothing is touched. The pre-update copy of the person's data is never
+    // deleted here.
+    internal static void RemoveSetupCopies()
+    {
+        try
+        {
+            var root = UpdatesDirectory();
+            if (!Directory.Exists(root) || (File.GetAttributes(root) & FileAttributes.ReparsePoint) != 0 ||
+                ReadPending()?.Phase == PhaseRollingBack) return;
+            foreach (var directory in Directory.EnumerateDirectories(root))
+            {
+                var name = Path.GetFileName(directory);
+                if (name != "rollback" && CompareVersions(name, name) is null) continue;
+                try { DeleteDirectory(directory); }
+                catch (Exception error) when (error is IOException or UnauthorizedAccessException) { }
+            }
+            if (!Directory.EnumerateFileSystemEntries(root).Any()) Directory.Delete(root);
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException or JsonException or InvalidDataException)
+        {
+            // The removal goes on; what is left takes space and does nothing.
+        }
+    }
+
     // Both MSI and Burn recover from the signed exact installed release.
     // Burn removes its original cache during upgrade, so that cache cannot
     // authorize a retained user-state copy after the old bundle is unregistered.
+    // The package itself is kept once; a rollback makes the runnable copy when it needs it (BindRollbackInstallers).
     private static RecoveryInstaller? CaptureRollbackInstaller(string current, string channel)
     {
         var descriptor = Path.Combine(UpdatesDirectory(), "rollback", current, "stage.json");
         if (!File.Exists(descriptor)) return null;
         var verified = VerifyStagedPackage(Path.Combine(UpdatesDirectory(), "rollback"), current, channel, "recovery");
         var installer = Path.Combine(Path.GetDirectoryName(descriptor)!, SetupFileName);
-        VerifiedUpdateHandoff.CopyVerified(verified.PackagePath, installer, verified.PackageSha256, verified.PackageSize);
+        try { File.Delete(installer); } // the second copy that versions before 0.64.3 kept
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException) { }
         return new RecoveryInstaller(installer, verified.PackageSha256, verified.PackageSize);
     }
 

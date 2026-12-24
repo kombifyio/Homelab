@@ -14,6 +14,7 @@ import (
 
 	"github.com/kombifyio/homelab/internal/routes/tenantguard"
 	ksapi "github.com/kombifyio/homelab/pkg/api"
+	"github.com/kombifyio/homelab/pkg/controlplane"
 	"github.com/kombifyio/homelab/pkg/httpx"
 	"github.com/kombifyio/homelab/pkg/monitoring"
 )
@@ -39,8 +40,9 @@ type MonitoringStatusMetadata struct {
 }
 
 // RegisterMonitoringRoutes adds monitoring API endpoints for PromQL queries,
-// label enumeration, and backend diagnostics.
-func RegisterMonitoringRoutes(r *httpx.Router, backend monitoring.MetricsQueryBackend, metadata MonitoringStatusMetadata, ingestHealth monitoring.IngestHealthProvider) {
+// label enumeration, and backend diagnostics. history is the metric history the
+// control plane keeps per server, nil without a control-plane store.
+func RegisterMonitoringRoutes(r *httpx.Router, backend monitoring.MetricsQueryBackend, metadata MonitoringStatusMetadata, ingestHealth monitoring.IngestHealthProvider, history controlplane.InventoryMonitoringReader) {
 	if backend == nil {
 		return
 	}
@@ -49,6 +51,7 @@ func RegisterMonitoringRoutes(r *httpx.Router, backend monitoring.MetricsQueryBa
 		backend:      backend,
 		metadata:     metadata,
 		ingestHealth: ingestHealth,
+		history:      history,
 		policy:       defaultMonitoringQueryPolicy(),
 	}
 	r.GET("/api/v1/monitor/metrics/instant", monitoringRequireAuth(handlers.instantMetrics))
@@ -65,6 +68,7 @@ type monitoringRouteHandlers struct {
 	backend      monitoring.MetricsQueryBackend
 	metadata     MonitoringStatusMetadata
 	ingestHealth monitoring.IngestHealthProvider
+	history      controlplane.InventoryMonitoringReader
 	policy       monitoringQueryPolicy
 }
 

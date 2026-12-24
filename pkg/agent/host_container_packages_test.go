@@ -3,11 +3,14 @@ package agent
 import (
 	"archive/tar"
 	"bytes"
+	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
+	"time"
 
 	agentpb "github.com/kombifyio/homelab/pkg/api/agentpb"
 	"github.com/kombifyio/homelab/pkg/containerpackages"
@@ -263,5 +266,143 @@ func TestPackageDatabaseMustBeOneFile(t *testing.T) {
 	dpkg := buildContainerInventory(map[string][][]byte{"/var/lib/dpkg/status": {[]byte("Package: a\nVersion: 1\n"), []byte("Package: b\nVersion: 1\n")}}, map[string]bool{})
 	if len(dpkg.Sets) != 0 || len(dpkg.Unreadable) != 1 || dpkg.Unreadable[0] != containerpackages.ManagerDpkg {
 		t.Errorf("dpkg status directory: %+v", dpkg)
+	}
+}
+
+// fakeSystemd puts a systemctl and a journalctl on PATH that print fixed text
+// and record the argv they were started with.
+func fakeSystemd(t *testing.T, show, journal, usageNotice string) (argv func() string) {
+	t.Helper()
+	if runtime.GOOS != "linux" {
+		t.Skip("the unit journal read runs on Linux nodes")
+	}
+	dir := t.TempDir()
+	write := func(name, content string, mode os.FileMode) {
+		t.Helper()
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(content), mode); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write("show", show, 0o600)
+	write("journal", journal, 0o600)
+	write("systemctl", "#!/bin/sh\nwhile IFS= read -r line; do printf '%s\\n' \"$line\"; done < "+dir+"/show\n", 0o700)
+	write("journalctl", "#!/bin/sh\nprintf '%s\\n' \"$*\" >> "+dir+"/argv\nif [ \"$1\" = --disk-usage ]; then echo '"+usageNotice+"' >&2; exit 0; fi\nexec /bin/cat "+dir+"/journal\n", 0o700)
+	t.Setenv("PATH", dir)
+	return func() string {
+		raw, _ := os.ReadFile(filepath.Join(dir, "argv"))
+		return string(raw)
+	}
+}
+
+func runJournal(t *testing.T, unit string, limit, since int32) (stackkitcommand.HostOperationData, string, *agentpb.StackKitResult) {
+	t.Helper()
+	command := &agentpb.StackKitCommand{CommandId: "journal-1", Operation: agentpb.StackKitOperation_STACKKIT_OPERATION_HOST_UNIT_JOURNAL,
+		HostTarget: unit, HostListLimit: limit, HostJournalSinceMinutes: since,
+		Release: &agentpb.StackKitReleasePin{Version: "v0.65.4", PlatformOs: "linux", PlatformArch: "amd64", ArchiveSha256: strings.Repeat("a", 64), ReleaseIndexSha256: strings.Repeat("b", 64)}}
+	result := executeHostOperation(t.Context(), command, time.Now())
+	if err := stackkitcommand.ValidateResult(result, command); err != nil {
+		t.Fatalf("the control plane would refuse the result: %v", err)
+	}
+	if result.Success {
+		data, err := stackkitcommand.ParseHostOperationResult(command, result)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return data, "", result
+	}
+	var envelope struct {
+		Data hostOperationProblem `json:"data"`
+	}
+	if err := json.Unmarshal(result.CommandResultJson, &envelope); err != nil {
+		t.Fatal(err)
+	}
+	if envelope.Data.Refusal != nil {
+		return stackkitcommand.HostOperationData{}, envelope.Data.Refusal.Code, result
+	}
+	return stackkitcommand.HostOperationData{}, envelope.Data.Failure.Code, result
+}
+
+const loadedUnit = "Id=ssh.service\nNames=ssh.service sshd.service\nLoadState=loaded\nActiveState=failed\n"
+
+func TestUnitJournalReadsRedactsAndBounds(t *testing.T) {
+	secret := "ghp_" + strings.Repeat("A1b2", 10)
+	// Newest first, as journalctl --reverse prints; the last line is cut off.
+	argv := fakeSystemd(t, loadedUnit, strings.Join([]string{
+		`{"__REALTIME_TIMESTAMP":"1798124654000009","MESSAGE":"Failed with result exit-code.","PRIORITY":"4","SYSLOG_IDENTIFIER":"systemd","_PID":"1"}`,
+		`{"__REALTIME_TIMESTAMP":"1798124654000008","MESSAGE":null}`,
+		`{"__REALTIME_TIMESTAMP":"1798124654000007","MESSAGE":[27,91,51,49,109,114,101,100,27,91,48,109,7]}`,
+		`{"__REALTIME_TIMESTAMP":"1798124654000006","MESSAGE":["a","b"]}`,
+		`{"__REALTIME_TIMESTAMP":"1798124654000005","MESSAGE":"c2hvcnQ=\n-----END PRIVATE KEY-----"}`,
+		`{"__REALTIME_TIMESTAMP":"1798124654000004","MESSAGE":"MIIEvQIBADANBgkqhkiG9w0BAQEFAASC"}`,
+		`{"__REALTIME_TIMESTAMP":"1798124654000003","MESSAGE":"loaded -----BEGIN PRIVATE KEY-----"}`,
+		`{"__REALTIME_TIMESTAMP":"1798124654000002","MESSAGE":"login with ` + secret[:8] + "\\u001b[0m" + secret[8:] + ` DB_PASSWORD=hunter2"}`,
+		`{"__REALTIME_TIMESTAMP":"17981246540`,
+	}, "\n"), "")
+	data, code, result := runJournal(t, "sshd.service", 0, 0)
+	if code != "" {
+		t.Fatalf("read refused: %s", code)
+	}
+	// The alias is read under the unit's id, with nothing but fixed argv.
+	if got, want := argv(), "--unit=ssh.service --since=-1440min --lines=101 --reverse --no-pager --output=json --output-fields=MESSAGE,PRIORITY,SYSLOG_IDENTIFIER,_PID\n"; got != want {
+		t.Fatalf("argv %q", got)
+	}
+	journal := data.Journal
+	if journal.Unit != "sshd.service" || journal.ActiveState != "failed" || len(journal.Entries) != 8 || !data.Truncated {
+		t.Fatalf("journal %+v truncated %v", journal, data.Truncated)
+	}
+	for i, want := range []string{
+		"login with ghp_[REDACTED] DB_PASSWORD=[REDACTED]", "loaded -----BEGIN PRIVATE KEY-----[REDACTED]", "[REDACTED]",
+		"[REDACTED]-----END PRIVATE KEY-----", "a\nb", "red", "", "Failed with result exit-code.",
+	} {
+		if got := journal.Entries[i].Message; got != want {
+			t.Errorf("entry %d: %q, want %q", i, got, want)
+		}
+	}
+	last := journal.Entries[7]
+	if last.Identifier != "systemd" || last.PID != 1 || last.Priority == nil || *last.Priority != 4 || last.Timestamp.UnixMicro() != 1798124654000009 {
+		t.Errorf("newest entry %+v", last)
+	}
+	if !journal.Entries[6].Shortened {
+		t.Error("a withheld message is not marked")
+	}
+	if strings.Contains(string(result.CommandResultJson), "hunter2") || strings.Contains(string(result.CommandResultJson), "MIIE") {
+		t.Error("a secret left the node")
+	}
+}
+
+func TestUnitJournalKeepsTheNewestWithinItsBounds(t *testing.T) {
+	line := func(message string) string {
+		return `{"__REALTIME_TIMESTAMP":"1798124654000000","MESSAGE":"` + message + `"}` + "\n"
+	}
+	argv := fakeSystemd(t, loadedUnit, line("newest")+line("middle")+line("oldest"), "")
+	data, _, _ := runJournal(t, "ssh.service", 2, 15)
+	if len(data.Journal.Entries) != 2 || data.Journal.Entries[1].Message != "newest" || !data.Truncated || !strings.Contains(argv(), "--since=-15min --lines=3 ") {
+		t.Fatalf("%+v truncated %v argv %s", data.Journal, data.Truncated, argv())
+	}
+	fakeSystemd(t, loadedUnit, line("newest")+strings.Repeat(line(strings.Repeat("x", 5000)), 100), "")
+	data, _, _ = runJournal(t, "ssh.service", 200, 0)
+	entries := data.Journal.Entries
+	if want := stackkitcommand.HostJournalTextMaxBytes / stackkitcommand.HostJournalMessageMaxBytes; len(entries) != want || entries[len(entries)-1].Message != "newest" || !entries[0].Shortened || !data.Truncated {
+		t.Fatalf("%d entries, truncated %v", len(entries), data.Truncated)
+	}
+}
+
+func TestUnitJournalRefusals(t *testing.T) {
+	missing := "Id=nope.service\nLoadState=not-found\nActiveState=inactive\n"
+	argv := fakeSystemd(t, missing, "", "")
+	if _, code, result := runJournal(t, "nope.service", 0, 0); code != hostCodeUnitNotFound || result.ExitCode != hostOperationRefusedExit || argv() != "" {
+		t.Errorf("missing unit: %q exit %d argv %q", code, result.ExitCode, argv())
+	}
+	fakeSystemd(t, loadedUnit, "", "No journal files were found.")
+	if _, code, _ := runJournal(t, "ssh.service", 0, 0); code != hostCodeJournalUnavailable {
+		t.Errorf("node without a journal: %q", code)
+	}
+	fakeSystemd(t, "Id=broken.service\nLoadState=bad-setting\nActiveState=inactive\n", "", "")
+	if data, code, _ := runJournal(t, "broken.service", 0, 0); code != "" || data.Journal.LoadState != "bad-setting" || len(data.Journal.Entries) != 0 {
+		t.Errorf("a quiet broken unit: %q %+v", code, data.Journal)
+	}
+	t.Setenv("PATH", t.TempDir())
+	if _, code, _ := runJournal(t, "ssh.service", 0, 0); code != hostCodeJournalUnavailable {
+		t.Errorf("node without systemd: %q", code)
 	}
 }

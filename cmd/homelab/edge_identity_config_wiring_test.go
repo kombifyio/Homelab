@@ -328,7 +328,25 @@ func TestSignedEdgeRequestsKeepTestIdentitiesInTestTenants(t *testing.T) {
 		reached++
 		return e.NoContent(http.StatusNoContent)
 	})
+	// The global chain ends in the owner's switch for changes by agents:
+	// without a readable switch a signed change that is not the person's own
+	// (this envelope signs no principal) never reaches its handler.
+	router.POST("/api/v1/servers/{serverId}/host/systemd-actions", func(e *httpx.Event) error {
+		reached++
+		return e.NoContent(http.StatusNoContent)
+	})
 	handler := router.BuildMux()
+	change := httptest.NewRequest(http.MethodPost, "/api/v1/servers/server-1/host/systemd-actions", nil)
+	change.Header.Set(commonedgeauth.HeaderEdgeAuth, commonedgeauth.EdgeAuthValueJWT)
+	change.Header.Set(commonedgeauth.HeaderUserID, realUser)
+	change.Header.Set(commonedgeauth.HeaderOrgID, "usr:"+realUser)
+	change.Header.Set(commonedgeauth.HeaderUserEmail, "person@example.test")
+	signV2EdgeRequestForConfigWiringTestWithNonce(t, change, edgeSecret, "agent-actions")
+	refused := httptest.NewRecorder()
+	handler.ServeHTTP(refused, change)
+	if reached != 0 || refused.Code != http.StatusServiceUnavailable || !strings.Contains(refused.Body.String(), "agent_actions_state_unavailable") {
+		t.Fatalf("agent change without a readable switch: %d %s", refused.Code, refused.Body.String())
+	}
 
 	for i, tc := range []struct {
 		name, subject, tenant string

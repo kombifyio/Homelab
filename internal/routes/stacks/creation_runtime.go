@@ -29,7 +29,12 @@ const (
 	creationMessageField             = "message"
 )
 
-func (h crudRouteHandlers) persistCreateServerIntent(e *httpx.Event, ownerID, tenantID string, stack *persistedStack, req normalizedCreateStackRequest) (string, error) {
+// persistCreateServerIntent reserves the server of a new stack before anything
+// is installed on it. nodeID is the StackSpec node the server becomes: pairing
+// and the queued SSH enrollment derive the same identity from it, so a second
+// one here would leave the enrollment refused and this row without a server.
+// It is empty for a stack without a spec node.
+func (h crudRouteHandlers) persistCreateServerIntent(e *httpx.Event, ownerID, tenantID string, stack *persistedStack, req normalizedCreateStackRequest, nodeID string) (string, error) {
 	if h.serverStore == nil || stack == nil {
 		return "", nil
 	}
@@ -43,7 +48,7 @@ func (h crudRouteHandlers) persistCreateServerIntent(e *httpx.Event, ownerID, te
 	if managed && leaseID == "" {
 		leaseID = "lease-" + sanitizeRuntimeIdentity(stack.Id)
 	}
-	serverID := runtimeidentity.StackServerID(stack.Id, "primary")
+	serverID := runtimeidentity.StackServerID(stack.Id, nodeID)
 	reasonCode := "awaiting_pairing"
 	if managed {
 		serverID = runtimeidentity.LeaseServerID(leaseID)

@@ -18,12 +18,14 @@ import (
 	"github.com/kombifyio/homelab/pkg/httpx"
 	"github.com/kombifyio/homelab/pkg/jobs"
 	"github.com/kombifyio/homelab/pkg/ril/primitives"
+	"github.com/kombifyio/homelab/pkg/secrets"
 	"github.com/kombifyio/homelab/pkg/stackkitcommand"
 )
 
 // Stable refusal reasons of the server host operation routes. Refusals the
 // Guard raises itself (container_managed, container_protected,
-// container_not_found, unit_not_found, unit_protected) pass through unchanged.
+// container_not_found, unit_not_found, unit_protected, journal_unavailable)
+// pass through unchanged.
 const (
 	hostOpsReasonUnavailable       = "host_operations_unavailable"
 	hostOpsReasonNotConnected      = "agent_not_connected"
@@ -35,13 +37,14 @@ const (
 	hostOpsReasonFailed            = "host_operation_failed"
 )
 
-// HostOperationsDispatcher runs the two read-only Guard host operations on a
+// HostOperationsDispatcher runs the read-only Guard host operations on a
 // node's agent (jobs.HostOperationsDispatcher). The mutating ones are the
 // governed host primitives of the action-card path only. While it is nil the
 // routes are absent.
 type HostOperationsDispatcher interface {
 	ListProcesses(ctx context.Context, target jobs.HostOperationTarget, limit int32) (stackkitcommand.HostOperationData, error)
 	ListContainers(ctx context.Context, target jobs.HostOperationTarget, limit int32) (stackkitcommand.HostOperationData, error)
+	ReadUnitJournal(ctx context.Context, target jobs.HostOperationTarget, unit string, limit, sinceMinutes int32) (stackkitcommand.HostOperationData, error)
 }
 
 // ServerHostOperationsRouteConfig wires the owner's host inspection and action
@@ -97,6 +100,16 @@ type serverHostContainersResponse struct {
 	Total      int                             `json:"total"`
 	Truncated  bool                            `json:"truncated"`
 	Containers []stackkitcommand.HostContainer `json:"containers"`
+}
+
+type serverHostUnitJournalResponse struct {
+	ServerID     string                             `json:"server_id"`
+	Unit         string                             `json:"unit"`
+	LoadState    string                             `json:"load_state"`
+	ActiveState  string                             `json:"active_state"`
+	SinceMinutes int                                `json:"since_minutes"`
+	Truncated    bool                               `json:"truncated"`
+	Entries      []stackkitcommand.HostJournalEntry `json:"entries"`
 }
 
 type serverHostActionRequest struct {
@@ -155,15 +168,20 @@ func (h serverRuntimeHandlers) hostOpsServer(e *httpx.Event, mutating bool, capa
 }
 
 func hostOpsLimit(e *httpx.Event) (int32, error) {
-	raw := strings.TrimSpace(e.Request.URL.Query().Get("limit"))
+	return hostOpsBound(e, "limit", stackkitcommand.HostListMaxLimit)
+}
+
+// hostOpsBound reads one optional bounded number of the query; 0 means absent.
+func hostOpsBound(e *httpx.Event, name string, maximum int64) (int32, error) {
+	raw := strings.TrimSpace(e.Request.URL.Query().Get(name))
 	if raw == "" {
 		return 0, nil
 	}
-	limit, err := strconv.ParseInt(raw, 10, 32)
-	if err != nil || limit < 1 || limit > stackkitcommand.HostListMaxLimit {
-		return 0, httpx.BadRequest(e, "limit must be between 1 and "+strconv.Itoa(stackkitcommand.HostListMaxLimit), nil)
+	value, err := strconv.ParseInt(raw, 10, 32)
+	if err != nil || value < 1 || value > maximum {
+		return 0, httpx.Reject(e, http.StatusBadRequest, ksapi.ErrCodeBadRequest, name+" must be between 1 and "+strconv.FormatInt(maximum, 10), nil)
 	}
-	return int32(limit), nil
+	return int32(value), nil
 }
 
 func (h serverRuntimeHandlers) hostProcesses(e *httpx.Event) error {
@@ -202,6 +220,45 @@ func (h serverRuntimeHandlers) hostContainers(e *httpx.Event) error {
 		data.Containers = []stackkitcommand.HostContainer{}
 	}
 	return httpx.Success(e, http.StatusOK, serverHostContainersResponse{ServerID: target.server.ID, Total: data.Total, Truncated: data.Truncated, Containers: data.Containers})
+}
+
+// hostUnitJournal reads the recent journal of one service unit. The Guard
+// redacted every message on the node; like a service log page it is redacted
+// once more here, because the control plane does not trust the node.
+func (h serverRuntimeHandlers) hostUnitJournal(e *httpx.Event) error {
+	target, err := h.hostOpsServer(e, false, stackkitcommand.HostUnitJournalCapability)
+	if err != nil || target == nil {
+		return err
+	}
+	unit := strings.TrimSpace(e.Request.URL.Query().Get("unit"))
+	if !stackkitcommand.ValidHostUnit(unit) {
+		return httpx.BadRequest(e, "unit must be one .service unit name", nil)
+	}
+	limit, err := hostOpsBound(e, "limit", stackkitcommand.HostJournalMaxLimit)
+	if err != nil {
+		return err
+	}
+	sinceMinutes, err := hostOpsBound(e, "since_minutes", stackkitcommand.HostJournalMaxSinceMinutes)
+	if err != nil {
+		return err
+	}
+	data, runErr := h.hostOps.dispatcher.ReadUnitJournal(e.Request.Context(), jobs.HostOperationTarget{TenantID: target.tenantID, AgentID: target.server.WorkerID}, unit, limit, sinceMinutes)
+	if runErr != nil {
+		return writeHostOpsError(e, runErr)
+	}
+	if data.Journal == nil {
+		return writeHostOpsError(e, errors.New("the Guard returned no unit journal"))
+	}
+	journal := *data.Journal
+	entries := make([]stackkitcommand.HostJournalEntry, 0, len(journal.Entries))
+	for _, entry := range journal.Entries {
+		entry.Message, entry.Identifier = secrets.Redact(entry.Message), secrets.Redact(entry.Identifier)
+		entries = append(entries, entry)
+	}
+	return httpx.Success(e, http.StatusOK, serverHostUnitJournalResponse{
+		ServerID: target.server.ID, Unit: journal.Unit, LoadState: journal.LoadState, ActiveState: journal.ActiveState,
+		SinceMinutes: journal.SinceMinutes, Truncated: data.Truncated, Entries: entries,
+	})
 }
 
 // hostContainerAction starts, stops or restarts one unmanaged container.
