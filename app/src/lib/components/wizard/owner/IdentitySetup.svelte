@@ -86,16 +86,38 @@
       expireLinks();
       status = next;
       error = "";
+      askAgainWhilePending(next);
       if (next.owner.status === "active" || next.owner.status === "expired") {
         activationUrl = null;
         if (timer) clearInterval(timer);
       }
     } catch {
+      clearTimeout(pendingTimer);
+      pendingAsks = 0;
       editUncertain = true;
       if (!destroyed) error = tr("wizard.identity.statusError");
     } finally {
       if (!destroyed) loading = false;
     }
+  }
+  // The server's answer arrives after the first question, up to two minutes
+  // later when Homelab has just started. The page asks again by itself and says
+  // that it is checking instead of calling a running service not ready.
+  let pendingAsks = $state(0);
+  let pendingTimer: ReturnType<typeof setTimeout> | undefined;
+  const checking = $derived(pendingAsks > 0 && pendingAsks <= 30);
+  function askAgainWhilePending(next: HomelabIdentityStatus) {
+    clearTimeout(pendingTimer);
+    if (next.owner.reason_code !== "identity_status_pending") {
+      pendingAsks = 0;
+      return;
+    }
+    if (++pendingAsks <= 30) pendingTimer = setTimeout(askAgain, 5000);
+  }
+  function askAgain() {
+    // An action of the person comes first; the question waits for it.
+    if (busy) pendingTimer = setTimeout(askAgain, 5000);
+    else void refresh();
   }
   function observeActivation() {
     if (timer) clearInterval(timer);
@@ -256,6 +278,7 @@
   });
   onDestroy(() => {
     destroyed = true;
+    clearTimeout(pendingTimer);
     if (timer) clearInterval(timer);
     activationUrl = null;
     if (expiration) clearTimeout(expiration);
@@ -283,7 +306,7 @@
     </div>
   </div>
   <div aria-live="polite">
-    {#if loading && !status}<p>{tr("wizard.identity.loading")}</p>
+    {#if (loading && !status) || checking}<p>{tr("wizard.identity.loading")}</p>
     {:else if status?.owner.status === "active"}<p class="ready">
         <Check size={17} aria-hidden="true" />{tr("wizard.identity.active")}
       </p>
@@ -338,7 +361,7 @@
       <RefreshCw size={14} aria-hidden="true" />{tr("wizard.identity.check")}
     </button>
     <div aria-live="polite">
-      {#if loading && !status}<p>{tr("wizard.identity.loading")}</p>{/if}
+      {#if (loading && !status) || checking}<p>{tr("wizard.identity.loading")}</p>{/if}
       {#if error}<p class="error" role="alert">{error}</p>{/if}
     </div>
   {/if}

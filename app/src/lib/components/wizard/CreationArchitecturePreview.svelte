@@ -59,7 +59,7 @@
     />
     <span>
       <span class="block font-semibold text-foreground">
-        {tr("wizard.hints.why")}
+        {tr("wizard.architecture.overview")}
       </span>
     </span>
   </label>

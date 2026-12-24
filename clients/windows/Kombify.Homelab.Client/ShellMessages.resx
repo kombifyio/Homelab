@@ -19,5 +19,6 @@
   <data name="OpenBrowserAgain" xml:space="preserve"><value>Open the browser again</value></data>
   <data name="SigningInTitle" xml:space="preserve"><value>Signing in…</value></data>
   <data name="SignedInTitle" xml:space="preserve"><value>You're signed in</value></data>
+  <data name="SigningOutTitle" xml:space="preserve"><value>Signing out…</value></data>
   <data name="OpenHomelab" xml:space="preserve"><value>Open Homelab Runtime</value></data>
 </root>

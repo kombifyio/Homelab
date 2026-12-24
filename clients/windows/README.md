@@ -268,7 +268,8 @@ Signed updates (DESKTOP-FOUNDATION-STANDARD.md §5.7):
   `updateMinSupportedVersion`, and stages the installer below
   `<state>\updates\<version>` only after its size and SHA-256 match.
 - Before applying an update, the client secures the signed exact installed
-  version's recovery package under `<state>\updates\rollback\<version>`.
+  version's recovery package under `<state>\updates\rollback\<version>`, kept once. The removal of the
+  program takes these packages along (`--remove-setup-copies`, never during a rollback).
   Both MSI and Setup installations use this package, independent of the Burn
   cache. Missing recovery publication leaves the current installation usable.
   At the next start, the installed Go verifier authenticates both packages

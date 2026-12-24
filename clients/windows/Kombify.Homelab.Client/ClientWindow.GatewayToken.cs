@@ -57,6 +57,11 @@ internal sealed partial class ClientWindow
     private Task<GatewayTokenGrant?>? _gatewayTokenMint;
     // A definite refusal holds until the session changes; a budget refusal or a fault waits until this time.
     private bool _gatewayTokenRefused;
+    // Longer than the Gateway's 30 seconds between two exchanges, which a sign-in by device has just used.
+    private static readonly TimeSpan FirstTokenPageWait = TimeSpan.FromSeconds(40);
+    private static readonly TimeSpan FirstTokenHeadStart = TimeSpan.FromSeconds(15);
+    // Moves when the same session gets new cookies (ProductSessionRenewed).
+    private long _productSessionRenewals;
     private DateTimeOffset _gatewayTokenRetryAt = DateTimeOffset.MinValue;
 
     private void RegisterGatewayTokenBridge()
@@ -76,6 +81,29 @@ internal sealed partial class ClientWindow
         _gatewayTokenMint = null;
         _gatewayTokenRefused = false;
         _gatewayTokenRetryAt = DateTimeOffset.MinValue;
+    }
+
+    /// <summary>
+    /// The same person's session with new cookies (BindProductSessionAsync). It is no session change: the held token
+    /// came from the same device key and stays, and a page that asked before still gets its answer. Dropping that
+    /// answer left the page waiting for more than a minute, and then it asked the person to sign in again.
+    /// </summary>
+    private void ProductSessionRenewed()
+    {
+        _productSessionRenewals++;
+        _gatewayTokenRefused = false;
+        _gatewayTokenRetryAt = DateTimeOffset.MinValue;
+    }
+
+    /// <summary>
+    /// The Gateway admits one exchange per device and program in 30 seconds (v2 §6.3). The page needs its token to show
+    /// anything, the binding of the session can wait: it lets the token go first, for a bounded time.
+    /// </summary>
+    private async Task FirstTokenBeforeAsync(CancellationToken cancellationToken)
+    {
+        var until = DateTime.UtcNow + FirstTokenHeadStart;
+        while (_gatewayToken is null && !_gatewayTokenRefused && !IsDisposed && DateTime.UtcNow < until)
+            await Task.Delay(TimeSpan.FromMilliseconds(250), cancellationToken);
     }
 
     private async void OnGatewayTokenRequested(object? sender, CoreWebView2WebMessageReceivedEventArgs args)
@@ -121,14 +149,13 @@ internal sealed partial class ClientWindow
         GatewayTokenGrant? grant)
     {
         // Only the document that asked, still shown (no navigation since: same revision and token; an in-page
-        // route change of the same document keeps both), still on this product's origin and still in the session
-        // it asked in, receives the answer; a token only of that session.
+        // route change of the same document keeps both) and still on this product's origin receives an answer; a
+        // token only in the session it asked in. After another session it hears "unavailable" instead of nothing.
         if (IsDisposed || _webView.CoreWebView2 is null || _deviceContextNavigating
             || revision != _deviceContextDocumentRevision || token != _deviceContextDocumentToken
-            || epoch != _productSessionEpoch
             || !Uri.TryCreate(_webView.CoreWebView2.Source, UriKind.Absolute, out var current)
             || !ClientAuthority.SameOrigin(current, ProductOrigin)) return;
-        if (grant is not null && (!IsCloudProductMode() || grant.Epoch != epoch))
+        if (epoch != _productSessionEpoch || (grant is not null && (!IsCloudProductMode() || grant.Epoch != epoch)))
         {
             grant = null;
             status = "unavailable";
@@ -201,10 +228,25 @@ internal sealed partial class ClientWindow
 
     private async Task<GatewayTokenGrant?> MintGatewayTokenAsync(long epoch, bool fromFresh)
     {
+        // The session's cookies can be renewed while a mint runs: it then compares two different pairs and fails.
+        // What it left (a wait or a refusal) says nothing about the renewed session, which gets one mint of its own.
+        var renewals = _productSessionRenewals;
+        var grant = await MintGatewayTokenOnceAsync(epoch, fromFresh);
+        if (grant is not null || renewals == _productSessionRenewals || epoch != _productSessionEpoch) return grant;
+        _gatewayTokenRefused = false;
+        _gatewayTokenRetryAt = DateTimeOffset.MinValue;
+        return await MintGatewayTokenOnceAsync(epoch, fromFresh);
+    }
+
+    private async Task<GatewayTokenGrant?> MintGatewayTokenOnceAsync(long epoch, bool fromFresh)
+    {
         using var limit = new CancellationTokenSource(DeviceSignInFollower.SilentAttemptLimit);
         var token = limit.Token;
         try
         {
+            // Until the enrollment of the sign-in that just ended is done there is no device record, or one it is
+            // about to replace; the refusal that followed held for the whole session.
+            await _deviceEnrollment.WaitAsync(token);
             var session = await VerifiedProductSessionAsync(token);
             var subject = session.Identity.Subject;
             var state = await Task.Run(DeviceSignIn.Read, token);

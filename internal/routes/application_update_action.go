@@ -224,7 +224,11 @@ func refuseApplicationTestFault(e *httpx.Event, request serviceActionRequest, ow
 }
 
 func applicationUpdateRefusal(e *httpx.Event, reason string) error {
-	return httpx.Error(e, http.StatusConflict, ksapi.ErrCodeConflict, "Application update is not allowed", map[string]any{"reason_code": reason})
+	message := "Application update is not allowed"
+	if reason == reasonApplicationUpdateReleaseTooOld {
+		message = "This update needs a newer version of your home's software. Update the home first. Nothing was changed."
+	}
+	return httpx.Error(e, http.StatusConflict, ksapi.ErrCodeConflict, message, map[string]any{"reason_code": reason})
 }
 
 // applicationUpdate enqueues one admitted application update. It follows the
@@ -302,7 +306,9 @@ func (h *serviceRuntimeHandlers) applicationUpdate(e *httpx.Event, tenantID, own
 		admitted, reason = admitDatabaseMove(version, request, h.closingUseCase(e.Request.Context(), *service), databaseComponentRef(*service),
 			h.databaseMoveDispatches(e.Request.Context(), tenantID, stack.ID, target.server.WorkerID, true))
 	} else {
-		admitted, reason = admitApplicationUpdate(version, request, stringFromAnyMap(service.Metadata, "image"), h.catalogDispatches(e.Request.Context(), tenantID, stack.ID, applicationUpdateCatalogOperation))
+		admitted, reason = admitApplicationUpdate(version, request, stringFromAnyMap(service.Metadata, "image"),
+			homeRunsApplicationUpdates(e.Request.Context(), tenantID, target.server.WorkerID, true) &&
+				h.catalogDispatches(e.Request.Context(), tenantID, stack.ID, applicationUpdateCatalogOperation))
 	}
 	if reason != "" {
 		return applicationUpdateRefusal(e, reason)

@@ -2,7 +2,6 @@ package routes
 
 import (
 	"context"
-	"errors"
 	"log/slog"
 	"net/http"
 	"strings"
@@ -304,7 +303,7 @@ func (h *serverTerminalHandlers) setTerminalAccess(e *httpx.Event) error {
 	if !enabled {
 		value = terminalAccessOff
 	}
-	updated, persistErr := h.persistServerMetadata(ctx, *server, map[string]any{terminalAccessMetadataKey: value})
+	updated, persistErr := persistServerMetadata(ctx, h.servers, h.now, *server, map[string]any{terminalAccessMetadataKey: value})
 	if persistErr != nil {
 		return httpx.Error(e, http.StatusServiceUnavailable, ksapi.ErrCodeUnavailable, "Terminal access could not be saved", map[string]any{terminalDetailReason: terminalReasonAccessNotSaved})
 	}
@@ -313,39 +312,6 @@ func (h *serverTerminalHandlers) setTerminalAccess(e *httpx.Event) error {
 	}
 	h.audit(ctx, *updated, ownerID, "server_terminal_access_changed", "info", map[string]any{terminalAccessEnabledKey: enabled})
 	return httpx.Success(e, http.StatusOK, h.resolveAccess(ctx, *updated, ownerID))
-}
-
-// persistServerMetadata merges metadata into the canonical server row through
-// its event store and returns the row after the write.
-func (h *serverTerminalHandlers) persistServerMetadata(ctx context.Context, server controlplane.ServerRuntime, metadata map[string]any) (*controlplane.ServerRuntime, error) {
-	events, ok := h.servers.(controlplane.ServerEventStore)
-	if !ok {
-		return nil, errors.New("canonical server event store unavailable")
-	}
-	for attempt := 0; attempt < 2; attempt++ {
-		current, err := h.servers.GetServerRuntime(ctx, server.TenantID, server.ID)
-		if err != nil || current == nil {
-			return nil, firstNonNilError(err, controlplane.ErrNotFound)
-		}
-		_, err = events.ApplyServerEvent(ctx, controlplane.ServerEvent{
-			TenantID: current.TenantID, ServerID: current.ID, ExpectedRevision: current.Revision,
-			Generation: current.Generation, Authority: controlplane.ServerEventAuthorityControlPlane,
-			Source: "server-access", SourceID: "server-access", ObservedAt: h.now().UTC(),
-			Runtime: controlplane.ServerRuntime{Metadata: metadata},
-		})
-		if errors.Is(err, controlplane.ErrConflict) {
-			continue
-		}
-		if err != nil {
-			return nil, err
-		}
-		updated, err := h.servers.GetServerRuntime(ctx, server.TenantID, server.ID)
-		if err != nil || updated == nil {
-			return nil, firstNonNilError(err, controlplane.ErrNotFound)
-		}
-		return updated, nil
-	}
-	return nil, controlplane.ErrConflict
 }
 
 // endServerSessions ends this replica's browser terminals of the server:

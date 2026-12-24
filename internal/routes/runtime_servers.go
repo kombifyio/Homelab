@@ -334,6 +334,8 @@ func RegisterServerRuntimeRoutes(r *httpx.Router, cfg ServerRuntimeRouteConfig) 
 	r.GET("/api/v1/servers/{serverId}", h.get)
 	r.GET("/api/v1/servers/{serverId}/ports", h.portInventory)
 	r.GET("/api/v1/servers/{serverId}/transitions", h.transitions)
+	r.GET("/api/v1/servers/{serverId}/agent-actions", h.agentActionsRead)
+	r.PUT("/api/v1/servers/{serverId}/agent-actions", h.agentActionsSet)
 	h.availabilityReader, _ = cfg.Store.(serverTransitionWindowReader)
 	h.appliedStates, _ = cfg.Store.(controlplane.AppliedStateReader)
 	if h.appliedStates != nil {
@@ -378,6 +380,7 @@ func RegisterServerRuntimeRoutes(r *httpx.Router, cfg ServerRuntimeRouteConfig) 
 	if h.hostOps != nil {
 		r.GET("/api/v1/servers/{serverId}/host/processes", h.hostProcesses)
 		r.GET("/api/v1/servers/{serverId}/host/containers", h.hostContainers)
+		r.GET("/api/v1/servers/{serverId}/host/unit-journal", h.hostUnitJournal)
 		r.POST("/api/v1/servers/{serverId}/host/container-actions", h.hostContainerAction)
 		r.POST("/api/v1/servers/{serverId}/host/systemd-actions", h.hostSystemdAction)
 	}

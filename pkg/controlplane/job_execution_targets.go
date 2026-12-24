@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"slices"
 	"sort"
@@ -173,6 +174,26 @@ func refuseExecutionTargetConflictTx(ctx context.Context, tx *sql.Tx, tenantID, 
 		}
 	}
 	return rows.Err()
+}
+
+// StackBusyTx reports that a stack is being worked on: StartJob would hold a
+// new job back now, or another one is about to start. A pending job counts for
+// an hour, as long as a restart takes it up again (ListPendingBackupJobPage).
+func StackBusyTx(ctx context.Context, tx *sql.Tx, tenantID, stackID string) (bool, error) {
+	err := refuseExecutionTargetConflictTx(ctx, tx, tenantID, "", "", []ExecutionTarget{{StackID: stackID}})
+	if err == nil {
+		err = refuseNodeUnderMaintenanceTx(ctx, tx, tenantID, "", stackID)
+	}
+	if errors.Is(err, ErrStackExecutionBusy) || errors.Is(err, ErrNodeUnderMaintenance) {
+		return true, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	var waiting bool
+	err = tx.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM jobs WHERE tenant_id = $1 AND stack_id = $2 AND state = 'pending'
+		AND created_at > now() - interval '1 hour')`, tenantID, stackID).Scan(&waiting)
+	return waiting, err
 }
 
 // Old persisted relocations predate the two-target schema. Preserve their known

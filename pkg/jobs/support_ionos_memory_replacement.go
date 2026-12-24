@@ -1311,6 +1311,11 @@ func (o *DefaultSupportReplacementStepOps) ProveAndDeliverWalletCustody(ctx cont
 			StoreNodeRef:                  storageNodeRefFor(execCtx.StackKit, execCtx.LocalBinding.NodeRef),
 		},
 	}
+	// The new server gets the home's data, passkeys included, so it serves the
+	// sign-in page at the same address.
+	if baseRequest.CandidateSpecJSON, err = withHomeSignInKey(ctx, o.StackKitLifecycle, baseRequest, ""); err != nil {
+		return err
+	}
 
 	destPlanHash := cp.DestinationPlanHash
 	if !cp.WalletCustodyDelivered || destPlanHash == "" {

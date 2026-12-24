@@ -38,6 +38,17 @@ func (o *Orchestrator) ScheduleAutomaticApplicationUpdate(ctx context.Context, o
 	if err != nil || catalog.Dispatchable(stackkitcommand.ApplicationUpdateAutomaticOperation) != nil {
 		return "", jobs.ErrAutomaticPolicyReleaseTooOld
 	}
+	servers := o.canonicalServerRuntimeStore()
+	if servers == nil {
+		return "", ErrStackKitLifecycleUnavailable
+	}
+	server, err := servers.GetServerRuntime(ctx, t.TenantID, t.ServerID)
+	if err != nil {
+		return "", err
+	}
+	if server == nil || !jobs.HomeRunsApplicationUpdates(ctx, t.TenantID, server.WorkerID) {
+		return "", jobs.ErrAutomaticPolicyReleaseTooOld
+	}
 	stack, err := o.findStackForJob(ctx, t.StackID, ProvisionStackOptions{RequestContext: ctx, TenantID: t.TenantID, OwnerID: ownerID})
 	if err != nil {
 		return "", err

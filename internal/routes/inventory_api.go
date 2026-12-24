@@ -7,6 +7,7 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -29,6 +30,7 @@ import (
 	"github.com/kombifyio/homelab/pkg/ril/journal"
 	"github.com/kombifyio/homelab/pkg/runtimehealth"
 	"github.com/kombifyio/homelab/pkg/serverregistry"
+	"github.com/kombifyio/homelab/pkg/serviceregistry"
 	"github.com/kombifyio/homelab/pkg/stackrouting"
 	"github.com/kombifyio/homelab/pkg/vmleases"
 	"github.com/kombifyio/stackkits/contracts/runtimeinventory"
@@ -99,10 +101,14 @@ type InventoryRouteConfig struct {
 	Wiki           WikiSourceConfig
 	WikiCards      WikiCardReader
 	ServiceRepairs *actions.PostgresAuthority
+	// AgentActions refuses MCP changes on a server whose owner turned agent
+	// changes off. Nil refuses every MCP change.
+	AgentActions *AgentActionGate
 }
 
 type inventoryHandlers struct {
 	app                         *inventoryApplication
+	agentActions                *AgentActionGate
 	terminalFacts               *ServerTerminalFacts
 	version                     string
 	runtimeSummaryContext       func(context.Context, string, string) (context.Context, string, error)
@@ -202,6 +208,10 @@ type inventoryServiceLink = runtimeinventory.ServiceLink
 type inventoryService struct {
 	runtimeinventory.Service
 	RepairResult *actions.ServiceRepair `json:"repair_result,omitempty"`
+	// AddressServiceID is the ID under which the address of this application was
+	// listed before it was joined into its container (joinApplicationAddress).
+	// Clients follow it when they kept the application under that ID.
+	AddressServiceID string `json:"address_service_id,omitempty"`
 }
 
 type inventoryServiceList struct {
@@ -241,6 +251,7 @@ func RegisterInventoryRoutes(r *httpx.Router, cfg InventoryRouteConfig) WikiRepo
 		version:                     cfg.Version,
 		runtimeSummaryContext:       cfg.RuntimeSummaryContext,
 		terminalFacts:               cfg.TerminalFacts,
+		agentActions:                cfg.AgentActions,
 		managedServersHeld:          cfg.ManagedServersHeld,
 		createProtection:            cfg.CreateProtection,
 		createProtectionForOffering: cfg.CreateProtectionForOffering,
@@ -716,12 +727,16 @@ func (a *inventoryApplication) listServiceSourcesWithheld(ctx context.Context, s
 			return inventoryServiceList{}, nil, nil, inventoryValidationError("inventory_changed_restart", "Inventory changed while paging; start again without a cursor")
 		}
 	}
+	rows, err := a.listedServiceRows(ctx, readScope, serverID, request, page)
+	if err != nil {
+		return inventoryServiceList{}, nil, nil, inventoryStoreError(err)
+	}
 	now := a.now().UTC()
-	services := make([]inventoryService, 0, len(page.Services))
-	sources := make([]inventoryServiceRow, 0, len(page.Services))
+	services := make([]inventoryService, 0, len(rows))
+	sources := make([]inventoryServiceRow, 0, len(rows))
 	reads := newInventoryRowReads(a.read)
 	projectCtx := a.withScopedStackRows(ctx, readScope)
-	for _, row := range page.Services {
+	for _, row := range rows {
 		rowScope, scopeErr := readScope.RestrictToServer(row.ServerID)
 		if scopeErr != nil {
 			return inventoryServiceList{}, nil, nil, inventoryStoreError(scopeErr)
@@ -737,16 +752,28 @@ func (a *inventoryApplication) listServiceSourcesWithheld(ctx context.Context, s
 		sources = append(sources, inventoryServiceRow{row: row, server: server})
 	}
 	if a.repairs != nil && scope.householdOwnerID == "" && len(sources) > 0 {
-		observations := make([]actions.ServiceObservation, 0, len(sources))
-		for _, src := range sources {
-			observations = append(observations, actions.ServiceObservation{Server: src.server, Service: src.row})
+		// A repair belongs to the row it was measured on, before an address was
+		// joined into it.
+		observations := make([]actions.ServiceObservation, 0, len(page.Services))
+		for _, row := range page.Services {
+			rowScope, scopeErr := readScope.RestrictToServer(row.ServerID)
+			if scopeErr != nil {
+				return inventoryServiceList{}, nil, nil, inventoryStoreError(scopeErr)
+			}
+			if server, serverErr := reads.server(ctx, rowScope, row.ServerID); serverErr == nil {
+				observations = append(observations, actions.ServiceObservation{Server: server, Service: row})
+			}
 		}
 		repairs, err := a.repairs.ListServiceRepairs(ctx, scope.tenantID, scope.ownerID, observations, now)
 		if err != nil {
 			return inventoryServiceList{}, nil, nil, inventoryStoreError(err)
 		}
 		for i, src := range sources {
-			if fact, ok := repairs[src.row.ID]; ok {
+			fact, ok := repairs[src.row.ID]
+			if !ok {
+				fact, ok = repairs[stringFromAnyMap(src.row.Metadata, serviceAddressID)]
+			}
+			if ok {
 				services[i].RepairResult = &fact
 			}
 		}
@@ -758,6 +785,24 @@ func (a *inventoryApplication) listServiceSourcesWithheld(ctx context.Context, s
 		CollectionCursor: encodeInventoryCursor("services", cursorScope, page.Watermark, nil, withheld),
 		NextCursor:       encodeInventoryNextCursor("services", cursorScope, page.Watermark, page.Next, withheld), PageSize: len(services)}, Services: services,
 	}, sources, append([]string{}, page.ProjectionPendingServerIDs...), nil
+}
+
+// listedServiceRows are the rows of one page with each application once. A page
+// that is the whole collection answers for itself.
+func (a *inventoryApplication) listedServiceRows(ctx context.Context, readScope controlplane.InventoryReadScope, serverID string, request controlplane.InventoryPageRequest, page controlplane.InventoryServicePage) ([]controlplane.ServiceRuntime, error) {
+	all := page.Services
+	if page.Next != nil || !request.After.IsZero() {
+		if !slices.ContainsFunc(page.Services, func(row controlplane.ServiceRuntime) bool {
+			return row.Source == serviceregistry.SourceStackKitsInventory
+		}) {
+			return page.Services, nil
+		}
+		var err error
+		if all, _, err = allInventoryServiceRows(ctx, a.read, readScope, serverID); err != nil {
+			return nil, err
+		}
+	}
+	return joinInventoryApplications(page.Services, all), nil
 }
 
 // verifyServerOwner marks the scope as the server's owner when an owner-scoped
@@ -839,31 +884,25 @@ func (a *inventoryApplication) allServiceSources(ctx context.Context, scope inve
 }
 
 func (a *inventoryApplication) allServicesForServer(ctx context.Context, readScope controlplane.InventoryReadScope, serverID string, now time.Time) ([]inventoryService, error) {
-	request := controlplane.InventoryPageRequest{Limit: controlplane.MaxInventoryPageSize}
-	result := make([]inventoryService, 0)
+	rows, _, err := allInventoryServiceRows(ctx, a.read, readScope, serverID)
+	if err != nil {
+		return nil, inventoryStoreError(err)
+	}
+	result := make([]inventoryService, 0, len(rows))
 	reads := newInventoryRowReads(a.read)
 	projectCtx := a.withScopedStackRows(ctx, readScope)
-	for {
-		page, err := a.read.ListInventoryServices(ctx, readScope, serverID, request)
-		if err != nil {
-			return nil, inventoryStoreError(err)
+	for _, row := range joinInventoryApplications(rows, rows) {
+		rowScope, scopeErr := readScope.RestrictToServer(row.ServerID)
+		if scopeErr != nil {
+			return nil, inventoryStoreError(scopeErr)
 		}
-		for _, row := range page.Services {
-			rowScope, scopeErr := readScope.RestrictToServer(row.ServerID)
-			if scopeErr != nil {
-				return nil, inventoryStoreError(scopeErr)
-			}
-			server, serverErr := reads.server(ctx, rowScope, row.ServerID)
-			if serverErr != nil {
-				return nil, inventoryStoreError(serverErr)
-			}
-			result = append(result, a.projectService(projectCtx, row, server, now))
+		server, serverErr := reads.server(ctx, rowScope, row.ServerID)
+		if serverErr != nil {
+			return nil, inventoryStoreError(serverErr)
 		}
-		if page.Next == nil {
-			return result, nil
-		}
-		request.Watermark, request.After = page.Watermark, *page.Next
+		result = append(result, a.projectService(projectCtx, row, server, now))
 	}
+	return result, nil
 }
 
 // inventoryRowReads memoizes the per-row server and stack reads of one
@@ -1128,7 +1167,7 @@ func inventoryMetadataTime(metadata map[string]any, key string) *time.Time {
 // asks.
 func (a *inventoryApplication) withScopedStackRows(ctx context.Context, scope controlplane.InventoryReadScope) context.Context {
 	all := sync.OnceValues(func() ([]controlplane.ServiceRuntime, error) {
-		rows, _, err := allInventoryServiceRows(ctx, a.read, scope)
+		rows, _, err := allInventoryServiceRows(ctx, a.read, scope, "")
 		return rows, err
 	})
 	return withStackedResolver(ctx, &stackedResolver{rows: func(_ context.Context, tenantID, stackID string) ([]controlplane.ServiceRuntime, error) {
@@ -1185,7 +1224,7 @@ func (a *inventoryApplication) projectService(ctx context.Context, service contr
 		// Read straight from the persisted aggregate dimension. Nothing here
 		// re-derives ownership from source, status, or service type.
 		ManagementState: base.ManagementState,
-	}}
+	}, AddressServiceID: safeLabel(stringFromAnyMap(service.Metadata, serviceAddressID), 256)}
 }
 
 func safeEvidenceRef(value string) string {

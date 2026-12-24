@@ -55,6 +55,7 @@ import (
 	"github.com/kombifyio/homelab/pkg/monitoring"
 	"github.com/kombifyio/homelab/pkg/monthlyruntime"
 	"github.com/kombifyio/homelab/pkg/releasechannel"
+	"github.com/kombifyio/homelab/pkg/remoteguard"
 	"github.com/kombifyio/homelab/pkg/ril/actions"
 	"github.com/kombifyio/homelab/pkg/ril/activities"
 	"github.com/kombifyio/homelab/pkg/ril/journal"
@@ -258,7 +259,11 @@ func registerCoreRoutes(router *httpx.Router, deps routeDeps, managedLeases jobs
 	metrics := routes.RegisterMetricsRoutes(router)
 	routes.RegisterAgentRoutesWithRuntimeLogs(router, grpcSrv, deps.grpc.runtimeLogs)
 	routes.RegisterActivityRoutes(router, activityControlPlaneStore(deps.v2))
-	routes.RegisterMonitoringRoutes(router, deps.monitor.queryBackend, deps.monitor.status, grpcSrv)
+	var metricHistory controlplane.InventoryMonitoringReader
+	if store := controlPlanePostgresStore(deps.v2); store != nil {
+		metricHistory = store
+	}
+	routes.RegisterMonitoringRoutes(router, deps.monitor.queryBackend, deps.monitor.status, grpcSrv, metricHistory)
 	routes.RegisterDomainMonitoringRoutes(router, deps.monitor.domainMonitor)
 	deps.monitor.driveHealth = bootDriveHealth(deps)
 	routes.RegisterDriveHealthRoutes(router, deps.monitor.driveHealth, defaultTenantForOnboarding(deps.v2))
@@ -602,6 +607,16 @@ func serviceRuntimeControlPlaneStore(boot *v2Boot) controlplane.ServiceRuntimeSt
 	return controlPlanePostgresStore(boot)
 }
 
+// agentActionGate composes the owner's switch for changes by agents over the
+// canonical stores. Without a database it can read no switch and refuses.
+func agentActionGate(boot *v2Boot) (*routes.AgentActionGate, error) {
+	store := controlPlanePostgresStore(boot)
+	if store == nil {
+		return routes.NewAgentActionGate(nil, nil, nil)
+	}
+	return routes.NewAgentActionGate(store, store, actions.NewPostgresAuthority(boot.db.DB))
+}
+
 // publicOriginHost is the bare host of this deployment's public origin, which
 // is what a probed device is asked to reach. A device that can reach everything
 // except us is still a device that cannot enroll.
@@ -704,8 +719,9 @@ func registerRuntimeInventoryRoutes(router *httpx.Router, deps routeDeps, state 
 			Entitlements: routes.EntitlementGateForDeployment(deps.startup.cfg.DeploymentMode.IsSaaS()),
 		},
 		// The dispatcher runs the Guard host operations (processes, containers,
-		// bounded container and service actions) on agents that advertise
-		// stackkit.host-inspect.v1 or stackkit.host-operate.v1; without a
+		// one unit's journal, bounded container and service actions) on agents
+		// that advertise stackkit.host-inspect.v1, stackkit.host-unit-journal.v1
+		// or stackkit.host-operate.v1; without a
 		// commander the routes are not registered.
 		HostOperations: hostOperationsRouteConfig(deps, workerStore, stackStores.Stacks, actionCards),
 		Drives:         driveRouteConfig(deps, workerStore, stackStores.Stacks, stackStores.Jobs),
@@ -790,6 +806,7 @@ func registerRuntimeInventoryRoutes(router *httpx.Router, deps routeDeps, state 
 	reporter := routes.RegisterInventoryRoutes(router, routes.InventoryRouteConfig{
 		ReadStore:             inventoryReadStore,
 		TerminalFacts:         state.terminalFacts,
+		AgentActions:          deps.agentActions,
 		JourneyJournal:        journal.New(deps.v2.db.DB, nil, journal.Options{Revision: deps.revision}),
 		PortInventory:         deps.portInventory,
 		Policy:                inventoryPolicy,
@@ -1222,11 +1239,19 @@ func registerWizardRoutes(router *httpx.Router, deps routeDeps, featureSvc *feat
 	stores := stackControlPlaneStores(deps.v2)
 	cfg := routes.WizardRouteConfig{
 		RemoteSSHTester: routes.NewDiscoveryRemoteSSHAdapter(discovery.New()),
-		Wallet:          stores.Wallet,
-		KombifyWallet:   deps.wallet,
-		Servers:         stores.Servers,
-		Services:        stores.Services,
-		Stacks:          stores.Stacks,
+		ServerReach: func(ctx context.Context, tenantID string, credentials remoteguard.Credentials) error {
+			origin, pin := serverBridge(deps)
+			if origin == "" {
+				return nil
+			}
+			return remoteguard.NewEnroller(remoteguard.Config{HostKeys: discovery.NewHostKeyStore("")}).
+				CheckReach(ctx, tenantID, remoteguard.Request{Credentials: credentials, ControlPlaneURL: origin, LANPin: pin})
+		},
+		Wallet:        stores.Wallet,
+		KombifyWallet: deps.wallet,
+		Servers:       stores.Servers,
+		Services:      stores.Services,
+		Stacks:        stores.Stacks,
 	}
 	if featureSvc != nil {
 		cfg.Features = featureSvc
@@ -1283,6 +1308,7 @@ func registerWizardRoutes(router *httpx.Router, deps routeDeps, featureSvc *feat
 		Wallet:        stores.Wallet,
 		KombifyWallet: deps.wallet,
 		LayoutAdvice:  layoutAdvice,
+		LANBridge:     func() (string, string) { return serverBridge(deps) },
 	}
 	stackroutes.RegisterWizardRunRoutes(router, wizardRunConfig)
 	// The durable remote_enrollment job type runs through the queue; the
@@ -2017,4 +2043,15 @@ func maintenanceAlertSuppression(servers interface {
 		_, active := controlplane.ServerMaintenanceWindowOf(*server, at)
 		return active
 	}
+}
+
+// serverBridge is the private-LAN bridge the servers of this Homelab connect
+// to, or "" when the operator gave it an address servers reach themselves.
+func serverBridge(deps routeDeps) (origin, pin string) {
+	if public, err := url.Parse(config.PublicOriginFromEnv()); err == nil && public.Hostname() != "" {
+		if ip := net.ParseIP(public.Hostname()); public.Hostname() != "localhost" && (ip == nil || !ip.IsLoopback()) {
+			return "", ""
+		}
+	}
+	return deps.tunnel.LocalBridge()
 }

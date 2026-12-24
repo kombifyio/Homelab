@@ -4,7 +4,7 @@ import { getClientBootstrap } from "#lib/client/bootstrap.js";
 import { withSentry } from "#lib/observability/sentry-lazy.js";
 import { sanitizeSensitiveText } from "#lib/security/sensitive-data.js";
 import { companion } from "#lib/companion/ask.svelte.js";
-import { getJob, streamJobProgress } from "#lib/api/jobs.js";
+import { getJob, listJobs, streamJobProgress } from "#lib/api/jobs.js";
 import { getRuntimeLogs } from "#lib/api/runtime-logs.js";
 import { renewNodePairing } from "#lib/api/pairing.js";
 import {
@@ -86,6 +86,7 @@ import {
   type OwnerProgress,
   type TaskTimeline,
 } from "#lib/wizard/index.js";
+import { getTroubleshootingForError } from "#lib/wizard/provider-errors.js";
 import { APPLY_TASK_ID } from "#lib/wizard/rollout-progress.js";
 import {
   extractModernLinkFailure,
@@ -277,6 +278,30 @@ let remoteEnrollmentActive = $derived(
 let remoteEnrollmentSucceeded = $derived(
   remoteEnrollmentState === "completed" || remoteEnrollmentState === "success",
 );
+// Homelab connects to the person's server itself: no command to run anywhere.
+let connectsOverSsh = $derived(serverProvisioningMode === "connect-remote");
+// Why the connection failed, when the job names a reason the page can act on.
+let homelabUnreachable = $state(false);
+let sshSignInRejected = $state(false);
+// The reason of a failed SSH connection in the person's language. A reason
+// this page does not know keeps the job's own words.
+function remoteEnrollmentFailureText(job: {
+  error?: string;
+  message?: string;
+}): string {
+  const raw = [job.error, job.message].filter(Boolean).join("\n");
+  homelabUnreachable = raw.includes("remote_ssh_homelab_unreachable");
+  sshSignInRejected =
+    /remote_ssh_(auth_failed|sudo_refused)|unable to authenticate/.test(raw);
+  if (homelabUnreachable) return tr("connect.reach.title");
+  if (sshSignInRejected || /remote_ssh_(not_ready|host_key_changed)/.test(raw)) {
+    const known = getTroubleshootingForError(raw);
+    return `${known.message}. ${known.details} ${known.steps.join(" ")}`;
+  }
+  return sanitizeSensitiveText(
+    raw || tr("ui.stacksCreatingCreation-controller.remoteSSHEnrollmentFailed"),
+  );
+}
 let pairingTokenExpired = $derived(
   Boolean(pairingTokenExpiresAt) &&
     Date.parse(pairingTokenExpiresAt) <= connectionClock,
@@ -316,6 +341,15 @@ let pairingRecoveryBusy = $state(false);
 let pairingRecoveryError = $state("");
 let remoteEnrollmentMessage = $state("");
 let remoteEnrollmentStep = $state("");
+// The job reports its steps in English for the log; the page names them itself.
+let remoteEnrollmentStepText = $derived(
+  remoteEnrollmentStep === "remote_ssh_install"
+    ? tr("ui.stacksCreatingCreationRunStatus.sshInstalling")
+    : remoteEnrollmentStep === "remote_ssh_await_registration" ||
+        remoteEnrollmentStep === "remote_ssh_enrolled"
+      ? tr("ui.stacksCreatingCreationRunStatus.sshWaiting")
+      : tr("ui.stacksCreatingCreationRunStatus.connectingToYourNodeOver"),
+);
 let remoteEnrollmentProgress = $state(0);
 let jobStreamClose: (() => void) | null = null;
 let sseActive = false;
@@ -464,6 +498,14 @@ let rolloutJobDetected = $derived(
     runtimePhase === "deployed" ||
     runtimePhase === "verified",
 );
+// The finished job was the setup of the homelab itself, on whichever server:
+// nothing is left to review or to start.
+let homelabInstalled = $derived(
+  backendCompleted &&
+    creationOperation === "stack" &&
+    rolloutJobDetected &&
+    !degradedCompletion,
+);
 // Installation and identity activation are separate real outcomes. The
 // completion screen reads the current identity status from its owner API;
 // legacy metadata is not a substitute for an enrolled passkey.
@@ -599,7 +641,7 @@ let kitCompletionTitle = $derived(
           : tr("ui.stacksCreatingCreation-controller.nodeRegistrationReady")
       : serverProvisioningMode === "hypervisor"
         ? tr("wizard.server.hypervisor.connected")
-        : serverProvisioningMode === "kombify-cloud"
+        : serverProvisioningMode === "kombify-cloud" || homelabInstalled
           ? tr("wizard.identity.installationComplete")
           : serverProvisioningMode === "connect-remote"
             ? tr("ui.stacksCreatingCreation-controller.configurationPrepared")
@@ -627,15 +669,17 @@ let kitCompletionSubtitle = $derived(
             )
       : serverProvisioningMode === "kombify-cloud"
         ? tr("wizard.identity.installationDescription")
-        : serverProvisioningMode === "connect-remote"
-          ? tr(
-              "ui.stacksCreatingCreation-controller.yourRemoteNodeConfigurationIs",
-            )
-          : serverProvisioningMode === "hypervisor"
-            ? tr("wizard.server.hypervisor.connectedDetail")
-            : tr(
-                "ui.stacksCreatingCreation-controller.connectYourNodeToContinue",
-              ),
+        : homelabInstalled
+          ? tr("creation.next.installedStatus")
+          : serverProvisioningMode === "connect-remote"
+            ? tr(
+                "ui.stacksCreatingCreation-controller.yourRemoteNodeConfigurationIs",
+              )
+            : serverProvisioningMode === "hypervisor"
+              ? tr("wizard.server.hypervisor.connectedDetail")
+              : tr(
+                  "ui.stacksCreatingCreation-controller.connectYourNodeToContinue",
+                ),
 );
 // A degraded completion keeps its own guidance: a component that did not
 // finish is something left to do.
@@ -650,7 +694,7 @@ let completionSubtitle = $derived(
     : modernCompletionSubtitle || kitCompletionSubtitle,
 );
 let dashboardHref = $derived(() => {
-  const params = ["phase=review"];
+  const params = homelabInstalled ? [] : ["phase=review"];
   if (stackId) params.unshift(`stack=${encodeURIComponent(stackId)}`);
   return `/dashboard?${params.join("&")}`;
 });
@@ -1326,11 +1370,7 @@ async function pollRemoteEnrollmentJob() {
         : remoteEnrollmentProgress;
     if (job.state === "failed" || job.state === "error") {
       remoteEnrollmentFailed = true;
-      pairingRecoveryError = sanitizeSensitiveText(
-        job.error ||
-          job.message ||
-          tr("ui.stacksCreatingCreation-controller.remoteSSHEnrollmentFailed"),
-      );
+      pairingRecoveryError = remoteEnrollmentFailureText(job);
       return;
     }
     if (job.state === "completed" || job.state === "success") {
@@ -1663,6 +1703,27 @@ async function adoptActiveWizardRun(expectedJobId = ""): Promise<boolean> {
   }
 }
 
+// A retried first SSH connection hands over its pairing job alone. The setup it
+// belongs to is the newest one of the same deployment. An added server has no
+// setup job of its own: there the page follows the connection itself.
+async function adoptSetupJobOfPairing() {
+  if (jobId || !pairingJobId || !stackId) return;
+  if (creationOperation !== "stack") {
+    jobId = pairingJobId;
+    return;
+  }
+  try {
+    const setups = await listJobs({
+      kitDeploymentId: stackId,
+      type: "provision",
+      limit: 1,
+    });
+    jobId = setups.items[0]?.id || pairingJobId;
+  } catch {
+    jobId = pairingJobId;
+  }
+}
+
 // A run whose setup job has finished is no longer the active run, and that job
 // does not say how the server connects. The pairing job does, so opening or
 // reloading this page still shows the command for the owner's own server.
@@ -1751,6 +1812,8 @@ function resetCreationState() {
   connectionIssue = "";
   taskTimelineMemo = {};
   pairingJobId = "";
+  homelabUnreachable = false;
+  sshSignInRejected = false;
   pairingTokenIssued = false;
   pairingRecoveryBusy = false;
   pairingRecoveryError = "";
@@ -1797,6 +1860,8 @@ async function mount() {
   if (pageDestroyed) return;
   pairingJobId = pairingJobId || params.get("pairing_job_id") || "";
   await adoptPairingTransport();
+  if (pageDestroyed) return;
+  await adoptSetupJobOfPairing();
   if (pageDestroyed) return;
   syncTaskListForOperation();
 
@@ -1847,8 +1912,7 @@ function unmount() {
 function goToStack() {
   const params = new URLSearchParams();
   if (stackId) params.set("stack", stackId);
-  // A verified Modern rollout is created already; nothing is left to review.
-  if (!modernResult) params.set("phase", "review");
+  if (!modernResult && !homelabInstalled) params.set("phase", "review");
   goto(`/dashboard?${params.toString()}`);
 }
 
@@ -2219,11 +2283,19 @@ async function resumeOverdueManagedRuntime() {
   }
 }
 
-/** `walletItemId` rebinds the stack to another Wallet server access item. */
-async function retryRemoteSSHEnrollment(walletItemId?: string) {
+/**
+ * `walletItemId` rebinds the stack to another Wallet server access item;
+ * `password` replaces the stored one of a Homelab with its own vault.
+ */
+async function retryRemoteSSHEnrollment(
+  walletItemId?: string,
+  password?: string,
+) {
   if (!stackId || retryingRollout) return;
   retryError = "";
   pairingRecoveryError = "";
+  homelabUnreachable = false;
+  sshSignInRejected = false;
   retryingRollout = true;
   remoteEnrollmentFailed = false;
   remoteEnrollmentActive = true;
@@ -2234,6 +2306,7 @@ async function retryRemoteSSHEnrollment(walletItemId?: string) {
     const response = await resumeRemoteEnrollment(stackId, {
       pairing_job_id: pairingJobId || undefined,
       ...(walletItemId ? { ssh_wallet_item_id: walletItemId } : {}),
+      ...(password ? { password } : {}),
     });
     const nextPairingJobId = response.pairing_job_id?.trim() || "";
     if (nextPairingJobId) {
@@ -2736,6 +2809,21 @@ export const creation = {
   get remoteEnrollmentMessage() {
     return remoteEnrollmentMessage;
   },
+  get connectsOverSsh() {
+    return connectsOverSsh;
+  },
+  get homelabUnreachable() {
+    return homelabUnreachable;
+  },
+  get sshSignInRejected() {
+    return sshSignInRejected;
+  },
+  get lanPin() {
+    return lanPin;
+  },
+  get remoteEnrollmentStepText() {
+    return remoteEnrollmentStepText;
+  },
   get remoteEnrollmentStep() {
     return remoteEnrollmentStep;
   },
@@ -2784,6 +2872,9 @@ export const creation = {
   },
   get rolloutJobDetected() {
     return rolloutJobDetected;
+  },
+  get homelabInstalled() {
+    return homelabInstalled;
   },
   get handoffMissingFailure() {
     return handoffMissingFailure;

@@ -17,6 +17,7 @@ import (
 	"github.com/kombifyio/homelab/pkg/jobs"
 	"github.com/kombifyio/homelab/pkg/kombifyme"
 	"github.com/kombifyio/homelab/pkg/kombifywallet"
+	"github.com/kombifyio/homelab/pkg/remoteguard"
 	"github.com/kombifyio/homelab/pkg/specv2"
 )
 
@@ -40,7 +41,10 @@ type WizardRouteConfig struct {
 	// RemoteSSHTester performs outbound SSH reachability checks for the
 	// connect-remote wizard. It is intentionally separate from LAN discovery.
 	RemoteSSHTester wizardRemoteSSHTester
-	Wallet          controlplane.WalletStore
+	// ServerReach asks the server over SSH whether it gets a connection back
+	// to a Homelab on a computer at home. Nil or a nil answer raises nothing.
+	ServerReach func(ctx context.Context, tenantID string, credentials remoteguard.Credentials) error
+	Wallet      controlplane.WalletStore
 	// KombifyWallet is the central kombify Wallet client. Nil means this
 	// deployment reads the built-in (legacy) wallet through Wallet.
 	KombifyWallet *kombifywallet.Client

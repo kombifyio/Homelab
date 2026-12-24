@@ -14,6 +14,14 @@ const serviceSupersededBy = "superseded_by_service_id"
 const serviceControlID = "declared_control_service_id"
 const serviceControlLocks = "declared_control_lock_service_ids"
 
+// An application StackKits declares is reported twice when its container has
+// another key than the application: once as its address and once as its
+// container. The container's row speaks for both. It names the address row in
+// serviceAddressID, and that row names it in servicePartOf: lists leave the
+// address row out, and it stays readable and controllable under its own ID.
+const serviceAddressID = "address_service_id"
+const servicePartOf = "part_of_service_id"
+
 // Runtime components keep their own identities. Their application is the
 // verified StackKits control group, whose published capability set and key
 // remain the only authority for commands against those components.
@@ -34,6 +42,8 @@ func projectDeclaredServiceControls(rows []controlplane.ServiceRuntime, servers 
 		delete(row.Metadata, serviceSupersededBy)
 		delete(row.Metadata, serviceControlID)
 		delete(row.Metadata, serviceControlLocks)
+		delete(row.Metadata, serviceAddressID)
+		delete(row.Metadata, servicePartOf)
 		if row.Source != serviceregistry.SourceStackKitsInventory || len(row.Capabilities) == 0 {
 			continue
 		}
@@ -90,6 +100,9 @@ func projectDeclaredServiceControls(rows []controlplane.ServiceRuntime, servers 
 			result[i].Capabilities = capabilities
 		}
 	}
+	for controlIndex, components := range groups {
+		joinApplicationAddress(result, controlIndex, components)
+	}
 	for i := range result {
 		row := &result[i]
 		if row.Source != serviceregistry.SourceObserved || stringFromAnyMap(row.Access, "reason_code") != "discovery_service_absent" {
@@ -116,6 +129,68 @@ func projectDeclaredServiceControls(rows []controlplane.ServiceRuntime, servers 
 		}
 	}
 	return result
+}
+
+// joinApplicationAddress gives the container that is the application its
+// address. StackKits names exactly that container like the application itself
+// (architectureV2RuntimeDisplayName) and every other one after its part, as the
+// Guard already joins the two when they share a key. The container's own
+// measurement wins; an address that does not answer still says so.
+func joinApplicationAddress(rows []controlplane.ServiceRuntime, controlIndex int, components []int) {
+	address := &rows[controlIndex]
+	var container *controlplane.ServiceRuntime
+	for _, i := range components {
+		if address.Name == "" || rows[i].Name != address.Name {
+			continue
+		}
+		if container != nil {
+			return
+		}
+		container = &rows[i]
+	}
+	if container == nil {
+		return
+	}
+	container.Metadata[serviceAddressID], address.Metadata[servicePartOf] = address.ID, container.ID
+	container.Access, container.DesiredState = address.Access, address.DesiredState
+	for _, key := range []string{"port", "evidence_ref"} {
+		if value, ok := address.Metadata[key]; ok {
+			container.Metadata[key] = value
+		}
+	}
+	failing := address.HealthState == string(serviceregistry.HealthUnhealthy)
+	if container.ObservedState == string(serviceregistry.ObservedRunning) &&
+		(container.HealthState == string(serviceregistry.HealthUnknown) || (failing && container.HealthState == string(serviceregistry.HealthHealthy))) {
+		container.HealthState, container.Metadata["health"] = address.HealthState, address.Metadata["health"]
+	}
+}
+
+// joinInventoryApplications is the part of rows an inventory read lists: each
+// application once, with its address and its measured state. all are the
+// services of the read's scope, because the two rows of one application may
+// stand on different pages.
+func joinInventoryApplications(rows, all []controlplane.ServiceRuntime) []controlplane.ServiceRuntime {
+	joined := map[string]controlplane.ServiceRuntime{}
+	for _, row := range projectDeclaredServiceControls(all, nil) {
+		if stringFromAnyMap(row.Metadata, serviceAddressID) != "" || stringFromAnyMap(row.Metadata, servicePartOf) != "" {
+			joined[row.ID] = row
+		}
+	}
+	result := make([]controlplane.ServiceRuntime, 0, len(rows))
+	for _, row := range rows {
+		if projected, ok := joined[row.ID]; ok {
+			row = projected
+		}
+		if stringFromAnyMap(row.Metadata, servicePartOf) == "" {
+			result = append(result, row)
+		}
+	}
+	return result
+}
+
+// serviceLeftOutOfLists reports a row another row speaks for.
+func serviceLeftOutOfLists(row controlplane.ServiceRuntime) bool {
+	return stringFromAnyMap(row.Metadata, serviceSupersededBy) != "" || stringFromAnyMap(row.Metadata, servicePartOf) != ""
 }
 
 func declaredControlIdentity(row controlplane.ServiceRuntime, key string) string {

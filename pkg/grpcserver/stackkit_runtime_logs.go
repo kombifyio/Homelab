@@ -11,6 +11,9 @@ import (
 	"github.com/kombifyio/homelab/pkg/stackkitcommand"
 )
 
+// stackKitLogSource marks log entries a StackKits command wrote on a server.
+const stackKitLogSource = "stackkits"
+
 func (s *Server) appendStackKitResultLogs(agentID string, result *agentpb.StackKitResult) {
 	if s == nil || result == nil {
 		return
@@ -34,7 +37,7 @@ func (s *Server) appendStackKitResultLogs(agentID string, result *agentpb.StackK
 			}
 		}
 		s.addAgentLog(agentID, AgentLogEntry{
-			Source:    "stackkits",
+			Source:    stackKitLogSource,
 			Timestamp: stackKitEventTime(event, result),
 			Level:     stackKitEventLevel(status),
 			Message:   message,
@@ -42,11 +45,16 @@ func (s *Server) appendStackKitResultLogs(agentID string, result *agentpb.StackK
 			Fields:    fields,
 		})
 	}
+	// A command that worked reports its progress and hints there.
+	stderrLevel := "error"
+	if result.Success {
+		stderrLevel = "info"
+	}
 	if stderr := strings.TrimSpace(result.Stderr); stderr != "" {
 		s.addAgentLog(agentID, AgentLogEntry{
-			Source:    "stackkits",
+			Source:    stackKitLogSource,
 			Timestamp: stackKitResultTime(result),
-			Level:     "error",
+			Level:     stderrLevel,
 			Message:   stderr,
 			JobID:     jobID,
 			Fields:    map[string]string{"command_id": result.CommandId, "exit_code": strconv.Itoa(int(result.ExitCode))},
@@ -57,7 +65,7 @@ func (s *Server) appendStackKitResultLogs(agentID string, result *agentpb.StackK
 		level, status = "error", "failed"
 	}
 	s.addAgentLog(agentID, AgentLogEntry{
-		Source:    "stackkits",
+		Source:    stackKitLogSource,
 		Timestamp: stackKitResultTime(result),
 		Level:     level,
 		Message:   "StackKits command " + status,

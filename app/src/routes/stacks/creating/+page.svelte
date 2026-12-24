@@ -1,7 +1,7 @@
 <script lang="ts">
   import { tr } from "#lib/i18n.svelte.js";
   import { creation } from "./creation-controller.svelte.js";
-  import { onMount, onDestroy } from "svelte";
+  import { onMount, onDestroy, untrack } from "svelte";
   import { useViewContextOverlay } from "#lib/stores/viewContext.svelte.js";
   import CreationProgress from "./CreationProgress.svelte";
   import CreationCompletion from "./CreationCompletion.svelte";
@@ -14,6 +14,7 @@
   import CreationGoodToKnow from "./CreationGoodToKnow.svelte";
   import { page } from "$app/state";
   import { emitCreationEvent } from "#lib/creation/host.js";
+  import { onboardingStore } from "#lib/onboarding/store.svelte.js";
 
   let running = $derived(!creation.isComplete && !creation.hasFailed);
 
@@ -36,6 +37,12 @@
     } else if (creation.jobState) {
       emitCreationEvent({ event: "progress", runId, phase: creation.jobState });
     }
+  });
+
+  // The sidebar counts what is set up; a finished homelab changes that. Only
+  // the finish asks again: the answer itself must not start the next request.
+  $effect(() => {
+    if (creation.homelabInstalled) untrack(() => void onboardingStore.refresh());
   });
 
   onMount(() => {

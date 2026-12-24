@@ -20,11 +20,13 @@ import (
 	"github.com/kombifyio/homelab/pkg/guardposture"
 	"github.com/kombifyio/homelab/pkg/httpx"
 
+	"github.com/kombifyio/homelab/pkg/config"
 	"github.com/kombifyio/homelab/pkg/controlplane"
 	"github.com/kombifyio/homelab/pkg/guardbinding"
 	"github.com/kombifyio/homelab/pkg/jobs"
 	"github.com/kombifyio/homelab/pkg/middleware"
 	"github.com/kombifyio/homelab/pkg/serviceregistry"
+	"github.com/kombifyio/homelab/pkg/stackkitcommand"
 )
 
 func TestManagedServiceActionPlacementPinSurvivesProjectionAndGuardsTheLock(t *testing.T) {
@@ -674,6 +676,229 @@ func TestCreationDraftMCPUsesAuthenticatedOwnerAndTenantAfterInventoryAuthorizat
 	}
 }
 
+// Re-pairing a server hands the token to the person alone; for an agent
+// nothing is minted, over MCP and over REST.
+func TestServerBindingRepairAnswersTheTokenOnlyToThePerson(t *testing.T) {
+	signed := func(principalType, agentID string) func(context.Context) context.Context {
+		return func(ctx context.Context) context.Context {
+			return middleware.WithVerifiedStepUp(ctx, middleware.StepUpClaims{PrincipalType: principalType, AgentID: agentID})
+		}
+	}
+	for _, test := range []struct {
+		name           string
+		origin         func(context.Context) context.Context
+		mcp, wantToken bool
+	}{
+		{name: "local session", wantToken: true},
+		{name: "signed person", origin: signed(middleware.PrincipalTypeUser, ""), wantToken: true},
+		{name: "signed agent", origin: signed(middleware.PrincipalTypeAgent, "agent-1")},
+		{name: "on behalf of the person", origin: signed(middleware.PrincipalTypeDelegatedUser, "agent-1")},
+		{name: "MCP", mcp: true},
+		{name: "MCP with a signed person", origin: signed(middleware.PrincipalTypeUser, ""), mcp: true},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			store := controlplane.NewMemoryStore()
+			if _, err := store.UpsertWorkerHeartbeat(t.Context(), controlplane.Worker{
+				ID: "worker-1", TenantID: "tenant-1", OwnerSubjectID: "owner-1",
+				Capabilities: map[string]any{"guard_posture": map[string]any{"binding_pin": guardbinding.BindingPinAbsent}},
+			}); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := store.UpsertServerRuntime(t.Context(), controlplane.ServerRuntime{
+				ID: "server-1", TenantID: "tenant-1", OwnerSubjectID: "owner-1", WorkerID: "worker-1",
+			}); err != nil {
+				t.Fatal(err)
+			}
+			handlers := serverRuntimeHandlers{
+				store: store, workers: store, now: time.Now,
+				bindingRepair: NewBindingRepairAuthority(TrustRouteStores{Stacks: store, Workers: store, Jobs: store}),
+			}
+			router := httpx.NewRouter()
+			router.POST("/api/v1/servers/{serverId}/binding-repair", handlers.bindingRepairPair)
+
+			target, body := "/api/v1/servers/server-1/binding-repair", map[string]any(nil)
+			if test.mcp {
+				target, body = "/api/v1/mcp", map[string]any{
+					"jsonrpc": "2.0", "id": 1, "method": "tools/call",
+					"params": map[string]any{"name": "repair_server_binding", "arguments": map[string]any{"server_id": "server-1"}},
+				}
+			}
+			event, recorder := registryRouteStoreTestEvent(http.MethodPost, target, "owner-1", "tenant-1", body)
+			ctx := middleware.WithSignedEntitlements(event.Request.Context(), InventoryEntitlementWrite)
+			if test.origin != nil {
+				ctx = test.origin(ctx)
+			}
+			event.Request = event.Request.WithContext(ctx)
+			if test.mcp {
+				setMCPTestHeaders(event.Request)
+				// The owner's switch for changes by agents is on for this server.
+				gate, err := NewAgentActionGate(store, store, nil)
+				if err != nil {
+					t.Fatal(err)
+				}
+				inventory := inventoryHandlers{app: &inventoryApplication{policy: NewInventoryFGAPolicy(&fakeInventoryRelationshipChecker{allowed: true})}, version: "test", agentActions: gate}
+				if err := newInventoryMCPHandler(inventory, router.LeafHandler)(event); err != nil {
+					t.Fatal(err)
+				}
+			} else {
+				event.Request.SetPathValue("serverId", "server-1")
+				if err := handlers.bindingRepairPair(event); err != nil {
+					t.Fatal(err)
+				}
+			}
+
+			minted, err := store.ListPairingTokensByOwner(t.Context(), "tenant-1", "owner-1")
+			if err != nil {
+				t.Fatal(err)
+			}
+			answer := recorder.Body.String()
+			if test.wantToken {
+				if recorder.Code != http.StatusCreated || !strings.Contains(answer, `"token":"kpt1.`) || !strings.Contains(answer, `"expires_at"`) || len(minted) != 1 {
+					t.Fatalf("the person's own call must receive the token: status %d, %d minted", recorder.Code, len(minted))
+				}
+				return
+			}
+			if strings.Contains(answer, "kpt1.") || len(minted) != 0 {
+				t.Fatalf("an agent call received or minted a token: %d minted", len(minted))
+			}
+			if recorder.Code != http.StatusOK || strings.Contains(answer, `"isError":true`) || !strings.Contains(answer, "Re-pair this server") ||
+				!strings.Contains(answer, guardbinding.CodeBindingRepairRequired) {
+				t.Fatalf("the agent answer names no route for the person: %d %s", recorder.Code, answer)
+			}
+		})
+	}
+}
+
+// An agent is sent to the person's page only when that page would serve the
+// person: a server whose stack is gone is refused to both alike.
+func TestServerBindingRepairRefusesAnAgentAsItRefusesThePerson(t *testing.T) {
+	for name, origin := range map[string]func(context.Context) context.Context{
+		"person": func(ctx context.Context) context.Context { return ctx },
+		"agent": func(ctx context.Context) context.Context {
+			return middleware.WithVerifiedStepUp(ctx, middleware.StepUpClaims{PrincipalType: middleware.PrincipalTypeAgent, AgentID: "agent-1"})
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			store := controlplane.NewMemoryStore()
+			if _, err := store.UpsertWorkerHeartbeat(t.Context(), controlplane.Worker{
+				ID: "worker-1", TenantID: "tenant-1", OwnerSubjectID: "owner-1",
+				Capabilities: map[string]any{"guard_posture": map[string]any{"binding_pin": guardbinding.BindingPinAbsent}},
+			}); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := store.UpsertServerRuntime(t.Context(), controlplane.ServerRuntime{
+				ID: "server-1", TenantID: "tenant-1", OwnerSubjectID: "owner-1", WorkerID: "worker-1", StackID: "stack-gone",
+			}); err != nil {
+				t.Fatal(err)
+			}
+			handlers := serverRuntimeHandlers{
+				store: store, workers: store, now: time.Now,
+				bindingRepair: NewBindingRepairAuthority(TrustRouteStores{Stacks: store, Workers: store, Jobs: store}),
+			}
+			event, recorder := registryRouteStoreTestEvent(http.MethodPost, "/api/v1/servers/server-1/binding-repair", "owner-1", "tenant-1", nil)
+			event.Request = event.Request.WithContext(origin(middleware.WithSignedEntitlements(event.Request.Context(), InventoryEntitlementWrite)))
+			event.Request.SetPathValue("serverId", "server-1")
+			if err := handlers.bindingRepairPair(event); err != nil {
+				t.Fatal(err)
+			}
+			minted, err := store.ListPairingTokensByOwner(t.Context(), "tenant-1", "owner-1")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if recorder.Code != http.StatusNotFound || strings.Contains(recorder.Body.String(), "guidance") || len(minted) != 0 {
+				t.Fatalf("status %d, %d minted: %s", recorder.Code, len(minted), recorder.Body.String())
+			}
+		})
+	}
+}
+
+// The Gateway's own envelope decides who called: only a request it signed for
+// the person receives the token. An envelope that signs no principal type
+// cannot tell a person from an agent, so it receives none.
+func TestPairingTokenThroughTheGatewayEnvelopeGoesOnlyToThePerson(t *testing.T) {
+	v9 := commonedgeauth.EdgeSignatureVersionV9
+	for name, tc := range map[string]struct {
+		caller    edgeCaller
+		wantToken bool
+	}{
+		"person":                 {edgeCaller{version: v9, principal: middleware.PrincipalTypeUser}, true},
+		"agent":                  {edgeCaller{version: v9, principal: middleware.PrincipalTypeAgent, agent: "agent-1"}, false},
+		"on behalf of a person":  {edgeCaller{version: v9, principal: middleware.PrincipalTypeDelegatedUser, agent: "agent-1"}, false},
+		"machine":                {edgeCaller{version: v9, principal: "machine"}, false},
+		"no principal type (v2)": {edgeCaller{version: edgeSignatureV2}, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			store := controlplane.NewMemoryStore()
+			router := httpx.NewRouter()
+			router.BindFunc(middleware.EdgeIdentityMiddlewareWithConfig(middleware.EdgeIdentityConfig{Mode: config.ModeSaaS, EdgeAuthSecret: terminalEdgeSecret}))
+			RegisterTrustRoutesWithStores(router, TrustRouteStores{Stacks: store, Workers: store, Jobs: store})
+			request := httptest.NewRequest(http.MethodPost, "https://homelab.example/api/v1/trust/pairing-tokens", strings.NewReader(`{"name":"node"}`))
+			request.Header.Set("Content-Type", "application/json")
+			caller := tc.caller
+			caller.subject, caller.tenant = "owner-1", "tenant-1"
+			if caller.version == v9 {
+				caller.authTime = time.Now()
+			}
+			signEdge(t, request, caller)
+			recorder := httptest.NewRecorder()
+			router.BuildMux().ServeHTTP(recorder, request)
+			answer := recorder.Body.String()
+			if recorder.Code != http.StatusCreated {
+				t.Fatalf("status %d: %s", recorder.Code, answer)
+			}
+			if got := strings.Contains(answer, `"token":"kpt1.`); got != tc.wantToken {
+				t.Fatalf("token in the answer = %v, want %v", got, tc.wantToken)
+			}
+			if !tc.wantToken && (strings.Contains(answer, "kpt1.") || !strings.Contains(answer, "/servers/connect")) {
+				t.Fatalf("an answer without a token must name the person's route: %s", answer)
+			}
+		})
+	}
+}
+
+func TestCreateHostPairingMCPResultCarriesNoToken(t *testing.T) {
+	store := controlplane.NewMemoryStore()
+	router := httpx.NewRouter()
+	RegisterTrustRoutesWithStores(router, TrustRouteStores{Stacks: store, Workers: store, Jobs: store})
+	// No server has the owner's switch for changes by agents off.
+	gate, err := NewAgentActionGate(store, store, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	handlers := inventoryHandlers{app: &inventoryApplication{policy: NewInventoryFGAPolicy(&fakeInventoryRelationshipChecker{allowed: true})}, version: "test", agentActions: gate}
+	event, recorder := registryRouteStoreTestEvent(http.MethodPost, "/api/v1/mcp", "owner-1", "tenant-1", map[string]any{
+		"jsonrpc": "2.0", "id": 1, "method": "tools/call",
+		"params": map[string]any{"name": "create_host_pairing", "arguments": map[string]any{"name": "home-pc"}},
+	})
+	setMCPTestHeaders(event.Request)
+	event.Request = event.Request.WithContext(middleware.WithSignedEntitlements(event.Request.Context(), InventoryEntitlementWrite))
+	if err := newInventoryMCPHandler(handlers, router.LeafHandler)(event); err != nil {
+		t.Fatal(err)
+	}
+	body := recorder.Body.String()
+	if strings.Contains(body, "kpt1.") || strings.Contains(body, `"token"`) || strings.Contains(body, `\"token\"`) {
+		t.Fatal("the MCP tool result carries the pairing token")
+	}
+	var response struct {
+		Result struct {
+			IsError           bool `json:"isError"`
+			StructuredContent struct {
+				ID        string    `json:"id"`
+				ExpiresAt time.Time `json:"expires_at"`
+				Guidance  string    `json:"guidance"`
+			} `json:"structuredContent"`
+		} `json:"result"`
+	}
+	if err := json.Unmarshal(recorder.Body.Bytes(), &response); err != nil {
+		t.Fatal(err)
+	}
+	result := response.Result
+	if recorder.Code != http.StatusOK || result.IsError || result.StructuredContent.ID == "" ||
+		!result.StructuredContent.ExpiresAt.After(time.Now()) || !strings.Contains(result.StructuredContent.Guidance, "/servers/connect") {
+		t.Fatalf("incomplete MCP pairing result: %d %s", recorder.Code, body)
+	}
+}
+
 func TestInventoryFGAPolicyUnavailableUsesSameFailClosedRESTAndMCPApplication(t *testing.T) {
 	checker := &fakeInventoryRelationshipChecker{err: errors.New("FGA backend unavailable")}
 	h := inventoryHandlers{
@@ -1312,5 +1537,92 @@ func TestInventoryTerminalEligibilityRowMatching(t *testing.T) {
 	}
 	if got := build(nil); len(got) != 0 {
 		t.Errorf("no fact left evidence: %v", got)
+	}
+}
+
+type journalDispatcher struct {
+	HostOperationsDispatcher
+	calls int
+	unit  string
+	limit int32
+	since int32
+	agent jobs.HostOperationTarget
+	err   error
+}
+
+func (d *journalDispatcher) ReadUnitJournal(_ context.Context, target jobs.HostOperationTarget, unit string, limit, since int32) (stackkitcommand.HostOperationData, error) {
+	d.calls, d.agent, d.unit, d.limit, d.since = d.calls+1, target, unit, limit, since
+	return stackkitcommand.HostOperationData{Truncated: true, Journal: &stackkitcommand.HostUnitJournal{
+		Unit: unit, LoadState: "loaded", ActiveState: "failed", SinceMinutes: 60, Entries: []stackkitcommand.HostJournalEntry{{Message: "DB_PASSWORD=hunter2"}},
+	}}, d.err
+}
+
+type journalEntitlement struct {
+	EntitlementGate
+	granted bool
+}
+
+func (g journalEntitlement) SignedGrant(context.Context, string) bool { return g.granted }
+
+// The unit journal is a host read: the owner's own server, the signed
+// maintenance entitlement and a current Guard that advertises exactly this
+// read, then a closed set of bounds.
+func TestServerUnitJournalAdmissionAndBounds(t *testing.T) {
+	ctx, now := t.Context(), time.Now().UTC()
+	store := controlplane.NewMemoryStore()
+	if _, err := store.UpsertServerRuntime(ctx, controlplane.ServerRuntime{ID: "server-1", TenantID: "tenant-1", OwnerSubjectID: "owner-1",
+		WorkerID: "agent-1", LifecycleState: "active", ConnectionState: "connected", LastHeartbeatAt: &now}); err != nil {
+		t.Fatal(err)
+	}
+	heartbeat := func(capabilities ...string) {
+		t.Helper()
+		if _, err := store.UpsertWorkerHeartbeat(ctx, controlplane.Worker{ID: "agent-1", TenantID: "tenant-1", OwnerSubjectID: "owner-1", Status: "active",
+			Capabilities: map[string]any{"stackkit_capabilities": append([]string{"stackkit"}, capabilities...)}}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	dispatcher := &journalDispatcher{}
+	read := func(owner, query string, granted bool) (int, string) {
+		t.Helper()
+		h := serverRuntimeHandlers{store: store, now: time.Now, hostOps: newServerHostOperationsHandlers(&ServerHostOperationsRouteConfig{
+			Dispatcher: dispatcher, Workers: store, Entitlements: journalEntitlement{granted: granted}})}
+		event, recorder := registryRouteStoreTestEvent(http.MethodGet, "/api/v1/servers/server-1/host/unit-journal?"+query, owner, "tenant-1", nil)
+		event.Request.SetPathValue("serverId", "server-1")
+		if err := h.hostUnitJournal(event); err != nil && !errors.Is(err, httpx.ErrResponseWritten) {
+			t.Fatal(err)
+		}
+		return recorder.Code, recorder.Body.String()
+	}
+
+	heartbeat(stackkitcommand.HostInspectCapability, stackkitcommand.HostOperateCapability)
+	if code, body := read("owner-1", "unit=nginx.service", true); code != http.StatusConflict || !strings.Contains(body, hostOpsReasonCapabilityMissing) {
+		t.Errorf("a Guard without the read: %d %s", code, body)
+	}
+	heartbeat(stackkitcommand.HostUnitJournalCapability)
+	if code, _ := read("owner-2", "unit=nginx.service", true); code != http.StatusNotFound {
+		t.Errorf("another person's server: %d", code)
+	}
+	if code, _ := read("owner-1", "unit=nginx.service", false); code != http.StatusForbidden {
+		t.Errorf("without the entitlement: %d", code)
+	}
+	for _, query := range []string{"", "unit=nginx", "unit=-f.service", "unit=*.service", "unit=nginx.service&limit=201", "unit=nginx.service&limit=0",
+		"unit=nginx.service&since_minutes=10081", "unit=nginx.service&since_minutes=1h"} {
+		if code, _ := read("owner-1", query, true); code != http.StatusBadRequest {
+			t.Errorf("%q: %d", query, code)
+		}
+	}
+	if dispatcher.calls != 0 {
+		t.Fatalf("a refused read reached the Guard %d times", dispatcher.calls)
+	}
+	code, body := read("owner-1", "unit=docker.service&limit=20&since_minutes=60", true)
+	if code != http.StatusOK || strings.Contains(body, "hunter2") || !strings.Contains(body, `"active_state":"failed"`) || !strings.Contains(body, `"truncated":true`) {
+		t.Fatalf("read: %d %s", code, body)
+	}
+	if dispatcher.unit != "docker.service" || dispatcher.limit != 20 || dispatcher.since != 60 || dispatcher.agent.AgentID != "agent-1" || dispatcher.agent.TenantID != "tenant-1" {
+		t.Errorf("dispatched %+v", dispatcher)
+	}
+	dispatcher.err = &jobs.HostOperationRefusal{Code: "unit_not_found", Message: "unit x.service is not-found"}
+	if code, body := read("owner-1", "unit=x.service", true); code != http.StatusConflict || !strings.Contains(body, `"reason_code":"unit_not_found"`) {
+		t.Errorf("Guard refusal: %d %s", code, body)
 	}
 }

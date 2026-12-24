@@ -17,9 +17,11 @@
     stackId: string;
     /** Why pairing could not start or continue, when the flow knows. */
     pairingError?: string;
+    /** Homelab sets the connection up itself; nobody runs a command. */
+    overSsh?: boolean;
   }
 
-  let { server, stackId, pairingError = "" }: Props = $props();
+  let { server, stackId, pairingError = "", overSsh = false }: Props = $props();
 
   const POLL_MS = 5000;
 
@@ -123,11 +125,15 @@
           </p>
           {#if step.state !== "blocked"}
             {#if step.key === "bound" && !current && step.state !== "done"}
-              <p class="mt-0.5 text-xs text-foreground">{tr("guard.ladder.bound.awaiting")}</p>
-              <p class="mt-0.5 text-xs text-muted-foreground">
-                <span class="font-semibold">{tr("guard.next")}</span>
-                {tr("guard.ladder.bound.awaitingNext")}
-              </p>
+              {#if overSsh}
+                <p class="mt-0.5 text-xs text-foreground">{tr("guard.ladder.bound.awaitingSsh")}</p>
+              {:else}
+                <p class="mt-0.5 text-xs text-foreground">{tr("guard.ladder.bound.awaiting")}</p>
+                <p class="mt-0.5 text-xs text-muted-foreground">
+                  <span class="font-semibold">{tr("guard.next")}</span>
+                  {tr("guard.ladder.bound.awaitingNext")}
+                </p>
+              {/if}
             {:else}
               <p class="mt-0.5 text-xs text-foreground">{say(step.fact.reason)}</p>
               {#each step.fact.details as detail, detailIndex (detailIndex)}

@@ -1126,6 +1126,7 @@ func (o *Orchestrator) deployStackWithOptionsLocked(ctx context.Context, stackID
 		payload[jobs.ModernChangeField] = opts.modernChange.PayloadValue()
 	}
 	jobs.CaptureStackOwnerEmail(ctx, payload, stack.ownerID)
+	jobs.ChooseStackOwnerEmail(payload, stack.config)
 
 	dispatchResult := deployDispatchResult(opts)
 	if idempotency != nil {

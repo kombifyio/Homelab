@@ -85,6 +85,7 @@
     serviceHealthLabel,
     serviceIsLocked,
     serviceLockReason,
+    homeUpdateFirstText,
     latestVersionUnknownText,
     serviceOpenUrl,
     updatePathText,
@@ -918,7 +919,13 @@
                   <dd class="font-mono">
                     {#if version.latest}
                       {version.latest}
-                      {#if !version.update_available}
+                      {#if homeUpdateFirstText(version)}
+                        <span
+                          class="mt-1 block font-sans text-xs text-muted-foreground"
+                          data-testid="application-home-update-first"
+                          >{homeUpdateFirstText(version)}</span
+                        >
+                      {:else if !version.update_available}
                         <span class="ml-1 font-sans text-xs text-success"
                           >{tr("ui.serviceDetail.version.upToDate")}</span
                         >

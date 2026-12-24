@@ -467,6 +467,9 @@ type StackKitLifecycleRequest struct {
 	// applicationReleaseCapability is the application-release.update
 	// capability issued for this one update at dispatch; never persisted.
 	applicationReleaseCapability []byte
+	// renewCapability issues that capability again after a wait for a busy
+	// server; never persisted.
+	renewCapability func(ctx context.Context) ([]byte, error)
 	// DecisionPrincipal is set only by the operator route, with the feature
 	// flag stackkit_decision_receipt on and only for a first-slice operation
 	// (restore activation, Advanced change set): the acting principal
@@ -658,9 +661,10 @@ type StackKitLifecycleConfig struct {
 	CustomerRegistryRenew CustomerRegistryRenewal
 	CustomerRegistrySpec  func(context.Context, StackKitLifecycleRequest) ([]byte, error)
 	CommitSpecCanonical   func(context.Context, StackKitLifecycleRequest, []byte) error
-	// SavedSpecHash reports that a node's spec hash names a setup this homelab
-	// saved itself. Nil recognizes none.
-	SavedSpecHash func(context.Context, StackKitLifecycleRequest, string) (bool, error)
+	// SavedSpec returns the setup a node's spec hash names, when this homelab
+	// saved it itself, and without a hash the newest saved one that names the
+	// home's sign-in key. Nil recognizes none.
+	SavedSpec func(context.Context, StackKitLifecycleRequest, string) ([]byte, error)
 	// PrivilegedRouteSettlements holds the owner's choice while its rollout
 	// runs. Nil refuses every settlement.
 	PrivilegedRouteSettlements PrivilegedRouteSettlements
@@ -1380,7 +1384,12 @@ func StackKitLifecycleHandler(cfg StackKitLifecycleConfig) JobHandler {
 			recordAutomaticApplicationUpdateOutcome(ctx, cfg, req, ApplicationUpdateRefused, "automatic_update_pre_dispatch_error", nil)
 		}()
 		if req.Operation == StackKitLifecycleApplicationUpdate {
-			if err := requireApplicationUpdateRelease(*release, stackkitcommand.ApplicationForwardCatalogOperation(req.ApplicationReleaseStep, req.ApplicationComponentRef)); err != nil {
+			err := requireApplicationUpdateRelease(*release, stackkitcommand.ApplicationForwardCatalogOperation(req.ApplicationReleaseStep, req.ApplicationComponentRef))
+			// The node stops the app before it finds out, so refuse it here.
+			if err == nil && req.ApplicationReleaseStep == "" && !HomeRunsApplicationUpdates(ctx, req.TenantID, req.AgentID) {
+				err = ErrHomeCannotUpdateApplications
+			}
+			if err != nil {
 				job.replaceResult(map[string]interface{}{
 					"schema_version": "homelab.stackkit-lifecycle-result/v1", "kit_deployment_id": req.StackID, "operation": req.Operation,
 					"agent_id": req.AgentID, "success": false, "service_action_receipt": StackKitServiceActionReceipt(req),
@@ -1412,6 +1421,19 @@ func StackKitLifecycleHandler(cfg StackKitLifecycleConfig) JobHandler {
 			req.applicationReleaseCapability = capability.Raw
 			if capability.ID != "" {
 				job.mutateResult(func(result map[string]interface{}) { result["capability_id"] = capability.ID })
+				if !req.AutomaticPolicyAuthorized {
+					// The capability may end while the update waits for a busy
+					// server; the refused command did nothing with it.
+					waiting := req
+					req.renewCapability = func(ctx context.Context) ([]byte, error) {
+						renewed, err := issueApplicationUpdateCapability(ctx, cfg.AdvancedIssuer, waiting)
+						if err != nil {
+							return nil, fmt.Errorf("issue the application-release.update capability: %w", err)
+						}
+						job.mutateResult(func(result map[string]interface{}) { result["capability_id"] = renewed.ID })
+						return renewed.Raw, nil
+					}
+				}
 			}
 		}
 		job.setStep("stackkit_dispatch")
@@ -1434,6 +1456,7 @@ func StackKitLifecycleHandler(cfg StackKitLifecycleConfig) JobHandler {
 			}
 			req.AdvancedTrustBundle = cfg.AdvancedIssuer.TrustBundle()
 		}
+		ctx = withServerWait(ctx, job, q)
 		req, inventoryRefresh, err := prepareManagedGenerate(ctx, cfg, job, req, *release)
 		if err != nil {
 			return NewPermanentError(err)
@@ -1479,6 +1502,9 @@ func StackKitLifecycleHandler(cfg StackKitLifecycleConfig) JobHandler {
 			q.UpdateProgress(job.ID, 10, "Planning the exact StackKits generation before "+req.Operation)
 			var revision string
 			expectedPlanHash, revision, err = planStackKitLifecycleWithRevision(ctx, cfg.Sender, job.ID, req, *release, true)
+			if errors.Is(err, errStackKitServerBusy) {
+				job.setStep(StepServerStayedBusy)
+			}
 			if err != nil {
 				return NewPermanentError(err)
 			}
@@ -1612,6 +1638,11 @@ func StackKitLifecycleHandler(cfg StackKitLifecycleConfig) JobHandler {
 					job.replaceResult(applicationUpdateFailureResult(req, ApplicationUpdateRefused, "guard_update_required"))
 					return NewPermanentError(fmt.Errorf("the database move was not delivered to Guard: %w", err))
 				}
+				if !req.AutomaticPolicyAuthorized && errors.Is(err, agentcontrol.ErrCommandCancelledBeforeDispatch) {
+					// The server never got the update, so its outcome is known.
+					job.replaceResult(applicationUpdateFailureResult(req, ApplicationUpdateRefused, "update_not_dispatched"))
+					return NewPermanentError(fmt.Errorf("the application update was not delivered to the server: %w", err))
+				}
 				failure := applicationUpdateUnresolvedResult(req)
 				finishAutomaticUpdate(failure, ApplicationUpdateUnresolved, "node_outcome_unknown")
 				job.replaceResult(failure)
@@ -1644,6 +1675,15 @@ func StackKitLifecycleHandler(cfg StackKitLifecycleConfig) JobHandler {
 		}
 		if inventoryRefresh != nil {
 			normalized[managedInventoryRefreshResultField] = inventoryRefresh
+		}
+		if stackKitServerBusy(result) && !req.AutomaticPolicyAuthorized {
+			// The command was refused before it changed anything.
+			if req.Operation == StackKitLifecycleApplicationUpdate {
+				normalized = applicationUpdateFailureResult(req, ApplicationUpdateRefused, StepServerBusy)
+			}
+			job.replaceResult(normalized)
+			job.setStep(StepServerStayedBusy)
+			return NewPermanentError(serverStayedBusy())
 		}
 		if req.Operation == StackKitLifecycleApplicationUpdate {
 			// Only the CLI's own outcome document says what happened; a
@@ -1846,8 +1886,16 @@ func unresolvedRestoreActivation(req StackKitLifecycleRequest, planHash string, 
 // that refuses it because its runtime convergence is still pending (a server
 // paired moments ago) has not run it, so the command is sent again under a new
 // command ID after a short wait, like the deploy sequence does, instead of
-// failing the job. Any other result, success or failure, is returned as is.
+// failing the job. The same holds for a server that is busy with its own work
+// when the caller asked for that wait (withServerWait), except for a command
+// with a grant that may end during it. Any other result, success or failure, is
+// returned as is.
 func sendStackKitLifecycleCommand(ctx context.Context, sender StackKitCommandSender, commandID string, req StackKitLifecycleRequest, release stackkitrelease.Release, expectedPlanHash string, original ...*agentpb.StackKitReleasePin) (*agentpb.StackKitCommand, *agentpb.StackKitResult, error) {
+	showWait := serverWaitFrom(ctx)
+	if req.AutomaticPolicyAuthorized || req.decisionReceipt != "" || len(req.applicationReleaseCapability) > 0 && req.renewCapability == nil {
+		showWait = nil
+	}
+	busyUntil, busyAttempts := time.Now().Add(stackKitServerBusyWait), 0
 	for attempt := 1; ; attempt++ {
 		id := commandID
 		if attempt > 1 {
@@ -1873,7 +1921,27 @@ func sendStackKitLifecycleCommand(ctx context.Context, sender StackKitCommandSen
 		if err != nil {
 			return nil, nil, NewResourceError(fmt.Errorf("typed StackKits dispatch failed: %w", err))
 		}
-		if command.AutomaticPolicyAuthorized || !stackKitRuntimeConvergencePending(result) || attempt == typedStackKitRuntimePendingMaxAttempts {
+		if showWait != nil {
+			busy := stackKitServerBusy(result)
+			if busy && time.Now().Add(stackKitServerBusyPoll).Before(busyUntil) {
+				showWait(true)
+				if waitErr := waitForStackKitServer(ctx); waitErr == nil {
+					busyAttempts++
+					if req.renewCapability != nil {
+						if req.applicationReleaseCapability, err = req.renewCapability(ctx); err != nil {
+							return nil, nil, NewConfigError(fmt.Errorf("%w: %w", agentcontrol.ErrCommandCancelledBeforeDispatch, err))
+						}
+					}
+					continue
+				} else if ctx.Err() != nil {
+					return nil, nil, NewResourceError(fmt.Errorf("%w: the change was stopped while it waited for the server: %w", agentcontrol.ErrCommandCancelledBeforeDispatch, context.Cause(ctx)))
+				}
+			}
+			if !busy {
+				showWait(false)
+			}
+		}
+		if command.AutomaticPolicyAuthorized || !stackKitRuntimeConvergencePending(result) || attempt-busyAttempts == typedStackKitRuntimePendingMaxAttempts {
 			return command, result, nil
 		}
 		if err := waitForTypedStackKitRuntimeRetry(ctx); err != nil {
@@ -1901,6 +1969,9 @@ func planStackKitLifecycleWithRevision(ctx context.Context, sender StackKitComma
 	}
 	if err != nil {
 		return "", "", fmt.Errorf("typed StackKits plan admission dispatch failed: %w", err)
+	}
+	if stackKitServerBusy(result) {
+		return "", "", serverStayedBusy()
 	}
 	if result == nil || !result.Success {
 		failure := typedStackKitFailureFromResult(result)

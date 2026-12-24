@@ -489,6 +489,13 @@ const (
 	// deletes that key before it opens the envelope and hands the content to the
 	// pinned CLI on stdin only. recipient_challenge names the same key.
 	StackKitOperation_STACKKIT_OPERATION_HOME_RESTORE StackKitOperation = 102
+	// Guard host operation (agent capability stackkit.host-unit-journal.v1),
+	// read-only: the recent journal of the one .service unit named host_target,
+	// at most host_list_limit entries of the last host_journal_since_minutes
+	// minutes, with the unit's load and active state. The Guard runs `systemctl
+	// show` and `journalctl` with fixed argv and redacts every message on the
+	// node. Journal text is written by the unit: it is untrusted content.
+	StackKitOperation_STACKKIT_OPERATION_HOST_UNIT_JOURNAL StackKitOperation = 103
 )
 
 // Enum value maps for StackKitOperation.
@@ -597,6 +604,7 @@ var (
 		100: "STACKKIT_OPERATION_OWNER_RECOVERY_WRITE",
 		101: "STACKKIT_OPERATION_HOME_RESTORE_RECIPIENT",
 		102: "STACKKIT_OPERATION_HOME_RESTORE",
+		103: "STACKKIT_OPERATION_HOST_UNIT_JOURNAL",
 	}
 	StackKitOperation_value = map[string]int32{
 		"STACKKIT_OPERATION_UNSPECIFIED":                          0,
@@ -702,6 +710,7 @@ var (
 		"STACKKIT_OPERATION_OWNER_RECOVERY_WRITE":                 100,
 		"STACKKIT_OPERATION_HOME_RESTORE_RECIPIENT":               101,
 		"STACKKIT_OPERATION_HOME_RESTORE":                         102,
+		"STACKKIT_OPERATION_HOST_UNIT_JOURNAL":                    103,
 	}
 )
 
@@ -3303,13 +3312,14 @@ type StackKitCommand struct {
 	// structure only; no credential. The Guard writes it to a private
 	// workspace file.
 	HomeGraphSyncRequest []byte `protobuf:"bytes,81,opt,name=home_graph_sync_request,json=homeGraphSyncRequest,proto3" json:"home_graph_sync_request,omitempty"`
-	// HOST_CONTAINER_ACTION (container name or id), HOST_SYSTEMD_ACTION (unit
-	// name) and HOST_CONTAINER_PACKAGES (full container ID) only: the one object
-	// of the operation.
+	// HOST_CONTAINER_ACTION (container name or id), HOST_SYSTEMD_ACTION and
+	// HOST_UNIT_JOURNAL (unit name) and HOST_CONTAINER_PACKAGES (full container
+	// ID) only: the one object of the operation.
 	HostTarget string `protobuf:"bytes,82,opt,name=host_target,json=hostTarget,proto3" json:"host_target,omitempty"`
 	// HOST_CONTAINER_ACTION and HOST_SYSTEMD_ACTION only: start, stop or restart.
 	HostAction string `protobuf:"bytes,83,opt,name=host_action,json=hostAction,proto3" json:"host_action,omitempty"`
-	// HOST_LIST_PROCESSES and HOST_LIST_CONTAINERS only: row bound, 0 = default.
+	// HOST_LIST_PROCESSES, HOST_LIST_CONTAINERS and HOST_UNIT_JOURNAL (at most
+	// 200) only: row bound, 0 = default.
 	HostListLimit int32 `protobuf:"varint,84,opt,name=host_list_limit,json=hostListLimit,proto3" json:"host_list_limit,omitempty"`
 	// USE_CASE_UPGRADE only: the catalog use case slug whose one application
 	// moves, the exact upstream release (image tag) and its sha256 manifest
@@ -3405,6 +3415,8 @@ type StackKitCommand struct {
 	// itself. Always Owner-approved, never with automatic_policy_authorized; the
 	// capability of the command names the same component.
 	ApplicationComponentRef string `protobuf:"bytes,122,opt,name=application_component_ref,json=applicationComponentRef,proto3" json:"application_component_ref,omitempty"`
+	// HOST_UNIT_JOURNAL only: look-back window, 1 to 10080 minutes, 0 = default.
+	HostJournalSinceMinutes int32 `protobuf:"varint,123,opt,name=host_journal_since_minutes,json=hostJournalSinceMinutes,proto3" json:"host_journal_since_minutes,omitempty"`
 	unknownFields           protoimpl.UnknownFields
 	sizeCache               protoimpl.SizeCache
 }
@@ -4291,6 +4303,13 @@ func (x *StackKitCommand) GetApplicationComponentRef() string {
 		return x.ApplicationComponentRef
 	}
 	return ""
+}
+
+func (x *StackKitCommand) GetHostJournalSinceMinutes() int32 {
+	if x != nil {
+		return x.HostJournalSinceMinutes
+	}
+	return 0
 }
 
 // Public, bounded Gateway proofs. No key material or authority URLs travel here.
@@ -6643,7 +6662,7 @@ const file_api_proto_agent_proto_rawDesc = "" +
 	"platformOs\x12#\n" +
 	"\rplatform_arch\x18\x03 \x01(\tR\fplatformArch\x12%\n" +
 	"\x0earchive_sha256\x18\x04 \x01(\tR\rarchiveSha256\x120\n" +
-	"\x14release_index_sha256\x18\x05 \x01(\tR\x12releaseIndexSha256\"\xc7/\n" +
+	"\x14release_index_sha256\x18\x05 \x01(\tR\x12releaseIndexSha256\"\x840\n" +
 	"\x0fStackKitCommand\x12\x1d\n" +
 	"\n" +
 	"command_id\x18\x01 \x01(\tR\tcommandId\x12A\n" +
@@ -6777,7 +6796,8 @@ const file_api_proto_agent_proto_rawDesc = "" +
 	"\x17owner_recovery_setup_id\x18w \x01(\tR\x14ownerRecoverySetupId\x129\n" +
 	"\x19owner_recovery_attempt_id\x18x \x01(\tR\x16ownerRecoveryAttemptId\x12>\n" +
 	"\x1bowner_recovery_confirmation\x18y \x01(\tR\x19ownerRecoveryConfirmation\x12:\n" +
-	"\x19application_component_ref\x18z \x01(\tR\x17applicationComponentRef\"\xb4\x01\n" +
+	"\x19application_component_ref\x18z \x01(\tR\x17applicationComponentRef\x12;\n" +
+	"\x1ahost_journal_since_minutes\x18{ \x01(\x05R\x17hostJournalSinceMinutes\"\xb4\x01\n" +
 	"\x11RILExecutionProof\x12\x1b\n" +
 	"\tlease_jws\x18\x01 \x01(\tR\bleaseJws\x12\x1b\n" +
 	"\tclaim_jws\x18\x02 \x01(\tR\bclaimJws\x12!\n" +
@@ -6991,7 +7011,7 @@ const file_api_proto_agent_proto_rawDesc = "" +
 	"\x1fTERRAMATE_OPERATION_UNSPECIFIED\x10\x00\x12\x1b\n" +
 	"\x17TERRAMATE_OPERATION_RUN\x10\x01\x12\"\n" +
 	"\x1eTERRAMATE_OPERATION_SYNC_DRIFT\x10\x02\x12$\n" +
-	" TERRAMATE_OPERATION_LIST_CHANGED\x10\x03*\xce\"\n" +
+	" TERRAMATE_OPERATION_LIST_CHANGED\x10\x03*\xf8\"\n" +
 	"\x11StackKitOperation\x12\"\n" +
 	"\x1eSTACKKIT_OPERATION_UNSPECIFIED\x10\x00\x12\x1f\n" +
 	"\x1bSTACKKIT_OPERATION_VALIDATE\x10\x01\x12\x1f\n" +
@@ -7096,7 +7116,8 @@ const file_api_proto_agent_proto_rawDesc = "" +
 	"-STACKKIT_OPERATION_OWNER_RECOVERY_ACKNOWLEDGE\x10c\x12+\n" +
 	"'STACKKIT_OPERATION_OWNER_RECOVERY_WRITE\x10d\x12-\n" +
 	")STACKKIT_OPERATION_HOME_RESTORE_RECIPIENT\x10e\x12#\n" +
-	"\x1fSTACKKIT_OPERATION_HOME_RESTORE\x10f*|\n" +
+	"\x1fSTACKKIT_OPERATION_HOME_RESTORE\x10f\x12(\n" +
+	"$STACKKIT_OPERATION_HOST_UNIT_JOURNAL\x10g*|\n" +
 	"\x11StackKitDriftMode\x12#\n" +
 	"\x1fSTACKKIT_DRIFT_MODE_UNSPECIFIED\x10\x00\x12 \n" +
 	"\x1cSTACKKIT_DRIFT_MODE_STANDARD\x10\x01\x12 \n" +

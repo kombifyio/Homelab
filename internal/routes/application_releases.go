@@ -104,7 +104,10 @@ func applicationReleases() appreleases.Status {
 // A pending StackKits release stays the update (`stackkit_upgrade`); the
 // application facts then only add advisories, the security fix and, when no
 // image tag or label measured it, the application's installed version.
-func applyApplicationReleases(ctx context.Context, version *serviceVersion, service controlplane.ServiceRuntime, server *controlplane.ServerRuntime, image, label string) {
+// A home whose installed StackKits release cannot carry out an application
+// update (homeRunsUpdates) is told the newer version and the reason, and is
+// offered nothing it could start, a security fix included.
+func applyApplicationReleases(ctx context.Context, version *serviceVersion, service controlplane.ServiceRuntime, server *controlplane.ServerRuntime, image, label string, homeRunsUpdates bool) {
 	if version == nil || strings.TrimSpace(image) == "" {
 		return
 	}
@@ -132,7 +135,10 @@ func applyApplicationReleases(ctx context.Context, version *serviceVersion, serv
 		return
 	}
 	facts.UpdateSetting = nodeUpdateSetting(ctx, service.TenantID, server)
-	facts.NewerVersions, facts.Advisories, facts.SecurityFix = evaluation.Newer, evaluation.Advisories, evaluation.SecurityFix
+	facts.Advisories = evaluation.Advisories
+	if homeRunsUpdates {
+		facts.NewerVersions, facts.SecurityFix = evaluation.Newer, evaluation.SecurityFix
+	}
 	if version.UpdateMode == updateModeStackKitUpgrade {
 		if version.applicationCurrent == "" {
 			version.applicationCurrent, version.applicationSource = evaluation.Installed, versionSourceImageDigest
@@ -149,6 +155,10 @@ func applyApplicationReleases(ctx context.Context, version *serviceVersion, serv
 		// installed version as the latest one.
 		version.Latest, version.UpdateAvailable, version.UpdateMode = version.Current, false, updateModeUnavailable
 		version.ReasonCode = ""
+	case !homeRunsUpdates:
+		version.Latest, version.UpdateAvailable, version.UpdateMode = offer.Version, false, updateModeUnavailable
+		version.ReasonCode = reasonApplicationUpdateReleaseTooOld
+		return
 	case evaluation.SecurityFix == nil && facts.UpdateSetting == controlplane.StackKitsUpdateWithStackKitsReleases:
 		version.Latest, version.UpdateAvailable, version.UpdateMode, version.ReasonCode = offer.Version, true, updateModeBundled, ""
 	default:

@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"regexp"
 	"strings"
+	"time"
 
 	"github.com/kombifyio/homelab/pkg/api/agentpb"
 	"github.com/kombifyio/homelab/pkg/containerpackages"
@@ -29,12 +30,26 @@ const (
 	// inventory of a stacked own application's container: it runs as root with
 	// a reachable Docker engine and a StackKits workspace.
 	HostContainerPackagesCapability = "stackkit.host-container-packages.v1"
+	// HostUnitJournalCapability marks an agent that can read the journal of one
+	// service unit: it runs as root with systemctl and journalctl. It is its own
+	// capability because a Guard that only advertises HostInspectCapability may
+	// predate the operation.
+	HostUnitJournalCapability = "stackkit.host-unit-journal.v1"
 	// HostOperationsSchema identifies the data document of every Guard host
 	// operation result.
 	HostOperationsSchema = "kombify.guard-host-operations/v1"
 	// HostListDefaultLimit and HostListMaxLimit bound a list result.
 	HostListDefaultLimit = 200
 	HostListMaxLimit     = 1000
+	// The journal read of one unit: entries (the bound of a service log page),
+	// the look-back window in minutes, and the bytes of one message and of all
+	// messages together.
+	HostJournalDefaultLimit        = 100
+	HostJournalMaxLimit            = 200
+	HostJournalDefaultSinceMinutes = 24 * 60
+	HostJournalMaxSinceMinutes     = 7 * 24 * 60
+	HostJournalMessageMaxBytes     = 4 << 10
+	HostJournalTextMaxBytes        = 256 << 10
 
 	HostActionStart   = "start"
 	HostActionStop    = "stop"
@@ -95,7 +110,8 @@ func IsGuardHostOperation(operation agentpb.StackKitOperation) bool {
 		agentpb.StackKitOperation_STACKKIT_OPERATION_HOST_LIST_CONTAINERS,
 		agentpb.StackKitOperation_STACKKIT_OPERATION_HOST_CONTAINER_ACTION,
 		agentpb.StackKitOperation_STACKKIT_OPERATION_HOST_SYSTEMD_ACTION,
-		agentpb.StackKitOperation_STACKKIT_OPERATION_HOST_CONTAINER_PACKAGES:
+		agentpb.StackKitOperation_STACKKIT_OPERATION_HOST_CONTAINER_PACKAGES,
+		agentpb.StackKitOperation_STACKKIT_OPERATION_HOST_UNIT_JOURNAL:
 		return true
 	default:
 		return false
@@ -185,6 +201,59 @@ type HostActionReceipt struct {
 	StateAfter  string `json:"state_after"`
 }
 
+// HostJournalEntry is one journal record of a unit. Message and Identifier are
+// written by the unit, so they are untrusted content; the Guard redacts them
+// before they leave the node.
+type HostJournalEntry struct {
+	Timestamp time.Time `json:"timestamp"`
+	// Priority is the syslog level, 0 (emergency) to 7 (debug).
+	Priority   *int   `json:"priority,omitempty"`
+	Identifier string `json:"identifier,omitempty"`
+	PID        int    `json:"pid,omitempty"`
+	Message    string `json:"message"`
+	// Shortened reports a message over its bound: cut, or left out when the
+	// journal itself withheld it.
+	Shortened bool `json:"shortened,omitempty"`
+}
+
+// HostUnitJournal is the recent journal of one unit, oldest entry first.
+type HostUnitJournal struct {
+	Unit         string             `json:"unit"`
+	LoadState    string             `json:"load_state"`
+	ActiveState  string             `json:"active_state"`
+	SinceMinutes int                `json:"since_minutes"`
+	Entries      []HostJournalEntry `json:"entries"`
+}
+
+// HostJournalBounds are the entry count and look-back minutes a journal command
+// asks for, with the defaults filled in.
+func HostJournalBounds(command *agentpb.StackKitCommand) (limit, sinceMinutes int) {
+	limit, sinceMinutes = int(command.GetHostListLimit()), int(command.GetHostJournalSinceMinutes())
+	if limit == 0 {
+		limit = HostJournalDefaultLimit
+	}
+	if sinceMinutes == 0 {
+		sinceMinutes = HostJournalDefaultSinceMinutes
+	}
+	return limit, sinceMinutes
+}
+
+// answers reports a journal that stays inside what the command asked for.
+func (j *HostUnitJournal) answers(command *agentpb.StackKitCommand) bool {
+	limit, sinceMinutes := HostJournalBounds(command)
+	if j == nil || j.Unit != strings.TrimSpace(command.HostTarget) || j.SinceMinutes != sinceMinutes || len(j.Entries) > limit {
+		return false
+	}
+	total := 0
+	for _, entry := range j.Entries {
+		if len(entry.Message) > HostJournalMessageMaxBytes || len(entry.Identifier) > HostJournalMessageMaxBytes {
+			return false
+		}
+		total += len(entry.Message)
+	}
+	return total <= HostJournalTextMaxBytes
+}
+
 // HostOperationData is the data document of a successful Guard host operation.
 // Exactly the member of its operation is set.
 type HostOperationData struct {
@@ -194,13 +263,17 @@ type HostOperationData struct {
 	Receipt       *HostActionReceipt `json:"receipt,omitempty"`
 	// Packages is the package inventory of HOST_CONTAINER_PACKAGES.
 	Packages *containerpackages.Inventory `json:"packages,omitempty"`
+	// Journal is the answer of HOST_UNIT_JOURNAL; Truncated then reports that
+	// older entries of the window were left out.
+	Journal *HostUnitJournal `json:"journal,omitempty"`
 	// Total is the row count before the limit; Truncated reports a cut list.
 	Total     int  `json:"total,omitempty"`
 	Truncated bool `json:"truncated,omitempty"`
 }
 
-// validateGuardHostCommand admits the four operations. A list takes only a
-// bounded row count and no proof; an action takes one validated object, one
+// validateGuardHostCommand admits the Guard host operations. A list takes only a
+// bounded row count and no proof; a journal read one unit, a bounded entry
+// count and a bounded window; an action takes one validated object, one
 // action and the Gateway proof of its governed primitive (the node binds the
 // proof to exactly this verb and object). OwnerApproved never admits one.
 func validateGuardHostCommand(command *agentpb.StackKitCommand) error {
@@ -213,6 +286,9 @@ func validateGuardHostCommand(command *agentpb.StackKitCommand) error {
 	if command.HostListLimit < 0 || command.HostListLimit > HostListMaxLimit {
 		return fmt.Errorf("StackKit host_list_limit must be between 0 and %d", HostListMaxLimit)
 	}
+	if command.HostJournalSinceMinutes != 0 && command.Operation != agentpb.StackKitOperation_STACKKIT_OPERATION_HOST_UNIT_JOURNAL {
+		return fmt.Errorf("StackKit host_journal_since_minutes is only valid for a unit journal read")
+	}
 	target, action := strings.TrimSpace(command.HostTarget), strings.TrimSpace(command.HostAction)
 	switch command.Operation {
 	case agentpb.StackKitOperation_STACKKIT_OPERATION_HOST_CONTAINER_PACKAGES:
@@ -223,6 +299,23 @@ func validateGuardHostCommand(command *agentpb.StackKitCommand) error {
 		}
 		if !ValidHostContainerID(target) {
 			return fmt.Errorf("StackKit container package read needs a full 64-hex container ID")
+		}
+		return nil
+	case agentpb.StackKitOperation_STACKKIT_OPERATION_HOST_UNIT_JOURNAL:
+		// A read of one named unit. A protected unit is readable: the
+		// protection is against changing it, and its journal is what explains
+		// a failed Docker or SSH service.
+		if command.OwnerApproved || command.RilExecutionProof != nil || action != "" {
+			return fmt.Errorf("StackKit unit journal read takes no approval, proof or action")
+		}
+		if !ValidHostUnit(command.HostTarget) {
+			return fmt.Errorf("StackKit unit journal read needs one .service unit name")
+		}
+		if command.HostListLimit > HostJournalMaxLimit {
+			return fmt.Errorf("StackKit unit journal host_list_limit must be between 0 and %d", HostJournalMaxLimit)
+		}
+		if command.HostJournalSinceMinutes < 0 || command.HostJournalSinceMinutes > HostJournalMaxSinceMinutes {
+			return fmt.Errorf("StackKit host_journal_since_minutes must be between 0 and %d", HostJournalMaxSinceMinutes)
 		}
 		return nil
 	case agentpb.StackKitOperation_STACKKIT_OPERATION_HOST_LIST_PROCESSES,
@@ -272,6 +365,8 @@ func guardHostCommandName(operation agentpb.StackKitOperation) string {
 		return "kombify guard host systemd-action"
 	case agentpb.StackKitOperation_STACKKIT_OPERATION_HOST_CONTAINER_PACKAGES:
 		return "kombify guard host container-packages"
+	case agentpb.StackKitOperation_STACKKIT_OPERATION_HOST_UNIT_JOURNAL:
+		return "kombify guard host unit-journal"
 	default:
 		return ""
 	}
@@ -313,6 +408,9 @@ func decodeHostOperationData(command *agentpb.StackKitCommand, result *agentpb.S
 	if len(data.Processes) > HostListMaxLimit || len(data.Containers) > HostListMaxLimit {
 		return data, fmt.Errorf("guard host list exceeds its row bound")
 	}
+	if (data.Journal != nil) != (command.Operation == agentpb.StackKitOperation_STACKKIT_OPERATION_HOST_UNIT_JOURNAL) {
+		return data, fmt.Errorf("guard host operation returned a journal it was not asked for, or none")
+	}
 	switch command.Operation {
 	case agentpb.StackKitOperation_STACKKIT_OPERATION_HOST_LIST_PROCESSES:
 		if data.Containers != nil || data.Receipt != nil || data.Packages != nil {
@@ -325,6 +423,10 @@ func decodeHostOperationData(command *agentpb.StackKitCommand, result *agentpb.S
 	case agentpb.StackKitOperation_STACKKIT_OPERATION_HOST_CONTAINER_PACKAGES:
 		if data.Processes != nil || data.Containers != nil || data.Receipt != nil || data.Packages == nil || !data.Packages.Validate() {
 			return data, fmt.Errorf("guard container package read returned no valid %s inventory", containerpackages.Schema)
+		}
+	case agentpb.StackKitOperation_STACKKIT_OPERATION_HOST_UNIT_JOURNAL:
+		if data.Processes != nil || data.Containers != nil || data.Receipt != nil || data.Packages != nil || !data.Journal.answers(command) {
+			return data, fmt.Errorf("guard unit journal does not match the dispatched read")
 		}
 	default:
 		if data.Processes != nil || data.Containers != nil || data.Packages != nil || data.Receipt == nil ||

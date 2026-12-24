@@ -125,7 +125,7 @@ func applyGuardInventoryProjectionTx(
 	}
 	retainedServices := guardInventoryRetainedServices{}
 	if !guardInventoryProjectionFenced(*current, prepared.command.Event) && prepared.command.Event.Runtime.StackID != "" {
-		if err := deleteGuardExecutorInstanceServicesTx(ctx, tx, prepared.command); err != nil {
+		if err := deleteGuardTransientServicesTx(ctx, tx, prepared.command); err != nil {
 			return nil, err
 		}
 		retainedServices, err = listGuardInventoryRetainedServicesTx(ctx, tx, prepared.command)
@@ -592,25 +592,29 @@ func markGuardInventoryServicesUnavailableTx(
 	return err
 }
 
-// deleteGuardExecutorInstanceServicesTx removes discovered rows of the Guard's
-// own per-command and per-session executor units
-// (guardlayout.IsExecutorInstance). Older
-// Guards reported them, and as each instance ends with its command, a
-// long-lived server kept one retained row per command it ever ran. The batch is
-// bounded so the cleanup stays inside one inventory request.
-func deleteGuardExecutorInstanceServicesTx(ctx context.Context, tx *sql.Tx, command GuardInventoryProjection) error {
+// deleteGuardTransientServicesTx removes discovered rows of what lives for one
+// command only: the Guard's own per-command and per-session executor units
+// (guardlayout.IsExecutorInstance) and the containers of one backup copy
+// (serviceregistry.IsHelperContainer). Older Guards reported them, and as each
+// one ends with its command, a long-lived server kept one retained row per
+// command it ever ran. The batch is bounded so the cleanup stays inside one
+// inventory request.
+func deleteGuardTransientServicesTx(ctx context.Context, tx *sql.Tx, command GuardInventoryProjection) error {
 	_, err := tx.ExecContext(ctx, `
 		DELETE FROM services WHERE tenant_id = $1 AND id IN (
 			SELECT id FROM services
 			WHERE tenant_id = $1 AND (server_id = $2 OR (server_id IS NULL AND node_id = $2))
-				AND lower(btrim(source)) = $3 AND metadata_json->>'platform_type' = 'systemd'
-				AND (lower(name) LIKE $4 OR lower(name) LIKE $5) AND lower(service_key) LIKE 'systemd/%'
+				AND lower(btrim(source)) = $3
+				AND ((metadata_json->>'platform_type' = 'systemd' AND lower(service_key) LIKE 'systemd/%'
+						AND (lower(name) LIKE $4 OR lower(name) LIKE $5))
+					OR (metadata_json->>'platform_type' = 'docker' AND lower(service_key) LIKE 'docker/%' AND name ~ $6))
 			ORDER BY id
 			LIMIT 1000
 		)
 	`, command.Event.TenantID, command.Event.ServerID, serviceSourceObserved,
 		// "_%" keeps the bare template (no instance) out, as IsExecutorInstance does.
-		guardlayout.ExecutorInstancePrefix+"_%.service", guardlayout.TerminalInstancePrefix+"_%.service")
+		guardlayout.ExecutorInstancePrefix+"_%.service", guardlayout.TerminalInstancePrefix+"_%.service",
+		serviceregistry.HelperContainerPattern)
 	return err
 }
 

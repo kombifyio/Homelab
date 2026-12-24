@@ -172,6 +172,10 @@ func ModernLinkRenewHandler(cfg *ProvisionConfig) JobHandler {
 		err := renewal.run(ctx, q)
 		job.mutateResult(func(result map[string]interface{}) { result[ModernLinkRenewalField] = renewal.recordMap() })
 		if err != nil {
+			if renewal.record.ReasonCode == ModernLinkReasonAddressChanged {
+				// The home names this and what its owner can do about it.
+				err = &expectedServerStateError{Err: err}
+			}
 			return NewPermanentError(err)
 		}
 		return nil

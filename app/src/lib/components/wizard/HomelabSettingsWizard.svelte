@@ -7,6 +7,7 @@
   for an existing Homelab, so nothing here claims to change it.
 -->
 <script lang="ts">
+  import { page } from "$app/state";
   import { ArrowUpRight } from "@lucide/svelte";
   import Stepper from "./Stepper.svelte";
   import IdentitySetup from "./owner/IdentitySetup.svelte";
@@ -39,6 +40,8 @@
   // Nothing here has to be complete before the other module opens: each acts on
   // the running homelab by itself.
   const session = createCreationSession({ process, isComplete: () => true });
+  // A link to one module names it, as the creation wizard's own address does.
+  if (page.url.searchParams.get("step") === "login") session.open("login");
   const stepKey = $derived($session.current);
   const step = $derived(creationStepNumber(stepKey));
 </script>

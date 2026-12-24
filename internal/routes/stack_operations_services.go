@@ -83,7 +83,7 @@ func (h stackOperationsRouteHandlers) operationServicesFromRuntimeRegistryWithRe
 	projector := serviceRuntimeHandlers{now: func() time.Time { return time.Now().UTC() }}
 	result := make([]stackOperationService, 0, len(rows))
 	for _, row := range rows {
-		if stringFromAnyMap(row.Metadata, serviceSupersededBy) != "" {
+		if serviceLeftOutOfLists(row) {
 			continue
 		}
 		server := serverRows[row.ServerID]

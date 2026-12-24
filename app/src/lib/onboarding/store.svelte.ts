@@ -79,6 +79,16 @@ class OnboardingStore {
     }
   }
 
+  /** Ask again after something the journey counts has happened. */
+  async refresh(): Promise<void> {
+    if (!this.descriptor) return;
+    try {
+      this.adopt(await getOnboarding(HOMELAB_JOURNEY_ID));
+    } catch {
+      // Leave the last good render in place rather than blanking the rail.
+    }
+  }
+
   async complete(stepId: string): Promise<void> {
     await this.send("complete", stepId);
   }

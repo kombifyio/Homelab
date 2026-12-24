@@ -19,5 +19,6 @@
   <data name="OpenBrowserAgain" xml:space="preserve"><value>再次打开浏览器</value></data>
   <data name="SigningInTitle" xml:space="preserve"><value>正在登录…</value></data>
   <data name="SignedInTitle" xml:space="preserve"><value>你已登录</value></data>
+  <data name="SigningOutTitle" xml:space="preserve"><value>正在退出登录…</value></data>
   <data name="OpenHomelab" xml:space="preserve"><value>打开 Homelab Runtime</value></data>
 </root>

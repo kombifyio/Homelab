@@ -94,7 +94,7 @@ func withJobSentryScope(ctx context.Context, job *Job) (context.Context, func(er
 		// hour: the shared error budget (tenant_id tag) deduplicates repeats.
 		// A canceled job is no failure, a panic always is.
 		var panicked *jobPanicError
-		if err != nil && !isOwnerHostRefusal(err) && (!isJobContextCanceled(ctx) || errors.As(err, &panicked)) {
+		if err != nil && !isExpectedServerState(err) && (!isJobContextCanceled(ctx) || errors.As(err, &panicked)) {
 			hub.WithScope(func(scope *sentry.Scope) {
 				scope.SetContext("job", jobSentryContext(job))
 				applyJobErrorContext(scope, err)
@@ -143,7 +143,7 @@ func breadcrumbStep(ctx context.Context, stepID, message string, data map[string
 // (e.g. a lease resolver error during a wait loop) that should be visible in
 // Sentry even when the step ultimately recovers and continues.
 func captureJobError(ctx context.Context, err error, extra map[string]interface{}) {
-	if err == nil || isOwnerHostRefusal(err) || isJobContextCanceled(ctx) {
+	if err == nil || isExpectedServerState(err) || isJobContextCanceled(ctx) {
 		return
 	}
 	hub := sentry.GetHubFromContext(ctx)

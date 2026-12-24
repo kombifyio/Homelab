@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/kombifyio/homelab/pkg/backupstore"
+	"github.com/kombifyio/homelab/pkg/controlplane"
 	"github.com/kombifyio/homelab/pkg/db/tenantcontext"
 	"github.com/kombifyio/homelab/pkg/jobs"
 )
@@ -120,8 +121,9 @@ type Due struct {
 }
 
 // ErrSlotClaimed reports a schedule slot that is no longer this worker's to
-// run: another worker advanced it, holds its row, or it was disabled.
-var ErrSlotClaimed = errors.New("backupjobs: schedule slot claimed by another worker")
+// run: another worker advanced it, holds its row, it was disabled, or the home
+// is being worked on and the slot stays due.
+var ErrSlotClaimed = errors.New("backupjobs: schedule slot is not free")
 
 // Store persists and reads the projection.
 type Store struct{ db *sql.DB }
@@ -131,6 +133,8 @@ const dispatchAdmissionTimeout = time.Minute
 // DispatchDue performs external admission between two short tenant scopes.
 // The first read takes no lock. Only a worker that can still claim the same
 // slot for the same owner and content policy may act on its decision.
+// Unlike MarkRan it moves the slot to the next regular time, so a copy whose job
+// is lost with its process is followed only then.
 func (s *Store) DispatchDue(ctx context.Context, due Due, now time.Time, admission jobs.BackupAdmission,
 	reserve func(context.Context, *sql.Tx, jobs.BackupPayload, time.Time) error,
 	onDenied func(Due, jobs.BackupAdmissionDecision)) error {
@@ -265,19 +269,22 @@ func denialReason(decision jobs.BackupAdmissionDecision) string {
 }
 
 // RecordAdmission records what the claimed slot came to. Only an admitted slot
-// counts as a run; a denied one records that no remote copy was made. A home
-// whose plan has no copy, or that was deleted, leaves the schedule; the
-// reconciler puts it back once its plan includes the copy.
+// counts as a run; a denied one records that no remote copy was made, and the
+// home is asked again in the next night. A home whose plan has no copy, or that
+// was deleted, leaves the schedule; the reconciler puts it back once its plan
+// includes the copy.
 func (s *Store) RecordAdmission(ctx context.Context, tenantID, stackID, nodeRef string, now time.Time, decision jobs.BackupAdmissionDecision) error {
 	tenantID, stackID, nodeRef = strings.TrimSpace(tenantID), strings.TrimSpace(stackID), strings.TrimSpace(nodeRef)
+	hour, minute := copySlot(stackID, nodeRef)
 	return s.withTenant(ctx, tenantID, func(tx *sql.Tx) error {
 		_, err := tx.ExecContext(ctx, `
 			UPDATE stack_backup_schedules
-			SET last_run_at = CASE WHEN $5 = '' THEN $4::timestamptz ELSE last_run_at END,
+			SET next_due_at = CASE WHEN $5 = '' THEN next_due_at ELSE GREATEST(next_due_at, $7) END,
+			    last_run_at = CASE WHEN $5 = '' THEN $4::timestamptz ELSE last_run_at END,
 			    remote_copy_denied_at = CASE WHEN $5 = '' THEN NULL ELSE $4::timestamptz END,
 			    remote_copy_denied_reason = NULLIF($5, ''), enabled = enabled AND $5 <> $6, updated_at = now()
 			WHERE tenant_id = $1 AND stack_id = $2 AND node_ref = $3
-		`, tenantID, stackID, nodeRef, now.UTC(), denialReason(decision), denialNotIncluded)
+		`, tenantID, stackID, nodeRef, now.UTC(), denialReason(decision), denialNotIncluded, nightly(hour, minute).NextDue(now))
 		return err
 	})
 }
@@ -289,33 +296,47 @@ func (s *Store) RecordAdmission(ctx context.Context, tenantID, stackID, nodeRef 
 //
 // The claim is conditional: only an enabled row that is still due at now and
 // not locked by another worker advances. A slot another replica claimed (or
-// is claiming) returns ErrSlotClaimed, so its backup is enqueued once.
+// is claiming) returns ErrSlotClaimed, so its backup is enqueued once. So does
+// a home with a copy, a restore, an update or another change on it; the next
+// pass asks again.
+//
+// The slot moves only by a pause of copyPauses: a copy whose job is lost is
+// tried again then. RecordRemoteCopy sets the real time.
 func (s *Store) MarkRan(ctx context.Context, tenantID, stackID, nodeRef string, now time.Time) error {
 	tenantID, stackID, nodeRef = strings.TrimSpace(tenantID), strings.TrimSpace(stackID), strings.TrimSpace(nodeRef)
 	if tenantID == "" || stackID == "" {
 		return fmt.Errorf("advancing a backup schedule requires exact tenant and stack identity")
 	}
 	return s.withTenant(ctx, tenantID, func(tx *sql.Tx) error {
-		var schedule Schedule
-		var cadence string
+		var free bool
 		err := tx.QueryRowContext(ctx, `
-			SELECT cadence, hour_utc, minute_utc, weekday_utc
+			SELECT true
 			FROM stack_backup_schedules
 			WHERE tenant_id = $1 AND stack_id = $2 AND node_ref = $3 AND enabled AND next_due_at <= $4
 			FOR UPDATE SKIP LOCKED
-		`, tenantID, stackID, nodeRef, now.UTC()).Scan(&cadence, &schedule.HourUTC, &schedule.MinuteUTC, &schedule.WeekdayUTC)
+		`, tenantID, stackID, nodeRef, now.UTC()).Scan(&free)
 		if errors.Is(err, sql.ErrNoRows) {
 			return ErrSlotClaimed
 		}
 		if err != nil {
 			return err
 		}
-		schedule.Cadence = Cadence(cadence)
+		if busy, err := controlplane.StackBusyTx(ctx, tx, tenantID, stackID); err != nil {
+			return err
+		} else if busy {
+			return ErrSlotClaimed
+		}
+		hour, minute := copySlot(stackID, nodeRef)
+		nextNight := nightly(hour, minute).NextDue(now)
+		failed, err := failedCopies(ctx, tx, tenantID, stackID, nodeRef, "", nextNight)
+		if err != nil {
+			return err
+		}
 		_, err = tx.ExecContext(ctx, `
 			UPDATE stack_backup_schedules
 			SET next_due_at = $4, updated_at = now()
 			WHERE tenant_id = $1 AND stack_id = $2 AND node_ref = $3
-		`, tenantID, stackID, nodeRef, schedule.NextDue(now))
+		`, tenantID, stackID, nodeRef, nextTry(now.UTC(), nextNight, failed+1))
 		return err
 	})
 }

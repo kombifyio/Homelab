@@ -39,6 +39,7 @@ var ObservedStackKitCapabilities = append([]string{
 	HostInspectCapability,
 	HostOperateCapability,
 	HostContainerPackagesCapability,
+	HostUnitJournalCapability,
 	ApplicationTransferPresignedRelayCapability,
 	GuardTerminalCapability,
 	DrivesCapability,
@@ -148,8 +149,8 @@ func ValidateCommand(command *agentpb.StackKitCommand) error {
 	if command.Operation != agentpb.StackKitOperation_STACKKIT_OPERATION_HOST_UPDATE_APPLY && strings.TrimSpace(command.HostPlanDigest) != "" {
 		return fmt.Errorf("StackKit host_plan_digest is only valid for host update apply")
 	}
-	if !IsGuardHostOperation(command.Operation) && (command.HostTarget != "" || command.HostAction != "" || command.HostListLimit != 0) {
-		return fmt.Errorf("StackKit host_target, host_action and host_list_limit are only valid for Guard host operations")
+	if !IsGuardHostOperation(command.Operation) && (command.HostTarget != "" || command.HostAction != "" || command.HostListLimit != 0 || command.HostJournalSinceMinutes != 0) {
+		return fmt.Errorf("StackKit host_target, host_action, host_list_limit and host_journal_since_minutes are only valid for Guard host operations")
 	}
 	if !IsDriveOperation(command.Operation) && (command.DriveId != "" || command.DrivePurpose != "" || command.DriveErase) {
 		return fmt.Errorf("StackKit drive_id, drive_purpose and drive_erase are only valid for drive operations")
@@ -440,7 +441,8 @@ func ValidateCommand(command *agentpb.StackKitCommand) error {
 		agentpb.StackKitOperation_STACKKIT_OPERATION_HOST_LIST_CONTAINERS,
 		agentpb.StackKitOperation_STACKKIT_OPERATION_HOST_CONTAINER_ACTION,
 		agentpb.StackKitOperation_STACKKIT_OPERATION_HOST_SYSTEMD_ACTION,
-		agentpb.StackKitOperation_STACKKIT_OPERATION_HOST_CONTAINER_PACKAGES:
+		agentpb.StackKitOperation_STACKKIT_OPERATION_HOST_CONTAINER_PACKAGES,
+		agentpb.StackKitOperation_STACKKIT_OPERATION_HOST_UNIT_JOURNAL:
 		return validateGuardHostCommand(command)
 	case agentpb.StackKitOperation_STACKKIT_OPERATION_DRIVE_LIST,
 		agentpb.StackKitOperation_STACKKIT_OPERATION_DRIVE_STATUS,
@@ -1131,6 +1133,8 @@ func RequiredAgentCapabilities(command *agentpb.StackKitCommand) []string {
 			required = append(required, HostOperateCapability)
 		} else if command.Operation == agentpb.StackKitOperation_STACKKIT_OPERATION_HOST_CONTAINER_PACKAGES {
 			required = append(required, HostContainerPackagesCapability)
+		} else if command.Operation == agentpb.StackKitOperation_STACKKIT_OPERATION_HOST_UNIT_JOURNAL {
+			required = append(required, HostUnitJournalCapability)
 		} else {
 			required = append(required, HostInspectCapability)
 		}
@@ -1264,7 +1268,8 @@ func validateResult(result *agentpb.StackKitResult, command *agentpb.StackKitCom
 			agentpb.StackKitOperation_STACKKIT_OPERATION_HOST_LIST_CONTAINERS,
 			agentpb.StackKitOperation_STACKKIT_OPERATION_HOST_CONTAINER_ACTION,
 			agentpb.StackKitOperation_STACKKIT_OPERATION_HOST_SYSTEMD_ACTION,
-			agentpb.StackKitOperation_STACKKIT_OPERATION_HOST_CONTAINER_PACKAGES:
+			agentpb.StackKitOperation_STACKKIT_OPERATION_HOST_CONTAINER_PACKAGES,
+			agentpb.StackKitOperation_STACKKIT_OPERATION_HOST_UNIT_JOURNAL:
 			if _, err := decodeHostOperationData(command, result); err != nil {
 				return err
 			}
@@ -1969,6 +1974,7 @@ func IsMutatingOperation(operation agentpb.StackKitOperation) bool {
 		agentpb.StackKitOperation_STACKKIT_OPERATION_HOST_LIST_PROCESSES,
 		agentpb.StackKitOperation_STACKKIT_OPERATION_HOST_LIST_CONTAINERS,
 		agentpb.StackKitOperation_STACKKIT_OPERATION_HOST_CONTAINER_PACKAGES,
+		agentpb.StackKitOperation_STACKKIT_OPERATION_HOST_UNIT_JOURNAL,
 		agentpb.StackKitOperation_STACKKIT_OPERATION_DRIVE_LIST,
 		agentpb.StackKitOperation_STACKKIT_OPERATION_DRIVE_STATUS:
 		return false

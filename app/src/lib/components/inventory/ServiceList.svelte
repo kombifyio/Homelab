@@ -79,6 +79,8 @@
     groups: ServiceListGroup[];
     title?: string;
     countLabel?: string;
+    /** False where the caller already names the list, e.g. on a closed line. */
+    heading?: boolean;
     emptyTitle: string;
     emptyBody: string;
     /** The empty state's next step, e.g. adding use cases. */
@@ -93,6 +95,7 @@
     groups,
     title = tr("ui.serviceList.servicesByRuntimeTarget"),
     countLabel,
+    heading = true,
     emptyTitle,
     emptyBody,
     emptyAction,
@@ -185,7 +188,7 @@
      tiles directly on the page ground — no wrapper container card. -->
 <section data-testid={testId} aria-label={title}>
   <!-- An empty list says so once: its heading and count would repeat it. -->
-  {#if total > 0}
+  {#if heading && total > 0}
     <div class="mb-4">
       <h2 class="text-base font-semibold text-foreground">{title}</h2>
       <p class="mt-1 text-xs text-muted-foreground">

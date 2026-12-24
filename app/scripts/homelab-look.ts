@@ -20,7 +20,8 @@
 // key and code. Set the cookie `homelab_look_recovery` to `write`,
 // `acknowledge`, `confirmed` or `step-up` for the other states. Open a page
 // with `?failure=deletion` to see a managed server the provider has not deleted
-// yet, with `?failure=repair` to see an application Homelab could not repair
+// yet, with `?failure=backup-copy` to see a nightly backup whose copy to the
+// other location failed, with `?failure=repair` to see an application Homelab could not repair
 // and whose restart is refused by a fault on kombify's side, with
 // `?failure=plan-changed` to see a restart the server refuses because the
 // homelab was changed after the approval, or with
@@ -683,8 +684,20 @@ const SHEET_STATES: Record<string, Partial<CanonicalService>> = {
       last_backup_at: new Date(Date.now() - 26 * HOUR).toISOString(),
     },
   },
+  // A newer version its home cannot install before its own update.
   vaultwarden: {
     allowed_actions: ["stop", "restart", "logs", "backup", "freeze"],
+    version: {
+      current: "1.33.2",
+      source: "image_tag",
+      image: "ghcr.io/dani-garcia/vaultwarden:1.33.2",
+      latest: "1.34.3",
+      update_available: false,
+      update_mode: "unavailable",
+      reason_code: "stackkits_release_too_old",
+      evidence_status: "verified",
+      observed_at: new Date(Date.now() - 6 * HOUR).toISOString(),
+    },
   },
   // No address recorded.
   nextcloud: {
@@ -1025,7 +1038,85 @@ function canonicalServices(
     ...Object.keys(APPLICATIONS).map((key) => managedService(key, moved)),
     mealieDatabase(database, moved),
     ...observedServices(),
+    ...hostUnits(),
   ];
+}
+
+/** Units of the home server's operating system; one of them failed. */
+function hostUnits(): CanonicalService[] {
+  return [
+    "containerd",
+    "cron",
+    "docker",
+    "fail2ban",
+    "homelab-agent",
+    "networkd-dispatcher",
+    "ssh",
+    "systemd-journald",
+    "systemd-networkd",
+    "systemd-resolved",
+    "systemd-timesyncd",
+    "unattended-upgrades",
+  ].map((unit) => {
+    const failed = unit === "fail2ban";
+    return {
+      ...observedServices()[0]!,
+      id: `look-unit-${unit}`,
+      service_key: `systemd/${unit}`,
+      service_instance: "default",
+      name: unit,
+      application_key: "system",
+      application_display_name: "System Services",
+      role: "component",
+      observed_state: failed ? "error" : "running",
+      health: { state: "unknown", observed_at: ago(MINUTE) },
+      catalog: undefined,
+      allowed_actions: [],
+      adoption: undefined,
+    };
+  });
+}
+
+/**
+ * The registry lists every row of a home: the applications, the database that
+ * belongs to one of them, and the units of the operating system.
+ */
+function registryView(moved: Set<string>) {
+  const registry = buildRegistry(shownApplications(moved), new Set());
+  const mealie = registry.services.find(
+    (item) => item.id === "look-svc-mealie",
+  );
+  return {
+    ...registry,
+    services: [
+      ...registry.services,
+      ...(mealie
+        ? [
+            {
+              ...mealie,
+              id: DATABASE_SERVICE,
+              name: "mealie-postgres",
+              display_name: "Mealie",
+              url: undefined,
+              port: undefined,
+            },
+          ]
+        : []),
+      ...hostUnits().map((unit) => ({
+        id: unit.id,
+        name: unit.name,
+        display_name: unit.name,
+        application_key: unit.application_key,
+        type: "system",
+        status: unit.observed_state,
+        management_state: unit.management_state,
+        kit_deployment_id: STACK,
+        stack_name: "Home",
+        server_id: HOME,
+        server_name: SERVERS[HOME].name,
+      })),
+    ],
+  };
 }
 
 /** Home Assistant and its database after every automatic repair failed. */
@@ -1209,9 +1300,26 @@ const STOPPED_CHANGE = {
   updated_at: ago(2 * HOUR),
 };
 
+/** The nightly backup finished on the server, its copy to the other place not. */
+const BACKUP_COPY = {
+  job_id: "job-look-backup-copy",
+  kit_deployment_id: STACK,
+  kit_deployment_name: "Home",
+  type: "backup",
+  state: "failed",
+  message: "",
+  reason:
+    "non-retryable error (unknown): stackkit backup run failed with exit code 1: backup_offsite_copy_failed",
+  error:
+    "non-retryable error (unknown): stackkit backup run failed with exit code 1: backup_offsite_copy_failed",
+  diagnostics_available: false,
+  created_at: ago(6 * HOUR),
+  updated_at: ago(6 * HOUR),
+};
+
 function operations(
   moved: Set<string>,
-  failure: "deletion" | "stopped-change" | null = null,
+  failure: "deletion" | "backup-copy" | "stopped-change" | null = null,
 ): StackOperationsPayload {
   const services = operationServices(moved);
   return {
@@ -1252,9 +1360,11 @@ function operations(
     latestFailure:
       failure === "deletion"
         ? DELETION_PENDING
-        : failure === "stopped-change"
-          ? STOPPED_CHANGE
-          : null,
+        : failure === "backup-copy"
+          ? BACKUP_COPY
+          : failure === "stopped-change"
+            ? STOPPED_CHANGE
+            : null,
     custodyLeases:
       failure === "deletion"
         ? [
@@ -2249,9 +2359,14 @@ export function homelabLook(): Plugin {
           const settingsRefused = [...failures].some((item) =>
             item.startsWith("settings"),
           );
-          const failureKind: "deletion" | "stopped-change" | null =
-            failures.has("deletion")
-              ? "deletion"
+          const failureKind:
+            | "deletion"
+            | "backup-copy"
+            | "stopped-change"
+            | null = failures.has("deletion")
+            ? "deletion"
+            : failures.has("backup-copy")
+              ? "backup-copy"
               : failures.has("stopped-change")
                 ? "stopped-change"
                 : null;
@@ -2264,6 +2379,7 @@ export function homelabLook(): Plugin {
             const asked = query.get("failure") ?? "";
             const failure = [
               "deletion",
+              "backup-copy",
               "repair",
               "plan-changed",
               "stopped-change",
@@ -2626,9 +2742,7 @@ export function homelabLook(): Plugin {
                 data: serviceApplications(moved, repairFailed, database),
               });
             case "/api/v1/registry/services":
-              return send(200, {
-                data: buildRegistry(shownApplications(moved), new Set()),
-              });
+              return send(200, { data: registryView(moved) });
             case "/api/v1/monitor/cockpit":
               return send(200, { data: cockpit(moved) });
             case "/api/v1/monitor/alerts":

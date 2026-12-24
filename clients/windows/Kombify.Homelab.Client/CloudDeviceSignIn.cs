@@ -22,6 +22,9 @@ internal sealed partial class ClientWindow
 {
     private DeviceSignInFollower? _deviceSignIn;
     private bool _personSigningOut;
+    // How long a sign-out waits for the rest of the profile once the session itself is gone.
+    private static readonly TimeSpan ProfileClearWait = TimeSpan.FromSeconds(5);
+    private Task _profileClearing = Task.CompletedTask;
 
     // A sign-out's own removal (v2 §8 step 2) is proved three times, 1 s doubling, within 10 s, as the
     // Workbench's removal is; a record still not gone then stays queued for the next start.
@@ -113,6 +116,8 @@ internal sealed partial class ClientWindow
         try
         {
             var (removal, revision) = await Task.Run(SignOutDeviceRemoval);
+            // The page that asked has let go of its data and shows nothing any more.
+            NavigateHtml(RenderProgress(ShellText.Get("SigningOutTitle")));
             if (_deviceSignIn is { } follower) await follower.SignedOutByPersonAsync();
             if (removal is not null) _ = ConfirmSignOutAndRemoveAsync(removal, revision);
             _cloudProductLoginCancellation?.Cancel();
@@ -146,11 +151,25 @@ internal sealed partial class ClientWindow
     {
         if (!IsDisposed && _webView.CoreWebView2 is not null)
         {
+            // The session ends with its cookies. WebView2 sets no limit for the rest of the profile, and the window
+            // had nothing to show until it was done; the next sign-in waits for it (RunCloudProductLoginAsync).
             await ClearProductCookiesAsync();
-            await _webView.CoreWebView2.Profile.ClearBrowsingDataAsync();
+            _profileClearing = ClearProductProfileAsync(_profileClearing);
+            if (await Task.WhenAny(_profileClearing, Task.Delay(ProfileClearWait)) == _profileClearing)
+                await _profileClearing;
         }
-        TryDelete(ProductIdentityMarkerPath());
+        else TryDelete(ProductIdentityMarkerPath());
         TryDelete(DeviceAccountPath());
+    }
+
+    // The marker names whose data the profile holds, so it goes last: a client closed before that clears again when
+    // somebody else signs in.
+    private async Task ClearProductProfileAsync(Task earlier)
+    {
+        try { await earlier; }
+        catch (Exception error) when (error is not OutOfMemoryException) { }
+        await _webView.CoreWebView2.Profile.ClearBrowsingDataAsync();
+        TryDelete(ProductIdentityMarkerPath());
     }
 
     private static void TryDelete(string path)
@@ -507,6 +526,7 @@ internal sealed partial class ClientWindow
             var binding = await window.ProductSessionBindingAsync(cancellationToken);
             if (binding is null) return DeviceBinding.Unconfirmed;
             if (binding.Length != 0) return DeviceBinding.Bound;
+            await window.FirstTokenBeforeAsync(cancellationToken);
             return await window.BindProductSessionAsync(state, cancellationToken);
         }
     }

@@ -51,6 +51,8 @@ export interface PersonEntry {
   /** What the person can use, as the identity source reports it; empty when it says nothing. */
   access: string;
   online: boolean | null;
+  /** Where the owner finishes a sign-in that is still pending. */
+  setupHref?: string;
 }
 
 export interface DeviceEntry {
@@ -351,10 +353,26 @@ const OWNER_STATUS: Record<string, string> = {
   },
 };
 
+/** The sign-in part of the settings of the very homelab that waits for it. */
+function signInSetupHref(
+  results: PromiseSettledResult<HomelabIdentityStatus>[],
+  owner: HomelabIdentityStatus["owner"],
+  deploymentIds: readonly string[],
+): string {
+  const params = new URLSearchParams({ tab: "homelab", step: "login" });
+  const index = results.findIndex(
+    (result) => result.status === "fulfilled" && result.value.owner === owner,
+  );
+  const deploymentId = deploymentIds[index];
+  if (deploymentId) params.set("kit_deployment_id", deploymentId);
+  return `/settings?${params.toString()}`;
+}
+
 /** Keep known people visible while the authority's live reads recover. */
 export function peopleFromIdentity(
   results: PromiseSettledResult<HomelabIdentityStatus>[],
   ownerName: string,
+  deploymentIds: readonly string[] = [],
 ): SectionState<PersonEntry> {
   const answered = results.flatMap((result) =>
     result.status === "fulfilled" ? [result.value] : [],
@@ -406,6 +424,9 @@ export function peopleFromIdentity(
           : (OWNER_STATUS[owner.status] ?? accountStateLabel(owner.status)),
       access: tr("ui.peoplePanel.canManageTheHomelab"),
       online: null,
+      ...(owner.status === "pending" || owner.status === "expired"
+        ? { setupHref: signInSetupHref(results, owner, deploymentIds) }
+        : {}),
     },
   ];
   const members = new Map<string, PersonEntry>();
@@ -482,7 +503,7 @@ export async function loadPeople(
   const results = await Promise.allSettled(
     ids.map((id) => getHomelabIdentity(id)),
   );
-  return peopleFromIdentity(results, ownerName);
+  return peopleFromIdentity(results, ownerName, ids);
 }
 
 /**

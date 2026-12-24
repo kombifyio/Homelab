@@ -493,6 +493,9 @@ func runAdvancedStackKitLifecycle(ctx context.Context, cfg StackKitLifecycleConf
 	if request.Operation == StackKitLifecyclePublicTLSRepair {
 		return repairPublicTLS(ctx, cfg, dispatcher, jobID, request, release)
 	}
+	if dispatcher.request.CandidateSpecJSON, err = withHomeSignInKey(ctx, cfg, request, ""); err != nil {
+		return nil, err
+	}
 	steps := map[string][]string{
 		StackKitLifecycleAdvancedChangeSet: {stackKitStepChangeSetCreate, stackKitStepChangeSetApply},
 		StackKitLifecycleDriftReconcile:    {stackKitStepChangeSetCreate, stackKitStepDriftReconcile},

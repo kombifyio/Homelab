@@ -148,7 +148,7 @@
       <HouseholdAppPicker name="Alex" current={["files"]} />
     {/key}
   {:else if previewStep === "platform"}
-    <PlatformStep bind:config services={platform} />
+    <PlatformStep bind:config services={platform} managedAddress />
   {:else if previewStep === "node"}
     <ServerStep bind:config reviewMode={true} />
   {:else}

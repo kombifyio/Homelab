@@ -285,7 +285,13 @@ enroll_with_guard_binary() {
         GUARD_ENROLLED="1"
         return 0
     fi
-    bootstrap_log error "Guard enrollment failed; inspect the installer transcript on the server."
+    if grep -Eq 'rejected.*\(HTTP (400|401|403|409|410|422)\)' "$ENROLL_ERR_FILE"; then
+        # Homelab refused it, for example because the server belongs to another
+        # account. The lines below tell the person why; nothing is broken.
+        bootstrap_log warn "Homelab refused this server; the installer transcript on the server names the reason."
+    else
+        bootstrap_log error "Guard enrollment failed; inspect the installer transcript on the server."
+    fi
     echo "${RED}Guard enrollment failed.${NC}" >&2
     sed 's/^/  /' "$ENROLL_ERR_FILE" >&2
     rm -f "$ENROLL_TOKEN_FILE" "$ENROLL_ERR_FILE"
@@ -1050,8 +1056,13 @@ ensure_stackkit_container_runtime() {
     echo "${CYAN}Preparing Docker Engine and the Compose plugin for StackKits...${NC}"
     bootstrap_log info "Guard is connected; preparing Docker Engine and Compose for StackKits rollouts."
     (
+        # The Guard already runs. While this lock is held it answers that the
+        # server is busy, so a setup started now waits instead of planning
+        # around a server without Docker. The file stays in /run: removing it
+        # would let a second installer lock a new one beside the first. Only
+        # root and the Guard may open it.
         # BEGIN GENERATED runtime-compose
-        timeout 1980 sudo sh -s <<'KOMBIFY_RUNTIME_COMPOSE' || exit 1
+        timeout 1980 sudo sh -c ': >>"$0" && chmod 0640 "$0" && { chgrp kombify-guard "$0" 2>/dev/null || :; } && exec flock "$0" sh -s' /run/homelab-host-preparation.lock <<'KOMBIFY_RUNTIME_COMPOSE' || exit 1
 #!/bin/sh
 # Canonical apt host preparation. Run as root; safe to repeat on an existing host.
 # Embedded by runtime_bootstrap.go; sync-runtime-compose.py projects the same

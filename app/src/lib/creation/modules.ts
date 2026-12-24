@@ -179,6 +179,7 @@ export const CREATION_MODULES: Record<CreationStepKey, CreationStepModule> = {
       config: frame.config,
       accessQuestions: frame.accessQuestions,
       vpnQuestions: frame.vpnQuestions,
+      ownDomainRequired: !frame.managedAddressAvailable,
       onAccessModeSelect: frame.setAccessMode,
       onDomainBaseChange: (domain: string) => {
         frame.config.network.domainBase = domain;

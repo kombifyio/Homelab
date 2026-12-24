@@ -19,6 +19,7 @@ export type ServiceActionFailure =
   | "planChanged"
   | "unavailable"
   | "managedBackup"
+  | "homeTooOld"
   | "denied"
   | "unreachable"
   | "ours"
@@ -38,6 +39,7 @@ const BY_REASON: Record<string, ServiceActionFailure> = {
   application_version_not_offered: "changed",
   application_digest_mismatch: "changed",
   managed_backup_custody: "managedBackup",
+  stackkits_release_too_old: "homeTooOld",
   service_update_unavailable: "unavailable",
   service_backup_unavailable: "unavailable",
   approval_required: "ours",

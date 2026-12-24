@@ -65,7 +65,23 @@ func (s *TemplateSeedSource) Seed(kitSlug string) (map[string]any, error) {
 	if strings.TrimSpace(slug) != kitSlug {
 		return nil, fmt.Errorf("specv2: canonical seed under %s declares kit %q", kitSlug, slug)
 	}
+	DropTemplateSignInKey(seed)
 	return seed, nil
+}
+
+// DropTemplateSignInKey removes identity.signInOwnerKey from a kit template.
+// StackKits pins the Owner key of the homelab it initializes there; in a
+// template that is the throwaway owner of the image build, and every homelab
+// projected from it would name the same foreign sign-in host (platform-9mw1xx).
+func DropTemplateSignInKey(template map[string]any) {
+	identity, _ := template["identity"].(map[string]any)
+	if _, present := identity["signInOwnerKey"]; !present {
+		return
+	}
+	delete(identity, "signInOwnerKey")
+	if len(identity) == 0 {
+		delete(template, "identity")
+	}
 }
 
 var _ SeedSource = (*TemplateSeedSource)(nil)

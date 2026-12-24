@@ -15,6 +15,7 @@ import (
 	"github.com/kombifyio/homelab/pkg/discovery"
 	"github.com/kombifyio/homelab/pkg/httpx"
 	"github.com/kombifyio/homelab/pkg/kombifywallet"
+	"github.com/kombifyio/homelab/pkg/remoteguard"
 )
 
 type wizardRemoteSSHTester interface {
@@ -139,10 +140,24 @@ func (h wizardRouteHandlers) testRemoteSSH(e *httpx.Event) error {
 			routeErrorField:   testErr.Error(),
 		})
 	}
-	return httpx.Success(e, http.StatusOK, map[string]any{
+	answer := map[string]any{
 		routeSuccessField: true,
 		routeMessageField: "SSH connection successful",
-	})
+	}
+	if h.cfg.ServerReach != nil {
+		credentials := remoteguard.Credentials{Host: strings.TrimSpace(req.Host), Port: req.Port, User: strings.TrimSpace(req.User)}
+		if authMethod == "password" {
+			credentials.Password = password
+		} else {
+			credentials.PrivateKey = privateKey
+		}
+		// Only a proven "no connection" is reported. A server without curl, for
+		// example, leaves the question open and the setup answers it.
+		if reachErr := h.cfg.ServerReach(e.Request.Context(), tenantID, credentials); remoteguard.IsUnreachable(reachErr) {
+			answer["homelab_reachable"] = false
+		}
+	}
+	return httpx.Success(e, http.StatusOK, answer)
 }
 
 // WizardRemoteTargetStacks lists the stacks whose connect-remote target the

@@ -247,7 +247,12 @@ func (h onboardingHandlers) writeError(e *httpx.Event, err error) error {
 				detailsKeyReasonCode: onboardingErrorNoControlPlane,
 				detailsKeyRetryable:  true,
 			})
+	case refusedWithoutSignedContext(e.Request.Context(), err):
+		return httpx.Error(e, http.StatusForbidden, ksapi.ErrCodeForbidden,
+			"This address cannot store your progress. Open Homelab in the app, or send the request through api.kombify.io/v1/homelab.",
+			map[string]any{detailsKeyReasonCode: "gateway_required", detailsKeyRetryable: false})
 	default:
+		httpx.RecordDependencyFailure(e, "onboarding.resolve", err)
 		return httpx.Error(e, http.StatusInternalServerError, ksapi.ErrCodeInternal,
 			"Failed to resolve onboarding", nil)
 	}

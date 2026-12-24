@@ -268,6 +268,9 @@ export function applicationUpdateOutcomeText(
       if (outcome.reason_code === "release_operation_open") {
         return tr("ui.serviceDetail.database.reasonOpen");
       }
+      if (outcome.reason_code === "stackkits_release_too_old") {
+        return serviceActionFailureText("homeTooOld");
+      }
       return tr("ui.serviceCards.appUpdate.refused", {
         reason: outcome.reason_code || outcome.result,
       });

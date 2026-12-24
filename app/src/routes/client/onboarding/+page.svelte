@@ -88,6 +88,11 @@
         <p class="first-start__card-text">
           {tr("ui.clientOnboarding.noAccountNeeded")}
         </p>
+        <!-- The start opens the connection for servers at home, and Windows
+             asks about it at that moment. -->
+        <p class="first-start__card-text text-sm" data-testid="client-first-start-network">
+          {tr("ui.clientOnboarding.networkPrompt")}
+        </p>
         <Button
           variant="primary"
           size="lg"

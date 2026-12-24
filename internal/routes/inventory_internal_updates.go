@@ -214,7 +214,7 @@ func (h inventoryHandlers) runtimeUpdatesFor(ctx context.Context, app *inventory
 			serviceErr = err
 			return
 		}
-		services, withheld, serviceErr = allInventoryServiceRows(ctx, app.read, serviceScope)
+		services, withheld, serviceErr = allInventoryServiceRows(ctx, app.read, serviceScope, "")
 	}()
 	if h.posture != nil {
 		wg.Add(1)
@@ -265,6 +265,7 @@ func (h inventoryHandlers) runtimeUpdatesFor(ctx context.Context, app *inventory
 			Services: serviceFacts,
 		})
 	}
+	services = joinInventoryApplications(services, services)
 	ctx = withOwnApplicationNames(ctx, services)
 	for _, service := range services {
 		position, ok := index[service.ServerID]
@@ -356,17 +357,18 @@ func allInventoryServerRows(ctx context.Context, read controlplane.InventoryRead
 	}
 }
 
-// allInventoryServiceRows pages through the scoped service collection and
+// allInventoryServiceRows pages through the scoped service collection, or the
+// services of one server when serverID names it, and
 // returns the servers whose services were withheld. A server withheld on any
 // page is withheld for the whole traversal: its rows from other pages are
 // dropped, so a server that recovers or turns pending between pages is never
 // reported with part of its services.
-func allInventoryServiceRows(ctx context.Context, read controlplane.InventoryReadStore, scope controlplane.InventoryReadScope) ([]controlplane.ServiceRuntime, map[string]bool, error) {
+func allInventoryServiceRows(ctx context.Context, read controlplane.InventoryReadStore, scope controlplane.InventoryReadScope, serverID string) ([]controlplane.ServiceRuntime, map[string]bool, error) {
 	request := controlplane.InventoryPageRequest{Limit: controlplane.MaxInventoryPageSize}
 	rows := make([]controlplane.ServiceRuntime, 0)
 	withheld := map[string]bool{}
 	for {
-		page, err := read.ListInventoryServices(ctx, scope, "", request)
+		page, err := read.ListInventoryServices(ctx, scope, serverID, request)
 		if err != nil {
 			return nil, nil, err
 		}

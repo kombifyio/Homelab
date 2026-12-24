@@ -156,7 +156,7 @@ func (h wizardRunHandlers) runWizardFound(e *httpx.Event, run *wizardRunState) e
 	}
 	var serverErr error
 	if serverID == "" && wizardRunTransport(run.request) != specv2.TransportHypervisor {
-		serverID, serverErr = h.crud.persistCreateServerIntent(e, run.ownerID, run.tenantID, stack, normalized)
+		serverID, serverErr = h.crud.persistCreateServerIntent(e, run.ownerID, run.tenantID, stack, normalized, projection.NodeID)
 	}
 	if serverErr != nil {
 		h.crud.markStackProvisionStartFailed(e.Request.Context(), stack.Id, run.tenantID)

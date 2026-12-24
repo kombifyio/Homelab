@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"strings"
 	"time"
 
@@ -12,6 +13,7 @@ import (
 
 	"github.com/kombifyio/homelab/pkg/config"
 	"github.com/kombifyio/homelab/pkg/controlplane"
+	"github.com/kombifyio/homelab/pkg/secrets"
 )
 
 // Service composition errors. The route maps each to one status; nothing else
@@ -99,7 +101,9 @@ func (s Service) Get(ctx context.Context, journeyID string, principal Principal)
 	// something worth remembering; a version reopen alone never founds a row.
 	if mergeChanged || (versionChanged && !pristine) {
 		if _, err := s.write(ctx, journey, principal, record, nil); err != nil {
-			return nil, err
+			// The answer is complete without it: the next read finds the same
+			// facts and stores them then.
+			slog.WarnContext(ctx, "onboarding_facts_not_stored", "journey", journey.JourneyID, "error", secrets.Redact(err.Error()))
 		}
 	}
 	return s.result(ctx, journey, record, principal), nil

@@ -331,10 +331,11 @@ func listInventoryServicesSnapshot(ctx context.Context, tx *sql.Tx, scope Invent
 			WHERE (created_at, id) <= ($5, $6)`
 	args := append(baseArgs, result.Watermark.CreatedAt, result.Watermark.ID)
 	if !page.After.IsZero() {
-		query += ` AND (created_at, id) > ($7, $8) ORDER BY created_at, id LIMIT $9`
-		args = append(args, page.After.CreatedAt, page.After.ID, page.Limit+1)
+		query += ` AND (` + inventoryServiceHostUnitSQL + `, created_at, id) > ($7::boolean, $8, $9)
+			ORDER BY ` + inventoryServiceHostUnitSQL + `, created_at, id LIMIT $10`
+		args = append(args, page.After.HostUnit, page.After.CreatedAt, page.After.ID, page.Limit+1)
 	} else {
-		query += ` ORDER BY created_at, id LIMIT $7`
+		query += ` ORDER BY ` + inventoryServiceHostUnitSQL + `, created_at, id LIMIT $7`
 		args = append(args, page.Limit+1)
 	}
 	rows, err := tx.QueryContext(ctx, query, args...)
@@ -354,7 +355,7 @@ func listInventoryServicesSnapshot(ctx context.Context, tx *sql.Tx, scope Invent
 	}
 	if len(result.Services) > page.Limit {
 		result.Services = result.Services[:page.Limit]
-		next := inventoryPageKey(result.Services[len(result.Services)-1].CreatedAt, result.Services[len(result.Services)-1].ID)
+		next := inventoryServicePageKey(result.Services[len(result.Services)-1])
 		result.Next = &next
 	}
 	return nil

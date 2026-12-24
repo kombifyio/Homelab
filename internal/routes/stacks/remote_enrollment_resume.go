@@ -11,6 +11,7 @@ import (
 	"github.com/kombifyio/homelab/internal/routes/trust"
 	ksapi "github.com/kombifyio/homelab/pkg/api"
 	"github.com/kombifyio/homelab/pkg/controlplane"
+	"github.com/kombifyio/homelab/pkg/jobs"
 	"github.com/kombifyio/homelab/pkg/httpx"
 	"github.com/kombifyio/homelab/pkg/kombifywallet"
 	"github.com/kombifyio/homelab/pkg/specv2"
@@ -88,6 +89,9 @@ func (h wizardRunHandlers) resumeRemoteEnrollment(e *httpx.Event) error {
 		tenantID: tenantID,
 		ownerID:  ownerID,
 	}
+	// The stack connects over SSH (checked above). Without the transport the
+	// run counts as an install command and its enrollment is never started.
+	run.request.Intent.Server.Transport = specv2.TransportConnectRemote
 	if h.cfg.KombifyWallet != nil {
 		if denial := h.rebindRemoteWalletItem(e.Request.Context(), run, stack, req); denial != nil {
 			return denial.Write(e)
@@ -162,9 +166,14 @@ func (h wizardRunHandlers) resumeRemoteEnrollment(e *httpx.Event) error {
 				"Retry when the canonical server inventory is available.",
 			))
 	}
-	minted, handled := h.mintRemoteEnrollmentPairing(e, run, stack, nodeRole, specNodeID)
-	if handled {
-		return nil
+	// One connection at a time: a retry of an unfinished one takes that job up
+	// again instead of installing on the same server twice.
+	minted := h.unfinishedRemoteEnrollment(e.Request.Context(), tenantID, stackID)
+	if minted.JobID == "" {
+		var handled bool
+		if minted, handled = h.mintRemoteEnrollmentPairing(e, run, stack, nodeRole, specNodeID); handled {
+			return nil
+		}
 	}
 	h.startWizardRemoteEnrollment(e, run, stackID, minted, plannedServerID)
 
@@ -207,6 +216,23 @@ func remoteEnrollmentNodeRole(stack *controlplane.Stack) string {
 		return "foundation"
 	}
 	return specv2.NormalizeRole(strings.TrimSpace(stringFromAny(roles[0])))
+}
+
+func (h wizardRunHandlers) unfinishedRemoteEnrollment(ctx context.Context, tenantID, stackID string) trust.MintedStackPairing {
+	recent, err := h.cfg.Trust.Jobs.ListJobsByStack(ctx, tenantID, stackID, 50)
+	if err != nil {
+		return trust.MintedStackPairing{}
+	}
+	for _, job := range recent {
+		if job.Type != string(jobs.JobTypeRemoteEnrollment) {
+			continue
+		}
+		switch jobs.JobState(job.State) {
+		case jobs.JobStatePending, jobs.JobStateWaiting, jobs.JobStateRunning:
+			return trust.MintedStackPairing{JobID: job.ID, Reused: true}
+		}
+	}
+	return trust.MintedStackPairing{}
 }
 
 func (h wizardRunHandlers) mintRemoteEnrollmentPairing(e *httpx.Event, run *wizardRunState, stack *controlplane.Stack, nodeRole, specNodeID string) (trust.MintedStackPairing, bool) {

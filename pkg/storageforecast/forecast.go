@@ -56,7 +56,12 @@ type Forecast struct {
 // prevents frequent scrapes from outweighing a day of observations. At least
 // five observed days over four elapsed days are needed. The scenario envelope
 // uses slope quartiles and a minimum 20% rate spread, not statistical confidence.
-func Estimate(input []Sample, now time.Time) (f Forecast) {
+//
+// resolution is the smallest step in bytes the coarsest source can report, 0
+// for exact byte readings. Daily levels that stay within one step are the same
+// level: a rounded reading moving to its next step is no growth and no
+// one-off import.
+func Estimate(input []Sample, now time.Time, resolution float64) (f Forecast) {
 	f = Forecast{State: "insufficient_data", Reason: "no_history", Notes: []string{}, HorizonDays: horizonDays}
 	samples := make([]Sample, 0, len(input))
 	invalid := false
@@ -199,6 +204,10 @@ func Estimate(input []Sample, now time.Time) (f Forecast) {
 		f.Reason = "recent_outlier"
 		return f
 	}
+	if resolution > 0 && withinOneStep(buckets, resolution) {
+		f.State, f.Reason = "flat", ""
+		return f
+	}
 	// A one-off import or cleanup is not a continuing workload rate. Nor is a
 	// long-window rise evidence of growth after a recent sustained reversal.
 	if middle > 0 && (dominatedByOneIncrease(buckets) || recentNotGrowing(buckets)) {
@@ -263,6 +272,14 @@ func dailyMedians(samples []Sample) []bucket {
 		start = end
 	}
 	return result
+}
+
+func withinOneStep(buckets []bucket, resolution float64) bool {
+	low, high := buckets[0].used, buckets[0].used
+	for _, b := range buckets[1:] {
+		low, high = math.Min(low, b.used), math.Max(high, b.used)
+	}
+	return high-low <= resolution*1.01
 }
 
 func dominatedByOneIncrease(buckets []bucket) bool {

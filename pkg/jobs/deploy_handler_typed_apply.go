@@ -350,6 +350,20 @@ func CaptureStackOwnerEmail(ctx context.Context, payload map[string]interface{},
 	}
 }
 
+// ChooseStackOwnerEmail puts the Owner the person entered in the wizard before
+// the account that starts the rollout. A Homelab without a kombify account runs
+// as the computer itself, whose placeholder address is nobody's.
+func ChooseStackOwnerEmail(payload map[string]interface{}, config map[string]interface{}) {
+	owner, _ := config["owner"].(map[string]interface{})
+	if payload == nil || owner == nil || strings.TrimSpace(stringFromMap(owner, "source")) != "local" ||
+		strings.TrimSpace(stringFromMap(owner, "bootstrapMode")) == "none" {
+		return
+	}
+	if email := strings.TrimSpace(stringFromMap(owner, "email")); stackkitcommand.ValidOwnerEmail(email) {
+		payload[StackOwnerEmailPayloadKey] = email
+	}
+}
+
 // stackOwnerEmail returns the Owner email captured at dispatch, or the email
 // of a provision actor who is the Owner.
 func stackOwnerEmail(job *Job, ownerID string) string {
@@ -904,6 +918,13 @@ func runTypedStackKitPreApplySequence(ctx context.Context, lifecycle StackKitLif
 		request.Operation = operation
 		if operation != StackKitLifecycleInit {
 			request.ExpectedSpecHash = ""
+		} else if request.ExpectedSpecHash != "" || request.privilegedRouteSettlement || len(request.earlierSettlements) > 0 {
+			// The node holds a setup already. A first INIT gets no key: the
+			// server makes its own.
+			var err error
+			if request.CandidateSpecJSON, err = withHomeSignInKey(ctx, lifecycle, request, request.ExpectedSpecHash); err != nil {
+				return "", err
+			}
 		}
 		if operation != StackKitLifecycleInit && operation != StackKitLifecycleAdvancedTrustImport &&
 			operation != StackKitLifecycleAddressBind && request.BoundSpecPath != "" {
@@ -919,7 +940,7 @@ func runTypedStackKitPreApplySequence(ctx context.Context, lifecycle StackKitLif
 		})
 		var refused *typedStackKitOperationError
 		if operation == StackKitLifecycleInit && len(request.earlierSettlements) > 0 && errors.As(err, &refused) && refused.CompareAndSwapConflict() {
-			result, commandID, err = initOverEarlierSettlement(ctx, sender, jobID, request, release, err)
+			result, commandID, err = initOverEarlierSettlement(ctx, lifecycle, sender, jobID, request, release, err)
 		} else if operation == StackKitLifecycleInit && errors.As(err, &refused) && refused.CompareAndSwapConflict() {
 			result, commandID, err = initOverSavedSetup(ctx, lifecycle, sender, jobID, request, release, result, commandID, err)
 		}
@@ -933,7 +954,11 @@ func runTypedStackKitPreApplySequence(ctx context.Context, lifecycle StackKitLif
 				if err != nil {
 					return "", err
 				}
-				if err := lifecycle.CommitSpecCanonical(ctx, request, canonical); err != nil {
+				// Bound to the setup the owner chose, not to the copy that
+				// carries the home's sign-in key.
+				committed := request
+				committed.CandidateSpecJSON = baseRequest.CandidateSpecJSON
+				if err := lifecycle.CommitSpecCanonical(ctx, committed, canonical); err != nil {
 					return "", err
 				}
 			}
@@ -1178,10 +1203,12 @@ func commandInterrupted(err error) bool {
 	return err != nil && (strings.Contains(err.Error(), unwindResolvedNotApplied) || strings.Contains(err.Error(), unwindResolvedConverged))
 }
 
-// restartable reports that nothing refused the command: it ended on the clock
-// or was interrupted, and the next setup sends it again.
+// restartable reports that the next setup sends the command again and can
+// finish: it ended on the clock, was interrupted, or left parts to reconcile,
+// which is what a new Apply does.
 func (e *typedStackKitOperationError) restartable() bool {
-	return e.TimedOut() || e.Stalled() || commandInterrupted(e.Err)
+	return e.TimedOut() || e.Stalled() || commandInterrupted(e.Err) ||
+		strings.Contains(e.Error(), "product Apply requires reconciliation")
 }
 
 func stackKitResultTimedOut(result *agentpb.StackKitResult) bool {
@@ -1417,10 +1444,14 @@ func nodeAnsweredStackKitCommand(err error) bool {
 // of exactly the document it holds. So each choice sent before is offered until
 // the node recognizes its own, whose revision then lets the new one replace it. A
 // node that holds none of them keeps what it has.
-func initOverEarlierSettlement(ctx context.Context, sender StackKitCommandSender, jobID string, request StackKitLifecycleRequest, release stackkitrelease.Release, refused error) (*agentpb.StackKitResult, string, error) {
+func initOverEarlierSettlement(ctx context.Context, lifecycle StackKitLifecycleConfig, sender StackKitCommandSender, jobID string, request StackKitLifecycleRequest, release stackkitrelease.Release, refused error) (*agentpb.StackKitResult, string, error) {
 	for index := len(request.earlierSettlements) - 1; index >= 0; index-- {
 		held := request
 		held.CandidateSpecJSON = request.earlierSettlements[index]
+		var err error
+		if held.CandidateSpecJSON, err = withHomeSignInKey(ctx, lifecycle, held, ""); err != nil {
+			return nil, jobID + "-" + StackKitLifecycleInit, err
+		}
 		result, _, err := dispatchTypedStackKitOperation(ctx, sender, fmt.Sprintf("%s-earlier-choice-%d", jobID, index+1), held, release, nil)
 		if err != nil {
 			var failed *typedStackKitOperationError
@@ -1432,6 +1463,13 @@ func initOverEarlierSettlement(ctx context.Context, sender StackKitCommandSender
 		request.ExpectedSpecHash = strings.TrimSpace(result.GetWorkspaceRevision())
 		if !ValidRolloutRetryCurrentSpecHash(request.ExpectedSpecHash) {
 			break
+		}
+		saved, err := stackkitcommand.CommittedBaselineSpec(result)
+		if err == nil {
+			request.CandidateSpecJSON, err = withSignInKeyOf(saved, request.CandidateSpecJSON)
+		}
+		if err != nil {
+			return nil, jobID + "-" + StackKitLifecycleInit, fmt.Errorf("keep the home's sign-in key: %w", err)
 		}
 		return dispatchTypedStackKitOperation(ctx, sender, jobID+"-over-earlier-choice", request, release, nil)
 	}
@@ -1449,7 +1487,7 @@ var stackKitCurrentSpecHashPattern = regexp.MustCompile(`current spec hash: (sha
 // The node names that hash. It counts only when this homelab saved exactly
 // that document: a setup somebody else wrote stays, and the refusal with it.
 func initOverSavedSetup(ctx context.Context, lifecycle StackKitLifecycleConfig, sender StackKitCommandSender, jobID string, request StackKitLifecycleRequest, release stackkitrelease.Release, result *agentpb.StackKitResult, commandID string, refused error) (*agentpb.StackKitResult, string, error) {
-	if lifecycle.SavedSpecHash == nil || request.ExpectedSpecHash != "" || request.modern != nil ||
+	if lifecycle.SavedSpec == nil || request.ExpectedSpecHash != "" || request.modern != nil ||
 		request.privilegedRouteSettlement || request.AddressPrefix != "" || request.BoundSpecPath != "" {
 		return result, commandID, refused
 	}
@@ -1457,12 +1495,15 @@ func initOverSavedSetup(ctx context.Context, lifecycle StackKitLifecycleConfig, 
 	if current == nil {
 		return result, commandID, refused
 	}
-	saved, err := lifecycle.SavedSpecHash(ctx, request, current[1])
+	saved, err := lifecycle.SavedSpec(ctx, request, current[1])
 	if err != nil {
 		return result, commandID, fmt.Errorf("%w; the saved setups of this homelab cannot be read: %w", refused, err)
 	}
-	if !saved {
+	if saved == nil {
 		return result, commandID, refused
+	}
+	if request.CandidateSpecJSON, err = withSignInKeyOf(saved, request.CandidateSpecJSON); err != nil {
+		return result, commandID, fmt.Errorf("%w; the home's sign-in key cannot be kept: %w", refused, err)
 	}
 	request.ExpectedSpecHash = current[1]
 	return dispatchTypedStackKitOperation(ctx, sender, jobID+"-over-saved-setup", request, release, nil)

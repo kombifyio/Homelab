@@ -125,6 +125,9 @@ type WizardRunRouteConfig struct {
 	// LayoutAdvice revalidates and accepts layout recommendations a run
 	// carries. Nil refuses runs that carry one.
 	LayoutAdvice *layoutadvice.Service
+	// LANBridge returns the enabled private-LAN bridge of a Homelab that runs
+	// on a computer at home, with the pin of its certificate, or "" without one.
+	LANBridge func() (origin, pin string)
 }
 
 // WizardManagedRuntimeExpansion is the narrow adapter boundary from the

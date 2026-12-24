@@ -22,15 +22,26 @@
         SuppressOptionsUI="yes"
         LaunchTarget="$(var.InstallRoot)kombify\$(var.InstallDirectoryName)\kombify-homelab-client.exe"
         LaunchWorkingFolder="$(var.InstallRoot)kombify\$(var.InstallDirectoryName)" />
-      <!-- The setup follows the Windows display language: Burn looks for <LCID>\thm.wxl, then the
-           language's default region, then English. es-ES has two identifiers (modern and default). -->
+      <!-- The setup follows the Windows display languages: Burn looks for <LCID>\thm.wxl of the person's language, then
+           of its neutral form, then of the language Windows was installed in, and takes the theme's own English texts
+           only after those. So English is listed too (an English account on a German Windows got the German setup), and
+           every language also in its neutral form (Spanish of Mexico is not the language of the installation).
+           es-ES has two identifiers (modern and default). -->
+      <Payload Name="1033\thm.wxl" SourceFile="$(sys.SOURCEFILEDIR)loc\en-us.wxl" />
+      <Payload Id="SetupTextsEnglish9" Name="9\thm.wxl" SourceFile="$(sys.SOURCEFILEDIR)loc\en-us.wxl" />
       <Payload Name="1031\thm.wxl" SourceFile="$(sys.SOURCEFILEDIR)loc\de-de.wxl" />
+      <Payload Id="SetupTextsGerman7" Name="7\thm.wxl" SourceFile="$(sys.SOURCEFILEDIR)loc\de-de.wxl" />
       <Payload Name="3082\thm.wxl" SourceFile="$(sys.SOURCEFILEDIR)loc\es-es.wxl" />
-      <Payload Id="SetupTextsSpanishDefault" Name="1034\thm.wxl" SourceFile="$(sys.SOURCEFILEDIR)loc\es-es.wxl" />
+      <Payload Id="SetupTextsSpanish1034" Name="1034\thm.wxl" SourceFile="$(sys.SOURCEFILEDIR)loc\es-es.wxl" />
+      <Payload Id="SetupTextsSpanish10" Name="10\thm.wxl" SourceFile="$(sys.SOURCEFILEDIR)loc\es-es.wxl" />
       <Payload Name="1036\thm.wxl" SourceFile="$(sys.SOURCEFILEDIR)loc\fr-fr.wxl" />
+      <Payload Id="SetupTextsFrench12" Name="12\thm.wxl" SourceFile="$(sys.SOURCEFILEDIR)loc\fr-fr.wxl" />
       <Payload Name="1025\thm.wxl" SourceFile="$(sys.SOURCEFILEDIR)loc\ar-sa.wxl" />
+      <Payload Id="SetupTextsArabic1" Name="1\thm.wxl" SourceFile="$(sys.SOURCEFILEDIR)loc\ar-sa.wxl" />
       <Payload Name="1081\thm.wxl" SourceFile="$(sys.SOURCEFILEDIR)loc\hi-in.wxl" />
+      <Payload Id="SetupTextsHindi57" Name="57\thm.wxl" SourceFile="$(sys.SOURCEFILEDIR)loc\hi-in.wxl" />
       <Payload Name="2052\thm.wxl" SourceFile="$(sys.SOURCEFILEDIR)loc\zh-cn.wxl" />
+      <Payload Id="SetupTextsChinese4" Name="4\thm.wxl" SourceFile="$(sys.SOURCEFILEDIR)loc\zh-cn.wxl" />
     </BootstrapperApplication>
     <Chain>
       <MsiPackage SourceFile="$(var.MsiPath)" />

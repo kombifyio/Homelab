@@ -10,10 +10,12 @@ import (
 	"os/exec"
 	"regexp"
 	"runtime"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
 	"time"
+	"unicode"
 
 	agentpb "github.com/kombifyio/homelab/pkg/api/agentpb"
 	"github.com/kombifyio/homelab/pkg/ril/nodeproof"
@@ -46,6 +48,8 @@ const (
 	hostCodePrecheckFailed     = "precheck_failed"
 	hostCodeReadbackFailed     = "readback_failed"
 	hostCodeStateNotReached    = "state_not_reached"
+	hostCodeJournalUnavailable = "journal_unavailable"
+	hostCodeJournalReadFailed  = "journal_read_failed"
 )
 
 // hostOperationRefusal is a refusal before any change: the node is unchanged.
@@ -92,6 +96,8 @@ func executeHostOperation(ctx context.Context, command *agentpb.StackKitCommand,
 		data, err = runSystemdAction(runCtx, command)
 	case agentpb.StackKitOperation_STACKKIT_OPERATION_HOST_CONTAINER_PACKAGES:
 		data, err = readContainerPackages(runCtx, command)
+	case agentpb.StackKitOperation_STACKKIT_OPERATION_HOST_UNIT_JOURNAL:
+		data, err = readUnitJournal(runCtx, command)
 	default:
 		err = fmt.Errorf("unsupported Guard host operation %s", command.Operation.String())
 	}
@@ -159,9 +165,15 @@ func (f *hostOperationFailure) Unwrap() error { return f.err }
 // runHostTool runs one executable with fixed argv and a minimal environment. The
 // locale is pinned so numbers and states parse the same on every node.
 func runHostTool(ctx context.Context, name string, args ...string) ([]byte, error) {
+	stdout, _, err := runHostToolNotices(ctx, name, args...)
+	return stdout, err
+}
+
+// runHostToolNotices also returns what a successful tool wrote to stderr.
+func runHostToolNotices(ctx context.Context, name string, args ...string) ([]byte, string, error) {
 	path, err := exec.LookPath(name)
 	if err != nil {
-		return nil, &hostOperationFailure{code: hostCodeEngineUnavailable, err: fmt.Errorf("%s is not available on this node", name)}
+		return nil, "", &hostOperationFailure{code: hostCodeEngineUnavailable, err: fmt.Errorf("%s is not available on this node", name)}
 	}
 	process := exec.CommandContext(ctx, path, args...) // #nosec G204 -- fixed executable names and validated, flag-free arguments.
 	process.Env = []string{"LC_ALL=C", "LANG=C", "PATH=" + os.Getenv("PATH")}
@@ -173,9 +185,9 @@ func runHostTool(ctx context.Context, name string, args ...string) ([]byte, erro
 		if message == "" {
 			message = err.Error()
 		}
-		return stdout.Bytes(), fmt.Errorf("%s %s failed: %s", name, args[0], message)
+		return stdout.Bytes(), "", fmt.Errorf("%s %s failed: %s", name, args[0], message)
 	}
-	return stdout.Bytes(), nil
+	return stdout.Bytes(), stderr.String(), nil
 }
 
 type limitedWriter struct {
@@ -385,7 +397,7 @@ func runContainerAction(ctx context.Context, command *agentpb.StackKitCommand) (
 }
 
 type unitFacts struct {
-	load, active string
+	id, load, active string
 	// names are the unit's id and aliases; related are the units that require
 	// or are bound to it, which stop together with it, and the units it
 	// conflicts with, which its start stops.
@@ -409,7 +421,10 @@ func readUnit(ctx context.Context, unit string) (unitFacts, error) {
 			facts.load = value
 		case "ActiveState":
 			facts.active = value
-		case "Id", "Names":
+		case "Id":
+			facts.id = value
+			facts.names = append(facts.names, value)
+		case "Names":
 			facts.names = append(facts.names, strings.Fields(value)...)
 		case "RequiredBy", "BoundBy", "ConsistsOf", "Conflicts", "ConflictedBy":
 			facts.related = append(facts.related, strings.Fields(value)...)
@@ -478,4 +493,188 @@ func runSystemdAction(ctx context.Context, command *agentpb.StackKitCommand) (st
 	return stackkitcommand.HostOperationData{Receipt: &stackkitcommand.HostActionReceipt{
 		Target: unit, Action: action, StateBefore: before, StateAfter: after,
 	}}, nil
+}
+
+// readUnitJournal reads the recent journal of one service unit. The caller
+// chooses the unit, an entry count and a look-back window; the argv is fixed.
+// It never changes the node.
+func readUnitJournal(ctx context.Context, command *agentpb.StackKitCommand) (stackkitcommand.HostOperationData, error) {
+	unit := command.HostTarget
+	if !installedTool("systemctl") || !installedTool("journalctl") {
+		return stackkitcommand.HostOperationData{}, &hostOperationRefusal{code: hostCodeJournalUnavailable, message: "this node has no systemd journal"}
+	}
+	facts, err := readUnit(ctx, unit)
+	if err != nil {
+		if strings.Contains(err.Error(), "not been booted with systemd") {
+			return stackkitcommand.HostOperationData{}, &hostOperationRefusal{code: hostCodeJournalUnavailable, message: "this node does not run systemd"}
+		}
+		return stackkitcommand.HostOperationData{}, err
+	}
+	// Any other load state (masked, bad-setting, error) is a unit whose journal
+	// explains it.
+	if facts.load == "not-found" {
+		return stackkitcommand.HostOperationData{}, &hostOperationRefusal{code: hostCodeUnitNotFound, message: "unit " + unit + " is not-found"}
+	}
+	// The journal knows a unit by its id only, never by an alias such as
+	// sshd.service for ssh.service.
+	id := unit
+	if stackkitcommand.ValidHostUnit(facts.id) {
+		id = facts.id
+	}
+	limit, sinceMinutes := stackkitcommand.HostJournalBounds(command)
+	// Newest first, so the output bound cuts the oldest entries; one entry more
+	// than asked tells whether older ones were left out.
+	output, err := runHostTool(ctx, "journalctl", "--unit="+id, "--since=-"+strconv.Itoa(sinceMinutes)+"min",
+		"--lines="+strconv.Itoa(limit+1), "--reverse", "--no-pager", "--output=json", "--output-fields=MESSAGE,PRIORITY,SYSLOG_IDENTIFIER,_PID")
+	if err != nil {
+		return stackkitcommand.HostOperationData{}, &hostOperationFailure{code: hostCodeJournalReadFailed, err: err}
+	}
+	if len(bytes.TrimSpace(output)) == 0 {
+		// The JSON output says nothing about a node without any journal; this
+		// read does, so a missing journal is never reported as a quiet unit.
+		_, notices, err := runHostToolNotices(ctx, "journalctl", "--disk-usage", "--no-pager")
+		if err != nil {
+			return stackkitcommand.HostOperationData{}, &hostOperationFailure{code: hostCodeJournalReadFailed, err: err}
+		}
+		if strings.Contains(notices, "No journal files were found") {
+			return stackkitcommand.HostOperationData{}, &hostOperationRefusal{code: hostCodeJournalUnavailable, message: "this node keeps no systemd journal"}
+		}
+	}
+	entries, truncated := parseUnitJournal(output, limit)
+	return stackkitcommand.HostOperationData{
+		Journal: &stackkitcommand.HostUnitJournal{
+			Unit: unit, LoadState: facts.load, ActiveState: facts.active, SinceMinutes: sinceMinutes, Entries: entries,
+		},
+		Truncated: truncated || len(output) >= hostOperationOutputLimit,
+	}, nil
+}
+
+// parseUnitJournal reads `journalctl --output=json --reverse` and returns at
+// most limit redacted entries, oldest first. truncated reports entries left out.
+func parseUnitJournal(output []byte, limit int) (entries []stackkitcommand.HostJournalEntry, truncated bool) {
+	entries = make([]stackkitcommand.HostJournalEntry, 0, limit)
+	for _, line := range bytes.Split(output, []byte("\n")) {
+		if line = bytes.TrimSpace(line); len(line) == 0 || line[0] != '{' {
+			continue
+		}
+		var record struct {
+			Realtime   string          `json:"__REALTIME_TIMESTAMP"`
+			Message    json.RawMessage `json:"MESSAGE"`
+			Priority   json.RawMessage `json:"PRIORITY"`
+			Identifier json.RawMessage `json:"SYSLOG_IDENTIFIER"`
+			PID        json.RawMessage `json:"_PID"`
+		}
+		micros := int64(0)
+		err := json.Unmarshal(line, &record)
+		if err == nil {
+			micros, err = strconv.ParseInt(record.Realtime, 10, 64)
+		}
+		if err != nil || len(entries) == limit {
+			truncated = true
+			continue
+		}
+		entry := stackkitcommand.HostJournalEntry{Timestamp: time.UnixMicro(micros).UTC()}
+		entry.Message, entry.Shortened = journalText(record.Message)
+		entry.Identifier, _ = journalText(record.Identifier)
+		if text, _ := journalText(record.Priority); len(text) == 1 && text[0] >= '0' && text[0] <= '7' {
+			priority := int(text[0] - '0')
+			entry.Priority = &priority
+		}
+		if text, _ := journalText(record.PID); text != "" {
+			entry.PID, _ = strconv.Atoi(text)
+		}
+		entries = append(entries, entry)
+	}
+	slices.Reverse(entries)
+	redactJournal(entries)
+	total := 0
+	for i := len(entries) - 1; i >= 0; i-- {
+		if total += len(entries[i].Message); total > stackkitcommand.HostJournalTextMaxBytes {
+			return entries[i+1:], true
+		}
+	}
+	return entries, truncated
+}
+
+// journalText decodes one journal field: a string, a byte array when it holds
+// unprintable bytes, an array of values when the field repeats, or null when it
+// is larger than journalctl prints (withheld). Terminal sequences and control
+// characters are removed first, so they cannot split a secret past the
+// redaction.
+func journalText(raw json.RawMessage) (text string, withheld bool) {
+	if len(raw) == 0 {
+		return "", false
+	}
+	var values []json.RawMessage
+	var numbers []int
+	switch {
+	case string(raw) == "null":
+		return "", true
+	case json.Unmarshal(raw, &text) == nil:
+	case json.Unmarshal(raw, &numbers) == nil:
+		decoded := make([]byte, len(numbers))
+		for i, number := range numbers {
+			decoded[i] = byte(number)
+		}
+		text = string(decoded)
+	case json.Unmarshal(raw, &values) == nil:
+		parts := make([]string, 0, len(values))
+		for _, value := range values {
+			// A repeated field holds no further repetition.
+			var part string
+			if json.Unmarshal(value, &part) != nil {
+				withheld = true
+				continue
+			}
+			parts = append(parts, part)
+		}
+		text = strings.Join(parts, "\n")
+	}
+	text = terminalSequencePattern.ReplaceAllString(strings.ToValidUTF8(text, "\uFFFD"), "")
+	return strings.TrimSpace(strings.Map(func(r rune) rune {
+		if r != '\n' && r != '\t' && unicode.IsControl(r) {
+			return -1
+		}
+		return r
+	}, text)), withheld
+}
+
+var (
+	terminalSequencePattern = regexp.MustCompile(`\x1b\[[0-?]*[ -/]*[@-~]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)?`)
+	keyBlockBeginPattern    = regexp.MustCompile(`-----BEGIN [A-Z ]*PRIVATE KEY-----`)
+	keyBlockEndPattern      = regexp.MustCompile(`-----END [A-Z ]*PRIVATE KEY-----`)
+	keyBlockBodyPattern     = regexp.MustCompile(`^(?:[A-Za-z0-9+/=\s]+|(?:Proc-Type|DEK-Info):.*)$`)
+)
+
+// redactJournal replaces the secrets of the messages in place and bounds them.
+// The journal stores each printed line as its own entry, so a private key
+// spreads over many; its body lines are redacted as well.
+func redactJournal(entries []stackkitcommand.HostJournalEntry) {
+	inKey := false
+	for i := range entries {
+		entry := &entries[i]
+		message := entry.Message
+		switch {
+		case inKey && keyBlockEndPattern.MatchString(message):
+			inKey = false
+			message = "[REDACTED]" + message[keyBlockEndPattern.FindStringIndex(message)[0]:]
+		case inKey && keyBlockBodyPattern.MatchString(message):
+			entry.Message = "[REDACTED]"
+			continue
+		case keyBlockBeginPattern.MatchString(message) && !keyBlockEndPattern.MatchString(message):
+			inKey = true
+			message = message[:keyBlockBeginPattern.FindStringIndex(message)[1]] + "[REDACTED]"
+		}
+		var cut bool
+		entry.Message, cut = boundedJournalText(secrets.Redact(message), stackkitcommand.HostJournalMessageMaxBytes)
+		entry.Shortened = entry.Shortened || cut
+		entry.Identifier, _ = boundedJournalText(secrets.Redact(entry.Identifier), 128)
+	}
+}
+
+func boundedJournalText(text string, limit int) (string, bool) {
+	if len(text) <= limit {
+		return text, false
+	}
+	return strings.ToValidUTF8(text[:limit], ""), true
 }

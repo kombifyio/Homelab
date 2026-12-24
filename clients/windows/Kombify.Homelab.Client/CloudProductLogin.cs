@@ -87,7 +87,11 @@ internal sealed partial class ClientWindow
             var markerPath = ProductIdentityMarkerPath();
             if (File.Exists(markerPath) && File.ReadAllText(markerPath).Trim() != identityHash)
                 await ClearLocalProductSessionAsync();
+            // What an earlier sign-out still deletes would take this session along.
+            await Task.WhenAny(_profileClearing, Task.Delay(Timeout.Infinite, token));
             token.ThrowIfCancellationRequested();
+            if (File.Exists(markerPath) && File.ReadAllText(markerPath).Trim() != identityHash)
+                throw new InvalidOperationException("The previous account's data could not be removed.");
             if (!File.Exists(markerPath))
             {
                 Directory.CreateDirectory(Path.GetDirectoryName(markerPath)!);
@@ -104,13 +108,22 @@ internal sealed partial class ClientWindow
             token.ThrowIfCancellationRequested();
             SaveDeviceAccount(account);
             ForgetGatewayToken();
+            if (!deviceSignIn)
+            {
+                if (_deviceSignIn is { } follower) _ = follower.SignedInInteractivelyAsync(account);
+                // A machine that runs only this client enrolls its own key now, through this product's server
+                // (desktop-device-sign-in.v2.md §4 "Server programs", ClientWindow.DeviceEnrollment.cs): after the
+                // state names the account, and never a part of this sign-in's outcome.
+                _deviceEnrollment = EnrollDeviceAsync(account);
+            }
+            // The dashboard shows nothing before it has its API token, so the sign-in page stays until the shell holds
+            // one, for a bounded time; a refusal ends the wait at once.
+            var session = _productSessionEpoch;
+            NavigateHtml(RenderProgress(ShellText.Get("SigningInTitle")));
+            await Task.WhenAny(GatewayTokenForDocumentAsync(session, fresh: false), Task.Delay(FirstTokenPageWait));
+            // A sign-out or another account meanwhile has its own page.
+            if (IsDisposed || session != _productSessionEpoch) return account;
             _webView.CoreWebView2.Navigate(new Uri(ProductOrigin, "/dashboard").ToString());
-            if (!deviceSignIn && _deviceSignIn is { } follower)
-                _ = follower.SignedInInteractivelyAsync(account);
-            // A machine that runs only this client enrolls its own key now, through this product's server
-            // (desktop-device-sign-in.v2.md §4 "Server programs", ClientWindow.DeviceEnrollment.cs): detached,
-            // after the state names the account, and never a part of this sign-in's outcome.
-            if (!deviceSignIn) _ = EnrollDeviceAsync(account);
             return account;
         }
         catch (Exception error) when (error is not OutOfMemoryException)
@@ -423,7 +436,7 @@ internal sealed partial class ClientWindow
                 await RestoreProductCookiesAsync(previous);
                 return DeviceBinding.Unconfirmed;
             }
-            ForgetGatewayToken(); // the shell's token belonged to the previous cookie value
+            ProductSessionRenewed();
             return DeviceBinding.Bound;
         }
         catch (DeviceSignInRefusedException refusal) when (refusal.Refusal.DeviceGone)

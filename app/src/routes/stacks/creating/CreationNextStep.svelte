@@ -18,6 +18,9 @@
   // or go on to the homelab. Everything else on the finished page is detail.
   const connectServer = $derived(creation.installCommandVisible);
   const managed = $derived(creation.serverProvisioningMode === "kombify-cloud");
+  // On the person's own server the setup runs only after their review: a run
+  // that has just prepared it leads there, one that has finished it does not.
+  const installed = $derived(managed || creation.homelabInstalled);
   // A verified Modern Homelab: the passkey at home is left, or nothing is.
   const modern = $derived(connectServer ? null : creation.modernOutcome);
 
@@ -60,7 +63,7 @@
       {tr("stack.link.done.passkeyHeadline")}
     {:else if modern === "done"}
       {tr("stack.link.done.openHeadline")}
-    {:else if managed}
+    {:else if installed}
       {tr("creation.next.openHeadline")}
     {:else}
       {tr("creation.next.reviewHeadline")}
@@ -73,7 +76,7 @@
       <!-- Only while Verify saw the cloud server waiting for the person's
            first passkey at home (design 5.1 step 7). -->
       {tr("stack.link.done.passkeyBody")}
-    {:else if managed || modern === "done"}
+    {:else if installed || modern === "done"}
       {tr("creation.next.openBody")}
     {:else}
       {tr("creation.next.reviewBody")}
@@ -133,7 +136,7 @@
       ? tr("creation.next.dashboard")
       : managed
         ? tr("ui.stacksCreating.openOperations")
-        : connectServer
+        : connectServer || installed
           ? tr("creation.next.dashboard")
           : tr("creation.next.review")}
   </button>

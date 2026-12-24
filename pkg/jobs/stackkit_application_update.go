@@ -362,6 +362,30 @@ func requireApplicationUpdateRelease(release stackkitrelease.Release, operation 
 	return nil
 }
 
+// ErrHomeCannotUpdateApplications refuses an application update or database
+// move on a home whose installed StackKits release cannot carry it out.
+var ErrHomeCannotUpdateApplications = errors.New("this update needs a newer version of your home's software; update the home first; nothing was changed")
+
+// HomeRunsApplicationUpdates reports whether the StackKits release installed on
+// the agent's node carries out application updates and database moves. A node
+// without a reported or recorded release, or with an unfinished upgrade, does not.
+func HomeRunsApplicationUpdates(ctx context.Context, tenantID, agentID string) bool {
+	node, _ := ReadNodeStackKitRelease(ctx, tenantID, agentID)
+	return node.RunsApplicationUpdates()
+}
+
+// RunsApplicationUpdates reports whether the installed release carries out
+// application updates and database moves. A Guard that failed to check its
+// installation reports no release and keeps the installed one, so the recorded
+// release answers then.
+func (n NodeStackKitRelease) RunsApplicationUpdates() bool {
+	installed := n.InstalledVersion()
+	if n.Observed == nil && n.Unfinished == "" {
+		installed = stackKitReleaseTagOrEmpty(n.Recorded)
+	}
+	return stackkitcommand.ReleaseAtLeast(installed, stackkitcommand.MinApplicationUpdateRelease)
+}
+
 // issueApplicationUpdateCapability mints the one application-release.update
 // capability of this update: the deployment's StackKit stack and local Owner
 // from its trust binding, and exactly the admitted use case, release tag,

@@ -148,6 +148,19 @@
     <InstallUISequence>
       <Custom Action="OpenHomelab" After="ExecuteAction" Condition="NOT REMOVE" />
     </InstallUISequence>
+
+    <!-- The installers the client keeps for updates (%LOCALAPPDATA%\kombify\...\updates) go with the program: nothing
+         else ever deletes them. An update removes the old version too, and so does a rollback; neither may lose them:
+         the first has UPGRADINGPRODUCTCODE, the second is known to the client (ClientUpdater.RemoveSetupCopies). -->
+    <CustomAction
+      Id="RemoveSetupCopies"
+      Directory="INSTALLFOLDER"
+      ExeCommand="&quot;[INSTALLFOLDER]kombify-homelab-client.exe&quot; --remove-setup-copies"
+      Execute="immediate"
+      Return="ignore" />
+    <InstallExecuteSequence>
+      <Custom Action="RemoveSetupCopies" Before="InstallInitialize" Condition="REMOVE = &quot;ALL&quot; AND NOT UPGRADINGPRODUCTCODE" />
+    </InstallExecuteSequence>
 <?endif?>
 
     <Icon Id="HomelabIcon" SourceFile="$(var.StageDir)\Assets\kombify-navy.ico" />

@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/kombifyio/homelab/pkg/api/agentpb"
+	"github.com/kombifyio/homelab/pkg/stackkitcommand"
 )
 
 const (
@@ -32,10 +33,19 @@ const (
 // StackKits lifecycle lock. StackKits takes that lock before it changes anything.
 var errStackKitServerBusy = errors.New("the server is busy with other work, usually its backup")
 
+// serverStayedBusy is the failure of a change that waited in vain.
+func serverStayedBusy() error {
+	return fmt.Errorf("the change did not start, try again later: %w", errStackKitServerBusy)
+}
+
 // stackKitServerBusy recognizes that refusal in the pinned CLI's error text;
-// StackKits gives it no reason code.
+// StackKits gives it no reason code. A server the installer still prepares is
+// busy too: its Guard refuses the command before it starts.
 func stackKitServerBusy(result *agentpb.StackKitResult) bool {
-	return result != nil && !result.Success &&
+	if result == nil || result.Success {
+		return false
+	}
+	return strings.Contains(result.Stderr, stackkitcommand.ErrHostPreparation.Error()) ||
 		strings.Contains(result.Stderr, "acquire exclusive lifecycle mutation lock: ") && strings.Contains(result.Stderr, "output lock busy")
 }
 
@@ -56,7 +66,7 @@ func whenServerIdle(ctx context.Context, show func(step string), run func(attemp
 		}
 		if time.Now().Add(stackKitServerBusyPoll).After(deadline) {
 			show(StepServerStayedBusy)
-			return fmt.Errorf("the change did not start, try again later: %w", err)
+			return serverStayedBusy()
 		}
 		show(StepServerBusy)
 		timer := time.NewTimer(stackKitServerBusyPoll)
@@ -68,6 +78,34 @@ func whenServerIdle(ctx context.Context, show func(step string), run func(attemp
 		case <-timer.C:
 		}
 	}
+}
+
+type serverWaitKey struct{}
+
+// withServerWait lets the lifecycle commands of a job wait while its server is
+// busy. The job shows the wait as its step.
+func withServerWait(ctx context.Context, job *Job, q *Queue) context.Context {
+	var before *JobSnapshot
+	return context.WithValue(ctx, serverWaitKey{}, func(busy bool) {
+		switch {
+		case busy && before == nil:
+			snapshot := job.Snapshot()
+			before = &snapshot
+			job.setStep(StepServerBusy)
+			q.UpdateProgress(job.ID, snapshot.Progress, "The server is busy, usually with its backup. This starts when that is done.")
+		case !busy && before != nil:
+			job.setStep(before.Step)
+			q.UpdateProgress(job.ID, before.Progress, before.Message)
+			before = nil
+		}
+	})
+}
+
+// serverWaitFrom returns what shows the wait, or nil when the caller does not
+// want its commands to wait.
+func serverWaitFrom(ctx context.Context) func(busy bool) {
+	show, _ := ctx.Value(serverWaitKey{}).(func(busy bool))
+	return show
 }
 
 // waitForStackKitServer waits one poll interval, or until the change is cut

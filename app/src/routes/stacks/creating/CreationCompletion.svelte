@@ -108,7 +108,9 @@
   />
 {/if}
 
-{#if creation.stackId && (creation.ownerSeedExpected || creation.stackKitHandoff)}
+<!-- A finished setup always offers the owner's first sign-in: this page may
+     have been opened from the dashboard and know nothing of the wizard. -->
+{#if creation.stackId && (creation.ownerSeedExpected || creation.stackKitHandoff || creation.homelabInstalled)}
   <OwnerAccessGuide
     route={creation.serverProvisioningMode === "kombify-cloud" ? "managed" : "existing"}
   />

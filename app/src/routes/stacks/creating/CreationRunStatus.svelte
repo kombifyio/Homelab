@@ -5,9 +5,11 @@
   import GuardReadinessLadder from "#lib/components/guard/GuardReadinessLadder.svelte";
   import { authStore } from "#lib/stores/auth.svelte.js";
   import WalletServerAccessPicker from "#lib/kombify-wallet/components/WalletServerAccessPicker.svelte";
+  import HomelabReachHelp from "#lib/components/HomelabReachHelp.svelte";
 
   // Hosted: the server access item to rebind the stack to on the next retry.
   let rebindItemId = $state("");
+  let newSshPassword = $state("");
 </script>
 
 <!-- Cards that need the user while the run waits: an overdue managed
@@ -261,12 +263,30 @@
           class="mt-3 text-sm text-muted-foreground"
           data-testid="remote-ssh-enrollment-message"
         >
-          {creation.remoteEnrollmentMessage ||
-            tr("ui.stacksCreatingCreationRunStatus.connectingToYourNodeOver")}
+          {creation.remoteEnrollmentStepText}
         </p>
       </div>
     {:else if creation.remoteEnrollmentFailed}
       <div class="mt-5">
+        {#if creation.homelabUnreachable}
+          <div class="mb-4"><HomelabReachHelp titled={false} /></div>
+        {/if}
+        {#if creation.sshSignInRejected && authStore.walletSource !== "kombify"}
+          <label class="mb-4 block max-w-md text-sm" for="remote-ssh-new-password">
+            <span class="font-medium text-foreground"
+              >{tr("wizard.server.remote.password")}</span
+            >
+            <input
+              id="remote-ssh-new-password"
+              type="password"
+              autocomplete="off"
+              class="mt-2 w-full rounded-lg border border-border bg-input px-3 py-2 text-foreground outline-none focus:border-primary focus:ring-2 focus:ring-primary/30"
+              bind:value={newSshPassword}
+              disabled={creation.retryingRollout}
+              data-testid="remote-ssh-new-password"
+            />
+          </label>
+        {/if}
         {#if authStore.walletSource === "kombify"}
           <div class="mb-4 max-w-md" data-testid="remote-ssh-rebind">
             <WalletServerAccessPicker
@@ -286,7 +306,10 @@
           class="inline-flex items-center justify-center gap-2 whitespace-nowrap rounded-lg px-3 py-1.5 text-sm font-medium disabled:pointer-events-none disabled:opacity-50"
           disabled={creation.retryingRollout}
           onclick={() =>
-            creation.retryRemoteSSHEnrollment(rebindItemId || undefined)}
+            creation.retryRemoteSSHEnrollment(
+              rebindItemId || undefined,
+              newSshPassword || undefined,
+            )}
           data-testid="remote-ssh-enrollment-retry"
         >
           {creation.retryingRollout
@@ -295,20 +318,12 @@
                 "ui.stacksCreatingCreationRunStatus.retryConnectionOnSavedServer",
               )}
         </button>
-        {#if creation.pairingRecoveryError}
-          <p
-            class="mt-2 text-xs text-destructive"
-            data-testid="remote-ssh-enrollment-retry-error"
-          >
-            {creation.pairingRecoveryError}
-          </p>
-        {/if}
       </div>
     {/if}
     <GuardReadinessLadder
       server={creation.connectedServer}
       stackId={creation.stackId}
-      pairingError={creation.pairingRecoveryError}
+      overSsh
     />
 
     {#if creation.connectionPollError}
@@ -335,7 +350,9 @@
             {tr("ui.stacksCreatingCreationRunStatus.pairingCommandReady")}
           </h2>
           <p class="mt-2 max-w-2xl text-sm text-muted-foreground">
-            {tr("ui.stacksCreatingCreationRunStatus.runThisOneLinerOn")}
+            {creation.creationOperation === "add-server"
+              ? tr("ui.stacksCreatingCreationRunStatus.runThisOneLinerOn")
+              : tr("ui.stacksCreatingCreationRunStatus.runThisOnYourServer")}
           </p>
         {/if}
       </div>
@@ -375,6 +392,15 @@
       error={creation.pairingRecoveryError}
       onRenew={creation.recoverPairingCommand}
     />
+
+    {#if creation.lanPin}
+      <details class="mt-4 max-w-3xl" data-testid="connect-not-reporting">
+        <summary class="cursor-pointer text-sm font-medium text-foreground"
+          >{tr("connect.reach.notReporting")}</summary
+        >
+        <div class="mt-3"><HomelabReachHelp titled={false} /></div>
+      </details>
+    {/if}
 
     {#if !creation.connectAddressMissing}
       <GuardReadinessLadder
