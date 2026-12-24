@@ -7,6 +7,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/kombifyio/homelab/internal/stackkitrelease"
 	"github.com/kombifyio/homelab/pkg/agentcontrol"
 	"github.com/kombifyio/homelab/pkg/api/agentpb"
 	"github.com/kombifyio/homelab/pkg/backupstore"
@@ -235,7 +236,40 @@ func copyRemotely(ctx context.Context, cfg *ProvisionConfig, job *Job, payload B
 	if err != nil {
 		return nil, "", fmt.Errorf("%s for stack %s: %w", base.Operation, base.StackID, err)
 	}
-	return remoteCopyOutcome(command, result, runs)
+	copied, backup, err = remoteCopyOutcome(command, result, runs)
+	var refused *remoteCopyError
+	if !runs || !errors.As(err, &refused) || refused.cause != remoteCopyFailedReason {
+		return copied, backup, err
+	}
+	if own := copyOfRun(ctx, cfg, job, base, *release); own != nil {
+		return own, backup, nil
+	}
+	return nil, backup, err
+}
+
+// copyOfRun asks the server for the copy of a run that reported it as failed.
+// StackKits up to v0.69.19 gives the copy 30 seconds to begin, and on a slower
+// server the copy begins later and goes on by itself. Nil means that the server
+// does not know better, and the run's own answer stands.
+func copyOfRun(ctx context.Context, cfg *ProvisionConfig, job *Job, base StackKitLifecycleRequest, release stackkitrelease.Release) *stackkitcommand.RemoteCopy {
+	base.Operation, base.OwnerApproved, base.remoteCopy = StackKitLifecycleBackupStatus, false, nil
+	request, err := NormalizeStackKitLifecycleRequest(base)
+	if err != nil {
+		return nil
+	}
+	command, err := stackKitLifecycleCommand(strings.TrimSpace(job.ID)+"-copy", request, release)
+	if err != nil {
+		return nil
+	}
+	result, err := sendStackKitCommandBoundedForTenant(ctx, cfg.StackKitCommander, base.TenantID, base.AgentID, command)
+	if err != nil {
+		return nil
+	}
+	copied, _, err := remoteCopyOutcome(command, result, false)
+	if err != nil || copied.OperationID != strings.TrimSpace(job.ID) {
+		return nil
+	}
+	return copied
 }
 
 // remoteCopyOutcome reads what the server answered to the run or the status.

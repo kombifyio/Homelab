@@ -31,7 +31,7 @@ func RegisterTunnelRoutes(r *httpx.Router, resolver *tunnel.RegistryURLResolver,
 		ctx, cancel := context.WithTimeout(e.Request.Context(), 90*time.Second)
 		defer cancel()
 
-		url, err := resolver.GetRegistryURL(ctx)
+		url, err := connectAddress(ctx, resolver)
 		if err != nil {
 			return httpx.Error(e, http.StatusInternalServerError, ksapi.ErrCodeInternal, err.Error(), nil)
 		}
@@ -40,9 +40,12 @@ func RegisterTunnelRoutes(r *httpx.Router, resolver *tunnel.RegistryURLResolver,
 			"url":             url,
 			"mode":            string(resolver.GetCurrentMode()),
 			"connect_command": tunnel.ConnectCommand(url),
+			"address_missing": resolver.AddressMissing(url),
 		}
 		if pin := resolver.LocalBridgePin(url); pin != "" {
 			response["lan_pin"] = pin
+			response["connect_command"] = ""
+		} else if response["address_missing"] == true {
 			response["connect_command"] = ""
 		}
 		return httpx.Success(e, http.StatusOK, response)
@@ -164,6 +167,16 @@ func RegisterTunnelRoutes(r *httpx.Router, resolver *tunnel.RegistryURLResolver,
 	})
 }
 
+// connectAddress resolves the address servers connect to. A self-hosted
+// installation that has none at all answers "", which AddressMissing reports.
+func connectAddress(ctx context.Context, resolver *tunnel.RegistryURLResolver) (string, error) {
+	url, err := resolver.GetRegistryURL(ctx)
+	if errors.Is(err, tunnel.ErrNoValidURL) && resolver.AddressMissing("") {
+		return "", nil
+	}
+	return url, err
+}
+
 // tunnelInstallCommand answers the install commands for a new server. A
 // caller that names no pairing token gets a fresh one minted for it, so an
 // agent never handles a token it did not receive from Homelab.
@@ -201,6 +214,16 @@ func tunnelInstallCommand(e *httpx.Event, resolver *tunnel.RegistryURLResolver, 
 	ctx, cancel := context.WithTimeout(e.Request.Context(), 90*time.Second)
 	defer cancel()
 
+	if connect {
+		registryURL, err := connectAddress(ctx, resolver)
+		if err != nil {
+			return httpx.Error(e, http.StatusInternalServerError, ksapi.ErrCodeInternal, "Connection origin is unavailable", nil)
+		}
+		if resolver.AddressMissing(registryURL) {
+			return httpx.Success(e, http.StatusOK, map[string]any{"command": "", "registry_url": registryURL, "address_missing": true})
+		}
+	}
+
 	var minted *trust.MintedStackPairing
 	if req.Token == "" {
 		// No token is minted for a command that cannot be generated.
@@ -228,13 +251,17 @@ func tunnelInstallCommand(e *httpx.Event, resolver *tunnel.RegistryURLResolver, 
 		if err != nil {
 			return httpx.Error(e, http.StatusInternalServerError, ksapi.ErrCodeInternal, "Connection origin is unavailable", nil)
 		}
+		command, pin := tunnel.ConnectCommand(registryURL), resolver.LocalBridgePin(registryURL)
+		if pin != "" {
+			command = ""
+		}
 		e.Response.Header().Set("Cache-Control", "no-store")
 		return httpx.Success(e, http.StatusOK, map[string]any{
-			"command":      tunnel.ConnectCommand(registryURL),
+			"command":      command,
 			"pairing":      minted.Token,
 			"expires_at":   minted.ExpiresAt,
 			"registry_url": registryURL,
-			"lan_pin":      resolver.LocalBridgePin(registryURL),
+			"lan_pin":      pin,
 		})
 	}
 	if reinstall {

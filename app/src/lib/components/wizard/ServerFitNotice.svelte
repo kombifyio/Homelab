@@ -44,12 +44,15 @@
     return result.capacity_origin !== "catalog_sku" ? result : undefined;
   });
 
+  // Nothing is asked about a server here: no choice yet, or a run that asks no rating.
+  const asked = $derived(
+    Boolean(target && previewState && previewState.phase !== "idle"),
+  );
+  // "unknown": the check brought no answer for this server. It never blocks.
   const status = $derived(
-    !target
-      ? "unknown"
-      : previewState?.phase === "loading"
-        ? "checking"
-        : (fit?.status ?? "unknown"),
+    previewState?.phase === "loading"
+      ? "checking"
+      : (fit?.status ?? "unknown"),
   );
 
   const originKey = $derived.by(() => {
@@ -88,6 +91,15 @@
     return tr(key);
   });
 
+  /** Not connected yet: there is nothing a new check could find. */
+  const awaitsConnection = $derived(
+    status === "pending" &&
+      Boolean(target && "source" in target) &&
+      (fit?.pending_reason === "host_unmeasured" ||
+        fit?.pending_reason === "ssh_unmeasured"),
+  );
+  const ownServer = $derived(Boolean(target && !("provider_id" in target)));
+
   const questions = getEasyGoalQuestions();
   const reasonKeys: Record<string, MessageKey> = {
     cpu: "wizard.server.fit.reason.cpu",
@@ -124,10 +136,18 @@
             ...reason,
             kind: "deficit" as const,
           })),
-          ...(fit.unknowns ?? []).map((reason) => ({
-            ...reason,
-            kind: "unconfirmed" as const,
-          })),
+          // The sentence of a pending check already names its reason.
+          ...(fit.unknowns ?? [])
+            .filter(
+              (reason) =>
+                status !== "pending" ||
+                reason.code !== fit.pending_reason ||
+                !(reason.code in pendingKeys),
+            )
+            .map((reason) => ({
+              ...reason,
+              kind: "unconfirmed" as const,
+            })),
         ]
       : [];
     const seen: string[] = [];
@@ -218,6 +238,7 @@
   }
 </script>
 
+{#if asked}
 <section
   class="fit"
   data-testid="server-hardware-fit"
@@ -227,7 +248,7 @@
 >
   <header class="fit-header">
     <strong>{tr(`wizard.server.fit.${status}`)}</strong>
-    {#if fit && status !== "checking"}
+    {#if fit && status !== "checking" && fit.capacity_origin !== "unmeasured"}
       <span class="fit-origin">{tr(originKey)}</span>
     {/if}
   </header>
@@ -258,7 +279,6 @@
           cpu: fmt(fit.budget.total_cpu_cores),
           ram: fmt(fit.budget.total_ram_gib),
           disk: fmt(fit.budget.total_storage_gb),
-          baseRam: fmt(fit.budget.base_ram_gib),
         })}
       </p>
       {#if fit.budget.external_data_mount && fit.budget.external_data_volume_gb}
@@ -273,6 +293,7 @@
     {#if pendingMessage}
       <p class="pending-note" data-testid="server-fit-pending-reason">
         {pendingMessage}
+        {#if ownServer}{tr("wizard.server.fit.mayContinue")}{/if}
       </p>
     {/if}
     {#if fit.memory_peak?.status === "unknown" && status !== "pending"}
@@ -315,7 +336,7 @@
   {/if}
 
   {#if status !== "checking"}
-    {#if fit}
+    {#if fit && status !== "pending"}
       <p class="scope-note">
         {tr(
           fit.scope === "whole_stack"
@@ -324,7 +345,9 @@
         )}
       </p>
     {/if}
-    {#if fit?.recovery && status !== "fits" && (onrecovery || (fit.recovery.action === "refresh_inventory" && onrecheck))}
+    {#if awaitsConnection}
+      <!-- Homelab checks it by itself once it is connected. -->
+    {:else if fit?.recovery && status !== "fits" && (onrecovery || (fit.recovery.action === "refresh_inventory" && onrecheck))}
       {@const recovery = fit.recovery}
       {@const needsConfirm = requiresLostFunctionConfirmation(recovery)}
       <div class="fit-recovery" data-testid="server-fit-recovery">
@@ -351,6 +374,19 @@
         </Button>
         <span class="retained-note">{tr("wizard.server.fit.choicesRetained")}</span>
       </div>
+    {:else if status === "unknown"}
+      <p>{tr("wizard.server.fit.unknownMeaning")}</p>
+      {#if onrecheck}
+        <div class="fit-recovery">
+          <Button
+            size="sm"
+            variant="secondary"
+            onclick={() => onrecheck?.()}
+          >
+            {tr("wizard.server.fit.recovery.refreshInventory")}
+          </Button>
+        </div>
+      {/if}
     {:else if status !== "fits"}
       <p>
         {tr(
@@ -362,6 +398,7 @@
     {/if}
   {/if}
 </section>
+{/if}
 
 <style>
   .fit {

@@ -20,7 +20,9 @@
   import { tr } from "#lib/i18n.svelte.js";
   import { companion } from "#lib/companion/ask.svelte.js";
   import { hasCompanionBridge } from "#lib/client/companion-bridge.js";
+  import { hasLocalAiBridge } from "#lib/client/local-ai-bridge.js";
   import { deploymentMode } from "#lib/stores/deploymentMode.js";
+  import { features } from "#lib/stores/features.js";
   import {
     companionPanel,
     companionPanelPlace,
@@ -75,12 +77,22 @@
   let popover = $state<HTMLDivElement | null>(null);
   let hintTimer: ReturnType<typeof setTimeout> | undefined;
 
+  const place = $derived(
+    companionPanelPlace({ framed, mode: $deploymentMode.mode }),
+  );
+  // Settings › AI providers, where the person picks an AI of their own.
+  const allFeatures = features.allFeatures;
+  const ownAi = $derived(
+    hasLocalAiBridge() &&
+      ($allFeatures.get("local_ai_providers")?.enabled ?? false),
+  );
   const panel = $derived(
     panelStatus({
       enabled: companionPanel.enabled,
-      place: companionPanelPlace({ framed, mode: $deploymentMode.mode }),
+      place,
       mounted: companion.available,
       open: companion.isOpen,
+      ownAi,
     }),
   );
   const pcBusy = $derived(pcState?.pending.has("enabled") ?? false);
@@ -309,6 +321,15 @@
             ? tr("companion.header.panel.minimize")
             : tr("companion.header.panel.open")}
         </button>
+      {:else if slot === "panel" && place === "no-account" && ownAi}
+        <a
+          href="/settings?tab=ai-providers"
+          data-testid="companion-header-own-ai"
+          class="mt-1.5 inline-flex min-h-7 items-center rounded-lg border border-border bg-card px-2.5 text-xs font-medium text-foreground hover:bg-accent"
+          onclick={() => close(false)}
+        >
+          {tr("companion.header.panel.ownAi")}
+        </a>
       {/if}
     </div>
   </div>
@@ -415,8 +436,8 @@
         tr("companion.header.panel.name"),
         tr("companion.header.panel.scope"),
         panel,
-        companionPanel.enabled,
-        false,
+        companionPanel.enabled && place !== "no-account",
+        place === "no-account",
         togglePanel,
       )}
       {@render row(

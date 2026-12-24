@@ -40,9 +40,10 @@ type Backend interface {
 	UpdateStage(ctx context.Context, params StageParams) (StageResult, error)
 	UpdateCommit(ctx context.Context, params CommitParams) (CommitResult, error)
 	// HostSecurityVerify, BackupStatus and HouseholdList are fixed, read-only
-	// StackKits observations; none takes input from the request.
+	// StackKits observations; none takes an argument for the CLI from the
+	// request.
 	HostSecurityVerify(ctx context.Context) (Observation, error)
-	BackupStatus(ctx context.Context) (Observation, error)
+	BackupStatus(ctx context.Context, params BackupStatusParams) (Observation, error)
 	HouseholdList(ctx context.Context) (Observation, error)
 	Status(ctx context.Context, syncOperations bool) Status
 	// DenyMutations is true when a failed update left no admissible fallback:
@@ -290,10 +291,14 @@ func (s *Server) dispatch(ctx context.Context, request Request, out *frameWriter
 		observation, err := s.Backend.HostSecurityVerify(ctx)
 		return resultOrFailure(out, observation, err)
 	case OpBackupStatus:
+		// A Guard that did not restart yet asks without parameters.
+		var params BackupStatusParams
 		if len(request.Params) > 0 {
-			return deny(CodeInvalidRequest, "backup.status takes no parameters")
+			if err := decodeStrict(request.Params, &params); err != nil {
+				return deny(CodeInvalidRequest, "%v", err)
+			}
 		}
-		observation, err := s.Backend.BackupStatus(ctx)
+		observation, err := s.Backend.BackupStatus(ctx, params)
 		return resultOrFailure(out, observation, err)
 	case OpHouseholdList:
 		if len(request.Params) > 0 {

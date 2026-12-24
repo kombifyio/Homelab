@@ -23,7 +23,6 @@ func (nativeDocumentAuthor) AuthorGoals(context.Context, string, string, string,
 
 func TestProjectNativeWorkloadsPreservesModuleCustody(t *testing.T) {
 	seed := basementSeed()
-	seed["apiVersion"] = NativeSpecAPIVersion
 	seed["workloads"] = map[string]any{"files": map[string]any{"alternative": "owned-files", "runtimeAdapterRef": "komodo"}}
 	seed["modules"] = map[string]any{"owned-files-runtime": map[string]any{"computeProfile": "high"}}
 	seed["routes"] = map[string]any{"files-https": map[string]any{"serviceRef": "files", "host": "files.owned.example.com", "accessPolicyRef": "owned-files-access"}}

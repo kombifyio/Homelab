@@ -11,6 +11,8 @@
   <data name="SignInFailedTitle" xml:space="preserve"><value>La connexion n’a pas abouti</value></data>
   <data name="UpdateBlockedTitle" xml:space="preserve"><value>Homelab Runtime n’a pas pu terminer sa mise à jour</value></data>
   <data name="RestartingTitle" xml:space="preserve"><value>Redémarrage pour la mise à jour…</value></data>
+  <data name="InstallingUpdate" xml:space="preserve"><value>Installation de Homelab Runtime {0}. Le programme se rouvre tout seul dans un instant…</value></data>
+  <data name="RestoringVersion" xml:space="preserve"><value>La mise à jour n’a pas fonctionné. Homelab Runtime {0} est rétabli et se rouvre tout seul…</value></data>
   <data name="TryAgain" xml:space="preserve"><value>Réessayer</value></data>
   <data name="GetHelp" xml:space="preserve"><value>Obtenir de l’aide</value></data>
   <data name="WhatHappened" xml:space="preserve"><value>Ce qui s’est passé</value></data>

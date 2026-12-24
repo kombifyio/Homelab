@@ -372,7 +372,7 @@ func removeTeardownWorkloads(ctx context.Context, cfg *ProvisionConfig, job *Job
 	evidenceSet := make([]interface{}, 0)
 	commandIndex := 0
 	for _, server := range authority.Servers {
-		for _, workload := range localTeardownRemovalOrder(authority.StackKit, server.Workloads) {
+		for _, workload := range localTeardownRemovalOrder(server.Workloads) {
 			commandIndex++
 			request, err := NormalizeStackKitLifecycleRequest(StackKitLifecycleRequest{
 				StackID: authority.KitDeploymentID, StackKitInstanceID: authority.StackKitInstanceID,
@@ -583,14 +583,14 @@ func boundedRedactedNodeStderr(stderr string, bound int) string {
 }
 
 // localTeardownRemovalOrder keeps the canonical authority order but removes the
-// kit's core workload (basement-kit -> basement-core) last: StackKits refuses to
-// remove the core while another stackkit-* workload still runs on the node.
-func localTeardownRemovalOrder(stackKit string, workloads []LocalStackKitTeardownWorkloadAuthority) []LocalStackKitTeardownWorkloadAuthority {
-	core := strings.TrimSuffix(NormalizeStackKitRef(stackKit), "-kit") + "-core"
+// core workload of the server last: StackKits refuses to remove the core while
+// another stackkit-* workload still runs on the node. A Modern Homelab has the
+// Basement core at Home and the Cloud core on its Cloud server.
+func localTeardownRemovalOrder(workloads []LocalStackKitTeardownWorkloadAuthority) []LocalStackKitTeardownWorkloadAuthority {
 	ordered := make([]LocalStackKitTeardownWorkloadAuthority, 0, len(workloads))
 	var last []LocalStackKitTeardownWorkloadAuthority
 	for _, workload := range workloads {
-		if workload.WorkloadRef == core {
+		if workload.WorkloadRef == "basement-core" || workload.WorkloadRef == "cloud-core" {
 			last = append(last, workload)
 			continue
 		}

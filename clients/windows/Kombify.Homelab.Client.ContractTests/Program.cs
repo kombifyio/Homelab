@@ -349,7 +349,7 @@ static void AssertLegacyRollbackResumesWithVerifierEvidence()
                     throw new InvalidOperationException("Legacy paths authorized the resumed handoff.");
                 var bytes = File.ReadAllBytes(installer.Path);
                 var hash = Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(bytes));
-                var isRecovery = installer.Arguments == "/passive /norestart";
+                var isRecovery = installer.Arguments == "/quiet /norestart";
                 var storedHash = cursor.RootElement.GetProperty(isRecovery ? "rollbackSha256" : "installerSha256").GetString();
                 var storedPath = cursor.RootElement.GetProperty(isRecovery ? "rollbackInstaller" : "installer").GetString();
                 if (!hash.Equals(installer.Sha256, StringComparison.OrdinalIgnoreCase) || bytes.Length != installer.Size ||

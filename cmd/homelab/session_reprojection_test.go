@@ -47,12 +47,13 @@ func clearedSessionCookie(t *testing.T, recorder *httptest.ResponseRecorder) *ht
 }
 
 // Matrix row 1: a valid projection passes through untouched - no error, no
-// cookie mutation, identity keeps the session tenant.
+// cookie mutation. A session that still names an organization means the
+// person's own tenant.
 func TestSessionReprojectionMatrixValidProjectionPassesThrough(t *testing.T) {
 	sessionreauth.Configure("homelab_session", false)
 	mgr := mustSessionManager(t)
 	store := &stubAuthStore{membership: &controlplane.Membership{
-		TenantID: "org_alive", UserID: "auth0|user-1", RoleKey: "member", Status: "active",
+		TenantID: "usr:auth0|user-1", UserID: "auth0|user-1", RoleKey: "member", Status: "active",
 	}}
 	event, recorder := sessionReprojectionTestEvent(t, mgr, authsession.Claims{
 		Subject: "auth0|user-1", TenantID: "org_alive",
@@ -62,40 +63,15 @@ func TestSessionReprojectionMatrixValidProjectionPassesThrough(t *testing.T) {
 		t.Fatalf("middleware error = %v, want pass-through", err)
 	}
 	id := identity.FromContext(event.Request.Context())
-	if id == nil || id.OrgID != "org_alive" {
-		t.Fatalf("identity = %+v, want session tenant org_alive", id)
+	if id == nil || id.OrgID != "usr:auth0|user-1" {
+		t.Fatalf("identity = %+v, want the person's own tenant", id)
 	}
 	if cookie := clearedSessionCookie(t, recorder); cookie != nil {
 		t.Fatalf("session cookie mutated on valid projection: %+v", cookie)
 	}
 }
 
-// Matrix row 2a: recoverable via membership re-derivation - the session is
-// bound to a since-removed tenant, but the user still holds an active org
-// membership; the request recovers in place without any client involvement.
-func TestSessionReprojectionMatrixRecoversViaMembershipRederivation(t *testing.T) {
-	sessionreauth.Configure("homelab_session", false)
-	mgr := mustSessionManager(t)
-	store := &stubAuthStore{memberships: []controlplane.Membership{{
-		TenantID: "org_alive", UserID: "auth0|user-1", RoleKey: "member", Status: "active",
-	}}}
-	event, recorder := sessionReprojectionTestEvent(t, mgr, authsession.Claims{
-		Subject: "auth0|user-1", TenantID: "org_gone",
-	})
-
-	if err := v2SessionIdentityMiddleware(&v2Boot{session: mgr, authStore: store, defaultTenant: "default", cookieName: "homelab_session", saasMode: true})(event); err != nil {
-		t.Fatalf("middleware error = %v, want in-place recovery", err)
-	}
-	id := identity.FromContext(event.Request.Context())
-	if id == nil || id.OrgID != "org_alive" {
-		t.Fatalf("identity = %+v, want recovered tenant org_alive", id)
-	}
-	if cookie := clearedSessionCookie(t, recorder); cookie != nil {
-		t.Fatalf("session cookie mutated on recovered projection: %+v", cookie)
-	}
-}
-
-// Matrix row 2b: recoverable via owner-tenant bootstrap - the user has no
+// Matrix row 2: recoverable via owner-tenant bootstrap - the user has no
 // remaining memberships at all (the runtime-db incident shape); SaaS rebinds
 // the session to the canonical personal owner tenant and materializes it.
 func TestSessionReprojectionMatrixRecoversViaOwnerTenantBootstrap(t *testing.T) {
@@ -103,7 +79,7 @@ func TestSessionReprojectionMatrixRecoversViaOwnerTenantBootstrap(t *testing.T) 
 	mgr := mustSessionManager(t)
 	store := &stubAuthStore{}
 	event, recorder := sessionReprojectionTestEvent(t, mgr, authsession.Claims{
-		Subject: "auth0|user-1", TenantID: "org_gone",
+		Subject: "auth0|user-1", TenantID: "tenant_gone",
 	})
 
 	if err := v2SessionIdentityMiddleware(&v2Boot{session: mgr, authStore: store, defaultTenant: "default", cookieName: "homelab_session", saasMode: true})(event); err != nil {
@@ -173,7 +149,7 @@ func TestSessionReprojectionMatrixEmitsTenantLabeledCounter(t *testing.T) {
 
 	mgr := mustSessionManager(t)
 
-	recoveredEvent, _ := sessionReprojectionTestEvent(t, mgr, authsession.Claims{Subject: "auth0|user-1", TenantID: "org_gone"})
+	recoveredEvent, _ := sessionReprojectionTestEvent(t, mgr, authsession.Claims{Subject: "auth0|user-1", TenantID: "tenant_gone"})
 	if err := v2SessionIdentityMiddleware(&v2Boot{session: mgr, authStore: &stubAuthStore{}, defaultTenant: "default", cookieName: "homelab_session", saasMode: true})(recoveredEvent); err != nil {
 		t.Fatalf("recovered case error = %v", err)
 	}
@@ -184,7 +160,7 @@ func TestSessionReprojectionMatrixEmitsTenantLabeledCounter(t *testing.T) {
 	}
 
 	if len(observed) != 2 ||
-		observed[0] != (observation{tenant: "org_gone", outcome: "recovered"}) ||
+		observed[0] != (observation{tenant: "tenant_gone", outcome: "recovered"}) ||
 		observed[1] != (observation{tenant: "org_gone", outcome: "reauth_required"}) {
 		t.Fatalf("counter observations = %#v, want tenant-labeled recovered + reauth_required", observed)
 	}
@@ -242,13 +218,6 @@ func (s *projectionFaultStore) UpsertMembership(ctx context.Context, membership 
 	return s.stubAuthStore.UpsertMembership(ctx, membership)
 }
 
-func (s *projectionFaultStore) ListMembershipsByUser(ctx context.Context, userID string) ([]controlplane.Membership, error) {
-	if s.operation == "list" {
-		return nil, s.err
-	}
-	return s.stubAuthStore.ListMembershipsByUser(ctx, userID)
-}
-
 func TestSessionProjectionStoreFaultKeepsSession(t *testing.T) {
 	sessionreauth.Configure("homelab_session", false)
 	mgr := mustSessionManager(t)
@@ -263,10 +232,9 @@ func TestSessionProjectionStoreFaultKeepsSession(t *testing.T) {
 		{name: "owner tenant write", tenant: "usr:auth0|user-1", operation: "tenant"},
 		{name: "owner user write", tenant: "usr:auth0|user-1", operation: "user"},
 		{name: "owner membership write", tenant: "usr:auth0|user-1", operation: "membership"},
-		{name: "recovery tenant write", tenant: "org_gone", operation: "tenant"},
-		{name: "recovery user write", tenant: "org_gone", operation: "user"},
-		{name: "recovery membership write", tenant: "org_gone", operation: "membership"},
-		{name: "recovery membership lookup", tenant: "org_gone", operation: "list"},
+		{name: "recovery tenant write", tenant: "tenant_gone", operation: "tenant"},
+		{name: "recovery user write", tenant: "tenant_gone", operation: "user"},
+		{name: "recovery membership write", tenant: "tenant_gone", operation: "membership"},
 		{name: "edge owner write", tenant: "usr:auth0|user-1", operation: "user", edge: true},
 		// Copying a default-tenant membership into the signed tenant remains only
 		// on a self-hosted installation: a hosted identity never probes the
@@ -275,9 +243,9 @@ func TestSessionProjectionStoreFaultKeepsSession(t *testing.T) {
 			membership: &controlplane.Membership{TenantID: "default", UserID: "auth0|user-1", Status: "active"}},
 		{name: "edge membership write", tenant: "org_alive", operation: "membership", edge: true, selfHosted: true,
 			membership: &controlplane.Membership{TenantID: "default", UserID: "auth0|user-1", Status: "active"}},
-		{name: "session tenant write", tenant: "org_alive", operation: "tenant",
+		{name: "session tenant write", tenant: "tenant_alive", operation: "tenant",
 			membership: &controlplane.Membership{TenantID: "default", UserID: "auth0|user-1", Status: "active"}},
-		{name: "session membership write", tenant: "org_alive", operation: "membership",
+		{name: "session membership write", tenant: "tenant_alive", operation: "membership",
 			membership: &controlplane.Membership{TenantID: "default", UserID: "auth0|user-1", Status: "active"}},
 	} {
 		for _, fault := range []error{context.Canceled, context.DeadlineExceeded, errors.New("database unavailable")} {
@@ -328,24 +296,8 @@ func TestSessionProjectionStoreFaultKeepsSession(t *testing.T) {
 				} else if id != nil {
 					t.Errorf("identity = %+v, want no unconfirmed authorization", id)
 				}
-				if tc.operation == "list" && len(store.tenants) != 0 {
-					t.Errorf("lookup fault bootstrapped another tenant: %+v", store.tenants)
-				}
 			})
 		}
-	}
-}
-
-func TestLegacySessionMembershipFaultStopsRecovery(t *testing.T) {
-	store := &projectionFaultStore{operation: "list", err: context.DeadlineExceeded}
-	claims := &authsession.Claims{Subject: "auth0|user-1"}
-	id := identityFromV2SessionClaims(claims)
-	membership, err := enrichV2SessionIdentityFromMembership(context.Background(), store, "default", true, claims, id)
-	if membership != nil || !errors.Is(err, errSessionProjectionStore) || !errors.Is(err, context.DeadlineExceeded) {
-		t.Fatalf("membership = %+v, error = %v, want preserved store failure", membership, err)
-	}
-	if id.OrgID != "" || len(store.tenants) != 0 {
-		t.Fatalf("failed lookup changed tenant: identity=%+v tenants=%+v", id, store.tenants)
 	}
 }
 

@@ -16,6 +16,8 @@ internal static class ShellText
     internal static string Get(string key) => Resources.GetString(key, CultureInfo.CurrentUICulture)
         ?? throw new InvalidOperationException("Missing shell message: " + key);
 
+    internal static string Format(string key, params object[] args) => string.Format(CultureInfo.CurrentCulture, Get(key), args);
+
     // Windows' app theme (Settings > Personalization > Colors), so the window behind the page matches it.
     internal static bool PrefersDark()
     {

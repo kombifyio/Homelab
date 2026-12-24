@@ -79,7 +79,6 @@ func TestProjectHomeAssistantMatterOptIn(t *testing.T) {
 	p := NewReleaseProjector(smartHomeAuthor{})
 	p.catalog = func() (stackkitrelease.UseCaseCatalog, error) { return catalog, nil }
 	seed := basementSeed()
-	seed["apiVersion"] = NativeSpecAPIVersion
 	intent := foundIntent("matter", "smart-home")
 	values := map[string]any{"matter-server": true}
 	intent.UseCaseSettings = map[string]map[string]any{"smart-home": values}
@@ -151,7 +150,6 @@ func TestProjectHomeAssistantHomeKitBridgeOptIn(t *testing.T) {
 	p := NewReleaseProjector(smartHomeAuthor{})
 	p.catalog = func() (stackkitrelease.UseCaseCatalog, error) { return catalog, nil }
 	seed := basementSeed()
-	seed["apiVersion"] = NativeSpecAPIVersion
 	intent := foundIntent("homekit", "smart-home")
 	values := map[string]any{"homekit-bridge-ip": "192.168.1.20"}
 	intent.UseCaseSettings = map[string]map[string]any{"smart-home": values}

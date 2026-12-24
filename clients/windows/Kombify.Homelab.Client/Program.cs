@@ -20,10 +20,18 @@ internal static class Program
     // The only switch of the client's URL handler: `"exe" --activate "<url>"`.
     internal const string ActivationSwitch = "--activate";
     internal const string RestartAfterSwitch = "--restart-after";
+    // The start by the per-user MSI (installer/wix/Homelab.wxs, OpenHomelab), which waits for it.
+    private const string OpenAfterSetupSwitch = "--open-after-setup";
 
     [STAThread]
     private static void Main(string[] args)
     {
+        if (args is [OpenAfterSetupSwitch])
+        {
+            try { using var client = Process.Start(new ProcessStartInfo(Environment.ProcessPath!) { UseShellExecute = false }); }
+            catch (System.ComponentModel.Win32Exception) { } // the Start menu entry is there
+            return;
+        }
         // Windows starts the client for kombify-homelab://open/?route=... as `exe --activate <url>`.
         // Exactly the one argument after --activate is the URL; nothing else on that command line is read
         // (a URL with an unencoded quote or space must not become switches such as --url or --runtime-exe),
@@ -1407,7 +1415,7 @@ internal sealed partial class ClientWindow : Form
 @media (prefers-color-scheme:dark){:root{--background:oklch(0.1572 0.0039 229.1);--foreground:oklch(0.9674 0.0013 286.4);--card:oklch(0.2071 0.0076 248.2);--muted-foreground:oklch(0.7118 0.0129 286.1);--border:oklch(0.9674 0.0013 286.4 / 14%);--primary:oklch(0.55 0.14 255)} }
 html,body{height:100%;margin:0}body{display:grid;place-items:center;background:var(--background);color:var(--foreground);font-family:"Segoe UI Variable Text","Segoe UI",system-ui,sans-serif}
 main{width:min(520px,calc(100vw - 32px));display:flex;flex-direction:column;align-items:center;text-align:center;gap:20px}
-.mark{width:64px;height:64px;border-radius:16px;background:var(--card);border:1px solid var(--border);display:grid;place-items:center}.mark img{width:40px;height:40px;object-fit:contain}
+.mark{width:64px;height:64px;border-radius:16px;background:#fff;border:1px solid var(--border);display:grid;place-items:center}.mark img{width:40px;height:40px;object-fit:contain}
 h1{margin:0;font-size:22px;line-height:1.3;font-weight:600}
 .actions{display:flex;flex-wrap:wrap;justify-content:center;gap:10px}
 button,.actions a{font:inherit;font-size:15px;font-weight:600;padding:10px 20px;border-radius:999px;border:1px solid var(--border);background:var(--card);color:var(--foreground);cursor:pointer;text-decoration:none}

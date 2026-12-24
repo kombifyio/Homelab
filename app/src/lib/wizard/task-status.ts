@@ -241,6 +241,12 @@ export const ADD_SERVER_REGISTRATION_TASKS: Omit<Task, "status">[] = [
  * Step detail descriptions shown on the right side during creation.
  * Each step explains what is happening and why.
  */
+/** A job step in the person's language; undefined for a step no list names. */
+export function jobStepLabel(step: string | undefined): string | undefined {
+  return [...RUNTIME_TASKS, ...DEFAULT_TASKS].find((task) => task.id === step)
+    ?.label;
+}
+
 export const STEP_DETAILS: Record<
   string,
   { title: string; description: string; detail: string }

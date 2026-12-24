@@ -139,6 +139,13 @@ func Severity(control string, state State) string {
 // is no longer current; a silent Guard must not keep a pass alive.
 func (p Policy) observationMaxAge() time.Duration { return 4 * p.VerifyInterval }
 
+// BackupLookMaxAge is how old the look at the backup may be that a report
+// carries. The Guard reports as often as before, but reads the backup of a home
+// that did not change only after this time, because one look takes a small
+// server minutes of processor time. The times of the snapshot, the restore and
+// the copy in the report stay those of the event.
+const BackupLookMaxAge = 6 * time.Hour
+
 // Project computes the read model of one Guard at the given time. It never
 // depends on the heartbeat: a connected, healthy server with no fresh evidence
 // is unknown.

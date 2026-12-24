@@ -148,7 +148,8 @@ func (s *Store) homesWithoutFreshTerms(ctx context.Context, tenantID string, bef
 					EXISTS (
 						SELECT 1 FROM servers v
 						JOIN workers w ON w.id = v.worker_id AND w.tenant_id = v.tenant_id
-						WHERE v.tenant_id = s.tenant_id AND v.stack_id = s.id AND w.hostname = 'cloud-edge'
+						WHERE v.tenant_id = s.tenant_id AND v.stack_id = s.id
+							AND COALESCE(NULLIF(btrim(v.metadata_json->>'spec_node_id'), ''), w.hostname) = 'cloud-edge'
 							AND COALESCE(v.lease_id, '') <> ''
 							AND v.decommissioned_at IS NULL AND v.desired_state <> 'absent'
 							AND v.lifecycle_state NOT IN ('decommissioning', 'decommissioned')) AS cloud_leased
@@ -379,7 +380,7 @@ func giveUpCopies(ctx context.Context, tx *sql.Tx, home Home) error {
 	}
 	// Without a copy to keep, a change of the key is complete.
 	if home.NodeRef == "" {
-		change, err := backupstore.PendingKeyChange(ctx, tx, home.TenantID, home.StackID)
+		change, err := backupstore.PendingKeyChange(ctx, tx, home.TenantID, home.StackID, "")
 		if err == nil && change != nil {
 			err = backupstore.FinishKeyChange(ctx, tx, home.TenantID, home.StackID, nil)
 		}
@@ -562,7 +563,7 @@ func settleKeyChange(ctx context.Context, tx *sql.Tx, tenantID, stackID, jobID s
 		WHERE tenant_id = $1 AND stack_id = $2 AND node_ref = '' FOR UPDATE`, tenantID, stackID).Scan(&currentJob, &ownerKeepsKey, &running); err != nil {
 		return false, err
 	}
-	change, err := backupstore.PendingKeyChange(ctx, tx, tenantID, stackID)
+	change, err := backupstore.PendingKeyChange(ctx, tx, tenantID, stackID, "")
 	if err != nil || change == nil {
 		return false, err
 	}

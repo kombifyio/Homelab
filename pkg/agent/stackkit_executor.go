@@ -74,11 +74,14 @@ type StackKitExecutor struct {
 	pinPath                  string
 	cacheRoot                string
 	candidateAdmission       func(stackkitrelease.Pin) error
-	automaticAdmission       func(context.Context, stackkitrelease.Release) error
+	automaticAdmission       AutomaticUpdateAdmission
 	preinstalledManifestPath string
 	// commandDir receives a link to each host command the runtime tree
 	// carries (stackkit_command_links.go); empty links nothing.
 	commandDir string
+	// operationsPath is the operations executable this Guard installed; empty
+	// leaves the Inventory's digest alone (stackkit_operations_digest.go).
+	operationsPath string
 	// silenceLimit overrides stackKitApplySilenceLimit; zero keeps the default.
 	silenceLimit time.Duration
 	// driveSupport remembers per release whether it ships `stackkit drive`.
@@ -113,22 +116,29 @@ func NewStackKitExecutorFromConfig(pinPath, cacheRoot string) *StackKitExecutor 
 	}
 }
 
+// AutomaticUpdateAdmission verifies the installed runtime for updates nobody
+// approves one by one. With announce the answer goes into a heartbeat, a hint
+// that may rest on what an earlier pass read of files that did not change;
+// before an update runs, every file is read.
+type AutomaticUpdateAdmission func(ctx context.Context, release stackkitrelease.Release, announce bool) error
+
 // WithRuntimeAdmission returns a separate executor with the privileged host's
 // verifiers. A plain executor cannot admit candidates or unattended updates.
-func (executor *StackKitExecutor) WithRuntimeAdmission(candidate func(stackkitrelease.Pin) error, automatic func(context.Context, stackkitrelease.Release) error) *StackKitExecutor {
+func (executor *StackKitExecutor) WithRuntimeAdmission(candidate func(stackkitrelease.Pin) error, automatic AutomaticUpdateAdmission) *StackKitExecutor {
 	return &StackKitExecutor{
 		pinPath: executor.pinPath, cacheRoot: executor.cacheRoot,
 		preinstalledManifestPath: executor.preinstalledManifestPath, silenceLimit: executor.silenceLimit,
 		commandDir:         executor.commandDir,
+		operationsPath:     executor.operationsPath,
 		candidateAdmission: candidate, automaticAdmission: automatic,
 	}
 }
 
-func (executor *StackKitExecutor) admitAutomaticUpdate(ctx context.Context, release stackkitrelease.Release) error {
+func (executor *StackKitExecutor) admitAutomaticUpdate(ctx context.Context, release stackkitrelease.Release, announce bool) error {
 	if executor.automaticAdmission == nil {
 		return fmt.Errorf("automatic application updates require signed installed runtime evidence")
 	}
-	return executor.automaticAdmission(ctx, release)
+	return executor.automaticAdmission(ctx, release, announce)
 }
 
 func (executor *StackKitExecutor) releaseCache() stackkitrelease.Cache {
@@ -531,7 +541,7 @@ func (executor *StackKitExecutor) execute(ctx context.Context, command *agentpb.
 	if command.Operation == agentpb.StackKitOperation_STACKKIT_OPERATION_APPLICATION_TRANSFER {
 		// Public signed documents travel unredacted inside the one transfer
 		// envelope (as federation hand-off documents do).
-		envelope, collectErr := collectApplicationTransferDocument(command, []byte(stdout.String()), tempFiles, runErr)
+		envelope, collectErr := collectApplicationTransferDocument(workDir, command, []byte(stdout.String()), tempFiles, runErr)
 		switch {
 		case collectErr != nil && runErr == nil:
 			runErr = collectErr
@@ -830,7 +840,7 @@ func (executor *StackKitExecutor) prepare(ctx context.Context, command *agentpb.
 	// A heartbeat is only a hint. Recheck under the execution lock before
 	// creating workspace files or rendering any arguments from the catalog.
 	if command.AutomaticPolicyAuthorized || command.GetUpdateInspection() != nil {
-		if err := executor.admitAutomaticUpdate(ctx, release); err != nil {
+		if err := executor.admitAutomaticUpdate(ctx, release, false); err != nil {
 			return stackkitrelease.Release{}, nil, "", "", nil, err
 		}
 	}
@@ -849,7 +859,13 @@ func (executor *StackKitExecutor) prepare(ctx context.Context, command *agentpb.
 	if err != nil {
 		return stackkitrelease.Release{}, nil, "", "", nil, err
 	}
-	specPath, err := cleanStackKitRelativePath(command.SpecPath, "stack-spec.yaml", "spec_path")
+	defaultSpec := nodehome.SpecPath
+	if stackkitcommand.IsDriveOperation(command.Operation) {
+		// Neither does it name the StackSpec, which has another name in a home
+		// Homelab installed.
+		defaultSpec = nodehome.AppliedSpecPath(workDir)
+	}
+	specPath, err := cleanStackKitRelativePath(command.SpecPath, defaultSpec, "spec_path")
 	if err != nil {
 		return stackkitrelease.Release{}, nil, "", "", nil, err
 	}
@@ -994,9 +1010,16 @@ func (executor *StackKitExecutor) prepare(ctx context.Context, command *agentpb.
 	if hostOperation {
 		return release, append(args, operationArgs...), workDir, eventPath, tempFiles, nil
 	}
-	if err := materializeStackKitInventory(workDir, command.InventoryJson); err != nil {
-		_ = os.Remove(eventPath)
-		return stackkitrelease.Release{}, nil, "", "", tempFiles, err
+	if len(command.InventoryJson) != 0 {
+		if err := materializeStackKitInventory(workDir, command.InventoryJson); err != nil {
+			_ = os.Remove(eventPath)
+			return stackkitrelease.Release{}, nil, "", "", tempFiles, err
+		}
+	} else if stackKitRefreshesOperationsDigest(command) {
+		if err := executor.refreshOperationsExecutableDigest(workDir); err != nil {
+			_ = os.Remove(eventPath)
+			return stackkitrelease.Release{}, nil, "", "", tempFiles, err
+		}
 	}
 	if command.Operation == agentpb.StackKitOperation_STACKKIT_OPERATION_ADVANCED_TRUST_IMPORT {
 		if err := publishStackKitStateFile(workDir, stackKitAdvancedTrustBundlePath, command.AdvancedTrustBundle); err != nil {

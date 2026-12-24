@@ -300,7 +300,7 @@ func (h *serviceRuntimeHandlers) applicationUpdate(e *httpx.Event, tenantID, own
 	var reason string
 	if version.guidedDatabase() {
 		admitted, reason = admitDatabaseMove(version, request, h.closingUseCase(e.Request.Context(), *service), databaseComponentRef(*service),
-			h.catalogDispatches(e.Request.Context(), tenantID, stack.ID, databaseMoveCatalogOperation))
+			h.databaseMoveDispatches(e.Request.Context(), tenantID, stack.ID, target.server.WorkerID, true))
 	} else {
 		admitted, reason = admitApplicationUpdate(version, request, stringFromAnyMap(service.Metadata, "image"), h.catalogDispatches(e.Request.Context(), tenantID, stack.ID, applicationUpdateCatalogOperation))
 	}

@@ -701,24 +701,12 @@ func advancedGenerationCandidate(candidate []byte, release stackkitrelease.Relea
 	return TerramateGenerationCandidate(candidate)
 }
 
-// modernGenerationTarget is the StackKits generation target for Modern Homelab:
-// a fleet member (Cloud node) holds no Owner key and refuses OpenTofu/Terramate
-// targets (member_opentofu_custody_missing), so both nodes generate compose.
-const modernGenerationTarget = "compose"
-
-func generationTargetForSpec(document map[string]interface{}) string {
-	kit := mapFromInterface(document["kit"])
-	if NormalizeStackKitRef(stringFromInterface(kit["slug"])) == "modern-homelab" {
-		return modernGenerationTarget
-	}
-	return advancedGenerationTarget
-}
-
-// TerramateGenerationCandidate sets generation.target on a candidate StackSpec:
-// terramate for single-node managed rollouts (where Advanced change sets require
-// terramate) and compose for modern-homelab (whose fleet member cannot execute
-// OpenTofu targets without Owner custody). Every Day-2 candidate (wizard extend,
-// owner apply with a candidate) passes through here.
+// TerramateGenerationCandidate sets generation.target terramate on a candidate
+// StackSpec. A node, either server of a Modern Homelab included, generates the
+// Terramate target from its first managed rollout and StackKits admits an
+// Advanced change set only for that target, while the stored desired setup
+// keeps the kit's default target. Every Day-2 candidate (wizard extend, owner
+// apply with a candidate) passes through here.
 func TerramateGenerationCandidate(candidate []byte) ([]byte, error) {
 	var document map[string]interface{}
 	if decodeErr := json.Unmarshal(candidate, &document); decodeErr != nil {
@@ -728,7 +716,7 @@ func TerramateGenerationCandidate(candidate []byte) ([]byte, error) {
 	if generation == nil {
 		generation = map[string]interface{}{}
 	}
-	generation["target"] = generationTargetForSpec(document)
+	generation["target"] = advancedGenerationTarget
 	document["generation"] = generation
 	encoded, err := json.Marshal(document)
 	if err != nil {

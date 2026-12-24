@@ -159,6 +159,13 @@ const (
 	// minutes, mid-change. It is the write-command timeout, so a retried apply
 	// and the managed rollout grant the node the same time.
 	managedStackKitApplyBudget = stackKitWriteCommandTimeout
+	// ownServerStackKitApplyBudget is the same apply on a server the person
+	// owns. Its line and its disk are theirs: two gigabytes of images take a
+	// quarter of an hour at 16 Mbit/s, so the managed budget ended healthy first
+	// set-ups halfway. An apply that got stuck still ends after three silent
+	// minutes on the node (stackKitApplySilenceLimit), and the authority window
+	// is checked before the effect starts, as for an upgrade.
+	ownServerStackKitApplyBudget = 60 * time.Minute
 	// managedStackKitApplyAllowance is one apply's own deadline: its budget and
 	// result grace. Nothing before apply can shrink it; only a closer job
 	// deadline does.
@@ -306,6 +313,9 @@ type StackKitLifecycleRequest struct {
 	// certificate is requested, issued and installed before apply (ADR-0047).
 	// It is neither an operator input nor a wire field.
 	originCertificate *managedOriginCertificate
+	// ownServer is set only by a rollout onto a server the person owns; its
+	// Apply gets ownServerStackKitApplyBudget. Not an operator input.
+	ownServer bool
 	// joinedAppSignIn is set only by a managed rollout of a server in a
 	// homelab with an Authority on another server: the Authority registers
 	// the sign-in of its applications before Apply. Not an operator input.
@@ -648,6 +658,9 @@ type StackKitLifecycleConfig struct {
 	CustomerRegistryRenew CustomerRegistryRenewal
 	CustomerRegistrySpec  func(context.Context, StackKitLifecycleRequest) ([]byte, error)
 	CommitSpecCanonical   func(context.Context, StackKitLifecycleRequest, []byte) error
+	// SavedSpecHash reports that a node's spec hash names a setup this homelab
+	// saved itself. Nil recognizes none.
+	SavedSpecHash func(context.Context, StackKitLifecycleRequest, string) (bool, error)
 	// PrivilegedRouteSettlements holds the owner's choice while its rollout
 	// runs. Nil refuses every settlement.
 	PrivilegedRouteSettlements PrivilegedRouteSettlements
@@ -677,6 +690,9 @@ type StackKitLifecycleConfig struct {
 	// TransferRelay mints single-use HTTPS ciphertext relay slots for native
 	// application relocations when either node lacks a directly routable IP.
 	TransferRelay TransferRelay
+	// RelocatedPlacements saves the new place of an application that moved
+	// between the two servers of one Modern Homelab. Nil refuses such a move.
+	RelocatedPlacements RelocatedPlacementStore
 	// StackKitsTargets records the node's StackKits target after an
 	// owner-approved governed upgrade.
 	StackKitsTargets controlplane.WorkerStackKitsTargetRecorder

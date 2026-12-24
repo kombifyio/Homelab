@@ -282,7 +282,8 @@
       />
     {/if}
 
-    {#if showCapacity && capacityHint}
+    <!-- The rating below says more about a server nobody could check. -->
+    {#if showCapacity && capacityHint && !(fitEnabled && capacityHint.status === "unknown")}
       <CapacityHint
         hint={capacityHint}
         onsize={onCapacitySize}

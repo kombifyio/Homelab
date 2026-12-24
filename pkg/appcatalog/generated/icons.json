@@ -11,7 +11,7 @@
     {
       "id": "simple-icons",
       "repository": "https://github.com/simple-icons/simple-icons",
-      "commit": "e435c5fbddb13e490f4746281cda378a3c9e7001",
+      "commit": "781ea2f03e98ed37c848e83d76b443eaa0165213",
       "license": "CC0-1.0"
     }
   ],
@@ -322,6 +322,14 @@
       ]
     },
     "appwrite": {
+      "source": "dashboard-icons",
+      "formats": [
+        "png",
+        "svg",
+        "webp"
+      ]
+    },
+    "arcane": {
       "source": "dashboard-icons",
       "formats": [
         "png",
@@ -1561,6 +1569,13 @@
         "webp"
       ]
     },
+    "domoticz": {
+      "source": "dashboard-icons",
+      "formats": [
+        "png",
+        "webp"
+      ]
+    },
     "donetick": {
       "source": "dashboard-icons",
       "formats": [
@@ -2090,6 +2105,14 @@
         "webp"
       ]
     },
+    "gitbucket": {
+      "source": "dashboard-icons",
+      "formats": [
+        "png",
+        "svg",
+        "webp"
+      ]
+    },
     "gitea": {
       "source": "dashboard-icons",
       "formats": [
@@ -2368,14 +2391,6 @@
       ]
     },
     "harbor": {
-      "source": "dashboard-icons",
-      "formats": [
-        "png",
-        "svg",
-        "webp"
-      ]
-    },
-    "hashicorp-boundary": {
       "source": "dashboard-icons",
       "formats": [
         "png",
@@ -2803,6 +2818,14 @@
         "webp"
       ]
     },
+    "jaeger": {
+      "source": "dashboard-icons",
+      "formats": [
+        "png",
+        "svg",
+        "webp"
+      ]
+    },
     "jamf": {
       "source": "dashboard-icons",
       "formats": [
@@ -3096,6 +3119,14 @@
         "webp"
       ]
     },
+    "kopia": {
+      "source": "dashboard-icons",
+      "formats": [
+        "png",
+        "svg",
+        "webp"
+      ]
+    },
     "kubeflow": {
       "source": "dashboard-icons",
       "formats": [
@@ -3144,6 +3175,13 @@
       ]
     },
     "langflow-light": {
+      "source": "dashboard-icons",
+      "formats": [
+        "png",
+        "webp"
+      ]
+    },
+    "lanraragi": {
       "source": "dashboard-icons",
       "formats": [
         "png",
@@ -3348,6 +3386,14 @@
         "webp"
       ]
     },
+    "livebook": {
+      "source": "dashboard-icons",
+      "formats": [
+        "png",
+        "svg",
+        "webp"
+      ]
+    },
     "lldap": {
       "source": "dashboard-icons",
       "formats": [
@@ -3444,6 +3490,14 @@
       ]
     },
     "mainsail": {
+      "source": "dashboard-icons",
+      "formats": [
+        "png",
+        "svg",
+        "webp"
+      ]
+    },
+    "maintainerr": {
       "source": "dashboard-icons",
       "formats": [
         "png",
@@ -3784,6 +3838,24 @@
       ]
     },
     "mosquitto": {
+      "source": "dashboard-icons",
+      "formats": [
+        "png",
+        "svg",
+        "webp"
+      ]
+    },
+    "motioneye": {
+      "source": "dashboard-icons",
+      "formats": [
+        "png",
+        "svg",
+        "webp"
+      ],
+      "light": "motioneye-dark",
+      "dark": "motioneye"
+    },
+    "motioneye-dark": {
       "source": "dashboard-icons",
       "formats": [
         "png",
@@ -5284,6 +5356,14 @@
         "webp"
       ]
     },
+    "quickwit": {
+      "source": "dashboard-icons",
+      "formats": [
+        "png",
+        "svg",
+        "webp"
+      ]
+    },
     "rabbitmq": {
       "source": "dashboard-icons",
       "formats": [
@@ -5327,6 +5407,14 @@
       "source": "dashboard-icons",
       "formats": [
         "png",
+        "webp"
+      ]
+    },
+    "rclone": {
+      "source": "dashboard-icons",
+      "formats": [
+        "png",
+        "svg",
         "webp"
       ]
     },
@@ -5618,6 +5706,24 @@
         "webp"
       ]
     },
+    "semaphore": {
+      "source": "dashboard-icons",
+      "formats": [
+        "png",
+        "svg",
+        "webp"
+      ],
+      "light": "semaphore-dark",
+      "dark": "semaphore"
+    },
+    "semaphore-dark": {
+      "source": "dashboard-icons",
+      "formats": [
+        "png",
+        "svg",
+        "webp"
+      ]
+    },
     "sensu": {
       "source": "dashboard-icons",
       "formats": [
@@ -5819,6 +5925,13 @@
         "svg"
       ],
       "hex": "000000"
+    },
+    "si:orchardcore": {
+      "source": "simple-icons",
+      "formats": [
+        "svg"
+      ],
+      "hex": "41B670"
     },
     "si:prefect": {
       "source": "simple-icons",
@@ -6243,6 +6356,13 @@
         "webp"
       ]
     },
+    "teedy": {
+      "source": "dashboard-icons",
+      "formats": [
+        "png",
+        "webp"
+      ]
+    },
     "teleport": {
       "source": "dashboard-icons",
       "formats": [
@@ -6454,6 +6574,24 @@
       ]
     },
     "truenas": {
+      "source": "dashboard-icons",
+      "formats": [
+        "png",
+        "svg",
+        "webp"
+      ]
+    },
+    "tubesync": {
+      "source": "dashboard-icons",
+      "formats": [
+        "png",
+        "svg",
+        "webp"
+      ],
+      "light": "tubesync",
+      "dark": "tubesync-light"
+    },
+    "tubesync-light": {
       "source": "dashboard-icons",
       "formats": [
         "png",

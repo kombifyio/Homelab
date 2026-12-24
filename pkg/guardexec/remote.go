@@ -27,11 +27,15 @@ import (
 	"github.com/kombifyio/homelab/pkg/guardlayout"
 	"github.com/kombifyio/homelab/pkg/guardrelease"
 	"github.com/kombifyio/homelab/pkg/nodehome"
+	"github.com/kombifyio/homelab/pkg/runtimehealth"
 	"github.com/kombifyio/homelab/pkg/stackkitcommand"
 )
 
 const (
 	capabilityCacheTTL = time.Minute
+	// updateSupportReuse is half the time the control plane accepts one proof
+	// (runtimehealth.FreshHeartbeatWindow): every second heartbeat measures.
+	updateSupportReuse = runtimehealth.FreshHeartbeatWindow / 2
 	// syntheticAuthorityMargin extends a self-issued admission past the command
 	// timeout, for commands the Guard builds itself (reconciliation).
 	syntheticAuthorityMargin = time.Minute
@@ -57,6 +61,8 @@ type Remote struct {
 	capsAt time.Time
 	// terminal is the terminal observation of the cached capability answer.
 	terminal *TerminalObservation
+	// support is the last proof of the installed runtime for automatic updates.
+	support *stackkitcommand.InstalledUpdateSupport
 	// Terminal unit convergence (design 8.2): one request at a time, and a
 	// back-off after a failed answer.
 	terminalConverging bool
@@ -202,14 +208,26 @@ func (r *Remote) executeParams(ctx context.Context, command *agentpb.StackKitCom
 	}}, nil
 }
 
-// InstalledUpdateSupport is a fresh measurement, independent of the capability cache.
+// InstalledUpdateSupport is a recent measurement, independent of the capability
+// cache. A proof names the time it was measured; the control plane judges its age.
 func (r *Remote) InstalledUpdateSupport(ctx context.Context) (*stackkitcommand.InstalledUpdateSupport, error) {
+	r.mu.Lock()
+	kept := r.support
+	r.mu.Unlock()
+	if kept != nil {
+		if age := r.now().Sub(kept.MeasuredAt); age >= 0 && age < updateSupportReuse {
+			return kept, nil
+		}
+	}
 	ctx, cancel := context.WithTimeout(ctx, supportTimeout+time.Second)
 	defer cancel()
 	var proof stackkitcommand.InstalledUpdateSupport
 	if err := r.Client.CallInto(ctx, OpInstalledUpdateSupport, nil, &proof); err != nil {
 		return nil, err
 	}
+	r.mu.Lock()
+	r.support = &proof
+	r.mu.Unlock()
 	return &proof, nil
 }
 
@@ -380,9 +398,16 @@ func (r *Remote) HostSecurityVerify(ctx context.Context) (Observation, error) {
 }
 
 // BackupStatus asks the executor for a read-only observation of the local
-// backup repository.
-func (r *Remote) BackupStatus(ctx context.Context) (Observation, error) {
+// backup repository. An executor from before BackupStatusParams takes none and
+// always looks.
+func (r *Remote) BackupStatus(ctx context.Context, params BackupStatusParams) (Observation, error) {
 	var observation Observation
+	if params.Known {
+		err := r.Client.CallInto(ctx, OpBackupStatus, params, &observation)
+		if !IsCode(err, CodeInvalidRequest) {
+			return observation, err
+		}
+	}
 	err := r.Client.CallInto(ctx, OpBackupStatus, nil, &observation)
 	return observation, err
 }

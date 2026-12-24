@@ -23,13 +23,21 @@ func TestRequireCanonicalV2RejectsV1WithUseCases(t *testing.T) {
 	}
 }
 
-func TestRequireCanonicalV2AcceptsArchitectureV2(t *testing.T) {
-	for _, version := range []string{"stackkit/v2alpha1", "stackkit/v2alpha2"} {
-		spec := basementSeed()
-		spec["apiVersion"] = version
-		if err := RequireCanonicalV2(spec); err != nil {
-			t.Fatalf("canonical %s seed: %v", version, err)
-		}
+func TestRequireCanonicalV2AcceptsStoredVersions(t *testing.T) {
+	spec := basementSeed()
+	if err := RequireCanonicalV2(spec); err != nil {
+		t.Fatalf("canonical seed: %v", err)
+	}
+	spec["apiVersion"] = SpecAPIVersion
+	if err := RequireCanonicalV2(spec); err != nil {
+		t.Fatalf("stored v2alpha1 homelab: %v", err)
+	}
+	spec["apiVersion"] = "stackkit/v2alpha9"
+	if err := RequireCanonicalV2(spec); err == nil || !strings.Contains(err.Error(), NativeSpecAPIVersion) {
+		t.Fatalf("unknown v2 contract = %v, want a refusal naming %s", err, NativeSpecAPIVersion)
+	}
+	if !DeclaresArchitectureV2(spec) || DeclaresArchitectureV2(map[string]any{"apiVersion": "stackkit/v1"}) {
+		t.Fatal("an unknown v2 contract must not be read as a v1 handoff")
 	}
 }
 

@@ -12,10 +12,10 @@ import (
 	"github.com/kombifyio/homelab/pkg/jobs"
 )
 
-// ErrDriftUnsupportedForModern refuses a drift job on a Modern Homelab. Homelab
-// checks drift per Terramate stack, and both servers of that kit generate
-// compose, because the Cloud server holds no Owner key.
-var ErrDriftUnsupportedForModern = errors.New("a Modern Homelab has no drift check yet")
+// ErrDriftResolveUnsupportedForModern refuses the drift repair of a Modern
+// Homelab. The drift check runs there; the repair is an Advanced change set,
+// which StackKits does not run on that kit yet (modern_lifecycle_unsupported).
+var ErrDriftResolveUnsupportedForModern = errors.New("a Modern Homelab has no drift repair yet")
 
 type DriftLifecycleRequest struct {
 	RequestContext context.Context
@@ -53,8 +53,8 @@ func (o *Orchestrator) triggerDriftJob(req DriftLifecycleRequest, jobType jobs.J
 	if err != nil {
 		return "", fmt.Errorf("stack not found: %w", err)
 	}
-	if stackIsModernHomelab(stack) {
-		return "", ErrDriftUnsupportedForModern
+	if jobType == jobs.JobTypeDriftResolve && stackIsModernHomelab(stack) {
+		return "", ErrDriftResolveUnsupportedForModern
 	}
 	if jobType == jobs.JobTypeDriftResolve && stack.driftStatus != "drifted" {
 		return "", fmt.Errorf("stack is not eligible for drift resolution")

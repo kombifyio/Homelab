@@ -49,16 +49,43 @@ func (r ProviderReserve) Summary() string {
 }
 
 // ReadProviderReserve checks whether each managed provider can take one more
-// server of this size now. Only a confirmed reading counts as available.
+// server of this size in the default location now. Only a confirmed reading
+// counts as available.
 func (r *Runtime) ReadProviderReserve(ctx context.Context, offeringID string) ProviderReserve {
+	return r.readProviderReserveAt(ctx, offeringID, "", "")
+}
+
+// RequireLocationReserve refuses a server of this size at the location of the
+// provider's region while fewer than MinimumAvailableProviders there confirm a
+// free one, the rule by which the wizard closes a location. The default
+// location is never closed: a full provider there is skipped or says so itself.
+func (r *Runtime) RequireLocationReserve(ctx context.Context, provider, region, offeringID string) error {
+	region, err := monthlyruntime.CanonicalOrderRegion(provider, region)
+	if err != nil || region == "" {
+		return err
+	}
+	if r.readProviderReserveAt(ctx, offeringID, provider, region).Low() {
+		return ProviderCreateBlockedError{ProviderID: provider, ReasonCode: ProviderCreateReasonLocationUnavailable}
+	}
+	return nil
+}
+
+// readProviderReserveAt reads the reserve at the location of the ordered
+// provider and region; without them that is the default location. A provider
+// that does not build there is left out.
+func (r *Runtime) readProviderReserveAt(ctx context.Context, offeringID, orderedProvider, orderedRegion string) ProviderReserve {
 	reserve := ProviderReserve{OfferingID: offeringID}
 	if r == nil || r.registry == nil {
 		return reserve
 	}
 	for _, provider := range providercatalog.ManagedProviderIDs() {
+		requested, builds := monthlyruntime.RegionBesides(orderedProvider, orderedRegion, provider)
+		if !builds {
+			continue
+		}
 		availability := r.unavailablePolicyAvailability(ctx, provider)
 		if availability == nil {
-			region, err := r.registry.CanonicalCreateRegion(provider, offeringID, "")
+			region, err := r.registry.CanonicalCreateRegion(provider, offeringID, requested)
 			if err != nil {
 				availability = &ProviderAvailability{
 					State: ProviderAvailabilityUnavailable, ReasonCode: "provider_not_configured",

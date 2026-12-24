@@ -4,7 +4,7 @@
   "source": {
     "product": "homelab",
     "path": "api/openapi/homelab-v1.yaml",
-    "sha256": "21b36d88203ad50ea89615d36f0b14b0feca99dafb436878aca760fb1ebe8078"
+    "sha256": "4695336c41bcd25cf6e3c3564f1d4b339fcb6a21da89a5947dd781cb21c6b702"
   },
   "tools": [
     {
@@ -830,7 +830,7 @@
       "toolName": "change_server_drive",
       "alias": "homelab.change_server_drive",
       "title": "Use a connected drive of an owned server for the backup or for media",
-      "description": "Requires ownership of the server, the Inventory operate grant on it and `owner_approved`; no plan or entitlement is consulted. `use` reads the drive list from the server first: formatting (`erase`) is admitted only for a drive on which nothing was found, with `confirm_name` and `confirm_size_bytes` equal to what the server reports now. `copy_now` updates the backup copy in the background. `stop` ends one use and deletes nothing. 409 `reason_code` is one of update_required, offline, not_applicable, erase_confirmation_required, drive_missing, drive_unusable, drive_not_empty, drive_in_use, drive_full, drive_not_closed, drive_driver_missing, no_backup_yet, copy_running or drive_operation_failed.",
+      "description": "Requires ownership of the server and `owner_approved`. The owner's own sign-in needs no plan or entitlement, because backup belongs to every homelab; an agent, a delegated token or a tool key also needs `homelab.inventory.operate`, which is part of the paid plans. `use` reads the drive list from the server first: formatting (`erase`) is admitted only for a drive on which nothing was found, with `confirm_name` and `confirm_size_bytes` equal to what the server reports now. `copy_now` updates the backup copy in the background. `stop` ends one use and deletes nothing. 409 `reason_code` is one of update_required, offline, not_applicable, erase_confirmation_required, drive_missing, drive_unusable, drive_not_empty, drive_in_use, drive_full, drive_not_closed, drive_driver_missing, no_backup_yet, copy_running or drive_operation_failed.",
       "inputSchema": {
         "additionalProperties": false,
         "properties": {
@@ -15721,7 +15721,7 @@
       "toolName": "start_workload_relocation",
       "alias": "homelab.start_workload_relocation",
       "title": "Move workloads to another server",
-      "description": "Starts a verified move from the source server (this stack, `source_agent_id`) to a destination server of another owned stack. With `engine: native` it moves one installed `use_case` or one application (`workloads`): the destination adds it, receives the encrypted data straight from the source and reads its health and data back before the source is retired; the source stays stopped with its data until then and runs again when the move stops. With the Coolify engine (default) select either whole `projects` or individual `resource_uuids`; the transfer secret stays in kombify Vault custody (`wallet_item_id`). Domain switches support custom domains, reserved test names and wildcard-IP names (`.sslip.io`, `.nip.io`). The caller needs authority spanning both servers. For agent calls, Gateway asks for publication approval only when a switch resolves to the destination's verified public address. A private-only destination does not publish publicly. Needs exactly one Idempotency-Key; a replay returns the same job. Refused with 409 when a target holds locked services or server maintenance runs.",
+      "description": "Starts a verified move from the source server (this stack, `source_agent_id`) to a destination server of another owned stack, or between the Home and the joined Cloud server of one Modern Homelab (`engine: native`, the same stack as source and destination, an application without secrets of its own). With `engine: native` it moves one installed `use_case` or one application (`workloads`): the destination adds it, receives the encrypted data straight from the source and reads its health and data back before the source is retired; the source stays stopped with its data until then and runs again when the move stops. With the Coolify engine (default) select either whole `projects` or individual `resource_uuids`; the transfer secret stays in kombify Vault custody (`wallet_item_id`). Domain switches support custom domains, reserved test names and wildcard-IP names (`.sslip.io`, `.nip.io`). The caller needs authority spanning both servers. For agent calls, Gateway asks for publication approval only when a switch resolves to the destination's verified public address. A private-only destination does not publish publicly. Needs exactly one Idempotency-Key; a replay returns the same job. Refused with 409 when a target holds locked services or server maintenance runs.",
       "inputSchema": {
         "additionalProperties": false,
         "properties": {

@@ -158,13 +158,7 @@ func CommittedStackSpecDigest(raw []byte) (string, error) {
 	if generation == nil {
 		generation = map[string]any{}
 	}
-	target := "terramate"
-	if kit, _ := spec["kit"].(map[string]any); kit != nil {
-		if slug, _ := kit["slug"].(string); strings.TrimSpace(slug) == "modern-homelab" {
-			target = "compose"
-		}
-	}
-	generation["target"] = target
+	generation["target"] = "terramate"
 	spec["generation"] = generation
 	canonical, err := json.Marshal(spec)
 	if err != nil {
@@ -375,6 +369,29 @@ func HasCommittedStackSpec(config map[string]any, source []byte) (bool, error) {
 		return false, ErrConflict
 	}
 	return true, nil
+}
+
+// HasCommittedStackSpecHash reports that a node's normalized spec hash
+// (sha256:<hex>) names a document this stack saved itself. The stored document
+// is hashed again, so a changed row proves nothing.
+func HasCommittedStackSpecHash(config map[string]any, specHash string) (bool, error) {
+	digest, ok := strings.CutPrefix(strings.TrimSpace(specHash), "sha256:")
+	if !ok {
+		return false, nil
+	}
+	catalog, err := readCommittedStackSpecs(config)
+	if err != nil {
+		return false, err
+	}
+	raw, ok := catalog.Specs[digest]
+	if !ok {
+		return false, nil
+	}
+	actual, err := CommittedStackSpecDigest(raw)
+	if err != nil {
+		return false, err
+	}
+	return actual == digest, nil
 }
 
 // Only native representations explicitly bound to this exact committed source.

@@ -238,6 +238,11 @@ func (o *Orchestrator) EnqueueWorkloadRelocation(ctx context.Context, tenant, ow
 	if err != nil {
 		return "", err
 	}
+	if isNative && source.StackID == destination.StackID {
+		if err := o.admitModernRelocation(ctx, tenant, owner, &source, &destination); err != nil {
+			return "", err
+		}
+	}
 	if isNative && (!jobs.IsDirectlyRoutablePublicIP(address) || !jobs.IsDirectlyRoutablePublicIP(destinationAddress)) && !o.transferRelayAvailable() {
 		return "", fmt.Errorf("%w: native relocation requires directly routable public IPs on both nodes or an active transfer relay", ErrStackKitLifecycleUnavailable)
 	}

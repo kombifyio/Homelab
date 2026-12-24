@@ -35,6 +35,7 @@
     resolveCompanionAppearance,
     resolveCompanionFinish,
   } from "#lib/companion/options.js";
+  import { pageLabel } from "#lib/companion/page-label.js";
   import { companionStackIdentityFromAccount } from "#lib/companion/stack-identity.js";
   import {
     registerCompanion,
@@ -151,7 +152,10 @@
     });
     syncContext = (view = currentViewContext()) => {
       const context = pageContext(view);
-      mounted.setContext(context, context.page?.title);
+      mounted.setContext(
+        context,
+        (view && pageLabel(view.route)) ?? context.page?.title,
+      );
     };
     const unsubscribeContext = subscribeViewContext(syncContext);
     const unsubscribeAiSetup = subscribeAiSetup(() => syncContext());

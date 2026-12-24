@@ -171,19 +171,31 @@ export const ERROR_TROUBLESHOOTING = {
       ];
     },
   },
+  stackkit_apply_timeout: {
+    get message() {
+      return tr("ui.providerErrors.setupTookTooLong");
+    },
+    get details() {
+      return tr("ui.providerErrors.setupTookTooLongDetails");
+    },
+    get steps() {
+      return [
+        tr("ui.providerErrors.setupStoppedRespondingRestart"),
+        tr("ui.providerErrors.setupTookTooLongConnection"),
+      ];
+    },
+  },
   stackkit_rollout_failed: {
     get message() {
       return tr("ui.providerErrors.stackkitRolloutCouldNotBe");
     },
     get details() {
-      return tr("ui.providerErrors.theVMWasPreparedBut");
+      return tr("ui.providerErrors.stackkitRolloutCouldNotBeDetails");
     },
     get steps() {
       return [
-        tr("ui.providerErrors.checkTheErrorDetailsFor2"),
-        tr("ui.providerErrors.checkTheRuntimeLogsFor"),
-        tr("ui.providerErrors.doNotCreateAnotherProvider2"),
-        tr("ui.providerErrors.retryTheRolloutOnlyAfter"),
+        tr("ui.providerErrors.setupStoppedRespondingRestart"),
+        tr("ui.providerErrors.setupStoppedRespondingRepeats"),
       ];
     },
   },
@@ -635,6 +647,23 @@ export const TROUBLESHOOTING_RULES: TroubleshootingRule[] = [
   // it must precede the generic rollout rules: the failure text always begins
   // "StackKits rollout failed".
   { any: ["stackkit_apply_stalled"], entry: "stackkit_apply_stalled" },
+  // The apply used up its time while it still made progress, usually on a slow
+  // line (pkg/jobs typedStackKitOperationError.TimedOut).
+  {
+    any: ["typed_stackkit_apply_timeout"],
+    entry: "stackkit_apply_timeout",
+    custom: (raw) =>
+      /typed stackkits apply command \S+ failed: .*(deadline exceeded|timed out)/i.test(
+        raw,
+      ),
+  },
+  // Some parts are up and others are not (pkg/jobs errRolloutIncomplete). The
+  // text goes on with StackKits' own "Architecture v2" words, so this precedes
+  // the rule for a rejected v1 document.
+  {
+    any: ["so stackkits saved no apply result to verify"],
+    entry: "stackkit_rollout_failed",
+  },
   {
     get any() {
       return [
@@ -661,7 +690,7 @@ export const TROUBLESHOOTING_RULES: TroubleshootingRule[] = [
         "v1.unknown-fields",
         "migration_blockers",
         "architecture v2",
-        "stackkit/v2alpha1",
+        "unsupported stackspec apiversion",
         tr("ui.providerErrors.v1StackspecCannotCarry"),
         tr("ui.providerErrors.joinRequiresAnArchitectureV2"),
         "canonical v2",

@@ -178,6 +178,16 @@
     ),
   );
 
+  const copyKeyServerId = $derived(
+    details?.server.server_id || canonicalServer?.id || serverId || "",
+  );
+  const modernCloudServer = $derived(
+    (details?.stack.stackkit_id === "modern-homelab" ||
+      details?.server.stackkit?.catalog_ref === "modern-homelab") &&
+      (details?.server.hostname === "cloud-edge" ||
+        canonicalServer?.environment_class === "cloud"),
+  );
+
   // The server this page shows, for kombify Cloud's Companion: the canonical
   // id once known (the route can carry the agent's worker id), the name as a
   // label only.
@@ -515,7 +525,12 @@
     if (!metric || metric.value === undefined || metric.status !== "ok") {
       return stateLabel("unknown");
     }
-    return `${metric.value}${metric.unit || ""}`;
+    // One decimal, as on the server card: the agent reports the raw reading.
+    const value =
+      typeof metric.value === "number"
+        ? Number(metric.value.toFixed(1))
+        : metric.value;
+    return `${value}${metric.unit || ""}`;
   }
 
   function formatStatus(status: string): string {
@@ -899,7 +914,12 @@
               stackId={stackId || ""}
               refreshKey={driveRefreshKey}
             />
-            <CopyKey stackId={stackId || ""} refreshKey={driveRefreshKey} />
+            <CopyKey
+              stackId={stackId || ""}
+              serverId={copyKeyServerId}
+              cloud={modernCloudServer}
+              refreshKey={driveRefreshKey}
+            />
             <GuardPanel
               server={canonicalServer}
               capabilities={details.server.capabilities}

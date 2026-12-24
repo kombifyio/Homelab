@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"log/slog"
 	"os"
+	"os/exec"
 	"os/signal"
 	"runtime"
 	"syscall"
@@ -15,8 +16,22 @@ import (
 
 	agentpkg "github.com/kombifyio/homelab/pkg/agent"
 	"github.com/kombifyio/homelab/pkg/guardexec"
+	"github.com/kombifyio/homelab/pkg/guardlayout"
 	"github.com/kombifyio/homelab/pkg/ril/nodeproof"
 )
+
+// errEnrollmentNotHosted: this server belongs to a Homelab without a kombify
+// account, or to one on the person's own address.
+var errEnrollmentNotHosted = errors.New("this server is not paired with the hosted control plane")
+
+// setRILKeysTimer enables or disables the key refresh timer of an installed
+// Guard, now and for the next boot. Before the Guard is laid out there is none.
+func setRILKeysTimer(ctx context.Context, action string) error {
+	if _, err := os.Stat("/etc/systemd/system/" + guardlayout.RILKeysTimer); errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	return exec.CommandContext(ctx, "systemctl", action, "--now", guardlayout.RILKeysTimer).Run() // #nosec G204 -- fixed action and unit name.
+}
 
 // isGuardExecutorMode reports whether the binary was invoked as
 // `homelab guard-executor`: the privileged half of kombify Guard.
@@ -75,7 +90,16 @@ func runGuardExecutor(ctx context.Context, args []string) error {
 			return err
 		}
 		if _, err := os.Stat("/etc/homelab/ril-hosted-enrollment"); errors.Is(err, os.ErrNotExist) {
-			if err := bootstrapExistingHostedRIL(ctx); err != nil {
+			if err := bootstrapExistingHostedRIL(ctx); errors.Is(err, errEnrollmentNotHosted) {
+				// Nothing to refresh here, so nothing starts this program every few
+				// seconds either. A pairing with the hosted control plane starts the
+				// timer again.
+				opts.Log.Info("ril_keys_refresh_not_applicable", "reason", err.Error())
+				if err := setRILKeysTimer(ctx, "disable"); err != nil {
+					opts.Log.Warn("ril_keys_timer_still_running", "error", err.Error())
+				}
+				return nil
+			} else if err != nil {
 				return err
 			}
 		} else if err != nil {

@@ -1,6 +1,6 @@
 <script lang="ts">
   import { creation } from "./creation-controller.svelte.js";
-  import { tr } from "#lib/i18n.svelte.js";
+  import { getLocale, tr } from "#lib/i18n.svelte.js";
   import { NEW_SERVER_CREATION_HREF } from "#lib/server-links.js";
   import GroupedTaskList from "#lib/components/ui/GroupedTaskList.svelte";
   import ErrorCallout from "#lib/components/ui/ErrorCallout.svelte";
@@ -38,6 +38,13 @@
       !creation.waitingForManagedRuntime &&
       Boolean(creation.currentStepInfo || creation.currentStepMessage),
   );
+  // The server writes its own notes in English. In another language the step's
+  // title and description above already say the same; only the owner's part
+  // count, which is translated, adds to them.
+  let showStepStatus = $derived(
+    Boolean(creation.currentStepMessage) &&
+      (getLocale() === "en" || creation.ownerProgressShown),
+  );
   let showFailure = $derived(focused && creation.hasFailed);
 
   // The onboarding answer decides how much of the machinery shows unasked:
@@ -61,7 +68,7 @@
       {creation.currentStepInfo.description}
     </p>
   {/if}
-  {#if creation.currentStepMessage}
+  {#if showStepStatus}
     <div class="mt-3 rounded-lg border border-primary/20 bg-primary/10 px-3 py-2">
       <p class="text-xs font-medium text-primary">
         {tr("ui.stacksCreatingCreationRunStatus.currentStatus")}

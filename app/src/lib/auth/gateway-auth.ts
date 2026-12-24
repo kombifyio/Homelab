@@ -19,6 +19,7 @@ import {
 import {
   isStepUpRequiredFailure,
   MFA_STEP_UP_ACR_VALUES,
+  SHELL_TOKEN_UNAVAILABLE,
 } from "#lib/auth/session-recovery.js";
 import {
   hasShellBridge,
@@ -419,7 +420,7 @@ async function shellGatewayToken(fresh: boolean): Promise<string | null> {
   shellMode = "shell";
   if (answer.status !== "ok") {
     shellToken = null;
-    throw new Error("gateway_shell_token_unavailable");
+    throw new Error(SHELL_TOKEN_UNAVAILABLE);
   }
   shellToken = { accessToken: answer.accessToken, expiresAt: answer.expiresAt };
   return answer.accessToken;

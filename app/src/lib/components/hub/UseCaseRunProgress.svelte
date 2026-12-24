@@ -4,6 +4,8 @@
   import { tr } from "#lib/i18n.svelte.js";
   import ErrorCallout from "#lib/components/ui/ErrorCallout.svelte";
   import { emitCreationEvent } from "#lib/creation/host.js";
+  import { getTroubleshootingForError } from "#lib/wizard/provider-errors.js";
+  import { jobStepLabel } from "#lib/wizard/task-status.js";
 
   let {
     stackId,
@@ -36,8 +38,6 @@
   // The change waits for the server's own work, or did not start because that
   // took too long (Core steps StepServerBusy and StepServerStayedBusy). A job
   // that was cut off while it waited shows its own reason.
-  const cutOff = (job: JobDetail | undefined) =>
-    failed(job) && job?.step === "server_busy";
   const busyText = (job: JobDetail | undefined) =>
     job?.step === "server_stayed_busy" && job.state === "failed"
       ? "useCaseRun.serverStayedBusy"
@@ -117,6 +117,7 @@
     {#each ids as id (id)}
       {@const job = jobs[id]}
       {@const busy = busyText(job)}
+      {@const step = succeeded(job) ? undefined : jobStepLabel(job?.step)}
       <li
         class="text-sm"
         data-testid="use-case-run-job"
@@ -134,16 +135,19 @@
         >
         {#if busy}<span class="text-muted-foreground">
             — {tr(busy)}</span
-          >{:else if !cutOff(job) && (job?.message || job?.step)}<span
-            class="text-muted-foreground"
-          >
-            — {job.message || job.step}</span
+          >{:else if step}<span class="text-muted-foreground">
+            — {step}</span
           >{/if}
-        {#if failed(job) && job?.error && !busy}<p
-            class="mt-1 text-destructive"
-          >
-            {job.error}
-          </p>{/if}
+        {#if failed(job) && job?.error && !busy}
+          <!-- The server's own text is English and technical. -->
+          {@const help = getTroubleshootingForError(job.error)}
+          <ErrorCallout
+            class="mt-2"
+            title={help.message}
+            message={help.details}
+            details={job.error}
+          />
+        {/if}
       </li>
     {/each}
   </ul>

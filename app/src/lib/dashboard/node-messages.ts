@@ -12,6 +12,8 @@ export interface NodeMessage<Kind extends string = string> {
   tone: NodeMessageTone;
   /** One localized line; the status line truncates it. */
   summary: string;
+  /** The person came for this one: its details open once by themselves. */
+  startOpen?: boolean;
 }
 
 const SEVERITY: Record<NodeMessageTone, number> = {

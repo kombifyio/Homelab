@@ -161,7 +161,7 @@ internal static class ClientUpdater
             WritePending(pending);
             Log(config, $"applying client update {current} -> {staged.Version}; rollback installer {(pending.RollbackInstaller.Length > 0 ? "kept" : "unavailable")}");
             LaunchAndRestart(config, [new InstallerHandoff(installer, verified.PackageSha256,
-                verified.PackageSize, "/passive /norestart")]);
+                verified.PackageSize, "/quiet /norestart")]);
             return true;
         }
         catch (Exception ex)
@@ -192,7 +192,9 @@ internal static class ClientUpdater
                     Log(config, $"client update applied: {pending.From} -> {pending.To}");
                     AppliedVersion = pending.To;
                     DeleteDirectory(SnapshotDirectory());
-                    DeleteDirectory(Path.Combine(UpdatesDirectory(), "rollback"));
+                    // Only the recovery installer of the replaced version: the check for the next update may
+                    // already be fetching the one of this version into the same folder.
+                    DeleteDirectory(Path.Combine(UpdatesDirectory(), "rollback", pending.From));
                     DeleteAppliedStages(current);
                     File.Delete(PendingPath());
                     return false;
@@ -378,8 +380,8 @@ internal static class ClientUpdater
         WritePending(pending with { Installer = newInstaller, RollbackInstaller = oldInstaller,
             InstallerSha256 = updated.PackageSha256, InstallerSize = updated.PackageSize,
             RollbackSha256 = recovery.PackageSha256, RollbackSize = recovery.PackageSize });
-        return [new InstallerHandoff(newInstaller, updated.PackageSha256, updated.PackageSize, "/uninstall /passive /norestart"),
-            new InstallerHandoff(oldInstaller, recovery.PackageSha256, recovery.PackageSize, "/passive /norestart")];
+        return [new InstallerHandoff(newInstaller, updated.PackageSha256, updated.PackageSize, "/uninstall /quiet /norestart"),
+            new InstallerHandoff(oldInstaller, recovery.PackageSha256, recovery.PackageSize, "/quiet /norestart")];
     }
 
     internal static string? RecoveryManifestUrl(string feed, string version)
@@ -559,10 +561,24 @@ internal static class ClientUpdater
     // The trusted inline coordinator survives this shell's exit. It hashes
     // deny-write/delete handles and holds them until the installers exit, so a
     // copied package cannot be substituted during the elevation handoff.
+    // Its own window (UpdateWindow) stands from start to end instead of the
+    // installer's: after a click on that one the client opened behind the browser.
     private static void LaunchAndRestart(ClientConfig config, InstallerHandoff[] installers)
     {
-        using var process = Process.Start(InstallerHandoffStartInfo(installers,
-            Path.Combine(AppContext.BaseDirectory, "kombify-homelab-client.exe"), config.RuntimeLogPath(), Environment.ProcessId))
+        var pending = ReadPending();
+        var text = pending?.Phase == PhaseRollingBack
+            ? ShellText.Format("RestoringVersion", pending.From)
+            : ShellText.Format("InstallingUpdate", pending?.To ?? "");
+        var start = InstallerHandoffStartInfo(installers,
+            Path.Combine(AppContext.BaseDirectory, "kombify-homelab-client.exe"), config.RuntimeLogPath(), Environment.ProcessId);
+        var dark = ShellText.PrefersDark();
+        start.Environment[UpdateWindow.Variable] = UpdateWindow.Markup(new UpdateWindowLook(ShellText.ProductName, text,
+            Path.Combine(AppContext.BaseDirectory, "Assets", "kombify-navy.png"),
+            Paper: dark ? "#17191C" : "#F7F9FB", Ink: dark ? "#F4F4F5" : "#0A0D0E",
+            Track: dark ? "#33363B" : "#DDE1E6", Bar: dark ? "#5B8DEF" : "#0F2A5C",
+            RightToLeft: System.Globalization.CultureInfo.CurrentUICulture.TextInfo.IsRightToLeft,
+            LogoPlate: dark ? "#F7F9FB" : "Transparent"));
+        using var process = Process.Start(start)
             ?? throw new InvalidOperationException("The installer coordinator did not start.");
     }
 
@@ -570,8 +586,7 @@ internal static class ClientUpdater
         string clientPath, string logPath, int parentId)
     {
         if (installers.Length is < 1 or > 2) throw new ArgumentException("The installer handoff must contain one update or one rollback pair.");
-        const string coordinator = """
-            $ErrorActionPreference = 'Stop'
+        const string coordinator = "$ErrorActionPreference = 'Stop'\n" + UpdateWindow.Script + """
             $heldPackages = @()
             try {
                 for ($packageIndex = 0; $packageIndex -lt [int]$env:KOMBIFY_UPDATE_COUNT; $packageIndex++) {
@@ -591,11 +606,13 @@ internal static class ClientUpdater
                 if ([int]$env:KOMBIFY_UPDATE_PARENT_ID -gt 0) {
                     try { $handoffParent = [Diagnostics.Process]::GetProcessById([int]$env:KOMBIFY_UPDATE_PARENT_ID) }
                     catch [ArgumentException] { $handoffParent = $null }
-                    if ($null -ne $handoffParent) { try { $handoffParent.WaitForExit() } finally { $handoffParent.Dispose() } }
+                    if ($null -ne $handoffParent) { try { Wait-While { -not $handoffParent.HasExited } 86400 } finally { $handoffParent.Dispose() } }
                 }
                 foreach ($packageEntry in $heldPackages) {
-                    $installerProcess = Start-Process -FilePath $packageEntry.Path -ArgumentList $packageEntry.Arguments -WindowStyle Hidden -Wait -PassThru
+                    $installerProcess = Start-Process -FilePath $packageEntry.Path -ArgumentList $packageEntry.Arguments -WindowStyle Hidden -PassThru
                     try {
+                        [void]$installerProcess.Handle # keeps the exit code readable
+                        Wait-While { -not $installerProcess.HasExited } 86400
                         if ($installerProcess.ExitCode -ne 0 -and $installerProcess.ExitCode -ne 3010) {
                             throw "The installer failed with exit code $($installerProcess.ExitCode). Recovery remains pending."
                         }
@@ -607,7 +624,7 @@ internal static class ClientUpdater
             } finally {
                 foreach ($packageEntry in $heldPackages) { $packageEntry.Stream.Dispose() }
             }
-            Start-Process -FilePath $env:KOMBIFY_UPDATE_CLIENT -WindowStyle Hidden
+            Open-Client $env:KOMBIFY_UPDATE_CLIENT
             """;
         var start = new ProcessStartInfo(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.System),
             "WindowsPowerShell", "v1.0", "powershell.exe"))

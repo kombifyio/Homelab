@@ -98,7 +98,7 @@ func (wizardRunFakeGoalAuthor) AuthorGoals(_ context.Context, _, _, _, _ string,
 
 func wizardRunTestSeed(kitSlug string) map[string]any {
 	return map[string]any{
-		"apiVersion": "stackkit/v2alpha1",
+		"apiVersion": "stackkit/v2alpha2",
 		"kind":       "StackSpec",
 		"kit":        map[string]any{"slug": kitSlug},
 		"metadata":   map[string]any{"name": "seed-template"},

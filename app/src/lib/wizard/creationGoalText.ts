@@ -1,10 +1,25 @@
-import { tr, type MessageKey } from "#lib/i18n.svelte.js";
+import { isMessageKey, tr, type MessageKey } from "#lib/i18n.svelte.js";
 import type {
+  PlatformOption,
+  PlatformService,
+  UseCaseBundle,
+  UseCaseCapability,
+  UseCaseCapabilityOption,
+  UseCaseCatalogComponent,
+  UseCaseCatalogView,
   UseCaseSetting,
-  UseCaseSettingOption,
 } from "#lib/api/useCaseCatalog.js";
+import type {
+  UseCaseCopy,
+  UseCaseFirstStep,
+} from "@kombiverselabs/ui/usecase";
 import type { CreationGoal, CreationGoalId } from "./creationGoals.js";
 import { getEasyGoalQuestions } from "./standardBundle.js";
+import {
+  type UseCaseOnboarding,
+  type UseCaseTemplate,
+  useCaseOnboarding,
+} from "./useCaseOnboarding.js";
 
 const PREVIEW_TITLE_KEYS: Partial<Record<CreationGoalId, MessageKey>> = {
   files: "wizard.preview.files.title",
@@ -65,106 +80,170 @@ export function goalSummary(card: CreationGoal): string {
   return tr(`wizard.goals.summary.${card.id}`);
 }
 
-type OptionText = { name: MessageKey; note?: MessageKey };
+/**
+ * The words of the release catalog in the person's language. The catalog
+ * arrives in English and in technical terms; `wizard.catalog.*` holds the
+ * customer's words by use case and id, `common` those that several use cases
+ * share. Ids, defaults and what the release offers stay exactly as shipped,
+ * and a text the app does not know yet stays as the release wrote it.
+ */
+function catalogWords(...keys: string[]): string | undefined {
+  for (const key of keys) {
+    const id = `wizard.catalog.${key}`;
+    if (isMessageKey(id)) return tr(id);
+  }
+  return undefined;
+}
 
-function withOptionText(
-  setting: UseCaseSetting,
-  nameKey: MessageKey,
-  helpKey: MessageKey,
-  optionText: Record<string, OptionText>,
-): UseCaseSetting {
-  const options = setting.options?.map(
-    (option: UseCaseSettingOption): UseCaseSettingOption => {
-      const text = Object.hasOwn(optionText, option.id)
-        ? optionText[option.id]
-        : undefined;
-      if (!text) return option;
-      return {
-        ...option,
-        name: tr(text.name),
-        ...(text.note ? { note: tr(text.note) } : {}),
-      };
-    },
-  );
+function settingWords(useCase: string, setting: UseCaseSetting): UseCaseSetting {
+  const words = (part: string) =>
+    catalogWords(
+      `${useCase}.${setting.id}.${part}`,
+      `common.${setting.id}.${part}`,
+    );
   return {
     ...setting,
-    name: tr(nameKey),
-    help: tr(helpKey),
-    ...(options ? { options } : {}),
+    name: words("title") ?? setting.name,
+    help: words("help") ?? setting.help,
+    ...(setting.options
+      ? {
+          options: setting.options.map((option) => ({
+            ...option,
+            name: words(`${option.id}.title`) ?? option.name,
+            note: words(`${option.id}.note`) ?? option.note,
+          })),
+        }
+      : {}),
   };
 }
 
-/** Translate the media settings and add-ons without changing which settings
- * the release offers. The catalog arrives in English; the option ids and
- * defaults stay exactly as shipped, only the shown words change. */
-export function mediaSettingText(setting: UseCaseSetting): UseCaseSetting {
-  switch (setting.id) {
-    case "music-server":
-      return {
-        ...setting,
-        name: tr("wizard.goals.media.music.title"),
-        help: tr("wizard.goals.media.music.help"),
-      };
-    case "audiobooks":
-      return {
-        ...setting,
-        name: tr("wizard.goals.media.audiobooks.title"),
-        help: tr("wizard.goals.media.audiobooks.help"),
-      };
-    case "hardware-transcoding":
-      return withOptionText(
-        setting,
-        "wizard.goals.media.transcoding.title",
-        "wizard.goals.media.transcoding.help",
-        {
-          auto: {
-            name: "wizard.goals.media.transcoding.auto.title",
-            note: "wizard.goals.media.transcoding.auto.note",
-          },
-          off: {
-            name: "wizard.goals.media.transcoding.off.title",
-            note: "wizard.goals.media.transcoding.off.note",
-          },
-          on: {
-            name: "wizard.goals.media.transcoding.on.title",
-            note: "wizard.goals.media.transcoding.on.note",
-          },
-        },
-      );
-    case "library-volume":
-      return withOptionText(
-        setting,
-        "wizard.goals.media.storage.title",
-        "wizard.goals.media.storage.help",
-        {
-          "kit-storage": {
-            name: "wizard.goals.media.storage.kit.title",
-            note: "wizard.goals.media.storage.kit.note",
-          },
-          "dedicated-disk": {
-            name: "wizard.goals.media.storage.dedicated.title",
-            note: "wizard.goals.media.storage.dedicated.note",
-          },
-        },
-      );
-    case "profile":
-      return withOptionText(
-        setting,
-        "wizard.goals.media.profile.title",
-        "wizard.goals.media.profile.help",
-        {
-          standard: { name: "wizard.goals.media.profile.standard.title" },
-          high: { name: "wizard.goals.media.profile.high.title" },
-        },
-      );
-    case "backend":
-      return withOptionText(
-        setting,
-        "wizard.goals.media.backend.title",
-        "wizard.goals.media.backend.help",
-        {},
-      );
-    default:
-      return setting;
-  }
+function capabilityWords(
+  useCase: string,
+  capability: UseCaseCapability,
+): UseCaseCapability {
+  const key = `${useCase}.module.${capability.id}`;
+  const option = (entry: UseCaseCapabilityOption): UseCaseCapabilityOption => ({
+    ...entry,
+    note: catalogWords(`${key}.${entry.id}.note`) ?? entry.note,
+  });
+  return {
+    ...capability,
+    name: catalogWords(`${key}.title`) ?? capability.name,
+    help: catalogWords(`${key}.help`) ?? capability.help,
+    default: option(capability.default),
+    ...(capability.alternative
+      ? { alternative: option(capability.alternative) }
+      : {}),
+  };
+}
+
+function bundleWords(useCase: string, bundle: UseCaseBundle): UseCaseBundle {
+  const key = `${useCase}.bundle.${bundle.id}`;
+  // The setup shows the first example only.
+  const example = catalogWords(`${key}.example`);
+  return {
+    ...bundle,
+    name: catalogWords(`${key}.title`) ?? bundle.name,
+    help: catalogWords(`${key}.help`) ?? bundle.help,
+    ...(example ? { examples: [example] } : {}),
+  };
+}
+
+/** One app of a use case; its name changes only where the release adds words to it. */
+export function appWords(
+  useCase: string,
+  component: UseCaseCatalogComponent,
+): UseCaseCatalogComponent {
+  return {
+    ...component,
+    name:
+      catalogWords(`${useCase}.app.${component.id}.title`) ?? component.name,
+  };
+}
+
+/**
+ * The release writes the copy of a template and of a first step in German and
+ * English, and a reader picks one of the two. The words of the person's
+ * language stand in for both.
+ */
+function copyWords(key: string, copy: UseCaseCopy): UseCaseCopy {
+  const words = catalogWords(key);
+  return words === undefined ? copy : { de: words, en: words };
+}
+
+function templateWords(
+  useCase: string,
+  template: UseCaseTemplate,
+): UseCaseTemplate {
+  const key = `${useCase}.template.${template.id}`;
+  return {
+    ...template,
+    label: copyWords(`${key}.title`, template.label),
+    summary: copyWords(`${key}.help`, template.summary),
+  };
+}
+
+/** One first step after the rollout, in the person's language. */
+export function firstStepWords(
+  useCase: string,
+  step: UseCaseFirstStep,
+): UseCaseFirstStep {
+  const key = `${useCase}.step.${step.id}`;
+  return {
+    ...step,
+    label: copyWords(`${key}.title`, step.label),
+    summary: copyWords(`${key}.help`, step.summary),
+  };
+}
+
+/** One use case of the release catalog as the wizard shows it. */
+export function useCaseWords(
+  useCase: string,
+  view: UseCaseCatalogView,
+): UseCaseCatalogView {
+  const onboarding = useCaseOnboarding(view);
+  const words: UseCaseCatalogView & { onboarding: UseCaseOnboarding } = {
+    ...view,
+    onboarding: {
+      ...onboarding,
+      templates: onboarding.templates.map((template) =>
+        templateWords(useCase, template),
+      ),
+    },
+    ...(view.firstSteps
+      ? {
+          firstSteps: view.firstSteps.map((step) =>
+            firstStepWords(useCase, step),
+          ),
+        }
+      : {}),
+    settings: view.settings.map((setting) => settingWords(useCase, setting)),
+    ...(view.capabilities
+      ? {
+          capabilities: view.capabilities.map((capability) =>
+            capabilityWords(useCase, capability),
+          ),
+        }
+      : {}),
+    ...(view.bundles
+      ? { bundles: view.bundles.map((bundle) => bundleWords(useCase, bundle)) }
+      : {}),
+  };
+  return words;
+}
+
+/** One platform service of the release catalog as the wizard shows it. */
+export function platformServiceWords(service: PlatformService): PlatformService {
+  const key = `platform.${service.id}`;
+  const option = (entry: PlatformOption): PlatformOption => ({
+    ...entry,
+    note: catalogWords(`${key}.${entry.id}.note`) ?? entry.note,
+  });
+  return {
+    ...service,
+    displayName: catalogWords(`${key}.title`) ?? service.displayName,
+    description: catalogWords(`${key}.help`) ?? service.description,
+    default: option(service.default),
+    alternatives: service.alternatives.map(option),
+  };
 }

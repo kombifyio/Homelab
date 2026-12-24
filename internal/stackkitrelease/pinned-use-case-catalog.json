@@ -1,14 +1,14 @@
 {
   "schemaVersion": "stackkits-use-case-catalog/v1",
   "release": {
-    "tag": "v0.69.17",
-    "version": "0.69.17",
-    "sourceSha": "52b56357e12049c89390cdb133ac5d6e055bc4fd",
-    "publicSourceSha": "bb385986c92d9022a4eb4e3f64fb02ea3cd0f315",
-    "releaseUrl": "https://github.com/kombifyio/StackKits/releases/tag/v0.69.17"
+    "tag": "v0.70.2",
+    "version": "0.70.2",
+    "sourceSha": "a9a3c2d71d293eaf664a1ada7a47d1ec3961e881",
+    "publicSourceSha": "7f189c4ac41ceba8f68788d6bbaad32e4a7b015d",
+    "releaseUrl": "https://github.com/kombifyio/StackKits/releases/tag/v0.70.2"
   },
-  "generatedAt": "2026-12-23T12:51:20Z",
-  "generatorVersion": "0.69.17",
+  "generatedAt": "2026-12-24T03:34:33Z",
+  "generatorVersion": "0.70.2",
   "catalog": {
     "platformCatalog": {
       "apiVersion": "stackkits-platform-catalog/v1",
@@ -6220,7 +6220,7 @@
             "kind": "toggle",
             "group": "access",
             "depth": "advanced",
-            "help": "Allow local discovery for the selected Matter Server or Apple Home bridge on this home node. Home Assistant stays on its private bridge.",
+            "help": "A new Home Assistant on a home node finds devices on the home network unless this setting is explicitly false. Turn it on to add the Matter Server or the Apple Home bridge. Home Assistant stays on its private bridge.",
             "default": false,
             "realization": "install"
           },
@@ -7556,5 +7556,5 @@
       }
     ]
   },
-  "contentDigest": "sha256:28bcec978f1a633b09630b82e76717ad58cd5d1ff427fd8e985114956dc424ca"
+  "contentDigest": "sha256:b3f38c3fb40a27fbbf836b26b7dd7f25093f49977f6e2575081e8ba452d4a0e7"
 }

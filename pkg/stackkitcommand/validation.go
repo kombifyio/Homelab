@@ -1039,9 +1039,15 @@ func RequiredAgentCapabilities(command *agentpb.StackKitCommand) []string {
 	}
 	if command.GetOperation() == agentpb.StackKitOperation_STACKKIT_OPERATION_APPLICATION_TRANSFER && len(command.ApplicationTransferJson) != 0 {
 		// An undecodable request is refused by its own validation; only an
-		// admitted presigned-relay step needs the capability.
-		if request, err := DecodeApplicationTransferRequest(command.ApplicationTransferJson); err == nil && request.PresignedRelay {
-			required = append(required, ApplicationTransferPresignedRelayCapability)
+		// admitted presigned-relay step or a step inside one Modern Homelab
+		// needs its capability.
+		if request, err := DecodeApplicationTransferRequest(command.ApplicationTransferJson); err == nil {
+			if request.PresignedRelay {
+				required = append(required, ApplicationTransferPresignedRelayCapability)
+			}
+			if request.Relocation() {
+				required = append(required, ApplicationRelocationCapability)
+			}
 		}
 	}
 	if command.GetOperation() == agentpb.StackKitOperation_STACKKIT_OPERATION_USE_CASE_INSPECT_UPDATE {

@@ -196,15 +196,22 @@ export function calculateRequirements(config: {
 
 const binaryPinPattern = /^[a-z0-9]+=[a-f0-9]{64}(,[a-z0-9]+=[a-f0-9]{64})*$/;
 
-/** Keep the LAN installer's certificate and binary pins; read its secret off history. */
-export function generatePinnedConnectCommand(
+/**
+ * The installer as one command for a server that has nothing of kombify yet. It
+ * carries the Guard's binary pin and, for the LAN bridge, the certificate pin,
+ * and reads the pairing off history.
+ */
+export function generateInstallerConnectCommand(
   serverUrl: string,
   lanPin: string,
   binaryPin: string,
 ): string {
-  if (!lanPin || !binaryPinPattern.test(binaryPin)) return "";
-  const baseUrl = new URL(normalizeWorkerInstallBaseUrl(serverUrl)).origin;
-  if (!/^sha256\/\/[A-Za-z0-9+/]{43}=$/.test(lanPin)) return "";
+  if (!serverUrl || !binaryPinPattern.test(binaryPin)) return "";
+  const installBase = normalizeWorkerInstallBaseUrl(serverUrl);
+  if (!URL.canParse(installBase)) return "";
+  const { origin: baseUrl, protocol } = new URL(installBase);
+  if (protocol !== "https:") return "";
+  if (lanPin && !/^sha256\/\/[A-Za-z0-9+/]{43}=$/.test(lanPin)) return "";
   const script = `IFS= read -r -s -p "Pairing (hidden): " KOMBI_TOKEN </dev/tty || exit 1; printf "\\n"; export KOMBI_TOKEN; ${linuxInstallCommand(baseUrl, "${KOMBI_TOKEN}", lanPin, binaryPin)}`;
   return `sudo bash -c '${script.replaceAll("'", "'\"'\"'")}'`;
 }
@@ -229,6 +236,8 @@ export function generateGuardRepairInstallCommand(
  * A private-LAN bridge presents a self-signed key. curl and the installer
  * trust it only by the pin carried in the pasted command. HOMELAB_BINARY_SHA256
  * makes install.sh refuse any Guard binary other than the pinned release.
+ * The answer runs as root, so curl takes it over HTTPS and from this address
+ * only: a redirect is an error.
  */
 function linuxInstallCommand(
   baseUrl: string,
@@ -236,10 +245,11 @@ function linuxInstallCommand(
   lanPin: string,
   binaryPin: string,
 ): string {
+  const curl = `curl -fsSL --proto "=https" --max-redirs 0`;
   if (lanPin) {
-    return `curl -fsSL --insecure --pinnedpubkey "${lanPin}" ${baseUrl}/install.sh | KOMBI_SERVER="${baseUrl}" KOMBI_TOKEN="${registrationToken}" KOMBI_PRIVATE_LAN_PIN="${lanPin}" HOMELAB_BINARY_SHA256="${binaryPin}" HOMELAB_AS_SERVICE=1 bash`;
+    return `${curl} --insecure --pinnedpubkey "${lanPin}" ${baseUrl}/install.sh | KOMBI_SERVER="${baseUrl}" KOMBI_TOKEN="${registrationToken}" KOMBI_PRIVATE_LAN_PIN="${lanPin}" HOMELAB_BINARY_SHA256="${binaryPin}" HOMELAB_AS_SERVICE=1 bash`;
   }
-  return `curl -fsSL ${baseUrl}/install.sh | KOMBI_SERVER="${baseUrl}" KOMBI_TOKEN="${registrationToken}" HOMELAB_BINARY_SHA256="${binaryPin}" HOMELAB_AS_SERVICE=1 bash`;
+  return `${curl} ${baseUrl}/install.sh | KOMBI_SERVER="${baseUrl}" KOMBI_TOKEN="${registrationToken}" HOMELAB_BINARY_SHA256="${binaryPin}" HOMELAB_AS_SERVICE=1 bash`;
 }
 
 export function normalizeWorkerInstallBaseUrl(serverUrl: string): string {

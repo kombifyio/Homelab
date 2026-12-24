@@ -2,7 +2,8 @@
   import { tr } from "#lib/i18n.svelte.js";
 </script>
 
-<!-- Greets the user while the run works: their part is done. -->
+<!-- Greets the user while the run works: their part is done. Never shown while
+     a server still waits for the command the person runs on it. -->
 <div
   class="flex max-w-md items-start gap-3 rounded-2xl bg-primary/5 px-5 py-4"
   data-testid="creation-lean-back"

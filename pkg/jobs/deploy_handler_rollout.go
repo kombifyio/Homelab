@@ -465,7 +465,7 @@ func (r *deployRollout) runRollout(ctx context.Context) error {
 		if r.managedRuntime {
 			completeRuntimeLifecyclePhase(r.job, runtimePhaseReachability, "Managed runtime target passed the StackKit bootstrap boundary", nil)
 		}
-		r.updateJobStepProgress(StepRolloutRunner, 82, "Applying StackKit services on the managed VPS...")
+		r.updateJobStepProgress(StepRolloutRunner, 82, "Applying StackKit services on the server...")
 		result, err := r.runTypedStackKitApply(ctx)
 		// A refusal the owner's own server reports about itself fails the job
 		// as before but is not a Homelab fault to report.

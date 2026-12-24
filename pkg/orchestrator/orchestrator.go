@@ -2306,7 +2306,7 @@ func (o *Orchestrator) destroyNodeAdmission(ctx context.Context, stack *orchestr
 			if err := o.refuseOutdatedGuards(ctx, stack, modern, offlineGone(offline)); err != nil {
 				return nil, err
 			}
-			if err := refuseUnrecordedCloudApply(modern, offlineGone(offline)); err != nil {
+			if err := refuseUnremovableCloudApps(modern, offlineGone(offline)); err != nil {
 				return nil, err
 			}
 			destroyResult[jobs.ModernTeardownAuthorityResultField] = modern.authority

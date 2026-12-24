@@ -12,7 +12,6 @@ import (
 // StackKits' TestLocalApplicationAudienceReachesEveryGeneratedAdmission.
 func applicationAccessSeed(goal string) map[string]any {
 	seed := basementSeed()
-	seed["apiVersion"] = NativeSpecAPIVersion
 	module, alternative := "stackkits-immich-runtime", "immich"
 	if goal == "documents" {
 		module, alternative = "stackkits-paperless-runtime", "paperless-ngx"

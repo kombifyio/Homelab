@@ -18,6 +18,7 @@ import (
 	"github.com/gorilla/websocket"
 
 	"github.com/kombifyio/homelab/pkg/guardbinding"
+	"github.com/kombifyio/homelab/pkg/privatechannel"
 	"github.com/kombifyio/homelab/pkg/terminalrelay"
 )
 
@@ -172,6 +173,11 @@ func (r *TerminalRelay) dialer() *websocket.Dialer {
 			d.TLSClientConfig = transport.TLSClientConfig
 			d.Proxy = transport.Proxy
 		}
+	}
+	if target, err := url.Parse(r.httpURL); err == nil && d.TLSClientConfig == nil {
+		// The pin of a local homelab lives in the process transport, which a
+		// WebSocket does not use.
+		d.TLSClientConfig = privatechannel.PinnedTLSConfigFor(http.DefaultTransport, target)
 	}
 	return d
 }

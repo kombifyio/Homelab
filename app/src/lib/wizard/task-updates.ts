@@ -500,9 +500,12 @@ export function updateTasksWithError(
   const errorMessage =
     job.error || tr("ui.taskUpdates.anUnexpectedErrorOccurred");
   const troubleshootingInfo = getTroubleshootingForError(errorMessage);
-  const guidance = normalizeJobGuidance(job.user_guidance);
-  const details = guidance?.body
-    ? combineGuidanceWithBackendDetails(guidance.body, job.error_details)
+  const jobGuidance = normalizeJobGuidance(job.user_guidance);
+  // The general guidance every failed job carries is written in English and
+  // names no cause; the classified one is translated and names it.
+  const guidance = isGeneralJobGuidance(job.user_guidance) ? null : jobGuidance;
+  const details = jobGuidance?.body
+    ? combineGuidanceWithBackendDetails(jobGuidance.body, job.error_details)
     : resolveErrorDetails(job, troubleshootingInfo, errorMessage);
 
   return tasks.map((task, index) => {
@@ -523,6 +526,19 @@ export function updateTasksWithError(
     }
     return { ...task, status: "pending" as const };
   });
+}
+
+/** The step ids of pkg/jobs jobFailedOutcome, which names no cause. */
+const GENERAL_JOB_STEPS = new Set(["open-support", "retry-operation"]);
+
+function isGeneralJobGuidance(guidance?: JobUserGuidance): boolean {
+  const steps = guidance?.next_steps;
+  return (
+    Array.isArray(steps) &&
+    steps.length === 1 &&
+    typeof steps[0] === "object" &&
+    GENERAL_JOB_STEPS.has(steps[0]?.id ?? "")
+  );
 }
 
 function normalizeJobGuidance(guidance?: JobUserGuidance): {

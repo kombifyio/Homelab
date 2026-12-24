@@ -15,7 +15,8 @@ namespace Kombify.Client.Shell;
 // and proves it: this file builds the DPoP proof for the Gateway's sign-in route, sends
 // it to the program's own server (which forwards it over servicecall, exchanges the
 // assertion at Auth0 and mints the product session) and reads the server's answer. The
-// assertion never reaches this process, and nothing here creates, exports or deletes the key.
+// assertion never reaches this process. The key is created at the first interactive sign-in, deleted
+// once the Gateway has removed its record (§8 step 4) and never exported.
 
 /// <summary>Why the device key could not be used.</summary>
 public enum DeviceKeyFault
@@ -56,6 +57,8 @@ public sealed class DeviceKey : IDisposable
     // Creation holds this mutex (§2): two programs starting together make one key, never two.
     private const string CreationMutexName = @"Global\kombify.desktop-sign-in.v2.";
     private static readonly TimeSpan CreationWait = TimeSpan.FromSeconds(5);
+    private const int BusyAttempts = 5;
+    private static readonly TimeSpan BusyPause = TimeSpan.FromMilliseconds(250);
     private const CngKeyOpenOptions OpenOptions = CngKeyOpenOptions.UserKey | CngKeyOpenOptions.Silent;
 
     // CNG SECURITY_STATUS values the open branches on (the Companion's device key store uses the same).
@@ -92,9 +95,25 @@ public sealed class DeviceKey : IDisposable
 
     /// <summary>
     /// Opens the key of this OS user, or null when there is none. A busy or refusing store throws
-    /// <see cref="DeviceKeyException"/>; it is never treated as "no key".
+    /// <see cref="DeviceKeyException"/>; it is never treated as "no key". Right after a sign-in every kombify
+    /// program of the computer asks the one TPM at once, so a busy store is asked again for about a second.
     /// </summary>
     public static DeviceKey? Open()
+    {
+        for (var attempt = 1; ; attempt++)
+        {
+            try
+            {
+                return OpenOnce();
+            }
+            catch (DeviceKeyException error) when (error.Fault == DeviceKeyFault.Busy && attempt < BusyAttempts)
+            {
+                Thread.Sleep(BusyPause);
+            }
+        }
+    }
+
+    private static DeviceKey? OpenOnce()
     {
         if (!OperatingSystem.IsWindows()) return null;
         foreach (var (provider, custody) in Stores)
@@ -169,13 +188,38 @@ public sealed class DeviceKey : IDisposable
             new CryptographicException("No key storage provider could hold the device key."));
     }
 
+    /// <summary>
+    /// Deletes <paramref name="retired"/> from its store (v2 §8 step 4, §11): the Gateway has removed its record or
+    /// refuses it for good, and a revoked key never comes back, so the next sign-in needs a new one. Only that very
+    /// key goes: one another kombify program has made since stays. True when it was deleted. A store that cannot
+    /// answer now throws <see cref="DeviceKeyException"/>.
+    /// </summary>
+    public static bool Retire(DeviceKey retired)
+    {
+        if (!OperatingSystem.IsWindows()) return false;
+        using var gate = DeviceKeyGate.TryAcquire(CreationMutexName + DeviceKeyGate.UserSid(), CreationWait)
+            ?? throw new DeviceKeyException(DeviceKeyFault.Busy,
+                new TimeoutException("Another kombify program is using the device key store."));
+        using var stored = Open();
+        if (stored is null || stored.X != retired.X || stored.Y != retired.Y) return false;
+        try
+        {
+            stored._key.Delete();
+            return true;
+        }
+        catch (CryptographicException error)
+        {
+            throw new DeviceKeyException(Busy(error) ? DeviceKeyFault.Busy : DeviceKeyFault.Failed, error);
+        }
+    }
+
     /// <summary>No key in that store, or no such provider on this machine: the next store may hold one.</summary>
     private static bool AbsentOrUnsupported(CryptographicException error) =>
         error.HResult is NteBadKeyset or NteNoKey or NteBadProvider or NteProviderDll or NteNotSupported
             or NteDeviceNotFound;
 
     /// <summary>The store cannot answer now. Retried later, and never a reason to create a key somewhere else.</summary>
-    private static bool Busy(CryptographicException error) =>
+    internal static bool Busy(CryptographicException error) =>
         error.HResult == NteDeviceNotReady || (error.HResult & unchecked((int)0xFFFF0000)) == unchecked((int)0x80280000);
 
     /// <summary>ES256 signature (IEEE P1363 r||s) over <paramref name="data"/>.</summary>
@@ -231,6 +275,12 @@ public sealed record DeviceSignInRefusal(int Status, string Code, string Class, 
     /// ordinary signed-out page and never retries this record.
     /// </summary>
     public bool DeviceGone => Code is "device_unknown" or "device_revoked" or "access_denied";
+
+    /// <summary>
+    /// An enrollment the Gateway refuses because of the key itself: its record is removed, or belongs to another
+    /// account. No later sign-in changes that; <see cref="DeviceKey.Retire"/> and a new key do (v2 §8, §11).
+    /// </summary>
+    public bool KeyRetired => Code is "device_revoked" or "device_key_conflict";
 }
 
 /// <summary>
@@ -317,10 +367,10 @@ public static class DeviceSignInExchange
             DeviceSignInRefusal? refusal = null;
             for (var attempt = 0; attempt < ProofAttempts && refusal is null or { Code: "use_dpop_nonce" or "device_proof_replayed" or "device_proof_clock" }; attempt++)
             {
-                var proof = DeviceProof.Create(key, "POST", gateway, DateTimeOffset.UtcNow + skew, nonce);
-                nonce = null; // single use
                 try
                 {
+                    var proof = DeviceProof.Create(key, "POST", gateway, DateTimeOffset.UtcNow + skew, nonce);
+                    nonce = null; // single use
                     using var request = new HttpRequestMessage(HttpMethod.Post, serverRoute)
                     {
                         Content = new StringContent(body, Encoding.UTF8, "application/json"),
@@ -340,6 +390,13 @@ public static class DeviceSignInExchange
                     refusal = ReadRefusal(response, answer);
                     if (refusal.Code == "device_proof_clock" && response.Headers.Date is { } date)
                         skew = date - DateTimeOffset.UtcNow;
+                }
+                catch (CryptographicException error) when (DeviceKey.Busy(error))
+                {
+                    // After a sign-in every kombify program signs at once, and the TPM cancels a command it has no
+                    // room for (§11 "key busy"): this program tries again instead of staying signed out.
+                    refusal = new DeviceSignInRefusal(0, "key_busy", "transient", false, null);
+                    break;
                 }
                 catch (HttpRequestException)
                 {

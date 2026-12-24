@@ -32,7 +32,7 @@
     WORKLOAD_BOOTSTRAP_LEVELS,
     type WorkloadBootstrapLevel,
   } from "#lib/wizard/types.js";
-  import { goalDescription, goalTitle, mediaSettingText } from "#lib/wizard/creationGoalText.js";
+  import { appWords, goalDescription, goalTitle, useCaseWords } from "#lib/wizard/creationGoalText.js";
   import type { GoalConfigKey } from "#lib/wizard/index.js";
   import {
     installsService,
@@ -47,6 +47,7 @@
   import UseCaseSettings from "./UseCaseSettings.svelte";
   import BrandLogoIcon from "../BrandLogoIcon.svelte";
   import BrandLogoScope from "../BrandLogoScope.svelte";
+  import { authStore } from "#lib/stores/auth.svelte.js";
   import { useCreationContext } from "#lib/creation/context.js";
   import type { GoalsSlice } from "#lib/creation/core/index.js";
   import SmartHomeAdvice from "./SmartHomeAdvice.svelte";
@@ -55,6 +56,7 @@
     TEMPLATE_ANSWER,
     defaultFirstStepIds,
     firstStepsFor,
+    offeredFirstSteps,
     useCaseOnboarding,
     type UseCaseTemplate,
   } from "#lib/wizard/useCaseOnboarding.js";
@@ -121,13 +123,14 @@
   const values = $derived(config.useCaseSettings?.[card.id] ?? {});
   const catalogView = $derived.by(() => {
     const view = reviewMode ? card.catalog : runtimeCatalog.get(card.id);
-    if (card.id !== "media" || !view) return view;
-    return { ...view, settings: view.settings.map(mediaSettingText) };
+    return view && useCaseWords(card.id, view);
   });
   /** Templates and first steps the pinned release declares for this use
    * case; empty for a release from before them. */
   const onboarding = $derived(useCaseOnboarding(catalogView));
-  const declaredFirstSteps = $derived(catalogView?.firstSteps ?? []);
+  const declaredFirstSteps = $derived(
+    offeredFirstSteps(catalogView?.firstSteps ?? [], !authStore.withoutAccount),
+  );
   /** The backend the card installs now: the person's choice or the default. */
   const backendId = $derived(
     typeof values.backend === "string"
@@ -150,7 +153,13 @@
         level: 1,
         step: tr("wizard.firstSteps.step"),
         title: tr("wizard.firstSteps.title"),
-        help: tr("wizard.firstSteps.help", { useCase: title }),
+        help: tr(
+          // Kubi needs a kombify account; without one Homelab only shows the steps.
+          authStore.withoutAccount
+            ? "wizard.firstSteps.helpWithoutKubi"
+            : "wizard.firstSteps.help",
+          { useCase: title },
+        ),
         kind: "multi",
         default: defaultFirstStepIds(
           onboarding,
@@ -162,7 +171,7 @@
           id: step.id,
           label: useCaseCopyText(step.label, locale),
           description: useCaseCopyText(step.summary, locale),
-          icon: firstStepMark(step.kind, step.agent),
+          icon: firstStepMark(step.kind, step.agent && !authStore.withoutAccount),
         })),
       };
     },
@@ -426,7 +435,7 @@
     <UseCaseServicePicker
       summary={Boolean(flow)}
       describe={(component) => serviceDescription(component.id, component.role)}
-      components={backendChoices(card.catalog)}
+      components={backendChoices(card.catalog).map((component) => appWords(card.id, component))}
       selectedId={chosen?.id}
       label={`${tr("wizard.preview.serviceFor")} ${title}`}
       compact={false}

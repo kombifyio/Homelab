@@ -59,7 +59,7 @@
       class="mb-6 flex flex-col-reverse gap-6 lg:flex-row lg:items-start lg:justify-between"
     >
       <CreationHeader />
-      {#if running}
+      {#if running && !creation.agentPairingWaiting}
         <CreationLeanBack />
       {/if}
     </div>

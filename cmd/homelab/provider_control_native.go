@@ -235,10 +235,16 @@ func composeNativeProviderControlParts(database *sql.DB, edition config.Edition,
 	if err != nil {
 		return nativeProviderControl{}, fmt.Errorf("compose provider control runtime: %w", err)
 	}
+	// Whoever runs Homelab with an own provider account may have only that one.
+	var locationReserve func(context.Context, string, string, string) error
+	if edition.IsSaaS() {
+		locationReserve = runtime.RequireLocationReserve
+	}
 	admission, err := providercontrol.NewNativeAdmission(providercontrol.NativeAdmissionConfig{
 		Database: database, Coordinator: runtime.Coordinator(), ActivationGate: gate,
 		ProviderCreates: createPolicy,
 		CapacityPolicy:  capacityPolicy, AbuseGuardrails: abuseGuardrails, ManagedCredentialAuthorities: managedCredentialAuthorities,
+		LocationReserve: locationReserve,
 	})
 	if err != nil {
 		return nativeProviderControl{}, fmt.Errorf("compose native provider admission: %w", err)

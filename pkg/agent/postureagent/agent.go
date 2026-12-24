@@ -59,7 +59,7 @@ const (
 // Observer is the executor's read-only observation surface.
 type Observer interface {
 	HostSecurityVerify(ctx context.Context) (guardexec.Observation, error)
-	BackupStatus(ctx context.Context) (guardexec.Observation, error)
+	BackupStatus(ctx context.Context, params guardexec.BackupStatusParams) (guardexec.Observation, error)
 }
 
 // Config configures an Agent.
@@ -141,6 +141,10 @@ func (a *Agent) Run(ctx context.Context) {
 	var lastObserved, lastBackup time.Time
 	failures := 0
 	requested := true
+	// look asks the executor to read the backup itself: once after the start and
+	// once for each request. A routine report is content with the last healthy
+	// answer, which the executor gives again only while the home did not change.
+	look := true
 	// requestID is the token of the request the next observation answers. It is
 	// learned from a directive, so the observation that carries it always starts
 	// after the Guard heard of the request; one already in flight when the
@@ -154,8 +158,11 @@ func (a *Agent) Run(ctx context.Context) {
 		observed := false
 		if requested || lastObserved.IsZero() || now.Sub(lastObserved) >= interval {
 			withBackup := requested || lastBackup.IsZero() || now.Sub(lastBackup) >= 2*interval
-			directive, err = a.report(ctx, withBackup, requestID)
+			directive, err = a.report(ctx, withBackup, look, requestID)
 			observed = true
+			if withBackup {
+				look = false
+			}
 			if err == nil {
 				lastObserved = now
 				if withBackup {
@@ -186,7 +193,7 @@ func (a *Agent) Run(ctx context.Context) {
 			requested = directive.VerifyRequested
 			requestID = ""
 			if requested {
-				requestID = directive.VerifyRequestID
+				look, requestID = true, directive.VerifyRequestID
 			}
 			if seconds := time.Duration(directive.VerifyIntervalSeconds) * time.Second; seconds > 0 {
 				interval = min(max(seconds, minInterval), maxInterval)
@@ -222,7 +229,7 @@ func sleep(ctx context.Context, wait time.Duration) bool {
 
 // report observes the host and sends the result, echoing the request token the
 // observation answers.
-func (a *Agent) report(ctx context.Context, withBackup bool, requestID string) (*guardposture.Directive, error) {
+func (a *Agent) report(ctx context.Context, withBackup, look bool, requestID string) (*guardposture.Directive, error) {
 	report := guardposture.Report{VerifyRequestID: requestID}
 	if observation, err := a.cfg.Observer.HostSecurityVerify(ctx); err != nil {
 		report.Security = failedSecurity(err)
@@ -231,7 +238,7 @@ func (a *Agent) report(ctx context.Context, withBackup bool, requestID string) (
 	}
 	a.lastSecurity = report.Security
 	if withBackup {
-		if observation, err := a.cfg.Observer.BackupStatus(ctx); err != nil {
+		if observation, err := a.cfg.Observer.BackupStatus(ctx, guardexec.BackupStatusParams{Known: !look}); err != nil {
 			report.Backup = &guardposture.BackupReport{Status: guardposture.ObservationFailed, ReasonCode: reasonFor(err)}
 		} else {
 			report.Backup = BackupReport(observation)

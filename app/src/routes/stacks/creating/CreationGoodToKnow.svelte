@@ -13,6 +13,8 @@
 
   // What follows this run depends on how the node is provided.
   let nextBody = $derived.by(() => {
+    // The server is connected and its setup runs: no command follows.
+    if (creation.rolloutJobDetected) return tr("creation.next.openBody");
     if (creation.serverProvisioningMode === "hypervisor") {
       return tr("wizard.server.hypervisor.progress");
     }

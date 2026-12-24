@@ -3,7 +3,7 @@
   "product": "homelab",
   "source": {
     "path": "api/openapi/homelab-v1.yaml",
-    "sha256": "21b36d88203ad50ea89615d36f0b14b0feca99dafb436878aca760fb1ebe8078"
+    "sha256": "4695336c41bcd25cf6e3c3564f1d4b339fcb6a21da89a5947dd781cb21c6b702"
   },
   "envelope": "data",
   "cli": {
@@ -17152,7 +17152,10 @@
                                 "same_stack_deployment",
                                 "destination_not_relocatable",
                                 "server_not_ready",
-                                "command_channel_unfenced"
+                                "command_channel_unfenced",
+                                "relocation_unsupported",
+                                "application_has_secrets",
+                                "application_not_cloud_eligible"
                               ],
                               "type": "string"
                             },
@@ -18198,7 +18201,10 @@
                               "same_stack_deployment",
                               "destination_not_relocatable",
                               "server_not_ready",
-                              "command_channel_unfenced"
+                              "command_channel_unfenced",
+                              "relocation_unsupported",
+                              "application_has_secrets",
+                              "application_not_cloud_eligible"
                             ],
                             "type": "string"
                           },
@@ -19341,7 +19347,10 @@
                               "same_stack_deployment",
                               "destination_not_relocatable",
                               "server_not_ready",
-                              "command_channel_unfenced"
+                              "command_channel_unfenced",
+                              "relocation_unsupported",
+                              "application_has_secrets",
+                              "application_not_cloud_eligible"
                             ],
                             "type": "string"
                           },
@@ -26059,7 +26068,7 @@
       "method": "POST",
       "path": "/api/v1/servers/{serverId}/drives",
       "summary": "Use a connected drive, update its backup copy, or stop using it",
-      "description": "Requires ownership of the server, the Inventory operate grant on it and `owner_approved`; no plan or entitlement is consulted. `use` reads the drive list from the server first: formatting (`erase`) is admitted only for a drive on which nothing was found, with `confirm_name` and `confirm_size_bytes` equal to what the server reports now. `copy_now` updates the backup copy in the background. `stop` ends one use and deletes nothing. 409 `reason_code` is one of update_required, offline, not_applicable, erase_confirmation_required, drive_missing, drive_unusable, drive_not_empty, drive_in_use, drive_full, drive_not_closed, drive_driver_missing, no_backup_yet, copy_running or drive_operation_failed.",
+      "description": "Requires ownership of the server and `owner_approved`. The owner's own sign-in needs no plan or entitlement, because backup belongs to every homelab; an agent, a delegated token or a tool key also needs `homelab.inventory.operate`, which is part of the paid plans. `use` reads the drive list from the server first: formatting (`erase`) is admitted only for a drive on which nothing was found, with `confirm_name` and `confirm_size_bytes` equal to what the server reports now. `copy_now` updates the backup copy in the background. `stop` ends one use and deletes nothing. 409 `reason_code` is one of update_required, offline, not_applicable, erase_confirmation_required, drive_missing, drive_unusable, drive_not_empty, drive_in_use, drive_full, drive_not_closed, drive_driver_missing, no_backup_yet, copy_running or drive_operation_failed.",
       "tags": [
         "Servers"
       ],
@@ -26204,7 +26213,7 @@
       "method": "POST",
       "path": "/api/v1/servers/{serverId}/home",
       "summary": "Bring the home on this server under management",
-      "description": "A home that a person installed with the StackKits installer before they connected the server appears as `home` on the server. The signed-in owner of the server confirms once that this home joins their account. The confirmation also approves a server that still waits for approval, records the home and starts a job that updates it to the StackKits version of kombify in its own folder; the home then offers the same `stack_actions` as any other. The body repeats the folder and the identity the owner saw, and a server that reports another home by then is refused. Accepted only while `allowed_actions` contains `join_home`, and only from the owner's own sign-in: an agent or a delegated token is answered with 403. Repeating the call returns the running job, or starts a failed one again. 409 carries the `reason_code` of `home.reason`.",
+      "description": "A home that a person installed with the StackKits installer before they connected the server appears as `home` on the server. The signed-in owner of the server confirms once that this home joins their account. The confirmation also approves a server that still waits for approval, records the home and starts a job that updates it to the StackKits version of kombify in its own folder; the home then offers the same `stack_actions` as any other. The body repeats the folder and the identity the owner saw, and a server that reports another home by then is refused. Accepted only while `allowed_actions` contains `join_home`, and only from the owner's own sign-in, on every plan: an agent or a delegated token is answered with 403. Repeating the call returns the running job, or starts a failed one again. 409 carries the `reason_code` of `home.reason`.",
       "tags": [
         "Servers"
       ],
@@ -35038,7 +35047,7 @@
       "method": "GET",
       "path": "/api/v1/stacks/{id}/copy-key",
       "summary": "Show who holds the key to a home's copies in another location",
-      "description": "By default kombify holds the key and can open the copies to bring the home back. `holder` is who can open the copies the home would come back from, `can_change` whether that can change now and `reason_code` why not. While `change` is present, the holder there is the next one: it takes effect with the first complete copy under the new key, and until then the former copies stay as they are. Answers for own hardware too; there the owner always holds the key (`own_hardware`). Reading changes nothing and opens no copy.",
+      "description": "By default kombify holds the key and can open the copies to bring the home back. `holder` is who can open the copies the home would come back from, `can_change` whether that can change now and `reason_code` why not. While `change` is present, the holder there is the next one: it takes effect with the first complete copy under the new key, and until then the former copies stay as they are. Answers for own hardware too; there the owner always holds the key (`own_hardware`). For a Modern Homelab, `server_id` selects that server's own store (default is the home server, and an unknown `server_id` is refused with 404 `server_not_found`); for every other home `server_id` leaves the answer unchanged. Reading changes nothing and opens no copy.",
       "tags": [
         "Stacks"
       ],
@@ -35049,6 +35058,15 @@
           "wireName": "id",
           "required": true,
           "description": "Stack ID",
+          "schema": {
+            "type": "string"
+          }
+        },
+        {
+          "name": "server_id",
+          "in": "query",
+          "wireName": "server_id",
+          "description": "Server of a Modern Homelab whose copy store is read (defaults to the home server when omitted; refused with 404 `server_not_found` when not a server of that home). Ignored for single-server homes.",
           "schema": {
             "type": "string"
           }
@@ -35335,7 +35353,7 @@
       "method": "DELETE",
       "path": "/api/v1/stacks/{id}/copy-key/access",
       "summary": "End the owner's read access to the copies only they can open",
-      "description": "The access from `createStackCopyAccess` stops working at once. Without one nothing changes. Same person and second-factor rule as `changeStackCopyKey`.",
+      "description": "The access from `createStackCopyAccess` stops working at once. Without one nothing changes. For a Modern Homelab, `server_id` selects which server's access ends (defaults to the home server; unknown `server_id` is refused with 404 `server_not_found`). Same person and second-factor rule as `changeStackCopyKey`.",
       "tags": [
         "Stacks"
       ],
@@ -35348,6 +35366,15 @@
           "wireName": "id",
           "required": true,
           "description": "Stack ID",
+          "schema": {
+            "type": "string"
+          }
+        },
+        {
+          "name": "server_id",
+          "in": "query",
+          "wireName": "server_id",
+          "description": "Server of a Modern Homelab whose read access is ended (defaults to the home server when omitted; refused with 404 `server_not_found` when not a server of that home). Ignored for single-server homes.",
           "schema": {
             "type": "string"
           }
@@ -35470,7 +35497,7 @@
       "method": "POST",
       "path": "/api/v1/stacks/{id}/copy-key/access",
       "summary": "Give the owner read access to the copies only they can open",
-      "description": "For a restore without kombify. The answer is the input of `stackkit backup target restore --key-file` on an empty server; together with the owner's recovery key it brings the home back. It can only read, contains no key of the copies and ends by itself after seven days. There is one access at a time: a new one ends the one before, and `endStackCopyAccess` ends it without a new one. With `earlier` it reads the copies in `CopyKey.earlier`, whose server has lost its key. Same person and second-factor rule as `changeStackCopyKey`. Refused with 409 and `kombify_holds_key`, `no_copy`, `copy_without_home_record`, `copy_not_readable` or `access_just_made` (within a minute of the one before).",
+      "description": "For a restore without kombify. On a home server or single-server home, the answer is the input of `stackkit backup target restore --key-file` on an empty server; together with the owner's recovery key it brings the home back. On the Cloud server of a Modern Homelab, `--key-file` is refused: first run `stackkit backup target open-key --key-file recovery.key --owner-approve` on the home server to print the passphrase, put it into `target.passphrase`, and then run `stackkit backup target restore --owner-approve` on the empty Cloud server. It can only read, contains no key of the copies and ends by itself after seven days. There is one access at a time per store: a new one ends the one before, and `endStackCopyAccess` ends it without a new one. For a Modern Homelab, `server_id` selects that server's own store (defaults to the home server; unknown `server_id` is refused with 404 `server_not_found`). With `earlier` it reads the copies in `CopyKey.earlier`, whose server has lost its key. Same person and second-factor rule as `changeStackCopyKey`. Refused with 409 and `kombify_holds_key`, `no_copy`, `copy_without_home_record`, `copy_not_readable` or `access_just_made` (within a minute of the one before).",
       "tags": [
         "Stacks"
       ],
@@ -35483,6 +35510,15 @@
           "wireName": "id",
           "required": true,
           "description": "Stack ID",
+          "schema": {
+            "type": "string"
+          }
+        },
+        {
+          "name": "server_id",
+          "in": "query",
+          "wireName": "server_id",
+          "description": "Server of a Modern Homelab whose copy store receives the read access (defaults to the home server when omitted; refused with 404 `server_not_found` when not a server of that home). Ignored for single-server homes.",
           "schema": {
             "type": "string"
           }
@@ -38645,7 +38681,7 @@
       "method": "POST",
       "path": "/api/v1/stacks/{id}/relocations",
       "summary": "Move installed applications or Coolify resources from one owned stack's server to another",
-      "description": "Starts a verified move from the source server (this stack, `source_agent_id`) to a destination server of another owned stack. With `engine: native` it moves one installed `use_case` or one application (`workloads`): the destination adds it, receives the encrypted data straight from the source and reads its health and data back before the source is retired; the source stays stopped with its data until then and runs again when the move stops. With the Coolify engine (default) select either whole `projects` or individual `resource_uuids`; the transfer secret stays in kombify Vault custody (`wallet_item_id`). Domain switches support custom domains, reserved test names and wildcard-IP names (`.sslip.io`, `.nip.io`). The caller needs authority spanning both servers. For agent calls, Gateway asks for publication approval only when a switch resolves to the destination's verified public address. A private-only destination does not publish publicly. Needs exactly one Idempotency-Key; a replay returns the same job. Refused with 409 when a target holds locked services or server maintenance runs.",
+      "description": "Starts a verified move from the source server (this stack, `source_agent_id`) to a destination server of another owned stack, or between the Home and the joined Cloud server of one Modern Homelab (`engine: native`, the same stack as source and destination, an application without secrets of its own). With `engine: native` it moves one installed `use_case` or one application (`workloads`): the destination adds it, receives the encrypted data straight from the source and reads its health and data back before the source is retired; the source stays stopped with its data until then and runs again when the move stops. With the Coolify engine (default) select either whole `projects` or individual `resource_uuids`; the transfer secret stays in kombify Vault custody (`wallet_item_id`). Domain switches support custom domains, reserved test names and wildcard-IP names (`.sslip.io`, `.nip.io`). The caller needs authority spanning both servers. For agent calls, Gateway asks for publication approval only when a switch resolves to the destination's verified public address. A private-only destination does not publish publicly. Needs exactly one Idempotency-Key; a replay returns the same job. Refused with 409 when a target holds locked services or server maintenance runs.",
       "tags": [
         "Stacks",
         "Jobs"

@@ -46,6 +46,8 @@ type RemoteCopy struct {
 	HomeRecordAt time.Time `json:"homeRecordAt"`
 	// Bucket is the store all of this was read from, empty on older releases.
 	Bucket string `json:"bucket"`
+	// OperationID is the backup run the copy belongs to. Only a status names it.
+	OperationID string `json:"operationId"`
 }
 
 // StillWriting reports that the server has not finished: the copy itself or the

@@ -12,6 +12,7 @@ import (
 
 	agentpkg "github.com/kombifyio/homelab/pkg/agent"
 	"github.com/kombifyio/homelab/pkg/api/agentpb"
+	"github.com/kombifyio/homelab/pkg/nodehome"
 )
 
 // powerEnabledEnv is the executor-side admission of the UPS power sequence. The
@@ -78,7 +79,8 @@ func (h *Host) PowerApplicationsStop(ctx context.Context, services []string) (Po
 	if err != nil {
 		return result, err
 	}
-	instanceID, err := agentpkg.WorkspaceStackKitInstanceID(workspace, "stack-spec.yaml")
+	spec := nodehome.AppliedSpecPath(workspace)
+	instanceID, err := agentpkg.WorkspaceStackKitInstanceID(workspace, spec)
 	if err != nil {
 		return result, err
 	}
@@ -103,6 +105,7 @@ func (h *Host) PowerApplicationsStop(ctx context.Context, services []string) (Po
 			OwnerApproved:      true,
 			Release:            pin,
 			WorkingDirectory:   workspace,
+			SpecPath:           spec,
 		}
 		run := h.cfg.StackKit.Execute(ctx, command)
 		if run == nil || !run.Success {

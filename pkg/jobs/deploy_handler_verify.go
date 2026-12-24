@@ -3,6 +3,7 @@ package jobs
 import (
 	"context"
 	"crypto/sha256"
+	"errors"
 	"fmt"
 	"strings"
 	"time"
@@ -46,7 +47,7 @@ func (r *deployRollout) runVerify(ctx context.Context) error {
 		recordModernLinkFailure(r.job, err)
 		details := "Immich/Vaultwarden verification failed or auth protection is not in place."
 		if incomplete := unsealedApplyComponents(r.runtimeProof["rollout"], r.job.Snapshot().Result[DegradedComponentsResultField]); len(incomplete) > 0 {
-			err = fmt.Errorf("the rollout did not finish %s, so StackKits saved no Apply result to verify: %w", strings.Join(incomplete, ", "), err)
+			err = fmt.Errorf("%w %s, so StackKits saved no Apply result to verify: %w", errRolloutIncomplete, strings.Join(incomplete, ", "), err)
 			details = "Part of the homelab could not be set up; restart the rollout to continue on the same server."
 		}
 		captureJobError(ctx, err, map[string]interface{}{stepField: StepVerifyRollout, stackIDField: r.job.TargetID})
@@ -73,6 +74,10 @@ func (r *deployRollout) runVerify(ctx context.Context) error {
 	}
 	return nil
 }
+
+// errRolloutIncomplete marks a rollout whose Apply left a part of the homelab
+// out. A restart on the same server continues with exactly that part.
+var errRolloutIncomplete = errors.New("the rollout did not finish")
 
 // unsealedApplyComponents names what an Apply left incomplete. StackKits saves
 // no result while a unit is incomplete (ADR-0047) and Verify reads that result,
@@ -201,9 +206,11 @@ func (r *deployRollout) runTypedStackKitRestoreDrill(ctx context.Context) (map[s
 	// StackKits requires the owner-bound backup repository to be configured
 	// for the applied plan before its first snapshot ("run stackkit backup
 	// configure first"); Apply does not configure it. Configure is idempotent
-	// for an unchanged owner, authority and policy, so every drill runs it.
+	// for an unchanged owner, authority and policy, so every drill runs it. A
+	// command is sent once: its ID names the job, or a restarted rollout of the
+	// same plan would be refused with the ID of the earlier one.
 	configureCommand := &agentpb.StackKitCommand{
-		CommandId:        nativeRestoreDrillOperationID("configure", request.StackKitInstanceID, planHash),
+		CommandId:        nativeRestoreDrillOperationID("configure", r.job.ID, request.StackKitInstanceID, planHash),
 		Operation:        agentpb.StackKitOperation_STACKKIT_OPERATION_BACKUP_CONFIGURE,
 		WorkingDirectory: defaultStackKitNodeWorkspace,
 		SpecPath:         request.SpecPath, TimeoutSeconds: int32((15 * time.Minute) / time.Second),
@@ -251,9 +258,9 @@ func requireSuccessfulNativeBackupStep(step string, result *agentpb.StackKitResu
 	return fmt.Errorf("StackKits %s failed with exit code %d: %s", step, exitCode, stderr)
 }
 
-func nativeRestoreDrillOperationID(kind, stackKitInstanceID, planHash string) string {
+func nativeRestoreDrillOperationID(kind, jobID, stackKitInstanceID, planHash string) string {
 	digest := sha256.Sum256([]byte(strings.Join([]string{
-		strings.TrimSpace(stackKitInstanceID), strings.TrimSpace(planHash), strings.TrimSpace(kind),
+		strings.TrimSpace(jobID), strings.TrimSpace(stackKitInstanceID), strings.TrimSpace(planHash), strings.TrimSpace(kind),
 	}, "\x00")))
 	return fmt.Sprintf("homelab-restore-drill-%s-%x", kind, digest[:16])
 }

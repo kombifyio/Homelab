@@ -15,12 +15,15 @@ import (
 
 	"github.com/kombifyio/homelab/api/toolmanifest"
 	"github.com/kombifyio/homelab/internal/portinventory"
+	"github.com/kombifyio/homelab/internal/preenrollment"
 	"github.com/kombifyio/homelab/internal/providercontrol"
 	"github.com/kombifyio/homelab/internal/routes/tenantguard"
 	ksapi "github.com/kombifyio/homelab/pkg/api"
 	"github.com/kombifyio/homelab/pkg/appcatalog"
 	"github.com/kombifyio/homelab/pkg/controlplane"
+	"github.com/kombifyio/homelab/pkg/demoguard"
 	"github.com/kombifyio/homelab/pkg/httpx"
+	"github.com/kombifyio/homelab/pkg/middleware"
 	"github.com/kombifyio/homelab/pkg/monitoring"
 	"github.com/kombifyio/homelab/pkg/ril/actions"
 	"github.com/kombifyio/homelab/pkg/ril/journal"
@@ -476,6 +479,23 @@ func authorizeOwnerServerOperate(ctx context.Context, policy InventoryPolicy, se
 	return authorizeInventoryServerOperate(ctx, policy, scope, serverID)
 }
 
+// authorizeOwnerServerBackup is the gate for the backup of a server's own
+// owner: its drives and the home they belong to. Backup is part of every
+// homelab and of no plan (workspace D-2026-12-21-17), so the owner in person
+// needs nothing but the server. Everyone else, above all an agent, a delegated
+// token or a tool key, and the shared demo account take the operate gate.
+func authorizeOwnerServerBackup(ctx context.Context, policy InventoryPolicy, servers interface {
+	GetServerRuntime(ctx context.Context, tenantID, serverID string) (*controlplane.ServerRuntime, error)
+}, scope inventoryScope, serverID string) error {
+	if servers != nil && scope.householdOwnerID == "" && middleware.OwnerInPerson(ctx) && !preenrollment.AgentCall(ctx) &&
+		!demoguard.IsDemoSubject(scope.tenantID, scope.ownerID) {
+		if server, err := servers.GetServerRuntime(ctx, scope.tenantID, strings.TrimSpace(serverID)); err == nil && server != nil && serverRuntimeOwnedBy(*server, scope.ownerID) {
+			return nil
+		}
+	}
+	return authorizeOwnerServerOperate(ctx, policy, servers, scope, serverID)
+}
+
 func rejectInventoryScopeOverrides(e *httpx.Event, allowed map[string]bool) error {
 	for key := range e.Request.URL.Query() {
 		if allowed != nil && allowed[key] {
@@ -794,6 +814,28 @@ func (a *inventoryApplication) serverAccessContext(ctx context.Context, scope in
 		availability = inventoryAvailability{State: inventoryUnavailable, ReasonCode: "no_registered_access"}
 	}
 	return inventoryServerAccessContext{ServerID: projected.ID, ObservedAt: projected.ObservedAt, Freshness: projected.Freshness, InventoryRevision: projected.InventoryRevision, Availability: availability, Connection: projected.Connection, Addresses: projected.Addresses, Channels: channels, ServiceLinks: links}, nil
+}
+
+// allServiceSources is listServiceSourcesWithheld over every page. A new server
+// reports the system units of its host before its first app, over fifty on some
+// images, so the first page of a home can hold no app at all.
+func (a *inventoryApplication) allServiceSources(ctx context.Context, scope inventoryScope) (inventoryServiceList, []inventoryServiceRow, []string, error) {
+	options := inventoryPageOptions{Limit: controlplane.MaxInventoryPageSize}
+	list, sources, withheld, err := a.listServiceSourcesWithheld(ctx, scope, "", options)
+	for err == nil && list.NextCursor != "" {
+		var next inventoryServiceList
+		var rows []inventoryServiceRow
+		options.Cursor = list.NextCursor
+		next, rows, withheld, err = a.listServiceSourcesWithheld(ctx, scope, "", options)
+		list.Services, sources = append(list.Services, next.Services...), append(sources, rows...)
+		list.NextCursor, list.PageSize = next.NextCursor, len(list.Services)
+	}
+	if err != nil {
+		return inventoryServiceList{}, nil, nil, err
+	}
+	list.Freshness, list.InventoryRevision = aggregateServiceFreshness(list.Services)
+	list.Freshness = withheldServiceFreshness(list.Freshness, withheld)
+	return list, sources, withheld, nil
 }
 
 func (a *inventoryApplication) allServicesForServer(ctx context.Context, readScope controlplane.InventoryReadScope, serverID string, now time.Time) ([]inventoryService, error) {

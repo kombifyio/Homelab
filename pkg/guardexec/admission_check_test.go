@@ -329,7 +329,7 @@ func (b *pinBoundaryBackend) HouseholdList(context.Context) (Observation, error)
 	return Observation{}, nil
 }
 
-func (b *pinBoundaryBackend) BackupStatus(context.Context) (Observation, error) {
+func (b *pinBoundaryBackend) BackupStatus(context.Context, BackupStatusParams) (Observation, error) {
 	return Observation{}, nil
 }
 func (b *pinBoundaryBackend) Status(context.Context, bool) Status { return Status{} }

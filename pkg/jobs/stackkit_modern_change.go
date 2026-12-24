@@ -306,15 +306,21 @@ func retireModernHomeWorkload(ctx context.Context, sender StackKitCommandSender,
 	return nil
 }
 
-// retireModernCloudWorkload asks Home for the grant and has the Cloud remove
-// the application with it (part 1 of the brief).
+// retireModernCloudWorkload removes the application of a changed homelab from
+// the Cloud. A Cloud that Home never admitted or certified runs nothing.
 func retireModernCloudWorkload(seam *modernRolloutSeam, base StackKitLifecycleRequest, workload string, step modernHandoffStep) error {
+	err := removeModernCloudWorkload(seam, base, workload, step)
+	if err != nil && strings.Contains(err.Error(), "member_removal_not_admitted") {
+		return nil
+	}
+	return err
+}
+
+// removeModernCloudWorkload asks Home for the grant and has the Cloud remove
+// the workload with it (part 1 of the brief).
+func removeModernCloudWorkload(seam *modernRolloutSeam, base StackKitLifecycleRequest, workload string, step modernHandoffStep) error {
 	grant, err := step(seam.Home, base, stackkitcommand.HandoffMemberRemovalAuthorize, modernCloudNodeRef, workload, nil)
 	if err != nil {
-		// A Cloud that Home never admitted or certified runs nothing.
-		if strings.Contains(err.Error(), "member_removal_not_admitted") {
-			return nil
-		}
 		return err
 	}
 	parsed, err := stackkitcommand.ParseMemberRemovalGrant(grant.Document)

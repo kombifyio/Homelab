@@ -36,7 +36,22 @@ const (
 	// relay requires it on both nodes from its first step, so an older Guard
 	// is refused before the source stops.
 	ApplicationTransferPresignedRelayCapability = "stackkit.application-transfer.presigned-relay.v1"
+	// ApplicationRelocationCapability marks a Guard that maps the relocation
+	// steps between Home and the joined Cloud server of one Modern Homelab,
+	// on a server whose installed StackKits release has every one of them.
+	ApplicationRelocationCapability = "stackkit.application-relocation.v1"
 )
+
+// ApplicationRelocationOperations are the Advanced catalog entries a release
+// must dispatch before an application moves between Home and the joined Cloud
+// server of one Modern Homelab, in either direction and back out of a failed
+// move.
+var ApplicationRelocationOperations = []string{
+	"application-relocation.candidate", "application-relocation.admit", "application-relocation.retire-runtime", "application-relocation.abort",
+	"application-relocation.admit-member", "application-relocation.certify-member",
+	"application-relocation.member-admit", "application-relocation.member-prepare", "application-relocation.member-import",
+	"application-relocation.member-retire-runtime", "application-relocation.member-abort",
+}
 
 // Relay copy windows, shared by the Guard argv and the control-plane command
 // budget. A presigned move uploads first and downloads after the upload
@@ -74,9 +89,22 @@ const (
 	TransferStepWithdraw      = "withdraw"      // destination: withdraw an unused admission and restore the replaced intent
 )
 
+// Steps of a move inside one Modern Homelab. Home and the Cloud server share
+// one StackSpec, so the application keeps its place in it and only its
+// placement changes. The Cloud server holds no Owner key: the steps it runs
+// carry Member and take Home's signed documents instead of a capability.
+const (
+	TransferStepRelocateCandidate = "relocate-candidate" // Home: author the StackSpec with the new placement
+	TransferStepAdmitMember       = "admit-member"       // Home: sign the Cloud server's admission under that candidate
+	TransferStepCertifyMember     = "certify-member"     // Home: certify the Cloud server's key for that candidate's plan
+	TransferStepRelocateTarget    = "relocate-target"    // destination: admit the candidate and issue the destination admission
+	TransferStepRelocateFinish    = "relocate-finish"    // source: remove only its runtime and adopt the candidate
+	TransferStepRelocateAbort     = "relocate-abort"     // destination: hold the received runtime stopped and restore the prior placement
+)
+
 var (
 	transferWorkloadPattern = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,62}$`)
-	transferOwnerPattern    = regexp.MustCompile(`^owner/local/[0-9a-f]{32}$`)
+	transferOwnerPattern    = regexp.MustCompile(`^(owner/local/[0-9a-f]{32}|member:[a-z][a-z0-9-]{0,62}/[a-z][a-z0-9-]{0,62})$`)
 	transferOperationID     = regexp.MustCompile(`^[a-z0-9][a-z0-9._-]{7,99}$`)
 	transferNoncePattern    = regexp.MustCompile(`^[0-9a-f]{64}$`)
 )
@@ -109,6 +137,14 @@ type ApplicationTransferRequest struct {
 	DestinationAdmission        json.RawMessage `json:"destinationAdmission,omitempty"`
 	SourceReceipt               json.RawMessage `json:"sourceReceipt,omitempty"`
 	TargetOutcome               json.RawMessage `json:"targetOutcome,omitempty"`
+	// NodeRef is the node a relocation candidate moves onto, or the Cloud
+	// server Home admits or certifies.
+	NodeRef string `json:"nodeRef,omitempty"`
+	// Member marks a step the joined Cloud server of a Modern Homelab runs.
+	Member           bool              `json:"member,omitempty"`
+	MemberKeyRequest json.RawMessage   `json:"memberKeyRequest,omitempty"`
+	MemberAdmission  json.RawMessage   `json:"memberAdmission,omitempty"`
+	RemovalGrants    []json.RawMessage `json:"removalGrants,omitempty"`
 }
 
 // DecodeApplicationTransferRequest strictly decodes and validates one step.
@@ -194,8 +230,11 @@ func DecodeApplicationTransferConfiguration(raw json.RawMessage) (ApplicationTra
 // CapabilityStep names the StackKits receive step a capability must name,
 // or "" when the step takes no receive capability.
 func (r ApplicationTransferRequest) CapabilityStep() string {
+	if r.Member {
+		return ""
+	}
 	switch r.Step {
-	case TransferStepTarget:
+	case TransferStepTarget, TransferStepRelocateTarget, TransferStepAdmitMember:
 		return "admit"
 	case TransferStepPrepare:
 		return "prepare"
@@ -208,12 +247,28 @@ func (r ApplicationTransferRequest) CapabilityStep() string {
 
 // RetirementStep reports the steps that may carry an application-transfer.retire capability.
 func (r ApplicationTransferRequest) RetirementStep() bool {
-	return r.Step == TransferStepFinish || r.Step == TransferStepAbort
+	switch r.Step {
+	case TransferStepFinish, TransferStepAbort, TransferStepRelocateFinish, TransferStepRelocateAbort:
+		return !r.Member
+	default:
+		return false
+	}
+}
+
+// Relocation reports the steps of a move inside one Modern Homelab.
+func (r ApplicationTransferRequest) Relocation() bool {
+	switch r.Step {
+	case TransferStepRelocateCandidate, TransferStepAdmitMember, TransferStepCertifyMember,
+		TransferStepRelocateTarget, TransferStepRelocateFinish, TransferStepRelocateAbort:
+		return true
+	default:
+		return r.Member
+	}
 }
 
 // Mutating reports whether the step needs explicit Owner approval.
 func (r ApplicationTransferRequest) Mutating() bool {
-	return r.Step != TransferStepConfiguration && r.Step != TransferStepCandidate
+	return r.Step != TransferStepConfiguration && r.Step != TransferStepCandidate && r.Step != TransferStepRelocateCandidate
 }
 
 // Validate checks the step's required and forbidden inputs.
@@ -231,7 +286,13 @@ func (r ApplicationTransferRequest) Validate() error {
 		// The marker binds the presigned-relay capability to the steps
 		// before the export.
 		need["presignedRelay"] = r.PresignedRelay
-	case TransferStepTarget:
+	case TransferStepRelocateCandidate:
+		need["useCase"], need["nodeRef"] = true, true
+	case TransferStepAdmitMember:
+		need["nodeRef"], need["candidateSpec"] = true, true
+	case TransferStepCertifyMember:
+		need["nodeRef"], need["candidateSpec"], need["memberKeyRequest"] = true, true, true
+	case TransferStepTarget, TransferStepRelocateTarget:
 		need["candidateSpec"], need["sourceOwner"], need["expectedSpecHash"], need["portableConfigurationDigest"] = true, true, true, true
 	case TransferStepExport:
 		need["destinationAdmission"], need["destinationOwner"], need["destinationFingerprint"], need["operationId"], need["expectedPlanHash"] = true, true, true, true, true
@@ -250,14 +311,25 @@ func (r ApplicationTransferRequest) Validate() error {
 		} else {
 			need["peer"] = true
 		}
-	case TransferStepPrepare, TransferStepImport, TransferStepRecover, TransferStepAbort:
+	case TransferStepPrepare, TransferStepImport, TransferStepRecover, TransferStepAbort, TransferStepRelocateAbort:
 		need["sourceReceipt"], need["sourceOwner"], need["sourceFingerprint"], need["transferId"], need["archiveSha256"], need["expectedPlanHash"] = true, true, true, true, true, true
-	case TransferStepFinish, TransferStepResume:
+	case TransferStepFinish, TransferStepResume, TransferStepRelocateFinish:
 		need["sourceReceipt"], need["targetOutcome"], need["destinationFingerprint"] = true, true, true
+		need["candidateSpec"] = r.Step == TransferStepRelocateFinish
+		need["removalGrants"] = r.Step == TransferStepRelocateFinish && r.Member
 	case TransferStepWithdraw:
 		need["nonce"] = true
 	default:
 		return fmt.Errorf("application transfer step %q is unsupported", r.Step)
+	}
+	if r.Member {
+		switch r.Step {
+		case TransferStepRelocateFinish, TransferStepRelocateAbort:
+			need["memberAdmission"] = true
+		case TransferStepRelocateTarget, TransferStepPrepare, TransferStepImport, TransferStepRecover:
+		default:
+			return fmt.Errorf("application transfer step %s has no Cloud server form", r.Step)
+		}
 	}
 	present := map[string]bool{
 		"useCase": r.UseCase != "" || len(r.Workloads) != 0, "candidateSpec": len(r.CandidateSpec) != 0, "sourceOwner": r.SourceOwner != "",
@@ -267,6 +339,8 @@ func (r ApplicationTransferRequest) Validate() error {
 		"nonce": r.Nonce != "", "destinationAdmission": len(r.DestinationAdmission) != 0, "sourceReceipt": len(r.SourceReceipt) != 0,
 		"targetOutcome": len(r.TargetOutcome) != 0, "operationId": r.OperationID != "", "expectedSpecHash": r.ExpectedSpecHash != "",
 		"portableConfiguration": len(r.PortableConfiguration) != 0, "portableConfigurationDigest": r.PortableConfigurationDigest != "",
+		"nodeRef": r.NodeRef != "", "memberKeyRequest": len(r.MemberKeyRequest) != 0, "memberAdmission": len(r.MemberAdmission) != 0,
+		"removalGrants": len(r.RemovalGrants) != 0,
 	}
 	// The export also names the selection it moves.
 	if r.Step == TransferStepExport {
@@ -282,6 +356,9 @@ func (r ApplicationTransferRequest) Validate() error {
 	}
 	if err := ValidateApplicationTransferSelection(r.UseCase, r.Workloads); need["useCase"] && err != nil {
 		return err
+	}
+	if r.NodeRef != "" && !handoffNodePattern.MatchString(r.NodeRef) {
+		return fmt.Errorf("application transfer node is invalid")
 	}
 	if r.Step == TransferStepConfiguration || r.Step == TransferStepCandidate {
 		if len(r.PortableConfiguration) != 0 && !json.Valid(r.PortableConfiguration) {
@@ -331,7 +408,10 @@ func (r ApplicationTransferRequest) Validate() error {
 			return err
 		}
 	}
-	for _, document := range []json.RawMessage{r.CandidateSpec, r.DestinationAdmission, r.SourceReceipt, r.TargetOutcome} {
+	if len(r.RemovalGrants) > maxApplicationTransferWorkloads {
+		return fmt.Errorf("too many applications in one move")
+	}
+	for _, document := range append([]json.RawMessage{r.CandidateSpec, r.DestinationAdmission, r.SourceReceipt, r.TargetOutcome, r.MemberKeyRequest, r.MemberAdmission}, r.RemovalGrants...) {
 		if len(document) != 0 && !json.Valid(document) {
 			return fmt.Errorf("application transfer document is not JSON")
 		}
@@ -478,6 +558,10 @@ type ApplicationTransferEvidence struct {
 	Step     string          `json:"step"`
 	Document json.RawMessage `json:"document,omitempty"`
 	Error    string          `json:"error,omitempty"`
+	// MemberKeyRequest is the key request the Cloud server wrote when it took
+	// Home's admission in a relocate-finish or relocate-abort step. Home
+	// certifies it for the plan the step ended in.
+	MemberKeyRequest json.RawMessage `json:"memberKeyRequest,omitempty"`
 }
 
 // ParseApplicationTransferEvidence reads the Guard envelope of one step.
@@ -507,6 +591,9 @@ func ParseApplicationTransferEvidence(command *agentpb.StackKitCommand, result *
 	}
 	if result.Success && len(evidence.Document) == 0 {
 		return evidence, fmt.Errorf("application transfer step %s returned no document", request.Step)
+	}
+	if result.Success && len(request.MemberAdmission) != 0 && (len(evidence.MemberKeyRequest) == 0 || !json.Valid(evidence.MemberKeyRequest)) {
+		return evidence, fmt.Errorf("application transfer step %s returned no key request for the plan it ended in", request.Step)
 	}
 	return evidence, nil
 }

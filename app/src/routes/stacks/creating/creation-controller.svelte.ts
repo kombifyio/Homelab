@@ -71,7 +71,7 @@ import {
   createAddServerTaskList,
   updateTasksFromJob,
   updateTasksWithError,
-  generatePinnedConnectCommand,
+  generateInstallerConnectCommand,
   parseManagedRuntimeProviderError,
   STEP_DETAILS,
   RUNTIME_TASKS,
@@ -86,6 +86,7 @@ import {
   type OwnerProgress,
   type TaskTimeline,
 } from "#lib/wizard/index.js";
+import { APPLY_TASK_ID } from "#lib/wizard/rollout-progress.js";
 import {
   extractModernLinkFailure,
   extractModernRollout,
@@ -732,13 +733,23 @@ function syncTaskListForOperation() {
 }
 
 // Pairing authority stays in Homelab; the command never contains the capability.
-let installCommand = $derived(
-  lanPin ? generatePinnedConnectCommand(serverUrl, lanPin, binaryPin) : registryConnectCommand,
+// The server of a new Homelab has nothing of kombify yet, in kombify Cloud too:
+// `stackkit connect` is no command there. The installer brings what it needs.
+let installerConnects = $derived(
+  Boolean(lanPin) || Boolean(registryConnectCommand),
 );
+let installCommand = $derived(
+  installerConnects
+    ? generateInstallerConnectCommand(serverUrl, lanPin, binaryPin)
+    : registryConnectCommand,
+);
+let connectAddressMissing = $state(false);
 
 async function loadConnectCommand() {
   registryConnectCommand = "";
+  connectAddressMissing = false;
   const registry = await getWorkerRegistryUrl();
+  connectAddressMissing = registry.address_missing === true;
   serverUrl = registry.url;
   registryConnectCommand = registry.connect_command;
   lanBridge = registry.lan_pin ? { url: registry.url, pin: registry.lan_pin } : null;
@@ -1258,7 +1269,7 @@ async function recoverPairingCommand() {
   pairingRecoveryError = "";
   try {
     await loadConnectCommand();
-    if (lanPin && !binaryPin) await loadBinaryPins();
+    if (installerConnects && !binaryPin) await loadBinaryPins();
     const job = await getJob(pairingJobId || jobId);
     const metadata = normalizeJobResult(job.result);
     const pairing = await renewNodePairing(stackId, metadata || {});
@@ -1713,6 +1724,7 @@ function resetCreationState() {
   remoteServerUser = "";
   remoteServerPort = null;
   serverUrl = "";
+  connectAddressMissing = false;
   lanBridge = null;
   copiedCommand = null;
   copiedErrorDetails = false;
@@ -2859,6 +2871,13 @@ export const creation = {
   },
   get installCommand() {
     return installCommand;
+  },
+  get connectAddressMissing() {
+    return connectAddressMissing;
+  },
+  /** The active step names the owner's current part instead of a server note. */
+  get ownerProgressShown() {
+    return Boolean(ownerProgress) && currentTask?.id === APPLY_TASK_ID;
   },
   get installCommandVisible() {
     return installCommandVisible;

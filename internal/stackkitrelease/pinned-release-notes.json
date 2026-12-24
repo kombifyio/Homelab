@@ -1,8 +1,573 @@
 {
   "schemaVersion": "stackkits.release-notes/v1",
-  "version": "v0.69.17",
+  "version": "v0.70.2",
   "changelogUrl": "https://stackkit.cc/changelog",
   "releases": [
+    {
+      "version": "v0.70.2",
+      "date": "2026-12-24",
+      "entries": [
+        {
+          "kind": "fixed",
+          "scope": "remove",
+          "text": "a Cloud server removes its own core, also after Home ended its access"
+        }
+      ]
+    },
+    {
+      "version": "v0.70.1",
+      "date": "2026-12-24",
+      "entries": [
+        {
+          "kind": "fixed",
+          "scope": "",
+          "text": "a restored home finds its setup file and a Modern Home starts without the Guard program"
+        }
+      ]
+    },
+    {
+      "version": "v0.70.0",
+      "date": "2026-12-24",
+      "entries": [
+        {
+          "kind": "added",
+          "scope": "auth",
+          "text": "exclude kombify-launch on Vault hosts and add Hub passkey protection hint"
+        },
+        {
+          "kind": "added",
+          "scope": "backup",
+          "text": "a lost home comes back on an empty server from its remote copy"
+        },
+        {
+          "kind": "added",
+          "scope": "backup",
+          "text": "every server backs itself up, with a connected drive and photos"
+        },
+        {
+          "kind": "added",
+          "scope": "backup",
+          "text": "move an application between Home and the joined Cloud server and back"
+        },
+        {
+          "kind": "added",
+          "scope": "backup",
+          "text": "relocate an application between nodes of one StackSpec with its data"
+        },
+        {
+          "kind": "added",
+          "scope": "backup",
+          "text": "the remote copy carries the settings and keys of its server"
+        },
+        {
+          "kind": "added",
+          "scope": "cloud",
+          "text": "the apps of a Cloud home open in a browser, the owner's first device connects with the passkey"
+        },
+        {
+          "kind": "added",
+          "scope": "drives",
+          "text": "restore a whole home from a backup drive and keep FAT32 copies intact"
+        },
+        {
+          "kind": "added",
+          "scope": "engine",
+          "text": "render 36 more applications from their module declaration"
+        },
+        {
+          "kind": "added",
+          "scope": "engine",
+          "text": "render Cloudreve from its embedded #AppModuleV3 module"
+        },
+        {
+          "kind": "added",
+          "scope": "engine",
+          "text": "render seven more applications from their module declarations"
+        },
+        {
+          "kind": "added",
+          "scope": "home-assistant",
+          "text": "the managed Home Assistant brings kombify and finds devices"
+        },
+        {
+          "kind": "added",
+          "scope": "home-assistant",
+          "text": "the managed Home Assistant says when kombify is not connected"
+        },
+        {
+          "kind": "added",
+          "scope": "home-assistant",
+          "text": "the managed Home Assistant shows pictures, films and sound on the players of the home"
+        },
+        {
+          "kind": "added",
+          "scope": "home-assistant",
+          "text": "the managed Home Assistant wakes the Companion while the person speaks"
+        },
+        {
+          "kind": "added",
+          "scope": "hub",
+          "text": "show the Owner the ways to each service"
+        },
+        {
+          "kind": "added",
+          "scope": "identity",
+          "text": "add Owner passkey step-up enablement, link projection, and CLI for kombify sign-in"
+        },
+        {
+          "kind": "added",
+          "scope": "identity",
+          "text": "run applications with their own sign-in on a joined server"
+        },
+        {
+          "kind": "added",
+          "scope": "lease",
+          "text": "hold one node action_lease for CLI writers, host-exec and watchdog"
+        },
+        {
+          "kind": "added",
+          "scope": "mail",
+          "text": "add SnappyMail installable webmail alternative under consolidated mail use case"
+        },
+        {
+          "kind": "added",
+          "scope": "modern-homelab",
+          "text": "back up the Cloud server and bring a lost one back from its own copy"
+        },
+        {
+          "kind": "added",
+          "scope": "modern-homelab",
+          "text": "run OpenTofu on both servers and default to it"
+        },
+        {
+          "kind": "added",
+          "scope": "modern",
+          "text": "apply and verify each Modern Homelab node on its own (, S2a)"
+        },
+        {
+          "kind": "added",
+          "scope": "modern",
+          "text": "carry the inter-site link's service and run each server's own install steps"
+        },
+        {
+          "kind": "added",
+          "scope": "modern",
+          "text": "the Cloud server signs people in with the passkeys of its home"
+        },
+        {
+          "kind": "added",
+          "scope": "modern",
+          "text": "the home server approves the removal of an application on the Cloud server"
+        },
+        {
+          "kind": "added",
+          "scope": "modern",
+          "text": "the home server of a Modern Homelab backs itself up"
+        },
+        {
+          "kind": "added",
+          "scope": "modern",
+          "text": "the link between home and cloud holds on real servers"
+        },
+        {
+          "kind": "added",
+          "scope": "stackkit",
+          "text": "guided database and cache move on the node"
+        },
+        {
+          "kind": "added",
+          "scope": "stackkit",
+          "text": "settle retired settings and cloud sign-in policy on legacy StackSpecs"
+        },
+        {
+          "kind": "fixed",
+          "scope": "access",
+          "text": "send the home's sign-in address to the home's DNS on Linux, Windows and macOS"
+        },
+        {
+          "kind": "fixed",
+          "scope": "apply",
+          "text": "an app can be set up after its first setup was interrupted"
+        },
+        {
+          "kind": "fixed",
+          "scope": "architecture",
+          "text": "keep legacy v1 model out of renderer dependencies"
+        },
+        {
+          "kind": "fixed",
+          "scope": "auth",
+          "text": "a signed-in session alone adds no passkey"
+        },
+        {
+          "kind": "fixed",
+          "scope": "backup",
+          "text": "a Cloud server without an application has nothing to back up"
+        },
+        {
+          "kind": "fixed",
+          "scope": "backup",
+          "text": "a further server seals its copies to the homelab's recovery key"
+        },
+        {
+          "kind": "fixed",
+          "scope": "backup",
+          "text": "a home of any age is backed up from its last signed Apply"
+        },
+        {
+          "kind": "fixed",
+          "scope": "backup",
+          "text": "a power cut during a backup costs neither the apps nor the backups"
+        },
+        {
+          "kind": "fixed",
+          "scope": "backup",
+          "text": "finish the setup of a Cloud server with off-site backup"
+        },
+        {
+          "kind": "fixed",
+          "scope": "backup",
+          "text": "report stack_not_applied and preserve StackKits backup refusal reasons in Guard"
+        },
+        {
+          "kind": "fixed",
+          "scope": "backup",
+          "text": "wait for a service that is restarting"
+        },
+        {
+          "kind": "fixed",
+          "scope": "basement",
+          "text": "wait for LAN DNS and trusted step-ca before requesting local certificates"
+        },
+        {
+          "kind": "fixed",
+          "scope": "cloud-kit",
+          "text": "a service with several addresses generates and every name is served"
+        },
+        {
+          "kind": "fixed",
+          "scope": "cloud-kit",
+          "text": "flat kombify.me names generate again, and Google Compute Engine is recognized as KVM"
+        },
+        {
+          "kind": "fixed",
+          "scope": "cloud-kit",
+          "text": "generate a homelab with an external Home Assistant"
+        },
+        {
+          "kind": "fixed",
+          "scope": "cloud-kit",
+          "text": "resume the first apply, activate restores and default to OpenTofu"
+        },
+        {
+          "kind": "fixed",
+          "scope": "dev",
+          "text": "the Owner opens OpenCode in the browser of a connected device"
+        },
+        {
+          "kind": "fixed",
+          "scope": "drift",
+          "text": "classify standalone Compose status as drift or unavailable before a Standard reconcile"
+        },
+        {
+          "kind": "fixed",
+          "scope": "drives",
+          "text": "backup and media drives are safe to use, and the owner can open their copy"
+        },
+        {
+          "kind": "fixed",
+          "scope": "federation",
+          "text": "keep link custody across carried-over relocation binding"
+        },
+        {
+          "kind": "fixed",
+          "scope": "feed",
+          "text": "the daily application update feed builds again"
+        },
+        {
+          "kind": "fixed",
+          "scope": "guard-release",
+          "text": "extract the Advanced operations catalog without a SIGPIPE-prone probe"
+        },
+        {
+          "kind": "fixed",
+          "scope": "guard-release",
+          "text": "keep authenticated native Delivery children when the declared version advances on main"
+        },
+        {
+          "kind": "fixed",
+          "scope": "guard",
+          "text": "bind the signed release to the admitted source when main advances"
+        },
+        {
+          "kind": "fixed",
+          "scope": "home-assistant",
+          "text": "Google Cast and Sonos find their players in the managed Home Assistant"
+        },
+        {
+          "kind": "fixed",
+          "scope": "identity",
+          "text": "end a member's earlier invitation link when a new one is made"
+        },
+        {
+          "kind": "fixed",
+          "scope": "identity",
+          "text": "keep withdrawn rights withdrawn and one sign-in working across restore, own domains and a second server"
+        },
+        {
+          "kind": "fixed",
+          "scope": "identity",
+          "text": "the owner of a standalone Cloud home can approve a new recovery code in the Hub"
+        },
+        {
+          "kind": "fixed",
+          "scope": "install",
+          "text": "keep the Home Hub and the boot order after a sudo install"
+        },
+        {
+          "kind": "fixed",
+          "scope": "journeys",
+          "text": "materialize the B3 baseline helper and prove a refused launch"
+        },
+        {
+          "kind": "fixed",
+          "scope": "journeys",
+          "text": "validate only the local B3 or Connected Free scenario selected"
+        },
+        {
+          "kind": "fixed",
+          "scope": "modern",
+          "text": "an app can be removed after a Guard update and added again"
+        },
+        {
+          "kind": "fixed",
+          "scope": "modern",
+          "text": "harden 5 two-server relocation defects found in live proof"
+        },
+        {
+          "kind": "fixed",
+          "scope": "modern",
+          "text": "install wireguard-tools for the link and let an app be removed"
+        },
+        {
+          "kind": "fixed",
+          "scope": "modern",
+          "text": "keep applications that need a secret off the Cloud server of a Modern Homelab"
+        },
+        {
+          "kind": "fixed",
+          "scope": "modern",
+          "text": "let each server of a Modern Homelab apply and verify its own federation part"
+        },
+        {
+          "kind": "fixed",
+          "scope": "modules",
+          "text": "the password vault and seven other apps answer right after a start"
+        },
+        {
+          "kind": "fixed",
+          "scope": "os-compat",
+          "text": "run the Proxmox lab lane on rack-pve with its own custody"
+        },
+        {
+          "kind": "fixed",
+          "scope": "owner",
+          "text": "ask again when Pocket ID is briefly busy while the owner link is replaced"
+        },
+        {
+          "kind": "fixed",
+          "scope": "photos",
+          "text": "let the official Immich app connect and sign in at home"
+        },
+        {
+          "kind": "fixed",
+          "scope": "remove",
+          "text": "a removal no longer fails after a change of RAM, CPU or disk size"
+        },
+        {
+          "kind": "fixed",
+          "scope": "security",
+          "text": "load the Cloud host firewall again after a restart"
+        },
+        {
+          "kind": "fixed",
+          "scope": "service",
+          "text": "an older release starts a stopped service despite newer host facts"
+        },
+        {
+          "kind": "fixed",
+          "scope": "stackkit",
+          "text": "restore check:compile (shortDigest and passkeylink boundary)"
+        },
+        {
+          "kind": "fixed",
+          "scope": "",
+          "text": "stackkits,homelab: refuse approved restart when applied plan changed"
+        },
+        {
+          "kind": "fixed",
+          "scope": "stackkits",
+          "text": "a command that only looks no longer writes the Inventory"
+        },
+        {
+          "kind": "fixed",
+          "scope": "stackkits",
+          "text": "admit a Cloud server to the plan Home generated, and read a mount that is listed twice"
+        },
+        {
+          "kind": "fixed",
+          "scope": "stackkits",
+          "text": "probe Cloud core router on loopback and classify core runtimes as CriticalityCore"
+        },
+        {
+          "kind": "fixed",
+          "scope": "stackkits",
+          "text": "the drift check knows the kit of a managed home"
+        },
+        {
+          "kind": "fixed",
+          "scope": "transfer",
+          "text": "move Immich with its photo library to another server"
+        },
+        {
+          "kind": "fixed",
+          "scope": "transfer",
+          "text": "verify, back up and move applications to a server that joined another server's home"
+        },
+        {
+          "kind": "fixed",
+          "scope": "upgrade",
+          "text": "an upgrade finishes on a slow or large home and is repeated with the same command"
+        },
+        {
+          "kind": "fixed",
+          "scope": "upgrade",
+          "text": "bring a Pocket ID 2 homelab up on Pocket ID 3 and let a recovered upgrade continue"
+        },
+        {
+          "kind": "fixed",
+          "scope": "upgrade",
+          "text": "download the new images before the applications stop"
+        },
+        {
+          "kind": "fixed",
+          "scope": "upgrade",
+          "text": "keep verify, backup and the new release's command working across an upgrade"
+        },
+        {
+          "kind": "fixed",
+          "scope": "upgrade",
+          "text": "repair what the review of the upgrade change found"
+        },
+        {
+          "kind": "fixed",
+          "scope": "upgrade",
+          "text": "survive a file that vanishes during the copy and answer a repeated upgrade"
+        },
+        {
+          "kind": "fixed",
+          "scope": "vault",
+          "text": "the owner can create the vault account at every set-up depth"
+        },
+        {
+          "kind": "fixed",
+          "scope": "vault",
+          "text": "the owner can create the vault account without a mail server"
+        },
+        {
+          "kind": "fixed",
+          "scope": "watchdog",
+          "text": "keep deliberately stopped containers stopped"
+        },
+        {
+          "kind": "changed",
+          "scope": "identity",
+          "text": "the identity signer decrypts the certificate key once, not six times every half minute"
+        },
+        {
+          "kind": "changed",
+          "scope": "stackkits",
+          "text": "a backup command resolves the plan once per look"
+        }
+      ]
+    },
+    {
+      "version": "v0.69.19",
+      "date": "2026-12-23",
+      "entries": [
+        {
+          "kind": "fixed",
+          "scope": "architecture",
+          "text": "keep legacy v1 model out of renderer dependencies"
+        },
+        {
+          "kind": "fixed",
+          "scope": "modern",
+          "text": "install wireguard-tools for the link and let an app be removed"
+        },
+        {
+          "kind": "fixed",
+          "scope": "upgrade",
+          "text": "survive a file that vanishes during the copy and answer a repeated upgrade"
+        }
+      ]
+    },
+    {
+      "version": "v0.69.18",
+      "date": "2026-12-23",
+      "entries": [
+        {
+          "kind": "added",
+          "scope": "backup",
+          "text": "move an application between Home and the joined Cloud server and back"
+        },
+        {
+          "kind": "added",
+          "scope": "drives",
+          "text": "restore a whole home from a backup drive and keep FAT32 copies intact"
+        },
+        {
+          "kind": "added",
+          "scope": "home-assistant",
+          "text": "the managed Home Assistant brings kombify and finds devices"
+        },
+        {
+          "kind": "added",
+          "scope": "home-assistant",
+          "text": "the managed Home Assistant says when kombify is not connected"
+        },
+        {
+          "kind": "added",
+          "scope": "stackkit",
+          "text": "guided database and cache move on the node"
+        },
+        {
+          "kind": "fixed",
+          "scope": "backup",
+          "text": "a Cloud server without an application has nothing to back up"
+        },
+        {
+          "kind": "fixed",
+          "scope": "federation",
+          "text": "keep link custody across carried-over relocation binding"
+        },
+        {
+          "kind": "fixed",
+          "scope": "owner",
+          "text": "ask again when Pocket ID is briefly busy while the owner link is replaced"
+        },
+        {
+          "kind": "fixed",
+          "scope": "stackkits",
+          "text": "a command that only looks no longer writes the Inventory"
+        },
+        {
+          "kind": "changed",
+          "scope": "stackkits",
+          "text": "a backup command resolves the plan once per look"
+        }
+      ]
+    },
     {
       "version": "v0.69.17",
       "date": "2026-12-23",
@@ -734,157 +1299,8 @@
           "text": "regenerate application facts with every image bump"
         }
       ]
-    },
-    {
-      "version": "v0.68.2",
-      "date": "2026-12-19",
-      "entries": [
-        {
-          "kind": "fixed",
-          "scope": "guard-qualification",
-          "text": "retry keyless signing with fresh cosign runs"
-        }
-      ]
-    },
-    {
-      "version": "v0.68.1",
-      "date": "2026-12-19",
-      "entries": [
-        {
-          "kind": "fixed",
-          "scope": "test-window",
-          "text": "accept a rack KVM guest's own cleanup receipt as cleanup proof of a failed build service-compat window run"
-        }
-      ]
-    },
-    {
-      "version": "v0.68.0",
-      "date": "2026-12-19",
-      "entries": [
-        {
-          "kind": "added",
-          "scope": "federation",
-          "text": "link key, bind and remove with signed statements; revocation closes the link"
-        },
-        {
-          "kind": "added",
-          "scope": "fleet",
-          "text": "member identity join approval, renewal and renewal install (, S1a-2)"
-        },
-        {
-          "kind": "added",
-          "scope": "guard-window",
-          "text": "run scenario q as suite homelab-guard-terminal-executor"
-        },
-        {
-          "kind": "added",
-          "scope": "identity",
-          "text": "add key-bound kombifyid.com sign-in origin, multi-domain addresses and per-zone TinyAuth/Gate"
-        },
-        {
-          "kind": "added",
-          "scope": "identity",
-          "text": "wire per-zone TinyAuth containers, kombifyid.com init/DNS/CA cutover & real-VM Blueprint scenario"
-        },
-        {
-          "kind": "added",
-          "scope": "journey-d",
-          "text": "Homelab reader as a test-window lane; fix(repin): released-CLI gate and seed authoring name their address mode"
-        },
-        {
-          "kind": "added",
-          "scope": "modern-homelab",
-          "text": "Access-Gate-only joined Cloud core (, M2b-1)"
-        },
-        {
-          "kind": "added",
-          "scope": "modern-homelab",
-          "text": "executor, bindings and CLI for the joined Cloud core (, M2b-2)"
-        },
-        {
-          "kind": "added",
-          "scope": "modern",
-          "text": "federation link lease and binding v2 (, S1b-2)"
-        },
-        {
-          "kind": "added",
-          "scope": "test-window",
-          "text": "admit the kombifyid-multidomain Blueprint scenario"
-        },
-        {
-          "kind": "fixed",
-          "scope": "guard-window",
-          "text": "dispatch G10/G11 golden-image lanes natively on GitHub, leaving build service"
-        },
-        {
-          "kind": "fixed",
-          "scope": "homelab-render",
-          "text": "monotonic Render publication — a newer prepared release no longer refuses one already dispatched"
-        },
-        {
-          "kind": "fixed",
-          "scope": "identity",
-          "text": "Home Hub LAN-only routes require the router-injected per-install LAN credential"
-        },
-        {
-          "kind": "fixed",
-          "scope": "installer",
-          "text": "print the Owner passkey link from the Cloud Kit installer"
-        },
-        {
-          "kind": "fixed",
-          "scope": "journey-d",
-          "text": "the Homelab reader signs through step signer 057730ed"
-        },
-        {
-          "kind": "fixed",
-          "scope": "mise",
-          "text": "do not run the tool installer in ci:bootstrap under an offline suite"
-        },
-        {
-          "kind": "fixed",
-          "scope": "os-compat",
-          "text": "fix Blueprint cell summarize/artifact identity and record apply timeout diagnostics"
-        },
-        {
-          "kind": "fixed",
-          "scope": "stackkits",
-          "text": "bind keyed sign-in enrollment and bound release download and host budgets"
-        },
-        {
-          "kind": "fixed",
-          "scope": "stackkits",
-          "text": "check local package for Marketplace Coolify before managed updates and rollback"
-        },
-        {
-          "kind": "fixed",
-          "scope": "stackkits",
-          "text": "pre-pull PocketID Alpine helper and extend restore-activation timeout budget"
-        },
-        {
-          "kind": "fixed",
-          "scope": "wiki",
-          "text": "green main at the Wiki agent surface and refuse a taken-over starter seed"
-        }
-      ]
-    },
-    {
-      "version": "v0.67.19",
-      "date": "2026-12-19",
-      "entries": [
-        {
-          "kind": "fixed",
-          "scope": "identity",
-          "text": "Home Hub LAN-only routes require the router-injected per-install LAN credential"
-        }
-      ]
-    },
-    {
-      "version": "v0.67.18",
-      "date": "2026-12-19",
-      "entries": []
     }
   ],
   "edition": "public",
-  "releaseIndexSha256": "9dd01a458c90b8c567cd8b9fa75fbbf3e4fcc8686cb715afdefd4e3dcd860ed4"
+  "releaseIndexSha256": "85a72ba81d2c5f240aa5a0347bafcad898c2f2afd9ddbcbb454d4d45e47e12bc"
 }

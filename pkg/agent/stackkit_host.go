@@ -101,7 +101,7 @@ func configuredWorkspaceRoot() string {
 // Connecting a server and an attempt that ended early leave /opt/stackkit, or a
 // .stackkit in it, without one.
 func holdsStackKitState(path string) bool {
-	for _, name := range []string{nodehome.AccessManifest, nodehome.SpecPath} {
+	for _, name := range []string{nodehome.AccessManifest, nodehome.AddressBoundSpecPath, nodehome.CanonicalSpecPath, nodehome.SpecPath} {
 		if _, err := os.Lstat(filepath.Join(path, filepath.FromSlash(name))); err == nil {
 			return true
 		}

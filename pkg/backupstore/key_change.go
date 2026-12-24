@@ -78,15 +78,15 @@ const storeStillNeeded = `r.store_wiped_at IS NULL AND NOT r.store_given_up
 	AND EXISTS (SELECT 1 FROM stacks s WHERE s.tenant_id = r.tenant_id AND s.id = r.stack_id AND s.deleted_at IS NULL)
 	AND NOT ` + presentStoreComplete
 
-// PendingKeyChange returns the unfinished change of a home, or nil.
-func PendingKeyChange(ctx context.Context, tx *sql.Tx, tenantID, stackID string) (*KeyChange, error) {
+// PendingKeyChange returns the unfinished change of a home's store, or nil.
+func PendingKeyChange(ctx context.Context, tx *sql.Tx, tenantID, stackID, nodeRef string) (*KeyChange, error) {
 	change := &KeyChange{}
 	err := tx.QueryRowContext(ctx, `
 		SELECT r.id, r.idempotency_key, r.store_ref, r.store_bucket, r.store_endpoint, r.store_token_id, r.store_token_revoked_at IS NOT NULL, r.created_at,
 			r.copy_at, r.home_record_at, r.copy_bytes, r.copy_photos,
 			r.store_wiped_at IS NULL AND (r.store_wipe_after IS NULL OR r.store_wipe_after > now() + interval '5 minutes')
-		FROM stack_home_restores r WHERE r.tenant_id = $1 AND r.stack_id = $2 AND r.node_ref = '' AND `+keyChangeRow+` AND r.restored_at IS NULL
-	`, tenantID, stackID).Scan(&change.ID, &change.IdempotencyKey, &change.storeRef, &change.Bucket, &change.Endpoint, &change.TokenID,
+		FROM stack_home_restores r WHERE r.tenant_id = $1 AND r.stack_id = $2 AND r.node_ref = $3 AND `+keyChangeRow+` AND r.restored_at IS NULL
+	`, tenantID, stackID, nodeRef).Scan(&change.ID, &change.IdempotencyKey, &change.storeRef, &change.Bucket, &change.Endpoint, &change.TokenID,
 		&change.TokenRevoked, &change.Since, &change.CopyAt, &change.RecordAt, &change.Bytes, &change.Photos, &change.Kept)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil
@@ -196,7 +196,7 @@ func replaceStore(ctx context.Context, tx *sql.Tx, tenantID, stackID string, nex
 // anew. A change cannot complete with a machine that knows nothing of the home,
 // so nothing happens then (false).
 func NewStoreForServer(ctx context.Context, tx *sql.Tx, tenantID, stackID, id string, newServer bool, keptTo, nextCopy time.Time) (bool, error) {
-	change, err := PendingKeyChange(ctx, tx, tenantID, stackID)
+	change, err := PendingKeyChange(ctx, tx, tenantID, stackID, "")
 	if err != nil {
 		return false, err
 	}
@@ -386,12 +386,12 @@ func MarkKeyChangeTokenRevoked(ctx context.Context, tx *sql.Tx, tenantID string,
 	return err
 }
 
-// FormerStoresLeft reports a former store of the home that kombify can still
-// open and that is not emptied yet.
-func FormerStoresLeft(ctx context.Context, tx *sql.Tx, tenantID, stackID string) (bool, error) {
+// FormerStoresLeft reports a former store of the home's server that kombify
+// can still open and that is not emptied yet.
+func FormerStoresLeft(ctx context.Context, tx *sql.Tx, tenantID, stackID, nodeRef string) (bool, error) {
 	var left bool
-	err := tx.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM stack_home_restores r WHERE r.tenant_id = $1 AND r.stack_id = $2 AND r.node_ref = ''
-		AND r.store_wiped_at IS NULL AND r.restored_at IS NOT NULL AND NOT r.store_owner_key)`, tenantID, stackID).Scan(&left)
+	err := tx.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM stack_home_restores r WHERE r.tenant_id = $1 AND r.stack_id = $2 AND r.node_ref = $3
+		AND r.store_wiped_at IS NULL AND r.restored_at IS NOT NULL AND NOT r.store_owner_key)`, tenantID, stackID, nodeRef).Scan(&left)
 	return left, err
 }
 
@@ -402,14 +402,14 @@ type EarlierStore struct {
 	CopyAt, KeptUntil sql.NullTime
 }
 
-// NewestEarlierStore returns the newest one that is still kept, or nil.
-func NewestEarlierStore(ctx context.Context, tx *sql.Tx, tenantID, stackID string) (*EarlierStore, error) {
+// NewestEarlierStore returns the newest one for nodeRef that is still kept, or nil.
+func NewestEarlierStore(ctx context.Context, tx *sql.Tx, tenantID, stackID, nodeRef string) (*EarlierStore, error) {
 	store := &EarlierStore{}
 	err := tx.QueryRowContext(ctx, `SELECT r.store_bucket, r.store_endpoint, CASE WHEN r.store_copied THEN r.home_record_at END, r.store_wipe_after
-		FROM stack_home_restores r WHERE r.tenant_id = $1 AND r.stack_id = $2 AND r.node_ref = '' AND `+keyChangeRow+` AND r.store_owner_key
+		FROM stack_home_restores r WHERE r.tenant_id = $1 AND r.stack_id = $2 AND r.node_ref = $3 AND `+keyChangeRow+` AND r.store_owner_key
 			AND r.restored_at IS NOT NULL AND r.store_wiped_at IS NULL AND NOT r.store_given_up
 			AND (r.store_wipe_after > now() + interval '5 minutes' OR `+storeStillNeeded+`)
-		ORDER BY r.store_copied DESC, r.created_at DESC LIMIT 1`, tenantID, stackID).Scan(&store.Bucket, &store.Endpoint, &store.CopyAt, &store.KeptUntil)
+		ORDER BY r.store_copied DESC, r.created_at DESC LIMIT 1`, tenantID, stackID, nodeRef).Scan(&store.Bucket, &store.Endpoint, &store.CopyAt, &store.KeptUntil)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil
 	}

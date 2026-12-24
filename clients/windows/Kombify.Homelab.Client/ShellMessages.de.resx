@@ -11,6 +11,8 @@
   <data name="SignInFailedTitle" xml:space="preserve"><value>Die Anmeldung hat nicht geklappt</value></data>
   <data name="UpdateBlockedTitle" xml:space="preserve"><value>Homelab Runtime konnte das Update nicht abschließen</value></data>
   <data name="RestartingTitle" xml:space="preserve"><value>Neustart für das Update …</value></data>
+  <data name="InstallingUpdate" xml:space="preserve"><value>Homelab Runtime {0} wird installiert und öffnet sich gleich wieder von selbst …</value></data>
+  <data name="RestoringVersion" xml:space="preserve"><value>Das Update hat nicht geklappt. Homelab Runtime {0} wird wiederhergestellt und öffnet sich von selbst …</value></data>
   <data name="TryAgain" xml:space="preserve"><value>Erneut versuchen</value></data>
   <data name="GetHelp" xml:space="preserve"><value>Hilfe holen</value></data>
   <data name="WhatHappened" xml:space="preserve"><value>Was passiert ist</value></data>

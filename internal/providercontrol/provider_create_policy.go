@@ -13,6 +13,9 @@ const (
 	// not in the API error or durable request ledger.
 	ProviderCreateReasonKillSwitchDisabled = "provider_create_kill_switch_disabled"
 	ProviderCreateReasonSafetyIncomplete   = "provider_create_safety_incomplete"
+	// ProviderCreateReasonLocationUnavailable is the only reason that is not
+	// about the provider itself: see Runtime.RequireLocationReserve.
+	ProviderCreateReasonLocationUnavailable = "managed_location_unavailable"
 )
 
 var ErrProviderCreateBlocked = errors.New("providercontrol: provider create blocked")
@@ -35,6 +38,20 @@ func (e ProviderCreateBlockedError) Error() string {
 }
 
 func (ProviderCreateBlockedError) Unwrap() error { return ErrProviderCreateBlocked }
+
+// LocationUnavailable reports whether the ordered location is closed for this
+// size. It opens again by itself, so the order can be sent again.
+func (e ProviderCreateBlockedError) LocationUnavailable() bool {
+	return e.ReasonCode == ProviderCreateReasonLocationUnavailable
+}
+
+// PublicMessage is the sentence a refused order answers with.
+func (e ProviderCreateBlockedError) PublicMessage() string {
+	if e.LocationUnavailable() {
+		return "This server size is not available at this location right now"
+	}
+	return "New managed servers are temporarily paused for this provider"
+}
 
 // ProviderCreateAuthorizer decides only whether a new provider create may be
 // admitted. Existing intents are resolved before this seam is consulted.
@@ -75,6 +92,8 @@ func publicProviderCreateReason(reason string) string {
 		return ProviderCreateReasonKillSwitchDisabled
 	case ProviderCreateReasonSafetyIncomplete:
 		return ProviderCreateReasonSafetyIncomplete
+	case ProviderCreateReasonLocationUnavailable:
+		return ProviderCreateReasonLocationUnavailable
 	default:
 		return ProviderCreateReasonKillSwitchDisabled
 	}

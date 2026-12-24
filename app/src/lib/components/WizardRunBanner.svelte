@@ -21,6 +21,7 @@
 
 <script lang="ts">
   import { tr } from "#lib/i18n.svelte.js";
+  import { jobStepLabel } from "#lib/wizard/task-status.js";
   import { NEW_SERVER_CREATION_HREF } from "#lib/server-links.js";
   import {
     cancelWizardRunRollout,
@@ -94,7 +95,7 @@
       run.result.state === "awaiting_pairing",
   );
   const progress = $derived(run.job?.progress ?? 0);
-  const jobMessage = $derived(run.job?.message ?? "");
+  const jobStep = $derived(failed ? undefined : jobStepLabel(run.job?.step));
 
   const titleKey = $derived(wizardRunTitleKey(run));
   const bodyKey = $derived(
@@ -162,7 +163,7 @@
     <div class="min-w-0 flex-1">
       <p class="text-sm font-medium text-foreground">{tr(titleKey)}</p>
       <p class="text-xs text-muted-foreground">
-        {jobMessage || tr(bodyKey)}
+        {jobStep ?? tr(bodyKey)}
       </p>
       {#if !failed && !awaitingPairing && progress > 0}
         <div class="mt-1.5 h-1 w-full max-w-xs rounded-full bg-muted">

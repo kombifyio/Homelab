@@ -85,6 +85,13 @@ export function isSilentAuthFailure(err: unknown): boolean {
   return AUTH0_SILENT_FAILURE_CODES.has(message);
 }
 
+/** The Windows client's shell has no device sign-in to mint the API token from. */
+export const SHELL_TOKEN_UNAVAILABLE = "gateway_shell_token_unavailable";
+
+export function isShellTokenUnavailable(err: unknown): boolean {
+  return err instanceof Error && err.message === SHELL_TOKEN_UNAVAILABLE;
+}
+
 export function isGatewayLoginRedirecting(err: unknown): boolean {
   if (typeof err !== "object" || err === null) return false;
   const candidate = err as { code?: unknown; message?: unknown };

@@ -3,11 +3,13 @@ package routes
 import (
 	"context"
 	"regexp"
+	"strings"
 	"sync"
 
 	"github.com/kombifyio/homelab/pkg/appcatalog"
 	"github.com/kombifyio/homelab/pkg/appreleases"
 	"github.com/kombifyio/homelab/pkg/controlplane"
+	"github.com/kombifyio/homelab/pkg/jobs"
 	"github.com/kombifyio/homelab/pkg/serviceregistry"
 	"github.com/kombifyio/homelab/pkg/stackkitcommand"
 )
@@ -140,8 +142,8 @@ func (h *serviceRuntimeHandlers) closingUseCase(ctx context.Context, service con
 
 // databaseMoveAllowed advertises the guided move: a managed database whose
 // fact offers a version with its digest, an application and component the node
-// can name, no owner lock on the application, and a pinned StackKits release
-// that moves databases. admitDatabaseMove repeats it on a fresh fact.
+// can name, no owner lock on the application, and a server whose StackKits
+// release moves databases. admitDatabaseMove repeats it on a fresh fact.
 func (h *serviceRuntimeHandlers) databaseMoveAllowed(ctx context.Context, service controlplane.ServiceRuntime, version *serviceVersion, server *controlplane.ServerRuntime) bool {
 	if version == nil || server == nil || version.UpdateMode != updateModeDatabaseUpgrade ||
 		adoptedApplication(&service) || ownApplicationNameOf(service) != "" ||
@@ -161,7 +163,22 @@ func (h *serviceRuntimeHandlers) databaseMoveAllowed(ctx context.Context, servic
 			return false
 		}
 	}
-	return databaseUseCase(components) != "" && h.catalogDispatches(ctx, service.TenantID, service.StackID, databaseMoveCatalogOperation)
+	return databaseUseCase(components) != "" && h.databaseMoveDispatches(ctx, service.TenantID, service.StackID, server.WorkerID, false)
+}
+
+// databaseMoveDispatches reports whether the server can run a guided move. The
+// move runs on the StackKits release installed there, which stays behind the
+// pinned one until the owner approves its update, so both have to support it.
+// A server that reports no release moves nothing. fresh re-reads the server
+// for an action that is about to dispatch.
+func (h *serviceRuntimeHandlers) databaseMoveDispatches(ctx context.Context, tenantID, stackID, workerID string, fresh bool) bool {
+	read := cachedNodeStackKitsUpdate
+	if fresh {
+		read = jobs.ReadNodeStackKitRelease
+	}
+	node, _ := read(ctx, tenantID, strings.TrimSpace(workerID))
+	return stackkitcommand.ReleaseAtLeast(node.InstalledVersion(), stackkitcommand.MinDatabaseMoveRelease) &&
+		h.catalogDispatches(ctx, tenantID, stackID, databaseMoveCatalogOperation)
 }
 
 // admitDatabaseMove is the server-side policy of a guided move over a fresh

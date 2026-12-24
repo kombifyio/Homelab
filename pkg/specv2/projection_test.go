@@ -240,7 +240,7 @@ func seedDomainConsumers(seed map[string]any, kit string) {
 
 func basementSeed() map[string]any {
 	return map[string]any{
-		"apiVersion": "stackkit/v2alpha1",
+		"apiVersion": "stackkit/v2alpha2",
 		"kind":       "StackSpec",
 		"kit":        map[string]any{"slug": "basement-kit"},
 		"metadata":   map[string]any{"name": "seed-name"},

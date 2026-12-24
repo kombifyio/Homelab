@@ -15,6 +15,7 @@
     withHostNavigation,
   } from "#lib/embedded-navigation.js";
   import { authStore } from "#lib/stores/auth.svelte.js";
+  import { hasShellBridge } from "#lib/client/gateway-token-bridge.js";
   import { selfHostedLoginHref } from "#lib/client/windows-onboarding.js";
   import Button from "#lib/components/ui/Button.svelte";
   import ThemeToggle from "#lib/components/ui/ThemeToggle.svelte";
@@ -82,11 +83,6 @@
     authStore.deploymentMode !== "saas" || authStore.allowLocalLogin,
   );
   const emergencyEmail = $derived(bg?.email || "breakglass@homelab.local");
-  const windowsBrowserCloudLoginUrl = $derived(
-    primaryCloudProvider?.auth_url
-      ? buildWindowsBrowserCloudLoginUrl(primaryCloudProvider.auth_url)
-      : "",
-  );
   const localOwnerHref = $derived(
     selfHostedLoginHref({
       windowsClient,
@@ -99,7 +95,9 @@
     embedded = window.parent !== window;
     hostNavigation = embedded && hostNavigationRequested(params);
     signedOut = params.get("logged_out") === "1";
-    manualLogin = params.get("manual") === "1" || signedOut;
+    // The Windows client signs in through the system browser: only the person starts that.
+    manualLogin =
+      params.get("manual") === "1" || signedOut || hasShellBridge();
     windowsClient = params.get("client") === "windows";
     recovery = params.get("recovery") === "1";
     const errParam = params.get("error");
@@ -213,17 +211,6 @@
     window.location.href = buildCloudAuthRedirectURL(provider.auth_url, {
       returnTo: "/dashboard",
     });
-  }
-
-  function buildWindowsBrowserCloudLoginUrl(target: string): string {
-    const url = new URL(
-      buildCloudAuthRedirectURL(target, {
-        returnTo: "/dashboard",
-      }),
-    );
-    url.searchParams.set("client", "windows");
-    url.searchParams.set("open_browser", "1");
-    return url.toString();
   }
 
   async function onEmergencyLogin(e: Event) {
@@ -417,15 +404,6 @@
             >
               {tr("ui.login.continueWithKombifyCloud")}
             </Button>
-            {#if windowsClient && windowsBrowserCloudLoginUrl}
-              <a
-                data-testid="windows-browser-cloud-login"
-                class="flex w-full items-center justify-center rounded-md border border-border bg-background px-4 py-3 text-sm font-medium transition hover:bg-muted/50"
-                href={windowsBrowserCloudLoginUrl}
-              >
-                {tr("ui.login.openKombifyCloudInBrowser")}
-              </a>
-            {/if}
           {/if}
 
           {#if !primaryCloudProvider?.auth_url && (isSaasCloudLogin || !localOwnerEnabled)}

@@ -309,11 +309,13 @@ func portalTenantID(payload *sso.SSOTokenPayload) (string, error) {
 	if tenant == "" || subject == "" {
 		return "", errors.New("signed SSO tenant and subject are required")
 	}
-	if tenant == "usr:"+subject || strings.HasPrefix(tenant, "org_") {
-		return tenant, nil
-	}
 	if tenant == demoguard.DemoTenantID() && demoguard.IsDemoUser(subject) {
 		return tenant, nil
+	}
+	// The person's own home, also where a Cloud from before this rule still
+	// signs the organization (platform-7rni.10.93).
+	if home := "usr:" + subject; tenant == home || strings.HasPrefix(tenant, "org_") {
+		return home, nil
 	}
 	return "", errors.New("signed SSO tenant is inconsistent with subject")
 }

@@ -282,8 +282,8 @@
       return;
     }
     // Flyout contents: loaded once per identity, never on hover.
-    navPreview.load(userEmail ?? "anonymous");
-    void onboardingStore.load(userEmail ?? "anonymous");
+    navPreview.load(userEmail || "anonymous");
+    void onboardingStore.load(userEmail || "anonymous");
 
     void (async () => {
       try {
@@ -659,7 +659,7 @@
         >
           <SessionRenewalPrompt />
           {@render introduction()}
-          <div class="launcher-clear-end flex-1 min-w-0 {isDashboard ? 'lg:min-h-0 lg:overflow-y-auto' : ''}">
+          <div class="launcher-clear-end flex-1 min-w-0 {inShell ? 'client-actions-clear' : ''} {isDashboard ? 'lg:min-h-0 lg:overflow-y-auto' : ''}">
             {@render children()}
           </div>
           {#if !$isSaaSEmbedded && footerInFlow}
@@ -742,8 +742,9 @@
 
 {#if inShell}
   <!-- Small actions at the window's top edge, never a notice above the page. The check stays first and
-       in place in every state (idle, an update waiting, after a check); only a restart disables it. -->
-  <div class="fixed end-3 top-3 z-50 flex items-center gap-2 max-[48rem]:top-16">
+       in place in every state (idle, an update waiting, after a check); only a restart disables it.
+       The page starts below them (`client-actions-clear`). -->
+  <div class="fixed end-3 top-1 z-50 flex items-center gap-2 max-[48rem]:top-17">
     <Button
       variant="ghost"
       size="sm"
@@ -856,6 +857,31 @@
     main:has(:global(.service-settings .ha-connector)) .launcher-clear-end {
       padding-block-end: 0;
     }
+  }
+
+  /* The Windows client's actions lie at the window's top edge, over this pane: a page's own
+     controls start below them. With the page's own top space this is one row of buttons. */
+  .client-actions-clear {
+    padding-block-start: 1.5rem;
+  }
+  @media (min-width: 64rem) {
+    .client-actions-clear {
+      padding-block-start: 0.5rem;
+    }
+  }
+
+  /* A row of controls at the end of a page ends beside the launcher, not under it: before the
+     page is scrolled to its end, the row passes the launcher's height. The page's own side space
+     (at least 1rem) counts. */
+  :global(.launcher-clear-controls) {
+    padding-right: calc(
+      max(0px, var(--homelab-launcher-reserve, 0px) - 1rem) *
+        (1 - var(--homelab-launcher-left, 0))
+    );
+    padding-left: calc(
+      max(0px, var(--homelab-launcher-reserve, 0px) - 1rem) *
+        var(--homelab-launcher-left, 0)
+    );
   }
 
   :global(footer.launcher-clear-side) {

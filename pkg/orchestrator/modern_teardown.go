@@ -162,16 +162,25 @@ func (o *Orchestrator) modernServerRetired(ctx context.Context, stack *orchestra
 	return serverCustodyEnded(*server), nil
 }
 
-// refuseUnrecordedCloudApply refuses a deletion whose Cloud received an Apply
-// without a recorded result while that Cloud still answers: nobody knows what
-// it installed, and claiming its apps removed would be false. A Cloud
-// confirmed gone, retired or without its agent is left as it is and shown so.
-func refuseUnrecordedCloudApply(modern *modernTeardown, gone map[string]struct{}) error {
-	if modern == nil || !modern.authority.CloudApplyUnrecorded || !modern.authority.Cloud.Bound() {
+// refuseUnremovableCloudApps refuses a deletion that cannot remove the apps of
+// a Cloud that still answers: its Apply has no recorded result, so nobody
+// knows what it installed, or Home, which signs every removal there, is gone.
+// Claiming the apps removed would be false. A Cloud confirmed gone, retired or
+// without its agent is left as it is and shown so.
+func refuseUnremovableCloudApps(modern *modernTeardown, gone map[string]struct{}) error {
+	if modern == nil || !modern.authority.Cloud.Bound() {
 		return nil
 	}
 	if _, isGone := gone[modern.authority.Cloud.ServerID]; isGone {
 		return nil
+	}
+	if !modern.authority.CloudApplyUnrecorded {
+		_, homeGone := gone[modern.authority.Home.ServerID]
+		if modern.authority.CloudWorkloads == nil || (modern.authority.Home.Bound() && !homeGone) {
+			return nil
+		}
+		return &ModernTeardownRefusal{Code: stackkitcommand.LinkReasonNodeUnavailable,
+			Message: "the home server is gone, and only it can sign the removal of the apps on the cloud server; restore the home server, or remove the cloud server under Servers and delete the homelab then (its apps stay on it)"}
 	}
 	return &ModernTeardownRefusal{Code: jobs.ModernReasonCloudApplyUnrecorded,
 		Message: "the cloud server's last rollout never reported what it installed; run the rollout again, or remove the cloud server under Servers and delete the homelab then (its apps stay on it)"}

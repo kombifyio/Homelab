@@ -58,7 +58,7 @@ func (executor *StackKitExecutor) InstalledUpdateSupport(ctx context.Context) (*
 	if err != nil {
 		return nil, err
 	}
-	if err = executor.admitAutomaticUpdate(ctx, release); err != nil {
+	if err = executor.admitAutomaticUpdate(ctx, release, true); err != nil {
 		return nil, err
 	}
 	catalog, err := release.AdvancedOperations()
@@ -94,7 +94,7 @@ func (executor *StackKitExecutor) lockedReleaseCapabilities(ctx context.Context)
 	var admissionErr error
 	return stackkitcommand.MeasureReleaseCapabilities(release, func() error {
 		if !measured {
-			admissionErr = executor.admitAutomaticUpdate(ctx, release)
+			admissionErr = executor.admitAutomaticUpdate(ctx, release, true)
 			measured = true
 		}
 		return admissionErr

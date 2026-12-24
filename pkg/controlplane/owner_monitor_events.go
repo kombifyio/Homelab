@@ -140,7 +140,7 @@ func (s *PostgresStore) OffsiteBackupServerIDs(ctx context.Context, tenantID str
 		LEFT JOIN stacks st ON st.tenant_id = v.tenant_id AND st.id = v.stack_id
 		JOIN stack_backup_schedules sch ON sch.tenant_id = v.tenant_id AND sch.stack_id = v.stack_id
 			AND sch.node_ref = CASE WHEN COALESCE(st.config_json #>> ARRAY[$2, 'stackkit'], '') = 'modern-homelab'
-				THEN COALESCE(w.hostname, '') ELSE '' END
+				THEN COALESCE(NULLIF(btrim(v.metadata_json->>'spec_node_id'), ''), w.hostname, '') ELSE '' END
 		WHERE v.tenant_id = $1 AND v.stack_id IS NOT NULL AND `+remoteCopyExistsSQL+`
 	`, func(row rowScanner) (*string, error) {
 		var id string

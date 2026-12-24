@@ -127,7 +127,6 @@ export function selectedBackend(
 export function creationGoalContextFacts(
   cards: CreationGoal[],
   config: StackConfig,
-  catalog: Map<string, UseCaseCatalogView>,
 ): NonNullable<ViewContextDetails["facts"]> {
   const available = cards.filter((card) => card.availability === "available");
   const selected = cards.filter(
@@ -142,7 +141,7 @@ export function creationGoalContextFacts(
     const values = config.useCaseSettings?.[card.id] ?? {};
     const backend = selectedBackend(card.catalog, values.backend);
     const tokens: string[] = [];
-    const apps = [...(card.catalog?.components ?? [])];
+    const addOnApps: string[] = [];
     if (backend && code.test(backend.id)) tokens.push(`backend:${backend.id}`);
     for (const setting of card.catalog?.settings ?? []) {
       // Installing optional workloads explain choices such as Paperless for
@@ -156,9 +155,14 @@ export function creationGoalContextFacts(
         continue;
       const value = values[setting.id] ?? setting.default;
       if (typeof value === "boolean") tokens.push(`${setting.id}:${value}`);
-      apps.push(...(catalog.get(setting.workloadRef)?.components ?? []));
+      // The release lists an optional workload as an add-on of its use case,
+      // never as a use case of its own; the toggle installs its default app.
+      const app = card.catalog?.addOns?.find(
+        (addOn) => addOn.id === setting.workloadRef,
+      )?.defaultAlternative;
+      if (app && code.test(app)) addOnApps.push(`app:${app}`);
     }
-    for (const app of apps) {
+    for (const app of card.catalog?.components ?? []) {
       if (
         app.kind === "application" &&
         app.realization !== "recorded" &&
@@ -167,6 +171,7 @@ export function creationGoalContextFacts(
       )
         tokens.push(`app:${app.id}`);
     }
+    tokens.push(...addOnApps);
     // Facts have the bridge's existing 160-character bound. Keep whole ids;
     // current decisions precede additional catalog options within that bound.
     const bounded: string[] = [];

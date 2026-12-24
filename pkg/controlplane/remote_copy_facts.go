@@ -21,21 +21,17 @@ const remoteCopyColumns = `sch.copy_state, COALESCE(` + remoteCopyExistsSQL + `,
 	sch.first_copy_at, sch.last_copy_at, sch.last_copy_bytes, sch.copy_running_since, sch.copy_failed_at, sch.copy_error,
 	sch.kept_until, sch.copy_photos, sch.recovery_key, sch.home_record_at`
 
-// modernCloudHostname is the host name the Cloud member of a Modern Homelab
-// enrolls under: the node its host name spells (the rule dispatch uses).
-const modernCloudHostname = "cloud-edge"
-
-// serverStoreNodeRef is the backup store node_ref of the server a worker
-// host name belongs to: its own node for a Modern Homelab (home-main,
-// cloud-edge), the empty one for every other kit's one server. A Modern server whose
-// host name spells no node matches no store row.
-func serverStoreNodeRef(kit, hostname string) string {
+// serverStoreNodeRef is the backup store node_ref of one server: its own node
+// for a Modern Homelab (home-main, cloud-edge; the node it was bound to at the
+// setup, else the one its host name spells), the empty one for every other
+// kit's one server. A Modern server of no known node matches no store row.
+func serverStoreNodeRef(kit, nodeRef string) string {
 	if !strings.EqualFold(strings.TrimSpace(kit), "modern-homelab") {
 		return ""
 	}
-	switch strings.TrimSpace(hostname) {
-	case "home-main", modernCloudHostname:
-		return strings.TrimSpace(hostname)
+	switch strings.TrimSpace(nodeRef) {
+	case "home-main", "cloud-edge":
+		return strings.TrimSpace(nodeRef)
 	}
 	return ""
 }

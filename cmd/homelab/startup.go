@@ -467,7 +467,7 @@ func runHomelab(ctx context.Context) error {
 	if after, parseErr := time.ParseDuration(strings.TrimSpace(os.Getenv("HOMELAB_GUARD_OUTCOME_NEEDS_OPERATOR_AFTER"))); parseErr == nil {
 		typedControl.SetNeedsOperatorAfter(after)
 	}
-	tunnelResolver := bootTunnelResolver(log)
+	tunnelResolver := bootTunnelResolver(startup.cfg, log)
 	if monthlyruntime.LocalManagedRuntimeE2EAllowed() {
 		log.Warn("local_managed_runtime_e2e_gate_open",
 			"message", "managed monthly runtimes can be created without SaaS entitlements; test lanes only",
@@ -1280,6 +1280,9 @@ func configureV2Auth(ctx context.Context, cfg *config.Config, log *logger.Logger
 		log.Error("v2_browser_session_policy_invalid", "error", err)
 		return
 	}
+	if boot.saasMode {
+		browserSessions.SetHomeTenant(personTenantID)
+	}
 	boot.browserSessions = browserSessions
 
 	registry, source, err := v2AuthRegistry(ctx, boot.db)
@@ -1480,8 +1483,9 @@ func gatedV2Registry(cfg *config.Config, log *logger.Logger, registry *providers
 	return registry, true
 }
 
-func bootTunnelResolver(log *logger.Logger) *tunnel.RegistryURLResolver {
+func bootTunnelResolver(cfg *config.Config, log *logger.Logger) *tunnel.RegistryURLResolver {
 	tunnelCfg := tunnel.DefaultConfig()
+	tunnelCfg.OperatorAddress = cfg.DeploymentMode.IsSelfHosted() && !cfg.IsLocal()
 	if customURL := os.Getenv("HOMELAB_REGISTRY_URL"); customURL != "" {
 		tunnelCfg.Mode = tunnel.NetworkModeCustom
 		tunnelCfg.CustomURL = customURL
@@ -1798,6 +1802,11 @@ func v2SessionIdentityMiddleware(boot *v2Boot) func(*httpx.Event) error {
 			return e.Next()
 		}
 		id := identityFromV2SessionClaims(claims)
+		if boot.saasMode {
+			// A session issued while an organization still named the tenant means
+			// the person's own home, like every new sign-in.
+			id.OrgID = personTenantID(id.OrgID, id.UserID)
+		}
 		if boot.saasMode && (operatortenant.IsReserved(id.OrgID) || isBreakglassSubject(id.UserID)) {
 			if !hostedOperatorSession(claims) || !operatorSessionPath(e.Request.Method, e.Request.URL.Path) {
 				return operatorDataRefusal()
@@ -1886,32 +1895,16 @@ func resolveIdentityTenantProjection(
 // recoverIdentityTenantProjection is the server-side re-projection ladder for
 // a signature-valid session whose tenant projection failed (e.g. its tenant
 // rows were removed by a migration or the runtime-db incident 2026-08-12).
-// It never invents access: it only rebinds the identity to tenants derived
-// from the user's own remaining memberships or the canonical per-user owner
-// tenant (the same rungs a fresh login resolves).
+// It never invents access: it only rebinds the identity to the canonical
+// per-user owner tenant, the one a fresh login resolves.
 func recoverIdentityTenantProjection(ctx context.Context, boot *v2Boot, id *identity.Identity) (*controlplane.Membership, string, error) {
 	if boot == nil || id == nil || !id.IsAuthenticated() {
 		return nil, "", fmt.Errorf("identity is not recoverable")
 	}
 	failedTenant := strings.TrimSpace(id.OrgID)
-	// Rung 1: the user still holds an active org membership in the control
-	// plane; re-derive the tenant from it exactly like a fresh login would.
-	membership, err := preferredOrgMembershipForIdentity(ctx, boot.authStore, id)
-	if err != nil {
-		return nil, "", fmt.Errorf("%w: list recovery memberships: %w", errSessionProjectionStore, err)
-	}
 	candidate := *id
-	if membership != nil && !hostedSharedTenantRefused(boot.saasMode, id.UserID, membership.TenantID, boot.defaultTenant) {
-		candidate.OrgID = strings.TrimSpace(membership.TenantID)
-		if projected, err := ensureIdentityTenantProjection(ctx, boot.authStore, &candidate, membership); err == nil {
-			id.OrgID = candidate.OrgID
-			return projected, "membership_rederivation", nil
-		} else if errors.Is(err, errSessionProjectionStore) {
-			return nil, "", err
-		}
-	}
-	// Rung 2 (SaaS): owner-tenant fallback - bootstrap the user's personal
-	// tenant, mirroring applyOwnerTenantFallback for tenant-less identities.
+	// SaaS: owner-tenant fallback - bootstrap the user's personal tenant,
+	// mirroring applyOwnerTenantFallback for tenant-less identities.
 	if boot.saasMode {
 		if userID := strings.TrimSpace(id.UserID); userID != "" {
 			candidate.OrgID = canonicalOwnerTenantID(userID)
@@ -2074,24 +2067,17 @@ func enrichV2SessionIdentityFromMembership(ctx context.Context, store controlpla
 	if claims == nil {
 		return nil, nil
 	}
-	// Legacy SaaS sessions issued before the login-time tenant resolver carry
-	// no tenant claim; prefer the user's org membership over the shared
-	// default tenant so standalone resolves the same data as embedded.
-	if saasMode && strings.TrimSpace(v2SessionTenantID(claims)) == "" {
-		membership, err := preferredOrgMembershipForIdentity(ctx, store, id)
-		if err != nil {
-			return nil, fmt.Errorf("%w: list legacy session memberships: %w", errSessionProjectionStore, err)
-		}
-		if membership != nil && !hostedSharedTenantRefused(saasMode, id.UserID, membership.TenantID, defaultTenant) {
-			appendMembershipRole(id, membership)
-			return membership, nil
-		}
+	claimedTenant, claimedOrg := claims.TenantID, claims.OrgID
+	if saasMode {
+		// An older session's organization membership is no source for the
+		// person's own home: its role is not carried over.
+		claimedTenant, claimedOrg = personTenantID(claimedTenant, id.UserID), personTenantID(claimedOrg, id.UserID)
 	}
 	// A hosted session never probes a shared fallback tenant; one whose own
 	// tenant is shared finds no membership and is refused at projection, so
 	// the person signs in again (platform-5oo7ft).
 	return enrichIdentityFromMembership(ctx, store, id, hostedMembershipTenants(saasMode, id.UserID, defaultTenant,
-		v2SessionTenantID(claims), claims.TenantID, claims.OrgID, defaultTenant, sharedFallbackTenantID)...)
+		id.OrgID, claimedTenant, claimedOrg, defaultTenant, sharedFallbackTenantID)...)
 }
 
 // Preserve the established membership semantics for stable and preview:

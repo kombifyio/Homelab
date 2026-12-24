@@ -372,7 +372,9 @@ func (h wizardRunHandlers) issueOwnerActivation(e *httpx.Event) error {
 	if h.cfg.IdentityRuntime == nil {
 		return identityCapabilityUnavailable(e)
 	}
-	activation, err := h.cfg.IdentityRuntime.IssueOwnerActivation(e.Request.Context(), request)
+	ctx, cancel := ownerRecoveryWindow(e)
+	defer cancel()
+	activation, err := h.cfg.IdentityRuntime.IssueOwnerActivation(ctx, request)
 	if err != nil {
 		return httpx.Error(e, http.StatusConflict, ksapi.ErrCodeConflict, "Owner activation is unavailable", map[string]any{"reason_code": "owner_activation_failed", "retryable": true})
 	}
@@ -426,11 +428,13 @@ func (h wizardRunHandlers) createHouseholdInvitation(e *httpx.Event) error {
 	if h.cfg.IdentityRuntime == nil {
 		return identityCapabilityUnavailable(e)
 	}
-	snapshot, err := h.cfg.IdentityRuntime.Snapshot(e.Request.Context(), request)
+	ctx, cancel := ownerRecoveryWindow(e)
+	defer cancel()
+	snapshot, err := h.cfg.IdentityRuntime.Snapshot(ctx, request)
 	if err != nil || snapshot.Owner.Status != "active" {
 		return httpx.Error(e, http.StatusConflict, ksapi.ErrCodeConflict, "Activate the owner before inviting household members", map[string]any{"reason_code": "owner_activation_required", "retryable": true})
 	}
-	invitation, err := h.cfg.IdentityRuntime.InviteHouseholdMember(e.Request.Context(), WizardHouseholdInvitationRequest{
+	invitation, err := h.cfg.IdentityRuntime.InviteHouseholdMember(ctx, WizardHouseholdInvitationRequest{
 		WizardIdentityRuntimeRequest: request, ClientRef: body.ClientRef, Username: body.Username,
 		Email: body.Email, DisplayName: body.DisplayName, OwnerApproved: true, Apps: body.Apps,
 	})

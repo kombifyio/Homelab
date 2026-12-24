@@ -36,8 +36,9 @@ Paste the one-time pairing at the hidden prompt. The command prints the result:
 the server is bound to your account, and its state shows in kombify Cloud. A free
 account is enough; changes beyond that stay with the paid plans.
 
-For a Homelab Runtime you run yourself, copy the complete command and its `--server`
-origin from that installation's own-server setup.
+A Homelab Runtime you [run yourself](#run-homelab-runtime-yourself) shows its own
+command under "Connect server". It installs what the server needs, so StackKits need
+not be there before, and it needs no kombify account.
 
 ## Run Homelab Runtime yourself
 
@@ -48,21 +49,95 @@ kombify service. The compose file sets it; set it yourself when you start
 Homelab Runtime another way, or the buttons that restart, stop and start an app
 are refused.
 
+You need a computer with Docker Engine and Docker Compose. Get the two files of
+the latest release and check them; the file `default.env.example` becomes `.env`:
+
 ```bash
-cd deploy/selfhosted
-cp .env.example .env
-# When building from a source checkout, set IMAGE_TAG to a published vX.Y.Z tag.
-# The .env.example attached to a GitHub Release already contains that tag.
-# Generate one value each for HOMELAB_V2_SESSION_SECRET, POSTGRES_PASSWORD,
+mkdir homelab && cd homelab
+release=https://github.com/kombifyio/Homelab/releases/latest/download
+curl -fL --proto '=https' -O "$release/docker-compose.yml" -O "$release/default.env.example" -O "$release/SHA256SUMS.txt" &&
+grep docker-compose.yml SHA256SUMS.txt | sha256sum --check &&
+grep default.env.example SHA256SUMS.txt | sha256sum --check &&
+cp default.env.example .env
+```
+
+Both files have to answer `OK`. Otherwise do not go on; download them again.
+
+(In a source checkout both files are in `deploy/selfhosted`, the second one as
+`.env.example`; set `IMAGE_TAG` to a published `vX.Y.Z` tag there.)
+
+Open `.env` in an editor and fill in five generated values:
+
+```bash
+# One value each for HOMELAB_V2_SESSION_SECRET, POSTGRES_PASSWORD,
 # HOMELAB_DATABASE_PASSWORD and HOMELAB_WORKER_TOKEN_SECRET:
 openssl rand -hex 32
-# Generate HOMELAB_ENCRYPTION_KEY (exactly 32 text bytes):
+# HOMELAB_ENCRYPTION_KEY (exactly 32 text bytes):
 openssl rand -base64 24
+```
+
+Then give Homelab its address as described next, and start it:
+
+```bash
 docker compose up -d
 ```
 
-The default binds the HTTP and gRPC ports to localhost. Configure a trusted
-reverse proxy and HTTPS before exposing the service beyond the host.
+### Give Homelab an HTTPS address
+
+A server you connect receives its commands from Homelab and proves who it is
+there. It does that only over HTTPS with a certificate it trusts, never over plain
+HTTP. Without an address Homelab opens at `http://localhost:5260` on its own
+computer only and shows no command to connect a server.
+
+The compose file brings the HTTPS part. It needs the ports 80 and 443 of the
+computer that runs Homelab. Choose one of the two ways and set both lines in `.env`,
+the address without a port.
+
+**In your home network, without a domain of your own.** Use the IP address of the
+computer that runs Homelab, and let your router always give it the same one:
+
+```bash
+HOMELAB_PUBLIC_ORIGIN=https://192.168.178.20
+COMPOSE_PROFILES=https
+```
+
+Homelab then makes its own certificate authority, which other devices do not know
+yet. After `docker compose up -d` write its certificate to a file:
+
+```bash
+docker compose cp https:/data/caddy/pki/authorities/local/root.crt homelab-ca.crt
+```
+
+Copy `homelab-ca.crt` to every server you want to connect and make it trusted
+there **before** you run the command Homelab shows. On Debian and Ubuntu:
+
+```bash
+sudo install -m 644 homelab-ca.crt /usr/local/share/ca-certificates/
+sudo update-ca-certificates
+```
+
+Import the same file as a trusted certificate authority on the devices you open
+Homelab with; until then the browser warns. The directory `https` next to
+`docker-compose.yml` holds the authority and its private key: keep it private and
+keep it with your backups. With a new authority every server has to trust it again.
+
+**With a domain.** Let the name point to the computer that runs Homelab, and make its
+ports 80 and 443 reachable from the internet. The certificate comes from Let's Encrypt
+by itself, and servers and browsers trust it already:
+
+```bash
+HOMELAB_PUBLIC_ORIGIN=https://homelab.your-domain.net
+COMPOSE_PROFILES=https
+```
+
+If you already run a reverse proxy with a trusted certificate, leave
+`COMPOSE_PROFILES` empty, set only `HOMELAB_PUBLIC_ORIGIN` and let the proxy forward to
+`http://127.0.0.1:5260`. Never publish that port itself: it speaks plain HTTP.
+
+After a change in `.env` run `docker compose up -d` again and open Homelab at the
+new address.
+
+### First start
 
 Keep the five generated secrets in `.env` stable and preserve them alongside
 your data backups. `HOMELAB_ENCRYPTION_KEY` protects Wallet credentials and
@@ -157,12 +232,17 @@ installations before 0.63 do not have yet.
 
 ```bash
 release=vX.Y.Z
-curl -fL -o docker-compose.yml "https://github.com/kombifyio/Homelab/releases/download/$release/docker-compose.yml" &&
+files="https://github.com/kombifyio/Homelab/releases/download/$release"
+curl -fL --proto '=https' -O "$files/docker-compose.yml" -O "$files/SHA256SUMS.txt" &&
+grep docker-compose.yml SHA256SUMS.txt | sha256sum --check &&
 sed -i "s/^IMAGE_TAG=.*/IMAGE_TAG=$release/" .env &&
 for name in HOMELAB_DATABASE_PASSWORD HOMELAB_WORKER_TOKEN_SECRET; do
   grep -q "^$name=." .env || printf '\n%s=%s\n' "$name" "$(openssl rand -hex 32)" >> .env
 done
 ```
+
+The file has to answer `OK`. Otherwise do not start Homelab; run the lines again,
+or take `docker-compose.yml` back from the backup.
 
 If you had changed `docker-compose.yml`, make your changes again in the new file.
 Leave out what you had added, there or in a `docker-compose.override.yml`, only

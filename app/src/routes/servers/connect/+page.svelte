@@ -4,9 +4,11 @@
   import OwnServerConnect from "#lib/components/OwnServerConnect.svelte";
   import { createServerConnection } from "#lib/api/tunnel.js";
   import { getGuardBinaryPins } from "#lib/api/workers.js";
-  import { generatePinnedConnectCommand } from "#lib/wizard/requirements.js";
+  import { authStore } from "#lib/stores/auth.svelte.js";
+  import { generateInstallerConnectCommand } from "#lib/wizard/requirements.js";
 
   let command = $state("");
+  let addressMissing = $state(false);
   let pairing = $state("");
   let expiresAt = $state("");
   let busy = $state(false);
@@ -22,8 +24,12 @@
     expiresAt = "";
     try {
       const connection = await createServerConnection();
-      const nextCommand = connection.lan_pin
-        ? generatePinnedConnectCommand(
+      if (destroyed) return;
+      addressMissing = connection.address_missing === true;
+      if (addressMissing) return;
+      const nextCommand = connection.lan_pin ||
+        (connection.command && authStore.deploymentMode !== "saas")
+        ? generateInstallerConnectCommand(
             connection.registry_url,
             connection.lan_pin,
             await getGuardBinaryPins(),
@@ -70,6 +76,7 @@
     </h1>
     <OwnServerConnect
       {command}
+      {addressMissing}
       {pairing}
       {expiresAt}
       {busy}

@@ -149,11 +149,11 @@ func (p Policy) projectPhotos(posture *Posture, now time.Time) photoView {
 		l := &r.PhotoLibraries[i]
 		copied := l.Copy
 		key := [3]string{l.App, l.Component, l.Library}
-		if seen[key] || !l.valid() || l.ObservedAt.After(now) || now.Sub(l.ObservedAt) > p.observationMaxAge() {
+		if seen[key] || !l.valid() || l.ObservedAt.After(now) || now.Sub(l.ObservedAt) > BackupLookMaxAge+p.observationMaxAge() {
 			return photoView{}
 		}
 		seen[key] = true
-		expires := l.ObservedAt.Add(p.observationMaxAge())
+		expires := l.ObservedAt.Add(BackupLookMaxAge + p.observationMaxAge())
 		if limit := r.ReportedAt.Add(p.observationMaxAge()); limit.Before(expires) {
 			expires = limit
 		}

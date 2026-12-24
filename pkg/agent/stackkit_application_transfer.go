@@ -79,6 +79,14 @@ func stackKitApplicationTransferArgs(workDir string, command *agentpb.StackKitCo
 			"--source-owner", request.SourceOwner, "--source-fingerprint", request.SourceFingerprint, "--transfer-id", request.TransferID,
 			"--expected-plan-hash", request.ExpectedPlanHash)
 	}
+	// granted adds the capability of a step that carries one; the joined Cloud
+	// server of a Modern Homelab never does.
+	granted := func(args []string) []string {
+		if capability == "" {
+			return args
+		}
+		return append(args, "--capability", capability)
+	}
 	var args []string
 	switch request.Step {
 	case stackkitcommand.TransferStepConfiguration:
@@ -87,6 +95,17 @@ func stackKitApplicationTransferArgs(workDir string, command *agentpb.StackKitCo
 		candidate := filepath.Join(directory, "candidate.json")
 		files = append(files, candidate)
 		args = []string{"backup", "transfer-candidate", "--portable-configuration", document("portable-configuration.json", request.PortableConfiguration), "--output", candidate}
+	case stackkitcommand.TransferStepRelocateCandidate:
+		candidate := filepath.Join(directory, "candidate.json")
+		files = append(files, candidate)
+		args = selection([]string{"backup", "relocate-candidate", "--node", request.NodeRef, "--output", candidate})
+	case stackkitcommand.TransferStepAdmitMember:
+		args = granted([]string{"fleet", "admit-member", "--node", request.NodeRef, "--candidate-spec", document("candidate.json", request.CandidateSpec)})
+	case stackkitcommand.TransferStepCertifyMember:
+		args = []string{"fleet", "certify-member-key", document("member-key-request.json", request.MemberKeyRequest), "--candidate-spec", document("candidate.json", request.CandidateSpec)}
+	case stackkitcommand.TransferStepRelocateTarget:
+		args = granted([]string{"backup", "relocate-target", "--candidate-spec", document("candidate.json", request.CandidateSpec), "--expected-spec-hash", request.ExpectedSpecHash,
+			"--source-owner", request.SourceOwner, "--portable-configuration-digest", request.PortableConfigurationDigest})
 	case stackkitcommand.TransferStepTarget:
 		args = []string{"backup", "transfer-target", "--candidate-spec", document("candidate.json", request.CandidateSpec), "--expected-spec-hash", request.ExpectedSpecHash,
 			"--source-owner", request.SourceOwner, "--portable-configuration-digest", request.PortableConfigurationDigest, "--capability", capability}
@@ -149,28 +168,35 @@ func stackKitApplicationTransferArgs(workDir string, command *agentpb.StackKitCo
 			args = []string{"backup", "transfer-fetch", "--from", net.JoinHostPort(peer, strconv.Itoa(stackkitcommand.ApplicationTransferPort)), "--archive-sha256", request.ArchiveSHA256, "--wait", "5m"}
 		}
 	case stackkitcommand.TransferStepPrepare:
-		args = sourceAdmission([]string{"backup", "transfer-prepare"})
-		args = append(args, "--capability", capability, "--owner-approve")
+		args = append(granted(sourceAdmission([]string{"backup", "transfer-prepare"})), "--owner-approve")
 	case stackkitcommand.TransferStepImport:
-		args = sourceAdmission([]string{"backup", "transfer-import"})
-		args = append(args, "--capability", capability, "--owner-approve")
+		args = append(granted(sourceAdmission([]string{"backup", "transfer-import"})), "--owner-approve")
 	case stackkitcommand.TransferStepRecover:
-		args = sourceAdmission([]string{"backup", "transfer-recover"})
-		args = append(args, "--capability", capability, "--owner-approve")
+		args = append(granted(sourceAdmission([]string{"backup", "transfer-recover"})), "--owner-approve")
 	case stackkitcommand.TransferStepAbort:
-		args = sourceAdmission([]string{"backup", "transfer-abort"})
-		if capability != "" {
-			args = append(args, "--capability", capability)
+		args = append(granted(sourceAdmission([]string{"backup", "transfer-abort"})), "--owner-approve")
+	case stackkitcommand.TransferStepRelocateAbort:
+		args = granted(sourceAdmission([]string{"backup", "relocate-abort"}))
+		if request.Member {
+			args = append(args, "--member-admission", document("member-admission.json", request.MemberAdmission))
+		}
+		args = append(args, "--owner-approve")
+	case stackkitcommand.TransferStepRelocateFinish:
+		args = granted([]string{"backup", "relocate-finish", "--source-receipt", document("source-receipt.json", request.SourceReceipt),
+			"--target-outcome", document("target-outcome.json", request.TargetOutcome), "--target-fingerprint", request.DestinationFingerprint,
+			"--candidate-spec", document("candidate.json", request.CandidateSpec)})
+		if request.Member {
+			args = append(args, "--member-admission", document("member-admission.json", request.MemberAdmission))
+		}
+		for index, grant := range request.RemovalGrants {
+			args = append(args, "--home-authorization", document(fmt.Sprintf("removal-grant-%d.json", index), grant))
 		}
 		args = append(args, "--owner-approve")
 	case stackkitcommand.TransferStepFinish, stackkitcommand.TransferStepResume:
 		verb := "transfer-" + request.Step
 		args = []string{"backup", verb, "--source-receipt", document("source-receipt.json", request.SourceReceipt),
 			"--target-outcome", document("target-outcome.json", request.TargetOutcome), "--target-fingerprint", request.DestinationFingerprint}
-		if capability != "" {
-			args = append(args, "--capability", capability)
-		}
-		args = append(args, "--owner-approve")
+		args = append(granted(args), "--owner-approve")
 	case stackkitcommand.TransferStepWithdraw:
 		args = []string{"backup", "transfer-withdraw", "--nonce", request.Nonce, "--owner-approve"}
 	default:
@@ -188,7 +214,7 @@ func stackKitApplicationTransferArgs(workDir string, command *agentpb.StackKitCo
 // and must reach the other node byte for byte, so they are read from the
 // CLI's own output and never from the redacted copy. A failed step keeps a
 // document when the CLI wrote one (a denial naming the scope it awaits).
-func collectApplicationTransferDocument(command *agentpb.StackKitCommand, stdout []byte, tempFiles []string, runErr error) ([]byte, error) {
+func collectApplicationTransferDocument(workDir string, command *agentpb.StackKitCommand, stdout []byte, tempFiles []string, runErr error) ([]byte, error) {
 	request, err := stackkitcommand.DecodeApplicationTransferRequest(command.ApplicationTransferJson)
 	if err != nil {
 		return nil, err
@@ -204,8 +230,20 @@ func collectApplicationTransferDocument(command *agentpb.StackKitCommand, stdout
 			document = envelope.Data
 		}
 	}
-	if runErr == nil && request.Step == stackkitcommand.TransferStepCandidate {
-		document, err = attachApplicationTransferCandidate(document, tempFiles)
+	var keyRequest []byte
+	if runErr == nil {
+		switch request.Step {
+		case stackkitcommand.TransferStepCandidate, stackkitcommand.TransferStepRelocateCandidate:
+			document, err = attachApplicationTransferCandidate(document, tempFiles)
+		case stackkitcommand.TransferStepAdmitMember:
+			document, err = readApplicationTransferFleetDocument(workDir, "member-admissions", request.NodeRef+".json")
+		case stackkitcommand.TransferStepCertifyMember:
+			document, err = readApplicationTransferFleetDocument(workDir, "member-evidence-keys", request.NodeRef+".json")
+		case stackkitcommand.TransferStepRelocateFinish, stackkitcommand.TransferStepRelocateAbort:
+			if request.Member {
+				keyRequest, err = readApplicationTransferFleetDocument(workDir, "member-evidence-key-request.json")
+			}
+		}
 		if err != nil {
 			return nil, err
 		}
@@ -218,6 +256,9 @@ func collectApplicationTransferDocument(command *agentpb.StackKitCommand, stdout
 	if len(document) != 0 {
 		data["document"] = json.RawMessage(document)
 	}
+	if len(keyRequest) != 0 {
+		data["memberKeyRequest"] = json.RawMessage(keyRequest)
+	}
 	if runErr != nil {
 		status = "failed"
 		data["error"] = runErr.Error()
@@ -228,6 +269,20 @@ func collectApplicationTransferDocument(command *agentpb.StackKitCommand, stdout
 		"status":        status,
 		"data":          data,
 	})
+}
+
+// readApplicationTransferFleetDocument reads one public document the pinned CLI
+// wrote beneath the workspace's .stackkit/fleet directory: a member admission,
+// a member certificate or the Cloud server's key request.
+func readApplicationTransferFleetDocument(workDir string, path ...string) ([]byte, error) {
+	document, err := readHandoffDocument(workDir, filepath.Join(append([]string{".stackkit", "fleet"}, path...)...))
+	if err != nil {
+		return nil, err
+	}
+	if len(document) > stackkitcommand.MaxHandoffDocumentBytes || !json.Valid(document) {
+		return nil, fmt.Errorf("StackKits wrote no bounded public JSON document")
+	}
+	return document, nil
 }
 
 // lastJSONDocument returns the JSON object that ends stdout: the whole output,

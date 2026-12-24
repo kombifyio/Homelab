@@ -56,6 +56,25 @@ export function useCaseOnboarding(
   return (view as OnboardingCarrier | undefined)?.onboarding ?? EMPTY;
 }
 
+/**
+ * The first steps this home can offer. Kubi alone brings photos over and puts
+ * an album on the TV, and needs a kombify account for it: an AI of your own
+ * answers questions but runs no actions (docs/ai/local-ai.md). Without an
+ * account (`kubi` false) these two stay away; the other steps are the
+ * person's own.
+ */
+export function offeredFirstSteps(
+  steps: readonly UseCaseFirstStep[],
+  kubi: boolean,
+): UseCaseFirstStep[] {
+  return steps.filter(
+    (step) =>
+      kubi ||
+      !step.agent ||
+      (step.kind !== "import_from" && step.kind !== "show_on_screen"),
+  );
+}
+
 /** The given step ids that apply to `alternative`, in catalog order. */
 export function firstStepsFor(
   steps: readonly UseCaseFirstStep[],

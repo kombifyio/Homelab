@@ -68,7 +68,9 @@ func (o *Orchestrator) ConfigureStackKitCommander(sender jobs.StackKitCommandSen
 	config.CustomerRegistrySpec = o.customerRegistrySpec
 	config.CommitRollbackTarget = o.commitRollbackTarget
 	config.CommitSpecCanonical = o.commitSpecCanonical
+	config.SavedSpecHash = o.savedSpecHash
 	config.PrivilegedRouteSettlements = o
+	config.RelocatedPlacements = o
 	config.AdmitHomeTakeover = o.admitHomeTakeover
 	config.CommitTakenOverSpec = o.commitTakenOverSpec
 	config.IdentityJoinWallet = identityJoinWallet(o.cfg.KombifyWallet, o.cfg.WalletHostAuthority)
@@ -714,6 +716,10 @@ func (o *Orchestrator) prepareStackKitLifecycle(ctx context.Context, request job
 		}
 	} else {
 		normalized.NodeRef = binding.NodeRef
+		if normalized.NodeRef == modernCloudNodeRef && jobs.NormalizeStackKitRef(normalized.StackKit) == "modern-homelab" {
+			// The rollout's spec path is Home's, not the member's.
+			normalized.SpecPath, normalized.BoundSpecPath = modernCloudSpecPath, ""
+		}
 		if err := jobs.RequireStackKitNode(normalized.StackKit, normalized.NodeRef); err != nil {
 			return normalized, nil, none, fmt.Errorf("%w: %v", ErrStackKitLifecycleUnavailable, err)
 		}
@@ -807,12 +813,30 @@ func storedStackKitCapabilities(stored any) []string {
 }
 
 func (o *Orchestrator) approvedStackKitLifecycleAgentBindings(ctx context.Context, stack *orchestratorStack) ([]stackKitLifecycleAgentBinding, error) {
+	kit := firstNonEmptyString(stackKitRolloutBinding(stack).StackKit, stackKitCatalogRef(stack))
+	return o.stackKitAgentBindings(ctx, stack, jobs.NormalizeStackKitRef(kit) == modernHomelabKit)
+}
+
+// stackKitAgentBindings lists the approved agents of a stack. A server of a
+// Modern Homelab is the node it was bound to at the setup, whatever its host is
+// called; only a server without that binding is known by its host name.
+func (o *Orchestrator) stackKitAgentBindings(ctx context.Context, stack *orchestratorStack, modern bool) ([]stackKitLifecycleAgentBinding, error) {
 	if o.workerStore == nil {
 		return nil, fmt.Errorf("%w: worker store is not configured", ErrStackKitLifecycleUnavailable)
 	}
 	workers, err := o.workerStore.ListWorkersByTenant(ctx, stack.tenantID)
 	if err != nil {
 		return nil, fmt.Errorf("%w: list stack workers: %v", ErrStackKitLifecycleUnavailable, err)
+	}
+	boundNodes := map[string]string{}
+	if store := o.canonicalServerRuntimeStore(); modern && store != nil {
+		servers, listErr := store.ListServerRuntimesByTenant(ctx, stack.tenantID, stack.id)
+		if listErr != nil {
+			return nil, fmt.Errorf("%w: list stack servers: %v", ErrStackKitLifecycleUnavailable, listErr)
+		}
+		for _, server := range servers {
+			boundNodes[server.ID] = strings.TrimSpace(stringFromAny(server.Metadata["spec_node_id"]))
+		}
 	}
 	bindings := make([]stackKitLifecycleAgentBinding, 0, len(workers))
 	for _, worker := range workers {
@@ -824,7 +848,7 @@ func (o *Orchestrator) approvedStackKitLifecycleAgentBindings(ctx context.Contex
 		serverID := strings.TrimSpace(stringFromAny(worker.Capabilities["server_id"]))
 		bindings = append(bindings, stackKitLifecycleAgentBinding{
 			WorkerID: worker.ID,
-			NodeRef:  strings.TrimSpace(worker.Hostname), ServerID: serverID,
+			NodeRef:  firstNonEmptyString(boundNodes[serverID], strings.TrimSpace(worker.Hostname)), ServerID: serverID,
 			NodeID:               firstNonEmptyString(stringFromAny(worker.Capabilities["node_id"]), serverID, worker.Hostname),
 			AgentID:              firstNonEmptyString(stringFromAny(worker.Capabilities["runtime_agent_id"]), worker.ID),
 			StackKitCapabilities: storedStackKitCapabilities(worker.Capabilities["stackkit_capabilities"]),
@@ -835,11 +859,10 @@ func (o *Orchestrator) approvedStackKitLifecycleAgentBindings(ctx context.Contex
 }
 
 // resolveStackKitNodeAgent returns the approved agent that owns one node of a
-// stack, with its server and stored Guard capabilities. Core binds each agent
-// to the node its host name spells, so a node with no agent, or with two, is
-// refused instead of guessed.
+// Modern Homelab, with its server and stored Guard capabilities. A node with no
+// agent, or with two, is refused instead of guessed.
 func (o *Orchestrator) resolveStackKitNodeAgent(ctx context.Context, tenantID, ownerID, stackID, nodeRef string) (jobs.StackKitNodeAgent, error) {
-	bindings, err := o.approvedStackKitLifecycleAgentBindings(ctx, &orchestratorStack{id: stackID, tenantID: tenantID, ownerID: ownerID})
+	bindings, err := o.stackKitAgentBindings(ctx, &orchestratorStack{id: stackID, tenantID: tenantID, ownerID: ownerID}, true)
 	if err != nil {
 		return jobs.StackKitNodeAgent{}, err
 	}

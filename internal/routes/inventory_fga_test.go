@@ -763,8 +763,8 @@ func TestRuntimeSummaryProjectsSavedPlanAfterFailedJob(t *testing.T) {
 	if _, err := store.CreateHomelab(ctx, controlplane.CreateHomelabRequest{ID: "home-1", TenantID: "tenant-1", OwnerSubjectID: "owner-1", Name: "Home", Intent: intent}); err != nil {
 		t.Fatal(err)
 	}
-	spec := map[string]any{"apiVersion": "stackkit/v2alpha1", "kind": "StackSpec", "kit": map[string]any{"slug": "basement-kit"}, "workloads": map[string]any{"photos": map[string]any{"enabled": true, "alternative": "immich-lite", "params": map[string]any{"token": "never-return"}}, "media": map[string]any{"alternative": "jellyfin"}, "files": map[string]any{"alternative": "cloudreve"}, "documents": map[string]any{"enabled": false, "alternative": "paperless-ngx"}}}
-	foreignSpec := map[string]any{"apiVersion": "stackkit/v2alpha1", "kind": "StackSpec", "kit": map[string]any{"slug": "basement-kit"}, "workloads": map[string]any{"documents": map[string]any{"alternative": "paperless-ngx"}}}
+	spec := map[string]any{"apiVersion": "stackkit/v2alpha2", "kind": "StackSpec", "kit": map[string]any{"slug": "basement-kit"}, "workloads": map[string]any{"photos": map[string]any{"enabled": true, "alternative": "immich-lite", "params": map[string]any{"token": "never-return"}}, "media": map[string]any{"alternative": "jellyfin"}, "files": map[string]any{"alternative": "cloudreve"}, "documents": map[string]any{"enabled": false, "alternative": "paperless-ngx"}}}
+	foreignSpec := map[string]any{"apiVersion": "stackkit/v2alpha2", "kind": "StackSpec", "kit": map[string]any{"slug": "basement-kit"}, "workloads": map[string]any{"documents": map[string]any{"alternative": "paperless-ngx"}}}
 	for _, req := range []controlplane.CreateStackRequest{{ID: "owned", TenantID: "tenant-1", OwnerSubjectID: "owner-1", HomelabID: "home-1", Name: "owned", Config: map[string]any{"stack_spec_v2": spec}}, {ID: "legacy", TenantID: "tenant-1", OwnerSubjectID: "owner-1", Name: "legacy"}, {ID: "foreign", TenantID: "tenant-1", OwnerSubjectID: "other", HomelabID: "home-1", Name: "foreign", Config: map[string]any{"stack_spec_v2": foreignSpec}}} {
 		if _, err := store.CreateStack(ctx, req); err != nil {
 			t.Fatal(err)

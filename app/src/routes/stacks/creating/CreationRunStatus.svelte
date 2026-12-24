@@ -330,12 +330,14 @@
         <p class="text-xs font-semibold uppercase tracking-wide text-primary">
           {tr("ui.stacksCreatingCreationRunStatus.waitingForRealConnection")}
         </p>
-        <h2 class="mt-1 text-xl font-semibold text-foreground">
-          {tr("ui.stacksCreatingCreationRunStatus.pairingCommandReady")}
-        </h2>
-        <p class="mt-2 max-w-2xl text-sm text-muted-foreground">
-          {tr("ui.stacksCreatingCreationRunStatus.runThisOneLinerOn")}
-        </p>
+        {#if !creation.connectAddressMissing}
+          <h2 class="mt-1 text-xl font-semibold text-foreground">
+            {tr("ui.stacksCreatingCreationRunStatus.pairingCommandReady")}
+          </h2>
+          <p class="mt-2 max-w-2xl text-sm text-muted-foreground">
+            {tr("ui.stacksCreatingCreationRunStatus.runThisOneLinerOn")}
+          </p>
+        {/if}
       </div>
       <span
         class="inline-flex shrink-0 items-center gap-2 rounded-full border border-warning/30 bg-warning/10 px-3 py-1 text-xs font-medium text-warning"
@@ -366,6 +368,7 @@
 
     <OwnServerConnect
       command={creation.installCommand}
+      addressMissing={creation.connectAddressMissing}
       pairing={creation.registrationToken}
       expiresAt={creation.pairingTokenExpiresAt}
       busy={creation.pairingRecoveryBusy}
@@ -373,11 +376,13 @@
       onRenew={creation.recoverPairingCommand}
     />
 
-    <GuardReadinessLadder
-      server={creation.connectedServer}
-      stackId={creation.stackId}
-      pairingError={creation.pairingRecoveryError}
-    />
+    {#if !creation.connectAddressMissing}
+      <GuardReadinessLadder
+        server={creation.connectedServer}
+        stackId={creation.stackId}
+        pairingError={creation.pairingRecoveryError}
+      />
+    {/if}
 
     {#if creation.connectionPollError}
       <p

@@ -59,7 +59,23 @@ type Browser struct {
 	cookieName   string
 	secure       bool
 	deviceStatus *DeviceStatus
+	homeTenant   func(tenantID, subject string) string
 	now          func() time.Time
+}
+
+// SetHomeTenant names the tenant of a person's own home for the tenant an
+// older session still carries. Every transfer and every renewal then speaks of
+// that home, so an older cookie moves there without a new sign-in.
+func (b *Browser) SetHomeTenant(homeTenant func(tenantID, subject string) string) {
+	b.homeTenant = homeTenant
+}
+
+func (b *Browser) atHome(claims authsession.Claims) authsession.Claims {
+	if b.homeTenant != nil {
+		claims.TenantID = b.homeTenant(claims.TenantID, claims.Subject)
+		claims.OrgID = b.homeTenant(claims.OrgID, claims.Subject)
+	}
+	return claims
 }
 
 // NewBrowser binds the renewal policy to the session manager built from cfg
@@ -121,7 +137,7 @@ func (b *Browser) VerifyTransfer(r *http.Request) (Transfer, error) {
 		anchor.Expires <= b.now().Unix() || claims.Expires <= b.now().Unix() {
 		return Transfer{}, errors.New("browser session anchor invalid")
 	}
-	return Transfer{Claims: *claims, SessionExpiry: claims.Expires, OriginExpiry: anchor.Expires, DeviceID: VerifiedDeviceID(c.Value)}, nil
+	return Transfer{Claims: b.atHome(*claims), SessionExpiry: claims.Expires, OriginExpiry: anchor.Expires, DeviceID: VerifiedDeviceID(c.Value)}, nil
 }
 
 type signInKey struct{}
@@ -242,13 +258,14 @@ func (b *Browser) Renew(w http.ResponseWriter, r *http.Request) {
 	if err != nil || anchor.Subject != claims.Subject || anchor.TenantID != claims.TenantID {
 		return
 	}
-	token, err := b.IssueDevice(*claims, VerifiedDeviceID(cookie.Value))
+	renewed := b.atHome(*claims)
+	token, err := b.IssueDevice(renewed, VerifiedDeviceID(cookie.Value))
 	if err != nil {
 		return
 	}
 	// The companion half slides with the session: the pair always names the
 	// same session and nothing counts from the login any more.
-	companionToken, err := b.origins.Issue(authsession.Claims{Subject: claims.Subject, TenantID: claims.TenantID})
+	companionToken, err := b.origins.Issue(authsession.Claims{Subject: renewed.Subject, TenantID: renewed.TenantID})
 	if err != nil {
 		return
 	}

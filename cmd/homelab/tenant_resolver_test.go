@@ -46,15 +46,15 @@ func TestV2CloudTenantResolverPinsTestIdentityToItsTestTenant(t *testing.T) {
 	}
 }
 
-func TestV2CloudTenantResolverUsesIDTokenOrgClaim(t *testing.T) {
+func TestV2CloudTenantResolverKeepsThePersonsTenantUnderAnOrgClaim(t *testing.T) {
 	resolver := v2CloudTenantResolver("")
 	claims := &oidcclient.Claims{
 		Subject: "auth0|user-1",
 		Raw:     map[string]any{"org_id": "org_claimed"},
 	}
 	tenantID, err := resolver(context.Background(), claims, "primary", "")
-	if err != nil || tenantID != "org_claimed" {
-		t.Fatalf("resolver = %q, %v; want org_claimed", tenantID, err)
+	if err != nil || tenantID != "usr:auth0|user-1" {
+		t.Fatalf("resolver = %q, %v; want the person's own tenant", tenantID, err)
 	}
 }
 
@@ -66,13 +66,13 @@ func TestV2CloudTenantResolverPrefersNamespacedKombifyClaim(t *testing.T) {
 	claims := &oidcclient.Claims{
 		Subject: "auth0|user-1",
 		Raw: map[string]any{
-			"https://kombify.io/org_id": "org_portal",
-			"org_id":                    "org_plain_should_lose",
+			"https://kombify.io/org_id": "tenant_portal",
+			"org_id":                    "tenant_plain_should_lose",
 		},
 	}
 	tenantID, err := resolver(context.Background(), claims, "primary", "")
-	if err != nil || tenantID != "org_portal" {
-		t.Fatalf("resolver = %q, %v; want org_portal from the namespaced claim", tenantID, err)
+	if err != nil || tenantID != "tenant_portal" {
+		t.Fatalf("resolver = %q, %v; want tenant_portal from the namespaced claim", tenantID, err)
 	}
 }
 
@@ -87,11 +87,11 @@ func TestV2CloudTenantResolverReadsOrganizationClaimLikeTheGateway(t *testing.T)
 		raw  map[string]any
 		want string
 	}{
-		{"plain org beats namespaced tenant", map[string]any{"org_id": "org_plain", "https://kombify.io/tenant_id": "tenant_ns"}, "org_plain"},
+		{"plain org beats namespaced tenant", map[string]any{"org_id": "org_plain", "https://kombify.io/tenant_id": "tenant_ns"}, "usr:auth0|user-1"},
 		{"plain tenant claim", map[string]any{"tenant_id": "tenant_plain"}, "tenant_plain"},
-		{"organization family last", map[string]any{"https://kombify.io/organization_id": "org_family"}, "org_family"},
+		{"organization family last", map[string]any{"https://kombify.io/organization_id": "tenant_family"}, "tenant_family"},
 		{"empty namespaced org shadows plain org", map[string]any{"https://kombify.io/org_id": " ", "org_id": "org_shadowed", "tenant_id": "tenant_next"}, "tenant_next"},
-		{"null namespaced org falls to plain org", map[string]any{"https://kombify.io/org_id": nil, "org_id": "org_plain"}, "org_plain"},
+		{"null namespaced org falls to plain org", map[string]any{"https://kombify.io/org_id": nil, "org_id": "tenant_plain"}, "tenant_plain"},
 		{"bare org claim is ignored", map[string]any{"org": "org_legacy"}, "usr:auth0|user-1"},
 		// Gateway JS `ns ?? plain`: a present non-string namespaced claim still
 		// shadows a usable plain alias, and the family yields nothing.
@@ -202,7 +202,7 @@ func TestV2CloudUserUpsertPersistsOnlyResolvedOrgTenant(t *testing.T) {
 	}
 }
 
-func TestEnrichV2SessionIdentityPrefersOrgMembershipInSaaS(t *testing.T) {
+func TestEnrichV2SessionIdentityKeepsThePersonsTenantInSaaS(t *testing.T) {
 	now := time.Now().UTC()
 	store := &stubAuthStore{memberships: []controlplane.Membership{
 		{TenantID: "default", UserID: "auth0|user-1", RoleKey: "member", Status: "active", UpdatedAt: now},
@@ -215,12 +215,12 @@ func TestEnrichV2SessionIdentityPrefersOrgMembershipInSaaS(t *testing.T) {
 	if err != nil {
 		t.Fatalf("enrichV2SessionIdentityFromMembership() error = %v", err)
 	}
-	if membership == nil || membership.TenantID != "org_acme" {
-		t.Fatalf("membership = %#v, want org_acme preferred", membership)
+	if membership != nil {
+		t.Fatalf("membership = %#v, want no organization or shared membership", membership)
 	}
-	hydrateIdentityTenantFromMembership(id, membership)
-	if id.OrgID != "org_acme" {
-		t.Fatalf("identity.OrgID = %q, want org_acme", id.OrgID)
+	applyOwnerTenantFallback(id, true)
+	if id.OrgID != "usr:auth0|user-1" {
+		t.Fatalf("identity.OrgID = %q, want the person's own tenant", id.OrgID)
 	}
 }
 

@@ -184,7 +184,7 @@ func uiSpecMetadata(dataMap map[string]interface{}, provider string, kit string)
 		applyUIMetadataOverrides(metadata, options)
 	}
 	if isManagedRuntimeUIConfig(dataMap) {
-		if err := projectManagedOffering(dataMap, metadata); err != nil {
+		if err := projectManagedOrder(dataMap, providerIDFromProvider(provider), metadata); err != nil {
 			return nil, err
 		}
 		return normalizeMonthlyRuntimeMetadata(metadata, providerIDFromProvider(provider))
@@ -273,7 +273,7 @@ func convertStackKitConfigToSpec(dataMap map[string]interface{}) (*core.Kombinat
 
 	spec.Network = stackKitNetworkToKombinationNetwork(dataMap)
 	if managed {
-		if err := projectManagedOffering(dataMap, spec.Metadata); err != nil {
+		if err := projectManagedOrder(dataMap, providerIDFromProvider(provider), spec.Metadata); err != nil {
 			return nil, err
 		}
 		metadata, err := normalizeMonthlyRuntimeMetadata(spec.Metadata, providerIDFromProvider(provider))

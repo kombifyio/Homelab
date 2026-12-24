@@ -11,6 +11,7 @@ import (
 	"regexp"
 	"slices"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 
@@ -26,8 +27,10 @@ import (
 // revokes the Cloud member's key first, which flushes every link peer of that
 // member and refuses it any new lease, so the Cloud loses its access to the
 // home network before anything else runs. Then each node removes its half of
-// the link and its workloads. A server the owner confirmed gone receives no
-// command and is never reported cleaned.
+// the link and its workloads. The Cloud holds no Owner key: Home signs one
+// removal grant per workload, also for a member whose access it just ended,
+// and the Cloud removes with it, its core last. A server the owner confirmed
+// gone receives no command and is never reported cleaned.
 const (
 	// ModernTeardownAuthorityResultField holds the destroy admission's
 	// authority: the two nodes, every link the stack's rollouts made and the
@@ -36,9 +39,6 @@ const (
 	// ModernTeardownResultField holds, per server, what was removed and what
 	// is left.
 	ModernTeardownResultField = "modern_teardown"
-	// ModernCloudRemovalEvidenceResultField holds StackKits' removal evidence
-	// for the Cloud's workloads.
-	ModernCloudRemovalEvidenceResultField = "modern_cloud_removal_evidence"
 	// ModernCloudApplyOutputField is the Cloud member's Apply summary in a
 	// Modern rollout's stackkit_outputs, beside Home's "apply".
 	ModernCloudApplyOutputField = "modern_cloud_apply"
@@ -646,8 +646,7 @@ func runModernTeardown(ctx context.Context, cfg *ProvisionConfig, job *Job, q *Q
 		}
 		if t.authority.CloudWorkloads == nil {
 			cloud.Workloads = ModernTeardownNone
-		} else if err := removeTeardownWorkloads(ctx, cfg, job, *t.authority.CloudWorkloads, t.release,
-			ModernCloudRemovalEvidenceResultField, job.ID+"-cloud"); err != nil {
+		} else if err := t.removeCloudWorkloads(); err != nil {
 			return t.fail(cloud, &modernTeardownError{Role: "cloud", Reason: "workload_removal_failed", Err: err})
 		} else {
 			cloud.Workloads = ModernTeardownRemoved
@@ -710,19 +709,51 @@ func modernTeardownRowPending(row ModernTeardownServer) bool {
 	return row.Access == ModernTeardownPending || row.Link == ModernTeardownPending || row.Workloads == ModernTeardownPending
 }
 
+// removeCloudWorkloads removes every workload the Cloud's Apply recorded,
+// keeping its data. Removing a removed workload again succeeds, so an
+// interrupted deletion repeats all of them.
+func (t *modernTeardown) removeCloudWorkloads() error {
+	node := func(node ModernTeardownNode) modernNode {
+		return modernNode{NodeRef: node.NodeRef, AgentID: node.AgentID, ServerID: node.ServerID}
+	}
+	seam := &modernRolloutSeam{Home: node(t.authority.Home), Cloud: node(t.authority.Cloud)}
+	// A grant expires, so a repeated deletion asks Home for a new one.
+	attempt := strconv.FormatInt(time.Now().UnixNano(), 36)
+	for _, server := range t.authority.CloudWorkloads.Servers {
+		for _, workload := range localTeardownRemovalOrder(server.Workloads) {
+			step := func(node modernNode, request StackKitLifecycleRequest, name, ref, ref2 string, document []byte) (stackkitcommand.HandoffResult, error) {
+				request.AgentID, request.NodeRef = node.AgentID, node.NodeRef
+				request.HandoffStep, request.HandoffRef, request.HandoffRef2, request.HandoffDocument = name, ref, ref2, document
+				if node.NodeRef == modernCloudNodeRef {
+					request.SpecPath = defaultStackKitSpecPath
+				}
+				// Hashed: a command id has 128 characters, and some names are long.
+				id := sha256.Sum256([]byte(attempt + "/" + name + "/" + workload.WorkloadRef))
+				result, err := dispatchModernHandoff(t.ctx, t.cfg.StackKitCommander, fmt.Sprintf("%s-td-%x", t.job.ID, id[:8]), request, t.release)
+				return result, modernNodeFailure(err, modernLinkPhaseTeardown, name, node, modernFailureLinkStep)
+			}
+			if err := removeModernCloudWorkload(seam, t.handoffRequest(), workload.WorkloadRef, step); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+func (t *modernTeardown) handoffRequest() StackKitLifecycleRequest {
+	return StackKitLifecycleRequest{
+		StackID: t.authority.KitDeploymentID, StackKitInstanceID: t.authority.StackKitInstanceID,
+		TenantID: t.authority.TenantID, OwnerID: t.authority.OwnerID,
+		Operation: StackKitLifecycleFederationHandoff, OwnerApproved: true, StackKit: t.authority.StackKit,
+	}
+}
+
 // step runs one hand-off step on one node and returns removed, or none when
 // the node held nothing (a member Home never pinned; a Cloud that never joined
 // holds no link custody).
 func (t *modernTeardown) step(role string, node ModernTeardownNode, name, ref string) (string, error) {
-	request, err := NormalizeStackKitLifecycleRequest(StackKitLifecycleRequest{
-		StackID: t.authority.KitDeploymentID, StackKitInstanceID: t.authority.StackKitInstanceID,
-		TenantID: t.authority.TenantID, OwnerID: t.authority.OwnerID, AgentID: node.AgentID,
-		Operation: StackKitLifecycleFederationHandoff, OwnerApproved: true, StackKit: t.authority.StackKit,
-		NodeRef: node.NodeRef, HandoffStep: name, HandoffRef: ref,
-	})
-	if err != nil {
-		return "", err
-	}
+	request := t.handoffRequest()
+	request.AgentID, request.NodeRef, request.HandoffStep, request.HandoffRef = node.AgentID, node.NodeRef, name, ref
 	commandID := t.job.ID + "-teardown-" + role + "-" + name
 	if name == stackkitcommand.HandoffLinkRemove {
 		commandID += "-" + strings.TrimPrefix(ref, "federation-link-fabric://sha256/")[:12]

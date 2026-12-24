@@ -335,7 +335,7 @@ func (o *Orchestrator) precheckOfflineRemoval(ctx context.Context, stack *orches
 		if guardErr := o.refuseOutdatedGuards(ctx, stack, modern, offlineGone(offline)); errors.As(guardErr, &modernRefusal) {
 			return guardErr
 		}
-		if applyErr := refuseUnrecordedCloudApply(modern, offlineGone(offline)); applyErr != nil {
+		if applyErr := refuseUnremovableCloudApps(modern, offlineGone(offline)); applyErr != nil {
 			return applyErr
 		}
 	}

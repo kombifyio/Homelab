@@ -632,6 +632,9 @@ export type RegistryMoveIneligibleCode =
   | "destination_not_relocatable"
   | "server_not_ready"
   | "command_channel_unfenced"
+  | "relocation_unsupported"
+  | "application_has_secrets"
+  | "application_not_cloud_eligible"
   // `string & {}` keeps the known literals visible while admitting codes a
   // newer backend adds; callers fall back to generic copy for those.
   // eslint-disable-next-line @typescript-eslint/no-empty-object-type

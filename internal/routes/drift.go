@@ -132,9 +132,6 @@ func (h driftRouteHandlers) check(e *httpx.Event) error {
 		if refusal := tenantguard.ExecutionRefusal(err); refusal != nil {
 			return refusal
 		}
-		if errors.Is(err, orchestrator.ErrDriftUnsupportedForModern) {
-			return httpx.Error(e, http.StatusConflict, ksapi.ErrCodeConflict, "A Modern Homelab has no drift check yet", nil)
-		}
 		return httpx.Error(e, http.StatusInternalServerError, ksapi.ErrCodeInternal,
 			"Failed to start drift check", err)
 	}
@@ -190,6 +187,9 @@ func (h driftRouteHandlers) resolve(e *httpx.Event) error {
 	if err != nil {
 		if refusal := tenantguard.ExecutionRefusal(err); refusal != nil {
 			return refusal
+		}
+		if errors.Is(err, orchestrator.ErrDriftResolveUnsupportedForModern) {
+			return httpx.Error(e, http.StatusConflict, ksapi.ErrCodeConflict, "A Modern Homelab has no drift repair yet", nil)
 		}
 		return httpx.Error(e, http.StatusInternalServerError, ksapi.ErrCodeInternal,
 			"Failed to start drift resolution", err)

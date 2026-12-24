@@ -78,12 +78,14 @@ func lockInstallation(ctx context.Context, tx *sql.Tx, t Target) (Installation, 
 	var policy controlplane.WorkerStackKitsUpdateBehavior
 	err := tx.QueryRowContext(ctx, `
   SELECT w.owner_subject_id,w.id,COALESCE(NULLIF(w.capabilities_json->>'runtime_agent_id',''),w.id),
-   k.stackkit_instance_id,v.service_key,w.hostname,
+   k.stackkit_instance_id,v.service_key,
+   CASE WHEN k.config_json #>> ARRAY[$5,'stackkit']='modern-homelab'
+    THEN COALESCE(NULLIF(btrim(s.metadata_json->>'spec_node_id'),''),w.hostname) ELSE w.hostname END,
    COALESCE(w.capabilities_json->>'node_id',''),
    w.resources_json->'stackkits_update_behavior'
 `+automaticInstallations+`
    AND s.stack_id=$2 AND s.id=$3 AND v.id=$4
-  FOR SHARE OF w,s,v,k`, t.TenantID, t.StackID, t.ServerID, t.ServiceID).
+  FOR SHARE OF w,s,v,k`, t.TenantID, t.StackID, t.ServerID, t.ServiceID, controlplane.StackKitRolloutBindingKey).
 		Scan(&inst.OwnerID, &inst.WorkerID, &inst.AgentID, &inst.InstanceID, &inst.ServiceKey, &inst.NodeRef, &inst.NodeID, &raw)
 	if err != nil {
 		return Installation{}, policy, notAuthorizedIfNoRows(err)

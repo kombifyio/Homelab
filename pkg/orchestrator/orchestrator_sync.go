@@ -717,12 +717,17 @@ func cancelledMoveHoldsSource(job jobs.JobSnapshot) bool {
 }
 
 // jobLeftStackUnchanged reports a failed job that did not change the
-// deployment: a drift check, a read-only or dry-run StackKits lifecycle
+// deployment: a drift check, a backup, a read-only or dry-run StackKits lifecycle
 // operation, or a lifecycle operation StackKits refused before it changed the
 // node (the reason code the failed job's outcome recorded).
 func jobLeftStackUnchanged(job jobs.JobSnapshot) bool {
 	switch job.Type {
 	case jobs.JobTypeDriftCheck:
+		return true
+	case jobs.JobTypeBackup:
+		// A backup copies the home and changes nothing on it. Its row and the
+		// backup page carry the failure. A later copy does not set the status
+		// back, so "error" closed the home to every change of its apps for good.
 		return true
 	case jobs.JobTypeModernLinkRenew:
 		// A renewal never changes what runs on the stack; its row carries

@@ -173,7 +173,7 @@ func (f *homeFinder) folderHolds(folder string) bool {
 	if err != nil || !nodehome.ValidWorkspace(folder) || f.requireSafeFolder(folder, accounts) != nil {
 		return false
 	}
-	_, err = WorkspaceStackKitInstanceID(folder, nodehome.SpecPath)
+	_, err = WorkspaceStackKitInstanceID(folder, nodehome.AppliedSpecPath(folder))
 	return err == nil
 }
 
@@ -204,7 +204,8 @@ func (f *homeFinder) inspect(folder string, accounts []hostAccount) nodehome.Obs
 	if !nodehome.ValidWorkspace(folder) || f.requireSafeFolder(folder, accounts) != nil {
 		return blocked(nodehome.ReasonFolderUnreadable)
 	}
-	instance, err := WorkspaceStackKitInstanceID(folder, nodehome.SpecPath)
+	spec := nodehome.AppliedSpecPath(folder)
+	instance, err := WorkspaceStackKitInstanceID(folder, spec)
 	if err != nil {
 		return blocked(nodehome.ReasonFolderUnreadable)
 	}
@@ -231,7 +232,7 @@ func (f *homeFinder) inspect(folder string, accounts []hostAccount) nodehome.Obs
 	home, ok := nodehome.Observation{
 		State: nodehome.StateFound, Workspace: folder, InstanceID: instance,
 		StackKit: strings.TrimSpace(manifest.StackKit), Version: strings.TrimPrefix(plan.CompilerVersion, "stackkits-resolver/"),
-		PlanHash: manifest.PlanHash,
+		PlanHash: manifest.PlanHash, SpecPath: spec,
 	}.Normalize()
 	if !ok {
 		return blocked(nodehome.ReasonFolderUnreadable)
@@ -257,12 +258,13 @@ func (f *homeFinder) requireSafeFolder(folder string, accounts []hostAccount) er
 	for parent := filepath.Dir(folder); parent != steps[len(steps)-1]; parent = filepath.Dir(parent) {
 		steps = append(steps, parent)
 	}
-	for _, step := range append(steps, filepath.Join(folder, nodehome.SpecPath)) {
+	document := filepath.Join(folder, nodehome.AppliedSpecPath(folder))
+	for _, step := range append(steps, document) {
 		info, err := os.Lstat(step)
 		if err != nil {
 			return err
 		}
-		spec := filepath.Base(step) == nodehome.SpecPath && filepath.Dir(step) == folder
+		spec := step == document
 		if spec != info.Mode().IsRegular() || !spec && !info.IsDir() {
 			return fmt.Errorf("%s is not a real folder", step)
 		}
