@@ -3,6 +3,7 @@ package routes
 import (
 	"fmt"
 	"math"
+	"slices"
 	"sort"
 	"strings"
 
@@ -23,6 +24,10 @@ const (
 	moveCodeSameStackDeployment       = "same_stack_deployment"
 	moveCodeDestinationNotRelocatable = "destination_not_relocatable"
 	moveCodeServerNotReady            = "server_not_ready"
+	// The three refusals of a move inside one Modern Homelab.
+	moveCodeRelocationUnsupported = "relocation_unsupported"
+	moveCodeApplicationSecrets    = "application_has_secrets"
+	moveCodeNotCloudEligible      = "application_not_cloud_eligible"
 	// moveCodeCommandChannelUnfenced is the code the relocation API answers
 	// when it refuses the same move (jobs.NativeMoveCommandChannelReasonCode).
 	moveCodeCommandChannelUnfenced   = jobs.NativeMoveCommandChannelReasonCode
@@ -49,8 +54,9 @@ type registryServiceMove struct {
 	Warnings               []registryMoveWarning               `json:"warnings,omitempty"`
 }
 
-// registryMoveDestination is one server of another of the owner's StackKits
-// that the relocation API admits as destination.
+// registryMoveDestination is one server the relocation API admits as
+// destination: a server of another of the owner's StackKits, or the other
+// server of the same Modern Homelab.
 type registryMoveDestination struct {
 	KitDeploymentID string `json:"kit_deployment_id"`
 	ServerID        string `json:"server_id"`
@@ -242,6 +248,58 @@ func registryServerMoveAgent(server registryServer, workersByID map[string]contr
 		nodeRef: strings.TrimSpace(worker.Hostname),
 	}
 	return agent, agent.agentID != "" && agent.nodeRef != ""
+}
+
+// registryModernHomelab reports a deployment whose Home and joined Cloud server
+// share one StackSpec.
+func registryModernHomelab(stack controlplane.Stack) bool {
+	return jobs.NormalizeStackKitRef(firstNonEmptyString(
+		stringFromAnyMap(stack.RuntimeSummary, "stackkit_catalog_ref"),
+		stringFromAnyMap(stack.Config, "stackkit_catalog_ref"),
+		stringFromAnyMap(stack.Config, "stackkit"),
+	)) == jobs.ModernHomelabStackKit
+}
+
+// registryServerRelocates reports a server whose Guard and StackKits release
+// can move an application inside its own homelab.
+func registryServerRelocates(worker controlplane.Worker) bool {
+	var reported []string
+	return roundTrip(worker.Capabilities["stackkit_capabilities"], &reported) && slices.Contains(reported, stackkitcommand.ApplicationRelocationCapability)
+}
+
+// cloudServerRefusal is why an application cannot run on the joined Cloud
+// server of a Modern Homelab, in the order StackKits checks it: that server
+// takes no application secrets, and only an application the catalog declares for
+// a Cloud server.
+func cloudServerRefusal(workloads map[string]map[string]any, catalog *stackkitrelease.UseCaseCatalog) (string, string, bool) {
+	refs := make([]string, 0, len(workloads))
+	for ref := range workloads {
+		refs = append(refs, ref)
+	}
+	sort.Strings(refs)
+	eligible := catalog != nil
+	for _, ref := range refs {
+		entry := workloads[ref]
+		var binding stackkitrelease.UseCaseAlternative
+		found := false
+		if catalog != nil {
+			binding, found = catalog.WorkloadBinding(ref, stringFromAnyMap(entry, "alternative"))
+		}
+		secrets, _ := entry["secretRefs"].(map[string]any)
+		if len(secrets) != 0 || (binding.Configuration != nil && len(binding.Configuration.SecretRefs) != 0) {
+			return moveCodeApplicationSecrets, fmt.Sprintf("%s keeps secrets of its own, and the joined Cloud server holds no application secrets.", ref), true
+		}
+		if !found || len(binding.Modules) == 0 {
+			eligible = false
+		}
+		for _, module := range binding.Modules {
+			eligible = eligible && catalog.ModuleCloudEligible(module.ID)
+		}
+	}
+	if !eligible {
+		return moveCodeNotCloudEligible, "The StackKits catalog does not offer this application on a Cloud server.", true
+	}
+	return "", "", false
 }
 
 func workloadPlacedOnNode(entry map[string]any, nodeRef string, totalNodes int) bool {
@@ -466,6 +524,13 @@ func buildServerMoveFacts(
 	if _, ok := relocatable[server.KitDeploymentID]; ok {
 		facts.relocatable = true
 		if agent, ok := registryServerMoveAgent(server, workersByID); ok {
+			// A server of a Modern Homelab is the node it was bound to at the
+			// setup, whatever its host is called.
+			metadata := canonicalByID[server.ID].Metadata
+			if node := stringFromAnyMap(metadata, "spec_node_id"); node != "" &&
+				jobs.NormalizeStackKitRef(stringFromAnyMap(metadata, "stackkit")) == "modern-homelab" {
+				agent.nodeRef = node
+			}
 			facts.agent = agent
 			facts.hasAgent = true
 		}
@@ -727,12 +792,13 @@ func attachRegistryMoves(
 				})
 				continue
 			}
-			if dest.server.KitDeploymentID == service.KitDeploymentID {
+			sameHomelab := dest.server.KitDeploymentID == service.KitDeploymentID
+			if sameHomelab && (!registryModernHomelab(stack) || (dest.hasAgent && !jobs.ModernRelocationNodes(sourceFacts.agent.nodeRef, dest.agent.nodeRef))) {
 				move.IneligibleDestinations = append(move.IneligibleDestinations, registryMoveIneligibleDestination{
 					KitDeploymentID: dest.server.KitDeploymentID,
 					ServerID:        dest.server.ID,
 					Code:            moveCodeSameStackDeployment,
-					Reason:          "Already in the same StackKit deployment; native transfer moves applications between separate StackKit deployments.",
+					Reason:          "Already in the same StackKit deployment; inside one deployment an application moves only between the Home and the joined Cloud server of a Modern Homelab.",
 				})
 				continue
 			}
@@ -754,6 +820,21 @@ func attachRegistryMoves(
 				})
 				continue
 			}
+			toCloud := dest.cloud
+			if sameHomelab {
+				// Home and Cloud share one deployment record, so the node says
+				// which of the two a server is.
+				toCloud = dest.agent.nodeRef == jobs.ModernCloudNodeRef
+				if !registryServerRelocates(workersByID[sourceFacts.server.WorkerID]) || !registryServerRelocates(workersByID[dest.server.WorkerID]) {
+					move.IneligibleDestinations = append(move.IneligibleDestinations, registryMoveIneligibleDestination{
+						KitDeploymentID: dest.server.KitDeploymentID,
+						ServerID:        dest.server.ID,
+						Code:            moveCodeRelocationUnsupported,
+						Reason:          "Moving an application between the two servers of this homelab needs a newer StackKits release and Guard on both.",
+					})
+					continue
+				}
+			}
 			if adapterBlocked {
 				move.IneligibleDestinations = append(move.IneligibleDestinations, registryMoveIneligibleDestination{
 					KitDeploymentID: dest.server.KitDeploymentID,
@@ -772,7 +853,7 @@ func attachRegistryMoves(
 				})
 				continue
 			}
-			if hardwareBound && dest.cloud {
+			if hardwareBound && toCloud {
 				move.IneligibleDestinations = append(move.IneligibleDestinations, registryMoveIneligibleDestination{
 					KitDeploymentID: dest.server.KitDeploymentID,
 					ServerID:        dest.server.ID,
@@ -780,6 +861,21 @@ func attachRegistryMoves(
 					Reason:          "Requires local host hardware or USB devices and cannot move to a Cloud VPS (use a local node or dedicated Home Assistant migration).",
 				})
 				continue
+			}
+			if sameHomelab && toCloud {
+				moving := membership.entries
+				if !isMultiApp {
+					moving = map[string]map[string]any{workloadRef: workloadEntry}
+				}
+				if code, reason, refused := cloudServerRefusal(moving, catalogPtr); refused {
+					move.IneligibleDestinations = append(move.IneligibleDestinations, registryMoveIneligibleDestination{
+						KitDeploymentID: dest.server.KitDeploymentID,
+						ServerID:        dest.server.ID,
+						Code:            code,
+						Reason:          reason,
+					})
+					continue
+				}
 			}
 			if capReason, insufficient := capacityIneligibilityReason(dest, need); insufficient {
 				move.IneligibleDestinations = append(move.IneligibleDestinations, registryMoveIneligibleDestination{

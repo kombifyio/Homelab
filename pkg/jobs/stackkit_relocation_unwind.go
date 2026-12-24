@@ -200,6 +200,10 @@ type unwindStepResult struct {
 	reason   string
 	document json.RawMessage
 	detail   string
+	// keyRequest and memberPlan are what a stopped Cloud server of a Modern
+	// Homelab returned to (relocate-abort with Home's admission).
+	keyRequest json.RawMessage
+	memberPlan string
 }
 
 // unwindAttempt runs one attempt against the move's outcome.
@@ -223,6 +227,10 @@ type unwindAttempt struct {
 	// scope is the checked retirement scope of the grant step.
 	scope      *wire.TransferRetirement
 	lastDetail string
+	// memberAdmission is Home's admission a Cloud destination of a Modern
+	// Homelab stops under; admissions counts how often this attempt asked.
+	memberAdmission []byte
+	admissions      int
 }
 
 // errUnwindInterrupted marks an attempt that stopped without an ending: a
@@ -314,6 +322,9 @@ func (a *unwindAttempt) releaseAdmitsUnwind() error {
 	if err == nil {
 		err = catalog.Dispatchable(wire.OperationApplicationTransferReceive)
 	}
+	if err == nil && a.req.insideModernHomelab() {
+		err = admitModernRelocationRelease(catalog)
+	}
 	return err
 }
 
@@ -374,6 +385,7 @@ func (a *unwindAttempt) stopDestination(ctx context.Context) (state string, ende
 		}
 		a.set("destination_outcome", string(result.document))
 		a.set("state", "source_resume_required")
+		a.recordMemberReturn(result)
 		return "", false, a.save(ctx)
 	case unwindStateActivated:
 		state, err = a.end(ctx, "destination_activated_unconfirmed", unwindStateActivated, unwindReasonDestinationActivated, result.detail, true)
@@ -404,6 +416,7 @@ func (a *unwindAttempt) resumeSource(ctx context.Context) (string, error) {
 		if json.Unmarshal(result.document, &source) == nil && source.SourceState != "" {
 			a.set("source_state", source.SourceState)
 		}
+		a.finishMemberReturn(ctx)
 		return a.end(ctx, "aborted", unwindStateDone, "", "", true)
 	case unwindStateRetryable:
 		return a.end(ctx, "source_resume_required", unwindStateRetryable, result.reason, result.detail, false)
@@ -476,9 +489,14 @@ func (a *unwindAttempt) stepRequest(name string) stackkitcommand.ApplicationTran
 		return stackkitcommand.ApplicationTransferRequest{APIVersion: stackkitcommand.ApplicationTransferRequestVersion, Step: stackkitcommand.TransferStepResume,
 			SourceReceipt: a.docs.receipt, TargetOutcome: a.docs.outcome, DestinationFingerprint: a.docs.destFP}
 	}
-	return stackkitcommand.ApplicationTransferRequest{APIVersion: stackkitcommand.ApplicationTransferRequestVersion, Step: stackkitcommand.TransferStepAbort,
+	abort := stackkitcommand.ApplicationTransferRequest{APIVersion: stackkitcommand.ApplicationTransferRequestVersion, Step: stackkitcommand.TransferStepAbort,
 		SourceReceipt: a.docs.receipt, SourceOwner: a.req.Source.OwnerRef, SourceFingerprint: a.docs.sourceFP,
 		TransferID: a.docs.transferID, ArchiveSHA256: a.docs.archive, ExpectedPlanHash: a.docs.plan}
+	if a.req.insideModernHomelab() {
+		abort.Step = stackkitcommand.TransferStepRelocateAbort
+		abort.Member, abort.MemberAdmission = a.cloudReceives(), a.memberAdmission
+	}
+	return abort
 }
 
 // unwindStepLoop is the state of one step's loop.
@@ -547,7 +565,7 @@ func (a *unwindAttempt) readBack(ctx context.Context, loop *unwindStepLoop, reco
 	}
 	switch class.kind {
 	case unwindCommandDone:
-		return &unwindStepResult{state: unwindStateDone, document: class.document}, false, nil
+		return &unwindStepResult{state: unwindStateDone, document: class.document, keyRequest: class.keyRequest, memberPlan: class.memberPlan}, false, nil
 	case unwindCommandActivated:
 		return &unwindStepResult{state: unwindStateActivated, reason: unwindReasonDestinationActivated, detail: class.detail}, false, nil
 	case unwindCommandRefused:
@@ -711,6 +729,11 @@ func (a *unwindAttempt) issue(ctx context.Context, name string, node WorkloadRel
 			return fmt.Errorf("issue the destination retirement capability: %w", err)
 		}
 	}
+	if name == unwindStepAbort {
+		if err := a.returnAdmission(ctx); err != nil {
+			return err
+		}
+	}
 	seq := 1
 	if previous != nil {
 		seq = previous.Seq + 1
@@ -756,8 +779,12 @@ func (a *unwindAttempt) issue(ctx context.Context, name string, node WorkloadRel
 // checkRetirementScope admits the scope a destination awaits only for this
 // transfer's abort (the check of nativeRelocation.retire).
 func (a *unwindAttempt) checkRetirementScope(scope *wire.TransferRetirement) error {
+	verb := "transfer-abort."
+	if a.req.insideModernHomelab() {
+		verb = "relocate-abort."
+	}
 	if scope == nil || scope.TransferID != a.docs.transferID || scope.Role != unwindSideDestination ||
-		scope.OperationID != "transfer-abort."+strings.TrimPrefix(a.docs.transferID, "sha256:") {
+		scope.OperationID != verb+strings.TrimPrefix(a.docs.transferID, "sha256:") {
 		return fmt.Errorf("the destination asked to retire another transfer")
 	}
 	return nil
@@ -816,6 +843,8 @@ type unwindCommandClass struct {
 	// toward unwindAuthorityExpiredLimit across epochs.
 	authorityExpired bool
 	detail           string
+	keyRequest       json.RawMessage
+	memberPlan       string
 }
 
 // classifyUnwindCommand maps one durable command row to its unwind meaning
@@ -881,7 +910,7 @@ func classifyCompletedUnwindCommand(step, unreachable string, in agentcontrol.Co
 			refused.detail = parseErr.Error()
 			return refused
 		}
-		return unwindCommandClass{kind: unwindCommandDone, document: evidence.Document}
+		return unwindCommandClass{kind: unwindCommandDone, document: evidence.Document, keyRequest: evidence.MemberKeyRequest, memberPlan: memberReturnPlan(in.Command)}
 	}
 	text := in.Result.Stderr + "\n" + evidence.Error + "\n" + string(evidence.Document)
 	detail := truncateUnwindError(strings.TrimSpace(evidence.Error + " " + in.Result.Stderr))

@@ -30,7 +30,6 @@ func TestPlatformTLSProjectionPreservesExistingInstallations(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			seed := basementSeed()
-			seed["apiVersion"] = NativeSpecAPIVersion
 			seed["network"].(map[string]any)["tls"] = map[string]any{"minVersion": "TLS1.2"}
 			if tc.existing {
 				seed["workloads"] = map[string]any{"marketplace": map[string]any{"alternative": "coolify"}}

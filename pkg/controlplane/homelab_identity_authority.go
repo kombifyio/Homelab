@@ -196,19 +196,21 @@ func (c homelabIdentityCandidate) precedes(other homelabIdentityCandidate) bool 
 //   - the Authority is still in the homelab: only a candidate that precedes it
 //     by Homelab's records, so the outcome does not depend on which Guard
 //     reported first;
-//   - the Authority left the homelab: only a successor that serves the same
+//   - the Authority left the homelab: a successor that serves the same
 //     identity origin, a restore of the Authority (passkeys bind to the
-//     origin, target §9). Any other successor waits for the governed
-//     operation that moves the Authority (P2); the pointer then reads as
-//     departed.
-func homelabIdentityTakesOver(current *HomelabIdentityAuthority, currentRank *homelabIdentityCandidate, candidate homelabIdentityCandidate, origin HomelabIdentityOrigin) bool {
+//     origin, target §9), or the only deployment the homelab still has a
+//     server of: nothing is left that signs in at the old Authority, so this
+//     deployment founds the homelab again. Any other successor waits for the
+//     governed operation that moves the Authority (P2); the pointer then
+//     reads as departed.
+func homelabIdentityTakesOver(current *HomelabIdentityAuthority, currentRank *homelabIdentityCandidate, candidate homelabIdentityCandidate, origin HomelabIdentityOrigin, onlyDeployment bool) bool {
 	switch {
 	case current == nil, current.ServerID == candidate.ServerID:
 		return true
 	case currentRank != nil:
 		return candidate.precedes(*currentRank)
 	default:
-		return current.Origin == origin
+		return current.Origin == origin || onlyDeployment
 	}
 }
 
@@ -288,7 +290,21 @@ func projectHomelabIdentityAuthority(ctx context.Context, tx *sql.Tx, tenantID, 
 			return err
 		}
 	}
-	if !homelabIdentityTakesOver(current, currentRank, candidate, origin) {
+	onlyDeployment := false
+	if current != nil && currentRank == nil && current.Origin != origin {
+		if err := tx.QueryRowContext(ctx, `
+			SELECT NOT EXISTS (
+				SELECT 1
+				FROM servers o
+				JOIN stacks ost ON ost.tenant_id = o.tenant_id AND ost.id = o.stack_id
+				WHERE o.tenant_id = $1 AND ost.homelab_id = $2 AND ost.id <> $3
+					AND o.lifecycle_state NOT IN ('decommissioning', 'decommissioned')
+					AND ost.deleted_at IS NULL)
+		`, tenantID, candidate.HomelabID, candidate.StackID).Scan(&onlyDeployment); err != nil {
+			return err
+		}
+	}
+	if !homelabIdentityTakesOver(current, currentRank, candidate, origin, onlyDeployment) {
 		return nil
 	}
 	_, err = tx.ExecContext(ctx, `
@@ -298,6 +314,15 @@ func projectHomelabIdentityAuthority(ctx context.Context, tx *sql.Tx, tenantID, 
 			identity_authority_observed_at = $7
 		WHERE tenant_id = $1 AND id = $2 AND deleted_at IS NULL
 	`, tenantID, candidate.HomelabID, candidate.ServerID, candidate.StackID, origin.Name, origin.Source, observedAt.UTC())
+	if err != nil || current == nil || current.ServerID == candidate.ServerID {
+		return err
+	}
+	_, err = tx.ExecContext(ctx, `
+		INSERT INTO audit_events (tenant_id, action, resource_type, resource_id, details_json)
+		VALUES ($1, 'homelab.identity_authority.moved', 'homelab', $2,
+			jsonb_build_object('from_server_id', $3::text, 'from_origin', $4::text, 'from_departed', $5::boolean,
+				'to_server_id', $6::text, 'to_origin', $7::text))
+	`, tenantID, candidate.HomelabID, current.ServerID, current.Origin.Name, currentRank == nil, candidate.ServerID, origin.Name)
 	return err
 }
 
@@ -334,7 +359,14 @@ func (s *MemoryStore) projectHomelabIdentityAuthorityLocked(tenantID, serverID s
 			currentRank = &rank
 		}
 	}
-	if !homelabIdentityTakesOver(current, currentRank, candidate, origin) {
+	onlyDeployment := true
+	for id := range s.servers {
+		if other, _, live := s.memoryIdentityCandidateLocked(tenantID, id, homelab.ID); live && other.StackID != candidate.StackID {
+			onlyDeployment = false
+			break
+		}
+	}
+	if !homelabIdentityTakesOver(current, currentRank, candidate, origin, onlyDeployment) {
 		return
 	}
 	homelab.IdentityAuthority = &HomelabIdentityAuthority{

@@ -22,7 +22,9 @@
   } = $props();
 
   const user = $derived({
-    name: personName() ?? undefined,
+    name:
+      personName() ??
+      (authStore.userEmail ? undefined : tr("ui.homelabDashboardPage.you")),
     email: authStore.userEmail || "",
   });
   const items: AccountMenuItem[] = $derived([

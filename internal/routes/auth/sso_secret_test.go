@@ -126,10 +126,11 @@ func TestHandlePortalVerifyRejectsMissingTenantBeforeSessionProjection(t *testin
 	}
 }
 
-func TestHandlePortalVerifyUsesPayloadTenantForSessionAndMembership(t *testing.T) {
+func TestHandlePortalVerifyUsesThePersonsTenantForSessionAndMembership(t *testing.T) {
 	const (
 		secret          = "portal-verify-tenant-test-secret"
-		canonicalTenant = "org_portal_customer"
+		signedTenant    = "org_portal_customer"
+		canonicalTenant = "usr:auth0|portal-tenant-user"
 	)
 	t.Setenv("HOMELAB_SSO_JWT_SECRET", secret)
 	ps := newPortalTestSession(t)
@@ -138,7 +139,7 @@ func TestHandlePortalVerifyUsesPayloadTenantForSessionAndMembership(t *testing.T
 	recorder := runPortalVerify(t, handleRuntimePortalVerify(ps), portalTestToken(t, secret, jwt.MapClaims{
 		"sub":       "auth0|portal-tenant-user",
 		"email":     "portal-tenant-user@example.test",
-		"tenant_id": canonicalTenant,
+		"tenant_id": signedTenant,
 	}))
 	if got, want := recorder.Code, http.StatusOK; got != want {
 		t.Fatalf("status = %d, want %d (body=%s)", got, want, recorder.Body.String())
@@ -152,10 +153,10 @@ func TestHandlePortalVerifyUsesPayloadTenantForSessionAndMembership(t *testing.T
 		t.Fatalf("verify issued browser session: %v", err)
 	}
 	if issuedClaims.TenantID != canonicalTenant {
-		t.Fatalf("browser session tenant = %q, want payload tenant %q", issuedClaims.TenantID, canonicalTenant)
+		t.Fatalf("browser session tenant = %q, want the person's own tenant %q", issuedClaims.TenantID, canonicalTenant)
 	}
 	if store.membership.TenantID != canonicalTenant {
-		t.Fatalf("control-plane membership tenant = %q, want payload tenant %q", store.membership.TenantID, canonicalTenant)
+		t.Fatalf("control-plane membership tenant = %q, want the person's own tenant %q", store.membership.TenantID, canonicalTenant)
 	}
 }
 

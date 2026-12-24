@@ -749,23 +749,48 @@ func primarySiteRef(binding any) string {
 }
 
 func mergeAuthoredWorkloadAccess(spec map[string]any, workload string, authored GoalAuthoring) error {
-	for section, entries := range map[string]map[string]any{"routes": authored.Routes[workload], "access": authored.AccessPolicies[workload]} {
-		if len(entries) == 0 {
-			continue
-		}
-		owned, _ := spec[section].(map[string]any)
+	// Check access before adding routes: StackKits intentionally retains
+	// access policies when a workload is removed, so an unreferenced policy
+	// left over from a prior removal can be replaced when the workload is
+	// added again without conflicting with any active route.
+	if entries := authored.AccessPolicies[workload]; len(entries) > 0 {
+		owned, _ := spec["access"].(map[string]any)
 		if owned == nil {
 			owned = map[string]any{}
-			spec[section] = owned
+			spec["access"] = owned
+		}
+		existingRoutes, _ := spec["routes"].(map[string]any)
+		for ref, value := range entries {
+			if existing, found := owned[ref]; found && !reflect.DeepEqual(existing, value) && accessPolicyReferencedByRoutes(existingRoutes, ref) {
+				return fmt.Errorf("specv2: authored workload %q conflicts with existing access intent %q", workload, ref)
+			}
+			owned[ref] = deepCopyValue(value)
+		}
+	}
+	if entries := authored.Routes[workload]; len(entries) > 0 {
+		owned, _ := spec["routes"].(map[string]any)
+		if owned == nil {
+			owned = map[string]any{}
+			spec["routes"] = owned
 		}
 		for ref, value := range entries {
 			if existing, found := owned[ref]; found && !reflect.DeepEqual(existing, value) {
-				return fmt.Errorf("specv2: authored workload %q conflicts with existing %s intent %q", workload, section, ref)
+				return fmt.Errorf("specv2: authored workload %q conflicts with existing routes intent %q", workload, ref)
 			}
 			owned[ref] = deepCopyValue(value)
 		}
 	}
 	return nil
+}
+
+func accessPolicyReferencedByRoutes(routes map[string]any, policyRef string) bool {
+	for _, raw := range routes {
+		route, _ := raw.(map[string]any)
+		if ref, _ := route["accessPolicyRef"].(string); ref == policyRef {
+			return true
+		}
+	}
+	return false
 }
 
 func validateSecretCustodyHandles(workload map[string]any, workloadID string) error {

@@ -39,11 +39,19 @@ const (
 const (
 	keyHeldByKombify = "kombify"
 	keyHeldByOwner   = "owner"
+
+	modernHomeNodeRef  = "home-main"
+	modernCloudNodeRef = "cloud-edge"
 )
 
+// ErrServerNotFound is returned when a Modern Homelab request names a server_id
+// that does not belong to that home.
+var ErrServerNotFound = errors.New("server is not part of this home")
+
 // Home names a home together with the Owner who asks. The caller has checked
-// that the home is theirs.
-type Home struct{ TenantID, StackID, OwnerID string }
+// that the home is theirs. ServerID is optional and selects one server of a
+// Modern Homelab for copy-key operations.
+type Home struct{ TenantID, StackID, OwnerID, ServerID string }
 
 // View is everything an Owner sees before, during and after a restore. Texts
 // belong to the clients; every reason and item is a code.
@@ -117,10 +125,10 @@ type ActionView struct {
 }
 
 type server struct {
-	id, lease, worker, name, lifecycle, connection string
-	seen                                           sql.NullTime
-	created                                        time.Time
-	gone, held, off                                bool
+	id, lease, worker, node, name, lifecycle, connection string
+	seen                                                 sql.NullTime
+	created                                              time.Time
+	gone, held, off                                      bool
 	// restore is the restore that ordered it; empty for every other server.
 	// createFailed: provider control ended its creation without a server. A
 	// server that was delivered and never answered is not that, whatever its
@@ -152,6 +160,12 @@ func (s server) answers(now time.Time) bool {
 // facts are what the rows say about a home, read in one transaction.
 type facts struct {
 	modern, ownKey, serverKey, photosInPlan, hasStore, busy bool
+	// nodeRef is the backup store node of the server being read ('' for single-
+	// server homes, home-main or cloud-edge for Modern Homelab).
+	nodeRef string
+	// homeServerID is the home server recorded on stack_federation_links for a
+	// Modern Homelab, used when its server or worker row is gone.
+	homeServerID string
 	// oldRelease: the StackKits release this home would be set up with cannot
 	// read a copy yet. withRelease sets it.
 	oldRelease bool
@@ -186,11 +200,70 @@ type run struct {
 	orderError                                                                             string
 }
 
+func isModernNodeRef(nodeRef string) bool {
+	return nodeRef == modernHomeNodeRef || nodeRef == modernCloudNodeRef
+}
+
+// resolveCopyNode resolves the backup store node_ref for home. Every other home
+// has the empty one regardless of ServerID. A Modern Homelab defaults to
+// home-main when ServerID is empty, takes the node the server was bound to at
+// the setup, else the one its host name spells (same rule as
+// ListInventoryBackupFacts), else the link of both servers when the server row
+// is gone, and refuses any unknown ServerID.
+func resolveCopyNode(ctx context.Context, tx *sql.Tx, home Home) (modern bool, nodeRef, homeServerID string, err error) {
+	if err = tx.QueryRowContext(ctx, `
+		SELECT COALESCE(s.config_json #>> ARRAY[$3, 'stackkit'], '') = 'modern-homelab'
+		FROM stacks s
+		WHERE s.tenant_id = $1 AND s.id = $2 AND s.owner_subject_id = $4 AND s.deleted_at IS NULL
+	`, home.TenantID, home.StackID, jobs.StackKitRolloutBindingResultField, home.OwnerID).Scan(&modern); err != nil {
+		return false, "", "", fmt.Errorf("read the copies of the home: %w", err)
+	}
+	if !modern {
+		return false, "", "", nil
+	}
+	var homeNodeRef, cloudServerID, cloudNodeRef string
+	err = tx.QueryRowContext(ctx, `
+		SELECT home_server_id, home_node_ref, cloud_server_id, cloud_node_ref
+		FROM stack_federation_links
+		WHERE tenant_id = $1 AND stack_id = $2
+	`, home.TenantID, home.StackID).Scan(&homeServerID, &homeNodeRef, &cloudServerID, &cloudNodeRef)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return true, "", "", fmt.Errorf("read the federation link of the home: %w", err)
+	}
+	serverID := strings.TrimSpace(home.ServerID)
+	if serverID == "" {
+		return true, modernHomeNodeRef, homeServerID, nil
+	}
+	var bound string
+	err = tx.QueryRowContext(ctx, `
+		SELECT COALESCE(NULLIF(btrim(v.metadata_json->>'spec_node_id'), ''), w.hostname, '')
+		FROM servers v
+		LEFT JOIN workers w ON w.id = v.worker_id AND w.tenant_id = v.tenant_id
+		WHERE v.tenant_id = $1 AND v.stack_id = $2 AND v.id = $3
+	`, home.TenantID, home.StackID, serverID).Scan(&bound)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return true, "", homeServerID, fmt.Errorf("read the server of the home: %w", err)
+	}
+	if bound = strings.TrimSpace(bound); isModernNodeRef(bound) {
+		return true, bound, homeServerID, nil
+	}
+	if serverID == homeServerID && isModernNodeRef(homeNodeRef) {
+		return true, homeNodeRef, homeServerID, nil
+	}
+	if serverID == cloudServerID && isModernNodeRef(cloudNodeRef) {
+		return true, cloudNodeRef, homeServerID, nil
+	}
+	return true, "", homeServerID, ErrServerNotFound
+}
+
 func readFacts(ctx context.Context, tx *sql.Tx, home Home) (*facts, error) {
-	f := &facts{}
-	err := tx.QueryRowContext(ctx, `
-		SELECT COALESCE(s.config_json #>> ARRAY[$3, 'stackkit'], '') = 'modern-homelab',
-			COALESCE(b.owner_keeps_key, false), COALESCE(b.server_key, false), COALESCE(b.include_photos, false),
+	modern, nodeRef, homeServerID, err := resolveCopyNode(ctx, tx, home)
+	if err != nil {
+		return nil, err
+	}
+	f := &facts{modern: modern, nodeRef: nodeRef, homeServerID: homeServerID}
+	err = tx.QueryRowContext(ctx, `
+		SELECT COALESCE(b.owner_keeps_key, false), COALESCE(b.server_key, false), COALESCE(b.include_photos, false),
 			`+planStateSQL+`,
 			b.last_copy_at, b.home_record_at, b.last_copy_bytes, COALESCE(b.copy_photos, '[]'::jsonb),
 			o.stack_id IS NOT NULL, COALESCE(o.bucket, ''), COALESCE(o.endpoint, ''),
@@ -198,11 +271,11 @@ func readFacts(ctx context.Context, tx *sql.Tx, home Home) (*facts, error) {
 				AND j.type IN ('deploy', 'provision', 'destroy') AND j.state NOT IN ('completed', 'failed', 'cancelled')),
 			s.name
 		FROM stacks s
-		LEFT JOIN stack_backup_schedules b ON b.tenant_id = s.tenant_id AND b.stack_id = s.id AND b.node_ref = ''
-		LEFT JOIN stack_backup_stores o ON o.tenant_id = s.tenant_id AND o.stack_id = s.id AND o.node_ref = ''
+		LEFT JOIN stack_backup_schedules b ON b.tenant_id = s.tenant_id AND b.stack_id = s.id AND b.node_ref = $4
+		LEFT JOIN stack_backup_stores o ON o.tenant_id = s.tenant_id AND o.stack_id = s.id AND o.node_ref = $4
 			AND o.wiped_at IS NULL AND (o.wipe_after IS NULL OR o.wipe_after > now() + interval '1 day')
-		WHERE s.tenant_id = $1 AND s.id = $2 AND s.owner_subject_id = $4 AND s.deleted_at IS NULL
-	`, home.TenantID, home.StackID, jobs.StackKitRolloutBindingResultField, home.OwnerID).Scan(&f.modern, &f.ownKey, &f.serverKey, &f.photosInPlan,
+		WHERE s.tenant_id = $1 AND s.id = $2 AND s.owner_subject_id = $3 AND s.deleted_at IS NULL
+	`, home.TenantID, home.StackID, home.OwnerID, nodeRef).Scan(&f.ownKey, &f.serverKey, &f.photosInPlan,
 		&f.copyState, &f.lastCopy, &f.record, &f.bytes, &f.photos, &f.hasStore, &f.bucket, &f.endpoint, &f.busy, &f.name)
 	if err != nil {
 		return nil, fmt.Errorf("read the copies of the home: %w", err)
@@ -228,7 +301,7 @@ func readFacts(ctx context.Context, tx *sql.Tx, home Home) (*facts, error) {
 	default:
 		f.run = r
 	}
-	if f.change, err = backupstore.PendingKeyChange(ctx, tx, home.TenantID, home.StackID); err != nil {
+	if f.change, err = backupstore.PendingKeyChange(ctx, tx, home.TenantID, home.StackID, f.nodeRef); err != nil {
 		return nil, err
 	}
 	if f.change != nil {
@@ -237,7 +310,7 @@ func readFacts(ctx context.Context, tx *sql.Tx, home Home) (*facts, error) {
 		f.lastCopy, f.record = sql.NullTime{Time: f.change.CopyAt, Valid: true}, sql.NullTime{Time: f.change.RecordAt, Valid: true}
 		f.bytes, f.photos = f.change.Bytes, f.change.Photos
 	}
-	if f.earlier, err = backupstore.NewestEarlierStore(ctx, tx, home.TenantID, home.StackID); err != nil {
+	if f.earlier, err = backupstore.NewestEarlierStore(ctx, tx, home.TenantID, home.StackID, f.nodeRef); err != nil {
 		return nil, err
 	}
 	return f, nil
@@ -245,12 +318,14 @@ func readFacts(ctx context.Context, tx *sql.Tx, home Home) (*facts, error) {
 
 func readServers(ctx context.Context, tx *sql.Tx, home Home) ([]server, error) {
 	rows, err := tx.QueryContext(ctx, `
-		SELECT v.id, COALESCE(v.lease_id, ''), COALESCE(v.worker_id, ''), v.name, v.lifecycle_state, v.connection_state, v.last_heartbeat_at,
+		SELECT v.id, COALESCE(v.lease_id, ''), COALESCE(v.worker_id, ''),
+			COALESCE(NULLIF(btrim(v.metadata_json->>'spec_node_id'), ''), w.hostname, ''), v.name, v.lifecycle_state, v.connection_state, v.last_heartbeat_at,
 			v.decommissioned_at IS NOT NULL OR v.lifecycle_state = 'decommissioned',
 			v.metadata_json ? $3::text AND COALESCE(v.metadata_json -> $3::text ->> 'state', '') <> 'reinstated',
 			v.desired_state = 'stopped', v.created_at,
 			COALESCE(l.lease_json #>> ARRAY['metadata', $4::text], ''), COALESCE(o.status = 'failed' OR o.phase = 'failed', false)
 		FROM servers v
+		LEFT JOIN workers w ON w.id = v.worker_id AND w.tenant_id = v.tenant_id
 		LEFT JOIN managed_runtime_server_slot_generations g ON g.tenant_id = v.tenant_id AND g.lease_id = v.lease_id
 		LEFT JOIN techstack_vm_leases l ON l.tenant_id = v.tenant_id AND l.id = v.lease_id
 		LEFT JOIN provider_operations o ON o.tenant_id = g.tenant_id AND o.operation_id = g.provision_operation_id
@@ -263,7 +338,7 @@ func readServers(ctx context.Context, tx *sql.Tx, home Home) ([]server, error) {
 	var servers []server
 	for rows.Next() {
 		var s server
-		if err := rows.Scan(&s.id, &s.lease, &s.worker, &s.name, &s.lifecycle, &s.connection, &s.seen, &s.gone, &s.held, &s.off, &s.created,
+		if err := rows.Scan(&s.id, &s.lease, &s.worker, &s.node, &s.name, &s.lifecycle, &s.connection, &s.seen, &s.gone, &s.held, &s.off, &s.created,
 			&s.restore, &s.createFailed); err != nil {
 			return nil, err
 		}
@@ -272,9 +347,26 @@ func readServers(ctx context.Context, tx *sql.Tx, home Home) ([]server, error) {
 	return servers, rows.Err()
 }
 
+// modernHomeServer returns the home server of a Modern Homelab, or a synthetic
+// gone server when its server row is already absent while its copy exists.
+func (f *facts) modernHomeServer() *server {
+	for i := range f.servers {
+		if f.servers[i].node == modernHomeNodeRef || (f.homeServerID != "" && f.servers[i].id == f.homeServerID) {
+			return &f.servers[i]
+		}
+	}
+	if f.homeServerID != "" || f.earlier != nil || (f.lastCopy.Valid && f.record.Valid && f.hasStore) {
+		return &server{id: f.homeServerID, gone: true}
+	}
+	return nil
+}
+
 // lost is the server a restore replaces: the home's only one that is still
 // listed, or else the one it had last.
 func (f *facts) lost() (*server, string) {
+	if f.modern {
+		return f.modernHomeServer(), ReasonOwnHardware
+	}
 	var found *server
 	present := 0
 	for i := range f.servers {
@@ -289,7 +381,7 @@ func (f *facts) lost() (*server, string) {
 	if found == nil && len(f.servers) > 0 {
 		found = &f.servers[0]
 	}
-	if f.modern || f.serverKey || found == nil || found.lease == "" {
+	if f.serverKey || found == nil || found.lease == "" {
 		return found, ReasonOwnHardware
 	}
 	return found, ""
@@ -299,6 +391,16 @@ func (f *facts) lost() (*server, string) {
 // Owner most: what can never work comes before what may change.
 func (f *facts) refusal(now time.Time) (lost *server, reason string) {
 	lost, reason = f.lost()
+	if f.modern {
+		// When the home server of a Modern Homelab is lost and its copy exists,
+		// surface owner_holds_key so HomeRestore offers the owner's access file.
+		ownerOpens := f.earlier != nil || f.lastCopy.Valid && f.record.Valid && f.hasStore
+		away := lost != nil && (lost.gone || !lost.off && !lost.answers(now) && lost.silentFor(now) >= lostAfter)
+		if ownerOpens && away {
+			return lost, ReasonOwnerHoldsKey
+		}
+		return lost, ReasonOwnHardware
+	}
 	if reason != "" {
 		return lost, reason
 	}
@@ -487,7 +589,7 @@ func (s *Service) Start(ctx context.Context, home Home, idempotencyKey string, c
 	if err := s.withTenant(ctx, home.TenantID, func(tx *sql.Tx) (err error) {
 		// Two starts at the same time are one after the other, and what was true
 		// before the copy was asked has to be true still.
-		if err = lockHome(ctx, tx, home); err != nil {
+		if _, err = lockHome(ctx, tx, home); err != nil {
 			return err
 		}
 		if f, err = readFacts(ctx, tx, home); err != nil {
@@ -648,7 +750,7 @@ func begin(ctx context.Context, tx *sql.Tx, home Home, idempotencyKey string, f 
 			next_due_at = now() + interval '365 days'
 			WHERE tenant_id = $1 AND stack_id = $2 AND node_ref = ''`,
 		// The home has no server now; its next rollout is a first one.
-		`UPDATE stacks SET status = 'pending', updated_at = now() WHERE tenant_id = $1 AND id = $2 AND status IN ('running', 'provisioning', 'failed')`,
+		`UPDATE stacks SET status = 'pending', updated_at = now() WHERE tenant_id = $1 AND id = $2 AND status IN ('running', 'provisioning', 'error')`,
 	} {
 		if _, err := tx.ExecContext(ctx, statement, home.TenantID, home.StackID); err != nil {
 			return fmt.Errorf("detach the lost server from the home: %w", err)

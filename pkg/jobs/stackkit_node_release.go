@@ -114,6 +114,16 @@ type NodeStackKitRelease struct {
 	Serves string
 }
 
+// InstalledVersion is the release the node's home runs, whether or not Homelab
+// withholds a newer one. It is empty when the node reports none and while an
+// upgrade is unfinished, because the node's CLI is then not the home's release.
+func (n NodeStackKitRelease) InstalledVersion() string {
+	if n.Observed == nil || n.Unfinished != "" {
+		return ""
+	}
+	return stackKitReleaseTagOrEmpty(n.Observed.Version)
+}
+
 // NodeStackKitReleaseReader reads the node state of the agent's worker.
 type NodeStackKitReleaseReader func(ctx context.Context, tenantID, agentID string) (NodeStackKitRelease, error)
 
@@ -130,17 +140,18 @@ func SetNodeStackKitReleaseReader(reader NodeStackKitReleaseReader) {
 
 // ReadNodeStackKitRelease returns what the agent's node reports about its
 // StackKits runtime through the installed node state source. ok is false when
-// no source is installed, the read fails or the node withholds no update.
+// no source is installed, the read fails or the node withholds no update; in
+// the last case the node still carries its InstalledVersion.
 func ReadNodeStackKitRelease(ctx context.Context, tenantID, agentID string) (NodeStackKitRelease, bool) {
 	reader := nodeStackKitReleaseReader.Load()
 	if reader == nil || strings.TrimSpace(tenantID) == "" || strings.TrimSpace(agentID) == "" {
 		return NodeStackKitRelease{}, false
 	}
 	node, err := (*reader)(ctx, tenantID, agentID)
-	if err != nil || node.Installed == nil || strings.TrimSpace(node.UpdateAvailable) == "" {
+	if err != nil {
 		return NodeStackKitRelease{}, false
 	}
-	return node, true
+	return node, node.Installed != nil && strings.TrimSpace(node.UpdateAvailable) != ""
 }
 
 // NodeQualifiesRestartRelease reports whether a governed restart may run with

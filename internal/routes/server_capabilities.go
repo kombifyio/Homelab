@@ -198,10 +198,10 @@ func serverStackActions(server controlplane.ServerRuntime) []string {
 		// A node with no observed kit can be planned against, nothing more.
 		return []string{serverStackActionPlan}
 	}
-	actions := []string{serverStackActionPlan, serverStackActionVerify, serverStackActionApply}
-	// A Modern Homelab has no drift check (orchestrator.ErrDriftUnsupportedForModern).
+	actions := []string{serverStackActionPlan, serverStackActionVerify, serverStackActionApply, serverStackActionDriftDetect}
+	// A Modern Homelab has no drift repair (orchestrator.ErrDriftResolveUnsupportedForModern).
 	if jobs.NormalizeStackKitRef(stringFromAnyMap(server.Metadata, "stackkit")) != "modern-homelab" {
-		actions = append(actions, serverStackActionDriftDetect, serverStackActionDriftReconcile)
+		actions = append(actions, serverStackActionDriftReconcile)
 	}
 	if !controlplane.StackKitsUpdatesOnHold {
 		actions = append(actions, serverStackActionUpgrade)
@@ -242,8 +242,9 @@ func serverKitAdmitsStagedRestore(server controlplane.ServerRuntime) bool {
 
 // modernCloudActivationAdmitted reports whether this server is the Cloud
 // server of a Modern Homelab, the one server there whose staged restore may
-// be activated. The node is the one its worker's host name spells, the same
-// rule dispatch uses; without a worker read it admits nothing.
+// be activated. The node is the one the server was bound to at the setup, else
+// the one its worker's host name spells, the same rule dispatch uses; without
+// a worker read it admits nothing.
 func (h serverRuntimeHandlers) modernCloudActivationAdmitted(ctx context.Context, server controlplane.ServerRuntime) bool {
 	if jobs.NormalizeStackKitRef(stringFromAnyMap(server.Metadata, "stackkit")) != "modern-homelab" || h.workers == nil {
 		return false
@@ -256,7 +257,8 @@ func (h serverRuntimeHandlers) modernCloudActivationAdmitted(ctx context.Context
 	if err != nil || worker == nil {
 		return false
 	}
-	nodeRef, err := jobs.StackKitNodeRefForAgent("modern-homelab", worker.Hostname)
+	nodeRef, err := jobs.StackKitNodeRefForAgent("modern-homelab",
+		firstNonEmptyString(stringFromAnyMap(server.Metadata, "spec_node_id"), worker.Hostname))
 	return err == nil && nodeRef == "cloud-edge"
 }
 

@@ -31,16 +31,22 @@
    */
   let {
     stackId,
+    serverId = "",
+    cloud = false,
     refreshKey = 0,
     lost = false,
   }: {
     stackId: string;
+    serverId?: string;
+    cloud?: boolean;
     refreshKey?: number;
     lost?: false | "silent" | "gone";
   } = $props();
 
   const accessFile = "kombify-backup-access.json";
   const restoreCommand = `stackkit backup target restore --owner-approve --key-file recovery.key < ${accessFile} && stackkit generate && stackkit apply`;
+  const openKeyCommand = `stackkit backup target open-key --key-file recovery.key --owner-approve < ${accessFile}`;
+  const cloudRestoreCommand = `stackkit backup target restore --owner-approve < ${accessFile} && stackkit generate && stackkit apply`;
   // The server confirmed neither that the recovery key is there nor that it is
   // missing: the choice stays open, and the change itself asks again.
   let owner = $state<HomelabOwnerActivation | null>(null);
@@ -50,7 +56,8 @@
   /** The refused step needs a sign-in this window cannot take. */
   let ownTab = $state(false);
   let downloaded = $state(false);
-  let copied = $state(false);
+  let copied = $state<"" | "open" | "restore">("");
+  let openCommandEl = $state<HTMLElement | null>(null);
   let command = $state<HTMLElement | null>(null);
   let recoveryDialog = $state<"setup" | "acknowledge" | null>(null);
   let request = 0;
@@ -98,13 +105,15 @@
 
   $effect(() => {
     const stack = stackId;
+    const server = serverId;
     void refreshKey;
     untrack(() => {
       view = null;
       owner = null;
       busy = error = "";
-      ownTab = downloaded = copied = false;
-      if (stack) void load(stack);
+      ownTab = downloaded = false;
+      copied = "";
+      if (stack) void load(stack, server);
     });
     return () => {
       request++;
@@ -112,10 +121,10 @@
     };
   });
 
-  async function load(stack: string) {
+  async function load(stack: string, server = serverId) {
     const current = ++request;
     try {
-      const next = await getCopyKey(stack);
+      const next = await getCopyKey(stack, server);
       if (current !== request) return;
       view = next;
     } catch {
@@ -181,12 +190,14 @@
 
   async function download(earlier: boolean) {
     const stack = stackId;
+    const server = serverId;
     const here = shown;
     busy = "access";
     error = "";
-    ownTab = downloaded = copied = false;
+    ownTab = downloaded = false;
+    copied = "";
     try {
-      const access = await createCopyAccess(stack, earlier);
+      const access = await createCopyAccess(stack, earlier, server);
       // The file is of no use without the command shown next to it.
       if (here !== shown) return;
       const url = URL.createObjectURL(
@@ -205,7 +216,7 @@
       if (here !== shown) return;
       const text = await refusal(cause);
       if (here !== shown) return;
-      await load(stack);
+      await load(stack, server);
       if (here === shown) error = text;
     } finally {
       if (here === shown) busy = "";
@@ -214,12 +225,13 @@
 
   async function endAccess() {
     const stack = stackId;
+    const server = serverId;
     const here = shown;
     busy = "end";
     error = "";
     ownTab = downloaded = false;
     try {
-      const ended = await endCopyAccess(stack);
+      const ended = await endCopyAccess(stack, server);
       if (here === shown) view = ended;
     } catch (cause) {
       if (here !== shown) return;
@@ -230,17 +242,24 @@
     }
   }
 
-  async function copyCommand() {
+  async function copyCommand(which: "open" | "restore") {
+    const text =
+      which === "open"
+        ? openKeyCommand
+        : cloud
+          ? cloudRestoreCommand
+          : restoreCommand;
+    const target = which === "open" ? openCommandEl : command;
     error = "";
     try {
-      await navigator.clipboard.writeText(restoreCommand);
-      copied = true;
+      await navigator.clipboard.writeText(text);
+      copied = which;
     } catch {
       // Without https, as in the home network, there is no clipboard API. The
       // command is selected, so that it can also be copied by hand.
       const selection = getSelection();
-      if (command && selection) selection.selectAllChildren(command);
-      copied = document.execCommand("copy");
+      if (target && selection) selection.selectAllChildren(target);
+      copied = document.execCommand("copy") ? which : "";
       if (!copied) error = tr("connect.copyFailed");
     }
   }
@@ -325,7 +344,7 @@
     {/if}
     {#if view.own_access || lost}
       <p class="mt-3 text-sm text-muted-foreground">
-        {tr("copyKey.self")}
+        {tr(cloud ? "copyKey.selfCloud" : "copyKey.self")}
         {tr("copyKey.alone")}
       </p>
     {/if}
@@ -419,20 +438,63 @@
     {/if}
     {#if downloaded}
       <div class="mt-3 text-sm" data-testid="copy-key-access-use">
-        <p role="status">{tr("copyKey.accessUse")}</p>
-        <pre
-          dir="ltr"
-          class="mt-2 whitespace-pre-wrap break-words rounded-md bg-muted p-3 text-xs"><code
-            bind:this={command}>{restoreCommand}</code
-          ></pre>
-        <Button
-          class="mt-2"
-          size="sm"
-          onclick={copyCommand}
-          testId="copy-key-command"
-          ><Copy class="h-4 w-4" aria-hidden="true" />
-          {tr(copied ? "settings.agents.copied" : "connect.copyCommand")}</Button
-        >
+        {#if cloud}
+          <p role="status">{tr("copyKey.accessUseCloudOpen")}</p>
+          <pre
+            dir="ltr"
+            class="mt-2 whitespace-pre-wrap break-words rounded-md bg-muted p-3 text-xs"><code
+              bind:this={openCommandEl}>{openKeyCommand}</code
+            ></pre>
+          <Button
+            class="mt-2"
+            size="sm"
+            onclick={() => copyCommand("open")}
+            testId="copy-key-open-command"
+            ><Copy class="h-4 w-4" aria-hidden="true" />
+            {tr(
+              copied === "open"
+                ? "settings.agents.copied"
+                : "connect.copyCommand",
+            )}</Button
+          >
+          <p class="mt-3">{tr("copyKey.accessUseCloudRestore")}</p>
+          <pre
+            dir="ltr"
+            class="mt-2 whitespace-pre-wrap break-words rounded-md bg-muted p-3 text-xs"><code
+              bind:this={command}>{cloudRestoreCommand}</code
+            ></pre>
+          <Button
+            class="mt-2"
+            size="sm"
+            onclick={() => copyCommand("restore")}
+            testId="copy-key-command"
+            ><Copy class="h-4 w-4" aria-hidden="true" />
+            {tr(
+              copied === "restore"
+                ? "settings.agents.copied"
+                : "connect.copyCommand",
+            )}</Button
+          >
+        {:else}
+          <p role="status">{tr("copyKey.accessUse")}</p>
+          <pre
+            dir="ltr"
+            class="mt-2 whitespace-pre-wrap break-words rounded-md bg-muted p-3 text-xs"><code
+              bind:this={command}>{restoreCommand}</code
+            ></pre>
+          <Button
+            class="mt-2"
+            size="sm"
+            onclick={() => copyCommand("restore")}
+            testId="copy-key-command"
+            ><Copy class="h-4 w-4" aria-hidden="true" />
+            {tr(
+              copied === "restore"
+                ? "settings.agents.copied"
+                : "connect.copyCommand",
+            )}</Button
+          >
+        {/if}
       </div>
     {/if}
     {#if error}

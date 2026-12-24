@@ -63,6 +63,11 @@ export interface HomelabIdentityStatus {
 export interface HomelabIdentityActivation extends HomelabOwnerActivation {
   activation_url?: string;
 }
+// These calls run a command on the server, which first finishes what it is doing:
+// a passkey link took 47 seconds there, 23 of them behind two status reads. For
+// recovery the server copies, encrypts and checks the identity databases, and
+// Homelab answers after 95 seconds at the latest.
+const serverCommandTimeoutMs = 105_000;
 const identityPath = (deploymentId: string) =>
   `/api/v1/stacks/${encodeURIComponent(deploymentId)}/identity`;
 
@@ -86,6 +91,7 @@ export async function activateHomelabOwner(deploymentId: string) {
   const result = await identityRequest<{ owner: HomelabIdentityActivation }>(
     `${identityPath(deploymentId)}/owner-activation`,
     { owner_approved: true },
+    serverCommandTimeoutMs,
   );
   return result.owner;
 }
@@ -98,10 +104,6 @@ export interface RecoveryEnvelope {
   nonce: string;
   ciphertext: string;
 }
-// The server copies, encrypts and checks the identity databases first; Homelab
-// answers after 95 seconds at the latest.
-const recoveryTimeoutMs = 105_000;
-
 export async function setupHomelabRecovery(
   deploymentId: string,
   envelopeKey: string,
@@ -114,7 +116,7 @@ export async function setupHomelabRecovery(
       envelope_key: envelopeKey,
       attempt_id: attemptId,
     },
-    recoveryTimeoutMs,
+    serverCommandTimeoutMs,
   );
   return result.envelope;
 }
@@ -129,14 +131,14 @@ export function acknowledgeHomelabRecovery(
       setup_id: sealed?.setupId,
       confirmation: sealed?.confirmation,
     },
-    recoveryTimeoutMs,
+    serverCommandTimeoutMs,
   );
 }
 export function writeHomelabRecoverySet(deploymentId: string) {
   return identityRequest(
     `${identityPath(deploymentId)}/recovery/set`,
     { owner_approved: true },
-    recoveryTimeoutMs,
+    serverCommandTimeoutMs,
   );
 }
 export async function inviteHomelabMember(
@@ -157,7 +159,7 @@ export async function inviteHomelabMember(
     display_name: person.name,
     apps: person.apps,
     owner_approved: true,
-  });
+  }, serverCommandTimeoutMs);
   return result.invitation;
 }
 

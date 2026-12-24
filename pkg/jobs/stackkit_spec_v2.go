@@ -105,7 +105,7 @@ func canonicalStackSpecFor(stackSpecPath, stackKit, stackName string) (canonical
 	} else if ok {
 		return canonical, nil
 	}
-	if specv2.IsCanonicalAPIVersion(stringFromInterface(handoff["apiVersion"])) {
+	if specv2.DeclaresArchitectureV2(handoff) {
 		return canonicalStackSpec{}, fmt.Errorf("canonical StackSpec %s is not executable Architecture v2: %w", stackSpecPath, specv2.RequireCanonicalV2(handoff))
 	}
 

@@ -69,6 +69,8 @@ var ReleaseCapabilities = []ReleaseCapability{
 		allowed: func(installedRelease) bool { return true }},
 	{Name: UpdateInspectionCapability, ExecutorName: "guardexec.application-release.inspect.v1",
 		allowed: func(i installedRelease) bool { return RequireUpdateInspection(i.catalog) == nil && i.admitted() }},
+	{Name: ApplicationRelocationCapability, ExecutorName: "guardexec.application-relocation.v1",
+		allowed: func(i installedRelease) bool { return i.dispatchable(ApplicationRelocationOperations...) }},
 	{Name: ApplicationConnectorCapability, allowed: applicationConnectorAllowed},
 	{Name: ReviewedConnectorCapability,
 		allowed: func(i installedRelease) bool { return applicationConnectorAllowed(i) && i.catalog.ReviewedConnector() }},

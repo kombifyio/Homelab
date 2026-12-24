@@ -2,9 +2,12 @@ package orchestrator
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"sort"
+	"strings"
 
+	"github.com/kombifyio/homelab/pkg/controlplane"
 	"github.com/kombifyio/homelab/pkg/jobs"
 	"github.com/kombifyio/homelab/pkg/stackkitcommand"
 )
@@ -34,25 +37,34 @@ func (o *Orchestrator) useCaseAuthoringRequest(ctx context.Context, tenantID, ow
 	if !ok {
 		return empty, fmt.Errorf("selected workload is not installed")
 	}
-	placement, _ := entry["placement"].(map[string]any)
-	refs, _ := placement["nodeRefs"].([]any)
-	nodes, _ := spec["nodes"].([]any)
+	kit := strings.TrimSpace(firstNonEmptyString(stackKitRolloutBinding(stack).StackKit, stackKitCatalogRef(stack)))
+	modern := strings.EqualFold(kit, modernHomelabKit)
 	var targetRefs []string
-	for _, raw := range refs {
-		if ref, ok := raw.(string); ok && ref != "" {
-			targetRefs = append(targetRefs, ref)
+	if modern {
+		// On a Modern Homelab, Home holds the single authoritative canonical
+		// StackSpec for every workload (including home workloads placed by
+		// siteRefs without nodeRefs and cloud-placed workloads on cloud-edge).
+		targetRefs = []string{modernHomeNodeRef}
+	} else {
+		placement, _ := entry["placement"].(map[string]any)
+		refs, _ := placement["nodeRefs"].([]any)
+		nodes, _ := spec["nodes"].([]any)
+		for _, raw := range refs {
+			if ref, ok := raw.(string); ok && ref != "" {
+				targetRefs = append(targetRefs, ref)
+			}
 		}
-	}
-	if len(targetRefs) == 0 && len(nodes) == 1 {
-		node, _ := nodes[0].(map[string]any)
-		if ref, ok := node["id"].(string); ok {
-			targetRefs = append(targetRefs, ref)
+		if len(targetRefs) == 0 && len(nodes) == 1 {
+			node, _ := nodes[0].(map[string]any)
+			if ref, ok := node["id"].(string); ok {
+				targetRefs = append(targetRefs, ref)
+			}
 		}
+		if len(targetRefs) == 0 {
+			return empty, fmt.Errorf("selected workload has no exact installed node")
+		}
+		sort.Strings(targetRefs)
 	}
-	if len(targetRefs) == 0 {
-		return empty, fmt.Errorf("selected workload has no exact installed node")
-	}
-	sort.Strings(targetRefs)
 	if err := admitHomeOperation(stack, ""); err != nil {
 		return empty, err
 	}
@@ -97,6 +109,19 @@ func (o *Orchestrator) useCaseAuthoringRequest(ctx context.Context, tenantID, ow
 		return empty, err
 	}
 	request := jobs.ApplyStackKitRolloutDefaults(jobs.StackKitLifecycleRequest{TenantID: tenantID, OwnerID: ownerID, StackID: stackID, StackKitInstanceID: stack.stackKitInstanceID, AgentID: selected.AgentID, NodeID: selected.NodeID, NodeRef: targetRefs[0]}, stackKitRolloutBinding(stack), stackKitCatalogRef(stack))
+	if modern {
+		if linkStore := o.federationLinks(); linkStore != nil {
+			link, linkErr := linkStore.GetFederationLink(ctx, tenantID, stackID)
+			if linkErr != nil && !errors.Is(linkErr, controlplane.ErrNotFound) {
+				return empty, fmt.Errorf("read which StackSpec the home server holds: %w", linkErr)
+			}
+			if linkErr == nil && link != nil {
+				if held := strings.TrimSpace(link.HomeSpecPath); held != "" {
+					request.SpecPath = held
+				}
+			}
+		}
+	}
 	return request, nil
 }
 

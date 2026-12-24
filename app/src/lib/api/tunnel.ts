@@ -15,6 +15,8 @@ export interface RegistryUrlResult {
   connect_command: string;
   /** Key pin of the private-LAN bridge, present only when url is that bridge. */
   lan_pin?: string;
+  /** This self-hosted Homelab has no HTTPS address a server could reach yet. */
+  address_missing?: boolean;
 }
 
 export interface LocalLANBridgeStatus {
@@ -66,12 +68,17 @@ export async function createGuardReinstallCommand(): Promise<GuardReinstallComma
   return res.data;
 }
 
+export interface ServerConnection {
+  command: string;
+  pairing: string;
+  expires_at: string;
+  registry_url: string;
+  lan_pin: string;
+  address_missing?: boolean;
+}
+
 /** Prepare a connect-only pairing using the existing install-command authority. */
-export async function createServerConnection(): Promise<{
-  command: string; pairing: string; expires_at: string; registry_url: string; lan_pin: string;
-}> {
-  const response = await fetchApi<{
-    command: string; pairing: string; expires_at: string; registry_url: string; lan_pin: string;
-  }>("/api/v1/tunnel/install-command", { method: "POST", body: JSON.stringify({ mode: "connect" }) });
+export async function createServerConnection(): Promise<ServerConnection> {
+  const response = await fetchApi<ServerConnection>("/api/v1/tunnel/install-command", { method: "POST", body: JSON.stringify({ mode: "connect" }) });
   return response.data;
 }

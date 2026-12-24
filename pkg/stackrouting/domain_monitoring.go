@@ -285,6 +285,17 @@ func retainDrift(next DriftEvidence, old DriftEvidence) DriftEvidence {
 	return next
 }
 
+// registrationNeverPublished names a domain whose expiry nobody can look up:
+// it is not registered publicly, its registry has no lookup (.me) or leaves the
+// date out. The page says so; it is no fault and nobody is notified of it.
+func registrationNeverPublished(reason string) bool {
+	switch reason {
+	case "registration_domain_unknown", "registration_rdap_unsupported", "registration_expiry_unpublished":
+		return true
+	}
+	return false
+}
+
 // EvaluateDomain keeps a condition episode across failed/stale observations and
 // resolves it only from fresh positive recovery evidence. Expiry channels never infer one another.
 func EvaluateDomain(row DomainRow, previous *DomainRow, now time.Time) DomainRow {
@@ -347,7 +358,7 @@ func EvaluateDomain(row DomainRow, previous *DomainRow, now time.Time) DomainRow
 	expiry := func(kind string, e ExpiryEvidence, threshold time.Duration, condition string) {
 		known := e.State == "known" && e.ExpiresAt != nil
 		fresh := e.Freshness == "fresh"
-		if kind == "registration" {
+		if kind == "registration" && !registrationNeverPublished(e.ReasonCode) {
 			add("registration_unavailable", "warning", !known, known && fresh, e.Freshness, e.ObservedAt)
 		}
 		add("stale_observation:"+kind, "warning", e.ObservedAt != nil && !fresh, fresh, e.Freshness, e.ObservedAt)

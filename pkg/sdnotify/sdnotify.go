@@ -10,6 +10,7 @@ import (
 	"os"
 	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 )
@@ -17,8 +18,18 @@ import (
 // Notify sends one notification datagram to the service manager. It reports
 // false without error when no notification socket is configured.
 func Notify(state string) (bool, error) {
-	return notifyTo(os.Getenv("NOTIFY_SOCKET"), state)
+	return notifyTo(processSocket(), state)
 }
+
+// processSocket is the socket systemd gave this process. The first use takes it
+// out of the environment, so that no helper program inherits it: since systemd
+// 254 every systemctl reports its own exit there, and systemd refuses and logs
+// each such message, because only the main process may speak for the service.
+var processSocket = sync.OnceValue(func() string {
+	socket := os.Getenv("NOTIFY_SOCKET")
+	_ = os.Unsetenv("NOTIFY_SOCKET")
+	return socket
+})
 
 func notifyTo(socket, state string) (bool, error) {
 	if socket == "" {

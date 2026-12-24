@@ -24,8 +24,12 @@ import {
 import type { ServiceClient } from "#lib/api/services.js";
 import { companion } from "#lib/companion/ask.svelte.js";
 import { tr } from "#lib/i18n.svelte.js";
-import { useCaseTitle } from "#lib/wizard/creationGoalText.js";
-import { useCaseOnboarding } from "#lib/wizard/useCaseOnboarding.js";
+import { firstStepWords, useCaseTitle } from "#lib/wizard/creationGoalText.js";
+import { authStore } from "#lib/stores/auth.svelte.js";
+import {
+  offeredFirstSteps,
+  useCaseOnboarding,
+} from "#lib/wizard/useCaseOnboarding.js";
 
 export interface ReadyUseCase {
   slug: string;
@@ -47,6 +51,8 @@ export async function loadReadyUseCases(
   stackId: string,
   runId = "",
 ): Promise<ReadyUseCase[]> {
+  // Read before the first await, so the calling effect follows it.
+  const kubi = !authStore.withoutAccount;
   const [home, catalog] = await Promise.all([
     getHomelab().catch(() => null),
     loadUseCaseCatalog().catch(() => new Map<string, UseCaseCatalogView>()),
@@ -67,7 +73,7 @@ export async function loadReadyUseCases(
     if (entry.stack_id !== stackId || (runId && entry.run_id !== runId))
       continue;
     const view = catalog.get(slug);
-    const declared = view?.firstSteps ?? [];
+    const declared = offeredFirstSteps(view?.firstSteps ?? [], kubi);
     const chosen = Array.isArray(entry.first_steps)
       ? entry.first_steps.flatMap((step) => {
           const id = (step as { id?: unknown } | null)?.id;
@@ -105,12 +111,15 @@ export class FirstStepChoices {
 
   /** The chosen steps as the shared list shows them, in `locale`. */
   items(useCase: ReadyUseCase, locale: string): UseCaseFirstStepItem[] {
-    return chosenFirstSteps(useCase.declared, useCase.chosen, locale).map(
-      (step) => ({
-        ...step,
-        later: Boolean(this.later[this.key(useCase, step)]),
-      }),
+    const declared = useCase.declared.map((step) =>
+      firstStepWords(useCase.slug, step),
     );
+    return chosenFirstSteps(declared, useCase.chosen, locale).map((step) => ({
+      ...step,
+      // Kubi needs a kombify account; without one the step is the person's own.
+      agent: step.agent && !authStore.withoutAccount,
+      later: Boolean(this.later[this.key(useCase, step)]),
+    }));
   }
 
   toggleLater(useCase: ReadyUseCase, step: UseCaseFirstStepItem) {

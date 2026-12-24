@@ -148,8 +148,8 @@ func (m *MonitorTSDB) InstantQuery(ctx context.Context, query string, ts time.Ti
 	if err != nil {
 		return nil, fmt.Errorf("create instant query: %w", err)
 	}
-	defer q.Close()
-
+	// Not closed: Close hands the result's points to a pool, and a later query,
+	// also one of another tenant, writes its values into them.
 	res := q.Exec(ctx)
 	if res.Err != nil {
 		return nil, fmt.Errorf("exec instant query: %w", res.Err)
@@ -167,8 +167,8 @@ func (m *MonitorTSDB) RangeQuery(ctx context.Context, query string, start, end t
 	if err != nil {
 		return nil, fmt.Errorf("create range query: %w", err)
 	}
-	defer q.Close()
-
+	// Not closed: Close hands the result's points to a pool, and a later query,
+	// also one of another tenant, writes its values into them.
 	res := q.Exec(ctx)
 	if res.Err != nil {
 		return nil, fmt.Errorf("exec range query: %w", res.Err)

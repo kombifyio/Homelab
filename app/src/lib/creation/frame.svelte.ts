@@ -165,7 +165,7 @@ export class CreationFrame {
   readonly session: CreationSession;
   readonly options: CreationFrameOptions;
   /** Where this process starts; having moved on counts as work to lose. */
-  readonly #startStep: CreationStepKey;
+  #startStep: CreationStepKey;
   /** Step opened automatically on managed checkout return (not user navigation). */
   #autoOpenedStep: CreationStepKey | null = null;
 
@@ -951,6 +951,7 @@ export class CreationFrame {
       if (!key) {
         if (this.options.homelab?.loading) return;
         started = true;
+        this.#startOnFirstStep();
         this.#openManagedReturnStep();
         this.draftLoading = false;
         return;
@@ -965,6 +966,7 @@ export class CreationFrame {
       // the draft waits until the person's servers were read and one chosen.
       if (this.options.homelab?.loading) return;
       started = true;
+      this.#startOnFirstStep();
       void loadWizardDraft(key, creationStepOrder(this.process)).then(
         (draft) => {
           if (
@@ -978,6 +980,23 @@ export class CreationFrame {
           this.draftLoading = false;
         },
       );
+    });
+  }
+
+  /**
+   * Until the person's servers were read, the process is the first setup, which
+   * starts on Goals. One use case for a server of the homelab starts on the
+   * Server step instead. A person who began before signing in keeps their step.
+   */
+  #startOnFirstStep() {
+    untrack(() => {
+      this.session.setProcess(this.process);
+      const first = this.session.activeSteps()[0];
+      if (!first || first === this.#startStep || this.userEdited) return;
+      const { current } = this.nav;
+      if (current !== this.#startStep && current !== first) return;
+      this.#startStep = first;
+      this.session.restart();
     });
   }
 

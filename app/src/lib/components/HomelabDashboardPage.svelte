@@ -118,6 +118,7 @@
     type ServerOutcome,
   } from "#lib/support/server-outcome.js";
   import { isProviderDeletionPending } from "#lib/wizard/provider-errors.js";
+  import { jobStepLabel } from "#lib/wizard/task-status.js";
   import { isManagedRuntimeServer } from "#lib/managed-runtime-server.js";
   import {
     getOrCreateStackActionIdempotency,
@@ -444,6 +445,12 @@
       (phase) => phase.id === operations?.runtimeLifecycle?.current_phase,
     ),
   );
+  // The running step in the person's language; the server's own message is
+  // English and technical.
+  let rolloutStep = $derived(
+    jobStepLabel(operations?.runtimeLifecycle?.current_phase) ??
+      jobStepLabel(operations?.currentJob?.step),
+  );
   // Only render the rollout progress card while a rollout is genuinely
   // active. A failed or completed job must not leave a dead progress card
   // above the server inventory.
@@ -466,7 +473,9 @@
   let restorableDeployments = $derived(
     deployments.filter(
       (deployment) =>
-        isManagedDeployment(deployment) || deployment.id === askedRestoreId,
+        isManagedDeployment(deployment) ||
+        deployment.stackkit_id === "modern-homelab" ||
+        deployment.id === askedRestoreId,
     ),
   );
   let restoreStates = $state<Record<string, string>>({});
@@ -1090,11 +1099,11 @@
   let latestFailureSummary = $derived.by(() => {
     const failure = operations?.latestFailure;
     if (!failure) return "";
+    // The step it stopped at, else the kind of error; the server's own text
+    // stands in the details.
     const detail =
-      failure.message ||
-      failure.error ||
-      failure.reason ||
-      failure.step ||
+      jobStepLabel(failure.step) ??
+      latestFailureOutcome?.userGuidance?.title ??
       failure.job_id;
     if (deletionRetriesByItself) {
       return tr("ui.providerErrors.serverNotDeletedYet");
@@ -1110,10 +1119,7 @@
     ) {
       return tr("ui.homelab.preparationFailed", { detail });
     }
-    return tr("ui.homelab.latestFailed", {
-      type: statusLabel(failure.type || "rollout"),
-      detail,
-    });
+    return tr("ui.homelab.latestFailed", { detail });
   });
 
   let operationsUnavailableOutcome = $derived.by<ServerOutcome | null>(() => {
@@ -1216,6 +1222,7 @@
           );
         }
         const params = new URLSearchParams();
+        params.set("name", targetDeployment.name);
         params.set("stack_id", targetDeployment.id);
         if (dispatch?.kind === "remote_enrollment") {
           const pairingJobId =
@@ -1961,7 +1968,8 @@
         kind: "wizard-run",
         tone: failed ? "warning" : "info",
         summary:
-          (!failed && run.job?.message) || tr(wizardRunTitleKey(run)),
+          (!failed && jobStepLabel(run.job?.step)) ||
+          tr(wizardRunTitleKey(run)),
       });
     }
     const server = node.server;
@@ -1971,10 +1979,7 @@
           id: "rollout",
           kind: "rollout",
           tone: "info",
-          summary:
-            currentRuntimePhase?.message ||
-            operations?.currentJob?.message ||
-            tr("ui.homelab.runtimeRollout"),
+          summary: rolloutStep ?? tr("ui.homelab.runtimeRollout"),
         });
       }
       if (!restoreCoversRollout && nodeShowsFailure(server)) {
@@ -2086,6 +2091,7 @@
           kind: "rollout-ready",
           tone: "info",
           summary: tr("ui.homelab.nodeConnected"),
+          startOpen: page.url.searchParams.get("phase") === "review",
         });
       }
     }
@@ -2163,8 +2169,7 @@
       ? {
           nodeKey: `${runtimeJobServer.kit_deployment_id}:${runtimeJobServer.id}`,
           label:
-            currentRuntimePhase?.message ||
-            operations?.currentJob?.message ||
+            rolloutStep ??
             tr("dashboard.rollout.label", {
               phase: statusLabel(
                 operations?.runtimeLifecycle?.current_phase ||
@@ -2294,8 +2299,7 @@
         <div>
           <p class="text-sm font-medium text-foreground">{tr("ui.homelab.runtimeRollout")}</p>
           <p class="mt-1 text-sm text-muted-foreground">
-            {currentRuntimePhase?.message ||
-              operations?.currentJob?.message ||
+            {rolloutStep ??
               tr("ui.homelabDashboardPage.thePersistedRolloutIsWaiting")}
           </p>
         </div>
@@ -2373,6 +2377,16 @@
         retrying={retryingOperations}
         compact
       />
+      {#if operations?.latestFailure?.error || operations?.latestFailure?.message}
+        <details class="mt-2 text-xs text-muted-foreground">
+          <summary class="cursor-pointer select-none">
+            {tr("errorCallout.details")}
+          </summary>
+          <p class="mt-1 font-mono break-words">
+            {operations.latestFailure.error || operations.latestFailure.message}
+          </p>
+        </details>
+      {/if}
     {/if}
   {/snippet}
 

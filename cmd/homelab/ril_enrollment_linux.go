@@ -6,6 +6,7 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"log/slog"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -101,7 +102,27 @@ func installHostedRILBootstrap(ctx context.Context, server, enrollmentPath strin
 	if err = privatefs.Replace(etc, "ril-hosted-enrollment", []byte("kombify.ril-hosted-enrollment.v1\n"), 0o600); err != nil {
 		return err
 	}
+	// A Guard paired with a local control plane before has stopped this timer.
+	if err := setRILKeysTimer(ctx, "enable"); err != nil {
+		slog.Warn("ril_keys_timer_not_started", "error", err.Error())
+	}
 	return nodeproof.RefreshPurposeKeys(ctx, "/etc/homelab")
+}
+
+// hostedControlPlane reports whether address belongs to the hosted control
+// plane. A server paired before 2026-11-20 names techstack.kombify.io, the
+// address the same service had until then and still answers.
+func hostedControlPlane(address string) bool {
+	u, err := url.Parse(address)
+	if err != nil || u.Scheme != "https" || u.User != nil {
+		return false
+	}
+	switch u.Host {
+	case "homelab.kombify.io", "api.kombify.io", "techstack.kombify.io":
+		return true
+	default:
+		return false
+	}
 }
 
 // hostedEnrollmentOrigin reports whether server is a TLS address of the hosted

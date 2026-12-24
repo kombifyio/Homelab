@@ -52,7 +52,7 @@ services:
       HOMELAB_DATABASE_MIGRATION_MODE: verify
       HOMELAB_EXPECTED_DATABASE_IDENTITY: ${HOMELAB_EXPECTED_DATABASE_IDENTITY:-homelab}
       HOMELAB_PUBLIC_ORIGIN: ${HOMELAB_PUBLIC_ORIGIN:-}
-      HOMELAB_CORS_ORIGINS: ${HOMELAB_CORS_ORIGINS:-}
+      HOMELAB_CORS_ORIGINS: ${HOMELAB_CORS_ORIGINS:-${HOMELAB_PUBLIC_ORIGIN:-}}
     volumes:
       - homelab-data:/data
     depends_on:
@@ -66,6 +66,37 @@ services:
       timeout: 5s
       retries: 3
       start_period: 15s
+
+  # HTTPS in front of Homelab; runs with COMPOSE_PROFILES=https in .env and serves
+  # HOMELAB_PUBLIC_ORIGIN. A domain gets a certificate from Let's Encrypt, an
+  # address in the home network one from an own authority, which is kept in ./https.
+  https:
+    image: caddy:2-alpine
+    profiles: ["https"]
+    restart: unless-stopped
+    depends_on:
+      - homelab
+    ports:
+      - "80:80"
+      - "443:443"
+    environment:
+      HOMELAB_PUBLIC_ORIGIN: ${HOMELAB_PUBLIC_ORIGIN:-}
+    volumes:
+      - ./https:/data
+    entrypoint: ["sh", "-euc"]
+    command:
+      - |
+        host=$${HOMELAB_PUBLIC_ORIGIN#https://}
+        host=$${host%/}
+        case "$$HOMELAB_PUBLIC_ORIGIN" in https://*) ;; *) host= ;; esac
+        case "$$host" in
+          "" | *[!A-Za-z0-9.-]*)
+            echo "Set HOMELAB_PUBLIC_ORIGIN in .env to https:// and an address without a port"
+            exit 1 ;;
+        esac
+        # A client names no address in TLS when it is an IP; default_sni answers it.
+        printf '{\n\tdefault_sni %s\n}\nhttps://%s {\n\treverse_proxy homelab:5260\n}\n' "$$host" "$$host" > /etc/caddy/Caddyfile
+        exec caddy run --config /etc/caddy/Caddyfile
 
   # Runs before Homelab on every "up" and ends: creates the restricted database
   # login and applies the migrations of this release. Only this service gets the

@@ -1,6 +1,7 @@
 package jobs
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"strings"
@@ -158,8 +159,21 @@ func provisionFailureOutcome(job *Job, provisionErr *ProvisionError) outcome.Dec
 		// says why and what the person can do.
 		return jobFailedOutcome(job, refusal.Code, false, extra)
 	}
+	// The apps are on the server. A part was left out, or a check got no answer
+	// in time, for example because the server was restarted meanwhile.
+	unanswered := (provisionErr.Step == StepVerifyRollout || provisionErr.Step == StepRestoreDrill) &&
+		(errors.Is(provisionErr, context.DeadlineExceeded) || commandInterrupted(provisionErr))
+	if unanswered || errors.Is(provisionErr, errRolloutIncomplete) {
+		return jobFailedOutcome(job, "provision_failed", true, extra)
+	}
 	var operationErr *typedStackKitOperationError
-	if !errors.As(provisionErr, &operationErr) || operationErr.Failure.ReasonCode == "" {
+	if errors.As(provisionErr, &operationErr) && operationErr.Failure.ReasonCode == "" && operationErr.restartable() {
+		// The step was ended on the clock or by a restart of the server, not
+		// refused: a new start continues on the same server, so the person gets
+		// that button instead of support.
+		return jobFailedOutcome(job, "provision_failed", true, extra)
+	}
+	if operationErr == nil || operationErr.Failure.ReasonCode == "" {
 		return jobFailedOutcome(job, "provision_failed", false, extra)
 	}
 	failure := operationErr.Failure

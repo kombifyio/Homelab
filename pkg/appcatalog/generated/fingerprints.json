@@ -4,7 +4,7 @@
     {
       "id": "nuclei-templates",
       "repository": "https://github.com/projectdiscovery/nuclei-templates",
-      "commit": "129694cbc2c4eba299bbbde7a48920c2ff921d79",
+      "commit": "9a086e4ff6394402ad07ebd73192077a1a9beb41",
       "license": "MIT",
       "path": "http/technologies, http/exposed-panels"
     }
@@ -3559,6 +3559,32 @@
       ]
     },
     {
+      "app": "glance",
+      "template": "glance-dashboard-panel",
+      "paths": [
+        "/"
+      ],
+      "condition": "and",
+      "matchers": [
+        {
+          "type": "word",
+          "part": "body",
+          "values": [
+            "const pageData = {",
+            "class=\"mobile-navigation-icons\"",
+            "class=\"theme-choices\""
+          ],
+          "condition": "and"
+        },
+        {
+          "type": "status",
+          "status": [
+            200
+          ]
+        }
+      ]
+    },
+    {
       "app": "glitchtip",
       "template": "glitchtip-detect",
       "paths": [
@@ -3906,24 +3932,6 @@
           "status": [
             200
           ]
-        }
-      ]
-    },
-    {
-      "app": "hashicorp-boundary",
-      "template": "hashicorp-boundary-detect",
-      "paths": [
-        "/"
-      ],
-      "condition": "or",
-      "matchers": [
-        {
-          "type": "word",
-          "part": "body",
-          "values": [
-            "HashiCorp Boundary"
-          ],
-          "condition": "or"
         }
       ]
     },
@@ -6461,6 +6469,30 @@
       ]
     },
     {
+      "app": "newapi",
+      "template": "new-api-detect",
+      "paths": [
+        "/"
+      ],
+      "condition": "and",
+      "matchers": [
+        {
+          "type": "word",
+          "part": "body",
+          "values": [
+            "<title>New API</title>"
+          ],
+          "condition": "or"
+        },
+        {
+          "type": "status",
+          "status": [
+            200
+          ]
+        }
+      ]
+    },
+    {
       "app": "nextcloud",
       "template": "nextcloud-detect",
       "paths": [
@@ -6920,6 +6952,31 @@
           "part": "body",
           "values": [
             "Ollama is running"
+          ],
+          "condition": "or"
+        },
+        {
+          "type": "status",
+          "status": [
+            200
+          ]
+        }
+      ]
+    },
+    {
+      "app": "omniroute",
+      "template": "omniroute-detect",
+      "paths": [
+        "/"
+      ],
+      "condition": "and",
+      "matchers": [
+        {
+          "type": "word",
+          "part": "body",
+          "values": [
+            "<title>OmniRoute — AI Gateway for Multi-Provider LLMs</title>",
+            "OmniRoute is an AI gateway for multi-provider LLMs."
           ],
           "condition": "or"
         },
@@ -8341,6 +8398,31 @@
             "<title>Prometheus Time Series Collection and Processing Server</title>"
           ],
           "condition": "or"
+        }
+      ]
+    },
+    {
+      "app": "promptfoo",
+      "template": "promptfoo-detect",
+      "paths": [
+        "/"
+      ],
+      "condition": "and",
+      "matchers": [
+        {
+          "type": "word",
+          "part": "body",
+          "values": [
+            "<title>promptfoo</title>",
+            "content=\"LLM testing and evaluation\""
+          ],
+          "condition": "and"
+        },
+        {
+          "type": "status",
+          "status": [
+            200
+          ]
         }
       ]
     },
@@ -10339,6 +10421,32 @@
             "text/html"
           ],
           "condition": "or"
+        },
+        {
+          "type": "status",
+          "status": [
+            200
+          ]
+        }
+      ]
+    },
+    {
+      "app": "verdaccio",
+      "template": "verdaccio-detect",
+      "paths": [
+        "/-/static/ui-options.js",
+        "/"
+      ],
+      "condition": "and",
+      "matchers": [
+        {
+          "type": "word",
+          "part": "body",
+          "values": [
+            "window.__VERDACCIO_BASENAME_UI_OPTIONS",
+            "\"basename\""
+          ],
+          "condition": "and"
         },
         {
           "type": "status",

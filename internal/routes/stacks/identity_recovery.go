@@ -251,8 +251,9 @@ func requireFreshOwner(e *httpx.Event, mode config.DeploymentMode, reasonCode, m
 		map[string]any{"reason_code": reasonCode, "retryable": true, "guidance": "Confirm with your second factor, then repeat the request within five minutes."})
 }
 
-// ownerRecoveryWindow gives the server time to copy, encrypt and check the
-// identity databases; the answer is written after the default write deadline.
+// ownerRecoveryWindow gives the server time for one identity command, at the
+// longest to copy, encrypt and check the identity databases; the answer is
+// written after the default write deadline.
 func ownerRecoveryWindow(e *httpx.Event) (context.Context, context.CancelFunc) {
 	_ = http.NewResponseController(e.Response).SetWriteDeadline(time.Now().Add(ownerRecoveryWait + 15*time.Second))
 	return context.WithTimeout(e.Request.Context(), ownerRecoveryWait)

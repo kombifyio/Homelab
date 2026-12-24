@@ -54,7 +54,8 @@ const recoveryResumeRetry = 15 * time.Second
 // stackKitReconciler is the observation oracle of the typed StackKits actions.
 // It only reads, except that it cleans up after an interrupted recovery command
 // (reconcileOwnerRecovery) and lets an interrupted backup start its applications
-// again (interruptedBackups): an UPGRADE is settled by the home's record of its last change, APPLY is checked with the pinned CLI's verify, an application
+// again (interruptedBackups): an UPGRADE is settled by the home's record of its last change, APPLY is checked with the pinned CLI's verify, the steps of a
+// setup are sent again by the next setup (reconcileSetup), an application
 // connector with its verify, a home graph sync by idempotent re-issue, and the household identity mutations with the
 // household list. Every other mutating action has no safe oracle and is
 // escalated to an operator.
@@ -98,6 +99,13 @@ func (r stackKitReconciler) Reconcile(ctx context.Context, request httpguard.Rec
 		return r.backups.reconcile(ctx, request)
 	case agentpb.StackKitOperation_STACKKIT_OPERATION_UPGRADE.String():
 		return r.backups.reconcileUpgrade(ctx, request)
+	case agentpb.StackKitOperation_STACKKIT_OPERATION_INIT.String(),
+		agentpb.StackKitOperation_STACKKIT_OPERATION_ADVANCED_TRUST_IMPORT.String(),
+		agentpb.StackKitOperation_STACKKIT_OPERATION_ADDRESS_BIND.String(),
+		agentpb.StackKitOperation_STACKKIT_OPERATION_GENERATE.String(),
+		agentpb.StackKitOperation_STACKKIT_OPERATION_BACKUP_CONFIGURE.String(),
+		agentpb.StackKitOperation_STACKKIT_OPERATION_MONITORING_RECONCILE.String():
+		return r.backups.reconcileSetup(ctx, request)
 	}
 
 	// Only a fresh signed observation can settle a connector operation.
@@ -125,7 +133,7 @@ func (r stackKitReconciler) Reconcile(ctx context.Context, request httpguard.Rec
 	if result != nil && result.Success {
 		return httpguard.ReconcileOutcome{Resolution: guardbinding.ResolutionObservedConverged, Reason: "verify_observed_desired_state"}
 	}
-	return httpguard.ReconcileOutcome{Resolution: guardbinding.ResolutionEscalated, Reason: "verify_did_not_observe_desired_state"}
+	return r.backups.reconcileSetup(ctx, request)
 }
 
 // reconcileOwnerRecovery first unpauses what the interrupted command may have

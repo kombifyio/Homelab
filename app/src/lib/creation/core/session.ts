@@ -36,6 +36,8 @@ export interface CreationSession {
   /** Opens a step directly, for a move that needs no check. */
   open(target: CreationStepKey): void;
   setProcess(process: CreationProcess): void;
+  /** Starts over on the first step of the process, before anyone moved. */
+  restart(): void;
 }
 
 const activeOf = (process: CreationProcess) =>
@@ -155,6 +157,10 @@ export function createCreationSession(init: {
         current,
         furthest: at(reached) < at(current) ? current : reached,
       });
+    },
+    restart() {
+      const start = activeSteps()[0] ?? first;
+      commit({ current: start, furthest: start });
     },
   };
 }

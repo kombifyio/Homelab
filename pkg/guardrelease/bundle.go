@@ -30,7 +30,7 @@ const treeDigestHeader = "kombify.guard.runtime-tree/v1\n"
 // into the manifest; the privileged executor computes it over the extracted
 // bundle before root reads or runs any file of it.
 func TreeDigest(root string) (string, error) {
-	tree, err := measureTree(context.Background(), root, "")
+	tree, err := measureTree(context.Background(), root, "", readTreeFile)
 	return tree.BundleSHA256, err
 }
 
@@ -51,6 +51,10 @@ func InstalledTreeDigest(root string) (string, error) {
 // one local archive-digest marker after authenticating the extracted tree. It
 // is not a release member and cannot be included in the signed tree digest.
 func MeasureInstalledTree(ctx context.Context, root string) (RuntimeTree, error) {
+	return measureInstalledTree(ctx, root, readTreeFile)
+}
+
+func measureInstalledTree(ctx context.Context, root string, digest treeFileDigest) (RuntimeTree, error) {
 	const marker = ".homelab-bundle-sha256"
 	info, err := os.Lstat(filepath.Join(root, marker))
 	if err != nil {
@@ -72,10 +76,18 @@ func MeasureInstalledTree(ctx context.Context, root string) (RuntimeTree, error)
 	if err != nil || len(raw) != 65 || raw[64] != '\n' || !digestPattern.Match(raw[:64]) {
 		return RuntimeTree{}, errors.New("installed runtime archive marker is invalid")
 	}
-	return measureTree(ctx, root, marker)
+	return measureTree(ctx, root, marker, digest)
 }
 
-func measureTree(ctx context.Context, root, ignoredRootFile string) (RuntimeTree, error) {
+// treeFileDigest returns the content digest and size of one regular file: rel
+// is its slash path in the tree, info what the walk saw of it.
+type treeFileDigest func(ctx context.Context, rel, path string, info fs.FileInfo) (string, int64, error)
+
+func readTreeFile(ctx context.Context, _, path string, info fs.FileInfo) (string, int64, error) {
+	return hashRegular(ctx, path, info)
+}
+
+func measureTree(ctx context.Context, root, ignoredRootFile string, digest treeFileDigest) (RuntimeTree, error) {
 	var entries []treeEntry
 	err := filepath.WalkDir(root, func(p string, d fs.DirEntry, walkErr error) error {
 		if walkErr != nil {
@@ -104,21 +116,22 @@ func measureTree(ctx context.Context, root, ignoredRootFile string) (RuntimeTree
 		if err != nil {
 			return err
 		}
-		sum, size, err := hashRegular(ctx, p, info)
+		rel = filepath.ToSlash(rel)
+		sum, size, err := digest(ctx, rel, p, info)
 		if err != nil {
 			return err
 		}
-		entries = append(entries, treeEntry{path: filepath.ToSlash(rel), exec: info.Mode().Perm()&0o111 != 0, size: size, sum: sum})
+		entries = append(entries, treeEntry{path: rel, exec: info.Mode().Perm()&0o111 != 0, size: size, sum: sum})
 		return nil
 	})
 	if err != nil {
 		return RuntimeTree{}, err
 	}
-	digest, err := digestEntries(entries)
+	bundle, err := digestEntries(entries)
 	if err != nil {
 		return RuntimeTree{}, err
 	}
-	tree := RuntimeTree{BundleSHA256: digest}
+	tree := RuntimeTree{BundleSHA256: bundle}
 	for _, entry := range entries {
 		switch entry.path {
 		case "bin/stackkit":

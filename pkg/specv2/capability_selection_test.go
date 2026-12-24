@@ -56,7 +56,6 @@ func TestProjectDocumentsCapabilityBindings(t *testing.T) {
 	intent := foundIntent("files", "files")
 	intent.UseCaseCapabilities = map[string]map[string]string{"files": {"storage": "nextcloud", "office": "euro-office", "archive": "paperless-ngx"}}
 	seed := basementSeed()
-	seed["apiVersion"] = NativeSpecAPIVersion
 	workloads := map[string]any{}
 	modules := map[string]any{}
 	for id, tool := range map[string]string{"documents": "paperless-ngx", "files": "nextcloud", "files-office": "euro-office", "unrelated": "unselected"} {

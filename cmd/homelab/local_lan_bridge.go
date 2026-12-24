@@ -187,28 +187,31 @@ func (h localLANBridgeHandler) ServeHTTP(w http.ResponseWriter, r *http.Request)
 	h.next.ServeHTTP(w, r.WithContext(routes.WithLocalLANBridge(r.Context(), h.origin, h.pin)))
 }
 
+// allowedLocalLANBridgeRoute admits the installer and the routes a Guard calls
+// on its own worker (internal/routes/workers.go, workerAgentIngress), which
+// authenticate the Guard themselves. A Guard route that is missing here fails
+// only on a homelab of this edition. The provider routes stay out: only a
+// managed server uses them.
 func allowedLocalLANBridgeRoute(method, path string) bool {
 	if method == http.MethodGet && (path == "/install.sh" || path == "/install.ps1") {
 		return true
 	}
-	if method != http.MethodPost {
-		return false
-	}
-	if path == "/api/v1/workers/register" || path == "/api/v1/workers/bootstrap/logs" || strings.HasPrefix(path, "/api/v1/agent/") {
+	if method == http.MethodPost && (path == "/api/v1/workers/register" || path == "/api/v1/workers/bootstrap/logs" ||
+		strings.HasPrefix(path, "/api/v1/agent/")) {
 		return true
 	}
-	workerPath := strings.TrimPrefix(path, "/api/v1/workers/")
-	if workerPath == path {
+	workerPath, isWorker := strings.CutPrefix(path, "/api/v1/workers/")
+	worker, action, _ := strings.Cut(workerPath, "/")
+	if !isWorker || worker == "" {
 		return false
 	}
-	separator := strings.IndexByte(workerPath, '/')
-	if separator <= 0 {
-		return false
-	}
-	switch workerPath[separator+1:] {
-	case "heartbeat", "inventory", "commands/next", "commands/result", "stackkit/operations", "runtime/logs",
-		"identity/token", "identity/bind", "identity/rotate", "reach":
-		return true
+	switch action {
+	case "heartbeat", "inventory", "inventory/unchanged", "commands/next", "commands/result", "stackkit/operations",
+		"runtime/logs", "identity/token", "identity/bind", "identity/rotate", "reach", "posture", "telemetry",
+		"user-notification":
+		return method == http.MethodPost
+	case "terminal/relay":
+		return method == http.MethodGet
 	default:
 		return false
 	}

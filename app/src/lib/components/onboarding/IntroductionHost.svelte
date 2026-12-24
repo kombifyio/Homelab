@@ -31,6 +31,7 @@
   import { authStore } from "#lib/stores/auth.svelte.js";
   import LazyView from "#lib/components/ui/LazyView.svelte";
   import { creationHref } from "#lib/server-links.js";
+  import { getHomelab } from "#lib/api/homelab.js";
 
   // The setup (with the AI SDK behind its notice) is only needed by a person
   // who has not been through it: its own chunk, fetched when one starts.
@@ -57,7 +58,11 @@
   }
 
   async function beginCreation(): Promise<void> {
-    await goto(creationHref("start"));
+    // With a homelab already there, the answers belong to it: the person stays
+    // on its overview instead of starting a second one. An unreadable list
+    // changes nothing: the creation keeps what it knows.
+    const home = await getHomelab().catch(() => null);
+    if (!home?.kit_deployments?.length) await goto(creationHref("start"));
     finish();
   }
 
@@ -97,6 +102,9 @@
   $effect(() => {
     const journey = onboardingStore.resolved;
     if (decided || !journey || page.url.pathname !== "/dashboard") return;
+    // The person comes from their connected server to start its setup; the
+    // questions wait for a visit without that task.
+    if (page.url.searchParams.get("phase") === "review") return;
     decided = true;
     if (
       shouldAutoStartIntroduction(readIntroduction(), {

@@ -27,6 +27,12 @@ export function moveIneligibleLabel(code: RegistryMoveIneligibleCode): string {
       return tr("applicationMove.ineligible.server_not_ready");
     case "command_channel_unfenced":
       return tr("applicationMove.ineligible.command_channel_unfenced");
+    case "relocation_unsupported":
+      return tr("applicationMove.ineligible.relocation_unsupported");
+    case "application_has_secrets":
+      return tr("applicationMove.ineligible.application_has_secrets");
+    case "application_not_cloud_eligible":
+      return tr("applicationMove.ineligible.application_not_cloud_eligible");
     default:
       return tr("applicationMove.ineligible.generic");
   }

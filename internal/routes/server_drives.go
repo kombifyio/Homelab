@@ -22,8 +22,9 @@ import (
 )
 
 // Connected drives of one server. A second backup copy on a drive the owner
-// plugged in is part of every homelab's baseline, so these routes ask only for
-// server ownership: no plan, tier or entitlement is consulted.
+// plugged in is part of every homelab's baseline, so these routes ask the owner
+// in person only for server ownership: no plan, tier or entitlement is
+// consulted (authorizeOwnerServerBackup).
 
 // Whether the drives of a server can be used at all.
 const (
@@ -214,7 +215,7 @@ func (h serverRuntimeHandlers) serverDriveAction(e *httpx.Event) error {
 	}
 	ownerID, _, _ := authenticatedUser(e)
 	ctx := e.Request.Context()
-	if err := authorizeOwnerServerOperate(ctx, h.policy, h.store, inventoryScope{tenantID: server.TenantID, ownerID: ownerID}, server.ID); err != nil {
+	if err := authorizeOwnerServerBackup(ctx, h.policy, h.store, inventoryScope{tenantID: server.TenantID, ownerID: ownerID}, server.ID); err != nil {
 		return writeInventoryHTTPError(e, err)
 	}
 	var request serverDriveActionRequest

@@ -4,18 +4,14 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"sort"
 	"strings"
 
 	commonauthflow "github.com/kombifyio/homelab/internal/gocommon/authflow"
-	"github.com/kombifyio/homelab/internal/gocommon/identity"
 	"github.com/kombifyio/homelab/internal/gocommon/oidcclient"
 
 	"github.com/kombifyio/homelab/pkg/auth/operatortenant"
 	"github.com/kombifyio/homelab/pkg/auth/testidentity"
-	"github.com/kombifyio/homelab/pkg/controlplane"
 	"github.com/kombifyio/homelab/pkg/demoguard"
-	"github.com/kombifyio/homelab/pkg/logger"
 )
 
 // orgTenantPrefix marks control-plane tenants that mirror an Auth0
@@ -23,7 +19,7 @@ import (
 const orgTenantPrefix = "org_"
 
 // personalTenantPrefix is the cross-product owner-tenant namespace minted by
-// kombify-Gateway for identities without an organization claim.
+// kombify-Gateway for every person, with or without an organization claim.
 const personalTenantPrefix = "usr:"
 
 // sharedFallbackTenantID is the single-installation default tenant. In SaaS mode no
@@ -88,9 +84,11 @@ const kombifyClaimNamespace = "https://kombify.io/"
 // cloud-login time. It resolves exactly the tenant the Gateway signs as
 // x-org-id for the same identity on /v1/homelab, so the browser session, the
 // device sign-in and every Gateway caller (Companion, Workbench, agents) land
-// in one tenant per identity and organization context: demo tenant -> test
-// identity's own tenant -> the token's organization claim (the Gateway's
-// projection, gatewayOrganizationClaim) -> owner tenant usr:<subject>.
+// in one tenant per person: demo tenant -> test identity's own tenant -> owner
+// tenant usr:<subject>, also where the token names an Auth0 organization
+// (personTenantID; the organization decides who pays, never which home is
+// meant). A tenant claim outside the org_* namespace stays as it is, as on the
+// Gateway (gatewayOrganizationClaim).
 // Stored memberships and Auth0 organization listings never pick the tenant:
 // the Gateway does not see them, so a tenant chosen from them is a tenant the
 // same person never reaches through the Gateway (platform-5oo7ft). Malformed
@@ -128,7 +126,7 @@ func v2CloudTenantResolver(configuredDefault string) commonauthflow.TenantResolv
 			if isSharedFallbackTenant(orgID, configuredDefault) {
 				return "", fmt.Errorf("an organization claim may not name the shared fallback tenant")
 			}
-			return orgID, nil
+			return personTenantID(orgID, subject), nil
 		}
 		return canonicalOwnerTenantID(subject), nil
 	}
@@ -165,6 +163,17 @@ func canonicalOwnerTenantID(subject string) string {
 	return personalTenantPrefix + subject
 }
 
+// personTenantID is the tenant of a signed-in person's own home: an Auth0
+// organization is never a home (platform-ilxzn, docs/EXECUTION_AUTHORITY.md),
+// so org_* becomes usr:<subject>. Any other tenant stays as it is. Hosted
+// sessions only: a tenant signed by the Gateway is never rewritten here.
+func personTenantID(tenantID, subject string) string {
+	if administrationOrganization.MatchString(strings.TrimSpace(tenantID)) && strings.TrimSpace(subject) != "" {
+		return canonicalOwnerTenantID(subject)
+	}
+	return tenantID
+}
+
 func isOwnerTenantID(tenantID, subject string) bool {
 	tenantID = strings.TrimSpace(tenantID)
 	subject = strings.TrimSpace(subject)
@@ -172,58 +181,4 @@ func isOwnerTenantID(tenantID, subject string) bool {
 		return false
 	}
 	return tenantID == canonicalOwnerTenantID(subject)
-}
-
-// preferredMembership picks deterministically among a user's memberships:
-// org_* tenants win, then the newest membership (list order is newest first;
-// ties broken by tenant id).
-func preferredMembership(memberships []controlplane.Membership, userID string) *controlplane.Membership {
-	if len(memberships) == 0 {
-		return nil
-	}
-	seenOrgTenants := map[string]struct{}{}
-	for _, membership := range memberships {
-		if tenantID := strings.TrimSpace(membership.TenantID); strings.HasPrefix(tenantID, orgTenantPrefix) {
-			seenOrgTenants[tenantID] = struct{}{}
-		}
-	}
-	if len(seenOrgTenants) > 1 {
-		logger.Default().Warn("org_resolution_ambiguous", "source", "memberships", "subject", userID, "count", len(seenOrgTenants))
-	}
-	sorted := make([]controlplane.Membership, len(memberships))
-	copy(sorted, memberships)
-	sort.SliceStable(sorted, func(i, j int) bool {
-		iOrg := strings.HasPrefix(strings.TrimSpace(sorted[i].TenantID), orgTenantPrefix)
-		jOrg := strings.HasPrefix(strings.TrimSpace(sorted[j].TenantID), orgTenantPrefix)
-		if iOrg != jOrg {
-			return iOrg
-		}
-		if sorted[i].UpdatedAt.Equal(sorted[j].UpdatedAt) {
-			return sorted[i].TenantID < sorted[j].TenantID
-		}
-		return sorted[i].UpdatedAt.After(sorted[j].UpdatedAt)
-	})
-	picked := sorted[0]
-	if strings.TrimSpace(picked.TenantID) == "" {
-		return nil
-	}
-	return &picked
-}
-
-// preferredOrgMembershipForIdentity is the per-request variant used for
-// legacy v2 sessions whose claims carry no tenant. It only promotes org_*
-// memberships (the default-tenant chain already covers the rest).
-func preferredOrgMembershipForIdentity(ctx context.Context, store controlplane.AuthStore, id *identity.Identity) (*controlplane.Membership, error) {
-	if store == nil || id == nil || !id.IsAuthenticated() {
-		return nil, nil
-	}
-	memberships, err := store.ListMembershipsByUser(ctx, strings.TrimSpace(id.UserID))
-	if err != nil {
-		return nil, err
-	}
-	membership := preferredMembership(memberships, id.UserID)
-	if membership == nil || !strings.HasPrefix(strings.TrimSpace(membership.TenantID), orgTenantPrefix) {
-		return nil, nil
-	}
-	return membership, nil
 }

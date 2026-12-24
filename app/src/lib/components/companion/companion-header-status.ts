@@ -12,6 +12,7 @@
  */
 import { tr } from "#lib/i18n.svelte.js";
 import type { CompanionSettingsState } from "#lib/settings/companion/controller.js";
+import type { CompanionPanelPlace } from "#lib/stores/companionPanel.svelte.js";
 
 export type CompanionTone = "ready" | "off" | "busy" | "error";
 
@@ -29,10 +30,22 @@ export interface CompanionStatus {
  */
 export function panelStatus(input: {
   enabled: boolean;
-  place: "checking" | "elsewhere" | "here";
+  place: CompanionPanelPlace;
   mounted: boolean;
   open: boolean;
+  /** This window can set up a local AI, which answers without an account. */
+  ownAi: boolean;
 }): CompanionStatus {
+  // Before the switch: it changes nothing here, on or off.
+  if (input.place === "no-account") {
+    return {
+      tone: "off",
+      label: tr("companion.header.state.unavailable"),
+      reason: input.ownAi
+        ? tr("companion.header.panel.accountOrAiReason")
+        : tr("companion.header.panel.accountReason"),
+    };
+  }
   if (!input.enabled) {
     return {
       tone: "off",

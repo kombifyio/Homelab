@@ -183,6 +183,18 @@ class AuthStore {
     return this.v2SessionActive && this.cloudUser !== null;
   }
 
+  /**
+   * The server said this is a Homelab without a kombify account: nothing that
+   * needs one (kombify AI, Kubi) can work here. False while that is unknown.
+   */
+  get withoutAccount(): boolean {
+    return (
+      this.authModeConfirmed &&
+      this.mode === "local" &&
+      this.deploymentMode === "self-hosted"
+    );
+  }
+
   get currentUser(): CloudUser | null {
     return this.cloudUser;
   }
@@ -790,13 +802,17 @@ export function sessionCheckUnconfirmed(): boolean {
 
 function v2WhoAmIToCloudUser(user: V2WhoAmIResponse): CloudUser {
   const roles = user.role ? [user.role] : [];
+  // Homelab for Windows signs this computer in before an owner exists; its
+  // reserved `.invalid` address names no person and is never shown or used.
+  const placeholder = user.email?.endsWith(".invalid") === true;
+  const email = placeholder ? "" : (user.email ?? "");
   return {
     sub: user.subject,
     orgId: user.orgId,
     tenantId: user.tenantId,
-    email: user.email ?? "",
-    email_verified: true,
-    name: user.email || user.subject,
+    email,
+    email_verified: !placeholder,
+    name: placeholder ? "" : email || user.subject,
     provider: user.provider,
     role: user.role,
     roles,

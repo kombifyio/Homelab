@@ -280,6 +280,9 @@ type nativeRelocation struct {
 	req     WorkloadRelocationRequest
 	release stackkitrelease.Release
 	receive TransferReceiveIssuer
+	// modern is a move inside one Modern Homelab; nil for every move between
+	// two deployments.
+	modern  *modernRelocation
 	outcome map[string]interface{}
 	summary map[string]interface{}
 	clock   unwindClock
@@ -339,6 +342,9 @@ func (m *nativeRelocation) dispatch(ctx context.Context, name string, node Workl
 	if parseErr != nil {
 		return nil, &typedStackKitOperationError{Operation: stackKitStepApplicationTransfer + "." + request.Step, CommandID: commandID, Err: errors.Join(dispatchErr, parseErr)}
 	}
+	if m.modern != nil && len(evidence.MemberKeyRequest) != 0 {
+		m.modern.keyRequest = evidence.MemberKeyRequest
+	}
 	if dispatchErr != nil {
 		return evidence.Document, &typedStackKitOperationError{Operation: stackKitStepApplicationTransfer + "." + request.Step, CommandID: commandID, Err: dispatchErr}
 	}
@@ -381,11 +387,16 @@ func (m *nativeRelocation) finish(err error, configuration bool) error {
 
 // issueReceive mints the receive capability of one step on the destination.
 func (m *nativeRelocation) issueReceive(ctx context.Context, step, candidateSpecHash string) ([]byte, error) {
-	dest := m.req.Destination
+	dest, sourceOwner := m.req.Destination, m.req.Source.OwnerRef
+	if m.modern != nil {
+		// Only Home takes a capability, and it names Home's own Owner as the
+		// source: the Cloud server has none.
+		dest, sourceOwner = m.modern.home, m.modern.home.OwnerRef
+	}
 	capability, err := m.receive.IssueTransferReceive(ctx, advancedissuer.Request{
 		TenantID: m.req.TenantID, DeploymentID: dest.StackID, StackID: dest.StackKitInstanceID, OwnerRef: dest.OwnerRef,
 		Operations: []string{wire.OperationApplicationTransferReceive}, TTL: time.Duration(wire.TransferReceiveMaxLifetimeSeconds) * time.Second,
-	}, wire.TransferReceive{CandidateSpecHash: candidateSpecHash, SourceOwnerRef: m.req.Source.OwnerRef, Step: step})
+	}, wire.TransferReceive{CandidateSpecHash: candidateSpecHash, SourceOwnerRef: sourceOwner, Step: step})
 	if err != nil {
 		return nil, &AdvancedPrerequisiteError{Prerequisite: "the application-transfer.receive capability", Err: err}
 	}
@@ -469,6 +480,10 @@ func runNativeWorkloadRelocation(ctx context.Context, cfg StackKitLifecycleConfi
 		m.outcome["reason_code"], m.outcome["state"] = "stackkits_release_too_old", "preflight_failed"
 		return m.finish(&AdvancedOperationUnavailableError{Operation: operation, Err: err}, true)
 	}
+	if err := m.prepareModernRelocation(catalog); err != nil {
+		m.outcome["reason_code"], m.outcome["state"] = "stackkits_release_too_old", "preflight_failed"
+		return m.finish(err, true)
+	}
 	receive, ok := cfg.AdvancedIssuer.(TransferReceiveIssuer)
 	if !ok || cfg.AdvancedIssuer == nil {
 		m.outcome["reason_code"], m.outcome["state"] = "advanced_prerequisite_missing", "preflight_failed"
@@ -522,41 +537,15 @@ func runNativeWorkloadRelocation(ctx context.Context, cfg StackKitLifecycleConfi
 	}
 
 	// 2. The destination authors the receiving candidate from that
-	// configuration (nothing changes).
+	// configuration (nothing changes). Inside one Modern Homelab Home authors
+	// the same StackSpec with the new placement instead.
 	job.setStep("stackkit_transfer_candidate")
 	q.UpdateProgress(job.ID, 10, "Preparing the destination server for the move")
-	candidateRequest := stackkitcommand.ApplicationTransferRequest{Step: stackkitcommand.TransferStepCandidate, PortableConfiguration: exported, PresignedRelay: presignedRelay}
-	if req.UseCase != "" {
-		candidateRequest.UseCase = req.UseCase
-	} else {
-		candidateRequest.Workloads = req.Workloads
+	author := m.authorReceiving
+	if m.modern != nil {
+		author = m.authorRelocation
 	}
-	authored, err := m.dispatch(ctx, "candidate", req.Destination, candidateRequest, nil)
-	if err != nil {
-		m.outcome["state"] = "preflight_failed"
-		return m.finish(err, false)
-	}
-	var candidate struct {
-		APIVersion       string          `json:"apiVersion"`
-		SpecHash         string          `json:"specHash"`
-		PreviousSpecHash string          `json:"previousSpecHash"`
-		Outcome          string          `json:"outcome"`
-		RuntimeApplied   bool            `json:"runtimeApplied"`
-		PreviousSpec     json.RawMessage `json:"previousCanonicalSpec"`
-		CandidateSpec    json.RawMessage `json:"candidate_spec"`
-	}
-	if json.Unmarshal(authored, &candidate) != nil || candidate.APIVersion != "stackkit.intent-change/v1" || candidate.Outcome != "candidate" || candidate.RuntimeApplied ||
-		!strings.HasPrefix(candidate.SpecHash, "sha256:") || !strings.HasPrefix(candidate.PreviousSpecHash, "sha256:") || len(candidate.CandidateSpec) == 0 {
-		m.outcome["state"] = "preflight_failed"
-		return m.finish(fmt.Errorf("the destination did not author a receiving candidate"), false)
-	}
-	added, err := addedTransferWorkloads(candidate.PreviousSpec, candidate.CandidateSpec)
-	if err == nil && len(req.Workloads) != 0 && !sameWorkloads(added, req.Workloads) {
-		err = fmt.Errorf("the application belongs to a use case with other applications; move the whole use case")
-	}
-	if err == nil && !sameWorkloads(added, configuration.Workloads) {
-		err = fmt.Errorf("the receiving candidate adds other applications than the source portable configuration names")
-	}
+	candidate, added, err := author(ctx, configuration, exported, presignedRelay)
 	if err != nil {
 		m.outcome["state"] = "preflight_failed"
 		return m.finish(err, false)
@@ -566,16 +555,16 @@ func runNativeWorkloadRelocation(ctx context.Context, cfg StackKitLifecycleConfi
 	// 3. The destination persists and generates the candidate under its admit
 	// grant and issues the signed destination admission.
 	docs := transferDocuments{operation: job.ID, portableConfiguration: configuration.Configuration, portableConfigurationDigest: configuration.PortableConfigurationDigest}
-	capability, err := m.issueReceive(ctx, "admit", candidate.SpecHash)
-	if err != nil {
+	job.setStep("stackkit_transfer_admit")
+	var missing *AdvancedPrerequisiteError
+	docs.admission, err = m.admitDestination(ctx, candidate, configuration.PortableConfigurationDigest)
+	if errors.As(err, &missing) {
 		m.outcome["state"], m.outcome["reason_code"] = "preflight_failed", "advanced_prerequisite_missing"
 		return m.finish(err, true)
 	}
-	job.setStep("stackkit_transfer_admit")
-	docs.admission, err = m.dispatch(ctx, "admit", req.Destination, stackkitcommand.ApplicationTransferRequest{Step: stackkitcommand.TransferStepTarget, CandidateSpec: candidate.CandidateSpec, ExpectedSpecHash: candidate.PreviousSpecHash, SourceOwner: req.Source.OwnerRef, PortableConfigurationDigest: configuration.PortableConfigurationDigest}, capability)
 	if err != nil {
 		m.outcome["state"] = "preflight_failed"
-		return m.finish(err, false)
+		return m.finish(errors.Join(err, m.withdraw(ctx, "")), false)
 	}
 	var admission struct {
 		APIVersion  string `json:"apiVersion"`
@@ -688,7 +677,8 @@ func runNativeWorkloadRelocation(ctx context.Context, cfg StackKitLifecycleConfi
 	job.setStep("stackkit_transfer_prepare")
 	q.UpdateProgress(job.ID, 60, "Preparing the applications on the destination server")
 	received := m.receivedRequest(docs)
-	if capability, err = m.issueReceive(ctx, "prepare", candidate.SpecHash); err == nil {
+	capability, err := m.receiveGrant(ctx, "prepare", candidate.SpecHash)
+	if err == nil {
 		received.Step = stackkitcommand.TransferStepPrepare
 		_, err = m.dispatch(ctx, "prepare", req.Destination, received, capability)
 	}
@@ -697,20 +687,12 @@ func runNativeWorkloadRelocation(ctx context.Context, cfg StackKitLifecycleConfi
 	}
 	job.setStep("stackkit_transfer_apply")
 	q.UpdateProgress(job.ID, 70, "Starting the applications on the destination server")
-	apply := req.step(req.Destination, StackKitLifecycleApply)
-	applied, err := planStackKitLifecycleApply(ctx, cfg.Sender, job.ID+"-destination", apply, release)
-	if err == nil && applied != docs.plan {
-		err = fmt.Errorf("the destination plan changed after its admission")
-	}
-	if err == nil {
-		_, _, err = dispatchTypedStackKitOperation(ctx, cfg.Sender, job.ID+"-destination", apply, release, func(command *agentpb.StackKitCommand) { command.ExpectedPlanHash = docs.plan })
-	}
-	if err != nil {
+	if err = m.applyNode(ctx, unwindSideDestination, req.Destination, docs.plan); err != nil {
 		return m.finish(m.unwindInRun(ctx, err), false)
 	}
 	job.setStep("stackkit_transfer_import")
 	q.UpdateProgress(job.ID, 80, "Moving the data into the destination applications")
-	if capability, err = m.issueReceive(ctx, "import", candidate.SpecHash); err != nil {
+	if capability, err = m.receiveGrant(ctx, "import", candidate.SpecHash); err != nil {
 		return m.finish(m.unwindInRun(ctx, err), false)
 	}
 	// The import is never repeated. Its dispatch is durable first, so an
@@ -739,28 +721,127 @@ func runNativeWorkloadRelocation(ctx context.Context, cfg StackKitLifecycleConfi
 		return m.finish(err, false)
 	}
 
+	// Inside one Modern Homelab the saved setup follows the application now:
+	// it runs on the destination whatever the source still has to do.
+	recordErr := m.recordPlacement(ctx)
+
 	// 6. Only now is the source retired: its selection leaves the desired
 	// intent, it stays stopped and its data is retained.
 	job.setStep("stackkit_transfer_finish")
 	q.UpdateProgress(job.ID, 90, "Retiring the applications on the source server; their data is kept")
-	finished, err := m.retire(ctx, req.Source, "finish", stackkitcommand.ApplicationTransferRequest{Step: stackkitcommand.TransferStepFinish, SourceReceipt: docs.receipt, TargetOutcome: docs.outcome, DestinationFingerprint: docs.destFP}, docs)
+	finished, err := m.retireSource(ctx, docs)
 	if err != nil {
 		m.outcome["state"] = "moved_source_retirement_pending"
-		return m.finish(fmt.Errorf("the applications run on the destination; the source stays stopped with its data until it is retired: %w", err), false)
+		return m.finish(errors.Join(fmt.Errorf("the applications run on the destination; the source stays stopped with its data until it is retired: %w", err), recordErr), false)
 	}
 	var source struct {
 		SourceState string `json:"sourceState"`
 	}
 	_ = json.Unmarshal(finished, &source)
 	m.outcome["state"], m.outcome["source_state"] = "moved", source.SourceState
+	if err := m.settlePlacement(ctx, recordErr); err != nil {
+		return m.finish(err, false)
+	}
 	q.UpdateProgress(job.ID, 100, "The applications run on the destination server")
 	return m.finish(nil, false)
+}
+
+// receivingCandidate is the StackSpec the destination receives the
+// applications under and the one it replaces.
+type receivingCandidate struct {
+	SpecHash         string
+	PreviousSpecHash string
+	Spec             json.RawMessage
+}
+
+// authorReceiving has the destination of a move between two deployments
+// author its own StackSpec with the applications added.
+func (m *nativeRelocation) authorReceiving(ctx context.Context, configuration stackkitcommand.ApplicationTransferConfiguration, exported json.RawMessage, presignedRelay bool) (receivingCandidate, []string, error) {
+	req := m.req
+	refuse := func(err error) (receivingCandidate, []string, error) { return receivingCandidate{}, nil, err }
+	request := stackkitcommand.ApplicationTransferRequest{Step: stackkitcommand.TransferStepCandidate, PortableConfiguration: exported, PresignedRelay: presignedRelay}
+	if req.UseCase != "" {
+		request.UseCase = req.UseCase
+	} else {
+		request.Workloads = req.Workloads
+	}
+	authored, err := m.dispatch(ctx, "candidate", req.Destination, request, nil)
+	if err != nil {
+		return refuse(err)
+	}
+	var candidate struct {
+		APIVersion       string          `json:"apiVersion"`
+		SpecHash         string          `json:"specHash"`
+		PreviousSpecHash string          `json:"previousSpecHash"`
+		Outcome          string          `json:"outcome"`
+		RuntimeApplied   bool            `json:"runtimeApplied"`
+		PreviousSpec     json.RawMessage `json:"previousCanonicalSpec"`
+		CandidateSpec    json.RawMessage `json:"candidate_spec"`
+	}
+	if json.Unmarshal(authored, &candidate) != nil || candidate.APIVersion != "stackkit.intent-change/v1" || candidate.Outcome != "candidate" || candidate.RuntimeApplied ||
+		!strings.HasPrefix(candidate.SpecHash, "sha256:") || !strings.HasPrefix(candidate.PreviousSpecHash, "sha256:") || len(candidate.CandidateSpec) == 0 {
+		return refuse(fmt.Errorf("the destination did not author a receiving candidate"))
+	}
+	added, err := addedTransferWorkloads(candidate.PreviousSpec, candidate.CandidateSpec)
+	if err == nil && len(req.Workloads) != 0 && !sameWorkloads(added, req.Workloads) {
+		err = fmt.Errorf("the application belongs to a use case with other applications; move the whole use case")
+	}
+	if err == nil && !sameWorkloads(added, configuration.Workloads) {
+		err = fmt.Errorf("the receiving candidate adds other applications than the source portable configuration names")
+	}
+	if err != nil {
+		return refuse(err)
+	}
+	return receivingCandidate{SpecHash: candidate.SpecHash, PreviousSpecHash: candidate.PreviousSpecHash, Spec: candidate.CandidateSpec}, added, nil
+}
+
+// admitDestination has the destination persist and generate the candidate
+// and issue its signed admission. A managed destination does so under its
+// admit grant.
+func (m *nativeRelocation) admitDestination(ctx context.Context, candidate receivingCandidate, configurationDigest string) (json.RawMessage, error) {
+	request := stackkitcommand.ApplicationTransferRequest{Step: stackkitcommand.TransferStepTarget, CandidateSpec: candidate.Spec, ExpectedSpecHash: candidate.PreviousSpecHash,
+		SourceOwner: m.req.Source.OwnerRef, PortableConfigurationDigest: configurationDigest}
+	if m.modern != nil {
+		request.Step, request.Member = stackkitcommand.TransferStepRelocateTarget, m.modern.toCloud
+		if m.modern.toCloud {
+			if err := m.admitCloudCandidate(ctx, candidate); err != nil {
+				return nil, err
+			}
+		}
+	}
+	capability, err := m.receiveGrant(ctx, "admit", candidate.SpecHash)
+	if err != nil {
+		return nil, err
+	}
+	return m.dispatch(ctx, "admit", m.req.Destination, request, capability)
+}
+
+// receiveGrant is the capability of one receiving step, or nil on the joined
+// Cloud server of a Modern Homelab, which takes none.
+func (m *nativeRelocation) receiveGrant(ctx context.Context, step, candidateSpecHash string) ([]byte, error) {
+	if m.modern != nil && m.modern.toCloud {
+		return nil, nil
+	}
+	return m.issueReceive(ctx, step, candidateSpecHash)
+}
+
+// applyNode applies the plan a node already generated, and only that plan.
+func (m *nativeRelocation) applyNode(ctx context.Context, name string, node WorkloadRelocationNode, plan string) error {
+	return relocationApply(ctx, m.cfg.Sender, m.job.ID+"-"+name, m.req, node, m.release, plan)
+}
+
+// retireSource ends the move on its source.
+func (m *nativeRelocation) retireSource(ctx context.Context, docs transferDocuments) (json.RawMessage, error) {
+	if m.modern != nil {
+		return m.retireRelocated(ctx, docs)
+	}
+	return m.retire(ctx, m.req.Source, "finish", stackkitcommand.ApplicationTransferRequest{Step: stackkitcommand.TransferStepFinish, SourceReceipt: docs.receipt, TargetOutcome: docs.outcome, DestinationFingerprint: docs.destFP}, docs)
 }
 
 // receivedRequest is the common admission of the receiving steps.
 func (m *nativeRelocation) receivedRequest(docs transferDocuments) stackkitcommand.ApplicationTransferRequest {
 	return stackkitcommand.ApplicationTransferRequest{SourceReceipt: docs.receipt, SourceOwner: m.req.Source.OwnerRef, SourceFingerprint: docs.sourceFP,
-		TransferID: docs.transferID, ArchiveSHA256: docs.archive, ExpectedPlanHash: docs.plan}
+		TransferID: docs.transferID, ArchiveSHA256: docs.archive, ExpectedPlanHash: docs.plan, Member: m.modern != nil && m.modern.toCloud}
 }
 
 // retire runs the source's finish step. A managed node first names the exact
@@ -783,6 +864,9 @@ func (m *nativeRelocation) retire(ctx context.Context, node WorkloadRelocationNo
 	scope := *denial.TransferRetirement
 	if scope.TransferID != docs.transferID || scope.Role != unwindSideSource || scope.OperationID != docs.receiptOperation() {
 		return nil, fmt.Errorf("the node asked to retire another transfer")
+	}
+	if m.modern != nil && scope.CandidateSpecHash != m.modern.candidate.SpecHash {
+		return nil, fmt.Errorf("the node asked to adopt another StackSpec than this move's")
 	}
 	digest := sha256.Sum256(docs.outcome)
 	if scope.OutcomeDigest != "sha256:"+hex.EncodeToString(digest[:]) {
@@ -925,8 +1009,17 @@ func (m *nativeRelocation) interruptedUnwind(err, cause error) error {
 }
 
 // withdraw returns an unused destination admission and the intent it
-// replaced. It never touches a consumed admission.
+// replaced. It never touches a consumed admission. A Cloud server that took
+// Home's admission of the move's StackSpec returns to the prior one.
 func (m *nativeRelocation) withdraw(ctx context.Context, nonce string) error {
+	err := m.withdrawAdmission(ctx, nonce)
+	if m.modern == nil || !m.modern.cloudChanged {
+		return err
+	}
+	return errors.Join(err, m.returnCloud(ctx))
+}
+
+func (m *nativeRelocation) withdrawAdmission(ctx context.Context, nonce string) error {
 	if nonce == "" {
 		return nil
 	}

@@ -195,6 +195,9 @@ func normalizeNativeWorkloadRelocationRequest(req WorkloadRelocationRequest) (Wo
 			return req, fmt.Errorf("both nodes need their enrolled Advanced Owner and StackKit instance")
 		}
 	}
+	if req.insideModernHomelab() {
+		return req, validateModernRelocation(req)
+	}
 	if req.Source.OwnerRef == req.Destination.OwnerRef && req.Source.NodeRef == req.Destination.NodeRef && req.Source.StackKitInstanceID == req.Destination.StackKitInstanceID {
 		return req, fmt.Errorf("source and destination must be different StackKit nodes")
 	}

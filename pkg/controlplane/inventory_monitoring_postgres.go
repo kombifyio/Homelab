@@ -15,7 +15,8 @@ import (
 // read would not return.
 const monitoringVisibleServers = `
 	SELECT servers.id, servers.created_at, servers.stack_id, servers.worker_id,
-		COALESCE(NULLIF(btrim(servers.display_name), ''), servers.name) AS label
+		COALESCE(NULLIF(btrim(servers.display_name), ''), servers.name) AS label,
+		servers.metadata_json->>'spec_node_id' AS spec_node_id
 	FROM servers
 	WHERE servers.tenant_id = $1 AND ($2 = '' OR servers.owner_subject_id = $2)
 		AND (NULLIF(btrim(servers.stack_id), '') IS NULL OR EXISTS (
@@ -275,17 +276,17 @@ func (s *PostgresStore) ListInventoryBackupFacts(ctx context.Context, scope Inve
 				sch.cadence, sch.enabled, sch.last_run_at, sch.next_due_at,
 				sch.remote_copy_denied_at, sch.remote_copy_denied_reason,
 				`+remoteCopyColumns+`,
-				COALESCE(w.hostname, ''), COALESCE(st.config_json #>> ARRAY[$5, 'stackkit'], '')
+				COALESCE(NULLIF(btrim(v.spec_node_id), ''), w.hostname, ''), COALESCE(st.config_json #>> ARRAY[$5, 'stackkit'], '')
 			FROM (`+monitoringVisibleServers+` AND ($4 = '' OR servers.id = $4)
 				ORDER BY servers.created_at, servers.id LIMIT $3) v
 			LEFT JOIN workers w ON w.id = v.worker_id
 			LEFT JOIN stacks st ON st.tenant_id = $1 AND st.id = v.stack_id
 			LEFT JOIN stack_backup_usage u ON u.tenant_id = $1 AND u.stack_id = v.stack_id
 				AND u.node_ref = CASE WHEN COALESCE(st.config_json #>> ARRAY[$5, 'stackkit'], '') = 'modern-homelab'
-					THEN COALESCE(w.hostname, '') ELSE '' END
+					THEN COALESCE(NULLIF(btrim(v.spec_node_id), ''), w.hostname, '') ELSE '' END
 			LEFT JOIN stack_backup_schedules sch ON sch.tenant_id = $1 AND sch.stack_id = v.stack_id
 				AND sch.node_ref = CASE WHEN COALESCE(st.config_json #>> ARRAY[$5, 'stackkit'], '') = 'modern-homelab'
-					THEN COALESCE(w.hostname, '') ELSE '' END
+					THEN COALESCE(NULLIF(btrim(v.spec_node_id), ''), w.hostname, '') ELSE '' END
 			ORDER BY v.created_at, v.id
 		`, tenantID, ownerID, InventoryMonitoringServerLimit, serverID, StackKitRolloutBindingKey)
 		if queryErr != nil {
@@ -299,15 +300,15 @@ func (s *PostgresStore) ListInventoryBackupFacts(ctx context.Context, scope Inve
 			var cadence, deniedReason sql.NullString
 			var enabled sql.NullBool
 			var remote remoteCopyRow
-			var hostname, kit string
+			var nodeRef, kit string
 			if scanErr := rows.Scan(append([]any{&fact.ServerID, &fact.StackID, &fact.WorkerID,
 				&storedBytes, &measuredAt, &cadence, &enabled, &lastRunAt, &nextDueAt,
-				&deniedAt, &deniedReason}, append(remote.columns(), &hostname, &kit)...)...); scanErr != nil {
+				&deniedAt, &deniedReason}, append(remote.columns(), &nodeRef, &kit)...)...); scanErr != nil {
 				return scanErr
 			}
 			// The joins above already matched this server's own store node:
 			// each server reports only its own copy, schedule and bytes.
-			serverNodes = append(serverNodes, serverStoreNodeRef(kit, hostname))
+			serverNodes = append(serverNodes, serverStoreNodeRef(kit, nodeRef))
 			fact.OffsiteConfigured = remote.hasCopy
 			if fact.RemoteCopy, queryErr = remote.fact(cadence.String, nextDueAt); queryErr != nil {
 				return queryErr

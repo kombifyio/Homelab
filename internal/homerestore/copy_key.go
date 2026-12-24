@@ -118,17 +118,18 @@ func readCopyKeyFacts(ctx context.Context, tx *sql.Tx, home Home) (*copyKeyFacts
 	err = tx.QueryRowContext(ctx, `
 		SELECT b.copy_running_since, b.copy_failed_at, CASE WHEN b.enabled THEN b.next_due_at END, b.copy_error,
 			EXISTS (SELECT 1 FROM jobs j WHERE j.tenant_id = b.tenant_id AND j.stack_id = b.stack_id
-				AND j.type = $3 AND j.state NOT IN ('completed', 'failed', 'cancelled')),
+				AND j.type = $3 AND j.state NOT IN ('completed', 'failed', 'cancelled')
+				AND (b.node_ref = '' OR j.id = b.copy_job_id)),
 			(SELECT o.own_access_expires_at FROM stack_backup_stores o WHERE o.tenant_id = b.tenant_id AND o.stack_id = b.stack_id AND o.node_ref = b.node_ref
 				AND o.own_access_token_id <> '' AND o.own_access_expires_at > now()),
 			EXISTS (SELECT 1 FROM stack_home_restores r WHERE r.tenant_id = b.tenant_id AND r.stack_id = b.stack_id AND r.node_ref = b.node_ref
 				AND r.store_wiped_at IS NULL AND NOT r.store_given_up)
-		FROM stack_backup_schedules b WHERE b.tenant_id = $1 AND b.stack_id = $2 AND b.node_ref = ''
-	`, home.TenantID, home.StackID, string(jobs.JobTypeBackup)).Scan(&k.runningSince, &k.failedAt, &k.nextDue, &k.copyError, &k.copying, &k.ownAccessUntil, &k.kept)
+		FROM stack_backup_schedules b WHERE b.tenant_id = $1 AND b.stack_id = $2 AND b.node_ref = $4
+	`, home.TenantID, home.StackID, string(jobs.JobTypeBackup), f.nodeRef).Scan(&k.runningSince, &k.failedAt, &k.nextDue, &k.copyError, &k.copying, &k.ownAccessUntil, &k.kept)
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return nil, fmt.Errorf("read the copies of the home: %w", err)
 	}
-	if k.former, err = backupstore.FormerStoresLeft(ctx, tx, home.TenantID, home.StackID); err != nil {
+	if k.former, err = backupstore.FormerStoresLeft(ctx, tx, home.TenantID, home.StackID, f.nodeRef); err != nil {
 		return nil, fmt.Errorf("read the former stores of the home: %w", err)
 	}
 	return k, nil
@@ -137,7 +138,7 @@ func readCopyKeyFacts(ctx context.Context, tx *sql.Tx, home Home) (*copyKeyFacts
 func (k *copyKeyFacts) ownHardware() bool { return k.modern || k.serverKey }
 
 func (k *copyKeyFacts) holder() string {
-	if k.ownKey || k.ownHardware() {
+	if k.ownKey || k.serverKey || (k.modern && k.nodeRef == modernHomeNodeRef) {
 		return keyHeldByOwner
 	}
 	return keyHeldByKombify
@@ -263,7 +264,7 @@ func (s *Service) ChangeCopyKey(ctx context.Context, home Home, holder, idempote
 	err := s.withTenant(ctx, home.TenantID, func(tx *sql.Tx) (err error) {
 		// One change or restore after the other, and no job starts a copy
 		// meanwhile. What was true before the server was asked has to be true still.
-		if err = lockHome(ctx, tx, home); err != nil {
+		if _, err = lockHome(ctx, tx, home); err != nil {
 			return err
 		}
 		if k, err = readCopyKeyFacts(ctx, tx, home); err != nil {
@@ -308,16 +309,18 @@ func (s *Service) ChangeCopyKey(ctx context.Context, home Home, holder, idempote
 	return view, nil
 }
 
-func lockHome(ctx context.Context, tx *sql.Tx, home Home) error {
-	for _, statement := range []string{
-		`SELECT 1 FROM stacks WHERE tenant_id = $1 AND id = $2 FOR UPDATE`,
-		`SELECT 1 FROM stack_backup_schedules WHERE tenant_id = $1 AND stack_id = $2 AND node_ref = '' FOR UPDATE`,
-	} {
-		if _, err := tx.ExecContext(ctx, statement, home.TenantID, home.StackID); err != nil {
-			return err
-		}
+func lockHome(ctx context.Context, tx *sql.Tx, home Home) (string, error) {
+	if _, err := tx.ExecContext(ctx, `SELECT 1 FROM stacks WHERE tenant_id = $1 AND id = $2 FOR UPDATE`, home.TenantID, home.StackID); err != nil {
+		return "", err
 	}
-	return nil
+	_, nodeRef, _, err := resolveCopyNode(ctx, tx, home)
+	if err != nil {
+		return "", err
+	}
+	if _, err := tx.ExecContext(ctx, `SELECT 1 FROM stack_backup_schedules WHERE tenant_id = $1 AND stack_id = $2 AND node_ref = $3 FOR UPDATE`, home.TenantID, home.StackID, nodeRef); err != nil {
+		return "", err
+	}
+	return nodeRef, nil
 }
 
 // closeFormerStore ends the access a server once had to the store of before a
@@ -358,10 +361,11 @@ type CopyTarget struct {
 // lost its key. It ends the access made before and is proven to work before it is
 // returned. A home whose key kombify holds is restored by kombify instead.
 func (s *Service) OpenCopyAccess(ctx context.Context, home Home, earlier bool) (*CopyAccess, error) {
-	var bucket, endpoint, former string
+	var bucket, endpoint, former, nodeRef string
 	var claimed time.Time
 	if err := s.withTenant(ctx, home.TenantID, func(tx *sql.Tx) error {
-		if err := lockHome(ctx, tx, home); err != nil {
+		var err error
+		if nodeRef, err = lockHome(ctx, tx, home); err != nil {
 			return err
 		}
 		k, err := readCopyKeyFacts(ctx, tx, home)
@@ -382,8 +386,8 @@ func (s *Service) OpenCopyAccess(ctx context.Context, home Home, earlier bool) (
 			return &Refusal{Reason: ReasonCopyWithoutRecord}
 		}
 		err = tx.QueryRowContext(ctx, `UPDATE stack_backup_stores SET own_access_claimed_at = now()
-			WHERE tenant_id = $1 AND stack_id = $2 AND node_ref = '' AND (own_access_claimed_at IS NULL OR own_access_claimed_at < now() - make_interval(secs => $3))
-			RETURNING own_access_token_id, own_access_claimed_at`, home.TenantID, home.StackID, ownAccessPause.Seconds()).Scan(&former, &claimed)
+			WHERE tenant_id = $1 AND stack_id = $2 AND node_ref = $4 AND (own_access_claimed_at IS NULL OR own_access_claimed_at < now() - make_interval(secs => $3))
+			RETURNING own_access_token_id, own_access_claimed_at`, home.TenantID, home.StackID, ownAccessPause.Seconds(), nodeRef).Scan(&former, &claimed)
 		if errors.Is(err, sql.ErrNoRows) {
 			return &Refusal{Reason: ReasonAccessJustMade}
 		}
@@ -393,7 +397,7 @@ func (s *Service) OpenCopyAccess(ctx context.Context, home Home, earlier bool) (
 	}
 	ctx, cancel := context.WithTimeout(ctx, AccessLimit)
 	defer cancel()
-	if err := s.endCopyAccess(ctx, home, former); err != nil {
+	if err := s.endCopyAccess(ctx, home, nodeRef, former); err != nil {
 		return nil, err
 	}
 	access, err := s.provider.IssueReadAccess(ctx, bucket, endpoint, ownAccessLifetime)
@@ -401,7 +405,7 @@ func (s *Service) OpenCopyAccess(ctx context.Context, home Home, earlier bool) (
 		if err = backupstore.AwaitReadAccess(ctx, bucket, endpoint, access); err == nil {
 			err = s.withTenant(ctx, home.TenantID, func(tx *sql.Tx) error {
 				return exactlyOne(tx.ExecContext(ctx, `UPDATE stack_backup_stores SET own_access_token_id = $4, own_access_expires_at = $5
-					WHERE tenant_id = $1 AND stack_id = $2 AND node_ref = '' AND own_access_claimed_at = $3`, home.TenantID, home.StackID, claimed, access.TokenID, access.ExpiresAt))
+					WHERE tenant_id = $1 AND stack_id = $2 AND node_ref = $6 AND own_access_claimed_at = $3`, home.TenantID, home.StackID, claimed, access.TokenID, access.ExpiresAt, nodeRef))
 			})
 		}
 		if err != nil {
@@ -412,10 +416,10 @@ func (s *Service) OpenCopyAccess(ctx context.Context, home Home, earlier bool) (
 	case errors.Is(err, backupstore.ErrStoreEmpty):
 		return nil, &Refusal{Reason: ReasonNoCopy}
 	case err != nil:
-		slog.WarnContext(ctx, "copy_key_access_not_issued", "stack_id", home.StackID, "error", err)
+		slog.WarnContext(ctx, "copy_key_access_not_issued", "stack_id", home.StackID, "node_ref", nodeRef, "error", err)
 		return nil, &Refusal{Reason: ReasonCopyNotReadable}
 	}
-	slog.InfoContext(ctx, "copy_key_access_issued", "stack_id", home.StackID, "earlier", earlier, "expires_at", access.ExpiresAt)
+	slog.InfoContext(ctx, "copy_key_access_issued", "stack_id", home.StackID, "node_ref", nodeRef, "earlier", earlier, "expires_at", access.ExpiresAt)
 	return &CopyAccess{ExpiresAt: access.ExpiresAt, Target: CopyTarget{Endpoint: endpoint, Bucket: bucket, Region: "auto",
 		AccessKeyID: access.AccessKeyID, SecretAccessKey: access.SecretAccessKey}}, nil
 }
@@ -423,13 +427,14 @@ func (s *Service) OpenCopyAccess(ctx context.Context, home Home, earlier bool) (
 // EndCopyAccess ends the access the Owner has to the copies, if there is one, and
 // one that is just being made: that one finds its claim moved and is revoked.
 func (s *Service) EndCopyAccess(ctx context.Context, home Home) (*CopyKeyView, error) {
-	var token string
+	var token, nodeRef string
 	if err := s.withTenant(ctx, home.TenantID, func(tx *sql.Tx) error {
-		if err := lockHome(ctx, tx, home); err != nil {
+		var err error
+		if nodeRef, err = lockHome(ctx, tx, home); err != nil {
 			return err
 		}
-		err := tx.QueryRowContext(ctx, `UPDATE stack_backup_stores SET own_access_claimed_at = own_access_claimed_at - interval '1 microsecond'
-			WHERE tenant_id = $1 AND stack_id = $2 AND node_ref = '' RETURNING own_access_token_id`, home.TenantID, home.StackID).Scan(&token)
+		err = tx.QueryRowContext(ctx, `UPDATE stack_backup_stores SET own_access_claimed_at = own_access_claimed_at - interval '1 microsecond'
+			WHERE tenant_id = $1 AND stack_id = $2 AND node_ref = $3 RETURNING own_access_token_id`, home.TenantID, home.StackID, nodeRef).Scan(&token)
 		if errors.Is(err, sql.ErrNoRows) {
 			return nil
 		}
@@ -437,13 +442,13 @@ func (s *Service) EndCopyAccess(ctx context.Context, home Home) (*CopyKeyView, e
 	}); err != nil {
 		return nil, err
 	}
-	if err := s.endCopyAccess(ctx, home, token); err != nil {
+	if err := s.endCopyAccess(ctx, home, nodeRef, token); err != nil {
 		return nil, err
 	}
 	return s.ReadCopyKey(ctx, home)
 }
 
-func (s *Service) endCopyAccess(ctx context.Context, home Home, token string) error {
+func (s *Service) endCopyAccess(ctx context.Context, home Home, nodeRef, token string) error {
 	if token == "" {
 		return nil
 	}
@@ -452,7 +457,7 @@ func (s *Service) endCopyAccess(ctx context.Context, home Home, token string) er
 	}
 	return s.withTenant(ctx, home.TenantID, func(tx *sql.Tx) error {
 		_, err := tx.ExecContext(ctx, `UPDATE stack_backup_stores SET own_access_token_id = '', own_access_expires_at = NULL
-			WHERE tenant_id = $1 AND stack_id = $2 AND node_ref = '' AND own_access_token_id = $3`, home.TenantID, home.StackID, token)
+			WHERE tenant_id = $1 AND stack_id = $2 AND node_ref = $4 AND own_access_token_id = $3`, home.TenantID, home.StackID, token, nodeRef)
 		return err
 	})
 }

@@ -83,7 +83,9 @@
     {:else if creation.waitingForManagedRuntime}
       {tr("ui.stacksCreatingCreationProgress.nodeProvisioningIsStillIn")}
     {:else if creation.agentPairingWaiting}
-      {tr("ui.stacksCreatingCreationProgress.runThePairingCommand")}
+      {creation.connectAddressMissing
+        ? tr("creation.next.connectHeadline")
+        : tr("ui.stacksCreatingCreationProgress.runThePairingCommand")}
     {:else}
       <span class="sr-only">{tr("creation.header.running")}</span>
       <span aria-hidden="true">
@@ -109,7 +111,9 @@
     {#if creation.waitingForManagedRuntime}
       {tr("ui.stacksCreatingCreationProgress.theNextManagedRuntimeCheck")}
     {:else if creation.agentPairingWaiting}
-      {tr("ui.stacksCreatingCreationProgress.theRegistrationRequestIsReady")}
+      {#if !creation.connectAddressMissing}
+        {tr("ui.stacksCreatingCreationProgress.theRegistrationRequestIsReady")}
+      {/if}
     {:else if creation.hasFailed}
       {tr("ui.stacksCreatingCreationProgress.failedSubtitle")}
     {:else if creation.isComplete && creation.modernOutcome}

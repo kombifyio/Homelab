@@ -496,8 +496,8 @@ func (h crudRouteHandlers) writeManagedCreateAdmissionError(e *httpx.Event, stac
 	if errors.As(err, &createBlocked) {
 		details["reason_code"] = createBlocked.ReasonCode
 		details["refusal_class"] = unifier.RefusalClassUnavailableProvider
-		details["retryable"] = false
-		return httpx.Error(e, http.StatusServiceUnavailable, ksapi.ErrCodeUnavailable, "New managed servers are temporarily paused for this provider", details)
+		details["retryable"] = createBlocked.LocationUnavailable()
+		return httpx.Error(e, http.StatusServiceUnavailable, ksapi.ErrCodeUnavailable, createBlocked.PublicMessage(), details)
 	}
 	details["refusal_class"] = unifier.RefusalClassUnavailableProvider
 	switch {

@@ -16,6 +16,14 @@ const DefaultWorkspace = "/opt/stackkit"
 // SpecPath is the StackSpec the public installer writes into the folder.
 const SpecPath = "stack-spec.yaml"
 
+// The names a rollout by Homelab gives the StackSpec of a home on its server.
+// The address-bound document replaces the one it was made from, which stays in
+// the folder.
+const (
+	AddressBoundSpecPath = "stack-spec.address-bound.v2.json"
+	CanonicalSpecPath    = "stack-spec.v2.json"
+)
+
 // AccessManifest is the record StackKits writes after a completed apply,
 // relative to the folder.
 const AccessManifest = ".stackkit/access.json"
@@ -56,6 +64,9 @@ type Observation struct {
 	// PlanHash is the plan that apply ran. It is empty when the Guard does not
 	// report one a governed action could be approved for.
 	PlanHash string `json:"plan_hash,omitempty"`
+	// SpecPath names the StackSpec of a found home when it is not the one the
+	// public installer writes. Only a rollout by Homelab leaves such a home.
+	SpecPath string `json:"spec_path,omitempty"`
 }
 
 var (
@@ -89,6 +100,13 @@ func (o Observation) Normalize() (Observation, bool) {
 		}
 		if !planHashPattern.MatchString(o.PlanHash) {
 			o.PlanHash = ""
+		}
+		switch o.SpecPath {
+		case "", AddressBoundSpecPath, CanonicalSpecPath:
+		case SpecPath:
+			o.SpecPath = ""
+		default:
+			return Observation{}, false
 		}
 		o.Version = "v" + strings.TrimPrefix(o.Version, "v")
 		return o, true

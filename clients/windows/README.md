@@ -8,10 +8,11 @@ is signed in to one. The build identifiers keep their names so installed
 clients upgrade in place: the MSBuild property `DesktopEdition` with the values
 `Local` and `Cloud`, `DesktopEdition.cs` (`local`, `cloud`), the installer file
 names, the `windows-cloud-beta` feed and tags, upgrade codes, install folders,
-state paths and the registry key. Only the installer display names
-("Homelab Runtime Standalone", "Homelab Runtime Connected", the
-`DesktopEditionName` value of the WiX build) and the text customers read use the
-new names.
+state paths and the registry key. Only the display names and the text customers
+read use the new names: the setup, its row in Installed apps and the Start menu
+entry are "Homelab Runtime Desktop Client Standalone" and "Homelab Runtime
+Desktop Client Connected" (D-2026-11-20-04; `DesktopEditionName` in the WiX
+build).
 
 The reusable profile-validation and Windows secret-custody boundary lives in
 `Kombify.Client.Shell`; Homelab-specific runtime supervision, routes,
@@ -272,8 +273,11 @@ Signed updates (DESKTOP-FOUNDATION-STANDARD.md §5.7):
   cache. Missing recovery publication leaves the current installation usable.
   At the next start, the installed Go verifier authenticates both packages
   again before the client snapshots runtime data and starts the per-user
-  Setup.exe (`/passive`, no elevation). The handoff holds verified installer files
-  against replacement and checks installer exit codes. If the new runtime
+  Setup.exe (`/quiet`, no elevation). The handoff holds verified installer files
+  against replacement and checks installer exit codes. Its own small window
+  (`UpdateWindow` of `Kombify.Client.Shell`) says what is installed, stands until
+  the updated client shows its window and brings it to the front once; a person
+  who moved on to another program meanwhile keeps that one in front. If the new runtime
   fails its health check, the recovery cursor and snapshot remain until the
   previous version is reinstalled and its data restored before runtime startup.
   Older recovery cursors are migrated only after signed packages for both

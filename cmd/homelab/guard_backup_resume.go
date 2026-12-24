@@ -37,6 +37,9 @@ const (
 	// guardUpdateJobWait bounds how long a due Guard update waits for the
 	// running StackKits job. Every job ends by its own timeout before that.
 	guardUpdateJobWait = stackkitcommand.DatabaseMoveCommandTimeout + 15*time.Minute
+	// homeNotCreated is a server whose first setup ended before its home folder
+	// existed: no backup can keep anything stopped there.
+	homeNotCreated = "home_not_created"
 )
 
 // backupResumer reads interrupted backups and finishes one: the privileged
@@ -238,6 +241,24 @@ func (b *interruptedBackups) reconcileUpgrade(ctx context.Context, request httpg
 	return httpguard.ReconcileOutcome{Resolution: guardbinding.ResolutionNotApplied, Reason: "upgrade_ended_without_change"}
 }
 
+// reconcileSetup settles an interrupted step of a setup, for example when the
+// server lost power while it installed the applications. Each of these steps
+// names the whole wanted state and the next setup sends all of them again, the
+// same way it repeats a step that ended by its timeout. An outcome left open
+// here would refuse that setup, and every other change, for good. Applications
+// that an interrupted backup keeps stopped start first.
+func (b *interruptedBackups) reconcileSetup(ctx context.Context, request httpguard.ReconcileRequest) httpguard.ReconcileOutcome {
+	state, open := b.read(ctx, request, "")
+	if open != "" && open != homeNotCreated {
+		return stillOpen(open)
+	}
+	if slices.ContainsFunc(state.Held, func(id string) bool { return b.failure(id).attempts < backupResumeAttempts }) {
+		b.check()
+		return stillOpen("backup_resuming_applications")
+	}
+	return httpguard.ReconcileOutcome{Resolution: guardbinding.ResolutionNotApplied, Reason: "setup_interrupted_starts_again"}
+}
+
 func stillOpen(reason string) httpguard.ReconcileOutcome {
 	return httpguard.ReconcileOutcome{Resolution: guardbinding.ResolutionEscalated, Reason: reason, RetryAfter: backupReadRetry}
 }
@@ -259,7 +280,10 @@ func (b *interruptedBackups) read(ctx context.Context, request httpguard.Reconci
 	readCtx, cancel := context.WithTimeout(ctx, backupReadTimeout)
 	defer cancel()
 	state, err := b.source.InterruptedBackups(readCtx, operationID)
-	if err != nil || state.Workspace == "" || filepath.Clean(strings.TrimSpace(request.Hint.WorkingDirectory)) != filepath.Clean(state.Workspace) {
+	if err == nil && state.Workspace == "" {
+		return state, homeNotCreated
+	}
+	if err != nil || filepath.Clean(strings.TrimSpace(request.Hint.WorkingDirectory)) != filepath.Clean(state.Workspace) {
 		return state, "backup_record_unavailable"
 	}
 	return state, ""

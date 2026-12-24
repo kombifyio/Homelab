@@ -247,12 +247,19 @@ func (o *Orchestrator) identityRuntimeAgentBinding(ctx context.Context, stack *o
 	if err != nil {
 		return stackKitLifecycleAgentBinding{}, err
 	}
-	if len(bindings) == 1 {
+	// The Home server of a Modern Homelab runs its identity; the Cloud server is
+	// a member and never answers for it, also when it is the only one approved.
+	modern := jobs.NormalizeStackKitRef(firstNonEmptyString(stackKitRolloutBinding(stack).StackKit, stackKitCatalogRef(stack))) == modernHomelabKit
+	if len(bindings) == 1 && !modern {
 		return bindings[0], nil
 	}
 	var selected *stackKitLifecycleAgentBinding
 	for index := range bindings {
-		if !strings.EqualFold(bindings[index].NodeRef, "main") && !strings.EqualFold(bindings[index].NodeID, "main") {
+		runsIdentity := strings.EqualFold(bindings[index].NodeRef, "main") || strings.EqualFold(bindings[index].NodeID, "main")
+		if modern {
+			runsIdentity = bindings[index].NodeRef == modernHomeNodeRef
+		}
+		if !runsIdentity {
 			continue
 		}
 		if selected != nil {

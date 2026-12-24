@@ -268,6 +268,22 @@ func (o *Orchestrator) hasCommittedSpec(ctx context.Context, req jobs.StackKitLi
 	return known, err
 }
 
+// savedSpecHash recognizes the setup a node holds as one this homelab saved.
+func (o *Orchestrator) savedSpecHash(ctx context.Context, req jobs.StackKitLifecycleRequest, specHash string) (bool, error) {
+	store := o.effectiveStackStore()
+	if store == nil {
+		return false, nil
+	}
+	stack, err := store.GetStack(ctx, req.TenantID, req.StackID)
+	if err != nil {
+		return false, err
+	}
+	if stack.TenantID != req.TenantID || stack.OwnerSubjectID != req.OwnerID {
+		return false, nil
+	}
+	return controlplane.HasCommittedStackSpecHash(stack.Config, specHash)
+}
+
 func (o *Orchestrator) commitRollbackTarget(ctx context.Context, req jobs.StackKitLifecycleRequest, target string, baseline []byte) error {
 	if len(baseline) == 0 {
 		return nil

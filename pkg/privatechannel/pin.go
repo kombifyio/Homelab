@@ -99,6 +99,18 @@ func PinnedTransport(base http.RoundTripper, origin, pin string) (http.RoundTrip
 	}, nil
 }
 
+// PinnedTLSConfigFor returns the TLS configuration with which transport reaches
+// target when target is the pinned bridge, and nil for every other target. A
+// client that dials for itself, such as a WebSocket, needs it to trust the
+// bridge.
+func PinnedTLSConfigFor(transport http.RoundTripper, target *url.URL) *tls.Config {
+	lan, ok := transport.(*lanTransport)
+	if !ok || target == nil || !lan.matches(target) {
+		return nil
+	}
+	return lan.pinned.TLSClientConfig.Clone()
+}
+
 type lanTransport struct {
 	host   string
 	pinned *http.Transport

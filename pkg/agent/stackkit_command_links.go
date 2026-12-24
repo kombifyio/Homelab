@@ -25,6 +25,7 @@ func (executor *StackKitExecutor) WithCommandLinks(dir string) *StackKitExecutor
 		pinPath: executor.pinPath, cacheRoot: executor.cacheRoot,
 		preinstalledManifestPath: executor.preinstalledManifestPath, silenceLimit: executor.silenceLimit,
 		commandDir:         strings.TrimSpace(dir),
+		operationsPath:     executor.operationsPath,
 		candidateAdmission: executor.candidateAdmission, automaticAdmission: executor.automaticAdmission,
 	}
 }

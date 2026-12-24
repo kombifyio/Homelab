@@ -36,8 +36,10 @@ internal sealed partial class ClientWindow
 
     /// <summary>
     /// Enrolls this computer's device key for <paramref name="account"/> after the person's own interactive
-    /// sign-in, when the shared state names the account and has no record yet, and writes the record it gets back.
-    /// The key is created when no kombify program made one (§2), else reused. Every way this can end is one line
+    /// sign-in, when the shared state names the account, and writes the record it gets back. A record the state
+    /// already names is asked for again: the Gateway answers a registered key with its record, and one that was
+    /// removed meanwhile would end every session that follows it. The key is created when no kombify program made
+    /// one (§2), else reused; one the Gateway refuses for good is replaced once. Every way this can end is one line
     /// in the client log: a definite refusal is `device enrollment: &lt;code&gt;` and is ignored for this run, a
     /// transient one keeps the state and is asked again at the next interactive sign-in.
     /// </summary>
@@ -47,19 +49,16 @@ internal sealed partial class ClientWindow
         {
             if (!DeviceSignInFollower.Enabled || !IsCloudProductMode()) return;
             if (!await AwaitEnrollmentStateAsync(account.Subject)) return;
-            using var key = await Task.Run(DeviceKey.Create);
             // The session this sign-in just imported: the server needs it for the person's own bearer (§4).
             var cookies = await ProductCookiesAsync();
             if (cookies.Count != 2) return;
-            var deviceId = await EnrollDeviceKeyAsync(key, cookies);
+            var deviceId = await EnrollLiveKeyAsync(cookies);
             if (deviceId is null) return;
             var written = await Task.Run(() => DeviceSignIn.WriteDeviceRecord(account.Subject, deviceId));
             LogEnrollment(written switch
             {
                 null => "the shared state could not be written",
                 { Written: true } => "this computer is enrolled",
-                // Another program wrote a record of the account first, or the state moved off the account.
-                { State.DeviceId.Length: > 0 } => "the shared state kept its own record",
                 _ => "the shared state named no signed-in account",
             });
         }
@@ -71,8 +70,7 @@ internal sealed partial class ClientWindow
     }
 
     /// <summary>
-    /// True when the shared state names <paramref name="subject"/> and holds no device record for it: the one state
-    /// that enrolls (§4). The follower's own write lands from the same sign-in, so this waits a few seconds for that
+    /// True when the shared state names <paramref name="subject"/>: the one state that enrolls (§4). The follower's own write lands from the same sign-in, so this waits a few seconds for that
     /// word instead of giving up on the read that came first.
     /// </summary>
     private static async Task<bool> AwaitEnrollmentStateAsync(string subject)
@@ -81,7 +79,7 @@ internal sealed partial class ClientWindow
         while (true)
         {
             var state = await Task.Run(DeviceSignIn.Read);
-            if (state.Kind == DeviceSignInKind.SignedIn && state.Subject == subject) return state.DeviceId.Length == 0;
+            if (state.Kind == DeviceSignInKind.SignedIn && state.Subject == subject) return true;
             if (state.Kind == DeviceSignInKind.NotReadable || DateTime.UtcNow >= deadline) return false;
             try
             {
@@ -92,6 +90,28 @@ internal sealed partial class ClientWindow
                 return false;
             }
         }
+    }
+
+    /// <summary>
+    /// Enrolls the key of this OS user, and once a new one when the Gateway refuses the first for good: a sign-out
+    /// removed its record (a revoked key never comes back), or it belongs to another account of this computer.
+    /// </summary>
+    private async Task<string?> EnrollLiveKeyAsync(IReadOnlyList<ProductCookie> cookies)
+    {
+        using (var key = await Task.Run(DeviceKey.Create))
+        {
+            try
+            {
+                return await EnrollDeviceKeyAsync(key, cookies);
+            }
+            catch (DeviceSignInRefusedException refused) when (refused.Refusal.KeyRetired)
+            {
+                LogEnrollment(refused.Refusal.Code + "; a new device key follows");
+                await Task.Run(() => DeviceKey.Retire(key));
+            }
+        }
+        using var renewed = await Task.Run(DeviceKey.Create);
+        return await EnrollDeviceKeyAsync(renewed, cookies);
     }
 
     /// <summary>

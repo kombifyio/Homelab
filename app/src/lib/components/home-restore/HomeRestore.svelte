@@ -139,8 +139,12 @@
     if (!reason || reason === "restore_unavailable") return "hidden";
     if (asked) return "refused";
     // A server that never reported was never a home; its failed setup shows
-    // where it always did.
-    return !QUIET.has(reason) && !answers && view?.server?.last_seen_at
+    // where it always did. A gone server whose owner holds the backup key still
+    // needs the way back to its access file even after its row is gone.
+    return !QUIET.has(reason) &&
+      !answers &&
+      (Boolean(view?.server?.last_seen_at) ||
+        (reason === "owner_holds_key" && Boolean(view?.server?.gone)))
       ? "refused"
       : "hidden";
   });

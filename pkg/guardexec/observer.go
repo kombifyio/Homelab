@@ -2,6 +2,7 @@ package guardexec
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"log/slog"
 	"path/filepath"
@@ -15,6 +16,9 @@ import (
 
 const (
 	hostSecuritySupportTTL = 5 * time.Minute
+	// hostSecuritySupportFile keeps that answer between two requests: the
+	// privileged executor is a new process for each.
+	hostSecuritySupportFile = "host-security-support.json"
 	// backupNotConfigured is the typed answer of a server with an applied home
 	// and no backup repository.
 	backupNotConfigured = "backup_not_configured"
@@ -22,6 +26,9 @@ const (
 	// the time each, at most once a day.
 	backupSetupRetry    = time.Hour
 	backupSetupMaxRetry = 24 * time.Hour
+	// Each read resolves the plan of the home, which takes a small server a
+	// minute or more.
+	backupReadTimeout = 3 * time.Minute
 )
 
 // Observer makes the Guard's fixed StackKits observations: the host security
@@ -33,16 +40,30 @@ type Observer struct {
 	mu        sync.Mutex
 	supported bool
 	at        time.Time
+	// supportFile is where the answer of one CLI binary stays; empty keeps it
+	// in this process only.
+	supportFile string
 
-	// backupSetupAt is the last setup, backupSetupWait how long the next one
-	// waits after it and backupSetupFailed whether it left the server without an
-	// automatic backup.
-	backupSetupAt     time.Time
-	backupSetupWait   time.Duration
-	backupSetupFailed bool
+	setup backupSetup
+	// setupFile keeps setup between two processes, because the executor is a new
+	// one for every request. Empty keeps it in memory only.
+	setupFile string
+
+	look backupLook
+	// lookFile keeps look the same way.
+	lookFile string
 	// mayChange is false while this host must not be changed: an update trial is
 	// open, or a failed update left no fallback. Nil means no such state exists.
 	mayChange func() bool
+}
+
+// backupSetup is the last try to set the backup of this server up: when it was,
+// how long the next one waits after it and whether it left the server without an
+// automatic backup.
+type backupSetup struct {
+	At     time.Time     `json:"at"`
+	Wait   time.Duration `json:"wait"`
+	Failed bool          `json:"failed"`
 }
 
 // NewObserver returns an observer over the pinned StackKits runtime.
@@ -59,9 +80,34 @@ func (o *Observer) Supported(ctx context.Context) bool {
 	if !o.at.IsZero() && time.Since(o.at) < hostSecuritySupportTTL {
 		return o.supported
 	}
-	o.supported = o.stackKit.HostSecuritySupported(ctx)
+	o.supported = o.measureSupport(ctx)
 	o.at = time.Now()
 	return o.supported
+}
+
+// hostSecuritySupport is the answer of the CLI binary with that digest.
+type hostSecuritySupport struct {
+	BinarySHA256 string `json:"binary_sha256"`
+	Supported    bool   `json:"supported"`
+}
+
+func (o *Observer) measureSupport(ctx context.Context) bool {
+	binary := o.stackKit.PinnedBinarySHA256()
+	if o.supportFile != "" && binary != "" {
+		var kept hostSecuritySupport
+		if raw, err := readBounded(o.supportFile, 1<<10); err == nil && json.Unmarshal(raw, &kept) == nil && kept.BinarySHA256 == binary {
+			return kept.Supported
+		}
+	}
+	supported, known := o.stackKit.HostSecuritySupported(ctx)
+	if known && o.supportFile != "" && binary != "" {
+		if raw, err := json.Marshal(hostSecuritySupport{BinarySHA256: binary, Supported: supported}); err == nil {
+			if err := writeFileAtomic(o.supportFile, raw, 0o600); err != nil {
+				slog.Debug("guard_host_security_support_not_kept", "error", err.Error())
+			}
+		}
+	}
+	return supported
 }
 
 // HostSecurityVerify observes the host baseline. The argument vector is
@@ -82,40 +128,42 @@ func (o *Observer) HostSecurityVerify(ctx context.Context) (Observation, error) 
 	return o.observe(ctx, agentpkg.ReadOnlyRun{Args: args, Timeout: 2 * time.Minute})
 }
 
-// BackupStatus observes the local backup repository. Every server backs itself
+// lookAtBackup observes the local backup repository. Every server backs itself
 // up (D-2026-12-21-17), but only an Apply sets that up, and a home whose last
 // Apply is older, or whose description the current release refuses, never gets
 // it: it has no repository, or one with old snapshots that nothing runs for. Its
 // observation runs the pinned CLI's `backup ensure` first and reports what holds
 // afterwards. The repository and its snapshots stay, and a schedule the owner
 // stopped stays stopped. A readable repository is observed together with the
-// backup drive; a release without `stackkit drive` leaves that part out.
-func (o *Observer) BackupStatus(ctx context.Context) (Observation, error) {
-	observation, err := o.backupStatus(ctx)
+// backup drive; a release without `stackkit drive` leaves that part out. The
+// second result says that the schedule was read and nothing about it is wrong.
+func (o *Observer) lookAtBackup(ctx context.Context) (Observation, bool, error) {
+	observation, scheduled, err := o.backupStatus(ctx)
 	workspace := agentpkg.HostSecurityWorkspace()
 	if err != nil || !observation.Supported || observation.ExitCode != 0 || workspace == "" {
-		return observation, err
+		return observation, false, err
 	}
 	drive, err := o.observe(ctx, agentpkg.ReadOnlyRun{
-		Dir: workspace, Args: []string{"--no-log", "--chdir", workspace, "drive", "status", "--json"}, Timeout: time.Minute,
+		Dir: workspace, Args: homeArgs(workspace, "drive", "status", "--json"), Timeout: backupReadTimeout,
 	})
 	if err == nil && drive.ExitCode == 0 {
 		observation.DriveStatus = drive.Stdout
 	}
-	return observation, nil
+	return observation, scheduled, nil
 }
 
-func (o *Observer) backupStatus(ctx context.Context) (Observation, error) {
+func (o *Observer) backupStatus(ctx context.Context) (observation Observation, scheduled bool, err error) {
 	if agentpkg.ObserveStackKitHome(ctx).State == nodehome.StateNone {
 		// The folder of a removed home may stay, receipts included.
-		return Observation{Reason: ReasonStackNotApplied}, nil
+		return Observation{Reason: ReasonStackNotApplied}, false, nil
 	}
 	workspace := agentpkg.HostSecurityWorkspace()
 	if workspace == "" {
-		return Observation{Reason: ReasonWorkspaceUnavailable}, nil
+		return Observation{Reason: ReasonWorkspaceUnavailable}, false, nil
 	}
+	o.loadBackupSetup()
 	run := func(timeout time.Duration, command ...string) (Observation, error) {
-		args := append([]string{"--no-log", "--chdir", workspace, "--spec", "stack-spec.yaml", "backup"}, command...)
+		args := append(homeArgs(workspace, "backup"), command...)
 		return o.observe(ctx, agentpkg.ReadOnlyRun{Dir: workspace, Args: append(args, "--json"), Timeout: timeout})
 	}
 	missing := func(status Observation) bool {
@@ -123,25 +171,31 @@ func (o *Observer) backupStatus(ctx context.Context) (Observation, error) {
 			reason := stackkitcommand.BackupStatusRefusal(status.Stdout)
 			return reason == backupNotConfigured || reason == stackkitcommand.BackupConfigurationStale
 		}
-		schedule, err := run(time.Minute, "schedule", "status")
-		return err == nil && schedule.Supported && stackkitcommand.BackupScheduleMissing(status.Stdout, schedule.Stdout, time.Now())
+		schedule, err := run(backupReadTimeout, "schedule", "status")
+		absent := err == nil && schedule.Supported && stackkitcommand.BackupScheduleMissing(status.Stdout, schedule.Stdout, time.Now())
+		scheduled = err == nil && schedule.Supported && schedule.ExitCode == 0 && !absent
+		return absent
 	}
-	status, err := run(3*time.Minute, "status")
+	status, err := run(backupReadTimeout, "status")
 	if err != nil || !status.Supported {
-		return status, err
+		return status, false, err
 	}
 	if !missing(status) {
 		if status.ExitCode == 0 {
 			o.recordBackupSetup(false)
 		}
-		return status, nil
+		return status, scheduled, nil
 	}
 	if (o.mayChange == nil || o.mayChange()) && o.stackKit.BackupEnsureSupported(ctx) && o.backupSetupDue() {
 		setup, setupErr := run(15*time.Minute, "ensure")
 		failed := setupErr != nil || setup.ExitCode != 0
 		if !failed {
-			if status, err = run(3*time.Minute, "status"); err != nil {
-				return status, err
+			if status, err = run(backupReadTimeout, "status"); err != nil {
+				// The setup itself worked; the next look judges the rest.
+				o.mu.Lock()
+				defer o.mu.Unlock()
+				o.keepBackupSetup(backupSetup{At: o.setup.At, Wait: o.setup.Wait})
+				return status, false, err
 			}
 			failed = missing(status)
 		}
@@ -155,18 +209,48 @@ func (o *Observer) backupStatus(ctx context.Context) (Observation, error) {
 	o.mu.Lock()
 	defer o.mu.Unlock()
 	// One failure can be another command that holds the home, a rollout for example.
-	status.BackupSetupFailed = o.backupSetupFailed && o.backupSetupWait > backupSetupRetry
-	return status, nil
+	status.BackupSetupFailed = o.setup.Failed && o.setup.Wait > backupSetupRetry
+	return status, scheduled, nil
 }
 
-// backupSetupDue bounds how often a setup that does not help is tried again.
+// loadBackupSetup takes up what an earlier process kept.
+func (o *Observer) loadBackupSetup() {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	if o.setupFile == "" {
+		return
+	}
+	var kept backupSetup
+	if raw, err := readBounded(o.setupFile, 4096); err == nil && json.Unmarshal(raw, &kept) == nil {
+		o.setup = kept
+	}
+}
+
+// keepBackupSetup stores a changed setup for the next process.
+func (o *Observer) keepBackupSetup(setup backupSetup) {
+	if o.setup == setup {
+		return
+	}
+	o.setup = setup
+	if o.setupFile == "" {
+		return
+	}
+	if err := writeJSONAtomic(o.setupFile, setup, 0o600); err != nil {
+		slog.Warn("backup_setup_not_kept", "error", err.Error())
+	}
+}
+
+// backupSetupDue bounds how often a setup that does not help is tried again. A
+// last try in the future comes from a wrong clock and holds nothing up.
 func (o *Observer) backupSetupDue() bool {
 	o.mu.Lock()
 	defer o.mu.Unlock()
-	if !o.backupSetupAt.IsZero() && time.Since(o.backupSetupAt) < o.backupSetupWait {
+	if since := time.Since(o.setup.At); since >= 0 && since < o.setup.Wait {
 		return false
 	}
-	o.backupSetupAt, o.backupSetupWait = time.Now(), min(max(2*o.backupSetupWait, backupSetupRetry), backupSetupMaxRetry)
+	o.keepBackupSetup(backupSetup{
+		At: time.Now(), Wait: min(max(2*o.setup.Wait, backupSetupRetry), backupSetupMaxRetry), Failed: o.setup.Failed,
+	})
 	return true
 }
 
@@ -175,11 +259,12 @@ func (o *Observer) backupSetupDue() bool {
 func (o *Observer) recordBackupSetup(failed bool) time.Duration {
 	o.mu.Lock()
 	defer o.mu.Unlock()
-	o.backupSetupFailed = failed
-	if !failed {
-		o.backupSetupAt, o.backupSetupWait = time.Time{}, 0
+	if failed {
+		o.keepBackupSetup(backupSetup{At: o.setup.At, Wait: o.setup.Wait, Failed: true})
+	} else {
+		o.keepBackupSetup(backupSetup{})
 	}
-	return o.backupSetupWait
+	return o.setup.Wait
 }
 
 // HouseholdList observes the household identities of the node workspace. It
@@ -192,7 +277,7 @@ func (o *Observer) HouseholdList(ctx context.Context) (Observation, error) {
 	}
 	observation, err := o.observe(ctx, agentpkg.ReadOnlyRun{
 		Dir:     workspace,
-		Args:    []string{"--no-log", "--chdir", workspace, "--spec", "stack-spec.yaml", "user", "list", "--json"},
+		Args:    homeArgs(workspace, "user", "list", "--json"),
 		Timeout: time.Minute,
 	})
 	if observation.Supported {
@@ -217,6 +302,12 @@ func (o *Observer) ResumeIdentityRuntime(ctx context.Context) (Observation, erro
 		observation.Workspace = filepath.Clean(workspace)
 	}
 	return observation, err
+}
+
+// homeArgs addresses one StackKits command to the home in workspace, by the
+// StackSpec it was applied from.
+func homeArgs(workspace string, command ...string) []string {
+	return append([]string{"--no-log", "--chdir", workspace, "--spec", nodehome.AppliedSpecPath(workspace)}, command...)
 }
 
 func (o *Observer) observe(ctx context.Context, run agentpkg.ReadOnlyRun) (Observation, error) {

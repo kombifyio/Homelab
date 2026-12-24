@@ -302,7 +302,6 @@
           frame.catalogState === "ready" ? frame.useCaseCatalog : new Map(),
         ),
         frame.config,
-        frame.useCaseCatalog,
       ),
     },
   }));

@@ -440,7 +440,8 @@ func (d *StackKitDispatcher) command(ctx context.Context, request rilaction.Requ
 		if !release.VerifyExpectedPlanSupported() {
 			return out, fmt.Errorf("pinned StackKits release lacks the qualified plan verifier")
 		}
-		// The verifier reads the home where the stack's binding says it lives.
+		// The verifier reads the home where the stack's binding says it lives,
+		// and the StackSpec it was applied from.
 		home, err := d.lifecycle.PrepareStackKitLifecycleCommand(ctx, jobs.StackKitLifecycleRequest{
 			StackID: request.StackID, TenantID: request.TenantID, OwnerID: owner, AgentID: worker, Operation: jobs.StackKitLifecycleVerify,
 		})
@@ -451,7 +452,7 @@ func (d *StackKitDispatcher) command(ctx context.Context, request rilaction.Requ
 			return out, fmt.Errorf("prepared lifecycle request addresses another agent or stack")
 		}
 		out.command = &agentpb.StackKitCommand{CommandId: request.ExecutionID, Operation: agentpb.StackKitOperation_STACKKIT_OPERATION_VERIFY,
-			WorkingDirectory: home.WorkingDirectory, SpecPath: "stack-spec.yaml", OutputDirectory: "deploy", TimeoutSeconds: 240,
+			WorkingDirectory: home.WorkingDirectory, SpecPath: home.SpecPath, OutputDirectory: "deploy", TimeoutSeconds: 240,
 			StackkitInstanceId: home.StackKitInstanceID,
 			Release:            grpcserver.StackKitReleasePinFor(release), Offline: true, ExpectedPlanHash: request.ResolvedPlanHash}
 		return out, nil

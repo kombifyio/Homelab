@@ -7,7 +7,8 @@ import (
 )
 
 const (
-	// SpecAPIVersion remains the admitted legacy migration result identity.
+	// SpecAPIVersion is the contract of homelabs founded before v2alpha2.
+	// Homelab opens, changes and rolls them out on this contract.
 	SpecAPIVersion       = "stackkit/v2alpha1"
 	NativeSpecAPIVersion = "stackkit/v2alpha2"
 	specKind             = "StackSpec"
@@ -52,7 +53,7 @@ func RequireCanonicalV2(spec map[string]any) error {
 	apiVersion, _ := spec["apiVersion"].(string)
 	kind, _ := spec["kind"].(string)
 	if !IsCanonicalAPIVersion(apiVersion) {
-		if mixed := MixedVersionFields(spec); len(mixed) > 0 {
+		if mixed := MixedVersionFields(spec); len(mixed) > 0 && !DeclaresArchitectureV2(spec) {
 			return fmt.Errorf("specv2: v1 StackSpec cannot carry Architecture v2 fields %s", strings.Join(mixed, ", "))
 		}
 		return fmt.Errorf("specv2: StackSpec apiVersion %q is not Architecture v2 (%s or %s)", strings.TrimSpace(apiVersion), NativeSpecAPIVersion, SpecAPIVersion)
@@ -116,4 +117,13 @@ func IsCanonicalAPIVersion(version string) bool {
 	default:
 		return false
 	}
+}
+
+// DeclaresArchitectureV2 reports whether spec names any Architecture v2
+// contract, including an unknown one. Such a document is authored intent: when
+// it is not canonical it is refused, never re-read as a v1 handoff and rebuilt
+// from a template, which would drop its workloads and nodes.
+func DeclaresArchitectureV2(spec map[string]any) bool {
+	apiVersion, _ := spec["apiVersion"].(string)
+	return strings.HasPrefix(strings.TrimSpace(apiVersion), "stackkit/v2")
 }

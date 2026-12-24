@@ -2,6 +2,7 @@
   import { tr } from "#lib/i18n.svelte.js";
   import type { PlatformService } from "#lib/api/useCaseCatalog.js";
   import type { StackConfig } from "#lib/wizard/types.js";
+  import { platformServiceWords } from "#lib/wizard/creationGoalText.js";
   import { platformOptionAvailable } from "#lib/wizard/platformServices.js";
   import { normalizeRunKitSlug } from "#lib/wizard/wizardRunRequest.js";
 
@@ -13,6 +14,7 @@
   const offered = $derived(
     services
       .filter((service) => service.kits.includes(kit))
+      .map(platformServiceWords)
       .sort((a, b) => Number(a.required) - Number(b.required)),
   );
   function select(id: string, value: string) {

@@ -398,7 +398,11 @@ async function exchangeQuietToolToken(token: string): Promise<boolean> {
 }
 
 class SessionRenewalStore {
-  confirmation = $state<{ kind: SessionRenewalKind } | null>(null);
+  /** `clientSignIn`: only a new sign-in of the person in the Windows client renews. */
+  confirmation = $state<{
+    kind: SessionRenewalKind;
+    clientSignIn?: boolean;
+  } | null>(null);
 
   private inFlight = new Map<SessionRenewalKind, Promise<boolean>>();
   private signals = new Map<SessionRenewalKind, SessionRenewalSignal>();
@@ -415,10 +419,22 @@ class SessionRenewalStore {
   }
 
   private async run(signal: SessionRenewalSignal): Promise<boolean> {
-    if (await this.renewQuietly(signal)) {
-      this.confirmation = null;
-      capture(signal, "renewed", "quiet");
-      return true;
+    try {
+      if (await this.renewQuietly(signal)) {
+        this.confirmation = null;
+        capture(signal, "renewed", "quiet");
+        return true;
+      }
+    } catch (error) {
+      const { isShellTokenUnavailable } =
+        await import("#lib/auth/session-recovery.js");
+      if (!isShellTokenUnavailable(error)) throw error;
+      // The Windows client has no device sign-in for this account. Nothing in the
+      // page repairs that and no browser opens by itself: the notice offers the
+      // sign-in to the person.
+      this.confirmation = { kind: signal.kind, clientSignIn: true };
+      capture(signal, "pending", "client_sign_in");
+      return false;
     }
     this.confirmation = { kind: signal.kind };
     if (!isEmbedded()) {

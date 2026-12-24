@@ -1,12 +1,17 @@
 package nodehome
 
 import (
+	"crypto/sha256"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
+
+	"gopkg.in/yaml.v3"
 )
 
 // ResolvedPlan is the plan a home was last generated from, relative to its
@@ -15,6 +20,82 @@ const ResolvedPlan = "deploy/.stackkit/resolved-plan.json"
 
 // MaxRecordBytes bounds one record StackKits keeps in a home.
 const MaxRecordBytes = 32 << 20
+
+// maxSpecBytes bounds one StackSpec.
+const maxSpecBytes = 2 << 20
+
+// AppliedSpecPath is the name of the StackSpec the home in folder was applied
+// from. The CLI's own default names it only on a home its owner installed; a
+// question under that name about a home Homelab installed is answered from a
+// description that was never applied, or from none.
+//
+// The address binding, a rollout that ended early and a later change of the
+// address each leave a StackSpec behind. Of several, the plan of the last
+// completed Apply decides: it carries the hash of the document StackKits wrote.
+// A document its owner wrote by hand has another hash, and so has every one
+// while a new plan is generated and not yet applied; then the address decides.
+func AppliedSpecPath(folder string) string {
+	present := slices.DeleteFunc([]string{AddressBoundSpecPath, CanonicalSpecPath, SpecPath}, func(name string) bool {
+		info, err := os.Lstat(filepath.Join(folder, name))
+		return err != nil || !info.Mode().IsRegular()
+	})
+	switch len(present) {
+	case 0:
+		return SpecPath
+	case 1:
+		return present[0]
+	}
+	type address struct {
+		Base   string `json:"base" yaml:"base"`
+		Prefix string `json:"subdomainPrefix" yaml:"subdomainPrefix"`
+	}
+	var access struct {
+		PlanHash string `json:"planHash"`
+		Domain   string `json:"domain"`
+	}
+	var plan struct {
+		PlanHash string `json:"planHash"`
+		SpecHash string `json:"specHash"`
+		Network  struct {
+			Configuration struct {
+				Domain address `json:"domain"`
+			} `json:"configuration"`
+		} `json:"network"`
+	}
+	if raw, err := ReadFile(folder, AccessManifest, MaxRecordBytes); err != nil || json.Unmarshal(raw, &access) != nil {
+		return present[0]
+	}
+	raw, err := ReadFile(folder, ResolvedPlan, MaxRecordBytes)
+	applied := err == nil && json.Unmarshal(raw, &plan) == nil && plan.PlanHash != "" && plan.PlanHash == access.PlanHash
+	atAddress := ""
+	for _, name := range present {
+		var spec struct {
+			Network struct {
+				Domain address `yaml:"domain"`
+			} `yaml:"network"`
+		}
+		raw, err := ReadFile(folder, name, maxSpecBytes)
+		if err != nil {
+			continue
+		}
+		if applied && fmt.Sprintf("sha256:%x", sha256.Sum256(raw)) == plan.SpecHash {
+			return name
+		}
+		if atAddress != "" || yaml.Unmarshal(raw, &spec) != nil {
+			continue
+		}
+		// access.json does not carry the prefix.
+		domain := spec.Network.Domain
+		base := strings.TrimSpace(domain.Base)
+		if applied && domain == plan.Network.Configuration.Domain || !applied && base != "" && strings.EqualFold(base, strings.TrimSpace(access.Domain)) {
+			atAddress = name
+		}
+	}
+	if atAddress != "" {
+		return atAddress
+	}
+	return present[0]
+}
 
 // ReadFile reads one bounded regular file of a home. It follows no link and
 // never leaves the folder, whatever an account that can change the folder

@@ -68,7 +68,8 @@ const (
 	OpHostSecurityVerify = "hostsecurity.verify"
 	// OpBackupStatus runs `stackkit backup status`, an observation of the local
 	// backup repository, with a fixed argument vector. On an applied home
-	// without a repository it runs `stackkit backup ensure` first.
+	// without a repository it runs `stackkit backup ensure` first. A routine
+	// question may be answered with the last healthy answer.
 	OpBackupStatus = "backup.status"
 	// OpHouseholdList runs `stackkit user list`, a read-only observation of the
 	// household identities of the node workspace, with a fixed argument vector.
@@ -298,6 +299,13 @@ type Observation struct {
 	// BackupSetupFailed says that this server takes no backup by itself and that
 	// setting it up again did not help. An older executor omits it.
 	BackupSetupFailed bool `json:"backup_setup_failed,omitempty"`
+}
+
+// BackupStatusParams says what a question about the backup needs.
+type BackupStatusParams struct {
+	// Known admits the last healthy answer while the home did not change since.
+	// Without it the executor looks.
+	Known bool `json:"known,omitempty"`
 }
 
 // CapabilitiesAnswer is the result of stackkit.capabilities. Terminal is the

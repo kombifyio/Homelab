@@ -338,6 +338,10 @@ internal sealed partial class ClientWindow
                 outcome = code is { Length: > 0 } ? code : "HTTP " + (int)response.StatusCode;
                 if (DeviceRemoved(response.StatusCode, code, answerClass))
                 {
+                    // Step 4: this very key's record is gone for good, so the next sign-in starts with a new key; the
+                    // queue holds until the key is deleted. An unknown record says nothing about the key, which the
+                    // next enrollment asks about.
+                    if (code is not "device_unknown") await Task.Run(() => DeviceKey.Retire(key), deadline.Token);
                     ClearQueuedDeviceRemoval(deviceId);
                     AppendRuntimeLog(_config.RuntimeLogPath(),
                         $"[{DateTimeOffset.Now:u}] device sign-in: the record of this sign-out is removed ({outcome})");

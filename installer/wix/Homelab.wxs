@@ -69,6 +69,15 @@
               Type="string"
               Value="[INSTALLFOLDER]"
               KeyPath="yes" />
+            <!-- The client registers its links at its start (CompanionOpenInApp.Register); a link that outlives the
+                 client points at a deleted program. The other edition, or an updated copy, registers its own again
+                 when it starts. -->
+<?if $(var.DesktopEdition) = Cloud ?>
+            <RemoveRegistryKey Root="HKCU" Key="Software\Classes\kombify-homelab-cloud" Action="removeOnUninstall" />
+<?else?>
+            <RemoveRegistryKey Root="HKCU" Key="Software\Classes\kombify-homelab" Action="removeOnUninstall" />
+<?endif?>
+            <RemoveRegistryKey Root="HKCU" Key="Software\kombify\AppLink\Apps\homelab" Action="removeOnUninstall" />
           </Component>
           <Directory Id="INSTALLFOLDER" Name="$(var.InstallDirectoryName)" />
         </Directory>
@@ -107,7 +116,7 @@
         <Component Id="StartMenuShortcut" Guid="*">
           <Shortcut
             Id="HomelabClientShortcut"
-            Name="Homelab Runtime Desktop Client"
+            Name="Homelab Runtime Desktop Client $(var.DesktopEditionName)"
             Description="Open Homelab Runtime"
             Target="[INSTALLFOLDER]kombify-homelab-client.exe"
             WorkingDirectory="INSTALLFOLDER"
@@ -124,6 +133,22 @@
         </Component>
       </Directory>
     </StandardDirectory>
+
+<?if $(var.InstallScope) = perUser ?>
+    <!-- Whoever opens this MSI itself sees Homelab when it is done; the setup.exe has its own button for that. It
+         belongs to the window sequence, which only an installation by a person runs: the setup.exe, the update and
+         every other quiet run have none. The installer waits for this start, which only starts the client and ends
+         (Program.cs): it is the last action, and one started without waiting was lost with the installer's end. -->
+    <CustomAction
+      Id="OpenHomelab"
+      Directory="INSTALLFOLDER"
+      ExeCommand="&quot;[INSTALLFOLDER]kombify-homelab-client.exe&quot; --open-after-setup"
+      Execute="immediate"
+      Return="ignore" />
+    <InstallUISequence>
+      <Custom Action="OpenHomelab" After="ExecuteAction" Condition="NOT REMOVE" />
+    </InstallUISequence>
+<?endif?>
 
     <Icon Id="HomelabIcon" SourceFile="$(var.StageDir)\Assets\kombify-navy.ico" />
     <Property Id="ARPPRODUCTICON" Value="HomelabIcon" />

@@ -100,7 +100,7 @@
 
 <div
   class="flex w-full min-w-0 gap-3 border-border sm:items-center sm:justify-between sm:gap-4 {navigationOnly
-    ? 'mt-10 border-t pt-6 flex-row'
+    ? 'launcher-clear-controls mt-10 border-t pt-6 flex-row'
     : dense
       ? 'mb-3 shrink-0 flex-col border-b pb-3 sm:flex-row'
       : 'mb-6 flex-col border-b pb-4 sm:mb-8 sm:flex-row sm:pb-6'}"

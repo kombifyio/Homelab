@@ -40,6 +40,15 @@
     info: "text-primary",
   };
 
+  let opened = false;
+  $effect(() => {
+    if (opened || !anchor || !ordered.some((message) => message.startOpen)) {
+      return;
+    }
+    opened = true;
+    open = true;
+  });
+
   // A message that goes away takes its overlay with it.
   $effect(() => {
     if (!primary) open = false;

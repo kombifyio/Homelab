@@ -112,7 +112,9 @@ func (h serverRuntimeHandlers) applyHome(ctx context.Context, item *serverRuntim
 	if home.State != serverHomeJoined {
 		item.StackActions = []string{}
 	}
-	if joinable && personConfirmsHome(ctx, server) && !slices.Contains(item.AllowedActions, serverActionJoinHome) {
+	scope := inventoryScope{tenantID: server.TenantID, ownerID: server.OwnerSubjectID}
+	if joinable && personConfirmsHome(ctx, server) && !slices.Contains(item.AllowedActions, serverActionJoinHome) &&
+		authorizeOwnerServerBackup(ctx, h.policy, h.store, scope, server.ID) == nil {
 		item.AllowedActions = append(slices.Clone(item.AllowedActions), serverActionJoinHome)
 		sort.Strings(item.AllowedActions)
 	}
@@ -150,6 +152,11 @@ func (h serverRuntimeHandlers) homeOf(ctx context.Context, server controlplane.S
 	}
 	switch report.State {
 	case nodehome.StateFound:
+		if report.SpecPath != "" {
+			// An earlier rollout by Homelab installed this home. A takeover reads
+			// the installer's StackSpec, which this home does not run from.
+			return &serverHome{State: serverHomeBlocked, Reason: nodehome.ReasonFolderUnreadable, Folder: report.Workspace, Version: report.Version}, false
+		}
 		home, joinable := h.foundServerHome(ctx, server, capabilities, report.Observation)
 		if joinable && h.deploymentKeepsServer(ctx, server, stack) != nil {
 			home.State, home.Reason = serverHomeBlocked, serverHomeReasonInUse
@@ -378,7 +385,7 @@ func (h serverRuntimeHandlers) confirmHome(e *httpx.Event) error {
 		return httpx.Error(e, http.StatusForbidden, ksapi.ErrCodeForbidden, "Only the owner's own sign-in can let this home join", map[string]any{"reason_code": "owner_confirmation_required"})
 	}
 	scope := inventoryScope{tenantID: server.TenantID, ownerID: server.OwnerSubjectID}
-	if err := authorizeOwnerServerOperate(ctx, h.policy, h.store, scope, server.ID); err != nil {
+	if err := authorizeOwnerServerBackup(ctx, h.policy, h.store, scope, server.ID); err != nil {
 		return writeInventoryHTTPError(e, err)
 	}
 	var body serverHomeConfirmation

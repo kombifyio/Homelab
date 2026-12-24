@@ -3,6 +3,7 @@ package jobs
 import (
 	"errors"
 	"fmt"
+	"log/slog"
 	"slices"
 	"strings"
 	"time"
@@ -164,6 +165,10 @@ func (c *modernMemberConfirm) run() (ModernMemberConfirmation, error) {
 		if err == nil {
 			err = errors.New(reason)
 		}
+		// The record names a closed reason only; what the server answered stays
+		// here, or nobody could tell why the confirmation ended.
+		slog.Warn("modern_member_confirmation_ended", "job_id", c.jobID, "reason", reason, "server_id", serverID,
+			"error", boundedRedactedNodeStderr(modernFailureText(err), 2000))
 		return record, err
 	}
 	stop := func() bool {

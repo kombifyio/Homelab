@@ -21,6 +21,11 @@ const (
 
 	v2SilentCookiePrefix = "homelab_silent_"
 
+	// v2NativeLoginMaxAge (seconds) keeps a program's interactive sign-in young enough for the device
+	// enrollment that follows it: the Gateway admits one only with auth_time <=300 s
+	// (desktop-device-sign-in.v2.md §4). One minute is left for the way back to the program.
+	v2NativeLoginMaxAge = "240"
+
 	nativeHandoffPath      = "/api/v2/auth/native/handoff"
 	nativeChallengeLength  = 43
 	v2SilentLoginErrorPath = "/login?manual=1"
@@ -41,6 +46,12 @@ var v2SilentRefusals = map[string]bool{
 // weakened to a silent request: prompt=none is ignored there and the shared
 // flow's own prompt=login stays.
 //
+// An interactive native login (return_to is the native handoff of one attempt,
+// no prompt) asks for an authentication of the last v2NativeLoginMaxAge
+// seconds. With an older browser session the person was signed in to a program
+// whose computer the Gateway then refused to enroll, so the program had a
+// session and no data.
+//
 // A silent request that starts a native login (return_to is the native
 // handoff of one attempt) also leaves a short-lived cookie bound to its state
 // that names the attempt, so a refusal can be reported to the program that
@@ -56,10 +67,12 @@ func v2AuthForwardLoginPrompt(next http.Handler, callbackPath string, secure boo
 		}
 		query := r.URL.Query()
 		prompt := strings.TrimSpace(query.Get("prompt"))
-		silent := prompt == v2PromptNone &&
-			strings.TrimSpace(query.Get("reauth_purpose")) == "" &&
-			strings.TrimSpace(query.Get("reauth_resource")) == ""
-		if prompt != v2PromptLogin && !silent {
+		reauthentication := strings.TrimSpace(query.Get("reauth_purpose")) != "" ||
+			strings.TrimSpace(query.Get("reauth_resource")) != ""
+		silent := prompt == v2PromptNone && !reauthentication
+		interactiveNative := prompt == "" && !reauthentication &&
+			nativeChallengeOf(query.Get("return_to")) != ""
+		if prompt != v2PromptLogin && !silent && !interactiveNative {
 			next.ServeHTTP(w, r)
 			return
 		}
@@ -81,7 +94,9 @@ func v2AuthForwardLoginPrompt(next http.Handler, callbackPath string, secure boo
 		}
 
 		authorize := target.Query()
-		if silent {
+		if interactiveNative {
+			authorize.Set("max_age", v2NativeLoginMaxAge)
+		} else if silent {
 			authorize.Set("prompt", v2PromptNone)
 			authorize.Del("max_age")
 			if challenge := nativeChallengeOf(query.Get("return_to")); challenge != "" {

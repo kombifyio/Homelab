@@ -564,9 +564,15 @@ func writeManagedRuntimeAdmissionError(
 	}
 	var createBlocked providercontrol.ProviderCreateBlockedError
 	if errors.As(admissionErr, &createBlocked) {
+		if createBlocked.LocationUnavailable() {
+			return writeManagedRuntimeAdmissionRecheckDenial(
+				e, effective, job, createBlocked.ReasonCode, true,
+				createBlocked.PublicMessage(), managedLocationUnavailableBody, managedLocationUnavailableSteps(),
+			)
+		}
 		return writeManagedRuntimeAdmissionRecheckDenial(
 			e, effective, job, createBlocked.ReasonCode, false,
-			"New managed servers are temporarily paused for this provider",
+			createBlocked.PublicMessage(),
 			"The provider-specific create safety switch is closed. Existing cleanup and reconciliation remain available.",
 			[]string{"Retry with the same server slot after provider create is re-enabled.", "Contact kombify support with the job ID and provider."},
 		)
@@ -812,6 +818,12 @@ func writeManagedRuntimeAdmissionRecheckDenial(
 		title, details)
 }
 
+const managedLocationUnavailableBody = "Fewer than two providers have a free server of this size at this location."
+
+func managedLocationUnavailableSteps() []string {
+	return []string{"Send the order again later.", "For another location or size, send a new order with a new Idempotency-Key."}
+}
+
 func (h stackLifecycleRouteHandlers) preflightManagedRuntimeServer(
 	e *httpx.Event,
 	effective managedRuntimeEffectiveIntent,
@@ -897,9 +909,15 @@ func (h stackLifecycleRouteHandlers) preflightManagedRuntimeServer(
 	}
 	var createBlocked providercontrol.ProviderCreateBlockedError
 	if errors.As(err, &createBlocked) {
+		if createBlocked.LocationUnavailable() {
+			return true, writeManagedRuntimePreflightUnavailable(
+				e, effective, persistedJobID, createBlocked.ReasonCode, true,
+				createBlocked.PublicMessage(), managedLocationUnavailableBody, managedLocationUnavailableSteps(),
+			)
+		}
 		return true, writeManagedRuntimePreflightUnavailable(
 			e, effective, persistedJobID, createBlocked.ReasonCode, false,
-			"New managed servers are temporarily paused for this provider",
+			createBlocked.PublicMessage(),
 			"The provider-specific create safety switch is closed. Existing cleanup and reconciliation remain available.",
 			[]string{"Retry with the same server slot after provider create is re-enabled.", "Contact kombify support with the provider and stack ID."},
 		)

@@ -262,7 +262,7 @@ func TestAuthorGoalsCloudPlacementArgv(t *testing.T) {
 		p.catalog = nil
 		intent := extendLayoutIntent("dev")
 		intent.WorkloadSites = map[string]string{"dev": "cloud"}
-		_, err := p.Project(ctx, nativeModernSeed(), intent, "")
+		_, err := p.Project(ctx, modernSeed(), intent, "")
 		var refusal *CloudDataConsentRequiredError
 		if !errors.As(err, &refusal) || refusal.Workload != "dev" {
 			t.Fatalf("err = %v", err)
@@ -277,12 +277,6 @@ func TestAuthorGoalsCloudPlacementArgv(t *testing.T) {
 			t.Fatalf("err = %v", err)
 		}
 	})
-}
-
-func nativeModernSeed() map[string]any {
-	seed := modernSeed()
-	seed["apiVersion"] = NativeSpecAPIVersion
-	return seed
 }
 
 func cloudKitSeed() map[string]any {

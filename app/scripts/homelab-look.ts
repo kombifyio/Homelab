@@ -1683,6 +1683,19 @@ export function identity(
   };
 }
 
+function modernCopyKey(serverId: string): CopyKey | null {
+  if (serverId && serverId !== HOME && serverId !== CLOUD) return null;
+  const cloud = serverId === CLOUD;
+  return {
+    holder: "owner",
+    can_change: false,
+    reason_code: "own_hardware",
+    former_copies_remain: false,
+    copy_at: ago((cloud ? 7 : 5) * HOUR),
+    own_access: true,
+  };
+}
+
 function copyKey(state: string): CopyKey {
   const holder = [
     "owner",
@@ -2285,7 +2298,16 @@ export function homelabLook(): Plugin {
             ]);
           }
           const [home = ""] = cookieValues(req, HOME_COOKIE);
-          if (home && path === `/api/v1/stacks/${STACK}/home-restore`) {
+          if (path === `/api/v1/stacks/${STACK}/home-restore`) {
+            if (!home) {
+              return send(409, {
+                error: {
+                  code: "CONFLICT",
+                  message: "This Homelab does not offer to restore a home from its copy",
+                  details: { reason_code: "restore_unavailable" },
+                },
+              });
+            }
             return req.method === "GET"
               ? send(200, { data: homeRestore(home) })
               : send(409, {
@@ -2310,24 +2332,82 @@ export function homelabLook(): Plugin {
           const [copyKeyState = ""] = cookieValues(req, COPY_KEY_COOKIE);
           const copyKeyPath = `/api/v1/stacks/${STACK}/copy-key`;
           const copyKeyAccess = path === `${copyKeyPath}/access`;
-          if (copyKeyState && req.method === "GET" && path === copyKeyPath) {
-            return send(200, { data: copyKey(copyKeyState) });
+          const copyKeyServer =
+            new URL(req.url ?? "/", "http://look.invalid").searchParams
+              .get("server_id")
+              ?.trim() ?? "";
+          if (req.method === "GET" && path === copyKeyPath) {
+            if (copyKeyState) return send(200, { data: copyKey(copyKeyState) });
+            const modern = modernCopyKey(copyKeyServer);
+            return modern
+              ? send(200, { data: modern })
+              : send(404, {
+                  error: {
+                    code: "NOT_FOUND",
+                    message: "Server not found in this homelab",
+                    details: { reason_code: "server_not_found" },
+                  },
+                });
           }
           if (
-            copyKeyState &&
             req.method === "POST" &&
             (path === copyKeyPath || copyKeyAccess)
           ) {
-            return void copyKeyPost(copyKeyAccess, copyKeyState, req, send);
-          }
-          if (copyKeyState && req.method === "DELETE" && copyKeyAccess) {
-            return send(
-              200,
-              { data: copyKey("owner") },
-              {
-                "Set-Cookie": `${COPY_KEY_COOKIE}=owner; Path=/; SameSite=Lax`,
+            if (copyKeyState)
+              return void copyKeyPost(copyKeyAccess, copyKeyState, req, send);
+            if (!copyKeyAccess) {
+              return send(409, {
+                error: {
+                  code: "CONFLICT",
+                  message: "The key of the copies cannot be handled now",
+                  details: { reason_code: "own_hardware" },
+                },
+              });
+            }
+            if (!modernCopyKey(copyKeyServer)) {
+              return send(404, {
+                error: {
+                  code: "NOT_FOUND",
+                  message: "Server not found in this homelab",
+                  details: { reason_code: "server_not_found" },
+                },
+              });
+            }
+            return send(201, {
+              data: {
+                target: {
+                  endpoint: "https://look.invalid",
+                  bucket: copyKeyServer === CLOUD ? "look-cloud" : "look-home",
+                  prefix: "",
+                  region: "auto",
+                  accessKeyId: "look",
+                  secretAccessKey: "look",
+                  passphrase: "",
+                },
+                expires_at: ago(-7 * DAY),
               },
-            );
+            });
+          }
+          if (req.method === "DELETE" && copyKeyAccess) {
+            if (copyKeyState) {
+              return send(
+                200,
+                { data: copyKey("owner") },
+                {
+                  "Set-Cookie": `${COPY_KEY_COOKIE}=owner; Path=/; SameSite=Lax`,
+                },
+              );
+            }
+            const modern = modernCopyKey(copyKeyServer);
+            return modern
+              ? send(200, { data: modern })
+              : send(404, {
+                  error: {
+                    code: "NOT_FOUND",
+                    message: "Server not found in this homelab",
+                    details: { reason_code: "server_not_found" },
+                  },
+                });
           }
 
           const recovery = new RegExp(

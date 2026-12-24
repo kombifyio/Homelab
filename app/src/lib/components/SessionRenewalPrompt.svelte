@@ -4,8 +4,13 @@
    * (workspace AUTHENTICATION.md §6). Renewal never opens a window and never
    * asks a still-signed-in person to confirm: while it retries, this shows a
    * neutral "Reconnecting" status with a retry. The action stays pending and
-   * nothing the person entered is lost.
+   * nothing the person entered is lost. Only the Windows client without a
+   * device sign-in asks for one: no retry could load anything there.
    */
+  import {
+    buildCloudAuthRedirectURL,
+    V2_CLOUD_LOGIN_PATH,
+  } from "#lib/auth/login-experience.js";
   import { sessionRenewal } from "#lib/auth/session-renewal.svelte.js";
   import { tr } from "#lib/i18n.svelte.js";
   import Button from "#lib/components/ui/Button.svelte";
@@ -15,6 +20,10 @@
   let retrying = $state(false);
 
   async function retry() {
+    if (request?.clientSignIn) {
+      window.location.assign(buildCloudAuthRedirectURL(V2_CLOUD_LOGIN_PATH));
+      return;
+    }
     retrying = true;
     try {
       await sessionRenewal.confirm().catch(() => undefined);
@@ -35,16 +44,20 @@
       class="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-border bg-card p-4 shadow-sm"
     >
       <p class="text-sm font-medium text-foreground">
-        {tr("ui.homelabDashboardPage.reconnecting")}
+        {request.clientSignIn
+          ? tr("ui.login.signInWithKombifyCloud")
+          : tr("ui.homelabDashboardPage.reconnecting")}
       </p>
       <Button
         type="button"
-        variant="secondary"
+        variant={request.clientSignIn ? "primary" : "secondary"}
         testId="session-renewal-retry"
         disabled={retrying}
         onclick={retry}
       >
-        {tr("common.retry")}
+        {request.clientSignIn
+          ? tr("ui.login.continueWithKombifyCloud")
+          : tr("common.retry")}
       </Button>
     </div>
   </section>

@@ -81,8 +81,11 @@ func NewHost(cfg HostConfig) (*Host, error) {
 		return nil, errors.New("the privileged backend needs a StackKits executor, an updater and its directories")
 	}
 	host := &Host{cfg: cfg}
-	host.cfg.StackKit = cfg.StackKit.WithRuntimeAdmission(host.admitInstalledCandidate, host.admitAutomaticUpdate).WithCommandLinks(cfg.CommandDir)
+	host.cfg.StackKit = cfg.StackKit.WithRuntimeAdmission(host.admitInstalledCandidate, host.admitAutomaticUpdate).WithCommandLinks(cfg.CommandDir).WithOperationsPath(cfg.Updater.cfg.OperationsPath)
 	host.observer = NewObserver(host.cfg.StackKit)
+	host.observer.supportFile = filepath.Join(cfg.StateDir, hostSecuritySupportFile)
+	host.observer.setupFile = filepath.Join(cfg.StateDir, "backup-setup.json")
+	host.observer.lookFile = filepath.Join(cfg.StateDir, "backup-look.json")
 	host.observer.mayChange = func() bool {
 		_, trialOpen := host.cfg.Updater.openTrial()
 		return !trialOpen && !host.DenyMutations()
@@ -137,8 +140,8 @@ func (h *Host) HostSecurityVerify(ctx context.Context) (Observation, error) {
 }
 
 // BackupStatus observes the local backup repository through the pinned CLI.
-func (h *Host) BackupStatus(ctx context.Context) (Observation, error) {
-	return h.observer.BackupStatus(ctx)
+func (h *Host) BackupStatus(ctx context.Context, params BackupStatusParams) (Observation, error) {
+	return h.observer.BackupStatus(ctx, params)
 }
 
 // HouseholdList observes the household identities through the pinned CLI.
@@ -402,7 +405,10 @@ func stackKitsTreeCheck(version string, want guardrelease.StackKitsArchRuntime, 
 // only root's signed evidence, even on hosts that permit unsigned installs.
 // Measure first so the final signature and policy checks use the latest
 // committed evidence and never block a revocation on a slow disk.
-func (h *Host) admitAutomaticUpdate(ctx context.Context, release stackkitrelease.Release) error {
+// A heartbeat only announces the result: it asks every half minute, and reading
+// some hundred megabytes each time kept a small home server busy for good and
+// never fit the time of a slow one.
+func (h *Host) admitAutomaticUpdate(ctx context.Context, release stackkitrelease.Release, announce bool) error {
 	root := h.cfg.StackKit.RuntimeRoot()
 	pin := release.Receipt()
 	if !filepath.IsAbs(root) || release.BinaryPath() != filepath.Join(root, "bin", "stackkit") ||
@@ -410,7 +416,11 @@ func (h *Host) admitAutomaticUpdate(ctx context.Context, release stackkitrelease
 		filepath.Clean(release.ReceiptPath()) != filepath.Join(root, "stackkits-release-pin.json") {
 		return deny(CodeBindingMismatch, "automatic application updates require the installed public StackKits pin")
 	}
-	tree, err := guardrelease.MeasureInstalledTree(ctx, root)
+	measure := guardrelease.MeasureInstalledTree
+	if announce {
+		measure = h.measureRememberedTree
+	}
+	tree, err := measure(ctx, root)
 	if err != nil {
 		return deny(CodeBindingMismatch, "cannot verify the installed StackKits runtime tree")
 	}
@@ -455,6 +465,31 @@ func (h *Host) admitAutomaticUpdate(ctx context.Context, release stackkitrelease
 		return deny(CodeBindingMismatch, "the installed StackKits tree or executables differ from the signed release")
 	}
 	return ctx.Err()
+}
+
+const (
+	treeMemoryFile = "installed-runtime-tree.json"
+	maxTreeMemory  = 16 << 20
+)
+
+// measureRememberedTree keeps the memory of the tree in the root-only state
+// directory. Without it, or when it cannot be written, the next pass reads all
+// files again.
+func (h *Host) measureRememberedTree(ctx context.Context, root string) (guardrelease.RuntimeTree, error) {
+	path := filepath.Join(h.cfg.StateDir, treeMemoryFile)
+	var memory guardrelease.TreeMemory
+	if raw, err := readBounded(path, maxTreeMemory); err == nil && json.Unmarshal(raw, &memory) != nil {
+		memory = guardrelease.TreeMemory{}
+	}
+	tree, remember, err := guardrelease.MeasureRememberedTree(ctx, root, memory)
+	if remember != nil {
+		if raw, encodeErr := json.Marshal(remember); encodeErr == nil {
+			if writeErr := writeFileAtomic(path, raw, 0o600); writeErr != nil {
+				slog.Debug("guard_tree_memory_not_kept", "error", writeErr.Error())
+			}
+		}
+	}
+	return tree, err
 }
 
 // ProbeDocker runs one fixed, read-only container probe. The terminal kind

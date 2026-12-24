@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"strings"
 	"time"
 
 	"github.com/kombifyio/homelab/internal/homerestore"
@@ -52,11 +53,17 @@ func (h homeRestoreHandlers) personalCopyKeyHome(e *httpx.Event) (homerestore.Ho
 	return home, requireFreshOwner(e, h.crud.deploymentMode, copyKeyStepUp, "The key of the copies needs a fresh multi-factor sign-in")
 }
 
+func withCopyKeyServer(e *httpx.Event, home homerestore.Home) homerestore.Home {
+	home.ServerID = strings.TrimSpace(e.Request.URL.Query().Get("server_id"))
+	return home
+}
+
 func (h homeRestoreHandlers) readCopyKey(e *httpx.Event) error {
 	home, err := h.copyKeyHome(e)
 	if err != nil {
 		return err
 	}
+	home = withCopyKeyServer(e, home)
 	view, err := h.copyKeys.ReadCopyKey(e.Request.Context(), home)
 	if err != nil {
 		return copyKeyFailure(e, home, err)
@@ -122,6 +129,7 @@ func (h homeRestoreHandlers) openCopyAccess(e *httpx.Event) error {
 	if err != nil {
 		return err
 	}
+	home = withCopyKeyServer(e, home)
 	var request openCopyAccessRequest
 	if decodeErr := decodeStrictJSONBody(e.Request.Body, &request); decodeErr != nil && !errors.Is(decodeErr, io.EOF) {
 		return httpx.Reject(e, http.StatusBadRequest, ksapi.ErrCodeBadRequest, "Say which copies the access is for",
@@ -140,6 +148,7 @@ func (h homeRestoreHandlers) endCopyAccess(e *httpx.Event) error {
 	if err != nil {
 		return err
 	}
+	home = withCopyKeyServer(e, home)
 	view, err := h.copyKeys.EndCopyAccess(e.Request.Context(), home)
 	if err != nil {
 		return copyKeyFailure(e, home, err)
@@ -148,6 +157,10 @@ func (h homeRestoreHandlers) endCopyAccess(e *httpx.Event) error {
 }
 
 func copyKeyFailure(e *httpx.Event, home homerestore.Home, err error) error {
+	if errors.Is(err, homerestore.ErrServerNotFound) {
+		return httpx.Reject(e, http.StatusNotFound, ksapi.ErrCodeNotFound, "Server not found in this homelab",
+			map[string]any{detailsKeyReasonCode: "server_not_found", "retryable": false})
+	}
 	var refusal *homerestore.Refusal
 	if errors.As(err, &refusal) {
 		return httpx.Reject(e, http.StatusConflict, ksapi.ErrCodeConflict, "The key of the copies cannot be handled now",

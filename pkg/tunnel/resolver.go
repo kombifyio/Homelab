@@ -56,6 +56,10 @@ type Config struct {
 	PreferIPv4 bool `json:"prefer_ipv4" yaml:"prefer_ipv4"`
 	// AllowPrivateNetworks allows private network IPs for local mode.
 	AllowPrivateNetworks bool `json:"allow_private_networks" yaml:"allow_private_networks"`
+	// OperatorAddress marks an installation that servers reach only at an HTTPS
+	// address its operator configures: self-hosted, without the LAN bridge of the
+	// local client.
+	OperatorAddress bool `json:"operator_address" yaml:"operator_address"`
 }
 
 // DefaultConfig returns a default tunnel configuration.
@@ -320,8 +324,9 @@ func (r *RegistryURLResolver) resolveAuto(ctx context.Context) (string, error) {
 		}
 	}
 
-	// 4. Fall back to Cloudflare tunnel
-	if IsCloudflaredInstalled() {
+	// 4. Fall back to Cloudflare tunnel. A self-hosted installation opens one to
+	// a third party only when its operator chose that mode.
+	if !r.config.OperatorAddress && IsCloudflaredInstalled() {
 		r.log.Info("Starting Cloudflare tunnel for public access")
 		return r.resolveTunnel(ctx)
 	}
@@ -366,10 +371,27 @@ func normalizeSaaSExternalURL(raw string) (string, bool) {
 		raw = "https://" + raw
 	}
 	raw = strings.TrimRight(raw, "/")
-	if err := ValidateURL(raw); err != nil {
+	if err := ValidateURL(raw); err != nil || isPlaceholderOrigin(raw) {
 		return "", false
 	}
 	return raw, true
+}
+
+// isPlaceholderOrigin reports the reserved documentation names (RFC 2606).
+// Releases up to 0.63.19 shipped https://homelab.example.com in the example
+// configuration, so an installation that kept it has no address of its own.
+func isPlaceholderOrigin(raw string) bool {
+	parsed, err := url.Parse(raw)
+	if err != nil {
+		return false
+	}
+	host := "." + strings.ToLower(strings.TrimSuffix(parsed.Hostname(), "."))
+	for _, reserved := range []string{".example.com", ".example.net", ".example.org", ".example"} {
+		if strings.HasSuffix(host, reserved) {
+			return true
+		}
+	}
+	return false
 }
 
 // GetCurrentMode returns the currently active networking mode.
@@ -517,6 +539,16 @@ func (r *RegistryURLResolver) LocalBridgePin(url string) string {
 		return ""
 	}
 	return r.localBridgePin
+}
+
+// AddressMissing reports that no server can connect to url until the operator of
+// this installation gives it an HTTPS address. A detected Tailscale address does
+// not count: this process answers it without a certificate.
+func (r *RegistryURLResolver) AddressMissing(url string) bool {
+	if !r.config.OperatorAddress || r.LocalBridgePin(url) != "" {
+		return false
+	}
+	return ConnectCommand(url) == "" || r.GetCurrentMode() == NetworkModeTailscale
 }
 
 // GenerateInstallCommandPS generates a Windows PowerShell installation command.

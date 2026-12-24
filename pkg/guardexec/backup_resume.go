@@ -305,7 +305,7 @@ func (o *Observer) ResumeBackup(ctx context.Context, operationID string) (Backup
 }
 
 func (o *Observer) continueBackup(ctx context.Context, workspace, operationID string) (failure string) {
-	args := []string{"--no-log", "--chdir", workspace, "--spec", "stack-spec.yaml", "backup", "run", "--json"}
+	args := homeArgs(workspace, "backup", "run", "--json")
 	if strings.HasPrefix(operationID, scheduledBackupPrefix) {
 		args = append(args, "--scheduled")
 	} else {

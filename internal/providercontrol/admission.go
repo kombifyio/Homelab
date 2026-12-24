@@ -97,6 +97,9 @@ type NativeAdmissionConfig struct {
 	CapacityPolicy               CapacityPolicyResolver
 	AbuseGuardrails              AbuseGuardrails
 	ManagedCredentialAuthorities ManagedCredentialAuthoritySet
+	// LocationReserve is Runtime.RequireLocationReserve where customers order at
+	// kombify's providers. Nil leaves every location open.
+	LocationReserve func(ctx context.Context, provider, region, offeringID string) error
 }
 
 // NativeAdmission atomically creates a native runtime lease, runtime-server
@@ -113,6 +116,7 @@ type NativeAdmission struct {
 	capacity                     CapacityPolicyResolver
 	guardrails                   AbuseGuardrails
 	managedCredentialAuthorities ManagedCredentialAuthoritySet
+	locationReserve              func(ctx context.Context, provider, region, offeringID string) error
 }
 
 // NewNativeAdmission creates the Postgres-only native admission module. The
@@ -146,6 +150,7 @@ func NewNativeAdmission(cfg NativeAdmissionConfig) (*NativeAdmission, error) {
 		leases:          vmleases.NewPostgresStore(cfg.Database),
 		providerCreates: cfg.ProviderCreates,
 		capacity:        cfg.CapacityPolicy, guardrails: guardrails, managedCredentialAuthorities: cfg.ManagedCredentialAuthorities,
+		locationReserve: cfg.LocationReserve,
 	}, nil
 }
 
@@ -232,7 +237,46 @@ func (a *NativeAdmission) PreflightProvision(
 		return fmt.Errorf("providercontrol: commit native admission preflight: %w", commitErr)
 	}
 	committed = true
+	if a.needsLocationReserve(normalized) {
+		return a.requireLocationReserve(ctx, normalized)
+	}
 	return nil
+}
+
+// needsLocationReserve reports whether the order is for the first server of a
+// slot outside the default location. A later generation takes the place of one
+// the home already had there: the order moved to another provider, or a lost
+// server is replaced. One provider is enough for that.
+func (a *NativeAdmission) needsLocationReserve(request NativeProvisionAdmissionRequest) bool {
+	if a.locationReserve == nil || request.RuntimeSlotGeneration > 1 ||
+		request.Lease.CustodyClass == vmlease.CustodyCustomerSubstrate {
+		return false
+	}
+	region, err := monthlyruntime.CanonicalOrderRegion(request.Lease.Resource.ProviderID, request.Lease.Resource.Region)
+	return err != nil || region != ""
+}
+
+// requireLocationReserve asks the providers, which can take seconds. Never call
+// it while a transaction is open.
+func (a *NativeAdmission) requireLocationReserve(ctx context.Context, request NativeProvisionAdmissionRequest) error {
+	resource := request.Lease.Resource
+	return a.locationReserve(ctx, resource.ProviderID, resource.Region, request.Lease.Metadata[runtimeOfferingMetadataKey])
+}
+
+// admittedBefore reports whether this exact order already has its operation.
+func (a *NativeAdmission) admittedBefore(
+	ctx context.Context, request NativeProvisionAdmissionRequest, digest [sha256.Size]byte, digestText string,
+) (bool, error) {
+	tx, err := a.db.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelReadCommitted, ReadOnly: true})
+	if err != nil {
+		return false, fmt.Errorf("providercontrol: begin native admission replay check: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+	if _, err := tx.ExecContext(ctx, `SELECT set_config($1, $2, true)`, tenantContextKey, request.TenantID); err != nil {
+		return false, fmt.Errorf("providercontrol: set native admission replay check tenant context: %w", err)
+	}
+	_, found, err := a.loadNativeAdmissionReplayTx(ctx, tx, request, digest, digestText)
+	return found, err
 }
 
 // AdmitProvision persists one native provision intent before any provider call.
@@ -252,6 +296,17 @@ func (a *NativeAdmission) AdmitProvision(
 	normalized, digest, digestText, normalizeErr := normalizeNativeProvisionAdmission(request)
 	if normalizeErr != nil {
 		return NativeProvisionAdmissionResult{}, normalizeErr
+	}
+	if !normalized.ReplayOnly && a.needsLocationReserve(normalized) {
+		admitted, err := a.admittedBefore(ctx, normalized, digest, digestText)
+		if err != nil {
+			return NativeProvisionAdmissionResult{}, err
+		}
+		if !admitted {
+			if err := a.requireLocationReserve(ctx, normalized); err != nil {
+				return NativeProvisionAdmissionResult{}, err
+			}
+		}
 	}
 	// The transaction-scoped advisory lock serializes the exact
 	// tenant/scope/idempotency identity. READ COMMITTED is intentional: a

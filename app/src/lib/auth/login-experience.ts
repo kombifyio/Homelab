@@ -3,6 +3,7 @@ import {
   selfHostedOnboardingUrl,
   windowsLocalClientReturnUrl,
 } from "#lib/client/windows-onboarding.js";
+import { hasShellBridge } from "#lib/client/gateway-token-bridge.js";
 import { withHostNavigation } from "#lib/embedded-navigation.js";
 
 import { tr } from "#lib/i18n.svelte.js";
@@ -177,6 +178,13 @@ export function buildCloudAuthRedirectURL(
         "return_to",
         sanitizeAuthReturnTo(options.returnTo ?? currentAuthReturnTo()),
       );
+    }
+    // The Windows client signs in through its own request (native login). A plain
+    // navigation would reach the system browser without the state cookie this window
+    // received, and the callback refuses it as `browser_mismatch`.
+    if (hasShellBridge()) {
+      url.searchParams.set("client", "windows");
+      url.searchParams.set("open_browser", "1");
     }
   }
 

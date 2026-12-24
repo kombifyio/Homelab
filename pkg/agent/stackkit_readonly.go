@@ -148,10 +148,27 @@ var hostSecurityHelpLine = regexp.MustCompile(`(?m)^\s+security\s`)
 // HostSecuritySupported reports whether the pinned StackKits release ships
 // `stackkit host security`. Older releases do not, which the Guard reports as
 // an unsupported observation rather than a failure: it is decided by what the
-// CLI's own command list says, never by a version guess.
-func (executor *StackKitExecutor) HostSecuritySupported(ctx context.Context) bool {
+// CLI's own command list says, never by a version guess. known is false when
+// the CLI did not answer.
+func (executor *StackKitExecutor) HostSecuritySupported(ctx context.Context) (supported, known bool) {
 	result, err := executor.RunReadOnly(ctx, ReadOnlyRun{Args: []string{"host", "--help"}, Timeout: hostSecurityHelpTimeout})
-	return err == nil && result.ExitCode == 0 && hostSecurityHelpLine.Match(result.Stdout)
+	if err != nil || result.ExitCode != 0 {
+		return false, false
+	}
+	return hostSecurityHelpLine.Match(result.Stdout), true
+}
+
+// PinnedBinarySHA256 is the digest of the installed StackKits CLI as its pin
+// names it, or "" without a readable pin. Every run of the CLI checks it.
+func (executor *StackKitExecutor) PinnedBinarySHA256() string {
+	if executor == nil || !executor.Available() {
+		return ""
+	}
+	pin, err := stackkitrelease.LoadPin(executor.pinPath)
+	if err != nil {
+		return ""
+	}
+	return pin.BinarySHA256
 }
 
 var backupEnsureHelpLine = regexp.MustCompile(`(?m)^\s+ensure\s`)

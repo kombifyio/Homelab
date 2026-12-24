@@ -9,6 +9,7 @@ import {
   captureGatewayApiSession,
   fetchBrowserWhoAmI,
   type RuntimeAuthRole,
+  type RuntimeGatewaySession,
 } from "./runtime-auth";
 import {
   assertRuntimeInventoryExpectation,
@@ -286,14 +287,19 @@ test.describe.serial("Runtime Auth0 smoke", () => {
         if (INVENTORY_EXPECTATION) {
           assertCanonicalDemoPrincipal(whoami.body);
         }
-        await verifyTestTenantBoundary(auth.token, whoami.body);
-        await verifyCloudInventoryCore(page, auth.token);
+        const gateway = await captureGatewayApiSession(page);
+        await verifyTestTenantBoundary(gateway, whoami.body);
+        if (INVENTORY_EXPECTATION) {
+          await verifyCloudInventoryCore(page, auth.token);
+        } else {
+          await verifyCanonicalCloudRuntimeCore(page, gateway);
+        }
         await verifyConnectClientList(page);
         if (EXPECTED_DATA_PROFILE) {
           await verifyDataProfile(page, EXPECTED_DATA_PROFILE);
         }
-        await verifyExistingTargetsFirst(page, auth.token);
-        await verifyCreationProcesses(page, auth.token);
+        await verifyExistingTargetsFirst(page, gateway);
+        await verifyCreationProcesses(page, gateway);
         await page.goto("/stacks/new", { waitUntil: "domcontentloaded" });
         await openNewServerWizard(page);
         await expect(page).toHaveURL(/[?&]step=goals(&|$)/);
@@ -311,6 +317,7 @@ test.describe.serial("Runtime Auth0 smoke", () => {
         await leaveGoalsStep(page);
         await expect(page.getByTestId("easy-step-2")).toBeVisible();
         await verifyStepNavigation(page);
+        await leaveCreation(page);
       }
       expect(ownPropertyErrors).toEqual([]);
     });
@@ -600,9 +607,9 @@ async function openNewServerWizard(page: import("@playwright/test").Page) {
 // Real owner reads only; nothing is submitted.
 async function verifyExistingTargetsFirst(
   page: import("@playwright/test").Page,
-  token: string,
+  gateway: RuntimeGatewaySession,
 ) {
-  const listed = await authenticatedJSON(token, "/api/v1/stacks");
+  const listed = await authenticatedJSON(gateway, "/api/v1/stacks");
   const rows = listed.body?.data ?? listed.body;
   const stacks = { count: Array.isArray(rows) ? rows.length : 0 };
   if (stacks.count > 0) {
@@ -613,6 +620,15 @@ async function verifyExistingTargetsFirst(
   }
   await page.goto("/use-cases/new", { waitUntil: "domcontentloaded" });
   await expect(page.getByTestId("use-case-target-back")).toHaveCount(0);
+  const serverStepKept = page.waitForResponse(
+    (response) =>
+      response.request().method() === "PUT" &&
+      /\/creation\/drafts\/[^/]+$/.test(new URL(response.url()).pathname) &&
+      response.request().postDataJSON()?.step === "server",
+    { timeout: 180_000 },
+  );
+  // Read only before the reload; an account without a server ends earlier.
+  serverStepKept.catch(() => undefined);
   const homelab = await selectStorageAndOpenServerStep(page);
   if (!homelab) {
     expect(stacks.count).toBe(0);
@@ -629,7 +645,9 @@ async function verifyExistingTargetsFirst(
       "data-state",
       "inactive",
     );
-  // The choice survives a reload.
+  // The choice survives a reload once the wizard has kept the step. A reload
+  // before that cancels the save, which the browser's leave prompt warns about.
+  expect((await serverStepKept).ok()).toBe(true);
   await page.reload({ waitUntil: "domcontentloaded" });
   await expect(page.getByTestId("easy-step-2")).toBeVisible({ timeout: 60_000 });
   await expect(
@@ -645,7 +663,7 @@ async function verifyExistingTargetsFirst(
 // of silently replaced. Real owner reads only; nothing is submitted.
 async function verifyCreationProcesses(
   page: import("@playwright/test").Page,
-  token: string,
+  gateway: RuntimeGatewaySession,
 ) {
   const stepState = (id: number, state: string) =>
     expect(page.getByTestId(`wizard-step-${id}`)).toHaveAttribute(
@@ -659,7 +677,7 @@ async function verifyCreationProcesses(
     await expect(page.getByTestId("use-case-preferred-skipped")).toBeVisible();
   await leaveCreation(page);
 
-  const listed = await authenticatedJSON(token, "/api/v1/stacks");
+  const listed = await authenticatedJSON(gateway, "/api/v1/stacks");
   const rows = listed.body?.data ?? listed.body;
   const stackId = Array.isArray(rows) ? rows[0]?.id : undefined;
   if (!stackId) return;
@@ -670,7 +688,11 @@ async function verifyCreationProcesses(
   await expect(page.getByTestId("easy-step-1")).toBeVisible({ timeout: 60_000 });
   await stepState(1, "current");
   for (const id of [3, 4, 5]) await stepState(id, "inactive");
-  await leaveGoalsStep(page);
+  // One more server needs no new use case; without one there is nothing to
+  // configure, and Next opens the Server step at once.
+  const next = page.getByTestId("wizard-next");
+  await expect(next).not.toHaveAttribute("aria-disabled", "true");
+  await next.click();
   await expect(page.getByTestId("easy-step-2")).toBeVisible();
   await page.locator(".advanced-trigger").click();
   await page
@@ -678,6 +700,7 @@ async function verifyCreationProcesses(
     .click();
   for (const id of [3, 4]) await stepState(id, "upcoming");
   await stepState(5, "inactive");
+  await leaveCreation(page);
 
   // The module a host frames answers on its own route: Cloud's popup opens it.
   await page.goto(
@@ -797,17 +820,14 @@ async function verifyConnectClientList(page: import("@playwright/test").Page) {
   }
 }
 
+// The general live Auth0 smoke follows the canonical runtime authorities
+// (verifyCanonicalCloudRuntimeCore). The older exact local-anchor profile
+// retains this REST/MCP compatibility proof until that fixture is migrated
+// independently.
 async function verifyCloudInventoryCore(
   page: Parameters<typeof authenticateRuntimeUser>[1],
   token: string,
 ) {
-  // The general live Auth0 smoke follows the canonical runtime authorities.
-  // The older exact local-anchor profile retains its REST/MCP compatibility
-  // proof below until that fixture is migrated independently.
-  if (!INVENTORY_EXPECTATION) {
-    await verifyCanonicalCloudRuntimeCore(page, token);
-    return;
-  }
   const servers = await authenticatedJSON(token, "/api/v1/inventory/servers");
   const services = await authenticatedJSON(token, "/api/v1/inventory/services");
   const initialize = await authenticatedJSON(token, "/api/v1/mcp", {
@@ -1161,11 +1181,11 @@ async function verifyCloudInventoryCore(
 
 async function verifyCanonicalCloudRuntimeCore(
   page: Parameters<typeof authenticateRuntimeUser>[1],
-  token: string,
+  gateway: RuntimeGatewaySession,
 ) {
-  const servers = await authenticatedJSON(token, "/api/v1/servers");
-  const services = await authenticatedJSON(token, "/api/v1/services");
-  const cockpit = await authenticatedJSON(token, "/api/v1/monitor/cockpit");
+  const servers = await authenticatedJSON(gateway, "/api/v1/servers");
+  const services = await authenticatedJSON(gateway, "/api/v1/services");
+  const cockpit = await authenticatedJSON(gateway, "/api/v1/monitor/cockpit");
   const serverRows = canonicalRows(servers.body, "servers");
   const serviceRows = canonicalRows(services.body, "services");
   const restServerIDs = canonicalRowIDs(serverRows, "servers");
@@ -1216,7 +1236,7 @@ async function verifyCanonicalCloudRuntimeCore(
     );
     if (Number.isInteger(expectedServiceCount) && expectedServiceCount > 0) {
       const cockpit = await authenticatedJSON(
-        token,
+        gateway,
         `/api/v1/monitor/cockpit?kit_deployment_id=${encodeURIComponent(String(expectedServer?.kit_deployment_id ?? "").trim())}`,
       );
       expect(
@@ -1636,12 +1656,21 @@ async function verifyMaintenanceCancelRefusedOnce(token: string) {
   if (response.status === 403) test.info().annotations.push({ type: "maintenance-cancel", description: "entitlement refusal; ownership check not reached" });
 }
 
+// Servers, stacks and services are read through the Gateway, as the web app
+// reads them. The product origin serves no such row to a browser session: only
+// an Edge-signed request reaches them (docs/CONFIGURATION.md, "PostgreSQL And
+// Provider-Control Runtime Authority"), so the origin answers an empty list.
 async function authenticatedJSON(
-  token: string,
+  session: string | RuntimeGatewaySession,
   endpoint: string,
   init: RequestInit = {},
 ) {
-  const response = await fetch(`${API_BASE}${endpoint}`, {
+  const direct = typeof session === "string";
+  const token = direct ? session : session.token;
+  const url = direct
+    ? `${API_BASE}${endpoint}`
+    : `${session.apiBase}${endpoint.replace(/^\/api\/v1/, "")}`;
+  const response = await fetch(url, {
     ...init,
     redirect: "error",
     headers: {
@@ -1793,7 +1822,10 @@ function isRecord(value: unknown): value is Record<string, any> {
 // The shared cloud test identity is confined to a test tenant
 // (D-2026-10-22-02): its session is bound to one, and naming another tenant
 // never widens what it reads. Read-only, so it is safe on production.
-async function verifyTestTenantBoundary(token: string, body: unknown) {
+async function verifyTestTenantBoundary(
+  gateway: RuntimeGatewaySession,
+  body: unknown,
+) {
   const whoami = requireRecord(body, "cloud whoami");
   const tenantID = String(whoami.tenantId ?? "").trim();
   const testSubjects = [
@@ -1821,9 +1853,9 @@ async function verifyTestTenantBoundary(token: string, body: unknown) {
     });
   }
 
-  const own = await authenticatedJSON(token, "/api/v1/stacks");
+  const own = await authenticatedJSON(gateway, "/api/v1/stacks");
   expect(own.status).toBe(200);
-  const foreign = await authenticatedJSON(token, "/api/v1/stacks", {
+  const foreign = await authenticatedJSON(gateway, "/api/v1/stacks", {
     headers: {
       "X-Org-ID": "org_test_boundary_probe",
       "X-Kombify-Tenant-ID": "org_test_boundary_probe",

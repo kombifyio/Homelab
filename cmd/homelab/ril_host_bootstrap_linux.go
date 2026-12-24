@@ -35,6 +35,11 @@ func bootstrapExistingHostedRIL(ctx context.Context) error {
 	if err != nil {
 		return errors.New("RIL host enrollment hints invalid")
 	}
+	// Only the hosted control plane can confirm this identity. A home without an
+	// account, or on the person's own address, is not reported to kombify.
+	if !hostedControlPlane(firstCLIValue(enrollment.HeartbeatURL, enrollment.ChannelBootstrap.HeartbeatURL)) {
+		return errEnrollmentNotHosted
+	}
 	tenant, server := firstCLIValue(enrollment.TenantID, enrollment.ChannelBootstrap.TenantID), firstCLIValue(enrollment.ServerID, enrollment.ChannelBootstrap.ServerID)
 	if tenant == "" || server == "" || (enrollment.TenantID != "" && enrollment.ChannelBootstrap.TenantID != "" && enrollment.TenantID != enrollment.ChannelBootstrap.TenantID) ||
 		(enrollment.ServerID != "" && enrollment.ChannelBootstrap.ServerID != "" && enrollment.ServerID != enrollment.ChannelBootstrap.ServerID) {

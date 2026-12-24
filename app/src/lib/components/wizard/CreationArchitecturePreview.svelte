@@ -56,16 +56,9 @@
       type="checkbox"
       class="mt-1 h-4 w-4 accent-[var(--primary)]"
       bind:checked={expanded}
-      aria-describedby="creation-architecture-preview-description"
     />
     <span>
       <span class="block font-semibold text-foreground">
-        {tr("wizard.hints.why")}
-      </span>
-      <span
-        id="creation-architecture-preview-description"
-        class="mt-1 block text-sm text-muted-foreground"
-      >
         {tr("wizard.hints.why")}
       </span>
     </span>

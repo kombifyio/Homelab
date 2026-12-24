@@ -10,6 +10,7 @@ import (
 	"net/netip"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"time"
@@ -156,6 +157,7 @@ func (r *deployRollout) runTypedStackKitApply(ctx context.Context) (map[string]i
 		return nil, &typedStackKitOperationError{Operation: originCertificateStep, CommandID: r.job.ID + "-oca", Err: originErr}
 	}
 	baseRequest.originCertificate = originCertificate
+	baseRequest.ownServer = !r.managedRuntime
 	started := time.Now()
 	if homeRestore != nil {
 		if err := r.restoreHome(ctx, *homeRestore, baseRequest, *release, trustAdmission); err != nil {
@@ -262,7 +264,7 @@ func typedStackKitRolloutFailure(operationErr *typedStackKitOperationError, reas
 		"release":     release,
 		"elapsed_ms":  elapsed.Milliseconds(),
 	}
-	if operationErr.TimedOut() || operationErr.Stalled() {
+	if operationErr.restartable() {
 		failure["retryable"] = true
 	}
 	if operationErr.CompareAndSwapConflict() {
@@ -276,7 +278,7 @@ func typedStackKitRolloutFailure(operationErr *typedStackKitOperationError, reas
 	}
 	if typed := operationErr.Failure; typed.ReasonCode != "" {
 		failure["stackkit_reason_code"] = typed.ReasonCode
-		failure["retryable"] = typed.Retryable || operationErr.TimedOut() || operationErr.Stalled()
+		failure["retryable"] = typed.Retryable || operationErr.restartable()
 		if !typed.RetryAfter.IsZero() {
 			failure["retry_after"] = typed.RetryAfter.UTC().Format(time.RFC3339)
 		}
@@ -619,10 +621,7 @@ func runTypedStackKitApplySequenceWithBudget(ctx context.Context, lifecycle Stac
 			return nil, err
 		}
 	}
-	generationTarget := advancedGenerationTarget
-	if baseRequest.modern != nil {
-		generationTarget = modernGenerationTarget
-	}
+	const generationTarget = advancedGenerationTarget
 	// Everything before apply, convergence waits and retries included, draws
 	// from ONE shared deadline: what the sequence budget leaves after the apply
 	// allowances. Apply and the Cloud node's apply run under the job context
@@ -921,6 +920,8 @@ func runTypedStackKitPreApplySequence(ctx context.Context, lifecycle StackKitLif
 		var refused *typedStackKitOperationError
 		if operation == StackKitLifecycleInit && len(request.earlierSettlements) > 0 && errors.As(err, &refused) && refused.CompareAndSwapConflict() {
 			result, commandID, err = initOverEarlierSettlement(ctx, sender, jobID, request, release, err)
+		} else if operation == StackKitLifecycleInit && errors.As(err, &refused) && refused.CompareAndSwapConflict() {
+			result, commandID, err = initOverSavedSetup(ctx, lifecycle, sender, jobID, request, release, result, commandID, err)
 		}
 		if err != nil {
 			return "", err
@@ -997,7 +998,11 @@ func dispatchTypedStackKitOperation(
 		if prepare != nil {
 			prepare(command)
 		}
-		if err := bindManagedStackKitCommandBudget(ctx, command, request.Operation); err != nil { //nolint:govet // moved unchanged from deploy_handler.go
+		bindBudget := bindManagedStackKitCommandBudget
+		if request.ownServer {
+			bindBudget = bindOwnServerStackKitCommandBudget
+		}
+		if err := bindBudget(ctx, command, request.Operation); err != nil { //nolint:govet // moved unchanged from deploy_handler.go
 			return nil, commandID, &typedStackKitOperationError{Operation: request.Operation, CommandID: commandID, Err: err}
 		}
 		result, err := sendStackKitCommandBoundedWithGraceForTenant(ctx, sender, request.TenantID, request.AgentID, command, managedStackKitResultGrace)
@@ -1073,6 +1078,19 @@ func bindManagedStackKitCommandBudget(ctx context.Context, command *agentpb.Stac
 		// The shared pre-apply cap ends before the Owner's five minutes do.
 		budget = identityJoinStepUpTimeout
 	}
+	return bindStackKitCommandBudget(ctx, command, budget)
+}
+
+// bindOwnServerStackKitCommandBudget differs from the managed budget only for
+// Apply, the one command that downloads the images of the home.
+func bindOwnServerStackKitCommandBudget(ctx context.Context, command *agentpb.StackKitCommand, operation string) error {
+	if command == nil || operation != StackKitLifecycleApply {
+		return bindManagedStackKitCommandBudget(ctx, command, operation)
+	}
+	return bindStackKitCommandBudget(ctx, command, ownServerStackKitApplyBudget)
+}
+
+func bindStackKitCommandBudget(ctx context.Context, command *agentpb.StackKitCommand, budget time.Duration) error {
 	if deadline, ok := ctx.Deadline(); ok {
 		remaining := time.Until(deadline) - managedStackKitResultGrace
 		if remaining <= 0 {
@@ -1152,6 +1170,18 @@ func stackKitResultStall(result *agentpb.StackKitResult) *stackkitcommand.ApplyS
 
 func (e *typedStackKitOperationError) TimedOut() bool {
 	return e.AgentTimedOut || errors.Is(e.Err, context.DeadlineExceeded)
+}
+
+// commandInterrupted reports that the server restarted or lost power while it
+// ran the command. Its Guard then settles the command without a result.
+func commandInterrupted(err error) bool {
+	return err != nil && (strings.Contains(err.Error(), unwindResolvedNotApplied) || strings.Contains(err.Error(), unwindResolvedConverged))
+}
+
+// restartable reports that nothing refused the command: it ended on the clock
+// or was interrupted, and the next setup sends it again.
+func (e *typedStackKitOperationError) restartable() bool {
+	return e.TimedOut() || e.Stalled() || commandInterrupted(e.Err)
 }
 
 func stackKitResultTimedOut(result *agentpb.StackKitResult) bool {
@@ -1406,6 +1436,36 @@ func initOverEarlierSettlement(ctx context.Context, sender StackKitCommandSender
 		return dispatchTypedStackKitOperation(ctx, sender, jobID+"-over-earlier-choice", request, release, nil)
 	}
 	return nil, jobID + "-" + StackKitLifecycleInit, refused
+}
+
+// stackKitCurrentSpecHashPattern reads the normalized hash of the document the
+// node holds, which StackKits names when it refuses to replace it.
+var stackKitCurrentSpecHashPattern = regexp.MustCompile(`current spec hash: (sha256:[a-f0-9]{64})`)
+
+// initOverSavedSetup repeats an INIT over the setup an earlier rollout of this
+// homelab left on the node. A rollout that stopped after its INIT, or whose
+// last check failed, leaves the homelab not running; the next one may carry a
+// changed setup, and StackKits replaces a document only by its current hash.
+// The node names that hash. It counts only when this homelab saved exactly
+// that document: a setup somebody else wrote stays, and the refusal with it.
+func initOverSavedSetup(ctx context.Context, lifecycle StackKitLifecycleConfig, sender StackKitCommandSender, jobID string, request StackKitLifecycleRequest, release stackkitrelease.Release, result *agentpb.StackKitResult, commandID string, refused error) (*agentpb.StackKitResult, string, error) {
+	if lifecycle.SavedSpecHash == nil || request.ExpectedSpecHash != "" || request.modern != nil ||
+		request.privilegedRouteSettlement || request.AddressPrefix != "" || request.BoundSpecPath != "" {
+		return result, commandID, refused
+	}
+	current := stackKitCurrentSpecHashPattern.FindStringSubmatch(refused.Error())
+	if current == nil {
+		return result, commandID, refused
+	}
+	saved, err := lifecycle.SavedSpecHash(ctx, request, current[1])
+	if err != nil {
+		return result, commandID, fmt.Errorf("%w; the saved setups of this homelab cannot be read: %w", refused, err)
+	}
+	if !saved {
+		return result, commandID, refused
+	}
+	request.ExpectedSpecHash = current[1]
+	return dispatchTypedStackKitOperation(ctx, sender, jobID+"-over-saved-setup", request, release, nil)
 }
 
 // currentIntentAwaitsPrivilegedRouteSettlement reports a current-intent plan

@@ -597,7 +597,7 @@ func (h inventoryHandlers) serveRuntimeSummary(e *httpx.Event, ctx context.Conte
 		h.writeRuntimeSummaryError(e, err)
 		return
 	}
-	services, sources, withheld, err := app.listServiceSourcesWithheld(ctx, scope, "", page)
+	services, sources, withheld, err := app.allServiceSources(ctx, scope)
 	if err != nil {
 		h.writeRuntimeSummaryError(e, err)
 		return

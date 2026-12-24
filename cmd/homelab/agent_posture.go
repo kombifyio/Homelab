@@ -174,6 +174,6 @@ func (unobservable) HostSecurityVerify(context.Context) (guardexec.Observation, 
 	return guardexec.Observation{Reason: "executor_unavailable"}, nil
 }
 
-func (unobservable) BackupStatus(context.Context) (guardexec.Observation, error) {
+func (unobservable) BackupStatus(context.Context, guardexec.BackupStatusParams) (guardexec.Observation, error) {
 	return guardexec.Observation{Reason: "executor_unavailable"}, nil
 }

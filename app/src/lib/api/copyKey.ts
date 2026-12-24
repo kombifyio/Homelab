@@ -30,12 +30,17 @@ export interface CopyAccess {
   expires_at: string;
 }
 
-function path(stackId: string): string {
-  return `/api/v1/stacks/${encodeURIComponent(stackId)}/copy-key`;
+function path(stackId: string, suffix = "", serverId?: string): string {
+  const base = `/api/v1/stacks/${encodeURIComponent(stackId)}/copy-key${suffix}`;
+  const server = serverId?.trim();
+  return server ? `${base}?server_id=${encodeURIComponent(server)}` : base;
 }
 
-export async function getCopyKey(stackId: string): Promise<CopyKey> {
-  return (await fetchApi<CopyKey>(path(stackId))).data;
+export async function getCopyKey(
+  stackId: string,
+  serverId?: string,
+): Promise<CopyKey> {
+  return (await fetchApi<CopyKey>(path(stackId, "", serverId))).data;
 }
 
 /** The server is asked for its recovery key first, so this can take a minute. */
@@ -56,9 +61,10 @@ export async function changeCopyKey(
 export async function createCopyAccess(
   stackId: string,
   earlier: boolean,
+  serverId?: string,
 ): Promise<CopyAccess> {
   return (
-    await fetchApi<CopyAccess>(`${path(stackId)}/access`, {
+    await fetchApi<CopyAccess>(path(stackId, "/access", serverId), {
       method: "POST",
       body: JSON.stringify({ earlier }),
       timeoutMs: 60_000,
@@ -66,8 +72,13 @@ export async function createCopyAccess(
   ).data;
 }
 
-export async function endCopyAccess(stackId: string): Promise<CopyKey> {
+export async function endCopyAccess(
+  stackId: string,
+  serverId?: string,
+): Promise<CopyKey> {
   return (
-    await fetchApi<CopyKey>(`${path(stackId)}/access`, { method: "DELETE" })
+    await fetchApi<CopyKey>(path(stackId, "/access", serverId), {
+      method: "DELETE",
+    })
   ).data;
 }

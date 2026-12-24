@@ -61,11 +61,11 @@ func (r *Remote) HostMaintenanceCapabilities() []string { return r.relayedCapabi
 // StackKits release, from the same cached answer.
 func (r *Remote) ApplicationCapabilities() []string { return r.relayedCapabilities(false) }
 
-// forgetCapabilities drops the cached answer after something that can change
+// forgetCapabilities drops the cached answers after something that can change
 // the installed release, so the next heartbeat and the next request for work
 // say what the executor measures now.
 func (r *Remote) forgetCapabilities() {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	r.capsAt = time.Time{}
+	r.capsAt, r.support = time.Time{}, nil
 }
