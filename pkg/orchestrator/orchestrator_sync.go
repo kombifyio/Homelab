@@ -228,6 +228,9 @@ func (o *Orchestrator) syncJobProgress(tracked *jobs.Job, tenantID string, guard
 			if controlPlaneSynced && (snapshot.State == jobs.JobStateCompleted || snapshot.State == jobs.JobStateFailed || snapshot.State == jobs.JobStateCancelled) {
 				if !terminalProjectionApplied {
 					o.updateStackStatusSnapshot(snapshot)
+					if o.queue.ShuttingDown() {
+						o.releaseInterruptedProvisioning(o.ctx, tenantID, snapshot)
+					}
 					terminalProjectionApplied = true
 				}
 				if err := o.observeTerminalJob(o.ctx, snapshot); err != nil {
@@ -299,6 +302,7 @@ func (o *Orchestrator) flushTerminalJobStateAfterShutdown(tracked *jobs.Job, ten
 			o.updateControlPlaneStackStatusContext(ctx, snapshot, status)
 		}
 	}
+	o.releaseInterruptedProvisioning(ctx, tenantID, snapshot)
 	if err := o.observeTerminalJob(ctx, snapshot); err != nil {
 		o.log.Error("terminal_job_observer_failed_on_shutdown",
 			"job_id", snapshot.ID, "tenant_id", tenantID, "error", err)

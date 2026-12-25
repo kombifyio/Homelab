@@ -89,7 +89,7 @@
     <AppearanceGlyph size={16} aria-hidden="true" />
     <span class="display-row__label">{tr("accountMenu.display")}</span>
     <span class="code" lang="en" aria-hidden="true">{localeCode(locale)}</span>
-    <ChevronRight size={14} aria-hidden="true" />
+    <ChevronRight size={14} class="rtl:rotate-180" aria-hidden="true" />
   </button>
 
   {#if open}

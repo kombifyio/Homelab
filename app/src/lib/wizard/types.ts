@@ -121,6 +121,8 @@ export interface NetworkConfig {
   /** Canonical recorded publications, carried unchanged when reopening. */
   publications?: NonNullable<WizardIntent["access"]>["publications"];
   domainBase?: string;
+  /** The e-mail address the home's own kombify.me address was confirmed with. */
+  homeAddressEmail?: string;
   accessModeSelected?: boolean;
   accessMode: "home" | "anywhere";
   vpn: "headscale" | "wireguard" | "none";

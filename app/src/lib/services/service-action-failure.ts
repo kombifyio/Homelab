@@ -17,6 +17,7 @@ export type ServiceActionFailure =
   | "maintenance"
   | "changed"
   | "planChanged"
+  | "gettingReady"
   | "unavailable"
   | "managedBackup"
   | "homeTooOld"
@@ -87,6 +88,13 @@ export function serviceActionFailureKindForCard(card: {
   if (!card.evidence) return "ours";
   if (card.evidence.summary_codes?.includes("stackkit-restart-plan-changed")) {
     return "planChanged";
+  }
+  if (
+    card.evidence.summary_codes?.includes(
+      "stackkit-stackkit-runtime-convergence-pending",
+    )
+  ) {
+    return "gettingReady";
   }
   return "failed";
 }

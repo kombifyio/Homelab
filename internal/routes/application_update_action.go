@@ -8,6 +8,7 @@ import (
 	"strings"
 	"sync"
 
+	"github.com/kombifyio/homelab/internal/routes/tenantguard"
 	"github.com/kombifyio/homelab/internal/stackkitrelease"
 	ksapi "github.com/kombifyio/homelab/pkg/api"
 	"github.com/kombifyio/homelab/pkg/appreleases"
@@ -312,6 +313,11 @@ func (h *serviceRuntimeHandlers) applicationUpdate(e *httpx.Event, tenantID, own
 	}
 	if reason != "" {
 		return applicationUpdateRefusal(e, reason)
+	}
+	if !version.fixesVulnerability(admitted.offer.Version) {
+		if refusal := tenantguard.RequireChangePlan(e.Request.Context(), tenantID, ownerID); refusal != nil {
+			return refusal
+		}
 	}
 	lifecycleRequest.AgentID = target.server.WorkerID
 	lifecycleRequest.StackKit = target.stackKit

@@ -57,6 +57,10 @@ import {
   noteGatewayTokenSuccess,
   shouldAttemptAutoRelogin,
 } from "#lib/auth/session-recovery.js";
+import {
+  claimPageForAccount,
+  forgetPageAccount,
+} from "#lib/auth/account-change.svelte.js";
 import { clearHomelabSecuritySessionState } from "#lib/logout-cleanup.js";
 
 import { tr } from "#lib/i18n.svelte.js";
@@ -153,6 +157,8 @@ class AuthStore {
   authModeConfirmed = false;
   /** One re-check on the next visible/focus event, never a timer. */
   private returnRecheckBound = false;
+  /** This page load returned from the gateway sign-in with a new token. */
+  private gatewayTokenIsNew = false;
 
   // Core state using Svelte 5 runes
   mode = $state<AuthMode>("local");
@@ -177,6 +183,11 @@ class AuthStore {
   v2SessionUnconfirmed = $state(false);
   loading = $state(false);
   error = $state<string | null>(null);
+
+  /** init() has settled: the state below is an answer, not a default. */
+  get ready(): boolean {
+    return this.initialized;
+  }
 
   // Derived state
   get isAuthenticated(): boolean {
@@ -243,6 +254,7 @@ class AuthStore {
         // that transaction before the v2 OIDC handler can steal it.
         const gatewayReturn = await completeGatewayRedirectIfPresent();
         if (gatewayReturn) {
+          this.gatewayTokenIsNew = true;
           if (!embedded) {
             await this.syncV2Session();
           }
@@ -471,6 +483,9 @@ class AuthStore {
       this.v2SessionUnconfirmed = false;
       return false;
     }
+    await claimPageForAccount(whoami, {
+      gatewayTokenIsNew: this.gatewayTokenIsNew,
+    });
     this.cloudUser = v2WhoAmIToCloudUser(whoami);
     this.v2SessionActive = true;
     this.v2SessionUnconfirmed =
@@ -733,6 +748,8 @@ class AuthStore {
    */
   reset(): void {
     this.initialized = false;
+    this.gatewayTokenIsNew = false;
+    forgetPageAccount();
     this.mode = "local";
     this.authModeConfirmed = false;
     this.modeDetected = false;

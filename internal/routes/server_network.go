@@ -140,7 +140,7 @@ func (h serverRuntimeHandlers) networkRebind(e *httpx.Event) error {
 		return httpx.Error(e, http.StatusConflict, ksapi.ErrCodeConflict, "This server is not part of a stack yet", map[string]any{"reason": networkReasonNotReady})
 	}
 	if !entitlementGateOrHosted(h.network.Entitlements).SignedGrant(e.Request.Context(), ServerMaintenanceEntitlement) {
-		return writeEntitlementDenial(e, "homelab.servers.network.rebind", ServerMaintenanceEntitlement)
+		return tenantguard.PlanDenial(ServerMaintenanceEntitlement)
 	}
 	if existing := h.liveRebind(e, server.TenantID, mapOf(worker.Resources[workerNetworkRebindKey])); existing != nil {
 		status, jobID := stringFromAny(existing["status"]), stringFromAny(existing["job_id"])

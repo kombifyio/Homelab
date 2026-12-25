@@ -1357,7 +1357,8 @@ export interface AutomaticUpdateHold {
   claim_id: string;
   version: string;
   digest: string;
-  status: "rolled_back" | "rollback_failed" | "outcome_unknown";
+  /** `not_started`: the data could not be saved first, nothing was changed. */
+  status: "rolled_back" | "rollback_failed" | "outcome_unknown" | "not_started";
 }
 
 function automaticHoldPath(serviceId: string): string {

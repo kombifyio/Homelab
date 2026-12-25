@@ -5,8 +5,9 @@
 // The redactor matches a curated catalogue of high-confidence secret patterns
 // (secret-provider tokens, AWS access keys, GitHub PATs, OpenAI keys, Render tokens,
 // Slack tokens, Bearer tokens, SSH private-key blocks, generic password/token
-// assignments) and replaces the secret value with [REDACTED] while preserving
-// surrounding context where useful. Known-safe example tokens (allow-list)
+// assignments, JSON fields and options, passwords in URLs) and replaces the
+// secret value with [REDACTED] while preserving surrounding context where
+// useful. Known-safe example tokens (allow-list)
 // pass through untouched so that documentation snippets and test fixtures do
 // not produce noisy false-positive replacements.
 //
@@ -22,6 +23,7 @@ package secrets
 
 import (
 	"regexp"
+	"slices"
 	"strings"
 	"sync"
 )
@@ -33,6 +35,9 @@ type Pattern struct {
 	Name        string
 	Regex       *regexp.Regexp
 	Replacement string
+	// Not recognizes a match that is no credential, on the match with the
+	// characters before it.
+	Not *regexp.Regexp
 }
 
 // Options configures a Redactor. Both fields are optional; nil/empty values
@@ -48,6 +53,8 @@ type Options struct {
 type Redactor struct {
 	patterns  []compiledPattern
 	allowList map[string]struct{}
+	// fields also hides JSON fields by their name.
+	fields bool
 }
 
 type compiledPattern struct {
@@ -79,16 +86,30 @@ func NewRedactor(opts Options) *Redactor {
 	for _, a := range rawAllow {
 		allow[a] = struct{}{}
 	}
-	return &Redactor{patterns: patterns, allowList: allow}
+	return &Redactor{patterns: patterns, allowList: allow, fields: len(opts.Patterns) == 0}
 }
 
 // Redact returns s with every recognised secret value replaced. Empty input
 // is returned unchanged. Allow-listed substrings (defined by Options.AllowList
-// or the package defaults) pass through even when they match a pattern.
+// or the package defaults) pass through even when they match a pattern. JSON
+// stays valid: its strings are read one by one, not as one line of text.
 func (r *Redactor) Redact(s string) string {
 	if r == nil || s == "" {
 		return s
 	}
+	if strings.IndexByte(s, '"') >= 0 && r.concerns(s) {
+		return r.redactJSON(s)
+	}
+	return r.redactText(s)
+}
+
+// concerns reports a text that a pattern could match, also once the characters
+// JSON writes as their code are read.
+func (r *Redactor) concerns(s string) bool {
+	return strings.Contains(s, `\u00`) || slices.ContainsFunc(r.patterns, func(p compiledPattern) bool { return p.fastCheck == nil || p.fastCheck(s) })
+}
+
+func (r *Redactor) redactText(s string) string {
 	out := s
 	for i := range r.patterns {
 		p := &r.patterns[i]
@@ -115,7 +136,7 @@ func (r *Redactor) Redact(s string) string {
 		for _, m := range matches {
 			b.WriteString(out[last:m[0]])
 			match := out[m[0]:m[1]]
-			if _, ok := r.allowList[match]; ok {
+			if _, ok := r.allowList[match]; ok || p.Not != nil && p.Not.MatchString(out[max(last, m[0]-notBefore):m[1]]) {
 				b.WriteString(match)
 			} else {
 				expanded = p.Regex.ExpandString(expanded[:0], p.Replacement, out, m)
@@ -128,6 +149,9 @@ func (r *Redactor) Redact(s string) string {
 	}
 	return out
 }
+
+// notBefore is how much of the text before a match Pattern.Not gets to see.
+const notBefore = 24
 
 // Redact applies the package-default Redactor to s. The default Redactor is
 // constructed lazily on first use and reused across calls.
@@ -200,6 +224,22 @@ func defaultFastCheck(name string) func(string) bool {
 		return func(s string) bool { return strings.Contains(s, "ks_") }
 	case "bearer-token":
 		return func(s string) bool { return strings.Contains(s, "Bearer") }
+	case "url-password":
+		return func(s string) bool { return strings.Contains(s, "://") && strings.IndexByte(s, '@') >= 0 }
+	case "json-credential":
+		return func(s string) bool {
+			return strings.IndexByte(s, '"') >= 0 && strings.IndexByte(s, ':') >= 0 && namesCredential(s)
+		}
+	case "json-credential-escaped":
+		return func(s string) bool { return strings.Contains(s, `\"`) && namesCredential(s) }
+	case "quoted-assignment":
+		return func(s string) bool {
+			return hasAssignSeparator(s) && (strings.IndexByte(s, '"') >= 0 || strings.IndexByte(s, '\'') >= 0) && namesCredential(s)
+		}
+	case "password-flag", "credential-flag":
+		return func(s string) bool { return strings.Contains(s, "--") && namesCredential(s) }
+	case "generic-secret":
+		return func(s string) bool { return hasAssignSeparator(s) && namesCredential(s) }
 	case "client-secret":
 		return func(s string) bool {
 			return hasAssignSeparator(s) && (hasUnicodeFoldVariant(s) || containsASCIIFold(s, "secret"))
@@ -219,6 +259,28 @@ func defaultFastCheck(name string) func(string) bool {
 	default:
 		return nil
 	}
+}
+
+const (
+	// credentialNames are the words a field name or assignment ends in.
+	credentialNames = `password|passwd|pwd|passphrase|passcode|secret|credentials?|token|authorization|cookie|(?:api|access|private|secret|encryption|signing)[_-]?key|(?:\b|_)pass`
+	// assignedNames are those that say so in front of a colon, too. "token:",
+	// "secret:" and "pass:" begin a sentence as often as a credential.
+	assignedNames = `password|passwd|pwd|passphrase|passcode|client[_-]?secret|_secret|(?:api|access|private|secret|encryption|signing)[_-]?key|_pass`
+	// quotedValue is a value in quotes, also in quotes escaped by a JSON string.
+	quotedValue = `\\+"(?:[^"\\]|\\+[^"\\])+\\+"|"(?:[^"\\]|\\.)+"|'(?:[^'\\]|\\.)+'`
+	// bareValue goes up to a blank or a closing quote, so what is around the value
+	// stays whole. A quote inside it, or one that is never closed, belongs to it.
+	bareValue = `(?:\\*["'])?(?:[^\s"'\\]|\\+[^\s"'\\]|'[^\s"'\\,)}\]])+`
+	// placeholder is the value in a usage text.
+	placeholder = `<[A-Za-z][A-Za-z0-9 _-]*>$`
+)
+
+// namesCredential is the pre-check of the patterns built on credentialNames.
+func namesCredential(s string) bool {
+	return hasUnicodeFoldVariant(s) || containsASCIIFold(s, "pass") || containsASCIIFold(s, "pwd") ||
+		containsASCIIFold(s, "secret") || containsASCIIFold(s, "token") || containsASCIIFold(s, "key") || containsASCIIFold(s, "credential") ||
+		containsASCIIFold(s, "authorization") || containsASCIIFold(s, "cookie")
 }
 
 // defaultPatterns defines the curated secret catalogue. Order matters: the
@@ -288,6 +350,41 @@ func defaultPatterns() []Pattern {
 			Regex:       regexp.MustCompile(`\bBearer\s+[A-Za-z0-9._\-]{16,}\b`),
 			Replacement: `Bearer [REDACTED]`,
 		},
+		{
+			Name:        "url-password",
+			Regex:       regexp.MustCompile(`(?i)\b([a-z][a-z0-9+.-]*://[^\s/?#:@"'<>]*):[^\s/?#"'<>]+@`),
+			Replacement: `${1}:[REDACTED]@`,
+		},
+		// JSON is read field by field (redactJSON). These two are for what is left of
+		// it in a text: cut off, or printed by another program.
+		{
+			Name:        "json-credential",
+			Regex:       regexp.MustCompile(`(?i)((?:` + credentialNames + `)"\s*:\s*)"(?:[^"\\]|\\.)+"?`),
+			Replacement: `${1}"[REDACTED]"`,
+		},
+		{
+			Name:        "json-credential-escaped",
+			Regex:       regexp.MustCompile(`(?i)((?:` + credentialNames + `)(\\+")\s*:\s*)\\+"(?:[^"\\]|\\+[^"\\])+(?:\\+")?`),
+			Replacement: `${1}${2}[REDACTED]${2}`,
+		},
+		// Quotes mark the whole value, so it may be short or hold spaces.
+		{
+			Name:        "quoted-assignment",
+			Regex:       regexp.MustCompile(`(?i)((?:` + assignedNames + `)\s*[=:]|(?:` + credentialNames + `)\s*=)\s*(?:` + quotedValue + `)`),
+			Replacement: `${1}[REDACTED]`,
+		},
+		{
+			Name:        "password-flag",
+			Regex:       regexp.MustCompile(`(?i)(--(?:[a-z0-9-]*(?:password|passwd|pwd|passphrase|passcode)|(?:[a-z0-9-]+-)?pass)[ \t]+)(?:` + quotedValue + `|(?:<[^<>\s]+>|[^\s"'\\-]|\\+[^\s"'\\])(?:[^\s"'\\]|\\+[^\s"'\\])*)`),
+			Replacement: `${1}[REDACTED]`,
+			Not:         regexp.MustCompile(placeholder),
+		},
+		{
+			Name:        "credential-flag",
+			Regex:       regexp.MustCompile(`(?i)(--[a-z0-9-]*(?:secret|token|credentials?|(?:api|access|private|secret|encryption|signing)-key)[ \t]+)(?:` + quotedValue + `|[A-Za-z0-9._~\-]{16,})`),
+			Replacement: `${1}[REDACTED]`,
+			Not:         regexp.MustCompile(placeholder),
+		},
 		// Identifier-suffix patterns: match keywords like PASSWORD / TOKEN /
 		// API_KEY / CLIENT_SECRET when they appear at the END of an
 		// identifier. The optional [A-Za-z_]* prefix captures common
@@ -300,8 +397,14 @@ func defaultPatterns() []Pattern {
 		},
 		{
 			Name:        "generic-password",
-			Regex:       regexp.MustCompile(`(?i)\b([A-Za-z_]*(?:password|passwd|pwd))\s*[=:]\s*\S+`),
+			Regex:       regexp.MustCompile(`(?i)\b([A-Za-z0-9_]*(?:password|passwd|pwd|passphrase|passcode)|(?-i:[A-Z0-9_]*_PASS))\s*[=:]\s*` + bareValue),
 			Replacement: `${1}=[REDACTED]`,
+			Not:         regexp.MustCompile(placeholder),
+		},
+		{
+			Name:        "generic-secret",
+			Regex:       regexp.MustCompile(`(?i)\b([A-Za-z0-9_]*(?:_secret|(?:access|private|secret|encryption|signing)[_-]?key)\s*[=:]|[A-Za-z0-9_]*secret\s*=)\s*[A-Za-z0-9._~+/\-]{16,}=*`),
+			Replacement: `${1}[REDACTED]`,
 		},
 		{
 			Name:        "generic-api-key",
@@ -310,8 +413,10 @@ func defaultPatterns() []Pattern {
 		},
 		{
 			Name:        "generic-token-assignment",
-			Regex:       regexp.MustCompile(`(?i)\b([A-Za-z_]*(?:api[_-]?|access[_-]?|refresh[_-]?|auth[_-]?)?token)\s*[=:]\s*[A-Za-z0-9._~\-]{16,}`),
+			Regex:       regexp.MustCompile(`(?i)\b([A-Za-z_]*(?:api[_-]?|access[_-]?|refresh[_-]?|auth[_-]?)?token)\s*[=:]\s*(?:"[A-Za-z0-9._~\-]{16,}"|'[A-Za-z0-9._~\-]{16,}'|[A-Za-z0-9._~\-]{16,})`),
 			Replacement: `${1}=[REDACTED]`,
+			// A parser speaks of another kind of token.
+			Not: regexp.MustCompile(`(?i)\b(?:unexpected|illegal|stray)\s+token\s*[:=][^:=]*$`),
 		},
 	}
 }

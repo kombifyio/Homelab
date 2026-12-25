@@ -17,6 +17,8 @@ import {
   type OwnApplicationOperationRequest,
 } from "../api/services";
 import { ApiRequestError } from "../api/client";
+import { homeChangeRefusalText } from "../api/errors";
+import { homeChangeStopped } from "../support/plan";
 import { getJob } from "../api/jobs";
 import {
   confirmInApp,
@@ -77,6 +79,8 @@ export function ownApplicationReason(code?: string): string {
 }
 
 function requestError(error: unknown): string {
+  const refused = homeChangeRefusalText(error);
+  if (refused) return refused;
   if (error instanceof ApiRequestError) {
     const details = error.details as { reason_code?: unknown } | undefined;
     if (typeof details?.reason_code === "string") {
@@ -156,12 +160,22 @@ export function ownApplicationOutcome(
   }
 }
 
+const WITHOUT_PLAN = new Set([
+  "rollback",
+  "checkpoint-rollback",
+  "checkpoint-discard",
+]);
+
 async function reviewAndApprove(
   service: CanonicalService,
   request: OwnApplicationOperationRequest,
   confirm: (review: OwnApplicationAnswer) => Promise<boolean>,
   step: string,
 ): Promise<string | null> {
+  // Said before the review, not after the approval. Going back to the version
+  // or the data before an update, and closing that way back, needs no plan.
+  if (!WITHOUT_PLAN.has(step) && (await homeChangeStopped(appName(service))))
+    return null;
   const review = await run(service, request);
   if (review.result?.outcome !== "reviewed" || !review.result.review_digest) {
     return ownApplicationReason(review.result?.reason_code);
@@ -242,6 +256,13 @@ export async function runOwnApplicationUpdate(service: CanonicalService): Promis
   const name = appName(service);
   const image = service.own_application?.status?.image || "";
   try {
+    // The version that fixes a known vulnerability needs no plan; the server
+    // looks at the version that is entered below.
+    if (
+      !service.version?.security_fix &&
+      (await homeChangeStopped(tr("ui.ownApp.update.title", { name })))
+    )
+      return null;
     const tag = (
       await promptInApp({
         title: tr("ui.ownApp.update.title", { name }),

@@ -8,6 +8,7 @@ import { tr, type MessageKey } from "#lib/i18n.svelte.js";
 import { WalletApiError } from "./wallet-api.js";
 import { SESSION_RENEWAL_PENDING_CODE } from "#lib/auth/session-renewal.svelte.js";
 import { WalletTransportClientError } from "./transport.js";
+import { readsServerText } from "#lib/support/server-text.js";
 
 const REASONS: Record<string, MessageKey> = {
   [SESSION_RENEWAL_PENDING_CODE]: "kwallet.denied.auth_required",
@@ -48,7 +49,11 @@ export function walletErrorMessage(error: unknown): string {
     const known = REASONS[error.reason];
     if (known) return tr(known);
     if (error.retryable) return tr("kwallet.denied.unavailable");
-    return error.guidance ?? tr("kwallet.denied.generic");
+    // The Gateway writes its guidance in English.
+    return (
+      (readsServerText() ? error.guidance : null) ??
+      tr("kwallet.denied.generic")
+    );
   }
   return tr("kwallet.denied.transport");
 }

@@ -13,6 +13,11 @@ import (
 // approved for a worker's node. Homelab owns it; heartbeats never replace it.
 const WorkerStackKitsTargetResourceKey = "stackkits_target"
 
+// WorkerStackKitsInstalledResourceKey holds the StackKits release a node's
+// Guard last reported as installed. A Guard that cannot converge reports none,
+// so this is what a damaged server is on.
+const WorkerStackKitsInstalledResourceKey = "stackkits_installed"
+
 // Outcomes of the owner-approved governed `stackkit upgrade` to a target.
 const (
 	StackKitsTargetSucceeded = "succeeded"
@@ -68,7 +73,19 @@ type WorkerStackKitsTarget struct {
 	ApprovedBy string    `json:"approved_by,omitempty"`
 	JobID      string    `json:"job_id,omitempty"`
 	RecordedAt time.Time `json:"recorded_at"`
+	// Home is what the node proved about the home after a failed update (one of
+	// the StackKitsHome values); empty when nothing is confirmed.
+	Home string `json:"home,omitempty"`
 }
+
+// What a StackKits update left on a home, as far as the node proved it.
+const (
+	StackKitsHomeUpdated          = "updated"
+	StackKitsHomeReturned         = "returned"
+	StackKitsHomeReturnedWithData = "returned_with_data"
+	StackKitsHomeUnchanged        = "unchanged"
+	StackKitsHomeUnfinished       = "unfinished"
+)
 
 // WorkerStackKitsTargetRecorder records a node's approved StackKits target.
 type WorkerStackKitsTargetRecorder interface {

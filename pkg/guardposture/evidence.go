@@ -120,7 +120,8 @@ type ExceptionRecord struct {
 	Detail    string    `json:"detail,omitempty"`
 }
 
-// Evidence is the stackkit.host-security-evidence/v1 document.
+// ObserveSSH is the proven SSH endpoint of one agent login: the observe profile
+// (StackKits ADR-0057) or the operate profile (ADR-0058).
 type ObserveSSH struct {
 	Profile            string `json:"profile"`
 	Principal          string `json:"principal"`
@@ -131,8 +132,10 @@ type ObserveSSH struct {
 	CAItemVersion      string `json:"ca_item_version"`
 }
 
+// Evidence is the stackkit.host-security-evidence/v1 document.
 type Evidence struct {
 	ObserveSSH      *ObserveSSH       `json:"observe_ssh,omitempty"`
+	OperateSSH      *ObserveSSH       `json:"operate_ssh,omitempty"`
 	SchemaVersion   string            `json:"schema_version"`
 	Kit             string            `json:"kit,omitempty"`
 	Mode            string            `json:"mode"`

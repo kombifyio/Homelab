@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/url"
 	"regexp"
+	"slices"
 	"strings"
 
 	"github.com/kombifyio/homelab/pkg/api/agentpb"
@@ -21,6 +22,10 @@ const (
 	maxAuthorityKeyIDBytes = 128
 	maxAIProviderURLBytes  = 512
 )
+
+// MeRegistrationWorkload marks a Wallet item import that stores the home's own
+// kombify.me registration.
+const MeRegistrationWorkload = "kombify-me"
 
 var (
 	walletItemRefPattern = regexp.MustCompile(`^itm_[a-z2-7]{26}$`)
@@ -96,8 +101,8 @@ func validateWalletItemDeliveryCommand(command *agentpb.StackKitCommand) error {
 		return fmt.Errorf("StackKit Wallet item delivery takes no Inventory, candidate, capability, dry run or offline mode")
 	}
 	if command.WorkloadRef != "" && (command.Operation != agentpb.StackKitOperation_STACKKIT_OPERATION_WALLET_ITEM_IMPORT ||
-		(command.WorkloadRef != "paperwork" && command.WorkloadRef != "paperwork-move") || !ValidWalletItemRef(command.WalletItemRef)) {
-		return fmt.Errorf("StackKit Wallet delivery workload must name the Paperwork registry import and exact item")
+		(command.WorkloadRef != "paperwork" && command.WorkloadRef != "paperwork-move" && command.WorkloadRef != MeRegistrationWorkload) || !ValidWalletItemRef(command.WalletItemRef)) {
+		return fmt.Errorf("StackKit Wallet delivery workload must name a known import and its exact item")
 	}
 	switch command.Operation {
 	case agentpb.StackKitOperation_STACKKIT_OPERATION_HOST_DELIVERY_RECIPIENT:
@@ -154,13 +159,16 @@ func WalletItemDeliveryArgs(command *agentpb.StackKitCommand) ([]string, error) 
 	case agentpb.StackKitOperation_STACKKIT_OPERATION_WALLET_ITEM_IMPORT:
 		args := []string{"wallet-item", "import", "--tenant-ref", command.DeliveryTenantRef, "--owner-approve"}
 		if command.WalletItemRef != "" {
-			if command.WorkloadRef == "paperwork-move" {
-				args = append(args, "--paperwork-move-item", command.WalletItemRef)
-			} else if command.WorkloadRef == "paperwork" {
-				args = append(args, "--paperwork-registry-item", command.WalletItemRef)
-			} else {
-				args = append(args, "--wiki-registry-item", command.WalletItemRef)
+			flag := "--wiki-registry-item"
+			switch command.WorkloadRef {
+			case "paperwork-move":
+				flag = "--paperwork-move-item"
+			case "paperwork":
+				flag = "--paperwork-registry-item"
+			case MeRegistrationWorkload:
+				flag = "--me-registration-item"
 			}
+			args = append(args, flag, command.WalletItemRef)
 		}
 		return args, nil
 	case agentpb.StackKitOperation_STACKKIT_OPERATION_HOST_SSH_APPLY:
@@ -340,7 +348,12 @@ type SSHApplyEvidence struct {
 	TrustedCAKeys  int      `json:"trusted_ca_keys"`
 	Users          []string `json:"users,omitempty"`
 	CleanupPending []string `json:"cleanup_pending,omitempty"`
+	// WithheldLogins are the agent logins the node could not prove, with its reason.
+	WithheldLogins map[string]string `json:"withheld_logins,omitempty"`
 }
+
+// RepairLogin is the agent login that repairs a server (StackKits ADR-0058).
+const RepairLogin = "stackkit-operate"
 
 var sshApplyStates = map[string]map[string]bool{
 	"ssh-ca-trust":         {"trusted": true, "revoked": true},
@@ -361,13 +374,34 @@ func ParseSSHApplyEvidence(command *agentpb.StackKitCommand, result *agentpb.Sta
 		TrustedCAKeys  int      `json:"trustedCaKeys"`
 		Users          []string `json:"users"`
 		CleanupPending []string `json:"cleanupPending"`
+		ObserveFailure string   `json:"observeFailure"`
+		OperateFailure string   `json:"operateFailure"`
+		AgentLogins    []string `json:"agentLogins"`
 	}
 	if json.Unmarshal(data, &outcome) != nil || !sshApplyStates[outcome.Operation][outcome.State] || outcome.TrustedCAKeys < 0 ||
 		(outcome.State == "trusted" && (outcome.TrustedCAKeys == 0 || len(outcome.Users) == 0)) {
 		return SSHApplyEvidence{}, fmt.Errorf("StackKit host ssh apply evidence is invalid")
 	}
-	return SSHApplyEvidence{
+	evidence := SSHApplyEvidence{
 		Operation: outcome.Operation, State: outcome.State, TrustedCAKeys: outcome.TrustedCAKeys,
-		Users: outcome.Users, CleanupPending: outcome.CleanupPending,
-	}, nil
+		Users: outcome.Users, CleanupPending: outcome.CleanupPending, WithheldLogins: map[string]string{},
+	}
+	for login, reason := range map[string]string{"stackkit-observe": outcome.ObserveFailure, "stackkit-operate": outcome.OperateFailure} {
+		if reason != "" {
+			evidence.WithheldLogins[login] = reason
+		}
+	}
+	// A StackKits release before the repair login takes it for an ordinary user
+	// name without an account and lists it. Only the node's own word that it
+	// installed and proved the login counts.
+	evidence.Users = slices.DeleteFunc(evidence.Users, func(user string) bool {
+		if user != RepairLogin || slices.Contains(outcome.AgentLogins, RepairLogin) {
+			return false
+		}
+		if evidence.WithheldLogins[RepairLogin] == "" {
+			evidence.WithheldLogins[RepairLogin] = "the StackKits release on this server does not know the repair login; update it and deliver the trust again"
+		}
+		return true
+	})
+	return evidence, nil
 }

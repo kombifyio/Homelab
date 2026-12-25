@@ -87,11 +87,14 @@ type Updates struct {
 
 // View is everything the server read model carries about posture.
 type View struct {
-	photos   photoView
-	Security Security         `json:"security"`
-	Recovery Recovery         `json:"recovery"`
-	Updates  Updates          `json:"updates"`
-	Power    *guardpower.View `json:"power,omitempty"`
+	photos    photoView
+	backupGap bool
+	runFailed bool
+	lookedAt  *time.Time
+	Security  Security         `json:"security"`
+	Recovery  Recovery         `json:"recovery"`
+	Updates   Updates          `json:"updates"`
+	Power     *guardpower.View `json:"power,omitempty"`
 }
 
 // Recovery states.
@@ -152,11 +155,18 @@ const BackupLookMaxAge = 6 * time.Hour
 func (p Policy) Project(posture *Posture, now time.Time) View {
 	p = p.Normalize()
 	view := View{
-		photos:   p.projectPhotos(posture, now),
-		Security: p.projectSecurity(posture, now),
-		Recovery: p.projectRecovery(posture, now),
-		Updates:  p.projectUpdates(posture, now),
-		Power:    p.projectPower(posture, now),
+		photos:    p.projectPhotos(posture, now),
+		backupGap: backupGap(posture),
+		runFailed: backupRunFailed(posture),
+		lookedAt:  lookedAt(posture),
+		Security:  p.projectSecurity(posture, now),
+		Recovery:  p.projectRecovery(posture, now),
+		Updates:   p.projectUpdates(posture, now),
+		Power:     p.projectPower(posture, now),
+	}
+	if posture != nil {
+		view.photos.server, view.photos.owner = posture.ServerID, posture.OwnerSubjectID
+		view.photos.backups = p.libraryBackups(posture, now)
 	}
 	return view
 }
@@ -248,6 +258,10 @@ func (p Policy) projectRecovery(posture *Posture, now time.Time) Recovery {
 		if out.Backup.State != BackupFresh {
 			out.Backup.ReasonCode = record.ReasonCode
 		}
+		return out
+	}
+	if record.ReasonCode == stackkitcommand.BackupRunFailed {
+		// The receipts say what is there; that no newer one came is BackupRunFailed.
 		return out
 	}
 	out.Backup.ReasonCode = firstNonEmpty(out.Backup.ReasonCode, record.ReasonCode)

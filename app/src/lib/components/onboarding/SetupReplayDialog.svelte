@@ -128,7 +128,7 @@
       <button
         type="button"
         data-kx="control"
-        class="mr-auto rounded-lg px-3 py-2 text-sm text-muted-foreground"
+        class="me-auto rounded-lg px-3 py-2 text-sm text-muted-foreground"
         onclick={onContinue}>{tr("setupReplay.skip")}</button
       >
       <button

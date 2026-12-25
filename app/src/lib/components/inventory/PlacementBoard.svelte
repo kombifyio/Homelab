@@ -352,7 +352,7 @@
           </p>
         {:else if dropping && activeDrag}
           <p class="placement-drop-line" data-tone="open">
-            <ArrowRight class="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+            <ArrowRight class="h-3.5 w-3.5 shrink-0 rtl:rotate-180" aria-hidden="true" />
             {#if activeDrag.service.move?.use_case && (activeDrag.service.move.use_case_workloads?.length ?? 0) > 1}
               {tr("ui.services.moveUseCaseHere", {
                 useCase: activeDrag.service.move.use_case,

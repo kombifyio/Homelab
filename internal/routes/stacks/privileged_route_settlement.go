@@ -109,7 +109,8 @@ func refuseRefusedStackSpecChange(e *httpx.Event, stack *controlplane.Stack) err
 // admitPrivilegedRouteDecision lets a candidate StackSpec through only when
 // the person who owns the stack asks for it, whenever the candidate decides
 // how a privileged access policy is reached: it settles a policy the stored
-// intent keeps reachable without the owner opt-in, or it adds an opt-in.
+// intent keeps reachable without the owner opt-in, or it opens administration
+// the stored intent keeps local-only.
 // Narrowing to local-only needs the owner's own request; keeping or opening
 // remote reach also needs a fresh multi-factor sign-in signed by the Gateway.
 // An agent may prepare the candidate and read the notice; it never decides.
@@ -121,7 +122,7 @@ func (h crudRouteHandlers) admitPrivilegedRouteDecision(e *httpx.Event, committe
 	if len(choices) == 0 {
 		return nil
 	}
-	return h.requireOwnerPrivilegedRouteDecision(e, specv2.PrivilegedRouteNotices(committed, choices), choices)
+	return h.requireOwnerPrivilegedRouteDecision(e, specv2.PrivilegedRouteNotices(candidate, choices), choices)
 }
 
 func (h crudRouteHandlers) requireOwnerPrivilegedRouteDecision(e *httpx.Event, notices []specv2.PrivilegedRouteNotice, choices map[string]string) error {

@@ -447,7 +447,7 @@
           >{tr("wizard.server.owned.subtitle")}</small
         ></span
       >
-      <ArrowRight class="branch-arrow" size={21} aria-hidden="true" />
+      <ArrowRight class="branch-arrow rtl:rotate-180" size={21} aria-hidden="true" />
     </button>
     <InfoTip
       topic={tr("wizard.server.owned.title")}
@@ -469,7 +469,7 @@
           >{tr("wizard.server.new.subtitle")}</small
         ></span
       >
-      <ArrowRight class="branch-arrow" size={21} aria-hidden="true" />
+      <ArrowRight class="branch-arrow rtl:rotate-180" size={21} aria-hidden="true" />
     </button>
     <InfoTip
       topic={tr("wizard.server.new.title")}
@@ -540,7 +540,7 @@
                   mode.value === "partner"
                     ? "wizard.server.partner.explore"
                     : "wizard.server.choice.choose",
-                )}<ArrowRight size={15} aria-hidden="true" /></span
+                )}<ArrowRight size={15} class="rtl:rotate-180" aria-hidden="true" /></span
               >{/if}
           </span>
         </button>
@@ -641,6 +641,7 @@
         onclick={() => selectBranch("owned")}
         >{tr("wizard.server.partner.ready")}<ArrowRight
           size={16}
+          class="rtl:rotate-180"
           aria-hidden="true"
         /></button
       >
@@ -868,6 +869,9 @@
   .branch-choices button[aria-pressed="true"] :global(.branch-arrow) {
     transform: rotate(90deg);
     color: var(--primary);
+  }
+  :global([dir="rtl"]) .branch-choices button[aria-pressed="true"] :global(.branch-arrow) {
+    transform: rotate(-90deg);
   }
   .decision-path {
     width: 100%;

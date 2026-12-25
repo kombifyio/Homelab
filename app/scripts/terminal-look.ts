@@ -8,7 +8,8 @@
 // key is not confirmed yet. A terminal opened on "look-guard" is refused the
 // way a third session on a host is (terminal_busy). With flagOn false the
 // flag reads off, as after a withdrawn flag: turning off answers 404, as the
-// route does. The Guard panel of each server also answers its update setting.
+// route does. The switch for changes by agents is answered as its route does:
+// on everywhere, off on "look-guard-switched". The Guard panel of each server also answers its update setting.
 // Three servers carry a homelab their owner installed there with the StackKits
 // installer (platform-cqzjow): "look-own" can join the account, "look-own-old"
 // is too old for it, and "look-own-two" holds two of them.
@@ -51,6 +52,43 @@ function canonicalServer(id: string, name: string) {
     updated_at: AT,
   };
 }
+
+const agentCommand = (index: number, fields: Record<string, unknown>) => ({
+  id: `look-command-${index}`,
+  type: "agent-terminal.ssh",
+  state: "completed",
+  stack_id: "look-stack",
+  created_at: AT,
+  result: {
+    server_id: "look-guard",
+    agent_instance: "root.workbench-orchestrator",
+    purpose: "repair",
+    outcome: "succeeded",
+    exit_code: 0,
+    started_at: `2026-12-17T09:${String(50 - index * 7).padStart(2, "0")}:00Z`,
+    ...fields,
+  },
+});
+const agentCommands = [
+  agentCommand(0, {
+    command: "systemctl restart nginx.service && systemctl is-active nginx.service",
+  }),
+  agentCommand(1, {
+    command:
+      "mysql -uroot -p\"$(cat /root/.db)\" -e 'select count(*) from orders' shop⟦U+000A⟧df -h /var/lib/mysql",
+  }),
+  agentCommand(2, {
+    agent_instance: "root.server-manager",
+    purpose: "diagnose",
+    command: "cat /host/loadavg; cat /host/meminfo | head -n 3",
+  }),
+  agentCommand(3, {
+    agent_instance: "root.server-manager",
+    outcome: "failed",
+    exit_code: 1,
+    command: "cp '/srv/files/תקציב 2026.xlsx' /srv/files/archive/",
+  }),
+];
 
 const metric = { status: "unknown" };
 const health = {
@@ -157,6 +195,8 @@ const HOMES: Record<string, { name: string; home: OwnHome }> = {
 };
 // The owner's switch of each server, changed by the look's own switch.
 const turnedOff = new Set<string>(["look-guard-switched"]);
+// The owner's switch for changes by agents, changed by the look's own switch.
+const agentsOff = new Set<string>(["look-guard-switched"]);
 // The update setting of each server, changed by the look's own controls.
 const updateSettings = new Map<string, Record<string, unknown>>();
 const APPLICATIONS: Record<string, string> = {
@@ -369,8 +409,15 @@ export function terminalLook(backend: string, flagOn = true): Plugin {
           return send(200, {
             data: { id: "look-own-job", state: "running", progress: 45 },
           });
+        // What agents ran over SSH on "look-guard", as their receipts say it.
+        if (
+          path === "/api/v1/jobs" &&
+          req.method === "GET" &&
+          req.url?.includes("type=agent-terminal.ssh")
+        )
+          return send(200, { data: { items: agentCommands, page: 1 } });
         const serverRoute =
-          /^\/api\/v1\/servers\/(look-[a-z-]+)(\/access|\/terminal-access|\/terminal-sessions)?$/.exec(
+          /^\/api\/v1\/servers\/(look-[a-z-]+)(\/access|\/agent-actions|\/terminal-access|\/terminal-sessions)?$/.exec(
             path,
           );
         if (serverRoute && SERVERS[serverRoute[1] ?? ""]) {
@@ -380,6 +427,23 @@ export function terminalLook(backend: string, flagOn = true): Plugin {
             return send(200, { data: canonicalServer(id, server.name) });
           if (suffix === "/access" && req.method === "GET")
             return send(200, { data: access(id) });
+          if (suffix === "/agent-actions" && req.method !== "POST") {
+            if (req.method === "PUT") {
+              let raw = "";
+              for await (const chunk of req) {
+                raw += chunk;
+                if (raw.length > 256) return send(400, null);
+              }
+              const enabled = (JSON.parse(raw || "{}") as { enabled?: unknown })
+                .enabled;
+              if (typeof enabled !== "boolean") return send(400, null);
+              if (enabled) agentsOff.delete(id);
+              else agentsOff.add(id);
+            }
+            return send(200, {
+              data: { server_id: id, enabled: !agentsOff.has(id) },
+            });
+          }
           if (suffix === "/terminal-access" && req.method === "PUT") {
             let raw = "";
             for await (const chunk of req) {

@@ -55,6 +55,8 @@ const (
 	observedRelease
 )
 
+// A success and an update that did not start are news of the day: claims from
+// before this notice existed stay silent.
 // The original alert and its follow-up share one claim lock. A subsequent
 // rollback failure always gets its own alert, even after an observation.
 func (p noticePass) pending() string {
@@ -64,7 +66,9 @@ func (p noticePass) pending() string {
 	return `((status IN ('outcome_unknown','rollback_failed') AND notice_enqueued_for IS DISTINCT FROM status
   AND (status<>'outcome_unknown' OR notice_enqueued_for IS DISTINCT FROM 'outcome_unknown:observed'))
   OR (status='rolled_back' AND notice_enqueued_for IS DISTINCT FROM status
-   AND notice_enqueued_for IS DISTINCT FROM 'rolled_back:blocked'))`
+   AND notice_enqueued_for IS DISTINCT FROM 'rolled_back:blocked')
+  OR ((status='updated' OR (status='refused' AND reason='checkpoint_failed'))
+   AND notice_enqueued_for IS NULL AND updated_at>now()-interval '1 day'))`
 }
 
 type noticeClaim struct{ tenantID, id string }
@@ -133,7 +137,7 @@ func (o *Outbox) enqueueAutomaticUpdate(ctx context.Context, c noticeClaim, pass
 	// Recheck the initiating owner against current membership of the service
 	// in the stack and server. An update failure can leave the service stopped
 	// or unhealthy and the policy may have been switched off since dispatch.
-	n := ApplicationUpdateNotice{TenantID: c.tenantID, JobID: c.id, Result: state}
+	n := ApplicationUpdateNotice{TenantID: c.tenantID, JobID: c.id, Result: state, Automatic: true}
 	if state == "outcome_unknown" {
 		n.Result = "unresolved"
 	}
@@ -143,6 +147,9 @@ func (o *Outbox) enqueueAutomaticUpdate(ctx context.Context, c noticeClaim, pass
 	}
 	if err != nil {
 		return err
+	}
+	if state == "updated" {
+		n.Change = o.ApplicationChange(n.image, n.PriorVersion, n.TargetVersion)
 	}
 	events := n.Events()
 	if state == "rolled_back" {
@@ -161,7 +168,9 @@ func (o *Outbox) enqueueAutomaticUpdate(ctx context.Context, c noticeClaim, pass
 		}
 		state = "outcome_unknown:observed"
 	}
-	if len(events) == 0 {
+	// Without both versions a success has no line to say. The recipient was
+	// checked above, so the claim is handled and not looked at again.
+	if len(events) == 0 && (state != "updated" || !n.complete()) {
 		return ErrRecipientRequired
 	}
 	var failed, suppressed bool
@@ -251,10 +260,32 @@ func (o *Outbox) enqueueAutomaticUpdate(ctx context.Context, c noticeClaim, pass
 	return nil
 }
 
+// The name and image of the service row v, as the inventory records them.
+const applicationNameSQL = `COALESCE(NULLIF(btrim(v.metadata_json->>'application_display_name'),''),v.name),
+   COALESCE(v.metadata_json->>'image','')`
+
+// ApplicationIdentity reads the name and the image of one application.
+func (o *Outbox) ApplicationIdentity(ctx context.Context, tenantID, serviceID string) (name, image string, err error) {
+	if o == nil || o.db == nil {
+		return "", "", errors.New("notifications: outbox database not configured")
+	}
+	tx, err := tenantcontext.Begin(ctx, o.db, &sql.TxOptions{ReadOnly: true}, tenantID)
+	if err != nil {
+		return "", "", err
+	}
+	defer func() { _ = tx.Rollback() }()
+	err = tx.QueryRowContext(ctx, `SELECT `+applicationNameSQL+` FROM services v WHERE v.tenant_id=$1 AND v.id=$2`, tenantID, serviceID).Scan(&name, &image)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", "", nil
+	}
+	return name, image, err
+}
+
 func loadUpdateRecipient(ctx context.Context, tx *sql.Tx, n *ApplicationUpdateNotice, lock bool) error {
 	query := `
   SELECT w.owner_subject_id,v.id,j.payload_json->>'use_case',j.payload_json->>'application_version',
-   CASE WHEN c.reason ~ '^[a-z][a-z0-9_]{0,79}$' THEN c.reason ELSE '' END
+   CASE WHEN c.reason ~ '^[a-z][a-z0-9_]{0,79}$' THEN c.reason ELSE '' END,
+   COALESCE(j.result_json#>>'{application_update_outcome,prior,version}',''),` + applicationNameSQL + `
   FROM app_update_policy_claims c
   JOIN jobs j ON j.tenant_id=c.tenant_id AND j.id=c.id AND j.type='stackkit_lifecycle'
   JOIN servers s ON s.tenant_id=c.tenant_id AND s.id=c.server_id AND s.stack_id=j.stack_id
@@ -279,5 +310,6 @@ func loadUpdateRecipient(ctx context.Context, tx *sql.Tx, n *ApplicationUpdateNo
 	if lock {
 		query += " FOR SHARE OF j,s,k,w,v"
 	}
-	return tx.QueryRowContext(ctx, query, n.TenantID, n.JobID).Scan(&n.OwnerID, &n.ServiceID, &n.UseCase, &n.TargetVersion, &n.ReasonCode)
+	return tx.QueryRowContext(ctx, query, n.TenantID, n.JobID).Scan(&n.OwnerID, &n.ServiceID, &n.UseCase, &n.TargetVersion, &n.ReasonCode,
+		&n.PriorVersion, &n.Name, &n.image)
 }

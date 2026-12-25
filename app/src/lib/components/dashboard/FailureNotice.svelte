@@ -53,7 +53,7 @@
     data-testid={testId}
     role="status"
   >
-    <div class="flex min-w-0 items-center gap-2 py-1.5 pr-1.5 pl-3">
+    <div class="flex min-w-0 items-center gap-2 py-1.5 pe-1.5 ps-3">
       <CircleAlert class="h-4 w-4 shrink-0 text-destructive" aria-hidden="true" />
       <p class="min-w-0 flex-1 truncate text-sm font-medium text-foreground" title={summary}>
         {summary}

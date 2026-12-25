@@ -633,7 +633,8 @@ func backupStatusOutcome(sent dispatch, ok, observed bool, reason string) outcom
 
 // hostOutcome is the closed result of a host primitive: the Guard's own
 // receipt (it reads the state back and answers success only when the verb's
-// target state was reached), or the Guard's stable refusal or failure code.
+// target state was reached) with the states before and after as closed codes,
+// or the Guard's stable refusal or failure code.
 // A refusal changed nothing; a failure may have.
 func hostOutcome(profile primitives.Profile, sent dispatch, sendErr error) outcome {
 	name := hostPrimitiveName(profile)
@@ -644,7 +645,7 @@ func hostOutcome(profile primitives.Profile, sent dispatch, sendErr error) outco
 	data, err := jobs.ParseHostOperationResult(sent.command, sent.result)
 	if err == nil && data.Receipt != nil {
 		return withCodes(outcome{succeeded: true, observed: true, recovery: rilaction.RecoveryEvidence{Kind: "none", Status: "not-required"},
-			checks: []rilaction.VerificationCheck{{ID: name, Status: "passed"}, {ID: "guard-readback", Status: "passed"}}}, []string{name + "-succeeded"})
+			checks: []rilaction.VerificationCheck{{ID: name, Status: "passed"}, {ID: "guard-readback", Status: "passed"}}}, append(data.Receipt.StateCodes(), name+"-succeeded"))
 	}
 	var refusal *jobs.HostOperationRefusal
 	var failure *jobs.HostOperationFailure

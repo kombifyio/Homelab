@@ -54,7 +54,8 @@ const recoveryResumeRetry = 15 * time.Second
 // stackKitReconciler is the observation oracle of the typed StackKits actions.
 // It only reads, except that it cleans up after an interrupted recovery command
 // (reconcileOwnerRecovery) and lets an interrupted backup start its applications
-// again (interruptedBackups): an UPGRADE is settled by the home's record of its last change, APPLY is checked with the pinned CLI's verify, the steps of a
+// again (interruptedBackups): an UPGRADE is settled by the home's record of its last change, the update of an
+// application by the Guard's own attempt to take it back, APPLY is checked with the pinned CLI's verify, the steps of a
 // setup are sent again by the next setup (reconcileSetup), an application
 // connector with its verify, a home graph sync by idempotent re-issue, and the household identity mutations with the
 // household list. Every other mutating action has no safe oracle and is
@@ -85,6 +86,12 @@ func (r stackKitReconciler) Reconcile(ctx context.Context, request httpguard.Rec
 		// changes nothing, a removal of an absent link removes nothing, and the
 		// Guard reach reconciler delivers the current request again.
 		return httpguard.ReconcileOutcome{Resolution: guardbinding.ResolutionNotApplied, Reason: "agent_link_reissue_idempotent"}
+	case agentpb.StackKitOperation_STACKKIT_OPERATION_HOME_ADDRESS_REQUEST.String(),
+		agentpb.StackKitOperation_STACKKIT_OPERATION_HOME_ADDRESS_OPEN.String(),
+		agentpb.StackKitOperation_STACKKIT_OPERATION_HOME_ADDRESS_WITHDRAW.String():
+		// Each step reads what the home holds before it acts, so a repeated one
+		// goes on where the lost one ended.
+		return httpguard.ReconcileOutcome{Resolution: guardbinding.ResolutionNotApplied, Reason: "home_address_starts_again"}
 	case agentpb.StackKitOperation_STACKKIT_OPERATION_HOME_RESTORE_RECIPIENT.String(),
 		agentpb.StackKitOperation_STACKKIT_OPERATION_HOME_RESTORE.String():
 		// A restore begins again from the start on the same server, and refuses a
@@ -95,10 +102,16 @@ func (r stackKitReconciler) Reconcile(ctx context.Context, request httpguard.Rec
 		agentpb.StackKitOperation_STACKKIT_OPERATION_OWNER_RECOVERY_ACKNOWLEDGE.String(),
 		agentpb.StackKitOperation_STACKKIT_OPERATION_OWNER_RECOVERY_WRITE.String():
 		return r.reconcileOwnerRecovery(ctx, request)
+	case agentpb.StackKitOperation_STACKKIT_OPERATION_BACKUP_RESTORE_ABANDON.String():
+		// Closing an operation that is closed changes nothing, so it may be asked
+		// for again.
+		return httpguard.ReconcileOutcome{Resolution: guardbinding.ResolutionNotApplied, Reason: "restore_abandonment_repeats"}
 	case agentpb.StackKitOperation_STACKKIT_OPERATION_BACKUP_RUN.String():
 		return r.backups.reconcile(ctx, request)
 	case agentpb.StackKitOperation_STACKKIT_OPERATION_UPGRADE.String():
 		return r.backups.reconcileUpgrade(ctx, request)
+	case agentpb.StackKitOperation_STACKKIT_OPERATION_USE_CASE_UPGRADE.String():
+		return r.backups.reconcileApplicationUpdate(request)
 	case agentpb.StackKitOperation_STACKKIT_OPERATION_INIT.String(),
 		agentpb.StackKitOperation_STACKKIT_OPERATION_ADVANCED_TRUST_IMPORT.String(),
 		agentpb.StackKitOperation_STACKKIT_OPERATION_ADDRESS_BIND.String(),

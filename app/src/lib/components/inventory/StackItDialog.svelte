@@ -7,6 +7,8 @@
 <script lang="ts">
   import { onMount } from "svelte";
   import { tr, formatDate } from "#lib/i18n.svelte.js";
+  import HomeChangeNote from "#lib/components/plan/HomeChangeNote.svelte";
+  import { homeChangesRefused } from "#lib/stores/features.js";
   import Modal from "#lib/components/Modal.svelte";
   import Button from "#lib/components/ui/Button.svelte";
   import { getJob } from "#lib/api/jobs.js";
@@ -148,6 +150,9 @@
   const monogram = $derived(
     (displayName.trim().charAt(0) || "?").toUpperCase(),
   );
+
+  // Going back to the original, or giving that way back up, needs no plan.
+  const changeRefused = $derived(mode === "stack" && $homeChangesRefused);
 
   const title = $derived(
     mode === "restore_original"
@@ -337,6 +342,8 @@
 
   onMount(() => {
     void loadEnrichment();
+    // Nothing is planned for a change this account cannot make.
+    if (changeRefused) return;
     if (mode === "stack") void prepare();
     else phase = "review";
     return () => {
@@ -423,7 +430,7 @@
     </div>
 
     {#if mode === "stack"}
-      {#if phase === "planning" && !error}
+      {#if phase === "planning" && !error && !changeRefused}
         <p role="status" class="text-muted-foreground">
           {tr("ui.services.stackItPlanning")}
         </p>
@@ -750,6 +757,7 @@
     {#if phase === "running"}<p role="status" class="text-muted-foreground">
         {tr("ui.services.adoptionChecking")}
       </p>{/if}
+    {#if changeRefused}<HomeChangeNote />{/if}
     {#if error}<p class="text-destructive" role="alert">{error}</p>{/if}
     {#if phase === "done"}<p role="status">
         {mode === "stack"
@@ -765,7 +773,7 @@
         ? tr("ui.common.close")
         : tr("ui.importExportModal.cancel")}</Button
     >
-    {#if phase === "review"}<Button
+    {#if phase === "review" && !changeRefused}<Button
         variant={mode === "release_original" ? "destructive" : "primary"}
         onclick={approve}
         disabled={busy || !approvable}

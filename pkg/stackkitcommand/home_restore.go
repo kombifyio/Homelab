@@ -40,6 +40,9 @@ func validateHomeRestoreCommand(command *agentpb.StackKitCommand) error {
 	if !command.OwnerApproved {
 		return errors.New("StackKit home restore requires Owner approval")
 	}
+	if !ReleaseAtLeast(command.Release.Version, MinHomeRestoreRelease) {
+		return fmt.Errorf("StackKit home restore needs StackKits %s or newer", MinHomeRestoreRelease)
+	}
 	if len(command.InventoryJson) != 0 || len(command.CandidateSpecJson) != 0 || len(command.AdvancedCapability) != 0 || command.DryRun {
 		return errors.New("StackKit home restore takes no Inventory, candidate or capability: the copy holds the home")
 	}

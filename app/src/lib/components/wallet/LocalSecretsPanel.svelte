@@ -225,7 +225,7 @@
         tr("ui.wallet.localBackendAdmin"),
         tr("ui.wallet.databaseManagement"),
         tr("ui.wallet.collectionEditing"),
-        "API rules",
+        tr("ui.wallet.apiRules"),
       ],
     },
     {
@@ -252,7 +252,7 @@
       features: [
         tr("ui.homelabDashboardPage.stackkitDeployment"),
         tr("ui.wallet.simulationAccess"),
-        "API access",
+        tr("ui.wallet.apiAccess"),
         tr("ui.wallet.logViewing"),
       ],
     },
@@ -1862,15 +1862,15 @@
               placeholder={tr("ui.wallet.searchCredentials")}
               aria-label={tr("ui.wallet.searchCredentials")}
               data-search-input
-              class="w-full px-4 py-2 pl-10 bg-input border border-border rounded-lg text-foreground placeholder-muted-foreground focus:border-primary focus:outline-none text-sm"
+              class="w-full px-4 py-2 ps-10 bg-input border border-border rounded-lg text-foreground placeholder-muted-foreground focus:border-primary focus:outline-none text-sm"
             />
             <Search
-              class="w-4 h-4 absolute left-3 top-1/2 -translate-y-1/2 text-muted-foreground"
+              class="w-4 h-4 absolute start-3 top-1/2 -translate-y-1/2 text-muted-foreground"
             />
             {#if searchQuery}
               <button
                 onclick={() => (searchQuery = "")}
-                class="absolute right-3 top-1/2 -translate-y-1/2 text-muted-foreground hover:text-foreground"
+                class="absolute end-3 top-1/2 -translate-y-1/2 text-muted-foreground hover:text-foreground"
                 aria-label={tr("ui.wallet.clearWalletSearch")}
               >
                 <X class="h-4 w-4" />
@@ -1893,7 +1893,7 @@
           </select>
           {/if}
 
-          <div class="ml-auto flex items-center gap-2">
+          <div class="ms-auto flex items-center gap-2">
             <div bind:this={recoveryMenu} data-testid="wallet-recovery-more">
               <Menu
                 label={tr("ui.settings.more")}

@@ -24,7 +24,7 @@ import type {
   RuntimeOfferingID,
 } from "#lib/wizard/types.js";
 import type { CreationContext } from "./context";
-import { loadHomelabAccess } from "./use-case-access";
+import { loadHomelabAccess, loadHouseholdPeople } from "./use-case-access";
 
 const CONTINUE_INTENT_PARAM = "continue_intent";
 
@@ -123,6 +123,7 @@ export function appCreationContext(
     appearance: theme.resolved,
     inventory: { listWorkers },
     homelabAccess: loadHomelabAccess,
+    householdPeople: loadHouseholdPeople,
     get deploymentId() {
       return deploymentId();
     },

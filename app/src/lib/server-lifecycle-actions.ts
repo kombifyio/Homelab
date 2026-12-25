@@ -10,6 +10,11 @@ export interface ServerLifecycleAction {
   label: string;
   description: string;
   mutates: boolean;
+  /**
+   * Changes the running homelab, so it needs a plan. Reading, a backup and the
+   * way back after a change need none.
+   */
+  needsPlan?: boolean;
 }
 
 /**
@@ -28,6 +33,7 @@ const actions: Record<StackKitOperatorOperation, ServerLifecycleAction> = {
       return operatorMessage("advanced_change_setDescription");
     },
     mutates: true,
+    needsPlan: true,
   },
   rollback: {
     operation: "rollback",
@@ -89,6 +95,7 @@ const actions: Record<StackKitOperatorOperation, ServerLifecycleAction> = {
       return tr("ui.serverLifecycleActions.applyThePreparedStackKitPlan");
     },
     mutates: true,
+    needsPlan: true,
   },
   verify: {
     operation: "verify",
@@ -111,6 +118,7 @@ const actions: Record<StackKitOperatorOperation, ServerLifecycleAction> = {
       );
     },
     mutates: true,
+    needsPlan: true,
   },
   drift_detect: {
     operation: "drift_detect",
@@ -131,6 +139,7 @@ const actions: Record<StackKitOperatorOperation, ServerLifecycleAction> = {
       return tr("ui.serverLifecycleActions.restoreTheDesiredStackKitState");
     },
     mutates: true,
+    needsPlan: true,
   },
 };
 

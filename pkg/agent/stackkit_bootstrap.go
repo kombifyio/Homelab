@@ -2,6 +2,7 @@ package agent
 
 import (
 	"archive/tar"
+	"bytes"
 	"compress/gzip"
 	"context"
 	"crypto/sha256"
@@ -24,6 +25,9 @@ import (
 	"github.com/kombifyio/homelab/pkg/api/agentpb"
 )
 
+// abandonedRuntimeFileAge is longer than an install or download usually takes.
+const abandonedRuntimeFileAge = 6 * time.Hour
+
 const (
 	maxStackKitRuntimeBundleBytes   int64 = 4 << 30
 	stackKitRuntimeBundleDigestFile       = ".homelab-bundle-sha256"
@@ -36,7 +40,17 @@ type StackKitRuntimeBootstrapConfig struct {
 	// StageDir is where a downloaded bundle is written before installation;
 	// empty selects the system temp directory.
 	StageDir string
+	// Damaged says that a runtime is installed but broken, so an empty digest
+	// is not taken for a server without one: the release its pin still names,
+	// or StackKitRuntimeDamagedUnknown.
+	Damaged string
 }
+
+// StackKitRuntimeDamagedHeader carries StackKitRuntimeBootstrapConfig.Damaged.
+const StackKitRuntimeDamagedHeader = "X-Kombify-Damaged-Runtime"
+
+// StackKitRuntimeDamagedUnknown is a damaged runtime whose release cannot be read.
+const StackKitRuntimeDamagedUnknown = "unknown"
 
 type StackKitRuntimeConvergenceResult struct {
 	Version string
@@ -84,6 +98,9 @@ func (executor *StackKitExecutor) EnsureRuntimeEvidence(ctx context.Context, cfg
 		return StackKitRuntimeConvergenceResult{}, fmt.Errorf("StackKits executor is required")
 	}
 	installed, _ := executor.InstalledRuntimeBundleDigest()
+	if _, confirmErr := executor.ConfirmInstalledRuntime(); executor.RuntimePresent() && (confirmErr != nil || installed == "") {
+		cfg.Damaged = executor.DamagedRuntimeRelease()
+	}
 	bundle, err := FetchStackKitRuntimeBundle(ctx, cfg, installed)
 	if err != nil {
 		return StackKitRuntimeConvergenceResult{}, err
@@ -142,8 +159,12 @@ func FetchStackKitRuntimeBundle(ctx context.Context, cfg StackKitRuntimeBootstra
 		request.Header.Set("Authorization", "Bearer "+strings.TrimSpace(cfg.AgentToken))
 		request.Header.Set("X-Kombify-Runtime-Agent-ID", strings.TrimSpace(cfg.RuntimeAgentID))
 		request.Header.Set("X-Kombify-Tenant-ID", strings.TrimSpace(cfg.TenantID))
-		if len(installedDigest) == sha256.Size*2 {
+		// A damaged runtime is replaced, never confirmed as current.
+		if cfg.Damaged == "" && len(installedDigest) == sha256.Size*2 {
 			request.Header.Set("If-None-Match", `"`+installedDigest+`"`)
+		}
+		if cfg.Damaged != "" {
+			request.Header.Set(StackKitRuntimeDamagedHeader, cfg.Damaged)
 		}
 		response, err = client.Do(request)
 		if err != nil {
@@ -183,13 +204,17 @@ func FetchStackKitRuntimeBundle(ctx context.Context, cfg StackKitRuntimeBootstra
 	if len(expected) != sha256.Size*2 {
 		return StackKitRuntimeBundle{}, fmt.Errorf("StackKits release checksum is missing")
 	}
-	tmp, err := os.CreateTemp(cfg.StageDir, "homelab-stackkit-release-*.tar.gz")
+	stageDir := cfg.StageDir
+	if stageDir == "" {
+		stageDir = os.TempDir()
+	}
+	RemoveAbandonedRuntimeFiles(stageDir, "homelab-stackkit-release-*.tar.gz")
+	tmp, err := os.CreateTemp(stageDir, "homelab-stackkit-release-*.tar.gz")
 	if err != nil {
 		return StackKitRuntimeBundle{}, err
 	}
 	tmpPath := tmp.Name()
-	hash := sha256.New()
-	written, err := io.Copy(io.MultiWriter(tmp, hash), io.LimitReader(response.Body, maxStackKitRuntimeBundleBytes+1))
+	written, err := io.Copy(tmp, io.LimitReader(response.Body, maxStackKitRuntimeBundleBytes+1))
 	closeErr := tmp.Close()
 	fail := func(cause error) (StackKitRuntimeBundle, error) {
 		_ = os.Remove(tmpPath)
@@ -204,7 +229,10 @@ func FetchStackKitRuntimeBundle(ctx context.Context, cfg StackKitRuntimeBootstra
 	if written > maxStackKitRuntimeBundleBytes {
 		return fail(fmt.Errorf("StackKits release bundle exceeds size limit"))
 	}
-	if hex.EncodeToString(hash.Sum(nil)) != expected {
+	// What gets installed is the file, not the bytes that passed through here.
+	if stored, err := digestRuntimeFile(tmpPath, maxStackKitRuntimeBundleBytes); err != nil {
+		return fail(err)
+	} else if stored != expected {
 		return fail(fmt.Errorf("StackKits release bundle checksum mismatch"))
 	}
 	return StackKitRuntimeBundle{Path: tmpPath, SHA256: expected}, nil
@@ -216,6 +244,26 @@ func (executor *StackKitExecutor) RuntimeRoot() string {
 		return ""
 	}
 	return filepath.Dir(filepath.Clean(executor.pinPath))
+}
+
+// RuntimePresent reports that the runtime directory holds anything at all: a
+// server on which nothing was ever installed has none.
+func (executor *StackKitExecutor) RuntimePresent() bool {
+	root := executor.RuntimeRoot()
+	if root == "" {
+		return false
+	}
+	entries, err := os.ReadDir(root)
+	return err == nil && len(entries) != 0
+}
+
+// DamagedRuntimeRelease names a damaged runtime for the control plane by the
+// release its pin still carries.
+func (executor *StackKitExecutor) DamagedRuntimeRelease() string {
+	if pin, err := stackkitrelease.LoadPin(executor.pinPath); err == nil {
+		return pin.Version
+	}
+	return StackKitRuntimeDamagedUnknown
 }
 
 // InstalledRuntimeBundleDigest returns the digest of the installed StackKits
@@ -358,6 +406,11 @@ func (executor *StackKitExecutor) InstallRuntimeBundleCheckedContext(ctx context
 }
 
 func (executor *StackKitExecutor) retainInstalledRelease(ctx context.Context, stage string, authenticated bool) error {
+	if authenticated && executor.installedReleaseLost() {
+		// A power cut took the installed runtime: there is no original left to
+		// retain, and only the signed replacement repairs the server.
+		return nil
+	}
 	installed, err := stackkitrelease.LoadPin(executor.pinPath)
 	if errors.Is(err, stackkitrelease.ErrPreRenamePublicPin) {
 		if err := executor.migrateInstalledRuntimePin(); err != nil {
@@ -438,6 +491,24 @@ func (executor *StackKitExecutor) retainInstalledRelease(ctx context.Context, st
 		}
 	}
 	return refusal
+}
+
+// installedReleaseLost reports that the installed CLI or its pin is missing,
+// empty, cut short or no longer the file that was installed.
+func (executor *StackKitExecutor) installedReleaseLost() bool {
+	cli := filepath.Join(executor.RuntimeRoot(), "bin", "stackkit")
+	if lostRuntimeFile(executor.pinPath) || lostRuntimeFile(cli) {
+		return true
+	}
+	if raw, err := os.ReadFile(executor.pinPath); err == nil && !json.Valid(raw) {
+		return true
+	}
+	pin, err := stackkitrelease.LoadPin(executor.pinPath)
+	if err != nil || filepath.Clean(pin.BinaryPath) != cli {
+		return false
+	}
+	digest, err := stackKitRegularDigest(cli)
+	return err == nil && digest != pin.BinarySHA256
 }
 
 // stackKitRetentionProductKits are the product kits whose archive a runtime
@@ -669,6 +740,7 @@ func installStackKitRuntimeBundleChecked(bundlePath, targetRoot, bundleDigest st
 	if err := os.MkdirAll(parent, 0755); err != nil {
 		return err
 	}
+	RemoveAbandonedRuntimeFiles(parent, ".stackkit-stage-*")
 	stage, err := os.MkdirTemp(parent, ".stackkit-stage-*")
 	if err != nil {
 		return err
@@ -740,6 +812,11 @@ func installStackKitRuntimeBundleChecked(bundlePath, targetRoot, bundleDigest st
 	if err := os.WriteFile(filepath.Join(stage, stackKitRuntimeBundleDigestFile), []byte(bundleDigest+"\n"), 0600); err != nil {
 		return err
 	}
+	// The previous tree goes only after this one is really on the disk: a power
+	// cut in between must not leave a server with neither.
+	if err := syncRuntimeTree(stage); err != nil {
+		return err
+	}
 	backup := targetRoot + ".previous"
 	_ = os.RemoveAll(backup)
 	if _, err := os.Stat(targetRoot); err == nil {
@@ -758,8 +835,99 @@ func installStackKitRuntimeBundleChecked(bundlePath, targetRoot, bundleDigest st
 			return fmt.Errorf("validate installed StackKits runtime: %w", err)
 		}
 	}
+	if err := syncRuntimePath(parent); err != nil {
+		return err
+	}
 	_ = os.RemoveAll(backup)
 	return nil
+}
+
+// syncRuntimeTree flushes every file and directory below root.
+func syncRuntimeTree(root string) error {
+	return filepath.WalkDir(root, func(path string, entry os.DirEntry, err error) error {
+		if err != nil || (!entry.IsDir() && !entry.Type().IsRegular()) {
+			return err
+		}
+		return syncRuntimePath(path)
+	})
+}
+
+func syncRuntimePath(path string) error {
+	if runtime.GOOS == "windows" {
+		return nil // Windows flushes only through a writable handle.
+	}
+	file, err := os.Open(path) // #nosec G304 -- a path below the runtime root the installer wrote.
+	if err != nil {
+		return err
+	}
+	defer func() { _ = file.Close() }()
+	if err := file.Sync(); err != nil && !errors.Is(err, os.ErrInvalid) {
+		return err
+	}
+	return nil
+}
+
+// lostRuntimeFile reports a file a power cut left without its content: it is
+// missing or empty, or the file system kept its length and nothing but zero
+// bytes.
+func lostRuntimeFile(path string) bool {
+	file, err := os.Open(path) // #nosec G304 -- a path below the installed runtime root.
+	if err != nil {
+		return errors.Is(err, os.ErrNotExist)
+	}
+	defer func() { _ = file.Close() }()
+	head := make([]byte, 4096)
+	n, err := io.ReadFull(file, head)
+	if err != nil && err != io.EOF && err != io.ErrUnexpectedEOF {
+		return false
+	}
+	return len(bytes.Trim(head[:n], "\x00")) == 0
+}
+
+// RemoveAbandonedRuntimeFiles deletes what an install or download left behind
+// when the server lost power or the Guard was stopped in the middle of it. One
+// that HoldRuntimeFiles still holds is running, however old it is.
+func RemoveAbandonedRuntimeFiles(dir, pattern string) {
+	if dir == "" {
+		return // Not the folder the process happens to run in.
+	}
+	paths, err := filepath.Glob(filepath.Join(dir, pattern))
+	if err != nil {
+		return
+	}
+	for _, path := range paths {
+		if info, err := os.Lstat(path); err == nil && time.Since(info.ModTime()) > abandonedRuntimeFileAge && !runtimeFilesHeld(path) {
+			_ = os.RemoveAll(path)
+		}
+	}
+}
+
+// HoldRuntimeFiles marks path as in use until release is called or the process
+// ends, so RemoveAbandonedRuntimeFiles leaves it alone.
+func HoldRuntimeFiles(path string) (release func()) {
+	file, err := os.Open(path) // #nosec G304 -- a working folder the caller just created.
+	if err != nil {
+		return func() {}
+	}
+	if held, err := tryStackKitRuntimeLock(file, true); err != nil || !held {
+		_ = file.Close()
+		return func() {}
+	}
+	return func() { releaseStackKitRuntimeLock(file) }
+}
+
+func runtimeFilesHeld(path string) bool {
+	file, err := os.Open(path) // #nosec G304 -- a name the installer's own pattern matched.
+	if err != nil {
+		return false
+	}
+	free, err := tryStackKitRuntimeLock(file, true)
+	if err != nil || !free {
+		_ = file.Close()
+		return err == nil
+	}
+	releaseStackKitRuntimeLock(file)
+	return false
 }
 
 // InstalledStackKitRuntimeBundleDigestAt reads the installer's existing
@@ -774,12 +942,14 @@ func readInstalledStackKitBundleDigest(targetRoot string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	digest := strings.ToLower(strings.TrimSpace(string(data)))
-	if len(digest) != sha256.Size*2 {
-		return "", fmt.Errorf("installed StackKits bundle digest is invalid")
+	if lostRuntimeFile(filepath.Join(targetRoot, stackKitRuntimeBundleDigestFile)) {
+		// The marker never reached the disk, so nothing is known to be installed.
+		return "", fmt.Errorf("installed StackKits bundle digest is empty: %w", os.ErrNotExist)
 	}
-	if _, err := hex.DecodeString(digest); err != nil {
-		return "", fmt.Errorf("installed StackKits bundle digest is invalid")
+	digest := strings.ToLower(strings.TrimSpace(string(data)))
+	if _, err := hex.DecodeString(digest); err != nil || len(digest) != sha256.Size*2 {
+		// Cut short: as good as no marker, and no reason to stop the repair.
+		return "", fmt.Errorf("installed StackKits bundle digest is invalid: %w", os.ErrNotExist)
 	}
 	return digest, nil
 }

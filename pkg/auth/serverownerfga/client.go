@@ -116,15 +116,13 @@ func (e *ProjectionError) IsRetryable() bool {
 
 // ClientConfig configures the Administration FGA server-owner projector client.
 type ClientConfig struct {
-	BaseURL           string
-	ServiceAuthSecret string
-	ServiceAuthConfig *servicecall.Config
-	HTTPClient        *http.Client
-	Timeout           time.Duration
+	BaseURL    string
+	HTTPClient *http.Client
+	Timeout    time.Duration
 }
 
 // Client posts revisioned server-owner batches to Administration using a
-// signed `homelab` -> `administration` service token.
+// `homelab` -> `administration` service token signed with Homelab's own key.
 type Client struct {
 	endpoint string
 	call     *servicecall.Client
@@ -137,37 +135,12 @@ func NewClient(cfg ClientConfig) (*Client, error) {
 	if err != nil {
 		return nil, err
 	}
-	var callCfg servicecall.Config
-	if cfg.ServiceAuthConfig != nil {
-		callCfg = *cfg.ServiceAuthConfig
-		if strings.TrimSpace(callCfg.ServiceName) == "" {
-			callCfg.ServiceName = CallerService
-		}
-		if strings.TrimSpace(callCfg.Target) == "" {
-			callCfg.Target = TargetService
-		}
-		if strings.TrimSpace(callCfg.Scope) == "" {
-			callCfg.Scope = Scope
-		}
-		if callCfg.TokenTTL <= 0 {
-			callCfg.TokenTTL = defaultTokenTTL
-		}
-	} else {
-		callCfg, err = serviceauth.Apply(servicecall.Config{
-			ServiceName: CallerService,
-			Target:      TargetService,
-			Scope:       Scope,
-			Secret:      strings.TrimSpace(cfg.ServiceAuthSecret),
-			TokenTTL:    defaultTokenTTL,
-		})
-		if err != nil {
-			return nil, fmt.Errorf("serverownerfga: configure service auth: %w", err)
-		}
-		if callCfg.SigningKey == nil && callCfg.Secret == "" {
-			return nil, errors.New("serverownerfga: service auth signing key or secret required")
-		}
-	}
-	client, err := servicecall.NewClient(callCfg)
+	client, err := serviceauth.NewOwnKeyClient(servicecall.Config{
+		ServiceName: CallerService,
+		Target:      TargetService,
+		Scope:       Scope,
+		TokenTTL:    defaultTokenTTL,
+	})
 	if err != nil {
 		return nil, fmt.Errorf("serverownerfga: build service client: %w", err)
 	}

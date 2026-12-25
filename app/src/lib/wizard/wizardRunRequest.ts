@@ -492,6 +492,9 @@ export function buildFoundRunRequest(
   const foundLevels = runWorkloadBootstrapLevels(config, intent.goals ?? []);
   if (foundLevels) intent.workload_bootstrap_levels = foundLevels;
   const request: WizardRunRequest = { intent };
+  const { homeAddressEmail, accessMode } = config.network;
+  if (homeAddressEmail && accessMode !== "home" && !intent.domain_base)
+    request.home_address_email = homeAddressEmail;
   // An enrolled target already has a governed Guard identity. Installation
   // never provisions, reconnects, or bootstraps another server or owner.
   if (existingServerId) return request;

@@ -3,9 +3,10 @@
  *
  * The SPA is built once as a static bundle and served by the Go backend, so
  * runtime-varying public configuration (telemetry toggles, edition) can no
- * longer come from `$env/dynamic/public`. Instead the app fetches
- * GET /api/v1/client/bootstrap once at startup and consumers read the cached
- * snapshot. All values default to empty strings, which keeps selfhost-oss and
+ * longer come from `$env/dynamic/public`. Instead the backend writes the
+ * payload of GET /api/v1/client/bootstrap into the page document; a page
+ * without it (the development server) fetches it once at startup. Consumers
+ * read the cached snapshot. All values default to empty strings, which keeps selfhost-oss and
  * local deployments telemetry-free unless the backend explicitly provides
  * telemetry configuration.
  */
@@ -36,6 +37,11 @@ export interface ClientBootstrap {
     sentry: SentryBootstrap;
     posthog: PostHogBootstrap;
   };
+}
+
+declare global {
+  /** Written into the document by internal/frontend. */
+  var __HOMELAB_CLIENT_BOOTSTRAP__: unknown;
 }
 
 export const BOOTSTRAP_ENDPOINT = "/api/v1/client/bootstrap";
@@ -106,7 +112,7 @@ export const clientBootstrap = writable<ClientBootstrap>(
 let pendingLoad: Promise<ClientBootstrap> | null = null;
 
 /**
- * Fetches the bootstrap config once and caches the result. Errors resolve to
+ * Reads the bootstrap config once and caches the result. Errors resolve to
  * the empty (telemetry-free) config instead of rejecting, so app startup never
  * blocks on telemetry configuration.
  */
@@ -114,6 +120,13 @@ export function loadClientBootstrap(
   fetchImpl: typeof fetch = fetch,
 ): Promise<ClientBootstrap> {
   if (pendingLoad) {
+    return pendingLoad;
+  }
+  const delivered = globalThis.__HOMELAB_CLIENT_BOOTSTRAP__;
+  if (delivered) {
+    const parsed = parseClientBootstrap(delivered);
+    clientBootstrap.set(parsed);
+    pendingLoad = Promise.resolve(parsed);
     return pendingLoad;
   }
   pendingLoad = (async () => {

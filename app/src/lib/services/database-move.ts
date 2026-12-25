@@ -17,6 +17,7 @@ import type {
 } from "../api/services";
 import { confirmInApp } from "../dialogs/in-app-dialog";
 import { formatNumber, tr, type MessageKey } from "../i18n.svelte";
+import { homeChangeStopped } from "../support/plan";
 import { recommendationText } from "../service-card-adapter";
 import {
   applicationUpdateOutcome,
@@ -161,6 +162,16 @@ export async function runDatabaseMove(
   const database = component.version?.database;
   if (!database || !offer.digest) return;
   const version = databaseVersion(offer.version);
+  const title = tr("ui.serviceDetail.database.confirmTitle", {
+    name: database.name,
+    version,
+  });
+  // The version that fixes a known vulnerability needs no plan.
+  if (
+    component.version?.security_fix?.version !== offer.version &&
+    (await homeChangeStopped(title))
+  )
+    return;
   const wait = offer.recommendation?.verdict !== "recommended";
   const opinion = recommendationText(offer.recommendation);
   const explanation = tr(
@@ -170,10 +181,7 @@ export async function runDatabaseMove(
     { app, from: `${database.name} ${databaseVersion(database.current)}` },
   );
   const approved = await confirmInApp({
-    title: tr("ui.serviceDetail.database.confirmTitle", {
-      name: database.name,
-      version,
-    }),
+    title,
     message: wait && opinion ? `${opinion}\n\n${explanation}` : explanation,
     confirmText: tr("ui.serviceDetail.database.switchTo", { version }),
     tone: wait ? "warning" : "primary",

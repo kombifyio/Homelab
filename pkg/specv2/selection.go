@@ -39,6 +39,8 @@ type GoalSelection struct {
 	// site, the data binding and its cloud-copy policy; Homelab writes none.
 	WorkloadSites    map[string]string
 	CloudDataConsent []string
+	// PrivateRemoteAccess authors the routes for a home with its own tunnel.
+	PrivateRemoteAccess bool
 }
 
 // WorkloadChoice is one release-declared workload binding. Goal is the use

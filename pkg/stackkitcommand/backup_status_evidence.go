@@ -106,6 +106,54 @@ func BackupScheduleMissing(status, schedule []byte, now time.Time) bool {
 	return now.Sub(repository.Data.History.Snapshot.RecordedAt) > allowed
 }
 
+// BackupRunFailed says that the last backup a server started by itself never
+// finished. StackKits refuses one, for example, while a restore operation of the
+// same repository is open. The Guard reports it with a repository it can read.
+const BackupRunFailed = "backup_run_failed"
+
+// scheduledBackupLongest is longer than one night's backup can take: the timer's
+// service tries it three times within the hour and stops each try after 14 minutes.
+const scheduledBackupLongest = time.Hour
+
+// ScheduledBackup reads the last backup the server started by itself from
+// `stackkit backup schedule status`: open while StackKits has no result of it,
+// failed once it can no longer be running and no newer snapshot exists.
+func ScheduledBackup(status, schedule []byte, now time.Time) (open, failed bool) {
+	var read struct {
+		Status string `json:"status"`
+		Data   struct {
+			State         string `json:"state"`
+			Authorization struct {
+				ChangedAt time.Time `json:"changedAt"`
+				Execution *struct {
+					Slot  time.Time `json:"slot"`
+					State string    `json:"state"`
+				} `json:"execution"`
+			} `json:"authorization"`
+		} `json:"data"`
+	}
+	if json.Unmarshal(schedule, &read) != nil || read.Status != "success" || read.Data.State != "enabled" {
+		return false, false
+	}
+	last := read.Data.Authorization
+	if last.Execution == nil || last.Execution.State != "pending" {
+		return false, false
+	}
+	var repository struct {
+		Data struct {
+			History struct {
+				Snapshot struct {
+					RecordedAt time.Time `json:"recordedAt"`
+				} `json:"snapshot"`
+			} `json:"history"`
+		} `json:"data"`
+	}
+	if json.Unmarshal(status, &repository) != nil {
+		return true, false
+	}
+	return true, now.Sub(last.ChangedAt) > scheduledBackupLongest && !repository.Data.History.Snapshot.RecordedAt.After(last.Execution.Slot)
+}
+
 var refusalReasonPattern = regexp.MustCompile(`^[a-z0-9][a-z0-9_]{0,63}$`)
 
 // BackupStatusRefusal returns the reason code a failed `stackkit backup status`

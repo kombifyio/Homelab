@@ -2608,6 +2608,12 @@ func TestAgentActionsOffRefusesAgentChangesOnly(t *testing.T) {
 	fx.set("server-1", agentActionsOff)
 	through("off, MCP", tool("run_server_systemd_action", arguments("server-1")), false)
 	through("off, REST", rest(&agent, http.MethodPost, action, unit), false)
+	undo := map[string]any{"server_id": "server-1", "card_id": "card-1"}
+	through("off, undo, MCP", tool("undo_server_host_action", undo), false)
+	through("off, undo, REST", rest(&agent, http.MethodPost, "/api/v1/servers/server-1/host/action-undos", `{"card_id":"card-1"}`), false)
+	through("off, undo of its card through another server", rest(&agent, http.MethodPost, "/api/v1/servers/server-2/host/action-undos", `{"card_id":"card-1"}`), false)
+	through("off, undo by the person", rest(&person, http.MethodPost, "/api/v1/servers/server-1/host/action-undos", `{"card_id":"card-1"}`), true)
+	through("off, undo elsewhere", tool("undo_server_host_action", map[string]any{"server_id": "server-2", "card_id": "card-2"}), true)
 	through("off, other server", tool("run_server_systemd_action", arguments("server-2")), true)
 	through("off, MCP read", tool("list_server_processes", map[string]any{"server_id": "server-1"}), true)
 	through("off, REST read", rest(&agent, http.MethodGet, "/api/v1/servers/server-1/host/processes", ""), true)
@@ -2615,6 +2621,15 @@ func TestAgentActionsOffRefusesAgentChangesOnly(t *testing.T) {
 	if fx.body != unit {
 		t.Errorf("the handler read %q", fx.body)
 	}
+	// Making a restore point is a change an agent starts on the server; reading
+	// the newest one is not.
+	const restorePoint = "/api/v1/servers/server-1/restore-point"
+	through("off, restore point, MCP", tool("create_server_restore_point", map[string]any{"server_id": "server-1"}), false)
+	through("off, restore point, REST", rest(&agent, http.MethodPost, restorePoint, ""), false)
+	through("off, restore point elsewhere", tool("create_server_restore_point", map[string]any{"server_id": "server-2"}), true)
+	through("off, restore point by the person", rest(&person, http.MethodPost, restorePoint, ""), true)
+	through("off, restore point read, MCP", tool("get_server_restore_point", map[string]any{"server_id": "server-1"}), true)
+	through("off, restore point read, REST", rest(&agent, http.MethodGet, restorePoint, ""), true)
 	through("off, deploy of its home", tool("deploy_stack", map[string]any{"stack_id": "stack-1"}), false)
 	through("off, service", rest(&agent, http.MethodPost, "/api/v1/registry/services/service-1/actions", `{"action":"restart"}`), false)
 	through("off, service elsewhere", rest(&agent, http.MethodPost, "/api/v1/registry/services/service-2/actions", `{"action":"restart"}`), true)
@@ -2769,8 +2784,9 @@ func TestAgentActionsSeeTheHandlersTenantAndTheHousehold(t *testing.T) {
 
 // Every mutating operation is either classified or names what it changes in a
 // required argument, and what is classified as changing no server names none
-// in its contract, or says here why it does. This reads the contract only; the
-// next test sends the requests.
+// in its contract, or says here why it does. A tool that takes a Wallet item
+// is never declared a read. This reads the contract only; the next test sends
+// the requests.
 func TestAgentActionsClassifyTheContract(t *testing.T) {
 	fx := newAgentActionFixture(t)
 	harmless := map[string]string{
@@ -2781,10 +2797,19 @@ func TestAgentActionsClassifyTheContract(t *testing.T) {
 		"reportWorkerPosture": "Guard protocol", "exchangeWorkerReach": "Guard protocol", "ingestWorkerTelemetry": "Guard protocol",
 		"connectRILServer": "Guard protocol",
 	}
-	known := map[string]bool{}
+	known, classes := map[string]bool{}, map[string]string{}
 	for _, op := range fx.gate.operations {
 		known[op.OperationID] = true
 		scope, classified := agentChangeScopes[op.OperationID]
+		if op.MCP != nil {
+			classes[op.OperationID] = apisurface.ActionClassFor(op.MCP)
+			// Homelab opens the item and sends its secret to the machine the
+			// request names, whatever else the call leaves unchanged.
+			if raw, _ := json.Marshal(op.Arguments); strings.Contains(string(raw), "wallet_item_id") &&
+				(classes[op.OperationID] == apisurface.ActionRead || !op.MCP.Annotations.OpenWorldHint) {
+				t.Errorf("%s takes a Wallet item but is declared %s, open world %v", op.OperationID, classes[op.OperationID], op.MCP.Annotations.OpenWorldHint)
+			}
+		}
 		if !op.Mutating {
 			if classified {
 				t.Errorf("%s is classified but changes nothing", op.OperationID)
@@ -2809,6 +2834,12 @@ func TestAgentActionsClassifyTheContract(t *testing.T) {
 	for operation := range agentChangeScopes {
 		if !known[operation] {
 			t.Errorf("%s is classified but not in the contract", operation)
+		}
+	}
+	// The Home Assistant probe sends the token as the link that follows it does.
+	for _, operation := range []string{"probeHomeAssistantService", "importHomeAssistantService"} {
+		if classes[operation] != apisurface.ActionExternalWrite {
+			t.Errorf("%s is declared %q, want %s", operation, classes[operation], apisurface.ActionExternalWrite)
 		}
 	}
 }
@@ -3080,4 +3111,22 @@ func registeredChangeRoutes(t *testing.T, root string, packages ...string) []str
 	}
 	slices.Sort(routes)
 	return slices.Compact(routes)
+}
+
+// The owner reads an agent's command through the jobs API exactly as it is
+// stored. Every other type and field passes the log catalog.
+func TestJobDetailsKeepTheStoredAgentCommand(t *testing.T) {
+	const stored = "sed -i 's/password=.*/password=***/' f; reboot"
+	result := func(jobType string) map[string]any {
+		details := jobDetailsFromStore(controlplane.Job{Type: jobType, Result: map[string]any{"command": stored, "note": "password=hunter2;x", "command_sha256": "ab"}})
+		answer, _ := details["result"].(map[string]any)
+		return answer
+	}
+	agent := result("agent-terminal.ssh")
+	if agent["command"] != stored || agent["note"] != "password=[REDACTED]" || agent["command_sha256"] != "ab" {
+		t.Fatalf("agent SSH receipt = %v", agent)
+	}
+	if other := result("provision"); other["command"] == stored {
+		t.Fatalf("another job skipped the log catalog: %v", other)
+	}
 }

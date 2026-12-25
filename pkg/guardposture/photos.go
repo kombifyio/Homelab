@@ -62,7 +62,8 @@ var (
 )
 
 // ValidPhotoLibraries rejects the whole section before forwarding or storage.
-// A malformed replacement must clear any previous success.
+// A malformed replacement must clear any previous success. That there was one is
+// told by PhotoLibrariesUnusable.
 func ValidPhotoLibraries(rows []PhotoLibrary) []PhotoLibrary {
 	if len(rows) > 8 {
 		return nil
@@ -129,9 +130,27 @@ type PhotoExclusion struct {
 	NextAction string `json:"next_action"`
 }
 
+// PhotoLibrariesUnusable reports libraries that ValidPhotoLibraries rejects.
+func PhotoLibrariesUnusable(rows []PhotoLibrary) bool {
+	return len(rows) > 0 && ValidPhotoLibraries(rows) == nil
+}
+
+// ForwardedPhotoLibraries is what a Guard reports. Of a list that cannot be used
+// nothing leaves the server but one empty entry, which is unusable too: so the
+// control plane knows that there are photos. It is no field of its own because a
+// control plane refuses a report with a field it does not know; an earlier one
+// drops this entry, as it drops every unusable list.
+func ForwardedPhotoLibraries(rows []PhotoLibrary) []PhotoLibrary {
+	if PhotoLibrariesUnusable(rows) {
+		return []PhotoLibrary{{}}
+	}
+	return ValidPhotoLibraries(rows)
+}
+
 type photoView struct {
 	server, owner string
 	rows          []PhotoProtection
+	backups       []LibraryBackup
 }
 
 func (p Policy) projectPhotos(posture *Posture, now time.Time) photoView {

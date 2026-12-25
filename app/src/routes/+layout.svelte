@@ -1,5 +1,6 @@
 <script lang="ts">
   import "../app.css";
+  import { browser } from "$app/env";
   import { page } from "$app/state";
   import { onMount, tick, untrack } from "svelte";
   import { initI18n, tr } from "#lib/i18n.svelte.js";
@@ -41,6 +42,7 @@
   import { features, loadFeatures } from "#lib/stores/features.js";
   import { refreshAiSetup, startAiSetup } from "#lib/ai/ai-setup-state.js";
   import { authStore } from "#lib/stores/auth.svelte.js";
+  import { accountChange } from "#lib/auth/account-change.svelte.js";
   import { theme } from "#lib/stores/theme.js";
   import {
     deploymentMode,
@@ -117,18 +119,36 @@
   let productIdentity = $state("");
   // Start with sidebar closed by default to avoid mobile overlay blocking clicks
   let sidebarOpen = $state(false);
-  let sidebarCollapsed = $state(false);
-  let sidebarWidth = $state(256);
+  // The rail's width and fold are a device preference (see rail-preference.ts).
+  const storedRail = browser
+    ? loadRailPreference()
+    : { collapsed: false, width: 256 };
+  let sidebarCollapsed = $state(storedRail.collapsed);
+  let sidebarWidth = $state(storedRail.width);
   const MOBILE_BREAKPOINT = 768;
   const COMPACT_RAIL_BREAKPOINT = 1024;
-  let viewportWidth = $state(COMPACT_RAIL_BREAKPOINT);
+  let viewportWidth = $state(
+    browser ? window.innerWidth : COMPACT_RAIL_BREAKPOINT,
+  );
   const isMobileViewport = $derived(viewportWidth < MOBILE_BREAKPOINT);
   const isCompactViewport = $derived(
     viewportWidth >= MOBILE_BREAKPOINT &&
       viewportWidth < COMPACT_RAIL_BREAKPOINT,
   );
-  let authInitialized = $state(false);
-  let framed = $state(true);
+  const framed = browser && window.parent !== window;
+  // A page that needs a signed-in person has settled the sign-in before this
+  // layout exists. It then starts in its final shell: a page built in the
+  // signed-out branch first would be thrown away and load everything twice.
+  // A framed page may still wait for the session of its host.
+  const signInSettled =
+    browser && authStore.ready && (!framed || authStore.isAuthenticated);
+  if (signInSettled) {
+    initStackIdentity();
+    // Nothing is awaited inside when the mode is given: the shell is chosen
+    // before the first render.
+    void deploymentMode.init(authStore.deploymentMode).catch(() => {});
+  }
+  let authInitialized = $state(signInSettled);
   let authSyncVersion = 0;
 
   // Lazy chunks (introduction, Companion panels): a fetch that worked is kept,
@@ -226,6 +246,7 @@
   const panelOwner = $derived(authStore.cloudUser?.sub ?? null);
   const panelHere = $derived(
     authInitialized &&
+      !accountChange.leaving &&
       companionPanelPlace({ framed, mode: $deploymentMode.mode }) === "here",
   );
   // Mounted from the first time the person's switch is on, then kept while it is
@@ -335,7 +356,6 @@
   onMount(() => {
     const stopSessionDrafts = watchSessionDrafts();
     document.getElementById("homelab-initial-loading")?.remove();
-    framed = window.parent !== window;
     // Initialize bridge early when in iframe to receive theme messages ASAP
     if (window.parent !== window) {
       initBridge();
@@ -352,11 +372,11 @@
     // Which AI the person has set rides on every panel turn and error report (support context).
     const stopAiSetup = startAiSetup();
 
-    initStackIdentity();
+    if (!signInSettled) initStackIdentity();
     theme.init();
     initI18n();
     loadApiInfo();
-    void (async () => {
+    if (!signInSettled) void (async () => {
       try {
         // The step-up completion page only reports to the frame that opened
         // its window and closes, and the session renewal route only hands
@@ -481,8 +501,7 @@
   }
 
   /*
-   * Rail width and fold are a device preference (see rail-preference.ts),
-   * read once on mount. The package reports every change: a drag sets the
+   * The package reports every change: a drag sets the
    * width, an overshoot folds, a drag out of a folded rail unfolds. Folding
    * never overwrites the remembered width.
    */
@@ -499,12 +518,6 @@
   function persistRail() {
     saveRailPreference({ collapsed: sidebarCollapsed, width: sidebarWidth });
   }
-
-  $effect(() => {
-    const stored = loadRailPreference();
-    sidebarWidth = stored.width;
-    sidebarCollapsed = stored.collapsed;
-  });
 </script>
 
 <svelte:head>
@@ -525,7 +538,9 @@
   {/await}
 {/snippet}
 
-{#if authInitialized && isLoggedIn && !isAuthPage}
+{#if accountChange.leaving}
+  <!-- The browser is signed in as somebody else: the page starts over. -->
+{:else if authInitialized && isLoggedIn && !isAuthPage}
   <!-- Authenticated Layout -->
 
   <!-- Skip link: first stop of the tab order, visible only while focused. -->

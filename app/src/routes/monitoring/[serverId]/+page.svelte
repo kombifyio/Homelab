@@ -1,7 +1,13 @@
 <script lang="ts">
   import LoadingNote from "#lib/components/ui/LoadingNote.svelte";
   import { formatDuration } from "#lib/dashboard/time.js";
-  import { tr, stateLabel, formatDateTime } from "#lib/i18n.svelte.js";
+  import {
+    tr,
+    stateLabel,
+    formatDateTime,
+    formatNumber,
+    formatPercent,
+  } from "#lib/i18n.svelte.js";
   import { onDestroy, onMount, untrack } from "svelte";
   import { page } from "$app/state";
   import { goto } from "$app/navigation";
@@ -164,13 +170,14 @@
     if (value === null) return "—";
     const rounded =
       Math.abs(value) >= 100 ? Math.round(value) : Number(value.toFixed(1));
-    return unit ? `${rounded} ${unit}` : String(rounded);
+    const shown = formatNumber(rounded);
+    return unit ? `${shown} ${unit}` : shown;
   }
 
   function formatRatio(ratio: number | null | undefined): string {
     if (ratio === null || ratio === undefined)
       return tr("ui.monitoring.noData");
-    return `${(ratio * 100).toFixed(ratio >= 0.9995 ? 0 : 2)} %`;
+    return formatPercent(ratio * 100, ratio >= 0.9995 ? 0 : 2);
   }
 
   function formatStamp(value: string | undefined): string {
@@ -330,7 +337,7 @@
   <PageHeader title={server?.name ?? tr("ui.monitoringServer.server")}>
     {#snippet actions()}
       <LinkButton href="/monitoring" variant="ghost" size="sm">
-        <ArrowLeft class="h-3.5 w-3.5" />
+        <ArrowLeft class="h-3.5 w-3.5 rtl:rotate-180" />
         {tr("ui.monitoring.monitoring")}
       </LinkButton>
       {#if server}
@@ -390,7 +397,7 @@
             server.environment_class,
             server.offering,
             server.provider_id || server.provider?.ref,
-            server.worker_id ? `agent ${server.worker_id}` : "no agent bound",
+            server.worker_id ? `agent ${server.worker_id}` : tr("ui.creationRun.notConnectedYet"),
           ]
             .filter(Boolean)
             .map(humanize)
@@ -584,7 +591,7 @@
                   title={alert.rule.expr}>{alert.rule.expr}</code
                 >
                 <span
-                  class="text-right font-mono text-[11.5px]"
+                  class="text-end font-mono text-[11.5px]"
                   class:text-destructive={alert.active}
                   class:text-muted-foreground={!alert.active}
                 >
@@ -663,11 +670,11 @@
                         : formatStamp(episode.ended_at)}
                     </span>
                     <span
-                      class="ml-auto font-mono text-[11.5px] font-semibold text-foreground"
+                      class="ms-auto font-mono text-[11.5px] font-semibold text-foreground"
                       >{formatDuration(episode.seconds)}</span
                     >
                   </div>
-                  <span class="pl-4 text-xs text-muted-foreground">
+                  <span class="ps-4 text-xs text-muted-foreground">
                     <span class="font-mono"
                       >{episode.trigger_reason ||
                         tr("ui.monitoringServer.unrecorded")}</span

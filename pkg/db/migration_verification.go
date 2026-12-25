@@ -34,7 +34,8 @@ const EnvDatabaseMigrationMode = "HOMELAB_DATABASE_MIGRATION_MODE"
 // Migration 255 holds the restore of a lost home and the store of its server.
 // Migration 256 says of every store of its copies who can open it and whether it
 // was given up, and holds the one access an Owner has to them.
-const SchemaFloor = 256
+// Migration 257 holds when each home's restore test is repeated.
+const SchemaFloor = 257
 
 // PlatformProjectionSchemaFloor is what the private platform projection process
 // of the same binary needs: the role, grants and policies of migration 173. The

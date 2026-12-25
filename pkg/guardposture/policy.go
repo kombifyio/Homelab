@@ -21,6 +21,11 @@ type Policy struct {
 	// RestoreDrillMaxAge is how old the newest verified staged-restore receipt
 	// may be before the drill is stale.
 	RestoreDrillMaxAge time.Duration
+	// RestoreDrillAlertAfter is how long a stale drill waits before the owner is
+	// told: the repeated test (backupjobs.RestoreChecker, off for now) settles it
+	// by itself, so the owner hears of it only when that did not work out for two
+	// more weeks.
+	RestoreDrillAlertAfter time.Duration
 	// VerifyInterval is how often a Guard is asked to observe the host.
 	VerifyInterval time.Duration
 	// PendingSecurityAlertAfter and RebootAlertAfter delay the alert of a
@@ -55,6 +60,7 @@ func DefaultPolicy() Policy {
 		NoBackupAlertAfter:        48 * time.Hour,
 		DriveCopyMaxAge:           14 * 24 * time.Hour,
 		RestoreDrillMaxAge:        35 * 24 * time.Hour,
+		RestoreDrillAlertAfter:    14 * 24 * time.Hour,
 		VerifyInterval:            15 * time.Minute,
 		PendingSecurityAlertAfter: 72 * time.Hour,
 		RebootAlertAfter:          7 * 24 * time.Hour,
@@ -83,6 +89,7 @@ func (p Policy) Normalize() Policy {
 	p.NoBackupAlertAfter = pick(p.NoBackupAlertAfter, d.NoBackupAlertAfter)
 	p.DriveCopyMaxAge = pick(p.DriveCopyMaxAge, d.DriveCopyMaxAge)
 	p.RestoreDrillMaxAge = pick(p.RestoreDrillMaxAge, d.RestoreDrillMaxAge)
+	p.RestoreDrillAlertAfter = pick(p.RestoreDrillAlertAfter, d.RestoreDrillAlertAfter)
 	p.VerifyInterval = pick(p.VerifyInterval, d.VerifyInterval)
 	p.PendingSecurityAlertAfter = pick(p.PendingSecurityAlertAfter, d.PendingSecurityAlertAfter)
 	p.RebootAlertAfter = pick(p.RebootAlertAfter, d.RebootAlertAfter)

@@ -52,14 +52,14 @@
 
 <div
   data-kx={flat ? undefined : "plate"}
-  class="text-left {flat ? '' : 'p-4'} {!flat && selected
+  class="text-start {flat ? '' : 'p-4'} {!flat && selected
     ? 'border-primary bg-primary/5 ring-1 ring-primary/20'
     : ''} {owner.cloudLinkState === 'unavailable' ? 'opacity-60' : ''}"
   data-testid="owner-source-cloud-linked"
 >
   {#if !flat}<button
       type="button"
-      class="w-full text-left"
+      class="w-full text-start"
       aria-pressed={selected}
       disabled={owner.cloudLinkState === "unavailable"}
       onclick={selectCard}

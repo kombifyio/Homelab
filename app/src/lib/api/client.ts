@@ -6,9 +6,13 @@
  */
 
 import { get as readStore } from "svelte/store";
-import { getClientBootstrap, loadClientBootstrap } from "#lib/client/bootstrap.js";
+import {
+  getClientBootstrap,
+  loadClientBootstrap,
+} from "#lib/client/bootstrap.js";
 import { deploymentMode } from "#lib/stores/deploymentMode.js";
 import { getGatewayToken } from "#lib/auth/gateway-auth.js";
+import { countedWrite, earlyReadOr, shareRead } from "#lib/api/read-share.js";
 import {
   isGatewayLoginRedirecting,
   noteGatewayTokenSuccess,
@@ -24,6 +28,11 @@ import {
   walletDenialMessage,
   walletDenialOf,
 } from "#lib/kombify-wallet/denials.svelte.js";
+import {
+  localizeServerGuidance,
+  readsServerText,
+  refusalSentence,
+} from "#lib/support/server-text.js";
 // IMPORTANT:
 // - In the browser we prefer relative URLs so the deployment can decide routing
 //   (reverse proxy, same-origin, etc.) without hardcoding any host/port.
@@ -373,6 +382,8 @@ export class ApiRequestError extends Error {
   responseBodySnippet?: string;
   details?: unknown;
   retryable?: boolean;
+  /** The server's own English sentence, when `message` says it in the page's language. */
+  serverMessage?: string;
 
   constructor(message: string, init?: Partial<ApiRequestError>) {
     super(message);
@@ -494,6 +505,7 @@ export async function parseApiErrorResponse(
   let details: unknown = undefined;
   let code: string | undefined;
   let structuredMessage = false;
+  let serverMessage: string | undefined;
 
   // Prefer structured API errors when available.
   const maybeJson = bodyText.trimStart();
@@ -505,6 +517,7 @@ export async function parseApiErrorResponse(
   if (mayBeJson) {
     try {
       const data = JSON.parse(bodyText);
+      localizeServerGuidance(data, response.status);
       const apiErr = data as Partial<ApiError> & {
         message?: string;
         error?: any;
@@ -540,6 +553,17 @@ export async function parseApiErrorResponse(
     message = `${basePrefix}${safeTruncate(bodyText.trim(), 180)}`;
   }
 
+  // The server writes in English. Every other language gets the same case in
+  // its own words; the original stays on the error for support.
+  const ownWords =
+    !gatewayFailure &&
+    !looksLikeHtml(bodyText) &&
+    !contentType.includes("text/html");
+  if (ownWords && !readsServerText()) {
+    serverMessage = message;
+    message = refusalSentence(response.status, code, details);
+  }
+
   // A refusal about the kombify Wallet reads the same wherever it surfaces, and
   // one the owner can resolve with a single grant is offered right here.
   const walletDenial = walletDenialOf({
@@ -562,6 +586,7 @@ export async function parseApiErrorResponse(
     requestId,
     responseBodySnippet: safeTruncate(bodyText, 2000),
     details,
+    serverMessage,
     retryable:
       response.status === 429 || [502, 503, 504].includes(response.status),
   });
@@ -651,7 +676,10 @@ export async function fetchApi<T>(
     gatewayUrl = gatewayUrlFor(endpoint, method);
     if (gatewayUrl && bootstrap.releaseChannel !== "stable") {
       throw new ApiRequestError(tr("ui.client.networkError"), {
-        status: 503, code: "gateway_channel_unavailable", url: gatewayUrl, method,
+        status: 503,
+        code: "gateway_channel_unavailable",
+        url: gatewayUrl,
+        method,
       });
     }
   }
@@ -694,15 +722,38 @@ export async function fetchApi<T>(
     // Avoid requests hanging forever (e.g. network/DNS issues). Keep this
     // short so the UI can surface an actionable error instead of showing
     // endless spinners.
-    const controller = new AbortController();
-    const timeout = setTimeout(() => controller.abort(), timeoutMs);
+    const sendTimed = async () => {
+      const controller = new AbortController();
+      const timeout = setTimeout(() => controller.abort(), timeoutMs);
+      try {
+        return await fetch(url, {
+          ...fetchOptions,
+          credentials: fetchOptions.credentials ?? "include",
+          signal: fetchOptions.signal ?? controller.signal,
+          headers,
+        });
+      } finally {
+        clearTimeout(timeout);
+      }
+    };
     try {
-      return await fetch(url, {
-        ...fetchOptions,
-        credentials: fetchOptions.credentials ?? "include",
-        signal: fetchOptions.signal ?? controller.signal,
-        headers,
-      });
+      if (method !== "GET") {
+        return await (method === "HEAD" ? sendTimed() : countedWrite(sendTimed));
+      }
+      // A read with its own headers, abort signal or cache rule is not equal
+      // to another read of the same address.
+      const plain =
+        !fetchOptions.headers && !fetchOptions.signal && !fetchOptions.cache;
+      if (!plain) return await sendTimed();
+      return await shareRead(
+        [
+          url,
+          timeoutMs,
+          fetchOptions.credentials ?? "include",
+          gatewayToken,
+        ].join("\n"),
+        () => earlyReadOr(url, sendTimed),
+      );
     } catch (err) {
       if (err instanceof Error && err.name === "AbortError") {
         throw new Error(
@@ -720,8 +771,6 @@ export async function fetchApi<T>(
           : tr("ui.client.networkError"),
         { cause: err },
       );
-    } finally {
-      clearTimeout(timeout);
     }
   };
 
@@ -763,6 +812,7 @@ export async function fetchApi<T>(
   }
 
   const json = await response.json();
+  localizeServerGuidance(json);
   // Back-compat: some endpoints return raw JSON instead of { data: ... }.
   if (json && typeof json === "object" && "data" in json) {
     return json as ApiResponse<T>;

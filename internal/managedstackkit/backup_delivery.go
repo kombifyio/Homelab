@@ -176,7 +176,7 @@ func (d *BackupDelivery) AdmitRecipient(ctx context.Context, scope DeliveryScope
 	if cloudScope {
 		homePin, homePinned, err := d.custody.Recipient(ctx, scope.TenantID, scope.StackID, modernHomeNode)
 		if errors.Is(err, backupstore.ErrCustodyNotFound) || (err == nil && !homePinned) {
-			return Recipient{}, backupstore.ErrStoreNotYetAvailable
+			return Recipient{}, backupstore.ErrHomeStoreMissing
 		}
 		if err != nil {
 			return Recipient{}, err
@@ -483,7 +483,7 @@ func (d *BackupDelivery) AdmitReplacementRecipient(ctx context.Context, scope Re
 		// only once Home has its store.
 		homePin, homePinned, err := d.custody.Recipient(ctx, scope.TenantID, scope.StackID, modernHomeNode)
 		if errors.Is(err, backupstore.ErrCustodyNotFound) || (err == nil && !homePinned) {
-			return Recipient{}, backupstore.ErrStoreNotYetAvailable
+			return Recipient{}, backupstore.ErrHomeStoreMissing
 		}
 		if err != nil {
 			return Recipient{}, err

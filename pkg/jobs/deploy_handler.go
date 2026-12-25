@@ -102,6 +102,8 @@ func DeployHandler(cfg *ProvisionConfig) JobHandler {
 		// A Modern Homelab whose Cloud server is not confirmed at home yet
 		// asks the person now (S6a2). The homelab is ready either way.
 		rollout.confirmModernMember(ctx)
+		// A home with its own kombify.me address is reachable there from now on.
+		rollout.openHomeAddress(ctx)
 
 		return rollout.finalize(ctx, prep, art)
 	}

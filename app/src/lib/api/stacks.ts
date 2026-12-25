@@ -7,6 +7,7 @@
  */
 
 import { ApiRequestError, fetchApi, parseApiErrorResponse } from "./client";
+import { countedWrite } from "./read-share";
 import { fetchWithSessionRenewal } from "#lib/auth/session-renewal.svelte.js";
 import { tr } from "#lib/i18n.svelte.js";
 import type {
@@ -99,14 +100,16 @@ async function postYamlSpec<T>(
   // Through the shared session renewal layer: renew once, replay once.
   const response = await fetchWithSessionRenewal(
     () =>
-      fetch(path, {
-        method: "POST",
-        credentials: "include",
-        headers: {
-          "Content-Type": "application/yaml",
-        },
-        body: content,
-      }),
+      countedWrite(() =>
+        fetch(path, {
+          method: "POST",
+          credentials: "include",
+          headers: {
+            "Content-Type": "application/yaml",
+          },
+          body: content,
+        }),
+      ),
     {
       viaGateway: false,
       url: path,
@@ -147,6 +150,8 @@ export interface KitDeployment {
   provider: string;
   state: string;
   status?: string;
+  /** A rollout already brought this homelab up; its first setup is over. */
+  home_runs?: boolean;
   services: string[];
   /** Desired application workloads projected from the validated StackSpec v2. */
   desired_workloads?: Array<{ id: string; alternative?: string }>;

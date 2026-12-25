@@ -374,7 +374,7 @@
     onblur={() => hintNow(false)}
   >
     <KubiMark size={20} class="size-5" />
-    {@render lights(undefined, "absolute right-0 bottom-0.5")}
+    {@render lights(undefined, "absolute end-0 bottom-0.5")}
   </button>
 
   {#if hint && !open}

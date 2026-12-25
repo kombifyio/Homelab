@@ -2,6 +2,9 @@
   import { onMount } from "svelte";
   import { ArrowLeft } from "@lucide/svelte";
   import { tr } from "#lib/i18n.svelte.js";
+  import HomeChangeNote from "#lib/components/plan/HomeChangeNote.svelte";
+  import { homeChangesRefused } from "#lib/stores/features.js";
+  import { homeChangeRefusal } from "#lib/support/plan.js";
   import { parseApiError } from "#lib/api/errors.js";
   import {
     getUseCaseConfiguration,
@@ -26,7 +29,12 @@
     stackId,
     preferredUseCase = "",
   }: { stackId: string; preferredUseCase?: string } = $props();
-  type Failure = { stale: boolean; unfinished: boolean; details: string };
+  type Failure = {
+    stale: boolean;
+    unfinished: boolean;
+    refused: ReturnType<typeof homeChangeRefusal>;
+    details: string;
+  };
   type RemovalState =
     | { kind: "loading" }
     | { kind: "load_failed" }
@@ -164,7 +172,12 @@
       removalState = {
         kind: "ready",
         view: currentView,
-        failure: { stale: baselineChanged, unfinished, details: error.message },
+        failure: {
+          stale: baselineChanged,
+          unfinished,
+          refused: homeChangeRefusal(error),
+          details: error.message,
+        },
       };
     }
   }
@@ -188,7 +201,9 @@
       {tr("removeUseCase.body")}
     </p>
   </header>
-  {#if removalState.kind === "loading"}
+  {#if $homeChangesRefused && removalState.kind !== "accepted"}
+    <HomeChangeNote />
+  {:else if removalState.kind === "loading"}
     <LoadingNote label={tr("common.loading")} />
   {:else if removalState.kind === "load_failed"}
     <ErrorCallout
@@ -325,6 +340,12 @@
             label: tr("modernChange.unfinished.open"),
           }}
           testId="remove-change-unfinished"
+        />
+      {:else if removalState.kind === "ready" && removalState.failure?.refused}
+        <ErrorCallout
+          tone="info"
+          {...removalState.failure.refused}
+          testId="remove-refused"
         />
       {:else if removalState.kind === "ready" && removalState.failure}
         <ErrorCallout

@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/kombifyio/homelab/pkg/appreleases"
 	"github.com/kombifyio/homelab/pkg/db/tenantcontext"
 	"github.com/kombifyio/homelab/pkg/serverregistry"
 )
@@ -150,6 +151,25 @@ type Outbox struct {
 	logger    *slog.Logger
 	now       func() time.Time
 	webOrigin string
+	// applicationChange states what the verified release feed knows about an
+	// update from one version to another (DescribeApplicationChanges).
+	applicationChange func(image, from, to string) appreleases.Change
+}
+
+// DescribeApplicationChanges installs the source of the change facts a notice
+// of a finished update may name. Without it a notice names the versions only.
+func (o *Outbox) DescribeApplicationChanges(change func(image, from, to string) appreleases.Change) {
+	if o != nil {
+		o.applicationChange = change
+	}
+}
+
+// ApplicationChange reads the change facts of one update.
+func (o *Outbox) ApplicationChange(image, from, to string) appreleases.Change {
+	if o == nil || o.applicationChange == nil {
+		return appreleases.Change{}
+	}
+	return o.applicationChange(image, from, to)
 }
 
 func NewOutbox(db *sql.DB, client dispatchClient, logger *slog.Logger, webOrigin string) *Outbox {

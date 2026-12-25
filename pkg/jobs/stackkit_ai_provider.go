@@ -123,9 +123,9 @@ func (e *aiProviderConfigError) Error() string { return e.err.Error() }
 
 func configureAIProvider(ctx context.Context, cfg StackKitLifecycleConfig, job *Job, q *Queue, req StackKitLifecycleRequest, release stackkitrelease.Release) (map[string]interface{}, error) {
 	outcome := map[string]interface{}{"disable": req.AIProviderDisable}
-	if version := release.Receipt().Version; !stackkitcommand.ReleaseAtLeast(version, stackkitcommand.MinWalletAIProviderRelease) {
+	if version := AddressedStackKitVersion(ctx, req.TenantID, req.AgentID, release); !stackkitcommand.ReleaseAtLeast(version, stackkitcommand.MinWalletAIProviderRelease) {
 		outcome["reason_code"] = "stackkits_release_too_old"
-		return outcome, fmt.Errorf("the external AI provider needs StackKits %s or newer; this installation pins %s", stackkitcommand.MinWalletAIProviderRelease, version)
+		return outcome, fmt.Errorf("the external AI provider needs StackKits %s or newer; this server runs %s", stackkitcommand.MinWalletAIProviderRelease, version)
 	}
 	if cfg.AdvancedIssuer == nil {
 		// The setting only takes effect through the Advanced reconcile; check

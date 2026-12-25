@@ -16,7 +16,7 @@ import type {
   NavItem as ProductNavItem,
 } from "#lib/navigation.js";
 import { visibleNavItems } from "#lib/navigation.js";
-import { tr, type MessageKey } from "#lib/i18n.svelte.js";
+import { stateLabel, tr, type MessageKey } from "#lib/i18n.svelte.js";
 import { navPreview } from "#lib/stores/navPreview.svelte.js";
 
 export function navLabel(
@@ -45,7 +45,7 @@ function previewFor(section: string): NavPreview | undefined {
         items: services.map((service) => ({
           label: service.name,
           href: `/services?service=${encodeURIComponent(service.id)}`,
-          meta: service.health.state,
+          meta: stateLabel(service.health.state),
         })),
         emptyLabel: text(
           "nav.preview.noServices",
@@ -61,7 +61,7 @@ function previewFor(section: string): NavPreview | undefined {
           {
             label:
               active > 0
-                ? `${active} ${text("nav.preview.activeAlerts", "active alerts")}`
+                ? tr("nav.preview.activeAlerts", { count: active })
                 : text("nav.preview.noAlerts", "No active alerts."),
             href: "/monitoring#alerts",
           },

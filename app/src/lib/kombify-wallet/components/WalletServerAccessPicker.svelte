@@ -202,7 +202,7 @@
           target="_blank"
           rel="noopener noreferrer"
           >{tr("kwallet.picker.open_wallet")}<ExternalLink
-            class="ml-1 inline size-3.5 align-[-2px]"
+            class="ms-1 inline size-3.5 align-[-2px]"
             aria-hidden="true"
           /></a
         >

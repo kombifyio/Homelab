@@ -376,6 +376,14 @@
     {
       "version": "256_owner_key_stores.additive.sql",
       "sha256": "5b6d620ffcd3e33859f8e9ba62d6468e6e2572ba5ecb2b57a975d8f34ad8b23d"
+    },
+    {
+      "version": "257_restore_checks.sql",
+      "sha256": "3947e10cb5d5a5018a9e2617c8ba9e4f5a1af143b52df4b957afe02dc2d4e43c"
+    },
+    {
+      "version": "258_datasubject_household_and_tenant_content.sql",
+      "sha256": "5dc8cfef8f2bbfd22dbd5e667367b28fbe58cbdd015d29e947dfee59fea83c46"
     }
   ],
   "database_target": "core",

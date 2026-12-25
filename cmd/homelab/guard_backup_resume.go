@@ -36,7 +36,7 @@ const (
 	backupResumeLimit = 6
 	// guardUpdateJobWait bounds how long a due Guard update waits for the
 	// running StackKits job. Every job ends by its own timeout before that.
-	guardUpdateJobWait = stackkitcommand.DatabaseMoveCommandTimeout + 15*time.Minute
+	guardUpdateJobWait = stackkitcommand.AdvancedChangeCommandTimeout + 15*time.Minute
 	// homeNotCreated is a server whose first setup ended before its home folder
 	// existed: no backup can keep anything stopped there.
 	homeNotCreated = "home_not_created"
@@ -51,8 +51,9 @@ type backupResumer interface {
 
 // interruptedBackups starts the applications again that a backup, or an update
 // in its snapshot, stopped when it was cut off by a Guard restart, a timeout or a
-// power cut. It needs no control plane: it reads the home's own record and lets
-// the executor finish the backup. A nil value is a Guard without an executor: it finishes
+// power cut, and takes back an application update that was cut off like that. It
+// needs no control plane: it reads the home's own record and lets the executor
+// finish the backup. A nil value is a Guard without an executor: it finishes
 // nothing and proves nothing.
 type interruptedBackups struct {
 	source backupResumer
@@ -63,6 +64,12 @@ type interruptedBackups struct {
 
 	mu     sync.Mutex
 	failed map[string]backupResumeFailure
+	// returned holds the application releases this Guard took back or tried to.
+	// Each is tried once.
+	returned map[string]releaseReturn
+	// returnsDone is set once no release that was interrupted before this start
+	// waits any more. What a command leaves behind later is its own result.
+	returnsDone bool
 }
 
 // backupResumeFailure is how often one backup could not be resumed and when it
@@ -72,8 +79,15 @@ type backupResumeFailure struct {
 	next     time.Time
 }
 
+// releaseReturn is the one attempt to take an application release back.
+type releaseReturn struct {
+	stackkitcommand.ReleaseReturn
+	// interrupted is the last step StackKits recorded before the attempt.
+	interrupted time.Time
+}
+
 func newInterruptedBackups(source backupResumer, log *slog.Logger) *interruptedBackups {
-	return &interruptedBackups{source: source, log: log, gate: make(chan struct{}, 1), wake: make(chan struct{}, 1), failed: map[string]backupResumeFailure{}}
+	return &interruptedBackups{source: source, log: log, gate: make(chan struct{}, 1), wake: make(chan struct{}, 1), failed: map[string]backupResumeFailure{}, returned: map[string]releaseReturn{}}
 }
 
 func (b *interruptedBackups) hold(ctx context.Context) (release func(), err error) {
@@ -150,7 +164,110 @@ func (b *interruptedBackups) settle(ctx context.Context) time.Duration {
 			retry = left
 		}
 	}
+	if left := b.returnReleases(ctx, state, retry > 0); left > 0 && (retry == 0 || left < retry) {
+		retry = left
+	}
 	return retry
+}
+
+// returnReleases takes back every application release that was cut off before
+// this start of the Guard and left its application stopped, once each. It
+// returns when to look again while one still waits: for Docker, for a backup
+// that keeps applications stopped, or for a StackKits command that runs.
+func (b *interruptedBackups) returnReleases(ctx context.Context, state guardexec.BackupInterruption, backupWaits bool) time.Duration {
+	b.mu.Lock()
+	done := b.returnsDone
+	b.mu.Unlock()
+	switch {
+	case done || ctx.Err() != nil:
+		return 0
+	case state.ReleasesUnread != "":
+		b.log.Warn("guard_application_releases_unreadable", "error", state.ReleasesUnread)
+		return backupReadRetry
+	case backupWaits:
+		return backupResumeRetryMin
+	}
+	waits := false
+	for _, release := range state.Releases {
+		b.mu.Lock()
+		_, tried := b.returned[release.OperationID]
+		b.mu.Unlock()
+		if tried || !release.Stopped {
+			continue
+		}
+		waits = b.returnRelease(ctx, release) || waits
+	}
+	if ctx.Err() != nil {
+		return 0
+	}
+	if waits {
+		return backupResumeRetryMin
+	}
+	b.mu.Lock()
+	b.returnsDone = true
+	b.mu.Unlock()
+	return 0
+}
+
+// returnRelease reports whether the release still waits for its one attempt.
+func (b *interruptedBackups) returnRelease(ctx context.Context, release guardexec.ApplicationRelease) (waits bool) {
+	unlock, err := b.hold(ctx)
+	if err != nil {
+		return false
+	}
+	defer unlock()
+	b.log.Warn("guard_application_release_returning", "operation_id", release.OperationID, "state", release.State)
+	after, err := b.source.ResumeBackup(ctx, release.OperationID)
+	if ctx.Err() != nil {
+		return false
+	}
+	if err != nil || guardexec.ReleaseReturnRepeats(after.Failure) {
+		reason := after.Failure
+		if err != nil {
+			reason = err.Error()
+		}
+		b.log.Warn("guard_application_release_waits", "operation_id", release.OperationID, "reason", reason)
+		return true
+	}
+	b.mu.Lock()
+	b.returned[release.OperationID] = releaseReturn{
+		ReleaseReturn: stackkitcommand.ReleaseReturn{OperationID: release.OperationID, PriorRelease: release.PriorRelease, Failure: after.Failure},
+		interrupted:   release.UpdatedAt,
+	}
+	b.mu.Unlock()
+	if after.Failure != "" {
+		b.log.Error("guard_application_release_not_returned", "operation_id", release.OperationID, "reason", after.Failure)
+		return false
+	}
+	b.log.Info("guard_application_release_returned", "operation_id", release.OperationID)
+	return false
+}
+
+// reconcileApplicationUpdate settles an interrupted update of an application, or
+// its rollback, once this Guard has taken it back, and names the release
+// operation in the result. After a failed attempt the update is not applied
+// either: an outcome left open would keep the owner's own rollback away from the
+// server. Every other end stays open.
+func (b *interruptedBackups) reconcileApplicationUpdate(request httpguard.ReconcileRequest) httpguard.ReconcileOutcome {
+	unresolved := httpguard.ReconcileOutcome{Resolution: guardbinding.ResolutionEscalated, Reason: "no_reconciliation_oracle_for_action"}
+	if b == nil {
+		return unresolved
+	}
+	b.mu.Lock()
+	done, returned := b.returnsDone, maps.Clone(b.returned)
+	b.mu.Unlock()
+	for _, attempt := range returned {
+		// The server runs one such command at a time, so the release it recorded
+		// after the dispatch is the one of this command.
+		if attempt.interrupted.Before(request.DispatchedAt) {
+			continue
+		}
+		return httpguard.ReconcileOutcome{Resolution: guardbinding.ResolutionNotApplied, Reason: attempt.String()}
+	}
+	if !done {
+		return stillOpen("application_update_returning")
+	}
+	return unresolved
 }
 
 func (b *interruptedBackups) resume(ctx context.Context, id string) time.Duration {

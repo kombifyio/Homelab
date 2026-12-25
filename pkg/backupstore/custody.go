@@ -25,6 +25,9 @@ var (
 	// its home server has none. Callers wait for it: no bucket is provisioned
 	// and it is never a failure of the server that asked.
 	ErrStoreNotYetAvailable = errors.New("the store of this server is not available yet")
+	// ErrHomeStoreMissing is the second of the two: the Cloud server was asked
+	// before its home server had a store. The first copy of Home ends the wait.
+	ErrHomeStoreMissing = fmt.Errorf("%w: its home server has none", ErrStoreNotYetAvailable)
 	// ErrStoreEmptying refuses a store past its deadline: the wipe sweep may
 	// already be removing its objects, so nothing may open it again. After the
 	// wipe a new store can be made. The queries count the last five minutes as

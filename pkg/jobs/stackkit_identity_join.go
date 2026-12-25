@@ -282,8 +282,8 @@ func (r *identityJoinRun) resolveReleases() error {
 		if err != nil || release == nil {
 			return &aiProviderConfigError{fmt.Errorf("pinned StackKits release is unavailable for stack %s", node.StackID)}
 		}
-		if version := release.Receipt().Version; !stackkitcommand.ReleaseAtLeast(version, stackkitcommand.MinIdentityJoinRelease) {
-			return &aiProviderConfigError{fmt.Errorf("joining servers needs StackKits %s or newer on every server; stack %s pins %s", stackkitcommand.MinIdentityJoinRelease, node.StackID, version)}
+		if version := AddressedStackKitVersion(r.ctx, r.req.TenantID, node.AgentID, *release); !stackkitcommand.ReleaseAtLeast(version, stackkitcommand.MinIdentityJoinRelease) {
+			return &aiProviderConfigError{fmt.Errorf("joining servers needs StackKits %s or newer on every server; the server of stack %s runs %s", stackkitcommand.MinIdentityJoinRelease, node.StackID, version)}
 		}
 		r.release[node.StackID] = *release
 	}

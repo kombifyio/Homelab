@@ -1,5 +1,7 @@
 /** Native move of one application or a multi-app use case between two servers of the same owner. */
 import { fetchApi } from "./client";
+import { HOME_CHANGE_TEXT, homeChangeRefusalOf } from "./errors";
+import { normalizeServerOutcome } from "#lib/support/server-outcome.js";
 import type { JobDetail } from "./jobs";
 import type { RegistryMoveStatus } from "./registry";
 import type { MessageKey } from "#lib/i18n.js";
@@ -76,9 +78,20 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 /** The move dialog's heading for a refused start: a native move on a command
  * channel without the execution fence can never be accepted by retrying. */
 export function applicationMoveRefusalKey(details: unknown): MessageKey {
+  const account = accountRefusalKey(details);
+  if (account) return account;
   return isCommandChannelRefusal(details)
     ? "applicationMove.channelUnfenced"
     : "applicationMove.failed";
+}
+
+/** The refusals that lie with the account, not with the move. */
+function accountRefusalKey(details: unknown): MessageKey | undefined {
+  const reason = homeChangeRefusalOf({
+    status: 403,
+    outcome: normalizeServerOutcome(details) ?? undefined,
+  });
+  return reason ? HOME_CHANGE_TEXT[reason] : undefined;
 }
 
 function isCommandChannelRefusal(details: unknown): boolean {
@@ -206,6 +219,8 @@ export function applicationUnwindFailureKey(
   details: unknown,
 ): MessageKey | null {
   if (status === 409) return null;
+  const account = accountRefusalKey(details);
+  if (account) return account;
   return isCommandChannelRefusal(details)
     ? "applicationMove.channelUnfenced"
     : "applicationMove.unwind.failed";

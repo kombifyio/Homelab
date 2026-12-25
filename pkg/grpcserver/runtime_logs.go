@@ -113,6 +113,8 @@ type runtimeLogBuffer struct {
 	subscribers map[chan AgentLogEntry]RuntimeLogQuery
 	maxEntries  int
 	file        *os.File
+	path        string
+	fileLines   int
 	nextSeq     uint64
 }
 
@@ -140,6 +142,8 @@ func newRuntimeLogBuffer(cfg runtimeLogBufferConfig) (*runtimeLogBuffer, error) 
 		return nil, err
 	}
 	buffer.file = file
+	buffer.path = path
+	buffer.compactLocked()
 	return buffer, nil
 }
 
@@ -171,8 +175,44 @@ func (b *runtimeLogBuffer) load(path string) error {
 			b.entries = b.entries[len(b.entries)-b.maxEntries:]
 		}
 		b.nextSeq++
+		b.fileLines++
 	}
 	return scanner.Err()
+}
+
+// compactLocked rewrites the spool with the entries the buffer keeps once it
+// holds twice as many, so it cannot fill the disk of a self-run home. When the
+// rewrite fails the spool goes on as it is.
+func (b *runtimeLogBuffer) compactLocked() {
+	if b.file == nil || b.fileLines < 2*b.maxEntries {
+		return
+	}
+	b.fileLines = len(b.entries) // Also after a failure: try again after as many lines, not at each one.
+	next := b.path + ".next"
+	file, err := os.OpenFile(next, os.O_CREATE|os.O_TRUNC|os.O_APPEND|os.O_WRONLY, 0o600) // #nosec G304 -- next to the configured spool.
+	if err != nil {
+		return
+	}
+	writer := bufio.NewWriter(file)
+	encoder := json.NewEncoder(writer)
+	for index := range b.entries {
+		if err = encoder.Encode(b.entries[index]); err != nil {
+			break
+		}
+	}
+	if err == nil {
+		err = writer.Flush()
+	}
+	if err == nil {
+		err = os.Rename(next, b.path)
+	}
+	if err != nil {
+		_ = file.Close()
+		_ = os.Remove(next)
+		return
+	}
+	_ = b.file.Close()
+	b.file = file
 }
 
 func (b *runtimeLogBuffer) Append(entry AgentLogEntry) AgentLogEntry {
@@ -192,6 +232,8 @@ func (b *runtimeLogBuffer) Append(entry AgentLogEntry) AgentLogEntry {
 	if b.file != nil {
 		if data, err := json.Marshal(entry); err == nil {
 			_, _ = b.file.Write(append(data, '\n'))
+			b.fileLines++
+			b.compactLocked()
 		}
 	}
 	for ch, query := range b.subscribers {
@@ -227,6 +269,7 @@ func (b *runtimeLogBuffer) AppendBatch(entries []AgentLogEntry) {
 
 	b.mu.Lock()
 	var fileBuf []byte
+	fileLines := 0
 	for i := range normalized {
 		b.nextSeq++
 		if normalized[i].ID == "" {
@@ -237,6 +280,7 @@ func (b *runtimeLogBuffer) AppendBatch(entries []AgentLogEntry) {
 			if data, err := json.Marshal(normalized[i]); err == nil {
 				fileBuf = append(fileBuf, data...)
 				fileBuf = append(fileBuf, '\n')
+				fileLines++
 			}
 		}
 		for ch, query := range b.subscribers {
@@ -251,6 +295,8 @@ func (b *runtimeLogBuffer) AppendBatch(entries []AgentLogEntry) {
 	b.trimLocked()
 	if b.file != nil && len(fileBuf) > 0 {
 		_, _ = b.file.Write(fileBuf)
+		b.fileLines += fileLines
+		b.compactLocked()
 	}
 	b.mu.Unlock()
 

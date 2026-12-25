@@ -17,6 +17,7 @@
  * top-level Cloud launch, guarded against loops and unsaved input. Embedded
  * sessions ask their host. No renewal opens a popup.
  */
+import { countedWrite } from "#lib/api/read-share.js";
 import { withSentry } from "#lib/observability/sentry-lazy.js";
 
 export const SESSION_RENEWAL_HEADER = "x-kombify-session-renewal";
@@ -378,6 +379,11 @@ async function requestQuietToolToken(portal: string): Promise<string | null> {
  * 429s and 5xx answers throw instead of falling through to navigation.
  */
 async function exchangeQuietToolToken(token: string): Promise<boolean> {
+  // The session changes: no read from before it answers one after it.
+  return countedWrite(() => sendQuietToolToken(token));
+}
+
+async function sendQuietToolToken(token: string): Promise<boolean> {
   const response = await fetch("/api/v1/auth/portal-verify", {
     method: "POST",
     credentials: "include",
@@ -490,8 +496,10 @@ class SessionRenewalStore {
     // server-side recovery or another tab's cookie; faults never navigate.
     const { probeV2WhoAmI, isV2WhoAmINoSession, isV2WhoAmIRenewal } =
       await import("#lib/api/auth.js");
+    const { holdToPageAccount } =
+      await import("#lib/auth/account-change.svelte.js");
     try {
-      await probeV2WhoAmI();
+      await holdToPageAccount(await probeV2WhoAmI());
       return true;
     } catch (error) {
       if (!isV2WhoAmINoSession(error) && !isV2WhoAmIRenewal(error)) throw error;
@@ -526,8 +534,12 @@ class SessionRenewalStore {
     if (!(await exchangeQuietToolToken(token))) return false;
     const { probeV2WhoAmI, isV2WhoAmINoSession, isV2WhoAmIRenewal } =
       await import("#lib/api/auth.js");
+    const { holdToPageAccount } =
+      await import("#lib/auth/account-change.svelte.js");
     try {
-      await probeV2WhoAmI();
+      // The renewed session may be somebody else's: Cloud answers for whoever
+      // is signed in there now.
+      await holdToPageAccount(await probeV2WhoAmI());
       return true;
     } catch (error) {
       if (!isV2WhoAmINoSession(error) && !isV2WhoAmIRenewal(error)) throw error;

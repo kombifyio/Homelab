@@ -8,7 +8,6 @@ import (
 	"fmt"
 	"io"
 	"net/http"
-	"reflect"
 	"strings"
 
 	"github.com/google/uuid"
@@ -84,7 +83,7 @@ func (h wizardRunHandlers) getUseCaseConfiguration(e *httpx.Event) error {
 	if !sameConfigurationRelease(catalog.Release.Version, evidence.ReleaseVersion) {
 		return configurationError(e, http.StatusServiceUnavailable, "configuration_catalog_release_mismatch", "Configuration descriptors do not match the pinned compiler")
 	}
-	if !reflect.DeepEqual(spec, evidence.PreviousSpec) {
+	if !specv2.MatchesServer(spec, evidence.PreviousSpec) {
 		reason = "configuration_desired_runtime_mismatch"
 	}
 	view = configurationView(catalog, stack.ID, evidence.PreviousSpec, reason)
@@ -156,6 +155,9 @@ func (h wizardRunHandlers) configureUseCase(e *httpx.Event) error {
 			return h.dispatchUseCaseChange(e, stack, spec, *prior, checkpoint)
 		}
 	}
+	if refusal := tenantguard.RequireChangePlan(e.Request.Context(), stack.TenantID, stack.OwnerSubjectID); refusal != nil {
+		return refusal
+	}
 	if refused, err := h.refuseUnfinishedModernChange(e, stack); refused {
 		return err
 	}
@@ -206,7 +208,7 @@ func (h wizardRunHandlers) configureUseCase(e *httpx.Event) error {
 		if !sameConfigurationRelease(catalog.Release.Version, evidence.ReleaseVersion) {
 			return configurationError(e, http.StatusServiceUnavailable, "configuration_catalog_release_mismatch", "Configuration descriptors do not match the pinned compiler")
 		}
-		if !reflect.DeepEqual(spec, evidence.PreviousSpec) {
+		if !specv2.MatchesServer(spec, evidence.PreviousSpec) {
 			return configurationError(e, http.StatusConflict, "configuration_desired_runtime_mismatch", "The desired setup differs from the installed native baseline")
 		}
 		if err := stackkitcommand.ValidateUseCaseConfigurationModule(evidence, selection.ModuleRef); err != nil {
@@ -224,6 +226,9 @@ func (h wizardRunHandlers) configureUseCase(e *httpx.Event) error {
 			requests, err := h.crud.orch.PrepareWizardExtend(wikiInstallContext(e, stack.OwnerSubjectID, stack.TenantID), stack.TenantID, stack.OwnerSubjectID, stack.ID, run.ID, digest, evidence.PreviousSpec, evidence.CandidateSpec)
 			if errors.Is(err, jobs.ErrManagedWikiInstallNotAdmitted) {
 				return httpx.Reject(e, http.StatusForbidden, ksapi.ErrCodeForbidden, "Managed Wiki installation is not enabled", map[string]any{"reason_code": "managed_wiki_install_disabled", "retryable": false})
+			}
+			if refusal := tenantguard.ExecutionRefusal(err); refusal != nil {
+				return refusal
 			}
 			if err != nil || len(requests) == 0 {
 				return configurationError(e, http.StatusServiceUnavailable, "configuration_dispatch_unavailable", "The Advanced configuration operation could not be prepared")
@@ -282,6 +287,9 @@ func sameConfigurationRelease(catalog, pin string) bool {
 // runtime binding is named; any other cause keeps the generic reason, and the
 // raw error stays in the server log, never in the response.
 func nativeConfigurationFailure(e *httpx.Event, stackID, workload, stage string, err error, reason, message string) error {
+	if refusal := tenantguard.ExecutionRefusal(err); refusal != nil {
+		return refusal
+	}
 	logger.Default().Warn("configuration_native_"+stage+"_failed", "stack_id", stackID, "workload", workload, "error", err)
 	if errors.Is(err, orchestrator.ErrStackKitLifecycleUnavailable) {
 		return configurationError(e, http.StatusServiceUnavailable, "configuration_runtime_unavailable", "No connected runtime of this stack serves the node of the selected application")

@@ -154,6 +154,12 @@ func (h wizardRunHandlers) runWizardExtend(e *httpx.Event, run *wizardRunState) 
 				"wizard_extend_deployment_busy", true, "Try again when the setup finished",
 				"Use cases can be added once the running setup finished; nothing was changed."))
 	}
+	// A home that a rollout brought up before still runs, also in error.
+	if HomeRuns(stack) {
+		if refusal := tenantguard.RequireChangePlan(e.Request.Context(), run.tenantID, run.ownerID); refusal != nil {
+			return refusal
+		}
+	}
 	// Rights and owner access come first, exactly as a deploy checks them, so
 	// a refusal never leaves a changed desired setup behind.
 	deploy := strings.TrimSpace(stack.Status) != "running" && h.crud.orch != nil

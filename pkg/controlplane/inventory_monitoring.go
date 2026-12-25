@@ -415,6 +415,18 @@ type RemoteCopyFact struct {
 	PhotoCopies        []RemotePhotoCopyFact
 }
 
+// MaxAge is how old the newest copy may be in the rhythm of the plan: a daily
+// one may miss a night or two, a weekly one a few days.
+func (f RemoteCopyFact) MaxAge() time.Duration { return RemoteCopyMaxAge(f.Cadence) }
+
+// RemoteCopyMaxAge is MaxAge for a rhythm.
+func RemoteCopyMaxAge(cadence string) time.Duration {
+	if cadence == "weekly" {
+		return 10 * 24 * time.Hour
+	}
+	return 3 * 24 * time.Hour
+}
+
 // RemotePhotoCopyFact is the copy of one photo library.
 type RemotePhotoCopyFact struct {
 	App        string

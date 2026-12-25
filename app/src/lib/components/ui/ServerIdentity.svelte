@@ -131,7 +131,7 @@
     {/if}
     {#if status === "summary" && summary}
       <span
-        class="ml-auto inline-flex shrink-0 items-center gap-1.5 text-[11px] font-medium {TEXT[
+        class="ms-auto inline-flex shrink-0 items-center gap-1.5 text-[11px] font-medium {TEXT[
           summary.tone
         ]}"
         title={summary.detail}
@@ -146,7 +146,7 @@
       <span
         class="relative z-10 shrink-0 {status === 'summary' && summary
           ? ''
-          : 'ml-auto'}"
+          : 'ms-auto'}"
       >
         {@render trailing()}
       </span>

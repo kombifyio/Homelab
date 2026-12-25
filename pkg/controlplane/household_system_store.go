@@ -32,7 +32,8 @@ func (s *HouseholdSystemStore) ResolveProjectionOwnerTenant(ctx context.Context,
 	// A retained pair remains authoritative for removal after inventory or
 	// membership changes. Never resolve a retry onto a different organization.
 	var retained string
-	err := s.db.QueryRowContext(ctx, `SELECT tenant_id FROM household_projection_bindings WHERE owner_subject_id=$1 AND cloud_subject=$2`, owner, member).Scan(&retained)
+	err := s.db.QueryRowContext(ctx, `SELECT tenant_id FROM household_projection_bindings WHERE owner_subject_id=$1 AND cloud_subject IN ($2,$3) LIMIT 1`,
+		owner, member, ErasedHouseholdSubject(owner, member)).Scan(&retained)
 	if err == nil {
 		return retained, nil
 	}
@@ -105,9 +106,9 @@ func verifyHouseholdSystemScope(ctx context.Context, tx *sql.Tx, intent Househol
 	var allowed bool
 	err := tx.QueryRowContext(ctx, `SELECT current_user=session_user AND session_user=$1
   AND EXISTS(SELECT 1 FROM kombify_ctx.role_class WHERE role_name=session_user AND class='system')
-  AND (EXISTS(SELECT 1 FROM household_projection_bindings WHERE tenant_id=$2 AND owner_subject_id=$3 AND cloud_subject=$4)
+  AND (EXISTS(SELECT 1 FROM household_projection_bindings WHERE tenant_id=$2 AND owner_subject_id=$3 AND cloud_subject IN ($4,$5))
    OR EXISTS(SELECT 1 FROM techstack_memberships WHERE tenant_id=$2 AND user_id=$3 AND subject_id=$3 AND status='active'))`,
-		HouseholdSystemRole, intent.TenantID, intent.OwnerSubjectID, intent.CloudSubject).Scan(&allowed)
+		HouseholdSystemRole, intent.TenantID, intent.OwnerSubjectID, intent.CloudSubject, ErasedHouseholdSubject(intent.OwnerSubjectID, intent.CloudSubject)).Scan(&allowed)
 	if err != nil {
 		return err
 	}

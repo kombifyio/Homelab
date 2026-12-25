@@ -48,6 +48,8 @@ var ReleaseCapabilities = []ReleaseCapability{
 		allowed: func(installedRelease) bool { return true }},
 	{Name: MemberWorkloadRemovalCapability, ExecutorName: "guardexec.member-workload-removal.v2",
 		allowed: func(installedRelease) bool { return true }},
+	{Name: BackupRestoreAbandonCapability, ExecutorName: "guardexec.backup-restore-abandon.v1",
+		allowed: func(installedRelease) bool { return true }},
 	{Name: InstalledReleaseRestartCapability,
 		allowed: func(i installedRelease) bool { return i.release.ManagedRestartSupported() }},
 	{Name: ApplicationAdoptionCapability, allowed: func(i installedRelease) bool {
@@ -66,6 +68,9 @@ var ReleaseCapabilities = []ReleaseCapability{
 	// The database move is the release catalog's own entry, checked when the
 	// command is rendered; the name says that this Guard knows its component.
 	{Name: ApplicationDatabaseMoveCapability, ExecutorName: "guardexec.application-release.database-move.v1",
+		allowed: func(installedRelease) bool { return true }},
+	// The time limit is the Guard's own; the name says that this one admits it.
+	{Name: LongAdvancedChangeCapability, ExecutorName: "guardexec.advanced-change.long.v1",
 		allowed: func(installedRelease) bool { return true }},
 	{Name: UpdateInspectionCapability, ExecutorName: "guardexec.application-release.inspect.v1",
 		allowed: func(i installedRelease) bool { return RequireUpdateInspection(i.catalog) == nil && i.admitted() }},

@@ -1,8 +1,154 @@
 {
   "schemaVersion": "stackkits.release-notes/v1",
-  "version": "v0.70.2",
+  "version": "v0.70.8",
   "changelogUrl": "https://stackkit.cc/changelog",
   "releases": [
+    {
+      "version": "v0.70.8",
+      "date": "2026-12-25",
+      "entries": [
+        {
+          "kind": "added",
+          "scope": "",
+          "text": "a person uses and looks after their homelab from anywhere, and homes that already run get it"
+        },
+        {
+          "kind": "added",
+          "scope": "access",
+          "text": "the password vault opens away from home"
+        },
+        {
+          "kind": "added",
+          "scope": "auth",
+          "text": "only Homelab's own key opens StackKits internal actions"
+        },
+        {
+          "kind": "added",
+          "scope": "reach",
+          "text": "a homelab enrolls at kombify Me under a kombify account"
+        },
+        {
+          "kind": "fixed",
+          "scope": "apps",
+          "text": "the five applications of a homelab work from installation to removal"
+        },
+        {
+          "kind": "fixed",
+          "scope": "backup",
+          "text": "a failed restore drill no longer blocks backups, and both servers of a Modern Homelab can drill"
+        },
+        {
+          "kind": "fixed",
+          "scope": "identity",
+          "text": "a person signs in to their own home from outside"
+        },
+        {
+          "kind": "fixed",
+          "scope": "identity",
+          "text": "a setup cut off after the sign-in part can be finished"
+        },
+        {
+          "kind": "fixed",
+          "scope": "lifecycle",
+          "text": "a failed release returns with its data, a long repair finishes, and an interrupted one has a way out"
+        },
+        {
+          "kind": "fixed",
+          "scope": "",
+          "text": "the first StackKits commands say what is missing, sudo is asked again, the device page speaks every language"
+        },
+        {
+          "kind": "fixed",
+          "scope": "upgrade",
+          "text": "a return asks before it discards new data, and always finishes"
+        }
+      ]
+    },
+    {
+      "version": "v0.70.7",
+      "date": "2026-12-24",
+      "entries": [
+        {
+          "kind": "fixed",
+          "scope": "apply",
+          "text": "an optional part of an application can be switched off again"
+        },
+        {
+          "kind": "fixed",
+          "scope": "installer",
+          "text": "no success without a backup"
+        },
+        {
+          "kind": "fixed",
+          "scope": "use-cases",
+          "text": "app updates render on managed homes, prepare before they stop the app, and bring it back"
+        }
+      ]
+    },
+    {
+      "version": "v0.70.6",
+      "date": "2026-12-24",
+      "entries": [
+        {
+          "kind": "fixed",
+          "scope": "backup",
+          "text": "a homelab with Home Assistant has its backup and gets it back"
+        }
+      ]
+    },
+    {
+      "version": "v0.70.5",
+      "date": "2026-12-24",
+      "entries": [
+        {
+          "kind": "added",
+          "scope": "home-assistant",
+          "text": "voice devices on the home network play spoken answers from the managed Home Assistant"
+        },
+        {
+          "kind": "fixed",
+          "scope": "home-assistant",
+          "text": "the managed Home Assistant stays reachable after its first five minutes"
+        }
+      ]
+    },
+    {
+      "version": "v0.70.4",
+      "date": "2026-12-24",
+      "entries": [
+        {
+          "kind": "fixed",
+          "scope": "drift",
+          "text": "the host check knows which server of a Modern Homelab it runs on"
+        },
+        {
+          "kind": "fixed",
+          "scope": "home-assistant",
+          "text": "the managed Home Assistant no longer switches a relay that is called a door, gate or lock"
+        },
+        {
+          "kind": "fixed",
+          "scope": "identity",
+          "text": "give no hosted home the sign-in key of the Homelab image"
+        },
+        {
+          "kind": "fixed",
+          "scope": "identity",
+          "text": "keep the sign-in address a homelab serves, whatever setup arrives"
+        }
+      ]
+    },
+    {
+      "version": "v0.70.3",
+      "date": "2026-12-24",
+      "entries": [
+        {
+          "kind": "fixed",
+          "scope": "restore",
+          "text": "a restored home carries the retired compose target to opentofu"
+        }
+      ]
+    },
     {
       "version": "v0.70.2",
       "date": "2026-12-24",
@@ -1257,50 +1403,8 @@
           "text": "resolve shared Foundation images and preserve observed tags"
         }
       ]
-    },
-    {
-      "version": "v0.68.8",
-      "date": "2026-12-20",
-      "entries": []
-    },
-    {
-      "version": "v0.68.7",
-      "date": "2026-12-20",
-      "entries": []
-    },
-    {
-      "version": "v0.68.6",
-      "date": "2026-12-20",
-      "entries": []
-    },
-    {
-      "version": "v0.68.5",
-      "date": "2026-12-20",
-      "entries": []
-    },
-    {
-      "version": "v0.68.4",
-      "date": "2026-12-19",
-      "entries": [
-        {
-          "kind": "fixed",
-          "scope": "architecture-v2",
-          "text": "keep renderer contract hashes in step with image bumps"
-        }
-      ]
-    },
-    {
-      "version": "v0.68.3",
-      "date": "2026-12-19",
-      "entries": [
-        {
-          "kind": "fixed",
-          "scope": "tool-update",
-          "text": "regenerate application facts with every image bump"
-        }
-      ]
     }
   ],
   "edition": "public",
-  "releaseIndexSha256": "85a72ba81d2c5f240aa5a0347bafcad898c2f2afd9ddbcbb454d4d45e47e12bc"
+  "releaseIndexSha256": "cda039d60bb887234a3858334538078348d8e56d43317c3f43a4ae757c501e83"
 }

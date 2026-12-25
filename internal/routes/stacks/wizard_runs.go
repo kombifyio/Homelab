@@ -53,6 +53,7 @@ import (
 	"github.com/kombifyio/homelab/pkg/httpx"
 	"github.com/kombifyio/homelab/pkg/jobs"
 	"github.com/kombifyio/homelab/pkg/kombifywallet"
+	"github.com/kombifyio/homelab/pkg/meenrollment"
 	"github.com/kombifyio/homelab/pkg/middleware"
 	"github.com/kombifyio/homelab/pkg/monthlyruntime"
 	"github.com/kombifyio/homelab/pkg/orchestrator"
@@ -112,6 +113,10 @@ type WizardRunRouteConfig struct {
 	ManagedLeases    jobs.ManagedLeaseManager
 	ManagedExpansion WizardManagedRuntimeExpansion
 	ExistingServers  WizardExistingServers
+	// HomeAddress reads the kombify.me address the owner confirmed for the
+	// home on a connected server, on a Homelab that cannot register one
+	// itself. Nil refuses access on the go without an own domain, as before.
+	HomeAddress WizardHomeAddress
 	// MultiNodeJoin gates an enrolled server joining a deployment on the
 	// pinned StackKits release. Nil refuses every such join.
 	MultiNodeJoin      WizardMultiNodeJoin
@@ -122,6 +127,9 @@ type WizardRunRouteConfig struct {
 	// KombifyWallet is the central kombify Wallet client. Nil means the
 	// deployment reads the built-in (legacy) wallet through Wallet.
 	KombifyWallet *kombifywallet.Client
+	// AddressEnrollment enrolls a homelab on the person's own server at
+	// kombify Me. Nil refuses such a run for its missing domain.
+	AddressEnrollment WizardAddressEnrollment
 	// LayoutAdvice revalidates and accepts layout recommendations a run
 	// carries. Nil refuses runs that carry one.
 	LayoutAdvice *layoutadvice.Service
@@ -265,6 +273,12 @@ type wizardRunRequest struct {
 	Remote    *wizardRunRemoteParams  `json:"remote,omitempty"`
 	Substrate *WizardSubstrateParams  `json:"substrate,omitempty"`
 	Services  []string                `json:"services,omitempty"`
+	// HomeAddressEmail is the e-mail address the person confirmed the home's
+	// own kombify.me address with (GET /api/v1/servers/{id}/home-address).
+	HomeAddressEmail string `json:"home_address_email,omitempty"`
+	// AddressEnrollment repeats a run after the person confirmed its
+	// kombify.me address (assignWizardInstallZone).
+	AddressEnrollment *wizardRunAddressEnrollment `json:"address_enrollment,omitempty"`
 }
 
 type wizardRunManagedParams struct {
@@ -748,10 +762,15 @@ type wizardRunState struct {
 	capacityFailures        []map[string]any
 	blockedCapabilities     []wizardBlockedCapability
 	ionosMemoryEnabled      bool
-	runID                   string
-	tenantID                string
-	ownerID                 string
-	request                 wizardRunRequest
+	// addressEnrollment is the homelab's own kombify Me enrollment, set by
+	// assignWizardInstallZone for a run with a kombify.me address.
+	addressEnrollment *meenrollment.Enrollment
+	// addressHeld is set while this request holds its homelab in addressRuns.
+	addressHeld bool
+	runID       string
+	tenantID    string
+	ownerID     string
+	request     wizardRunRequest
 	// Only these normalized incoming decisions may be written back. Inherited
 	// values are for admission/projection, never a stale replacement delta.
 	explicitIntent    specv2.WizardIntent
@@ -764,6 +783,9 @@ type wizardRunState struct {
 	// validation, so a rejected run leaves no state behind.
 	homelabID string
 	homelab   *controlplane.Homelab
+	// homeAddressEmail is the address the home's own kombify.me address was
+	// confirmed with, read from its server.
+	homeAddressEmail string
 	// priorUnmappedGoals is the durable backlog from the owner's homelab.
 	// activatedGoals is the subset the pinned release projected successfully
 	// during this run, used for one idempotent owner notification per goal.
@@ -1199,6 +1221,8 @@ func md5Hex(value string) string {
 // wizardRunRequestHash fingerprints the run request for the idempotency
 // ledger; a replayed key must carry the identical payload.
 func wizardRunRequestHash(request wizardRunRequest) string {
+	// The confirmation answers the same run; it does not make it another one.
+	request.AddressEnrollment = nil
 	payload, err := json.Marshal(request)
 	if err != nil {
 		payload = []byte(request.Intent.Name + "\x00" + request.Intent.RunKind)

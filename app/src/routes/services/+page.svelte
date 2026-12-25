@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { offeringPlacement } from "#lib/dashboard/homelab-model.js";
+  import { offeringPlacement, serverRoleName } from "#lib/dashboard/homelab-model.js";
   import LoadingNote from "#lib/components/ui/LoadingNote.svelte";
   import {
     tr,
@@ -751,7 +751,7 @@
               ? tr("ui.services.unstacked")
               : tr("ui.services.ownershipUnknown"),
         workflowLabel: migration
-          ? label(service?.migration_status || "operation active")
+          ? label(service?.migration_status || "in_progress")
           : undefined,
         freshnessLabel: label(runtime.placement.freshness.state),
         sourceLabel: runtime.source || undefined,
@@ -771,8 +771,12 @@
         attention: needsAttention || migration,
         actions: cardActionsForRuntime(runtime, accessUrl),
         accessUrl: serviceOpenUrl({ open_url: accessUrl }),
-        desiredState: runtime.desired_state || undefined,
-        observedState: runtime.observed_state || undefined,
+        desiredState: runtime.desired_state
+          ? stateLabel(runtime.desired_state)
+          : undefined,
+        observedState: runtime.observed_state
+          ? stateLabel(runtime.observed_state)
+          : undefined,
         runtime,
         registry: service,
         runtimeTargetName:
@@ -869,7 +873,7 @@
         name: server?.name || service.runtimeTargetName,
         targetKind: service.targetKind,
         meta: server
-          ? `${server.role_label} · ${server.hostname || server.id}`
+          ? `${serverRoleName(server.role)} · ${server.hostname || server.id}`
           : service.targetKind === "managed_workload"
             ? tr("ui.services.managedProviderTarget")
             : tr("ui.services.runtimeTarget"),
@@ -941,7 +945,9 @@
           address: application.access.address,
           addressUnavailableReason: application.access.address
             ? undefined
-            : label(application.access.reason || "address unavailable"),
+            : application.access.reason
+              ? label(application.access.reason)
+              : tr("ui.serviceCards.noAddress"),
           detailsHref: `/services/${encodeURIComponent(application.application_id)}`,
           placement: applicationPlacement(
             application,

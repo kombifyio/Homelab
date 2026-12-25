@@ -22,6 +22,7 @@ import (
 	"time"
 
 	"github.com/kombifyio/homelab/internal/gocommon/servicecall"
+	"github.com/kombifyio/homelab/pkg/artifactdelivery"
 	"github.com/kombifyio/homelab/pkg/config"
 	"github.com/kombifyio/homelab/pkg/serviceauth"
 )
@@ -42,6 +43,7 @@ var ErrNotConfigured = errors.New("notifications engine not configured")
 // Engine is a thin, signed HTTP client for the notifications engine.
 type Engine struct {
 	baseURL       string
+	selfRun       bool
 	signingKey    ed25519.PrivateKey
 	signingKeyID  string
 	signingKeyErr error
@@ -61,16 +63,16 @@ const SigningKeyEnv = "HOMELAB_NOTIFICATIONS_ED25519_PRIVATE_KEY"
 // explicit destination.
 func NewEngineFromEnv() *Engine {
 	base := strings.TrimSpace(os.Getenv("NOTIFICATIONS_ENGINE_URL"))
-	if base == "" {
-		mode, err := config.BootDeploymentModeFromEnv()
-		if err == nil && mode.IsSaaS() {
-			base = defaultEngineURL
-		}
+	mode, err := config.BootDeploymentModeFromEnv()
+	if base == "" && err == nil && mode.IsSaaS() {
+		base = defaultEngineURL
 	}
 	base = strings.TrimRight(base, "/")
 	base = strings.TrimSuffix(base, "/v1")
 	e := &Engine{
 		baseURL: base,
+		// A hosted service that lost its edition setting also reads as self-hosted.
+		selfRun: err == nil && mode.IsSelfHosted() && !artifactdelivery.OnRender(),
 		http:    &http.Client{Timeout: requestTimeout},
 	}
 	if raw := strings.TrimSpace(os.Getenv(SigningKeyEnv)); raw != "" {
@@ -80,6 +82,14 @@ func NewEngineFromEnv() *Engine {
 		}
 	}
 	return e
+}
+
+// HasDestination reports whether this installation uses a notifications engine.
+// Only a self-run installation without NOTIFICATIONS_ENGINE_URL has none. Any
+// other installation without an address is missing a setting, and its calls
+// fail with ErrNotConfigured.
+func (e *Engine) HasDestination() bool {
+	return e != nil && (!e.selfRun || e.baseURL != "")
 }
 
 // Configured reports whether an Ed25519 signing key is present (dedicated
@@ -253,14 +263,6 @@ func productDispatch(event ProductEvent) map[string]any {
 	}
 	if event.Actionable {
 		dispatch["actionable"] = true
-	}
-	// Cloud resolves this reference in the recipient's locale. Keep an
-	// English fallback while a catalog update is in flight.
-	if event.Topic == "application.update" && event.EventKey == "application.update.rolled_back" {
-		dispatch["message"] = map[string]any{
-			"id": rollbackMessageID, "fallback_locale": "en",
-			"fallback_subject": event.Payload["subject"], "fallback_body": event.Payload["body"],
-		}
 	}
 	return dispatch
 }

@@ -54,7 +54,8 @@ type stackKitUpgradeResume struct {
 // settle first. Once the target Apply was admitted the CLI only completes the
 // operation forward, with the approved release when that is newer; before that
 // it returns the home to its previous release. An interrupted change set
-// (same release on both sides) is not an upgrade and stays as it is.
+// (same release on both sides) is not an upgrade: the CLI takes it back itself
+// when an upgrade, a repair or a change set starts.
 func interruptedStackKitUpgrade(workDir string, command *agentpb.StackKitCommand) (stackKitUpgradeResume, error) {
 	var resume stackKitUpgradeResume
 	if command.GetOperation() != agentpb.StackKitOperation_STACKKIT_OPERATION_UPGRADE || command.GetDryRun() ||
@@ -94,6 +95,21 @@ func interruptedStackKitUpgrade(workDir string, command *agentpb.StackKitCommand
 		resume.forward = append(resume.forward, "--to", approved)
 	}
 	return resume, nil
+}
+
+var errStackKitDataReturned = errors.New("the interrupted return is complete: the previous StackKits release runs again with the data saved before the update; the update was not started again")
+
+// stackKitDataReturned reports whether a settled upgrade ended with the data
+// from before it back in place. Only then had its target already been applied.
+func stackKitDataReturned(answer []byte) bool {
+	var result struct {
+		Data struct {
+			Rollback struct {
+				DataRestored bool `json:"dataRestored"`
+			} `json:"rollback"`
+		} `json:"data"`
+	}
+	return json.Unmarshal(answer, &result) == nil && result.Data.Rollback.DataRestored
 }
 
 // stackKitTargetApplyAdmitted reports whether the operation ever reached its

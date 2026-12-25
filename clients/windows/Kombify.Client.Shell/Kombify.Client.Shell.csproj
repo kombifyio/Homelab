@@ -4,7 +4,7 @@
     <AssemblyName>Kombify.Client.Shell</AssemblyName>
     <RootNamespace>Kombify.Client.Shell</RootNamespace>
     <PackageId>Kombify.Client.Shell</PackageId>
-    <!-- The one place this package's version is set: client-shell-package.yml and
+    <!-- The one place this package's version is set: delivery-windows.yml and
          scripts/package-client-shell.ps1 read it (dotnet msbuild -getProperty:Version).
          A published version is immutable; a source change needs a new one here. -->
     <Version>0.1.0-alpha.23</Version>

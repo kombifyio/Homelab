@@ -212,6 +212,15 @@ export const ERROR_TROUBLESHOOTING = {
       ];
     },
   },
+  homelab_restarted: {
+    get message() {
+      return tr("ui.providerErrors.homelabRestarted");
+    },
+    get details() {
+      return tr("ui.providerErrors.homelabRestartedDetails");
+    },
+    steps: [],
+  },
   stackkit_apply_stalled: {
     get message() {
       return tr("ui.providerErrors.setupStoppedResponding");
@@ -332,6 +341,15 @@ export const ERROR_TROUBLESHOOTING = {
     },
     get details() {
       return tr("ui.providerErrors.backupCopyNotFinishedBody");
+    },
+    steps: [],
+  },
+  server_getting_ready: {
+    get message() {
+      return tr("ui.providerErrors.serverGettingReady");
+    },
+    get details() {
+      return tr("ui.providerErrors.serverGettingReadyBody");
     },
     steps: [],
   },
@@ -718,6 +736,29 @@ export const TROUBLESHOOTING_RULES: TroubleshootingRule[] = [
       "custody is incomplete",
     ],
     entry: "managed_runtime_decommission_failed",
+  },
+  // The server did not run the step because it is still installing its own
+  // update or first setup (pkg/jobs stackKitRuntimeConvergencePending). The
+  // text of a rollout begins "StackKits rollout failed", so this comes
+  // before the generic rollout rules. It stays behind the teardown rule: a
+  // failed removal may have changed something.
+  {
+    any: [
+      "stackkit_runtime_convergence_pending",
+      "runtime convergence is pending",
+      "command release does not match the locally verified release",
+    ],
+    entry: "server_getting_ready",
+  },
+  // Homelab itself was restarted meanwhile (pkg/orchestrator: the reclaimed
+  // execution and the action that waited too long).
+  {
+    any: [
+      "orphaned by process restart",
+      "not started before homelab restarted",
+      "interrupted when homelab restarted",
+    ],
+    entry: "homelab_restarted",
   },
   // The managed kombify.me certificate step failed on a server that is up and
   // connected. It must precede the generic rollout rules below: their needles

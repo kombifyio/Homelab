@@ -162,3 +162,60 @@ func TestUnitJournalResultStaysInsideTheRead(t *testing.T) {
 		t.Error("a process list carried a journal")
 	}
 }
+
+// The states of an action reach the card as closed codes and are read back
+// from them; what the node made up does not.
+func TestHostActionStateCodesAreClosed(t *testing.T) {
+	codes := HostActionReceipt{StateBefore: "active", StateAfter: "inactive"}.StateCodes()
+	if !slices.Equal(codes, []string{"state-before-active", "state-after-inactive"}) {
+		t.Errorf("codes %v", codes)
+	}
+	if before, after, ok := HostStatesFromCodes(codes); !ok || before != "active" || after != "inactive" {
+		t.Errorf("read back %q %q %v", before, after, ok)
+	}
+	if codes := (HostActionReceipt{StateBefore: "rm -rf /", StateAfter: "running"}).StateCodes(); codes[0] != "state-before-unknown" {
+		t.Errorf("a made-up state became %v", codes)
+	}
+	if _, _, ok := HostStatesFromCodes([]string{"host-unit-stop-succeeded"}); ok {
+		t.Error("a card without states read as recorded")
+	}
+	for state, want := range map[string][2]bool{"active": {true, true}, "exited": {false, true}, "paused": {false, false}, "unknown": {false, false}} {
+		if running, known := HostStateRuns(state); running != want[0] || known != want[1] {
+			t.Errorf("%s: running %v, known %v", state, running, known)
+		}
+	}
+}
+
+// TestParseSSHApplyEvidenceCountsOnlyAProvenRepairLogin: a server on a release
+// before the repair login names it among the users it trusts, because to that
+// release it is an ordinary name. Homelab must not report such a server as one
+// that accepts repairs (StackKits ADR-0058).
+func TestParseSSHApplyEvidenceCountsOnlyAProvenRepairLogin(t *testing.T) {
+	command := &agentpb.StackKitCommand{Operation: agentpb.StackKitOperation_STACKKIT_OPERATION_HOST_SSH_APPLY}
+	parse := func(more string) SSHApplyEvidence {
+		t.Helper()
+		result := `{"schemaVersion":"` + CommandResultVersion + `","command":"` + walletItemDeliveryCommandName(command.Operation) + `","status":"success","data":{` +
+			`"operation":"ssh-ca-trust","state":"trusted","trustedCaKeys":1,"users":["deploy","stackkit-operate"]` + more + `}}`
+		evidence, err := ParseSSHApplyEvidence(command, &agentpb.StackKitResult{Success: true, CommandResultJson: []byte(result)})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return evidence
+	}
+	if evidence := parse(`,"agentLogins":["stackkit-operate"]`); !slices.Equal(evidence.Users, []string{"deploy", RepairLogin}) || len(evidence.WithheldLogins) != 0 {
+		t.Errorf("a proven repair login was not reported: %+v", evidence)
+	}
+	for name, more := range map[string]string{
+		"older release":                "",
+		"only the diagnosis login":     `,"agentLogins":["stackkit-observe"]`,
+		"withheld with its own reason": `,"operateFailure":"the fence was not proven"`,
+	} {
+		evidence := parse(more)
+		if !slices.Equal(evidence.Users, []string{"deploy"}) || evidence.WithheldLogins[RepairLogin] == "" {
+			t.Errorf("%s: %+v", name, evidence)
+		}
+		if strings.Contains(more, "proven") && evidence.WithheldLogins[RepairLogin] != "the fence was not proven" {
+			t.Errorf("%s: the server's reason was replaced: %+v", name, evidence)
+		}
+	}
+}

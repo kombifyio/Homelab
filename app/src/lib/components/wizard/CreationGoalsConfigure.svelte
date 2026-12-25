@@ -3,6 +3,7 @@
   import { ChevronLeft, ChevronRight, Plus } from "@lucide/svelte";
   import {
     UseCaseCardCompact,
+    useCaseLabels,
     type SetupHardwareHints,
   } from "@kombiverselabs/ui/usecase";
   import type {
@@ -12,7 +13,7 @@
   import { goalSummary, goalTitle } from "#lib/wizard/creationGoalText.js";
   import type { GoalConfigKey } from "#lib/wizard/index.js";
   import type { UseCaseCatalogView } from "#lib/api/useCaseCatalog.js";
-  import { tr } from "#lib/i18n.svelte.js";
+  import { getLocale, tr } from "#lib/i18n.svelte.js";
   import { useCreationContext } from "#lib/creation/context.js";
   import type { GoalsSlice } from "#lib/creation/core/index.js";
   import CreationGoalCard from "./CreationGoalCard.svelte";
@@ -155,6 +156,7 @@
               name={goalTitle(card)}
               description={goalSummary(card)}
               layout="row"
+              labels={useCaseLabels(getLocale())}
               art={card.id}
               dark={$appearance === "dark"}
               planState="included"

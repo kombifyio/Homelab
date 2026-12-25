@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"strings"
+	"time"
 
 	"github.com/kombifyio/homelab/pkg/api/agentpb"
 )
@@ -459,4 +460,29 @@ func CommittedBaselineSpec(result *agentpb.StackKitResult) ([]byte, error) {
 		return nil, fmt.Errorf("committed spec observation must be an object")
 	}
 	return envelope.Spec, nil
+}
+
+// AdvancedChangeCommandTimeout bounds the node command of a change-set apply or
+// a drift reconcile. It covers the limits the CLI sets for its long phases: four
+// hours to save the home's data, four to read the copy back, three to apply and
+// half an hour kept for a rollback.
+const AdvancedChangeCommandTimeout = 12 * time.Hour
+
+// LongAdvancedChangeCapability is reported by a Guard that admits
+// AdvancedChangeCommandTimeout. An older one refuses more than MaxCommandTimeout.
+const LongAdvancedChangeCapability = "stackkit.advanced-change.long.v1"
+
+// IsLongAdvancedChange reports the operations whose length follows from the
+// amount of data on the home.
+func IsLongAdvancedChange(operation agentpb.StackKitOperation) bool {
+	return operation == agentpb.StackKitOperation_STACKKIT_OPERATION_ADVANCED_CHANGE_SET_APPLY ||
+		operation == agentpb.StackKitOperation_STACKKIT_OPERATION_ADVANCED_DRIFT_RECONCILE
+}
+
+// IsAdvancedChangeOperation reports the operations that run, or first take back,
+// an Advanced change. The CLI ends them by the deadline it is given.
+func IsAdvancedChangeOperation(operation agentpb.StackKitOperation) bool {
+	return IsLongAdvancedChange(operation) ||
+		operation == agentpb.StackKitOperation_STACKKIT_OPERATION_ADVANCED_CHANGE_SET_CREATE ||
+		operation == agentpb.StackKitOperation_STACKKIT_OPERATION_ADVANCED_ROLLBACK
 }

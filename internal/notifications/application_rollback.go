@@ -9,8 +9,6 @@ import (
 	"github.com/kombifyio/homelab/pkg/db/tenantcontext"
 )
 
-const rollbackMessageID = "homelab.application.update.rolled_back"
-
 // A claim status or an observation of the previous image alone is not a
 // settlement. Match the authority's finalized receipt to the original offer,
 // installed service and bound host. A delayed notice must not require a live
@@ -42,11 +40,10 @@ const verifiedRollback = `
  )`
 
 // Called only by the automatic claim worker after the receipt and recipient
-// checks. Clean manual rollbacks remain silent.
+// checks. A finalized receipt exists only after the node read the data back.
 func (n ApplicationUpdateNotice) rollbackEvents() []ProductEvent {
-	return n.events("Automatic update rolled back",
-		"The previous version was restored and passed its health check. Automatic updates were paused. Open the application to review the update.",
-		rollbackMessageID, "warning", "normal")
+	n.Automatic, n.DataReturned = true, true
+	return n.Events()
 }
 
 // Retire alerts and observations only for the same tenant, job, service,
@@ -117,6 +114,8 @@ func (o *Outbox) currentRollback(ctx context.Context, tx *sql.Tx, event ProductE
 		}
 		return false, err
 	}
+	// A new name of the application does not change what happened.
+	n.Name, _ = event.Payload["application_name"].(string)
 	for _, e := range n.rollbackEvents() {
 		if e.IdempotencyKey != event.IdempotencyKey {
 			continue

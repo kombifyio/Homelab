@@ -63,6 +63,15 @@ func (h crudRouteHandlers) putStackRouting(e *httpx.Event) error {
 	if err != nil {
 		return httpx.Error(e, http.StatusBadRequest, ksapi.ErrCodeBadRequest, err.Error(), map[string]any{detailsKeyReasonCode: "invalid_if_match"})
 	}
+	if refusal := tenantguard.RequireChangePlan(e.Request.Context(), principal.TenantID, principal.OwnerSubjectID); refusal != nil {
+		stack, stackErr := h.findOwnedStoreStack(e, e.Request.PathValue("id"))
+		if stackErr != nil {
+			return stackErr
+		}
+		if HomeRuns(stack) {
+			return refusal
+		}
+	}
 	view, err := h.routingService().Ensure(e.Request.Context(), principal, strings.TrimSpace(e.Request.PathValue("id")), stackrouting.EnsureInput{
 		ServerID:      req.ServerID,
 		LeaseID:       req.LeaseID,
@@ -148,6 +157,8 @@ func writeRoutingError(e *httpx.Event, err error) error {
 		return httpx.Error(e, http.StatusNotFound, ksapi.ErrCodeNotFound, "Stack routing was not found", map[string]any{detailsKeyReasonCode: "routing_not_found"})
 	case errors.Is(err, stackrouting.ErrIdempotencyConflict):
 		return httpx.Error(e, http.StatusConflict, ksapi.ErrCodeConflict, "Idempotency-Key was already used for a different routing request", map[string]any{detailsKeyReasonCode: "idempotency_conflict"})
+	case errors.Is(err, stackrouting.ErrHomeAddressFixed):
+		return httpx.Error(e, http.StatusConflict, ksapi.ErrCodeConflict, "This homelab keeps the address it was set up with; another domain cannot replace it", map[string]any{detailsKeyReasonCode: "home_address_fixed"})
 	case errors.Is(err, stackrouting.ErrRevisionConflict):
 		return httpx.Error(e, http.StatusPreconditionFailed, ksapi.ErrCodeConflict, "Routing revision does not match If-Match", map[string]any{detailsKeyReasonCode: "routing_revision_conflict"})
 	case errors.Is(err, stackrouting.ErrRolloutInProgress):

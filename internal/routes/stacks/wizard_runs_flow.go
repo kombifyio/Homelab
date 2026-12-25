@@ -25,6 +25,7 @@ import (
 	"github.com/kombifyio/homelab/pkg/httpx"
 	"github.com/kombifyio/homelab/pkg/jobs"
 	"github.com/kombifyio/homelab/pkg/logger"
+	"github.com/kombifyio/homelab/pkg/meenrollment"
 	"github.com/kombifyio/homelab/pkg/monthlyruntime"
 	"github.com/kombifyio/homelab/pkg/orchestrator"
 	"github.com/kombifyio/homelab/pkg/specv2"
@@ -38,6 +39,7 @@ func (h wizardRunHandlers) runWizardFound(e *httpx.Event, run *wizardRunState) e
 	if handled := h.resolveWizardStackName(e, run); handled {
 		return nil
 	}
+	defer h.releaseUnusedWizardAddress(e, run)
 	if handled := h.assignWizardInstallZone(e, run); handled {
 		return nil
 	}
@@ -56,6 +58,10 @@ func (h wizardRunHandlers) runWizardFound(e *httpx.Event, run *wizardRunState) e
 	// handoff shape. The Architecture v2 projection in StackSpecV2 is the
 	// document the pinned CLI executes.
 	normalized.UserConfig["stackkit"] = run.request.Intent.KitAssignment.KitSlug
+	normalized.HomeAddressEmail = run.homeAddressEmail
+	if run.addressEnrollment != nil {
+		normalized.UserConfig[meenrollment.ConfigKey] = run.addressEnrollment.Map()
+	}
 	if len(run.capacityFailures) > 0 {
 		normalized.UserConfig["initial_capacity_failures"] = run.capacityFailures
 		normalized.UserConfig["initial_requested_intent"] = run.request.Intent
@@ -894,6 +900,15 @@ func (h wizardRunHandlers) runWizardJoin(e *httpx.Event, run *wizardRunState) er
 		return baseErr
 	}
 
+	// Every kind of join changes a home that already runs, so it is refused
+	// before the node is saved. A home in its first setup stays free, and so
+	// does the retry of a join whose node is already part of the home.
+	if HomeRuns(stack) && !joinedNodeSaved(run, stack, base) {
+		if refusal := tenantguard.RequireChangePlan(e.Request.Context(), run.tenantID, run.ownerID); refusal != nil {
+			return refusal
+		}
+	}
+
 	projection, persisted, handled := h.resolveJoinProjection(e, run, stack, base)
 	if handled {
 		return nil
@@ -1368,7 +1383,8 @@ func (h wizardRunHandlers) captureWizardJoinServerBaseline(e *httpx.Event, run *
 // retry re-mints pairing for the SAME node instead of appending a phantom
 // sibling; otherwise the node is projected and CLI-validated normally.
 func (h wizardRunHandlers) resolveJoinProjection(e *httpx.Event, run *wizardRunState, stack *controlplane.Stack, base map[string]any) (*specv2.Projection, bool, bool) {
-	if prior := run.priorFailed; prior != nil && prior.StackID == stack.ID && prior.NodeID != "" && specHasNode(base, prior.NodeID) {
+	if joinedNodeSaved(run, stack, base) {
+		prior := run.priorFailed
 		// Reusing the committed spec also reuses what that projection evaluated.
 		// A newly loaded retry backlog must never expand the old scope.
 		run.evaluatedGoals = nil
@@ -1398,6 +1414,13 @@ func (h wizardRunHandlers) resolveJoinProjection(e *httpx.Event, run *wizardRunS
 		run.captureGoalActivations(projection)
 	}
 	return projection, false, handled
+}
+
+// joinedNodeSaved reports that an earlier attempt with this key already added
+// its node to the deployment's spec.
+func joinedNodeSaved(run *wizardRunState, stack *controlplane.Stack, spec map[string]any) bool {
+	prior := run.priorFailed
+	return prior != nil && prior.StackID == stack.ID && prior.NodeID != "" && specHasNode(spec, prior.NodeID)
 }
 
 // specHasNode reports whether the spec's nodes list contains the id.

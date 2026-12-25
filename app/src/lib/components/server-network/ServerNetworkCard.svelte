@@ -3,6 +3,8 @@
   import { Network, Router } from "@lucide/svelte";
   import { tr, formatDateTime } from "#lib/i18n.svelte.js";
   import Button from "#lib/components/ui/Button.svelte";
+  import HomeChangeNote from "#lib/components/plan/HomeChangeNote.svelte";
+  import { homeChangesRefused } from "#lib/stores/features.js";
   import { parseApiError } from "#lib/api/errors.js";
   import {
     getServerNetwork,
@@ -141,7 +143,9 @@
             data-status={rebindStatus}>{statusLabel(rebindStatus)}</span
           >
         {/if}
-        {#if network?.can_rebind}
+        {#if network?.can_rebind && $homeChangesRefused}
+          <HomeChangeNote />
+        {:else if network?.can_rebind}
           <Button
             variant="secondary"
             size="sm"

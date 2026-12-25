@@ -188,7 +188,9 @@ EnvironmentFile=-%[2]s
 EnvironmentFile=-/etc/homelab/paperwork-move.env
 ExecStart=%[1]s guard-executor serve
 KillMode=control-group
-TimeoutStopSec=20
+# An application update that is stopped halfway first brings the application and
+# its data back (applicationUpdateRollbackGrace). Every other command ends at once.
+TimeoutStopSec=31min
 
 # Privilege set: root, because StackKits installs packages and converges host
 # configuration. NoNewPrivileges stays off for apt's and dpkg's helpers and

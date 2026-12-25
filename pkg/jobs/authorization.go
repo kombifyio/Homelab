@@ -25,6 +25,9 @@ type jobAuthorization struct {
 	TenantID     string   `json:"tenant_id"`
 	OwnerID      string   `json:"owner_id"`
 	Entitlements []string `json:"entitlements"`
+	// OwnerInPerson admits only a step that is part of no plan: its owner needs
+	// no entitlement for it (contextWithoutPlan).
+	OwnerInPerson bool `json:"owner_in_person,omitempty"`
 }
 
 // CaptureJobAuthorization converts current authenticated inventory grants into
@@ -63,37 +66,57 @@ func CaptureJobAuthorization(ctx context.Context, job *Job, tenantID, ownerID st
 			authorized = append(authorized, key)
 		}
 	}
-	if len(authorized) == 0 || job.ID == "" || job.Type == "" || job.TargetID == "" {
+	inPerson := middleware.OwnerInPerson(ctx)
+	if (len(authorized) == 0 && !inPerson) || job.ID == "" || job.Type == "" || job.TargetID == "" {
 		return
 	}
 	if job.Payload == nil {
 		job.Payload = make(map[string]interface{})
 	}
 	job.Payload[jobAuthorizationPayloadKey] = jobAuthorization{JobID: job.ID, Type: job.Type, TargetID: job.TargetID,
-		TenantID: tenantID, OwnerID: ownerID, Entitlements: authorized}
+		TenantID: tenantID, OwnerID: ownerID, Entitlements: authorized, OwnerInPerson: inPerson}
 }
 
 func contextWithJobAuthorization(ctx context.Context, job *Job) context.Context {
-	if job == nil {
+	grant, ok := grantOfJob(job)
+	if !ok {
 		return ctx
+	}
+	return middleware.WithJobEntitlements(ctx, grant.Entitlements...)
+}
+
+// contextWithoutPlan is contextWithJobAuthorization for a step that is part of
+// no plan: one the owner asked for in person needs no entitlement. The server's
+// owner is still checked.
+func contextWithoutPlan(ctx context.Context, job *Job) context.Context {
+	if grant, ok := grantOfJob(job); ok && grant.OwnerInPerson {
+		ctx = middleware.WithJobWithoutPlan(ctx)
+	}
+	return contextWithJobAuthorization(ctx, job)
+}
+
+// grantOfJob reads the grant that was captured for exactly this job.
+func grantOfJob(job *Job) (jobAuthorization, bool) {
+	if job == nil {
+		return jobAuthorization{}, false
 	}
 	job.mu.RLock()
 	defer job.mu.RUnlock()
 	encoded, err := json.Marshal(job.Payload[jobAuthorizationPayloadKey])
 	if err != nil {
-		return ctx
+		return jobAuthorization{}, false
 	}
 	var grant jobAuthorization
 	if json.Unmarshal(encoded, &grant) != nil || grant.JobID == "" || grant.TenantID == "" || grant.OwnerID == "" ||
 		grant.JobID != job.ID || grant.Type != job.Type || grant.TargetID != job.TargetID ||
 		grant.TenantID != firstJobString(job.Payload, job.Result, "tenant_id") ||
 		grant.OwnerID != firstJobString(job.Payload, job.Result, "owner_id") {
-		return ctx
+		return jobAuthorization{}, false
 	}
 	for _, key := range grant.Entitlements {
 		if key != "homelab.inventory.read" && key != "homelab.inventory.operate" {
-			return ctx
+			return jobAuthorization{}, false
 		}
 	}
-	return middleware.WithJobEntitlements(ctx, grant.Entitlements...)
+	return grant, true
 }

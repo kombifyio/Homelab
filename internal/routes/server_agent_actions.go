@@ -77,6 +77,9 @@ var agentChangeScopes = func() map[string]agentChangeScope {
 			"updateStackIdentity", "updateStackIdentityConditional", "syncStackIdentity", "enrichCatalogEntry",
 			"issueClientPairingEnvelope", "redeemClientPairingEnvelope", "createV2HomeNodePairing", "discardCreationDraft", "putCreationDraft",
 			"probeDeviceReadiness", "clearDiscoveryCache", "probeDevice", "startScan", "cancelScan", "enrichScan", "testSSH", "testWizardRemoteSsh",
+			// Sends a Wallet token to the address it names, so the contract
+			// declares it a write; it reads that instance and changes no server.
+			"probeHomeAssistantService",
 			"deleteDriftResult", "recordFailureOutcome", "renameHomelab", "markAllNotificationsRead", "dismissNotification", "markNotificationRead",
 			"updateNotificationPreferences", "applyOnboardingAction", "resetOnboarding", "putOperatorSelfDisclosure",
 			// A provider-native managed workload runs on no server.

@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { formatDate, stateLabel, tr } from "#lib/i18n.svelte.js";
   import type { AvailabilityDay } from "#lib/api/monitoring.js";
 
   interface Props {
@@ -30,7 +31,7 @@
       key: day.day,
       x: index * (10 + GAP),
       fill: FILL[day.state] ?? NO_DATA,
-      title: `${day.day} — ${day.state || "no data"}`,
+      title: `${formatDate(`${day.day}T00:00:00`)} — ${day.state ? stateLabel(day.state) : tr("ui.monitoring.noData")}`,
     })),
   );
   const width = $derived(Math.max(1, days.length * (10 + GAP) - GAP));

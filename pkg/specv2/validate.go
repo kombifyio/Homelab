@@ -380,6 +380,9 @@ func (v *CLIValidator) AuthorGoals(ctx context.Context, kitSlug, name, domainBas
 	}
 	args = append(args, choiceArgs...)
 	args = append(args, cloudArgs...)
+	if selection.PrivateRemoteAccess {
+		args = append(args, "--enable", privateRemoteAccess)
+	}
 	if apiVersion == NativeSpecAPIVersion {
 		args = append(args, "--catalog-defaults")
 	} else {

@@ -25,14 +25,15 @@ func configureStackKitProcess(cmd *exec.Cmd) {
 	cmd.WaitDelay = time.Second
 }
 
-// Two commands undo something on TERM: the move CLI cancels its pipe protocol
-// and removes its exactly owned daemon container, and an owner recovery set
-// unpauses the identity runtime it paused for the snapshot. Killing the process
+// Three commands undo something on TERM: the move CLI cancels its pipe protocol
+// and removes its exactly owned daemon container, an owner recovery set
+// unpauses the identity runtime it paused for the snapshot, and an application
+// update brings the application it stopped back with its data. Killing the process
 // group immediately would prevent that; WaitDelay still bounds an unresponsive
 // CLI.
-func configureTerminatingStackKitProcess(cmd *exec.Cmd) {
+func configureTerminatingStackKitProcess(cmd *exec.Cmd, grace time.Duration) {
 	cmd.Cancel = func() error { return cmd.Process.Signal(syscall.SIGTERM) }
-	cmd.WaitDelay = 20 * time.Second
+	cmd.WaitDelay = grace
 }
 
 // endStackKitProcessGroup ends the children a killed CLI left behind.

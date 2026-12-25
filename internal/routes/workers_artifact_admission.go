@@ -260,7 +260,14 @@ func (h workerRouteHandlers) admitArtifact(e *httpx.Event, kind string) error {
 	}
 	e.Response.Header().Set("Cache-Control", "private, no-store")
 	e.Response.Header().Set("Vary", "Authorization")
-	if installed := strings.Trim(strings.TrimSpace(e.Request.Header.Get("If-None-Match")), `"`); kind == "stackkit_runtime" && served.manifest.StackKits != nil &&
+	repaired := false
+	if kind == "stackkit_runtime" && served.manifest.StackKits != nil {
+		var refused bool
+		if repaired, refused = h.repairStackKitsRuntime(e, served.manifest.StackKits.Version); refused {
+			return nil
+		}
+	}
+	if installed := strings.Trim(strings.TrimSpace(e.Request.Header.Get("If-None-Match")), `"`); !repaired && kind == "stackkit_runtime" && served.manifest.StackKits != nil &&
 		h.withheldStackKitsRuntime(e, served.manifest.StackKits.Version, installed, entry.SHA256) {
 		// The edge admits a 304 only when the digest header names the caller's
 		// validator; here that is the installed bundle the node keeps.

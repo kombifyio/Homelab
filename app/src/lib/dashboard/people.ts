@@ -14,6 +14,7 @@ import {
   getHomelabIdentity,
   type HomelabIdentityStatus,
 } from "#lib/api/homelabIdentity.js";
+import { asOf } from "#lib/api/current-answer.js";
 import {
   connectAppLabel,
   listConnectDevices,
@@ -23,7 +24,12 @@ import {
 
 import type { HomelabIdentityAuthority } from "#lib/api/homelab.js";
 
-import { getLocale, stateLabel, tr, trn } from "#lib/i18n.svelte.js";
+import {
+  getLocale,
+  stateLabel,
+  tr,
+  trn,
+} from "#lib/i18n.svelte.js";
 import { householdAppLabel } from "#lib/components/wizard/owner/household-app-label.js";
 import { Box, Laptop, Monitor, Smartphone, Watch } from "@lucide/svelte";
 import { listEdgeDevices, type EdgeDevice } from "#lib/api/edgeDevices.js";
@@ -353,6 +359,12 @@ const OWNER_STATUS: Record<string, string> = {
   },
 };
 
+/** An identity answer this recent is shown without its time. */
+const RECENT_IDENTITY_MS = 2 * 60_000;
+
+/** How often and how long a page reads people again that are not final yet. */
+export const PEOPLE_REREAD_MS = 5_000;
+export const PEOPLE_REREADS = 10;
 /** The sign-in part of the settings of the very homelab that waits for it. */
 function signInSetupHref(
   results: PromiseSettledResult<HomelabIdentityStatus>[],
@@ -397,6 +409,19 @@ export function peopleFromIdentity(
   const notReady = configured.some(
     (status) => status.owner.status === "unavailable",
   );
+  // The home server is being asked again. What it said a moment ago is as good
+  // as now; what it said earlier carries its time.
+  const refreshing = configured.some((status) => status.refreshing);
+  const observed = configured
+    .filter((status) => status.refreshing)
+    .map((status) => Date.parse(status.observed_at ?? ""))
+    .filter((at) => Date.now() - at > RECENT_IDENTITY_MS);
+  const earlierNotice = observed.length
+    ? asOf(
+        { observed_at: new Date(Math.min(...observed)).toISOString() },
+        false,
+      )
+    : "";
   const notices = offline
     ? [tr("ui.people.signInServerOffline")]
     : failed
@@ -405,7 +430,9 @@ export function peopleFromIdentity(
         ? [tr("ui.people.signInStatusPending")]
         : notReady
           ? [identityNotReadyMessage()]
-          : [];
+          : earlierNotice
+            ? [earlierNotice]
+            : [];
   const owner: HomelabIdentityStatus["owner"] = configured.find(
     (status) => status.owner.status === "active",
   )?.owner ??
@@ -485,14 +512,16 @@ export function peopleFromIdentity(
     items: [...people, ...members.values()],
     notices,
     noticeTone: offline || failed ? "warning" : "neutral",
-    refreshNeeded: notices.length > 0,
+    refreshNeeded: notices.length > 0 || refreshing,
   };
 }
 
+/** `read` is getCurrentHomelabIdentity where a choice rests on the list. */
 export async function loadPeople(
   deploymentIds: readonly string[],
   ownerName: string,
   identityAuthority?: HomelabIdentityAuthority | null,
+  read: (id: string) => Promise<HomelabIdentityStatus> = getHomelabIdentity,
 ): Promise<SectionState<PersonEntry>> {
   const ids = identityAuthority?.kit_deployment_id
     ? [identityAuthority.kit_deployment_id]
@@ -501,7 +530,7 @@ export async function loadPeople(
     return { state: "unavailable", message: noHomelabPeopleMessage() };
   }
   const results = await Promise.allSettled(
-    ids.map((id) => getHomelabIdentity(id)),
+    ids.map((id) => read(id)),
   );
   return peopleFromIdentity(results, ownerName, ids);
 }

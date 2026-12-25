@@ -30,6 +30,8 @@
     parseApiError,
     type ParsedApiError,
   } from "#lib/api/errors.js";
+  import HomeChangeNote from "#lib/components/plan/HomeChangeNote.svelte";
+  import { homeChangesRefused } from "#lib/stores/features.js";
   import { planHref } from "#lib/support/plan.js";
   import {
     getMaintenanceImpact,
@@ -389,6 +391,9 @@
     <h2 class="text-lg font-semibold">{tr("maintenance.title")}</h2>
   </div>
   <p class="mt-2 text-sm text-muted-foreground">{tr("maintenance.intro")}</p>
+  {#if $homeChangesRefused}
+    <HomeChangeNote class="mt-4" />
+  {:else}
   <div class="mt-4 flex flex-wrap gap-2">
     {#if allowedActions.includes("os_update") && allowedActions.includes("os_update_plan")}
       <Button
@@ -412,6 +417,7 @@
         {tr("maintenance.unavailable")}
       </p>{/if}
   </div>
+  {/if}
   {#if notice}<p class="mt-4 text-sm text-foreground" role="status">
       {notice}
     </p>{/if}
@@ -421,7 +427,9 @@
   {#if error && planNeeded}<LinkButton
       class="mt-3"
       variant="primary"
-      href={planHref()}>{tr("maintenance.choosePlan")}</LinkButton
+      href={planHref()}
+      target="_blank"
+      rel="noopener">{tr("maintenance.choosePlan")}</LinkButton
     >{/if}
   {#if pending}<Button
       class="mt-3"

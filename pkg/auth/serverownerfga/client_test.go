@@ -9,6 +9,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"slices"
 	"sync"
 	"testing"
@@ -18,20 +19,26 @@ import (
 	"github.com/kombifyio/homelab/pkg/serverregistry"
 )
 
-const testServiceAuthSecret = "homelab-fga-owner-projection-test-secret-32"
+// testCallerKeys holds the public half of the key this test process signs with.
+var testCallerKeys map[string]servicecall.CallerPublicKey
+
+func TestMain(m *testing.M) {
+	private, public, err := servicecall.GenerateSigningKey(CallerService, "homelab-test")
+	if err == nil {
+		testCallerKeys, err = servicecall.ParseCallerPublicKeys(public)
+	}
+	if err == nil {
+		err = os.Setenv(servicecall.EnvEd25519PrivateKey, private)
+	}
+	if err != nil {
+		panic(err)
+	}
+	os.Exit(m.Run())
+}
 
 func newTestClient(t *testing.T, baseURL string) *Client {
 	t.Helper()
-	client, err := NewClient(ClientConfig{
-		BaseURL: baseURL,
-		ServiceAuthConfig: &servicecall.Config{
-			ServiceName: CallerService,
-			Target:      TargetService,
-			Scope:       Scope,
-			Secret:      testServiceAuthSecret,
-			TokenTTL:    time.Minute,
-		},
-	})
+	client, err := NewClient(ClientConfig{BaseURL: baseURL})
 	if err != nil {
 		t.Fatalf("NewClient: %v", err)
 	}
@@ -43,20 +50,21 @@ func TestClientProjectsOwnedAndUnownedWithVerifiedServiceAuth(t *testing.T) {
 	var received []ProjectionRequest
 	var observedScopes []string
 
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	administration := servicecall.RequireServiceAuth(servicecall.Config{
+		ServiceName:      TargetService,
+		AllowedCallers:   []string{CallerService},
+		CallerPublicKeys: testCallerKeys,
+		RequireEd25519:   true,
+		Enabled:          true,
+	})
+	srv := httptest.NewServer(administration(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodPost || r.URL.Path != EndpointPath {
 			w.WriteHeader(http.StatusNotFound)
 			return
 		}
-		token := r.Header.Get(servicecall.HeaderServiceAuth)
-		claims, err := servicecall.VerifyToken(token, testServiceAuthSecret, "")
-		if err != nil {
-			t.Errorf("VerifyToken failed: %v", err)
-			w.WriteHeader(http.StatusUnauthorized)
-			return
-		}
-		if claims.Svc != CallerService || claims.Iss != "kombify-homelab" || claims.Aud != "kombify-administration" || claims.Scope != Scope {
-			t.Errorf("unexpected service claims: %+v", claims)
+		caller := servicecall.FromContext(r.Context())
+		if caller == nil || caller.Service != CallerService || caller.Scope != Scope {
+			t.Errorf("unexpected service caller: %+v", caller)
 			w.WriteHeader(http.StatusForbidden)
 			return
 		}
@@ -68,7 +76,7 @@ func TestClientProjectsOwnedAndUnownedWithVerifiedServiceAuth(t *testing.T) {
 		}
 		mu.Lock()
 		received = append(received, req)
-		observedScopes = append(observedScopes, claims.Scope)
+		observedScopes = append(observedScopes, caller.Scope)
 		mu.Unlock()
 
 		outcomes := make([]string, len(req.Servers))
@@ -81,7 +89,7 @@ func TestClientProjectsOwnedAndUnownedWithVerifiedServiceAuth(t *testing.T) {
 			Projected: len(req.Servers),
 			Outcomes:  outcomes,
 		})
-	}))
+	})))
 	t.Cleanup(srv.Close)
 
 	client := newTestClient(t, srv.URL)

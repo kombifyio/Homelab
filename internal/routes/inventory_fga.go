@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"strings"
 
+	"github.com/kombifyio/homelab/internal/routes/tenantguard"
 	"github.com/kombifyio/homelab/pkg/controlplane"
 	"github.com/kombifyio/homelab/pkg/httpx"
 	"github.com/kombifyio/homelab/pkg/middleware"
@@ -52,6 +53,10 @@ func (p fgaInventoryPolicy) AuthorizeInventory(ctx context.Context, authorizatio
 		return InventoryDecision{}, ErrInventoryAccessDenied
 	}
 	if !inventorySignedEntitlementAllows(ctx, authorization.Action) {
+		if authorization.OwnerVerified && household == "" &&
+			tenantguard.PlanMissing(ctx, authorization.TenantID, authorization.SubjectID, inventoryEntitlementForAction(authorization.Action)) {
+			return InventoryDecision{}, ErrInventoryPlanRequired
+		}
 		return InventoryDecision{}, ErrInventoryAccessDenied
 	}
 	if authorization.OwnerVerified && household == "" && authorization.Action == InventoryActionOperate &&

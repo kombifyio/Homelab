@@ -114,7 +114,7 @@ func (h serverRuntimeHandlers) applyHome(ctx context.Context, item *serverRuntim
 	}
 	scope := inventoryScope{tenantID: server.TenantID, ownerID: server.OwnerSubjectID}
 	if joinable && personConfirmsHome(ctx, server) && !slices.Contains(item.AllowedActions, serverActionJoinHome) &&
-		authorizeOwnerServerBackup(ctx, h.policy, h.store, scope, server.ID) == nil {
+		authorizeOwnerServerWithoutPlan(ctx, h.policy, h.store, scope, server.ID) == nil {
 		item.AllowedActions = append(slices.Clone(item.AllowedActions), serverActionJoinHome)
 		sort.Strings(item.AllowedActions)
 	}
@@ -385,7 +385,7 @@ func (h serverRuntimeHandlers) confirmHome(e *httpx.Event) error {
 		return httpx.Error(e, http.StatusForbidden, ksapi.ErrCodeForbidden, "Only the owner's own sign-in can let this home join", map[string]any{"reason_code": "owner_confirmation_required"})
 	}
 	scope := inventoryScope{tenantID: server.TenantID, ownerID: server.OwnerSubjectID}
-	if err := authorizeOwnerServerBackup(ctx, h.policy, h.store, scope, server.ID); err != nil {
+	if err = authorizeOwnerServerWithoutPlan(ctx, h.policy, h.store, scope, server.ID); err != nil {
 		return writeInventoryHTTPError(e, err)
 	}
 	var body serverHomeConfirmation

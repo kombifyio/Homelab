@@ -19,6 +19,7 @@ import (
 	ksapi "github.com/kombifyio/homelab/pkg/api"
 	"github.com/kombifyio/homelab/pkg/controlplane"
 	"github.com/kombifyio/homelab/pkg/httpx"
+	"github.com/kombifyio/homelab/pkg/jobs"
 	"github.com/kombifyio/homelab/pkg/specv2"
 )
 
@@ -306,6 +307,11 @@ func stackConfigFromRequest(req normalizedCreateStackRequest) map[string]any {
 	}
 	if req.UserConfig != nil {
 		config["user_config"] = redactUserConfigForStorage(req.UserConfig)
+	}
+	if req.HomeAddressEmail != "" {
+		// Kept beside the runtime fields: the setup, the owner's sign-in and the
+		// removal read it from the homelab itself.
+		config[jobs.HomeAddressEmailConfigKey] = req.HomeAddressEmail
 	}
 	if req.StackSpecV2 != nil {
 		// The projected v2 spec carries release-authored secretRef HANDLES, never

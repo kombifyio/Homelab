@@ -1,4 +1,5 @@
 import { fetchApi } from "./client";
+import { readUntilCurrent, type DatedAnswer } from "./current-answer";
 
 export interface HomelabOwnerActivation {
   status:
@@ -45,7 +46,7 @@ export interface HouseholdPlannedPerson {
   name?: string;
   email?: string;
 }
-export interface HomelabIdentityStatus {
+export interface HomelabIdentityStatus extends DatedAnswer {
   owner: HomelabOwnerActivation;
   household: {
     members_incomplete?: boolean;
@@ -86,6 +87,35 @@ async function identityRequest<T>(
 
 export function getHomelabIdentity(deploymentId: string) {
   return identityRequest<HomelabIdentityStatus>(identityPath(deploymentId));
+}
+/** How often a renewed state is collected; one read takes 45 s at most. */
+export const identityRereads = { everyMs: 2_500, rereads: 18 };
+
+/**
+ * The current state for a hint or a choice, at most 20 seconds old. Rejects
+ * when the home server does not answer in time.
+ */
+export async function getCurrentHomelabIdentity(
+  deploymentId: string,
+): Promise<HomelabIdentityStatus> {
+  return (await readUntilCurrent(
+    () => getHomelabIdentity(deploymentId),
+    identityRereads,
+  ))!;
+}
+
+/**
+ * The state from a read that begins after this call, for a write that depends
+ * on it. One request that waits for the home server; it joins no other read.
+ */
+export async function readHomelabIdentityNow(
+  deploymentId: string,
+): Promise<HomelabIdentityStatus> {
+  const response = await fetchApi<HomelabIdentityStatus>(
+    `${identityPath(deploymentId)}?current=true`,
+    { cache: "no-store", timeoutMs: serverCommandTimeoutMs },
+  );
+  return response.data;
 }
 export async function activateHomelabOwner(deploymentId: string) {
   const result = await identityRequest<{ owner: HomelabIdentityActivation }>(

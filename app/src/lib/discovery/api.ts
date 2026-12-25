@@ -18,6 +18,7 @@ import type {
 
 import { tr } from "#lib/i18n.svelte.js";
 import { fetchWithSessionRenewal } from "#lib/auth/session-renewal.svelte.js";
+import { countedWrite } from "#lib/api/read-share.js";
 const API_BASE =
   import.meta.env.VITE_API_URL ||
   (typeof process !== "undefined" && process.env
@@ -60,15 +61,19 @@ async function fetchDiscovery<T>(
   const url = `${prefix}/api/v1/discovery${endpoint}`;
 
   // Through the shared session renewal layer: renew once, replay once.
+  const request = () =>
+    fetch(url, {
+      ...options,
+      headers: {
+        "Content-Type": "application/json",
+        ...options.headers,
+      },
+    });
   const send = async (): Promise<Response> => {
     try {
-      return await fetch(url, {
-        ...options,
-        headers: {
-          "Content-Type": "application/json",
-          ...options.headers,
-        },
-      });
+      return await ((options.method ?? "GET") === "GET"
+        ? request()
+        : countedWrite(request));
     } catch {
       throw new DiscoveryApiError(tr("ui.api.networkErrorCouldNotConnect"));
     }
@@ -250,7 +255,7 @@ export async function cancelScan(scanId: string): Promise<boolean> {
   }
   const prefix = API_BASE ? `${API_BASE}` : "";
   const url = `${prefix}/api/v1/discovery/scan/${encodeURIComponent(scanId)}/cancel`;
-  const res = await fetch(url, { method: "POST" });
+  const res = await countedWrite(() => fetch(url, { method: "POST" }));
   if (!res.ok) {
     return false;
   }

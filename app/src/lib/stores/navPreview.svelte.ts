@@ -35,12 +35,14 @@ class NavPreviewStore {
   load(identity: string) {
     if (this.loadedFor === identity) return;
     this.loadedFor = identity;
+    this.services.restore();
+    this.alerts.restore();
     void this.services.refresh();
     void this.alerts.refresh();
   }
 
-  /** Forget the identity so the next sign-in loads again. Cached values are
-   * dropped by clearSectionCache() alongside every other section. */
+  /** Forget the identity so the next sign-in loads again. It starts from the
+   * session cache, which clearSectionCache() empties at a sign-out. */
   clear() {
     this.loadedFor = null;
   }

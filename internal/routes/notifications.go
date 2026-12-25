@@ -57,6 +57,10 @@ func (h notificationsHandler) getFeed(e *httpx.Event) error {
 			limit = n
 		}
 	}
+	if !h.engine.HasDestination() {
+		// A self-run home without the hosted service has no notices.
+		return e.JSON(http.StatusOK, map[string]any{"feed": []any{}})
+	}
 	res, err := h.engine.Feed(e.Request.Context(), userID, limit)
 	if err != nil {
 		return h.transportError(e, err)
@@ -112,6 +116,9 @@ func (h notificationsHandler) getPreferences(e *httpx.Event) error {
 	userID, ok := authenticatedUserID(e)
 	if !ok {
 		return httpx.Unauthorized(e, "Authentication required")
+	}
+	if !h.engine.HasDestination() {
+		return e.JSON(http.StatusOK, map[string]any{"topics": []any{}})
 	}
 	res, err := h.engine.GetPreferences(e.Request.Context(), userID)
 	if err != nil {

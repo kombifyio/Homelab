@@ -177,6 +177,9 @@ func (h driftRouteHandlers) resolve(e *httpx.Event) error {
 	if err != nil || !ok {
 		return err
 	}
+	if refusal := tenantguard.RequireChangePlan(e.Request.Context(), tenantID, ownerID); refusal != nil {
+		return refusal
+	}
 	if stack.DriftStatus != "drifted" {
 		return httpx.BadRequest(e, "No drift detected to resolve", nil)
 	}

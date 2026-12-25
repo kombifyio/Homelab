@@ -25,9 +25,10 @@ var PublicRuntimeConfigNames = []string{
 }
 
 // publicRuntimeConfigScript returns the inline script that publishes the
-// public runtime config. json.Marshal escapes <, > and &, so a value cannot
-// close the script element.
-func publicRuntimeConfigScript() []byte {
+// public runtime config and, when given, the client bootstrap payload
+// (app/src/lib/client/bootstrap.ts). json.Marshal escapes <, > and &, so a
+// value cannot close the script element.
+func publicRuntimeConfigScript(clientBootstrap []byte) []byte {
 	values := make(map[string]string, len(PublicRuntimeConfigNames))
 	for _, name := range PublicRuntimeConfigNames {
 		values[name] = strings.TrimSpace(os.Getenv(name))
@@ -36,13 +37,17 @@ func publicRuntimeConfigScript() []byte {
 	if err != nil {
 		return nil
 	}
-	return []byte("<script>window.__HOMELAB_PUBLIC_CONFIG__=Object.freeze(" + string(encoded) + ");</script>")
+	script := "window.__HOMELAB_PUBLIC_CONFIG__=Object.freeze(" + string(encoded) + ");"
+	if len(clientBootstrap) > 0 {
+		script += "window.__HOMELAB_CLIENT_BOOTSTRAP__=" + string(clientBootstrap) + ";"
+	}
+	return []byte("<script>" + script + "</script>")
 }
 
 // withPublicRuntimeConfig places the config script first in <head>, ahead of
 // every script that reads it.
-func withPublicRuntimeConfig(body []byte) []byte {
-	script := publicRuntimeConfigScript()
+func withPublicRuntimeConfig(body, clientBootstrap []byte) []byte {
+	script := publicRuntimeConfigScript(clientBootstrap)
 	marker := []byte("<head>")
 	index := bytes.Index(body, marker)
 	if script == nil || index < 0 {
@@ -55,23 +60,27 @@ func withPublicRuntimeConfig(body []byte) []byte {
 	return append(out, body[at:]...)
 }
 
-func Handler() (http.Handler, bool) {
+// Handler serves the embedded web app. clientBootstrap is the JSON of the
+// public client bootstrap payload, placed into every page document.
+func Handler(clientBootstrap []byte) (http.Handler, bool) {
 	content, ok := staticContent()
 	if !ok {
 		return nil, false
 	}
 	return &spaHandler{
-		content: content,
-		files:   http.FileServer(http.FS(content)),
-		etags:   make(map[string]string),
+		content:         content,
+		files:           http.FileServer(http.FS(content)),
+		clientBootstrap: clientBootstrap,
+		etags:           make(map[string]string),
 	}, true
 }
 
 type spaHandler struct {
-	content fs.FS
-	files   http.Handler
-	mu      sync.RWMutex
-	etags   map[string]string
+	content         fs.FS
+	files           http.Handler
+	clientBootstrap []byte
+	mu              sync.RWMutex
+	etags           map[string]string
 }
 
 func (h *spaHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -137,7 +146,7 @@ func (h *spaHandler) serveIndex(w http.ResponseWriter, r *http.Request) {
 		http.NotFound(w, r)
 		return
 	}
-	body = withPublicRuntimeConfig(body)
+	body = withPublicRuntimeConfig(body, h.clientBootstrap)
 	w.Header().Add("Vary", "Accept-Encoding")
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	w.Header().Set("Cache-Control", "no-cache")

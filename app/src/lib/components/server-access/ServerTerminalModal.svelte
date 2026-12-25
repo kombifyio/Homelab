@@ -128,13 +128,13 @@
           if (message.type === "output") terminal?.write(message.data || "");
           if (message.type === "status") {
             connectionState = message.data === "connected" ? "connected" : "closed";
-            reason = factsShown ? terminalEndText(endCode(message.reason)) : message.reason || "";
+            reason = terminalEndText(endCode(message.reason));
             if (connectionState === "connected") terminal?.focus();
           }
           if (message.type === "error") {
             connectionState = "error";
             reason =
-              (factsShown && message.reason ? terminalEndText(endCode(message.reason)) : message.reason) ||
+              terminalEndText(endCode(message.reason)) ||
               tr("ui.serverTerminalModal.terminalConnectionFailed");
           }
         } catch {
@@ -265,7 +265,7 @@
           {tr("ui.terminal.title", { name: serviceContainer ? `${serviceContainer} · ${serverName}` : serverName })}
         </h2>
         <p class="mt-0.5 text-xs text-white/60" aria-live="polite">
-          {connectionState === "step-up" ? "" : connectionState}{reason ? ` · ${factsShown ? reason : stateLabel(reason)}` : ""}
+          {connectionState === "step-up" ? "" : stateLabel(connectionState)}{reason ? ` · ${reason}` : ""}
         </p>
       </div>
       <button class="rounded-md p-2 text-white/70 hover:bg-white/10 hover:text-white" aria-label={tr("ui.terminal.close")} onclick={onClose}>

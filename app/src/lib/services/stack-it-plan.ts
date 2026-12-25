@@ -1,5 +1,6 @@
 import { tr, formatNumber, type MessageKey } from "#lib/i18n.svelte.js";
 import { ApiRequestError } from "#lib/api/client.js";
+import { homeChangeRefusalText } from "#lib/api/errors.js";
 import type { StackItPlanRow } from "#lib/api/services.js";
 
 /**
@@ -181,6 +182,8 @@ const REASON_CODES: Record<string, MessageKey> = {
  * first refused row. Producer and HTTP text never reach the person.
  */
 export function stackItFailure(error: unknown): string {
+  const refused = homeChangeRefusalText(error);
+  if (refused) return refused;
   if (error instanceof ApiRequestError) {
     const details = error.details as { reason_code?: unknown } | undefined;
     const code =

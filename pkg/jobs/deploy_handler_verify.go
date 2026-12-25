@@ -46,11 +46,16 @@ func (r *deployRollout) runVerify(ctx context.Context) error {
 	if err != nil {
 		recordModernLinkFailure(r.job, err)
 		details := "Immich/Vaultwarden verification failed or auth protection is not in place."
-		if incomplete := unsealedApplyComponents(r.runtimeProof["rollout"], r.job.Snapshot().Result[DegradedComponentsResultField]); len(incomplete) > 0 {
+		extra := map[string]interface{}{stepField: StepVerifyRollout, stackIDField: r.job.TargetID}
+		components := r.job.Snapshot().Result[DegradedComponentsResultField]
+		if incomplete := unsealedApplyComponents(r.runtimeProof["rollout"], components); len(incomplete) > 0 {
 			err = fmt.Errorf("%w %s, so StackKits saved no Apply result to verify: %w", errRolloutIncomplete, strings.Join(incomplete, ", "), err)
 			details = "Part of the homelab could not be set up; restart the rollout to continue on the same server."
+			if failure := applyUnitFailures(r.runtimeProof["rollout"], components); failure != "" {
+				extra[applyFailureField] = failure
+			}
 		}
-		captureJobError(ctx, err, map[string]interface{}{stepField: StepVerifyRollout, stackIDField: r.job.TargetID})
+		captureJobError(ctx, err, extra)
 		return wrapProvisionCause(StepVerifyRollout, fmt.Errorf("rollout verification failed: %w", err), details)
 	}
 	proof := runtimeActionProof(string(runtimeaction.ActionVerifyRollout), result, string(runtimeaction.StatusVerified))
@@ -95,6 +100,38 @@ func unsealedApplyComponents(rollout, components interface{}) []string {
 		}
 	}
 	return names
+}
+
+// applyFailureField carries what StackKits itself said about the units an
+// Apply left incomplete into the error report, as context and never as a tag.
+const applyFailureField = "apply_failure"
+
+// applyUnitFailures names each incomplete unit of the rollout's Apply that
+// is one of the named degraded components with its StackKits failure code and
+// message. The class alone is unknown_failure whenever StackKits recognized no
+// signature, so the report keeps the message that names the cause
+// (internal/applyoutcome ClassUnknown).
+func applyUnitFailures(rollout, components interface{}) string {
+	named := map[string]bool{}
+	for _, component := range appliedStateList(components) {
+		named[stringFromInterface(mapFromInterface(component)["component"])] = true
+	}
+	outcomes := mapFromInterface(mapFromInterface(rollout)["outcomes"])
+	var parts []string
+	for _, raw := range appliedStateList(outcomes["units"]) {
+		unit := mapFromInterface(raw)
+		if outcome := stringFromInterface(unit["outcome"]); outcome != "degraded" && outcome != "failed" {
+			continue
+		}
+		subject, failure := mapFromInterface(unit["subject"]), mapFromInterface(unit["failure"])
+		name := firstNonEmpty(stringFromInterface(subject["workloadRef"]), stringFromInterface(subject["moduleRef"]), stringFromInterface(subject["requirementId"]))
+		message := strings.TrimSpace(stringFromInterface(failure["message"]))
+		if name == "" || !named[name] || message == "" {
+			continue
+		}
+		parts = append(parts, fmt.Sprintf("%s [%s]: %s", name, firstNonEmpty(stringFromInterface(failure["code"]), stringFromInterface(failure["class"])), message))
+	}
+	return strings.Join(parts, "\n")
 }
 
 // runRestoreDrill runs the Advanced restore drill. Managed and self-hosted

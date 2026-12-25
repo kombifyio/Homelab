@@ -70,11 +70,19 @@ func lockBreaker(ctx context.Context, tx *sql.Tx, tenant string) error {
 	return tx.QueryRowContext(ctx, `SELECT true FROM app_update_tenant_breakers WHERE tenant_id=$1 FOR UPDATE`, tenant).Scan(&present)
 }
 
+// An attempt whose data could not be saved never started the new version, so it
+// says nothing against that version elsewhere. On this server the same attempt
+// would only pause the application again: Homelab does not repeat it by itself,
+// and the owner starts it when there is room.
+const dataNotSaved = `c.status='refused' AND c.reason='checkpoint_failed'`
+
 // The module comes from the signed qualification, never the job or
 // request. All callers hold the tenant lock across the check and write.
 func releaseHeld(ctx context.Context, tx *sql.Tx, plan Reservation) (bool, error) {
 	var held bool
-	err := tx.QueryRowContext(ctx, `SELECT app_update_release_held($1,$2,$3,$4,$5,$6)`,
+	err := tx.QueryRowContext(ctx, `SELECT app_update_release_held($1,$2,$3,$4,$5,$6) OR EXISTS (
+  SELECT 1 FROM app_update_policy_claims c WHERE c.tenant_id=$1 AND c.server_id=$2 AND c.workload_ref=$3
+   AND c.target_index_digest=$5 AND `+dataNotSaved+`)`,
 		plan.TenantID, plan.ServerID, plan.WorkloadRef, plan.module, plan.IndexDigest, plan.Version).Scan(&held)
 	return held, err
 }
@@ -115,7 +123,7 @@ func (store PostgresStore) Reserve(ctx context.Context, t Target, write func(*sq
 	if _, err = tx.ExecContext(ctx, `UPDATE app_update_policy_claims c
   SET status='refused',reason='job_closed_before_dispatch',updated_at=now()
   FROM jobs j WHERE c.tenant_id=$1 AND c.server_id=$2 AND c.workload_ref=$3
-   AND c.status='claimed' AND j.tenant_id=c.tenant_id AND j.id=c.id AND j.state IN ('failed','canceled')`,
+   AND c.status='claimed' AND j.tenant_id=c.tenant_id AND j.id=c.id AND j.state IN ('failed','cancelled')`,
 		claim.TenantID, claim.ServerID, claim.WorkloadRef); err != nil {
 		return "", err
 	}

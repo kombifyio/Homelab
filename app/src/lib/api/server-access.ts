@@ -128,3 +128,38 @@ export async function setServerTerminalAccess(
   );
   return response.data;
 }
+
+export interface ServerAgentActions {
+  server_id: string;
+  /** False while every change an agent starts on this server is refused. */
+  enabled: boolean;
+}
+
+function agentActionsPath(serverId: string): string {
+  return `/api/v1/servers/${encodeURIComponent(serverId)}/agent-actions`;
+}
+
+export async function getServerAgentActions(
+  serverId: string,
+): Promise<ServerAgentActions> {
+  const response = await fetchApi<ServerAgentActions>(
+    agentActionsPath(serverId),
+  );
+  return response.data;
+}
+
+/** The owner's switch for the changes agents start on a server. */
+export async function setServerAgentActions(
+  serverId: string,
+  enabled: boolean,
+): Promise<ServerAgentActions> {
+  const response = await fetchApi<ServerAgentActions>(
+    agentActionsPath(serverId),
+    {
+      method: "PUT",
+      credentials: "include",
+      body: JSON.stringify({ enabled }),
+    },
+  );
+  return response.data;
+}

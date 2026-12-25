@@ -98,6 +98,25 @@ func (runtime orchestratorWizardIdentityRuntime) Snapshot(ctx context.Context, r
 	return snapshot, nil
 }
 
+// identityServerOffline reports whether the home server that answers for the
+// sign-in is known to be offline. It asks the server nothing.
+func identityServerOffline(ctx context.Context, runtime WizardIdentityRuntime, request WizardIdentityRuntimeRequest) bool {
+	checker, ok := runtime.(interface {
+		CheckConnection(ctx context.Context, request WizardIdentityRuntimeRequest) error
+	})
+	return ok && errors.Is(checker.CheckConnection(ctx, request), orchestrator.ErrIdentityServerOffline)
+}
+
+func (runtime orchestratorWizardIdentityRuntime) CheckConnection(ctx context.Context, request WizardIdentityRuntimeRequest) error {
+	checker, ok := runtime.orch.(interface {
+		CheckStackKitIdentityConnection(ctx context.Context, tenantID, ownerID, deploymentID string) error
+	})
+	if !ok {
+		return nil
+	}
+	return checker.CheckStackKitIdentityConnection(ctx, request.TenantID, request.OwnerID, request.DeploymentID)
+}
+
 func identityReadFailure(err error) WizardOwnerActivation {
 	switch {
 	case errors.Is(err, readcoalesce.ErrPending):
@@ -301,18 +320,45 @@ func (h wizardRunHandlers) getStackIdentity(e *httpx.Event) error {
 		return httpx.Error(e, http.StatusInternalServerError, ksapi.ErrCodeInternal, "Failed to resolve sign-in service", nil)
 	}
 	snapshot := WizardIdentitySnapshot{}
+	var observedAt time.Time
+	refreshing := false
 	if !configured {
 		snapshot.Owner = WizardOwnerActivation{Status: "unavailable", ReasonCode: "identity_not_configured"}
 	} else if h.cfg.IdentityRuntime == nil {
 		snapshot.Owner = WizardOwnerActivation{Status: "unavailable", ReasonCode: identityCapabilityPending}
 	} else {
-		snapshot, err = h.identitySnapshots.Snapshot(ctx, h.cfg.IdentityRuntime, request)
+		// A write that depends on the state asks for a read made now and waits
+		// for it like for an identity command.
+		readNow := e.Request.URL.Query().Get("current") == "true"
+		readCtx := ctx
+		if readNow {
+			window, cancel := ownerRecoveryWindow(e)
+			defer cancel()
+			readCtx = window
+		}
+		current, err := h.identitySnapshots.Snapshot(readCtx, h.cfg.IdentityRuntime, request, readNow)
+		snapshot, observedAt, refreshing = current.Value, current.At, current.Refreshing
+		if err == nil && refreshing && identityServerOffline(ctx, h.cfg.IdentityRuntime, request) {
+			// What an unreachable server said before is not its state, also for
+			// a caller that reads neither observed_at nor refreshing.
+			snapshot, refreshing = WizardIdentitySnapshot{}, false
+			err = orchestrator.ErrIdentityServerOffline
+		}
 		if err != nil {
+			// A failed read reported nothing.
+			observedAt = time.Time{}
 			snapshot.Owner = identityReadFailure(err)
 			snapshot.MembersIncomplete = true
 		}
 	}
 	response := h.identityResponse(ctx, request, stack, snapshot)
+	if !observedAt.IsZero() {
+		response["observed_at"] = observedAt.UTC().Format(time.RFC3339)
+	}
+	if refreshing {
+		// A newer answer is on its way: the page reads again.
+		response["refreshing"] = true
+	}
 	e.Response.Header().Set("Cache-Control", "no-store")
 	return httpx.Success(e, http.StatusOK, response)
 }

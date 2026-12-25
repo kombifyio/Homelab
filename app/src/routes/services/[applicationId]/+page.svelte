@@ -97,6 +97,8 @@
     ServiceActionTracker,
     actionFailed,
     actionState,
+    applicationUpdateOutcome,
+    applicationUpdateOutcomeText,
     isActionActive,
   } from "#lib/services/service-action-tracker.svelte.js";
   import {
@@ -619,6 +621,22 @@
     }
   }
 
+  // What an update came to in plain words; the job's own error names codes.
+  function updateResultText(
+    job: JobDetail,
+    receipt: Record<string, unknown> | undefined,
+  ): string | undefined {
+    const outcome =
+      receipt?.action === "application_update"
+        ? applicationUpdateOutcome(job.result)
+        : undefined;
+    if (!outcome || outcome.component_ref) return undefined;
+    return applicationUpdateOutcomeText(outcome, {
+      version: typeof receipt?.version === "string" ? receipt.version : "",
+      digest: "",
+    });
+  }
+
   interface ActivityRow {
     id: string;
     title: string;
@@ -654,7 +672,9 @@
           .join(" · "),
         state: job.state,
         time: job.updated_at || job.created_at,
-        detail: job.error || job.message || undefined,
+        detail:
+          updateResultText(job, receipt) ??
+          (job.error || job.message || undefined),
         session: false,
       };
     });
@@ -1166,9 +1186,10 @@
                     {/if}
                   {:else if !serverAccessLoading && !terminalEnabled}
                     <span class="text-xs text-muted-foreground">
-                      {serverAccess?.application_terminal.reason
-                        ? stateLabel(serverAccess.application_terminal.reason)
-                        : tr("ui.serverAccessActions.terminalAccessIsUnavailable")}
+                      {terminalFactText(
+                        serverAccess?.application_terminal.reason ?? "",
+                      ) ||
+                        tr("ui.serverAccessActions.terminalAccessIsUnavailable")}
                     </span>
                   {/if}
                 </div>

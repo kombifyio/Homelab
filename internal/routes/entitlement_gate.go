@@ -2,13 +2,8 @@ package routes
 
 import (
 	"context"
-	"encoding/json"
-	"net/http"
 	"time"
 
-	"github.com/kombifyio/homelab/internal/gocommon/denial"
-	ksapi "github.com/kombifyio/homelab/pkg/api"
-	"github.com/kombifyio/homelab/pkg/httpx"
 	"github.com/kombifyio/homelab/pkg/middleware"
 )
 
@@ -103,31 +98,4 @@ func entitlementGateOrHosted(gate EntitlementGate) EntitlementGate {
 		return hostedEntitlementGate{}
 	}
 	return gate
-}
-
-// writeEntitlementDenial writes the 403 client-error-envelope/v1 for a missing
-// commercial entitlement and returns httpx.ErrResponseWritten.
-func writeEntitlementDenial(e *httpx.Event, capability, required string) error {
-	env := denial.Envelope{
-		ErrorCode: "entitlement_required", ReasonCode: "missing_entitlement", Capability: capability,
-		RequiredFeatures: []string{required}, MissingFeatures: []string{required},
-		UserGuidance: denial.UserGuidance{
-			Title:     "Your plan does not include this action",
-			Body:      "This action needs an entitlement your account does not hold.",
-			NextSteps: []string{"Upgrade to a plan that includes it, or ask your organization owner for access."},
-		},
-	}
-	raw, err := json.Marshal(env)
-	if err != nil {
-		return httpx.Reject(e, http.StatusInternalServerError, ksapi.ErrCodeInternal, "Entitlement check unavailable", nil)
-	}
-	var payload map[string]any
-	if err := json.Unmarshal(raw, &payload); err != nil {
-		return httpx.Reject(e, http.StatusInternalServerError, ksapi.ErrCodeInternal, "Entitlement check unavailable", nil)
-	}
-	payload["error"] = map[string]any{"code": ksapi.ErrCodeForbidden, "message": env.UserGuidance.Title, "details": map[string]any{"reason": env.ReasonCode}}
-	if err := e.JSON(http.StatusForbidden, payload); err != nil {
-		return err
-	}
-	return httpx.ErrResponseWritten
 }

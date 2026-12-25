@@ -132,7 +132,9 @@ func (c *runtimeConvergence) converge(ctx context.Context, cfg agentpkg.StackKit
 		state.NextAttempt = clock().UTC().Add(min(delay, 24*time.Hour))
 		state.Outcome = "refused_or_unknown"
 		if err := writeJSONAtomic(recordPath, state, 0600); err != nil {
-			return zero, fmt.Errorf("%w; persist runtime retry: %v", cause, err)
+			// Still a retry: on a full disk the installed release keeps
+			// answering, which is how the owner finds what fills it.
+			cause = fmt.Errorf("%w; persist runtime retry: %v", cause, err)
 		}
 		return zero, &runtimeRetry{After: state.NextAttempt, Cause: cause}
 	}
@@ -209,6 +211,7 @@ func (c *runtimeConvergence) converge(ctx context.Context, cfg agentpkg.StackKit
 		defer file.Close()
 		return guardrelease.VerifyRuntimeBundle(admission.Runtime, file)
 	}
+	cfg.Damaged = description.Damaged
 	if state.SHA256 != "" && description.Valid && description.InstalledDigest != state.SHA256 {
 		// A retained candidate installs only while Homelab still serves it.
 		bundle, err := agentpkg.FetchStackKitRuntimeBundle(ctx, cfg, description.InstalledDigest)

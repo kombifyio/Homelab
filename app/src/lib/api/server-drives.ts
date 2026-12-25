@@ -1,4 +1,5 @@
 import { fetchApi } from "./client";
+import type { DatedAnswer } from "./current-answer";
 
 export type DrivePurpose = "backup" | "media";
 export type DriveSupport =
@@ -48,7 +49,7 @@ export interface MediaFolder {
   change?: "applying" | "failed";
 }
 
-export interface ServerDrives {
+export interface ServerDrives extends DatedAnswer {
   server_id: string;
   support: DriveSupport;
   drives: ServerDrive[];

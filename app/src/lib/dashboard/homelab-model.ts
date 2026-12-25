@@ -364,16 +364,21 @@ export function placementLabel(offering: string | undefined): string {
   return PLACEMENT_LABELS[key] ?? statusLabel(key);
 }
 
-export function nodeRoleLabel(
-  server: DashboardServer,
-  canonical: CanonicalServer | undefined,
-): string {
-  const role = (canonical?.node_role || server.role || "").trim();
+/** The name of a server role in the chosen language, e.g. "Main server". */
+export function serverRoleName(value: string | undefined): string {
+  const role = (value || "").trim();
   if (role === "substrate")
     return tr("ui.managedCreationFlow.proxmoxHypervisor");
   if (!role) return tr("ui.services.node");
   const label = statusLabel(role);
   return label.charAt(0).toUpperCase() + label.slice(1);
+}
+
+export function nodeRoleLabel(
+  server: DashboardServer,
+  canonical: CanonicalServer | undefined,
+): string {
+  return serverRoleName(canonical?.node_role || server.role);
 }
 
 /** A Node's summary tone: a service tone, or `info` while it is on its way. */
@@ -423,7 +428,8 @@ export function nodeStatusSummary(axes: ServerStatusAxes): NodeStatusSummary {
       .filter((axis) => !axis.nominal)
       .map((axis) => axis.tone),
   );
-  const tone = AXIS_TONE_RANK.find(([axisTone]) => tones.has(axisTone))?.[1] ?? "ok";
+  const tone =
+    AXIS_TONE_RANK.find(([axisTone]) => tones.has(axisTone))?.[1] ?? "ok";
   return {
     label: parts.join(" · "),
     tone,
@@ -478,12 +484,7 @@ export function oldestFirst<T extends { addedAt: string }>(
 
 /** The role label of a canonical server, e.g. "Worker" or "Proxmox hypervisor". */
 export function canonicalRole(canonical: CanonicalServer): string {
-  const role = (canonical.node_role || "").trim();
-  if (role === "substrate")
-    return tr("ui.managedCreationFlow.proxmoxHypervisor");
-  if (!role) return tr("ui.services.node");
-  const label = statusLabel(role);
-  return label.charAt(0).toUpperCase() + label.slice(1);
+  return serverRoleName(canonical.node_role);
 }
 
 export function buildNodeViews(

@@ -181,6 +181,9 @@ type serverAccessResponse struct {
 	// "disabled". Disabled revokes direct owner SSH; the Kombify-mediated
 	// browser terminal is governed separately by fresh re-authentication.
 	OwnerSSHAccess string `json:"owner_ssh_access"`
+	// AgentLogins are the principals the owner's SSH CA trust gives the agent
+	// logins of this server (StackKits ADR-0057, ADR-0058).
+	AgentLogins map[string][]string `json:"agent_logins,omitempty"`
 	// HostTerminal is the server shell, offered only over managed SSH;
 	// ApplicationTerminal is a shell inside one of the server's managed
 	// application containers (design 9.2).
@@ -839,7 +842,7 @@ func (h *serverTerminalHandlers) runTerminal(ctx context.Context, conn *websocke
 // resolveAccess answers the managed SSH identity of a server and its two
 // terminal facts (design 9.2).
 func (h *serverTerminalHandlers) resolveAccess(ctx context.Context, server controlplane.ServerRuntime, ownerID string) serverAccessResponse {
-	result := serverAccessResponse{ServerID: server.ID}
+	result := serverAccessResponse{ServerID: server.ID, AgentLogins: agentLogins(server)}
 	sshReason := h.resolveManagedSSH(ctx, server, ownerID, &result)
 	if !h.relayEnabled(ctx, ownerID) {
 		// Flag off: one fact, exactly as before the Guard terminal existed.

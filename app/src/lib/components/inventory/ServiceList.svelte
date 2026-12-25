@@ -176,6 +176,7 @@
         desiredState={item.desiredState}
         observedState={item.observedState}
         showGrip={false}
+        labels={serviceCardLabels()}
         onOpen={item.onOpen}
         onLogs={item.onLogs}
         onRestart={item.onRestart}

@@ -133,6 +133,40 @@ func ValidApplicationReleaseOperationID(id string) bool {
 	return applicationReleaseOperationPattern.MatchString(id)
 }
 
+// How the Guard settles an application update that was cut off, after its one
+// attempt to take it back: the word, the release operation, the release the
+// server returned to and, after a failure, the reason.
+const (
+	applicationReleaseReturned    = "application_update_returned"
+	applicationReleaseNotReturned = "application_update_not_returned"
+)
+
+// ReleaseReturn is that settlement.
+type ReleaseReturn struct {
+	OperationID, PriorRelease string
+	// Failure is the reason the release was not taken back, or "".
+	Failure string
+}
+
+var releaseReturnPattern = regexp.MustCompile(`\b(application_update_(?:not_)?returned) (release\.[a-z0-9-]+\.[0-9]{8}T[0-9]{6}Z) ([A-Za-z0-9][A-Za-z0-9._-]{0,127})(?: ([A-Za-z0-9][A-Za-z0-9._-]{0,127}))?$`)
+
+// String is the reason in the Guard's result revision.
+func (r ReleaseReturn) String() string {
+	if r.Failure == "" {
+		return applicationReleaseReturned + " " + r.OperationID + " " + r.PriorRelease
+	}
+	return applicationReleaseNotReturned + " " + r.OperationID + " " + r.PriorRelease + " " + r.Failure
+}
+
+// ParseReleaseReturn reads the settlement at the end of a command's error.
+func ParseReleaseReturn(text string) (ReleaseReturn, bool) {
+	match := releaseReturnPattern.FindStringSubmatch(text)
+	if match == nil || !ValidApplicationReleaseOperationID(match[2]) || (match[1] == applicationReleaseNotReturned) != (match[4] != "") {
+		return ReleaseReturn{}, false
+	}
+	return ReleaseReturn{OperationID: match[2], PriorRelease: match[3], Failure: match[4]}, true
+}
+
 // ValidApplicationUseCase reports whether slug is an admissible use case.
 func ValidApplicationUseCase(slug string) bool {
 	return applicationUpdateUseCasePattern.MatchString(slug)

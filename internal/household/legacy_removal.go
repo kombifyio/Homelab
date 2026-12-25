@@ -132,7 +132,7 @@ func (s *Service) RemoveLegacyAccount(ctx context.Context, req LegacyRemoval) ([
 		}
 		held[strings.ToLower(ref.Username)] = true
 	}
-	if err := unbound(bindings, subject, req.Revision); err != nil {
+	if err := unbound(bindings, owner, subject, req.Revision); err != nil {
 		return nil, err
 	}
 	homelab, err := s.Homelabs.GetHomelabByOwner(ctx, tenantID, owner)
@@ -195,7 +195,7 @@ func (s *Service) RemoveLegacyAccount(ctx context.Context, req LegacyRemoval) ([
 		if err != nil {
 			return outcomes, errors.Join(pending, err)
 		}
-		if err := unbound(current, subject, req.Revision); err != nil {
+		if err := unbound(current, owner, subject, req.Revision); err != nil {
 			return outcomes, errors.Join(pending, err)
 		}
 		if err := runtime.RemoveLegacyHouseholdUser(ctx, target, attempt("remove"), matches[0]); err != nil {
@@ -204,14 +204,29 @@ func (s *Service) RemoveLegacyAccount(ctx context.Context, req LegacyRemoval) ([
 		}
 		outcomes = append(outcomes, LegacyOutcome{StackID: stack.ID, Username: matches[0], Result: "removed"})
 	}
+	// The commands name the removed accounts; a person who deleted their account
+	// leaves none of that behind.
+	if store, ok := s.Links.(interface {
+		ForgetErasedHouseholdCommands(ctx context.Context, tenant, owner, subject string, usernames []string) error
+	}); ok && pending == nil {
+		usernames := []string{}
+		for _, outcome := range outcomes {
+			if outcome.Username != "" {
+				usernames = append(usernames, outcome.Username)
+			}
+		}
+		if len(usernames) > 0 {
+			pending = store.ForgetErasedHouseholdCommands(ctx, tenantID, owner, subject, usernames)
+		}
+	}
 	return outcomes, pending
 }
 
 // unbound refuses unless the person's retained binding, if any, has no target
 // and still records this removal's revision.
-func unbound(bindings []controlplane.HouseholdProjectionBinding, subject string, revision uint64) error {
+func unbound(bindings []controlplane.HouseholdProjectionBinding, owner, subject string, revision uint64) error {
 	for _, binding := range bindings {
-		if binding.CloudSubject != subject {
+		if binding.CloudSubject != subject && binding.CloudSubject != controlplane.ErasedHouseholdSubject(owner, subject) {
 			continue
 		}
 		if binding.StackID != "" {

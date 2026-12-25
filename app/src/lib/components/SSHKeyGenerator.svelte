@@ -175,7 +175,7 @@
               type="button"
               onclick={() => (algorithm = algo.value)}
               disabled={!cryptoAvailable}
-              class="w-full p-4 rounded-lg border text-left transition-colors disabled:opacity-50 {algorithm ===
+              class="w-full p-4 rounded-lg border text-start transition-colors disabled:opacity-50 {algorithm ===
               algo.value
                 ? 'bg-primary/10 border-primary/50'
                 : 'bg-card border-border hover:border-muted-foreground'}"

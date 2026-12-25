@@ -138,10 +138,32 @@
         "properties",
         "move_status"
       ]
+    },
+    {
+      "go": "internal/routes/server_restore_point.go",
+      "struct": "serverRestorePoint",
+      "schemaPath": [
+        "ServerRestorePoint"
+      ]
+    },
+    {
+      "go": "internal/routes/server_restore_point.go",
+      "struct": "serverRestorePointCreate",
+      "schemaPath": [
+        "ServerRestorePoint",
+        "properties",
+        "create"
+      ]
+    },
+    {
+      "go": "internal/routes/server_restore_point.go",
+      "struct": "serverRestorePointAccepted",
+      "schemaPath": [
+        "ServerRestorePointAccepted"
+      ]
     }
   ],
   "undocumentedRoutes": [
-    "GET /api/internal/stacks/{id}/ingress",
     "GET /api/v1/activity",
     "GET /api/v1/auth/cloud-link/callback",
     "GET /api/v1/auth/cloud-link/status",

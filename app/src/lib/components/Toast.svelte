@@ -91,7 +91,7 @@
       </div>
       <button
         type="button"
-        class="text-muted-foreground hover:text-foreground transition-colors rounded-md p-0.5 hover:bg-muted -mr-1 -mt-1"
+        class="text-muted-foreground hover:text-foreground transition-colors rounded-md p-0.5 hover:bg-muted -me-1 -mt-1"
         onclick={() => toasts.remove(toast.id)}
         aria-label={tr("ui.toast.dismiss")}
       >

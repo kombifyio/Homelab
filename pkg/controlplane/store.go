@@ -390,6 +390,11 @@ type JobStore interface {
 	// no-op conflict when the job is missing or no longer pending, so a payload
 	// write can never overwrite a running execution's state.
 	SetJobPayload(ctx context.Context, tenantID, jobID string, payload map[string]any) error
+	// ClaimPendingJob, EndPendingJob and ReleaseInterruptedStack recover the
+	// pending jobs of a process that is gone (job_pending_recovery.go).
+	ClaimPendingJob(ctx context.Context, claim PendingJobClaim) error
+	EndPendingJob(ctx context.Context, req EndPendingJobRequest) error
+	ReleaseInterruptedStack(ctx context.Context, tenantID, stackID, jobID string) error
 	StartJob(ctx context.Context, tenantID, jobID string, at time.Time) (*Job, error)
 	CompleteJob(ctx context.Context, tenantID, jobID string, result map[string]any, at time.Time) (*Job, error)
 	FailJob(ctx context.Context, tenantID, jobID string, message, details string, at time.Time) (*Job, error)

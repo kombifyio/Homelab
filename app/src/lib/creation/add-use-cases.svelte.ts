@@ -7,6 +7,7 @@
  * changed and the updated recommendation is shown to be confirmed again.
  */
 import { parseApiError } from "#lib/api/errors.js";
+import { homeChangeRefusal } from "#lib/support/plan.js";
 import type { WizardRunResponse } from "#lib/api/wizardRuns.js";
 import type {
   LayoutRecommendationAcceptance,
@@ -28,7 +29,7 @@ export interface AddUseCasesNotice {
   body: string;
   details?: string;
   /** The way out the notice carries (open the homelab to finish the last change). */
-  action?: { href: string; label: string };
+  action?: { href: string; label: string; beside?: boolean };
 }
 
 export class AddUseCasesRun {
@@ -110,6 +111,14 @@ export class AddUseCasesRun {
       parsed.details && typeof parsed.details === "object"
         ? (parsed.details as { reason_code?: unknown })
         : undefined;
+    const refused = homeChangeRefusal(parsed);
+    if (refused)
+      return {
+        tone: "info",
+        title: tr("layout.addUseCases.failed.title"),
+        body: refused.message,
+        action: refused.action ?? undefined,
+      };
     // A failed change of a Modern Homelab is finished by its retry on the
     // dashboard before another change starts; nothing changed.
     if (

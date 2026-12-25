@@ -15,6 +15,7 @@ import (
 	"context"
 	"errors"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -59,11 +60,22 @@ type entry[T any] struct {
 	previous *answer[T]
 	// stale marks an answer that may predate a change; guarded by Group.mu.
 	stale bool
+	// begun is set before compute reads anything.
+	begun atomic.Bool
 }
 
 type answer[T any] struct {
 	value   T
 	settled time.Time
+}
+
+// Answer is a value with its age.
+type Answer[T any] struct {
+	Value T
+	// At is when the computation of Value ended.
+	At time.Time
+	// Refreshing marks a value served while a newer one is computed.
+	Refreshing bool
 }
 
 // New returns a Group with the given options.
@@ -79,50 +91,77 @@ func New[T any](opts Options) *Group[T] {
 // reader that gives up neither cancels it for the others nor makes the next
 // read start over.
 func (g *Group[T]) Do(ctx context.Context, key string, compute func(context.Context) (T, error)) (T, error) {
-	var zero T
+	current, err := g.DoTimed(ctx, key, compute)
+	return current.Value, err
+}
+
+// DoTimed is Do for a reader that tells the age of the answer it got.
+func (g *Group[T]) DoTimed(ctx context.Context, key string, compute func(context.Context) (T, error)) (Answer[T], error) {
+	return g.do(ctx, key, false, compute)
+}
+
+// DoNow waits for a computation that begins after this call, for a reader
+// about to change something that depends on the answer. It takes neither an
+// answer from before nor Options.Wait; other readers keep the last answer
+// meanwhile.
+func (g *Group[T]) DoNow(ctx context.Context, key string, compute func(context.Context) (T, error)) (Answer[T], error) {
+	return g.do(ctx, key, true, compute)
+}
+
+func (g *Group[T]) do(ctx context.Context, key string, readNow bool, compute func(context.Context) (T, error)) (Answer[T], error) {
 	if g == nil {
-		return compute(ctx)
+		value, err := compute(ctx)
+		return Answer[T]{Value: value, At: time.Now()}, err
 	}
 	now := time.Now()
 	g.mu.Lock()
 	current := g.entries[key]
-	if current == nil || current.stale || current.expired(now, g.opts) {
-		var after <-chan struct{}
-		next := &entry[T]{done: make(chan struct{})}
-		if current != nil {
-			if current.stale && !current.isSettled() {
-				// A computation that may predate a change keeps running; its
-				// replacement starts once it ends, so one key never has two.
-				after = current.done
-			} else if !current.stale {
-				next.previous = current.lastSuccess()
-			}
-		}
-		g.entries[key] = next
-		g.pruneLocked(now)
-		go next.run(context.WithoutCancel(ctx), after, g.opts, compute)
-		current = next
+	if current == nil || current.stale || current.expired(now, g.opts) || (readNow && current.begun.Load()) {
+		current = g.startLocked(ctx, key, current, now, compute)
 	}
-	stale := current.staleAnswer(now, g.opts)
+	var stale *answer[T]
+	if !readNow {
+		stale = current.staleAnswer(now, g.opts)
+	}
 	g.mu.Unlock()
 	if stale != nil {
-		return stale.value, nil
+		return Answer[T]{Value: stale.value, At: stale.settled, Refreshing: true}, nil
 	}
 
 	var timeout <-chan time.Time
-	if g.opts.Wait > 0 {
+	if g.opts.Wait > 0 && !readNow {
 		timer := time.NewTimer(g.opts.Wait)
 		defer timer.Stop()
 		timeout = timer.C
 	}
 	select {
 	case <-current.done:
-		return current.value, current.err
+		return Answer[T]{Value: current.value, At: current.settled}, current.err
 	case <-timeout:
-		return zero, ErrPending
+		return Answer[T]{Refreshing: true}, ErrPending
 	case <-ctx.Done():
-		return zero, ctx.Err()
+		return Answer[T]{}, ctx.Err()
 	}
+}
+
+// startLocked starts the computation that replaces current.
+func (g *Group[T]) startLocked(ctx context.Context, key string, current *entry[T], now time.Time, compute func(context.Context) (T, error)) *entry[T] {
+	var after <-chan struct{}
+	next := &entry[T]{done: make(chan struct{})}
+	if current != nil {
+		if !current.isSettled() {
+			// A computation that began too early keeps running; its
+			// replacement starts once it ends, so one key never has two.
+			after = current.done
+		}
+		if !current.stale {
+			next.previous = current.lastSuccess()
+		}
+	}
+	g.entries[key] = next
+	g.pruneLocked(now)
+	go next.run(context.WithoutCancel(ctx), after, g.opts, compute)
+	return next
 }
 
 // Forget drops the answer for key after a change, so the next read computes
@@ -171,6 +210,7 @@ func (e *entry[T]) run(ctx context.Context, after <-chan struct{}, opts Options,
 			return
 		}
 	}
+	e.begun.Store(true)
 	e.value, e.err = compute(ctx)
 	e.settled = time.Now()
 }

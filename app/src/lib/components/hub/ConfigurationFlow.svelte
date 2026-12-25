@@ -10,9 +10,15 @@
   import { authHandler } from "#lib/stores/authHandler.svelte.js";
   import { authStore } from "#lib/stores/auth.svelte.js";
   import SessionRenewalPanel from "#lib/components/SessionRenewalPanel.svelte";
-  import { features, loadFeatures } from "#lib/stores/features.js";
+  import {
+    features,
+    homeChangesRefused,
+    loadFeatures,
+  } from "#lib/stores/features.js";
+  import HomeChangeNote from "#lib/components/plan/HomeChangeNote.svelte";
   import { operatorExperience } from "#lib/stores/operatorExperience.svelte.js";
   import { getHomelab } from "#lib/api/homelab.js";
+  import { HomelabAddressError } from "#lib/api/homelabAddress.js";
   import { storedBlockedWizardConfig } from "#lib/wizard/stored-decisions.js";
   import { WizardInputError } from "#lib/wizard/wizardRunRequest.js";
   import {
@@ -26,6 +32,7 @@
   import {
     homelabJoinTargets,
     homelabServerChoices,
+    refusedState,
     type HomelabJoinTarget,
     type HomelabServerChoice,
     type HomelabServerSelection,
@@ -134,7 +141,25 @@
   // pushed, since the step owns the history.
   const TARGET_PREFIX = "server:";
   const currentUrl = $derived(page.shallow?.url ?? page.url);
-  let homelabServers = $state<HomelabServerChoice[]>([]);
+  let enrolledServers = $state<HomelabServerChoice[]>([]);
+  let runningDeployments = $state(new Set<string>());
+  // Without a plan a running homelab takes nothing more; its server stays
+  // visible with the reason, and a new or an empty server stays free.
+  const changeRefused = $derived(refusedState($homeChangesRefused));
+  const homelabServers = $derived(
+    enrolledServers.map((server) =>
+      changeRefused &&
+      server.state === "ready" &&
+      server.deploymentId &&
+      runningDeployments.has(server.deploymentId)
+        ? { ...server, state: changeRefused }
+        : server,
+    ),
+  );
+  const homeRefused = $derived(
+    changeRefused !== undefined &&
+      homelabServers.some((server) => server.state === changeRefused),
+  );
   let deploymentNames = $state(new Map<string, string>());
   let homelabLoading = $state(untrack(() => chooseServer));
   let homelabFailed = $state(false);
@@ -167,6 +192,7 @@
     chosenServer &&
       chosenServer.state === "ready" &&
       !chosenDeployment &&
+      !changeRefused &&
       joinTargets.some((target) => target.id === joinDeploymentId)
       ? joinDeploymentId
       : "",
@@ -206,7 +232,17 @@
         listCanonicalServers(),
         // Without the catalog no join is offered; the rest still works.
         listStackKits().catch((): StackKitInfo[] => []),
+        // What this account may change decides which server comes first.
+        loadFeatures(),
       ]);
+      runningDeployments = new Set(
+        deployments
+          .filter(
+            (deployment) =>
+              (deployment.status ?? deployment.state) === "running",
+          )
+          .map((deployment) => deployment.id),
+      );
       joinTargets = homelabJoinTargets(deployments, kits);
       const stackkits = new Map(
         deployments.map((deployment) => [
@@ -217,7 +253,7 @@
       deploymentNames = new Map(
         deployments.map((deployment) => [deployment.id, deployment.name]),
       );
-      homelabServers = homelabServerChoices(
+      enrolledServers = homelabServerChoices(
         servers,
         (id) => stackkits.get(id) || undefined,
       );
@@ -231,7 +267,9 @@
         (server) => server.id === preferredServerId,
       );
       homelabNotice =
-        !preferredServerId || usable(preferredServerId)
+        !preferredServerId ||
+        usable(preferredServerId) ||
+        (preferred && preferred.state === changeRefused)
           ? ""
           : preferred
             ? tr("wizard.server.homelab.preferredUnavailable", {
@@ -290,6 +328,9 @@
         retry: () => void loadHomelabServers(),
         get joinTargets() {
           return joinTargets;
+        },
+        get joinRefused() {
+          return changeRefused;
         },
         get joinTarget() {
           return joinTarget;
@@ -930,6 +971,14 @@
           title: tr("wizard.error.input.title"),
           message: error.message,
         });
+      } else if (error instanceof HomelabAddressError) {
+        // The answers stay; nothing was created.
+        showCreateError({
+          title: tr("ui.configurationFlow.deploymentFailed"),
+          message: error.message,
+          technical: technicalLines(parsed),
+          retryable: true,
+        });
       } else if (isNetworkError) {
         const apiBase = API_BASE;
         showCreateError({
@@ -1241,6 +1290,9 @@
       {embedded}
     />
   {:else if !holdWizardForSelfDisclosure}
+    {#if homeRefused}
+      <HomeChangeNote class="mb-6" planText={tr("homeChanges.newServerFree")} />
+    {/if}
     <CreationPageFrame
       {process}
       oncreate={handleCreate}
@@ -1248,6 +1300,7 @@
       initialConfig={wizardPrefill}
       {draftKey}
       {homelab}
+      {targetServerId}
       layoutStackId={chosenDeployment}
       layoutReplacement={chosenDeployment ? addRun.replacement : undefined}
       layoutRefresh={addRun.refresh}

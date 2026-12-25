@@ -25,6 +25,7 @@ import { logoTheme } from "#lib/stores/logo-theme.svelte.js";
 
 import {
   formatDate,
+  formatNumber,
   stateLabel,
   tr,
   type MessageKey,
@@ -271,10 +272,7 @@ export function serviceHealthLabel(
     return stateLabel(state);
   }
   const observed = (observedState ?? "").trim().toLowerCase();
-  if (
-    health?.reason_code === "health_not_measured" ||
-    observed === "running"
-  ) {
+  if (health?.reason_code === "health_not_measured" || observed === "running") {
     return stateLabel("not_measured");
   }
   return stateLabel(state || "unknown");
@@ -282,7 +280,13 @@ export function serviceHealthLabel(
 
 /** Managed-service actions the governed endpoint executes today. */
 export type GovernedServiceAction =
-  "start" | "stop" | "restart" | "logs" | "freeze" | "unfreeze" | "update";
+  | "start"
+  | "stop"
+  | "restart"
+  | "logs"
+  | "freeze"
+  | "unfreeze"
+  | "update";
 
 const GOVERNED_ACTIONS: readonly GovernedServiceAction[] = [
   "logs",
@@ -535,8 +539,34 @@ export function serviceCardUpdateClass(
  * placement stations and the update strip ("{to} available · {note}").
  */
 export function serviceCardLabels(): Partial<ServiceLabels> {
-  const statuses = ["running", "degraded", "stopped", "pending", "unknown", "migrating", "update", "frozen", "error"] as const;
-  const actions = ["open", "logs", "start", "stop", "restart", "freeze", "unfreeze", "update", "adopt", "details"] as const;
+  const statuses = [
+    "running",
+    "degraded",
+    "stopped",
+    "pending",
+    "unknown",
+    "migrating",
+    "update",
+    "frozen",
+    "error",
+  ] as const;
+  const actions = [
+    "open",
+    "logs",
+    "start",
+    "stop",
+    "restart",
+    "freeze",
+    "unfreeze",
+    "update",
+    "backup",
+    "restore",
+    "adopt",
+    "terminal",
+    "move",
+    "remove",
+    "details",
+  ] as const;
   return {
     statuses: Object.fromEntries(
       statuses.map((s) => [s, tr(`ui.serviceCards.status.${s}`)]),
@@ -556,6 +586,30 @@ export function serviceCardLabels(): Partial<ServiceLabels> {
       message
         ? tr("ui.serviceCards.update.strip", { to, note: message })
         : tr("ui.serviceCards.update.stripPlain", { from, to }),
+    updateTo: (to) => tr("ui.serviceCards.updateTo", { version: to }),
+    viewDetailsFor: (name) => tr("ui.serviceCards.viewDetailsFor", { name }),
+    placementOf: (place) => tr("ui.serviceCards.placementOf", { place }),
+    migratingPath: (from, to, percent) =>
+      tr("ui.serviceCards.migratingPath", {
+        from,
+        to,
+        percent: formatNumber(percent / 100, { style: "percent" }),
+      }),
+    desiredObserved: (desired, observed) =>
+      tr("ui.serviceCards.desiredObserved", { desired, observed }),
+    desiredObservedAria: (desired, observed) =>
+      tr("ui.serviceCards.desiredObserved", { desired, observed }),
+    adoptHint: tr("ui.serviceCards.adoptHint"),
+    askAi: tr("ui.appSheet.trouble.ask"),
+    noAddress: tr("ui.serviceCards.noAddress"),
+    locked: tr("ui.appSheet.locked"),
+    lockedMessage: tr("ui.serviceCards.lockedMessage"),
+    lockedWhileMigrating: tr("ui.serviceCards.lockedWhileMigrating"),
+    actionStates: {
+      needsApproval: tr("ui.appSheet.stateApproval"),
+      executing: tr("ui.appSheet.stateWorking"),
+      verifying: tr("ui.appSheet.stateChecking"),
+    },
   };
 }
 

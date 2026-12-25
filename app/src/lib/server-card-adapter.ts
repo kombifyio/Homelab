@@ -23,7 +23,7 @@ import {
 } from "#lib/support/server-outcome.js";
 import { isManagedRuntimeServer } from "#lib/managed-runtime-server.js";
 
-import { tr, stateLabel } from "#lib/i18n.svelte.js";
+import { formatNumber, tr, stateLabel } from "#lib/i18n.svelte.js";
 export type DashboardServer = StackOperationServer & {
   /** The StackKit deployment that owns this Node in the combined Home Hub. */
   kit_deployment_id: string;
@@ -153,25 +153,28 @@ export function canonicalServerStatusLabel(server: CanonicalServer): string {
 
 export function formatMetric(metric: StackMetricValue | undefined): string {
   if (!metric || metric.value === undefined || metric.status !== "ok") {
-    return "unknown";
+    return stateLabel("unknown");
   }
   // The agent reports a raw float, so a live card rendered
   // "CPU 1.2345678882817885%" next to a neighbour showing "0%". One decimal
   // is the most precision a utilisation reading carries meaning at, and it
   // keeps the three metric tiles the same width as the numbers move.
-  const value =
-    typeof metric.value === "number" && Number.isFinite(metric.value)
-      ? Number(metric.value.toFixed(1))
-      : metric.value;
-  return `${value}${metric.unit || ""}`;
+  if (typeof metric.value !== "number" || !Number.isFinite(metric.value))
+    return `${metric.value}${metric.unit || ""}`;
+  return metric.unit === "%" || metric.unit === "percent"
+    ? formatNumber(metric.value / 100, {
+        style: "percent",
+        maximumFractionDigits: 1,
+      })
+    : `${formatNumber(metric.value, { maximumFractionDigits: 1 })}${metric.unit || ""}`;
 }
 
 export function formatCapacity(
   value: number | undefined,
   suffix: string,
 ): string {
-  if (!value || value <= 0) return "unknown";
-  return `${Math.round(value)} ${suffix}`;
+  if (!value || value <= 0) return stateLabel("unknown");
+  return `${formatNumber(Math.round(value))} ${suffix}`;
 }
 
 export function serverOSLabel(server: StackOperationServer): string {
@@ -232,17 +235,17 @@ export function serverCardHostname(
 }
 
 export function serverStackKitVariant(server: StackOperationServer): string {
-  if (!server.stackkit) return "deployment unknown";
+  if (!server.stackkit) return stateLabel("unknown");
   const parts = [
     server.stackkit.version,
-    server.stackkit.mode,
+    server.stackkit.mode ? stateLabel(server.stackkit.mode) : "",
     server.stackkit.context,
     server.stackkit.paas,
     server.stackkit.compute_tier,
   ]
     .map((part) => part?.trim())
     .filter(Boolean);
-  parts.push(server.stackkit.state || "state unknown");
+  parts.push(stateLabel(server.stackkit.state));
   return parts.join(" · ");
 }
 
@@ -351,9 +354,9 @@ export function serverAxesFromStates(
 export function serverCardMeta(server: StackOperationServer): string {
   return [
     server.capabilities?.provider,
-    server.role,
+    server.role ? stateLabel(server.role) : "",
     serverOSLabel(server),
-    isManagedRuntimeServer(server) ? "managed runtime" : "",
+    isManagedRuntimeServer(server) ? stateLabel("managed") : "",
   ]
     .filter(Boolean)
     .join(" · ");

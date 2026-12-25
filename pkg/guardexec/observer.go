@@ -166,6 +166,7 @@ func (o *Observer) backupStatus(ctx context.Context) (observation Observation, s
 		args := append(homeArgs(workspace, "backup"), command...)
 		return o.observe(ctx, agentpkg.ReadOnlyRun{Dir: workspace, Args: append(args, "--json"), Timeout: timeout})
 	}
+	var runFailed bool
 	missing := func(status Observation) bool {
 		if status.ExitCode != 0 {
 			reason := stackkitcommand.BackupStatusRefusal(status.Stdout)
@@ -173,7 +174,12 @@ func (o *Observer) backupStatus(ctx context.Context) (observation Observation, s
 		}
 		schedule, err := run(backupReadTimeout, "schedule", "status")
 		absent := err == nil && schedule.Supported && stackkitcommand.BackupScheduleMissing(status.Stdout, schedule.Stdout, time.Now())
-		scheduled = err == nil && schedule.Supported && schedule.ExitCode == 0 && !absent
+		var open bool
+		if open, runFailed = false, false; err == nil && schedule.ExitCode == 0 {
+			open, runFailed = stackkitcommand.ScheduledBackup(status.Stdout, schedule.Stdout, time.Now())
+		}
+		// A backup without a result yet can still fail, so the next question looks.
+		scheduled = err == nil && schedule.Supported && schedule.ExitCode == 0 && !absent && !open
 		return absent
 	}
 	status, err := run(backupReadTimeout, "status")
@@ -184,6 +190,7 @@ func (o *Observer) backupStatus(ctx context.Context) (observation Observation, s
 		if status.ExitCode == 0 {
 			o.recordBackupSetup(false)
 		}
+		status.BackupRunFailed = runFailed
 		return status, scheduled, nil
 	}
 	if (o.mayChange == nil || o.mayChange()) && o.stackKit.BackupEnsureSupported(ctx) && o.backupSetupDue() {
@@ -210,6 +217,7 @@ func (o *Observer) backupStatus(ctx context.Context) (observation Observation, s
 	defer o.mu.Unlock()
 	// One failure can be another command that holds the home, a rollout for example.
 	status.BackupSetupFailed = o.setup.Failed && o.setup.Wait > backupSetupRetry
+	status.BackupRunFailed = runFailed
 	return status, scheduled, nil
 }
 

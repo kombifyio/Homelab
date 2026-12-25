@@ -223,7 +223,7 @@
             <!-- A server without a public address is never shown as chosen. -->
             <button
               type="button"
-              class="rounded-lg border border-border bg-background/80 p-3 text-left transition-colors hover:border-primary/60 disabled:cursor-not-allowed disabled:opacity-60 disabled:hover:border-border {chosen
+              class="rounded-lg border border-border bg-background/80 p-3 text-start transition-colors hover:border-primary/60 disabled:cursor-not-allowed disabled:opacity-60 disabled:hover:border-border {chosen
                 ? 'border-primary bg-primary/5 ring-1 ring-primary/20'
                 : ''}"
               disabled={!server.publicAddressReady}
@@ -311,7 +311,7 @@
       >
         <SlidersHorizontal size={15} aria-hidden="true" />{tr(
           "wizard.advanced.title",
-        )}<ArrowRight size={15} aria-hidden="true" />
+        )}<ArrowRight size={15} class="rtl:rotate-180" aria-hidden="true" />
       </button>
       {#if advancedOpen}
         <div
@@ -355,7 +355,7 @@
     display: flex;
     align-items: flex-start;
     gap: 12px;
-    border-left: 2px solid var(--primary);
+    border-inline-start: 2px solid var(--primary);
     padding: 4px 0 4px 16px;
     color: var(--muted-foreground);
     font-size: 13px;

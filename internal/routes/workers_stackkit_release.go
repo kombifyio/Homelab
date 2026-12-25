@@ -95,7 +95,11 @@ func (h workerRouteHandlers) serveSelfHostedStackKitRuntime(e *httpx.Event) erro
 	if release, releaseErr := jobs.CachedTargetStackKitRelease(); releaseErr == nil && release != nil {
 		published = release.Receipt().Version
 	}
-	if installed := strings.Trim(strings.TrimSpace(e.Request.Header.Get("If-None-Match")), `"`); h.withheldStackKitsRuntime(e, published, installed, artifact.sha256) {
+	repaired, refused := h.repairStackKitsRuntime(e, published)
+	if refused {
+		return nil
+	}
+	if installed := strings.Trim(strings.TrimSpace(e.Request.Header.Get("If-None-Match")), `"`); !repaired && h.withheldStackKitsRuntime(e, published, installed, artifact.sha256) {
 		e.Response.Header().Set("ETag", `"`+installed+`"`)
 		e.Response.Header().Set(agentBinaryChecksumHeader, installed)
 		e.Response.WriteHeader(http.StatusNotModified)

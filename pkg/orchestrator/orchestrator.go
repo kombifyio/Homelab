@@ -21,6 +21,7 @@ import (
 	"github.com/kombifyio/homelab/pkg/jobs"
 	"github.com/kombifyio/homelab/pkg/kombifywallet"
 	"github.com/kombifyio/homelab/pkg/logger"
+	"github.com/kombifyio/homelab/pkg/meenrollment"
 	"github.com/kombifyio/homelab/pkg/monthlyruntime"
 	"github.com/kombifyio/homelab/pkg/nodehandoff"
 	"github.com/kombifyio/homelab/pkg/originca"
@@ -121,6 +122,9 @@ type Orchestrator struct {
 	applicationMoveNotices notifications.ProductEventEnqueuer
 	// homeRestore lets a deploy bring a lost home back from its copy.
 	homeRestore jobs.HomeRestoreAuthority
+	// addressEnrollment is nil on an installation that gives no kombify.me
+	// addresses to homes on a person's own server.
+	addressEnrollment *meenrollment.Service
 	// homeRestoreSweep brings the open restores on.
 	homeRestoreSweep func(context.Context)
 	now              func() time.Time
@@ -132,10 +136,13 @@ type Orchestrator struct {
 	// jobPersistGuards orders this process's durable writes per job
 	// (jobPersistGuard).
 	jobPersistGuards sync.Map
-	durableResumeMu  sync.Mutex
-	ctx              context.Context
-	cancel           context.CancelFunc
-	wg               sync.WaitGroup // Track active goroutines for graceful shutdown
+	// pendingRefusals remembers which waiting jobs the recovery pass has
+	// already reported as not runnable.
+	pendingRefusals sync.Map
+	durableResumeMu sync.Mutex
+	ctx             context.Context
+	cancel          context.CancelFunc
+	wg              sync.WaitGroup // Track active goroutines for graceful shutdown
 }
 
 // stackLockTable serializes lifecycle dispatch per stack without serializing
@@ -198,6 +205,9 @@ type Config struct {
 	// RemoteCopies records the copy a paid plan adds to a home's backup.
 	// Without it no backup job runs.
 	RemoteCopies jobs.RemoteCopyLedger
+	// RestoreChecks admits a scheduled restore test right before it writes its
+	// copy. Nil lets none run.
+	RestoreChecks jobs.RestoreCheckGate
 	// BackupDecommissioner revokes the off-site backup token of a destroyed
 	// stack and starts its retention clock.
 	BackupDecommissioner jobs.BackupDecommissioner
@@ -446,6 +456,8 @@ func (o *Orchestrator) provisionConfig(actions jobs.RuntimeActions) *jobs.Provis
 		AdvancedIssuer:               o.cfg.AdvancedIssuer,
 		BackupNodeResolver:           o.resolveBackupNode,
 		BackupDecommissioner:         o.cfg.BackupDecommissioner,
+		OwnHomeAddress:               o.ownHomeAddress,
+		AddressRelease:               o.ReleaseAddress,
 		OriginCertificates:           o.cfg.OriginCertificates,
 		NoWorkspaceDestroyReconciler: o.reconcileNoWorkspaceDestroy,
 		OfflineServerRetirer:         o.retireOfflineServer,
@@ -2100,6 +2112,11 @@ func (o *Orchestrator) DestroyStackWithOptions(stackID string, opts ProvisionSta
 	destroyResult := map[string]any{}
 	if managedRuntimeDecommissionRequired {
 		destroyResult[managedDecommissionRecoveryMarkerKey] = managedProviderDecommissionRecoveryMarker(stack.tenantID, stack.id)
+	}
+	if address := jobs.OwnHomeAddress(stack.config); address != "" {
+		// What the removal has to close is known from the homelab itself, not
+		// from the servers it still finds.
+		destroyResult[jobs.OwnHomeAddressResultField] = address
 	}
 	// Cancel process-local work first, then retire every durable pending offer
 	// for this exact tenant/stack. Running work deliberately keeps its execution

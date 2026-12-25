@@ -201,6 +201,68 @@ type HostActionReceipt struct {
 	StateAfter  string `json:"state_after"`
 }
 
+// HostStateUnknown stands for a state outside the closed set, so a node cannot
+// put free text into a code.
+const HostStateUnknown = "unknown"
+
+const (
+	hostStateBeforePrefix = "state-before-"
+	hostStateAfterPrefix  = "state-after-"
+)
+
+type hostStateKind int
+
+const (
+	hostStateOther hostStateKind = iota
+	hostStateRunning
+	hostStateStopped
+)
+
+// hostStates are the systemd and Docker container states a receipt can name,
+// and whether the object runs in each.
+var hostStates = map[string]hostStateKind{
+	"active": hostStateRunning, "activating": hostStateRunning, "reloading": hostStateRunning, "refreshing": hostStateRunning,
+	"inactive": hostStateStopped, "failed": hostStateStopped, "deactivating": hostStateStopped, "maintenance": hostStateOther,
+	"running": hostStateRunning, "restarting": hostStateRunning, "exited": hostStateStopped, "created": hostStateStopped,
+	"paused": hostStateOther, "removing": hostStateOther, "dead": hostStateOther,
+}
+
+// ClosedHostState is the state itself when systemd or Docker knows it,
+// otherwise HostStateUnknown.
+func ClosedHostState(state string) string {
+	if _, ok := hostStates[state]; ok {
+		return state
+	}
+	return HostStateUnknown
+}
+
+// HostStateRuns says whether a unit or container runs in this state. known is
+// false for a state that is neither running nor stopped, such as paused.
+func HostStateRuns(state string) (running, known bool) {
+	kind := hostStates[state]
+	return kind == hostStateRunning, kind != hostStateOther
+}
+
+// StateCodes are the closed evidence codes of the states before and after the
+// action, for example state-before-active and state-after-inactive.
+func (r HostActionReceipt) StateCodes() []string {
+	return []string{hostStateBeforePrefix + ClosedHostState(r.StateBefore), hostStateAfterPrefix + ClosedHostState(r.StateAfter)}
+}
+
+// HostStatesFromCodes reads the states StateCodes wrote; ok is false when the
+// codes do not carry both.
+func HostStatesFromCodes(codes []string) (before, after string, ok bool) {
+	for _, code := range codes {
+		if state, found := strings.CutPrefix(code, hostStateBeforePrefix); found {
+			before = state
+		}
+		if state, found := strings.CutPrefix(code, hostStateAfterPrefix); found {
+			after = state
+		}
+	}
+	return before, after, before != "" && after != ""
+}
+
 // HostJournalEntry is one journal record of a unit. Message and Identifier are
 // written by the unit, so they are untrusted content; the Guard redacts them
 // before they leave the node.

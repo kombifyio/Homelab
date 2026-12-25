@@ -15,6 +15,8 @@ import (
 
 	"github.com/kombifyio/homelab/internal/gocommon/servicecall"
 
+	"github.com/kombifyio/homelab/pkg/config"
+	"github.com/kombifyio/homelab/pkg/logger"
 	"github.com/kombifyio/homelab/pkg/serviceauth"
 )
 
@@ -49,19 +51,28 @@ type administrationEntitlements struct {
 	client *servicecall.Client
 }
 
+// hostedServiceIdentityMissing reports a hosted Homelab without its own signing
+// key. A self-hosted Homelab and local development need none.
+func hostedServiceIdentityMissing(cfg *config.Config) bool {
+	return hostedRuntime(cfg) && !cfg.IsLocal() && !serviceauth.CanSign("")
+}
+
+// reportHostedServiceIdentity names the missing setting once at start: without
+// it no other kombify service accepts a call, and what depends on one is off.
+func reportHostedServiceIdentity(cfg *config.Config, log *logger.Logger) {
+	if hostedServiceIdentityMissing(cfg) {
+		log.Error("service_identity_unavailable",
+			"missing_setting", servicecall.EnvEd25519PrivateKey,
+			"off", "signed calls to other kombify services: membership entitlements, own server orders, managed recovery, managed lease renewal, server owner projection")
+	}
+}
+
 // newAdministrationEntitlements builds the reader from the process service
-// identity (SERVICE_AUTH_SECRET or the Ed25519 key) and
+// identity (its own Ed25519 key) and
 // HOMELAB_ADMINISTRATION_URL (default the production Administration). It
 // returns nil when the process cannot sign, so no grant is ever derived without
 // the projection.
 func newAdministrationEntitlements() cloudEntitlementReader {
-	if serviceauth.Check() != nil {
-		return nil
-	}
-	secret := strings.TrimSpace(os.Getenv("SERVICE_AUTH_SECRET"))
-	if !serviceauth.CanSign(secret) {
-		return nil
-	}
 	base := strings.TrimRight(strings.TrimSpace(os.Getenv("HOMELAB_ADMINISTRATION_URL")), "/")
 	if base == "" {
 		base = defaultAdministrationURL
@@ -69,17 +80,12 @@ func newAdministrationEntitlements() cloudEntitlementReader {
 	if !strings.HasPrefix(base, "https://") && !strings.HasPrefix(base, "http://127.0.0.1:") && !strings.HasPrefix(base, "http://localhost:") {
 		return nil
 	}
-	cfg, err := serviceauth.Apply(servicecall.Config{
+	client, err := serviceauth.NewOwnKeyClient(servicecall.Config{
 		ServiceName: "homelab",
 		Target:      "administration",
 		Scope:       administrationCurrentScope,
-		Secret:      secret,
 		TokenTTL:    30 * time.Second,
 	})
-	if err != nil {
-		return nil
-	}
-	client, err := servicecall.NewClient(cfg)
 	if err != nil {
 		return nil
 	}

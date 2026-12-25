@@ -230,7 +230,7 @@
     }
 
     if (isSecretRequired() && !credential?.id && !secret.trim()) {
-      error = `${getSecretLabel()} is required`;
+      error = tr("ui.credentialForm.fieldRequired", { field: getSecretLabel() });
       return;
     }
 
@@ -288,7 +288,7 @@
         <button
           type="button"
           onclick={() => (walletArea = area.value)}
-          class="p-3 rounded-lg border text-left transition-colors {walletArea ===
+          class="p-3 rounded-lg border text-start transition-colors {walletArea ===
           area.value
             ? 'bg-primary/10 border-primary/50 text-primary'
             : 'bg-card border-border text-muted-foreground hover:border-muted-foreground'}"
@@ -332,12 +332,12 @@
           type="button"
           onclick={() => (kind = type.value)}
           disabled={Boolean(credential?.id)}
-          class="p-3 rounded-lg border text-left transition-colors {kind ===
+          class="p-3 rounded-lg border text-start transition-colors {kind ===
           type.value
             ? 'bg-primary/10 border-primary/50 text-primary'
             : 'bg-card border-border text-muted-foreground hover:border-muted-foreground'}"
         >
-          <span class="text-xs font-mono mr-2 px-1.5 py-0.5 rounded bg-muted"
+          <span class="text-xs font-mono me-2 px-1.5 py-0.5 rounded bg-muted"
             >{type.abbr}</span
           >
           <span class="text-sm">{type.label}</span>

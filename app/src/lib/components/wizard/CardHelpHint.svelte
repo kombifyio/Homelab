@@ -71,7 +71,7 @@
     <div
       data-kx="plate"
       role="tooltip"
-      class="!pointer-events-none absolute left-0 top-full z-30 mt-2 w-[min(18rem,calc(100vw-3rem))] rounded-lg p-4 shadow-xl"
+      class="!pointer-events-none absolute start-0 top-full z-30 mt-2 w-[min(18rem,calc(100vw-3rem))] rounded-lg p-4 shadow-xl"
     >
       <p class="text-sm text-foreground">{helpText}</p>
       {#if helpTip}

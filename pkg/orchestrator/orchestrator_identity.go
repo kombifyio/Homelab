@@ -207,24 +207,40 @@ func (o *Orchestrator) RunStackKitIdentityCommand(ctx context.Context, request S
 	return result, nil
 }
 
+// CheckStackKitIdentityConnection returns ErrIdentityServerOffline when the
+// identity runtime of an Owner's deployment is known to be offline. It performs
+// no node effect.
+func (o *Orchestrator) CheckStackKitIdentityConnection(ctx context.Context, tenantID, ownerID, deploymentID string) error {
+	stack, binding, err := o.ownedIdentityRuntime(ctx, tenantID, ownerID, deploymentID)
+	if err != nil {
+		return err
+	}
+	return o.identityControllerConnection(ctx, stack, binding)
+}
+
 // SupportsOwnerRecovery reports whether the identity runtime of an Owner's
 // deployment can set up recovery without a terminal. It performs no node effect.
 func (o *Orchestrator) SupportsOwnerRecovery(ctx context.Context, tenantID, ownerID, deploymentID string) (bool, error) {
-	if o == nil {
-		return false, ErrStackKitLifecycleUnavailable
-	}
-	stack, err := o.findStackForJob(ctx, deploymentID, ProvisionStackOptions{RequestContext: ctx, TenantID: tenantID, OwnerID: ownerID})
-	if err != nil {
-		return false, err
-	}
-	if stack.tenantID != tenantID || stack.ownerID != ownerID {
-		return false, controlplane.ErrNotFound
-	}
-	binding, err := o.identityRuntimeAgentBinding(ctx, stack)
+	stack, binding, err := o.ownedIdentityRuntime(ctx, tenantID, ownerID, deploymentID)
 	if err != nil {
 		return false, err
 	}
 	return o.guardSupportsOwnerRecovery(ctx, stack, binding)
+}
+
+func (o *Orchestrator) ownedIdentityRuntime(ctx context.Context, tenantID, ownerID, deploymentID string) (*orchestratorStack, stackKitLifecycleAgentBinding, error) {
+	if o == nil {
+		return nil, stackKitLifecycleAgentBinding{}, ErrStackKitLifecycleUnavailable
+	}
+	stack, err := o.findStackForJob(ctx, deploymentID, ProvisionStackOptions{RequestContext: ctx, TenantID: tenantID, OwnerID: ownerID})
+	if err != nil {
+		return nil, stackKitLifecycleAgentBinding{}, err
+	}
+	if stack.tenantID != tenantID || stack.ownerID != ownerID {
+		return nil, stackKitLifecycleAgentBinding{}, controlplane.ErrNotFound
+	}
+	binding, err := o.identityRuntimeAgentBinding(ctx, stack)
+	return stack, binding, err
 }
 
 func (o *Orchestrator) guardSupportsOwnerRecovery(ctx context.Context, stack *orchestratorStack, binding stackKitLifecycleAgentBinding) (bool, error) {

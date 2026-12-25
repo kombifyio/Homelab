@@ -75,6 +75,11 @@ const postureColumns = `tenant_id, worker_id, server_id, owner_subject_id, displ
 	guard_mode, guard_update_state, guard_update_version, guard_deny_mutations, guard_observed_at,
 	verify_requested_at, verify_request_id, verify_unechoed, created_at, updated_at, power_state, power_reported_at, backup_photo_evidence`
 
+// photosUnusable is kept instead of the libraries when a report named some that
+// could not be used. A revision that expects a list reads it as no libraries, as
+// it did before.
+const photosUnusable = `{"unusable":true}`
+
 type scanner interface{ Scan(dest ...any) error }
 
 func timePtr(value sql.NullTime) *time.Time {
@@ -120,6 +125,9 @@ func scanPosture(row scanner) (*Posture, error) {
 		var rows []PhotoLibrary
 		if json.Unmarshal(photos, &rows) == nil {
 			p.Backup.PhotoLibraries = rows
+		} else {
+			// photosUnusable, or anything else that is no list of libraries.
+			p.Backup.PhotosUnusable = true
 		}
 	}
 	if len(power) > 0 {
@@ -244,7 +252,9 @@ func (s *PostgresStore) ApplyReport(ctx context.Context, write ReportWrite) (boo
 			backup = MergeBackup(current.Backup, *write.Backup)
 		}
 		var photos any
-		if len(backup.PhotoLibraries) > 0 {
+		if backup.PhotosUnusable {
+			photos = photosUnusable
+		} else if len(backup.PhotoLibraries) > 0 {
 			raw, err := json.Marshal(backup.PhotoLibraries)
 			if err != nil {
 				return err

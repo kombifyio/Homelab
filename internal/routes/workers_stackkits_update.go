@@ -87,6 +87,16 @@ func (h workerRouteHandlers) setStackKitsUpdateBehavior(e *httpx.Event) error {
 		!controlplane.ValidUpdateSetting(request.Behavior, request.ApplicationWindow) {
 		return httpx.BadRequest(e, "Use ask, automatic or with_stackkits_releases. Only automatic accepts an application_window with sorted ISO days, distinct HH:mm times and an IANA time zone.", nil)
 	}
+	if request.Behavior == controlplane.StackKitsUpdateAutomatic {
+		// This setting starts every later update without a click, not only the
+		// security updates that need no plan.
+		if refusal := tenantguard.RequireChangePlan(e.Request.Context(), tenantID, ownerID); refusal != nil {
+			if _, readErr := h.stackKitsUpdates.StackKitsUpdate(e.Request.Context(), tenantID, ownerID, workerID); readErr != nil {
+				return stackKitsUpdateFailure(e, readErr)
+			}
+			return refusal
+		}
+	}
 	view, err := h.stackKitsUpdates.SetStackKitsUpdateBehavior(e.Request.Context(), tenantID, ownerID, workerID, request.Behavior, request.ApplicationWindow)
 	if err != nil {
 		return stackKitsUpdateFailure(e, err)

@@ -6,6 +6,7 @@
  */
 
 import { fetchApi } from "./client";
+import { parseApiError } from "./errors";
 
 // ============================================================================
 // Types
@@ -79,7 +80,7 @@ export async function listWorkers(): Promise<Worker[]> {
     const res = await fetchApi<Worker[]>("/api/v1/workers");
     return res.data;
   } catch (err) {
-    if (err instanceof Error && /\b404\b/.test(err.message)) {
+    if (parseApiError(err).status === 404) {
       return [];
     }
     throw err;

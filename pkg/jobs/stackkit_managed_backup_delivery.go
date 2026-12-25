@@ -157,9 +157,9 @@ func deliverManagedBackupTarget(ctx context.Context, sender StackKitCommandSende
 	if authorityKey != "" {
 		// The Wallet signs what it delivers and seals only to a node that
 		// pinned its key. Pinning the same key again is a no-op on the node.
-		if version := release.Receipt().Version; !stackkitcommand.ReleaseAtLeast(version, stackkitcommand.MinWalletAIProviderRelease) {
+		if version := AddressedStackKitVersion(ctx, base.TenantID, base.AgentID, release); !stackkitcommand.ReleaseAtLeast(version, stackkitcommand.MinWalletAIProviderRelease) {
 			return ManagedBackupNodeBinding{}, &typedStackKitOperationError{Operation: operation, CommandID: jobID + "-" + operation,
-				Err: fmt.Errorf("managed backup delivery through the kombify Wallet needs StackKits %s or newer; this installation pins %s", stackkitcommand.MinWalletAIProviderRelease, version)}
+				Err: fmt.Errorf("managed backup delivery through the kombify Wallet needs StackKits %s or newer; this server runs %s", stackkitcommand.MinWalletAIProviderRelease, version)}
 		}
 		pin := deliveryRequest(base, stackKitStepHostDeliveryRecipient)
 		pin.RecipientChallenge, pin.DeliveryAuthorityKey, pin.DeliveryAuthorityKeyID = challenge, authorityKey, authorityKeyID

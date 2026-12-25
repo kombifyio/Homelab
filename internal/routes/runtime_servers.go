@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/kombifyio/homelab/internal/portinventory"
+	"github.com/kombifyio/homelab/internal/readcoalesce"
 	"github.com/kombifyio/homelab/internal/routes/tenantguard"
 	ksapi "github.com/kombifyio/homelab/pkg/api"
 	"github.com/kombifyio/homelab/pkg/controlplane"
@@ -78,12 +79,19 @@ type ServerRuntimeRouteConfig struct {
 	// Drives serves GET and POST /api/v1/servers/{serverId}/drives. Nil leaves
 	// them unregistered.
 	Drives *ServerDriveRouteConfig
+	// HomeAddress serves GET and POST /api/v1/servers/{serverId}/home-address.
+	// Nil leaves them unregistered.
+	HomeAddress *ServerHomeAddressRouteConfig
 	// BindingRepair registers POST /api/v1/servers/{serverId}/binding-repair
 	// and advertises re_pair. Nil leaves both absent.
 	BindingRepair BindingRepairMinter
 	// Home serves the StackKits home a server reports and registers
 	// POST /api/v1/servers/{serverId}/home. Nil leaves both absent.
 	Home *ServerHomeRouteConfig
+	// RestorePoints serves GET and POST /api/v1/servers/{serverId}/restore-point
+	// and adds the newest restore point to the maintenance impact. Nil leaves
+	// the routes unregistered and the impact's restore point unknown.
+	RestorePoints *ServerRestorePointRouteConfig
 }
 
 // ServerWalletWithdrawer withdraws a detached server's node from the owner's
@@ -140,6 +148,9 @@ type serverRuntimeHandlers struct {
 	network                 *ServerNetworkRouteConfig
 	hostOps                 *serverHostOperationsHandlers
 	drives                  *ServerDriveRouteConfig
+	// driveReads keeps the last state each server reported of its drives.
+	driveReads *readcoalesce.Group[serverDriveState]
+	homeAddress             *ServerHomeAddressRouteConfig
 	// availabilityReader and availabilityConfirmer back the node availability
 	// routes. They are the canonical server store itself; a store that cannot
 	// serve a windowed transition read or the confirmation write leaves the
@@ -160,6 +171,9 @@ type serverRuntimeHandlers struct {
 	appliedStates controlplane.AppliedStateReader
 	// home backs the home projection and its confirmation route.
 	home *ServerHomeRouteConfig
+	// restorePoints backs the restore point routes and the restore point of
+	// the maintenance impact.
+	restorePoints *ServerRestorePointRouteConfig
 }
 
 type serverRuntimeResponse struct {
@@ -313,7 +327,7 @@ func RegisterServerRuntimeRoutes(r *httpx.Router, cfg ServerRuntimeRouteConfig) 
 		cfg.Now = func() time.Time { return time.Now().UTC() }
 	}
 	_, reachControl := cfg.Reach.(ServerReachControl)
-	if (cfg.Detacher != nil || cfg.Maintenance != nil || cfg.Posture != nil || reachControl || cfg.Network != nil || cfg.HostOperations != nil || cfg.Drives != nil || cfg.Home != nil) && cfg.Policy == nil {
+	if (cfg.Detacher != nil || cfg.Maintenance != nil || cfg.Posture != nil || reachControl || cfg.Network != nil || cfg.HostOperations != nil || cfg.Drives != nil || cfg.HomeAddress != nil || cfg.RestorePoints != nil || cfg.Home != nil) && cfg.Policy == nil {
 		panic("RegisterServerRuntimeRoutes: inventory policy required for server detach, maintenance, security repair and reach")
 	}
 	h := serverRuntimeHandlers{
@@ -328,7 +342,10 @@ func RegisterServerRuntimeRoutes(r *httpx.Router, cfg ServerRuntimeRouteConfig) 
 		walletWithdraw:          cfg.WalletWithdraw,
 		bindingRepair:           cfg.BindingRepair,
 		drives:                  cfg.Drives,
+		driveReads:              newServerDriveReads(),
+		homeAddress:             cfg.HomeAddress,
 		home:                    cfg.Home,
+		restorePoints:           cfg.RestorePoints,
 	}
 	r.GET("/api/v1/servers", h.list)
 	r.GET("/api/v1/servers/{serverId}", h.get)
@@ -367,6 +384,14 @@ func RegisterServerRuntimeRoutes(r *httpx.Router, cfg ServerRuntimeRouteConfig) 
 		r.GET("/api/v1/servers/{serverId}/drives", h.serverDrives)
 		r.POST("/api/v1/servers/{serverId}/drives", h.serverDriveAction)
 	}
+	if h.restorePoints != nil {
+		r.GET("/api/v1/servers/{serverId}/restore-point", h.restorePointRead)
+		r.POST("/api/v1/servers/{serverId}/restore-point", h.restorePointCreate)
+	}
+	if h.homeAddress != nil {
+		r.GET("/api/v1/servers/{serverId}/home-address", h.serverHomeAddress)
+		r.POST("/api/v1/servers/{serverId}/home-address", h.serverHomeAddressAction)
+	}
 	if _, ok := h.reach.(ServerReachControl); ok {
 		r.PUT("/api/v1/servers/{serverId}/reach", h.reachSetPublic)
 	}
@@ -383,6 +408,7 @@ func RegisterServerRuntimeRoutes(r *httpx.Router, cfg ServerRuntimeRouteConfig) 
 		r.GET("/api/v1/servers/{serverId}/host/unit-journal", h.hostUnitJournal)
 		r.POST("/api/v1/servers/{serverId}/host/container-actions", h.hostContainerAction)
 		r.POST("/api/v1/servers/{serverId}/host/systemd-actions", h.hostSystemdAction)
+		r.POST("/api/v1/servers/{serverId}/host/action-undos", h.hostActionUndo)
 	}
 	if h.posture != nil {
 		r.POST("/api/v1/servers/{serverId}/security/verify", h.postureVerify)

@@ -21,6 +21,7 @@ import (
 
 	"github.com/kombifyio/homelab/api/surface"
 	"github.com/kombifyio/homelab/internal/preenrollment"
+	"github.com/kombifyio/homelab/internal/routes/tenantguard"
 	"github.com/kombifyio/homelab/pkg/auth/relocation"
 	"github.com/kombifyio/homelab/pkg/controlplane"
 	"github.com/kombifyio/homelab/pkg/httpx"
@@ -359,7 +360,7 @@ func (h inventoryHandlers) authorizeInventoryMCPTool(applicationBound map[string
 				return inventoryMCPFailure(&inventoryError{status: http.StatusForbidden, reasonCode: maintenanceReasonOriginDenied, message: "Maintenance origin authority required"})
 			}
 			if !entitlementGateOrHosted(h.maintenanceOrigin.Entitlements).SignedGrant(ctx, ServerMaintenanceEntitlement) {
-				return inventoryMCPFailure(&inventoryError{status: http.StatusForbidden, reasonCode: maintenanceReasonEntitlement, message: "Maintenance entitlement required"})
+				return inventoryMCPFailure(&inventoryError{status: http.StatusForbidden, reasonCode: tenantguard.ReasonPlanRequired, message: "Maintenance entitlement required"})
 			}
 			// Exact ownership, current delegated authority and local admission
 			// guards belong to the maintenance leaf, including stored replay.
@@ -367,7 +368,7 @@ func (h inventoryHandlers) authorizeInventoryMCPTool(applicationBound map[string
 		}
 		if op.OperationID == "getServerMaintenanceImpact" || op.OperationID == "getServerMaintenanceJob" {
 			if !entitlementGateOrHosted(h.maintenanceOrigin.Entitlements).SignedGrant(ctx, ServerMaintenanceEntitlement) {
-				return inventoryMCPFailure(&inventoryError{status: http.StatusForbidden, reasonCode: maintenanceReasonEntitlement, message: "Maintenance entitlement required"})
+				return inventoryMCPFailure(&inventoryError{status: http.StatusForbidden, reasonCode: tenantguard.ReasonPlanRequired, message: "Maintenance entitlement required"})
 			}
 			// The read-only leaves scope the preview to the exact server owner,
 			// and the job to that server and the owner who requested it.

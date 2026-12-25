@@ -397,10 +397,16 @@ func BackupReport(observation guardexec.Observation) *guardposture.BackupReport 
 				if observation.BackupSetupFailed && reason == "" {
 					reason = stackkitcommand.BackupConfigurationStale
 				}
+				// A backup that never finished outweighs both: a warning about the last
+				// good Apply or a missing schedule would let a fresh old snapshot stand
+				// for it, and nobody would look at what blocks the next one.
+				if observation.BackupRunFailed {
+					reason = stackkitcommand.BackupRunFailed
+				}
 				return &guardposture.BackupReport{
 					DriveCopy: driveCopy(observation.DriveStatus),
 					Status:    guardposture.ObservationObserved, Ready: status.Ready, ReasonCode: reason,
-					PhotoLibraries: guardposture.ValidPhotoLibraries(status.History.PhotoLibraries),
+					PhotoLibraries: guardposture.ForwardedPhotoLibraries(status.History.PhotoLibraries),
 					SnapshotState:  status.History.Snapshot.State, LastSnapshotAt: status.History.Snapshot.RecordedAt,
 					RestoreState: status.History.StagedRestore.State, LastRestoreAt: status.History.StagedRestore.RecordedAt,
 				}

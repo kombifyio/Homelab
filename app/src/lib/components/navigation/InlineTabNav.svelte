@@ -9,6 +9,7 @@
   import { features } from "#lib/stores/features.js";
   import { toPackageNavItems } from "./nav-items.js";
   import { HOST_NAVIGATION_QUERY } from "#lib/embedded-navigation.js";
+  import { tr } from "#lib/i18n.svelte.js";
   import {
     InlineTabNav as PackageInlineTabNav,
     type NavItem,
@@ -52,5 +53,6 @@
   items={packageItems}
   {currentPath}
   onOpenFullApp={handleOpenFullApp}
+  fullAppLabel={tr("nav.fullApp")}
   class={className}
 ></PackageInlineTabNav>

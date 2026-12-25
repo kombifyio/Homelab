@@ -101,9 +101,9 @@ func runSSHTrustJob(ctx context.Context, cfg StackKitLifecycleConfig, job *Job, 
 
 func sshTrust(ctx context.Context, cfg StackKitLifecycleConfig, job *Job, q *Queue, req StackKitLifecycleRequest, release stackkitrelease.Release) (map[string]interface{}, error) {
 	outcome := map[string]interface{}{}
-	if version := release.Receipt().Version; !stackkitcommand.ReleaseAtLeast(version, stackkitcommand.MinWalletAIProviderRelease) {
+	if version := AddressedStackKitVersion(ctx, req.TenantID, req.AgentID, release); !stackkitcommand.ReleaseAtLeast(version, stackkitcommand.MinWalletAIProviderRelease) {
 		outcome["reason_code"] = "stackkits_release_too_old"
-		return outcome, fmt.Errorf("trusting a Wallet SSH CA needs StackKits %s or newer; this installation pins %s", stackkitcommand.MinWalletAIProviderRelease, version)
+		return outcome, fmt.Errorf("trusting a Wallet SSH CA needs StackKits %s or newer; this server runs %s", stackkitcommand.MinWalletAIProviderRelease, version)
 	}
 	if req.Operation == StackKitLifecycleSSHTrustRecipient {
 		if cfg.WalletHostDelivery == nil {
@@ -155,6 +155,9 @@ func sshTrust(ctx context.Context, cfg StackKitLifecycleConfig, job *Job, q *Que
 	outcome["users"] = append([]string{}, evidence.Users...)
 	if len(evidence.CleanupPending) > 0 {
 		outcome["cleanup_pending"] = evidence.CleanupPending
+	}
+	if len(evidence.WithheldLogins) > 0 {
+		outcome["withheld_logins"] = evidence.WithheldLogins
 	}
 	return outcome, nil
 }

@@ -78,12 +78,50 @@ func applicationReleaseStepSucceeded(step string) string {
 	return ApplicationUpdateUpdated
 }
 
+// ApplicationUpdateDataNotSaved is the reason of an update that did not start
+// because the node could not save the application's data first.
+const ApplicationUpdateDataNotSaved = "checkpoint_failed"
+
+// The node released an incomplete checkpoint and restarted the unchanged
+// application, so the new version never ran.
+const applicationReleaseAbandoned = "abandoned"
+
 // ApplicationUpdateUnresolved is Homelab's own outcome when the node's
 // answer is missing: the update may have run, rolled back or failed there.
 const ApplicationUpdateUnresolved = "unresolved"
 
 func applicationUpdateUnresolvedResult(req StackKitLifecycleRequest) map[string]interface{} {
 	return applicationUpdateFailureResult(req, ApplicationUpdateUnresolved, "node_outcome_unknown")
+}
+
+// applicationUpdateInterruptedResult is the outcome of an update that was cut off
+// on the server. The Guard says afterwards whether it took the update back, and
+// names the release operation the owner can act on. An automatic update keeps
+// its claim until the server's own observation settles it.
+func applicationUpdateInterruptedResult(req StackKitLifecycleRequest, cause error) map[string]interface{} {
+	result := applicationUpdateUnresolvedResult(req)
+	returned, ok := stackkitcommand.ParseReleaseReturn(cause.Error())
+	if !ok {
+		return result
+	}
+	outcome := map[string]interface{}{
+		"result": ApplicationUpdateRolledBack, "reason_code": "application_update_interrupted", operationIDField: returned.OperationID,
+		"prior": map[string]interface{}{"version": returned.PriorRelease},
+	}
+	if returned.Failure != "" {
+		outcome["result"], outcome["reason_code"] = ApplicationUpdateRollbackFailed, returned.Failure
+	}
+	if req.AutomaticPolicyAuthorized {
+		outcome["result"], outcome["reason_code"] = ApplicationUpdateUnresolved, "node_outcome_unknown"
+	}
+	if req.ApplicationVersion != "" {
+		outcome["target"] = map[string]interface{}{"version": req.ApplicationVersion}
+	}
+	if next := applicationReleaseNextActions(outcome); len(next) != 0 {
+		outcome["next_actions"] = next
+	}
+	result[ApplicationUpdateResultField] = outcome
+	return result
 }
 
 func applicationUpdateFailureResult(req StackKitLifecycleRequest, result, reason string) map[string]interface{} {
@@ -112,14 +150,21 @@ func verifiedAutomaticUpdateOutcome(req StackKitLifecycleRequest, normalized map
 	// when the previous image is healthy again. Only a forward update
 	// succeeds as a command. An owner-requested rollback follows another path.
 	validCommandOutcome := success && outcome == ApplicationUpdateUpdated
+	abandoned := !success && doc["operation_state"] == applicationReleaseAbandoned
 	if !success {
-		validCommandOutcome = outcome == ApplicationUpdateRolledBack || outcome == ApplicationUpdateRollbackFailed
+		validCommandOutcome = outcome == ApplicationUpdateRolledBack || outcome == ApplicationUpdateRollbackFailed ||
+			abandoned && outcome == ApplicationUpdateRefused
 	}
 	grant, err := wire.DecodeCapability(req.applicationReleaseCapability)
 	if !validCommandOutcome || err != nil || doc["capability_id"] != grant.CapabilityID || doc["workload_ref"] != req.WorkloadRef ||
 		!stackkitcommand.ValidApplicationReleaseOperationID(op) || doc["target_tested"] != true ||
 		target["digest"] != req.ApplicationDigest || target["version"] != req.ApplicationVersion {
 		return ApplicationUpdateUnresolved, "node_outcome_unknown"
+	}
+	// The signed operation ended before the new version started. Releases differ
+	// in what they call it (rolled_back or refused); the state decides.
+	if abandoned {
+		return ApplicationUpdateRefused, ApplicationUpdateDataNotSaved
 	}
 	if outcome == ApplicationUpdateUpdated || outcome == ApplicationUpdateRolledBack {
 		claim := req.automaticClaim
@@ -466,6 +511,13 @@ func applicationUpdateOutcome(step string, commandResult map[string]interface{},
 	case ApplicationUpdateUpdated, ApplicationUpdateRolledBack, ApplicationUpdateRollbackFailed, ApplicationUpdateRefused:
 	default:
 		return nil
+	}
+	// A forward update whose checkpoint was released never started. A requested
+	// rollback of such a checkpoint did what was asked, and a database move
+	// keeps the outcome its own page explains.
+	if step == "" && outcome == ApplicationUpdateRolledBack && stringFromInterface(document["component_ref"]) == "" &&
+		stringFromInterface(document["operation_state"]) == applicationReleaseAbandoned {
+		outcome = ApplicationUpdateRefused
 	}
 	projected := map[string]interface{}{"result": outcome}
 	for _, key := range []string{"reason_code", "operation_id", "workload_ref", "operation_state", "open_operation_id", "open_operation_state", "component_ref", "database_product"} {

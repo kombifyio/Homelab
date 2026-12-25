@@ -433,7 +433,7 @@
                 address: gpu.proposed.address,
               })}
             </p>
-            {#if gpu.findings?.length}<ul class="mt-1 list-disc pl-5">
+            {#if gpu.findings?.length}<ul class="mt-1 list-disc ps-5">
                 {#each gpu.findings as finding (finding.id)}<li>
                     {finding.summary}
                   </li>{/each}
@@ -446,7 +446,7 @@
                 ? tr("wizard.server.hypervisor.gpuMissing")
                 : tr("wizard.server.hypervisor.gpuUnreported")}
             </p>
-            {#if gpu?.findings?.length}<ul class="mt-1 list-disc pl-5">
+            {#if gpu?.findings?.length}<ul class="mt-1 list-disc ps-5">
                 {#each gpu.findings as finding (finding.id)}<li>
                     {finding.summary}
                   </li>{/each}

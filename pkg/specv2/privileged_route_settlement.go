@@ -111,56 +111,74 @@ func SettlePrivilegedRoutes(committed map[string]any, choices map[string]string)
 	return candidate, notices, nil
 }
 
-// ClassifyPrivilegedRouteSettlement reports every decision a candidate makes
-// about how a privileged surface is reached, keyed by access policy, compared
-// with the committed StackSpec:
-//   - keep-remote for a policy whose ownerRemoteOptIn becomes true (any
-//     privilege: on a sign-in policy the opt-in publishes the identity
-//     administration), and for a policy with the opt-in that a new or changed
-//     route now publishes;
-//   - local-only for a refused legacy policy the candidate narrows.
+// ClassifyPrivilegedRouteSettlement reports the decisions a candidate makes
+// about how administration is reached: for each refused legacy policy of the
+// committed StackSpec keep-remote when the candidate opts it in and local-only
+// when it narrows it, and keep-remote for administration the owner keeps
+// local-only and the candidate opens to the outside.
+//
+// Nothing else is a decision. Administration, the password vault and every
+// other application answer at home and away under the same rules
+// (D-2026-12-24-13), so adding one, or an opt-in the kit writes, asks nobody.
 //
 // An empty result means the candidate decides nothing about privileged reach.
 // It does not prove the candidate changes nothing else: StackKits refuses that
 // on the node, and IsPrivilegedRouteSettlement checks it for Homelab.
 func ClassifyPrivilegedRouteSettlement(committed, candidate map[string]any) map[string]string {
-	committedAccess, _ := committed["access"].(map[string]any)
 	candidateAccess, _ := candidate["access"].(map[string]any)
-	legacy := LegacyPrivilegedPolicies(committed)
 	choices := map[string]string{}
-	for ref, raw := range candidateAccess {
-		policy, _ := raw.(map[string]any)
-		before, _ := committedAccess[ref].(map[string]any)
-		if policy["ownerRemoteOptIn"] == true && (before == nil || before["ownerRemoteOptIn"] != true) {
+	for _, ref := range LegacyPrivilegedPolicies(committed) {
+		policy, _ := candidateAccess[ref].(map[string]any)
+		switch {
+		case policy["ownerRemoteOptIn"] == true:
 			choices[ref] = PrivilegedRouteKeepRemote
-			continue
-		}
-		if slices.Contains(legacy, ref) && policy["exposure"] == "local-only" {
+		case policy["exposure"] == "local-only":
 			choices[ref] = PrivilegedRouteLocalOnly
 		}
 	}
+	committedAccess, _ := committed["access"].(map[string]any)
+	opens := func(before, after string) {
+		stored, _ := committedAccess[before].(map[string]any)
+		policy, exists := candidateAccess[after].(map[string]any)
+		if stored["exposure"] == "local-only" && administrationPrivilege(stored["privilege"]) && exists && policy["exposure"] != "local-only" {
+			choices[after] = PrivilegedRouteKeepRemote
+		}
+	}
+	for ref := range committedAccess {
+		opens(ref, ref)
+	}
+	// Administration on the same host opens in the same way, whatever its route
+	// and policy are called now.
 	committedRoutes, _ := committed["routes"].(map[string]any)
 	candidateRoutes, _ := candidate["routes"].(map[string]any)
-	for routeRef, raw := range candidateRoutes {
-		route, _ := raw.(map[string]any)
-		ref, _ := route["accessPolicyRef"].(string)
-		policy, _ := candidateAccess[ref].(map[string]any)
-		if policy["ownerRemoteOptIn"] != true {
-			continue
-		}
-		before, _ := committedRoutes[routeRef].(map[string]any)
-		if before == nil || before["accessPolicyRef"] != ref || before["host"] != route["host"] || before["exposure"] != route["exposure"] {
-			choices[ref] = PrivilegedRouteKeepRemote
+	for routeRef, raw := range committedRoutes {
+		before, _ := raw.(map[string]any)
+		beforeRef, _ := before["accessPolicyRef"].(string)
+		for candidateRef, raw := range candidateRoutes {
+			after, _ := raw.(map[string]any)
+			afterRef, _ := after["accessPolicyRef"].(string)
+			policy, _ := candidateAccess[afterRef].(map[string]any)
+			host, _ := before["host"].(string)
+			if candidateRef == routeRef || host != "" && after["host"] == host && administrationPrivilege(policy["privilege"]) {
+				opens(beforeRef, afterRef)
+			}
 		}
 	}
 	return choices
 }
 
-// PrivilegedRouteNotices returns the notice of each choice, sorted by policy.
-func PrivilegedRouteNotices(committed map[string]any, choices map[string]string) []PrivilegedRouteNotice {
+// administrationPrivilege names the privileges of an administration surface.
+// The password vault is a person's own application.
+func administrationPrivilege(privilege any) bool {
+	return privilege == "admin" || privilege == "identity" || privilege == "secrets" || privilege == "recovery"
+}
+
+// PrivilegedRouteNotices returns the notice of each choice, sorted by policy,
+// with the routes spec has on it.
+func PrivilegedRouteNotices(spec map[string]any, choices map[string]string) []PrivilegedRouteNotice {
 	notices := make([]PrivilegedRouteNotice, 0, len(choices))
 	for _, ref := range slices.Sorted(maps.Keys(choices)) {
-		notices = append(notices, privilegedRouteNotice(committed, ref, choices[ref]))
+		notices = append(notices, privilegedRouteNotice(spec, ref, choices[ref]))
 	}
 	return notices
 }
@@ -221,7 +239,7 @@ func privilegedRouteNotice(committed map[string]any, ref, choice string) Privile
 		notice.EndsOutsideReach = true
 		notice.Summary = "Administration through " + where + " will no longer be reachable from outside the server's own network. Nothing else changes."
 	default:
-		notice.Summary = "Administration through " + where + " stays reachable from outside, and every sign-in there asks for an enrolled device and a fresh owner confirmation."
+		notice.Summary = "Administration through " + where + " is reachable from outside, and every sign-in there asks for an enrolled device and a fresh owner confirmation."
 	}
 	return notice
 }

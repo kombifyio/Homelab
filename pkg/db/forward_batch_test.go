@@ -1523,16 +1523,11 @@ func TestDatasubjectAccountCoverage(t *testing.T) {
 	if live != 1 || tomb != 0 {
 		t.Fatalf("household inventory live=%d tomb=%d", live, tomb)
 	}
-	blocked := eraseOutcomes(t, ctx, target.DB, tenantA, subject)
-	if blocked["household_projection_bindings"] != "blocked:live_binding" {
-		t.Fatalf("erase with a live binding = %v", blocked)
-	}
-	if n := countInTenant(t, ctx, target.DB, tenantA, `SELECT count(*) FROM techstack_memberships WHERE subject_id = $1`, subject); n != 1 {
-		t.Fatalf("blocked erase removed the membership: %d", n)
-	}
-
-	clearHouseholdBinding(t, ctx, target.DB, tenantA, subject)
+	// The projections this owner directed go with the account (migration 258).
 	deleted := eraseOutcomes(t, ctx, target.DB, tenantA, subject)
+	if live, tomb = coverageHousehold(t, ctx, target.DB, tenantA, subject); live != 0 || tomb != 0 || deleted["household_projection_bindings"] != "deleted" {
+		t.Fatalf("household rows after the erase live=%d tomb=%d outcomes=%v", live, tomb, deleted)
+	}
 	if deleted["techstack_memberships"] != "deleted" || deleted["audit_events"] != "deleted" || deleted["techstack_users"] != "deleted" {
 		t.Fatalf("account erase = %v", deleted)
 	}
@@ -2051,7 +2046,7 @@ func assertTenantAnswer(t *testing.T, ctx context.Context, root, owner, runtimeD
 			VALUES ('{t}', 'h', 1, 'hetzner', 'byok', 'user', 'auth0|{t}', 'g', 's', 'custody://h', 'provider-connection://h')`,
 		`INSERT INTO household_projection_bindings(tenant_id, owner_subject_id, cloud_subject, revision, action, effect_digest, username) VALUES ('{t}', 'auth0|other-{t}', 'auth0|{t}', 1, 'add', repeat('ab', 32), 'member')`,
 		`INSERT INTO stack_backup_schedules(tenant_id, stack_id, owner_id, cadence, next_due_at) VALUES ('{t}', 's', 'auth0|{t}', 'daily', now())`}
-	recordRows := []string{"guard_repair_policies:1", "household_projection_bindings:1", "provider_credential_handles:1", "ril_commands:2", "stack_backup_schedules:1"}
+	recordRows := []string{"guard_repair_policies:1", "provider_credential_handles:1", "ril_commands:2", "stack_backup_schedules:1"}
 	// An app workload at Fly and one in the IONOS pool, each with its command and slot.
 	fly := func(id, subject, ended string) string {
 		return `INSERT INTO fly_machine_generations(tenant_id, generation_id, subject_id, app_id, fly_app, custody_hash, spec, released, absence_evidence_ref)
@@ -2132,13 +2127,13 @@ func assertTenantAnswer(t *testing.T, ctx context.Context, root, owner, runtimeD
 		{name: "padded-user", setup: []string{origin, `INSERT INTO techstack_users(id) VALUES (' user-{t}'), ('user-{t}')`, `UPDATE techstack_memberships SET user_id = ' user-{t}' WHERE id = 'm-{t}'`},
 			want: gone, namesake: "user-{t}"},
 		{name: "padded-household", setup: []string{`INSERT INTO household_projection_bindings(tenant_id, owner_subject_id, cloud_subject, revision, action, effect_digest, username) VALUES ('{t}', ' auth0|{t}', 'c-{t}', 1, 'add', repeat('ab', 32), 'member')`},
-			want: "household_projection_bindings:blocked:live_binding", blocks: "household_projection_bindings:live_binding"},
+			want: "auth_config:deleted,household_projection_bindings:deleted,techstack_memberships:deleted,techstack_tenants:deleted,techstack_users:deleted"},
 		{name: "padded-owned-row", setup: []string{otherUser, member, `INSERT INTO stacks(id, tenant_id, owner_subject_id, name) VALUES ('padded-{t}', '{t}', ' auth0|{t}', 'one')`},
 			want: "stacks:blocked:linked_id_rows,techstack_memberships:deleted,techstack_users:deleted", blocks: "stacks:linked_id_rows"},
 		{name: "split-owned-rows", setup: append([]string{`INSERT INTO stacks(id, tenant_id, owner_subject_id, name) VALUES ('linked-{t}', '{t}', 'user-{t}', 'one')`}, split...),
 			want: "auth_sessions:deleted,identity_subject_links:deleted,stacks:blocked:linked_id_rows,techstack_memberships:deleted,techstack_users:deleted", blocks: "stacks:linked_id_rows"},
 		{name: "split-household", setup: append(slices.Clone(split), `INSERT INTO household_projection_bindings(tenant_id, owner_subject_id, cloud_subject, revision, action, effect_digest, username) VALUES ('{t}', 'user-{t}', 'c-{t}', 1, 'add', repeat('ab', 32), 'member')`),
-			want: "household_projection_bindings:blocked:live_binding", blocks: "household_projection_bindings:live_binding"},
+			want: "auth_config:deleted,auth_sessions:deleted,household_projection_bindings:deleted,identity_subject_links:deleted,techstack_memberships:deleted,techstack_tenants:deleted,techstack_users:deleted"},
 		// Only a row names somebody else: an entry outlives its rows.
 		{name: "entry-without-rows", setup: []string{`INSERT INTO techstack_subject_directory(tenant_id, owner_subject_id) VALUES ('{t}', 'auth0|left-{t}')`}, want: gone},
 		{name: "entry-with-rows", setup: []string{server, `INSERT INTO techstack_subject_directory(tenant_id, owner_subject_id) VALUES ('{t}', 'auth0|other-{t}')`},
@@ -2171,8 +2166,7 @@ func assertTenantAnswer(t *testing.T, ctx context.Context, root, owner, runtimeD
 			want:  ownLogs + "failure_telemetry_preferences:kept:tenant_container,ionos_pool_generations:kept:tenant_container,techstack_memberships:deleted" + kept,
 			stays: true, holders: "failure_telemetry_preferences:unowned_rows,ionos_pool_generations:provider_evidence"},
 		{name: "household-attempt", setup: []string{`INSERT INTO household_projection_attempts(tenant_id, projection_key, projection_revision, command_id, agent_id, stackkit_instance_id, command_json)
-			VALUES ('{t}', repeat('a', 64), 1, 'c-{t}', 'a', 'i', '{}')`}, want: "household_projection_attempts:kept:tenant_container,techstack_memberships:deleted" + kept,
-			stays: true, holders: "household_projection_attempts:unowned_rows"},
+			VALUES ('{t}', repeat('a', 64), 1, 'c-{t}', 'a', 'i', '{}')`}, want: "auth_config:deleted,household_projection_attempts:deleted,techstack_memberships:deleted,techstack_tenants:deleted,techstack_users:deleted"},
 		// Any actor that no writer proves to be a machine is another person.
 		{name: "actor-person", setup: []string{logs, moreLogs, audit("'auth0|other-{t}', 'security_update_policy.set', 'server', 's'")}, want: auditKept, stays: true, holders: "audit_events:unowned_rows"},
 		{name: "actor-unknown", setup: []string{logs, moreLogs, audit("'service:homelab', 'sweep', 'stack', NULL")}, want: auditKept, stays: true, holders: "audit_events:unowned_rows"},
@@ -2193,8 +2187,8 @@ func assertTenantAnswer(t *testing.T, ctx context.Context, root, owner, runtimeD
 			want:   "failure_telemetry_preferences:deleted,feature_consents:blocked:own_rows_remain,feature_preferences:deleted,techstack_memberships:deleted,techstack_notification_outbox:deleted,techstack_users:deleted",
 			blocks: "feature_consents:own_rows_remain"},
 		{name: "records-shared", setup: slices.Concat([]string{otherUser, member}, settings("{t}", "auth0|{t}"), settings("{t}", "auth0|other-{t}"), settings("auth0|other-{t}", "auth0|{t}"), records),
-			want:  settingsGone + "techstack_memberships:deleted,techstack_notification_outbox:deleted,techstack_users:deleted",
-			stays: true, receipt: settingsRows, records: recordRows},
+			want:  settingsGone + "household_projection_bindings:deleted,techstack_memberships:deleted,techstack_notification_outbox:deleted,techstack_users:deleted",
+			stays: true, receipt: append(slices.Clone(settingsRows), "household_projection_bindings:1"), records: recordRows},
 		{name: "records-linked", setup: slices.Concat(split, []string{otherUser, member, `INSERT INTO ril_commands(id, tenant_id, actor_subject_id, command_class) VALUES ('r-{t}', '{t}', 'user-{t}', 'c')`}),
 			want: splitGone, stays: true, listed: "auth0|other-{t}", records: []string{"ril_commands:1"}},
 		// A workload that is not proven gone keeps the erasure open. The other
@@ -2247,9 +2241,10 @@ func assertTenantAnswer(t *testing.T, ctx context.Context, root, owner, runtimeD
 				t.Fatal(err)
 			}
 			before := markedRows(t, ctx, root, tenant)
-			// Every row of another person, except one that also names the subject.
+			// Every row of another person, except one that also names the subject, or
+			// did as a member of the other person's household.
 			other := "auth0|other-" + tenant
-			othersRows := markedRows(t, ctx, root, other, subject)
+			othersRows := markedRows(t, ctx, root, other, subject, "erased:")
 			for _, wanted := range []string{"auth_config", "stack_tenant_directory", "techstack_subject_directory", "techstack_tenants"} {
 				if before[wanted] == "" {
 					t.Fatalf("the case has no row in %s", wanted)
@@ -2304,7 +2299,7 @@ func assertTenantAnswer(t *testing.T, ctx context.Context, root, owner, runtimeD
 			slog.SetDefault(slog.New(slog.NewTextHandler(&log, nil)))
 			defer slog.SetDefault(defaultLog)
 			deleted, retained, err := SubjectErase(ctx, runtimeDB, subject, "request-1")
-			if got := markedRows(t, ctx, root, other, subject); !maps.Equal(got, othersRows) {
+			if got := markedRows(t, ctx, root, other, subject, "erased:"); !maps.Equal(got, othersRows) {
 				t.Errorf("rows of another person changed: %v -> %v", othersRows, got)
 			}
 			if tc.namesake != "" {
@@ -2320,14 +2315,20 @@ func assertTenantAnswer(t *testing.T, ctx context.Context, root, owner, runtimeD
 			after := markedRows(t, ctx, root, tenant)
 			for _, record := range tc.records {
 				table, _, _ := strings.Cut(record, ":")
-				if !slices.Contains(retained, record) || !slices.Contains(retained, table+":shared_tenant_record") {
+				if !slices.Contains(retained, record) {
 					t.Errorf("receipt retains %v, want %s", retained, record)
 				}
 				if before[table] == "" || after[table] != before[table] {
 					t.Errorf("records of %s changed: %s -> %s", table, before[table], after[table])
 				}
 			}
-			if n := strings.Count(strings.Join(retained, ","), ":shared_tenant_record"); n != len(tc.records) {
+			// What stays without an end is only a dataset. Every reason has a date.
+			for _, entry := range retained {
+				if !regexp.MustCompile(`^[a-z_]+:(\d+|provider_execution_evidence|backup_aging|log_retention)$`).MatchString(entry) {
+					t.Errorf("receipt retains %s", entry)
+				}
+			}
+			if n := len(retained) - strings.Count(strings.Join(retained, ","), "_aging") - strings.Count(strings.Join(retained, ","), "_retention"); len(tc.records) > 0 && n != len(tc.records) {
 				t.Errorf("receipt retains %v, want the records %v", retained, tc.records)
 			}
 			switch {
@@ -2377,7 +2378,7 @@ func assertTenantAnswer(t *testing.T, ctx context.Context, root, owner, runtimeD
 				if listed != (tc.holders != "") {
 					t.Errorf("directory entry listed = %v", listed)
 				}
-				if reported := slices.Contains(retained, "techstack_tenants:tenant_still_referenced"); reported != (tc.holders != "") {
+				if reported := slices.Contains(retained, "techstack_tenants:1"); reported != (tc.holders != "") {
 					t.Errorf("receipt retains %v", retained)
 				}
 				if tc.holders == "" {
@@ -2385,7 +2386,7 @@ func assertTenantAnswer(t *testing.T, ctx context.Context, root, owner, runtimeD
 				}
 				// A second request finds nothing to delete and says the same.
 				deleted, retained, err = SubjectErase(ctx, runtimeDB, subject, "request-2")
-				if len(deleted) != 0 || !slices.Contains(retained, "techstack_tenants:tenant_still_referenced") {
+				if len(deleted) != 0 || !slices.Contains(retained, "techstack_tenants:1") {
 					t.Errorf("second erase deleted %v, retained %v: %v", deleted, retained, err)
 				}
 				if n := strings.Count(log.String(), `msg=datasubject_erase_tenant_kept`); n != 2 || strings.Count(log.String(), `tables="`+tc.holders+`"`)+strings.Count(log.String(), `tables=`+tc.holders+"\n") != 2 {
@@ -2965,40 +2966,6 @@ func seedHouseholdBinding(t *testing.T, ctx context.Context, database *sql.DB, t
 		t.Fatal(err)
 	}
 	if _, err := tx.ExecContext(ctx, `DROP POLICY homelab_datasubject_test_seed ON household_projection_bindings`); err != nil {
-		t.Fatal(err)
-	}
-	if err := tx.Commit(); err != nil {
-		t.Fatal(err)
-	}
-}
-
-func clearHouseholdBinding(t *testing.T, ctx context.Context, database *sql.DB, tenant, subject string) {
-	t.Helper()
-	tx := pinBeginInTenant(t, ctx, database, tenant)
-	defer func() { _ = tx.Rollback() }()
-	if _, err := tx.ExecContext(ctx, `ALTER TABLE household_projection_bindings DISABLE TRIGGER household_projection_binding_monotonic`); err != nil {
-		t.Fatal(err)
-	}
-	// DELETE still has to see the row. A DELETE-only policy does not, under
-	// FORCE RLS, so the fixture opens every command for this owner only.
-	if _, err := tx.ExecContext(ctx, `CREATE POLICY homelab_datasubject_test_seed ON household_projection_bindings FOR ALL TO current_user USING (true) WITH CHECK (true)`); err != nil {
-		t.Fatal(err)
-	}
-	result, err := tx.ExecContext(ctx, `DELETE FROM household_projection_bindings WHERE tenant_id = $1 AND owner_subject_id = $2`, tenant, subject)
-	if err != nil {
-		t.Fatal(err)
-	}
-	n, err := result.RowsAffected()
-	if err != nil {
-		t.Fatal(err)
-	}
-	if n != 1 {
-		t.Fatalf("cleared %d household bindings, want 1", n)
-	}
-	if _, err := tx.ExecContext(ctx, `DROP POLICY homelab_datasubject_test_seed ON household_projection_bindings`); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := tx.ExecContext(ctx, `ALTER TABLE household_projection_bindings ENABLE TRIGGER household_projection_binding_monotonic`); err != nil {
 		t.Fatal(err)
 	}
 	if err := tx.Commit(); err != nil {

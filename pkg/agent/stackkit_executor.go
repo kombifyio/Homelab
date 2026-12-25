@@ -13,12 +13,14 @@ import (
 	"io"
 	"os"
 	"os/exec"
+	"os/signal"
 	"path/filepath"
 	"regexp"
 	"runtime"
 	"strconv"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 
 	"github.com/kombifyio/homelab/internal/stackkitrelease"
@@ -43,12 +45,18 @@ const (
 	stackKitCommandResultVersion          = "stackkit.command-result/v1"
 	stackKitRolloutEventVersion           = "stackkit.rollout-event/v1"
 	defaultStackKitCommandTimeout         = 30 * time.Minute
-	maxStackKitCommandOutputBytes         = 16 << 20
-	maxStackKitCommandEventBytes          = 16 << 20
-	maxStackKitCommandEventLine           = 1 << 20
-	maxStackKitCommandEventCount          = 10_000
-	maxStackKitInventoryBytes             = 2 << 20
-	stackKitOutputTruncationMessage       = "\n<output truncated by Homelab Runtime agent>"
+	// stackKitTerminationGrace is the time a cancelled CLI has to undo a pause.
+	stackKitTerminationGrace = 20 * time.Second
+	// applicationUpdateRollbackGrace lets a cancelled application update copy the
+	// retained data back and start the prior release. It is the longest the CLI
+	// reserves for that (databaseMoveRecovery).
+	applicationUpdateRollbackGrace  = 30 * time.Minute
+	maxStackKitCommandOutputBytes   = 16 << 20
+	maxStackKitCommandEventBytes    = 16 << 20
+	maxStackKitCommandEventLine     = 1 << 20
+	maxStackKitCommandEventCount    = 10_000
+	maxStackKitInventoryBytes       = 2 << 20
+	stackKitOutputTruncationMessage = "\n<output truncated by Homelab Runtime agent>"
 	// stackKitAdvancedTrustBundlePath is the workspace-relative file the
 	// agent hands to `stackkit advanced trust import --bundle`; the CLI reads
 	// the bundle from a file only. It is removed after the command.
@@ -147,6 +155,13 @@ func (executor *StackKitExecutor) releaseCache() stackkitrelease.Cache {
 func (executor *StackKitExecutor) Available() bool {
 	return executor != nil && executor.pinPath != "" && executor.cacheRoot != ""
 }
+
+const (
+	// stackKitCommandDeadlineEnv tells the CLI when its Advanced change must have
+	// answered (StackKits docs/ARCHITECTURE.md, "Interruption").
+	stackKitCommandDeadlineEnv = "STACKKIT_COMMAND_DEADLINE"
+	stackKitAnswerReserve      = time.Minute
+)
 
 // ReleasePin returns the exact release this executor resolved, so a local
 // command the Guard builds itself carries the same pin a dispatched command
@@ -276,6 +291,13 @@ func (executor *StackKitExecutor) execute(ctx context.Context, command *agentpb.
 			return finishStackKitResult(result, command, nil, nil, err, started)
 		}
 	}
+	if command != nil && command.Operation == agentpb.StackKitOperation_STACKKIT_OPERATION_USE_CASE_UPGRADE {
+		// A stopping Guard ends the update as a cancellation does and waits for
+		// it: the CLI then brings back the application it stopped.
+		var stop context.CancelFunc
+		ctx, stop = signal.NotifyContext(ctx, syscall.SIGTERM)
+		defer stop()
+	}
 	runCtx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 	unlock, lockErr := executor.lockRuntime(runCtx, false)
@@ -341,6 +363,18 @@ func (executor *StackKitExecutor) execute(ctx context.Context, command *agentpb.
 	if err != nil {
 		return finishStackKitResult(result, command, nil, nil, err, started)
 	}
+	if stackkitcommand.IsHomeAddressOperation(command.Operation) {
+		// The answer is made here from what the home holds; what the CLI prints
+		// stays on this server.
+		receipt := release.Receipt()
+		result.Release = stackKitReleasePinFromReceipt(receipt)
+		var document []byte
+		answer, err := runHomeAddress(runCtx, release.BinaryPath(), workDir, args, command)
+		if err == nil {
+			document, err = stackkitcommand.HomeAddressEnvelope(answer)
+		}
+		return finishStackKitResult(result, command, document, &receipt, err, started)
+	}
 	resume, err := interruptedStackKitUpgrade(workDir, command)
 	if err != nil {
 		return finishStackKitResult(result, command, nil, nil, err, started)
@@ -351,15 +385,21 @@ func (executor *StackKitExecutor) execute(ctx context.Context, command *agentpb.
 			return finishStackKitResult(result, command, nil, nil, err, started)
 		}
 		settled := newBoundedStackKitBuffer(maxStackKitCommandOutputBytes)
+		answer := newBoundedStackKitBuffer(maxStackKitCommandOutputBytes)
 		settle := newStackKitProcess(runCtx, release.BinaryPath(), settleArgs...)
 		settle.Dir, settle.Env = workDir, stackKitChildEnvironment(os.Environ())
-		settle.Stderr = settled
+		settle.Stdout, settle.Stderr = answer, settled
 		if err := settle.Run(); err != nil {
 			result.Stderr = secrets.Redact(settled.String())
 			if runCtx.Err() != nil {
 				err = fmt.Errorf("StackKits command timed out after %s: %w", timeout, runCtx.Err())
 			}
-			return finishStackKitResult(result, command, nil, nil, fmt.Errorf("return the interrupted StackKits upgrade to its previous release: %w", err), started)
+			return finishStackKitResult(result, command, []byte(secrets.Redact(answer.String())), nil, fmt.Errorf("return the interrupted StackKits upgrade to its previous release: %w", err), started)
+		}
+		if stackKitDataReturned([]byte(answer.String())) {
+			// The release failed on this home and the data went back. The owner
+			// reads that first; this command does not install it once more.
+			return finishStackKitResult(result, command, []byte(secrets.Redact(answer.String())), nil, errStackKitDataReturned, started)
 		}
 	}
 	if resume.forward != nil {
@@ -379,7 +419,9 @@ func (executor *StackKitExecutor) execute(ctx context.Context, command *agentpb.
 	process.Dir = workDir
 	if command.Operation == agentpb.StackKitOperation_STACKKIT_OPERATION_WALLET_ITEM_IMPORT && command.WorkloadRef == "paperwork-move" ||
 		command.Operation == agentpb.StackKitOperation_STACKKIT_OPERATION_HOME_RESTORE || recovery {
-		configureTerminatingStackKitProcess(process)
+		configureTerminatingStackKitProcess(process, stackKitTerminationGrace)
+	} else if command.Operation == agentpb.StackKitOperation_STACKKIT_OPERATION_USE_CASE_UPGRADE {
+		configureTerminatingStackKitProcess(process, applicationUpdateRollbackGrace)
 	}
 	if command.Operation == agentpb.StackKitOperation_STACKKIT_OPERATION_INIT {
 		process.Stdin = bytes.NewReader(command.CandidateSpecJson)
@@ -406,6 +448,11 @@ func (executor *StackKitExecutor) execute(ctx context.Context, command *agentpb.
 		process.Stdin = strings.NewReader(command.OwnerRecoveryConfirmation)
 	}
 	process.Env = stackKitChildEnvironment(os.Environ())
+	if deadline, ok := runCtx.Deadline(); ok && stackkitcommand.IsAdvancedChangeOperation(command.Operation) {
+		// The CLI ends its change early enough to roll it back and to answer
+		// before this process group is killed.
+		process.Env = append(process.Env, stackKitCommandDeadlineEnv+"="+deadline.Add(-stackKitAnswerReserve).UTC().Format(time.RFC3339))
+	}
 	if split, _ := ctx.Value(connectorExecutorKey{}).(bool); split && stackkitcommand.IsApplicationConnectorOperation(command.Operation) {
 		// Select the fixed root-owned record. The child never takes a path
 		// or an identity from the caller or the daemon's environment.
@@ -850,8 +897,9 @@ func (executor *StackKitExecutor) prepare(ctx context.Context, command *agentpb.
 		// Host maintenance acts on the node's OS, not a stack: it takes no
 		// workspace, StackSpec or workspace binding, only a neutral directory.
 		workDir, err = cleanStackKitWorkDir(os.TempDir())
-	} else if stackkitcommand.IsDriveOperation(command.Operation) {
-		// The node's own workspace holds the drive record; no caller names it.
+	} else if stackkitcommand.IsDriveOperation(command.Operation) || stackkitcommand.IsHomeAddressOperation(command.Operation) {
+		// The node's own workspace holds the drive record and the home's
+		// address; no caller names it.
 		workDir, err = confineStackKitWorkDir(stackKitWorkspaceRoot())
 	} else {
 		workDir, err = confineStackKitWorkDir(command.WorkingDirectory)
@@ -860,7 +908,7 @@ func (executor *StackKitExecutor) prepare(ctx context.Context, command *agentpb.
 		return stackkitrelease.Release{}, nil, "", "", nil, err
 	}
 	defaultSpec := nodehome.SpecPath
-	if stackkitcommand.IsDriveOperation(command.Operation) {
+	if stackkitcommand.IsDriveOperation(command.Operation) || stackkitcommand.IsHomeAddressOperation(command.Operation) {
 		// Neither does it name the StackSpec, which has another name in a home
 		// Homelab installed.
 		defaultSpec = nodehome.AppliedSpecPath(workDir)
@@ -869,7 +917,7 @@ func (executor *StackKitExecutor) prepare(ctx context.Context, command *agentpb.
 	if err != nil {
 		return stackkitrelease.Release{}, nil, "", "", nil, err
 	}
-	if stackkitcommand.RequiresWorkspaceInstanceBinding(command) || !hostOperation && !stackkitcommand.IsDriveOperation(command.Operation) && !insideFolder(configuredWorkspaceRoot(), workDir) {
+	if stackkitcommand.RequiresWorkspaceInstanceBinding(command) || !hostOperation && !stackkitcommand.IsDriveOperation(command.Operation) && !stackkitcommand.IsHomeAddressOperation(command.Operation) && !insideFolder(configuredWorkspaceRoot(), workDir) {
 		// A home in a person's own folder takes a command only under the
 		// identity the owner confirmed: a home that was replaced in place since
 		// then is another home.
@@ -1178,8 +1226,15 @@ func stackKitOperationArgs(command *agentpb.StackKitCommand) ([]string, error) {
 		agentpb.StackKitOperation_STACKKIT_OPERATION_DRIVE_SYNC,
 		agentpb.StackKitOperation_STACKKIT_OPERATION_DRIVE_STOP:
 		return stackkitcommand.DriveArgs(command)
+	case agentpb.StackKitOperation_STACKKIT_OPERATION_HOME_ADDRESS_REQUEST,
+		agentpb.StackKitOperation_STACKKIT_OPERATION_HOME_ADDRESS_STATUS,
+		agentpb.StackKitOperation_STACKKIT_OPERATION_HOME_ADDRESS_OPEN,
+		agentpb.StackKitOperation_STACKKIT_OPERATION_HOME_ADDRESS_WITHDRAW:
+		return stackkitcommand.HomeAddressArgs(command)
 	case agentpb.StackKitOperation_STACKKIT_OPERATION_BACKUP_RESTORE:
 		return stackKitBackupRestoreArgs(command)
+	case agentpb.StackKitOperation_STACKKIT_OPERATION_BACKUP_RESTORE_ABANDON:
+		return stackkitcommand.BackupRestoreAbandonArgs(command)
 	case agentpb.StackKitOperation_STACKKIT_OPERATION_BACKUP_RESTORE_ACTIVATE,
 		agentpb.StackKitOperation_STACKKIT_OPERATION_BACKUP_RESTORE_RECOVER:
 		return stackKitRestoreActivationArgs(command)
@@ -1189,7 +1244,9 @@ func stackKitOperationArgs(command *agentpb.StackKitCommand) ([]string, error) {
 		agentpb.StackKitOperation_STACKKIT_OPERATION_BACKUP_TARGET_REBIND:
 		return stackKitBackupTargetImportArgs(command)
 	case agentpb.StackKitOperation_STACKKIT_OPERATION_HOME_RESTORE:
-		return []string{"backup", "target", "restore", "--owner-approve", "--json"}, nil
+		// The command always answers as stackkit.command-result/v1 and has no
+		// --json flag; with one it ends with "unknown flag" before it reads the copy.
+		return []string{"backup", "target", "restore", "--owner-approve"}, nil
 	case agentpb.StackKitOperation_STACKKIT_OPERATION_HOST_DELIVERY_RECIPIENT,
 		agentpb.StackKitOperation_STACKKIT_OPERATION_WALLET_ITEM_IMPORT,
 		agentpb.StackKitOperation_STACKKIT_OPERATION_AI_PROVIDER_SETUP,

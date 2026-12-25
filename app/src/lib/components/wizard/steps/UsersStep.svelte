@@ -337,8 +337,8 @@
     height: 18px;
   }
   .publication-consequence {
-    border-left: 2px solid var(--warning);
-    padding-left: 15px;
+    border-inline-start: 2px solid var(--warning);
+    padding-inline-start: 15px;
     margin-top: 20px;
   }
   .publication-consequence strong {

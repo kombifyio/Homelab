@@ -648,7 +648,7 @@
     {
       "name": "assign_worker_to_stack",
       "title": "Assign server to stack",
-      "description": "Binds one approved, connected worker of the owner to one owned stack through the canonical server runtime. A worker that is not approved yet, or that already belongs to another stack, answers 409; assigning it to the stack it already belongs to is a no-op. The body is empty.",
+      "description": "Binds one approved, connected worker of the owner to one owned stack through the canonical server runtime. A worker that is not approved yet, or that already belongs to another stack, answers 409; assigning it to the stack it already belongs to is a no-op. Another server for a home that already runs needs a kombify plan and answers 403 with reason_code plan_required without one. The body is empty.",
       "requiredCapability": "homelab.inventory.write",
       "operationId": "assignWorkerToStack",
       "http": {
@@ -1957,6 +1957,68 @@
       }
     },
     {
+      "name": "create_server_restore_point",
+      "title": "Make a restore point of an owned server now (stops its applications for the snapshot)",
+      "description": "Starts one backup of the stack this server runs, so that the data of its applications can be brought back if a change to an application goes wrong. The applications that write to the backed-up data are stopped during the snapshot and started again afterwards. A backup that is interrupted can leave them stopped. The backup covers the data of the applications in the backup, not the operating system and, by default, not photo libraries. It does not undo an operating system update or a restart. The server keeps one snapshot per day: a second restore point on the same day can replace the earlier one of that day. So do not make another one after a change went wrong, or the good one can be lost. Requires ownership of the server. The owner's own sign-in needs no plan or entitlement, because backup belongs to every homelab; an agent, a delegated token or a tool key also needs `homelab.inventory.operate`. There is no request body and no approval flag. The backup is one governed RIL action card, its only write path: the executor-bound primitive `run-backup` with the stack's backup contract, the same card as the managed service action `backup`. Its one Gateway Decision is answered by the acting agent's equipment, and it runs through the same lease, one-use claim, node proof, dispatcher and evidence as `/v1/ril/action-cards`. The node runs the existing typed backup run; there is no second backup path. The response names the card in `action_card_id` and its execution in `job_id`; read it back with `get_action_card` to see whether the backup succeeded. `get_server_restore_point` shows the new restore point with a later report of the Guard, usually within about 30 minutes; the card shows the result at once. A server that backs itself up every night (Cloud Kit, Modern Homelab) refuses with 403 `managed_backup_custody`. While the owner turned changes by agents off for this server, an agent is refused with 403 `agent_actions_disabled`. 409 `reason_code` is one of no_guard, agent_not_connected (the server is not connected; a degraded server counts as not connected here, because the card of a backup is admitted on a connected server only), restore_point_stack_unavailable, restore_point_plan_unavailable, backup_repository_not_ready (the server says that its backup repository is not ready), restore_point_recent, service_action_active (another governed action of the stack is running; the answer names its `action_card_id`; an application update that runs as a job is not seen here) or maintenance_active. `restore_point_recent` is a wait of 30 minutes after a backup of this server. It answers when a backup card of this server ended less than 30 minutes ago, completed or failed: the answer names that card in `action_card_id` with its `status` and `completed_at`. A failed run counts, because it may have stopped the applications before it failed. It also answers when the newest restore point the read shows is less than 30 minutes old: the answer then carries its `taken_at` and no card, because the server's own nightly backup creates none. The wait holds for every caller. The managed service action `backup` has no such wait: a person who needs a backup at once can still run it. The card itself, when it is created or begins, is refused as for a managed service action: 403 for a missing grant or entitlement, 409 with the governed-action reason (for example `execution_admission_rejected`), 503 `governed_action_unavailable` when its Decision or admission cannot be reached, and 500 `governed_action_unavailable` for any other failure. After such a 503 the card exists and has not begun: a retry with the same key begins it and takes every rule above again, the wait included. 503 without a `reason_code` means that Homelab could not read the cards, the running actions or the plan of this server. 503 `restore_point_unavailable` means this Homelab cannot run a backup as a governed action, for example a self-hosted Homelab without kombify Gateway; the read then answers `create.available: false`. Exact replays under the same Idempotency-Key converge on the same card instead of a second backup: a card that already ran or is running returns itself. The same key for another server is 409; the raw Idempotency-Key is never persisted. A kombify agent does not choose the key: its host derives it from the run and the tool call, so a retry of that one tool call converges, and a new call is a new request. Read the outcome back from the card instead of repeating a call. This is not a restore: nothing is rolled back.",
+      "requiredCapability": "homelab.inventory.operate",
+      "operationId": "createServerRestorePoint",
+      "http": {
+        "method": "POST",
+        "path": "/api/v1/servers/{serverId}/restore-point"
+      },
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "server_id": {
+            "description": "Canonical server runtime ID",
+            "type": "string"
+          }
+        },
+        "required": [
+          "server_id"
+        ],
+        "type": "object"
+      },
+      "outputSchema": {
+        "properties": {
+          "action_card_id": {
+            "description": "The governed RIL action card of the backup; read it back with get_action_card.",
+            "type": "string"
+          },
+          "job_id": {
+            "description": "The card's execution id.",
+            "type": "string"
+          },
+          "server_id": {
+            "type": "string"
+          },
+          "status": {
+            "enum": [
+              "queued",
+              "running",
+              "completed",
+              "failed",
+              "cancelled"
+            ],
+            "type": "string"
+          }
+        },
+        "required": [
+          "server_id",
+          "action_card_id",
+          "job_id",
+          "status"
+        ],
+        "type": "object"
+      },
+      "annotations": {
+        "readOnlyHint": false,
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": true
+      }
+    },
+    {
       "name": "create_stack",
       "title": "Create a StackKit deployment in the owner's Homelab",
       "description": "Creates an internal StackKit deployment under the authenticated B2C owner's singleton Homelab from the canonical StackKits stack-spec payload supplied as `stack_spec`. The legacy `/stacks` route and `stack_id` response field identify that deployment; they do not create or select a second Homelab product. One Homelab instance can serve many owners, each with their own Homelab. Legacy `user_config`/kombination payloads remain accepted at this compatibility boundary. Wizard clients should send a stable `X-Idempotency-Key`; retries with the same key and payload return the original deployment, planned server, and provisioning job.",
@@ -2409,7 +2471,7 @@
     {
       "name": "create_wizard_run",
       "title": "Run creation wizard",
-      "description": "Persists one wizard run for the authenticated owner. A found run creates the deployment and its first server, a join run adds a Node and an extend run adds use cases; the first run in a Homelab founds it and later first-run requests are coerced to expansions. The kombify-cloud transport orders a billed managed server, the hypervisor transport creates a guest on the owner's hypervisor and connect-remote enrolls over SSH. Join, extend, managed and hypervisor runs require `X-Idempotency-Key`; a replay with the same key and request returns the original outcome. A found Basement run with remote-private access, no `domain_base` and a transport other than kombify-cloud gets its kombify.me install zone `<base>.kombify.me` as the domain: before projection the handler registers the base kombify.me binds to the run's keyed stack, so it also requires `X-Idempotency-Key`, and a retry with the same key keeps the same zone. When kombify.me is unavailable the run is held with 503 `wizard_install_zone_unavailable` (retryable); no deployment, homelab, server or job is persisted, only the keyed run reservation. A refusal kombify.me states answers 409 `wizard_install_zone_refused` with `upstream_error_code`, including `quota_exceeded` when the owner's base limit is reached (not retryable).",
+      "description": "Persists one wizard run for the authenticated owner. A found run creates the deployment and its first server, a join run adds a Node and an extend run adds use cases; the first run in a Homelab founds it and later first-run requests are coerced to expansions. The kombify-cloud transport orders a billed managed server, the hypervisor transport creates a guest on the owner's hypervisor and connect-remote enrolls over SSH. Join, extend, managed and hypervisor runs require `X-Idempotency-Key`; a replay with the same key and request returns the original outcome. A found Basement run with remote-private access, no `domain_base` and a transport other than kombify-cloud gets its own kombify.me address `<base>.kombify.me` as the domain, enrolled under the person's kombify account, so it also requires `X-Idempotency-Key`. Only the person can confirm that: the first request answers 409 `wizard_address_confirmation_required` with `address_confirmation` (`ref` and `proof`). The person's signed-in client posts `proof` unchanged to `/v1/subdomains/auth/register` of the kombify API and sends the same run again with `address_enrollment` (the answered `enrollment_id` as `id`, and `ref`). An agent asks the person to finish the setup in the Homelab app. When kombify.me is unavailable the run is held with 503 `wizard_install_zone_unavailable` (retryable); no deployment, homelab, server or job is persisted, only the keyed run reservation. A refusal kombify.me states answers 409 `wizard_install_zone_refused` with kombify.me's text as guidance, for example when the plan's number of homelabs is reached.",
       "requiredCapability": "homelab.inventory.provision",
       "operationId": "createWizardRun",
       "http": {
@@ -2419,6 +2481,30 @@
       "inputSchema": {
         "additionalProperties": false,
         "properties": {
+          "address_enrollment": {
+            "additionalProperties": false,
+            "description": "The person's confirmation of the homelab's kombify.me address after a 409 `wizard_address_confirmation_required`. It is not part of the request a replay is compared with.",
+            "properties": {
+              "id": {
+                "description": "The enrollment_id kombify.me answered for the posted proof. Leave it out when kombify.me refused the proof with `enrollment_key_revoked`; the run then answers the next proof.",
+                "type": "string"
+              },
+              "ref": {
+                "description": "The ref of the answered address_confirmation.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "ref"
+            ],
+            "type": "object"
+          },
+          "home_address_email": {
+            "description": "The e-mail address the person confirmed the home's own kombify.me address with. Required for a found run that takes that address from its server; another one answers 409 `wizard_home_address_unconfirmed`.",
+            "format": "email",
+            "maxLength": 254,
+            "type": "string"
+          },
           "intent": {
             "additionalProperties": false,
             "description": "Closed wizard intent (homelab.wizard-intent/v1). The backend projects it onto the pinned StackKits kit seed; owner identity never travels here.",
@@ -3010,7 +3096,7 @@
             "type": "object"
           },
           "x_idempotency_key": {
-            "description": "Stable attempt key, at most 256 characters. The handler accepts a missing key only for found runs on the install-command or connect-remote transport that need no kombify.me install zone.",
+            "description": "Stable attempt key, at most 256 characters. The handler accepts a missing key only for found runs on the install-command or connect-remote transport that need no kombify.me address.",
             "maxLength": 256,
             "minLength": 1,
             "type": "string"
@@ -5193,7 +5279,7 @@
     {
       "name": "get_action_card",
       "title": "Get action card",
-      "description": "Returns the card with its status, approval receipt, execution identity and public-safe evidence. This is the polling surface of a card started through `execute_action_card` or a managed `start`, `stop`, `restart`, `update` or `backup` (`run_managed_service_action` returns its id as `action_card_id`). A failed `check-backup` card (the same check for every kit) carries `user_guidance`: what is missing on the server (no backup set up, no backup source on this server, repository not ready, no verified snapshot yet) and how to set it up.",
+      "description": "Returns the card with its status, approval receipt, execution identity and public-safe evidence. This is the polling surface of a card started through `execute_action_card` or a managed `start`, `stop`, `restart`, `update` or `backup` (`run_managed_service_action` returns its id as `action_card_id`). A failed `check-backup` card (the same check for every kit) carries `user_guidance`: what is missing on the server (no backup set up, no backup source on this server, repository not ready, no verified snapshot yet) and how to set it up. A completed start, stop or restart of a unit or container of the server names the state before and after in `evidence.summary_codes` (`state-before-<state>`, `state-after-<state>`), and a card that undoes another names it in `action.undo_of`.",
       "requiredCapability": "homelab.inventory.read",
       "operationId": "getRILActionCard",
       "http": {
@@ -6777,8 +6863,8 @@
     },
     {
       "name": "get_backup_status",
-      "title": "Read backup health and failures",
-      "description": "Answers \"why is my backup failing\". Per visible server: the Guard-observed freshness of the newest snapshot (`state`, `reason_code`, `last_snapshot_at`), the restore drill, the stack's backup schedule and off-site store, the outcome per day, and the newest finished and the newest failed backup job with the step it stopped in and the error it recorded (`last_failure`). A fresh snapshot never proves a restore works; the restore drill says that. Each server names the last verified Apply its observation belongs to (`verified_apply`: the Apply's job, generation, plan hash and verification time, read like the server's applied state); only `status` `current` may be relied on, and `snapshot_after_apply` says whether the newest snapshot was taken after that Apply. With `server_id` the read answers for that one server. For photos read only the matching `photo_protection` entry. A server drill cannot prove that a library or file was recovered. Nothing runs on the node to answer this read.",
+      "title": "Read whether the home is protected, its backups and failures",
+      "description": "Answers \"is my data safe\", \"am I backed up\" and \"why is my backup failing\". For \"is my data safe\" read `homes` without `server_id`: one verdict per home, made by Homelab. Say protected only for `state` `protected`; otherwise name each entry of `reasons`, say what a person has to do (`handled_by` `person`) and that kombify settles the rest by itself. A plan without a remote copy is no gap. Per visible server: the Guard-observed freshness of the newest snapshot (`state`, `reason_code`, `last_snapshot_at`), the restore drill, the stack's backup schedule and off-site store, the outcome per day, and the newest finished and the newest failed backup job with the step it stopped in and the error it recorded (`last_failure`). A fresh snapshot never proves a restore works; the restore drill says that. Each server names the last verified Apply its observation belongs to (`verified_apply`: the Apply's job, generation, plan hash and verification time, read like the server's applied state); only `status` `current` may be relied on, and `snapshot_after_apply` says whether the newest snapshot was taken after that Apply. With `server_id` the read answers for that one server. For photos read only the matching `photo_protection` entry. A server drill cannot prove that a library or file was recovered. Nothing runs on the node to answer this read.",
       "requiredCapability": "homelab.inventory.read",
       "operationId": "getInventoryBackups",
       "http": {
@@ -6801,6 +6887,194 @@
           "generated_at": {
             "format": "date-time",
             "type": "string"
+          },
+          "homes": {
+            "description": "One verdict per home of the reader. Absent for a household member, for another delegated reader, with `server_id`, and when the facts could not be read; a home without a verdict is never to be called protected.",
+            "items": {
+              "description": "The verdict about one whole home. Homelab alone makes it; a client only shows it.",
+              "properties": {
+                "action_required": {
+                  "description": "At least one reason is for a person to settle.",
+                  "type": "boolean"
+                },
+                "data": {
+                  "description": "One entry per kind of data and server, only where a record exists.",
+                  "items": {
+                    "properties": {
+                      "app": {
+                        "type": "string"
+                      },
+                      "backup": {
+                        "enum": [
+                          "included",
+                          "excluded",
+                          "unknown"
+                        ],
+                        "type": "string"
+                      },
+                      "kind": {
+                        "enum": [
+                          "photos",
+                          "settings_and_keys"
+                        ],
+                        "type": "string"
+                      },
+                      "remote_copy_at": {
+                        "format": "date-time",
+                        "type": "string"
+                      },
+                      "restore_test": {
+                        "type": "string"
+                      },
+                      "server_id": {
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "kind",
+                      "server_id"
+                    ],
+                    "type": "object"
+                  },
+                  "type": "array"
+                },
+                "home_id": {
+                  "type": "string"
+                },
+                "last_backup_at": {
+                  "description": "Newest backup on the server; with two servers the older one. Absent when one has none.",
+                  "format": "date-time",
+                  "type": "string"
+                },
+                "last_restore_test_at": {
+                  "description": "Newest restore test whose receipt was verified; with two servers the older one. Absent when one has none.",
+                  "format": "date-time",
+                  "type": "string"
+                },
+                "name": {
+                  "type": "string"
+                },
+                "next_restore_test_at": {
+                  "description": "The night in which Homelab repeats the restore test by itself.",
+                  "format": "date-time",
+                  "type": "string"
+                },
+                "reasons": {
+                  "description": "The most important first; empty only for a protected home.",
+                  "items": {
+                    "properties": {
+                      "code": {
+                        "enum": [
+                          "setup_running",
+                          "home_restore_running",
+                          "server_missing",
+                          "server_off",
+                          "backup_blocked",
+                          "backup_missing",
+                          "backup_failed",
+                          "backup_overdue",
+                          "recovery_key_missing",
+                          "remote_copy_missing",
+                          "remote_copy_failed",
+                          "remote_copy_overdue",
+                          "drive_disconnected",
+                          "drive_copy_overdue",
+                          "photos_not_backed_up",
+                          "restore_test_failed",
+                          "restore_test_overdue",
+                          "restore_test_no_room",
+                          "restore_test_server_off",
+                          "restore_test_missing",
+                          "restore_test_not_available",
+                          "backup_unknown",
+                          "restore_test_unknown",
+                          "photos_unknown",
+                          "remote_copy_unknown"
+                        ],
+                        "type": "string"
+                      },
+                      "handled_by": {
+                        "description": "Who settles it. For kombify nobody has to do anything.",
+                        "enum": [
+                          "person",
+                          "kombify"
+                        ],
+                        "type": "string"
+                      },
+                      "server_id": {
+                        "type": "string"
+                      },
+                      "server_name": {
+                        "type": "string"
+                      },
+                      "since": {
+                        "format": "date-time",
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "code",
+                      "handled_by"
+                    ],
+                    "type": "object"
+                  },
+                  "type": "array"
+                },
+                "remote_copy": {
+                  "description": "The copy the plan includes. not_included is a fact about the plan and no gap in the protection.",
+                  "properties": {
+                    "age_seconds": {
+                      "type": "integer"
+                    },
+                    "kept_until": {
+                      "format": "date-time",
+                      "type": "string"
+                    },
+                    "last_copy_at": {
+                      "format": "date-time",
+                      "type": "string"
+                    },
+                    "state": {
+                      "enum": [
+                        "not_included",
+                        "pending",
+                        "running",
+                        "present",
+                        "paused",
+                        "ending",
+                        "unknown"
+                      ],
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "state"
+                  ],
+                  "type": "object"
+                },
+                "state": {
+                  "description": "protected: everything was read, is current and works. incomplete: at least one thing is missing and `reasons` names every one. unknown: nothing is known to be missing, but something could not be read; never say protected then. setting_up: the home is still being set up or is coming back on another server, which says nothing about its protection. A server that is switched off changes nothing while its last backup, restore test and copy are recent enough; `server_off` comes only when one of them is too old or was never known.",
+                  "enum": [
+                    "protected",
+                    "incomplete",
+                    "unknown",
+                    "setting_up"
+                  ],
+                  "type": "string"
+                }
+              },
+              "required": [
+                "home_id",
+                "name",
+                "state",
+                "action_required",
+                "reasons",
+                "remote_copy",
+                "data"
+              ],
+              "type": "object"
+            },
+            "type": "array"
           },
           "scope_state": {
             "type": "string"
@@ -12417,9 +12691,98 @@
       }
     },
     {
+      "name": "get_server_home_address",
+      "title": "Show the kombify.me address the home on an owned server registered itself",
+      "description": "For a Homelab without a kombify account: the home registers its address itself, with StackKits on its own server, and the owner confirms it with one click in a mail. The server is asked; it answers `state` `none`, `waiting` (the mail is out), `confirmed` (the address belongs to the home and nothing is reachable yet) or `open`. The registration key never leaves the server. `support` is `not_applicable` on a Homelab that registers addresses with its own kombify.me identity, `update_required` while the server's Guard does not advertise `stackkit.home-address.v1` and `offline` without a current connection. Responses are private and must not be cached.",
+      "requiredCapability": "homelab.inventory.read",
+      "operationId": "getServerHomeAddress",
+      "http": {
+        "method": "GET",
+        "path": "/api/v1/servers/{serverId}/home-address"
+      },
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "server_id": {
+            "description": "Canonical server runtime ID",
+            "type": "string"
+          }
+        },
+        "required": [
+          "server_id"
+        ],
+        "type": "object"
+      },
+      "outputSchema": {
+        "properties": {
+          "address": {
+            "description": "<base>.kombify.me once it belongs to the home",
+            "type": "string"
+          },
+          "email": {
+            "description": "Where the confirmation mail went",
+            "type": "string"
+          },
+          "key_label": {
+            "description": "The name the mail gives the home",
+            "type": "string"
+          },
+          "reason_code": {
+            "description": "Why the last step got no further; absent when nothing is wrong.",
+            "enum": [
+              "confirmation_expired",
+              "kombify_me_unreachable",
+              "mail_not_sent",
+              "too_many_requests",
+              "address_limit_reached",
+              "address_account_suspended",
+              "address_taken",
+              "home_not_installed",
+              "home_has_another_address",
+              "sign_in_not_ready",
+              "address_refused"
+            ],
+            "type": "string"
+          },
+          "server_id": {
+            "type": "string"
+          },
+          "state": {
+            "enum": [
+              "none",
+              "waiting",
+              "confirmed",
+              "open"
+            ],
+            "type": "string"
+          },
+          "support": {
+            "enum": [
+              "available",
+              "update_required",
+              "offline",
+              "not_applicable"
+            ],
+            "type": "string"
+          }
+        },
+        "required": [
+          "server_id",
+          "support"
+        ],
+        "type": "object"
+      },
+      "annotations": {
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false
+      }
+    },
+    {
       "name": "get_server_maintenance_impact",
       "title": "Preview service and stack impact before OS maintenance",
-      "description": "Requires the signed maintenance entitlement and ownership of the server. Lists canonical service placement and stack membership, with reasons and inventory freshness and completeness. An empty services array means no affected services only when inventory.status is current. An incomplete, stale or unavailable inventory cannot authorize maintenance. The digest binds the server, operation and material dependency snapshot; ordinary observation timestamps do not invalidate unchanged impact. Responses are private and must not be cached.",
+      "description": "Requires the signed maintenance entitlement and ownership of the server. Lists canonical service placement and stack membership, with reasons and inventory freshness and completeness. An empty services array means no affected services only when inventory.status is current. An incomplete, stale or unavailable inventory cannot authorize maintenance. The digest binds the server, operation and material dependency snapshot; ordinary observation timestamps do not invalidate unchanged impact. `restore_point` is the newest restore point of the server and its age, as `get_server_restore_point` returns it. It covers the data of the applications in the backup, not the operating system and, by default, not photo libraries, so it does not undo the update or the restart. It tells whether the application data has a recent copy if the maintenance goes wrong. It is information for the person or agent who decides: it is no part of the digest, and a missing or unknown restore point does not refuse maintenance. Responses are private and must not be cached.",
       "requiredCapability": "homelab.server.maintenance",
       "operationId": "getServerMaintenanceImpact",
       "http": {
@@ -12490,6 +12853,77 @@
           "inventory_revision": {
             "format": "int64",
             "type": "integer"
+          },
+          "restore_point": {
+            "description": "The newest restore point of one server, as its kombify Guard last reported it. It covers the data of the applications in the backup, not the operating system and, by default, not photo libraries. It carries no snapshot id, repository address or credential.",
+            "properties": {
+              "age_seconds": {
+                "description": "Age of the newest snapshot at this read. Only with state available.",
+                "format": "int64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "create": {
+                "description": "Whether a restore point can be made by hand on this server. It does not include the 30 minute wait after a backup, which the operation answers with restore_point_recent.",
+                "properties": {
+                  "available": {
+                    "type": "boolean"
+                  },
+                  "reason_code": {
+                    "description": "Why not: managed_backup_custody (the server backs itself up every night), no_guard, agent_not_connected (also for a degraded server), restore_point_stack_unavailable, backup_repository_not_ready or restore_point_unavailable (this Homelab cannot run a backup as a governed action).",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "available"
+                ],
+                "type": "object"
+              },
+              "freshness": {
+                "description": "fresh while the snapshot is at most policy_max_age old, stale after that. Only with state available.",
+                "enum": [
+                  "fresh",
+                  "stale"
+                ],
+                "type": "string"
+              },
+              "observed_at": {
+                "description": "When the server last reported its backups. Absent when it never did.",
+                "format": "date-time",
+                "type": "string"
+              },
+              "policy_max_age": {
+                "description": "ISO 8601 duration after which a snapshot counts as stale, for example P1DT12H (36 hours).",
+                "type": "string"
+              },
+              "reason_code": {
+                "description": "Why the state is none or unknown: no_receipt, no_guard, not_observed, observation_stale, clock_skew, posture_unavailable, observation_failed, backup_repository_not_ready or the reason the server named. With an available restore point it names what the server left open, for example backup_configuration_stale (no backup runs by itself).",
+                "type": "string"
+              },
+              "server_id": {
+                "type": "string"
+              },
+              "state": {
+                "description": "available: the server recorded a snapshot in a backup repository it calls ready. none: the server reported that it has recorded none for its current backup configuration; an older snapshot from before the backed-up applications or the backup settings changed can still exist. unknown: Homelab cannot tell; never read it as a restore point.",
+                "enum": [
+                  "available",
+                  "none",
+                  "unknown"
+                ],
+                "type": "string"
+              },
+              "taken_at": {
+                "description": "When the newest snapshot was recorded. Only with state available.",
+                "format": "date-time",
+                "type": "string"
+              }
+            },
+            "required": [
+              "server_id",
+              "state",
+              "create"
+            ],
+            "type": "object"
           },
           "server_id": {
             "type": "string"
@@ -12568,7 +13002,8 @@
           "inventory",
           "services",
           "stacks",
-          "confirmable"
+          "confirmable",
+          "restore_point"
         ],
         "type": "object"
       },
@@ -13108,6 +13543,107 @@
           "current",
           "can_rebind",
           "connection_state"
+        ],
+        "type": "object"
+      },
+      "annotations": {
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false
+      }
+    },
+    {
+      "name": "get_server_restore_point",
+      "title": "Read the newest restore point of an owned server",
+      "description": "The newest restore point of the server: the latest backup snapshot it recorded, when it was made and how old it is. Read it before an application or its data is changed. A restore point covers the data of the applications in the backup, not the operating system and, by default, not photo libraries. It does not undo an operating system update or a restart. Requires ownership of the server in the tenant and no plan. The answer is what the server's kombify Guard last reported; nothing is sent to the server. `state` is `available` (with `taken_at`, `age_seconds` and `freshness`), `none` when the server reported that it has recorded no snapshot for its current backup configuration, or `unknown` when Homelab cannot tell. `none` does not prove that no older snapshot exists: a snapshot taken before the backed-up applications or the backup settings changed is not counted. `reason_code` says why it is none or unknown: `no_receipt`, `no_guard`, `not_observed`, `observation_stale` (the last report is too old), `clock_skew`, `posture_unavailable`, `observation_failed`, `backup_repository_not_ready` (the server says that its backup repository is not ready, so a snapshot it lists is not read as a restore point) or the reason the server named when it could not read its backups (for example `backup_not_configured`). Unknown is never a restore point, also when an older snapshot is known. The time identifies a restore point: the answer carries no snapshot id, no repository address and no credential. A restore point made a moment ago appears with a later report of the Guard, usually within about 30 minutes; the card shows the result at once. `create.available` says whether `create_server_restore_point` can make one on this server. It does not include the 30 minute wait after a backup, which the operation answers with `restore_point_recent`. A server that backs itself up every night (Cloud Kit, Modern Homelab) answers `create.available: false` with `reason_code: managed_backup_custody`; its newest nightly snapshot is its restore point. A restore point does not prove that a restore works; the restore drill in `get_backup_status` does. Responses are private and must not be cached.",
+      "requiredCapability": "homelab.inventory.read",
+      "operationId": "getServerRestorePoint",
+      "http": {
+        "method": "GET",
+        "path": "/api/v1/servers/{serverId}/restore-point"
+      },
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "server_id": {
+            "description": "Canonical server runtime ID",
+            "type": "string"
+          }
+        },
+        "required": [
+          "server_id"
+        ],
+        "type": "object"
+      },
+      "outputSchema": {
+        "description": "The newest restore point of one server, as its kombify Guard last reported it. It covers the data of the applications in the backup, not the operating system and, by default, not photo libraries. It carries no snapshot id, repository address or credential.",
+        "properties": {
+          "age_seconds": {
+            "description": "Age of the newest snapshot at this read. Only with state available.",
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "create": {
+            "description": "Whether a restore point can be made by hand on this server. It does not include the 30 minute wait after a backup, which the operation answers with restore_point_recent.",
+            "properties": {
+              "available": {
+                "type": "boolean"
+              },
+              "reason_code": {
+                "description": "Why not: managed_backup_custody (the server backs itself up every night), no_guard, agent_not_connected (also for a degraded server), restore_point_stack_unavailable, backup_repository_not_ready or restore_point_unavailable (this Homelab cannot run a backup as a governed action).",
+                "type": "string"
+              }
+            },
+            "required": [
+              "available"
+            ],
+            "type": "object"
+          },
+          "freshness": {
+            "description": "fresh while the snapshot is at most policy_max_age old, stale after that. Only with state available.",
+            "enum": [
+              "fresh",
+              "stale"
+            ],
+            "type": "string"
+          },
+          "observed_at": {
+            "description": "When the server last reported its backups. Absent when it never did.",
+            "format": "date-time",
+            "type": "string"
+          },
+          "policy_max_age": {
+            "description": "ISO 8601 duration after which a snapshot counts as stale, for example P1DT12H (36 hours).",
+            "type": "string"
+          },
+          "reason_code": {
+            "description": "Why the state is none or unknown: no_receipt, no_guard, not_observed, observation_stale, clock_skew, posture_unavailable, observation_failed, backup_repository_not_ready or the reason the server named. With an available restore point it names what the server left open, for example backup_configuration_stale (no backup runs by itself).",
+            "type": "string"
+          },
+          "server_id": {
+            "type": "string"
+          },
+          "state": {
+            "description": "available: the server recorded a snapshot in a backup repository it calls ready. none: the server reported that it has recorded none for its current backup configuration; an older snapshot from before the backed-up applications or the backup settings changed can still exist. unknown: Homelab cannot tell; never read it as a restore point.",
+            "enum": [
+              "available",
+              "none",
+              "unknown"
+            ],
+            "type": "string"
+          },
+          "taken_at": {
+            "description": "When the newest snapshot was recorded. Only with state available.",
+            "format": "date-time",
+            "type": "string"
+          }
+        },
+        "required": [
+          "server_id",
+          "state",
+          "create"
         ],
         "type": "object"
       },
@@ -15007,6 +15543,10 @@
           "started": {
             "description": "The update Homelab started without a click.",
             "type": "object"
+          },
+          "without_plan": {
+            "description": "Every owner may start this update, with or without a kombify plan: it fixes a vulnerability on this server, or the installed release is too old for the security updates of its applications.",
+            "type": "boolean"
           },
           "worker_id": {
             "type": "string"
@@ -21009,6 +21549,14 @@
             },
             "type": "array"
           },
+          "home_changes": {
+            "description": "Why this account cannot change a running homelab, with the reason code the refused change itself carries. Absent when nothing stands in the way and always on a self-hosted installation.",
+            "enum": [
+              "plan_required",
+              "owner_decides"
+            ],
+            "type": "string"
+          },
           "security": {
             "items": {
               "properties": {
@@ -22868,7 +23416,7 @@
     {
       "name": "list_server_drives",
       "title": "Show the drives connected to an owned server",
-      "description": "Ownership of the server in the tenant is the whole authorization; no plan or entitlement is consulted. `support` is `available` when the server's current Guard advertises `stackkit.drives.v1` (its pinned StackKits release ships `stackkit drive`), `update_required` when it does not yet, `offline` without a current connection and `not_applicable` for a rented server, which has no drive its owner could plug in. Only an available server is asked; it runs `stackkit drive list` and `stackkit drive status`. Responses are private and must not be cached.",
+      "description": "Ownership of the server in the tenant is the whole authorization; no plan or entitlement is consulted. `support` is `available` when the server's current Guard advertises `stackkit.drives.v1` (its pinned StackKits release ships `stackkit drive`), `update_required` when it does not yet, `offline` without a current connection and `not_applicable` for a rented server, which has no drive its owner could plug in. Only an available server is asked; it runs `stackkit drive list` and `stackkit drive status`. A state the server reported before is answered at once with `observed_at`; while `refreshing` is true the server is being asked again and another read brings the newer state. Responses are private and must not be cached.",
       "requiredCapability": "homelab.inventory.read",
       "operationId": "listServerDrives",
       "http": {
@@ -22982,6 +23530,11 @@
             },
             "type": "array"
           },
+          "observed_at": {
+            "description": "When the server reported this state.",
+            "format": "date-time",
+            "type": "string"
+          },
           "photos": {
             "description": "How safe the photos of each photo application are; absent on older releases.",
             "items": {
@@ -23017,6 +23570,10 @@
               "type": "object"
             },
             "type": "array"
+          },
+          "refreshing": {
+            "description": "The server is being asked again; another read brings a newer state.",
+            "type": "boolean"
           },
           "server_id": {
             "type": "string"
@@ -26285,7 +26842,7 @@
     {
       "name": "probe_home_assistant_service",
       "title": "Probe an existing Home Assistant",
-      "description": "The non-custody half of the guided Home Assistant connect flow: validates the endpoint and probes the instance without storing a credential and without creating or changing a registry row. A URL-only body validates and normalizes the endpoint (`validated: true`) and never contacts the instance. A body that also names the kombify Vault item `token_wallet_item_id` (a kombify Vault item assigned to Homelab, or a built-in kombify Vault API key or OAuth token item whose URL names this instance; resolved inside Homelab, never answered) additionally reads the instance's capabilities; naming an inline `token` and a Vault item together is refused with 400. The credential is used for this call only and is never stored. Probing runs on a local executor, so a hosted install answers 503 `lan_executor_unavailable`. Nothing changes, so the call needs no idempotency key.",
+      "description": "The non-custody half of the guided Home Assistant connect flow: validates the endpoint and probes the instance without storing a credential and without creating or changing a registry row. A URL-only body validates and normalizes the endpoint (`validated: true`) and never contacts the instance. A body that also names the kombify Vault item `token_wallet_item_id` (a kombify Vault item assigned to Homelab, or a built-in kombify Vault API key or OAuth token item whose URL names this instance; resolved inside Homelab, never answered) additionally reads the instance's capabilities. Homelab then sends the token of that item to `url`, so name only the instance the item belongs to; because a stored credential leaves Homelab for the named address, the tool is declared a write to an outside system and not a read, although nothing is stored or changed. Naming an inline `token` and a Vault item together is refused with 400. The credential is used for this call only and is never stored. Probing runs on a local executor, so a hosted install answers 503 `lan_executor_unavailable`. A repeated call probes again; an idempotency key has no effect.",
       "requiredCapability": "homelab.inventory.write",
       "operationId": "probeHomeAssistantService",
       "http": {
@@ -26337,7 +26894,7 @@
         "type": "object"
       },
       "annotations": {
-        "readOnlyHint": true,
+        "readOnlyHint": false,
         "destructiveHint": false,
         "idempotentHint": true,
         "openWorldHint": true
@@ -30976,7 +31533,7 @@
     {
       "name": "run_server_container_action",
       "title": "Start, stop or restart an unmanaged container of an owned server",
-      "description": "Requires the Edge-signed `homelab.servers.maintenance` entitlement, ownership of the server in the tenant, the Inventory operate grant on the server and a connected, current Guard that advertises `stackkit.host-operate.v1`. The body is decoded strictly: exact lowercase keys `container` (a container name or id) and `action` (start, stop or restart), no duplicates, no unknown fields, no approval flag. The action is one governed RIL action card, its only write path: the primitive `start-host-container`, `stop-host-container` or `restart-host-container` binds exactly this verb and this container (`host-container-ref`) on the server's node, its one Gateway Decision is answered by the acting agent's equipment (D-2026-10-23-06), and it runs through the same lease, one-use claim, node proof, dispatcher and evidence as `/v1/ril/action-cards`. The server's stack must have an applied plan (409 `host_action_plan_unavailable`). The response names the card in `action_card_id` and its execution in `job_id`; read it back with `get_action_card`: the evidence carries the Guard's verdict. The Guard resolves the container to its full id, refuses a StackKits-managed container, one carrying any StackKits label (`container_managed`, use the managed service actions), a container that is removed when it stops (`container_autoremove`, that would be a deletion) and the platform's own agents (`container_protected`), acts on that id and reads the state again; an action that does not reach its target state fails with `state_not_reached`. Nothing is deleted: removing a container or its data is not an action. A retry with the same Idempotency-Key converges on the same card instead of running the action twice, and a different body under the same key is 409. There is no free-form shell path. Refusals are client-error-envelope/v1 documents; 409 `reason_code` is one of node_protected, agent_not_connected, heartbeat_stale, agent_capability_missing, container_protected, host_action_stack_unavailable or host_action_plan_unavailable at the route, or a governed-action reason (entitlement, a running stack mutation, maintenance, a stale target) when the card is created or begins. The Guard's own refusals and failures (container_managed, container_autoremove, container_not_found, engine_unavailable, precheck_failed, action_failed, state_not_reached, readback_failed) are the card's evidence summary codes `guard-refused-<code>` and `guard-failed-<code>` (code with hyphens). A host action no longer appears on the server timeline: the card is its record.",
+      "description": "Requires the Edge-signed `homelab.servers.maintenance` entitlement, ownership of the server in the tenant, the Inventory operate grant on the server and a connected, current Guard that advertises `stackkit.host-operate.v1`. The body is decoded strictly: exact lowercase keys `container` (a container name or id) and `action` (start, stop or restart), no duplicates, no unknown fields, no approval flag. The action is one governed RIL action card, its only write path: the primitive `start-host-container`, `stop-host-container` or `restart-host-container` binds exactly this verb and this container (`host-container-ref`) on the server's node, its one Gateway Decision is answered by the acting agent's equipment (D-2026-10-23-06), and it runs through the same lease, one-use claim, node proof, dispatcher and evidence as `/v1/ril/action-cards`. The server's stack must have an applied plan (409 `host_action_plan_unavailable`). The response names the card in `action_card_id` and its execution in `job_id`; read it back with `get_action_card`: the evidence carries the Guard's verdict, and a completed action the state before and after in its summary codes (`state-before-running`, `state-after-exited`); a completed start or stop can be undone with `undo_server_host_action`. The Guard resolves the container to its full id, refuses a StackKits-managed container, one carrying any StackKits label (`container_managed`, use the managed service actions), a container that is removed when it stops (`container_autoremove`, that would be a deletion) and the platform's own agents (`container_protected`), acts on that id and reads the state again; an action that does not reach its target state fails with `state_not_reached`. Nothing is deleted: removing a container or its data is not an action. A retry with the same Idempotency-Key converges on the same card instead of running the action twice, and a different body under the same key is 409. There is no free-form shell path. Refusals are client-error-envelope/v1 documents; 409 `reason_code` is one of node_protected, agent_not_connected, heartbeat_stale, agent_capability_missing, container_protected, host_action_stack_unavailable or host_action_plan_unavailable at the route, or a governed-action reason (entitlement, a running stack mutation, maintenance, a stale target) when the card is created or begins. The Guard's own refusals and failures (container_managed, container_autoremove, container_not_found, engine_unavailable, precheck_failed, action_failed, state_not_reached, readback_failed) are the card's evidence summary codes `guard-refused-<code>` and `guard-failed-<code>` (code with hyphens). A host action no longer appears on the server timeline: the card is its record.",
       "requiredCapability": "homelab.inventory.operate",
       "operationId": "runServerContainerAction",
       "http": {
@@ -31064,6 +31621,10 @@
             "description": "The exact container name or id",
             "or unit.": null,
             "type": "string"
+          },
+          "undo_of": {
+            "description": "The action card this action undoes. Only an undo has it.",
+            "type": "string"
           }
         },
         "required": [
@@ -31088,7 +31649,7 @@
     {
       "name": "run_server_maintenance_action",
       "title": "Queue an owned server OS update plan, OS update or reboot",
-      "description": "Requires the Edge-signed `homelab.servers.maintenance` entitlement, ownership of the server in the tenant, and current server-bound standing authority for delegated native MCP calls. These three ordinary actions require no fresh MFA, no separate owner_approved assertion and no person's approval: an agent holding that authority runs them directly. Reboot and os_update require expected_impact_digest, the snapshot_digest of a current `get_server_maintenance_impact` read for the same server and action; os_update also requires expected_plan_digest, the `plan_digest` of a completed os_update_plan job read with `get_server_maintenance_job`. The digests are preconditions that bind the call to the impact and plan it was decided on, not an approval step. Impact is compared atomically at admission and again at execution claim; changed or incomplete evidence sends no command and requires a fresh impact read and a new request key. The answer carries `job_id`; follow it with `get_server_maintenance_job` until the job is terminal. The body is decoded strictly: exact lowercase keys, no duplicates, no unknown fields. A replay with the same Idempotency-Key returns the stored receipt before target validation. One reboot or OS update and, separately, one update plan may be active per server; a job not finished by its deadline fails with `deadline_exceeded` and frees its slot. The action is offered in `allowed_actions` only when the server agent advertises `stackkit.host-maintenance.v1`, and `reboot` only when the server also reports `host_boot_id`. Refusals are client-error-envelope/v1 documents; 409 `reason_code` is one of control_plane_host, substrate_node, protected_demo_server, service_locked, maintenance_active, node_operation_active, plan_stale, agent_capability_missing, boot_id_unknown, agent_not_connected, heartbeat_stale, inventory_revision_stale, idempotency_key_reused, impact_confirmation_required, impact_changed or impact_unavailable; 403 carries entitlement_required or maintenance_origin_authority_denied.",
+      "description": "Requires the Edge-signed `homelab.servers.maintenance` entitlement, ownership of the server in the tenant, and current server-bound standing authority for delegated native MCP calls. These three ordinary actions require no fresh MFA, no separate owner_approved assertion and no person's approval: an agent holding that authority runs them directly. Reboot and os_update require expected_impact_digest, the snapshot_digest of a current `get_server_maintenance_impact` read for the same server and action; os_update also requires expected_plan_digest, the `plan_digest` of a completed os_update_plan job read with `get_server_maintenance_job`. The digests are preconditions that bind the call to the impact and plan it was decided on, not an approval step. Impact is compared atomically at admission and again at execution claim; changed or incomplete evidence sends no command and requires a fresh impact read and a new request key. The answer carries `job_id`; follow it with `get_server_maintenance_job` until the job is terminal. The body is decoded strictly: exact lowercase keys, no duplicates, no unknown fields. A replay with the same Idempotency-Key returns the stored receipt before target validation. One reboot or OS update and, separately, one update plan may be active per server; a job not finished by its deadline fails with `deadline_exceeded` and frees its slot. The action is offered in `allowed_actions` only when the server agent advertises `stackkit.host-maintenance.v1`, and `reboot` only when the server also reports `host_boot_id`. Refusals are client-error-envelope/v1 documents; 409 `reason_code` is one of control_plane_host, substrate_node, protected_demo_server, service_locked, maintenance_active, node_operation_active, plan_stale, agent_capability_missing, boot_id_unknown, agent_not_connected, heartbeat_stale, inventory_revision_stale, idempotency_key_reused, impact_confirmation_required, impact_changed or impact_unavailable; 403 carries plan_required or maintenance_origin_authority_denied.",
       "requiredCapability": "homelab.server.maintenance",
       "operationId": "runServerMaintenanceAction",
       "http": {
@@ -31182,7 +31743,7 @@
     {
       "name": "run_server_systemd_action",
       "title": "Start, stop or restart a service unit of an owned server",
-      "description": "Same authorization and admission as the container action. The body takes the exact lowercase keys `unit` (one `.service` unit name), `action` (start, stop or restart), no approval flag. The action is the governed primitive `start-host-unit`, `stop-host-unit` or `restart-host-unit` (unit in `host-unit-ref`), the same card path as the container action. Units of the management path (the Guard, kombify and StackKits services, sshd, Docker, containerd, systemd itself, D-Bus, the network, firewall, VPN and clock stack and the like) are refused here and again by the Guard (`unit_protected`), also when an alias of the unit or a unit that requires it is protected; an unknown unit answers `unit_not_found` and a template instance that is not running `unit_instance_unknown`. The Guard reads the unit state after the action; the card's evidence carries its verdict. Retry and refusal behavior are those of the container action.",
+      "description": "Same authorization and admission as the container action. The body takes the exact lowercase keys `unit` (one `.service` unit name), `action` (start, stop or restart), no approval flag. The action is the governed primitive `start-host-unit`, `stop-host-unit` or `restart-host-unit` (unit in `host-unit-ref`), the same card path as the container action. Units of the management path (the Guard, kombify and StackKits services, sshd, Docker, containerd, systemd itself, D-Bus, the network, firewall, VPN and clock stack and the like) are refused here and again by the Guard (`unit_protected`), also when an alias of the unit or a unit that requires it is protected; an unknown unit answers `unit_not_found` and a template instance that is not running `unit_instance_unknown`. The Guard reads the unit state before and after the action; the card's evidence carries its verdict and both states (`state-before-active`, `state-after-inactive`), and `undo_server_host_action` undoes a completed start or stop. Retry and refusal behavior are those of the container action.",
       "requiredCapability": "homelab.inventory.operate",
       "operationId": "runServerSystemdAction",
       "http": {
@@ -31269,6 +31830,10 @@
           "target": {
             "description": "The exact container name or id",
             "or unit.": null,
+            "type": "string"
+          },
+          "undo_of": {
+            "description": "The action card this action undoes. Only an undo has it.",
             "type": "string"
           }
         },
@@ -33257,6 +33822,10 @@
             "description": "The update Homelab started without a click.",
             "type": "object"
           },
+          "without_plan": {
+            "description": "Every owner may start this update, with or without a kombify plan: it fixes a vulnerability on this server, or the installed release is too old for the security updates of its applications.",
+            "type": "boolean"
+          },
           "worker_id": {
             "type": "string"
           }
@@ -34592,6 +35161,92 @@
         },
         "required": [
           "success"
+        ],
+        "type": "object"
+      },
+      "annotations": {
+        "readOnlyHint": false,
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": true
+      }
+    },
+    {
+      "name": "undo_server_host_action",
+      "title": "Undo a completed start or stop of a unit or container of an owned server",
+      "description": "Restores the run state only: a stopped unit or container is started again, a started one is stopped. It does not restore what the service did in between, such as data it wrote, messages it sent or connections it dropped. Only the named unit is started again; units that stopped with it are not. Undoing a start also stops the units that require this one and were started since. Undoing the stop of a running one-shot job runs the job again from the beginning. Pass the `action_card_id` of `run_server_systemd_action` or `run_server_container_action` as `card_id`. The inverse is the same kind of governed action, with the authorization, admission, retry and refusal behavior of the original, and gets its own card, which names the original in `action.undo_of`; read it with `get_action_card`. 200 with `status: nothing_to_undo` and the `current_state` means nothing was sent to change the server: `restart_has_no_undo` for a restart (`current_state` is unknown when the server did not tell), or `host_action_changed_nothing` when the action found the state it was asked for. Nothing is changed either on a 409 with one of these `reason_code` values: host_action_not_completed, host_action_already_undone and host_action_undo_running (both name that undo in `action_card_id`), host_action_state_changed (the state is no longer the one the action left, or a newer action of Homelab changed it since and is named in `action_card_id`; `state_after` and `current_state` say how; do not force it, tell the person), host_action_server_replaced (the server was connected again since the action and may be another machine), unit_instance_not_startable (the Guard does not start a stopped template instance `name@x.service`; a person starts it on the server), host_action_state_not_recorded (an action from before cards recorded the state), host_action_state_not_restorable (paused, for example), not_a_host_action, or the reason why the state cannot be read, such as agent_capability_missing: the state of a unit needs a Guard that advertises `stackkit.host-unit-journal.v1`. Only the run state is compared, so a change made outside Homelab, over SSH for example, that ends in the same state is not noticed. A 503 because the state could not be read changed nothing either. An undo is a card of its own and can be undone once as well. A card of another owner or another server answers 404 like an unknown one.",
+      "requiredCapability": "homelab.inventory.operate",
+      "operationId": "undoServerHostAction",
+      "http": {
+        "method": "POST",
+        "path": "/api/v1/servers/{serverId}/host/action-undos"
+      },
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "card_id": {
+            "description": "The action card of the completed start or stop to undo.",
+            "maxLength": 192,
+            "minLength": 1,
+            "type": "string"
+          },
+          "server_id": {
+            "description": "Canonical server runtime ID",
+            "type": "string"
+          }
+        },
+        "required": [
+          "server_id",
+          "card_id"
+        ],
+        "type": "object"
+      },
+      "outputSchema": {
+        "properties": {
+          "current_state": {
+            "description": "The systemd or Docker state now, not-found for a container that is gone, or unknown.",
+            "type": "string"
+          },
+          "operation": {
+            "enum": [
+              "container_action",
+              "systemd_action"
+            ],
+            "type": "string"
+          },
+          "reason_code": {
+            "enum": [
+              "restart_has_no_undo",
+              "host_action_changed_nothing"
+            ],
+            "type": "string"
+          },
+          "server_id": {
+            "type": "string"
+          },
+          "status": {
+            "enum": [
+              "nothing_to_undo"
+            ],
+            "type": "string"
+          },
+          "target": {
+            "description": "The exact container name or id, or unit.",
+            "type": "string"
+          },
+          "undo_of": {
+            "description": "The action card that was to be undone.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "server_id",
+          "undo_of",
+          "operation",
+          "target",
+          "status",
+          "reason_code",
+          "current_state"
         ],
         "type": "object"
       },

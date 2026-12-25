@@ -1,6 +1,13 @@
 <script lang="ts">
   import { formatDuration } from "#lib/dashboard/time.js";
-  import { tr, trn, formatDateTime, stateLabel } from "#lib/i18n.svelte.js";
+  import {
+    tr,
+    trn,
+    formatDateTime,
+    formatNumber,
+    formatPercent,
+    stateLabel,
+  } from "#lib/i18n.svelte.js";
   import { onDestroy, onMount } from "svelte";
   import { AlertTriangle, ArrowRight, Trash2 } from "@lucide/svelte";
 
@@ -61,9 +68,24 @@
   let pageActive = true;
   let refreshInterval: ReturnType<typeof setInterval> | null = null;
 
-  const AVAILABILITY_WINDOW_ITEMS = (
-    ["7d", "30d", "90d"] satisfies AvailabilityWindow[]
-  ).map((value) => ({ value, label: value }));
+  /** "30d" as the language writes it: "30 days", "30 Tage", "30天". */
+  function windowLabel(
+    window: AvailabilityWindow,
+    unitDisplay: "narrow" | "long",
+  ): string {
+    return formatNumber(Number.parseInt(window, 10), {
+      style: "unit",
+      unit: window.endsWith("h") ? "hour" : "day",
+      unitDisplay,
+    });
+  }
+
+  const AVAILABILITY_WINDOW_ITEMS = $derived(
+    (["7d", "30d", "90d"] satisfies AvailabilityWindow[]).map((value) => ({
+      value,
+      label: windowLabel(value, "narrow"),
+    })),
+  );
 
   const RIBBON_LEGEND = $derived([
     { label: stateLabel("connected"), fill: "oklch(0.74 0.15 155)" },
@@ -146,7 +168,7 @@
   function formatRatio(ratio: number | null | undefined): string {
     if (ratio === null || ratio === undefined)
       return tr("ui.monitoring.noData");
-    return `${(ratio * 100).toFixed(ratio >= 0.9995 ? 0 : 2)} %`;
+    return formatPercent(ratio * 100, ratio >= 0.9995 ? 0 : 2);
   }
 
   function formatStamp(value: string | undefined): string {
@@ -421,7 +443,7 @@
               >
                 {#snippet trailing()}
                   <ArrowRight
-                    class="h-3.5 w-3.5 shrink-0 text-muted-foreground"
+                    class="h-3.5 w-3.5 shrink-0 text-muted-foreground rtl:rotate-180"
                     aria-hidden="true"
                   />
                 {/snippet}
@@ -578,7 +600,7 @@
       <KfCardShell tag="section" accent="muted" class="flex flex-col gap-2 p-4">
         <span class="text-xs text-muted-foreground"
           >{tr("ui.monitoring.availabilityWindow", {
-            window: availability.window,
+            window: windowLabel(availability.window, "long"),
           })}</span
         >
         <span
@@ -760,7 +782,7 @@
                     <Trash2 class="h-3.5 w-3.5" />
                   </Button>
                 {/if}
-                <ArrowRight class="h-3.5 w-3.5 text-muted-foreground" />
+                <ArrowRight class="h-3.5 w-3.5 text-muted-foreground rtl:rotate-180" />
               </div>
             </div>
           {/each}
@@ -827,7 +849,7 @@
                 {/if}
               </span>
               <span
-                class="truncate text-right font-mono text-[11px] text-muted-foreground"
+                class="truncate text-end font-mono text-[11px] text-muted-foreground"
                 title={episode.evidence_ref || episode.state}
                 >{episode.evidence_ref || episode.state}</span
               >

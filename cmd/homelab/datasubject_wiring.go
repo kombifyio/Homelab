@@ -17,8 +17,11 @@ import (
 	"github.com/kombifyio/homelab/internal/datasubject"
 	"github.com/kombifyio/homelab/internal/providercontrol"
 	"github.com/kombifyio/homelab/pkg/backupstore"
+	"github.com/kombifyio/homelab/pkg/db"
 	"github.com/kombifyio/homelab/pkg/httpx"
+	"github.com/kombifyio/homelab/pkg/jobs"
 	"github.com/kombifyio/homelab/pkg/monthlyruntime"
+	"github.com/kombifyio/homelab/pkg/originca"
 )
 
 // registerDataSubjectRoute mounts the Cloud data-subject participant route. It
@@ -62,10 +65,18 @@ func dataSubjectExecutor(deps routeDeps, retention time.Duration) datasubject.Ex
 	if deps.governedDecommission != nil {
 		// Erasure decommissions the subject's managed leases before it erases.
 		exec.Decommissioner = deps.governedDecommission
+		exec.Withdrawer = deps.governedDecommission
 	}
 	if deps.v2 != nil && deps.v2.db != nil && deps.v2.db.DB != nil {
-		if deps.governedDecommission != nil && deps.v2.systemDB != nil {
-			deps.governedDecommission.bindDatabase(deps.v2.db.DB)
+		if deps.governedDecommission != nil {
+			var release addressRelease
+			if deps.orch != nil {
+				release = deps.orch.ReleaseAddress
+			}
+			deps.governedDecommission.bindPublished(deps.v2.db.DB, composeOriginCertificates(deps.v2, nil), release)
+			if deps.v2.systemDB != nil {
+				deps.governedDecommission.bindDatabase(deps.v2.db.DB)
+			}
 		}
 		exec.Store = &datasubject.SQLStore{DB: deps.v2.db.DB}
 		// Migration 156 owns the cross-tenant subject directory. Until it is
@@ -91,9 +102,17 @@ type governedDecommissionBinding struct {
 	svc  *monthlyruntime.Service
 	apps map[string]erasedAppRemoval
 	db   *sql.DB
-	// stores holds the copies the person's homes were restored from.
+	// stores holds the off-site copies of the person's homes, also those a home
+	// was restored from.
 	stores *backupstore.PostgresCustodyStore
+	// homes names the person's homes, certificates holds what was issued for them
+	// and release gives up the address a home enrolled itself.
+	homes        *sql.DB
+	certificates *originca.Service
+	release      addressRelease
 }
+
+type addressRelease func(ctx context.Context, tenantID, ownerID, stackID string) error
 
 type erasedAppRemoval func(context.Context, providercontrol.ManagedAppIdentity, providercontrol.HeldManagedApp) error
 
@@ -126,11 +145,69 @@ func (b *governedDecommissionBinding) bindDatabase(database *sql.DB) {
 	b.db = database
 }
 
+// bindPublished names where the person's homes and their certificates are kept.
+func (b *governedDecommissionBinding) bindPublished(homes *sql.DB, certificates *originca.Service, release addressRelease) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.homes, b.certificates, b.release = homes, certificates, release
+}
+
+// WithdrawErasedSubject takes back every kombify.me address of the person's homes
+// and revokes the origin certificates issued for them. A managed server's teardown
+// does this for its own addresses only; a home on the person's own server ends
+// here. One home that fails never holds back the others.
+func (b *governedDecommissionBinding) WithdrawErasedSubject(ctx context.Context, p datasubject.Principal) error {
+	if b == nil {
+		return errors.New("withdrawal of addresses is not wired")
+	}
+	b.mu.RLock()
+	homes, certificates, release := b.homes, b.certificates, b.release
+	b.mu.RUnlock()
+	if homes == nil {
+		return errors.New("withdrawal of addresses is not wired")
+	}
+	stackIDs, err := homesOfSubject(ctx, homes, p)
+	if err != nil {
+		return err
+	}
+	var failures []error
+	for _, stackID := range stackIDs {
+		_, addressErr := jobs.DeregisterManagedAddresses(ctx, jobs.ManagedAddressDeregistration{TenantID: p.TenantID, OwnerID: p.Subject, StackID: stackID})
+		failures = append(failures, addressErr, certificates.Decommission(ctx, p.TenantID, stackID))
+		if release != nil {
+			failures = append(failures, release(ctx, p.TenantID, p.Subject, stackID))
+		}
+	}
+	return errors.Join(failures...)
+}
+
+func homesOfSubject(ctx context.Context, database *sql.DB, p datasubject.Principal) ([]string, error) {
+	tx, err := db.BeginTenantTransaction(ctx, database, p.TenantID)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = tx.Rollback() }()
+	rows, err := tx.QueryContext(ctx, `SELECT id FROM stacks WHERE tenant_id = $1 AND owner_subject_id = $2 ORDER BY id`, p.TenantID, p.Subject)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var ids []string
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		ids = append(ids, id)
+	}
+	return ids, rows.Err()
+}
+
 // DecommissionErasedSubject admits the governed decommission of the erased
 // subject's managed leases in one tenant and starts the removal of the apps that
-// still run for them at a provider. The stores of lost servers their homes were
-// restored from are due at once: the hourly sweep empties them, and the erasure
-// waits for that. A refusal of the one never holds back the other.
+// still run for them at a provider. Every off-site copy of their homes is due at
+// once, also those of lost servers: the hourly sweep empties the stores, and the
+// erasure waits for that. A refusal of the one never holds back the other.
 func (b *governedDecommissionBinding) DecommissionErasedSubject(ctx context.Context, p datasubject.Principal, requestID string) ([]string, error) {
 	if b == nil {
 		return nil, errors.New("governed decommission is not wired")
@@ -140,7 +217,7 @@ func (b *governedDecommissionBinding) DecommissionErasedSubject(ctx context.Cont
 	b.mu.RUnlock()
 	var storeErr error
 	if stores != nil {
-		storeErr = stores.RetireFormerStoresOfOwner(ctx, p.TenantID, p.Subject)
+		storeErr = stores.RetireStoresOfOwner(ctx, p.TenantID, p.Subject)
 	}
 	var admitted []string
 	leaseErr := errors.New("governed decommission is not wired")

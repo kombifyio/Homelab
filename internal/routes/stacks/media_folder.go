@@ -14,6 +14,7 @@ import (
 	"github.com/kombifyio/homelab/pkg/controlplane"
 	"github.com/kombifyio/homelab/pkg/httpx"
 	"github.com/kombifyio/homelab/pkg/jobs"
+	"github.com/kombifyio/homelab/pkg/middleware"
 	"github.com/kombifyio/homelab/pkg/specv2"
 	"github.com/kombifyio/homelab/pkg/stackkitcommand"
 )
@@ -195,7 +196,18 @@ func (h wizardRunHandlers) changeMediaFolder(e *httpx.Event) error {
 	// later reads it from the StackSpec.
 	var requests []jobs.StackKitLifecycleRequest
 	if len(view.Apps) > 0 {
-		if stack.Status != "running" || h.crud.orch == nil {
+		// Finishing a change that failed half-way, or taking it back, is part of
+		// no plan; pointing the apps at another folder is a new change.
+		settlesFailed := view.Change == jobs.MediaFolderFailed && (target == current || request.Folder == "")
+		ctx := wikiInstallContext(e, stack.OwnerSubjectID, stack.TenantID)
+		if settlesFailed {
+			ctx = middleware.WithStepWithoutPlan(ctx)
+		} else if refusal := tenantguard.RequireChangePlan(e.Request.Context(), stack.TenantID, stack.OwnerSubjectID); refusal != nil {
+			return refusal
+		}
+		// The failed change itself left the homelab in error.
+		ready := stack.Status == stackStatusRunning || (settlesFailed && stack.Status == "error")
+		if !ready || h.crud.orch == nil {
 			return mediaFolderError(e, http.StatusConflict, "media_folder_busy", "The homelab is not ready for a change")
 		}
 		if locked, err := h.crud.lockedStackServices(e, stack.TenantID, stack.ID, jobs.StackKitLifecycleAdvancedChangeSet); err != nil {
@@ -213,9 +225,12 @@ func (h wizardRunHandlers) changeMediaFolder(e *httpx.Event) error {
 				return mediaFolderError(e, http.StatusServiceUnavailable, "media_folder_unavailable", "The media folder cannot be changed")
 			}
 		}
-		requests, err = h.crud.orch.PrepareWizardExtend(wikiInstallContext(e, stack.OwnerSubjectID, stack.TenantID), stack.TenantID, stack.OwnerSubjectID, stack.ID, uuid.NewString(), wizardExtendSpecDigest(candidate), before, candidate)
+		requests, err = h.crud.orch.PrepareWizardExtend(ctx, stack.TenantID, stack.OwnerSubjectID, stack.ID, uuid.NewString(), wizardExtendSpecDigest(candidate), before, candidate)
 		if errors.Is(err, jobs.ErrManagedWikiInstallNotAdmitted) {
 			return managedWikiInstallRefusal(e)
+		}
+		if refusal := tenantguard.ExecutionRefusal(err); refusal != nil {
+			return refusal
 		}
 		if err != nil || len(requests) == 0 {
 			return mediaFolderError(e, http.StatusServiceUnavailable, "media_folder_dispatch_unavailable", "The change could not be prepared")

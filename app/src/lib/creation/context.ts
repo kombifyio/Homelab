@@ -18,7 +18,7 @@ import type {
   WizardDeploymentLane,
 } from "#lib/wizard/types.js";
 import type { SignedInOwnerAccount } from "#lib/wizard/session-owner.js";
-import type { HomelabAccessFacts } from "./use-case-access";
+import type { HomelabAccessFacts, HouseholdPeople } from "./use-case-access";
 
 export interface CreationContext {
   auth: {
@@ -74,8 +74,10 @@ export interface CreationContext {
   inventory: {
     listWorkers(): Promise<Worker[]>;
   };
-  /** The homelab's access default, saved decisions and household people. */
+  /** The homelab's access default and saved decisions. */
   homelabAccess(): Promise<HomelabAccessFacts>;
+  /** The household people as the home server reports them now. */
+  householdPeople(): Promise<HouseholdPeople>;
   /** The deployment this frame works on, when there is one. */
   readonly deploymentId: string | undefined;
 }

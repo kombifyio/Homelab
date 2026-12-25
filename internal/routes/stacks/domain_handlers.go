@@ -1,6 +1,7 @@
 package stacks
 
 import (
+	"errors"
 	"net"
 	"net/http"
 	"os"
@@ -17,10 +18,11 @@ import (
 //
 // kombify-Cloud buys a managed .com and hands it to the user's stack by calling this
 // endpoint with a short-lived HS256 SERVICE JWT (iss=kombify-cloud, aud=kombify-homelab,
-// scope stack:domain.attach, claims sub=owner, org_id=tenant). This compatibility
-// endpoint delegates to the same desired-routing application service as the public API.
-// It never edits immutable intent, auto-selects a target, fabricates a rollout job, or
-// allocates a provider VM. StackKits consumes the overlay during a later exact rollout.
+// scope stack:domain.attach, claims sub=owner, org_id=tenant). Cloud reads the exact
+// home from domain-target first and sends the complete tuple back; the attach delegates
+// to the same desired-routing application service as the public API. It never edits
+// immutable intent, auto-selects a target, moves the address of a home that is set up,
+// fabricates a rollout job, or allocates a provider VM.
 const (
 	cloudServiceIssuer     = "kombify-cloud"
 	cloudServiceAudience   = "kombify-homelab"
@@ -170,12 +172,12 @@ func (h crudRouteHandlers) attachDomainToStack(e *httpx.Event) error {
 	if strings.TrimSpace(req.LeaseID) == "" {
 		missingTarget = append(missingTarget, routingLeaseIDKey)
 	}
-	if strings.TrimSpace(req.CFZoneID) == "" {
+	if strings.TrimSpace(req.CFZoneID) == "" && strings.EqualFold(strings.TrimSpace(req.DNSProvider), "cloudflare") {
 		missingTarget = append(missingTarget, "cf_zone_id")
 	}
 	if len(missingTarget) > 0 {
 		return httpx.Error(e, http.StatusUnprocessableEntity, ksapi.ErrCodeValidation,
-			"Cloud domain handover requires an exact stack, canonical server, managed lease, and Cloudflare zone target",
+			"Cloud domain handover requires an exact stack, canonical server and managed lease, and the zone of a Cloudflare domain",
 			map[string]any{detailsKeyReasonCode: "routing_target_required", "required_fields": missingTarget})
 	}
 
@@ -230,52 +232,48 @@ func (h crudRouteHandlers) attachDomainToStack(e *httpx.Event) error {
 	})
 }
 
-// stackIngress handles GET /api/internal/stacks/{id}/ingress.
+// stackDomainTarget handles GET /api/internal/stacks/domain-target?domain=.
 //
-// Returns the stack's main-node public IP (the server the managed domain's apex +
-// wildcard A records must point at). kombify-Cloud's lifecycle reconciler polls this:
-// 404 reason_code=ingress_pending while the server is still being provisioned.
-func (h crudRouteHandlers) stackIngress(e *httpx.Event) error {
+// It names the owner's home for a domain: the exact stack, server and lease that
+// domain-attach requires, the routing revision and rollout the attach acts on, and
+// the main server's IPv4 the domain has to point at (empty until it has one). It
+// changes nothing. 404 home_pending: no home yet. 409 home_choice_required: several
+// homes could take the domain. 409 home_address_fixed: the home was set up at
+// another address.
+func (h crudRouteHandlers) stackDomainTarget(e *httpx.Event) error {
 	claims, ok := verifyCloudServiceToken(e)
 	if !ok {
 		return nil
 	}
-	stackID := strings.TrimSpace(e.Request.PathValue("id"))
-	if stackID == "" {
-		return httpx.BadRequest(e, "stack id is required")
-	}
-	tenant := claims.OrgID
-	if tenant == "" {
+	if claims.OrgID == "" {
 		return httpx.Error(e, http.StatusUnprocessableEntity, ksapi.ErrCodeBadRequest,
 			"Tenant (org_id) is required", map[string]any{detailsKeyReasonCode: "tenant_unresolved"})
 	}
-
-	serverID := strings.TrimSpace(e.Request.URL.Query().Get(routingServerIDKey))
-	leaseID := strings.TrimSpace(e.Request.URL.Query().Get(routingLeaseIDKey))
-	if serverID == "" || leaseID == "" {
-		return httpx.Error(e, http.StatusUnprocessableEntity, ksapi.ErrCodeValidation,
-			"Exact server_id and lease_id query parameters are required",
-			map[string]any{detailsKeyReasonCode: "routing_target_required", "required_fields": []string{routingServerIDKey, routingLeaseIDKey}})
-	}
-	target, err := h.routingService().ResolveTarget(e.Request.Context(), stackrouting.Principal{
-		TenantID: tenant, OwnerSubjectID: claims.Subject,
-	}, stackID, serverID, leaseID)
-	if err != nil {
+	home, err := h.routingService().FindHomeForDomain(e.Request.Context(), stackrouting.Principal{
+		TenantID: claims.OrgID, OwnerSubjectID: claims.Subject,
+	}, e.Request.URL.Query().Get("domain"))
+	switch {
+	case errors.Is(err, stackrouting.ErrHomePending):
+		return httpx.Error(e, http.StatusNotFound, ksapi.ErrCodeNotFound,
+			"No homelab with a running main server yet", map[string]any{detailsKeyReasonCode: "home_pending"})
+	case errors.Is(err, stackrouting.ErrHomeChoiceRequired):
+		return httpx.Error(e, http.StatusConflict, ksapi.ErrCodeConflict,
+			"Several homelabs could take this domain", map[string]any{detailsKeyReasonCode: "home_choice_required"})
+	case err != nil:
 		return writeRoutingError(e, err)
 	}
-	address := strings.TrimSpace(target.Address)
-	ip := net.ParseIP(address)
-	if address == "" || ip == nil || ip.To4() == nil {
-		return httpx.Error(e, http.StatusNotFound, ksapi.ErrCodeNotFound,
-			"Exact routing target has no IPv4 ingress address yet",
-			map[string]any{detailsKeyReasonCode: "ingress_ipv4_pending", specResponseStackIDKey: stackID, routingServerIDKey: target.ServerID, routingLeaseIDKey: target.LeaseID})
+	ingressIP := ""
+	if ip := net.ParseIP(strings.TrimSpace(home.Address)); ip != nil && ip.To4() != nil {
+		ingressIP = ip.To4().String()
 	}
-	ingressIP := ip.To4().String()
+	writeRoutingHeaders(e, home.Revision)
 	return httpx.Success(e, http.StatusOK, map[string]any{
+		specResponseStackIDKey: home.StackID,
+		routingServerIDKey:     home.ServerID,
+		routingLeaseIDKey:      home.LeaseID,
 		"ingress_ip":           ingressIP,
-		"address":              ingressIP,
-		specResponseStackIDKey: stackID,
-		routingServerIDKey:     target.ServerID,
-		routingLeaseIDKey:      target.LeaseID,
+		"revision":             home.Revision,
+		"rollout_status":       home.RolloutStatus,
+		"rollout_job_id":       home.RolloutJobID,
 	})
 }

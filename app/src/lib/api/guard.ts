@@ -815,6 +815,8 @@ export interface StackKitsUpdateView {
   /** The public StackKits changelog. */
   changelog_url?: string;
   proposal?: StackKitsUpdateProposal;
+  /** A security update of the home: every owner may start it without a plan. */
+  without_plan?: boolean;
   /** The update Homelab started without a click. */
   started?: {
     version: string;
@@ -824,12 +826,14 @@ export interface StackKitsUpdateView {
     /** What a security patch fixed and why, from its release notes. */
     patched?: { app?: string; text: string }[];
   };
-  /** The last governed upgrade; a failed one was rolled back. */
+  /** The last governed upgrade. */
   last_upgrade?: {
     version: string;
     outcome: "succeeded" | "failed";
     job_id?: string;
     recorded_at: string;
+    /** What the server proved after a failed update; absent when unconfirmed. */
+    home?: "returned" | "returned_with_data" | "unchanged" | "unfinished";
   };
 }
 

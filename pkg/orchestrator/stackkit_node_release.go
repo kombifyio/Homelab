@@ -16,6 +16,7 @@ import (
 	"github.com/kombifyio/homelab/pkg/runtimeconvergence"
 	"github.com/kombifyio/homelab/pkg/serviceregistry"
 	"github.com/kombifyio/homelab/pkg/stackkitcommand"
+	"golang.org/x/mod/semver"
 )
 
 // nodeStackKitRelease reads the StackKits runtime a node's Guard last
@@ -44,6 +45,7 @@ func (o *Orchestrator) nodeStackKitRelease(ctx context.Context, tenantID, agentI
 	installed, _ := jobs.ReportedStackKitsReleases(worker)
 	node.Unfinished = controlplane.WorkerStackKitsUpgradeUnfinished(worker, installed)
 	node.RestartQualified = advertisesStackKitCapabilities(worker, stackkitcommand.InstalledReleaseRestartCapability)
+	node.LongAdvancedChange = advertisesStackKitCapabilities(worker, stackkitcommand.LongAdvancedChangeCapability)
 	return node, nil
 }
 
@@ -104,9 +106,10 @@ func withheldNodeStackKitRelease(worker *controlplane.Worker) jobs.NodeStackKitR
 // admitFirstRolloutStackKitsRelease records the rollout's release as the
 // StackKits target of a node whose stack never applied anything, so the
 // runtime endpoint serves it and the first INIT runs on the release that
-// authored its candidate. It acts only when the rollout's own worker reports
-// that release as withheld; the job history must then prove that no Apply ran
-// for the stack (the destroy's no-Apply proof, the running rollout excepted).
+// authored its candidate. It acts only when the rollout's own worker runs
+// an older release and is not served this one; the job history must then prove
+// that no Apply ran for the stack (the destroy's no-Apply proof, the running
+// rollout excepted).
 // Without that proof nothing changes and the node keeps its installed release.
 func (o *Orchestrator) admitFirstRolloutStackKitsRelease(ctx context.Context, request jobs.FirstRolloutStackKitsRequest) error {
 	recorder, ok := o.workerStore.(controlplane.WorkerStackKitsTargetRecorder)
@@ -124,8 +127,19 @@ func (o *Orchestrator) admitFirstRolloutStackKitsRelease(ctx context.Context, re
 	// A worker that carries an unfinished upgrade of an earlier stack starts
 	// this one fresh on the CLI it already runs.
 	leftover := controlplane.WorkerStackKitsUpgradeUnfinished(worker, installed) != ""
+	release := request.Release
+	if stackKitsReleaseLowers(installed, release) {
+		// A server's release is never lowered; a leftover ends on the CLI it runs.
+		if !leftover {
+			return nil
+		}
+		release = installed
+	}
+	// The node names the withheld release up to five minutes after Homelab has
+	// it, so what it runs decides, not what it has named so far.
 	if node := withheldNodeStackKitRelease(worker); !leftover &&
-		(node.Installed == nil || stackKitsReleaseTag(node.UpdateAvailable) != stackKitsReleaseTag(request.Release)) {
+		(node.Observed == nil || stackKitsReleaseTag(node.Observed.Version) == stackKitsReleaseTag(request.Release) ||
+			controlplane.WorkerStackKitsTargetServes(worker, request.Release)) {
 		return nil
 	}
 	history, err := o.jobStore.ListJobsByStack(ctx, request.TenantID, request.StackID, jobs.NoApplyJobScanLimit)
@@ -138,7 +152,7 @@ func (o *Orchestrator) admitFirstRolloutStackKitsRelease(ctx context.Context, re
 		return nil
 	}
 	if err := recorder.RecordWorkerStackKitsTarget(ctx, request.TenantID, request.AgentID, controlplane.WorkerStackKitsTarget{
-		Version: request.Release, Outcome: controlplane.StackKitsTargetSucceeded, Source: controlplane.StackKitsTargetSourceFirstRollout,
+		Version: release, Outcome: controlplane.StackKitsTargetSucceeded, Source: controlplane.StackKitsTargetSourceFirstRollout,
 		ApprovedBy: request.OwnerID, JobID: request.JobID,
 	}); err != nil {
 		return fmt.Errorf("admit the first rollout's StackKits release: record the node's target: %w", err)
@@ -279,6 +293,11 @@ func ownerStoppedServices(rows []controlplane.ServiceRuntime) []string {
 func stackKitsUpgradeSucceeded(worker *controlplane.Worker, release string) bool {
 	target, ok := controlplane.WorkerStackKitsTargetOf(worker)
 	return ok && target.Outcome == controlplane.StackKitsTargetSucceeded && stackKitsReleaseTag(target.Version) == stackKitsReleaseTag(release)
+}
+
+// stackKitsReleaseLowers reports that release is older than the installed one.
+func stackKitsReleaseLowers(installed, release string) bool {
+	return semver.IsValid(stackKitsReleaseTag(installed)) && semver.Compare(stackKitsReleaseTag(release), stackKitsReleaseTag(installed)) < 0
 }
 
 func stackKitsReleaseTag(version string) string {

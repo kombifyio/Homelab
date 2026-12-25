@@ -12,6 +12,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/kombifyio/homelab/internal/routes/tenantguard"
 	"github.com/kombifyio/homelab/pkg/agentcontrol"
 	ksapi "github.com/kombifyio/homelab/pkg/api"
 	"github.com/kombifyio/homelab/pkg/controlplane"
@@ -149,7 +150,7 @@ func (h serverRuntimeHandlers) hostOpsServer(e *httpx.Event, mutating bool, capa
 	ownerID, _, _ := authenticatedUser(e)
 	ctx := e.Request.Context()
 	if !ops.entitlements.SignedGrant(ctx, ServerMaintenanceEntitlement) {
-		return nil, writeEntitlementDenial(e, capabilityScope, ServerMaintenanceEntitlement)
+		return nil, tenantguard.PlanDenial(ServerMaintenanceEntitlement)
 	}
 	if mutating {
 		if authErr := authorizeOwnerServerOperate(ctx, h.policy, h.store, inventoryScope{tenantID: server.TenantID, ownerID: ownerID}, server.ID); authErr != nil {
@@ -290,9 +291,9 @@ func (h serverRuntimeHandlers) hostAction(e *httpx.Event, operation string) erro
 	if err != nil {
 		return err
 	}
-	idempotencyKey := strings.TrimSpace(e.Request.Header.Get("Idempotency-Key"))
-	if idempotencyKey == "" || len(idempotencyKey) > 128 {
-		return httpx.BadRequest(e, "A bounded Idempotency-Key is required", nil)
+	idempotencyKey, err := hostActionIdempotencyKey(e)
+	if err != nil {
+		return err
 	}
 	object, kind := request.Container, "container"
 	if operation == agentOperationSystemd {
@@ -311,7 +312,16 @@ func (h serverRuntimeHandlers) hostAction(e *httpx.Event, operation string) erro
 	slog.InfoContext(e.Request.Context(), "server_host_action_card",
 		"server_id", target.server.ID, "tenant_id", target.tenantID, "owner_subject_id", target.ownerID,
 		"primitive", profile.ID, "target", object)
-	return h.executeHostActionCard(e, target, operation, profile, object, idempotencyKey)
+	return h.executeHostActionCard(e, target, operation, profile, object, idempotencyKey, "")
+}
+
+// hostActionIdempotencyKey reads the key that binds a retry to the first attempt.
+func hostActionIdempotencyKey(e *httpx.Event) (string, error) {
+	key := strings.TrimSpace(e.Request.Header.Get("Idempotency-Key"))
+	if key == "" || len(key) > 128 {
+		return "", httpx.Reject(e, http.StatusBadRequest, ksapi.ErrCodeBadRequest, "A bounded Idempotency-Key is required", nil)
+	}
+	return key, nil
 }
 
 // serverHostActionFields are the only accepted body keys, matched exactly, so a

@@ -1,0 +1,79 @@
+package orchestrator
+
+import (
+	"context"
+	"fmt"
+
+	"github.com/kombifyio/homelab/pkg/controlplane"
+	"github.com/kombifyio/homelab/pkg/jobs"
+	"github.com/kombifyio/homelab/pkg/stackkitcommand"
+)
+
+// StartRestoreCheck starts the restore test Homelab repeats for one server by
+// itself, as the job with the id the schedule chose. A backup that is proven to come back is part of
+// every home (D-2026-12-21-17): the test changes nothing on the server and
+// removes its own copy, so it needs no approval of its own. agentID is the server
+// the schedule judged: when the home has another one by now, nothing starts.
+//
+// A Modern Homelab is refused like any other repeated drill there: the pinned
+// StackKits release does not admit restore.drill on either of its servers.
+func (o *Orchestrator) StartRestoreCheck(ctx context.Context, tenantID, ownerID, stackID, nodeRef, agentID, jobID string) error {
+	request, err := o.resolveBackupNode(ctx, tenantID, ownerID, stackID, nodeRef)
+	if err != nil {
+		return err
+	}
+	if jobID == "" {
+		return fmt.Errorf("the restore test of stack %s has no job id", stackID)
+	}
+	if agentID == "" || request.AgentID != agentID {
+		return fmt.Errorf("stack %s has another server than the one judged for its restore test", stackID)
+	}
+	request.Operation, request.OwnerApproved, request.ScheduledRestoreCheck = jobs.StackKitLifecycleRestoreDrill, true, true
+	request.SelfStartedJobID = jobID
+	_, err = o.EnqueueStackKitLifecycle(ctx, request)
+	return err
+}
+
+// CloseRestoreDrill closes the restore operation that the restore test
+// dispatched with drillCommandID left open on the server with this agent. The
+// Owner approved that test together with removing what it creates.
+func (o *Orchestrator) CloseRestoreDrill(ctx context.Context, tenantID, ownerID, stackID, nodeRef, agentID, jobID, drillCommandID string) error {
+	request, err := o.resolveBackupNode(ctx, tenantID, ownerID, stackID, nodeRef)
+	if err != nil {
+		return err
+	}
+	if jobID == "" || drillCommandID == "" {
+		return fmt.Errorf("closing a restore test of stack %s needs its job and the test", stackID)
+	}
+	if agentID == "" || request.AgentID != agentID {
+		return fmt.Errorf("stack %s has another server than the one with the open restore test", stackID)
+	}
+	request.Operation, request.OwnerApproved, request.SelfStartedJobID = jobs.StackKitLifecycleBackupRestoreAbandon, true, jobID
+	request.RestoreOperationID = stackkitcommand.DrillRestoreOperationID(drillCommandID)
+	_, err = o.EnqueueStackKitLifecycle(ctx, request)
+	return err
+}
+
+// reserveSelfStartedJob puts a job Homelab starts by itself on record in one
+// write. A scheduled restore test gets the id its claim knows, its input and the
+// mark that keeps every boot from taking it up. So there is never a job of a test
+// that its schedule cannot find and close, however this process ends.
+func (o *Orchestrator) reserveSelfStartedJob(ctx context.Context, stack *orchestratorStack, request jobs.StackKitLifecycleRequest) (string, bool, error) {
+	if o.jobStore == nil || stack.tenantID == "" || request.SelfStartedJobID == "" {
+		return "", false, fmt.Errorf("%w: a job Homelab starts by itself needs its id and a durable job store", ErrStackKitLifecycleUnavailable)
+	}
+	prepared := &jobs.Job{ID: request.SelfStartedJobID, Type: jobs.JobTypeStackKitLifecycle, TargetID: stack.id, Payload: jobs.StackKitLifecyclePayload(request)}
+	jobs.CaptureJobAuthorization(ctx, prepared, stack.tenantID, stack.ownerID)
+	queued := "Queued the scheduled restore test"
+	if request.Operation == jobs.StackKitLifecycleBackupRestoreAbandon {
+		queued = "Queued closing an earlier restore test"
+	}
+	created, err := o.jobStore.CreateJob(ctx, controlplane.UpsertJobRequest{
+		ID: prepared.ID, TenantID: stack.tenantID, StackID: stack.id, Type: string(prepared.Type), State: persistentStatePending,
+		Step: queued, Message: queued, Payload: redactedJobPayloadForRecovery(prepared.Payload),
+	})
+	if err != nil {
+		return "", false, fmt.Errorf("put a job Homelab starts by itself on record: %w", err)
+	}
+	return created.ID, false, nil
+}

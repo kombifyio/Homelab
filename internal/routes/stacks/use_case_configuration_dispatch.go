@@ -116,6 +116,9 @@ func (h wizardRunHandlers) dispatchUseCaseChange(e *httpx.Event, stack *controlp
 		if errors.Is(err, jobs.ErrManagedWikiInstallNotAdmitted) {
 			return managedWikiInstallRefusal(e)
 		}
+		if refusal := tenantguard.ExecutionRefusal(err); refusal != nil {
+			return refusal
+		}
 		if err != nil {
 			return configurationError(e, http.StatusServiceUnavailable, reasonPrefix+"_dispatch_unavailable", "The accepted change could not be dispatched; retry with the same Idempotency-Key")
 		}
@@ -125,6 +128,9 @@ func (h wizardRunHandlers) dispatchUseCaseChange(e *httpx.Event, stack *controlp
 		id, err := h.crud.orch.DispatchModernChange(e.Request.Context(), run.TenantID, run.OwnerSubjectID, stack.ID, *checkpoint.Modern)
 		if errors.Is(err, jobs.ErrManagedWikiInstallNotAdmitted) {
 			return managedWikiInstallRefusal(e)
+		}
+		if refusal := tenantguard.ExecutionRefusal(err); refusal != nil {
+			return refusal
 		}
 		if err != nil {
 			return configurationError(e, http.StatusServiceUnavailable, reasonPrefix+"_dispatch_unavailable", "The accepted change could not be dispatched; retry with the same Idempotency-Key")

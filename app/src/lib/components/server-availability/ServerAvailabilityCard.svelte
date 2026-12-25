@@ -1,7 +1,7 @@
 <script lang="ts">
   import { onDestroy, untrack } from "svelte";
   import { Clock } from "@lucide/svelte";
-  import { tr, formatDateTime } from "#lib/i18n.svelte.js";
+  import { tr, formatDateTime, formatNumber } from "#lib/i18n.svelte.js";
   import Button from "#lib/components/ui/Button.svelte";
   import { parseApiError } from "#lib/api/errors.js";
   import {
@@ -31,10 +31,9 @@
   const percent = $derived(
     availability?.uptime_ratio == null
       ? ""
-      : (Math.round(availability.uptime_ratio * 1000) / 10).toLocaleString(
-          undefined,
-          { maximumFractionDigits: 1 },
-        ),
+      : formatNumber(Math.round(availability.uptime_ratio * 1000) / 10, {
+          maximumFractionDigits: 1,
+        }),
   );
 
   function classLabel(value: NodeAvailabilityClass): string {

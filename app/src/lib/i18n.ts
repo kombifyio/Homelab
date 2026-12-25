@@ -11,7 +11,7 @@ import { defineCustomClientStrategy } from "#lib/paraglide/runtime.js";
 import englishMessages from "../../messages/en.json";
 import type enMessages from "../../messages/en.json";
 
-export type Locale = "en" | "de" | "es" | "zh-Hans" | "hi" | "ar";
+export type Locale = "en" | "de" | "es" | "fr" | "zh-Hans" | "hi" | "ar";
 export type MessageKey = Exclude<keyof typeof enMessages, "$schema">;
 export type PluralMessageKey = MessageKey extends infer K
   ? K extends `${infer Base}.other`
@@ -32,6 +32,7 @@ const localeInfos: LocaleInfo[] = [
   { code: "en", name: "English", dir: "ltr" },
   { code: "de", name: "Deutsch", dir: "ltr" },
   { code: "es", name: "Español", dir: "ltr" },
+  { code: "fr", name: "Français", dir: "ltr" },
   { code: "zh-Hans", name: "简体中文", dir: "ltr" },
   { code: "hi", name: "हिन्दी", dir: "ltr" },
   { code: "ar", name: "العربية", dir: "rtl" },
@@ -50,6 +51,7 @@ export function matchBrowserLocale(tag: string): Locale | undefined {
     case "en":
     case "de":
     case "es":
+    case "fr":
     case "hi":
     case "ar":
       return language;
@@ -135,6 +137,7 @@ const catalogLoaders: Record<
 > = {
   de: () => import("../../messages/de.json"),
   es: () => import("../../messages/es.json"),
+  fr: () => import("../../messages/fr.json"),
   "zh-Hans": () => import("../../messages/zh-Hans.json"),
   hi: () => import("../../messages/hi.json"),
   ar: () => import("../../messages/ar.json"),

@@ -48,6 +48,8 @@ export interface Resource<T> {
   readonly storedAt: number | undefined;
   /** Fetch and publish. Safe to call repeatedly; the newest call wins. */
   refresh(): Promise<T | undefined>;
+  /** Start again from what the cache holds now, for another signed-in person. */
+  restore(): void;
 }
 
 export interface ResourceOptions {
@@ -112,6 +114,16 @@ export function resource<T>(
     }
   }
 
+  function restore(): void {
+    const kept = key ? readSectionEntry<T>(key, maxAgeMs) : null;
+    generation += 1;
+    data = kept?.value;
+    stale = kept !== null;
+    storedAt = kept?.storedAt;
+    loading = false;
+    error = null;
+  }
+
   return {
     get data() {
       return data;
@@ -129,5 +141,6 @@ export function resource<T>(
       return storedAt;
     },
     refresh,
+    restore,
   };
 }

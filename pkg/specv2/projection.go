@@ -208,6 +208,10 @@ func projectFoundDomain(spec map[string]any, intent WizardIntent) error {
 			return fmt.Errorf("specv2: a kombify.me install zone applies only to a remote Basement without a domain")
 		}
 		requested = zone
+		// The home's own tunnel serves its applications away from home as well.
+		if !intent.PlatformHeldZone {
+			enableCapability(spec, privateRemoteAccess)
+		}
 	}
 	localAccess := intent.Access.IsLocalOnly()
 	if err := ApplySeedDeploymentDomain(spec, intent.KitAssignment.KitSlug, requested, localAccess); err != nil {
@@ -377,6 +381,7 @@ func applyJoinOrFoundGoals(ctx context.Context, p *ReleaseProjector, spec map[st
 		}
 		selection.ExistingPlatforms = installedPlatformContext(spec, catalog, result.NodeID)
 	}
+	selection.PrivateRemoteAccess = enablesCapability(spec, privateRemoteAccess)
 	authored, err := p.author.AuthorGoals(
 		ctx,
 		strings.TrimSpace(kitSlug),
@@ -920,6 +925,17 @@ func deepCopyValue(value any) any {
 }
 
 var _ Projector = (*ReleaseProjector)(nil)
+
+// privateRemoteAccess is the kit capability of a Basement that is reached
+// through its own tunnel: the applications a person uses are then served to
+// that person's enrolled devices away from home, everything else stays home.
+const privateRemoteAccess = "private-remote-access"
+
+func enablesCapability(spec map[string]any, capability string) bool {
+	capabilities, _ := spec["capabilities"].(map[string]any)
+	enabled, _ := capabilities["enable"].([]any)
+	return slices.Contains(enabled, any(capability))
+}
 
 // enableCapability adds one optional kit capability to capabilities.enable,
 // keeping the seed's existing selections. The pinned CLI validates the result.

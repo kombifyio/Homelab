@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { homeChangeStopped } from "#lib/support/plan.js";
   import { onMount, type ComponentProps } from "svelte";
   import { ApiRequestError } from "#lib/api/client.js";
   import { getJob } from "#lib/api/jobs.js";
@@ -131,6 +132,17 @@
       return;
     }
     const add = change.action === "ensure";
+    if (
+      await homeChangeStopped(
+        tr(
+          add
+            ? "ui.serviceDetail.connector.reviewOn"
+            : "ui.serviceDetail.connector.reviewOff",
+          { name: service.name || service.service_key },
+        ),
+      )
+    )
+      return;
     busy = true;
     try {
       const confirmed = await confirmInApp({

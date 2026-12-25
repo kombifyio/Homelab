@@ -2,6 +2,9 @@
   import { onMount } from "svelte";
   import { ArrowLeft } from "@lucide/svelte";
   import { tr } from "#lib/i18n.svelte.js";
+  import HomeChangeNote from "#lib/components/plan/HomeChangeNote.svelte";
+  import { homeChangesRefused } from "#lib/stores/features.js";
+  import { homeChangeRefusal } from "#lib/support/plan.js";
   import { parseApiError } from "#lib/api/errors.js";
   import {
     configureInstalledWorkload,
@@ -39,6 +42,7 @@
   let result = $state<ConfigureInstalledWorkloadAccepted | null>(null);
   let failure = $state<string | null>(null);
   let failureDetails = $state<string | null>(null);
+  let refused = $state<ReturnType<typeof homeChangeRefusal>>(null);
   let stale = $state(false);
   let unfinished = $state(false);
   let controller: AbortController | undefined;
@@ -226,6 +230,7 @@
     submitting = true;
     failure = null;
     failureDetails = null;
+    refused = null;
     unfinished = false;
     try {
       result = await configureInstalledWorkload(
@@ -237,6 +242,8 @@
       clearExtendWizardIdempotencyKey(scope);
     } catch (cause) {
       const error = parseApiError(cause);
+      refused = homeChangeRefusal(error);
+      if (refused) return;
       const details =
         error.details && typeof error.details === "object"
           ? (error.details as { reason_code?: unknown })
@@ -281,7 +288,9 @@
       {tr("configure.body")}
     </p>
   </header>
-  {#if loading}
+  {#if $homeChangesRefused && !result}
+    <HomeChangeNote />
+  {:else if loading}
     <LoadingNote label={tr("common.loading")} />
   {:else if loadFailed}
     <ErrorCallout
@@ -521,7 +530,11 @@
           </fieldset>
         {/if}
         <p class="text-sm text-muted-foreground">{tr("configure.retain")}</p>
-        {#if failure && unfinished}<ErrorCallout
+        {#if refused}<ErrorCallout
+            tone="info"
+            {...refused}
+            testId="configure-refused"
+          />{:else if failure && unfinished}<ErrorCallout
             title={tr("modernChange.unfinished.title")}
             message={failure}
             details={failureDetails}

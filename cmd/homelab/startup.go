@@ -370,6 +370,7 @@ func runHomelab(ctx context.Context) error {
 		log.Error("service_auth_ed25519_invalid", "error", err)
 		return fmt.Errorf("service auth: %w", err)
 	}
+	reportHostedServiceIdentity(startup.cfg, log)
 	secondaryExecution := config.NewSecondaryExecution()
 	// Where credentials live is decided once, before anything else boots. A
 	// kombify source with an incomplete configuration refuses to start; there
@@ -457,7 +458,7 @@ func runHomelab(ctx context.Context) error {
 		orchCfg.OfflineServers = serverStore
 	}
 	if ledger := remoteCopyLedger(v2Boot, log); ledger != nil {
-		orchCfg.RemoteCopies = ledger
+		orchCfg.RemoteCopies, orchCfg.RestoreChecks = ledger, ledger
 	}
 	backupRetention := composeBackupRetention(v2Boot, log)
 	orchCfg.BackupDecommissioner = backupRetention.decommissioner()
@@ -514,7 +515,8 @@ func runHomelab(ctx context.Context) error {
 		// Change hints reuse the engine destination of the notification outbox;
 		// they are best-effort and fire only after the change is committed.
 		changeHints = notifications.NewHintAnnouncer(notifications.NewEngineFromEnv(), log.Logger)
-		orch.AddTerminalJobObserver(stackKitLifecycleNotifier{outbox: notificationOutbox})
+		notificationOutbox.DescribeApplicationChanges(routes.ApplicationChange)
+		orch.AddTerminalJobObserver(stackKitLifecycleNotifier{outbox: notificationOutbox, releaseChanges: orch.StackKitsReleaseChanges})
 		// The owner's application move notices (topic application.move,
 		// APPLICATION-MOVE-UNWIND.md section 11): terminal observer and reclaimer.
 		orch.ConfigureApplicationMoveNotices(notificationOutbox)
@@ -677,6 +679,12 @@ func runHomelab(ctx context.Context) error {
 	deps.wiki.start(handles.background, orch)
 	if remoteCopies := composeRemoteCopyReconciler(v2Boot, log); remoteCopies != nil {
 		handles.background.run(remoteCopies.Run)
+	}
+	if openDrills := composeOpenDrillCloser(v2Boot, orch, log); openDrills != nil {
+		handles.background.run(openDrills.Run)
+	}
+	if restoreChecks := composeRestoreChecker(v2Boot, orch, monitorState.notifyOutbox, orchCfg.AdvancedIssuer != nil, log); restoreChecks != nil {
+		handles.background.run(restoreChecks.Run)
 	}
 	if sweeper := bootLinkRenewalSweeper(v2Boot, orch, log); sweeper != nil {
 		handles.background.run(sweeper.Run)
@@ -1663,7 +1671,7 @@ func buildRouter(deps routeDeps) (*httpx.Router, error) {
 }
 
 func registerFrontendFallback(router *httpx.Router, deps routeDeps) {
-	handler, ok := frontend.Handler()
+	handler, ok := frontend.Handler(routes.ClientBootstrapJSON(deps.version, deps.startup.cfg.Edition, deps.startup.cfg.DeploymentMode))
 	if !ok {
 		return
 	}
@@ -2508,6 +2516,13 @@ func bindRateLimiter(router *httpx.Router, cfg *config.Config) {
 	serviceMutationLimiter := middleware.NewRateLimiter(serviceMutationRate, serviceMutationBurst)
 	serviceReadRate, serviceReadBurst := middleware.ReplicaBudget(max(cfg.Server.RateLimitRPS*40, 400), max(cfg.Server.RateLimitBurst*40, 800), replicas)
 	serviceReadLimiter := middleware.NewRateLimiter(serviceReadRate, serviceReadBurst)
+	// A Guard fetches one Guard release as a few dozen slices as fast as its
+	// line allows, so they stay out of the general budget, which the page beside
+	// it needs. The handler bounds the requests and the bytes of each signed-in
+	// server. Here nobody has signed in yet: this only stops a flood, and holds
+	// many servers behind one address.
+	artifactRate, artifactBurst := middleware.ReplicaBudget(agentArtifactFloodRPS, agentArtifactFloodBurst, replicas)
+	artifactLimiter := middleware.NewRateLimiter(artifactRate, artifactBurst)
 	portalRate := cfg.Server.RateLimitRPS
 	if portalRate < 2 {
 		portalRate = 2
@@ -2527,6 +2542,13 @@ func bindRateLimiter(router *httpx.Router, cfg *config.Config) {
 			return e.Next()
 		}
 		if rateLimitBypassEligible(e.Request) {
+			return e.Next()
+		}
+		if agentArtifactRequest(e.Request) {
+			if !artifactLimiter.Allow(middleware.RequestRateLimitKey(e.Request)) {
+				e.Response.Header().Set("Retry-After", "1")
+				return httpx.Error(e, 429, ksapi.ErrCodeRateLimited, "Too many requests. Please slow down and try again.", nil)
+			}
 			return e.Next()
 		}
 		key := middleware.RequestRateLimitKey(e.Request)
@@ -2575,6 +2597,24 @@ func rateLimitBypassEligible(r *http.Request) bool {
 	default:
 		return false
 	}
+}
+
+const (
+	agentArtifactFloodRPS   = 800
+	agentArtifactFloodBurst = 6000
+)
+
+// agentArtifactRequest names the Guard's authenticated release downloads.
+func agentArtifactRequest(r *http.Request) bool {
+	if r == nil || r.Method != http.MethodPost {
+		return false
+	}
+	for _, prefix := range []string{"/api/v1/agent/binary/", "/api/v1/agent/stackkit-release/", "/api/v1/agent/release-evidence/"} {
+		if strings.HasPrefix(r.URL.Path, prefix) {
+			return true
+		}
+	}
+	return false
 }
 
 func portalExchangeRequest(r *http.Request) bool {

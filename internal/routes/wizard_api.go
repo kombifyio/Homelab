@@ -15,7 +15,6 @@ import (
 	"github.com/kombifyio/homelab/pkg/features"
 	"github.com/kombifyio/homelab/pkg/httpx"
 	"github.com/kombifyio/homelab/pkg/jobs"
-	"github.com/kombifyio/homelab/pkg/kombifyme"
 	"github.com/kombifyio/homelab/pkg/kombifywallet"
 	"github.com/kombifyio/homelab/pkg/remoteguard"
 	"github.com/kombifyio/homelab/pkg/specv2"
@@ -48,6 +47,9 @@ type WizardRouteConfig struct {
 	// KombifyWallet is the central kombify Wallet client. Nil means this
 	// deployment reads the built-in (legacy) wallet through Wallet.
 	KombifyWallet *kombifywallet.Client
+	// KombifyMeAddresses says that a run gives a home on the person's own
+	// server a kombify.me address.
+	KombifyMeAddresses bool
 	// Servers and Services allow the preview endpoint to surface observed
 	// applications already running on a selected existing server.
 	Servers  controlplane.ServerRuntimeStore
@@ -160,7 +162,7 @@ func (h wizardRouteHandlers) preview(e *httpx.Event) error {
 	// The run registers the install zone of a remote Basement without an own
 	// domain at kombify.me before projection; the side-effect free preview
 	// projects the reserved stand-in and says that the address is pending.
-	installZonePending := specv2.RequiresInstallZone(request.Intent) && kombifyme.InstallZoneRegistrationAvailable()
+	installZonePending := specv2.RequiresInstallZone(request.Intent) && h.cfg.KombifyMeAddresses
 	if installZonePending {
 		request.Intent.InstallZone = specv2.InstallZonePreview
 	}

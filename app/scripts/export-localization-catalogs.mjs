@@ -1,5 +1,4 @@
 // Export the effective Homelab web dictionaries for exact-source localization QA.
-// French remains a draft in runtime negotiation until translation QA is admitted.
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";

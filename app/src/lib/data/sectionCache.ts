@@ -13,6 +13,8 @@
  */
 
 const PREFIX = "homelab-cache:";
+/** Names the account the cached sections of this tab belong to. */
+export const CACHE_OWNER_KEY = "account";
 export const DEFAULT_MAX_AGE_MS = 5 * 60 * 1000;
 
 export interface Entry<T> {
@@ -53,6 +55,13 @@ export function readSectionCache<T>(
 export function writeSectionCache<T>(key: string, value: T): void {
   if (typeof sessionStorage === "undefined") return;
   try {
+    // An answer that arrives after the sign-out belongs to nobody any more.
+    if (
+      key !== CACHE_OWNER_KEY &&
+      sessionStorage.getItem(PREFIX + CACHE_OWNER_KEY) === null
+    ) {
+      return;
+    }
     sessionStorage.setItem(
       PREFIX + key,
       JSON.stringify({ value, storedAt: Date.now() } satisfies Entry<T>),

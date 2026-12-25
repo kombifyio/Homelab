@@ -63,7 +63,7 @@
     <button
       bind:this={anchor}
       type="button"
-      class="node-message-toggle flex h-full min-w-0 flex-1 items-center gap-2 rounded-md text-left text-xs"
+      class="node-message-toggle flex h-full min-w-0 flex-1 items-center gap-2 rounded-md text-start text-xs"
       aria-haspopup="true"
       aria-expanded={open}
       data-testid="node-message-toggle"
@@ -88,7 +88,7 @@
         >
       {/if}
       <ChevronDown
-        class="node-message-chevron ml-auto h-3.5 w-3.5 shrink-0 text-muted-foreground {open
+        class="node-message-chevron ms-auto h-3.5 w-3.5 shrink-0 text-muted-foreground {open
           ? 'rotate-180'
           : ''}"
         aria-hidden="true"

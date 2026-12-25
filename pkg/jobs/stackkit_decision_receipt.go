@@ -382,10 +382,7 @@ func DecisionReceiptNodeRelease(ctx context.Context, tenantID, stackID, agentID 
 		}
 		target = resolved
 	}
-	if node, ok := ReadNodeStackKitRelease(ctx, tenantID, agentID); ok && node.Installed != nil {
-		return stackKitReleaseTag(node.Installed.Version), nil
-	}
-	return stackKitReleaseTag(target.Receipt().Version), nil
+	return AddressedStackKitVersion(ctx, tenantID, agentID, *target), nil
 }
 
 // DecisionReceiptSupported reports whether a release takes the carrier.

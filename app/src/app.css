@@ -55,3 +55,23 @@
   --kf-msg: var(--destructive);
   font-weight: 600;
 }
+
+/*
+ * Names, addresses and e-mail addresses are Latin text on an Arabic page. A
+ * shortened one has to keep its beginning, so each line takes its direction
+ * from its own text and stays at the right edge.
+ */
+[dir="rtl"] .truncate,
+[dir="rtl"] .kx-account__name,
+[dir="rtl"] .kx-account__secondary,
+[dir="rtl"] .kx-account-menu__name,
+[dir="rtl"] .kx-account-menu__secondary {
+  text-align: right;
+  unicode-bidi: plaintext;
+}
+[dir="rtl"] .truncate.text-center {
+  text-align: center;
+}
+[dir="rtl"] .truncate.text-end {
+  text-align: left;
+}

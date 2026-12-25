@@ -1,6 +1,7 @@
 package routes
 
 import (
+	"encoding/json"
 	"net/http"
 	"os"
 	"strings"
@@ -54,8 +55,8 @@ type clientBootstrapResponse struct {
 	DataProfile          *clientBootstrapDataProfile `json:"data_profile,omitempty"`
 }
 
-// RegisterClientBootstrapRoutes adds GET /api/v1/client/bootstrap, the single
-// runtime-config fetch of the static SPA (ADR-033 OQ2 web convergence).
+// RegisterClientBootstrapRoutes adds GET /api/v1/client/bootstrap, the
+// runtime config of the static SPA (ADR-033 OQ2 web convergence).
 //
 // The SvelteKit frontend is built once as a static bundle and embedded into
 // the Go binary, so runtime-varying public configuration can no longer be
@@ -66,41 +67,56 @@ type clientBootstrapResponse struct {
 // local postures telemetry-free by default.
 func RegisterClientBootstrapRoutes(r *httpx.Router, version string, edition config.Edition, mode config.DeploymentMode) {
 	r.GET("/api/v1/client/bootstrap", func(e *httpx.Event) error {
-		normalizedEdition, normalizedMode := normalizeRuntimeIdentity(edition, mode)
 		e.Response.Header().Set("Cache-Control", "public, max-age=300")
-		profile := fulllocal.Profile()
-		response := clientBootstrapResponse{
-			Edition:              string(normalizedEdition),
-			DeploymentMode:       string(normalizedMode),
-			KombifyEdition:       firstNonEmptyEnv("PUBLIC_KOMBIFY_EDITION", "KOMBIFY_EDITION"),
-			Version:              version,
-			PublicOrigin:         config.PublicOriginFromEnv(),
-			ReleaseChannel:       db.ReleaseChannel(),
-			ContextDevLogolinkID: firstNonEmptyEnv("PUBLIC_CONTEXT_DEV_LOGOLINK_ID", "CONTEXT_DEV_LOGOLINK_ID"),
-			Telemetry: clientBootstrapTelemetry{
-				Sentry: clientBootstrapSentry{
-					DSN:         firstNonEmptyEnv("PUBLIC_SENTRY_DSN", "SENTRY_DSN_FRONTEND"),
-					Environment: firstNonEmptyEnv("PUBLIC_SENTRY_ENVIRONMENT", "SENTRY_ENVIRONMENT"),
-					Release:     firstNonEmptyEnv("PUBLIC_SENTRY_RELEASE", "SENTRY_RELEASE", "HOMELAB_RELEASE", "RENDER_GIT_COMMIT", "GIT_COMMIT"),
-				},
-				PostHog: clientBootstrapPostHog{
-					Key:         firstNonEmptyEnv("PUBLIC_POSTHOG_KEY"),
-					Host:        firstNonEmptyEnv("PUBLIC_POSTHOG_HOST"),
-					Environment: firstNonEmptyEnv("PUBLIC_POSTHOG_ENVIRONMENT", "PUBLIC_POSTHOG_ENV"),
-				},
-			},
-		}
-		if !normalizedMode.IsSaaS() {
-			response.DataProfile = &clientBootstrapDataProfile{Res: string(profile.Res), Ret: string(profile.Ret), Loc: string(profile.Loc)}
-		}
-		// Boot already refuses these settings under Full Local; the browser
-		// must not reach a third party even if one slipped through.
-		if fulllocal.Active() {
-			response.ContextDevLogolinkID = ""
-			response.Telemetry = clientBootstrapTelemetry{}
-		}
-		return httpx.Success(e, http.StatusOK, response)
+		return httpx.Success(e, http.StatusOK, clientBootstrapPayload(version, edition, mode))
 	})
+}
+
+// ClientBootstrapJSON is the payload of GET /api/v1/client/bootstrap for the
+// page itself: the SPA starts with it in its document and needs no request for
+// it. It is the same public, account-free configuration.
+func ClientBootstrapJSON(version string, edition config.Edition, mode config.DeploymentMode) []byte {
+	encoded, err := json.Marshal(clientBootstrapPayload(version, edition, mode))
+	if err != nil {
+		return nil
+	}
+	return encoded
+}
+
+func clientBootstrapPayload(version string, edition config.Edition, mode config.DeploymentMode) clientBootstrapResponse {
+	normalizedEdition, normalizedMode := normalizeRuntimeIdentity(edition, mode)
+	profile := fulllocal.Profile()
+	response := clientBootstrapResponse{
+		Edition:              string(normalizedEdition),
+		DeploymentMode:       string(normalizedMode),
+		KombifyEdition:       firstNonEmptyEnv("PUBLIC_KOMBIFY_EDITION", "KOMBIFY_EDITION"),
+		Version:              version,
+		PublicOrigin:         config.PublicOriginFromEnv(),
+		ReleaseChannel:       db.ReleaseChannel(),
+		ContextDevLogolinkID: firstNonEmptyEnv("PUBLIC_CONTEXT_DEV_LOGOLINK_ID", "CONTEXT_DEV_LOGOLINK_ID"),
+		Telemetry: clientBootstrapTelemetry{
+			Sentry: clientBootstrapSentry{
+				DSN:         firstNonEmptyEnv("PUBLIC_SENTRY_DSN", "SENTRY_DSN_FRONTEND"),
+				Environment: firstNonEmptyEnv("PUBLIC_SENTRY_ENVIRONMENT", "SENTRY_ENVIRONMENT"),
+				Release:     firstNonEmptyEnv("PUBLIC_SENTRY_RELEASE", "SENTRY_RELEASE", "HOMELAB_RELEASE", "RENDER_GIT_COMMIT", "GIT_COMMIT"),
+			},
+			PostHog: clientBootstrapPostHog{
+				Key:         firstNonEmptyEnv("PUBLIC_POSTHOG_KEY"),
+				Host:        firstNonEmptyEnv("PUBLIC_POSTHOG_HOST"),
+				Environment: firstNonEmptyEnv("PUBLIC_POSTHOG_ENVIRONMENT", "PUBLIC_POSTHOG_ENV"),
+			},
+		},
+	}
+	if !normalizedMode.IsSaaS() {
+		response.DataProfile = &clientBootstrapDataProfile{Res: string(profile.Res), Ret: string(profile.Ret), Loc: string(profile.Loc)}
+	}
+	// Boot already refuses these settings under Full Local; the browser
+	// must not reach a third party even if one slipped through.
+	if fulllocal.Active() {
+		response.ContextDevLogolinkID = ""
+		response.Telemetry = clientBootstrapTelemetry{}
+	}
+	return response
 }
 
 func firstNonEmptyEnv(keys ...string) string {

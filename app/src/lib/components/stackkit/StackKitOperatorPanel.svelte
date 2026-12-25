@@ -6,7 +6,10 @@
     runStackKitLifecycleOperation,
     type StackKitLifecycleRequest,
   } from "#lib/api/stacks.js";
+  import { getStackKitsUpdate } from "#lib/api/guard.js";
   import { getJob, streamJobProgress, type JobDetail } from "#lib/api/jobs.js";
+  import HomeChangeNote from "#lib/components/plan/HomeChangeNote.svelte";
+  import { homeChangesRefused } from "#lib/stores/features.js";
   import { parseApiError } from "#lib/api/errors.js";
   import {
     serverLifecycleActions,
@@ -41,6 +44,20 @@
   let candidate = $state("");
   let reference = $state("");
   let submitting = $state(false);
+  // An update that brings a security fix for this server needs no plan; when
+  // that cannot be read, the server decides.
+  let securityUpdate = $state(false);
+  const planStops = $derived(
+    Boolean(
+      $homeChangesRefused &&
+      selected?.needsPlan &&
+      !(
+        selected.operation === "upgrade" &&
+        securityUpdate &&
+        $homeChangesRefused === "plan_required"
+      ),
+    ),
+  );
   let error = $state("");
   let jobId = $state("");
   let operation = $state<StackKitLifecycleRequest["operation"] | null>(null);
@@ -49,7 +66,7 @@
   let closeStream = () => {};
   let generation = 0;
   const terminal = $derived(
-    Boolean(job && ["completed", "failed", "cancelled"].includes(job.state)),
+    Boolean(job && ["completed", "failed", "canceled"].includes(job.state)),
   );
   const busy = $derived(submitting || Boolean(jobId && !terminal));
   function record(value: unknown): Record<string, unknown> | undefined {
@@ -110,6 +127,17 @@
         : "";
     reference = "";
     if (!action.mutates) void submit(action);
+    if (action.operation === "upgrade" && $homeChangesRefused)
+      void readSecurityUpdate();
+  }
+  async function readSecurityUpdate() {
+    securityUpdate = false;
+    try {
+      const update = await getStackKitsUpdate(agentId);
+      securityUpdate = Boolean(update.without_plan);
+    } catch {
+      securityUpdate = true;
+    }
   }
   async function observe(id = jobId, attempt = generation) {
     if (!id || observing) return;
@@ -120,7 +148,7 @@
       if (next.id !== id || next.kit_deployment_id !== stackId)
         throw new Error(m("scopeMismatch"));
       job = next;
-      if (["completed", "failed", "cancelled"].includes(next.state)) {
+      if (["completed", "failed", "canceled"].includes(next.state)) {
         closeStream();
         await onChanged?.();
       }
@@ -230,6 +258,9 @@
       data-testid="server-lifecycle-confirmation"
     >
       <h3 class="font-medium">{selected.label} · {server?.name}</h3>
+      {#if planStops}
+        <HomeChangeNote class="mt-2" />
+      {:else}
       <p class="mt-2 text-sm" data-testid="server-lifecycle-approval">
         {correctionFirst ? tr("ui.privilegedRoute.acceptFirst") : m("approval")}
       </p>
@@ -242,8 +273,7 @@
             dir="ltr"
             readonly={correctionFirst}
             disabled={submitting}
-            data-testid="operator-candidate-spec"
-          ></textarea></label
+            data-testid="operator-candidate-spec"></textarea></label
         >
       {:else if selected.operation === "rollback" || selected.operation === "restore_drill"}
         <label class="mt-3 block text-sm"
@@ -255,8 +285,9 @@
           /></label
         >
       {/if}
+      {/if}
       <div class="mt-3 flex gap-2">
-        {#if !correctionFirst}<Button
+        {#if !correctionFirst && !planStops}<Button
             disabled={busy || disabled}
             onclick={() => selected && submit(selected)}
             testId="server-lifecycle-confirm-button"

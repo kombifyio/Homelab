@@ -62,13 +62,15 @@ const (
 	runningCheckMax = 2 * time.Hour
 
 	// unreachableRetry follows a try that never started: nothing ran on a server
-	// that was off, so it does not count as one of copyPauses.
+	// that was off, so it does not count as one of copyPauses. It also bounds the
+	// wait of a Cloud server for its home server's store (startWaitingCopies).
 	unreachableRetry = 2 * time.Hour
 
 	// denialNotIncluded denies a copy for a home whose plan has none.
 	denialNotIncluded = "remote_copy_not_included"
 
 	copyErrorWaitingForRelease = "waiting_for_release"
+	copyErrorWaitingForHome    = "waiting_for_home"
 	copyErrorServerUnreachable = "server_unreachable"
 	maximumCopyError           = 1000
 )
@@ -539,6 +541,11 @@ func (s *Store) RecordRemoteCopy(ctx context.Context, tenantID, stackID, nodeRef
 			switch {
 			case result.WaitingForRelease:
 				reason, failed = copyErrorWaitingForRelease, false
+			case result.WaitingForHome:
+				reason, failed = copyErrorWaitingForHome, false
+				if retry := at.Add(unreachableRetry); retry.Before(nextNight) {
+					next = retry
+				}
 			case result.NothingToCopy:
 				reason, failed = "", false
 			case result.NeverStarted:
@@ -579,6 +586,9 @@ func (s *Store) RecordRemoteCopy(ctx context.Context, tenantID, stackID, nodeRef
 				return err
 			}
 		}
+		if err := startWaitingCopies(ctx, tx, tenantID, stackID, nodeRef, at); err != nil {
+			return err
+		}
 		photos, err := json.Marshal(result.Copy.Photos)
 		if err != nil {
 			return err
@@ -616,6 +626,20 @@ func (s *Store) RecordRemoteCopy(ctx context.Context, tenantID, stackID, nodeRef
 		}
 		return lookAgain(ctx, tx, tenantID, stackID, nodeRef, at, since.Time)
 	})
+}
+
+// startWaitingCopies lets the other server of a home copy now when it only
+// waited for this one: this server answered about its own copy, so it has its
+// store. Without it the Cloud server of a new Modern Homelab, whose slot can lie
+// before that of its home server, has no copy for another night. A server whose
+// next try is already on its way keeps that one, so it never backs up twice.
+func startWaitingCopies(ctx context.Context, tx *sql.Tx, tenantID, stackID, nodeRef string, at time.Time) error {
+	_, err := tx.ExecContext(ctx, `UPDATE stack_backup_schedules c SET next_due_at = $4
+		WHERE c.tenant_id = $1 AND c.stack_id = $2 AND c.node_ref <> $3 AND c.enabled AND c.copy_error = $5 AND c.next_due_at > $4
+			AND NOT EXISTS (SELECT 1 FROM jobs j WHERE j.tenant_id = c.tenant_id AND j.stack_id = c.stack_id AND j.type = $6
+				AND j.state NOT IN ('completed', 'failed', 'cancelled') AND COALESCE(j.payload_json->>'node_ref', '') = c.node_ref)`,
+		tenantID, stackID, nodeRef, at, copyErrorWaitingForHome, string(jobs.JobTypeBackup))
+	return err
 }
 
 // lookAgain sets when to ask for a copy that is still being written.

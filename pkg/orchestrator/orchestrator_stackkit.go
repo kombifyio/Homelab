@@ -61,11 +61,13 @@ func (o *Orchestrator) ConfigureStackKitCommander(sender jobs.StackKitCommandSen
 	if o.cfg.AutomaticUpdates != nil {
 		config.AppUpdateAuthority = o.cfg.AutomaticUpdates
 	}
+	config.RestoreChecks = o.cfg.RestoreChecks
 	config.HomeGraph = o.homeGraphStore()
 	config.HomeRestore = o.homeRestore
 	config.WalletHostDelivery = walletHostDelivery(o.cfg.KombifyWallet, o.cfg.WalletHostAuthority)
 	config.CustomerRegistryRenew = customerRegistryRenewal(o.cfg.CustomerRegistryIssuer, o.cfg.KombifyWallet)
 	config.CustomerRegistrySpec = o.customerRegistrySpec
+	config.MeRegistration = o.meRegistration
 	config.CommitRollbackTarget = o.commitRollbackTarget
 	config.CommitSpecCanonical = o.commitSpecCanonical
 	config.SavedSpec = o.savedSpec
@@ -492,7 +494,7 @@ func bindStackKitLifecycleInstance(request jobs.StackKitLifecycleRequest, stack 
 		return request, nil
 	}
 	if !jobs.IsApplicationLifecycleOperation(request.Operation) && !jobs.IsApplicationConnectorLifecycleOperation(request.Operation) && !jobs.IsStackKitServiceLifecycleOperation(request.Operation) && request.Operation != jobs.StackKitLifecycleRemove &&
-		!jobs.IsStackKitBackupOperation(request.Operation) && !(request.Operation == jobs.StackKitLifecycleGenerate && request.ManagedRuntimeLeaseID != "") {
+		!jobs.IsStackKitBackupOperation(request.Operation) && request.Operation != jobs.StackKitLifecycleBackupRestoreAbandon && !(request.Operation == jobs.StackKitLifecycleGenerate && request.ManagedRuntimeLeaseID != "") {
 		return request, nil
 	}
 	if stack == nil || strings.TrimSpace(stack.stackKitInstanceID) == "" {
@@ -507,6 +509,9 @@ func (o *Orchestrator) reserveStackKitLifecycleJob(
 	stack *orchestratorStack,
 	request jobs.StackKitLifecycleRequest,
 ) (string, bool, error) {
+	if request.ScheduledRestoreCheck || request.Operation == jobs.StackKitLifecycleBackupRestoreAbandon {
+		return o.reserveSelfStartedJob(ctx, stack, request)
+	}
 	if request.DurableJobID == "" {
 		jobID, err := o.createJobRecordForStack(
 			ctx, stack, string(jobs.JobTypeStackKitLifecycle), "Queued typed StackKits "+request.Operation,

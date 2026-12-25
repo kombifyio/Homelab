@@ -226,7 +226,10 @@ const appConfig = async ({ command }: { command: string }) =>
         ? [(await import("./scripts/managed-look.js")).managedLook(devBackendTarget)]
         : []),
       ...(command === "serve" && process.env.HOMELAB_HOMELAB_LOOK === "1"
-        ? [(await import("./scripts/homelab-look.js")).homelabLook()]
+        ? [(await import("./scripts/homelab-look.js")).homelabLook(devBackendTarget)]
+        : []),
+      ...(command === "serve" && process.env.HOMELAB_ADDRESS_LOOK === "1"
+        ? [(await import("./scripts/home-address-look.js")).homeAddressLook()]
         : []),
       ...(command === "serve" &&
       (process.env.HOMELAB_TERMINAL_LOOK === "1" ||

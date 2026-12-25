@@ -2,6 +2,8 @@
   import { onMount } from "svelte";
   import { tr } from "#lib/i18n.svelte.js";
   import Button from "#lib/components/ui/Button.svelte";
+  import { homeChangeRefusalText } from "#lib/api/errors.js";
+  import { homeChangeStopped } from "#lib/support/plan.js";
   import { confirmInApp } from "#lib/dialogs/in-app-dialog.js";
   import {
     getAutomaticUpdateHolds,
@@ -14,6 +16,8 @@
   let holds = $state<AutomaticUpdateHold[]>([]);
   let pending = $state(false);
   let failed = $state(false);
+  /** Why this account may not decide it, in plain words. */
+  let refused = $state<string | null>(null);
   let released = $state(false);
   let active = false;
 
@@ -43,8 +47,16 @@
   async function allow(hold: AutomaticUpdateHold) {
     if (pending || hold.status === "outcome_unknown") return;
     const target = serviceId;
+    if (
+      await homeChangeStopped(
+        tr("ui.serviceSheet.hold.question", { version: hold.version }),
+      )
+    )
+      return;
+    if (!active || target !== serviceId) return;
     pending = true;
     released = false;
+    refused = null;
     const accepted = await confirmInApp({
       title: tr("ui.serviceSheet.hold.question", { version: hold.version }),
       message: tr("ui.serviceSheet.hold.scope", { name }),
@@ -58,11 +70,12 @@
     }
     try {
       await releaseAutomaticUpdateHold(target, hold);
-    } catch {
+    } catch (cause) {
       // A lost response can follow a committed decision. Only offer a fresh
       // read, never automatically post the decision a second time.
       if (active) {
-        failed = true;
+        refused = homeChangeRefusalText(cause);
+        failed = !refused;
         pending = false;
       }
       return;
@@ -87,6 +100,9 @@
     {#if released}
       <p role="status">{tr("ui.serviceSheet.hold.done")}</p>
     {/if}
+    {#if refused}
+      <p role="alert">{refused}</p>
+    {/if}
     {#if failed}
       <p role="alert">{tr("ui.serviceSheet.hold.error")}</p>
       <div>
@@ -107,6 +123,8 @@
               {tr("ui.serviceSheet.hold.unknown", { version: hold.version })}
             {:else if hold.status === "rollback_failed"}
               {tr("ui.serviceSheet.hold.failed", { version: hold.version })}
+            {:else if hold.status === "not_started"}
+              {tr("ui.serviceSheet.hold.notStarted", { version: hold.version })}
             {:else}
               {tr("ui.serviceSheet.hold.restored", { version: hold.version })}
             {/if}
