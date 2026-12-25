@@ -18,10 +18,7 @@ import (
 // owned by a non-bypass migration owner, as production's is, so FORCE RLS
 // holds for every read the backfill and the triggers make.
 func TestIntegrationRuntimeHostKeyPinLifecycle(t *testing.T) {
-	dsn := integrationDSN()
-	if dsn == "" {
-		t.Skip("HOMELAB_TEST_POSTGRES_URL not set; skipping Postgres integration test")
-	}
+	dsn := forwardNamesDSN(t)
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Minute)
 	defer cancel()
 	target, _, _ := newForwardBatchDatabase(t, ctx, dsn)

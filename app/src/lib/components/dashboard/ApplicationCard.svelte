@@ -15,6 +15,7 @@
     ServicePlacementClass,
   } from "#lib/api/services.js";
   import {
+    applicationEntryUrl,
     applicationOpenUrl,
     applicationState,
     isStackedApp,
@@ -137,7 +138,7 @@
   management={stacked ? "stacked" : "unstacked"}
   placement={where}
   {meta}
-  href={url ?? undefined}
+  href={applicationEntryUrl(members, url)}
   actions={quick}
   {menu}
   {onDetails}

@@ -218,7 +218,7 @@ func (h crudRouteHandlers) attachDomainToStack(e *httpx.Event) error {
 	if ensureRollout && view.Rollout.Status == stackrouting.RolloutPending {
 		status = http.StatusAccepted
 	}
-	return httpx.Success(e, status, map[string]any{
+	response := map[string]any{
 		"attachId":             view.Rollout.JobID,
 		routingStatusKey:       view.Rollout.Status,
 		specResponseStackIDKey: view.Desired.StackID,
@@ -229,7 +229,11 @@ func (h crudRouteHandlers) attachDomainToStack(e *httpx.Event) error {
 		"applied":              view.Observed.Applied,
 		detailsKeyReasonCode:   view.Rollout.ReasonCode,
 		"routing":              view,
-	})
+	}
+	if additional := view.Desired.AdditionalDomainNames(); len(additional) > 0 {
+		response["additional_domains"] = additional
+	}
+	return httpx.Success(e, status, response)
 }
 
 // stackDomainTarget handles GET /api/internal/stacks/domain-target?domain=.
@@ -238,8 +242,9 @@ func (h crudRouteHandlers) attachDomainToStack(e *httpx.Event) error {
 // domain-attach requires, the routing revision and rollout the attach acts on, and
 // the main server's IPv4 the domain has to point at (empty until it has one). It
 // changes nothing. 404 home_pending: no home yet. 409 home_choice_required: several
-// homes could take the domain. 409 home_address_fixed: the home was set up at
-// another address.
+// homes could take the domain. 409 home_address_fixed: the home cannot take the
+// domain (for example, a failed/unallocated home with no bound primary address or
+// a reserved domain).
 func (h crudRouteHandlers) stackDomainTarget(e *httpx.Event) error {
 	claims, ok := verifyCloudServiceToken(e)
 	if !ok {

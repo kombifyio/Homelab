@@ -18,6 +18,8 @@ type ReleaseUpdateNotice struct {
 	Changes      []string
 	ChangelogURL string
 	CompletedAt  time.Time
+	// Late is the answer of a server that came after the update's job had ended.
+	Late bool
 }
 
 var (
@@ -89,11 +91,16 @@ func (n ReleaseUpdateNotice) Events() []ProductEvent {
 		"occurred_at": n.CompletedAt.UTC().Format(time.RFC3339Nano),
 	}
 	eventKey := "stackkit.update." + n.State
+	delivery := eventKey
+	if n.Late {
+		// The job's own notice, if there was one, could not say how it ended.
+		delivery += ":late"
+	}
 	events := make([]ProductEvent, 0, len(channels))
 	for _, channel := range channels {
 		events = append(events, ProductEvent{
 			Topic: "jobs.completed", Channel: channel, Auth0UserID: n.OwnerID, TenantID: n.TenantID,
-			IdempotencyKey: fmt.Sprintf("homelab:stackkit:%s:%s:%s", n.JobID, eventKey, channel),
+			IdempotencyKey: fmt.Sprintf("homelab:stackkit:%s:%s:%s", n.JobID, delivery, channel),
 			Payload:        payload, SourceApp: "homelab", EventKey: eventKey,
 			SubjectRef: "stackkit:" + n.StackKitID, DeepLink: link,
 			GroupKey: "kit_deployment:" + n.StackID, Priority: priority, Message: message,

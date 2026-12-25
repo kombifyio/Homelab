@@ -51,7 +51,10 @@ import {
   runOwnApplicationPower,
   runOwnApplicationUpdate,
 } from "./own-application";
-import { applicationOpenUrl } from "../dashboard/homelab-model";
+import {
+  applicationEntryUrl,
+  applicationOpenUrl,
+} from "../dashboard/homelab-model";
 import { containerTerminalTarget } from "./application-access";
 import { terminalFactText } from "../components/server-access/terminal-facts";
 import {
@@ -568,7 +571,10 @@ export function applicationCardActions(
   const lockedComponent = application.components.find((component) =>
     serviceIsLocked(component.mutation_lock),
   );
-  const openUrl = serviceOpenUrl(application.access);
+  const openUrl = applicationEntryUrl(
+    application.components,
+    serviceOpenUrl(application.access),
+  );
   return serviceCardActions({
     allowedActions: [...granted],
     managementState: "unknown",
@@ -810,7 +816,7 @@ export function applicationActions(input: {
   );
   const running = runningAction(members, tracker);
   const isRunning = applicationRunning(members);
-  const url = applicationOpenUrl([...members]);
+  const url = applicationEntryUrl(members, applicationOpenUrl(members));
   const unavailable: string = locked
     ? (serviceLockReason(lockedMember?.mutation_lock) ??
       tr("ui.appSheet.reason.unavailable"))

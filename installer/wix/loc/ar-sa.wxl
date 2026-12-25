@@ -1,62 +1,48 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- Setup texts; the identifiers are those of the WiX 4.0.6 hyperlinkLicense theme. -->
+<!-- Setup texts for theme/thm.xml; the FilesInUse ones belong to a question that Windows draws. The buttons are pictures and show no access key. -->
 <WixLocalization Culture="ar-sa" Language="1025" xmlns="http://wixtoolset.org/schemas/v4/wxl">
-  <String Id="Caption" Value="إعداد [WixBundleName]" />
+  <String Id="Caption" Value="&#x202B;&#x202B;&#x202B;إعداد [WixBundleName]&#x202C;&#x202C;&#x202C;" />
   <String Id="Title" Value="[WixBundleName]" />
-  <String Id="CheckingForUpdatesLabel" Value="جارٍ البحث عن تحديثات" />
-  <String Id="UpdateButton" Value="الت&amp;حديث إلى الإصدار [WixStdBAUpdateAvailable]" />
-  <String Id="InstallHeader" Value="مرحبًا" />
-  <String Id="InstallMessage" Value="سيتم تثبيت [WixBundleName] على جهاز الكمبيوتر. انقر على «تثبيت» للمتابعة أو على «إلغاء» للخروج." />
-  <String Id="InstallMessageOptions" Value="سيتم تثبيت [WixBundleName] على جهاز الكمبيوتر. انقر على «تثبيت» للمتابعة، أو على «خيارات» لضبط التثبيت، أو على «إلغاء» للخروج." />
-  <String Id="InstallVersion" Value="الإصدار [WixBundleVersion]" />
-  <String Id="ConfirmCancelMessage" Value="هل تريد الإلغاء فعلًا؟" />
-  <String Id="ExecuteUpgradeRelatedBundleMessage" Value="الإصدار السابق" />
-  <String Id="HelpHeader" Value="مساعدة الإعداد" />
-  <String Id="HelpText" Value="/install | /repair | /uninstall | /layout [directory] – تثبيت البرنامج أو إصلاحه أو إزالته، أو إنشاء نسخة محلية كاملة. التثبيت هو الإجراء الافتراضي.&#xA;&#xA;/passive | /quiet – عرض التقدّم فقط أو عدم عرض أي واجهة، دون أسئلة.&#xA;&#xA;/norestart – منع أي إعادة تشغيل.&#xA;/log log.txt – حفظ السجل في ملف محدد. يُنشأ الملف افتراضيًا في %TEMP%." />
-  <String Id="HelpCloseButton" Value="إ&amp;غلاق" />
-  <String Id="InstallLicenseLinkText" Value="&lt;a href=&quot;#&quot;&gt;شروط ترخيص&lt;/a&gt; [WixBundleName]." />
-  <String Id="InstallAcceptCheckbox" Value="أ&amp;وافق على شروط الترخيص" />
-  <String Id="InstallOptionsButton" Value="&amp;خيارات" />
-  <String Id="InstallInstallButton" Value="&amp;تثبيت" />
-  <String Id="InstallCancelButton" Value="إ&amp;لغاء" />
-  <String Id="OptionsHeader" Value="خيارات" />
-  <String Id="OptionsLocationLabel" Value="موقع التثبيت:" />
-  <String Id="OptionsBrowseButton" Value="ا&amp;ستعراض" />
-  <String Id="OptionsOkButton" Value="&amp;موافق" />
-  <String Id="OptionsCancelButton" Value="إ&amp;لغاء" />
-  <String Id="ProgressHeader" Value="جارٍ التثبيت" />
-  <String Id="ProgressLabel" Value="قيد التنفيذ:" />
-  <String Id="OverallProgressPackageText" Value="جارٍ التحضير…" />
-  <String Id="ProgressCancelButton" Value="إ&amp;لغاء" />
-  <String Id="ModifyHeader" Value="تغيير التثبيت" />
-  <String Id="ModifyRepairButton" Value="إ&amp;صلاح" />
-  <String Id="ModifyUninstallButton" Value="إ&amp;زالة التثبيت" />
-  <String Id="ModifyCancelButton" Value="إ&amp;لغاء" />
-  <String Id="SuccessHeader" Value="تم" />
-  <String Id="SuccessCacheHeader" Value="الملفات جاهزة" />
-  <String Id="SuccessInstallHeader" Value="اكتمل التثبيت" />
-  <String Id="SuccessLayoutHeader" Value="النسخة المحلية جاهزة" />
-  <String Id="SuccessModifyHeader" Value="اكتمل التغيير" />
-  <String Id="SuccessRepairHeader" Value="اكتمل الإصلاح" />
-  <String Id="SuccessUninstallHeader" Value="تمت إزالة البرنامج" />
-  <String Id="SuccessUnsafeUninstallHeader" Value="تمت إزالة البرنامج" />
-  <String Id="SuccessLaunchButton" Value="&amp;فتح" />
-  <String Id="SuccessRestartText" Value="أعد تشغيل جهاز الكمبيوتر قبل استخدام البرنامج." />
-  <String Id="SuccessUninstallRestartText" Value="أعد تشغيل جهاز الكمبيوتر لإكمال الإزالة." />
-  <String Id="SuccessRestartButton" Value="إعادة ال&amp;تشغيل" />
-  <String Id="SuccessCloseButton" Value="إ&amp;غلاق" />
-  <String Id="FailureHeader" Value="تعذّر إكمال الإعداد" />
-  <String Id="FailureCacheHeader" Value="تعذّر تحضير الملفات" />
-  <String Id="FailureInstallHeader" Value="تعذّر إكمال التثبيت" />
-  <String Id="FailureLayoutHeader" Value="تعذّر إنشاء النسخة المحلية" />
-  <String Id="FailureModifyHeader" Value="تعذّر إكمال التغيير" />
-  <String Id="FailureRepairHeader" Value="تعذّر إكمال الإصلاح" />
-  <String Id="FailureUninstallHeader" Value="تعذّرت إزالة البرنامج" />
-  <String Id="FailureUnsafeUninstallHeader" Value="تعذّرت إزالة البرنامج" />
-  <String Id="FailureHyperlinkLogText" Value="منعت مشكلة واحدة أو أكثر إكمال الإعداد. أصلحها ثم أعد المحاولة. تجد التفاصيل في &lt;a href=&quot;#&quot;&gt;ملف السجل&lt;/a&gt;." />
-  <String Id="FailureRestartText" Value="أعد تشغيل جهاز الكمبيوتر للتراجع عن التغييرات بالكامل." />
-  <String Id="FailureRestartButton" Value="إعادة ال&amp;تشغيل" />
-  <String Id="FailureCloseButton" Value="إ&amp;غلاق" />
+  <String Id="SetupWithAccount" Value="&#x202B;مع حسابك في kombify · الإصدار [WixBundleVersion]&#x202C;" />
+  <String Id="SetupWithoutAccount" Value="&#x202B;بدون حساب · الإصدار [WixBundleVersion]&#x202C;" />
+  <String Id="CheckingForUpdatesLabel" Value="&#x202B;&#x202B;&#x202B;جارٍ البحث عن تحديثات&#x202C;&#x202C;&#x202C;" />
+  <String Id="InstallHeader" Value="&#x202B;تثبيت [WixBundleName]&#x202C;" />
+  <String Id="InstallMessage" Value="&#x202B;يعمل [WixBundleName] في نافذة خاصة به على هذا الكمبيوتر.&#x202C;&#xA;&#x202B;لا يستغرق الإعداد سوى لحظات.&#x202C;" />
+  <String Id="InstallLicenseLinkText" Value="&#x202B;&lt;a href=&quot;#&quot;&gt;بالتثبيت فإنك توافق على شروط الترخيص&lt;/a&gt;&#x202C;" />
+  <String Id="InstallInstallButton" Value="تثبيت" />
+  <String Id="InstallCancelButton" Value="إلغاء" />
+  <String Id="ConfirmCancelMessage" Value="&#x202B;&#x202B;&#x202B;هل تريد الإلغاء فعلًا؟&#x202C;&#x202C;&#x202C;" />
+  <String Id="ExecuteUpgradeRelatedBundleMessage" Value="&#x202B;&#x202B;&#x202B;الإصدار السابق&#x202C;&#x202C;&#x202C;" />
+  <String Id="HelpHeader" Value="&#x202B;&#x202B;&#x202B;مساعدة الإعداد&#x202C;&#x202C;&#x202C;" />
+  <String Id="HelpText" Value="&#x202B;تثبيت [WixBundleName] أو إصلاحه أو إزالته:&#x202C;&#xA;&#x202B;&#x200E;/install، &#x200E;/repair، &#x200E;/uninstall&#x202C;&#xA;&#x202B;عرض التقدم فقط أو عدم عرض شيء، بلا أسئلة:&#x202C;&#xA;&#x202B;&#x200E;/passive، &#x200E;/quiet&#x202C;&#xA;&#x202B;عدم إعادة تشغيل الكمبيوتر أبدًا: &#x200E;/norestart&#x202C;&#xA;&#x202B;كتابة السجل في هذا الملف: &#x200E;/log log.txt&#x202C;" />
+  <String Id="HelpCloseButton" Value="إغلاق" />
+  <String Id="ProgressHeader" Value="&#x202B;لحظة من فضلك …&#x202C;" />
+  <String Id="ProgressCancelButton" Value="إلغاء" />
+  <String Id="ModifyHeader" Value="&#x202B;&#x202B;&#x202B;تغيير التثبيت&#x202C;&#x202C;&#x202C;" />
+  <String Id="ModifyMessage" Value="&#x202B;يعيد «إصلاح» الملفات المفقودة أو التالفة.&#x202C;&#xA;&#xA;&#x202B;وتزيل «إزالة» [WixBundleName] من هذا الكمبيوتر.&#x202C;&#xA;&#x202B;تبقى بياناتك هنا.&#x202C;" />
+  <String Id="RemoveHeader" Value="&#x202B;هل تريد إزالة [WixBundleName]؟&#x202C;" />
+  <String Id="RemoveMessage" Value="&#x202B;تبقى بياناتك على هذا الكمبيوتر.&#x202C;" />
+  <String Id="ModifyRepairButton" Value="إصلاح" />
+  <String Id="ModifyUninstallButton" Value="إزالة التثبيت" />
+  <String Id="ModifyCancelButton" Value="إلغاء" />
+  <String Id="SuccessHeader" Value="&#x202B;&#x202B;&#x202B;تم&#x202C;&#x202C;&#x202C;" />
+  <String Id="SuccessInstallHeader" Value="&#x202B;تم تثبيت [WixBundleName]&#x202C;" />
+  <String Id="SuccessRepairHeader" Value="&#x202B;تم إصلاح [WixBundleName]&#x202C;" />
+  <String Id="SuccessUninstallHeader" Value="&#x202B;تمت إزالة [WixBundleName]&#x202C;" />
+  <String Id="SuccessUninstallMessage" Value="&#x202B;ما زالت بياناتك على هذا الكمبيوتر.&#x202C;&#xA;&#x202B;إذا ثبّتّه مرة أخرى فستتابع من حيث توقفت.&#x202C;" />
+  <String Id="SuccessLaunchButton" Value="فتح" />
+  <String Id="SuccessRestartText" Value="&#x202B;&#x202B;&#x202B;أعد تشغيل جهاز الكمبيوتر قبل استخدام البرنامج.&#x202C;&#x202C;&#x202C;" />
+  <String Id="SuccessUninstallRestartText" Value="&#x202B;&#x202B;&#x202B;أعد تشغيل جهاز الكمبيوتر لإكمال الإزالة.&#x202C;&#x202C;&#x202C;" />
+  <String Id="SuccessRestartButton" Value="إعادة التشغيل" />
+  <String Id="SuccessCloseButton" Value="إغلاق" />
+  <String Id="FailureHeader" Value="&#x202B;&#x202B;&#x202B;تعذّر إكمال الإعداد&#x202C;&#x202C;&#x202C;" />
+  <String Id="FailureInstallHeader" Value="&#x202B;&#x202B;&#x202B;تعذّر إكمال التثبيت&#x202C;&#x202C;&#x202C;" />
+  <String Id="FailureRepairHeader" Value="&#x202B;&#x202B;&#x202B;تعذّر إكمال الإصلاح&#x202C;&#x202C;&#x202C;" />
+  <String Id="FailureUninstallHeader" Value="&#x202B;تعذّرت إزالة [WixBundleName]&#x202C;" />
+  <String Id="FailureHyperlinkLogText" Value="&#x202B;&lt;a href=&quot;#&quot;&gt;حاول مرة أخرى. تجد ما حدث في ملف السجل&lt;/a&gt;&#x202C;" />
+  <String Id="FailureRestartText" Value="&#x202B;&#x202B;&#x202B;أعد تشغيل جهاز الكمبيوتر للتراجع عن التغييرات بالكامل.&#x202C;&#x202C;&#x202C;" />
+  <String Id="FailureRestartButton" Value="إعادة التشغيل" />
+  <String Id="FailureCloseButton" Value="إغلاق" />
   <String Id="FilesInUseTitle" Value="ملفات قيد الاستخدام" />
   <String Id="FilesInUseLabel" Value="تستخدم هذه التطبيقات ملفات يجب تحديثها:" />
   <String Id="FilesInUseNetfxCloseRadioButton" Value="إغلاق الت&amp;طبيقات." />

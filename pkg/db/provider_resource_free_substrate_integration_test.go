@@ -22,10 +22,7 @@ import (
 // 035, 081 and 098 and is disabled here so each case isolates the commit
 // fence; every other trigger and foreign key of the terminalization stays live.
 func TestIntegrationSubstrateResourceFreeTerminalization(t *testing.T) {
-	dsn := integrationDSN()
-	if dsn == "" {
-		t.Skip("HOMELAB_TEST_POSTGRES_URL not set; skipping Postgres integration test")
-	}
+	dsn := forwardNamesDSN(t)
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Minute)
 	defer cancel()
 	target, admin, _ := newForwardBatchDatabase(t, ctx, dsn)

@@ -140,9 +140,9 @@ func applyUnitFailures(rollout, components interface{}) string {
 // final runtime phase to "verified" and records runtime metrics.
 func (r *deployRollout) runRestoreDrill(ctx context.Context) error {
 	if r.modernSeam != nil {
-		// StackKits does not run Advanced restore.drill on the Home server of a
-		// Modern Homelab yet (the pinned CLI refuses it explicitly; backup and
-		// stackkit verify do run). Promote the verified Modern Verify directly.
+		// A Modern rollout ends with its verified Verify and runs no restore test
+		// of its own: the schedule tests both servers within their first nights
+		// (backupjobs.RestoreChecker), the Cloud server once the person confirmed it.
 		r.e2eProof["restore_result"] = "not_supported_for_modern"
 		r.finalRuntimePhase = RuntimePhaseVerified
 		r.recordPhase(r.finalRuntimePhase)

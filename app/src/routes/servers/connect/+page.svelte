@@ -2,9 +2,7 @@
   import { onMount } from "svelte";
   import { tr } from "#lib/i18n.svelte.js";
   import OwnServerConnect from "#lib/components/OwnServerConnect.svelte";
-  import { createServerConnection } from "#lib/api/tunnel.js";
-  import { getGuardBinaryPins } from "#lib/api/workers.js";
-  import { generateInstallerConnectCommand } from "#lib/wizard/requirements.js";
+  import { prepareServerConnectCommand } from "#lib/wizard/server-connect-command.js";
 
   let command = $state("");
   let addressMissing = $state(false);
@@ -22,30 +20,9 @@
     pairing = "";
     expiresAt = "";
     try {
-      const connection = await createServerConnection();
+      const next = await prepareServerConnectCommand();
       if (destroyed) return;
-      addressMissing = connection.address_missing === true;
-      if (addressMissing) return;
-      // The installer, in kombify Cloud too: `stackkit connect` is no command on
-      // a server that has nothing of kombify yet.
-      const nextCommand = connection.lan_pin || connection.command
-        ? generateInstallerConnectCommand(
-            connection.registry_url,
-            connection.lan_pin,
-            await getGuardBinaryPins(),
-          )
-        : "";
-      if (destroyed) return;
-      if (
-        !nextCommand ||
-        !connection.pairing ||
-        !Number.isFinite(Date.parse(connection.expires_at))
-      ) {
-        throw new Error("Connection setup unavailable");
-      }
-      command = nextCommand;
-      pairing = connection.pairing;
-      expiresAt = connection.expires_at;
+      ({ command, pairing, expiresAt, addressMissing } = next);
     } catch {
       if (!destroyed) error = tr("connect.unavailable");
     } finally {

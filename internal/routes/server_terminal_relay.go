@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"log/slog"
 	"os"
 	"regexp"
 	"strings"
@@ -65,7 +66,10 @@ func terminalBindingSigner(factory WorkerBindingSignerFactory) WorkerBindingSign
 	if factory != nil {
 		return factory
 	}
-	if auth.GetEncryptor() == nil {
+	if _, err := auth.ConfiguredEncryptor(); err != nil {
+		if errors.Is(err, auth.ErrKeyTooShort) {
+			slog.Error("server_terminal_binding_signer_misconfigured", "error", err)
+		}
 		return nil
 	}
 	base := []byte(os.Getenv(auth.EncryptionKeyEnvVar))

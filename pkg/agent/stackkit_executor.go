@@ -375,6 +375,19 @@ func (executor *StackKitExecutor) execute(ctx context.Context, command *agentpb.
 		}
 		return finishStackKitResult(result, command, document, &receipt, err, started)
 	}
+	if command.HomeReach == stackkitcommand.HomeReachCheck {
+		// Nothing runs for it: the answer is the home's setup as it is.
+		receipt := release.Receipt()
+		result.Release = stackKitReleasePinFromReceipt(receipt)
+		document, err := homeReachAnswer(workDir, command, nil, "", nil)
+		finished := finishStackKitResult(result, command, document, &receipt, err, started)
+		if finished.Success {
+			if err := attachHomeReachSetup(workDir, command, finished); err != nil {
+				return finishStackKitResult(result, command, nil, &receipt, err, started)
+			}
+		}
+		return finished
+	}
 	resume, err := interruptedStackKitUpgrade(workDir, command)
 	if err != nil {
 		return finishStackKitResult(result, command, nil, nil, err, started)
@@ -392,7 +405,7 @@ func (executor *StackKitExecutor) execute(ctx context.Context, command *agentpb.
 		if err := settle.Run(); err != nil {
 			result.Stderr = secrets.Redact(settled.String())
 			if runCtx.Err() != nil {
-				err = fmt.Errorf("StackKits command timed out after %s: %w", timeout, runCtx.Err())
+				err = fmt.Errorf(stackKitTimedOut+"%s: %w", timeout, runCtx.Err())
 			}
 			return finishStackKitResult(result, command, []byte(secrets.Redact(answer.String())), nil, fmt.Errorf("return the interrupted StackKits upgrade to its previous release: %w", err), started)
 		}
@@ -542,7 +555,7 @@ func (executor *StackKitExecutor) execute(ctx context.Context, command *agentpb.
 		// The node ended the apply itself: it went silent, it was not slow.
 		runErr = stalled
 	case runCtx.Err() != nil:
-		runErr = fmt.Errorf("StackKits command timed out after %s: %w", timeout, runCtx.Err())
+		runErr = fmt.Errorf(stackKitTimedOut+"%s: %w", timeout, runCtx.Err())
 	}
 	if recovery {
 		recoveryFailure = ownerRecoveryRunFailure(runCtx, process, runErr)
@@ -572,6 +585,14 @@ func (executor *StackKitExecutor) execute(ctx context.Context, command *agentpb.
 	publicOutput := []byte(secrets.Redact(stdout.String()))
 	if stackkitcommand.CarriesTransientIdentityResult(command) || recovery {
 		publicOutput, runErr = publicIdentityOutput(command, []byte(stdout.String()), runErr)
+	}
+	homeReach := stackkitcommand.IsHomeReachOperation(command.Operation)
+	if homeReach {
+		// A change that did not get through still answers with the home's setup.
+		// Only a home whose setup cannot be read makes the step itself fail.
+		if publicOutput, runErr = homeReachAnswer(workDir, command, []byte(stdout.String()), stderr.String(), runErr); runErr == nil {
+			result.ExitCode = 0
+		}
 	}
 	var handoffDocument []byte
 	if stackkitcommand.IsHandoffOperation(command.Operation) && runErr == nil {
@@ -604,6 +625,11 @@ func (executor *StackKitExecutor) execute(ctx context.Context, command *agentpb.
 		runErr,
 		started,
 	)
+	if finished.Success && homeReach {
+		if err := attachHomeReachSetup(workDir, command, finished); err != nil {
+			return finishStackKitResult(result, command, nil, &receipt, err, started)
+		}
+	}
 	if finished.Success && command.Operation == agentpb.StackKitOperation_STACKKIT_OPERATION_USE_CASE_REMOVE {
 		if err := attachUseCaseRemoveCandidate(command, finished, tempFiles); err != nil {
 			return finishStackKitResult(result, command, nil, &receipt, err, started)
@@ -636,6 +662,7 @@ func (executor *StackKitExecutor) execute(ctx context.Context, command *agentpb.
 	}
 	if finished.Success && (command.Operation == agentpb.StackKitOperation_STACKKIT_OPERATION_ADVANCED_CHANGE_SET_CREATE ||
 		command.Operation == agentpb.StackKitOperation_STACKKIT_OPERATION_INIT ||
+		command.Operation == agentpb.StackKitOperation_STACKKIT_OPERATION_PLAN ||
 		command.Operation == agentpb.StackKitOperation_STACKKIT_OPERATION_ADVANCED_CHANGE_SET_APPLY ||
 		command.Operation == agentpb.StackKitOperation_STACKKIT_OPERATION_ADVANCED_TRUST_IMPORT ||
 		command.Operation == agentpb.StackKitOperation_STACKKIT_OPERATION_ADVANCED_DRIFT_RECONCILE) {
@@ -1063,11 +1090,9 @@ func (executor *StackKitExecutor) prepare(ctx context.Context, command *agentpb.
 			_ = os.Remove(eventPath)
 			return stackkitrelease.Release{}, nil, "", "", tempFiles, err
 		}
-	} else if stackKitRefreshesOperationsDigest(command) {
-		if err := executor.refreshOperationsExecutableDigest(workDir); err != nil {
-			_ = os.Remove(eventPath)
-			return stackkitrelease.Release{}, nil, "", "", tempFiles, err
-		}
+	} else if err := executor.settleOperationsDigest(workDir, release.Receipt().Version, command); err != nil {
+		_ = os.Remove(eventPath)
+		return stackkitrelease.Release{}, nil, "", "", tempFiles, err
 	}
 	if command.Operation == agentpb.StackKitOperation_STACKKIT_OPERATION_ADVANCED_TRUST_IMPORT {
 		if err := publishStackKitStateFile(workDir, stackKitAdvancedTrustBundlePath, command.AdvancedTrustBundle); err != nil {
@@ -1231,6 +1256,8 @@ func stackKitOperationArgs(command *agentpb.StackKitCommand) ([]string, error) {
 		agentpb.StackKitOperation_STACKKIT_OPERATION_HOME_ADDRESS_OPEN,
 		agentpb.StackKitOperation_STACKKIT_OPERATION_HOME_ADDRESS_WITHDRAW:
 		return stackkitcommand.HomeAddressArgs(command)
+	case agentpb.StackKitOperation_STACKKIT_OPERATION_HOME_REACH_CHANGE:
+		return stackkitcommand.HomeReachArgs(command)
 	case agentpb.StackKitOperation_STACKKIT_OPERATION_BACKUP_RESTORE:
 		return stackKitBackupRestoreArgs(command)
 	case agentpb.StackKitOperation_STACKKIT_OPERATION_BACKUP_RESTORE_ABANDON:
@@ -2081,6 +2108,17 @@ func stackKitChildEnvironment(environment []string) []string {
 		filtered = append(filtered, entry)
 	}
 	return filtered
+}
+
+// stackKitTimedOut begins the message of a command whose time, or whose Guard,
+// ended before StackKits answered.
+const stackKitTimedOut = "StackKits command timed out after "
+
+// StackKitCommandCutOff reports that the StackKits process of a failed command
+// was ended from outside, by a signal or by the end of its time. Such a result
+// says nothing about how the change ended.
+func StackKitCommandCutOff(result *agentpb.StackKitResult) bool {
+	return result.GetExitCode() < 0 || strings.Contains(result.GetStderr(), stackKitTimedOut)
 }
 
 func exitCode(err error) int {

@@ -8,6 +8,7 @@ import (
 
 	"errors"
 	"github.com/DATA-DOG/go-sqlmock"
+	"github.com/kombifyio/homelab/internal/gocommon/tenantdb"
 	"github.com/kombifyio/homelab/pkg/auth/operatortenant"
 )
 
@@ -346,4 +347,96 @@ func TestOperatorScopeCannotBecomeCustomerTenantOrMembership(t *testing.T) {
 	if err := mock.ExpectationsWereMet(); err != nil {
 		t.Fatal(err)
 	}
+}
+
+// A page read (platform-yo9gvt) puts the statements of several list reads into
+// one transaction. The tenant boundary stays the one of every single read: the
+// tenant is set before the first row is read, every statement carries it, a
+// part that fails discards the page, and a signed context of another tenant
+// never reaches a query.
+func TestPageReadsKeepEveryStatementInsideTheTenantTransaction(t *testing.T) {
+	now := time.Date(2026, 12, 25, 6, 0, 0, 0, time.UTC)
+	stackRows := func() *sqlmock.Rows {
+		rows := sqlmock.NewRows([]string{"id", "tenant_id", "instance_id", "owner_subject_id", "homelab_id", "stackkit_instance_id", "name", "description",
+			"mode", "status", "config_json", "services_json", "runtime_summary_json", "drift_status", "drift_checked_at", "created_at", "updated_at", "deleted_at"})
+		for _, row := range [][2]string{{"stack-mine", "owner-1"}, {"stack-other", "owner-2"}} {
+			rows.AddRow(row[0], "tenant-1", nil, row[1], nil, nil, row[0], nil, "homelab", "running", "{}", "[]", "{}", nil, nil, now, now, nil)
+		}
+		return rows
+	}
+	empty := func() *sqlmock.Rows { return sqlmock.NewRows([]string{"id"}) }
+	open := func(t *testing.T) (*PostgresStore, sqlmock.Sqlmock) {
+		t.Helper()
+		db, mock, err := sqlmock.New(sqlmock.QueryMatcherOption(sqlmock.QueryMatcherRegexp))
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() {
+			if err := mock.ExpectationsWereMet(); err != nil {
+				t.Error(err)
+			}
+			_ = db.Close()
+		})
+		return NewPostgresStore(db), mock
+	}
+
+	t.Run("one transaction, tenant first and in every statement", func(t *testing.T) {
+		store, mock := open(t)
+		mock.ExpectBegin()
+		expectTenantGUC(mock, "tenant-1")
+		mock.ExpectQuery(`FROM stacks\s+WHERE tenant_id = \$1 AND deleted_at IS NULL`).WithArgs("tenant-1").WillReturnRows(stackRows())
+		mock.ExpectQuery(`FROM workers\s+WHERE tenant_id = \$1`).WithArgs("tenant-1").WillReturnRows(empty())
+		mock.ExpectQuery(`FROM servers WHERE tenant_id = \$1`).WithArgs("tenant-1").WillReturnRows(empty())
+		mock.ExpectQuery(`FROM nodes\s+WHERE tenant_id = \$1`).WithArgs("tenant-1").WillReturnRows(empty())
+		// Null-safe: a service without a target_kind is in no measured row, so it must be here.
+		mock.ExpectQuery(`FROM services\s+WHERE tenant_id = \$1 AND server_id IS NULL AND target_kind IS DISTINCT FROM 'managed_workload'\s+ORDER BY`).WithArgs("tenant-1").
+			WillReturnRows(sqlmock.NewRows([]string{"id", "tenant_id", "instance_id", "stack_id", "node_id", "service_key", "name", "status", "source", "url", "migration_status",
+				"metadata_json", "management_state", "created_at", "updated_at"}).
+				AddRow("svc-untargeted", "tenant-1", nil, "stack-other", nil, "app", "App", "running", "observed", nil, nil, "{}", "observed", now, now))
+		mock.ExpectQuery(`FROM services\s+WHERE tenant_id = \$1 AND \(server_id IS NOT NULL OR target_kind = 'managed_workload'\)`).WithArgs("tenant-1", "", "").WillReturnRows(empty())
+		mock.ExpectQuery(`FROM services legacy`).WithArgs("tenant-1", "", "").WillReturnRows(empty())
+		// Jobs only of the owner's stack without a service, never of the other owner's.
+		mock.ExpectQuery(`FROM jobs\s+WHERE tenant_id = \$1 AND stack_id = \$2`).WithArgs("tenant-1", "stack-mine", RegistryPageJobLimit).WillReturnRows(empty())
+		mock.ExpectQuery(`FROM jobs\s+WHERE tenant_id = \$1 AND type = 'workload_relocation'`).WithArgs("tenant-1", "owner-1", sqlmock.AnyArg()).WillReturnRows(empty())
+		mock.ExpectCommit()
+		page, err := store.ReadRegistryPage(t.Context(), "tenant-1", "owner-1", now)
+		if err != nil || len(page.Stacks) != 2 || len(page.StackJobs) != 1 || len(page.Services) != 1 || page.Services[0].ID != "svc-untargeted" {
+			t.Fatalf("page %+v, err %v", page, err)
+		}
+	})
+
+	t.Run("a failing part discards the page", func(t *testing.T) {
+		store, mock := open(t)
+		mock.ExpectBegin()
+		expectTenantGUC(mock, "tenant-1")
+		mock.ExpectQuery(`FROM stacks`).WithArgs("tenant-1").WillReturnRows(stackRows())
+		mock.ExpectQuery(`FROM services\s+WHERE`).WithArgs("tenant-1", "stack-mine", "").WillReturnError(errors.New("read failed"))
+		mock.ExpectRollback()
+		if page, err := store.ReadServicePage(t.Context(), "tenant-1", "stack-mine"); err == nil || page != nil {
+			t.Fatalf("page %+v, err %v", page, err)
+		}
+	})
+
+	t.Run("a context of another tenant reads nothing", func(t *testing.T) {
+		for _, read := range []func(context.Context, *PostgresStore) error{
+			func(ctx context.Context, s *PostgresStore) error {
+				_, err := s.ReadRegistryPage(ctx, "tenant-b", "owner-1", now)
+				return err
+			},
+			func(ctx context.Context, s *PostgresStore) error {
+				_, err := s.ReadServicePage(ctx, "tenant-b", "")
+				return err
+			},
+		} {
+			store, mock := open(t)
+			mock.ExpectBegin()
+			mock.ExpectExec(regexp.QuoteMeta("SELECT set_config('kombify.ctx_token', $1, true)")).WithArgs("opaque-gateway-context-fixture").WillReturnResult(sqlmock.NewResult(0, 1))
+			mock.ExpectQuery(regexp.QuoteMeta("SELECT subject, org_id FROM kombify_ctx.verified_context()")).
+				WillReturnRows(sqlmock.NewRows([]string{"subject", "org_id"}).AddRow("owner-1", "tenant-a"))
+			mock.ExpectRollback()
+			if err := read(tenantdb.NewContextWithToken(t.Context(), "opaque-gateway-context-fixture"), store); !errors.Is(err, tenantdb.ErrContextMismatch) {
+				t.Fatalf("foreign tenant was not refused: %v", err)
+			}
+		}
+	})
 }

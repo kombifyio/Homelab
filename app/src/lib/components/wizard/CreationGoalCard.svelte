@@ -309,8 +309,11 @@
     };
     onGoalChange(key, true);
   }
-  /** Applying the setup stores its decisions and keeps the use case. */
-  function applySetup(result: UseCaseSetupResult) {
+  /**
+   * A choice counts as soon as it is made: the page's own "Next" leads on
+   * without the last step of this setup.
+   */
+  function storeSetup(result: UseCaseSetupResult) {
     if (!card.question) return;
     const changes = setupChanges(catalogView, result, values);
     for (const [id, value] of changes.settings)
@@ -322,6 +325,11 @@
         [card.id]: changes.capabilities,
       };
     keepSetupAnswers({ ...answers(), ...changes.answers });
+  }
+  /** Applying the setup stores its decisions and keeps the use case. */
+  function applySetup(result: UseCaseSetupResult) {
+    if (!card.question) return;
+    storeSetup(result);
     onGoalChange(card.question.configKey, true);
     oncomplete?.();
   }
@@ -548,7 +556,7 @@
             answers={answers()}
             label={title}
             labels={setupLabels}
-            onchange={(result) => keepSetupAnswers(result.answers)}
+            onchange={storeSetup}
             oncomplete={applySetup}
           />
         {/if}

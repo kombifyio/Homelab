@@ -49,90 +49,16 @@ func (h wizardRouteHandlers) testRemoteSSH(e *httpx.Event) error {
 		})
 	}
 
-	req, err := decodeWizardRemoteSSHTestRequest(e.Request.Body)
-	if err != nil {
-		return httpx.BadRequest(e, "Invalid request body")
+	login, handled, err := h.readRemoteSSHLogin(e, ownerID, "homelab.wizard.remote.test-ssh")
+	if handled {
+		return err
 	}
-	if validationErr := validateWizardRemoteSSHTestRequest(req); validationErr != nil {
-		return httpx.BadRequest(e, validationErr.Error())
-	}
-
-	tenantID, tenantErr := tenantguard.TenantScope(requestExplicitTenantID(e), ownerID, "homelab.wizard.remote.test-ssh")
-	if tenantErr != nil {
-		return tenantErr
-	}
-	// An agent tests only a target the person entered in the wizard, before any
-	// credential is read (platform-x21l30).
-	if preenrollment.AgentCall(e.Request.Context()) && !h.personEnteredRemoteTarget(e.Request.Context(), tenantID, ownerID,
-		preenrollment.Target{Host: req.Host, Port: req.Port, User: req.User}) {
-		return preenrollment.Refuse(e)
-	}
-
-	password := strings.TrimSpace(req.Password)
-	privateKey := strings.TrimSpace(req.PrivateKey)
-	authMethod := normalizeWizardRemoteAuthMethod(req.AuthMethod)
-
-	if h.cfg.KombifyWallet != nil {
-		access, denial := h.walletNodeAccess(e.Request.Context(), ownerID, req, authMethod)
-		if denial != nil {
-			return denial.Write(e)
-		}
-		defer access.Wipe()
-		if authMethod == "password" {
-			password = access.Password.Reveal()
-		} else {
-			privateKey = access.PrivateKey.Reveal()
-		}
-		// The test runs below with the delivered secret; the plain-string copy
-		// lives for this request only.
-		req.SSHKeyLabel = ""
-	} else if strings.TrimSpace(req.SSHWalletItemID) != "" {
-		return kombifywallet.ItemUnsupported().Write(e)
-	}
-
-	switch authMethod {
-	case "password":
-		if password == "" {
-			return httpx.BadRequest(e, "Password is required for password authentication")
-		}
-	case "ssh-key":
-		if privateKey == "" && strings.TrimSpace(req.SSHKeyLabel) != "" {
-			resolvedKey, resolveErr := h.resolveWalletCredentialSecret(
-				e.Request.Context(),
-				tenantID,
-				ownerID,
-				strings.TrimSpace(req.SSHKeyLabel),
-				"ssh_key",
-			)
-			if resolveErr != nil {
-				return httpx.BadRequest(e, resolveErr.Error())
-			}
-			privateKey = resolvedKey
-		}
-		if privateKey == "" {
-			return httpx.BadRequest(e, "Provide an SSH key label that matches a wallet SSH key, or supply a private key for this test")
-		}
-	default:
-		return httpx.BadRequest(e, "Unsupported authentication method")
-	}
-
+	target := login.credentials
 	var testErr error
-	if authMethod == "password" {
-		testErr = h.cfg.RemoteSSHTester.TestSSH(
-			e.Request.Context(),
-			strings.TrimSpace(req.Host),
-			req.Port,
-			strings.TrimSpace(req.User),
-			password,
-		)
+	if target.PrivateKey == "" {
+		testErr = h.cfg.RemoteSSHTester.TestSSH(e.Request.Context(), target.Host, target.Port, target.User, target.Password)
 	} else {
-		testErr = h.cfg.RemoteSSHTester.TestSSHWithKey(
-			e.Request.Context(),
-			strings.TrimSpace(req.Host),
-			req.Port,
-			strings.TrimSpace(req.User),
-			privateKey,
-		)
+		testErr = h.cfg.RemoteSSHTester.TestSSHWithKey(e.Request.Context(), target.Host, target.Port, target.User, target.PrivateKey)
 	}
 	if testErr != nil {
 		return httpx.Success(e, http.StatusOK, map[string]any{
@@ -145,19 +71,102 @@ func (h wizardRouteHandlers) testRemoteSSH(e *httpx.Event) error {
 		routeMessageField: "SSH connection successful",
 	}
 	if h.cfg.ServerReach != nil {
-		credentials := remoteguard.Credentials{Host: strings.TrimSpace(req.Host), Port: req.Port, User: strings.TrimSpace(req.User)}
-		if authMethod == "password" {
-			credentials.Password = password
-		} else {
-			credentials.PrivateKey = privateKey
-		}
 		// Only a proven "no connection" is reported. A server without curl, for
 		// example, leaves the question open and the setup answers it.
-		if reachErr := h.cfg.ServerReach(e.Request.Context(), tenantID, credentials); remoteguard.IsUnreachable(reachErr) {
+		if reachErr := h.cfg.ServerReach(e.Request.Context(), login.tenantID, target); remoteguard.IsUnreachable(reachErr) {
 			answer["homelab_reachable"] = false
 		}
 	}
 	return httpx.Success(e, http.StatusOK, answer)
+}
+
+// remoteSSHLogin is the checked target and login of one connect-remote call.
+type remoteSSHLogin struct {
+	tenantID    string
+	ownerID     string
+	credentials remoteguard.Credentials
+}
+
+// readRemoteSSHLogin checks a connect-remote request and resolves its login:
+// the typed password, a stored SSH key or the kombify Vault item. When handled
+// is true the answer is already written and err is what the handler returns.
+func (h wizardRouteHandlers) readRemoteSSHLogin(e *httpx.Event, ownerID, scope string) (login remoteSSHLogin, handled bool, err error) {
+	req, err := decodeWizardRemoteSSHTestRequest(e.Request.Body)
+	if err != nil {
+		return login, true, httpx.BadRequest(e, "Invalid request body")
+	}
+	if validationErr := validateWizardRemoteSSHTestRequest(req); validationErr != nil {
+		return login, true, httpx.BadRequest(e, validationErr.Error())
+	}
+
+	tenantID, tenantErr := tenantguard.TenantScope(requestExplicitTenantID(e), ownerID, scope)
+	if tenantErr != nil {
+		return login, true, tenantErr
+	}
+	// An agent tests only a target the person entered in the wizard, before any
+	// credential is read (platform-x21l30).
+	if preenrollment.AgentCall(e.Request.Context()) && !h.personEnteredRemoteTarget(e.Request.Context(), tenantID, ownerID,
+		preenrollment.Target{Host: req.Host, Port: req.Port, User: req.User}) {
+		return login, true, preenrollment.Refuse(e)
+	}
+
+	password := strings.TrimSpace(req.Password)
+	privateKey := strings.TrimSpace(req.PrivateKey)
+	authMethod := normalizeWizardRemoteAuthMethod(req.AuthMethod)
+
+	if h.cfg.KombifyWallet != nil {
+		access, denial := h.walletNodeAccess(e.Request.Context(), ownerID, req, authMethod)
+		if denial != nil {
+			return login, true, denial.Write(e)
+		}
+		defer access.Wipe()
+		if authMethod == "password" {
+			password = access.Password.Reveal()
+		} else {
+			privateKey = access.PrivateKey.Reveal()
+		}
+		// The caller works with the delivered secret; the plain-string copy
+		// lives for this request only.
+		req.SSHKeyLabel = ""
+	} else if strings.TrimSpace(req.SSHWalletItemID) != "" {
+		return login, true, kombifywallet.ItemUnsupported().Write(e)
+	}
+
+	switch authMethod {
+	case "password":
+		if password == "" {
+			return login, true, httpx.BadRequest(e, "Password is required for password authentication")
+		}
+	case "ssh-key":
+		if privateKey == "" && strings.TrimSpace(req.SSHKeyLabel) != "" {
+			resolvedKey, resolveErr := h.resolveWalletCredentialSecret(
+				e.Request.Context(),
+				tenantID,
+				ownerID,
+				strings.TrimSpace(req.SSHKeyLabel),
+				"ssh_key",
+			)
+			if resolveErr != nil {
+				return login, true, httpx.BadRequest(e, resolveErr.Error())
+			}
+			privateKey = resolvedKey
+		}
+		if privateKey == "" {
+			return login, true, httpx.BadRequest(e, "Provide an SSH key label that matches a wallet SSH key, or supply a private key for this test")
+		}
+	default:
+		return login, true, httpx.BadRequest(e, "Unsupported authentication method")
+	}
+
+	login = remoteSSHLogin{tenantID: tenantID, ownerID: ownerID, credentials: remoteguard.Credentials{
+		Host: strings.TrimSpace(req.Host), Port: req.Port, User: strings.TrimSpace(req.User),
+	}}
+	if authMethod == "password" {
+		login.credentials.Password = password
+	} else {
+		login.credentials.PrivateKey = privateKey
+	}
+	return login, false, nil
 }
 
 // WizardRemoteTargetStacks lists the stacks whose connect-remote target the

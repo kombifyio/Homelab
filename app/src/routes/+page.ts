@@ -14,9 +14,16 @@ import {
  */
 export const load: PageLoad = async ({ url }) => {
   if (browser) {
-    const { initAuth, isAuthenticated, sessionCheckUnconfirmed } =
-      await import("#lib/stores/auth.svelte.js");
+    const {
+      initAuth,
+      isAuthenticated,
+      sessionCheckUnconfirmed,
+      takeSignInReturn,
+    } = await import("#lib/stores/auth.svelte.js");
     await initAuth();
+    // Universal Login comes back to this page; go on to where it was started.
+    const signInReturn = takeSignInReturn();
+    if (signInReturn) throw redirect(302, signInReturn);
     if (isAuthenticated()) {
       const embedded = url.searchParams.get("embedded") === "true";
       const hostNavigation = embedded && hostNavigationRequested(url);

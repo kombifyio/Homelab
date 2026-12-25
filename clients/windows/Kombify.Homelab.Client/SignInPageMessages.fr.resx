@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<root>
+  <resheader name="resmimetype"><value>text/microsoft-resx</value></resheader>
+  <resheader name="version"><value>2.0</value></resheader>
+  <resheader name="reader"><value>System.Resources.ResXResourceReader, System.Windows.Forms</value></resheader>
+  <resheader name="writer"><value>System.Resources.ResXResourceWriter, System.Windows.Forms</value></resheader>
+  <data name="ConfirmedTitle" xml:space="preserve"><value>Vous êtes connecté</value></data>
+  <data name="ConfirmedText" xml:space="preserve"><value>Revenez à la fenêtre Homelab Runtime. Vous pouvez fermer cette page.</value></data>
+  <data name="RefusedTitle" xml:space="preserve"><value>La connexion n’a pas abouti</value></data>
+  <data name="RefusedText" xml:space="preserve"><value>Revenez à la fenêtre Homelab Runtime et connectez-vous à nouveau.</value></data>
+  <data name="ExpiredTitle" xml:space="preserve"><value>Ce lien de connexion n’est plus valable</value></data>
+  <data name="ExpiredText" xml:space="preserve"><value>Revenez à la fenêtre Homelab Runtime et connectez-vous à nouveau.</value></data>
+</root>

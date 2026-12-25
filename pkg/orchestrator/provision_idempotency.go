@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"time"
 
 	"github.com/kombifyio/homelab/pkg/controlplane"
 	"github.com/kombifyio/homelab/pkg/jobs"
@@ -131,15 +132,27 @@ func (o *Orchestrator) findStackLifecycleIdempotencyReplay(ctx context.Context, 
 	return existing.ID, true, nil
 }
 
-func (o *Orchestrator) createStackLifecycleIdempotencyJob(ctx context.Context, stack *orchestratorStack, identity *stackLifecycleIdempotency) (string, bool, error) {
+func (o *Orchestrator) createStackLifecycleIdempotencyJob(
+	ctx context.Context,
+	stack *orchestratorStack,
+	identity *stackLifecycleIdempotency,
+	payload, extraResult map[string]any,
+) (string, bool, error) {
+	result := make(map[string]any, len(extraResult)+len(identity.initialResult)+1)
+	for key, value := range extraResult {
+		result[key] = value
+	}
+	result[identity.resultField] = identity.receipt
+	for key, value := range identity.initialResult {
+		result[key] = value
+	}
 	request := controlplane.UpsertJobRequest{
 		ID: identity.jobID, TenantID: stack.tenantID, StackID: stack.id,
 		Type: identity.jobType, State: persistentStatePending,
 		Step: identity.step, Message: identity.step,
-		Result: map[string]any{identity.resultField: identity.receipt},
-	}
-	for key, value := range identity.initialResult {
-		request.Result[key] = value
+		Result:       result,
+		Payload:      redactedJobPayloadForRecovery(payload),
+		ScheduledFor: time.Now().UTC(),
 	}
 	if _, err := o.jobStore.CreateJob(ctx, request); err == nil {
 		return identity.jobID, false, nil

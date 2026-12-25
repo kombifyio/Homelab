@@ -196,6 +196,9 @@ func sendStackKitCommandBoundedWithGraceForTenant(ctx context.Context, sender St
 	}
 	commandCtx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
+	if result, answered, err := answerFromEarlierProcess(commandCtx, sender, tenantID, command); answered {
+		return result, err
+	}
 	if err := AddressNodeStackKitRelease(commandCtx, tenantID, agentID, command); err != nil {
 		if command.GetAutomaticPolicyAuthorized() {
 			return nil, fmt.Errorf("%w: %w", agentcontrol.ErrCommandCancelledBeforeDispatch, err)

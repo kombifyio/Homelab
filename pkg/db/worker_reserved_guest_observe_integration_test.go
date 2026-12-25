@@ -30,10 +30,7 @@ import (
 // The producer records the answer in the exact shape migration 190
 // terminalizes on; a present guest or an unknown answer records nothing.
 func TestIntegrationReservedGuestObserveFence(t *testing.T) {
-	dsn := integrationDSN()
-	if dsn == "" {
-		t.Skip("HOMELAB_TEST_POSTGRES_URL not set; skipping Postgres integration test")
-	}
+	dsn := forwardNamesDSN(t)
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Minute)
 	defer cancel()
 	target, admin, _ := newForwardBatchDatabase(t, ctx, dsn)

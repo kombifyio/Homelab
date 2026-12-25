@@ -45,6 +45,34 @@ type SecretEncryptor struct {
 var globalEncryptor *SecretEncryptor
 var encryptorOnce sync.Once
 
+// ValidateEncryptionKeyEnv fails closed when HOMELAB_ENCRYPTION_KEY is set to
+// a non-empty value whose length is not exactly 32 bytes. An unset/empty value
+// returns nil so callers can distinguish "not configured" from "misconfigured".
+func ValidateEncryptionKeyEnv() error {
+	keyStr := os.Getenv(EncryptionKeyEnvVar)
+	if keyStr == "" {
+		return nil
+	}
+	if len(keyStr) != 32 {
+		return fmt.Errorf("%s is set with invalid length (%d bytes): %w", EncryptionKeyEnvVar, len(keyStr), ErrKeyTooShort)
+	}
+	return nil
+}
+
+// ConfiguredEncryptor returns the global SecretEncryptor or an explicit error:
+// an invalid-length HOMELAB_ENCRYPTION_KEY fails closed with ErrKeyTooShort
+// instead of being reported as ErrNoEncryptionKey ("not configured").
+func ConfiguredEncryptor() (*SecretEncryptor, error) {
+	if err := ValidateEncryptionKeyEnv(); err != nil {
+		return nil, err
+	}
+	enc := GetEncryptor()
+	if enc == nil {
+		return nil, ErrNoEncryptionKey
+	}
+	return enc, nil
+}
+
 // GetEncryptor returns the global SecretEncryptor instance.
 // It initializes from HOMELAB_ENCRYPTION_KEY environment variable on first call.
 func GetEncryptor() *SecretEncryptor {
@@ -72,6 +100,9 @@ func NewSecretEncryptor(key []byte) (*SecretEncryptor, error) {
 // Returns base64-encoded ciphertext prefixed with "enc:v1:" for identification.
 func (e *SecretEncryptor) Encrypt(plaintext string) (string, error) {
 	if e == nil || len(e.key) == 0 {
+		if err := ValidateEncryptionKeyEnv(); err != nil {
+			return "", err
+		}
 		return "", ErrNoEncryptionKey
 	}
 
@@ -114,6 +145,9 @@ const deterministicNonceLabel = "kombify-homelab/encryption/deterministic-nonce/
 // is already stored next to the ciphertext.
 func (e *SecretEncryptor) EncryptDeterministic(plaintext string) (string, error) {
 	if e == nil || len(e.key) == 0 {
+		if err := ValidateEncryptionKeyEnv(); err != nil {
+			return "", err
+		}
 		return "", ErrNoEncryptionKey
 	}
 
@@ -143,6 +177,9 @@ func (e *SecretEncryptor) EncryptDeterministic(plaintext string) (string, error)
 // Expects input in format "enc:v1:<base64-encoded-ciphertext>".
 func (e *SecretEncryptor) Decrypt(ciphertext string) (string, error) {
 	if e == nil || len(e.key) == 0 {
+		if err := ValidateEncryptionKeyEnv(); err != nil {
+			return "", err
+		}
 		return "", ErrNoEncryptionKey
 	}
 
@@ -202,6 +239,9 @@ func EncryptIfNeeded(e *SecretEncryptor, value string) (string, error) {
 		return value, nil // Already encrypted
 	}
 	if e == nil {
+		if err := ValidateEncryptionKeyEnv(); err != nil {
+			return "", err
+		}
 		return "", ErrNoEncryptionKey
 	}
 	return e.Encrypt(value)
@@ -217,6 +257,9 @@ func DecryptIfNeeded(e *SecretEncryptor, value string) (string, error) {
 		return value, nil // Not encrypted, return as-is
 	}
 	if e == nil {
+		if err := ValidateEncryptionKeyEnv(); err != nil {
+			return "", err
+		}
 		return "", ErrNoEncryptionKey
 	}
 	return e.Decrypt(value)

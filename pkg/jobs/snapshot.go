@@ -36,6 +36,10 @@ type JobSnapshot struct {
 	NextResumeAt          *time.Time
 	PersistenceSuppressed bool
 	ExecutionClaimPending bool
+	Restart               *JobRestart
+	// HandedOver marks the last snapshot of a job that the next process goes
+	// on with.
+	HandedOver bool
 	// Seq orders the snapshots this process took: a snapshot with a higher
 	// Seq was taken later and holds every change an earlier one holds. It is
 	// process-wide, so a job re-enqueued as a new instance keeps counting up.
@@ -84,6 +88,7 @@ func (j *Job) Snapshot() JobSnapshot {
 		NextResumeAt:          cloneTimePointer(j.NextResumeAt),
 		PersistenceSuppressed: j.suppressPersistence,
 		ExecutionClaimPending: j.executionClaimPending,
+		Restart:               j.Restart,
 		Seq:                   snapshotSeq.Add(1),
 	}
 }
@@ -132,6 +137,7 @@ func (j *Job) DetachedCopy() *Job {
 		NextResumeAt:          snapshot.NextResumeAt,
 		suppressPersistence:   snapshot.PersistenceSuppressed,
 		executionClaimPending: snapshot.ExecutionClaimPending,
+		Restart:               snapshot.Restart,
 	}
 }
 

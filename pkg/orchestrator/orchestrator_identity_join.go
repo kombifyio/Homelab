@@ -79,7 +79,10 @@ func (o *Orchestrator) EnqueueHomelabIdentityJoin(ctx context.Context, tenant, o
 	intentDigest := fmt.Sprintf("sha256:%x", sha256.Sum256(intent))
 	// The id names tenant, owner and key, so a job read by it is this owner's;
 	// the store's job reads leave the payload out.
-	id := fmt.Sprintf("identity-join-%x", sha256.Sum256([]byte(tenant+"\x00"+owner+"\x00"+key)))
+	// Half the digest: the member's commands carry the id and the step's name,
+	// and a command id has at most 128 characters.
+	idDigest := sha256.Sum256([]byte(tenant + "\x00" + owner + "\x00" + key))
+	id := fmt.Sprintf("identity-join-%x", idDigest[:16])
 	if existing, err := o.jobStore.GetJob(ctx, tenant, id); err == nil {
 		if existing.Type != string(jobs.JobTypeHomelabIdentityJoin) || existing.StackID != input.JoiningStackID || existing.Result["identity_join_request_sha256"] != intentDigest {
 			return "", controlplane.ErrConflict
@@ -87,6 +90,18 @@ func (o *Orchestrator) EnqueueHomelabIdentityJoin(ctx context.Context, tenant, o
 		return id, nil
 	} else if !errors.Is(err, controlplane.ErrNotFound) {
 		return "", err
+	}
+	for _, stackID := range []string{input.AuthorityStackID, input.JoiningStackID} {
+		stack, err := o.findStackForJob(ctx, stackID, ProvisionStackOptions{RequestContext: ctx, TenantID: tenant, OwnerID: owner})
+		if err != nil {
+			return "", err
+		}
+		// The names of a second server are part of the home's address.
+		if change, err := controlplane.HomeReachChangeOf(stack.config); err != nil {
+			return "", err
+		} else if change != nil && change.Open {
+			return "", controlplane.ErrHomeReachOpen
+		}
 	}
 	if input.Member {
 		return o.enqueueHomelabMemberJoin(ctx, tenant, owner, id, intentDigest, input)

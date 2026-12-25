@@ -11,6 +11,9 @@
   import CreationProfileOwner from "./CreationProfileOwner.svelte";
   import { page } from "$app/state";
   import { CREATION_OWNER_PARAM } from "#lib/creation/submit.js";
+  import type { HomeAddressReach } from "#lib/api/server-home-address.js";
+
+  let addressReach = $state<HomeAddressReach>("checking");
 
   // The founding run bootstrapped the owner from the signed-in profile.
   const profileOwner = $derived(
@@ -109,16 +112,20 @@
   />
 {/if}
 
+<!-- The address comes first: the passkey is set up at a name that needs it. -->
+{#if creation.stackId && creation.homelabInstalled}
+  <HomeAddressStatus stackId={creation.stackId} bind:reach={addressReach} />
+{/if}
 <!-- A finished setup always offers the owner's first sign-in: this page may
      have been opened from the dashboard and know nothing of the wizard. -->
 {#if creation.stackId && (creation.ownerSeedExpected || creation.stackKitHandoff || creation.homelabInstalled)}
   <OwnerAccessGuide
     route={creation.serverProvisioningMode === "kombify-cloud" ? "managed" : "existing"}
   />
-  <IdentitySetup deploymentId={creation.stackId} />
-{/if}
-{#if creation.stackId && creation.homelabInstalled}
-  <HomeAddressStatus stackId={creation.stackId} />
+  <IdentitySetup
+    deploymentId={creation.stackId}
+    address={creation.homelabInstalled ? addressReach : undefined}
+  />
 {/if}
 {#if profileOwner && !creation.degradedCompletion}
   <CreationProfileOwner />

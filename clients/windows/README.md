@@ -2,17 +2,19 @@
 
 Native Windows shell for kombify Homelab Runtime.
 
-The installer has two editions, both running on the person's own computer
-(D-2026-11-11-05): **Standalone** needs no kombify account and **Connected**
-is signed in to one. The build identifiers keep their names so installed
-clients upgrade in place: the MSBuild property `DesktopEdition` with the values
-`Local` and `Cloud`, `DesktopEdition.cs` (`local`, `cloud`), the installer file
-names, the `windows-cloud-beta` feed and tags, upgrade codes, install folders,
-state paths and the registry key. Only the display names and the text customers
-read use the new names: the setup, its row in Installed apps and the Start menu
-entry are "Homelab Runtime Desktop Client Standalone" and "Homelab Runtime
-Desktop Client Connected" (D-2026-11-20-04; `DesktopEditionName` in the WiX
-build).
+The product is called "Homelab Runtime" wherever a person sees it
+(D-2026-12-24-18). There are two installers, both for the person's own computer:
+one works without an account, one with the kombify account. Inside the build they
+are the MSBuild property `DesktopEdition` with the values `Local` and `Cloud`,
+`DesktopEdition.cs` (`local`, `cloud`), the installer file names, the
+`windows-cloud-beta` feed and tags, upgrade codes, install folders, state paths
+and the registry key; no person reads these words.
+
+Both can stand on one PC. Installed apps then shows "Homelab Runtime" twice and
+the publisher tells them apart: "kombify (without an account)" and "kombify
+(with account)", in the language of the setup. The Start menu entry is "Homelab
+Runtime"; the one installed second says "(without an account)" or "(with your
+account)".
 
 The reusable profile-validation and Windows secret-custody boundary lives in
 `Kombify.Client.Shell`; Homelab-specific runtime supervision, routes,
@@ -51,7 +53,7 @@ source but has no Companion switch in its settings yet.
   to the installation directory. A missing bundle requires an installation
   repair. Data remains in the user runtime directory (`postgres\data`).
   There is no separate desktop data backend.
-- `mode=cloud` of the Connected edition signs in once per device
+- `mode=cloud` of the Cloud edition signs in once per device
   (`desktop-device-sign-in.v1.md`, `desktop-device-sign-in.v2.md`). When the shared state
   names the account's device record and no session of its own is open, the client proves
   the device key (`kombify-device-v1`) to Homelab Runtime's own server
@@ -94,7 +96,9 @@ source but has no Companion switch in its settings yet.
   Each new token spends one exchange of the device record's shared Gateway budget (12 per hour, 60 per day),
   so the shell mints only on the page's ask, a hidden page asks for none, a "fresh" ask replaces a held token
   at most once per token and only after five minutes, a budget refusal waits its `Retry-After` (one to
-  fifteen minutes) and a definite refusal holds until the session changes.
+  fifteen minutes) and a definite refusal holds until the session changes. A token that says the person's
+  e-mail address is not confirmed is replaced at a "fresh" ask up to four times an hour, one Gateway exchange
+  window (30 seconds) apart, so a person who confirms it during the setup goes on without a restart.
   Known limit: a Wallet value release that needs a fresh second factor (step-up) stays refused inside the
   client: that step-up is an interactive Auth0 login, which the window does not start (it would complete in
   the system browser). Use the web app for such a release until the client has its own step-up.
@@ -105,7 +109,7 @@ source but has no Companion switch in its settings yet.
   public profile as `connection-profile.json`. It never navigates directly to
   an unverified raw server URL.
 
-Connected Connect registration, listing and confirmation obtain a short-lived access grant for the Windows native registration through `DeviceSignInExchange.PublicAssertionAsync`. The device's CNG key proves itself to the Gateway; the native client exchanges that assertion at Auth0, closes the resulting refresh family and caches only the access token in process memory. This Connect grant is never handed to the product WebView. No separate browser sign-in or Connect refresh token is stored. Prior Connect refresh credentials are retired after the first device grant; account and tenant checks still surround every operation.
+Cloud Connect registration, listing and confirmation obtain a short-lived access grant for the Windows native registration through `DeviceSignInExchange.PublicAssertionAsync`. The device's CNG key proves itself to the Gateway; the native client exchanges that assertion at Auth0, closes the resulting refresh family and caches only the access token in process memory. This Connect grant is never handed to the product WebView. No separate browser sign-in or Connect refresh token is stored. Prior Connect refresh credentials are retired after the first device grant; account and tenant checks still surround every operation.
 
 
 The packaging and installer tools require PowerShell 7.5 or newer. This is a
@@ -141,14 +145,12 @@ container: `wix burn detach` the engine, sign the engine, `wix burn reattach`
 it, then sign the setup (packager phases `Stage`, `Archive`, `Bundle`,
 `Reattach`, `Checksums`; platform-o5ul20). Signing the setup in place without
 the detach and reattach breaks its container, and the setup then fails with
-`Failed to resolve source for payload`. Before anything is published, Delivery
-installs and uninstalls each signed setup quietly on the runner, per-user
-first, then all-users (`scripts/test-windows-setup-install.ps1`), and stops on
-any failure. The hosted runner has only its administrator account, so the
-per-user check also proves the MSI declares no `ALLUSERS` and needs no elevated
-privileges, registers only in HKCU and writes nothing below Program Files. It omits
-the unsigned marker. Local packaging and the public self-host export stay
-unsigned. Verify the hashes before installing.
+`Failed to resolve source for payload`. The per-user and the all-users MSI hold
+the same files; the second takes the finished cabinets of the first
+(`wix build -cabcache`). `scripts/test-windows-setup-install.ps1` installs and
+uninstalls one setup quietly on a Windows machine and checks scope, registration
+and files. Signed builds omit the unsigned marker. Local packaging and the public
+self-host export stay unsigned. Verify the hashes before installing.
 
 Cloud UI smoke:
 
@@ -196,7 +198,8 @@ state and installation without an override.
 
 The `windows-device` lane of `.github/workflows/homelab-node-run-selfhosted.yml`
 (`scripts/os-compat/windows-device-lane.sh` + `.ps1`) downloads the signed
-`kombify-Homelab-Setup.exe` of one Delivery release `homelab-vX.Y.Z`, checks its
+`kombify-Homelab-Setup.exe` of one public release `vX.Y.Z` of
+`kombifyio/Homelab`, the file people get, checks its
 `SHA256SUMS.txt` digest, and runs `scripts/windows-client-installed-smoke.ps1`
 with `-RequireSigned` and `-OfflineFirewallGroup` in the logged-on desktop session on
 the owned Windows test device, without administrator rights. It checks Authenticode validity on setup, client
@@ -251,8 +254,8 @@ dotnet run --project clients\windows\Kombify.Homelab.Client.ContractTests -c Rel
 
 The executable is a console program, not a `dotnet test` project. It needs a
 Windows logon with Credential Manager and CNG; each edition runs only its own
-contracts (Standalone: the local device-session entry, the local state root and
-rollback recovery; Connected: Cloud authority, Connect enrollment and the cloud
+contracts (Local: the local device-session entry, the local state root and
+rollback recovery; Cloud: Cloud authority, Connect enrollment and the cloud
 update feed), prints one PASS or FAIL line per assertion, and exits non-zero
 after all of them ran. `scripts\windows-client-contracts-check.ps1` runs both
 editions and is what CI's `windows-connect-contracts` scope runs.
@@ -295,6 +298,21 @@ Signed updates (DESKTOP-FOUNDATION-STANDARD.md §5.7):
   update also applies by itself at the next ordinary start. Pending recovery
   that cannot finish shows the shell's failure page with "Try again", which
   starts the client again; it is never a message box.
+- A home used only at home ("lab.home") answers to names that only the DNS
+  server on the home server knows, with certificates only the home's own root
+  vouches for. The page offers "Set up this computer" for it
+  (`kombify.homelab.shell.open-home.v1`, `HomeNames.cs`): the client reads the
+  root certificate from the home server, compares it with the fingerprint
+  Homelab received over SSH, starts itself once as administrator (one Windows
+  prompt) and adds DNS rules for exactly these names and the certificate to the
+  trusted roots of the computer, so every browser on it opens the home.
+  Uninstalling the client removes the `homelab.exe` firewall rules (Local
+  edition) and, when no other Homelab Runtime edition remains installed, removes
+  computer-wide DNS rules (`StackKits <domain>`, including those added via
+  `/device/setup`) and home root certificates (`kombify Homelab <domain>`) in a
+  single elevated pass (`FirewallRules.cs`, `HomeNames.cs`; checks current-user
+  HKCU and machine HKLM installs). Quiet per-user uninstall does not prompt; declining the
+  administrator prompt leaves those Windows rules and certificate in place.
 - Start, server and sign-in failures are the shell's own page
   (`RenderFailure`): one sentence in the Windows display language
   (`ShellMessages.*.resx`), "Try again", "Get help" (kombify.io/support, no
@@ -322,43 +340,44 @@ Signed updates (DESKTOP-FOUNDATION-STANDARD.md §5.7):
   administrator deploys new `-Machine` versions. Switching an all-users
   installation to per-user is an uninstall and a per-user install; the state
   below `%LOCALAPPDATA%\kombify` is kept by the uninstall.
-- Connected edition per-user installations use
+- Cloud edition per-user installations use
   `%LOCALAPPDATA%\Programs\kombify\homelab-cloud` and
   `kombify-homelab-cloud-updater.exe`. The packager builds that helper
   from the same `client_update.go` consumer, without linking the local product
   runtime, database or provider entry point. The embedded update key is unchanged.
   The helper accepts only the `windows-cloud-beta` feed, channel `beta`, and
   the exact `windows-cloud-v<VERSION>/kombify-Homelab-Cloud-Setup.exe` asset.
-  Signed Standalone or foreign-product installers are refused before handoff.
-- Connected edition rollback snapshots the edition/channel's client state, including its
+  Signed Local or foreign-product installers are refused before handoff.
+- Cloud edition rollback snapshots the edition/channel's client state, including its
   operator cache, while excluding the updates directory that holds recovery
   packages and the cursor. Recovery restores that state before WebView starts.
   An update is acknowledged after successful navigation to the Cloud product;
   WebView creation alone, an error response or an unavailable service does not
   acknowledge it. A failed WebView process or startup enters signed recovery.
-  Portable Connected installations still opt out, and saved opt-out choices remain.
-- Delivery signs `kombify-homelab-windows-cloud-beta.json` for the per-user Connected setup and
+  Portable Cloud installations still opt out, and saved opt-out choices remain.
+- Delivery signs `kombify-homelab-windows-cloud-beta.json` for the per-user Cloud setup and
   publishes it with the exact `windows-cloud-v<VERSION>` release (recovery) and last on the
   rolling `windows-cloud-beta` release (the feed installed clients read). Installed
   update/rollback acceptance is separate release evidence.
 
 Private Delivery (`.github/workflows/delivery-windows.yml`, group
-`homelab-windows`) Authenticode-signs the Standalone client and runtime
-executables, then the MSI, the Burn engine and the Burn setup (above), installs
-and uninstalls the signed setup once, and publishes them to the private
-`homelab-v<VERSION>` release. In the same run it packages the Connected edition
-of the same version (`-DesktopEdition Cloud`, carrying the same Companion and
-Home Node root filesystem, with the Cloud update verifier built next to the
-runtime pair), signs its client, verifier, MSI and Burn setup the same way and
-publishes them to `kombifyio/Homelab` as the immutable prerelease
+`homelab-windows`) makes the edition with the kombify account
+(`-DesktopEdition Cloud`, carrying the Companion and the Home Node root
+filesystem). It Authenticode-signs the client and the update verifier, then the
+MSI, the Burn engine and the Burn setup (above), and publishes them to
+`kombifyio/Homelab` as the immutable prerelease
 `windows-cloud-v<VERSION>`; the rolling prerelease `windows-cloud-beta` carries
 the current per-user `kombify-Homelab-Cloud-Setup.exe` and
 `kombify-Homelab-Cloud-x64.msi` (the downloads kombify Cloud links) and the
 all-users `kombify-Homelab-Cloud-Machine-Setup.exe` and
 `kombify-Homelab-Cloud-Machine-x64.msi`. Both move only forward and are read back
 anonymously after the upload. Neither is ever the repository's latest release. The update-manifest
-signature still verifies update origin and integrity. Local packaging and the
-public self-host export stay unsigned.
+signature still verifies update origin and integrity.
+
+The edition without an account is not part of a Delivery. The public release
+builds it from the public source, and the same workflow signs those files with
+the profile `public-selfhost` (`docs/RELEASE.md` "Publish the live version").
+Local packaging stays unsigned.
 
 Uninstall preserves runtime data, connection configuration and scoped
 Credential Manager entries by default:
@@ -462,7 +481,7 @@ installer carries one.
   has no Companion tab unless one is already installed. Uninstalling the client
   leaves the Companion; it removes itself once no registered client exists.
 - **Open in app.** `kombify-homelab://open/?route=%2Fsettings%2Fcompanion`
-  (Connected: `kombify-homelab-cloud`) opens Settings > Companion in the running
+  (Cloud: `kombify-homelab-cloud`) opens Settings > Companion in the running
   instance, or starts the client there. The client registers its scheme once a
   Companion exists, at start and after a switch-on, as `"<exe>" --activate "%1"`:
   a start with `--activate` reads exactly the one argument after it as the URL and
@@ -478,9 +497,9 @@ installer carries one.
 
 Only enabling the WSL2 feature changes Windows, and only when it is missing: `wsl --install --no-distribution` asks for permission once and needs a restart. The Ubuntu WSL root filesystem is staged as `home-node\ubuntu-base-amd64.tar.gz` (with its generated `home-node-rootfs-carry.json`) when the packager receives `-HomeNodeRootfs`; a build without it (the public export, a development build) asks for an installation repair instead of importing. Isolation is proven, not assumed: after the node restarts, a check fails the setup (before the pairing token is sent) unless no Windows drive is mounted in the node (`/proc/self/mounts` shows no `drvfs`, `virtiofs` or 9p `aname=drvfs` outside WSL's own `/usr/lib/wsl`, `/init`, `/mnt/wsl` and `/mnt/wslg` shares) and `WSL_INTEROP` is unset in its login shell, so code in the node can neither read `/mnt/c` nor run Windows programs.
 
-**Carried root filesystem.** Private Delivery (`delivery-windows.yml`, job `stage-windows-client`) runs `scripts/read-home-node-rootfs.ps1`, which pins Canonical's Ubuntu 26.04.1 LTS WSL image (`ubuntu-26.04.1-wsl-amd64.wsl`, the Ubuntu baseline default, ~418 MB) by exact version, size and SHA-256 in source, downloads it from `releases.ubuntu.com` (never from Render), verifies the digest before use, confirms it against Canonical's published `SHA256SUMS` and writes `home-node-rootfs-carry.json` beside it. A digest mismatch, a missing digest or a size difference deletes the file and fails the job. The packager verifies the file against that record again, stages both under `home-node\` and so the zip, the MSI and the Burn setup carry the Home Node. The file is cached by version and digest (`actions/cache`). The image is not signed (it is data, not a first-party PE). To move the pin, change the version, size and SHA-256 in the script and the cache key in the workflow together, and the notice in `THIRD-PARTY-NOTICES.md`. The image already ships `systemd=true` in `/etc/wsl.conf`, which the bootstrap requires; the Home Node bootstrap has not yet run on 26.04.1 on a real Windows host.
+**Carried root filesystem.** The signed build (`delivery-windows.yml`, job `package-and-publish`) runs `scripts/read-home-node-rootfs.ps1`, which pins Canonical's Ubuntu 26.04.1 LTS WSL image (`ubuntu-26.04.1-wsl-amd64.wsl`, the Ubuntu baseline default, ~418 MB) by exact version, size and SHA-256 in source, downloads it from `releases.ubuntu.com` (never from Render), verifies the digest before use, confirms it against Canonical's published `SHA256SUMS` and writes `home-node-rootfs-carry.json` beside it. A digest mismatch, a missing digest or a size difference deletes the file and fails the job. The packager verifies the file against that record again, stages both under `home-node\` and so the zip, the MSI and the Burn setup carry the Home Node. The image is not signed (it is data, not a first-party PE). To move the pin, change the version, size and SHA-256 in the script together, and the notice in `THIRD-PARTY-NOTICES.md`. The image already ships `systemd=true` in `/etc/wsl.conf`, which the bootstrap requires; the Home Node bootstrap has not yet run on 26.04.1 on a real Windows host.
 
-Pairing is one click in the Connected edition when the window holds the product session and this device's sign-in record names the same account: the dialog shows no token field, and "Set up" asks `POST /api/v2/home-node/pairing` for a ten-minute, single-use token with the session cookies and a fresh DPoP proof of the device key (the server forwards the proof to the Gateway as the device sign-in does and mints only for this device and account); the token stays in memory and goes straight to the provisioner. The Local edition, a Connected window without a session or device record, and a definite refusal keep the pasted token from Homelab (Add a device).
+Pairing is one click in the Cloud edition when the window holds the product session and this device's sign-in record names the same account: the dialog shows no token field, and "Set up" asks `POST /api/v2/home-node/pairing` for a ten-minute, single-use token with the session cookies and a fresh DPoP proof of the device key (the server forwards the proof to the Gateway as the device sign-in does and mints only for this device and account); the token stays in memory and goes straight to the provisioner. The Local edition, a Connected window without a session or device record, and a definite refusal keep the pasted token from Homelab (Add a device).
 
 A desktop PC is not a 24/7 host: the node and its apps pause while the PC sleeps or is shut down. The dialog says so and points at moving to a dedicated server. The engine in `Kombify.HomeNode` builds and plans on any host; a real WSL2 provisioning run needs Windows.
 

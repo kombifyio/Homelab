@@ -140,38 +140,47 @@ func (s *PostgresStore) ListWorkloadRelocationStatuses(ctx context.Context, tena
 	now = now.UTC()
 	var out []WorkloadRelocationStatus
 	err := s.withTenant(ctx, tenantID, func(tx *sql.Tx) error {
-		moves, requests, err := listShownRelocationMovesTx(ctx, tx, tenantID, ownerID)
-		if err != nil || len(moves) == 0 {
-			return err
-		}
-		// The jobs the unwind records of the shown moves name, by primary key
-		// in the same transaction (a join lets the planner scan the tenant
-		// per move).
-		previous, err := relocationStatusUnwindJobsTx(ctx, tx, tenantID, moves)
-		if err != nil {
-			return err
-		}
-		for i, move := range moves {
-			var prev *Job
-			prevState := ""
-			if id, _ := relocationUnwind(relocationOutcome(move.Result))["job_id"].(string); id != "" && id != move.ID {
-				if job, ok := previous[id]; ok {
-					prev, prevState = &job, job.State
-				}
-			}
-			out = append(out, relocationStatusFrom(move, requests[i], prev, prevState, now))
-		}
-		hiding, err := listHidingRelocationMovesTx(ctx, tx, tenantID, ownerID, out)
-		if err != nil {
-			return err
-		}
-		out = append(out, hiding...)
-		sortRelocationStatuses(out)
-		return nil
+		var err error
+		out, err = listWorkloadRelocationStatusesTx(ctx, tx, tenantID, ownerID, now)
+		return err
 	})
 	if err != nil {
 		return nil, err
 	}
+	return out, nil
+}
+
+// listWorkloadRelocationStatusesTx is ListWorkloadRelocationStatuses inside a
+// transaction withTenant opened for the same tenant.
+func listWorkloadRelocationStatusesTx(ctx context.Context, tx *sql.Tx, tenantID, ownerID string, now time.Time) ([]WorkloadRelocationStatus, error) {
+	var out []WorkloadRelocationStatus
+	moves, requests, err := listShownRelocationMovesTx(ctx, tx, tenantID, ownerID)
+	if err != nil || len(moves) == 0 {
+		return nil, err
+	}
+	// The jobs the unwind records of the shown moves name, by primary key
+	// in the same transaction (a join lets the planner scan the tenant
+	// per move).
+	previous, err := relocationStatusUnwindJobsTx(ctx, tx, tenantID, moves)
+	if err != nil {
+		return nil, err
+	}
+	for i, move := range moves {
+		var prev *Job
+		prevState := ""
+		if id, _ := relocationUnwind(relocationOutcome(move.Result))["job_id"].(string); id != "" && id != move.ID {
+			if job, ok := previous[id]; ok {
+				prev, prevState = &job, job.State
+			}
+		}
+		out = append(out, relocationStatusFrom(move, requests[i], prev, prevState, now))
+	}
+	hiding, err := listHidingRelocationMovesTx(ctx, tx, tenantID, ownerID, out)
+	if err != nil {
+		return nil, err
+	}
+	out = append(out, hiding...)
+	sortRelocationStatuses(out)
 	return out, nil
 }
 

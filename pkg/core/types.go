@@ -645,6 +645,7 @@ type WizardRecommendationRequest struct {
 	IONOSMemoryEnabled         bool                    `json:"-"`
 	ExistingServerID           string                  `json:"existing_server_id,omitempty"`
 	LANReachable               bool                    `json:"-"`
+	OwnServerTarget            bool                    `json:"-"`
 	AllowedOfferings           []string                `json:"-"`
 	OfferingEntitlementChecked bool                    `json:"-"`
 	AdmittedProviders          []string                `json:"-"`

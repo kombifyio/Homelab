@@ -48,6 +48,8 @@ type stackKitUpgradeResume struct {
 	settle []string
 	// forward completes the interrupted upgrade instead of starting another.
 	forward []string
+	// release is the one forward completes with.
+	release string
 }
 
 // interruptedStackKitUpgrade reads what the owner-approved upgrade has to
@@ -57,9 +59,20 @@ type stackKitUpgradeResume struct {
 // (same release on both sides) is not an upgrade: the CLI takes it back itself
 // when an upgrade, a repair or a change set starts.
 func interruptedStackKitUpgrade(workDir string, command *agentpb.StackKitCommand) (stackKitUpgradeResume, error) {
+	if !command.GetOwnerApproved() || command.GetRilExecutionProof() != nil {
+		// The arguments of a governed update are bound to its proof. The CLI
+		// settles the interrupted one itself then, by the same rule.
+		return stackKitUpgradeResume{}, nil
+	}
+	return approvedStackKitUpgradeResume(workDir, command)
+}
+
+// approvedStackKitUpgradeResume is interruptedStackKitUpgrade for every approved
+// upgrade, also one a RIL proof approves.
+func approvedStackKitUpgradeResume(workDir string, command *agentpb.StackKitCommand) (stackKitUpgradeResume, error) {
 	var resume stackKitUpgradeResume
 	if command.GetOperation() != agentpb.StackKitOperation_STACKKIT_OPERATION_UPGRADE || command.GetDryRun() ||
-		!command.GetOwnerApproved() || command.GetRilExecutionProof() != nil {
+		!command.GetOwnerApproved() && command.GetRilExecutionProof() == nil {
 		return resume, nil
 	}
 	// The folder can belong to a person while the Guard runs as root: the
@@ -90,8 +103,10 @@ func interruptedStackKitUpgrade(workDir string, command *agentpb.StackKitCommand
 		return resume, nil
 	}
 	resume.forward = append(args, "--forward")
+	resume.release = "v" + strings.TrimPrefix(record.Target.Version, "v")
 	approved := "v" + strings.TrimPrefix(strings.TrimSpace(command.TargetRelease), "v")
-	if semver.IsValid(approved) && semver.Compare(approved, "v"+strings.TrimPrefix(record.Target.Version, "v")) > 0 {
+	if semver.IsValid(approved) && semver.Compare(approved, resume.release) > 0 {
+		resume.release = approved
 		resume.forward = append(resume.forward, "--to", approved)
 	}
 	return resume, nil

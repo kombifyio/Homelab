@@ -51,24 +51,87 @@ type Provenance struct {
 	ExternalDomainID string `json:"external_domain_id,omitempty"`
 }
 
+// AdditionalDomain is a further custom domain served beside the homelab's
+// primary address (D-2026-12-16-07). Adding one keeps the home's sign-in
+// address untouched so passkeys and existing sessions keep working.
+type AdditionalDomain struct {
+	Domain     string     `json:"domain"`
+	Provenance Provenance `json:"provenance"`
+}
+
 // DesiredState is the durable, revisioned routing overlay for exactly one
 // stack/server/lease tuple.
 type DesiredState struct {
-	TenantID       string       `json:"-"`
-	StackID        string       `json:"stack_id"`
-	OwnerSubjectID string       `json:"-"`
-	ServerID       string       `json:"server_id"`
-	LeaseID        string       `json:"lease_id,omitempty"`
-	Revision       int64        `json:"revision"`
-	Mode           string       `json:"mode"`
-	Domain         string       `json:"domain"`
-	Provenance     Provenance   `json:"provenance"`
-	Expectations   Expectations `json:"expectations"`
-	RolloutStatus  string       `json:"rollout_status"`
-	RolloutJobID   string       `json:"rollout_job_id,omitempty"`
-	ReasonCode     string       `json:"reason_code,omitempty"`
-	CreatedAt      time.Time    `json:"created_at"`
-	UpdatedAt      time.Time    `json:"updated_at"`
+	TenantID          string             `json:"-"`
+	StackID           string             `json:"stack_id"`
+	OwnerSubjectID    string             `json:"-"`
+	ServerID          string             `json:"server_id"`
+	LeaseID           string             `json:"lease_id,omitempty"`
+	Revision          int64              `json:"revision"`
+	Mode              string             `json:"mode"`
+	Domain            string             `json:"domain"`
+	AdditionalDomains []AdditionalDomain `json:"additional_domains,omitempty"`
+	Provenance        Provenance         `json:"provenance"`
+	Expectations      Expectations       `json:"expectations"`
+	RolloutStatus     string             `json:"rollout_status"`
+	RolloutJobID      string             `json:"rollout_job_id,omitempty"`
+	ReasonCode        string             `json:"reason_code,omitempty"`
+	CreatedAt         time.Time          `json:"created_at"`
+	UpdatedAt         time.Time          `json:"updated_at"`
+}
+
+// HasDomain reports whether domain is either the primary domain or one of the
+// additional domains served by this routing state.
+func (s *DesiredState) HasDomain(domain string) bool {
+	if s == nil {
+		return false
+	}
+	target := normalizeDomainName(domain)
+	if target == "" {
+		return false
+	}
+	if normalizeDomainName(s.Domain) == target {
+		return true
+	}
+	return s.hasAdditionalDomain(target)
+}
+
+func (s *DesiredState) hasAdditionalDomain(domain string) bool {
+	if s == nil {
+		return false
+	}
+	target := normalizeDomainName(domain)
+	for _, extra := range s.AdditionalDomains {
+		if normalizeDomainName(extra.Domain) == target {
+			return true
+		}
+	}
+	return false
+}
+
+// AdditionalDomainNames returns the normalized additional domain names in
+// deterministic order.
+func (s *DesiredState) AdditionalDomainNames() []string {
+	if s == nil || len(s.AdditionalDomains) == 0 {
+		return nil
+	}
+	names := make([]string, 0, len(s.AdditionalDomains))
+	seen := make(map[string]struct{}, len(s.AdditionalDomains))
+	for _, extra := range s.AdditionalDomains {
+		name := normalizeDomainName(extra.Domain)
+		if name == "" {
+			continue
+		}
+		if _, dup := seen[name]; dup {
+			continue
+		}
+		seen[name] = struct{}{}
+		names = append(names, name)
+	}
+	if len(names) == 0 {
+		return nil
+	}
+	return names
 }
 
 // EnsureInput is the API/application-service input. Idempotency and optimistic

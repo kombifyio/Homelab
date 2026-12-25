@@ -37,13 +37,13 @@ func StackKitLifecycleHandler(cfg StackKitLifecycleConfig) JobHandler {
 			return err
 		}
 		if err := run.resolveRelease(ctx); err != nil {
-			return err
+			return run.homeReachNotStarted(ctx, err)
 		}
 		if runJob := applicationJobRunner(run.req.Operation); runJob != nil {
 			return runJob(ctx, cfg, job, q, run.req, run.release)
 		}
 		if err := run.admitOperation(ctx); err != nil {
-			return err
+			return run.homeReachNotStarted(ctx, err)
 		}
 		job.setStep("stackkit_dispatch")
 		q.UpdateProgress(job.ID, 10, "Dispatching typed StackKits "+run.req.Operation+" operation")
@@ -121,6 +121,8 @@ func sequenceJobRunner(operation string) lifecycleJobRunner {
 		return runAIProviderJob
 	case operation == StackKitLifecycleHomeTakeover:
 		return runHomeTakeoverJob
+	case operation == StackKitLifecycleHomeReach:
+		return runHomeReachJob
 	case IsSSHTrustOperation(operation):
 		return runSSHTrustJob
 	default:
@@ -215,7 +217,15 @@ func (run *stackKitLifecycleRun) admitOperation(ctx context.Context) error {
 		return NewPermanentError(err)
 	}
 	if run.approvedUpgrade() {
-		if run.req.TargetRelease, err = approvedStackKitsUpgradeTarget(run.req.TargetRelease, run.release); err != nil {
+		sent, _, err := commandSentBefore(ctx, run.cfg.Sender, run.req.TenantID, run.job.ID, agentpb.StackKitOperation_STACKKIT_OPERATION_UPGRADE)
+		if err != nil {
+			return NewResourceError(err)
+		}
+		if sent != nil {
+			// The server is on its way to this release, also when a newer one
+			// was published with the process that goes on here.
+			run.req.TargetRelease = sent.TargetRelease
+		} else if run.req.TargetRelease, err = approvedStackKitsUpgradeTarget(run.req.TargetRelease, run.release); err != nil {
 			return NewPermanentError(err)
 		}
 	}
@@ -335,6 +345,10 @@ func (run *stackKitLifecycleRun) dispatch(ctx context.Context) error {
 		return run.settleRestoreActivation(ctx, err)
 	}
 	if err != nil {
+		if settled, ok := settledUpgradeResult(commandID, run.req.TargetRelease, err.Error()); ok && run.approvedUpgrade() {
+			run.result = settled
+			return nil
+		}
 		return run.commandUnanswered(ctx, err)
 	}
 	return nil
@@ -342,6 +356,10 @@ func (run *stackKitLifecycleRun) dispatch(ctx context.Context) error {
 
 // commandUnanswered ends the job of a command whose answer never arrived.
 func (run *stackKitLifecycleRun) commandUnanswered(ctx context.Context, cause error) error {
+	if InterruptedByRestart(ctx) {
+		// The next process waits for the answer.
+		return cause
+	}
 	switch {
 	case run.approvedUpgrade():
 		run.withdrawUpgrade(ctx)

@@ -24,10 +24,7 @@ import (
 // only with an at-most-once operator decision. The observation goes through the
 // real recorder exactly as internal/substrateruntime records an absent guest.
 func TestIntegrationSubstrateFailedProvisionGuestAbsence(t *testing.T) {
-	dsn := integrationDSN()
-	if dsn == "" {
-		t.Skip("HOMELAB_TEST_POSTGRES_URL not set; skipping Postgres integration test")
-	}
+	dsn := forwardNamesDSN(t)
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Minute)
 	defer cancel()
 	target, admin, _ := newForwardBatchDatabase(t, ctx, dsn)

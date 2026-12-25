@@ -471,6 +471,7 @@ func runHomelab(ctx context.Context) error {
 	if after, parseErr := time.ParseDuration(strings.TrimSpace(os.Getenv("HOMELAB_GUARD_OUTCOME_NEEDS_OPERATOR_AFTER"))); parseErr == nil {
 		typedControl.SetNeedsOperatorAfter(after)
 	}
+	typedControl.OnSettled(orch.ObserveSettledCommand)
 	tunnelResolver := bootTunnelResolver(startup.cfg, log)
 	if monthlyruntime.LocalManagedRuntimeE2EAllowed() {
 		log.Warn("local_managed_runtime_e2e_gate_open",
@@ -516,7 +517,12 @@ func runHomelab(ctx context.Context) error {
 		// they are best-effort and fire only after the change is committed.
 		changeHints = notifications.NewHintAnnouncer(notifications.NewEngineFromEnv(), log.Logger)
 		notificationOutbox.DescribeApplicationChanges(routes.ApplicationChange)
-		orch.AddTerminalJobObserver(stackKitLifecycleNotifier{outbox: notificationOutbox, releaseChanges: orch.StackKitsReleaseChanges})
+		updates := stackKitLifecycleNotifier{outbox: notificationOutbox, releaseChanges: orch.StackKitsReleaseChanges,
+			restoring: func(ctx context.Context, tenantID, stackID, jobID string) (homerestore.Stop, error) {
+				return homerestore.StoppedRestore(ctx, v2Boot.db.DB, tenantID, stackID, jobID)
+			}}
+		orch.AddTerminalJobObserver(updates)
+		orch.ConfigureLateHomeReturns(updates.ObserveLateHomeReturn, updates.ObserveHomeChangeNotReturned)
 		// The owner's application move notices (topic application.move,
 		// APPLICATION-MOVE-UNWIND.md section 11): terminal observer and reclaimer.
 		orch.ConfigureApplicationMoveNotices(notificationOutbox)

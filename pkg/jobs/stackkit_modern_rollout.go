@@ -435,13 +435,10 @@ func bringUpModernCloudNode(
 	if err != nil {
 		return nil, "", err
 	}
-	// A node whose kernel link is gone (after a reboot) installed the lease
-	// for its next Apply: that Apply and every phase after it run again.
+	// A Home whose kernel link is gone (after a reboot) installed the lease for
+	// its next Apply, which therefore runs again; the Cloud's always does.
 	if pending.home {
 		attempt.reopen(modernPhaseHomeApply)
-	}
-	if pending.cloud {
-		attempt.reopen(modernPhaseCloudApply)
 	}
 	attempt.complete(modernPhaseLink, func(record *ModernRolloutCheckpoint) {
 		record.LeaseIssuedAt, record.LeaseNotAfter = lease.IssuedAt, lease.NotAfter
@@ -765,9 +762,10 @@ func adoptModernFederationBinding(
 
 // inspectModernHomePlan plans Home's current generation read-only, from the
 // node's own StackSpec and Inventory (the adopted binding included), and
-// returns its plan hash. A retry carries Home's phase only when this equals
-// the plan the failed rollout recorded.
-func inspectModernHomePlan(ctx context.Context, sender StackKitCommandSender, jobID string, home StackKitLifecycleRequest, release stackkitrelease.Release) (string, error) {
+// returns its plan hash and the release the node made that plan with. A retry
+// carries Home's phase only when the hash equals the plan the failed rollout
+// recorded.
+func inspectModernHomePlan(ctx context.Context, sender StackKitCommandSender, jobID string, home StackKitLifecycleRequest, release stackkitrelease.Release) (string, *agentpb.StackKitReleasePin, error) {
 	request := home
 	request.Operation = StackKitLifecyclePlan
 	request.InventoryJSON = nil
@@ -778,17 +776,20 @@ func inspectModernHomePlan(ctx context.Context, sender StackKitCommandSender, jo
 	}
 	request, err := NormalizeStackKitLifecycleRequest(request)
 	if err != nil {
-		return "", err
+		return "", nil, err
 	}
-	result, commandID, err := dispatchTypedStackKitOperation(ctx, sender, jobID+"-home-resume", request, release, nil)
+	var dispatched *agentpb.StackKitCommand
+	result, commandID, err := dispatchTypedStackKitOperation(ctx, sender, jobID+"-home-resume", request, release, func(command *agentpb.StackKitCommand) {
+		dispatched = command
+	})
 	if err != nil {
-		return "", err
+		return "", nil, err
 	}
 	planHash, err := typedStackKitPlanHash(result)
 	if err != nil {
-		return "", &typedStackKitOperationError{Operation: StackKitLifecyclePlan, CommandID: commandID, Err: err}
+		return "", nil, &typedStackKitOperationError{Operation: StackKitLifecyclePlan, CommandID: commandID, Err: err}
 	}
-	return planHash, nil
+	return planHash, dispatched.GetRelease(), nil // sending it addressed it
 }
 
 // committedSpecStackID is the stackId of the StackSpec the rollout commits.

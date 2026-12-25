@@ -221,6 +221,33 @@ func (x *inspectionWorkspace) save(ctx context.Context, tx *sql.Tx, tenant, work
 	return nil
 }
 
+func workloadUseCaseCounts(workloads []AppliedWorkload) map[string]int {
+	seen := make(map[string]int, len(workloads))
+	for _, w := range workloads {
+		seen[w.UseCase]++
+	}
+	return seen
+}
+
+// inspectionTargetSlug is the slug StackKits inspects, upgrades and observes
+// for one applied workload. A single-app use case keeps its use-case slug;
+// a multi-app use case (for example Jellyfin and Navidrome in media) addresses
+// each application by its workload ref starting with
+// MinAutomaticApplicationNameRelease (the first release where observe-release
+// also resolves individual applications).
+func inspectionTargetSlug(w AppliedWorkload, countInUseCase int, releaseVersion string) (string, bool) {
+	if w.Resolution != "catalog" || w.State != "applied" || w.Alternative == "" || w.UseCase == "" || len(w.ModuleRefs) != 1 {
+		return "", false
+	}
+	if countInUseCase == 1 {
+		return w.UseCase, true
+	}
+	if countInUseCase < 1 || w.WorkloadRef == "" || !stackkitcommand.ReleaseAtLeast(releaseVersion, stackkitcommand.MinAutomaticApplicationNameRelease) {
+		return "", false
+	}
+	return w.WorkloadRef, true
+}
+
 // Inspect one eligible workload per idle authenticated poll, oldest first.
 // Hold while a prior mutation is unresolved. A failed or lost inspection
 // never resurrects an older measurement and never becomes a mutation.
@@ -240,17 +267,15 @@ func OfferUpdateInspectionTx(ctx context.Context, tx *sql.Tx, tenant, agent, ser
 	if err != nil {
 		return nil, zero, err
 	}
-	seen := map[string]int{}
-	for _, w := range x.workloads {
-		seen[w.UseCase]++
-	}
+	seen := workloadUseCaseCounts(x.workloads)
 	var selected *agentpb.StackKitCommand
 	var oldest time.Time
 	issued := x.now.UTC().Truncate(time.Second)
 	expires := issued.Add(inspectionLifetime)
 	for _, w := range x.workloads {
 		prior := x.reads.Latest[w.WorkloadRef]
-		if w.Resolution != "catalog" || w.State != "applied" || w.Alternative == "" || len(w.ModuleRefs) != 1 || seen[w.UseCase] != 1 ||
+		slug, ok := inspectionTargetSlug(w, seen[w.UseCase], x.source.Release.GetVersion())
+		if !ok ||
 			prior.Scope == x.scope && x.now.Before(prior.Issued.Add(inspectionRefresh)) || selected != nil && !prior.Issued.Before(oldest) {
 			continue
 		}
@@ -259,7 +284,7 @@ func OfferUpdateInspectionTx(ctx context.Context, tx *sql.Tx, tenant, agent, ser
 			TimeoutSeconds: stackkitcommand.UpdateInspectionTimeout, WorkingDirectory: x.source.WorkingDirectory, SpecPath: x.source.SpecPath,
 			StackkitInstanceId: x.source.StackkitInstanceId, Release: x.source.Release, LocalNodeRef: x.node, LocalSiteRef: x.source.LocalSiteRef,
 			LocalExecutionChannelRef: x.source.LocalExecutionChannelRef,
-			UpdateInspection:         &agentpb.StackKitUpdateInspection{UseCase: w.UseCase, StackId: x.native, WorkloadRef: w.WorkloadRef, Module: w.ModuleRefs[0], IssuedAtUnix: issued.Unix(), ExpiresAtUnix: expires.Unix()},
+			UpdateInspection:         &agentpb.StackKitUpdateInspection{UseCase: slug, StackId: x.native, WorkloadRef: w.WorkloadRef, Module: w.ModuleRefs[0], IssuedAtUnix: issued.Unix(), ExpiresAtUnix: expires.Unix()},
 		}
 		if stackkitcommand.ValidateCommand(cmd) != nil {
 			continue

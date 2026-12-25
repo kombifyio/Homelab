@@ -21,6 +21,7 @@ import {
   appLogoKey,
   getAppLogoOverride,
 } from "#lib/app-logo-overrides.svelte.js";
+import { homeNames } from "#lib/stores/home-names.svelte.js";
 import { logoTheme } from "#lib/stores/logo-theme.svelte.js";
 
 import {
@@ -439,6 +440,7 @@ export function openServiceUrl(service: HomelabServiceCardSource): void {
   try {
     const url = new URL(service.url);
     if (url.protocol !== "http:" && url.protocol !== "https:") return;
+    if (homeNames.hold(service.url)) return;
     window.open(service.url, "_blank", "noopener,noreferrer");
   } catch {
     // An invalid or relative target is display-only; never navigate it.

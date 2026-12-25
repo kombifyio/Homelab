@@ -13,11 +13,12 @@ import {
   resolveGatewayBearer,
 } from "./client";
 import { connectGatewayOrigin } from "./connectDevices";
+import { renewGatewayTokenForAccountChange } from "#lib/auth/gateway-auth.js";
 import {
   fetchWithSessionRenewal,
   SESSION_RENEWAL_PENDING_CODE,
 } from "#lib/auth/session-renewal.svelte.js";
-import { tr } from "#lib/i18n.svelte.js";
+import { tr, type MessageKey } from "#lib/i18n.svelte.js";
 
 const CONFIRM_TIMEOUT_MS = 20_000;
 
@@ -35,8 +36,8 @@ export interface AddressEnrollment {
 /** Why the homelab got no kombify.me address, in the person's language. */
 export class HomelabAddressError extends ApiRequestError {}
 
-/** The confirmation a run asks for, or null for every other error. */
-export function addressConfirmationOf(
+/** The confirmation a request asks for, or null for every other error. */
+function addressConfirmationOf(
   error: unknown,
 ): AddressConfirmation | null {
   if (!(error instanceof ApiRequestError) || error.status !== 409) return null;
@@ -60,7 +61,7 @@ export function addressConfirmationOf(
  * What a refusal of kombify Me means for the person: `error_code` of its own
  * answer, or the closed reason Homelab names for it.
  */
-function refusalText(reason: unknown): string {
+function refusalText(reason: unknown, otherwise: MessageKey): string {
   switch (reason) {
     case "wizard_address_in_progress":
       return tr("wizard.create.accountAddress.running");
@@ -77,7 +78,7 @@ function refusalText(reason: unknown): string {
     case "address_account_suspended":
       return tr("wizard.create.accountAddress.blocked");
     default:
-      return tr("wizard.create.accountAddress.retry");
+      return tr(otherwise);
   }
 }
 
@@ -88,8 +89,20 @@ const ADDRESS_REFUSALS = new Set([
   "wizard_address_email_missing",
 ]);
 
-/** The run's refusal in the person's language, or the error as it is. */
-export function addressRefusalOf(error: unknown): unknown {
+/**
+ * The Gateway names the confirmed e-mail address from the person's token. One
+ * issued before they confirmed it still says it is missing.
+ */
+function isEmailMissing(error: unknown): boolean {
+  return (
+    error instanceof ApiRequestError &&
+    (error.details as { reason_code?: unknown } | undefined)?.reason_code ===
+      "wizard_address_email_missing"
+  );
+}
+
+/** The refusal in the person's language, or the error as it is. */
+function addressRefusalOf(error: unknown, otherwise: MessageKey): unknown {
   if (!(error instanceof ApiRequestError)) return error;
   const details = error.details as
     | { reason_code?: unknown; home_address_reason?: unknown }
@@ -100,15 +113,16 @@ export function addressRefusalOf(error: unknown): unknown {
   )
     return error;
   const reason = details.home_address_reason || details.reason_code;
-  return new HomelabAddressError(refusalText(reason), {
+  return new HomelabAddressError(refusalText(reason, otherwise), {
     status: error.status,
     code: error.code,
     requestId: error.requestId,
   });
 }
 
-export async function confirmHomelabAddress(
+async function confirmHomelabAddress(
   confirmation: AddressConfirmation,
+  otherwise: MessageKey,
 ): Promise<AddressEnrollment> {
   const method = "POST";
   const url = `${connectGatewayOrigin()}/v1/subdomains/auth/register`;
@@ -143,7 +157,7 @@ export async function confirmHomelabAddress(
     const error = await parseApiErrorResponse(response, { method });
     if (typeof refusal?.error_code !== "string" || error.status === 401)
       throw error;
-    throw new HomelabAddressError(refusalText(refusal.error_code), {
+    throw new HomelabAddressError(refusalText(refusal.error_code, otherwise), {
       status: error.status,
       code: refusal.error_code,
       requestId: error.requestId,
@@ -151,4 +165,38 @@ export async function confirmHomelabAddress(
   }
   const answer = (await response.json()) as { enrollment_id?: unknown };
   return { id: String(answer.enrollment_id ?? ""), ref: confirmation.ref };
+}
+
+/** Confirmations one request goes through; each earlier failed try uses one. */
+const MAX_ADDRESS_ROUNDS = 5;
+
+/**
+ * Sends a request that may give a homelab its kombify.me address. When it asks
+ * for the person's confirmation, that is done with their session and the
+ * request is sent again; an earlier try may have given its enrollment up, the
+ * answer then names the next. A missing e-mail address is asked once more with
+ * a new token, so a person who confirms it now goes on without a new sign-in.
+ * `otherwise` is said when kombify Me gives no
+ * address for a reason nobody can do anything about.
+ */
+export async function withConfirmedAddress<T>(
+  send: (enrollment?: AddressEnrollment) => Promise<T>,
+  otherwise: MessageKey,
+): Promise<T> {
+  let enrollment: AddressEnrollment | undefined;
+  let tokenRenewed = false;
+  for (let round = 0; ; round += 1) {
+    try {
+      return await send(enrollment);
+    } catch (error) {
+      if (!tokenRenewed && isEmailMissing(error)) {
+        tokenRenewed = true;
+        if (await renewGatewayTokenForAccountChange()) continue;
+      }
+      const confirmation = addressConfirmationOf(error);
+      if (!confirmation || round === MAX_ADDRESS_ROUNDS)
+        throw addressRefusalOf(error, otherwise);
+      enrollment = await confirmHomelabAddress(confirmation, otherwise);
+    }
+  }
 }

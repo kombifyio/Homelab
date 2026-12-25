@@ -97,6 +97,17 @@ func stackKitHandoffArgs(workDir string, command *agentpb.StackKitCommand) ([]st
 	}
 	var args []string
 	switch step.Name {
+	case stackkitcommand.HandoffMemberRestoreDrillAuthorize:
+		approval, err := workspace.removeStale(filepath.FromSlash(stackkitcommand.MemberRestoreDrillPath(ref)))
+		if err != nil {
+			return fail(err)
+		}
+		capability, err := workspace.writePrivate(".stackkit", ".homelab-capability-", ".json", command.AdvancedCapability)
+		if err != nil {
+			return fail(fmt.Errorf("write the capability of a restore test: %w", err))
+		}
+		files = append(files, approval, capability)
+		args = stackkitcommand.MemberRestoreDrillAuthorizeArgs(command, relativeStackKitPath(workDir, capability))
 	case stackkitcommand.HandoffMemberAdmit:
 		args = []string{"fleet", "admit-member", "--node", ref}
 	case stackkitcommand.HandoffMemberJoin:
@@ -354,6 +365,8 @@ func handoffOutputPath(command *agentpb.StackKitCommand) string {
 		return filepath.FromSlash(stackkitcommand.FederationLinkOutputPath(command.HandoffStep))
 	}
 	switch command.HandoffStep {
+	case stackkitcommand.HandoffMemberRestoreDrillAuthorize:
+		return filepath.FromSlash(stackkitcommand.MemberRestoreDrillPath(command.HandoffRef))
 	case stackkitcommand.HandoffMemberRemovalAuthorize:
 		return filepath.FromSlash(stackkitcommand.MemberRemovalGrantPath(command.HandoffRef, command.HandoffRef2))
 	case stackkitcommand.HandoffMemberAdmit:

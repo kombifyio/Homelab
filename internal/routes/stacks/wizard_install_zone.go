@@ -24,9 +24,17 @@ const (
 	// projection budget.
 	wizardInstallZoneBudget = 90 * time.Second
 
-	// wizardAddressConfirmationRequired answers a run whose address the
-	// signed-in person still has to confirm at kombify Me.
-	wizardAddressConfirmationRequired = "wizard_address_confirmation_required"
+	// AddressConfirmationRequired answers a run whose address the signed-in
+	// person still has to confirm at kombify Me. The same reasons answer the
+	// change of a home that already runs (server_home_reach.go), so a client
+	// treats both alike.
+	AddressConfirmationRequired = "wizard_address_confirmation_required"
+	// AddressEmailMissing: the kombify account has no confirmed e-mail address.
+	AddressEmailMissing = "wizard_address_email_missing"
+	// AddressRefused: kombify Me gave no address; home_address_reason says why.
+	AddressRefused = "wizard_install_zone_refused"
+	// AddressUnavailable: kombify Me did not answer.
+	AddressUnavailable = "wizard_install_zone_unavailable"
 )
 
 // WizardAddressEnrollment is the homelab's own kombify Me enrollment. Nil
@@ -56,9 +64,16 @@ var addressRuns sync.Map
 // kombify Me refuses the old key and the client asks for the next Ref.
 var releasedAddressRefs sync.Map
 
+// ReleasedAddressRef returns the last Ref a failed try of this homelab gave up.
+func ReleasedAddressRef(stackID string) string {
+	released, _ := releasedAddressRefs.Load(stackID)
+	ref, _ := released.(string)
+	return ref
+}
+
 // assignWizardInstallZone gives a found run that needs one
-// (specv2.RequiresInstallZone: a remote Basement on the person's own server
-// without an own domain) its kombify.me address before projection, so the spec
+// (specv2.RequiresInstallZone: a home on the person's own server, reached from
+// outside, without an own domain) its kombify.me address before projection, so the spec
 // reaches `stackkit init` with <base>.kombify.me as its identity origin.
 //
 // The address is the homelab's own: it enrolls at kombify Me under the
@@ -79,6 +94,22 @@ func (h wizardRunHandlers) assignWizardInstallZone(e *httpx.Event, run *wizardRu
 		// The origin is immutable: passkeys and sign-in bind to it. A
 		// persisted stack keeps it even when addresses were switched off since.
 		committed := committedStackDomainBase(run.resumeStack.Config)
+		if committed == specv2.InstallZonePreview && run.resumeStack.Config[jobs.PendingHomeAddressConfigKey] == true {
+			run.request.Intent.InstallZone = specv2.InstallZonePreview
+			run.pendingHomeAddress = true
+			return false
+		}
+		if committed == "lab.home" && run.resumeStack.Config[jobs.PendingHomeAddressHomeOnlyConfigKey] == true {
+			// The owner switched this pending Proxmox VE founding stack to
+			// home-only after creation; preserve its committed local-only origin
+			// on an idempotent retry instead of rejecting with a conflict.
+			run.request.Intent.Access.Mode = specv2.AccessModeLocal
+			run.request.Intent.Access.Publications = nil
+			run.request.Intent.InstallZone = ""
+			run.request.Intent.DomainBase = ""
+			run.pendingHomeAddress = false
+			return false
+		}
 		if !specv2.IsInstallZone(committed) || committed == specv2.InstallZonePreview {
 			_ = httpx.Error(e, http.StatusConflict, ksapi.ErrCodeConflict, "The stack already has a different address", installZoneDetails(
 				"wizard_identity_origin_conflict", false,
@@ -104,7 +135,7 @@ func (h wizardRunHandlers) assignWizardInstallZone(e *httpx.Event, run *wizardRu
 	principal := identity.FromContext(e.Request.Context())
 	if principal == nil || strings.TrimSpace(principal.UserID) != run.ownerID || !strings.Contains(principal.Email, "@") {
 		_ = httpx.Error(e, http.StatusConflict, ksapi.ErrCodeConflict, "The kombify account has no confirmed email address", installZoneDetails(
-			"wizard_address_email_missing", false,
+			AddressEmailMissing, false,
 			"A kombify.me address belongs to a person with a confirmed email address. Confirm the email of this kombify account, or use a domain of your own."))
 		return true
 	}
@@ -123,8 +154,7 @@ func (h wizardRunHandlers) assignWizardInstallZone(e *httpx.Event, run *wizardRu
 	defer cancel()
 	confirmed := run.request.AddressEnrollment
 	if confirmed == nil || strings.TrimSpace(confirmed.ID) == "" {
-		released, _ := releasedAddressRefs.Load(homelab.StackID)
-		usedRef, _ := released.(string)
+		usedRef := ReleasedAddressRef(homelab.StackID)
 		if confirmed != nil {
 			if usedRef = strings.TrimSpace(confirmed.Ref); !meenrollment.ValidRef(usedRef) {
 				return h.refuseIncompleteEnrollment(e)
@@ -136,7 +166,7 @@ func (h wizardRunHandlers) assignWizardInstallZone(e *httpx.Event, run *wizardRu
 		if err != nil {
 			return h.holdForAddress(e, run, err)
 		}
-		details := installZoneDetails(wizardAddressConfirmationRequired, true,
+		details := installZoneDetails(AddressConfirmationRequired, true,
 			"The person confirms the homelab's kombify.me address with their kombify account. The Homelab app does that on its own; an agent asks the person to finish the setup there.")
 		details["address_confirmation"] = map[string]any{"ref": ref, "proof": proof}
 		_ = httpx.Error(e, http.StatusConflict, ksapi.ErrCodeConflict, "The kombify.me address still needs the person's confirmation", details)
@@ -185,8 +215,21 @@ type WizardHomeAddress interface {
 // by somebody else is not taken over. Without a
 // connected server the run is refused for its missing domain, as before.
 func (h wizardRunHandlers) assignConfirmedHomeAddress(e *httpx.Event, run *wizardRunState) bool {
+	if h.cfg.HomeAddress == nil {
+		return false
+	}
 	serverID := strings.TrimSpace(run.request.Intent.Server.ExistingServerID)
-	if h.cfg.HomeAddress == nil || serverID == "" {
+	if serverID == "" {
+		// A Proxmox VE guest created by this run itself does not exist yet
+		// before Create. Project under InstallZonePreview and mark the stack
+		// pending_home_address so ProvisionHandler enrolls its kombify.me
+		// address right after the guest boots and connects, before Apply runs
+		// (platform-7rni.10.122).
+		if wizardRunTransport(run.request) == specv2.TransportHypervisor &&
+			run.request.Intent.KitAssignment.KitSlug == specv2.KitSlugBasement {
+			run.request.Intent.InstallZone = specv2.InstallZonePreview
+			run.pendingHomeAddress = true
+		}
 		return false
 	}
 	ctx, cancel := context.WithTimeout(e.Request.Context(), wizardInstallZoneBudget)
@@ -222,13 +265,13 @@ func (h wizardRunHandlers) holdForAddress(e *httpx.Event, run *wizardRunState, e
 	logger.Default().Warn("wizard_install_zone_held", "run_id", run.runID, "stack_id", run.addressHomelab().StackID, "error", err)
 	var refusal *meenrollment.CommandError
 	if errors.As(err, &refusal) {
-		details := installZoneDetails("wizard_install_zone_refused", true, refusal.Message)
+		details := installZoneDetails(AddressRefused, true, refusal.Message)
 		details["home_address_reason"] = stackkitcommand.HomeAddressReason(refusal.Message)
 		_ = httpx.Error(e, http.StatusConflict, ksapi.ErrCodeConflict, "The kombify.me address could not be registered", details)
 		return true
 	}
 	_ = httpx.Error(e, http.StatusServiceUnavailable, ksapi.ErrCodeUnavailable, "The kombify.me address could not be registered",
-		installZoneDetails("wizard_install_zone_unavailable", true,
+		installZoneDetails(AddressUnavailable, true,
 			"kombify.me is unavailable. Nothing was created; try again."))
 	return true
 }
@@ -250,13 +293,19 @@ func (h wizardRunHandlers) releaseUnusedWizardAddress(e *httpx.Event, run *wizar
 }
 
 func (h wizardRunHandlers) releaseWizardAddress(ctx context.Context, run *wizardRunState, enrollment meenrollment.Enrollment) {
+	ReleaseUnusedAddress(ctx, h.cfg.AddressEnrollment, run.addressHomelab(), enrollment)
+}
+
+// ReleaseUnusedAddress gives an enrollment up that no homelab keeps. The next
+// try for the same homelab starts after its Ref.
+func ReleaseUnusedAddress(ctx context.Context, addresses WizardAddressEnrollment, homelab meenrollment.Homelab, enrollment meenrollment.Enrollment) {
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
 	defer cancel()
-	if err := h.cfg.AddressEnrollment.Release(ctx, run.addressHomelab(), enrollment); err != nil {
-		logger.Default().Warn("wizard_install_zone_not_released", "run_id", run.runID, "enrollment_id", enrollment.ID, "error", err)
+	if err := addresses.Release(ctx, homelab, enrollment); err != nil {
+		logger.Default().Warn("wizard_install_zone_not_released", "stack_id", homelab.StackID, "enrollment_id", enrollment.ID, "error", err)
 		return
 	}
-	releasedAddressRefs.Store(run.addressHomelab().StackID, enrollment.Ref)
+	releasedAddressRefs.Store(homelab.StackID, enrollment.Ref)
 }
 
 func installZoneDetails(reasonCode string, retryable bool, body string) map[string]any {

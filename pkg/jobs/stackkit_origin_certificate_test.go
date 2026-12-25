@@ -12,10 +12,15 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"encoding/pem"
+	"errors"
 	"fmt"
 	"github.com/kombifyio/homelab/internal/gocommon/edgeauth"
 	"github.com/kombifyio/homelab/internal/gocommon/identity"
+	"github.com/kombifyio/homelab/pkg/core"
 	"github.com/kombifyio/homelab/pkg/middleware"
+	"github.com/kombifyio/homelab/pkg/specv2"
+	"github.com/kombifyio/homelab/pkg/stackkitcommand"
+	"github.com/kombifyio/homelab/pkg/unifier"
 
 	"math/big"
 	"os"
@@ -489,5 +494,258 @@ func TestJobAdmissionDiscardsInjectedAuthorityAndSupportsResultScope(t *testing.
 	CaptureJobAuthorization(context.Background(), job, "tenant", "owner")
 	if _, _, ok := middleware.AuthorizedEntitlementsFromContext(contextWithJobAuthorization(context.Background(), job)); ok {
 		t.Fatal("untrusted payload retained authority at admission")
+	}
+}
+
+type fakePendingHomeAddressStore struct {
+	mu            sync.Mutex
+	state         PendingHomeAddressState
+	committedDom  string
+	committedMail string
+	commitCalls   int
+	commitSpec    map[string]any
+}
+
+func (f *fakePendingHomeAddressStore) InspectPendingHomeAddress(_ context.Context, _, _, _, _ string) (PendingHomeAddressState, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.state, nil
+}
+
+func (f *fakePendingHomeAddressStore) CommitPendingHomeAddress(_ context.Context, _, _, _, domain, email string) (map[string]any, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.commitCalls++
+	f.committedDom = domain
+	f.committedMail = email
+	f.state.Pending = false
+	f.state.Domain = domain
+	f.state.Email = email
+	if f.commitSpec != nil {
+		f.state.SpecV2 = f.commitSpec
+	}
+	return f.state.SpecV2, nil
+}
+
+type fakeHomeAddressSender struct {
+	mu      sync.Mutex
+	answer  stackkitcommand.HomeAddress
+	calls   int
+	lastOps []agentpb.StackKitOperation
+}
+
+func (f *fakeHomeAddressSender) SendStackKitCommand(_ context.Context, _ string, command *agentpb.StackKitCommand) (*agentpb.StackKitResult, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.calls++
+	f.lastOps = append(f.lastOps, command.Operation)
+	raw, err := stackkitcommand.HomeAddressEnvelope(f.answer)
+	if err != nil {
+		return nil, err
+	}
+	return &agentpb.StackKitResult{
+		CommandId:                  command.CommandId,
+		Release:                    command.Release,
+		Success:                    true,
+		CommandResultSchemaVersion: stackkitcommand.CommandResultVersion,
+		EventsSchemaVersion:        stackkitcommand.RolloutEventVersion,
+		CommandResultJson:          raw,
+	}, nil
+}
+
+func pendingV2SpecFixture(domain string) map[string]any {
+	return map[string]any{
+		"apiVersion": "kombify.io/v2alpha1",
+		"kind":       "StackSpec",
+		"kit":        map[string]any{"slug": "basement-kit"},
+		"metadata":   map[string]any{"name": "My Home"},
+		"network":    map[string]any{"domain": map[string]any{"base": domain}},
+		"routes": map[string]any{
+			"hub": map[string]any{"host": domain, "exposure": "remote"},
+		},
+	}
+}
+
+func TestEnsurePendingHomeAddressResolvedBackoffDeadlineEmailAndCommit(t *testing.T) {
+	configureTestStackKitRelease(t)
+	now := time.Date(2026, 12, 25, 12, 0, 0, 0, time.UTC)
+	prevNow := pendingHomeAddressNow
+	prevDeadline := pendingHomeAddressWaitDeadline
+	pendingHomeAddressNow = func() time.Time { return now }
+	pendingHomeAddressWaitDeadline = 24 * time.Hour
+	t.Cleanup(func() {
+		pendingHomeAddressNow = prevNow
+		pendingHomeAddressWaitDeadline = prevDeadline
+	})
+
+	q := NewQueue(1, logger.Default())
+	store := &fakePendingHomeAddressStore{
+		state: PendingHomeAddressState{
+			Pending:    true,
+			SpecV2:     pendingV2SpecFixture(specv2.InstallZonePreview),
+			Domain:     specv2.InstallZonePreview,
+			OwnerEmail: "  owner@example.com  ",
+			StackName:  "My Home",
+			AgentID:    "agent-1",
+		},
+		commitSpec: pendingV2SpecFixture("myhome.kombify.me"),
+	}
+	sender := &fakeHomeAddressSender{
+		answer: stackkitcommand.HomeAddress{State: stackkitcommand.HomeAddressWaiting, Email: "owner@example.com"},
+	}
+	cfg := &ProvisionConfig{
+		PendingHomeAddress: store,
+		StackKitCommander:  sender,
+	}
+	job := &Job{
+		ID:       "job-home-addr",
+		Type:     JobTypeProvision,
+		TargetID: "stack-1",
+		Payload: map[string]interface{}{
+			payloadKeyStackSpecV2: pendingV2SpecFixture(specv2.InstallZonePreview),
+			"spec": map[string]interface{}{
+				payloadKeyStackSpecV2: pendingV2SpecFixture(specv2.InstallZonePreview),
+				"domain":              specv2.InstallZonePreview,
+				"domain_base":         specv2.InstallZonePreview,
+			},
+			"intent_raw": "name: my-home\nkit: basement-kit\nnetwork:\n  domain: sh.kombify.me\nmetadata:\n  domain_base: sh.kombify.me\n",
+		},
+		Result: map[string]interface{}{
+			leaseIDField:        "lease-1",
+			operationIDField:    "op-1",
+			"runtime_server_id": "srv-1",
+		},
+	}
+	req := AutoDeployAdmissionRequest{TenantID: "t1", OwnerID: "u1", StackID: "stack-1"}
+
+	// 1. Verify stepped backoff progression: 5s -> 10s -> 20s -> 30s -> 60s -> 60s.
+	wantDelays := []time.Duration{5 * time.Second, 10 * time.Second, 20 * time.Second, 30 * time.Second, 60 * time.Second, 60 * time.Second}
+	for i, want := range wantDelays {
+		err := ensurePendingHomeAddressResolved(t.Context(), cfg, job, q, req)
+		waitErr, ok := asJobWaitError(err)
+		if !ok || waitErr.Reason != WaitReasonHomeAddressConfirmation {
+			t.Fatalf("poll %d: err = %v, want JobWaitError(%s)", i+1, err, WaitReasonHomeAddressConfirmation)
+		}
+		if waitErr.ResumeAfter != want {
+			t.Fatalf("poll %d: ResumeAfter = %s, want %s", i+1, waitErr.ResumeAfter, want)
+		}
+		now = now.Add(waitErr.ResumeAfter)
+	}
+
+	// 2. Mismatched confirmed email must NOT commit.
+	sender.answer = stackkitcommand.HomeAddress{
+		State:  stackkitcommand.HomeAddressConfirmed,
+		Domain: "stolen.kombify.me",
+		Email:  "intruder@example.com",
+	}
+	err := ensurePendingHomeAddressResolved(t.Context(), cfg, job, q, req)
+	waitErr, ok := asJobWaitError(err)
+	if !ok || waitErr.Reason != WaitReasonHomeAddressConfirmation {
+		t.Fatalf("email mismatch: err = %v, want wait", err)
+	}
+	if store.commitCalls != 0 {
+		t.Fatalf("email mismatch committed %d times, want 0", store.commitCalls)
+	}
+	if got := stringFromMap(job.Snapshot().Result, "home_address_state"); got != "email_mismatch" {
+		t.Fatalf("email mismatch home_address_state = %q (cause=%v), want email_mismatch", got, waitErr.Cause)
+	}
+
+	// 3. Matching email (case-insensitive + whitespace) commits, updates intent_raw,
+	//    and returns a short replay wait so disk artifacts are rewritten before deploy.
+	sender.answer = stackkitcommand.HomeAddress{
+		State:  stackkitcommand.HomeAddressConfirmed,
+		Domain: "myhome.kombify.me",
+		Email:  "OWNER@Example.com",
+	}
+	err = ensurePendingHomeAddressResolved(t.Context(), cfg, job, q, req)
+	waitErr, ok = asJobWaitError(err)
+	if !ok || waitErr.Reason != WaitReasonHomeAddressConfirmation || waitErr.ResumeAfter != pendingHomeAddressResolutionReplayDelay {
+		t.Fatalf("commit replay wait: err = %v, want short JobWaitError(%s)", err, pendingHomeAddressResolutionReplayDelay)
+	}
+	if store.commitCalls != 1 || store.committedDom != "myhome.kombify.me" {
+		t.Fatalf("commit = (%d, %q), want (1, myhome.kombify.me)", store.commitCalls, store.committedDom)
+	}
+	snap := job.Snapshot()
+	if payloadDomainIsInstallZonePreview(snap.Payload) {
+		t.Fatalf("payload still contains placeholder after commit: %#v", snap.Payload)
+	}
+	if raw, _ := snap.Payload["intent_raw"].(string); strings.Contains(raw, specv2.InstallZonePreview) || !strings.Contains(raw, "myhome.kombify.me") {
+		t.Fatalf("intent_raw not updated after commit:\n%s", raw)
+	}
+	// On the following replay, ensurePendingHomeAddressResolved passes through cleanly.
+	if err := ensurePendingHomeAddressResolved(t.Context(), cfg, job, q, req); err != nil {
+		t.Fatalf("post-commit replay returned error: %v", err)
+	}
+
+	// 4. Deadline expiry stops cleanly without polling the guest again.
+	expiredJob := &Job{
+		ID:       "job-expired",
+		Type:     JobTypeProvision,
+		TargetID: "stack-expired",
+		Payload:  map[string]interface{}{payloadKeyStackSpecV2: pendingV2SpecFixture(specv2.InstallZonePreview)},
+		Result: map[string]interface{}{
+			leaseIDField:                      "lease-exp",
+			operationIDField:                  "op-exp",
+			"runtime_server_id":               "srv-exp",
+			homeAddressWaitStartedAtResultKey: now.Add(-25 * time.Hour).Format(time.RFC3339Nano),
+		},
+	}
+	expiredStore := &fakePendingHomeAddressStore{
+		state: PendingHomeAddressState{Pending: true, Domain: specv2.InstallZonePreview, OwnerEmail: "owner@example.com", AgentID: "agent-1"},
+	}
+	callsBefore := sender.calls
+	err = ensurePendingHomeAddressResolved(t.Context(), &ProvisionConfig{PendingHomeAddress: expiredStore, StackKitCommander: sender}, expiredJob, q, req)
+	if !errors.Is(err, ErrPendingHomeAddressTimeout) {
+		t.Fatalf("expired wait err = %v, want ErrPendingHomeAddressTimeout", err)
+	}
+	if sender.calls != callsBefore {
+		t.Fatalf("expired wait polled guest %d extra times, want 0", sender.calls-callsBefore)
+	}
+	if got := stringFromMap(expiredJob.Snapshot().Result, "home_address_reason"); got != HomeAddressConfirmationTimeoutReason {
+		t.Fatalf("expired home_address_reason = %q, want %q", got, HomeAddressConfirmationTimeoutReason)
+	}
+}
+
+func TestDeploySpecHasUnresolvedInstallZonePreviewChecksAllInputs(t *testing.T) {
+	dir := t.TempDir()
+	persister, err := unifier.NewSpecPersisterWithPath(dir)
+	if err != nil {
+		t.Fatalf("NewSpecPersisterWithPath: %v", err)
+	}
+	cleanPayload := map[string]interface{}{payloadKeyStackSpecV2: pendingV2SpecFixture("myhome.kombify.me")}
+	cleanKomb := &core.KombinationSpec{Name: "myhome", Network: core.NetworkSpec{Domain: "myhome.kombify.me"}}
+
+	if deploySpecHasUnresolvedInstallZonePreview(persister, cleanKomb, cleanPayload) {
+		t.Fatal("clean deploy inputs flagged as unresolved placeholder")
+	}
+	if !deploySpecHasUnresolvedInstallZonePreview(persister, &core.KombinationSpec{Network: core.NetworkSpec{Domain: specv2.InstallZonePreview}}, cleanPayload) {
+		t.Fatal("kombSpec.Network.Domain placeholder was not rejected")
+	}
+	if !deploySpecHasUnresolvedInstallZonePreview(persister, &core.KombinationSpec{Metadata: map[string]string{"domain_base": "sh.kombify.me"}}, cleanPayload) {
+		t.Fatal("kombSpec.Metadata placeholder was not rejected")
+	}
+	projectedPath := filepath.Join(filepath.Dir(persister.GetStackSpecPath()), projectedStackSpecFilename)
+	rawProj, _ := json.Marshal(pendingV2SpecFixture(specv2.InstallZonePreview))
+	if err := os.WriteFile(projectedPath, rawProj, 0o600); err != nil {
+		t.Fatalf("write projected spec: %v", err)
+	}
+	if !deploySpecHasUnresolvedInstallZonePreview(persister, cleanKomb, cleanPayload) {
+		t.Fatal("projected v2 spec on disk with sh.kombify.me was not rejected")
+	}
+	rawCleanProj, _ := json.Marshal(pendingV2SpecFixture("myhome.kombify.me"))
+	if err := os.WriteFile(projectedPath, rawCleanProj, 0o600); err != nil {
+		t.Fatalf("write clean projected spec: %v", err)
+	}
+	if _, _, err := persister.SaveStackSpecBytes([]byte("domain: sh.kombify.me\n")); err != nil {
+		t.Fatalf("SaveStackSpecBytes: %v", err)
+	}
+	if !deploySpecHasUnresolvedInstallZonePreview(persister, cleanKomb, cleanPayload) {
+		t.Fatal("stack-spec.yaml on disk with sh.kombify.me was not rejected")
+	}
+	if _, _, err := persister.SaveStackSpecBytes([]byte("domain: myhome.kombify.me\n")); err != nil {
+		t.Fatalf("SaveStackSpecBytes clean: %v", err)
+	}
+	if deploySpecHasUnresolvedInstallZonePreview(persister, cleanKomb, cleanPayload) {
+		t.Fatal("fully resolved disk + payload inputs were still rejected")
 	}
 }

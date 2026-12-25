@@ -313,6 +313,9 @@ func stackConfigFromRequest(req normalizedCreateStackRequest) map[string]any {
 		// removal read it from the homelab itself.
 		config[jobs.HomeAddressEmailConfigKey] = req.HomeAddressEmail
 	}
+	if req.PendingHomeAddress {
+		config[jobs.PendingHomeAddressConfigKey] = true
+	}
 	if req.StackSpecV2 != nil {
 		// The projected v2 spec carries release-authored secretRef HANDLES, never
 		// secret values, so it is stored unredacted as the join/rollout

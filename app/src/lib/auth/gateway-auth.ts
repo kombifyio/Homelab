@@ -44,9 +44,9 @@ let tokenInFlight: Promise<string> | null = null;
 // (staff MFA). The same refresh token fails identically on every retry, so
 // no silent call goes to Auth0 again until a step-up login completes.
 let stepUpRefusal: unknown = null;
-// The last renewal asked for a newly bought plan, shared by checks close together.
-const PLAN_RENEWAL_PAUSE_MS = 10_000;
-let planRenewal: { at: number; done: Promise<boolean> } | null = null;
+// The last renewal asked for a changed account, shared by checks close together.
+const ACCOUNT_RENEWAL_PAUSE_MS = 10_000;
+let accountRenewal: { at: number; done: Promise<boolean> } | null = null;
 
 // Inside the Windows client the shell, not Auth0, supplies the token (platform-1fttu5): the client hands
 // every Auth0 navigation to the system browser, where the SPA's login would complete outside this window,
@@ -68,7 +68,7 @@ export function __setAuth0ClientForTest(c: Auth0Client | null): void {
   loginRedirectStarted = false;
   tokenInFlight = null;
   stepUpRefusal = null;
-  planRenewal = null;
+  accountRenewal = null;
   shellMode = "unknown";
   shellToken = null;
   shellModeInFlight = null;
@@ -152,7 +152,7 @@ function forgetTokenAnswers(): void {
   loginRedirectStarted = false;
   tokenInFlight = null;
   stepUpRefusal = null;
-  planRenewal = null;
+  accountRenewal = null;
   shellToken = null;
 }
 
@@ -336,16 +336,17 @@ export async function getGatewayToken(options?: {
 }
 
 /**
- * Asks for a new token because the person may have bought a plan since the
- * current one was issued: a token names the plan of its own moment, and the
- * Gateway signs the server budget from it. The current token is still good, so
- * a refusal changes nothing for the session and no other caller waits on it.
+ * Asks for a new token because the person's account may have changed since the
+ * current one was issued: a token names the plan and the confirmed e-mail
+ * address of its own moment, and the Gateway signs both from it. The current
+ * token is still good, so a refusal changes nothing for the session and no
+ * other caller waits on it.
  * True when a new token is in use.
  */
-export function renewGatewayTokenForPlan(): Promise<boolean> {
+export function renewGatewayTokenForAccountChange(): Promise<boolean> {
   if (stepUpRefusal !== null) return Promise.resolve(false);
-  if (!planRenewal || Date.now() - planRenewal.at > PLAN_RENEWAL_PAUSE_MS) {
-    planRenewal = {
+  if (!accountRenewal || Date.now() - accountRenewal.at > ACCOUNT_RENEWAL_PAUSE_MS) {
+    accountRenewal = {
       at: Date.now(),
       done: requestGatewayAccessToken(true).then(
         () => true,
@@ -353,7 +354,7 @@ export function renewGatewayTokenForPlan(): Promise<boolean> {
       ),
     };
   }
-  return planRenewal.done;
+  return accountRenewal.done;
 }
 
 async function acquireGatewayToken(fresh: boolean): Promise<string> {

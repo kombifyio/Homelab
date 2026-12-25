@@ -12,6 +12,7 @@ import (
 	"fmt"
 	"net/url"
 	"os"
+	"reflect"
 	"regexp"
 	"strings"
 	"testing"
@@ -19,6 +20,7 @@ import (
 
 	"github.com/kombifyio/homelab/internal/gocommon/identity"
 	"github.com/kombifyio/homelab/internal/gocommon/tenantdb"
+	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/stdlib"
@@ -91,6 +93,126 @@ func TestIntegrationMigrateIsIdempotent(t *testing.T) {
 	}
 	if err := d.Migrate(ctx); err != nil {
 		t.Fatalf("second Migrate: %v", err)
+	}
+}
+
+// The page reads (platform-yo9gvt) bundle several tenant reads into one
+// transaction. On the real schema each page holds exactly what the separate
+// reads return for its tenant, nothing of another one, and leaves no tenant on
+// the pooled connection.
+func TestIntegrationPageReadsMatchTheSeparateReadsPerTenant(t *testing.T) {
+	d := openTestDB(t)
+	ctx := t.Context()
+	if err := d.Migrate(ctx); err != nil {
+		t.Fatal(err)
+	}
+	d.SetMaxOpenConns(1) // one connection, so a tenant left behind would show
+	store := controlplane.NewPostgresStore(d.DB, controlplane.WithApplicationHealth())
+	now, run := time.Now().UTC().Truncate(time.Second), uuid.NewString()[:8]
+	tenants := []string{"page-a-" + run, "page-b-" + run}
+	for _, tenant := range tenants {
+		if _, err := store.EnsureTenant(ctx, controlplane.Tenant{ID: tenant, DisplayName: tenant, Kind: "saas", Status: "active"}); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() {
+			if err := d.WithTenant(context.Background(), tenant, func(tx *sql.Tx) error {
+				for _, statement := range []string{
+					"DELETE FROM services WHERE tenant_id = $1", "DELETE FROM servers WHERE tenant_id = $1", "DELETE FROM nodes WHERE tenant_id = $1",
+					"DELETE FROM jobs WHERE tenant_id = $1", "DELETE FROM stacks WHERE tenant_id = $1",
+				} {
+					if _, err := tx.Exec(statement, tenant); err != nil {
+						return fmt.Errorf("%s: %w", statement, err)
+					}
+				}
+				return nil
+			}); err != nil {
+				t.Errorf("remove the example home: %v", err)
+			}
+		})
+		served, bare := tenant+"-served", tenant+"-bare"
+		for _, stack := range []string{served, bare} {
+			if _, err := store.CreateStack(ctx, controlplane.CreateStackRequest{ID: stack, TenantID: tenant, OwnerSubjectID: "owner", Name: stack, Status: "running", Mode: "homelab"}); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if _, err := store.UpsertNode(ctx, controlplane.Node{ID: tenant + "-node", TenantID: tenant, StackID: served, Name: "node", Role: "main", Status: "active"}); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := store.UpsertServerRuntime(ctx, controlplane.ServerRuntime{ID: tenant + "-server", TenantID: tenant, StackID: served, NodeID: tenant + "-node", OwnerSubjectID: "owner",
+			Name: "server", LifecycleState: "active", ConnectionState: "connected", HealthState: "healthy", LastHeartbeatAt: &now}); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := store.UpsertServiceRuntime(ctx, controlplane.ServiceRuntime{ID: tenant + "-measured", TenantID: tenant, StackID: served, ServerID: tenant + "-server", ServiceKey: "photos",
+			ServiceInstance: "default", Name: "Photos", ObservedState: "running", HealthState: "healthy", ManagementState: "managed", ObservedAt: &now, Source: "observed"}); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := store.UpsertService(ctx, controlplane.Service{ID: tenant + "-older", TenantID: tenant, StackID: served, NodeID: tenant + "-node", ServiceKey: "older", Name: "Older", Status: "running", Source: "observed"}); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := store.CreateJob(ctx, controlplane.UpsertJobRequest{ID: tenant + "-deploy", TenantID: tenant, StackID: bare, Type: "deploy", State: "completed", Result: map[string]any{"ok": true}}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	same := func(part string, got, want any, err error) {
+		t.Helper()
+		if err != nil || !reflect.DeepEqual(got, want) {
+			t.Fatalf("%s: err %v\n got %+v\nwant %+v", part, err, got, want)
+		}
+	}
+	for _, tenant := range tenants {
+		page, err := store.ReadRegistryPage(ctx, tenant, "owner", now)
+		if err != nil {
+			t.Fatal(err)
+		}
+		stacks, err := store.ListStacksByTenant(ctx, tenant)
+		same("stacks", page.Stacks, stacks, err)
+		servers, err := store.ListServerRuntimesByTenant(ctx, tenant, "")
+		same("servers", page.Servers, servers, err)
+		nodes, err := store.ListNodesByTenant(ctx, tenant)
+		same("nodes", page.Nodes, nodes, err)
+		runtimes, err := store.ListServiceRuntimes(ctx, tenant, "", "")
+		same("runtimes", page.Runtimes, runtimes, err)
+		jobs, err := store.ListJobsByStack(ctx, tenant, tenant+"-bare", controlplane.RegistryPageJobLimit)
+		same("jobs of the stack without services", page.StackJobs, map[string][]controlplane.Job{tenant + "-bare": jobs}, err)
+		// Every service row is in exactly one of the two parts of the page.
+		rows := map[string]int{}
+		for _, service := range page.Services {
+			rows[service.ID]++
+		}
+		for _, runtime := range page.Runtimes {
+			if runtime.TenantID != tenant {
+				t.Fatalf("page of %s holds %s", tenant, runtime.TenantID)
+			}
+			if runtime.ServerID != "" && runtime.Source != "legacy-registry-backfill" {
+				rows[runtime.ID]++
+			}
+		}
+		services, err := store.ListServicesByTenant(ctx, tenant)
+		want := map[string]int{}
+		for _, service := range services {
+			want[service.ID] = 1
+		}
+		same("service rows", rows, want, err)
+		if len(stacks) != 2 || len(servers) != 1 || len(services) != 2 || len(jobs) != 1 {
+			t.Fatalf("%s: %d stacks, %d servers, %d services, %d jobs", tenant, len(stacks), len(servers), len(services), len(jobs))
+		}
+		list, err := store.ReadServicePage(ctx, tenant, tenant+"-served")
+		same("service page", list, &controlplane.ServicePage{Stacks: stacks, Runtimes: runtimes, Servers: servers}, err)
+		// The stack of the other tenant is no key to its rows.
+		other := tenants[0]
+		if other == tenant {
+			other = tenants[1]
+		}
+		if list, err = store.ReadServicePage(ctx, tenant, other+"-served"); err != nil || len(list.Runtimes) != 0 || len(list.Servers) != 0 {
+			t.Fatalf("%s reads the stack of %s: %+v %v", tenant, other, list, err)
+		}
+		var left string
+		var visible int
+		var bound bool // a superuser sees every row anyway
+		if err := d.QueryRowContext(ctx, `SELECT COALESCE(current_setting($1, true), ''), (SELECT count(*) FROM services),
+			NOT (rolsuper OR rolbypassrls) FROM pg_roles WHERE rolname = current_user`, TenantGUC).Scan(&left, &visible, &bound); err != nil || left != "" || (bound && visible != 0) {
+			t.Fatalf("after the page: tenant %q, %d rows visible, %v", left, visible, err)
+		}
 	}
 }
 
@@ -1203,7 +1325,7 @@ func TestIntegrationDefaultTenantMove(t *testing.T) {
 		t.Fatalf("all real owners plan: %v", err)
 	}
 	t.Logf("all real owners plan: %v", everyone)
-	if everyone["subjects"] != float64(1) || everyone["rows_total"] != float64(8) || everyone["blocked_total"] != float64(0) ||
+	if everyone["subjects"] != float64(1) || everyone["rows_total"] != float64(9) || everyone["blocked_total"] != float64(0) ||
 		everyone["real_owner_rows_in_default"] != float64(3) ||
 		everyone["workers"].(map[string]any)["workers_offline_moved"] != float64(1) ||
 		everyone["moved_deleted"].(map[string]any)["stacks"] != float64(1) {

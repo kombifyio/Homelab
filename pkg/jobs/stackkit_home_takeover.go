@@ -79,15 +79,11 @@ func runHomeTakeoverJob(ctx context.Context, cfg StackKitLifecycleConfig, job *J
 	if err != nil {
 		return finish(NewPermanentError(fmt.Errorf("apply the home's setup: %w", err)))
 	}
-	receipt := release.Receipt()
 	summary[StackKitRolloutBindingResultField] = stackKitRolloutBindingFor(base).Map()
 	summary[StackKitModeField] = StackKitModeAdvanced
 	summary[metadataKeyStackKitCatalogRef] = base.StackKit
 	summary["status"] = applied["status"]
-	summary[AppliedReleaseResultField] = map[string]interface{}{
-		"version": receipt.Version, "archive_sha256": receipt.ArchiveSHA256, "release_index_sha256": receipt.IndexSHA256,
-	}
-	for _, key := range []string{appliedCommandResultField, DegradedComponentsResultField} {
+	for _, key := range []string{AppliedReleaseResultField, appliedCommandResultField, DegradedComponentsResultField} {
 		if value, exists := applied[key]; exists {
 			summary[key] = value
 		}

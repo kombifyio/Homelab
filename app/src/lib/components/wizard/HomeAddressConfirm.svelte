@@ -4,7 +4,8 @@
    * before the homelab is created. The sign-in and every passkey hang on that
    * address, so the creation waits here and goes on by itself. Every way on is
    * offered from the first second. The request lives on the person's server,
-   * so closing the program loses nothing.
+   * so closing the program loses nothing. A home that already runs asks here
+   * too, before it changes to its address (`running`).
    */
   import { onDestroy, onMount, tick, untrack } from "svelte";
   import LoadingNote from "#lib/components/ui/LoadingNote.svelte";
@@ -25,8 +26,16 @@
     onConfirmed: (email: string) => void;
     /** The mail address the person corrected here is their sign-in address too. */
     onEmail: (email: string) => void;
-    onHomeOnly: () => void;
-    onOwnDomain: () => void;
+    /** Left out for a homelab that needs its home reachable from outside. */
+    onHomeOnly?: () => unknown;
+    /** Left out where no own domain is offered. */
+    onOwnDomain?: () => void;
+    /** Error surfaced by the parent when an external home-only switch fails. */
+    externalProblem?: string;
+    /** Skip client-side withdraw before onHomeOnly when the backend owns ordering. */
+    skipWithdrawOnHomeOnly?: boolean;
+    /** The home runs already and is only getting another address. */
+    running?: boolean;
   }
 
   let {
@@ -38,6 +47,9 @@
     onEmail,
     onHomeOnly,
     onOwnDomain,
+    externalProblem = "",
+    skipWithdrawOnHomeOnly = false,
+    running = false,
   }: Props = $props();
 
   const ASK_EVERY_MS = 5_000;
@@ -75,6 +87,7 @@
   const waiting = $derived(answer?.state === "waiting");
   const sentTo = $derived(waiting ? answer?.email || own : own || answer?.email || "");
   const mayResend = $derived(mails < MAILS_AN_HOUR);
+  const visibleProblem = $derived(problem || externalProblem);
 
   function reasonText(reason: string): string {
     const known = REASONS.find((item) => item === reason) ?? "address_refused";
@@ -105,7 +118,33 @@
     } catch {
       // The server may be busy for a moment; the next question follows.
     }
-    schedule();
+    if (!(await begin())) schedule();
+  }
+
+  let begun = false;
+  /**
+   * The first answer of a server that can do it starts the request, also when
+   * the server was away or still updating itself at first. True when a mail is
+   * sent or its address is asked for.
+   */
+  async function begin(): Promise<boolean> {
+    if (begun || ended || answer?.support !== "available") return false;
+    begun = true;
+    const held = answer.email ?? "";
+    // Nothing is asked for yet, or it was with another address: the mail goes
+    // to the one the person gave.
+    if (own && (answer.state === "none" || (held && !same(held, own)))) {
+      await send(own);
+      return true;
+    }
+    // Without one the person names it, with the address the server holds as
+    // the proposal. An open request already says on the page where it went.
+    if (!own && answer.state !== "waiting") {
+      await edit();
+      return true;
+    }
+    own ||= held;
+    return false;
   }
 
   function schedule(): void {
@@ -126,6 +165,8 @@
         resent = again;
       }
     } catch {
+      // The request never arrived: the next answer of the server repeats it.
+      begun = false;
       problem = tr("wizard.create.homeAddress.serverSilent");
     } finally {
       busy = "";
@@ -152,18 +193,31 @@
   }
 
   /** Another way: the open request is given back first, as far as possible. */
-  async function leave(next: () => void): Promise<void> {
+  async function leave(
+    next: () => unknown,
+    skipWithdraw = false,
+  ): Promise<void> {
     clearTimeout(timer);
-    ended = true;
     busy = "change";
-    try {
-      if (answer?.state && answer.state !== "none")
-        await withdrawHomeAddress(serverId);
-    } catch {
-      // An unconfirmed request ends by itself after a day.
+    if (!skipWithdraw) {
+      ended = true;
+      try {
+        // A home that runs keeps an address it was given before.
+        if (running ? answer?.state === "waiting" : answer?.state && answer.state !== "none")
+          await withdrawHomeAddress(serverId);
+      } catch {
+        // An unconfirmed request ends by itself after a day.
+      }
+      busy = "";
+      await next();
+      return;
     }
-    busy = "";
-    next();
+    try {
+      await next();
+    } finally {
+      busy = "";
+      if (!ended) schedule();
+    }
   }
 
   onMount(async () => {
@@ -172,24 +226,7 @@
     } catch {
       problem = tr("wizard.create.homeAddress.serverSilent");
     }
-    if (ended) return;
-    if (answer?.support === "available") {
-      const held = answer.email ?? "";
-      // Nothing is asked for yet, or it was with another address: the mail goes
-      // to the one the person gave.
-      if (own && (answer.state === "none" || (held && !same(held, own)))) {
-        await send(own);
-        return;
-      }
-      // Without one the person names it, with the address the server holds as
-      // the proposal. An open request already says on the page where it went.
-      if (!own && answer.state !== "waiting") {
-        await edit();
-        return;
-      }
-      own ||= held;
-    }
-    schedule();
+    if (!ended && !(await begin())) schedule();
   });
   onDestroy(() => {
     ended = true;
@@ -207,10 +244,10 @@
       ? tr("wizard.create.homeAddress.title", { email: sentTo })
       : tr("wizard.create.homeAddress.titleStart")}
   </h3>
-  <p class="why">{tr("wizard.create.homeAddress.why")}</p>
+  <p class="why">{tr(running ? "serverHome.reach.mailWhy" : "wizard.create.homeAddress.why")}</p>
 
-  {#if problem}
-    <p class="problem" role="alert" data-testid="home-address-problem">{problem}</p>
+  {#if visibleProblem}
+    <p class="problem" role="alert" data-testid="home-address-problem">{visibleProblem}</p>
   {/if}
 
   {#if busy === "send"}
@@ -227,7 +264,9 @@
           : tr("wizard.create.homeAddress.hint.mailPlain")}
       </li>
       <li>{tr("wizard.create.homeAddress.hint.anyDevice")}</li>
-      <li>{tr("wizard.create.homeAddress.hint.close")}</li>
+      {#if !running}
+        <li>{tr("wizard.create.homeAddress.hint.close")}</li>
+      {/if}
     </ul>
     {#if resent}
       <p class="note" role="status">{tr("wizard.create.homeAddress.resent")}</p>
@@ -294,22 +333,26 @@
         data-testid="home-address-other">{tr("wizard.create.homeAddress.other")}</button
       >
     {/if}
-    <button
-      type="button"
-      data-kx="control"
-      class="act"
-      disabled={disabled || busy === "change"}
-      onclick={() => void leave(onHomeOnly)}
-      data-testid="home-address-home-only">{tr("wizard.create.homeAddress.homeOnly")}</button
-    >
-    <button
-      type="button"
-      data-kx="control"
-      class="act"
-      disabled={disabled || busy === "change"}
-      onclick={() => void leave(onOwnDomain)}
-      data-testid="home-address-own-domain">{tr("wizard.create.homeAddress.ownDomain")}</button
-    >
+    {#if onHomeOnly}
+      <button
+        type="button"
+        data-kx="control"
+        class="act"
+        disabled={disabled || busy === "change"}
+        onclick={() => void leave(onHomeOnly, skipWithdrawOnHomeOnly)}
+        data-testid="home-address-home-only">{tr("wizard.create.homeAddress.homeOnly")}</button
+      >
+    {/if}
+    {#if onOwnDomain}
+      <button
+        type="button"
+        data-kx="control"
+        class="act"
+        disabled={disabled || busy === "change"}
+        onclick={() => void leave(onOwnDomain)}
+        data-testid="home-address-own-domain">{tr("wizard.create.homeAddress.ownDomain")}</button
+      >
+    {/if}
   </div>
 </section>
 

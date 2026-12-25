@@ -135,7 +135,7 @@ func (h wizardRunHandlers) changeMediaFolder(e *httpx.Event) error {
 	if !ok || specv2.RequireCanonicalV2(spec) != nil {
 		return mediaFolderError(e, http.StatusConflict, "media_folder_unavailable", "This homelab has no setup that can name a media folder")
 	}
-	if refusal := tenantguard.ExecutionRefusal(controlplane.RequireNoPendingSettlement(stack.Config)); refusal != nil {
+	if refusal := tenantguard.ExecutionRefusal(controlplane.RequireNoOpenChange(stack.Config)); refusal != nil {
 		return refusal
 	}
 	// A Modern Homelab has a Cloud server besides Home, and its changes run

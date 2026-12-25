@@ -18,6 +18,7 @@ import {
   ERROR_TROUBLESHOOTING,
   buildManagedRuntimeProviderErrorDetails,
   getTroubleshootingForError,
+  looksLikeTechnicalFailureText,
 } from "./provider-errors";
 
 import { tr } from "#lib/i18n.svelte.js";
@@ -497,16 +498,62 @@ export function updateTasksWithError(
   const failedIndex = failedTaskIndex(tasks, currentStepId);
 
   // Intelligent troubleshooting + the most useful detail string for the error.
+  // Classify on job.error first so incidental strings in logs or details never
+  // override a concrete job error; fall back to wider text only when unknown.
   const errorMessage =
     job.error || tr("ui.taskUpdates.anUnexpectedErrorOccurred");
-  const troubleshootingInfo = getTroubleshootingForError(errorMessage);
+  const primaryClassification = getTroubleshootingForError(errorMessage);
+  const troubleshootingInfo =
+    primaryClassification !== ERROR_TROUBLESHOOTING.unknown_error
+      ? primaryClassification
+      : getTroubleshootingForError(
+          [
+            errorMessage,
+            job.error_details,
+            job.user_guidance?.title,
+            job.user_guidance?.body,
+          ]
+            .filter(Boolean)
+            .join("\n"),
+        );
   const jobGuidance = normalizeJobGuidance(job.user_guidance);
   // The general guidance every failed job carries is written in English and
-  // names no cause; the classified one is translated and names it.
+  // names no cause; the classified one is translated and names it. Never let
+  // internal field paths or machine codes leak into primary failure text, and
+  // preserve any hidden technical guidance or raw job.error inside errorDetails.
   const guidance = isGeneralJobGuidance(job.user_guidance) ? null : jobGuidance;
-  const details = jobGuidance?.body
+  const hiddenGuidanceLines: string[] = [];
+  let safeGuidanceTitle = "";
+  if (guidance?.title) {
+    if (looksLikeTechnicalFailureText(guidance.title)) {
+      hiddenGuidanceLines.push(guidance.title);
+    } else {
+      safeGuidanceTitle = guidance.title;
+    }
+  }
+  let safeGuidanceSteps: string[] = [];
+  if (guidance && guidance.nextSteps.length > 0) {
+    if (guidance.nextSteps.some((step) => looksLikeTechnicalFailureText(step))) {
+      hiddenGuidanceLines.push(...guidance.nextSteps);
+    } else {
+      safeGuidanceSteps = guidance.nextSteps;
+    }
+  }
+  const baseDetails = jobGuidance?.body
     ? combineGuidanceWithBackendDetails(jobGuidance.body, job.error_details)
     : resolveErrorDetails(job, troubleshootingInfo, errorMessage);
+  const detailParts: string[] = [];
+  if (baseDetails?.trim()) detailParts.push(baseDetails.trim());
+  for (const line of hiddenGuidanceLines) {
+    if (line && !detailParts.some((part) => part.includes(line))) {
+      detailParts.push(line);
+    }
+  }
+  const rawJobError = job.error?.trim() ?? "";
+  if (rawJobError && !detailParts.some((part) => part.includes(rawJobError))) {
+    detailParts.push(rawJobError);
+  }
+  const details = detailParts.join("\n\n") || baseDetails;
 
   return tasks.map((task, index) => {
     if (failedIndex >= 0 && index < failedIndex) {
@@ -516,11 +563,11 @@ export function updateTasksWithError(
       return {
         ...task,
         status: "failed" as const,
-        errorMessage: guidance?.title || troubleshootingInfo.message,
+        errorMessage: safeGuidanceTitle || troubleshootingInfo.message,
         errorDetails: details,
         troubleshooting:
-          guidance && guidance.nextSteps.length > 0
-            ? guidance.nextSteps
+          safeGuidanceSteps.length > 0
+            ? safeGuidanceSteps
             : troubleshootingInfo.steps,
       };
     }

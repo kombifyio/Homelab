@@ -39,6 +39,28 @@ internal static class Program
             ClientUpdater.RemoveSetupCopies();
             return;
         }
+        // The client starts itself with this once, as administrator, to teach the computer a home (HomeNames.cs).
+        if (args is [HomeNames.OpenHomeSwitch, var home])
+        {
+            Environment.ExitCode = HomeNames.InstallElevated(home);
+            return;
+        }
+        // Run by the MSI during uninstall to clean up firewall rules (Local), home DNS rules and root certificates.
+        if (args is [FirewallRules.RemoveForUninstallSwitch])
+        {
+            FirewallRules.RemoveForUninstall(removeHomeNames: !FirewallRules.OtherEditionInstalled());
+            return;
+        }
+        if (args is [FirewallRules.RemoveElevatedSwitch])
+        {
+            FirewallRules.RemoveElevated(removeHomeNames: true);
+            return;
+        }
+        if (args is [FirewallRules.RemoveElevatedSwitch, FirewallRules.KeepHomeNamesSwitch])
+        {
+            FirewallRules.RemoveElevated(removeHomeNames: false);
+            return;
+        }
         // Windows starts the client for kombify-homelab://open/?route=... as `exe --activate <url>`.
         // Exactly the one argument after --activate is the URL; nothing else on that command line is read
         // (a URL with an unencoded quote or space must not become switches such as --url or --runtime-exe),
@@ -166,7 +188,7 @@ internal sealed record ClientConfig
         {
 #if !CLOUD_DESKTOP
             if (args[i] is "--cloud-ui-url" or "--connect-enroll")
-                throw new InvalidOperationException("The Standalone installer does not contain kombify Cloud or Connect enrollment.");
+                throw new InvalidOperationException("Homelab Runtime without an account has no kombify Cloud or Connect enrollment.");
 #endif
             if (args[i] == "--url" && i + 1 < args.Length)
             {
@@ -226,9 +248,9 @@ internal sealed record ClientConfig
         }
 
         if (DesktopEdition.IsLocal && config.Mode.Equals("cloud", StringComparison.OrdinalIgnoreCase))
-            throw new InvalidOperationException("The Standalone installer cannot connect to kombify Cloud.");
+            throw new InvalidOperationException("Homelab Runtime without an account cannot connect to kombify Cloud.");
         if (!DesktopEdition.IsLocal && !config.Mode.Equals("cloud", StringComparison.OrdinalIgnoreCase))
-            throw new InvalidOperationException("The Connected installer cannot select a self-hosted product authority.");
+            throw new InvalidOperationException("Homelab Runtime with a kombify account cannot use a server of your own.");
         if (config.Mode is not ("local" or "server" or "cloud"))
             throw new InvalidOperationException("The requested desktop connection mode is unsupported.");
         if (!config.UpdateChannel.Equals(DesktopEdition.Channel, StringComparison.OrdinalIgnoreCase))
@@ -262,9 +284,9 @@ internal sealed record ClientConfig
     public static void ValidateProfileAuthority(ClientConnectionProfile profile)
     {
         if (DesktopEdition.IsLocal && profile.DeploymentMode == "cloud")
-            throw new ClientProfileException("The Standalone installer cannot bind to a Cloud data authority.");
+            throw new ClientProfileException("Homelab Runtime without an account cannot bind to a Cloud data authority.");
         if (!DesktopEdition.IsLocal && profile.DeploymentMode != "cloud")
-            throw new ClientProfileException("The Connected installer cannot bind to a self-hosted data authority.");
+            throw new ClientProfileException("Homelab Runtime with a kombify account cannot bind to a self-hosted data authority.");
     }
 
     public Uri? LocalUiUri()
@@ -1407,7 +1429,7 @@ internal sealed partial class ClientWindow : Form
         return RenderShell(title, spinner: false, actions, failed: true);
     }
 
-    private static string RenderShell(string title, bool spinner, string extraHtml, bool failed = false)
+    private static string RenderShell(string title, bool spinner, string extraHtml, bool failed = false, string iconHtml = "")
     {
         var logo = LogoDataUri();
         var lang = Html(System.Globalization.CultureInfo.CurrentUICulture.Name);
@@ -1416,7 +1438,7 @@ internal sealed partial class ClientWindow : Form
         var progress = spinner ? """<div class="spinner" role="progressbar" aria-busy="true"></div>""" : "";
         return $$"""
 <!doctype html>
-<html lang="{{lang}}" dir="{{dir}}"><head><meta charset="utf-8"><meta name="color-scheme" content="light dark"><title>{{Html(ShellText.ProductName)}}</title>
+<html lang="{{lang}}" dir="{{dir}}"><head><meta charset="utf-8"><meta name="color-scheme" content="light dark"><title>{{Html(ShellText.ProductName)}}</title>{{iconHtml}}
 <style>
 :root{--background:oklch(0.9749 0.0025 228.8);--foreground:oklch(0.1572 0.0039 229.1);--card:oklch(1 0 0);--muted-foreground:oklch(0.4572 0.0124 248.1);--border:oklch(0.1572 0.0039 229.1 / 14%);--primary:oklch(0.30 0.09 255);--primary-foreground:oklch(0.985 0 0)}
 @media (prefers-color-scheme:dark){:root{--background:oklch(0.1572 0.0039 229.1);--foreground:oklch(0.9674 0.0013 286.4);--card:oklch(0.2071 0.0076 248.2);--muted-foreground:oklch(0.7118 0.0129 286.1);--border:oklch(0.9674 0.0013 286.4 / 14%);--primary:oklch(0.55 0.14 255)} }
@@ -1424,6 +1446,7 @@ html,body{height:100%;margin:0}body{display:grid;place-items:center;background:v
 main{width:min(520px,calc(100vw - 32px));display:flex;flex-direction:column;align-items:center;text-align:center;gap:20px}
 .mark{width:64px;height:64px;border-radius:16px;background:#fff;border:1px solid var(--border);display:grid;place-items:center}.mark img{width:40px;height:40px;object-fit:contain}
 h1{margin:0;font-size:22px;line-height:1.3;font-weight:600}
+main>p{margin:0;max-width:44ch;text-wrap:balance;color:var(--muted-foreground);font-size:15px;line-height:1.5}
 .actions{display:flex;flex-wrap:wrap;justify-content:center;gap:10px}
 button,.actions a{font:inherit;font-size:15px;font-weight:600;padding:10px 20px;border-radius:999px;border:1px solid var(--border);background:var(--card);color:var(--foreground);cursor:pointer;text-decoration:none}
 button.primary,.actions a.primary{background:var(--primary);border-color:var(--primary);color:var(--primary-foreground)}

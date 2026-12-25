@@ -36,13 +36,17 @@ import (
 )
 
 type ServiceRuntimeRouteConfig struct {
-	UpdateHolds          appupdateauthority.PostgresStore
-	Metrics              monitoring.MetricsQueryBackend
-	Policy               InventoryPolicy
-	Store                controlplane.ServiceRuntimeStore
-	Stacks               controlplane.StackStore
-	Servers              controlplane.ServerRuntimeStore
-	Jobs                 controlplane.JobStore
+	UpdateHolds appupdateauthority.PostgresStore
+	Metrics     monitoring.MetricsQueryBackend
+	Policy      InventoryPolicy
+	Store       controlplane.ServiceRuntimeStore
+	Stacks      controlplane.StackStore
+	Servers     controlplane.ServerRuntimeStore
+	Jobs        controlplane.JobStore
+	// Page reads what the service and application lists need in one tenant
+	// transaction, from the same database as the stores above; nil reads them
+	// one by one.
+	Page                 controlplane.ServicePageReader
 	Now                  func() time.Time
 	Orchestrator         serviceActionOrchestrator
 	ApplicationAdmission func() (*agentpb.StackKitReleasePin, error)
@@ -93,6 +97,8 @@ type serviceRuntimeHandlers struct {
 	stacks               controlplane.StackStore
 	servers              controlplane.ServerRuntimeStore
 	jobs                 controlplane.JobStore
+	page                 controlplane.ServicePageReader
+	pagePause            pageReadPause
 	now                  func() time.Time
 	orch                 serviceActionOrchestrator
 	mu                   sync.Mutex
@@ -299,7 +305,7 @@ func RegisterServiceRuntimeRoutes(r *httpx.Router, cfg ServiceRuntimeRouteConfig
 	if cfg.Now == nil {
 		cfg.Now = func() time.Time { return time.Now().UTC() }
 	}
-	h := serviceRuntimeHandlers{store: cfg.Store, stacks: cfg.Stacks, servers: cfg.Servers, jobs: cfg.Jobs, now: cfg.Now, orch: cfg.Orchestrator, actionCards: cfg.ActionCards, terminalFacts: cfg.TerminalFacts, repairRefusals: cfg.RepairRefusals}
+	h := serviceRuntimeHandlers{store: cfg.Store, stacks: cfg.Stacks, servers: cfg.Servers, jobs: cfg.Jobs, page: cfg.Page, now: cfg.Now, orch: cfg.Orchestrator, actionCards: cfg.ActionCards, terminalFacts: cfg.TerminalFacts, repairRefusals: cfg.RepairRefusals}
 	h.policy = cfg.Policy
 	h.metrics = cfg.Metrics
 	if configurable, ok := cfg.Orchestrator.(interface {
@@ -416,18 +422,19 @@ func (h *serviceRuntimeHandlers) applicationReadModel(e *httpx.Event) ([]service
 	}
 	stackID := strings.TrimSpace(e.Request.URL.Query().Get("kit_deployment_id"))
 	serverID := strings.TrimSpace(e.Request.URL.Query().Get("server_id"))
-	ownedStacks, err := h.ownedStackIDs(e, tenantID, ownerID, isInstanceOwner)
+	page := h.readPage(e, tenantID, stackID)
+	ownedStacks, err := h.ownedStackIDs(e, page, tenantID, ownerID, isInstanceOwner)
 	if err != nil {
 		return nil, err
 	}
 	if stackID != "" && !ownedStacks[stackID] {
 		return nil, httpx.Reject(e, http.StatusNotFound, ksapi.ErrCodeNotFound, "Stack not found", nil)
 	}
-	rows, err := h.store.ListServiceRuntimes(e.Request.Context(), tenantID, stackID, "")
+	rows, err := h.pageRuntimes(e, page, tenantID, stackID)
 	if err != nil {
 		return nil, httpx.Reject(e, http.StatusServiceUnavailable, ksapi.ErrCodeUnavailable, "Service inventory is unavailable", nil)
 	}
-	servers, err := h.serverMap(e, tenantID, stackID)
+	servers, err := h.serverMap(e, page, tenantID, stackID)
 	if err != nil {
 		return nil, httpx.Reject(e, http.StatusServiceUnavailable, ksapi.ErrCodeUnavailable, "Server inventory is unavailable", nil)
 	}
@@ -1204,11 +1211,15 @@ func (h *serviceRuntimeHandlers) logs(e *httpx.Event) error {
 				ServiceID: serviceID, JobID: row.ID, Status: serviceActionJobStatus(row.State), Entries: []serviceLogEntry{},
 			})
 		}
-		if !strings.EqualFold(row.State, "completed") {
-			continue
-		}
 		if pinnedAgentID != "" && strings.TrimSpace(stringFromAnyMap(row.Result, "agent_id")) != pinnedAgentID {
 			continue
+		}
+		// The newest request decides. A collection that ended without a page is
+		// no empty log and no reason to show an older page as the current one.
+		if !strings.EqualFold(row.State, "completed") {
+			return httpx.Success(e, http.StatusOK, serviceLogsResponse{
+				ServiceID: serviceID, JobID: row.ID, Status: "failed", Entries: []serviceLogEntry{},
+			})
 		}
 		page, _ := row.Result["service_logs"].(map[string]any)
 		entries := sanitizedServiceLogEntries(page["entries"], limit)
@@ -1279,19 +1290,20 @@ func (h *serviceRuntimeHandlers) list(e *httpx.Event) error {
 	}
 	stackID := strings.TrimSpace(e.Request.URL.Query().Get("kit_deployment_id"))
 	serverID := strings.TrimSpace(e.Request.URL.Query().Get("server_id"))
-	ownedStacks, err := h.ownedStackIDs(e, tenantID, ownerID, isInstanceOwner)
+	page := h.readPage(e, tenantID, stackID)
+	ownedStacks, err := h.ownedStackIDs(e, page, tenantID, ownerID, isInstanceOwner)
 	if err != nil {
 		return err
 	}
 	if stackID != "" && !ownedStacks[stackID] {
 		return httpx.NotFound(e, "Stack not found")
 	}
-	rows, err := h.store.ListServiceRuntimes(e.Request.Context(), tenantID, stackID, "")
+	rows, err := h.pageRuntimes(e, page, tenantID, stackID)
 	if err != nil {
 		httpx.RecordDependencyFailure(e, "services.list.runtimes", err)
 		return httpx.Error(e, http.StatusServiceUnavailable, ksapi.ErrCodeUnavailable, "Service inventory is unavailable", nil)
 	}
-	servers, serverMapErr := h.serverMap(e, tenantID, stackID)
+	servers, serverMapErr := h.serverMap(e, page, tenantID, stackID)
 	if serverMapErr != nil {
 		httpx.RecordDependencyFailure(e, "services.list.server_map", serverMapErr)
 		// The server aggregate is the placement authority. Returning an empty
@@ -1379,11 +1391,38 @@ func (h *serviceRuntimeHandlers) get(e *httpx.Event) error {
 	return httpx.ConditionalSuccess(e, item, item.withoutElapsedCounters())
 }
 
-func (h *serviceRuntimeHandlers) ownedStackIDs(e *httpx.Event, tenantID, ownerID string, isInstanceOwner bool) (map[string]bool, error) {
-	stacks, err := h.stacks.ListStacksByTenant(e.Request.Context(), tenantID)
+// readPage reads the whole list in one transaction. After a failure the caller
+// reads part by part, as without a page reader, and answers as those reads do.
+func (h *serviceRuntimeHandlers) readPage(e *httpx.Event, tenantID, stackID string) *controlplane.ServicePage {
+	if h.page == nil || h.pagePause.active() {
+		return nil
+	}
+	page, err := h.page.ReadServicePage(e.Request.Context(), tenantID, stackID)
 	if err != nil {
-		httpx.RecordDependencyFailure(e, "services.owned_stacks", err)
-		return nil, httpx.Reject(e, http.StatusServiceUnavailable, ksapi.ErrCodeUnavailable, "Service authorization is unavailable", nil)
+		h.pagePause.note(err)
+		httpx.RecordDependencyFailure(e, "services.list.page", err)
+		return nil
+	}
+	return page
+}
+
+func (h *serviceRuntimeHandlers) pageRuntimes(e *httpx.Event, page *controlplane.ServicePage, tenantID, stackID string) ([]controlplane.ServiceRuntime, error) {
+	if page != nil {
+		return page.Runtimes, nil
+	}
+	return h.store.ListServiceRuntimes(e.Request.Context(), tenantID, stackID, "")
+}
+
+func (h *serviceRuntimeHandlers) ownedStackIDs(e *httpx.Event, page *controlplane.ServicePage, tenantID, ownerID string, isInstanceOwner bool) (map[string]bool, error) {
+	var stacks []controlplane.Stack
+	if page != nil {
+		stacks = page.Stacks
+	} else {
+		var err error
+		if stacks, err = h.stacks.ListStacksByTenant(e.Request.Context(), tenantID); err != nil {
+			httpx.RecordDependencyFailure(e, "services.owned_stacks", err)
+			return nil, httpx.Reject(e, http.StatusServiceUnavailable, ksapi.ErrCodeUnavailable, "Service authorization is unavailable", nil)
+		}
 	}
 	result := make(map[string]bool, len(stacks))
 	for _, stack := range stacks {
@@ -1394,10 +1433,15 @@ func (h *serviceRuntimeHandlers) ownedStackIDs(e *httpx.Event, tenantID, ownerID
 	return result, nil
 }
 
-func (h *serviceRuntimeHandlers) serverMap(e *httpx.Event, tenantID, stackID string) (map[string]*controlplane.ServerRuntime, error) {
-	rows, err := h.servers.ListServerRuntimesByTenant(e.Request.Context(), tenantID, stackID)
-	if err != nil {
-		return nil, err
+func (h *serviceRuntimeHandlers) serverMap(e *httpx.Event, page *controlplane.ServicePage, tenantID, stackID string) (map[string]*controlplane.ServerRuntime, error) {
+	var rows []controlplane.ServerRuntime
+	if page != nil {
+		rows = page.Servers
+	} else {
+		var err error
+		if rows, err = h.servers.ListServerRuntimesByTenant(e.Request.Context(), tenantID, stackID); err != nil {
+			return nil, err
+		}
 	}
 	result := make(map[string]*controlplane.ServerRuntime, len(rows))
 	for i := range rows {

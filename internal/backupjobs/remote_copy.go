@@ -51,6 +51,9 @@ const (
 	// CopyWaitsForRestore keeps new copies away from a home that is not on its
 	// new server yet; a finished restore sets the next one itself.
 	CopyWaitsForRestore = 365 * 24 * time.Hour
+	// longestRhythm is the longest pause between two copies in any rhythm, with a
+	// day for clocks that differ. Only CopyWaitsForRestore puts one off for longer.
+	longestRhythm = 8 * 24 * time.Hour
 	// termsMaxAge ends copies whose terms nobody could confirm any more.
 	termsMaxAge = 7 * 24 * time.Hour
 
@@ -61,9 +64,10 @@ const (
 	runningCheckMin = 15 * time.Minute
 	runningCheckMax = 2 * time.Hour
 
-	// unreachableRetry follows a try that never started: nothing ran on a server
-	// that was off, so it does not count as one of copyPauses. It also bounds the
-	// wait of a Cloud server for its home server's store (startWaitingCopies).
+	// unreachableRetry bounds the wait of a Cloud server for its home server's
+	// store (startWaitingCopies). Offline servers back off through copyPauses
+	// (2h, 4h, 8h, then nextNight) using neverStartedCopies so they still retry
+	// during the day without hammering the queue every two hours forever.
 	unreachableRetry = 2 * time.Hour
 
 	// denialNotIncluded denies a copy for a home whose plan has none.
@@ -75,9 +79,10 @@ const (
 	maximumCopyError           = 1000
 )
 
-// copyPauses are the waits after the first, second and third failed copy since
-// the last night slot. After the next failure the night slot comes, so a home
-// is copied at most three times more until then.
+// copyPauses are the waits after the first, second and third failed (or
+// never-started, on its own disjoint budget) copy since the last night slot.
+// After the next failure in that budget the night slot comes, so each budget
+// retries at most three times until then.
 var copyPauses = [...]time.Duration{2 * time.Hour, 4 * time.Hour, 8 * time.Hour}
 
 // Terms are the plan's terms for the remote copy.
@@ -342,6 +347,10 @@ func (s *Store) applyTerms(ctx context.Context, home Home, terms Terms, now time
 			// The home is not on its new server yet. The end of the restore makes
 			// the next copy due.
 			row.nextDue = now.Add(CopyWaitsForRestore)
+		} else if row.enabled && row.nextDue.After(now.Add(longestRhythm)) {
+			// A restore put the copies off and ended without the home coming back
+			// (Complete makes them due itself): they go on in the next night.
+			row.nextDue = firstTry
 		}
 		// The weekday of a weekly rhythm is the one of its first copy.
 		_, err = tx.ExecContext(ctx, `
@@ -494,6 +503,22 @@ func failedCopies(ctx context.Context, tx *sql.Tx, tenantID, stackID, nodeRef, j
 	return failed, nil
 }
 
+// neverStartedCopies counts the copies of one server since the last night slot
+// that never reached an agent, without jobID. They keep their own copyPauses
+// budget so an offline server still retries 3 times during the day without
+// burning the retry budget of real backup runs or looping every two hours.
+func neverStartedCopies(ctx context.Context, tx *sql.Tx, tenantID, stackID, nodeRef, jobID string, nextNight time.Time) (failed int, err error) {
+	err = tx.QueryRowContext(ctx, `SELECT count(*) FROM jobs
+		WHERE tenant_id = $1 AND stack_id = $2 AND type = $3 AND id <> $4 AND created_at >= $5 AND state IN ('failed', 'cancelled')
+			AND COALESCE(payload_json->>'node_ref', '') = $6 AND result_json #>> ARRAY[$7, $8] = 'true'
+	`, tenantID, stackID, string(jobs.JobTypeBackup), jobID, nextNight.AddDate(0, 0, -1), nodeRef,
+		jobs.RemoteCopyResultField, jobs.RemoteCopyNeverStartedField).Scan(&failed)
+	if err != nil {
+		return 0, fmt.Errorf("count the never-started copies of stack %s: %w", stackID, err)
+	}
+	return failed, nil
+}
+
 // copyDue is what a home's row says about its next copy when a job reports.
 type copyDue struct {
 	regular, next time.Time
@@ -550,9 +575,11 @@ func (s *Store) RecordRemoteCopy(ctx context.Context, tenantID, stackID, nodeRef
 				reason, failed = "", false
 			case result.NeverStarted:
 				reason = copyErrorServerUnreachable
-				if retry := at.Add(unreachableRetry); retry.Before(nextNight) {
-					next = retry
+				before, err := neverStartedCopies(ctx, tx, tenantID, stackID, nodeRef, result.JobID, nextNight)
+				if err != nil {
+					return err
 				}
+				next = nextTry(at, nextNight, before+1)
 			default:
 				if result.ServerUnreachable {
 					reason = copyErrorServerUnreachable

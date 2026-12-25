@@ -202,15 +202,18 @@ func projectFoundDomain(spec map[string]any, intent WizardIntent) error {
 		return projectFoundDomainConsumers(spec, intent.KitAssignment.KitSlug, "kombify.me")
 	}
 	if zone := strings.TrimSpace(intent.InstallZone); zone != "" {
-		// The registered install zone is the identity origin of a remote
-		// Basement without an own domain; it never replaces a given domain.
+		// The registered install zone is the identity origin of a home reached
+		// from outside without an own domain; it never replaces a given domain.
 		if !RequiresInstallZone(intent) || !IsInstallZone(zone) {
-			return fmt.Errorf("specv2: a kombify.me install zone applies only to a remote Basement without a domain")
+			return fmt.Errorf("specv2: a kombify.me install zone applies only to a home that is reached from outside and has no domain")
 		}
 		requested = zone
 		// The home's own tunnel serves its applications away from home as well.
 		if !intent.PlatformHeldZone {
 			enableCapability(spec, privateRemoteAccess)
+			if intent.KitAssignment.KitSlug == KitSlugModern {
+				openSeedRoutesAwayFromHome(spec)
+			}
 		}
 	}
 	localAccess := intent.Access.IsLocalOnly()
@@ -233,6 +236,22 @@ func projectFoundDomain(spec map[string]any, intent WizardIntent) error {
 		}
 	}
 	return nil
+}
+
+// openSeedRoutesAwayFromHome opens the applications a Modern seed brings along
+// (Photos) where their access policy already allows it. The seed keeps them at
+// home because it has no tunnel; applications added later follow the same rule.
+func openSeedRoutesAwayFromHome(spec map[string]any) {
+	routes, _ := spec["routes"].(map[string]any)
+	policies, _ := spec["access"].(map[string]any)
+	for _, raw := range routes {
+		route, _ := raw.(map[string]any)
+		ref, _ := route["accessPolicyRef"].(string)
+		policy, _ := policies[ref].(map[string]any)
+		if route["exposure"] == "local" && policy["exposure"] == AccessModeRemotePrivate {
+			route["exposure"] = AccessModeRemotePrivate
+		}
+	}
 }
 
 // ApplySeedDeploymentDomain gives a spec materialized from a kit seed its
@@ -939,6 +958,9 @@ func enablesCapability(spec map[string]any, capability string) bool {
 
 // enableCapability adds one optional kit capability to capabilities.enable,
 // keeping the seed's existing selections. The pinned CLI validates the result.
+// The list is a set that StackKits keeps sorted; written in any other order, the
+// setup a server holds has a spec hash this homelab does not know, and after
+// one failed change no further change reaches that server.
 func enableCapability(spec map[string]any, capability string) {
 	capabilities, _ := spec["capabilities"].(map[string]any)
 	if capabilities == nil {
@@ -946,12 +968,30 @@ func enableCapability(spec map[string]any, capability string) {
 		spec["capabilities"] = capabilities
 	}
 	enabled, _ := capabilities["enable"].([]any)
-	for _, existing := range enabled {
-		if existing == capability {
-			return
-		}
+	if !slices.Contains(enabled, any(capability)) {
+		enabled = append(slices.Clone(enabled), capability)
 	}
-	capabilities["enable"] = append(enabled, capability)
+	capabilities["enable"] = sortedCapabilities(enabled)
+}
+
+func sortedCapabilities(enabled []any) []any {
+	enabled = slices.Clone(enabled)
+	slices.SortStableFunc(enabled, func(a, b any) int { return strings.Compare(fmt.Sprint(a), fmt.Sprint(b)) })
+	return enabled
+}
+
+// WithSortedCapabilities returns the setup with its capabilities in StackKits'
+// order, so that a setup saved in another order equals the same setup.
+func WithSortedCapabilities(spec map[string]any) map[string]any {
+	capabilities, _ := spec["capabilities"].(map[string]any)
+	enabled, _ := capabilities["enable"].([]any)
+	if len(enabled) < 2 {
+		return spec
+	}
+	out, sorted := maps.Clone(spec), maps.Clone(capabilities)
+	sorted["enable"] = sortedCapabilities(enabled)
+	out["capabilities"] = sorted
+	return out
 }
 
 type modernPublicationsKey struct{}

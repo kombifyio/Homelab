@@ -43,7 +43,10 @@ type WizardRouteConfig struct {
 	// ServerReach asks the server over SSH whether it gets a connection back
 	// to a Homelab on a computer at home. Nil or a nil answer raises nothing.
 	ServerReach func(ctx context.Context, tenantID string, credentials remoteguard.Credentials) error
-	Wallet      controlplane.WalletStore
+	// ConnectServer connects the person's server over SSH before a homelab is
+	// created on it. Nil answers 503.
+	ConnectServer RemoteServerConnector
+	Wallet        controlplane.WalletStore
 	// KombifyWallet is the central kombify Wallet client. Nil means this
 	// deployment reads the built-in (legacy) wallet through Wallet.
 	KombifyWallet *kombifywallet.Client
@@ -79,6 +82,7 @@ func RegisterWizardRoutes(r *httpx.Router, cfg WizardRouteConfig) {
 	// (internal/routes/stacks/wizard_runs.go).
 	r.POST("/api/v1/wizard/preview", h.preview)
 	r.POST("/api/v1/wizard/remote/test-ssh", h.testRemoteSSH)
+	r.POST("/api/v1/wizard/remote/connect", h.connectRemoteServer)
 }
 
 // wizardPreviewRequest is the closed preview contract. base_spec carries the
@@ -159,9 +163,9 @@ func (h wizardRouteHandlers) preview(e *httpx.Event) error {
 			managedRuntimeDetailsRetryableKey: true,
 		})
 	}
-	// The run registers the install zone of a remote Basement without an own
-	// domain at kombify.me before projection; the side-effect free preview
-	// projects the reserved stand-in and says that the address is pending.
+	// The run registers the install zone of a home without an own domain at
+	// kombify.me before projection; the side-effect free preview projects the
+	// reserved stand-in and says that the address is pending.
 	installZonePending := specv2.RequiresInstallZone(request.Intent) && h.cfg.KombifyMeAddresses
 	if installZonePending {
 		request.Intent.InstallZone = specv2.InstallZonePreview

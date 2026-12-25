@@ -424,11 +424,20 @@ func HomeRunsApplicationUpdates(ctx context.Context, tenantID, agentID string) b
 // installation reports no release and keeps the installed one, so the recorded
 // release answers then.
 func (n NodeStackKitRelease) RunsApplicationUpdates() bool {
-	installed := n.InstalledVersion()
+	return stackkitcommand.ReleaseAtLeast(n.applicationUpdateRelease(), stackkitcommand.MinApplicationUpdateRelease)
+}
+
+// NamesApplications reports whether the installed release updates an added
+// application of a use case by its own name.
+func (n NodeStackKitRelease) NamesApplications() bool {
+	return stackkitcommand.ReleaseAtLeast(n.applicationUpdateRelease(), stackkitcommand.MinApplicationNameRelease)
+}
+
+func (n NodeStackKitRelease) applicationUpdateRelease() string {
 	if n.Observed == nil && n.Unfinished == "" {
-		installed = stackKitReleaseTagOrEmpty(n.Recorded)
+		return stackKitReleaseTagOrEmpty(n.Recorded)
 	}
-	return stackkitcommand.ReleaseAtLeast(installed, stackkitcommand.MinApplicationUpdateRelease)
+	return n.InstalledVersion()
 }
 
 // issueApplicationUpdateCapability mints the one application-release.update

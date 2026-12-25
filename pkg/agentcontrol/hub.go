@@ -19,6 +19,7 @@ import (
 	"github.com/kombifyio/homelab/pkg/controlplane"
 	"github.com/kombifyio/homelab/pkg/guardbinding"
 	"github.com/kombifyio/homelab/pkg/guardcompat"
+	"github.com/kombifyio/homelab/pkg/httpx"
 	"github.com/kombifyio/homelab/pkg/ril/nodeproof"
 	"github.com/kombifyio/homelab/pkg/stackkitcommand"
 )
@@ -29,6 +30,14 @@ var (
 	// ErrCommandCancelledBeforeDispatch reports a durable command whose sender
 	// gave up before any agent received it: nothing ran on the host.
 	ErrCommandCancelledBeforeDispatch = errors.New("agent control command was cancelled before an agent received it")
+	// ErrCommandWithheldByMutatingFence reports a mutating command that stayed
+	// queued because an earlier mutating command on the same worker still has an
+	// unsettled outcome (dispatched or outcome_unknown).
+	ErrCommandWithheldByMutatingFence = errors.New("agent control command was withheld by an unsettled mutating command on this worker")
+	// ErrAgentObserveOnly reports a mutating command that stayed queued because
+	// the worker's identity is not bound for mutating work (observe-only legacy
+	// bearer, upgrade_pending, or revoked).
+	ErrAgentObserveOnly = errors.New("agent control command was withheld because the worker identity is not bound for mutating work")
 	// ErrCommandExists reports a durable command whose command_id was sent
 	// before: nothing new was queued. A caller with a deterministic id reads
 	// it as "already sent".
@@ -44,7 +53,11 @@ const CommandAuthorityLifetime = guardcompat.CommandAuthorityLifetime
 // cancelledBeforeDispatchPrefix marks the stored error of a command failed
 // while still queued, so a re-attaching reader can tell it from a real
 // failure.
-const cancelledBeforeDispatchPrefix = "cancelled_before_dispatch: "
+const (
+	cancelledBeforeDispatchPrefix = "cancelled_before_dispatch: "
+	withheldByMutatingFenceMarker = "withheld_by_mutating_fence: "
+	withheldObserveOnlyMarker     = "withheld_observe_only: "
+)
 
 // MissingCapabilityError refuses a command to an agent that does not
 // advertise a capability the command requires.
@@ -86,6 +99,8 @@ type Hub struct {
 	// needsOperatorAfter is the policy time after which an unresolved outcome is
 	// shown as needing an operator; zero selects DefaultNeedsOperatorAfter.
 	needsOperatorAfter time.Duration
+	// settled is told of a command that ended without a result (OnSettled).
+	settled func(ctx context.Context, tenantID, commandID string, command *agentpb.StackKitCommand, reason string)
 	// fenceChecker decides an ExecutionFence on the memory path.
 	fenceChecker FenceChecker
 }
@@ -99,6 +114,17 @@ func NewHub(databases ...*sql.DB) *Hub {
 		hub.db = databases[0]
 	}
 	return hub
+}
+
+// OnSettled installs what is told of every cut-off command its Guard settled,
+// after the outcome is committed. The sender may have stopped waiting for it.
+func (h *Hub) OnSettled(observe func(ctx context.Context, tenantID, commandID string, command *agentpb.StackKitCommand, reason string)) {
+	if h == nil {
+		return
+	}
+	h.mu.Lock()
+	h.settled = observe
+	h.mu.Unlock()
 }
 
 // SendStackKitCommand implements the jobs.StackKitCommandSender seam.
@@ -225,6 +251,8 @@ func (h *Hub) pollInMemory(ctx context.Context, agentID string, capabilities []s
 		h.mu.Unlock()
 		select {
 		case <-ctx.Done():
+			return nil, false, nil
+		case <-httpx.Draining(ctx):
 			return nil, false, nil
 		case <-notify:
 		}
@@ -480,12 +508,12 @@ func (h *Hub) sendDurable(ctx context.Context, tenantID, agentID string, command
 		// through AwaitStackKitCommandForTenant. A restarted caller can
 		// re-attach, but a one-time identity capability cannot be recovered.
 		cleanupCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-		withdrawn, _ := h.withdrawQueued(cleanupCtx, tenantID, command.GetCommandId(), ctx.Err().Error())
+		withdrawn, withdrawErr := h.withdrawQueued(cleanupCtx, tenantID, agentID, command.GetCommandId(), stackkitcommand.IsMutatingCommand(command), ctx.Err())
 		cancel()
 		if withdrawn {
-			// The server never asked for it: it is off or not connected, and
-			// nothing ran there.
-			return nil, fmt.Errorf("%w: %w", ErrCommandCancelledBeforeDispatch, ctx.Err())
+			// Nothing ran on the host: either it never polled, or a mutating
+			// fence / non-bound worker identity withheld the command.
+			return nil, withdrawErr
 		}
 		return nil, ctx.Err()
 	}
@@ -774,10 +802,7 @@ func (h *Hub) readDurableOutcome(ctx context.Context, tenantID, commandID string
 	case "failed":
 		if strings.HasPrefix(commandError.String, cancelledBeforeDispatchPrefix) {
 			rest := strings.TrimPrefix(commandError.String, cancelledBeforeDispatchPrefix)
-			if agentID, capability, ok := stackkitcommand.ParseMissingCapability(rest); ok {
-				return nil, true, fmt.Errorf("%w: %w", ErrCommandCancelledBeforeDispatch, &MissingCapabilityError{AgentID: agentID, Capability: capability})
-			}
-			return nil, true, fmt.Errorf("%w: %s", ErrCommandCancelledBeforeDispatch, rest)
+			return nil, true, decodeCancelledBeforeDispatch(rest)
 		}
 		// A late missing capability reads the same on every transport.
 		if agentID, capability, ok := stackkitcommand.ParseMissingCapability(commandError.String); ok {
@@ -866,17 +891,37 @@ func (h *Hub) withdrawInMemory(commandID string) CommandWithdrawal {
 	return CommandWithdrawal{}
 }
 
+func decodeCancelledBeforeDispatch(rest string) error {
+	if agentID, capability, ok := stackkitcommand.ParseMissingCapability(rest); ok {
+		return fmt.Errorf("%w: %w", ErrCommandCancelledBeforeDispatch, &MissingCapabilityError{AgentID: agentID, Capability: capability})
+	}
+	if detail, ok := strings.CutPrefix(rest, withheldByMutatingFenceMarker); ok {
+		return fmt.Errorf("%w: %w: %s", ErrCommandCancelledBeforeDispatch, ErrCommandWithheldByMutatingFence, detail)
+	}
+	if detail, ok := strings.CutPrefix(rest, withheldObserveOnlyMarker); ok {
+		return fmt.Errorf("%w: %w: %s", ErrCommandCancelledBeforeDispatch, ErrAgentObserveOnly, detail)
+	}
+	return fmt.Errorf("%w: %s", ErrCommandCancelledBeforeDispatch, rest)
+}
+
 // withdrawQueued fails a command that no agent has received yet and reports
-// whether there was one.
-func (h *Hub) withdrawQueued(ctx context.Context, tenantID, commandID, message string) (bool, error) {
+// whether there was one. When a mutating command is withdrawn, it inspects the
+// same tenant transaction for an unsettled mutating fence or observe-only
+// worker identity so callers can distinguish a blocked online server from an
+// offline one.
+func (h *Hub) withdrawQueued(ctx context.Context, tenantID, agentID, commandID string, mutating bool, cause error) (bool, error) {
 	tx, err := h.tenantTx(ctx, tenantID)
 	if err != nil {
 		return false, err
 	}
+	message := ""
+	if cause != nil {
+		message = cause.Error()
+	}
 	result, err := tx.ExecContext(ctx, `
-		UPDATE typed_agent_commands SET state = 'failed', error = $2, completed_at = now(), ril_proof_ciphertext = NULL, ril_proof_expires_at = NULL
-		WHERE command_id = $1 AND state = 'queued'
-	`, commandID, cancelledBeforeDispatchPrefix+message)
+		UPDATE typed_agent_commands SET state = 'failed', error = $3, completed_at = now(), ril_proof_ciphertext = NULL, ril_proof_expires_at = NULL
+		WHERE tenant_id = $1 AND command_id = $2 AND state = 'queued'
+	`, tenantID, commandID, cancelledBeforeDispatchPrefix+message)
 	if err != nil {
 		_ = tx.Rollback()
 		return false, err
@@ -886,11 +931,111 @@ func (h *Hub) withdrawQueued(ctx context.Context, tenantID, commandID, message s
 		_ = tx.Rollback()
 		return false, err
 	}
+	var diagErr error
+	var diagDetail string
+	if withdrawn > 0 && mutating && agentID != "" {
+		var storedMarker string
+		diagErr, diagDetail, storedMarker = diagnoseMutatingWithdrawTx(ctx, tx, tenantID, agentID)
+		if diagErr != nil {
+			stored := cancelledBeforeDispatchPrefix + storedMarker + diagDetail
+			if message != "" {
+				stored += ": " + message
+			}
+			if _, err := tx.ExecContext(ctx, `
+				UPDATE typed_agent_commands SET error = $3
+				WHERE tenant_id = $1 AND command_id = $2
+			`, tenantID, commandID, stored); err != nil {
+				_ = tx.Rollback()
+				return false, err
+			}
+		}
+	}
 	if err := tx.Commit(); err != nil {
 		// Still queued as far as anybody knows: the server may take it.
 		return false, err
 	}
-	return withdrawn > 0, nil
+	if withdrawn == 0 {
+		return false, nil
+	}
+	if diagErr != nil {
+		if cause != nil {
+			return true, fmt.Errorf("%w: %w (%s): %w", ErrCommandCancelledBeforeDispatch, diagErr, diagDetail, cause)
+		}
+		return true, fmt.Errorf("%w: %w (%s)", ErrCommandCancelledBeforeDispatch, diagErr, diagDetail)
+	}
+	if cause != nil {
+		return true, fmt.Errorf("%w: %w", ErrCommandCancelledBeforeDispatch, cause)
+	}
+	return true, ErrCommandCancelledBeforeDispatch
+}
+
+// diagnoseMutatingWithdrawTx checks best-effort inside a savepoint whether a
+// withdrawn mutating command on an ONLINE worker was held back by a non-bound
+// (observe-only) worker identity or an unsettled mutating fence, matching the
+// check order in PollBoundForTenant. Offline workers return no diagnosis so
+// callers keep treating them as unreachable. Savepoint isolation guarantees a
+// diagnostic query failure can never abort the command withdrawal.
+func diagnoseMutatingWithdrawTx(ctx context.Context, tx *sql.Tx, tenantID, agentID string) (sentinel error, detail, marker string) {
+	if _, err := tx.ExecContext(ctx, `SAVEPOINT withdraw_diag`); err != nil {
+		return nil, "", ""
+	}
+	rollbackSavepoint := func() {
+		_, _ = tx.ExecContext(ctx, `ROLLBACK TO SAVEPOINT withdraw_diag`)
+		_, _ = tx.ExecContext(ctx, `RELEASE SAVEPOINT withdraw_diag`)
+	}
+	// First confirm the worker is online (heartbeated within StaleAfter) and
+	// read its recorded identity binding + host-key identity state together.
+	var identityBinding, identityState string
+	err := tx.QueryRowContext(ctx, `
+		SELECT COALESCE(btrim(w.capabilities_json->>'identity_binding'), ''), COALESCE(wi.state, '')
+		FROM workers w
+		LEFT JOIN worker_identities wi ON wi.tenant_id = w.tenant_id AND wi.worker_id = w.id
+		WHERE w.tenant_id = $1
+		  AND COALESCE(NULLIF(btrim(w.capabilities_json->>'runtime_agent_id'), ''), w.id) = $2
+		  AND w.approved
+		  AND lower(w.status) NOT IN ('revoked', 'rejected')
+		  AND w.last_seen_at > now() - make_interval(secs => $3)
+		ORDER BY w.last_seen_at DESC
+		LIMIT 1
+	`, tenantID, agentID, guardcompat.StaleAfter.Seconds()).Scan(&identityBinding, &identityState)
+	if errors.Is(err, sql.ErrNoRows) {
+		_, _ = tx.ExecContext(ctx, `RELEASE SAVEPOINT withdraw_diag`)
+		return nil, "", ""
+	}
+	if err != nil {
+		rollbackSavepoint()
+		return nil, "", ""
+	}
+	if identityBinding != controlplane.IdentityBindingHostKey || identityState != controlplane.WorkerIdentityBound {
+		_, _ = tx.ExecContext(ctx, `RELEASE SAVEPOINT withdraw_diag`)
+		reason := "legacy bearer worker without host-key identity"
+		switch {
+		case identityState != "" && identityState != controlplane.WorkerIdentityBound:
+			reason = fmt.Sprintf("worker identity state is %s", identityState)
+		case identityBinding != "" && identityBinding != controlplane.IdentityBindingHostKey:
+			reason = fmt.Sprintf("worker identity binding is %s", identityBinding)
+		}
+		return ErrAgentObserveOnly, reason, withheldObserveOnlyMarker
+	}
+	var blockingID, blockingState string
+	err = tx.QueryRowContext(ctx, `
+		SELECT command_id, state
+		FROM typed_agent_commands
+		WHERE tenant_id = $1 AND agent_id = $2 AND command_family = 'stackkit' AND mutating
+		  AND state IN ('dispatched', 'outcome_unknown')
+		ORDER BY created_at
+		LIMIT 1
+	`, tenantID, agentID).Scan(&blockingID, &blockingState)
+	if err == nil && blockingID != "" {
+		_, _ = tx.ExecContext(ctx, `RELEASE SAVEPOINT withdraw_diag`)
+		return ErrCommandWithheldByMutatingFence, fmt.Sprintf("blocked by command %s (%s)", blockingID, blockingState), withheldByMutatingFenceMarker
+	}
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		rollbackSavepoint()
+		return nil, "", ""
+	}
+	_, _ = tx.ExecContext(ctx, `RELEASE SAVEPOINT withdraw_diag`)
+	return nil, "", ""
 }
 
 func (h *Hub) tenantTx(ctx context.Context, tenantID string) (*sql.Tx, error) {

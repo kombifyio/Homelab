@@ -767,7 +767,10 @@ type wizardRunState struct {
 	addressEnrollment *meenrollment.Enrollment
 	// addressHeld is set while this request holds its homelab in addressRuns.
 	addressHeld bool
-	runID       string
+	// pendingHomeAddress marks a Proxmox VE guest founding run whose guest asks
+	// for its own kombify.me address right after boot before rollout.
+	pendingHomeAddress bool
+	runID              string
 	tenantID    string
 	ownerID     string
 	request     wizardRunRequest

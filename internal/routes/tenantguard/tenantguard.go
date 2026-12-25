@@ -28,6 +28,11 @@ var state struct {
 const (
 	ReasonStackSpecCorrectionRequired = "stackspec_correction_required"
 	StackSpecCorrectionGuidance       = "The owner accepts the corrected settings on the server page first; then repeat this change."
+
+	// ReasonHomeReachOpen: the home switches between "only at home" and its own
+	// address, or that switch did not finish.
+	ReasonHomeReachOpen   = "home_reach_open"
+	HomeReachOpenGuidance = "Wait until the switch is done, or finish it or take it back on the server page; then repeat this change."
 )
 
 // ExecutionRefusal preserves the existing structured403 response for central
@@ -42,6 +47,11 @@ func ExecutionRefusal(err error) *httpx.APIError {
 	if errors.Is(err, controlplane.ErrSettlementPending) {
 		return httpx.NewAPIError(http.StatusConflict, ksapi.ErrCodeConflict, "This server's saved settings wait for the owner's choice to be applied", map[string]any{
 			"reason_code": ReasonStackSpecCorrectionRequired, "retryable": false, "guidance": StackSpecCorrectionGuidance,
+		})
+	}
+	if errors.Is(err, controlplane.ErrHomeReachOpen) {
+		return httpx.NewAPIError(http.StatusConflict, ksapi.ErrCodeConflict, "This home's address is changing, so nothing else changes until that is finished or taken back", map[string]any{
+			"reason_code": ReasonHomeReachOpen, "retryable": true, "guidance": HomeReachOpenGuidance,
 		})
 	}
 	if !errors.Is(err, releasechannel.ErrTenantNotOwned) {

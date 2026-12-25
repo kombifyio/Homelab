@@ -948,7 +948,10 @@ paths:
         Preview and progress of bringing a home back whose managed server is lost. `available` says whether a start is
         possible now and `reason_code` why not. `copy.at` is the copy that would be taken: the newest one that also
         holds the settings and keys of the server. `next` is the one request that continues a started restore; it is
-        absent while there is only something to wait for. `restart` starts the present server again and comes before a
+        absent while there is only something to wait for, and it never names a request Homelab would refuse in this state.
+        While the new server takes no set-up and the restore waits for the owner, `reason_code` is `server_switched_off`,
+        `server_recently_seen` (its set-up has stopped and it has not answered for less than an hour) or `server_starting`
+        (it was just started again); Homelab asks to continue once it answers. `restart` starts the present server again and comes before a
         restore. Reading changes nothing and opens no copy. While the feature flag `home_restore` is off (the default)
         the answer is 409 `restore_unavailable`, except for a home whose restore is open and for one whose server is
         lost while only the owner can open its copies (`owner_holds_key`).
@@ -3154,6 +3157,43 @@ paths:
         "404": { $ref: "#/components/responses/NotFound" }
         "503": { $ref: "#/components/responses/ServiceUnavailable" }
 
+  /api/v1/servers/{serverId}/location:
+    put:
+      operationId: setServerLocation
+      x-kombify-cli: { command: "servers location set", args: [server_id] }
+      x-kombify-mcp: false # an owner declaration made in the app
+      tags: [Servers]
+      summary: Declare whether a self-owned server runs at home or in the cloud
+      description: >-
+        Records the owner's declaration that a self-owned server runs at home
+        (`local`) or in the cloud (`cloud`), updating the server's runtime target
+        so placement and the Homelab wizard treat it accordingly. Servers bound
+        to a managed host or substrate VM lease are refused with 409. Owner only;
+        any other caller gets 404.
+      parameters:
+        - $ref: "#/components/parameters/serverId"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ServerLocationRequest"
+      responses:
+        "200":
+          description: The updated server location
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data: { $ref: "#/components/schemas/ServerLocationResponse" }
+                  meta: { $ref: "#/components/schemas/ResponseMeta" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "409": { $ref: "#/components/responses/Conflict" }
+        "503": { $ref: "#/components/responses/ServiceUnavailable" }
+
   /api/v1/servers/{serverId}/maintenance-window:
     put:
       operationId: setServerMaintenanceWindow
@@ -4171,6 +4211,94 @@ paths:
         "409": { $ref: "#/components/responses/Conflict" }
         "503": { $ref: "#/components/responses/ServiceUnavailable" }
 
+  /api/v1/servers/{serverId}/home-reach:
+    get:
+      operationId: getServerHomeReach
+      x-kombify-cli: { command: "servers home-reach show", args: [server_id] }
+      x-kombify-mcp:
+        title: Show whether the home on an owned server is reached only at home or also on the go
+        toolName: get_server_home_reach
+        resourceBinding: { argument: server_id, dimension: homelab.server, required: true }
+        requiredCapability: homelab.inventory.read
+        annotations: { readOnlyHint: true, idempotentHint: true, destructiveHint: false, openWorldHint: false }
+      tags: [Servers]
+      summary: Read where the home on an owned server is reached
+      description: >-
+        `reach` is `home` for a home that is reached only in its own network and
+        `away` for one with a kombify.me address of its own; `address` names
+        its domain. `change` is the last switch between the two: `running`,
+        `done` (told for an hour),
+        `not_changed` (the home is as it was), `unfinished` or `way_in_missing`
+        (the home runs at its new address and nothing leads to it from outside
+        yet). `support` is `not_applicable` for every home that cannot be
+        switched: only a Basement on one server without an own domain can,
+        `update_required` until its Guard advertises `stackkit.home-reach.v1`
+        and `offline` without a current connection. Responses are private and
+        must not be cached.
+      parameters:
+        - $ref: "#/components/parameters/serverId"
+      responses:
+        "200":
+          description: Where the home is reached and what became of the last switch
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data: { $ref: "#/components/schemas/ServerHomeReach" }
+                  meta: { $ref: "#/components/schemas/ResponseMeta" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "503": { $ref: "#/components/responses/ServiceUnavailable" }
+    post:
+      operationId: changeServerHomeReach
+      x-kombify-cli: { command: "servers home-reach change", args: [server_id] }
+      x-kombify-confirmation: "This operation gives the home another address. The home restarts for it, every browser is opened once at home at the new address, and a home reached on the go can be opened by anyone on the internet, behind its sign-in."
+      x-kombify-mcp: false # the person's own decision to put the home on the internet; not an agent right (GUARD-PRIVILEGES.md, authority table)
+      tags: [Servers]
+      summary: Switch the home between "only at home" and its own kombify.me address
+      description: >-
+        The person's own sign-in only: an agent, a delegated token or a bearer
+        token gets 403 `owner_session_required`. Requires ownership of the server
+        and `owner_approved`. The passkeys stay the same. Going `away` needs the
+        address confirmed. With a kombify account the first request answers 409
+        `wizard_address_confirmation_required` with `address_confirmation`, like
+        the creation of a homelab, and is repeated with `address_enrollment`.
+        Without one the owner first confirms the address by mail
+        (`changeServerHomeAddress`) and names its `email` here; until then 409
+        `home_address_unconfirmed`. The switch runs as one job. When it did not
+        finish, the same request goes on with it, and the other `target` takes it
+        back; that asks neither for the address nor for a mail again. `give_up`
+        says that only this is meant, so nothing starts when no switch is open.
+        Until a switch is done or taken back, every other change of the homelab
+        answers 409 `home_reach_open`. Other 409 `reason_code`s are
+        update_required, offline, not_applicable, home_reach_running,
+        home_reach_unchanged, home_busy, wizard_address_email_missing and
+        wizard_install_zone_refused.
+      parameters:
+        - $ref: "#/components/parameters/serverId"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ServerHomeReachRequest"
+      responses:
+        "202":
+          description: The switch runs
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data: { $ref: "#/components/schemas/ServerHomeReach" }
+                  meta: { $ref: "#/components/schemas/ResponseMeta" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "409": { $ref: "#/components/responses/Conflict" }
+        "503": { $ref: "#/components/responses/ServiceUnavailable" }
   /api/v1/servers/{serverId}/home-address:
     get:
       operationId: getServerHomeAddress
@@ -5483,9 +5611,10 @@ paths:
       description: >-
         Returns the newest page that `request_service_logs` collected for this
         service and cursor: `queued` or `running` while the node is still
-        collecting it, `completed` with redacted entries and `next_cursor`, or
-        `empty` when no page was requested yet. Reading never contacts the
-        node.
+        collecting it, `completed` with redacted entries and `next_cursor`,
+        `failed` when that collection ended without a page (`get_job` with its
+        `job_id` says why), or `empty` when no page was requested yet. Reading
+        never contacts the node.
       parameters:
         - $ref: "#/components/parameters/serviceId"
         - name: limit
@@ -8234,6 +8363,10 @@ paths:
                   type: string
                   enum: [install, reinstall-guard]
                   default: install
+                environment_class:
+                  type: string
+                  enum: [local, cloud]
+                  description: Optional owner declaration of whether the enrolled server runs at home (`local`) or in the cloud (`cloud`).
       responses:
         "200":
           description: Install command
@@ -11742,6 +11875,62 @@ paths:
                     properties:
                       success: { type: boolean }
                       message: { type: string }
+                      error: { type: string }
+                  meta: { $ref: "#/components/schemas/ResponseMeta" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "503": { $ref: "#/components/responses/ServiceUnavailable" }
+
+  /api/v1/wizard/remote/connect:
+    post:
+      operationId: connectWizardRemoteServer
+      tags: [Stacks]
+      summary: Connect a server over SSH before a homelab is created on it
+      description: >-
+        Installs the kombify program on the server with the given SSH sign-in and
+        waits until the server registered itself; no homelab is created. The
+        creation of a homelab with its own kombify.me address needs this first,
+        because the server itself asks for that address. The person's own sign-in
+        only: an agent gets 403. The credential is a kombify Vault node access
+        item (`ssh_wallet_item_id`, bound to the host) or, on deployments that
+        read the built-in kombify Vault, the label of a stored SSH key. This
+        contract accepts no password or private key. A connection that did not
+        come about answers 200 with `success: false`, a `reason_code` and the
+        error.
+      x-kombify-cli: { command: "wizard remote connect" }
+      x-kombify-confirmation: "This operation signs in to the server over SSH and installs the kombify program on it; the server then belongs to this account."
+      x-kombify-mcp: false # the person's own decision which machine joins the account; an agent creates through a wizard run
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [host, user]
+              properties:
+                host: { type: string, minLength: 1 }
+                port: { type: integer, minimum: 1, maximum: 65535, default: 22 }
+                user: { type: string, minLength: 1 }
+                auth_method: { type: string, enum: [ssh-key, password], default: ssh-key }
+                ssh_wallet_item_id: { type: string, pattern: "^itm_[a-z2-7]{26}$", description: kombify Vault node access item holding the SSH key or password. }
+                ssh_key_label: { type: string, description: Label of a stored SSH key; only on deployments that read the built-in kombify Vault. }
+      responses:
+        "200":
+          description: The connected server, or why it did not connect
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data:
+                    type: object
+                    required: [success]
+                    properties:
+                      success: { type: boolean }
+                      server_id: { type: string, description: The server that registered itself. }
+                      reason_code: { type: string }
                       error: { type: string }
                   meta: { $ref: "#/components/schemas/ResponseMeta" }
         "400": { $ref: "#/components/responses/BadRequest" }
@@ -16846,8 +17035,9 @@ components:
             protected: everything was read, is current and works. incomplete: at
             least one thing is missing and `reasons` names every one. unknown:
             nothing is known to be missing, but something could not be read; never
-            say protected then. setting_up: the home is still being set up or is
-            coming back on another server, which says nothing about its protection.
+            say protected then. setting_up: the home is still being set up, is
+            coming back on another server or waits for its first backup there, which
+            says nothing about its protection.
             A server that is switched off changes nothing while its last backup,
             restore test and copy are recent enough; `server_off` comes only when
             one of them is too old or was never known.
@@ -16861,7 +17051,7 @@ components:
             properties:
               code:
                 type: string
-                enum: [setup_running, home_restore_running, server_missing, server_off, backup_blocked, backup_missing, backup_failed, backup_overdue, recovery_key_missing, remote_copy_missing, remote_copy_failed, remote_copy_overdue, drive_disconnected, drive_copy_overdue, photos_not_backed_up, restore_test_failed, restore_test_overdue, restore_test_no_room, restore_test_server_off, restore_test_missing, restore_test_not_available, backup_unknown, restore_test_unknown, photos_unknown, remote_copy_unknown]
+                enum: [setup_running, home_restore_running, first_backup_pending, server_missing, server_off, backup_blocked, backup_missing, backup_failed, backup_overdue, recovery_key_missing, remote_copy_missing, remote_copy_failed, remote_copy_overdue, drive_disconnected, drive_copy_overdue, photos_not_backed_up, restore_test_failed, restore_test_overdue, restore_test_no_room, restore_test_server_off, restore_test_server_unconfirmed, restore_test_missing, backup_unknown, restore_test_unknown, photos_unknown, remote_copy_unknown]
               handled_by: { type: string, enum: [person, kombify], description: Who settles it. For kombify nobody has to do anything. }
               server_id: { type: string }
               server_name: { type: string }
@@ -17893,6 +18083,19 @@ components:
           properties:
             required: { type: boolean }
             code: { type: string, enum: [guard_binding_repair_required] }
+        home_names:
+          type: object
+          description: >-
+            The names the home on this server opens under; absent until the Guard has seen a home. With an
+            `address` the home is used only at home: the DNS server at that address alone knows the names and
+            the home's own root certificate vouches for them, so every device needs both once, from
+            `http://<address>/device/setup`.
+          required: [domain]
+          properties:
+            domain: { type: string }
+            address: { type: string, description: The site address of the home's DNS server. }
+            sign_in_host: { type: string, description: The sign-in host where it lies outside the domain. }
+            ca_sha256: { type: string, description: "SHA-256 of the home's root certificate, lower-case hex." }
         guard_operations:
           type: object
           description: The Guard's durable operation journal health. `durable` is true only while the journal is writable and nothing is unresolved.
@@ -18435,6 +18638,41 @@ components:
         recoverable: { type: boolean }
         failure_code: { type: string }
         running: { type: boolean }
+    ServerHomeReach:
+      type: object
+      required: [server_id, support]
+      properties:
+        server_id: { type: string }
+        support: { type: string, enum: [available, update_required, offline, not_applicable] }
+        reach: { type: string, enum: [home, away] }
+        address: { type: string, description: "<base>.kombify.me, or lab.home for a home reached only in its own network" }
+        confirmed_by: { type: string, enum: [account, mail], description: How the owner confirms an address for the home }
+        change:
+          type: object
+          required: [job_id, target, state]
+          properties:
+            job_id: { type: string }
+            target: { type: string, enum: [home, away] }
+            state: { type: string, enum: [running, done, not_changed, unfinished, way_in_missing] }
+            gives_up: { type: boolean, description: "This switch takes an earlier one back, so it can only be finished" }
+            reason_code: { type: string, description: Why the switch got no further; absent when nothing is wrong }
+    ServerHomeReachRequest:
+      type: object
+      required: [target, owner_approved]
+      additionalProperties: false
+      properties:
+        target: { type: string, enum: [home, away] }
+        owner_approved: { type: boolean }
+        give_up: { type: boolean, description: "Only takes a switch back that did not finish; without one nothing starts" }
+        address_enrollment:
+          type: object
+          additionalProperties: false
+          required: [ref]
+          description: The enrollment the person's client confirmed at kombify Me
+          properties:
+            id: { type: string }
+            ref: { type: string }
+        email: { type: string, format: email, description: The address the mail was confirmed with on a Homelab without a kombify account }
     ServerHomeAddress:
       type: object
       required: [server_id, support]
@@ -18454,7 +18692,7 @@ components:
       required: [action, owner_approved]
       additionalProperties: false
       properties:
-        action: { type: string, enum: [request, open, withdraw] }
+        action: { type: string, enum: [request, open, withdraw, home_only] }
         owner_approved: { type: boolean }
         email: { type: string, format: email, description: Only for a request }
         homelab_name: { type: string, description: Only for a request; the address is built from it }
@@ -18715,6 +18953,26 @@ components:
           type: [string, "null"]
           enum: [always-on, part-time, unknown, null]
           description: always-on or part-time confirms; unknown or null withdraws the confirmation.
+
+    ServerLocationRequest:
+      type: object
+      additionalProperties: false
+      required: [environment_class]
+      properties:
+        environment_class:
+          type: string
+          enum: [local, cloud]
+          description: Whether the self-owned server runs at home (`local`) or in the cloud (`cloud`).
+
+    ServerLocationResponse:
+      type: object
+      additionalProperties: false
+      required: [server_id, environment_class, offering]
+      properties:
+        server_id: { type: string }
+        environment_class: { type: string, enum: [local, cloud, unknown] }
+        offering: { type: string }
+        evidence_ref: { type: string }
 
     GuardPublicReachRequest:
       type: object
@@ -20284,7 +20542,7 @@ components:
       properties:
         service_id: { type: string }
         job_id: { type: string }
-        status: { type: string, enum: [queued, running, completed, empty] }
+        status: { type: string, enum: [queued, running, completed, failed, empty] }
         entries:
           type: array
           maxItems: 200
@@ -21766,6 +22024,16 @@ components:
         revision: { type: integer, format: int64, minimum: 1 }
         mode: { type: string, enum: [custom-domain] }
         domain: { type: string }
+        additional_domains:
+          type: array
+          description: Custom domains served beside the homelab's fixed primary address (D-2026-12-16-07).
+          items:
+            type: object
+            required: [domain, provenance]
+            properties:
+              domain: { type: string }
+              provenance:
+                $ref: "#/components/schemas/StackRoutingProvenance"
         provenance:
           $ref: "#/components/schemas/StackRoutingProvenance"
         expectations:

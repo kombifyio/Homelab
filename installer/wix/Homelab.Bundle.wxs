@@ -6,11 +6,13 @@
   Burn takes the bundle's scope from that MSI: the per-user bundle (the default
   setup) registers in HKCU and never elevates; the -Machine bundle is per machine.
   InstallRoot is [LocalAppDataFolder]Programs\ or [ProgramFiles6432Folder].
+  The package with a kombify account and the one without have one name. A PC with both tells them apart by the
+  publisher in the list of installed apps, and the setup window says it under its title.
 -->
 <Wix xmlns="http://wixtoolset.org/schemas/v4/wxs"
      xmlns:bal="http://wixtoolset.org/schemas/v4/wxs/bal">
   <Bundle
-    Name="Homelab Runtime Desktop Client $(var.DesktopEditionName)"
+    Name="Homelab Runtime"
     Manufacturer="kombify"
     Version="$(var.HomelabVersion)"
     UpgradeCode="$(var.BundleUpgradeCode)"
@@ -18,8 +20,9 @@
     <BootstrapperApplication>
       <bal:WixStandardBootstrapperApplication
         Theme="hyperlinkLicense"
+        ThemeFile="$(sys.SOURCEFILEDIR)theme\thm.xml"
+        LogoFile="$(sys.SOURCEFILEDIR)theme\logo.png"
         LicenseUrl="https://github.com/kombifyio/Homelab/blob/main/LICENSING.md"
-        SuppressOptionsUI="yes"
         LaunchTarget="$(var.InstallRoot)kombify\$(var.InstallDirectoryName)\kombify-homelab-client.exe"
         LaunchWorkingFolder="$(var.InstallRoot)kombify\$(var.InstallDirectoryName)" />
       <!-- The setup follows the Windows display languages: Burn looks for <LCID>\thm.wxl of the person's language, then
@@ -42,9 +45,63 @@
       <Payload Id="SetupTextsHindi57" Name="57\thm.wxl" SourceFile="$(sys.SOURCEFILEDIR)loc\hi-in.wxl" />
       <Payload Name="2052\thm.wxl" SourceFile="$(sys.SOURCEFILEDIR)loc\zh-cn.wxl" />
       <Payload Id="SetupTextsChinese4" Name="4\thm.wxl" SourceFile="$(sys.SOURCEFILEDIR)loc\zh-cn.wxl" />
+      <Payload Id="SetupThemeArabic1025" Name="1025\thm.xml" SourceFile="$(var.ArabicTheme)" />
+      <Payload Id="SetupThemeArabic1" Name="1\thm.xml" SourceFile="$(var.ArabicTheme)" />
+      <Payload Id="SetupThemeChinese2052" Name="2052\thm.xml" SourceFile="$(var.ChineseTheme)" />
+      <Payload Id="SetupThemeChinese4" Name="4\thm.xml" SourceFile="$(var.ChineseTheme)" />
+      <Payload Name="primary.png" SourceFile="$(sys.SOURCEFILEDIR)theme\primary.png" />
+      <Payload Name="primary-hover.png" SourceFile="$(sys.SOURCEFILEDIR)theme\primary-hover.png" />
+      <Payload Name="primary-pressed.png" SourceFile="$(sys.SOURCEFILEDIR)theme\primary-pressed.png" />
+      <Payload Name="primary-focus.png" SourceFile="$(sys.SOURCEFILEDIR)theme\primary-focus.png" />
+      <Payload Name="secondary.png" SourceFile="$(sys.SOURCEFILEDIR)theme\secondary.png" />
+      <Payload Name="secondary-hover.png" SourceFile="$(sys.SOURCEFILEDIR)theme\secondary-hover.png" />
+      <Payload Name="secondary-pressed.png" SourceFile="$(sys.SOURCEFILEDIR)theme\secondary-pressed.png" />
+      <Payload Name="secondary-focus.png" SourceFile="$(sys.SOURCEFILEDIR)theme\secondary-focus.png" />
+      <Payload Name="progress.png" SourceFile="$(sys.SOURCEFILEDIR)theme\progress.png" />
     </BootstrapperApplication>
+
+    <!-- The list of installed apps shows name, publisher and version: the publisher says which of the two it is, in
+         the language of the setup. -->
+<?if $(var.DesktopEdition) = Cloud ?>
+    <Variable Name="HomelabAccount" Type="numeric" Value="1" />
+    <?define PublisherEnglish = "kombify (with account)" ?>
+    <?define PublisherGerman = "kombify (mit Konto)" ?>
+    <?define PublisherSpanish = "kombify (con cuenta)" ?>
+    <?define PublisherFrench = "kombify (avec compte)" ?>
+    <?define PublisherArabic = "kombify (مع حساب)" ?>
+    <?define PublisherHindi = "kombify (खाते के साथ)" ?>
+    <?define PublisherChinese = "kombify（使用账户）" ?>
+<?else?>
+    <Variable Name="HomelabAccount" Type="numeric" Value="0" />
+    <?define PublisherEnglish = "kombify (without an account)" ?>
+    <?define PublisherGerman = "kombify (ohne Konto)" ?>
+    <?define PublisherSpanish = "kombify (sin cuenta)" ?>
+    <?define PublisherFrench = "kombify (sans compte)" ?>
+    <?define PublisherArabic = "kombify (بدون حساب)" ?>
+    <?define PublisherHindi = "kombify (बिना खाते के)" ?>
+    <?define PublisherChinese = "kombify（无需账户）" ?>
+<?endif?>
+    <SetVariable Id="PublisherEnglish" Variable="WixBundleManufacturer" Type="string" Value="$(var.PublisherEnglish)" />
+    <SetVariable Id="PublisherGerman" Variable="WixBundleManufacturer" Type="string" Value="$(var.PublisherGerman)" Condition="WixStdBALanguageId = 1031" After="PublisherEnglish" />
+    <SetVariable Id="PublisherSpanish" Variable="WixBundleManufacturer" Type="string" Value="$(var.PublisherSpanish)" Condition="WixStdBALanguageId = 3082" After="PublisherGerman" />
+    <SetVariable Id="PublisherFrench" Variable="WixBundleManufacturer" Type="string" Value="$(var.PublisherFrench)" Condition="WixStdBALanguageId = 1036" After="PublisherSpanish" />
+    <SetVariable Id="PublisherArabic" Variable="WixBundleManufacturer" Type="string" Value="$(var.PublisherArabic)" Condition="WixStdBALanguageId = 1025" After="PublisherFrench" />
+    <SetVariable Id="PublisherHindi" Variable="WixBundleManufacturer" Type="string" Value="$(var.PublisherHindi)" Condition="WixStdBALanguageId = 1081" After="PublisherArabic" />
+    <SetVariable Id="PublisherChinese" Variable="WixBundleManufacturer" Type="string" Value="$(var.PublisherChinese)" Condition="WixStdBALanguageId = 2052" After="PublisherHindi" />
+    <!-- Why the package refuses, in the language of the setup; the package shows this sentence itself. -->
+    <Variable Name="HomelabForAllUsersText" Type="string" Value="Homelab Runtime is already installed for all users on this PC. Use that installation, or ask the administrator to remove it first." />
+    <SetVariable Id="ForAllUsersTextGerman" Variable="HomelabForAllUsersText" Type="string" Value="Homelab Runtime ist auf diesem PC schon für alle Benutzer installiert. Nutze diese Installation oder bitte den Administrator, sie zuerst zu entfernen." Condition="WixStdBALanguageId = 1031" />
+    <SetVariable Id="ForAllUsersTextSpanish" Variable="HomelabForAllUsersText" Type="string" Value="Homelab Runtime ya está instalado para todos los usuarios de este equipo. Usa esa instalación o pide al administrador que la quite primero." Condition="WixStdBALanguageId = 3082" />
+    <SetVariable Id="ForAllUsersTextFrench" Variable="HomelabForAllUsersText" Type="string" Value="Homelab Runtime est déjà installé pour tous les utilisateurs de ce PC. Utilisez cette installation ou demandez à l’administrateur de la supprimer d’abord." Condition="WixStdBALanguageId = 1036" />
+    <SetVariable Id="ForAllUsersTextArabic" Variable="HomelabForAllUsersText" Type="string" Value="Homelab Runtime مثبّت بالفعل لجميع المستخدمين على هذا الكمبيوتر. استخدم ذلك التثبيت أو اطلب من المسؤول إزالته أولًا." Condition="WixStdBALanguageId = 1025" />
+    <SetVariable Id="ForAllUsersTextHindi" Variable="HomelabForAllUsersText" Type="string" Value="Homelab Runtime इस कंप्यूटर पर सभी उपयोगकर्ताओं के लिए पहले से इंस्टॉल है। उसी को इस्तेमाल करें, या व्यवस्थापक से पहले उसे हटाने को कहें।" Condition="WixStdBALanguageId = 1081" />
+    <SetVariable Id="ForAllUsersTextChinese" Variable="HomelabForAllUsersText" Type="string" Value="这台电脑上已为所有用户安装 Homelab Runtime。请使用该安装，或先请管理员将其删除。" Condition="WixStdBALanguageId = 2052" />
     <Chain>
-      <MsiPackage SourceFile="$(var.MsiPath)" />
+      <MsiPackage SourceFile="$(var.MsiPath)">
+        <!-- 4: a person sits in front of the setup window. The removal asks for the firewall rules only then. -->
+        <MsiProperty Name="KOMBIFY_SETUP_UI" Value="[WixBundleUILevel]" />
+        <MsiProperty Name="KOMBIFY_FOR_ALL_USERS_TEXT" Value="[HomelabForAllUsersText]" />
+      </MsiPackage>
     </Chain>
   </Bundle>
 </Wix>

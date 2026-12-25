@@ -21,6 +21,7 @@ import {
   mintJoinWizardIdempotencyKey,
   mintStackCreationIdempotencyKey,
 } from "#lib/wizard/idempotency-keys.js";
+import { connectedServerId } from "#lib/wizard/connected-server.js";
 import {
   buildExtendRunRequest,
   buildFoundRunRequest,
@@ -72,8 +73,10 @@ function requestFor(
     case "found":
       return buildFoundRunRequest(
         config,
-        target.existingServerId,
+        // Without a chosen server it is the one Create connected, if any.
+        target.existingServerId || connectedServerId(config) || undefined,
         Boolean(process.asksPlatformServices && !process.focusGoal),
+        !process.reusesOwner,
       );
     case "none":
       throw new Error(`The process ${process.key} starts no run.`);

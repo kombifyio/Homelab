@@ -75,6 +75,17 @@ type HostMaintenanceFacts struct {
 	HostMaintenance     bool   `json:"host_maintenance"`
 }
 
+// HomeNames is what a device needs to open a home whose names only the home's
+// own DNS server knows and only its own certificate authority vouches for.
+// StackKits writes both facts into the access manifest of such a home alone.
+type HomeNames struct {
+	// Address is the site address of the home's DNS server and of its device
+	// setup page.
+	Address string `json:"address"`
+	// CASHA256 is the fingerprint of the home's root certificate, lower-case hex.
+	CASHA256 string `json:"ca_sha256"`
+}
+
 // Snapshot is the existing worker inventory wire contract plus optional
 // StackKit identity fields. Older control planes safely ignore the latter.
 type Snapshot struct {
@@ -97,6 +108,7 @@ type Snapshot struct {
 	StackKitMode     string          `json:"stackkit_mode,omitempty"`
 	Domain           string          `json:"domain,omitempty"`
 	SignInOriginURL  string          `json:"sign_in_origin_url,omitempty"`
+	HomeNames        *HomeNames      `json:"home_names,omitempty"`
 	ManifestObserved bool            `json:"manifest_observed"`
 	// ManifestServiceCount is the number of services the access manifest
 	// declares, before probing. It lets the control plane distinguish "the
@@ -789,6 +801,7 @@ func (c *SystemCollector) collectManifestServices(ctx context.Context, snapshot 
 	snapshot.StackKitMode = strings.TrimSpace(manifest.Mode)
 	snapshot.Domain = strings.TrimSpace(manifest.Domain)
 	snapshot.SignInOriginURL = strings.TrimSpace(manifest.SignInOriginURL)
+	snapshot.HomeNames = manifest.homeNames()
 	if len(manifest.Services) == 0 {
 		return snapshot, nil
 	}
@@ -808,7 +821,7 @@ func (c *SystemCollector) collectManifestServices(ctx context.Context, snapshot 
 		go func() {
 			defer group.Done()
 			for index := range jobs {
-				service, ok := c.probeService(probeCtx, manifest.Services[index], snapshot.StackKitVersion)
+				service, ok := c.probeService(probeCtx, manifest.Services[index], manifest, snapshot.StackKitVersion)
 				results[index] = probeResult{service: service, ok: ok}
 			}
 		}()
@@ -1004,8 +1017,27 @@ type accessManifest struct {
 	Mode            string                         `json:"mode"`
 	Domain          string                         `json:"domain"`
 	SignInOriginURL string                         `json:"signInOriginUrl"`
+	ClientTrust     *accessManifestClientTrust     `json:"clientTrust"`
 	Services        []accessManifestService        `json:"services"`
 	RuntimeServices []accessManifestRuntimeService `json:"runtime_services"`
+}
+
+type accessManifestClientTrust struct {
+	CAFingerprint   string `json:"caFingerprint"`
+	ResolverAddress string `json:"resolverAddress"`
+}
+
+// homeNames is nil for a home that opens under public names and certificates.
+func (m accessManifest) homeNames() *HomeNames {
+	if m.ClientTrust == nil {
+		return nil
+	}
+	fingerprint, ok := strings.CutPrefix(strings.TrimSpace(m.ClientTrust.CAFingerprint), "SHA256:")
+	address := strings.TrimSpace(m.ClientTrust.ResolverAddress)
+	if !ok || address == "" {
+		return nil
+	}
+	return &HomeNames{Address: address, CASHA256: strings.ToLower(strings.ReplaceAll(fingerprint, ":", ""))}
 }
 
 type accessManifestService struct {
@@ -1071,7 +1103,33 @@ func readFirstAccessManifest(paths []string, read func(string) ([]byte, error)) 
 	return accessManifest{}, os.ErrNotExist
 }
 
-func (c *SystemCollector) probeService(ctx context.Context, observed accessManifestService, stackKitVersion string) (Service, bool) {
+// ownName reports whether hostname is one of this home: its domain, a name under
+// it or the address it signs people in at.
+func (m accessManifest) ownName(hostname string) bool {
+	name := func(value string) string {
+		return strings.ToLower(strings.TrimSuffix(strings.TrimSpace(value), "."))
+	}
+	hostname = name(hostname)
+	if domain := name(m.Domain); domain != "" && (hostname == domain || strings.HasSuffix(hostname, "."+domain)) {
+		return true
+	}
+	signIn, err := url.Parse(strings.TrimSpace(m.SignInOriginURL))
+	return err == nil && signIn.Hostname() != "" && hostname == name(signIn.Hostname())
+}
+
+// personURL is the address a person opens service at. A passkey works only at
+// the address the home signs people in at, so its Pocket ID opens there and not
+// at its other name in the home.
+func (m accessManifest) personURL(service accessManifestService, probed *url.URL) string {
+	signIn, err := url.Parse(strings.TrimSpace(m.SignInOriginURL))
+	if err == nil && signIn.Scheme == "https" && signIn.Host != "" && signIn.User == nil &&
+		strings.NewReplacer("-", "", "_", "", " ", "").Replace(strings.ToLower(firstNonEmpty(service.Key, service.Name))) == "pocketid" {
+		return signIn.String()
+	}
+	return probed.String()
+}
+
+func (c *SystemCollector) probeService(ctx context.Context, observed accessManifestService, manifest accessManifest, stackKitVersion string) (Service, bool) {
 	rawURL := strings.TrimSpace(observed.URL)
 	parsed, err := url.Parse(rawURL)
 	if err != nil || parsed.Host == "" || parsed.User != nil || (parsed.Scheme != "http" && parsed.Scheme != "https") {
@@ -1084,13 +1142,21 @@ func (c *SystemCollector) probeService(ctx context.Context, observed accessManif
 	req, err := http.NewRequestWithContext(reqCtx, http.MethodGet, parsed.String(), nil)
 	if err == nil {
 		client := c.probeClient
-		if net.ParseIP(parsed.Hostname()) == nil && endpointVisibility(parsed.Hostname()) == "local" {
+		// Not every part of a home is published, and one that is not would read as
+		// broken from the internet, so the home's own router is asked first.
+		if net.ParseIP(parsed.Hostname()) == nil && (endpointVisibility(parsed.Hostname()) == "local" || manifest.ownName(parsed.Hostname())) {
 			client = c.routerClient
 		}
 		resp, probeErr := client.Do(req)
-		if probeErr != nil && client != c.probeClient {
-			// No router on this host: the name may belong to another server.
-			resp, probeErr = c.probeClient.Do(req)
+		if client != c.probeClient && (probeErr != nil || resp.StatusCode == http.StatusNotFound) {
+			// No router on this host, or one that does not know the name: it may
+			// belong to another server.
+			if other, otherErr := c.probeClient.Do(req); otherErr == nil {
+				if probeErr == nil {
+					_ = resp.Body.Close()
+				}
+				resp, probeErr = other, nil
+			}
 		}
 		if probeErr == nil {
 			_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4<<10))
@@ -1115,8 +1181,9 @@ func (c *SystemCollector) probeService(ctx context.Context, observed accessManif
 	health["status"] = status
 	key := firstNonEmpty(observed.Key, observed.Name)
 	name := firstNonEmpty(observed.DisplayName, observed.Name, key)
+	opened := manifest.personURL(observed, parsed)
 	endpoint := Endpoint{
-		URL:        parsed.String(),
+		URL:        opened,
 		Visibility: endpointVisibility(parsed.Hostname()),
 		Provenance: "stackkit-access-manifest",
 		Kind:       "web",
@@ -1130,7 +1197,7 @@ func (c *SystemCollector) probeService(ctx context.Context, observed accessManif
 		Name:            name,
 		Status:          status,
 		Source:          serviceregistry.SourceStackKitsInventory,
-		URL:             parsed.String(),
+		URL:             opened,
 		Instance:        "default",
 		StackKitVersion: stackKitVersion,
 		DesiredState:    strings.ToLower(strings.TrimSpace(observed.DesiredState)),

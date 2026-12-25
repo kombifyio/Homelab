@@ -12,6 +12,8 @@ import (
 	"path/filepath"
 	"strings"
 
+	"golang.org/x/mod/semver"
+
 	"github.com/kombifyio/homelab/pkg/api/agentpb"
 	"github.com/kombifyio/homelab/pkg/nodehome"
 	"github.com/kombifyio/homelab/pkg/stackkitcommand"
@@ -30,51 +32,147 @@ func (executor *StackKitExecutor) WithOperationsPath(path string) *StackKitExecu
 	}
 }
 
-// stackKitRefreshesOperationsDigest reports the removals. They run against the
-// setup the server already has and carry no Inventory from Core, so after a
-// Guard update the Inventory still names the digest of the previous operations
-// executable and the removal is refused. Every other command either brings a
-// fresh Inventory or must read the one its plan was generated from unchanged.
-func stackKitRefreshesOperationsDigest(command *agentpb.StackKitCommand) bool {
-	if command == nil || len(command.InventoryJson) != 0 {
-		return false
+// lastFixedOperationsDigestRelease is the last StackKits release that knows only
+// the operations executable its plan was generated with: Backup, Plan and Apply
+// refuse a home whose Inventory names a newer one, and an upgrade or a return
+// runs with the digest from before the Guard's update. Later releases take the
+// digest from the workspace Inventory and keep the plan.
+const lastFixedOperationsDigestRelease = "v0.70.14"
+
+var errStaleOperationsDigest = errors.New("the server's StackKits command is too old for this update, because the Homelab Guard on the server was updated since the last one; nothing was changed. Homelab installs a newer command with a later StackKits release; start the update again then")
+
+// stackKitReadsCurrentOperationsDigest reports whether the release accepts a
+// workspace Inventory whose operations executable is newer than the plan.
+func stackKitReadsCurrentOperationsDigest(release string) bool {
+	release = "v" + strings.TrimPrefix(strings.TrimSpace(release), "v")
+	return semver.IsValid(release) && semver.Compare(release, lastFixedOperationsDigestRelease) > 0
+}
+
+// settleOperationsDigest brings the operations executable digest in the
+// workspace Inventory up to this Guard before the pinned release runs command.
+// Every update of the Guard replaces that executable, and StackKits refuses to
+// bind one the Inventory does not name.
+//
+// It holds for every operation on a workspace, whatever it is: an operation
+// that only reads leaves the home with the digest the next one needs. Left out
+// are the two that install an Inventory of their own (InventoryJson, and the
+// admitted one of a member's join, which refuses any other), and the check of
+// the home's address, which runs nothing. Host operations have no workspace.
+func (executor *StackKitExecutor) settleOperationsDigest(workDir, release string, command *agentpb.StackKitCommand) error {
+	if command == nil || len(command.InventoryJson) != 0 || command.HomeReach == stackkitcommand.HomeReachCheck ||
+		command.Operation == agentpb.StackKitOperation_STACKKIT_OPERATION_FEDERATION_HANDOFF &&
+			command.HandoffStep == stackkitcommand.HandoffMemberJoin {
+		return nil
 	}
-	return command.Operation == agentpb.StackKitOperation_STACKKIT_OPERATION_REMOVE ||
+	if stackKitReadsCurrentOperationsDigest(release) || stackKitRefreshesFixedOperationsDigest(command) {
+		return executor.refreshOperationsExecutableDigest(workDir)
+	}
+	if command.Operation != agentpb.StackKitOperation_STACKKIT_OPERATION_UPGRADE || command.DryRun {
+		return nil
+	}
+	resume, err := approvedStackKitUpgradeResume(workDir, command)
+	if err != nil {
+		return err
+	}
+	if resume.forward != nil && stackKitReadsCurrentOperationsDigest(resume.release) {
+		// The newer release generates and applies from the refreshed Inventory.
+		return executor.refreshOperationsExecutableDigest(workDir)
+	}
+	refreshed, err := executor.inventoryWithCurrentOperationsDigest(workDir)
+	if err != nil {
+		return err
+	}
+	if refreshed != nil {
+		// Its Apply, or the one of the return, would be refused after the
+		// applications were stopped for it, and leave the home unfinished.
+		return errStaleOperationsDigest
+	}
+	return nil
+}
+
+// stackKitRefreshesFixedOperationsDigest reports the operations that run with a
+// refreshed digest on every release: the removals read past the plan's one, and
+// the change of the home's address generates its setup anew.
+func stackKitRefreshesFixedOperationsDigest(command *agentpb.StackKitCommand) bool {
+	return stackkitcommand.IsHomeReachOperation(command.Operation) ||
+		command.Operation == agentpb.StackKitOperation_STACKKIT_OPERATION_REMOVE ||
 		command.Operation == agentpb.StackKitOperation_STACKKIT_OPERATION_FEDERATION_HANDOFF &&
 			command.HandoffStep == stackkitcommand.HandoffMemberWorkloadRemove
+}
+
+// OperationsPath is the privileged operations executable this Guard manages, or
+// empty.
+func (executor *StackKitExecutor) OperationsPath() string {
+	if executor == nil {
+		return ""
+	}
+	return executor.operationsPath
+}
+
+// RefreshHomeOperationsDigest brings the digest in the home at workDir up to
+// this Guard without a StackKits command, for what runs there on its own, such
+// as the backup timer. Only a release that keeps the plan for it gets that
+// (stackKitReadsCurrentOperationsDigest). hold must keep StackKits commands off
+// the home until its release; it is asked only when there is something to write.
+func (executor *StackKitExecutor) RefreshHomeOperationsDigest(workDir string, hold func() (release func(), err error)) error {
+	if executor.OperationsPath() == "" || !stackKitReadsCurrentOperationsDigest(executor.InstalledReleaseVersion()) {
+		return nil
+	}
+	if refreshed, err := executor.inventoryWithCurrentOperationsDigest(workDir); err != nil || refreshed == nil {
+		return err
+	}
+	release, err := hold()
+	if err != nil {
+		return err
+	}
+	defer release()
+	return executor.refreshOperationsExecutableDigest(workDir)
 }
 
 // refreshOperationsExecutableDigest updates only
 // executionChannels.*.operationsProcess.executableSha256 in the workspace's
 // .stackkit/inventory.json, and only for channels whose executable is exactly
 // this Guard's managed OperationsPath. Nothing else in the document changes,
-// and no file write happens when the digest already matches.
+// and no file write happens when the digest already matches. The file stays the
+// one of the account the home's folder belongs to.
 func (executor *StackKitExecutor) refreshOperationsExecutableDigest(workDir string) error {
+	refreshed, err := executor.inventoryWithCurrentOperationsDigest(workDir)
+	if err != nil || refreshed == nil {
+		return err
+	}
+	if err := publishStackKitStateFile(workDir, ".stackkit/inventory.json", refreshed); err != nil {
+		return fmt.Errorf("publish StackKits Inventory with refreshed operations executable digest: %w", err)
+	}
+	returnHomeToOwner(workDir)
+	return nil
+}
+
+// inventoryWithCurrentOperationsDigest returns the workspace Inventory with the
+// digest of this Guard's operations executable, or nil when it already names
+// that one or no channel uses it.
+func (executor *StackKitExecutor) inventoryWithCurrentOperationsDigest(workDir string) ([]byte, error) {
 	if executor == nil {
-		return nil
+		return nil, nil
 	}
 	opsPath := strings.TrimSpace(executor.operationsPath)
 	if opsPath == "" || !filepath.IsAbs(opsPath) {
-		return nil
+		return nil, nil
 	}
 	opsPath = filepath.Clean(opsPath)
 	raw, err := nodehome.ReadFile(workDir, ".stackkit/inventory.json", maxStackKitInventoryBytes)
 	if errors.Is(err, os.ErrNotExist) {
-		return nil
+		return nil, nil
 	}
 	if err != nil {
-		return fmt.Errorf("read StackKits Inventory to refresh operations executable digest: %w", err)
+		return nil, fmt.Errorf("read StackKits Inventory to refresh operations executable digest: %w", err)
 	}
 	decoder := json.NewDecoder(bytes.NewReader(raw))
 	decoder.UseNumber()
 	var inventory map[string]any
 	if err := decoder.Decode(&inventory); err != nil {
-		return fmt.Errorf("decode StackKits Inventory to refresh operations executable digest: %w", err)
+		return nil, fmt.Errorf("decode StackKits Inventory to refresh operations executable digest: %w", err)
 	}
 	channels, _ := inventory["executionChannels"].(map[string]any)
-	if len(channels) == 0 {
-		return nil
-	}
 	var matched []map[string]any
 	for _, entry := range channels {
 		channel, _ := entry.(map[string]any)
@@ -88,11 +186,11 @@ func (executor *StackKitExecutor) refreshOperationsExecutableDigest(workDir stri
 		}
 	}
 	if len(matched) == 0 {
-		return nil
+		return nil, nil
 	}
 	digest, err := digestManagedOperationsExecutable(opsPath)
 	if err != nil {
-		return fmt.Errorf("verify Guard operations executable before refreshing Inventory: %w", err)
+		return nil, fmt.Errorf("verify Guard operations executable before refreshing Inventory: %w", err)
 	}
 	changed := false
 	for _, proc := range matched {
@@ -103,17 +201,13 @@ func (executor *StackKitExecutor) refreshOperationsExecutableDigest(workDir stri
 		}
 	}
 	if !changed {
-		return nil
+		return nil, nil
 	}
 	encoded, err := json.Marshal(inventory)
 	if err != nil {
-		return fmt.Errorf("encode StackKits Inventory after refreshing operations executable digest: %w", err)
+		return nil, fmt.Errorf("encode StackKits Inventory after refreshing operations executable digest: %w", err)
 	}
-	encoded = append(encoded, '\n')
-	if err := publishStackKitStateFile(workDir, ".stackkit/inventory.json", encoded); err != nil {
-		return fmt.Errorf("publish StackKits Inventory with refreshed operations executable digest: %w", err)
-	}
-	return nil
+	return append(encoded, '\n'), nil
 }
 
 func digestManagedOperationsExecutable(path string) (string, error) {

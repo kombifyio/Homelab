@@ -229,6 +229,10 @@ func (o *Orchestrator) installUpgradeTargetCLI(ctx context.Context, jobID string
 	for {
 		select {
 		case <-waitCtx.Done():
+			if jobs.InterruptedByRestart(ctx) {
+				// The next process goes on waiting for the same approval.
+				return false, waitCtx.Err()
+			}
 			target.Outcome = controlplane.StackKitsTargetFailed
 			recordCtx, cancelRecord := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
 			defer cancelRecord()

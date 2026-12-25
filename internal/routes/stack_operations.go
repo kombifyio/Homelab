@@ -11,6 +11,7 @@ import (
 	"net"
 	"net/http"
 	"runtime/debug"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -1779,11 +1780,11 @@ func (h stackOperationsRouteHandlers) operationServerInventoryFromStoreWithReads
 	if err != nil {
 		return operationServerInventory{}, err
 	}
-	terminal = retiredOperationServersWithoutActiveSlot(canonical, terminal)
 	// A lease only becomes a server with positive machine evidence. Everything
 	// else is reported separately so a deleted VM cannot keep presenting as
 	// infrastructure.
-	managedRuntimeItems, custodyLeases := splitManagedRuntimeLeasesByMachineEvidence(allManagedItems, canonical)
+	managedRuntimeItems, custodyLeases := splitManagedRuntimeLeasesByMachineEvidence(allManagedItems, canonical, terminal)
+	terminal = retiredOperationServersWithoutActiveSlot(canonical, terminal)
 	servers := h.appendAssignableWorkersWithReads(ctx, nil, ownerID, tenantID, stackID, reads)
 	servers = h.appendManagedRuntimeLeaseProjections(ctx, servers, managedRuntimeItems, len(canonical) == 0)
 	return operationServerInventory{
@@ -1839,11 +1840,18 @@ func (h stackOperationsRouteHandlers) appendAssignableWorkersWithReads(ctx conte
 // splitManagedRuntimeLeasesByMachineEvidence separates leases that back a real
 // machine from custody-only records. A canonical server row bound to the lease
 // is the strongest evidence; anything else must satisfy the lease-side
-// evidence rule.
+// evidence rule. The lease of a server that is decommissioned, whose provider
+// resource is gone, is history once nobody can do anything about it.
 func splitManagedRuntimeLeasesByMachineEvidence(
 	items []managedRuntimeInventoryItem,
-	canonical []stackOperationServer,
+	canonical, retired []stackOperationServer,
 ) ([]managedRuntimeInventoryItem, []stackCustodyLease) {
+	retiredLeases := make(map[string]struct{}, len(retired))
+	for i := range retired {
+		if leaseID := strings.TrimSpace(retired[i].LeaseID); leaseID != "" {
+			retiredLeases[leaseID] = struct{}{}
+		}
+	}
 	canonicalLeases := make(map[string]struct{}, len(canonical))
 	for _, server := range canonical {
 		if leaseID := strings.TrimSpace(server.LeaseID); leaseID != "" &&
@@ -1861,6 +1869,10 @@ func splitManagedRuntimeLeasesByMachineEvidence(
 		if isMachine, reason := managedRuntimeLeaseMachineEvidence(item, hasCanonical); isMachine {
 			backed = append(backed, item)
 		} else {
+			actions := managedRuntimeCustodyActions(item)
+			if _, gone := retiredLeases[item.LeaseID]; gone && len(actions) == 0 {
+				continue
+			}
 			custody = append(custody, stackCustodyLease{
 				LeaseID:        item.LeaseID,
 				ServerID:       item.ID,
@@ -1870,7 +1882,7 @@ func splitManagedRuntimeLeasesByMachineEvidence(
 				Status:         item.Status,
 				LastKnownIP:    item.IP,
 				UpdatedAt:      item.UpdatedAt,
-				AllowedActions: managedRuntimeCustodyActions(item),
+				AllowedActions: actions,
 			})
 		}
 	}
@@ -2463,6 +2475,17 @@ func endpointDomains(endpoints []stackServerEndpoint) []string {
 	return result
 }
 
+// withoutBareDomain leaves out a name that only stands above the names that
+// answer: nothing answers at the name of a home itself, only at the names of its
+// parts, such as base.<home>.
+func withoutBareDomain(domains, answering []string) []string {
+	return slices.DeleteFunc(slices.Clone(domains), func(domain string) bool {
+		return !slices.Contains(answering, domain) && slices.ContainsFunc(answering, func(name string) bool {
+			return strings.HasSuffix(strings.ToLower(name), "."+strings.ToLower(domain))
+		})
+	})
+}
+
 func observedDomain(value string) string {
 	value = strings.TrimSpace(value)
 	if value == "" {
@@ -2601,7 +2624,8 @@ func (h stackOperationsRouteHandlers) enrichOperationServersWithReads(ctx contex
 		}
 	}
 	for index := range servers {
-		servers[index].Domains = mergeUniqueStrings(servers[index].Domains, endpointDomains(servers[index].ServiceEndpoints))
+		answering := endpointDomains(servers[index].ServiceEndpoints)
+		servers[index].Domains = mergeUniqueStrings(withoutBareDomain(servers[index].Domains, answering), answering)
 		applyServerEndpointFreshness(&servers[index], time.Now().UTC())
 	}
 	return servers

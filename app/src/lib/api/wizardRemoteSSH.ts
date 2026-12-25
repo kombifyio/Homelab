@@ -40,3 +40,26 @@ export async function testWizardRemoteSSH(
     throw error;
   }
 }
+
+export interface WizardRemoteConnectResult {
+  success: boolean;
+  /** The server that registered itself. */
+  server_id?: string;
+  /** Why it did not (pkg/remoteguard ClassifyEnrollmentError). */
+  reason_code?: string;
+  error?: string;
+}
+
+/**
+ * Connects the server over SSH without creating a homelab. The installer runs on
+ * the server, so the answer can take minutes.
+ */
+export async function connectWizardRemoteServer(
+  request: WizardRemoteSSHTestRequest,
+): Promise<WizardRemoteConnectResult> {
+  const res = await fetchApi<WizardRemoteConnectResult>(
+    "/api/v1/wizard/remote/connect",
+    { method: "POST", body: JSON.stringify(request), timeoutMs: 660_000 },
+  );
+  return res.data;
+}

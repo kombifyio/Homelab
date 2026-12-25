@@ -5,6 +5,8 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/base64"
+	"errors"
+	"strings"
 	"testing"
 	"time"
 
@@ -103,5 +105,34 @@ func TestRILQueueCustodyFailsClosed(t *testing.T) {
 	t.Setenv(rilQueueKeyEnv, base64.StdEncoding.EncodeToString(make([]byte, 32)))
 	if err := ValidateRILQueueCustody(); err != nil {
 		t.Fatalf("valid synthetic custody refused: %v", err)
+	}
+}
+
+func TestDecodeCancelledBeforeDispatchPreservesHoldDiagnostics(t *testing.T) {
+	fenceErr := decodeCancelledBeforeDispatch(withheldByMutatingFenceMarker + "blocked by command cmd-1 (outcome_unknown): context deadline exceeded")
+	if !errors.Is(fenceErr, ErrCommandCancelledBeforeDispatch) || !errors.Is(fenceErr, ErrCommandWithheldByMutatingFence) {
+		t.Fatalf("mutating fence marker lost sentinel: %v", fenceErr)
+	}
+	if errors.Is(fenceErr, ErrAgentObserveOnly) {
+		t.Fatalf("mutating fence marker matched observe-only: %v", fenceErr)
+	}
+	if !strings.Contains(fenceErr.Error(), "cmd-1") {
+		t.Fatalf("mutating fence marker dropped blocking command detail: %v", fenceErr)
+	}
+
+	observeErr := decodeCancelledBeforeDispatch(withheldObserveOnlyMarker + "worker identity state is upgrade_pending: context deadline exceeded")
+	if !errors.Is(observeErr, ErrCommandCancelledBeforeDispatch) || !errors.Is(observeErr, ErrAgentObserveOnly) {
+		t.Fatalf("observe-only marker lost sentinel: %v", observeErr)
+	}
+	if errors.Is(observeErr, ErrCommandWithheldByMutatingFence) {
+		t.Fatalf("observe-only marker matched mutating fence: %v", observeErr)
+	}
+
+	plainErr := decodeCancelledBeforeDispatch("context deadline exceeded")
+	if !errors.Is(plainErr, ErrCommandCancelledBeforeDispatch) {
+		t.Fatalf("plain cancellation lost ErrCommandCancelledBeforeDispatch: %v", plainErr)
+	}
+	if errors.Is(plainErr, ErrCommandWithheldByMutatingFence) || errors.Is(plainErr, ErrAgentObserveOnly) {
+		t.Fatalf("plain cancellation should not report a hold sentinel: %v", plainErr)
 	}
 }

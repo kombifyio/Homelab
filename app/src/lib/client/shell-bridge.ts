@@ -60,6 +60,7 @@ function post(
   action: string,
   binding: DocumentBinding,
   requestId: string,
+  fields: Record<string, string> = {},
 ): boolean {
   try {
     host.chrome!.webview!.postMessage({
@@ -67,6 +68,7 @@ function post(
       request_id: requestId,
       document_revision: binding.document_revision,
       document_token: binding.document_token,
+      ...fields,
     });
     return true;
   } catch {
@@ -199,5 +201,68 @@ export function checkClientUpdate(): Promise<ClientUpdateCheck> {
     bridge.addEventListener("message", receive);
     if (!post(host, "check-update", binding, requestId))
       finish({ result: "error" });
+  });
+}
+
+/** What became of setting this computer up: "declined" when Windows was refused the permission. */
+export type ComputerSetup = "ok" | "declined" | "error";
+
+/**
+ * Asks the shell to teach this Windows computer the names of a home that is
+ * used only at home, and to trust the home's own root certificate. The shell
+ * reads the certificate from the home itself and compares it with the
+ * fingerprint; Windows asks the person for permission.
+ */
+export function prepareComputer(home: {
+  domain: string;
+  address: string;
+  ca_sha256: string;
+  sign_in_host?: string;
+}): Promise<ComputerSetup> {
+  const host = shellWindow();
+  const binding = host && currentBinding(host);
+  if (!host || !binding) return Promise.resolve("error");
+  const bridge = host.chrome!.webview!;
+  const requestId = crypto.randomUUID();
+  return new Promise((resolve) => {
+    const finish = (answer: ComputerSetup) => {
+      bridge.removeEventListener("message", receive);
+      clearTimeout(timer);
+      resolve(answer);
+    };
+    const receive = (event: MessageEvent) => {
+      const data = event.data as {
+        type?: unknown;
+        request_id?: unknown;
+        document_revision?: unknown;
+        operation?: unknown;
+        status?: unknown;
+      } | null;
+      if (
+        !data ||
+        data.type !== RESULT ||
+        data.request_id !== requestId ||
+        data.document_revision !== binding.document_revision ||
+        data.operation !== "open-home"
+      )
+        return;
+      finish(
+        data.status === "ok" || data.status === "declined"
+          ? data.status
+          : "error",
+      );
+    };
+    // Windows waits for the person; a client before this one never answers.
+    const timer = setTimeout(() => finish("error"), 3 * 60_000);
+    bridge.addEventListener("message", receive);
+    if (
+      !post(host, "open-home", binding, requestId, {
+        domain: home.domain,
+        address: home.address,
+        sign_in_host: home.sign_in_host ?? "",
+        ca_sha256: home.ca_sha256,
+      })
+    )
+      finish("error");
   });
 }

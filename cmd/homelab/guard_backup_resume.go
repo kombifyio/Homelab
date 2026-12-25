@@ -51,7 +51,8 @@ type backupResumer interface {
 
 // interruptedBackups starts the applications again that a backup, or an update
 // in its snapshot, stopped when it was cut off by a Guard restart, a timeout or a
-// power cut, and takes back an application update that was cut off like that. It
+// power cut, and takes back an application update that was cut off like that. A
+// change of the whole home that was cut off on its way back arrives first. It
 // needs no control plane: it reads the home's own record and lets the executor
 // finish the backup. A nil value is a Guard without an executor: it finishes
 // nothing and proves nothing.
@@ -67,6 +68,8 @@ type interruptedBackups struct {
 	// returned holds the application releases this Guard took back or tried to.
 	// Each is tried once.
 	returned map[string]releaseReturn
+	// home finishes a change of the whole home that was cut off on its way back.
+	home homeReturns
 	// returnsDone is set once no release that was interrupted before this start
 	// waits any more. What a command leaves behind later is its own result.
 	returnsDone bool
@@ -150,6 +153,10 @@ func (b *interruptedBackups) settle(ctx context.Context) time.Duration {
 	b.mu.Lock()
 	maps.DeleteFunc(b.failed, func(id string, _ backupResumeFailure) bool { return !slices.Contains(state.Held, id) })
 	b.mu.Unlock()
+	if state.Change != nil && state.Change.Returning {
+		// StackKits refuses everything else until the home has arrived.
+		return b.returnHome(ctx, state.Change.OperationID)
+	}
 	var retry time.Duration
 	for _, id := range state.Held {
 		failure := b.failure(id)
@@ -330,9 +337,11 @@ func (b *interruptedBackups) reconcile(ctx context.Context, request httpguard.Re
 
 // reconcileUpgrade settles an interrupted update of the home by the change
 // StackKits recorded last. One that died while it loaded the release or took its
-// snapshot has changed nothing. One that died later stays recorded as unfinished:
-// StackKits refuses every other change until the update is sent again, and that
-// one completes it or returns to the previous release. An outcome left open here
+// snapshot has changed nothing. One that died on its way back stays open until
+// this Guard has finished that, or tried for the last time, and the outcome names
+// what is proven. One that died before stays recorded as unfinished: StackKits
+// refuses every other change until the update is sent again, and that one
+// completes it or returns to the previous release. An outcome left open here
 // would keep exactly that update away from the server.
 func (b *interruptedBackups) reconcileUpgrade(ctx context.Context, request httpguard.ReconcileRequest) httpguard.ReconcileOutcome {
 	target := strings.TrimSpace(request.Hint.TargetRelease)
@@ -349,6 +358,16 @@ func (b *interruptedBackups) reconcileUpgrade(ctx context.Context, request httpg
 	}
 	switch change := state.Change; {
 	case change == nil:
+	case change.Returning:
+		tries := b.homeTries(change.OperationID)
+		if tries.Ended == "" {
+			b.check()
+			return stillOpen(homeUpdateReturning)
+		}
+		return homeNotReturned(*change, tries.Ended)
+	case change.Kind == "upgrade" && change.Status == "recovered" && "v"+strings.TrimPrefix(change.Target, "v") == target &&
+		change.UpdatedAt.After(request.DispatchedAt):
+		return b.reconcileReturnedHome(ctx, *change)
 	case change.Status == guardexec.StackKitChangeActive:
 		return httpguard.ReconcileOutcome{Resolution: guardbinding.ResolutionNotApplied, Reason: "upgrade_interrupted_reissue_settles_it"}
 	case change.Kind == "upgrade" && change.Status == "succeeded" && "v"+strings.TrimPrefix(change.Target, "v") == target &&

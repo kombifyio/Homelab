@@ -108,6 +108,10 @@ type normalizedCreateStackRequest struct {
 	// HomeAddressEmail is set by the wizard run alone, from the answer of the
 	// home's own server: who confirmed its kombify.me address.
 	HomeAddressEmail string
+	// PendingHomeAddress marks a hypervisor-created Basement home whose new
+	// Proxmox VE guest asks for its own kombify.me address right after boot
+	// (platform-7rni.10.122).
+	PendingHomeAddress bool
 }
 
 // createStackDispatch bundles the persisted-stack inputs the create flow hands

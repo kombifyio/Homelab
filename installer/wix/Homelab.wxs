@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <!--
-  kombify Homelab Runtime Windows client MSI.
+  Homelab Runtime for Windows, the MSI.
 
   This package is intentionally built from the exact Windows client stage
   produced by scripts/package-windows-client.ps1. The stage contains the
@@ -17,15 +17,26 @@
     administrator rights. It adds no firewall rule (a per-user package cannot)
     and refuses to install beside an all-users installation of the same edition.
   - perMachine (the managed/IT package, kombify-Homelab[-Cloud]-Machine-x64.msi):
-    installs below Program Files, registers in HKLM and, for the Standalone
+    installs below Program Files, registers in HKLM and, for the Local
     edition, owns the private-LAN enrollment firewall rule.
   Each scope has its own permanent UpgradeCode (build-windows-installer.ps1).
 -->
 <Wix xmlns="http://wixtoolset.org/schemas/v4/wxs"
      xmlns:fire="http://wixtoolset.org/schemas/v4/wxs/firewall">
+<?if $(var.DesktopEdition) = Cloud ?>
+  <?define OtherEdition = "Local" ?>
+  <?define PackagePublisher = "kombify (with account)" ?>
+  <?define LongShortcutName = "Homelab Runtime (with your account)" ?>
+  <?define ShortcutDescription = "Homelab Runtime with your kombify account" ?>
+<?else?>
+  <?define OtherEdition = "Cloud" ?>
+  <?define PackagePublisher = "kombify (without an account)" ?>
+  <?define LongShortcutName = "Homelab Runtime (without an account)" ?>
+  <?define ShortcutDescription = "Homelab Runtime without an account" ?>
+<?endif?>
   <Package
-    Name="Homelab Runtime Desktop Client $(var.DesktopEditionName)"
-    Manufacturer="kombify"
+    Name="Homelab Runtime"
+    Manufacturer="$(var.PackagePublisher)"
     Version="$(var.HomelabVersion)"
     UpgradeCode="$(var.MsiUpgradeCode)"
     ProductCode="*"
@@ -34,11 +45,32 @@
     Scope="$(var.InstallScope)"
     InstallerVersion="500">
 
-    <SummaryInformation Description="Homelab Runtime Desktop Client" />
+    <SummaryInformation Description="$(var.ShortcutDescription)" Manufacturer="kombify" />
     <MediaTemplate EmbedCab="yes" CompressionLevel="high" />
     <MajorUpgrade
       DowngradeErrorMessage="A newer version of Homelab Runtime is already installed."
       Schedule="afterInstallInitialize" />
+
+    <!-- One name for both packages. Only when the other one is already there does the Start menu entry say which one
+         this is; otherwise two entries would read the same. -->
+    <Property Id="KOMBIFY_OTHER_FOR_USER" Secure="yes">
+      <RegistrySearch
+        Id="KombifyOtherForUserSearch"
+        Root="HKCU"
+        Key="Software\kombify\Homelab\$(var.OtherEdition)"
+        Name="StartMenuInstalled"
+        Type="raw"
+        Bitness="always64" />
+    </Property>
+    <Property Id="KOMBIFY_OTHER_FOR_MACHINE" Secure="yes">
+      <RegistrySearch
+        Id="KombifyOtherForMachineSearch"
+        Root="HKLM"
+        Key="Software\kombify\Homelab\$(var.OtherEdition)"
+        Name="StartMenuInstalled"
+        Type="raw"
+        Bitness="always64" />
+    </Property>
 
 <?if $(var.InstallScope) = perUser ?>
     <!-- An all-users installation of this edition is the IT package's; a per-user copy beside it
@@ -52,9 +84,11 @@
         Type="raw"
         Bitness="always64" />
     </Property>
+    <!-- The setup window hands this sentence over in its language; the English one is for the MSI alone. -->
+    <Property Id="KOMBIFY_FOR_ALL_USERS_TEXT" Value="Homelab Runtime is already installed for all users on this PC. Use that installation, or ask the administrator to remove it first." />
     <Launch
       Condition="Installed OR NOT KOMBIFY_MACHINE_INSTALLATION"
-      Message="Homelab Runtime Desktop Client $(var.DesktopEditionName) is already installed for all users on this PC. Use that installation, or ask the administrator to remove it first." />
+      Message="[KOMBIFY_FOR_ALL_USERS_TEXT]" />
 
     <StandardDirectory Id="LocalAppDataFolder">
       <Directory Id="ProgramsDir" Name="Programs">
@@ -114,13 +148,6 @@
     <StandardDirectory Id="ProgramMenuFolder">
       <Directory Id="StartMenuDir" Name="kombify">
         <Component Id="StartMenuShortcut" Guid="*">
-          <Shortcut
-            Id="HomelabClientShortcut"
-            Name="Homelab Runtime Desktop Client $(var.DesktopEditionName)"
-            Description="Open Homelab Runtime"
-            Target="[INSTALLFOLDER]kombify-homelab-client.exe"
-            WorkingDirectory="INSTALLFOLDER"
-            Icon="HomelabIcon" />
           <!-- HKMU: HKLM for the all-users package, HKCU for the per-user one. -->
           <RegistryValue
             Root="HKMU"
@@ -130,6 +157,38 @@
             Value="1"
             KeyPath="yes" />
           <RemoveFolder Id="RemoveStartMenuDir" Directory="StartMenuDir" On="uninstall" />
+        </Component>
+        <Component Id="ShortShortcut" Guid="*" Condition="NOT KOMBIFY_OTHER_FOR_USER AND NOT KOMBIFY_OTHER_FOR_MACHINE">
+          <Shortcut
+            Id="HomelabClientShortcut"
+            Name="Homelab Runtime"
+            Description="$(var.ShortcutDescription)"
+            Target="[INSTALLFOLDER]kombify-homelab-client.exe"
+            WorkingDirectory="INSTALLFOLDER"
+            Icon="HomelabIcon" />
+          <RegistryValue
+            Root="HKMU"
+            Key="Software\kombify\Homelab\$(var.DesktopEdition)"
+            Name="ShortShortcut"
+            Type="integer"
+            Value="1"
+            KeyPath="yes" />
+        </Component>
+        <Component Id="LongShortcut" Guid="*" Condition="KOMBIFY_OTHER_FOR_USER OR KOMBIFY_OTHER_FOR_MACHINE">
+          <Shortcut
+            Id="HomelabClientLongShortcut"
+            Name="$(var.LongShortcutName)"
+            Description="$(var.ShortcutDescription)"
+            Target="[INSTALLFOLDER]kombify-homelab-client.exe"
+            WorkingDirectory="INSTALLFOLDER"
+            Icon="HomelabIcon" />
+          <RegistryValue
+            Root="HKMU"
+            Key="Software\kombify\Homelab\$(var.DesktopEdition)"
+            Name="LongShortcut"
+            Type="integer"
+            Value="1"
+            KeyPath="yes" />
         </Component>
       </Directory>
     </StandardDirectory>
@@ -158,8 +217,45 @@
       ExeCommand="&quot;[INSTALLFOLDER]kombify-homelab-client.exe&quot; --remove-setup-copies"
       Execute="immediate"
       Return="ignore" />
+    <!-- Windows writes firewall rules for homelab.exe when the person answers its question about the local network,
+         and HomeNames.cs writes local home DNS rules and root certificates. Only an administrator can delete them, so
+         the client asks once if any of those entries exist and a person removes the program: a quiet removal asks
+         nothing. Whoever declines keeps them. -->
+    <Property Id="KOMBIFY_SETUP_UI" Secure="yes" />
+    <CustomAction
+      Id="RemoveFirewallRules"
+      Directory="INSTALLFOLDER"
+      ExeCommand="&quot;[INSTALLFOLDER]kombify-homelab-client.exe&quot; --remove-firewall-rules"
+      Execute="immediate"
+      Return="ignore" />
     <InstallExecuteSequence>
       <Custom Action="RemoveSetupCopies" Before="InstallInitialize" Condition="REMOVE = &quot;ALL&quot; AND NOT UPGRADINGPRODUCTCODE" />
+      <Custom Action="RemoveFirewallRules" Before="RemoveSetupCopies" Condition="REMOVE = &quot;ALL&quot; AND NOT UPGRADINGPRODUCTCODE AND (KOMBIFY_SETUP_UI = &quot;4&quot; OR UILevel &gt; 2)" />
+    </InstallExecuteSequence>
+<?else?>
+    <!-- Elevated per-machine removal cleans up any Windows-written firewall rules for homelab.exe (Local), plus local
+         home DNS rules and root certificates when no other Homelab Runtime edition remains on this computer. -->
+    <CustomAction
+      Id="RemoveFirewallRules"
+      Directory="INSTALLFOLDER"
+      ExeCommand="&quot;[INSTALLFOLDER]kombify-homelab-client.exe&quot; --remove-computer-rules-elevated"
+      Execute="deferred"
+      Impersonate="no"
+      Return="ignore" />
+<?if $(var.DesktopEdition) = Local ?>
+    <CustomAction
+      Id="RemoveFirewallRulesKeepHomeNames"
+      Directory="INSTALLFOLDER"
+      ExeCommand="&quot;[INSTALLFOLDER]kombify-homelab-client.exe&quot; --remove-computer-rules-elevated --keep-home-names"
+      Execute="deferred"
+      Impersonate="no"
+      Return="ignore" />
+<?endif?>
+    <InstallExecuteSequence>
+      <Custom Action="RemoveFirewallRules" Before="RemoveFiles" Condition="REMOVE = &quot;ALL&quot; AND NOT UPGRADINGPRODUCTCODE AND NOT KOMBIFY_OTHER_FOR_USER AND NOT KOMBIFY_OTHER_FOR_MACHINE" />
+<?if $(var.DesktopEdition) = Local ?>
+      <Custom Action="RemoveFirewallRulesKeepHomeNames" Before="RemoveFiles" Condition="REMOVE = &quot;ALL&quot; AND NOT UPGRADINGPRODUCTCODE AND (KOMBIFY_OTHER_FOR_USER OR KOMBIFY_OTHER_FOR_MACHINE)" />
+<?endif?>
     </InstallExecuteSequence>
 <?endif?>
 
@@ -170,6 +266,8 @@
     <Feature Id="ProductFeature" Title="Homelab Runtime" Level="1">
       <ComponentGroupRef Id="StageFiles" />
       <ComponentRef Id="StartMenuShortcut" />
+      <ComponentRef Id="ShortShortcut" />
+      <ComponentRef Id="LongShortcut" />
 <?if $(var.InstallScope) = perUser ?>
       <ComponentRef Id="PerUserFolders" />
 <?elseif $(var.DesktopEdition) = Local ?>

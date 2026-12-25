@@ -15,6 +15,7 @@ import (
 	"go/types"
 	"io"
 	"io/fs"
+	"log/slog"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -47,6 +48,7 @@ import (
 	"github.com/kombifyio/homelab/pkg/jobs"
 	"github.com/kombifyio/homelab/pkg/middleware"
 	"github.com/kombifyio/homelab/pkg/ril/actions"
+	"github.com/kombifyio/homelab/pkg/stackkitcommand"
 	"github.com/kombifyio/homelab/pkg/terminalrelay"
 )
 
@@ -3128,5 +3130,182 @@ func TestJobDetailsKeepTheStoredAgentCommand(t *testing.T) {
 	}
 	if other := result("provision"); other["command"] == stored {
 		t.Fatalf("another job skipped the log catalog: %v", other)
+	}
+}
+
+// Homelab says once per flag and process (one Service per process) that it decided on a flag the signed
+// decision has no answer for (platform-yo9gvt). The decision stays off, and
+// the line carries no person, tenant or path.
+func TestUnansweredFlagIsLoggedOnceAndStaysOff(t *testing.T) {
+	var lines bytes.Buffer
+	previous := slog.Default()
+	slog.SetDefault(slog.New(slog.NewJSONHandler(&lines, nil)))
+	t.Cleanup(func() { slog.SetDefault(previous) })
+	service, err := features.NewService(nil, features.ServiceConfig{Edition: config.EditionSaaSStandalone})
+	if err != nil {
+		t.Fatal(err)
+	}
+	decide := func(key string, flags map[string]bool, state commonedgeauth.FlagEvaluationState) bool {
+		t.Helper()
+		answer, reached := false, false
+		router := httpx.NewRouter()
+		router.BindFunc(middleware.EdgeIdentityMiddlewareWithConfig(middleware.EdgeIdentityConfig{
+			Mode: config.ModeSaaS, EdgeAuthSecret: terminalEdgeSecret, EdgeFlagsSecret: terminalEdgeFlagsSecret}))
+		router.GET("/api/v1/servers", func(e *httpx.Event) error {
+			reached = true
+			answer, err = service.IsEnabled(e.Request.Context(), key, "owner-1")
+			return err
+		})
+		req := httptest.NewRequest(http.MethodGet, "/api/v1/servers", nil)
+		signEdge(t, req, personAt(time.Now()))
+		signEdgeDecision(t, req, commonedgeauth.WithFlagEvaluation(flags, state))
+		rec := httptest.NewRecorder()
+		router.ServeHTTP(rec, req)
+		if !reached {
+			t.Fatalf("request refused: %d %s", rec.Code, rec.Body.String())
+		}
+		return answer
+	}
+	const complete, none = commonedgeauth.FlagEvaluationComplete, commonedgeauth.FlagEvaluationNotEvaluated
+	// Answered flags, on or off, are no news.
+	if !decide(features.HomeRestore, map[string]bool{"home.restore": true}, complete) || decide(features.HomeRestore, map[string]bool{"home.restore": false}, complete) {
+		t.Fatal("an answered flag decides by its answer")
+	}
+	if lines.Len() != 0 {
+		t.Fatalf("an answered flag was logged: %s", lines.String())
+	}
+	for range 2 {
+		if decide("server_hardware_fit", map[string]bool{"home.restore": true}, complete) || decide(features.HomeRestore, nil, none) {
+			t.Fatal("an unanswered flag must stay off")
+		}
+	}
+	logged := lines.String()
+	if strings.Count(logged, "feature_flag_not_answered") != 2 || !strings.Contains(logged, `"flag":"server.hardware.fit","evaluation":"complete"`) ||
+		!strings.Contains(logged, `"flag":"home.restore","evaluation":"not_evaluated"`) {
+		t.Fatalf("logged %s", logged)
+	}
+	for _, private := range []string{"owner-1", "tenant-1", "/api/v1/servers", "req-terminal"} {
+		if strings.Contains(logged, private) {
+			t.Fatalf("the line names %q: %s", private, logged)
+		}
+	}
+}
+
+type recordingHomeAddressSteps struct {
+	mu       sync.Mutex
+	order    *[]string
+	status   stackkitcommand.HomeAddress
+	withdraw int
+	statuses int
+}
+
+func (r *recordingHomeAddressSteps) Request(_ context.Context, _ jobs.HostOperationTarget, email, _, _ string) (stackkitcommand.HomeAddress, error) {
+	return stackkitcommand.HomeAddress{State: stackkitcommand.HomeAddressWaiting, Email: email}, nil
+}
+
+func (r *recordingHomeAddressSteps) Status(_ context.Context, _ jobs.HostOperationTarget) (stackkitcommand.HomeAddress, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.statuses++
+	if r.order != nil {
+		*r.order = append(*r.order, "status")
+	}
+	return r.status, nil
+}
+
+func (r *recordingHomeAddressSteps) Open(_ context.Context, _ jobs.HostOperationTarget) (stackkitcommand.HomeAddress, error) {
+	return r.status, nil
+}
+
+func (r *recordingHomeAddressSteps) Withdraw(_ context.Context, _ jobs.HostOperationTarget) (stackkitcommand.HomeAddress, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.withdraw++
+	if r.order != nil {
+		*r.order = append(*r.order, "withdraw")
+	}
+	return stackkitcommand.HomeAddress{State: stackkitcommand.HomeAddressNone}, nil
+}
+
+func TestServerHomeAddressHomeOnlyChecksPendingStateBeforeWithdraw(t *testing.T) {
+	if !managedRolloutRecoveryWaitReason(jobs.WaitReasonHomeAddressConfirmation) {
+		t.Fatal("managedRolloutRecoveryWaitReason must accept waiting_home_address")
+	}
+	ctx := t.Context()
+	store := controlplane.NewMemoryStore()
+	if _, err := store.CreateStack(ctx, controlplane.CreateStackRequest{
+		ID: "stack-1", TenantID: "tenant-1", OwnerSubjectID: "owner-1", Name: "Home", Status: "running",
+	}); err != nil {
+		t.Fatalf("CreateStack: %v", err)
+	}
+	now := time.Now().UTC()
+	if _, err := store.UpsertServerRuntime(ctx, controlplane.ServerRuntime{
+		ID: "srv-1", TenantID: "tenant-1", StackID: "stack-1", Name: "proxmox-guest",
+		WorkerID: "agent-1", LifecycleState: "active", ConnectionState: "connected",
+		OwnerSubjectID: "owner-1", LastHeartbeatAt: &now,
+	}); err != nil {
+		t.Fatalf("UpsertServerRuntime: %v", err)
+	}
+	if _, err := store.UpsertWorkerHeartbeat(ctx, controlplane.Worker{
+		ID: "agent-1", TenantID: "tenant-1", Hostname: "proxmox-guest", Status: "online",
+		Approved: true, LastSeenAt: &now,
+		Capabilities: map[string]any{"stackkit_capabilities": []string{stackkitcommand.HomeAddressCapability}},
+	}); err != nil {
+		t.Fatalf("UpsertWorkerHeartbeat: %v", err)
+	}
+
+	callHomeOnly := func(steps *recordingHomeAddressSteps, pendingHomeOnly func(context.Context, string, string, string) error) (int, string) {
+		router := httpx.NewRouter()
+		router.BindFunc(middleware.EdgeIdentityMiddlewareWithConfig(middleware.EdgeIdentityConfig{
+			Mode: config.ModeSaaS, EdgeAuthSecret: terminalEdgeSecret,
+		}))
+		h := serverRuntimeHandlers{
+			store: store,
+			now:   time.Now,
+			homeAddress: &ServerHomeAddressRouteConfig{
+				Steps:           steps,
+				Workers:         store,
+				Stacks:          store,
+				PendingHomeOnly: pendingHomeOnly,
+			},
+		}
+		router.POST("/api/v1/servers/{serverId}/home-address", h.serverHomeAddressAction)
+		req := httptest.NewRequest(http.MethodPost, "/api/v1/servers/srv-1/home-address", strings.NewReader(`{"action":"home_only","owner_approved":true}`))
+		req.Header.Set("Content-Type", "application/json")
+		signEdge(t, req, personAt(now))
+		rec := httptest.NewRecorder()
+		router.ServeHTTP(rec, req)
+		return rec.Code, rec.Body.String()
+	}
+
+	// 1. Live confirmed home: PendingHomeOnly returns ErrConflict -> 409 home_address_not_pending, NO guest withdraw!
+	liveSteps := &recordingHomeAddressSteps{
+		status: stackkitcommand.HomeAddress{State: stackkitcommand.HomeAddressOpen, Domain: "live.kombify.me"},
+	}
+	code, body := callHomeOnly(liveSteps, func(context.Context, string, string, string) error {
+		return controlplane.ErrConflict
+	})
+	if code != http.StatusConflict || !strings.Contains(body, homeAddressNotPending) {
+		t.Fatalf("confirmed live home_only = (%d, %s), want 409 %s", code, body, homeAddressNotPending)
+	}
+	if liveSteps.withdraw != 0 || liveSteps.statuses != 0 {
+		t.Fatalf("confirmed live home_only touched guest (statuses=%d withdraw=%d), want (0, 0)", liveSteps.statuses, liveSteps.withdraw)
+	}
+
+	// 2. Pending stack: PendingHomeOnly MUST run BEFORE Status and Withdraw.
+	var order []string
+	pendingSteps := &recordingHomeAddressSteps{
+		order:  &order,
+		status: stackkitcommand.HomeAddress{State: stackkitcommand.HomeAddressWaiting, Email: "owner@example.com"},
+	}
+	code, body = callHomeOnly(pendingSteps, func(context.Context, string, string, string) error {
+		order = append(order, "pending_home_only")
+		return nil
+	})
+	if code != http.StatusOK || !strings.Contains(body, `"state":"none"`) {
+		t.Fatalf("pending home_only = (%d, %s), want 200 state=none", code, body)
+	}
+	if !slices.Equal(order, []string{"pending_home_only", "status", "withdraw"}) {
+		t.Fatalf("home_only call order = %v, want [pending_home_only status withdraw]", order)
 	}
 }

@@ -49,9 +49,14 @@ func oldestRestoreChecks(checks []restoreCheck, limit int) []restoreCheck {
 type restoreCheckServer struct {
 	restoreCheck
 	online, restoring, copying, maintained, hasBackup, observed bool
-	passedAt, nextDue, startedAt, failedAt, waitingSince        sql.NullTime
-	host, tested                                                []byte
-	waitingCode, openLine                                       sql.NullString
+	// unconfirmed and homeOff keep only the Cloud server of a Modern Homelab from
+	// its test: Home has to approve it.
+	unconfirmed, homeOff bool
+	// stackKits is the release its Guard last reported as installed.
+	stackKits                                            string
+	passedAt, nextDue, startedAt, failedAt, waitingSince sql.NullTime
+	host, tested                                         []byte
+	waitingCode, openLine                                sql.NullString
 	// heardAt is when the server last reported, sourceAt the same moment by its
 	// own clock and diskAt, by that clock too, when it last confirmed its disk.
 	heardAt, sourceAt, diskAt sql.NullTime
@@ -64,10 +69,9 @@ type restoreCheckServer struct {
 // restoreCheckServersSQL lists the server of every set-up home whose restore
 // test Homelab can repeat, with what decides whether a test may start. A home
 // that was replaced onto another server has one row, the server seen last. A
-// Modern Homelab is not listed: the pinned StackKits release does not admit
-// restore.drill on either of its servers.
+// Modern Homelab has one row for each of its two servers.
 const restoreCheckServersSQL = `
-	SELECT DISTINCT ON (s.id) s.id, s.owner_subject_id, v.id, COALESCE(NULLIF(w.capabilities_json->>'runtime_agent_id', ''), w.id),
+	SELECT DISTINCT ON (s.id, n.node_ref) s.id, n.node_ref, s.owner_subject_id, v.id, COALESCE(NULLIF(w.capabilities_json->>'runtime_agent_id', ''), w.id),
 		COALESCE(v.connection_state = 'connected' AND v.last_heartbeat_at > $3 AND v.desired_state <> 'stopped', false),
 		EXISTS (SELECT 1 FROM stack_home_restores r WHERE r.tenant_id = s.tenant_id AND r.stack_id = s.id AND r.state = 'open'),
 		COALESCE(b.copy_running_since IS NOT NULL, false),
@@ -81,19 +85,22 @@ const restoreCheckServersSQL = `
 		c.next_due_at, c.started_at, c.failed_at, c.waiting_code, c.waiting_since, ` + ownFailedLineSQL + `,
 		(SELECT j.result_json -> $4::text FROM jobs j WHERE j.tenant_id = c.tenant_id AND j.id = c.job_id AND j.state = 'completed'
 			AND ` + controlplane.ScheduledRestoreCheckJobSQL + `),
-		g.backup_reported_at, CASE WHEN g.backup_status = 'observed' THEN g.backup_photo_evidence::text END
+		g.backup_reported_at, CASE WHEN g.backup_status = 'observed' THEN g.backup_photo_evidence::text END,
+		` + controlplane.CloudServerUnconfirmedSQL + `, COALESCE(w.resources_json->>'` + controlplane.WorkerStackKitsInstalledResourceKey + `', '')
 	FROM stacks s
 	JOIN servers v ON v.tenant_id = s.tenant_id AND v.stack_id = s.id AND v.decommissioned_at IS NULL
 		AND v.desired_state <> 'absent' AND v.lifecycle_state NOT IN ('decommissioning', 'decommissioned')
 	JOIN workers w ON w.tenant_id = v.tenant_id AND w.id = v.worker_id AND w.owner_subject_id = s.owner_subject_id
 		AND w.approved AND lower(w.status) NOT IN ('rejected', 'revoked')
+	CROSS JOIN LATERAL (SELECT ` + controlplane.ServerNodeRefSQL + ` AS node_ref) n
 	LEFT JOIN guard_posture_states g ON g.tenant_id = s.tenant_id AND g.worker_id = w.id AND g.server_id = v.id AND g.owner_subject_id = s.owner_subject_id
-	LEFT JOIN stack_restore_checks c ON c.tenant_id = s.tenant_id AND c.stack_id = s.id AND c.node_ref = ''
-	LEFT JOIN stack_backup_schedules b ON b.tenant_id = s.tenant_id AND b.stack_id = s.id AND b.node_ref = ''
+	LEFT JOIN stack_restore_checks c ON c.tenant_id = s.tenant_id AND c.stack_id = s.id AND c.node_ref = n.node_ref
+	` + controlplane.CloudServerLinkSQL + `
+	LEFT JOIN stack_backup_schedules b ON b.tenant_id = s.tenant_id AND b.stack_id = s.id AND b.node_ref = n.node_ref
 	WHERE s.tenant_id = $1 AND s.deleted_at IS NULL AND s.owner_subject_id <> '' AND ($5 = '' OR s.id = $5)
 		AND COALESCE(s.config_json #>> ARRAY[$2, 'spec_path'], '') <> ''
-		AND COALESCE(s.config_json #>> ARRAY[$2, 'stackkit'], '') <> 'modern-homelab'
-	ORDER BY s.id, v.last_heartbeat_at DESC NULLS LAST, v.created_at DESC`
+		AND (COALESCE(s.config_json #>> ARRAY[$2, 'stackkit'], '') <> 'modern-homelab' OR n.node_ref IN ('` + modernHomeNode + `', '` + modernCloudNode + `'))
+	ORDER BY s.id, n.node_ref, v.last_heartbeat_at DESC NULLS LAST, v.created_at DESC`
 
 // ownFailedLineSQL is the failed test whose line in the feed is still open, empty
 // when that line went to a former owner of the home.
@@ -111,16 +118,28 @@ func restoreCheckServers(ctx context.Context, tx *sql.Tx, tenantID, stackID stri
 	var servers []restoreCheckServer
 	for rows.Next() {
 		server := restoreCheckServer{restoreCheck: restoreCheck{tenantID: tenantID}}
-		if err := rows.Scan(&server.stackID, &server.ownerID, &server.serverID, &server.agentID, &server.online, &server.restoring, &server.copying,
+		if err := rows.Scan(&server.stackID, &server.nodeRef, &server.ownerID, &server.serverID, &server.agentID, &server.online, &server.restoring, &server.copying,
 			&server.maintained, &server.hasBackup, &server.observed, &server.passedAt, &server.host, &server.heardAt, &server.sourceAt, &server.diskAt,
 			&server.nextDue, &server.startedAt, &server.failedAt, &server.waitingCode, &server.waitingSince, &server.openLine,
-			&server.tested, &server.reportedAt, &server.photos); err != nil {
+			&server.tested, &server.reportedAt, &server.photos, &server.unconfirmed, &server.stackKits); err != nil {
 			return nil, err
 		}
 		servers = append(servers, server)
 	}
+	for i := range servers {
+		cloud := &servers[i]
+		cloud.homeOff = cloud.nodeRef == modernCloudNode && slices.ContainsFunc(servers, func(home restoreCheckServer) bool {
+			return home.stackID == cloud.stackID && home.nodeRef == modernHomeNode && !home.online
+		})
+	}
 	return servers, rows.Err()
 }
+
+// The servers of a Modern Homelab, as their schedules name them.
+const (
+	modernHomeNode  = "home-main"
+	modernCloudNode = "cloud-edge"
+)
 
 // why names what keeps a due test from starting, empty when nothing does. It is
 // asked when the test is planned, again at the claim together with the jobs of
@@ -134,6 +153,10 @@ func (s restoreCheckServer) why(now time.Time) string {
 		return jobs.RestoreCheckServerOff
 	case !s.hasBackup:
 		return jobs.RestoreCheckNoBackup
+	case s.unconfirmed:
+		return jobs.RestoreCheckServerUnconfirmed
+	case s.homeOff:
+		return jobs.RestoreCheckHomeOff
 	case !s.diskReportFresh(now):
 		return jobs.RestoreCheckRoomUnknown
 	}
@@ -150,12 +173,12 @@ func (s restoreCheckServer) diskReportFresh(now time.Time) bool {
 	return max(now.Sub(s.heardAt.Time), 0)+max(s.sourceAt.Time.Sub(s.diskAt.Time), 0) <= diskReportMaxAge
 }
 
-// offEveryNight: the test has waited for a week because the server was off in
-// every one of its nights. Then it may start by day, as soon as the server is
-// on; a household that switches its server off at night gets its proof too. No
-// application stops for the test.
+// offEveryNight: the test has waited for a week because the server, or the home
+// server that has to approve its test, was off in every one of its nights. Then
+// it may start by day, as soon as the server is on; a household that switches its
+// server off at night gets its proof too. No application stops for the test.
 func (s restoreCheckServer) offEveryNight(now time.Time) bool {
-	return s.waitingCode.String == jobs.RestoreCheckServerOff && s.waitingSince.Valid && now.Sub(s.waitingSince.Time) >= restoreCheckNightsOff
+	return (s.waitingCode.String == jobs.RestoreCheckServerOff || s.waitingCode.String == jobs.RestoreCheckHomeOff) && s.waitingSince.Valid && now.Sub(s.waitingSince.Time) >= restoreCheckNightsOff
 }
 
 // roomForRestoreCheck judges whether the restored copy fits on the server for
@@ -204,10 +227,13 @@ func (s *Store) RestoreCheckBlocker(ctx context.Context, tenantID, stackID, agen
 			return fmt.Errorf("read the server before its restore test: %w", readErr)
 		}
 		code = jobs.RestoreCheckNotStarted
-		if len(servers) == 1 && servers[0].agentID == agentID {
-			code = servers[0].why(now)
+		for _, server := range servers {
+			if server.agentID != agentID {
+				continue
+			}
+			code = server.why(now)
 			if code == "" && size.Asked {
-				code = roomForRestoreCheck(servers[0].host, size.Bytes)
+				code = roomForRestoreCheck(server.host, size.Bytes)
 			}
 		}
 		return nil
@@ -262,8 +288,10 @@ func (s *Store) planRestoreChecks(ctx context.Context, tenantID string, now time
 func (s restoreCheckServer) plan(ctx context.Context, tx *sql.Tx, now time.Time, notify RestoreCheckNotifier) (settled bool, err error) {
 	if !s.nextDue.Valid {
 		// A home whose Guard never reported a backup is not planned yet: its setup
-		// may just have finished, and that ends with a test of its own.
-		if s.observed {
+		// may just have finished, and that ends with a test of its own. Neither is a
+		// server whose StackKits cannot run the test: only its update helps, and until
+		// then its last passed test stays a dated fact.
+		if s.observed && stackkitcommand.ReleaseAtLeast(s.stackKits, stackkitcommand.MinRestoreTestRelease) {
 			_, err = tx.ExecContext(ctx, `INSERT INTO stack_restore_checks (tenant_id, stack_id, node_ref, next_due_at) VALUES ($1, $2, $3, $4)
 				ON CONFLICT (tenant_id, stack_id, node_ref) DO NOTHING`, s.tenantID, s.stackID, s.nodeRef,
 				firstRestoreCheck(s.stackID, s.nodeRef, s.passedAt.Time, now))
@@ -360,16 +388,26 @@ func (s *Store) claimRestoreCheck(ctx context.Context, due restoreCheck, now tim
 		if servers, err = restoreCheckServers(ctx, tx, due.tenantID, due.stackID, now); err != nil {
 			return fmt.Errorf("judge the server of a restore test: %w", err)
 		}
+		// The other server of a Modern Homelab has a test of its own. A change of
+		// that home is on record for one of the two and works on both.
+		agents := make([]string, 0, len(servers))
+		for _, server := range servers {
+			agents = append(agents, server.agentID)
+		}
+		servers = slices.DeleteFunc(servers, func(server restoreCheckServer) bool { return server.nodeRef != due.nodeRef })
 		if len(servers) == 0 {
-			// The home has no server of its own any more.
+			// The home has no such server any more.
 			return waitRestoreCheck(ctx, tx, due, jobs.RestoreCheckNotStarted, restoreCheckNight(due.stackID, due.nodeRef, now), now)
 		}
 		check = servers[0].restoreCheck
 		blocker := servers[0].why(now)
-		if blocker == "" {
-			var busy bool
-			if busy, err = controlplane.NodeIsBusyTx(ctx, tx, check.tenantID, check.agentID, check.stackID); err != nil {
-				return err
+		for _, agentID := range agents {
+			if blocker != "" {
+				break
+			}
+			busy, busyErr := controlplane.NodeIsBusyTx(ctx, tx, check.tenantID, agentID, check.stackID)
+			if busyErr != nil {
+				return busyErr
 			}
 			if busy {
 				blocker = jobs.RestoreCheckServerBusy
@@ -468,7 +506,8 @@ const runningRestoreChecksSQL = `
 			` + ownFailedLineSQL + `, c.started_at, j.started_at, j.completed_at, c.failed_notice_at, c.failures
 		FROM stack_restore_checks c
 		JOIN stacks s ON s.tenant_id = c.tenant_id AND s.id = c.stack_id AND s.deleted_at IS NULL
-		LEFT JOIN LATERAL (SELECT v.id, v.worker_id FROM servers v WHERE v.tenant_id = c.tenant_id AND v.stack_id = c.stack_id
+		LEFT JOIN LATERAL (SELECT v.id, v.worker_id FROM servers v LEFT JOIN workers w ON w.tenant_id = v.tenant_id AND w.id = v.worker_id
+			WHERE v.tenant_id = c.tenant_id AND v.stack_id = c.stack_id AND ` + controlplane.ServerNodeRefSQL + ` = c.node_ref
 			AND v.decommissioned_at IS NULL AND v.desired_state <> 'absent' AND v.lifecycle_state NOT IN ('decommissioning', 'decommissioned')
 			ORDER BY v.last_heartbeat_at DESC NULLS LAST, v.created_at DESC LIMIT 1) v ON true
 		LEFT JOIN workers w ON w.tenant_id = c.tenant_id AND w.id = v.worker_id

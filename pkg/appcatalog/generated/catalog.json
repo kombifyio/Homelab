@@ -4,14 +4,14 @@
     {
       "id": "coolify",
       "repository": "https://github.com/coollabsio/coolify",
-      "commit": "afcad81491180199dd2f0c342ff79e28bb75cbe3",
+      "commit": "e3e8348ef09fa51fa2ab730847435c3d0d8c5875",
       "license": "Apache-2.0",
       "path": "templates/compose"
     },
     {
       "id": "dokploy",
       "repository": "https://github.com/Dokploy/templates",
-      "commit": "114c8ba639d0d71d00df6388811241f2370e9b67",
+      "commit": "9e71cec2cc25d4144104d494992edcd5c63852b3",
       "license": "MIT",
       "path": "blueprints"
     }
@@ -660,6 +660,22 @@
       "web_scheme": "http",
       "images": [
         "baarai/artex"
+      ],
+      "icon": "",
+      "sources": [
+        "dokploy"
+      ]
+    },
+    {
+      "id": "atlantis",
+      "name": "Atlantis",
+      "category": "dev",
+      "homepage": "https://www.runatlantis.io",
+      "source_repo": "runatlantis/atlantis",
+      "web_port": 4141,
+      "web_scheme": "http",
+      "images": [
+        "runatlantis/atlantis"
       ],
       "icon": "",
       "sources": [
@@ -2448,6 +2464,22 @@
       ]
     },
     {
+      "id": "cryptpad",
+      "name": "CryptPad",
+      "category": "productivity",
+      "homepage": "https://cryptpad.org",
+      "source_repo": "cryptpad/cryptpad",
+      "web_port": 3000,
+      "web_scheme": "http",
+      "images": [
+        "cryptpad/cryptpad"
+      ],
+      "icon": "cryptpad",
+      "sources": [
+        "dokploy"
+      ]
+    },
+    {
       "id": "cup",
       "name": "Cup",
       "category": "infra",
@@ -3660,6 +3692,22 @@
         "frappe/erpnext"
       ],
       "icon": "si:erpnext",
+      "sources": [
+        "dokploy"
+      ]
+    },
+    {
+      "id": "errbit",
+      "name": "Errbit",
+      "category": "monitoring",
+      "homepage": "https://errbit.com",
+      "source_repo": "errbit/errbit",
+      "web_port": 80,
+      "web_scheme": "http",
+      "images": [
+        "errbit/errbit"
+      ],
+      "icon": "",
       "sources": [
         "dokploy"
       ]
@@ -5542,6 +5590,20 @@
       ]
     },
     {
+      "id": "huginn",
+      "name": "Huginn",
+      "category": "automation",
+      "homepage": "https://github.com/huginn/huginn",
+      "source_repo": "huginn/huginn",
+      "web_port": 8080,
+      "web_scheme": "http",
+      "images": [],
+      "icon": "huginn",
+      "sources": [
+        "dokploy"
+      ]
+    },
+    {
       "id": "huly",
       "name": "Huly",
       "category": "productivity",
@@ -6161,6 +6223,22 @@
       ]
     },
     {
+      "id": "keila",
+      "name": "Keila",
+      "category": "communication",
+      "homepage": "https://www.keila.io",
+      "source_repo": "pentacent/keila",
+      "web_port": 4000,
+      "web_scheme": "http",
+      "images": [
+        "pentacent/keila"
+      ],
+      "icon": "keila",
+      "sources": [
+        "dokploy"
+      ]
+    },
+    {
       "id": "kener",
       "name": "Kener",
       "category": "monitoring",
@@ -6300,6 +6378,20 @@
         "kividb/kividb"
       ],
       "icon": "",
+      "sources": [
+        "dokploy"
+      ]
+    },
+    {
+      "id": "koel",
+      "name": "Koel",
+      "category": "media",
+      "homepage": "https://koel.dev",
+      "source_repo": "koel/koel",
+      "web_port": 8080,
+      "web_scheme": "http",
+      "images": [],
+      "icon": "koel",
       "sources": [
         "dokploy"
       ]
@@ -7174,6 +7266,22 @@
       ]
     },
     {
+      "id": "lychee",
+      "name": "Lychee",
+      "category": "media",
+      "homepage": "https://lycheeorg.dev",
+      "source_repo": "lycheeorg/lychee",
+      "web_port": 8000,
+      "web_scheme": "http",
+      "images": [
+        "lycheeorg/lychee"
+      ],
+      "icon": "lychee",
+      "sources": [
+        "dokploy"
+      ]
+    },
+    {
       "id": "macos",
       "name": "MacOS",
       "category": "productivity",
@@ -7515,6 +7623,20 @@
       ]
     },
     {
+      "id": "mcp-inspector",
+      "name": "MCP Inspector",
+      "category": "ai",
+      "homepage": "https://modelcontextprotocol.io",
+      "source_repo": "modelcontextprotocol/inspector",
+      "web_port": 8080,
+      "web_scheme": "http",
+      "images": [],
+      "icon": "",
+      "sources": [
+        "dokploy"
+      ]
+    },
+    {
       "id": "mcphub",
       "name": "Mcphub",
       "category": "ai",
@@ -7613,10 +7735,10 @@
     },
     {
       "id": "mediawiki",
-      "name": "Mediawiki",
+      "name": "MediaWiki",
       "category": "productivity",
       "homepage": "https://www.mediawiki.org",
-      "source_repo": "",
+      "source_repo": "wikimedia/mediawiki",
       "web_port": 80,
       "web_scheme": "http",
       "images": [
@@ -7624,7 +7746,8 @@
       ],
       "icon": "mediawiki",
       "sources": [
-        "coolify"
+        "coolify",
+        "dokploy"
       ]
     },
     {
@@ -9368,6 +9491,20 @@
       ]
     },
     {
+      "id": "opensign",
+      "name": "OpenSign",
+      "category": "other",
+      "homepage": "https://www.opensignlabs.com",
+      "source_repo": "opensignlabs/opensign",
+      "web_port": 3001,
+      "web_scheme": "http",
+      "images": [],
+      "icon": "",
+      "sources": [
+        "dokploy"
+      ]
+    },
+    {
       "id": "opensourcepos",
       "name": "OpenSourcePOS",
       "category": "productivity",
@@ -9832,6 +9969,22 @@
       ]
     },
     {
+      "id": "parca",
+      "name": "Parca",
+      "category": "monitoring",
+      "homepage": "https://www.parca.dev",
+      "source_repo": "parca-dev/parca",
+      "web_port": 7070,
+      "web_scheme": "http",
+      "images": [
+        "parca-dev/parca"
+      ],
+      "icon": "",
+      "sources": [
+        "dokploy"
+      ]
+    },
+    {
       "id": "parseable",
       "name": "Parseable",
       "category": "monitoring",
@@ -10126,6 +10279,22 @@
       "icon": "pingvin-share",
       "sources": [
         "coolify",
+        "dokploy"
+      ]
+    },
+    {
+      "id": "piwigo",
+      "name": "Piwigo",
+      "category": "media",
+      "homepage": "https://piwigo.org",
+      "source_repo": "piwigo/piwigo",
+      "web_port": 80,
+      "web_scheme": "http",
+      "images": [
+        "piwigo/piwigo"
+      ],
+      "icon": "piwigo",
+      "sources": [
         "dokploy"
       ]
     },
@@ -11196,6 +11365,20 @@
       ]
     },
     {
+      "id": "rill",
+      "name": "Rill",
+      "category": "monitoring",
+      "homepage": "https://www.rilldata.com",
+      "source_repo": "rilldata/rill",
+      "web_port": 8080,
+      "web_scheme": "http",
+      "images": [],
+      "icon": "",
+      "sources": [
+        "dokploy"
+      ]
+    },
+    {
       "id": "rivet",
       "name": "Rivet",
       "category": "dev",
@@ -12091,6 +12274,20 @@
       ]
     },
     {
+      "id": "solidtime",
+      "name": "Solidtime",
+      "category": "productivity",
+      "homepage": "https://solidtime.io",
+      "source_repo": "solidtime-io/solidtime",
+      "web_port": 8080,
+      "web_scheme": "http",
+      "images": [],
+      "icon": "solidtime",
+      "sources": [
+        "dokploy"
+      ]
+    },
+    {
       "id": "sonarqube",
       "name": "SonarQube",
       "category": "productivity",
@@ -12121,6 +12318,22 @@
       "icon": "sonarr",
       "sources": [
         "coolify",
+        "dokploy"
+      ]
+    },
+    {
+      "id": "sourcebot",
+      "name": "Sourcebot",
+      "category": "dev",
+      "homepage": "https://sourcebot.dev",
+      "source_repo": "sourcebot-dev/sourcebot",
+      "web_port": 3000,
+      "web_scheme": "http",
+      "images": [
+        "sourcebot-dev/sourcebot"
+      ],
+      "icon": "sourcebot",
+      "sources": [
         "dokploy"
       ]
     },
@@ -12784,6 +12997,22 @@
         "limatura/tessera"
       ],
       "icon": "",
+      "sources": [
+        "dokploy"
+      ]
+    },
+    {
+      "id": "thanos",
+      "name": "Thanos",
+      "category": "monitoring",
+      "homepage": "https://thanos.io",
+      "source_repo": "thanos-io/thanos",
+      "web_port": 10902,
+      "web_scheme": "http",
+      "images": [
+        "thanos/thanos"
+      ],
+      "icon": "thanos",
       "sources": [
         "dokploy"
       ]
@@ -13631,6 +13860,22 @@
       ]
     },
     {
+      "id": "wealthfolio",
+      "name": "Wealthfolio",
+      "category": "finance",
+      "homepage": "https://wealthfolio.ai",
+      "source_repo": "wealthfolio/wealthfolio",
+      "web_port": 8088,
+      "web_scheme": "http",
+      "images": [
+        "wealthfolio/wealthfolio"
+      ],
+      "icon": "",
+      "sources": [
+        "dokploy"
+      ]
+    },
+    {
       "id": "weaviate",
       "name": "Weaviate",
       "category": "ai",
@@ -13693,6 +13938,22 @@
         "linuxserver/webtop"
       ],
       "icon": "webtop",
+      "sources": [
+        "dokploy"
+      ]
+    },
+    {
+      "id": "wekan",
+      "name": "WeKan",
+      "category": "productivity",
+      "homepage": "https://wekan.fi",
+      "source_repo": "wekan/wekan",
+      "web_port": 8080,
+      "web_scheme": "http",
+      "images": [
+        "wekan/wekan"
+      ],
+      "icon": "wekan",
       "sources": [
         "dokploy"
       ]

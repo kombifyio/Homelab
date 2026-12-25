@@ -3,7 +3,7 @@
   "product": "homelab",
   "source": {
     "path": "api/openapi/homelab-v1.yaml",
-    "sha256": "5a002ba7de4a0216922a0a76dd5f34485f419339825a9544aad05898ce4ae288"
+    "sha256": "6d77b379c26cc13918c565f2e3ed7dab04580359145bf0d8d00b480c6630b0b2"
   },
   "envelope": "data",
   "cli": {
@@ -5755,6 +5755,7 @@
                           "enum": [
                             "setup_running",
                             "home_restore_running",
+                            "first_backup_pending",
                             "server_missing",
                             "server_off",
                             "backup_blocked",
@@ -5772,8 +5773,8 @@
                             "restore_test_overdue",
                             "restore_test_no_room",
                             "restore_test_server_off",
+                            "restore_test_server_unconfirmed",
                             "restore_test_missing",
-                            "restore_test_not_available",
                             "backup_unknown",
                             "restore_test_unknown",
                             "photos_unknown",
@@ -5841,7 +5842,7 @@
                     "type": "object"
                   },
                   "state": {
-                    "description": "protected: everything was read, is current and works. incomplete: at least one thing is missing and `reasons` names every one. unknown: nothing is known to be missing, but something could not be read; never say protected then. setting_up: the home is still being set up or is coming back on another server, which says nothing about its protection. A server that is switched off changes nothing while its last backup, restore test and copy are recent enough; `server_off` comes only when one of them is too old or was never known.",
+                    "description": "protected: everything was read, is current and works. incomplete: at least one thing is missing and `reasons` names every one. unknown: nothing is known to be missing, but something could not be read; never say protected then. setting_up: the home is still being set up, is coming back on another server or waits for its first backup there, which says nothing about its protection. A server that is switched off changes nothing while its last backup, restore test and copy are recent enough; `server_off` comes only when one of them is too old or was never known.",
                     "enum": [
                       "protected",
                       "incomplete",
@@ -10618,6 +10619,7 @@
                           "enum": [
                             "setup_running",
                             "home_restore_running",
+                            "first_backup_pending",
                             "server_missing",
                             "server_off",
                             "backup_blocked",
@@ -10635,8 +10637,8 @@
                             "restore_test_overdue",
                             "restore_test_no_room",
                             "restore_test_server_off",
+                            "restore_test_server_unconfirmed",
                             "restore_test_missing",
-                            "restore_test_not_available",
                             "backup_unknown",
                             "restore_test_unknown",
                             "photos_unknown",
@@ -10704,7 +10706,7 @@
                     "type": "object"
                   },
                   "state": {
-                    "description": "protected: everything was read, is current and works. incomplete: at least one thing is missing and `reasons` names every one. unknown: nothing is known to be missing, but something could not be read; never say protected then. setting_up: the home is still being set up or is coming back on another server, which says nothing about its protection. A server that is switched off changes nothing while its last backup, restore test and copy are recent enough; `server_off` comes only when one of them is too old or was never known.",
+                    "description": "protected: everything was read, is current and works. incomplete: at least one thing is missing and `reasons` names every one. unknown: nothing is known to be missing, but something could not be read; never say protected then. setting_up: the home is still being set up, is coming back on another server or waits for its first backup there, which says nothing about its protection. A server that is switched off changes nothing while its last backup, restore test and copy are recent enough; `server_off` comes only when one of them is too old or was never known.",
                     "enum": [
                       "protected",
                       "incomplete",
@@ -20833,7 +20835,7 @@
       "method": "GET",
       "path": "/api/v1/registry/services/{serviceId}/logs",
       "summary": "Read the latest bounded, redacted StackKits service log page",
-      "description": "Returns the newest page that `request_service_logs` collected for this service and cursor: `queued` or `running` while the node is still collecting it, `completed` with redacted entries and `next_cursor`, or `empty` when no page was requested yet. Reading never contacts the node.",
+      "description": "Returns the newest page that `request_service_logs` collected for this service and cursor: `queued` or `running` while the node is still collecting it, `completed` with redacted entries and `next_cursor`, `failed` when that collection ended without a page (`get_job` with its `job_id` says why), or `empty` when no page was requested yet. Reading never contacts the node.",
       "tags": [
         "Services",
         "Jobs"
@@ -20911,6 +20913,7 @@
                 "queued",
                 "running",
                 "completed",
+                "failed",
                 "empty"
               ],
               "type": "string"
@@ -22082,6 +22085,30 @@
                       "mode",
                       "reported",
                       "deny_mutations"
+                    ],
+                    "type": "object"
+                  },
+                  "home_names": {
+                    "description": "The names the home on this server opens under; absent until the Guard has seen a home. With an `address` the home is used only at home: the DNS server at that address alone knows the names and the home's own root certificate vouches for them, so every device needs both once, from `http://<address>/device/setup`.",
+                    "properties": {
+                      "address": {
+                        "description": "The site address of the home's DNS server.",
+                        "type": "string"
+                      },
+                      "ca_sha256": {
+                        "description": "SHA-256 of the home's root certificate, lower-case hex.",
+                        "type": "string"
+                      },
+                      "domain": {
+                        "type": "string"
+                      },
+                      "sign_in_host": {
+                        "description": "The sign-in host where it lies outside the domain.",
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "domain"
                     ],
                     "type": "object"
                   },
@@ -23357,6 +23384,30 @@
                     "mode",
                     "reported",
                     "deny_mutations"
+                  ],
+                  "type": "object"
+                },
+                "home_names": {
+                  "description": "The names the home on this server opens under; absent until the Guard has seen a home. With an `address` the home is used only at home: the DNS server at that address alone knows the names and the home's own root certificate vouches for them, so every device needs both once, from `http://<address>/device/setup`.",
+                  "properties": {
+                    "address": {
+                      "description": "The site address of the home's DNS server.",
+                      "type": "string"
+                    },
+                    "ca_sha256": {
+                      "description": "SHA-256 of the home's root certificate, lower-case hex.",
+                      "type": "string"
+                    },
+                    "domain": {
+                      "type": "string"
+                    },
+                    "sign_in_host": {
+                      "description": "The sign-in host where it lies outside the domain.",
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "domain"
                   ],
                   "type": "object"
                 },
@@ -27173,7 +27224,8 @@
             "enum": [
               "request",
               "open",
-              "withdraw"
+              "withdraw",
+              "home_only"
             ],
             "type": "string"
           }
@@ -27300,6 +27352,323 @@
         "command": [
           "servers",
           "home-address",
+          "change"
+        ],
+        "args": [
+          "server_id"
+        ]
+      },
+      "mcpExcluded": true
+    },
+    {
+      "operationId": "getServerHomeReach",
+      "method": "GET",
+      "path": "/api/v1/servers/{serverId}/home-reach",
+      "summary": "Read where the home on an owned server is reached",
+      "description": "`reach` is `home` for a home that is reached only in its own network and `away` for one with a kombify.me address of its own; `address` names its domain. `change` is the last switch between the two: `running`, `done` (told for an hour), `not_changed` (the home is as it was), `unfinished` or `way_in_missing` (the home runs at its new address and nothing leads to it from outside yet). `support` is `not_applicable` for every home that cannot be switched: only a Basement on one server without an own domain can, `update_required` until its Guard advertises `stackkit.home-reach.v1` and `offline` without a current connection. Responses are private and must not be cached.",
+      "tags": [
+        "Servers"
+      ],
+      "arguments": [
+        {
+          "name": "server_id",
+          "in": "path",
+          "wireName": "serverId",
+          "required": true,
+          "description": "Canonical server runtime ID",
+          "schema": {
+            "type": "string"
+          }
+        }
+      ],
+      "output": {
+        "contentType": "application/json",
+        "envelope": "data",
+        "schema": {
+          "properties": {
+            "address": {
+              "description": "<base>.kombify.me, or lab.home for a home reached only in its own network",
+              "type": "string"
+            },
+            "change": {
+              "properties": {
+                "gives_up": {
+                  "description": "This switch takes an earlier one back, so it can only be finished",
+                  "type": "boolean"
+                },
+                "job_id": {
+                  "type": "string"
+                },
+                "reason_code": {
+                  "description": "Why the switch got no further; absent when nothing is wrong",
+                  "type": "string"
+                },
+                "state": {
+                  "enum": [
+                    "running",
+                    "done",
+                    "not_changed",
+                    "unfinished",
+                    "way_in_missing"
+                  ],
+                  "type": "string"
+                },
+                "target": {
+                  "enum": [
+                    "home",
+                    "away"
+                  ],
+                  "type": "string"
+                }
+              },
+              "required": [
+                "job_id",
+                "target",
+                "state"
+              ],
+              "type": "object"
+            },
+            "confirmed_by": {
+              "description": "How the owner confirms an address for the home",
+              "enum": [
+                "account",
+                "mail"
+              ],
+              "type": "string"
+            },
+            "reach": {
+              "enum": [
+                "home",
+                "away"
+              ],
+              "type": "string"
+            },
+            "server_id": {
+              "type": "string"
+            },
+            "support": {
+              "enum": [
+                "available",
+                "update_required",
+                "offline",
+                "not_applicable"
+              ],
+              "type": "string"
+            }
+          },
+          "required": [
+            "server_id",
+            "support"
+          ],
+          "type": "object"
+        }
+      },
+      "cli": {
+        "command": [
+          "servers",
+          "home-reach",
+          "show"
+        ],
+        "args": [
+          "server_id"
+        ]
+      },
+      "mcp": {
+        "toolName": "get_server_home_reach",
+        "title": "Show whether the home on an owned server is reached only at home or also on the go",
+        "requiredCapability": "homelab.inventory.read",
+        "annotations": {
+          "readOnlyHint": true,
+          "destructiveHint": false,
+          "idempotentHint": true,
+          "openWorldHint": false
+        },
+        "resourceBinding": {
+          "argument": "server_id",
+          "dimension": "homelab.server",
+          "required": true
+        }
+      }
+    },
+    {
+      "operationId": "changeServerHomeReach",
+      "method": "POST",
+      "path": "/api/v1/servers/{serverId}/home-reach",
+      "summary": "Switch the home between \"only at home\" and its own kombify.me address",
+      "description": "The person's own sign-in only: an agent, a delegated token or a bearer token gets 403 `owner_session_required`. Requires ownership of the server and `owner_approved`. The passkeys stay the same. Going `away` needs the address confirmed. With a kombify account the first request answers 409 `wizard_address_confirmation_required` with `address_confirmation`, like the creation of a homelab, and is repeated with `address_enrollment`. Without one the owner first confirms the address by mail (`changeServerHomeAddress`) and names its `email` here; until then 409 `home_address_unconfirmed`. The switch runs as one job. When it did not finish, the same request goes on with it, and the other `target` takes it back; that asks neither for the address nor for a mail again. `give_up` says that only this is meant, so nothing starts when no switch is open. Until a switch is done or taken back, every other change of the homelab answers 409 `home_reach_open`. Other 409 `reason_code`s are update_required, offline, not_applicable, home_reach_running, home_reach_unchanged, home_busy, wizard_address_email_missing and wizard_install_zone_refused.",
+      "tags": [
+        "Servers"
+      ],
+      "confirmation": "This operation gives the home another address. The home restarts for it, every browser is opened once at home at the new address, and a home reached on the go can be opened by anyone on the internet, behind its sign-in.",
+      "mutating": true,
+      "arguments": [
+        {
+          "name": "server_id",
+          "in": "path",
+          "wireName": "serverId",
+          "required": true,
+          "description": "Canonical server runtime ID",
+          "schema": {
+            "type": "string"
+          }
+        },
+        {
+          "name": "address_enrollment",
+          "in": "body",
+          "wireName": "address_enrollment",
+          "description": "The enrollment the person's client confirmed at kombify Me",
+          "schema": {
+            "additionalProperties": false,
+            "description": "The enrollment the person's client confirmed at kombify Me",
+            "properties": {
+              "id": {
+                "type": "string"
+              },
+              "ref": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "ref"
+            ],
+            "type": "object"
+          }
+        },
+        {
+          "name": "email",
+          "in": "body",
+          "wireName": "email",
+          "description": "The address the mail was confirmed with on a Homelab without a kombify account",
+          "schema": {
+            "description": "The address the mail was confirmed with on a Homelab without a kombify account",
+            "format": "email",
+            "type": "string"
+          }
+        },
+        {
+          "name": "give_up",
+          "in": "body",
+          "wireName": "give_up",
+          "description": "Only takes a switch back that did not finish; without one nothing starts",
+          "schema": {
+            "description": "Only takes a switch back that did not finish; without one nothing starts",
+            "type": "boolean"
+          }
+        },
+        {
+          "name": "owner_approved",
+          "in": "body",
+          "wireName": "owner_approved",
+          "required": true,
+          "schema": {
+            "type": "boolean"
+          }
+        },
+        {
+          "name": "target",
+          "in": "body",
+          "wireName": "target",
+          "required": true,
+          "schema": {
+            "enum": [
+              "home",
+              "away"
+            ],
+            "type": "string"
+          }
+        }
+      ],
+      "body": {
+        "contentType": "application/json",
+        "required": true,
+        "mode": "properties"
+      },
+      "output": {
+        "contentType": "application/json",
+        "envelope": "data",
+        "schema": {
+          "properties": {
+            "address": {
+              "description": "<base>.kombify.me, or lab.home for a home reached only in its own network",
+              "type": "string"
+            },
+            "change": {
+              "properties": {
+                "gives_up": {
+                  "description": "This switch takes an earlier one back, so it can only be finished",
+                  "type": "boolean"
+                },
+                "job_id": {
+                  "type": "string"
+                },
+                "reason_code": {
+                  "description": "Why the switch got no further; absent when nothing is wrong",
+                  "type": "string"
+                },
+                "state": {
+                  "enum": [
+                    "running",
+                    "done",
+                    "not_changed",
+                    "unfinished",
+                    "way_in_missing"
+                  ],
+                  "type": "string"
+                },
+                "target": {
+                  "enum": [
+                    "home",
+                    "away"
+                  ],
+                  "type": "string"
+                }
+              },
+              "required": [
+                "job_id",
+                "target",
+                "state"
+              ],
+              "type": "object"
+            },
+            "confirmed_by": {
+              "description": "How the owner confirms an address for the home",
+              "enum": [
+                "account",
+                "mail"
+              ],
+              "type": "string"
+            },
+            "reach": {
+              "enum": [
+                "home",
+                "away"
+              ],
+              "type": "string"
+            },
+            "server_id": {
+              "type": "string"
+            },
+            "support": {
+              "enum": [
+                "available",
+                "update_required",
+                "offline",
+                "not_applicable"
+              ],
+              "type": "string"
+            }
+          },
+          "required": [
+            "server_id",
+            "support"
+          ],
+          "type": "object"
+        }
+      },
+      "cli": {
+        "command": [
+          "servers",
+          "home-reach",
           "change"
         ],
         "args": [
@@ -28149,6 +28518,92 @@
           "required": true
         }
       }
+    },
+    {
+      "operationId": "setServerLocation",
+      "method": "PUT",
+      "path": "/api/v1/servers/{serverId}/location",
+      "summary": "Declare whether a self-owned server runs at home or in the cloud",
+      "description": "Records the owner's declaration that a self-owned server runs at home (`local`) or in the cloud (`cloud`), updating the server's runtime target so placement and the Homelab wizard treat it accordingly. Servers bound to a managed host or substrate VM lease are refused with 409. Owner only; any other caller gets 404.",
+      "tags": [
+        "Servers"
+      ],
+      "mutating": true,
+      "arguments": [
+        {
+          "name": "server_id",
+          "in": "path",
+          "wireName": "serverId",
+          "required": true,
+          "description": "Canonical server runtime ID",
+          "schema": {
+            "type": "string"
+          }
+        },
+        {
+          "name": "environment_class",
+          "in": "body",
+          "wireName": "environment_class",
+          "required": true,
+          "description": "Whether the self-owned server runs at home (`local`) or in the cloud (`cloud`).",
+          "schema": {
+            "description": "Whether the self-owned server runs at home (`local`) or in the cloud (`cloud`).",
+            "enum": [
+              "local",
+              "cloud"
+            ],
+            "type": "string"
+          }
+        }
+      ],
+      "body": {
+        "contentType": "application/json",
+        "required": true,
+        "mode": "properties"
+      },
+      "output": {
+        "contentType": "application/json",
+        "envelope": "data",
+        "schema": {
+          "additionalProperties": false,
+          "properties": {
+            "environment_class": {
+              "enum": [
+                "local",
+                "cloud",
+                "unknown"
+              ],
+              "type": "string"
+            },
+            "evidence_ref": {
+              "type": "string"
+            },
+            "offering": {
+              "type": "string"
+            },
+            "server_id": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "server_id",
+            "environment_class",
+            "offering"
+          ],
+          "type": "object"
+        }
+      },
+      "cli": {
+        "command": [
+          "servers",
+          "location",
+          "set"
+        ],
+        "args": [
+          "server_id"
+        ]
+      },
+      "mcpExcluded": true
     },
     {
       "operationId": "getServerMaintenanceImpact",
@@ -37704,7 +38159,7 @@
       "method": "GET",
       "path": "/api/v1/stacks/{id}/home-restore",
       "summary": "Show the owner what a restore of a lost home brings back, or how far it is",
-      "description": "Preview and progress of bringing a home back whose managed server is lost. `available` says whether a start is possible now and `reason_code` why not. `copy.at` is the copy that would be taken: the newest one that also holds the settings and keys of the server. `next` is the one request that continues a started restore; it is absent while there is only something to wait for. `restart` starts the present server again and comes before a restore. Reading changes nothing and opens no copy. While the feature flag `home_restore` is off (the default) the answer is 409 `restore_unavailable`, except for a home whose restore is open and for one whose server is lost while only the owner can open its copies (`owner_holds_key`).",
+      "description": "Preview and progress of bringing a home back whose managed server is lost. `available` says whether a start is possible now and `reason_code` why not. `copy.at` is the copy that would be taken: the newest one that also holds the settings and keys of the server. `next` is the one request that continues a started restore; it is absent while there is only something to wait for, and it never names a request Homelab would refuse in this state. While the new server takes no set-up and the restore waits for the owner, `reason_code` is `server_switched_off`, `server_recently_seen` (its set-up has stopped and it has not answered for less than an hour) or `server_starting` (it was just started again); Homelab asks to continue once it answers. `restart` starts the present server again and comes before a restore. Reading changes nothing and opens no copy. While the feature flag `home_restore` is off (the default) the answer is 409 `restore_unavailable`, except for a home whose restore is open and for one whose server is lost while only the owner can open its copies (`owner_holds_key`).",
       "tags": [
         "Stacks"
       ],
@@ -41289,6 +41744,50 @@
           "properties": {
             "desired": {
               "properties": {
+                "additional_domains": {
+                  "description": "Custom domains served beside the homelab's fixed primary address (D-2026-12-16-07).",
+                  "items": {
+                    "properties": {
+                      "domain": {
+                        "type": "string"
+                      },
+                      "provenance": {
+                        "additionalProperties": false,
+                        "properties": {
+                          "dns_provider": {
+                            "description": "DNS authority used by the StackKit routing layer.",
+                            "minLength": 1,
+                            "type": "string"
+                          },
+                          "external_domain_id": {
+                            "description": "Optional external product-domain reference for provenance.",
+                            "type": "string"
+                          },
+                          "source": {
+                            "description": "Product or operator flow which selected the domain.",
+                            "minLength": 1,
+                            "type": "string"
+                          },
+                          "zone_id": {
+                            "description": "Non-secret provider zone reference, when one is known.",
+                            "type": "string"
+                          }
+                        },
+                        "required": [
+                          "source",
+                          "dns_provider"
+                        ],
+                        "type": "object"
+                      }
+                    },
+                    "required": [
+                      "domain",
+                      "provenance"
+                    ],
+                    "type": "object"
+                  },
+                  "type": "array"
+                },
                 "created_at": {
                   "format": "date-time",
                   "type": "string"
@@ -41739,6 +42238,50 @@
           "properties": {
             "desired": {
               "properties": {
+                "additional_domains": {
+                  "description": "Custom domains served beside the homelab's fixed primary address (D-2026-12-16-07).",
+                  "items": {
+                    "properties": {
+                      "domain": {
+                        "type": "string"
+                      },
+                      "provenance": {
+                        "additionalProperties": false,
+                        "properties": {
+                          "dns_provider": {
+                            "description": "DNS authority used by the StackKit routing layer.",
+                            "minLength": 1,
+                            "type": "string"
+                          },
+                          "external_domain_id": {
+                            "description": "Optional external product-domain reference for provenance.",
+                            "type": "string"
+                          },
+                          "source": {
+                            "description": "Product or operator flow which selected the domain.",
+                            "minLength": 1,
+                            "type": "string"
+                          },
+                          "zone_id": {
+                            "description": "Non-secret provider zone reference, when one is known.",
+                            "type": "string"
+                          }
+                        },
+                        "required": [
+                          "source",
+                          "dns_provider"
+                        ],
+                        "type": "object"
+                      }
+                    },
+                    "required": [
+                      "domain",
+                      "provenance"
+                    ],
+                    "type": "object"
+                  },
+                  "type": "array"
+                },
                 "created_at": {
                   "format": "date-time",
                   "type": "string"
@@ -44349,6 +44892,20 @@
       ],
       "mutating": true,
       "arguments": [
+        {
+          "name": "environment_class",
+          "in": "body",
+          "wireName": "environment_class",
+          "description": "Optional owner declaration of whether the enrolled server runs at home (`local`) or in the cloud (`cloud`).",
+          "schema": {
+            "description": "Optional owner declaration of whether the enrolled server runs at home (`local`) or in the cloud (`cloud`).",
+            "enum": [
+              "local",
+              "cloud"
+            ],
+            "type": "string"
+          }
+        },
         {
           "name": "mode",
           "in": "body",
@@ -47892,6 +48449,123 @@
           "openWorldHint": false
         }
       }
+    },
+    {
+      "operationId": "connectWizardRemoteServer",
+      "method": "POST",
+      "path": "/api/v1/wizard/remote/connect",
+      "summary": "Connect a server over SSH before a homelab is created on it",
+      "description": "Installs the kombify program on the server with the given SSH sign-in and waits until the server registered itself; no homelab is created. The creation of a homelab with its own kombify.me address needs this first, because the server itself asks for that address. The person's own sign-in only: an agent gets 403. The credential is a kombify Vault node access item (`ssh_wallet_item_id`, bound to the host) or, on deployments that read the built-in kombify Vault, the label of a stored SSH key. This contract accepts no password or private key. A connection that did not come about answers 200 with `success: false`, a `reason_code` and the error.",
+      "tags": [
+        "Stacks"
+      ],
+      "confirmation": "This operation signs in to the server over SSH and installs the kombify program on it; the server then belongs to this account.",
+      "mutating": true,
+      "arguments": [
+        {
+          "name": "auth_method",
+          "in": "body",
+          "wireName": "auth_method",
+          "schema": {
+            "default": "ssh-key",
+            "enum": [
+              "ssh-key",
+              "password"
+            ],
+            "type": "string"
+          }
+        },
+        {
+          "name": "host",
+          "in": "body",
+          "wireName": "host",
+          "required": true,
+          "schema": {
+            "minLength": 1,
+            "type": "string"
+          }
+        },
+        {
+          "name": "port",
+          "in": "body",
+          "wireName": "port",
+          "schema": {
+            "default": 22,
+            "maximum": 65535,
+            "minimum": 1,
+            "type": "integer"
+          }
+        },
+        {
+          "name": "ssh_key_label",
+          "in": "body",
+          "wireName": "ssh_key_label",
+          "description": "Label of a stored SSH key; only on deployments that read the built-in kombify Vault.",
+          "schema": {
+            "description": "Label of a stored SSH key; only on deployments that read the built-in kombify Vault.",
+            "type": "string"
+          }
+        },
+        {
+          "name": "ssh_wallet_item_id",
+          "in": "body",
+          "wireName": "ssh_wallet_item_id",
+          "description": "kombify Vault node access item holding the SSH key or password.",
+          "schema": {
+            "description": "kombify Vault node access item holding the SSH key or password.",
+            "pattern": "^itm_[a-z2-7]{26}$",
+            "type": "string"
+          }
+        },
+        {
+          "name": "user",
+          "in": "body",
+          "wireName": "user",
+          "required": true,
+          "schema": {
+            "minLength": 1,
+            "type": "string"
+          }
+        }
+      ],
+      "body": {
+        "contentType": "application/json",
+        "required": true,
+        "mode": "properties"
+      },
+      "output": {
+        "contentType": "application/json",
+        "envelope": "data",
+        "schema": {
+          "properties": {
+            "error": {
+              "type": "string"
+            },
+            "reason_code": {
+              "type": "string"
+            },
+            "server_id": {
+              "description": "The server that registered itself.",
+              "type": "string"
+            },
+            "success": {
+              "type": "boolean"
+            }
+          },
+          "required": [
+            "success"
+          ],
+          "type": "object"
+        }
+      },
+      "cli": {
+        "command": [
+          "wizard",
+          "remote",
+          "connect"
+        ]
+      },
+      "mcpExcluded": true
     },
     {
       "operationId": "testWizardRemoteSsh",

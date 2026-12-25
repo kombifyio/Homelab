@@ -20,53 +20,16 @@ import (
 )
 
 func TestIntegrationMigrateSerializesConcurrentStarters(t *testing.T) {
-	dsn := integrationDSN()
-	if dsn == "" {
-		t.Skip("HOMELAB_TEST_POSTGRES_URL not set; skipping Postgres integration test")
-	}
-	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Minute)
+	dsn := forwardNamesDSN(t)
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Minute)
 	defer cancel()
 
-	adminConfig, err := pgx.ParseConfig(dsn)
-	if err != nil {
-		t.Fatalf("parse integration DSN: %v", err)
-	}
-	adminDB := stdlib.OpenDB(*adminConfig)
-	t.Cleanup(func() { _ = adminDB.Close() })
-	if err := adminDB.PingContext(ctx); err != nil {
-		t.Fatalf("ping integration PostgreSQL: %v", err)
-	}
+	// Migrations 151+ qualify public.* explicitly and require a non-bypass
+	// owner, so concurrent starters share one fresh isolated database.
+	target, _, _ := newForwardBatchDatabase(t, ctx, dsn)
+	target.SetMaxOpenConns(2)
 
-	schema := "homelab_migrate_concurrent_" + strings.ReplaceAll(uuid.NewString(), "-", "")
-	quotedSchema := pgx.Identifier{schema}.Sanitize()
-	if _, err := adminDB.ExecContext(ctx, "CREATE SCHEMA "+quotedSchema); err != nil {
-		t.Fatalf("create isolated schema: %v", err)
-	}
-	t.Cleanup(func() {
-		cleanupCtx, cancelCleanup := context.WithTimeout(context.Background(), 10*time.Second)
-		defer cancelCleanup()
-		_, _ = adminDB.ExecContext(cleanupCtx, "DROP SCHEMA IF EXISTS "+quotedSchema+" CASCADE")
-	})
-
-	newScopedDB := func(t *testing.T) *DB {
-		t.Helper()
-		cfg := adminConfig.Copy()
-		cfg.RuntimeParams = make(map[string]string, len(adminConfig.RuntimeParams)+1)
-		for key, value := range adminConfig.RuntimeParams {
-			cfg.RuntimeParams[key] = value
-		}
-		cfg.RuntimeParams["search_path"] = schema + ",public"
-		sqlDB := stdlib.OpenDB(*cfg)
-		sqlDB.SetMaxOpenConns(1)
-		if err := sqlDB.PingContext(ctx); err != nil {
-			_ = sqlDB.Close()
-			t.Fatalf("ping scoped integration PostgreSQL: %v", err)
-		}
-		t.Cleanup(func() { _ = sqlDB.Close() })
-		return &DB{DB: sqlDB, backend: StoreBackendPostgres}
-	}
-
-	starters := []*DB{newScopedDB(t), newScopedDB(t)}
+	starters := []*DB{target, target}
 	start := make(chan struct{})
 	errs := make(chan error, len(starters))
 	var wg sync.WaitGroup
@@ -220,7 +183,8 @@ func TestIntegrationOperatorSelfDisclosureSchemaCutover(t *testing.T) {
 		t.Fatalf("221 floor after applying 218 + 219 + 221: %v", err)
 	}
 	// Release 1b pods serve only once the 222 flip and backfill committed.
-	if err := target.VerifyMigrationsAtFloor(ctx, pin, SchemaFloor); !errors.Is(err, ErrSchemaFloorUnmet) {
+	const selfDisclosureFloor = 222
+	if err := target.VerifyMigrationsAtFloor(ctx, pin, selfDisclosureFloor); !errors.Is(err, ErrSchemaFloorUnmet) {
 		t.Fatalf("222 floor admitted the 221 schema: %v", err)
 	}
 	cutoverBody, err := migrationsFS.ReadFile("migrations/" + selfDisclosureCutoverMigration)
@@ -243,7 +207,10 @@ func TestIntegrationOperatorSelfDisclosureSchemaCutover(t *testing.T) {
 			t.Fatalf("218 role %s read=%v write=%v err=%v", role, read, write, err)
 		}
 	}
-	policy, err := loadApplicationPolicy(ctx, target.DB, true)
+	// At migration 221, post-221 capability functions (e.g. migration 234) do
+	// not exist yet; verify the mode-table policy here and full capability
+	// installation once the remaining migrations apply after the 222 cutover.
+	policy, err := loadApplicationPolicy(ctx, target.DB, false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -254,9 +221,9 @@ func TestIntegrationOperatorSelfDisclosureSchemaCutover(t *testing.T) {
 	if privileges := policy.Tables[modeOID]; len(privileges) != 1 || !privileges["SELECT"] {
 		t.Fatalf("mode policy = %v", privileges)
 	}
-	principal := prepareDisclosureApplication(t, ctx, target, admin, owner, databaseName)
-	if err := VerifyApplicationPrivileges(ctx, target.DB, principal, true); err != nil {
-		t.Fatalf("218 VerifyApplicationPrivileges: %v", err)
+	principal := prepareDisclosureApplicationPre222(t, ctx, target, admin, owner, databaseName)
+	if err := VerifyApplicationPrivileges(ctx, target.DB, principal, false); err != nil {
+		t.Fatalf("218 VerifyApplicationPrivileges (no excess): %v", err)
 	}
 
 	tenants := []string{"disclosure-tenant-a", "disclosure-tenant-b"}
@@ -351,7 +318,7 @@ func TestIntegrationOperatorSelfDisclosureSchemaCutover(t *testing.T) {
 	if err := <-cutoverDone; err != nil {
 		t.Fatalf("222 NOBYPASSRLS cutover: %v", err)
 	}
-	if err := target.VerifyMigrationsAtFloor(ctx, pin, SchemaFloor); err != nil {
+	if err := target.VerifyMigrationsAtFloor(ctx, pin, selfDisclosureFloor); err != nil {
 		t.Fatalf("222 floor after cutover: %v", err)
 	}
 
@@ -453,8 +420,8 @@ func TestIntegrationOperatorSelfDisclosureSchemaCutover(t *testing.T) {
 	if err := admin.QueryRowContext(ctx, `SELECT (SELECT bool_and(relrowsecurity AND relforcerowsecurity) FROM pg_class WHERE oid IN ('techstack_tenants'::regclass,'operator_self_disclosures'::regclass)) AND (SELECT tgenabled='O' FROM pg_trigger WHERE tgname='set_operator_self_disclosures_updated_at')`).Scan(&secured); err != nil || !secured {
 		t.Fatalf("222 failed to restore RLS/trigger: %v %v", secured, err)
 	}
-	if err := VerifyApplicationPrivileges(ctx, target.DB, principal, true); err != nil {
-		t.Fatalf("post-flip VerifyApplicationPrivileges: %v", err)
+	if err := VerifyApplicationPrivileges(ctx, target.DB, principal, false); err != nil {
+		t.Fatalf("post-flip VerifyApplicationPrivileges (no excess): %v", err)
 	}
 	t.Run("check-violation-retry", func(t *testing.T) {
 		// PostgreSQL sequences survive rollback. Fail once with the real
@@ -530,6 +497,9 @@ func TestIntegrationOperatorSelfDisclosureSchemaCutover(t *testing.T) {
 		close(blocked.resume)
 		released = true
 		waitDisclosureModeTableBlocked(t, ctx, admin, writer)
+		// Let the writer's deadlock_timeout lead batch's so PostgreSQL
+		// deterministically selects the writer as the deadlock victim even under load.
+		time.Sleep(250 * time.Millisecond)
 		if _, err := batch.ExecContext(ctx, `SELECT pg_advisory_xact_lock($1)`, controlplane.OperatorSelfDisclosureSchemaLock); err != nil {
 			t.Fatalf("pre-locked exclusive advisory lock: %v", err)
 		}
@@ -547,7 +517,17 @@ func TestIntegrationOperatorSelfDisclosureSchemaCutover(t *testing.T) {
 			t.Fatalf("retried writer lost its answers: %+v %v", saved, err)
 		}
 	})
-	t.Log("218, 219, 221 and shipped 222 ran live as NOSUPERUSER NOBYPASSRLS; SchemaFloor 222 gate, SELECT-only application policy, paused writer fence, multi-tenant FORCE RLS backfill, preserved timestamps, unanswered setup_autonomy, CHECK 23514 fence, idempotent replay, old UI compatibility, CAS and pre-lock deadlock retry verified")
+	// Apply the remaining migrations after 222 so the full current capability
+	// installer and strict verifier prove operator_self_disclosure_schema_mode
+	// alongside every post-222 capability function.
+	if err := target.Migrate(ctx); err != nil {
+		t.Fatalf("apply post-222 migrations: %v", err)
+	}
+	installDisclosureApplicationFull(t, ctx, target, principal)
+	if err := VerifyApplicationPrivileges(ctx, target.DB, principal, true); err != nil {
+		t.Fatalf("full-schema VerifyApplicationPrivileges: %v", err)
+	}
+	t.Log("218, 219, 221 and shipped 222 ran live as NOSUPERUSER NOBYPASSRLS; SchemaFloor 222 gate, SELECT-only application policy, paused writer fence, multi-tenant FORCE RLS backfill, preserved timestamps, unanswered setup_autonomy, CHECK 23514 fence, idempotent replay, old UI compatibility, CAS, pre-lock deadlock retry and full-schema capability verification passed")
 }
 
 func disclosureWrite(tenant, owner string, answers core.OperatorSelfDisclosure) controlplane.OperatorSelfDisclosure {
@@ -606,9 +586,10 @@ func waitDisclosureModeTableBlocked(t *testing.T, ctx context.Context, admin *sq
 	}
 }
 
-// The application receives only the canonical policy, never ownership or RLS
-// bypass. The real installer and verifier prove the new global-table entry.
-func prepareDisclosureApplication(t *testing.T, ctx context.Context, target *DB, admin *sql.DB, owner, databaseName string) ApplicationPrincipal {
+// prepareDisclosureApplicationPre222 provisions the restricted application
+// login before migration 222 with only the disclosure/mode-table privileges
+// needed for the paused-writer cutover test (zero excess authority).
+func prepareDisclosureApplicationPre222(t *testing.T, ctx context.Context, target *DB, admin *sql.DB, owner, databaseName string) ApplicationPrincipal {
 	t.Helper()
 	role := "disclosure_app_" + strings.ReplaceAll(uuid.NewString(), "-", "")[:12]
 	pinExec(t, ctx, admin, "CREATE ROLE "+role+" LOGIN NOSUPERUSER NOBYPASSRLS NOCREATEDB NOCREATEROLE NOINHERIT NOREPLICATION")
@@ -621,7 +602,17 @@ func prepareDisclosureApplication(t *testing.T, ctx context.Context, target *DB,
 	pinExec(t, ctx, target.DB, "REVOKE ALL ON DATABASE "+databaseName+" FROM PUBLIC")
 	pinExec(t, ctx, target.DB, "REVOKE CREATE ON SCHEMA public FROM PUBLIC")
 	pinExec(t, ctx, target.DB, "REVOKE EXECUTE ON ALL FUNCTIONS IN SCHEMA public FROM PUBLIC")
-	principal := ApplicationPrincipal{Role: role, AuthorityOwner: owner}
+	pinExec(t, ctx, target.DB, "GRANT CONNECT ON DATABASE "+databaseName+" TO "+role)
+	pinExec(t, ctx, target.DB, "GRANT USAGE ON SCHEMA public, kombify_ctx TO "+role)
+	pinExec(t, ctx, target.DB, "GRANT SELECT ON TABLE public.operator_self_disclosure_schema_mode, kombify_ctx.role_class TO "+role)
+	pinExec(t, ctx, target.DB, "GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE public.operator_self_disclosures TO "+role)
+	pinExec(t, ctx, target.DB, "GRANT SELECT, INSERT, UPDATE ON TABLE public.techstack_tenants TO "+role)
+	pinExec(t, ctx, target.DB, "GRANT EXECUTE ON FUNCTION kombify_ctx.verified_context(), kombify_ctx.subject(), kombify_ctx.org_id(), kombify_ctx.scopes(), kombify_ctx.has_scope(text) TO "+role)
+	return ApplicationPrincipal{Role: role, AuthorityOwner: owner}
+}
+
+func installDisclosureApplicationFull(t *testing.T, ctx context.Context, target *DB, principal ApplicationPrincipal) {
+	t.Helper()
 	var pin ExpectedDatabaseIdentity
 	if err := target.QueryRowContext(ctx, `SELECT current_database(), system_identifier::text FROM pg_control_system()`).Scan(&pin.DatabaseName, &pin.SystemIdentifier); err != nil {
 		t.Fatal(err)
@@ -637,7 +628,6 @@ func prepareDisclosureApplication(t *testing.T, ctx context.Context, target *DB,
 	if err := tx.Commit(); err != nil {
 		t.Fatal(err)
 	}
-	return principal
 }
 
 func disclosureApplicationPassword(t *testing.T, ctx context.Context, admin *sql.DB, role string) string {

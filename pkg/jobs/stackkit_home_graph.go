@@ -101,6 +101,9 @@ func runApplicationHomeGraphJob(ctx context.Context, cfg StackKitLifecycleConfig
 	// A failure is recorded against the revision and restore items this run
 	// was built from, so a newer revision or restore stays pending.
 	fail := func(code string) {
+		if InterruptedByRestart(ctx) {
+			return
+		}
 		_ = cfg.HomeGraph.FailHomeGraphSync(context.WithoutCancel(ctx), req.TenantID, req.OwnerID, spaceID, state.GraphRevision, state.Restore, code)
 	}
 	catalog, err := release.AdvancedOperations()
@@ -128,7 +131,9 @@ func runApplicationHomeGraphJob(ctx context.Context, cfg StackKitLifecycleConfig
 		fail(controlplane.HomeGraphRequestInvalidCode)
 		return NewPermanentError(err)
 	}
-	command, err := homeGraphSyncCommand(fmt.Sprintf("%s-sync-%d", job.ID, time.Now().UnixNano()), req, release, document)
+	// The same document is one command, also after a restart.
+	digest := sha256.Sum256(document)
+	command, err := homeGraphSyncCommand(fmt.Sprintf("%s-sync-%x", job.ID, digest[:8]), req, release, document)
 	if err != nil {
 		fail("home_graph_apply_failed")
 		return NewPermanentError(err)

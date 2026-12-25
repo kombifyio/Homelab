@@ -466,6 +466,19 @@ function canonicalServer(id: ServerId): CanonicalServer {
     public_address_ready: facts.environment === "cloud",
     allowed_actions: ["connect"],
     stack_actions: ["backup_status"],
+    // The home is used only at home, and this device was not set up for it.
+    ...(id === HOME
+      ? {
+          capabilities: {
+            home_names: {
+              domain: "lab.home",
+              address: facts.ip,
+              sign_in_host: "h0123456789abcdef01234567.kombifyid.com",
+              ca_sha256: "5a".repeat(32),
+            },
+          } as CanonicalServer["capabilities"],
+        }
+      : {}),
     created_at: AT,
     updated_at: AT,
   };
@@ -1421,15 +1434,19 @@ function operations(
 // A managed homelab whose server is gone. The state is `offer` (the server is
 // silent), `offer_gone` (the provider removed it), a refusal code, a phase of
 // the restore, or a phase with `-stopped` or `-plan` (the plan has no room),
+// `starting_server-stopped` (its set-up failed for good and it can be started),
+// `-off` and `-silent` (the same, but it cannot be started now),
 // or a refusal code with `-gone` (the provider removed the server).
 // ---------------------------------------------------------------------------
 
-const HOME_STATES = /^[a-z_]+(-stopped|-plan|-limit|-gone)?$/;
+const SET_UP_FAILED = "The set-up of the new server failed.";
+
+const HOME_STATES = /^[a-z_]+(-stopped|-plan|-limit|-gone|-off|-silent)?$/;
 
 function homeRestore(asked: string): HomeRestore {
   const stopped = asked.endsWith("-stopped");
   const noRoom = asked.endsWith("-plan");
-  const state = asked.replace(/-(stopped|plan|limit|gone)$/, "");
+  const state = asked.replace(/-(stopped|plan|limit|gone|off|silent)$/, "");
   const phases = [
     "closing_old_server",
     "removing_old_server",
@@ -1457,6 +1474,18 @@ function homeRestore(asked: string): HomeRestore {
     path: `/api/v1/stacks/${STACK}/home-restore`,
     body: { confirmed: true, copy_at: copyAt },
   };
+  const setUp: HomeRestore["next"] = {
+    action: "restore",
+    method: "POST",
+    path: `/api/v1/stacks/${STACK}/deploy`,
+    body: {},
+  };
+  const startServer: HomeRestore["next"] = {
+    action: "start_server",
+    method: "POST",
+    path: `/api/v1/monthly-runtimes/${lease}/start`,
+    body: {},
+  };
   const next: Partial<Record<typeof phase, HomeRestore["next"]>> = {
     closing_old_server: again,
     ...(stopped || noRoom
@@ -1466,12 +1495,12 @@ function homeRestore(asked: string): HomeRestore {
           starting_server: again,
         }
       : {}),
-    ready_to_restore: {
-      action: "restore",
-      method: "POST",
-      path: `/api/v1/stacks/${STACK}/deploy`,
-      body: {},
-    },
+    ...(stopped
+      ? {
+          starting_server: startServer,
+          ready_to_restore: setUp,
+        }
+      : {}),
   };
   const offered = ["offer", "offer_gone"].includes(state);
   const refused = phase === "none" && !offered;
@@ -1488,7 +1517,11 @@ function homeRestore(asked: string): HomeRestore {
         ? "plan_too_small"
         : asked.endsWith("-limit")
           ? "server_limit"
-          : undefined,
+          : asked.endsWith("-off")
+            ? "server_switched_off"
+            : asked.endsWith("-silent") || asked === "starting_server-stopped"
+              ? "server_recently_seen"
+              : undefined,
     phase,
     copy: state === "no_copy" ? undefined : { at: copyAt },
     server: {
@@ -1508,12 +1541,7 @@ function homeRestore(asked: string): HomeRestore {
     restart:
       gone || answers || state === "server_starting"
         ? undefined
-        : {
-            action: "start_server",
-            method: "POST",
-            path: `/api/v1/monthly-runtimes/${lease}/start`,
-            body: {},
-          },
+        : startServer,
     comes_back: ["app_data", "settings", "accounts_and_passkeys", "addresses"],
     does_not_come_back: [
       "changes_since_copy",
@@ -1533,8 +1561,12 @@ function homeRestore(asked: string): HomeRestore {
             last_error: stopped
               ? phase === "server_needed"
                 ? "No provider can deliver this server right now."
-                : "The old server did not confirm in time."
-              : undefined,
+                : ["starting_server", "ready_to_restore"].includes(phase)
+                  ? SET_UP_FAILED
+                  : "The old server did not confirm in time."
+              : /-(off|silent)$/.test(asked)
+                ? SET_UP_FAILED
+                : undefined,
             restored_at: phase === "restored" ? ago(5 * MINUTE) : undefined,
             result:
               state === "data_back" || phase === "restored"
@@ -2771,6 +2803,15 @@ export function homelabLook(backend: string): Plugin {
             return unfinishedRefusal(send);
           }
           if (req.method === "POST") {
+            if (path === `/api/v1/servers/${HOME}/home-address`) {
+              return send(200, {
+                data: {
+                  server_id: HOME,
+                  support: "available",
+                  state: "none",
+                },
+              });
+            }
             return path === `/api/v1/stacks/${STACK}/relocations`
               ? void startMove(req, moved, send)
               : next();
@@ -3065,6 +3106,41 @@ export function homelabLook(backend: string): Plugin {
                 created_at: ago(MINUTE),
                 updated_at: ago(MINUTE),
                 result: { stack_id: STACK },
+              },
+            });
+          }
+          if (path === "/api/v1/jobs/look-awaiting-home-address") {
+            return send(200, {
+              data: {
+                id: "look-awaiting-home-address",
+                type: "provision",
+                state: "waiting",
+                progress: 86,
+                step: "prepare_rollout",
+                message: "Waiting for kombify.me address confirmation...",
+                wait_reason: "waiting_home_address",
+                stack_id: STACK,
+                kit_deployment_id: STACK,
+                created_at: ago(MINUTE),
+                updated_at: ago(MINUTE),
+                result: {
+                  stack_id: STACK,
+                  runtime_phase: "awaiting_home_address",
+                  runtime_server_id: HOME,
+                  home_address_email: "hanna@example.com",
+                  home_address_state: "waiting",
+                },
+              },
+            });
+          }
+          if (path === `/api/v1/servers/${HOME}/home-address`) {
+            return send(200, {
+              data: {
+                server_id: HOME,
+                support: "available",
+                state: "waiting",
+                email: "hanna@example.com",
+                key_label: "78867171c7a8",
               },
             });
           }

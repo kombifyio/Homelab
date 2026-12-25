@@ -162,6 +162,9 @@ type ProvisionConfig struct {
 	// OwnHomeAddress reads the address a stored homelab enrolled itself
 	// (jobs.OwnHomeAddress of its configuration).
 	OwnHomeAddress func(ctx context.Context, tenantID, stackID string) (string, error)
+	// PendingHomeAddress inspects and commits the kombify.me address of a
+	// newly created Proxmox VE guest before DeployHandler runs (platform-7rni.10.122).
+	PendingHomeAddress PendingHomeAddressStore
 	// AddressRelease gives a destroyed home's own kombify.me address up.
 	AddressRelease AddressRelease
 	// OriginCertificates issues the managed kombify.me origin certificate of a

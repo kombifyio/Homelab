@@ -144,7 +144,13 @@ func runApplicationLifecycleJob(ctx context.Context, cfg StackKitLifecycleConfig
 				return NewPermanentError(fmt.Errorf("application operate authority denied: %w", err))
 			}
 		}
-		if head.Revision != req.Application.ExpectedServiceRevision {
+		sent, _, err := commandSentBefore(ctx, cfg.Sender, req.TenantID, command.CommandId, command.Operation)
+		if err != nil {
+			return NewResourceError(err)
+		}
+		// What the server got before a restart counts, also when its own report
+		// moved the revision since.
+		if sent == nil && head.Revision != req.Application.ExpectedServiceRevision {
 			return NewPermanentError(fmt.Errorf("application review revision is stale"))
 		}
 		result, sendErr := sendStackKitCommandBoundedForTenant(ctx, cfg.Sender, req.TenantID, req.AgentID, command)

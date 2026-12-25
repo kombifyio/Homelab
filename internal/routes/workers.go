@@ -164,11 +164,14 @@ func RegisterWorkerRoutesWithStore(r *httpx.Router, cfg WorkerRouteConfig) {
 		panic("RegisterWorkerRoutesWithStore: " + workerauth.ErrMissingSecret.Error())
 	}
 	// The encryption key is the base secret each worker's binding key is
-	// derived from; GetEncryptor admits only a well-formed one.
+	// derived from; GetEncryptor admits only a well-formed one. A configured
+	// key with a wrong length fails closed instead of looking unconfigured.
 	var bindingKeyBase []byte
 	if cfg.BindingSigner != nil {
 		// The native factory admits an exact worker and returns only public pins
 		// and signing operations; the HTTP process receives no base secret.
+	} else if err := auth.ValidateEncryptionKeyEnv(); err != nil {
+		panic("RegisterWorkerRoutesWithStore: " + err.Error())
 	} else if auth.GetEncryptor() != nil {
 		bindingKeyBase = []byte(os.Getenv(auth.EncryptionKeyEnvVar))
 	} else if err := requireBindingKey(workerauth.Strict(), false); err != nil {

@@ -6,13 +6,21 @@ import (
 	"time"
 
 	"github.com/kombifyio/homelab/internal/stackkitrelease"
+	"github.com/kombifyio/homelab/pkg/api/agentpb"
 	"github.com/kombifyio/homelab/pkg/controlplane"
 )
 
-// AppliedReleaseResultField records, on a deploy result, the StackKits
-// release whose typed Apply sequence the rollout ran. A typed lifecycle result
+// AppliedReleaseResultField records, on a deploy result, the StackKits release
+// the Apply command was addressed to: the server's own while Homelab withholds
+// a newer one from it (AddressNodeStackKitRelease). A typed lifecycle result
 // carries the node's own release report in "release" instead.
 const AppliedReleaseResultField = "applied_stackkit_release"
+
+func appliedReleaseResult(pin *agentpb.StackKitReleasePin) map[string]interface{} {
+	return map[string]interface{}{
+		"version": pin.GetVersion(), "archive_sha256": pin.GetArchiveSha256(), "release_index_sha256": pin.GetReleaseIndexSha256(),
+	}
+}
 
 // Deploy sequences and runtime-convergence retries have their own command
 // IDs. Preserve the successful attempt instead of reconstructing it from a job.
@@ -233,6 +241,9 @@ func appliedStateLifecycleChange(
 		return AppliedStateChange{}, false
 	}
 	if job.State == JobStateFailed && StackKitRefusedBeforeChange(stringFromInterface(job.Result["reason_code"])) {
+		return AppliedStateChange{}, false
+	}
+	if operation == StackKitLifecycleHomeReach && HomeReachLeftHome(job.Result) {
 		return AppliedStateChange{}, false
 	}
 	if operation == StackKitLifecycleApply && completed {

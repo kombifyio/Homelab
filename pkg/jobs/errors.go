@@ -18,6 +18,10 @@ const (
 	// WaitReasonCanonicalGuardEvidence identifies an auto-rollout paused before
 	// any deploy side effect until the exact canonical Guard runtime is fresh.
 	WaitReasonCanonicalGuardEvidence = "waiting_canonical_guard"
+	// WaitReasonHomeAddressConfirmation identifies a Proxmox VE guest creation
+	// paused after the guest booted and connected until the owner confirms its
+	// kombify.me address (or chooses access only at home) before Apply runs.
+	WaitReasonHomeAddressConfirmation = "waiting_home_address"
 	// ManagedRuntimeEnrollmentRecoveryGrace is the server-authoritative delay
 	// after a missed scheduled check before manual exact-target recovery opens.
 	ManagedRuntimeEnrollmentRecoveryGrace = 2 * time.Minute

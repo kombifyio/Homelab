@@ -235,6 +235,26 @@ internal sealed partial class ClientWindow
     private static string Base64Url(byte[] bytes) => Convert.ToBase64String(bytes)
         .TrimEnd('=').Replace('+', '-').Replace('/', '_');
 
+    // What the browser shows at the end of a sign-in: the shell's own page, in the language of the Homelab window it
+    // sends the person back to. Everything is inside the page; the client answers this one request only.
+    private static string RenderSignInReturn(string outcome) => RenderShell(SignInPageText(outcome + "Title"),
+        spinner: false, $"<p>{Html(SignInPageText(outcome + "Text"))}</p>", failed: outcome != "Confirmed", SignInPageIcon());
+
+    private static readonly System.Resources.ResourceManager SignInPageMessages = new(
+        "Kombify.Homelab.Client.SignInPageMessages", typeof(ShellText).Assembly);
+
+    private static string SignInPageText(string key) =>
+        SignInPageMessages.GetString(key, System.Globalization.CultureInfo.CurrentUICulture)
+        ?? throw new InvalidOperationException("Missing sign-in page message: " + key);
+
+    private static string SignInPageIcon()
+    {
+        var icon = Path.Combine(AppContext.BaseDirectory, "Assets", "kombify-navy.ico");
+        return File.Exists(icon)
+            ? $"""<link rel="icon" href="data:image/x-icon;base64,{Convert.ToBase64String(File.ReadAllBytes(icon))}">"""
+            : "";
+    }
+
     /// <summary>
     /// Waits for the browser's return on the loopback port: the ticket, or null when the
     /// product server reports a refused attempt (<c>error</c> with this attempt's state).
@@ -276,10 +296,9 @@ internal sealed partial class ClientWindow
             var ticket = callback?.Ticket;
             var refused = callback is { Ticket: null, Error: not null };
             var success = ticket is { Length: 43 };
-            const string contentType = "text/plain; charset=utf-8";
-            var body = CloudLoginText.Get(success ? "CallbackSuccess" : "CallbackFailure");
+            var body = RenderSignInReturn(success ? "Confirmed" : refused ? "Refused" : "Expired");
             var status = success || refused ? "200 OK" : "400 Bad Request";
-            var bytes = Encoding.UTF8.GetBytes($"HTTP/1.1 {status}\r\nContent-Type: {contentType}\r\nCache-Control: no-store\r\nReferrer-Policy: no-referrer\r\nContent-Length: {Encoding.UTF8.GetByteCount(body)}\r\nConnection: close\r\n\r\n{body}");
+            var bytes = Encoding.UTF8.GetBytes($"HTTP/1.1 {status}\r\nContent-Type: text/html; charset=utf-8\r\nContent-Security-Policy: default-src 'none'; img-src data:; style-src 'unsafe-inline'\r\nCache-Control: no-store\r\nReferrer-Policy: no-referrer\r\nContent-Length: {Encoding.UTF8.GetByteCount(body)}\r\nConnection: close\r\n\r\n{body}");
             await stream.WriteAsync(bytes, token);
             if (success) return ticket!;
             if (refused) return null;

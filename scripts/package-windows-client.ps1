@@ -62,10 +62,10 @@ if ($hasRuntimeInputs.Count -ne 0 -and $hasRuntimeInputs.Count -ne 2) {
     throw "Prebuilt Windows and Linux runtimes must be supplied together."
 }
 if ($DesktopEdition -eq "Cloud" -and $hasRuntimeInputs.Count -ne 0) {
-    throw "The Connected installer cannot contain a local product runtime."
+    throw "The installer with the kombify account cannot contain a local product runtime."
 }
 if ($DesktopEdition -ne "Cloud" -and -not [string]::IsNullOrWhiteSpace($CloudUpdaterExe)) {
-    throw "Only the Connected installer carries the Cloud update verifier."
+    throw "Only the installer with the kombify account carries the Cloud update verifier."
 }
 $root = Resolve-Path (Join-Path $PSScriptRoot "..")
 $sourceRevision = (& git -C $root rev-parse HEAD).Trim()
@@ -113,9 +113,6 @@ $runArchive = $Phase -eq "All" -or $Phase -eq "Archive"
 $runReattach = $Phase -eq "Reattach"
 $runChecksums = $Phase -eq "All" -or $Phase -eq "Checksums"
 $suffix = if ($DesktopEdition -eq "Cloud") { "-Cloud" } else { "" }
-# Customer-visible edition name (D-2026-11-11-05). $DesktopEdition stays the engineering identifier
-# (feed, file names, install folder, upgrade codes, registry key); only display text uses this value.
-$desktopEditionName = if ($DesktopEdition -eq "Cloud") { "Connected" } else { "Standalone" }
 $zipName = if ($DesktopEdition -eq "Cloud") { "kombify-homelab-cloud-client_${Version}_Windows_x86_64.zip" } else { "kombify-homelab-client_${Version}_Windows_x86_64.zip" }
 $zipPath = Join-Path $zipDir $zipName
 # The per-user MSI and setup are the default downloads (no administrator rights); the -Machine
@@ -453,7 +450,7 @@ if ($runChecksums) {
         if (Test-Path -LiteralPath $unsignedMarker) { Remove-Item -LiteralPath $unsignedMarker -Force }
     } else {
         @"
-kombify Homelab $desktopEditionName Windows release $Version
+Homelab Runtime for Windows $Version, $(if ($DesktopEdition -eq "Cloud") { "with your kombify account" } else { "without an account" })
 
 The Windows MSI and Burn setup.exe in this release are not signed, so Windows
 names their publisher as unknown. Verify the downloaded assets against

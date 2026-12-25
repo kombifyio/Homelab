@@ -1248,7 +1248,7 @@ func TestCloudDomainHandoverNamesOneHomeAndKeepsFixedAddresses(t *testing.T) {
 		"another owner's home": {[]controlplane.CreateStackRequest{stackAt("s1", "auth0|other", "pending", "kombify.me")}, http.StatusNotFound, "home_pending"},
 		"one home":             {[]controlplane.CreateStackRequest{stackAt("s1", "auth0|owner", "pending", "kombify.me")}, http.StatusOK, ""},
 		"home at this address": {[]controlplane.CreateStackRequest{stackAt("s1", "auth0|owner", "running", domain)}, http.StatusOK, ""},
-		"home that is set up":  {[]controlplane.CreateStackRequest{stackAt("s1", "auth0|owner", "running", "abc.kombify.me")}, http.StatusConflict, "home_address_fixed"},
+		"home that is set up":  {[]controlplane.CreateStackRequest{stackAt("s1", "auth0|owner", "running", "abc.kombify.me")}, http.StatusOK, ""},
 		"home that failed":     {[]controlplane.CreateStackRequest{stackAt("s1", "auth0|owner", "error", "kombify.me")}, http.StatusConflict, "home_address_fixed"},
 		"several homes": {[]controlplane.CreateStackRequest{
 			stackAt("s1", "auth0|owner", "pending", "kombify.me"), stackAt("s2", "auth0|owner", "pending", "kombify.me"),
@@ -1405,7 +1405,14 @@ func TestRoutingDomainCanBeCorrectedUntilARolloutAcceptedIt(t *testing.T) {
 		if _, err := service.Store.MarkRolloutFinished(t.Context(), "tenant-1", "s1", 2, "job-1", stackrouting.RolloutCompleted, ""); err != nil {
 			t.Fatal(err)
 		}
-		for _, domain := range []string{"c.example", "x.kombify.me", "kombify.me"} {
+		// A custom domain after an accepted rollout is added beside the primary
+		// address rather than replacing it (D-2026-12-16-07, platform-do1401).
+		if view, err := put("c.example", "k-c.example", false); err != nil || view.Desired.Domain != "b.example" || len(view.Desired.AdditionalDomains) != 1 || view.Desired.AdditionalDomains[0].Domain != "c.example" {
+			t.Fatalf("add c.example beside b.example = %+v, %v", view, err)
+		}
+		// Platform-managed kombify.me names and sign-in domains cannot be added as
+		// custom additional domains beside an already set-up home.
+		for _, domain := range []string{"x.kombify.me", "kombify.me", "id.kombifyid.com", "lab.home"} {
 			if _, err := put(domain, "k-"+domain, false); !errors.Is(err, stackrouting.ErrHomeAddressFixed) {
 				t.Fatalf("%s after the rollout = %v, want fixed", domain, err)
 			}
@@ -1454,4 +1461,340 @@ func TestRoutingDomainCanBeCorrectedUntilARolloutAcceptedIt(t *testing.T) {
 			t.Fatalf("home without its server = %v, want pending", err)
 		}
 	})
+}
+
+// A homelab already set up on a kombify.me address takes one own domain (BYOD)
+// and one registered domain (Cloudflare) side by side as additional addresses,
+// keeps its kombify.me primary and sign-in hosts intact, and authors
+// routes.*.addresses on its canonical v2 StackSpec (platform-do1401).
+func TestRunningKombifyHomeTakesOwnAndRegisteredDomainsBesidePrimaryAddress(t *testing.T) {
+	now := time.Now().UTC()
+	store := controlplane.NewMemoryStore()
+	if _, err := store.CreateStack(t.Context(), controlplane.CreateStackRequest{
+		ID: "s1", TenantID: "tenant-1", OwnerSubjectID: "auth0|owner", Name: "s1", Status: "running",
+		Config: map[string]any{"stack_spec_v2": map[string]any{
+			"apiVersion": "stackkit.kombify.dev/v2alpha2",
+			"kind":       "StackSpec",
+			"kit":        map[string]any{"slug": "cloud-kit"},
+			"network":    map[string]any{"domain": map[string]any{"base": "abc.kombify.me"}},
+		}},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	dispatch := &fakeRoutingDispatch{}
+	routingStore := stackrouting.NewMemoryStore()
+	service := stackrouting.Service{
+		Stacks: store, Servers: store, Store: routingStore, Dispatcher: dispatch,
+		Leases: fakeRoutingLeases{{
+			ID: "lease-s1", Subject: vmlease.Subject{Kind: vmlease.SubjectUser, ID: "auth0|owner", OrgID: "tenant-1"},
+			Resource: vmlease.ResourceRef{ProviderID: "centron-managed"}, BillingMode: vmlease.BillingModeSubscription,
+			LifecycleClass: vmlease.LifecycleClassSubscription, RestartPolicy: vmlease.RestartPolicyOnUnexpectedStop, RecreatePolicy: vmlease.RecreatePolicyManual,
+			DesiredState: vmlease.DesiredStateRunning, ValidFrom: now.Add(-time.Hour), ValidUntil: now.Add(time.Hour),
+			Metadata: map[string]string{"stack_id": "s1", "runtime_lane": "monthly-runtime", "role": "foundation", "runtime_public_ip": "203.0.113.7"},
+		}},
+	}
+	principal := stackrouting.Principal{TenantID: "tenant-1", OwnerSubjectID: "auth0|owner"}
+	serverID := runtimeidentity.LeaseServerID("lease-s1")
+
+	// 1. Connect own (BYOD) domain beside abc.kombify.me.
+	home, err := service.FindHomeForDomain(t.Context(), principal, "own.example")
+	if err != nil || home.StackID != "s1" || home.Revision != 0 {
+		t.Fatalf("FindHomeForDomain(own.example) = %+v, %v", home, err)
+	}
+	rev0 := home.Revision
+	v1, err := service.Ensure(t.Context(), principal, "s1", stackrouting.EnsureInput{
+		ServerID: serverID, LeaseID: "lease-s1", Domain: "own.example", EnsureRollout: true, RequireLease: true,
+		Provenance: stackrouting.Provenance{Source: "byod", DNSProvider: "external"},
+	}, stackrouting.MutationOptions{IdempotencyKey: "k-own-1", ExpectedRevision: &rev0})
+	if err != nil {
+		t.Fatalf("attach own.example: %v", err)
+	}
+	if v1.Desired.Domain != "abc.kombify.me" || v1.Desired.Revision != 1 || v1.Rollout.Status != stackrouting.RolloutPending {
+		t.Fatalf("after own.example = %+v", v1)
+	}
+	if got := v1.Desired.AdditionalDomainNames(); len(got) != 1 || got[0] != "own.example" {
+		t.Fatalf("additional domains after own.example = %v", got)
+	}
+	if _, err := routingStore.MarkRolloutFinished(t.Context(), "tenant-1", "s1", 1, "job-1", stackrouting.RolloutCompleted, ""); err != nil {
+		t.Fatal(err)
+	}
+
+	// 2. Connect registered (Cloudflare) domain beside abc.kombify.me and own.example.
+	home2, err := service.FindHomeForDomain(t.Context(), principal, "registered.example")
+	if err != nil || home2.StackID != "s1" || home2.Revision != 1 || home2.RolloutStatus != stackrouting.RolloutCompleted {
+		t.Fatalf("FindHomeForDomain(registered.example) = %+v, %v", home2, err)
+	}
+	rev1 := home2.Revision
+	v2, err := service.Ensure(t.Context(), principal, "s1", stackrouting.EnsureInput{
+		ServerID: serverID, LeaseID: "lease-s1", Domain: "registered.example", EnsureRollout: true, RequireLease: true,
+		Provenance: stackrouting.Provenance{Source: "managed_purchase", DNSProvider: "cloudflare", ZoneID: "cf-zone-1"},
+	}, stackrouting.MutationOptions{IdempotencyKey: "k-reg-1", ExpectedRevision: &rev1})
+	if err != nil {
+		t.Fatalf("attach registered.example: %v", err)
+	}
+	if v2.Desired.Domain != "abc.kombify.me" || v2.Desired.Revision != 2 || len(dispatch.requests) != 2 {
+		t.Fatalf("after registered.example = %+v, %d rollouts", v2, len(dispatch.requests))
+	}
+	if got := v2.Desired.AdditionalDomainNames(); len(got) != 2 || got[0] != "own.example" || got[1] != "registered.example" {
+		t.Fatalf("additional domains after registered.example = %v", got)
+	}
+	if _, err := routingStore.MarkRolloutFinished(t.Context(), "tenant-1", "s1", 2, "job-2", stackrouting.RolloutCompleted, ""); err != nil {
+		t.Fatal(err)
+	}
+
+	// Re-attaching own.example after completion is an idempotent no-op (no 3rd rollout).
+	rev2 := int64(2)
+	v3, err := service.Ensure(t.Context(), principal, "s1", stackrouting.EnsureInput{
+		ServerID: serverID, LeaseID: "lease-s1", Domain: "own.example", EnsureRollout: true, RequireLease: true,
+		Provenance: stackrouting.Provenance{Source: "byod", DNSProvider: "external"},
+	}, stackrouting.MutationOptions{IdempotencyKey: "k-own-2", ExpectedRevision: &rev2})
+	if err != nil || v3.Desired.Revision != 2 || len(dispatch.requests) != 2 {
+		t.Fatalf("re-attach completed own.example = %+v, %v, %d rollouts", v3, err, len(dispatch.requests))
+	}
+
+	// 3. Authoring routes.*.addresses onto a canonical v2 Cloud Kit StackSpec keeps
+	// network.domain.base and sign-in hosts on abc.kombify.me, adds apex + base.<domain>
+	// on Hub and <service>.<domain> on apps.
+	spec := map[string]any{
+		"apiVersion": "stackkit.kombify.dev/v2alpha2",
+		"kind":       "StackSpec",
+		"network":    map[string]any{"domain": map[string]any{"base": "abc.kombify.me"}},
+		"routes": map[string]any{
+			"cloud-hub-public": map[string]any{
+				"serviceRef": "base", "moduleRef": "stackkits-cloud-core-standalone-runtime",
+				"exposure": "public", "host": "base.abc.kombify.me",
+			},
+			"cloud-pocketid-public": map[string]any{
+				"serviceRef": "id", "moduleRef": "stackkits-cloud-core-standalone-runtime",
+				"exposure": "public", "host": "id.abc.kombify.me",
+			},
+			"cloud-tinyauth-public": map[string]any{
+				"serviceRef": "auth", "moduleRef": "stackkits-cloud-core-standalone-runtime",
+				"exposure": "public", "host": "auth.abc.kombify.me",
+			},
+			"photos-public": map[string]any{
+				"serviceRef": "photos", "moduleRef": "stackkits-immich-runtime",
+				"exposure": "public", "host": "photos.abc.kombify.me",
+			},
+		},
+	}
+	stackrouting.ApplyAdditionalDomainsToCanonicalV2(spec, v2.Desired.AdditionalDomainNames())
+	routes := spec["routes"].(map[string]any)
+	for _, signIn := range []string{"cloud-pocketid-public", "cloud-tinyauth-public"} {
+		if _, has := routes[signIn].(map[string]any)["addresses"]; has {
+			t.Fatalf("sign-in route %s must not receive additional addresses", signIn)
+		}
+	}
+	hubAddrs, _ := routes["cloud-hub-public"].(map[string]any)["addresses"].([]any)
+	wantHub := []string{"base.abc.kombify.me", "own.example", "base.own.example", "registered.example", "base.registered.example"}
+	if len(hubAddrs) != len(wantHub) {
+		t.Fatalf("hub addresses = %#v, want %v", hubAddrs, wantHub)
+	}
+	for i, want := range wantHub {
+		entry := hubAddrs[i].(map[string]any)
+		if entry["host"] != want || entry["primary"] != (i == 0) {
+			t.Fatalf("hub address[%d] = %#v, want host=%s primary=%v", i, entry, want, i == 0)
+		}
+	}
+	photoAddrs, _ := routes["photos-public"].(map[string]any)["addresses"].([]any)
+	wantPhotos := []string{"photos.abc.kombify.me", "photos.own.example", "photos.registered.example"}
+	if len(photoAddrs) != len(wantPhotos) {
+		t.Fatalf("photos addresses = %#v, want %v", photoAddrs, wantPhotos)
+	}
+	for i, want := range wantPhotos {
+		entry := photoAddrs[i].(map[string]any)
+		if entry["host"] != want || entry["primary"] != (i == 0) {
+			t.Fatalf("photos address[%d] = %#v, want host=%s primary=%v", i, entry, want, i == 0)
+		}
+	}
+
+	// 4. Replaying an earlier idempotency key after a second domain was added
+	// returns the original receipt instead of an idempotency conflict.
+	replay, err := service.Ensure(t.Context(), principal, "s1", stackrouting.EnsureInput{
+		ServerID: serverID, LeaseID: "lease-s1", Domain: "own.example", EnsureRollout: true, RequireLease: true,
+		Provenance: stackrouting.Provenance{Source: "byod", DNSProvider: "external"},
+	}, stackrouting.MutationOptions{IdempotencyKey: "k-own-1"})
+	if err != nil || !replay.IdempotentReplay || replay.Desired.Revision != 1 {
+		t.Fatalf("replay k-own-1 after revision 2 = %+v, %v", replay, err)
+	}
+}
+
+// A normally founded managed Cloud home keeps network.domain.base="kombify.me"
+// in stack_spec_v2 and records its bound install zone in RuntimeSummary; it
+// still takes own and registered domains beside that zone, refuses overlapping
+// subdomains, preserves x.kombify.me recovery for unallocated placeholder homes,
+// and defers routes.*.addresses authoring while base is still the placeholder
+// kombify.me (platform-do1401).
+func TestPlaceholderKombifyHomeAndOverlapAndRecoveryGuards(t *testing.T) {
+	now := time.Now().UTC()
+	principal := stackrouting.Principal{TenantID: "tenant-1", OwnerSubjectID: "auth0|owner"}
+	serverID := runtimeidentity.LeaseServerID("lease-s1")
+	makeService := func(t *testing.T, status, base string, runtimeSummary map[string]any) (stackrouting.Service, *fakeRoutingDispatch) {
+		t.Helper()
+		store := controlplane.NewMemoryStore()
+		if _, err := store.CreateStack(t.Context(), controlplane.CreateStackRequest{
+			ID: "s1", TenantID: "tenant-1", OwnerSubjectID: "auth0|owner", Name: "s1", Status: status,
+			Config: map[string]any{"stack_spec_v2": map[string]any{
+				"network": map[string]any{"domain": map[string]any{"base": base}},
+			}},
+		}); err != nil {
+			t.Fatal(err)
+		}
+		if runtimeSummary != nil {
+			if _, err := store.UpdateStackRuntime(t.Context(), "tenant-1", "s1", controlplane.RuntimeUpdate{
+				Status: status, RuntimeSummary: runtimeSummary,
+			}); err != nil {
+				t.Fatal(err)
+			}
+		}
+		dispatch := &fakeRoutingDispatch{}
+		return stackrouting.Service{
+			Stacks: store, Servers: store, Store: stackrouting.NewMemoryStore(), Dispatcher: dispatch,
+			Leases: fakeRoutingLeases{{
+				ID: "lease-s1", Subject: vmlease.Subject{Kind: vmlease.SubjectUser, ID: "auth0|owner", OrgID: "tenant-1"},
+				Resource: vmlease.ResourceRef{ProviderID: "centron-managed"}, BillingMode: vmlease.BillingModeSubscription,
+				LifecycleClass: vmlease.LifecycleClassSubscription, RestartPolicy: vmlease.RestartPolicyOnUnexpectedStop, RecreatePolicy: vmlease.RecreatePolicyManual,
+				DesiredState: vmlease.DesiredStateRunning, ValidFrom: now.Add(-time.Hour), ValidUntil: now.Add(time.Hour),
+				Metadata: map[string]string{"stack_id": "s1", "runtime_lane": "monthly-runtime", "role": "foundation", "runtime_public_ip": "203.0.113.7"},
+			}},
+		}, dispatch
+	}
+
+	t.Run("running home with placeholder base and RuntimeSummary zone takes own and registered domains", func(t *testing.T) {
+		service, _ := makeService(t, "running", "kombify.me", map[string]any{"kombify_me_address_zone": "abc.kombify.me"})
+		home, err := service.FindHomeForDomain(t.Context(), principal, "own.example")
+		if err != nil || home.StackID != "s1" {
+			t.Fatalf("FindHomeForDomain(own.example) on placeholder+zone home = %+v, %v", home, err)
+		}
+		view, err := service.Ensure(t.Context(), principal, "s1", stackrouting.EnsureInput{
+			ServerID: serverID, LeaseID: "lease-s1", Domain: "own.example", EnsureRollout: true, RequireLease: true,
+			Provenance: stackrouting.Provenance{Source: "byod", DNSProvider: "external"},
+		}, stackrouting.MutationOptions{IdempotencyKey: "k1"})
+		if err != nil || view.Desired.Domain != "abc.kombify.me" || len(view.Desired.AdditionalDomains) != 1 || view.Desired.AdditionalDomains[0].Domain != "own.example" {
+			t.Fatalf("Ensure(own.example) on placeholder+zone home = %+v, %v", view, err)
+		}
+		// Placeholder v2 spec must not receive unaligned base.kombify.me addresses
+		// before address bind runs; v1 handoff preserves kombify.me and carries
+		// routing_additional_domains.
+		placeholderSpec := map[string]any{
+			"apiVersion": "stackkit.kombify.dev/v2alpha2",
+			"kind":       "StackSpec",
+			"network":    map[string]any{"domain": map[string]any{"base": "kombify.me"}},
+			"routes": map[string]any{
+				"cloud-hub-public": map[string]any{"serviceRef": "base", "exposure": "public", "host": "base.kombify.me"},
+			},
+		}
+		stackrouting.ApplyAdditionalDomainsToCanonicalV2(placeholderSpec, view.Desired.AdditionalDomainNames())
+		if _, has := placeholderSpec["routes"].(map[string]any)["cloud-hub-public"].(map[string]any)["addresses"]; has {
+			t.Fatal("placeholder kombify.me spec must not receive routes.*.addresses before address bind")
+		}
+		v1Overlay, err := stackrouting.ApplyToStackSpecBytes([]byte("domain: kombify.me\nmetadata:\n  address_mode: kombify-me\n  kombify_me_address_zone: abc.kombify.me\n"), &view.Desired)
+		if err != nil {
+			t.Fatalf("ApplyToStackSpecBytes(v1 placeholder+additional): %v", err)
+		}
+		if !strings.Contains(string(v1Overlay), "routing_additional_domains: own.example") || !strings.Contains(string(v1Overlay), "address_mode: kombify-me") {
+			t.Fatalf("v1 overlay lost kombify-me metadata or additional domains:\n%s", string(v1Overlay))
+		}
+	})
+
+	t.Run("overlapping subdomains of primary or additional domains are refused with ErrInvalid", func(t *testing.T) {
+		service, _ := makeService(t, "running", "b.example", nil)
+		for _, bad := range []string{"photos.b.example", "id.b.example", "sub.photos.b.example"} {
+			if _, err := service.FindHomeForDomain(t.Context(), principal, bad); !errors.Is(err, stackrouting.ErrInvalid) {
+				t.Fatalf("FindHomeForDomain(%s) = %v, want ErrInvalid", bad, err)
+			}
+			if _, err := service.Ensure(t.Context(), principal, "s1", stackrouting.EnsureInput{
+				ServerID: serverID, LeaseID: "lease-s1", Domain: bad, EnsureRollout: false, RequireLease: true,
+				Provenance: stackrouting.Provenance{Source: "byod", DNSProvider: "external"},
+			}, stackrouting.MutationOptions{IdempotencyKey: "k-" + bad}); !errors.Is(err, stackrouting.ErrInvalid) {
+				t.Fatalf("Ensure(%s) = %v, want ErrInvalid", bad, err)
+			}
+		}
+		// Add own.example, then refuse sub.own.example.
+		if _, err := service.Ensure(t.Context(), principal, "s1", stackrouting.EnsureInput{
+			ServerID: serverID, LeaseID: "lease-s1", Domain: "own.example", EnsureRollout: false, RequireLease: true,
+			Provenance: stackrouting.Provenance{Source: "byod", DNSProvider: "external"},
+		}, stackrouting.MutationOptions{IdempotencyKey: "k-own"}); err != nil {
+			t.Fatalf("Ensure(own.example): %v", err)
+		}
+		if _, err := service.Ensure(t.Context(), principal, "s1", stackrouting.EnsureInput{
+			ServerID: serverID, LeaseID: "lease-s1", Domain: "sub.own.example", EnsureRollout: false, RequireLease: true,
+			Provenance: stackrouting.Provenance{Source: "byod", DNSProvider: "external"},
+		}, stackrouting.MutationOptions{IdempotencyKey: "k-sub-own"}); !errors.Is(err, stackrouting.ErrInvalid) {
+			t.Fatalf("Ensure(sub.own.example) = %v, want ErrInvalid", err)
+		}
+	})
+
+	t.Run("unallocated placeholder home still allows x.kombify.me recovery and writes it to handoff", func(t *testing.T) {
+		service, _ := makeService(t, "error", "kombify.me", nil)
+		home, err := service.FindHomeForDomain(t.Context(), principal, "x.kombify.me")
+		if err != nil || home.StackID != "s1" {
+			t.Fatalf("FindHomeForDomain(x.kombify.me) on unallocated error home = %+v, %v", home, err)
+		}
+		view, err := service.Ensure(t.Context(), principal, "s1", stackrouting.EnsureInput{
+			ServerID: serverID, LeaseID: "lease-s1", Domain: "x.kombify.me", EnsureRollout: false, RequireLease: true,
+			Provenance: stackrouting.Provenance{Source: "kombify_me", DNSProvider: "kombify"},
+		}, stackrouting.MutationOptions{IdempotencyKey: "k-zone"})
+		if err != nil || view.Desired.Domain != "x.kombify.me" {
+			t.Fatalf("Ensure(x.kombify.me) = %+v, %v", view, err)
+		}
+		v1Overlay, err := stackrouting.ApplyToStackSpecBytes([]byte("domain: kombify.me\n"), &view.Desired)
+		if err != nil {
+			t.Fatalf("ApplyToStackSpecBytes(x.kombify.me): %v", err)
+		}
+		if !strings.Contains(string(v1Overlay), "domain: x.kombify.me") {
+			t.Fatalf("v1 overlay dropped x.kombify.me:\n%s", string(v1Overlay))
+		}
+	})
+}
+
+func TestAssignWizardInstallZoneAllowsIdempotentRetryAfterHomeOnly(t *testing.T) {
+	makeRun := func(config map[string]any) *wizardRunState {
+		return &wizardRunState{
+			tenantID: "t1",
+			ownerID:  "owner-1",
+			runID:    "run-1",
+			resumeStack: &controlplane.Stack{
+				ID:     "stack-1",
+				Config: config,
+			},
+			request: wizardRunRequest{
+				Intent: specv2.WizardIntent{
+					KitAssignment: specv2.KitAssignment{Mode: specv2.KitAssignmentFound, KitSlug: specv2.KitSlugBasement},
+					Access:        specv2.AccessIntent{Mode: specv2.AccessModeRemotePrivate},
+					Server:        specv2.ServerIntent{Transport: specv2.TransportHypervisor},
+				},
+			},
+		}
+	}
+	labHomeSpec := map[string]any{
+		"network": map[string]any{"domain": map[string]any{"base": "lab.home"}},
+	}
+
+	// Switched from pending_home_address to home_only -> idempotent retry succeeds and preserves local-only mode.
+	rec := httptest.NewRecorder()
+	e := &httpx.Event{Request: httptest.NewRequest(http.MethodPost, "/api/v1/wizard/runs", nil), Response: rec}
+	run := makeRun(map[string]any{
+		stackConfigKeySpecV2:                     labHomeSpec,
+		jobs.PendingHomeAddressHomeOnlyConfigKey: true,
+	})
+	if handled := (wizardRunHandlers{}).assignWizardInstallZone(e, run); handled {
+		t.Fatalf("idempotent retry after home_only was rejected: %d %s", rec.Code, rec.Body.String())
+	}
+	if run.request.Intent.Access.Mode != specv2.AccessModeLocal || run.pendingHomeAddress {
+		t.Fatalf("retry intent = (%q, pending=%v), want (local, false)", run.request.Intent.Access.Mode, run.pendingHomeAddress)
+	}
+
+	// Ordinary lab.home stack without home_only switch marker still fails closed with 409 conflict.
+	recConflict := httptest.NewRecorder()
+	eConflict := &httpx.Event{Request: httptest.NewRequest(http.MethodPost, "/api/v1/wizard/runs", nil), Response: recConflict}
+	runConflict := makeRun(map[string]any{
+		stackConfigKeySpecV2: labHomeSpec,
+	})
+	if handled := (wizardRunHandlers{}).assignWizardInstallZone(eConflict, runConflict); !handled {
+		t.Fatal("ordinary lab.home stack was not rejected on remote retry")
+	}
+	if recConflict.Code != http.StatusConflict || !strings.Contains(recConflict.Body.String(), "wizard_identity_origin_conflict") {
+		t.Fatalf("ordinary lab.home conflict = (%d, %s), want 409 wizard_identity_origin_conflict", recConflict.Code, recConflict.Body.String())
+	}
 }

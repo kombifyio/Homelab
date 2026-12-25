@@ -20,7 +20,7 @@ export function platformOptionAvailable(
     return domain
       ? managedAddress && /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.kombify\.me$/.test(domain)
       : managedAddress &&
-          normalizeRunKitSlug(config) === "basement-kit" &&
+          normalizeRunKitSlug(config) !== "cloud-kit" &&
           config.serverProvisioning.mode !== "kombify-cloud";
   }
   return (

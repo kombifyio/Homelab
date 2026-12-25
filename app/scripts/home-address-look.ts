@@ -5,7 +5,9 @@
 // homelab, and that server answers the home address steps with invented data:
 // `waiting` (the mail is out), `confirmed-soon` (the click arrives after a few
 // questions), `expired`, `limit`, `unreachable`, `update` (its Guard is too old)
-// and `offline`. A resend, another e-mail address and giving the request back
+// and `offline`. With `connect` and `connect-refused` there is no server yet:
+// connecting one over SSH, or a command whose server never comes, is answered
+// with invented data too, and after it the mail is out. A resend, another e-mail address and giving the request back
 // are remembered until the loop stops. No mail is sent and nothing is
 // registered. Serve-only; never part of a build.
 import type { IncomingMessage, ServerResponse } from "node:http";
@@ -23,6 +25,8 @@ const STATES = [
   "unreachable",
   "update",
   "offline",
+  "connect",
+  "connect-refused",
 ];
 const SERVER = "look-address-server";
 const AT = "2026-12-24T18:00:00Z";
@@ -101,8 +105,18 @@ export function homeAddressLook(): Plugin {
             });
             res.end(JSON.stringify({ data }));
           };
+          const connects = state.startsWith("connect");
           if (url.pathname === "/api/v1/servers" && req.method === "GET")
-            return send([server]);
+            return send(connects ? [] : [server]);
+          if (connects && url.pathname === "/api/v1/wizard/remote/connect") {
+            // Long enough to see the page that waits for it.
+            await new Promise((done) => setTimeout(done, 20_000));
+            return send(
+              state === "connect"
+                ? { success: true, server_id: SERVER }
+                : { success: false, reason_code: "remote_ssh_auth_failed" },
+            );
+          }
           if (url.pathname !== `/api/v1/servers/${SERVER}/home-address`)
             return next();
           if (req.method === "GET") {

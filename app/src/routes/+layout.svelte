@@ -13,6 +13,7 @@
   } from "#lib/auth/session-navigation.js";
   import SessionRenewalPrompt from "#lib/components/SessionRenewalPrompt.svelte";
   import InAppDialogHost from "#lib/components/InAppDialogHost.svelte";
+  import HomeNamesHost from "#lib/components/HomeNamesHost.svelte";
   import { walletPrompt } from "#lib/kombify-wallet/denials.svelte.js";
   import HomelabAnalytics from "#lib/components/HomelabAnalytics.svelte";
   // Direct imports: the `components` barrel re-exports the hub and the creation
@@ -792,6 +793,7 @@
 {/if}
 
 <InAppDialogHost />
+{#if authStore.isAuthenticated}<HomeNamesHost />{/if}
 {#if walletPromptWanted}
   {#await loadChunk("walletPrompt", loadWalletPrompt, chunkRetry) then { default: WalletPromptHost }}
     <WalletPromptHost />

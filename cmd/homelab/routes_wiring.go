@@ -51,6 +51,7 @@ import (
 	"github.com/kombifyio/homelab/pkg/grpcserver"
 	"github.com/kombifyio/homelab/pkg/httpx"
 	"github.com/kombifyio/homelab/pkg/jobs"
+	"github.com/kombifyio/homelab/pkg/kombifyme"
 	"github.com/kombifyio/homelab/pkg/kombifywallet"
 	"github.com/kombifyio/homelab/pkg/logger"
 	"github.com/kombifyio/homelab/pkg/monitoring"
@@ -275,6 +276,7 @@ func registerCoreRoutes(router *httpx.Router, deps routeDeps, managedLeases jobs
 	routes.RegisterAlertRoutes(router, deps.monitor.alertEngine)
 	routes.RegisterRegistryRoutesWithStores(router, routes.RegistryRouteStores{
 		Services:                serviceRuntimeControlPlaneStore(deps.v2),
+		Page:                    registryPageStore(deps.v2),
 		AllowLocalHomeAssistant: cfg.DeploymentMode.IsSelfHosted(),
 		Stacks:                  stores.Stacks,
 		Workers:                 workerControlPlaneStore(deps.v2),
@@ -507,6 +509,20 @@ func registryControlPlaneStore(boot *v2Boot) controlplane.RegistryStore {
 	return controlPlanePostgresStore(boot)
 }
 
+func registryPageStore(boot *v2Boot) controlplane.RegistryPageReader {
+	if boot == nil || boot.db == nil || boot.db.DB == nil {
+		return nil
+	}
+	return controlPlanePostgresStore(boot)
+}
+
+func servicePageStore(boot *v2Boot) controlplane.ServicePageReader {
+	if boot == nil || boot.db == nil || boot.db.DB == nil {
+		return nil
+	}
+	return controlPlanePostgresStore(boot)
+}
+
 func rilControlPlaneStore(boot *v2Boot) controlplane.RILStore {
 	if boot == nil || boot.db == nil || boot.db.DB == nil {
 		return nil
@@ -546,14 +562,38 @@ func restorePointRouteConfig(deps routeDeps, stacks controlplane.StackStore, act
 	return cfg
 }
 
-// driveRouteConfig wires the connected-drive routes. Without a typed command
-// channel it returns nil and the routes stay unregistered.
+// homeReachRouteConfig wires the switch of a running home between "only at home"
+// and its own address. Without a typed command channel it returns nil and the
+// routes stay unregistered.
+func homeReachRouteConfig(deps routeDeps, workers controlplane.WorkerStore, stores stackroutes.ControlPlaneStores) *routes.ServerHomeReachRouteConfig {
+	dispatcher := jobs.NewHomeAddressDispatcher(deps.orch.StackKitCommander())
+	if dispatcher == nil || workers == nil || stores.Stacks == nil {
+		return nil
+	}
+	cfg := &routes.ServerHomeReachRouteConfig{Changes: deps.orch, Workers: workers, Stacks: stores.Stacks, Routing: stores.Routing}
+	if addresses := addressEnrollment(deps); addresses != nil {
+		cfg.Enrollment, cfg.CanSave = addresses, deps.wallet.CanCreate
+	} else if !kombifyme.InstallZoneRegistrationAvailable() {
+		cfg.Address = dispatcher
+	}
+	return cfg
+}
+
+// homeAddressRouteConfig wires the routes of a home's own kombify.me address.
+// Without a typed command channel it returns nil and the routes stay
+// unregistered.
 func homeAddressRouteConfig(deps routeDeps, workers controlplane.WorkerStore, stacks routes.DriveStackReader) *routes.ServerHomeAddressRouteConfig {
 	dispatcher := jobs.NewHomeAddressDispatcher(deps.orch.StackKitCommander())
 	if dispatcher == nil || workers == nil {
 		return nil
 	}
-	return &routes.ServerHomeAddressRouteConfig{Steps: dispatcher, Workers: workers, Stacks: stacks}
+	return &routes.ServerHomeAddressRouteConfig{
+		Steps:              dispatcher,
+		Workers:            workers,
+		Stacks:             stacks,
+		PendingHomeOnly:    deps.orch.SwitchPendingHomeAddressToHomeOnly,
+		RecordPendingEmail: deps.orch.RecordPendingHomeAddressEmail,
+	}
 }
 
 func driveRouteConfig(deps routeDeps, workers controlplane.WorkerStore, stacks routes.DriveStackReader, jobStore jobs.MediaFolderJobs) *routes.ServerDriveRouteConfig {
@@ -753,6 +793,7 @@ func registerRuntimeInventoryRoutes(router *httpx.Router, deps routeDeps, state 
 		// is the governed run-backup card of the managed service actions.
 		RestorePoints: restorePointRouteConfig(deps, stackStores.Stacks, actionCards),
 		HomeAddress:   homeAddressRouteConfig(deps, workerStore, stackStores.Stacks),
+		HomeReach:     homeReachRouteConfig(deps, workerStore, stackStores),
 		// The dispatcher runs `stackkit host` on agents that advertise
 		// stackkit.host-maintenance.v1; without a commander it is nil and
 		// maintenance stays inert.
@@ -813,6 +854,7 @@ func registerRuntimeInventoryRoutes(router *httpx.Router, deps routeDeps, state 
 		Metrics:     deps.monitor.queryBackend,
 		Policy:      inventoryPolicy,
 		Store:       serviceRuntimeStore, Stacks: stackStores.Stacks, Servers: serverRuntimeStore, Jobs: stackStores.Jobs, Orchestrator: deps.orch,
+		Page:                servicePageStore(deps.v2),
 		ActionCards:         actionCards,
 		ManagedPoolExecutor: managedPoolExecutor,
 		TerminalFacts:       state.terminalFacts,
@@ -1276,6 +1318,7 @@ func registerWizardRoutes(router *httpx.Router, deps routeDeps, featureSvc *feat
 			return remoteguard.NewEnroller(remoteguard.Config{HostKeys: discovery.NewHostKeyStore("")}).
 				CheckReach(ctx, tenantID, remoteguard.Request{Credentials: credentials, ControlPlaneURL: origin, LANPin: pin})
 		},
+		ConnectServer: routes.NewRemoteServerConnector(deps.tunnel, trust.RouteStores{Workers: workerControlPlaneStore(deps.v2)}),
 		Wallet:        stores.Wallet,
 		KombifyWallet: deps.wallet,
 		Servers:       stores.Servers,

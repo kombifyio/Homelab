@@ -401,6 +401,8 @@ func streamAgentLogEvents(e *httpx.Event, flusher http.Flusher, ch <-chan grpcse
 		select {
 		case <-e.Request.Context().Done():
 			return nil
+		case <-httpx.Draining(e.Request.Context()):
+			return nil
 		case <-keepAlive.C:
 			_ = sendSSEEvent(e.Response, "ping", map[string]any{"ts": time.Now().UTC().Format(time.RFC3339Nano)})
 			flusher.Flush()

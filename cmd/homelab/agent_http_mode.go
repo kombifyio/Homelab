@@ -76,9 +76,11 @@ type currentStackKitCommandExecutor struct {
 	// upgraded runs after the owner-approved governed upgrade succeeded on the
 	// installed release it names.
 	upgraded func(context.Context, string)
-	// failed runs after every command that did not succeed: one that was killed
-	// may have left applications stopped.
-	failed func()
+	// started runs before every command that reaches StackKits, ended after it.
+	// ended returns the answer that leaves: a command that was killed may have
+	// left applications stopped, and its outcome stays open.
+	started func(context.Context, *agentpb.StackKitCommand)
+	ended   func(context.Context, *agentpb.StackKitCommand, *agentpb.StackKitResult) *agentpb.StackKitResult
 }
 
 func (executor currentStackKitCommandExecutor) Execute(ctx context.Context, command *agentpb.StackKitCommand) *agentpb.StackKitResult {
@@ -110,6 +112,9 @@ func (executor currentStackKitCommandExecutor) ExecuteStreaming(ctx context.Cont
 			}
 		}
 	}
+	if executor.started != nil {
+		executor.started(ctx, command)
+	}
 	var result *agentpb.StackKitResult
 	if streaming, ok := executor.runtime.(interface {
 		ExecuteStreaming(context.Context, *agentpb.StackKitCommand, func(*agentpb.LogEntry)) *agentpb.StackKitResult
@@ -121,8 +126,8 @@ func (executor currentStackKitCommandExecutor) ExecuteStreaming(ctx context.Cont
 	if executor.upgraded != nil && approvedStackKitsUpgrade(command, result) {
 		executor.upgraded(ctx, command.GetRelease().GetVersion())
 	}
-	if executor.failed != nil && !result.GetSuccess() {
-		executor.failed()
+	if executor.ended != nil {
+		result = executor.ended(ctx, command, result)
 	}
 	return result
 }
@@ -434,7 +439,7 @@ func runEnrolledHTTPAgentMode(runCtx context.Context, stop context.CancelFunc, c
 		// The StackKits runtime is hundreds of MB; five minutes fail a slow line.
 		HTTPClient: identity.httpClient(30 * time.Minute),
 	}
-	backups := execution.interruptedBackups(log)
+	backups := execution.interruptedBackups(custodyRoot, log)
 	updateJobs := &guardUpdateJobs{log: log}
 	var runtimeReady atomic.Bool
 	runtimeConvergence := runtimeconvergence.NewTracker(time.Now().UTC())
@@ -477,7 +482,7 @@ func runEnrolledHTTPAgentMode(runCtx context.Context, stop context.CancelFunc, c
 			upgraded: func(_ context.Context, installed string) {
 				go publishStackKitsRuntimeAfterUpgrade(execCtx, stackKitExecutor, stackKitRuntimeConfig, runtimeConvergence, log, installed)
 			},
-			failed: backups.check,
+			started: backups.commandStarts, ended: backups.commandEnds,
 		},
 		RuntimeConvergence: runtimeConvergence.Snapshot,
 		StackKitHome:       home.report,

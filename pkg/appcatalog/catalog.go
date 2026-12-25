@@ -38,6 +38,9 @@ const (
 
 	categoryDatabase      = "database"
 	platformProjectPrefix = "stackkit-"
+	// remoteReachProject carries only the connector behind a home's address.
+	// It belongs to the home itself and is no application a person could take over.
+	remoteReachProject = "stackkit-remote-reach"
 )
 
 // Entry is one recognized application. The JSON shape is the `catalog` object
@@ -317,6 +320,9 @@ func IsPlatformProject(project string) bool {
 // database are System, and any other compose service is its own application
 // named after the service.
 func groupPlatformComponent(subject Subject, entry *Entry) Grouping {
+	if strings.EqualFold(strings.TrimSpace(subject.ComposeProject), remoteReachProject) {
+		return Grouping{Key: SystemKey, DisplayName: SystemDisplayName, Entry: entry}
+	}
 	if entry != nil {
 		if entry.Infra || entry.Category == categoryDatabase {
 			return Grouping{Key: SystemKey, DisplayName: SystemDisplayName, Entry: entry}

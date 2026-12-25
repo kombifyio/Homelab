@@ -443,6 +443,7 @@ func (o *Orchestrator) writeControlPlaneJobSnapshotContext(ctx context.Context, 
 		FailureOccurrence: occurrence,
 		RepairPlaybook:    repairPlaybook,
 		StackKitVersion:   firstNonEmptyJobString(job, "stackkit_version"),
+		HandOver:          job.HandedOver,
 	})
 	if err != nil {
 		if !errors.Is(err, controlplane.ErrConflict) {
@@ -481,12 +482,16 @@ func projectedLegacyJobSchedule(job jobs.JobSnapshot) time.Time {
 }
 
 func projectedLegacyJobResult(job jobs.JobSnapshot) map[string]interface{} {
-	if job.Result == nil && job.State != jobs.JobStateWaiting {
+	restarted := (job.Restart != nil || job.HandedOver) && !terminalJobSnapshot(job)
+	if job.Result == nil && job.State != jobs.JobStateWaiting && !restarted {
 		return nil
 	}
 	result := make(map[string]interface{}, len(job.Result)+1)
 	for key, value := range job.Result {
 		result[key] = value
+	}
+	if restarted {
+		result[jobRestartResultKey] = projectedJobRestart(job)
 	}
 	if job.State != jobs.JobStateWaiting {
 		delete(result, "job_wait")
@@ -758,6 +763,9 @@ func jobLeftStackUnchanged(job jobs.JobSnapshot) bool {
 			strings.EqualFold(stringResult(job.Payload["operation"]), jobs.StackKitLifecyclePaperworkMove) ||
 			strings.EqualFold(stringResult(job.Payload["operation"]), jobs.StackKitLifecycleServicePilotLogSeed) ||
 			boolResult(job.Payload["dry_run"]) ||
+			// The home's own page carries what became of its address and offers to
+			// try again or go back. No later job sets the status back.
+			strings.EqualFold(stringResult(job.Payload["operation"]), jobs.StackKitLifecycleHomeReach) ||
 			jobs.StackKitRefusedBeforeChange(stringResult(job.Result["reason_code"])) ||
 			// The next approved update continues it; the job says so.
 			stringResult(job.Result["reason_code"]) == jobs.StackKitReasonUpgradeUnfinished
@@ -831,11 +839,15 @@ func (o *Orchestrator) updateControlPlaneStackStatusContext(ctx context.Context,
 				runtimeSummary[jobs.DegradedComponentsResultField] = components
 			}
 		}
-		// So do the plan of the reserved ports and the applied plan: a job that
-		// failed or only prepared something left the node as it was. A governed
-		// action names the applied one and the node refuses the action when it
-		// runs another one by now.
-		for _, key := range []string{jobs.RuntimeListenerPlanHashResultField, jobs.AppliedPlanHashResultField} {
+		// So do the plan of the reserved ports, the applied plan, and the bound
+		// kombify.me address: a job that failed or only ran an observation left
+		// the node's bound address as it was.
+		for _, key := range []string{
+			jobs.RuntimeListenerPlanHashResultField,
+			jobs.AppliedPlanHashResultField,
+			"kombify_me_address_zone",
+			"kombify_me_address_prefix",
+		} {
 			plan, ok := current.RuntimeSummary[key]
 			if _, provided := runtimeSummary[key]; ok && !provided && newStatus != "stopped" {
 				runtimeSummary[key] = plan

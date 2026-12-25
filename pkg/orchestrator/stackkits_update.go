@@ -445,6 +445,16 @@ func (o *Orchestrator) stackKitsUpdateBlocked(ctx context.Context, tenantID, sta
 	if o.jobStore == nil {
 		return true, ErrStackKitsUpdateUnavailable
 	}
+	if store := o.effectiveStackStore(); store != nil {
+		stack, err := store.GetStack(ctx, tenantID, stackID)
+		if err != nil {
+			return true, err
+		}
+		// An update waits for a change of the home's address to end.
+		if change, err := controlplane.HomeReachChangeOf(stack.Config); err != nil || change != nil && change.Open {
+			return true, err
+		}
+	}
 	recent, err := o.jobStore.ListJobsByStack(ctx, tenantID, stackID, 50)
 	if err != nil {
 		return true, err

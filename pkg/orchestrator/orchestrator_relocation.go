@@ -218,7 +218,7 @@ func (o *Orchestrator) EnqueueWorkloadRelocation(ctx context.Context, tenant, ow
 		if err != nil {
 			return "", err
 		}
-		if err := controlplane.RequireNoPendingSettlement(stack.config); err != nil {
+		if err := controlplane.RequireNoOpenChange(stack.config); err != nil {
 			return "", err
 		}
 	}

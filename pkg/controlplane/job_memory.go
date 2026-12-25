@@ -149,9 +149,12 @@ func (s *MemoryStore) SyncJobSnapshot(_ context.Context, syncReq SyncJobSnapshot
 	s.jobs[job.ID] = job
 	// The progress heartbeat is the lease renewal. A snapshot that projects the
 	// row out of 'running' surrenders the lease with it.
-	if job.State == jobStateRunning {
+	switch {
+	case job.State == jobStateRunning && syncReq.HandOver:
+		s.renewJobExecutionLeaseLocked(job.ID, job.UpdatedAt.Add(-JobExecutionLeaseTTL))
+	case job.State == jobStateRunning:
 		s.renewJobExecutionLeaseLocked(job.ID, job.UpdatedAt)
-	} else {
+	default:
 		s.releaseJobExecutionLeaseLocked(job.ID)
 	}
 	return cloneJob(job), nil

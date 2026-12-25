@@ -30,6 +30,7 @@ const (
 	homeAddressActionRequest  = "request"
 	homeAddressActionOpen     = "open"
 	homeAddressActionWithdraw = "withdraw"
+	homeAddressActionHomeOnly = "home_only"
 
 	// homeAddressInUse refuses to give back an address the homelab on this
 	// server still answers at.
@@ -37,6 +38,9 @@ const (
 	// homeAddressNotSetUp refuses to open an address before the homelab on
 	// this server answers at it.
 	homeAddressNotSetUp = "home_not_installed"
+	// homeAddressNotPending refuses home_only when the stack is no longer
+	// awaiting initial post-boot kombify.me confirmation.
+	homeAddressNotPending = "home_address_not_pending"
 )
 
 // HomeAddressSteps runs one step on a node's agent (jobs.HomeAddressDispatcher).
@@ -57,6 +61,12 @@ type ServerHomeAddressRouteConfig struct {
 	Workers controlplane.WorkerStore
 	// Stacks tells which address the homelab on the server was set up with.
 	Stacks DriveStackReader
+	// PendingHomeOnly switches a Proxmox VE guest founding stack awaiting its
+	// kombify.me confirmation to home-only (lab.home) when the owner chooses it.
+	PendingHomeOnly func(ctx context.Context, tenantID, ownerID, stackID string) error
+	// RecordPendingEmail records an owner-approved e-mail address requested on
+	// the guest while awaiting pending home-address confirmation.
+	RecordPendingEmail func(ctx context.Context, tenantID, ownerID, stackID, email string) error
 }
 
 type serverHomeAddressResponse struct {
@@ -178,6 +188,11 @@ func (h serverRuntimeHandlers) serverHomeAddressAction(e *httpx.Event) error {
 	switch request.Action {
 	case homeAddressActionRequest:
 		answer, err = h.homeAddress.Steps.Request(ctx, target, email, jobs.HomeAddressName(request.HomelabName), request.Language)
+		if err == nil && h.homeAddress.RecordPendingEmail != nil && strings.TrimSpace(server.StackID) != "" {
+			if recErr := h.homeAddress.RecordPendingEmail(ctx, server.TenantID, ownerID, server.StackID, email); recErr != nil {
+				slog.WarnContext(ctx, "server_home_address_record_pending_email_failed", "server_id", server.ID, "stack_id", server.StackID, "error", recErr)
+			}
+		}
 	case homeAddressActionOpen, homeAddressActionWithdraw:
 		// Both are decided by the address this homelab was set up with, never
 		// by what a browser says.
@@ -200,6 +215,28 @@ func (h serverRuntimeHandlers) serverHomeAddressAction(e *httpx.Event) error {
 		default:
 			answer, err = h.homeAddress.Steps.Withdraw(ctx, target)
 		}
+	case homeAddressActionHomeOnly:
+		if h.homeAddress.PendingHomeOnly == nil || strings.TrimSpace(server.StackID) == "" {
+			return writeHomeAddressConflict(e, driveSupportNotApplicable)
+		}
+		// Atomically verify pending state (sh.kombify.me placeholder) and
+		// switch the stack to home-only under its stack lock FIRST, before
+		// touching the guest's address registration.
+		if switchErr := h.homeAddress.PendingHomeOnly(ctx, server.TenantID, ownerID, server.StackID); switchErr != nil {
+			if errors.Is(switchErr, controlplane.ErrConflict) {
+				return writeHomeAddressConflict(e, homeAddressNotPending)
+			}
+			if errors.Is(switchErr, controlplane.ErrNotFound) {
+				return writeHomeAddressConflict(e, driveSupportNotApplicable)
+			}
+			return writeHomeAddressUnavailable(e, switchErr)
+		}
+		// Only after the pending stack has been switched to home-only,
+		// best-effort withdraw any unconfirmed address request on the guest.
+		if current, statusErr := h.homeAddress.Steps.Status(ctx, target); statusErr == nil && current.State != "" && current.State != stackkitcommand.HomeAddressNone {
+			_, _ = h.homeAddress.Steps.Withdraw(ctx, target)
+		}
+		answer = stackkitcommand.HomeAddress{State: stackkitcommand.HomeAddressNone}
 	default:
 		return httpx.BadRequest(e, "Unknown address action", nil)
 	}

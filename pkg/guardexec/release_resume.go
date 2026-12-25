@@ -40,11 +40,22 @@ const (
 	releaseReturnStillOff   = "application_still_stopped"
 	releaseReturnUnread     = "application_state_unreadable"
 	releaseReturnUnfinished = "return_did_not_finish"
+	homeReturnNoDocker      = "containers_unreadable"
+	homeReturnUnreadable    = "home_unreadable"
+	// HomeReturnTriedOften ends the attempts: the change's record keeps its last
+	// room for the owner.
+	HomeReturnTriedOften = "return_tried_too_often"
 )
 
 // ReleaseReturnRepeats reports whether a return ended before it started anything.
 func ReleaseReturnRepeats(failure string) bool {
 	return failure == ReleaseReturnHeld || failure == ReleaseReturnWaits || failure == ReleaseReturnNoRuntime
+}
+
+// HomeReturnWaits reports whether the way back of a home could not start yet,
+// because Docker, the installed StackKits or the home's folder did not answer.
+func HomeReturnWaits(failure string) bool {
+	return failure == ReleaseReturnNoRuntime || failure == homeReturnNoDocker || failure == homeReturnUnreadable
 }
 
 // ApplicationRelease is one application release operation of the home that
@@ -219,7 +230,7 @@ func (o *Observer) returnRelease(ctx context.Context, workspace, operationID str
 		return before, nil
 	}
 	run, err := o.stackKit.RunReadOnly(ctx, agentpkg.ReadOnlyRun{
-		Dir: workspace, Timeout: releaseReturnTimeout, Undoes: true,
+		Dir: workspace, Timeout: releaseReturnTimeout, Undoes: true, Continues: true,
 		Args: homeArgs(workspace, "use-cases", "upgrade", before.Releases[index].UseCase, "--rollback", operationID, "--apply", "--owner-approve", "--json"),
 	})
 	if errors.Is(err, agentpkg.ErrStackKitRuntimeUnavailable) {

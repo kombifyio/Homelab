@@ -179,6 +179,8 @@ func deliverManagedBackupTarget(ctx context.Context, sender StackKitCommandSende
 	if err != nil {
 		return ManagedBackupNodeBinding{}, err
 	}
+	// The server may have answered this step to an earlier process already.
+	challenge = recipientCommand.RecipientChallenge
 	statement, err := stackkitcommand.ParseBackupTargetRecipientEvidence(recipientCommand, result)
 	if err != nil {
 		return ManagedBackupNodeBinding{}, &typedStackKitOperationError{Operation: StackKitLifecycleBackupTargetRecipient, CommandID: commandID, Err: err}

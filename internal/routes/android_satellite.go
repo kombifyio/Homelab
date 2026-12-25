@@ -377,6 +377,8 @@ func (h *androidSatelliteHandlers) events(e *httpx.Event, p androidRoutePrincipa
 		select {
 		case <-e.Request.Context().Done():
 			return nil
+		case <-httpx.Draining(e.Request.Context()):
+			return nil
 		case <-sub.Done():
 			return nil
 		case event := <-sub.Events():

@@ -265,6 +265,8 @@ export interface ServerProvisioningConfig {
   modernCloudServerId?: string;
   remote: RemoteServerConfig;
   substrate?: SubstrateGuestConfig;
+  /** The server Create connected first (connected-server.ts). */
+  connectedServer?: { target: string; serverId: string };
 }
 
 /** Placement stays in Homelab; it never enters a StackKits ResolvedPlan. */

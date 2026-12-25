@@ -191,12 +191,13 @@ type WizardIntent struct {
 }
 
 // RequiresInstallZone reports whether a found run needs a kombify.me install
-// zone as its sign-in origin: a Basement on the person's own server without an
-// own domain and not explicitly set to local-only. Only explicit local access
-// keeps lab.home, and an own domain is never replaced.
+// zone as its sign-in origin: a home on the person's own server, a Basement or
+// the home of a Modern Homelab, without an own domain and not explicitly set to
+// local-only. Only explicit local access keeps lab.home, and an own domain is
+// never replaced.
 func RequiresInstallZone(intent WizardIntent) bool {
 	return intent.KitAssignment.Mode == KitAssignmentFound &&
-		intent.KitAssignment.KitSlug == KitSlugBasement &&
+		(intent.KitAssignment.KitSlug == KitSlugBasement || intent.KitAssignment.KitSlug == KitSlugModern) &&
 		strings.TrimSuffix(strings.TrimSpace(intent.DomainBase), ".") == "" &&
 		intent.Access.IsRemote() &&
 		strings.TrimSpace(intent.Server.Transport) != TransportKombifyCloud

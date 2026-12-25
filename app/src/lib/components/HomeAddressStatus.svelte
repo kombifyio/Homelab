@@ -1,24 +1,46 @@
 <script lang="ts">
   /**
-   * The kombify.me address a home registered itself: open, or what is missing
-   * and one button to try again. Shows nothing for a home without one.
+   * Whether the home opens at its own address, and what is missing. A home at a
+   * kombify.me address it registered itself has one button to try again; a home
+   * used only at home needs every device set up once. Shows nothing for a home
+   * without either, and with `closedOnly` nothing for an open one. `reach` tells
+   * the owner's sign-in next to it whether its page can be opened.
    */
   import { onMount } from "svelte";
   import LoadingNote from "#lib/components/ui/LoadingNote.svelte";
-  import { listCanonicalServers } from "#lib/api/registry.js";
+  import HomeNamesStep from "#lib/components/HomeNamesStep.svelte";
+  import { listCanonicalServers, type CanonicalServer } from "#lib/api/registry.js";
   import {
     getHomeAddress,
     openHomeAddress,
     type HomeAddress,
+    type HomeAddressReach,
   } from "#lib/api/server-home-address.js";
+  import {
+    certificateCode,
+    deviceSetupUrl,
+    homeNames,
+    homeNamesOf,
+    type HomeNames,
+  } from "#lib/stores/home-names.svelte.js";
   import { tr } from "#lib/i18n.svelte.js";
 
-  let { stackId }: { stackId: string } = $props();
+  let {
+    stackId,
+    closedOnly = false,
+    reach = $bindable("checking"),
+  }: { stackId: string; closedOnly?: boolean; reach?: HomeAddressReach } = $props();
 
   let serverId = $state("");
   let answer = $state<HomeAddress>();
   let opening = $state(false);
   let silent = $state(false);
+  let home = $state.raw<HomeNames>();
+  let copied = $state(false);
+
+  $effect(() => {
+    if (home) reach = homeNames.isClosed(home) ? "device" : "open";
+  });
 
   const url = $derived(answer?.address ? `https://base.${answer.address}/device/` : "");
   const reason = $derived.by(() => {
@@ -35,24 +57,77 @@
     }
   });
 
-  onMount(async () => {
-    try {
-      const own = (await listCanonicalServers()).find(
+  onMount(() => {
+    void read();
+    return () => {
+      left = true;
+      homeNames.waiting = false;
+    };
+  });
+
+  let left = false;
+
+  async function servers(): Promise<{ all: CanonicalServer[]; own?: CanonicalServer }> {
+    const all = await listCanonicalServers();
+    return {
+      all,
+      own: all.find(
         (server) => server.kit_deployment_id === stackId && server.worker_id,
-      );
-      if (!own) return;
-      answer = await getHomeAddress(own.id);
-      serverId = own.id;
+      ),
+    };
+  }
+
+  async function read(): Promise<void> {
+    try {
+      let { all, own } = await servers();
+      // Right after the setup the server has not reported its home yet.
+      for (
+        let tries = 12;
+        !closedOnly && own && !own.capabilities?.home_names && tries > 0;
+        tries -= 1
+      ) {
+        homeNames.waiting = true;
+        await new Promise((resolve) => setTimeout(resolve, 5_000));
+        if (left) return;
+        ({ all, own } = await servers());
+      }
+      if (own && homeNamesOf(own)) {
+        await homeNames.load(all);
+        home = homeNames.homeOf(stackId);
+        return;
+      }
+      if (own) {
+        answer = await getHomeAddress(own.id);
+        serverId = own.id;
+      }
     } catch {
       // Nothing is known, so nothing is claimed here.
+    } finally {
+      if (!left) homeNames.waiting = false;
     }
-  });
+    settle();
+  }
+
+  function settle() {
+    reach = answer?.address && answer.state !== "open" ? "closed" : "open";
+  }
+
+  async function copy(): Promise<void> {
+    if (!home) return;
+    try {
+      await navigator.clipboard.writeText(deviceSetupUrl(home));
+      copied = true;
+    } catch {
+      // The address stays on the page to be written down.
+    }
+  }
 
   async function open(): Promise<void> {
     opening = true;
     silent = false;
     try {
       answer = await openHomeAddress(serverId);
+      settle();
     } catch {
       silent = true;
     } finally {
@@ -61,7 +136,7 @@
   }
 </script>
 
-{#if answer?.address}
+{#if answer?.address && !(closedOnly && answer.state === "open" && !answer.reason_code)}
   <section class="address" aria-labelledby="home-address-status" data-testid="home-address-status">
     {#if answer.state === "open" && !answer.reason_code}
       <h2 id="home-address-status">{tr("creation.address.open")}</h2>
@@ -90,6 +165,28 @@
   </section>
 {/if}
 
+{#if home && closedOnly && homeNames.isClosed(home)}
+  <section class="address" aria-labelledby="home-names-status">
+    <h2 id="home-names-status">{tr("homeNames.title")}</h2>
+    <HomeNamesStep {home} />
+  </section>
+{:else if home && !closedOnly && !homeNames.isClosed(home)}
+  <section class="address" aria-labelledby="home-names-status" data-testid="home-names-status">
+    <h2 id="home-names-status">{tr("homeNames.others")}</h2>
+    <p>{tr("homeNames.othersBody")}</p>
+    <div class="copy">
+      <code dir="ltr">{deviceSetupUrl(home)}</code>
+      <button type="button" data-kx="control" class="act" onclick={() => void copy()}
+        >{tr(copied ? "ui.common.copiedCheck" : "ui.common.copy")}</button
+      >
+    </div>
+    <details>
+      <summary>{tr("homeNames.code")}</summary>
+      <code dir="ltr">{certificateCode(home)}</code>
+    </details>
+  </section>
+{/if}
+
 <style>
   .address {
     display: grid;
@@ -115,6 +212,21 @@
     text-decoration: underline;
     text-underline-offset: 3px;
     overflow-wrap: anywhere;
+  }
+  .copy {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 12px;
+  }
+  code {
+    font-size: 14px;
+    overflow-wrap: anywhere;
+  }
+  details,
+  details code {
+    color: var(--muted-foreground);
+    font-size: 13px;
   }
   .act {
     min-height: 40px;

@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -17,6 +18,7 @@ import (
 	"github.com/kombifyio/homelab/internal/gocommon/tenantdb"
 	"github.com/kombifyio/homelab/internal/providercontrol"
 	"github.com/kombifyio/homelab/internal/routes/tenantguard"
+	"github.com/kombifyio/homelab/pkg/controlplane"
 	"github.com/kombifyio/homelab/pkg/features"
 	"github.com/kombifyio/homelab/pkg/httpx"
 )
@@ -141,6 +143,41 @@ func TestMonthlyRuntimeErrorRefusesTenantContextMismatch(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestInventoryStoreErrorRefusesTenantContextMismatch(t *testing.T) {
+	mismatch := fmt.Errorf("set tenant guc: %w", tenantdb.ErrContextMismatch)
+	rec := httptest.NewRecorder()
+	e := &httpx.Event{Request: httptest.NewRequest(http.MethodGet, "/api/v1/inventory/servers", nil), Response: rec}
+	_ = writeInventoryHTTPError(e, inventoryStoreError(mismatch))
+	if rec.Code != http.StatusForbidden {
+		t.Fatalf("status = %d, want 403; body %s", rec.Code, rec.Body.String())
+	}
+	var body struct {
+		Error struct {
+			Details map[string]any `json:"details"`
+		} `json:"error"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
+		t.Fatalf("decode body: %v", err)
+	}
+	if got := body.Error.Details["reason_code"]; got != "tenant_context_mismatch" {
+		t.Fatalf("reason_code = %v, want tenant_context_mismatch", got)
+	}
+	if got := body.Error.Details["retryable"]; got != false {
+		t.Fatalf("retryable = %v, want false", got)
+	}
+	operateErr := authorizeOwnerServerOperate(t.Context(), nil, stubMismatchServerStore{err: mismatch}, inventoryScope{tenantID: "tenant-1", ownerID: "owner-1"}, "server-1")
+	var invErr *inventoryError
+	if !errors.As(operateErr, &invErr) || invErr.status != http.StatusForbidden || invErr.reasonCode != "tenant_context_mismatch" {
+		t.Fatalf("authorizeOwnerServerOperate mismatch = %v, want 403 tenant_context_mismatch", operateErr)
+	}
+}
+
+type stubMismatchServerStore struct{ err error }
+
+func (s stubMismatchServerStore) GetServerRuntime(context.Context, string, string) (*controlplane.ServerRuntime, error) {
+	return nil, s.err
 }
 
 type stubSupportReplacementController struct {

@@ -97,6 +97,7 @@ func (r *deployRollout) runTypedStackKitApply(ctx context.Context) (map[string]i
 	if err := bindEarlierSettlements(ctx, r.cfg.StackKitLifecycle.PrivilegedRouteSettlements, r.job.ID, &baseRequest, *release); err != nil {
 		return nil, err
 	}
+	bindRoutingAdditionalDomainsIntent(r.job, &baseRequest)
 	homeRestore, err := r.pendingHomeRestore(ctx, &baseRequest, AddressedStackKitVersion(ctx, baseRequest.TenantID, baseRequest.AgentID, *release))
 	if err != nil {
 		return nil, err
@@ -160,9 +161,15 @@ func (r *deployRollout) runTypedStackKitApply(ctx context.Context) (map[string]i
 	baseRequest.ownServer = !r.managedRuntime
 	started := time.Now()
 	if homeRestore != nil {
-		if err := r.restoreHome(ctx, *homeRestore, baseRequest, *release, trustAdmission); err != nil {
+		restoredSpec, err := r.restoreHome(ctx, *homeRestore, baseRequest, *release, trustAdmission)
+		if err != nil {
 			return nil, err
 		}
+		// From here on the home has one StackSpec, the one the copy brought. INIT
+		// replaces it by its hash, so the sign-in key in it stays; the candidate
+		// names the bound address already.
+		baseRequest.SpecPath, baseRequest.BoundSpecPath, baseRequest.AddressPrefix = restoredSpec, "", ""
+		r.recordNodeSpecName(restoredSpec)
 	}
 	budget := managedStackKitSequenceBudget(baseRequest.modern != nil, baseRequest.originCertificate != nil)
 	result, err := runTypedStackKitApplySequenceWithBudget(ctx, r.cfg.StackKitLifecycle, r.cfg.StackKitCommander, r.job.ID, baseRequest, *release, budget, trustAdmission)
@@ -194,10 +201,7 @@ func (r *deployRollout) runTypedStackKitApply(ctx context.Context) (map[string]i
 			jobResult[appliedCommandResultField] = id
 		}
 		// The applied-state record names the release whose Apply it took.
-		receipt := release.Receipt()
-		jobResult[AppliedReleaseResultField] = map[string]interface{}{
-			"version": receipt.Version, "archive_sha256": receipt.ArchiveSHA256, "release_index_sha256": receipt.IndexSHA256,
-		}
+		jobResult[AppliedReleaseResultField] = result[AppliedReleaseResultField]
 	})
 	if baseRequest.privilegedRouteSettlement {
 		// The server runs the owner's choice; from here on it is the stored
@@ -642,7 +646,7 @@ func runTypedStackKitApplySequenceWithBudget(ctx context.Context, lifecycle Stac
 	}
 	var attempt *modernAttempt
 	if seam := baseRequest.modern; seam != nil {
-		attempt = newModernAttempt(jobID, seam, release, candidate)
+		attempt = newModernAttempt(jobID, seam, release, candidate, baseRequest.InventoryJSON)
 		seam.attempt = attempt
 		// A later change retires its applications first, while every node
 		// still holds the plan that applied them.
@@ -662,10 +666,11 @@ func runTypedStackKitApplySequenceWithBudget(ctx context.Context, lifecycle Stac
 	// generation and the origin certificate when Home still plans exactly the
 	// plan the failed rollout recorded; otherwise every phase runs.
 	nodePlanHash, homeCarried := "", false
+	var carriedRelease *agentpb.StackKitReleasePin
 	if carried := attempt.carriedRecord(); carried != nil && attempt.carries(modernPhaseHome) {
 		attempt.show(modernPhaseHome)
-		if planHash, inspectErr := inspectModernHomePlan(preApplyCtx, sender, jobID, baseRequest, release); inspectErr == nil && planHash == carried.PlanHash {
-			nodePlanHash, homeCarried = planHash, true
+		if planHash, planRelease, inspectErr := inspectModernHomePlan(preApplyCtx, sender, jobID, baseRequest, release); inspectErr == nil && planHash == carried.PlanHash {
+			nodePlanHash, homeCarried, carriedRelease = planHash, true, planRelease
 		} else {
 			attempt.refuseResume(modernResumeHomePlan)
 		}
@@ -738,8 +743,10 @@ func runTypedStackKitApplySequenceWithBudget(ctx context.Context, lifecycle Stac
 		// A home that already holds its registration applies without a new one,
 		// so a failed renewal is reported and Apply decides.
 		meRegistration, meErr := deliverMeRegistration(registryCtx, lifecycle, jobID, request, release)
+		var dispatched *agentpb.StackKitCommand
 		result, _, err := dispatchTypedStackKitOperation(ctx, sender, jobID, request, release, func(command *agentpb.StackKitCommand) {
 			command.ExpectedPlanHash = nodePlanHash
+			dispatched = command
 		})
 		if result == nil {
 			if err != nil {
@@ -795,6 +802,8 @@ func runTypedStackKitApplySequenceWithBudget(ctx context.Context, lifecycle Stac
 			}
 			return normalized, err
 		}
+		// Sending the command addressed it to the release this server runs.
+		normalized[AppliedReleaseResultField] = appliedReleaseResult(dispatched.GetRelease())
 		return normalized, nil
 	}
 	var normalized map[string]interface{}
@@ -807,6 +816,8 @@ func runTypedStackKitApplySequenceWithBudget(ctx context.Context, lifecycle Stac
 		normalized = map[string]interface{}{
 			"status": attempt.snapshot().HomeApplyStatus, "operation": StackKitLifecycleApply, "plan_hash": nodePlanHash,
 			"resumed_from_job_id": carried.JobID, StackKitModeField: StackKitModeAdvanced, "generation_target": generationTarget,
+			// Home still holds that Apply's plan on the release it runs.
+			AppliedReleaseResultField: appliedReleaseResult(carriedRelease),
 		}
 	} else {
 		attempt.begin(modernPhaseHomeApply)
@@ -822,12 +833,6 @@ func runTypedStackKitApplySequenceWithBudget(ctx context.Context, lifecycle Stac
 		}
 		status := stringFromInterface(normalized["status"])
 		attempt.complete(modernPhaseHomeApply, func(record *ModernRolloutCheckpoint) { record.HomeApplyStatus = status })
-	}
-	if cloudNode != nil && attempt.carries(modernPhaseCloudApply) {
-		// Both nodes applied this plan in the failed rollout, which failed
-		// later (Verify); the new lease is installed, Verify runs again.
-		attempt.carry(modernPhaseCloudApply)
-		cloudNode = nil
 	}
 	if cloudNode != nil {
 		attempt.begin(modernPhaseCloudApply)
@@ -908,6 +913,32 @@ func runTypedStackKitPreApplySequence(ctx context.Context, lifecycle StackKitLif
 			_, specHash, err := typedStackKitPlanBinding(result, true)
 			if err != nil {
 				return "", &typedStackKitOperationError{Operation: StackKitLifecyclePlan, CommandID: commandID, Err: err}
+			}
+			if baseRequest.routingAdditionalDomains {
+				baseline, baselineErr := stackkitcommand.CommittedBaselineSpec(result)
+				if baselineErr != nil {
+					return "", &typedStackKitOperationError{Operation: StackKitLifecyclePlan, CommandID: commandID,
+						Err: fmt.Errorf("read current node StackSpec before adding domains: %w", baselineErr)}
+				}
+				if len(baseline) == 0 && lifecycle.SavedSpec != nil {
+					baseline, baselineErr = lifecycle.SavedSpec(ctx, baseRequest, specHash)
+					if baselineErr != nil {
+						return "", &typedStackKitOperationError{Operation: StackKitLifecyclePlan, CommandID: commandID,
+							Err: fmt.Errorf("read saved StackSpec for current node hash before adding domains: %w", baselineErr)}
+					}
+				}
+				if len(baseline) == 0 {
+					return "", &typedStackKitOperationError{Operation: StackKitLifecyclePlan, CommandID: commandID,
+						Err: errors.New("cannot verify the node's current StackSpec before adding domains: neither the Guard plan receipt nor Homelab's saved setups contain the current spec hash")}
+				}
+				if err := requireOnlyRouteAddressesChanged(baseline, baseRequest.CandidateSpecJSON); err != nil {
+					return "", &typedStackKitOperationError{Operation: StackKitLifecyclePlan, CommandID: commandID, Err: err}
+				}
+				baseRequest.CandidateSpecJSON, err = withSignInKeyOf(baseline, baseRequest.CandidateSpecJSON)
+				if err != nil {
+					return "", &typedStackKitOperationError{Operation: StackKitLifecyclePlan, CommandID: commandID,
+						Err: fmt.Errorf("keep the home's sign-in key: %w", err)}
+				}
 			}
 			baseRequest.ExpectedSpecHash = specHash
 		}
@@ -1544,6 +1575,73 @@ func initOverSavedSetup(ctx context.Context, lifecycle StackKitLifecycleConfig, 
 	}
 	request.ExpectedSpecHash = current[1]
 	return dispatchTypedStackKitOperation(ctx, sender, jobID+"-over-saved-setup", request, release, nil)
+}
+
+// bindRoutingAdditionalDomainsIntent enables current-intent PLAN inspection
+// for exact-routing rollouts that add custom domains beside an already set-up
+// single-document home (platform-do1401). Split-prefix homes keep no CAS
+// replacement.
+func bindRoutingAdditionalDomainsIntent(job *Job, request *StackKitLifecycleRequest) {
+	if job == nil || request == nil || request.ExpectedSpecHash != "" || request.modern != nil ||
+		request.privilegedRouteSettlement || request.AddressPrefix != "" || request.BoundSpecPath != "" {
+		return
+	}
+	_, exact, err := routingBindingFromJob(job)
+	if err != nil || !exact {
+		return
+	}
+	if len(routingAdditionalDomainsFromJob(job)) == 0 {
+		return
+	}
+	request.inspectCurrentIntent = true
+	request.routingAdditionalDomains = true
+}
+
+func routingAdditionalDomainsFromJob(job *Job) []string {
+	if job == nil {
+		return nil
+	}
+	raw, ok := job.Result["routing_additional_domains"]
+	if !ok || raw == nil {
+		return nil
+	}
+	switch typed := raw.(type) {
+	case []string:
+		return typed
+	case []interface{}:
+		out := make([]string, 0, len(typed))
+		for _, item := range typed {
+			if s := strings.TrimSpace(stringFromInterface(item)); s != "" {
+				out = append(out, s)
+			}
+		}
+		return out
+	case string:
+		return splitMetadataList(typed)
+	default:
+		return nil
+	}
+}
+
+// requireOnlyRouteAddressesChanged refuses an additional-domain replacement if
+// the node's current StackSpec differs from the candidate outside
+// routes.*.addresses (and identity.signInOwnerKey, which is preserved from the
+// node) and StackKits CUE normalization defaults (such as
+// observability.agentBudget or access.*.ownerRemoteOptIn: false). This prevents
+// overwriting foreign edits on the node while still admitting unedited unbound
+// custom-domain homes whose stored document was CUE-normalized on the node.
+func requireOnlyRouteAddressesChanged(baseline, candidate []byte) error {
+	var baseDoc, candDoc map[string]any
+	if err := json.Unmarshal(baseline, &baseDoc); err != nil {
+		return fmt.Errorf("decode current node StackSpec: %w", err)
+	}
+	if err := json.Unmarshal(candidate, &candDoc); err != nil {
+		return fmt.Errorf("decode candidate StackSpec: %w", err)
+	}
+	if !specv2.SameSetupBesidesRouteAddresses(candDoc, baseDoc) {
+		return errors.New("the node's StackSpec differs outside routes.*.addresses; refusing to overwrite unrelated changes while adding a domain")
+	}
+	return nil
 }
 
 // currentIntentAwaitsPrivilegedRouteSettlement reports a current-intent plan

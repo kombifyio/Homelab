@@ -35,7 +35,8 @@ const EnvDatabaseMigrationMode = "HOMELAB_DATABASE_MIGRATION_MODE"
 // Migration 256 says of every store of its copies who can open it and whether it
 // was given up, and holds the one access an Owner has to them.
 // Migration 257 holds when each home's restore test is repeated.
-const SchemaFloor = 257
+// Migration 259 admits the job that confirms a server at home.
+const SchemaFloor = 259
 
 // PlatformProjectionSchemaFloor is what the private platform projection process
 // of the same binary needs: the role, grants and policies of migration 173. The

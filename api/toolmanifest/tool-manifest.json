@@ -1913,6 +1913,14 @@
       "inputSchema": {
         "additionalProperties": false,
         "properties": {
+          "environment_class": {
+            "description": "Optional owner declaration of whether the enrolled server runs at home (`local`) or in the cloud (`cloud`).",
+            "enum": [
+              "local",
+              "cloud"
+            ],
+            "type": "string"
+          },
           "mode": {
             "default": "install",
             "enum": [
@@ -4509,6 +4517,50 @@
         "properties": {
           "desired": {
             "properties": {
+              "additional_domains": {
+                "description": "Custom domains served beside the homelab's fixed primary address (D-2026-12-16-07).",
+                "items": {
+                  "properties": {
+                    "domain": {
+                      "type": "string"
+                    },
+                    "provenance": {
+                      "additionalProperties": false,
+                      "properties": {
+                        "dns_provider": {
+                          "description": "DNS authority used by the StackKit routing layer.",
+                          "minLength": 1,
+                          "type": "string"
+                        },
+                        "external_domain_id": {
+                          "description": "Optional external product-domain reference for provenance.",
+                          "type": "string"
+                        },
+                        "source": {
+                          "description": "Product or operator flow which selected the domain.",
+                          "minLength": 1,
+                          "type": "string"
+                        },
+                        "zone_id": {
+                          "description": "Non-secret provider zone reference, when one is known.",
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "source",
+                        "dns_provider"
+                      ],
+                      "type": "object"
+                    }
+                  },
+                  "required": [
+                    "domain",
+                    "provenance"
+                  ],
+                  "type": "object"
+                },
+                "type": "array"
+              },
               "created_at": {
                 "format": "date-time",
                 "type": "string"
@@ -6967,6 +7019,7 @@
                         "enum": [
                           "setup_running",
                           "home_restore_running",
+                          "first_backup_pending",
                           "server_missing",
                           "server_off",
                           "backup_blocked",
@@ -6984,8 +7037,8 @@
                           "restore_test_overdue",
                           "restore_test_no_room",
                           "restore_test_server_off",
+                          "restore_test_server_unconfirmed",
                           "restore_test_missing",
-                          "restore_test_not_available",
                           "backup_unknown",
                           "restore_test_unknown",
                           "photos_unknown",
@@ -7053,7 +7106,7 @@
                   "type": "object"
                 },
                 "state": {
-                  "description": "protected: everything was read, is current and works. incomplete: at least one thing is missing and `reasons` names every one. unknown: nothing is known to be missing, but something could not be read; never say protected then. setting_up: the home is still being set up or is coming back on another server, which says nothing about its protection. A server that is switched off changes nothing while its last backup, restore test and copy are recent enough; `server_off` comes only when one of them is too old or was never known.",
+                  "description": "protected: everything was read, is current and works. incomplete: at least one thing is missing and `reasons` names every one. unknown: nothing is known to be missing, but something could not be read; never say protected then. setting_up: the home is still being set up, is coming back on another server or waits for its first backup there, which says nothing about its protection. A server that is switched off changes nothing while its last backup, restore test and copy are recent enough; `server_off` comes only when one of them is too old or was never known.",
                   "enum": [
                     "protected",
                     "incomplete",
@@ -12780,6 +12833,114 @@
       }
     },
     {
+      "name": "get_server_home_reach",
+      "title": "Show whether the home on an owned server is reached only at home or also on the go",
+      "description": "`reach` is `home` for a home that is reached only in its own network and `away` for one with a kombify.me address of its own; `address` names its domain. `change` is the last switch between the two: `running`, `done` (told for an hour), `not_changed` (the home is as it was), `unfinished` or `way_in_missing` (the home runs at its new address and nothing leads to it from outside yet). `support` is `not_applicable` for every home that cannot be switched: only a Basement on one server without an own domain can, `update_required` until its Guard advertises `stackkit.home-reach.v1` and `offline` without a current connection. Responses are private and must not be cached.",
+      "requiredCapability": "homelab.inventory.read",
+      "operationId": "getServerHomeReach",
+      "http": {
+        "method": "GET",
+        "path": "/api/v1/servers/{serverId}/home-reach"
+      },
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "server_id": {
+            "description": "Canonical server runtime ID",
+            "type": "string"
+          }
+        },
+        "required": [
+          "server_id"
+        ],
+        "type": "object"
+      },
+      "outputSchema": {
+        "properties": {
+          "address": {
+            "description": "<base>.kombify.me, or lab.home for a home reached only in its own network",
+            "type": "string"
+          },
+          "change": {
+            "properties": {
+              "gives_up": {
+                "description": "This switch takes an earlier one back, so it can only be finished",
+                "type": "boolean"
+              },
+              "job_id": {
+                "type": "string"
+              },
+              "reason_code": {
+                "description": "Why the switch got no further; absent when nothing is wrong",
+                "type": "string"
+              },
+              "state": {
+                "enum": [
+                  "running",
+                  "done",
+                  "not_changed",
+                  "unfinished",
+                  "way_in_missing"
+                ],
+                "type": "string"
+              },
+              "target": {
+                "enum": [
+                  "home",
+                  "away"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "job_id",
+              "target",
+              "state"
+            ],
+            "type": "object"
+          },
+          "confirmed_by": {
+            "description": "How the owner confirms an address for the home",
+            "enum": [
+              "account",
+              "mail"
+            ],
+            "type": "string"
+          },
+          "reach": {
+            "enum": [
+              "home",
+              "away"
+            ],
+            "type": "string"
+          },
+          "server_id": {
+            "type": "string"
+          },
+          "support": {
+            "enum": [
+              "available",
+              "update_required",
+              "offline",
+              "not_applicable"
+            ],
+            "type": "string"
+          }
+        },
+        "required": [
+          "server_id",
+          "support"
+        ],
+        "type": "object"
+      },
+      "annotations": {
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false
+      }
+    },
+    {
       "name": "get_server_maintenance_impact",
       "title": "Preview service and stack impact before OS maintenance",
       "description": "Requires the signed maintenance entitlement and ownership of the server. Lists canonical service placement and stack membership, with reasons and inventory freshness and completeness. An empty services array means no affected services only when inventory.status is current. An incomplete, stale or unavailable inventory cannot authorize maintenance. The digest binds the server, operation and material dependency snapshot; ordinary observation timestamps do not invalidate unchanged impact. `restore_point` is the newest restore point of the server and its age, as `get_server_restore_point` returns it. It covers the data of the applications in the backup, not the operating system and, by default, not photo libraries, so it does not undo the update or the restart. It tells whether the application data has a recent copy if the maintenance goes wrong. It is information for the person or agent who decides: it is no part of the digest, and a missing or unknown restore point does not refuse maintenance. Responses are private and must not be cached.",
@@ -13823,6 +13984,30 @@
                   "mode",
                   "reported",
                   "deny_mutations"
+                ],
+                "type": "object"
+              },
+              "home_names": {
+                "description": "The names the home on this server opens under; absent until the Guard has seen a home. With an `address` the home is used only at home: the DNS server at that address alone knows the names and the home's own root certificate vouches for them, so every device needs both once, from `http://<address>/device/setup`.",
+                "properties": {
+                  "address": {
+                    "description": "The site address of the home's DNS server.",
+                    "type": "string"
+                  },
+                  "ca_sha256": {
+                    "description": "SHA-256 of the home's root certificate, lower-case hex.",
+                    "type": "string"
+                  },
+                  "domain": {
+                    "type": "string"
+                  },
+                  "sign_in_host": {
+                    "description": "The sign-in host where it lies outside the domain.",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "domain"
                 ],
                 "type": "object"
               },
@@ -15666,7 +15851,7 @@
     {
       "name": "get_service_logs",
       "title": "Read service logs",
-      "description": "Returns the newest page that `request_service_logs` collected for this service and cursor: `queued` or `running` while the node is still collecting it, `completed` with redacted entries and `next_cursor`, or `empty` when no page was requested yet. Reading never contacts the node.",
+      "description": "Returns the newest page that `request_service_logs` collected for this service and cursor: `queued` or `running` while the node is still collecting it, `completed` with redacted entries and `next_cursor`, `failed` when that collection ended without a page (`get_job` with its `job_id` says why), or `empty` when no page was requested yet. Reading never contacts the node.",
       "requiredCapability": "homelab.inventory.read",
       "operationId": "getManagedServiceLogs",
       "http": {
@@ -15734,6 +15919,7 @@
               "queued",
               "running",
               "completed",
+              "failed",
               "empty"
             ],
             "type": "string"
@@ -17805,6 +17991,50 @@
         "properties": {
           "desired": {
             "properties": {
+              "additional_domains": {
+                "description": "Custom domains served beside the homelab's fixed primary address (D-2026-12-16-07).",
+                "items": {
+                  "properties": {
+                    "domain": {
+                      "type": "string"
+                    },
+                    "provenance": {
+                      "additionalProperties": false,
+                      "properties": {
+                        "dns_provider": {
+                          "description": "DNS authority used by the StackKit routing layer.",
+                          "minLength": 1,
+                          "type": "string"
+                        },
+                        "external_domain_id": {
+                          "description": "Optional external product-domain reference for provenance.",
+                          "type": "string"
+                        },
+                        "source": {
+                          "description": "Product or operator flow which selected the domain.",
+                          "minLength": 1,
+                          "type": "string"
+                        },
+                        "zone_id": {
+                          "description": "Non-secret provider zone reference, when one is known.",
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "source",
+                        "dns_provider"
+                      ],
+                      "type": "object"
+                    }
+                  },
+                  "required": [
+                    "domain",
+                    "provenance"
+                  ],
+                  "type": "object"
+                },
+                "type": "array"
+              },
               "created_at": {
                 "format": "date-time",
                 "type": "string"

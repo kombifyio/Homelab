@@ -157,6 +157,11 @@ func ProvenPersonalHome(command *agentpb.StackKitCommand, result *agentpb.StackK
 		agentpb.StackKitOperation_STACKKIT_OPERATION_ADVANCED_CHANGE_SET_APPLY,
 		agentpb.StackKitOperation_STACKKIT_OPERATION_ADVANCED_DRIFT_RECONCILE:
 		return command.GetWorkingDirectory()
+	case agentpb.StackKitOperation_STACKKIT_OPERATION_HOME_REACH_CHANGE:
+		if answer, err := stackkitcommand.ParseHomeReach(command, result); err == nil && answer.State == stackkitcommand.HomeReachStateDone {
+			return command.GetWorkingDirectory()
+		}
+		return ""
 	default:
 		return ""
 	}
@@ -218,6 +223,10 @@ var hostCapabilities = []hostCapability{
 	// account, so the address needs root and Docker comes with the home.
 	{stackkitcommand.HomeAddressCapability, func(_ *StackKitExecutor, release string) bool {
 		return release != "" && runtime.GOOS == "linux" && os.Geteuid() == 0 && HostSecurityWorkspace() != ""
+	}},
+	// Changing the home's address stops and starts its containers and its way in.
+	{stackkitcommand.HomeReachCapability, func(_ *StackKitExecutor, release string) bool {
+		return stackkitcommand.ReleaseAtLeast(release, stackkitcommand.MinHomeReachRelease) && runtime.GOOS == "linux" && os.Geteuid() == 0 && HostSecurityWorkspace() != ""
 	}},
 	{stackkitcommand.OwnerRecoveryCapability, func(_ *StackKitExecutor, release string) bool {
 		return stackkitcommand.OwnerRecoverySupported(release)

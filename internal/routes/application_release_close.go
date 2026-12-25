@@ -132,7 +132,7 @@ func (h *serviceRuntimeHandlers) applicationReleaseClose(e *httpx.Event, tenantI
 			return lockedErr
 		}
 	}
-	useCase := h.closingUseCase(e.Request.Context(), *service)
+	useCase := h.closingUseCase(e.Request.Context(), *service, applicationNaming(e.Request.Context(), tenantID, target.server.WorkerID))
 	if useCase == "" {
 		return applicationUpdateRefusal(e, reasonApplicationUseCaseUnresolved)
 	}

@@ -212,19 +212,24 @@ func (s *MemoryStore) ReclaimExpiredJobExecution(
 	job.ErrorDetails = req.ErrorDetails
 	job.CompletedAt = &reclaimedAt
 	job.UpdatedAt = reclaimedAt
-	if len(req.ResultPatch) > 0 {
-		merged := cloneMap(job.Result)
-		if merged == nil {
-			merged = map[string]any{}
-		}
-		for key, value := range req.ResultPatch {
-			merged[key] = value
-		}
-		job.Result = merged
-	}
+	job.Result = mergedJobResult(job.Result, req.ResultPatch)
 	s.jobs[job.ID] = job
 	s.releaseJobExecutionLeaseLocked(job.ID)
 	return cloneJob(job), nil
+}
+
+func mergedJobResult(stored, patch map[string]any) map[string]any {
+	if len(patch) == 0 {
+		return stored
+	}
+	merged := cloneMap(stored)
+	if merged == nil {
+		merged = map[string]any{}
+	}
+	for key, value := range patch {
+		merged[key] = value
+	}
+	return merged
 }
 
 func (s *MemoryStore) ResumeExpiredJobExecution(
@@ -255,6 +260,7 @@ func (s *MemoryStore) ResumeExpiredJobExecution(
 	job.Error = ""
 	job.ErrorDetails = ""
 	job.UpdatedAt = resumedAt
+	job.Result = mergedJobResult(job.Result, req.ResultPatch)
 	s.jobs[job.ID] = job
 	s.releaseJobExecutionLeaseLocked(job.ID)
 	return cloneJob(job), nil

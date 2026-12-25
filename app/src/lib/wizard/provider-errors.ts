@@ -72,6 +72,48 @@ export const ERROR_TROUBLESHOOTING = {
       return [tr("ui.providerErrors.sshRejectedStep")];
     },
   },
+  invalid_stackspec_privileged_route: {
+    get message() {
+      return tr("creation.failure.cause.privilegedRoute.title");
+    },
+    get details() {
+      return tr("creation.failure.cause.privilegedRoute.body");
+    },
+    get steps() {
+      return [
+        tr("creation.failure.cause.privilegedRoute.stepReview"),
+        tr("creation.failure.cause.privilegedRoute.stepRetry"),
+      ];
+    },
+  },
+  invalid_stackspec_retired_platform: {
+    get message() {
+      return tr("creation.failure.cause.retiredPlatform.title");
+    },
+    get details() {
+      return tr("creation.failure.cause.retiredPlatform.body");
+    },
+    get steps() {
+      return [
+        tr("creation.failure.cause.retiredPlatform.stepReopen"),
+        tr("creation.failure.contactSupport"),
+      ];
+    },
+  },
+  invalid_stackspec: {
+    get message() {
+      return tr("creation.failure.cause.invalidSpec.title");
+    },
+    get details() {
+      return tr("creation.failure.cause.invalidSpec.body");
+    },
+    get steps() {
+      return [
+        tr("creation.failure.cause.invalidSpec.stepReview"),
+        tr("creation.failure.contactSupport"),
+      ];
+    },
+  },
   validation_failed: {
     get message() {
       return tr("ui.providerErrors.configurationCouldNotBeValidated");
@@ -814,6 +856,41 @@ export const TROUBLESHOOTING_RULES: TroubleshootingRule[] = [
     },
     entry: "wizard_projection_rejected",
   },
+  // Specific StackSpec / contract validation failures must precede the generic
+  // Architecture v2 and rollout rules so rollout-wrapped errors show the exact
+  // plain-language cause instead of generic rollout or v1 guidance.
+  {
+    any: [
+      "access.cloud-public-admin.exposure",
+      "access.cloud-public-admin.ownerremoteoptin",
+      "privileged_route_refused",
+      "privileged_route_owner_decision_required",
+    ],
+    custom: (raw) =>
+      /\baccess\.[a-z0-9-]+\.(exposure|ownerremoteoptin)\b/i.test(raw),
+    entry: "invalid_stackspec_privileged_route",
+  },
+  {
+    any: [
+      "install.platform.setuppolicy.applicationdefault",
+      "install.platform.management",
+      "install.platform.providerref",
+      "install.platform.fallbackallowed",
+    ],
+    custom: (raw) => /\b(?:spec\.)?install\.platform\.[a-z0-9._-]+/i.test(raw),
+    entry: "invalid_stackspec_retired_platform",
+  },
+  {
+    any: [
+      "invalid_stackspec",
+      "contract_conflict",
+      "unrealized_capability",
+      "refused_fields",
+      "errinvalidplan",
+      "specv2:",
+    ],
+    entry: "invalid_stackspec",
+  },
   {
     get any() {
       return [
@@ -928,6 +1005,28 @@ function troubleshootingRuleMatches(
 ): boolean {
   if (rule.custom?.(rawError) === true) return true;
   return rule.any.some((needle) => lowerError.includes(needle));
+}
+
+/**
+ * Reports whether an error line exposes internal field paths or machine error
+ * codes (for example `invalid_stackspec`, `access.cloud-public-admin.exposure`,
+ * `install.platform.*`) that belong inside collapsed technical details rather
+ * than primary owner-facing copy.
+ */
+const TECHNICAL_FAILURE_PATTERNS: readonly RegExp[] = [
+  /\b(?:invalid_stackspec|privileged_route_[a-z_]+|contract_conflict|unrealized_capability|stackkit_[a-z_]+|typed_stackkit_[a-z_]+|remote_ssh_[a-z_]+|opentofu_[a-z_]+|backup_[a-z_]+|refused_fields|migration_blockers)\b/i,
+  /\b(?:access\.[a-z0-9_-]+\.[a-z0-9_-]+|install\.platform\.[a-z0-9._-]+|install\.bootstrapLevel\b|(?:spec|resolvedPlan|stackkit_outputs)\.[a-z0-9_-]+(?:\.[a-z0-9_-]+)*)/i,
+  /\bstackkit\/v\d/i,
+  /\bstack-spec\.ya?ml\b/i,
+  /\bspecv2:/i,
+  /\b(?:error_code|reason_code)\s*[:=]/i,
+  /\b[a-z]{3,}_[a-z]{3,}(?:_[a-z0-9]+)+\b/,
+];
+
+export function looksLikeTechnicalFailureText(text?: string): boolean {
+  const trimmed = text?.trim();
+  if (!trimmed) return false;
+  return TECHNICAL_FAILURE_PATTERNS.some((pattern) => pattern.test(trimmed));
 }
 
 /**

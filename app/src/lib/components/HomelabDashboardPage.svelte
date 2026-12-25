@@ -499,15 +499,6 @@
       singleDeployment?.id;
     return Boolean(id && restoreStates[id] === "running");
   });
-  function rolloutFailedAt(deploymentId: string): string | null {
-    const failure = operations?.latestFailure;
-    if (failure?.kit_deployment_id !== deploymentId || showRuntimeProgress) {
-      return null;
-    }
-    const type = failure.type.trim().toLowerCase();
-    if (type === "destroy" || type === "decommission") return null;
-    return failure.updated_at ?? failure.created_at ?? null;
-  }
   // The home whose own server has checked in and still waits for its first
   // rollout. Each home answers for itself, so a second home can start too.
   let reviewStartDeployment = $derived.by<StackDashboardItem | null>(() => {
@@ -2755,7 +2746,6 @@
               (server) => server.kit_deployment_id === deployment.id,
             )}
           asked={deployment.id === askedRestoreId}
-          failedAt={rolloutFailedAt(deployment.id)}
           onState={(state) => (restoreStates[deployment.id] = state)}
           onChanged={refreshDashboardContext}
         >

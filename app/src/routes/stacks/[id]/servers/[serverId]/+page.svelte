@@ -27,6 +27,7 @@
   } from "#lib/api/registry.js";
   import GuardBindingRepair from "#lib/components/guard/GuardBindingRepair.svelte";
   import ServerHomeCard from "#lib/components/server-home/ServerHomeCard.svelte";
+  import ServerHomeReachSetting from "#lib/components/server-home/ServerHomeReachSetting.svelte";
   import { formatMetric } from "#lib/server-card-adapter.js";
 
   import {
@@ -1550,6 +1551,13 @@
 
               {#if serverId}
                 <div>
+                  <ServerHomeReachSetting
+                    serverId={canonicalServer?.id ||
+                      details.server.server_id ||
+                      serverId}
+                    homelabName={details.stack.name || ""}
+                    onChanged={() => void load()}
+                  />
                   <ServerTerminalAccessSetting
                     {serverId}
                     factsShown={terminalSettingShown}

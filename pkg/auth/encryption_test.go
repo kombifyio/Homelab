@@ -179,3 +179,37 @@ func TestDecryptIfNeeded(t *testing.T) {
 		t.Errorf("Expected ErrNoEncryptionKey, got %v", err)
 	}
 }
+
+func TestEncryptionKeyEnv_WrongLengthFailsClosed(t *testing.T) {
+	t.Setenv(EncryptionKeyEnvVar, "")
+	if err := ValidateEncryptionKeyEnv(); err != nil {
+		t.Fatalf("empty env should validate cleanly, got %v", err)
+	}
+
+	// Wrong length must fail closed with ErrKeyTooShort rather than ErrNoEncryptionKey.
+	t.Setenv(EncryptionKeyEnvVar, "short-wrong-length-key")
+	if err := ValidateEncryptionKeyEnv(); !errors.Is(err, ErrKeyTooShort) {
+		t.Fatalf("ValidateEncryptionKeyEnv() = %v, want ErrKeyTooShort", err)
+	}
+	if _, err := ConfiguredEncryptor(); !errors.Is(err, ErrKeyTooShort) {
+		t.Fatalf("ConfiguredEncryptor() = %v, want ErrKeyTooShort", err)
+	}
+	if _, err := EncryptIfNeeded(nil, "secret"); !errors.Is(err, ErrKeyTooShort) {
+		t.Fatalf("EncryptIfNeeded(nil, secret) with wrong-length env = %v, want ErrKeyTooShort", err)
+	}
+	if _, err := DecryptIfNeeded(nil, EncryptedPrefix+"dG9v"); !errors.Is(err, ErrKeyTooShort) {
+		t.Fatalf("DecryptIfNeeded(nil, enc) with wrong-length env = %v, want ErrKeyTooShort", err)
+	}
+
+	// Overlong key (>32 bytes) must also fail closed with ErrKeyTooShort.
+	t.Setenv(EncryptionKeyEnvVar, strings.Repeat("k", 64))
+	if err := ValidateEncryptionKeyEnv(); !errors.Is(err, ErrKeyTooShort) {
+		t.Fatalf("ValidateEncryptionKeyEnv(64 bytes) = %v, want ErrKeyTooShort", err)
+	}
+
+	// Exact 32-byte key validates cleanly.
+	t.Setenv(EncryptionKeyEnvVar, strings.Repeat("k", 32))
+	if err := ValidateEncryptionKeyEnv(); err != nil {
+		t.Fatalf("ValidateEncryptionKeyEnv(32 bytes) = %v, want nil", err)
+	}
+}

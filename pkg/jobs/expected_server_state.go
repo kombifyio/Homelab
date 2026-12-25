@@ -24,8 +24,12 @@ func (e *expectedServerStateError) Unwrap() error { return e.Err }
 
 // serverNeverAsked reports that a server is off or not connected: the time ran
 // out while the command still waited for it. A server that took the command and
-// never answered does not count.
+// never answered, or an online server blocked by a mutating fence or an
+// observe-only worker identity, does not count.
 func serverNeverAsked(err error) bool {
+	if errors.Is(err, agentcontrol.ErrCommandWithheldByMutatingFence) || errors.Is(err, agentcontrol.ErrAgentObserveOnly) {
+		return false
+	}
 	return errors.Is(err, ErrServerNotConnected) ||
 		errors.Is(err, agentcontrol.ErrCommandCancelledBeforeDispatch) && errors.Is(err, context.DeadlineExceeded)
 }

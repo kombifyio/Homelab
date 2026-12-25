@@ -27,6 +27,7 @@ import type {
   WizardRecommendationRequest,
 } from "#lib/api/unifier.js";
 import type { Worker } from "#lib/api/workers.js";
+import { connectedServerId, connectTarget } from "#lib/wizard/connected-server.js";
 import { wizardRequestKey } from "#lib/wizard/WizardPreviewController.js";
 import {
   LayoutPreviewController,
@@ -808,6 +809,9 @@ export class CreationFrame {
   setModernCloudServer = (serverId: string) => {
     if (this.interacted) this.userEdited = true;
     this.config.serverProvisioning.modernCloudServerId = serverId.trim() || undefined;
+    // Its applications sign in through the server at home, so that one is
+    // reachable from outside, also where the access step is not shown.
+    if (serverId.trim() && this.process.inactive.access) this.setAccessMode("anywhere");
   };
 
   setDashboardSurface = (value: DashboardSurface) => {
@@ -1234,6 +1238,7 @@ export class CreationFrame {
     $effect(() => {
       const request = this.#recommendationRequest;
       if (request) this.#recommendations.update(request);
+      else this.#recommendations.clear();
     });
   }
 
@@ -1526,8 +1531,8 @@ export class CreationFrame {
   /**
    * The backend refuses a founding run without a domain unless a Cloud Kit on
    * a kombify VPS gets its managed address, a Basement Kit stays at home, or
-   * kombify Cloud gives a Basement Kit on the person's own server a kombify.me
-   * address (pkg/specv2 `projectFoundDomain` and `RequiresInstallZone`,
+   * kombify Cloud gives a homelab with a server at home a kombify.me address
+   * (pkg/specv2 `projectFoundDomain` and `RequiresInstallZone`,
    * internal/routes/stacks/wizard_install_zone.go). Without kombify Cloud the
    * person's connected server registers one itself, so such a homelab needs its
    * server first. Since access on the go is the standard, Create asks first
@@ -1539,10 +1544,33 @@ export class CreationFrame {
     if (managedCloudAddress(this.config)) return false;
     if (usableBaseDomain(network.domainBase ?? "")) return false;
     return !(
-      normalizeRunKitSlug(this.config) === "basement-kit" &&
-      (network.accessMode === "home" ||
+      this.#hasServerAtHome &&
+      ((network.accessMode === "home" && this.homeAccessOnlyAvailable) ||
         this.context.auth.lane === "saas" ||
-        Boolean(this.options.targetServerId))
+        this.connectedServer !== "" ||
+        (this.config.serverProvisioning.mode === "hypervisor" &&
+          normalizeRunKitSlug(this.config) === "basement-kit"))
+    );
+  }
+
+  /** The person's server that is connected already, or "". */
+  get connectedServer(): string {
+    return this.options.targetServerId || connectedServerId(this.config);
+  }
+
+  /**
+   * True when Create connects the person's server itself, over SSH or with the
+   * command, before the run: the server registers the home's address, and on a
+   * connected server the set-up starts without asking again. kombify Cloud has
+   * its own way for both.
+   */
+  get connectsServerFirst(): boolean {
+    return (
+      this.process.run === "found" &&
+      this.context.auth.lane !== "saas" &&
+      normalizeRunKitSlug(this.config) === "basement-kit" &&
+      this.connectedServer === "" &&
+      connectTarget(this.config) !== ""
     );
   }
 
@@ -1552,9 +1580,14 @@ export class CreationFrame {
    */
   get managedAddressAvailable(): boolean {
     return (
-      this.context.auth.lane === "saas" ||
-      normalizeRunKitSlug(this.config) === "basement-kit"
+      this.context.auth.lane === "saas" || this.#hasServerAtHome
     );
+  }
+
+  /** The kits whose home registers a kombify.me address of its own. */
+  get #hasServerAtHome(): boolean {
+    const kit = normalizeRunKitSlug(this.config);
+    return kit === "basement-kit" || kit === "modern-homelab";
   }
 
   /**
@@ -1567,13 +1600,13 @@ export class CreationFrame {
     if (
       this.process.run !== "found" ||
       this.context.auth.lane === "saas" ||
-      normalizeRunKitSlug(this.config) !== "basement-kit" ||
+      !this.#hasServerAtHome ||
       managedCloudAddress(this.config) ||
       network.accessMode === "home" ||
       usableBaseDomain(network.domainBase ?? "")
     )
       return "";
-    return this.options.targetServerId ?? "";
+    return this.connectedServer;
   }
 
   /**

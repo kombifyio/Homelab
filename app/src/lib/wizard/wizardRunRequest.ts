@@ -412,6 +412,7 @@ export function buildFoundRunRequest(
   config: StackConfig,
   existingServerId?: string,
   asksPlatformServices = false,
+  asksOwner = !existingServerId,
 ): WizardRunRequest {
   if (config.network.publicAccess) {
     throw new WizardInputError(tr("wizard.users.public.pending"));
@@ -495,11 +496,11 @@ export function buildFoundRunRequest(
   const { homeAddressEmail, accessMode } = config.network;
   if (homeAddressEmail && accessMode !== "home" && !intent.domain_base)
     request.home_address_email = homeAddressEmail;
-  // An enrolled target already has a governed Guard identity. Installation
-  // never provisions, reconnects, or bootstraps another server or owner.
-  if (existingServerId) return request;
-  const owner = buildRunOwnerOptions(config);
+  const owner = asksOwner ? buildRunOwnerOptions(config) : undefined;
   if (owner) request.owner = owner;
+  // An enrolled target already has a governed Guard identity. Installation
+  // never provisions or reconnects another server.
+  if (existingServerId) return request;
   const managed = buildRunManagedParams(config);
   if (managed) request.managed = managed;
   const remote = buildRunRemoteParams(config);

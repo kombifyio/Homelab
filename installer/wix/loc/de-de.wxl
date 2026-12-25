@@ -1,62 +1,48 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- Setup texts; the identifiers are those of the WiX 4.0.6 hyperlinkLicense theme. -->
+<!-- Setup texts for theme/thm.xml; the FilesInUse ones belong to a question that Windows draws. The buttons are pictures and show no access key. -->
 <WixLocalization Culture="de-de" Language="1031" xmlns="http://wixtoolset.org/schemas/v4/wxl">
   <String Id="Caption" Value="[WixBundleName] – Einrichtung" />
   <String Id="Title" Value="[WixBundleName]" />
+  <String Id="SetupWithAccount" Value="Mit deinem kombify-Konto · Version [WixBundleVersion]" />
+  <String Id="SetupWithoutAccount" Value="Ohne Konto · Version [WixBundleVersion]" />
   <String Id="CheckingForUpdatesLabel" Value="Es wird nach Updates gesucht" />
-  <String Id="UpdateButton" Value="Auf Version [WixStdBAUpdateAvailable] a&amp;ktualisieren" />
-  <String Id="InstallHeader" Value="Willkommen" />
-  <String Id="InstallMessage" Value="[WixBundleName] wird auf deinem Computer installiert. Klicke auf „Installieren“, um fortzufahren, oder auf „Abbrechen“, um die Einrichtung zu beenden." />
-  <String Id="InstallMessageOptions" Value="[WixBundleName] wird auf deinem Computer installiert. Klicke auf „Installieren“, um fortzufahren, auf „Optionen“ für weitere Einstellungen oder auf „Abbrechen“, um die Einrichtung zu beenden." />
-  <String Id="InstallVersion" Value="Version [WixBundleVersion]" />
+  <String Id="InstallHeader" Value="[WixBundleName] installieren" />
+  <String Id="InstallMessage" Value="[WixBundleName] läuft als eigenes Fenster auf diesem Computer. Die Einrichtung dauert nur wenige Augenblicke." />
+  <String Id="InstallLicenseLinkText" Value="Mit der Installation stimmst du den &lt;a href=&quot;#&quot;&gt;Lizenzbedingungen&lt;/a&gt; zu." />
+  <String Id="InstallInstallButton" Value="Installieren" />
+  <String Id="InstallCancelButton" Value="Abbrechen" />
   <String Id="ConfirmCancelMessage" Value="Möchtest du die Einrichtung wirklich abbrechen?" />
   <String Id="ExecuteUpgradeRelatedBundleMessage" Value="Vorherige Version" />
   <String Id="HelpHeader" Value="Hilfe zur Einrichtung" />
-  <String Id="HelpText" Value="/install | /repair | /uninstall | /layout [Verzeichnis] – installiert, repariert oder entfernt das Programm oder legt eine vollständige lokale Kopie an. Standard ist die Installation.&#xA;&#xA;/passive | /quiet – zeigt nur den Fortschritt oder gar keine Oberfläche, jeweils ohne Rückfragen.&#xA;&#xA;/norestart – unterdrückt jeden Neustart.&#xA;/log log.txt – schreibt das Protokoll in eine bestimmte Datei. Standard ist eine Datei in %TEMP%." />
-  <String Id="HelpCloseButton" Value="&amp;Schließen" />
-  <String Id="InstallLicenseLinkText" Value="&lt;a href=&quot;#&quot;&gt;Lizenzbedingungen&lt;/a&gt; von [WixBundleName]." />
-  <String Id="InstallAcceptCheckbox" Value="Ich &amp;stimme den Lizenzbedingungen zu" />
-  <String Id="InstallOptionsButton" Value="&amp;Optionen" />
-  <String Id="InstallInstallButton" Value="&amp;Installieren" />
-  <String Id="InstallCancelButton" Value="&amp;Abbrechen" />
-  <String Id="OptionsHeader" Value="Optionen" />
-  <String Id="OptionsLocationLabel" Value="Installationsort:" />
-  <String Id="OptionsBrowseButton" Value="&amp;Suchen" />
-  <String Id="OptionsOkButton" Value="&amp;OK" />
-  <String Id="OptionsCancelButton" Value="&amp;Abbrechen" />
-  <String Id="ProgressHeader" Value="Einrichtung läuft" />
-  <String Id="ProgressLabel" Value="In Arbeit:" />
-  <String Id="OverallProgressPackageText" Value="Wird vorbereitet …" />
-  <String Id="ProgressCancelButton" Value="&amp;Abbrechen" />
+  <String Id="HelpText" Value="/install, /repair, /uninstall – installiert, repariert oder entfernt [WixBundleName]&#xA;/passive, /quiet – zeigt nur den Fortschritt oder gar nichts und fragt nicht nach&#xA;/norestart – startet den Computer nie neu&#xA;/log log.txt – schreibt das Protokoll in diese Datei" />
+  <String Id="HelpCloseButton" Value="Schließen" />
+  <String Id="ProgressHeader" Value="Einen Moment …" />
+  <String Id="ProgressCancelButton" Value="Abbrechen" />
   <String Id="ModifyHeader" Value="Installation ändern" />
-  <String Id="ModifyRepairButton" Value="&amp;Reparieren" />
-  <String Id="ModifyUninstallButton" Value="&amp;Entfernen" />
-  <String Id="ModifyCancelButton" Value="&amp;Abbrechen" />
+  <String Id="ModifyMessage" Value="„Reparieren“ stellt fehlende oder beschädigte Dateien wieder her.&#xA;&#xA;„Entfernen“ nimmt [WixBundleName] von diesem Computer. Deine Daten bleiben hier." />
+  <String Id="RemoveHeader" Value="[WixBundleName] entfernen?" />
+  <String Id="RemoveMessage" Value="Deine Daten bleiben auf diesem Computer." />
+  <String Id="ModifyRepairButton" Value="Reparieren" />
+  <String Id="ModifyUninstallButton" Value="Entfernen" />
+  <String Id="ModifyCancelButton" Value="Abbrechen" />
   <String Id="SuccessHeader" Value="Fertig" />
-  <String Id="SuccessCacheHeader" Value="Dateien sind bereitgestellt" />
-  <String Id="SuccessInstallHeader" Value="Die Installation ist fertig" />
-  <String Id="SuccessLayoutHeader" Value="Die lokale Kopie ist fertig" />
-  <String Id="SuccessModifyHeader" Value="Die Änderung ist fertig" />
-  <String Id="SuccessRepairHeader" Value="Die Reparatur ist fertig" />
-  <String Id="SuccessUninstallHeader" Value="Das Programm ist entfernt" />
-  <String Id="SuccessUnsafeUninstallHeader" Value="Das Programm ist entfernt" />
-  <String Id="SuccessLaunchButton" Value="&amp;Starten" />
+  <String Id="SuccessInstallHeader" Value="[WixBundleName] ist installiert" />
+  <String Id="SuccessRepairHeader" Value="[WixBundleName] ist repariert" />
+  <String Id="SuccessUninstallHeader" Value="[WixBundleName] ist entfernt" />
+  <String Id="SuccessUninstallMessage" Value="Deine Daten sind noch auf diesem Computer. Wenn du es wieder installierst, machst du dort weiter, wo du aufgehört hast." />
+  <String Id="SuccessLaunchButton" Value="Starten" />
   <String Id="SuccessRestartText" Value="Starte deinen Computer neu, bevor du das Programm verwendest." />
   <String Id="SuccessUninstallRestartText" Value="Starte deinen Computer neu, um das Entfernen abzuschließen." />
-  <String Id="SuccessRestartButton" Value="&amp;Neu starten" />
-  <String Id="SuccessCloseButton" Value="S&amp;chließen" />
+  <String Id="SuccessRestartButton" Value="Neu starten" />
+  <String Id="SuccessCloseButton" Value="Schließen" />
   <String Id="FailureHeader" Value="Die Einrichtung hat nicht geklappt" />
-  <String Id="FailureCacheHeader" Value="Dateien konnten nicht bereitgestellt werden" />
   <String Id="FailureInstallHeader" Value="Die Installation hat nicht geklappt" />
-  <String Id="FailureLayoutHeader" Value="Die lokale Kopie hat nicht geklappt" />
-  <String Id="FailureModifyHeader" Value="Die Änderung hat nicht geklappt" />
   <String Id="FailureRepairHeader" Value="Die Reparatur hat nicht geklappt" />
-  <String Id="FailureUninstallHeader" Value="Das Programm konnte nicht entfernt werden" />
-  <String Id="FailureUnsafeUninstallHeader" Value="Das Programm konnte nicht entfernt werden" />
-  <String Id="FailureHyperlinkLogText" Value="Mindestens ein Problem hat die Einrichtung verhindert. Behebe es und versuche es erneut. Einzelheiten stehen in der &lt;a href=&quot;#&quot;&gt;Protokolldatei&lt;/a&gt;." />
+  <String Id="FailureUninstallHeader" Value="[WixBundleName] konnte nicht entfernt werden" />
+  <String Id="FailureHyperlinkLogText" Value="Versuche es noch einmal. Was schiefging, steht in der &lt;a href=&quot;#&quot;&gt;Protokolldatei&lt;/a&gt;." />
   <String Id="FailureRestartText" Value="Starte deinen Computer neu, um die Änderungen vollständig zurückzunehmen." />
-  <String Id="FailureRestartButton" Value="&amp;Neu starten" />
-  <String Id="FailureCloseButton" Value="S&amp;chließen" />
+  <String Id="FailureRestartButton" Value="Neu starten" />
+  <String Id="FailureCloseButton" Value="Schließen" />
   <String Id="FilesInUseTitle" Value="Dateien werden verwendet" />
   <String Id="FilesInUseLabel" Value="Diese Programme verwenden Dateien, die aktualisiert werden müssen:" />
   <String Id="FilesInUseNetfxCloseRadioButton" Value="&amp;Programme schließen." />

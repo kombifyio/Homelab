@@ -12,6 +12,7 @@
   import CreationLeanBack from "./CreationLeanBack.svelte";
   import CreationHeader from "./CreationHeader.svelte";
   import CreationGoodToKnow from "./CreationGoodToKnow.svelte";
+  import HomeAddressConfirm from "#lib/components/wizard/HomeAddressConfirm.svelte";
   import { page } from "$app/state";
   import { emitCreationEvent } from "#lib/creation/host.js";
   import { onboardingStore } from "#lib/onboarding/store.svelte.js";
@@ -66,7 +67,7 @@
       class="mb-6 flex flex-col-reverse gap-6 lg:flex-row lg:items-start lg:justify-between"
     >
       <CreationHeader />
-      {#if running && !creation.agentPairingWaiting}
+      {#if running && !creation.agentPairingWaiting && !creation.awaitingHomeAddress}
         <CreationLeanBack />
       {/if}
     </div>
@@ -117,6 +118,19 @@
             </details>
           </div>
         {:else}
+          {#if running && creation.awaitingHomeAddress}
+            <HomeAddressConfirm
+              serverId={creation.pendingHomeAddressServerId}
+              homelabName={creation.stackName}
+              email={creation.pendingHomeAddressEmail}
+              disabled={creation.switchingPendingHomeOnly}
+              externalProblem={creation.pendingHomeAddressError}
+              skipWithdrawOnHomeOnly={true}
+              onConfirmed={() => creation.onPendingHomeAddressConfirmed()}
+              onEmail={(email) => creation.setPendingHomeAddressEmail(email)}
+              onHomeOnly={() => creation.useHomeOnlyForPendingAddress()}
+            />
+          {/if}
           {#if running}
             <CreationRunStatus />
           {/if}

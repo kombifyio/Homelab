@@ -118,6 +118,7 @@ const TOPIC_CODES = {
   ],
   name: ["homelab_name_invalid", "stack_identity_name_invalid"],
   invitation: ["household_invitation_invalid"],
+  alreadyInstalled: ["wizard_extend_nothing_new"],
 } as const satisfies Record<string, readonly string[]>;
 
 type CodeTopic = keyof typeof TOPIC_CODES;

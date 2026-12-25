@@ -51,9 +51,9 @@ func prepareNativeExecutionCustody(ctx context.Context, pg *localdb.EmbeddedPost
 			return nil, fmt.Errorf("the native supervisor prepares this installation's execution custody; remove %s", name)
 		}
 	}
-	encryptor := auth.GetEncryptor()
-	if encryptor == nil {
-		return nil, errors.New("native execution custody requires the installation's 32-byte HOMELAB_ENCRYPTION_KEY")
+	encryptor, err := auth.ConfiguredEncryptor()
+	if err != nil {
+		return nil, fmt.Errorf("native execution custody requires the installation's 32-byte HOMELAB_ENCRYPTION_KEY: %w", err)
 	}
 	owner, err := db.OpenContext(ctx, nativeExecutionDBConfig(pg.DSN()))
 	if err != nil {

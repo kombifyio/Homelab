@@ -73,7 +73,8 @@ func TestProjectFoundDomainIntent(t *testing.T) {
 		{name: "remote Basement with its install zone", kit: KitSlugBasement, access: AccessModeRemotePrivate, zone: "sh-m0123456789ab-fp1.kombify.me", want: "sh-m0123456789ab-fp1.kombify.me"},
 		{name: "install zone never replaces an own domain", kit: KitSlugBasement, access: AccessModeRemotePrivate, requested: "home.example.com", zone: "sh-m0123456789ab-fp1.kombify.me", wantError: true},
 		{name: "local Basement keeps its LAN origin", kit: KitSlugBasement, access: AccessModeLocal, zone: "sh-m0123456789ab-fp1.kombify.me", wantError: true},
-		{name: "install zone only for Basement", kit: KitSlugModern, access: AccessModeRemotePrivate, zone: "sh-m0123456789ab-fp1.kombify.me", wantError: true},
+		{name: "hybrid with its install zone", kit: KitSlugModern, access: AccessModeRemotePrivate, zone: "sh-m0123456789ab-fp1.kombify.me", want: "sh-m0123456789ab-fp1.kombify.me"},
+		{name: "no install zone for a Cloud Kit", kit: KitSlugCloud, access: AccessModeRemotePrivate, zone: "sh-m0123456789ab-fp1.kombify.me", wantError: true},
 		{name: "nested install zone", kit: KitSlugBasement, access: AccessModeRemotePrivate, zone: "a.sh-m0123456789ab-fp1.kombify.me", wantError: true},
 		{name: "bare zone apex is no install zone", kit: KitSlugBasement, access: AccessModeRemotePrivate, zone: "kombify.me", wantError: true},
 		{name: "foreign domain is no install zone", kit: KitSlugBasement, access: AccessModeRemotePrivate, zone: "home.example.com", wantError: true},
@@ -614,6 +615,11 @@ func TestRequiresInstallZone(t *testing.T) {
 	if !RequiresInstallZone(remote) {
 		t.Fatal("a remote Basement without a domain on an own server needs an install zone")
 	}
+	hybrid := remote
+	hybrid.KitAssignment.KitSlug = KitSlugModern
+	if !RequiresInstallZone(hybrid) {
+		t.Fatal("a Modern Homelab without a domain needs an install zone for its home")
+	}
 	remoteDefault := remote
 	remoteDefault.Access.Mode = ""
 	if !RequiresInstallZone(remoteDefault) {
@@ -623,7 +629,7 @@ func TestRequiresInstallZone(t *testing.T) {
 		"own domain":        func(i *WizardIntent) { i.DomainBase = "home.example.com" },
 		"local access":      func(i *WizardIntent) { i.Access.Mode = AccessModeLocal },
 		"managed transport": func(i *WizardIntent) { i.Server.Transport = TransportKombifyCloud },
-		"other kit":         func(i *WizardIntent) { i.KitAssignment.KitSlug = KitSlugModern },
+		"other kit":         func(i *WizardIntent) { i.KitAssignment.KitSlug = KitSlugCloud },
 		"join":              func(i *WizardIntent) { i.KitAssignment.Mode = KitAssignmentJoin },
 		"extend":            func(i *WizardIntent) { i.KitAssignment.Mode = KitAssignmentExtend },
 	} {

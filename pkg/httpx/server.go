@@ -2,9 +2,25 @@ package httpx
 
 import (
 	"context"
+	"net"
 	"net/http"
+	"sync"
 	"time"
 )
+
+type drainingContextKey struct{}
+
+// Draining returns a channel that closes as soon as the owning Server starts
+// graceful shutdown, or nil when ctx did not originate from an httpx.Server.
+// Long-lived SSE and idle long-poll handlers select on it so they exit at once
+// instead of holding Server.Shutdown open until the drain deadline.
+func Draining(ctx context.Context) <-chan struct{} {
+	if ctx == nil {
+		return nil
+	}
+	ch, _ := ctx.Value(drainingContextKey{}).(<-chan struct{})
+	return ch
+}
 
 // ServerConfig configures the httpx HTTP server. It is a plain value type with
 // no dependency on pkg/config, keeping pkg/httpx self-contained; the caller maps
@@ -52,6 +68,8 @@ const (
 type Server struct {
 	httpServer      *http.Server
 	shutdownTimeout time.Duration
+	draining        chan struct{}
+	drainOnce       sync.Once
 }
 
 // NewServer constructs a Server. The Router is compiled to a *http.ServeMux via
@@ -79,6 +97,8 @@ func NewServer(router *Router, cfg ServerConfig) *Server {
 		shutdownTimeout = DefaultShutdownTimeout
 	}
 
+	draining := make(chan struct{})
+	var drainingRecv <-chan struct{} = draining
 	srv := &http.Server{
 		Addr:              cfg.Addr,
 		Handler:           router.BuildMux(),
@@ -87,11 +107,15 @@ func NewServer(router *Router, cfg ServerConfig) *Server {
 		WriteTimeout:      writeTimeout,
 		IdleTimeout:       idleTimeout,
 		MaxHeaderBytes:    cfg.MaxHeaderBytes,
+		BaseContext: func(net.Listener) context.Context {
+			return context.WithValue(context.Background(), drainingContextKey{}, drainingRecv)
+		},
 	}
 
 	return &Server{
 		httpServer:      srv,
 		shutdownTimeout: shutdownTimeout,
+		draining:        draining,
 	}
 }
 
@@ -106,8 +130,11 @@ func (s *Server) Start() error {
 }
 
 // Shutdown gracefully drains in-flight requests, bounded by the configured
-// shutdown timeout (or the provided ctx, whichever fires first).
+// shutdown timeout (or the provided ctx, whichever fires first). It signals
+// Draining first so long-lived SSE and idle long-poll handlers exit cleanly
+// without delaying job handover.
 func (s *Server) Shutdown(ctx context.Context) error {
+	s.drainOnce.Do(func() { close(s.draining) })
 	shutdownCtx, cancel := context.WithTimeout(ctx, s.shutdownTimeout)
 	defer cancel()
 	return s.httpServer.Shutdown(shutdownCtx)

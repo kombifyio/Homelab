@@ -72,15 +72,21 @@ export function parseApiError(err: unknown): ParsedApiError {
       ? (err as { retryable: boolean }).retryable
       : undefined;
   const outcome = normalizeServerOutcome(details) ?? undefined;
-  // The two refusals a person meets for their account are said in their own
-  // language wherever an error is shown.
+  // The two refusals a person meets for their account, and the one while their
+  // homelab's address changes, are said in their own language wherever an error
+  // is shown.
   const refused = homeChangeRefusalOf({ status, outcome });
+  const reachOpen =
+    (details as { reason_code?: unknown } | null | undefined)?.reason_code ===
+    "home_reach_open";
   return {
     status,
     code,
     message: refused
       ? tr(HOME_CHANGE_TEXT[refused])
-      : messageFromUnknown(err),
+      : reachOpen
+        ? tr("serverHome.reach.open")
+        : messageFromUnknown(err),
     details,
     retryable,
     outcome,

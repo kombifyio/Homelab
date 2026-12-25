@@ -57,9 +57,7 @@
     serverGone?: boolean;
     /** Opened through a link: refusals show, and the preview opens. */
     asked?: boolean;
-    /** When the newest rollout of this homelab failed, if it did. */
-    failedAt?: string | null;
-    /** The way on from such a failure where the restore names none itself. */
+    /** The way on from a failed set-up where the restore names none itself. */
     failureHelp?: Snippet;
     /** What this place shows now, so the page can step back. */
     onState?: (state: HomeRestoreState) => void;
@@ -71,7 +69,6 @@
     name = "",
     serverGone = false,
     asked = false,
-    failedAt = null,
     failureHelp,
     onState,
     onChanged,
@@ -115,9 +112,6 @@
     null,
   );
   let doneSeen = $state(false);
-  /** How many reads in a row showed the present phase. */
-  let phaseReads = $state(0);
-  const sent = new Set<string>();
   /** The key of a request Homelab wants repeated exactly as it was. */
   let sameKey = "";
 
@@ -159,20 +153,21 @@
       ),
   );
   const paused = $derived(running && PLAN.includes(view?.reason_code ?? ""));
-  /** The new server answers and nothing has been set up on it yet. */
-  const setUpDue = $derived(
-    view?.phase === "ready_to_restore" &&
-      view.next?.action === "restore" &&
-      !view.reason_code &&
-      !run?.last_error &&
-      !notice,
+  /** What Homelab says about a new server that takes no set-up. */
+  const serverReason = $derived(
+    view?.phase === "starting_server" &&
+      ["server_switched_off", "server_recently_seen"].includes(
+        view.reason_code ?? "",
+      )
+      ? view.reason_code!
+      : "",
   );
+  /** That server, and no request helps right now. */
   const needsHelp = $derived(
     view?.phase === "starting_server" &&
+      !paused &&
       !view.next &&
-      Boolean(
-        failedAt && run && Date.parse(failedAt) > Date.parse(run.started_at),
-      ),
+      Boolean(serverReason || run?.last_error),
   );
   const stopped = $derived(
     running &&
@@ -182,11 +177,7 @@
         cutOffStuck ||
         Boolean(notice) ||
         // Homelab names a request here only where it no longer goes on alone.
-        (Boolean(view?.next) &&
-          view?.phase !== "closing_old_server" &&
-          // The server is up and nothing puts the backup on it: the set-up
-          // ended early. Two reads, so the moment between two jobs is not one.
-          (view?.phase !== "ready_to_restore" || !setUpDue || phaseReads > 1))),
+        (Boolean(view?.next) && view?.phase !== "closing_old_server")),
   );
 
   const STEPS = ["old_server", "new_server", "data", "apps"] as const;
@@ -247,6 +238,18 @@
     ),
   );
 
+  /** A moment in the person's own time, with the zone it is meant in. */
+  function moment(at: string): string {
+    return formatDateTime(at, {
+      day: "numeric",
+      month: "short",
+      year: "numeric",
+      hour: "2-digit",
+      minute: "2-digit",
+      timeZoneName: "short",
+    });
+  }
+
   function appName(app: string): string {
     return app.charAt(0).toUpperCase() + app.slice(1);
   }
@@ -268,7 +271,6 @@
 
   // ── Reading ─────────────────────────────────────────────────────────────
   function show(next: HomeRestore) {
-    phaseReads = next.phase === view?.phase ? phaseReads + 1 : 1;
     const came = view && view.phase !== "restored" && next.phase === "restored";
     view = next;
     refused = "";
@@ -344,24 +346,16 @@
     }
   }
 
-  /**
-   * Sets the new server up by itself the first time: the owner already
-   * confirmed all of it. The key names the restore and the server, so two open
-   * pages start one set-up, not two. After a failure the owner sends it again,
-   * with a key of its own.
-   */
-  async function proceed(again = false) {
+  /** Sends the request Homelab names. It does everything else by itself. */
+  async function proceed() {
     const next = view?.next;
     if (!run || continuing) return;
     // Homelab may have gone on since the failure this answers.
     if (!next) return void (notice = null);
     if (next.action === "continue") return start();
-    const base = `home-restore-${run.id}-${run.attempts}-${next.action}-${run.server_id ?? ""}`;
-    if (!again && sent.has(base)) return;
-    sent.add(base);
     continuing = true;
     notice = null;
-    const key = again ? sameKey || `${base}-${crypto.randomUUID()}` : base;
+    const key = sameKey || `home-restore-${run.id}-${crypto.randomUUID()}`;
     sameKey = "";
     try {
       await continueHomeRestore(next, key);
@@ -402,9 +396,6 @@
     }
   }
 
-  $effect(() => {
-    if (setUpDue) void proceed();
-  });
   $effect(() => onState?.(mode));
   $effect(() => {
     if (mode !== "offer") previewOpen = false;
@@ -528,6 +519,11 @@
   );
   const title = $derived.by(() => {
     if (mode === "done") return tr("homeRestore.done.title");
+    if (
+      serverReason === "server_recently_seen" ||
+      (needsHelp && !serverReason)
+    )
+      return tr("homeRestore.silent");
     if (stopped) return tr("homeRestore.stopped.title");
     if (mode === "running") return tr("homeRestore.running.title");
     if (reason === "server_switched_off") return tr("homeRestore.switchedOff");
@@ -547,21 +543,23 @@
       if (restarted && view?.restart) return tr("homeRestore.serverStarting");
     }
     if (mode === "offer")
-      return tr("homeRestore.offer", { when: formatDateTime(view!.copy!.at) });
+      return tr("homeRestore.offer", { when: moment(view!.copy!.at) });
     if (mode === "refused") return reasonText(reason);
     if (mode === "done")
-      return tr("homeRestore.asOf", {
-        when: formatDateTime(run?.result?.copy_at ?? run!.restored_at!),
+      return tr("homeRestore.done.asOf", {
+        when: moment(run?.result?.copy_at ?? run!.restored_at!),
       });
     if (paused) return notice?.text ?? reasonText(view!.reason_code!);
+    // The line names what the server lacks instead of asking to continue.
+    if (serverReason === "server_switched_off" && !notice)
+      return tr("homeRestore.switchedOff");
+    if ((serverReason || needsHelp) && !notice) return reasonText(reason);
     if (stopped) return notice?.text ?? tr("homeRestore.stopped.body");
     // Homelab waits for the limit of new servers and then goes on by itself.
     if (reason === "server_limit") return tr("homeRestore.running.limit");
-    return tr(
-      step < 2 || view?.phase === "ready_to_restore"
-        ? "homeRestore.running.back"
-        : "homeRestore.running.leave",
-    );
+    // Told to start after a stop: the page asks to continue once it answers.
+    if (reason === "server_starting") return reasonText(reason);
+    return tr("homeRestore.running.leave");
   });
   const technical = $derived(
     stopped || (notice && !previewOpen)
@@ -752,7 +750,7 @@
       <CopyKey {stackId} lost={view?.restart ? "silent" : "gone"} />
     {/if}
 
-    {#if needsHelp && failureHelp}
+    {#if needsHelp && run?.last_error && failureHelp}
       <div class="mt-4">{@render failureHelp()}</div>
     {/if}
 
@@ -797,7 +795,7 @@
     class="w-full sm:w-auto"
     testId="home-restore-continue"
     disabled={starting}
-    onclick={() => void proceed(true)}
+    onclick={() => void proceed()}
   >
     {starting
       ? tr("homeRestore.starting")
@@ -830,7 +828,7 @@
 {#if previewOpen && view?.copy && mode === "offer"}
   <Modal
     title={tr("homeRestore.preview.title")}
-    description={tr("homeRestore.asOf", { when: formatDateTime(view.copy.at) })}
+    description={tr("homeRestore.asOf", { when: moment(view.copy.at) })}
     maxWidth="xl"
     testId="home-restore-preview"
     onClose={() => {

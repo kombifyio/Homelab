@@ -277,14 +277,21 @@ func (s *PostgresStore) GetServerRuntime(ctx context.Context, tenantID, serverID
 }
 
 func (s *PostgresStore) ListServerRuntimesByTenant(ctx context.Context, tenantID, stackID string) ([]ServerRuntime, error) {
-	query := `SELECT ` + s.serverColumns() + ` FROM servers WHERE tenant_id = $1`
+	stackID = strings.TrimSpace(stackID)
 	args := []any{}
-	if strings.TrimSpace(stackID) != "" {
-		query += ` AND stack_id = $2`
-		args = append(args, strings.TrimSpace(stackID))
+	if stackID != "" {
+		args = append(args, stackID)
 	}
-	query += ` ORDER BY updated_at DESC, id ASC`
-	return queryTenantRows(ctx, s, tenantID, query, scanServerRuntime, args...)
+	return queryTenantRows(ctx, s, tenantID, s.serversByTenantSQL(stackID), scanServerRuntime, args...)
+}
+
+// serversByTenantSQL takes the stack as $2 when one is given.
+func (s *PostgresStore) serversByTenantSQL(stackID string) string {
+	query := `SELECT ` + s.serverColumns() + ` FROM servers WHERE tenant_id = $1`
+	if stackID != "" {
+		query += ` AND stack_id = $2`
+	}
+	return query + ` ORDER BY updated_at DESC, id ASC`
 }
 
 func (s *PostgresStore) AppendServerTransition(ctx context.Context, transition ServerStateTransition) (*ServerStateTransition, error) {

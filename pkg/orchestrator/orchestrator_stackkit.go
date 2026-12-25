@@ -31,6 +31,27 @@ func (o *Orchestrator) ConfigureHomeRestore(authority jobs.HomeRestoreAuthority)
 	o.homeRestore = authority
 }
 
+// keyRestoreSetUp gives a plain deploy of a home that is being restored the key
+// of its next set-up, so a second request for it finds the first one's job. The
+// caller holds o.mu.
+func (o *Orchestrator) keyRestoreSetUp(ctx context.Context, stack *orchestratorStack, opts *ProvisionStackOptions) error {
+	keys, ok := o.homeRestore.(interface {
+		SetUpKey(ctx context.Context, tenantID, stackID string) (string, error)
+	})
+	if !ok || isEnrollmentResume(*opts) || isRolloutRetry(*opts) || isDeterministicExactRecovery(*opts) ||
+		opts.RoutingIdempotencyKey != "" || opts.modernChange != nil {
+		return nil
+	}
+	key, err := keys.SetUpKey(ctx, stack.tenantID, stack.id)
+	if err != nil {
+		return fmt.Errorf("read the restore of this home: %w", err)
+	}
+	if key != "" {
+		opts.IdempotencyKey = key
+	}
+	return nil
+}
+
 // ConfigureHomeRestoreSweep installs what brings the open restores on. The
 // recovery of provider orders calls it on its own tick.
 func (o *Orchestrator) ConfigureHomeRestoreSweep(sweep func(context.Context)) {
@@ -75,6 +96,7 @@ func (o *Orchestrator) ConfigureStackKitCommander(sender jobs.StackKitCommandSen
 	config.RelocatedPlacements = o
 	config.AdmitHomeTakeover = o.admitHomeTakeover
 	config.CommitTakenOverSpec = o.commitTakenOverSpec
+	config.HomeReachSetup, config.HomeReachEnded = o.homeReachSetup, o.endHomeReach
 	config.IdentityJoinWallet = identityJoinWallet(o.cfg.KombifyWallet, o.cfg.WalletHostAuthority)
 	config.JoinedAppSignIn = o.joinedAppSignInTarget
 	config.ModernMember = func() *jobs.ProvisionConfig { return o.provisionConfig(o.cfg.RuntimeActions) }
@@ -318,7 +340,12 @@ func (o *Orchestrator) EnqueueStackKitLifecycle(ctx context.Context, request job
 
 	if normalized.Operation == jobs.StackKitLifecycleRestoreDrill && normalized.StackKit != jobs.DefaultBasementKitRef {
 		rollout := stackKitRolloutBinding(stack)
-		if normalized.StackKit != "cloud-kit" || rollout.StackKit != "cloud-kit" || normalized.SpecPath != rollout.SpecPath || normalized.StackKitInstanceID == "" {
+		wantSpec := rollout.SpecPath
+		if normalized.StackKit == modernHomelabKit && normalized.NodeRef == modernCloudNodeRef {
+			wantSpec = modernCloudSpecPath
+		}
+		if normalized.StackKit != "cloud-kit" && normalized.StackKit != modernHomelabKit || rollout.StackKit != normalized.StackKit ||
+			normalized.SpecPath != wantSpec || normalized.StackKitInstanceID == "" {
 			return "", ErrStackKitLifecycleUnavailable
 		}
 	}
@@ -326,15 +353,14 @@ func (o *Orchestrator) EnqueueStackKitLifecycle(ctx context.Context, request job
 	if err != nil {
 		return "", err
 	}
-	jobID, replay, err := o.reserveStackKitLifecycleJob(ctx, stack, normalized)
-	if err != nil {
-		return "", err
-	}
-	if replay {
-		return jobID, nil
+	preparedID := jobs.NewID()
+	if normalized.ScheduledRestoreCheck || normalized.Operation == jobs.StackKitLifecycleBackupRestoreAbandon {
+		preparedID = normalized.SelfStartedJobID
+	} else if normalized.DurableJobID != "" {
+		preparedID = normalized.DurableJobID
 	}
 	job := &jobs.Job{
-		ID:          jobID,
+		ID:          preparedID,
 		Type:        jobs.JobTypeStackKitLifecycle,
 		TargetType:  targetTypeStack,
 		TargetID:    stack.id,
@@ -342,6 +368,9 @@ func (o *Orchestrator) EnqueueStackKitLifecycle(ctx context.Context, request job
 		Payload:     jobs.StackKitLifecyclePayload(normalized),
 		Result:      map[string]interface{}{"service_action_receipt": jobs.StackKitServiceActionReceipt(normalized)},
 		MaxAttempts: 1,
+	}
+	if normalized.Operation == jobs.StackKitLifecycleHomeReach {
+		job.Result[jobs.HomeReachResultField] = jobs.HomeReachStarted(normalized)
 	}
 	if receipt := jobs.RILStackKitOperationReceipt(normalized); receipt != nil {
 		job.Result[jobs.RILOperationReceiptKey] = receipt
@@ -359,6 +388,14 @@ func (o *Orchestrator) EnqueueStackKitLifecycle(ctx context.Context, request job
 		job.Result[jobs.RestoreActivationCheckpointResultKey] = restoreAdmission
 	}
 	jobs.CaptureJobAuthorization(ctx, job, stack.tenantID, stack.ownerID)
+	jobID, replay, err := o.reserveStackKitLifecycleJob(ctx, stack, normalized, job)
+	if err != nil {
+		return "", err
+	}
+	if replay {
+		return jobID, nil
+	}
+	job.ID = jobID
 	if err := o.enqueueWithSync(job, stack.tenantID); err != nil {
 		return "", err
 	}
@@ -494,7 +531,7 @@ func bindStackKitLifecycleInstance(request jobs.StackKitLifecycleRequest, stack 
 		return request, nil
 	}
 	if !jobs.IsApplicationLifecycleOperation(request.Operation) && !jobs.IsApplicationConnectorLifecycleOperation(request.Operation) && !jobs.IsStackKitServiceLifecycleOperation(request.Operation) && request.Operation != jobs.StackKitLifecycleRemove &&
-		!jobs.IsStackKitBackupOperation(request.Operation) && request.Operation != jobs.StackKitLifecycleBackupRestoreAbandon && !(request.Operation == jobs.StackKitLifecycleGenerate && request.ManagedRuntimeLeaseID != "") {
+		!jobs.IsStackKitBackupOperation(request.Operation) && request.Operation != jobs.StackKitLifecycleBackupRestoreAbandon && request.Operation != jobs.StackKitLifecycleHomeReach && !(request.Operation == jobs.StackKitLifecycleGenerate && request.ManagedRuntimeLeaseID != "") {
 		return request, nil
 	}
 	if stack == nil || strings.TrimSpace(stack.stackKitInstanceID) == "" {
@@ -508,42 +545,29 @@ func (o *Orchestrator) reserveStackKitLifecycleJob(
 	ctx context.Context,
 	stack *orchestratorStack,
 	request jobs.StackKitLifecycleRequest,
+	prepared *jobs.Job,
 ) (string, bool, error) {
 	if request.ScheduledRestoreCheck || request.Operation == jobs.StackKitLifecycleBackupRestoreAbandon {
 		return o.reserveSelfStartedJob(ctx, stack, request)
 	}
 	if request.DurableJobID == "" {
 		jobID, err := o.createJobRecordForStack(
-			ctx, stack, string(jobs.JobTypeStackKitLifecycle), "Queued typed StackKits "+request.Operation,
+			ctx, stack, prepared.ID, string(jobs.JobTypeStackKitLifecycle), "Queued typed StackKits "+request.Operation,
+			prepared.Payload, prepared.Result,
 		)
 		return jobID, false, err
 	}
 	if o.jobStore == nil || strings.TrimSpace(stack.tenantID) == "" {
 		return "", false, fmt.Errorf("%w: durable job store is required for service action idempotency", ErrStackKitLifecycleUnavailable)
 	}
-	receipt := jobs.StackKitServiceActionReceipt(request)
 	reservation := controlplane.UpsertJobRequest{
 		ID: request.DurableJobID, TenantID: stack.tenantID, StackID: stack.id,
 		Type: string(jobs.JobTypeStackKitLifecycle), State: persistentStatePending,
-		Step:    "Queued typed StackKits " + request.Operation,
-		Message: "Queued typed StackKits " + request.Operation,
-		Result:  map[string]any{"service_action_receipt": receipt},
-	}
-	if restoreReceipt := jobs.RestoreActivationRequestReceipt(request); restoreReceipt != nil {
-		reservation.Result[controlplane.RestoreActivationRequestResultKey] = restoreReceipt
-		prepared := &jobs.Job{ID: request.DurableJobID, Type: jobs.JobTypeStackKitLifecycle, TargetID: stack.id, Payload: jobs.StackKitLifecyclePayload(request)}
-		jobs.CaptureJobAuthorization(ctx, prepared, stack.tenantID, stack.ownerID)
-		reservation.Payload = prepared.Payload
-	}
-	if receipt := jobs.RILStackKitOperationReceipt(request); receipt != nil {
-		reservation.Result[jobs.RILOperationReceiptKey] = receipt
-		reservation.Payload = jobs.StackKitLifecyclePayload(request)
-	}
-	if receipt := jobs.WizardExtendReceipt(request); receipt != nil {
-		reservation.Result[jobs.WizardExtendReceiptKey] = receipt
-		prepared := &jobs.Job{ID: request.DurableJobID, Type: jobs.JobTypeStackKitLifecycle, TargetID: stack.id, Payload: jobs.StackKitLifecyclePayload(request)}
-		jobs.CaptureJobAuthorization(ctx, prepared, stack.tenantID, stack.ownerID)
-		reservation.Payload = prepared.Payload
+		Step:         "Queued typed StackKits " + request.Operation,
+		Message:      "Queued typed StackKits " + request.Operation,
+		Result:       prepared.Result,
+		Payload:      redactedJobPayloadForRecovery(prepared.Payload),
+		ScheduledFor: time.Now().UTC(),
 	}
 	var created *controlplane.Job
 	var err error
@@ -645,7 +669,11 @@ func (o *Orchestrator) prepareStackKitLifecycle(ctx context.Context, request job
 		return normalized, nil, none, err
 	}
 	if settlementHoldsOperation(normalized.Operation, normalized.DryRun) {
-		if err := controlplane.RequireNoPendingSettlement(stack.config); err != nil {
+		held := controlplane.RequireNoOpenChange
+		if normalized.Operation == jobs.StackKitLifecycleHomeReach {
+			held = controlplane.RequireNoPendingSettlement // it is the open change
+		}
+		if err := held(stack.config); err != nil {
 			return normalized, nil, none, err
 		}
 	}
@@ -673,6 +701,10 @@ func (o *Orchestrator) prepareStackKitLifecycle(ctx context.Context, request job
 	// A caller cannot use a Basement spelling to bypass managed backup custody.
 	if (managedBackupOperation || normalized.Operation == jobs.StackKitLifecycleRestoreDrill) && stackKitRolloutBinding(stack).StackKit == "cloud-kit" && normalized.StackKit != "cloud-kit" {
 		return normalized, nil, none, ErrStackKitBackupCustodyManaged
+	}
+	// Each server of a Modern Homelab is tested by the rules of that kit.
+	if normalized.Operation == jobs.StackKitLifecycleRestoreDrill && stackKitRolloutBinding(stack).StackKit == modernHomelabKit && normalized.StackKit != modernHomelabKit {
+		return normalized, nil, none, fmt.Errorf("%w: the restore test names %q, the stack runs %q", ErrStackKitLifecycleUnavailable, normalized.StackKit, modernHomelabKit)
 	}
 	// A backup operation addresses the kit the stack runs: a spelling of
 	// another kit (a Basement spelling on a Modern Homelab stack) neither
@@ -724,6 +756,17 @@ func (o *Orchestrator) prepareStackKitLifecycle(ctx context.Context, request job
 		if normalized.NodeRef == modernCloudNodeRef && jobs.NormalizeStackKitRef(normalized.StackKit) == "modern-homelab" {
 			// The rollout's spec path is Home's, not the member's.
 			normalized.SpecPath, normalized.BoundSpecPath = modernCloudSpecPath, ""
+			if normalized.Operation == jobs.StackKitLifecycleRestoreDrill {
+				// The Cloud server holds no Advanced trust: Home approves its test.
+				home, err := o.resolveStackKitNodeAgent(ctx, stack.tenantID, stack.ownerID, stack.id, modernHomeNodeRef)
+				if err != nil {
+					return normalized, nil, none, err
+				}
+				if home.AgentID == "" {
+					return normalized, nil, none, fmt.Errorf("stack %s %w for its home server to approve the restore test", stack.id, jobs.ErrServerNotConnected)
+				}
+				normalized.ModernHomeAgentID = home.AgentID
+			}
 		}
 		if err := jobs.RequireStackKitNode(normalized.StackKit, normalized.NodeRef); err != nil {
 			return normalized, nil, none, fmt.Errorf("%w: %v", ErrStackKitLifecycleUnavailable, err)

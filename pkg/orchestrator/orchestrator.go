@@ -120,6 +120,12 @@ type Orchestrator struct {
 	// applicationMoveNotices records the owner's move notices (section 11
 	// of APPLICATION-MOVE-UNWIND.md); nil produces none.
 	applicationMoveNotices notifications.ProductEventEnqueuer
+	// lateHomeReturns tells how an update ended after its job had ended
+	// (late_home_return.go).
+	lateHomeReturns func(context.Context, jobs.JobSnapshot) error
+	// homeChangeNotReturned tells that a repair or a change set did not arrive
+	// back (ConfigureLateHomeReturns).
+	homeChangeNotReturned func(context.Context, jobs.JobSnapshot) error
 	// homeRestore lets a deploy bring a lost home back from its copy.
 	homeRestore jobs.HomeRestoreAuthority
 	// addressEnrollment is nil on an installation that gives no kombify.me
@@ -457,6 +463,7 @@ func (o *Orchestrator) provisionConfig(actions jobs.RuntimeActions) *jobs.Provis
 		BackupNodeResolver:           o.resolveBackupNode,
 		BackupDecommissioner:         o.cfg.BackupDecommissioner,
 		OwnHomeAddress:               o.ownHomeAddress,
+		PendingHomeAddress:           o,
 		AddressRelease:               o.ReleaseAddress,
 		OriginCertificates:           o.cfg.OriginCertificates,
 		NoWorkspaceDestroyReconciler: o.reconcileNoWorkspaceDestroy,
@@ -748,63 +755,39 @@ func controlPlaneOrchestratorStack(stack *controlplane.Stack, opts ProvisionStac
 	}
 }
 
-func (o *Orchestrator) createJobRecordForStack(ctx context.Context, stack *orchestratorStack, jobType, currentStep string) (string, error) {
+func (o *Orchestrator) createJobRecordForStack(
+	ctx context.Context,
+	stack *orchestratorStack,
+	jobID, jobType, currentStep string,
+	payload, result map[string]any,
+) (string, error) {
 	if o.jobStore == nil || stack == nil || strings.TrimSpace(stack.tenantID) == "" {
 		return "", fmt.Errorf("durable job store is required")
 	}
-	jobID := jobs.NewID()
-	if _, err := o.jobStore.UpsertJob(ctx, controlplane.UpsertJobRequest{
-		ID:       jobID,
-		TenantID: stack.tenantID,
-		StackID:  stack.id,
-		Type:     jobType,
-		State:    persistentStatePending,
-		Progress: 0,
-		Step:     currentStep,
-		Message:  currentStep,
+	if strings.TrimSpace(jobID) == "" {
+		jobID = jobs.NewID()
+	}
+	if _, err := o.jobStore.CreateJob(ctx, controlplane.UpsertJobRequest{
+		ID:           jobID,
+		TenantID:     stack.tenantID,
+		StackID:      stack.id,
+		Type:         jobType,
+		State:        persistentStatePending,
+		Progress:     0,
+		Step:         currentStep,
+		Message:      currentStep,
+		Result:       result,
+		Payload:      redactedJobPayloadForRecovery(payload),
+		ScheduledFor: time.Now().UTC(),
 	}); err != nil {
 		return "", fmt.Errorf("failed to create control-plane job record: %w", err)
 	}
 	return jobID, nil
 }
 
-// persistDestroyAdmissionReceipt writes every server-generated destroy
-// authority before the job can enter the process-local queue. A later queue
-// snapshot may change job_wait, but the exact provider-recovery marker and
-// port-release batch remain durable result evidence rather than client input.
-func (o *Orchestrator) persistDestroyAdmissionReceipt(
-	ctx context.Context,
-	stack *orchestratorStack,
-	jobID string,
-	result map[string]any,
-) error {
-	if o == nil || o.jobStore == nil || stack == nil {
-		return fmt.Errorf("destroy admission receipt requires a durable job store")
-	}
-	if strings.TrimSpace(stack.tenantID) == "" || strings.TrimSpace(stack.id) == "" || strings.TrimSpace(jobID) == "" {
-		return fmt.Errorf("destroy admission receipt requires exact tenant, stack, and job identity")
-	}
-	_, err := o.jobStore.UpsertJob(ctx, controlplane.UpsertJobRequest{
-		ID:           jobID,
-		TenantID:     stack.tenantID,
-		StackID:      stack.id,
-		Type:         persistentJobTypeDestroy,
-		State:        persistentStatePending,
-		Progress:     0,
-		Step:         "Queued for destruction",
-		Message:      "Queued for destruction",
-		Result:       result,
-		ScheduledFor: time.Now().UTC(),
-	})
-	if err != nil {
-		return fmt.Errorf("persist destroy admission receipt: %w", err)
-	}
-	return nil
-}
-
 // persistDeployDispatchReceipt makes an exact-target dispatch durable before
 // the process-local queue can execute it.
-func (o *Orchestrator) persistDeployDispatchReceipt(ctx context.Context, stack *orchestratorStack, jobID string, result map[string]any, opts ProvisionStackOptions) error {
+func (o *Orchestrator) persistDeployDispatchReceipt(ctx context.Context, stack *orchestratorStack, jobID string, payload, result map[string]any, opts ProvisionStackOptions) error {
 	if len(result) == 0 {
 		return nil
 	}
@@ -813,15 +796,17 @@ func (o *Orchestrator) persistDeployDispatchReceipt(ctx context.Context, stack *
 		return fmt.Errorf("%w: durable job store is required for %s dispatch receipts", unavailable, dispatchName)
 	}
 	request := controlplane.UpsertJobRequest{
-		ID:       jobID,
-		TenantID: stack.tenantID,
-		StackID:  stack.id,
-		Type:     persistentJobTypeDeploy,
-		State:    persistentStatePending,
-		Progress: 0,
-		Step:     "Queued for deployment",
-		Message:  "Queued for deployment",
-		Result:   result,
+		ID:           jobID,
+		TenantID:     stack.tenantID,
+		StackID:      stack.id,
+		Type:         persistentJobTypeDeploy,
+		State:        persistentStatePending,
+		Progress:     0,
+		Step:         "Queued for deployment",
+		Message:      "Queued for deployment",
+		Result:       result,
+		Payload:      redactedJobPayloadForRecovery(payload),
+		ScheduledFor: time.Now().UTC(),
 	}
 	if isDeterministicExactRecovery(opts) {
 		return o.persistDeterministicDispatchReceipt(ctx, stack, request, result, opts, unavailable, dispatchName)
@@ -996,26 +981,15 @@ func (o *Orchestrator) ProvisionStackWithOptions(stackID string, spec map[string
 		}
 	}
 
-	var jobID string
-	var createErr error
+	jobID := jobs.NewID()
 	receipt := map[string]any(nil)
 	if idempotency != nil {
-		var replay bool
-		jobID, replay, createErr = o.createStackLifecycleIdempotencyJob(ctx, stack, idempotency)
-		if createErr == nil && replay {
-			return jobID, nil
-		}
+		jobID = idempotency.jobID
 		receipt = map[string]any{jobs.ProvisionIdempotencyReceiptResultField: idempotency.receipt}
-	} else {
-		jobID, createErr = o.createJobRecordForStack(ctx, stack, persistentJobTypeProvision, "Queued for provisioning")
-	}
-	if createErr != nil {
-		return "", createErr
 	}
 
-	o.updateStackStatusForJob(ctx, stack, persistentStateProvisioning)
-
-	// Create in-memory job
+	// Build the in-memory job before creating the durable row so ID, result,
+	// and redacted recovery payload are written in a single insert.
 	job := &jobs.Job{
 		ID:         jobID,
 		Type:       jobs.JobTypeProvision,
@@ -1065,6 +1039,23 @@ func (o *Orchestrator) ProvisionStackWithOptions(stackID string, spec map[string
 		job.Payload["intent_raw"] = raw
 	}
 
+	var createErr error
+	if idempotency != nil {
+		var replay bool
+		jobID, replay, createErr = o.createStackLifecycleIdempotencyJob(ctx, stack, idempotency, job.Payload, job.Result)
+		if createErr == nil && replay {
+			return jobID, nil
+		}
+	} else {
+		jobID, createErr = o.createJobRecordForStack(ctx, stack, jobID, persistentJobTypeProvision, "Queued for provisioning", job.Payload, job.Result)
+	}
+	if createErr != nil {
+		return "", createErr
+	}
+	job.ID = jobID
+
+	o.updateStackStatusForJob(ctx, stack, persistentStateProvisioning)
+
 	// Enqueue with progress sync
 	if enqueueErr := o.enqueueWithSync(job, stack.tenantID); enqueueErr != nil {
 		return "", enqueueErr
@@ -1096,6 +1087,9 @@ func (o *Orchestrator) deployStackWithOptionsLocked(ctx context.Context, stackID
 		return "", fmt.Errorf("stack not found: %w", stackErr)
 	}
 	if err := refuseInstallOverOwnHome(stack); err != nil {
+		return "", err
+	}
+	if err := o.keyRestoreSetUp(ctx, stack, &opts); err != nil {
 		return "", err
 	}
 	idempotency, idempotencyErr := newDeployIdempotency(stack, opts.IdempotencyKey)
@@ -1160,12 +1154,12 @@ func (o *Orchestrator) deployStackWithOptionsLocked(ctx context.Context, stackID
 	}
 	if isDeterministicExactRecovery(opts) {
 		jobID := deterministicRecoveryJobID(opts)
-		if receiptErr := o.persistDeployDispatchReceipt(ctx, stack, jobID, dispatchResult, opts); receiptErr != nil {
+		job := buildDeployQueueJob(stackID, stack, payload, dispatchResult, jobID)
+		jobs.CaptureJobAuthorization(ctx, job, stack.tenantID, stack.ownerID)
+		if receiptErr := o.persistDeployDispatchReceipt(ctx, stack, jobID, job.Payload, dispatchResult, opts); receiptErr != nil {
 			return "", receiptErr
 		}
 		o.updateStackStatusForJob(ctx, stack, persistentStateProvisioning)
-		job := buildDeployQueueJob(stackID, stack, payload, dispatchResult, jobID)
-		jobs.CaptureJobAuthorization(ctx, job, stack.tenantID, stack.ownerID)
 		if enqueueErr := o.enqueueWithSync(job, stack.tenantID); enqueueErr != nil {
 			return "", enqueueErr
 		}
@@ -1173,27 +1167,32 @@ func (o *Orchestrator) deployStackWithOptionsLocked(ctx context.Context, stackID
 		return job.ID, nil
 	}
 
-	var jobID string
+	jobID := jobs.NewID()
+	if idempotency != nil {
+		jobID = idempotency.jobID
+	}
+	if len(dispatchResult) > 0 && !deployDispatchReceiptReady(o, stack, jobID) {
+		dispatchName, unavailable := deployDispatchAuthority(opts)
+		return "", fmt.Errorf("%w: durable job store is required for %s dispatch receipts", unavailable, dispatchName)
+	}
+	job := buildDeployQueueJob(stackID, stack, payload, dispatchResult, jobID)
+	jobs.CaptureJobAuthorization(ctx, job, stack.tenantID, stack.ownerID)
+
 	var createErr error
 	if idempotency != nil {
 		var replay bool
-		jobID, replay, createErr = o.createStackLifecycleIdempotencyJob(ctx, stack, idempotency)
+		jobID, replay, createErr = o.createStackLifecycleIdempotencyJob(ctx, stack, idempotency, job.Payload, dispatchResult)
 		if createErr == nil && replay {
 			return jobID, nil
 		}
 	} else {
-		jobID, createErr = o.createJobRecordForStack(ctx, stack, persistentJobTypeDeploy, "Queued for deployment")
+		jobID, createErr = o.createJobRecordForStack(ctx, stack, jobID, persistentJobTypeDeploy, "Queued for deployment", job.Payload, dispatchResult)
 	}
 	if createErr != nil {
 		return "", createErr
 	}
-	if receiptErr := o.persistDeployDispatchReceipt(ctx, stack, jobID, dispatchResult, opts); receiptErr != nil {
-		return "", receiptErr
-	}
+	job.ID = jobID
 	o.updateStackStatusForJob(ctx, stack, persistentStateProvisioning)
-
-	job := buildDeployQueueJob(stackID, stack, payload, dispatchResult, jobID)
-	jobs.CaptureJobAuthorization(ctx, job, stack.tenantID, stack.ownerID)
 
 	if enqueueErr := o.enqueueWithSync(job, stack.tenantID); enqueueErr != nil {
 		return "", enqueueErr
@@ -2149,20 +2148,7 @@ func (o *Orchestrator) DestroyStackWithOptions(stackID string, opts ProvisionSta
 	if err := o.removeModernLink(ctx, stack.tenantID, stack.id); err != nil {
 		return "", fmt.Errorf("stop the link renewal before destroy: %w", err)
 	}
-	jobID, err := o.createJobRecordForStack(ctx, stack, "destroy", "Queued for destruction")
-	if err != nil {
-		return "", err
-	}
-	if len(destroyResult) > 0 {
-		if err := o.persistDestroyAdmissionReceipt(ctx, stack, jobID, destroyResult); err != nil {
-			return "", err
-		}
-	}
-	if err := o.persistStackStatusForJob(ctx, stack, "stopping"); err != nil {
-		return "", fmt.Errorf("fence stack before destroy queue admission: %w", err)
-	}
-
-	// Create in-memory job
+	jobID := jobs.NewID()
 	job := &jobs.Job{
 		ID:         jobID,
 		Type:       jobs.JobTypeDestroy,
@@ -2183,6 +2169,15 @@ func (o *Orchestrator) DestroyStackWithOptions(stackID string, opts ProvisionSta
 		job.Result = destroyResult
 	}
 	jobs.CaptureJobAuthorization(ctx, job, stack.tenantID, stack.ownerID)
+
+	jobID, createErr := o.createJobRecordForStack(ctx, stack, jobID, "destroy", "Queued for destruction", job.Payload, job.Result)
+	if createErr != nil {
+		return "", createErr
+	}
+	job.ID = jobID
+	if err := o.persistStackStatusForJob(ctx, stack, "stopping"); err != nil {
+		return "", fmt.Errorf("fence stack before destroy queue admission: %w", err)
+	}
 
 	if err := o.enqueueWithSync(job, stack.tenantID); err != nil {
 		return "", err

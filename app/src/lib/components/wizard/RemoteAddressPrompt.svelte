@@ -18,8 +18,6 @@
     homeOnly?: boolean;
     /** The person chose their own domain: only the field is asked for. */
     chosen?: boolean;
-    /** Opens the Server step: a connected server gets its address by itself. */
-    onConnectServer?: () => void;
     onDomain: (domain: string) => void;
     onHomeOnly: () => void;
   }
@@ -29,7 +27,6 @@
     disabled = false,
     homeOnly = true,
     chosen = false,
-    onConnectServer,
     onDomain,
     onHomeOnly,
   }: Props = $props();
@@ -56,26 +53,11 @@
     {tr(
       chosen
         ? "wizard.access.address.customBody"
-        : onConnectServer
-        ? "wizard.create.address.bodyConnect"
         : homeOnly
           ? "wizard.create.address.body"
           : "wizard.create.address.bodyDomain",
     )}
   </p>
-  {#if onConnectServer}
-    <button
-      type="button"
-      data-kx="control"
-      data-variant="primary"
-      class="mt-4 inline-flex items-center justify-center rounded-lg px-4 py-2 text-sm font-medium disabled:pointer-events-none disabled:opacity-50"
-      {disabled}
-      onclick={onConnectServer}
-      data-testid="wizard-address-connect-server"
-    >
-      {tr("wizard.create.address.connectServer")}
-    </button>
-  {/if}
 
   <label class="mt-4 block text-sm" for="wizard-address-domain">
     <span class="font-medium text-foreground"

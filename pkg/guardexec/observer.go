@@ -161,6 +161,7 @@ func (o *Observer) backupStatus(ctx context.Context) (observation Observation, s
 	if workspace == "" {
 		return Observation{Reason: ReasonWorkspaceUnavailable}, false, nil
 	}
+	o.refreshOperationsDigest(workspace)
 	o.loadBackupSetup()
 	run := func(timeout time.Duration, command ...string) (Observation, error) {
 		args := append(homeArgs(workspace, "backup"), command...)

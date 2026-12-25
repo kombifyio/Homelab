@@ -4,7 +4,7 @@
     {
       "id": "nuclei-templates",
       "repository": "https://github.com/projectdiscovery/nuclei-templates",
-      "commit": "9a086e4ff6394402ad07ebd73192077a1a9beb41",
+      "commit": "53e4a92a7ab55764f87160e70c2a76ed7804247b",
       "license": "MIT",
       "path": "http/technologies, http/exposed-panels"
     }
@@ -501,6 +501,31 @@
             "Sign in with your ASUS router account"
           ],
           "condition": "or"
+        },
+        {
+          "type": "status",
+          "status": [
+            200
+          ]
+        }
+      ]
+    },
+    {
+      "app": "atlantis",
+      "template": "atlantis-detect",
+      "paths": [
+        "/"
+      ],
+      "condition": "and",
+      "matchers": [
+        {
+          "type": "word",
+          "part": "body",
+          "values": [
+            "title=\"atlantis",
+            "Lock"
+          ],
+          "condition": "and"
         },
         {
           "type": "status",
@@ -1914,6 +1939,31 @@
           "values": [
             "<title>Crater - Self Hosted Invoicing Platform</title>",
             "/build/assets/main."
+          ],
+          "condition": "and"
+        },
+        {
+          "type": "status",
+          "status": [
+            200
+          ]
+        }
+      ]
+    },
+    {
+      "app": "cronicle",
+      "template": "cronicle-panel",
+      "paths": [
+        "/"
+      ],
+      "condition": "and",
+      "matchers": [
+        {
+          "type": "word",
+          "part": "body",
+          "values": [
+            "A simple distributed task scheduler and runner.",
+            "id=\"d_header_clock_hour\""
           ],
           "condition": "and"
         },
@@ -11172,6 +11222,10 @@
     {
       "app": "asustor",
       "hash": 1678170702
+    },
+    {
+      "app": "atlantis",
+      "hash": -1706783005
     },
     {
       "app": "atlassian-bamboo",

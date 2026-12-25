@@ -479,6 +479,22 @@ func CommittedStackSpecCanonicals(config map[string]any, source []byte) ([][]byt
 	return out, nil
 }
 
+// CommittedStackSpecs returns every setup this stack saved or its node reported
+// that is still kept, the newest first.
+func CommittedStackSpecs(config map[string]any) ([][]byte, error) {
+	catalog, err := readCommittedStackSpecs(config)
+	if err != nil {
+		return nil, err
+	}
+	var out [][]byte
+	for i := len(catalog.Order) - 1; i >= 0; i-- {
+		if raw, ok := catalog.Specs[catalog.Order[i]]; ok {
+			out = append(out, append([]byte(nil), raw...))
+		}
+	}
+	return out, nil
+}
+
 func bindCommittedStackSpecTarget(ctx context.Context, store StackStore, target CommittedStackSpecTarget) error {
 	for attempt := 0; attempt < 3; attempt++ {
 		stack, err := store.GetStack(ctx, target.TenantID, target.StackID)

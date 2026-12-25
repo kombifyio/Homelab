@@ -38,6 +38,17 @@ const ApplicationDatabaseMoveOperation = "application-release.database-move"
 // whatever release its server runs.
 const MinApplicationUpdateRelease = "v0.70.6"
 
+// MinApplicationNameRelease is the first StackKits release that updates an
+// added application of a use case (Navidrome next to Jellyfin) by its own name.
+// An earlier one refuses every application of a use case that has several.
+const MinApplicationNameRelease = "v0.70.14"
+
+// MinAutomaticApplicationNameRelease is the first StackKits release where
+// observe-release also resolves individual applications of a multi-app use case
+// (matching inspect-update and upgrade), so automatic updates can recover from
+// lost replies on multi-app use cases as well.
+const MinAutomaticApplicationNameRelease = "v0.70.17"
+
 // ApplicationDatabaseMoveCapability is reported by a Guard that knows
 // application_component_ref and DatabaseMoveCommandTimeout. An older one would
 // drop the field and update the application instead.

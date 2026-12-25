@@ -309,7 +309,8 @@ func advisoryAffects(advisory Advisory, version string, pinned bool) (affects, k
 		known = true
 		for _, expression := range strings.Split(ranges, ";") {
 			inside, understood := inVersionRange(expression, version)
-			if inside {
+			openEnded := strings.HasPrefix(strings.TrimSpace(expression), ">") && !strings.Contains(expression, "<")
+			if inside && (!openEnded || !atOrAboveEveryFix(advisory.FixedVersion, version)) {
 				return true, true
 			}
 			known = known && understood
@@ -317,6 +318,28 @@ func advisoryAffects(advisory Advisory, version string, pinned bool) (affects, k
 		return false, known
 	}
 	return belowFix(advisory.FixedVersion, version)
+}
+
+// atOrAboveEveryFix ends a range that names no upper bound, such as
+// ">= 10.8.0" fixed in 10.8.10.
+func atOrAboveEveryFix(fixes, version string) bool {
+	current, ok := versionCore(version)
+	if !ok {
+		return false
+	}
+	found := false
+	for _, fix := range splitVersions(fixes) {
+		match := versionConstraint.FindStringSubmatch(fix)
+		if match == nil {
+			return false
+		}
+		bound, _ := versionCore(match[2])
+		if compareCore(current, bound) < 0 {
+			return false
+		}
+		found = true
+	}
+	return found
 }
 
 var versionConstraint = regexp.MustCompile(`^(<=|>=|<|>|=)?\s*v?(\d+(?:\.\d+){0,3})`)

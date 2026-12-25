@@ -38,16 +38,25 @@ type ManagedAddressRuntime struct {
 
 func reconcileManagedChangeSetAddresses(ctx context.Context, authority ManagedAddressAuthority, release stackkitrelease.Release, req StackKitLifecycleRequest) (map[string]interface{}, error) {
 	var candidate struct {
+		Kit struct {
+			Slug string `json:"slug"`
+		} `json:"kit"`
 		Network struct {
 			Domain struct {
 				Base string `json:"base"`
 			} `json:"domain"`
 		} `json:"network"`
+		Routes map[string]struct {
+			Exposure string `json:"exposure"`
+		} `json:"routes"`
 	}
 	if json.Unmarshal(req.CandidateSpecJSON, &candidate) != nil {
 		return nil, fmt.Errorf("candidate address intent is invalid")
 	}
 	domain := candidate.Network.Domain.Base
+	if homeRegistersItsNames(candidate.Kit.Slug, domain) {
+		return map[string]interface{}{"status": "not_applicable"}, nil
+	}
 	zone := ""
 	if strings.HasSuffix(domain, "."+addressModeKombifyMeDomain) {
 		label := strings.TrimSuffix(domain, "."+addressModeKombifyMeDomain)
@@ -57,6 +66,16 @@ func reconcileManagedChangeSetAddresses(ctx context.Context, authority ManagedAd
 		zone = domain
 	} else if domain != addressModeKombifyMeDomain {
 		return map[string]interface{}{"status": "not_applicable"}, nil
+	}
+	// A home at its own kombify.me address registers its names itself and is
+	// reached through its own tunnel: it has no public route on a server's
+	// address, so there is none for Homelab to register.
+	public := false
+	for _, route := range candidate.Routes {
+		public = public || route.Exposure == "public"
+	}
+	if !public {
+		return map[string]interface{}{"status": "not_applicable", "reason": "no_public_routes"}, nil
 	}
 	if authority == nil {
 		return nil, fmt.Errorf("managed change-set address authority is unavailable")

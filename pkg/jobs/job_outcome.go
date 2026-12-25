@@ -342,6 +342,10 @@ func pendingJobGuidance(reasonCode string) (string, string, outcome.Step) {
 		return "The server connection is still being verified",
 			"Homelab Runtime is waiting for authenticated Guard evidence from the exact server before continuing.",
 			outcome.Step{ID: "keep-server-online", Label: "Keep the server online; the operation resumes automatically", Kind: "connect"}
+	case WaitReasonHomeAddressConfirmation:
+		return "Confirm the home's kombify.me address",
+			"Your new server is ready and sent a confirmation e-mail for its kombify.me address. Click the link in the e-mail, or choose access at home only.",
+			outcome.Step{ID: "confirm-home-address", Label: "Confirm the e-mail link to continue setup automatically", Kind: "note"}
 	case WaitReasonRetryBackoff:
 		return "The operation will retry automatically",
 			"A temporary dependency failed. Homelab Runtime retained the job and scheduled the next bounded attempt.",

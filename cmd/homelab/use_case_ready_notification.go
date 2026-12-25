@@ -47,7 +47,9 @@ func (n useCaseReadyNotifier) ObserveTerminalJob(ctx context.Context, job jobs.J
 	}
 	runID := ""
 	switch job.Type {
-	case jobs.JobTypeDeploy, jobs.JobTypeProvision:
+	case jobs.JobTypeDeploy:
+		// A rollout ends as a deploy job, also when a provision job started it. A
+		// provision job that ends as one only prepared the rollout.
 		if useCaseReadyDegraded(job.Result[jobs.DegradedComponentsResultField]) {
 			return nil
 		}
@@ -137,20 +139,9 @@ func (n useCaseReadyNotifier) groupCompleted(ctx context.Context, tenantID, stac
 }
 
 func useCaseReadyEvent(tenantID, ownerID, homelabID, slug string, entry usecaseready.Entry, job jobs.JobSnapshot, occurredAt time.Time) productnotifications.ProductEvent {
-	title := entry.Title
-	if title == "" {
-		title = slug
-	}
+	title := strings.TrimSpace(entry.Title)
 	stackName := strings.TrimSpace(job.TargetName)
-	body := fmt.Sprintf("%s is ready.", title)
-	if stackName != "" {
-		body = fmt.Sprintf("%s is ready on %s.", title, stackName)
-	}
-	if count := len(entry.FirstSteps); count == 1 {
-		body += " One first step is waiting."
-	} else if count > 1 {
-		body += fmt.Sprintf(" %d first steps are waiting.", count)
-	}
+	subject, body, message := productnotifications.UseCaseReadyNotice(slug, title, stackName, len(entry.FirstSteps))
 	steps := make([]map[string]any, 0, len(entry.FirstSteps))
 	for _, step := range entry.FirstSteps {
 		steps = append(steps, map[string]any{
@@ -160,12 +151,12 @@ func useCaseReadyEvent(tenantID, ownerID, homelabID, slug string, entry usecaser
 	}
 	deepLink := "/dashboard"
 	payload := map[string]any{
-		"subject": title + " is ready", "body": body, "link_url": deepLink,
+		"subject": subject, "body": body, "link_url": deepLink,
 		"schema_version": usecaseready.Schema, "trigger": usecaseready.EventKey,
 		"use_case": slug, "alternative": entry.Alternative,
 		// The catalog title the run recorded, so Kubi and the Feed can name
 		// the use case; empty for an entry recorded without one.
-		"title":     strings.TrimSpace(entry.Title),
+		"title":     title,
 		"tenant_id": tenantID, "homelab_id": homelabID,
 		"kit_deployment_id": entry.StackID, "stack_name": stackName,
 		"run_id": entry.RunID, "job_id": strings.TrimSpace(job.ID),
@@ -182,5 +173,6 @@ func useCaseReadyEvent(tenantID, ownerID, homelabID, slug string, entry usecaser
 		// key and event key, so a shared deployment key would fold the use
 		// cases of one rollout into a single item.
 		GroupKey: "kit_deployment:" + entry.StackID + ":use_case:" + slug, Priority: "normal",
+		Message: message,
 	}
 }

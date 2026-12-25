@@ -159,6 +159,8 @@ class AuthStore {
   private returnRecheckBound = false;
   /** This page load returned from the gateway sign-in with a new token. */
   private gatewayTokenIsNew = false;
+  /** Where the sign-in that just came back wants to go; the root page goes there. */
+  private signInReturn: string | null = null;
 
   // Core state using Svelte 5 runes
   mode = $state<AuthMode>("local");
@@ -258,7 +260,10 @@ class AuthStore {
           if (!embedded) {
             await this.syncV2Session();
           }
-          await goto(gatewayReturn);
+          // The root page's load waits for this very init and then goes there.
+          // A navigation started here would wait for it too, through the
+          // target's guard, and neither would ever finish.
+          this.signInReturn = gatewayReturn;
           return;
         }
 
@@ -302,6 +307,13 @@ class AuthStore {
     } finally {
       this.initInFlight = null;
     }
+  }
+
+  /** The place a returned sign-in was started from, given out once. */
+  takeSignInReturn(): string | null {
+    const to = this.signInReturn;
+    this.signInReturn = null;
+    return to;
   }
 
   /**
@@ -797,6 +809,10 @@ export const authStore = new AuthStore();
 /**
  * Initialize auth - call on app mount
  */
+export function takeSignInReturn(): string | null {
+  return authStore.takeSignInReturn();
+}
+
 export async function initAuth(): Promise<void> {
   return authStore.init();
 }

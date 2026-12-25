@@ -127,6 +127,7 @@ func (h workerRouteHandlers) nextTypedCommand(e *httpx.Event) error {
 		defer timer.Stop()
 		select {
 		case <-e.Request.Context().Done():
+		case <-httpx.Draining(e.Request.Context()):
 		case <-timer.C:
 		}
 		e.Response.WriteHeader(http.StatusNoContent)
@@ -187,6 +188,7 @@ func (h workerRouteHandlers) nextTypedCommand(e *httpx.Event) error {
 			defer timer.Stop()
 			select {
 			case <-e.Request.Context().Done():
+			case <-httpx.Draining(e.Request.Context()):
 			case <-timer.C:
 			}
 		}

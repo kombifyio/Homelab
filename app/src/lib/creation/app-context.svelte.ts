@@ -7,7 +7,7 @@ import { replaceState } from "$app/navigation";
 import { page } from "$app/state";
 import { readManagedServerAllowance } from "#lib/api/stacks.js";
 import { listWorkers } from "#lib/api/workers.js";
-import { renewGatewayTokenForPlan } from "#lib/auth/gateway-auth.js";
+import { renewGatewayTokenForAccountChange } from "#lib/auth/gateway-auth.js";
 import { authStore } from "#lib/stores/auth.svelte.js";
 import {
   features,
@@ -94,7 +94,7 @@ export function appCreationContext(
           // once more with a new token before the person hears about it.
           if (answer !== "unknown" && (answer === "included" || !isReturned()))
             return answer;
-          return (await renewGatewayTokenForPlan())
+          return (await renewGatewayTokenForAccountChange())
             ? readManagedServerAllowance(providerId, offeringId)
             : answer;
         },

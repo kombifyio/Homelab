@@ -105,6 +105,14 @@ export class WizardPreviewController {
     this.update(request, { force: true });
   }
 
+  /** Nothing is asked any more: an answer to an earlier question must not stay on screen. */
+  clear(): void {
+    this.#sequence++;
+    this.cancelPending();
+    this.#current = undefined;
+    this.#onchange({ phase: "idle" });
+  }
+
   destroy(): void {
     this.#sequence++;
     this.cancelPending();

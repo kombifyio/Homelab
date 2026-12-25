@@ -4,7 +4,7 @@
   "source": {
     "product": "homelab",
     "path": "api/openapi/homelab-v1.yaml",
-    "sha256": "5a002ba7de4a0216922a0a76dd5f34485f419339825a9544aad05898ce4ae288"
+    "sha256": "6d77b379c26cc13918c565f2e3ed7dab04580359145bf0d8d00b480c6630b0b2"
   },
   "tools": [
     {
@@ -1496,6 +1496,14 @@
       "inputSchema": {
         "additionalProperties": false,
         "properties": {
+          "environment_class": {
+            "description": "Optional owner declaration of whether the enrolled server runs at home (`local`) or in the cloud (`cloud`).",
+            "enum": [
+              "local",
+              "cloud"
+            ],
+            "type": "string"
+          },
           "mode": {
             "default": "install",
             "enum": [
@@ -6210,6 +6218,65 @@
       "liveEnabled": true
     },
     {
+      "toolId": "homelab.get_server_home_reach",
+      "connectorFamily": "homelab",
+      "serverKey": "homelab",
+      "toolName": "get_server_home_reach",
+      "alias": "homelab.get_server_home_reach",
+      "title": "Show whether the home on an owned server is reached only at home or also on the go",
+      "description": "`reach` is `home` for a home that is reached only in its own network and `away` for one with a kombify.me address of its own; `address` names its domain. `change` is the last switch between the two: `running`, `done` (told for an hour), `not_changed` (the home is as it was), `unfinished` or `way_in_missing` (the home runs at its new address and nothing leads to it from outside yet). `support` is `not_applicable` for every home that cannot be switched: only a Basement on one server without an own domain can, `update_required` until its Guard advertises `stackkit.home-reach.v1` and `offline` without a current connection. Responses are private and must not be cached.",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "server_id": {
+            "description": "Canonical server runtime ID",
+            "type": "string"
+          }
+        },
+        "required": [
+          "server_id"
+        ],
+        "type": "object"
+      },
+      "annotations": {
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false
+      },
+      "featureKey": "mcp.customer.homelab.inventory.read",
+      "entitlementKey": "homelab.inventory.read",
+      "fgaObject": "tool:homelab/get_server_home_reach",
+      "auditEvent": "mcp.customer.homelab.inventory.get_server_home_reach",
+      "operationIds": [
+        "homelab.getServerHomeReach"
+      ],
+      "risk": "low",
+      "approvalPolicy": "none",
+      "actionClass": "read",
+      "quotaKey": "mcp.usage.homelab.inventory.read",
+      "upstream": {
+        "kind": "product-native",
+        "ref": "homelab"
+      },
+      "portalVisibilityGroup": "customer-build-preview",
+      "requiredScopes": [
+        "mcp:connect"
+      ],
+      "capabilityBundle": "homelab.inventory.read",
+      "requiredCapabilities": [
+        "homelab.inventory.read"
+      ],
+      "resourceBinding": {
+        "argument": "server_id",
+        "dimension": "homelab.server",
+        "required": true
+      },
+      "costBearing": false,
+      "upstreamKind": "product-native",
+      "liveEnabled": true
+    },
+    {
       "toolId": "homelab.get_server_maintenance_impact",
       "connectorFamily": "homelab",
       "serverKey": "homelab",
@@ -6867,7 +6934,7 @@
       "toolName": "get_service_logs",
       "alias": "homelab.get_service_logs",
       "title": "Read service logs",
-      "description": "Returns the newest page that `request_service_logs` collected for this service and cursor: `queued` or `running` while the node is still collecting it, `completed` with redacted entries and `next_cursor`, or `empty` when no page was requested yet. Reading never contacts the node.",
+      "description": "Returns the newest page that `request_service_logs` collected for this service and cursor: `queued` or `running` while the node is still collecting it, `completed` with redacted entries and `next_cursor`, `failed` when that collection ended without a page (`get_job` with its `job_id` says why), or `empty` when no page was requested yet. Reading never contacts the node.",
       "inputSchema": {
         "additionalProperties": false,
         "properties": {

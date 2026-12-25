@@ -5,7 +5,7 @@ import { get } from "svelte/store";
 import type { HomeChangesRefusal } from "#lib/api/features.js";
 import type { ParsedApiError } from "#lib/api/errors.js";
 import { HOME_CHANGE_TEXT, homeChangeRefusalOf } from "#lib/api/errors.js";
-import { renewGatewayTokenForPlan } from "#lib/auth/gateway-auth.js";
+import { renewGatewayTokenForAccountChange } from "#lib/auth/gateway-auth.js";
 import { tr } from "#lib/i18n.svelte.js";
 import { confirmInApp, noticeInApp } from "#lib/dialogs/in-app-dialog.js";
 import { homeChangesRefused, loadFeatures } from "#lib/stores/features.js";
@@ -29,7 +29,7 @@ export function homeChangeText(reason: HomeChangesRefusal): string {
  * they came with still names the plan before it.
  */
 export async function rereadPlan(): Promise<void> {
-  await renewGatewayTokenForPlan();
+  await renewGatewayTokenForAccountChange();
   await loadFeatures(true);
 }
 

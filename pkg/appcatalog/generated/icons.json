@@ -11,7 +11,7 @@
     {
       "id": "simple-icons",
       "repository": "https://github.com/simple-icons/simple-icons",
-      "commit": "781ea2f03e98ed37c848e83d76b443eaa0165213",
+      "commit": "8bfa5320cbdd23ae5160ec5bb74e8464d1f48480",
       "license": "CC0-1.0"
     }
   ],
@@ -1282,6 +1282,14 @@
       "source": "dashboard-icons",
       "formats": [
         "png",
+        "webp"
+      ]
+    },
+    "cronicle": {
+      "source": "dashboard-icons",
+      "formats": [
+        "png",
+        "svg",
         "webp"
       ]
     },
@@ -2620,6 +2628,14 @@
         "webp"
       ]
     },
+    "huginn": {
+      "source": "dashboard-icons",
+      "formats": [
+        "png",
+        "svg",
+        "webp"
+      ]
+    },
     "humhub": {
       "source": "dashboard-icons",
       "formats": [
@@ -3453,6 +3469,13 @@
       ]
     },
     "lubelogger": {
+      "source": "dashboard-icons",
+      "formats": [
+        "png",
+        "webp"
+      ]
+    },
+    "lychee": {
       "source": "dashboard-icons",
       "formats": [
         "png",
@@ -6039,6 +6062,24 @@
         "webp"
       ]
     },
+    "solidtime": {
+      "source": "dashboard-icons",
+      "formats": [
+        "png",
+        "svg",
+        "webp"
+      ],
+      "light": "solidtime",
+      "dark": "solidtime-light"
+    },
+    "solidtime-light": {
+      "source": "dashboard-icons",
+      "formats": [
+        "png",
+        "svg",
+        "webp"
+      ]
+    },
     "sonarqube": {
       "source": "dashboard-icons",
       "formats": [
@@ -6080,6 +6121,13 @@
       "formats": [
         "png",
         "svg",
+        "webp"
+      ]
+    },
+    "sourcebot": {
+      "source": "dashboard-icons",
+      "formats": [
+        "png",
         "webp"
       ]
     },
@@ -6422,6 +6470,14 @@
       "dark": "teslamate"
     },
     "teslamate-light": {
+      "source": "dashboard-icons",
+      "formats": [
+        "png",
+        "svg",
+        "webp"
+      ]
+    },
+    "thanos": {
       "source": "dashboard-icons",
       "formats": [
         "png",

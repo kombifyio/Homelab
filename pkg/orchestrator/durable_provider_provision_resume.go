@@ -256,8 +256,11 @@ func isProviderProvisionWaitCandidate(job controlplane.Job, tenantID, operationI
 		return false
 	}
 	wait, ok := job.Result["job_wait"].(map[string]any)
-	return ok && strings.TrimSpace(stringFromAny(wait["state"])) == string(jobs.JobStateWaiting) &&
-		strings.TrimSpace(stringFromAny(wait["reason"])) == jobs.WaitReasonManagedRuntimeProvider
+	if !ok || strings.TrimSpace(stringFromAny(wait["state"])) != string(jobs.JobStateWaiting) {
+		return false
+	}
+	reason := strings.TrimSpace(stringFromAny(wait["reason"]))
+	return reason == jobs.WaitReasonManagedRuntimeProvider || reason == jobs.WaitReasonHomeAddressConfirmation
 }
 
 func isHostedManagedProviderProvisionRecovery(job controlplane.Job) bool {
@@ -276,7 +279,9 @@ func isHostedManagedProviderProvisionRecovery(job controlplane.Job) bool {
 		return replaying
 	}
 	reason := strings.TrimSpace(stringFromAny(wait["reason"]))
-	return reason == jobs.WaitReasonManagedRuntimeProvider || reason == jobs.WaitReasonCanonicalGuardEvidence
+	return reason == jobs.WaitReasonManagedRuntimeProvider ||
+		reason == jobs.WaitReasonCanonicalGuardEvidence ||
+		reason == jobs.WaitReasonHomeAddressConfirmation
 }
 
 func (o *Orchestrator) rehydrateHostedProviderProvisionWait(
@@ -311,6 +316,9 @@ func (o *Orchestrator) rehydrateHostedProviderProvisionWait(
 		"spec":             cloneProvisionSpec(spec),
 		stackOwnerIDField:  stack.ownerID,
 		stackTenantIDField: tenantID,
+	}
+	if canonical, ok := providerIdentityMap(spec["stack_spec_v2"]); ok && len(canonical) > 0 {
+		payload["stack_spec_v2"] = cloneProvisionSpec(canonical)
 	}
 	if rawIntent != "" {
 		payload["intent_raw"] = rawIntent

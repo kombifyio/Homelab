@@ -45,6 +45,7 @@ var ObservedStackKitCapabilities = append([]string{
 	GuardTerminalCapability,
 	DrivesCapability,
 	HomeAddressCapability,
+	HomeReachCapability,
 	// The Modern Homelab preflight reads the hand-off, link and member join
 	// capabilities from the stored heartbeat list before a rollout touches a host.
 	FederationHandoffCapability,
@@ -241,6 +242,9 @@ func ValidateCommand(command *agentpb.StackKitCommand) error {
 	if command.Operation != agentpb.StackKitOperation_STACKKIT_OPERATION_INIT && command.Operation != agentpb.StackKitOperation_STACKKIT_OPERATION_HOME_ADDRESS_REQUEST && strings.TrimSpace(command.OwnerEmail) != "" {
 		return fmt.Errorf("StackKit owner_email is only valid for init and a home address request")
 	}
+	if command.HomeReach != "" && !IsHomeReachOperation(command.Operation) {
+		return fmt.Errorf("StackKit home_reach is only valid for a home reach step")
+	}
 	if (command.HomeRemoval || command.MailLanguage != "") && !IsHomeAddressOperation(command.Operation) {
 		return fmt.Errorf("StackKit home_removal and mail_language are only valid for a home address step")
 	}
@@ -328,7 +332,7 @@ func ValidateCommand(command *agentpb.StackKitCommand) error {
 	if IsOwnApplicationOperation(command.Operation) {
 		return validateOwnApplicationCommand(command)
 	}
-	if !IsHandoffOperation(command.Operation) && handoffFieldsPresent(command) {
+	if !IsHandoffOperation(command.Operation) && handoffFieldsPresent(command) && !memberRestoreDrillFields(command) {
 		return fmt.Errorf("StackKit federation hand-off fields are only valid for federation hand-off")
 	}
 	switch command.Operation {
@@ -469,6 +473,8 @@ func ValidateCommand(command *agentpb.StackKitCommand) error {
 		agentpb.StackKitOperation_STACKKIT_OPERATION_HOME_ADDRESS_OPEN,
 		agentpb.StackKitOperation_STACKKIT_OPERATION_HOME_ADDRESS_WITHDRAW:
 		return validateHomeAddressCommand(command)
+	case agentpb.StackKitOperation_STACKKIT_OPERATION_HOME_REACH_CHANGE:
+		return validateHomeReachCommand(command)
 	case agentpb.StackKitOperation_STACKKIT_OPERATION_MONITORING_RECONCILE:
 		return validateMonitoringReconcileCommand(command)
 	case agentpb.StackKitOperation_STACKKIT_OPERATION_NETWORK_REBIND,
@@ -1025,7 +1031,8 @@ func RequiresWorkspaceInstanceBinding(command *agentpb.StackKitCommand) bool {
 		agentpb.StackKitOperation_STACKKIT_OPERATION_BACKUP_RESTORE_ABANDON,
 		agentpb.StackKitOperation_STACKKIT_OPERATION_BACKUP_RESTORE_ACTIVATE,
 		agentpb.StackKitOperation_STACKKIT_OPERATION_BACKUP_RESTORE_RECOVER,
-		agentpb.StackKitOperation_STACKKIT_OPERATION_NETWORK_REBIND:
+		agentpb.StackKitOperation_STACKKIT_OPERATION_NETWORK_REBIND,
+		agentpb.StackKitOperation_STACKKIT_OPERATION_HOME_REACH_CHANGE:
 		return true
 	case agentpb.StackKitOperation_STACKKIT_OPERATION_BACKUP_RUN,
 		agentpb.StackKitOperation_STACKKIT_OPERATION_BACKUP_STATUS,
@@ -1133,6 +1140,9 @@ func RequiredAgentCapabilities(command *agentpb.StackKitCommand) []string {
 	if command != nil && IsAdvancedOperation(command.Operation) {
 		required = append(required, AdvancedOperationsCapability)
 	}
+	if IsMemberRestoreDrill(command) {
+		required = append(required, MemberRestoreDrillCapability)
+	}
 	if command != nil && IsHandoffOperation(command.Operation) {
 		required = append(required, FederationHandoffCapability)
 		if IsIdentityJoinStep(command.HandoffStep) {
@@ -1149,6 +1159,9 @@ func RequiredAgentCapabilities(command *agentpb.StackKitCommand) []string {
 		}
 		if IsMemberWorkloadRemovalStep(command.HandoffStep) {
 			required = append(required, MemberWorkloadRemovalCapability)
+		}
+		if IsMemberRestoreDrillStep(command.HandoffStep) {
+			required = append(required, MemberRestoreDrillCapability)
 		}
 	}
 	if command != nil && IsNetworkOperation(command.Operation) {
@@ -1170,6 +1183,9 @@ func RequiredAgentCapabilities(command *agentpb.StackKitCommand) []string {
 	}
 	if command != nil && IsHomeAddressOperation(command.Operation) {
 		required = append(required, HomeAddressCapability)
+	}
+	if command != nil && IsHomeReachOperation(command.Operation) {
+		required = append(required, HomeReachCapability)
 	}
 	if command != nil && IsHostOperation(command.Operation) {
 		if command.Operation == agentpb.StackKitOperation_STACKKIT_OPERATION_HOST_SECURITY_REPAIR {
@@ -1294,6 +1310,11 @@ func validateResult(result *agentpb.StackKitResult, command *agentpb.StackKitCom
 		}
 		if IsHomeAddressOperation(command.Operation) {
 			if _, err := ParseHomeAddress(command, result); err != nil {
+				return err
+			}
+		}
+		if IsHomeReachOperation(command.Operation) {
+			if _, err := ParseHomeReach(command, result); err != nil {
 				return err
 			}
 		}
@@ -1525,6 +1546,9 @@ func ResultCommandName(operation agentpb.StackKitOperation) string {
 	}
 	if IsHomeAddressOperation(operation) {
 		return homeAddressCommandName
+	}
+	if IsHomeReachOperation(operation) {
+		return homeReachCommandName
 	}
 	switch operation {
 	case agentpb.StackKitOperation_STACKKIT_OPERATION_USE_CASE_CONFIGURE:

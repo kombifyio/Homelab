@@ -93,6 +93,10 @@ const (
 	// runs the managed rollout sequence on it. Only the owner's confirmation at
 	// the server enqueues it.
 	StackKitLifecycleHomeTakeover = "home_takeover"
+	// StackKitLifecycleHomeReach switches a home that runs between "only at
+	// home" and its own kombify.me address. Only the home's own route enqueues
+	// it (Orchestrator.StartHomeReachChange).
+	StackKitLifecycleHomeReach = "home_reach_change"
 	// The steps of ai_provider. Internal to it, never an operator input.
 	stackKitStepHostDeliveryRecipient = "host_delivery_recipient"
 	stackKitStepWalletItemImport      = "wallet_item_import"
@@ -318,6 +322,11 @@ type StackKitLifecycleRequest struct {
 	// It is not an operator input or a wire field: PLAN obtains the existing
 	// document's CUE-normalized hash before INIT attempts a replacement.
 	inspectCurrentIntent bool
+	// routingAdditionalDomains is set only by an exact-routing rollout adding
+	// custom domains beside an already set-up home's primary address
+	// (platform-do1401). The current-intent PLAN hash authorizes INIT only when
+	// any observed node baseline differs solely in routes.*.addresses.
+	routingAdditionalDomains bool
 	// privilegedRouteSettlement is set only by an admitted exact rollout retry
 	// whose candidate is the owner's settlement of a stack saved before the
 	// owner opt-in rule. Its current-intent PLAN must stop for exactly that
@@ -362,6 +371,16 @@ type StackKitLifecycleRequest struct {
 	ScheduledRestoreCheck bool
 	// RestoreOperationID names the restore operation backup_restore_abandon closes.
 	RestoreOperationID string
+	// HomeReach is where the applications of the home open after a
+	// home_reach_change: away or home. HomeReachGiveUp first takes back a change
+	// that did not finish.
+	HomeReach       string
+	HomeReachGiveUp bool
+	// HomeReachID names the change on record; HomeReachBefore is the state an
+	// earlier try left it in, "" for a new one.
+	HomeReachID, HomeReachBefore string
+	// homeReachStep is the step one command of that job runs, set at dispatch.
+	homeReachStep string
 	// SelfStartedJobID is the id Homelab chose for a job it starts by itself: such
 	// a test, or closing what one left open. It is not part of the payload.
 	SelfStartedJobID string
@@ -388,8 +407,9 @@ type StackKitLifecycleRequest struct {
 	DeliveryAuthorityKeyID string
 	// ModernHomeAgentID is the Home server's agent of a Modern Homelab backup
 	// job: the Cloud member's recipient statement is countersigned there
-	// before anything is sealed to it. Set by the backup node resolver at
-	// dispatch, never persisted and never an operator input.
+	// before anything is sealed to it, and the restore test of the Cloud server
+	// is approved there. Set by the backup node resolver at dispatch, or by the
+	// admission of such a test, and never an operator input.
 	ModernHomeAgentID string `json:"-"`
 	// AIProviderBaseURL and WalletItemID name the external AI provider and
 	// the Wallet item holding its API key for ai_provider. WalletItemRotate
@@ -572,6 +592,13 @@ type StackKitLifecycleConfig struct {
 	// the stack's desired setup before the first rollout into it, and returns
 	// the Wiki admission of that commit. Nil refuses every takeover.
 	CommitTakenOverSpec func(context.Context, StackKitLifecycleRequest, []byte) (string, error)
+	// HomeReachSetup checks that the setup a home reports is the saved one at
+	// its own or another address, and with commit saves it in its place. It
+	// returns the address the setup names. Nil refuses every home_reach_change.
+	HomeReachSetup func(ctx context.Context, req StackKitLifecycleRequest, setup []byte, commit bool) (string, error)
+	// HomeReachEnded records how that change ended. Until it did, nothing else
+	// changes the home.
+	HomeReachEnded func(ctx context.Context, req StackKitLifecycleRequest, state, reason string) error
 	// IdentityJoinWallet stores a joined server's sign-in client secret in the
 	// homelab's Wallet for host delivery. Nil fails the join closed.
 	IdentityJoinWallet HomelabIdentityJoinWallet
@@ -642,6 +669,10 @@ func stackKitLifecycleTimeout(operation agentpb.StackKitOperation) int32 {
 		return int32(stackKitAdvancedMutationCommandTimeout / time.Second)
 	case agentpb.StackKitOperation_STACKKIT_OPERATION_USE_CASE_UPGRADE:
 		return int32(applicationUpdateCommandTimeout / time.Second)
+	// It applies the whole home on the person's own server, twice when it first
+	// takes an open change back.
+	case agentpb.StackKitOperation_STACKKIT_OPERATION_HOME_REACH_CHANGE:
+		return int32(ownServerStackKitApplyBudget / time.Second)
 	default:
 		return int32(stackKitReadCommandTimeout / time.Second)
 	}

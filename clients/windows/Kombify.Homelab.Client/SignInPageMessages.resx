@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<root>
+  <resheader name="resmimetype"><value>text/microsoft-resx</value></resheader>
+  <resheader name="version"><value>2.0</value></resheader>
+  <resheader name="reader"><value>System.Resources.ResXResourceReader, System.Windows.Forms</value></resheader>
+  <resheader name="writer"><value>System.Resources.ResXResourceWriter, System.Windows.Forms</value></resheader>
+  <data name="ConfirmedTitle" xml:space="preserve"><value>You’re signed in</value></data>
+  <data name="ConfirmedText" xml:space="preserve"><value>Go back to the Homelab Runtime window. You can close this page.</value></data>
+  <data name="RefusedTitle" xml:space="preserve"><value>The sign-in didn’t work</value></data>
+  <data name="RefusedText" xml:space="preserve"><value>Go back to the Homelab Runtime window and sign in again.</value></data>
+  <data name="ExpiredTitle" xml:space="preserve"><value>This sign-in link is no longer valid</value></data>
+  <data name="ExpiredText" xml:space="preserve"><value>Go back to the Homelab Runtime window and sign in again.</value></data>
+</root>

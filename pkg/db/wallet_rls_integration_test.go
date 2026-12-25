@@ -16,7 +16,48 @@ import (
 )
 
 func TestIntegrationWalletMigrationEnforcesTenantIdentity(t *testing.T) {
-	database := openTestDB(t)
+	var database *DB
+	var roleAdmin *sql.DB
+	var runtimeConfig *pgx.ConnConfig
+
+	superDSN := strings.TrimSpace(os.Getenv("HOMELAB_TEST_POSTGRES_SUPERUSER_URL"))
+	if superDSN == "" {
+		candidate := integrationDSN()
+		if candidate == "" {
+			candidate = forwardNamesEmbeddedDSN(t)
+		}
+		if candidate != "" {
+			if cfg, err := pgx.ParseConfig(candidate); err == nil {
+				probe := stdlib.OpenDB(*cfg)
+				var isSuper bool
+				if probe.QueryRowContext(t.Context(), `SELECT rolsuper FROM pg_roles WHERE rolname = current_user`).Scan(&isSuper) == nil && isSuper {
+					superDSN = candidate
+				}
+				_ = probe.Close()
+			}
+		}
+	}
+
+	if superDSN != "" {
+		target, admin, dbName := newForwardBatchDatabase(t, t.Context(), superDSN)
+		database = target
+		roleAdmin = admin
+		cfg, err := pgx.ParseConfig(superDSN)
+		if err != nil {
+			t.Fatal("parse test PostgreSQL configuration")
+		}
+		cfg.Database = dbName
+		runtimeConfig = cfg
+	} else {
+		database = openTestDB(t)
+		roleAdmin = database.DB
+		cfg, err := pgx.ParseConfig(strings.TrimSpace(os.Getenv("HOMELAB_TEST_POSTGRES_URL")))
+		if err != nil {
+			t.Fatal("parse test PostgreSQL configuration")
+		}
+		runtimeConfig = cfg
+	}
+
 	if err := database.Migrate(t.Context()); err != nil {
 		t.Fatal(err)
 	}
@@ -32,14 +73,14 @@ func TestIntegrationWalletMigrationEnforcesTenantIdentity(t *testing.T) {
 	password := strings.ReplaceAll(uuid.NewString(), "-", "")
 	quotedRole := pgx.Identifier{role}.Sanitize()
 	quotedSchema := pgx.Identifier{schema}.Sanitize()
-	if _, err := database.ExecContext(t.Context(), "CREATE ROLE "+quotedRole+" LOGIN NOSUPERUSER NOBYPASSRLS NOINHERIT PASSWORD '"+password+"'"); err != nil {
+	if _, err := roleAdmin.ExecContext(t.Context(), "CREATE ROLE "+quotedRole+" LOGIN NOSUPERUSER NOBYPASSRLS NOINHERIT PASSWORD '"+password+"'"); err != nil {
 		t.Fatalf("create scoped Wallet runtime role: %v", err)
 	}
 	t.Cleanup(func() {
-		if _, err := database.ExecContext(context.Background(), "DROP OWNED BY "+quotedRole); err != nil {
+		if _, err := roleAdmin.ExecContext(context.Background(), "DROP OWNED BY "+quotedRole); err != nil {
 			t.Errorf("revoke scoped Wallet runtime role grants: %v", err)
 		}
-		if _, err := database.ExecContext(context.Background(), "DROP ROLE "+quotedRole); err != nil {
+		if _, err := roleAdmin.ExecContext(context.Background(), "DROP ROLE "+quotedRole); err != nil {
 			t.Errorf("drop scoped Wallet runtime role: %v", err)
 		}
 	})
@@ -50,10 +91,6 @@ func TestIntegrationWalletMigrationEnforcesTenantIdentity(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	runtimeConfig, err := pgx.ParseConfig(strings.TrimSpace(os.Getenv("HOMELAB_TEST_POSTGRES_URL")))
-	if err != nil {
-		t.Fatal("parse test PostgreSQL configuration")
-	}
 	runtimeConfig.User = role
 	runtimeConfig.Password = password
 	runtimeDB := stdlib.OpenDB(*runtimeConfig)

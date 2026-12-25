@@ -421,7 +421,13 @@ func (r *identityJoinRun) client(serverRef, tinyAuthHost, issuer string, q *Queu
 		"schema": "stackkit.homelab-oidc-client-request/v1", "serverRef": serverRef, "tinyAuthHost": tinyAuthHost,
 		"carrierKey": base64.RawURLEncoding.EncodeToString(carrier.PublicKey().Bytes()),
 	})
-	raw, err := r.step("authority", r.req.Authority, stackkitcommand.HandoffIdentityClientRegister, request)
+	role := "authority"
+	if AfterRestart(r.ctx) {
+		// An answer to an earlier process is sealed to a key that ended with
+		// it. The Authority registers the same client again for this one.
+		role += "-" + hex.EncodeToString(carrier.PublicKey().Bytes()[:4])
+	}
+	raw, err := r.step(role, r.req.Authority, stackkitcommand.HandoffIdentityClientRegister, request)
 	if err != nil {
 		return "", "", err
 	}

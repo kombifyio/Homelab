@@ -520,6 +520,16 @@ const (
 	// data and no running application. Homelab names only operations of its own
 	// restore tests, never one a person started. Owner approval required.
 	StackKitOperation_STACKKIT_OPERATION_BACKUP_RESTORE_ABANDON StackKitOperation = 108
+	// Switch a home that already runs between "only at home" (lab.home) and its
+	// own kombify.me address, and back (agent capability stackkit.home-reach.v1,
+	// a root daemon with a StackKits release that keeps the home's sign-in
+	// address). home_reach names one of four fixed steps: check reads the home's
+	// setup and changes nothing, away and home run `stackkit user owner
+	// migrate-domain --to kombify.me|lab.home`, abort gives up a change that is
+	// not finished. The answer is a closed homelab.home-reach/v1 document with the
+	// home's setup as it is afterwards, also when the change failed. Owner
+	// approval required.
+	StackKitOperation_STACKKIT_OPERATION_HOME_REACH_CHANGE StackKitOperation = 109
 )
 
 // Enum value maps for StackKitOperation.
@@ -634,6 +644,7 @@ var (
 		106: "STACKKIT_OPERATION_HOME_ADDRESS_OPEN",
 		107: "STACKKIT_OPERATION_HOME_ADDRESS_WITHDRAW",
 		108: "STACKKIT_OPERATION_BACKUP_RESTORE_ABANDON",
+		109: "STACKKIT_OPERATION_HOME_REACH_CHANGE",
 	}
 	StackKitOperation_value = map[string]int32{
 		"STACKKIT_OPERATION_UNSPECIFIED":                          0,
@@ -745,6 +756,7 @@ var (
 		"STACKKIT_OPERATION_HOME_ADDRESS_OPEN":                    106,
 		"STACKKIT_OPERATION_HOME_ADDRESS_WITHDRAW":                107,
 		"STACKKIT_OPERATION_BACKUP_RESTORE_ABANDON":               108,
+		"STACKKIT_OPERATION_HOME_REACH_CHANGE":                    109,
 	}
 )
 
@@ -3214,8 +3226,12 @@ type StackKitCommand struct {
 	// One canonical stackkit.advanced-capability/v1 document (at most 64 KiB)
 	// issued for this command's operator operation. Required by the
 	// capability-gated ADVANCED_* operations (25 to 29, 44, 45) and rejected by every
-	// other operation. The Agent writes it to a 0600 file in the working
-	// directory for --capability and removes the file afterwards.
+	// other operation, except where its own comment names it.
+	// ADVANCED_RESTORE_DRILL on the Cloud server of a Modern Homelab carries
+	// Home's approval in handoff_document instead; Home gets the capability with
+	// the hand-off step member-restore-drill-authorize. The Agent writes it to a
+	// 0600 file in the working directory for --capability and removes the file
+	// afterwards.
 	AdvancedCapability []byte `protobuf:"bytes,36,opt,name=advanced_capability,json=advancedCapability,proto3" json:"advanced_capability,omitempty"`
 	// ADVANCED_CHANGE_SET_APPLY and ADVANCED_DRIFT_RECONCILE: the change set
 	// ADVANCED_CHANGE_SET_CREATE returned and the SHA-256 of its stored bytes,
@@ -3255,7 +3271,9 @@ type StackKitCommand struct {
 	// binding-adopt, link-requirement, the identity join steps, and the
 	// inter-site link steps link-key-home, link-key-cloud, link-bind-home,
 	// link-bind-cloud, link-lease-sign, link-lease-install, link-remove,
-	// member-revoke and member-update-plan. handoff_ref and handoff_ref2 are the
+	// member-revoke, member-update-plan and member-restore-drill-authorize
+	// (handoff_ref the Cloud node, handoff_ref2 the command id of its restore
+	// test, snapshot_anchor_id the backup). handoff_ref and handoff_ref2 are the
 	// step's references (node, peer, Home key id, origin server name, Home root
 	// digest, tunnel addresses, the Cloud's public IPv4 or a fabric reference);
 	// each is empty unless the step takes it. handoff_document is the public
@@ -3460,8 +3478,10 @@ type StackKitCommand struct {
 	// BACKUP_RESTORE_ABANDON only: the exact restore operation to close, named as
 	// StackKits names the one of a restore test (-restore, -restore-2 and so on).
 	RestoreOperationId string `protobuf:"bytes,126,opt,name=restore_operation_id,json=restoreOperationId,proto3" json:"restore_operation_id,omitempty"`
-	unknownFields      protoimpl.UnknownFields
-	sizeCache          protoimpl.SizeCache
+	// HOME_REACH_CHANGE only: check, away, home or abort.
+	HomeReach     string `protobuf:"bytes,127,opt,name=home_reach,json=homeReach,proto3" json:"home_reach,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
 }
 
 func (x *StackKitCommand) Reset() {
@@ -4372,6 +4392,13 @@ func (x *StackKitCommand) GetMailLanguage() string {
 func (x *StackKitCommand) GetRestoreOperationId() string {
 	if x != nil {
 		return x.RestoreOperationId
+	}
+	return ""
+}
+
+func (x *StackKitCommand) GetHomeReach() string {
+	if x != nil {
+		return x.HomeReach
 	}
 	return ""
 }
@@ -6726,7 +6753,7 @@ const file_api_proto_agent_proto_rawDesc = "" +
 	"platformOs\x12#\n" +
 	"\rplatform_arch\x18\x03 \x01(\tR\fplatformArch\x12%\n" +
 	"\x0earchive_sha256\x18\x04 \x01(\tR\rarchiveSha256\x120\n" +
-	"\x14release_index_sha256\x18\x05 \x01(\tR\x12releaseIndexSha256\"\xfe0\n" +
+	"\x14release_index_sha256\x18\x05 \x01(\tR\x12releaseIndexSha256\"\x9d1\n" +
 	"\x0fStackKitCommand\x12\x1d\n" +
 	"\n" +
 	"command_id\x18\x01 \x01(\tR\tcommandId\x12A\n" +
@@ -6864,7 +6891,9 @@ const file_api_proto_agent_proto_rawDesc = "" +
 	"\x1ahost_journal_since_minutes\x18{ \x01(\x05R\x17hostJournalSinceMinutes\x12!\n" +
 	"\fhome_removal\x18| \x01(\bR\vhomeRemoval\x12#\n" +
 	"\rmail_language\x18} \x01(\tR\fmailLanguage\x120\n" +
-	"\x14restore_operation_id\x18~ \x01(\tR\x12restoreOperationId\"\xb4\x01\n" +
+	"\x14restore_operation_id\x18~ \x01(\tR\x12restoreOperationId\x12\x1d\n" +
+	"\n" +
+	"home_reach\x18\x7f \x01(\tR\thomeReach\"\xb4\x01\n" +
 	"\x11RILExecutionProof\x12\x1b\n" +
 	"\tlease_jws\x18\x01 \x01(\tR\bleaseJws\x12\x1b\n" +
 	"\tclaim_jws\x18\x02 \x01(\tR\bclaimJws\x12!\n" +
@@ -7078,7 +7107,7 @@ const file_api_proto_agent_proto_rawDesc = "" +
 	"\x1fTERRAMATE_OPERATION_UNSPECIFIED\x10\x00\x12\x1b\n" +
 	"\x17TERRAMATE_OPERATION_RUN\x10\x01\x12\"\n" +
 	"\x1eTERRAMATE_OPERATION_SYNC_DRIFT\x10\x02\x12$\n" +
-	" TERRAMATE_OPERATION_LIST_CHANGED\x10\x03*\xd8$\n" +
+	" TERRAMATE_OPERATION_LIST_CHANGED\x10\x03*\x82%\n" +
 	"\x11StackKitOperation\x12\"\n" +
 	"\x1eSTACKKIT_OPERATION_UNSPECIFIED\x10\x00\x12\x1f\n" +
 	"\x1bSTACKKIT_OPERATION_VALIDATE\x10\x01\x12\x1f\n" +
@@ -7189,7 +7218,8 @@ const file_api_proto_agent_proto_rawDesc = "" +
 	"&STACKKIT_OPERATION_HOME_ADDRESS_STATUS\x10i\x12(\n" +
 	"$STACKKIT_OPERATION_HOME_ADDRESS_OPEN\x10j\x12,\n" +
 	"(STACKKIT_OPERATION_HOME_ADDRESS_WITHDRAW\x10k\x12-\n" +
-	")STACKKIT_OPERATION_BACKUP_RESTORE_ABANDON\x10l*|\n" +
+	")STACKKIT_OPERATION_BACKUP_RESTORE_ABANDON\x10l\x12(\n" +
+	"$STACKKIT_OPERATION_HOME_REACH_CHANGE\x10m*|\n" +
 	"\x11StackKitDriftMode\x12#\n" +
 	"\x1fSTACKKIT_DRIFT_MODE_UNSPECIFIED\x10\x00\x12 \n" +
 	"\x1cSTACKKIT_DRIFT_MODE_STANDARD\x10\x01\x12 \n" +

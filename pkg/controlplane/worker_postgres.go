@@ -190,44 +190,19 @@ func (s *PostgresStore) GetWorker(ctx context.Context, tenantID, workerID string
 	`, tenantID, workerID)
 }
 
-func (s *PostgresStore) ListWorkersByTenant(ctx context.Context, tenantID string) ([]Worker, error) {
-	if s == nil || s.db == nil {
-		return nil, fmt.Errorf("controlplane: database not configured")
-	}
-	tenantID = strings.TrimSpace(tenantID)
-	if tenantID == "" {
-		return nil, fmt.Errorf("controlplane: tenant id required")
-	}
+const workersByTenantSQL = `
+	SELECT id, tenant_id, instance_id, stack_id, hostname, ip, os, arch, token_hash,
+		status, approved, approved_at, last_seen_at, cpu_cores, ram_mb, disk_gb,
+		gpu, has_nvme, has_hw_transcode, docker_version, type, provider,
+		tags_json::text, owner_subject_id, capabilities_json::text, resources_json::text,
+		created_at, updated_at
+	FROM workers
+	WHERE tenant_id = $1
+	ORDER BY created_at DESC
+`
 
-	var out []Worker
-	err := s.withTenant(ctx, tenantID, func(tx *sql.Tx) error {
-		rows, err := tx.QueryContext(ctx, `
-			SELECT id, tenant_id, instance_id, stack_id, hostname, ip, os, arch, token_hash,
-				status, approved, approved_at, last_seen_at, cpu_cores, ram_mb, disk_gb,
-				gpu, has_nvme, has_hw_transcode, docker_version, type, provider,
-				tags_json::text, owner_subject_id, capabilities_json::text, resources_json::text,
-				created_at, updated_at
-			FROM workers
-			WHERE tenant_id = $1
-			ORDER BY created_at DESC
-		`, tenantID)
-		if err != nil {
-			return err
-		}
-		defer func() { _ = rows.Close() }()
-		for rows.Next() {
-			worker, err := scanWorker(rows)
-			if err != nil {
-				return err
-			}
-			out = append(out, *worker)
-		}
-		return rows.Err()
-	})
-	if err != nil {
-		return nil, err
-	}
-	return out, nil
+func (s *PostgresStore) ListWorkersByTenant(ctx context.Context, tenantID string) ([]Worker, error) {
+	return queryTenantRows(ctx, s, tenantID, workersByTenantSQL, scanWorker)
 }
 
 func (s *PostgresStore) ApproveWorker(ctx context.Context, tenantID, workerID, ownerSubjectID string, approvedAt time.Time) (*Worker, error) {

@@ -52,6 +52,7 @@ const (
 	memberConfirmationStepPhase    = "member_confirmation"
 	stackKitNoHomeTrustText        = "no current Home trust"
 	stackKitStepUpText             = "the Owner step-up for "
+	stackKitNoOwnerDeviceText      = "no device credential issuer yet"
 	stackKitStepUpNotAcceptedText  = " was not accepted"
 	MemberConfirmationVerifyFailed = "member_confirmation_verify_failed"
 )
@@ -284,7 +285,10 @@ func memberConfirmationFailure(err error, node modernNode) (string, string) {
 	switch {
 	case strings.Contains(text, stackKitNoHomeTrustText):
 		return MemberConfirmationNoPasskey, node.ServerID
-	case strings.Contains(text, stackKitStepUpText) && strings.Contains(text, stackKitStepUpNotAcceptedText):
+	case strings.Contains(text, stackKitNoOwnerDeviceText),
+		// No device of the owner is connected at home yet, so nobody could
+		// approve: the Hub at home is the next step here too.
+		strings.Contains(text, stackKitStepUpText) && strings.Contains(text, stackKitStepUpNotAcceptedText):
 		return MemberConfirmationNotApproved, node.ServerID
 	}
 	if code, _ := stackkitcommand.ClassifyLinkRefusal("", text); strings.HasPrefix(code, "member_") {

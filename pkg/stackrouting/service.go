@@ -61,11 +61,12 @@ func (s Service) Ensure(ctx context.Context, principal Principal, stackID string
 		return nil, err
 	}
 	// The routing is part of what a rollout carries to the server, so it is not
-	// saved while the owner's choice for the refused settings waits.
-	if err := controlplane.RequireNoPendingSettlement(stack.Config); err != nil {
+	// saved while the owner's choice for the refused settings waits or the
+	// home's address changes.
+	if err := controlplane.RequireNoOpenChange(stack.Config); err != nil {
 		return nil, err
 	}
-	judged, err := s.requireOpenAddress(ctx, principal, stack, input.Domain)
+	plan, current, judged, err := s.planDomainRouting(ctx, principal, stack, input.Domain)
 	if err != nil {
 		return nil, err
 	}
@@ -77,7 +78,7 @@ func (s Service) Ensure(ctx context.Context, principal Principal, stackID string
 	if _, err = s.resolveRoutingServer(ctx, principal, stack, input); err != nil {
 		return nil, err
 	}
-	result, err := s.persistDesiredRouting(ctx, principal, stack.ID, input, key, opts.ExpectedRevision)
+	result, err := s.persistDesiredRouting(ctx, principal, stack.ID, input, plan, current, key, opts.ExpectedRevision)
 	if err != nil {
 		return nil, err
 	}
@@ -169,24 +170,55 @@ func (s Service) validateManagedRoutingTarget(ctx context.Context, principal Pri
 	return err
 }
 
-func (s Service) persistDesiredRouting(ctx context.Context, principal Principal, stackID string, input EnsureInput, idempotencyKey string, expectedRevision *int64) (*PutResult, error) {
-	expected, _ := NormalizeExpectations(Expectations{}, input.Domain)
+func (s Service) persistDesiredRouting(ctx context.Context, principal Principal, stackID string, input EnsureInput, plan domainPlan, current *DesiredState, idempotencyKey string, expectedRevision *int64) (*PutResult, error) {
+	primaryDomain := input.Domain
+	primaryProvenance := input.Provenance
+	var additional []AdditionalDomain
+	switch plan.kind {
+	case domainPlanAdditional:
+		primaryDomain = plan.primaryDomain
+		if current != nil && normalizeDomainName(current.Domain) == primaryDomain {
+			primaryProvenance = current.Provenance
+			additional = mergeAdditionalDomain(current.AdditionalDomains, AdditionalDomain{
+				Domain:     input.Domain,
+				Provenance: input.Provenance,
+			})
+		} else {
+			primaryProvenance = primarySetupProvenance(primaryDomain)
+			additional = []AdditionalDomain{{Domain: input.Domain, Provenance: input.Provenance}}
+		}
+		if len(additional) > maxAdditionalDomains {
+			return nil, fmt.Errorf("%w: at most %d additional domains may be connected to one homelab", ErrInvalid, maxAdditionalDomains)
+		}
+	default:
+		if current != nil && normalizeDomainName(current.Domain) == primaryDomain && len(current.AdditionalDomains) > 0 {
+			additional = cloneAdditionalDomains(current.AdditionalDomains)
+		}
+	}
+	expected, err := NormalizeExpectations(Expectations{}, primaryDomain)
+	if err != nil {
+		return nil, err
+	}
 	if input.Expectations != nil {
-		expected = *input.Expectations
+		expected, err = NormalizeExpectations(*input.Expectations, primaryDomain, additionalDomainNamesFromSlice(additional)...)
+		if err != nil {
+			return nil, err
+		}
 	}
 	state := DesiredState{
-		TenantID:       principal.TenantID,
-		StackID:        stackID,
-		OwnerSubjectID: principal.OwnerSubjectID,
-		ServerID:       input.ServerID,
-		LeaseID:        input.LeaseID,
-		Mode:           input.Mode,
-		Domain:         input.Domain,
-		Provenance:     input.Provenance,
-		Expectations:   expected,
-		RolloutStatus:  RolloutNotRequested,
+		TenantID:          principal.TenantID,
+		StackID:           stackID,
+		OwnerSubjectID:    principal.OwnerSubjectID,
+		ServerID:          input.ServerID,
+		LeaseID:           input.LeaseID,
+		Mode:              input.Mode,
+		Domain:            primaryDomain,
+		AdditionalDomains: additional,
+		Provenance:        primaryProvenance,
+		Expectations:      expected,
+		RolloutStatus:     RolloutNotRequested,
 	}
-	hash, err := requestHash(state, input.EnsureRollout, input.Expectations != nil)
+	hash, err := requestHash(principal, stackID, input)
 	if err != nil {
 		return nil, fmt.Errorf("%w: hash routing request: %v", ErrUnavailable, err)
 	}
@@ -202,6 +234,59 @@ func (s Service) persistDesiredRouting(ctx context.Context, principal Principal,
 		return nil, fmt.Errorf("%w: routing store returned no desired state", ErrUnavailable)
 	}
 	return result, nil
+}
+
+func primarySetupProvenance(domain string) Provenance {
+	if domain == managedAddressParent || isManagedAddressDomain(domain) {
+		return Provenance{Source: "stack_setup", DNSProvider: "kombify"}
+	}
+	return Provenance{Source: "stack_setup", DNSProvider: "external"}
+}
+
+func mergeAdditionalDomain(existing []AdditionalDomain, next AdditionalDomain) []AdditionalDomain {
+	next.Domain = normalizeDomainName(next.Domain)
+	out := make([]AdditionalDomain, 0, len(existing)+1)
+	replaced := false
+	for _, item := range existing {
+		item.Domain = normalizeDomainName(item.Domain)
+		if item.Domain == "" {
+			continue
+		}
+		if item.Domain == next.Domain {
+			if !replaced {
+				out = append(out, next)
+				replaced = true
+			}
+			continue
+		}
+		out = append(out, item)
+	}
+	if !replaced {
+		out = append(out, next)
+	}
+	return out
+}
+
+func cloneAdditionalDomains(in []AdditionalDomain) []AdditionalDomain {
+	if len(in) == 0 {
+		return nil
+	}
+	out := make([]AdditionalDomain, len(in))
+	copy(out, in)
+	return out
+}
+
+func additionalDomainNamesFromSlice(in []AdditionalDomain) []string {
+	if len(in) == 0 {
+		return nil
+	}
+	names := make([]string, 0, len(in))
+	for _, item := range in {
+		if name := normalizeDomainName(item.Domain); name != "" {
+			names = append(names, name)
+		}
+	}
+	return names
 }
 
 func recoverableUndispatchedReplay(state *DesiredState, ensureRollout bool) bool {
@@ -237,7 +322,7 @@ func (s Service) dispatchRoutingRollout(ctx context.Context, principal Principal
 }
 
 func normalizeDispatchError(err error) error {
-	for _, contractErr := range []error{ErrNotFound, ErrForbidden, ErrInvalid, ErrRevisionConflict, ErrIdempotencyConflict, ErrChangeUnfinished, controlplane.ErrSettlementPending} {
+	for _, contractErr := range []error{ErrNotFound, ErrForbidden, ErrInvalid, ErrRevisionConflict, ErrIdempotencyConflict, ErrChangeUnfinished, controlplane.ErrSettlementPending, controlplane.ErrHomeReachOpen} {
 		if errors.Is(err, contractErr) {
 			return err
 		}
@@ -616,11 +701,10 @@ func validateDomain(domain string) error {
 	return nil
 }
 
-func requestHash(state DesiredState, ensureRollout bool, includeExpectations ...bool) (string, error) {
-	var expected *Expectations
-	if len(includeExpectations) == 0 || includeExpectations[0] {
-		expected = &state.Expectations
-	}
+// requestHash hashes only the normalized caller request (never mutable current
+// routing state) so replaying an idempotency key after later domain additions
+// returns the original receipt and matches receipts stored before this release.
+func requestHash(principal Principal, stackID string, input EnsureInput) (string, error) {
 	payload := struct {
 		StackID        string        `json:"stack_id"`
 		OwnerSubjectID string        `json:"owner_subject_id"`
@@ -631,7 +715,7 @@ func requestHash(state DesiredState, ensureRollout bool, includeExpectations ...
 		Provenance     Provenance    `json:"provenance"`
 		EnsureRollout  bool          `json:"ensure_rollout"`
 		Expectations   *Expectations `json:"expectations,omitempty"`
-	}{state.StackID, state.OwnerSubjectID, state.ServerID, state.LeaseID, state.Mode, state.Domain, state.Provenance, ensureRollout, expected}
+	}{stackID, principal.OwnerSubjectID, input.ServerID, input.LeaseID, input.Mode, input.Domain, input.Provenance, input.EnsureRollout, input.Expectations}
 	encoded, err := json.Marshal(payload)
 	if err != nil {
 		return "", err
@@ -664,6 +748,7 @@ func cloneDesiredState(in *DesiredState) *DesiredState {
 		return nil
 	}
 	out := *in
+	out.AdditionalDomains = cloneAdditionalDomains(in.AdditionalDomains)
 	out.Expectations = CloneExpectations(in.Expectations)
 	return &out
 }

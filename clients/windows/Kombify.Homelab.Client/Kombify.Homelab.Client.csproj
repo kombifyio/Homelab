@@ -7,6 +7,11 @@
     <RootNamespace>Kombify.Homelab.Client</RootNamespace>
     <ApplicationManifest>app.manifest</ApplicationManifest>
     <ApplicationIcon>Assets\kombify-navy.ico</ApplicationIcon>
+    <!-- What Windows shows in the file's properties, the task manager and its own questions. -->
+    <Product>Homelab Runtime</Product>
+    <AssemblyTitle>Homelab Runtime</AssemblyTitle>
+    <Company>kombify</Company>
+    <Copyright>© kombify</Copyright>
     <DesktopEdition Condition="'$(DesktopEdition)' == ''">Local</DesktopEdition>
     <DefineConstants Condition="'$(DesktopEdition)' == 'Cloud'">$(DefineConstants);CLOUD_DESKTOP</DefineConstants>
   </PropertyGroup>
@@ -30,6 +35,7 @@
     <Compile Remove="CloudProductLogin.cs" />
     <Compile Remove="CloudLoginText.cs" />
     <EmbeddedResource Remove="CloudLoginMessages*.resx" />
+    <EmbeddedResource Remove="SignInPageMessages*.resx" />
   </ItemGroup>
 
   <ItemGroup Condition="'$(DesktopEdition)' == 'Cloud'">

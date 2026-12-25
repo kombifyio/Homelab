@@ -106,8 +106,9 @@ func (l backupLook) holds(now time.Time) bool {
 }
 
 // homeMark identifies the state of the home by the names, sizes and times of
-// the records StackKits keeps in it, and by the StackKits that would answer. It
-// reads none of them and is empty without a home. The second result is when the
+// the records StackKits keeps in it and of the Guard's operations executable,
+// which the home names (refreshOperationsDigest), and by the StackKits that would
+// answer. It reads none of them and is empty without a home. The second result is when the
 // last Apply was recorded.
 func (o *Observer) homeMark() (string, time.Time) {
 	workspace := agentpkg.HostSecurityWorkspace()
@@ -121,6 +122,9 @@ func (o *Observer) homeMark() (string, time.Time) {
 	}
 	for i, name := range records {
 		records[i] = filepath.Join(workspace, name)
+	}
+	if operations := o.stackKit.OperationsPath(); operations != "" {
+		records = append(records, operations)
 	}
 	// backups, backup-drive, backup-photos and backup-offsite. Lock files next
 	// to the records change with each read.

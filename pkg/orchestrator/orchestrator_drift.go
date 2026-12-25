@@ -60,7 +60,7 @@ func (o *Orchestrator) triggerDriftJob(req DriftLifecycleRequest, jobType jobs.J
 		return "", fmt.Errorf("stack is not eligible for drift resolution")
 	}
 	if jobType == jobs.JobTypeDriftResolve {
-		if err := controlplane.RequireNoPendingSettlement(stack.config); err != nil {
+		if err := controlplane.RequireNoOpenChange(stack.config); err != nil {
 			return "", err
 		}
 	}
@@ -70,13 +70,7 @@ func (o *Orchestrator) triggerDriftJob(req DriftLifecycleRequest, jobType jobs.J
 			return "", err
 		}
 	}
-	jobID, err := o.createJobRecordForStack(ctx, stack, string(jobType), step)
-	if err != nil {
-		if jobType == jobs.JobTypeDriftCheck {
-			_ = o.updateCanonicalDriftStatus(ctx, stack, "unknown", nil)
-		}
-		return "", err
-	}
+	jobID := jobs.NewID()
 	job := &jobs.Job{
 		ID: jobID, Type: jobType, TargetType: targetTypeStack, TargetID: stack.id, TargetName: stack.name,
 		Payload: map[string]interface{}{
@@ -87,6 +81,14 @@ func (o *Orchestrator) triggerDriftJob(req DriftLifecycleRequest, jobType jobs.J
 		MaxAttempts: 1,
 	}
 	o.bindDriftJobToManagedNode(ctx, stack, job.Payload)
+	jobID, createErr := o.createJobRecordForStack(ctx, stack, jobID, string(jobType), step, job.Payload, nil)
+	if createErr != nil {
+		if jobType == jobs.JobTypeDriftCheck {
+			_ = o.updateCanonicalDriftStatus(ctx, stack, "unknown", nil)
+		}
+		return "", createErr
+	}
+	job.ID = jobID
 	if err := o.enqueueWithSync(job, stack.tenantID); err != nil {
 		if jobType == jobs.JobTypeDriftCheck {
 			_ = o.updateCanonicalDriftStatus(ctx, stack, "unknown", nil)
